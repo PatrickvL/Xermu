@@ -148,7 +148,7 @@ bool Executor::init(MmioMap* mmio) {
     if (fastmem_window.base)
         ram = static_cast<uint8_t*>(fastmem_window.base);
     else
-        ram = static_cast<uint8_t*>(platform::alloc_ram(GUEST_RAM_SIZE));
+        ram = static_cast<uint8_t*>(platform::alloc_ram(GUEST_RAM_SIZE + RAM_TAIL_SLACK));
     if (!ram) return false;
     memset(ram, 0, GUEST_RAM_SIZE); // zero-fill (matches Xbox kernel boot)
 
@@ -199,7 +199,7 @@ void Executor::destroy() {
         else
             platform::free_fastmem_window(fastmem_window);
     } else if (ram) {
-        platform::free_ram(ram, GUEST_RAM_SIZE);
+        platform::free_ram(ram, GUEST_RAM_SIZE + RAM_TAIL_SLACK);
     }
     ram = nullptr;
 }
@@ -380,7 +380,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
             uint32_t pdi = (desc_addr >> 22) & 0x3FF;
             uint32_t pde_pa = (ctx.cr3 & 0xFFFFF000u) + pdi * 4;
             uint32_t pde = 0;
-            if (pde_pa + 4 <= GUEST_RAM_SIZE)
+            if (in_ram(pde_pa, 4))
                 memcpy(&pde, ram + pde_pa, 4);
             xlog::print(xlog::Level::error, "[exec] IDT descriptor VA %08X page fault (vector=%u CR2=%08X CR3=%08X PDE[%03X]=%08X)\n",
                     desc_addr, vector, ctx.cr2, ctx.cr3, pdi, pde);
@@ -388,7 +388,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
             return;
         }
     }
-    if (desc_pa + 8 > GUEST_RAM_SIZE) {
+    if (!in_ram(desc_pa, 8)) {
         xlog::print(xlog::Level::error, "[exec] IDT descriptor PA %08X out of range\n", desc_pa);
         ctx.halted = true;
         return;
@@ -495,7 +495,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
 
     // Read PDE
     uint32_t pde_pa = pdir_pa + pdi * 4;
-    if (pde_pa + 4 > GUEST_RAM_SIZE) goto fault_np;
+    if (!in_ram(pde_pa, 4)) goto fault_np;
     uint32_t pde;
     memcpy(&pde, ram + pde_pa, 4);
 
@@ -519,7 +519,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
     // 4 KB page table
     {
         uint32_t pt_pa = alias_pa(ctx, (pde & GUEST_PAGE_MASK)) + pti * 4;
-        if (pt_pa + 4 > GUEST_RAM_SIZE) goto fault_np;
+        if (!in_ram(pt_pa, 4)) goto fault_np;
         uint32_t pte;
         memcpy(&pte, ram + pt_pa, 4);
 
@@ -855,7 +855,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             xlog::print(xlog::Level::error, "[exec] stack @ESP=0x%08X:", esp);
             for (int i = 0; i < 8; ++i) {
                 uint32_t val = 0;
-                if (esp + i * 4 + 4 <= GUEST_RAM_SIZE)
+                if (in_ram(esp + i * 4, 4))
                     memcpy(&val, ram + esp + i * 4, 4);
                 xlog::print(xlog::Level::debug, " %08X", val);
             }
@@ -990,45 +990,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 if (paging_enabled()) sample_pa = translate_va(ctx.eip, false);
                 xlog::print(xlog::Level::debug, "[diag] EIP sample at step %llu: 0x%08X bytes:",
                         (unsigned long long)steps, ctx.eip);
-                if (sample_pa != ~0u && sample_pa + 16 <= GUEST_RAM_SIZE) {
+                if (sample_pa != ~0u && in_ram(sample_pa, 16)) {
                     for (int i = 0; i < 16; ++i)
                         xlog::print(xlog::Level::debug, " %02X", ram[sample_pa + i]);
                 }
                 xlog::print(xlog::Level::debug, "\n");
-                // Also dump the called function at 0x00023F47 (once)
-                if (eip_sample_count == 1) {
-                    uint32_t fn_va = 0x00023F47;
-                    uint32_t fn_pa = fn_va;
-                    if (paging_enabled()) fn_pa = translate_va(fn_va, false);
-                    if (fn_pa != ~0u && fn_pa + 48 <= GUEST_RAM_SIZE) {
-                        xlog::print(xlog::Level::debug, "[diag] Fn@0x%08X bytes:", fn_va);
-                        for (int i = 0; i < 48; ++i)
-                            xlog::print(xlog::Level::debug, " %02X", ram[fn_pa + i]);
-                        xlog::print(xlog::Level::debug, "\n");
-                    }
-                    // Dump loop context (before EIP 0x0001E417)
-                    uint32_t loop_va = 0x0001E3F0;
-                    uint32_t loop_pa = loop_va;
-                    if (paging_enabled()) loop_pa = translate_va(loop_va, false);
-                    if (loop_pa != ~0u && loop_pa + 128 <= GUEST_RAM_SIZE) {
-                        xlog::print(xlog::Level::debug, "[diag] Loop@0x%08X bytes:", loop_va);
-                        for (int i = 0; i < 128; ++i)
-                            xlog::print(xlog::Level::debug, " %02X", ram[loop_pa + i]);
-                        xlog::print(xlog::Level::debug, "\n");
-                    }
-                    // Print EBP-relative values to understand loop state
-                    uint32_t ebp = ctx.gp[GP_EBP];
-                    auto safe_read = [&](uint32_t va) -> uint32_t {
-                        uint32_t pa = paging_enabled() ? translate_va(va, false) : va;
-                        if (pa == ~0u || pa + 4 > GUEST_RAM_SIZE) return 0xDEAD;
-                        uint32_t v; memcpy(&v, ram + pa, 4); return v;
-                    };
-                    xlog::print(xlog::Level::debug, "[diag] EBP=0x%08X [ebp-14h]=%u [ebp-8]=0x%08X [ebp-4]=0x%08X\n",
-                            ebp, safe_read(ebp - 0x14), safe_read(ebp - 0x8), safe_read(ebp - 0x4));
-                    // What's at VA 0? (the function reads [ecx] where ecx=[ebp-8])
-                    xlog::print(xlog::Level::debug, "[diag] [VA 0]=0x%08X [VA 4]=0x%08X ECX=0x%08X\n",
-                            safe_read(0), safe_read(4), ctx.gp[GP_ECX]);
-                }
             }
         }
         prev_trace = t;
@@ -1053,7 +1019,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // jumped back to its own start.  Patterns past its end
                     // belong to the code after the loop.
                     const uint32_t body_end = t->guest_len < 28 ? t->guest_len : 28;
-                    if (code_pa + 32 <= GUEST_RAM_SIZE) {
+                    if (in_ram(code_pa, 32)) {
                         // Pass 1: look for CMP r32, imm or DEC [mem] patterns
                         for (uint32_t off = 0; off < body_end && !handled; ++off) {
                             uint8_t b = ram[code_pa + off];
@@ -1108,7 +1074,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             else if (b == 0xFF && off + 3 <= body_end && ram[code_pa + off + 1] == 0x4D) {
                                 int8_t disp = (int8_t)ram[code_pa + off + 2];
                                 uint32_t addr = ctx.gp[GP_EBP] + (int32_t)disp;
-                                if (addr + 4 <= GUEST_RAM_SIZE) {
+                                if (in_ram(addr, 4)) {
                                     uint32_t one = 1;
                                     memcpy(ram + addr, &one, 4);
                                 }
@@ -1129,7 +1095,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // This is a countdown delay loop. Fast-forward by
                         // zeroing the counter register so DEC sets ZF=0 and
                         // JNZ falls through.
-                        if (!handled && code_pa + 12 <= GUEST_RAM_SIZE) {
+                        if (!handled && in_ram(code_pa, 12)) {
                             uint8_t b0 = ram[code_pa];
                             // 8B 44 24 dd = MOV EAX,[ESP+disp8]  (or other reg)
                             if (b0 == 0x8B) {
@@ -1196,7 +1162,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // (push buffer writing, memcpy, etc.) — don't yield.
                         if (hle_handler) {
                             bool has_store = false;
-                            if (code_pa + 32 <= GUEST_RAM_SIZE) {
+                            if (in_ram(code_pa, 32)) {
                                 for (uint32_t s = 0; s < body_end; ++s) {
                                     uint8_t sb = ram[code_pa + s];
                                     if (sb == 0x88 || sb == 0x89 || sb == 0xA2 || sb == 0xA3 ||
@@ -1357,7 +1323,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 uint32_t pdi = (cr2 >> 22) & 0x3FF;
                 uint32_t pde_pa = alias_pa(ctx, ctx.cr3 & 0xFFFFF000u) + pdi * 4;
                 uint32_t pde = 0;
-                if (pde_pa + 4 <= GUEST_RAM_SIZE)
+                if (in_ram(pde_pa, 4))
                     memcpy(&pde, ram + pde_pa, 4);
                 xlog::print(xlog::Level::error, "[exec] #PF at EIP=%08X CR2=%08X PDE[%03X]=%08X err=%02X fs_base=%08X paging=%d\n",
                         ctx.eip, cr2, pdi, pde, ctx.pf_error_code, ctx.fs_base,
@@ -1371,7 +1337,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     uint32_t code_eip = ctx.eip;
                     uint32_t code_pa = code_eip;
                     if (paging_enabled()) code_pa = translate_va(code_eip, false);
-                    if (code_pa != ~0u && code_pa + 16 <= GUEST_RAM_SIZE) {
+                    if (code_pa != ~0u && in_ram(code_pa, 16)) {
                         xlog::print(xlog::Level::error, "[exec]   code @EIP=%08X:", code_eip);
                         for (int ci = 0; ci < 16; ++ci)
                             xlog::print(xlog::Level::debug, " %02X", ram[code_pa + ci]);
@@ -1382,7 +1348,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 uint32_t idt_desc = ctx.idtr_base + 14 * 8;
                 uint32_t idt_pa = idt_desc;
                 if (paging_enabled()) idt_pa = translate_va(idt_desc, false);
-                if (idt_pa != ~0u && idt_pa + 8 <= GUEST_RAM_SIZE) {
+                if (idt_pa != ~0u && in_ram(idt_pa, 8)) {
                     uint8_t idt_bytes[8];
                     memcpy(idt_bytes, ram + idt_pa, 8);
                     uint32_t handler = ((uint32_t)idt_bytes[7] << 24) | ((uint32_t)idt_bytes[6] << 16)
@@ -1428,7 +1394,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 xlog::print(xlog::Level::error, "\n[exec] stack @ESP=0x%08X:", esp);
                 for (int i = 0; i < 8; ++i) {
                     uint32_t val = 0;
-                    if (esp + i * 4 + 4 <= GUEST_RAM_SIZE)
+                    if (in_ram(esp + i * 4, 4))
                         memcpy(&val, ram + esp + i * 4, 4);
                     xlog::print(xlog::Level::debug, " %08X", val);
                 }

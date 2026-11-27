@@ -469,6 +469,7 @@ set(TEST_ASM_FILES
     src/tests/mmio_alu.asm
     src/tests/ud2.asm
     src/tests/movx.asm
+    src/tests/bounds.asm
 )
 
 if(NASM_EXECUTABLE)

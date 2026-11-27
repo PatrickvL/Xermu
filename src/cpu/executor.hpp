@@ -33,6 +33,17 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
     return pa;
 }
 
+// True if [pa, pa + size) lies inside guest RAM.  Overflow-safe: guest
+// addresses near 4 GB must not wrap around into the check.
+inline bool in_ram(uint32_t pa, uint32_t size) {
+    return pa < GUEST_RAM_SIZE && size <= GUEST_RAM_SIZE - pa;
+}
+
+// Bytes allocated past the end of guest RAM in MemoryMode::handlers, so that
+// a helper copying a few bytes after a `pa < GUEST_RAM_SIZE` check stays in
+// bounds (the fastmem window has its committed gap there).
+static constexpr uint32_t RAM_TAIL_SLACK = 0x1000u;
+
 // Guest page geometry (4 KB pages, standard x86).
 static constexpr uint32_t GUEST_PAGE_SIZE = 0x1000u;
 static constexpr uint32_t GUEST_PAGE_MASK = ~(GUEST_PAGE_SIZE - 1u); // 0xFFFFF000

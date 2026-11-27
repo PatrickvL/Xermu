@@ -53,7 +53,7 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
         pa = translate_va(desc_off, false);
         if (pa == ~0u) return 0;
     }
-    if (pa + 8 <= GUEST_RAM_SIZE) {
+    if (in_ram(pa, 8)) {
         memcpy(desc, ram + pa, 8);
     } else if (ctx.mmio) {
         for (int i = 0; i < 8; ++i)
@@ -262,7 +262,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
-            if (pa + 6 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 6)) {
                 memcpy(&ctx.gdtr_limit, ram + pa, 2);
                 memcpy(&ctx.gdtr_base,  ram + pa + 2, 4);
             } else if (ctx.mmio) {
@@ -282,7 +282,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
-            if (pa + 6 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 6)) {
                 memcpy(&ctx.idtr_limit, ram + pa, 2);
                 memcpy(&ctx.idtr_base,  ram + pa + 2, 4);
             } else if (ctx.mmio) {
@@ -308,7 +308,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
-            if (pa + 2 <= GUEST_RAM_SIZE)
+            if (in_ram(pa, 2))
                 memcpy(&sel, ram + pa, 2);
             else if (ctx.mmio)
                 sel = (uint16_t)ctx.mmio->read(pa, 2);
@@ -332,7 +332,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
-            if (pa + 2 <= GUEST_RAM_SIZE)
+            if (in_ram(pa, 2))
                 memcpy(&sel, ram + pa, 2);
             else if (ctx.mmio)
                 sel = (uint16_t)ctx.mmio->read(pa, 2);
@@ -355,7 +355,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa + 2 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 2)) {
                 uint16_t v = ctx.ldtr_sel;
                 memcpy(ram + pa, &v, 2);
             } else if (ctx.mmio) {
@@ -379,7 +379,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa + 2 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 2)) {
                 uint16_t v = ctx.tr_sel;
                 memcpy(ram + pa, &v, 2);
             } else if (ctx.mmio) {
@@ -399,7 +399,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa + 6 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 6)) {
                 memcpy(ram + pa, &ctx.gdtr_limit, 2);
                 memcpy(ram + pa + 2, &ctx.gdtr_base, 4);
             } else if (ctx.mmio) {
@@ -420,7 +420,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa + 6 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 6)) {
                 memcpy(ram + pa, &ctx.idtr_limit, 2);
                 memcpy(ram + pa + 2, &ctx.idtr_base, 4);
             } else if (ctx.mmio) {
@@ -826,7 +826,7 @@ void Executor::handle_privileged() {
             // Read 6 bytes: 4-byte offset + 2-byte selector
             uint32_t offset = 0;
             uint16_t sel    = 0;
-            if (pa + 6 <= GUEST_RAM_SIZE) {
+            if (in_ram(pa, 6)) {
                 memcpy(&offset, ram + pa, 4);
                 memcpy(&sel,    ram + pa + 4, 2);
             } else if (ctx.mmio) {
