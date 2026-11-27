@@ -66,9 +66,14 @@ void test_basic_run() {
     check(r.eax == 42 && r.ebx == 50, "register results");
 }
 
-void test_mmio_and_io() {
-    std::printf("MMIO and port I/O\n");
-    xermu::Cpu cpu;
+const char* name(xermu::MemoryMode mode) {
+    return mode == xermu::MemoryMode::handlers ? "handlers" : "fastmem";
+}
+
+void test_mmio_and_io(xermu::MemoryMode mode) {
+    std::printf("MMIO and port I/O (%s)\n", name(mode));
+    xermu::Cpu cpu({mode});
+    check(cpu.memory_mode() == mode, "requested memory mode is in effect");
     Device dev;
     cpu.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &dev);
     cpu.add_io(0x80, 4, port_read, port_write, &dev);
@@ -103,9 +108,9 @@ void test_virtual_access() {
     check(std::memcmp(cpu.ram() + 0x2000, msg, sizeof msg) == 0, "ram() is guest physical 0");
 }
 
-void test_request_exit() {
-    std::printf("request_exit from another thread\n");
-    xermu::Cpu cpu;
+void test_request_exit(xermu::MemoryMode mode) {
+    std::printf("request_exit from another thread (%s)\n", name(mode));
+    xermu::Cpu cpu({mode});
     start(cpu, { 0x40, 0xEB, 0xFD });  // l: inc eax ; jmp l
     std::thread stopper([&] {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -117,9 +122,9 @@ void test_request_exit() {
     check(cpu.registers().eax > 0, "the loop ran");
 }
 
-void test_two_cpus() {
-    std::printf("two CPUs side by side\n");
-    xermu::Cpu a, b;
+void test_two_cpus(xermu::MemoryMode mode) {
+    std::printf("two CPUs side by side (%s)\n", name(mode));
+    xermu::Cpu a({mode}), b({mode});
     Device da, db;
     a.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &da);
     b.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &db);
@@ -140,10 +145,12 @@ void test_two_cpus() {
 
 int main() {
     test_basic_run();
-    test_mmio_and_io();
     test_virtual_access();
-    test_request_exit();
-    test_two_cpus();
+    for (auto mode : {xermu::MemoryMode::fastmem, xermu::MemoryMode::handlers}) {
+        test_mmio_and_io(mode);
+        test_request_exit(mode);
+        test_two_cpus(mode);
+    }
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
                 g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

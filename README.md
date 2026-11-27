@@ -297,8 +297,14 @@ add_subdirectory(external/Xermu)
 target_link_libraries(my_emulator PRIVATE xermu_cpu)
 ```
 
+`xermu::Config` selects the memory mode: `fastmem` (default; guest RAM and
+MMIO in one host address window, MMIO handled through host page faults) or
+`handlers` (every guest access calls into the core; no address-space tricks,
+slower).  Xbox-specific behaviour (RAM aliases in page walks, spin-loop
+heuristics) is off unless `Config::xbox` is set.
+
 ```cpp
-xermu::Cpu cpu;
+xermu::Cpu cpu({xermu::MemoryMode::handlers});
 cpu.add_mmio(0xFE000000, 0x1000, my_read, my_write, &my_device);
 cpu.load(0x1000, code, code_size);
 xermu::Registers r = cpu.registers();

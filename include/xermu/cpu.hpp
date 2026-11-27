@@ -45,6 +45,26 @@ struct Registers {
     uint32_t fs_base, gs_base;
 };
 
+enum class MemoryMode {
+    // Guest RAM, its aliases and MMIO share one host address window: RAM
+    // accesses are single host instructions, MMIO accesses fault once and are
+    // patched into callback calls.  Needs a free 4 GB (or 320 MB) range of
+    // host address space; falls back to `handlers` if there is none.
+    fastmem,
+    // Every guest memory access calls into the core, which serves RAM
+    // directly and everything else through the MMIO callbacks.  No host
+    // address-space tricks; slower.
+    handlers,
+};
+
+struct Config {
+    MemoryMode memory = MemoryMode::fastmem;
+    // Original Xbox behaviour: physical RAM aliases at 0x80000000 and
+    // 0xF0000000 in page walks, and spin-loop heuristics that fast-forward
+    // delay loops.  Leave off for any other machine.
+    bool xbox = false;
+};
+
 enum class StopReason {
     halted,          // the guest cannot continue (HLT with nothing to wake
                      // it, #UD, untranslatable code)
@@ -56,10 +76,13 @@ class Cpu {
 public:
     // Sets up guest RAM, the code cache and the host fault handler.
     // Throws std::runtime_error if the host cannot provide them.
-    Cpu();
+    explicit Cpu(const Config& config = {});
     ~Cpu();
     Cpu(const Cpu&) = delete;
     Cpu& operator=(const Cpu&) = delete;
+
+    // The memory mode in effect (fastmem may have fallen back to handlers).
+    MemoryMode memory_mode() const;
 
     // Guest physical RAM, starting at physical address 0.
     uint8_t* ram();

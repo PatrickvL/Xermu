@@ -12,15 +12,23 @@ struct Cpu::Impl {
     MmioMap  mmio;
     Executor exec;
 
-    Impl() {
+    explicit Impl(const Config& config) {
+        exec.memory_mode = config.memory == xermu::MemoryMode::handlers
+                         ? ::MemoryMode::handlers : ::MemoryMode::fastmem;
+        exec.xbox = config.xbox;
         if (!exec.init(&mmio))
             throw std::runtime_error("xermu: could not set up guest memory or the code cache");
     }
     ~Impl() { exec.destroy(); }
 };
 
-Cpu::Cpu() : impl_(std::make_unique<Impl>()) {}
+Cpu::Cpu(const Config& config) : impl_(std::make_unique<Impl>(config)) {}
 Cpu::~Cpu() = default;
+
+MemoryMode Cpu::memory_mode() const {
+    return impl_->exec.memory_mode == ::MemoryMode::handlers
+         ? MemoryMode::handlers : MemoryMode::fastmem;
+}
 
 uint8_t* Cpu::ram()            { return impl_->exec.ram; }
 size_t   Cpu::ram_size() const { return GUEST_RAM_SIZE; }
