@@ -120,20 +120,35 @@ bool emit_handler_lea(Emitter& e, const ZydisDecodedInstruction& insn,
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
     if (ops[1].type != ZYDIS_OPERAND_TYPE_MEMORY)   return false;
 
+    // 32-bit destination, or 16-bit (LEA r16: the low word of the address).
     uint8_t dst_enc = 0;
-    if (!reg32_enc(ops[0].reg.value, dst_enc)) return false;
+    bool word = false;
+    const ZydisRegister dst = ops[0].reg.value;
+    if (dst >= ZYDIS_REGISTER_AX && dst <= ZYDIS_REGISTER_DI) {
+        dst_enc = uint8_t(dst - ZYDIS_REGISTER_AX);
+        word = true;
+    } else if (!reg32_enc(dst, dst_enc)) {
+        return false;
+    }
 
     if (!emit_ea_to_r14(e, ops[1])) return false;
 
-    // Special case: LEA ESP, [...] â†’ store R14D to ctx->gp[GP_ESP]
+    if (word) {
+        e.emit8(0x66);  // operand size: 16 bits
+        if (dst_enc == GP_ESP)  // MOV word [R13 + gp(ESP)], R14W
+            x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::R14d);
+        else                    // MOV r16, R14W
+            x64::mov(e, x64::Gpr{x64::Reg(dst_enc), false}, x64::R14d);
+        return true;
+    }
+
+    // Special case: LEA ESP, [...] → store R14D to ctx->gp[GP_ESP]
     if (dst_enc == GP_ESP) {
         emit_store_r14_to_esp(e);
         return true;
     }
 
-    // MOV dst_reg, R14D:  REX=0x44 (REX.R for R14), 0x89, ModRM=0xC0|dst
-    e.emit8(0x44); e.emit8(0x89);
-    e.emit8(uint8_t(0xC0u | (6u << 3) | dst_enc)); // mod=11 reg=R14&7=6 rm=dst
+    x64::mov(e, x64::Gpr{x64::Reg(dst_enc), false}, x64::R14d);  // MOV dst, R14D
     return true;
 }
 
@@ -467,10 +482,10 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     // No flag save around the instruction: it defines (or, like ADC/SBB,
     // reads and defines) the guest flags itself, and every check and helper
     // call around it preserves them.
-    uint32_t insn_start = (uint32_t)e.pos;
-    if (!emit_rewrite_mem_to_fastmem(e, insn, raw, esp_in_reg)) return false;
+    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
+    if (site < 0) return false;
     if (esp_is_dst_mem) emit_store_r8_to_esp(e);
-    e.add_mem_site(insn_start, e.fault_eip);
+    e.add_mem_site((uint32_t)site, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
@@ -525,10 +540,10 @@ bool emit_handler_flagmem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (esp_in_reg) emit_load_esp_to_r8(e);
 
     // SETcc/CMOVcc mem MMIO is not patchable; VEH will log and crash.
-    uint32_t insn_start = (uint32_t)e.pos;
-    if (!emit_rewrite_mem_to_fastmem(e, insn, raw, esp_in_reg)) return false;
+    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
+    if (site < 0) return false;
     if (esp_in_reg) emit_store_r8_to_esp(e);
-    e.add_mem_site(insn_start, e.fault_eip);
+    e.add_mem_site((uint32_t)site, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
@@ -594,9 +609,9 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
     // TEST defines the guest flags; nothing around it clobbers them.
-    uint32_t insn_start = (uint32_t)e.pos;
-    if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
-    e.add_mem_site(insn_start, e.fault_eip);
+    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw);
+    if (site < 0) return false;
+    e.add_mem_site((uint32_t)site, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
@@ -1038,9 +1053,9 @@ bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     // Also used for unclassified memory instructions, some of which write
     // flags (e.g. CMPXCHG8B): never save/restore flags around the rewrite.
-    uint32_t insn_start = (uint32_t)e.pos;
-    if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
-    e.add_mem_site(insn_start, e.fault_eip);
+    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw);
+    if (site < 0) return false;
+    e.add_mem_site((uint32_t)site, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
@@ -1280,8 +1295,11 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             uint32_t tested = 0, written = 0;
             if (insn.cpu_flags) {
                 tested  = insn.cpu_flags->tested;
+                // Not `undefined`: real CPUs often leave such flags unchanged
+                // (BT* keeps OF/SF/AF/PF, for example), so the value from
+                // before may still be what a later instruction sees.
                 written = insn.cpu_flags->modified | insn.cpu_flags->set_0 |
-                          insn.cpu_flags->set_1    | insn.cpu_flags->undefined;
+                          insn.cpu_flags->set_1;
             }
             // Shifts and rotates leave every flag unchanged when the masked
             // count is 0, which a CL count may be at run time: then they do

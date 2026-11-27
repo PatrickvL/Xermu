@@ -540,12 +540,41 @@ apply_segment:
 //   4. Emit new ModRM: mod=00, reg=original, rm=100 (SIB follows)
 //   5. Emit SIB = 0x34 (base=R12, index=R14, scale=1)
 //   6. Copy any immediate bytes
+//
+// AH/CH/DH/BH cannot be encoded together with a REX prefix (they would
+// become SPL/BPL/SIL/DIL).  Instructions naming one address memory through
+// RSI instead, with the guest ESI parked in R11 (none of these instructions
+// uses ESI, and R14 still holds the offset for the fault handler):
+//
+//   MOV R11, RSI;  LEA RSI, [R12+R14];  <op> ..., [RSI];  MOV RSI, R11
+//
+// Returns the offset of the instruction that accesses memory (for
+// add_mem_site), or -1 if the instruction cannot be rewritten.
 // ---------------------------------------------------------------------------
 
-inline bool emit_rewrite_mem_to_fastmem(Emitter& e,
-                                         const ZydisDecodedInstruction& insn,
-                                         const uint8_t* raw,
-                                         bool esp_in_r8 = false) {
+inline bool names_high_byte_reg(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    for (int i = 0; ops && i < (int)insn.operand_count_visible; ++i) {
+        if (ops[i].type != ZYDIS_OPERAND_TYPE_REGISTER) continue;
+        const ZydisRegister r = ops[i].reg.value;
+        if (r == ZYDIS_REGISTER_AH || r == ZYDIS_REGISTER_CH ||
+            r == ZYDIS_REGISTER_DH || r == ZYDIS_REGISTER_BH)
+            return true;
+    }
+    return false;
+}
+
+inline int64_t emit_rewrite_mem_to_fastmem(Emitter& e,
+                                            const ZydisDecodedInstruction& insn,
+                                            const ZydisDecodedOperand* ops,
+                                            const uint8_t* raw,
+                                            bool esp_in_r8 = false) {
+    const bool via_rsi = names_high_byte_reg(insn, ops);
+    if (via_rsi) {
+        x64::mov(e, x64::R11, x64::RSI);
+        x64::lea(e, x64::RSI, x64::mem(x64::R12, x64::R14, 1));
+    }
+    const int64_t site = (int64_t)e.pos;
+
     // 1. Copy legacy prefixes (skip address-size, segment overrides, REX)
     for (uint8_t i = 0; i < insn.raw.prefix_count; ++i) {
         uint8_t val = insn.raw.prefixes[i].value;
@@ -561,7 +590,7 @@ inline bool emit_rewrite_mem_to_fastmem(Emitter& e,
 
     // 2. Emit REX: 0x43 = REX.X(R14)+REX.B(R12)
     //    When esp_in_r8: 0x47 = REX.R(R8)+REX.X(R14)+REX.B(R12)
-    e.emit8(esp_in_r8 ? 0x47u : 0x43u);
+    if (!via_rsi) e.emit8(esp_in_r8 ? 0x47u : 0x43u);
 
     // 3. Emit opcode escape bytes + opcode
     switch (insn.opcode_map) {
@@ -569,17 +598,20 @@ inline bool emit_rewrite_mem_to_fastmem(Emitter& e,
     case ZYDIS_OPCODE_MAP_0F:     e.emit8(0x0F); break;
     case ZYDIS_OPCODE_MAP_0F38:   e.emit8(0x0F); e.emit8(0x38); break;
     case ZYDIS_OPCODE_MAP_0F3A:   e.emit8(0x0F); e.emit8(0x3A); break;
-    default: return false; // VEX/EVEX/XOP not supported
+    default: return -1; // VEX/EVEX/XOP not supported
     }
     e.emit8(insn.opcode);
 
-    // 4. New ModRM: mod=00, reg field, rm=100 (SIB follows)
+    // 4./5. ModRM (+SIB): [R12+R14] = mod=00 rm=100, SIB 0x34 (scale=0,
+    //    index=R14, base=R12); or [RSI] = mod=00 rm=110.
     //    When esp_in_r8: reg=0 (R8 low bits) instead of original reg field (4=RSP)
     uint8_t reg = esp_in_r8 ? 0u : insn.raw.modrm.reg;
-    e.emit8(uint8_t((reg << 3) | 0x04));
-
-    // 5. SIB: scale=0, index=R14(110), base=R12(100) = 0x34
-    e.emit8(0x34);
+    if (via_rsi) {
+        e.emit8(uint8_t((reg << 3) | 0x06));
+    } else {
+        e.emit8(uint8_t((reg << 3) | 0x04));
+        e.emit8(0x34);
+    }
 
     // 6. Displacement is absorbed into R14 — skip it.
 
@@ -590,7 +622,8 @@ inline bool emit_rewrite_mem_to_fastmem(Emitter& e,
         }
     }
 
-    return true;
+    if (via_rsi) x64::mov(e, x64::RSI, x64::R11);
+    return site;
 }
 
 // JMP rel32
