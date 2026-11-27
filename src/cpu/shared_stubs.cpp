@@ -44,8 +44,10 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         x64::alu(e, x64::Alu::sub, x64::RSP, 8);
 #endif
         x64::cld(e);  // C code requires DF = 0 (POPFQ below restores it)
+        emit_spill_xmm(e);  // guest SSE state survives the call
         x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)fn);
         x64::call(e, x64::RAX);
+        emit_reload_xmm(e);
 #ifdef _WIN32
         x64::alu(e, x64::Alu::add, x64::RSP, 40);
 #else

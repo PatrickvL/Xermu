@@ -165,6 +165,10 @@ struct alignas(16) GuestContext {
     // fault handler attribute a fault in a C helper to the calling trace.
     uint64_t  jit_call_rsp = 0;
 
+    // Guest XMM0-7 while JIT code calls into C (all are caller-saved in
+    // the System V ABI, XMM0-5 on Windows).
+    alignas(16) uint8_t xmm_spill[8 * 16] = {};
+
     // Indirect branch cache (generic machines): dynamic exits (RET, JMP/CALL
     // through a register or memory) jump to `indirect_exit`, which looks the
     // target up in `ibtc` and jumps straight to its trace.

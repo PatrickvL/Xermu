@@ -220,6 +220,17 @@ template <class Sink> void mov_byte(Sink& s, const Mem& dst, Gpr src) {   // 88 
     detail::modrm_mem(s, src.code(), dst);
 }
 
+// ---- SSE ------------------------------------------------------------------------
+
+// MOVUPS [mem], xmm  (0F 11 /r)  and  MOVUPS xmm, [mem]  (0F 10 /r);
+// `xmm` is the register number (0-15).
+template <class Sink> void movups(Sink& s, const Mem& dst, uint8_t xmm) {
+    detail::op_mem(s, false, 0x11, xmm, dst, /*two_byte=*/true);
+}
+template <class Sink> void movups(Sink& s, uint8_t xmm, const Mem& src) {
+    detail::op_mem(s, false, 0x10, xmm, src, /*two_byte=*/true);
+}
+
 // ---- stack and calls ------------------------------------------------------------
 
 template <class Sink> void push(Sink& s, Gpr r) {                  // 50+r (64-bit)

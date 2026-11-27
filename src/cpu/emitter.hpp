@@ -646,6 +646,37 @@ inline void emit_fastmem_store_imm8(Emitter& e, uint8_t imm) {
 inline void emit_save_flags(Emitter& e);
 inline void emit_restore_flags(Emitter& e);
 
+// Save / restore the guest's XMM0-7 around a call into C.
+inline void emit_spill_xmm(Emitter& e) {
+    for (uint8_t i = 0; i < 8; ++i)
+        x64::movups(e, x64::mem(x64::R13, int32_t(offsetof(GuestContext, xmm_spill) + 16 * i)), i);
+}
+inline void emit_reload_xmm(Emitter& e) {
+    for (uint8_t i = 0; i < 8; ++i)
+        x64::movups(e, i, x64::mem(x64::R13, int32_t(offsetof(GuestContext, xmm_spill) + 16 * i)));
+}
+
+inline void emit_call_abs(Emitter& e, const void* target);
+
+// After a C helper that may raise #PF (it sets ctx->stop_reason): leave the
+// trace at the instruction, which the run loop restarts after delivering
+// #PF.  Needs the guest registers in host registers, the guest's flags in
+// RFLAGS and RSP balanced.  Leaves the flags alone:
+//     mov r9, rcx ; mov ecx, [r13+stop_reason] ; jrcxz ok
+//     mov rcx, r9 ; mov dword [r13+next_eip], fault_eip ; ret
+//   ok: mov rcx, r9
+inline void emit_helper_fault_check(Emitter& e) {
+    x64::mov(e, x64::R9, x64::RCX);
+    x64::mov(e, x64::ECX, x64::mem(x64::R13, CTX_STOP_REASON));
+    x64::jrcxz(e);
+    uint8_t* ok = e.cur() - 1;
+    x64::mov(e, x64::RCX, x64::R9);
+    x64::mov_imm32(e, x64::mem(x64::R13, CTX_NEXT_EIP), e.fault_eip);
+    x64::ret(e);
+    *ok = uint8_t(e.cur() - ok - 1);
+    x64::mov(e, x64::RCX, x64::R9);
+}
+
 inline void emit_call_abs(Emitter& e, const void* target) {
     // C code requires DF = 0, but the guest may have set it (STD) and may
     // still need it after the call, even where its status flags are dead.
@@ -656,9 +687,11 @@ inline void emit_call_abs(Emitter& e, const void* target) {
 #ifdef _WIN32
     x64::alu(e, x64::Alu::sub, x64::RSP, 0x20);  // shadow space
 #endif
+    emit_spill_xmm(e);                           // guest SSE state survives the call
     x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)target);
     x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_call_rsp)), x64::RSP);
     x64::call(e, x64::RAX);
+    emit_reload_xmm(e);
 #ifdef _WIN32
     x64::alu(e, x64::Alu::add, x64::RSP, 0x20);
 #endif

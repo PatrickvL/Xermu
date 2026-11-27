@@ -18,6 +18,7 @@
 
 #include "trace_builder.hpp"
 #include "executor.hpp"
+#include <algorithm>
 #include <cstring>
 
 extern "C" {
@@ -258,80 +259,64 @@ fault_np:
 }
 
 // ---------------------------------------------------------------------------
-// Guest memory access helpers (paging + MMIO aware).
+// Guest memory from C helpers.
+//
+// Accesses are split at page boundaries and go to RAM or MMIO per piece; all
+// pages are translated before anything is written, so a faulting access
+// changes nothing.  A #PF sets CR2, the error code and
+// StopReason::page_fault and returns false: the helper then leaves the guest
+// registers unchanged (REP string instructions keep the iterations already
+// done), and the JIT code that called it leaves the trace at the
+// instruction (emit_helper_fault_check), which the run loop restarts after
+// delivering #PF.
 // ---------------------------------------------------------------------------
 
-// Translate a guest address to PA if paging is enabled, otherwise pass through.
-// Returns ~0u on fault (caller must check).
-// Always clears stop_reason so it doesn't leak into subsequent
-// emit_translate_r14 checks in JIT code.
-static inline uint32_t guest_translate(GuestContext* ctx, uint32_t addr, bool is_write) {
-    if (ctx->cr0 & 0x80000000u) {
-        uint32_t pa = translate_va_jit(ctx, addr, is_write ? 1 : 0);
-        // Always clear stop_reason — C helpers handle faults via ~0u.
-        // If we leave StopReason::page_fault set, the next emit_translate_r14
-        // check in JIT code will see a stale fault and mis-fire.
-        ctx->stop_reason = StopReason::none;
-        return pa;
+static bool guest_rw(GuestContext* ctx, uint32_t va, void* buf, uint32_t size, bool write) {
+    const bool paging = (ctx->cr0 & 0x80000000u) != 0;
+    const uint32_t first = std::min<uint32_t>(size, GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1)));
+    uint32_t pa1 = va, pa2 = va + first;
+    if (paging) {
+        pa1 = translate_va_jit(ctx, va, write);
+        if (ctx->stop_reason != StopReason::none) return false;
+        if (first < size) {
+            pa2 = translate_va_jit(ctx, va + first, write);
+            if (ctx->stop_reason != StopReason::none) return false;
+        }
     }
-    return addr;
+    auto* p = static_cast<uint8_t*>(buf);
+    if (write) {
+        phys_copy_out(ctx, pa1, p, first);
+        if (first < size) phys_copy_out(ctx, pa2, p + first, size - first);
+    } else {
+        phys_copy_in(ctx, pa1, p, first);
+        if (first < size) phys_copy_in(ctx, pa2, p + first, size - first);
+    }
+    return true;
 }
 
-static inline uint32_t guest_read(GuestContext* ctx, uint32_t addr, uint32_t size) {
-    uint32_t pa = guest_translate(ctx, addr, false);
-    if (pa == ~0u) return 0;  // fault — stop_reason already set
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        uint32_t v = 0;
-        memcpy(&v, base + pa, size);
-        return v;
-    }
-    return ctx->mmio ? ctx->mmio->read(pa, size) : 0xFFFFFFFFu;
+static bool guest_read(GuestContext* ctx, uint32_t va, uint32_t& value, uint32_t size = 4) {
+    value = 0;
+    return guest_rw(ctx, va, &value, size, false);
 }
-
-static inline void guest_write(GuestContext* ctx, uint32_t addr, uint32_t val, uint32_t size) {
-    uint32_t pa = guest_translate(ctx, addr, true);
-    if (pa == ~0u) return;  // fault — stop_reason already set
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        memcpy(base + pa, &val, size);
-        return;
-    }
-    if (ctx->mmio) ctx->mmio->write(pa, val, size);
+static bool guest_write(GuestContext* ctx, uint32_t va, uint32_t value, uint32_t size = 4) {
+    return guest_rw(ctx, va, &value, size, true);
 }
-
-// ---------------------------------------------------------------------------
-// PUSHFD / POPFD helpers.
-// ---------------------------------------------------------------------------
 
 void pushfd_helper(GuestContext* ctx, uint32_t eflags_val) {
-    // Merge guest virtual_if into the host EFLAGS value so that the
-    // correct IF bit is saved on the guest stack (the host always runs
-    // with IF=1 in user-mode, which doesn't reflect the guest state).
+    // The guest's IF is virtual (the host always runs with IF = 1).
     eflags_val = (eflags_val & ~0x200u) | (ctx->virtual_if ? 0x200u : 0u);
-    uint32_t esp = ctx->gp[GP_ESP] - 4;
-    ctx->gp[GP_ESP] = esp;
-    uint32_t pa = guest_translate(ctx, esp, true);
-    if (pa == ~0u) return;  // fault
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        memcpy(base + pa, &eflags_val, 4);
-    }
+    const uint32_t esp = ctx->gp[GP_ESP] - 4;
+    if (guest_write(ctx, esp, eflags_val)) ctx->gp[GP_ESP] = esp;
 }
 
 uint32_t popfd_helper(GuestContext* ctx) {
-    uint32_t esp = ctx->gp[GP_ESP];
-    ctx->gp[GP_ESP] = esp + 4;
-    uint32_t pa = guest_translate(ctx, esp, false);
-    if (pa == ~0u) return 0;  // fault
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        uint32_t v; memcpy(&v, base + pa, 4);
-        // Restore guest virtual_if from the IF bit in the popped EFLAGS.
-        ctx->virtual_if = (v & 0x200u) != 0;
-        return v;
-    }
-    return 0;
+    uint32_t v;
+    if (!guest_read(ctx, ctx->gp[GP_ESP], v)) return 0;
+    ctx->gp[GP_ESP] += 4;
+    ctx->virtual_if = (v & 0x200u) != 0;  // the guest's IF is virtual
+    // The value goes into host RFLAGS: no TF (host single-step) or AC
+    // (host alignment checks).
+    return v & ~(0x100u | 0x40000u);
 }
 
 // ---------------------------------------------------------------------------
@@ -339,24 +324,13 @@ uint32_t popfd_helper(GuestContext* ctx) {
 // ---------------------------------------------------------------------------
 
 uint32_t read_guest_mem32(GuestContext* ctx, uint32_t addr) {
-    uint32_t pa = guest_translate(ctx, addr, false);
-    if (pa == ~0u) return 0;  // fault
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        uint32_t v; memcpy(&v, base + pa, 4); return v;
-    }
-    return ctx->mmio ? ctx->mmio->read(pa, 4) : MmioMap::BUS_FLOAT;
+    uint32_t v;
+    guest_read(ctx, addr, v);
+    return v;
 }
 
 void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
-    uint32_t pa = guest_translate(ctx, addr, true);
-    if (pa == ~0u) return;  // fault
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        memcpy(base + pa, &val, 4);
-        return;
-    }
-    if (ctx->mmio) ctx->mmio->write(pa, val, 4);
+    guest_write(ctx, addr, val);
 }
 
 // ---------------------------------------------------------------------------
@@ -364,26 +338,22 @@ void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
 // ---------------------------------------------------------------------------
 
 uint32_t call_mem_helper(GuestContext* ctx, uint32_t va, uint32_t retaddr) {
-    // va is the virtual address of the call target pointer.
-    // Translate VA->PA internally (same as read_guest_mem32).
-    uint32_t target = read_guest_mem32(ctx, va);
-    uint32_t esp = ctx->gp[GP_ESP] - 4;
+    // va is the (virtual) address of the call target pointer.
+    uint32_t target;
+    const uint32_t esp = ctx->gp[GP_ESP] - 4;
+    if (!guest_read(ctx, va, target) || !guest_write(ctx, esp, retaddr)) return 0;
     ctx->gp[GP_ESP] = esp;
-    write_guest_mem32(ctx, esp, retaddr);
     return target;
 }
 
 void push_esp_helper(GuestContext* ctx) {
-    uint32_t old_esp = ctx->gp[GP_ESP];
-    uint32_t new_esp = old_esp - 4;
-    ctx->gp[GP_ESP] = new_esp;
-    write_guest_mem32(ctx, new_esp, old_esp);
+    const uint32_t old_esp = ctx->gp[GP_ESP];
+    if (guest_write(ctx, old_esp - 4, old_esp)) ctx->gp[GP_ESP] = old_esp - 4;
 }
 
 void pop_esp_helper(GuestContext* ctx) {
-    uint32_t old_esp = ctx->gp[GP_ESP];
-    uint32_t val = read_guest_mem32(ctx, old_esp);
-    ctx->gp[GP_ESP] = val;
+    uint32_t val;
+    if (guest_read(ctx, ctx->gp[GP_ESP], val)) ctx->gp[GP_ESP] = val;
 }
 
 // ---------------------------------------------------------------------------
@@ -391,34 +361,19 @@ void pop_esp_helper(GuestContext* ctx) {
 // ---------------------------------------------------------------------------
 
 void pushad_helper(GuestContext* ctx) {
-    uint32_t orig_esp = ctx->gp[GP_ESP];
-    uint32_t esp = orig_esp;
-    static constexpr int order[] = { GP_EAX, GP_ECX, GP_EDX, GP_EBX };
-    for (int i : order) {
-        esp -= 4;
-        write_guest_mem32(ctx, esp, ctx->gp[i]);
-    }
-    esp -= 4;
-    write_guest_mem32(ctx, esp, orig_esp); // push original ESP
-    static constexpr int order2[] = { GP_EBP, GP_ESI, GP_EDI };
-    for (int i : order2) {
-        esp -= 4;
-        write_guest_mem32(ctx, esp, ctx->gp[i]);
-    }
-    ctx->gp[GP_ESP] = esp;
+    // EAX ECX EDX EBX (original) ESP EBP ESI EDI, at decreasing addresses.
+    uint32_t frame[8];
+    for (int i = 0; i < 8; ++i) frame[7 - i] = ctx->gp[i];
+    const uint32_t esp = ctx->gp[GP_ESP] - 32;
+    if (guest_rw(ctx, esp, frame, 32, true)) ctx->gp[GP_ESP] = esp;
 }
 
 void popad_helper(GuestContext* ctx) {
-    uint32_t esp = ctx->gp[GP_ESP];
-    ctx->gp[GP_EDI] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_ESI] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_EBP] = read_guest_mem32(ctx, esp); esp += 4;
-    esp += 4; // skip ESP slot
-    ctx->gp[GP_EBX] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_EDX] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_ECX] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_EAX] = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_ESP] = esp;
+    uint32_t frame[8];
+    if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 32, false)) return;
+    for (int i = 0; i < 8; ++i)
+        if (i != GP_ESP) ctx->gp[i] = frame[7 - i];  // the saved ESP is skipped
+    ctx->gp[GP_ESP] += 32;
 }
 
 // ---------------------------------------------------------------------------
@@ -426,73 +381,56 @@ void popad_helper(GuestContext* ctx) {
 // ---------------------------------------------------------------------------
 
 void enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting) {
-    nesting &= 0x1F; // mask to 0..31
-
-    // Step 1: PUSH EBP
+    nesting &= 0x1F;
     uint32_t esp = ctx->gp[GP_ESP] - 4;
-    write_guest_mem32(ctx, esp, ctx->gp[GP_EBP]);
-    uint32_t frame_ptr = esp;
-
-    // Step 2: higher nesting levels push previous frame pointers
+    uint32_t ebp = ctx->gp[GP_EBP];
+    if (!guest_write(ctx, esp, ebp)) return;                     // PUSH EBP
+    const uint32_t frame_ptr = esp;
     if (nesting > 0) {
-        for (uint32_t i = 1; i < nesting; ++i) {
-            ctx->gp[GP_EBP] -= 4;
+        for (uint32_t i = 1; i < nesting; ++i) {                 // outer frame pointers
+            ebp -= 4;
             esp -= 4;
-            write_guest_mem32(ctx, esp, read_guest_mem32(ctx, ctx->gp[GP_EBP]));
+            uint32_t v;
+            if (!guest_read(ctx, ebp, v) || !guest_write(ctx, esp, v)) return;
         }
         esp -= 4;
-        write_guest_mem32(ctx, esp, frame_ptr);
+        if (!guest_write(ctx, esp, frame_ptr)) return;
     }
-
-    // Step 3: MOV EBP, frame_ptr; SUB ESP, alloc_size
     ctx->gp[GP_EBP] = frame_ptr;
     ctx->gp[GP_ESP] = esp - alloc_size;
 }
 
 // ---------------------------------------------------------------------------
-// XLATB helper: AL = byte at [EBX + zero_extend(AL)].
+// XLATB helper: AL = byte at [EBX + zero_extend(AL)], merged into ctx.
 // ---------------------------------------------------------------------------
 
-uint32_t xlatb_helper(GuestContext* ctx) {
-    uint32_t ea = ctx->gp[GP_EBX] + (ctx->gp[GP_EAX] & 0xFF);
-    uint32_t pa = guest_translate(ctx, ea, false);
-    if (pa == ~0u) return 0;  // fault
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        return base[pa];
-    }
-    return ctx->mmio ? ctx->mmio->read(pa, 1) : 0xFF;
+void xlatb_helper(GuestContext* ctx) {
+    uint32_t v;
+    if (guest_read(ctx, ctx->gp[GP_EBX] + (ctx->gp[GP_EAX] & 0xFF), v, 1))
+        ctx->gp[GP_EAX] = (ctx->gp[GP_EAX] & 0xFFFFFF00u) | v;
 }
 
 // ---------------------------------------------------------------------------
-// IRETD helper: pop EIP, CS, EFLAGS from guest stack.
+// IRETD / RETF helpers: pop EIP, CS (and EFLAGS) from the guest stack.
 // ---------------------------------------------------------------------------
 
 void iret_helper(GuestContext* ctx) {
-    uint32_t esp = ctx->gp[GP_ESP];
-    uint32_t new_eip    = read_guest_mem32(ctx, esp); esp += 4;
-    /* uint32_t cs = */    read_guest_mem32(ctx, esp); esp += 4; // ignored
-    uint32_t new_eflags = read_guest_mem32(ctx, esp); esp += 4;
-    ctx->gp[GP_ESP] = esp;
-    ctx->next_eip   = new_eip;
-    // Preserve only safe flags (mask out VM, IOPL, VIF, VIP, RF):
-    ctx->eflags = (new_eflags & 0x003F7FD5u) | 0x02u; // bit 1 always set
-    // Restore interrupt enable from the IF bit.
-    ctx->virtual_if = (new_eflags & 0x200u) != 0;
+    uint32_t frame[3];  // EIP, CS (ignored), EFLAGS
+    if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 12, false)) return;
+    ctx->gp[GP_ESP] += 12;
+    ctx->next_eip   = frame[0];
+    // Keep only safe flags (no VM, IOPL, VIF, VIP, RF); bit 1 is always set.
+    // and no TF/AC, which would act on the host (single-step, alignment).
+    ctx->eflags     = (frame[2] & 0x003F7FD5u & ~(0x100u | 0x40000u)) | 0x02u;
+    ctx->virtual_if = (frame[2] & 0x200u) != 0;
 }
 
-// ---------------------------------------------------------------------------
-// RETF helper: pop EIP and CS from guest stack (far return).
-// ---------------------------------------------------------------------------
-
 void retf_helper(GuestContext* ctx, uint32_t extra_pop) {
-    uint32_t esp = ctx->gp[GP_ESP];
-    uint32_t new_eip = read_guest_mem32(ctx, esp); esp += 4;
-    uint32_t new_cs  = read_guest_mem32(ctx, esp); esp += 4;
-    esp += extra_pop;  // RETF imm16
-    ctx->gp[GP_ESP] = esp;
-    ctx->next_eip   = new_eip;
-    ctx->cs_sel     = (uint16_t)new_cs;
+    uint32_t frame[2];  // EIP, CS
+    if (!guest_rw(ctx, ctx->gp[GP_ESP], frame, 8, false)) return;
+    ctx->gp[GP_ESP] += 8 + extra_pop;  // RETF imm16
+    ctx->next_eip    = frame[0];
+    ctx->cs_sel      = (uint16_t)frame[1];
 }
 
 // ---------------------------------------------------------------------------
@@ -521,83 +459,85 @@ static uint32_t compute_sub_flags(uint32_t a, uint32_t b, uint32_t elem_size) {
 
 static constexpr uint32_t ARITH_FLAGS_MASK = 0x8D5u; // CF|PF|AF|ZF|SF|OF
 
+// Each element is a separate access; on a #PF the iterations done so far
+// stay done (ESI/EDI/ECX updated), as on hardware, and the restarted
+// instruction continues from there.
 uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
+    const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& edi = ctx->gp[GP_EDI];
     uint32_t& ecx = ctx->gp[GP_ECX];
-
-    auto do_one = [&]() {
-        uint32_t val = guest_read(ctx, esi, elem_size);
-        guest_write(ctx, edi, val, elem_size);
-        esi += dir;
-        edi += dir;
+    auto one = [&] {
+        uint32_t v;
+        if (!guest_read(ctx, esi, v, elem_size) || !guest_write(ctx, edi, v, elem_size)) return false;
+        esi += dir; edi += dir;
+        return true;
     };
-    if (rep_mode == 0) do_one();
-    else while (ecx > 0) { do_one(); ecx--; }
+    if (rep_mode == 0) one();
+    else while (ecx > 0 && one()) --ecx;
     return eflags;
 }
 
 uint32_t string_stos_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
-    uint32_t eax = ctx->gp[GP_EAX];
+    const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
+    const uint32_t eax = ctx->gp[GP_EAX];
     uint32_t& edi = ctx->gp[GP_EDI];
     uint32_t& ecx = ctx->gp[GP_ECX];
-
-    auto do_one = [&]() {
-        guest_write(ctx, edi, eax, elem_size);
+    auto one = [&] {
+        if (!guest_write(ctx, edi, eax, elem_size)) return false;
         edi += dir;
+        return true;
     };
-    if (rep_mode == 0) do_one();
-    else while (ecx > 0) { do_one(); ecx--; }
+    if (rep_mode == 0) one();
+    else while (ecx > 0 && one()) --ecx;
     return eflags;
 }
 
 uint32_t string_lods_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
+    const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& eax = ctx->gp[GP_EAX];
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& ecx = ctx->gp[GP_ECX];
-
-    auto do_one = [&]() {
-        uint32_t val = guest_read(ctx, esi, elem_size);
+    auto one = [&] {
+        uint32_t v;
+        if (!guest_read(ctx, esi, v, elem_size)) return false;
         switch (elem_size) {
-        case 1: eax = (eax & 0xFFFFFF00u) | (val & 0xFF); break;
-        case 2: eax = (eax & 0xFFFF0000u) | (val & 0xFFFF); break;
-        case 4: eax = val; break;
+        case 1: eax = (eax & 0xFFFFFF00u) | v; break;
+        case 2: eax = (eax & 0xFFFF0000u) | v; break;
+        default: eax = v; break;
         }
         esi += dir;
+        return true;
     };
-    if (rep_mode == 0) do_one();
-    else while (ecx > 0) { do_one(); ecx--; }
+    if (rep_mode == 0) one();
+    else while (ecx > 0 && one()) --ecx;
     return eflags;
 }
 
 uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
+    const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& edi = ctx->gp[GP_EDI];
     uint32_t& ecx = ctx->gp[GP_ECX];
     uint32_t rf = eflags;
-
-    auto do_one = [&]() {
-        uint32_t s = guest_read(ctx, esi, elem_size);
-        uint32_t d = guest_read(ctx, edi, elem_size);
-        rf = (rf & ~ARITH_FLAGS_MASK) | compute_sub_flags(s, d, elem_size);
+    auto one = [&] {
+        uint32_t a, b;
+        if (!guest_read(ctx, esi, a, elem_size) || !guest_read(ctx, edi, b, elem_size)) return false;
+        rf = (rf & ~ARITH_FLAGS_MASK) | compute_sub_flags(a, b, elem_size);
         esi += dir; edi += dir;
+        return true;
     };
-
     if (rep_mode == 0) {
-        do_one();
+        one();
     } else {
-        while (ecx > 0) {
-            do_one(); ecx--;
-            if (rep_mode == 1 && !(rf & (1u<<6))) break; // REPE: stop if ZF=0
-            if (rep_mode == 2 &&  (rf & (1u<<6))) break; // REPNE: stop if ZF=1
+        while (ecx > 0 && one()) {
+            --ecx;
+            if (rep_mode == 1 && !(rf & (1u << 6))) break;  // REPE: stop if ZF = 0
+            if (rep_mode == 2 &&  (rf & (1u << 6))) break;  // REPNE: stop if ZF = 1
         }
     }
     return rf;
@@ -605,31 +545,26 @@ uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_scas_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
-    int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
-    uint32_t eax = ctx->gp[GP_EAX];
+    const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
+    const uint32_t eax = ctx->gp[GP_EAX];
     uint32_t& edi = ctx->gp[GP_EDI];
     uint32_t& ecx = ctx->gp[GP_ECX];
     uint32_t rf = eflags;
-
-    auto do_one = [&]() {
-        uint32_t d = guest_read(ctx, edi, elem_size);
-        uint32_t s = 0;
-        switch (elem_size) {
-        case 1: s = eax & 0xFFu;   break;
-        case 2: s = eax & 0xFFFFu; break;
-        case 4: s = eax;           break;
-        }
-        rf = (rf & ~ARITH_FLAGS_MASK) | compute_sub_flags(s, d, elem_size);
+    const uint32_t mask = elem_size == 1 ? 0xFFu : elem_size == 2 ? 0xFFFFu : 0xFFFFFFFFu;
+    auto one = [&] {
+        uint32_t d;
+        if (!guest_read(ctx, edi, d, elem_size)) return false;
+        rf = (rf & ~ARITH_FLAGS_MASK) | compute_sub_flags(eax & mask, d, elem_size);
         edi += dir;
+        return true;
     };
-
     if (rep_mode == 0) {
-        do_one();
+        one();
     } else {
-        while (ecx > 0) {
-            do_one(); ecx--;
-            if (rep_mode == 1 && !(rf & (1u<<6))) break; // REPE: stop if ZF=0
-            if (rep_mode == 2 &&  (rf & (1u<<6))) break; // REPNE: stop if ZF=1
+        while (ecx > 0 && one()) {
+            --ecx;
+            if (rep_mode == 1 && !(rf & (1u << 6))) break;  // REPE: stop if ZF = 0
+            if (rep_mode == 2 &&  (rf & (1u << 6))) break;  // REPNE: stop if ZF = 1
         }
     }
     return rf;

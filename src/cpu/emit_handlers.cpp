@@ -61,7 +61,7 @@ static bool emit_fastmem_dispatch_store_imm(Emitter& e,
 bool emit_handler_clean(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* ops, const uint8_t* raw,
                         GuestContext* /*ctx*/, bool /*save_flags*/) {
-    return emit_clean_insn(e, insn, ops, raw);
+    return emit_register_form(e, insn, ops, raw);
 }
 
 // ---------------------------------------------------------------------------
@@ -112,6 +112,9 @@ bool emit_handler_lea(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 
 
+static bool emit_alu_esp_reg(Emitter& e, const ZydisDecodedInstruction& insn,
+                             const ZydisDecodedOperand* ops, const uint8_t* raw);
+
 bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                           const ZydisDecodedOperand* ops, const uint8_t* raw,
                           GuestContext* /*ctx*/, bool save_flags) {
@@ -133,6 +136,10 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         bool src_esp = (insn.operand_count_visible >= 2 &&
                         ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER &&
                         ops[1].reg.value == ZYDIS_REGISTER_ESP);
+        // 16-bit SP: the general substitution (R14 stands in for ESP).
+        for (int i = 0; i < 2 && i < (int)insn.operand_count_visible; ++i)
+            if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER && ops[i].reg.value == ZYDIS_REGISTER_SP)
+                return emit_alu_esp_reg(e, insn, ops, raw);
         // MOV ESP, imm32 → store immediate to ctx->gp[GP_ESP]
         if (dst_esp && insn.operand_count_visible >= 2 &&
             ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
@@ -217,7 +224,7 @@ static bool emit_alu_esp_reg(Emitter& e,
     bool esp_is_dst = false;
     for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
         if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            ops[i].reg.value == ZYDIS_REGISTER_ESP &&
+            is_guest_sp(ops[i].reg.value) &&
             (ops[i].actions & ZYDIS_OPERAND_ACTION_WRITE))
             esp_is_dst = true;
     }
@@ -238,14 +245,16 @@ static bool emit_alu_esp_reg(Emitter& e,
 
     if (insn.mnemonic == ZYDIS_MNEMONIC_INC &&
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-        ops[0].reg.value == ZYDIS_REGISTER_ESP) {
+        is_guest_sp(ops[0].reg.value)) {
+        if (ops[0].reg.value == ZYDIS_REGISTER_SP) e.emit8(0x66);  // INC R14W
         x64::inc(e, x64::R14d);
         emit_store_r14_to_esp(e);
         return true;
     }
     if (insn.mnemonic == ZYDIS_MNEMONIC_DEC &&
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-        ops[0].reg.value == ZYDIS_REGISTER_ESP) {
+        is_guest_sp(ops[0].reg.value)) {
+        if (ops[0].reg.value == ZYDIS_REGISTER_SP) e.emit8(0x66);  // DEC R14W
         x64::dec(e, x64::R14d);
         emit_store_r14_to_esp(e);
         return true;
@@ -261,23 +270,27 @@ static bool emit_alu_esp_reg(Emitter& e,
 
     if (mod != 3) return false; // not reg-reg form — shouldn't happen here
 
-    // Determine which field(s) have ESP (encoding 4) and need R14 (encoding 6).
-    // IMPORTANT: For group instructions (opcode 80-83, C0-C1, D0-D3, F6-F7, FE-FF),
-    // the reg field is an opcode extension (/r), NOT a register.  Only substitute
-    // the reg field when the instruction actually has two register operands.
-    bool reg_field_is_register = (insn.operand_count_visible >= 2 &&
-        ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-        ops[1].type == ZYDIS_OPERAND_TYPE_REGISTER);
+    // Substitute R14 (encoding 6 + REX bit) in whichever ModRM field holds
+    // the guest SP, as Zydis reports it per operand: the reg field may also
+    // be an opcode extension or another register class (MOVD xmm4, esp has
+    // reg = 4 for XMM4).
+    bool sp_in_reg = false, sp_in_rm = false;
+    for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
+        if (ops[i].type != ZYDIS_OPERAND_TYPE_REGISTER || !is_guest_sp(ops[i].reg.value)) continue;
+        if (ops[i].encoding == ZYDIS_OPERAND_ENCODING_MODRM_REG) sp_in_reg = true;
+        if (ops[i].encoding == ZYDIS_OPERAND_ENCODING_MODRM_RM)  sp_in_rm = true;
+    }
+    if (!sp_in_reg && !sp_in_rm) return false;
 
     uint8_t rex = 0x40; // base REX prefix (may not be needed if no extended regs)
     uint8_t new_reg = reg;
     uint8_t new_rm = rm;
 
-    if (rm == 4) {
+    if (sp_in_rm) {
         new_rm = 6;     // R14 & 7
         rex |= 0x01;    // REX.B for extended rm
     }
-    if (reg == 4 && reg_field_is_register) {
+    if (sp_in_reg) {
         new_reg = 6;    // R14 & 7
         rex |= 0x04;    // REX.R for extended reg
     }
@@ -323,6 +336,49 @@ static bool emit_alu_esp_reg(Emitter& e,
 }
 
 // ---------------------------------------------------------------------------
+// Shared forms.  Guest ESP is not in a host register, so an instruction that
+// names ESP/SP as a register operand is never copied as it is:
+//   register-only form  ESP/SP replaced by R14 (emit_alu_esp_reg)
+//   memory form         [R12+R14] addressing; ESP/SP in the ModRM reg field
+//                       replaced by R8 (loaded before, stored back if written)
+// ---------------------------------------------------------------------------
+bool emit_register_form(Emitter& e, const ZydisDecodedInstruction& insn,
+                        const ZydisDecodedOperand* ops, const uint8_t* raw) {
+    for (int i = 0; i < (int)insn.operand_count_visible; ++i)
+        if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER && is_guest_sp(ops[i].reg.value))
+            return emit_alu_esp_reg(e, insn, ops, raw);
+    return emit_clean_insn(e, insn, ops, raw);
+}
+
+bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
+                      const ZydisDecodedOperand* ops, const uint8_t* raw, int mem_idx) {
+    if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
+    emit_guest_access(e, guest_access_of(ops[mem_idx]));
+
+    // ESP in the reg field (only where it names a register, not an opcode
+    // extension: operands are scanned, not the raw field).
+    bool esp_in_reg = false, esp_written = false;
+    for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
+        if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER && is_guest_sp(ops[i].reg.value)) {
+            esp_in_reg = true;
+            esp_written = (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+            break;
+        }
+    }
+    if (esp_in_reg) emit_load_esp_to_r8(e);
+
+    // No flag save around the instruction: it defines (or reads) the guest
+    // flags itself, and every check and helper call around it preserves
+    // them.
+    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
+    if (site < 0) return false;
+    if (esp_written) emit_store_r8_to_esp(e);
+    e.add_mem_site((uint32_t)site, e.fault_eip);
+    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
+    return true;
+}
+
+// ---------------------------------------------------------------------------
 // emit_handler_alu_mem — ALU r,[m] / [m],r / [m],imm
 // For instructions with no mem operand (reg-reg), falls back to clean copy.
 // Memory forms use the generic rewriter to execute ALU on [R12+R14].
@@ -337,7 +393,7 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         bool has_esp = false;
         for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
             if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-                ops[i].reg.value == ZYDIS_REGISTER_ESP) {
+                is_guest_sp(ops[i].reg.value)) {
                 has_esp = true;
                 break;
             }
@@ -357,36 +413,7 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         return true;
     }
 
-    // Memory form: compute EA, bounds check, rewrite for fastmem
-    if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_guest_access(e, guest_access_of(ops[mem_idx]));
-
-    // ESP in reg field: guest ESP is not in a host register.  ModRM reg=4
-    // would encode host RSP.  Load guest ESP into R8D, rewrite with R8.
-    // IMPORTANT: only when reg field actually encodes a register, not an
-    // opcode extension (e.g. AND [mem],imm has reg=4 as opcode ext, not ESP).
-    bool esp_in_reg = false;
-    bool esp_is_dst_mem = false;
-    for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
-        if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            ops[i].reg.value == ZYDIS_REGISTER_ESP) {
-            esp_in_reg = true;
-            if (ops[i].actions & ZYDIS_OPERAND_ACTION_WRITE)
-                esp_is_dst_mem = true;
-            break;
-        }
-    }
-    if (esp_in_reg) emit_load_esp_to_r8(e);
-
-    // No flag save around the instruction: it defines (or, like ADC/SBB,
-    // reads and defines) the guest flags itself, and every check and helper
-    // call around it preserves them.
-    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
-    if (site < 0) return false;
-    if (esp_is_dst_mem) emit_store_r8_to_esp(e);
-    e.add_mem_site((uint32_t)site, e.fault_eip);
-    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    return true;
+    return emit_memory_form(e, insn, ops, raw, mem_idx);
 }
 
 // ---------------------------------------------------------------------------
@@ -407,44 +434,10 @@ bool emit_handler_flagmem(Emitter& e, const ZydisDecodedInstruction& insn,
                           GuestContext* /*ctx*/, bool /*save_flags*/) {
     int mem_idx = -1;
     if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
-        // reg-reg form: SETcc r8, CMOVcc r,r
-        // For CMOVcc with ESP operand, route through emit_alu_esp_reg
-        // which correctly substitutes R14 for ESP.
-        if (insn.mnemonic >= ZYDIS_MNEMONIC_CMOVB &&
-            insn.mnemonic <= ZYDIS_MNEMONIC_CMOVZ) {
-            for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
-                if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-                    ops[i].reg.value == ZYDIS_REGISTER_ESP)
-                    return emit_alu_esp_reg(e, insn, ops, raw);
-            }
-        }
-        e.copy(raw, insn.length);
-        return true;
+        return emit_register_form(e, insn, ops, raw);  // SETcc r8, CMOVcc r,r
     }
 
-    // Memory form — flag-preserving bounds check
-    if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_guest_access(e, guest_access_of(ops[mem_idx]));
-
-    // ESP in reg field: CMOVcc ESP, [mem]. Load guest ESP into R8D.
-    // Use operand scan, not raw reg field (which may be an opcode extension).
-    bool esp_in_reg = false;
-    for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
-        if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
-            ops[i].reg.value == ZYDIS_REGISTER_ESP) {
-            esp_in_reg = true;
-            break;
-        }
-    }
-    if (esp_in_reg) emit_load_esp_to_r8(e);
-
-    // SETcc/CMOVcc mem MMIO is not patchable; VEH will log and crash.
-    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
-    if (site < 0) return false;
-    if (esp_in_reg) emit_store_r8_to_esp(e);
-    e.add_mem_site((uint32_t)site, e.fault_eip);
-    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    return true;
+    return emit_memory_form(e, insn, ops, raw, mem_idx);
 }
 
 // ---------------------------------------------------------------------------
@@ -466,12 +459,13 @@ bool emit_handler_enter(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_call_abs(e, reinterpret_cast<void*>(enter_helper));
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
     return true;
 }
 
 // ---------------------------------------------------------------------------
 // emit_handler_xlatb — XLATB: AL = [EBX + zero_extend(AL)]
-// Calls C helper which reads the byte and returns it; we then store to AL.
+// The C helper reads the byte and merges it into the saved EAX.
 // ---------------------------------------------------------------------------
 bool emit_handler_xlatb(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
@@ -479,12 +473,10 @@ bool emit_handler_xlatb(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     if (save_flags) emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
-    emit_call_abs(e, reinterpret_cast<void*>(xlatb_helper));
-    // EAX = byte value returned by helper.
-    // We need to merge into just AL of the saved EAX in ctx.
-    x64::mov_byte(e, x64::mem(x64::R13, gp_offset(GP_EAX)), x64::EAX);  // AL
+    emit_call_abs(e, reinterpret_cast<void*>(xlatb_helper));  // merges AL into ctx
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
     return true;
 }
 
@@ -496,21 +488,9 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                            const ZydisDecodedOperand* ops, const uint8_t* raw,
                            GuestContext* /*ctx*/, bool /*save_flags*/) {
     int mem_idx = -1;
-    if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
-        e.copy(raw, insn.length);
-        return true;
-    }
-
-    // Memory form: compute EA, rewrite for fastmem
-    if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_guest_access(e, guest_access_of(ops[mem_idx]));
-
-    // TEST defines the guest flags; nothing around it clobbers them.
-    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw);
-    if (site < 0) return false;
-    e.add_mem_site((uint32_t)site, e.fault_eip);
-    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    return true;
+    if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx))
+        return emit_register_form(e, insn, ops, raw);
+    return emit_memory_form(e, insn, ops, raw, mem_idx);
 }
 
 // PUSH imm32 (also the return address of a CALL).  ESP is updated after
@@ -553,6 +533,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
             emit_call_abs(e, reinterpret_cast<void*>(push_esp_helper));
             emit_load_all_gp(e);
             if (save_flags) emit_restore_flags(e);
+            emit_helper_fault_check(e);
             return true;
         }
 
@@ -612,6 +593,7 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
             emit_call_abs(e, reinterpret_cast<void*>(pop_esp_helper));
             emit_load_all_gp(e);
             if (save_flags) emit_restore_flags(e);
+            emit_helper_fault_check(e);
             return true;
         }
 
@@ -676,6 +658,7 @@ bool emit_handler_pushad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_call_abs(e, reinterpret_cast<void*>(pushad_helper));
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
     return true;
 }
 
@@ -691,6 +674,7 @@ bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_call_abs(e, reinterpret_cast<void*>(popad_helper));
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
     return true;
 }
 
@@ -743,6 +727,7 @@ bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_load_all_gp(e);
 
     if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
     return true;
 }
 
@@ -763,10 +748,11 @@ bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);             // arg0 = ctx
     emit_call_abs(e, reinterpret_cast<void*>(popfd_helper));
-    // EAX = popped EFLAGS value
-    x64::push(e, x64::RAX);
-    x64::popfq(e);                      // sets host EFLAGS
+    x64::mov(e, x64::R14d, x64::EAX);  // the popped EFLAGS
     emit_load_all_gp(e);               // MOVs don't touch flags
+    emit_helper_fault_check(e);
+    x64::push(e, x64::R14);
+    x64::popfq(e);                      // sets host EFLAGS
     return true;
 }
 
@@ -780,8 +766,12 @@ bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // 4. Load GP (ESI/EDI/ECX updated by helper), PUSH R14 + POPFQ to set flags.
 // ---------------------------------------------------------------------------
 bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
-                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                         GuestContext* /*ctx*/, bool /*save_flags*/) {
+                         const ZydisDecodedOperand* ops, const uint8_t* raw,
+                         GuestContext* ctx, bool save_flags) {
+    // Zydis names the SSE2 scalar MOVSD/CMPSD (F2 0F 10/11/C2) like the
+    // string instructions; string instructions are one-byte opcodes.
+    if (insn.opcode_map != ZYDIS_OPCODE_MAP_DEFAULT)
+        return emit_handler_fpu_mem(e, insn, ops, raw, ctx, save_flags);
     uint32_t elem_size;
     const void* helper;
 
@@ -829,6 +819,7 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
 
     // Load updated GP (ESI/EDI/ECX/EAX modified by helper)
     emit_load_all_gp(e);
+    emit_helper_fault_check(e);  // REP: the iterations done so far stay done
 
     // Set host EFLAGS from R14 (original or new comparison result)
     x64::push(e, x64::R14);
@@ -846,14 +837,8 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (insn.operand_count < 2) return false;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
 
-    // Register-register form: verbatim copy (works natively in 64-bit mode)
-    // except MOVZX ESP, r8 which would corrupt host RSP.
-    if (ops[1].type != ZYDIS_OPERAND_TYPE_MEMORY) {
-        if (ops[0].reg.value == ZYDIS_REGISTER_ESP)
-            return emit_alu_esp_reg(e, insn, ops, raw);
-        e.copy(raw, insn.length);
-        return true;
-    }
+    if (ops[1].type != ZYDIS_OPERAND_TYPE_MEMORY)
+        return emit_register_form(e, insn, ops, raw);
 
     uint8_t dst_enc = 0;
     if (!reg32_enc(ops[0].reg.value, dst_enc)) {
@@ -900,14 +885,8 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (insn.operand_count < 2) return false;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
 
-    // Register-register form: verbatim copy (works natively in 64-bit mode)
-    // except MOVSX ESP, r8 which would corrupt host RSP.
-    if (ops[1].type != ZYDIS_OPERAND_TYPE_MEMORY) {
-        if (ops[0].reg.value == ZYDIS_REGISTER_ESP)
-            return emit_alu_esp_reg(e, insn, ops, raw);
-        e.copy(raw, insn.length);
-        return true;
-    }
+    if (ops[1].type != ZYDIS_OPERAND_TYPE_MEMORY)
+        return emit_register_form(e, insn, ops, raw);
 
     uint8_t dst_enc = 0;
     if (!reg32_enc(ops[0].reg.value, dst_enc)) {
@@ -952,23 +931,10 @@ bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                           GuestContext* /*ctx*/, bool /*save_flags*/) {
     // Check if this instance actually has a memory operand.
     int mem_idx = -1;
-    if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
-        // Register-only form: verbatim copy (works natively in 64-bit mode)
-        e.copy(raw, insn.length);
-        return true;
-    }
-
-    // Memory form: compute EA, bounds check, rewrite for fastmem.
-    // FPU/SSE MMIO is not patchable; VEH will log and crash.
-    if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_guest_access(e, guest_access_of(ops[mem_idx]));
-
-    // Also used for unclassified memory instructions, some of which write
-    // flags (e.g. CMPXCHG8B): never save/restore flags around the rewrite.
-    const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw);
-    if (site < 0) return false;
-    e.add_mem_site((uint32_t)site, e.fault_eip);
-    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    return true;
+    if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx))
+        return emit_register_form(e, insn, ops, raw);
+    // Also used for unclassified memory instructions (CMPXCHG8B, BT [m],
+    // SHLD [m], ...).  MMIO through these is emulated by the fault handler.
+    return emit_memory_form(e, insn, ops, raw, mem_idx);
 }
 

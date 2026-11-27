@@ -243,6 +243,17 @@ int main() {
         d = decode(j8);
         expect(d.ok && d.insn.mnemonic == jcc[c] && d.ops[0].imm.value.s == -5, "jcc rel8", j8);
     }
+    for (uint8_t x = 0; x < 16; ++x)
+        for (const x64::Mem& m : mems) {
+            Sink st; x64::movups(st, m, x);
+            Decoded d = decode(st);
+            expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_MOVUPS && mem_matches(d.ops[0], m) &&
+                   d.ops[1].reg.value == ZydisRegister(ZYDIS_REGISTER_XMM0 + x), "movups [m],xmm", st);
+            Sink ld; x64::movups(ld, x, m);
+            d = decode(ld);
+            expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_MOVUPS && mem_matches(d.ops[1], m) &&
+                   d.ops[0].reg.value == ZydisRegister(ZYDIS_REGISTER_XMM0 + x), "movups xmm,[m]", ld);
+        }
     Sink jm; x64::jmp32(jm, -100);
     Decoded dj = decode(jm);
     expect(dj.ok && dj.insn.mnemonic == ZYDIS_MNEMONIC_JMP && dj.ops[0].imm.value.s == -100, "jmp rel32", jm);

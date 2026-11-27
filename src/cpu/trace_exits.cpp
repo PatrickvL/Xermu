@@ -72,6 +72,7 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
                 x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
+                emit_helper_fault_check(e);
                 emit_exit_dynamic(e);
                 return;
             }
@@ -119,6 +120,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
                 x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
+                emit_helper_fault_check(e);
                 emit_exit_dynamic(e);
                 return;
             }

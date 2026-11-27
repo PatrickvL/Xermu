@@ -20,6 +20,19 @@ inline bool is_segment_register(ZydisRegister r) {
            r == ZYDIS_REGISTER_FS || r == ZYDIS_REGISTER_GS;
 }
 
+// The guest stack pointer as a register operand (32- or 16-bit): it is not
+// in a host register, so instructions naming it must not be copied as is.
+inline bool is_guest_sp(ZydisRegister r) {
+    return r == ZYDIS_REGISTER_ESP || r == ZYDIS_REGISTER_SP;
+}
+
+// An instruction without (resp. with) a memory operand, with ESP/SP
+// operands handled (emit_handlers.cpp).
+bool emit_register_form(Emitter& e, const ZydisDecodedInstruction& insn,
+                        const ZydisDecodedOperand* ops, const uint8_t* raw);
+bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
+                      const ZydisDecodedOperand* ops, const uint8_t* raw, int mem_idx);
+
 // PUSH imm32 (also the return address of a CALL).  ESP is updated after
 // the store, so a #PF on the stack slot leaves it unchanged.
 void emit_push_imm32(Emitter& e, uint32_t value);

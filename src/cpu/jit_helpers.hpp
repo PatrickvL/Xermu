@@ -60,7 +60,7 @@ void     pop_esp_helper(GuestContext* ctx);
 void     pushad_helper(GuestContext* ctx);
 void     popad_helper(GuestContext* ctx);
 void     enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting);
-uint32_t xlatb_helper(GuestContext* ctx);
+void     xlatb_helper(GuestContext* ctx);
 void     iret_helper(GuestContext* ctx);
 void     retf_helper(GuestContext* ctx, uint32_t extra_pop);
 

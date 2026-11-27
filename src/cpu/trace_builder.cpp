@@ -158,6 +158,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             default:
                 break;
             }
+            // REP string instructions do nothing (flags unchanged) when ECX = 0.
+            if (insn.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
+                                   ZYDIS_ATTRIB_HAS_REPNE))
+                written = 0;
 
             InsnClassFlags icf = lookup_flags(insn.mnemonic);
             // Instructions with ICF_HAS_DISPATCH may clobber flags via the
@@ -319,6 +323,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_ccall_arg1_imm(e, (uint32_t)extra);
                     emit_call_abs(e, reinterpret_cast<void*>(retf_helper));
                     emit_load_all_gp(e);
+                    emit_helper_fault_check(e);
                     x64::ret(e);
                 } else {
                     emit_ret_exit(e, ctx, extra);
@@ -330,12 +335,13 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_all_gp(e);
                 emit_ccall_arg0_ctx(e);
                 emit_call_abs(e, reinterpret_cast<void*>(iret_helper));
+                // Reload GP regs from ctx (C call clobbered EAX/ECX/EDX).
+                emit_load_all_gp(e);
+                emit_helper_fault_check(e);
                 // Restore guest EFLAGS into host RFLAGS from ctx->eflags.
                 x64::mov(e, x64::R14d, x64::mem(x64::R13, CTX_EFLAGS));
                 x64::push(e, x64::R14);
                 x64::popfq(e);  // set host EFLAGS
-                // Reload GP regs from ctx (C call clobbered EAX/ECX/EDX).
-                emit_load_all_gp(e);
                 x64::ret(e);
                 break;
             case ZYDIS_MNEMONIC_CALL:
@@ -491,7 +497,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 }
                 goto advance;
             }
-            emit_clean_insn(e, insn, ops, pc);
+            emit_register_form(e, insn, ops, pc);
         }
 
     advance:
