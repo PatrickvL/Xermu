@@ -587,16 +587,10 @@ if(NASM_EXECUTABLE)
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host
-# platform.  CI excludes them with `ctest -LE known-failure`; remove an entry
-# once its test passes.
-#   pfifo         enabling CACHE1_PUSH0 reloads DMA_PUT/GET from the channel's
-#                 RAMFC context (zero here), discarding the pointers the test
-#                 wrote directly (xbox/nv2a.hpp pfifo_write)
-#   nv2a_timer    PTIMER only advances per device tick (800 ns every 1024
-#                 traces); the test expects it to move within ~100 traces
-# Assembly tests also run as <name>_handlers (MemoryMode::handlers).
-set(XERMU_KNOWN_FAILING_TESTS
-    pfifo pfifo_handlers nv2a_timer nv2a_timer_handlers)
+# platform: list them here with the reason (assembly tests also run as
+# <name>_handlers and <name>_generic).  CI excludes them with
+# `ctest -LE known-failure`; remove an entry once its test passes.
+set(XERMU_KNOWN_FAILING_TESTS)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)

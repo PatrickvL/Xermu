@@ -7,6 +7,7 @@
 // namespaces mirror NV2A register documentation.
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
+#include <chrono>
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -203,9 +204,16 @@ struct Nv2aState {
     uint32_t pramin_ram_base = 0;         // guest PA of GPU instance memory
     uint32_t pramin_ram_size = 0;         // size of GPU instance memory
 
-    // PTIMER: 56-bit freerunning nanosecond counter (not a flat register).
-    uint64_t ptimer_ns = 0;
-    static constexpr uint64_t NS_PER_TICK = 800;  // ~800ns per tick at tick_period=1024
+    // PTIMER: free-running nanosecond counter, from the host clock (as in
+    // xemu): time since the NV2A was created, plus an offset set by guest
+    // writes to TIME_0/TIME_1.
+    std::chrono::steady_clock::time_point ptimer_epoch = std::chrono::steady_clock::now();
+    int64_t ptimer_offset = 0;
+    uint64_t ptimer_ns() const {
+        const auto elapsed = std::chrono::steady_clock::now() - ptimer_epoch;
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() + ptimer_offset);
+    }
+    void set_ptimer_ns(uint64_t ns) { ptimer_offset += int64_t(ns) - int64_t(ptimer_ns()); }
 
     // PBUS PCI config space mirror (offsets 0x800-0x8FF within PBUS block).
     // On real NV2A, PBUS[0x800+reg] mirrors the GPU's own PCI config space.
@@ -294,11 +302,10 @@ struct Nv2aState {
     }
 
     void tick_timer() {
-        ptimer_ns += NS_PER_TICK;
         // Check PTIMER alarm: if alarm is set and time >= alarm, set INTR bit 0.
         uint32_t alarm_lo = ptimer_regs[ptimer::ALARM_0 / 4];
         if (alarm_lo != 0) {
-            uint32_t time_lo = (uint32_t)(ptimer_ns & 0xFFFFFFE0u);
+            uint32_t time_lo = (uint32_t)(ptimer_ns() & 0xFFFFFFE0u);
             if (time_lo >= alarm_lo)
                 ptimer_regs[ptimer::INTR / 4] |= 1;
         }
@@ -640,6 +647,12 @@ static uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
                          nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]);
             return busy ? 1u : 0u;
         }
+        // Emulator extension (not on hardware; PFIFO 0x1F00-0x1F0C is unused):
+        // DMA pusher statistics for tests.
+        if (r == 0x1F00) return nv->diag_methods;
+        if (r == 0x1F04) return nv->diag_dwords;
+        if (r == 0x1F08) return nv->diag_jumps;
+        if (r == 0x1F0C) return nv->diag_calls;
         if (r / 4 < Nv2aState::PFIFO_COUNT) return nv->pfifo_regs[r / 4];
         return 0;
     }
@@ -652,8 +665,8 @@ static uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     // --- PTIMER (0x009000) ---
     if (off >= 0x009000 && off < 0x00A000) {
         uint32_t r = off - 0x009000;
-        if (r == ptimer::TIME_0) return (uint32_t)(nv->ptimer_ns & 0xFFFFFFE0u);
-        if (r == ptimer::TIME_1) return (uint32_t)(nv->ptimer_ns >> 32);
+        if (r == ptimer::TIME_0) return (uint32_t)(nv->ptimer_ns() & 0xFFFFFFE0u);
+        if (r == ptimer::TIME_1) return (uint32_t)(nv->ptimer_ns() >> 32) & 0x1FFFFFFFu;
         if (r / 4 < Nv2aState::PTIMER_COUNT) return nv->ptimer_regs[r / 4];
         return 0;
     }
@@ -777,6 +790,11 @@ static void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;
         if (r == pfifo::INTR_EN) nv->update_irq();
 
+        // DMA_GET is the pusher's position: a write moves it.
+        if (r == pfifo::CACHE1_DMA_GET) {
+            nv->fifo_get = val;
+            nv->fifo_get_valid = true;
+        }
         // Diagnostic: DMA_GET writes
         if (r == pfifo::CACHE1_DMA_GET) {
             static int get_diag = 0;
@@ -793,9 +811,14 @@ static void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
         }
 
-        // When CACHE1_PUSH1 is written (channel select) or PUSH0 is enabled,
-        // load DMA_PUT/DMA_GET from RAMFC context in PRAMIN.
-        if (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1))) {
+        // When CACHE1_PUSH1 is written (channel select), load DMA_PUT/DMA_GET
+        // from the channel's RAMFC context in PRAMIN.  Enabling PUSH0 loads
+        // it too, but only while CACHE1 holds no pointers: hardware does not
+        // reload the context there, and pointers written directly to
+        // CACHE1_DMA_PUT/GET must survive.
+        const bool cache1_empty = nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == 0 &&
+                                  nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0;
+        if (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1) && cache1_empty)) {
             // Read RAMFC base from NV_PFIFO_RAMFC register.
             // bits[24:12] = PRAMIN base address >> 4 (in 16-byte units on NV2A)
             uint32_t ramfc_reg = nv->pfifo_regs[0x0214 / 4]; // PFIFO offset 0x0214
@@ -855,6 +878,14 @@ static void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
     if (off >= 0x009000 && off < 0x00A000) {
         uint32_t r = off - 0x009000;
         if (r == ptimer::INTR) { nv->ptimer_regs[r / 4] &= ~val; nv->update_irq(); return; }
+        if (r == ptimer::TIME_0) {
+            nv->set_ptimer_ns((nv->ptimer_ns() & ~0xFFFFFFFFull) | (val & 0xFFFFFFE0u));
+            return;
+        }
+        if (r == ptimer::TIME_1) {
+            nv->set_ptimer_ns((nv->ptimer_ns() & 0xFFFFFFFFull) | (uint64_t(val & 0x1FFFFFFFu) << 32));
+            return;
+        }
         if (r / 4 < Nv2aState::PTIMER_COUNT) nv->ptimer_regs[r / 4] = val;
         if (r == ptimer::INTR_EN) nv->update_irq();
         return;

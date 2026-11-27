@@ -41,12 +41,12 @@ PB_BASE equ 0x00060000
 
 ; ---------------------------------------------------------------------------
 ; Helper: Build an NV2A push buffer command header.
-;   type=0: INCREASING, type=4: NON_INCREASING
+;   bits 31-29 = 000: INCREASING, 010: NON_INCREASING, 001: (old) JUMP
 ;   method is in bytes (e.g. 0x100), subchannel 0-7, count 1-2047.
 ; ---------------------------------------------------------------------------
 %define PB_HDR_INC(method, subchan, count)  ((count) << 18) | ((subchan) << 13) | (method)
-%define PB_HDR_NI(method, subchan, count)   (4 << 29) | ((count) << 18) | ((subchan) << 13) | (method)
-%define PB_JUMP(addr)                       (0x40000000 | (addr))
+%define PB_HDR_NI(method, subchan, count)   0x40000000 | ((count) << 18) | ((subchan) << 13) | (method)
+%define PB_JUMP(addr)                       (0x20000000 | (addr))
 %define PB_CALL(addr)                       ((addr) | 2)
 %define PB_RETURN                           0x00020000
 
