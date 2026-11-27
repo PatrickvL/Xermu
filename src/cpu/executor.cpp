@@ -130,19 +130,7 @@ bool Executor::init(MmioMap* mmio) {
     // Try 4 GB fastmem window first (enables VEH-based MMIO handling).
     fastmem_window = platform::alloc_4gb_window(GUEST_RAM_SIZE);
     if (!fastmem_window.base) {
-        // Probe largest free VA region to diagnose fragmentation
-        size_t largest_free = 0;
-        uintptr_t addr = 0;
-        MEMORY_BASIC_INFORMATION mbi;
-        while (VirtualQuery((void*)addr, &mbi, sizeof(mbi))) {
-            if (mbi.State == MEM_FREE && mbi.RegionSize > largest_free)
-                largest_free = mbi.RegionSize;
-            uintptr_t next = (uintptr_t)mbi.BaseAddress + mbi.RegionSize;
-            if (next <= addr) break;
-            addr = next;
-        }
-        fprintf(stderr, "[mem] 4GB window failed (largest free VA: %zu MB), using 320MB\n",
-                largest_free / (1024*1024));
+        fprintf(stderr, "[mem] 4GB window failed, using 320MB\n");
         // Fallback: 320 MB aliased window.
         fastmem_window = platform::alloc_fastmem_window(FASTMEM_WINDOW_SIZE,
                                                          GUEST_RAM_SIZE);
@@ -165,35 +153,12 @@ bool Executor::init(MmioMap* mmio) {
     // correct for PGRAPH_STATUS (0 = idle) and most other registers.
     nv2a_committed_ = false;
     if (fastmem_window.window_size >= 0x100000000ULL) {
-        constexpr size_t USED_END  = 0x14000000ULL;  // placeholder starts here
         constexpr size_t NV2A_OFF  = 0xFD000000ULL;
         constexpr size_t NV2A_LEN  = 0x01000000ULL;  // 16 MB
-        auto base8 = static_cast<uint8_t*>(fastmem_window.base);
-        // The placeholder covers [USED_END, 4GB).
-        // Split #1: [USED_END, NV2A_OFF) and [NV2A_OFF, 4GB)
-        BOOL ok1 = VirtualFree(base8 + USED_END, NV2A_OFF - USED_END,
-                               MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
-        if (ok1) {
-            // Split #2: [NV2A_OFF, NV2A_OFF+NV2A_LEN) and [NV2A_OFF+NV2A_LEN, 4GB)
-            BOOL ok2 = VirtualFree(base8 + NV2A_OFF, NV2A_LEN,
-                                   MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
-            if (ok2) {
-                // Commit the NV2A region as read-write zero-fill.
-                void* nv2a_mem = VirtualAlloc(base8 + NV2A_OFF, NV2A_LEN,
-                                              MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-                if (nv2a_mem) {
-                    nv2a_committed_ = true;
-                    fprintf(stderr, "[mmio] committed NV2A registers at fastmem+0x%llX (%zu MB)\n",
-                            (unsigned long long)NV2A_OFF, NV2A_LEN / (1024*1024));
-                } else {
-                    fprintf(stderr, "[mmio] VirtualAlloc for NV2A failed: %lu\n", GetLastError());
-                }
-            } else {
-                fprintf(stderr, "[mmio] VirtualFree split #2 failed: %lu\n", GetLastError());
-            }
-        } else {
-            fprintf(stderr, "[mmio] VirtualFree split #1 failed: %lu\n", GetLastError());
-        }
+        nv2a_committed_ = platform::commit_window_range(fastmem_window, NV2A_OFF, NV2A_LEN);
+        if (nv2a_committed_)
+            fprintf(stderr, "[mmio] committed NV2A registers at fastmem+0x%llX (%zu MB)\n",
+                    (unsigned long long)NV2A_OFF, NV2A_LEN / (1024*1024));
     }
 
     if (!cc.init()) return false;

@@ -22,7 +22,7 @@
 #include <memory>
 #include <string>
 #include <functional>
-#include <direct.h>
+#include <filesystem>
 
 namespace xbox {
 
@@ -337,7 +337,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // E: = title persistent data (Partition1)
     // The dashboard opens \Device\Harddisk0\partition1\ during boot.
     std::string part1_dir = xbe_dir + "/TDATA";
-    _mkdir(part1_dir.c_str());
+    std::error_code mkdir_ec;
+    std::filesystem::create_directory(part1_dir, mkdir_ec);
     sys.hle_heap.mount_drive("\\??\\E:", "E", part1_dir);
     sys.hle_heap.mount_device("\\Device\\Harddisk0\\partition1", part1_dir);
     sys.hle_heap.mount_device("\\Device\\Harddisk0\\Partition1", part1_dir);

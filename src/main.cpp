@@ -9,6 +9,7 @@
 #include "xbox/emu_thread.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 
+#include <filesystem>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
@@ -24,10 +25,6 @@
 #include <cstring>
 #include <string>
 #include <vector>
-
-#ifndef _WIN32
-#  include <sys/stat.h>
-#endif
 
 // ---------------------------------------------------------------------------
 // Vulkan helpers — minimal single-queue setup for ImGui rendering.
@@ -407,37 +404,23 @@ static std::string find_data_root(const char* argv0) {
         std::string probe = path + "/nboxkrnl.exe";
         FILE* f = fopen(probe.c_str(), "rb");
         if (f) { fclose(f); return true; }
-        // Check for any .xbe in immediate subdirectories
-        WIN32_FIND_DATAA fd;
-        std::string pattern = path + "/*";
-        HANDLE h = FindFirstFileA(pattern.c_str(), &fd);
-        if (h == INVALID_HANDLE_VALUE) return false;
-        do {
-            if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) continue;
-            if (fd.cFileName[0] == '.') continue;
-            std::string sub = path + "/" + fd.cFileName + "/xboxdash.xbe";
-            FILE* fx = fopen(sub.c_str(), "rb");
-            if (fx) { fclose(fx); FindClose(h); return true; }
-        } while (FindNextFileA(h, &fd));
-        FindClose(h);
+        // Check for a dashboard XBE in any immediate subdirectory.
+        std::error_code ec;
+        for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
+            if (!entry.is_directory(ec)) continue;
+            if (entry.path().filename().string().starts_with(".")) continue;
+            if (std::filesystem::exists(entry.path() / "xboxdash.xbe", ec))
+                return true;
+        }
         return false;
     };
 
     std::string dir = exe_dir;
     for (int i = 0; i < 5; ++i) {
         std::string candidate = dir + "/data";
-#ifdef _WIN32
-        DWORD attr = GetFileAttributesA(candidate.c_str());
-        if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY)) {
-            if (is_valid_data_dir(candidate))
-                return candidate;
-        }
-#else
-        struct stat st;
-        if (stat(candidate.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) {
+        std::error_code ec;
+        if (std::filesystem::is_directory(candidate, ec) && is_valid_data_dir(candidate))
             return candidate;
-        }
-#endif
         // Go up one level
         size_t sep = dir.find_last_of("/\\");
         if (sep == std::string::npos) break;

@@ -14,8 +14,38 @@
 #include <vector>
 #include <string>
 #include <sys/stat.h>
+#include <filesystem>
+#include <cctype>
 
 // Forward declaration for NV2A PRAMIN mapping
+
+// Portable replacements for the MSVC-only _fseeki64/_ftelli64/_strnicmp.
+namespace hle_detail {
+inline int file_seek64(FILE* fp, int64_t offset, int origin) {
+#ifdef _MSC_VER
+    return _fseeki64(fp, offset, origin);
+#else
+    return fseeko(fp, (off_t)offset, origin);
+#endif
+}
+inline int64_t file_tell64(FILE* fp) {
+#ifdef _MSC_VER
+    return _ftelli64(fp);
+#else
+    return (int64_t)ftello(fp);
+#endif
+}
+inline int strnicmp_ascii(const char* a, const char* b, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        int ca = std::tolower((unsigned char)a[i]);
+        int cb = std::tolower((unsigned char)b[i]);
+        if (ca != cb) return ca - cb;
+        if (ca == 0) return 0;
+    }
+    return 0;
+}
+} // namespace hle_detail
+
 namespace xbox { struct Nv2aState; }
 #include <unordered_map>
 #include <algorithm>
@@ -562,7 +592,7 @@ struct XbeHeap {
     // Translate Xbox path to host path
     std::string translate_path(const std::string& xbox_path) const {
         for (auto& m : mounts) {
-            if (_strnicmp(xbox_path.c_str(), m.xbox_prefix.c_str(), m.xbox_prefix.size()) == 0) {
+            if (hle_detail::strnicmp_ascii(xbox_path.c_str(), m.xbox_prefix.c_str(), m.xbox_prefix.size()) == 0) {
                 if (xbox_path.size() == m.xbox_prefix.size()) {
                     // Exact match (e.g. "CDROM0:" → host_dir)
                     return m.host_dir;
@@ -585,8 +615,8 @@ struct XbeHeap {
         FILE* fp = fopen(host_path.c_str(), "rb");
         if (!fp) {
             // Check if it's a directory — common for partition root opens.
-            struct _stat st;
-            if (_stat(host_path.c_str(), &st) == 0 && (st.st_mode & _S_IFDIR)) {
+            std::error_code ec;
+            if (std::filesystem::is_directory(host_path, ec)) {
                 uint32_t h = next_handle++;
                 open_files[h] = {nullptr, 0, host_path};
                 return h;
@@ -1654,7 +1684,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             if (off_ptr && off_ptr + 8 <= GUEST_RAM_SIZE) {
                 int64_t offset = 0;
                 memcpy(&offset, exec.ram + off_ptr, 8);
-                if (offset >= 0) _fseeki64(hf->fp, offset, SEEK_SET);
+                if (offset >= 0) hle_detail::file_seek64(hf->fp, offset, SEEK_SET);
             }
             // Clamp to guest RAM
             if (buf_ptr + length > GUEST_RAM_SIZE)
@@ -1687,7 +1717,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             // FilePositionInformation: set file pointer
             int64_t pos = 0;
             memcpy(&pos, exec.ram + info_ptr, 8);
-            _fseeki64(hf->fp, pos, SEEK_SET);
+            hle_detail::file_seek64(hf->fp, pos, SEEK_SET);
         }
 
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
@@ -1723,7 +1753,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
                 break;
             case 14: // FilePositionInformation
                 if (info_ptr + 8 <= GUEST_RAM_SIZE && info_len >= 8) {
-                    int64_t pos = hf->fp ? _ftelli64(hf->fp) : 0;
+                    int64_t pos = hf->fp ? hle_detail::file_tell64(hf->fp) : 0;
                     memcpy(exec.ram + info_ptr, &pos, 8);
                 }
                 break;
@@ -1856,7 +1886,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (!host_path.empty()) {
             // Check if this is a bare device/volume open (path == mount base)
             for (auto& m : heap->mounts) {
-                if (_strnicmp(xbox_path.c_str(), m.xbox_prefix.c_str(),
+                if (hle_detail::strnicmp_ascii(xbox_path.c_str(), m.xbox_prefix.c_str(),
                               m.xbox_prefix.size()) == 0 &&
                     xbox_path.size() == m.xbox_prefix.size()) {
                     is_device_open = true;
