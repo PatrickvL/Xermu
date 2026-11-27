@@ -9,8 +9,11 @@
 // the debugger, A20 gating and suspend/resume.
 // ---------------------------------------------------------------------------
 
+// Same standard headers as lib86cpu.hpp, which users may rely on.
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
