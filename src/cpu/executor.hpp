@@ -127,6 +127,9 @@ struct Executor {
 
     bool in_ram(uint32_t pa, uint32_t size) const { return ::in_ram(ctx, pa, size); }
 
+    // The trace whose host code contains `host` (fault handling).
+    Trace* trace_at(const uint8_t* host) { return arena.containing(host); }
+
     CodeCache      cc;
     TraceCache     tcache;
     TraceArena     arena;

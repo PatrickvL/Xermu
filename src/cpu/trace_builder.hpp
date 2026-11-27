@@ -6,12 +6,28 @@
 #include <Zydis/Zydis.h>
 
 // Scratch arena for Trace objects themselves (not their emitted code).
+// Trace records, allocated in the same order as their host code in the
+// CodeCache (and reset together with it), so pool[0..used) is sorted by
+// host_code.  Invalidated traces stay in the pool.
 struct TraceArena {
     static constexpr size_t CAP = 65536;
     Trace  pool[CAP];
     size_t used = 0;
     Trace* alloc() { return (used < CAP) ? &pool[used++] : nullptr; }
     void   reset() { used = 0; }
+
+    // The trace whose host code contains `host`, including invalidated ones
+    // (their code may still be running).  Binary search: O(log n).
+    Trace* containing(const uint8_t* host) {
+        size_t lo = 0, hi = used;
+        while (lo < hi) {  // first trace with host_code > host
+            size_t mid = (lo + hi) / 2;
+            if (pool[mid].host_code <= host) lo = mid + 1; else hi = mid;
+        }
+        if (lo == 0) return nullptr;
+        Trace* t = &pool[lo - 1];
+        return host < t->host_code + t->host_size ? t : nullptr;
+    }
 };
 
 

@@ -97,23 +97,9 @@ void detach(Executor& exec) {
     }
 }
 
-// Find the trace whose host code contains `rip`.  Includes invalidated
-// traces: their host code is still in the cache and may have been executing
-// when the fault occurred (e.g. right after an SMC invalidation).  Linear
-// scan — faults are rare.
+// The trace whose host code contains `rip` (see Executor::trace_at).
 static Trace* find_trace(Executor& exec, const uint8_t* rip) {
-    auto& tcache = exec.tcache;
-    for (size_t p = 0; p < TraceCache::L1_SIZE; ++p) {
-        auto* page = tcache.page_map[p];
-        if (!page) continue;
-        for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
-            Trace* t = page->slots[s];
-            if (t && t->host_code &&
-                rip >= t->host_code && rip < t->host_code + t->host_size)
-                return t;
-        }
-    }
-    return nullptr;
+    return exec.trace_at(rip);
 }
 
 Result handle(Executor& executor, const Info& info, HostRegs& regs) {

@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -21,27 +23,53 @@ class MmioMap {
 public:
     static constexpr uint32_t BUS_FLOAT = 0xFFFF'FFFFu;
 
+    MmioMap() = default;
+    MmioMap(const MmioMap& o) : regions_(o.regions_), overlapping_(o.overlapping_) {}
+    MmioMap& operator=(const MmioMap& o) {
+        regions_ = o.regions_;
+        overlapping_ = o.overlapping_;
+        last_ = 0;
+        return *this;
+    }
+
     void add(uint32_t base, uint32_t size, MmioReadFn r, MmioWriteFn w, void* u = nullptr) {
+        for (const MmioRegion& o : regions_)
+            if (uint64_t(base) < uint64_t(o.base) + o.size && uint64_t(o.base) < uint64_t(base) + size)
+                overlapping_ = true;
         regions_.push_back({ base, size, r, w, u });
     }
 
     uint32_t read(uint32_t pa, unsigned size) const {
-        for (const MmioRegion& r : regions_)
-            if (r.contains(pa)) return r.read ? r.read(pa, size, r.user) : BUS_FLOAT;
-        return BUS_FLOAT;
+        const MmioRegion* r = find(pa);
+        return r && r->read ? r->read(pa, size, r->user) : BUS_FLOAT;
     }
 
     void write(uint32_t pa, uint32_t val, unsigned size) const {
-        for (const MmioRegion& r : regions_) {
-            if (r.contains(pa)) {
-                if (r.write) r.write(pa, val, size, r.user);
-                return;
-            }
-        }
+        const MmioRegion* r = find(pa);
+        if (r && r->write) r->write(pa, val, size, r->user);
     }
 
     const std::vector<MmioRegion>& regions() const { return regions_; }
 
 private:
+    // First region containing pa.  Drivers tend to hit the same device many
+    // times in a row, so the last match is tried first.  That shortcut is
+    // only exact when no regions overlap (otherwise "first wins" requires
+    // the full scan).
+    const MmioRegion* find(uint32_t pa) const {
+        const size_t hint = last_.load(std::memory_order_relaxed);
+        if (!overlapping_ && hint < regions_.size() && regions_[hint].contains(pa))
+            return &regions_[hint];
+        for (size_t i = 0; i < regions_.size(); ++i) {
+            if (regions_[i].contains(pa)) {
+                last_.store(i, std::memory_order_relaxed);
+                return &regions_[i];
+            }
+        }
+        return nullptr;
+    }
+
     std::vector<MmioRegion> regions_;
+    bool overlapping_ = false;
+    mutable std::atomic<size_t> last_{0};
 };
