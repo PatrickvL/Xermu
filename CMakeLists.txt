@@ -486,16 +486,15 @@ if(NASM_EXECUTABLE)
         get_filename_component(test_name ${asm_file} NAME_WE)
         set(bin_file ${CMAKE_CURRENT_BINARY_DIR}/tests/${test_name}.bin)
         if(test_name STREQUAL "xbox" OR test_name STREQUAL "hle" OR test_name STREQUAL "pic" OR test_name STREQUAL "pit" OR test_name STREQUAL "nv2a_timer" OR test_name STREQUAL "pcrtc" OR test_name STREQUAL "smbus" OR test_name STREQUAL "nv2a_gpu" OR test_name STREQUAL "apu" OR test_name STREQUAL "ide" OR test_name STREQUAL "usb" OR test_name STREQUAL "flash" OR test_name STREQUAL "pfifo" OR test_name STREQUAL "ioapic" OR test_name STREQUAL "pci" OR test_name STREQUAL "pvideo" OR test_name STREQUAL "pbus" OR test_name STREQUAL "pramdac" OR test_name STREQUAL "ptimer_alarm" OR test_name STREQUAL "smbus_smc" OR test_name STREQUAL "ide_dma" OR test_name STREQUAL "usb_ohci" OR test_name STREQUAL "flash_cmd" OR test_name STREQUAL "apu_voice" OR test_name STREQUAL "nv2a_pmc" OR test_name STREQUAL "xbox_io" OR test_name STREQUAL "fastmem")
-            add_test(
-                NAME    ${test_name}
-                COMMAND test_runner --xbox ${bin_file}
-            )
+            set(runner_args --xbox)
         else()
-            add_test(
-                NAME    ${test_name}
-                COMMAND test_runner ${bin_file}
-            )
+            set(runner_args)
         endif()
+        # Each program runs in both memory modes.
+        add_test(NAME ${test_name}
+                 COMMAND test_runner ${runner_args} ${bin_file})
+        add_test(NAME ${test_name}_handlers
+                 COMMAND test_runner --mem-handlers ${runner_args} ${bin_file})
     endforeach()
 endif()
 
@@ -507,10 +506,14 @@ endif()
 #   flash         MOVZX/MOVSX from MMIO merge into the old register value
 #                 instead of zero/sign-extending (mmio_dispatch_read)
 #   pgraph        PGRAPH state shadow expectations out of date
+#                 (fastmem only: in handler mode the native MOVZX/MOVSX run
+#                 against the bounce buffer and pass)
 #   nboxkrnl_e2e  page-table expectations predate the nboxkrnl relocation
 #   pit, nv2a_timer, pfifo   not diagnosed yet
+# Assembly tests also run as <name>_handlers (MemoryMode::handlers).
 set(XERMU_KNOWN_FAILING_TESTS
-    linking flash pgraph nboxkrnl_e2e pit nv2a_timer pfifo)
+    linking flash pgraph nboxkrnl_e2e pit nv2a_timer pfifo
+    linking_handlers pit_handlers nv2a_timer_handlers pfifo_handlers)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)

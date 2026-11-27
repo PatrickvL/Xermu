@@ -65,6 +65,54 @@ void mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
     }
 }
 
+// ---------------------------------------------------------------------------
+// MemoryMode::handlers access resolution
+// ---------------------------------------------------------------------------
+
+// Move `size` bytes between MMIO and a buffer in naturally sized pieces
+// (the MMIO callbacks take 1, 2 or 4 bytes).
+static void mmio_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t size) {
+    for (uint32_t off = 0; off < size; ) {
+        uint32_t n = (size - off >= 4) ? 4 : (size - off >= 2) ? 2 : 1;
+        uint32_t v = ctx->mmio ? ctx->mmio->read(pa + off, n) : MmioMap::BUS_FLOAT;
+        memcpy(dst + off, &v, n);
+        off += n;
+    }
+}
+
+static void mmio_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, uint32_t size) {
+    if (!ctx->mmio) return;
+    for (uint32_t off = 0; off < size; ) {
+        uint32_t n = (size - off >= 4) ? 4 : (size - off >= 2) ? 2 : 1;
+        uint32_t v = 0;
+        memcpy(&v, src + off, n);
+        ctx->mmio->write(pa + off, v, n);
+        off += n;
+    }
+}
+
+uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
+    uint32_t size = access & MEM_ACCESS_SIZE_MASK;
+    if (pa < GUEST_RAM_SIZE && size <= GUEST_RAM_SIZE - pa)
+        return pa;  // RAM: [R12 + pa]
+
+    if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
+    ctx->bounce_pa      = pa;
+    ctx->bounce_size    = size;
+    ctx->bounce_pending = (access & MEM_ACCESS_WRITE) != 0;
+    if (access & MEM_ACCESS_READ)
+        mmio_copy_in(ctx, pa, ctx->bounce, size);
+    // [R12 + R14] must land on the bounce buffer: R14 is the 64-bit
+    // (wrapping) distance from fastmem_base.
+    return (uint64_t)(uintptr_t)ctx->bounce - ctx->fastmem_base;
+}
+
+void mem_commit(GuestContext* ctx) {
+    if (!ctx->bounce_pending) return;
+    ctx->bounce_pending = false;
+    mmio_copy_out(ctx, ctx->bounce_pa, ctx->bounce, ctx->bounce_size);
+}
+
 // VA→PA page-table walk called from JIT code when paging is enabled.
 // Returns PA on success, ~0u on fault (CR2 set to faulting VA).
 uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
@@ -80,7 +128,7 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
     if (te.tag == vpn)
         return te.pa_page | (va & 0xFFF);
 
-    uint32_t pdir_pa = alias_pa(cr3 & GUEST_PAGE_MASK);
+    uint32_t pdir_pa = alias_pa(*ctx, cr3 & GUEST_PAGE_MASK);
     uint32_t pdi     = (va >> 22) & 0x3FF;
     uint32_t pti     = (va >> 12) & 0x3FF;
 
@@ -93,7 +141,7 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
 
     // 4 MB page (PS=1)?
     if (pde & PDE_PS) {
-        uint32_t pa = alias_pa((pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
+        uint32_t pa = alias_pa(*ctx, (pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
         if (is_write && !(pde & PTE_RW)) goto fault_prot;
         if (!(pde & PTE_ACCESSED) || (is_write && !(pde & PTE_DIRTY))) {
             pde |= PTE_ACCESSED;
@@ -108,13 +156,13 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
 
     // 4 KB page table
     {
-        uint32_t pt_pa = alias_pa(pde & GUEST_PAGE_MASK) + pti * 4;
+        uint32_t pt_pa = alias_pa(*ctx, pde & GUEST_PAGE_MASK) + pti * 4;
         if (pt_pa + 4 > ram_size) goto fault_np;
         uint32_t pte;
         memcpy(&pte, ram + pt_pa, 4);
         if (!(pte & PTE_PRESENT)) goto fault_np;
         if (is_write && !(pte & PTE_RW)) goto fault_prot;
-        uint32_t pa = alias_pa((pte & GUEST_PAGE_MASK) | (va & 0xFFF));
+        uint32_t pa = alias_pa(*ctx, (pte & GUEST_PAGE_MASK) | (va & 0xFFF));
         bool need_pde_update = !(pde & PTE_ACCESSED);
         bool need_pte_update = !(pte & PTE_ACCESSED) || (is_write && !(pte & PTE_DIRTY));
         if (need_pde_update) { pde |= PTE_ACCESSED; memcpy(ram + pde_pa, &pde, 4); }

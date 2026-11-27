@@ -19,11 +19,13 @@ static constexpr uint32_t CONTIGUOUS_MEMORY_BASE = 0x80000000u;
 // physical RAM as PA 0x00000000, but with write-combine caching semantics.
 static constexpr uint32_t WRITE_COMBINED_BASE = 0xF0000000u;
 
-// Translate a physical address through Xbox memory aliases.
+// Translate a physical address through the Xbox memory aliases when the
+// executor emulates an Xbox (ctx.xbox_aliases):
 // PA 0x80000000-0x87FFFFFF → 0x00000000-0x07FFFFFF (contiguous/physical map)
 // PA 0xF0000000-0xF7FFFFFF → 0x00000000-0x07FFFFFF (write-combined)
 // All other PAs unchanged.
-inline uint32_t alias_pa(uint32_t pa) {
+inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
+    if (!ctx.xbox_aliases) return pa;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa < CONTIGUOUS_MEMORY_BASE + GUEST_RAM_SIZE)
         return pa - CONTIGUOUS_MEMORY_BASE;
     if (pa >= WRITE_COMBINED_BASE && pa < WRITE_COMBINED_BASE + GUEST_RAM_SIZE)
@@ -66,6 +68,19 @@ struct IoPortEntry {
     void*      user;
 };
 
+// How JIT code reaches guest memory.
+enum class MemoryMode {
+    // RAM, its mirrors and MMIO live in one host address window; plain
+    // loads/stores hit RAM directly and MMIO accesses fault into the fault
+    // handler, which patches the site into a helper call.  Needs the 4 GB
+    // (or 320 MB) aliased window.
+    fastmem,
+    // Every guest access calls mem_resolve(): RAM is a plain host
+    // allocation, anything outside it goes through the MMIO callbacks via
+    // a bounce buffer.  No address-space tricks or MMIO faults; slower.
+    handlers,
+};
+
 // Why Executor::run() returned.
 enum class RunExit {
     halted,          // the guest cannot continue: HLT with no interrupt
@@ -75,6 +90,13 @@ enum class RunExit {
 };
 
 struct Executor {
+    // Configuration: set before init().
+    MemoryMode     memory_mode = MemoryMode::fastmem;
+    // Xbox-specific behaviour: the physical RAM aliases at 0x80000000 and
+    // 0xF0000000 in page walks, and the run loop's spin-loop heuristics
+    // (fast-forwarding delay loops, yielding stale spins, burst ticks).
+    bool           xbox = true;
+
     GuestContext   ctx {};
     uint8_t*       ram  = nullptr;   // guest physical RAM [0 .. GUEST_RAM_SIZE)
     platform::AliasedWindow fastmem_window;  // aliased fastmem (RAM + mirror)

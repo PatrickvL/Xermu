@@ -110,6 +110,20 @@ struct alignas(16) GuestContext {
 
     // Software TLB pointer (owned by Executor, set during init).
     SoftTlb*  soft_tlb = nullptr;
+
+    // Configuration copied from the Executor by init().
+    bool      mem_handlers = false;  // resolve every guest access through
+                                     // mem_resolve() instead of fastmem
+    bool      xbox_aliases = false;  // page walks map PA 0x80000000 and
+                                     // 0xF0000000 (+RAM size) onto RAM
+
+    // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
+    // mem_resolve() fills it from MMIO before a read, mem_commit() writes it
+    // back after a write.
+    bool      bounce_pending = false;  // a write to bounce_pa is outstanding
+    uint32_t  bounce_pa      = 0;
+    uint32_t  bounce_size    = 0;
+    alignas(16) uint8_t bounce[512];   // FXSAVE is the largest access
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);
@@ -119,6 +133,11 @@ static_assert(offsetof(GuestContext, fastmem_base) == 48);
 static_assert(offsetof(GuestContext, mmio)         == 56);
 static_assert(offsetof(GuestContext, guest_fpu)    == 112);
 static_assert(offsetof(GuestContext, host_fpu)     == 624);
+
+// Access descriptor passed to mem_resolve() (MemoryMode::handlers).
+inline constexpr uint32_t MEM_ACCESS_SIZE_MASK = 0xFFFFu;  // bytes
+inline constexpr uint32_t MEM_ACCESS_READ      = 1u << 16;
+inline constexpr uint32_t MEM_ACCESS_WRITE     = 1u << 17;
 
 // GP register indices (match x86 ModRM/SIB encoding order)
 enum : int {

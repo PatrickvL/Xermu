@@ -126,22 +126,28 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 // ---------------------------------------------------------------------------
 
 bool Executor::init(MmioMap* mmio) {
-    // Try 4 GB fastmem window first (enables VEH-based MMIO handling).
-    fastmem_window = platform::alloc_4gb_window(GUEST_RAM_SIZE);
-    if (!fastmem_window.base) {
-        fprintf(stderr, "[mem] 4GB window failed, using 320MB\n");
-        // Fallback: 320 MB aliased window.
-        fastmem_window = platform::alloc_fastmem_window(FASTMEM_WINDOW_SIZE,
-                                                         GUEST_RAM_SIZE);
-    } else {
-        fprintf(stderr, "[mem] 4GB window allocated at %p\n", fastmem_window.base);
+    if (memory_mode == MemoryMode::fastmem) {
+        // Try 4 GB fastmem window first (enables fault-based MMIO handling).
+        fastmem_window = platform::alloc_4gb_window(GUEST_RAM_SIZE);
+        if (!fastmem_window.base) {
+            fprintf(stderr, "[mem] 4GB window failed, using 320MB\n");
+            // Fallback: 320 MB aliased window.
+            fastmem_window = platform::alloc_fastmem_window(FASTMEM_WINDOW_SIZE,
+                                                             GUEST_RAM_SIZE);
+        } else {
+            fprintf(stderr, "[mem] 4GB window allocated at %p\n", fastmem_window.base);
+        }
+        if (!fastmem_window.base) {
+            // Without a window, fastmem would address MMIO outside the RAM
+            // allocation.  Resolve every access through handlers instead.
+            fprintf(stderr, "[mem] no fastmem window: using memory handlers\n");
+            memory_mode = MemoryMode::handlers;
+        }
     }
-    if (fastmem_window.base) {
+    if (fastmem_window.base)
         ram = static_cast<uint8_t*>(fastmem_window.base);
-    } else {
-        // Fallback: plain allocation (mirror goes through MMIO slow path).
+    else
         ram = static_cast<uint8_t*>(platform::alloc_ram(GUEST_RAM_SIZE));
-    }
     if (!ram) return false;
     memset(ram, 0, GUEST_RAM_SIZE); // zero-fill (matches Xbox kernel boot)
 
@@ -160,6 +166,8 @@ bool Executor::init(MmioMap* mmio) {
     memset(&ctx, 0, sizeof(ctx));
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;
     ctx.mmio         = mmio;
+    ctx.mem_handlers = memory_mode == MemoryMode::handlers;
+    ctx.xbox_aliases = xbox;
     ctx.soft_tlb     = &tlb;
     ctx.cr0          = 0x00000011;  // PE=1, ET=1 (protected mode, no paging)
     ctx.eflags       = 0x00000002;  // reserved bit always set
@@ -480,7 +488,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
     if (te.tag == vpn)
         return te.pa_page | (va & 0xFFF);
 
-    uint32_t pdir_pa = alias_pa(ctx.cr3 & GUEST_PAGE_MASK);
+    uint32_t pdir_pa = alias_pa(ctx, ctx.cr3 & GUEST_PAGE_MASK);
     uint32_t pdi     = (va >> 22) & 0x3FF;
     uint32_t pti     = (va >> 12) & 0x3FF;
 
@@ -494,7 +502,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
 
     // 4 MB page (PS=1)?
     if (pde & PDE_PS) {
-        uint32_t pa = alias_pa((pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
+        uint32_t pa = alias_pa(ctx, (pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
         if (is_write && !(pde & PTE_RW)) goto fault_prot;
         if (!(pde & PTE_ACCESSED) || (is_write && !(pde & PTE_DIRTY))) {
             pde |= PTE_ACCESSED;
@@ -509,7 +517,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
 
     // 4 KB page table
     {
-        uint32_t pt_pa = alias_pa((pde & GUEST_PAGE_MASK)) + pti * 4;
+        uint32_t pt_pa = alias_pa(ctx, (pde & GUEST_PAGE_MASK)) + pti * 4;
         if (pt_pa + 4 > GUEST_RAM_SIZE) goto fault_np;
         uint32_t pte;
         memcpy(&pte, ram + pt_pa, 4);
@@ -517,7 +525,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
         if (!(pte & PTE_PRESENT)) goto fault_np;
         if (is_write && !(pte & PTE_RW)) goto fault_prot;
 
-        uint32_t pa = alias_pa((pte & GUEST_PAGE_MASK) | (va & 0xFFF));
+        uint32_t pa = alias_pa(ctx, (pte & GUEST_PAGE_MASK) | (va & 0xFFF));
 
         bool need_pde_update = !(pde & PTE_ACCESSED);
         bool need_pte_update = !(pte & PTE_ACCESSED) || (is_write && !(pte & PTE_DIRTY));
@@ -1022,7 +1030,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Spin-loop detection: if the trace loops back to itself many times,
         // it's a busy-wait or memclear loop. Break out by scanning the trace
         // for the CMP immediate and setting the register to that value.
-        if (ctx.eip == eip) {
+        // These heuristics rewrite guest state and are tuned for Xbox code;
+        // a generic CPU (xbox == false) runs every loop as written.
+        if (!xbox) {
+            // no spin heuristics
+        } else if (ctx.eip == eip) {
             if (spin_eip == eip) {
                 ++spin_count;
                 if (spin_count >= SPIN_THRESHOLD) {
@@ -1322,7 +1334,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 ++pf_log_count;
                 uint32_t cr2 = ctx.cr2;
                 uint32_t pdi = (cr2 >> 22) & 0x3FF;
-                uint32_t pde_pa = alias_pa(ctx.cr3 & 0xFFFFF000u) + pdi * 4;
+                uint32_t pde_pa = alias_pa(ctx, ctx.cr3 & 0xFFFFF000u) + pdi * 4;
                 uint32_t pde = 0;
                 if (pde_pa + 4 <= GUEST_RAM_SIZE)
                     memcpy(&pde, ram + pde_pa, 4);

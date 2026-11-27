@@ -77,7 +77,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 
 int main(int argc, char** argv) {
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -96,10 +96,14 @@ int main(int argc, char** argv) {
     const char* rc4_key_path = nullptr;
     const char* inner_key_path = nullptr;
     const char* dump_kernel_path = nullptr;
+    bool mem_handlers = false;
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
-        if (strcmp(argv[argi], "--xbox") == 0) {
+        if (strcmp(argv[argi], "--mem-handlers") == 0) {
+            mem_handlers = true;  // MemoryMode::handlers instead of fastmem
+            argi++;
+        } else if (strcmp(argv[argi], "--xbox") == 0) {
             xbox_mode = true;
             argi++;
         } else if (strcmp(argv[argi], "--bios") == 0) {
@@ -368,7 +372,7 @@ int main(int argc, char** argv) {
 
     // ---- Test binary / XBE mode ----
     if (argi >= argc) {
-        fprintf(stderr, "Usage: test_runner [--xbox] <test.bin> [load_pa_hex]\n");
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--xbox] <test.bin> [load_pa_hex]\n");
         return 2;
     }
 
@@ -417,6 +421,7 @@ int main(int argc, char** argv) {
 
     // ---- Flat binary test mode (non-XBE) ----
     auto exec = std::make_unique<Executor>();
+    if (mem_handlers) exec->memory_mode = MemoryMode::handlers;
     xbox::XboxHardware* hw = nullptr;
     MmioMap stub_mmio;
 

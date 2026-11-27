@@ -69,13 +69,14 @@ static bool emit_fastmem_dispatch(Emitter& e, const ZydisDecodedOperand& mem_op,
                                    uint8_t guest_enc, unsigned size_bits,
                                    bool is_load, bool save_flags) {
     if (!emit_ea_to_r14(e, mem_op)) return false;
-    emit_paging_translate(e, /*is_write=*/!is_load);
+    emit_guest_access(e, GuestAccess{size_bits / 8, is_load, !is_load});
 
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, guest_enc, size_bits, is_load);
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, GuestAccess{size_bits / 8, is_load, !is_load});
     return true;
 }
 
@@ -85,7 +86,7 @@ static bool emit_fastmem_dispatch_store_imm(Emitter& e,
                                              uint32_t imm, unsigned size_bits,
                                              bool save_flags) {
     if (!emit_ea_to_r14(e, mem_op)) return false;
-    emit_paging_translate(e, /*is_write=*/true);
+    emit_guest_access(e, GuestAccess{size_bits / 8, false, true});
 
     uint32_t patch_start = (uint32_t)e.pos;
     if (size_bits == 32)      emit_fastmem_store_imm32(e, imm);
@@ -94,6 +95,7 @@ static bool emit_fastmem_dispatch_store_imm(Emitter& e,
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, GuestAccess{size_bits / 8, false, true});
     return true;
 }
 
@@ -442,7 +444,7 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     // Memory form: compute EA, bounds check, rewrite for fastmem
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_paging_translate(e, /*is_write=*/mem_idx == 0);
+    emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
     // ESP in reg field: guest ESP is not in a host register.  ModRM reg=4
     // would encode host RSP.  Load guest ESP into R8D, rewrite with R8.
@@ -467,6 +469,7 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw, esp_in_reg)) return false;
     if (esp_is_dst_mem) emit_store_r8_to_esp(e);
     e.add_mem_site(insn_start, e.fault_eip);
+    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     if (save_flags) emit_restore_flags(e);
     return true;
 }
@@ -506,7 +509,7 @@ bool emit_handler_flagmem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     // Memory form â€” flag-preserving bounds check
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_paging_translate(e, /*is_write=*/mem_idx == 0); // SETcc writes, CMOVcc reads
+    emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
     // ESP in reg field: CMOVcc ESP, [mem]. Load guest ESP into R8D.
     // Use operand scan, not raw reg field (which may be an opcode extension).
@@ -525,6 +528,7 @@ bool emit_handler_flagmem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw, esp_in_reg)) return false;
     if (esp_in_reg) emit_store_r8_to_esp(e);
     e.add_mem_site(insn_start, e.fault_eip);
+    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
 
@@ -586,13 +590,14 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     // Memory form: compute EA, rewrite for fastmem
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_paging_translate(e, /*is_write=*/false);
+    emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
     // TEST-mem MMIO is not patchable; VEH will log and crash.
     if (save_flags) emit_save_flags(e);
     uint32_t insn_start = (uint32_t)e.pos;
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
     e.add_mem_site(insn_start, e.fault_eip);
+    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     if (save_flags) emit_restore_flags(e);
     return true;
 }
@@ -608,13 +613,14 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
         uint32_t imm = (uint32_t)(int32_t)ops[0].imm.value.s;
         emit_sub_ctx_esp(e, 4);
         emit_load_esp_to_r14(e);
-        emit_paging_translate(e, /*is_write=*/true);
+        emit_guest_access(e, GuestAccess{4, false, true});
 
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_store_imm32(e, imm);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
+        emit_guest_access_done(e, GuestAccess{4, false, true});
         return true;
     }
 
@@ -638,13 +644,14 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
 
         emit_sub_ctx_esp(e, 4);
         emit_load_esp_to_r14(e);
-        emit_paging_translate(e, /*is_write=*/true);
+        emit_guest_access(e, GuestAccess{4, false, true});
 
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_op(e, reg_enc, 32, false);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
+        emit_guest_access_done(e, GuestAccess{4, false, true});
         return true;
     }
 
@@ -690,13 +697,14 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
         }
 
         emit_load_esp_to_r14(e);
-        emit_paging_translate(e, /*is_write=*/false);
+        emit_guest_access(e, GuestAccess{4, true, false});
 
         uint32_t patch_start = (uint32_t)e.pos;
         emit_fastmem_op(e, reg_enc, 32, true);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
+        emit_guest_access_done(e, GuestAccess{4, true, false});
         emit_add_ctx_esp(e, 4);
         return true;
     }
@@ -771,13 +779,14 @@ bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 
     // Step 2: POP EBP â€” read dword from [ESP], write to EBP, ESP += 4
     emit_load_esp_to_r14(e);
-    emit_paging_translate(e, /*is_write=*/false);
+    emit_guest_access(e, GuestAccess{4, true, false});
 
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, GP_EBP, 32, true);
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, GuestAccess{4, true, false});
     emit_add_ctx_esp(e, 4);
     return true;
 }
@@ -925,7 +934,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         // 16-bit dest (e.g. MOVZX AX, BYTE [mem]): upper 16 bits preserved.
         if (!guest_reg_enc(ops[0].reg.value, dst_enc)) return false;
         if (!emit_ea_to_r14(e, ops[1])) return false;
-        emit_paging_translate(e, /*is_write=*/false);
+        emit_guest_access(e, guest_access_of(ops[1]));
         uint32_t patch_start = (uint32_t)e.pos;
         // MOVZX R14D, BYTE [R12+R14]
         e.emit8(0x43); e.emit8(0x0F); e.emit8(0xB6);
@@ -933,6 +942,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
+        emit_guest_access_done(e, guest_access_of(ops[1]));
         // AND dst, 0xFFFF0000; OR dst, R14D â€” merge into low 16 bits
         e.emit8(0x81); e.emit8(uint8_t(0xE0u | dst_enc)); e.emit32(0xFFFF0000u);
         e.emit8(0x44); e.emit8(0x09); e.emit8(uint8_t(0xC0u | (6u << 3) | dst_enc));
@@ -943,7 +953,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     bool esp_dst = (dst_enc == GP_ESP);
 
     if (!emit_ea_to_r14(e, ops[1])) return false;
-    emit_paging_translate(e, /*is_write=*/false);
+    emit_guest_access(e, guest_access_of(ops[1]));
 
     // Patchable region covers both MOVZX and the optional store_r8_to_esp.
     // When esp_dst=true the helper writes to ctx->gp[ESP] directly, so
@@ -954,6 +964,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, guest_access_of(ops[1]));
     return true;
 }
 
@@ -982,7 +993,7 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     bool esp_dst = (dst_enc == GP_ESP);
 
     if (!emit_ea_to_r14(e, ops[1])) return false;
-    emit_paging_translate(e, /*is_write=*/false);
+    emit_guest_access(e, guest_access_of(ops[1]));
 
     // Patchable region covers MOVSX + optional store_r8_to_esp.
     uint32_t patch_start = (uint32_t)e.pos;
@@ -991,6 +1002,7 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, guest_access_of(ops[1]));
     return true;
 }
 
@@ -1013,12 +1025,13 @@ bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     // Memory form: compute EA, bounds check, rewrite for fastmem.
     // FPU/SSE MMIO is not patchable; VEH will log and crash.
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-    emit_paging_translate(e, /*is_write=*/mem_idx == 0);
+    emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
     if (save_flags) emit_save_flags(e);
     uint32_t insn_start = (uint32_t)e.pos;
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
     e.add_mem_site(insn_start, e.fault_eip);
+    emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     if (save_flags) emit_restore_flags(e);
     return true;
 }
@@ -1110,12 +1123,13 @@ void TraceBuilder::emit_call_exit(Emitter& e,
             uint32_t target = pc_after + (uint32_t)(int32_t)op.imm.value.s;
             emit_sub_ctx_esp(e, 4);
             emit_load_esp_to_r14(e);
-            emit_paging_translate(e, /*is_write=*/true);
+            emit_guest_access(e, GuestAccess{4, false, true});
             uint32_t patch_start = (uint32_t)e.pos;
             emit_fastmem_store_imm32(e, pc_after);
             emit_pad_to(e, patch_start, 5);
             e.add_mem_site(patch_start, e.fault_eip,
                            (uint8_t)(e.pos - patch_start));
+            emit_guest_access_done(e, GuestAccess{4, false, true});
             emit_epilog_static(e, target);  // ends with RET
             return;
         }
@@ -1124,12 +1138,13 @@ void TraceBuilder::emit_call_exit(Emitter& e,
             if (reg32_enc(op.reg.value, enc)) {
                 emit_sub_ctx_esp(e, 4);
                 emit_load_esp_to_r14(e);
-                emit_paging_translate(e, /*is_write=*/true);
+                emit_guest_access(e, GuestAccess{4, false, true});
                 uint32_t patch_start = (uint32_t)e.pos;
                 emit_fastmem_store_imm32(e, pc_after);
                 emit_pad_to(e, patch_start, 5);
                 e.add_mem_site(patch_start, e.fault_eip,
                                (uint8_t)(e.pos - patch_start));
+                emit_guest_access_done(e, GuestAccess{4, false, true});
                 emit_epilog_dynamic(e, enc);  // ends with RET
                 return;
             }
@@ -1170,13 +1185,14 @@ void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
     emit_load_esp_to_r14(e);
 
     // Step 3: fastmem load (padded to â‰¥5 bytes for CALL rel32 patching).
-    emit_paging_translate(e, /*is_write=*/false);
+    emit_guest_access(e, GuestAccess{4, true, false});
     // EAX = [R12 + R14]  â€” return address from guest stack.
     uint32_t patch_start = (uint32_t)e.pos;
     emit_fastmem_op(e, GP_EAX, 32, true);
     emit_pad_to(e, patch_start, 5);
     e.add_mem_site(patch_start, e.fault_eip,
                    (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, GuestAccess{4, true, false});
 
     // Step 4: ctx->esp += 4 + extra_pop.
     // For RET imm16, extra_pop is the immediate value (bytes to pop after
@@ -1302,7 +1318,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     if (!emit_buf) { fprintf(stderr, "[trace] code cache full\n"); return nullptr; }
 
     Emitter  e(emit_buf, MAX_TRACE_BYTES);
-    e.paging = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
+    e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
+    e.mem_handlers = ctx->mem_handlers;
     const uint8_t* pc        = code;
     uint32_t       emit_off  = 0;  // offset into code buffer
     uint32_t       guest_pc  = guest_eip;

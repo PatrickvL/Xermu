@@ -25,6 +25,14 @@ void     mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
 // VA→PA page-table walk (called from JIT when paging is enabled).
 uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write);
 
+// MemoryMode::handlers: map guest PA `pa` to an offset from fastmem_base
+// for one [R12+R14] access.  `access` packs the size in bytes (bits 0-15),
+// MEM_ACCESS_READ and MEM_ACCESS_WRITE.  RAM resolves to itself; anything
+// else to the bounce buffer, filled from MMIO first if the access reads.
+uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access);
+// Write an outstanding bounce-buffer store back to MMIO.
+void     mem_commit(GuestContext* ctx);
+
 // PUSHFD / POPFD helpers.
 void     pushfd_helper(GuestContext* ctx, uint32_t eflags_val);
 uint32_t popfd_helper(GuestContext* ctx);

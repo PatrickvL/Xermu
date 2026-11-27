@@ -14,6 +14,7 @@ struct Emitter {
     size_t   pos;
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
+    bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
 
     // Pending link slots collected during trace emission.
@@ -884,6 +885,84 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
 // MUST be called BEFORE emit_save_flags to keep the stack clean on fault.
 inline void emit_paging_translate(Emitter& e, bool is_write) {
     if (e.paging) emit_translate_r14(e, is_write, e.fault_eip);
+}
+
+// ---------------------------------------------------------------------------
+// Guest accesses by inline [R12+R14] instructions.
+//
+// Every site that executes a rewritten instruction against [R12+R14] brackets
+// it with emit_guest_access() / emit_guest_access_done():
+//
+//   fastmem  — translate VA→PA when paging; nothing afterwards.  MMIO faults
+//              and is handled by the fault handler.
+//   handlers — additionally call mem_resolve(), which leaves R14 pointing at
+//              RAM or at the bounce buffer (filled from MMIO for reads), and
+//              after a writing instruction call mem_commit() if the access
+//              went to the bounce buffer.
+// ---------------------------------------------------------------------------
+
+extern "C" uint64_t mem_resolve(GuestContext*, uint32_t, uint32_t);
+extern "C" void     mem_commit(GuestContext*);
+
+struct GuestAccess {
+    uint32_t size;   // bytes
+    bool     read;
+    bool     write;
+};
+
+// Access performed through a decoded memory operand.
+inline GuestAccess guest_access_of(const ZydisDecodedOperand& mem_op) {
+    GuestAccess a;
+    a.size  = mem_op.size / 8 ? mem_op.size / 8 : 4;
+    a.read  = (mem_op.actions & ZYDIS_OPERAND_ACTION_MASK_READ)  != 0;
+    a.write = (mem_op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+    if (!a.read && !a.write) a.read = true;  // e.g. PREFETCH
+    return a;
+}
+
+// R14 = mem_resolve(ctx, R14D, access).  Flag- and register-neutral.
+inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
+    uint32_t access = (a.size & MEM_ACCESS_SIZE_MASK) |
+                      (a.read  ? MEM_ACCESS_READ  : 0) |
+                      (a.write ? MEM_ACCESS_WRITE : 0);
+    emit_save_flags(e);
+    emit_save_all_gp(e);
+    emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_pa(e);
+    emit_ccall_arg2_imm(e, access);
+    emit_call_abs(e, reinterpret_cast<void*>(mem_resolve));
+    // MOV R14, RAX  (REX.W+B, 89 /r, ModRM 11 000 110)
+    e.emit8(0x49); e.emit8(0x89); e.emit8(0xC6);
+    emit_load_all_gp(e);
+    emit_restore_flags(e);
+}
+
+// Before an inline [R12+R14] access, with R14D = guest linear address.
+inline void emit_guest_access(Emitter& e, GuestAccess a) {
+    emit_paging_translate(e, a.write);
+    if (e.mem_handlers) emit_resolve_r14(e, a);
+}
+
+// After the access (and after anything that still needs R8/R14 from it).
+// Calls mem_commit() only when the store went to the bounce buffer.
+inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
+    if (!e.mem_handlers || !a.write) return;
+    emit_save_flags(e);
+    // CMP BYTE [R13 + disp32], 0  (41 80 /7 disp32 ib)
+    e.emit8(REX_B); e.emit8(0x80); e.emit8(0xBD);
+    e.emit32((uint32_t)offsetof(GuestContext, bounce_pending));
+    e.emit8(0x00);
+    e.emit8(0x74);                 // JE skip
+    uint8_t* skip = e.cur();
+    e.emit8(0x00);
+    emit_save_all_gp(e);
+    emit_ccall_arg0_ctx(e);
+    emit_call_abs(e, reinterpret_cast<void*>(mem_commit));
+    emit_load_all_gp(e);
+    size_t dist = (size_t)(e.cur() - skip - 1);
+    assert(dist < 128);
+    *skip = (uint8_t)dist;
+    emit_restore_flags(e);
 }
 
 // ---------------------------------------------------------------------------
