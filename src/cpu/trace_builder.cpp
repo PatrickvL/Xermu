@@ -1331,6 +1331,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     Emitter  e(emit_buf, MAX_TRACE_BYTES);
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.mem_handlers = ctx->mem_handlers;
+    e.ram_size     = GUEST_RAM_SIZE;
     const uint8_t* pc        = code;
     uint32_t       emit_off  = 0;  // offset into code buffer
     uint32_t       guest_pc  = guest_eip;

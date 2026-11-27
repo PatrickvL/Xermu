@@ -15,6 +15,7 @@ struct Emitter {
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
+    uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
 
     // Pending link slots collected during trace emission.
@@ -923,11 +924,55 @@ inline GuestAccess guest_access_of(const ZydisDecodedOperand& mem_op) {
     return a;
 }
 
-// R14 = mem_resolve(ctx, R14D, access).  Flag- and register-neutral.
+// Cheap flag save around a compare-and-branch: guest RAX is parked in R15
+// (unused by traces), then LAHF + SETO capture SF/ZF/AF/PF/CF and OF in
+// AH/AL.  ADD AL,0x7F re-creates OF and SAHF the rest.  Much cheaper than
+// PUSHFQ/POPFQ; needs LAHF/SAHF in 64-bit mode (every x86-64 CPU since 2006).
+inline void emit_park_flags(Emitter& e) {
+    e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
+    e.emit8(0x9F);                             // LAHF
+    e.emit8(0x0F); e.emit8(0x90); e.emit8(0xC0); // SETO AL
+}
+inline void emit_unpark_flags(Emitter& e) {
+    e.emit8(0x04); e.emit8(0x7F);              // ADD AL, 0x7F  (OF = AL)
+    e.emit8(0x9E);                             // SAHF
+    e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
+}
+
+// Jcc rel32 / JMP rel32 with the rel32 patched later by emit_patch_rel32.
+inline uint8_t* emit_jcc32(Emitter& e, uint8_t cc) {
+    e.emit8(0x0F); e.emit8(uint8_t(0x80 | cc));
+    uint8_t* rel = e.cur(); e.emit32(0); return rel;
+}
+inline uint8_t* emit_jmp32(Emitter& e) {
+    e.emit8(0xE9);
+    uint8_t* rel = e.cur(); e.emit32(0); return rel;
+}
+inline void emit_patch_rel32(Emitter& e, uint8_t* rel) {
+    int32_t d = (int32_t)(e.cur() - (rel + 4));
+    memcpy(rel, &d, 4);
+}
+
+// Leave R14 = R14D if the access lies in RAM, else R14 = mem_resolve(ctx,
+// R14D, access).  Flag- and register-neutral.  The RAM check is inline and
+// avoids PUSHFQ/POPFQ, so a RAM access costs a few cheap instructions; only
+// non-RAM accesses call into C.
 inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     uint32_t access = (a.size & MEM_ACCESS_SIZE_MASK) |
                       (a.read  ? MEM_ACCESS_READ  : 0) |
                       (a.write ? MEM_ACCESS_WRITE : 0);
+    uint8_t* done = nullptr;
+    if (a.size <= e.ram_size) {
+        emit_park_flags(e);
+        // CMP R14D, ram_size - size ; JA slow   (unsigned: pa + size > ram)
+        e.emit8(REX_B); e.emit8(0x81); e.emit8(0xFE);
+        e.emit32(e.ram_size - a.size);
+        uint8_t* slow = emit_jcc32(e, 0x7);   // JA
+        emit_unpark_flags(e);
+        done = emit_jmp32(e);
+        emit_patch_rel32(e, slow);
+        emit_unpark_flags(e);
+    }
     emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
@@ -938,6 +983,7 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     e.emit8(0x49); e.emit8(0x89); e.emit8(0xC6);
     emit_load_all_gp(e);
     emit_restore_flags(e);
+    if (done) emit_patch_rel32(e, done);
 }
 
 // Before an inline [R12+R14] access, with R14D = guest linear address.
@@ -950,22 +996,23 @@ inline void emit_guest_access(Emitter& e, GuestAccess a) {
 // Calls mem_commit() only when the store went to the bounce buffer.
 inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
     if (!e.mem_handlers || !a.write) return;
-    emit_save_flags(e);
+    emit_park_flags(e);
     // CMP BYTE [R13 + disp32], 0  (41 80 /7 disp32 ib)
     e.emit8(REX_B); e.emit8(0x80); e.emit8(0xBD);
     e.emit32((uint32_t)offsetof(GuestContext, bounce_pending));
     e.emit8(0x00);
-    e.emit8(0x74);                 // JE skip
-    uint8_t* skip = e.cur();
-    e.emit8(0x00);
+    uint8_t* commit = emit_jcc32(e, 0x5);  // JNE
+    emit_unpark_flags(e);
+    uint8_t* done = emit_jmp32(e);
+    emit_patch_rel32(e, commit);
+    emit_unpark_flags(e);
+    emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
     emit_call_abs(e, reinterpret_cast<void*>(mem_commit));
     emit_load_all_gp(e);
-    size_t dist = (size_t)(e.cur() - skip - 1);
-    assert(dist < 128);
-    *skip = (uint8_t)dist;
     emit_restore_flags(e);
+    emit_patch_rel32(e, done);
 }
 
 // ---------------------------------------------------------------------------

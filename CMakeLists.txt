@@ -470,6 +470,7 @@ set(TEST_ASM_FILES
     src/tests/ud2.asm
     src/tests/movx.asm
     src/tests/bounds.asm
+    src/tests/memflags.asm
 )
 
 if(NASM_EXECUTABLE)
