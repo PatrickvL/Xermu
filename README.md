@@ -284,4 +284,7 @@ sequences — no external assembler at runtime.
 
 ## License
 
-TBD
+Xermu is licensed under the GNU General Public License v3.0 or later —
+see [LICENSE](LICENSE).
+
+Third-party dependencies keep their own licences (see the table above).

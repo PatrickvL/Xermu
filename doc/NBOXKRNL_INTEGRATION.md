@@ -820,7 +820,7 @@ development by ergo720, RadWolfie, and num0005.
 ## Appendix B — License Considerations
 
 - nboxkrnl: GPL-2.0
-- Xermu: TBD (currently no license specified)
+- Xermu: GPL-3.0-or-later (see `LICENSE`)
 - nxbx: GPL-3.0 (we reference its architecture but don't copy code)
 
 nboxkrnl runs as **guest code** inside the emulator, communicating only through
@@ -828,11 +828,10 @@ I/O ports.  The host-side I/O port handlers in Xermu are original implementation
 following the protocol documented in `kernel.hpp`.  This separation may constitute
 an "arm's-length" interface under GPL, similar to how emulators handle BIOS files.
 
-**Recommendation:** If Xermu is to be non-GPL, treat the nboxkrnl binary the
-same way emulators treat BIOS ROMs — users provide their own copy.  The fork
-at https://github.com/PatrickvL/nboxkrnl remains GPL-2.0 in its own
-repository.  The host-side protocol handlers are original code that can be
-any license.
+Since Xermu is itself GPL, licence compatibility with nboxkrnl and nxbx is
+straightforward: GPL-3.0 code can be combined with nxbx (GPL-3.0), and
+nboxkrnl remains a separately distributed guest binary.  The fork at
+https://github.com/PatrickvL/nboxkrnl remains GPL-2.0 in its own repository.
 
 ## Appendix C — File Structure After Integration
 
