@@ -334,17 +334,8 @@ void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
 }
 
 // ---------------------------------------------------------------------------
-// CALL [mem] / PUSH ESP / POP ESP helpers.
+// PUSH ESP / POP ESP helpers.
 // ---------------------------------------------------------------------------
-
-uint32_t call_mem_helper(GuestContext* ctx, uint32_t va, uint32_t retaddr) {
-    // va is the (virtual) address of the call target pointer.
-    uint32_t target;
-    const uint32_t esp = ctx->gp[GP_ESP] - 4;
-    if (!guest_read(ctx, va, target) || !guest_write(ctx, esp, retaddr)) return 0;
-    ctx->gp[GP_ESP] = esp;
-    return target;
-}
 
 void push_esp_helper(GuestContext* ctx) {
     const uint32_t old_esp = ctx->gp[GP_ESP];

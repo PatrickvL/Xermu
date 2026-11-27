@@ -52,7 +52,6 @@ uint32_t read_guest_mem32(GuestContext* ctx, uint32_t addr);
 void     write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val);
 
 // ESP-related helpers (ESP is not in a host register).
-uint32_t call_mem_helper(GuestContext* ctx, uint32_t pa, uint32_t retaddr);
 void     push_esp_helper(GuestContext* ctx);
 void     pop_esp_helper(GuestContext* ctx);
 

@@ -62,17 +62,13 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
         }
         if (op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
             if (emit_ea_to_r14(e, op)) {
-                // Save guest regs (preserves all original values in ctx)
+                // The target through the inline access path (TLB, pages,
+                // #PF exit; MMIO via the fault handler) into R8D.
+                emit_guest_access(e, GuestAccess{4, true, false});
+                e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+                x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
                 emit_save_all_gp(e);
-                // Call read_guest_mem32(ctx, R14D) → EAX = target
-                emit_ccall_arg0_ctx(e);
-                emit_ccall_arg1_pa(e);
-                emit_call_abs(e, reinterpret_cast<void*>(read_guest_mem32));
-                // EAX = target. Write directly to ctx->next_eip.
-                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
-                // Reload guest regs from ctx (C call clobbered host regs)
-                emit_load_all_gp(e);
-                emit_helper_fault_check(e);
+                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R8d);
                 emit_exit_dynamic(e);
                 return;
             }
@@ -109,18 +105,17 @@ void TraceBuilder::emit_call_exit(Emitter& e,
         }
         if (op.type == ZYDIS_OPERAND_TYPE_MEMORY) {
             if (emit_ea_to_r14(e, op)) {
-                // Save guest regs (preserves all original values in ctx)
+                // Read the target (address computed before the push), park
+                // it in ctx->scratch (the push's translation may call C),
+                // push the return address, then leave for the target.
+                emit_guest_access(e, GuestAccess{4, true, false});
+                e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+                x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
+                x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
+                emit_push_imm32(e, pc_after);
                 emit_save_all_gp(e);
-                // Call call_mem_helper(ctx, R14D, pc_after) → EAX = target
-                emit_ccall_arg0_ctx(e);
-                emit_ccall_arg1_pa(e);
-                emit_ccall_arg2_imm(e, pc_after);
-                emit_call_abs(e, reinterpret_cast<void*>(call_mem_helper));
-                // EAX = target. Write to ctx->next_eip.
-                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
-                // Reload guest regs from ctx (C call clobbered host regs)
-                emit_load_all_gp(e);
-                emit_helper_fault_check(e);
+                x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
+                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R8d);
                 emit_exit_dynamic(e);
                 return;
             }
