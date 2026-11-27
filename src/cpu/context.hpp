@@ -152,7 +152,10 @@ struct alignas(16) GuestContext {
     // mem_resolve() fills it from MMIO before a read, mem_commit() writes it
     // back after a write.
     bool      bounce_pending = false;  // a write to bounce_pa is outstanding
-    uint32_t  bounce_pa      = 0;
+    bool      bounce_split   = false;  // straddles two physical pages:
+    uint32_t  bounce_pa      = 0;      //   [bounce_pa, + split_at) and
+    uint32_t  bounce_pa2     = 0;      //   [bounce_pa2, + size - split_at)
+    uint32_t  bounce_split_at = 0;
     uint32_t  bounce_size    = 0;
     alignas(16) uint8_t bounce[512];   // FXSAVE is the largest access
 };

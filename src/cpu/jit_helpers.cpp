@@ -106,12 +106,28 @@ static void mmio_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
     }
 }
 
+// Guest physical memory <-> buffer, RAM or MMIO.
+static void phys_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t size) {
+    if (in_ram(*ctx, pa, size))
+        memcpy(dst, reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, size);
+    else
+        mmio_copy_in(ctx, pa, dst, size);
+}
+
+static void phys_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, uint32_t size) {
+    if (in_ram(*ctx, pa, size))
+        memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, src, size);
+    else
+        mmio_copy_out(ctx, pa, src, size);
+}
+
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
     if (pa < ctx->ram_size && size <= ctx->ram_size - pa)
         return pa;  // RAM: [R12 + pa]
 
     if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
+    ctx->bounce_split   = false;
     ctx->bounce_pa      = pa;
     ctx->bounce_size    = size;
     ctx->bounce_pending = (access & MEM_ACCESS_WRITE) != 0;
@@ -125,7 +141,42 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
 void mem_commit(GuestContext* ctx) {
     if (!ctx->bounce_pending) return;
     ctx->bounce_pending = false;
+    if (ctx->bounce_split) {
+        ctx->bounce_split = false;
+        const uint32_t first = ctx->bounce_split_at;
+        phys_copy_out(ctx, ctx->bounce_pa,  ctx->bounce,         first);
+        phys_copy_out(ctx, ctx->bounce_pa2, ctx->bounce + first, ctx->bounce_size - first);
+        return;
+    }
     mmio_copy_out(ctx, ctx->bounce_pa, ctx->bounce, ctx->bounce_size);
+}
+
+uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
+    const bool write = (access & MEM_ACCESS_WRITE) != 0;
+    uint32_t size = access & MEM_ACCESS_SIZE_MASK;
+    if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
+    const uint32_t first = GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1));
+
+    uint32_t pa1 = translate_va_jit(ctx, va, write);
+    if (ctx->stop_reason != STOP_NONE) return 0;
+    uint32_t pa2 = translate_va_jit(ctx, va + first, write);
+    if (ctx->stop_reason != STOP_NONE) return 0;
+
+    if (pa2 == pa1 + first) {
+        // Physically contiguous: an ordinary access to [pa1, pa1 + size).
+        return ctx->mem_handlers ? mem_resolve(ctx, pa1, access) : pa1;
+    }
+    ctx->bounce_split    = true;
+    ctx->bounce_pa       = pa1;
+    ctx->bounce_pa2      = pa2;
+    ctx->bounce_split_at = first;
+    ctx->bounce_size     = size;
+    ctx->bounce_pending  = write;
+    if (access & MEM_ACCESS_READ) {
+        phys_copy_in(ctx, pa1, ctx->bounce,         first);
+        phys_copy_in(ctx, pa2, ctx->bounce + first, size - first);
+    }
+    return (uint64_t)(uintptr_t)ctx->bounce - ctx->fastmem_base;
 }
 
 // VA→PA page-table walk called from JIT code when paging is enabled.

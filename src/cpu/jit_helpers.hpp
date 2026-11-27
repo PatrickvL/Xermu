@@ -33,8 +33,15 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write);
 // MEM_ACCESS_READ and MEM_ACCESS_WRITE.  RAM resolves to itself; anything
 // else to the bounce buffer, filled from MMIO first if the access reads.
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access);
-// Write an outstanding bounce-buffer store back to MMIO.
+// Write an outstanding bounce-buffer store back (MMIO, or both pages of a
+// page-straddling access).
 void     mem_commit(GuestContext* ctx);
+// Paging: an access to linear `va` that crosses a page boundary.  Translates
+// both pages (on #PF sets stop_reason and returns 0).  Returns the offset
+// from fastmem_base to use for [R12+R14]: the first physical byte when the
+// pages are physically contiguous, else the bounce buffer, which then holds
+// both parts (filled first if the access reads).
+uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access);
 
 // PUSHFD / POPFD helpers.
 void     pushfd_helper(GuestContext* ctx, uint32_t eflags_val);

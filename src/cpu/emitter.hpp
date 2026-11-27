@@ -16,6 +16,11 @@ struct Emitter {
     bool     paging   = false; // true when CR0.PG is set at build time
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
     uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
+    // Paged store that may straddle pages: the split path's jump to its own
+    // copy of the instruction (patched by emit_guest_access_done), and where
+    // the instruction's code starts.
+    uint8_t* split_store_jump = nullptr;
+    size_t   split_store_op   = 0;
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
 
     // Pending link slots collected during trace emission.
@@ -908,9 +913,20 @@ inline void emit_patch_rel32(Emitter& e, uint8_t* rel);
 // translate_va_jit, which walks the page tables, sets A/D bits, fills the
 // TLB or raises #PF.  The write TLB is filled only by write walks, so a
 // hit there means the dirty bit is already set, as in the C lookup.
-inline void emit_tlb_lookup_r14(Emitter& e, bool is_write) {
+// With straddle_size > 1, an access of that size crossing a page boundary
+// jumps (flags still parked) to the returned rel32, to be patched by the
+// caller; nullptr otherwise.
+inline uint8_t* emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t straddle_size = 1) {
     const uint32_t entries = (uint32_t)offsetof(SoftTlb, write_tlb) * (is_write ? 1 : 0);
     emit_park_flags(e);
+    uint8_t* straddle = nullptr;
+    if (straddle_size > 1) {
+        e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);                     // MOV R9D, R14D
+        e.emit8(0x41); e.emit8(0x81); e.emit8(0xE1); e.emit32(0xFFFu);   // AND R9D, 0xFFF
+        e.emit8(0x41); e.emit8(0x81); e.emit8(0xF9);                     // CMP R9D, 4096 - size
+        e.emit32(0x1000u - straddle_size);
+        straddle = emit_jcc32(e, 0x7);                                   // JA
+    }
     // MOV R10, [R13 + soft_tlb]
     e.emit8(0x4D); e.emit8(0x8B); e.emit8(0x95);
     e.emit32((uint32_t)offsetof(GuestContext, soft_tlb));
@@ -934,6 +950,7 @@ inline void emit_tlb_lookup_r14(Emitter& e, bool is_write) {
     emit_unpark_flags(e);
     emit_translate_r14(e, is_write, e.fault_eip);
     emit_patch_rel32(e, done);
+    return straddle;
 }
 
 inline void emit_paging_translate(Emitter& e, bool is_write) {
@@ -1035,16 +1052,96 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     if (done) emit_patch_rel32(e, done);
 }
 
+extern "C" uint64_t mem_access_split(GuestContext*, uint32_t, uint32_t);
+
+// Paging: R14 = mem_access_split(ctx, R14D, access) for an access crossing a
+// page boundary.  On #PF leaves the trace like emit_translate_r14.
+inline void emit_split_access_r14(Emitter& e, GuestAccess a) {
+    uint32_t access = (a.size & MEM_ACCESS_SIZE_MASK) |
+                      (a.read  ? MEM_ACCESS_READ  : 0) |
+                      (a.write ? MEM_ACCESS_WRITE : 0);
+    emit_save_flags(e);
+    emit_save_all_gp(e);
+    emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_pa(e);
+    emit_ccall_arg2_imm(e, access);
+    emit_call_abs(e, reinterpret_cast<void*>(mem_access_split));
+    // CMP DWORD [R13 + stop_reason], 0 ; JE ok
+    e.emit8(REX_B); e.emit8(0x83); e.emit8(0x7D);
+    e.emit8(CTX_STOP_REASON); e.emit8(0x00);
+    e.emit8(0x74);
+    uint8_t* ok = e.cur();
+    e.emit8(0x00);
+    // #PF: report the faulting instruction and leave the trace.
+    e.emit8(REX_B); e.emit8(0xC7); e.emit8(0x45);   // MOV DWORD [R13+next_eip], imm32
+    e.emit8(CTX_NEXT_EIP);
+    e.emit32(e.fault_eip);
+    emit_load_all_gp(e);
+    emit_restore_flags(e);
+    e.emit8(0xC3);
+    *ok = (uint8_t)(e.cur() - ok - 1);
+    // MOV R14, RAX
+    e.emit8(0x49); e.emit8(0x89); e.emit8(0xC6);
+    emit_load_all_gp(e);
+    emit_restore_flags(e);
+}
+
 // Before an inline [R12+R14] access, with R14D = guest linear address.
 inline void emit_guest_access(Emitter& e, GuestAccess a) {
-    emit_paging_translate(e, a.write);
+    if (!e.paging || a.size <= 1) {
+        emit_paging_translate(e, a.write);
+        if (e.mem_handlers) emit_resolve_r14(e, a);
+        return;
+    }
+    // Paging: an access that crosses a page boundary may span two
+    // non-contiguous physical pages; the TLB lookup sends it to the split
+    // path (with the flags still parked).
+    uint8_t* split = emit_tlb_lookup_r14(e, a.write, a.size);
     if (e.mem_handlers) emit_resolve_r14(e, a);
+    uint8_t* done = emit_jmp32(e);
+    emit_patch_rel32(e, split);
+    emit_unpark_flags(e);
+    emit_split_access_r14(e, a);
+    if (a.write) {
+        // Stores run a copy of the instruction followed by mem_commit(),
+        // emitted by emit_guest_access_done, so that the common path needs
+        // no write-back check.
+        e.split_store_jump = emit_jmp32(e);
+    }
+    emit_patch_rel32(e, done);
+    e.split_store_op = e.pos;
 }
 
 // After the access (and after anything that still needs R8/R14 from it).
 // Calls mem_commit() only when the store went to the bounce buffer.
+inline void emit_commit_check(Emitter& e);
+
 inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
-    if (!e.mem_handlers || !a.write) return;
+    if (!a.write) return;
+    const size_t op_end = e.pos;
+    if (e.mem_handlers) emit_commit_check(e);  // MMIO bounce on the common path
+    if (uint8_t* jump = e.split_store_jump) {
+        // Out-of-line copy of the store for the page-straddling path:
+        // [split_store_op, op_end) is position independent (absolute
+        // calls, [R12+R14] addressing) and R14 points at the bounce buffer
+        // or contiguous RAM there, so it cannot fault into MMIO/SMC handling.
+        e.split_store_jump = nullptr;
+        uint8_t* over = emit_jmp32(e);
+        emit_patch_rel32(e, jump);
+        const size_t len = op_end - e.split_store_op;
+        for (size_t i = 0; i < len; ++i) e.emit8(e.buf[e.split_store_op + i]);
+        emit_save_flags(e);
+        emit_save_all_gp(e);
+        emit_ccall_arg0_ctx(e);
+        emit_call_abs(e, reinterpret_cast<void*>(mem_commit));
+        emit_load_all_gp(e);
+        emit_restore_flags(e);
+        emit_patch_rel32(e, over);
+    }
+}
+
+// Call mem_commit() if a bounce-buffer store is outstanding.
+inline void emit_commit_check(Emitter& e) {
     emit_park_flags(e);
     // CMP BYTE [R13 + disp32], 0  (41 80 /7 disp32 ib)
     e.emit8(REX_B); e.emit8(0x80); e.emit8(0xBD);
