@@ -149,6 +149,7 @@ struct alignas(16) GuestContext {
                                      // mem_resolve() instead of fastmem
     bool      xbox_aliases = false;  // page walks map PA 0x80000000 and
                                      // 0xF0000000 (+RAM size) onto RAM
+    bool      unpaged_aliases = false; // Executor::unpaged_aliases
     bool      link_back_edges = false; // budgeted linking of loop back-edges
                                        // (off while the Xbox spin heuristics,
                                        // which need loops to exit, are on)

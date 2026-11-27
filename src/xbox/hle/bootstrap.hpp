@@ -270,6 +270,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 {
     auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
 
+    // HLE runs unpaged but titles use the contiguous (0x80000000) and
+    // write-combined (0xF0000000) views of RAM directly (e.g. D3D's push
+    // buffer setup).
+    sys.exec->unpaged_aliases = true;
     sys.hw = xbox_setup(*sys.exec);
 
     // Load XBE file.

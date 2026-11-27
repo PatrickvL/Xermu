@@ -108,6 +108,7 @@ static void mmio_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
 
 // Guest physical memory <-> buffer, RAM or MMIO.
 static void phys_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t size) {
+    pa = unpaged_alias(*ctx, pa);
     if (in_ram(*ctx, pa, size))
         memcpy(dst, reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, size);
     else
@@ -115,6 +116,7 @@ static void phys_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t 
 }
 
 static void phys_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, uint32_t size) {
+    pa = unpaged_alias(*ctx, pa);
     if (in_ram(*ctx, pa, size))
         memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, src, size);
     else
@@ -123,6 +125,7 @@ static void phys_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
 
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
+    pa = unpaged_alias(*ctx, pa);
     if (pa < ctx->ram_size && size <= ctx->ram_size - pa)
         return pa;  // RAM: [R12 + pa]
 

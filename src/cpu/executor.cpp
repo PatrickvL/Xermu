@@ -130,7 +130,7 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 // Fastmem window layout: guest RAM at PA 0, plus for an Xbox the RAM mirror
 // at 0x0C000000 (two 64 MB aliases of the first 64 MB) with zero-filled
 // memory between the end of RAM and the mirror.  Returns the range count.
-static int fastmem_layout(uint32_t ram_size, bool xbox,
+static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
                           platform::WindowRange (&out)[platform::MAX_WINDOW_RANGES]) {
     constexpr uint32_t MIRROR_BASE = 0x0C000000u;
     constexpr uint32_t MIRROR_SIZE = 0x04000000u;  // 64 MB
@@ -141,6 +141,10 @@ static int fastmem_layout(uint32_t ram_size, bool xbox,
             out[n++] = { ram_size, MIRROR_BASE - ram_size, 0, false };
         out[n++] = { MIRROR_BASE,               MIRROR_SIZE, 0, true };
         out[n++] = { MIRROR_BASE + MIRROR_SIZE, MIRROR_SIZE, 0, true };
+    }
+    if (unpaged_aliases) {  // contiguous and write-combined views of RAM
+        out[n++] = { CONTIGUOUS_MEMORY_BASE, ram_size, 0, true };
+        out[n++] = { WRITE_COMBINED_BASE,    ram_size, 0, true };
     }
     return n;
 }
@@ -155,7 +159,7 @@ bool Executor::init(MmioMap* mmio) {
     live_ = true;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
-        int count = fastmem_layout(ram_size, xbox, ranges);
+        int count = fastmem_layout(ram_size, xbox, unpaged_aliases, ranges);
         fastmem_window = platform::alloc_window(ram_size, ranges, count);
         if (!fastmem_window.base) {
             // Without the 4 GB window, fastmem accesses to MMIO would reach
@@ -196,6 +200,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.ram_size     = ram_size;
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
     ctx.xbox_aliases = xbox;
+    ctx.unpaged_aliases = unpaged_aliases;
     ctx.link_back_edges = !xbox;  // the Xbox spin heuristics need loops to exit
     ctx.soft_tlb     = &tlb;
     ctx.cr0          = 0x00000011;  // PE=1, ET=1 (protected mode, no paging)
@@ -738,7 +743,7 @@ bool Executor::read_guest_block(uint32_t va, uint32_t size, void* buf) {
             pa = translate_va(va, /*is_write=*/false);
             if (pa == ~0u) return false;
         } else {
-            pa = va;
+            pa = unpaged_alias(ctx, va);
         }
         if (pa >= ram_size) return false;
 
@@ -766,7 +771,7 @@ bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
             pa = translate_va(va, /*is_write=*/true);
             if (pa == ~0u) return false;
         } else {
-            pa = va;
+            pa = unpaged_alias(ctx, va);
         }
         if (pa >= ram_size) return false;
 
@@ -1071,7 +1076,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Xbox HLE: EIP outside guest RAM and below the flash/device range
         // (0xF0000000+) is a bad jump.
-        if (xbox && hle_handler && eip >= ram_size && eip < 0xF0000000u) {
+        if (xbox && hle_handler && unpaged_alias(ctx, eip) >= ram_size && eip < 0xF0000000u) {
             log_guest_state(xlog::Level::error, "bad jump outside guest RAM");
             ctx.halted = true;
             break;
@@ -1079,7 +1084,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // When paging is enabled, translate EIP (VA) to PA for code fetch.
         // The trace cache keys on the guest VA (ctx.eip).
-        uint32_t code_pa = eip;
+        uint32_t code_pa = unpaged_alias(ctx, eip);
         if (paging_enabled()) {
             code_pa = translate_va(eip, /*is_write=*/false);
             if (code_pa == ~0u) {

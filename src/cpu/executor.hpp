@@ -44,6 +44,18 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
     return pa;
 }
 
+// Xbox HLE runs with paging off, yet uses the contiguous (0x80000000) and
+// write-combined (0xF0000000) views of RAM directly: with
+// ctx.unpaged_aliases those physical addresses alias RAM too.
+inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
+    if (!ctx.unpaged_aliases) return pa;
+    if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
+        return pa - CONTIGUOUS_MEMORY_BASE;
+    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < ctx.ram_size)
+        return pa - WRITE_COMBINED_BASE;
+    return pa;
+}
+
 // True if [pa, pa + size) lies inside guest RAM.  Overflow-safe: guest
 // addresses near 4 GB must not wrap around into the check.
 inline bool in_ram(const GuestContext& ctx, uint32_t pa, uint32_t size) {
@@ -200,6 +212,11 @@ struct Executor {
         uint32_t size    = 0;
         uint64_t r14     = 0;  // R14 before the redirection
     } mmio_step_;
+
+    // Physical 0x80000000 and 0xF0000000 (+ RAM size) alias RAM even with
+    // paging off (Xbox HLE, which runs unpaged).  Not for LLE: the flash is
+    // at 0xF0000000 there.  Set before init().
+    bool unpaged_aliases = false;
 
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the
