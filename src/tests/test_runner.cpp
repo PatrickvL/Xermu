@@ -466,7 +466,11 @@ int main(int argc, char** argv) {
         exec->register_io(0xEB, nullptr, io_irq_trigger_write, &hw->pic);
     }
 
-    exec->run(load_pa, 10'000'000);
+    // Spin heuristics may yield (HLE stubs are installed in --xbox mode);
+    // there is no scheduler here, so simply resume.
+    RunExit why = exec->run(load_pa, 10'000'000);
+    for (int resumes = 0; why == RunExit::yielded && resumes < 1000; ++resumes)
+        why = exec->run(exec->ctx.eip, 10'000'000);
 
     uint32_t result = exec->ctx.gp[GP_EAX];
     printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",

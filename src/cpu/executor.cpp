@@ -798,7 +798,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     static constexpr uint32_t SPIN_THRESHOLD = 16;
 
     RunExit result = RunExit::halted;
+    bool yield_pending = false;  // set by the HLE spin heuristics below
     while (!ctx.halted) {
+        if (yield_pending) {
+            result = RunExit::yielded;
+            break;
+        }
         if (max_steps && steps >= max_steps) {
             result = RunExit::step_limit;
             break;
@@ -1205,7 +1210,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                     nospin_diag++;
                                     fprintf(stderr, "[diag] Spin yield (no-store) at EIP=0x%08X steps=%u\n", eip, steps);
                                 }
-                                ctx.halted = true;
+                                yield_pending = true;
                             }
                         }
                         // else: let the loop continue naturally
@@ -1222,7 +1227,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                     stale_diag++;
                                     fprintf(stderr, "[diag] Stale spin at EIP=0x%08X (count=%u)\n", eip, stale_count);
                                 }
-                                ctx.halted = true;
+                                yield_pending = true;
                                 stale_count = 0;
                             }
                         } else {
@@ -1315,9 +1320,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 // Budget: allow up to 1024 ticks (≈1 frame worth of device time).
                 uint32_t hlt_ticks = 0;
                 constexpr uint32_t HLT_MAX_TICKS = 1024;
-                while (!(irq_check && irq_check(irq_user))) {
-                    // Without a device tick nothing can raise an IRQ: stay halted.
-                    if (!tick_fn || hlt_ticks >= HLT_MAX_TICKS) { ctx.halted = true; break; }
+                // Only a deliverable interrupt ends HLT: with IF clear a
+                // pending maskable IRQ does not wake the CPU (only NMI/reset
+                // would), so execution must not fall through past the HLT.
+                auto irq_wakes = [&] {
+                    if (!ctx.virtual_if) return false;
+                    return irq_check ? irq_check(irq_user) : pending_irq != 0;
+                };
+                while (!irq_wakes()) {
+                    // Without a device tick nothing can raise an IRQ, and with
+                    // IF clear nothing can be delivered: stay halted.
+                    if (!ctx.virtual_if || !tick_fn || hlt_ticks >= HLT_MAX_TICKS) {
+                        ctx.halted = true;
+                        break;
+                    }
                     tick_fn(tick_user);
                     hlt_ticks++;
                 }

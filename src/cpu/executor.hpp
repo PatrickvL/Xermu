@@ -87,6 +87,9 @@ enum class RunExit {
                      // source, #UD, or a trace that could not be built
     step_limit,      // `max_steps` traces were dispatched
     exit_requested,  // request_exit() was called
+    yielded,         // HLE mode: a spin heuristic decided the guest is
+                     // waiting and the host scheduler should run (the guest
+                     // can continue; call run() again)
 };
 
 struct Executor {

@@ -120,6 +120,7 @@ StopReason Cpu::run(uint64_t max_traces) {
     Executor& exec = impl_->exec;
     switch (exec.run(exec.ctx.eip, max_traces)) {
     case RunExit::step_limit:     return StopReason::step_limit;
+    case RunExit::yielded:        return StopReason::step_limit;  // HLE only; not reachable here
     case RunExit::exit_requested: return StopReason::exit_requested;
     case RunExit::halted:         break;
     }

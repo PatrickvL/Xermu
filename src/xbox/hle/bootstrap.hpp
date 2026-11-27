@@ -938,7 +938,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.restore_thread(cur);
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = STOP_NONE;
-    sys.exec->run(sys.exec->ctx.eip, max_steps);
+    const RunExit why = sys.exec->run(sys.exec->ctx.eip, max_steps);
 
     // Save back
     sys.save_thread(cur);
@@ -977,7 +977,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
 
     // --- Yield (spin-wait or max_steps exhausted): switch to next thread ---
-    if (sys.exec->ctx.halted || sys.threads.size() > 1) {
+    if (sys.exec->ctx.halted || why == RunExit::yielded || sys.threads.size() > 1) {
         int next = sys.next_alive_thread(cur);
         if (next >= 0 && next != cur) {
             sys.current_thread = next;

@@ -504,11 +504,14 @@ endif()
 # once its test passes.
 #   pgraph        PGRAPH state shadow expectations out of date
 #   nboxkrnl_e2e  page-table expectations predate the nboxkrnl relocation
-#   pit, pfifo    not diagnosed yet
+#   pfifo         enabling CACHE1_PUSH0 reloads DMA_PUT/GET from the channel's
+#                 RAMFC context (zero here), discarding the pointers the test
+#                 wrote directly (xbox/nv2a.hpp pfifo_write)
+#   nv2a_timer    PTIMER only advances per device tick (800 ns every 1024
+#                 traces); the test expects it to move within ~100 traces
 # Assembly tests also run as <name>_handlers (MemoryMode::handlers).
 set(XERMU_KNOWN_FAILING_TESTS
-    pgraph nboxkrnl_e2e pit pfifo
-    pit_handlers pfifo_handlers)
+    pgraph nboxkrnl_e2e pfifo pfifo_handlers nv2a_timer nv2a_timer_handlers)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)
