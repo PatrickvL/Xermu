@@ -183,16 +183,16 @@ inline int reg32_gp(ZydisRegister r) {
 //   ModRM = mod=01 | (reg_enc<<3) | 5   (rm=5 = R13&7, mod=01 = disp8)
 // ---------------------------------------------------------------------------
 
+// The guest register with encoding `reg_enc` (EAX..EDI) as a host register.
+inline x64::Gpr guest_gpr(uint8_t reg_enc) { return x64::Gpr{x64::Reg(reg_enc), false}; }
+
+// MOV [R13 + offset], reg / MOV reg, [R13 + offset]
 inline void emit_save_gp(Emitter& e, uint8_t reg_enc, uint8_t offset) {
-    e.emit8(REX_B); e.emit8(0x89);
-    e.emit8(uint8_t(0x40u | (reg_enc << 3) | 5u));
-    e.emit8(offset);
+    x64::mov(e, x64::mem(x64::R13, offset), guest_gpr(reg_enc));
 }
 
 inline void emit_load_gp(Emitter& e, uint8_t reg_enc, uint8_t offset) {
-    e.emit8(REX_B); e.emit8(0x8B);
-    e.emit8(uint8_t(0x40u | (reg_enc << 3) | 5u));
-    e.emit8(offset);
+    x64::mov(e, guest_gpr(reg_enc), x64::mem(x64::R13, offset));
 }
 
 // Save all guest GP regs except ESP (index 4).
@@ -220,8 +220,8 @@ inline void emit_load_all_gp(Emitter& e) {
 // ---------------------------------------------------------------------------
 
 inline void emit_write_next_eip_imm(Emitter& e, uint32_t eip) {
-    e.emit8(REX_B); e.emit8(0xBE); e.emit32(eip);          // MOV R14D, imm32
-    e.emit8(REX_RB); e.emit8(0x89); e.emit8(0x75); e.emit8(CTX_NEXT_EIP); // MOV [R13+next_eip], R14D
+    x64::mov(e, x64::R14d, eip);
+    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R14d);
 }
 
 // ---------------------------------------------------------------------------
@@ -231,8 +231,7 @@ inline void emit_write_next_eip_imm(Emitter& e, uint32_t eip) {
 // ---------------------------------------------------------------------------
 
 inline void emit_set_stop_reason(Emitter& e, uint32_t reason) {
-    e.emit8(REX_B); e.emit8(0xC7); e.emit8(0x45); e.emit8(CTX_STOP_REASON);
-    e.emit32(reason);
+    x64::mov_imm32(e, x64::mem(x64::R13, CTX_STOP_REASON), reason);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,12 +244,9 @@ inline void emit_set_stop_reason(Emitter& e, uint32_t reason) {
 // ---------------------------------------------------------------------------
 
 inline void emit_save_eflags(Emitter& e) {
-    e.emit8(0x9C);                              // PUSHFQ
-    e.emit8(REX_B); e.emit8(0x5E);               // POP R14
-    // MOV DWORD [R13+eflags], R14D — REX.RB (R14.R + R13.B)
-    e.emit8(REX_RB); e.emit8(0x89);
-    e.emit8(uint8_t(0x40u | (6u << 3) | 5u));   // mod=01 reg=6(R14) rm=5(R13)
-    e.emit8(CTX_EFLAGS);                        // disp8 = offsetof(eflags)
+    x64::pushfq(e);
+    x64::pop(e, x64::R14);
+    x64::mov(e, x64::mem(x64::R13, CTX_EFLAGS), x64::R14d);
 }
 
 // Write ctx->next_eip from a guest register already in ctx (via its gp index).
@@ -263,14 +259,8 @@ inline void emit_save_eflags(Emitter& e) {
 // Note: emit_load_gp cannot be reused here because it hardcodes REX=0x41
 // (REX.B only), which is wrong when the destination is R14 (needs REX.R too).
 inline void emit_write_next_eip_gpreg(Emitter& e, uint8_t gp_idx) {
-    // MOV R14D, DWORD [R13 + gp_offset(gp_idx)]
-    e.emit8(REX_RB); e.emit8(0x8B);                              // REX.RB + MOV r,r/m
-    e.emit8(uint8_t(0x40u | (6u << 3) | 5u));                  // mod=01 reg=6(R14) rm=5(R13)
-    e.emit8(gp_offset(gp_idx));
-    // MOV DWORD [R13 + next_eip], R14D
-    e.emit8(REX_RB); e.emit8(0x89);                              // REX.RB + MOV r/m,r
-    e.emit8(uint8_t(0x40u | (6u << 3) | 5u));                  // mod=01 reg=6(R14) rm=5(R13)
-    e.emit8(CTX_NEXT_EIP);                                      // disp8 = offsetof(next_eip)
+    x64::mov(e, x64::R14d, x64::mem(x64::R13, gp_offset(gp_idx)));
+    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::R14d);
 }
 
 // ---------------------------------------------------------------------------
@@ -617,15 +607,13 @@ inline uint8_t* emit_jmp_fwd(Emitter& e) {
 // ---------------------------------------------------------------------------
 
 inline void emit_save_flags(Emitter& e) {
-    e.emit8(0x9C);                                             // PUSHFQ
-    // LEA RSP, [RSP - 8]  (re-align to 16 bytes; LEA is flag-neutral)
-    e.emit8(REX_W); e.emit8(0x8D); e.emit8(0x64); e.emit8(0x24); e.emit8(0xF8);
+    x64::pushfq(e);
+    x64::lea(e, x64::RSP, x64::mem(x64::RSP, -8));  // keep RSP 16-byte aligned (flag-neutral)
 }
 
 inline void emit_restore_flags(Emitter& e) {
-    // LEA RSP, [RSP + 8]  (undo alignment padding)
-    e.emit8(REX_W); e.emit8(0x8D); e.emit8(0x64); e.emit8(0x24); e.emit8(0x08);
-    e.emit8(0x9D);                                             // POPFQ
+    x64::lea(e, x64::RSP, x64::mem(x64::RSP, 8));
+    x64::popfq(e);
 }
 
 // ---------------------------------------------------------------------------
@@ -716,18 +704,14 @@ inline void emit_call_abs(Emitter& e, const void* target) {
     // Save RFLAGS, clear DF, and restore RFLAGS afterwards.  The helpers'
     // own EFLAGS results are applied by the call sites after this returns.
     emit_save_flags(e);
-    e.emit8(0xFC); // CLD
+    x64::cld(e);
 #ifdef _WIN32
-    // SUB RSP, 0x20
-    e.emit8(REX_W); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x20);
+    x64::alu(e, x64::Alu::sub, x64::RSP, 0x20);  // shadow space
 #endif
-    // MOVABS RAX, target (REX.W=0x48, B8, imm64)
-    e.emit8(0x48); e.emit8(0xB8); e.emit64((uint64_t)(uintptr_t)target);
-    // CALL RAX (FF /2 D0)
-    e.emit8(0xFF); e.emit8(0xD0);
+    x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)target);
+    x64::call(e, x64::RAX);
 #ifdef _WIN32
-    // ADD RSP, 0x20
-    e.emit8(REX_W); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x20);
+    x64::alu(e, x64::Alu::add, x64::RSP, 0x20);
 #endif
     emit_restore_flags(e);
 }
@@ -746,57 +730,43 @@ inline void emit_call_abs(Emitter& e, const void* target) {
 // ---------------------------------------------------------------------------
 
 inline void emit_sub_ctx_esp(Emitter& e, uint8_t amount) {
-    e.emit8(0x9C); // PUSHFQ — save guest EFLAGS
-    e.emit8(REX_B); e.emit8(0x83);
-    e.emit8(0x6D); // SUB [R13+?]
-    e.emit8(gp_offset(GP_ESP));
-    e.emit8(amount);
-    e.emit8(0x9D); // POPFQ — restore guest EFLAGS
+    x64::pushfq(e);
+    x64::alu_dword(e, x64::Alu::sub, x64::mem(x64::R13, gp_offset(GP_ESP)), int8_t(amount));
+    x64::popfq(e);
 }
 
 inline void emit_add_ctx_esp(Emitter& e, uint8_t amount) {
-    e.emit8(0x9C); // PUSHFQ — save guest EFLAGS
-    e.emit8(REX_B); e.emit8(0x83);
-    e.emit8(0x45); // ADD [R13+?]
-    e.emit8(gp_offset(GP_ESP));
-    e.emit8(amount);
-    e.emit8(0x9D); // POPFQ — restore guest EFLAGS
+    x64::pushfq(e);
+    x64::alu_dword(e, x64::Alu::add, x64::mem(x64::R13, gp_offset(GP_ESP)), int8_t(amount));
+    x64::popfq(e);
 }
 
 // Load ctx->esp into R14D:
 //   MOV R14D, [R13 + gp_offset(GP_ESP)]
 //   REX=0x45 (REX.R R14, REX.B R13), 0x8B, mod=01 reg=6(R14&7) rm=5(R13&7), disp8
 inline void emit_load_esp_to_r14(Emitter& e) {
-    e.emit8(REX_RB); e.emit8(0x8B);
-    e.emit8(uint8_t(0x40u | (6u << 3) | 5u));
-    e.emit8(gp_offset(GP_ESP));
+    x64::mov(e, x64::R14d, x64::mem(x64::R13, gp_offset(GP_ESP)));
 }
 
 // Store R14D back to ctx->gp[GP_ESP]:
 //   MOV [R13 + gp_offset(GP_ESP)], R14D
 //   REX=0x45 (REX.R R14, REX.B R13), 0x89, mod=01 reg=6(R14&7) rm=5(R13&7), disp8
 inline void emit_store_r14_to_esp(Emitter& e) {
-    e.emit8(REX_RB); e.emit8(0x89);
-    e.emit8(uint8_t(0x40u | (6u << 3) | 5u));
-    e.emit8(gp_offset(GP_ESP));
+    x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::R14d);
 }
 
 // Load ctx->esp into R8D (scratch for ESP-in-reg memory operations):
 //   MOV R8D, [R13 + gp_offset(GP_ESP)]
 //   REX=0x45 (REX.R R8, REX.B R13), 0x8B, mod=01 reg=0(R8&7) rm=5(R13&7), disp8
 inline void emit_load_esp_to_r8(Emitter& e) {
-    e.emit8(REX_RB); e.emit8(0x8B);
-    e.emit8(uint8_t(0x40u | (0u << 3) | 5u));
-    e.emit8(gp_offset(GP_ESP));
+    x64::mov(e, x64::R8d, x64::mem(x64::R13, gp_offset(GP_ESP)));
 }
 
 // Store R8D back to ctx->gp[GP_ESP]:
 //   MOV [R13 + gp_offset(GP_ESP)], R8D
 //   REX=0x45 (REX.R R8, REX.B R13), 0x89, mod=01 reg=0(R8&7) rm=5(R13&7), disp8
 inline void emit_store_r8_to_esp(Emitter& e) {
-    e.emit8(REX_RB); e.emit8(0x89);
-    e.emit8(uint8_t(0x40u | (0u << 3) | 5u));
-    e.emit8(gp_offset(GP_ESP));
+    x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::R8d);
 }
 
 // ---------------------------------------------------------------------------
@@ -810,60 +780,26 @@ inline void emit_store_r8_to_esp(Emitter& e) {
 // Both ABIs: R13 = ctx (callee-saved, not clobbered by the call).
 // ---------------------------------------------------------------------------
 
+// C argument registers of the host ABI.
+#ifdef _WIN32
+inline constexpr x64::Reg ABI_ARG[4] = { x64::Reg::rcx, x64::Reg::rdx, x64::Reg::r8, x64::Reg::r9 };
+#else
+inline constexpr x64::Reg ABI_ARG[4] = { x64::Reg::rdi, x64::Reg::rsi, x64::Reg::rdx, x64::Reg::rcx };
+#endif
+
 // arg0 = GuestContext* (from R13)
 inline void emit_ccall_arg0_ctx(Emitter& e) {
-#ifdef _WIN32
-    // MOV RCX, R13
-    e.emit8(REX_WR); e.emit8(0x89); e.emit8(0xE9);
-#else
-    // MOV RDI, R13
-    e.emit8(REX_WB); e.emit8(0x8B); e.emit8(0xFD);
-#endif
+    x64::mov(e, x64::Gpr{ABI_ARG[0], true}, x64::R13);
 }
 
-// arg1 = PA (from R14D)
+// arg1 = PA (from R14D, zero-extended)
 inline void emit_ccall_arg1_pa(Emitter& e) {
-#ifdef _WIN32
-    // MOV EDX, R14D
-    e.emit8(REX_R); e.emit8(0x89); e.emit8(0xF2);
-#else
-    // MOV ESI, R14D (zero-extends to RSI)
-    e.emit8(REX_B); e.emit8(0x8B); e.emit8(0xF6);
-#endif
+    x64::mov(e, x64::Gpr{ABI_ARG[1], false}, x64::R14d);
 }
 
-// arg1 = imm32
-inline void emit_ccall_arg1_imm(Emitter& e, uint32_t v) {
-#ifdef _WIN32
-    // MOV EDX, imm32
-    e.emit8(0xBA); e.emit32(v);
-#else
-    // MOV ESI, imm32
-    e.emit8(0xBE); e.emit32(v);
-#endif
-}
-
-// arg2 = imm32
-inline void emit_ccall_arg2_imm(Emitter& e, uint32_t v) {
-#ifdef _WIN32
-    // MOV R8D, imm32
-    e.emit8(REX_B); e.emit8(0xB8); e.emit32(v);
-#else
-    // MOV EDX, imm32
-    e.emit8(0xBA); e.emit32(v);
-#endif
-}
-
-// arg3 = imm32
-inline void emit_ccall_arg3_imm(Emitter& e, uint32_t v) {
-#ifdef _WIN32
-    // MOV R9D, imm32
-    e.emit8(REX_B); e.emit8(0xB9); e.emit32(v);
-#else
-    // MOV ECX, imm32
-    e.emit8(0xB9); e.emit32(v);
-#endif
-}
+inline void emit_ccall_arg1_imm(Emitter& e, uint32_t v) { x64::mov(e, x64::Gpr{ABI_ARG[1], false}, v); }
+inline void emit_ccall_arg2_imm(Emitter& e, uint32_t v) { x64::mov(e, x64::Gpr{ABI_ARG[2], false}, v); }
+inline void emit_ccall_arg3_imm(Emitter& e, uint32_t v) { x64::mov(e, x64::Gpr{ABI_ARG[3], false}, v); }
 
 // ---------------------------------------------------------------------------
 // VA→PA translation call emitted inline when paging (CR0.PG) is active.

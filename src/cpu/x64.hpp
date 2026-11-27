@@ -122,6 +122,17 @@ template <class Sink> void mov(Sink& s, Gpr dst, const Mem& src) {  // 8B /r
 template <class Sink> void mov(Sink& s, const Mem& dst, Gpr src) {  // 89 /r
     detail::op_mem(s, src.wide, 0x89, src.code(), dst);
 }
+template <class Sink> void mov(Sink& s, Gpr dst, uint32_t imm) {      // B8+r id (32-bit)
+    detail::rex(s, false, 0, 0, dst.code());
+    s.emit8(uint8_t(0xB8 | detail::low3(dst.code())));
+    s.emit32(imm);
+}
+template <class Sink> void movabs(Sink& s, Gpr dst, uint64_t imm) {   // REX.W B8+r io
+    detail::rex(s, true, 0, 0, dst.code());
+    s.emit8(uint8_t(0xB8 | detail::low3(dst.code())));
+    s.emit32(uint32_t(imm));
+    s.emit32(uint32_t(imm >> 32));
+}
 template <class Sink> void mov_imm32(Sink& s, const Mem& dst, uint32_t imm) {  // C7 /0 id (dword)
     detail::op_mem(s, false, 0xC7, 0, dst);
     s.emit32(imm);
@@ -156,6 +167,11 @@ template <class Sink> void cmp(Sink& s, Gpr dst, int32_t imm)  { alu(s, Alu::cmp
 template <class Sink> void cmp(Sink& s, Gpr a, const Mem& b) {
     detail::op_mem(s, a.wide, 0x3B, a.code(), b);
 }
+// <op> dword [mem], imm8 sign-extended  (83 /n ib)
+template <class Sink> void alu_dword(Sink& s, Alu op, const Mem& m, int8_t imm) {
+    detail::op_mem(s, false, 0x83, static_cast<uint8_t>(op), m);
+    s.emit8(uint8_t(imm));
+}
 // CMP byte [mem], imm8  (80 /7 ib)
 template <class Sink> void cmp_byte(Sink& s, const Mem& m, uint8_t imm) {
     detail::op_mem(s, false, 0x80, 7, m);
@@ -170,6 +186,22 @@ template <class Sink> void shr(Sink& s, Gpr dst, uint8_t count) {        // C1 /
     detail::op_rr(s, dst.wide, 0xC1, 5, dst.code());
     s.emit8(count);
 }
+
+// ---- stack and calls ------------------------------------------------------------
+
+template <class Sink> void push(Sink& s, Gpr r) {                  // 50+r (64-bit)
+    detail::rex(s, false, 0, 0, r.code());
+    s.emit8(uint8_t(0x50 | detail::low3(r.code())));
+}
+template <class Sink> void pop(Sink& s, Gpr r) {                   // 58+r (64-bit)
+    detail::rex(s, false, 0, 0, r.code());
+    s.emit8(uint8_t(0x58 | detail::low3(r.code())));
+}
+template <class Sink> void call(Sink& s, Gpr target) {             // FF /2
+    detail::op_rr(s, false, 0xFF, 2, target.code());
+}
+template <class Sink> void pushfq(Sink& s) { s.emit8(0x9C); }
+template <class Sink> void popfq(Sink& s)  { s.emit8(0x9D); }
 
 // ---- flags --------------------------------------------------------------------
 

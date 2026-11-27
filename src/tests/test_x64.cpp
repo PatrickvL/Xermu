@@ -121,6 +121,29 @@ int main() {
                            "alu r,imm", s);
                 }
             }
+            Sink mi; x64::mov(mi, x64::Gpr{a, false}, 0x89ABCDEFu);
+            Decoded di = decode(mi);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_MOV &&
+                   di.ops[0].reg.value == zreg(x64::Gpr{a, false}) &&
+                   uint32_t(di.ops[1].imm.value.u) == 0x89ABCDEFu, "mov r32,imm32", mi);
+            Sink ma; x64::movabs(ma, x64::Gpr{a, true}, 0x0123456789ABCDEFull);
+            di = decode(ma);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_MOV &&
+                   di.ops[0].reg.value == zreg(x64::Gpr{a, true}) &&
+                   di.ops[1].imm.value.u == 0x0123456789ABCDEFull, "movabs r64,imm64", ma);
+            Sink pu; x64::push(pu, x64::Gpr{a, true});
+            di = decode(pu);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_PUSH &&
+                   di.ops[0].reg.value == zreg64(a), "push r64", pu);
+            Sink po; x64::pop(po, x64::Gpr{a, true});
+            di = decode(po);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_POP &&
+                   di.ops[0].reg.value == zreg64(a), "pop r64", po);
+            Sink ca; x64::call(ca, x64::Gpr{a, true});
+            di = decode(ca);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_CALL &&
+                   di.ops[0].reg.value == zreg64(a), "call r64", ca);
+
             Sink sh; x64::shr(sh, ra, 12);
             Decoded d = decode(sh);
             expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_SHR && d.ops[0].reg.value == zreg(ra) &&
@@ -155,6 +178,13 @@ int main() {
         d = decode(b);
         expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_CMP && mem_matches(d.ops[0], m) &&
                d.ops[0].size == 32 && d.ops[1].imm.value.s == -2, "cmp dword [m],imm8", b);
+        for (x64::Alu op : { x64::Alu::add, x64::Alu::sub }) {
+            Sink t; x64::alu_dword(t, op, m, 4);
+            d = decode(t);
+            expect(d.ok && d.insn.mnemonic == (op == x64::Alu::add ? ZYDIS_MNEMONIC_ADD : ZYDIS_MNEMONIC_SUB) &&
+                   mem_matches(d.ops[0], m) && d.ops[0].size == 32 && d.ops[1].imm.value.s == 4,
+                   "alu dword [m],imm8", t);
+        }
         Sink c; x64::mov_imm32(c, m, 0xDEADBEEF);
         d = decode(c);
         expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_MOV && mem_matches(d.ops[0], m) &&
