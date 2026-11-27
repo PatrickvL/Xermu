@@ -266,5 +266,14 @@
 .chain2_done:
     ASSERT_EQ ebx, 2                         ; 27
 
+; RET imm16 larger than an 8-bit displacement
+    mov edx, esp
+    sub esp, 200
+    call ret_200
+    ASSERT_EQ esp, edx                       ; 28
+
 ; ============================== PASS =======================================
     PASS
+
+ret_200:
+    ret 200

@@ -774,10 +774,16 @@ inline void emit_call_abs(Emitter& e, const void* target) {
 //   ModRM for ADD: mod=01 reg=0(ADD) rm=5(R13&7) = 01_000_101 = 0x45
 // ---------------------------------------------------------------------------
 
-inline void emit_sub_ctx_esp(Emitter& e, uint8_t amount) {
-    x64::pushfq(e);
-    x64::alu_dword(e, x64::Alu::sub, x64::mem(x64::R13, gp_offset(GP_ESP)), int8_t(amount));
-    x64::popfq(e);
+// ctx->gp[ESP] += delta without touching the guest flags (LEA; R9 is
+// scratch here):  mov r9d, [r13+esp] ; lea r9d, [r9+delta] ; mov [r13+esp], r9d
+inline void emit_adjust_ctx_esp(Emitter& e, int32_t delta) {
+    x64::mov(e, x64::R9d, x64::mem(x64::R13, gp_offset(GP_ESP)));
+    x64::lea(e, x64::R9d, x64::mem(x64::R9, delta));
+    x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::R9d);
+}
+
+inline void emit_sub_ctx_esp(Emitter& e, uint32_t amount) {
+    emit_adjust_ctx_esp(e, -int32_t(amount));
 }
 
 // R14D = guest ESP - 4: the slot a push writes.  ESP itself is updated
@@ -787,10 +793,8 @@ inline void emit_push_slot_to_r14(Emitter& e) {
     x64::lea(e, x64::R14d, x64::mem(x64::R14, -4));
 }
 
-inline void emit_add_ctx_esp(Emitter& e, uint8_t amount) {
-    x64::pushfq(e);
-    x64::alu_dword(e, x64::Alu::add, x64::mem(x64::R13, gp_offset(GP_ESP)), int8_t(amount));
-    x64::popfq(e);
+inline void emit_add_ctx_esp(Emitter& e, uint32_t amount) {
+    emit_adjust_ctx_esp(e, int32_t(amount));
 }
 
 // Load ctx->esp into R14D:
