@@ -435,6 +435,9 @@ if(NOT MSVC)
     target_link_libraries(test_lib86cpu_compat PRIVATE Threads::Threads)
 endif()
 
+add_executable(test_lib86cpu_boot src/tests/test_lib86cpu_boot.cpp)
+target_link_libraries(test_lib86cpu_boot PRIVATE xermu_lib86cpu)
+
 add_executable(test_api src/tests/test_api.cpp)
 target_link_libraries(test_api PRIVATE xermu_cpu)
 if(MSVC)
@@ -445,7 +448,7 @@ else()
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz api lib86cpu_compat pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
