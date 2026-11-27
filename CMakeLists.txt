@@ -502,15 +502,13 @@ endif()
 # Tests that currently fail on every host, for reasons unrelated to the host
 # platform.  CI excludes them with `ctest -LE known-failure`; remove an entry
 # once its test passes.
-#   linking       spin-loop fast-forward rewrites a register from a CMP that
-#                 follows the loop (executor.cpp, SPIN_THRESHOLD heuristics)
 #   pgraph        PGRAPH state shadow expectations out of date
 #   nboxkrnl_e2e  page-table expectations predate the nboxkrnl relocation
-#   pit, nv2a_timer, pfifo   not diagnosed yet
+#   pit, pfifo    not diagnosed yet
 # Assembly tests also run as <name>_handlers (MemoryMode::handlers).
 set(XERMU_KNOWN_FAILING_TESTS
-    linking pgraph nboxkrnl_e2e pit nv2a_timer pfifo
-    linking_handlers pit_handlers nv2a_timer_handlers pfifo_handlers)
+    pgraph nboxkrnl_e2e pit pfifo
+    pit_handlers pfifo_handlers)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)

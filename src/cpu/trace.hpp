@@ -13,6 +13,7 @@
 struct Trace {
     uint32_t  guest_eip   = 0;
     uint32_t  code_pa     = 0;         // guest physical address of code (for rebuild)
+    uint32_t  guest_len   = 0;         // guest code bytes covered by the trace
     uint8_t*  host_code   = nullptr;   // pointer into CodeCache slab
     size_t    host_size   = 0;         // emitted host code size in bytes
     bool      valid       = false;

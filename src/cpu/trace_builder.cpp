@@ -1627,6 +1627,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
     t->guest_eip = guest_eip;
     t->code_pa   = guest_eip;
+    t->guest_len = guest_pc - guest_eip;
     t->host_code = emit_buf;
     t->host_size = (uint32_t)e.pos;
     cc.shrink_last(emit_buf, e.pos);

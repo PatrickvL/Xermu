@@ -1043,19 +1043,23 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // Two-pass scan: CMP patterns first (multi-byte, safe),
                     // then DEC/INC single-byte patterns only at offset 0.
                     bool handled = false;
+                    // Only look inside the loop body: the trace that just
+                    // jumped back to its own start.  Patterns past its end
+                    // belong to the code after the loop.
+                    const uint32_t body_end = t->guest_len < 28 ? t->guest_len : 28;
                     if (code_pa + 32 <= GUEST_RAM_SIZE) {
                         // Pass 1: look for CMP r32, imm or DEC [mem] patterns
-                        for (uint32_t off = 0; off < 24 && !handled; ++off) {
+                        for (uint32_t off = 0; off < body_end && !handled; ++off) {
                             uint8_t b = ram[code_pa + off];
                             // CMP EAX, imm32 (opcode 3D)
-                            if (b == 0x3D && off + 5 <= 28) {
+                            if (b == 0x3D && off + 5 <= body_end) {
                                 uint32_t imm;
                                 memcpy(&imm, ram + code_pa + off + 1, 4);
                                 ctx.gp[GP_EAX] = imm;
                                 handled = true;
                             }
                             // 81 F8..FF = CMP r32, imm32 (/7 = CMP in ModR/M)
-                            else if (b == 0x81 && off + 6 <= 28) {
+                            else if (b == 0x81 && off + 6 <= body_end) {
                                 uint8_t modrm = ram[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8) { // /7 reg-direct
                                     uint32_t imm;
@@ -1066,7 +1070,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 }
                             }
                             // 83 F8..FF = CMP r32, imm8
-                            else if (b == 0x83 && off + 3 <= 28) {
+                            else if (b == 0x83 && off + 3 <= body_end) {
                                 uint8_t modrm = ram[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8) {
                                     uint32_t imm = (uint32_t)(int32_t)(int8_t)ram[code_pa + off + 2];
@@ -1095,7 +1099,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 }
                             }
                             // FF /1 = DEC [EBP+disp8]  (FF 4D xx)
-                            else if (b == 0xFF && off + 3 <= 28 && ram[code_pa + off + 1] == 0x4D) {
+                            else if (b == 0xFF && off + 3 <= body_end && ram[code_pa + off + 1] == 0x4D) {
                                 int8_t disp = (int8_t)ram[code_pa + off + 2];
                                 uint32_t addr = ctx.gp[GP_EBP] + (int32_t)disp;
                                 if (addr + 4 <= GUEST_RAM_SIZE) {
@@ -1187,7 +1191,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         if (hle_handler) {
                             bool has_store = false;
                             if (code_pa + 32 <= GUEST_RAM_SIZE) {
-                                for (uint32_t s = 0; s < 28; ++s) {
+                                for (uint32_t s = 0; s < body_end; ++s) {
                                     uint8_t sb = ram[code_pa + s];
                                     if (sb == 0x88 || sb == 0x89 || sb == 0xA2 || sb == 0xA3 ||
                                         sb == 0xC6 || sb == 0xC7 || sb == 0xAA || sb == 0xAB) {
