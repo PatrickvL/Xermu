@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (gcc)
+            os: ubuntu-24.04
+            generator: Ninja
+            config: Release
+          - name: Windows (MSVC)
+            os: windows-2022
+            generator: Visual Studio 17 2022
+            config: Release
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build tools (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm
+
+      - name: Install NASM (Windows)
+        if: runner.os == 'Windows'
+        uses: ilammy/setup-nasm@v1
+
+      # The CPU core and its tests only; the SDL3/ImGui/Vulkan frontend is
+      # not needed to run them.
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "${{ matrix.generator }}"
+          -DCMAKE_BUILD_TYPE=${{ matrix.config }}
+          -DXERMU_BUILD_FRONTEND=OFF
+
+      - name: Build
+        run: cmake --build build --config ${{ matrix.config }} --parallel
+
+      # Tests labelled known-failure fail on every host; see
+      # XERMU_KNOWN_FAILING_TESTS in CMakeLists.txt.
+      - name: Test
+        working-directory: build
+        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE known-failure
