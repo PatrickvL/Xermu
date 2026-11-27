@@ -137,10 +137,71 @@ struct AliasedWindow {
 #endif
 };
 
-// Allocate the Xbox fastmem window with RAM + mirror aliases.
-// `backing_size` = GUEST_RAM_SIZE (128 MB), `window_size` = FASTMEM_WINDOW_SIZE (320 MB).
-// Returns AliasedWindow with base=nullptr on failure.
-inline AliasedWindow alloc_fastmem_window(size_t window_size, size_t backing_size) {
+#ifdef _WIN32
+// ---------------------------------------------------------------------------
+// Fallback for Windows without VirtualAlloc2/MapViewOfFile3 (before 10 1803).
+//
+// Builds the same layout as the placeholder path with APIs that exist on
+// every Windows version: find a free range of `window_size` bytes by
+// reserving and releasing it, then map the views and allocations at fixed
+// addresses inside it with MapViewOfFileEx / VirtualAlloc.  Another thread
+// may claim part of the range between the release and the fixed mappings,
+// so the whole sequence is undone and retried a few times.
+//
+// The resulting pieces are the same as on the placeholder path (three
+// views, a private gap allocation, and for the 4 GB window a reserved
+// tail), so free_fastmem_window / free_4gb_window release both alike.
+// ---------------------------------------------------------------------------
+inline bool map_window_legacy(AliasedWindow& w, size_t window_size, size_t backing_size) {
+    constexpr size_t MIRROR_BASE = 0x0C000000u;
+    constexpr size_t MIRROR_WRAP = 0x04000000u;  // 64 MB
+    constexpr size_t USED_END    = MIRROR_BASE + 2 * MIRROR_WRAP;
+    constexpr int    ATTEMPTS    = 8;
+
+    LARGE_INTEGER section_sz;
+    section_sz.QuadPart = (LONGLONG)backing_size;
+    HANDLE section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
+                                        section_sz.HighPart, section_sz.LowPart, nullptr);
+    if (!section) return false;
+
+    for (int attempt = 0; attempt < ATTEMPTS; ++attempt) {
+        void* probe = VirtualAlloc(nullptr, window_size, MEM_RESERVE, PAGE_NOACCESS);
+        if (!probe) break;  // no free range of this size at all
+        VirtualFree(probe, 0, MEM_RELEASE);
+        auto base8 = static_cast<uint8_t*>(probe);
+
+        void* ram  = MapViewOfFileEx(section, FILE_MAP_WRITE, 0, 0, backing_size, base8);
+        void* gap  = ram ? VirtualAlloc(base8 + backing_size, MIRROR_BASE - backing_size,
+                                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) : nullptr;
+        void* mir1 = gap ? MapViewOfFileEx(section, FILE_MAP_WRITE, 0, 0, MIRROR_WRAP,
+                                           base8 + MIRROR_BASE) : nullptr;
+        void* mir2 = mir1 ? MapViewOfFileEx(section, FILE_MAP_WRITE, 0, 0, MIRROR_WRAP,
+                                            base8 + MIRROR_BASE + MIRROR_WRAP) : nullptr;
+        void* tail = base8;  // no tail for the 320 MB window
+        if (mir2 && window_size > USED_END)
+            tail = VirtualAlloc(base8 + USED_END, window_size - USED_END,
+                                MEM_RESERVE, PAGE_NOACCESS);
+
+        if (mir2 && tail) {
+            w.base    = base8;
+            w.section = section;
+            return true;
+        }
+
+        // Lost a race for part of the range: undo and try another range.
+        if (mir2) UnmapViewOfFile(mir2);
+        if (mir1) UnmapViewOfFile(mir1);
+        if (gap)  VirtualFree(gap, 0, MEM_RELEASE);
+        if (ram)  UnmapViewOfFile(ram);
+    }
+    CloseHandle(section);
+    return false;
+}
+#endif // _WIN32
+
+// Native path: placeholders on Windows, memfd/shm + MAP_FIXED elsewhere.
+// Use alloc_fastmem_window(), which adds the Windows fallback.
+inline AliasedWindow alloc_fastmem_window_native(size_t window_size, size_t backing_size) {
     AliasedWindow w;
     w.window_size  = window_size;
     w.backing_size = backing_size;
@@ -154,7 +215,7 @@ inline AliasedWindow alloc_fastmem_window(size_t window_size, size_t backing_siz
 #ifdef _WIN32
     // --- Windows: VirtualAlloc2 placeholder + MapViewOfFile3 aliasing ---
     auto& apis = win10_mem_apis();
-    if (!apis.available) return w;  // graceful fallback on older Windows
+    if (!apis.available) return w;  // Windows before 10 1803
 
     // 1) Create a pagefile-backed section of `backing_size`.
     LARGE_INTEGER section_sz;
@@ -327,7 +388,7 @@ inline void free_fastmem_window(AliasedWindow& w) {
 //   [0x10000000, 0x14000000)   64 MB  mirror alias #2 (section-mapped)
 //   [0x14000000, 0x100000000) ~3.7 GB unmapped        (placeholder/NOACCESS)
 // ---------------------------------------------------------------------------
-inline AliasedWindow alloc_4gb_window(size_t backing_size) {
+inline AliasedWindow alloc_4gb_window_native(size_t backing_size) {
     constexpr size_t WINDOW_4GB    = 0x100000000ULL;
     constexpr size_t MIRROR_BASE   = 0x0C000000u;
     constexpr size_t MIRROR_WRAP   = 0x04000000u;  // 64 MB
@@ -341,10 +402,7 @@ inline AliasedWindow alloc_4gb_window(size_t backing_size) {
 
 #ifdef _WIN32
     auto& apis = win10_mem_apis();
-    if (!apis.available) {
-        fprintf(stderr, "[mem] 4GB: Win10 memory APIs not available\n");
-        return w;
-    }
+    if (!apis.available) return w;  // Windows before 10 1803
 
     // 1) Create section for RAM backing.
     LARGE_INTEGER section_sz;
@@ -506,6 +564,34 @@ inline void free_4gb_window(AliasedWindow& w) {
     w.memfd = -1;
 #endif
     w.base = nullptr;
+}
+
+// ---------------------------------------------------------------------------
+// Public entry points.  On Windows, fall back to the fixed-address mapping
+// when the placeholder APIs are missing (before 10 1803) or refuse the
+// request (e.g. Wine implements VirtualAlloc2 without placeholders).
+// Return an AliasedWindow with base == nullptr on failure.
+// ---------------------------------------------------------------------------
+
+// Xbox fastmem window with RAM + mirror aliases.
+// `backing_size` = GUEST_RAM_SIZE (128 MB), `window_size` = FASTMEM_WINDOW_SIZE (320 MB).
+inline AliasedWindow alloc_fastmem_window(size_t window_size, size_t backing_size) {
+    AliasedWindow w = alloc_fastmem_window_native(window_size, backing_size);
+#ifdef _WIN32
+    if (!w.base && map_window_legacy(w, window_size, backing_size))
+        fprintf(stderr, "[mem] fastmem window mapped at fixed addresses (no placeholder support)\n");
+#endif
+    return w;
+}
+
+// 4 GB window covering the whole 32-bit guest physical address space.
+inline AliasedWindow alloc_4gb_window(size_t backing_size) {
+    AliasedWindow w = alloc_4gb_window_native(backing_size);
+#ifdef _WIN32
+    if (!w.base && map_window_legacy(w, 0x100000000ULL, backing_size))
+        fprintf(stderr, "[mem] 4GB window mapped at fixed addresses (no placeholder support)\n");
+#endif
+    return w;
 }
 
 } // namespace platform
