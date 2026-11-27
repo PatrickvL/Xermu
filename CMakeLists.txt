@@ -1,5 +1,5 @@
-cmake_minimum_required(VERSION 3.20)
-project(guided_executor CXX)
+cmake_minimum_required(VERSION 3.21)
+project(xermu CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -23,9 +23,14 @@ set(ZYDIS_FEATURE_ENCODER   OFF CACHE BOOL "" FORCE)
 set(ZYDIS_MINIMAL_MODE      OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(zydis)
 
-option(XERMU_BUILD_FRONTEND "Build the xermu frontend (SDL3, ImGui, Vulkan, shaders)" ON)
+# When Xermu is pulled in with add_subdirectory()/FetchContent (e.g. to use
+# the xermu_cpu library), the frontend and the tests default to off.
+option(XERMU_BUILD_FRONTEND "Build the xermu frontend (SDL3, ImGui, Vulkan, shaders)" ${PROJECT_IS_TOP_LEVEL})
+option(XERMU_BUILD_TESTS    "Build and register the tests" ${PROJECT_IS_TOP_LEVEL})
 
-enable_testing()
+if(XERMU_BUILD_TESTS)
+    enable_testing()
+endif()
 
 if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
@@ -186,11 +191,26 @@ if(MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).
+# ---------------------------------------------------------------------------
+add_library(xermu_cpu STATIC ${COMMON_SOURCES})
+target_include_directories(xermu_cpu PUBLIC src src/cpu)
+target_link_libraries(xermu_cpu PUBLIC Zydis)
+target_compile_features(xermu_cpu PUBLIC cxx_std_20)
+if(MSVC)
+    target_compile_options(xermu_cpu PRIVATE /W3)
+else()
+    target_compile_options(xermu_cpu PRIVATE -Wall -Wextra -O2)
+endif()
+
+if(XERMU_BUILD_TESTS)
+
+# ---------------------------------------------------------------------------
 # Test: basic inline tests (formerly main.cpp — byte-array self-tests)
 # ---------------------------------------------------------------------------
-add_executable(test_basic ${COMMON_SOURCES} src/tests/test_basic.cpp)
+add_executable(test_basic src/tests/test_basic.cpp)
 target_include_directories(test_basic PRIVATE src src/cpu)
-target_link_libraries(test_basic PRIVATE Zydis)
+target_link_libraries(test_basic PRIVATE xermu_cpu)
 
 if(MSVC)
     target_compile_options(test_basic PRIVATE /W3)
@@ -204,9 +224,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: block R/W helpers (read_guest_block / write_guest_block)
 # ---------------------------------------------------------------------------
-add_executable(test_block_rw ${COMMON_SOURCES} src/tests/test_block_rw.cpp)
+add_executable(test_block_rw src/tests/test_block_rw.cpp)
 target_include_directories(test_block_rw PRIVATE src src/cpu)
-target_link_libraries(test_block_rw PRIVATE Zydis)
+target_link_libraries(test_block_rw PRIVATE xermu_cpu)
 
 if(MSVC)
     target_compile_options(test_block_rw PRIVATE /W3)
@@ -220,9 +240,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl host I/O port handlers
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_ports ${COMMON_SOURCES} src/tests/test_nboxkrnl_ports.cpp)
+add_executable(test_nboxkrnl_ports src/tests/test_nboxkrnl_ports.cpp)
 target_include_directories(test_nboxkrnl_ports PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_ports PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_ports PRIVATE xermu_cpu)
 
 if(MSVC)
     target_compile_options(test_nboxkrnl_ports PRIVATE /W3)
@@ -236,9 +256,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl file I/O system
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_io ${COMMON_SOURCES} src/tests/test_nboxkrnl_io.cpp)
+add_executable(test_nboxkrnl_io src/tests/test_nboxkrnl_io.cpp)
 target_include_directories(test_nboxkrnl_io PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_io PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_io PRIVATE xermu_cpu)
 
 if(MSVC)
     target_compile_options(test_nboxkrnl_io PRIVATE /W3)
@@ -252,9 +272,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl path setup
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_paths ${COMMON_SOURCES} src/tests/test_nboxkrnl_paths.cpp)
+add_executable(test_nboxkrnl_paths src/tests/test_nboxkrnl_paths.cpp)
 target_include_directories(test_nboxkrnl_paths PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_paths PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_paths PRIVATE xermu_cpu)
 if(MSVC)
     target_compile_options(test_nboxkrnl_paths PRIVATE /W3)
 else()
@@ -264,9 +284,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl boot (PE loader + page tables + mock kernel)
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_boot ${COMMON_SOURCES} src/tests/test_nboxkrnl_boot.cpp)
+add_executable(test_nboxkrnl_boot src/tests/test_nboxkrnl_boot.cpp)
 target_include_directories(test_nboxkrnl_boot PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_boot PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_boot PRIVATE xermu_cpu)
 if(MSVC)
     target_compile_options(test_nboxkrnl_boot PRIVATE /W3)
 else()
@@ -276,9 +296,9 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl EEPROM/certificate keys
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_keys ${COMMON_SOURCES} src/tests/test_nboxkrnl_keys.cpp)
+add_executable(test_nboxkrnl_keys src/tests/test_nboxkrnl_keys.cpp)
 target_include_directories(test_nboxkrnl_keys PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_keys PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_keys PRIVATE xermu_cpu)
 if(MSVC)
     target_compile_options(test_nboxkrnl_keys PRIVATE /W3)
 else()
@@ -288,26 +308,27 @@ endif()
 # ---------------------------------------------------------------------------
 # Test: nboxkrnl end-to-end integration
 # ---------------------------------------------------------------------------
-add_executable(test_nboxkrnl_e2e ${COMMON_SOURCES} src/tests/test_nboxkrnl_e2e.cpp)
+add_executable(test_nboxkrnl_e2e src/tests/test_nboxkrnl_e2e.cpp)
 target_include_directories(test_nboxkrnl_e2e PRIVATE src src/cpu)
-target_link_libraries(test_nboxkrnl_e2e PRIVATE Zydis)
+target_link_libraries(test_nboxkrnl_e2e PRIVATE xermu_cpu)
 if(MSVC)
     target_compile_options(test_nboxkrnl_e2e PRIVATE /W3)
 else()
     target_compile_options(test_nboxkrnl_e2e PRIVATE -Wall -Wextra -O2)
 endif()
 
+endif() # XERMU_BUILD_TESTS
+
 if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # Main executable — Xermu emulator with SDL3/ImGui/Vulkan UI
 # ---------------------------------------------------------------------------
-add_executable(xermu ${COMMON_SOURCES}
-    src/main.cpp
+add_executable(xermu src/main.cpp
     src/gpu/nv2a_vk_renderer.cpp
 )
 add_dependencies(xermu shader_spirv)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(xermu PRIVATE Zydis imgui_lib SDL3::SDL3-static volk)
+target_link_libraries(xermu PRIVATE xermu_cpu imgui_lib SDL3::SDL3-static volk)
 
 if(MSVC)
     target_compile_options(xermu PRIVATE /W3)
@@ -320,12 +341,14 @@ endif()
 
 endif() # XERMU_BUILD_FRONTEND
 
+if(XERMU_BUILD_TESTS)
+
 # ---------------------------------------------------------------------------
 # Test runner executable (loads flat 32-bit .bin files)
 # ---------------------------------------------------------------------------
-add_executable(test_runner ${COMMON_SOURCES} src/tests/test_runner.cpp)
+add_executable(test_runner src/tests/test_runner.cpp)
 target_include_directories(test_runner PRIVATE src src/cpu)
-target_link_libraries(test_runner PRIVATE Zydis)
+target_link_libraries(test_runner PRIVATE xermu_cpu)
 
 if(MSVC)
     target_compile_options(test_runner PRIVATE /W3)
@@ -486,3 +509,5 @@ if(NOT NASM_EXECUTABLE)
     message(WARNING "NASM not found — NASM test binaries will not be assembled. "
                     "Install NASM to enable: https://www.nasm.us/")
 endif()
+
+endif() # XERMU_BUILD_TESTS
