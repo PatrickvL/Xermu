@@ -1,8 +1,9 @@
 ; ===========================================================================
 ; smc_paging.asm — self-modifying code and remapped code.
 ;
-; 1-2. A store into the trace that is running: the modified instruction
-;      later in the same trace must execute in its new form.
+; 1-2. A store into the trace that is running (by the JIT code itself, or
+;      by a C helper for REP MOVSB): the modified instruction later in the
+;      same trace must execute in its new form.
 ; 3.   Code at VA 0x400000 lives at PA 0x600000; it is modified through
 ;      another virtual address (the identity view of PA 0x600000).
 ; 4.   The page at VA 0x400000 is remapped to other code (PTE + INVLPG).
@@ -32,6 +33,15 @@ FN    equ 0x00400000            ; VA of the function
 .imm2:
     mov ebx, 1                  ; becomes mov ebx, 7
     ASSERT_EQ ebx, 7
+
+    ; ---- 2b. The same, written by REP MOVSB (a C helper) ----
+    mov esi, new_imm
+    mov edi, .imm3 + 1
+    mov ecx, 1
+    rep movsb
+.imm3:
+    mov edx, 0                  ; becomes mov edx, 9
+    ASSERT_EQ edx, 9
 
     ; ---- Paging: identity 4 MB except VA 0x400000 -> PA 0x600000 ----
     mov edi, PD
@@ -89,3 +99,5 @@ FN    equ 0x00400000            ; VA of the function
     ASSERT_EQ eax, 4
 
     PASS
+
+new_imm: db 9

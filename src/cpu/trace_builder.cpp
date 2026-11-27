@@ -585,6 +585,19 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     return true;
 }
 
+// PUSH imm32 (also the return address of a CALL).  ESP is updated after
+// the store, so a #PF on the stack slot leaves it unchanged.
+static void emit_push_imm32(Emitter& e, uint32_t value) {
+    emit_push_slot_to_r14(e);
+    emit_guest_access(e, GuestAccess{4, false, true});
+    uint32_t patch_start = (uint32_t)e.pos;
+    emit_fastmem_store_imm32(e, value);
+    emit_pad_to(e, patch_start, 5);
+    e.add_mem_site(patch_start, e.fault_eip, (uint8_t)(e.pos - patch_start));
+    emit_guest_access_done(e, GuestAccess{4, false, true});
+    emit_sub_ctx_esp(e, 4);
+}
+
 // ---------------------------------------------------------------------------
 // emit_handler_push â€” PUSH r32 / PUSH imm (dispatch based on operand)
 // ---------------------------------------------------------------------------
@@ -593,17 +606,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                        GuestContext* /*ctx*/, bool save_flags) {
     // PUSH imm8/imm32
     if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
-        uint32_t imm = (uint32_t)(int32_t)ops[0].imm.value.s;
-        emit_push_slot_to_r14(e);
-        emit_guest_access(e, GuestAccess{4, false, true});
-
-        uint32_t patch_start = (uint32_t)e.pos;
-        emit_fastmem_store_imm32(e, imm);
-        emit_pad_to(e, patch_start, 5);
-        e.add_mem_site(patch_start, e.fault_eip,
-                       (uint8_t)(e.pos - patch_start));
-        emit_guest_access_done(e, GuestAccess{4, false, true});
-        emit_sub_ctx_esp(e, 4);
+        emit_push_imm32(e, (uint32_t)(int32_t)ops[0].imm.value.s);
         return true;
     }
 
@@ -1129,30 +1132,14 @@ void TraceBuilder::emit_call_exit(Emitter& e,
         const auto& op = ops[i];
         if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && op.imm.is_relative) {
             uint32_t target = pc_after + (uint32_t)(int32_t)op.imm.value.s;
-            emit_push_slot_to_r14(e);
-            emit_guest_access(e, GuestAccess{4, false, true});
-            uint32_t patch_start = (uint32_t)e.pos;
-            emit_fastmem_store_imm32(e, pc_after);
-            emit_pad_to(e, patch_start, 5);
-            e.add_mem_site(patch_start, e.fault_eip,
-                           (uint8_t)(e.pos - patch_start));
-            emit_guest_access_done(e, GuestAccess{4, false, true});
-            emit_sub_ctx_esp(e, 4);
+            emit_push_imm32(e, pc_after);
             emit_epilog_static(e, target);  // ends with RET
             return;
         }
         if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
             uint8_t enc = 0;
             if (reg32_enc(op.reg.value, enc)) {
-                emit_push_slot_to_r14(e);
-                emit_guest_access(e, GuestAccess{4, false, true});
-                uint32_t patch_start = (uint32_t)e.pos;
-                emit_fastmem_store_imm32(e, pc_after);
-                emit_pad_to(e, patch_start, 5);
-                e.add_mem_site(patch_start, e.fault_eip,
-                               (uint8_t)(e.pos - patch_start));
-                emit_guest_access_done(e, GuestAccess{4, false, true});
-                emit_sub_ctx_esp(e, 4);
+                emit_push_imm32(e, pc_after);
                 emit_epilog_dynamic(e, enc);  // ends with RET
                 return;
             }
@@ -1231,6 +1218,22 @@ static constexpr uint32_t ARITH_FLAGS =
     ZYDIS_CPUFLAG_CF | ZYDIS_CPUFLAG_PF | ZYDIS_CPUFLAG_AF |
     ZYDIS_CPUFLAG_ZF | ZYDIS_CPUFLAG_SF | ZYDIS_CPUFLAG_OF;
 
+// A trace continues through an unconditional direct JMP or CALL whose target
+// is forward on the same page (so no cycles, and the page tracking still
+// covers it) and inside the code buffer.  Returns the target, or 0.
+static constexpr int MAX_FOLLOWED = 8;  // jumps followed per trace
+static uint32_t follow_target(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops,
+                              uint32_t guest_pc, uint32_t guest_eip, uint32_t code_len) {
+    if (insn.mnemonic != ZYDIS_MNEMONIC_JMP && insn.mnemonic != ZYDIS_MNEMONIC_CALL) return 0;
+    if (insn.operand_width != 32 || insn.operand_count_visible < 1) return 0;
+    if (ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ops[0].imm.is_relative) return 0;
+    const uint32_t target = guest_pc + insn.length + (uint32_t)(int32_t)ops[0].imm.value.s;
+    if (target <= guest_pc) return 0;
+    if ((target ^ guest_eip) & ~0xFFFu) return 0;
+    if (target - guest_eip >= code_len) return 0;
+    return target;
+}
+
 Trace* TraceBuilder::build(uint32_t            guest_eip,
                             const uint8_t*      code,
                             uint32_t            code_len,
@@ -1263,6 +1266,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         uint32_t       scan_off      = 0;  // offset into code buffer
         uint32_t       scan_guest_pc = guest_eip;
         const uint32_t scan_page     = guest_eip & ~0xFFFu;
+        int            scan_followed = 0;
 
         for (size_t i = 0; i < MAX_INSN_COUNT; ++i) {
             if (scan_off >= code_len) break;
@@ -1311,6 +1315,15 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
             meta[n_insns++] = { insn.length, tested, written, dispatch, true, true };
 
+            if (scan_followed < MAX_FOLLOWED) {
+                if (uint32_t target = follow_target(insn, ops, scan_guest_pc, guest_eip, code_len)) {
+                    ++scan_followed;
+                    scan_off      = target - guest_eip;
+                    scan_pc       = code + scan_off;
+                    scan_guest_pc = target;
+                    continue;
+                }
+            }
             if (icf & (ICF_TERMINATOR | ICF_PRIVILEGED))
                 break;
 
@@ -1366,6 +1379,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     const uint32_t page_base = guest_eip & ~0xFFFu;
     bool           done_flag = false;
     size_t         insn_idx  = 0;
+    int            followed  = 0;
 
     for (size_t n = 0; n < MAX_INSN_COUNT && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
@@ -1416,6 +1430,20 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         // Look up the instruction's class via O(1) dispatch table
         InsnClassFlags icf = lookup_flags(insn.mnemonic);
+
+        // ---- JMP/CALL the trace continues through ----
+        if (followed < MAX_FOLLOWED) {
+            if (uint32_t target = follow_target(insn, ops, guest_pc, guest_eip, code_len)) {
+                ++followed;
+                if (insn.mnemonic == ZYDIS_MNEMONIC_CALL)
+                    emit_push_imm32(e, pc_after);  // the return address
+                emit_off = target - guest_eip;
+                pc       = code + emit_off;
+                guest_pc = target;
+                ++insn_idx;
+                continue;
+            }
+        }
 
         // ---- Terminator ----
         if (icf & ICF_TERMINATOR) {

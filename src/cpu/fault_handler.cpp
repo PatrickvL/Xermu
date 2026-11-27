@@ -206,8 +206,20 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             exec->invalidate_code_page(ram_pa);
             // A store into the trace that is running: let the store complete,
             // then leave the trace so the modified code is translated anew.
+            // A store made by a C helper (handler-mode commit, REP MOVS, ...)
+            // is attributed to the JIT code that called it: the innermost
+            // code-cache return address on the stack.  Only traces this write
+            // just invalidated are patched, so a stray match is harmless.
             auto* store_rip = (const uint8_t*)(uintptr_t)regs.rip;
-            if (exec->cc.contains(store_rip))
+            if (!exec->cc.contains(store_rip)) {
+                const auto* stack = reinterpret_cast<const uint64_t*>(regs.gpr[4]);
+                store_rip = nullptr;
+                for (int i = 0; i < 128 && !store_rip; ++i) {
+                    auto* p = reinterpret_cast<const uint8_t*>(stack[i]);
+                    if (exec->cc.contains(p) && find_trace(*exec, p)) store_rip = p - 1;
+                }
+            }
+            if (store_rip)
                 if (Trace* t = find_trace(*exec, store_rip); t && !t->valid)
                     exec->exit_after_current_insn(t, store_rip);
             return Result::resume;

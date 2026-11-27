@@ -195,9 +195,9 @@ to other pages have no overhead.
 If the store comes from the trace that is running, the fault handler also
 patches the start of the next guest instruction's host code (found through
 the trace's instruction map) with a jump to a stub that leaves the trace
-there, so the modified code is translated before it runs.  Stores made by C
-helpers (REP MOVS and the like) into the running trace still only take effect
-when it exits.
+there, so the modified code is translated before it runs.  A store made by a
+C helper (REP MOVS, a handler-mode commit) is attributed to the trace through
+the innermost code-cache return address on the stack.
 
 The trace cache is keyed by virtual address.  Each trace records its
 physical address; the run loop rebuilds a trace whose virtual page now maps
