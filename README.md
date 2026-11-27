@@ -46,9 +46,13 @@ the appropriate device emulator. Clean memory accesses go through
     │   ├── mmio.hpp              MMIO region dispatch table
     │   ├── code_cache.hpp        32 MB executable slab allocator
     │   ├── trace.hpp             Trace struct, TraceCache hash table
-    │   ├── emitter.hpp           Byte emitter, EA synthesis, fastmem helpers
-    │   ├── trace_builder.hpp     TraceBuilder, TraceArena, FaultBitmaps, SoftTlb
-    │   ├── trace_builder.cpp     Decode → classify → emit loop
+    │   ├── x64.hpp               Typed x86-64 encoder (checked against Zydis by test_x64)
+    │   ├── emitter.hpp           Emitter, EA synthesis, guest access paths, memory rewriter
+    │   ├── trace_builder.hpp     TraceBuilder, TraceArena, SharedStubs
+    │   ├── trace_builder.cpp     Decode → flag liveness → emit loop
+    │   ├── emit_handlers.cpp     Per-instruction emit handlers
+    │   ├── trace_exits.cpp       Branch, CALL, RET and LOOP/JECXZ exits
+    │   ├── shared_stubs.cpp      MMIO helpers, exception exit, indirect branch cache stub
     │   ├── insn_dispatch.hpp     Per-instruction emit handlers (386–SSE)
     │   ├── jit_helpers.hpp       Declarations for extern "C" JIT slow-path helpers
     │   ├── jit_helpers.cpp       MMIO dispatch, VA translation, ESP/string helpers

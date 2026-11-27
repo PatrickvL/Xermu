@@ -189,6 +189,9 @@ endif() # XERMU_BUILD_FRONTEND
 # ---------------------------------------------------------------------------
 set(COMMON_SOURCES
     src/cpu/trace_builder.cpp
+    src/cpu/emit_handlers.cpp
+    src/cpu/trace_exits.cpp
+    src/cpu/shared_stubs.cpp
     src/cpu/executor.cpp
     src/cpu/jit_helpers.cpp
     src/cpu/privileged.cpp

@@ -257,9 +257,13 @@ device threads still find their owner.
 | `code_cache.hpp`      | 32 MB executable slab allocator                | ✅ Working    |
 | `trace.hpp`           | `Trace` struct, two-level `TraceCache`         | ✅ Working    |
 | `emitter.hpp`         | Byte emitter, EA synthesis, fastmem helpers, generic mem rewriter | ✅ Working    |
-| `trace_builder.hpp`   | `TraceBuilder`, `TraceArena`, `FaultBitmaps`, `SoftTlb` | ✅ Working    |
+| `x64.hpp`             | Typed x86-64 encoder (checked against Zydis)   | ✅ Working    |
+| `trace_builder.hpp`   | `TraceBuilder`, `TraceArena`, `SharedStubs`    | ✅ Working    |
+| `emit_handlers.cpp`   | Per-instruction emit handlers                  | ✅ Working    |
+| `trace_exits.cpp`     | Branch, CALL, RET and LOOP/JECXZ exits         | ✅ Working    |
+| `shared_stubs.cpp`    | MMIO helpers, exception exit, indirect branch cache stub | ✅ Working |
 | `insn_dispatch.hpp`   | Two-level O(1) mnemonic dispatch table          | ✅ Working    |
-| `trace_builder.cpp`   | Decode → classify → emit loop (table-driven)   | ✅ Working    |
+| `trace_builder.cpp`   | Decode → flag liveness → emit loop (table-driven) | ✅ Working |
 | `executor.hpp`        | `Executor` struct, `dispatch_trace` decl       | ✅ Working    |
 | `executor.cpp`        | ASM trampoline (GCC/Clang), run loop           | ✅ Working    |
 | `dispatch_trace.asm`  | MASM trampoline for MSVC                       | ✅ Working    |
