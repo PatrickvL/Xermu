@@ -979,6 +979,28 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
     }
 }
 
+// Whether the instructions in [code, code + len) write memory (explicit or
+// implicit operands: stores, PUSH/CALL, string instructions, ...).  The spin
+// heuristics only fast-forward loops that do not: a loop that stores is
+// doing work, not waiting.
+static bool code_writes_memory(const uint8_t* code, uint32_t len) {
+    ZydisDecoder dec;
+    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    for (uint32_t off = 0; off < len;) {
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + off, len - off, &insn, ops)))
+            return true;  // unknown: assume it does
+        for (int i = 0; i < insn.operand_count; ++i)
+            if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                ops[i].mem.type == ZYDIS_MEMOP_TYPE_MEM &&
+                (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+                return true;
+        off += insn.length;
+    }
+    return false;
+}
+
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     ctx.eip    = entry_eip;
     ctx.halted = false;
@@ -1235,7 +1257,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // jumped back to its own start.  Patterns past its end
                     // belong to the code after the loop.
                     const uint32_t body_end = t->guest_len < 28 ? t->guest_len : 28;
-                    if (in_ram(code_pa, 32)) {
+                    // Loops that store are real work (array fills, copies):
+                    // never fast-forward those.
+                    const bool stores = !in_ram(code_pa, t->guest_len) ||
+                                        code_writes_memory(ram + code_pa, t->guest_len);
+                    if (!stores && in_ram(code_pa, 32)) {
                         // Pass 1: look for CMP r32, imm or DEC [mem] patterns
                         for (uint32_t off = 0; off < body_end && !handled; ++off) {
                             uint8_t b = ram[code_pa + off];

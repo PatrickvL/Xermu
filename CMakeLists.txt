@@ -527,6 +527,7 @@ set(TEST_ASM_FILES
     src/tests/straddle_stack.asm
     src/tests/smc_paging.asm
     src/tests/loop_flags.asm
+    src/tests/helper_pf.asm
 )
 
 if(NASM_EXECUTABLE)
