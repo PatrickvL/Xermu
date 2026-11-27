@@ -170,7 +170,7 @@ set(COMMON_SOURCES
     src/cpu/executor.cpp
     src/cpu/jit_helpers.cpp
     src/cpu/privileged.cpp
-    src/cpu/veh_handler.cpp
+    src/cpu/fault_handler.cpp
 )
 
 if(MSVC)

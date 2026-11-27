@@ -174,23 +174,17 @@ bool Executor::init(MmioMap* mmio) {
     memcpy(ctx.guest_fpu + 0, &FPU_CW_INIT, 2);
     memcpy(ctx.guest_fpu + 24, &SSE_MXCSR_INIT, 4);
 
-    // Install VEH for 4 GB fastmem faults.
-#ifdef _WIN32
+    // Route host faults from JIT code (MMIO, SMC, #DE, #UD) to this executor.
     g_active_executor = this;
-    veh_handle_ = AddVectoredExceptionHandler(1 /*first*/, fastmem_veh_handler);
-#endif
+    if (!fault::install())
+        fprintf(stderr, "[fault] could not install the host fault handler\n");
 
     return true;
 }
 
 void Executor::destroy() {
-#ifdef _WIN32
-    if (veh_handle_) {
-        RemoveVectoredExceptionHandler(veh_handle_);
-        veh_handle_ = nullptr;
-    }
+    fault::uninstall();
     g_active_executor = nullptr;
-#endif
 
     cc.destroy();
     if (fastmem_window.base) {

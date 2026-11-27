@@ -1,5 +1,9 @@
 // ---------------------------------------------------------------------------
-// veh_handler.cpp — VEH handler for 4 GB fastmem faults (Windows only).
+// fault_handler.cpp — host fault handling for JIT code.
+//
+// fault::handle() is platform-neutral; the Windows VEH and Linux sigaction
+// front ends at the bottom of this file translate the OS register context
+// to and from fault::HostRegs.
 //
 // Handles:
 //   1. #DE (divide-by-zero) from native DIV/IDIV in JIT code
@@ -17,48 +21,51 @@
 #include <cstdlib>
 
 #ifdef _WIN32
-LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
-    if (!g_active_executor) {
-        fprintf(stderr, "[veh] handler called but g_active_executor is null, code=0x%08lX\n",
-                ep->ExceptionRecord->ExceptionCode);
-        return EXCEPTION_CONTINUE_SEARCH;
-    }
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#elif defined(__linux__) && defined(__x86_64__)
+#  include <csignal>
+#  include <ucontext.h>
+#  include <unistd.h>
+#endif
 
-    auto  code = ep->ExceptionRecord->ExceptionCode;
-    auto* ctx_regs = ep->ContextRecord;
-    auto* exec = g_active_executor;
+namespace fault {
+
+// Find the trace whose host code contains `rip`.  Includes invalidated
+// traces: their host code is still in the cache and may have been executing
+// when the fault occurred (e.g. right after an SMC invalidation).  Linear
+// scan — faults are rare.
+static Trace* find_trace(Executor& exec, const uint8_t* rip) {
+    auto& tcache = exec.tcache;
+    for (size_t p = 0; p < TraceCache::L1_SIZE; ++p) {
+        auto* page = tcache.page_map[p];
+        if (!page) continue;
+        for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
+            Trace* t = page->slots[s];
+            if (t && t->host_code &&
+                rip >= t->host_code && rip < t->host_code + t->host_size)
+                return t;
+        }
+    }
+    return nullptr;
+}
+
+Result handle(Executor& executor, const Info& info, HostRegs& regs) {
+    auto* exec = &executor;
 
     // -----------------------------------------------------------------------
     // #DE (divide-by-zero): DIV/IDIV executed natively on host faulted.
     // Map back to guest EIP, set STOP_DIVIDE_ERROR, redirect to exit stub.
     // -----------------------------------------------------------------------
-    if (code == EXCEPTION_INT_DIVIDE_BY_ZERO) {
-        auto rip = (uint8_t*)(uintptr_t)ctx_regs->Rip;
+    if (info.kind == Kind::divide_error) {
+        auto rip = (uint8_t*)(uintptr_t)regs.rip;
         if (!exec->cc.contains(rip))
-            return EXCEPTION_CONTINUE_SEARCH;
+            return Result::not_handled;
 
-        Trace* t = nullptr;
-        {
-            auto& tcache = exec->tcache;
-            for (size_t p = 0; p < TraceCache::L1_SIZE; ++p) {
-                auto* page = tcache.page_map[p];
-                if (!page) continue;
-                for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
-                    Trace* tr = page->slots[s];
-                    // Include invalid traces: host code is still in-cache and
-                    // may have been executing when the #DE occurred.
-                    if (!tr || !tr->host_code) continue;
-                    if (rip >= tr->host_code && rip < tr->host_code + tr->host_size) {
-                        t = tr;
-                        break;
-                    }
-                }
-                if (t) break;
-            }
-        }
-        if (!t) {
-            return EXCEPTION_CONTINUE_SEARCH;
-        }
+        Trace* t = find_trace(*exec, rip);
+        if (!t) return Result::not_handled;
 
         uint32_t rip_off = (uint32_t)(rip - t->host_code);
         uint32_t guest_eip = 0;
@@ -71,142 +78,107 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 break;
             }
         }
-        if (!found) return EXCEPTION_CONTINUE_SEARCH;
+        if (!found) return Result::not_handled;
 
         // Write stop_reason and next_eip into GuestContext via R13.
-        auto* gctx = reinterpret_cast<GuestContext*>(ctx_regs->R13);
+        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
         gctx->next_eip    = guest_eip;
         gctx->stop_reason  = STOP_DIVIDE_ERROR;
 
         // Redirect to exception_exit stub (save_all_gp + RET).
-        ctx_regs->Rip = (DWORD64)(uintptr_t)exec->mmio_helpers.exception_exit;
-        ctx_regs->Rip = (DWORD64)(uintptr_t)exec->mmio_helpers.exception_exit;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+        return Result::resume;
     }
 
     // -----------------------------------------------------------------------
-    // EXCEPTION_ILLEGAL_INSTRUCTION: JIT code may have emitted something the
+    // Illegal instruction (#UD): JIT code may have emitted something the
     // host CPU can't execute, or the guest has a UD2.  Diagnose + halt.
     // -----------------------------------------------------------------------
-    if (code == EXCEPTION_ILLEGAL_INSTRUCTION) {
-        auto rip = (uint8_t*)(uintptr_t)ctx_regs->Rip;
+    if (info.kind == Kind::illegal_instruction) {
+        auto rip = (uint8_t*)(uintptr_t)regs.rip;
         if (exec->cc.contains(rip)) {
-            fprintf(stderr, "[veh] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
+            fprintf(stderr, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
                     (void*)rip);
             for (int i = 0; i < 16; ++i)
                 fprintf(stderr, " %02X", rip[i]);
             fprintf(stderr, "\n");
-            fprintf(stderr, "[veh]   R12(fastmem)=%p R13(ctx)=%p R14(EA)=0x%llX\n",
-                    (void*)(uintptr_t)ctx_regs->R12,
-                    (void*)(uintptr_t)ctx_regs->R13,
-                    (unsigned long long)ctx_regs->R14);
-            fprintf(stderr, "[veh]   RAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
-                    (uint32_t)ctx_regs->Rax, (uint32_t)ctx_regs->Rcx,
-                    (uint32_t)ctx_regs->Rdx, (uint32_t)ctx_regs->Rbx);
+            fprintf(stderr, "[fault]   R12(fastmem)=%p R13(ctx)=%p R14(EA)=0x%llX\n",
+                    (void*)(uintptr_t)regs.gpr[12],
+                    (void*)(uintptr_t)regs.gpr[13],
+                    (unsigned long long)regs.gpr[14]);
+            fprintf(stderr, "[fault]   RAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
+                    (uint32_t)regs.gpr[0], (uint32_t)regs.gpr[1],
+                    (uint32_t)regs.gpr[2], (uint32_t)regs.gpr[3]);
             // Find the trace to get guest EIP
-            auto& tcache = exec->tcache;
-            for (size_t p = 0; p < TraceCache::L1_SIZE; ++p) {
-                auto* page = tcache.page_map[p];
-                if (!page) continue;
-                for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
-                    Trace* t = page->slots[s];
-                    if (!t || !t->host_code) continue;
-                    if (rip >= t->host_code && rip < t->host_code + t->host_size) {
-                        fprintf(stderr, "[veh]   trace guest_eip=0x%08X host_off=%u\n",
-                                t->guest_eip, (uint32_t)(rip - t->host_code));
-                        break;
-                    }
-                }
-            }
+            if (Trace* t = find_trace(*exec, rip))
+                fprintf(stderr, "[fault]   trace guest_eip=0x%08X host_off=%u\n",
+                        t->guest_eip, (uint32_t)(rip - t->host_code));
             // Set halt + redirect to exception_exit
-            auto* gctx = reinterpret_cast<GuestContext*>(ctx_regs->R13);
+            auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
             gctx->halted = true;
             gctx->stop_reason = STOP_INVALID_OPCODE;
-            ctx_regs->Rip = (DWORD64)(uintptr_t)exec->mmio_helpers.exception_exit;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+            return Result::resume;
         }
-        fprintf(stderr, "[veh] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
+        fprintf(stderr, "[fault] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
                 (void*)rip);
-        return EXCEPTION_CONTINUE_SEARCH;
+        return Result::not_handled;
     }
 
-    // Only handle access violations below this point.
-    if (code != EXCEPTION_ACCESS_VIOLATION)
-        return EXCEPTION_CONTINUE_SEARCH;
-
-    auto fault_addr = (uintptr_t)ep->ExceptionRecord->ExceptionInformation[1];
+    // Only access violations remain.
+    auto fault_addr = info.address;
 
     // Step 1: Is the fault within the fastmem window?
     auto base = (uintptr_t)exec->ctx.fastmem_base;
     if (fault_addr < base || fault_addr >= base + 0x100000000ULL) {
-        // Fault in C helper or unknown code - abort to prevent cascade
-        auto rip_outside = (uint8_t*)(uintptr_t)ctx_regs->Rip;
-        bool in_cc = exec->cc.contains(rip_outside);
-        HMODULE hmod = GetModuleHandleA(NULL);
-        fprintf(stderr, "[veh] AV outside fastmem: fault=0x%llX RIP=%p in_cc=%d RVA=0x%llX\n",
-                (unsigned long long)fault_addr,
-                (void*)(uintptr_t)ctx_regs->Rip, (int)in_cc,
-                (unsigned long long)(ctx_regs->Rip - (DWORD64)(uintptr_t)hmod));
-        fprintf(stderr, "[veh]   R12=%p R13=%p R14=0x%llX - aborting\n",
-                (void*)(uintptr_t)ctx_regs->R12, (void*)(uintptr_t)ctx_regs->R13,
-                (unsigned long long)ctx_regs->R14);
+        // Not a guest memory access.  Faults from JIT code here mean the
+        // emitted code is broken: report and stop instead of cascading.
+        // Anything else (a bug elsewhere in the process) is not ours.
+        auto rip_outside = (uint8_t*)(uintptr_t)regs.rip;
+        if (!exec->cc.contains(rip_outside))
+            return Result::not_handled;
+        fprintf(stderr, "[fault] AV outside fastmem from JIT code: fault=0x%llX RIP=%p\n",
+                (unsigned long long)fault_addr, (void*)rip_outside);
+        fprintf(stderr, "[fault]   R12=%p R13=%p R14=0x%llX - aborting\n",
+                (void*)(uintptr_t)regs.gpr[12], (void*)(uintptr_t)regs.gpr[13],
+                (unsigned long long)regs.gpr[14]);
         fflush(stderr);
-        _exit(99);
+        return Result::fatal;
     }
 
     // Step 1b: SMC detection — write to a protected code page in RAM.
-    // ExceptionInformation[0]: 0=read, 1=write, 8=DEP
-    auto access_type = ep->ExceptionRecord->ExceptionInformation[0];
     uint32_t guest_pa = (uint32_t)(fault_addr - base);
-    if (access_type == 1 && guest_pa < GUEST_RAM_SIZE &&
+    if (info.is_write && guest_pa < GUEST_RAM_SIZE &&
         exec->is_code_page(guest_pa)) {
         exec->invalidate_code_page(guest_pa);
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return Result::resume;
     }
 
     // Step 2: Is the faulting RIP within our code cache?
-    auto rip = (uint8_t*)(uintptr_t)ctx_regs->Rip;
+    auto rip = (uint8_t*)(uintptr_t)regs.rip;
     if (!exec->cc.contains(rip)) {
-        auto* gctx = reinterpret_cast<GuestContext*>(ctx_regs->R13);
-        fprintf(stderr, "[veh] AV in fastmem but RIP=%p outside code cache, PA=0x%08X access=%lld\n",
-                (void*)rip, guest_pa, (long long)access_type);
+        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
+        fprintf(stderr, "[fault] AV in fastmem but RIP=%p outside code cache, PA=0x%08X write=%d\n",
+                (void*)rip, guest_pa, (int)info.is_write);
         if (gctx) {
-            fprintf(stderr, "[veh]   guest EIP=0x%08X next_eip=0x%08X ESP=0x%08X\n",
+            fprintf(stderr, "[fault]   guest EIP=0x%08X next_eip=0x%08X ESP=0x%08X\n",
                     gctx->eip, gctx->next_eip, gctx->gp[4]);
-            fprintf(stderr, "[veh]   EAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
+            fprintf(stderr, "[fault]   EAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
                     gctx->gp[0], gctx->gp[1], gctx->gp[2], gctx->gp[3]);
-            fprintf(stderr, "[veh]   ESI=0x%08X EDI=0x%08X CR3=0x%08X\n",
+            fprintf(stderr, "[fault]   ESI=0x%08X EDI=0x%08X CR3=0x%08X\n",
                     gctx->gp[6], gctx->gp[7], gctx->cr3);
-            fprintf(stderr, "[veh]   R14D(EA)=0x%08X\n", (uint32_t)ctx_regs->R14);
+            fprintf(stderr, "[fault]   R14D(EA)=0x%08X\n", (uint32_t)regs.gpr[14]);
         }
         fflush(stderr);
-        return EXCEPTION_CONTINUE_SEARCH;
+        return Result::not_handled;
     }
 
-    // Step 3: Find the trace containing RIP (linear scan — VEH is rare).
-    // Include invalid traces: host code is still in-cache and may have been
-    // executing when the fault occurred (e.g. after SMC invalidation).
-    Trace* faulting_trace = nullptr;
-    {
-        auto& tcache = exec->tcache;
-        for (size_t p = 0; p < TraceCache::L1_SIZE; ++p) {
-            auto* page = tcache.page_map[p];
-            if (!page) continue;
-            for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
-                Trace* t = page->slots[s];
-                if (!t || !t->host_code) continue;
-                if (rip >= t->host_code && rip < t->host_code + t->host_size) {
-                    faulting_trace = t;
-                    break;
-                }
-            }
-            if (faulting_trace) break;
-        }
-    }
+    // Step 3: Find the trace containing RIP.
+    Trace* faulting_trace = find_trace(*exec, rip);
 
     if (!faulting_trace) {
-        fprintf(stderr, "[veh] FAULT at RIP=%p — no matching trace\n", (void*)rip);
-        return EXCEPTION_CONTINUE_SEARCH;
+        fprintf(stderr, "[fault] FAULT at RIP=%p — no matching trace\n", (void*)rip);
+        return Result::not_handled;
     }
 
     // Step 4: Look up the MemOpSite for this faulting instruction.
@@ -236,7 +208,7 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
     }
 
     if (!site) {
-        fprintf(stderr, "[veh] FAULT in trace @%08X — no mem site for RIP %p (off=%u, %d sites)\n",
+        fprintf(stderr, "[fault] FAULT in trace @%08X — no mem site for RIP %p (off=%u, %d sites)\n",
                 faulting_trace->guest_eip, (void*)rip, rip_off,
                 faulting_trace->num_mem_sites);
         // Dump all mem sites for debugging
@@ -245,14 +217,14 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             fprintf(stderr, "  site[%d]: host_off=%u guest_eip=%08X patch_len=%d\n",
                     i, ms.host_offset, ms.guest_eip, ms.patch_len);
         }
-        return EXCEPTION_CONTINUE_SEARCH;
+        return Result::not_handled;
     }
 
     // Non-patchable site (ALU/TEST/SETcc/CMOVcc/FPU/SSE MMIO).
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
     if (site->patch_len == 0) {
-        uint32_t mmio_pa = (uint32_t)ctx_regs->R14;
+        uint32_t mmio_pa = (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 
         // Decode the host instruction with a 64-bit Zydis decoder.
@@ -262,26 +234,26 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         ZydisDecodedOperand hops[ZYDIS_MAX_OPERAND_COUNT];
         ZyanStatus zst = ZydisDecoderDecodeFull(&dec64, rip, 15, &hinsn, hops);
         if (ZYAN_FAILED(zst))
-            return EXCEPTION_CONTINUE_SEARCH;
+            return Result::not_handled;
 
         // Map host 64-bit register to a pointer into the CONTEXT struct.
-        auto reg_ptr64 = [&](ZydisRegister r) -> DWORD64* {
+        auto reg_ptr64 = [&](ZydisRegister r) -> uint64_t* {
             switch (ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, r)) {
-            case ZYDIS_REGISTER_RAX: return &ctx_regs->Rax;
-            case ZYDIS_REGISTER_RCX: return &ctx_regs->Rcx;
-            case ZYDIS_REGISTER_RDX: return &ctx_regs->Rdx;
-            case ZYDIS_REGISTER_RBX: return &ctx_regs->Rbx;
-            case ZYDIS_REGISTER_RBP: return &ctx_regs->Rbp;
-            case ZYDIS_REGISTER_RSI: return &ctx_regs->Rsi;
-            case ZYDIS_REGISTER_RDI: return &ctx_regs->Rdi;
-            case ZYDIS_REGISTER_R8:  return &ctx_regs->R8;
+            case ZYDIS_REGISTER_RAX: return &regs.gpr[0];
+            case ZYDIS_REGISTER_RCX: return &regs.gpr[1];
+            case ZYDIS_REGISTER_RDX: return &regs.gpr[2];
+            case ZYDIS_REGISTER_RBX: return &regs.gpr[3];
+            case ZYDIS_REGISTER_RBP: return &regs.gpr[5];
+            case ZYDIS_REGISTER_RSI: return &regs.gpr[6];
+            case ZYDIS_REGISTER_RDI: return &regs.gpr[7];
+            case ZYDIS_REGISTER_R8:  return &regs.gpr[8];
             default: return nullptr;
             }
         };
 
         // Read a guest register value (masked to operand size).
         auto read_reg = [&](ZydisRegister r, unsigned sz) -> uint32_t {
-            DWORD64* p = reg_ptr64(r);
+            uint64_t* p = reg_ptr64(r);
             if (!p) return 0;
             uint64_t v = *p;
             // For 8-bit high registers (AH/CH/DH/BH), shift right 8.
@@ -293,7 +265,7 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
 
         // Write a value to a guest register.
         auto write_reg = [&](ZydisRegister r, uint32_t val, unsigned sz) {
-            DWORD64* p = reg_ptr64(r);
+            uint64_t* p = reg_ptr64(r);
             if (!p) return;
             if (r == ZYDIS_REGISTER_AH || r == ZYDIS_REGISTER_CH ||
                 r == ZYDIS_REGISTER_DH || r == ZYDIS_REGISTER_BH) {
@@ -349,7 +321,7 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         // Update EFLAGS: preserve non-arithmetic flags, replace status flags.
         constexpr uint32_t STATUS_MASK = 0x8D5; // CF|PF|AF|ZF|SF|OF
         auto set_status_flags = [&](uint32_t fl) {
-            ctx_regs->EFlags = (ctx_regs->EFlags & ~STATUS_MASK) | (fl & STATUS_MASK);
+            regs.rflags = (regs.rflags & ~STATUS_MASK) | (fl & STATUS_MASK);
         };
 
         // Determine operand size.  For non-patchable fastmem the encoding is:
@@ -380,8 +352,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             }
             uint32_t result = mem_val & other;
             set_status_flags(compute_logical_flags(result, op_size));
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- CMP [mem], reg/imm  or  CMP reg, [mem] ---
@@ -400,8 +372,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 b = mem_val;
             }
             set_status_flags(compute_sub_flags(a, b, op_size));
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- Logical ALU: AND/OR/XOR [mem], reg/imm  or  reg, [mem] ---
@@ -428,8 +400,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 mmio->write(mmio_pa, result, op_size);
             else
                 write_reg(hops[0].reg.value, result, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- Arithmetic ALU: ADD/SUB/ADC/SBB [mem], reg/imm  or  reg, [mem] ---
@@ -448,7 +420,7 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 a = read_reg(hops[0].reg.value, op_size);
                 b = mem_val;
             }
-            uint32_t carry = (ctx_regs->EFlags & 0x01u); // current CF
+            uint32_t carry = (regs.rflags & 0x01u); // current CF
             uint32_t result;
             uint32_t fl;
             if (mnem == ZYDIS_MNEMONIC_ADD) {
@@ -481,8 +453,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 mmio->write(mmio_pa, result, op_size);
             else
                 write_reg(hops[0].reg.value, result, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- BT/BTS/BTR/BTC [mem], reg/imm ---
@@ -497,8 +469,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             bit &= (op_size * 8 - 1);
             uint32_t mask = 1u << bit;
             // CF = selected bit
-            uint32_t fl = (ctx_regs->EFlags & ~0x01u) | ((mem_val >> bit) & 1);
-            ctx_regs->EFlags = fl;
+            uint32_t fl = (regs.rflags & ~0x01u) | ((mem_val >> bit) & 1);
+            regs.rflags = fl;
             if (mnem == ZYDIS_MNEMONIC_BTS)
                 mmio->write(mmio_pa, mem_val | mask, op_size);
             else if (mnem == ZYDIS_MNEMONIC_BTR)
@@ -506,8 +478,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             else if (mnem == ZYDIS_MNEMONIC_BTC)
                 mmio->write(mmio_pa, mem_val ^ mask, op_size);
             // BT: no write-back
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- INC/DEC [mem] ---
@@ -523,19 +495,19 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 fl = compute_sub_flags(mem_val, 1, op_size);
             }
             // INC/DEC preserve CF.
-            fl = (fl & ~0x01u) | (ctx_regs->EFlags & 0x01u);
+            fl = (fl & ~0x01u) | (regs.rflags & 0x01u);
             set_status_flags(fl);
             mmio->write(mmio_pa, result, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- NOT [mem] (no flags affected) ---
         if (mnem == ZYDIS_MNEMONIC_NOT) {
             uint32_t mem_val = mmio->read(mmio_pa, op_size);
             mmio->write(mmio_pa, ~mem_val, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- NEG [mem] ---
@@ -545,8 +517,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             uint32_t fl = compute_sub_flags(0, mem_val, op_size);
             set_status_flags(fl);
             mmio->write(mmio_pa, result, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- MOV [mem], reg/imm  or  MOV reg, [mem] (shouldn't normally be
@@ -563,8 +535,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 uint32_t val = mmio->read(mmio_pa, op_size);
                 write_reg(hops[0].reg.value, val, op_size);
             }
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // --- SHL/SHR/SAR [mem], imm/CL ---
@@ -578,8 +550,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
                 count = (uint32_t)hops[1].imm.value.u;
             count &= 0x1F;
             if (count == 0) {
-                ctx_regs->Rip += hinsn.length;
-                return EXCEPTION_CONTINUE_EXECUTION;
+                regs.rip += hinsn.length;
+                return Result::resume;
             }
             unsigned bits = op_size * 8;
             uint32_t result;
@@ -600,12 +572,12 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
             fl |= compute_logical_flags(result, op_size) & ~0x01u; // ZF/SF/PF, keep CF from above
             set_status_flags(fl);
             mmio->write(mmio_pa, result, op_size);
-            ctx_regs->Rip += hinsn.length;
-            return EXCEPTION_CONTINUE_EXECUTION;
+            regs.rip += hinsn.length;
+            return Result::resume;
         }
 
         // Unhandled non-patchable mnemonic — halt gracefully instead of crashing.
-        fprintf(stderr, "[veh] MMIO fault at guest EIP %08X — unhandled non-patchable op (mnemonic=%d)\n",
+        fprintf(stderr, "[fault] MMIO fault at guest EIP %08X — unhandled non-patchable op (mnemonic=%d)\n",
                 site->guest_eip, (int)mnem);
         // Set halt flag and stop_reason so the run loop can terminate cleanly.
         // Redirect to exception_exit stub to stop immediately (avoiding
@@ -613,8 +585,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         exec->ctx.halted = true;
         exec->ctx.stop_reason = STOP_INVALID_OPCODE;
         exec->ctx.next_eip = site->guest_eip;
-        ctx_regs->Rip = (DWORD64)(uintptr_t)exec->mmio_helpers.exception_exit;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+        return Result::resume;
     }
 
     // Step 5: Decode the faulting fastmem instruction to derive the helper.
@@ -664,9 +636,9 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         case 0xC6: decoded_load = false; decoded_write_imm = true;
                    decoded_size = 1; break;
         default:
-            fprintf(stderr, "[veh] unknown fastmem opcode %02X at RIP %p\n",
+            fprintf(stderr, "[fault] unknown fastmem opcode %02X at RIP %p\n",
                     opc, (void*)rip);
-            return EXCEPTION_CONTINUE_SEARCH;
+            return Result::not_handled;
         }
     }
 
@@ -683,8 +655,8 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         // Allocate a per-site thunk: MOV R15D,imm32 + JMP write_imm_tail.
         uint8_t* thunk = exec->cc.alloc_thunk(16);
         if (!thunk) {
-            fprintf(stderr, "[veh] thunk slab exhausted\n");
-            return EXCEPTION_CONTINUE_SEARCH;
+            fprintf(stderr, "[fault] thunk slab exhausted\n");
+            return Result::not_handled;
         }
         // MOV R15D, imm32: 41 BF imm32 (6 bytes)
         thunk[0] = 0x41; thunk[1] = 0xBF;
@@ -703,9 +675,9 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
     }
 
     if (!call_target) {
-        fprintf(stderr, "[veh] no helper for reg=%d size=%d\n",
+        fprintf(stderr, "[fault] no helper for reg=%d size=%d\n",
                 decoded_reg, decoded_size);
-        return EXCEPTION_CONTINUE_SEARCH;
+        return Result::not_handled;
     }
 
     // Step 7: Patch the patchable region with CALL rel32 + trailing NOPs.
@@ -719,8 +691,199 @@ LONG CALLBACK fastmem_veh_handler(EXCEPTION_POINTERS* ep) {
         rip[i] = 0x90;
 
     // Step 8: Redirect RIP to the patched CALL so it executes on resume.
-    ctx_regs->Rip = (DWORD64)(uintptr_t)rip;
+    regs.rip = (uint64_t)(uintptr_t)rip;
 
-    return EXCEPTION_CONTINUE_EXECUTION;
+    return Result::resume;
 }
-#endif // _WIN32
+
+// ===========================================================================
+// OS front ends
+// ===========================================================================
+
+#ifdef _WIN32
+
+namespace {
+
+PVOID g_veh_handle = nullptr;
+
+LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
+    Executor* exec = g_active_executor;
+    if (!exec) return EXCEPTION_CONTINUE_SEARCH;
+
+    const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
+    Info info{Kind::access_violation};
+    switch (rec->ExceptionCode) {
+    case EXCEPTION_INT_DIVIDE_BY_ZERO:
+    case EXCEPTION_INT_OVERFLOW:          // IDIV quotient overflow is #DE too
+        info.kind = Kind::divide_error;
+        break;
+    case EXCEPTION_ILLEGAL_INSTRUCTION:
+        info.kind = Kind::illegal_instruction;
+        break;
+    case EXCEPTION_ACCESS_VIOLATION:
+        // ExceptionInformation[0]: 0 = read, 1 = write, 8 = DEP
+        info.address  = (uintptr_t)rec->ExceptionInformation[1];
+        info.is_write = rec->ExceptionInformation[0] == 1;
+        break;
+    default:
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+
+    CONTEXT* c = ep->ContextRecord;
+    DWORD64* const gpr[16] = {
+        &c->Rax, &c->Rcx, &c->Rdx, &c->Rbx, &c->Rsp, &c->Rbp, &c->Rsi, &c->Rdi,
+        &c->R8,  &c->R9,  &c->R10, &c->R11, &c->R12, &c->R13, &c->R14, &c->R15,
+    };
+    HostRegs regs;
+    for (int i = 0; i < 16; ++i) regs.gpr[i] = *gpr[i];
+    regs.rip    = c->Rip;
+    regs.rflags = c->EFlags;
+
+    switch (handle(*exec, info, regs)) {
+    case Result::resume:
+        for (int i = 0; i < 16; ++i) *gpr[i] = regs.gpr[i];
+        c->Rip    = regs.rip;
+        c->EFlags = (DWORD)regs.rflags;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    case Result::fatal:
+        _exit(99);
+    case Result::not_handled:
+        break;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+} // namespace
+
+bool install() {
+    if (!g_veh_handle)
+        g_veh_handle = AddVectoredExceptionHandler(1 /*first*/, on_exception);
+    return g_veh_handle != nullptr;
+}
+
+void uninstall() {
+    if (g_veh_handle) {
+        RemoveVectoredExceptionHandler(g_veh_handle);
+        g_veh_handle = nullptr;
+    }
+}
+
+#elif defined(__linux__) && defined(__x86_64__)
+
+namespace {
+
+constexpr int k_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
+constexpr int k_signal_count = sizeof(k_signals) / sizeof(k_signals[0]);
+struct sigaction g_previous[k_signal_count];
+bool g_installed = false;
+
+// ucontext_t gregs index for each x86-64 register number.
+constexpr int k_greg_index[16] = {
+    REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
+    REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
+};
+
+// Pass a signal we don't own to whatever handler was installed before us.
+void forward(int sig, siginfo_t* si, void* uc) {
+    for (int i = 0; i < k_signal_count; ++i) {
+        if (k_signals[i] != sig) continue;
+        const struct sigaction& prev = g_previous[i];
+        if (prev.sa_flags & SA_SIGINFO) {
+            if (prev.sa_sigaction) {
+                prev.sa_sigaction(sig, si, uc);
+                return;
+            }
+        } else if (prev.sa_handler != SIG_DFL && prev.sa_handler != SIG_IGN) {
+            prev.sa_handler(sig);
+            return;
+        }
+        // Default action: restore it and return.  The faulting instruction
+        // re-executes and the kernel delivers the signal with SIG_DFL.
+        signal(sig, SIG_DFL);
+        return;
+    }
+}
+
+void on_signal(int sig, siginfo_t* si, void* ucv) {
+    Executor* exec = g_active_executor;
+    if (!exec) { forward(sig, si, ucv); return; }
+
+    auto* uc = static_cast<ucontext_t*>(ucv);
+    greg_t* g = uc->uc_mcontext.gregs;
+
+    Info info{Kind::access_violation};
+    switch (sig) {
+    case SIGFPE:
+        // The kernel reports #DE (divide by zero and quotient overflow) as
+        // FPE_INTDIV; FPE_INTOVF is INTO.  Anything else is x87/SSE.
+        if (si->si_code != FPE_INTDIV && si->si_code != FPE_INTOVF) {
+            forward(sig, si, ucv);
+            return;
+        }
+        info.kind = Kind::divide_error;
+        break;
+    case SIGILL:
+        info.kind = Kind::illegal_instruction;
+        break;
+    default:  // SIGSEGV, SIGBUS
+        info.address  = (uintptr_t)si->si_addr;
+        info.is_write = (g[REG_ERR] & 2) != 0;  // page-fault error code W bit
+        break;
+    }
+
+    HostRegs regs;
+    for (int i = 0; i < 16; ++i) regs.gpr[i] = (uint64_t)g[k_greg_index[i]];
+    regs.rip    = (uint64_t)g[REG_RIP];
+    regs.rflags = (uint64_t)g[REG_EFL];
+
+    switch (handle(*exec, info, regs)) {
+    case Result::resume:
+        for (int i = 0; i < 16; ++i) g[k_greg_index[i]] = (greg_t)regs.gpr[i];
+        g[REG_RIP] = (greg_t)regs.rip;
+        g[REG_EFL] = (greg_t)regs.rflags;
+        return;
+    case Result::fatal:
+        _exit(99);
+    case Result::not_handled:
+        break;
+    }
+    forward(sig, si, ucv);
+}
+
+} // namespace
+
+bool install() {
+    if (g_installed) return true;
+    struct sigaction sa = {};
+    sa.sa_sigaction = on_signal;
+    // SA_NODEFER: device handlers called from an MMIO fault may themselves
+    // fault (e.g. a DMA write to a write-protected code page).
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    for (int i = 0; i < k_signal_count; ++i) {
+        if (sigaction(k_signals[i], &sa, &g_previous[i]) != 0) {
+            while (--i >= 0) sigaction(k_signals[i], &g_previous[i], nullptr);
+            return false;
+        }
+    }
+    g_installed = true;
+    return true;
+}
+
+void uninstall() {
+    if (!g_installed) return;
+    for (int i = 0; i < k_signal_count; ++i)
+        sigaction(k_signals[i], &g_previous[i], nullptr);
+    g_installed = false;
+}
+
+#else
+
+// No fault front end for this host yet: fastmem MMIO, SMC detection and
+// native #DE/#UD delivery are unavailable.
+bool install() { return false; }
+void uninstall() {}
+
+#endif
+
+} // namespace fault

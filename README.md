@@ -20,8 +20,8 @@ and retail games.
    calls the JIT'd trace, and saves them back
 
 A 4 GB fastmem window covers the full 32-bit guest physical address space.
-RAM is mapped at `[0, 128 MB)`; MMIO ranges are left `PAGE_NOACCESS` and caught
-by a VEH fault handler that decodes the faulting instruction and dispatches to
+RAM is mapped at `[0, 128 MB)`; MMIO ranges are left inaccessible and caught
+by a fault handler (a VEH on Windows, signal handlers on Linux) that decodes the faulting instruction and dispatches to
 the appropriate device emulator. Clean memory accesses go through
 `[R12 + R14]` (~3 cycle overhead).
 
@@ -54,8 +54,8 @@ the appropriate device emulator. Clean memory accesses go through
     │   ├── executor.hpp          Executor struct, I/O dispatch, HLE callback
     │   ├── executor.cpp          Run loop, interrupt delivery, SMC, block linking
     │   ├── privileged.cpp        Privileged instruction emulation (HLT, IN/OUT, …)
-    │   ├── veh_handler.cpp       Windows VEH: fastmem faults, MMIO hot-patching
-    │   ├── fault_handler.hpp     VEH declarations + global executor pointer
+    │   ├── fault_handler.cpp     Fastmem/SMC/#DE/#UD faults, MMIO hot-patching (VEH + POSIX signals)
+    │   ├── fault_handler.hpp     Fault handler interface + global executor pointer
     │   └── dispatch_trace.asm    MASM x86-64 trampoline (MSVC)
     ├── xbox/                     Xbox hardware device emulation
     │   ├── xbox.hpp              Umbrella header — includes all device headers

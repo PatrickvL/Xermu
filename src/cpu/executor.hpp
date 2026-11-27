@@ -96,9 +96,6 @@ struct Executor {
         code_page_bitmap[page / 8] &= ~(1u << (page % 8));
     }
 
-    // VEH handle (Windows only) for 4 GB fastmem fault interception.
-    void*          veh_handle_ = nullptr;
-
     // Whether NV2A register pages are committed in the fastmem window.
     bool           nv2a_committed_ = false;
 
