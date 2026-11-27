@@ -768,7 +768,7 @@ bool Executor::interpret_real_mode_boot() {
 // Run loop
 // ---------------------------------------------------------------------------
 
-void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
+RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     ctx.eip    = entry_eip;
     ctx.halted = false;
 
@@ -789,8 +789,14 @@ void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     uint32_t stale_count = 0;
     static constexpr uint32_t SPIN_THRESHOLD = 16;
 
+    RunExit result = RunExit::halted;
     while (!ctx.halted) {
         if (max_steps && steps >= max_steps) {
+            result = RunExit::step_limit;
+            break;
+        }
+        if (exit_requested_.exchange(false, std::memory_order_relaxed)) {
+            result = RunExit::exit_requested;
             break;
         }
         // Deliver pending hardware IRQs at trace boundaries.
@@ -1249,8 +1255,8 @@ void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // When detected, fire extra device ticks so timer IRQs can preempt
             // the stuck code via the normal interrupt delivery mechanism.
             {
-                static uint32_t prev_eip2 = 0;
-                static uint32_t cycle2_count = 0;
+                uint32_t& prev_eip2    = cycle_prev_eip_;
+                uint32_t& cycle2_count = cycle_count_;
                 if (ctx.eip == prev_eip2 && ctx.eip != eip) {
                     if (++cycle2_count >= 100) {
                         cycle2_count = 0;
@@ -1432,4 +1438,7 @@ void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     ctx.halted ? 1 : 0, ctx.eip);
         }
     }
+    // Anything else that left the loop (halt, #UD, an untranslatable trace)
+    // means the guest cannot continue.
+    return result;
 }

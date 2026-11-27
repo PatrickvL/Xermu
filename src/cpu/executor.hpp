@@ -4,6 +4,7 @@
 #include "trace.hpp"
 #include "trace_builder.hpp"
 #include "platform.hpp"
+#include <atomic>
 #include <cstdint>
 #include <cstddef>
 
@@ -63,6 +64,14 @@ struct IoPortEntry {
     IoReadFn   read;
     IoWriteFn  write;
     void*      user;
+};
+
+// Why Executor::run() returned.
+enum class RunExit {
+    halted,          // the guest cannot continue: HLT with no interrupt
+                     // source, #UD, or a trace that could not be built
+    step_limit,      // `max_steps` traces were dispatched
+    exit_requested,  // request_exit() was called
 };
 
 struct Executor {
@@ -139,9 +148,21 @@ struct Executor {
     // Load `size` bytes at guest PA `pa` from the host buffer `src`.
     void load_guest(uint32_t pa, const void* src, size_t size);
 
-    // Run the executor loop until halted or `max_steps`
-    // traces have been dispatched (0 = unlimited).
-    void run(uint32_t entry_eip, uint64_t max_steps = 0);
+    // Run the executor loop from `entry_eip` until the guest halts,
+    // `max_steps` traces have been dispatched (0 = unlimited), or
+    // request_exit() is called.
+    RunExit run(uint32_t entry_eip, uint64_t max_steps = 0);
+
+    // Make run() return at the next trace boundary.  Safe to call from any
+    // thread; a request made while run() is not executing applies to the
+    // next call.
+    void request_exit() { exit_requested_.store(true, std::memory_order_relaxed); }
+    std::atomic<bool> exit_requested_{false};
+
+    // Multi-trace cycle detector state (run loop); per executor, and kept
+    // across run() calls.
+    uint32_t cycle_prev_eip_ = 0;
+    uint32_t cycle_count_    = 0;
 
     // Interpret the 16-bit real-mode boot stub (reset vector → far JMP to PM).
     // Sets ctx.eip to the 32-bit protected mode entry point.
