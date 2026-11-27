@@ -1364,7 +1364,11 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     uint8_t* emit_buf = cc.alloc(MAX_TRACE_BYTES);
     if (!emit_buf) { xlog::print(xlog::Level::warning, "[trace] code cache full\n"); return nullptr; }
 
-    Emitter  e(emit_buf, MAX_TRACE_BYTES);
+    // The instruction map follows the code in the same allocation.
+    uint32_t insn_map[MAX_INSN_COUNT];
+    uint32_t num_mapped = 0;
+    Emitter  e(emit_buf, MAX_TRACE_BYTES - sizeof insn_map - 4);
+    static_assert(MAX_TRACE_BYTES <= 0x10000, "insn_map stores 16-bit host offsets");
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.mem_handlers = ctx->mem_handlers;
     e.link_back_edges = ctx->link_back_edges;
@@ -1417,6 +1421,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         uint32_t pc_after = guest_pc + insn.length;
         e.fault_eip = guest_pc; // for paging fault exit stubs
+        insn_map[num_mapped++] = uint32_t(e.pos) | ((guest_pc - guest_eip) << 16);
         // Flag liveness from Phase 2 (conservative past its scan).
         const bool known = insn_idx < n_insns;
         e.flags_live_in  = !known || meta[insn_idx].flags_live_in;
@@ -1709,7 +1714,13 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     t->guest_len = guest_pc - guest_eip;
     t->host_code = emit_buf;
     t->host_size = (uint32_t)e.pos;
-    cc.shrink_last(emit_buf, e.pos);
+    {
+        const size_t map_at = (e.pos + 3) & ~size_t(3);
+        std::memcpy(emit_buf + map_at, insn_map, num_mapped * sizeof *insn_map);
+        t->insn_map  = reinterpret_cast<const uint32_t*>(emit_buf + map_at);
+        t->num_insns = num_mapped;
+        cc.shrink_last(emit_buf, map_at + num_mapped * sizeof *insn_map);
+    }
     t->valid     = true;
 
 

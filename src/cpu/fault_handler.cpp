@@ -144,32 +144,30 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     }
 
     // -----------------------------------------------------------------------
-    // Illegal instruction (#UD): JIT code may have emitted something the
-    // host CPU can't execute, or the guest has a UD2.  Diagnose + halt.
+    // Illegal instruction (#UD): a guest instruction copied into the trace
+    // that the host does not execute (e.g. UD1, or an extension the host
+    // lacks).  Instructions fault before changing any state, so the guest
+    // gets #UD at that instruction, like on real hardware.
     // -----------------------------------------------------------------------
     if (info.kind == Kind::illegal_instruction) {
         auto rip = (uint8_t*)(uintptr_t)regs.rip;
         if (exec->cc.contains(rip)) {
-            xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
-                    (void*)rip);
-            for (int i = 0; i < 16; ++i)
-                xlog::print(xlog::Level::debug, " %02X", rip[i]);
-            xlog::print(xlog::Level::debug, "\n");
-            xlog::print(xlog::Level::error, "[fault]   R12(fastmem)=%p R13(ctx)=%p R14(EA)=0x%llX\n",
-                    (void*)(uintptr_t)regs.gpr[12],
-                    (void*)(uintptr_t)regs.gpr[13],
-                    (unsigned long long)regs.gpr[14]);
-            xlog::print(xlog::Level::error, "[fault]   RAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
-                    (uint32_t)regs.gpr[0], (uint32_t)regs.gpr[1],
-                    (uint32_t)regs.gpr[2], (uint32_t)regs.gpr[3]);
-            // Find the trace to get guest EIP
-            if (Trace* t = find_trace(*exec, rip))
-                xlog::print(xlog::Level::error, "[fault]   trace guest_eip=0x%08X host_off=%u\n",
-                        t->guest_eip, (uint32_t)(rip - t->host_code));
-            // Set halt + redirect to exception_exit
             auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
-            gctx->halted = true;
-            gctx->stop_reason = STOP_INVALID_OPCODE;
+            const Trace* t = find_trace(*exec, rip);
+            const uint32_t guest_eip = t ? t->guest_eip_at(rip) : ~0u;
+            if (guest_eip != ~0u) {
+                gctx->next_eip    = guest_eip;
+                gctx->stop_reason = STOP_INVALID_OPCODE;
+            } else {
+                // Not guest code (a helper, or code Xermu emitted itself).
+                xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
+                        (void*)rip);
+                for (int i = 0; i < 16; ++i)
+                    xlog::print(xlog::Level::error, " %02X", rip[i]);
+                xlog::print(xlog::Level::error, "\n");
+                gctx->halted = true;
+                gctx->stop_reason = STOP_INVALID_OPCODE;
+            }
             regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
             return Result::resume;
         }

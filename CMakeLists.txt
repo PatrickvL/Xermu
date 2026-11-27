@@ -517,6 +517,7 @@ set(TEST_ASM_FILES
     src/tests/fxsave.asm
     src/tests/straddle.asm
     src/tests/flags_live.asm
+    src/tests/host_ud.asm
 )
 
 if(NASM_EXECUTABLE)

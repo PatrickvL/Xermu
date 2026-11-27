@@ -54,6 +54,26 @@ struct Trace {
             mem_sites[num_mem_sites++] = { host_off, geip, plen };
     }
 
+    // Where each guest instruction's host code starts, in guest order:
+    // host offset in the low 16 bits, guest offset (from guest_eip) in the
+    // high 16 bits.  Stored in the code cache right after host_code.
+    const uint32_t* insn_map  = nullptr;
+    uint32_t        num_insns = 0;
+
+    // Guest EIP of the instruction whose host code contains `host_addr`
+    // (the last one starting at or before it), or ~0u outside the trace.
+    uint32_t guest_eip_at(const uint8_t* host_addr) const {
+        if (host_addr < host_code || host_addr >= host_code + host_size || num_insns == 0)
+            return ~0u;
+        const uint32_t off = uint32_t(host_addr - host_code);
+        uint32_t lo = 0, hi = num_insns;  // first entry starting after off
+        while (lo < hi) {
+            const uint32_t mid = (lo + hi) / 2;
+            if ((insn_map[mid] & 0xFFFF) <= off) lo = mid + 1; else hi = mid;
+        }
+        return lo == 0 ? ~0u : guest_eip + (insn_map[lo - 1] >> 16);
+    }
+
     // Lookup guest EIP by host code address. Returns 0 on miss.
     uint32_t lookup_guest_eip(const uint8_t* host_addr) const {
         uint32_t off = (uint32_t)(host_addr - host_code);
