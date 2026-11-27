@@ -112,7 +112,7 @@ the appropriate device emulator. Clean memory accesses go through
 
 ## Building
 
-Requires CMake ≥ 3.20 and a C++20 compiler (MSVC, GCC, or Clang). All library
+Requires CMake ≥ 3.21 and a C++20 compiler (MSVC, GCC, or Clang). All library
 dependencies are fetched automatically via FetchContent. NASM is required for
 assembling test binaries. A Vulkan-capable GPU is required at runtime.
 
@@ -136,7 +136,7 @@ cmake --build build
 
 ### Test suite (52 tests)
 ```bash
-ctest --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release -LE known-failure --output-on-failure
 ```
 
 Tests cover: ALU, FPU, SSE, memory, flow control, string ops, segments, paging,
@@ -322,7 +322,8 @@ library offers lib86cpu's API on top of the core: put
 lifetime, `cpu_run_until` with microsecond timeouts, the interrupt line and
 vector callback, RAM/ROM/alias/I/O regions with 8/16/32-bit handlers,
 `regs_t`, block memory access, snapshots, logging); hooks and the debugger
-are not provided.  See the header for the remaining differences.
+are not provided.  See [doc/NXBX_INTEGRATION.md](doc/NXBX_INTEGRATION.md)
+and the header for the details.
 
 Supported hosts are x86-64 Windows and Linux.
 

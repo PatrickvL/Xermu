@@ -21,31 +21,30 @@ Guest EIP
     │
     ▼
 ┌────────────────┐
-│  TraceBuilder   │  Zydis decode → classify → emit
-│  (trace_builder │  per-instruction rewrite or verbatim copy
-│   .hpp/.cpp)    │
+│  TraceBuilder   │  Zydis decode → flag liveness → classify → emit
+│  (trace_builder │  most instructions copied verbatim; memory, privileged
+│   .cpp)         │  and control-flow instructions rewritten
 └────────┬───────┘
-         │ emits into
+         │ emits into (emitter.hpp, typed encoder x64.hpp)
          ▼
 ┌────────────────┐
-│   CodeCache     │  32 MB RWX slab (VirtualAlloc / mmap)
-│  (code_cache    │
-│   .hpp)         │
+│   CodeCache     │  RWX slab + MMIO helper page + per-site thunks
 └────────┬───────┘
          │ dispatched by
          ▼
 ┌────────────────┐
-│ dispatch_trace  │  ASM trampoline: load guest regs, CALL trace, save back
-│ (executor.cpp   │  GCC/Clang: inline asm  |  MSVC: dispatch_trace.asm
-│  / .asm)        │
+│ dispatch_trace  │  trampoline: load guest regs/FPU, CALL trace, save back,
+│                 │  CLD (gcc: inline asm in executor.cpp, MSVC: .asm)
 └────────┬───────┘
          │ orchestrated by
          ▼
-┌────────────────┐
-│  Executor       │  Run loop: lookup → build → dispatch → repeat
-│  (executor      │  SMC detection via page protection + VEH
-│   .hpp/.cpp)    │
-└─────────────────┘
+┌────────────────┐     ┌──────────────────┐
+│  Executor       │────▶│ fault handler     │ VEH (Windows) / sigaction (Linux)
+│  run loop       │     │ fault_handler.cpp │ MMIO patching, SMC, #DE, #UD
+└────────┬───────┘     └──────────────────┘
+         │ wrapped by
+         ▼
+  xermu::Cpu (include/xermu/cpu.hpp)  ·  lib86cpu shim (include/lib86cpu-compat)
 ```
 
 ### 2.1 Core Principle: State Identity
@@ -57,54 +56,77 @@ Since guest ISA ≈ host ISA:
 | EAX–EDI       | Live in host EAX–EDI during trace execution       |
 | ESP           | NOT in host RSP — lives in `ctx->gp[GP_ESP]`     |
 | EIP           | Implicit (host instruction pointer within trace)  |
-| EFLAGS        | Host EFLAGS (direct, with caveats for INC/DEC)    |
+| EFLAGS        | Host RFLAGS (DF cleared around every call into C) |
 | FPU / SSE     | Host FPU/SSE via FXSAVE/FXRSTOR in trampoline     |
 | CR0/CR3/CR4   | Emulated fields in `GuestContext`                 |
 | GDT/IDT       | Emulated fields in `GuestContext`                 |
 | IF            | Virtual (`ctx->virtual_if` bool)                  |
 
-### 2.2 Host Register Reservation
+### 2.2 Host Register Use
 
-During trace execution, four host registers are pinned:
+| Register | Purpose                                                        |
+|----------|----------------------------------------------------------------|
+| R12      | `fastmem_base` — host pointer to guest PA 0                    |
+| R13      | `GuestContext*`                                                |
+| R14      | effective-address scratch; holds the guest address, then the   |
+|          | offset from R12 that an access uses                            |
+| R15      | parks guest RAX while the flags are saved with LAHF/SETO;      |
+|          | immediate for per-site write thunks                            |
+| R8       | guest ESP when an instruction names ESP as a register operand  |
+| R9–R11   | scratch for the inline TLB lookup and the link-budget check    |
 
-| Register | Purpose                                              |
-|----------|------------------------------------------------------|
-| R12      | `fastmem_base` — host pointer to guest PA 0          |
-| R13      | `GuestContext*` — executor context pointer            |
-| R14      | EA scratch — used for address computation staging     |
-| R15      | (unused — callee-saved, reserved for ABI compliance) |
+Traces run with RSP ≡ 0 (mod 16), so every call into C is aligned.  The C ABI
+needs DF = 0: the trampoline clears it on exit and `emit_call_abs` saves the
+flags, clears DF and restores them around each helper call.
 
-### 2.3 Memory Access Dispatch (4 GB Fastmem + VEH)
+### 2.3 Memory Access
 
-A 4 GB virtual memory window is reserved at startup, covering the full 32-bit
-guest physical address space. RAM and mirrors are section-mapped; the remaining
-~3.7 GB stays as `PAGE_NOACCESS`. Memory instructions are rewritten to use a
-single `[R12 + R14]` dereference with no bounds check:
+Every rewritten memory instruction follows the same pattern:
 
 ```
-Synthesize EA → R14D
-[emit_paging_translate]  (if CR0.PG=1: CALL translate_va_jit)
-OP reg, [R12 + R14]      ← single fastmem instruction
+LEA R14D, [guest EA]           ; emit_ea_to_r14
+emit_guest_access(...)         ; translate / resolve (below)
+OP  reg, [R12 + R14]           ; the guest instruction, rewritten
+emit_guest_access_done(...)    ; write-back where needed
 ```
 
-Accesses to unmapped pages (MMIO regions) trigger a Windows VEH
-(Vectored Exception Handler). The handler:
-1. Verifies the fault is within the 4 GB window and the code cache.
-2. Finds the faulting trace and looks up the guest EIP via MemOpSite table.
-3. Sets a per-instruction bit in the **fault bitmap**.
-4. Rebuilds the trace — bitmap-set instructions now emit slow-path CALL
-   sequences (save GP → call mmio_dispatch → load GP) instead of bare
-   fastmem ops.
-5. Redirects RIP to the start of the new trace and continues execution.
+`emit_guest_access` depends on two per-machine settings:
 
-This gives zero overhead for RAM accesses (the common case) and one-time VEH
-cost for MMIO addresses. Subsequent executions of the same instruction go
-through the slow-path CALL directly, without faulting again.
+**Paging (CR0.PG = 1).**  The soft TLB is looked up inline (R9–R11 scratch);
+only a miss calls `translate_va_jit`, which walks the tables, sets A/D bits,
+fills the TLB or raises #PF.  Separate read and write TLBs mean a store after a
+load still walks once to set the dirty bit.  Multi-byte accesses that cross a
+page boundary go to `mem_access_split`, which translates both pages; if the
+physical pages are not contiguous the access runs against a bounce buffer
+(gathered first for reads; for stores an out-of-line copy of the instruction
+plus `mem_commit` scatters it back).
 
-Flag-liveness analysis is still performed: slow-path CALL sequences clobber
-arithmetic flags, so PUSHFQ/POPFQ wrapping is added only when flags are live.
-Bare fastmem ops never clobber flags, so fast-path instructions skip the
-wrapping entirely.
+**Memory mode** (`Executor::memory_mode`, `xermu::MemoryMode`):
+
+* `fastmem` — a 4 GB host window covers the guest physical address space.
+  RAM (and, for an Xbox, its mirror at 0x0C000000) is mapped there; the rest is
+  inaccessible.  RAM accesses are the single `[R12 + R14]` instruction.  An
+  MMIO access faults; the fault handler decodes the instruction and either
+  patches the site into a call to a pre-generated helper (MOV-type loads and
+  stores, MOVZX/MOVSX via per-site thunks) or emulates it in place
+  (ALU/TEST/SETcc/... forms, which fault every time).
+* `handlers` — guest RAM is a plain allocation.  An inline compare decides
+  whether `[pa, pa + size)` is RAM; if not, `mem_resolve` reads the device into
+  a per-CPU bounce buffer (if the instruction reads) and points R14 at it, the
+  unchanged instruction runs against the buffer, and `mem_commit` writes it
+  back (if it writes).  No host address-space tricks; no MMIO faults.
+
+The inline checks save the guest flags with LAHF/SETO (much cheaper than
+PUSHFQ/POPFQ) and skip that where the flag-liveness analysis shows the flags
+are dead.  Liveness is conservative: all flags are live at a trace exit, and
+shifts/rotates by CL do not count as writing flags.
+
+**The window** (`platform::alloc_window`) is described by `WindowRange`s
+(views of the RAM object, or zero-filled memory) and built three ways: Windows
+10 1803+ placeholders (`VirtualAlloc2`/`MapViewOfFile3`); older Windows (or
+when placeholders are refused, e.g. Wine) by mapping at fixed addresses inside
+a reserved-and-released range; POSIX with `memfd` + `mmap(MAP_FIXED)`.  If no
+4 GB range is available the executor falls back to `handlers`.
 
 ### 2.4 Instruction Dispatch Table (`insn_dispatch.hpp`)
 
@@ -162,28 +184,46 @@ to the two-byte `FF /0` / `FF /1` forms.
 
 ### 2.6 Self-Modifying Code Detection
 
-Page-level write protection + VEH.  When a trace is built for a code page,
-that page is write-protected via `VirtualProtect(PAGE_READONLY)` (Windows) or
-`mprotect(PROT_READ)` (Unix).  If guest code writes to a protected page:
+When a trace is built for a RAM page, every host view of that page (the RAM
+mapping and, for an Xbox, the mirror aliases) is made read-only.  A guest
+write — from JIT code, a helper or a device model — faults; the fault handler
+maps the address back to the RAM page, lifts the protection and invalidates
+that page's traces (unlinking anything jumping into them).  Stores to other
+pages have no overhead.  Known limitation: a store into the trace that is
+currently running does not take effect until that trace exits.
 
-1. A page fault is raised (Windows: VEH handler, Unix: SIGSEGV handler).
-2. The handler unprotects the page, allowing the write to proceed.
-3. All traces on that page are invalidated (set `valid = false`, block links
-   patched back to cold fallthrough).
-4. Fault bitmaps for the page are cleared.
-5. Execution continues — the run loop will rebuild traces on next visit.
+### 2.7 Block Linking
 
-This approach has **zero per-store overhead** — there is no inline
-version-check sequence.  Stores to non-code pages (the common case)
-execute at full speed with a single `[R12 + R14]` fastmem instruction.
-The cost is paid only on the rare SMC event (a VEH fault + trace rebuild).
+Exits with a known target end in a `JMP rel32` link slot that initially falls
+through to the exit stub.  Once the target trace exists, the slot is patched to
+jump straight to it.  Backward edges (loops) are linked only on generic
+machines (`Executor::xbox == false`): their slot is preceded by a flag-neutral
+check that decrements `ctx.link_budget` and exits when it reaches zero.  The
+run loop sets the budget before each dispatch (bounded by the step limit and
+the next device tick) and counts the iterations as dispatched traces, so ticks,
+interrupts and `request_exit` stay on schedule.  On an Xbox the spin heuristics
+need loops to come back to the run loop, so loops are not linked there.
 
-**EFLAGS handling**: This JIT does **not** use lazy flag evaluation — guest
-instructions execute natively, so guest EFLAGS live in host RFLAGS.  Memory
-accesses that require MMIO dispatch (slow-path CALL) may clobber arithmetic
-flags.  A backward flag-liveness analysis at trace build time determines which
-instructions need PUSHFQ/POPFQ bracketing — only those where the slow-path
-CALL sits between a flag-producing instruction and a later flag-consuming one.
+### 2.8 Faults
+
+`fault::handle()` is platform-neutral and works on a register snapshot; thin
+front ends adapt a Windows VEH and Linux `sigaction` handlers
+(SIGSEGV/SIGBUS/SIGFPE/SIGILL with `SA_NODEFER`; unrelated signals are passed to
+the previous handler).  A registry maps a fault to its executor by code-cache
+address or window address, so several CPUs can run at once and faults raised by
+device threads still find their owner.
+
+### 2.9 Embedding
+
+* `xermu_cpu` (static library) with the public `xermu::Cpu`
+  (`include/xermu/cpu.hpp`): RAM size, memory mode, Xbox switch, MMIO/port
+  callbacks, interrupt and tick hooks, registers, virtual memory access,
+  `run()` / `request_exit()`, log handler.
+* `xermu_lib86cpu`: lib86cpu's API for existing users such as nxbx; see
+  `doc/NXBX_INTEGRATION.md`.
+* The Xbox switch (`Executor::xbox`, `Config::xbox`) enables Xbox-only
+  behaviour: physical RAM aliases in page walks, the RAM mirror in the window,
+  spin-loop heuristics, and HLE-specific halt conditions.
 
 ---
 
@@ -1749,7 +1789,7 @@ incremental bring-up: start with HLE, test with LLE, gradually remove stubs.
 ### Phase 4: Performance
 
 #### 5.21 Block Linking (Trace Chaining)
-**Status: DONE**
+**Status: DONE** (backward edges since added on generic machines; see §2.7)
 
 Each trace exit with a statically known target EIP now emits a **linkable
 JMP rel32** before the cold save-all-GP / write-next-EIP / RET fallback:
@@ -2035,46 +2075,25 @@ kernel believes it controls the machine — all silently intercepted.
 
 ## 8. Build & Run
 
+See the README for full instructions.  In short:
+
 ```
-cmake -B build -A x64
+cmake -B build -DCMAKE_BUILD_TYPE=Release        # Windows: add -A x64
 cmake --build build --config Release
-.\build\Release\guided_executor.exe
+ctest --test-dir build -C Release -LE known-failure --output-on-failure
 ```
 
-Expected output:
-```
-=== Test 1: Sum loop + fastmem round-trip ===
-  EAX  = 55      (expected 55)
-  EBX  = 0xDEADBEEF      (expected 0xDEADBEEF)
-  ECX  = 0       (expected 0)
-  [0x4000] = 55          (expected 55)
-  [0x4004] = 55          (expected 55)
-  PASS
+Options: `XERMU_BUILD_FRONTEND` (SDL3/ImGui/Vulkan frontend),
+`XERMU_BUILD_TESTS`, `XERMU_WARNINGS_AS_ERRORS`.  Both default to on only when
+Xermu is the top-level project, so `add_subdirectory` builds just the
+libraries.  NASM is needed for the assembly tests; each runs in fastmem and
+handler mode, and the ones that are not Xbox-specific also as a generic
+machine (`_generic`).
 
-=== Test 2: EFLAGS preservation across memory dispatch ===
-  EBX  = 1       (expected 1 = JE taken)
-  EDX  = 42      (expected 42 = loaded from RAM)
-  PASS
-
-=== Test 3: LEA, PUSH imm, PUSH/POP regs, MOV [mem] imm ===
-  EDX  = 55      (expected 55  = LEA result)
-  EBX  = 55      (expected 55  = POP after PUSH EDX)
-  ESI  = 0x12345678      (expected 0x12345678 = POP after PUSH imm)
-  EDI  = 0x00000042      (expected 0x00000042 = MOV EDI,[0x4000])
-  ESP  = 0x00080004      (expected 0x00080004 = STACK_TOP+4 after RET)
-  PASS
-
-=== Test 4: x87 register-only operations ===
-  EBX  = 1       (expected 1 = FCOMPP equal)
-  PASS
-
-=== Test 5: x87 memory store (FISTP to RAM) ===
-  EAX  = 5       (expected 5)
-  [0x4000] = 5           (expected 5)
-  PASS
-
-ALL PASS
-```
+CI (`.github/workflows/ci.yml`) builds and tests with GCC on Linux, MSVC on
+Windows, Windows binaries cross-compiled with zig and run under Wine, and
+clang with ASan/UBSan.  Tests labelled `known-failure` (see
+`XERMU_KNOWN_FAILING_TESTS` in CMakeLists.txt) are excluded.
 
 ---
 
@@ -2083,11 +2102,14 @@ ALL PASS
 | Dependency | Version | Purpose | License |
 |---|---|---|---|
 | Zydis | v4.1.0 | x86 instruction decode | MIT |
-| CMake | ≥ 3.20 | Build system | BSD |
+| CMake | ≥ 3.21 | Build system | BSD |
 | MSVC / GCC / Clang | C++20 | Compiler | — |
+| NASM | any recent | Assembly tests only | BSD |
 
-No other external dependencies. The emitter is hand-rolled byte sequences.
-No AsmJit, no LLVM, no DBI framework.
+The CPU core needs nothing else: code is emitted with the small typed encoder
+in `src/cpu/x64.hpp` (checked against Zydis by `test_x64`) plus a few
+hand-encoded sequences whose exact bytes the fault handler decodes.  No AsmJit,
+no LLVM, no DBI framework.  The frontend adds SDL3, Dear ImGui and Vulkan.
 
 ---
 
