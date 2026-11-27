@@ -415,7 +415,7 @@ static bool emit_alu_esp_reg(Emitter& e,
 // ---------------------------------------------------------------------------
 bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                           const ZydisDecodedOperand* ops, const uint8_t* raw,
-                          GuestContext* /*ctx*/, bool save_flags) {
+                          GuestContext* /*ctx*/, bool /*save_flags*/) {
     int mem_idx = -1;
     if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
         // No mem operand â†’ clean copy, unless ESP is involved.
@@ -464,14 +464,14 @@ bool emit_handler_alu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     }
     if (esp_in_reg) emit_load_esp_to_r8(e);
 
-    // ALU-mem MMIO is not patchable; VEH will log and crash.
-    if (save_flags) emit_save_flags(e);
+    // No flag save around the instruction: it defines (or, like ADC/SBB,
+    // reads and defines) the guest flags itself, and every check and helper
+    // call around it preserves them.
     uint32_t insn_start = (uint32_t)e.pos;
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw, esp_in_reg)) return false;
     if (esp_is_dst_mem) emit_store_r8_to_esp(e);
     e.add_mem_site(insn_start, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    if (save_flags) emit_restore_flags(e);
     return true;
 }
 
@@ -582,7 +582,7 @@ bool emit_handler_xlatb(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // ---------------------------------------------------------------------------
 bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                            const ZydisDecodedOperand* ops, const uint8_t* raw,
-                           GuestContext* /*ctx*/, bool save_flags) {
+                           GuestContext* /*ctx*/, bool /*save_flags*/) {
     int mem_idx = -1;
     if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
         e.copy(raw, insn.length);
@@ -593,13 +593,11 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
     emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
-    // TEST-mem MMIO is not patchable; VEH will log and crash.
-    if (save_flags) emit_save_flags(e);
+    // TEST defines the guest flags; nothing around it clobbers them.
     uint32_t insn_start = (uint32_t)e.pos;
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
     e.add_mem_site(insn_start, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    if (save_flags) emit_restore_flags(e);
     return true;
 }
 
@@ -1024,7 +1022,7 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                           const ZydisDecodedOperand* ops, const uint8_t* raw,
-                          GuestContext* /*ctx*/, bool save_flags) {
+                          GuestContext* /*ctx*/, bool /*save_flags*/) {
     // Check if this instance actually has a memory operand.
     int mem_idx = -1;
     if (!TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx)) {
@@ -1038,12 +1036,12 @@ bool emit_handler_fpu_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
     emit_guest_access(e, guest_access_of(ops[mem_idx]));
 
-    if (save_flags) emit_save_flags(e);
+    // Also used for unclassified memory instructions, some of which write
+    // flags (e.g. CMPXCHG8B): never save/restore flags around the rewrite.
     uint32_t insn_start = (uint32_t)e.pos;
     if (!emit_rewrite_mem_to_fastmem(e, insn, raw)) return false;
     e.add_mem_site(insn_start, e.fault_eip);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
-    if (save_flags) emit_restore_flags(e);
     return true;
 }
 
@@ -1602,7 +1600,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         {
             const InsnClass* ic = lookup_insn_class(insn.mnemonic);
             if (ic && ic->handler) {
-                bool save = (insn_idx < n_insns) && meta[insn_idx].need_save;
+                bool save = false;  // helper calls preserve flags (emit_call_abs)
                 if (!ic->handler(e, insn, ops, pc, ctx, save)) {
                     // Handler rejected this form â†’ #UD.
                     emit_save_all_gp(e);
@@ -1625,7 +1623,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             if (TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx) &&
                 (ops[mem_idx].actions & (ZYDIS_OPERAND_ACTION_MASK_READ |
                                          ZYDIS_OPERAND_ACTION_MASK_WRITE))) {
-                bool save = (insn_idx < n_insns) && meta[insn_idx].need_save;
+                bool save = false;  // helper calls preserve flags (emit_call_abs)
                 if (!emit_handler_fpu_mem(e, insn, ops, pc, ctx, save)) {
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
