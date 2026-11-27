@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 #include "executor.hpp"
+#include "log.hpp"
 #include <Zydis/Zydis.h>
 #include <cstdio>
 #include <cstring>
@@ -93,7 +94,7 @@ void Executor::handle_privileged() {
     if (paging_enabled()) {
         code_pa = translate_va(ctx.eip, false);
         if (code_pa == ~0u) {
-            fprintf(stderr, "[exec] #PF translating privileged EIP=%08X\n", ctx.eip);
+            xlog::print(xlog::Level::error, "[exec] #PF translating privileged EIP=%08X\n", ctx.eip);
             ctx.halted = true;
             return;
         }
@@ -110,7 +111,7 @@ void Executor::handle_privileged() {
             ibuf[i] = (uint8_t)ctx.mmio->read(code_pa + (uint32_t)i, 1);
         pc = ibuf;
     } else {
-        fprintf(stderr, "[exec] privileged EIP=%08X (PA=%08X) out of range\n",
+        xlog::print(xlog::Level::error, "[exec] privileged EIP=%08X (PA=%08X) out of range\n",
                 ctx.eip, code_pa);
         ctx.halted = true;
         return;
@@ -118,7 +119,7 @@ void Executor::handle_privileged() {
 
     ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &insn, ops);
     if (!ZYAN_SUCCESS(st)) {
-        fprintf(stderr, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
+        xlog::print(xlog::Level::error, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
         ctx.halted = true;
         return;
     }
@@ -213,7 +214,7 @@ void Executor::handle_privileged() {
             } else if (msr >= MSR_MTRR_FIX4K_BASE && msr <= MSR_MTRR_FIX4K_END) {
                 val = ctx.mtrr_fix4k[msr - MSR_MTRR_FIX4K_BASE];
             } else {
-                fprintf(stderr, "[exec] RDMSR ECX=%08X -> 0\n", msr);
+                xlog::print(xlog::Level::warning, "[exec] RDMSR ECX=%08X -> 0\n", msr);
             }
             break;
         }
@@ -243,7 +244,7 @@ void Executor::handle_privileged() {
             } else if (msr >= MSR_MTRR_FIX4K_BASE && msr <= MSR_MTRR_FIX4K_END) {
                 ctx.mtrr_fix4k[msr - MSR_MTRR_FIX4K_BASE] = val;
             } else {
-                fprintf(stderr, "[exec] WRMSR ECX=%08X val=%016llX\n", msr,
+                xlog::print(xlog::Level::warning, "[exec] WRMSR ECX=%08X val=%016llX\n", msr,
                         (unsigned long long)val);
             }
             break;
@@ -596,7 +597,7 @@ void Executor::handle_privileged() {
             }
         }
 
-        fprintf(stderr, "[exec] unhandled MOV CR/DR/SEG at EIP=%08X\n", ctx.eip);
+        xlog::print(xlog::Level::error, "[exec] unhandled MOV CR/DR/SEG at EIP=%08X\n", ctx.eip);
         ctx.eip += insn.length;
         return;
     }
@@ -812,7 +813,7 @@ void Executor::handle_privileged() {
             ops[1].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint8_t dst_enc;
             if (!reg32_enc(ops[0].reg.value, dst_enc)) {
-                fprintf(stderr, "[exec] LES/LDS bad reg at EIP=%08X\n", ctx.eip);
+                xlog::print(xlog::Level::error, "[exec] LES/LDS bad reg at EIP=%08X\n", ctx.eip);
                 ctx.halted = true;
                 return;
             }
@@ -1081,7 +1082,7 @@ void Executor::handle_privileged() {
     }
 
     default:
-        fprintf(stderr, "[exec] unhandled privileged mnem=%d at EIP=%08X\n",
+        xlog::print(xlog::Level::error, "[exec] unhandled privileged mnem=%d at EIP=%08X\n",
                 insn.mnemonic, ctx.eip);
         ctx.halted = true;
         return;

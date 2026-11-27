@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 #include "executor.hpp"
+#include "log.hpp"
 #include "fault_handler.hpp"
 #include <Zydis/Zydis.h>
 #include <cstdio>
@@ -160,21 +161,21 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     if (info.kind == Kind::illegal_instruction) {
         auto rip = (uint8_t*)(uintptr_t)regs.rip;
         if (exec->cc.contains(rip)) {
-            fprintf(stderr, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
+            xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
                     (void*)rip);
             for (int i = 0; i < 16; ++i)
-                fprintf(stderr, " %02X", rip[i]);
-            fprintf(stderr, "\n");
-            fprintf(stderr, "[fault]   R12(fastmem)=%p R13(ctx)=%p R14(EA)=0x%llX\n",
+                xlog::print(xlog::Level::debug, " %02X", rip[i]);
+            xlog::print(xlog::Level::debug, "\n");
+            xlog::print(xlog::Level::error, "[fault]   R12(fastmem)=%p R13(ctx)=%p R14(EA)=0x%llX\n",
                     (void*)(uintptr_t)regs.gpr[12],
                     (void*)(uintptr_t)regs.gpr[13],
                     (unsigned long long)regs.gpr[14]);
-            fprintf(stderr, "[fault]   RAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
+            xlog::print(xlog::Level::error, "[fault]   RAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
                     (uint32_t)regs.gpr[0], (uint32_t)regs.gpr[1],
                     (uint32_t)regs.gpr[2], (uint32_t)regs.gpr[3]);
             // Find the trace to get guest EIP
             if (Trace* t = find_trace(*exec, rip))
-                fprintf(stderr, "[fault]   trace guest_eip=0x%08X host_off=%u\n",
+                xlog::print(xlog::Level::error, "[fault]   trace guest_eip=0x%08X host_off=%u\n",
                         t->guest_eip, (uint32_t)(rip - t->host_code));
             // Set halt + redirect to exception_exit
             auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
@@ -183,7 +184,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
             return Result::resume;
         }
-        fprintf(stderr, "[fault] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
+        xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
                 (void*)rip);
         return Result::not_handled;
     }
@@ -200,9 +201,9 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         auto rip_outside = (uint8_t*)(uintptr_t)regs.rip;
         if (!exec->cc.contains(rip_outside))
             return Result::not_handled;
-        fprintf(stderr, "[fault] AV outside fastmem from JIT code: fault=0x%llX RIP=%p\n",
+        xlog::print(xlog::Level::error, "[fault] AV outside fastmem from JIT code: fault=0x%llX RIP=%p\n",
                 (unsigned long long)fault_addr, (void*)rip_outside);
-        fprintf(stderr, "[fault]   R12=%p R13=%p R14=0x%llX - aborting\n",
+        xlog::print(xlog::Level::error, "[fault]   R12=%p R13=%p R14=0x%llX - aborting\n",
                 (void*)(uintptr_t)regs.gpr[12], (void*)(uintptr_t)regs.gpr[13],
                 (unsigned long long)regs.gpr[14]);
         fflush(stderr);
@@ -221,16 +222,16 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     auto rip = (uint8_t*)(uintptr_t)regs.rip;
     if (!exec->cc.contains(rip)) {
         auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
-        fprintf(stderr, "[fault] AV in fastmem but RIP=%p outside code cache, PA=0x%08X write=%d\n",
+        xlog::print(xlog::Level::error, "[fault] AV in fastmem but RIP=%p outside code cache, PA=0x%08X write=%d\n",
                 (void*)rip, guest_pa, (int)info.is_write);
         if (gctx) {
-            fprintf(stderr, "[fault]   guest EIP=0x%08X next_eip=0x%08X ESP=0x%08X\n",
+            xlog::print(xlog::Level::error, "[fault]   guest EIP=0x%08X next_eip=0x%08X ESP=0x%08X\n",
                     gctx->eip, gctx->next_eip, gctx->gp[4]);
-            fprintf(stderr, "[fault]   EAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
+            xlog::print(xlog::Level::error, "[fault]   EAX=0x%08X ECX=0x%08X EDX=0x%08X EBX=0x%08X\n",
                     gctx->gp[0], gctx->gp[1], gctx->gp[2], gctx->gp[3]);
-            fprintf(stderr, "[fault]   ESI=0x%08X EDI=0x%08X CR3=0x%08X\n",
+            xlog::print(xlog::Level::error, "[fault]   ESI=0x%08X EDI=0x%08X CR3=0x%08X\n",
                     gctx->gp[6], gctx->gp[7], gctx->cr3);
-            fprintf(stderr, "[fault]   R14D(EA)=0x%08X\n", (uint32_t)regs.gpr[14]);
+            xlog::print(xlog::Level::error, "[fault]   R14D(EA)=0x%08X\n", (uint32_t)regs.gpr[14]);
         }
         fflush(stderr);
         return Result::not_handled;
@@ -240,7 +241,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     Trace* faulting_trace = find_trace(*exec, rip);
 
     if (!faulting_trace) {
-        fprintf(stderr, "[fault] FAULT at RIP=%p - no matching trace\n", (void*)rip);
+        xlog::print(xlog::Level::error, "[fault] FAULT at RIP=%p - no matching trace\n", (void*)rip);
         return Result::not_handled;
     }
 
@@ -271,13 +272,13 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     }
 
     if (!site) {
-        fprintf(stderr, "[fault] FAULT in trace @%08X - no mem site for RIP %p (off=%u, %d sites)\n",
+        xlog::print(xlog::Level::error, "[fault] FAULT in trace @%08X - no mem site for RIP %p (off=%u, %d sites)\n",
                 faulting_trace->guest_eip, (void*)rip, rip_off,
                 faulting_trace->num_mem_sites);
         // Dump all mem sites for debugging
         for (int i = 0; i < faulting_trace->num_mem_sites; ++i) {
             auto& ms = faulting_trace->mem_sites[i];
-            fprintf(stderr, "  site[%d]: host_off=%u guest_eip=%08X patch_len=%d\n",
+            xlog::print(xlog::Level::debug, "  site[%d]: host_off=%u guest_eip=%08X patch_len=%d\n",
                     i, ms.host_offset, ms.guest_eip, ms.patch_len);
         }
         return Result::not_handled;
@@ -640,7 +641,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         }
 
         // Unhandled non-patchable mnemonic — halt gracefully instead of crashing.
-        fprintf(stderr, "[fault] MMIO fault at guest EIP %08X - unhandled non-patchable op (mnemonic=%d)\n",
+        xlog::print(xlog::Level::error, "[fault] MMIO fault at guest EIP %08X - unhandled non-patchable op (mnemonic=%d)\n",
                 site->guest_eip, (int)mnem);
         // Set halt flag and stop_reason so the run loop can terminate cleanly.
         // Redirect to exception_exit stub to stop immediately (avoiding
@@ -703,7 +704,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         case 0xC6: decoded_load = false; decoded_write_imm = true;
                    decoded_size = 1; break;
         default:
-            fprintf(stderr, "[fault] unknown fastmem opcode %02X at RIP %p\n",
+            xlog::print(xlog::Level::error, "[fault] unknown fastmem opcode %02X at RIP %p\n",
                     opc, (void*)rip);
             return Result::not_handled;
         }
@@ -722,7 +723,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         // Allocate a per-site thunk: MOV R15D,imm32 + JMP write_imm_tail.
         uint8_t* thunk = exec->cc.alloc_thunk(16);
         if (!thunk) {
-            fprintf(stderr, "[fault] thunk slab exhausted\n");
+            xlog::print(xlog::Level::error, "[fault] thunk slab exhausted\n");
             return Result::not_handled;
         }
         // MOV R15D, imm32: 41 BF imm32 (6 bytes)
@@ -739,7 +740,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         // Per-site thunk: MOV R15D, reg|flags + JMP read_ext entry.
         uint8_t* thunk = exec->cc.alloc_thunk(16);
         if (!thunk) {
-            fprintf(stderr, "[fault] thunk slab exhausted\n");
+            xlog::print(xlog::Level::error, "[fault] thunk slab exhausted\n");
             return Result::not_handled;
         }
         uint32_t arg = decoded_reg | decoded_ext;
@@ -757,7 +758,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     }
 
     if (!call_target) {
-        fprintf(stderr, "[fault] no helper for reg=%d size=%d\n",
+        xlog::print(xlog::Level::error, "[fault] no helper for reg=%d size=%d\n",
                 decoded_reg, decoded_size);
         return Result::not_handled;
     }

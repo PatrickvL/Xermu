@@ -3,10 +3,41 @@
 #include "xermu/cpu.hpp"
 #include "executor.hpp"
 #include "mmio.hpp"
+#include "log.hpp"
 
 #include <stdexcept>
 
 namespace xermu {
+
+static_assert(int(LogLevel::error)   == int(xlog::Level::error) &&
+              int(LogLevel::warning) == int(xlog::Level::warning) &&
+              int(LogLevel::info)    == int(xlog::Level::info) &&
+              int(LogLevel::debug)   == int(xlog::Level::debug));
+
+namespace {
+struct ApiLogHandler {
+    LogHandler handler;
+    void*      opaque;
+};
+void forward_log(xlog::Level level, const char* line, void* opaque) {
+    auto* h = static_cast<ApiLogHandler*>(opaque);
+    h->handler(static_cast<LogLevel>(level), line, h->opaque);
+}
+} // namespace
+
+void set_log_handler(LogHandler handler, void* opaque) {
+    if (!handler) {
+        xlog::set_handler(nullptr);
+        return;
+    }
+    // Leaked on replacement, like xlog's own slots: a line may be in flight
+    // on another thread.
+    xlog::set_handler(forward_log, new ApiLogHandler{handler, opaque});
+}
+
+void set_log_level(LogLevel max_level) {
+    xlog::set_level(static_cast<xlog::Level>(max_level));
+}
 
 struct Cpu::Impl {
     MmioMap  mmio;

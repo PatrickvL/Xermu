@@ -1,5 +1,6 @@
 #pragma once
 #include <cstddef>
+#include "log.hpp"
 #include <cstdint>
 #include <cstdio>
 
@@ -411,7 +412,7 @@ inline AliasedWindow alloc_4gb_window_native(size_t backing_size) {
                                    PAGE_READWRITE, section_sz.HighPart,
                                    section_sz.LowPart, nullptr);
     if (!w.section) {
-        fprintf(stderr, "[mem] 4GB: CreateFileMapping failed: %lu\n", GetLastError());
+        xlog::print(xlog::Level::warning, "[mem] 4GB: CreateFileMapping failed: %lu\n", GetLastError());
         return w;
     }
 
@@ -421,7 +422,7 @@ inline AliasedWindow alloc_4gb_window_native(size_t backing_size) {
                                  PAGE_NOACCESS, nullptr, 0);
     if (!w.base) {
         DWORD err = GetLastError();
-        fprintf(stderr, "[mem] 4GB placeholder VirtualAlloc2 failed: err=%lu\n", err);
+        xlog::print(xlog::Level::warning, "[mem] 4GB placeholder VirtualAlloc2 failed: err=%lu\n", err);
         // Probe largest free region to diagnose fragmentation
         size_t largest_free = 0;
         uintptr_t addr = 0;
@@ -433,7 +434,7 @@ inline AliasedWindow alloc_4gb_window_native(size_t backing_size) {
             if (next <= addr) break;  // overflow
             addr = next;
         }
-        fprintf(stderr, "[mem] largest free VA region: %zu MB (need 4096 MB)\n",
+        xlog::print(xlog::Level::info, "[mem] largest free VA region: %zu MB (need 4096 MB)\n",
                 largest_free / (1024*1024));
         CloseHandle(w.section);
         w.section = nullptr;
@@ -443,7 +444,7 @@ inline AliasedWindow alloc_4gb_window_native(size_t backing_size) {
     auto base8 = static_cast<uint8_t*>(w.base);
 
     auto fail = [&](const char* step) {
-        fprintf(stderr, "[mem] 4GB: failed at step '%s', err=%lu\n", step, GetLastError());
+        xlog::print(xlog::Level::warning, "[mem] 4GB: failed at step '%s', err=%lu\n", step, GetLastError());
         VirtualFree(w.base, 0, MEM_RELEASE);
         CloseHandle(w.section);
         w.base = nullptr;
@@ -579,7 +580,7 @@ inline AliasedWindow alloc_fastmem_window(size_t window_size, size_t backing_siz
     AliasedWindow w = alloc_fastmem_window_native(window_size, backing_size);
 #ifdef _WIN32
     if (!w.base && map_window_legacy(w, window_size, backing_size))
-        fprintf(stderr, "[mem] fastmem window mapped at fixed addresses (no placeholder support)\n");
+        xlog::print(xlog::Level::info, "[mem] fastmem window mapped at fixed addresses (no placeholder support)\n");
 #endif
     return w;
 }
@@ -589,7 +590,7 @@ inline AliasedWindow alloc_4gb_window(size_t backing_size) {
     AliasedWindow w = alloc_4gb_window_native(backing_size);
 #ifdef _WIN32
     if (!w.base && map_window_legacy(w, 0x100000000ULL, backing_size))
-        fprintf(stderr, "[mem] 4GB window mapped at fixed addresses (no placeholder support)\n");
+        xlog::print(xlog::Level::info, "[mem] 4GB window mapped at fixed addresses (no placeholder support)\n");
 #endif
     return w;
 }

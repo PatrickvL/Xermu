@@ -6,6 +6,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbox/hle/bootstrap.hpp"
+#include "log.hpp"
 #include "xbox/emu_thread.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 
@@ -625,6 +626,7 @@ static void draw_running(AppContext& app) {
 // ---------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
+    xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     // Locate project data/ directory (works from any CWD)
     std::string data_root = find_data_root(argv[0]);
 

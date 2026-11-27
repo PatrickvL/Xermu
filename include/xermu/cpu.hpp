@@ -38,6 +38,16 @@ using IrqAcknowledge = uint8_t (*)(void* opaque);
 // so that devices can advance time and raise interrupts.
 using Tick = void (*)(void* opaque);
 
+// Log output of the core, process-wide.  The handler receives complete lines
+// (without the trailing newline); the default handler writes to stderr.
+enum class LogLevel { error, warning, info, debug };
+using LogHandler = void (*)(LogLevel level, const char* line, void* opaque);
+
+// nullptr restores the default handler.
+void set_log_handler(LogHandler handler, void* opaque = nullptr);
+// Lines above `max_level` are dropped.  Default: LogLevel::warning.
+void set_log_level(LogLevel max_level);
+
 struct Registers {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     uint32_t eip, eflags;

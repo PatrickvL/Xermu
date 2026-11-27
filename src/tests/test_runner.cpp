@@ -18,6 +18,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbox/hle/bootstrap.hpp"
+#include "log.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -76,6 +77,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 // ---------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
+    xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
         fprintf(stderr, "Usage: test_runner [--mem-handlers] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"

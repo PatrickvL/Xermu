@@ -1,4 +1,5 @@
 ﻿#include "trace_builder.hpp"
+#include "log.hpp"
 #include "executor.hpp"
 #include "insn_dispatch.hpp"
 #include "jit_helpers.hpp"
@@ -1114,7 +1115,7 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
             }
         }
     }
-    fprintf(stderr, "[trace] unhandled JMP operand at %08X\n", pc_after);
+    xlog::print(xlog::Level::error, "[trace] unhandled JMP operand at %08X\n", pc_after);
     emit_epilog_static(e, pc_after);
 }
 
@@ -1177,7 +1178,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
             }
         }
     }
-    fprintf(stderr, "[trace] unhandled CALL operand at %08X\n", pc_after);
+    xlog::print(xlog::Level::error, "[trace] unhandled CALL operand at %08X\n", pc_after);
     emit_epilog_static(e, pc_after);
 }
 
@@ -1241,7 +1242,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                             TraceArena&         arena,
                             GuestContext*       ctx) {
     if (code_len == 0) {
-        fprintf(stderr, "[trace] EIP %08X - no code bytes available\n", guest_eip);
+        xlog::print(xlog::Level::error, "[trace] EIP %08X - no code bytes available\n", guest_eip);
         return nullptr;
     }
 
@@ -1325,7 +1326,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     // Phase 3: Emit â€” re-decode and generate host code.
     // =================================================================
     uint8_t* emit_buf = cc.alloc(MAX_TRACE_BYTES);
-    if (!emit_buf) { fprintf(stderr, "[trace] code cache full\n"); return nullptr; }
+    if (!emit_buf) { xlog::print(xlog::Level::warning, "[trace] code cache full\n"); return nullptr; }
 
     Emitter  e(emit_buf, MAX_TRACE_BYTES);
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
@@ -1507,7 +1508,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 if (jcc)
                     emit_cond_exit(e, insn, ops, pc_after);
                 else {
-                    fprintf(stderr, "[trace] unhandled terminator %d at %08X\n",
+                    xlog::print(xlog::Level::error, "[trace] unhandled terminator %d at %08X\n",
                             insn.mnemonic, guest_pc);
                     emit_epilog_static(e, guest_pc);
                 }
@@ -1790,6 +1791,6 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
         e.emit8(0xC3); // RET
     }
 
-    fprintf(stderr, "[mmio] generated %zu bytes of helpers in %zu-byte page\n",
+    xlog::print(xlog::Level::debug, "[mmio] generated %zu bytes of helpers in %zu-byte page\n",
             e.pos, page_cap);
 }

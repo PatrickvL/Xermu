@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -141,9 +142,42 @@ void test_two_cpus(xermu::MemoryMode mode) {
           "each CPU's MMIO faults reach its own devices");
 }
 
+struct LogCapture {
+    std::vector<std::string> lines;
+    bool newline_inside = false;
+    bool above_max      = false;
+    xermu::LogLevel max = xermu::LogLevel::debug;
+};
+
+void capture_log(xermu::LogLevel level, const char* line, void* opaque) {
+    auto* c = static_cast<LogCapture*>(opaque);
+    c->lines.emplace_back(line);
+    if (std::strchr(line, '\n')) c->newline_inside = true;
+    if (int(level) > int(c->max)) c->above_max = true;
+}
+
+void test_log_handler() {
+    std::printf("log handler\n");
+    LogCapture cap;
+    xermu::set_log_handler(capture_log, &cap);
+    xermu::set_log_level(xermu::LogLevel::debug);
+    { xermu::Cpu cpu; }  // logs its memory setup at info/debug level
+    check(!cap.lines.empty(), "handler receives the core's messages");
+    check(!cap.newline_inside, "lines arrive without newlines");
+
+    cap.lines.clear();
+    cap.max = xermu::LogLevel::warning;
+    xermu::set_log_level(xermu::LogLevel::warning);
+    { xermu::Cpu cpu; }
+    check(!cap.above_max, "nothing above the maximum level is delivered");
+
+    xermu::set_log_handler(nullptr);
+}
+
 } // namespace
 
 int main() {
+    test_log_handler();
     test_basic_run();
     test_virtual_access();
     for (auto mode : {xermu::MemoryMode::fastmem, xermu::MemoryMode::handlers}) {

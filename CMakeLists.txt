@@ -183,6 +183,7 @@ set(COMMON_SOURCES
     src/cpu/jit_helpers.cpp
     src/cpu/privileged.cpp
     src/cpu/fault_handler.cpp
+    src/cpu/log.cpp
 )
 
 if(MSVC)
