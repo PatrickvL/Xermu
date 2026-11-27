@@ -1,4 +1,5 @@
 #pragma once
+#include <unordered_set>
 #include "context.hpp"
 #include "code_cache.hpp"
 #include "trace.hpp"
@@ -33,6 +34,10 @@ struct TraceArena {
 
 struct TraceBuilder {
     TraceBuilder();
+
+    // Hooked guest addresses (Executor::hooks_): a trace never continues
+    // into one.
+    const std::unordered_set<uint32_t>* hooks = nullptr;
 
     // Build and emit a trace starting at guest_eip.
     // `code` points to the instruction bytes at guest_eip.

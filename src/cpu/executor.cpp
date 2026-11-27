@@ -173,6 +173,7 @@ bool Executor::init(MmioMap* mmio) {
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
+    builder.hooks = &hooks_;
 
     // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
     // fastmem window so every access reaches the device model through the
@@ -338,6 +339,17 @@ void Executor::ibtc_clear() {
         ibtc_[i] = { (i + 1) & (GuestContext::IBTC_SIZE - 1) ? i + 1 : GuestContext::IBTC_SIZE, 0, nullptr };
 }
 
+void Executor::add_hook(uint32_t eip) {
+    hooks_.insert(eip);
+    reset_translations();  // code may already continue into it
+}
+
+bool Executor::remove_hook(uint32_t eip) {
+    if (!hooks_.erase(eip)) return false;
+    reset_translations();
+    return true;
+}
+
 void Executor::reset_translations() {
     ibtc_clear();
     tcache.clear();
@@ -423,6 +435,7 @@ void Executor::try_link_trace(Trace* t) {
 
         Trace* target = tcache.lookup(lk.target_eip);
         if (!target || !target->valid || !mapping_current(target)) continue;
+        if (is_hooked(lk.target_eip)) continue;
 
         // Patch the JMP rel32 to jump directly to the target's host_code.
         Emitter::patch_rel32(lk.jmp_rel32, target->host_code);
@@ -1018,6 +1031,21 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         uint32_t eip = ctx.eip;
 
+        if (eip == stop_at_eip) {
+            result = RunExit::exit_requested;
+            break;
+        }
+        if (is_hooked(eip)) {
+            if (hook_bypass_ == eip) {
+                hook_bypass_ = ~0u;  // trampoline: run the guest code this once
+            } else if (on_hook) {
+                prev_trace = nullptr;
+                on_hook(*this, eip, hook_user);
+                ++steps;
+                continue;
+            }
+        }
+
         record_history(eip);
 
         // Xbox HLE: EIP outside guest RAM and below the flash/device range
@@ -1135,7 +1163,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Indirect branch cache: dynamic exits to this EIP may now jump here
         // directly (the mapping was just checked).
-        if (ctx.link_back_edges) {
+        if (ctx.link_back_edges && !is_hooked(eip)) {
             GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
             ent.eip  = eip;
             ent.host = t->host_code;
@@ -1151,7 +1179,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Linked loop iterations allowed in this dispatch: bounded by the
         // step limit and the next device tick, so both stay on schedule.
         uint32_t budget = 0;
-        if (ctx.link_back_edges) {
+        if (ctx.link_back_edges && stop_at_eip == ~0u) {
             uint64_t b = LINK_BUDGET;
             if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
             if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));

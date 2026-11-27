@@ -5,8 +5,8 @@
 // A drop-in for the parts of lib86cpu's API that nxbx uses: put this
 // directory on the include path instead of lib86cpu's include/ and link
 // xermu_lib86cpu.  Names, signatures and status codes follow lib86cpu; the
-// differences are listed per function.  Not provided: hooks, the debugger,
-// A20 gating and suspend/resume.
+// differences are listed per function.  Not provided: the debugger, A20
+// gating and suspend/resume.
 // ---------------------------------------------------------------------------
 
 // Same standard headers as lib86cpu.hpp, which users may rely on.
@@ -83,11 +83,23 @@ struct seg_hidden_t {
     uint32_t flags;
 };
 
-// The integer register file of lib86cpu's regs_t (FPU/SSE state is not
-// exposed).  get_regs_ptr() returns this; cpu_sync_state() and
-// cpu_run_until() apply it to the CPU, and cpu_run_until() writes the
+struct uint80_t {
+    uint64_t low;
+    uint16_t high;
+};
+
+struct alignas(16) uint128_t {
+    uint64_t low;
+    uint64_t high;
+};
+
+// lib86cpu's register file.  get_regs_ptr() returns this; cpu_sync_state()
+// and cpu_run_until() apply it to the CPU, and cpu_run_until() writes the
 // state back when it returns.  Xermu emulates a flat model: only the FS and
-// GS hidden bases may be non-zero.
+// GS hidden bases may be non-zero.  As in lib86cpu, fr[i] and ftags[i] are
+// the physical x87 registers R0-R7 (ST(i) is R((TOP + i) & 7), TOP in
+// fstatus bits 11-13); ftags holds the two-bit tags (0 valid, 1 zero,
+// 2 special, 3 empty).
 struct regs_t {
     uint32_t eax, ecx, edx, ebx, esp, ebp, esi, edi;
     uint16_t es; seg_hidden_t es_hidden;
@@ -104,6 +116,21 @@ struct regs_t {
     uint16_t gdtr; seg_hidden_t gdtr_hidden;
     uint16_t ldtr; seg_hidden_t ldtr_hidden;
     uint16_t tr;   seg_hidden_t tr_hidden;
+
+    // x87
+    uint80_t fr[8];
+    uint16_t fctrl;
+    uint16_t fstatus;
+    uint8_t  ftags[8];
+    uint16_t fcs;
+    uint32_t fip;
+    uint16_t fds;
+    uint32_t fdp;
+    uint16_t fop;
+
+    // SSE
+    uint128_t xmm[8];
+    uint32_t  mxcsr;
 };
 
 // Snapshots (cpu_take_snapshot / cpu_restore_snapshot).  The fields differ
@@ -213,6 +240,18 @@ lc86_status io_write_8(cpu_t *cpu, port_t port, uint8_t value);
 lc86_status io_write_16(cpu_t *cpu, port_t port, uint16_t value);
 lc86_status io_write_32(cpu_t *cpu, port_t port, uint32_t value);
 void tlb_invalidate(cpu_t *cpu, addr_t addr);
+
+// hook api
+// When execution reaches `addr` (the first instruction of a guest function,
+// entered by a jump or call), `hook_addr` runs instead of the guest code.  It
+// reads and updates the guest state with get_regs_ptr() and the memory api,
+// including the return (EIP, ESP).  Adding or removing a hook drops all
+// translated code.
+lc86_status hook_add(cpu_t *cpu, addr_t addr, hook_t hook_addr);
+lc86_status hook_remove(cpu_t *cpu, addr_t addr);
+// From inside a hook: run the original guest function (EIP must still be
+// the hooked address) until it returns to ret_eip, then return.
+void trampoline_call(cpu_t *cpu, const uint32_t ret_eip);
 
 // logging api
 // The logger receives one complete line per call, as (level, 1, "%s", line).

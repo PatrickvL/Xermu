@@ -1223,7 +1223,8 @@ static constexpr uint32_t ARITH_FLAGS =
 // covers it) and inside the code buffer.  Returns the target, or 0.
 static constexpr int MAX_FOLLOWED = 8;  // jumps followed per trace
 static uint32_t follow_target(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops,
-                              uint32_t guest_pc, uint32_t guest_eip, uint32_t code_len) {
+                              uint32_t guest_pc, uint32_t guest_eip, uint32_t code_len,
+                              const std::unordered_set<uint32_t>* hooks) {
     if (insn.mnemonic != ZYDIS_MNEMONIC_JMP && insn.mnemonic != ZYDIS_MNEMONIC_CALL) return 0;
     if (insn.operand_width != 32 || insn.operand_count_visible < 1) return 0;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE || !ops[0].imm.is_relative) return 0;
@@ -1231,6 +1232,7 @@ static uint32_t follow_target(const ZydisDecodedInstruction& insn, const ZydisDe
     if (target <= guest_pc) return 0;
     if ((target ^ guest_eip) & ~0xFFFu) return 0;
     if (target - guest_eip >= code_len) return 0;
+    if (hooks && hooks->count(target)) return 0;
     return target;
 }
 
@@ -1316,7 +1318,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             meta[n_insns++] = { insn.length, tested, written, dispatch, true, true };
 
             if (scan_followed < MAX_FOLLOWED) {
-                if (uint32_t target = follow_target(insn, ops, scan_guest_pc, guest_eip, code_len)) {
+                if (uint32_t target = follow_target(insn, ops, scan_guest_pc, guest_eip, code_len, hooks)) {
                     ++scan_followed;
                     scan_off      = target - guest_eip;
                     scan_pc       = code + scan_off;
@@ -1433,7 +1435,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         // ---- JMP/CALL the trace continues through ----
         if (followed < MAX_FOLLOWED) {
-            if (uint32_t target = follow_target(insn, ops, guest_pc, guest_eip, code_len)) {
+            if (uint32_t target = follow_target(insn, ops, guest_pc, guest_eip, code_len, hooks)) {
                 ++followed;
                 if (insn.mnemonic == ZYDIS_MNEMONIC_CALL)
                     emit_push_imm32(e, pc_after);  // the return address

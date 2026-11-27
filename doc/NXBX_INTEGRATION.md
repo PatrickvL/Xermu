@@ -24,7 +24,8 @@ automatically); the frontend and tests are off by default in a subproject.
 |---|---|
 | `cpu_new(ramsize, ...)` | Creates a CPU with `ramsize` bytes of RAM at physical 0 (a multiple of 64 KB, up to 256 MB).  `ram_alignment` is ignored. |
 | `cpu_run_until` / `cpu_set_timeout` / `cpu_exit` | Same semantics; a halted CPU waits on the interrupt line until the timeout. |
-| `get_regs_ptr` + `cpu_sync_state` | The integer `regs_t`; applied by `cpu_sync_state` and before `cpu_run_until`, written back afterwards. |
+| `get_regs_ptr` + `cpu_sync_state` | lib86cpu's `regs_t`, including the x87 (`fr`/`ftags` by physical register, as in lib86cpu) and SSE registers; applied by `cpu_sync_state` and before `cpu_run_until`, written back afterwards. |
+| `hook_add` / `hook_remove` / `trampoline_call` | A host function runs instead of the guest function at the hooked address; it can run the original through `trampoline_call`. Adding or removing a hook drops all translated code. |
 | `mem_init_region_io` | MMIO (`io_space == false`) or port I/O; `update` 1/2 replace the handlers of an existing region. Missing widths are synthesised from narrower handlers. |
 | `mem_init_region_alias` | The Xbox RAM aliases run at RAM speed (they are applied in page walks); other aliases forward through a region. |
 | `mem_init_region_rom` | A read-only copy of the buffer outside RAM; writes are ignored, code can run from it. |
@@ -34,13 +35,11 @@ automatically); the frontend and tests are off by default in a subproject.
 
 ## Not provided
 
-* Hooks, the debugger (`CPU_DBG_PRESENT` is ignored with a warning), A20
-  gating, suspend/resume.
+* The debugger (`CPU_DBG_PRESENT` is ignored with a warning), A20 gating,
+  suspend/resume.
 * RAM regions other than the one created by `cpu_new`; aliases or ROM inside
   RAM.
 * Non-flat segmentation: only the FS and GS hidden bases may be non-zero.
-* FPU/SSE registers in `regs_t` (they are kept and snapshotted, but not
-  exposed).
 
 ## Behavioural notes
 

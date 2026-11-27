@@ -11,6 +11,7 @@
 #include <condition_variable>
 #include <cstdarg>
 #include <cstring>
+#include <unordered_map>
 #include <memory>
 #include <new>
 
@@ -56,6 +57,7 @@ struct cpu_t {
     bool                  halted = false;   // waiting in HLT for an interrupt
     bool                  abort_on_hlt = false;
     bool                  warned_segments = false;
+    std::unordered_map<addr_t, hook_t> hooks;
 
     std::mutex              wait_mutex;     // wakes a halted cpu_run_until
     std::condition_variable wait_cv;
@@ -134,12 +136,86 @@ bool irq_pending(void* user) {
     auto* cpu = static_cast<cpu_t*>(user);
     return cpu->int_data.first && cpu->int_line.load(std::memory_order_acquire);
 }
+void cpu_to_regs(cpu_t* cpu);
+void regs_to_cpu(cpu_t* cpu);
+
+// The run loop reached a hooked address: the host function sees and changes
+// the guest state through get_regs_ptr() and the memory api.
+void run_hook(Executor& /*exec*/, uint32_t eip, void* user) {
+    auto* cpu = static_cast<cpu_t*>(user);
+    const auto it = cpu->hooks.find(eip);
+    if (it == cpu->hooks.end()) return;
+    cpu_to_regs(cpu);
+    it->second();
+    regs_to_cpu(cpu);
+}
+
 uint8_t irq_acknowledge(void* user) {
     auto* cpu = static_cast<cpu_t*>(user);
     return uint8_t(cpu->int_data.first(cpu->int_data.second));
 }
 
 // ---- register file --------------------------------------------------------
+
+// The guest FPU/SSE state is an FXSAVE image (GuestContext::guest_fpu):
+// FCW 0, FSW 2, abridged tags 4, FOP 6, FIP 8, FCS 12, FDP 16, FDS 20,
+// MXCSR 24, ST0-ST7 at 32 + 16i, XMM0-XMM7 at 160 + 16i.
+template <class T> T fx_get(const uint8_t* fx, size_t off) { T v; std::memcpy(&v, fx + off, sizeof v); return v; }
+template <class T> void fx_put(uint8_t* fx, size_t off, T v) { std::memcpy(fx + off, &v, sizeof v); }
+
+uint8_t fpu_tag(const uint80_t& r) {
+    const uint16_t exp = r.high & 0x7FFF;
+    if (exp == 0 && r.low == 0) return 1;                           // zero
+    if (exp == 0x7FFF || exp == 0 || !(r.low >> 63)) return 2;      // NaN/inf, denormal, unnormal
+    return 0;                                                       // valid
+}
+
+void fpu_to_regs(const uint8_t* fx, regs_t& r) {
+    r.fctrl   = fx_get<uint16_t>(fx, 0);
+    r.fstatus = fx_get<uint16_t>(fx, 2);
+    r.fop     = fx_get<uint16_t>(fx, 6);
+    r.fip     = fx_get<uint32_t>(fx, 8);
+    r.fcs     = fx_get<uint16_t>(fx, 12);
+    r.fdp     = fx_get<uint32_t>(fx, 16);
+    r.fds     = fx_get<uint16_t>(fx, 20);
+    r.mxcsr   = fx_get<uint32_t>(fx, 24);
+    const uint8_t abridged = fx[4];
+    const unsigned top = (r.fstatus >> 11) & 7;
+    for (unsigned st = 0; st < 8; ++st) {
+        const unsigned phys = (top + st) & 7;
+        r.fr[phys].low  = fx_get<uint64_t>(fx, 32 + 16 * st);
+        r.fr[phys].high = fx_get<uint16_t>(fx, 32 + 16 * st + 8);
+        r.ftags[phys]   = (abridged >> phys) & 1 ? fpu_tag(r.fr[phys]) : 3;
+    }
+    for (int i = 0; i < 8; ++i) {
+        r.xmm[i].low  = fx_get<uint64_t>(fx, 160 + 16 * i);
+        r.xmm[i].high = fx_get<uint64_t>(fx, 160 + 16 * i + 8);
+    }
+}
+
+void regs_to_fpu(const regs_t& r, uint8_t* fx) {
+    fx_put<uint16_t>(fx, 0, r.fctrl);
+    fx_put<uint16_t>(fx, 2, r.fstatus);
+    fx_put<uint16_t>(fx, 6, r.fop);
+    fx_put<uint32_t>(fx, 8, r.fip);
+    fx_put<uint16_t>(fx, 12, r.fcs);
+    fx_put<uint32_t>(fx, 16, r.fdp);
+    fx_put<uint16_t>(fx, 20, r.fds);
+    fx_put<uint32_t>(fx, 24, r.mxcsr & 0xFFFF);  // reserved bits would make FXRSTOR fault
+    uint8_t abridged = 0;
+    const unsigned top = (r.fstatus >> 11) & 7;
+    for (unsigned st = 0; st < 8; ++st) {
+        const unsigned phys = (top + st) & 7;
+        fx_put<uint64_t>(fx, 32 + 16 * st, r.fr[phys].low);
+        fx_put<uint16_t>(fx, 32 + 16 * st + 8, r.fr[phys].high);
+        if (r.ftags[phys] != 3) abridged |= uint8_t(1u << phys);
+    }
+    fx[4] = abridged;
+    for (int i = 0; i < 8; ++i) {
+        fx_put<uint64_t>(fx, 160 + 16 * i, r.xmm[i].low);
+        fx_put<uint64_t>(fx, 160 + 16 * i + 8, r.xmm[i].high);
+    }
+}
 
 void regs_to_cpu(cpu_t* cpu) {
     const regs_t& r = cpu->regs;
@@ -162,6 +238,7 @@ void regs_to_cpu(cpu_t* cpu) {
     c.idtr_base = r.idtr_hidden.base; c.idtr_limit = uint16_t(r.idtr_hidden.limit);
     c.gdtr_base = r.gdtr_hidden.base; c.gdtr_limit = uint16_t(r.gdtr_hidden.limit);
     c.ldtr_sel = r.ldtr; c.tr_sel = r.tr;
+    regs_to_fpu(r, c.guest_fpu);
 
     if ((r.cs_hidden.base | r.ds_hidden.base | r.es_hidden.base | r.ss_hidden.base) &&
         !cpu->warned_segments) {
@@ -196,6 +273,7 @@ void cpu_to_regs(cpu_t* cpu) {
     r.idtr_hidden.base = c.idtr_base; r.idtr_hidden.limit = c.idtr_limit;
     r.gdtr_hidden.base = c.gdtr_base; r.gdtr_hidden.limit = c.gdtr_limit;
     r.ldtr = c.ldtr_sel; r.tr = c.tr_sel;
+    fpu_to_regs(c.guest_fpu, r);
 }
 
 // ---- logging --------------------------------------------------------------
@@ -270,6 +348,8 @@ lc86_status cpu_new(uint64_t ramsize, cpu_t *&out, std::pair<fp_int, void *> int
     cpu->exec.irq_check = irq_pending;
     cpu->exec.irq_ack   = irq_acknowledge;
     cpu->exec.irq_user  = cpu;
+    cpu->exec.on_hook   = run_hook;
+    cpu->exec.hook_user = cpu;
     cpu->int_data       = int_data;
     cpu_to_regs(cpu);
     out = cpu;
@@ -597,6 +677,46 @@ lc86_status io_write_16(cpu_t *cpu, port_t port, uint16_t value) { cpu->exec.io_
 lc86_status io_write_32(cpu_t *cpu, port_t port, uint32_t value) { cpu->exec.io_write(port, value, 4); return lc86_status::success; }
 
 void tlb_invalidate(cpu_t *cpu, addr_t addr) { cpu->exec.tlb.flush_va(addr); }
+
+// ===========================================================================
+// hook api
+// ===========================================================================
+
+lc86_status hook_add(cpu_t *cpu, addr_t addr, hook_t hook_addr) {
+    if (!hook_addr) return fail(lc86_status::invalid_parameter, "hook_add: null hook");
+    cpu->hooks.insert_or_assign(addr, hook_addr);
+    cpu->exec.add_hook(addr);
+    return lc86_status::success;
+}
+
+lc86_status hook_remove(cpu_t *cpu, addr_t addr) {
+    if (!cpu->hooks.erase(addr)) return fail(lc86_status::not_found, "hook_remove: no hook at this address");
+    cpu->exec.remove_hook(addr);
+    return lc86_status::success;
+}
+
+void trampoline_call(cpu_t *cpu, const uint32_t ret_eip) {
+    // Run the hooked guest function itself (from the current EIP, which is
+    // the hooked address) until it returns to ret_eip.
+    Executor& exec = cpu->exec;
+    regs_to_cpu(cpu);
+    const uint32_t outer_stop = exec.stop_at_eip;
+    exec.stop_at_eip  = ret_eip;
+    exec.hook_bypass_ = exec.ctx.eip;
+    bool exit_seen = false;
+    while (exec.ctx.eip != ret_eip) {
+        const RunExit why = exec.run(exec.ctx.eip, 0);
+        if (why == RunExit::exit_requested && exec.ctx.eip != ret_eip) {
+            exit_seen = true;  // cpu_exit() meant for cpu_run_until: keep going
+            continue;
+        }
+        if (why != RunExit::exit_requested) break;  // halted / error
+    }
+    exec.stop_at_eip  = outer_stop;
+    exec.hook_bypass_ = ~0u;
+    if (exit_seen) exec.request_exit();
+    cpu_to_regs(cpu);
+}
 
 // ===========================================================================
 // logging api

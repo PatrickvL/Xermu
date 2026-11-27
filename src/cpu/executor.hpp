@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <unordered_set>
 #include <vector>
 
 // Default guest RAM size, and the RAM size the Xbox code assumes: 128 MB
@@ -188,6 +189,25 @@ struct Executor {
     void*    tick_user      = nullptr;
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
+
+    // Host hooks: when execution reaches a hooked address at a trace
+    // boundary, on_hook runs instead of the guest code there; it updates the
+    // guest state (typically emulating the function, including its return).
+    // Traces are never linked, cached or continued into a hooked address.
+    using HookFn = void(*)(Executor& exec, uint32_t eip, void* user);
+    HookFn   on_hook   = nullptr;
+    void*    hook_user = nullptr;
+    void add_hook(uint32_t eip);      // both drop all translated code
+    bool remove_hook(uint32_t eip);
+    bool is_hooked(uint32_t eip) const { return !hooks_.empty() && hooks_.count(eip) != 0; }
+    std::unordered_set<uint32_t> hooks_;
+    // Run the guest code at this hooked address once instead of the hook
+    // (a trampoline to the original function).
+    uint32_t hook_bypass_ = ~0u;
+    // run() returns RunExit::exit_requested when execution reaches this
+    // address at a trace boundary (~0u: never).  Linked loops and the
+    // indirect branch cache are off while it is set.
+    uint32_t stop_at_eip = ~0u;
 
     // HLE callback: if non-null, INT with this vector calls the handler
     // instead of delivering through IDT. Handler receives ordinal from EAX.

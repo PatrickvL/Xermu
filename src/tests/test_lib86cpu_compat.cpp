@@ -68,6 +68,28 @@ void start_at(cpu_t* cpu, uint32_t eip) {
     cpu_sync_state(cpu);
 }
 
+// Hooks take no arguments (as in lib86cpu): they reach the cpu through a global.
+cpu_t* g_cpu = nullptr;
+uint32_t read32(uint32_t va) {
+    uint32_t v = 0;
+    mem_read_block_virt(g_cpu, va, 4, reinterpret_cast<uint8_t*>(&v));
+    return v;
+}
+// Replaces "int fn(int x)" (stdcall, RET 4) with x * 2.
+void hook_double() {
+    regs_t* r = get_regs_ptr(g_cpu);
+    const uint32_t ret = read32(r->esp), arg = read32(r->esp + 4);
+    r->eax = arg * 2;
+    r->eip = ret;
+    r->esp += 8;
+}
+// Runs the original function, then adds 1000 to its result.
+void hook_wrap() {
+    regs_t* r = get_regs_ptr(g_cpu);
+    trampoline_call(g_cpu, read32(r->esp));
+    r->eax += 1000;
+}
+
 uint64_t ms_since(std::chrono::steady_clock::time_point t) {
     return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
                         std::chrono::steady_clock::now() - t).count());
@@ -251,6 +273,75 @@ int main() {
     cpu_sync_state(cpu);
     cpu_run_until(cpu, 20'000);
     check(get_regs_ptr(cpu)->eax == 2, "restored code is retranslated, not the stale jmp $");
+
+    std::printf("FPU/SSE registers\n");
+    const uint32_t f25 = 0x40200000;  // 2.5f
+    const uint32_t xmm_in[4] = { 0x11111111, 0x22222222, 0x33333333, 0x44444444 };
+    mem_write_block_phys(cpu, 0x7100, 4, &f25);
+    mem_write_block_phys(cpu, 0x7200, 16, xmm_in);
+    load(cpu, CODE, {
+        0xDB, 0xE3,                          // fninit
+        0xD9, 0x05, 0x00, 0x71, 0x00, 0x00,  // fld dword [0x7100]
+        0x0F, 0x10, 0x0D, 0x00, 0x72, 0x00, 0x00,  // movups xmm1, [0x7200]
+        0xFA, 0xF4,                          // cli ; hlt
+    });
+    start_at(cpu, CODE);
+    cpu_run_until(cpu, 20'000);
+    r = get_regs_ptr(cpu);
+    check(((r->fstatus >> 11) & 7) == 7 && r->fr[7].high == 0x4000 &&
+          r->fr[7].low == 0xA000000000000000ull, "regs_t: ST0 = R7 = 2.5 after FLD");
+    check(r->ftags[7] == 0 && r->ftags[0] == 3 && r->ftags[6] == 3, "regs_t: tags (R7 valid, others empty)");
+    check(r->fctrl == 0x037F && r->mxcsr == 0x1F80, "regs_t: control words");
+    check(r->xmm[1].low == 0x2222222211111111ull && r->xmm[1].high == 0x4444444433333333ull,
+          "regs_t: XMM1");
+    r->fr[7].high = 0x4001; r->fr[7].low = 0x8000000000000000ull;   // 4.0
+    r->xmm[2].low = 0x0123456789ABCDEFull; r->xmm[2].high = 0xFEDCBA9876543210ull;
+    load(cpu, CODE, {
+        0xD9, 0x1D, 0x04, 0x71, 0x00, 0x00,  // fstp dword [0x7104]
+        0x0F, 0x11, 0x15, 0x10, 0x72, 0x00, 0x00,  // movups [0x7210], xmm2
+        0xFA, 0xF4,
+    });
+    r->eip = CODE; r->eflags = 0x2;
+    cpu_sync_state(cpu);
+    cpu_run_until(cpu, 20'000);
+    uint32_t f_out = 0; uint64_t x_out[2] = {};
+    mem_read_block_phys(cpu, 0x7104, 4, reinterpret_cast<uint8_t*>(&f_out));
+    mem_read_block_phys(cpu, 0x7210, 16, reinterpret_cast<uint8_t*>(x_out));
+    check(f_out == 0x40800000u, "regs_t -> CPU: ST0 written back (4.0)");
+    check(x_out[0] == 0x0123456789ABCDEFull && x_out[1] == 0xFEDCBA9876543210ull,
+          "regs_t -> CPU: XMM2 written back");
+
+    std::printf("hooks\n");
+    g_cpu = cpu;
+    std::vector<uint8_t> hook_main = {
+        0x6A, 0x05,                          // push 5
+        0xE8, 0x39, 0x00, 0x00, 0x00,        // call CODE + 0x40
+        0x89, 0xC3,                          // mov ebx, eax
+        0xFA, 0xF4,                          // cli ; hlt
+    };
+    hook_main.resize(0x40, 0x90);
+    const std::vector<uint8_t> fn = {
+        0x8B, 0x44, 0x24, 0x04,              // mov eax, [esp + 4]
+        0x83, 0xC0, 0x64,                    // add eax, 100
+        0xC2, 0x04, 0x00,                    // ret 4
+    };
+    hook_main.insert(hook_main.end(), fn.begin(), fn.end());
+    load(cpu, CODE, hook_main);
+    auto run_main = [&] {
+        start_at(cpu, CODE);
+        cpu_run_until(cpu, 20'000);
+        return get_regs_ptr(cpu)->ebx;
+    };
+    check(run_main() == 105, "unhooked: the guest function runs");
+    check(LC86_SUCCESS(hook_add(cpu, CODE + 0x40, hook_double)), "hook_add");
+    uint32_t got = run_main();
+    check(got == 10 && get_regs_ptr(cpu)->esp == 0x8000, "the hook replaces the function");
+    check(LC86_SUCCESS(hook_add(cpu, CODE + 0x40, hook_wrap)), "hook_add replaces a hook");
+    got = run_main();
+    check(got == 1105 && get_regs_ptr(cpu)->esp == 0x8000, "trampoline_call runs the original");
+    check(LC86_SUCCESS(hook_remove(cpu, CODE + 0x40)) &&
+          hook_remove(cpu, CODE + 0x40) == lc86_status::not_found, "hook_remove");
+    check(run_main() == 105, "removed: the guest function runs again");
 
     check(g_log_lines > 0, "register_log_func receives the core's messages");
     cpu_free(cpu);

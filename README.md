@@ -331,8 +331,8 @@ library offers lib86cpu's API on top of the core: put
 `include/` and link `xermu_lib86cpu`.  It covers the calls nxbx uses (CPU
 lifetime, `cpu_run_until` with microsecond timeouts, the interrupt line and
 vector callback, RAM/ROM/alias/I/O regions with 8/16/32-bit handlers,
-`regs_t`, block memory access, snapshots, logging); hooks and the debugger
-are not provided.  See [doc/NXBX_INTEGRATION.md](doc/NXBX_INTEGRATION.md)
+`regs_t` with FPU/SSE, block memory access, snapshots, hooks, logging); the
+debugger is not provided.  See [doc/NXBX_INTEGRATION.md](doc/NXBX_INTEGRATION.md)
 and the header for the details.
 
 Supported hosts are x86-64 Windows and Linux.
