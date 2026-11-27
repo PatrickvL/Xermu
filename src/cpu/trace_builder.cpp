@@ -1613,7 +1613,27 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 goto advance;
             }
 
-            // ---- No dispatch entry: clean copy (verbatim / re-encode) ----
+            // ---- No dispatch entry ----
+            // An instruction that accesses memory must not be copied
+            // verbatim: its operand would address host memory (absolute
+            // [disp32] even becomes RIP-relative in 64-bit mode).  Rewrite it
+            // to [R12+R14] like the x87/SSE forms.  Operands without an
+            // access (multi-byte NOP, PREFETCH) are harmless as they are.
+            int mem_idx = -1;
+            if (TraceBuilder::has_mem_operand(ops, insn.operand_count, mem_idx) &&
+                (ops[mem_idx].actions & (ZYDIS_OPERAND_ACTION_MASK_READ |
+                                         ZYDIS_OPERAND_ACTION_MASK_WRITE))) {
+                bool save = (insn_idx < n_insns) && meta[insn_idx].need_save;
+                if (!emit_handler_fpu_mem(e, insn, ops, pc, ctx, save)) {
+                    emit_save_all_gp(e);
+                    emit_save_eflags(e);
+                    emit_write_next_eip_imm(e, guest_pc);
+                    emit_set_stop_reason(e, STOP_INVALID_OPCODE);
+                    e.emit8(0xC3);
+                    done_flag = true;
+                }
+                goto advance;
+            }
             emit_clean_insn(e, insn, ops, pc);
         }
 

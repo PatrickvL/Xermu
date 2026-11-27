@@ -506,6 +506,7 @@ set(TEST_ASM_FILES
     src/tests/smc_alias.asm
     src/tests/dflag.asm
     src/tests/sreg_stack.asm
+    src/tests/fxsave.asm
 )
 
 if(NASM_EXECUTABLE)
