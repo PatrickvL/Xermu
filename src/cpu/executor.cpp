@@ -1309,9 +1309,9 @@ void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // Fire device ticks to advance time while CPU is stuck.
                         // Use burst mode (no VBLANK) to avoid re-asserting IRQs
                         // that the guest is actively trying to clear.
-                        if (tick_fn) {
+                        if (TickFn burst = tick_fn_burst ? tick_fn_burst : tick_fn) {
                             for (int t = 0; t < 100; ++t)
-                                tick_fn_burst(tick_user);
+                                burst(tick_user);
                         }
                     }
                 } else {
@@ -1346,7 +1346,8 @@ void Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 uint32_t hlt_ticks = 0;
                 constexpr uint32_t HLT_MAX_TICKS = 1024;
                 while (!(irq_check && irq_check(irq_user))) {
-                    if (hlt_ticks >= HLT_MAX_TICKS) { ctx.halted = true; break; }
+                    // Without a device tick nothing can raise an IRQ: stay halted.
+                    if (!tick_fn || hlt_ticks >= HLT_MAX_TICKS) { ctx.halted = true; break; }
                     tick_fn(tick_user);
                     hlt_ticks++;
                 }
