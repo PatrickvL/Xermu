@@ -836,8 +836,9 @@ extern "C" uint32_t translate_va_jit(GuestContext*, uint32_t, uint32_t);
 // On fault: writes STOP_PAGE_FAULT + fault_eip to ctx, POPFQs, RETs cleanly.
 // MUST be called BEFORE any emit_save_flags to keep the stack clean on fault.
 inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
-    // Save guest RFLAGS before C call (C ABI clobbers flags)
-    e.emit8(0x9C); // PUSHFQ
+    // Save guest RFLAGS before C call (C ABI clobbers flags).  PUSHFQ + LEA-8
+    // keeps RSP 16-byte aligned for the call, as both ABIs require.
+    emit_save_flags(e);
 
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);        // arg0 = ctx
@@ -863,9 +864,9 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
     e.emit8(REX_B); e.emit8(0xC7); e.emit8(0x45);
     e.emit8(CTX_NEXT_EIP);
     e.emit32(fault_eip);
-    // Restore GP regs + RFLAGS, then RET (clean stack: only PUSHFQ on it)
+    // Restore GP regs + RFLAGS, then RET (clean stack: only the flags slot)
     emit_load_all_gp(e);
-    e.emit8(0x9D); // POPFQ — balance the PUSHFQ
+    emit_restore_flags(e);
     e.emit8(0xC3); // RET
 
     // Patch the JE skip target
@@ -876,7 +877,7 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
     e.emit8(REX_B); e.emit8(0x89); e.emit8(0xC6);
     emit_load_all_gp(e);
     // Restore guest RFLAGS (preserved across C call)
-    e.emit8(0x9D); // POPFQ
+    emit_restore_flags(e);
 }
 
 // Translate R14 from VA→PA if paging is active. No-op when paging is off.

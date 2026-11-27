@@ -1651,10 +1651,14 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
 
     auto emit_shared_tail = [&](void* fn) -> uint8_t* {
         uint8_t* entry = e.cur();
+        // The helper is reached by CALL from a trace (RSP = 0 mod 16 inside
+        // traces), so after its PUSHFQ + LEA-8 prologue RSP = 8 mod 16.
 #ifdef _WIN32
-        // 40 = 32 (shadow space) + 8 (alignment fix: the helper entry's
-        // PUSHFQ+LEA-8 leaves RSP ≡ 8 mod 16; +8 here realigns to 16).
+        // 40 = 32 (shadow space) + 8 (realign to 16).
         e.emit8(0x48); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x28); // SUB RSP, 40
+#else
+        // SysV: no shadow space, but the call still needs RSP = 0 mod 16.
+        e.emit8(0x48); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x08); // SUB RSP, 8
 #endif
         // MOVABS RAX, fn  (REX.W=0x48, B8+0=0xB8, imm64)
         e.emit8(0x48); e.emit8(0xB8); e.emit64((uint64_t)(uintptr_t)fn);
@@ -1662,6 +1666,8 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
         e.emit8(0xFF); e.emit8(0xD0);
 #ifdef _WIN32
         e.emit8(0x48); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x28); // ADD RSP, 40
+#else
+        e.emit8(0x48); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x08); // ADD RSP, 8
 #endif
         emit_load_all_gp(e);
         emit_restore_flags(e);  // LEA RSP,[RSP+8]; POPFQ
