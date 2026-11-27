@@ -768,6 +768,13 @@ inline void emit_sub_ctx_esp(Emitter& e, uint8_t amount) {
     x64::popfq(e);
 }
 
+// R14D = guest ESP - 4: the slot a push writes.  ESP itself is updated
+// (emit_sub_ctx_esp) only after the store, so a #PF leaves it unchanged.
+inline void emit_push_slot_to_r14(Emitter& e) {
+    x64::mov(e, x64::R14d, x64::mem(x64::R13, gp_offset(GP_ESP)));
+    x64::lea(e, x64::R14d, x64::mem(x64::R14, -4));
+}
+
 inline void emit_add_ctx_esp(Emitter& e, uint8_t amount) {
     x64::pushfq(e);
     x64::alu_dword(e, x64::Alu::add, x64::mem(x64::R13, gp_offset(GP_ESP)), int8_t(amount));

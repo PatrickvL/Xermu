@@ -8,7 +8,6 @@
 //   - VA→PA page-table walk
 //   - Guest memory read/write (paging + MMIO aware)
 //   - PUSH/POP/CALL helpers for ESP (not in a host register)
-//   - High-byte register MOV helpers (AH/CH/DH/BH)
 //   - PUSHFD/POPFD, PUSHAD/POPAD, ENTER, XLATB
 //   - String instructions (MOVS/STOS/LODS/CMPS/SCAS)
 //   - IRETD
@@ -385,82 +384,6 @@ void pop_esp_helper(GuestContext* ctx) {
     uint32_t old_esp = ctx->gp[GP_ESP];
     uint32_t val = read_guest_mem32(ctx, old_esp);
     ctx->gp[GP_ESP] = val;
-}
-
-// ---------------------------------------------------------------------------
-// MOV ESP ↔ [mem] helpers.
-// ---------------------------------------------------------------------------
-
-void mov_esp_from_mem(GuestContext* ctx, uint32_t pa) {
-    // pa is already translated by emit_paging_translate in the JIT.
-    // Read directly from fastmem — do NOT call read_guest_mem32 which
-    // would double-translate the address.
-    auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint32_t val = 0;
-    if (pa < ctx->ram_size)
-        memcpy(&val, base + pa, 4);
-    else if (ctx->mmio)
-        val = ctx->mmio->read(pa, 4);
-    ctx->gp[GP_ESP] = val;
-}
-
-void mov_esp_to_mem(GuestContext* ctx, uint32_t pa) {
-    // pa is already translated by emit_paging_translate in the JIT.
-    // Write directly to fastmem — do NOT call write_guest_mem32 which
-    // would double-translate the address.
-    auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint32_t val = ctx->gp[GP_ESP];
-    if (pa < ctx->ram_size)
-        memcpy(base + pa, &val, 4);
-    else if (ctx->mmio)
-        ctx->mmio->write(pa, val, 4);
-}
-
-// ---------------------------------------------------------------------------
-// High-byte register MOV helpers (AH/CH/DH/BH can't use REX in x86-64).
-// ---------------------------------------------------------------------------
-
-void mov_highbyte_from_mem(GuestContext* ctx, uint32_t pa, uint32_t gp_idx) {
-    auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint8_t byte = (pa < ctx->ram_size) ? base[pa] : 0;
-    ctx->gp[gp_idx] = (ctx->gp[gp_idx] & 0xFFFF00FFu) | ((uint32_t)byte << 8);
-}
-
-void mov_highbyte_to_mem(GuestContext* ctx, uint32_t pa, uint32_t gp_idx) {
-    uint8_t byte = (uint8_t)(ctx->gp[gp_idx] >> 8);
-    if (pa < ctx->ram_size) {
-        auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-        base[pa] = byte;
-    }
-}
-
-// ---------------------------------------------------------------------------
-// PUSH [mem] / POP [mem] helpers.
-// ---------------------------------------------------------------------------
-
-void push_mem_helper(GuestContext* ctx, uint32_t pa) {
-    // pa is pre-translated; read directly from fastmem.
-    auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint32_t val = 0;
-    if (pa < ctx->ram_size)
-        memcpy(&val, base + pa, 4);
-    else if (ctx->mmio)
-        val = ctx->mmio->read(pa, 4);
-    uint32_t esp = ctx->gp[GP_ESP] - 4;
-    ctx->gp[GP_ESP] = esp;
-    write_guest_mem32(ctx, esp, val);
-}
-
-void pop_mem_helper(GuestContext* ctx, uint32_t pa) {
-    uint32_t esp = ctx->gp[GP_ESP];
-    uint32_t val = read_guest_mem32(ctx, esp);
-    ctx->gp[GP_ESP] = esp + 4;
-    // pa is pre-translated; write directly to fastmem.
-    auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    if (pa < ctx->ram_size)
-        memcpy(base + pa, &val, 4);
-    else if (ctx->mmio)
-        ctx->mmio->write(pa, val, 4);
 }
 
 // ---------------------------------------------------------------------------

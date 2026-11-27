@@ -65,7 +65,8 @@ inline constexpr uint32_t MSR_MTRRCAP          = 0x2FF;
 //   R12 = fastmem_base   (uint8_t* to guest PA 0)
 //   R13 = GuestContext*
 //   R14 = EA scratch     (clobbered freely; not callee-saved within a trace)
-//   R15 = unused          (callee-saved, push/pop for ABI compliance only)
+//   R15 = parks guest RAX while flags are saved (LAHF/SETO)
+//   R8  = guest ESP for instructions naming ESP; R9-R11 = scratch
 //
 // Guest general-purpose registers are live in host EAX–EDI throughout the trace.
 // Guest ESP is NOT mapped to host RSP; it lives in ctx->gp[GP_ESP] and is
@@ -153,6 +154,10 @@ struct alignas(16) GuestContext {
     // Linked back-edges the current dispatch may still take before exiting
     // to the run loop (set by the run loop before each dispatch).
     uint32_t  link_budget = 0;
+
+    // Holds a value between two guest accesses of one instruction (PUSH
+    // [mem], POP [mem]); the accesses may call C, which clobbers R8-R11.
+    uint32_t  scratch = 0;
 
     // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
     // mem_resolve() fills it from MMIO before a read, mem_commit() writes it

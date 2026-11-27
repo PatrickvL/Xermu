@@ -243,51 +243,20 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     // MOV r, [m]  or  MOV [m], r
     if (ops[other_idx].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
     uint8_t guest_enc = 0;
-    if (!guest_reg_enc(ops[other_idx].reg.value, guest_enc)) {
-        // High-byte register (AH/CH/DH/BH) â€” can't use REX, route through C helper.
-        uint32_t gp_idx = 0xFF;
-        ZydisRegister r = ops[other_idx].reg.value;
-        if      (r == ZYDIS_REGISTER_AH) gp_idx = GP_EAX;
-        else if (r == ZYDIS_REGISTER_CH) gp_idx = GP_ECX;
-        else if (r == ZYDIS_REGISTER_DH) gp_idx = GP_EDX;
-        else if (r == ZYDIS_REGISTER_BH) gp_idx = GP_EBX;
-        else return false; // truly unsupported register
-
+    const bool high_byte = !guest_reg_enc(ops[other_idx].reg.value, guest_enc);
+    const bool esp = !high_byte && guest_enc == GP_ESP;
+    if (high_byte || esp) {
+        // AH/CH/DH/BH, or ESP (not in a host register: R8D stands in for
+        // it): the generic rewriter handles both, inline.
+        if (high_byte && !names_high_byte_reg(insn, ops)) return false;
         if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-        emit_paging_translate(e, /*is_write=*/!is_load);
-        if (save_flags) emit_save_flags(e);
-        emit_save_all_gp(e);
-        emit_ccall_arg0_ctx(e);
-        emit_ccall_arg1_pa(e);
-        emit_ccall_arg2_imm(e, gp_idx);
-        if (is_load)
-            emit_call_abs(e, reinterpret_cast<void*>(mov_highbyte_from_mem));
-        else
-            emit_call_abs(e, reinterpret_cast<void*>(mov_highbyte_to_mem));
-        emit_load_all_gp(e);
-        if (save_flags) emit_restore_flags(e);
-        return true;
-    }
-
-    // ESP special case: guest ESP is not in a host register.
-    // MOV ESP, [mem] â†’ load from guest memory, store to ctx->gp[GP_ESP].
-    // MOV [mem], ESP â†’ read ctx->gp[GP_ESP], store to guest memory.
-    if (guest_enc == GP_ESP) {
-        if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
-        emit_paging_translate(e, /*is_write=*/!is_load);
-        if (save_flags) emit_save_flags(e);
-        emit_save_all_gp(e);
-        emit_ccall_arg0_ctx(e);
-        emit_ccall_arg1_pa(e);
-        if (is_load) {
-            // MOV ESP, [mem]: read from PA, store to ctx->gp[GP_ESP]
-            emit_call_abs(e, reinterpret_cast<void*>(mov_esp_from_mem));
-        } else {
-            // MOV [mem], ESP: read ctx->gp[GP_ESP], write to PA
-            emit_call_abs(e, reinterpret_cast<void*>(mov_esp_to_mem));
-        }
-        emit_load_all_gp(e);
-        if (save_flags) emit_restore_flags(e);
+        emit_guest_access(e, guest_access_of(ops[mem_idx]));
+        if (esp && !is_load) emit_load_esp_to_r8(e);
+        const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp);
+        if (site < 0) return false;
+        if (esp && is_load) emit_store_r8_to_esp(e);
+        e.add_mem_site((uint32_t)site, e.fault_eip);
+        emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
         return true;
     }
 
@@ -625,8 +594,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     // PUSH imm8/imm32
     if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         uint32_t imm = (uint32_t)(int32_t)ops[0].imm.value.s;
-        emit_sub_ctx_esp(e, 4);
-        emit_load_esp_to_r14(e);
+        emit_push_slot_to_r14(e);
         emit_guest_access(e, GuestAccess{4, false, true});
 
         uint32_t patch_start = (uint32_t)e.pos;
@@ -635,6 +603,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, GuestAccess{4, false, true});
+        emit_sub_ctx_esp(e, 4);
         return true;
     }
 
@@ -656,8 +625,7 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
             return true;
         }
 
-        emit_sub_ctx_esp(e, 4);
-        emit_load_esp_to_r14(e);
+        emit_push_slot_to_r14(e);
         emit_guest_access(e, GuestAccess{4, false, true});
 
         uint32_t patch_start = (uint32_t)e.pos;
@@ -666,20 +634,26 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, GuestAccess{4, false, true});
+        emit_sub_ctx_esp(e, 4);
         return true;
     }
 
-    // PUSH [mem] â€” read from memory, push onto guest stack
+    // PUSH [mem]: load the operand, park it in ctx->scratch (the store's
+    // translation may call C), then store it in the new stack slot.
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
         if (!emit_ea_to_r14(e, ops[0])) return false;
-        emit_paging_translate(e, /*is_write=*/false);  // VA→PA for source read
-        if (save_flags) emit_save_flags(e);
-        emit_save_all_gp(e);
-        emit_ccall_arg0_ctx(e);
-        emit_ccall_arg1_pa(e);
-        emit_call_abs(e, reinterpret_cast<void*>(push_mem_helper));
-        emit_load_all_gp(e);
-        if (save_flags) emit_restore_flags(e);
+        emit_guest_access(e, GuestAccess{4, true, false});
+        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
+        x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
+
+        emit_push_slot_to_r14(e);
+        emit_guest_access(e, GuestAccess{4, false, true});
+        x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
+        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
+        emit_guest_access_done(e, GuestAccess{4, false, true});
+        emit_sub_ctx_esp(e, 4);
         return true;
     }
 
@@ -723,17 +697,27 @@ bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
         return true;
     }
 
-    // POP [mem] â€” pop from guest stack, write to memory address
+    // POP [mem]: load [ESP] and park it in ctx->scratch; the destination
+    // address is computed with ESP already incremented (as on hardware), but
+    // ESP is only committed after the store, so a #PF leaves it unchanged.
     if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
-        if (!emit_ea_to_r14(e, ops[0])) return false;
-        emit_paging_translate(e, /*is_write=*/true);  // VA→PA for dest write
-        if (save_flags) emit_save_flags(e);
-        emit_save_all_gp(e);
-        emit_ccall_arg0_ctx(e);
-        emit_ccall_arg1_pa(e);
-        emit_call_abs(e, reinterpret_cast<void*>(pop_mem_helper));
-        emit_load_all_gp(e);
-        if (save_flags) emit_restore_flags(e);
+        emit_load_esp_to_r14(e);
+        emit_guest_access(e, GuestAccess{4, true, false});
+        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        x64::mov(e, x64::R8d, x64::mem(x64::R12, x64::R14, 1));
+        x64::mov(e, x64::mem(x64::R13, offsetof(GuestContext, scratch)), x64::R8d);
+
+        const bool esp_based = ops[0].mem.base == ZYDIS_REGISTER_ESP;
+        if (esp_based) emit_add_ctx_esp(e, 4);
+        const bool ea_ok = emit_ea_to_r14(e, ops[0]);
+        if (esp_based) emit_sub_ctx_esp(e, 4);
+        if (!ea_ok) return false;
+        emit_guest_access(e, GuestAccess{4, false, true});
+        x64::mov(e, x64::R8d, x64::mem(x64::R13, offsetof(GuestContext, scratch)));
+        e.add_mem_site((uint32_t)e.pos, e.fault_eip);
+        x64::mov(e, x64::mem(x64::R12, x64::R14, 1), x64::R8d);
+        emit_guest_access_done(e, GuestAccess{4, false, true});
+        emit_add_ctx_esp(e, 4);
         return true;
     }
 
@@ -1145,8 +1129,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
         const auto& op = ops[i];
         if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && op.imm.is_relative) {
             uint32_t target = pc_after + (uint32_t)(int32_t)op.imm.value.s;
-            emit_sub_ctx_esp(e, 4);
-            emit_load_esp_to_r14(e);
+            emit_push_slot_to_r14(e);
             emit_guest_access(e, GuestAccess{4, false, true});
             uint32_t patch_start = (uint32_t)e.pos;
             emit_fastmem_store_imm32(e, pc_after);
@@ -1154,14 +1137,14 @@ void TraceBuilder::emit_call_exit(Emitter& e,
             e.add_mem_site(patch_start, e.fault_eip,
                            (uint8_t)(e.pos - patch_start));
             emit_guest_access_done(e, GuestAccess{4, false, true});
+            emit_sub_ctx_esp(e, 4);
             emit_epilog_static(e, target);  // ends with RET
             return;
         }
         if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
             uint8_t enc = 0;
             if (reg32_enc(op.reg.value, enc)) {
-                emit_sub_ctx_esp(e, 4);
-                emit_load_esp_to_r14(e);
+                emit_push_slot_to_r14(e);
                 emit_guest_access(e, GuestAccess{4, false, true});
                 uint32_t patch_start = (uint32_t)e.pos;
                 emit_fastmem_store_imm32(e, pc_after);
@@ -1169,6 +1152,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
                 e.add_mem_site(patch_start, e.fault_eip,
                                (uint8_t)(e.pos - patch_start));
                 emit_guest_access_done(e, GuestAccess{4, false, true});
+                emit_sub_ctx_esp(e, 4);
                 emit_epilog_dynamic(e, enc);  // ends with RET
                 return;
             }
