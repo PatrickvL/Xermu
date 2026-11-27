@@ -19,6 +19,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <atomic>
+#include <mutex>
 
 #ifdef _WIN32
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -32,6 +34,67 @@
 #endif
 
 namespace fault {
+
+// ---------------------------------------------------------------------------
+// Executor registry.  Written under a mutex by attach/detach; read without
+// locking from the fault front ends (which may run in a signal handler).
+// ---------------------------------------------------------------------------
+
+static bool install();
+static void uninstall();
+
+namespace {
+
+constexpr int MAX_EXECUTORS = 16;
+std::atomic<Executor*> g_executors[MAX_EXECUTORS];
+std::mutex             g_registry_mutex;
+int                    g_attached = 0;
+
+// The executor that owns a fault: its code cache contains the faulting
+// instruction, or (for access violations) its fastmem window contains the
+// faulting address.
+Executor* find_owner(const Info& info, uint64_t rip) {
+    for (auto& slot : g_executors) {
+        Executor* exec = slot.load(std::memory_order_acquire);
+        if (!exec) continue;
+        if (exec->cc.contains(reinterpret_cast<const uint8_t*>(rip)))
+            return exec;
+        if (info.kind == Kind::access_violation) {
+            uintptr_t base = (uintptr_t)exec->ctx.fastmem_base;
+            if (info.address >= base && info.address - base < 0x100000000ULL)
+                return exec;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+bool attach(Executor& exec) {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    if (g_attached == 0 && !install())
+        return false;
+    for (auto& slot : g_executors) {
+        Executor* expected = nullptr;
+        if (slot.compare_exchange_strong(expected, &exec, std::memory_order_acq_rel)) {
+            ++g_attached;
+            return true;
+        }
+    }
+    if (g_attached == 0) uninstall();
+    return false;
+}
+
+void detach(Executor& exec) {
+    std::lock_guard<std::mutex> lock(g_registry_mutex);
+    for (auto& slot : g_executors) {
+        Executor* expected = &exec;
+        if (slot.compare_exchange_strong(expected, nullptr, std::memory_order_acq_rel)) {
+            if (--g_attached == 0) uninstall();
+            return;
+        }
+    }
+}
 
 // Find the trace whose host code contains `rip`.  Includes invalidated
 // traces: their host code is still in the cache and may have been executing
@@ -707,9 +770,6 @@ namespace {
 PVOID g_veh_handle = nullptr;
 
 LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
-    Executor* exec = g_active_executor;
-    if (!exec) return EXCEPTION_CONTINUE_SEARCH;
-
     const EXCEPTION_RECORD* rec = ep->ExceptionRecord;
     Info info{Kind::access_violation};
     switch (rec->ExceptionCode) {
@@ -730,6 +790,9 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     }
 
     CONTEXT* c = ep->ContextRecord;
+    Executor* exec = find_owner(info, c->Rip);
+    if (!exec) return EXCEPTION_CONTINUE_SEARCH;
+
     DWORD64* const gpr[16] = {
         &c->Rax, &c->Rcx, &c->Rdx, &c->Rbx, &c->Rsp, &c->Rbp, &c->Rsi, &c->Rdi,
         &c->R8,  &c->R9,  &c->R10, &c->R11, &c->R12, &c->R13, &c->R14, &c->R15,
@@ -755,13 +818,13 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
 
 } // namespace
 
-bool install() {
+static bool install() {
     if (!g_veh_handle)
         g_veh_handle = AddVectoredExceptionHandler(1 /*first*/, on_exception);
     return g_veh_handle != nullptr;
 }
 
-void uninstall() {
+static void uninstall() {
     if (g_veh_handle) {
         RemoveVectoredExceptionHandler(g_veh_handle);
         g_veh_handle = nullptr;
@@ -805,9 +868,6 @@ void forward(int sig, siginfo_t* si, void* uc) {
 }
 
 void on_signal(int sig, siginfo_t* si, void* ucv) {
-    Executor* exec = g_active_executor;
-    if (!exec) { forward(sig, si, ucv); return; }
-
     auto* uc = static_cast<ucontext_t*>(ucv);
     greg_t* g = uc->uc_mcontext.gregs;
 
@@ -831,6 +891,9 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
         break;
     }
 
+    Executor* exec = find_owner(info, (uint64_t)g[REG_RIP]);
+    if (!exec) { forward(sig, si, ucv); return; }
+
     HostRegs regs;
     for (int i = 0; i < 16; ++i) regs.gpr[i] = (uint64_t)g[k_greg_index[i]];
     regs.rip    = (uint64_t)g[REG_RIP];
@@ -852,7 +915,7 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
 
 } // namespace
 
-bool install() {
+static bool install() {
     if (g_installed) return true;
     struct sigaction sa = {};
     sa.sa_sigaction = on_signal;
@@ -870,7 +933,7 @@ bool install() {
     return true;
 }
 
-void uninstall() {
+static void uninstall() {
     if (!g_installed) return;
     for (int i = 0; i < k_signal_count; ++i)
         sigaction(k_signals[i], &g_previous[i], nullptr);
@@ -881,8 +944,8 @@ void uninstall() {
 
 // No fault front end for this host yet: fastmem MMIO, SMC detection and
 // native #DE/#UD delivery are unavailable.
-bool install() { return false; }
-void uninstall() {}
+static bool install() { return false; }
+static void uninstall() {}
 
 #endif
 

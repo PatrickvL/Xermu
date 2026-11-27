@@ -14,11 +14,6 @@
 // Forward-declare Executor to avoid circular include.
 struct Executor;
 
-// Global pointer set by Executor::init(), cleared by destroy().
-// The OS fault hooks are process-global, so only one Executor can be active
-// at a time.
-inline Executor* g_active_executor = nullptr;
-
 namespace fault {
 
 enum class Kind {
@@ -47,11 +42,18 @@ enum class Result {
     fatal,        // ours but unrecoverable: terminate the process
 };
 
-// Decide what to do with a fault raised while `exec` is active.
+// Decide what to do with a fault that belongs to `exec`.
 Result handle(Executor& exec, const Info& info, HostRegs& regs);
 
-// Install / remove the OS hooks that route faults to handle().
-bool install();
-void uninstall();
+// Route faults for `exec` to handle() until detach().  A fault belongs to
+// an executor when the faulting instruction is in its code cache or the
+// faulting address is in its fastmem window, so several executors can run
+// side by side and faults from other threads (e.g. a device thread writing
+// a write-protected code page) still find their owner.  The OS hooks are
+// installed with the first attach and removed with the last detach.
+// attach() returns false if the hooks could not be installed or all
+// registry slots are taken.
+bool attach(Executor& exec);
+void detach(Executor& exec);
 
 } // namespace fault

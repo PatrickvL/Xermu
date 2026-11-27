@@ -1,6 +1,5 @@
 ﻿#include "executor.hpp"
 #include "fault_handler.hpp"
-#include "../xbox/pic.hpp"
 #include <cstdio>
 #include <cstring>
 #include <cassert>
@@ -175,16 +174,14 @@ bool Executor::init(MmioMap* mmio) {
     memcpy(ctx.guest_fpu + 24, &SSE_MXCSR_INIT, 4);
 
     // Route host faults from JIT code (MMIO, SMC, #DE, #UD) to this executor.
-    g_active_executor = this;
-    if (!fault::install())
+    if (!fault::attach(*this))
         fprintf(stderr, "[fault] could not install the host fault handler\n");
 
     return true;
 }
 
 void Executor::destroy() {
-    fault::uninstall();
-    g_active_executor = nullptr;
+    fault::detach(*this);
 
     cc.destroy();
     if (fastmem_window.base) {
