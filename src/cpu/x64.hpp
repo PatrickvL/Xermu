@@ -1,0 +1,183 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// x64 — a small typed encoder for the x86-64 instructions the JIT emits.
+//
+// Instead of hand-assembled byte sequences (emit8(0x45); emit8(0x89); ...),
+// emitter code names registers and operands and the REX/ModRM/SIB bytes are
+// derived in one place:
+//
+//     x64::mov(e, x64::R9d, x64::R14d);
+//     x64::cmp(e, x64::R9d, 0x1000 - size);
+//     x64::mov(e, x64::ECX, x64::mem(x64::R13, offsetof(GuestContext, x)));
+//
+// Functions are templates over the byte sink (anything with emit8/emit32),
+// so they can be tested without an Emitter.  Encodings are the standard
+// ones (imm8 forms where the immediate fits); code whose exact bytes matter
+// (the patchable fastmem sites decoded by the fault handler) keeps its own
+// encoders.
+// ---------------------------------------------------------------------------
+
+#include <cstdint>
+
+namespace x64 {
+
+enum class Reg : uint8_t {
+    rax, rcx, rdx, rbx, rsp, rbp, rsi, rdi,
+    r8, r9, r10, r11, r12, r13, r14, r15,
+};
+
+// A register used at a given width (32 or 64 bits).
+struct Gpr {
+    Reg  reg;
+    bool wide;  // 64-bit
+    uint8_t code() const { return static_cast<uint8_t>(reg); }
+};
+
+inline constexpr Gpr RAX{Reg::rax, true},  RCX{Reg::rcx, true},  RDX{Reg::rdx, true},
+                     RBX{Reg::rbx, true},  RSP{Reg::rsp, true},  RBP{Reg::rbp, true},
+                     RSI{Reg::rsi, true},  RDI{Reg::rdi, true},  R8{Reg::r8, true},
+                     R9{Reg::r9, true},    R10{Reg::r10, true},  R11{Reg::r11, true},
+                     R12{Reg::r12, true},  R13{Reg::r13, true},  R14{Reg::r14, true},
+                     R15{Reg::r15, true};
+inline constexpr Gpr EAX{Reg::rax, false}, ECX{Reg::rcx, false}, EDX{Reg::rdx, false},
+                     EBX{Reg::rbx, false}, ESP{Reg::rsp, false}, EBP{Reg::rbp, false},
+                     ESI{Reg::rsi, false}, EDI{Reg::rdi, false}, R8d{Reg::r8, false},
+                     R9d{Reg::r9, false},  R10d{Reg::r10, false}, R11d{Reg::r11, false},
+                     R12d{Reg::r12, false}, R13d{Reg::r13, false}, R14d{Reg::r14, false},
+                     R15d{Reg::r15, false};
+
+// Memory operand [base + index * scale + disp].
+struct Mem {
+    Reg     base;
+    bool    has_index = false;
+    Reg     index     = Reg::rax;
+    uint8_t scale     = 1;      // 1, 2, 4 or 8
+    int32_t disp      = 0;
+};
+
+inline Mem mem(Gpr base, int32_t disp = 0) { return Mem{base.reg, false, Reg::rax, 1, disp}; }
+inline Mem mem(Gpr base, Gpr index, uint8_t scale, int32_t disp = 0) {
+    return Mem{base.reg, true, index.reg, scale, disp};
+}
+
+// ALU operations of the 81/83 /n group.
+enum class Alu : uint8_t { add = 0, or_ = 1, adc = 2, sbb = 3, and_ = 4, sub = 5, xor_ = 6, cmp = 7 };
+
+namespace detail {
+
+inline uint8_t low3(uint8_t r) { return r & 7; }
+inline bool    ext(uint8_t r)  { return r >= 8; }
+
+template <class Sink>
+void rex(Sink& s, bool w, uint8_t reg, uint8_t index, uint8_t base, bool force = false) {
+    uint8_t b = uint8_t(0x40 | (w ? 8 : 0) | (ext(reg) ? 4 : 0) | (ext(index) ? 2 : 0) | (ext(base) ? 1 : 0));
+    if (b != 0x40 || force) s.emit8(b);
+}
+
+// ModRM (+ SIB + displacement) for `regfield` and a memory operand.
+template <class Sink>
+void modrm_mem(Sink& s, uint8_t regfield, const Mem& m) {
+    const uint8_t base = static_cast<uint8_t>(m.base);
+    const bool need_sib = m.has_index || low3(base) == 4;          // RSP/R12 base
+    uint8_t mod;
+    if (m.disp == 0 && low3(base) != 5)       mod = 0;              // RBP/R13 need a disp
+    else if (m.disp >= -128 && m.disp <= 127) mod = 1;
+    else                                      mod = 2;
+    s.emit8(uint8_t((mod << 6) | (low3(regfield) << 3) | (need_sib ? 4 : low3(base))));
+    if (need_sib) {
+        const uint8_t ss = m.scale == 8 ? 3 : m.scale == 4 ? 2 : m.scale == 2 ? 1 : 0;
+        const uint8_t idx = m.has_index ? low3(static_cast<uint8_t>(m.index)) : 4;  // 4: none
+        s.emit8(uint8_t((ss << 6) | (idx << 3) | low3(base)));
+    }
+    if (mod == 1) s.emit8(uint8_t(int8_t(m.disp)));
+    if (mod == 2) s.emit32(uint32_t(m.disp));
+}
+
+template <class Sink>
+void op_mem(Sink& s, bool w, uint8_t opcode, uint8_t regfield, const Mem& m, bool two_byte = false) {
+    rex(s, w, regfield, m.has_index ? static_cast<uint8_t>(m.index) : 0, static_cast<uint8_t>(m.base));
+    if (two_byte) s.emit8(0x0F);
+    s.emit8(opcode);
+    modrm_mem(s, regfield, m);
+}
+
+// opcode with ModRM mod=11: `reg` in the reg field, `rm` in r/m.
+template <class Sink>
+void op_rr(Sink& s, bool w, uint8_t opcode, uint8_t reg, uint8_t rm) {
+    rex(s, w, reg, 0, rm);
+    s.emit8(opcode);
+    s.emit8(uint8_t(0xC0 | (low3(reg) << 3) | low3(rm)));
+}
+
+} // namespace detail
+
+// ---- moves ------------------------------------------------------------------
+
+template <class Sink> void mov(Sink& s, Gpr dst, Gpr src) {         // 89 /r
+    detail::op_rr(s, dst.wide, 0x89, src.code(), dst.code());
+}
+template <class Sink> void mov(Sink& s, Gpr dst, const Mem& src) {  // 8B /r
+    detail::op_mem(s, dst.wide, 0x8B, dst.code(), src);
+}
+template <class Sink> void mov(Sink& s, const Mem& dst, Gpr src) {  // 89 /r
+    detail::op_mem(s, src.wide, 0x89, src.code(), dst);
+}
+template <class Sink> void mov_imm32(Sink& s, const Mem& dst, uint32_t imm) {  // C7 /0 id (dword)
+    detail::op_mem(s, false, 0xC7, 0, dst);
+    s.emit32(imm);
+}
+template <class Sink> void lea(Sink& s, Gpr dst, const Mem& src) {  // 8D /r
+    detail::op_mem(s, dst.wide, 0x8D, dst.code(), src);
+}
+template <class Sink> void xchg(Sink& s, Gpr a, Gpr b) {            // 90+r or 87 /r
+    if (a.reg == Reg::rax || b.reg == Reg::rax) {
+        const uint8_t other = a.reg == Reg::rax ? b.code() : a.code();
+        detail::rex(s, a.wide, 0, 0, other);
+        s.emit8(uint8_t(0x90 | detail::low3(other)));
+    } else {
+        detail::op_rr(s, a.wide, 0x87, b.code(), a.code());
+    }
+}
+
+// ---- arithmetic -------------------------------------------------------------
+
+template <class Sink> void alu(Sink& s, Alu op, Gpr dst, int32_t imm) {   // 83 /n ib | 81 /n id
+    const bool small = imm >= -128 && imm <= 127;
+    detail::op_rr(s, dst.wide, small ? 0x83 : 0x81, static_cast<uint8_t>(op), dst.code());
+    if (small) s.emit8(uint8_t(int8_t(imm))); else s.emit32(uint32_t(imm));
+}
+template <class Sink> void alu(Sink& s, Alu op, Gpr dst, Gpr src) {       // 01/09/.../39 /r
+    detail::op_rr(s, dst.wide, uint8_t(static_cast<uint8_t>(op) * 8 + 1), src.code(), dst.code());
+}
+template <class Sink> void and_(Sink& s, Gpr dst, int32_t imm) { alu(s, Alu::and_, dst, imm); }
+template <class Sink> void or_(Sink& s, Gpr dst, Gpr src)      { alu(s, Alu::or_, dst, src); }
+template <class Sink> void cmp(Sink& s, Gpr dst, int32_t imm)  { alu(s, Alu::cmp, dst, imm); }
+// CMP r32, dword [mem]  (3B /r)
+template <class Sink> void cmp(Sink& s, Gpr a, const Mem& b) {
+    detail::op_mem(s, a.wide, 0x3B, a.code(), b);
+}
+// CMP byte [mem], imm8  (80 /7 ib)
+template <class Sink> void cmp_byte(Sink& s, const Mem& m, uint8_t imm) {
+    detail::op_mem(s, false, 0x80, 7, m);
+    s.emit8(imm);
+}
+// CMP dword [mem], imm8 sign-extended  (83 /7 ib)
+template <class Sink> void cmp_dword(Sink& s, const Mem& m, int8_t imm) {
+    detail::op_mem(s, false, 0x83, 7, m);
+    s.emit8(uint8_t(imm));
+}
+template <class Sink> void shr(Sink& s, Gpr dst, uint8_t count) {        // C1 /5 ib
+    detail::op_rr(s, dst.wide, 0xC1, 5, dst.code());
+    s.emit8(count);
+}
+
+// ---- flags --------------------------------------------------------------------
+
+template <class Sink> void lahf(Sink& s)   { s.emit8(0x9F); }
+template <class Sink> void sahf(Sink& s)   { s.emit8(0x9E); }
+template <class Sink> void seto_al(Sink& s) { s.emit8(0x0F); s.emit8(0x90); s.emit8(0xC0); }
+template <class Sink> void add_al(Sink& s, uint8_t imm) { s.emit8(0x04); s.emit8(imm); }
+template <class Sink> void cld(Sink& s)    { s.emit8(0xFC); }
+template <class Sink> void ret(Sink& s)    { s.emit8(0xC3); }
+
+} // namespace x64

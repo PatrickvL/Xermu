@@ -1,5 +1,6 @@
 #pragma once
 #include "context.hpp"
+#include "x64.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cassert>
@@ -303,19 +304,19 @@ inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
     uint8_t* out = nullptr;
     if (budgeted) {
         const uint32_t budget = (uint32_t)offsetof(GuestContext, link_budget);
-        e.emit8(0x49); e.emit8(0x89); e.emit8(0xC9);               // MOV R9, RCX
-        e.emit8(0x41); e.emit8(0x8B); e.emit8(0x8D); e.emit32(budget); // MOV ECX, [R13+budget]
+        x64::mov(e, x64::R9, x64::RCX);
+        x64::mov(e, x64::ECX, x64::mem(x64::R13, budget));
         e.emit8(0xE3); out = e.cur(); e.emit8(0);                  // JRCXZ out
-        e.emit8(0x8D); e.emit8(0x49); e.emit8(0xFF);               // LEA ECX, [RCX-1]
-        e.emit8(0x41); e.emit8(0x89); e.emit8(0x8D); e.emit32(budget); // MOV [R13+budget], ECX
-        e.emit8(0x4C); e.emit8(0x89); e.emit8(0xC9);               // MOV RCX, R9
+        x64::lea(e, x64::ECX, x64::mem(x64::RCX, -1));
+        x64::mov(e, x64::mem(x64::R13, budget), x64::ECX);
+        x64::mov(e, x64::RCX, x64::R9);
     }
     e.emit8(0xE9);
     uint8_t* patch_site = e.cur();
     e.emit32(0);  // rel32 = 0 -> falls through to the fallback exit
     if (budgeted) {
         *out = (uint8_t)(e.cur() - out - 1);
-        e.emit8(0x4C); e.emit8(0x89); e.emit8(0xC9);               // out: MOV RCX, R9
+        x64::mov(e, x64::RCX, x64::R9);                            // out:
     }
     e.add_pending_link(patch_site, target, budgeted);
     return patch_site;
@@ -949,29 +950,23 @@ inline uint8_t* emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t straddle
     emit_park_flags(e);
     uint8_t* straddle = nullptr;
     if (straddle_size > 1) {
-        e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);                     // MOV R9D, R14D
-        e.emit8(0x41); e.emit8(0x81); e.emit8(0xE1); e.emit32(0xFFFu);   // AND R9D, 0xFFF
-        e.emit8(0x41); e.emit8(0x81); e.emit8(0xF9);                     // CMP R9D, 4096 - size
-        e.emit32(0x1000u - straddle_size);
+        // (R14D & 0xFFF) > 4096 - size: the access crosses into the next page
+        x64::mov(e, x64::R9d, x64::R14d);
+        x64::and_(e, x64::R9d, 0xFFF);
+        x64::cmp(e, x64::R9d, int32_t(0x1000u - straddle_size));
         straddle = emit_jcc32(e, 0x7);                                   // JA
     }
-    // MOV R10, [R13 + soft_tlb]
-    e.emit8(0x4D); e.emit8(0x8B); e.emit8(0x95);
-    e.emit32((uint32_t)offsetof(GuestContext, soft_tlb));
-    // MOV R9D, R14D ; SHR R9D, 12            (R9D = VPN)
-    e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);
-    e.emit8(0x41); e.emit8(0xC1); e.emit8(0xE9); e.emit8(12);
-    // MOV R11D, R9D ; AND R11D, MASK         (R11D = TLB index)
-    e.emit8(0x45); e.emit8(0x89); e.emit8(0xCB);
-    e.emit8(0x41); e.emit8(0x81); e.emit8(0xE3); e.emit32(SoftTlb::MASK);
-    // CMP R9D, [R10 + R11*8 + entries]       (tag)
-    e.emit8(0x47); e.emit8(0x3B); e.emit8(0x8C); e.emit8(0xDA); e.emit32(entries);
+    using namespace x64;
+    mov(e, R10, mem(R13, (int32_t)offsetof(GuestContext, soft_tlb)));   // R10 = SoftTlb*
+    mov(e, R9d, R14d);                                                    // R9D  = VPN
+    shr(e, R9d, 12);
+    mov(e, R11d, R9d);                                                    // R11D = index
+    and_(e, R11d, int32_t(SoftTlb::MASK));
+    cmp(e, R9d, mem(R10, R11, 8, int32_t(entries)));                      // tag
     uint8_t* miss = emit_jcc32(e, 0x5);  // JNE
-    // MOV R9D, [R10 + R11*8 + entries + 4]   (pa_page)
-    e.emit8(0x47); e.emit8(0x8B); e.emit8(0x8C); e.emit8(0xDA); e.emit32(entries + 4);
-    // AND R14D, 0xFFF ; OR R14D, R9D
-    e.emit8(0x41); e.emit8(0x81); e.emit8(0xE6); e.emit32(0xFFFu);
-    e.emit8(0x45); e.emit8(0x09); e.emit8(0xCE);
+    mov(e, R9d, mem(R10, R11, 8, int32_t(entries + 4)));                  // pa_page
+    and_(e, R14d, 0xFFF);                                                 // R14D = PA
+    or_(e, R14d, R9d);
     emit_unpark_flags(e);
     uint8_t* done = emit_jmp32(e);
     emit_patch_rel32(e, miss);
@@ -1025,15 +1020,15 @@ inline GuestAccess guest_access_of(const ZydisDecodedOperand& mem_op) {
 // Both are no-ops while e.park_flags is false (guest flags dead there).
 inline void emit_park_flags(Emitter& e) {
     if (!e.park_flags) return;
-    e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
-    e.emit8(0x9F);                             // LAHF
-    e.emit8(0x0F); e.emit8(0x90); e.emit8(0xC0); // SETO AL
+    x64::xchg(e, x64::RAX, x64::R15);   // park guest RAX
+    x64::lahf(e);                       // AH = SF ZF AF PF CF
+    x64::seto_al(e);                    // AL = OF
 }
 inline void emit_unpark_flags(Emitter& e) {
     if (!e.park_flags) return;
-    e.emit8(0x04); e.emit8(0x7F);              // ADD AL, 0x7F  (OF = AL)
-    e.emit8(0x9E);                             // SAHF
-    e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
+    x64::add_al(e, 0x7F);               // OF = AL
+    x64::sahf(e);
+    x64::xchg(e, x64::RAX, x64::R15);
 }
 
 // Jcc rel32 / JMP rel32 with the rel32 patched later by emit_patch_rel32.
@@ -1061,9 +1056,8 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     uint8_t* done = nullptr;
     if (a.size <= e.ram_size) {
         emit_park_flags(e);
-        // CMP R14D, ram_size - size ; JA slow   (unsigned: pa + size > ram)
-        e.emit8(REX_B); e.emit8(0x81); e.emit8(0xFE);
-        e.emit32(e.ram_size - a.size);
+        // JA slow when pa + size > ram (unsigned)
+        x64::cmp(e, x64::R14d, int32_t(e.ram_size - a.size));
         uint8_t* slow = emit_jcc32(e, 0x7);   // JA
         emit_unpark_flags(e);
         done = emit_jmp32(e);
@@ -1076,8 +1070,7 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     emit_ccall_arg1_pa(e);
     emit_ccall_arg2_imm(e, access);
     emit_call_abs(e, reinterpret_cast<void*>(mem_resolve));
-    // MOV R14, RAX  (REX.W+B, 89 /r, ModRM 11 000 110)
-    e.emit8(0x49); e.emit8(0x89); e.emit8(0xC6);
+    x64::mov(e, x64::R14, x64::RAX);
     emit_load_all_gp(e);
     emit_restore_flags(e);
     if (done) emit_patch_rel32(e, done);
@@ -1097,22 +1090,18 @@ inline void emit_split_access_r14(Emitter& e, GuestAccess a) {
     emit_ccall_arg1_pa(e);
     emit_ccall_arg2_imm(e, access);
     emit_call_abs(e, reinterpret_cast<void*>(mem_access_split));
-    // CMP DWORD [R13 + stop_reason], 0 ; JE ok
-    e.emit8(REX_B); e.emit8(0x83); e.emit8(0x7D);
-    e.emit8(CTX_STOP_REASON); e.emit8(0x00);
+    // JE ok unless the helper reported a #PF.
+    x64::cmp_dword(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, stop_reason)), 0);
     e.emit8(0x74);
     uint8_t* ok = e.cur();
     e.emit8(0x00);
     // #PF: report the faulting instruction and leave the trace.
-    e.emit8(REX_B); e.emit8(0xC7); e.emit8(0x45);   // MOV DWORD [R13+next_eip], imm32
-    e.emit8(CTX_NEXT_EIP);
-    e.emit32(e.fault_eip);
+    x64::mov_imm32(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, next_eip)), e.fault_eip);
     emit_load_all_gp(e);
     emit_restore_flags(e);
-    e.emit8(0xC3);
+    x64::ret(e);
     *ok = (uint8_t)(e.cur() - ok - 1);
-    // MOV R14, RAX
-    e.emit8(0x49); e.emit8(0x89); e.emit8(0xC6);
+    x64::mov(e, x64::R14, x64::RAX);
     emit_load_all_gp(e);
     emit_restore_flags(e);
 }
@@ -1179,10 +1168,7 @@ inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
 // Call mem_commit() if a bounce-buffer store is outstanding.
 inline void emit_commit_check(Emitter& e) {
     emit_park_flags(e);
-    // CMP BYTE [R13 + disp32], 0  (41 80 /7 disp32 ib)
-    e.emit8(REX_B); e.emit8(0x80); e.emit8(0xBD);
-    e.emit32((uint32_t)offsetof(GuestContext, bounce_pending));
-    e.emit8(0x00);
+    x64::cmp_byte(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, bounce_pending)), 0);
     uint8_t* commit = emit_jcc32(e, 0x5);  // JNE
     emit_unpark_flags(e);
     uint8_t* done = emit_jmp32(e);
