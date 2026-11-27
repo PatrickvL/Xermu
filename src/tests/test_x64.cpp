@@ -149,6 +149,28 @@ int main() {
             expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_CALL &&
                    di.ops[0].reg.value == zreg64(a), "call r64", ca);
 
+            Sink jr; x64::jmp(jr, x64::Gpr{a, true});
+            di = decode(jr);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_JMP &&
+                   di.ops[0].reg.value == zreg64(a), "jmp r64", jr);
+            Sink in; x64::inc(in, ra);
+            di = decode(in);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_INC && di.ops[0].reg.value == zreg(ra), "inc r", in);
+            Sink de; x64::dec(de, ra);
+            di = decode(de);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_DEC && di.ops[0].reg.value == zreg(ra), "dec r", de);
+            Sink sl; x64::shl(sl, ra, 4);
+            di = decode(sl);
+            expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_SHL && di.ops[0].reg.value == zreg(ra) &&
+                   di.ops[1].imm.value.u == 4, "shl r,imm", sl);
+            for (x64::Reg b : ALL) {
+                Sink te; x64::test(te, ra, x64::Gpr{b, wide});
+                di = decode(te);
+                const bool regs = (di.ops[0].reg.value == zreg(ra) && di.ops[1].reg.value == zreg(x64::Gpr{b, wide})) ||
+                                  (di.ops[1].reg.value == zreg(ra) && di.ops[0].reg.value == zreg(x64::Gpr{b, wide}));
+                expect(di.ok && di.insn.mnemonic == ZYDIS_MNEMONIC_TEST && regs, "test r,r", te);
+            }
+
             Sink sh; x64::shr(sh, ra, 12);
             Decoded d = decode(sh);
             expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_SHR && d.ops[0].reg.value == zreg(ra) &&
@@ -195,6 +217,38 @@ int main() {
         expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_MOV && mem_matches(d.ops[0], m) &&
                d.ops[0].size == 32 && uint32_t(d.ops[1].imm.value.u) == 0xDEADBEEF, "mov [m],imm32", c);
     }
+
+    static const ZydisRegister byte_regs[16] = {
+        ZYDIS_REGISTER_AL, ZYDIS_REGISTER_CL, ZYDIS_REGISTER_DL, ZYDIS_REGISTER_BL,
+        ZYDIS_REGISTER_SPL, ZYDIS_REGISTER_BPL, ZYDIS_REGISTER_SIL, ZYDIS_REGISTER_DIL,
+        ZYDIS_REGISTER_R8B, ZYDIS_REGISTER_R9B, ZYDIS_REGISTER_R10B, ZYDIS_REGISTER_R11B,
+        ZYDIS_REGISTER_R12B, ZYDIS_REGISTER_R13B, ZYDIS_REGISTER_R14B, ZYDIS_REGISTER_R15B };
+    for (int r = 0; r < 16; ++r)
+        for (const x64::Mem& m : mems) {
+            Sink b; x64::mov_byte(b, m, x64::Gpr{ALL[r], false});
+            Decoded d = decode(b);
+            expect(d.ok && d.insn.mnemonic == ZYDIS_MNEMONIC_MOV && mem_matches(d.ops[0], m) &&
+                   d.ops[0].size == 8 && d.ops[1].reg.value == byte_regs[r], "mov byte [m],r8", b);
+        }
+    for (int c = 0; c < 16; ++c) {
+        static const ZydisMnemonic jcc[16] = {
+            ZYDIS_MNEMONIC_JO, ZYDIS_MNEMONIC_JNO, ZYDIS_MNEMONIC_JB, ZYDIS_MNEMONIC_JNB,
+            ZYDIS_MNEMONIC_JZ, ZYDIS_MNEMONIC_JNZ, ZYDIS_MNEMONIC_JBE, ZYDIS_MNEMONIC_JNBE,
+            ZYDIS_MNEMONIC_JS, ZYDIS_MNEMONIC_JNS, ZYDIS_MNEMONIC_JP, ZYDIS_MNEMONIC_JNP,
+            ZYDIS_MNEMONIC_JL, ZYDIS_MNEMONIC_JNL, ZYDIS_MNEMONIC_JLE, ZYDIS_MNEMONIC_JNLE };
+        Sink j32; x64::jcc32(j32, x64::Cond(c), 0x1234);
+        Decoded d = decode(j32);
+        expect(d.ok && d.insn.mnemonic == jcc[c] && d.ops[0].imm.value.s == 0x1234, "jcc rel32", j32);
+        Sink j8; x64::jcc8(j8, x64::Cond(c), -5);
+        d = decode(j8);
+        expect(d.ok && d.insn.mnemonic == jcc[c] && d.ops[0].imm.value.s == -5, "jcc rel8", j8);
+    }
+    Sink jm; x64::jmp32(jm, -100);
+    Decoded dj = decode(jm);
+    expect(dj.ok && dj.insn.mnemonic == ZYDIS_MNEMONIC_JMP && dj.ops[0].imm.value.s == -100, "jmp rel32", jm);
+    Sink jc; x64::jrcxz(jc, 7);
+    dj = decode(jc);
+    expect(dj.ok && dj.insn.mnemonic == ZYDIS_MNEMONIC_JRCXZ && dj.ops[0].imm.value.s == 7, "jrcxz", jc);
 
     std::printf("x64 encoder: %d checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;

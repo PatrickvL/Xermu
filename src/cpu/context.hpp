@@ -160,6 +160,11 @@ struct alignas(16) GuestContext {
     // [mem], POP [mem]); the accesses may call C, which clobbers R8-R11.
     uint32_t  scratch = 0;
 
+    // RSP just before JIT code's last CALL into C (emit_call_abs): the
+    // return address into the trace is at [jit_call_rsp - 8].  Lets the
+    // fault handler attribute a fault in a C helper to the calling trace.
+    uint64_t  jit_call_rsp = 0;
+
     // Indirect branch cache (generic machines): dynamic exits (RET, JMP/CALL
     // through a register or memory) jump to `indirect_exit`, which looks the
     // target up in `ibtc` and jumps straight to its trace.

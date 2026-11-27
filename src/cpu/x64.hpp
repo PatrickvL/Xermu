@@ -65,6 +65,9 @@ inline Mem mem_index(Gpr index, uint8_t scale, int32_t disp) {  // no base
     return Mem{Reg::rbp, true, index.reg, scale, disp, false};
 }
 
+// Condition codes (Jcc/SETcc/CMOVcc low nibble).
+enum class Cond : uint8_t { o, no, b, ae, e, ne, be, a, s, ns, p, np, l, ge, le, g };
+
 // ALU operations of the 81/83 /n group.
 enum class Alu : uint8_t { add = 0, or_ = 1, adc = 2, sbb = 3, and_ = 4, sub = 5, xor_ = 6, cmp = 7 };
 
@@ -199,6 +202,23 @@ template <class Sink> void shr(Sink& s, Gpr dst, uint8_t count) {        // C1 /
     detail::op_rr(s, dst.wide, 0xC1, 5, dst.code());
     s.emit8(count);
 }
+template <class Sink> void shl(Sink& s, Gpr dst, uint8_t count) {        // C1 /4 ib
+    detail::op_rr(s, dst.wide, 0xC1, 4, dst.code());
+    s.emit8(count);
+}
+template <class Sink> void inc(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 0, r.code()); }  // FF /0
+template <class Sink> void dec(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 1, r.code()); }  // FF /1
+template <class Sink> void test(Sink& s, Gpr a, Gpr b) {                  // 85 /r
+    detail::op_rr(s, a.wide, 0x85, b.code(), a.code());
+}
+// MOV byte [mem], r8: the low byte of `src` (with a REX prefix for codes 4-7,
+// i.e. SPL/BPL/SIL/DIL rather than AH..BH).
+template <class Sink> void mov_byte(Sink& s, const Mem& dst, Gpr src) {   // 88 /r
+    detail::rex(s, false, src.code(), dst.has_index ? static_cast<uint8_t>(dst.index) : 0,
+                dst.has_base ? static_cast<uint8_t>(dst.base) : 0, src.code() >= 4);
+    s.emit8(0x88);
+    detail::modrm_mem(s, src.code(), dst);
+}
 
 // ---- stack and calls ------------------------------------------------------------
 
@@ -213,6 +233,19 @@ template <class Sink> void pop(Sink& s, Gpr r) {                   // 58+r (64-b
 template <class Sink> void call(Sink& s, Gpr target) {             // FF /2
     detail::op_rr(s, false, 0xFF, 2, target.code());
 }
+template <class Sink> void jmp(Sink& s, Gpr target) {              // FF /4
+    detail::op_rr(s, false, 0xFF, 4, target.code());
+}
+// Relative jumps; the displacement is usually patched once the target is
+// known (Emitter::patch_rel32, or a rel8 byte).
+template <class Sink> void jmp32(Sink& s, int32_t rel = 0) { s.emit8(0xE9); s.emit32(uint32_t(rel)); }
+template <class Sink> void jcc32(Sink& s, Cond c, int32_t rel = 0) {
+    s.emit8(0x0F); s.emit8(uint8_t(0x80 | static_cast<uint8_t>(c))); s.emit32(uint32_t(rel));
+}
+template <class Sink> void jcc8(Sink& s, Cond c, int8_t rel = 0) {
+    s.emit8(uint8_t(0x70 | static_cast<uint8_t>(c))); s.emit8(uint8_t(rel));
+}
+template <class Sink> void jrcxz(Sink& s, int8_t rel = 0) { s.emit8(0xE3); s.emit8(uint8_t(rel)); }
 template <class Sink> void pushfq(Sink& s) { s.emit8(0x9C); }
 template <class Sink> void popfq(Sink& s)  { s.emit8(0x9D); }
 

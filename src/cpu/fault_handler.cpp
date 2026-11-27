@@ -207,13 +207,20 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             // A store into the trace that is running: let the store complete,
             // then leave the trace so the modified code is translated anew.
             // A store made by a C helper (handler-mode commit, REP MOVS, ...)
-            // is attributed to the JIT code that called it: the innermost
-            // code-cache return address on the stack.  Only traces this write
+            // is attributed to the JIT code that called it.  Only traces this write
             // just invalidated are patched, so a stray match is harmless.
             auto* store_rip = (const uint8_t*)(uintptr_t)regs.rip;
             if (!exec->cc.contains(store_rip)) {
-                const auto* stack = reinterpret_cast<const uint64_t*>(regs.gpr[4]);
                 store_rip = nullptr;
+                // The C call made by emit_call_abs: exact.
+                if (const uint64_t rsp = exec->ctx.jit_call_rsp) {
+                    const uint8_t* ret;
+                    std::memcpy(&ret, reinterpret_cast<const void*>(rsp - 8), sizeof ret);
+                    if (exec->cc.contains(ret) && find_trace(*exec, ret)) store_rip = ret - 1;
+                }
+                // Otherwise (shared MMIO stubs) the nearest code-cache return
+                // address on the stack.
+                const auto* stack = reinterpret_cast<const uint64_t*>(regs.gpr[4]);
                 for (int i = 0; i < 128 && !store_rip; ++i) {
                     auto* p = reinterpret_cast<const uint8_t*>(stack[i]);
                     if (exec->cc.contains(p) && find_trace(*exec, p)) store_rip = p - 1;
@@ -229,7 +236,8 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     // Step 2: Is the faulting RIP within our code cache?
     auto rip = (uint8_t*)(uintptr_t)regs.rip;
     if (!exec->cc.contains(rip)) {
-        auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
+        // Not JIT code: R13 is not necessarily the context; use the owner's.
+        const GuestContext* gctx = &exec->ctx;
         xlog::print(xlog::Level::error, "[fault] AV in fastmem but RIP=%p outside code cache, PA=0x%08X write=%d\n",
                 (void*)rip, guest_pa, (int)info.is_write);
         if (gctx) {

@@ -297,14 +297,13 @@ inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
         const uint32_t budget = (uint32_t)offsetof(GuestContext, link_budget);
         x64::mov(e, x64::R9, x64::RCX);
         x64::mov(e, x64::ECX, x64::mem(x64::R13, budget));
-        e.emit8(0xE3); out = e.cur(); e.emit8(0);                  // JRCXZ out
+        x64::jrcxz(e); out = e.cur() - 1;                          // JRCXZ out
         x64::lea(e, x64::ECX, x64::mem(x64::RCX, -1));
         x64::mov(e, x64::mem(x64::R13, budget), x64::ECX);
         x64::mov(e, x64::RCX, x64::R9);
     }
-    e.emit8(0xE9);
-    uint8_t* patch_site = e.cur();
-    e.emit32(0);  // rel32 = 0 -> falls through to the fallback exit
+    x64::jmp32(e);  // rel32 = 0 -> falls through to the fallback exit
+    uint8_t* patch_site = e.cur() - 4;
     if (budgeted) {
         *out = (uint8_t)(e.cur() - out - 1);
         x64::mov(e, x64::RCX, x64::R9);                            // out:
@@ -319,7 +318,7 @@ inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
     // Fallback exit path
     emit_save_all_gp(e);
     emit_write_next_eip_imm(e, next_eip);
-    e.emit8(0xC3); // RET
+    x64::ret(e);
     return patch_site;
 }
 
@@ -328,10 +327,10 @@ inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
 // jumps straight to the target's trace if it is cached, else RET.
 inline void emit_exit_dynamic(Emitter& e) {
     if (e.indirect_exit) {
-        e.emit8(0xE9);
-        Emitter::patch_rel32(e.reserve_rel32(), e.indirect_exit);
+        x64::jmp32(e);
+        Emitter::patch_rel32(e.cur() - 4, e.indirect_exit);
     } else {
-        e.emit8(0xC3);
+        x64::ret(e);
     }
 }
 
@@ -357,21 +356,20 @@ inline void emit_epilog_conditional(Emitter& e,
     // Save regs first (MOV does not affect EFLAGS — condition still valid).
     emit_save_all_gp(e);
 
-    // Near Jcc: 0F (jcc_short + 0x10) rel32
-    e.emit8(0x0F);
-    e.emit8(uint8_t(jcc_short + 0x10u));
-    uint8_t* taken_site = e.reserve_rel32();
+    // Near Jcc with the condition of the guest's short Jcc (0x70 + cc)
+    x64::jcc32(e, x64::Cond(jcc_short & 0xF));
+    uint8_t* taken_site = e.cur() - 4;
 
     // Fallthrough path: linkable JMP + fallback exit
     uint8_t* ft_patch = emit_link_slot(e, fallthrough_eip);
     emit_write_next_eip_imm(e, fallthrough_eip);
-    e.emit8(0xC3);
+    x64::ret(e);
 
     // Taken path: linkable JMP + fallback exit
     Emitter::patch_rel32(taken_site, e.cur());
     uint8_t* tk_patch = emit_link_slot(e, taken_eip);
     emit_write_next_eip_imm(e, taken_eip);
-    e.emit8(0xC3);
+    x64::ret(e);
 
     if (out_ft_patch) *out_ft_patch = ft_patch;
     if (out_tk_patch) *out_tk_patch = tk_patch;
@@ -545,7 +543,7 @@ inline int64_t emit_rewrite_mem_to_fastmem(Emitter& e,
 
 // JMP rel32
 inline uint8_t* emit_jmp_fwd(Emitter& e) {
-    e.emit8(0xE9); return e.reserve_rel32();
+    x64::jmp32(e); return e.cur() - 4;
 }
 
 // ---------------------------------------------------------------------------
@@ -659,6 +657,7 @@ inline void emit_call_abs(Emitter& e, const void* target) {
     x64::alu(e, x64::Alu::sub, x64::RSP, 0x20);  // shadow space
 #endif
     x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)target);
+    x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_call_rsp)), x64::RSP);
     x64::call(e, x64::RAX);
 #ifdef _WIN32
     x64::alu(e, x64::Alu::add, x64::RSP, 0x20);
@@ -667,16 +666,9 @@ inline void emit_call_abs(Emitter& e, const void* target) {
 }
 
 // ---------------------------------------------------------------------------
-// Sub/Add DWORD PTR [R13 + offset], imm8 — flag-preserving.
-//
-// Real x86 PUSH/POP/CALL/RET do NOT modify flags, but the host ADD/SUB we
-// use to adjust ctx->gp[ESP] would clobber host RFLAGS (which carry the
-// guest flags during trace execution).  Bracket the arithmetic with
-// PUSHFQ/POPFQ so guest EFLAGS is preserved exactly.
-//
-//   REX.B=1: 0x41, 0x83, ModRM, disp8, imm8
-//   ModRM for SUB: mod=01 reg=5(SUB) rm=5(R13&7) = 01_101_101 = 0x6D
-//   ModRM for ADD: mod=01 reg=0(ADD) rm=5(R13&7) = 01_000_101 = 0x45
+// Guest ESP adjustment.  Real PUSH/POP/CALL/RET leave the flags alone, and
+// the guest flags live in host RFLAGS, so this uses MOV/LEA rather than
+// ADD/SUB.
 // ---------------------------------------------------------------------------
 
 // ctx->gp[ESP] += delta without touching the guest flags (LEA; R9 is
@@ -795,32 +787,21 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
     // Check for fault: translate_va_jit sets ctx->stop_reason on failure.
     // We cannot use the return value (~0u) as sentinel because PA 0xFFFFFFFF
     // is a legitimate MMIO address returned by page table walks.
-    // CMP DWORD [R13 + stop_reason], 0  (StopReason::none)
-    //   REX.B=0x41, 83 /7 (CMP r/m32,imm8), ModRM=01_111_101 (mod=01,reg=7,rm=5=R13), disp8, imm8
-    e.emit8(REX_B); e.emit8(0x83); e.emit8(0x7D);
-    e.emit8(CTX_STOP_REASON); e.emit8(0x00);
-    // JE +N (skip fault handler — stop_reason == StopReason::none means success)
-    e.emit8(0x74);
-    uint8_t* skip = e.cur();
-    e.emit8(0x00); // placeholder
+    x64::cmp_dword(e, x64::mem(x64::R13, CTX_STOP_REASON), 0);   // StopReason::none?
+    x64::jcc8(e, x64::Cond::e);
+    uint8_t* skip = e.cur() - 1;
 
     // Fault path: stop_reason + CR2 already set by translate_va_jit.
-    // Store fault_eip as the guest EIP for the run loop's #PF delivery.
-    // MOV DWORD [R13 + next_eip], fault_eip
-    e.emit8(REX_B); e.emit8(0xC7); e.emit8(0x45);
-    e.emit8(CTX_NEXT_EIP);
-    e.emit32(fault_eip);
-    // Restore GP regs + RFLAGS, then RET (clean stack: only the flags slot)
+    // Store fault_eip as the guest EIP for the run loop's #PF delivery,
+    // restore GP regs + RFLAGS, then RET (clean stack: only the flags slot).
+    x64::mov_imm32(e, x64::mem(x64::R13, CTX_NEXT_EIP), fault_eip);
     emit_load_all_gp(e);
     emit_restore_flags(e);
-    e.emit8(0xC3); // RET
-
-    // Patch the JE skip target
+    x64::ret(e);
     *skip = (uint8_t)(e.cur() - skip - 1);
 
     // Normal path: R14D = EAX (PA)
-    // MOV R14D, EAX
-    e.emit8(REX_B); e.emit8(0x89); e.emit8(0xC6);
+    x64::mov(e, x64::R14d, x64::EAX);
     emit_load_all_gp(e);
     // Restore guest RFLAGS (preserved across C call)
     emit_restore_flags(e);
@@ -930,12 +911,10 @@ inline void emit_unpark_flags(Emitter& e) {
 
 // Jcc rel32 / JMP rel32 with the rel32 patched later by emit_patch_rel32.
 inline uint8_t* emit_jcc32(Emitter& e, uint8_t cc) {
-    e.emit8(0x0F); e.emit8(uint8_t(0x80 | cc));
-    uint8_t* rel = e.cur(); e.emit32(0); return rel;
+    x64::jcc32(e, x64::Cond(cc)); return e.cur() - 4;
 }
 inline uint8_t* emit_jmp32(Emitter& e) {
-    e.emit8(0xE9);
-    uint8_t* rel = e.cur(); e.emit32(0); return rel;
+    x64::jmp32(e); return e.cur() - 4;
 }
 inline void emit_patch_rel32(Emitter& e, uint8_t* rel) {
     int32_t d = (int32_t)(e.cur() - (rel + 4));
@@ -989,9 +968,8 @@ inline void emit_split_access_r14(Emitter& e, GuestAccess a) {
     emit_call_abs(e, reinterpret_cast<void*>(mem_access_split));
     // JE ok unless the helper reported a #PF.
     x64::cmp_dword(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, stop_reason)), 0);
-    e.emit8(0x74);
-    uint8_t* ok = e.cur();
-    e.emit8(0x00);
+    x64::jcc8(e, x64::Cond::e);
+    uint8_t* ok = e.cur() - 1;
     // #PF: report the faulting instruction and leave the trace.
     x64::mov_imm32(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, next_eip)), e.fault_eip);
     emit_load_all_gp(e);
@@ -1107,18 +1085,15 @@ inline bool emit_clean_insn(Emitter& e,
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
         uint8_t enc = 0;
         if (reg32_enc(ops[0].reg.value, enc)) {
-            // FF /0  ModRM = 11_000_enc
-            e.emit8(0xFF);
-            e.emit8(uint8_t(0xC0u | enc));
+            x64::inc(e, x64::Gpr{x64::Reg(enc), false});        // FF /0
             return true;
         }
         // 16-bit form: 0x66 prefix + same encoding
         ZydisRegister r16 = ops[0].reg.value;
         if (r16 >= ZYDIS_REGISTER_AX && r16 <= ZYDIS_REGISTER_DI) {
             enc = (uint8_t)(r16 - ZYDIS_REGISTER_AX);
-            e.emit8(0x66); // operand-size prefix
-            e.emit8(0xFF);
-            e.emit8(uint8_t(0xC0u | enc));
+            e.emit8(0x66);                                    // operand size: 16 bits
+            x64::inc(e, x64::Gpr{x64::Reg(enc), false});
             return true;
         }
     }
@@ -1129,18 +1104,15 @@ inline bool emit_clean_insn(Emitter& e,
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
         uint8_t enc = 0;
         if (reg32_enc(ops[0].reg.value, enc)) {
-            // FF /1  ModRM = 11_001_enc
-            e.emit8(0xFF);
-            e.emit8(uint8_t(0xC8u | enc));
+            x64::dec(e, x64::Gpr{x64::Reg(enc), false});        // FF /1
             return true;
         }
         // 16-bit form: 0x66 prefix + same encoding
         ZydisRegister r16 = ops[0].reg.value;
         if (r16 >= ZYDIS_REGISTER_AX && r16 <= ZYDIS_REGISTER_DI) {
             enc = (uint8_t)(r16 - ZYDIS_REGISTER_AX);
-            e.emit8(0x66); // operand-size prefix
-            e.emit8(0xFF);
-            e.emit8(uint8_t(0xC8u | enc));
+            e.emit8(0x66);                                    // operand size: 16 bits
+            x64::dec(e, x64::Gpr{x64::Reg(enc), false});
             return true;
         }
     }
