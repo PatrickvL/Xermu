@@ -30,6 +30,7 @@ struct Emitter {
     uint8_t* split_store_jump = nullptr;
     size_t   split_store_op   = 0;
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
+    uint8_t* indirect_exit = nullptr;  // indirect branch cache stub, or null
 
     // Pending link slots collected during trace emission.
     // Transferred to the Trace after building.
@@ -322,11 +323,22 @@ inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
     return patch_site;
 }
 
+// Leave the trace for the target in ctx->next_eip (guest registers saved
+// and still live): through the indirect branch cache when available, which
+// jumps straight to the target's trace if it is cached, else RET.
+inline void emit_exit_dynamic(Emitter& e) {
+    if (e.indirect_exit) {
+        e.emit8(0xE9);
+        Emitter::patch_rel32(e.reserve_rel32(), e.indirect_exit);
+    } else {
+        e.emit8(0xC3);
+    }
+}
+
 inline void emit_epilog_dynamic(Emitter& e, uint8_t eip_gp_idx) {
-    // Dynamic targets cannot be linked.
     emit_save_all_gp(e);
     emit_write_next_eip_gpreg(e, eip_gp_idx);
-    e.emit8(0xC3); // RET
+    emit_exit_dynamic(e);
 }
 
 // ---------------------------------------------------------------------------

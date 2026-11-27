@@ -411,6 +411,8 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     const bool mem_handlers     = c.mem_handlers;
     const bool link_back_edges  = c.link_back_edges;
     const bool xbox_aliases     = c.xbox_aliases;
+    GuestContext::IbtcEntry* const ibtc = c.ibtc;
+    uint8_t* const indirect_exit = c.indirect_exit;
 
     exec.flush_translations();  // also lifts the code-page protection
     std::memcpy(&c, cpu_state->state.data(), sizeof(GuestContext));
@@ -421,6 +423,8 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     c.mem_handlers    = mem_handlers;
     c.link_back_edges = link_back_edges;
     c.xbox_aliases    = xbox_aliases;
+    c.ibtc            = ibtc;
+    c.indirect_exit   = indirect_exit;
     c.bounce_pending  = false;
     c.stop_reason     = STOP_NONE;
     std::memcpy(exec.ram, ram_state->ram.data(), ram_size);

@@ -216,6 +216,13 @@ the next device tick) and counts the iterations as dispatched traces, so ticks,
 interrupts and `request_exit` stay on schedule.  On an Xbox the spin heuristics
 need loops to come back to the run loop, so loops are not linked there.
 
+Exits whose target is only known at run time (RET, JMP/CALL through a
+register or memory) jump to a shared stub that looks the target up in a
+4096-entry indirect branch cache (`GuestContext::ibtc`, indexed by the low EIP
+bits and filled by the run loop) and jumps straight to the cached trace.  It
+uses the same budget, so it is also limited to generic machines.  Every
+invalidation, unlink or translation reset clears the cache.
+
 ### 2.8 Faults
 
 `fault::handle()` is platform-neutral and works on a register snapshot; thin

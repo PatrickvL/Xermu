@@ -138,6 +138,8 @@ struct Executor {
     // Traces whose guest code lies on each physical RAM page (by page
     // number), for invalidation when the page is written.
     std::vector<std::vector<Trace*>> page_traces_;
+    std::vector<GuestContext::IbtcEntry> ibtc_;  // see GuestContext::ibtc
+    void ibtc_clear();
     TraceBuilder   builder;
     SoftTlb        tlb;              // Software TLB for VA→PA (when CR0.PG=1)
     MmioHelpers    mmio_helpers;     // pre-generated MMIO slow-path helpers

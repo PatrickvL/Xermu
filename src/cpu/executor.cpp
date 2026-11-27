@@ -185,8 +185,12 @@ bool Executor::init(MmioMap* mmio) {
 
     // Pre-generate shared MMIO slow-path helpers into the helper page.
     generate_mmio_helpers(cc.helper_page, HELPER_PAGE_BYTES, mmio_helpers);
+    ibtc_.resize(GuestContext::IBTC_SIZE);
+    ibtc_clear();
 
     ctx = GuestContext{};
+    ctx.ibtc          = ibtc_.data();
+    ctx.indirect_exit = mmio_helpers.indirect_exit;
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;
     ctx.mmio         = mmio;
     ctx.ram_size     = ram_size;
@@ -305,7 +309,10 @@ void Executor::invalidate_code_page(uint32_t pa) {
         }
         list.clear();
     }
-    if (!gone.empty()) unlink_targets(gone);
+    if (!gone.empty()) {
+        unlink_targets(gone);
+        ibtc_clear();
+    }
 }
 
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
@@ -325,7 +332,14 @@ void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
     }
 }
 
+// An entry matches only an EIP whose low bits equal its index; these never do.
+void Executor::ibtc_clear() {
+    for (uint32_t i = 0; i < ibtc_.size(); ++i)
+        ibtc_[i] = { (i + 1) & (GuestContext::IBTC_SIZE - 1) ? i + 1 : GuestContext::IBTC_SIZE, 0, nullptr };
+}
+
 void Executor::reset_translations() {
+    ibtc_clear();
     tcache.clear();
     cc.reset();
     arena.reset();
@@ -333,6 +347,7 @@ void Executor::reset_translations() {
 }
 
 void Executor::unlink_all() {
+    ibtc_clear();
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& t = arena.pool[i];
         for (int j = 0; j < t.num_links; ++j) {
@@ -353,7 +368,10 @@ void Executor::unlink_virtual_page(uint32_t va) {
     std::vector<uint32_t> eips;
     for (Trace* t : pt->slots)
         if (t && t->valid && (t->guest_eip >> 12) == (va >> 12)) eips.push_back(t->guest_eip);
-    if (!eips.empty()) unlink_targets(eips);
+    if (!eips.empty()) {
+        unlink_targets(eips);
+        ibtc_clear();
+    }
 }
 
 bool Executor::mapping_current(const Trace* t) const {
@@ -1035,6 +1053,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (t && t->code_pa != code_pa) {
             t->valid = false;
             unlink_targets({ eip });
+            ibtc_clear();
             t = nullptr;
         }
 
@@ -1112,6 +1131,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             tcache.insert(t);
             // Track (and write-protect) its code pages for SMC detection.
             register_trace_code(t, code_pa);
+        }
+
+        // Indirect branch cache: dynamic exits to this EIP may now jump here
+        // directly (the mapping was just checked).
+        if (ctx.link_back_edges) {
+            GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
+            ent.eip  = eip;
+            ent.host = t->host_code;
         }
 
         // Block linking: eagerly link this trace's exits to existing targets,

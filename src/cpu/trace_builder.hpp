@@ -96,6 +96,7 @@ struct MmioHelpers {
     uint8_t* write_imm_tails[3]  = {};  // [size_idx]  (thunks JMP here)
     uint8_t* read_ext_entries[2] = {};  // [size_idx]  MOVZX/MOVSX (thunks JMP here)
     uint8_t* exception_exit      = nullptr;  // save_all_gp + RET — VEH redirects here
+    uint8_t* indirect_exit       = nullptr;  // indirect branch cache lookup (see context.hpp)
 
     uint8_t* lookup_read(uint8_t reg_enc, uint8_t size_bytes) const {
         int si = (size_bytes <= 1) ? 0 : (size_bytes == 2) ? 1 : 2;

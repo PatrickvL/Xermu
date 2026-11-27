@@ -159,6 +159,14 @@ struct alignas(16) GuestContext {
     // [mem], POP [mem]); the accesses may call C, which clobbers R8-R11.
     uint32_t  scratch = 0;
 
+    // Indirect branch cache (generic machines): dynamic exits (RET, JMP/CALL
+    // through a register or memory) jump to `indirect_exit`, which looks the
+    // target up in `ibtc` and jumps straight to its trace.
+    struct IbtcEntry { uint32_t eip; uint32_t pad; const uint8_t* host; };
+    static constexpr uint32_t IBTC_SIZE = 4096;  // indexed by eip & (size-1)
+    IbtcEntry* ibtc          = nullptr;
+    uint8_t*   indirect_exit = nullptr;
+
     // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
     // mem_resolve() fills it from MMIO before a read, mem_commit() writes it
     // back after a write.

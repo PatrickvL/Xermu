@@ -1107,7 +1107,7 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
                 e.emit8(0x41); e.emit8(0x89); e.emit8(0x45); e.emit8(CTX_NEXT_EIP);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
-                e.emit8(0xC3); // RET
+                emit_exit_dynamic(e);
                 return;
             }
         }
@@ -1170,7 +1170,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
                 e.emit8(0x41); e.emit8(0x89); e.emit8(0x45); e.emit8(CTX_NEXT_EIP);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
-                e.emit8(0xC3); // RET
+                emit_exit_dynamic(e);
                 return;
             }
         }
@@ -1215,7 +1215,7 @@ void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
     // The trampoline will re-save it, but now it will see the correct value.
     emit_load_gp(e, GP_EAX, gp_offset(GP_EAX));
 
-    e.emit8(0xC3); // RET â†’ trampoline
+    emit_exit_dynamic(e);  // to the cache or the trampoline
 }
 
 // ---------------------------------------------------------------------------
@@ -1356,6 +1356,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.mem_handlers = ctx->mem_handlers;
     e.link_back_edges = ctx->link_back_edges;
+    // Without loop linking (Xbox spin heuristics) the budget is 0: no use.
+    e.indirect_exit   = ctx->link_back_edges ? ctx->indirect_exit : nullptr;
     e.trace_eip    = guest_eip;
     e.ram_size     = ctx->ram_size;
     const uint8_t* pc        = code;
@@ -1864,6 +1866,52 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
         out.exception_exit = e.cur();
         emit_save_all_gp(e);
         e.emit8(0xC3); // RET
+    }
+
+    // Indirect branch cache lookup.  Entered by JMP from a dynamic exit with
+    // the guest registers saved to ctx (and still live), the target in
+    // ctx->next_eip and the guest flags in RFLAGS.  Takes a cached target
+    // while the link budget lasts and no stop is pending:
+    //     mov ecx, [r13+link_budget] ; jrcxz ret
+    //     lahf ; seto al ; mov r11d, eax           ; park the flags
+    //     mov edx, [r13+next_eip] ; mov r9d, edx
+    //     and r9d, IBTC_SIZE-1 ; shl r9d, 4 ; mov r10, [r13+ibtc]
+    //     cmp [r10+r9], edx ; jne miss
+    //     cmp dword [r13+stop_reason], 0 ; jne miss
+    //     lea ecx, [rcx-1] ; mov [r13+link_budget], ecx
+    //     mov r10, [r10+r9+8]
+    //     mov eax, r11d ; add al, 0x7F ; sahf ; <load guest regs> ; jmp r10
+    //   miss: mov eax, r11d ; add al, 0x7F ; sahf
+    //   ret:  <load guest regs> ; ret
+    {
+        using namespace x64;
+        static_assert(sizeof(GuestContext::IbtcEntry) == 16);
+        out.indirect_exit = e.cur();
+        mov(e, ECX, mem(R13, offsetof(GuestContext, link_budget)));
+        e.emit8(0xE3); uint8_t* to_ret = e.cur(); e.emit8(0);        // JRCXZ ret
+        lahf(e); seto_al(e);
+        mov(e, R11d, EAX);
+        mov(e, EDX, mem(R13, CTX_NEXT_EIP));
+        mov(e, R9d, EDX);
+        and_(e, R9d, int32_t(GuestContext::IBTC_SIZE - 1));
+        e.emit8(0x41); e.emit8(0xC1); e.emit8(0xE1); e.emit8(4);     // SHL R9D, 4
+        mov(e, R10, mem(R13, offsetof(GuestContext, ibtc)));
+        cmp(e, EDX, mem(R10, R9, 1));
+        e.emit8(0x75); uint8_t* miss1 = e.cur(); e.emit8(0);         // JNE miss
+        cmp_dword(e, mem(R13, offsetof(GuestContext, stop_reason)), 0);
+        e.emit8(0x75); uint8_t* miss2 = e.cur(); e.emit8(0);         // JNE miss
+        lea(e, ECX, mem(RCX, -1));
+        mov(e, mem(R13, offsetof(GuestContext, link_budget)), ECX);
+        mov(e, R10, mem(R10, R9, 1, 8));
+        mov(e, EAX, R11d); add_al(e, 0x7F); sahf(e);
+        emit_load_all_gp(e);
+        e.emit8(0x41); e.emit8(0xFF); e.emit8(0xE2);                 // JMP R10
+        *miss1 = uint8_t(e.cur() - miss1 - 1);
+        *miss2 = uint8_t(e.cur() - miss2 - 1);
+        mov(e, EAX, R11d); add_al(e, 0x7F); sahf(e);
+        *to_ret = uint8_t(e.cur() - to_ret - 1);
+        emit_load_all_gp(e);
+        e.emit8(0xC3);
     }
 
     xlog::print(xlog::Level::debug, "[mmio] generated %zu bytes of helpers in %zu-byte page\n",
