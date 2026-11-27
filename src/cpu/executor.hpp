@@ -8,8 +8,15 @@
 #include <cstdint>
 #include <cstddef>
 
-// Maximum guest RAM: 128 MB (e.g. Xbox devkit had 128 MB, retail 64 MB).
+// Default guest RAM size, and the RAM size the Xbox code assumes: 128 MB
+// (Xbox devkit; retail units had 64 MB).  Executor::ram_size selects the
+// size actually used.
 static constexpr uint32_t GUEST_RAM_SIZE = 128u * 1024u * 1024u;
+
+// Largest supported Executor::ram_size.  RAM sizes must be multiples of
+// 64 KB (the Windows allocation granularity used by the fastmem window).
+static constexpr uint32_t MAX_GUEST_RAM_SIZE = 256u * 1024u * 1024u;
+static constexpr uint32_t RAM_SIZE_GRANULE   = 0x10000u;
 
 // Xbox contiguous memory alias: PA 0x80000000 maps to the same physical
 // RAM as PA 0x00000000.  nboxkrnl's page tables reference this range.
@@ -26,22 +33,22 @@ static constexpr uint32_t WRITE_COMBINED_BASE = 0xF0000000u;
 // All other PAs unchanged.
 inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.xbox_aliases) return pa;
-    if (pa >= CONTIGUOUS_MEMORY_BASE && pa < CONTIGUOUS_MEMORY_BASE + GUEST_RAM_SIZE)
+    if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
-    if (pa >= WRITE_COMBINED_BASE && pa < WRITE_COMBINED_BASE + GUEST_RAM_SIZE)
+    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < ctx.ram_size)
         return pa - WRITE_COMBINED_BASE;
     return pa;
 }
 
 // True if [pa, pa + size) lies inside guest RAM.  Overflow-safe: guest
 // addresses near 4 GB must not wrap around into the check.
-inline bool in_ram(uint32_t pa, uint32_t size) {
-    return pa < GUEST_RAM_SIZE && size <= GUEST_RAM_SIZE - pa;
+inline bool in_ram(const GuestContext& ctx, uint32_t pa, uint32_t size) {
+    return pa < ctx.ram_size && size <= ctx.ram_size - pa;
 }
 
 // Bytes allocated past the end of guest RAM in MemoryMode::handlers, so that
-// a helper copying a few bytes after a `pa < GUEST_RAM_SIZE` check stays in
-// bounds (the fastmem window has its committed gap there).
+// a helper copying a few bytes after a `pa < ram_size` check stays in
+// bounds (in the fastmem window that range is either mapped or faults).
 static constexpr uint32_t RAM_TAIL_SLACK = 0x1000u;
 
 // Guest page geometry (4 KB pages, standard x86).
@@ -57,13 +64,6 @@ static constexpr uint32_t PDE_PS       = 0x80u;  // Page Size (4 MB when set)
 static constexpr uint32_t PDE_4MB_BASE = 0xFFC00000u;
 static constexpr uint32_t PDE_4MB_OFF  = 0x003FFFFFu;
 
-// Fastmem window: covers the full 4 GB guest physical address space.
-// RAM, MMIO pass-through pages, and device register arrays are committed
-// within this window.  Unmapped/protected pages fault via VEH.
-static constexpr uint64_t FASTMEM_4GB_SIZE = 0x100000000ULL; // 4 GB
-
-// 320 MB window size (fallback when 4 GB allocation fails on this host).
-static constexpr uint32_t FASTMEM_WINDOW_SIZE = 0x14000000u; // 320 MB
 
 // ---------------------------------------------------------------------------
 // I/O port dispatch — callbacks for IN/OUT handled by the executor.
@@ -106,14 +106,19 @@ enum class RunExit {
 struct Executor {
     // Configuration: set before init().
     MemoryMode     memory_mode = MemoryMode::fastmem;
+    // Guest RAM in bytes: a multiple of RAM_SIZE_GRANULE, at most
+    // MAX_GUEST_RAM_SIZE.
+    uint32_t       ram_size = GUEST_RAM_SIZE;
     // Xbox-specific behaviour: the physical RAM aliases at 0x80000000 and
     // 0xF0000000 in page walks, and the run loop's spin-loop heuristics
     // (fast-forwarding delay loops, yielding stale spins, burst ticks).
     bool           xbox = true;
 
     GuestContext   ctx {};
-    uint8_t*       ram  = nullptr;   // guest physical RAM [0 .. GUEST_RAM_SIZE)
-    platform::AliasedWindow fastmem_window;  // aliased fastmem (RAM + mirror)
+    uint8_t*       ram  = nullptr;   // guest physical RAM [0 .. ram_size)
+    platform::AliasedWindow fastmem_window;  // 4 GB fastmem window (RAM + aliases)
+
+    bool in_ram(uint32_t pa, uint32_t size) const { return ::in_ram(ctx, pa, size); }
 
     CodeCache      cc;
     TraceCache     tcache;
@@ -125,7 +130,7 @@ struct Executor {
     // Per-page bitmap: tracks which RAM pages are write-protected for SMC detection.
     // When a trace is built for a page, the page is marked read-only.
     // Writes to protected pages fault via VEH, which invalidates traces and unprotects.
-    static constexpr size_t CODE_PAGE_BITMAP_SIZE = GUEST_RAM_SIZE / 4096 / 8;
+    static constexpr size_t CODE_PAGE_BITMAP_SIZE = MAX_GUEST_RAM_SIZE / 4096 / 8;
     uint8_t code_page_bitmap[CODE_PAGE_BITMAP_SIZE] = {};
 
     bool is_code_page(uint32_t pa) const {

@@ -27,7 +27,7 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
                         uint32_t dst, uint32_t size_bytes) {
     const uint32_t dst_gp_idx = dst & 7u;
     uint32_t val;
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         // Direct RAM access (site was patched on prior MMIO fault for this EIP,
         // but this execution's PA happens to land in RAM).
         val = 0;
@@ -63,7 +63,7 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
                          uint32_t src_gp_idx, uint32_t size_bytes) {
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         uint32_t val = ctx->gp[src_gp_idx];
         memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, &val, size_bytes);
     } else if (ctx->mmio) {
@@ -73,7 +73,7 @@ void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
 
 void mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
                              uint32_t value, uint32_t size_bytes) {
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, &value, size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, value, size_bytes);
@@ -108,7 +108,7 @@ static void mmio_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
 
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
-    if (pa < GUEST_RAM_SIZE && size <= GUEST_RAM_SIZE - pa)
+    if (pa < ctx->ram_size && size <= ctx->ram_size - pa)
         return pa;  // RAM: [R12 + pa]
 
     if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
@@ -132,7 +132,7 @@ void mem_commit(GuestContext* ctx) {
 // Returns PA on success, ~0u on fault (CR2 set to faulting VA).
 uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
     auto* ram = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint32_t ram_size = GUEST_RAM_SIZE;
+    uint32_t ram_size = ctx->ram_size;
     uint32_t cr3 = ctx->cr3;
     SoftTlb* tlb = ctx->soft_tlb;
 
@@ -230,7 +230,7 @@ static inline uint32_t guest_translate(GuestContext* ctx, uint32_t addr, bool is
 static inline uint32_t guest_read(GuestContext* ctx, uint32_t addr, uint32_t size) {
     uint32_t pa = guest_translate(ctx, addr, false);
     if (pa == ~0u) return 0;  // fault — stop_reason already set
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         uint32_t v = 0;
         memcpy(&v, base + pa, size);
@@ -242,7 +242,7 @@ static inline uint32_t guest_read(GuestContext* ctx, uint32_t addr, uint32_t siz
 static inline void guest_write(GuestContext* ctx, uint32_t addr, uint32_t val, uint32_t size) {
     uint32_t pa = guest_translate(ctx, addr, true);
     if (pa == ~0u) return;  // fault — stop_reason already set
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         memcpy(base + pa, &val, size);
         return;
@@ -263,7 +263,7 @@ void pushfd_helper(GuestContext* ctx, uint32_t eflags_val) {
     ctx->gp[GP_ESP] = esp;
     uint32_t pa = guest_translate(ctx, esp, true);
     if (pa == ~0u) return;  // fault
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         memcpy(base + pa, &eflags_val, 4);
     }
@@ -274,7 +274,7 @@ uint32_t popfd_helper(GuestContext* ctx) {
     ctx->gp[GP_ESP] = esp + 4;
     uint32_t pa = guest_translate(ctx, esp, false);
     if (pa == ~0u) return 0;  // fault
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         uint32_t v; memcpy(&v, base + pa, 4);
         // Restore guest virtual_if from the IF bit in the popped EFLAGS.
@@ -291,7 +291,7 @@ uint32_t popfd_helper(GuestContext* ctx) {
 uint32_t read_guest_mem32(GuestContext* ctx, uint32_t addr) {
     uint32_t pa = guest_translate(ctx, addr, false);
     if (pa == ~0u) return 0;  // fault
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         uint32_t v; memcpy(&v, base + pa, 4); return v;
     }
@@ -301,7 +301,7 @@ uint32_t read_guest_mem32(GuestContext* ctx, uint32_t addr) {
 void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
     uint32_t pa = guest_translate(ctx, addr, true);
     if (pa == ~0u) return;  // fault
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         memcpy(base + pa, &val, 4);
         return;
@@ -346,7 +346,7 @@ void mov_esp_from_mem(GuestContext* ctx, uint32_t pa) {
     // would double-translate the address.
     auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
     uint32_t val = 0;
-    if (pa < GUEST_RAM_SIZE)
+    if (pa < ctx->ram_size)
         memcpy(&val, base + pa, 4);
     else if (ctx->mmio)
         val = ctx->mmio->read(pa, 4);
@@ -359,7 +359,7 @@ void mov_esp_to_mem(GuestContext* ctx, uint32_t pa) {
     // would double-translate the address.
     auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
     uint32_t val = ctx->gp[GP_ESP];
-    if (pa < GUEST_RAM_SIZE)
+    if (pa < ctx->ram_size)
         memcpy(base + pa, &val, 4);
     else if (ctx->mmio)
         ctx->mmio->write(pa, val, 4);
@@ -371,13 +371,13 @@ void mov_esp_to_mem(GuestContext* ctx, uint32_t pa) {
 
 void mov_highbyte_from_mem(GuestContext* ctx, uint32_t pa, uint32_t gp_idx) {
     auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    uint8_t byte = (pa < GUEST_RAM_SIZE) ? base[pa] : 0;
+    uint8_t byte = (pa < ctx->ram_size) ? base[pa] : 0;
     ctx->gp[gp_idx] = (ctx->gp[gp_idx] & 0xFFFF00FFu) | ((uint32_t)byte << 8);
 }
 
 void mov_highbyte_to_mem(GuestContext* ctx, uint32_t pa, uint32_t gp_idx) {
     uint8_t byte = (uint8_t)(ctx->gp[gp_idx] >> 8);
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         base[pa] = byte;
     }
@@ -391,7 +391,7 @@ void push_mem_helper(GuestContext* ctx, uint32_t pa) {
     // pa is pre-translated; read directly from fastmem.
     auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
     uint32_t val = 0;
-    if (pa < GUEST_RAM_SIZE)
+    if (pa < ctx->ram_size)
         memcpy(&val, base + pa, 4);
     else if (ctx->mmio)
         val = ctx->mmio->read(pa, 4);
@@ -406,7 +406,7 @@ void pop_mem_helper(GuestContext* ctx, uint32_t pa) {
     ctx->gp[GP_ESP] = esp + 4;
     // pa is pre-translated; write directly to fastmem.
     auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
-    if (pa < GUEST_RAM_SIZE)
+    if (pa < ctx->ram_size)
         memcpy(base + pa, &val, 4);
     else if (ctx->mmio)
         ctx->mmio->write(pa, val, 4);
@@ -483,7 +483,7 @@ uint32_t xlatb_helper(GuestContext* ctx) {
     uint32_t ea = ctx->gp[GP_EBX] + (ctx->gp[GP_EAX] & 0xFF);
     uint32_t pa = guest_translate(ctx, ea, false);
     if (pa == ~0u) return 0;  // fault
-    if (pa < GUEST_RAM_SIZE) {
+    if (pa < ctx->ram_size) {
         auto* base = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
         return base[pa];
     }

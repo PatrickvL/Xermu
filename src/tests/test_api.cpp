@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -142,6 +143,41 @@ void test_two_cpus(xermu::MemoryMode mode) {
           "each CPU's MMIO faults reach its own devices");
 }
 
+void test_ram_sizes(xermu::MemoryMode mode) {
+    std::printf("RAM sizes (%s)\n", name(mode));
+    for (uint32_t mb : {64u, 256u}) {
+        const uint32_t size = mb << 20;
+        xermu::Cpu cpu({mode, size});
+        Device dev;
+        cpu.add_mmio(size, 0x1000, dev_read, dev_write, &dev);  // right after RAM
+        // mov dword [size-4], 0x12345678 ; mov eax, [size] ; hlt
+        std::vector<uint8_t> code = { 0xC7, 0x05, 0, 0, 0, 0, 0x78, 0x56, 0x34, 0x12,
+                                      0xA1, 0, 0, 0, 0, 0xF4 };
+        uint32_t last = size - 4;
+        std::memcpy(&code[2], &last, 4);
+        std::memcpy(&code[11], &size, 4);
+        start(cpu, code);
+        cpu.run(1000);
+        uint32_t ram_last;
+        std::memcpy(&ram_last, cpu.ram() + last, 4);
+        char what[64];
+        std::snprintf(what, sizeof what, "%u MB: last RAM dword, then MMIO", mb);
+        check(cpu.ram_size() == size && ram_last == 0x12345678u &&
+              cpu.registers().eax == 0xCAFEF00Du && dev.last_addr == size, what);
+    }
+    if (mode == xermu::MemoryMode::fastmem) {
+        // Xbox layout with 64 MB: the mirror at 0x0C000000 aliases RAM.
+        xermu::Cpu cpu({mode, 64u << 20, /*xbox=*/true});
+        std::memcpy(cpu.ram() + 0x100, "\x44\x33\x22\x11", 4);
+        start(cpu, { 0xA1, 0x00, 0x01, 0x00, 0x0C, 0xF4 });  // mov eax, [0x0C000100]
+        cpu.run(1000);
+        check(cpu.registers().eax == 0x11223344u, "64 MB Xbox: RAM mirror at 0x0C000000");
+    }
+    bool threw = false;
+    try { xermu::Cpu bad({mode, 1000}); } catch (const std::invalid_argument&) { threw = true; }
+    check(threw, "invalid RAM size is rejected");
+}
+
 struct LogCapture {
     std::vector<std::string> lines;
     bool newline_inside = false;
@@ -184,6 +220,7 @@ int main() {
         test_mmio_and_io(mode);
         test_request_exit(mode);
         test_two_cpus(mode);
+        test_ram_sizes(mode);
     }
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
                 g_failures == 1 ? "" : "s");

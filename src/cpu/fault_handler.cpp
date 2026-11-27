@@ -212,7 +212,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
 
     // Step 1b: SMC detection — write to a protected code page in RAM.
     uint32_t guest_pa = (uint32_t)(fault_addr - base);
-    if (info.is_write && guest_pa < GUEST_RAM_SIZE &&
+    if (info.is_write && guest_pa < exec->ram_size &&
         exec->is_code_page(guest_pa)) {
         exec->invalidate_code_page(guest_pa);
         return Result::resume;

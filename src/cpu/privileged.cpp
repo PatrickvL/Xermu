@@ -100,9 +100,9 @@ void Executor::handle_privileged() {
         }
     }
 
-    if (code_pa < GUEST_RAM_SIZE) {
+    if (code_pa < ram_size) {
         pc = ram + code_pa;
-        avail = GUEST_RAM_SIZE - code_pa;
+        avail = ram_size - code_pa;
         if (avail > 15) avail = 15;
     } else if (ctx.mmio) {
         // Fetch up to 15 bytes via MMIO (e.g. flash ROM)
@@ -560,7 +560,7 @@ void Executor::handle_privileged() {
                             return;
                         }
                     }
-                    if (pa < GUEST_RAM_SIZE)
+                    if (pa < ram_size)
                         memcpy(&val, ram + pa, 2);
                     else if (ctx.mmio)
                         val = (uint16_t)ctx.mmio->read(pa, 2);
@@ -762,7 +762,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa < GUEST_RAM_SIZE) memcpy(ram + pa, &val, sz);
+            if (pa < ram_size) memcpy(ram + pa, &val, sz);
             else if (ctx.mmio) ctx.mmio->write(pa, val, sz);
             ctx.gp[GP_EDI] += step;
         }
@@ -791,7 +791,7 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
             }
             uint32_t val = 0;
-            if (pa < GUEST_RAM_SIZE) memcpy(&val, ram + pa, sz);
+            if (pa < ram_size) memcpy(&val, ram + pa, sz);
             else if (ctx.mmio) val = ctx.mmio->read(pa, sz);
             io_write(port, val, sz);
             ctx.gp[GP_ESI] += step;
@@ -1003,7 +1003,7 @@ void Executor::handle_privileged() {
                 pa = translate_va(sp, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
-            if (pa < GUEST_RAM_SIZE) memcpy(ram + pa, &val, 4);
+            if (pa < ram_size) memcpy(ram + pa, &val, 4);
             else if (ctx.mmio) ctx.mmio->write(pa, val, 4);
         };
         push32(ctx.gp[GP_EAX]);
@@ -1030,7 +1030,7 @@ void Executor::handle_privileged() {
                 if (pa == ~0u) return 0;
             }
             uint32_t val = 0;
-            if (pa < GUEST_RAM_SIZE) memcpy(&val, ram + pa, 4);
+            if (pa < ram_size) memcpy(&val, ram + pa, 4);
             else if (ctx.mmio) val = ctx.mmio->read(pa, 4);
             sp += 4;
             return val;

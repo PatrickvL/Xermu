@@ -126,21 +126,38 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 // Executor
 // ---------------------------------------------------------------------------
 
+// Fastmem window layout: guest RAM at PA 0, plus for an Xbox the RAM mirror
+// at 0x0C000000 (two 64 MB aliases of the first 64 MB) with zero-filled
+// memory between the end of RAM and the mirror.  Returns the range count.
+static int fastmem_layout(uint32_t ram_size, bool xbox,
+                          platform::WindowRange (&out)[platform::MAX_WINDOW_RANGES]) {
+    constexpr uint32_t MIRROR_BASE = 0x0C000000u;
+    constexpr uint32_t MIRROR_SIZE = 0x04000000u;  // 64 MB
+    int n = 0;
+    out[n++] = { 0, ram_size, 0, true };
+    if (xbox && ram_size >= MIRROR_SIZE && ram_size <= MIRROR_BASE) {
+        if (ram_size < MIRROR_BASE)
+            out[n++] = { ram_size, MIRROR_BASE - ram_size, 0, false };
+        out[n++] = { MIRROR_BASE,               MIRROR_SIZE, 0, true };
+        out[n++] = { MIRROR_BASE + MIRROR_SIZE, MIRROR_SIZE, 0, true };
+    }
+    return n;
+}
+
 bool Executor::init(MmioMap* mmio) {
+    if (ram_size == 0 || ram_size > MAX_GUEST_RAM_SIZE || ram_size % RAM_SIZE_GRANULE) {
+        xlog::print(xlog::Level::error, "[mem] invalid RAM size 0x%X (multiple of 64 KB, at most 256 MB)\n",
+                    ram_size);
+        return false;
+    }
     if (memory_mode == MemoryMode::fastmem) {
-        // Try 4 GB fastmem window first (enables fault-based MMIO handling).
-        fastmem_window = platform::alloc_4gb_window(GUEST_RAM_SIZE);
+        platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
+        int count = fastmem_layout(ram_size, xbox, ranges);
+        fastmem_window = platform::alloc_window(ram_size, ranges, count);
         if (!fastmem_window.base) {
-            xlog::print(xlog::Level::warning, "[mem] 4GB window failed, using 320MB\n");
-            // Fallback: 320 MB aliased window.
-            fastmem_window = platform::alloc_fastmem_window(FASTMEM_WINDOW_SIZE,
-                                                             GUEST_RAM_SIZE);
-        } else {
-            xlog::print(xlog::Level::info, "[mem] 4GB window allocated at %p\n", fastmem_window.base);
-        }
-        if (!fastmem_window.base) {
-            // Without a window, fastmem would address MMIO outside the RAM
-            // allocation.  Resolve every access through handlers instead.
+            // Without the 4 GB window, fastmem accesses to MMIO would reach
+            // host memory outside it.  Resolve every access through
+            // handlers instead.
             xlog::print(xlog::Level::warning, "[mem] no fastmem window: using memory handlers\n");
             memory_mode = MemoryMode::handlers;
         }
@@ -148,9 +165,9 @@ bool Executor::init(MmioMap* mmio) {
     if (fastmem_window.base)
         ram = static_cast<uint8_t*>(fastmem_window.base);
     else
-        ram = static_cast<uint8_t*>(platform::alloc_ram(GUEST_RAM_SIZE + RAM_TAIL_SLACK));
+        ram = static_cast<uint8_t*>(platform::alloc_ram(ram_size + RAM_TAIL_SLACK));
     if (!ram) return false;
-    memset(ram, 0, GUEST_RAM_SIZE); // zero-fill (matches Xbox kernel boot)
+    memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
 
     // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
     // fastmem window so every access reaches the device model through the
@@ -167,6 +184,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx = GuestContext{};
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;
     ctx.mmio         = mmio;
+    ctx.ram_size     = ram_size;
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
     ctx.xbox_aliases = xbox;
     ctx.soft_tlb     = &tlb;
@@ -193,19 +211,15 @@ void Executor::destroy() {
     fault::detach(*this);
 
     cc.destroy();
-    if (fastmem_window.base) {
-        if (fastmem_window.window_size >= 0x100000000ULL)
-            platform::free_4gb_window(fastmem_window);
-        else
-            platform::free_fastmem_window(fastmem_window);
-    } else if (ram) {
-        platform::free_ram(ram, GUEST_RAM_SIZE + RAM_TAIL_SLACK);
-    }
+    if (fastmem_window.base)
+        platform::free_window(fastmem_window);
+    else if (ram)
+        platform::free_ram(ram, ram_size + RAM_TAIL_SLACK);
     ram = nullptr;
 }
 
 void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
-    assert(pa + size <= GUEST_RAM_SIZE);
+    assert(pa + size <= ram_size);
     // If loading into a write-protected code page, temporarily unprotect.
     uint32_t page_start = pa & GUEST_PAGE_MASK;
     uint32_t page_end   = (pa + (uint32_t)size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK;
@@ -428,7 +442,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
     // (12-16 bytes), halt to prevent infinite fault loops.
     // When paging is enabled, ESP is a VA — only check for near-zero wrap.
     uint32_t frame_size = has_error ? 16 : 12;
-    if (esp < frame_size || (!paging_enabled() && esp > GUEST_RAM_SIZE)) {
+    if (esp < frame_size || (!paging_enabled() && esp > ram_size)) {
         xlog::print(xlog::Level::error, "[exec] stack overflow delivering vector %u (ESP=0x%08X)\n",
                 vector, esp);
         ctx.halted = true;
@@ -442,7 +456,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
             pa = translate_va(esp, true);
             if (pa == ~0u) return; // page fault during push
         }
-        if (pa < GUEST_RAM_SIZE) memcpy(ram + pa, &val, 4);
+        if (pa < ram_size) memcpy(ram + pa, &val, 4);
     };
 
     push32(saved_eflags);
@@ -573,7 +587,7 @@ bool Executor::read_guest_block(uint32_t va, uint32_t size, void* buf) {
         } else {
             pa = va;
         }
-        if (pa >= GUEST_RAM_SIZE) return false;
+        if (pa >= ram_size) return false;
 
         uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
         uint32_t chunk = (size < page_remain) ? size : page_remain;
@@ -601,7 +615,7 @@ bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
         } else {
             pa = va;
         }
-        if (pa >= GUEST_RAM_SIZE) return false;
+        if (pa >= ram_size) return false;
 
         uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
         uint32_t chunk = (size < page_remain) ? size : page_remain;
@@ -631,7 +645,7 @@ bool Executor::interpret_real_mode_boot() {
     uint32_t eip = 0xFFF0u;  // CS:IP = F000:FFF0 â†’ PA 0xFFFFFFF0
 
     auto fetch_byte = [&](uint32_t pa) -> uint8_t {
-        if (pa < GUEST_RAM_SIZE) return ram[pa];
+        if (pa < ram_size) return ram[pa];
         if (ctx.mmio) return (uint8_t)ctx.mmio->read(pa, 1);
         return 0xCC;
     };
@@ -840,7 +854,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // In HLE mode, if EIP is outside guest RAM and not in the MMIO
         // device region (0xF0000000+), it's a bad jump — halt with diagnostic.
-        if (hle_handler && eip >= GUEST_RAM_SIZE && eip < 0xF0000000u) {
+        if (hle_handler && eip >= ram_size && eip < 0xF0000000u) {
             xlog::print(xlog::Level::error, "[exec] bad jump to EIP=0x%08X (outside guest RAM) ESP=0x%08X\n", eip, ctx.gp[GP_ESP]);
             // Dump recent trace history
             xlog::print(xlog::Level::error, "[exec] recent trace history (oldest first):\n");
@@ -893,11 +907,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             uint32_t code_len = 0;
             uint8_t rom_buf[4096];  // temp buffer for non-RAM code fetch
 
-            if (code_pa < GUEST_RAM_SIZE) {
+            if (code_pa < ram_size) {
                 // Code is in RAM — read directly.
                 code_ptr = ram + code_pa;
                 if (!paging_enabled()) {
-                    code_len = GUEST_RAM_SIZE - code_pa;
+                    code_len = ram_size - code_pa;
                 } else {
                     uint32_t page_remain = 0x1000 - (code_pa & 0xFFF);
                     if (page_remain >= 15) {
@@ -906,7 +920,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         memcpy(rom_buf, ram + code_pa, page_remain);
                         uint32_t next_va = (eip | 0xFFF) + 1;
                         uint32_t next_pa = translate_va(next_va, false);
-                        if (next_pa != ~0u && next_pa < GUEST_RAM_SIZE) {
+                        if (next_pa != ~0u && next_pa < ram_size) {
                             uint32_t extra = 15 - page_remain;
                             memcpy(rom_buf + page_remain, ram + next_pa, extra);
                             code_ptr = rom_buf;
@@ -952,7 +966,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     if (build_fail_count < 3) {
                         build_fail_count++;
                         xlog::print(xlog::Level::error, "[exec] build failed at EIP=%08X (PA=%08X) bytes:", eip, code_pa);
-                        for (uint32_t i = 0; i < 16 && code_pa + i < GUEST_RAM_SIZE; i++)
+                        for (uint32_t i = 0; i < 16 && code_pa + i < ram_size; i++)
                             xlog::print(xlog::Level::debug, " %02X", ram[code_pa + i]);
                         xlog::print(xlog::Level::debug, "\n");
                     }
@@ -962,7 +976,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             tcache.insert(t);
 
             // Protect code page for SMC detection (RAM pages only).
-            if (code_pa < GUEST_RAM_SIZE)
+            if (code_pa < ram_size)
                 protect_code_page(code_pa);
         }
 
@@ -1389,7 +1403,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 uint32_t eip = ctx.eip;
                 uint32_t esp = ctx.gp[GP_ESP];
                 xlog::print(xlog::Level::error, "[exec] #UD at EIP=0x%08X EBP=0x%08X bytes:", eip, ctx.gp[GP_EBP]);
-                for (int i = 0; i < 16 && eip + i < GUEST_RAM_SIZE; ++i)
+                for (int i = 0; i < 16 && eip + i < ram_size; ++i)
                     xlog::print(xlog::Level::debug, " %02X", ram[eip + i]);
                 xlog::print(xlog::Level::error, "\n[exec] stack @ESP=0x%08X:", esp);
                 for (int i = 0; i < 8; ++i) {

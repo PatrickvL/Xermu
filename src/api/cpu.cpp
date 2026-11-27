@@ -44,9 +44,13 @@ struct Cpu::Impl {
     Executor exec;
 
     explicit Impl(const Config& config) {
+        if (config.ram_size == 0 || config.ram_size > MAX_GUEST_RAM_SIZE ||
+            config.ram_size % RAM_SIZE_GRANULE)
+            throw std::invalid_argument("xermu: RAM size must be a multiple of 64 KB, at most 256 MB");
         exec.memory_mode = config.memory == xermu::MemoryMode::handlers
                          ? ::MemoryMode::handlers : ::MemoryMode::fastmem;
         exec.xbox = config.xbox;
+        exec.ram_size = config.ram_size;
         if (!exec.init(&mmio))
             throw std::runtime_error("xermu: could not set up guest memory or the code cache");
     }
@@ -62,10 +66,11 @@ MemoryMode Cpu::memory_mode() const {
 }
 
 uint8_t* Cpu::ram()            { return impl_->exec.ram; }
-size_t   Cpu::ram_size() const { return GUEST_RAM_SIZE; }
+size_t   Cpu::ram_size() const { return impl_->exec.ram_size; }
 
 void Cpu::load(uint32_t phys_addr, const void* src, size_t size) {
-    if (phys_addr > GUEST_RAM_SIZE || size > GUEST_RAM_SIZE - phys_addr)
+    const uint32_t ram = impl_->exec.ram_size;
+    if (phys_addr > ram || size > ram - phys_addr)
         throw std::out_of_range("xermu: load outside guest RAM");
     impl_->exec.load_guest(phys_addr, src, size);
 }

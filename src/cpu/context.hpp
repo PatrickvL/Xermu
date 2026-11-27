@@ -142,6 +142,7 @@ struct alignas(16) GuestContext {
     SoftTlb*  soft_tlb = nullptr;
 
     // Configuration copied from the Executor by init().
+    uint32_t  ram_size     = 0;      // guest RAM bytes (RAM is PA [0, ram_size))
     bool      mem_handlers = false;  // resolve every guest access through
                                      // mem_resolve() instead of fastmem
     bool      xbox_aliases = false;  // page walks map PA 0x80000000 and

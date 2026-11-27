@@ -69,6 +69,9 @@ enum class MemoryMode {
 
 struct Config {
     MemoryMode memory = MemoryMode::fastmem;
+    // Guest RAM at physical address 0: a multiple of 64 KB, at most 256 MB
+    // (e.g. 64 or 128 MB for an Xbox).  Everything above it is MMIO.
+    uint32_t   ram_size = 128u * 1024u * 1024u;
     // Original Xbox behaviour: physical RAM aliases at 0x80000000 and
     // 0xF0000000 in page walks, and spin-loop heuristics that fast-forward
     // delay loops.  Leave off for any other machine.

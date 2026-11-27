@@ -20,7 +20,8 @@ and retail games.
    calls the JIT'd trace, and saves them back
 
 A 4 GB fastmem window covers the full 32-bit guest physical address space.
-RAM is mapped at `[0, 128 MB)`; MMIO ranges are left inaccessible and caught
+RAM is mapped at `[0, RAM size)` (128 MB for the Xbox, plus its RAM mirror at
+`0x0C000000`); MMIO ranges are left inaccessible and caught
 by a fault handler (a VEH on Windows, signal handlers on Linux) that decodes the faulting instruction and dispatches to
 the appropriate device emulator. Clean memory accesses go through
 `[R12 + R14]` (~3 cycle overhead).
@@ -297,10 +298,11 @@ add_subdirectory(external/Xermu)
 target_link_libraries(my_emulator PRIVATE xermu_cpu)
 ```
 
-`xermu::Config` selects the memory mode: `fastmem` (default; guest RAM and
-MMIO in one host address window, MMIO handled through host page faults) or
-`handlers` (every guest access calls into the core; no address-space tricks,
-slower).  Xbox-specific behaviour (RAM aliases in page walks, spin-loop
+`xermu::Config` selects the guest RAM size (a multiple of 64 KB up to
+256 MB, default 128 MB) and the memory mode: `fastmem` (default; guest RAM and
+MMIO in one 4 GB host address window, MMIO handled through host page faults)
+or `handlers` (RAM accesses checked inline, everything else through the MMIO
+callbacks; no address-space tricks).  Xbox-specific behaviour (RAM aliases in page walks, spin-loop
 heuristics) is off unless `Config::xbox` is set.
 
 ```cpp
