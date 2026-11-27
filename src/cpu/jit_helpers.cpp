@@ -462,6 +462,40 @@ static constexpr uint32_t ARITH_FLAGS_MASK = 0x8D5u; // CF|PF|AF|ZF|SF|OF
 // Each element is a separate access; on a #PF the iterations done so far
 // stay done (ESI/EDI/ECX updated), as on hardware, and the restarted
 // instruction continues from there.
+// REP MOVS/STOS fast path (DF = 0): as many whole elements as fit before
+// the next page boundary of each operand (or all of them without paging),
+// when both ranges are RAM.  Returns the number of elements done; 0 sends
+// the next element down the general path (MMIO, an element across a page
+// boundary, a #PF, or an overlap that the element-by-element copy turns
+// into a pattern fill).
+static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has_src,
+                         uint32_t count, uint32_t size, uint8_t** src_p, uint8_t** dst_p) {
+    const bool paging = (ctx->cr0 & 0x80000000u) != 0;
+    uint64_t bytes = uint64_t(count) * size;
+    uint32_t dpa = dst, spa = src;
+    if (paging) {
+        bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (dst & (GUEST_PAGE_SIZE - 1)));
+        if (has_src) bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (src & (GUEST_PAGE_SIZE - 1)));
+    }
+    const uint32_t n = uint32_t(bytes / size);
+    if (n == 0) return 0;
+    if (paging) {
+        if (has_src) {
+            spa = translate_va_jit(ctx, src, 0);
+            if (ctx->stop_reason != StopReason::none) { ctx->stop_reason = StopReason::none; return 0; }
+        }
+        dpa = translate_va_jit(ctx, dst, 1);
+        if (ctx->stop_reason != StopReason::none) { ctx->stop_reason = StopReason::none; return 0; }
+    }
+    const uint32_t len = n * size;
+    if (!in_ram(*ctx, dpa, len) || (has_src && !in_ram(*ctx, spa, len))) return 0;
+    if (has_src && spa < dpa && dpa < spa + len) return 0;  // element order matters
+    auto* ram = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
+    *dst_p = ram + dpa;
+    if (has_src) *src_p = ram + spa;
+    return n;
+}
+
 uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
@@ -474,8 +508,18 @@ uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
         esi += dir; edi += dir;
         return true;
     };
-    if (rep_mode == 0) one();
-    else while (ecx > 0 && one()) --ecx;
+    if (rep_mode == 0) { one(); return eflags; }
+    while (ecx > 0) {
+        uint8_t *s = nullptr, *d = nullptr;
+        const uint32_t n = dir > 0 ? fast_run(ctx, esi, edi, true, ecx, elem_size, &s, &d) : 0;
+        if (n) {
+            std::memmove(d, s, size_t(n) * elem_size);   // may fault into SMC handling
+            esi += n * elem_size; edi += n * elem_size; ecx -= n;
+            continue;
+        }
+        if (!one()) break;
+        --ecx;
+    }
     return eflags;
 }
 
@@ -490,8 +534,25 @@ uint32_t string_stos_helper(GuestContext* ctx, uint32_t eflags,
         edi += dir;
         return true;
     };
-    if (rep_mode == 0) one();
-    else while (ecx > 0 && one()) --ecx;
+    if (rep_mode == 0) { one(); return eflags; }
+    while (ecx > 0) {
+        uint8_t* d = nullptr;
+        const uint32_t n = dir > 0 ? fast_run(ctx, 0, edi, false, ecx, elem_size, nullptr, &d) : 0;
+        if (n) {
+            if (elem_size == 1) {
+                std::memset(d, int(eax & 0xFF), n);
+            } else if (elem_size == 2) {
+                const uint16_t v = uint16_t(eax);
+                for (uint32_t i = 0; i < n; ++i) std::memcpy(d + 2 * i, &v, 2);
+            } else {
+                for (uint32_t i = 0; i < n; ++i) std::memcpy(d + 4 * i, &eax, 4);
+            }
+            edi += n * elem_size; ecx -= n;
+            continue;
+        }
+        if (!one()) break;
+        --ecx;
+    }
     return eflags;
 }
 
