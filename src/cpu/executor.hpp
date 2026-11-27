@@ -190,6 +190,17 @@ struct Executor {
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
 
+    // An MMIO access by an instruction the fault handler does not emulate:
+    // it runs once against ctx.bounce with TF set; the trap that follows
+    // writes the buffer back (fault_handler.cpp).
+    struct MmioStep {
+        bool     pending = false;
+        bool     write   = false;
+        uint32_t pa      = 0;
+        uint32_t size    = 0;
+        uint64_t r14     = 0;  // R14 before the redirection
+    } mmio_step_;
+
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the
     // guest state (typically emulating the function, including its return).

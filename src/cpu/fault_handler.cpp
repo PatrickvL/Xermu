@@ -108,6 +108,24 @@ static Trace* find_trace(Executor& exec, const uint8_t* rip) {
 Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     auto* exec = &executor;
 
+    // The trap after an MMIO instruction run against the bounce buffer.
+    if (info.kind == Kind::single_step) {
+        Executor::MmioStep& st = exec->mmio_step_;
+        if (!st.pending) return Result::not_handled;
+        st.pending = false;
+        if (st.write)
+            for (uint32_t off = 0; off < st.size;) {
+                const unsigned n = st.size - off >= 4 ? 4 : st.size - off >= 2 ? 2 : 1;
+                uint32_t v = 0;
+                std::memcpy(&v, exec->ctx.bounce + off, n);
+                exec->ctx.mmio->write(st.pa + off, v, n);
+                off += n;
+            }
+        regs.gpr[14] = st.r14;
+        regs.rflags &= ~0x100ull;
+        return Result::resume;
+    }
+
     // -----------------------------------------------------------------------
     // #DE (divide-by-zero): DIV/IDIV executed natively on host faulted.
     // Map back to guest EIP, set StopReason::divide_error, redirect to exit stub.
@@ -620,15 +638,16 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         }
 
         // --- SHL/SHR/SAR [mem], imm/CL ---
-        if (mnem == ZYDIS_MNEMONIC_SHL || mnem == ZYDIS_MNEMONIC_SHR ||
-            mnem == ZYDIS_MNEMONIC_SAR) {
+        // Shifts by 1 (flags fully defined); other counts leave OF
+        // undefined and run on the CPU through the single-step path below.
+        const uint32_t shift_count =
+            hinsn.operand_count_visible < 2 ? 0
+            : hops[1].type == ZYDIS_OPERAND_TYPE_REGISTER ? read_reg(hops[1].reg.value, 1) & 0x1F
+            : (uint32_t)hops[1].imm.value.u & 0x1F;
+        if ((mnem == ZYDIS_MNEMONIC_SHL || mnem == ZYDIS_MNEMONIC_SHR ||
+             mnem == ZYDIS_MNEMONIC_SAR) && shift_count <= 1) {
             uint32_t mem_val = mmio->read(mmio_pa, op_size);
-            uint32_t count;
-            if (hops[1].type == ZYDIS_OPERAND_TYPE_REGISTER)
-                count = read_reg(hops[1].reg.value, 1);
-            else
-                count = (uint32_t)hops[1].imm.value.u;
-            count &= 0x1F;
+            const uint32_t count = shift_count;
             if (count == 0) {
                 regs.rip += hinsn.length;
                 return Result::resume;
@@ -636,14 +655,19 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             unsigned bits = op_size * 8;
             uint32_t result;
             uint32_t fl = 0;
+            // CF is the last bit shifted out; OF (defined for a count of 1,
+            // computed the same way otherwise, as Intel CPUs do); AF is
+            // cleared, as on Intel CPUs.
+            const uint32_t mask = bits == 32 ? 0xFFFFFFFFu : (1u << bits) - 1;
             if (mnem == ZYDIS_MNEMONIC_SHL) {
-                result = mem_val << count;
-                fl |= (mem_val >> (bits - count)) & 1; // CF = last bit shifted out
-                if (count == 1)
-                    fl |= ((result >> (bits - 1)) ^ ((result >> (bits - 1)) & 1)) ? 0 : 0; // OF
+                result = (count < 32 ? mem_val << count : 0) & mask;
+                const uint32_t cf = count <= bits ? (mem_val >> (bits - count)) & 1 : 0;
+                fl |= cf;
+                if (((result >> (bits - 1)) & 1) ^ cf) fl |= 0x800;
             } else if (mnem == ZYDIS_MNEMONIC_SHR) {
-                result = mem_val >> count;
+                result = (mem_val & mask) >> count;
                 fl |= (mem_val >> (count - 1)) & 1; // CF
+                if (count == 1 && ((mem_val >> (bits - 1)) & 1)) fl |= 0x800;
             } else { // SAR
                 int32_t sval = (int32_t)(mem_val << (32 - bits)) >> (32 - bits); // sign extend
                 result = (uint32_t)(sval >> count);
@@ -653,6 +677,32 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             set_status_flags(fl);
             mmio->write(mmio_pa, result, op_size);
             regs.rip += hinsn.length;
+            return Result::resume;
+        }
+
+        // Anything else: run the instruction once against the bounce buffer
+        // (filled from the device if it reads), single-stepped; the trap
+        // writes the buffer back if it writes.  The memory operand is
+        // [R12+R14] (or [RSI] for AH..BH forms, RSI = R12 + R14).
+        for (int i = 0; i < (int)hinsn.operand_count; ++i) {
+            const ZydisDecodedOperand& m = hops[i];
+            if (m.type != ZYDIS_OPERAND_TYPE_MEMORY || m.mem.type != ZYDIS_MEMOP_TYPE_MEM) continue;
+            const uint32_t size = m.size / 8;
+            auto* gctx = &exec->ctx;
+            if (size == 0 || size > sizeof(gctx->bounce) || exec->mmio_step_.pending) break;
+            if (m.actions & ZYDIS_OPERAND_ACTION_MASK_READ)
+                for (uint32_t off = 0; off < size;) {
+                    const unsigned n = size - off >= 4 ? 4 : size - off >= 2 ? 2 : 1;
+                    const uint32_t v = mmio->read(mmio_pa + off, n);
+                    std::memcpy(gctx->bounce + off, &v, n);
+                    off += n;
+                }
+            exec->mmio_step_ = { true, (m.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0,
+                                 mmio_pa, size, regs.gpr[14] };
+            const uint64_t buf = (uint64_t)(uintptr_t)gctx->bounce;
+            if (m.mem.base == ZYDIS_REGISTER_RSI) regs.gpr[6] = buf;
+            else regs.gpr[14] = buf - regs.gpr[12];
+            regs.rflags |= 0x100;  // TF: trap after this one instruction
             return Result::resume;
         }
 
@@ -816,6 +866,9 @@ LONG CALLBACK on_exception(EXCEPTION_POINTERS* ep) {
     case EXCEPTION_ILLEGAL_INSTRUCTION:
         info.kind = Kind::illegal_instruction;
         break;
+    case EXCEPTION_SINGLE_STEP:
+        info.kind = Kind::single_step;
+        break;
     case EXCEPTION_ACCESS_VIOLATION:
         // ExceptionInformation[0]: 0 = read, 1 = write, 8 = DEP
         info.address  = (uintptr_t)rec->ExceptionInformation[1];
@@ -871,7 +924,7 @@ static void uninstall() {
 
 namespace {
 
-constexpr int k_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL };
+constexpr int k_signals[] = { SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGTRAP };
 constexpr int k_signal_count = sizeof(k_signals) / sizeof(k_signals[0]);
 struct sigaction g_previous[k_signal_count];
 bool g_installed = false;
@@ -920,6 +973,9 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
         break;
     case SIGILL:
         info.kind = Kind::illegal_instruction;
+        break;
+    case SIGTRAP:
+        info.kind = Kind::single_step;
         break;
     default:  // SIGSEGV, SIGBUS
         info.address  = (uintptr_t)si->si_addr;

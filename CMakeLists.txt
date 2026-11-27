@@ -528,6 +528,7 @@ set(TEST_ASM_FILES
     src/tests/smc_paging.asm
     src/tests/loop_flags.asm
     src/tests/helper_pf.asm
+    src/tests/mmio_forms.asm
 )
 
 if(NASM_EXECUTABLE)
@@ -587,6 +588,12 @@ if(NASM_EXECUTABLE)
         if(NOT runner_args)
             add_test(NAME ${test_name}_generic
                      COMMAND test_runner --generic ${bin_file})
+        endif()
+        # Device-register forms: the test register file is only MMIO in
+        # the generic memory map, so also run handler mode there.
+        if(test_name STREQUAL "mmio_forms")
+            add_test(NAME ${test_name}_generic_handlers
+                     COMMAND test_runner --generic --mem-handlers ${bin_file})
         endif()
     endforeach()
 endif()

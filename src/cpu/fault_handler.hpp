@@ -6,7 +6,7 @@
 // snapshot of the faulting thread's registers (HostRegs).  Thin front ends
 // translate the OS's view into that snapshot and back:
 //   Windows: a vectored exception handler (EXCEPTION_POINTERS / CONTEXT)
-//   Linux:   sigaction handlers for SIGSEGV/SIGBUS/SIGFPE/SIGILL (ucontext_t)
+//   Linux:   sigaction handlers for SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -20,6 +20,7 @@ enum class Kind {
     divide_error,         // #DE from a native DIV/IDIV
     illegal_instruction,  // #UD
     access_violation,     // page fault (MMIO, SMC write-protect, …)
+    single_step,          // trap after an MMIO instruction run on the bounce buffer
 };
 
 struct Info {
