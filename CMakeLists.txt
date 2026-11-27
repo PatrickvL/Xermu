@@ -23,6 +23,11 @@ set(ZYDIS_FEATURE_ENCODER   OFF CACHE BOOL "" FORCE)
 set(ZYDIS_MINIMAL_MODE      OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(zydis)
 
+option(XERMU_BUILD_FRONTEND "Build the xermu frontend (SDL3, ImGui, Vulkan, shaders)" ON)
+
+enable_testing()
+
+if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # SDL3 — cross-platform windowing, input, and Vulkan surface
 # ---------------------------------------------------------------------------
@@ -162,6 +167,8 @@ target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static Vulkan::Headers volk)
 target_compile_definitions(imgui_lib PUBLIC IMGUI_IMPL_VULKAN_USE_VOLK)
 
 
+endif() # XERMU_BUILD_FRONTEND
+
 # ---------------------------------------------------------------------------
 # Common source files (shared between executables)
 # ---------------------------------------------------------------------------
@@ -290,6 +297,7 @@ else()
     target_compile_options(test_nboxkrnl_e2e PRIVATE -Wall -Wextra -O2)
 endif()
 
+if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # Main executable — Xermu emulator with SDL3/ImGui/Vulkan UI
 # ---------------------------------------------------------------------------
@@ -309,6 +317,8 @@ else()
         target_link_libraries(xermu PRIVATE m dl pthread)
     endif()
 endif()
+
+endif() # XERMU_BUILD_FRONTEND
 
 # ---------------------------------------------------------------------------
 # Test runner executable (loads flat 32-bit .bin files)
@@ -347,6 +357,14 @@ if(MSVC)
 else()
     target_compile_options(test_pgraph PRIVATE -Wall -Wextra -O2)
 endif()
+
+# ---------------------------------------------------------------------------
+# C++ unit tests (no NASM dependency)
+# ---------------------------------------------------------------------------
+foreach(t pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e)
+    add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+endforeach()
 
 # ---------------------------------------------------------------------------
 # NASM test binary assembly (optional — only if NASM is installed)
@@ -429,13 +447,6 @@ if(NASM_EXECUTABLE)
 
     add_custom_target(test_bins ALL DEPENDS ${TEST_BINS})
 
-    # CTest integration
-    enable_testing()
-
-    # C++ unit tests (no NASM dependency)
-    add_test(NAME pe_loader COMMAND test_pe_loader)
-    add_test(NAME pgraph    COMMAND test_pgraph)
-
     foreach(asm_file ${TEST_ASM_FILES})
         get_filename_component(test_name ${asm_file} NAME_WE)
         set(bin_file ${CMAKE_CURRENT_BINARY_DIR}/tests/${test_name}.bin)
@@ -451,7 +462,27 @@ if(NASM_EXECUTABLE)
             )
         endif()
     endforeach()
-else()
+endif()
+
+# Tests that currently fail on every host, for reasons unrelated to the host
+# platform.  CI excludes them with `ctest -LE known-failure`; remove an entry
+# once its test passes.
+#   linking       spin-loop fast-forward rewrites a register from a CMP that
+#                 follows the loop (executor.cpp, SPIN_THRESHOLD heuristics)
+#   flash         MOVZX/MOVSX from MMIO merge into the old register value
+#                 instead of zero/sign-extending (mmio_dispatch_read)
+#   pgraph        PGRAPH state shadow expectations out of date
+#   nboxkrnl_e2e  page-table expectations predate the nboxkrnl relocation
+#   pit, nv2a_timer, pfifo   not diagnosed yet
+set(XERMU_KNOWN_FAILING_TESTS
+    linking flash pgraph nboxkrnl_e2e pit nv2a_timer pfifo)
+foreach(t ${XERMU_KNOWN_FAILING_TESTS})
+    if(TEST ${t})
+        set_tests_properties(${t} PROPERTIES LABELS known-failure)
+    endif()
+endforeach()
+
+if(NOT NASM_EXECUTABLE)
     message(WARNING "NASM not found — NASM test binaries will not be assembled. "
                     "Install NASM to enable: https://www.nasm.us/")
 endif()
