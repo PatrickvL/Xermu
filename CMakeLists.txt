@@ -203,9 +203,10 @@ target_compile_features(xermu_cpu PUBLIC cxx_std_20)
 # compiler cannot break builds of projects that embed the library.
 option(XERMU_WARNINGS_AS_ERRORS "Treat warnings in the CPU core as errors" OFF)
 if(MSVC)
-    target_compile_options(xermu_cpu PRIVATE /W3)
+    # C++ only: these flags must not reach ml64 for dispatch_trace.asm.
+    target_compile_options(xermu_cpu PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W3>)
     if(XERMU_WARNINGS_AS_ERRORS)
-        target_compile_options(xermu_cpu PRIVATE /WX)
+        target_compile_options(xermu_cpu PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/WX>)
     endif()
 else()
     target_compile_options(xermu_cpu PRIVATE -Wall -Wextra -O2)
