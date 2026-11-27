@@ -48,8 +48,7 @@ next_trace:
 
     ; 4. Run-loop host code (memcpy/memset) stays correct while the guest
     ;    has DF set: a self-modifying store invalidates translated code,
-    ;    which goes through host code.  (The patched instruction is in the
-    ;    next trace: rewriting the running trace itself is not detected.)
+    ;    which goes through host code.
     mov byte [patch + 1], 7
     jmp patch
     times 16 nop

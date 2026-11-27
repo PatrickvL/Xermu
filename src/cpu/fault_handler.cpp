@@ -204,6 +204,12 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
             exec->invalidate_code_page(ram_pa);
+            // A store into the trace that is running: let the store complete,
+            // then leave the trace so the modified code is translated anew.
+            auto* store_rip = (const uint8_t*)(uintptr_t)regs.rip;
+            if (exec->cc.contains(store_rip))
+                if (Trace* t = find_trace(*exec, store_rip); t && !t->valid)
+                    exec->exit_after_current_insn(t, store_rip);
             return Result::resume;
         }
     }

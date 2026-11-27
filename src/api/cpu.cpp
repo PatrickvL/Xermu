@@ -129,11 +129,10 @@ void Cpu::set_registers(const Registers& r) {
     // on the paging mode, the soft TLB on the page tables.
     if (cr0_changed) {
         exec.tlb.flush();
-        exec.tcache.clear();
-        exec.cc.reset();
-        exec.arena.reset();
+        exec.reset_translations();
     } else if (cr3_changed) {
         exec.tlb.flush();
+        exec.unlink_all();
     }
 }
 

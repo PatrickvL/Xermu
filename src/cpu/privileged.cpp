@@ -458,13 +458,13 @@ void Executor::handle_privileged() {
                 *cr = ctx.gp[gp];
                 // Flush TLB on CR3 write; invalidate all traces on CR0 write
                 // (paging mode change makes all emitted code stale).
-                if (ops[0].reg.value == ZYDIS_REGISTER_CR3)
+                if (ops[0].reg.value == ZYDIS_REGISTER_CR3) {
                     tlb.flush();
+                    unlink_all();  // linked targets may now map other code
+                }
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR0) {
                     tlb.flush();
-                    tcache.clear();
-                    cc.reset();
-                    arena.reset();
+                    reset_translations();
                 }
                 ctx.eip += insn.length;
                 return;
@@ -607,6 +607,7 @@ void Executor::handle_privileged() {
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
             tlb.flush_va(ea);
+            unlink_virtual_page(ea);  // the page may now map other code
         }
         ctx.eip += insn.length;
         return;

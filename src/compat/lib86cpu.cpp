@@ -173,11 +173,10 @@ void regs_to_cpu(cpu_t* cpu) {
     // Same invalidation as a guest MOV to CR0/CR3.
     if (cr0_changed) {
         exec.tlb.flush();
-        exec.tcache.clear();
-        exec.cc.reset();
-        exec.arena.reset();
+        exec.reset_translations();
     } else if (cr3_changed) {
         exec.tlb.flush();
+        exec.unlink_all();
     }
 }
 

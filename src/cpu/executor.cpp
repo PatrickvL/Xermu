@@ -172,6 +172,7 @@ bool Executor::init(MmioMap* mmio) {
         ram = static_cast<uint8_t*>(platform::alloc_ram(ram_size + RAM_TAIL_SLACK));
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
+    page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
 
     // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
     // fastmem window so every access reaches the device model through the
@@ -282,31 +283,106 @@ void Executor::invalidate_code_page(uint32_t pa) {
     for_each_view(*this, page, [](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
     });
-    // Invalidate all traces on this page.
-    uint32_t l1 = (page >> 12) & TraceCache::L1_MASK;
-    auto* pt = tcache.page_map[l1];
-    if (pt) {
-        for (size_t s = 0; s < TraceCache::L2_SIZE; ++s) {
-            Trace* t = pt->slots[s];
-            if (t && t->valid && (t->code_pa & ~0xFFFu) == page) {
-                unlink_trace(t);
-                // Also reset this trace's OWN outbound links — the currently
-                // executing trace may have a block-linked JMP to another trace
-                // on the same page that is about to be invalidated.
-                for (int j = 0; j < t->num_links; ++j) {
-                    auto& lk = t->links[j];
-                    if (lk.linked) {
-                        int32_t zero = 0;
-                        memcpy(lk.jmp_rel32, &zero, 4);
-                        lk.linked = false;
-                    }
+    // Invalidate the traces with code on this physical page, whatever
+    // virtual address they run at, and every jump into them.
+    std::vector<uint32_t> gone;
+    if ((page >> 12) < page_traces_.size()) {
+        auto& list = page_traces_[page >> 12];
+        for (Trace* t : list) {
+            if (!t->valid) continue;
+            // Its own outbound links too: the trace may still be running
+            // (a store into its own page) and must not jump on.
+            for (int j = 0; j < t->num_links; ++j) {
+                auto& lk = t->links[j];
+                if (lk.linked) {
+                    int32_t zero = 0;
+                    memcpy(lk.jmp_rel32, &zero, 4);
+                    lk.linked = false;
                 }
-                t->valid = false;
+            }
+            t->valid = false;
+            gone.push_back(t->guest_eip);
+        }
+        list.clear();
+    }
+    if (!gone.empty()) unlink_targets(gone);
+}
+
+void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
+    t->code_pa = code_pa;
+    auto add = [&](uint32_t pa) {
+        if (pa >= ram_size || (pa >> 12) >= page_traces_.size()) return;
+        page_traces_[pa >> 12].push_back(t);
+        protect_code_page(pa);
+    };
+    add(code_pa);
+    // The last instruction may continue on the next page.
+    if ((code_pa & 0xFFF) + t->guest_len > GUEST_PAGE_SIZE) {
+        const uint32_t next_va = (t->guest_eip | 0xFFF) + 1;
+        const uint32_t next_pa = paging_enabled() ? translate_va(next_va, false)
+                                                  : (code_pa | 0xFFF) + 1;
+        if (next_pa != ~0u) add(next_pa);
+    }
+}
+
+void Executor::reset_translations() {
+    tcache.clear();
+    cc.reset();
+    arena.reset();
+    for (auto& list : page_traces_) list.clear();
+}
+
+void Executor::unlink_all() {
+    for (size_t i = 0; i < arena.used; ++i) {
+        Trace& t = arena.pool[i];
+        for (int j = 0; j < t.num_links; ++j) {
+            auto& lk = t.links[j];
+            if (lk.linked) {
+                int32_t zero = 0;
+                memcpy(lk.jmp_rel32, &zero, 4);
+                lk.linked = false;
             }
         }
     }
+}
 
-    // No fault bitmap to clear — NOP sleds in invalidated traces are dead code.
+void Executor::unlink_virtual_page(uint32_t va) {
+    const uint32_t l1 = (va >> 12) & TraceCache::L1_MASK;
+    auto* pt = tcache.page_map[l1];
+    if (!pt) return;
+    std::vector<uint32_t> eips;
+    for (Trace* t : pt->slots)
+        if (t && t->valid && (t->guest_eip >> 12) == (va >> 12)) eips.push_back(t->guest_eip);
+    if (!eips.empty()) unlink_targets(eips);
+}
+
+bool Executor::mapping_current(const Trace* t) const {
+    if (!paging_enabled()) return true;
+    const uint32_t vpn = t->guest_eip >> 12;
+    const auto& te = tlb.read_tlb[vpn & SoftTlb::MASK];
+    return te.tag == vpn && te.pa_page == (t->code_pa & GUEST_PAGE_MASK);
+}
+
+void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
+    if (!t->insn_map || rip < t->host_code) return;
+    const uint32_t off = uint32_t(rip - t->host_code);
+    uint32_t i = 0;  // index of the first instruction starting after rip
+    while (i < t->num_insns && (t->insn_map[i] & 0xFFFF) <= off) ++i;
+    if (i == 0 || i >= t->num_insns) return;  // the trace ends after this one anyway
+    const uint32_t next_eip = t->guest_eip + (t->insn_map[i] >> 16);
+    uint8_t* next_host = t->host_code + (t->insn_map[i] & 0xFFFF);
+
+    // Stub: MOV dword [R13 + next_eip], imm32; JMP exception_exit
+    // (which saves the guest registers and returns to the run loop).
+    uint8_t* stub = cc.alloc_thunk(16);
+    if (!stub) return;
+    Emitter s(stub, 16);
+    x64::mov_imm32(s, x64::mem(x64::R13, CTX_NEXT_EIP), next_eip);
+    s.emit8(0xE9);
+    Emitter::patch_rel32(s.reserve_rel32(), mmio_helpers.exception_exit);
+    // The rest of the trace is dead: overwrite the next instruction.
+    next_host[0] = 0xE9;
+    Emitter::patch_rel32(next_host + 1, stub);
 }
 
 // ---------------------------------------------------------------------------
@@ -328,7 +404,7 @@ void Executor::try_link_trace(Trace* t) {
         if (lk.target_eip <= t->guest_eip && !lk.budgeted) continue;
 
         Trace* target = tcache.lookup(lk.target_eip);
-        if (!target || !target->valid) continue;
+        if (!target || !target->valid || !mapping_current(target)) continue;
 
         // Patch the JMP rel32 to jump directly to the target's host_code.
         Emitter::patch_rel32(lk.jmp_rel32, target->host_code);
@@ -339,17 +415,20 @@ void Executor::try_link_trace(Trace* t) {
 // Before invalidating a trace, unlink every trace that has a JMP patched
 // into this trace's host_code.  We scan all traces in the arena — this is
 // rare (only on SMC) so the O(N) scan is acceptable.
-void Executor::unlink_trace(Trace* t) {
+void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& src = arena.pool[i];
         if (!src.valid) continue;
         for (int j = 0; j < src.num_links; ++j) {
             auto& lk = src.links[j];
-            if (lk.linked && lk.target_eip == t->guest_eip) {
-                // Reset JMP rel32 to 0 â†’ fallthrough to the cold exit stub.
+            if (!lk.linked) continue;
+            for (uint32_t eip : eips) {
+                if (lk.target_eip != eip) continue;
+                // Reset JMP rel32 to 0: fall through to the exit stub.
                 int32_t zero = 0;
                 memcpy(lk.jmp_rel32, &zero, 4);
                 lk.linked = false;
+                break;
             }
         }
     }
@@ -379,9 +458,7 @@ void Executor::flush_translations() {
     for (uint32_t page = 0; page < ram_size; page += GUEST_PAGE_SIZE)
         if (is_code_page(page)) invalidate_code_page(page);
     tlb.flush();
-    tcache.clear();
-    cc.reset();
-    arena.reset();
+    reset_translations();
 }
 
 uint32_t Executor::io_read(uint16_t port, unsigned size) {
@@ -950,10 +1027,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
 
-        // Lookup trace in cache.
+        // Lookup trace in cache.  The cache is keyed by virtual address;
+        // after a page-table change the code there may be different.
         Trace* t = tcache.lookup(eip);
 
         if (t && !t->valid) t = nullptr;
+        if (t && t->code_pa != code_pa) {
+            t->valid = false;
+            unlink_targets({ eip });
+            t = nullptr;
+        }
 
         // Build if missing.
         if (!t) {
@@ -1009,9 +1092,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 flush_count++;
                 if (flush_count <= 3)
                     xlog::print(xlog::Level::warning, "[exec] code cache full, flushing (#%d) at EIP=%08X\n", flush_count, eip);
-                tcache.clear();
-                cc.reset();
-                arena.reset();
+                reset_translations();
                 prev_trace = nullptr;
                 // Retry build after flush
                 t = builder.build(eip, code_ptr, code_len, ram,
@@ -1029,10 +1110,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 }
             }
             tcache.insert(t);
-
-            // Protect code page for SMC detection (RAM pages only).
-            if (code_pa < ram_size)
-                protect_code_page(code_pa);
+            // Track (and write-protect) its code pages for SMC detection.
+            register_trace_code(t, code_pa);
         }
 
         // Block linking: eagerly link this trace's exits to existing targets,

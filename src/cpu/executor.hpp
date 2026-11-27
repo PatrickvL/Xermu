@@ -135,6 +135,9 @@ struct Executor {
     CodeCache      cc;
     TraceCache     tcache;
     TraceArena     arena;
+    // Traces whose guest code lies on each physical RAM page (by page
+    // number), for invalidation when the page is written.
+    std::vector<std::vector<Trace*>> page_traces_;
     TraceBuilder   builder;
     SoftTlb        tlb;              // Software TLB for VA→PA (when CR0.PG=1)
     MmioHelpers    mmio_helpers;     // pre-generated MMIO slow-path helpers
@@ -247,6 +250,21 @@ struct Executor {
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).
     void flush_translations();
+    // Drop all translated code (paging mode change, full code cache).
+    void reset_translations();
+    // Record that `t` holds guest code from physical `code_pa` (and the
+    // next page when its last instruction runs into it), and protect the
+    // pages for SMC detection.
+    void register_trace_code(Trace* t, uint32_t code_pa);
+    // The page tables changed (CR3 write): linked jumps may lead to code
+    // that is no longer mapped at their target address.
+    void unlink_all();
+    // INVLPG: unlink jumps into traces on the virtual page of `va`.
+    void unlink_virtual_page(uint32_t va);
+    // A store invalidated the trace `t` that is running at `rip`: leave it
+    // once the current guest instruction completes.  Called by the fault
+    // handler.
+    void exit_after_current_insn(Trace* t, const uint8_t* rip);
 
     // RAM address behind a fastmem window offset (the RAM mapping or an
     // alias view), or ~0u if the offset is not RAM.
@@ -290,8 +308,11 @@ struct Executor {
 
     // Block linking: try to patch a trace's unlinked exits to their targets.
     void try_link_trace(Trace* t);
-    // Unlink all traces that jump to the given trace (before invalidation).
-    void unlink_trace(Trace* t);
+    // Unlink every jump into a trace at one of these guest EIPs.
+    void unlink_targets(const std::vector<uint32_t>& eips);
+    // Whether the code at t->guest_eip is still at t->code_pa, as far as the
+    // soft TLB knows (no page walk: false when not cached).
+    bool mapping_current(const Trace* t) const;
 
     // Load segment base address from GDT descriptor given a selector.
     uint32_t load_segment_base(uint16_t sel);

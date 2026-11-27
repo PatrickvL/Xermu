@@ -184,13 +184,25 @@ to the two-byte `FF /0` / `FF /1` forms.
 
 ### 2.6 Self-Modifying Code Detection
 
-When a trace is built for a RAM page, every host view of that page (the RAM
-mapping and, for an Xbox, the mirror aliases) is made read-only.  A guest
-write — from JIT code, a helper or a device model — faults; the fault handler
-maps the address back to the RAM page, lifts the protection and invalidates
-that page's traces (unlinking anything jumping into them).  Stores to other
-pages have no overhead.  Known limitation: a store into the trace that is
-currently running does not take effect until that trace exits.
+When a trace is built, every host view of the physical RAM pages holding its
+code (the RAM mapping and, for an Xbox, the mirror aliases) is made
+read-only, and the trace is listed for those pages.  A guest write — from JIT
+code, a helper or a device model, through any virtual address — faults; the
+fault handler maps the address back to the RAM page, lifts the protection and
+invalidates that page's traces (unlinking anything jumping into them).  Stores
+to other pages have no overhead.
+
+If the store comes from the trace that is running, the fault handler also
+patches the start of the next guest instruction's host code (found through
+the trace's instruction map) with a jump to a stub that leaves the trace
+there, so the modified code is translated before it runs.  Stores made by C
+helpers (REP MOVS and the like) into the running trace still only take effect
+when it exits.
+
+The trace cache is keyed by virtual address.  Each trace records its
+physical address; the run loop rebuilds a trace whose virtual page now maps
+elsewhere, CR3 writes unlink all traces and INVLPG unlinks those on the
+page, so linked jumps cannot reach code that is no longer mapped there.
 
 ### 2.7 Block Linking
 
