@@ -523,6 +523,7 @@ set(TEST_ASM_FILES
     src/tests/host_ud.asm
     src/tests/straddle_stack.asm
     src/tests/smc_paging.asm
+    src/tests/loop_flags.asm
 )
 
 if(NASM_EXECUTABLE)

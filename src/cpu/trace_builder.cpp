@@ -195,31 +195,21 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         if (dst_esp && insn.operand_count_visible >= 2 &&
             ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
             uint32_t imm = (uint32_t)(int32_t)ops[1].imm.value.s;
-            // MOV DWORD [R13+16], imm32: REX.B=0x41, C7, mod=01 /0 rm=5(R13), disp8, imm32
-            e.emit8(0x41); e.emit8(0xC7);
-            e.emit8(uint8_t(0x40u | (0u << 3) | 5u));
-            e.emit8(gp_offset(GP_ESP));
-            e.emit32(imm);
+            x64::mov_imm32(e, x64::mem(x64::R13, gp_offset(GP_ESP)), imm);
             return true;
         }
         if (dst_esp && !src_esp) {
             // MOV ESP, r32 â†’ store source register to ctx->gp[GP_ESP]
             uint8_t src_enc = 0;
             if (!reg32_enc(ops[1].reg.value, src_enc)) return false;
-            // MOV [R13+16], src_reg:  REX.B=0x41, 0x89, mod=01 reg=src rm=5(R13), disp8=16
-            e.emit8(0x41); e.emit8(0x89);
-            e.emit8(uint8_t(0x40u | (src_enc << 3) | 5u));
-            e.emit8(gp_offset(GP_ESP));
+            x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::Gpr{x64::Reg(src_enc), false});
             return true;
         }
         if (src_esp && !dst_esp) {
             // MOV r32, ESP â†’ load ctx->gp[GP_ESP] into destination register
             uint8_t dst_enc = 0;
             if (!reg32_enc(ops[0].reg.value, dst_enc)) return false;
-            // MOV dst_reg, [R13+16]:  REX.B=0x41, 0x8B, mod=01 reg=dst rm=5(R13), disp8=16
-            e.emit8(0x41); e.emit8(0x8B);
-            e.emit8(uint8_t(0x40u | (dst_enc << 3) | 5u));
-            e.emit8(gp_offset(GP_ESP));
+            x64::mov(e, x64::Gpr{x64::Reg(dst_enc), false}, x64::mem(x64::R13, gp_offset(GP_ESP)));
             return true;
         }
         if (dst_esp && src_esp) {
@@ -307,16 +297,14 @@ static bool emit_alu_esp_reg(Emitter& e,
     if (insn.mnemonic == ZYDIS_MNEMONIC_INC &&
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
         ops[0].reg.value == ZYDIS_REGISTER_ESP) {
-        // INC R14D: REX.B=0x41, 0xFF, ModRM=C0|0<<3|6 = 0xC6
-        e.emit8(0x41); e.emit8(0xFF); e.emit8(0xC6);
+        x64::inc(e, x64::R14d);
         emit_store_r14_to_esp(e);
         return true;
     }
     if (insn.mnemonic == ZYDIS_MNEMONIC_DEC &&
         ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
         ops[0].reg.value == ZYDIS_REGISTER_ESP) {
-        // DEC R14D: REX.B=0x41, 0xFF, ModRM=C0|1<<3|6 = 0xCE
-        e.emit8(0x41); e.emit8(0xFF); e.emit8(0xCE);
+        x64::dec(e, x64::R14d);
         emit_store_r14_to_esp(e);
         return true;
     }
@@ -552,9 +540,7 @@ bool emit_handler_xlatb(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_call_abs(e, reinterpret_cast<void*>(xlatb_helper));
     // EAX = byte value returned by helper.
     // We need to merge into just AL of the saved EAX in ctx.
-    // MOV byte [R13 + gp_offset(EAX)], AL
-    //   REX.B=0x41, opcode=0x88, ModRM: mod=01, reg=0(AL), rm=5(R13), disp8=0
-    e.emit8(0x41); e.emit8(0x88); e.emit8(0x45); e.emit8(gp_offset(GP_EAX));
+    x64::mov_byte(e, x64::mem(x64::R13, gp_offset(GP_EAX)), x64::EAX);  // AL
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);
     return true;
@@ -773,10 +759,7 @@ bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                         GuestContext* /*ctx*/, bool /*save_flags*/) {
     // Step 1: ctx->gp[ESP] = EBP (host EBP register, which is guest EBP)
-    // MOV [R13 + gp_offset(ESP)], EBP:  REX.B=0x41, 0x89, mod=01 reg=EBP(5) rm=R13(5), disp8
-    e.emit8(0x41); e.emit8(0x89);
-    e.emit8(uint8_t(0x45u | (GP_EBP << 3)));  // mod=01, reg=EBP=5, rm=R13&7=5
-    e.emit8(gp_offset(GP_ESP));
+    x64::mov(e, x64::mem(x64::R13, gp_offset(GP_ESP)), x64::EBP);
 
     // Step 2: POP EBP â€” read dword from [ESP], write to EBP, ESP += 4
     emit_load_esp_to_r14(e);
@@ -806,8 +789,8 @@ bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                          const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                          GuestContext* /*ctx*/, bool save_flags) {
     // Capture EFLAGS â†’ R14D
-    e.emit8(0x9C);                      // PUSHFQ
-    e.emit8(0x41); e.emit8(0x5E);      // POP R14
+    x64::pushfq(e);
+    x64::pop(e, x64::R14);
 
     if (save_flags) emit_save_flags(e);
 
@@ -839,8 +822,8 @@ bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_ccall_arg0_ctx(e);             // arg0 = ctx
     emit_call_abs(e, reinterpret_cast<void*>(popfd_helper));
     // EAX = popped EFLAGS value
-    e.emit8(0x50);                      // PUSH RAX
-    e.emit8(0x9D);                      // POPFQ  â€” sets host EFLAGS
+    x64::push(e, x64::RAX);
+    x64::popfq(e);                      // sets host EFLAGS
     emit_load_all_gp(e);               // MOVs don't touch flags
     return true;
 }
@@ -886,8 +869,8 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
     if (insn.attributes & ZYDIS_ATTRIB_HAS_REPNE) rep_mode = 2;
 
     // Capture EFLAGS (need DF for direction)
-    e.emit8(0x9C);                     // PUSHFQ
-    e.emit8(0x41); e.emit8(0x5E);      // POP R14
+    x64::pushfq(e);
+    x64::pop(e, x64::R14);
 
     // Save GP to ctx
     emit_save_all_gp(e);
@@ -900,14 +883,14 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_call_abs(e, helper);
 
     // All helpers return EFLAGS in EAX; save before load_all_gp clobbers EAX
-    e.emit8(0x41); e.emit8(0x89); e.emit8(0xC6); // MOV R14D, EAX
+    x64::mov(e, x64::R14d, x64::EAX);
 
     // Load updated GP (ESI/EDI/ECX/EAX modified by helper)
     emit_load_all_gp(e);
 
     // Set host EFLAGS from R14 (original or new comparison result)
-    e.emit8(0x41); e.emit8(0x56);      // PUSH R14
-    e.emit8(0x9D);                     // POPFQ
+    x64::push(e, x64::R14);
+    x64::popfq(e);
 
     return true;
 }
@@ -1106,8 +1089,7 @@ void TraceBuilder::emit_jmp_exit(Emitter& e,
                 emit_ccall_arg1_pa(e);
                 emit_call_abs(e, reinterpret_cast<void*>(read_guest_mem32));
                 // EAX = target. Write directly to ctx->next_eip.
-                // MOV [R13+next_eip], EAX : REX.B=0x41, 0x89, mod=01 reg=0 rm=5
-                e.emit8(0x41); e.emit8(0x89); e.emit8(0x45); e.emit8(CTX_NEXT_EIP);
+                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
                 emit_exit_dynamic(e);
@@ -1154,7 +1136,7 @@ void TraceBuilder::emit_call_exit(Emitter& e,
                 emit_ccall_arg2_imm(e, pc_after);
                 emit_call_abs(e, reinterpret_cast<void*>(call_mem_helper));
                 // EAX = target. Write to ctx->next_eip.
-                e.emit8(0x41); e.emit8(0x89); e.emit8(0x45); e.emit8(CTX_NEXT_EIP);
+                x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
                 // Reload guest regs from ctx (C call clobbered host regs)
                 emit_load_all_gp(e);
                 emit_exit_dynamic(e);
@@ -1164,6 +1146,58 @@ void TraceBuilder::emit_call_exit(Emitter& e,
     }
     xlog::print(xlog::Level::error, "[trace] unhandled CALL operand at %08X\n", pc_after);
     emit_epilog_static(e, pc_after);
+}
+
+// ---------------------------------------------------------------------------
+// JCXZ/JECXZ/LOOP/LOOPE/LOOPNE exit.  None of them changes the flags (which
+// stay live into the next trace), so ECX is decremented with LEA and tested
+// with JECXZ (67 E3); JCXZ tests CX through R9 and JRCXZ.  Each outcome
+// ends in a linkable exit:  [LEA] save regs  tests...  path  path
+// ---------------------------------------------------------------------------
+static void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
+                                     uint32_t taken_eip, uint32_t fallthrough_eip) {
+    using namespace x64;
+    auto exit_to = [&](uint32_t eip) {
+        emit_link_slot(e, eip);
+        emit_write_next_eip_imm(e, eip);
+        ret(e);
+    };
+    auto bind = [&](uint8_t* rel8) { *rel8 = uint8_t(e.cur() - rel8 - 1); };
+    const bool loop = m == ZYDIS_MNEMONIC_LOOP || m == ZYDIS_MNEMONIC_LOOPE ||
+                      m == ZYDIS_MNEMONIC_LOOPNE;
+    if (loop) lea(e, ECX, mem(RCX, -1));
+    emit_save_all_gp(e);
+
+    if (m == ZYDIS_MNEMONIC_JCXZ) {              // CX == 0
+        e.emit8(0x44); e.emit8(0x0F); e.emit8(0xB7); e.emit8(0xC9);  // MOVZX R9D, CX
+        xchg(e, R9, RCX);
+        jrcxz(e);
+        uint8_t* zero = e.cur() - 1;
+        xchg(e, R9, RCX);
+        exit_to(fallthrough_eip);
+        bind(zero);
+        xchg(e, R9, RCX);
+        exit_to(taken_eip);
+        return;
+    }
+    if (m == ZYDIS_MNEMONIC_JECXZ) {             // ECX == 0
+        e.emit8(0x67); jrcxz(e);                 // JECXZ
+        uint8_t* zero = e.cur() - 1;
+        exit_to(fallthrough_eip);
+        bind(zero);
+        exit_to(taken_eip);
+        return;
+    }
+    // LOOPcc: taken while ECX != 0 (and ZF = 1 / 0 for LOOPE / LOOPNE).
+    e.emit8(0x67); jrcxz(e);
+    uint8_t* done = e.cur() - 1;
+    uint8_t* cond = nullptr;
+    if (m == ZYDIS_MNEMONIC_LOOPE)  { jcc8(e, Cond::ne); cond = e.cur() - 1; }
+    if (m == ZYDIS_MNEMONIC_LOOPNE) { jcc8(e, Cond::e);  cond = e.cur() - 1; }
+    exit_to(taken_eip);
+    bind(done);
+    if (cond) bind(cond);
+    exit_to(fallthrough_eip);
 }
 
 // ---------------------------------------------------------------------------
@@ -1196,7 +1230,7 @@ void TraceBuilder::emit_ret_exit(Emitter& e, GuestContext* /*ctx*/,
 
     // Step 6: ctx->next_eip = EAX  (direct write; bypass gpreg slot).
     //   MOV [R13+next_eip], EAX  â†’  REX.B=0x41  MOV-store=0x89  ModRM mod=01 reg=0 rm=5=0x45
-    e.emit8(0x41); e.emit8(0x89); e.emit8(0x45); e.emit8(CTX_NEXT_EIP);
+    x64::mov(e, x64::mem(x64::R13, CTX_NEXT_EIP), x64::EAX);
 
     // Step 7: restore EAX from ctx->gp[0] (the value saved in Step 1).
     // The trampoline will re-save it, but now it will see the correct value.
@@ -1417,7 +1451,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
             emit_set_stop_reason(e, StopReason::invalid_opcode);
-            e.emit8(0xC3);
+            x64::ret(e);
             break;
         }
 
@@ -1469,7 +1503,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_ccall_arg1_imm(e, (uint32_t)extra);
                     emit_call_abs(e, reinterpret_cast<void*>(retf_helper));
                     emit_load_all_gp(e);
-                    e.emit8(0xC3);
+                    x64::ret(e);
                 } else {
                     emit_ret_exit(e, ctx, extra);
                 }
@@ -1481,15 +1515,12 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_ccall_arg0_ctx(e);
                 emit_call_abs(e, reinterpret_cast<void*>(iret_helper));
                 // Restore guest EFLAGS into host RFLAGS from ctx->eflags.
-                // MOV R14D, [R13+eflags]  (REX=0x45, MOV r,r/m, mod=01 reg=6 rm=5)
-                e.emit8(0x45); e.emit8(0x8B);
-                e.emit8(uint8_t(0x40u | (6u << 3) | 5u));
-                e.emit8(CTX_EFLAGS);
-                e.emit8(0x41); e.emit8(0x56);  // PUSH R14
-                e.emit8(0x9D);                  // POPFQ â€” set host EFLAGS
+                x64::mov(e, x64::R14d, x64::mem(x64::R13, CTX_EFLAGS));
+                x64::push(e, x64::R14);
+                x64::popfq(e);  // set host EFLAGS
                 // Reload GP regs from ctx (C call clobbered EAX/ECX/EDX).
                 emit_load_all_gp(e);
-                e.emit8(0xC3);
+                x64::ret(e);
                 break;
             case ZYDIS_MNEMONIC_CALL:
                 emit_call_exit(e, insn, ops, pc_after, ctx);
@@ -1498,26 +1529,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_jmp_exit(e, insn, ops, pc_after, ctx);
                 break;
             case ZYDIS_MNEMONIC_JCXZ:
-            case ZYDIS_MNEMONIC_JECXZ: {
-                // JECXZ/JCXZ: jump if ECX == 0 (no decrement).
-                uint32_t taken_eip = pc_after;
-                for (int i = 0; i < (int)insn.operand_count; ++i) {
-                    if (ops[i].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
-                        ops[i].imm.is_relative) {
-                        taken_eip = pc_after +
-                            (uint32_t)(int32_t)ops[i].imm.value.s;
-                        break;
-                    }
-                }
-                // TEST ECX, ECX — sets ZF if ECX==0
-                e.emit8(0x85); e.emit8(0xC9);
-                emit_epilog_conditional(e, 0x74 /*JZ*/, taken_eip, pc_after);
-                break;
-            }
+            case ZYDIS_MNEMONIC_JECXZ:
             case ZYDIS_MNEMONIC_LOOP:
             case ZYDIS_MNEMONIC_LOOPE:
             case ZYDIS_MNEMONIC_LOOPNE: {
-                // Resolve target address from the relative immediate.
                 uint32_t taken_eip = pc_after;
                 for (int i = 0; i < (int)insn.operand_count; ++i) {
                     if (ops[i].type == ZYDIS_OPERAND_TYPE_IMMEDIATE &&
@@ -1527,45 +1542,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                         break;
                     }
                 }
-                // LOOP: DEC ECX, jump if ECX != 0.
-                // LOOPE: DEC ECX, jump if ECX != 0 AND ZF == 1.
-                // LOOPNE: DEC ECX, jump if ECX != 0 AND ZF == 0.
-                // All three do NOT modify EFLAGS per the ISA, but we are at a
-                // trace boundary so corrupting flags is acceptable.
-                if (insn.mnemonic == ZYDIS_MNEMONIC_LOOP) {
-                    // DEC ECX (ModRM form: 0xFF /1 â†’ 0xFF 0xC9)
-                    e.emit8(0xFF); e.emit8(0xC9);
-                    // TEST ECX, ECX (0x85 0xC9) â€” sets ZF if ECX==0
-                    e.emit8(0x85); e.emit8(0xC9);
-                    emit_epilog_conditional(e, 0x75 /*JNZ*/, taken_eip,
-                                            pc_after);
-                } else if (insn.mnemonic == ZYDIS_MNEMONIC_LOOPE) {
-                    // Check original ZF before DEC clobbers it.
-                    // ZF==0 â†’ not taken (skip to DEC + fallthrough).
-                    e.emit8(0x0F); e.emit8(0x85);  // JNZ rel32
-                    uint8_t* zf_fail = e.reserve_rel32();
-                    e.emit8(0xFF); e.emit8(0xC9);  // DEC ECX
-                    e.emit8(0x85); e.emit8(0xC9);  // TEST ECX, ECX
-                    emit_epilog_conditional(e, 0x75 /*JNZ*/, taken_eip,
-                                            pc_after);
-                    // ZF==0 landing: still DEC ECX, then fallthrough.
-                    Emitter::patch_rel32(zf_fail, e.cur());
-                    e.emit8(0xFF); e.emit8(0xC9);  // DEC ECX
-                    emit_epilog_static(e, pc_after);
-                } else {
-                    // LOOPNE: check original ZF before DEC clobbers it.
-                    // ZF==1 â†’ not taken (skip to DEC + fallthrough).
-                    e.emit8(0x0F); e.emit8(0x84);  // JZ rel32
-                    uint8_t* zf_fail = e.reserve_rel32();
-                    e.emit8(0xFF); e.emit8(0xC9);  // DEC ECX
-                    e.emit8(0x85); e.emit8(0xC9);  // TEST ECX, ECX
-                    emit_epilog_conditional(e, 0x75 /*JNZ*/, taken_eip,
-                                            pc_after);
-                    // ZF==1 landing: still DEC ECX, then fallthrough.
-                    Emitter::patch_rel32(zf_fail, e.cur());
-                    e.emit8(0xFF); e.emit8(0xC9);  // DEC ECX
-                    emit_epilog_static(e, pc_after);
-                }
+                emit_counter_branch_exit(e, insn.mnemonic, taken_eip, pc_after);
                 break;
             }
             default: {
@@ -1589,7 +1566,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
             emit_set_stop_reason(e, StopReason::invalid_opcode);
-            e.emit8(0xC3);
+            x64::ret(e);
             done_flag = true;
             goto advance;
         }
@@ -1600,7 +1577,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
             emit_set_stop_reason(e, StopReason::privileged);
-            e.emit8(0xC3); // RET â€” run loop calls handle_privileged()
+            x64::ret(e); // RET â€” run loop calls handle_privileged()
             done_flag = true;
             goto advance;
         }
@@ -1614,7 +1591,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
             emit_set_stop_reason(e, StopReason::privileged);
-            e.emit8(0xC3);
+            x64::ret(e);
             done_flag = true;
             goto advance;
         }
@@ -1635,7 +1612,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
                 emit_set_stop_reason(e, StopReason::privileged);
-                e.emit8(0xC3);
+                x64::ret(e);
                 done_flag = true;
                 goto advance;
             }
@@ -1654,7 +1631,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
                 emit_set_stop_reason(e, StopReason::privileged);
-                e.emit8(0xC3);
+                x64::ret(e);
                 done_flag = true;
                 goto advance;
             }
@@ -1671,7 +1648,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
                     emit_set_stop_reason(e, StopReason::invalid_opcode);
-                    e.emit8(0xC3);
+                    x64::ret(e);
                     done_flag = true;
                 }
                 goto advance;
@@ -1693,7 +1670,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
                     emit_set_stop_reason(e, StopReason::invalid_opcode);
-                    e.emit8(0xC3);
+                    x64::ret(e);
                     done_flag = true;
                 }
                 goto advance;
@@ -1790,24 +1767,22 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         // traces), so after its PUSHFQ + LEA-8 prologue RSP = 8 mod 16.
 #ifdef _WIN32
         // 40 = 32 (shadow space) + 8 (realign to 16).
-        e.emit8(0x48); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x28); // SUB RSP, 40
+        x64::alu(e, x64::Alu::sub, x64::RSP, 40);
 #else
         // SysV: no shadow space, but the call still needs RSP = 0 mod 16.
-        e.emit8(0x48); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x08); // SUB RSP, 8
+        x64::alu(e, x64::Alu::sub, x64::RSP, 8);
 #endif
-        e.emit8(0xFC);  // CLD: C code requires DF = 0 (POPFQ below restores it)
-        // MOVABS RAX, fn  (REX.W=0x48, B8+0=0xB8, imm64)
-        e.emit8(0x48); e.emit8(0xB8); e.emit64((uint64_t)(uintptr_t)fn);
-        // CALL RAX  (FF /2 D0)
-        e.emit8(0xFF); e.emit8(0xD0);
+        x64::cld(e);  // C code requires DF = 0 (POPFQ below restores it)
+        x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)fn);
+        x64::call(e, x64::RAX);
 #ifdef _WIN32
-        e.emit8(0x48); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x28); // ADD RSP, 40
+        x64::alu(e, x64::Alu::add, x64::RSP, 40);
 #else
-        e.emit8(0x48); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x08); // ADD RSP, 8
+        x64::alu(e, x64::Alu::add, x64::RSP, 8);
 #endif
         emit_load_all_gp(e);
         emit_restore_flags(e);  // LEA RSP,[RSP+8]; POPFQ
-        e.emit8(0xC3);          // RET
+        x64::ret(e);          // RET
         return entry;
     };
 
@@ -1836,11 +1811,9 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         if (is_write_imm || arg2_from_r15) {
             // arg2 = R15D (loaded by the per-site thunk)
 #ifdef _WIN32
-            // MOV R8D, R15D: REX=0x45(R+B), 0x89, mod=11 reg=7(R15) rm=0(R8) = 0xF8
-            e.emit8(0x45); e.emit8(0x89); e.emit8(0xF8);
+            x64::mov(e, x64::R8d, x64::R15d);
 #else
-            // MOV EDX, R15D: REX=0x44(R), 0x89, mod=11 reg=7(R15) rm=2(EDX) = 0xFA
-            e.emit8(0x44); e.emit8(0x89); e.emit8(0xFA);
+            x64::mov(e, x64::EDX, x64::R15d);
 #endif
         } else {
             emit_ccall_arg2_imm(e, reg_enc_or_r15); // arg2 = reg_enc (immediate)
@@ -1851,9 +1824,7 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         uint8_t* tail = is_write_imm ? write_imm_tail
                       : is_load      ? read_tail
                                      : write_tail;
-        e.emit8(0xE9);
-        int32_t rel = (int32_t)(tail - (e.cur() + 4));
-        e.emit32((uint32_t)rel);
+        x64::jmp32(e, (int32_t)(tail - (e.cur() + 5)));
 
         return entry;
     };
@@ -1895,7 +1866,7 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
     {
         out.exception_exit = e.cur();
         emit_save_all_gp(e);
-        e.emit8(0xC3); // RET
+        x64::ret(e); // RET
     }
 
     // Indirect branch cache lookup.  Entered by JMP from a dynamic exit with
@@ -1918,30 +1889,30 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         static_assert(sizeof(GuestContext::IbtcEntry) == 16);
         out.indirect_exit = e.cur();
         mov(e, ECX, mem(R13, offsetof(GuestContext, link_budget)));
-        e.emit8(0xE3); uint8_t* to_ret = e.cur(); e.emit8(0);        // JRCXZ ret
+        jrcxz(e); uint8_t* to_ret = e.cur() - 1;                      // JRCXZ ret
         lahf(e); seto_al(e);
         mov(e, R11d, EAX);
         mov(e, EDX, mem(R13, CTX_NEXT_EIP));
         mov(e, R9d, EDX);
         and_(e, R9d, int32_t(GuestContext::IBTC_SIZE - 1));
-        e.emit8(0x41); e.emit8(0xC1); e.emit8(0xE1); e.emit8(4);     // SHL R9D, 4
+        shl(e, R9d, 4);
         mov(e, R10, mem(R13, offsetof(GuestContext, ibtc)));
         cmp(e, EDX, mem(R10, R9, 1));
-        e.emit8(0x75); uint8_t* miss1 = e.cur(); e.emit8(0);         // JNE miss
+        jcc8(e, Cond::ne); uint8_t* miss1 = e.cur() - 1;             // JNE miss
         cmp_dword(e, mem(R13, offsetof(GuestContext, stop_reason)), 0);
-        e.emit8(0x75); uint8_t* miss2 = e.cur(); e.emit8(0);         // JNE miss
+        jcc8(e, Cond::ne); uint8_t* miss2 = e.cur() - 1;             // JNE miss
         lea(e, ECX, mem(RCX, -1));
         mov(e, mem(R13, offsetof(GuestContext, link_budget)), ECX);
         mov(e, R10, mem(R10, R9, 1, 8));
         mov(e, EAX, R11d); add_al(e, 0x7F); sahf(e);
         emit_load_all_gp(e);
-        e.emit8(0x41); e.emit8(0xFF); e.emit8(0xE2);                 // JMP R10
+        jmp(e, R10);
         *miss1 = uint8_t(e.cur() - miss1 - 1);
         *miss2 = uint8_t(e.cur() - miss2 - 1);
         mov(e, EAX, R11d); add_al(e, 0x7F); sahf(e);
         *to_ret = uint8_t(e.cur() - to_ret - 1);
         emit_load_all_gp(e);
-        e.emit8(0xC3);
+        x64::ret(e);
     }
 
     xlog::print(xlog::Level::debug, "[mmio] generated %zu bytes of helpers in %zu-byte page\n",
