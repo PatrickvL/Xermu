@@ -133,7 +133,7 @@ struct IdeChannel {
     };
     bool     present    = false;
     bool     is_atapi   = false;
-    uint8_t  identify[512] = {};
+    alignas(2) uint8_t identify[512] = {};  // accessed as 16-bit ATA words
 
     // PIO data transfer state
     uint8_t  data_buf[512] = {};  // current sector buffer (512 bytes)

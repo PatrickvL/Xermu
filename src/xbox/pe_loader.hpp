@@ -216,10 +216,10 @@ inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path) {
         // Remainder (vsize - copy_size) is already zeroed from the memset above
     }
 
+    result.ok           = true;
+    result.entry_point  = image_base + opt->entry_point_rva;  // opt points into buf
     free(buf);
 
-    result.ok           = true;
-    result.entry_point  = image_base + opt->entry_point_rva;
     result.image_base   = image_base;
     result.image_size   = image_size;
     result.num_sections = num_sections;
