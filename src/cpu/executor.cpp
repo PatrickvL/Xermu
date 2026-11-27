@@ -163,7 +163,7 @@ bool Executor::init(MmioMap* mmio) {
     // Pre-generate shared MMIO slow-path helpers into the helper page.
     generate_mmio_helpers(cc.helper_page, HELPER_PAGE_BYTES, mmio_helpers);
 
-    memset(&ctx, 0, sizeof(ctx));
+    ctx = GuestContext{};
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;
     ctx.mmio         = mmio;
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
@@ -749,7 +749,7 @@ bool Executor::interpret_real_mode_boot() {
             // Switch to protected mode: set EIP, we're done with real mode.
             ctx.eip = target;
             ctx.cr0 |= 1; // ensure PE=1
-            printf("[boot16] Far JMP to %04X:%08X — entering protected mode\n", sel, target);
+            printf("[boot16] Far JMP to %04X:%08X - entering protected mode\n", sel, target);
             return true;
         }
 
@@ -1208,7 +1208,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 static int nospin_diag = 0;
                                 if (nospin_diag < 5) {
                                     nospin_diag++;
-                                    fprintf(stderr, "[diag] Spin yield (no-store) at EIP=0x%08X steps=%u\n", eip, steps);
+                                    fprintf(stderr, "[diag] Spin yield (no-store) at EIP=0x%08X steps=%llu\n", eip, (unsigned long long)steps);
                                 }
                                 yield_pending = true;
                             }
@@ -1386,7 +1386,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     memcpy(idt_bytes, ram + idt_pa, 8);
                     uint32_t handler = ((uint32_t)idt_bytes[7] << 24) | ((uint32_t)idt_bytes[6] << 16)
                                      | ((uint32_t)idt_bytes[1] << 8) | idt_bytes[0];
-                    fprintf(stderr, "[exec]   IDT[14] @ PA=%08X: %02X%02X %02X%02X %02X%02X %02X%02X → handler=%08X\n",
+                    fprintf(stderr, "[exec]   IDT[14] @ PA=%08X: %02X%02X %02X%02X %02X%02X %02X%02X -> handler=%08X\n",
                             idt_pa, idt_bytes[0], idt_bytes[1], idt_bytes[2], idt_bytes[3],
                             idt_bytes[4], idt_bytes[5], idt_bytes[6], idt_bytes[7], handler);
                     fprintf(stderr, "[exec]   IDTR: base=%08X limit=%04X\n",

@@ -67,7 +67,7 @@ uint8_t TraceBuilder::jcc_short_opcode(ZydisMnemonic m) {
 // and patches the region with CALL rel32 + NOP fill on first MMIO fault.
 static bool emit_fastmem_dispatch(Emitter& e, const ZydisDecodedOperand& mem_op,
                                    uint8_t guest_enc, unsigned size_bits,
-                                   bool is_load, bool save_flags) {
+                                   bool is_load, bool /*save_flags*/) {
     if (!emit_ea_to_r14(e, mem_op)) return false;
     emit_guest_access(e, GuestAccess{size_bits / 8, is_load, !is_load});
 
@@ -84,7 +84,7 @@ static bool emit_fastmem_dispatch(Emitter& e, const ZydisDecodedOperand& mem_op,
 static bool emit_fastmem_dispatch_store_imm(Emitter& e,
                                              const ZydisDecodedOperand& mem_op,
                                              uint32_t imm, unsigned size_bits,
-                                             bool save_flags) {
+                                             bool /*save_flags*/) {
     if (!emit_ea_to_r14(e, mem_op)) return false;
     emit_guest_access(e, GuestAccess{size_bits / 8, false, true});
 
@@ -112,7 +112,7 @@ bool emit_handler_clean(Emitter& e, const ZydisDecodedInstruction& insn,
 // emit_handler_lea â€” LEA has no memory access; re-encode to host form
 // ---------------------------------------------------------------------------
 bool emit_handler_lea(Emitter& e, const ZydisDecodedInstruction& insn,
-                      const ZydisDecodedOperand* ops, const uint8_t* raw,
+                      const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
                       GuestContext* /*ctx*/, bool /*save_flags*/) {
     // LEA reg, [mem] â€” compute EA in R14, then MOV guest_reg, R14D
     if (insn.operand_count < 2) return false;
@@ -605,8 +605,8 @@ bool emit_handler_test_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 // emit_handler_push â€” PUSH r32 / PUSH imm (dispatch based on operand)
 // ---------------------------------------------------------------------------
-bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
-                       const ZydisDecodedOperand* ops, const uint8_t* raw,
+bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+                       const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
                        GuestContext* /*ctx*/, bool save_flags) {
     // PUSH imm8/imm32
     if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
@@ -770,7 +770,7 @@ bool emit_handler_popad(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // ---------------------------------------------------------------------------
 bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
-                        GuestContext* /*ctx*/, bool save_flags) {
+                        GuestContext* /*ctx*/, bool /*save_flags*/) {
     // Step 1: ctx->gp[ESP] = EBP (host EBP register, which is guest EBP)
     // MOV [R13 + gp_offset(ESP)], EBP:  REX.B=0x41, 0x89, mod=01 reg=EBP(5) rm=R13(5), disp8
     e.emit8(0x41); e.emit8(0x89);
@@ -916,7 +916,7 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                             const ZydisDecodedOperand* ops, const uint8_t* raw,
-                            GuestContext* /*ctx*/, bool save_flags) {
+                            GuestContext* /*ctx*/, bool /*save_flags*/) {
     if (insn.operand_count < 2) return false;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
 
@@ -970,7 +970,7 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 // ---------------------------------------------------------------------------
 bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
                             const ZydisDecodedOperand* ops, const uint8_t* raw,
-                            GuestContext* /*ctx*/, bool save_flags) {
+                            GuestContext* /*ctx*/, bool /*save_flags*/) {
     if (insn.operand_count < 2) return false;
     if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
 
@@ -1236,12 +1236,12 @@ static constexpr uint32_t ARITH_FLAGS =
 Trace* TraceBuilder::build(uint32_t            guest_eip,
                             const uint8_t*      code,
                             uint32_t            code_len,
-                            const uint8_t*      ram,
+                            const uint8_t*      /*ram*/,
                             CodeCache&          cc,
                             TraceArena&         arena,
                             GuestContext*       ctx) {
     if (code_len == 0) {
-        fprintf(stderr, "[trace] EIP %08X â€” no code bytes available\n", guest_eip);
+        fprintf(stderr, "[trace] EIP %08X - no code bytes available\n", guest_eip);
         return nullptr;
     }
 

@@ -240,7 +240,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     Trace* faulting_trace = find_trace(*exec, rip);
 
     if (!faulting_trace) {
-        fprintf(stderr, "[fault] FAULT at RIP=%p — no matching trace\n", (void*)rip);
+        fprintf(stderr, "[fault] FAULT at RIP=%p - no matching trace\n", (void*)rip);
         return Result::not_handled;
     }
 
@@ -271,7 +271,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     }
 
     if (!site) {
-        fprintf(stderr, "[fault] FAULT in trace @%08X — no mem site for RIP %p (off=%u, %d sites)\n",
+        fprintf(stderr, "[fault] FAULT in trace @%08X - no mem site for RIP %p (off=%u, %d sites)\n",
                 faulting_trace->guest_eip, (void*)rip, rip_off,
                 faulting_trace->num_mem_sites);
         // Dump all mem sites for debugging
@@ -640,7 +640,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         }
 
         // Unhandled non-patchable mnemonic — halt gracefully instead of crashing.
-        fprintf(stderr, "[fault] MMIO fault at guest EIP %08X — unhandled non-patchable op (mnemonic=%d)\n",
+        fprintf(stderr, "[fault] MMIO fault at guest EIP %08X - unhandled non-patchable op (mnemonic=%d)\n",
                 site->guest_eip, (int)mnem);
         // Set halt flag and stop_reason so the run loop can terminate cleanly.
         // Redirect to exception_exit stub to stop immediately (avoiding

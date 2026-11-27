@@ -213,7 +213,7 @@ void Executor::handle_privileged() {
             } else if (msr >= MSR_MTRR_FIX4K_BASE && msr <= MSR_MTRR_FIX4K_END) {
                 val = ctx.mtrr_fix4k[msr - MSR_MTRR_FIX4K_BASE];
             } else {
-                fprintf(stderr, "[exec] RDMSR ECX=%08X → 0\n", msr);
+                fprintf(stderr, "[exec] RDMSR ECX=%08X -> 0\n", msr);
             }
             break;
         }
