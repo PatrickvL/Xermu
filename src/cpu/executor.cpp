@@ -20,7 +20,7 @@
 //   R12 = fastmem_base   (callee-saved — preserved across the call)
 //   R13 = GuestContext*  (callee-saved)
 //   R14 = EA scratch     (callee-saved — we push/pop it ourselves)
-//   R15 = unused         (callee-saved — push/pop for ABI compliance)
+//   R15 = parks guest RAX while flags are saved (callee-saved: pushed here)
 //
 // Guest GP registers live in host EAXâ€“EDI while a trace runs.
 // ESP is NOT mapped to host RSP; it stays in ctx->gp[GP_ESP] and is
@@ -54,7 +54,6 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         // ---- Set up pinned executor registers ----------------------------
         "mov %%rdi, %%r13\n\t"              // R13 = ctx
         "movq " CTX_STR_(CTX_ASM_FASTMEM_BASE) "(%%r13), %%r12\n\t"  // R12 = ctx->fastmem_base
-        // R15 is no longer used (was ram_size); push/pop for ABI compliance only.
         // Stash host_code (RSI) in R14 before we clobber RSI with guest ESI.
         "mov %%rsi, %%r14\n\t"
 
@@ -185,13 +184,13 @@ bool Executor::init(MmioMap* mmio) {
     if (!cc.init()) return false;
 
     // Pre-generate shared MMIO slow-path helpers into the helper page.
-    generate_mmio_helpers(cc.helper_page, HELPER_PAGE_BYTES, mmio_helpers);
+    generate_shared_stubs(cc.helper_page, HELPER_PAGE_BYTES, stubs);
     ibtc_.resize(GuestContext::IBTC_SIZE);
     ibtc_clear();
 
     ctx = GuestContext{};
     ctx.ibtc          = ibtc_.data();
-    ctx.indirect_exit = mmio_helpers.indirect_exit;
+    ctx.indirect_exit = stubs.indirect_exit;
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;
     ctx.mmio         = mmio;
     ctx.ram_size     = ram_size;
@@ -409,7 +408,7 @@ void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
     Emitter s(stub, 16);
     x64::mov_imm32(s, x64::mem(x64::R13, CTX_NEXT_EIP), next_eip);
     s.emit8(0xE9);
-    Emitter::patch_rel32(s.reserve_rel32(), mmio_helpers.exception_exit);
+    Emitter::patch_rel32(s.reserve_rel32(), stubs.exception_exit);
     // The rest of the trace is dead: overwrite the next instruction.
     next_host[0] = 0xE9;
     Emitter::patch_rel32(next_host + 1, stub);
@@ -420,9 +419,9 @@ void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
 // ---------------------------------------------------------------------------
 
 // Try to patch each unlinked exit of `t` to its target trace if present
-// in the trace cache.  Also validates the target's page version.
-// Backward edges (target_eip <= t->guest_eip) are NOT linked — this ensures
-// tight loops return to the run loop for IRQ delivery and device ticks.
+// in the trace cache (and still mapped at that address).  Backward edges are
+// only linked through budget-checked slots, so loops still return to the
+// run loop for interrupts and device ticks.
 void Executor::try_link_trace(Trace* t) {
     for (int i = 0; i < t->num_links; ++i) {
         auto& lk = t->links[i];
@@ -1187,7 +1186,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         ctx.link_budget = budget;
         ctx.eip         = eip;
-        ctx.stop_reason = STOP_NONE;
+        ctx.stop_reason = StopReason::none;
         dispatch_trace(&ctx, t->host_code);
 
         // Advance EIP to what the trace exit stub wrote.
@@ -1487,7 +1486,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
 
         // Privileged instruction stop: decode and handle in the run loop.
-        if (ctx.stop_reason == STOP_PRIVILEGED) {
+        if (ctx.stop_reason == StopReason::privileged) {
             prev_trace = nullptr; // chain broken
             handle_privileged();
             ++steps;  // count privileged ops toward budget
@@ -1530,7 +1529,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Page fault during JIT memory access: deliver #PF (vector 14).
         // translate_va_jit already set CR2 to the faulting VA.
-        if (ctx.stop_reason == STOP_PAGE_FAULT) {
+        if (ctx.stop_reason == StopReason::page_fault) {
             prev_trace = nullptr; // chain broken
             ++steps;  // count PFs toward budget
             // Page faults are normal guest behaviour (demand paging); only
@@ -1548,7 +1547,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
 
         // Divide-by-zero (#DE, vector 0): VEH caught host EXCEPTION_INT_DIVIDE_BY_ZERO.
-        if (ctx.stop_reason == STOP_DIVIDE_ERROR) {
+        if (ctx.stop_reason == StopReason::divide_error) {
             prev_trace = nullptr;
             deliver_interrupt(0, ctx.eip);
             ++steps;
@@ -1556,7 +1555,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
 
         // Invalid opcode (#UD, vector 6): trace builder couldn't translate.
-        if (ctx.stop_reason == STOP_INVALID_OPCODE) {
+        if (ctx.stop_reason == StopReason::invalid_opcode) {
             prev_trace = nullptr;
             // Xbox HLE without an IDT: nothing can handle it; halt.
             if (hle_handler && ctx.idtr_limit == 0) {

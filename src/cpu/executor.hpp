@@ -143,7 +143,7 @@ struct Executor {
     void ibtc_clear();
     TraceBuilder   builder;
     SoftTlb        tlb;              // Software TLB for VA→PA (when CR0.PG=1)
-    MmioHelpers    mmio_helpers;     // pre-generated MMIO slow-path helpers
+    SharedStubs    stubs;     // pre-generated MMIO slow-path helpers
 
     // Per-page bitmap: tracks which RAM pages are write-protected for SMC detection.
     // When a trace is built for a page, the page is marked read-only.
@@ -306,7 +306,7 @@ struct Executor {
     void     io_write(uint16_t port, uint32_t val, unsigned size);
 
     // -----------------------------------------------------------------------
-    // Privileged-instruction thunks (called from run loop on STOP_PRIVILEGED).
+    // Privileged-instruction thunks (called from run loop on StopReason::privileged).
     void handle_privileged();
 
     // Deliver an interrupt/exception through the IDT.

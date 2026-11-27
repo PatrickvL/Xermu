@@ -2919,7 +2919,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
                 ordinal, exec.ctx.eip);
         exec.ctx.gp[GP_EAX] = 0xC0000002u; // STATUS_NOT_IMPLEMENTED
         exec.ctx.halted = true;
-        exec.ctx.stop_reason = STOP_INVALID_OPCODE;
+        exec.ctx.stop_reason = StopReason::invalid_opcode;
         return true;
     }
 }

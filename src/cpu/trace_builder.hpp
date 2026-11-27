@@ -80,9 +80,12 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Pre-generated MMIO slow-path helper page.
+// Shared stubs, generated once into the helper page next to the code cache
+// (within CALL/JMP rel32 reach of every trace): the MMIO slow-path helpers
+// that patched fastmem sites call, the exception exit and the indirect
+// branch cache lookup.
 //
-// 48 shared helpers (24 read + 24 write) indexed by [reg_enc][size_idx],
+// 48 MMIO helpers (24 read + 24 write) indexed by [reg_enc][size_idx],
 // plus 3 write_imm tails indexed by [size_idx].  All fit in one 4 KB page
 // allocated alongside the JIT code cache (guaranteeing CALL rel32 reach).
 //
@@ -95,7 +98,7 @@ private:
 // For write-imm sites: a tiny per-site thunk (MOV R15D,imm + JMP tail) is
 // generated from the thunk slab; the shared write_imm tail reads R15D.
 // ---------------------------------------------------------------------------
-struct MmioHelpers {
+struct SharedStubs {
     uint8_t* read_helpers[8][3]  = {};  // [reg_enc][size_idx]  size_idx: 0=1B, 1=2B, 2=4B
     uint8_t* write_helpers[8][3] = {};  // [reg_enc][size_idx]
     uint8_t* write_imm_tails[3]  = {};  // [size_idx]  (thunks JMP here)
@@ -119,4 +122,4 @@ struct MmioHelpers {
 
 // Emit all shared MMIO helpers into the code-cache helper page.
 // Must be called once after CodeCache::init().
-void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out);
+void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out);

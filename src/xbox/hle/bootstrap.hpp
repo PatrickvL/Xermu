@@ -916,7 +916,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.exec->ctx.gp[GP_ESP] = esp;
 
         sys.exec->ctx.halted = false;
-        sys.exec->ctx.stop_reason = STOP_NONE;
+        sys.exec->ctx.stop_reason = StopReason::none;
         sys.exec->run(dpc.routine, max_steps);
     }
 
@@ -937,15 +937,15 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
     sys.restore_thread(cur);
     sys.exec->ctx.halted = false;
-    sys.exec->ctx.stop_reason = STOP_NONE;
+    sys.exec->ctx.stop_reason = StopReason::none;
     const RunExit why = sys.exec->run(sys.exec->ctx.eip, max_steps);
 
     // Save back
     sys.save_thread(cur);
 
     // --- Check for error stops ---
-    uint32_t sr = sys.exec->ctx.stop_reason;
-    if (sr == STOP_INVALID_OPCODE || sr == STOP_DIVIDE_ERROR) {
+    const StopReason sr = sys.exec->ctx.stop_reason;
+    if (sr == StopReason::invalid_opcode || sr == StopReason::divide_error) {
         sys.running = false;
         return false;
     }

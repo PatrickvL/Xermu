@@ -157,9 +157,9 @@ uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
     const uint32_t first = GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1));
 
     uint32_t pa1 = translate_va_jit(ctx, va, write);
-    if (ctx->stop_reason != STOP_NONE) return 0;
+    if (ctx->stop_reason != StopReason::none) return 0;
     uint32_t pa2 = translate_va_jit(ctx, va + first, write);
-    if (ctx->stop_reason != STOP_NONE) return 0;
+    if (ctx->stop_reason != StopReason::none) return 0;
 
     if (pa2 == pa1 + first) {
         // Physically contiguous: an ordinary access to [pa1, pa1 + size).
@@ -246,14 +246,14 @@ fault_prot:
     // Page present but protection violation (e.g. write to read-only page).
     ctx->cr2 = va;
     ctx->pf_error_code = 1u | (is_write ? 2u : 0u);  // P=1, W/R, U/S=0
-    ctx->stop_reason = STOP_PAGE_FAULT;
+    ctx->stop_reason = StopReason::page_fault;
     return ~0u;
 
 fault_np:
     // Page not present — deliver #PF to guest kernel.
     ctx->cr2 = va;
     ctx->pf_error_code = (is_write ? 2u : 0u);  // P=0, W/R, U/S=0
-    ctx->stop_reason = STOP_PAGE_FAULT;
+    ctx->stop_reason = StopReason::page_fault;
     return ~0u;
 }
 
@@ -269,9 +269,9 @@ static inline uint32_t guest_translate(GuestContext* ctx, uint32_t addr, bool is
     if (ctx->cr0 & 0x80000000u) {
         uint32_t pa = translate_va_jit(ctx, addr, is_write ? 1 : 0);
         // Always clear stop_reason — C helpers handle faults via ~0u.
-        // If we leave STOP_PAGE_FAULT set, the next emit_translate_r14
+        // If we leave StopReason::page_fault set, the next emit_translate_r14
         // check in JIT code will see a stale fault and mis-fire.
-        ctx->stop_reason = 0;
+        ctx->stop_reason = StopReason::none;
         return pa;
     }
     return addr;

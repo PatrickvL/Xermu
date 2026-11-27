@@ -177,7 +177,7 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     for (int i = 0; i < (int)insn.operand_count_visible; ++i) {
         if (ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
             is_segment_register(ops[i].reg.value))
-            return false;  // reject â†’ caller emits STOP_PRIVILEGED or #UD
+            return false;  // reject â†’ caller emits StopReason::privileged or #UD
     }
 
     int mem_idx = -1;
@@ -1416,7 +1416,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, STOP_INVALID_OPCODE);
+            emit_set_stop_reason(e, StopReason::invalid_opcode);
             e.emit8(0xC3);
             break;
         }
@@ -1588,7 +1588,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, STOP_INVALID_OPCODE);
+            emit_set_stop_reason(e, StopReason::invalid_opcode);
             e.emit8(0xC3);
             done_flag = true;
             goto advance;
@@ -1599,7 +1599,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, STOP_PRIVILEGED);
+            emit_set_stop_reason(e, StopReason::privileged);
             e.emit8(0xC3); // RET â€” run loop calls handle_privileged()
             done_flag = true;
             goto advance;
@@ -1613,7 +1613,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, STOP_PRIVILEGED);
+            emit_set_stop_reason(e, StopReason::privileged);
             e.emit8(0xC3);
             done_flag = true;
             goto advance;
@@ -1634,7 +1634,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_all_gp(e);
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
-                emit_set_stop_reason(e, STOP_PRIVILEGED);
+                emit_set_stop_reason(e, StopReason::privileged);
                 e.emit8(0xC3);
                 done_flag = true;
                 goto advance;
@@ -1653,7 +1653,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_all_gp(e);
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
-                emit_set_stop_reason(e, STOP_PRIVILEGED);
+                emit_set_stop_reason(e, StopReason::privileged);
                 e.emit8(0xC3);
                 done_flag = true;
                 goto advance;
@@ -1670,7 +1670,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
-                    emit_set_stop_reason(e, STOP_INVALID_OPCODE);
+                    emit_set_stop_reason(e, StopReason::invalid_opcode);
                     e.emit8(0xC3);
                     done_flag = true;
                 }
@@ -1692,7 +1692,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
-                    emit_set_stop_reason(e, STOP_INVALID_OPCODE);
+                    emit_set_stop_reason(e, StopReason::invalid_opcode);
                     e.emit8(0xC3);
                     done_flag = true;
                 }
@@ -1762,7 +1762,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 }
 
 // ---------------------------------------------------------------------------
-// generate_mmio_helpers â€” pre-generate shared MMIO slow-path stubs.
+// generate_shared_stubs â€” pre-generate shared MMIO slow-path stubs.
 //
 // Layout:
 //   3 shared tails (read_tail, write_tail, write_imm_tail) ~56 bytes each.
@@ -1779,7 +1779,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 // Total ~3 KB, fits in the 4 KB helper page.
 // ---------------------------------------------------------------------------
 
-void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
+void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
     Emitter e(page, page_cap);
 
     // --- shared tails (one per MMIO dispatch function) ---

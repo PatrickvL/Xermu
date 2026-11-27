@@ -204,7 +204,7 @@ int main(int argc, char** argv) {
 
             sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
 
-            uint32_t sr = sys.exec->ctx.stop_reason;
+            uint32_t sr = static_cast<uint32_t>(sys.exec->ctx.stop_reason);
             uint32_t eip = sys.exec->ctx.eip;
             fprintf(stderr, "[bios] Final: EIP=0x%08X stop=%u halted=%d EAX=0x%08X\n",
                     eip, sr, sys.exec->ctx.halted, sys.exec->ctx.gp[GP_EAX]);
@@ -300,7 +300,7 @@ int main(int argc, char** argv) {
         sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
 
         uint32_t eip = sys.exec->ctx.eip;
-        uint32_t sr  = sys.exec->ctx.stop_reason;
+        uint32_t sr  = static_cast<uint32_t>(sys.exec->ctx.stop_reason);
         fprintf(stderr, "[nboxkrnl] Final: EIP=0x%08X stop=%u halted=%d EAX=0x%08X\n",
                 eip, sr, sys.exec->ctx.halted, sys.exec->ctx.gp[GP_EAX]);
         fprintf(stderr, "[nboxkrnl] CR0=0x%08X CR3=0x%08X ESP=0x%08X\n",
@@ -357,7 +357,7 @@ int main(int argc, char** argv) {
 
                 uint32_t eip = sys.exec->ctx.eip;
                 fprintf(stderr, "[nboxkrnl] Final: EIP=0x%08X stop=%u halted=%d EAX=0x%08X\n",
-                        eip, sys.exec->ctx.stop_reason, sys.exec->ctx.halted,
+                        eip, static_cast<uint32_t>(sys.exec->ctx.stop_reason), sys.exec->ctx.halted,
                         sys.exec->ctx.gp[GP_EAX]);
                 printf("[test_runner] nboxkrnl finished: EIP=0x%08X EAX=0x%08X\n",
                        eip, sys.exec->ctx.gp[GP_EAX]);

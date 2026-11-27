@@ -35,13 +35,14 @@ struct SoftTlb {
     }
 };
 
-// Stop-reason codes: written by JIT into ctx->stop_reason, read by run loop.
-enum StopReason : uint32_t {
-    STOP_NONE           = 0,  // normal trace exit
-    STOP_PRIVILEGED     = 1,  // trace hit a privileged instruction (HLT/IN/OUT/...)
-    STOP_PAGE_FAULT     = 2,  // VA→PA translation failed; CR2 set, run loop delivers #PF
-    STOP_DIVIDE_ERROR   = 3,  // DIV/IDIV #DE — VEH caught host divide fault
-    STOP_INVALID_OPCODE = 4,  // #UD — trace builder couldn't translate the instruction
+// Why a trace stopped: written by JIT code (as a dword) into
+// ctx->stop_reason, read by the run loop.
+enum class StopReason : uint32_t {
+    none           = 0,  // normal trace exit
+    privileged     = 1,  // a privileged instruction (HLT/IN/OUT/...) for the run loop
+    page_fault     = 2,  // VA->PA translation failed; CR2 set, run loop delivers #PF
+    divide_error   = 3,  // DIV/IDIV #DE caught by the fault handler
+    invalid_opcode = 4,  // #UD: untranslatable, or rejected by the host CPU
 };
 
 // Host reserved registers during trace execution:
@@ -83,7 +84,7 @@ struct alignas(16) GuestContext {
     uint32_t  eip;           // [32]
     uint32_t  eflags;        // [36]
     uint32_t  next_eip;      // [40]  written by every trace exit stub
-    uint32_t  stop_reason;   // [44]  StopReason — set by JIT for privileged stops
+    StopReason stop_reason;  // [44]  set by JIT code and the fault handler
 
     uint64_t  fastmem_base;  // host pointer to guest PA 0
 

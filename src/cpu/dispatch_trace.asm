@@ -7,7 +7,7 @@
 ;   R12 = fastmem_base   (callee-saved)
 ;   R13 = GuestContext*   (callee-saved)
 ;   R14 = EA scratch      (callee-saved — we push/pop it ourselves)
-;   R15 = unused          (callee-saved — push/pop for ABI compliance)
+;   R15 = parks guest RAX while flags are saved (callee-saved: pushed here)
 ;
 ; Guest GP registers live in host EAX–EDI while a trace runs.
 ; ESP is NOT mapped to host RSP; it stays in ctx->gp[GP_ESP].
@@ -51,7 +51,6 @@ dispatch_trace PROC
     ; Set up pinned executor registers
     mov     r13, rdi                        ; R13 = ctx
     mov     r12, QWORD PTR [r13+CTX_FASTMEM_BASE]  ; R12 = ctx->fastmem_base
-    ; R15 is no longer used (was ram_size); push/pop for ABI compliance only.
     mov     r14, rsi                        ; Stash host_code in R14
 
     ; Save host FPU/SSE state, load guest FPU/SSE state

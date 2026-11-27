@@ -231,8 +231,8 @@ inline void emit_write_next_eip_imm(Emitter& e, uint32_t eip) {
 //   REX.B=1: 0x41  opcode: 0xC7  ModRM: 0x45 (mod=01 /0 rm=5)  disp8: 0x2C
 // ---------------------------------------------------------------------------
 
-inline void emit_set_stop_reason(Emitter& e, uint32_t reason) {
-    x64::mov_imm32(e, x64::mem(x64::R13, CTX_STOP_REASON), reason);
+inline void emit_set_stop_reason(Emitter& e, StopReason reason) {
+    x64::mov_imm32(e, x64::mem(x64::R13, CTX_STOP_REASON), static_cast<uint32_t>(reason));
 }
 
 // ---------------------------------------------------------------------------
@@ -862,7 +862,7 @@ inline void emit_ccall_arg3_imm(Emitter& e, uint32_t v) { x64::mov(e, x64::Gpr{A
 //
 // After emit_ea_to_r14() has synthesized the guest VA into R14, this emits
 // a call to translate_va_jit(ctx, VA, is_write) → PA.  If the translation
-// faults (returns ~0u), the trace exits with STOP_PAGE_FAULT.
+// faults (returns ~0u), the trace exits with StopReason::page_fault.
 //
 // The caller is responsible for saving/restoring GP regs around this if they
 // are live (typically emit_save_all_gp has already been called, or we call
@@ -874,7 +874,7 @@ extern "C" uint32_t translate_va_jit(GuestContext*, uint32_t, uint32_t);
 //       check fault → MOV R14D,EAX → load GP → POPFQ.
 //
 // Saves/restores both guest flags (RFLAGS) and GP regs around the C call.
-// On fault: writes STOP_PAGE_FAULT + fault_eip to ctx, POPFQs, RETs cleanly.
+// On fault: writes StopReason::page_fault + fault_eip to ctx, POPFQs, RETs cleanly.
 // MUST be called BEFORE any emit_save_flags to keep the stack clean on fault.
 inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
     // Save guest RFLAGS before C call (C ABI clobbers flags).  PUSHFQ + LEA-8
@@ -890,11 +890,11 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
     // Check for fault: translate_va_jit sets ctx->stop_reason on failure.
     // We cannot use the return value (~0u) as sentinel because PA 0xFFFFFFFF
     // is a legitimate MMIO address returned by page table walks.
-    // CMP DWORD [R13 + stop_reason], 0  (STOP_NONE)
+    // CMP DWORD [R13 + stop_reason], 0  (StopReason::none)
     //   REX.B=0x41, 83 /7 (CMP r/m32,imm8), ModRM=01_111_101 (mod=01,reg=7,rm=5=R13), disp8, imm8
     e.emit8(REX_B); e.emit8(0x83); e.emit8(0x7D);
     e.emit8(CTX_STOP_REASON); e.emit8(0x00);
-    // JE +N (skip fault handler — stop_reason == STOP_NONE means success)
+    // JE +N (skip fault handler — stop_reason == StopReason::none means success)
     e.emit8(0x74);
     uint8_t* skip = e.cur();
     e.emit8(0x00); // placeholder

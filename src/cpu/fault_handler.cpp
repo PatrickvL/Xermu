@@ -110,7 +110,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
 
     // -----------------------------------------------------------------------
     // #DE (divide-by-zero): DIV/IDIV executed natively on host faulted.
-    // Map back to guest EIP, set STOP_DIVIDE_ERROR, redirect to exit stub.
+    // Map back to guest EIP, set StopReason::divide_error, redirect to exit stub.
     // -----------------------------------------------------------------------
     if (info.kind == Kind::divide_error) {
         auto rip = (uint8_t*)(uintptr_t)regs.rip;
@@ -136,10 +136,10 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         // Write stop_reason and next_eip into GuestContext via R13.
         auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
         gctx->next_eip    = guest_eip;
-        gctx->stop_reason  = STOP_DIVIDE_ERROR;
+        gctx->stop_reason  = StopReason::divide_error;
 
         // Redirect to exception_exit stub (save_all_gp + RET).
-        regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+        regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
         return Result::resume;
     }
 
@@ -157,7 +157,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             const uint32_t guest_eip = t ? t->guest_eip_at(rip) : ~0u;
             if (guest_eip != ~0u) {
                 gctx->next_eip    = guest_eip;
-                gctx->stop_reason = STOP_INVALID_OPCODE;
+                gctx->stop_reason = StopReason::invalid_opcode;
             } else {
                 // Not guest code (a helper, or code Xermu emitted itself).
                 xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION in JIT code at RIP=%p bytes:",
@@ -166,9 +166,9 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
                     xlog::print(xlog::Level::error, " %02X", rip[i]);
                 xlog::print(xlog::Level::error, "\n");
                 gctx->halted = true;
-                gctx->stop_reason = STOP_INVALID_OPCODE;
+                gctx->stop_reason = StopReason::invalid_opcode;
             }
-            regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+            regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
             return Result::resume;
         }
         xlog::print(xlog::Level::error, "[fault] ILLEGAL_INSTRUCTION outside code cache at RIP=%p\n",
@@ -655,9 +655,9 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         // Redirect to exception_exit stub to stop immediately (avoiding
         // cascading faults from subsequent instructions in this trace).
         exec->ctx.halted = true;
-        exec->ctx.stop_reason = STOP_INVALID_OPCODE;
+        exec->ctx.stop_reason = StopReason::invalid_opcode;
         exec->ctx.next_eip = site->guest_eip;
-        regs.rip = (uint64_t)(uintptr_t)exec->mmio_helpers.exception_exit;
+        regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
         return Result::resume;
     }
 
@@ -738,7 +738,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         thunk[0] = 0x41; thunk[1] = 0xBF;
         memcpy(thunk + 2, &imm_val, 4);
         // JMP rel32: E9 rel32 (5 bytes)
-        uint8_t* write_imm_helper = exec->mmio_helpers.lookup_write_imm(decoded_size);
+        uint8_t* write_imm_helper = exec->stubs.lookup_write_imm(decoded_size);
         thunk[6] = 0xE9;
         int32_t jmp_rel = (int32_t)(write_imm_helper - (thunk + 6 + 5));
         memcpy(thunk + 7, &jmp_rel, 4);
@@ -754,15 +754,15 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         uint32_t arg = decoded_reg | decoded_ext;
         thunk[0] = 0x41; thunk[1] = 0xBF;  // MOV R15D, imm32
         memcpy(thunk + 2, &arg, 4);
-        uint8_t* entry = exec->mmio_helpers.read_ext_entries[decoded_size == 1 ? 0 : 1];
+        uint8_t* entry = exec->stubs.read_ext_entries[decoded_size == 1 ? 0 : 1];
         thunk[6] = 0xE9;                   // JMP rel32
         int32_t jmp_rel = (int32_t)(entry - (thunk + 6 + 5));
         memcpy(thunk + 7, &jmp_rel, 4);
         call_target = thunk;
     } else if (decoded_load) {
-        call_target = exec->mmio_helpers.lookup_read(decoded_reg, decoded_size);
+        call_target = exec->stubs.lookup_read(decoded_reg, decoded_size);
     } else {
-        call_target = exec->mmio_helpers.lookup_write(decoded_reg, decoded_size);
+        call_target = exec->stubs.lookup_write(decoded_reg, decoded_size);
     }
 
     if (!call_target) {

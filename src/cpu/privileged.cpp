@@ -73,7 +73,7 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 
 // ---------------------------------------------------------------------------
 // Privileged instruction handler — decode and dispatch HLT, IN, OUT, etc.
-// Called from run loop when a trace exits with STOP_PRIVILEGED.
+// Called from run loop when a trace exits with StopReason::privileged.
 // ctx.eip == address of the privileged instruction.
 // ---------------------------------------------------------------------------
 

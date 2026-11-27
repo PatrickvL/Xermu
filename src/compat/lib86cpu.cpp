@@ -407,7 +407,7 @@ lc86_status cpu_run_until(cpu_t *cpu, uint64_t timeout_time) {
         RunExit why = cpu->exec.run(cpu->exec.ctx.eip, SLICE_TRACES);
         if (why == RunExit::exit_requested) { status = take_exit(); break; }
         if (why == RunExit::halted) {
-            if (cpu->exec.ctx.stop_reason == STOP_INVALID_OPCODE) {
+            if (cpu->exec.ctx.stop_reason == StopReason::invalid_opcode) {
                 status = fail(lc86_status::internal_error, "Guest executed an instruction that could not be translated");
                 break;
             }
@@ -506,7 +506,7 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     c.ibtc            = ibtc;
     c.indirect_exit   = indirect_exit;
     c.bounce_pending  = false;
-    c.stop_reason     = STOP_NONE;
+    c.stop_reason     = StopReason::none;
     std::memcpy(exec.ram, ram_state->ram.data(), ram_size);
 
     cpu->halted   = cpu_state->is_halted != 0;
