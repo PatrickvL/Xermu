@@ -5,8 +5,8 @@
 // A drop-in for the parts of lib86cpu's API that nxbx uses: put this
 // directory on the include path instead of lib86cpu's include/ and link
 // xermu_lib86cpu.  Names, signatures and status codes follow lib86cpu; the
-// differences are listed per function.  Not provided: snapshots, hooks,
-// the debugger, A20 gating and suspend/resume.
+// differences are listed per function.  Not provided: hooks, the debugger,
+// A20 gating and suspend/resume.
 // ---------------------------------------------------------------------------
 
 // Same standard headers as lib86cpu.hpp, which users may rely on.
@@ -106,6 +106,23 @@ struct regs_t {
     uint16_t tr;   seg_hidden_t tr_hidden;
 };
 
+// Snapshots (cpu_take_snapshot / cpu_restore_snapshot).  The fields differ
+// from lib86cpu's: `regs` is the regs_t above, and the complete CPU state
+// (FPU/SSE, MSRs, descriptor tables, ...) is kept in `state`, which is
+// opaque and only valid for the same Xermu build.
+struct cpu_save_state_t {
+    uint32_t id;
+    uint32_t size;
+    regs_t   regs;
+    uint8_t  is_halted;
+    std::vector<uint8_t> state;
+};
+
+struct ram_save_state_t {
+    uint32_t id;
+    std::vector<uint8_t> ram;
+};
+
 struct wp_data {
     addr_t addr;
     uint32_t size;
@@ -152,6 +169,10 @@ lc86_status cpu_set_flags(cpu_t *cpu, uint32_t flags);
 void cpu_raise_hw_int_line(cpu_t *cpu);
 void cpu_lower_hw_int_line(cpu_t *cpu);
 void cpu_set_int_func(cpu_t *cpu, std::pair<fp_int, void *> int_data = { nullptr, nullptr });
+// Save / restore the CPU state and guest RAM.  Restoring drops all
+// translated code.  Not while cpu_run_until is executing.
+lc86_status cpu_take_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_save_state_t *ram_state);
+lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_save_state_t *ram_state, std::pair<fp_int, void *> int_data = { nullptr, nullptr });
 
 // register api
 regs_t *get_regs_ptr(cpu_t *cpu);
@@ -168,10 +189,17 @@ lc86_status mem_init_region_ram(cpu_t *cpu, addr_t start, uint64_t size, bool sh
 // region that owns `start`; 3 does nothing (updates take effect at once).
 // Handlers for widths a region lacks are emulated with narrower ones.
 lc86_status mem_init_region_io(cpu_t *cpu, addr_t start, uint64_t size, bool io_space, io_handlers_t handlers, void *opaque, bool should_int = false, int update = 0);
-// Only the Xbox RAM aliases are supported: alias_start 0x80000000 or
-// 0xF0000000, ori_start 0, ori_size <= ramsize.  They apply to physical
-// addresses produced by page-table walks.
+// Accesses to [alias_start, alias_start + ori_size) go to the same offset
+// in [ori_start, ...), RAM or I/O.  The Xbox RAM aliases (alias_start
+// 0x80000000 or 0xF0000000 over RAM from 0) are additionally applied to
+// physical addresses produced by page-table walks, at RAM speed; other
+// aliases go through a forwarding region (MMIO speed).
 lc86_status mem_init_region_alias(cpu_t *cpu, addr_t alias_start, addr_t ori_start, uint64_t ori_size, bool should_int = false);
+// Read-only memory at `start` (outside RAM) with a copy of `buffer`.
+// Code can execute from it; guest writes are ignored.
+lc86_status mem_init_region_rom(cpu_t *cpu, addr_t start, uint64_t size, uint8_t *buffer, bool should_int = false);
+// Remove the I/O, ROM or alias region that starts at `start`.
+lc86_status mem_destroy_region(cpu_t *cpu, addr_t start, uint64_t size, bool io_space, bool should_int = false);
 lc86_status mem_read_block_virt(cpu_t *cpu, addr_t addr, uint64_t size, uint8_t *out, uint64_t *actual_size = nullptr);
 lc86_status mem_read_block_phys(cpu_t *cpu, addr_t addr, uint64_t size, uint8_t *out, uint64_t *actual_size = nullptr);
 lc86_status mem_write_block_virt(cpu_t *cpu, addr_t addr, uint64_t size, const void *buffer, uint64_t *actual_size = nullptr);

@@ -89,8 +89,17 @@ int main() {
     check(LC86_SUCCESS(cpu_set_flags(cpu, CPU_INTEL_SYNTAX)), "cpu_set_flags");
     check(LC86_SUCCESS(mem_init_region_ram(cpu, 0, RAM)), "mem_init_region_ram");
     check(LC86_SUCCESS(mem_init_region_alias(cpu, 0x80000000, 0, RAM)), "Xbox contiguous-memory alias");
-    check(mem_init_region_alias(cpu, 0x12340000, 0, 0x1000) == lc86_status::not_supported &&
-          !get_last_error().empty(), "other aliases: not_supported + last error");
+    check(mem_init_region_alias(cpu, 0x1000, 0, 0x1000) == lc86_status::not_supported &&
+          !get_last_error().empty(), "alias inside RAM: not_supported + last error");
+    check(LC86_SUCCESS(mem_init_region_alias(cpu, 0x12340000, 0x5000, 0x1000)),
+          "general alias (0x12340000 -> RAM 0x5000)");
+    uint8_t rom_image[0x1000];
+    std::memset(rom_image, 0x90, sizeof rom_image);          // NOPs
+    const uint8_t rom_code[] = { 0xB8, 0x0D, 0xF0, 0xAD, 0x0B,   // mov eax, 0x0BADF00D
+                                 0xA3, 0x00, 0xF0, 0xFF, 0xFF,   // mov [0xFFFFF000], eax (ignored)
+                                 0xFA, 0xF4 };                   // cli ; hlt
+    std::memcpy(rom_image, rom_code, sizeof rom_code);
+    check(LC86_SUCCESS(mem_init_region_rom(cpu, 0xFFFFF000, sizeof rom_image, rom_image)), "ROM region");
 
     io_handlers_t port_h{};
     port_h.fnr8 = port40_read8;
@@ -189,6 +198,59 @@ int main() {
 
     st = cpu_run_until(cpu, 20'000);
     check(st == lc86_status::timeout, "next run is not ended by the old cpu_exit");
+
+    std::printf("aliases, ROM, regions and snapshots\n");
+    // Alias: guest writes through 0x12340010 land in RAM 0x5010 and back.
+    load(cpu, CODE, {
+        0xC7, 0x05, 0x10, 0x00, 0x34, 0x12, 0x44, 0x33, 0x22, 0x11,  // mov dword [0x12340010], 0x11223344
+        0xA1, 0x10, 0x50, 0x00, 0x00,                                // mov eax, [0x5010]
+        0xFA, 0xF4,                                                  // cli ; hlt
+    });
+    start_at(cpu, CODE);
+    cpu_run_until(cpu, 20'000);
+    check(get_regs_ptr(cpu)->eax == 0x11223344u, "write through an alias reaches RAM");
+
+    // ROM: execute from it; the write to it is ignored.
+    start_at(cpu, 0xFFFFF000);
+    cpu_run_until(cpu, 20'000);
+    uint32_t rom_word = 0;
+    mem_read_block_phys(cpu, 0xFFFFF000, 4, reinterpret_cast<uint8_t*>(&rom_word));
+    check(get_regs_ptr(cpu)->eax == 0x0BADF00Du, "code runs from ROM");
+    check(rom_word == 0xADF00DB8u, "guest writes to ROM are ignored");
+
+    // Destroy: the port region at 0x40 goes away (reads float the bus).
+    check(LC86_SUCCESS(mem_destroy_region(cpu, 0x40, 4, true)), "mem_destroy_region");
+    io_read_8(cpu, 0x40, v);
+    check(v == 0xFF, "destroyed port region no longer answers");
+
+    // Snapshot: run, take a snapshot, change things, restore, compare.
+    load(cpu, CODE, { 0x40, 0xFA, 0xF4 });  // inc eax ; cli ; hlt
+    start_at(cpu, CODE);
+    get_regs_ptr(cpu)->eax = 41;
+    cpu_sync_state(cpu);
+    cpu_run_until(cpu, 20'000);             // eax = 42, halted
+    cpu_save_state_t snap_cpu{};
+    ram_save_state_t snap_ram{};
+    check(LC86_SUCCESS(cpu_take_snapshot(cpu, &snap_cpu, &snap_ram)) &&
+          snap_cpu.regs.eax == 42 && snap_ram.ram.size() == RAM, "cpu_take_snapshot");
+    get_ram_ptr(cpu)[0x6000] = 0x12;
+    load(cpu, CODE, { 0xEB, 0xFE });        // overwrite the code: jmp $
+    start_at(cpu, CODE);
+    get_regs_ptr(cpu)->eax = 7;
+    cpu_sync_state(cpu);
+    cpu_run_until(cpu, 5'000);
+    check(LC86_SUCCESS(cpu_restore_snapshot(cpu, &snap_cpu, &snap_ram, { int_vector, nullptr })),
+          "cpu_restore_snapshot");
+    check(get_regs_ptr(cpu)->eax == 42 && get_ram_ptr(cpu)[0x6000] == 0x77,
+          "registers and RAM restored");
+    std::vector<uint8_t> restored_code(3);
+    mem_read_block_phys(cpu, CODE, 3, restored_code.data());
+    check(restored_code[0] == 0x40, "restored code replaces the newer code");
+    start_at(cpu, CODE);                     // re-run the restored code
+    get_regs_ptr(cpu)->eax = 1;
+    cpu_sync_state(cpu);
+    cpu_run_until(cpu, 20'000);
+    check(get_regs_ptr(cpu)->eax == 2, "restored code is retranslated, not the stale jmp $");
 
     check(g_log_lines > 0, "register_log_func receives the core's messages");
     cpu_free(cpu);

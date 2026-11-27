@@ -23,14 +23,22 @@ lc86_status fail(lc86_status status, const char* message) {
     return status;
 }
 
-// One I/O or MMIO region; the Executor's callbacks get a pointer to it, so
-// replacing handlers (update 1/2) is just an assignment.
+// One region; the Executor's callbacks get a pointer to it, so replacing
+// handlers (update 1/2) is just an assignment.
 struct Region {
+    enum class Kind { io, rom, alias };
+    Region(uint32_t start_, uint64_t size_, bool io_space_, io_handlers_t h_, void* opaque_)
+        : start(start_), size(size_), io_space(io_space_), h(h_), opaque(opaque_) {}
+
     uint32_t      start;
     uint64_t      size;
     bool          io_space;
     io_handlers_t h;
     void*         opaque;
+    Kind          kind = Kind::io;
+    std::vector<uint8_t> rom;     // Kind::rom: the contents
+    uint32_t      ori = 0;        // Kind::alias: start of the original range
+    cpu_t*        cpu = nullptr;  // Kind::alias: owner
 };
 
 } // namespace
@@ -102,6 +110,23 @@ uint32_t port_read(uint16_t port, unsigned size, void* user) {
 void port_write(uint16_t port, uint32_t value, unsigned size, void* user) {
     region_write(*static_cast<Region*>(user), port, value, size);
 }
+
+// ---- ROM and alias regions --------------------------------------------------
+
+uint32_t rom_read(uint32_t pa, unsigned size, void* user) {
+    const Region& r = *static_cast<Region*>(user);
+    uint32_t v = 0;
+    for (unsigned i = 0; i < size; ++i) {
+        uint64_t off = uint64_t(pa - r.start) + i;
+        uint32_t byte = off < r.rom.size() ? r.rom[off] : 0xFFu;
+        v |= byte << (8 * i);
+    }
+    return v;
+}
+void rom_write(uint32_t, uint32_t, unsigned, void*) {}  // ROM: writes ignored
+
+uint32_t alias_read(uint32_t pa, unsigned size, void* user);
+void     alias_write(uint32_t pa, uint32_t value, unsigned size, void* user);
 
 // ---- interrupts -----------------------------------------------------------
 
@@ -198,6 +223,32 @@ void phys_write8(cpu_t* cpu, uint32_t pa, uint8_t v) {
     if (cpu->exec.in_ram(pa, 1)) cpu->exec.load_guest(pa, &v, 1);
     else cpu->mmio.write(pa, v, 1);
 }
+
+} // namespace
+
+namespace {
+
+uint32_t alias_read(uint32_t pa, unsigned size, void* user) {
+    const Region& r = *static_cast<Region*>(user);
+    const uint32_t target = r.ori + (pa - r.start);
+    Executor& exec = r.cpu->exec;
+    if (exec.in_ram(target, size)) {
+        uint32_t v = 0;
+        std::memcpy(&v, exec.ram + target, size);
+        return v;
+    }
+    return r.cpu->mmio.read(target, size);
+}
+
+void alias_write(uint32_t pa, uint32_t value, unsigned size, void* user) {
+    const Region& r = *static_cast<Region*>(user);
+    const uint32_t target = r.ori + (pa - r.start);
+    Executor& exec = r.cpu->exec;
+    if (exec.in_ram(target, size)) exec.load_guest(target, &value, size);  // SMC-aware
+    else r.cpu->mmio.write(target, value, size);
+}
+
+constexpr uint32_t SNAPSHOT_ID = 0x5845524Du;  // 'XERM'
 
 } // namespace
 
@@ -329,6 +380,58 @@ void cpu_set_int_func(cpu_t *cpu, std::pair<fp_int, void *> int_data) {
     cpu->int_data = int_data;
 }
 
+lc86_status cpu_take_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_save_state_t *ram_state) {
+    if (!cpu_state || !ram_state)
+        return fail(lc86_status::invalid_parameter, "Snapshot buffers must not be null");
+    cpu_to_regs(cpu);
+    const auto* ctx = reinterpret_cast<const uint8_t*>(&cpu->exec.ctx);
+    cpu_state->id        = SNAPSHOT_ID;
+    cpu_state->size      = uint32_t(sizeof(GuestContext));
+    cpu_state->regs      = cpu->regs;
+    cpu_state->is_halted = cpu->halted;
+    cpu_state->state.assign(ctx, ctx + sizeof(GuestContext));
+    ram_state->id = SNAPSHOT_ID;
+    ram_state->ram.assign(cpu->exec.ram, cpu->exec.ram + cpu->exec.ram_size);
+    return lc86_status::success;
+}
+
+lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_save_state_t *ram_state,
+                                 std::pair<fp_int, void *> int_data) {
+    if (!cpu_state || !ram_state || cpu_state->id != SNAPSHOT_ID || ram_state->id != SNAPSHOT_ID ||
+        cpu_state->state.size() != sizeof(GuestContext) ||
+        ram_state->ram.size() != cpu->exec.ram_size)
+        return fail(lc86_status::invalid_parameter, "Snapshot does not match this cpu instance");
+
+    Executor& exec = cpu->exec;
+    GuestContext& c = exec.ctx;
+    // Host-side fields belong to this instance, not to the snapshot.
+    const uint64_t fastmem_base = c.fastmem_base;
+    MmioMap* const mmio         = c.mmio;
+    SoftTlb* const soft_tlb     = c.soft_tlb;
+    const uint32_t ram_size     = c.ram_size;
+    const bool mem_handlers     = c.mem_handlers;
+    const bool link_back_edges  = c.link_back_edges;
+    const bool xbox_aliases     = c.xbox_aliases;
+
+    exec.flush_translations();  // also lifts the code-page protection
+    std::memcpy(&c, cpu_state->state.data(), sizeof(GuestContext));
+    c.fastmem_base    = fastmem_base;
+    c.mmio            = mmio;
+    c.soft_tlb        = soft_tlb;
+    c.ram_size        = ram_size;
+    c.mem_handlers    = mem_handlers;
+    c.link_back_edges = link_back_edges;
+    c.xbox_aliases    = xbox_aliases;
+    c.bounce_pending  = false;
+    c.stop_reason     = STOP_NONE;
+    std::memcpy(exec.ram, ram_state->ram.data(), ram_size);
+
+    cpu->halted   = cpu_state->is_halted != 0;
+    cpu->int_data = int_data;
+    cpu_to_regs(cpu);
+    return lc86_status::success;
+}
+
 // ===========================================================================
 // register api
 // ===========================================================================
@@ -388,13 +491,46 @@ lc86_status mem_init_region_io(cpu_t *cpu, addr_t start, uint64_t size, bool io_
 
 lc86_status mem_init_region_alias(cpu_t *cpu, addr_t alias_start, addr_t ori_start,
                                   uint64_t ori_size, bool) {
+    if (ori_size == 0 || ori_size > 0x100000000ULL - alias_start)
+        return fail(lc86_status::invalid_parameter, "Alias exceeds the address space");
+    // The Xbox RAM aliases also apply to page-walk results (RAM speed).
     if ((alias_start == CONTIGUOUS_MEMORY_BASE || alias_start == WRITE_COMBINED_BASE) &&
-        ori_start == 0 && ori_size <= cpu->exec.ram_size) {
+        ori_start == 0 && ori_size <= cpu->exec.ram_size)
         cpu->exec.ctx.xbox_aliases = true;
+    if (cpu->exec.in_ram(alias_start, 1))
+        return fail(lc86_status::not_supported, "Aliases cannot be placed inside RAM");
+    auto region = std::make_unique<Region>(Region{alias_start, ori_size, false, {}, nullptr});
+    region->kind = Region::Kind::alias;
+    region->ori  = ori_start;
+    region->cpu  = cpu;
+    cpu->mmio.add(alias_start, uint32_t(ori_size), alias_read, alias_write, region.get());
+    cpu->regions.push_back(std::move(region));
+    return lc86_status::success;
+}
+
+lc86_status mem_init_region_rom(cpu_t *cpu, addr_t start, uint64_t size, uint8_t *buffer, bool) {
+    if (size == 0 || !buffer || size > 0x100000000ULL - start)
+        return fail(lc86_status::invalid_parameter, "Invalid ROM region");
+    if (cpu->exec.in_ram(start, 1))
+        return fail(lc86_status::not_supported, "ROM cannot be placed inside RAM");
+    auto region = std::make_unique<Region>(Region{start, size, false, {}, nullptr});
+    region->kind = Region::Kind::rom;
+    region->rom.assign(buffer, buffer + size);
+    cpu->mmio.add(start, uint32_t(size), rom_read, rom_write, region.get());
+    cpu->regions.push_back(std::move(region));
+    return lc86_status::success;
+}
+
+lc86_status mem_destroy_region(cpu_t *cpu, addr_t start, uint64_t, bool io_space, bool) {
+    for (size_t i = 0; i < cpu->regions.size(); ++i) {
+        Region& r = *cpu->regions[i];
+        if (r.start != start || r.io_space != io_space) continue;
+        if (io_space) cpu->exec.unregister_io(uint16_t(start));
+        else          cpu->mmio.remove(start);
+        cpu->regions.erase(cpu->regions.begin() + i);
         return lc86_status::success;
     }
-    return fail(lc86_status::not_supported,
-                "Only the Xbox RAM aliases at 0x80000000 and 0xF0000000 are supported");
+    return fail(lc86_status::not_found, "No region starts at that address");
 }
 
 lc86_status mem_read_block_virt(cpu_t *cpu, addr_t addr, uint64_t size, uint8_t *out, uint64_t *actual_size) {
