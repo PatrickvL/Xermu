@@ -399,9 +399,17 @@ public:
     uint8_t* data() { return data_; }
 
     // Run `seq` with the given state; returns the state afterwards.
+    // The call through a pointer to generated code is exempt from clang's
+    // -fsanitize=function, which reads a type signature in front of the
+    // callee; the code also starts 16 bytes in, so that read stays mapped.
+#if defined(__clang__)
+    __attribute__((no_sanitize("function")))
+#endif
     State run(const Bytes& seq, const State& in) {
         using namespace x64;
-        Sink s{code_};
+        uint8_t* const entry = code_ + 16;
+        std::memset(code_, 0xCC, 16);
+        Sink s{entry};
         static const Gpr saved[] = { RBX, RBP, RSI, RDI, R12, R13, R14, R15 };
         for (Gpr r : saved) push(s, r);
 #ifdef _WIN32
@@ -415,7 +423,7 @@ public:
         static const Gpr g32[] = { EAX, ECX, EDX, EBX, ESP, EBP, ESI, EDI };
         for (int i = 0; i < 8; ++i)
             if (i != 4) mov(s, g32[i], mem(R15, int32_t(4 * i)));
-        std::memcpy(code_ + s.n, seq.data(), seq.size());
+        std::memcpy(entry + s.n, seq.data(), seq.size());
         s.n += seq.size();
         for (int i = 0; i < 8; ++i)
             if (i != 4) mov(s, mem(R15, int32_t(4 * i)), g32[i]);
@@ -426,7 +434,7 @@ public:
         ret(s);
 
         State out = in;
-        reinterpret_cast<void (*)(State*)>(code_)(&out);
+        reinterpret_cast<void (*)(State*)>(entry)(&out);
         return out;
     }
 
