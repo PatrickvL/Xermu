@@ -32,7 +32,8 @@ static constexpr uint32_t STACK_VA = 0x80430000u;
 //
 // Page directory at PA 0xF000:
 //   PDE[0x000-0x01F]: Identity-map first 128 MB as 4 MB large pages (0xE3)
-//   PDE[0x200-0x21F]: Mirror at VA 0x80000000 → PA 0-128 MB
+//   PDE[0x200-0x21F]: Mirror at VA 0x80000000 → PA 0x80000000+ (contiguous
+//                     memory alias, folded onto RAM 0-128 MB by page walks)
 //   PDE[0x300]:       Self-map → PA 0xF000 (0xF063)
 //   All other PDEs:   0 (not present)
 // ---------------------------------------------------------------------------

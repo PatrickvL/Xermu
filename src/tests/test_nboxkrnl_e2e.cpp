@@ -256,8 +256,10 @@ static bool test_e2e_mock_boot() {
         printf("  PDE[0] = 0x%08X (expected 0x000000E3)\n", pd[0]);
         ok = false;
     }
-    if (pd[0x200] != (0 | 0xE3u)) {
-        printf("  PDE[0x200] = 0x%08X (expected 0x000000E3)\n", pd[0x200]);
+    // The kernel mirror maps VA 0x80000000 to the contiguous-memory alias at
+    // PA 0x80000000, which page walks fold onto RAM (Executor::xbox).
+    if (pd[0x200] != (0x80000000u | 0xE3u)) {
+        printf("  PDE[0x200] = 0x%08X (expected 0x800000E3)\n", pd[0x200]);
         ok = false;
     }
 

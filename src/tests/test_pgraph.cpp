@@ -26,8 +26,32 @@ static uint32_t pb_inc(uint32_t method, uint32_t subchan, uint32_t count) {
 }
 
 // Build a NON-INCREASING method header (same method repeated).
+// NON_INCREASING: bits [31:29] = 010 (the encoding tick_fifo decodes).
 static uint32_t pb_ni(uint32_t method, uint32_t subchan, uint32_t count) {
-    return (count << 18) | (subchan << 13) | method | 0x80000000u;
+    return (count << 18) | (subchan << 13) | method | 0x40000000u;
+}
+
+// Since the FIFO rework (2ba7562) tick_fifo only advances DMA_GET and the
+// GPU compute shader dispatches methods, so PgraphState (the CPU-side state
+// shadow) is fed here from the same push buffer, as tick_fifo used to:
+// method byte offset, incremented per data dword unless NON_INCREASING.
+static void dispatch_pushbuffer(const uint8_t* ram, uint32_t begin, uint32_t end,
+                                xbox::PgraphState& pg) {
+    for (uint32_t p = begin; p + 4 <= end; ) {
+        uint32_t hdr;
+        memcpy(&hdr, ram + p, 4);
+        p += 4;
+        if (hdr == 0) continue;
+        const uint32_t method  = hdr & 0x1FFC;
+        const uint32_t subchan = (hdr >> 13) & 0x7;
+        const uint32_t count   = (hdr >> 18) & 0x7FF;
+        const bool non_inc     = (hdr & 0xE0000000u) == 0x40000000u;
+        for (uint32_t i = 0; i < count && p + 4 <= end; ++i, p += 4) {
+            uint32_t data;
+            memcpy(&data, ram + p, 4);
+            xbox::pgraph_method_handler(&pg, subchan, non_inc ? method : method + i * 4, data);
+        }
+    }
 }
 
 int main() {
@@ -296,9 +320,11 @@ int main() {
     nv2a.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = pb_offset;
     nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = pos;
 
-    // Tick multiple times to drain the push buffer.
+    // Tick multiple times to drain the push buffer (advances DMA_GET and
+    // counts methods), and feed the same methods to the PGRAPH shadow.
     for (int i = 0; i < 10; i++)
         nv2a.tick_fifo(ram, RAM_SIZE);
+    dispatch_pushbuffer(ram, pb_offset, pos, pgraph);
 
     // === Verify PGRAPH state ===
     CHECK(pgraph.reg(SET_BLEND_ENABLE) == 1, "blend_enable == 1");
