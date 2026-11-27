@@ -22,7 +22,7 @@ jobs:
             config: Release
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
@@ -30,7 +30,12 @@ jobs:
 
       - name: Install NASM (Windows)
         if: runner.os == 'Windows'
-        uses: ilammy/setup-nasm@v1
+        shell: pwsh
+        run: |
+          $v = '2.16.03'
+          Invoke-WebRequest "https://www.nasm.us/pub/nasm/releasebuilds/$v/win64/nasm-$v-win64.zip" -OutFile nasm.zip
+          Expand-Archive nasm.zip -DestinationPath $env:RUNNER_TEMP
+          "$env:RUNNER_TEMP\nasm-$v" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       # The CPU core and its tests only; the SDL3/ImGui/Vulkan frontend is
       # not needed to run them.
