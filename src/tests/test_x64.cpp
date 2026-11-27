@@ -52,7 +52,7 @@ void expect(bool ok, const char* what, const Sink& s) {
 
 bool mem_matches(const ZydisDecodedOperand& op, const x64::Mem& m) {
     return op.type == ZYDIS_OPERAND_TYPE_MEMORY &&
-           op.mem.base == zreg64(m.base) &&
+           op.mem.base == (m.has_base ? zreg64(m.base) : ZYDIS_REGISTER_NONE) &&
            op.mem.index == (m.has_index ? zreg64(m.index) : ZYDIS_REGISTER_NONE) &&
            (!m.has_index || op.mem.scale == m.scale) &&
            op.mem.disp.value == m.disp;
@@ -75,6 +75,11 @@ std::vector<x64::Mem> memory_operands() {
             for (uint8_t sc : { 1, 2, 4, 8 })
                 v.push_back(x64::Mem{b, true, i, sc, sc == 8 ? 0x100 : 0});
         }
+    for (x64::Reg i : ALL) {  // no base: [index*scale + disp32]
+        if (i == x64::Reg::rsp) continue;
+        for (uint8_t sc : { 1, 2, 4, 8 })
+            v.push_back(x64::Mem{x64::Reg::rbp, true, i, sc, -0x1234, false});
+    }
     return v;
 }
 

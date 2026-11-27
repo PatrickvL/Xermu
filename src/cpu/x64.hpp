@@ -46,18 +46,23 @@ inline constexpr Gpr EAX{Reg::rax, false}, ECX{Reg::rcx, false}, EDX{Reg::rdx, f
                      R12d{Reg::r12, false}, R13d{Reg::r13, false}, R14d{Reg::r14, false},
                      R15d{Reg::r15, false};
 
-// Memory operand [base + index * scale + disp].
+// Memory operand [base + index * scale + disp], or [index * scale + disp32]
+// without a base.
 struct Mem {
     Reg     base;
     bool    has_index = false;
     Reg     index     = Reg::rax;
     uint8_t scale     = 1;      // 1, 2, 4 or 8
     int32_t disp      = 0;
+    bool    has_base  = true;
 };
 
 inline Mem mem(Gpr base, int32_t disp = 0) { return Mem{base.reg, false, Reg::rax, 1, disp}; }
 inline Mem mem(Gpr base, Gpr index, uint8_t scale, int32_t disp = 0) {
     return Mem{base.reg, true, index.reg, scale, disp};
+}
+inline Mem mem_index(Gpr index, uint8_t scale, int32_t disp) {  // no base
+    return Mem{Reg::rbp, true, index.reg, scale, disp, false};
 }
 
 // ALU operations of the 81/83 /n group.
@@ -77,6 +82,13 @@ void rex(Sink& s, bool w, uint8_t reg, uint8_t index, uint8_t base, bool force =
 // ModRM (+ SIB + displacement) for `regfield` and a memory operand.
 template <class Sink>
 void modrm_mem(Sink& s, uint8_t regfield, const Mem& m) {
+    if (!m.has_base) {  // mod=00 rm=100, SIB base=101: [index*scale + disp32]
+        const uint8_t ss = m.scale == 8 ? 3 : m.scale == 4 ? 2 : m.scale == 2 ? 1 : 0;
+        s.emit8(uint8_t((low3(regfield) << 3) | 4));
+        s.emit8(uint8_t((ss << 6) | (low3(static_cast<uint8_t>(m.index)) << 3) | 5));
+        s.emit32(uint32_t(m.disp));
+        return;
+    }
     const uint8_t base = static_cast<uint8_t>(m.base);
     const bool need_sib = m.has_index || low3(base) == 4;          // RSP/R12 base
     uint8_t mod;
@@ -95,7 +107,8 @@ void modrm_mem(Sink& s, uint8_t regfield, const Mem& m) {
 
 template <class Sink>
 void op_mem(Sink& s, bool w, uint8_t opcode, uint8_t regfield, const Mem& m, bool two_byte = false) {
-    rex(s, w, regfield, m.has_index ? static_cast<uint8_t>(m.index) : 0, static_cast<uint8_t>(m.base));
+    rex(s, w, regfield, m.has_index ? static_cast<uint8_t>(m.index) : 0,
+        m.has_base ? static_cast<uint8_t>(m.base) : 0);
     if (two_byte) s.emit8(0x0F);
     s.emit8(opcode);
     modrm_mem(s, regfield, m);

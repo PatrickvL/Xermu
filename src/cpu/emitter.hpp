@@ -403,137 +403,42 @@ inline bool emit_ea_to_r14(Emitter& e, const ZydisDecodedOperand& op) {
         return false; // CS/ES not supported
     }
 
-    bool has_base  = (m.base  != ZYDIS_REGISTER_NONE &&
-                      m.base  != ZYDIS_REGISTER_EIP);
-    bool has_index = (m.index != ZYDIS_REGISTER_NONE);
-    bool has_disp  = m.disp.has_displacement;
-    auto disp      = (int32_t)m.disp.value;
+    const bool    has_base  = m.base != ZYDIS_REGISTER_NONE && m.base != ZYDIS_REGISTER_EIP;
+    const bool    has_index = m.index != ZYDIS_REGISTER_NONE;
+    const int32_t disp      = m.disp.has_displacement ? (int32_t)m.disp.value : 0;
 
-    constexpr uint8_t R14_REG = 6; // R14 & 7
+    uint8_t base_enc = 0, index_enc = 0;
+    if (has_base && !reg32_enc(m.base, base_enc)) return false;
+    if (has_index && (!reg32_enc(m.index, index_enc) || index_enc == GP_ESP)) return false;
+    const uint8_t scale = m.scale ? (uint8_t)m.scale : 1;
 
-    // --- Displacement only (no base, no index) ---
+    // The address is computed with 64-bit registers (guest values are
+    // zero-extended) and truncated to 32 bits by the 32-bit destination.
+    // Guest ESP is not in a host register: load it into R14 and use that.
+    x64::Gpr base = x64::Gpr{x64::Reg(base_enc), true};
+    if (has_base && base_enc == GP_ESP) {
+        emit_load_esp_to_r14(e);
+        base = x64::R14;
+    }
+    const x64::Gpr index{x64::Reg(index_enc), true};
+
     if (!has_base && !has_index) {
-        // MOV R14D, imm32
-        e.emit8(REX_B); e.emit8(uint8_t(0xB8u + R14_REG)); e.emit32((uint32_t)disp);
-        goto apply_segment;
+        x64::mov(e, x64::R14d, (uint32_t)disp);                         // absolute
+    } else if (!has_base) {
+        x64::lea(e, x64::R14d, x64::mem_index(index, scale, disp));     // [index*s + disp32]
+    } else if (has_index) {
+        x64::lea(e, x64::R14d, x64::mem(base, index, scale, disp));
+    } else if (disp != 0) {
+        x64::lea(e, x64::R14d, x64::mem(base, disp));
+    } else if (base.reg != x64::Reg::r14) {
+        x64::mov(e, x64::R14d, x64::Gpr{base.reg, false});              // [base]
     }
 
-    // --- Base only (no index) ---
-    if (has_base && !has_index) {
-        uint8_t base_enc;
-        if (!reg32_enc(m.base, base_enc)) return false;
-
-        // ESP special: guest ESP is NOT in a host register; read from ctx.
-        if (base_enc == 4) {
-            emit_load_esp_to_r14(e); // R14D = ctx->gp[GP_ESP]
-            if (has_disp && disp != 0) {
-                // LEA R14D, [R14+disp]  (no flags clobbered)
-                // R14 as both src and dst: REX.R=1 REX.B=1 → 0x45
-                bool d8 = (disp >= -128 && disp <= 127);
-                uint8_t mod = d8 ? 1u : 2u;
-                e.emit8(REX_RB); e.emit8(0x8D);
-                e.emit8(uint8_t((mod << 6) | (R14_REG << 3) | R14_REG));
-                if (d8) e.emit8((uint8_t)(int8_t)disp);
-                else    e.emit32((uint32_t)disp);
-            }
-            goto apply_segment;
-        }
-
-        if (!has_disp || disp == 0) {
-            // EBP special: mod=00 rm=101 means disp32-only, force mod=01 disp8=0
-            if (base_enc == 5) {
-                e.emit8(REX_R); e.emit8(0x8D);
-                e.emit8(uint8_t(0x40u | (R14_REG << 3) | 5u)); e.emit8(0);
-                goto apply_segment;
-            }
-            // Simple: MOV R14D, base_reg  (mod=11)
-            e.emit8(REX_R); e.emit8(0x8B);
-            e.emit8(uint8_t(0xC0u | (R14_REG << 3) | base_enc));
-            goto apply_segment;
-        }
-
-        bool d8   = (disp >= -128 && disp <= 127);
-        uint8_t mod = d8 ? 1 : 2;
-
-        e.emit8(REX_R); e.emit8(0x8D);
-        e.emit8(uint8_t((mod << 6) | (R14_REG << 3) | base_enc));
-        if (d8) e.emit8((uint8_t)(int8_t)disp);
-        else    e.emit32((uint32_t)disp);
-        goto apply_segment;
-    }
-
-    // --- Has index (and possibly base) ---
-    {
-        uint8_t index_enc;
-        if (!reg32_enc(m.index, index_enc)) return false;
-        if (index_enc == 4) return false; // ESP cannot be index
-
-        uint8_t scale_enc;
-        switch (m.scale) {
-            case 2:  scale_enc = 1; break;
-            case 4:  scale_enc = 2; break;
-            case 8:  scale_enc = 3; break;
-            default: scale_enc = 0; break;
-        }
-
-        if (!has_base) {
-            // [index*scale + disp32]: SIB base=101 (no base), mod=00
-            uint8_t sib = uint8_t((scale_enc << 6) | (index_enc << 3) | 5u);
-            e.emit8(REX_R); e.emit8(0x8D);
-            e.emit8(uint8_t((R14_REG << 3) | 4u)); // mod=00 rm=4
-            e.emit8(sib);
-            e.emit32((uint32_t)(has_disp ? disp : 0));
-            goto apply_segment;
-        }
-
-        uint8_t base_enc;
-        if (!reg32_enc(m.base, base_enc)) return false;
-
-        // ESP as base: load guest ESP into R14 first, then use R14 as base.
-        if (base_enc == 4) {
-            emit_load_esp_to_r14(e); // R14D = ctx->gp[GP_ESP]
-            // LEA R14D, [R14 + index*scale + disp]
-            // REX: R14 dest (REX.R=1), R14 base (REX.B=1), index is 0-7 (REX.X=0)
-            uint8_t sib_r14 = uint8_t((scale_enc << 6) | (index_enc << 3) | (R14_REG));
-            uint8_t mod;
-            if (!has_disp || disp == 0)
-                mod = 0;
-            else
-                mod = (disp >= -128 && disp <= 127) ? 1u : 2u;
-            // R14 as both reg and base: REX.R + REX.B
-            e.emit8(REX_RB); e.emit8(0x8D);
-            e.emit8(uint8_t((mod << 6) | (R14_REG << 3) | 4u)); // rm=4 → SIB
-            e.emit8(sib_r14);
-            if      (mod == 1) e.emit8((uint8_t)(int8_t)(has_disp ? disp : 0));
-            else if (mod == 2) e.emit32((uint32_t)disp);
-            goto apply_segment;
-        }
-
-        uint8_t sib = uint8_t((scale_enc << 6) | (index_enc << 3) | base_enc);
-
-        uint8_t mod;
-        if (!has_disp || disp == 0)
-            mod = (base_enc == 5) ? 1 : 0; // EBP needs mod=01 even with 0
-        else
-            mod = (disp >= -128 && disp <= 127) ? 1 : 2;
-
-        e.emit8(REX_R); e.emit8(0x8D);
-        e.emit8(uint8_t((mod << 6) | (R14_REG << 3) | 4u)); // rm=4 → SIB
-        e.emit8(sib);
-        if      (mod == 1) e.emit8((uint8_t)(int8_t)(has_disp ? disp : 0));
-        else if (mod == 2) e.emit32((uint32_t)disp);
-    }
-
-apply_segment:
-    // If FS/GS segment override, add the segment base from GuestContext.
-    // ADD R14D, DWORD PTR [R13 + seg_ctx_offset]
-    //   REX.RB (REX.R for R14, REX.B for R13)
-    //   opcode = 0x03 (ADD r32, r/m32)
-    //   ModRM: mod=01, reg=R14&7=6, rm=R13&7=5, disp8
+    // FS/GS: add the segment base without touching the guest flags
+    // (they may be live; the access checks that save them come later).
     if (seg_ctx_offset >= 0) {
-        e.emit8(REX_RB); e.emit8(0x03);
-        e.emit8(uint8_t(0x40u | (6u << 3) | 5u)); // mod=01 reg=6 rm=5
-        e.emit8((uint8_t)seg_ctx_offset);
+        x64::mov(e, x64::R9d, x64::mem(x64::R13, seg_ctx_offset));
+        x64::lea(e, x64::R14d, x64::mem(x64::R14, x64::R9, 1));
     }
     return true;
 }

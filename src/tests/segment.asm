@@ -140,4 +140,15 @@ ORG 0x1000
     mov  ax, es
     ASSERT_EQ eax, 0x0018                           ; 24
 
+    ; FS-relative accesses leave the flags alone (the segment base is added
+    ; to the address without an ADD).
+    mov dword [0x70010], 0x1234     ; test_runner: FS base = 0x70000
+    mov eax, 1
+    cmp eax, 1                      ; ZF = 1
+    mov ebx, [fs:0x10]
+    setz al
+    movzx eax, al
+    ASSERT_EQ eax, 1
+    ASSERT_EQ ebx, 0x1234
+
     PASS
