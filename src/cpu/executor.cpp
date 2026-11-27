@@ -146,20 +146,12 @@ bool Executor::init(MmioMap* mmio) {
     if (!ram) return false;
     memset(ram, 0, GUEST_RAM_SIZE); // zero-fill (matches Xbox kernel boot)
 
-    // If we got the 4 GB window, commit memory at the NV2A register range
-    // (0xFD000000-0xFDFFFFFF) so PGRAPH/PFB/PCRTC reads/writes don't fault.
-    // This eliminates VEH overhead for the game's GPU init loop (millions of
-    // register accesses).  The committed pages are zero-filled, which is
-    // correct for PGRAPH_STATUS (0 = idle) and most other registers.
+    // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
+    // fastmem window so every access reaches the device model through the
+    // fault handler.  Committing it as plain memory made register writes
+    // bypass the device; on Windows that commit never took effect anyway
+    // (placeholder ranges can only be replaced through VirtualAlloc2).
     nv2a_committed_ = false;
-    if (fastmem_window.window_size >= 0x100000000ULL) {
-        constexpr size_t NV2A_OFF  = 0xFD000000ULL;
-        constexpr size_t NV2A_LEN  = 0x01000000ULL;  // 16 MB
-        nv2a_committed_ = platform::commit_window_range(fastmem_window, NV2A_OFF, NV2A_LEN);
-        if (nv2a_committed_)
-            fprintf(stderr, "[mmio] committed NV2A registers at fastmem+0x%llX (%zu MB)\n",
-                    (unsigned long long)NV2A_OFF, NV2A_LEN / (1024*1024));
-    }
 
     if (!cc.init()) return false;
 

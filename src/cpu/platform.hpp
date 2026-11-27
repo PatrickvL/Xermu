@@ -508,32 +508,4 @@ inline void free_4gb_window(AliasedWindow& w) {
     w.base = nullptr;
 }
 
-// Commit [offset, offset+len) of a 4 GB window as private zero-filled RW
-// memory.  The range must lie inside the unmapped tail [0x14000000, 4 GB).
-inline bool commit_window_range(AliasedWindow& w, size_t offset, size_t len) {
-    if (!w.base || w.window_size < 0x100000000ULL) return false;
-    auto base8 = static_cast<uint8_t*>(w.base);
-#ifdef _WIN32
-    constexpr size_t USED_END = 0x14000000u;  // the placeholder starts here
-    // Split the placeholder into [USED_END, offset) [offset, offset+len) [rest).
-    if (!VirtualFree(base8 + USED_END, offset - USED_END,
-                     MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
-        fprintf(stderr, "[mem] placeholder split #1 failed: %lu\n", GetLastError());
-        return false;
-    }
-    if (!VirtualFree(base8 + offset, len, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) {
-        fprintf(stderr, "[mem] placeholder split #2 failed: %lu\n", GetLastError());
-        return false;
-    }
-    if (!VirtualAlloc(base8 + offset, len, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
-        fprintf(stderr, "[mem] commit of window range failed: %lu\n", GetLastError());
-        return false;
-    }
-    return true;
-#else
-    return mmap(base8 + offset, len, PROT_READ | PROT_WRITE,
-                MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
-#endif
-}
-
 } // namespace platform
