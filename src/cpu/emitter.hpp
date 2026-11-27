@@ -887,8 +887,47 @@ inline void emit_translate_r14(Emitter& e, bool is_write, uint32_t fault_eip) {
 
 // Translate R14 from VA→PA if paging is active. No-op when paging is off.
 // MUST be called BEFORE emit_save_flags to keep the stack clean on fault.
+inline void emit_park_flags(Emitter& e);
+inline void emit_unpark_flags(Emitter& e);
+inline uint8_t* emit_jcc32(Emitter& e, uint8_t cc);
+inline uint8_t* emit_jmp32(Emitter& e);
+inline void emit_patch_rel32(Emitter& e, uint8_t* rel);
+
+// Translate R14D from VA to PA with paging on.  The soft-TLB lookup is
+// inline (R9-R11 as scratch, flags parked); only a miss calls
+// translate_va_jit, which walks the page tables, sets A/D bits, fills the
+// TLB or raises #PF.  The write TLB is filled only by write walks, so a
+// hit there means the dirty bit is already set, as in the C lookup.
+inline void emit_tlb_lookup_r14(Emitter& e, bool is_write) {
+    const uint32_t entries = (uint32_t)offsetof(SoftTlb, write_tlb) * (is_write ? 1 : 0);
+    emit_park_flags(e);
+    // MOV R10, [R13 + soft_tlb]
+    e.emit8(0x4D); e.emit8(0x8B); e.emit8(0x95);
+    e.emit32((uint32_t)offsetof(GuestContext, soft_tlb));
+    // MOV R9D, R14D ; SHR R9D, 12            (R9D = VPN)
+    e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);
+    e.emit8(0x41); e.emit8(0xC1); e.emit8(0xE9); e.emit8(12);
+    // MOV R11D, R9D ; AND R11D, MASK         (R11D = TLB index)
+    e.emit8(0x45); e.emit8(0x89); e.emit8(0xCB);
+    e.emit8(0x41); e.emit8(0x81); e.emit8(0xE3); e.emit32(SoftTlb::MASK);
+    // CMP R9D, [R10 + R11*8 + entries]       (tag)
+    e.emit8(0x47); e.emit8(0x3B); e.emit8(0x8C); e.emit8(0xDA); e.emit32(entries);
+    uint8_t* miss = emit_jcc32(e, 0x5);  // JNE
+    // MOV R9D, [R10 + R11*8 + entries + 4]   (pa_page)
+    e.emit8(0x47); e.emit8(0x8B); e.emit8(0x8C); e.emit8(0xDA); e.emit32(entries + 4);
+    // AND R14D, 0xFFF ; OR R14D, R9D
+    e.emit8(0x41); e.emit8(0x81); e.emit8(0xE6); e.emit32(0xFFFu);
+    e.emit8(0x45); e.emit8(0x09); e.emit8(0xCE);
+    emit_unpark_flags(e);
+    uint8_t* done = emit_jmp32(e);
+    emit_patch_rel32(e, miss);
+    emit_unpark_flags(e);
+    emit_translate_r14(e, is_write, e.fault_eip);
+    emit_patch_rel32(e, done);
+}
+
 inline void emit_paging_translate(Emitter& e, bool is_write) {
-    if (e.paging) emit_translate_r14(e, is_write, e.fault_eip);
+    if (e.paging) emit_tlb_lookup_r14(e, is_write);
 }
 
 // ---------------------------------------------------------------------------
