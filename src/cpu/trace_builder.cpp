@@ -1690,6 +1690,7 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
         // SysV: no shadow space, but the call still needs RSP = 0 mod 16.
         e.emit8(0x48); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x08); // SUB RSP, 8
 #endif
+        e.emit8(0xFC);  // CLD: C code requires DF = 0 (POPFQ below restores it)
         // MOVABS RAX, fn  (REX.W=0x48, B8+0=0xB8, imm64)
         e.emit8(0x48); e.emit8(0xB8); e.emit64((uint64_t)(uintptr_t)fn);
         // CALL RAX  (FF /2 D0)

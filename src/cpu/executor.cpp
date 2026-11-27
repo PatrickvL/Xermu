@@ -89,6 +89,7 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         "pushfq\n\t"
         "pop %%r14\n\t"                        // R14 = guest EFLAGS
         "movl %%r14d, " CTX_STR_(CTX_ASM_EFLAGS) "(%%r13)\n\t"  // ctx->eflags
+        "cld\n\t"                              // the C++ ABI requires DF = 0
 
         // ---- Save guest GP registers back --------------------------------
         "movl %%eax, " CTX_STR_(CTX_ASM_GP_EAX) "(%%r13)\n\t"

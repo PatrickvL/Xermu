@@ -673,7 +673,16 @@ inline void emit_fastmem_store_imm8(Emitter& e, uint8_t imm) {
 // On Windows, allocates/frees the required 32-byte shadow space.
 // ---------------------------------------------------------------------------
 
+inline void emit_save_flags(Emitter& e);
+inline void emit_restore_flags(Emitter& e);
+
 inline void emit_call_abs(Emitter& e, const void* target) {
+    // C code requires DF = 0, but the guest may have set it (STD) and may
+    // still need it after the call, even where its status flags are dead.
+    // Save RFLAGS, clear DF, and restore RFLAGS afterwards.  The helpers'
+    // own EFLAGS results are applied by the call sites after this returns.
+    emit_save_flags(e);
+    e.emit8(0xFC); // CLD
 #ifdef _WIN32
     // SUB RSP, 0x20
     e.emit8(REX_W); e.emit8(0x83); e.emit8(0xEC); e.emit8(0x20);
@@ -686,6 +695,7 @@ inline void emit_call_abs(Emitter& e, const void* target) {
     // ADD RSP, 0x20
     e.emit8(REX_W); e.emit8(0x83); e.emit8(0xC4); e.emit8(0x20);
 #endif
+    emit_restore_flags(e);
 }
 
 // ---------------------------------------------------------------------------

@@ -85,6 +85,7 @@ dispatch_trace PROC
     pushfq
     pop     r14                             ; R14 = guest EFLAGS
     mov     DWORD PTR [r13+CTX_EFLAGS], r14d ; ctx->eflags = R14D
+    cld                                     ; the C++ ABI requires DF = 0
 
     ; Save guest GP registers back to context
     mov     DWORD PTR [r13+CTX_GP_EAX],  eax
