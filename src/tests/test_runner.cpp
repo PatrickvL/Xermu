@@ -79,7 +79,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -99,11 +99,15 @@ int main(int argc, char** argv) {
     const char* inner_key_path = nullptr;
     const char* dump_kernel_path = nullptr;
     bool mem_handlers = false;
+    bool generic = false;
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
         if (strcmp(argv[argi], "--mem-handlers") == 0) {
             mem_handlers = true;  // MemoryMode::handlers instead of fastmem
+            argi++;
+        } else if (strcmp(argv[argi], "--generic") == 0) {
+            generic = true;       // Executor::xbox = false (no Xbox heuristics)
             argi++;
         } else if (strcmp(argv[argi], "--xbox") == 0) {
             xbox_mode = true;
@@ -424,6 +428,7 @@ int main(int argc, char** argv) {
     // ---- Flat binary test mode (non-XBE) ----
     auto exec = std::make_unique<Executor>();
     if (mem_handlers) exec->memory_mode = MemoryMode::handlers;
+    if (generic) exec->xbox = false;
     xbox::XboxHardware* hw = nullptr;
     MmioMap stub_mmio;
 

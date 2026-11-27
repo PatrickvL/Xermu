@@ -15,6 +15,8 @@ struct Emitter {
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
+    bool     link_back_edges = false; // budget-check backward link slots
+    uint32_t trace_eip    = 0;     // guest EIP of the trace being built
     uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
     // Paged store that may straddle pages: the split path's jump to its own
     // copy of the instruction (patched by emit_guest_access_done), and where
@@ -28,6 +30,7 @@ struct Emitter {
     struct PendingLink {
         uint8_t* patch_site;
         uint32_t target_eip;
+        bool     budgeted;
     };
     static constexpr int MAX_PENDING_LINKS = 4;
     PendingLink pending_links[MAX_PENDING_LINKS] = {};
@@ -52,9 +55,9 @@ struct Emitter {
             mem_sites[num_mem_sites++] = { host_off, geip, plen };
     }
 
-    void add_pending_link(uint8_t* site, uint32_t target) {
+    void add_pending_link(uint8_t* site, uint32_t target, bool budgeted = false) {
         if (num_pending_links < MAX_PENDING_LINKS)
-            pending_links[num_pending_links++] = { site, target };
+            pending_links[num_pending_links++] = { site, target, budgeted };
     }
 
     Emitter(uint8_t* b, size_t c) : buf(b), pos(0), cap(c) {}
@@ -281,18 +284,45 @@ inline void emit_write_next_eip_gpreg(Emitter& e, uint8_t gp_idx) {
 // for dynamic/unlinkable exits.
 // ---------------------------------------------------------------------------
 
-inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
-    // JMP rel32 (link slot — initially points to the very next byte)
+// Emit a link slot (JMP rel32, initially falling through) for an exit to
+// `target`.  A backward edge (a loop) gets a link-budget check in front, so
+// that a linked loop still returns to the run loop after ctx.link_budget
+// iterations.  The check uses only R9 and RCX (restored) and leaves the
+// guest's flags alone:
+//     mov r9, rcx ; mov ecx, [r13+link_budget] ; jrcxz out
+//     lea ecx, [rcx-1] ; mov [r13+link_budget], ecx ; mov rcx, r9
+//     jmp rel32            ; link slot
+//   out: mov rcx, r9       ; then the fallback exit
+inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
+    const bool budgeted = e.link_back_edges && target <= e.trace_eip;
+    uint8_t* out = nullptr;
+    if (budgeted) {
+        const uint32_t budget = (uint32_t)offsetof(GuestContext, link_budget);
+        e.emit8(0x49); e.emit8(0x89); e.emit8(0xC9);               // MOV R9, RCX
+        e.emit8(0x41); e.emit8(0x8B); e.emit8(0x8D); e.emit32(budget); // MOV ECX, [R13+budget]
+        e.emit8(0xE3); out = e.cur(); e.emit8(0);                  // JRCXZ out
+        e.emit8(0x8D); e.emit8(0x49); e.emit8(0xFF);               // LEA ECX, [RCX-1]
+        e.emit8(0x41); e.emit8(0x89); e.emit8(0x8D); e.emit32(budget); // MOV [R13+budget], ECX
+        e.emit8(0x4C); e.emit8(0x89); e.emit8(0xC9);               // MOV RCX, R9
+    }
     e.emit8(0xE9);
     uint8_t* patch_site = e.cur();
-    e.emit32(0); // rel32 = 0 → fallthrough to the instruction right after
+    e.emit32(0);  // rel32 = 0 -> falls through to the fallback exit
+    if (budgeted) {
+        *out = (uint8_t)(e.cur() - out - 1);
+        e.emit8(0x4C); e.emit8(0x89); e.emit8(0xC9);               // out: MOV RCX, R9
+    }
+    e.add_pending_link(patch_site, target, budgeted);
+    return patch_site;
+}
+
+inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
+    uint8_t* patch_site = emit_link_slot(e, next_eip);
 
     // Fallback exit path
     emit_save_all_gp(e);
     emit_write_next_eip_imm(e, next_eip);
     e.emit8(0xC3); // RET
-
-    e.add_pending_link(patch_site, next_eip);
     return patch_site;
 }
 
@@ -325,22 +355,15 @@ inline void emit_epilog_conditional(Emitter& e,
     uint8_t* taken_site = e.reserve_rel32();
 
     // Fallthrough path: linkable JMP + fallback exit
-    e.emit8(0xE9);
-    uint8_t* ft_patch = e.cur();
-    e.emit32(0);
+    uint8_t* ft_patch = emit_link_slot(e, fallthrough_eip);
     emit_write_next_eip_imm(e, fallthrough_eip);
     e.emit8(0xC3);
 
     // Taken path: linkable JMP + fallback exit
     Emitter::patch_rel32(taken_site, e.cur());
-    e.emit8(0xE9);
-    uint8_t* tk_patch = e.cur();
-    e.emit32(0);
+    uint8_t* tk_patch = emit_link_slot(e, taken_eip);
     emit_write_next_eip_imm(e, taken_eip);
     e.emit8(0xC3);
-
-    e.add_pending_link(ft_patch, fallthrough_eip);
-    e.add_pending_link(tk_patch, taken_eip);
 
     if (out_ft_patch) *out_ft_patch = ft_patch;
     if (out_tk_patch) *out_tk_patch = tk_patch;

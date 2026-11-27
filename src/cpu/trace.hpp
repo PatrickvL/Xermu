@@ -24,13 +24,15 @@ struct Trace {
         uint8_t* jmp_rel32 = nullptr;  // address of the rel32 field in the JMP
         uint32_t target_eip = 0;       // guest EIP this edge targets
         bool     linked     = false;   // true if patched to a real target
+        bool     budgeted   = false;   // preceded by a link-budget check, so
+                                       // it may be linked even backwards
     };
     LinkSlot links[MAX_LINKS] = {};
     int      num_links = 0;
 
-    void add_link(uint8_t* patch_site, uint32_t target) {
+    void add_link(uint8_t* patch_site, uint32_t target, bool budgeted) {
         if (num_links < MAX_LINKS)
-            links[num_links++] = { patch_site, target, false };
+            links[num_links++] = { patch_site, target, false, budgeted };
     }
 
     // Memory-op site table: maps host code offset → guest EIP for VEH lookup.

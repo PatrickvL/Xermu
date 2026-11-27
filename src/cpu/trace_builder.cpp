@@ -1331,6 +1331,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     Emitter  e(emit_buf, MAX_TRACE_BYTES);
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.mem_handlers = ctx->mem_handlers;
+    e.link_back_edges = ctx->link_back_edges;
+    e.trace_eip    = guest_eip;
     e.ram_size     = ctx->ram_size;
     const uint8_t* pc        = code;
     uint32_t       emit_off  = 0;  // offset into code buffer
@@ -1677,7 +1679,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                   ? e.num_pending_links - Trace::MAX_LINKS : 0;
         for (int i = start; i < e.num_pending_links; ++i)
             t->add_link(e.pending_links[i].patch_site,
-                         e.pending_links[i].target_eip);
+                         e.pending_links[i].target_eip,
+                         e.pending_links[i].budgeted);
     }
 
     // Transfer memory-op site table from emitter to trace (for VEH lookup).

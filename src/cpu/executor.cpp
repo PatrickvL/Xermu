@@ -3,6 +3,7 @@
 #include "fault_handler.hpp"
 #include <cstdio>
 #include <cstring>
+#include <algorithm>
 #include <cassert>
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -190,6 +191,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.ram_size     = ram_size;
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
     ctx.xbox_aliases = xbox;
+    ctx.link_back_edges = !xbox;  // the Xbox spin heuristics need loops to exit
     ctx.soft_tlb     = &tlb;
     ctx.cr0          = 0x00000011;  // PE=1, ET=1 (protected mode, no paging)
     ctx.eflags       = 0x00000002;  // reserved bit always set
@@ -320,8 +322,10 @@ void Executor::try_link_trace(Trace* t) {
         auto& lk = t->links[i];
         if (lk.linked) continue;
 
-        // Skip backward edges to guarantee run-loop re-entry for timer ticks.
-        if (lk.target_eip <= t->guest_eip) continue;
+        // Backward edges (loops) may only be linked through a budget-checked
+        // slot, which still returns to the run loop after ctx.link_budget
+        // iterations (interrupts, ticks, exit requests).
+        if (lk.target_eip <= t->guest_eip && !lk.budgeted) continue;
 
         Trace* target = tcache.lookup(lk.target_eip);
         if (!target || !target->valid) continue;
@@ -1010,6 +1014,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             try_link_trace(prev_trace);
 
         // Execute the trace.
+        // Linked loop iterations allowed in this dispatch: bounded by the
+        // step limit and the next device tick, so both stay on schedule.
+        uint32_t budget = 0;
+        if (ctx.link_back_edges) {
+            uint64_t b = LINK_BUDGET;
+            if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
+            if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));
+            budget = uint32_t(b);
+        }
+        ctx.link_budget = budget;
         ctx.eip         = eip;
         ctx.stop_reason = STOP_NONE;
         dispatch_trace(&ctx, t->host_code);
@@ -1017,6 +1031,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Advance EIP to what the trace exit stub wrote.
         ctx.eip = ctx.next_eip;
         ++steps;
+        // Each linked loop iteration counts as a dispatched trace.
+        const uint32_t linked_iterations = budget - ctx.link_budget;
+        steps        += linked_iterations;
+        tick_counter += linked_iterations;
 
         // Periodic EIP sample to detect stalls
         if ((steps & 0xFFFFF) == 0) {  // every ~1M steps

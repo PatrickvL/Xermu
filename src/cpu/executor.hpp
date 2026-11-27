@@ -212,6 +212,9 @@ struct Executor {
     void request_exit() { exit_requested_.store(true, std::memory_order_relaxed); }
     std::atomic<bool> exit_requested_{false};
 
+    // Upper bound on linked loop iterations per dispatch (generic mode).
+    static constexpr uint32_t LINK_BUDGET = 1024;
+
     // Multi-trace cycle detector state (run loop); per executor, and kept
     // across run() calls.
     uint32_t cycle_prev_eip_ = 0;

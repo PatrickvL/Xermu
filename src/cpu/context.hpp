@@ -147,6 +147,12 @@ struct alignas(16) GuestContext {
                                      // mem_resolve() instead of fastmem
     bool      xbox_aliases = false;  // page walks map PA 0x80000000 and
                                      // 0xF0000000 (+RAM size) onto RAM
+    bool      link_back_edges = false; // budgeted linking of loop back-edges
+                                       // (off while the Xbox spin heuristics,
+                                       // which need loops to exit, are on)
+    // Linked back-edges the current dispatch may still take before exiting
+    // to the run loop (set by the run loop before each dispatch).
+    uint32_t  link_budget = 0;
 
     // Handler-mode bounce buffer: a non-RAM access runs against this buffer;
     // mem_resolve() fills it from MMIO before a read, mem_commit() writes it

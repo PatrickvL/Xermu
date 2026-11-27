@@ -546,6 +546,11 @@ if(NASM_EXECUTABLE)
                  COMMAND test_runner ${runner_args} ${bin_file})
         add_test(NAME ${test_name}_handlers
                  COMMAND test_runner --mem-handlers ${runner_args} ${bin_file})
+        # Generic machine (no Xbox heuristics; loop back-edges linked).
+        if(NOT runner_args)
+            add_test(NAME ${test_name}_generic
+                     COMMAND test_runner --generic ${bin_file})
+        endif()
     endforeach()
 endif()
 
