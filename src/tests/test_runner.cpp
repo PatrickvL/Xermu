@@ -19,6 +19,7 @@
 
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -79,7 +80,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -100,6 +101,8 @@ int main(int argc, char** argv) {
     const char* dump_kernel_path = nullptr;
     bool mem_handlers = false;
     bool generic = false;
+    bool report_time = false;
+    uint64_t max_steps = 10'000'000;
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -108,6 +111,12 @@ int main(int argc, char** argv) {
             argi++;
         } else if (strcmp(argv[argi], "--generic") == 0) {
             generic = true;       // Executor::xbox = false (no Xbox heuristics)
+            argi++;
+        } else if (strcmp(argv[argi], "--steps") == 0 && argi + 1 < argc) {
+            max_steps = strtoull(argv[argi + 1], nullptr, 0);  // step limit per run
+            argi += 2;
+        } else if (strcmp(argv[argi], "--time") == 0) {
+            report_time = true;   // print the run time (benchmarks)
             argi++;
         } else if (strcmp(argv[argi], "--xbox") == 0) {
             xbox_mode = true;
@@ -475,9 +484,13 @@ int main(int argc, char** argv) {
 
     // Spin heuristics may yield (HLE stubs are installed in --xbox mode);
     // there is no scheduler here, so simply resume.
-    RunExit why = exec->run(load_pa, 10'000'000);
+    const auto t0 = std::chrono::steady_clock::now();
+    RunExit why = exec->run(load_pa, max_steps);
     for (int resumes = 0; why == RunExit::yielded && resumes < 1000; ++resumes)
-        why = exec->run(exec->ctx.eip, 10'000'000);
+        why = exec->run(exec->ctx.eip, max_steps);
+    if (report_time)
+        printf("[test_runner] time %.3f ms\n",
+               std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 
     uint32_t result = exec->ctx.gp[GP_EAX];
     printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",

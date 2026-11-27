@@ -26,6 +26,7 @@ data/
 
 # Debug / analysis scripts
 *.py
+!tools/*.py
 
 # Output captures
 *_output.txt

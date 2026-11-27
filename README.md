@@ -144,6 +144,16 @@ interrupts, privileged instructions, Xbox hardware (PIC, PIT, SMBus, NV2A GPU,
 APU, IDE, USB, Flash, IOAPIC, PCI, PFIFO, PCRTC, PRAMDAC, PVIDEO, PBUS),
 HLE kernel stubs, fastmem, block linking, and more.
 
+### Benchmarks
+`bench/*.asm` holds small guest workloads (integer loop, memory loop with and
+without paging, REP MOVS, calls, PUSH/POP, indirect jumps, x87, MMIO).
+`tools/bench.py` runs them and reports median run times, or compares builds:
+```bash
+tools/bench.py build/test_runner                      # one build
+tools/bench.py old/test_runner build/test_runner      # speed-up of the second
+```
+Run nothing else that loads the machine at the same time.
+
 ### Xbox Dashboard (XBE)
 ```
 ./build/Release/xermu data/xbox\ dash\ orig_5960/xboxdash.xbe

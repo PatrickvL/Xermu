@@ -537,6 +537,23 @@ if(NASM_EXECUTABLE)
 
     add_custom_target(test_bins ALL DEPENDS ${TEST_BINS})
 
+    # Benchmark workloads (bench/*.asm), run by tools/bench.py.
+    file(GLOB BENCH_ASM_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/bench/*.asm)
+    set(BENCH_BINS "")
+    foreach(asm_file ${BENCH_ASM_FILES})
+        get_filename_component(bench_name ${asm_file} NAME_WE)
+        set(bin_file ${CMAKE_CURRENT_BINARY_DIR}/bench/${bench_name}.bin)
+        add_custom_command(
+            OUTPUT  ${bin_file}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/bench
+            COMMAND ${NASM_EXECUTABLE} -f bin -I${CMAKE_CURRENT_SOURCE_DIR}/src/tests/
+                    -o ${bin_file} ${asm_file}
+            DEPENDS ${asm_file} ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/harness.inc
+            COMMENT "Assembling bench/${bench_name}.asm")
+        list(APPEND BENCH_BINS ${bin_file})
+    endforeach()
+    add_custom_target(bench_bins ALL DEPENDS ${BENCH_BINS})
+
     foreach(asm_file ${TEST_ASM_FILES})
         get_filename_component(test_name ${asm_file} NAME_WE)
         set(bin_file ${CMAKE_CURRENT_BINARY_DIR}/tests/${test_name}.bin)
