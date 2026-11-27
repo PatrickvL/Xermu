@@ -16,6 +16,11 @@ struct Emitter {
     bool     paging   = false; // true when CR0.PG is set at build time
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
     bool     link_back_edges = false; // budget-check backward link slots
+    // Guest status flags live before / after the current instruction, and
+    // whether the inline checks must preserve them (emit_park_flags).
+    bool     flags_live_in  = true;
+    bool     flags_live_out = true;
+    bool     park_flags     = true;
     uint32_t trace_eip    = 0;     // guest EIP of the trace being built
     uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
     // Paged store that may straddle pages: the split path's jump to its own
@@ -1017,12 +1022,15 @@ inline GuestAccess guest_access_of(const ZydisDecodedOperand& mem_op) {
 // (unused by traces), then LAHF + SETO capture SF/ZF/AF/PF/CF and OF in
 // AH/AL.  ADD AL,0x7F re-creates OF and SAHF the rest.  Much cheaper than
 // PUSHFQ/POPFQ; needs LAHF/SAHF in 64-bit mode (every x86-64 CPU since 2006).
+// Both are no-ops while e.park_flags is false (guest flags dead there).
 inline void emit_park_flags(Emitter& e) {
+    if (!e.park_flags) return;
     e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
     e.emit8(0x9F);                             // LAHF
     e.emit8(0x0F); e.emit8(0x90); e.emit8(0xC0); // SETO AL
 }
 inline void emit_unpark_flags(Emitter& e) {
+    if (!e.park_flags) return;
     e.emit8(0x04); e.emit8(0x7F);              // ADD AL, 0x7F  (OF = AL)
     e.emit8(0x9E);                             // SAHF
     e.emit8(0x49); e.emit8(0x97);              // XCHG RAX, R15
@@ -1142,7 +1150,12 @@ inline void emit_commit_check(Emitter& e);
 inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
     if (!a.write) return;
     const size_t op_end = e.pos;
-    if (e.mem_handlers) emit_commit_check(e);  // MMIO bounce on the common path
+    if (e.mem_handlers) {                       // MMIO bounce on the common path
+        const bool park = e.park_flags;
+        e.park_flags = e.flags_live_out;        // the check runs after the instruction
+        emit_commit_check(e);
+        e.park_flags = park;
+    }
     if (uint8_t* jump = e.split_store_jump) {
         // Out-of-line copy of the store for the page-straddling path:
         // [split_store_op, op_end) is position independent (absolute

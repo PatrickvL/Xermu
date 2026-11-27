@@ -1251,8 +1251,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         uint8_t  length;
         uint32_t flags_tested;
         uint32_t flags_written;
-        bool     has_dispatch;  // fastmem CMP may clobber flags
-        bool     need_save;     // set by Phase 2
+        bool     has_dispatch;  // (informational) instruction has a memory dispatch
+        bool     flags_live_in;  // set by Phase 2: guest status flags live
+        bool     flags_live_out; //   before / after the instruction
     };
 
     InsnMeta meta[MAX_INSN_COUNT];
@@ -1282,6 +1283,23 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 written = insn.cpu_flags->modified | insn.cpu_flags->set_0 |
                           insn.cpu_flags->set_1    | insn.cpu_flags->undefined;
             }
+            // Shifts and rotates leave every flag unchanged when the masked
+            // count is 0, which a CL count may be at run time: then they do
+            // not reliably write flags.
+            switch (insn.mnemonic) {
+            case ZYDIS_MNEMONIC_SHL: case ZYDIS_MNEMONIC_SHR: case ZYDIS_MNEMONIC_SAR:
+            case ZYDIS_MNEMONIC_ROL: case ZYDIS_MNEMONIC_ROR:
+            case ZYDIS_MNEMONIC_RCL: case ZYDIS_MNEMONIC_RCR:
+            case ZYDIS_MNEMONIC_SHLD: case ZYDIS_MNEMONIC_SHRD: {
+                const ZydisDecodedOperand& count = ops[insn.operand_count_visible - 1];
+                if (count.type != ZYDIS_OPERAND_TYPE_IMMEDIATE ||
+                    (count.imm.value.u & 0x1F) == 0)
+                    written = 0;
+                break;
+            }
+            default:
+                break;
+            }
 
             InsnClassFlags icf = lookup_flags(insn.mnemonic);
             // Instructions with ICF_HAS_DISPATCH may clobber flags via the
@@ -1289,7 +1307,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             // patched to a CALL that invokes an MMIO stub.
             bool dispatch = (icf & ICF_HAS_DISPATCH) != 0;
 
-            meta[n_insns++] = { insn.length, tested, written, dispatch, false };
+            meta[n_insns++] = { insn.length, tested, written, dispatch, true, true };
 
             if (icf & (ICF_TERMINATOR | ICF_PRIVILEGED))
                 break;
@@ -1305,17 +1323,19 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     // Phase 2: Backward flag-liveness analysis.
     //
     // `live` tracks flags that are alive AFTER the current instruction.
-    // At the trace exit no flags survive (next trace starts fresh).
+    // At the trace exit every flag is live: the next trace may read them
+    // (a trace can end between a CMP and its Jcc, e.g. at a page boundary).
     // For each instruction: live_before = (live_after & ~written) | tested.
-    // A dispatch needs save/restore only if live_before has arithmetic flags.
+    // Where the status flags are dead, the inline memory checks need not
+    // save and restore them (Emitter::flags_live).
     // =================================================================
     {
-        uint32_t live = 0;
+        uint32_t live = ARITH_FLAGS;
         for (int i = (int)n_insns - 1; i >= 0; --i) {
             uint32_t live_before =
                 (live & ~meta[i].flags_written) | meta[i].flags_tested;
-            meta[i].need_save =
-                meta[i].has_dispatch && (live_before & ARITH_FLAGS) != 0;
+            meta[i].flags_live_out = (live & ARITH_FLAGS) != 0;
+            meta[i].flags_live_in  = (live_before & ARITH_FLAGS) != 0;
             live = live_before;
         }
     }
@@ -1379,6 +1399,11 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         uint32_t pc_after = guest_pc + insn.length;
         e.fault_eip = guest_pc; // for paging fault exit stubs
+        // Flag liveness from Phase 2 (conservative past its scan).
+        const bool known = insn_idx < n_insns;
+        e.flags_live_in  = !known || meta[insn_idx].flags_live_in;
+        e.flags_live_out = !known || meta[insn_idx].flags_live_out;
+        e.park_flags     = e.flags_live_in;
 
         // Look up the instruction's class via O(1) dispatch table
         InsnClassFlags icf = lookup_flags(insn.mnemonic);
