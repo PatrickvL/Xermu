@@ -220,8 +220,14 @@ struct Executor {
     bool interpret_real_mode_boot();
 
     // SMC: protect a code page as read-only, invalidate traces on write.
+    // Every host view of the page is protected (the RAM mapping and any
+    // alias such as the Xbox mirror).
     void protect_code_page(uint32_t pa);
     void invalidate_code_page(uint32_t pa);
+
+    // RAM address behind a fastmem window offset (the RAM mapping or an
+    // alias view), or ~0u if the offset is not RAM.
+    uint32_t ram_pa_of_window_offset(uint64_t offset) const;
 
     // Register an I/O handler (read and/or write callback) for one port or
     // for ports [first, first + count).  The first matching entry wins.

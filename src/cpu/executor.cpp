@@ -238,29 +238,47 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
 // SMC page protection — mark code pages read-only, invalidate on write.
 // ---------------------------------------------------------------------------
 
+// Call fn(host_page) for every host mapping of RAM page `page`: the RAM
+// view itself and any alias views in the fastmem window.
+template <class Fn>
+static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
+    const platform::AliasedWindow& w = exec.fastmem_window;
+    if (!w.base) { fn(exec.ram + page); return; }
+    for (int i = 0; i < w.range_count; ++i) {
+        const platform::WindowRange& r = w.ranges[i];
+        if (r.view && page >= r.backing_offset && page - r.backing_offset < r.length)
+            fn(static_cast<uint8_t*>(w.base) + r.offset + (page - r.backing_offset));
+    }
+}
+
+uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
+    const platform::AliasedWindow& w = fastmem_window;
+    if (!w.base) return offset < ram_size ? uint32_t(offset) : ~0u;
+    for (int i = 0; i < w.range_count; ++i) {
+        const platform::WindowRange& r = w.ranges[i];
+        if (r.view && offset >= r.offset && offset - r.offset < r.length)
+            return uint32_t(r.backing_offset + (offset - r.offset));
+    }
+    return ~0u;
+}
+
 void Executor::protect_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (is_code_page(page)) return; // already protected
     set_code_page(page);
-#ifdef _WIN32
-    DWORD old_prot;
-    VirtualProtect(ram + page, GUEST_PAGE_SIZE, PAGE_READONLY, &old_prot);
-#else
-    mprotect(ram + page, GUEST_PAGE_SIZE, PROT_READ);
-#endif
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
+    });
 }
 
 void Executor::invalidate_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (!is_code_page(page)) return;
     clear_code_page(page);
-    // Make the page writable again.
-#ifdef _WIN32
-    DWORD old_prot;
-    VirtualProtect(ram + page, GUEST_PAGE_SIZE, PAGE_READWRITE, &old_prot);
-#else
-    mprotect(ram + page, GUEST_PAGE_SIZE, PROT_READ | PROT_WRITE);
-#endif
+    // Make the page writable again, in every view.
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    });
     // Invalidate all traces on this page.
     uint32_t l1 = (page >> 12) & TraceCache::L1_MASK;
     auto* pt = tcache.page_map[l1];

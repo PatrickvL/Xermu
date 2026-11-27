@@ -210,12 +210,15 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         return Result::fatal;
     }
 
-    // Step 1b: SMC detection — write to a protected code page in RAM.
+    // Step 1b: SMC detection — write to a protected code page in RAM,
+    // through the RAM mapping or an alias of it (Xbox mirror).
     uint32_t guest_pa = (uint32_t)(fault_addr - base);
-    if (info.is_write && guest_pa < exec->ram_size &&
-        exec->is_code_page(guest_pa)) {
-        exec->invalidate_code_page(guest_pa);
-        return Result::resume;
+    if (info.is_write) {
+        uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
+        if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
+            exec->invalidate_code_page(ram_pa);
+            return Result::resume;
+        }
     }
 
     // Step 2: Is the faulting RIP within our code cache?

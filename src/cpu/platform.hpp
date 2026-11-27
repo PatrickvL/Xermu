@@ -55,6 +55,16 @@ inline void* alloc_ram(size_t size) {
 #endif
 }
 
+// Make [p, p + size) read-only or read-write.
+inline void protect_pages(void* p, size_t size, bool writable) {
+#ifdef _WIN32
+    DWORD old_prot;
+    VirtualProtect(p, size, writable ? PAGE_READWRITE : PAGE_READONLY, &old_prot);
+#else
+    mprotect(p, size, writable ? (PROT_READ | PROT_WRITE) : PROT_READ);
+#endif
+}
+
 inline void free_ram(void* p, size_t size) {
 #ifdef _WIN32
     (void)size;
