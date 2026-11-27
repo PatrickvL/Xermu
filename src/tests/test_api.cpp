@@ -1,0 +1,150 @@
+// Tests for the public xermu::Cpu interface.
+
+#include "xermu/cpu.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what) {
+    std::printf("  %-52s %s\n", what, ok ? "ok" : "FAIL");
+    if (!ok) ++g_failures;
+}
+
+constexpr uint32_t CODE = 0x1000;
+constexpr uint32_t STACK = 0x8000;
+
+void start(xermu::Cpu& cpu, const std::vector<uint8_t>& code) {
+    cpu.load(CODE, code.data(), code.size());
+    xermu::Registers r = cpu.registers();
+    r.eip = CODE;
+    r.esp = STACK;
+    cpu.set_registers(r);
+}
+
+struct Device {
+    uint32_t last_addr = 0, last_value = 0;  // last MMIO access
+    unsigned last_size = 0;
+    uint16_t last_port = 0;                  // last port access
+    uint32_t last_port_value = 0;
+};
+
+uint32_t dev_read(uint32_t addr, unsigned size, void* opaque) {
+    auto* d = static_cast<Device*>(opaque);
+    d->last_addr = addr;
+    d->last_size = size;
+    return 0xCAFEF00Du;
+}
+void dev_write(uint32_t addr, uint32_t value, unsigned size, void* opaque) {
+    auto* d = static_cast<Device*>(opaque);
+    d->last_addr = addr; d->last_value = value; d->last_size = size;
+}
+uint32_t port_read(uint16_t port, unsigned, void* opaque) {
+    static_cast<Device*>(opaque)->last_port = port;
+    return 0x5Au;
+}
+void port_write(uint16_t port, uint32_t value, unsigned, void* opaque) {
+    auto* d = static_cast<Device*>(opaque);
+    d->last_port = port; d->last_port_value = value;
+}
+
+void test_basic_run() {
+    std::printf("basic run\n");
+    xermu::Cpu cpu;
+    // mov eax, 42 ; mov ebx, eax ; add ebx, 8 ; hlt
+    start(cpu, { 0xB8, 0x2A, 0, 0, 0, 0x89, 0xC3, 0x83, 0xC3, 0x08, 0xF4 });
+    xermu::StopReason why = cpu.run(1000);
+    xermu::Registers r = cpu.registers();
+    check(why == xermu::StopReason::halted, "stops at HLT");
+    check(r.eax == 42 && r.ebx == 50, "register results");
+}
+
+void test_mmio_and_io() {
+    std::printf("MMIO and port I/O\n");
+    xermu::Cpu cpu;
+    Device dev;
+    cpu.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &dev);
+    cpu.add_io(0x80, 4, port_read, port_write, &dev);
+    start(cpu, {
+        0xA1, 0x10, 0x00, 0x00, 0xFE,              // mov eax, [0xFE000010]
+        0x89, 0xC1,                                // mov ecx, eax
+        0xC7, 0x05, 0x20, 0x00, 0x00, 0xFE,        // mov dword [0xFE000020], 0x12345678
+              0x78, 0x56, 0x34, 0x12,
+        0xE4, 0x82,                                // in al, 0x82
+        0x88, 0xC2,                                // mov dl, al
+        0xB0, 0x77,                                // mov al, 0x77
+        0xE6, 0x83,                                // out 0x83, al
+        0xF4,                                      // hlt
+    });
+    cpu.run(1000);
+    xermu::Registers r = cpu.registers();
+    check(r.ecx == 0xCAFEF00Du, "MMIO read reaches the callback");
+    check(dev.last_addr == 0xFE000020u && dev.last_value == 0x12345678u &&
+          dev.last_size == 4, "MMIO write reaches the callback");
+    check((r.edx & 0xFF) == 0x5A, "IN reaches the port callback");
+    check(dev.last_port == 0x83 && dev.last_port_value == 0x77, "OUT reaches the port callback");
+}
+
+void test_virtual_access() {
+    std::printf("guest memory access\n");
+    xermu::Cpu cpu;
+    const char msg[] = "hello";
+    check(cpu.write_virtual(0x2000, msg, sizeof msg), "write_virtual without paging");
+    char back[sizeof msg] = {};
+    check(cpu.read_virtual(0x2000, back, sizeof back) &&
+          std::memcmp(back, msg, sizeof msg) == 0, "read_virtual round-trips");
+    check(std::memcmp(cpu.ram() + 0x2000, msg, sizeof msg) == 0, "ram() is guest physical 0");
+}
+
+void test_request_exit() {
+    std::printf("request_exit from another thread\n");
+    xermu::Cpu cpu;
+    start(cpu, { 0x40, 0xEB, 0xFD });  // l: inc eax ; jmp l
+    std::thread stopper([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        cpu.request_exit();
+    });
+    xermu::StopReason why = cpu.run();  // no trace limit
+    stopper.join();
+    check(why == xermu::StopReason::exit_requested, "run() returns exit_requested");
+    check(cpu.registers().eax > 0, "the loop ran");
+}
+
+void test_two_cpus() {
+    std::printf("two CPUs side by side\n");
+    xermu::Cpu a, b;
+    Device da, db;
+    a.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &da);
+    b.add_mmio(0xFE000000u, 0x1000, dev_read, dev_write, &db);
+    // mov dword [0xFE000004], ebx ; hlt   (ebx differs per CPU)
+    const std::vector<uint8_t> code = { 0x89, 0x1D, 0x04, 0x00, 0x00, 0xFE, 0xF4 };
+    start(a, code);
+    start(b, code);
+    xermu::Registers r = a.registers(); r.ebx = 111; a.set_registers(r);
+    r = b.registers();                  r.ebx = 222; b.set_registers(r);
+    std::thread tb([&] { b.run(1000); });
+    a.run(1000);
+    tb.join();
+    check(da.last_value == 111 && db.last_value == 222,
+          "each CPU's MMIO faults reach its own devices");
+}
+
+} // namespace
+
+int main() {
+    test_basic_run();
+    test_mmio_and_io();
+    test_virtual_access();
+    test_request_exit();
+    test_two_cpus();
+    std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
+                g_failures == 1 ? "" : "s");
+    return g_failures ? 1 : 0;
+}

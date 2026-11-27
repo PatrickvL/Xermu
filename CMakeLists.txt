@@ -193,8 +193,10 @@ endif()
 # ---------------------------------------------------------------------------
 # xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).
 # ---------------------------------------------------------------------------
-add_library(xermu_cpu STATIC ${COMMON_SOURCES})
-target_include_directories(xermu_cpu PUBLIC src src/cpu)
+add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
+# include/ holds the public interface (xermu/cpu.hpp); src and src/cpu stay
+# public for the existing tests and the frontend, which use Executor directly.
+target_include_directories(xermu_cpu PUBLIC include src src/cpu)
 target_link_libraries(xermu_cpu PUBLIC Zydis)
 target_compile_features(xermu_cpu PUBLIC cxx_std_20)
 if(MSVC)
@@ -384,7 +386,17 @@ endif()
 # ---------------------------------------------------------------------------
 # C++ unit tests (no NASM dependency)
 # ---------------------------------------------------------------------------
-foreach(t pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+add_executable(test_api src/tests/test_api.cpp)
+target_link_libraries(test_api PRIVATE xermu_cpu)
+if(MSVC)
+    target_compile_options(test_api PRIVATE /W3)
+else()
+    target_compile_options(test_api PRIVATE -Wall -Wextra -O2)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_api PRIVATE Threads::Threads)
+endif()
+
+foreach(t api pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

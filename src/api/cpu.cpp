@@ -1,0 +1,123 @@
+// xermu::Cpu — thin public wrapper around Executor.
+
+#include "xermu/cpu.hpp"
+#include "executor.hpp"
+#include "mmio.hpp"
+
+#include <stdexcept>
+
+namespace xermu {
+
+struct Cpu::Impl {
+    MmioMap  mmio;
+    Executor exec;
+
+    Impl() {
+        if (!exec.init(&mmio))
+            throw std::runtime_error("xermu: could not set up guest memory or the code cache");
+    }
+    ~Impl() { exec.destroy(); }
+};
+
+Cpu::Cpu() : impl_(std::make_unique<Impl>()) {}
+Cpu::~Cpu() = default;
+
+uint8_t* Cpu::ram()            { return impl_->exec.ram; }
+size_t   Cpu::ram_size() const { return GUEST_RAM_SIZE; }
+
+void Cpu::load(uint32_t phys_addr, const void* src, size_t size) {
+    if (phys_addr > GUEST_RAM_SIZE || size > GUEST_RAM_SIZE - phys_addr)
+        throw std::out_of_range("xermu: load outside guest RAM");
+    impl_->exec.load_guest(phys_addr, src, size);
+}
+
+void Cpu::add_mmio(uint32_t base, uint32_t size, MmioRead read, MmioWrite write,
+                   void* opaque) {
+    MmioMap& map = impl_->mmio;
+    if (map.count >= MmioMap::MAX)
+        throw std::length_error("xermu: MMIO region table is full");
+    map.add(base, size, read, write, opaque);
+}
+
+void Cpu::add_io(uint16_t first, uint16_t count, IoRead read, IoWrite write,
+                 void* opaque) {
+    Executor& exec = impl_->exec;
+    if (count > Executor::MAX_IO_PORTS - exec.n_io_ports)
+        throw std::length_error("xermu: I/O port table is full");
+    for (uint32_t i = 0; i < count; ++i)
+        exec.register_io(uint16_t(first + i), read, write, opaque);
+}
+
+void Cpu::set_interrupt_controller(IrqPending pending, IrqAcknowledge acknowledge,
+                                   void* opaque) {
+    Executor& exec = impl_->exec;
+    exec.irq_check = pending;
+    exec.irq_ack   = acknowledge;
+    exec.irq_user  = opaque;
+}
+
+void Cpu::set_tick(Tick tick, uint32_t period, void* opaque) {
+    Executor& exec = impl_->exec;
+    exec.tick_fn      = tick;
+    exec.tick_user    = opaque;
+    exec.tick_period  = tick ? period : 0;
+    exec.tick_counter = 0;
+}
+
+Registers Cpu::registers() const {
+    const GuestContext& c = impl_->exec.ctx;
+    Registers r;
+    r.eax = c.gp[GP_EAX]; r.ecx = c.gp[GP_ECX]; r.edx = c.gp[GP_EDX]; r.ebx = c.gp[GP_EBX];
+    r.esp = c.gp[GP_ESP]; r.ebp = c.gp[GP_EBP]; r.esi = c.gp[GP_ESI]; r.edi = c.gp[GP_EDI];
+    r.eip = c.eip;  r.eflags = c.eflags;
+    r.cr0 = c.cr0;  r.cr2 = c.cr2;  r.cr3 = c.cr3;  r.cr4 = c.cr4;
+    r.fs_base = c.fs_base;  r.gs_base = c.gs_base;
+    return r;
+}
+
+void Cpu::set_registers(const Registers& r) {
+    Executor& exec = impl_->exec;
+    GuestContext& c = exec.ctx;
+    const bool cr0_changed = c.cr0 != r.cr0;
+    const bool cr3_changed = c.cr3 != r.cr3;
+
+    c.gp[GP_EAX] = r.eax; c.gp[GP_ECX] = r.ecx; c.gp[GP_EDX] = r.edx; c.gp[GP_EBX] = r.ebx;
+    c.gp[GP_ESP] = r.esp; c.gp[GP_EBP] = r.ebp; c.gp[GP_ESI] = r.esi; c.gp[GP_EDI] = r.edi;
+    c.eip = r.eip;  c.eflags = r.eflags | 0x2u;  // bit 1 always reads as 1
+    c.virtual_if = (r.eflags & 0x200u) != 0;
+    c.cr0 = r.cr0;  c.cr2 = r.cr2;  c.cr3 = r.cr3;  c.cr4 = r.cr4;
+    c.fs_base = r.fs_base;  c.gs_base = r.gs_base;
+
+    // Same invalidation as a guest MOV to CR0/CR3: translated code depends
+    // on the paging mode, the soft TLB on the page tables.
+    if (cr0_changed) {
+        exec.tlb.flush();
+        exec.tcache.clear();
+        exec.cc.reset();
+        exec.arena.reset();
+    } else if (cr3_changed) {
+        exec.tlb.flush();
+    }
+}
+
+bool Cpu::read_virtual(uint32_t addr, void* dst, uint32_t size) {
+    return impl_->exec.read_guest_block(addr, size, dst);
+}
+
+bool Cpu::write_virtual(uint32_t addr, const void* src, uint32_t size) {
+    return impl_->exec.write_guest_block(addr, size, src);
+}
+
+StopReason Cpu::run(uint64_t max_traces) {
+    Executor& exec = impl_->exec;
+    switch (exec.run(exec.ctx.eip, max_traces)) {
+    case RunExit::step_limit:     return StopReason::step_limit;
+    case RunExit::exit_requested: return StopReason::exit_requested;
+    case RunExit::halted:         break;
+    }
+    return StopReason::halted;
+}
+
+void Cpu::request_exit() { impl_->exec.request_exit(); }
+
+} // namespace xermu

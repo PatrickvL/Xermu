@@ -282,6 +282,33 @@ All library dependencies are fetched and built automatically by CMake. NASM is
 only needed for assembling test binaries. The code emitter is hand-rolled byte
 sequences — no external assembler at runtime.
 
+## Using the CPU core as a library
+
+The CPU core builds as the `xermu_cpu` static library, with its public
+interface in [include/xermu/cpu.hpp](include/xermu/cpu.hpp) (`xermu::Cpu`:
+guest RAM, MMIO and port I/O callbacks, interrupt and tick hooks, register
+access, `run()` / `request_exit()`).  When Xermu is added with
+`add_subdirectory()` or `FetchContent`, only Zydis is fetched: the frontend
+and the tests are off unless `XERMU_BUILD_FRONTEND` / `XERMU_BUILD_TESTS` are
+set.
+
+```cmake
+add_subdirectory(external/Xermu)
+target_link_libraries(my_emulator PRIVATE xermu_cpu)
+```
+
+```cpp
+xermu::Cpu cpu;
+cpu.add_mmio(0xFE000000, 0x1000, my_read, my_write, &my_device);
+cpu.load(0x1000, code, code_size);
+xermu::Registers r = cpu.registers();
+r.eip = 0x1000;
+cpu.set_registers(r);
+cpu.run();
+```
+
+Supported hosts are x86-64 Windows and Linux.
+
 ## License
 
 Xermu is licensed under the GNU General Public License v3.0 or later —
