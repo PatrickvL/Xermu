@@ -223,6 +223,9 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
                 name, image_base + va, dest_pa, vsize);
     }
 
+    // Read everything needed from the headers before freeing the file
+    // buffer they point into.
+    const uint32_t entry_eip = image_base + opt->entry_point_rva;
     free(file_buf);
 
     // --- Set up page tables ---
@@ -243,8 +246,6 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t stack_pa = STACK_VA - KERNEL_VA_OFFSET;  // 0x400000
     memcpy(exec.ram + stack_pa, keys, 32);
 
-    // Entry point.
-    uint32_t entry_eip = image_base + opt->entry_point_rva;
     fprintf(stderr, "[nboxkrnl] entry: EIP=0x%08X ESP=0x%08X CR3=0x%08X\n",
             entry_eip, STACK_VA, PAGE_DIR_PA);
 
