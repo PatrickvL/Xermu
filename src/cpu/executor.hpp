@@ -73,7 +73,8 @@ using IoReadFn  = uint32_t(*)(uint16_t port, unsigned size, void* user);
 using IoWriteFn = void(*)(uint16_t port, uint32_t value, unsigned size, void* user);
 
 struct IoPortEntry {
-    uint16_t   port;
+    uint16_t   first;   // ports [first, first + count)
+    uint32_t   count;
     IoReadFn   read;
     IoWriteFn  write;
     void*      user;
@@ -150,8 +151,8 @@ struct Executor {
     bool           nv2a_committed_ = false;
 
     // I/O port dispatch table.
-    static constexpr int MAX_IO_PORTS = 128;
-    IoPortEntry io_ports[MAX_IO_PORTS] {};
+    static constexpr int MAX_IO_RANGES = 128;
+    IoPortEntry io_ports[MAX_IO_RANGES] {};
     int         n_io_ports = 0;
 
     // Pending hardware IRQ bitmap (set by device callbacks, checked in run loop).
@@ -214,9 +215,14 @@ struct Executor {
     void protect_code_page(uint32_t pa);
     void invalidate_code_page(uint32_t pa);
 
-    // Register an I/O port handler (read and/or write callback).
-    void register_io(uint16_t port, IoReadFn read, IoWriteFn write,
-                     void* user = nullptr);
+    // Register an I/O handler (read and/or write callback) for one port or
+    // for ports [first, first + count).  Returns false if the table is full.
+    bool register_io(uint16_t port, IoReadFn read, IoWriteFn write,
+                     void* user = nullptr) {
+        return register_io_range(port, 1, read, write, user);
+    }
+    bool register_io_range(uint16_t first, uint32_t count, IoReadFn read,
+                           IoWriteFn write, void* user = nullptr);
     uint32_t io_read(uint16_t port, unsigned size);
     void     io_write(uint16_t port, uint32_t val, unsigned size);
 

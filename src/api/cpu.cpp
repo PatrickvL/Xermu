@@ -85,11 +85,8 @@ void Cpu::add_mmio(uint32_t base, uint32_t size, MmioRead read, MmioWrite write,
 
 void Cpu::add_io(uint16_t first, uint16_t count, IoRead read, IoWrite write,
                  void* opaque) {
-    Executor& exec = impl_->exec;
-    if (count > Executor::MAX_IO_PORTS - exec.n_io_ports)
+    if (!impl_->exec.register_io_range(first, count, read, write, opaque))
         throw std::length_error("xermu: I/O port table is full");
-    for (uint32_t i = 0; i < count; ++i)
-        exec.register_io(uint16_t(first + i), read, write, opaque);
 }
 
 void Cpu::set_interrupt_controller(IrqPending pending, IrqAcknowledge acknowledge,

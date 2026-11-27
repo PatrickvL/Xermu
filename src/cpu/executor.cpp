@@ -332,16 +332,22 @@ void Executor::unlink_trace(Trace* t) {
 // I/O port dispatch
 // ---------------------------------------------------------------------------
 
-void Executor::register_io(uint16_t port, IoReadFn read, IoWriteFn write,
-                                void* user) {
-    assert(n_io_ports < MAX_IO_PORTS);
-    io_ports[n_io_ports++] = { port, read, write, user };
+bool Executor::register_io_range(uint16_t first, uint32_t count, IoReadFn read,
+                                 IoWriteFn write, void* user) {
+    if (n_io_ports >= MAX_IO_RANGES) {
+        xlog::print(xlog::Level::error, "[io] port table full, ports %04X+%u not registered\n",
+                    first, count);
+        return false;
+    }
+    io_ports[n_io_ports++] = { first, count, read, write, user };
+    return true;
 }
 
 uint32_t Executor::io_read(uint16_t port, unsigned size) {
     for (int i = 0; i < n_io_ports; ++i) {
-        if (io_ports[i].port == port && io_ports[i].read)
-            return io_ports[i].read(port, size, io_ports[i].user);
+        const IoPortEntry& e = io_ports[i];
+        if (uint32_t(port - e.first) < e.count && e.read)
+            return e.read(port, size, e.user);
     }
     xlog::print(xlog::Level::warning, "[io] unhandled read  port=%04X size=%u\n", port, size);
     return 0xFFFFFFFFu;
@@ -349,8 +355,9 @@ uint32_t Executor::io_read(uint16_t port, unsigned size) {
 
 void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
     for (int i = 0; i < n_io_ports; ++i) {
-        if (io_ports[i].port == port && io_ports[i].write) {
-            io_ports[i].write(port, val, size, io_ports[i].user);
+        const IoPortEntry& e = io_ports[i];
+        if (uint32_t(port - e.first) < e.count && e.write) {
+            e.write(port, val, size, e.user);
             return;
         }
     }
