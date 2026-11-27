@@ -1541,6 +1541,20 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             goto advance;
         }
 
+        // ---- PUSH/POP sreg: the run loop emulates them (selectors live in
+        //      GuestContext, and FS/GS loads update the segment base) ----
+        if ((insn.mnemonic == ZYDIS_MNEMONIC_PUSH || insn.mnemonic == ZYDIS_MNEMONIC_POP) &&
+            ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            is_segment_register(ops[0].reg.value)) {
+            emit_save_all_gp(e);
+            emit_save_eflags(e);
+            emit_write_next_eip_imm(e, guest_pc);
+            emit_set_stop_reason(e, STOP_PRIVILEGED);
+            e.emit8(0xC3);
+            done_flag = true;
+            goto advance;
+        }
+
         // ---- MOV CRn / MOV DRn â€” privileged, but shares MNEMONIC_MOV ----
         if (insn.mnemonic == ZYDIS_MNEMONIC_MOV) {
             bool has_cr_dr = false;

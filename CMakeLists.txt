@@ -505,6 +505,7 @@ set(TEST_ASM_FILES
     src/tests/tlb.asm
     src/tests/smc_alias.asm
     src/tests/dflag.asm
+    src/tests/sreg_stack.asm
 )
 
 if(NASM_EXECUTABLE)

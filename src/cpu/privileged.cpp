@@ -806,6 +806,52 @@ void Executor::handle_privileged() {
     // clean-copied by the JIT.  In Xbox flat mode the segment value is
     // irrelevant; just load the 32-bit offset into the register and
     // store the 16-bit segment selector into ES/DS.
+    // PUSH/POP sreg (the trace builder routes only these forms here).
+    case ZYDIS_MNEMONIC_PUSH:
+    case ZYDIS_MNEMONIC_POP: {
+        uint16_t* sel = nullptr;
+        switch (ops[0].reg.value) {
+        case ZYDIS_REGISTER_ES: sel = &ctx.es_sel; break;
+        case ZYDIS_REGISTER_CS: sel = &ctx.cs_sel; break;
+        case ZYDIS_REGISTER_SS: sel = &ctx.ss_sel; break;
+        case ZYDIS_REGISTER_DS: sel = &ctx.ds_sel; break;
+        case ZYDIS_REGISTER_FS: sel = &ctx.fs_sel; break;
+        case ZYDIS_REGISTER_GS: sel = &ctx.gs_sel; break;
+        default: break;
+        }
+        if (ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER || !sel) {
+            xlog::print(xlog::Level::error, "[exec] unexpected PUSH/POP form at EIP=%08X\n", ctx.eip);
+            ctx.halted = true;
+            return;
+        }
+        // Stack slot size follows the operand size (66 prefix: 2 bytes).
+        const uint32_t slot = insn.operand_width == 16 ? 2u : 4u;
+        const bool push = insn.mnemonic == ZYDIS_MNEMONIC_PUSH;
+        uint32_t sp = ctx.gp[GP_ESP];
+        uint32_t va = push ? sp - slot : sp;
+        uint32_t pa = va;
+        if (paging_enabled()) {
+            pa = translate_va(va, push);
+            if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, push ? 2u : 0u); return; }
+        }
+        if (push) {
+            uint32_t val = *sel;  // zero-extended to the slot size
+            if (in_ram(pa, slot)) memcpy(ram + pa, &val, slot);
+            else if (ctx.mmio)    ctx.mmio->write(pa, val, slot);
+            ctx.gp[GP_ESP] = sp - slot;
+        } else {
+            uint16_t val = 0;
+            if (in_ram(pa, 2))  memcpy(&val, ram + pa, 2);
+            else if (ctx.mmio)  val = (uint16_t)ctx.mmio->read(pa, 2);
+            *sel = val;
+            if (ops[0].reg.value == ZYDIS_REGISTER_FS) ctx.fs_base = load_segment_base(val);
+            if (ops[0].reg.value == ZYDIS_REGISTER_GS) ctx.gs_base = load_segment_base(val);
+            ctx.gp[GP_ESP] = sp + slot;
+        }
+        ctx.eip += insn.length;
+        return;
+    }
+
     case ZYDIS_MNEMONIC_LES:
     case ZYDIS_MNEMONIC_LDS: {
         // ops[0] = register destination, ops[1] = memory source (m16:32)
