@@ -231,6 +231,10 @@ struct Executor {
     void protect_code_page(uint32_t pa);
     void invalidate_code_page(uint32_t pa);
 
+    // Drop all translated code and the code-page write protection (after
+    // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).
+    void flush_translations();
+
     // RAM address behind a fastmem window offset (the RAM mapping or an
     // alias view), or ~0u if the offset is not RAM.
     uint32_t ram_pa_of_window_offset(uint64_t offset) const;
@@ -243,6 +247,8 @@ struct Executor {
     }
     bool register_io_range(uint16_t first, uint32_t count, IoReadFn read,
                            IoWriteFn write, void* user = nullptr);
+    // Remove the entry registered with this first port; false if none.
+    bool unregister_io(uint16_t first);
     uint32_t io_read(uint16_t port, unsigned size);
     void     io_write(uint16_t port, uint32_t val, unsigned size);
 

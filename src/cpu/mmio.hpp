@@ -49,6 +49,23 @@ public:
         if (r && r->write) r->write(pa, val, size, r->user);
     }
 
+    // Remove the region registered with this base address; false if none.
+    bool remove(uint32_t base) {
+        for (size_t i = 0; i < regions_.size(); ++i) {
+            if (regions_[i].base == base) {
+                regions_.erase(regions_.begin() + i);
+                last_.store(0, std::memory_order_relaxed);
+                overlapping_ = false;
+                for (size_t a = 0; a < regions_.size() && !overlapping_; ++a)
+                    for (size_t b = a + 1; b < regions_.size() && !overlapping_; ++b)
+                        overlapping_ = uint64_t(regions_[a].base) < uint64_t(regions_[b].base) + regions_[b].size &&
+                                       uint64_t(regions_[b].base) < uint64_t(regions_[a].base) + regions_[a].size;
+                return true;
+            }
+        }
+        return false;
+    }
+
     const std::vector<MmioRegion>& regions() const { return regions_; }
 
 private:

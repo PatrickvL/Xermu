@@ -365,6 +365,25 @@ bool Executor::register_io_range(uint16_t first, uint32_t count, IoReadFn read,
     return true;
 }
 
+bool Executor::unregister_io(uint16_t first) {
+    for (size_t i = 0; i < io_ports.size(); ++i) {
+        if (io_ports[i].first == first) {
+            io_ports.erase(io_ports.begin() + i);
+            return true;
+        }
+    }
+    return false;
+}
+
+void Executor::flush_translations() {
+    for (uint32_t page = 0; page < ram_size; page += GUEST_PAGE_SIZE)
+        if (is_code_page(page)) invalidate_code_page(page);
+    tlb.flush();
+    tcache.clear();
+    cc.reset();
+    arena.reset();
+}
+
 uint32_t Executor::io_read(uint16_t port, unsigned size) {
     for (const IoPortEntry& e : io_ports) {
         if (uint32_t(port - e.first) < e.count && e.read)
