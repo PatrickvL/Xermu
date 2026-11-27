@@ -377,12 +377,9 @@ lc86_status mem_init_region_io(cpu_t *cpu, addr_t start, uint64_t size, bool io_
 
     auto region = std::make_unique<Region>(Region{start, size, io_space, handlers, opaque});
     if (io_space) {
-        if (!cpu->exec.register_io_range(uint16_t(start), uint32_t(size),
-                                         port_read, port_write, region.get()))
-            return fail(lc86_status::no_memory, "I/O port table is full");
+        cpu->exec.register_io_range(uint16_t(start), uint32_t(size),
+                                    port_read, port_write, region.get());
     } else {
-        if (cpu->mmio.count >= MmioMap::MAX)
-            return fail(lc86_status::no_memory, "MMIO region table is full");
         cpu->mmio.add(start, uint32_t(size), mmio_read, mmio_write, region.get());
     }
     cpu->regions.push_back(std::move(region));

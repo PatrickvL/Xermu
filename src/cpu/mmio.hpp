@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <vector>
 
 using MmioReadFn  = uint32_t (*)(uint32_t pa, unsigned size, void* user);
 using MmioWriteFn = void     (*)(uint32_t pa, uint32_t val, unsigned size, void* user);
@@ -10,36 +11,37 @@ struct MmioRegion {
     MmioReadFn  read;
     MmioWriteFn write;
     void*       user;
+
+    bool contains(uint32_t pa) const { return pa - base < size; }
 };
 
-struct MmioMap {
-    static constexpr int MAX = 32;
-    static constexpr uint32_t BUS_FLOAT = 0xFFFF'FFFFu; // unmapped read returns all-ones
-    MmioRegion regions[MAX];
-    int        count = 0;
+// Physical address ranges served by device callbacks.  The first region
+// containing an address handles it; unclaimed reads float the bus.
+class MmioMap {
+public:
+    static constexpr uint32_t BUS_FLOAT = 0xFFFF'FFFFu;
 
-    void add(uint32_t base, uint32_t size,
-             MmioReadFn r, MmioWriteFn w, void* u = nullptr) {
-        if (count < MAX)
-            regions[count++] = { base, size, r, w, u };
+    void add(uint32_t base, uint32_t size, MmioReadFn r, MmioWriteFn w, void* u = nullptr) {
+        regions_.push_back({ base, size, r, w, u });
     }
 
     uint32_t read(uint32_t pa, unsigned size) const {
-        for (int i = 0; i < count; ++i) {
-            const auto& r = regions[i];
-            if (pa >= r.base && (pa - r.base) < r.size)
-                return r.read(pa, size, r.user);
-        }
+        for (const MmioRegion& r : regions_)
+            if (r.contains(pa)) return r.read ? r.read(pa, size, r.user) : BUS_FLOAT;
         return BUS_FLOAT;
     }
 
     void write(uint32_t pa, uint32_t val, unsigned size) const {
-        for (int i = 0; i < count; ++i) {
-            const auto& r = regions[i];
-            if (pa >= r.base && (pa - r.base) < r.size) {
-                r.write(pa, val, size, r.user);
+        for (const MmioRegion& r : regions_) {
+            if (r.contains(pa)) {
+                if (r.write) r.write(pa, val, size, r.user);
                 return;
             }
         }
     }
+
+    const std::vector<MmioRegion>& regions() const { return regions_; }
+
+private:
+    std::vector<MmioRegion> regions_;
 };

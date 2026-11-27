@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <vector>
 
 // Default guest RAM size, and the RAM size the Xbox code assumes: 128 MB
 // (Xbox devkit; retail units had 64 MB).  Executor::ram_size selects the
@@ -105,6 +106,11 @@ enum class RunExit {
 };
 
 struct Executor {
+    Executor() = default;
+    ~Executor() { destroy(); }
+    Executor(const Executor&) = delete;
+    Executor& operator=(const Executor&) = delete;
+
     // Configuration: set before init().
     MemoryMode     memory_mode = MemoryMode::fastmem;
     // Guest RAM in bytes: a multiple of RAM_SIZE_GRANULE, at most
@@ -151,9 +157,7 @@ struct Executor {
     bool           nv2a_committed_ = false;
 
     // I/O port dispatch table.
-    static constexpr int MAX_IO_RANGES = 128;
-    IoPortEntry io_ports[MAX_IO_RANGES] {};
-    int         n_io_ports = 0;
+    std::vector<IoPortEntry> io_ports;
 
     // Pending hardware IRQ bitmap (set by device callbacks, checked in run loop).
     uint32_t    pending_irq = 0;
@@ -184,8 +188,12 @@ struct Executor {
     void*       hle_user    = nullptr;
 
     // -----------------------------------------------------------------------
+    // Allocate guest memory and the code cache, and start routing host faults
+    // to this executor.  destroy() (also run by the destructor) releases
+    // everything; it is safe to call more than once or after a failed init().
     bool init(MmioMap* mmio = nullptr);
     void destroy();
+    bool live_ = false;  // between init() and destroy()
 
     // Load `size` bytes at guest PA `pa` from the host buffer `src`.
     void load_guest(uint32_t pa, const void* src, size_t size);
@@ -216,7 +224,7 @@ struct Executor {
     void invalidate_code_page(uint32_t pa);
 
     // Register an I/O handler (read and/or write callback) for one port or
-    // for ports [first, first + count).  Returns false if the table is full.
+    // for ports [first, first + count).  The first matching entry wins.
     bool register_io(uint16_t port, IoReadFn read, IoWriteFn write,
                      void* user = nullptr) {
         return register_io_range(port, 1, read, write, user);

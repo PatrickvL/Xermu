@@ -77,16 +77,12 @@ void Cpu::load(uint32_t phys_addr, const void* src, size_t size) {
 
 void Cpu::add_mmio(uint32_t base, uint32_t size, MmioRead read, MmioWrite write,
                    void* opaque) {
-    MmioMap& map = impl_->mmio;
-    if (map.count >= MmioMap::MAX)
-        throw std::length_error("xermu: MMIO region table is full");
-    map.add(base, size, read, write, opaque);
+    impl_->mmio.add(base, size, read, write, opaque);
 }
 
 void Cpu::add_io(uint16_t first, uint16_t count, IoRead read, IoWrite write,
                  void* opaque) {
-    if (!impl_->exec.register_io_range(first, count, read, write, opaque))
-        throw std::length_error("xermu: I/O port table is full");
+    impl_->exec.register_io_range(first, count, read, write, opaque);
 }
 
 void Cpu::set_interrupt_controller(IrqPending pending, IrqAcknowledge acknowledge,

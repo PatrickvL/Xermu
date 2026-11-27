@@ -150,6 +150,8 @@ bool Executor::init(MmioMap* mmio) {
                     ram_size);
         return false;
     }
+    if (live_) destroy();  // re-initialisation releases the old state first
+    live_ = true;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
         int count = fastmem_layout(ram_size, xbox, ranges);
@@ -208,6 +210,8 @@ bool Executor::init(MmioMap* mmio) {
 }
 
 void Executor::destroy() {
+    if (!live_) return;
+    live_ = false;
     fault::detach(*this);
 
     cc.destroy();
@@ -334,18 +338,12 @@ void Executor::unlink_trace(Trace* t) {
 
 bool Executor::register_io_range(uint16_t first, uint32_t count, IoReadFn read,
                                  IoWriteFn write, void* user) {
-    if (n_io_ports >= MAX_IO_RANGES) {
-        xlog::print(xlog::Level::error, "[io] port table full, ports %04X+%u not registered\n",
-                    first, count);
-        return false;
-    }
-    io_ports[n_io_ports++] = { first, count, read, write, user };
+    io_ports.push_back({ first, count, read, write, user });
     return true;
 }
 
 uint32_t Executor::io_read(uint16_t port, unsigned size) {
-    for (int i = 0; i < n_io_ports; ++i) {
-        const IoPortEntry& e = io_ports[i];
+    for (const IoPortEntry& e : io_ports) {
         if (uint32_t(port - e.first) < e.count && e.read)
             return e.read(port, size, e.user);
     }
@@ -354,8 +352,7 @@ uint32_t Executor::io_read(uint16_t port, unsigned size) {
 }
 
 void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
-    for (int i = 0; i < n_io_ports; ++i) {
-        const IoPortEntry& e = io_ports[i];
+    for (const IoPortEntry& e : io_ports) {
         if (uint32_t(port - e.first) < e.count && e.write) {
             e.write(port, val, size, e.user);
             return;

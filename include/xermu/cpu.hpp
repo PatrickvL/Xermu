@@ -105,12 +105,10 @@ public:
     void load(uint32_t phys_addr, const void* src, size_t size);
 
     // Route physical accesses in [base, base + size) to the callbacks.
-    // Throws std::length_error when the region table is full.
     void add_mmio(uint32_t base, uint32_t size, MmioRead read, MmioWrite write,
                   void* opaque = nullptr);
 
     // Route IN/OUT on ports [first, first + count) to the callbacks.
-    // Throws std::length_error when the port table is full.
     void add_io(uint16_t first, uint16_t count, IoRead read, IoWrite write,
                 void* opaque = nullptr);
 
