@@ -54,3 +54,66 @@ jobs:
       - name: Test
         working-directory: build
         run: ctest -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE known-failure
+
+  # Windows code paths the MSVC job cannot reach: a MinGW build (zig) run
+  # under Wine, whose VirtualAlloc2 lacks placeholders, so the fastmem
+  # window takes the fixed-address path, as on Windows before 10 1803.
+  windows-cross:
+    name: Windows without placeholders (zig + Wine)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools and Wine
+        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm wine64
+
+      - name: Install zig
+        run: |
+          curl -sSL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar -xJ -C "$RUNNER_TEMP"
+          echo "ZIG=$RUNNER_TEMP/zig-linux-x86_64-0.13.0/zig" >> "$GITHUB_ENV"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/zig-windows-x86_64.cmake
+          -DCMAKE_BUILD_TYPE=Release
+          -DXERMU_BUILD_FRONTEND=OFF
+          -DXERMU_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test (under Wine)
+        working-directory: build
+        env:
+          WINEDEBUG: -all
+        run: ctest --output-on-failure --timeout 300 -LE known-failure
+
+  sanitizers:
+    name: Linux (clang, ASan + UBSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build nasm clang
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+          -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          -DXERMU_BUILD_FRONTEND=OFF
+          -DXERMU_SANITIZE=address,undefined
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      # The fault handler owns SIGSEGV/SIGBUS (fastmem MMIO, SMC), so ASan
+      # must not install its own handlers for them.
+      - name: Test
+        working-directory: build
+        env:
+          ASAN_OPTIONS: handle_segv=0:handle_sigbus=0:allow_user_segv_handler=1:detect_leaks=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: ctest --output-on-failure --timeout 300 -LE known-failure

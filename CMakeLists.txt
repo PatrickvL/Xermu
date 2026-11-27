@@ -32,6 +32,16 @@ if(XERMU_BUILD_TESTS)
     enable_testing()
 endif()
 
+# Sanitizers for every target, e.g. -DXERMU_SANITIZE=address,undefined
+# (gcc/clang).  The fault handler owns SIGSEGV/SIGBUS, so run with
+# ASAN_OPTIONS=handle_segv=0:handle_sigbus=0:allow_user_segv_handler=1.
+set(XERMU_SANITIZE "" CACHE STRING "Comma-separated -fsanitize= list (empty: off)")
+if(XERMU_SANITIZE)
+    add_compile_options(-fsanitize=${XERMU_SANITIZE} -fno-omit-frame-pointer
+                        -fno-sanitize-recover=all)
+    add_link_options(-fsanitize=${XERMU_SANITIZE})
+endif()
+
 if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # SDL3 — cross-platform windowing, input, and Vulkan surface

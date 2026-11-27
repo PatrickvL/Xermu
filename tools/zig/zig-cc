@@ -1,0 +1,3 @@
+#!/bin/sh
+# CMake needs a compiler executable; forward to zig for the Windows target.
+exec "${ZIG:-zig}" cc -target x86_64-windows-gnu "$@"
