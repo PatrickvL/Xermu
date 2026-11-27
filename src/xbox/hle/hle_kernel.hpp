@@ -1873,12 +1873,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
         // CreateDisposition: FILE_SUPERSEDE=0, FILE_OPEN=1, FILE_CREATE=2,
         // FILE_OPEN_IF=3, FILE_OVERWRITE=4, FILE_OVERWRITE_IF=5
-        constexpr uint32_t FILE_OPEN = 1;
-        constexpr uint32_t FILE_OVERWRITE = 4;
+        constexpr uint32_t NT_FILE_OPEN = 1;
+        constexpr uint32_t NT_FILE_OVERWRITE = 4;
         // CreateOptions
-        constexpr uint32_t FILE_DIRECTORY_FILE = 0x00000001;
-        bool open_only = (create_disp == FILE_OPEN || create_disp == FILE_OVERWRITE);
-        bool is_dir    = (create_opts & FILE_DIRECTORY_FILE) != 0;
+        constexpr uint32_t NT_FILE_DIRECTORY_FILE = 0x00000001;
+        bool open_only = (create_disp == NT_FILE_OPEN || create_disp == NT_FILE_OVERWRITE);
+        bool is_dir    = (create_opts & NT_FILE_DIRECTORY_FILE) != 0;
 
         uint32_t h = 0;
         uint32_t status = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
