@@ -616,10 +616,12 @@ inline void emit_fastmem_op(Emitter& e, uint8_t guest_enc,
 
 // MOVZX r32, [R12+R14]  for 8/16-bit loads with zero-extension
 // When esp_in_r8=true: use R8D as destination (REX.R=1, reg=0) for guest ESP.
+// dst16: 16-bit destination (66 prefix; byte source only).
 inline void emit_fastmem_movzx(Emitter& e, uint8_t guest_enc, unsigned src_bits,
-                                bool esp_in_r8 = false) {
+                                bool esp_in_r8 = false, bool dst16 = false) {
     uint8_t rex = esp_in_r8 ? 0x47u : 0x43u;
     uint8_t enc = esp_in_r8 ? 0u : guest_enc;
+    if (dst16) e.emit8(0x66);
     e.emit8(rex); e.emit8(0x0F);
     e.emit8(src_bits == 8 ? 0xB6u : 0xB7u);
     e.emit8(uint8_t((enc << 3) | 4u));
@@ -629,9 +631,10 @@ inline void emit_fastmem_movzx(Emitter& e, uint8_t guest_enc, unsigned src_bits,
 // MOVSX r32, [R12+R14]  for 8/16-bit loads with sign-extension
 // When esp_in_r8=true: use R8D as destination (REX.R=1, reg=0) for guest ESP.
 inline void emit_fastmem_movsx(Emitter& e, uint8_t guest_enc, unsigned src_bits,
-                                bool esp_in_r8 = false) {
+                                bool esp_in_r8 = false, bool dst16 = false) {
     uint8_t rex = esp_in_r8 ? 0x47u : 0x43u;
     uint8_t enc = esp_in_r8 ? 0u : guest_enc;
+    if (dst16) e.emit8(0x66);
     e.emit8(rex); e.emit8(0x0F);
     e.emit8(src_bits == 8 ? 0xBEu : 0xBFu);
     e.emit8(uint8_t((enc << 3) | 4u));

@@ -931,21 +931,18 @@ bool emit_handler_movzx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
 
     uint8_t dst_enc = 0;
     if (!reg32_enc(ops[0].reg.value, dst_enc)) {
-        // 16-bit dest (e.g. MOVZX AX, BYTE [mem]): upper 16 bits preserved.
-        if (!guest_reg_enc(ops[0].reg.value, dst_enc)) return false;
+        // 16-bit dest (MOVZX AX, BYTE [mem]): the 66-prefixed host form
+        // writes only the low 16 bits, exactly as on x86-32.
+        if (!guest_reg_enc(ops[0].reg.value, dst_enc) || dst_enc == GP_ESP)
+            return false;
         if (!emit_ea_to_r14(e, ops[1])) return false;
         emit_guest_access(e, guest_access_of(ops[1]));
         uint32_t patch_start = (uint32_t)e.pos;
-        // MOVZX R14D, BYTE [R12+R14]
-        e.emit8(0x43); e.emit8(0x0F); e.emit8(0xB6);
-        e.emit8(uint8_t((6u << 3) | 4u)); e.emit8(0x34);
+        emit_fastmem_movzx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
         emit_pad_to(e, patch_start, 5);
         e.add_mem_site(patch_start, e.fault_eip,
                        (uint8_t)(e.pos - patch_start));
         emit_guest_access_done(e, guest_access_of(ops[1]));
-        // AND dst, 0xFFFF0000; OR dst, R14D â€” merge into low 16 bits
-        e.emit8(0x81); e.emit8(uint8_t(0xE0u | dst_enc)); e.emit32(0xFFFF0000u);
-        e.emit8(0x44); e.emit8(0x09); e.emit8(uint8_t(0xC0u | (6u << 3) | dst_enc));
         return true;
     }
 
@@ -987,7 +984,20 @@ bool emit_handler_movsx_mem(Emitter& e, const ZydisDecodedInstruction& insn,
     }
 
     uint8_t dst_enc = 0;
-    if (!reg32_enc(ops[0].reg.value, dst_enc)) return false;
+    if (!reg32_enc(ops[0].reg.value, dst_enc)) {
+        // 16-bit dest (MOVSX AX, BYTE [mem]): 66-prefixed host form.
+        if (!guest_reg_enc(ops[0].reg.value, dst_enc) || dst_enc == GP_ESP)
+            return false;
+        if (!emit_ea_to_r14(e, ops[1])) return false;
+        emit_guest_access(e, guest_access_of(ops[1]));
+        uint32_t patch_start = (uint32_t)e.pos;
+        emit_fastmem_movsx(e, dst_enc, 8, /*esp_in_r8=*/false, /*dst16=*/true);
+        emit_pad_to(e, patch_start, 5);
+        e.add_mem_site(patch_start, e.fault_eip,
+                       (uint8_t)(e.pos - patch_start));
+        emit_guest_access_done(e, guest_access_of(ops[1]));
+        return true;
+    }
 
     unsigned src_bits = ops[1].size; // 8 or 16
     bool esp_dst = (dst_enc == GP_ESP);
@@ -1698,8 +1708,12 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
 
     // --- helper entry emitter ---
 
+    // arg2_from_r15: arg2 comes from R15D (set by a per-site thunk) instead
+    // of an immediate: the store value for write_imm, or the destination
+    // register plus MMIO_READ_* flags for extending loads.
     auto emit_helper_entry = [&](uint8_t reg_enc_or_r15, uint8_t size,
-                                  bool is_load, bool is_write_imm) -> uint8_t* {
+                                  bool is_load, bool is_write_imm,
+                                  bool arg2_from_r15 = false) -> uint8_t* {
         uint8_t* entry = e.cur();
 
         // Prologue: save guest EFLAGS + all GP regs.
@@ -1710,8 +1724,8 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
         emit_ccall_arg0_ctx(e);          // arg0 = ctx  (R13)
         emit_ccall_arg1_pa(e);           // arg1 = PA   (R14D)
 
-        if (is_write_imm) {
-            // arg2 = R15D (immediate loaded by per-site thunk)
+        if (is_write_imm || arg2_from_r15) {
+            // arg2 = R15D (loaded by the per-site thunk)
 #ifdef _WIN32
             // MOV R8D, R15D: REX=0x45(R+B), 0x89, mod=11 reg=7(R15) rm=0(R8) = 0xF8
             e.emit8(0x45); e.emit8(0x89); e.emit8(0xF8);
@@ -1750,6 +1764,13 @@ void generate_mmio_helpers(uint8_t* page, size_t page_cap, MmioHelpers& out) {
             out.write_helpers[r][si] = emit_helper_entry(
                 (uint8_t)r, sizes[si], /*is_load=*/false, /*is_write_imm=*/false);
         }
+    }
+
+    // --- emit 2 extending-load entries (MOVZX/MOVSX, byte and word source) ---
+    for (int si = 0; si < 2; ++si) {
+        out.read_ext_entries[si] = emit_helper_entry(
+            0, sizes[si], /*is_load=*/true, /*is_write_imm=*/false,
+            /*arg2_from_r15=*/true);
     }
 
     // --- emit 3 write_imm tail entries ---

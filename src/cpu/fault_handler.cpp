@@ -666,6 +666,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     uint8_t  decoded_size = 4;
     bool     decoded_load = true;
     bool     decoded_write_imm = false;
+    uint32_t decoded_ext = 0;  // MMIO_READ_* flags for MOVZX/MOVSX
 
     // Check for 0x66 operand-size prefix (16-bit).
     bool has_66 = (ip[0] == 0x66);
@@ -684,6 +685,9 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         decoded_write_imm = false;
         if (opc2 == 0xB6 || opc2 == 0xBE) decoded_size = 1; // byte src
         else                                decoded_size = 2; // word src
+        decoded_ext = (opc2 == 0xBE || opc2 == 0xBF) ? MMIO_READ_SIGN_EXTEND
+                                                     : MMIO_READ_ZERO_EXTEND;
+        if (has_66) decoded_ext |= MMIO_READ_DST16;  // MOVZX/MOVSX r16, m8
         if (rex_r) decoded_reg = GP_ESP; // R8 dest → ESP
     } else {
         uint8_t modrm = p[2];
@@ -730,6 +734,21 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         int32_t jmp_rel = (int32_t)(write_imm_helper - (thunk + 6 + 5));
         memcpy(thunk + 7, &jmp_rel, 4);
 
+        call_target = thunk;
+    } else if (decoded_ext) {
+        // Per-site thunk: MOV R15D, reg|flags + JMP read_ext entry.
+        uint8_t* thunk = exec->cc.alloc_thunk(16);
+        if (!thunk) {
+            fprintf(stderr, "[fault] thunk slab exhausted\n");
+            return Result::not_handled;
+        }
+        uint32_t arg = decoded_reg | decoded_ext;
+        thunk[0] = 0x41; thunk[1] = 0xBF;  // MOV R15D, imm32
+        memcpy(thunk + 2, &arg, 4);
+        uint8_t* entry = exec->mmio_helpers.read_ext_entries[decoded_size == 1 ? 0 : 1];
+        thunk[6] = 0xE9;                   // JMP rel32
+        int32_t jmp_rel = (int32_t)(entry - (thunk + 6 + 5));
+        memcpy(thunk + 7, &jmp_rel, 4);
         call_target = thunk;
     } else if (decoded_load) {
         call_target = exec->mmio_helpers.lookup_read(decoded_reg, decoded_size);

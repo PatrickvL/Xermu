@@ -15,8 +15,11 @@ struct Executor;
 extern "C" {
 
 // MMIO slow-path dispatch (called from hot-patched fastmem sites).
+// `dst` is the destination register index, optionally ORed with MMIO_READ_*
+// flags for MOVZX/MOVSX: without them, sub-dword reads merge into the
+// register like MOV AL/AX,[mem].
 void     mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
-                            uint32_t dst_gp_idx, uint32_t size_bytes);
+                            uint32_t dst, uint32_t size_bytes);
 void     mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
                              uint32_t src_gp_idx, uint32_t size_bytes);
 void     mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,

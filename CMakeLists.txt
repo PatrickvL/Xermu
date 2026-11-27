@@ -457,6 +457,7 @@ set(TEST_ASM_FILES
     src/tests/div_error.asm
     src/tests/mmio_alu.asm
     src/tests/ud2.asm
+    src/tests/movx.asm
 )
 
 if(NASM_EXECUTABLE)
@@ -503,16 +504,12 @@ endif()
 # once its test passes.
 #   linking       spin-loop fast-forward rewrites a register from a CMP that
 #                 follows the loop (executor.cpp, SPIN_THRESHOLD heuristics)
-#   flash         MOVZX/MOVSX from MMIO merge into the old register value
-#                 instead of zero/sign-extending (mmio_dispatch_read)
 #   pgraph        PGRAPH state shadow expectations out of date
-#                 (fastmem only: in handler mode the native MOVZX/MOVSX run
-#                 against the bounce buffer and pass)
 #   nboxkrnl_e2e  page-table expectations predate the nboxkrnl relocation
 #   pit, nv2a_timer, pfifo   not diagnosed yet
 # Assembly tests also run as <name>_handlers (MemoryMode::handlers).
 set(XERMU_KNOWN_FAILING_TESTS
-    linking flash pgraph nboxkrnl_e2e pit nv2a_timer pfifo
+    linking pgraph nboxkrnl_e2e pit nv2a_timer pfifo
     linking_handlers pit_handlers nv2a_timer_handlers pfifo_handlers)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})

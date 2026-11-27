@@ -139,6 +139,11 @@ inline constexpr uint32_t MEM_ACCESS_SIZE_MASK = 0xFFFFu;  // bytes
 inline constexpr uint32_t MEM_ACCESS_READ      = 1u << 16;
 inline constexpr uint32_t MEM_ACCESS_WRITE     = 1u << 17;
 
+// Flags ORed into mmio_dispatch_read's destination for extending loads.
+inline constexpr uint32_t MMIO_READ_ZERO_EXTEND = 1u << 8;   // MOVZX
+inline constexpr uint32_t MMIO_READ_SIGN_EXTEND = 1u << 9;   // MOVSX
+inline constexpr uint32_t MMIO_READ_DST16       = 1u << 10;  // 16-bit destination
+
 // GP register indices (match x86 ModRM/SIB encoding order)
 enum : int {
     GP_EAX = 0, GP_ECX = 1, GP_EDX = 2, GP_EBX = 3,

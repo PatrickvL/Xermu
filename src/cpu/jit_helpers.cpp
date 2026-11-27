@@ -24,7 +24,8 @@
 extern "C" {
 
 void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
-                        uint32_t dst_gp_idx, uint32_t size_bytes) {
+                        uint32_t dst, uint32_t size_bytes) {
+    const uint32_t dst_gp_idx = dst & 7u;
     uint32_t val;
     if (pa < GUEST_RAM_SIZE) {
         // Direct RAM access (site was patched on prior MMIO fault for this EIP,
@@ -35,6 +36,20 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
         val = ctx->mmio->read(pa, size_bytes);
     } else {
         val = MmioMap::BUS_FLOAT;
+    }
+    if (dst & (MMIO_READ_ZERO_EXTEND | MMIO_READ_SIGN_EXTEND)) {
+        // MOVZX / MOVSX: extend the byte or word to the destination width.
+        uint32_t ext;
+        if (dst & MMIO_READ_SIGN_EXTEND)
+            ext = size_bytes == 1 ? (uint32_t)(int32_t)(int8_t)val
+                                  : (uint32_t)(int32_t)(int16_t)val;
+        else
+            ext = size_bytes == 1 ? (val & 0xFFu) : (val & 0xFFFFu);
+        if (dst & MMIO_READ_DST16)
+            ctx->gp[dst_gp_idx] = (ctx->gp[dst_gp_idx] & 0xFFFF0000u) | (ext & 0xFFFFu);
+        else
+            ctx->gp[dst_gp_idx] = ext;
+        return;
     }
     // Merge into the destination register, preserving upper bytes for sub-32-bit
     // reads (e.g. MOV AL,[mem] must not clobber AH or bits 16-31).
