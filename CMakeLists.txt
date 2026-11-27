@@ -216,6 +216,20 @@ else()
     endif()
 endif()
 
+# ---------------------------------------------------------------------------
+# xermu_lib86cpu — lib86cpu-compatible interface on top of the core.  Put
+# include/lib86cpu-compat on the include path instead of lib86cpu's include/.
+# ---------------------------------------------------------------------------
+add_library(xermu_lib86cpu STATIC src/compat/lib86cpu.cpp)
+target_include_directories(xermu_lib86cpu PUBLIC include/lib86cpu-compat)
+target_link_libraries(xermu_lib86cpu PUBLIC xermu_cpu)
+if(MSVC)
+    target_compile_options(xermu_lib86cpu PRIVATE /W3 $<$<BOOL:${XERMU_WARNINGS_AS_ERRORS}>:/WX>)
+else()
+    target_compile_options(xermu_lib86cpu PRIVATE -Wall -Wextra -O2
+                           $<$<BOOL:${XERMU_WARNINGS_AS_ERRORS}>:-Werror>)
+endif()
+
 if(XERMU_BUILD_TESTS)
 
 # ---------------------------------------------------------------------------
@@ -397,6 +411,13 @@ endif()
 # ---------------------------------------------------------------------------
 # C++ unit tests (no NASM dependency)
 # ---------------------------------------------------------------------------
+add_executable(test_lib86cpu_compat src/tests/test_lib86cpu_compat.cpp)
+target_link_libraries(test_lib86cpu_compat PRIVATE xermu_lib86cpu)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_lib86cpu_compat PRIVATE Threads::Threads)
+endif()
+
 add_executable(test_api src/tests/test_api.cpp)
 target_link_libraries(test_api PRIVATE xermu_cpu)
 if(MSVC)
@@ -407,7 +428,7 @@ else()
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t api pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t api lib86cpu_compat pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

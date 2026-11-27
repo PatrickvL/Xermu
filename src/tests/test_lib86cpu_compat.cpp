@@ -1,0 +1,199 @@
+// Tests for the lib86cpu-compatible interface, following the way nxbx
+// drives lib86cpu: cpu_new, RAM/alias/I/O regions, regs_t + cpu_sync_state,
+// cpu_run_until with timeouts, and the interrupt line + vector callback.
+
+#include "lib86cpu.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <thread>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what) {
+    std::printf("  %-56s %s\n", what, ok ? "ok" : "FAIL");
+    if (!ok) ++g_failures;
+}
+
+std::atomic<int> g_log_lines{0};
+void logger(log_level, const unsigned, const char*, ...) { ++g_log_lines; }
+
+constexpr uint32_t RAM  = 64u << 20;
+constexpr uint32_t CODE = 0x1000;
+constexpr uint32_t IDT  = 0x3000;
+
+struct Board {
+    cpu_t*  cpu = nullptr;
+    uint8_t port40[4] = { 0x11, 0x22, 0x33, 0x44 };
+    uint32_t mmio_last_write = 0;
+    uint32_t exit_port_value = 0;
+};
+
+uint8_t port40_read8(addr_t addr, void* opaque) {
+    return static_cast<Board*>(opaque)->port40[addr - 0x40];
+}
+uint8_t port40_read8_v2(addr_t, void*) { return 0x5A; }
+void port40_write8(addr_t addr, const uint8_t v, void* opaque) {
+    static_cast<Board*>(opaque)->port40[addr - 0x40] = v;
+}
+uint32_t mmio_read32(addr_t addr, void*) { return 0xC0DE0000u | (addr & 0xFFFF); }
+void mmio_write32(addr_t, const uint32_t v, void* opaque) {
+    static_cast<Board*>(opaque)->mmio_last_write = v;
+}
+// Port 0x99: the ISR reports its interrupt count here; the board lowers the
+// line and ends the run.
+void exit_port_write8(addr_t, const uint8_t v, void* opaque) {
+    auto* b = static_cast<Board*>(opaque);
+    b->exit_port_value = v;
+    cpu_lower_hw_int_line(b->cpu);
+    cpu_exit(b->cpu);
+}
+uint16_t int_vector(void*) { return 0x40; }
+
+void load(cpu_t* cpu, uint32_t pa, const std::vector<uint8_t>& bytes) {
+    mem_write_block_phys(cpu, pa, bytes.size(), bytes.data());
+}
+
+void start_at(cpu_t* cpu, uint32_t eip) {
+    regs_t* r = get_regs_ptr(cpu);
+    r->eip = eip;
+    r->esp = 0x8000;
+    r->eflags = 0x2;
+    cpu_sync_state(cpu);
+}
+
+uint64_t ms_since(std::chrono::steady_clock::time_point t) {
+    return uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t).count());
+}
+
+} // namespace
+
+int main() {
+    register_log_func(logger);
+
+    std::printf("setup\n");
+    cpu_t* bad = nullptr;
+    check(cpu_new(1000, bad) == lc86_status::invalid_parameter && !bad,
+          "cpu_new rejects a RAM size that is not a 64 KB multiple");
+
+    Board board;
+    check(LC86_SUCCESS(cpu_new(RAM, board.cpu, { int_vector, nullptr }, 64 * 1024)), "cpu_new");
+    cpu_t* cpu = board.cpu;
+    check(LC86_SUCCESS(cpu_set_flags(cpu, CPU_INTEL_SYNTAX)), "cpu_set_flags");
+    check(LC86_SUCCESS(mem_init_region_ram(cpu, 0, RAM)), "mem_init_region_ram");
+    check(LC86_SUCCESS(mem_init_region_alias(cpu, 0x80000000, 0, RAM)), "Xbox contiguous-memory alias");
+    check(mem_init_region_alias(cpu, 0x12340000, 0, 0x1000) == lc86_status::not_supported &&
+          !get_last_error().empty(), "other aliases: not_supported + last error");
+
+    io_handlers_t port_h{};
+    port_h.fnr8 = port40_read8;
+    port_h.fnw8 = port40_write8;
+    check(LC86_SUCCESS(mem_init_region_io(cpu, 0x40, 4, true, port_h, &board)), "port region (8-bit handlers only)");
+    io_handlers_t mmio_h{};
+    mmio_h.fnr32 = mmio_read32;
+    mmio_h.fnw32 = mmio_write32;
+    check(LC86_SUCCESS(mem_init_region_io(cpu, 0xFE000000, 0x1000, false, mmio_h, &board)), "MMIO region");
+    io_handlers_t exit_h{};
+    exit_h.fnw8 = exit_port_write8;
+    check(LC86_SUCCESS(mem_init_region_io(cpu, 0x99, 1, true, exit_h, &board)), "exit port");
+    // 256 ports in one region (more than the old per-port table held)
+    check(LC86_SUCCESS(mem_init_region_io(cpu, 0x8000, 0x100, true, port_h, &board)), "256-port region");
+
+    std::printf("registers, memory and I/O\n");
+    load(cpu, CODE, {
+        0x66, 0xE5, 0x40,                    // in ax, 0x40        (16-bit from 8-bit handlers)
+        0x89, 0xC3,                          // mov ebx, eax
+        0xA1, 0x34, 0x02, 0x00, 0xFE,        // mov eax, [0xFE000234]
+        0x89, 0xC1,                          // mov ecx, eax
+        0xC7, 0x05, 0x00, 0x00, 0x00, 0xFE,  // mov dword [0xFE000000], 0x600DF00D
+              0x0D, 0xF0, 0x0D, 0x60,
+        0xFA, 0xF4,                          // cli ; hlt
+    });
+    start_at(cpu, CODE);
+    auto t0 = std::chrono::steady_clock::now();
+    lc86_status st = cpu_run_until(cpu, 30'000);  // 30 ms
+    regs_t* r = get_regs_ptr(cpu);
+    check(st == lc86_status::timeout, "halted with IF clear: cpu_run_until times out");
+    check(ms_since(t0) >= 25 && ms_since(t0) < 1000, "...after about the requested time");
+    check((r->ebx & 0xFFFF) == 0x2211, "IN AX composed from 8-bit handlers");
+    check(r->ecx == 0xC0DE0234u, "MMIO read through fnr32");
+    check(board.mmio_last_write == 0x600DF00Du, "MMIO write through fnw32");
+    check(r->eip == CODE + 0x18, "regs_t updated when cpu_run_until returns");
+
+    io_handlers_t port_v2{};
+    port_v2.fnr8 = port40_read8_v2;
+    check(LC86_SUCCESS(mem_init_region_io(cpu, 0x41, 0, true, port_v2, &board, true, 1)) &&
+          LC86_SUCCESS(mem_init_region_io(cpu, 0, 0, true, {}, cpu, true, 3)), "update a region's handlers");
+    uint8_t v = 0;
+    io_read_8(cpu, 0x40, v);
+    check(v == 0x5A, "updated handler is used");
+
+    uint32_t word = 0x89ABCDEF, back = 0;
+    check(LC86_SUCCESS(mem_write_block_virt(cpu, 0x5000, 4, &word)) &&
+          LC86_SUCCESS(mem_read_block_virt(cpu, 0x5000, 4, reinterpret_cast<uint8_t*>(&back))) &&
+          back == word, "mem_write/read_block_virt");
+    check(LC86_SUCCESS(mem_fill_block_phys(cpu, 0x6000, 16, 0x77)) && get_ram_ptr(cpu)[0x600F] == 0x77,
+          "mem_fill_block_phys");
+
+    std::printf("timeouts\n");
+    load(cpu, CODE, { 0x40, 0xEB, 0xFD });  // l: inc eax ; jmp l
+    start_at(cpu, CODE);
+    get_regs_ptr(cpu)->eax = 0;
+    cpu_sync_state(cpu);
+    t0 = std::chrono::steady_clock::now();
+    st = cpu_run_until(cpu, 20'000);
+    check(st == lc86_status::timeout && ms_since(t0) < 1000, "endless loop: timeout after ~20 ms");
+    check(get_regs_ptr(cpu)->eax > 1000, "...and the loop really ran");
+
+    std::printf("interrupts\n");
+    // IDT entry 0x40 -> ISR at CODE + 0x40 (32-bit interrupt gate)
+    const uint32_t isr = CODE + 0x40;
+    std::vector<uint8_t> gate = { uint8_t(isr), uint8_t(isr >> 8), 0x08, 0x00, 0x00, 0x8E,
+                                  uint8_t(isr >> 16), uint8_t(isr >> 24) };
+    load(cpu, IDT + 0x40 * 8, gate);
+    std::vector<uint8_t> main_code = {
+        0xFB,              // sti
+        0xF4,              // l: hlt
+        0xEB, 0xFD,        // jmp l
+    };
+    main_code.resize(0x40, 0x90);
+    std::vector<uint8_t> isr_code = {
+        0xFF, 0x05, 0x00, 0x70, 0x00, 0x00,  // inc dword [0x7000]
+        0xA0, 0x00, 0x70, 0x00, 0x00,        // mov al, [0x7000]
+        0xE6, 0x99,                          // out 0x99, al   (lowers the line, cpu_exit)
+        0xCF,                                // iretd
+    };
+    main_code.insert(main_code.end(), isr_code.begin(), isr_code.end());
+    load(cpu, CODE, main_code);
+    r = get_regs_ptr(cpu);
+    r->idtr_hidden.base  = IDT;
+    r->idtr_hidden.limit = 256 * 8 - 1;
+    start_at(cpu, CODE);
+    std::thread timer([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        cpu_raise_hw_int_line(cpu);
+    });
+    t0 = std::chrono::steady_clock::now();
+    st = cpu_run_until(cpu, 2'000'000);  // 2 s; the ISR's cpu_exit ends it early
+    timer.join();
+    check(st == lc86_status::success, "cpu_exit from an I/O handler: success");
+    check(board.exit_port_value == 1, "HLT woken by the raised line; ISR ran once");
+    check(ms_since(t0) < 1000, "...without waiting for the timeout");
+
+    st = cpu_run_until(cpu, 20'000);
+    check(st == lc86_status::timeout, "next run is not ended by the old cpu_exit");
+
+    check(g_log_lines > 0, "register_log_func receives the core's messages");
+    cpu_free(cpu);
+
+    std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
+                g_failures == 1 ? "" : "s");
+    return g_failures ? 1 : 0;
+}
