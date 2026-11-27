@@ -4,6 +4,8 @@
 #include "trace.hpp"
 #include "trace_builder.hpp"
 #include "platform.hpp"
+#include "log.hpp"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
@@ -214,6 +216,17 @@ struct Executor {
 
     // Upper bound on linked loop iterations per dispatch (generic mode).
     static constexpr uint32_t LINK_BUDGET = 1024;
+
+    // Recently dispatched traces, for diagnostics when the guest goes wrong.
+    struct HistoryEntry { uint32_t eip, esp, ebp; };
+    std::array<HistoryEntry, 64> history_{};
+    size_t history_pos_ = 0;
+    void record_history(uint32_t eip) {
+        history_[history_pos_++ % history_.size()] = { eip, ctx.gp[GP_ESP], ctx.gp[GP_EBP] };
+    }
+    // Log `what`, the registers, code at EIP, the top of the stack and the
+    // recent trace history at `level`.
+    void log_guest_state(xlog::Level level, const char* what);
 
     // Multi-trace cycle detector state (run loop); per executor, and kept
     // across run() calls.

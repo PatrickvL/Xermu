@@ -837,18 +837,47 @@ bool Executor::interpret_real_mode_boot() {
 // Run loop
 // ---------------------------------------------------------------------------
 
+void Executor::log_guest_state(xlog::Level level, const char* what) {
+    if (!xlog::enabled(level)) return;
+    const GuestContext& c = ctx;
+    xlog::print(level, "[exec] %s at EIP=%08X\n", what, c.eip);
+    xlog::print(level, "[exec]   EAX=%08X ECX=%08X EDX=%08X EBX=%08X\n",
+                c.gp[GP_EAX], c.gp[GP_ECX], c.gp[GP_EDX], c.gp[GP_EBX]);
+    xlog::print(level, "[exec]   ESP=%08X EBP=%08X ESI=%08X EDI=%08X EFLAGS=%08X\n",
+                c.gp[GP_ESP], c.gp[GP_EBP], c.gp[GP_ESI], c.gp[GP_EDI], c.eflags);
+    xlog::print(level, "[exec]   CR0=%08X CR3=%08X IDTR=%08X/%04X\n",
+                c.cr0, c.cr3, c.idtr_base, c.idtr_limit);
+    auto phys = [&](uint32_t va) { return paging_enabled() ? translate_va(va, false) : va; };
+    const uint32_t code = phys(c.eip);
+    if (code != ~0u && in_ram(code, 16)) {
+        xlog::print(level, "[exec]   code:");
+        for (int i = 0; i < 16; ++i) xlog::print(level, " %02X", ram[code + i]);
+        xlog::print(level, "\n");
+    }
+    const uint32_t stack = phys(c.gp[GP_ESP]);
+    if (stack != ~0u && in_ram(stack, 32)) {
+        xlog::print(level, "[exec]   stack:");
+        for (int i = 0; i < 8; ++i) {
+            uint32_t v;
+            memcpy(&v, ram + stack + i * 4, 4);
+            xlog::print(level, " %08X", v);
+        }
+        xlog::print(level, "\n");
+    }
+    xlog::print(level, "[exec]   recent traces (oldest first):\n");
+    for (size_t i = 0; i < history_.size(); ++i) {
+        const HistoryEntry& h = history_[(history_pos_ + i) % history_.size()];
+        if (h.eip == 0 && h.esp == 0) continue;
+        xlog::print(level, "[exec]     EIP=%08X ESP=%08X EBP=%08X\n", h.eip, h.esp, h.ebp);
+    }
+}
+
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     ctx.eip    = entry_eip;
     ctx.halted = false;
 
     uint64_t steps = 0;
     Trace* prev_trace = nullptr;
-
-    // Debug ring buffer: last 64 trace entries for diagnosing crashes.
-    static constexpr int TRACE_RING_SIZE = 64;
-    struct TraceEntry { uint32_t eip; uint32_t esp; uint32_t ebp; };
-    TraceEntry trace_ring[TRACE_RING_SIZE] = {};
-    int trace_ring_idx = 0;
 
     // Spin-loop detection: if the same trace is executed many times in a row,
     // scan for CMP immediate and fast-forward the counter register.
@@ -894,32 +923,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         uint32_t eip = ctx.eip;
 
-        // Record trace entry in ring buffer for diagnostics.
-        trace_ring[trace_ring_idx] = { eip, ctx.gp[GP_ESP], ctx.gp[GP_EBP] };
-        trace_ring_idx = (trace_ring_idx + 1) % TRACE_RING_SIZE;
+        record_history(eip);
 
-        // In HLE mode, if EIP is outside guest RAM and not in the MMIO
-        // device region (0xF0000000+), it's a bad jump — halt with diagnostic.
-        if (hle_handler && eip >= ram_size && eip < 0xF0000000u) {
-            xlog::print(xlog::Level::error, "[exec] bad jump to EIP=0x%08X (outside guest RAM) ESP=0x%08X\n", eip, ctx.gp[GP_ESP]);
-            // Dump recent trace history
-            xlog::print(xlog::Level::error, "[exec] recent trace history (oldest first):\n");
-            for (int i = 0; i < TRACE_RING_SIZE; ++i) {
-                int idx = (trace_ring_idx + i) % TRACE_RING_SIZE;
-                if (trace_ring[idx].eip == 0 && trace_ring[idx].esp == 0) continue;
-                xlog::print(xlog::Level::debug, "  EIP=0x%08X ESP=0x%08X EBP=0x%08X\n",
-                        trace_ring[idx].eip, trace_ring[idx].esp, trace_ring[idx].ebp);
-            }
-            // Dump stack for context
-            uint32_t esp = ctx.gp[GP_ESP];
-            xlog::print(xlog::Level::error, "[exec] stack @ESP=0x%08X:", esp);
-            for (int i = 0; i < 8; ++i) {
-                uint32_t val = 0;
-                if (in_ram(esp + i * 4, 4))
-                    memcpy(&val, ram + esp + i * 4, 4);
-                xlog::print(xlog::Level::debug, " %08X", val);
-            }
-            xlog::print(xlog::Level::debug, "\n");
+        // Xbox HLE: EIP outside guest RAM and below the flash/device range
+        // (0xF0000000+) is a bad jump.
+        if (xbox && hle_handler && eip >= ram_size && eip < 0xF0000000u) {
+            log_guest_state(xlog::Level::error, "bad jump outside guest RAM");
             ctx.halted = true;
             break;
         }
@@ -1055,8 +1064,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         steps        += linked_iterations;
         tick_counter += linked_iterations;
 
-        // Periodic EIP sample to detect stalls
-        if ((steps & 0xFFFFF) == 0) {  // every ~1M steps
+        // Periodic EIP sample to detect stalls (debug logging only)
+        if ((steps & 0xFFFFF) == 0 && xlog::enabled(xlog::Level::debug)) {  // every ~1M steps
             static int eip_sample_count = 0;
             if (eip_sample_count < 5) {
                 ++eip_sample_count;
@@ -1390,57 +1399,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (ctx.stop_reason == STOP_PAGE_FAULT) {
             prev_trace = nullptr; // chain broken
             ++steps;  // count PFs toward budget
+            // Page faults are normal guest behaviour (demand paging); only
+            // trace them at debug level.
             static int pf_log_count = 0;
-            if (pf_log_count < 50) {
+            if (xlog::enabled(xlog::Level::debug) && pf_log_count < 50) {
                 ++pf_log_count;
-                uint32_t cr2 = ctx.cr2;
-                uint32_t pdi = (cr2 >> 22) & 0x3FF;
-                uint32_t pde_pa = alias_pa(ctx, ctx.cr3 & 0xFFFFF000u) + pdi * 4;
-                uint32_t pde = 0;
-                if (in_ram(pde_pa, 4))
-                    memcpy(&pde, ram + pde_pa, 4);
-                xlog::print(xlog::Level::error, "[exec] #PF at EIP=%08X CR2=%08X PDE[%03X]=%08X err=%02X fs_base=%08X paging=%d\n",
-                        ctx.eip, cr2, pdi, pde, ctx.pf_error_code, ctx.fs_base,
-                        (ctx.cr0 & 0x80000000u) ? 1 : 0);
-                xlog::print(xlog::Level::error, "[exec]   EAX=%08X EBX=%08X ECX=%08X EDX=%08X\n",
-                        ctx.gp[0], ctx.gp[3], ctx.gp[1], ctx.gp[2]);
-                xlog::print(xlog::Level::error, "[exec]   ESP=%08X EBP=%08X ESI=%08X EDI=%08X\n",
-                        ctx.gp[4], ctx.gp[5], ctx.gp[6], ctx.gp[7]);
-                // Dump code bytes at faulting EIP
-                {
-                    uint32_t code_eip = ctx.eip;
-                    uint32_t code_pa = code_eip;
-                    if (paging_enabled()) code_pa = translate_va(code_eip, false);
-                    if (code_pa != ~0u && in_ram(code_pa, 16)) {
-                        xlog::print(xlog::Level::error, "[exec]   code @EIP=%08X:", code_eip);
-                        for (int ci = 0; ci < 16; ++ci)
-                            xlog::print(xlog::Level::debug, " %02X", ram[code_pa + ci]);
-                        xlog::print(xlog::Level::debug, "\n");
-                    }
-                }
-                // Also dump the IDT entry for vector 14
-                uint32_t idt_desc = ctx.idtr_base + 14 * 8;
-                uint32_t idt_pa = idt_desc;
-                if (paging_enabled()) idt_pa = translate_va(idt_desc, false);
-                if (idt_pa != ~0u && in_ram(idt_pa, 8)) {
-                    uint8_t idt_bytes[8];
-                    memcpy(idt_bytes, ram + idt_pa, 8);
-                    uint32_t handler = ((uint32_t)idt_bytes[7] << 24) | ((uint32_t)idt_bytes[6] << 16)
-                                     | ((uint32_t)idt_bytes[1] << 8) | idt_bytes[0];
-                    xlog::print(xlog::Level::error, "[exec]   IDT[14] @ PA=%08X: %02X%02X %02X%02X %02X%02X %02X%02X -> handler=%08X\n",
-                            idt_pa, idt_bytes[0], idt_bytes[1], idt_bytes[2], idt_bytes[3],
-                            idt_bytes[4], idt_bytes[5], idt_bytes[6], idt_bytes[7], handler);
-                    xlog::print(xlog::Level::error, "[exec]   IDTR: base=%08X limit=%04X\n",
-                            ctx.idtr_base, ctx.idtr_limit);
-                }
-                // Dump last 16 trace ring entries
-                xlog::print(xlog::Level::error, "[exec]   Trace history (oldest first):\n");
-                for (int i = 0; i < TRACE_RING_SIZE; ++i) {
-                    int idx = (trace_ring_idx + i) % TRACE_RING_SIZE;
-                    if (trace_ring[idx].eip == 0 && trace_ring[idx].esp == 0) continue;
-                    xlog::print(xlog::Level::error, "[exec]     EIP=%08X ESP=%08X EBP=%08X\n",
-                            trace_ring[idx].eip, trace_ring[idx].esp, trace_ring[idx].ebp);
-                }
+                char what[96];
+                snprintf(what, sizeof what, "#PF: CR2=%08X err=%02X", ctx.cr2, ctx.pf_error_code);
+                log_guest_state(xlog::Level::debug, what);
             }
             // Use error code computed by translate_va_jit (P, W/R, U/S bits).
             deliver_interrupt(14, ctx.eip, /*has_error=*/true, ctx.pf_error_code);
@@ -1458,27 +1424,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Invalid opcode (#UD, vector 6): trace builder couldn't translate.
         if (ctx.stop_reason == STOP_INVALID_OPCODE) {
             prev_trace = nullptr;
-            // In HLE mode with no IDT, halt — don't try to deliver through IDT.
+            // Xbox HLE without an IDT: nothing can handle it; halt.
             if (hle_handler && ctx.idtr_limit == 0) {
-                uint32_t eip = ctx.eip;
-                uint32_t esp = ctx.gp[GP_ESP];
-                xlog::print(xlog::Level::error, "[exec] #UD at EIP=0x%08X EBP=0x%08X bytes:", eip, ctx.gp[GP_EBP]);
-                for (int i = 0; i < 16 && eip + i < ram_size; ++i)
-                    xlog::print(xlog::Level::debug, " %02X", ram[eip + i]);
-                xlog::print(xlog::Level::error, "\n[exec] stack @ESP=0x%08X:", esp);
-                for (int i = 0; i < 8; ++i) {
-                    uint32_t val = 0;
-                    if (in_ram(esp + i * 4, 4))
-                        memcpy(&val, ram + esp + i * 4, 4);
-                    xlog::print(xlog::Level::debug, " %08X", val);
-                }
-                xlog::print(xlog::Level::error, "\n[exec] recent trace history:\n");
-                for (int i = 0; i < TRACE_RING_SIZE; ++i) {
-                    int idx = (trace_ring_idx + i) % TRACE_RING_SIZE;
-                    if (trace_ring[idx].eip == 0 && trace_ring[idx].esp == 0) continue;
-                    xlog::print(xlog::Level::debug, "  EIP=0x%08X ESP=0x%08X EBP=0x%08X\n",
-                            trace_ring[idx].eip, trace_ring[idx].esp, trace_ring[idx].ebp);
-                }
+                log_guest_state(xlog::Level::error, "#UD with no IDT (HLE)");
                 ctx.halted = true;
                 break;
             }
@@ -1486,17 +1434,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             continue;
         }
 
-        // Check for HALT condition (EIP == 0xFFFFFFFF).
-        if (ctx.eip == 0xFFFF'FFFFu) {
-            xlog::print(xlog::Level::error, "[exec] EIP=%08X -- halting\n", ctx.eip);
-            // Dump trace ring
-            xlog::print(xlog::Level::error, "[exec] Trace history:\n");
-            for (int i = 0; i < TRACE_RING_SIZE; ++i) {
-                int idx = (trace_ring_idx + i) % TRACE_RING_SIZE;
-                if (trace_ring[idx].eip == 0 && trace_ring[idx].esp == 0) continue;
-                xlog::print(xlog::Level::debug, "  EIP=%08X ESP=%08X EBP=%08X\n",
-                        trace_ring[idx].eip, trace_ring[idx].esp, trace_ring[idx].ebp);
-            }
+        // Xbox HLE threads and the test harness return to 0xFFFFFFFF when
+        // they are done.  (On other machines that is an ordinary address.)
+        if (xbox && ctx.eip == 0xFFFF'FFFFu) {
+            log_guest_state(xlog::Level::debug, "returned to 0xFFFFFFFF");
             ctx.halted = true;
             break;
         }
