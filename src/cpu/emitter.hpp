@@ -358,21 +358,21 @@ inline void emit_epilog_conditional(Emitter& e,
                                      uint32_t fallthrough_eip,
                                      uint8_t** out_ft_patch = nullptr,
                                      uint8_t** out_tk_patch = nullptr) {
-    // Save regs first (MOV does not affect EFLAGS — condition still valid).
-    emit_save_all_gp(e);
-
     // Near Jcc with the condition of the guest's short Jcc (0x70 + cc)
     x64::jcc32(e, x64::Cond(jcc_short & 0xF));
     uint8_t* taken_site = e.cur() - 4;
 
-    // Fallthrough path: linkable JMP + fallback exit
+    // Each path: a linkable JMP, then the fallback exit.  The guest
+    // registers are saved on the fallback only: a linked exit goes on with
+    // them in the host registers, as the next trace expects.
     uint8_t* ft_patch = emit_link_slot(e, fallthrough_eip);
+    emit_save_all_gp(e);
     emit_write_next_eip_imm(e, fallthrough_eip);
     x64::ret(e);
 
-    // Taken path: linkable JMP + fallback exit
     Emitter::patch_rel32(taken_site, e.cur());
     uint8_t* tk_patch = emit_link_slot(e, taken_eip);
+    emit_save_all_gp(e);
     emit_write_next_eip_imm(e, taken_eip);
     x64::ret(e);
 

@@ -134,8 +134,9 @@ void TraceBuilder::emit_call_exit(Emitter& e,
 void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
                                      uint32_t taken_eip, uint32_t fallthrough_eip) {
     using namespace x64;
-    auto exit_to = [&](uint32_t eip) {
+    auto exit_to = [&](uint32_t eip) {     // registers saved on the fallback only
         emit_link_slot(e, eip);
+        emit_save_all_gp(e);
         emit_write_next_eip_imm(e, eip);
         ret(e);
     };
@@ -143,7 +144,6 @@ void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
     const bool loop = m == ZYDIS_MNEMONIC_LOOP || m == ZYDIS_MNEMONIC_LOOPE ||
                       m == ZYDIS_MNEMONIC_LOOPNE;
     if (loop) lea(e, ECX, mem(RCX, -1));
-    emit_save_all_gp(e);
 
     if (m == ZYDIS_MNEMONIC_JCXZ) {              // CX == 0
         e.emit8(0x44); e.emit8(0x0F); e.emit8(0xB7); e.emit8(0xC9);  // MOVZX R9D, CX
