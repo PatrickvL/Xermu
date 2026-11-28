@@ -470,6 +470,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_user    = &sys.hle_heap;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
+    sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     xbe::watch_kernel_image(*sys.exec);     // report kernel patches
 
     snprintf(msg, sizeof(msg), "[boot] HLE kernel image: 0x%08X-0x%08X at RAM 0x%08X (stubs 0x%08X, data 0x%08X)",

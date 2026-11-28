@@ -6,8 +6,8 @@
 ;   2. MmGetPhysicalAddress (ordinal 173) — identity maps VA to PA
 ;   3. NtClose (ordinal 187) — returns STATUS_SUCCESS (0)
 ;   4. ExAllocatePool (ordinal 14) — returns non-zero address
-;   5. KeQueryPerformanceCounter (ordinal 126) — returns non-zero 64-bit TSC
-;   6. KeQueryPerformanceFrequency (ordinal 127) — returns 733333333
+;   5. KeQueryPerformanceCounter (ordinal 126) — returns the ACPI timer count
+;   6. KeQueryPerformanceFrequency (ordinal 127) — returns 3375000 (ACPI timer)
 ;   7. KeQuerySystemTime (ordinal 128) — writes non-zero to buffer
 ;   8. RtlInitializeCriticalSection (ordinal 291) — returns cleanly
 ;   9. RtlEnterCriticalSection (ordinal 277) — returns cleanly
@@ -69,15 +69,15 @@ ORG 0x1000
 ; === 5. KeQueryPerformanceCounter (ordinal 126) ===
 ; cdecl-ish: no args. Returns 64-bit counter in EDX:EAX.
     call HLE_STUB(126)
-    ; At least one of EDX:EAX should be non-zero (host TSC is huge)
+    ; Non-zero: each call moves the count on at least once
     mov ecx, eax
     or  ecx, edx
     ASSERT_NE ecx, 0           ; counter should be non-zero
 
 ; === 6. KeQueryPerformanceFrequency (ordinal 127) ===
-; Returns 64-bit frequency in EDX:EAX.  Low 32 bits = 733333333 = 0x2BB59865.
+; Returns 64-bit frequency in EDX:EAX: the ACPI timer, 3.375 MHz.
     call HLE_STUB(127)
-    ASSERT_EQ eax, 0x2BB5C755  ; 733333333 & 0xFFFFFFFF
+    ASSERT_EQ eax, 3375000
 
 ; === 7. KeQuerySystemTime (ordinal 128) ===
 ; stdcall: 1 arg (PLARGE_INTEGER). Writes 8-byte time value.
