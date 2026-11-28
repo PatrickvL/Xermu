@@ -165,6 +165,16 @@ inline void hw_tick_callback(void* user) {
             hw->nv2a.pcrtc_regs[pcrtc::CONFIG / 4] = pcrtc_config_mem;
         }
 
+        // PVIDEO_STOP bit 0 (written straight to committed memory) clears
+        // PVIDEO_BUFFER, which titles poll after stopping the overlay.
+        uint32_t pvideo_stop_mem;
+        memcpy(&pvideo_stop_mem, nv2a_mem + 0x008000 + pvideo::STOP, 4);
+        if (pvideo_stop_mem & 1) {
+            memset(nv2a_mem + 0x008000 + pvideo::STOP, 0, 4);
+            memset(nv2a_mem + 0x008000 + pvideo::BUFFER, 0, 4);
+            hw->nv2a.pvideo_regs[pvideo::BUFFER / 4] = 0;
+        }
+
         // Also sync PCRTC_INTR acknowledgment: if game wrote to 0x600100, handle W1C
         uint32_t pcrtc_intr_mem;
         memcpy(&pcrtc_intr_mem, nv2a_mem + 0x600100, 4);

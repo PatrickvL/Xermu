@@ -5,7 +5,7 @@
 ;   1. PVIDEO_INTR default = 0
 ;   2. PVIDEO_INTR_EN write/read
 ;   3. PVIDEO_BUFFER write/read (bit 4 = active buffer select)
-;   4. PVIDEO_STOP write/read
+;   4. PVIDEO_STOP: reads 0; bit 0 tears the overlay down (BUFFER reads 0)
 ;   5. PVIDEO_BASE0 write/read
 ;   6. PVIDEO_BASE1 write/read
 ;   7. PVIDEO_LIMIT0 write/read
@@ -40,10 +40,15 @@ PV     equ NV2A + 0x008000    ; PVIDEO base
     mov eax, [PV + 0x700]
     ASSERT_EQ eax, 0x10
 
-; === 4. PVIDEO_STOP write/read ===
-    mov dword [PV + 0x704], 0x11    ; stop both buffers
+; === 4. PVIDEO_STOP: reads 0; bit 0 tears the overlay down ===
+    mov dword [PV + 0x704], 0x10    ; bit 0 clear: the overlay stays up
+    mov eax, [PV + 0x700]
+    ASSERT_EQ eax, 0x10
+    mov dword [PV + 0x704], 0x11    ; bit 0 set: stop
     mov eax, [PV + 0x704]
-    ASSERT_EQ eax, 0x11
+    ASSERT_EQ eax, 0
+    mov eax, [PV + 0x700]
+    ASSERT_EQ eax, 0
 
 ; === 5. PVIDEO_BASE0 write/read ===
     mov dword [PV + 0x900], 0x00100000

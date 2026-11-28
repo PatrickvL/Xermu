@@ -691,6 +691,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     // --- PVIDEO (0x008000) ---
     if (off >= 0x008000 && off < 0x009000) {
         uint32_t r = off - 0x008000;
+        if (r == pvideo::STOP) return 0;
         if (r / 4 < Nv2aState::PVIDEO_COUNT) return nv->pvideo_regs[r / 4];
         return 0;
     }
@@ -902,6 +903,9 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
     if (off >= 0x008000 && off < 0x009000) {
         uint32_t r = off - 0x008000;
         if (r == pvideo::INTR) { nv->pvideo_regs[r / 4] &= ~val; nv->update_irq(); return; }
+        // STOP bit 0 tears the overlay down: BUFFER reads 0 again (titles
+        // poll it after stopping, Gauntlet Dark Legacy among them).
+        if (r == pvideo::STOP) { if (val & 1) nv->pvideo_regs[pvideo::BUFFER / 4] = 0; return; }
         if (r / 4 < Nv2aState::PVIDEO_COUNT) nv->pvideo_regs[r / 4] = val;
         if (r == pvideo::INTR_EN) nv->update_irq();
         return;
