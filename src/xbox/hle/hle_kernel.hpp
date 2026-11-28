@@ -735,6 +735,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_AvSetDisplayMode:
         // void AvSetDisplayMode(PVOID RegisterBase, ULONG Step, ULONG Mode,
         //                       ULONG Format, ULONG Pitch, ULONG FrameBuffer)
+        // Returns STATUS_SUCCESS: D3D repeats the call while it returns
+        // non-zero.  Points the CRTC at the new framebuffer, as the real
+        // kernel does (NV_PCRTC_START).
+        if (heap->nv2a_ptr) {
+            auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
+            nv->pcrtc_regs[xbox::pcrtc::START / 4] = stack_arg(exec, 5);
+        }
+        exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 6);
         return true;
 
