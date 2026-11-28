@@ -548,6 +548,15 @@ struct XbeHeap {
     std::string xbe_directory;  // host directory containing the XBE
     HleFs fs;
 
+    // NtAllocateVirtualMemory reservations (identity-mapped: VA = PA).
+    struct VmRegion { uint32_t base, size; };
+    std::vector<VmRegion> vm_regions;
+    const VmRegion* vm_find(uint32_t addr) const {
+        for (auto& r : vm_regions)
+            if (addr >= r.base && addr - r.base < r.size) return &r;
+        return nullptr;
+    }
+
     XbeHeap() : next_alloc(0x01000000u), limit(GUEST_RAM_SIZE), next_handle(0x100) {}
 
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000) {
@@ -571,6 +580,7 @@ struct XbeHeap {
 
     void reset() {
         fs.configure("", "");
+        vm_regions.clear();
         pending_threads.clear();
         xbe_directory.clear();
         next_alloc = 0x01000000u;
@@ -1040,31 +1050,72 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_NtAllocateVirtualMemory: {
-        // NTSTATUS NtAllocateVirtualMemory(OUT PVOID *BaseAddress,
+        // NTSTATUS NtAllocateVirtualMemory(IN OUT PVOID *BaseAddress,
         //          ULONG_PTR ZeroBits, IN OUT PSIZE_T RegionSize,
         //          ULONG AllocationType, ULONG Protect)
+        // Memory is identity-mapped and committed when reserved, so
+        // MEM_COMMIT inside a reservation only reports the page-rounded
+        // range back: heaps reserve once and commit at addresses they
+        // compute from the reservation's base.
+        constexpr uint32_t MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000;
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 2);
-        uint32_t req_size = 0;
-        if (size_ptr + 4 <= GUEST_RAM_SIZE)
-            memcpy(&req_size, exec.ram + size_ptr, 4);
-        uint32_t addr = heap->alloc(req_size);
-        if (addr && base_ptr + 4 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + base_ptr, &addr, 4);
-            memset(exec.ram + addr, 0, req_size);
+        uint32_t type     = stack_arg(exec, 3);
+        uint32_t req_base = 0, req_size = 0;
+        if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(&req_base, exec.ram + base_ptr, 4);
+        if (size_ptr + 4 <= GUEST_RAM_SIZE) memcpy(&req_size, exec.ram + size_ptr, 4);
+        uint32_t status = 0, base = 0, size = 0;
+        if (req_size == 0 || !(type & (MEM_COMMIT | MEM_RESERVE))) {
+            status = 0xC000000Du; // STATUS_INVALID_PARAMETER
+        } else if (req_base && heap->vm_find(req_base) &&
+                   heap->vm_find(req_base + req_size - 1) == heap->vm_find(req_base)) {
+            base = req_base & ~0xFFFu;
+            size = ((req_base + req_size + 0xFFFu) & ~0xFFFu) - base;
+        } else {
+            // New reservation (64 KB granularity, like the kernel).  A
+            // requested address we cannot honour gets a different one.
+            size = (req_size + 0xFFFu) & ~0xFFFu;
+            base = heap->alloc(size, 0x10000);
+            if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
+            else {
+                memset(exec.ram + base, 0, size);
+                heap->vm_regions.push_back({base, size});
+            }
         }
-        if (addr && size_ptr + 4 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + size_ptr, &req_size, 4);
+        if (status == 0) {
+            if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + base_ptr, &base, 4);
+            if (size_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + size_ptr, &size, 4);
         }
-        exec.ctx.gp[GP_EAX] = addr ? 0 : 0xC0000017u; // STATUS_NO_MEMORY
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 5);
         return true;
     }
 
-    case ORD_NtFreeVirtualMemory:
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 4);
+    case ORD_NtFreeVirtualMemory: {
+        // NTSTATUS NtFreeVirtualMemory(IN OUT PVOID *BaseAddress,
+        //          IN OUT PSIZE_T RegionSize, ULONG FreeType)
+        // MEM_RELEASE (0x8000) forgets the reservation; MEM_DECOMMIT keeps
+        // it.  The bump allocator does not reuse the memory.
+        uint32_t base_ptr = stack_arg(exec, 0);
+        uint32_t size_ptr = stack_arg(exec, 1);
+        uint32_t type     = stack_arg(exec, 2);
+        uint32_t req_base = 0;
+        if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(&req_base, exec.ram + base_ptr, 4);
+        uint32_t status = 0;
+        auto& regions = heap->vm_regions;
+        auto it = std::find_if(regions.begin(), regions.end(), [&](const XbeHeap::VmRegion& r) {
+            return req_base >= r.base && req_base - r.base < r.size; });
+        if (it == regions.end()) status = 0xC000009Fu; // STATUS_MEMORY_NOT_ALLOCATED
+        else if (type & 0x8000u) {
+            uint32_t b = it->base, sz = it->size;
+            if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + base_ptr, &b, 4);
+            if (size_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + size_ptr, &sz, 4);
+            regions.erase(it);
+        }
+        exec.ctx.gp[GP_EAX] = status;
+        stdcall_cleanup(exec, 3);
         return true;
+    }
 
     case ORD_HalReadSMBusValue: {
         // NTSTATUS HalReadSMBusValue(UCHAR Addr, UCHAR Cmd, BOOLEAN WordFlag, ULONG *DataValue)
@@ -2432,10 +2483,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             // Fill in basic info: AllocationBase, RegionSize, State=MEM_COMMIT, Protect=RW
             uint32_t base = stack_arg(exec, 0) & ~0xFFF;
             uint32_t region = 0x1000;
+            uint32_t alloc_base = base;
+            if (const auto* r = heap->vm_find(base)) {
+                alloc_base = r->base;
+                region = r->base + r->size - base;
+            }
             uint32_t state = 0x1000; // MEM_COMMIT
             uint32_t protect = 0x04; // PAGE_READWRITE
             memcpy(exec.ram + info_ptr + 0, &base, 4);    // BaseAddress
-            memcpy(exec.ram + info_ptr + 4, &base, 4);    // AllocationBase
+            memcpy(exec.ram + info_ptr + 4, &alloc_base, 4); // AllocationBase
             memcpy(exec.ram + info_ptr + 8, &protect, 4); // AllocationProtect
             memcpy(exec.ram + info_ptr + 12, &region, 4); // RegionSize
             memcpy(exec.ram + info_ptr + 16, &state, 4);  // State
