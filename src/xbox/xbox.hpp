@@ -14,7 +14,7 @@
 #include "xbox/apu.hpp"
 #include "xbox/ide.hpp"
 #include "xbox/usb.hpp"
-#include "xbox/ioapic.hpp"
+#include "xbox/ac97.hpp"
 #include "xbox/ram_mirror.hpp"
 #include "xbox/flash.hpp"
 #include "xbox/pci.hpp"

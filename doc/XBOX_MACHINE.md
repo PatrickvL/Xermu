@@ -15,7 +15,7 @@ Guest PA          Size       Type
 0xF0000000         1 MB      Flash ROM
 0xFD000000        16 MB      NV2A GPU registers (MMIO)
 0xFE800000         4 MB      APU / AC97 (MMIO)
-0xFEC00000         4 KB      I/O APIC (MMIO)
+0xFEC00000         4 KB      AC'97 controller, ACI (MMIO)
 0xFF000000         1 MB      BIOS shadow (Flash alias)
 ```
 
@@ -26,10 +26,11 @@ Implemented in `src/xbox/` component files with `xbox_setup()` in `src/xbox/setu
 - **NV2A GPU stub**: register reads return realistic defaults (PMC_BOOT_0 chip
   ID, PFB_CFG0 memory config, PTIMER, PCRTC, PVIDEO). Writes update state.
 - **APU stub**: all-zero reads, writes silently dropped.
-- **I/O APIC**: indirect IOREGSEL/IOWIN access, 24 redirection entries with
-  proper R/W masking (ID bits [27:24] writable, VER/ARB read-only, redir low
-  masks delivery_status/remote_irr as RO, redir high only [31:24] writable).
-  Entries default to masked (bit 16).  Named constants in `ioapic::` namespace.
+- **AC'97 controller (ACI)**: codec mixer registers (AC'97 defaults, vendor ID
+  of an ALC650; a write to the reset register resets them) and the bus master
+  block: channel registers whose reset bit clears itself, Global Status
+  reporting the primary codec ready, a free codec access semaphore.  No DMA
+  or audio.  Named constants in the `ac97::` namespace.
 - **PCI configuration space**: I/O ports 0xCF8/0xCFC with Xbox device table
   (Host Bridge, LPC, SMBus, NV2A, APU, USB×2, IDE, AGP bridge).  Named
   constants in `pci_cfg::` namespace.  All devices have correct BARs, IRQ lines,

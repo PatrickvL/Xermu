@@ -19,8 +19,8 @@ static constexpr uint32_t NV2A_SIZE         = 0x01000000u;  // 16 MB
 static constexpr uint32_t APU_BASE          = 0xFE800000u;
 static constexpr uint32_t APU_SIZE          = 0x00400000u;  // 4 MB
 
-static constexpr uint32_t IOAPIC_BASE       = 0xFEC00000u;
-static constexpr uint32_t IOAPIC_SIZE       = 0x00001000u;  // 4 KB
+static constexpr uint32_t ACI_BASE          = 0xFEC00000u;  // AC'97 controller (MMIO)
+static constexpr uint32_t ACI_SIZE          = 0x00001000u;  // 4 KB
 
 static constexpr uint32_t USB0_BASE         = 0xFED00000u;
 static constexpr uint32_t USB0_SIZE         = 0x00001000u;  // 4 KB

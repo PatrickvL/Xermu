@@ -9,7 +9,7 @@
 ;   5. PCI config: read NV2A vendor ID (0x10DE) at bus 0, dev 2
 ;   6. NV2A MMIO: read PMC_BOOT_0 (chip ID)
 ;   7. Flash ROM: reads 0xFF (empty flash)
-;   8. I/O APIC: write IOREGSEL, read back
+;   8. AC'97 controller: write global control, read back
 ;   9. SMBus: read status register (should be 0 initially)
 ; ===========================================================================
 
@@ -59,9 +59,9 @@ ORG 0x1000
     mov eax, [0xF0000000]
     ASSERT_EQ eax, 0xFFFFFFFF
 
-; === 8. I/O APIC: write IOREGSEL (offset 0x00), read it back ===
-    mov dword [0xFEC00000], 0x01   ; select register 1 (IOAPIC_VER)
-    mov eax, [0xFEC00000]          ; read IOREGSEL back
+; === 8. AC'97 controller: write global control (0x12C), read it back ===
+    mov dword [0xFEC0012C], 0x01
+    mov eax, [0xFEC0012C]
     ASSERT_EQ eax, 0x01
 
 ; === 9. SMBus: read status register (port 0xC000) ===

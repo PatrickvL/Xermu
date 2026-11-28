@@ -77,7 +77,7 @@ the appropriate device emulator. Clean memory accesses go through
     │   ├── smbus.hpp             SMBus controller (SMC, EEPROM, video encoder)
     │   ├── pic.hpp               Dual 8259 PIC emulation
     │   ├── pit.hpp               8254 PIT timer
-    │   ├── ioapic.hpp            I/O APIC
+    │   ├── ac97.hpp              AC'97 controller (ACI)
     │   ├── pci.hpp               PCI config space
     │   ├── pe_loader.hpp         Win32 PE loader (for testing with native PEs)
     │   ├── ram_mirror.hpp        RAM mirror/tiling logic
@@ -146,7 +146,7 @@ ctest --test-dir build -C Release -LE known-failure --output-on-failure
 
 Tests cover: ALU, FPU, SSE, memory, flow control, string ops, segments, paging,
 interrupts, privileged instructions, Xbox hardware (PIC, PIT, SMBus, NV2A GPU,
-APU, IDE, USB, Flash, IOAPIC, PCI, PFIFO, PCRTC, PRAMDAC, PVIDEO, PBUS),
+APU, IDE, USB, Flash, AC'97, PCI, PFIFO, PCRTC, PRAMDAC, PVIDEO, PBUS),
 HLE kernel stubs, fastmem, block linking, and more.
 
 ### Benchmarks
@@ -267,7 +267,7 @@ automatically. nboxkrnl is preferred when present.
 - IDE/ATA with DMA support
 - USB OHCI host controller
 - Flash ROM controller with command sequences
-- Dual 8259 PIC, 8254 PIT, I/O APIC
+- Dual 8259 PIC, 8254 PIT, AC'97 controller
 - SMBus (SMC, EEPROM, video encoder)
 - PCI configuration space
 - Full Xbox physical address map with RAM mirrors

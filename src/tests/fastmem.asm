@@ -33,9 +33,8 @@ PTIMER_DEN    equ NV2A + 0x009210      ; PTIMER denominator (R/W)
 PFB_CFG0      equ NV2A + 0x100000      ; PFB config (R/W)
 PGRAPH_CTX    equ NV2A + 0x400000      ; PGRAPH control (R/W)
 
-IOAPIC        equ 0xFEC00000
-IOAPIC_SEL    equ IOAPIC + 0x00        ; IOREGSEL
-IOAPIC_WIN    equ IOAPIC + 0x10        ; IOWIN
+ACI           equ 0xFEC00000           ; AC'97 controller
+ACI_GLOB_CNT  equ ACI + 0x12C          ; global control
 
 MIRROR_BASE   equ 0x0C000000
 
@@ -126,14 +125,14 @@ SCRATCH       equ 0x50000
 ; ===========================================================================
 ; Test 9: Two different MMIO devices in one trace
 ;
-; Access NV2A and I/O APIC in the same trace.  Both must fault, and both
+; Access NV2A and the AC'97 controller in the same trace.  Both must fault, and both
 ; rebuilds must redirect correctly without corrupting state.
 ; ===========================================================================
 .test9:
-    mov dword [IOAPIC_SEL], 0x01        ; I/O APIC: select version reg
+    mov dword [ACI_GLOB_CNT], 0x01      ; AC'97: global control
     mov eax, [PMC_BOOT_0]               ; NV2A read in same trace
     ASSERT_EQ eax, 0x02A000A1           ; 14
-    mov eax, [IOAPIC_SEL]               ; I/O APIC readback
+    mov eax, [ACI_GLOB_CNT]             ; AC'97 readback
     ASSERT_EQ eax, 0x01                 ; 15
 
 ; ===========================================================================

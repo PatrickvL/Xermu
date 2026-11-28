@@ -8,7 +8,6 @@
 #include "ac97.hpp"
 #include "ide.hpp"
 #include "usb.hpp"
-#include "ioapic.hpp"
 #include "ram_mirror.hpp"
 #include "flash.hpp"
 #include "pci.hpp"
@@ -32,7 +31,6 @@ struct XboxHardware {
     IdeState    ide;
     OhciState   usb0;
     OhciState   usb1;
-    IoApicState ioapic;
     Ac97State   ac97;
     FlashState  flash;
     PciState    pci;
@@ -266,11 +264,7 @@ inline XboxHardware* xbox_setup(Executor& exec) {
 
     hw->mmio.add(APU_BASE, APU_SIZE,
                  apu_read, apu_write, &hw->apu);
-    // 0xFEC00000 is shared: the I/O APIC model's registers (0x00-0x40) and
-    // the AC'97 controller's bus master block from 0x100.
-    hw->mmio.add(IOAPIC_BASE, AC97_NABM,
-                 ioapic_read, ioapic_write, &hw->ioapic);
-    hw->mmio.add(AC97_BASE + AC97_NABM, AC97_SIZE - AC97_NABM,
+    hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
     hw->usb0.init(2);
     hw->usb1.init(2);
