@@ -80,8 +80,7 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 // ---------------------------------------------------------------------------
 
 void Executor::handle_privileged() {
-    ZydisDecoder decoder;
-    init_guest_decoder(decoder);
+    static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
 
     ZydisDecodedInstruction insn;
     ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
@@ -118,11 +117,24 @@ void Executor::handle_privileged() {
         return;
     }
 
-    ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &insn, ops);
-    if (!ZYAN_SUCCESS(st)) {
-        xlog::print(xlog::Level::error, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
-        ctx.halted = true;
-        return;
+    // Polling loops run the same IN/OUT over and over: reuse the decode
+    // while the instruction bytes at this EIP are unchanged.
+    PrivilegedDecode& cached = priv_decode_[ctx.eip % priv_decode_.size()];
+    if (cached.eip == ctx.eip && cached.insn.length && cached.insn.length <= avail &&
+        std::memcmp(cached.bytes, pc, cached.insn.length) == 0) {
+        insn = cached.insn;
+        std::memcpy(ops, cached.ops, sizeof ops[0] * insn.operand_count);
+    } else {
+        ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &insn, ops);
+        if (!ZYAN_SUCCESS(st)) {
+            xlog::print(xlog::Level::error, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
+            ctx.halted = true;
+            return;
+        }
+        cached.eip  = ctx.eip;
+        cached.insn = insn;
+        std::memcpy(cached.bytes, pc, insn.length);
+        std::memcpy(cached.ops, ops, sizeof ops[0] * insn.operand_count);
     }
 
     switch (insn.mnemonic) {

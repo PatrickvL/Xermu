@@ -450,6 +450,14 @@ struct Executor {
     // -----------------------------------------------------------------------
     // Privileged-instruction thunks (called from run loop on StopReason::privileged).
     void handle_privileged();
+    // Decoded privileged instructions by EIP, checked against their bytes.
+    struct PrivilegedDecode {
+        uint32_t                eip = 0;
+        uint8_t                 bytes[ZYDIS_MAX_INSTRUCTION_LENGTH] = {};
+        ZydisDecodedInstruction insn {};
+        ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT] {};
+    };
+    std::array<PrivilegedDecode, 64> priv_decode_ {};
 
     // Deliver an interrupt/exception through the IDT.
     //   vector       — IDT vector number (0..255)
