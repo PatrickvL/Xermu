@@ -263,6 +263,58 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 }
 
 // ---------------------------------------------------------------------------
+// TLS data size the kernel reserves for the title's threads (as the real
+// kernel computes it for the main thread from the XBE TLS directory).
+// ---------------------------------------------------------------------------
+inline uint32_t xbe_tls_data_size(const uint8_t* ram, uint32_t tls_dir) {
+    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > GUEST_RAM_SIZE) return 0;
+    xbe::TlsDirectory tls;
+    memcpy(&tls, ram + tls_dir, sizeof(tls));
+    uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
+    return ((raw + tls.size_of_zero_fill + 15) & ~15u) + 4;
+}
+
+// ---------------------------------------------------------------------------
+// init_thread — KPCR + KTHREAD (at fs_base, 8 KB) and the TLS block of a
+// thread whose stack ends at stack_top.  Returns the initial ESP.
+//
+// Layout below stack_top, as the Xbox kernel builds it: the FX save area
+// (0x210 bytes), then TlsData.  KPCR.NtTib.StackBase points just above
+// TlsData: compiled TLS accesses read [StackBase + _tls_index * 4] with a
+// negative index (set by XAPI) to reach TlsData[0], which points at the
+// thread's copy of the TLS template (TlsData + 4).
+// ---------------------------------------------------------------------------
+inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top,
+                            uint32_t stack_size, uint32_t tls_size, uint32_t tls_dir) {
+    constexpr uint32_t FX_SAVE_AREA = 0x210;
+    uint32_t tib_stack_base = stack_top - FX_SAVE_AREA;
+    tls_size = (tls_size + 3) & ~3u;
+    uint32_t tls_data = tib_stack_base - tls_size;
+    setup_kpcr(exec, fs_base, tib_stack_base);
+    memset(exec.ram + tls_data, 0, stack_top - tls_data);
+
+    uint32_t kthread = fs_base + 0x1000;
+    uint32_t stack_limit = stack_top - stack_size;
+    memcpy(exec.ram + fs_base + 0x08, &stack_limit, 4);   // NtTib.StackLimit
+    memcpy(exec.ram + kthread + 0x1C, &stack_top, 4);     // KTHREAD.StackBase
+    memcpy(exec.ram + kthread + 0x20, &stack_limit, 4);   // KTHREAD.StackLimit
+    uint32_t tls_ptr = tls_size ? tls_data : 0;
+    memcpy(exec.ram + kthread + 0x28, &tls_ptr, 4);       // KTHREAD.TlsData
+    if (tls_size >= 4) {
+        uint32_t data = tls_data + 4;
+        memcpy(exec.ram + tls_data, &data, 4);            // TlsData[0] → the copy
+        xbe::TlsDirectory tls {};
+        if (tls_dir && tls_dir + sizeof(tls) <= GUEST_RAM_SIZE)
+            memcpy(&tls, exec.ram + tls_dir, sizeof(tls));
+        uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
+        raw = std::min(raw, tls_size - 4);
+        if (raw && tls.raw_data_start + raw <= GUEST_RAM_SIZE)
+            memmove(exec.ram + data, exec.ram + tls.raw_data_start, raw);
+    }
+    return tls_data;
+}
+
+// ---------------------------------------------------------------------------
 // setup_hle_fs — devices and base drive letters for the HLE file system.
 // ---------------------------------------------------------------------------
 inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
@@ -330,15 +382,19 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Stack at 11 MB (above HLE stubs + XBE image)
     constexpr uint32_t STACK_TOP = 0x00B0'0000u;
     constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
-    sys.exec->ctx.gp[GP_ESP] = STACK_TOP;
-    memcpy(sys.exec->ram + STACK_TOP, &SENTINEL, 4);
     sys.exec->ctx.eflags = 0x0000'0202;
 
     // KPCR at 13 MB
     constexpr uint32_t FS_BASE = 0x00D0'0000u;
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
-    setup_kpcr(*sys.exec, FS_BASE, STACK_TOP);
+    {
+        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.xbe_info.tls_addr);
+        uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
+                                   sys.xbe_info.tls_addr) - 4;
+        memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
+        sys.exec->ctx.gp[GP_ESP] = esp;
+    }
 
     // Write HLE stubs and install handler.
     xbe::write_hle_stubs(sys.exec->ram);
@@ -789,14 +845,18 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     // ---- Stack and KPCR setup (same as HLE mode) ----
     constexpr uint32_t STACK_TOP = 0x00B0'0000u;
     constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
-    sys.exec->ctx.gp[GP_ESP] = STACK_TOP;
-    memcpy(sys.exec->ram + STACK_TOP, &SENTINEL, 4);
     sys.exec->ctx.eflags = 0x0000'0202;
 
     constexpr uint32_t FS_BASE = 0x00D0'0000u;
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
-    setup_kpcr(*sys.exec, FS_BASE, STACK_TOP);
+    {
+        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.xbe_info.tls_addr);
+        uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
+                                   sys.xbe_info.tls_addr) - 4;
+        memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
+        sys.exec->ctx.gp[GP_ESP] = esp;
+    }
 
     // ---- Install HLE handler for fallback stubs ----
     // HLE stubs are still present in RAM — if the guest calls an ordinal
@@ -840,9 +900,18 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             xbe::PendingThread t = sys.hle_heap.pending_threads.front();
             sys.hle_heap.pending_threads.erase(sys.hle_heap.pending_threads.begin());
 
-            constexpr uint32_t THREAD_STACK_SIZE = 0x10000u;
-            uint32_t stack_base = sys.hle_heap.alloc(THREAD_STACK_SIZE);
-            uint32_t esp = stack_base ? (stack_base + THREAD_STACK_SIZE) : 0x00C0'0000u;
+            // Stack (with the FX save area and TLS data at its top) and a
+            // KPCR + KTHREAD of its own.
+            uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
+            uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
+            uint32_t stack_base = sys.hle_heap.alloc(total);
+            uint32_t fs = sys.hle_heap.alloc(0x2000);
+            if (!stack_base || !fs) {
+                fprintf(stderr, "[sched] out of memory for a thread\n");
+                continue;
+            }
+            uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
+                                       t.tls_size, sys.xbe_info.tls_addr);
 
             uint32_t halt_ret = xbe::hle_stub_addr(xbe::ORD_HalReturnToFirmware);
             esp -= 4;
@@ -851,11 +920,6 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             esp -= 4;
             if (esp + 4 <= GUEST_RAM_SIZE)
                 memcpy(sys.exec->ram + esp, &halt_ret, 4);
-
-            // Share the main thread's KPCR — cooperative single-core model.
-            // Spawned threads inherit thread 0's FS_BASE so FS-relative
-            // accesses (KPCR.CurrentThread, TlsData, etc.) see the same data.
-            uint32_t fs = sys.threads.empty() ? 0x00D0'0000u : sys.threads[0].fs_base;
 
 
             ThreadSlot slot;

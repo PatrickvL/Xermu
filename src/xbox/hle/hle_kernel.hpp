@@ -515,6 +515,8 @@ inline void init_kernel_data(uint8_t* ram) {
 struct PendingThread {
     uint32_t start_routine;
     uint32_t start_context;
+    uint32_t stack_size = 0;   // KernelStackSize (0 = default)
+    uint32_t tls_size   = 0;   // TlsDataSize
 };
 
 // Pending DPC (Deferred Procedure Call) from KeSetTimer/KeSetTimerEx
@@ -1181,10 +1183,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeGetCurrentThread:
-        // Return a fake KTHREAD pointer (nonzero, page-aligned)
-        exec.ctx.gp[GP_EAX] = 0x00060000u;
+    case ORD_KeGetCurrentThread: {
+        // KPCR.PrcbData.CurrentThread of the running thread (a fake
+        // KTHREAD when no KPCR is set up, as in bare HLE tests).
+        uint32_t kthread = 0;
+        if (exec.ctx.fs_base && exec.ctx.fs_base + 0x2C <= GUEST_RAM_SIZE)
+            memcpy(&kthread, exec.ram + exec.ctx.fs_base + 0x28, 4);
+        exec.ctx.gp[GP_EAX] = kthread ? kthread : 0x00060000u;
         return true;
+    }
 
     case ORD_KeCancelTimer:
         // BOOLEAN KeCancelTimer(PKTIMER Timer)
@@ -1326,7 +1333,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             uint32_t tid = handle;
             memcpy(exec.ram + tid_ptr, &tid, 4);
         }
-        heap->pending_threads.push_back({start_routine, start_context});
+        heap->pending_threads.push_back({start_routine, start_context,
+                                         stack_arg(exec, 2), stack_arg(exec, 3)});
         fprintf(stderr, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
