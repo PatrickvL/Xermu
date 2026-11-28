@@ -611,6 +611,7 @@ struct XbeHeap {
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
+    uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
 
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
@@ -771,6 +772,7 @@ struct XbeHeap {
         wait_deadline.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
+        resume_handle = 0;
         xbe_directory.clear();
         next_alloc = heap_base;
         contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
@@ -3077,12 +3079,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t prev = count;
         if (ordinal == ORD_NtResumeThread) { if (count) --count; }
         else ++count;
+        // A thread released by a resume gets the CPU right away: the caller
+        // yields and the scheduler runs that thread next.  Kabuki Warriors
+        // resumes its worker and suspends it again straight after, relying
+        // on the worker (higher priority on hardware) having run between.
+        const bool released = ordinal == ORD_NtResumeThread && prev == 1 && count == 0;
+        if (released) heap->resume_handle = handle;
         if (prev_ptr && prev_ptr + 4 <= GUEST_RAM_SIZE)
             memcpy(exec.ram + prev_ptr, &prev, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
         // A suspended thread stops here; the scheduler picks another one.
-        if (ordinal == ORD_NtSuspendThread) exec.ctx.halted = true;
+        if (ordinal == ORD_NtSuspendThread || released) exec.ctx.halted = true;
         return true;
     }
     case ORD_NtSetSystemTime:

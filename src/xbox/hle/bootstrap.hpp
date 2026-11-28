@@ -1168,6 +1168,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // --- Yield (spin-wait or max_steps exhausted): switch to next thread ---
     if (sys.exec->ctx.halted || why == RunExit::yielded || sys.threads.size() > 1) {
         int next = sys.next_alive_thread(cur);
+        // A thread NtResumeThread just released runs next (see there).
+        if (const uint32_t h = sys.hle_heap.resume_handle) {
+            sys.hle_heap.resume_handle = 0;
+            for (int i = 0; i < (int)sys.threads.size(); ++i)
+                if (sys.threads[i].alive && sys.threads[i].handle == h && sys.runnable(i)) { next = i; break; }
+        }
         if (next >= 0 && next != cur) {
             sys.current_thread = next;
             // Context for `next` will be restored on the next run_step call
