@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 // ---------------------------------------------------------------------------
 // bootstrap.hpp — Xbox system bootstrap (shared between GUI and test runner).
 //
@@ -414,12 +415,20 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     say(msg);
 
     // Memory layout above the XBE image:
-    // the main thread's stack (1 MB area, top at 11 MB at least), its KPCR
-    // (at 13 MB at least) and the heap (from 16 MB at least).  Large images
-    // (Gauntlet Dark Legacy: about 12 MB) push all three up.
+    // the main thread's stack (top at 11 MB at least), its KPCR (at 13 MB at
+    // least) and the heap (from 16 MB at least).  Large images (Gauntlet
+    // Dark Legacy: about 12 MB) push all three up.  The stack is the size
+    // the XBE asks for (in 64 KB units, 1 MB at most), like the kernel's;
+    // the rest of low memory goes to the allocator (Halo needs all of it).
     const uint32_t image_end =
         (sys.xbe_info.base_address + sys.xbe_info.image_size + 0xFFFFu) & ~0xFFFFu;
-    const uint32_t STACK_TOP = std::max<uint32_t>(0x00B0'0000u, image_end + 0x10'0000u);
+    constexpr uint32_t MAIN_STACK_GRANULE = 0x1'0000u;   // 64 KB units
+    constexpr uint32_t MAIN_STACK_MIN     = 0x1'0000u;   // 64 KB
+    constexpr uint32_t MAIN_STACK_MAX     = 0x10'0000u;  // 1 MB
+    const uint32_t STACK_RESERVE = std::clamp<uint32_t>(
+        (sys.xbe_info.stack_size + MAIN_STACK_GRANULE - 1) & ~(MAIN_STACK_GRANULE - 1),
+        MAIN_STACK_MIN, MAIN_STACK_MAX);
+    const uint32_t STACK_TOP = std::max<uint32_t>(0x00B0'0000u, image_end + MAIN_STACK_MAX);
     const uint32_t FS_BASE   = std::max<uint32_t>(0x00D0'0000u, STACK_TOP + 0x1'0000u);
     const uint32_t HEAP_BASE = std::max<uint32_t>(0x0100'0000u, (FS_BASE + 0x2000u + 0xFFFFu) & ~0xFFFFu);
     constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
@@ -443,7 +452,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // The low memory the boot does not use goes to the allocator too:
     // between the image and the main stack
     // area, and between the main stack and the main KPCR, and after it.
-    if (image_end < STACK_TOP - 0x10'0000u) sys.hle_heap.add_free(image_end, STACK_TOP - 0x10'0000u);
+    if (image_end < STACK_TOP - STACK_RESERVE) sys.hle_heap.add_free(image_end, STACK_TOP - STACK_RESERVE);
     sys.hle_heap.add_free(STACK_TOP, FS_BASE);
     sys.hle_heap.add_free(FS_BASE + 0x2000u, HEAP_BASE);
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
