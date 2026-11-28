@@ -57,7 +57,18 @@ int                    g_attached = 0;
 // The executor that owns a fault: its code cache contains the faulting
 // instruction, or (for access violations) its fastmem window contains the
 // faulting address.
+// A store into a code page that misses the page's code bytes runs with the
+// page writable and the trap flag set; the trap restores the protection.
+// Thread-local: the step may run in C code (a helper, an HLE handler).
+struct SmcStep {
+    Executor* exec = nullptr;
+    uint32_t  page = 0;
+};
+thread_local SmcStep tl_smc_step;
+
 Executor* find_owner(const Info& info, uint64_t rip) {
+    if (info.kind == Kind::single_step && tl_smc_step.exec)
+        return tl_smc_step.exec;
     for (auto& slot : g_executors) {
         Executor* exec = slot.load(std::memory_order_acquire);
         if (!exec) continue;
@@ -137,6 +148,25 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
     return t;
 }
 
+// The bytes a faulting store may write from `pa` on: the size of the host
+// instruction's written memory operand (for string instructions, one
+// element: the trap comes after each iteration), else a conservative 64.
+// Clipped to the page.
+static uint32_t store_bytes(uint64_t rip, uint32_t pa) {
+    uint32_t n = 64;
+    ZydisDecoder dec;
+    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisDecodedInstruction insn;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, reinterpret_cast<const void*>(rip), 15, &insn, ops)))
+        for (int i = 0; i < insn.operand_count; ++i)
+            if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
+                (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) && ops[i].size >= 8)
+                n = ops[i].size / 8;
+    const uint32_t room = GUEST_PAGE_SIZE - (pa & 0xFFF);
+    return n < room ? n : room;
+}
+
 // The trace whose host code contains `rip` (see Executor::trace_at).
 static Trace* find_trace(Executor& exec, const uint8_t* rip) {
     return exec.trace_at(rip);
@@ -144,6 +174,15 @@ static Trace* find_trace(Executor& exec, const uint8_t* rip) {
 
 Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     auto* exec = &executor;
+
+    // The trap after a data store into a code page: protect it again.
+    if (info.kind == Kind::single_step && tl_smc_step.exec == exec) {
+        if (exec->is_code_page(tl_smc_step.page))
+            exec->set_code_page_writable(tl_smc_step.page, false);
+        tl_smc_step = {};
+        regs.rflags &= ~0x100ull;
+        return Result::resume;
+    }
 
     // The trap after an MMIO instruction run against the bounce buffer.
     if (info.kind == Kind::single_step) {
@@ -258,6 +297,17 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     if (info.is_write) {
         uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
+            // Data that shares the page with code (common in XBE sections
+            // that are writable and executable): if the store misses every
+            // code byte, let it through without dropping the page's traces.
+            // Only on the CPU thread, which owns the trace lists.
+            if (exec->on_cpu_thread() && !tl_smc_step.exec &&
+                !exec->code_overlaps(ram_pa, store_bytes(regs.rip, ram_pa))) {
+                exec->set_code_page_writable(ram_pa, true);
+                tl_smc_step = { exec, ram_pa & GUEST_PAGE_MASK };
+                regs.rflags |= 0x100;  // TF: trap after this one instruction
+                return Result::resume;
+            }
             exec->code_page_written(ram_pa);
             if (!exec->on_cpu_thread()) return Result::resume;  // a device thread's write
             // A store into the trace that is running: let the store complete,

@@ -113,6 +113,31 @@ bool Executor::process_pending_code_writes() {
     return true;
 }
 
+bool Executor::code_overlaps(uint32_t pa, uint32_t len) const {
+    const uint32_t page = pa & GUEST_PAGE_MASK;
+    if ((page >> 12) >= page_traces_.size()) return true;
+    const uint32_t end = pa + len;
+    for (const Trace* t : page_traces_[page >> 12]) {
+        uint32_t lo, hi;  // the trace's code bytes on this page
+        if ((t->code_pa & GUEST_PAGE_MASK) == page) {
+            lo = t->code_pa;
+            hi = t->code_pa + t->guest_len;
+        } else {          // spilled over from the page before (or another one)
+            const uint32_t first = GUEST_PAGE_SIZE - (t->code_pa & 0xFFF);
+            lo = page;
+            hi = page + (t->guest_len > first ? t->guest_len - first : GUEST_PAGE_SIZE);
+        }
+        if (pa < hi && lo < end) return true;
+    }
+    return false;
+}
+
+void Executor::set_code_page_writable(uint32_t page, bool writable) {
+    for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
+    });
+}
+
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
     t->code_pa = code_pa;
     auto add = [&](uint32_t pa) {

@@ -236,6 +236,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     bool           done_flag = false;
     size_t         insn_idx  = 0;
     int            followed  = 0;
+    uint32_t       guest_end = guest_eip;  // end of the last instruction translated
 
     for (size_t n = 0; n < MAX_INSN_COUNT && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
@@ -276,6 +277,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         }
 
         uint32_t pc_after = guest_pc + insn.length;
+        guest_end = pc_after;
         e.fault_eip = guest_pc; // for paging fault exit stubs
         insn_map[num_mapped++] = uint32_t(e.pos) | ((guest_pc - guest_eip) << 16);
         // Flag liveness from Phase 2 (conservative past its scan).
@@ -526,7 +528,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
     t->guest_eip = guest_eip;
     t->code_pa   = guest_eip;
-    t->guest_len = guest_pc - guest_eip;
+    // The span of guest code bytes, including the terminator (followed
+    // jumps only go forward on the page, so this covers them all).
+    t->guest_len = guest_end - guest_eip;
     t->host_code = emit_buf;
     t->host_size = (uint32_t)e.pos;
     {

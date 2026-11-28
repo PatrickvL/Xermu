@@ -445,6 +445,9 @@ add_executable(test_fuzz src/tests/test_fuzz.cpp)
 target_include_directories(test_fuzz PRIVATE src/cpu)
 target_link_libraries(test_fuzz PRIVATE xermu_cpu)
 
+add_executable(test_smc_data src/tests/test_smc_data.cpp)
+target_include_directories(test_smc_data PRIVATE src/cpu)
+target_link_libraries(test_smc_data PRIVATE xermu_cpu)
 add_executable(test_spin src/tests/test_spin.cpp)
 target_include_directories(test_spin PRIVATE src/cpu)
 target_link_libraries(test_spin PRIVATE xermu_cpu)
@@ -475,7 +478,7 @@ else()
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases fpu_state spin api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

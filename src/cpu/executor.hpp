@@ -202,6 +202,7 @@ struct Executor {
     void*    tick_user      = nullptr;
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
+    uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
 
     // An MMIO access by an instruction the fault handler does not emulate:
     // it runs once against ctx.bounce with TF set; the trap that follows
@@ -312,6 +313,13 @@ struct Executor {
     // protection and queue it, and the CPU thread invalidates it at its
     // next trace boundary (the trace cache is the CPU thread's).
     void code_page_written(uint32_t pa);
+    // Whether [pa, pa + len) (within one page) overlaps guest code bytes of
+    // a trace registered on that page.  Data that shares a page with code
+    // can then be written without dropping the code (fault_handler.cpp).
+    bool code_overlaps(uint32_t pa, uint32_t len) const;
+    // Lift or restore the write protection of a code page in every view,
+    // without changing what is registered on it.
+    void set_code_page_writable(uint32_t page, bool writable);
     bool on_cpu_thread() const;
     static thread_local const Executor* tl_cpu_executor;  // set by run()
     std::atomic<int>  running_{0};          // threads inside run()

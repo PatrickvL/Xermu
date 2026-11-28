@@ -911,6 +911,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 }
             }
             tcache.insert(t);
+            ++traces_built;
             // Track (and write-protect) its code pages for SMC detection.
             register_trace_code(t, code_pa);
         }
