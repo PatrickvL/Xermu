@@ -192,7 +192,8 @@ uint ramht_lookup(uint handle) {
 uint dma_object_base(uint inst) {
     uint flags = pramin_read(inst);
     uint frame = pramin_read(inst + 8u);
-    return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFFu)) & 0x07FFFFFFu;
+    // (In guest RAM: masked to its size, 64 / 128 / 256 MB.)
+    return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFFu)) & ram_mask();
 }
 
 uint dma_handle_base(uint handle) {
