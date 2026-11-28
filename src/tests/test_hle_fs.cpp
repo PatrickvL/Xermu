@@ -154,9 +154,13 @@ static void test_raw_partitions(HleFs& fs, const fsys::path& hdd, const fsys::pa
     CHECK(fs.get(h)->volume);
     uint8_t sector[512] = {};
     CHECK(fs.read(h, sector, 512, 0x1000, done) == SUCCESS && done == 512 && sector[0] == 0);
+    CHECK(fs.cluster_sectors(5) == 32);           // 16 KB until formatted otherwise
     memcpy(sector, "FATX", 4);
+    uint32_t spc = 64;                              // 32 KB clusters (XBE init flags)
+    memcpy(sector + 8, &spc, 4);
     CHECK(fs.write(h, sector, 512, 0, done) == SUCCESS);
     CHECK(fsys::is_empty(hdd / "Partition5"));
+    CHECK(fs.cluster_sectors(5) == 64);
     uint8_t back[8] = {};
     CHECK(fs.read(h, back, 8, 0, done) == SUCCESS && memcmp(back, "FATX", 4) == 0);
     fs.close(h);
@@ -172,6 +176,7 @@ static void test_raw_partitions(HleFs& fs, const fsys::path& hdd, const fsys::pa
     uint32_t got = 0;
     CHECK(fs2.read(h, (uint8_t*)&got, 4, 0x800, done) == SUCCESS && got == sig);
     fs2.close(h);
+    CHECK(fs2.cluster_sectors(5) == 64);           // the format persists
 
     auto g = HleFs::partition_geometry(5);
     CHECK(g.start == 0x5DC80000ull && g.length == 0x2EE00000ull);

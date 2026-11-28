@@ -769,15 +769,18 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 break;
             case 3:  // FileFsSizeInformation
             case 7:  // FileFsFullSizeInformation
-                // FATX clusters are 16 KB: XAPI's utility drive mount checks
-                // SectorsPerAllocationUnit * BytesPerSector == 0x4000.
+                // FATX clusters (16 KB unless the partition was formatted
+                // otherwise): XAPI's utility drive mount checks
+                // SectorsPerAllocationUnit * BytesPerSector against the
+                // cluster size the XBE asks for.
                 if (len >= (cls == 3 ? 24u : 32u)) {
-                    uint64_t units = bytes / 0x4000, avail = cdrom ? 0 : units / 2;
+                    uint32_t spc = part > 0 ? fs.cluster_sectors(part) : 32u;
+                    uint64_t units = bytes / (spc * 512ull), avail = cdrom ? 0 : units / 2;
                     mem.wr64(info, units);
                     mem.wr64(info + 8, avail);
                     uint32_t o = 16;
                     if (cls == 7) { mem.wr64(info + 16, avail); o = 24; }
-                    mem.wr32(info + o, 32);       // sectors per allocation unit
+                    mem.wr32(info + o, spc);      // sectors per allocation unit
                     mem.wr32(info + o + 4, 512);  // bytes per sector
                     written = o + 8;
                 }

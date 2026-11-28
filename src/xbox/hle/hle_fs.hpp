@@ -119,6 +119,7 @@ public:
             hdd_dir_ = std::move(o.hdd_dir_); devices_ = std::move(o.devices_);
             links_ = std::move(o.links_); handles_ = std::move(o.handles_);
             raw_sectors_ = std::move(o.raw_sectors_);
+            cluster_sectors_ = std::move(o.cluster_sectors_);
             fallback_handle_ = o.fallback_handle_;
             o.handles_.clear();
         }
@@ -143,9 +144,26 @@ public:
             devices_.push_back({ "\\device\\harddisk0\\partition" + std::to_string(p), dir, p, false });
         }
         devices_.push_back({ "\\device\\harddisk0\\partition0", "", 0, false });
+        cluster_sectors_.clear();
+        for (int p = 1; p <= 5; ++p) {
+            uint8_t boot[16] = {};
+            if (FILE* f = fopen(boot_sector_path(p).c_str(), "rb")) {
+                if (fread(boot, 1, sizeof(boot), f) == sizeof(boot) && memcmp(boot, "FATX", 4) == 0)
+                    note_boot_sector(p, boot);
+                fclose(f);
+            }
+        }
     }
 
     const std::string& hdd_dir() const { return hdd_dir_; }
+
+    // Sectors per cluster of a partition's FATX volume: from the boot
+    // sector last written to it (titles format their utility drive with
+    // 16-128 KB clusters, per XBE init flags), else 32 (16 KB).
+    uint32_t cluster_sectors(int partition) const {
+        auto it = cluster_sectors_.find(partition);
+        return it != cluster_sectors_.end() ? it->second : 32u;
+    }
 
     // Symbolic links: "\??\D:" → "\Device\CdRom0".  Names compare
     // case-insensitively; a link may point into another device's directory
@@ -571,6 +589,16 @@ private:
 #endif
     }
 
+    // FATX boot sector: "FATX", volume id, sectors per cluster (offset 8).
+    void note_boot_sector(int part, const uint8_t* boot) {
+        uint32_t spc = 0;
+        memcpy(&spc, boot + 8, 4);
+        if (spc >= 1 && spc <= 1024 && (spc & (spc - 1)) == 0) cluster_sectors_[part] = spc;
+    }
+    std::string boot_sector_path(int part) const {
+        return hdd_dir_ + "/Partition" + std::to_string(part) + ".fatx";
+    }
+
     uint32_t add_handle(Handle&& h) {
         uint32_t id = fallback_handle_;
         fallback_handle_ += 4;
@@ -612,11 +640,16 @@ private:
             return;
         }
         // A FATX boot sector at offset 0 formats the volume.
-        if (pos == 0 && len >= 4 && memcmp(buf, "FATX", 4) == 0) {
+        if (pos == 0 && len >= 16 && memcmp(buf, "FATX", 4) == 0) {
             std::error_code ec;
             for (const auto& e : std::filesystem::directory_iterator(devices_[device].host, ec))
                 std::filesystem::remove_all(e.path(), ec);
             raw_sectors_[part].clear();
+            note_boot_sector(part, buf);
+            if (FILE* f = fopen(boot_sector_path(part).c_str(), "wb")) {
+                fwrite(buf, 1, std::min<uint32_t>(len, 512), f);
+                fclose(f);
+            }
         }
         auto& m = raw_sectors_[part];
         for (uint32_t i = 0; i < len; ++i) {
@@ -634,6 +667,7 @@ private:
     std::vector<std::pair<std::string, std::string>> links_;
     std::unordered_map<uint32_t, Handle> handles_;
     std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
+    std::map<int, uint32_t> cluster_sectors_;
 };
 
 } // namespace xbe
