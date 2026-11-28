@@ -42,7 +42,8 @@ static void test_resolution(HleFs& fs, const fsys::path& dvd) {
           fsys::equivalent(r.host, dvd / "media" / "Font.xpr"));
     // XAPI opens DOS paths relative to ObDosDevicesDirectory() = (HANDLE)-3.
     auto r2 = fs.resolve("d:\\media\\font.xpr", 0xFFFFFFFDu);
-    CHECK(r2.device == r.device && r2.host == r.host);
+    // (A case-insensitive host may keep the guest's spelling.)
+    CHECK(r2.device == r.device && (r2.host == r.host || fsys::equivalent(r2.host, r.host)));
     // Links to directories inside a device (XAPI's T: drive).
     fs.create_link("\\??\\T:", "\\Device\\Harddisk0\\Partition1\\TDATA\\4d530004");
     auto t = fs.resolve("T:\\save.dat");

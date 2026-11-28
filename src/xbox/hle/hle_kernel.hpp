@@ -1043,8 +1043,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 namespace hle_sync {
 constexpr uint8_t EVENT_NOTIFICATION = 0, EVENT_SYNCHRONIZATION = 1, MUTANT = 2,
                   SEMAPHORE = 5, THREAD = 6, TIMER_NOTIFICATION = 8, TIMER_SYNCHRONIZATION = 9;
-constexpr uint32_t STATUS_TIMEOUT = 0x00000102u, STATUS_INVALID_HANDLE = 0xC0000008u,
-                   STATUS_SEMAPHORE_LIMIT_EXCEEDED = 0xC0000047u, STATUS_MUTANT_NOT_OWNED = 0xC0000046u;
+// X_ prefix: <windows.h> defines STATUS_TIMEOUT and STATUS_INVALID_HANDLE as macros.
+constexpr uint32_t X_STATUS_TIMEOUT = 0x00000102u, X_STATUS_INVALID_HANDLE = 0xC0000008u,
+                   X_STATUS_SEMAPHORE_LIMIT_EXCEEDED = 0xC0000047u, X_STATUS_MUTANT_NOT_OWNED = 0xC0000046u;
 }
 
 inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
@@ -1123,7 +1124,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (alertable && deliver_apc(nargs)) return true;
         bool all = true;
         for (size_t i = 0; i < objs.size(); ++i) {
-            if (!objs[i]) return finish(STATUS_INVALID_HANDLE, nargs);
+            if (!objs[i]) return finish(X_STATUS_INVALID_HANDLE, nargs);
             if (satisfied(objs[i])) {
                 if (!wait_all) { consume(objs[i]); heap->wait_deadline.erase(exec.ctx.fs_base); return finish((uint32_t)i, nargs); }
             } else all = false;
@@ -1149,13 +1150,13 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             // Released by the scheduler: every thread was waiting.
             heap->wake_fs = 0;
             heap->wait_deadline.erase(exec.ctx.fs_base);
-            if (timeout_ptr) return finish(STATUS_TIMEOUT, nargs);
+            if (timeout_ptr) return finish(X_STATUS_TIMEOUT, nargs);
             if (!objs.empty()) consume(objs[0]);
             return finish(0, nargs);
         }
         if (timed_out) {
             heap->wait_deadline.erase(exec.ctx.fs_base);
-            return finish(STATUS_TIMEOUT, nargs);
+            return finish(X_STATUS_TIMEOUT, nargs);
         }
         // Retry later: back to the start of the stub (MOV EAX, ord; INT; RET).
         exec.ctx.eip -= 7;
@@ -1235,7 +1236,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_NtSetEvent:            // (HANDLE, PLONG PreviousState)
     case ORD_NtPulseEvent: {
         uint32_t obj = object_of(arg(0));
-        if (!obj) return finish(STATUS_INVALID_HANDLE, 2);
+        if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
         mem.wr32(arg(1), (uint32_t)signal(obj));
         set_sig(obj, ordinal == ORD_NtSetEvent ? 1 : 0);
         heap->sync_progress = true;
@@ -1243,15 +1244,15 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     case ORD_NtClearEvent: {        // (HANDLE)
         uint32_t obj = object_of(arg(0));
-        if (!obj) return finish(STATUS_INVALID_HANDLE, 1);
+        if (!obj) return finish(X_STATUS_INVALID_HANDLE, 1);
         set_sig(obj, 0);
         return finish(0, 1);
     }
     case ORD_NtReleaseSemaphore: {  // (HANDLE, ULONG ReleaseCount, PULONG PreviousCount)
         uint32_t obj = object_of(arg(0));
-        if (!obj) return finish(STATUS_INVALID_HANDLE, 3);
+        if (!obj) return finish(X_STATUS_INVALID_HANDLE, 3);
         int32_t prev = signal(obj), limit = (int32_t)mem.rd32(obj + 16);
-        if (limit > 0 && prev + (int32_t)arg(1) > limit) return finish(STATUS_SEMAPHORE_LIMIT_EXCEEDED, 3);
+        if (limit > 0 && prev + (int32_t)arg(1) > limit) return finish(X_STATUS_SEMAPHORE_LIMIT_EXCEEDED, 3);
         set_sig(obj, prev + (int32_t)arg(1));
         mem.wr32(arg(2), (uint32_t)prev);
         heap->sync_progress = true;
@@ -1259,7 +1260,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     case ORD_NtReleaseMutant: {     // (HANDLE, PLONG PreviousCount)
         uint32_t obj = object_of(arg(0));
-        if (!obj) return finish(STATUS_INVALID_HANDLE, 2);
+        if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
         int32_t prev = signal(obj);
         set_sig(obj, prev + 1);
         if (prev + 1 > 0) mem.wr32(obj + 0x18, 0);
@@ -1300,7 +1301,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             return finish(0, 3);
         }
         uint32_t st = wait({}, false, interval, 3);
-        if (exec.ctx.gp[GP_EAX] == STATUS_TIMEOUT && !heap->wait_retry) exec.ctx.gp[GP_EAX] = 0;
+        if (exec.ctx.gp[GP_EAX] == X_STATUS_TIMEOUT && !heap->wait_retry) exec.ctx.gp[GP_EAX] = 0;
         return st;
     }
 
@@ -1472,7 +1473,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // MEM_COMMIT inside a reservation only reports the page-rounded
         // range back: heaps reserve once and commit at addresses they
         // compute from the reservation's base.
-        constexpr uint32_t MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000;
+        constexpr uint32_t X_MEM_COMMIT = 0x1000, X_MEM_RESERVE = 0x2000;
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 2);
         uint32_t type     = stack_arg(exec, 3);
@@ -1480,7 +1481,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(&req_base, exec.ram + base_ptr, 4);
         if (size_ptr + 4 <= GUEST_RAM_SIZE) memcpy(&req_size, exec.ram + size_ptr, 4);
         uint32_t status = 0, base = 0, size = 0;
-        if (req_size == 0 || !(type & (MEM_COMMIT | MEM_RESERVE))) {
+        if (req_size == 0 || !(type & (X_MEM_COMMIT | X_MEM_RESERVE))) {
             status = 0xC000000Du; // STATUS_INVALID_PARAMETER
         } else if (req_base && heap->vm_find(req_base) &&
                    heap->vm_find(req_base + req_size - 1) == heap->vm_find(req_base)) {
@@ -1567,7 +1568,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t value_ptr   = stack_arg(exec, 2);
         uint32_t value_len   = stack_arg(exec, 3);
         uint32_t result_ptr  = stack_arg(exec, 4);
-        constexpr uint32_t REG_BINARY = 3, REG_DWORD = 4;
+        constexpr uint32_t X_REG_BINARY = 3, X_REG_DWORD = 4;
 
         uint8_t user[0x60] = {};
         auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
@@ -1577,7 +1578,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         put32(0x5C, 1);            // DvdRegion 1
 
         uint8_t data[0x60] = {};
-        uint32_t size = 4, type = REG_DWORD;
+        uint32_t size = 4, type = X_REG_DWORD;
         // XC index → offset in the user block (names and dates are 4 bytes)
         static const uint8_t user_off[0x13] = {
             0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
@@ -1585,18 +1586,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t status = 0;
         if (value_index < 0x13) {
             memcpy(data, user + user_off[value_index], 4);
-            if (value_index == 1 || value_index == 4) type = REG_BINARY;
+            if (value_index == 1 || value_index == 4) type = X_REG_BINARY;
         } else if (value_index == 0xFF) {
             memcpy(data, user, sizeof(user));
             size = sizeof(user);
-            type = REG_BINARY;
+            type = X_REG_BINARY;
         } else if (value_index == 0x100) {          // serial number
-            memcpy(data, "000000000000", 12); size = 12; type = REG_BINARY;
+            memcpy(data, "000000000000", 12); size = 12; type = X_REG_BINARY;
         } else if (value_index == 0x101) {          // Ethernet address
             const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
-            memcpy(data, mac, 6); size = 6; type = REG_BINARY;
+            memcpy(data, mac, 6); size = 6; type = X_REG_BINARY;
         } else if (value_index == 0x102) {          // online key
-            size = 16; type = REG_BINARY;
+            size = 16; type = X_REG_BINARY;
         } else if (value_index == 0x103) {          // AV region: NTSC-M
             uint32_t v = 0x00400100; memcpy(data, &v, 4);
         } else if (value_index == 0x104) {          // game region: North America

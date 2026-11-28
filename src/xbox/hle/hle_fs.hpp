@@ -261,9 +261,9 @@ public:
     OpenResult create(const std::string& name, uint32_t root_handle, uint32_t access,
                       uint32_t disposition, uint32_t options, uint32_t& out_handle) {
         using namespace fs_status;
-        constexpr uint32_t FILE_DIRECTORY_FILE     = 0x00000001;
-        constexpr uint32_t FILE_NON_DIRECTORY_FILE = 0x00000040;
-        constexpr uint32_t FILE_DELETE_ON_CLOSE    = 0x00001000;
+        constexpr uint32_t X_FILE_DIRECTORY_FILE     = 0x00000001;
+        constexpr uint32_t X_FILE_NON_DIRECTORY_FILE = 0x00000040;
+        constexpr uint32_t X_FILE_DELETE_ON_CLOSE    = 0x00001000;
         constexpr uint32_t WRITE_ACCESS = 0x40000000u /*GENERIC_WRITE*/ | 0x10000000u /*GENERIC_ALL*/ |
                                           0x0002u /*FILE_WRITE_DATA*/ | 0x0004u /*FILE_APPEND_DATA*/ |
                                           0x00010000u /*DELETE*/;
@@ -273,7 +273,7 @@ public:
         Resolved r = resolve(name, root_handle);
         if (r.device < 0) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
         const Device& dev = devices_[r.device];
-        if (r.volume && (options & FILE_DIRECTORY_FILE) && dev.partition != 0)
+        if (r.volume && (options & X_FILE_DIRECTORY_FILE) && dev.partition != 0)
             r.volume = false;  // the volume's root directory
 
         Handle h;
@@ -292,7 +292,7 @@ public:
         auto st = std::filesystem::status(r.host, ec);
         bool exists = std::filesystem::exists(st);
         bool is_dir = std::filesystem::is_directory(st);
-        bool want_dir = (options & FILE_DIRECTORY_FILE) != 0;
+        bool want_dir = (options & X_FILE_DIRECTORY_FILE) != 0;
         bool parent_ok = std::filesystem::is_directory(std::filesystem::path(r.host).parent_path(), ec);
 
         uint32_t info = OPENED;
@@ -317,7 +317,7 @@ public:
         default:
             return { INVALID_PARAMETER, 0 };
         }
-        if (exists && is_dir && (options & FILE_NON_DIRECTORY_FILE)) return { FILE_IS_A_DIRECTORY, 0 };
+        if (exists && is_dir && (options & X_FILE_NON_DIRECTORY_FILE)) return { FILE_IS_A_DIRECTORY, 0 };
         if (exists && !is_dir && want_dir) return { NOT_A_DIRECTORY, 0 };
         if (exists && is_dir && info == OVERWRITTEN) return { FILE_IS_A_DIRECTORY, 0 };
         if (info != OPENED && dev.read_only) return { MEDIA_WRITE_PROTECTED, 0 };
@@ -337,7 +337,7 @@ public:
             if (!h.fp) return { ACCESS_DENIED, 0 };
             if (info != OPENED) h.writable = true;
         }
-        h.delete_on_close = (options & FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
+        h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
         out_handle = add_handle(std::move(h));
         return { SUCCESS, info };
     }
@@ -430,11 +430,18 @@ public:
             if (!replace) return fs_status::OBJECT_NAME_COLLISION;
             std::filesystem::remove(r.host, ec);
         }
-        if (h.fp) fflush(h.fp);
+        // Windows cannot rename a file that is open: close it around the
+        // rename and reopen it (positions are kept in Handle::pos).
+        const bool was_open = h.fp != nullptr;
+        if (was_open) { fclose(h.fp); h.fp = nullptr; }
         std::filesystem::rename(h.host, r.host, ec);
-        if (ec) return fs_status::ACCESS_DENIED;
-        h.host = r.host;
-        return fs_status::SUCCESS;
+        const bool ok = !ec;
+        if (ok) h.host = r.host;
+        if (was_open) {
+            h.fp = fopen(h.host.c_str(), h.writable ? "r+b" : "rb");
+            if (!h.fp) return fs_status::ACCESS_DENIED;
+        }
+        return ok ? fs_status::SUCCESS : fs_status::ACCESS_DENIED;
     }
 
     uint32_t remove_path(const std::string& name, uint32_t root) {
