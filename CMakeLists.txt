@@ -398,6 +398,7 @@ if(XERMU_BUILD_FRONTEND)
 # Main executable — Xermu emulator with SDL3/ImGui/Vulkan UI
 # ---------------------------------------------------------------------------
 add_executable(xermu src/main.cpp
+    src/frontend/input_test.cpp
     src/gpu/nv2a_vk_renderer.cpp
     src/tools/capture.cpp
 )
@@ -412,6 +413,15 @@ else()
     if(UNIX)
         target_link_libraries(xermu PRIVATE m dl pthread)
     endif()
+endif()
+
+# Scripted host input through to a title (xermu --input-test), e.g. the XDK
+# Gamepad sample: -DXERMU_TEST_INPUT_XBE=<path>/Gamepad.xbe.  No GPU.
+set(XERMU_TEST_INPUT_XBE "" CACHE FILEPATH "XBE for the input_title test (empty: test off)")
+if(XERMU_BUILD_TESTS AND XERMU_TEST_INPUT_XBE)
+    add_test(NAME input_title COMMAND xermu --input-test default ${XERMU_TEST_INPUT_XBE})
+    set_tests_properties(input_title PROPERTIES
+        ENVIRONMENT "XERMU_HDD_DIR=${CMAKE_CURRENT_BINARY_DIR}/input_title_hdd" TIMEOUT 900)
 endif()
 
 # ---------------------------------------------------------------------------
