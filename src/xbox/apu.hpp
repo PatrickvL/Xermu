@@ -24,6 +24,7 @@
 #include "cpu/log.hpp"
 #include <cstdint>
 #include <cstring>
+#include <cmath>
 #include <deque>
 
 namespace xbox {
@@ -176,6 +177,16 @@ static constexpr uint32_t SET_ANTECEDENT_VOICE = 0x120;
 static constexpr uint32_t VOICE_ON             = 0x124;
 static constexpr uint32_t VOICE_OFF            = 0x128;
 static constexpr uint32_t VOICE_PAUSE          = 0x140;
+static constexpr uint32_t VOICE_RELEASE        = 0x12C;
+static constexpr uint32_t SET_CURRENT_SSL      = 0x190;   // SSL base page (x 8 bytes, 64-entry aligned)
+static constexpr uint32_t SET_VOICE_SSL_A      = 0x320;   // base (31:8), count (7:0)
+static constexpr uint32_t SET_VOICE_SSL_B      = 0x35C;
+static constexpr uint32_t SET_VOICE_CFG_BUF_BASE = 0x3A0; // -> CUR_PSL_START BA
+static constexpr uint32_t SET_VOICE_CFG_BUF_LBO  = 0x3A4; // -> CUR_PSH_SAMPLE LBO
+static constexpr uint32_t SET_VOICE_BUF_CBO      = 0x3D8; // -> PAR_OFFSET CBO
+static constexpr uint32_t SET_VOICE_CFG_BUF_EBO  = 0x3DC; // -> PAR_NEXT EBO
+static constexpr uint32_t SET_SSL_SEGMENT_OFFSET = 0x600; // .. 64 (offset, length) pairs
+static constexpr uint32_t SSL_SEGMENT_END        = 0x600 + 8 * 64;
 static constexpr uint32_t SET_CURRENT_VOICE    = 0x2F8;
 static constexpr uint32_t SET_VOICE_CFG_VBIN   = 0x300;   // .. CFG_MISC 0x318
 static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
@@ -225,6 +236,27 @@ struct ApuEpDma {
     uint32_t  fifo[APU_EP_FIFOS][3] = {};
 };
 
+// A voice's play position beyond its voice memory: the stream segment lists
+// (SSL A and B: base page, segment count; the one playing and its segment),
+// the fraction of a sample played (16.16) and a generation, which the front
+// end advances when it moves the position itself (a frame computed before
+// that is not committed for the voice).  CPU-thread state, copied per frame.
+struct ApuVoicePos {
+    uint32_t ssl_base[2] = {}, ssl_count[2] = {};
+    uint32_t ssl_index = 0, ssl_seg = 0;
+    uint32_t frac = 0;
+    uint32_t gen = 0;
+};
+
+// What a frame did to one voice's play position.
+struct ApuVoicePlay {
+    uint16_t v = 0;
+    uint32_t gen = 0;
+    uint32_t cbo = 0, frac = 0, ssl_index = 0, ssl_seg = 0;
+    uint8_t  notify = 0;     // notifiers to write (bit n = notifier n)
+    bool     off = false;    // the voice ended (VOICE_OFF, with its notifier)
+};
+
 // One frame's work on the APU thread: inputs copied from the register file
 // when it starts, results committed at `due`.
 struct ApuFrameJob {
@@ -239,6 +271,12 @@ struct ApuFrameJob {
     ApuGpDma   dma;
     uint32_t   ep_fifo_cur_in[APU_EP_FIFOS] = {};
     ApuEpDma   ep_dma;
+    // Voice play positions (inputs: VPSSLADDR and the per-voice state below)
+    uint32_t   vpssladdr = 0;
+    ApuVoicePos pos_in[APU_MAX_VOICES];
+    // Results: one entry per voice that played this frame
+    uint32_t   played = 0;
+    ApuVoicePlay play[APU_VOICE_LISTS * APU_MAX_VOICES];
     // Results
     bool       list_seen[APU_VOICE_LISTS] = {};
     uint32_t   cvl[APU_VOICE_LISTS] = {}, nvl[APU_VOICE_LISTS] = {};
@@ -276,6 +314,11 @@ struct ApuState {
     // Idle voices the setup engine has reported and the front end has not
     // trapped on yet (the SE -> FE message queue); one trap at a time.
     std::deque<uint16_t> idle_queue;
+
+    // Voice play positions (see ApuVoicePos) and the SSL page that
+    // SET_SSL_SEGMENT_OFFSET/LENGTH write to.
+    ApuVoicePos voice_pos[APU_MAX_VOICES];
+    uint32_t    ssl_base_page = 0;
 
     // Sample generation hook, called once per frame after the voice lists
     // are processed and the GP has run, on the APU thread: it may read the
@@ -376,6 +419,22 @@ static constexpr uint32_t TAR_FCA         = 0x74;
 static constexpr uint32_t TAR_FCB         = 0x78;
 static constexpr uint32_t TAR_PITCH_LINK  = 0x7C;   // pitch (31:16), next voice (15:0)
 static constexpr uint32_t NULL_HANDLE     = 0xFFFF;
+// Play position (xemu apu_regs.h NV_PAVS_VOICE_*): offsets in samples.
+static constexpr uint32_t CFG_FMT         = 0x04;
+static constexpr uint32_t FMT_PERSIST     = 1u << 23;
+static constexpr uint32_t FMT_STREAM      = 1u << 24;   // DATA_TYPE: stream (SSLs), else buffer
+static constexpr uint32_t FMT_LOOP        = 1u << 25;
+static constexpr uint32_t CUR_PSL_START   = 0x20;   // BA (23:0): buffer base
+static constexpr uint32_t CUR_PSH_SAMPLE  = 0x24;   // LBO (23:0): loop start
+static constexpr uint32_t PAR_OFFSET      = 0x58;   // CBO (23:0): current sample
+static constexpr uint32_t PAR_NEXT        = 0x5C;   // EBO (23:0): last sample
+static constexpr uint32_t OFFSET_MASK     = 0x00FFFFFF;
+static constexpr uint32_t PAR_STATE_EFCUR = 0xFu << 24;
+static constexpr uint32_t PAR_STATE_EACUR = 0xFu << 28;
+static constexpr uint32_t ENV_RELEASE     = 6;      // EACUR/EFCUR state
+// Notifiers (16 bytes; 2 global, then 4 per voice): SSL A / B done.
+static constexpr uint32_t NOTIFIER_SSLA_DONE = 0;
+static constexpr uint32_t NOTIFIER_SSLB_DONE = 1;
 } // namespace pavs
 
 // ===================== Voice processor front end ===========================
@@ -422,14 +481,24 @@ inline void apu_voice_set(ApuState& apu, uint32_t v, uint32_t off, uint32_t mask
 }
 
 // Write a voice's notifier status (done) and raise the notifier interrupt.
-inline void apu_voice_notify(ApuState& apu, uint32_t v) {
+inline void apu_voice_notify(ApuState& apu, uint32_t v, uint32_t notifier = pavs::NOTIFIER_SSLA_DONE) {
     // 16-byte notifiers: 2 global, then 4 per voice; status is the last byte.
-    const uint32_t pa = apu.reg(papu::FENADDR) + 16u * (2u + v * 4u) + 15u;
+    const uint32_t pa = apu.reg(papu::FENADDR) + 16u * (2u + v * 4u + notifier) + 15u;
     if (apu.ram && pa < apu.ram_size) {
         apu.ram[pa] = 1;        // NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS
         apu.ram[pa - 1] = 1;    // envelope state
     }
     apu.reg(papu::ISTS) |= papu::ISTS_FEVINTSTS | papu::ISTS_FENINTSTS;
+}
+
+// VOICE_OFF: the voice stops; its notifier (a stream's: the SSL playing)
+// says done.
+inline void apu_voice_off(ApuState& apu, uint32_t v) {
+    if (v >= APU_MAX_VOICES) return;
+    apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE, 0);
+    const bool stream = apu_voice_get(apu, v, pavs::CFG_FMT) & pavs::FMT_STREAM;
+    apu_voice_notify(apu, v, pavs::NOTIFIER_SSLA_DONE + (stream ? (apu.voice_pos[v].ssl_index & 1) : 0));
+    ++apu.voice_pos[v].gen;
 }
 
 inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
@@ -454,12 +523,44 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
                           apu_voice_get(apu, ante, pavs::TAR_PITCH_LINK));
             apu_voice_set(apu, ante, pavs::TAR_PITCH_LINK, 0xFFFF, v);
         }
+        // The play position starts over (CBO 0, the first SSL), and the
+        // envelopes start in the states the method names (xemu).
+        apu_voice_set(apu, v, pavs::PAR_OFFSET, pavs::OFFSET_MASK, 0);
+        apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR,
+                      (arg & 0xF0000000u) | ((arg >> 24 & 0xF) << 24));
+        if (v < APU_MAX_VOICES) {
+            ApuVoicePos& p = apu.voice_pos[v];
+            p.ssl_index = p.ssl_seg = p.frac = 0;
+            ++p.gen;
+        }
         apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE, pavs::PAR_STATE_ACTIVE);
         break;
     }
     case VOICE_OFF:
-        apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE, 0);
-        apu_voice_notify(apu, arg & 0xFFFF);
+        apu_voice_off(apu, arg & 0xFFFF);
+        break;
+    case VOICE_RELEASE:
+        // Both envelopes go to release (no envelope levels are computed).
+        apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR,
+                      (pavs::ENV_RELEASE << 28) | (pavs::ENV_RELEASE << 24));
+        break;
+    case SET_CURRENT_SSL:
+        apu.ssl_base_page = arg;
+        break;
+    case SET_VOICE_SSL_A:
+    case SET_VOICE_SSL_B:
+        if (cur < APU_MAX_VOICES) {
+            const uint32_t k = method == SET_VOICE_SSL_B;
+            apu.voice_pos[cur].ssl_base[k] = arg >> 8;
+            apu.voice_pos[cur].ssl_count[k] = arg & 0xFF;
+        }
+        break;
+    case SET_VOICE_CFG_BUF_BASE: apu_voice_set(apu, cur, pavs::CUR_PSL_START, pavs::OFFSET_MASK, arg); break;
+    case SET_VOICE_CFG_BUF_LBO:  apu_voice_set(apu, cur, pavs::CUR_PSH_SAMPLE, pavs::OFFSET_MASK, arg); break;
+    case SET_VOICE_CFG_BUF_EBO:  apu_voice_set(apu, cur, pavs::PAR_NEXT, pavs::OFFSET_MASK, arg); break;
+    case SET_VOICE_BUF_CBO:
+        apu_voice_set(apu, cur, pavs::PAR_OFFSET, pavs::OFFSET_MASK, arg);
+        if (cur < APU_MAX_VOICES) { apu.voice_pos[cur].frac = 0; ++apu.voice_pos[cur].gen; }
         break;
     case VOICE_PAUSE:
         apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_PAUSED,
@@ -491,6 +592,13 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         // CFG_VBIN .. CFG_MISC map 1:1 onto the voice's first dwords.
         if (method >= SET_VOICE_CFG_VBIN && method <= SET_VOICE_CFG_MISC)
             apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
+        // SSL segments: (offset, length) pairs in memory at VPSSLADDR, from
+        // the page SET_CURRENT_SSL chose.
+        else if (method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END && apu.ram) {
+            const uint32_t pa = apu.reg(papu::VPSSLADDR) + apu.ssl_base_page * 8 +
+                                (method - SET_SSL_SEGMENT_OFFSET);
+            if (pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(apu.ram + pa, &arg, 4);
+        }
         break;
     }
 }
@@ -809,6 +917,90 @@ inline void apu_fe_next_idle(ApuState& apu) {
 // work, and apu_frame_commit (CPU thread, at the due time) makes the results
 // guest-visible.
 
+// One frame of a voice's play position (frame job): the source samples a
+// frame takes at the voice's pitch (32 x 2^(pitch/4096)), against the end of
+// a buffer (loop back to LBO, or stop at EBO and end the voice) or through a
+// stream's segment lists (SSL A, then B, and so on; a list played to the end
+// says so through its notifier; a list with no segments ends the stream).
+// No samples are produced (xemu: vp.c voice_process / voice_get_samples,
+// whose position rules these follow, carrying a frame's remainder over
+// segment ends instead of dropping it).
+inline uint32_t apu_voice_frame_samples(uint32_t pitch_link, uint32_t& frac) {
+    const int16_t pitch = (int16_t)(pitch_link >> 16);
+    const double step = 32.0 * std::exp2(pitch / 4096.0);
+    const uint64_t fixed = (uint64_t)(step * 65536.0 + 0.5) + frac;
+    frac = (uint32_t)(fixed & 0xFFFF);
+    return (uint32_t)(fixed >> 16);
+}
+
+inline void apu_voice_play(ApuState& apu, ApuFrameJob& j, uint32_t v) {
+    const uint32_t state = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_STATE);
+    if (!(state & pavs::PAR_STATE_ACTIVE) || (state & pavs::PAR_STATE_PAUSED)) return;
+    const ApuVoicePos& in = j.pos_in[v];
+    ApuVoicePlay& r = j.play[j.played++];
+    r = ApuVoicePlay{};
+    r.v = (uint16_t)v;
+    r.gen = in.gen;
+    r.frac = in.frac;
+    r.ssl_index = in.ssl_index & 1;
+    r.ssl_seg = in.ssl_seg;
+    const uint32_t fmt = apu_voice_get_at(apu, j.vpvaddr, v, pavs::CFG_FMT);
+    uint32_t cbo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_OFFSET) & pavs::OFFSET_MASK;
+    uint32_t n = apu_voice_frame_samples(apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK), r.frac);
+
+    if (!(fmt & pavs::FMT_STREAM)) {                        // buffer
+        const uint32_t ebo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_NEXT) & pavs::OFFSET_MASK;
+        const uint32_t lbo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::CUR_PSH_SAMPLE) & pavs::OFFSET_MASK;
+        const uint64_t end = (uint64_t)cbo + n;
+        if (end <= ebo) {
+            cbo = (uint32_t)end;
+        } else if ((fmt & pavs::FMT_LOOP) && lbo <= ebo) {
+            const uint64_t span = (uint64_t)ebo + 1 - lbo;
+            cbo = lbo + (uint32_t)((end - ebo - 1) % span);
+        } else {
+            cbo = ebo;
+            r.off = true;
+        }
+        r.cbo = cbo;
+        return;
+    }
+
+    // Stream.  A stream without PERSIST ends unless its envelope is in
+    // release (xemu; there is no envelope here, so the state VOICE_ON or
+    // VOICE_RELEASE gave).
+    if (!(fmt & pavs::FMT_PERSIST) &&
+        ((state & pavs::PAR_STATE_EACUR) >> 28) < pavs::ENV_RELEASE) {
+        r.cbo = cbo;
+        r.off = true;
+        return;
+    }
+    for (uint32_t guard = 0; guard < 2 * 256 + 2; ++guard) {
+        const uint32_t count = in.ssl_count[r.ssl_index];
+        if (count == 0) {                                   // the stream has ended
+            cbo = 0;
+            r.ssl_seg = 0;
+            if (fmt & pavs::FMT_PERSIST) r.notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + r.ssl_index);
+            else { r.ssl_index = 0; r.off = true; }
+            break;
+        }
+        const uint32_t pa = j.vpssladdr + (in.ssl_base[r.ssl_index] + r.ssl_seg) * 8 + 4;
+        uint32_t length = 0;
+        if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(&length, apu.ram + pa, 4);
+        const uint32_t seg_len = length & 0xFFFF;               // samples in the segment
+        if (seg_len == 0) break;                                // not set up: wait
+        if ((uint64_t)cbo + n < seg_len) { cbo += n; n = 0; break; }
+        n -= seg_len - cbo;
+        cbo = 0;
+        if (++r.ssl_seg >= count) {                             // the SSL is done
+            r.notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + r.ssl_index);
+            r.ssl_index ^= 1;
+            r.ssl_seg = 0;
+        }
+        if (n == 0) break;
+    }
+    r.cbo = cbo;
+}
+
 // The frame's work: no access to the register file.
 inline void apu_frame_run(ApuState& apu) {
     ApuFrameJob& j = apu.job;
@@ -825,6 +1017,15 @@ inline void apu_frame_run(ApuState& apu) {
             if (!(apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE))
                 j.idle[j.idle_count++] = (uint16_t)v;
             v = next;
+        }
+    }
+    // Play positions of the voices in the lists.
+    j.played = 0;
+    for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
+        uint32_t v = j.top[l] & 0xFFFF;
+        for (uint32_t i = 0; v != pavs::NULL_HANDLE && v < APU_MAX_VOICES && i < APU_MAX_VOICES; ++i) {
+            apu_voice_play(apu, j, v);
+            v = apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
         }
     }
     // The voice processor's output for the frame (the mixbins) belongs in
@@ -860,6 +1061,19 @@ inline void apu_frame_commit(ApuState& apu) {
             if ((cur & papu::FIFO_VALUE) == j.ep_fifo_cur_in[k])
                 cur = (cur & ~papu::FIFO_VALUE) | j.ep_dma.fifo[k][2];
         }
+    // Play positions: not for a voice the front end moved meanwhile.
+    for (uint32_t i = 0; i < j.played; ++i) {
+        const ApuVoicePlay& r = j.play[i];
+        ApuVoicePos& p = apu.voice_pos[r.v];
+        if (p.gen != r.gen) continue;
+        apu_voice_set(apu, r.v, pavs::PAR_OFFSET, pavs::OFFSET_MASK, r.cbo);
+        p.frac = r.frac;
+        p.ssl_index = r.ssl_index;
+        p.ssl_seg = r.ssl_seg;
+        for (uint32_t k = 0; k < 4; ++k)
+            if (r.notify & (1u << k)) apu_voice_notify(apu, r.v, k);
+        if (r.off) apu_voice_off(apu, r.v);
+    }
     for (uint32_t i = 0; i < j.idle_count; ++i) apu.idle_queue.push_back(j.idle[i]);
     apu_fe_next_idle(apu);
 }
@@ -889,6 +1103,8 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     j.scan = apu.idle_queue.empty();
     j.gp = apu_gp_running(apu);
     j.vpvaddr = apu.reg(papu::VPVADDR);
+    j.vpssladdr = apu.reg(papu::VPSSLADDR);
+    memcpy(j.pos_in, apu.voice_pos, sizeof(j.pos_in));
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) j.top[l] = apu.reg(apu_detail::voice_list_regs[l][0]);
     apu_gp_dma_load(apu, j.dma);
     for (uint32_t k = 0; k < APU_GP_FIFOS; ++k) j.fifo_cur_in[k] = j.dma.fifo[k][2];

@@ -625,6 +625,72 @@ static void test_threads() {
     CHECK(det.apu->gp.core.xmem[0x20] == thr.apu->gp.core.xmem[0x20], "GP command word from the CPU");
 }
 
+// ---- Voice play positions -------------------------------------------------
+
+// Voices advance through their buffers and stream segment lists per frame
+// at their pitch, without producing samples.
+static void test_voice_positions() {
+    auto apu = std::make_unique<ApuState>();
+    std::vector<uint8_t> ram(0x100000);
+    apu->ram = ram.data();
+    apu->ram_size = (uint32_t)ram.size();
+    constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000;
+    apu->reg(papu::VPVADDR) = kVoices;
+    apu->reg(papu::VPSSLADDR) = kSsl;
+    apu->reg(papu::FENADDR) = kNotifiers;
+    apu->reg(papu::SECTL) = 0x08;                   // sample counter running
+    for (uint32_t l = 0; l < 3; ++l) apu->reg(papu::TVL2D + l * 0x0C) = pavs::NULL_HANDLE;
+    auto m = [&](uint32_t method, uint32_t arg) { apu_fe_method(*apu, method, arg); };
+    auto field = [&](uint32_t v, uint32_t off) {
+        uint32_t x; memcpy(&x, ram.data() + kVoices + v * pavs::VOICE_SIZE + off, 4); return x;
+    };
+    auto cbo = [&](uint32_t v) { return field(v, pavs::PAR_OFFSET) & pavs::OFFSET_MASK; };
+    auto notified = [&](uint32_t v, uint32_t n) { return ram[kNotifiers + 16 * (2 + v * 4 + n) + 15]; };
+    auto voice_on = [&](uint32_t v) { m(nv1ba0::SET_ANTECEDENT_VOICE, 0x10000); m(nv1ba0::VOICE_ON, v); };
+
+    // Voice 0: looping buffer, samples 0..63, loop back to 4, pitch 0
+    // (32 samples a frame).
+    m(nv1ba0::SET_CURRENT_VOICE, 0);
+    m(nv1ba0::SET_VOICE_CFG_VBIN + pavs::CFG_FMT, pavs::FMT_LOOP);
+    m(nv1ba0::SET_VOICE_CFG_BUF_LBO, 4);
+    m(nv1ba0::SET_VOICE_CFG_BUF_EBO, 63);
+    voice_on(0);
+    // Voice 1: one-shot buffer, samples 0..40, pitch +1 octave (64 a frame).
+    m(nv1ba0::SET_CURRENT_VOICE, 1);
+    m(nv1ba0::SET_VOICE_CFG_BUF_EBO, 40);
+    m(nv1ba0::SET_VOICE_TAR_PITCH, 4096u << 16);
+    voice_on(1);
+    // Voice 2: persistent stream, SSL A = segments 0-1 (40 samples each),
+    // SSL B = segment 2 (100 samples).
+    m(nv1ba0::SET_CURRENT_VOICE, 2);
+    m(nv1ba0::SET_VOICE_CFG_VBIN + pavs::CFG_FMT, pavs::FMT_STREAM | pavs::FMT_PERSIST);
+    m(nv1ba0::SET_CURRENT_SSL, 0);
+    const uint32_t lens[3] = {40, 40, 100};
+    for (uint32_t i = 0; i < 3; ++i) {
+        m(nv1ba0::SET_SSL_SEGMENT_OFFSET + 8 * i, 0x40000 + i * 0x1000);
+        m(nv1ba0::SET_SSL_SEGMENT_OFFSET + 8 * i + 4, lens[i]);
+    }
+    m(nv1ba0::SET_VOICE_SSL_A, (0u << 8) | 2);
+    m(nv1ba0::SET_VOICE_SSL_B, (2u << 8) | 1);
+    voice_on(2);
+
+    apu_frame(*apu);
+    CHECK(cbo(0) == 32 && cbo(2) == 32, "frame 1: cbo0=%u cbo2=%u", cbo(0), cbo(2));
+    CHECK(!(field(1, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE) && cbo(1) == 40 && notified(1, 0),
+          "one-shot buffer ends at EBO with its notifier: cbo=%u state=%08X", cbo(1), field(1, pavs::PAR_STATE));
+    CHECK(apu->reg(papu::ISTS) & papu::ISTS_FEVINTSTS, "voice notifier interrupt");
+    apu_frame(*apu);
+    CHECK(cbo(0) == 4, "looping buffer wraps to LBO: cbo=%u", cbo(0));
+    CHECK(cbo(2) == 24 && apu->voice_pos[2].ssl_seg == 1, "stream into segment 1: cbo=%u seg=%u",
+          cbo(2), apu->voice_pos[2].ssl_seg);
+    CHECK(!notified(2, 0), "SSL A not done yet");
+    apu_frame(*apu);
+    CHECK(notified(2, pavs::NOTIFIER_SSLA_DONE) && apu->voice_pos[2].ssl_index == 1 && cbo(2) == 16,
+          "SSL A done, SSL B playing: index=%u cbo=%u", apu->voice_pos[2].ssl_index, cbo(2));
+    CHECK(field(2, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE, "stream still active");
+    CHECK(cbo(0) == 36, "loop continues: cbo=%u", cbo(0));
+}
+
 int main() {
     test_alu();
     test_mac();
@@ -634,6 +700,7 @@ int main() {
     test_addressing();
     test_glue();
     test_threads();
+    test_voice_positions();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }
