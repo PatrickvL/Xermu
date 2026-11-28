@@ -457,6 +457,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.add_free(STACK_TOP, FS_BASE);
     sys.hle_heap.add_free(FS_BASE + 0x2000u, HEAP_BASE);
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
+    sys.hw->apu.image_lo = sys.xbe_info.base_address;   // DSP DMA warning (apu.hpp)
+    sys.hw->apu.image_hi = image_end;
     const std::string& xbe_dir = sys.hle_heap.xbe_directory;
 
     // ---- Xbox devices and drive letters ----

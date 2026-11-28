@@ -130,10 +130,20 @@ static constexpr uint32_t GP_YMEM_WORDS   = 0x800;
 static constexpr uint32_t GP_PMEM_WORDS   = 0x1000;
 static constexpr uint32_t GP_X_SPACE      = GP_MIXBUF_X + GP_MIXBUF_WORDS;   // DSP X: size
 
-// EP window (APU_BASE + 0x50000).  The EP DSP is not run yet; its control
-// registers (DSP_CTL..) read back.
+// EP window (APU_BASE + 0x50000): the Encode Processor DSP's memories, as
+// in the GP window, and reset control (xemu: apu/dsp/gp_ep.c).  The EP runs
+// once every EP_FRAME_DIV frames (256 samples).
 static constexpr uint32_t EP_BASE     = 0x50000;
+static constexpr uint32_t EPXMEM      = 0x0000;  // X:$0000.. (0xC00 words)
+static constexpr uint32_t EPYMEM      = 0x6000;  // Y:$0000.. (0x100 words)
+static constexpr uint32_t EPPMEM      = 0xA000;  // P:$0000.. (0x1000 words)
 static constexpr uint32_t EPRST       = 0xFFFC;
+static constexpr uint32_t EP_XMEM_WORDS = 0xC00;
+static constexpr uint32_t EP_YMEM_WORDS = 0x100;
+static constexpr uint32_t EP_PMEM_WORDS = 0x1000;
+static constexpr uint32_t EP_OUTPUT_FIFOS = 4;
+static constexpr uint32_t EP_INPUT_FIFOS  = 2;
+static constexpr uint32_t EP_FRAME_DIV    = 8;
 
 // Scatter-gather tables (GPSADDR, GPFADDR, ...): 8-byte entries, the first
 // dword the physical address of a 4 KB page.
@@ -194,6 +204,7 @@ static constexpr uint32_t APU_COMMIT_LAG_TICKS = APU_FRAME_TICKS;
 static constexpr uint32_t APU_MAX_VOICES = 256;
 static constexpr uint32_t APU_VOICE_LISTS = 3;   // 2D, 3D, multipass
 static constexpr uint32_t APU_GP_FIFOS = papu::GP_OUTPUT_FIFOS + papu::GP_INPUT_FIFOS;
+static constexpr uint32_t APU_EP_FIFOS = papu::EP_OUTPUT_FIFOS + papu::EP_INPUT_FIFOS;
 
 struct ApuState;
 
@@ -207,6 +218,13 @@ struct ApuGpDma {
     uint32_t  fifo[APU_GP_FIFOS][3] = {};
 };
 
+// The same for the EP: its scatter-gather tables and FIFOs.
+struct ApuEpDma {
+    ApuState* apu = nullptr;
+    uint32_t  epsaddr = 0, epsmaxsge = 0, epfaddr = 0, epfmaxsge = 0;
+    uint32_t  fifo[APU_EP_FIFOS][3] = {};
+};
+
 // One frame's work on the APU thread: inputs copied from the register file
 // when it starts, results committed at `due`.
 struct ApuFrameJob {
@@ -214,10 +232,13 @@ struct ApuFrameJob {
     // Inputs
     bool       scan = false;     // the SE scans the voice lists (no idle voice queued)
     bool       gp = false;       // the GP DSP runs
+    bool       ep = false;       // the EP DSP runs (every EP_FRAME_DIV frames)
     uint32_t   vpvaddr = 0;
     uint32_t   top[APU_VOICE_LISTS] = {};
     uint32_t   fifo_cur_in[APU_GP_FIFOS] = {};
     ApuGpDma   dma;
+    uint32_t   ep_fifo_cur_in[APU_EP_FIFOS] = {};
+    ApuEpDma   ep_dma;
     // Results
     bool       list_seen[APU_VOICE_LISTS] = {};
     uint32_t   cvl[APU_VOICE_LISTS] = {}, nvl[APU_VOICE_LISTS] = {};
@@ -276,6 +297,20 @@ struct ApuState {
     uint32_t& gp_rst() { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
     uint32_t  gp_rst() const { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
     uint64_t gp_cycles_per_frame = DSP_CLOCK_HZ * papu::FRAME_SAMPLES / SAMPLE_RATE;
+
+    // Encode Processor DSP: runs every EP_FRAME_DIV frames while EPRST has
+    // both reset bits set, for that many frames' worth of cycles.
+    McpxDsp  ep;
+    uint32_t& ep_rst() { return ep_ctl[(papu::EPRST - papu::DSP_CTL) / 4]; }
+    uint32_t  ep_rst() const { return ep_ctl[(papu::EPRST - papu::DSP_CTL) / 4]; }
+    uint32_t ep_frame_div = 0;   // frames since EPRST was written (CPU thread)
+    uint32_t ep_starts = 0;      // EP (re)starts, for limiting the log
+
+    // The XBE image's physical range [image_lo, image_hi), for a one-time
+    // warning when a DSP scatter-gather entry points into it (or is 0): the
+    // DSP then writes over the title's code, as the hardware would.
+    uint32_t image_lo = 0, image_hi = 0;
+    bool     sge_warned = false;
 
     // Frames: the queue the results go to (null: each frame runs and is
     // committed at once, on the caller's thread), the frame in flight, and
@@ -470,10 +505,10 @@ inline bool apu_fe_stopped(const ApuState& apu) {
 // the scatter-gather tables, and the per-frame run (xemu: apu/dsp/gp_ep.c).
 
 // Copy between `buf` and the scatter-gather buffer described by the table at
-// physical `table` (max_sge + 1 entries), at byte offset `addr`.  Runs where
-// the GP runs (the APU thread for frames).
-inline bool apu_sge_rw(ApuState& apu, uint32_t table, uint32_t max_sge, uint8_t* buf,
-                       uint32_t addr, uint32_t len, bool to_guest) {
+// physical `table` (max_sge + 1 entries), at byte offset `addr`, for the DSP
+// `core` (its warnings).  Runs where the DSP runs (the APU thread for frames).
+inline bool apu_sge_rw(ApuState& apu, dsp56k::Core& core, uint32_t table, uint32_t max_sge,
+                       uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
     while (len > 0) {
         const uint32_t entry = addr / papu::SGE_PAGE;
         const uint32_t off = addr % papu::SGE_PAGE;
@@ -481,18 +516,30 @@ inline bool apu_sge_rw(ApuState& apu, uint32_t table, uint32_t max_sge, uint8_t*
         const uint32_t pte = table + entry * papu::SGE_ENTRY;
         uint32_t page = 0;
         if (entry > max_sge || !apu.ram || apu.ram_size < 4 || pte > apu.ram_size - 4) {
-            if (dsp56k::warn_ok(apu.gp.core))
+            if (dsp56k::warn_ok(core))
                 xlog::print(xlog::Level::warning,
-                            "[APU] scatter-gather entry %u outside table %08X (max %u)\n",
-                            entry, table, max_sge);
+                            "[APU] %s scatter-gather entry %u outside table %08X (max %u)\n",
+                            core.name, entry, table, max_sge);
             if (!to_guest) memset(buf, 0, len);
             return false;
         }
         memcpy(&page, apu.ram + pte, 4);
         const uint32_t pa = page + off;
+        // A page at 0 or inside the XBE image is most likely a table the
+        // title built from a failed allocation; the DMA goes there anyway,
+        // as on hardware.  Said once.
+        if (!apu.sge_warned &&
+            (page == 0 || (page < apu.image_hi && page + papu::SGE_PAGE > apu.image_lo))) {
+            apu.sge_warned = true;
+            xlog::print(xlog::Level::warning,
+                        "[APU] %s scatter-gather entry %u of table %08X is page %08X (%s); "
+                        "the DMA uses it as given (said once)\n",
+                        core.name, entry, table, page, page == 0 ? "zero" : "inside the XBE image");
+        }
         if (pa > apu.ram_size || apu.ram_size - pa < chunk) {
-            if (dsp56k::warn_ok(apu.gp.core))
-                xlog::print(xlog::Level::warning, "[APU] scatter-gather page %08X outside RAM\n", page);
+            if (dsp56k::warn_ok(core))
+                xlog::print(xlog::Level::warning, "[APU] %s scatter-gather page %08X outside RAM\n",
+                            core.name, page);
             if (!to_guest) memset(buf, 0, len);
             return false;
         }
@@ -526,7 +573,7 @@ inline void apu_gp_dma_load(const ApuState& apu, ApuGpDma& d) {
 
 inline void apu_gp_scratch_rw(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
     auto& d = *static_cast<ApuGpDma*>(host);
-    apu_sge_rw(*d.apu, d.gpsaddr, d.gpsmaxsge, buf, addr, len, to_guest);
+    apu_sge_rw(*d.apu, d.apu->gp.core, d.gpsaddr, d.gpsmaxsge, buf, addr, len, to_guest);
 }
 
 // GP FIFOs: circular buffers [base, end) in the GPFADDR scatter-gather space;
@@ -552,7 +599,63 @@ inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
     if (cur < base || cur >= end) cur = base;
     while (len > 0) {
         const uint32_t chunk = len < end - cur ? len : end - cur;
-        apu_sge_rw(apu, d.gpfaddr, d.gpfmaxsge, buf, cur, chunk, to_guest);
+        apu_sge_rw(apu, apu.gp.core, d.gpfaddr, d.gpfmaxsge, buf, cur, chunk, to_guest);
+        buf += chunk;
+        len -= chunk;
+        cur += chunk;
+        if (cur >= end) cur = base;
+    }
+    f[2] = cur;
+}
+
+// EP FIFO `k` (output 0-3, then input 0-1), as for the GP.
+inline uint32_t apu_ep_fifo_reg(uint32_t k) {
+    return k < papu::EP_OUTPUT_FIFOS ? papu::EPOFBASE0 + k * papu::FIFO_STRIDE
+                                     : papu::EPIFBASE0 + (k - papu::EP_OUTPUT_FIFOS) * papu::FIFO_STRIDE;
+}
+
+// Copy what the EP's DMA uses from the register file (CPU thread, with the
+// EP not running).
+inline void apu_ep_dma_load(const ApuState& apu, ApuEpDma& d) {
+    d.epsaddr = apu.reg(papu::EPSADDR);
+    d.epsmaxsge = apu.reg(papu::EPSMAXSGE);
+    d.epfaddr = apu.reg(papu::EPFADDR);
+    d.epfmaxsge = apu.reg(papu::EPFMAXSGE);
+    for (uint32_t k = 0; k < APU_EP_FIFOS; ++k)
+        for (uint32_t i = 0; i < 3; ++i)
+            d.fifo[k][i] = apu.reg(apu_ep_fifo_reg(k) + 4 * i) & papu::FIFO_VALUE;
+}
+
+inline void apu_ep_scratch_rw(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
+    auto& d = *static_cast<ApuEpDma*>(host);
+    apu_sge_rw(*d.apu, d.apu->ep.core, d.epsaddr, d.epsmaxsge, buf, addr, len, to_guest);
+}
+
+// EP FIFOs, in the EPFADDR scatter-gather space: output FIFO 0 carries the
+// encoded stream to the AC97 (memory here), as for the GP.  A current pointer
+// at or past the end wraps into [base, end), as in xemu.
+inline void apu_ep_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t len, bool to_guest) {
+    auto& d = *static_cast<ApuEpDma*>(host);
+    ApuState& apu = *d.apu;
+    if (index >= (to_guest ? papu::EP_OUTPUT_FIFOS : papu::EP_INPUT_FIFOS)) {
+        if (dsp56k::warn_ok(apu.ep.core))
+            xlog::print(xlog::Level::warning, "[APU] EP %s FIFO %u does not exist\n",
+                        to_guest ? "output" : "input", index);
+        if (!to_guest) memset(buf, 0, len);
+        return;
+    }
+    uint32_t* f = d.fifo[to_guest ? index : papu::EP_OUTPUT_FIFOS + index];
+    const uint32_t base = f[0], end = f[1];
+    uint32_t cur = f[2];
+    if (end <= base) {
+        if (!to_guest) memset(buf, 0, len);
+        return;
+    }
+    if (cur >= end) cur = cur % (end - base);
+    if (cur < base) cur = base;
+    while (len > 0) {
+        const uint32_t chunk = len < end - cur ? len : end - cur;
+        apu_sge_rw(apu, apu.ep.core, d.epfaddr, d.epfmaxsge, buf, cur, chunk, to_guest);
         buf += chunk;
         len -= chunk;
         cur += chunk;
@@ -567,6 +670,11 @@ inline ApuState::ApuState() {
     gp.host = &job.dma;
     gp.scratch_rw = apu_gp_scratch_rw;
     gp.fifo_rw = apu_gp_fifo_rw;
+    mcpx_dsp_init(ep, "EP", papu::EP_XMEM_WORDS, papu::EP_YMEM_WORDS, papu::EP_PMEM_WORDS);
+    job.ep_dma.apu = this;
+    ep.host = &job.ep_dma;
+    ep.scratch_rw = apu_ep_scratch_rw;
+    ep.fifo_rw = apu_ep_fifo_rw;
 }
 
 // Wait for the frame job running on the APU thread, if any (CPU thread):
@@ -629,6 +737,55 @@ inline void apu_gp_ctl_write(ApuState& apu, uint32_t off, uint32_t val) {
     else apu.gp_ctl[(off - papu::DSP_CTL) / 4] = val;
 }
 
+inline bool apu_ep_running(const ApuState& apu) {
+    constexpr uint32_t run = papu::GPRST_GPRST | papu::GPRST_GPDSPRST;   // same bits as GPRST
+    return (apu.ep_rst() & run) == run;
+}
+
+// EPRST, as GPRST: reset, or start after the boot ROM copies the program
+// image from EP scratch memory into P memory.  Writing it restarts the EP's
+// frame division, as in xemu.  (CPU thread, frame job finished.)
+inline void apu_ep_reset_write(ApuState& apu, uint32_t val) {
+    const bool was_running = apu_ep_running(apu);
+    apu.ep_rst() = val;
+    apu.ep_frame_div = 0;
+    if (!apu_ep_running(apu)) {
+        mcpx_dsp_reset(apu.ep);
+    } else if (!was_running) {
+        apu_ep_dma_load(apu, apu.job.ep_dma);
+        mcpx_dsp_bootstrap(apu.ep);
+        if (++apu.ep_starts <= 8)
+            xlog::print(xlog::Level::info, "[APU] EP started (EPRST=%X, P:0=%06X)%s\n",
+                        val, apu.ep.core.pmem[0], apu.ep_starts == 8 ? " (further starts not logged)" : "");
+    }
+}
+
+inline uint32_t apu_ep_read(ApuState& apu, uint32_t off) {
+    using namespace papu;
+    const dsp56k::Core& c = apu.ep.core;
+    if (off < EPXMEM + EP_XMEM_WORDS * 4) return c.xmem[(off - EPXMEM) / 4];
+    if (off >= EPYMEM && off < EPYMEM + EP_YMEM_WORDS * 4) return c.ymem[(off - EPYMEM) / 4];
+    if (off >= EPPMEM && off < EPPMEM + EP_PMEM_WORDS * 4) return c.pmem[(off - EPPMEM) / 4];
+    if (off >= DSP_CTL) return apu.ep_ctl[(off - DSP_CTL) / 4];
+    return 0;
+}
+
+inline void apu_ep_write(ApuState& apu, uint32_t off, uint32_t val) {
+    using namespace papu;
+    if (off >= DSP_CTL) {
+        if (off == EPRST) apu_ep_reset_write(apu, val);
+        else apu.ep_ctl[(off - DSP_CTL) / 4] = val;
+        return;
+    }
+    dsp56k::Core& c = apu.ep.core;
+    val &= dsp56k::kMask24;
+    if (off < EPXMEM + EP_XMEM_WORDS * 4)
+        c.xmem[(off - EPXMEM) / 4] = val;
+    else if (off >= EPYMEM && off < EPYMEM + EP_YMEM_WORDS * 4)
+        c.ymem[(off - EPYMEM) / 4] = val;
+    else if (off >= EPPMEM && off < EPPMEM + EP_PMEM_WORDS * 4)
+        dsp56k::load_p(c, (off - EPPMEM) / 4, val);
+}
 
 // Hand the next queued idle voice to a running front end.
 inline void apu_fe_next_idle(ApuState& apu) {
@@ -676,6 +833,8 @@ inline void apu_frame_run(ApuState& apu) {
     // through its DMA (scratch / FIFOs); producing host audio from it is
     // left for later.
     if (j.gp) mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
+    // The EP encodes EP_FRAME_DIV frames at a time (xemu: ep_frame_div).
+    if (j.ep) mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
     if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
 }
 
@@ -695,6 +854,12 @@ inline void apu_frame_commit(ApuState& apu) {
         if ((cur & papu::FIFO_VALUE) == j.fifo_cur_in[k])
             cur = (cur & ~papu::FIFO_VALUE) | j.dma.fifo[k][2];
     }
+    if (j.ep)
+        for (uint32_t k = 0; k < APU_EP_FIFOS; ++k) {
+            uint32_t& cur = apu.reg(apu_ep_fifo_reg(k) + 8);
+            if ((cur & papu::FIFO_VALUE) == j.ep_fifo_cur_in[k])
+                cur = (cur & ~papu::FIFO_VALUE) | j.ep_dma.fifo[k][2];
+        }
     for (uint32_t i = 0; i < j.idle_count; ++i) apu.idle_queue.push_back(j.idle[i]);
     apu_fe_next_idle(apu);
 }
@@ -727,6 +892,12 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) j.top[l] = apu.reg(apu_detail::voice_list_regs[l][0]);
     apu_gp_dma_load(apu, j.dma);
     for (uint32_t k = 0; k < APU_GP_FIFOS; ++k) j.fifo_cur_in[k] = j.dma.fifo[k][2];
+    j.ep = apu_ep_running(apu) && apu.ep_frame_div % papu::EP_FRAME_DIV == 0;
+    ++apu.ep_frame_div;
+    if (j.ep) {
+        apu_ep_dma_load(apu, j.ep_dma);
+        for (uint32_t k = 0; k < APU_EP_FIFOS; ++k) j.ep_fifo_cur_in[k] = j.ep_dma.fifo[k][2];
+    }
     const uint32_t lag = apu.commit_lag_ticks < APU_FRAME_TICKS ? apu.commit_lag_ticks : APU_FRAME_TICKS;
     j.due = now + lag;
     apu.frame_in_flight = true;
@@ -793,8 +964,10 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
         apu_wait_frame_job(*apu);   // the GP's memories: as the frame left them
         return apu_gp_read(*apu, off - papu::GP_BASE);
     }
-    if (off >= papu::EP_BASE + papu::DSP_CTL && off < papu::EP_BASE + papu::GP_SIZE)
-        return apu->ep_ctl[(off - papu::EP_BASE - papu::DSP_CTL) / 4];
+    if (off >= papu::EP_BASE && off < papu::EP_BASE + papu::GP_SIZE) {
+        apu_wait_frame_job(*apu);   // the EP's memories: as the frame left them
+        return apu_ep_read(*apu, off - papu::EP_BASE);
+    }
 
     if (off / 4 >= ApuState::REG_COUNT) return 0;
 
@@ -827,8 +1000,9 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         else apu_gp_write(*apu, goff, val);
         return;
     }
-    if (off >= papu::EP_BASE + papu::DSP_CTL && off < papu::EP_BASE + papu::GP_SIZE) {
-        apu->ep_ctl[(off - papu::EP_BASE - papu::DSP_CTL) / 4] = val;
+    if (off >= papu::EP_BASE && off < papu::EP_BASE + papu::GP_SIZE) {
+        apu_wait_frame_job(*apu);
+        apu_ep_write(*apu, off - papu::EP_BASE, val);
         return;
     }
 
