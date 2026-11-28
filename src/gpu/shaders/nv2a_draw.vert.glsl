@@ -368,127 +368,18 @@ float fog_factor(float d) {
 
 // ===================== Vertex program interpreter ==========================
 
-vec4 r_regs[13];   // r0..r11, r12 = oPos alias
-vec4 o_regs[16];
-vec4 v_regs[16];
-int a0;
 uint g_draw;
 
-uint fld(uvec4 w, uint word, uint bit, uint len) {
-    return (w[word] >> bit) & ((1u << len) - 1u);
-}
-
-vec4 const_reg(uint i) {
+vec4 vsh_const(uint i) {
     uint b = g_vstate_consts + min(i, 191u) * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
+// A draw's vertex program cannot write constant memory (only a state
+// shader, see LAUNCH_TRANSFORM_PROGRAM, can).
+void vsh_const_write(uint i, vec4 v, uint mask) {}
 
-// Operand: mux 1 = temp, 2 = input, 3 = constant.
-vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
-    vec4 x;
-    if (mux == 1u)      x = r_regs[min(r, 12u)];
-    else if (mux == 2u) x = v_regs[v];
-    else                x = const_reg(uint(max(int(c) + (rel ? a0 : 0), 0)));
-    x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
-    return neg != 0u ? -x : x;
-}
-
-void write_masked(inout vec4 dst, vec4 v, uint mask) {
-    if ((mask & 8u) != 0u) dst.x = v.x;
-    if ((mask & 4u) != 0u) dst.y = v.y;
-    if ((mask & 2u) != 0u) dst.z = v.z;
-    if ((mask & 1u) != 0u) dst.w = v.w;
-}
-
-void run_program(uint start) {
-    for (uint slot = start; slot < 136u; slot++) {
-        uint b = VS_PROGRAM_DW + slot * 4u;
-        uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
-        uint ilu = fld(w, 1u, 25u, 3u), mac = fld(w, 1u, 21u, 4u);
-        uint cidx = fld(w, 1u, 13u, 8u), vidx = fld(w, 1u, 9u, 4u);
-        bool rel = fld(w, 3u, 1u, 1u) != 0u;
-        uint a_swz = fld(w, 1u, 0u, 8u);
-        uint b_swz = fld(w, 2u, 17u, 8u);
-        uint c_swz = fld(w, 2u, 2u, 8u);
-        vec4 A = operand(fld(w, 2u, 26u, 2u), fld(w, 2u, 28u, 4u), vidx, cidx, rel, fld(w, 1u, 8u, 1u), a_swz);
-        vec4 B = operand(fld(w, 2u, 11u, 2u), fld(w, 2u, 13u, 4u), vidx, cidx, rel, fld(w, 2u, 25u, 1u), b_swz);
-        uint c_r = (fld(w, 2u, 0u, 2u) << 2) | fld(w, 3u, 30u, 2u);
-        vec4 C = operand(fld(w, 3u, 28u, 2u), c_r, vidx, cidx, rel, fld(w, 2u, 10u, 1u), c_swz);
-
-        vec4 m = vec4(0.0);
-        switch (mac) {
-        case 1u:  m = A; break;                                     // MOV
-        case 2u:  m = A * B; break;                                 // MUL
-        case 3u:  m = A + C; break;                                 // ADD
-        case 4u:  m = A * B + C; break;                             // MAD
-        case 5u:  m = vec4(dot(A.xyz, B.xyz)); break;               // DP3
-        case 6u:  m = vec4(dot(A.xyz, B.xyz) + B.w); break;         // DPH
-        case 7u:  m = vec4(dot(A, B)); break;                       // DP4
-        case 8u:  m = vec4(1.0, A.y * B.y, A.z, B.w); break;        // DST
-        case 9u:  m = min(A, B); break;                             // MIN
-        case 10u: m = max(A, B); break;                             // MAX
-        case 11u: m = vec4(lessThan(A, B)); break;                  // SLT
-        case 12u: m = vec4(greaterThanEqual(A, B)); break;          // SGE
-        case 13u: a0 = int(floor(A.x + 0.001)); break;              // ARL
-        default: break;
-        }
-        vec4 il = vec4(0.0);
-        switch (ilu) {
-        case 1u: il = C; break;                                     // MOV
-        case 2u: il = vec4(1.0 / C.x); break;                       // RCP
-        case 3u: {                                                  // RCC
-            float v = 1.0 / C.x;
-            float av = clamp(abs(v), 5.42101e-20, 1.884467e+19);
-            il = vec4(v < 0.0 ? -av : av);
-            break;
-        }
-        case 4u: il = vec4(inversesqrt(abs(C.x))); break;           // RSQ
-        case 5u: {                                                  // EXP
-            float f = floor(C.x);
-            il = vec4(exp2(f), C.x - f, exp2(C.x), 1.0);
-            break;
-        }
-        case 6u: {                                                  // LOG
-            float a = abs(C.x);
-            float e = a != 0.0 ? floor(log2(a)) : -1e30;
-            il = vec4(e, a != 0.0 ? a / exp2(e) : 1.0, a != 0.0 ? log2(a) : -1e30, 1.0);
-            break;
-        }
-        case 7u: {                                                  // LIT
-            float d = max(C.x, 0.0);
-            float p = clamp(C.w, -127.9961, 127.9961);
-            float s = C.x > 0.0 ? pow(max(C.y, 0.0), p) : 0.0;
-            il = vec4(1.0, d, s, 1.0);
-            break;
-        }
-        default: break;
-        }
-
-        uint mac_mask = fld(w, 3u, 24u, 4u), ilu_mask = fld(w, 3u, 16u, 4u);
-        uint out_r = fld(w, 3u, 20u, 4u);
-        bool mac_writes = mac != 0u && mac != 13u;
-        if (mac_writes && mac_mask != 0u && out_r < 12u)
-            write_masked(r_regs[out_r], m, mac_mask);
-        if (ilu != 0u && ilu_mask != 0u) {
-            // When the MAC unit is busy too (any MAC op, even one that only
-            // writes an output register), the ILU's temp destination is r1.
-            uint ir = mac != 0u ? 1u : out_r;
-            if (ir < 12u) write_masked(r_regs[ir], il, ilu_mask);
-        }
-        uint o_mask = fld(w, 3u, 12u, 4u);
-        if (o_mask != 0u) {
-            vec4 val = fld(w, 3u, 2u, 1u) == 0u ? m : il;
-            uint addr = fld(w, 3u, 3u, 8u);
-            if (fld(w, 3u, 11u, 1u) != 0u) {
-                write_masked(o_regs[addr & 0xFu], val, o_mask);
-                if ((addr & 0xFu) == 0u) r_regs[12] = o_regs[0];
-            }
-            // (writes to constant memory, orb = 0, are not supported)
-        }
-        if (fld(w, 3u, 0u, 1u) != 0u) break;   // final
-    }
-}
+#include "nv2a_vsh.glsl"
 
 // Fetches stream vertex `s` and runs the vertex program or the fixed
 // function on it: o_regs hold its outputs; returns its screen position
