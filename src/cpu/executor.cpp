@@ -741,6 +741,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // scan for CMP immediate and fast-forward the counter register.
     uint32_t spin_eip    = 0;
     uint32_t spin_count  = 0;
+    uint32_t spin_regs[8] = {};  // registers one iteration before the threshold
     uint32_t stale_eip   = 0;   // tracks repeated spin triggers at same addr
     uint32_t stale_count = 0;
     static constexpr uint32_t SPIN_THRESHOLD = 16;
@@ -979,7 +980,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         } else if (ctx.eip == eip) {
             if (spin_eip == eip) {
                 ++spin_count;
+                if (spin_count == SPIN_THRESHOLD - 1)
+                    std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);
                 if (spin_count >= SPIN_THRESHOLD) {
+                    // Registers changed by the last iteration.  A wait loop
+                    // changes nothing (polling) or only its counter (a delay
+                    // loop); a loop that changes anything else is computing
+                    // (hashing, swizzling, table builds) and is left alone.
+                    uint32_t changed = 0;
+                    for (unsigned r = 0; r < 8; ++r)
+                        if (ctx.gp[r] != spin_regs[r]) changed |= 1u << r;
+                    auto only = [changed](unsigned reg) { return (changed & ~(1u << reg)) == 0; };
                     // Heuristic: scan the code at EIP for loop-exit patterns
                     // and fast-forward the counter register to exit the loop.
                     // Two-pass scan: CMP patterns first (multi-byte, safe),
@@ -1003,7 +1014,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         for (uint32_t off = 0; off < body_end && !handled; ++off) {
                             uint8_t b = ram[code_pa + off];
                             // CMP EAX, imm32 (opcode 3D)
-                            if (b == 0x3D && off + 5 <= body_end && counter_only) {
+                            if (b == 0x3D && off + 5 <= body_end && counter_only && only(GP_EAX)) {
                                 uint32_t imm;
                                 memcpy(&imm, ram + code_pa + off + 1, 4);
                                 ctx.gp[GP_EAX] = imm;
@@ -1012,7 +1023,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             // 81 F8..FF = CMP r32, imm32 (/7 = CMP in ModR/M)
                             else if (b == 0x81 && off + 6 <= body_end && counter_only) {
                                 uint8_t modrm = ram[code_pa + off + 1];
-                                if ((modrm & 0xF8) == 0xF8) { // /7 reg-direct
+                                if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) { // /7 reg-direct
                                     uint32_t imm;
                                     memcpy(&imm, ram + code_pa + off + 2, 4);
                                     unsigned reg = modrm & 7;
@@ -1023,14 +1034,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             // 83 F8..FF = CMP r32, imm8
                             else if (b == 0x83 && off + 3 <= body_end && counter_only) {
                                 uint8_t modrm = ram[code_pa + off + 1];
-                                if ((modrm & 0xF8) == 0xF8) {
+                                if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) {
                                     uint32_t imm = (uint32_t)(int32_t)(int8_t)ram[code_pa + off + 2];
                                     unsigned reg = modrm & 7;
                                     ctx.gp[reg] = imm;
                                     handled = true;
                                 }
                                 // 83 E8..EF = SUB r32, imm8 (countdown loop)
-                                else if ((modrm & 0xF8) == 0xE8) {
+                                else if ((modrm & 0xF8) == 0xE8 && only(modrm & 7)) {
                                     unsigned reg = modrm & 7;
                                     if (ctx.gp[reg] > SPIN_THRESHOLD * 2) break;
                                     // Don't fast-forward loops that contain memory
@@ -1050,7 +1061,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 }
                             }
                             // FF /1 = DEC [EBP+disp8]  (FF 4D xx)
-                            else if (b == 0xFF && off + 3 <= body_end && ram[code_pa + off + 1] == 0x4D) {
+                            else if (b == 0xFF && off + 3 <= body_end && ram[code_pa + off + 1] == 0x4D &&
+                                     changed == 0) {
                                 int8_t disp = (int8_t)ram[code_pa + off + 2];
                                 uint32_t addr = ctx.gp[GP_EBP] + (int32_t)disp;
                                 if (in_ram(addr, 4)) {
@@ -1064,7 +1076,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // memory accesses at all)
                         if (!handled && counter_only) {
                             uint8_t b0 = ram[code_pa];
-                            if (b0 >= 0x48 && b0 <= 0x4F) {
+                            if (b0 >= 0x48 && b0 <= 0x4F && only(b0 - 0x48u)) {
                                 unsigned reg = b0 - 0x48;
                                 ctx.gp[reg] = 1;
                                 handled = true;
@@ -1089,7 +1101,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                         // Check DEC reg follows at offset 4
                                         uint8_t b4 = ram[code_pa + 4];
                                         if (b4 >= 0x48 && b4 <= 0x4F &&
-                                            (unsigned)(b4 - 0x48) == reg) {
+                                            (unsigned)(b4 - 0x48) == reg && only(reg)) {
                                             // Set reg to 1 so after DEC: 1→0, ZF=1, JNZ falls through
                                             if (ctx.gp[reg] > SPIN_THRESHOLD * 2) break;
                                             ctx.gp[reg] = 1;
@@ -1112,7 +1124,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                         // Check DEC reg follows at offset 3
                                         uint8_t b3 = ram[code_pa + 3];
                                         if (b3 >= 0x48 && b3 <= 0x4F &&
-                                            (unsigned)(b3 - 0x48) == reg) {
+                                            (unsigned)(b3 - 0x48) == reg && only(reg)) {
                                             ctx.gp[reg] = 1;
                                             // Write 1 to [ESP] via paging
                                             uint32_t sp = ctx.gp[GP_ESP];
@@ -1151,7 +1163,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                     }
                                 }
                             }
-                            if (!has_store) {
+                            if (!has_store && changed == 0) {
                                 static int nospin_diag = 0;
                                 if (nospin_diag < 5) {
                                     nospin_diag++;
@@ -1168,7 +1180,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     if (hle_handler) {
                         if (stale_eip == eip) {
                             ++stale_count;
-                            if (stale_count >= 64) {
+                            // A loop that only waits yields soon; one that
+                            // computes only after ~1M iterations, for fairness.
+                            if (stale_count >= (changed == 0 ? 64u : 65536u)) {
                                 static int stale_diag = 0;
                                 if (stale_diag < 3) {
                                     stale_diag++;
