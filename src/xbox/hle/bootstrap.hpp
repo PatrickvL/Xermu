@@ -967,6 +967,10 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
             slot.handle  = t.handle;
             sys.hle_heap.thread_fs[t.handle] = fs;
+            if (auto pa = sys.hle_heap.pending_apcs.find(t.handle); pa != sys.hle_heap.pending_apcs.end()) {
+                sys.hle_heap.apcs[fs] = std::move(pa->second);
+                sys.hle_heap.pending_apcs.erase(pa);
+            }
             slot.eflags  = 0x0000'0202u;
             slot.fs_base = fs;
             slot.alive   = true;

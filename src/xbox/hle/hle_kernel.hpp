@@ -597,6 +597,9 @@ struct XbeHeap {
     // User APCs queued per thread (FS base), delivered by alertable waits.
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
+    // APCs queued to threads not started yet, by thread handle; they move
+    // to `apcs` when the thread starts.
+    std::unordered_map<uint32_t, std::deque<Apc>> pending_apcs;
     std::unordered_map<uint32_t, uint32_t> thread_fs;   // thread handle -> FS base
     // Interrupt service routines connected with KeConnectInterrupt, by bus
     // interrupt level (the NV2A is level 3); run_step calls them while the
@@ -752,6 +755,7 @@ struct XbeHeap {
         objects.clear();
         file_objects.clear();
         apcs.clear();
+        pending_apcs.clear();
         thread_fs.clear();
         isrs.clear();
         wait_deadline.clear();
@@ -1861,9 +1865,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (thread == 0xFFFFFFFEu) fs = exec.ctx.fs_base;             // NtCurrentThread()
         else if (auto it = heap->thread_fs.find(thread); it != heap->thread_fs.end()) fs = it->second;
         uint32_t status = 0xC0000008u;                                   // STATUS_INVALID_HANDLE
+        const XbeHeap::Apc apc{stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4)};
         if (fs) {
-            heap->apcs[fs].push_back({stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4)});
+            heap->apcs[fs].push_back(apc);
             heap->sync_progress = true;
+            status = 0;
+        } else if (std::any_of(heap->pending_threads.begin(), heap->pending_threads.end(),
+                               [&](const PendingThread& t) { return t.handle == thread; })) {
+            // Created but not started (Galleon queues work to its APC
+            // thread right after creating it).
+            heap->pending_apcs[thread].push_back(apc);
             status = 0;
         }
         exec.ctx.gp[GP_EAX] = status;
