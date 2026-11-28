@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbe_loader.hpp"
+#include "hle_fs.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -524,12 +525,6 @@ struct PendingDpc {
     uint32_t timer_va;    // VA of the KTIMER object (SystemArgument1)
 };
 
-// Host-backed file handle for guest I/O
-struct HostFile {
-    FILE* fp;
-    uint64_t size;
-    std::string host_path;
-};
 
 struct XbeHeap {
     uint32_t next_alloc;  // next free PA
@@ -549,14 +544,7 @@ struct XbeHeap {
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
-    std::unordered_map<uint32_t, HostFile> open_files;
-
-    // Mount points: Xbox device path prefix → host directory
-    struct MountPoint {
-        std::string xbox_prefix;
-        std::string host_dir;
-    };
-    std::vector<MountPoint> mounts;
+    HleFs fs;
 
     XbeHeap() : next_alloc(0x01000000u), limit(GUEST_RAM_SIZE), next_handle(0x100) {}
 
@@ -573,117 +561,6 @@ struct XbeHeap {
         xbe_directory = (last_sep != std::string::npos) ? xbe_path.substr(0, last_sep) : ".";
     }
 
-    // Add a mount point (both NT object path and bare letter form)
-    void mount_drive(const char* nt_prefix, const char* letter,
-                     const std::string& host_dir) {
-        mounts.push_back({nt_prefix, host_dir});
-        // Add bare letter variants (e.g. "c:", "C:")
-        char lower[3] = { (char)tolower(letter[0]), ':', 0 };
-        char upper[3] = { (char)toupper(letter[0]), ':', 0 };
-        mounts.push_back({lower, host_dir});
-        mounts.push_back({upper, host_dir});
-    }
-
-    // Add a device mount (NT path only, no drive letter)
-    void mount_device(const char* device_path, const std::string& host_dir) {
-        mounts.push_back({device_path, host_dir});
-    }
-
-    // Translate Xbox path to host path
-    // Join `rel` ('/'-separated) onto `dir`.  Xbox file systems ignore
-    // case, host file systems may not: when the exact path does not exist,
-    // match each component case-insensitively against the directory
-    // entries.  Components that match nothing are kept as given (so a file
-    // about to be created gets the guest's spelling).
-    static std::string resolve_case_insensitive(const std::string& dir, const std::string& rel) {
-        std::error_code ec;
-        std::string exact = dir + "/" + rel;
-        if (rel.empty() || std::filesystem::exists(exact, ec)) return exact;
-        std::string cur = dir;
-        size_t pos = 0;
-        while (pos <= rel.size()) {
-            size_t end = rel.find('/', pos);
-            if (end == std::string::npos) end = rel.size();
-            std::string comp = rel.substr(pos, end - pos);
-            pos = end + 1;
-            if (comp.empty()) continue;
-            std::string next = cur + "/" + comp;
-            if (!std::filesystem::exists(next, ec)) {
-                for (const auto& e : std::filesystem::directory_iterator(cur, ec)) {
-                    std::string name = e.path().filename().string();
-                    if (name.size() == comp.size() &&
-                        hle_detail::strnicmp_ascii(name.c_str(), comp.c_str(), name.size()) == 0) {
-                        next = cur + "/" + name;
-                        break;
-                    }
-                }
-            }
-            cur = next;
-        }
-        return cur;
-    }
-
-    std::string translate_path(const std::string& xbox_path) const {
-        for (auto& m : mounts) {
-            if (hle_detail::strnicmp_ascii(xbox_path.c_str(), m.xbox_prefix.c_str(), m.xbox_prefix.size()) == 0) {
-                if (xbox_path.size() == m.xbox_prefix.size()) {
-                    // Exact match (e.g. "CDROM0:" → host_dir)
-                    return m.host_dir;
-                }
-                char sep = xbox_path[m.xbox_prefix.size()];
-                if (sep == '\\' || sep == '/') {
-                    std::string rel = xbox_path.substr(m.xbox_prefix.size() + 1);
-                    for (auto& c : rel) if (c == '\\') c = '/';
-                    return resolve_case_insensitive(m.host_dir, rel);
-                }
-            }
-        }
-        return ""; // no mount matched
-    }
-
-    // Open a host file, return handle or 0 on failure
-    // Open a host file, return handle or 0 on failure.
-    // Also succeeds for directories (returns handle with fp=nullptr, size=0).
-    uint32_t open_host_file(const std::string& host_path) {
-        FILE* fp = fopen(host_path.c_str(), "rb");
-        if (!fp) {
-            // Check if it's a directory — common for partition root opens.
-            std::error_code ec;
-            if (std::filesystem::is_directory(host_path, ec)) {
-                uint32_t h = next_handle++;
-                open_files[h] = {nullptr, 0, host_path};
-                return h;
-            }
-            return 0;
-        }
-        fseek(fp, 0, SEEK_END);
-        uint64_t sz = (uint64_t)ftell(fp);
-        fseek(fp, 0, SEEK_SET);
-        uint32_t h = next_handle++;
-        open_files[h] = {fp, sz, host_path};
-        return h;
-    }
-
-    // Close a host file by handle, returns true if it was a real file
-    bool close_host_file(uint32_t handle) {
-        auto it = open_files.find(handle);
-        if (it == open_files.end()) return false;
-        if (it->second.fp) fclose(it->second.fp);
-        open_files.erase(it);
-        return true;
-    }
-
-    // Look up a host file by handle
-    HostFile* get_host_file(uint32_t handle) {
-        auto it = open_files.find(handle);
-        return (it != open_files.end()) ? &it->second : nullptr;
-    }
-
-    ~XbeHeap() {
-        for (auto& [h, f] : open_files)
-            if (f.fp) fclose(f.fp);
-    }
-
     // Non-copyable (owns FILE* handles)
     XbeHeap(const XbeHeap&) = delete;
     XbeHeap& operator=(const XbeHeap&) = delete;
@@ -691,11 +568,8 @@ struct XbeHeap {
     XbeHeap& operator=(XbeHeap&&) = default;
 
     void reset() {
-        for (auto& [h, f] : open_files)
-            if (f.fp) fclose(f.fp);
-        open_files.clear();
+        fs.configure("", "");
         pending_threads.clear();
-        mounts.clear();
         xbe_directory.clear();
         next_alloc = 0x01000000u;
         limit = GUEST_RAM_SIZE;
@@ -720,8 +594,335 @@ inline std::string read_object_name(Executor& exec, uint32_t obj_attrs_ptr) {
     return std::string(reinterpret_cast<char*>(exec.ram + buf_ptr), len);
 }
 
+// ---------------------------------------------------------------------------
+// File system ordinals (host-backed, see hle_fs.hpp).
+// Returns false for ordinals it does not handle.
+// ---------------------------------------------------------------------------
+inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
+    using namespace fs_status;
+    HleFs& fs = heap->fs;
+    GuestMem mem { exec.ram, GUEST_RAM_SIZE };
+    auto arg = [&](int i) { return stack_arg(exec, i); };
+    auto finish = [&](uint32_t status, int nargs) {
+        exec.ctx.gp[GP_EAX] = status;
+        stdcall_cleanup(exec, nargs);
+        return true;
+    };
+    auto set_iosb = [&](uint32_t iosb, uint32_t status, uint32_t info) {
+        mem.wr32(iosb, status);
+        mem.wr32(iosb + 4, info);
+    };
+    // OBJECT_ATTRIBUTES {HANDLE RootDirectory; POBJECT_STRING ObjectName; ULONG Attributes}
+    auto obj_root = [&](uint32_t oa) { return mem.rd32(oa); };
+    auto obj_name = [&](uint32_t oa) { return mem.object_string(mem.rd32(oa + 4)); };
+    // PLARGE_INTEGER ByteOffset: null or FILE_USE_FILE_POINTER_POSITION → -1
+    auto byte_offset = [&](uint32_t p) -> int64_t {
+        if (!mem.ok(p, 8)) return -1;
+        uint32_t lo = mem.rd32(p), hi = mem.rd32(p + 4);
+        if (hi == 0xFFFFFFFFu && lo == 0xFFFFFFFEu) return -1;
+        return (int64_t)(((uint64_t)hi << 32) | lo);
+    };
+    auto write_times = [&](uint32_t p, const HleFs::Stat& st) {
+        for (int i = 0; i < 4; ++i) mem.wr64(p + 8 * i, st.mtime);
+    };
+
+    switch (ordinal) {
+    case ORD_NtCreateFile:
+    case ORD_NtOpenFile: {
+        // NtCreateFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
+        //     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
+        //     ULONG CreateDisposition, ULONG CreateOptions)
+        // NtOpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
+        //     ULONG ShareAccess, ULONG OpenOptions)
+        bool is_open = ordinal == ORD_NtOpenFile;
+        uint32_t handle_ptr = arg(0), access = arg(1), oa = arg(2), iosb = arg(3);
+        uint32_t disposition = is_open ? 1u : arg(7);
+        uint32_t options     = is_open ? arg(5) : arg(8);
+        std::string name = obj_name(oa);
+        uint32_t h = 0;
+        auto r = fs.create(name, obj_root(oa), access, disposition, options, h);
+        mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
+        set_iosb(iosb, r.status, r.information);
+        fprintf(stderr, "[hle] %s: '%s' disp=%u -> %s 0x%X (status 0x%08X)\n",
+                is_open ? "NtOpenFile" : "NtCreateFile", name.c_str(), disposition,
+                r.status == SUCCESS ? "handle" : "failed", h, r.status);
+        return finish(r.status, is_open ? 6 : 9);
+    }
+
+    case ORD_NtClose:
+        // Not a file handle: events, threads, ... (not tracked) — succeed.
+        fs.close(arg(0));
+        return finish(SUCCESS, 1);
+
+    case ORD_NtReadFile:
+    case ORD_NtWriteFile: {
+        // NtReadFile/NtWriteFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext,
+        //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset)
+        bool is_read = ordinal == ORD_NtReadFile;
+        uint32_t handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
+        int64_t off = byte_offset(arg(7));
+        uint32_t done = 0, status;
+        if (len && !mem.ok(buf, len)) status = INVALID_PARAMETER;
+        else if (is_read) status = fs.read(handle, exec.ram + buf, len, off, done);
+        else              status = fs.write(handle, exec.ram + buf, len, off, done);
+        set_iosb(iosb, status, done);
+        return finish(status, 8);
+    }
+
+    case ORD_NtFlushBuffersFile:
+        set_iosb(arg(1), SUCCESS, 0);
+        return finish(SUCCESS, 2);
+
+    case ORD_NtQueryInformationFile: {
+        // (HANDLE, PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS)
+        uint32_t handle = arg(0), iosb = arg(1), info = arg(2), len = arg(3), cls = arg(4);
+        HleFs::Handle* h = fs.get(handle);
+        if (!h) { set_iosb(iosb, INVALID_HANDLE, 0); return finish(INVALID_HANDLE, 5); }
+        HleFs::Stat st = fs.stat_handle(*h);
+        uint64_t alloc = (st.size + 0x3FFF) & ~0x3FFFull;
+        uint32_t need = 0;
+        switch (cls) {
+        case 4:  need = 40; break;  // FileBasicInformation
+        case 5:  need = 24; break;  // FileStandardInformation
+        case 6:  need = 8;  break;  // FileInternalInformation
+        case 7:  need = 4;  break;  // FileEaInformation
+        case 14: need = 8;  break;  // FilePositionInformation
+        case 16: need = 4;  break;  // FileModeInformation
+        case 17: need = 4;  break;  // FileAlignmentInformation
+        case 34: need = 56; break;  // FileNetworkOpenInformation
+        default: need = 0;  break;
+        }
+        if (need == 0) {
+            fprintf(stderr, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
+            set_iosb(iosb, INVALID_PARAMETER, 0);
+            return finish(INVALID_PARAMETER, 5);
+        }
+        if (len < need || !mem.ok(info, need)) { set_iosb(iosb, INVALID_PARAMETER, 0); return finish(INVALID_PARAMETER, 5); }
+        mem.zero(info, need);
+        switch (cls) {
+        case 4:  write_times(info, st); mem.wr32(info + 32, st.attributes); break;
+        case 5:  mem.wr64(info, alloc); mem.wr64(info + 8, st.size); mem.wr32(info + 16, 1);
+                 exec.ram[info + 20] = h->delete_on_close; exec.ram[info + 21] = st.dir; break;
+        case 6:  mem.wr64(info, handle); break;
+        case 14: mem.wr64(info, h->pos); break;
+        case 34: write_times(info, st); mem.wr64(info + 32, alloc); mem.wr64(info + 40, st.size);
+                 mem.wr32(info + 48, st.attributes); break;
+        default: break;
+        }
+        set_iosb(iosb, SUCCESS, need);
+        return finish(SUCCESS, 5);
+    }
+
+    case ORD_NtSetInformationFile: {
+        // (HANDLE, PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS)
+        uint32_t handle = arg(0), iosb = arg(1), info = arg(2), cls = arg(4);
+        HleFs::Handle* h = fs.get(handle);
+        uint32_t status = SUCCESS;
+        if (!h) status = INVALID_HANDLE;
+        else switch (cls) {
+        case 4:  break;                                                  // FileBasicInformation: times/attributes
+        case 10: {                                                       // FileRenameInformation
+            bool replace = mem.ok(info, 1) && exec.ram[info] != 0;
+            std::string to = mem.object_string(info + 8);
+            status = fs.rename(*h, to, mem.rd32(info + 4), replace);
+            fprintf(stderr, "[hle] rename '%s' -> '%s': 0x%08X\n", h->host.c_str(), to.c_str(), status);
+            break;
+        }
+        case 13: h->delete_on_close = mem.ok(info, 1) && exec.ram[info] != 0; break; // FileDispositionInformation
+        case 14: if (mem.ok(info, 8)) { uint64_t p; memcpy(&p, exec.ram + info, 8); h->pos = p; } break;
+        case 19: break;                                                  // FileAllocationInformation
+        case 20: if (mem.ok(info, 8)) { uint64_t e; memcpy(&e, exec.ram + info, 8); status = fs.set_end_of_file(*h, e); } break;
+        default:
+            fprintf(stderr, "[hle] NtSetInformationFile: class %u ignored\n", cls);
+            break;
+        }
+        set_iosb(iosb, status, 0);
+        return finish(status, 5);
+    }
+
+    case ORD_NtQueryVolumeInformationFile: {
+        // (HANDLE, PIO_STATUS_BLOCK, PVOID FsInformation, ULONG Length, FS_INFORMATION_CLASS)
+        uint32_t handle = arg(0), iosb = arg(1), info = arg(2), len = arg(3), cls = arg(4);
+        HleFs::Handle* h = fs.get(handle);
+        int part = h ? fs.device_partition(h->device) : 1;
+        bool cdrom = part < 0;
+        uint64_t bytes = HleFs::partition_geometry(part > 0 ? part : 1).length;
+        uint32_t status = SUCCESS, written = 0;
+        if (!mem.ok(info, len) || len == 0) status = INVALID_PARAMETER;
+        else {
+            mem.zero(info, len);
+            switch (cls) {
+            case 1:  // FileFsVolumeInformation
+                if (len >= 0x12) { mem.wr32(info + 8, 0x12345678u + (uint32_t)part); written = 0x12; }
+                break;
+            case 3:  // FileFsSizeInformation
+            case 7:  // FileFsFullSizeInformation
+                // FATX clusters are 16 KB: XAPI's utility drive mount checks
+                // SectorsPerAllocationUnit * BytesPerSector == 0x4000.
+                if (len >= (cls == 3 ? 24u : 32u)) {
+                    uint64_t units = bytes / 0x4000, avail = cdrom ? 0 : units / 2;
+                    mem.wr64(info, units);
+                    mem.wr64(info + 8, avail);
+                    uint32_t o = 16;
+                    if (cls == 7) { mem.wr64(info + 16, avail); o = 24; }
+                    mem.wr32(info + o, 32);       // sectors per allocation unit
+                    mem.wr32(info + o + 4, 512);  // bytes per sector
+                    written = o + 8;
+                }
+                break;
+            case 4:  // FileFsDeviceInformation
+                if (len >= 8) { mem.wr32(info, cdrom ? 0x02u : 0x07u); written = 8; }
+                break;
+            case 5:  // FileFsAttributeInformation
+                if (len >= 16) {
+                    mem.wr32(info, 0); mem.wr32(info + 4, 42); mem.wr32(info + 8, 4);
+                    memcpy(exec.ram + info + 12, cdrom ? "CDFS" : "FATX", 4);
+                    written = 16;
+                }
+                break;
+            default:
+                fprintf(stderr, "[hle] NtQueryVolumeInformationFile: class %u not supported\n", cls);
+                status = INVALID_PARAMETER;
+                break;
+            }
+        }
+        set_iosb(iosb, status, written);
+        return finish(status, 5);
+    }
+
+    case ORD_NtQueryFullAttributesFile: {
+        // (POBJECT_ATTRIBUTES, PFILE_NETWORK_OPEN_INFORMATION)
+        uint32_t oa = arg(0), info = arg(1);
+        std::string name = obj_name(oa);
+        auto r = fs.resolve(name, obj_root(oa));
+        HleFs::Stat st;
+        if (r.device >= 0 && !r.host.empty()) st = fs.stat_host(r.host, fs.device_read_only(r.device));
+        if (!st.exists) {
+            fprintf(stderr, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n", name.c_str());
+            return finish(OBJECT_NAME_NOT_FOUND, 2);
+        }
+        if (mem.ok(info, 56)) {
+            mem.zero(info, 56);
+            write_times(info, st);
+            mem.wr64(info + 32, (st.size + 0x3FFF) & ~0x3FFFull);
+            mem.wr64(info + 40, st.size);
+            mem.wr32(info + 48, st.attributes);
+        }
+        return finish(SUCCESS, 2);
+    }
+
+    case ORD_NtQueryDirectoryFile: {
+        // (HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext, PIO_STATUS_BLOCK,
+        //  PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS,
+        //  POBJECT_STRING FileMask, BOOLEAN RestartScan) — one entry per call.
+        uint32_t handle = arg(0), iosb = arg(4), info = arg(5), len = arg(6), cls = arg(7);
+        std::string mask = mem.ok(arg(8), 8) ? mem.object_string(arg(8)) : "";
+        bool restart = (arg(9) & 0xFF) != 0;
+        HleFs::Handle* h = fs.get(handle);
+        uint32_t status = SUCCESS, written = 0;
+        std::string name;
+        HleFs::Stat st;
+        if (!h || !h->dir) status = INVALID_HANDLE;
+        else if (cls != 1 && cls != 2 && cls != 3) {
+            fprintf(stderr, "[hle] NtQueryDirectoryFile: class %u not supported\n", cls);
+            status = INVALID_PARAMETER;
+        } else if (!fs.next_dir_entry(*h, mask, restart, name, st)) {
+            status = h->entries.empty() || !h->next_entry ? OBJECT_NAME_NOT_FOUND : NO_MORE_FILES;
+            if (status == OBJECT_NAME_NOT_FOUND && h->next_entry) status = NO_MORE_FILES;
+        } else {
+            // FILE_DIRECTORY_INFORMATION; Full adds EaSize (4), Both adds
+            // EaSize + ShortNameLength/ShortName (1 + 1 + 24).
+            uint32_t hdr = cls == 1 ? 0x40u : cls == 2 ? 0x44u : 0x5Eu;
+            uint32_t need = hdr + (uint32_t)name.size();
+            if (len < need || !mem.ok(info, need)) status = 0x80000005u; // BUFFER_OVERFLOW
+            else {
+                mem.zero(info, hdr);
+                write_times(info + 8, st);
+                mem.wr64(info + 0x28, st.size);
+                mem.wr64(info + 0x30, (st.size + 0x3FFF) & ~0x3FFFull);
+                mem.wr32(info + 0x38, st.attributes);
+                mem.wr32(info + 0x3C, (uint32_t)name.size());
+                memcpy(exec.ram + info + hdr, name.data(), name.size());
+                written = need;
+            }
+        }
+        set_iosb(iosb, status, written);
+        return finish(status, 10);
+    }
+
+    case ORD_NtDeleteFile: {
+        uint32_t oa = arg(0);
+        std::string name = obj_name(oa);
+        uint32_t status = fs.remove_path(name, obj_root(oa));
+        fprintf(stderr, "[hle] NtDeleteFile: '%s' -> 0x%08X\n", name.c_str(), status);
+        return finish(status, 1);
+    }
+
+    case ORD_NtDeviceIoControlFile:
+    case ORD_NtFsControlFile: {
+        // (HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID ApcContext, PIO_STATUS_BLOCK,
+        //  ULONG IoControlCode, PVOID InputBuffer, ULONG InputLength,
+        //  PVOID OutputBuffer, ULONG OutputLength)
+        uint32_t handle = arg(0), iosb = arg(4), code = arg(5), out = arg(8), out_len = arg(9);
+        HleFs::Handle* h = fs.get(handle);
+        int part = h ? fs.device_partition(h->device) : -1;
+        uint32_t status = SUCCESS, written = 0;
+        if (ordinal == ORD_NtDeviceIoControlFile && code == 0x00070000u) {        // IOCTL_DISK_GET_DRIVE_GEOMETRY
+            if (out_len < 24 || !mem.ok(out, 24)) status = INVALID_PARAMETER;
+            else {
+                mem.zero(out, 24);
+                mem.wr64(out, HleFs::partition_geometry(part).length / 512); // cylinders
+                mem.wr32(out + 8, 12);                                      // FixedMedia
+                mem.wr32(out + 12, 1);                                      // tracks per cylinder
+                mem.wr32(out + 16, 1);                                      // sectors per track
+                mem.wr32(out + 20, 512);                                    // bytes per sector
+                written = 24;
+            }
+        } else if (ordinal == ORD_NtDeviceIoControlFile && code == 0x00074004u) { // IOCTL_DISK_GET_PARTITION_INFO
+            if (out_len < 32 || !mem.ok(out, 32)) status = INVALID_PARAMETER;
+            else {
+                auto g = HleFs::partition_geometry(part);
+                mem.zero(out, 32);
+                mem.wr64(out, g.start);
+                mem.wr64(out + 8, g.length);
+                mem.wr32(out + 16, (uint32_t)(g.start / 512));              // hidden sectors
+                mem.wr32(out + 20, part > 0 ? (uint32_t)part : 0);          // partition number
+                exec.ram[out + 24] = 0x0C;                                  // type
+                exec.ram[out + 26] = 1;                                     // recognized
+                written = 32;
+            }
+        } else {
+            fprintf(stderr, "[hle] %s: code 0x%08X on handle 0x%X (partition %d) -> success\n",
+                    ordinal == ORD_NtFsControlFile ? "NtFsControlFile" : "NtDeviceIoControlFile",
+                    code, handle, part);
+        }
+        set_iosb(iosb, status, written);
+        return finish(status, 10);
+    }
+
+    case ORD_IoCreateSymbolicLink: {
+        // (POBJECT_STRING SymbolicLinkName, POBJECT_STRING DeviceName)
+        std::string link = mem.object_string(arg(0)), target = mem.object_string(arg(1));
+        fs.create_link(link, target);
+        fprintf(stderr, "[hle] IoCreateSymbolicLink: '%s' -> '%s'\n", link.c_str(), target.c_str());
+        return finish(SUCCESS, 2);
+    }
+
+    case ORD_IoDeleteSymbolicLink: {
+        std::string link = mem.object_string(arg(0));
+        bool found = fs.delete_link(link);
+        return finish(found ? SUCCESS : OBJECT_NAME_NOT_FOUND, 1);
+    }
+
+    default:
+        return false;
+    }
+}
+
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
+
+    if (hle_fs_ordinal(exec, heap, ordinal)) return true;
 
     // Trace every HLE call â€” include return address from stack
     uint32_t ret_addr = 0;
@@ -862,15 +1063,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
         stdcall_cleanup(exec, 4);
         return true;
-
-    case ORD_NtClose:
-        // Close handle — if it's a real file handle, close the FILE*
-        heap->close_host_file(stack_arg(exec, 0));
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 1);
-        return true;
-
-    // ---- Hal / Ex / Rtl stubs needed by dashboard init ----
 
     case ORD_HalReadSMBusValue: {
         // NTSTATUS HalReadSMBusValue(UCHAR Addr, UCHAR Cmd, BOOLEAN WordFlag, ULONG *DataValue)
@@ -1602,24 +1794,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_IoCreateSymbolicLink:
-        // NTSTATUS IoCreateSymbolicLink(PSTRING SymbolicLinkName, PSTRING DeviceName)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 2);
-        return true;
-
     case ORD_IoDeleteDevice:
         // void IoDeleteDevice(PDEVICE_OBJECT)
         stdcall_cleanup(exec, 1);
         return true;
-
-    case ORD_IoDeleteSymbolicLink:
-        // NTSTATUS IoDeleteSymbolicLink(PSTRING SymbolicLinkName)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 1);
-        return true;
-
-    // ---- Additional Ke stubs ----
 
     case ORD_KeGetCurrentIrql:
         // KIRQL KeGetCurrentIrql(void)
@@ -1666,191 +1844,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // void KeStallExecutionProcessor(ULONG MicroSeconds)
         stdcall_cleanup(exec, 1);
         return true;
-
-    case ORD_NtOpenFile: {
-        // NTSTATUS NtOpenFile(OUT PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
-        //     PIO_STATUS_BLOCK, ULONG ShareAccess, ULONG OpenOptions)
-        uint32_t handle_ptr = stack_arg(exec, 0);
-        uint32_t obj_attrs  = stack_arg(exec, 2);
-        uint32_t iosb_ptr   = stack_arg(exec, 3);
-
-        std::string xbox_path = read_object_name(exec, obj_attrs);
-        std::string host_path = heap->translate_path(xbox_path);
-
-        uint32_t h = 0;
-        uint32_t status = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
-        if (!host_path.empty()) {
-            h = heap->open_host_file(host_path);
-            if (h) {
-                status = 0;
-                fprintf(stderr, "[hle] NtOpenFile: '%s' -> handle 0x%X\n",
-                        xbox_path.c_str(), h);
-            } else {
-                fprintf(stderr, "[hle] NtOpenFile: '%s' -> not found (%s)\n",
-                        xbox_path.c_str(), host_path.c_str());
-            }
-        } else {
-            // No mount matched — return not-found.
-            fprintf(stderr, "[hle] NtOpenFile: '%s' -> not found (no mount)\n",
-                    xbox_path.c_str());
-        }
-
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE)
-            memcpy(exec.ram + handle_ptr, &h, 4);
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            uint32_t info = (status == 0) ? 1u : 0u;
-            memcpy(exec.ram + iosb_ptr + 4, &info, 4);
-        }
-        exec.ctx.gp[GP_EAX] = status;
-        stdcall_cleanup(exec, 6);
-        return true;
-    }
-
-    case ORD_NtReadFile: {
-        // NTSTATUS NtReadFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE, PVOID,
-        //     PIO_STATUS_BLOCK, PVOID Buffer, ULONG Length, PLARGE_INTEGER ByteOffset)
-        uint32_t handle   = stack_arg(exec, 0);
-        uint32_t iosb_ptr = stack_arg(exec, 4);
-        uint32_t buf_ptr  = stack_arg(exec, 5);
-        uint32_t length   = stack_arg(exec, 6);
-        uint32_t off_ptr  = stack_arg(exec, 7);
-
-        HostFile* hf = heap->get_host_file(handle);
-        uint32_t bytes_read = 0;
-        uint32_t status = 0xC0000008u; // STATUS_INVALID_HANDLE
-
-        if (hf && hf->fp) {
-            // Seek to offset if provided
-            if (off_ptr && off_ptr + 8 <= GUEST_RAM_SIZE) {
-                int64_t offset = 0;
-                memcpy(&offset, exec.ram + off_ptr, 8);
-                if (offset >= 0) hle_detail::file_seek64(hf->fp, offset, SEEK_SET);
-            }
-            // Clamp to guest RAM
-            if (buf_ptr + length > GUEST_RAM_SIZE)
-                length = (buf_ptr < GUEST_RAM_SIZE) ? GUEST_RAM_SIZE - buf_ptr : 0;
-            if (length > 0)
-                bytes_read = (uint32_t)fread(exec.ram + buf_ptr, 1, length, hf->fp);
-            status = (bytes_read > 0) ? 0 : 0xC0000011u; // STATUS_END_OF_FILE
-        } else if (!hf) {
-            // Fake handle (device, etc.) — return 0 bytes
-            status = 0;
-        }
-
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            memcpy(exec.ram + iosb_ptr + 4, &bytes_read, 4);
-        }
-        exec.ctx.gp[GP_EAX] = status;
-        stdcall_cleanup(exec, 8);
-        return true;
-    }
-
-    case ORD_NtSetInformationFile: {
-        // NTSTATUS NtSetInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID FileInfo, ULONG Length, FILE_INFORMATION_CLASS)
-        uint32_t handle     = stack_arg(exec, 0);
-        uint32_t info_ptr   = stack_arg(exec, 2);
-        uint32_t info_class = stack_arg(exec, 4);
-
-        HostFile* hf = heap->get_host_file(handle);
-        if (hf && hf->fp && info_class == 14 && info_ptr + 8 <= GUEST_RAM_SIZE) {
-            // FilePositionInformation: set file pointer
-            int64_t pos = 0;
-            memcpy(&pos, exec.ram + info_ptr, 8);
-            hle_detail::file_seek64(hf->fp, pos, SEEK_SET);
-        }
-
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 5);
-        return true;
-    }
-
-    case ORD_NtQueryInformationFile: {
-        // NTSTATUS NtQueryInformationFile(HANDLE FileHandle,
-        //     PIO_STATUS_BLOCK IoStatusBlock, PVOID FileInformation,
-        //     ULONG Length, FILE_INFORMATION_CLASS FileInformationClass)
-        uint32_t handle   = stack_arg(exec, 0);
-        uint32_t iosb_ptr = stack_arg(exec, 1);
-        uint32_t info_ptr = stack_arg(exec, 2);
-        uint32_t info_len = stack_arg(exec, 3);
-        uint32_t info_class = stack_arg(exec, 4);
-
-        HostFile* hf = heap->get_host_file(handle);
-        uint32_t status = 0;
-
-        if (hf) {
-            switch (info_class) {
-            case 5: // FileStandardInformation (size, nlinks, delete pending, directory)
-                if (info_ptr + 24 <= GUEST_RAM_SIZE && info_len >= 24) {
-                    memset(exec.ram + info_ptr, 0, 24);
-                    uint64_t alloc_sz = (hf->size + 0xFFF) & ~0xFFFULL;
-                    memcpy(exec.ram + info_ptr + 0, &alloc_sz, 8); // AllocationSize
-                    memcpy(exec.ram + info_ptr + 8, &hf->size, 8); // EndOfFile
-                    uint32_t nlinks = 1;
-                    memcpy(exec.ram + info_ptr + 16, &nlinks, 4); // NumberOfLinks
-                    // DeletePending=0, Directory=0
-                }
-                break;
-            case 14: // FilePositionInformation
-                if (info_ptr + 8 <= GUEST_RAM_SIZE && info_len >= 8) {
-                    int64_t pos = hf->fp ? hle_detail::file_tell64(hf->fp) : 0;
-                    memcpy(exec.ram + info_ptr, &pos, 8);
-                }
-                break;
-            default:
-                if (info_ptr + info_len <= GUEST_RAM_SIZE && info_len > 0)
-                    memset(exec.ram + info_ptr, 0, info_len);
-                break;
-            }
-        }
-
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            uint32_t info = 0;
-            memcpy(exec.ram + iosb_ptr + 4, &info, 4);
-        }
-        exec.ctx.gp[GP_EAX] = status;
-        stdcall_cleanup(exec, 5);
-        return true;
-    }
-
-    case ORD_NtQueryVolumeInformationFile: {
-        // NTSTATUS NtQueryVolumeInformationFile(HANDLE, PIO_STATUS_BLOCK,
-        //     PVOID FsInformation, ULONG Length, FS_INFORMATION_CLASS)
-        uint32_t iosb_ptr = stack_arg(exec, 1);
-        uint32_t info_ptr = stack_arg(exec, 2);
-        uint32_t info_len = stack_arg(exec, 3);
-        uint32_t info_class = stack_arg(exec, 4);
-
-        if (info_ptr + info_len <= GUEST_RAM_SIZE && info_len > 0)
-            memset(exec.ram + info_ptr, 0, info_len);
-
-        // FileFsSizeInformation (class 3): an 8 GB volume, half free.
-        // FATX clusters are 16 KB: XAPI's utility drive mount checks
-        // SectorsPerAllocationUnit * BytesPerSector == 0x4000 and boots to
-        // the dashboard (HalReturnToFirmware) when it differs.
-        if (info_class == 3 && info_len >= 24 && info_ptr + 24 <= GUEST_RAM_SIZE) {
-            uint64_t total_units = 8ULL * 1024 * 1024 * 1024 / (512 * 32);
-            uint64_t avail_units = total_units / 2;
-            memcpy(exec.ram + info_ptr + 0, &total_units, 8);
-            memcpy(exec.ram + info_ptr + 8, &avail_units, 8);
-            uint32_t spc = 32; // sectors per cluster
-            memcpy(exec.ram + info_ptr + 16, &spc, 4);
-            uint32_t bps = 512; // bytes per sector
-            memcpy(exec.ram + info_ptr + 20, &bps, 4);
-        }
-
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            uint32_t status = 0;
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            uint32_t info = 0;
-            memcpy(exec.ram + iosb_ptr + 4, &info, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 5);
-        return true;
-    }
 
     case ORD_KeRaiseIrqlToDpcLevel:
         // KIRQL KeRaiseIrqlToDpcLevel(void)
@@ -1901,79 +1894,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
 
-    case ORD_NtCreateFile: {
-        // NTSTATUS NtCreateFile(OUT PHANDLE FileHandle, ACCESS_MASK DesiredAccess,
-        //     POBJECT_ATTRIBUTES ObjectAttributes, PIO_STATUS_BLOCK IoStatusBlock,
-        //     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
-        //     ULONG CreateDisposition, ULONG CreateOptions)
-        uint32_t handle_ptr  = stack_arg(exec, 0);
-        uint32_t obj_attrs   = stack_arg(exec, 2);
-        uint32_t iosb_ptr    = stack_arg(exec, 3);
-        uint32_t create_disp = stack_arg(exec, 7); // CreateDisposition
-        uint32_t create_opts = stack_arg(exec, 8); // CreateOptions
-
-        std::string xbox_path = read_object_name(exec, obj_attrs);
-        std::string host_path = heap->translate_path(xbox_path);
-
-        // CreateDisposition: FILE_SUPERSEDE=0, FILE_OPEN=1, FILE_CREATE=2,
-        // FILE_OPEN_IF=3, FILE_OVERWRITE=4, FILE_OVERWRITE_IF=5
-        constexpr uint32_t NT_FILE_OPEN = 1;
-        constexpr uint32_t NT_FILE_OVERWRITE = 4;
-        // CreateOptions
-        constexpr uint32_t NT_FILE_DIRECTORY_FILE = 0x00000001;
-        bool open_only = (create_disp == NT_FILE_OPEN || create_disp == NT_FILE_OVERWRITE);
-        bool is_dir    = (create_opts & NT_FILE_DIRECTORY_FILE) != 0;
-
-        uint32_t h = 0;
-        uint32_t status = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
-        bool is_device_open = false;   // true if opening a volume root
-        if (!host_path.empty()) {
-            // Check if this is a bare device/volume open (path == mount base)
-            for (auto& m : heap->mounts) {
-                if (hle_detail::strnicmp_ascii(xbox_path.c_str(), m.xbox_prefix.c_str(),
-                              m.xbox_prefix.size()) == 0 &&
-                    xbox_path.size() == m.xbox_prefix.size()) {
-                    is_device_open = true;
-                    break;
-                }
-            }
-            h = heap->open_host_file(host_path);
-            if (h) {
-                status = 0; // STATUS_SUCCESS
-                fprintf(stderr, "[hle] NtCreateFile: '%s' -> handle 0x%X\n",
-                        xbox_path.c_str(), h);
-            } else if (is_device_open || is_dir || !open_only) {
-                // Device/volume open, directory operation, or create disposition.
-                h = heap->next_handle++;
-                status = 0;
-                fprintf(stderr, "[hle] NtCreateFile: '%s' -> fake handle 0x%X (%s)\n",
-                        xbox_path.c_str(), h,
-                        is_device_open ? "device" : "created");
-            } else {
-                // Mount matched, file doesn't exist, and disposition is
-                // FILE_OPEN — return not-found (e.g. xonlinedash.xbe check).
-                fprintf(stderr, "[hle] NtCreateFile: '%s' -> not found (%s) disp=%u\n",
-                        xbox_path.c_str(), host_path.c_str(), create_disp);
-            }
-        } else {
-            // No mount matched — return not-found.
-            fprintf(stderr, "[hle] NtCreateFile: '%s' -> not found (no mount)\n",
-                    xbox_path.c_str());
-        }
-
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE)
-            memcpy(exec.ram + handle_ptr, &h, 4);
-        // Write IO_STATUS_BLOCK: {Status, Information}
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            uint32_t info = (status == 0) ? 1u : 0u; // FILE_OPENED
-            memcpy(exec.ram + iosb_ptr + 4, &info, 4);
-        }
-        exec.ctx.gp[GP_EAX] = status;
-        stdcall_cleanup(exec, 9);
-        return true;
-    }
-
     case ORD_ExInitializeReadWriteLock:
         // void ExInitializeReadWriteLock(PERWLOCK ReadWriteLock)
         stdcall_cleanup(exec, 1);
@@ -1984,57 +1904,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 1);
         return true;
-
-    case ORD_NtDeviceIoControlFile: {
-        // NTSTATUS NtDeviceIoControlFile(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID,
-        //     PIO_STATUS_BLOCK, ULONG IoControlCode, PVOID InputBuffer,
-        //     ULONG InputBufferLength, PVOID OutputBuffer, ULONG OutputBufferLength)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 10);
-        return true;
-    }
-
-    case ORD_NtQueryFullAttributesFile: {
-        // NTSTATUS NtQueryFullAttributesFile(POBJECT_ATTRIBUTES ObjectAttributes,
-        //     PFILE_NETWORK_OPEN_INFORMATION FileInformation)
-        uint32_t obj_attrs = stack_arg(exec, 0);
-        uint32_t info_ptr  = stack_arg(exec, 1);
-
-        std::string xbox_path = read_object_name(exec, obj_attrs);
-        std::string host_path = heap->translate_path(xbox_path);
-
-        uint32_t status = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
-        if (!host_path.empty()) {
-            FILE* fp = fopen(host_path.c_str(), "rb");
-            if (fp) {
-                fseek(fp, 0, SEEK_END);
-                uint64_t sz = (uint64_t)ftell(fp);
-                fclose(fp);
-
-                // FILE_NETWORK_OPEN_INFORMATION: 56 bytes
-                // {CreationTime(8), LastAccessTime(8), LastWriteTime(8),
-                //  ChangeTime(8), AllocationSize(8), EndOfFile(8),
-                //  FileAttributes(4), padding(4)}
-                if (info_ptr + 56 <= GUEST_RAM_SIZE) {
-                    memset(exec.ram + info_ptr, 0, 56);
-                    uint64_t alloc_sz = (sz + 0xFFF) & ~0xFFFULL;
-                    memcpy(exec.ram + info_ptr + 32, &alloc_sz, 8);
-                    memcpy(exec.ram + info_ptr + 40, &sz, 8);
-                    uint32_t attrs = 0x80; // FILE_ATTRIBUTE_NORMAL
-                    memcpy(exec.ram + info_ptr + 48, &attrs, 4);
-                }
-                status = 0;
-                fprintf(stderr, "[hle] NtQueryFullAttributesFile: '%s' -> size=%llu\n",
-                        xbox_path.c_str(), (unsigned long long)sz);
-            } else {
-                fprintf(stderr, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n",
-                        xbox_path.c_str());
-            }
-        }
-        exec.ctx.gp[GP_EAX] = status;
-        stdcall_cleanup(exec, 2);
-        return true;
-    }
 
     case ORD_MmClaimGpuInstanceMemory: {
         // PVOID MmClaimGpuInstanceMemory(SIZE_T NumberOfBytes, PSIZE_T NumberOfPaddingBytes)
@@ -2126,13 +1995,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0;
         exec.ctx.halted = true;
         return true;
-
-    case ORD_NtFlushBuffersFile:
-        // NTSTATUS NtFlushBuffersFile(HANDLE, PIO_STATUS_BLOCK)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 2);
-        return true;
-
 
     case ORD_NtDuplicateObject: {
         // NTSTATUS NtDuplicateObject(HANDLE Source, PHANDLE Target, ULONG Options)
@@ -2465,23 +2327,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // void KiUnlockDispatcherDatabase(KIRQL) - fastcall
         return true;
 
-    case ORD_NtWriteFile: {
-        // NTSTATUS NtWriteFile(HANDLE, HANDLE, PIO_APC_ROUTINE, PVOID,
-        //     PIO_STATUS_BLOCK, PVOID, ULONG Length, PLARGE_INTEGER)
-        uint32_t iosb_ptr = stack_arg(exec, 4);
-        uint32_t length   = stack_arg(exec, 6);
-        if (iosb_ptr + 8 <= GUEST_RAM_SIZE) {
-            uint32_t status = 0;
-            memcpy(exec.ram + iosb_ptr, &status, 4);
-            memcpy(exec.ram + iosb_ptr + 4, &length, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 8);
-        return true;
-    }
-
-
-    // ---- I/O manager stubs ----
     case ORD_IoBuildSynchronousFsdRequest:
         exec.ctx.gp[GP_EAX] = 0; // NULL IRP
         stdcall_cleanup(exec, 6);
@@ -2561,36 +2406,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     // ---- Nt object manager stubs ----
-    case ORD_NtDeleteFile: {
-        // NTSTATUS NtDeleteFile(POBJECT_ATTRIBUTES)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS (pretend)
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
-    case ORD_NtFsControlFile:
-        exec.ctx.gp[GP_EAX] = 0xC0000002u; // STATUS_NOT_IMPLEMENTED
-        stdcall_cleanup(exec, 10);
-        return true;
     case ORD_NtOpenSymbolicLinkObject:
         // NTSTATUS NtOpenSymbolicLinkObject(PHANDLE, POBJECT_ATTRIBUTES)
         exec.ctx.gp[GP_EAX] = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
         stdcall_cleanup(exec, 2);
         return true;
-    case ORD_NtQueryDirectoryFile: {
-        // NTSTATUS NtQueryDirectoryFile(HANDLE, HANDLE Event, PIO_APC_ROUTINE,
-        //   PVOID, PIO_STATUS_BLOCK, PVOID, ULONG, PUNICODE_STRING, BOOLEAN)
-        // Return no more files
-        uint32_t iosb = stack_arg(exec, 4);
-        if (iosb + 8 <= GUEST_RAM_SIZE) {
-            uint32_t status = 0x80000006u; // STATUS_NO_MORE_FILES
-            uint32_t info = 0;
-            memcpy(exec.ram + iosb, &status, 4);
-            memcpy(exec.ram + iosb + 4, &info, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0x80000006u; // STATUS_NO_MORE_FILES
-        stdcall_cleanup(exec, 9);
-        return true;
-    }
     case ORD_NtQuerySymbolicLinkObject:
         exec.ctx.gp[GP_EAX] = 0xC0000008u; // STATUS_INVALID_HANDLE
         stdcall_cleanup(exec, 3);

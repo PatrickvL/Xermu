@@ -1,0 +1,634 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// hle_fs.hpp — host-backed Xbox file system for the HLE kernel.
+//
+// Resolves Xbox object names (\??\D:\..., \Device\Harddisk0\Partition1\...)
+// through symbolic links (IoCreateSymbolicLink, as XAPI creates for T:, U:
+// and Z:) to devices, and devices to host directories:
+//
+//   \Device\CdRom0                  title media (the XBE's directory), read-only
+//   \Device\Harddisk0\Partition1-5  <hdd_dir>/Partition1 .. Partition5
+//   \Device\Harddisk0\Partition0    raw disk; sectors kept in <hdd_dir>/partition0.bin
+//
+// Opening a partition itself (no path after the device name) gives a raw
+// volume handle: reads return zeros (or what was written), and a FATX boot
+// sector written to offset 0 formats the volume — its host directory is
+// emptied, as XAPI's utility drive format expects.
+//
+// The guest structures follow the Xbox kernel (ANSI names, OBJECT_STRING
+// {USHORT Length, USHORT MaximumLength, PCHAR Buffer}).
+// ---------------------------------------------------------------------------
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <chrono>
+#include <map>
+#include <string>
+#include <system_error>
+#include <unordered_map>
+#include <vector>
+
+namespace xbe {
+
+namespace fs_status {
+constexpr uint32_t SUCCESS                = 0x00000000u;
+constexpr uint32_t NO_MORE_FILES          = 0x80000006u;
+constexpr uint32_t INVALID_HANDLE         = 0xC0000008u;
+constexpr uint32_t INVALID_PARAMETER      = 0xC000000Du;
+constexpr uint32_t END_OF_FILE            = 0xC0000011u;
+constexpr uint32_t ACCESS_DENIED          = 0xC0000022u;
+constexpr uint32_t OBJECT_NAME_INVALID    = 0xC0000033u;
+constexpr uint32_t OBJECT_NAME_NOT_FOUND  = 0xC0000034u;
+constexpr uint32_t OBJECT_NAME_COLLISION  = 0xC0000035u;
+constexpr uint32_t OBJECT_PATH_NOT_FOUND  = 0xC000003Au;
+constexpr uint32_t MEDIA_WRITE_PROTECTED  = 0xC00000A2u;
+constexpr uint32_t FILE_IS_A_DIRECTORY    = 0xC00000BAu;
+constexpr uint32_t NOT_A_DIRECTORY        = 0xC0000103u;
+constexpr uint32_t DIRECTORY_NOT_EMPTY    = 0xC0000101u;
+constexpr uint32_t INVALID_DEVICE_REQUEST = 0xC0000010u;
+constexpr uint32_t NOT_IMPLEMENTED        = 0xC0000002u;
+} // namespace fs_status
+
+// Bounds-checked access to guest physical memory.
+struct GuestMem {
+    uint8_t* ram  = nullptr;
+    uint32_t size = 0;
+
+    bool ok(uint32_t addr, uint32_t len) const {
+        return addr != 0 && len <= size && addr <= size - len;
+    }
+    uint32_t rd32(uint32_t addr) const {
+        uint32_t v = 0; if (ok(addr, 4)) memcpy(&v, ram + addr, 4); return v;
+    }
+    uint16_t rd16(uint32_t addr) const {
+        uint16_t v = 0; if (ok(addr, 2)) memcpy(&v, ram + addr, 2); return v;
+    }
+    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) memcpy(ram + addr, &v, 4); }
+    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) memcpy(ram + addr, &v, 8); }
+    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) memset(ram + addr, 0, len); }
+    // OBJECT_STRING {USHORT Length; USHORT MaximumLength; PCHAR Buffer}
+    std::string object_string(uint32_t addr) const {
+        if (!ok(addr, 8)) return "";
+        uint16_t len = rd16(addr);
+        uint32_t buf = rd32(addr + 4);
+        if (!ok(buf, len)) return "";
+        return std::string(reinterpret_cast<const char*>(ram + buf), len);
+    }
+};
+
+class HleFs {
+public:
+    // Xbox retail disk layout (bytes): partition start and length.
+    struct PartitionGeometry { uint64_t start, length; };
+    static PartitionGeometry partition_geometry(int n) {
+        switch (n) {
+        case 1: return { 0xABE80000ull, 0x131E00000ull };   // E: data
+        case 2: return { 0x8CA80000ull, 0x1F400000ull };    // C: system
+        case 3: return { 0x00080000ull, 0x2EE00000ull };    // X: cache
+        case 4: return { 0x2EE80000ull, 0x2EE00000ull };    // Y: cache
+        case 5: return { 0x5DC80000ull, 0x2EE00000ull };    // Z: cache
+        default: return { 0, 0x1DD156000ull };              // whole 8 GB disk
+        }
+    }
+
+    // Default host directory for the emulated hard disk: $XERMU_HDD_DIR,
+    // else the per-user data directory.
+    static std::string default_hdd_dir() {
+        if (const char* e = getenv("XERMU_HDD_DIR"); e && *e) return e;
+#ifdef _WIN32
+        if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\xermu\\hdd";
+#else
+        if (const char* e = getenv("XDG_DATA_HOME"); e && *e) return std::string(e) + "/xermu/hdd";
+        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.local/share/xermu/hdd";
+#endif
+        return "xermu_hdd";
+    }
+
+    HleFs() = default;
+    ~HleFs() { close_all(); }
+    HleFs(const HleFs&) = delete;
+    HleFs& operator=(const HleFs&) = delete;
+    HleFs(HleFs&& o) noexcept { *this = std::move(o); }
+    HleFs& operator=(HleFs&& o) noexcept {
+        if (this != &o) {
+            close_all();
+            hdd_dir_ = std::move(o.hdd_dir_); devices_ = std::move(o.devices_);
+            links_ = std::move(o.links_); handles_ = std::move(o.handles_);
+            raw_sectors_ = std::move(o.raw_sectors_);
+            fallback_handle_ = o.fallback_handle_;
+            o.handles_.clear();
+        }
+        return *this;
+    }
+
+    // (Re)configure: title media directory and hard disk directory.
+    // Creates <hdd_dir>/Partition1..5 (an empty hdd_dir configures no
+    // devices).  Drops links and open handles.
+    void configure(const std::string& dvd_dir, const std::string& hdd_dir) {
+        close_all();
+        devices_.clear();
+        links_.clear();
+        raw_sectors_.clear();
+        hdd_dir_ = hdd_dir;
+        if (hdd_dir.empty()) return;
+        devices_.push_back({ "\\device\\cdrom0", dvd_dir, -1, true });
+        std::error_code ec;
+        for (int p = 1; p <= 5; ++p) {
+            std::string dir = hdd_dir + "/Partition" + std::to_string(p);
+            std::filesystem::create_directories(dir, ec);
+            devices_.push_back({ "\\device\\harddisk0\\partition" + std::to_string(p), dir, p, false });
+        }
+        devices_.push_back({ "\\device\\harddisk0\\partition0", "", 0, false });
+    }
+
+    const std::string& hdd_dir() const { return hdd_dir_; }
+
+    // Symbolic links: "\??\D:" → "\Device\CdRom0".  Names compare
+    // case-insensitively; a link may point into another device's directory
+    // (T: → \Device\Harddisk0\Partition1\TDATA\<title id>).
+    void create_link(const std::string& name, const std::string& target) {
+        std::string n = lower(normalize(name));
+        for (auto& l : links_) if (l.first == n) { l.second = normalize(target); return; }
+        links_.push_back({ n, normalize(target) });
+    }
+    bool delete_link(const std::string& name) {
+        std::string n = lower(normalize(name));
+        auto it = std::find_if(links_.begin(), links_.end(), [&](auto& l) { return l.first == n; });
+        if (it == links_.end()) return false;
+        links_.erase(it);
+        return true;
+    }
+
+    // ---- Name resolution ----------------------------------------------
+    struct Resolved {
+        int         device = -1;      // index into devices_, -1 = no device
+        std::string host;             // host path ("" for the raw partition0)
+        bool        volume = false;   // the device itself (no path inside it)
+    };
+
+    // Resolve an Xbox object name, relative to `root_handle` when non-zero.
+    Resolved resolve(const std::string& name, uint32_t root_handle = 0) const {
+        std::string path = normalize(name);
+        // ObDosDevicesDirectory() — (HANDLE)-3: XAPI opens "D:\..." relative to it.
+        if (root_handle == 0xFFFFFFFDu) {
+            path = "\\??\\" + path;
+            root_handle = 0;
+        }
+        if (root_handle) {
+            auto it = handles_.find(root_handle);
+            if (it == handles_.end()) return {};
+            Resolved r;
+            r.device = it->second.device;
+            r.host   = join_ci(it->second.host, path);
+            return r;
+        }
+        // Bare drive letters ("D:\foo") are the \??\ form.
+        if (path.size() >= 2 && path[1] == ':') path = "\\??\\" + path;
+        for (int depth = 0; depth < 8; ++depth) {
+            std::string lp = lower(path);
+            bool replaced = false;
+            for (auto& l : links_) {
+                if (prefix_match(lp, l.first)) {
+                    path = l.second + path.substr(l.first.size());
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) break;
+        }
+        std::string lp = lower(path);
+        for (size_t i = 0; i < devices_.size(); ++i) {
+            const Device& d = devices_[i];
+            if (!prefix_match(lp, d.nt)) continue;
+            Resolved r;
+            r.device = (int)i;
+            std::string rel = path.substr(d.nt.size());
+            while (!rel.empty() && rel[0] == '\\') rel.erase(0, 1);
+            r.volume = rel.empty() && path.size() == d.nt.size();
+            if (d.partition == 0) { r.volume = true; return r; }
+            r.host = rel.empty() ? d.host : join_ci(d.host, rel);
+            return r;
+        }
+        return {};
+    }
+
+    // ---- File handles ---------------------------------------------------
+    struct Handle {
+        int         device   = -1;
+        std::string host;             // host path
+        FILE*       fp       = nullptr;
+        bool        dir      = false;
+        bool        volume   = false; // raw partition handle
+        bool        writable = false;
+        bool        delete_on_close = false;
+        uint64_t    pos      = 0;
+        // directory enumeration
+        std::vector<std::string> entries;
+        size_t      next_entry = 0;
+        std::string mask;
+        bool        enumerated = false;
+    };
+
+    struct OpenResult { uint32_t status; uint32_t information; };
+
+    // NtCreateFile / NtOpenFile.  `disposition`: FILE_SUPERSEDE(0), OPEN(1),
+    // CREATE(2), OPEN_IF(3), OVERWRITE(4), OVERWRITE_IF(5).
+    OpenResult create(const std::string& name, uint32_t root_handle, uint32_t access,
+                      uint32_t disposition, uint32_t options, uint32_t& out_handle) {
+        using namespace fs_status;
+        constexpr uint32_t FILE_DIRECTORY_FILE     = 0x00000001;
+        constexpr uint32_t FILE_NON_DIRECTORY_FILE = 0x00000040;
+        constexpr uint32_t FILE_DELETE_ON_CLOSE    = 0x00001000;
+        constexpr uint32_t WRITE_ACCESS = 0x40000000u /*GENERIC_WRITE*/ | 0x10000000u /*GENERIC_ALL*/ |
+                                          0x0002u /*FILE_WRITE_DATA*/ | 0x0004u /*FILE_APPEND_DATA*/ |
+                                          0x00010000u /*DELETE*/;
+        enum { SUPERSEDED = 0, OPENED = 1, CREATED = 2, OVERWRITTEN = 3, DOES_NOT_EXIST = 5 };
+        out_handle = 0;
+
+        Resolved r = resolve(name, root_handle);
+        if (r.device < 0) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+        const Device& dev = devices_[r.device];
+
+        Handle h;
+        h.device = r.device;
+        h.host   = r.host;
+        if (r.volume) {
+            // Raw partition (or the title media root as a directory).
+            h.volume   = dev.partition >= 0;
+            h.dir      = dev.partition < 0;
+            h.writable = !dev.read_only;
+            out_handle = add_handle(std::move(h));
+            return { SUCCESS, OPENED };
+        }
+
+        std::error_code ec;
+        auto st = std::filesystem::status(r.host, ec);
+        bool exists = std::filesystem::exists(st);
+        bool is_dir = std::filesystem::is_directory(st);
+        bool want_dir = (options & FILE_DIRECTORY_FILE) != 0;
+        bool parent_ok = std::filesystem::is_directory(std::filesystem::path(r.host).parent_path(), ec);
+
+        uint32_t info = OPENED;
+        switch (disposition) {
+        case 1: // FILE_OPEN
+            if (!exists) return { parent_ok ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+            break;
+        case 2: // FILE_CREATE
+            if (exists) return { OBJECT_NAME_COLLISION, 4 /*FILE_EXISTS*/ };
+            info = CREATED;
+            break;
+        case 3: // FILE_OPEN_IF
+            info = exists ? OPENED : CREATED;
+            break;
+        case 4: // FILE_OVERWRITE
+            if (!exists) return { parent_ok ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+            info = OVERWRITTEN;
+            break;
+        case 0: case 5: // FILE_SUPERSEDE, FILE_OVERWRITE_IF
+            info = exists ? (disposition == 0 ? SUPERSEDED : OVERWRITTEN) : CREATED;
+            break;
+        default:
+            return { INVALID_PARAMETER, 0 };
+        }
+        if (exists && is_dir && (options & FILE_NON_DIRECTORY_FILE)) return { FILE_IS_A_DIRECTORY, 0 };
+        if (exists && !is_dir && want_dir) return { NOT_A_DIRECTORY, 0 };
+        if (exists && is_dir && info == OVERWRITTEN) return { FILE_IS_A_DIRECTORY, 0 };
+        if (info != OPENED && dev.read_only) return { MEDIA_WRITE_PROTECTED, 0 };
+        if (!exists && !parent_ok) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+
+        h.writable = !dev.read_only && (access & WRITE_ACCESS) != 0;
+        if ((exists && is_dir) || (!exists && want_dir)) {
+            if (!exists && !std::filesystem::create_directory(r.host, ec)) return { ACCESS_DENIED, 0 };
+            h.dir = true;
+        } else {
+            const char* mode = (info == OPENED) ? (h.writable ? "r+b" : "rb") : "w+b";
+            h.fp = fopen(r.host.c_str(), mode);
+            if (!h.fp && info == OPENED && h.writable) {   // read-only host file
+                h.fp = fopen(r.host.c_str(), "rb");
+                h.writable = false;
+            }
+            if (!h.fp) return { ACCESS_DENIED, 0 };
+            if (info != OPENED) h.writable = true;
+        }
+        h.delete_on_close = (options & FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
+        out_handle = add_handle(std::move(h));
+        return { SUCCESS, info };
+    }
+
+    bool is_file_handle(uint32_t handle) const { return handles_.count(handle) != 0; }
+    Handle* get(uint32_t handle) {
+        auto it = handles_.find(handle);
+        return it == handles_.end() ? nullptr : &it->second;
+    }
+
+    // NtClose.  Returns false if the handle is not a file handle.
+    bool close(uint32_t handle) {
+        auto it = handles_.find(handle);
+        if (it == handles_.end()) return false;
+        Handle& h = it->second;
+        if (h.fp) fclose(h.fp);
+        if (h.delete_on_close && !h.volume) {
+            std::error_code ec;
+            std::filesystem::remove(h.host, ec);
+        }
+        handles_.erase(it);
+        return true;
+    }
+
+    // NtReadFile.  `offset` < 0: use the current position.
+    uint32_t read(uint32_t handle, uint8_t* buf, uint32_t length, int64_t offset, uint32_t& done) {
+        using namespace fs_status;
+        done = 0;
+        Handle* h = get(handle);
+        if (!h) return INVALID_HANDLE;
+        if (h->dir) return INVALID_DEVICE_REQUEST;
+        uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
+        if (h->volume) {
+            raw_read(h->device, pos, buf, length);
+            done = length;
+        } else {
+            if (!seek(h->fp, pos)) return END_OF_FILE;
+            done = (uint32_t)fread(buf, 1, length, h->fp);
+            if (done == 0 && length > 0) return END_OF_FILE;
+        }
+        h->pos = pos + done;
+        return SUCCESS;
+    }
+
+    // NtWriteFile.  `offset` < 0: use the current position.
+    uint32_t write(uint32_t handle, const uint8_t* buf, uint32_t length, int64_t offset, uint32_t& done) {
+        using namespace fs_status;
+        done = 0;
+        Handle* h = get(handle);
+        if (!h) return INVALID_HANDLE;
+        if (h->dir) return INVALID_DEVICE_REQUEST;
+        if (!h->writable) return devices_[h->device].read_only ? MEDIA_WRITE_PROTECTED : ACCESS_DENIED;
+        uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
+        if (h->volume) {
+            raw_write(h->device, pos, buf, length);
+            done = length;
+        } else {
+            if (!seek(h->fp, pos)) return INVALID_PARAMETER;
+            done = (uint32_t)fwrite(buf, 1, length, h->fp);
+            fflush(h->fp);
+        }
+        h->pos = pos + done;
+        return SUCCESS;
+    }
+
+    uint64_t file_size(Handle& h) const {
+        if (h.volume) return partition_geometry(devices_[h.device].partition).length;
+        if (h.dir) return 0;
+        std::error_code ec;
+        uint64_t sz = std::filesystem::file_size(h.host, ec);
+        return ec ? 0 : sz;
+    }
+
+    uint32_t set_end_of_file(Handle& h, uint64_t size) {
+        if (h.dir || h.volume) return fs_status::INVALID_PARAMETER;
+        if (!h.writable) return fs_status::ACCESS_DENIED;
+        fflush(h.fp);
+        std::error_code ec;
+        std::filesystem::resize_file(h.host, size, ec);
+        return ec ? fs_status::ACCESS_DENIED : fs_status::SUCCESS;
+    }
+
+    // FileRenameInformation: `new_name` resolved like an open (root handle).
+    uint32_t rename(Handle& h, const std::string& new_name, uint32_t root, bool replace) {
+        Resolved r = resolve(new_name, root);
+        if (r.device < 0 || r.host.empty() || r.volume) return fs_status::OBJECT_PATH_NOT_FOUND;
+        if (devices_[r.device].read_only || devices_[h.device].read_only) return fs_status::MEDIA_WRITE_PROTECTED;
+        std::error_code ec;
+        if (std::filesystem::exists(r.host, ec)) {
+            if (!replace) return fs_status::OBJECT_NAME_COLLISION;
+            std::filesystem::remove(r.host, ec);
+        }
+        if (h.fp) fflush(h.fp);
+        std::filesystem::rename(h.host, r.host, ec);
+        if (ec) return fs_status::ACCESS_DENIED;
+        h.host = r.host;
+        return fs_status::SUCCESS;
+    }
+
+    uint32_t remove_path(const std::string& name, uint32_t root) {
+        Resolved r = resolve(name, root);
+        if (r.device < 0 || r.host.empty() || r.volume) return fs_status::OBJECT_PATH_NOT_FOUND;
+        if (devices_[r.device].read_only) return fs_status::MEDIA_WRITE_PROTECTED;
+        std::error_code ec;
+        if (!std::filesystem::exists(r.host, ec)) return fs_status::OBJECT_NAME_NOT_FOUND;
+        if (std::filesystem::is_directory(r.host, ec) && !std::filesystem::is_empty(r.host, ec))
+            return fs_status::DIRECTORY_NOT_EMPTY;
+        std::filesystem::remove(r.host, ec);
+        return ec ? fs_status::ACCESS_DENIED : fs_status::SUCCESS;
+    }
+
+    // Host file metadata in guest form.
+    struct Stat {
+        bool     exists = false, dir = false;
+        uint64_t size = 0;
+        uint64_t mtime = 0;  // FILETIME (100 ns since 1601)
+        uint32_t attributes = 0;
+    };
+    Stat stat_host(const std::string& host, bool read_only) const {
+        Stat s;
+        std::error_code ec;
+        auto st = std::filesystem::status(host, ec);
+        if (!std::filesystem::exists(st)) return s;
+        s.exists = true;
+        s.dir = std::filesystem::is_directory(st);
+        if (!s.dir) s.size = std::filesystem::file_size(host, ec);
+        auto t = std::filesystem::last_write_time(host, ec);
+        if (!ec) {
+            // file_time_type epoch is implementation-defined: go through
+            // system_clock (C++20 clock_cast is not available everywhere).
+            auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
+                t - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
+            int64_t unix_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                sys.time_since_epoch()).count() / 100;
+            s.mtime = (uint64_t)(unix_100ns + 116444736000000000LL);
+        }
+        s.attributes = s.dir ? 0x10u /*DIRECTORY*/ : 0x80u /*NORMAL*/;
+        if (read_only && !s.dir) s.attributes = 0x01u; // READONLY
+        return s;
+    }
+    Stat stat_handle(Handle& h) const {
+        if (h.volume) { Stat s; s.exists = true; s.size = file_size(const_cast<Handle&>(h)); return s; }
+        return stat_host(h.host, devices_[h.device].read_only);
+    }
+    bool device_read_only(int device) const { return device >= 0 && devices_[device].read_only; }
+    int  device_partition(int device) const { return device >= 0 ? devices_[device].partition : -1; }
+
+    // Next directory entry matching the mask.  Returns false at the end.
+    bool next_dir_entry(Handle& h, const std::string& mask, bool restart, std::string& name, Stat& st) {
+        if (restart || !h.enumerated) {
+            h.entries.clear();
+            std::error_code ec;
+            for (const auto& e : std::filesystem::directory_iterator(h.host, ec))
+                h.entries.push_back(e.path().filename().string());
+            std::sort(h.entries.begin(), h.entries.end());
+            h.next_entry = 0;
+            h.enumerated = true;
+            h.mask = mask.empty() ? "*" : mask;
+        }
+        while (h.next_entry < h.entries.size()) {
+            const std::string& n = h.entries[h.next_entry++];
+            if (!wildcard_match(h.mask, n)) continue;
+            name = n;
+            st = stat_host(h.host + "/" + n, devices_[h.device].read_only);
+            return true;
+        }
+        return false;
+    }
+
+    // Case-insensitive '*' / '?' match (Xbox masks; "*.*" matches all).
+    static bool wildcard_match(const std::string& mask, const std::string& name) {
+        if (mask == "*" || mask == "*.*") return true;
+        size_t m = 0, n = 0, star = std::string::npos, back = 0;
+        while (n < name.size()) {
+            if (m < mask.size() && (mask[m] == '?' || tolower((unsigned char)mask[m]) == tolower((unsigned char)name[n]))) {
+                ++m; ++n;
+            } else if (m < mask.size() && mask[m] == '*') {
+                star = m++; back = n;
+            } else if (star != std::string::npos) {
+                m = star + 1; n = ++back;
+            } else {
+                return false;
+            }
+        }
+        while (m < mask.size() && mask[m] == '*') ++m;
+        return m == mask.size();
+    }
+
+    // Join an Xbox-relative path ('\' separated) onto a host directory.
+    // Xbox file systems ignore case, host file systems may not: when the
+    // exact path does not exist, match each component case-insensitively.
+    // Components that match nothing keep the guest's spelling (a file
+    // about to be created).
+    static std::string join_ci(const std::string& dir, const std::string& rel_in) {
+        std::string rel = rel_in;
+        for (auto& c : rel) if (c == '\\') c = '/';
+        while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
+        if (rel.empty()) return dir;
+        std::error_code ec;
+        std::string exact = dir + "/" + rel;
+        if (std::filesystem::exists(exact, ec)) return exact;
+        std::string cur = dir;
+        size_t pos = 0;
+        while (pos <= rel.size()) {
+            size_t end = rel.find('/', pos);
+            if (end == std::string::npos) end = rel.size();
+            std::string comp = rel.substr(pos, end - pos);
+            pos = end + 1;
+            if (comp.empty() || comp == ".") continue;
+            std::string next = cur + "/" + comp;
+            if (!std::filesystem::exists(next, ec)) {
+                for (const auto& e : std::filesystem::directory_iterator(cur, ec)) {
+                    std::string n = e.path().filename().string();
+                    if (n.size() == comp.size() && lower(n) == lower(comp)) { next = cur + "/" + n; break; }
+                }
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
+private:
+    struct Device {
+        std::string nt;        // lower-case NT device name
+        std::string host;      // host directory ("" for the raw disk)
+        int         partition; // -1 = title media, 0 = raw disk, 1-5
+        bool        read_only;
+    };
+
+    static std::string lower(std::string s) {
+        for (auto& c : s) c = (char)tolower((unsigned char)c);
+        return s;
+    }
+    static std::string normalize(std::string s) {
+        for (auto& c : s) if (c == '/') c = '\\';
+        while (s.size() > 1 && s.back() == '\\') s.pop_back();
+        return s;
+    }
+    // `path` starts with `prefix` and ends there or at a separator.
+    static bool prefix_match(const std::string& path, const std::string& prefix) {
+        if (path.compare(0, prefix.size(), prefix) != 0) return false;
+        return path.size() == prefix.size() || path[prefix.size()] == '\\';
+    }
+    static bool seek(FILE* fp, uint64_t pos) {
+#ifdef _WIN32
+        return _fseeki64(fp, (long long)pos, SEEK_SET) == 0;
+#else
+        return fseeko(fp, (off_t)pos, SEEK_SET) == 0;
+#endif
+    }
+
+    uint32_t add_handle(Handle&& h) {
+        uint32_t id = fallback_handle_;
+        fallback_handle_ += 4;
+        handles_[id] = std::move(h);
+        return id;
+    }
+
+    void close_all() {
+        for (auto& [id, h] : handles_) if (h.fp) fclose(h.fp);
+        handles_.clear();
+    }
+
+    // Raw sectors: partition0 persists in <hdd_dir>/partition0.bin (the
+    // cache partition table lives there); the other partitions keep what
+    // was written in memory for the session.
+    void raw_read(int device, uint64_t pos, uint8_t* buf, uint32_t len) {
+        memset(buf, 0, len);
+        int part = devices_[device].partition;
+        if (part == 0) {
+            if (FILE* f = fopen((hdd_dir_ + "/partition0.bin").c_str(), "rb")) {
+                if (seek(f, pos)) { size_t n = fread(buf, 1, len, f); (void)n; }
+                fclose(f);
+            }
+            return;
+        }
+        auto& m = raw_sectors_[part];
+        for (uint32_t i = 0; i < len; ++i) {
+            auto it = m.find((pos + i) & ~511ull);
+            if (it != m.end()) buf[i] = it->second[(pos + i) & 511];
+        }
+    }
+    void raw_write(int device, uint64_t pos, const uint8_t* buf, uint32_t len) {
+        int part = devices_[device].partition;
+        if (part == 0) {
+            std::string p = hdd_dir_ + "/partition0.bin";
+            FILE* f = fopen(p.c_str(), "r+b");
+            if (!f) f = fopen(p.c_str(), "w+b");
+            if (f) { if (seek(f, pos)) fwrite(buf, 1, len, f); fclose(f); }
+            return;
+        }
+        // A FATX boot sector at offset 0 formats the volume.
+        if (pos == 0 && len >= 4 && memcmp(buf, "FATX", 4) == 0) {
+            std::error_code ec;
+            for (const auto& e : std::filesystem::directory_iterator(devices_[device].host, ec))
+                std::filesystem::remove_all(e.path(), ec);
+            raw_sectors_[part].clear();
+        }
+        auto& m = raw_sectors_[part];
+        for (uint32_t i = 0; i < len; ++i) {
+            auto& sec = m[(pos + i) & ~511ull];
+            if (sec.empty()) sec.assign(512, 0);
+            sec[(pos + i) & 511] = buf[i];
+        }
+    }
+
+    // File handles use a range of their own, apart from the kernel's other
+    // (event, thread) handles.
+    uint32_t fallback_handle_ = 0x10000;
+    std::string hdd_dir_;
+    std::vector<Device> devices_;
+    std::vector<std::pair<std::string, std::string>> links_;
+    std::unordered_map<uint32_t, Handle> handles_;
+    std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
+};
+
+} // namespace xbe

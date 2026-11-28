@@ -39,6 +39,7 @@ struct BootConfig {
     std::string rc4_key_path;      // 16-byte RC4 key file for 2BL decryption
     std::string inner_key_path;    // 16-byte inner RC4 key (restores NOP-filled key)
     std::string dump_kernel_path;  // output path for dumped kernel image
+    std::string hdd_dir;           // HLE hard disk directory ("" = HleFs::default_hdd_dir())
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -262,6 +263,33 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 }
 
 // ---------------------------------------------------------------------------
+// setup_hle_fs — devices and base drive letters for the HLE file system.
+// ---------------------------------------------------------------------------
+inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
+    std::string media_dir = xbe_dir;
+    if (!cfg.xiso_path.empty()) {
+        size_t sep = cfg.xiso_path.find_last_of("/\\");
+        media_dir = (sep != std::string::npos) ? cfg.xiso_path.substr(0, sep) : ".";
+    }
+    std::string hdd = cfg.hdd_dir.empty() ? xbe::HleFs::default_hdd_dir() : cfg.hdd_dir;
+    auto& fs = sys.hle_heap.fs;
+    fs.configure(media_dir, hdd);
+    fs.create_link("\\??\\D:", "\\Device\\CdRom0");
+    fs.create_link("\\??\\CdRom0:", "\\Device\\CdRom0");
+    fs.create_link("CDROM0:", "\\Device\\CdRom0");
+    fs.create_link("\\??\\E:", "\\Device\\Harddisk0\\Partition1");
+    // The dashboard runs from C: and finds xodash/ on Y:; titles see the
+    // system and cache partitions there.
+    std::error_code ec;
+    bool dashboard = std::filesystem::exists(xbe_dir + "/xboxdashdata.185ead00", ec) ||
+                     cfg.xbe_path.find("xboxdash.xbe") != std::string::npos;
+    fs.create_link("\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
+    fs.create_link("\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
+                                     ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
+    fprintf(stderr, "[boot] HLE file system: D: = %s, hard disk = %s\n", media_dir.c_str(), hdd.c_str());
+}
+
+// ---------------------------------------------------------------------------
 // boot_hle — load an XBE and set up HLE stubs.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
@@ -318,49 +346,11 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
     const std::string& xbe_dir = sys.hle_heap.xbe_directory;
 
-    // ---- Xbox partition / device mounts ----
-    // These mirror the real kernel's IoCreateSymbolicLink calls that the
-    // kernel does during Phase1Initialization.
-
-    // D: = DVD-ROM (title media).  Override with XISO directory if given.
-    if (!cfg.xiso_path.empty()) {
-        size_t sep = cfg.xiso_path.find_last_of("/\\");
-        std::string xiso_dir = (sep != std::string::npos)
-            ? cfg.xiso_path.substr(0, sep) : ".";
-        sys.hle_heap.mount_drive("\\??\\D:", "D", xiso_dir);
-        sys.hle_heap.mount_device("\\Device\\CdRom0", xiso_dir);
-    } else {
-        sys.hle_heap.mount_drive("\\??\\D:", "D", xbe_dir);
-    }
-
-    // C: = system data partition (Partition2)
-    sys.hle_heap.mount_drive("\\??\\C:", "C", xbe_dir);
-    sys.hle_heap.mount_device("\\Device\\Harddisk0\\partition2", xbe_dir);
-    sys.hle_heap.mount_device("\\Device\\Harddisk0\\Partition2", xbe_dir);
-
-    // E: = title persistent data (Partition1)
-    // The dashboard opens \Device\Harddisk0\partition1\ during boot.
-    std::string part1_dir = xbe_dir + "/TDATA";
-    std::error_code mkdir_ec;
-    std::filesystem::create_directory(part1_dir, mkdir_ec);
-    sys.hle_heap.mount_drive("\\??\\E:", "E", part1_dir);
-    sys.hle_heap.mount_device("\\Device\\Harddisk0\\partition1", part1_dir);
-    sys.hle_heap.mount_device("\\Device\\Harddisk0\\Partition1", part1_dir);
-
-    // T: = title persistent data (Partition1 in practice)
-    sys.hle_heap.mount_drive("\\??\\T:", "T", xbe_dir);
-
-    // Y: = system cache partition (Partition3).
-    // Map to the XBE directory so xodash/ (Xbox Live update dash) is found.
-    // On a real Xbox the online update is cached here from Xbox Live.
-    sys.hle_heap.mount_drive("\\??\\Y:", "Y", xbe_dir);
-
-    // Z: = title utility cache partition
-    sys.hle_heap.mount_drive("\\??\\Z:", "Z", xbe_dir);
-
-    // CDROM0: device path (used by HalReadSMCTrayState / NtCreateFile)
-    sys.hle_heap.mount_device("CDROM0:", xbe_dir);
-    sys.hle_heap.mount_device("\\Device\\CdRom0", xbe_dir);
+    // ---- Xbox devices and drive letters ----
+    // D: is the title media (the XBE's directory, or an XISO's), the
+    // hard disk partitions live under cfg.hdd_dir.  XAPI links T:, U: and
+    // Z: itself (IoCreateSymbolicLink) when the title starts.
+    setup_hle_fs(sys, cfg, xbe_dir);
 
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_user    = &sys.hle_heap;
@@ -814,13 +804,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.reset();
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
 
-    if (!cfg.xiso_path.empty()) {
-        size_t sep = cfg.xiso_path.find_last_of("/\\");
-        std::string xiso_dir = (sep != std::string::npos)
-            ? cfg.xiso_path.substr(0, sep) : ".";
-        sys.hle_heap.mounts.push_back({"\\??\\D:", xiso_dir});
-        sys.hle_heap.mounts.push_back({"\\Device\\CdRom0", xiso_dir});
-    }
+    setup_hle_fs(sys, cfg, sys.hle_heap.xbe_directory);
 
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_user    = &sys.hle_heap;
@@ -872,6 +856,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             // Spawned threads inherit thread 0's FS_BASE so FS-relative
             // accesses (KPCR.CurrentThread, TlsData, etc.) see the same data.
             uint32_t fs = sys.threads.empty() ? 0x00D0'0000u : sys.threads[0].fs_base;
+
 
             ThreadSlot slot;
             memset(slot.gp, 0, sizeof(slot.gp));
