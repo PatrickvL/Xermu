@@ -638,10 +638,7 @@ endif()
 # platform: list them here with the reason (assembly tests also run as
 # <name>_handlers and <name>_generic).  CI excludes them with
 # `ctest -LE known-failure`; remove an entry once its test passes.
-#   pcrtc        the vblank interrupt (test 5) never reaches the ISR; the
-#                test used to pass by accident (test_runner gave up resuming
-#                the polling loop after 1000 yields and read EAX = 0)
-set(XERMU_KNOWN_FAILING_TESTS pcrtc pcrtc_handlers)
+set(XERMU_KNOWN_FAILING_TESTS)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)

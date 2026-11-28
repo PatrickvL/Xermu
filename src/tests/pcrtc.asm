@@ -6,7 +6,7 @@
 ;   2. Enable PCRTC vblank interrupt + PMC master enable
 ;   3. Wait for vblank — PCRTC_INTR_0 bit 0 becomes set
 ;   4. Clear vblank by writing 1 to PCRTC_INTR_0 (W1C)
-;   5. Vblank IRQ delivered to PIC (IRQ 1 → vector), ISR runs
+;   5. Vblank IRQ delivered to PIC (IRQ 3, the NV2A line → vector 0x43), ISR runs
 ; ===========================================================================
 
 %include "harness.inc"
@@ -35,19 +35,20 @@ section .text
 org 0x1000
 
 start:
+    cli                 ; tests 1-4 poll; test 5 enables interrupts
     lidt [idt_desc]
 
     ; ---- Program master PIC: remap to 0x40 ----
     mov al, 0x11
     out 0x20, al
-    mov al, 0x40        ; IRQ 0 → vec 0x40, IRQ 1 → vec 0x41
+    mov al, 0x40        ; IRQ n → vec 0x40 + n (the NV2A is IRQ 3 → 0x43)
     out 0x21, al
     mov al, 0x04
     out 0x21, al
     mov al, 0x01
     out 0x21, al
-    ; Unmask IRQ 0 and IRQ 1 (bits 0,1 = 0, rest masked).
-    mov al, 0xFC
+    ; Unmask IRQ 3 only (the NV2A), so the PIT cannot interrupt.
+    mov al, 0xF7
     out 0x21, al
 
     ; ================================================================
@@ -94,9 +95,9 @@ start:
 
     ; ================================================================
     ; Test 5: Vblank IRQ delivered as hardware interrupt.
-    ;         IRQ 1 → PIC vector 0x41.
+    ;         IRQ 3 → PIC vector 0x43.
     ; ================================================================
-    BUILD_IDT_ENTRY 0x41, vblank_isr
+    BUILD_IDT_ENTRY 0x43, vblank_isr
     mov dword [vblank_flag], 0
 
     ; Re-enable vblank and unmask interrupts.
@@ -118,6 +119,7 @@ start:
     ; Verify ISR ran.
     ASSERT_EQ_MEM vblank_flag, 0xBEEFBEEF
 
+    cli                 ; else the next vblank wakes PASS's HLT, which falls into vblank_isr
     PASS
 
 ; ---------------------------------------------------------------------------
