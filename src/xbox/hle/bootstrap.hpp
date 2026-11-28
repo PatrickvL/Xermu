@@ -404,13 +404,17 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
              sys.xbe_info.entry_point, sys.xbe_info.num_sections);
     say(msg);
 
-    // Stack at 11 MB (above HLE stubs + XBE image)
-    constexpr uint32_t STACK_TOP = 0x00B0'0000u;
+    // Memory layout above the XBE image, its HLE stubs and kernel data:
+    // the main thread's stack (1 MB area, top at 11 MB at least), its KPCR
+    // (at 13 MB at least) and the heap (from 16 MB at least).  Large images
+    // (Gauntlet Dark Legacy: about 12 MB) push all three up.
+    const uint32_t image_end = (xbe::KDATA_BASE + xbe::KDATA_SIZE + 0xFFFFu) & ~0xFFFFu;
+    const uint32_t STACK_TOP = std::max<uint32_t>(0x00B0'0000u, image_end + 0x10'0000u);
+    const uint32_t FS_BASE   = std::max<uint32_t>(0x00D0'0000u, STACK_TOP + 0x1'0000u);
+    const uint32_t HEAP_BASE = std::max<uint32_t>(0x0100'0000u, (FS_BASE + 0x2000u + 0xFFFFu) & ~0xFFFFu);
     constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
     sys.exec->ctx.eflags = 0x0000'0202;
 
-    // KPCR at 13 MB
-    constexpr uint32_t FS_BASE = 0x00D0'0000u;
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
     {
@@ -423,7 +427,13 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // Write HLE stubs and install handler.
     xbe::write_hle_stubs(sys.exec->ram);
-    sys.hle_heap.reset();
+    sys.hle_heap.reset(HEAP_BASE);
+    // The low memory the boot does not use goes to the allocator too
+    // (retail RAM ends at 64 MB): between the image and the main stack
+    // area, and between the main stack and the main KPCR, and after it.
+    if (image_end < STACK_TOP - 0x10'0000u) sys.hle_heap.add_free(image_end, STACK_TOP - 0x10'0000u);
+    sys.hle_heap.add_free(STACK_TOP, FS_BASE);
+    sys.hle_heap.add_free(FS_BASE + 0x2000u, HEAP_BASE);
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
     const std::string& xbe_dir = sys.hle_heap.xbe_directory;
 

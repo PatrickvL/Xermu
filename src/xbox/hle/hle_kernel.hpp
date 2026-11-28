@@ -14,6 +14,7 @@
 #include <cstring>
 #include <cstdio>
 #include <deque>
+#include <map>
 #include <vector>
 #include <string>
 #include <sys/stat.h>
@@ -618,18 +619,74 @@ struct XbeHeap {
         return nullptr;
     }
 
-    XbeHeap() : next_alloc(0x01000000u), limit(GUEST_RAM_SIZE), next_handle(0x100) {}
+    // Retail Xbox RAM: titles derive physical addresses with a 64 MB mask, so
+    // memory handed out above it aliases low memory (Smashing Drive wrote
+    // its textures over its own code).
+    static constexpr uint32_t RETAIL_RAM = 0x04000000u;
 
+    XbeHeap() : next_alloc(0x01000000u), limit(RETAIL_RAM), next_handle(0x100) {}
+
+    // First fit from the freed blocks, else from the top.  Blocks are kept
+    // in 16-byte units; `align` must be a power of two.
     uint32_t alloc(uint32_t size, uint32_t align = 0x1000) {
-        uint32_t base = (next_alloc + align - 1) & ~(align - 1);
-        if (base + size > limit) return 0;
-        next_alloc = base + size;
+        if (align < 16) align = 16;
+        uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
+        uint32_t base = 0;
+        for (auto it = free_blocks.begin(); it != free_blocks.end(); ++it) {
+            uint32_t a = it->first, end = it->first + it->second;
+            uint32_t b = (a + align - 1) & ~(align - 1);
+            if (b < a || b + block > end) continue;
+            free_blocks.erase(it);
+            if (b > a) free_blocks[a] = b - a;                       // leading gap
+            if (b + block < end) free_blocks[b + block] = end - (b + block);  // tail
+            base = b;
+            break;
+        }
+        if (!base) {
+            base = (next_alloc + align - 1) & ~(align - 1);
+            if (base < next_alloc || base + block > limit) return 0;
+            if (base > next_alloc) free_blocks[next_alloc] = base - next_alloc;
+            next_alloc = base + block;
+        }
         alloc_sizes[base] = size;
+        block_sizes[base] = block;
         return base;
     }
+
+    // Hand a free range of low memory (below the heap's start) to the
+    // allocator.
+    void add_free(uint32_t begin, uint32_t end) {
+        begin = (begin + 15u) & ~15u;
+        if (end > begin) free_blocks[begin] = end - begin;
+    }
+
+    // Return an allocation to the free blocks (merging neighbours; the top
+    // block lowers the bump pointer).  Unknown addresses are ignored.
+    // Returns the size of the block freed, 0 if none.
+    uint32_t free(uint32_t addr) {
+        if (addr >= 0xF0000000u) addr -= 0xF0000000u;
+        else if (addr >= 0x80000000u) addr -= 0x80000000u;
+        auto it = block_sizes.find(addr);
+        if (it == block_sizes.end()) return 0;
+        uint32_t a = addr, size = it->second, freed = size;
+        block_sizes.erase(it);
+        alloc_sizes.erase(addr);
+        auto next = free_blocks.find(a + size);
+        if (next != free_blocks.end()) { size += next->second; free_blocks.erase(next); }
+        auto prev = free_blocks.lower_bound(a);
+        if (prev != free_blocks.begin()) {
+            --prev;
+            if (prev->first + prev->second == a) { a = prev->first; size += prev->second; free_blocks.erase(prev); }
+        }
+        if (a + size == next_alloc) next_alloc = a;
+        else free_blocks[a] = size;
+        return freed;
+    }
     // Requested sizes of the allocations above, for MmQueryAllocationSize
-    // and ExQueryPoolBlockSize.  The allocator never frees.
+    // and ExQueryPoolBlockSize, and their block sizes.
     std::unordered_map<uint32_t, uint32_t> alloc_sizes;
+    std::unordered_map<uint32_t, uint32_t> block_sizes;
+    std::map<uint32_t, uint32_t> free_blocks;           // address -> size
     // Size of the allocation (or NtAllocateVirtualMemory region) at `base`,
     // which may be given through the 0x80000000 / 0xF0000000 RAM aliases; 0
     // if unknown.
@@ -653,7 +710,7 @@ struct XbeHeap {
     XbeHeap(XbeHeap&&) = default;
     XbeHeap& operator=(XbeHeap&&) = default;
 
-    void reset() {
+    void reset(uint32_t heap_base = 0x01000000u) {
         fs.configure("", "");
         vm_regions.clear();
         pending_threads.clear();
@@ -667,8 +724,11 @@ struct XbeHeap {
         wait_retry = sync_progress = false;
         wake_fs = 0;
         xbe_directory.clear();
-        next_alloc = 0x01000000u;
-        limit = GUEST_RAM_SIZE;
+        next_alloc = heap_base;
+        limit = RETAIL_RAM;
+        alloc_sizes.clear();
+        block_sizes.clear();
+        free_blocks.clear();
         next_handle = 0x100;
     }
 };
@@ -1461,7 +1521,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ExFreePool:
     case ORD_MmFreeContiguousMemory:
-        // Leak: don't track frees in the bump allocator
+        heap->free(stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
 
@@ -1542,6 +1602,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             if (base_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + base_ptr, &b, 4);
             if (size_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + size_ptr, &sz, 4);
             regions.erase(it);
+            heap->free(b);
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
@@ -2433,8 +2494,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_MmFreeSystemMemory:
-        // ULONG MmFreeSystemMemory(PVOID, SIZE_T)
-        exec.ctx.gp[GP_EAX] = 0;
+        // ULONG MmFreeSystemMemory(PVOID, SIZE_T): pages freed
+        exec.ctx.gp[GP_EAX] = heap->free(stack_arg(exec, 0)) / 0x1000;
         stdcall_cleanup(exec, 2);
         return true;
 
