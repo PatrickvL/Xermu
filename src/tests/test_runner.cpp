@@ -80,7 +80,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -104,6 +104,7 @@ int main(int argc, char** argv) {
     bool report_time = false;
     uint64_t max_steps = 10'000'000;
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
+    uint32_t ram_mb = 0;       // Xbox modes: guest RAM (64/128/256 MB; 0 = default)
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -118,6 +119,9 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--run-steps") == 0 && argi + 1 < argc) {
             max_run_iters = atoi(argv[argi + 1]);  // XBE mode: run_step calls
+            argi += 2;
+        } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
+            ram_mb = (uint32_t)atoi(argv[argi + 1]);
             argi += 2;
         } else if (strcmp(argv[argi], "--time") == 0) {
             report_time = true;   // print the run time (benchmarks)
@@ -184,6 +188,7 @@ int main(int argc, char** argv) {
     // ---- LLE boot mode (uses shared bootstrap) ----
     if (bios_mode) {
         xbox::BootConfig cfg;
+        cfg.options.ram_size = ram_mb << 20;
         cfg.bios_path = bios_path;
         if (mcpx_path) cfg.mcpx_path = mcpx_path;
         if (rc4_key_path) cfg.rc4_key_path = rc4_key_path;
@@ -269,6 +274,7 @@ int main(int argc, char** argv) {
     // ---- nboxkrnl boot mode ----
     if (nboxkrnl_mode && argi < argc) {
         xbox::BootConfig cfg;
+        cfg.options.ram_size = ram_mb << 20;
         cfg.kernel_path = nboxkrnl_path;
         cfg.xbe_path = argv[argi];
 
@@ -318,6 +324,7 @@ int main(int argc, char** argv) {
     // ---- LLE-kernel mode (xboxkrnl.exe + XBE) ----
     if (kernel_path && argi < argc) {
         xbox::BootConfig cfg;
+        cfg.options.ram_size = ram_mb << 20;
         cfg.kernel_path = kernel_path;
         cfg.xbe_path = argv[argi];
 
@@ -345,6 +352,7 @@ int main(int argc, char** argv) {
             (strcmp(arg + len - 4, ".xbe") == 0 || strcmp(arg + len - 4, ".XBE") == 0));
         if (looks_xbe) {
             xbox::BootConfig cfg;
+            cfg.options.ram_size = ram_mb << 20;
             cfg.xbe_path = arg;
             // Scan data/ for nboxkrnl, BIOS, keys, etc.
             xbox::scan_boot_files(cfg, "data");
@@ -416,6 +424,7 @@ int main(int argc, char** argv) {
     bool is_xbe = (file_size >= 4 && memcmp(buf.data(), "XBEH", 4) == 0);
     if (is_xbe && xbox_mode) {
         xbox::BootConfig cfg;
+        cfg.options.ram_size = ram_mb << 20;
         cfg.xbe_path = bin_path;
 
         xbox::XboxSystem sys;

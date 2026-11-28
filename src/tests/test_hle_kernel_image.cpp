@@ -34,7 +34,7 @@ static void test_image(MemoryMode mode) {
     const uint32_t pa = kernel_image_pa(exec->ram_size);
     CHECK(exec->set_unpaged_overlay(KIMAGE_VA, KIMAGE_SIZE, pa));
     if (!exec->init()) { CHECK(!"init"); return; }
-    install_hle_kernel(exec->ram, pa, 0x20000);
+    install_hle_kernel(exec->ram, exec->ram_size, pa, 0x20000);
     write_kernel_image(exec->ram);
     watch_kernel_image(*exec);
 

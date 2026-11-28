@@ -176,9 +176,9 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t load_pa = image_base - KERNEL_VA_OFFSET;
     uint32_t end_pa  = load_pa + image_size;
 
-    if (end_pa > GUEST_RAM_SIZE) {
+    if (end_pa > exec.ram_size) {
         xlog::print(xlog::Level::error, "[nboxkrnl] image too large: PA 0x%08X + 0x%08X > 0x%08X\n",
-                load_pa, image_size, GUEST_RAM_SIZE);
+                load_pa, image_size, exec.ram_size);
         free(file_buf); return 0;
     }
 
@@ -208,7 +208,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
 
         // Destination PA.
         uint32_t dest_pa = load_pa + va;
-        if (dest_pa + vsize > GUEST_RAM_SIZE) continue;
+        if (dest_pa + vsize > exec.ram_size) continue;
 
         uint32_t copy_size = (rsize < vsize) ? rsize : vsize;
         if (roff + copy_size > (uint32_t)file_size) {

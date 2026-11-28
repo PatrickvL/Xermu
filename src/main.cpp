@@ -526,14 +526,6 @@ static void SDLCALL dialog_callback(void* userdata, const char* const* filelist,
     }
 }
 
-static void set_env(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    setenv(name, value, 1);
-#endif
-}
-
 // Host audio (the AudioSink): apply Settings::audio_device / audio_volume /
 // audio_muted.  Called at startup and whenever they change.  The sink is an
 // SDL audio stream on the chosen device (reopened when it changes); volume
@@ -688,12 +680,12 @@ struct App {
         SDL_SetWindowTitle(window, "Xermu");
     }
 
-    // Settings that apply when the machine is created.
-    void apply_system_settings() {
-        if (!device_threads_env)
-            set_env("XERMU_DEVICE_THREADS", settings.device_threads ? "1" : "0");
+    // Settings that apply when the machine is created (XERMU_DEVICE_THREADS
+    // in the environment overrides the device-threads setting).
+    void apply_system_settings(xbox::BootConfig& cfg) const {
+        if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
         if (frontend::ram_size_supported(settings.ram_mb))
-            sys.exec->ram_size = uint32_t(settings.ram_mb) << 20;
+            cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
     }
 
     void start_emu() {
@@ -714,8 +706,8 @@ struct App {
 
     bool boot(const Launch& l) {
         stop_title();
-        apply_system_settings();
         xbox::BootConfig cfg = l.cfg;
+        apply_system_settings(cfg);
         auto log_fn = [&](const char* msg) { log(msg); };
         bool ok = false;
         switch (l.kind) {

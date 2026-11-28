@@ -20,6 +20,7 @@
 #include "acpi.hpp"
 #include "device_events.hpp"
 #include "cpu/executor.hpp"
+#include <algorithm>
 #include <cstring>
 
 namespace xbox {
@@ -29,7 +30,26 @@ struct XboxOptions {
     // on the CPU thread, deterministically.  XERMU_DEVICE_THREADS=0 in the
     // environment makes false the default.
     bool device_threads = device_threads_from_env();
+    // Guest RAM: 64, 128 or 256 MB (0 = the executor's ram_size as it is,
+    // GUEST_RAM_SIZE by default).  Applied by the boot functions before the
+    // machine is built (apply_ram_size).
+    uint32_t ram_size = 0;
 };
+
+// The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
+// kits) and 256 MB (upgraded units).
+inline bool xbox_ram_size_valid(uint32_t bytes) {
+    return bytes == (64u << 20) || bytes == (128u << 20) || bytes == (256u << 20);
+}
+
+// Size the executor's RAM as `opts` asks; before Executor::init.  False
+// for an unsupported size.
+inline bool apply_ram_size(Executor& exec, const XboxOptions& opts) {
+    if (!opts.ram_size) return true;
+    if (!xbox_ram_size_valid(opts.ram_size) || opts.ram_size > MAX_GUEST_RAM_SIZE) return false;
+    exec.ram_size = opts.ram_size;
+    return true;
+}
 
 struct XboxHardware {
     // Declared first, destroyed last: device threads (in the devices below)
@@ -390,10 +410,14 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.init(&hw->mmio);
 
     hw->ram = exec.ram;
-    hw->ram_size = GUEST_RAM_SIZE;
+    hw->ram_size = exec.ram_size;
 
-    hw->mmio.add(RAM_MIRROR_BASE, RAM_MIRROR_SIZE,
-                 ram_mirror_read, ram_mirror_write, exec.ram);
+    // The RAM mirror, where it does not overlap RAM (256 MB of RAM covers
+    // its first half).
+    if (const uint32_t mirror_lo = std::max(RAM_MIRROR_BASE, exec.ram_size);
+        mirror_lo < RAM_MIRROR_BASE + RAM_MIRROR_SIZE)
+        hw->mmio.add(mirror_lo, RAM_MIRROR_BASE + RAM_MIRROR_SIZE - mirror_lo,
+                     ram_mirror_read, ram_mirror_write, exec.ram);
     hw->mmio.add(FLASH_BASE, FLASH_SIZE,
                  flash_read, flash_write, &hw->flash);
     hw->mmio.add(NV2A_BASE, NV2A_SIZE,
@@ -437,7 +461,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                  apu_read, apu_write, &hw->apu);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
     hw->apu.ram          = exec.ram;
-    hw->apu.ram_size     = GUEST_RAM_SIZE;
+    hw->apu.ram_size     = exec.ram_size;
     hw->apu.irq_callback = apu_irq_callback;
     hw->apu.irq_user     = &hw->pic;
     // Frames on the APU thread (or the CPU thread), results through the
@@ -445,7 +469,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
     // ACI: bus-master DMA from guest RAM, PCI INTA# -> PIC IRQ 6.
     hw->ac97.ram          = exec.ram;
-    hw->ac97.ram_size     = GUEST_RAM_SIZE;
+    hw->ac97.ram_size     = exec.ram_size;
     hw->ac97.irq_callback = ac97_irq_callback;
     hw->ac97.irq_user     = &hw->pic;
     hw->mmio.add(ACI_BASE, ACI_SIZE,
@@ -454,7 +478,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {
         u->ram = exec.ram;
-        u->ram_size = GUEST_RAM_SIZE;
+        u->ram_size = exec.ram_size;
         u->irq_user = &hw->pic;
     }
     hw->usb0.irq_callback = usb0_irq_callback;

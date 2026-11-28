@@ -492,7 +492,7 @@ struct Nv2aState {
     uint32_t dma_object_base(uint32_t inst_off) const {
         uint32_t flags = pramin_read32(inst_off);
         uint32_t frame = pramin_read32(inst_off + 8);
-        return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFF)) & 0x07FFFFFFu;
+        return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFF)) & 0x0FFFFFFFu;   // up to 256 MB of RAM
     }
 
     // Base address of the DMA object a method parameter names: an object
@@ -603,7 +603,7 @@ struct Nv2aState {
         case 0x75C:  // BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70)
             // D3D's fences poll the semaphore in memory.
             if (semaphore_ctx != 0)
-                write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x07FFFFFFu, param);
+                write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x0FFFFFFFu, param);
             return true;
         default:
             if (inert) *inert = true;

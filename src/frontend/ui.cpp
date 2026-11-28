@@ -133,8 +133,8 @@ void tab_general(UiState& ui) {
         if (ImGui::RadioButton(label, s.ram_mb == mb)) { s.ram_mb = mb; ui.act.settings_changed = true; }
         ImGui::EndDisabled();
     }
-    help_marker("64 and 256 MB are not supported yet: the HLE kernel and the devices assume the "
-                "128 MB devkit layout.  Applies when a title starts.");
+    help_marker("64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as an upgraded "
+                "unit (titles flagged for 64 MB still see 64 MB).  Applies when a title starts.");
 
     ImGui::SetNextItemWidth(160);
     const char* scales[] = {"1x (native)", "2x", "3x", "4x"};

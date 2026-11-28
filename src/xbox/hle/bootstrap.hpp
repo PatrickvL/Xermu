@@ -44,6 +44,7 @@ struct BootConfig {
     std::string inner_key_path;    // 16-byte inner RC4 key (restores NOP-filled key)
     std::string dump_kernel_path;  // output path for dumped kernel image
     std::string hdd_dir;           // HLE hard disk directory ("" = HleFs::default_hdd_dir())
+    XboxOptions options;           // machine options (RAM size, device threads)
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -293,8 +294,8 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 // TLS data size the kernel reserves for the title's threads (as the real
 // kernel computes it for the main thread from the XBE TLS directory).
 // ---------------------------------------------------------------------------
-inline uint32_t xbe_tls_data_size(const uint8_t* ram, uint32_t tls_dir) {
-    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > GUEST_RAM_SIZE) return 0;
+inline uint32_t xbe_tls_data_size(const uint8_t* ram, uint32_t ram_size, uint32_t tls_dir) {
+    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > ram_size) return 0;
     xbe::TlsDirectory tls;
     memcpy(&tls, ram + tls_dir, sizeof(tls));
     uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
@@ -331,11 +332,11 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
         uint32_t data = tls_data + 4;
         memcpy(exec.ram + tls_data, &data, 4);            // TlsData[0] → the copy
         xbe::TlsDirectory tls {};
-        if (tls_dir && tls_dir + sizeof(tls) <= GUEST_RAM_SIZE)
+        if (tls_dir && tls_dir + sizeof(tls) <= exec.ram_size)
             memcpy(&tls, exec.ram + tls_dir, sizeof(tls));
         uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
         raw = std::min(raw, tls_size - 4);
-        if (raw && tls.raw_data_start + raw <= GUEST_RAM_SIZE)
+        if (raw && tls.raw_data_start + raw <= exec.ram_size)
             memmove(exec.ram + data, exec.ram + tls.raw_data_start, raw);
     }
     return tls_data;
@@ -375,6 +376,10 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
+    if (!apply_ram_size(*sys.exec, cfg.options)) {
+        xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
+        return false;
+    }
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // HLE runs unpaged but titles use the contiguous (0x80000000) and
@@ -388,7 +393,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         say("[boot] cannot map the HLE kernel image");
         return false;
     }
-    sys.hw = xbox_setup(*sys.exec);
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
 
     // Load XBE file.
     auto xbe_data = read_file_to_vec(cfg.xbe_path);
@@ -402,7 +407,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->load_guest(load_pa, xbe_data.data(), xbe_data.size());
 
     // Parse XBE headers and map sections.
-    sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size(), kimage_pa);
+    sys.xbe_info = xbe::load_xbe(sys.exec->ram, sys.exec->ram_size, xbe_data.data(), xbe_data.size(), kimage_pa);
     sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
     sys.hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
     sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
@@ -441,7 +446,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
     {
-        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.xbe_info.tls_addr);
+        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.exec->ram_size, sys.xbe_info.tls_addr);
         uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
                                    sys.xbe_info.tls_addr) - 4;
         memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
@@ -649,9 +654,13 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
+    if (!apply_ram_size(*sys.exec, cfg.options)) {
+        xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
+        return false;
+    }
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
-    sys.hw = xbox_setup(*sys.exec);
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
 
     if (!sys.hw->flash.load_bios(cfg.bios_path.c_str())) {
         say("[boot] Failed to load BIOS image");
@@ -747,7 +756,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
             pre_decrypted = true;
         } else {
             // Copy 2BL from flash offset 0 into RAM at BL2_LOAD_ADDR
-            if (BL2_LOAD_ADDR + BL2_SIZE <= GUEST_RAM_SIZE) {
+            if (BL2_LOAD_ADDR + BL2_SIZE <= sys.exec->ram_size) {
                 memcpy(sys.exec->ram + BL2_LOAD_ADDR,
                        sys.hw->flash.data, BL2_SIZE);
                 // RC4-decrypt the 2BL in-place
@@ -834,12 +843,16 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
 inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
                             std::function<void(const char*)> log = nullptr)
 {
+    if (!apply_ram_size(*sys.exec, cfg.options)) {
+        xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
+        return false;
+    }
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
-    sys.hw = xbox_setup(*sys.exec);
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
 
     // ---- Load xboxkrnl.exe into guest RAM ----
-    pe::LoadResult krnl = pe::load_pe(sys.exec->ram, GUEST_RAM_SIZE, cfg.kernel_path.c_str());
+    pe::LoadResult krnl = pe::load_pe(sys.exec->ram, sys.exec->ram_size, cfg.kernel_path.c_str());
     if (!krnl.ok) {
         say("[boot] Failed to load xboxkrnl.exe");
         return false;
@@ -862,7 +875,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->load_guest(load_pa, xbe_data.data(), xbe_data.size());
 
     // Parse XBE (this also writes HLE stubs and resolves thunks to HLE)
-    sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size());
+    sys.xbe_info = xbe::load_xbe(sys.exec->ram, sys.exec->ram_size, xbe_data.data(), xbe_data.size());
     sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // KDATA follows the image
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
@@ -879,7 +892,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     // otherwise keep the HLE stub (fallback).
     uint32_t thunk_va = sys.xbe_info.kernel_thunk_va;
     uint32_t resolved_lle = 0, fallback_hle = 0;
-    for (uint32_t off = thunk_va; off + 4 <= GUEST_RAM_SIZE; off += 4) {
+    for (uint32_t off = thunk_va; off + 4 <= sys.exec->ram_size; off += 4) {
         uint32_t current_va;
         memcpy(&current_va, sys.exec->ram + off, 4);
         if (current_va == 0) break;
@@ -922,7 +935,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
     {
-        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.xbe_info.tls_addr);
+        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.exec->ram_size, sys.xbe_info.tls_addr);
         uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
                                    sys.xbe_info.tls_addr) - 4;
         memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
@@ -988,7 +1001,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             // StartRoutine(StartContext), returning into PsTerminateSystemThread.
             auto push = [&](uint32_t v) {
                 esp -= 4;
-                if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
+                if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &v, 4);
             };
             push(t.start_context);
             if (t.system_routine) push(t.start_routine);
@@ -1051,7 +1064,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         uint32_t esp = sys.exec->ctx.gp[GP_ESP];
         auto push = [&](uint32_t v) {
             esp -= 4;
-            if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
+            if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &v, 4);
         };
         push(it->second.context);
         push(it->second.object);
@@ -1103,12 +1116,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
 
             uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
-            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
-            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.context, 4);
-            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.context, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
             uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
-            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &sentinel, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &sentinel, 4);
             sys.exec->ctx.gp[GP_ESP] = esp;
 
             sys.exec->ctx.halted = false;
@@ -1253,10 +1266,14 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
                                  NboxkrnlState& nbox,
                                  std::function<void(const char*)> log = nullptr)
 {
+    if (!apply_ram_size(*sys.exec, cfg.options)) {
+        xlog::print(xlog::Level::error, "[boot] unsupported RAM size %u MB\n", cfg.options.ram_size >> 20);
+        return false;
+    }
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // ---- Xbox hardware (MMIO, PIC, PIT, SMBus, NV2A, etc.) ----
-    sys.hw = xbox_setup(*sys.exec);
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
 
     // ---- Keys ----
     nbox.keys = nboxkrnl::default_keys();

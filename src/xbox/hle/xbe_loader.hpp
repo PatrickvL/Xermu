@@ -278,7 +278,7 @@ inline uint32_t kernel_export_addr(uint32_t ordinal) {
 // Place the HLE stubs and kernel data exports, and write them: in the HLE
 // kernel image at RAM `kernel_image_pa` (whose headers write_kernel_image()
 // adds), or with 0 for none, above the XBE image ending at `image_end`.
-inline void install_hle_kernel(uint8_t* ram, uint32_t kernel_image_pa, uint32_t image_end) {
+inline void install_hle_kernel(uint8_t* ram, uint32_t ram_size, uint32_t kernel_image_pa, uint32_t image_end) {
     static_assert((HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
                   "the HLE stubs fit the kernel image's .text");
     static_assert(KDATA_SIZE <= KIMAGE_USED - KIMAGE_OFF_DATA, "KDATA fits the kernel image's .data");
@@ -288,7 +288,7 @@ inline void install_hle_kernel(uint8_t* ram, uint32_t kernel_image_pa, uint32_t 
     if (KIMAGE_PA) {
         HLE_STUB_BASE = KIMAGE_PA + KIMAGE_OFF_TEXT;
         KDATA_BASE    = KIMAGE_PA + KIMAGE_OFF_DATA;
-    } else if (hle_base + stubs_needed + 0x1000 < GUEST_RAM_SIZE) {
+    } else if (hle_base + stubs_needed + 0x1000 < ram_size) {
         HLE_STUB_BASE = hle_base;
         KDATA_BASE    = (hle_base + stubs_needed + 0xFFFu) & ~0xFFFu;
     }
@@ -328,12 +328,12 @@ inline uint32_t decode_xor(uint32_t encoded, uint32_t retail_key, uint32_t debug
 
 // Load an XBE file into guest RAM and resolve kernel imports.
 // `file_data` points to the entire .xbe file contents, `file_size` is its length.
-// `ram` is the guest RAM pointer (GUEST_RAM_SIZE bytes).
+// `ram` is the guest RAM pointer (`ram_size` bytes).
 // `kernel_image_pa`: RAM of the HLE kernel image to put the stubs and kernel
 // data in (see KIMAGE_VA; the caller maps it and writes its headers), 0 for
 // none.
 // Returns XbeInfo with decoded entry point and metadata.
-inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size,
+inline XbeInfo load_xbe(uint8_t* ram, uint32_t ram_size, const uint8_t* file_data, size_t file_size,
                         uint32_t kernel_image_pa = 0) {
     XbeInfo info {};
 
@@ -386,7 +386,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
            info.entry_point, info.kernel_thunk_va, info.tls_addr);
 
     // Copy headers into guest RAM at base address
-    if (base + hdr->size_of_headers > GUEST_RAM_SIZE) {
+    if (base + hdr->size_of_headers > ram_size) {
         xlog::print(xlog::Level::error, "[xbe] Headers don't fit in RAM\n");
         return info;
     }
@@ -412,7 +412,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
         uint32_t rsz  = sec.raw_size;
 
         // Bounds check: section must fit in guest RAM
-        if (va + vsz > GUEST_RAM_SIZE) {
+        if (va + vsz > ram_size) {
             xlog::print(xlog::Level::error, "[xbe] Section %u: VA 0x%08X+0x%08X exceeds RAM\n",
                     i, va, vsz);
             continue;
@@ -436,15 +436,15 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                i, va, vsz, roff, rsz, sec.flags);
     }
 
-    install_hle_kernel(ram, kernel_image_pa, image_end);
+    install_hle_kernel(ram, ram_size, kernel_image_pa, image_end);
     info.hle_stub_base = HLE_STUB_BASE;
     info.kdata_base    = KDATA_BASE;
 
     // Resolve kernel thunk table
     uint32_t thunk_offset = info.kernel_thunk_va;
-    if (thunk_offset + 4 <= GUEST_RAM_SIZE) {
+    if (thunk_offset + 4 <= ram_size) {
         uint32_t resolved = 0;
-        for (uint32_t off = thunk_offset; off + 4 <= GUEST_RAM_SIZE; off += 4) {
+        for (uint32_t off = thunk_offset; off + 4 <= ram_size; off += 4) {
             uint32_t entry;
             memcpy(&entry, ram + off, 4);
             if (entry == 0) break; // end of table
@@ -462,7 +462,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     }
 
     // Handle TLS directory
-    if (info.tls_addr != 0 && info.tls_addr + sizeof(TlsDirectory) <= GUEST_RAM_SIZE) {
+    if (info.tls_addr != 0 && info.tls_addr + sizeof(TlsDirectory) <= ram_size) {
         TlsDirectory tls;
         memcpy(&tls, ram + info.tls_addr, sizeof(tls));
         xlog::print(xlog::Level::info, "[xbe] TLS: data=[0x%08X..0x%08X] index=0x%08X callbacks=0x%08X\n",
@@ -470,7 +470,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                tls.tls_index_addr, tls.tls_callback_addr);
 
         // Write TLS index = 0 (single-threaded for now)
-        if (tls.tls_index_addr >= base && tls.tls_index_addr + 4 <= GUEST_RAM_SIZE) {
+        if (tls.tls_index_addr >= base && tls.tls_index_addr + 4 <= ram_size) {
             uint32_t zero = 0;
             memcpy(ram + tls.tls_index_addr, &zero, 4);
         }

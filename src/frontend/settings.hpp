@@ -53,10 +53,10 @@ struct Settings {
     bool show_log = false;
 };
 
-// RAM sizes offered, and whether the emulator supports them yet (the HLE
-// kernel and the device models assume the 128 MB devkit layout).
+// RAM sizes offered: 64 MB (retail), 128 MB (development kit), 256 MB
+// (upgraded units).
 inline constexpr int kRamSizesMb[] = {64, 128, 256};
-inline constexpr bool ram_size_supported(int mb) { return mb == 128; }
+inline constexpr bool ram_size_supported(int mb) { return mb == 64 || mb == 128 || mb == 256; }
 inline constexpr int kMaxRenderScale = 4;
 
 std::string settings_to_text(const Settings& s);
