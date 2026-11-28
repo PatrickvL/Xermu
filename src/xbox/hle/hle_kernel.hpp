@@ -939,33 +939,45 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     if (hle_fs_ordinal(exec, heap, ordinal)) return true;
 
-    // Trace every HLE call â€” include return address from stack
+    // Trace HLE calls with their return address: the first calls of each
+    // ordinal, or all of them with XERMU_HLE_TRACE=1.  Tracing every call
+    // made busy titles log tens of MB and run far slower.
     uint32_t ret_addr = 0;
     uint32_t hle_esp = exec.ctx.gp[GP_ESP];
     if (hle_esp + 4 <= GUEST_RAM_SIZE)
         memcpy(&ret_addr, exec.ram + hle_esp, 4);
-
-    // Suppress repeated log lines for high-frequency ordinals (wait/delay/critsec)
-    static uint32_t last_ordinal = 0;
-    static uint32_t repeat_count = 0;
-    static uint32_t spin_count = 0;  // counts rapid Enter/Leave CS pairs
-    if (ordinal == last_ordinal &&
-        (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection ||
-         ordinal == ORD_KeDelayExecutionThread   || ordinal == ORD_KeWaitForSingleObject ||
-         ordinal == ORD_KeWaitForMultipleObjects  || ordinal == ORD_NtWaitForSingleObject ||
-         ordinal == ORD_NtWaitForMultipleObjectsEx || ordinal == ORD_RtlInitializeCriticalSection)) {
-        repeat_count++;
-    } else {
-        if (repeat_count > 0)
-            fprintf(stderr, "[hle]   ... repeated %u times\n", repeat_count);
-        repeat_count = 0;
-        fprintf(stderr, "[hle] ordinal %u  EIP=0x%08X  ESP=0x%08X  EBP=0x%08X  ret=0x%08X\n",
-                ordinal, exec.ctx.eip, hle_esp, exec.ctx.gp[GP_EBP], ret_addr);
+    {
+        static const bool trace_all = [] {
+            const char* e = getenv("XERMU_HLE_TRACE");
+            return e && *e && *e != '0';
+        }();
+        constexpr uint32_t TRACE_FIRST = 16;
+        static uint32_t calls[MAX_KERNEL_ORDINALS] = {};
+        // Suppress repeated lines for high-frequency ordinals (wait/delay/critsec)
+        static uint32_t last_ordinal = 0;
+        static uint32_t repeat_count = 0;
+        uint32_t n = ordinal < MAX_KERNEL_ORDINALS ? ++calls[ordinal] : 0;
+        bool repeat = ordinal == last_ordinal &&
+            (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection ||
+             ordinal == ORD_KeDelayExecutionThread   || ordinal == ORD_KeWaitForSingleObject ||
+             ordinal == ORD_KeWaitForMultipleObjects  || ordinal == ORD_NtWaitForSingleObject ||
+             ordinal == ORD_NtWaitForMultipleObjectsEx || ordinal == ORD_RtlInitializeCriticalSection);
+        if (trace_all ? repeat : n > TRACE_FIRST) {
+            repeat_count++;
+        } else {
+            if (repeat_count > 0 && trace_all)
+                fprintf(stderr, "[hle]   ... repeated %u times\n", repeat_count);
+            repeat_count = 0;
+            fprintf(stderr, "[hle] ordinal %u  EIP=0x%08X  ESP=0x%08X  EBP=0x%08X  ret=0x%08X%s\n",
+                    ordinal, exec.ctx.eip, hle_esp, exec.ctx.gp[GP_EBP], ret_addr,
+                    !trace_all && n == TRACE_FIRST ? "  (further calls not traced; XERMU_HLE_TRACE=1 traces all)" : "");
+        }
+        last_ordinal = ordinal;
     }
-    last_ordinal = ordinal;
 
     // Detect spin-wait: rapid repeated Enter/Leave CS pattern.
     // After enough spins, yield to let DPCs/timers fire.
+    static uint32_t spin_count = 0;  // counts rapid Enter/Leave CS pairs
     if (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection) {
         spin_count++;
         if (spin_count > 200) {
