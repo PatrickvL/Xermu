@@ -32,7 +32,8 @@ the appropriate device emulator. Clean memory accesses go through
 ├── CMakeLists.txt                Build config (FetchContent deps, NASM tests)
 ├── README.md
 ├── doc/
-│   ├── DESIGN.md                 Architecture, roadmap, working document
+│   ├── DESIGN.md                 CPU core design
+│   ├── XBOX_MACHINE.md           Xbox devices, loaders and kernel modes (notes)
 │   ├── PROGRESS.md               Step-by-step development log
 │   └── NV2A_Emulation_Vulkan.md  NV2A GPU emulation design notes
 ├── data/
@@ -278,7 +279,8 @@ automatically. nboxkrnl is preferred when present.
 - KPCR/KTHREAD structures for TLS and exception handling
 - XBE section loading with kernel thunk patching
 
-See [doc/DESIGN.md](doc/DESIGN.md) for the full architecture and roadmap,
+See [doc/DESIGN.md](doc/DESIGN.md) for the CPU core design,
+[doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) for the Xbox machine,
 and [doc/PROGRESS.md](doc/PROGRESS.md) for the development log.
 
 ## Dependencies
