@@ -79,6 +79,19 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 // ctx.eip == address of the privileged instruction.
 // ---------------------------------------------------------------------------
 
+// The guest's time-stamp counter: the machine's clock when it provides one
+// (guest_tsc: deterministic, e.g. the Xbox device clock), else the host's.
+uint64_t Executor::read_tsc() {
+    if (guest_tsc) return guest_tsc(guest_tsc_user);
+#if defined(_MSC_VER)
+    return __rdtsc();
+#else
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return ((uint64_t)hi << 32) | lo;
+#endif
+}
+
 void Executor::handle_privileged() {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
 
@@ -183,15 +196,7 @@ void Executor::handle_privileged() {
     }
 
     case ZYDIS_MNEMONIC_RDTSC: {
-        // Return a monotonic TSC value based on host rdtsc.
-        uint64_t tsc;
-#if defined(_MSC_VER)
-        tsc = __rdtsc();
-#else
-        uint32_t lo, hi;
-        __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-        tsc = ((uint64_t)hi << 32) | lo;
-#endif
+        const uint64_t tsc = read_tsc();
         ctx.gp[GP_EAX] = (uint32_t)tsc;
         ctx.gp[GP_EDX] = (uint32_t)(tsc >> 32);
         ctx.eip += insn.length;
@@ -207,13 +212,7 @@ void Executor::handle_privileged() {
         case MSR_SYSENTER_ESP: val = ctx.sysenter_esp; break;
         case MSR_SYSENTER_EIP: val = ctx.sysenter_eip; break;
         case MSR_TSC:
-#if defined(_MSC_VER)
-            val = __rdtsc();
-#else
-            { uint32_t lo, hi;
-              __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
-              val = ((uint64_t)hi << 32) | lo; }
-#endif
+            val = read_tsc();
             break;
         // MTRR MSRs
         case MSR_MTRR_DEF_TYPE:     val = ctx.mtrr_def_type; break;

@@ -36,6 +36,7 @@ struct XboxHardware {
     // end before the queue they publish to.
     DeviceEventQueue events;
     DeviceTime       device_time = 0;   // hw ticks so far (the device clock)
+    uint64_t         tsc_last = 0;      // last guest TSC read (xbox_guest_tsc)
     bool             device_threads = false;
 
     MmioMap     mmio;
@@ -305,6 +306,23 @@ inline void nv2a_irq_callback(void* user, bool level) {
         pic->lower_irq(3);
 }
 
+
+// The Xbox CPU's time-stamp counter: a Pentium III at 733 MHz counting
+// device time (deterministic, like PTIMER).  Device time is coarse (about
+// 1.4 us, 1024 cycles), so each read also moves the counter at least
+// TSC_STEP cycles past the last value read: back-to-back RDTSCs see time
+// pass, as on hardware (an RDTSC takes about that long).
+static constexpr uint64_t XBOX_CPU_HZ = 733'333'333;
+inline uint64_t xbox_guest_tsc(void* user) {
+    constexpr uint64_t TSC_STEP = 32;
+    auto* hw = static_cast<XboxHardware*>(user);
+    const uint64_t t = hw->device_time, hz = DEVICE_TICKS_PER_SECOND;
+    uint64_t tsc = (t / hz) * XBOX_CPU_HZ + (t % hz) * XBOX_CPU_HZ / hz;
+    if (tsc < hw->tsc_last + TSC_STEP) tsc = hw->tsc_last + TSC_STEP;
+    hw->tsc_last = tsc;
+    return tsc;
+}
+
 inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {
     auto* hw = new XboxHardware();
     hw->device_threads = opts.device_threads;
@@ -340,6 +358,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // PTIMER follows the device clock (deterministic, not wall time).
     hw->nv2a.device_clock    = &hw->device_time;
     hw->nv2a.device_clock_hz = DEVICE_TICKS_PER_SECOND;
+    // So does the CPU's time-stamp counter.
+    exec.guest_tsc      = xbox_guest_tsc;
+    exec.guest_tsc_user = hw;
 
     // Wire PRAMIN to the Xbox instance memory pages in guest RAM.
     // On Xbox, NV2A instance memory lives at physical 0x03FE0000 (16 pages).

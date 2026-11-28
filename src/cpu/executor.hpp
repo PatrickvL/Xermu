@@ -469,6 +469,14 @@ struct Executor {
     // -----------------------------------------------------------------------
     // Privileged-instruction thunks (called from run loop on StopReason::privileged).
     void handle_privileged();
+
+    // The guest's time-stamp counter (RDTSC, RDMSR 0x10).  Without a hook
+    // it is the host TSC; a machine sets guest_tsc to a clock of its own,
+    // e.g. derived from its device time, so runs are deterministic.
+    using GuestTscFn = uint64_t (*)(void* user);
+    GuestTscFn guest_tsc = nullptr;
+    void*      guest_tsc_user = nullptr;
+    uint64_t   read_tsc();
     // Decoded privileged instructions by EIP, checked against their bytes.
     struct PrivilegedDecode {
         uint32_t                eip = 0;
