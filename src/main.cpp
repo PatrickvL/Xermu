@@ -706,6 +706,8 @@ struct App {
             nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size)) {
             sys.hw->nv2a.gpu_pusher = true;
             pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
+            pusher_sync.end_slice_user = sys.exec.get();
+            pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
         }
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
