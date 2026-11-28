@@ -1332,6 +1332,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 
+    if (ordinal == HLE_CALLBACK_RETURN) {   // an ISR or DPC returned: end the run
+        exec.ctx.halted = true;
+        return true;
+    }
     if (hle_fs_ordinal(exec, heap, ordinal)) return true;
     if (hle_sync_ordinal(exec, heap, ordinal)) return true;
 

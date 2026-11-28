@@ -999,7 +999,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             };
             push(it->second.context);
             push(it->second.object);
-            push(0xFFFFFFFFu);                          // returns to the sentinel
+            push(xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN));  // ends the run
             sys.exec->ctx.gp[GP_ESP] = esp;
             sys.exec->ctx.halted = false;
             sys.exec->ctx.stop_reason = StopReason::none;
@@ -1017,7 +1017,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.context, 4);
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
-        uint32_t sentinel = 0xFFFFFFFFu;
+        uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &sentinel, 4);
         sys.exec->ctx.gp[GP_ESP] = esp;
 

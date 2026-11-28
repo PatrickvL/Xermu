@@ -134,6 +134,9 @@ static constexpr uint32_t SECTION_EXECUTABLE = 0x00000004;
 // The executor interprets INT 0x20 as an HLE kernel call.
 
 static constexpr uint32_t MAX_KERNEL_ORDINALS = 379;  // ordinals 1..378
+// Pseudo-ordinal past the kernel's: its stub ends a host-initiated call into
+// guest code (ISR, DPC) without the 0xFFFFFFFF sentinel's state dump.
+static constexpr uint32_t HLE_CALLBACK_RETURN = MAX_KERNEL_ORDINALS;
 static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 
 // Each HLE stub is 8 bytes:   MOV EAX, ordinal (5 bytes) + INT 0x20 (2 bytes) + RET (1 byte)
@@ -233,7 +236,7 @@ inline void init_kernel_data(uint8_t* ram);
 // Write kernel HLE stub table into guest RAM at HLE_STUB_BASE.
 // Returns the VA of stub for a given ordinal: HLE_STUB_BASE + ordinal * HLE_STUB_SIZE.
 inline void write_hle_stubs(uint8_t* ram) {
-    for (uint32_t ord = 0; ord < MAX_KERNEL_ORDINALS; ++ord) {
+    for (uint32_t ord = 0; ord <= HLE_CALLBACK_RETURN; ++ord) {
         uint8_t* stub = ram + HLE_STUB_BASE + ord * HLE_STUB_SIZE;
         stub[0] = 0xB8;                    // MOV EAX, imm32
         memcpy(stub + 1, &ord, 4);         // ordinal
@@ -379,7 +382,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     }
 
     // Place HLE stubs and kernel data above the XBE image to avoid overlap.
-    uint32_t stubs_needed = MAX_KERNEL_ORDINALS * HLE_STUB_SIZE; // ~3 KB
+    uint32_t stubs_needed = (HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE; // ~3 KB
     uint32_t hle_base = (image_end + 0xFFFu) & ~0xFFFu;         // page-align
     if (hle_base + stubs_needed + 0x1000 < GUEST_RAM_SIZE) {
         HLE_STUB_BASE = hle_base;
