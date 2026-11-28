@@ -55,6 +55,7 @@
 // ---------------------------------------------------------------------------
 
 #include <volk.h>
+#include "nv2a_vk_profile.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -307,6 +308,7 @@ struct Nv2aVkRenderer {
     VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;
     VkFence          frame_fence      = VK_NULL_HANDLE;
     uint32_t         frame_id         = 0;
+    Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)
 
     // Pusher iterations (parse → load → draw → store) per submission, and
     // submissions per render() before giving up for this call.
@@ -403,7 +405,7 @@ private:
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments);
-    void record_iteration(VkCommandBuffer cmd);
+    void record_iteration(VkCommandBuffer cmd, uint32_t iteration);
     void write_back_dirty();
     void destroy_ram_buffer();
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);

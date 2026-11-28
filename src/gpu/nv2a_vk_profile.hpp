@@ -1,0 +1,214 @@
+// ---------------------------------------------------------------------------
+// nv2a_vk_profile.hpp — opt-in GPU profiling for the NV2A Vulkan renderer.
+//
+// XERMU_GPU_PROFILE=<seconds> (any value > 0; non-numeric = 2) turns it on.
+// Every pusher iteration then writes a timestamp before and after each of
+// its passes (parse, surface clear, load, draw, store), and the draw pass is
+// wrapped in a pipeline-statistics query (vertex invocations, clipped
+// primitives, fragment invocations) when the device supports them.  The
+// CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
+// is timed too.  One summary line goes to stderr per window, and a total
+// at shutdown.  Off (the default), every hook is a single test of a null
+// handle.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <volk.h>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+
+namespace xbox {
+
+struct Nv2aVkProfiler {
+    // GPU phases of one pusher iteration, in recording order.
+    enum Phase : uint32_t { PARSE, CLEAR, LOAD, DRAW, STORE, PHASES };
+    // CPU phases of render().
+    enum CpuPhase : uint32_t { RAM_SYNC, SUBMIT_WAIT, WRITE_BACK, CPU_PHASES };
+
+    static const char* phase_name(uint32_t p) {
+        static const char* n[PHASES] = { "parse", "clear", "load", "draw", "store" };
+        return n[p];
+    }
+    static const char* cpu_name(uint32_t p) {
+        static const char* n[CPU_PHASES] = { "ram-sync", "submit-wait", "write-back" };
+        return n[p];
+    }
+
+    // Reporting window in seconds, or 0 when profiling is off.
+    static double requested_interval() {
+        static const double v = [] {
+            const char* e = getenv("XERMU_GPU_PROFILE");
+            if (!e || !*e || (e[0] == '0' && e[1] == 0)) return 0.0;
+            double s = atof(e);
+            return s > 0.0 ? s : 2.0;
+        }();
+        return v;
+    }
+    static bool requested() { return requested_interval() > 0.0; }
+
+    // prepare_device() turns on pipelineStatisticsQuery when profiling and
+    // records it here, since init() cannot read back a device's features.
+    static bool& stats_feature_enabled() { static bool b = false; return b; }
+
+    bool init(VkDevice dev, VkPhysicalDevice phys, uint32_t family, uint32_t iterations) {
+        if (!requested()) return false;
+        device = dev;
+        iters = iterations;
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(phys, &props);
+        uint32_t nq = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, nullptr);
+        VkQueueFamilyProperties qf[16];
+        nq = nq > 16 ? 16 : nq;
+        vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
+        uint32_t valid_bits = family < nq ? qf[family].timestampValidBits : 0;
+        if (!valid_bits || !props.limits.timestampComputeAndGraphics) {
+            fprintf(stderr, "[gpu-profile] no timestamp support on this queue; profiling off\n");
+            return false;
+        }
+        ns_per_tick = props.limits.timestampPeriod;
+        tick_mask = valid_bits >= 64 ? ~0ull : (1ull << valid_bits) - 1;
+
+        VkQueryPoolCreateInfo qi = {};
+        qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+        qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+        qi.queryCount = iters * (PHASES + 1);
+        if (vkCreateQueryPool(device, &qi, nullptr, &ts_pool) != VK_SUCCESS) {
+            ts_pool = VK_NULL_HANDLE;
+            return false;
+        }
+        if (stats_feature_enabled()) {
+            qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
+            qi.queryCount = iters;
+            qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
+                                    VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
+                                    VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
+            if (vkCreateQueryPool(device, &qi, nullptr, &stats_pool) != VK_SUCCESS)
+                stats_pool = VK_NULL_HANDLE;
+        }
+        fprintf(stderr, "[gpu-profile] on: %s, timestamp %.2f ns/tick, %u bits, pipeline stats %s, "
+                        "window %.1f s\n", props.deviceName, ns_per_tick, valid_bits,
+                stats_pool ? "on" : "off", requested_interval());
+        window_start = start = clock::now();
+        return true;
+    }
+
+    void destroy() {
+        if (!ts_pool) return;
+        Totals t = total;
+        t.add(window);   // the open window
+        report("total", t, std::chrono::duration<double>(clock::now() - start).count());
+        vkDestroyQueryPool(device, ts_pool, nullptr);
+        if (stats_pool) vkDestroyQueryPool(device, stats_pool, nullptr);
+        ts_pool = stats_pool = VK_NULL_HANDLE;
+    }
+
+    bool on() const { return ts_pool != VK_NULL_HANDLE; }
+
+    // --- Recording (cmd is outside a render pass for all of these) ---
+    void begin_submit(VkCommandBuffer cmd) {
+        if (!on()) return;
+        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1));
+        if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
+    }
+    // Timestamp `point` (0 = before PARSE, p + 1 = after phase p) of
+    // iteration `i`; each follows a full barrier, so it times the phase.
+    void mark(VkCommandBuffer cmd, uint32_t i, uint32_t point) {
+        if (!on()) return;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, i * (PHASES + 1) + point);
+    }
+    void begin_draw_stats(VkCommandBuffer cmd, uint32_t i) {
+        if (stats_pool) vkCmdBeginQuery(cmd, stats_pool, i, 0);
+    }
+    void end_draw_stats(VkCommandBuffer cmd, uint32_t i) {
+        if (stats_pool) vkCmdEndQuery(cmd, stats_pool, i);
+    }
+
+    // --- After the submission's fence: fold its queries in ---
+    void end_submit() {
+        if (!on()) return;
+        uint32_t n = iters * (PHASES + 1);
+        uint64_t ts[256];
+        if (n > 256) return;
+        if (vkGetQueryPoolResults(device, ts_pool, 0, n, sizeof ts, ts, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
+            return;
+        for (uint32_t i = 0; i < iters; ++i)
+            for (uint32_t p = 0; p < PHASES; ++p) {
+                uint64_t a = ts[i * (PHASES + 1) + p], b = ts[i * (PHASES + 1) + p + 1];
+                window.gpu_ns[p] += double((b - a) & tick_mask) * ns_per_tick;
+            }
+        window.iterations += iters;
+        window.submits += 1;
+        if (stats_pool) {
+            uint64_t st[64 * 3];
+            if (iters <= 64 &&
+                vkGetQueryPoolResults(device, stats_pool, 0, iters, sizeof st, st, 3 * sizeof(uint64_t),
+                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+                for (uint32_t i = 0; i < iters; ++i) {   // results in bit order
+                    window.vs += st[i * 3 + 0];
+                    window.prims += st[i * 3 + 1];
+                    window.fs += st[i * 3 + 2];
+                }
+        }
+    }
+
+    // --- CPU side ---
+    using clock = std::chrono::steady_clock;
+    clock::time_point now() const { return on() ? clock::now() : clock::time_point(); }
+    void add_cpu(CpuPhase p, clock::time_point since) {
+        if (on()) window.cpu_ns[p] += std::chrono::duration<double, std::nano>(clock::now() - since).count();
+    }
+    void end_render() {
+        if (!on()) return;
+        window.renders += 1;
+        double secs = std::chrono::duration<double>(clock::now() - window_start).count();
+        if (secs < requested_interval()) return;
+        report("window", window, secs);
+        total.add(window);
+        window = {};
+        window_start = clock::now();
+    }
+
+private:
+    struct Totals {
+        double gpu_ns[PHASES] = {};
+        double cpu_ns[CPU_PHASES] = {};
+        uint64_t renders = 0, submits = 0, iterations = 0, vs = 0, prims = 0, fs = 0;
+        void add(const Totals& o) {
+            for (uint32_t p = 0; p < PHASES; ++p) gpu_ns[p] += o.gpu_ns[p];
+            for (uint32_t p = 0; p < CPU_PHASES; ++p) cpu_ns[p] += o.cpu_ns[p];
+            renders += o.renders; submits += o.submits; iterations += o.iterations;
+            vs += o.vs; prims += o.prims; fs += o.fs;
+        }
+    };
+
+    void report(const char* what, const Totals& t, double secs) {
+        double gpu = 0;
+        for (double v : t.gpu_ns) gpu += v;
+        fprintf(stderr, "[gpu-profile] %s %.2fs: %llu renders %llu submits %llu iters | GPU ms",
+                what, secs, (unsigned long long)t.renders, (unsigned long long)t.submits,
+                (unsigned long long)t.iterations);
+        for (uint32_t p = 0; p < PHASES; ++p) fprintf(stderr, " %s %.2f", phase_name(p), t.gpu_ns[p] * 1e-6);
+        fprintf(stderr, " = %.2f (%.0f%% busy)", gpu * 1e-6, secs > 0 ? gpu * 1e-7 / secs : 0.0);
+        if (stats_pool)
+            fprintf(stderr, " | vs %.3fM prims %.3fM fs %.3fM (draw %.2f ns/frag)",
+                    t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);
+        fprintf(stderr, " | CPU ms");
+        for (uint32_t p = 0; p < CPU_PHASES; ++p) fprintf(stderr, " %s %.2f", cpu_name(p), t.cpu_ns[p] * 1e-6);
+        fprintf(stderr, "\n");
+    }
+
+    VkDevice    device     = VK_NULL_HANDLE;
+    VkQueryPool ts_pool    = VK_NULL_HANDLE;
+    VkQueryPool stats_pool = VK_NULL_HANDLE;
+    uint32_t    iters      = 0;
+    float       ns_per_tick = 1.0f;
+    uint64_t    tick_mask  = ~0ull;
+    Totals      window, total;
+    clock::time_point start, window_start;
+};
+
+} // namespace xbox

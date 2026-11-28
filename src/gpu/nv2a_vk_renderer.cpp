@@ -102,6 +102,10 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     setup.features.pNext = &setup.vk12;
     setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
+    // Profiling only: draw-pass vertex / primitive / fragment counts.
+    bool stats = Nv2aVkProfiler::requested() && f2.features.pipelineStatisticsQuery;
+    setup.features.features.pipelineStatisticsQuery = stats;
+    Nv2aVkProfiler::stats_feature_enabled() = stats;
     return ok;
 }
 
@@ -541,11 +545,13 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     VkFenceCreateInfo fci = {};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     vk_check(vkCreateFence(device, &fci, nullptr, &frame_fence), "fence");
+    profiler.init(device, physical, queue_family, ITERATIONS_PER_SUBMIT);
     return cmd_render && frame_fence;
 }
 
 void Nv2aVkRenderer::destroy() {
     if (!device) return;
+    profiler.destroy();
     destroy_ram_buffer();
     if (frame_fence)      vkDestroyFence(device, frame_fence, nullptr);
     if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);
@@ -596,15 +602,18 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 // One pusher iteration, all GPU-driven: parse until the end of a batch,
 // then load the batch's surface, draw, store the surface.  When the parser
 // found nothing to draw it zeroes the dispatch and draw counts.
-void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd) {
+void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     const VkDeviceSize ctl_off = GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
+    using P = Nv2aVkProfiler;
 
+    profiler.mark(cmd, iteration, 0);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDispatch(cmd, 1, 1, 1);   // serial: one invocation walks the push buffer
     barrier_all(cmd);
+    profiler.mark(cmd, iteration, P::PARSE + 1);
 
     // Surface passes: a = mode, b = internal render scale (1 = native).
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
@@ -612,18 +621,21 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd) {
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
     barrier_all(cmd);
+    profiler.mark(cmd, iteration, P::CLEAR + 1);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
     pc = { SURFACE_LOAD, render_scale, 0, 0 };
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
     barrier_all(cmd);
+    profiler.mark(cmd, iteration, P::LOAD + 1);
 
     VkRenderPassBeginInfo rp = {};
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
     rp.renderPass = rt_render_pass;
     rp.framebuffer = rt_framebuffer;
     rp.renderArea.extent = { rt_width, rt_height };
+    profiler.begin_draw_stats(cmd, iteration);
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
@@ -638,7 +650,9 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd) {
                            state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
                            GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     vkCmdEndRenderPass(cmd);
+    profiler.end_draw_stats(cmd, iteration);
     barrier_all(cmd);
+    profiler.mark(cmd, iteration, P::DRAW + 1);
 
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
@@ -646,6 +660,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd) {
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
     barrier_all(cmd);
+    profiler.mark(cmd, iteration, P::STORE + 1);
 }
 
 void Nv2aVkRenderer::write_back_dirty() {
@@ -681,7 +696,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
 
+    auto t_sync = profiler.now();
     sync_ram_to_gpu();
+    profiler.add_cpu(Nv2aVkProfiler::RAM_SYNC, t_sync);
     ++frame_id;
     static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9'; }();
 
@@ -723,18 +740,25 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
+        profiler.begin_submit(cmd_render);
         barrier_all(cmd_render);   // host writes → GPU
         for (uint32_t i = 0; i < ITERATIONS_PER_SUBMIT; ++i)
-            record_iteration(cmd_render);
+            record_iteration(cmd_render, i);
         vkEndCommandBuffer(cmd_render);
+        auto t_submit = profiler.now();
         submit_and_wait();
+        profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
+        profiler.end_submit();
         if (trace)
             fprintf(stderr, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
                     submit, c->dma_get, c->partial_method, c->partial_count, c->status,
                     c->stat_draws, c->stat_methods, c->stat_batches);
     }
 
+    auto t_wb = profiler.now();
     write_back_dirty();
+    profiler.add_cpu(Nv2aVkProfiler::WRITE_BACK, t_wb);
+    profiler.end_render();
     regs.pgraph_surface = c->pgraph_surface;
     regs.trapped    = c->trap_pending != 0;
     regs.dma_fault  = c->status == 4;
