@@ -9,6 +9,7 @@
 ;   6. Codec reset (write to register 0x00) restores the defaults
 ;   7. PCM out channel: control register reset bit clears itself, status
 ;      reports DMA halted, buffer descriptor base is cleared
+;   8. S/PDIF out channel (0x170) resets the same way
 ; ===========================================================================
 
 %include "harness.inc"
@@ -64,6 +65,11 @@ PO_CR      equ ACI + 0x11B            ; PCM out: control
     movzx eax, word [PO_SR]
     ASSERT_EQ eax, 1                   ; DMA controller halted
     mov eax, [PO_BDBAR]
+    ASSERT_EQ eax, 0
+
+; === 8. S/PDIF out channel reset ===
+    mov byte [ACI + 0x17B], 0x02
+    movzx eax, byte [ACI + 0x17B]
     ASSERT_EQ eax, 0
 
     PASS

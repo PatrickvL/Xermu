@@ -4,9 +4,10 @@
 //
 // The ACI's MMIO window is PA 0xFEC00000 (4 KB):
 //   0x000-0x07F  native audio mixer (NAM): the codec's 16-bit registers
-//   0x100-0x17F  native audio bus master (NABM): one 0x10-byte block per
-//                channel (PCM in, PCM out, mic, S/PDIF out), then the global
-//                control, status and codec access semaphore registers
+//   0x100-0x17F  native audio bus master (NABM): 0x10-byte channel blocks for
+//                PCM in (0x100), PCM out (0x110), mic (0x120) and S/PDIF out
+//                (0x170), and the global control, status and codec access
+//                semaphore registers (0x12C-0x137)
 // DirectSound cold-resets the link through Global Control, waits for
 // "primary codec ready" in Global Status, sets up the codec and resets the
 // output channels before it creates its device.  Registers read back what
@@ -22,8 +23,9 @@ namespace ac97 {
 static constexpr uint32_t NAM          = 0x000;  // codec mixer registers
 static constexpr uint32_t NAM_SIZE     = 0x080;
 static constexpr uint32_t NABM         = 0x100;  // bus master block
-static constexpr uint32_t CHANNELS     = 4;      // PCM in, PCM out, mic, S/PDIF
 static constexpr uint32_t CH_SIZE      = 0x10;
+// Channel blocks: PCM in, PCM out, mic, S/PDIF out
+static constexpr uint32_t CHANNEL_BASES[] = { 0x100, 0x110, 0x120, 0x170 };
 static constexpr uint32_t CH_SR        = 0x06;   // channel status register
 static constexpr uint32_t CH_CR        = 0x0B;   // channel control register
 static constexpr uint8_t  CR_RR        = 0x02;   // reset registers
@@ -60,13 +62,12 @@ struct Ac97State {
         set_nam16(ac97::CODEC_VENDOR_ID1, 0x414C);
         set_nam16(ac97::CODEC_VENDOR_ID2, 0x4720);
     }
-    void reset_channel(uint32_t ch) {
-        uint32_t base = ac97::NABM + ch * ac97::CH_SIZE;
+    void reset_channel(uint32_t base) {
         memset(regs + base, 0, ac97::CH_SIZE);
         uint16_t sr = ac97::SR_DCH;
         memcpy(regs + base + ac97::CH_SR, &sr, 2);
     }
-    void reset_channels() { for (uint32_t ch = 0; ch < ac97::CHANNELS; ++ch) reset_channel(ch); }
+    void reset_channels() { for (uint32_t base : ac97::CHANNEL_BASES) reset_channel(base); }
 };
 
 static uint32_t ac97_read(uint32_t pa, unsigned size, void* user) {
@@ -92,9 +93,9 @@ static void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
     memcpy(ac->regs + off, &val, size);
     // Channel control register bit 1 resets the channel and clears itself.
     for (uint32_t b = off; b < off + size; ++b) {
-        if (b >= ac97::NABM && b < ac97::NABM + ac97::CHANNELS * ac97::CH_SIZE &&
-            (b & 0xF) == ac97::CH_CR && (ac->regs[b] & ac97::CR_RR))
-            ac->reset_channel((b - ac97::NABM) / ac97::CH_SIZE);
+        if ((b & 0xF) != ac97::CH_CR || !(ac->regs[b] & ac97::CR_RR)) continue;
+        for (uint32_t base : ac97::CHANNEL_BASES)
+            if (b == base + ac97::CH_CR) ac->reset_channel(base);
     }
 }
 
