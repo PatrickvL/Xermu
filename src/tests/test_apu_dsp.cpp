@@ -689,6 +689,23 @@ static void test_voice_positions() {
           "SSL A done, SSL B playing: index=%u cbo=%u", apu->voice_pos[2].ssl_index, cbo(2));
     CHECK(field(2, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE, "stream still active");
     CHECK(cbo(0) == 36, "loop continues: cbo=%u", cbo(0));
+
+    // The completion contract DirectSound's stream service relies on
+    // (Rayman Arena's DSound, 0x174931/0x173417): a notifier record's status
+    // byte (offset 15) reads 1 when its SSL is done; DirectSound sets it
+    // back to 0x80 (in progress) when it has handled it, and the next
+    // completion of that SSL writes 1 again.  SSL A is notifier 0, SSL B 1.
+    ram[kNotifiers + 16 * (2 + 2 * 4 + 0) + 15] = 0x80;     // DirectSound handled SSL A
+    for (int f = 0; f < 3; ++f) apu_frame(*apu);            // 16 + 96 > 100: SSL B done
+    CHECK(notified(2, pavs::NOTIFIER_SSLB_DONE) == 1 && apu->voice_pos[2].ssl_index == 0,
+          "SSL B done: notifier 1 = %02X, back to SSL A", notified(2, pavs::NOTIFIER_SSLB_DONE));
+    CHECK(notified(2, pavs::NOTIFIER_SSLA_DONE) == 0x80, "SSL A's handled status untouched: %02X",
+          notified(2, pavs::NOTIFIER_SSLA_DONE));
+    ram[kNotifiers + 16 * (2 + 2 * 4 + 1) + 15] = 0x80;     // DirectSound handled SSL B
+    for (int f = 0; f < 3; ++f) apu_frame(*apu);            // SSL A (2 x 40) done again
+    CHECK(notified(2, pavs::NOTIFIER_SSLA_DONE) == 1 && notified(2, pavs::NOTIFIER_SSLB_DONE) == 0x80,
+          "SSL A done again: notifier 0 = %02X, notifier 1 = %02X",
+          notified(2, pavs::NOTIFIER_SSLA_DONE), notified(2, pavs::NOTIFIER_SSLB_DONE));
 }
 
 int main() {
