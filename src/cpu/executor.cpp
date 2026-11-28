@@ -854,6 +854,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     // scan for CMP immediate and fast-forward the counter register.
     uint32_t spin_eip    = 0;
     uint32_t spin_count  = 0;
+    uint32_t spin_iters  = 0;   // loop iterations since the last evaluation
     uint32_t spin_regs[8] = {};  // registers one iteration before the threshold
     uint32_t stale_eip   = 0;   // tracks repeated spin triggers at same addr
     uint32_t stale_count = 0;
@@ -1081,6 +1082,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
             if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));
             budget = uint32_t(b);
+            // Xbox: a loop of one trace (jumping back to its own start) runs
+            // one iteration per dispatch until the spin heuristics below
+            // have seen it compute, several times in a row: a wait loop must
+            // be recognised, and yielded or fast-forwarded, after a few
+            // iterations, not thousands.  The dispatch the heuristics judge
+            // (registers before and after) is always one iteration: a polling
+            // loop changes nothing in one iteration, but what it polls may
+            // change over a thousand.  Loops of several traces run linked.
+            if (xbox && t->links_to_self() &&
+                (!t->loop_computes() || (spin_eip == eip && spin_count == SPIN_THRESHOLD - 1)))
+                budget = 0;
         }
         ctx.link_budget = budget;
         ctx.eip         = eip;
@@ -1124,6 +1136,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         } else if (ctx.eip == eip) {
             if (spin_eip == eip) {
                 ++spin_count;
+                spin_iters += 1 + linked_iterations;
                 if (spin_count == SPIN_THRESHOLD - 1)
                     std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);
                 if (spin_count >= SPIN_THRESHOLD) {
@@ -1318,12 +1331,26 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         }
                         // else: let the loop continue naturally
                     }
+                    // An iteration that changed registers and was neither
+                    // fast-forwarded nor yielded computed (a polling loop
+                    // changes none; a delay loop that only counts is fast-
+                    // forwarded).  Enough of those in a row and the loop runs
+                    // linked (see the budget above); any other iteration
+                    // resets the streak.  (Not "not yielded" alone: the store
+                    // scan above misreads some loops that change nothing.)
+                    if (!handled && !yield_pending && changed != 0) {
+                        if (t->compute_streak < Trace::COMPUTE_STREAK) ++t->compute_streak;
+                    } else {
+                        t->compute_streak = 0;
+                    }
                     // Track "stale" spins: if the same address keeps triggering
                     // spin detection, yield to let HW devices advance.
                     // Only in HLE mode — BIOS loops are legitimate.
                     if (hle_handler) {
                         if (stale_eip == eip) {
-                            ++stale_count;
+                            // In units of SPIN_THRESHOLD iterations (a linked
+                            // loop runs many per dispatch).
+                            stale_count += std::max<uint32_t>(1, spin_iters / SPIN_THRESHOLD);
                             // A loop that only waits yields soon; one that
                             // computes only after ~1M iterations, for fairness.
                             if (stale_count >= (changed == 0 ? 64u : 65536u)) {
@@ -1341,13 +1368,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         }
                     }
                     spin_count = 0;
+                    spin_iters = 0;
                 }
             } else {
                 spin_eip = eip;
                 spin_count = 1;
+                spin_iters = 1 + linked_iterations;
             }
         } else {
             spin_count = 0;
+            spin_iters = 0;
 
             // Slow-spin detection: track backward-edge targets across CALL
             // boundaries.  Loops containing function calls reset spin_count

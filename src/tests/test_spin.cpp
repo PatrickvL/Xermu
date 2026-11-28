@@ -72,6 +72,17 @@ int main() {
         e->destroy();
     }
     {
+        // The same polling loop must yield after a few thousand iterations,
+        // not run on until the step limit: loops are linked in Xbox mode,
+        // and a wait loop must still be recognised after a few iterations.
+        const uint8_t code[] = { 0xA1, 0x00, 0x30, 0x00, 0x00, 0x85, 0xC0, 0x74, 0xF7, 0xF4 };
+        auto e = make();
+        e->load_guest(0x1000, code, sizeof code);
+        const RunExit why = e->run(0x1000, 4096);
+        check(why == RunExit::yielded, "polling loop: yields within 4096 steps");
+        e->destroy();
+    }
+    {
         // mov ecx, 0x7FFFFFFF ; l: dec ecx ; jnz l ; hlt
         const uint8_t code[] = { 0xB9, 0xFF, 0xFF, 0xFF, 0x7F, 0x49, 0x75, 0xFD, 0xF4 };
         auto e = make();

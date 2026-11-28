@@ -25,6 +25,18 @@ struct Trace {
     bool      self_check  = false;
     uint32_t  check_off   = 0;
     uint32_t  spill_pa    = ~0u;
+    // Xbox spin heuristics: evaluations in a row that found this loop
+    // computing (neither waiting nor a delay loop).  At COMPUTE_STREAK it
+    // runs linked between evaluations (Executor::run).
+    static constexpr uint8_t COMPUTE_STREAK = 4;
+    uint8_t   compute_streak = 0;
+    bool      loop_computes() const { return compute_streak >= COMPUTE_STREAK; }
+
+    bool links_to_self() const {
+        for (int i = 0; i < num_links; ++i)
+            if (links[i].target_eip == guest_eip) return true;
+        return false;
+    }
 
     // Block linking: up to 2 exit edges.
     static constexpr int MAX_LINKS = 2;
