@@ -20,6 +20,7 @@
 // GP's DMA reads and writes guest RAM from the APU thread.
 #include "address_map.hpp"
 #include "apu_dsp.hpp"
+#include "apu_vp.hpp"
 #include "device_events.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
@@ -189,7 +190,13 @@ static constexpr uint32_t SET_SSL_SEGMENT_OFFSET = 0x600; // .. 64 (offset, leng
 static constexpr uint32_t SSL_SEGMENT_END        = 0x600 + 8 * 64;
 static constexpr uint32_t SET_CURRENT_VOICE    = 0x2F8;
 static constexpr uint32_t SET_VOICE_CFG_VBIN   = 0x300;   // .. CFG_MISC 0x318
+static constexpr uint32_t SET_VOICE_CFG_FMT    = 0x304;
+static constexpr uint32_t SET_VOICE_CFG_ENV0   = 0x308;
+static constexpr uint32_t SET_VOICE_CFG_ENVA   = 0x30C;
+static constexpr uint32_t SET_VOICE_CFG_ENV1   = 0x310;
+static constexpr uint32_t SET_VOICE_CFG_ENVF   = 0x314;
 static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
+static constexpr uint32_t SET_VOICE_TAR_HRTF   = 0x31C;
 static constexpr uint32_t SET_VOICE_TAR_VOLA   = 0x360;
 static constexpr uint32_t SET_VOICE_TAR_VOLB   = 0x364;
 static constexpr uint32_t SET_VOICE_TAR_VOLC   = 0x368;
@@ -197,6 +204,11 @@ static constexpr uint32_t SET_VOICE_LFO_ENV    = 0x36C;
 static constexpr uint32_t SET_VOICE_TAR_FCA    = 0x374;
 static constexpr uint32_t SET_VOICE_TAR_FCB    = 0x378;
 static constexpr uint32_t SET_VOICE_TAR_PITCH  = 0x37C;
+static constexpr uint32_t SET_SUBMIX_HEADROOM  = 0x200;   // .. 32 mixbins (amount 2:0)
+static constexpr uint32_t SET_HRTF_HEADROOM    = 0x280;
+static constexpr uint32_t SET_HRTF_SUBMIXES    = 0x2C0;   // 4 bins, a byte each
+static constexpr uint32_t SET_CURRENT_INBUF_SGE        = 0x804;   // entry of the VPSGEADDR table
+static constexpr uint32_t SET_CURRENT_INBUF_SGE_OFFSET = 0x808;   // its page (31:12)
 static constexpr uint32_t SE2FE_IDLE_VOICE     = 0x8000;  // internal: SE reports an idle voice
 static constexpr uint32_t PAUSE_ACTION         = 1u << 18;
 } // namespace nv1ba0
@@ -255,6 +267,19 @@ struct ApuVoicePlay {
     uint32_t cbo = 0, frac = 0, ssl_index = 0, ssl_seg = 0;
     uint8_t  notify = 0;     // notifiers to write (bit n = notifier n)
     bool     off = false;    // the voice ended (VOICE_OFF, with its notifier)
+    // Envelopes: the PAR_STATE envelope nibbles and CUR_ECNT the frame read
+    // (committed only if voice memory still holds them), and the new ones
+    // with the levels (EALVL, EFLVL).
+    uint32_t env_state_in = 0, ecnt_in = 0;
+    uint32_t env_state = 0, ecnt = 0, ealvl = 0, eflvl = 0;
+};
+
+// The voice processor's settings outside voice memory (front-end methods):
+// headroom per mixbin, and the HRTF submixes and their headroom (3D voices).
+struct ApuVpConfig {
+    uint8_t submix_headroom[apu_vp::MIXBINS] = {};
+    uint8_t hrtf_headroom = 0;
+    uint8_t hrtf_submix[4] = {};
 };
 
 // One frame's work on the APU thread: inputs copied from the register file
@@ -273,6 +298,8 @@ struct ApuFrameJob {
     ApuEpDma   ep_dma;
     // Voice play positions (inputs: VPSSLADDR and the per-voice state below)
     uint32_t   vpssladdr = 0;
+    uint32_t   vpsgeaddr = 0;   // buffers' scatter-gather table
+    ApuVpConfig vp;
     ApuVoicePos pos_in[APU_MAX_VOICES];
     // Results: one entry per voice that played this frame
     uint32_t   played = 0;
@@ -318,7 +345,15 @@ struct ApuState {
     // Voice play positions (see ApuVoicePos) and the SSL page that
     // SET_SSL_SEGMENT_OFFSET/LENGTH write to.
     ApuVoicePos voice_pos[APU_MAX_VOICES];
+    ApuVpConfig vp_config;       // CPU thread (front-end methods)
+    // The frame job's own voice processor state: per-voice history, the
+    // mixbins and a voice's source samples (APU thread while a frame runs).
+    apu_vp::VoiceHist vp_hist[APU_MAX_VOICES];
+    float vp_mix[apu_vp::MIXBINS][apu_vp::FRAME] = {};
+    static constexpr uint32_t VP_SRC_MAX = 32 * 512 + 4;   // pitch at most 2^9
+    float vp_src[2][VP_SRC_MAX] = {};
     uint32_t    ssl_base_page = 0;
+    uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
 
     // Sample generation hook, called once per frame after the voice lists
     // are processed and the GP has run, on the APU thread: it may read the
@@ -528,6 +563,21 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         apu_voice_set(apu, v, pavs::PAR_OFFSET, pavs::OFFSET_MASK, 0);
         apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR,
                       (arg & 0xF0000000u) | ((arg >> 24 & 0xF) << 24));
+        // Envelope counts for the start states: the delay or hold time, or
+        // 0 for an attack (xemu; counts in frames, the times x 16).
+        {
+            using namespace apu_vp;
+            auto start_count = [&](uint32_t st, uint32_t cfg_delay, uint32_t cfg_hold, uint32_t keep) -> uint32_t {
+                if (st == ENV_DELAY) return ((apu_voice_get(apu, v, cfg_delay) >> 12) & 0xFFF) * 16;
+                if (st == ENV_ATTACK) return 0;
+                if (st == ENV_HOLD) return ((apu_voice_get(apu, v, cfg_hold) >> 12) & 0xFFF) * 16;
+                return keep;
+            };
+            const uint32_t ecnt = apu_voice_get(apu, v, vf::CUR_ECNT);
+            const uint32_t ea = start_count(arg >> 28, vf::CFG_ENV0, vf::CFG_ENVA, ecnt & 0xFFFF) & 0xFFFF;
+            const uint32_t ef = start_count(arg >> 24 & 0xF, vf::CFG_ENV1, vf::CFG_ENVF, ecnt >> 16) & 0xFFFF;
+            apu_voice_set(apu, v, vf::CUR_ECNT, ~0u, ea | (ef << 16));
+        }
         if (v < APU_MAX_VOICES) {
             ApuVoicePos& p = apu.voice_pos[v];
             p.ssl_index = p.ssl_seg = p.frac = 0;
@@ -539,13 +589,35 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case VOICE_OFF:
         apu_voice_off(apu, arg & 0xFFFF);
         break;
-    case VOICE_RELEASE:
-        // Both envelopes go to release (no envelope levels are computed).
-        apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR,
+    case VOICE_RELEASE: {
+        // Both envelopes go to release, their counts the release times
+        // (EA's in TAR_LFO_ENV, EF's in CFG_MISC; x 16 frames, as xemu).
+        const uint32_t v = arg & 0xFFFF;
+        const uint32_t ea = (apu_voice_get(apu, v, apu_vp::vf::TAR_LFO_ENV) & 0xFFF) * 16;
+        const uint32_t ef = (apu_voice_get(apu, v, apu_vp::vf::CFG_MISC) & 0xFFF) * 16;
+        apu_voice_set(apu, v, apu_vp::vf::CUR_ECNT, ~0u, (ea & 0xFFFF) | ((ef & 0xFFFF) << 16));
+        apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR,
                       (pavs::ENV_RELEASE << 28) | (pavs::ENV_RELEASE << 24));
         break;
+    }
     case SET_CURRENT_SSL:
         apu.ssl_base_page = arg;
+        break;
+    case SET_CURRENT_INBUF_SGE:
+        apu.inbuf_sge = arg;
+        break;
+    case SET_CURRENT_INBUF_SGE_OFFSET: {
+        // Voice buffers' pages: entries of the table at VPSGEADDR (xemu).
+        const uint64_t pa = (uint64_t)apu.reg(papu::VPSGEADDR) + (uint64_t)apu.inbuf_sge * papu::SGE_ENTRY;
+        const uint32_t page = arg & 0xFFFFF000u;
+        if (apu.ram && pa + 4 <= apu.ram_size) memcpy(apu.ram + pa, &page, 4);
+        break;
+    }
+    case SET_HRTF_HEADROOM:
+        apu.vp_config.hrtf_headroom = arg & 7;
+        break;
+    case SET_HRTF_SUBMIXES:
+        for (uint32_t k = 0; k < 4; ++k) apu.vp_config.hrtf_submix[k] = (arg >> (8 * k)) & 0x1F;
         break;
     case SET_VOICE_SSL_A:
     case SET_VOICE_SSL_B:
@@ -589,9 +661,12 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         }
         break;
     default:
-        // CFG_VBIN .. CFG_MISC map 1:1 onto the voice's first dwords.
-        if (method >= SET_VOICE_CFG_VBIN && method <= SET_VOICE_CFG_MISC)
+        // CFG_VBIN .. CFG_MISC and TAR_HRTF map 1:1 onto the voice's first
+        // dwords.
+        if (method >= SET_VOICE_CFG_VBIN && method <= SET_VOICE_CFG_MISC + 4)
             apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
+        else if (method >= SET_SUBMIX_HEADROOM && method < SET_SUBMIX_HEADROOM + 4 * apu_vp::MIXBINS)
+            apu.vp_config.submix_headroom[(method - SET_SUBMIX_HEADROOM) / 4] = arg & 7;
         // SSL segments: (offset, length) pairs in memory at VPSSLADDR, from
         // the page SET_CURRENT_SSL chose.
         else if (method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END && apu.ram) {
@@ -917,25 +992,185 @@ inline void apu_fe_next_idle(ApuState& apu) {
 // work, and apu_frame_commit (CPU thread, at the due time) makes the results
 // guest-visible.
 
-// One frame of a voice's play position (frame job): the source samples a
-// frame takes at the voice's pitch (32 x 2^(pitch/4096)), against the end of
-// a buffer (loop back to LBO, or stop at EBO and end the voice) or through a
-// stream's segment lists (SSL A, then B, and so on; a list played to the end
-// says so through its notifier; a list with no segments ends the stream).
-// No samples are produced (xemu: vp.c voice_process / voice_get_samples,
-// whose position rules these follow, carrying a frame's remainder over
-// segment ends instead of dropping it).
-inline uint32_t apu_voice_frame_samples(uint32_t pitch_link, uint32_t& frac) {
-    const int16_t pitch = (int16_t)(pitch_link >> 16);
-    const double step = 32.0 * std::exp2(pitch / 4096.0);
-    const uint64_t fixed = (uint64_t)(step * 65536.0 + 0.5) + frac;
-    frac = (uint32_t)(fixed & 0xFFFF);
-    return (uint32_t)(fixed >> 16);
-}
+// ===================== Voice processor =====================================
+// Each frame (frame job) every active, unpaused voice in the lists, in list
+// order (2D, 3D, multipass): its envelopes step, its source samples are
+// read from guest RAM at its pitch and interpolated to the frame's 32
+// samples, filtered (DLS2 low-pass, if its FMODE asks), and added at its
+// eight volumes into its eight mixbins (a multipass voice reads a mixbin
+// instead, and may clear it).  The mixbins go to the GP's mix buffer at
+// X:$1400 as 24-bit words before the GP runs.  The play position, envelope
+// states and levels, notifiers and voice ends go to voice memory when the
+// frame is committed (CPU thread); the frame only reads guest RAM.
+//
+// Positions (xemu: vp.c voice_get_samples, whose rules these follow,
+// carrying a frame's remainder over segment ends instead of dropping it): a
+// buffer plays samples CBO..EBO, then loops back to LBO or ends (CBO = EBO,
+// the voice off); a stream plays its segment lists (SSL A, then B, and so
+// on; a list played to the end says so through its notifier; a list with no
+// segments ends a stream, or waits for a persistent one).  The position is
+// CBO plus a 16-bit fraction; each output sample advances it by the pitch
+// (2^(pitch/4096) samples, 16.16) and is interpolated linearly between the
+// samples at and after the position.  (How the MCPX interpolates is not
+// known; xemu uses a sinc resampler.)
 
-inline void apu_voice_play(ApuState& apu, ApuFrameJob& j, uint32_t v) {
-    const uint32_t state = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_STATE);
+// Reads a voice's source samples one at a time from its position (frame
+// job).  Buffers are in the VPSGEADDR scatter-gather space at BA; stream
+// segments at the physical addresses their SSL entries give.
+struct ApuVoiceSource {
+    const ApuState& apu;
+    const ApuVoicePos& pos;
+    uint32_t vpsgeaddr = 0, vpssladdr = 0;
+    bool     stream = false, loop = false, persist = false, adpcm = false;
+    uint32_t channels = 1, container = 2, sample_size = apu_vp::fmt::SS_S16;
+    uint32_t frame_bytes = 2, block_bytes = 36;
+    uint32_t ba = 0, lbo = 0, ebo = 0;
+    // Position
+    uint32_t cbo = 0, ssl_index = 0, ssl_seg = 0;
+    uint8_t  notify = 0;
+    bool     off = false, stopped = false;
+    // Caches: the stream segment, the buffer page, the ADPCM block
+    bool     seg_loaded = false;
+    uint32_t seg_pa = 0, seg_len = 0;
+    uint32_t page = ~0u, page_pa = 0;
+    bool     page_ok = false;
+    uint64_t block_key = ~0ull;
+    int16_t  dec[apu_vp::ADPCM_DECODED * 2] = {};
+
+    ApuVoiceSource(const ApuState& a, const ApuVoicePos& p) : apu(a), pos(p) {}
+
+    // Physical address of byte `linear` of the buffer (BA included), or
+    // ~0u if the table entry is outside RAM.
+    uint32_t buffer_pa(uint32_t linear) {
+        const uint32_t pg = linear / papu::SGE_PAGE;
+        if (pg != page) {
+            page = pg;
+            const uint64_t pte = (uint64_t)vpsgeaddr + (uint64_t)pg * papu::SGE_ENTRY;
+            page_ok = apu.ram && pte + 4 <= apu.ram_size;
+            if (page_ok) memcpy(&page_pa, apu.ram + pte, 4);
+        }
+        return page_ok ? page_pa + linear % papu::SGE_PAGE : ~0u;
+    }
+    // Copy `len` bytes at `linear` (buffer: through the table; stream:
+    // from the segment); outside RAM reads zeros.
+    void read_bytes(uint32_t linear, uint8_t* out, uint32_t len) {
+        while (len > 0) {
+            uint32_t chunk = len, pa;
+            if (stream) {
+                pa = seg_pa + linear;
+            } else {
+                pa = buffer_pa(linear);
+                const uint32_t left = papu::SGE_PAGE - linear % papu::SGE_PAGE;
+                if (chunk > left) chunk = left;
+            }
+            if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= chunk) memcpy(out, apu.ram + pa, chunk);
+            else memset(out, 0, chunk);
+            out += chunk;
+            linear += chunk;
+            len -= chunk;
+        }
+    }
+    float pcm(uint32_t linear) {
+        using namespace apu_vp;
+        uint8_t b[4] = {};
+        read_bytes(linear, b, container);
+        uint32_t raw;
+        memcpy(&raw, b, 4);
+        switch (sample_size) {
+        case fmt::SS_U8:  return u8_to_float((uint8_t)raw);
+        case fmt::SS_S16: return s16_to_float((int16_t)raw);
+        case fmt::SS_S24: return s24_to_float(raw);
+        default:          return s32_to_float((int32_t)raw);
+        }
+    }
+    // The sample at the position (both channels) without moving.
+    void fetch(float out[2]) {
+        using namespace apu_vp;
+        const uint32_t base = stream ? 0 : ba;
+        if (adpcm) {
+            const uint32_t block = cbo / ADPCM_BLOCK_SAMPLES;
+            const uint64_t key = ((uint64_t)(stream ? seg_pa : 0) << 32) | block;
+            if (key != block_key) {
+                block_key = key;
+                uint8_t raw[ADPCM_BLOCK_BYTES * 2];
+                read_bytes(base + block * block_bytes, raw, ADPCM_BLOCK_BYTES * channels);
+                adpcm_decode_block(raw, channels, dec);
+            }
+            const uint32_t k = cbo % ADPCM_BLOCK_SAMPLES;
+            out[0] = s16_to_float(dec[k * channels]);
+            out[1] = s16_to_float(dec[k * channels + channels - 1]);
+            return;
+        }
+        const uint32_t linear = base + cbo * frame_bytes;
+        out[0] = pcm(linear);
+        out[1] = channels == 2 ? pcm(linear + container) : out[0];
+    }
+    // Load the segment playing; false if there is none to play now.
+    bool load_segment() {
+        for (uint32_t guard = 0; guard < 2 * 256 + 2; ++guard) {
+            const uint32_t count = pos.ssl_count[ssl_index];
+            if (count == 0) {                       // the stream has ended
+                cbo = 0;
+                ssl_seg = 0;
+                if (persist) notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + ssl_index);
+                else { ssl_index = 0; off = true; }
+                return false;
+            }
+            const uint32_t pa = vpssladdr + (pos.ssl_base[ssl_index] + ssl_seg) * 8;
+            uint32_t e[2] = {0, 0};
+            if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= 8) memcpy(e, apu.ram + pa, 8);
+            seg_len = e[1] & 0xFFFF;                // samples in the segment
+            seg_pa = e[0];
+            if (seg_len == 0) return false;         // not set up: wait
+            if (cbo < seg_len) { seg_loaded = true; return true; }
+            next_segment();
+        }
+        return false;
+    }
+    void next_segment() {
+        cbo = 0;
+        seg_loaded = false;
+        if (++ssl_seg >= pos.ssl_count[ssl_index]) {          // the SSL is done
+            notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + ssl_index);
+            ssl_index ^= 1;
+            ssl_seg = 0;
+        }
+    }
+    // The sample at the position, then move on by one; silence once the
+    // voice has stopped (ended, or a stream waiting for data).
+    void next(float out[2]) {
+        out[0] = out[1] = 0.0f;
+        if (stopped) return;
+        if (stream) {
+            if (!seg_loaded && !load_segment()) { stopped = true; return; }
+            fetch(out);
+            if (++cbo >= seg_len) next_segment();
+            return;
+        }
+        if (cbo > ebo) {                            // set beyond the end
+            if (loop && lbo <= ebo) cbo = lbo;
+            else { cbo = ebo; off = stopped = true; return; }
+        }
+        fetch(out);
+        if (++cbo > ebo) {
+            if (loop && lbo <= ebo) cbo = lbo;
+            else { cbo = ebo; off = stopped = true; }
+        }
+    }
+};
+
+// Process voice `v` for the frame: its play result in j.play, its samples
+// into apu.vp_mix.
+inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
+    using namespace apu_vp;
+    const uint32_t vpa = j.vpvaddr + v * pavs::VOICE_SIZE;
+    if (!apu.ram || vpa >= apu.ram_size || apu.ram_size - vpa < pavs::VOICE_SIZE) return;
+    uint32_t vr[pavs::VOICE_SIZE / 4];
+    memcpy(vr, apu.ram + vpa, sizeof(vr));
+    auto f = [&](uint32_t off) { return vr[off / 4]; };
+    const uint32_t state = f(vf::PAR_STATE);
     if (!(state & pavs::PAR_STATE_ACTIVE) || (state & pavs::PAR_STATE_PAUSED)) return;
+
     const ApuVoicePos& in = j.pos_in[v];
     ApuVoicePlay& r = j.play[j.played++];
     r = ApuVoicePlay{};
@@ -944,61 +1179,149 @@ inline void apu_voice_play(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     r.frac = in.frac;
     r.ssl_index = in.ssl_index & 1;
     r.ssl_seg = in.ssl_seg;
-    const uint32_t fmt = apu_voice_get_at(apu, j.vpvaddr, v, pavs::CFG_FMT);
-    uint32_t cbo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_OFFSET) & pavs::OFFSET_MASK;
-    uint32_t n = apu_voice_frame_samples(apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK), r.frac);
+    const uint32_t fmtw = f(vf::CFG_FMT);
+    r.cbo = f(vf::PAR_OFFSET) & pavs::OFFSET_MASK;
 
-    if (!(fmt & pavs::FMT_STREAM)) {                        // buffer
-        const uint32_t ebo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_NEXT) & pavs::OFFSET_MASK;
-        const uint32_t lbo = apu_voice_get_at(apu, j.vpvaddr, v, pavs::CUR_PSH_SAMPLE) & pavs::OFFSET_MASK;
-        const uint64_t end = (uint64_t)cbo + n;
-        if (end <= ebo) {
-            cbo = (uint32_t)end;
-        } else if ((fmt & pavs::FMT_LOOP) && lbo <= ebo) {
-            const uint64_t span = (uint64_t)ebo + 1 - lbo;
-            cbo = lbo + (uint32_t)((end - ebo - 1) % span);
-        } else {
-            cbo = ebo;
-            r.off = true;
-        }
-        r.cbo = cbo;
-        return;
-    }
-
-    // Stream.  A stream without PERSIST ends unless its envelope is in
-    // release (xemu; there is no envelope here, so the state VOICE_ON or
-    // VOICE_RELEASE gave).
-    if (!(fmt & pavs::FMT_PERSIST) &&
-        ((state & pavs::PAR_STATE_EACUR) >> 28) < pavs::ENV_RELEASE) {
-        r.cbo = cbo;
+    // Envelopes: EF (filter / pitch) and EA (amplitude), a step a frame.
+    const uint32_t ecnt = f(vf::CUR_ECNT);
+    const uint32_t env0 = f(vf::CFG_ENV0), enva = f(vf::CFG_ENVA), env1 = f(vf::CFG_ENV1),
+                   envf = f(vf::CFG_ENVF), misc = f(vf::CFG_MISC);
+    Env ef{(state >> 24) & 0xF, ecnt >> 16, f(vf::PAR_NEXT) >> 24};
+    Env ea{state >> 28, ecnt & 0xFFFF, f(vf::PAR_OFFSET) >> 24};
+    const EnvCfg efc{(env1 >> 12) & 0xFFF, env1 & 0xFFF, (envf >> 12) & 0xFFF, envf & 0xFFF, envf >> 24, misc & 0xFFF};
+    const EnvCfg eac{(env0 >> 12) & 0xFFF, env0 & 0xFFF, (enva >> 12) & 0xFFF, enva & 0xFFF, enva >> 24,
+                     f(vf::TAR_LFO_ENV) & 0xFFF};
+    bool ef_off = false, ea_off = false;
+    const float ef_val = env_step(ef, efc, ef_off);
+    const float ea_val = env_step(ea, eac, ea_off);
+    r.env_state_in = state & (pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR);
+    r.ecnt_in = ecnt;
+    r.env_state = (ea.state << 28) | ((ef.state & 0xF) << 24);
+    r.ecnt = (ea.count & 0xFFFF) | ((ef.count & 0xFFFF) << 16);
+    r.ealvl = ea.level & 0xFF;
+    r.eflvl = ef.level & 0xFF;
+    if (ea_off) {                           // forced release: the voice ends
         r.off = true;
         return;
     }
-    for (uint32_t guard = 0; guard < 2 * 256 + 2; ++guard) {
-        const uint32_t count = in.ssl_count[r.ssl_index];
-        if (count == 0) {                                   // the stream has ended
-            cbo = 0;
-            r.ssl_seg = 0;
-            if (fmt & pavs::FMT_PERSIST) r.notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + r.ssl_index);
-            else { r.ssl_index = 0; r.off = true; }
-            break;
-        }
-        const uint32_t pa = j.vpssladdr + (in.ssl_base[r.ssl_index] + r.ssl_seg) * 8 + 4;
-        uint32_t length = 0;
-        if (apu.ram && pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(&length, apu.ram + pa, 4);
-        const uint32_t seg_len = length & 0xFFFF;               // samples in the segment
-        if (seg_len == 0) break;                                // not set up: wait
-        if ((uint64_t)cbo + n < seg_len) { cbo += n; n = 0; break; }
-        n -= seg_len - cbo;
-        cbo = 0;
-        if (++r.ssl_seg >= count) {                             // the SSL is done
-            r.notify |= 1u << (pavs::NOTIFIER_SSLA_DONE + r.ssl_index);
-            r.ssl_index ^= 1;
-            r.ssl_seg = 0;
-        }
-        if (n == 0) break;
+    // A stream without PERSIST ends unless its envelope is in release (xemu).
+    const bool stream = fmtw & pavs::FMT_STREAM;
+    if (stream && !(fmtw & pavs::FMT_PERSIST) && (state >> 28) < pavs::ENV_RELEASE) {
+        r.off = true;
+        return;
     }
-    r.cbo = cbo;
+
+    VoiceHist& h = apu.vp_hist[v];
+    if (!h.valid || h.gen != in.gen) {
+        h = VoiceHist{};
+        h.gen = in.gen;
+    }
+    const bool stereo = fmtw & fmt::STEREO;
+    const uint32_t channels = stereo ? 2 : 1;
+    float out[2][FRAME];
+
+    if (fmtw & fmt::MULTIPASS) {            // source: a mixbin
+        const uint32_t bin = (fmtw >> fmt::MP_BIN_SHIFT) & 0x1F;
+        for (uint32_t i = 0; i < FRAME; ++i) out[0][i] = out[1][i] = apu.vp_mix[bin][i];
+        if (fmtw & fmt::CLEAR_MIX) memset(apu.vp_mix[bin], 0, sizeof(apu.vp_mix[bin]));
+    } else {
+        // Pitch (4.12 log2), modulated by EF through the pitch scale.
+        const int8_t pscale = (int8_t)(env0 >> 24);
+        float pitch = (float)(int16_t)(f(vf::TAR_PITCH_LINK) >> 16) + pscale * 32.0f * ef_val;
+        if (pitch > 9.0f * 4096) pitch = 9.0f * 4096;
+        const uint32_t step = (uint32_t)std::lround(std::exp2(pitch / 4096.0f) * 65536.0f);
+        const uint64_t total = (uint64_t)r.frac + (uint64_t)FRAME * step;
+        const uint32_t consumed = (uint32_t)(total >> 16);
+        const uint32_t needed = (uint32_t)(((uint64_t)r.frac + (uint64_t)(FRAME - 1) * step) >> 16) + 2;
+        const uint32_t count = consumed > needed ? consumed : needed;
+
+        ApuVoiceSource src(apu, in);
+        src.vpsgeaddr = j.vpsgeaddr;
+        src.vpssladdr = j.vpssladdr;
+        src.stream = stream;
+        src.loop = fmtw & pavs::FMT_LOOP;
+        src.persist = fmtw & pavs::FMT_PERSIST;
+        src.channels = channels;
+        const uint32_t cs = fmtw >> fmt::CONTAINER_SHIFT;
+        const uint32_t spb = ((fmtw >> fmt::SPB_SHIFT) & 0x1F) + 1;
+        const uint32_t per_frame = spb > channels ? spb : channels;
+        src.adpcm = cs == fmt::CS_ADPCM;
+        src.container = cs == fmt::CS_B8 ? 1 : cs == fmt::CS_B16 ? 2 : 4;
+        src.sample_size = (fmtw >> fmt::SAMPLE_SIZE_SHIFT) & 3;
+        src.frame_bytes = src.container * per_frame;
+        src.block_bytes = ADPCM_BLOCK_BYTES * per_frame;
+        src.ba = f(vf::CUR_PSL_START) & pavs::OFFSET_MASK;
+        src.lbo = f(vf::CUR_PSH_SAMPLE) & pavs::OFFSET_MASK;
+        src.ebo = f(vf::PAR_NEXT) & pavs::OFFSET_MASK;
+        src.cbo = r.cbo;
+        src.ssl_index = r.ssl_index;
+        src.ssl_seg = r.ssl_seg;
+
+        float* s0 = apu.vp_src[0];
+        float* s1 = apu.vp_src[1];
+        auto save = [&] {
+            r.cbo = src.cbo;
+            r.ssl_index = src.ssl_index;
+            r.ssl_seg = src.ssl_seg;
+            r.notify = src.notify;
+            r.off = src.off;
+        };
+        if (consumed == 0) save();
+        for (uint32_t k = 0; k < count; ++k) {
+            float smp[2];
+            src.next(smp);
+            s0[k] = smp[0];
+            s1[k] = smp[1];
+            if (k + 1 == consumed) save();
+        }
+        r.frac = (uint32_t)(total & 0xFFFF);
+        // Linear interpolation at the position of each output sample.
+        uint64_t phase = in.frac;
+        for (uint32_t i = 0; i < FRAME; ++i, phase += step) {
+            const uint32_t k = (uint32_t)(phase >> 16);
+            const float t = (float)(phase & 0xFFFF) * (1.0f / 65536.0f);
+            out[0][i] = s0[k] + (s0[k + 1] - s0[k]) * t;
+            out[1][i] = s1[k] + (s1[k + 1] - s1[k]) * t;
+        }
+    }
+
+    // DLS2 low-pass filter (cutoff and Q per channel in FCA / FCB).
+    if (fmode_lowpass(v, misc, stereo)) {
+        for (uint32_t ch = 0; ch < channels; ++ch) {
+            float fc, q, qnrm;
+            svf_params(f(ch ? vf::TAR_FCB : vf::TAR_FCA), fc, q, qnrm);
+            for (uint32_t i = 0; i < FRAME; ++i) out[ch][i] = svf_lowpass(h.svf[ch], fc, q, qnrm, out[ch][i]);
+        }
+        if (channels == 1) memcpy(out[1], out[0], sizeof(out[0]));
+    }
+
+    // Eight volumes into eight mixbins (3D voices: bins 0-3 are the HRTF
+    // submixes, with the HRTF headroom); even outputs take the left (or
+    // only) channel, odd ones the right.  Gains ramp across the frame from
+    // the last frame's.
+    const uint32_t vbin = f(vf::CFG_VBIN);
+    uint32_t bin[8] = {vbin & 0x1F, (vbin >> 5) & 0x1F, (vbin >> 10) & 0x1F, (vbin >> 16) & 0x1F,
+                       (vbin >> 21) & 0x1F, (vbin >> 26) & 0x1F, fmtw & 0x1F, (fmtw >> 5) & 0x1F};
+    const uint32_t va = f(vf::TAR_VOLA), vb = f(vf::TAR_VOLB), vc = f(vf::TAR_VOLC);
+    const uint32_t vol[8] = {
+        (va >> 4) & 0xFFF, va >> 20, (vb >> 4) & 0xFFF, vb >> 20, (vc >> 4) & 0xFFF, vc >> 20,
+        ((vc & 0xF) << 8) | ((vb & 0xF) << 4) | (va & 0xF),
+        (((vc >> 16) & 0xF) << 8) | (((vb >> 16) & 0xF) << 4) | ((va >> 16) & 0xF)};
+    const bool is3d = v < MAX_3D_VOICES;
+    if (is3d)
+        for (uint32_t b = 0; b < 4; ++b) bin[b] = j.vp.hrtf_submix[b];
+    for (uint32_t b = 0; b < 8; ++b) {
+        const uint32_t hr = (is3d && b < 4) ? j.vp.hrtf_headroom : j.vp.submix_headroom[bin[b]];
+        const float g = ea_val * vol_gain(vol[b]) / (float)(1u << hr);
+        const float g0 = h.valid ? h.gain[b] : g;
+        h.gain[b] = g;
+        if (g == 0.0f && g0 == 0.0f) continue;
+        const float* s = out[b & 1];
+        float* m = apu.vp_mix[bin[b]];
+        const float dg = (g - g0) * (1.0f / FRAME);
+        for (uint32_t i = 0; i < FRAME; ++i) m[i] += (g0 + dg * (float)(i + 1)) * s[i];
+    }
+    h.valid = true;
 }
 
 // The frame's work: no access to the register file.
@@ -1019,20 +1342,26 @@ inline void apu_frame_run(ApuState& apu) {
             v = next;
         }
     }
-    // Play positions of the voices in the lists.
+    // The voice processor: the voices in the lists into the mixbins, then
+    // the mixbins into the GP's mix buffer (X:$1400, 32 bins x 32 samples).
     j.played = 0;
+    memset(apu.vp_mix, 0, sizeof(apu.vp_mix));
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
         uint32_t v = j.top[l] & 0xFFFF;
         for (uint32_t i = 0; v != pavs::NULL_HANDLE && v < APU_MAX_VOICES && i < APU_MAX_VOICES; ++i) {
-            apu_voice_play(apu, j, v);
+            apu_voice_process(apu, j, v);
             v = apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
         }
     }
-    // The voice processor's output for the frame (the mixbins) belongs in
-    // the mix buffer at X:$1400 before the GP runs; there is no voice mixing
-    // yet, so the GP processes whatever is there.  Its output reaches memory
-    // through its DMA (scratch / FIFOs); producing host audio from it is
-    // left for later.
+    {
+        uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_X;
+        for (uint32_t b = 0; b < apu_vp::MIXBINS; ++b)
+            for (uint32_t i = 0; i < apu_vp::FRAME; ++i)
+                mixbuf[b * apu_vp::FRAME + i] = apu_vp::float_to_s24(apu.vp_mix[b][i]);
+    }
+    // The GP mixes the bins (effects, the final mix) and writes its output
+    // through its DMA (FIFOs) to guest RAM, where the AC'97 controller's
+    // DMA takes it (ac97.hpp).
     if (j.gp) mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
     // The EP encodes EP_FRAME_DIV frames at a time (xemu: ep_frame_div).
     if (j.ep) mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
@@ -1067,6 +1396,16 @@ inline void apu_frame_commit(ApuState& apu) {
         ApuVoicePos& p = apu.voice_pos[r.v];
         if (p.gen != r.gen) continue;
         apu_voice_set(apu, r.v, pavs::PAR_OFFSET, pavs::OFFSET_MASK, r.cbo);
+        // Envelopes, unless the front end changed them meanwhile
+        // (VOICE_RELEASE): states, counts and levels.
+        constexpr uint32_t env_mask = pavs::PAR_STATE_EACUR | pavs::PAR_STATE_EFCUR;
+        if ((apu_voice_get(apu, r.v, pavs::PAR_STATE) & env_mask) == r.env_state_in &&
+            apu_voice_get(apu, r.v, apu_vp::vf::CUR_ECNT) == r.ecnt_in) {
+            apu_voice_set(apu, r.v, pavs::PAR_STATE, env_mask, r.env_state);
+            apu_voice_set(apu, r.v, apu_vp::vf::CUR_ECNT, ~0u, r.ecnt);
+            apu_voice_set(apu, r.v, pavs::PAR_OFFSET, 0xFF000000u, r.ealvl << 24);
+            apu_voice_set(apu, r.v, pavs::PAR_NEXT, 0xFF000000u, r.eflvl << 24);
+        }
         p.frac = r.frac;
         p.ssl_index = r.ssl_index;
         p.ssl_seg = r.ssl_seg;
@@ -1104,6 +1443,8 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     j.gp = apu_gp_running(apu);
     j.vpvaddr = apu.reg(papu::VPVADDR);
     j.vpssladdr = apu.reg(papu::VPSSLADDR);
+    j.vpsgeaddr = apu.reg(papu::VPSGEADDR);
+    j.vp = apu.vp_config;
     memcpy(j.pos_in, apu.voice_pos, sizeof(j.pos_in));
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) j.top[l] = apu.reg(apu_detail::voice_list_regs[l][0]);
     apu_gp_dma_load(apu, j.dma);

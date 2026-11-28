@@ -178,7 +178,280 @@ static void test_aci_dma() {
           "S/PDIF buffer done: GLOB_STA %X, nothing to the host", s.r32(ac97::GLOB_STA));
 }
 
+// ---- Voice processor primitives --------------------------------------------
+
+// A reference IMA ADPCM nibble decoder, written from the IMA tables
+// independently of apu_vp, for the 64 nibbles of one channel.
+static void ref_ima(int pred, int index, const uint8_t* nibbles, int16_t* out) {
+    static const int steps[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+        73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
+        449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+        2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+        8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+        29794, 32767};
+    static const int adj[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+    out[0] = (int16_t)pred;
+    for (int i = 0; i < 64; ++i) {
+        const int n = nibbles[i], st = steps[index];
+        int diff = st >> 3;
+        if (n & 4) diff += st;
+        if (n & 2) diff += st >> 1;
+        if (n & 1) diff += st >> 2;
+        pred += (n & 8) ? -diff : diff;
+        pred = pred < -32768 ? -32768 : pred > 32767 ? 32767 : pred;
+        index += adj[n];
+        index = index < 0 ? 0 : index > 88 ? 88 : index;
+        out[i + 1] = (int16_t)pred;
+    }
+}
+
+static void test_adpcm() {
+    using namespace apu_vp;
+    // Hand-checked start: pred 0, index 0; nibbles 7, 7, F, 0 give
+    // 11 (+0+1+3+7), 41 (+2+4+8+16), -22 (-(4+8+17+34)), -13 (+9).
+    uint8_t blk[36] = {};
+    blk[4] = 0x77;
+    blk[5] = 0x0F;
+    int16_t out[ADPCM_DECODED * 2];
+    CHECK(adpcm_decode_block(blk, 1, out), "decodes");
+    CHECK(out[0] == 0 && out[1] == 11 && out[2] == 41 && out[3] == -22 && out[4] == -13,
+          "IMA steps: %d %d %d %d %d", out[0], out[1], out[2], out[3], out[4]);
+
+    // Pseudo-random mono and stereo blocks against the reference.
+    uint32_t seed = 12345;
+    auto rnd = [&] { seed = seed * 1103515245u + 12345u; return (uint8_t)(seed >> 16); };
+    for (unsigned channels = 1; channels <= 2; ++channels) {
+        uint8_t b[72];
+        for (auto& x : b) x = rnd();
+        for (unsigned ch = 0; ch < channels; ++ch) {
+            b[ch * 4 + 2] = (uint8_t)(rnd() % 89);
+            b[ch * 4 + 3] = 0;
+        }
+        adpcm_decode_block(b, channels, out);
+        bool same = true;
+        for (unsigned ch = 0; ch < channels; ++ch) {
+            uint8_t nib[64];
+            for (unsigned g = 0; g < 8; ++g)
+                for (unsigned k = 0; k < 8; ++k)
+                    nib[g * 8 + k] = (b[4 * channels + (g * channels + ch) * 4 + k / 2] >> ((k & 1) * 4)) & 0xF;
+            int16_t ref[65];
+            ref_ima((int16_t)(b[ch * 4] | (b[ch * 4 + 1] << 8)), b[ch * 4 + 2], nib, ref);
+            for (unsigned i = 0; i < 65; ++i) same &= out[i * channels + ch] == ref[i];
+        }
+        CHECK(same, "%u-channel block matches the reference IMA decoder", channels);
+    }
+    blk[2] = 89;                       // corrupt step index
+    CHECK(!adpcm_decode_block(blk, 1, out) && out[1] == 0, "corrupt header decodes to silence");
+
+    CHECK(vol_gain(0) == 1.0f && vol_gain(0xFFF) == 0.0f && std::fabs(vol_gain(384) - 0.5012f) < 0.001f,
+          "volume: 0 dB, off, -6 dB (%f)", vol_gain(384));
+    CHECK(float_to_s24(1.5f) == 0x7FFFFF && float_to_s24(-1.5f) == 0x800000 && float_to_s24(0.5f) == 0x400000,
+          "24-bit conversion saturates");
+}
+
+static void test_envelope() {
+    using namespace apu_vp;
+    EnvCfg c;
+    c.delay = 0; c.attack = 1; c.hold = 1; c.decay = 1; c.sustain = 0x80; c.release = 1;
+    Env e;
+    bool off = false;
+    CHECK(env_step(e, c, off) == 1.0f && e.level == 0xFF && !off, "off: full level");
+    e = Env{ENV_DELAY, 2, 0};
+    env_step(e, c, off); env_step(e, c, off);
+    CHECK(e.state == ENV_DELAY && e.count == 0, "delay counts down");
+    CHECK(env_step(e, c, off) == 0.0f && e.state == ENV_ATTACK, "delay -> attack");
+    float prev = -1.0f;
+    bool rising = true;
+    for (int i = 0; i < 16; ++i) { const float v = env_step(e, c, off); rising &= v > prev; prev = v; }
+    CHECK(rising && e.state == ENV_ATTACK && e.count == 16, "attack rises over 16 frames (count %u)", e.count);
+    CHECK(env_step(e, c, off) == 1.0f && e.state == ENV_HOLD && e.count == 16, "attack peak -> hold");
+    for (int i = 0; i < 17; ++i) env_step(e, c, off);
+    CHECK(e.state == ENV_DECAY, "hold -> decay (state %u)", e.state);
+    int frames = 0;
+    while (e.state == ENV_DECAY && frames < 100) { env_step(e, c, off); ++frames; }
+    CHECK(e.state == ENV_SUSTAIN && frames < 20, "decay -> sustain in %d frames", frames);
+    CHECK(std::fabs(env_step(e, c, off) - 0x80 / 255.0f) < 1e-6f && e.level == 0x80, "sustain level");
+    e.state = ENV_RELEASE;
+    e.count = 16;
+    prev = 2.0f;
+    bool falling = true;
+    for (int i = 0; i < 16; ++i) { const float v = env_step(e, c, off); falling &= v < prev; prev = v; }
+    CHECK(falling && env_step(e, c, off) == 0.0f && e.state == ENV_FORCE_RELEASE, "release falls to forced release");
+    env_step(e, c, off);
+    CHECK(off, "forced release ends the voice");
+}
+
+// ---- Voice processor in APU frames -------------------------------------------
+
+namespace {
+struct VpRig {
+    std::unique_ptr<ApuState> apu = std::make_unique<ApuState>();
+    std::vector<uint8_t> ram = std::vector<uint8_t>(0x200000);
+    static constexpr uint32_t kVoices = 0x10000, kSsl = 0x20000, kNotifiers = 0x30000, kSge = 0x40000;
+    static constexpr uint32_t kPages = 0x100000;   // buffer pages (the SGE table maps them in order)
+    VpRig() {
+        apu->ram = ram.data();
+        apu->ram_size = (uint32_t)ram.size();
+        apu->reg(papu::VPVADDR) = kVoices;
+        apu->reg(papu::VPSSLADDR) = kSsl;
+        apu->reg(papu::VPSGEADDR) = kSge;
+        apu->reg(papu::FENADDR) = kNotifiers;
+        apu->reg(papu::SECTL) = 0x08;
+        for (uint32_t l = 0; l < 3; ++l) apu->reg(papu::TVL2D + l * 0x0C) = pavs::NULL_HANDLE;
+        for (uint32_t i = 0; i < 64; ++i) {              // SGE entries through the method
+            m(nv1ba0::SET_CURRENT_INBUF_SGE, i);
+            m(nv1ba0::SET_CURRENT_INBUF_SGE_OFFSET, kPages + i * 0x1000);
+        }
+    }
+    void m(uint32_t method, uint32_t arg) { apu_fe_method(*apu, method, arg); }
+    uint32_t field(uint32_t v, uint32_t off) {
+        uint32_t x; memcpy(&x, ram.data() + kVoices + v * pavs::VOICE_SIZE + off, 4); return x;
+    }
+    // Mixbin `bin`, sample `i` of the last frame, as a float.
+    float mix(uint32_t bin, uint32_t i) {
+        const uint32_t w = apu->gp.core.xmem[papu::GP_MIXBUF_X + bin * 32 + i];
+        return (float)((int32_t)(w << 8) >> 8) / 8388608.0f;
+    }
+    // A 2D voice (handle >= 64) with format `fmt`, all 8 outputs to bin 0
+    // and 1 alternately at volume `vol`, EA off (full level).
+    void voice(uint32_t v, uint32_t fmt, uint32_t ebo, uint32_t pitch, uint32_t vol0 = 0, uint32_t vol1 = 0xFFF) {
+        m(nv1ba0::SET_CURRENT_VOICE, v);
+        m(nv1ba0::SET_VOICE_CFG_VBIN, (0u) | (1u << 5) | (31u << 10) | (31u << 16) | (31u << 21) | (31u << 26));
+        m(nv1ba0::SET_VOICE_CFG_FMT, fmt | 31u | (31u << 5));
+        m(nv1ba0::SET_VOICE_TAR_VOLA, (vol0 << 4) | (vol1 << 20) | 0xF000F);
+        m(nv1ba0::SET_VOICE_TAR_VOLB, 0xFFFFFFFFu);
+        m(nv1ba0::SET_VOICE_TAR_VOLC, 0xFFFFFFFFu);
+        m(nv1ba0::SET_VOICE_CFG_BUF_BASE, 0);
+        m(nv1ba0::SET_VOICE_CFG_BUF_LBO, 0);
+        m(nv1ba0::SET_VOICE_CFG_BUF_EBO, ebo);
+        m(nv1ba0::SET_VOICE_TAR_PITCH, pitch << 16);
+    }
+    void on(uint32_t v, uint32_t env = 0) {
+        m(nv1ba0::SET_ANTECEDENT_VOICE, 0x10000);
+        m(nv1ba0::VOICE_ON, v | env);
+    }
+};
+} // namespace
+
+static void test_vp_frames() {
+    using namespace apu_vp;
+    // 16-bit mono ramp at half speed (pitch -1 octave): interpolated halves.
+    {
+        VpRig r;
+        for (uint32_t k = 0; k < 256; ++k) {
+            const int16_t s = (int16_t)(k * 64);
+            memcpy(r.ram.data() + VpRig::kPages + k * 2, &s, 2);
+        }
+        const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT);
+        r.voice(64, fmt16, 255, (uint32_t)(-4096) & 0xFFFF);
+        r.on(64);
+        apu_frame(*r.apu);
+        bool ok = true;
+        for (uint32_t i = 0; i < 32; ++i) ok &= std::fabs(r.mix(0, i) - i * 32 / 32768.0f) < 2e-6f;
+        CHECK(ok, "half-speed ramp interpolated: %f %f %f", r.mix(0, 0), r.mix(0, 1), r.mix(0, 31));
+        CHECK((r.field(64, pavs::PAR_OFFSET) & pavs::OFFSET_MASK) == 16 && r.apu->voice_pos[64].frac == 0,
+              "position advanced 16 samples");
+        CHECK(r.mix(1, 5) == 0.0f, "volume 1 off: nothing in bin 1");
+        apu_frame(*r.apu);
+        CHECK(std::fabs(r.mix(0, 0) - 16 * 64 / 32768.0f) < 2e-6f, "frame 2 continues at sample 16: %f", r.mix(0, 0));
+        // 2^(-1/12 octave)-ish pitch: fraction carried exactly.
+        r.m(nv1ba0::SET_CURRENT_VOICE, 64);
+        r.m(nv1ba0::SET_VOICE_TAR_PITCH, ((uint32_t)(-341) & 0xFFFF) << 16);
+        const uint32_t cbo0 = r.field(64, pavs::PAR_OFFSET) & pavs::OFFSET_MASK, frac0 = r.apu->voice_pos[64].frac;
+        apu_frame(*r.apu);
+        const uint32_t step = (uint32_t)std::lround(std::exp2(-341 / 4096.0) * 65536.0);
+        const uint64_t want = ((uint64_t)cbo0 << 16) + frac0 + 32ull * step;
+        const uint64_t got = ((uint64_t)(r.field(64, pavs::PAR_OFFSET) & pavs::OFFSET_MASK) << 16) + r.apu->voice_pos[64].frac;
+        CHECK(got == want, "16.16 phase: %llX, want %llX", (unsigned long long)got, (unsigned long long)want);
+    }
+    // Stereo 8-bit and volume / headroom: -6 dB, headroom 1 halves again.
+    {
+        VpRig r;
+        for (uint32_t k = 0; k < 64; ++k) {
+            r.ram[VpRig::kPages + k * 2] = 0xC0;        // left +0.5
+            r.ram[VpRig::kPages + k * 2 + 1] = 0x40;    // right -0.5
+        }
+        const uint32_t fmt8s = (fmt::CS_B8 << fmt::CONTAINER_SHIFT) | (fmt::SS_U8 << fmt::SAMPLE_SIZE_SHIFT) |
+                               fmt::STEREO | (1u << fmt::SPB_SHIFT) | pavs::FMT_LOOP;
+        r.voice(70, fmt8s, 63, 0, 384, 0);
+        r.m(nv1ba0::SET_SUBMIX_HEADROOM + 4 * 1, 1);
+        r.on(70);
+        apu_frame(*r.apu);
+        CHECK(std::fabs(r.mix(0, 7) - 0.5f * 0.5012f) < 1e-3f && std::fabs(r.mix(1, 7) + 0.25f) < 1e-3f,
+              "stereo U8: left %f (-6 dB), right %f (headroom 1)", r.mix(0, 7), r.mix(1, 7));
+    }
+    // ADPCM buffer, one block: the header sample, then the decoded ones.
+    {
+        VpRig r;
+        uint8_t* b = r.ram.data() + VpRig::kPages;
+        b[0] = 0x00; b[1] = 0x10;                       // 4096
+        b[2] = 0;
+        b[4] = 0x77;
+        const uint32_t fmta = (fmt::CS_ADPCM << fmt::CONTAINER_SHIFT) | (fmt::SS_S24 << fmt::SAMPLE_SIZE_SHIFT);
+        r.voice(64, fmta, 63, 0);
+        r.on(64);
+        apu_frame(*r.apu);
+        CHECK(std::fabs(r.mix(0, 0) - 4096 / 32768.0f) < 1e-5f && std::fabs(r.mix(0, 1) - 4107 / 32768.0f) < 1e-5f &&
+              std::fabs(r.mix(0, 2) - 4137 / 32768.0f) < 1e-5f,
+              "ADPCM samples: %f %f %f", r.mix(0, 0) * 32768, r.mix(0, 1) * 32768, r.mix(0, 2) * 32768);
+    }
+    // Envelope in a voice: EA attack from VOICE_ON, level in PAR_OFFSET;
+    // release ends the voice (notifier, inactive).
+    {
+        VpRig r;
+        for (uint32_t k = 0; k < 64; ++k) { const int16_t s = 16384; memcpy(r.ram.data() + VpRig::kPages + k * 2, &s, 2); }
+        const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) |
+                               pavs::FMT_LOOP;
+        r.voice(64, fmt16, 63, 0);
+        r.m(nv1ba0::SET_VOICE_CFG_ENV0, 1);             // EA attack 1 (16 frames)
+        r.m(nv1ba0::SET_VOICE_CFG_ENVA, (0xFFu << 24) | (0u << 12) | 1);   // sustain full, no hold
+        r.m(nv1ba0::SET_VOICE_LFO_ENV, 1);              // EA release 1
+        r.on(64, ENV_ATTACK << 28);
+        apu_frame(*r.apu);
+        const float first = r.mix(0, 31);
+        for (int f = 0; f < 8; ++f) apu_frame(*r.apu);
+        const uint32_t lvl = r.field(64, pavs::PAR_OFFSET) >> 24;
+        CHECK(first < 0.05f && r.mix(0, 31) > 0.2f && lvl > 100 && lvl < 200,
+              "attack: %f then %f, EALVL %u", first, r.mix(0, 31), lvl);
+        for (int f = 0; f < 20; ++f) apu_frame(*r.apu);
+        CHECK(((r.field(64, pavs::PAR_STATE) >> 28) == ENV_SUSTAIN) && std::fabs(r.mix(0, 31) - 0.5f) < 0.01f,
+              "sustain at full: state %u, %f", r.field(64, pavs::PAR_STATE) >> 28, r.mix(0, 31));
+        r.m(nv1ba0::VOICE_RELEASE, 64);
+        CHECK((r.field(64, vf::CUR_ECNT) & 0xFFFF) == 16, "release count 16");
+        int frames = 0;
+        while ((r.field(64, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE) && frames < 40) { apu_frame(*r.apu); ++frames; }
+        CHECK(frames >= 17 && frames <= 19 && r.ram[VpRig::kNotifiers + 16 * (2 + 64 * 4) + 15] == 1,
+              "release ended the voice after %d frames, notifier written", frames);
+    }
+    // Stream: two segments across a frame, mixed continuously.
+    {
+        VpRig r;
+        const uint32_t seg0 = 0x60000, seg1 = 0x61000;
+        for (uint32_t k = 0; k < 20; ++k) { const int16_t s = (int16_t)(k * 100); memcpy(r.ram.data() + seg0 + k * 2, &s, 2); }
+        for (uint32_t k = 0; k < 40; ++k) { const int16_t s = (int16_t)(2000 + k * 100); memcpy(r.ram.data() + seg1 + k * 2, &s, 2); }
+        const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) |
+                               pavs::FMT_STREAM | pavs::FMT_PERSIST;
+        r.voice(64, fmt16, 0, 0);
+        r.m(nv1ba0::SET_CURRENT_SSL, 0);
+        r.m(nv1ba0::SET_SSL_SEGMENT_OFFSET, seg0);
+        r.m(nv1ba0::SET_SSL_SEGMENT_OFFSET + 4, 20);
+        r.m(nv1ba0::SET_SSL_SEGMENT_OFFSET + 8, seg1);
+        r.m(nv1ba0::SET_SSL_SEGMENT_OFFSET + 12, 40);
+        r.m(nv1ba0::SET_VOICE_SSL_A, (0u << 8) | 2);
+        r.on(64);
+        apu_frame(*r.apu);
+        bool ok = true;
+        for (uint32_t i = 0; i < 32; ++i) ok &= std::fabs(r.mix(0, i) * 32768 - i * 100.0f) < 0.1f;
+        CHECK(ok, "stream crosses segments seamlessly: %f %f %f", r.mix(0, 19) * 32768, r.mix(0, 20) * 32768,
+              r.mix(0, 31) * 32768);
+    }
+}
+
 int main() {
+    test_adpcm();
+    test_envelope();
+    test_vp_frames();
     test_aci_dma();
     printf("test_apu_vp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

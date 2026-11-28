@@ -1,0 +1,301 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// apu_vp.hpp — MCPX APU voice processor: sample generation primitives.
+//
+// What the voice processor does to one voice per 32-sample frame, apart
+// from the register file (apu.hpp drives it from the frame job):
+//
+//   - sample formats: PCM 8 (unsigned), 16, 24 (in 32-bit containers) and
+//     32-bit, mono or stereo, and Xbox ADPCM (IMA-derived 4-bit blocks of 36
+//     bytes per channel, 64 samples per block: the header sample and the
+//     first 63 decoded ones, as xemu);
+//   - the envelope generators (amplitude EA and filter/pitch EF): delay,
+//     attack, hold, decay, sustain, release and forced release, stepped
+//     once per frame with counts in frames (xemu: vp.c voice_step_envelope,
+//     whose rules these follow);
+//   - volumes (12-bit attenuation in 1/64 dB, 0xFFF = off) and headroom;
+//   - the DLS2 low-pass filter (a state-variable filter, as xemu).
+//
+// Sample values are floats in [-1, 1): the mixbins are converted to the GP
+// DSP's 24-bit words at the end of the frame.  Nothing here touches guest
+// state; the envelope results go back to voice memory when the frame is
+// committed (CPU thread).
+// ---------------------------------------------------------------------------
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+
+namespace xbox {
+namespace apu_vp {
+
+static constexpr uint32_t MIXBINS            = 32;
+static constexpr uint32_t FRAME              = 32;    // samples per frame
+static constexpr uint32_t MAX_3D_VOICES      = 64;    // voices 0-63 take the HRTF submixes
+static constexpr uint32_t ADPCM_BLOCK_BYTES  = 36;    // per channel
+static constexpr uint32_t ADPCM_BLOCK_SAMPLES = 64;   // samples the VP plays per block
+static constexpr uint32_t ADPCM_DECODED      = 65;    // samples a block decodes to
+
+// Voice memory fields (NV_PAVS_VOICE_*) used for sample generation.
+namespace vf {
+static constexpr uint32_t CFG_VBIN   = 0x00;  // V0BIN 4:0, V1BIN 9:5, V2BIN 14:10, V3BIN 20:16, V4BIN 25:21, V5BIN 30:26
+static constexpr uint32_t CFG_FMT    = 0x04;
+static constexpr uint32_t CFG_ENV0   = 0x08;  // EA attack 11:0, EA delay 23:12, EF pitch scale 31:24
+static constexpr uint32_t CFG_ENVA   = 0x0C;  // EA decay 11:0, EA hold 23:12, EA sustain 31:24
+static constexpr uint32_t CFG_ENV1   = 0x10;  // EF attack 11:0, EF delay 23:12, EF cutoff scale 31:24
+static constexpr uint32_t CFG_ENVF   = 0x14;  // EF decay 11:0, EF hold 23:12, EF sustain 31:24
+static constexpr uint32_t CFG_MISC   = 0x18;  // EF release 11:0, FMODE 17:16
+static constexpr uint32_t CUR_PSL_START = 0x20;
+static constexpr uint32_t CUR_PSH_SAMPLE = 0x24;
+static constexpr uint32_t CUR_ECNT   = 0x34;  // EA count 15:0, EF count 31:16
+static constexpr uint32_t PAR_STATE  = 0x54;
+static constexpr uint32_t PAR_OFFSET = 0x58;  // CBO 23:0, EA level 31:24
+static constexpr uint32_t PAR_NEXT   = 0x5C;  // EBO 23:0, EF level 31:24
+static constexpr uint32_t TAR_VOLA   = 0x60;
+static constexpr uint32_t TAR_VOLB   = 0x64;
+static constexpr uint32_t TAR_VOLC   = 0x68;
+static constexpr uint32_t TAR_LFO_ENV = 0x6C; // EA release 11:0
+static constexpr uint32_t TAR_FCA    = 0x74;
+static constexpr uint32_t TAR_FCB    = 0x78;
+static constexpr uint32_t TAR_PITCH_LINK = 0x7C;
+} // namespace vf
+
+// CFG_FMT fields.
+namespace fmt {
+static constexpr uint32_t V6BIN_SHIFT = 0, V7BIN_SHIFT = 5;
+static constexpr uint32_t SPB_SHIFT   = 16;          // samples per block - 1 (5 bits)
+static constexpr uint32_t MP_BIN_SHIFT = 16;         // multipass source bin (same field)
+static constexpr uint32_t MULTIPASS   = 1u << 21;
+static constexpr uint32_t CLEAR_MIX   = 1u << 26;
+static constexpr uint32_t STEREO      = 1u << 27;
+static constexpr uint32_t SAMPLE_SIZE_SHIFT = 28;    // U8, S16, S24, S32
+static constexpr uint32_t CONTAINER_SHIFT   = 30;    // B8, B16, ADPCM, B32
+enum : uint32_t { SS_U8 = 0, SS_S16, SS_S24, SS_S32 };
+enum : uint32_t { CS_B8 = 0, CS_B16, CS_ADPCM, CS_B32 };
+} // namespace fmt
+
+// Envelope states (PAR_STATE EACUR 31:28, EFCUR 27:24).
+enum EnvState : uint32_t {
+    ENV_OFF = 0, ENV_DELAY, ENV_ATTACK, ENV_HOLD, ENV_DECAY, ENV_SUSTAIN, ENV_RELEASE, ENV_FORCE_RELEASE,
+};
+
+// ---- Sample conversion ----------------------------------------------------
+
+inline float u8_to_float(uint8_t v)   { return ((int)v - 0x80) * (1.0f / 128.0f); }
+inline float s16_to_float(int16_t v)  { return v * (1.0f / 32768.0f); }
+inline float s32_to_float(int32_t v)  { return (float)v * (1.0f / 2147483648.0f); }
+inline float s24_to_float(uint32_t v) { return s32_to_float((int32_t)(v << 8)); }
+
+// A float sample as the DSP's 24-bit word (saturated).
+inline uint32_t float_to_s24(float v) {
+    const float s = v * 8388608.0f;
+    int32_t i;
+    if (s >= 8388607.0f) i = 0x7FFFFF;
+    else if (s <= -8388608.0f) i = -0x800000;
+    else i = (int32_t)std::lrintf(s);
+    return (uint32_t)i & 0xFFFFFF;
+}
+
+// ---- Xbox ADPCM -------------------------------------------------------------
+
+// One block: per channel a 4-byte header (16-bit sample, step index, a
+// reserved byte), then 8 groups of 4 bytes per channel, interleaved by
+// channel, 8 nibbles (low first) each.  Decodes ADPCM_DECODED samples per
+// channel into `out` (interleaved); a corrupt header (index > 88) decodes
+// to silence.  Returns false then.
+inline bool adpcm_decode_block(const uint8_t* in, unsigned channels, int16_t* out) {
+    static constexpr int16_t kStep[89] = {
+        7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+        73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408,
+        449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878,
+        2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845,
+        8630, 9493, 10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086,
+        29794, 32767};
+    static constexpr int kIndex[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+    int32_t pred[2];
+    int index[2];
+    bool ok = true;
+    for (unsigned ch = 0; ch < channels; ++ch) {
+        const uint8_t* h = in + 4 * ch;
+        pred[ch] = (int16_t)(h[0] | (h[1] << 8));
+        index[ch] = h[2];
+        if (index[ch] > 88) { index[ch] = 88; ok = false; }
+        out[ch] = (int16_t)pred[ch];
+    }
+    if (!ok) {
+        memset(out, 0, sizeof(int16_t) * ADPCM_DECODED * channels);
+        return false;
+    }
+    const uint8_t* data = in + 4 * channels;
+    for (unsigned group = 0; group < 8; ++group) {
+        for (unsigned ch = 0; ch < channels; ++ch) {
+            const uint8_t* g = data + (group * channels + ch) * 4;
+            for (unsigned n = 0; n < 8; ++n) {
+                const unsigned nib = (g[n >> 1] >> ((n & 1) * 4)) & 0xF;
+                const int step = kStep[index[ch]];
+                int delta = step >> 3;
+                if (nib & 1) delta += step >> 2;
+                if (nib & 2) delta += step >> 1;
+                if (nib & 4) delta += step;
+                if (nib & 8) delta = -delta;
+                int32_t p = pred[ch] + delta;
+                pred[ch] = p > 32767 ? 32767 : p < -32768 ? -32768 : p;
+                int i = index[ch] + kIndex[nib & 7];
+                index[ch] = i < 0 ? 0 : i > 88 ? 88 : i;
+                out[(1 + group * 8 + n) * channels + ch] = (int16_t)pred[ch];
+            }
+        }
+    }
+    return true;
+}
+
+// ---- Volume -----------------------------------------------------------------
+
+// Gain of a 12-bit attenuation (1/64 dB steps; 0xFFF is off).
+inline float vol_gain(uint32_t vol) {
+    struct Table {
+        float g[4096];
+        Table() {
+            for (uint32_t i = 0; i < 4096; ++i) g[i] = (float)std::pow(10.0, i / (64.0 * -20.0));
+            g[4095] = 0.0f;
+        }
+    };
+    static const Table t;
+    return t.g[vol & 0xFFF];
+}
+
+// ---- Envelopes -----------------------------------------------------------------
+
+// One envelope's configuration, from voice memory.
+struct EnvCfg {
+    uint32_t delay = 0, attack = 0, hold = 0, decay = 0, sustain = 0, release = 0;
+};
+
+// One envelope's state: PAR_STATE's nibble, its count in CUR_ECNT and its
+// level (EALVL / EFLVL, 0-255).
+struct Env {
+    uint32_t state = ENV_OFF;
+    uint32_t count = 0;
+    uint32_t level = 0;
+};
+
+// Step an envelope by one frame; returns its value (0-1).  `force_off` is
+// set in the forced-release state (the amplitude envelope ends the voice
+// there).  The rules and curves are xemu's.
+inline float env_step(Env& e, const EnvCfg& c, bool& force_off) {
+    force_off = false;
+    switch (e.state) {
+    case ENV_OFF:
+        e.count = 0;
+        e.level = 0xFF;
+        return 1.0f;
+    case ENV_DELAY:
+        e.level = 0;
+        if (e.count == 0) e.state = ENV_ATTACK;
+        else --e.count;
+        return 0.0f;
+    case ENV_ATTACK: {
+        float value;
+        const uint32_t span = c.attack * 16;
+        if (c.attack == 0 || e.count > span) value = 255.0f;
+        else value = (float)((e.count * 0xFF) / span);
+        e.level = (uint32_t)value;
+        if (e.count == span) {
+            e.state = ENV_HOLD;
+            e.count = c.hold * 16;
+        } else {
+            e.count = (e.count + 1) & 0xFFFF;
+        }
+        return value / 255.0f;
+    }
+    case ENV_HOLD:
+        e.level = 0xFF;
+        if (e.count == 0) {
+            e.state = ENV_DECAY;
+            e.count = c.decay * 16;
+        } else {
+            --e.count;
+        }
+        return 1.0f;
+    case ENV_DECAY: {
+        float value = 0.0f;
+        if (c.decay != 0)
+            value = 255.0f * std::pow(0.99988799f, (float)((int32_t)(c.decay * 16) - (int32_t)e.count) *
+                                                       4096.0f / (float)c.decay);
+        if (value <= (float)c.sustain + 0.2f || value > 255.0f) {
+            e.state = ENV_SUSTAIN;
+        } else {
+            e.count = (e.count - 1) & 0xFFFF;
+            e.level = (uint32_t)value;
+        }
+        return value / 255.0f;
+    }
+    case ENV_SUSTAIN:
+        e.count = 0;
+        e.level = c.sustain;
+        return c.sustain / 255.0f;
+    case ENV_RELEASE: {
+        if (c.release == 0) e.count = 0;
+        if (e.count == 0) {
+            e.state = ENV_FORCE_RELEASE;
+            return 0.0f;
+        }
+        float pos = 1.0f - (float)e.count / (c.release * 16.0f);
+        pos = pos < 0.0f ? 0.0f : pos > 1.0f ? 1.0f : pos;
+        const float value = std::exp(-6.91f * pos) * (float)e.level;
+        --e.count;
+        return value / 255.0f;
+    }
+    case ENV_FORCE_RELEASE:
+        force_off = true;
+        return 0.0f;
+    default:                    // states 8-15: not defined; silent
+        return 0.0f;
+    }
+}
+
+// ---- DLS2 low-pass filter ---------------------------------------------------------
+
+// A state-variable filter (xemu svf.h): cutoff `f` and damping `q` as the
+// voice's FCA/FCB give them (4.12 log2 cutoff, Q in 1.15).
+struct Svf {
+    float b = 0, l = 0;
+};
+inline float flush_denormal(float v) { return std::fabs(v) < 1e-15f ? 0.0f : v; }
+inline void svf_params(uint32_t fc_reg, float& f, float& q, float& qnrm) {
+    const int16_t fc = (int16_t)(fc_reg & 0xFFFF);
+    f = (float)std::exp2(fc / 4096.0);
+    f = f < 0.003906f ? 0.003906f : f > 1.0f ? 1.0f : f;
+    q = (float)((fc_reg >> 16) & 0xFFFF) / 32768.0f;
+    q = q < 0.079407f ? 0.079407f : q > 1.0f ? 1.0f : q;
+    qnrm = std::sqrt(q / 2.0f + 0.01f);
+}
+inline float svf_lowpass(Svf& s, float f, float q, float qnrm, float in) {
+    in *= qnrm;
+    s.b = flush_denormal(s.b - s.b * s.b * s.b * 0.001f);
+    const float h = flush_denormal(in - s.l - q * s.b);
+    s.b = s.b + f * h;
+    s.l = flush_denormal(s.l + f * s.b);
+    const float out = s.l;
+    return out < -1.0f ? -1.0f : out > 1.0f ? 1.0f : out;
+}
+
+// Whether a voice's FMODE runs the low-pass filter: for 3D voices mode 1
+// (DLS2 + I3DL2); for 2D voices mode 1, and mode 3 when mono (xemu).
+inline bool fmode_lowpass(uint32_t v, uint32_t misc, bool stereo) {
+    const uint32_t fmode = (misc >> 16) & 3;
+    if (v < MAX_3D_VOICES) return fmode == 1;
+    return stereo ? fmode == 1 : (fmode & 1) != 0;
+}
+
+// The frame job's own state for one voice (not guest-visible): the gains
+// of the last frame per output (volumes ramp from them across a frame) and
+// the filters.  Starts over when the voice's generation changes.
+struct VoiceHist {
+    uint32_t gen = ~0u;
+    bool     valid = false;
+    float    gain[8] = {};
+    Svf      svf[2];
+};
+
+} // namespace apu_vp
+} // namespace xbox
