@@ -96,6 +96,7 @@ const uint NV097_SET_COLOR_CLEAR_VALUE          = 0x1D90;
 const uint NV097_CLEAR_SURFACE                  = 0x1D94;
 const uint NV097_SET_CLEAR_RECT_HORIZONTAL      = 0x1D98;
 const uint NV097_SET_CLEAR_RECT_VERTICAL        = 0x1D9C;
+const uint NV097_SET_SPECULAR_FOG_FACTOR       = 0x1E20;
 const uint NV097_SET_COMBINER_COLOR_OCW         = 0x1E40;
 const uint NV097_SET_COMBINER_CONTROL           = 0x1E60;
 const uint NV097_SET_SHADER_STAGE_PROGRAM       = 0x1E70;
@@ -242,7 +243,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
         gpu.data[s + 91u + i] = pg_read(NV097_SET_COMBINER_FACTOR0 + i * 4u);
         gpu.data[s + 99u + i] = pg_read(NV097_SET_COMBINER_FACTOR1 + i * 4u);
     }
-    uint e = DRAW_EXT_DW + draw_idx * 32u;
+    uint e = DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS;
     gpu.data[e + EXT_VSTATE] = snapshot_vstate();
     for (uint t = 0u; t < 4u; t++) {
         uint stage = t * 64u;  // texture stage stride
@@ -282,6 +283,8 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_CONTROL0]       = pg_read(NV097_SET_CONTROL0);
     uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
     gpu.data[e + EXT_ZETA_KIND]      = zk;
+    gpu.data[e + EXT_SPEC_FOG_FACTOR]      = pg_read(NV097_SET_SPECULAR_FOG_FACTOR);
+    gpu.data[e + EXT_SPEC_FOG_FACTOR + 1u] = pg_read(NV097_SET_SPECULAR_FOG_FACTOR + 4u);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
                      pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
         batch_uses_zeta = true;

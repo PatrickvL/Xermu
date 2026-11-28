@@ -80,9 +80,9 @@ const uint CTL_TRAP_DATA      = CTL_DW + 2131;
 const uint CTL_DMA_LIMIT      = CTL_DW + 2132;
 const uint CTL_IMM_COUNT      = CTL_DW + 2133;
 const uint CTL_BATCH_ZETA     = CTL_DW + 2134; // [4] offset, pitch, kind, used
-const uint IMMEDIATE_DW       = 0xE0000 / 4;   // [4096][16] vec4
+const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
-const uint SCRATCH_DW         = 0x1E0000 / 4;  // indices / inline vertex data
+const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
 const uint MAX_SCRATCH        = 1u << 20;
 const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 
@@ -90,7 +90,7 @@ const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [3
 // 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256) and the
 // current attributes (64); a constant version the 192 vertex program
 // constants.  Each draw names the versions it uses (EXT_VSTATE).
-const uint VSTATE_DW          = 0x5E0000 / 4;
+const uint VSTATE_DW          = 0x600000 / 4;
 const uint MAX_VSTATE         = 256;
 const uint VSTATE_REG_DWORDS  = 864;
 const uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
@@ -131,8 +131,9 @@ const uint DS_ATTR_OFFSET     = 110;
 const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
 const uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
                                       // vertex scratch dword; immediate: first vertex
-// Per-draw extension records (32 dwords each, see EXT_*).
+// Per-draw extension records (64 dwords each, see EXT_*).
 const uint DRAW_EXT_DW        = 0xC0000 / 4;
+const uint DRAW_EXT_DWORDS    = 64;
 const uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
                                       // constants [31:16]
 const uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
@@ -153,6 +154,7 @@ const uint EXT_CULL_FACE      = 28;   // SET_CULL_FACE
 const uint EXT_FRONT_FACE     = 29;   // SET_FRONT_FACE
 const uint EXT_CONTROL0       = 30;   // SET_CONTROL0
 const uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
+const uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
@@ -161,7 +163,7 @@ uint zeta_kind(uint surface_format) {
 }
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
-uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * 32 + field]; }
+uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
 uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
 
 #ifndef NV2A_WRITABLE

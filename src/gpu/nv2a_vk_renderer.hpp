@@ -38,14 +38,14 @@
 //   [0x10000 .. 0x20000)  Indirect draw commands
 //   [0x20000 .. 0xA0000)  Per-draw state snapshots (1024 × 512 B)
 //   [0xA0000 .. 0xC0000)  Vertex program + constants
-//   [0xC0000 .. 0xE0000)  Per-draw extension records (1024 × 128 B)
-//   [0xE0000 ..0x1E0000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
+//   [0xC0000 ..0x100000)  Per-draw extension records (1024 × 256 B)
+//   [0x100000..0x200000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
 //                         BEGIN/END), 4096 × 16 attributes × vec4
-//   [0x1E0000..0x5E0000)  Vertex scratch: the batch's indices (one per dword)
+//   [0x200000..0x600000)  Vertex scratch: the batch's indices (one per dword)
 //                         and inline vertex data, copied out of the push
 //                         buffer so that a primitive split over several
 //                         method commands stays one draw
-//   [0x5E0000..0x7A0000)  Vertex state versions: copies of the vertex
+//   [0x600000..0x7C0000)  Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
 //                         current attributes: 256 × 864 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
@@ -80,7 +80,7 @@ struct GpuBufferLayout {
     static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants
 
     static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
-    static constexpr uint32_t DRAW_EXT_SIZE        = 128 * 1024;   // 1024 × 128 B
+    static constexpr uint32_t DRAW_EXT_SIZE        = 256 * 1024;   // 1024 × 256 B
 
     static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
     static constexpr uint32_t IMMEDIATE_SIZE       = 1024 * 1024;  // 4096 vertices × 16 attributes
@@ -99,9 +99,9 @@ struct GpuBufferLayout {
 static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
               GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
               GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
-              GpuBufferLayout::IMMEDIATE_OFFSET == 0xE0000 &&
-              GpuBufferLayout::SCRATCH_OFFSET == 0x1E0000 &&
-              GpuBufferLayout::VSTATE_OFFSET == 0x5E0000, "layout is mirrored in the shaders");
+              GpuBufferLayout::IMMEDIATE_OFFSET == 0x100000 &&
+              GpuBufferLayout::SCRATCH_OFFSET == 0x200000 &&
+              GpuBufferLayout::VSTATE_OFFSET == 0x600000, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).

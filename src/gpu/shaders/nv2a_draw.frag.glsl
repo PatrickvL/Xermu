@@ -414,7 +414,10 @@ void main() {
     }
 
     // Final combiner: RGB = A·B + (1 − A)·C + D, alpha = G; E·F and
-    // V1 + R0 are available as registers 15 and 14.
+    // V1 + R0 are available as registers 15 and 14.  Its constants are
+    // SET_SPECULAR_FOG_FACTOR 0 / 1.
+    regs[1] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR));
+    regs[2] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR + 1u));
     uint cw0 = ds(g_draw, DS_SPEC_FOG_CW0), cw1 = ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
     regs[15] = vec4(e.rgb * f.rgb, 0.0);
@@ -428,7 +431,7 @@ void main() {
     vec4 color = clamp(vec4(rgb, alpha), 0.0, 1.0);
 
     // ---- Raster operations ----
-    uint x = DRAW_EXT_DW + g_draw * 32u;
+    uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
     bool live = true;
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u) {
         // gl_FrontFacing: counter-clockwise as seen on screen (the
