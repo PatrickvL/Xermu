@@ -543,9 +543,16 @@ struct Nv2aState {
             break;
         }
 
+        // NV044 (pattern) SET_MONOCHROME_COLOR0 (0x0310) is
+        // NV_PGRAPH_PATT_COLOR0 (0xB10), verbatim; D3D's fences after a
+        // software method poll it.
+        uint32_t cls = subchan_class[subchan];
+        if (cls == 0x44 && method == 0x0C4) {
+            pgraph_regs[0xB10 / 4] = param;
+            return false;
+        }
         // Kelvin (NV097) methods; also applied while the subchannel's class
         // is unknown (RAMHT unreadable), as before SET_OBJECT was tracked.
-        uint32_t cls = subchan_class[subchan];
         if (cls != 0 && cls != 0x97) {
             if (inert) *inert = true;
             return false;
@@ -573,9 +580,7 @@ struct Nv2aState {
                 if (m.method == method * 4) pgraph_regs[m.reg / 4] = param;
             return false;
         case 0x75C:  // BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70)
-            // D3D's fences poll the semaphore in memory; PGRAPH 0xB10 keeps
-            // the value too.
-            pgraph_regs[0xB10 / 4] = param;
+            // D3D's fences poll the semaphore in memory.
             if (semaphore_ctx != 0)
                 write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x07FFFFFFu, param);
             return true;

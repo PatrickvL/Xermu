@@ -136,7 +136,7 @@ struct PfifoControlBlock {
     uint32_t batch_has_draws;    // 34
     uint32_t batch_surface[7];   // 35..41 colour offset, pitch, format, clip x/y/w/h
     uint32_t dispatch[3];        // 42..44 surface load/store dispatch (x, y, z)
-    uint32_t pgraph_ref;         // 45 last semaphore release value (PGRAPH 0xB10)
+    uint32_t pgraph_ref;         // 45 last NV044 SET_MONOCHROME_COLOR0 (PGRAPH 0xB10)
     uint32_t stat_methods;       // 46 method dwords processed (cumulative)
     uint32_t stat_draws;         // 47 draws emitted (cumulative)
     uint32_t stat_clears;        // 48 CLEAR_SURFACE (cumulative)
@@ -354,7 +354,7 @@ struct Nv2aVkRenderer {
         // Out:
         uint32_t ref = 0, pgraph_ref = 0;
         bool     ref_valid = false;         // the parser has seen SET_REFERENCE
-        bool     pgraph_ref_valid = false;  //   / a semaphore release
+        bool     pgraph_ref_valid = false;  //   / NV044 SET_MONOCHROME_COLOR0
         bool     dma_fault = false;         // GET went beyond dma_limit
         bool     trapped = false;           // stopped at a software method:
         uint32_t trap_addr = 0, trap_data = 0;  //   method | subchannel << 16, data

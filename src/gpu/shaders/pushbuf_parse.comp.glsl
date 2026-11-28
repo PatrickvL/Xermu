@@ -514,9 +514,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         gpu.data[CTL_SEM_CTX] = d;
         break;
     case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE: {
-        // D3D's fences poll the semaphore in memory; PGRAPH 0xB10 too.
-        gpu.data[CTL_PGRAPH_REF] = d;
-        gpu.data[CTL_REF_SEEN] |= 2u;
+        // D3D's fences poll the semaphore in memory.
         uint ctx = gpu.data[CTL_SEM_CTX];
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + gpu.data[CTL_SEM_OFFSET]) & ram_mask() & ~3u;
@@ -564,6 +562,12 @@ void process_method(uint subch, uint method, uint d, uint addr) {
     uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
     if ((cls == 0u || cls == 0x97u) && method >= 0x0100u)
         kelvin_method(method, d, addr);
+    // NV044 (pattern) SET_MONOCHROME_COLOR0 is NV_PGRAPH_PATT_COLOR0
+    // (0xB10), verbatim; D3D's fences after a software method poll it.
+    if (cls == 0x44u && method == 0x0310u) {
+        gpu.data[CTL_PGRAPH_REF] = d;
+        gpu.data[CTL_REF_SEEN] |= 2u;
+    }
 }
 
 // Would this method change what the current batch's draws see?  Then the
