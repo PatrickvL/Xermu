@@ -2323,20 +2323,29 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t num_bytes = stack_arg(exec, 0);
         uint32_t pad_ptr   = stack_arg(exec, 1);
         fprintf(stderr, "[hle] MmClaimGpuInstanceMemory(0x%X, 0x%X)\n", num_bytes, pad_ptr);
-        uint32_t addr = heap->alloc(num_bytes > 0 ? num_bytes : 0x1000);
-        if (addr && num_bytes > 0) memset(exec.ram + addr, 0, num_bytes);
+        // The GPU instance memory is one fixed region: a title that creates
+        // its D3D device again (Halo) claims it again and must get the same
+        // memory, or PRAMIN moves under the GPU's DMA objects.
+        uint32_t want = num_bytes > 0 ? num_bytes : 0x1000;
+        uint32_t addr = heap->gpu_instance_base;
+        if (!addr || want > heap->gpu_instance_size) {
+            addr = heap->alloc(want);
+            if (addr) memset(exec.ram + addr, 0, want);
+        } else {
+            want = heap->gpu_instance_size;
+        }
         if (pad_ptr + 4 <= GUEST_RAM_SIZE) {
             uint32_t pad = 0;
             memcpy(exec.ram + pad_ptr, &pad, 4);
         }
         // Wire PRAMIN to this GPU instance memory in guest RAM
         heap->gpu_instance_base = addr;
-        heap->gpu_instance_size = num_bytes > 0 ? num_bytes : 0x1000;
+        heap->gpu_instance_size = want;
         if (heap->nv2a_ptr) {
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             nv->pramin_ram      = exec.ram;
             nv->pramin_ram_base = addr;
-            nv->pramin_ram_size = num_bytes > 0 ? num_bytes : 0x1000;
+            nv->pramin_ram_size = want;
         }
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
