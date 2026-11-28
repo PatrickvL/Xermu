@@ -33,7 +33,7 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     Nv2aVkRenderer::PusherRegs p;
     p.dma_put     = regs[pfifo::CACHE1_DMA_PUT / 4];
     p.dma_get     = regs[pfifo::CACHE1_DMA_GET / 4];
-    if (p.dma_put == p.dma_get) return;
+    if (p.dma_put == p.dma_get && r.ctl()->cache1_count == 0) return;
     p.dma_base    = nv.resolve_dma_base();
     p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
     p.ramht       = regs[pfifo::RAMHT / 4];

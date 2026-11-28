@@ -180,11 +180,21 @@ struct PfifoControlBlock {
     // stencil tests: offset, pitch, kind (0 = none, 1 = Z16, 2 = Z24S8),
     // used (nonzero: load/store it).
     uint32_t batch_zeta[4];         // 2134..2137
+    // PFIFO CACHE1: the methods the DMA pusher has fetched but PGRAPH has
+    // not executed.  After a software method trap the pusher keeps
+    // fetching (GET moves on) until CACHE1 is full, as the hardware's: D3D
+    // refills push buffer up to its fences, which can lie just past the
+    // trap.  A ring of { method | subchannel << 13, data, address }.
+    static constexpr uint32_t CACHE1_DEPTH = 128;
+    uint32_t cache1_head;           // 2138
+    uint32_t cache1_count;          // 2139
+    uint32_t cache1[CACHE1_DEPTH * 3];  // 2140..
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, dirty) == 64 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================

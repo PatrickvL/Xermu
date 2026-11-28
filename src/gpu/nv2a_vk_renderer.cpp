@@ -678,7 +678,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->pgraph_surface = regs.pgraph_surface;
     c->dma_limit   = regs.dma_limit;
     c->trap_pending = 0;
-    c->status      = regs.dma_put != regs.dma_get ? 1 : 0;
+    c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
 
     sync_ram_to_gpu();

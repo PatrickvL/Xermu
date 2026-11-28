@@ -768,7 +768,34 @@ void main() {
     // for the CPU (it re-runs the pusher once it is resolved).
     if (gpu.data[CTL_TRAP_PENDING] != 0u) stall = 2u;
     uint budget = stall != 0u ? 0u : 1u << 22;   // dwords per dispatch
+    // After a trap the pusher only fetches, into CACHE1 (see
+    // PfifoControlBlock::cache1); before that, CACHE1 is executed first.
+    bool prefetch = false;
+    uint qhead = gpu.data[CTL_CACHE1_HEAD], qcount = gpu.data[CTL_CACHE1_COUNT];
     while (budget > 0u) {
+        if (!prefetch && qcount != 0u) {
+            // Execute a fetched method from CACHE1.
+            uint e = CTL_CACHE1 + qhead * 3u;
+            uint qm = gpu.data[e] & 0x1FFCu, qs = (gpu.data[e] >> 13) & 7u;
+            uint qd = gpu.data[e + 1u], qa = gpu.data[e + 2u];
+            if (ends_batch(qs, qm, qd)) break;
+            uint qcls = gpu.data[CTL_SUBCHAN_CLASS + qs];
+            bool qkelvin = qcls == 0u || qcls == 0x97u;
+            if (qkelvin && qm == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
+            qhead = (qhead + 1u) % CACHE1_DEPTH;
+            qcount--;
+            budget--;
+            process_method(qs, qm, qd, qa);
+            if (qkelvin && qm == NV097_NO_OPERATION && qd != 0u) {
+                gpu.data[CTL_TRAP_PENDING] = 1u;
+                gpu.data[CTL_TRAP_ADDR] = qm | (qs << 16);
+                gpu.data[CTL_TRAP_DATA] = qd;
+                stall = 2u;
+                prefetch = true;
+            }
+            continue;
+        }
+        if (prefetch && qcount == CACHE1_DEPTH) break;
         // The push buffer DMA object bounds GET (a derailed pusher faults
         // instead of walking through memory).
         if (get > gpu.data[CTL_DMA_LIMIT]) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
@@ -798,27 +825,40 @@ void main() {
         uint method = pm & 0x1FFCu;
         uint subch  = (pm >> 13) & 7u;
         uint d      = ram_read32(base + get);
-        if (ends_batch(subch, method, d)) break;
         uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
         bool kelvin = cls == 0u || cls == 0x97u;
-        if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
+        if (!prefetch) {
+            if (ends_batch(subch, method, d)) break;
+            if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
+        }
         uint addr = (base + get) & ram_mask();
         get += 4u;
         budget--;
         pc--;
-        process_method(subch, method, d, addr);
         if ((pm & 0x40000000u) == 0u)   // increasing methods advance
             pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
+        if (prefetch) {
+            uint e = CTL_CACHE1 + ((qhead + qcount) % CACHE1_DEPTH) * 3u;
+            gpu.data[e] = method | (subch << 13);
+            gpu.data[e + 1u] = d;
+            gpu.data[e + 2u] = addr;
+            qcount++;
+            continue;
+        }
+        process_method(subch, method, d, addr);
         // Software method: NO_OPERATION with a parameter traps to the CPU
-        // (PGRAPH ERROR interrupt); the pusher waits until it is handled.
+        // (PGRAPH ERROR interrupt); PGRAPH waits until it is handled, while
+        // the pusher goes on fetching into CACHE1.
         if (kelvin && method == NV097_NO_OPERATION && d != 0u) {
             gpu.data[CTL_TRAP_PENDING] = 1u;
             gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
             gpu.data[CTL_TRAP_DATA] = d;
             stall = 2u;
-            break;
+            prefetch = true;
         }
     }
+    gpu.data[CTL_CACHE1_HEAD]  = qhead;
+    gpu.data[CTL_CACHE1_COUNT] = qcount;
 
     // A primitive still open at the end of the dispatch (out of budget, a
     // trap or stall inside BEGIN/END) is drawn now: its scratch / immediate
@@ -831,7 +871,7 @@ void main() {
     gpu.data[CTL_PARTIAL_COUNT]  = pc;
     gpu.data[CTL_VS_PROGRAM_POS] = vs_program_write_pos;
     gpu.data[CTL_VS_CONST_POS]   = vs_const_write_pos;
-    gpu.data[CTL_STATUS]         = stall != 0u ? stall : (pc == 0u && get == put) ? 0u : 1u;
+    gpu.data[CTL_STATUS]         = stall != 0u ? stall : (pc == 0u && get == put && qcount == 0u) ? 0u : 1u;
     gpu.data[CTL_BATCH_HAS_DRAWS] = batch_has_draws ? 1u : 0u;
 
     // Surface passes for the batch: the colour surface its draws render to.
