@@ -113,6 +113,7 @@ uint32_t random_nonparallel(Rng& r) {
 struct Program {
     std::vector<uint32_t> w;
     std::vector<uint32_t> singles;   // one-word instructions (may be rewritten)
+    std::vector<uint32_t> all;       // instruction starts of the main program, any depth
     void op(uint32_t v) { w.push_back(v & kMask24); }
 };
 
@@ -174,6 +175,7 @@ void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls
     std::vector<Fix> fixes;                                    // forward branches of this level
     for (uint32_t i = 0; i < n; ++i) {
         starts.push_back((uint32_t)p.w.size());
+        if (calls) p.all.push_back((uint32_t)p.w.size());
         const uint32_t k = r.below(100);
         if (k < 64) {
             emit_insn(r, p, random_parallel(r));
@@ -208,7 +210,11 @@ void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls
     if (depth > 0) p.op(0);
     for (const Fix& f : fixes) {
         std::vector<uint32_t> later;
-        for (uint32_t s2 : starts) if (s2 > f.at) later.push_back(s2);
+        // From the top level, sometimes into a DO body (code then runs both
+        // outside and inside its loop).
+        const bool anywhere = depth == 0 && r.chance(30);
+        for (uint32_t s2 : anywhere ? p.all : starts) if (s2 > f.at) later.push_back(s2);
+        if (later.empty()) later.push_back(starts.back());
         patch(p, f, later[r.below((uint32_t)later.size())]);
     }
 }
@@ -255,11 +261,9 @@ void run_jit(Core& c, uint64_t budget) {
     const uint64_t start = c.cycles;
     while (!c.idle && !c.halted && c.cycles - start < budget) {
         const uint64_t i0 = c.instructions;
-        if (j && c.pc < Core::kMaxP && !j->nojit[c.pc] && jit_run(c, budget - (c.cycles - start))) {
-            g_jit_ins += c.instructions - i0;
-            continue;
-        }
-        step(c);
+        const bool ran = j && c.pc < Core::kMaxP && !j->nojit[c.pc] && jit_run(c, budget - (c.cycles - start));
+        g_jit_ins += c.instructions - i0;
+        if (!ran) step(c);
     }
 }
 
@@ -280,7 +284,7 @@ void dump(const Core& a, const Core& b) {
 } // namespace
 
 int main(int argc, char** argv) {
-    const int cases = argc > 1 ? atoi(argv[1]) : 3000;
+    const int cases = argc > 1 ? atoi(argv[1]) : 10000;
     const uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 0) : 1;
     const int only = argc > 3 ? atoi(argv[3]) : -1;
     xlog::set_level(only >= 0 ? xlog::Level::info : xlog::Level::error);
@@ -303,7 +307,7 @@ int main(int argc, char** argv) {
         randomise(r, *init);
         for (uint32_t i = 0; i < p.w.size(); ++i) init->pmem[i] = p.w[i];
         invalidate_decoded(*init);
-        const uint64_t budget = r.chance(20) ? 1 + r.below(400) : 100000;
+        const uint64_t budget = r.chance(40) ? 1 + r.below(300) : 100000;
         bool ok = true;
         char what[64] = "";
         for (int phase = 0; phase < 2 && ok; ++phase) {

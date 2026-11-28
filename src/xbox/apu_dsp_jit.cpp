@@ -178,13 +178,49 @@ enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2, kExitBranch = 3 }
 
 // Leave the block: PC, the cycles and instructions done, the exit code.
 // `pc_reg`: the PC from a register instead of `pc` (when not RSP).
+// With `chain` (the per-PC table of block entries), go on in the next
+// block when step_tail would have nothing to do and the cycle budget lasts
+// (the next block's entry checks the rest, as jit_run does).
 void exit_seq(Asm& a, uint32_t pc, uint32_t cycles, uint32_t ins, uint32_t code, int epilogue,
-              Gpr pc_reg = x64::ESP) {
-    const x64::Mem mpc = x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, pc)));
-    if (pc_reg.reg != x64::Reg::rsp) x64::mov(a, mpc, pc_reg);
-    else x64::mov_imm32(a, mpc, pc);
-    if (cycles) { x64::detail::op_mem(a, true, 0x81, 0, x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, cycles)))); a.emit32(cycles); }
-    if (ins) { x64::detail::op_mem(a, true, 0x81, 0, x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, instructions)))); a.emit32(ins); }
+              Gpr pc_reg = x64::ESP, void* const* chain = nullptr) {
+    auto core = [](size_t off) { return x64::mem(x64::RBX, static_cast<int32_t>(off)); };
+    const bool by_reg = pc_reg.reg != x64::Reg::rsp;
+    if (by_reg) x64::mov(a, core(offsetof(Core, pc)), pc_reg);
+    else x64::mov_imm32(a, core(offsetof(Core, pc)), pc);
+    if (cycles) { x64::detail::op_mem(a, true, 0x81, 0, core(offsetof(Core, cycles))); a.emit32(cycles); }
+    if (ins) { x64::detail::op_mem(a, true, 0x81, 0, core(offsetof(Core, instructions))); a.emit32(ins); }
+    if (chain && (by_reg || pc < Core::kMaxP)) {
+        const int out = a.label();
+        x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));        // budget: left > cycles
+        x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
+        a.jcc(Cond::be, out);
+        x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+        if (code == kExitEnd) {                               // not the end of the DO loop
+            const int no_loop = a.label();
+            x64::mov(a, x64::EAX, kSr);
+            x64::and_(a, x64::EAX, int32_t(kSrLF));
+            a.jcc(Cond::e, no_loop);
+            x64::mov(a, x64::EAX, core(offsetof(Core, la)));
+            x64::alu(a, Alu::add, x64::EAX, 1);
+            x64::and_(a, x64::EAX, int32_t(kMask24));
+            x64::cmp(a, x64::EAX, int32_t(pc));
+            a.jcc(Cond::e, out);
+            a.bind(no_loop);
+        }
+        x64::mov(a, core(offsetof(Core, sr)), kSr);
+        x64::movabs(a, x64::RCX, reinterpret_cast<uint64_t>(chain));
+        if (by_reg) {
+            x64::cmp(a, pc_reg, int32_t(Core::kMaxP));
+            a.jcc(Cond::ae, out);
+            x64::mov(a, x64::RAX, x64::mem(x64::RCX, w64(pc_reg), 8, 0));
+        } else {
+            x64::mov(a, x64::RAX, x64::mem(x64::RCX, int32_t(8 * pc)));
+        }
+        x64::test(a, x64::RAX, x64::RAX);
+        a.jcc(Cond::e, out);
+        x64::jmp(a, x64::RAX);
+        a.bind(out);
+    }
     x64::mov(a, x64::EAX, code);
     a.jmp(epilogue);
 }
@@ -198,6 +234,7 @@ struct Block {
 
 struct JitCache : JitShared {
     Block    blocks[Core::kMaxP];
+    void*    chain[Core::kMaxP];       // per start: the entry chained exits jump to (null: none)
     uint8_t  cap[Core::kMaxP];         // block length limit per start (words); 0 = kMaxWords
     uint8_t  fails[Core::kMaxP];       // guard failures per start
     uint8_t* code = nullptr;
@@ -244,6 +281,7 @@ struct Gen {
     // block position (code pass): for the exits of a taken branch
     uint32_t blk_cycles = 0, blk_ins = 0;
     int epilogue = -1;
+    void* const* chain = nullptr;      // block entries (chained exits)
     // per block
     uint8_t agu_used = 0;              // Mn whose class the code depends on
     bool mode_used = false;            // the code depends on S1:S0 / RM
@@ -1395,7 +1433,8 @@ struct Gen {
             call(reinterpret_cast<const void*>(&h_push));
         }
         if (treg.reg != x64::Reg::rsp) x64::and_(a, treg, int32_t(kM24));
-        exit_seq(a, target & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, treg);
+        exit_seq(a, target & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, treg,
+                 sub ? nullptr : chain);
         a.bind(not_taken);
     }
 
@@ -1497,7 +1536,8 @@ struct Gen {
             x64::mov(a, w32(kArg1), (pc + words) & kM24);
             call(reinterpret_cast<const void*>(&h_push));
         }
-        exit_seq(a, (br ? pc + ext : ext) & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue);
+        exit_seq(a, (br ? pc + ext : ext) & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue,
+                 x64::ESP, sub ? nullptr : chain);
         a.bind(not_taken);
         return true;
     }
@@ -1547,10 +1587,11 @@ struct Gen {
 
 // ---- Block management -------------------------------------------------------------
 
-void kill(JitCache& j, uint32_t s) { j.blocks[s].fn = nullptr; }
+void drop_block(JitCache& j, uint32_t s) { j.blocks[s].fn = nullptr; j.chain[s] = nullptr; }
 
 void flush_all(JitCache& j) {
     for (Block& b : j.blocks) b.fn = nullptr;
+    for (void*& e : j.chain) e = nullptr;
     j.code_used = 0;
 }
 
@@ -1560,7 +1601,7 @@ void apply_invalidation(JitCache& j) {
     j.inval_hi = 0;
     if (lo > hi) return;
     for (uint32_t s = lo >= kMaxWords - 1 ? lo - (kMaxWords - 1) : 0; s <= hi; ++s)
-        if (j.blocks[s].fn && j.blocks[s].end > lo) kill(j, s);
+        if (j.blocks[s].fn && j.blocks[s].end > lo) drop_block(j, s);
     for (uint32_t s = lo ? lo - 1 : 0; s <= hi; ++s) {
         j.nojit[s] = 0;
         j.fails[s] = 0;
@@ -1612,6 +1653,10 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         if (ins[i].exit_capable) live = kCCR;
     }
 
+    uint32_t cycles_before_last = 0;
+    for (uint32_t i = 0; i + 1 < n; ++i) cycles_before_last += ins[i].cycles;
+    if (cycles_before_last > 0x7FFFFFFF) return;
+
     // Pass 2: code.
     const uint8_t agu_used = g.agu_used;
     const bool mode_used = g.mode_used;
@@ -1622,6 +1667,34 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     x64::alu(a, Alu::sub, x64::RSP, 40);                      // shadow space, 16-byte alignment
     x64::mov(a, x64::RBX, kArg0);
     x64::mov(a, x64::mem(x64::RSP, 32), kArg1);               // cycles left
+    // Chained exits enter here (same frame).  What jit_run checks before a
+    // block: not over the end of the DO loop, the budget; then the guards.
+    const int chain_entry = a.label(), stop = a.label();
+    a.bind(chain_entry);
+    uint64_t bounds = 0;
+    for (uint32_t i = 1; i < n; ++i) bounds |= 1ull << (ins[i].pc - start);
+    const uint32_t blen = ins[n - 1].pc + ins[n - 1].words - start;
+    if (bounds) {
+        const int no_loop = a.label();
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sr)));
+        x64::and_(a, x64::EAX, int32_t(kSrLF));
+        a.jcc(Cond::e, no_loop);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));        // off = LA + 1 - start, 0 < off < length
+        x64::alu(a, Alu::add, x64::EAX, 1);
+        x64::and_(a, x64::EAX, int32_t(kMask24));
+        x64::alu(a, Alu::sub, x64::EAX, int32_t(start));
+        x64::mov(a, x64::ECX, x64::EAX);
+        x64::alu(a, Alu::sub, x64::ECX, 1);
+        x64::cmp(a, x64::ECX, int32_t(blen - 1));
+        a.jcc(Cond::ae, no_loop);
+        x64::movabs(a, x64::RCX, bounds);
+        enc::op2(a, true, 0xA3, x64::RAX.code(), x64::RCX.code());   // BT RCX, RAX
+        a.jcc(Cond::b, stop);
+        a.bind(no_loop);
+    }
+    x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
+    x64::cmp(a, x64::RAX, int32_t(cycles_before_last));
+    a.jcc(Cond::be, stop);
     if (mode_used) {
         x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sr)));
         x64::and_(a, x64::EAX, int32_t(kSrS0 | kSrS1 | kSrRM));
@@ -1649,6 +1722,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         e.blk_cycles = cycles;
         e.blk_ins = i;
         e.epilogue = epilogue;
+        e.chain = j.chain;
         if (ins[i].exit_capable) {
             sides[nsides] = {a.label(), ins[i].pc, cycles, i};
             e.side_exit = sides[nsides++].label;
@@ -1698,13 +1772,16 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         a.jmp(body);
         a.bind(done);
     }
-    exit_seq(a, end, cycles, n, kExitEnd, epilogue);
+    exit_seq(a, end, cycles, n, kExitEnd, epilogue, x64::ESP, j.chain);
 
     a.cur = 1;
     for (uint32_t k = 0; k < nsides; ++k) {
         a.bind(sides[k].label);
         exit_seq(a, sides[k].pc, sides[k].cycles, sides[k].ins, kExitSide, epilogue);
     }
+    a.bind(stop);                                             // the interpreter goes on here
+    x64::mov(a, x64::EAX, kExitSide);
+    a.jmp(epilogue_nosr);
     a.bind(guard_fail);
     x64::mov(a, x64::EAX, kExitGuard);
     a.jmp(epilogue_nosr);
@@ -1727,6 +1804,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
 
     if (j.stats) { j.stats->compiles++; j.stats->bytes += size; }
     b.fn = reinterpret_cast<BlockFn>(j.code + at);
+    j.chain[start] = j.code + at + a.lbls[chain_entry].pos;
     b.end = end;
     b.cycles_before_last = cycles - ins[n - 1].cycles;
     b.bounds = 0;
@@ -1806,7 +1884,7 @@ bool jit_run(Core& c, uint64_t cycles_left) {
         if (r == kExitGuard) st->guard++;
         else if (c.pc < Core::kMaxP) st->ends[c.pc]++;
         if (r == kExitEnd || r == kExitBranch) { c.branched = r == kExitBranch; step_tail(c); return true; }
-        if (r == kExitGuard) { kill(j, pc); if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1; }
+        if (r == kExitGuard) { const uint32_t at = c.pc; drop_block(j, at); if (++j.fails[at] >= kMaxRecompiles) j.nojit[at] = 1; }
         return false;
     }
     switch (b.fn(&c, cycles_left)) {
@@ -1818,10 +1896,12 @@ bool jit_run(Core& c, uint64_t cycles_left) {
         c.branched = true;
         step_tail(c);
         return true;
-    case kExitGuard:                                          // modes changed: recompile next time
-        kill(j, pc);
-        if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1;
+    case kExitGuard: {                                        // modes changed: recompile next time
+        const uint32_t at = c.pc;                             // (a chained block's, maybe)
+        drop_block(j, at);
+        if (++j.fails[at] >= kMaxRecompiles) j.nojit[at] = 1;
         return false;
+    }
     default:                                                  // stopped before an instruction
         return false;
     }
