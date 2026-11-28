@@ -140,6 +140,7 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
 // PGRAPH state, read from the method registers (the parser ends a batch
 // before any of it changes).  Light i's block is at 0x1000 + i·0x80.
 
+const uint NV097_SET_PROJECTION_MATRIX          = 0x0440;
 const uint NV097_SET_MODEL_VIEW_MATRIX0         = 0x0480;
 const uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 = 0x0580;
 const uint NV097_SET_LIGHTING_ENABLE            = 0x0314;
@@ -175,18 +176,39 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
 // ambient·material ambient + emission (as xemu).  Specular uses the
 // half-vector power approximation pow(N·H, power) with the power D3D's
 // SPECULAR_PARAMS encode not yet decoded: a fixed exponent.
-// Eye space position (model-view 0) and normal (inverse transpose).
-vec4 eye_position(vec4 position) {
-    vec4 ep;
-    for (uint j = 0u; j < 4u; j++) ep[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0, j));
-    return ep;
-}
-vec3 eye_normal(vec3 normal) {
+// Eye space position and normal (by the inverse transpose): model-view 0,
+// or with SET_SKIN_MODE the weighted sum over model-view 0..3 (weights in
+// attribute 1; the *G modes generate the last weight as 1 − the others).
+// Computed once per vertex by eye_space().
+const uint NV097_SET_SKIN_MODE = 0x0328;
+vec4 g_eye_pos;
+vec3 g_eye_normal;
+
+void eye_space(vec4 position, vec3 normal, vec4 weights) {
+    uint skin = vs_read(NV097_SET_SKIN_MODE);
+    // 1 = 2G, 2 = 2, 3 = 3G, 4 = 3, 5 = 4G, 6 = 4 matrices.
+    uint count = skin == 0u ? 1u : skin <= 2u ? 2u : skin <= 4u ? 3u : 4u;
+    bool generated = (skin & 1u) != 0u;
+    vec4 ep = vec4(0.0);
     vec3 n = vec3(0.0);
-    for (uint i = 0u; i < 3u; i++) n += normal[i] * pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, i).xyz;
+    float sum = 0.0;
+    for (uint m = 0u; m < count; m++) {
+        float w = count == 1u ? 1.0 : generated && m == count - 1u ? 1.0 - sum : weights[m];
+        sum += w;
+        vec4 p;
+        vec3 q = vec3(0.0);
+        for (uint j = 0u; j < 4u; j++) p[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0 + m * 64u, j));
+        for (uint i = 0u; i < 3u; i++)
+            q += normal[i] * pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 + m * 64u, i).xyz;
+        ep += w * p;
+        n += w * q;
+    }
     if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
-    return n;
+    g_eye_pos = ep;
+    g_eye_normal = n;
 }
+vec4 eye_position(vec4 position) { return g_eye_pos; }
+vec3 eye_normal(vec3 normal) { return g_eye_normal; }
 
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular,
                              out vec4 d0, out vec4 d1) {
@@ -497,9 +519,13 @@ void main() {
         screen = o_regs[0];
     } else {
         // Fixed function: composite matrix (world·view·projection·viewport),
-        // NV2A order out[j] = dot(v, M[j]).
+        // NV2A order out[j] = dot(v, M[j]); skinned, the eye space position
+        // by the projection matrix (projection·viewport).
+        eye_space(v_regs[0], v_regs[2].xyz, v_regs[1]);
         vec4 h;
+        bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
         for (uint j = 0u; j < 4u; j++) {
+            if (skinned) { h[j] = dot(g_eye_pos, pg_row(NV097_SET_PROJECTION_MATRIX, j)); continue; }
             uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
