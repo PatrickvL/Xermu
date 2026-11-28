@@ -29,7 +29,13 @@ static constexpr uint32_t CONTIGUOUS_MEMORY_BASE = 0x80000000u;
 
 // Xbox write-combined (WC) memory alias: PA 0xF0000000 maps to the same
 // physical RAM as PA 0x00000000, but with write-combine caching semantics.
+// The window is 128 MB (to 0xF7FFFFFF): with 256 MB of RAM it shows the
+// first 128 MB only, below the device registers at 0xFD000000 and up.
 static constexpr uint32_t WRITE_COMBINED_BASE = 0xF0000000u;
+static constexpr uint32_t WRITE_COMBINED_SIZE = 0x08000000u;
+inline constexpr uint32_t write_combined_size(uint32_t ram_size) {
+    return ram_size < WRITE_COMBINED_SIZE ? ram_size : WRITE_COMBINED_SIZE;
+}
 
 // Translate a physical address through the Xbox memory aliases when the
 // executor emulates an Xbox (ctx.xbox_aliases):
@@ -40,7 +46,7 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.xbox_aliases) return pa;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
-    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < ctx.ram_size)
+    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < write_combined_size(ctx.ram_size))
         return pa - WRITE_COMBINED_BASE;
     return pa;
 }
@@ -55,7 +61,7 @@ inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
     if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
-    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < ctx.ram_size)
+    if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < write_combined_size(ctx.ram_size))
         return pa - WRITE_COMBINED_BASE;
     return pa;
 }

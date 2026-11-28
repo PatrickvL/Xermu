@@ -163,8 +163,10 @@ static bool valid_unpaged_overlay(uint32_t ram_size, uint32_t va, uint32_t size,
     constexpr uint32_t ALIGN = 0xFFFFu;  // fastmem views: 64 KB granularity
     if (!size || (va | size | ram_offset) & ALIGN) return false;
     if (ram_offset > ram_size || size > ram_size - ram_offset) return false;
-    for (uint32_t base : { CONTIGUOUS_MEMORY_BASE, WRITE_COMBINED_BASE })
-        if (va >= base && va - base < ram_size && size <= ram_size - (va - base)) return true;
+    for (uint32_t base : { CONTIGUOUS_MEMORY_BASE, WRITE_COMBINED_BASE }) {
+        const uint32_t view = base == WRITE_COMBINED_BASE ? write_combined_size(ram_size) : ram_size;
+        if (va >= base && va - base < view && size <= view - (va - base)) return true;
+    }
     return false;
 }
 
@@ -196,14 +198,15 @@ static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
     }
     if (unpaged_aliases) {  // contiguous and write-combined views of RAM
         for (uint32_t base : { CONTIGUOUS_MEMORY_BASE, WRITE_COMBINED_BASE }) {
-            if (!ov_size || ov_va < base || ov_va - base >= ram_size) {
-                out[n++] = { base, ram_size, 0, true };
+            const uint32_t view = base == WRITE_COMBINED_BASE ? write_combined_size(ram_size) : ram_size;
+            if (!ov_size || ov_va < base || ov_va - base >= view) {
+                out[n++] = { base, view, 0, true };
                 continue;
             }
             const uint32_t at = ov_va - base, end = at + ov_size;
             if (at) out[n++] = { base, at, 0, true };
             out[n++] = { ov_va, ov_size, ov_ram, true };
-            if (end < ram_size) out[n++] = { uint64_t(base) + end, ram_size - end, end, true };
+            if (end < view) out[n++] = { uint64_t(base) + end, view - end, end, true };
         }
     }
     return n;
