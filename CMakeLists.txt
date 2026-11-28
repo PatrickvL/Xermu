@@ -260,6 +260,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     add_library(xermu_frontend_core STATIC
         src/frontend/input_map.cpp
         src/frontend/settings.cpp
+        src/frontend/library.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
     target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu)

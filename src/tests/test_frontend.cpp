@@ -1,8 +1,9 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
-// pad mapper, port routing and the settings file.
+// pad mapper, port routing, the settings file, and the title library.
 #include "frontend/input_map.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/paths.hpp"
+#include "frontend/library.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -219,6 +220,66 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(suggested_library_dirs("").empty());
 }
 
+// A minimal XBE: image header + certificate with a title and title ID.
+static void write_xbe(const std::filesystem::path& p, const char* title, uint32_t title_id) {
+    std::filesystem::create_directories(p.parent_path());
+    std::vector<uint8_t> f(0x1000, 0);
+    auto put32 = [&](size_t off, uint32_t v) { memcpy(&f[off], &v, 4); };
+    put32(0, 0x48454258);           // "XBEH"
+    put32(0x104, 0x10000);          // base address
+    put32(0x118, 0x10000 + 0x400);  // certificate VA
+    put32(0x400, 0x1D0);            // certificate size
+    put32(0x408, title_id);
+    for (size_t i = 0; title[i] && i < 40; ++i) f[0x40C + 2 * i] = uint8_t(title[i]);
+    std::ofstream o(p, std::ios::binary);
+    o.write(reinterpret_cast<const char*>(f.data()), std::streamsize(f.size()));
+}
+
+static void test_library(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    const fs::path games = dir / "lib" / "Games", samples = dir / "lib" / "Samples";
+    write_xbe(games / "Halo" / "default.xbe", "Halo", 0x4D530004);
+    write_xbe(games / "Halo" / "maps" / "other.xbe", "Not listed", 1);   // under a default.xbe: skipped
+    write_xbe(games / "Namco" / "Default.XBE", "Namco Museum", 0x4E4D0001);
+    write_xbe(games / "Namco" / "Namco50.xbe", "Namco 50 (inner)", 2);    // beside default.xbe: skipped
+    write_xbe(samples / "Gamepad" / "Gamepad.xbe", "Gamepad", 0xFFFF0001);
+    write_xbe(samples / "Two" / "One.xbe", "", 0);                        // no title: folder name
+    write_xbe(samples / "Two" / "Two.xbe", "Second", 3);
+    write_xbe(samples / "a" / "b" / "c" / "d" / "Deep.xbe", "Too deep", 4);
+    { std::ofstream o(samples / "Gamepad" / "notes.txt"); o << "x"; }
+    { std::ofstream o(samples / "Broken.xbe"); o << "not an xbe"; }
+
+    auto all = scan_library({path_to_utf8(games), path_to_utf8(samples), path_to_utf8(games),
+                             path_to_utf8(dir / "missing")});
+    CHECK(all.size() == 6);
+    // Sorted by title, case-insensitive.
+    bool has_broken = false;
+    for (auto& e : all) if (e.title == "Broken") has_broken = true;
+    CHECK(has_broken);   // unreadable XBE: listed under its file name, invalid
+    for (auto& e : all) {
+        if (e.title == "Halo") CHECK(e.title_id == 0x4D530004 && e.valid && e.folder == "Halo");
+        if (e.title == "Two") CHECK(e.title_id == 0 && e.path.find("One.xbe") != std::string::npos);
+        if (e.title == "Broken") CHECK(!e.valid);
+    }
+    for (size_t i = 1; i < all.size(); ++i) CHECK(title_less(all[i - 1], all[i]));
+
+    auto f = filter_titles(all, "");
+    CHECK(f.size() == all.size());
+    f = filter_titles(all, "HALO");
+    CHECK(f.size() == 1 && all[size_t(f[0])].title == "Halo");
+    f = filter_titles(all, "nam mus");
+    CHECK(f.size() == 1 && all[size_t(f[0])].title == "Namco Museum");
+    f = filter_titles(all, "samples");   // matches the library folder in the path
+    CHECK(f.size() == 4);
+    f = filter_titles(all, "4d530004");  // title ID
+    CHECK(f.size() == 1);
+    f = filter_titles(all, "zzz");
+    CHECK(f.empty());
+
+    TitleEntry e = make_entry(path_to_utf8(games / "Halo" / "default.xbe"));
+    CHECK(e.valid && e.title == "Halo" && e.title_id == 0x4D530004);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -231,6 +292,7 @@ int main() {
     test_mapper();
     test_routes();
     test_settings(dir);
+    test_library(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");
