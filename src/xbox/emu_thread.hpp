@@ -13,6 +13,8 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <functional>
+#include <vector>
 
 namespace xbox {
 
@@ -31,6 +33,10 @@ struct EmuThread {
         stop_flag.store(false, std::memory_order_relaxed);
         paused_flag.store(false, std::memory_order_relaxed);
         halted_flag.store(false, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(post_mtx);
+            posted.clear();
+        }
         worker = std::thread([this] { run(); });
     }
 
@@ -50,6 +56,18 @@ struct EmuThread {
 
     /// Resume from pause.
     void resume() { paused_flag.store(false, std::memory_order_release); wake(); }
+
+    /// Run `fn` on the emulation thread between time slices (device state
+    /// the guest walks, e.g. plugging in a controller), or right away when
+    /// the thread is not running.
+    void post(std::function<void(XboxSystem&)> fn) {
+        if (!worker.joinable() || !sys) {
+            if (sys) fn(*sys);
+            return;
+        }
+        std::lock_guard<std::mutex> lock(post_mtx);
+        posted.push_back(std::move(fn));
+    }
 
     /// True if the guest CPU halted (fatal or HLT with no more work).
     bool halted() const { return halted_flag.load(std::memory_order_acquire); }
@@ -75,6 +93,17 @@ private:
     std::atomic<bool>       halted_flag{false};
     std::atomic<uint32_t>   halt_eip_{0};
     std::atomic<uint32_t>   halt_eax_{0};
+    std::mutex              post_mtx;
+    std::vector<std::function<void(XboxSystem&)>> posted;
+
+    void run_posted() {
+        std::vector<std::function<void(XboxSystem&)>> work;
+        {
+            std::lock_guard<std::mutex> lock(post_mtx);
+            work.swap(posted);
+        }
+        for (auto& fn : work) fn(*sys);
+    }
 
     void wake() { cv.notify_one(); }
 
@@ -93,6 +122,7 @@ private:
                 });
             }
             if (stop_flag.load(std::memory_order_acquire)) break;
+            if (sys) run_posted();
             if (!sys || !sys->running) {
                 // Nothing to do — sleep briefly and re-check.
                 std::unique_lock<std::mutex> lock(mtx);
