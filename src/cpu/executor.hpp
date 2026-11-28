@@ -48,8 +48,11 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
 // Xbox HLE runs with paging off, yet uses the contiguous (0x80000000) and
 // write-combined (0xF0000000) views of RAM directly: with
 // ctx.unpaged_aliases those physical addresses alias RAM too.
+// Part of those views may be overlaid onto other RAM
+// (Executor::set_unpaged_overlay): the overlay wins.
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.unpaged_aliases) return pa;
+    if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
     if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < ctx.ram_size)
@@ -219,6 +222,14 @@ struct Executor {
     // paging off (Xbox HLE, which runs unpaged).  Not for LLE: the flash is
     // at 0xF0000000 there.  Set before init().
     bool unpaged_aliases = false;
+    // Overlay [va, va + size) of one of those views onto RAM at ram_offset
+    // instead (Xbox HLE: its kernel image at 0x80010000).  All three must be
+    // 64 KB aligned (fastmem views), the range inside a view and RAM.  Set
+    // before init(); returns false (and sets nothing) if the range is invalid.
+    bool set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offset);
+    uint32_t unpaged_overlay_va   = 0;
+    uint32_t unpaged_overlay_size = 0;   // 0: none
+    uint32_t unpaged_overlay_ram  = 0;
 
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the
@@ -335,6 +346,31 @@ struct Executor {
     }
     // Returns true when all translations were dropped.
     bool process_pending_code_writes();
+
+    // Write watches on RAM pages (Xbox HLE: patches of its kernel image).
+    // A store to a watched page, through any view and from any thread,
+    // calls on_watched_write with its physical address and then completes;
+    // the watch is armed again at the next trace boundary, so later stores
+    // are reported too.  A watched page may also hold code: SMC detection
+    // works as before.  At most MAX_WATCHED_PAGES pages.
+    using WatchFn = void(*)(Executor& exec, uint32_t pa, void* user);
+    WatchFn on_watched_write = nullptr;
+    void*   watch_user       = nullptr;
+    bool watch_page(uint32_t pa);         // false: not RAM, or no room left
+    void unwatch_all();
+    // Fault handler: a store hit page `pa`.  Returns false if the page is
+    // not watched (or the watch is not armed); otherwise reports the store
+    // and lifts the watch's write protection (not a code page's).
+    bool watched_page_written(uint32_t pa);
+    bool watch_armed(uint32_t page) const;
+    static constexpr int MAX_WATCHED_PAGES = 16;
+    struct Watch {
+        uint32_t          page = 0;
+        std::atomic<bool> armed{false};
+    };
+    Watch watches_[MAX_WATCHED_PAGES];
+    std::atomic<int> watch_count_{0};
+    std::vector<uint32_t> pending_rearm_;  // under pending_mutex_
 
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).

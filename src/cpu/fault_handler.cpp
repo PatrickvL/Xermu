@@ -296,6 +296,10 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     uint32_t guest_pa = (uint32_t)(fault_addr - base);
     if (info.is_write) {
         uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
+        // A write watch: report the store, then let it through (below, if
+        // the page also holds code).
+        if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa))
+            return Result::resume;
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
             // Data that shares the page with code (common in XBE sections
             // that are writable and executable): if the store misses every

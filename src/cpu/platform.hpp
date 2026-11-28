@@ -96,7 +96,7 @@ inline void free_ram(void* p, size_t size) {
 // ---------------------------------------------------------------------------
 
 static constexpr uint64_t WINDOW_SIZE = 0x100000000ULL;  // 4 GB
-static constexpr int      MAX_WINDOW_RANGES = 8;
+static constexpr int      MAX_WINDOW_RANGES = 10;
 
 struct WindowRange {
     uint64_t offset;          // within the window; 64 KB aligned

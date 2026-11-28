@@ -154,10 +154,32 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 // Executor
 // ---------------------------------------------------------------------------
 
+// Whether [va, va + size) can overlay part of an unpaged alias view onto
+// RAM at ram_offset (see Executor::set_unpaged_overlay).
+static bool valid_unpaged_overlay(uint32_t ram_size, uint32_t va, uint32_t size, uint32_t ram_offset) {
+    constexpr uint32_t ALIGN = 0xFFFFu;  // fastmem views: 64 KB granularity
+    if (!size || (va | size | ram_offset) & ALIGN) return false;
+    if (ram_offset > ram_size || size > ram_size - ram_offset) return false;
+    for (uint32_t base : { CONTIGUOUS_MEMORY_BASE, WRITE_COMBINED_BASE })
+        if (va >= base && va - base < ram_size && size <= ram_size - (va - base)) return true;
+    return false;
+}
+
+bool Executor::set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offset) {
+    if (!valid_unpaged_overlay(ram_size, va, size, ram_offset)) return false;
+    unpaged_overlay_va   = va;
+    unpaged_overlay_size = size;
+    unpaged_overlay_ram  = ram_offset;
+    return true;
+}
+
 // Fastmem window layout: guest RAM at PA 0, plus for an Xbox the RAM mirror
 // at 0x0C000000 (two 64 MB aliases of the first 64 MB) with zero-filled
-// memory between the end of RAM and the mirror.  Returns the range count.
+// memory between the end of RAM and the mirror.  With unpaged aliases, the
+// contiguous and write-combined views follow, the one holding the overlay
+// (if any) split around it.  Returns the range count.
 static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
+                          uint32_t ov_va, uint32_t ov_size, uint32_t ov_ram,
                           platform::WindowRange (&out)[platform::MAX_WINDOW_RANGES]) {
     constexpr uint32_t MIRROR_BASE = 0x0C000000u;
     constexpr uint32_t MIRROR_SIZE = 0x04000000u;  // 64 MB
@@ -170,8 +192,16 @@ static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
         out[n++] = { MIRROR_BASE + MIRROR_SIZE, MIRROR_SIZE, 0, true };
     }
     if (unpaged_aliases) {  // contiguous and write-combined views of RAM
-        out[n++] = { CONTIGUOUS_MEMORY_BASE, ram_size, 0, true };
-        out[n++] = { WRITE_COMBINED_BASE,    ram_size, 0, true };
+        for (uint32_t base : { CONTIGUOUS_MEMORY_BASE, WRITE_COMBINED_BASE }) {
+            if (!ov_size || ov_va < base || ov_va - base >= ram_size) {
+                out[n++] = { base, ram_size, 0, true };
+                continue;
+            }
+            const uint32_t at = ov_va - base, end = at + ov_size;
+            if (at) out[n++] = { base, at, 0, true };
+            out[n++] = { ov_va, ov_size, ov_ram, true };
+            if (end < ram_size) out[n++] = { uint64_t(base) + end, ram_size - end, end, true };
+        }
     }
     return n;
 }
@@ -183,10 +213,17 @@ bool Executor::init(MmioMap* mmio) {
         return false;
     }
     if (live_) destroy();  // re-initialisation releases the old state first
+    if (unpaged_overlay_size &&
+        !valid_unpaged_overlay(ram_size, unpaged_overlay_va, unpaged_overlay_size, unpaged_overlay_ram)) {
+        xlog::print(xlog::Level::error, "[mem] invalid unpaged overlay 0x%08X+0x%X -> RAM 0x%08X: ignored\n",
+                    unpaged_overlay_va, unpaged_overlay_size, unpaged_overlay_ram);
+        unpaged_overlay_size = 0;
+    }
     live_ = true;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
-        int count = fastmem_layout(ram_size, xbox, unpaged_aliases, ranges);
+        int count = fastmem_layout(ram_size, xbox, unpaged_aliases, unpaged_overlay_va,
+                                   unpaged_overlay_size, unpaged_overlay_ram, ranges);
         fastmem_window = platform::alloc_window(ram_size, ranges, count);
         if (!fastmem_window.base) {
             // Without the 4 GB window, fastmem accesses to MMIO would reach
@@ -203,6 +240,8 @@ bool Executor::init(MmioMap* mmio) {
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
+    watch_count_.store(0, std::memory_order_relaxed);  // fresh RAM: no watches
+    pending_rearm_.clear();
     builder.hooks = &hooks_;
 
     // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
@@ -228,6 +267,9 @@ bool Executor::init(MmioMap* mmio) {
     ctx.mem_handlers = memory_mode == MemoryMode::handlers;
     ctx.xbox_aliases = xbox;
     ctx.unpaged_aliases = unpaged_aliases;
+    ctx.overlay_va   = unpaged_overlay_va;
+    ctx.overlay_size = unpaged_aliases ? unpaged_overlay_size : 0;
+    ctx.overlay_ram  = unpaged_overlay_ram;
     ctx.link_back_edges = !xbox;  // the Xbox spin heuristics need loops to exit
     ctx.soft_tlb     = &tlb;
     ctx.cr0          = 0x00000011;  // PE=1, ET=1 (protected mode, no paging)
@@ -588,7 +630,7 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
                 c.gp[GP_ESP], c.gp[GP_EBP], c.gp[GP_ESI], c.gp[GP_EDI], c.eflags);
     xlog::print(level, "[exec]   CR0=%08X CR3=%08X IDTR=%08X/%04X\n",
                 c.cr0, c.cr3, c.idtr_base, c.idtr_limit);
-    auto phys = [&](uint32_t va) { return paging_enabled() ? translate_va(va, false) : va; };
+    auto phys = [&](uint32_t va) { return paging_enabled() ? translate_va(va, false) : unpaged_alias(ctx, va); };
     const uint32_t code = phys(c.eip);
     if (code != ~0u && in_ram(code, 16)) {
         xlog::print(level, "[exec]   code:");
@@ -958,7 +1000,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             static int eip_sample_count = 0;
             if (eip_sample_count < 5) {
                 ++eip_sample_count;
-                uint32_t sample_pa = ctx.eip;
+                uint32_t sample_pa = unpaged_alias(ctx, ctx.eip);
                 if (paging_enabled()) sample_pa = translate_va(ctx.eip, false);
                 xlog::print(xlog::Level::debug, "[diag] EIP sample at step %llu: 0x%08X bytes:",
                         (unsigned long long)steps, ctx.eip);

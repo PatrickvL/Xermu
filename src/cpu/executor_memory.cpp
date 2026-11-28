@@ -47,9 +47,11 @@ void Executor::invalidate_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (!is_code_page(page)) return;
     clear_code_page(page);
-    // Make the page writable again, in every view.
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    // Make the page writable again, in every view (unless a write watch
+    // keeps it protected).
+    const bool writable = !watch_armed(page);
+    for_each_view(*this, page, [writable](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
     // Invalidate the traces with code on this physical page, whatever
     // virtual address they run at, and every jump into them.
@@ -91,21 +93,29 @@ void Executor::code_page_written(uint32_t pa) {
     }
     std::lock_guard<std::mutex> lock(pending_mutex_);
     if (!is_code_page(page)) return;
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    const bool writable = !watch_armed(page);
+    for_each_view(*this, page, [writable](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
     pending_pages_.push_back(page);
     pending_code_writes_.store(true, std::memory_order_release);
 }
 
 bool Executor::process_pending_code_writes() {
-    std::vector<uint32_t> pages;
+    std::vector<uint32_t> pages, rearm;
     {
         std::lock_guard<std::mutex> lock(pending_mutex_);
         pages.swap(pending_pages_);
+        rearm.swap(pending_rearm_);
         pending_code_writes_.store(false, std::memory_order_relaxed);
     }
     for (uint32_t page : pages) invalidate_code_page(page);
+    for (uint32_t page : rearm)
+        for (int i = 0; i < watch_count_.load(std::memory_order_acquire); ++i)
+            if (watches_[i].page == page) {
+                watches_[i].armed.store(true, std::memory_order_release);
+                set_code_page_writable(page, false);
+            }
     if (!translation_reset_requested_) return false;
     translation_reset_requested_ = false;
     xlog::print(xlog::Level::warning, "[exec] thunk slab full, dropping all translations\n");
@@ -136,6 +146,59 @@ void Executor::set_code_page_writable(uint32_t page, bool writable) {
     for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
+}
+
+// ---------------------------------------------------------------------------
+// Write watches (see Executor::watch_page).
+// ---------------------------------------------------------------------------
+
+bool Executor::watch_page(uint32_t pa) {
+    const uint32_t page = pa & GUEST_PAGE_MASK;
+    if (page >= ram_size) return false;
+    const int n = watch_count_.load(std::memory_order_relaxed);
+    for (int i = 0; i < n; ++i)
+        if (watches_[i].page == page) return true;
+    if (n == MAX_WATCHED_PAGES) return false;
+    watches_[n].page = page;
+    watches_[n].armed.store(true, std::memory_order_release);
+    watch_count_.store(n + 1, std::memory_order_release);
+    set_code_page_writable(page, false);
+    return true;
+}
+
+void Executor::unwatch_all() {
+    const int n = watch_count_.exchange(0, std::memory_order_acq_rel);
+    for (int i = 0; i < n; ++i) {
+        watches_[i].armed.store(false, std::memory_order_relaxed);
+        if (!is_code_page(watches_[i].page)) set_code_page_writable(watches_[i].page, true);
+    }
+    std::lock_guard<std::mutex> lock(pending_mutex_);
+    pending_rearm_.clear();
+}
+
+bool Executor::watch_armed(uint32_t page) const {
+    page &= GUEST_PAGE_MASK;
+    const int n = watch_count_.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i)
+        if (watches_[i].page == page) return watches_[i].armed.load(std::memory_order_acquire);
+    return false;
+}
+
+bool Executor::watched_page_written(uint32_t pa) {
+    const uint32_t page = pa & GUEST_PAGE_MASK;
+    const int n = watch_count_.load(std::memory_order_acquire);
+    int i = 0;
+    while (i < n && watches_[i].page != page) ++i;
+    if (i == n || !watches_[i].armed.exchange(false, std::memory_order_acq_rel)) return false;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        // A code page stays protected for SMC detection; the caller handles it.
+        if (!is_code_page(page)) set_code_page_writable(page, true);
+        pending_rearm_.push_back(page);
+        pending_code_writes_.store(true, std::memory_order_release);
+    }
+    if (on_watched_write) on_watched_write(*this, pa, watch_user);
+    return true;
 }
 
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {

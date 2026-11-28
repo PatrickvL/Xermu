@@ -91,7 +91,7 @@ void Executor::handle_privileged() {
     const uint8_t* pc;
     ZyanUSize avail;
 
-    uint32_t code_pa = ctx.eip;
+    uint32_t code_pa = unpaged_alias(ctx, ctx.eip);
     if (paging_enabled()) {
         code_pa = translate_va(ctx.eip, false);
         if (code_pa == ~0u) {

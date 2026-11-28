@@ -435,6 +435,10 @@ add_executable(test_unpaged_aliases src/tests/test_unpaged_aliases.cpp)
 xermu_warnings(test_unpaged_aliases)
 target_include_directories(test_unpaged_aliases PRIVATE src/cpu)
 target_link_libraries(test_unpaged_aliases PRIVATE xermu_cpu)
+add_executable(test_unpaged_overlay src/tests/test_unpaged_overlay.cpp)
+xermu_warnings(test_unpaged_overlay)
+target_include_directories(test_unpaged_overlay PRIVATE src/cpu)
+target_link_libraries(test_unpaged_overlay PRIVATE xermu_cpu)
 
 add_executable(test_lib86cpu_compat src/tests/test_lib86cpu_compat.cpp)
 
@@ -458,7 +462,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

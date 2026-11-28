@@ -150,6 +150,9 @@ struct alignas(16) GuestContext {
     bool      xbox_aliases = false;  // page walks map PA 0x80000000 and
                                      // 0xF0000000 (+RAM size) onto RAM
     bool      unpaged_aliases = false; // Executor::unpaged_aliases
+    uint32_t  overlay_va   = 0;        // Executor::set_unpaged_overlay
+    uint32_t  overlay_size = 0;        //   (0: no overlay)
+    uint32_t  overlay_ram  = 0;
     bool      link_back_edges = false; // budgeted linking of loop back-edges
                                        // (off while the Xbox spin heuristics,
                                        // which need loops to exit, are on)
