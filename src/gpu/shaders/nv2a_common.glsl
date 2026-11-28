@@ -158,6 +158,12 @@ const uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final comb
 const uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
 const uint EXT_TWO_SIDE_LIGHT = 38;   // SET_TWO_SIDE_LIGHT_EN
 const uint EXT_CLIP_PLANE_MODE= 39;   // SET_SHADER_CLIP_PLANE_MODE
+const uint EXT_BUMP_ENV       = 40;   // [3][6] stages 1-3: SET_TEXTURE_SET_BUMP_ENV_MAT
+                                      // (4), _SCALE, _OFFSET
+const uint EXT_DOT_MAPPING    = 58;   // SET_DOT_RGBMAPPING
+const uint EXT_STAGE_INPUT    = 59;   // SET_SHADER_OTHER_STAGE_INPUT
+const uint EXT_SHADOW_FUNC    = 60;   // SET_SHADOW_DEPTH_FUNC
+const uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {

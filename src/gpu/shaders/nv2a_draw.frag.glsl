@@ -53,7 +53,7 @@ const uint NV097_SET_POINT_SMOOTH_ENABLE = 0x031C;
 
 bool is_linear(uint cf) {
     return (cf >= 0x10u && cf <= 0x18u) || (cf >= 0x1Bu && cf <= 0x20u) ||
-           cf == 0x2Eu || cf == 0x30u || cf == 0x31u || (cf >= 0x35u && cf <= 0x37u) ||
+           (cf >= 0x2Eu && cf <= 0x31u) || (cf >= 0x35u && cf <= 0x37u) ||
            cf == 0x3Fu || cf == 0x40u || cf == 0x41u;
 }
 
@@ -64,6 +64,8 @@ uint bytes_per_texel(uint cf) {
         return 1u;
     case 0x02u: case 0x03u: case 0x04u: case 0x05u: case 0x10u: case 0x11u:
     case 0x1Au: case 0x1Cu: case 0x1Du: case 0x20u: case 0x27u: case 0x28u:
+    case 0x17u: case 0x29u: case 0x2Cu: case 0x2Du: case 0x30u: case 0x31u:
+    case 0x32u: case 0x35u:                       // G8B8, R8B8, depth 16, Y16
         return 2u;
     default:
         return 4u;
@@ -119,11 +121,24 @@ vec4 dxt_texel(uint cf, uint addr, uint x, uint y) {
     return c;
 }
 
+// Depth texture formats: 1 = 24-bit (X8_Y24), 2 = 16-bit (Y16).  (The
+// FLOAT variants are compared as their raw bits, which order the same way
+// for non-negative depths.)
+uint depth_format(uint cf) {
+    if (cf == 0x2Au || cf == 0x2Bu || cf == 0x2Eu || cf == 0x2Fu) return 1u;
+    if (cf == 0x2Cu || cf == 0x2Du || cf == 0x30u || cf == 0x31u) return 2u;
+    return 0u;
+}
+
 // The sampled stage's texture (set by sample_stage()).
 struct TexState {
     uint cf, bpp, base, levels, dims, pitch, palette;
     uvec3 size;            // level 0
     bool lin, dxt, cube;
+    uint signed_mask;      // SET_TEXTURE_FILTER [31:28]: B, G, R, A signed
+    bool shadow;           // depth format: texels are depth comparisons
+    uint shadow_func;      // SET_SHADOW_DEPTH_FUNC
+    float shadow_r;        // the reference depth (zeta units)
 };
 TexState g_tex;
 
@@ -188,6 +203,22 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(vec3(float(v & 0xFFu)), float(v >> 8)) / 255.0;
     case 0x3Au: case 0x3Fu:                                    // A8B8G8R8
         return vec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24) / 255.0;
+    case 0x3Bu: case 0x40u:                                    // B8G8R8A8
+        return vec4((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu) / 255.0;
+    case 0x3Cu: case 0x41u:                                    // R8G8B8A8
+        return vec4(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu) / 255.0;
+    case 0x27u:                                                // R6G5B5 (L6V5U5)
+        return vec4(expand6((v >> 10) & 0x3Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u) / 255.0;
+    case 0x17u: case 0x28u:                                    // G8B8 (V8U8): G high, B low
+        return vec4(v & 0xFFu, v >> 8, v & 0xFFu, v >> 8) / 255.0;
+    case 0x29u:                                                // R8B8: R high, B low
+        return vec4(v >> 8, v & 0xFFu, v & 0xFFu, v >> 8) / 255.0;
+    case 0x32u: case 0x35u:                                    // Y16
+        return vec4(255u, v >> 8, v & 0xFFu, 255u) / 255.0;
+    case 0x2Au: case 0x2Bu: case 0x2Eu: case 0x2Fu:            // depth X8_Y24
+        return g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
+    case 0x2Cu: case 0x2Du: case 0x30u: case 0x31u:            // depth Y16
+        return g_tex.shadow ? vec4(float(v)) : vec4(float(v) / 65535.0, 0.0, 0.0, 0.0);
     case 0x0Bu: {                                              // P8: A8R8G8B8 palette
         uint e = ram_read32(g_tex.palette + v * 4u);
         return vec4((e >> 16) & 0xFFu, (e >> 8) & 0xFFu, e & 0xFFu, e >> 24) / 255.0;
@@ -195,6 +226,53 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
     default:                                                   // A8R8G8B8 and the rest
         return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24) / 255.0;
     }
+}
+
+// Two's complement 8-bit channel → [-1, 1].
+float signed8(float c) {
+    float x = round(c * 255.0);
+    return max((x >= 128.0 ? x - 256.0 : x) / 127.0, -1.0);
+}
+
+// A texel as the filter sees it: signed channels (SET_TEXTURE_FILTER
+// [31:28]) converted, and for depth textures the depth comparison against
+// the reference (SET_SHADOW_DEPTH_FUNC: texel depth FUNC r), so that
+// filtering averages the comparison results.
+vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
+    vec4 c = texel(base, x, y, z, s);
+    if (g_tex.shadow) {
+        float d = c.r, r = g_tex.shadow_r;
+        bool pass;
+        switch (g_tex.shadow_func & 7u) {
+        case 0u: pass = false; break;
+        case 1u: pass = d < r; break;
+        case 2u: pass = d == r; break;
+        case 3u: pass = d <= r; break;
+        case 4u: pass = d > r; break;
+        case 5u: pass = d != r; break;
+        case 6u: pass = d >= r; break;
+        default: pass = true; break;
+        }
+        return vec4(pass ? 1.0 : 0.0);
+    }
+    uint sm = g_tex.signed_mask;
+    if (sm != 0u && g_tex.cf == 0x27u) {
+        // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
+        uvec3 x = uvec3(round(c.rgb * 255.0)) >> uvec3(2u, 3u, 3u);
+        vec3 sv = vec3(ivec3(x) - ivec3(greaterThanEqual(x, uvec3(32u, 16u, 16u))) * ivec3(64, 32, 32));
+        vec3 sn = max(sv / vec3(31.0, 15.0, 15.0), vec3(-1.0));
+        if ((sm & 2u) != 0u) c.r = sn.r;
+        if ((sm & 4u) != 0u) c.g = sn.g;
+        if ((sm & 8u) != 0u) c.b = sn.b;
+        return c;
+    }
+    if (sm != 0u) {
+        if ((sm & 1u) != 0u) c.a = signed8(c.a);
+        if ((sm & 2u) != 0u) c.r = signed8(c.r);
+        if ((sm & 4u) != 0u) c.g = signed8(c.g);
+        if ((sm & 8u) != 0u) c.b = signed8(c.b);
+    }
+    return c;
 }
 
 // Wrap modes (SET_TEXTURE_ADDRESS, 4 bits per axis): 1 = wrap, 2 = mirror,
@@ -213,10 +291,10 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
     uint base = level_base(face, level);
     ivec3 is = ivec3(s);
-    bool vol = g_tex.dims == 3u;
+    bool vol = g_tex.dims == 3u && !g_tex.shadow;
     if (!linear) {
         ivec3 i = ivec3(floor(p));
-        return texel(base, uint(address(i.x, is.x, modes.x)), uint(address(i.y, is.y, modes.y)),
+        return fetch(base, uint(address(i.x, is.x, modes.x)), uint(address(i.y, is.y, modes.y)),
                      vol ? uint(address(i.z, is.z, modes.z)) : 0u, s);
     }
     vec3 q = p - 0.5;
@@ -225,12 +303,12 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     uint x0 = uint(address(i0.x, is.x, modes.x)), x1 = uint(address(i0.x + 1, is.x, modes.x));
     uint y0 = uint(address(i0.y, is.y, modes.y)), y1 = uint(address(i0.y + 1, is.y, modes.y));
     uint z0 = vol ? uint(address(i0.z, is.z, modes.z)) : 0u;
-    vec4 r = mix(mix(texel(base, x0, y0, z0, s), texel(base, x1, y0, z0, s), f.x),
-                 mix(texel(base, x0, y1, z0, s), texel(base, x1, y1, z0, s), f.x), f.y);
+    vec4 r = mix(mix(fetch(base, x0, y0, z0, s), fetch(base, x1, y0, z0, s), f.x),
+                 mix(fetch(base, x0, y1, z0, s), fetch(base, x1, y1, z0, s), f.x), f.y);
     if (vol && s.z > 1u) {
         uint z1 = uint(address(i0.z + 1, is.z, modes.z));
-        vec4 r1 = mix(mix(texel(base, x0, y0, z1, s), texel(base, x1, y0, z1, s), f.x),
-                      mix(texel(base, x0, y1, z1, s), texel(base, x1, y1, z1, s), f.x), f.y);
+        vec4 r1 = mix(mix(fetch(base, x0, y0, z1, s), fetch(base, x1, y0, z1, s), f.x),
+                      mix(fetch(base, x0, y1, z1, s), fetch(base, x1, y1, z1, s), f.x), f.y);
         r = mix(r, r1, f.z);
     }
     return r;
@@ -273,6 +351,11 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.levels = g_tex.lin ? 1u : max((fmt >> 16) & 0xFu, 1u);
     g_tex.pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
     g_tex.palette = dext(g_draw, EXT_TEX_PALETTE + t) & ~63u;
+    uint filt = ds(g_draw, DS_TEX_FILTER + t);
+    g_tex.signed_mask = filt >> 28;
+    uint dfmt = depth_format(g_tex.cf);
+    g_tex.shadow = dfmt != 0u && (mode == 1u || mode == 2u);
+    g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
 
     vec3 uvw;
     uint face = 0u;
@@ -284,6 +367,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         uvw = tc.xyz;
         if (tc.w != 0.0 && tc.w != 1.0) uvw /= tc.w;
     }
+    // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
+    // range), PROJECT2D against 0.
+    g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dfmt == 1u ? 16777215.0 : 65535.0) : 0.0;
     if (g_tex.lin) {
         uint rect = ds(g_draw, DS_TEX_IMAGE_RECT + t);
         g_tex.size = uvec3(max(rect >> 16, 1u), max(rect & 0xFFFFu, 1u), 1u);
@@ -299,7 +385,6 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     vec3 dx = dFdx(p0), dy = dFdy(p0);
     if (g_tex.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
-    uint filt = ds(g_draw, DS_TEX_FILTER + t);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
     float bias = float(int(filt << 19) >> 19) / 256.0;
     float lod = (rho > 0.0 ? log2(rho) : -32.0) + bias;
@@ -322,27 +407,139 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     return mix(a, b, fract(lod));
 }
 
-// Texture stage t: SET_SHADER_STAGE_PROGRAM selects the stage mode (0 =
-// none, 1 = 2D projective, 2 = 3D projective, 3 = cube, 4 = pass-through,
-// 5 = clip plane,
-// others: dependent reads, not supported yet → 2D); CONTROL0 bit 30
-// enables it.
+// The texture stages.  SET_SHADER_STAGE_PROGRAM selects each stage's mode
+// (5 bits per stage); CONTROL0 bit 30 enables a stage's texture.
+//   0 none, 1 2D projective, 2 3D projective, 3 cube, 4 pass-through,
+//   5 clip plane, 6 bump env map, 7 bump env map + luminance, 8 BRDF,
+//   9 dot ST, 10 dot ZW, 11 dot reflect diffuse, 12 dot reflect specular,
+//   13 dot STR 3D, 14 dot STR cube, 15 dependent AR, 16 dependent GB,
+//   17 dot product, 18 dot reflect specular (constant eye).
+// Dependent stages read an earlier stage's result: stage 1 reads stage 0,
+// stages 2 and 3 the stage SET_SHADER_OTHER_STAGE_INPUT names ([19:16],
+// [23:20]).  Dot product stages dot their texture coordinates (s, t, r)
+// with that result, mapped per SET_DOT_RGBMAPPING ([3:0], [7:4], [11:8]
+// for stages 1-3).
 bool g_clip_kill = false;
+bool g_depth_replace = false;   // DOT_ZW: the fragment's depth (0..1)
+float g_depth_value = 0.0;
 
-vec4 texture_stage(uint t, vec4 tc) {
-    uint mode = (dext(g_draw, EXT_SHADER_STAGES) >> (t * 5u)) & 0x1Fu;
-    if (mode == 0u) return vec4(0.0);
-    if (mode == 4u) return clamp(tc, 0.0, 1.0);
-    if (mode == 5u) {
-        // CLIP_PLANE: the fragment dies where a coordinate is < 0, or with
-        // SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set, >= 0.
-        uint cmp = dext(g_draw, EXT_CLIP_PLANE_MODE) >> (t * 4u);
-        for (uint c = 0u; c < 4u; c++)
-            if (((cmp >> c) & 1u) != 0u ? tc[c] >= 0.0 : tc[c] < 0.0) g_clip_kill = true;
-        return vec4(0.0);
+// SET_DOT_RGBMAPPING: 0 = zero to one, 1 = -1..1 (D3D, excess 128),
+// 2 = -1..1 (GL, two's complement), 3 = -1..1 (two's complement / 127);
+// the HILO modes (4-7) take the channels as they are.
+vec3 dot_map(uint m, vec4 c) {
+    if (m == 0u || m >= 4u) return c.rgb;
+    vec3 x = round(c.rgb * 255.0);
+    if (m == 1u) return (x - 128.0) / 127.0;
+    vec3 sx = mix(x, x - 256.0, greaterThanEqual(x, vec3(128.0)));
+    if (m == 2u) return (2.0 * sx + 1.0) / 255.0;
+    return sx / 127.0;
+}
+
+// A channel as a signed bump offset: already signed when the input
+// texture's channel is (SET_TEXTURE_FILTER), else two's complement.
+float bump_channel(uint input_stage, uint chan_bit, float c) {
+    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return c;
+    if (((ds(g_draw, DS_TEX_FORMAT + input_stage) >> 8) & 0xFFu) == 0x27u) {   // 5-bit V, U
+        uint x = uint(round(c * 255.0)) >> 3;
+        return max(float(int(x) - (x >= 16u ? 32 : 0)) / 15.0, -1.0);
     }
-    if ((ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) == 0u) return vec4(0.0);
-    return sample_stage(t, tc, mode == 2u || mode == 3u ? mode : 1u);
+    return signed8(c);
+}
+
+bool stage_enabled(uint t) { return (ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) != 0u; }
+
+void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
+    uint modes = dext(g_draw, EXT_SHADER_STAGES);
+    uint dotmaps = dext(g_draw, EXT_DOT_MAPPING);
+    uint inputs = dext(g_draw, EXT_STAGE_INPUT);
+    float dots[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    for (uint t = 0u; t < 4u; t++) {
+        uint mode = (modes >> (t * 5u)) & 0x1Fu;
+        uint in_stage = t == 0u ? 0u : t == 1u ? 0u : t == 2u ? (inputs >> 16) & 3u : (inputs >> 20) & 3u;
+        in_stage = min(in_stage, t == 0u ? 0u : t - 1u);
+        vec4 src = tex[in_stage];
+        uint dmap = t == 0u ? 0u : (dotmaps >> ((t - 1u) * 4u)) & 0xFu;
+        vec4 r = vec4(0.0);
+        bool en = stage_enabled(t);
+        switch (mode) {
+        case 0u: break;
+        case 1u: case 2u: case 3u:
+            if (en) r = sample_stage(t, tc[t], mode);
+            break;
+        case 4u: r = clamp(tc[t], 0.0, 1.0); break;
+        case 5u: {
+            // CLIP_PLANE: the fragment dies where a coordinate is < 0, or
+            // with SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set,
+            // >= 0.
+            uint cmp = dext(g_draw, EXT_CLIP_PLANE_MODE) >> (t * 4u);
+            for (uint c = 0u; c < 4u; c++)
+                if (((cmp >> c) & 1u) != 0u ? tc[t][c] >= 0.0 : tc[t][c] < 0.0) g_clip_kill = true;
+            break;
+        }
+        case 6u: case 7u: {
+            // Bump env map: (du, dv) = the input's (B, G), through the
+            // stage's 2×2 matrix, offset the stage's (s, t); the luminance
+            // variant scales the result by R · scale + offset.
+            if (t == 0u || !en) break;
+            uint b = EXT_BUMP_ENV + (t - 1u) * 6u;
+            mat2 m = mat2(uintBitsToFloat(dext(g_draw, b + 0u)), uintBitsToFloat(dext(g_draw, b + 2u)),
+                          uintBitsToFloat(dext(g_draw, b + 1u)), uintBitsToFloat(dext(g_draw, b + 3u)));
+            vec2 d = vec2(bump_channel(in_stage, 0x80000000u, src.b), bump_channel(in_stage, 0x40000000u, src.g));
+            vec2 st = tc[t].xy + m * d;
+            r = sample_stage(t, vec4(st, tc[t].z, 1.0), 1u);
+            if (mode == 7u) {
+                float l = src.r;
+                r *= l * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
+            }
+            break;
+        }
+        case 9u: case 10u: case 11u: case 12u: case 13u: case 14u: case 17u: case 18u: {
+            if (t == 0u) break;
+            dots[t] = dot(tc[t].xyz, dot_map(dmap, src));
+            if (mode == 9u && t >= 2u && en)                  // DOT_ST
+                r = sample_stage(t, vec4(dots[t - 1u], dots[t], 0.0, 1.0), 1u);
+            if (mode == 10u && t >= 2u) {                     // DOT_ZW
+                g_depth_replace = true;
+                g_depth_value = dots[t] != 0.0 ? clamp(dots[t - 1u] / dots[t], 0.0, 1.0) : 1.0;
+            }
+            if (mode == 11u && t == 2u && en) {               // DOT_RFLCT_DIFF
+                uint in3 = min((inputs >> 20) & 3u, 2u);
+                uint map3 = (dotmaps >> 8) & 0xFu;
+                vec3 n = vec3(dots[1], dots[2], dot(tc[3].xyz, dot_map(map3, tex[in3])));
+                r = sample_stage(t, vec4(n, 1.0), 3u);
+            }
+            if ((mode == 12u || mode == 18u) && t == 3u && en) {   // DOT_RFLCT_SPEC(_CONST)
+                vec3 n = vec3(dots[1], dots[2], dots[3]);
+                vec3 e = mode == 12u ? vec3(tc[1].w, tc[2].w, tc[3].w)
+                       : vec3(uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR)),
+                              uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 1u)),
+                              uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 2u)));
+                float nn = dot(n, n);
+                vec3 rv = nn != 0.0 ? 2.0 * n * dot(n, e) / nn - e : -e;
+                r = sample_stage(t, vec4(rv, 1.0), 3u);
+            }
+            if (mode == 13u && t == 3u && en)                 // DOT_STR_3D
+                r = sample_stage(t, vec4(dots[1], dots[2], dots[3], 1.0), 2u);
+            if (mode == 14u && t == 3u && en)                 // DOT_STR_CUBE
+                r = sample_stage(t, vec4(dots[1], dots[2], dots[3], 1.0), 3u);
+            break;
+        }
+        case 15u:                                             // DPNDNT_AR
+            if (t != 0u && en) r = sample_stage(t, vec4(src.a, src.r, 0.0, 1.0), 1u);
+            break;
+        case 16u:                                             // DPNDNT_GB
+            if (t != 0u && en) r = sample_stage(t, vec4(src.g, src.b, 0.0, 1.0), 1u);
+            break;
+        default:                                              // BRDF: not modelled
+            break;
+        }
+        // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
+        // the fragment.
+        if (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u &&
+            (ds(g_draw, DS_TEX_CONTROL0 + t) & 4u) != 0u && r.a == 0.0)
+            g_clip_kill = true;
+        tex[t] = r;
+    }
 }
 
 // ===================== Register combiners ==================================
@@ -504,10 +701,14 @@ void main() {
     uint prim = ds(g_draw, DS_PRIMITIVE);
     bool sprite = prim == 1u && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
     vec4 sprite_tc = vec4(v_point, 0.0, 1.0);
-    regs[8]  = texture_stage(0u, sprite ? sprite_tc : v_tex0);
-    regs[9]  = texture_stage(1u, sprite ? sprite_tc : v_tex1);
-    regs[10] = texture_stage(2u, sprite ? sprite_tc : v_tex2);
-    regs[11] = texture_stage(3u, sprite ? sprite_tc : v_tex3);
+    vec4 tc[4] = vec4[4](sprite ? sprite_tc : v_tex0, sprite ? sprite_tc : v_tex1,
+                         sprite ? sprite_tc : v_tex2, sprite ? sprite_tc : v_tex3);
+    vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
+    texture_stages(tc, tex);
+    regs[8]  = tex[0];
+    regs[9]  = tex[1];
+    regs[10] = tex[2];
+    regs[11] = tex[3];
     regs[12].a = regs[8].a;   // r0.a starts as t0.a
 
     for (uint s = 0u; s < stages; s++) {
@@ -597,7 +798,8 @@ void main() {
         uint word = imageLoad(zt, p).r;
         uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
         uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
-        uint z = fragment_depth(zkind, control0);
+        uint z = g_depth_replace ? uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0))
+                                 : fragment_depth(zkind, control0);
         bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
         uint snew = sbuf;
         if (stencil_test) {

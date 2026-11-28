@@ -92,6 +92,11 @@ const uint NV097_SET_TEXTURE_CONTROL1           = 0x1B10;
 const uint NV097_SET_TEXTURE_FILTER             = 0x1B14;
 const uint NV097_SET_TEXTURE_IMAGE_RECT         = 0x1B1C;
 const uint NV097_SET_TEXTURE_PALETTE            = 0x1B20;
+const uint NV097_SET_TEXTURE_SET_BUMP_ENV_MAT   = 0x1B28;  // then _SCALE 0x1B38, _OFFSET 0x1B3C
+const uint NV097_SET_EYE_VECTOR                 = 0x181C;
+const uint NV097_SET_SHADOW_DEPTH_FUNC          = 0x1E6C;
+const uint NV097_SET_DOT_RGBMAPPING             = 0x1E74;
+const uint NV097_SET_SHADER_OTHER_STAGE_INPUT   = 0x1E78;
 const uint NV097_SET_SEMAPHORE_OFFSET           = 0x1D6C;
 const uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
 const uint NV097_SET_ZSTENCIL_CLEAR_VALUE       = 0x1D8C;
@@ -295,6 +300,14 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_SPEC_FOG_FACTOR + 1u] = pg_read(NV097_SET_SPECULAR_FOG_FACTOR + 4u);
     gpu.data[e + EXT_TWO_SIDE_LIGHT]       = pg_read(NV097_SET_TWO_SIDE_LIGHT_EN);
     gpu.data[e + EXT_CLIP_PLANE_MODE]      = pg_read(NV097_SET_SHADER_CLIP_PLANE_MODE);
+    for (uint t = 1u; t < 4u; t++)
+        for (uint i = 0u; i < 6u; i++)
+            gpu.data[e + EXT_BUMP_ENV + (t - 1u) * 6u + i] = pg_read(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT + t * 64u + i * 4u);
+    gpu.data[e + EXT_DOT_MAPPING]          = pg_read(NV097_SET_DOT_RGBMAPPING);
+    gpu.data[e + EXT_STAGE_INPUT]          = pg_read(NV097_SET_SHADER_OTHER_STAGE_INPUT);
+    gpu.data[e + EXT_SHADOW_FUNC]          = pg_read(NV097_SET_SHADOW_DEPTH_FUNC);
+    for (uint i = 0u; i < 3u; i++)
+        gpu.data[e + EXT_EYE_VECTOR + i]   = pg_read(NV097_SET_EYE_VECTOR + i * 4u);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
                      pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
         batch_uses_zeta = true;
