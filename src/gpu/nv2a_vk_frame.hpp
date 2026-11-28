@@ -7,6 +7,7 @@
 
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "xbox/nv2a.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -44,10 +45,13 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     }
     // XERMU_GPU_PUSHER_TRACE=1: one line per render (and the first dwords
     // at GET, from guest RAM).
-    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e == '1'; }();
+    // =2 also dumps the main Kelvin state after each render.
+    static const int trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9' ? *e - '0' : 0; }();
     if (trace) {
         fprintf(stderr, "[gpu-pusher] get=0x%08X put=0x%08X base=0x%08X:", p.dma_get, p.dma_put, p.dma_base);
-        for (uint32_t i = 0; i < 8 && nv.pramin_ram; ++i) {
+        // =3 dumps up to 256 dwords.
+        uint32_t n = trace >= 3 ? std::min<uint32_t>((p.dma_put - p.dma_get) / 4, 256) : 8;
+        for (uint32_t i = 0; i < n && nv.pramin_ram; ++i) {
             uint32_t v;
             memcpy(&v, nv.pramin_ram + ((p.dma_base + p.dma_get + i * 4) & (r.ram_bytes - 1)), 4);
             fprintf(stderr, " %08X", v);
@@ -59,8 +63,30 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         auto* c = r.ctl();
         fprintf(stderr, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
                 p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error);
+        if (trace >= 2) {
+            const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
+            auto f = [&](uint32_t m) { float v; memcpy(&v, &pg[m / 4], 4); return v; };
+            fprintf(stderr, "[gpu-pusher]   surf fmt=%08X pitch=%08X color=%08X zeta=%08X clip=%08X/%08X"
+                            " clear=%08X zclear=%08X\n",
+                    pg[0x208 / 4], pg[0x20C / 4], pg[0x210 / 4], pg[0x214 / 4], pg[0x200 / 4], pg[0x204 / 4],
+                    pg[0x1D90 / 4], pg[0x1D8C / 4]);
+            fprintf(stderr, "[gpu-pusher]   depth en=%u func=%X mask=%u stencil en=%u blend en=%u %X/%X eq=%X"
+                            " alphatest en=%u func=%X ref=%u cull en=%u face=%X front=%X light=%u spec=%u"
+                            " fog en=%u xform=%X shaderstages=%08X vp scale %g %g %g off %g %g %g zclip %g..%g\n",
+                    pg[0x30C / 4], pg[0x354 / 4], pg[0x35C / 4], pg[0x32C / 4], pg[0x304 / 4], pg[0x344 / 4],
+                    pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
+                    pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
+                    pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
+        }
     }
     regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = p.subroutine;
+    // PGRAPH registers that mirror method state, complete before a trap is
+    // raised (the GPU's method register file is at the state buffer start).
+    {
+        const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
+        for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
+            nv.pgraph_regs[m.reg / 4] = pg[m.method / 4];
+    }
     nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = p.pgraph_surface;
     if (p.trapped) {
         // As xemu: TRAPPED_ADDR = method [12:2] | subchannel [18:16] |

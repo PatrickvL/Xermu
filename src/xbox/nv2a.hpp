@@ -147,6 +147,19 @@ static constexpr uint32_t FIFO       = 0x720;
 
 static constexpr uint32_t INTR_ERROR = 1u << 20;
 static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
+
+// Kelvin methods whose value PGRAPH keeps in a register that the CPU reads
+// (software method trap handlers): { method byte offset, register }.  D3D's
+// Present passes the new framebuffer address through SET_ZSTENCIL_CLEAR_VALUE
+// followed by a trapping NO_OPERATION; the handler reads
+// NV_PGRAPH_ZSTENCILCLEARVALUE and writes PCRTC_START from it.
+struct MethodMirror { uint32_t method, reg; };
+inline constexpr MethodMirror METHOD_MIRRORS[] = {
+    { 0x1D8C, 0x1A88 },   // SET_ZSTENCIL_CLEAR_VALUE   → ZSTENCILCLEARVALUE
+    { 0x1D90, 0x1A8C },   // SET_COLOR_CLEAR_VALUE      → COLORCLEARVALUE
+    { 0x1D98, 0x1864 },   // SET_CLEAR_RECT_HORIZONTAL  → CLEARRECTX
+    { 0x1D9C, 0x1868 },   // SET_CLEAR_RECT_VERTICAL    → CLEARRECTY
+};
 } // namespace pgraph_ctl
 
 namespace pcrtc {
@@ -520,6 +533,13 @@ struct Nv2aState {
             return false;
         case 0x75B:  // SET_SEMAPHORE_OFFSET (0x1D6C)
             semaphore_offset = param;
+            return false;
+        case 0x763:  // SET_ZSTENCIL_CLEAR_VALUE (0x1D8C)
+        case 0x764:  // SET_COLOR_CLEAR_VALUE (0x1D90)
+        case 0x766:  // SET_CLEAR_RECT_HORIZONTAL (0x1D98)
+        case 0x767:  // SET_CLEAR_RECT_VERTICAL (0x1D9C)
+            for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
+                if (m.method == method * 4) pgraph_regs[m.reg / 4] = param;
             return false;
         case 0x75C:  // BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70)
             // D3D's fences poll the semaphore in memory; PGRAPH 0xB10 keeps
