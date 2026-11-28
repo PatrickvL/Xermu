@@ -157,4 +157,12 @@ StopReason Cpu::run(uint64_t max_traces) {
 
 void Cpu::request_exit() { impl_->exec.request_exit(); }
 
+void Cpu::set_insn_trace(InsnTrace mode) {
+    switch (mode) {
+    case InsnTrace::off:       impl_->exec.set_insn_trace(::InsnTrace::off); break;
+    case InsnTrace::translate: impl_->exec.set_insn_trace(::InsnTrace::translate); break;
+    case InsnTrace::execute:   impl_->exec.set_insn_trace(::InsnTrace::execute); break;
+    }
+}
+
 } // namespace xermu

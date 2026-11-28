@@ -132,6 +132,17 @@ public:
     // traces have run (0 = no limit), or request_exit() is called.
     StopReason run(uint64_t max_traces = 0);
 
+    // Instruction trace, logged at LogLevel::info (raise the level with
+    // set_log_level):  "8001CE37  F3A5  rep movsd".  Operands are formatted
+    // when Xermu is built with XERMU_DISASM=ON, otherwise only the mnemonic.
+    //   translate  each instruction once, when it is translated
+    //   execute    every executed instruction, with the registers before it;
+    //              runs one instruction per trace without linking (slow)
+    // The XERMU_INSN_TRACE environment variable ("translate"/"execute") sets
+    // it when the CPU is created.  Call only while run() is not executing.
+    enum class InsnTrace { off, translate, execute };
+    void set_insn_trace(InsnTrace mode);
+
     // Make run() return at the next trace boundary.  May be called from any
     // thread, e.g. a device or UI thread.  A request made while run() is not
     // executing makes the next run() return immediately.

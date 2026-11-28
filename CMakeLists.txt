@@ -18,7 +18,11 @@ FetchContent_Declare(zydis
 #       (base/index/scale/disp). If operand detail comes back empty, set OFF.
 set(ZYDIS_BUILD_TOOLS       OFF CACHE BOOL "" FORCE)
 set(ZYDIS_BUILD_EXAMPLES    OFF CACHE BOOL "" FORCE)
-set(ZYDIS_FEATURE_FORMATTER OFF CACHE BOOL "" FORCE)
+# XERMU_DISASM: build Zydis' formatter for Intel-syntax operands in the
+# instruction trace (Cpu::set_insn_trace); without it the trace shows the
+# mnemonic and the instruction bytes.
+option(XERMU_DISASM "Format operands in the instruction trace (builds the Zydis formatter)" OFF)
+set(ZYDIS_FEATURE_FORMATTER ${XERMU_DISASM} CACHE BOOL "" FORCE)
 set(ZYDIS_FEATURE_ENCODER   OFF CACHE BOOL "" FORCE)
 set(ZYDIS_MINIMAL_MODE      OFF CACHE BOOL "" FORCE)
 FetchContent_MakeAvailable(zydis)
@@ -215,6 +219,9 @@ add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
 # public for the existing tests and the frontend, which use Executor directly.
 target_include_directories(xermu_cpu PUBLIC include src src/cpu)
 target_link_libraries(xermu_cpu PUBLIC Zydis)
+if(XERMU_DISASM)
+    target_compile_definitions(xermu_cpu PUBLIC XERMU_DISASM=1)
+endif()
 target_compile_features(xermu_cpu PUBLIC cxx_std_20)
 # Warning flags for Xermu's own targets.  CI builds with warnings as errors;
 # off by default so that a newer compiler cannot break builds of projects

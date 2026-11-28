@@ -71,4 +71,21 @@ snapshots, `get_regs_ptr` / `cpu_sync_state`) must be called on the CPU
 thread or while no `cpu_run_until` is running.  Port and MMIO handlers called
 from other threads through `io_*` / `mem_*` functions run on those threads.
 
+## Debugging: instruction trace
+
+Set `XERMU_INSN_TRACE` in the environment before the CPU is created (or call
+`xermu::Cpu::set_insn_trace` while it is not running).  Lines go to the log
+handler at `LogLevel::info` (prefix `[insn]`), so raise the log level too.
+
+- `translate`: each instruction once, when it is translated (what lib86cpu
+  printed).  Instructions the Pentium III lacks are marked `#UD`.
+- `execute`: every executed instruction, with the registers before it.  Each
+  instruction runs as its own trace without block linking, which makes it
+  slow, and the Xbox spin-loop heuristics do not fire.  Use it to find where
+  the guest loops.
+
+Configure with `-DXERMU_DISASM=ON` to format operands in Intel syntax (this
+builds Zydis' formatter).  Without it each line shows the address, the
+instruction bytes and the mnemonic.
+
 See `src/tests/test_lib86cpu_compat.cpp` for usage of each function.

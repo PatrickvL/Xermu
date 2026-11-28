@@ -1,8 +1,10 @@
 #include "executor.hpp"
 #include "log.hpp"
 #include "insn_dispatch.hpp"
+#include "disasm.hpp"
 #include "fault_handler.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <cassert>
@@ -272,6 +274,11 @@ bool Executor::init(MmioMap* mmio) {
     ctx.overlay_size = unpaged_aliases ? unpaged_overlay_size : 0;
     ctx.overlay_ram  = unpaged_overlay_ram;
     ctx.link_back_edges = !xbox;  // the Xbox spin heuristics need loops to exit
+    if (const char* env = std::getenv("XERMU_INSN_TRACE")) {
+        if (!std::strcmp(env, "translate"))    insn_trace_ = InsnTrace::translate;
+        else if (!std::strcmp(env, "execute")) insn_trace_ = InsnTrace::execute;
+    }
+    apply_insn_trace();
     ctx.soft_tlb     = &tlb;
     ctx.cr0          = 0x00000011;  // PE=1, ET=1 (protected mode, no paging)
     ctx.eflags       = 0x00000002;  // reserved bit always set
@@ -467,6 +474,47 @@ bool Executor::unregister_io(uint16_t first) {
         }
     }
     return false;
+}
+
+void Executor::set_insn_trace(InsnTrace mode) {
+    insn_trace_ = mode;
+    apply_insn_trace();
+    // Traces built in the previous mode (linked, or several instructions
+    // long, or already logged) must be built again.
+    if (ram) flush_translations();
+}
+
+void Executor::apply_insn_trace() {
+    builder.log_insns = insn_trace_ == InsnTrace::translate;
+    builder.max_insns = insn_trace_ == InsnTrace::execute ? 1 : 512;
+    builder.follow    = insn_trace_ != InsnTrace::execute;
+    ctx.link_back_edges = !xbox && insn_trace_ != InsnTrace::execute;
+}
+
+void Executor::log_executed_insn() {
+    if (!xlog::enabled(xlog::Level::info)) return;
+    uint8_t bytes[ZYDIS_MAX_INSTRUCTION_LENGTH] = {};
+    uint32_t len = 0;
+    for (; len < sizeof bytes; ++len) {
+        const uint32_t va = ctx.eip + len;
+        const uint32_t pa = paging_enabled() ? translate_va(va, false) : unpaged_alias(ctx, va);
+        if (pa == ~0u) break;
+        if (pa < ram_size)  bytes[len] = ram[pa];
+        else if (ctx.mmio)  bytes[len] = uint8_t(ctx.mmio->read(pa, 1));
+        else break;
+    }
+    static const ZydisDecoder dec = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
+    ZydisDecodedInstruction insn;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    char text[160];
+    if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, bytes, len, &insn, ops)))
+        format_guest_insn(text, sizeof text, ctx.eip, bytes, insn, ops);
+    else
+        std::snprintf(text, sizeof text, "%08X  (undecodable)", ctx.eip);
+    xlog::print(xlog::Level::info,
+                "[insn] %-72s EAX=%08X ECX=%08X EDX=%08X EBX=%08X ESP=%08X EBP=%08X ESI=%08X EDI=%08X EFL=%08X\n",
+                text, ctx.gp[GP_EAX], ctx.gp[GP_ECX], ctx.gp[GP_EDX], ctx.gp[GP_EBX],
+                ctx.gp[GP_ESP], ctx.gp[GP_EBP], ctx.gp[GP_ESI], ctx.gp[GP_EDI], ctx.eflags);
 }
 
 void Executor::flush_translations() {
@@ -969,9 +1017,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Block linking: eagerly link this trace's exits to existing targets,
         // and try to link the previous trace's exits to this trace.
-        try_link_trace(t);
-        if (prev_trace && prev_trace->valid)
-            try_link_trace(prev_trace);
+        // (Not for the execute trace: every instruction returns here.)
+        if (insn_trace_ != InsnTrace::execute) {
+            try_link_trace(t);
+            if (prev_trace && prev_trace->valid)
+                try_link_trace(prev_trace);
+        }
 
         // Execute the trace.
         // Linked loop iterations allowed in this dispatch: bounded by the
@@ -986,6 +1037,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         ctx.link_budget = budget;
         ctx.eip         = eip;
         ctx.stop_reason = StopReason::none;
+        if (insn_trace_ == InsnTrace::execute) log_executed_insn();
         dispatch_trace(&ctx, t->host_code);
 
         // Advance EIP to what the trace exit stub wrote.

@@ -140,6 +140,13 @@ struct Executor {
     // (fast-forwarding delay loops, yielding stale spins, burst ticks).
     bool           xbox = true;
 
+    // Instruction trace, logged at LogLevel info (see InsnTrace).  The
+    // XERMU_INSN_TRACE environment variable ("translate" or "execute")
+    // sets it at init().  Changing it drops the translated code; call it
+    // only while run() is not executing.
+    void set_insn_trace(InsnTrace mode);
+    InsnTrace insn_trace() const { return insn_trace_; }
+
     GuestContext   ctx {};
     uint8_t*       ram  = nullptr;   // guest physical RAM [0 .. ram_size)
     platform::AliasedWindow fastmem_window;  // 4 GB fastmem window (RAM + aliases)
@@ -301,6 +308,10 @@ struct Executor {
     // Log `what`, the registers, code at EIP, the top of the stack and the
     // recent trace history at `level`.
     void log_guest_state(xlog::Level level, const char* what);
+    // Log the instruction at ctx.eip and the registers (execute trace).
+    void log_executed_insn();
+    void apply_insn_trace();
+    InsnTrace insn_trace_ = InsnTrace::off;
 
     // Multi-trace cycle detector state (run loop); per executor, and kept
     // across run() calls.

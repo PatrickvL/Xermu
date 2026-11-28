@@ -8,6 +8,7 @@
 #include "executor.hpp"
 #include "insn_dispatch.hpp"
 #include "jit_helpers.hpp"
+#include "disasm.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -118,7 +119,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         const uint32_t scan_page     = guest_eip & ~0xFFFu;
         int            scan_followed = 0;
 
-        for (size_t i = 0; i < MAX_INSN_COUNT; ++i) {
+        for (size_t i = 0; i < MAX_INSN_COUNT && i < max_insns; ++i) {
             if (scan_off >= code_len) break;
 
             ZydisDecodedInstruction insn;
@@ -170,7 +171,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
             meta[n_insns++] = { insn.length, tested, written, dispatch, true, true };
 
-            if (scan_followed < MAX_FOLLOWED) {
+            if (follow && scan_followed < MAX_FOLLOWED) {
                 if (uint32_t target = follow_target(insn, ops, scan_guest_pc, guest_eip, code_len, hooks)) {
                     ++scan_followed;
                     scan_off      = target - guest_eip;
@@ -237,7 +238,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     int            followed  = 0;
     uint32_t       guest_end = guest_eip;  // end of the last instruction translated
 
-    for (size_t n = 0; n < MAX_INSN_COUNT && !done_flag; ++n) {
+    for (size_t n = 0; n < MAX_INSN_COUNT && n < max_insns && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
         // per-instruction expansion with paging is ~300 bytes
         // (emit_translate_r14 + rewrite + epilog).
@@ -275,6 +276,13 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             break;
         }
 
+        if (log_insns) {
+            char text[160];
+            format_guest_insn(text, sizeof text, guest_pc, pc, insn, ops);
+            xlog::print(xlog::Level::info, "[insn] %s%s\n", text,
+                        guest_isa_supported(insn) ? "" : "  (#UD: not on the guest CPU)");
+        }
+
         // An extension the guest CPU lacks (SSE2 on a Pentium III...) → #UD.
         if (!guest_isa_supported(insn)) {
             emit_save_all_gp(e);
@@ -299,7 +307,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         InsnClassFlags icf = lookup_flags(insn.mnemonic);
 
         // ---- JMP/CALL the trace continues through ----
-        if (followed < MAX_FOLLOWED) {
+        if (follow && followed < MAX_FOLLOWED) {
             if (uint32_t target = follow_target(insn, ops, guest_pc, guest_eip, code_len, hooks)) {
                 ++followed;
                 if (insn.mnemonic == ZYDIS_MNEMONIC_CALL)

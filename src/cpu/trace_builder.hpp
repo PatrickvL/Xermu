@@ -32,8 +32,23 @@ struct TraceArena {
 };
 
 
+// Instruction trace (Executor::set_insn_trace), logged at LogLevel info.
+enum class InsnTrace : uint8_t {
+    off,
+    translate,  // each instruction once, when a trace is built for it
+    execute,    // every executed instruction, with the registers before it
+                // (one-instruction traces, no linking: slow)
+};
+
 struct TraceBuilder {
     TraceBuilder();
+
+    // Log each instruction as it is translated.
+    bool log_insns = false;
+    // At most this many guest instructions per trace (1 for the execute
+    // trace), and whether a trace continues through direct JMP/CALL.
+    uint32_t max_insns = 512;
+    bool     follow    = true;
 
     // Hooked guest addresses (Executor::hooks_): a trace never continues
     // into one.
