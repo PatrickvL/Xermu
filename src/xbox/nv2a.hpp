@@ -965,8 +965,8 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
                     memcpy(&put, nv->pramin_ram + ram_addr + 0, 4);
                     memcpy(&get, nv->pramin_ram + ram_addr + 4, 4);
                 }
-                xlog::print(xlog::Level::debug, "[diag] RAMFC load: pramin_ram=%p base=0x%X ctx_off=0x%X ram_addr=0x%X -> PUT=0x%X GET=0x%X\n",
-                    (void*)nv->pramin_ram, nv->pramin_ram_base, ctx_off, ram_addr, put, get);
+                xlog::print(xlog::Level::debug, "[diag] RAMFC load: base=0x%X ctx_off=0x%X ram_addr=0x%X -> PUT=0x%X GET=0x%X\n",
+                    nv->pramin_ram_base, ctx_off, ram_addr, put, get);
             } else {
                 xlog::print(xlog::Level::debug, "[diag] RAMFC load: pramin_ram=NULL, using internal pramin[]\n");
             }
