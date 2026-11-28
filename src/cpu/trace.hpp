@@ -45,13 +45,15 @@ struct Trace {
         uint32_t host_offset;   // offset of patchable region from host_code
         uint32_t guest_eip;     // guest instruction EIP
         uint8_t  patch_len;     // patchable bytes (≥5) or 0 if not patchable
+        bool     rmw = false;   // generic site padded to patch_len: on its first
+                                // MMIO fault it jumps to a resolve thunk
     };
     MemOpSite mem_sites[MAX_MEM_SITES] = {};
     int       num_mem_sites = 0;
 
-    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0) {
+    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0, bool rmw = false) {
         if (num_mem_sites < MAX_MEM_SITES)
-            mem_sites[num_mem_sites++] = { host_off, geip, plen };
+            mem_sites[num_mem_sites++] = { host_off, geip, plen, rmw };
     }
 
     // Where each guest instruction's host code starts, in guest order:

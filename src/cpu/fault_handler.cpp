@@ -100,6 +100,43 @@ void detach(Executor& exec) {
     }
 }
 
+// A thunk for a generic [R12+R14] instruction that accessed MMIO: resolve
+// the access like handler mode (RAM, or the bounce buffer filled from the
+// device), run a copy of the instruction, write the buffer back if it
+// wrote, and jump back after the site.  The site is then patched to jump
+// here, so later accesses do not fault.  Returns null if it cannot be built.
+static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t region_len) {
+    ZydisDecoder dec;
+    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    ZydisDecodedInstruction insn;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, site, 15, &insn, ops)) || insn.length > region_len)
+        return nullptr;
+    GuestAccess a{0, false, false};
+    for (int i = 0; i < insn.operand_count; ++i) {
+        if (ops[i].type != ZYDIS_OPERAND_TYPE_MEMORY || ops[i].mem.type != ZYDIS_MEMOP_TYPE_MEM) continue;
+        if (ops[i].mem.base != ZYDIS_REGISTER_R12 || ops[i].mem.index != ZYDIS_REGISTER_R14) return nullptr;
+        a.size  = ops[i].size / 8;
+        a.read  = (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0;
+        a.write = (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+    }
+    if (a.size == 0 || a.size > sizeof(exec.ctx.bounce)) return nullptr;
+
+    constexpr size_t CAP = 512;
+    uint8_t* t = exec.cc.alloc_thunk(CAP);
+    if (!t) return nullptr;
+    Emitter e(t, CAP);
+    e.ram_size       = exec.ctx.ram_size;
+    e.park_flags     = true;   // the guest flags may be live: keep them
+    e.flags_live_out = true;
+    emit_resolve_r14(e, a);
+    e.copy(site, insn.length);
+    if (a.write) emit_commit_check(e);
+    x64::jmp32(e, int32_t((site + region_len) - (e.cur() + 5)));
+    exec.cc.thunk_used = size_t(t - exec.cc.thunk_base) + ((e.pos + 15) & ~size_t(15));
+    return t;
+}
+
 // The trace whose host code contains `rip` (see Executor::trace_at).
 static Trace* find_trace(Executor& exec, const uint8_t* rip) {
     return exec.trace_at(rip);
@@ -318,10 +355,25 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         return Result::not_handled;
     }
 
+    // Generic site padded for patching: jump to a resolve thunk from now on.
+    if (site->rmw) {
+        uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
+        if (uint8_t* thunk = build_rmw_thunk(*exec, site_ptr, site->patch_len)) {
+            const int32_t rel = int32_t(thunk - (site_ptr + 5));
+            site_ptr[0] = 0xE9;
+            std::memcpy(site_ptr + 1, &rel, 4);
+            for (int i = 5; i < site->patch_len; ++i) site_ptr[i] = 0x90;
+            site->rmw = false;
+            site->patch_len = 0;  // later faults (none expected) are emulated
+            regs.rip = (uint64_t)(uintptr_t)site_ptr;
+            return Result::resume;
+        }
+    }
+
     // Non-patchable site (ALU/TEST/SETcc/CMOVcc/FPU/SSE MMIO).
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
-    if (site->patch_len == 0) {
+    if (site->patch_len == 0 || site->rmw) {
         uint32_t mmio_pa = (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 

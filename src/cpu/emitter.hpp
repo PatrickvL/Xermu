@@ -49,6 +49,7 @@ struct Emitter {
         uint32_t host_offset;
         uint32_t guest_eip;
         uint8_t  patch_len;
+        bool     rmw;        // padded generic site: patched to a resolve thunk
     };
     static constexpr int MAX_MEM_SITES = 256;
     MemSite mem_sites[MAX_MEM_SITES] = {};
@@ -57,9 +58,9 @@ struct Emitter {
     // Record a mem_site.  For patchable sites, host_off is the start of the
     // patchable region and plen is the total bytes (fastmem insn + pad NOPs).
     // Non-patchable sites (ALU/FPU/SSE) pass plen=0.
-    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0) {
+    void add_mem_site(uint32_t host_off, uint32_t geip, uint8_t plen = 0, bool rmw = false) {
         if (num_mem_sites < MAX_MEM_SITES)
-            mem_sites[num_mem_sites++] = { host_off, geip, plen };
+            mem_sites[num_mem_sites++] = { host_off, geip, plen, rmw };
     }
 
     void add_pending_link(uint8_t* site, uint32_t target, bool budgeted = false) {

@@ -554,7 +554,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     t->num_mem_sites = 0;
     for (int i = 0; i < e.num_mem_sites; ++i) {
         const auto& ms = e.mem_sites[i];
-        t->add_mem_site(ms.host_offset, ms.guest_eip, ms.patch_len);
+        t->add_mem_site(ms.host_offset, ms.guest_eip, ms.patch_len, ms.rmw);
     }
 
     return t;

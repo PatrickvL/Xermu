@@ -372,8 +372,14 @@ bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
     // them.
     const int64_t site = emit_rewrite_mem_to_fastmem(e, insn, ops, raw, esp_in_reg);
     if (site < 0) return false;
+    // Fastmem: pad the [R12+R14] instruction to 5 bytes, so that its first
+    // MMIO fault can patch it into a jump to a thunk that resolves the
+    // access like handler mode (no fault per access afterwards).  Not with
+    // R8 standing in for ESP (the thunk calls C) or the [RSI] form.
+    const bool rmw = !e.mem_handlers && !esp_in_reg && !names_high_byte_reg(insn, ops);
+    if (rmw) emit_pad_to(e, (uint32_t)site, 5);
     if (esp_written) emit_store_r8_to_esp(e);
-    e.add_mem_site((uint32_t)site, e.fault_eip);
+    e.add_mem_site((uint32_t)site, e.fault_eip, rmw ? uint8_t(e.pos - site) : 0, rmw);
     emit_guest_access_done(e, guest_access_of(ops[mem_idx]));
     return true;
 }
