@@ -322,12 +322,23 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
 
 // Texture stage t: SET_SHADER_STAGE_PROGRAM selects the stage mode (0 =
 // none, 1 = 2D projective, 2 = 3D projective, 3 = cube, 4 = pass-through,
+// 5 = clip plane,
 // others: dependent reads, not supported yet → 2D); CONTROL0 bit 30
 // enables it.
+bool g_clip_kill = false;
+
 vec4 texture_stage(uint t, vec4 tc) {
     uint mode = (dext(g_draw, EXT_SHADER_STAGES) >> (t * 5u)) & 0x1Fu;
     if (mode == 0u) return vec4(0.0);
     if (mode == 4u) return clamp(tc, 0.0, 1.0);
+    if (mode == 5u) {
+        // CLIP_PLANE: the fragment dies where a coordinate is < 0, or with
+        // SET_SHADER_CLIP_PLANE_MODE's bit (4·t + component) set, >= 0.
+        uint cmp = dext(g_draw, EXT_CLIP_PLANE_MODE) >> (t * 4u);
+        for (uint c = 0u; c < 4u; c++)
+            if (((cmp >> c) & 1u) != 0u ? tc[c] >= 0.0 : tc[c] < 0.0) g_clip_kill = true;
+        return vec4(0.0);
+    }
     if ((ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) == 0u) return vec4(0.0);
     return sample_stage(t, tc, mode == 2u || mode == 3u ? mode : 1u);
 }
@@ -551,7 +562,7 @@ void main() {
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
-    bool live = true;
+    bool live = !g_clip_kill;
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u) {
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
