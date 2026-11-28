@@ -233,6 +233,7 @@ void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
     t->self_check = is_self_check_page(code_pa);
     t->compute_streak = 0;
     t->mem_use_known = false;
+    t->countdown = 0;
     auto add = [&](uint32_t pa) {
         if (pa >= ram_size || (pa >> 12) >= page_traces_.size()) return;
         page_traces_[pa >> 12].push_back(t);

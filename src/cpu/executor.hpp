@@ -232,6 +232,7 @@ struct Executor {
     // since the CPU thread may be busy outside run() (HLE).
     static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
+    uint64_t countdown_skipped = 0;  // delay-loop iterations skipped (counted as run)
 
     // An MMIO access by an instruction the fault handler does not emulate:
     // it runs once against ctx.bounce with TF set; the trap that follows
@@ -508,6 +509,7 @@ struct Executor {
     // Block linking: try to patch a trace's unlinked exits to their targets.
     void try_link_trace(Trace* t);
     void link_slot_to(uint8_t* slot, Trace* to);
+    static bool stack_countdown(const uint8_t* code, uint32_t len, int8_t& disp);
     // Unlink every jump into a trace at one of these guest EIPs.
     void unlink_targets(const std::vector<uint32_t>& eips);
     // Whether the code at t->guest_eip is still at t->code_pa, as far as the

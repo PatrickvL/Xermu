@@ -443,6 +443,28 @@ void Executor::try_link_trace(Trace* t) {
     }
 }
 
+// Whether the trace is exactly a countdown delay loop on a stack slot:
+//     mov r32, [esp+d] ; dec r32 ; mov [esp+d], r32 ; jnz <start>
+// (d is 0 in the short [esp] form).  `disp` receives d.
+bool Executor::stack_countdown(const uint8_t* c, uint32_t len, int8_t& disp) {
+    // mov r32, [esp+d8] = 8B /r with mod 01, r/m 100, SIB 24; [esp] = mod 00.
+    uint32_t i = 0;
+    if (len < 9 || c[0] != 0x8B) return false;
+    const uint8_t modrm = c[1];
+    const unsigned reg = (modrm >> 3) & 7;
+    if (reg == 4 || c[2] != 0x24 || (modrm & 7) != 4) return false;  // not ESP itself
+    if ((modrm & 0xC0) == 0x40) { disp = int8_t(c[3]); i = 4; }
+    else if ((modrm & 0xC0) == 0x00) { disp = 0; i = 3; }
+    else return false;
+    if (c[i] != 0x48 + reg) return false;                          // dec r32
+    ++i;
+    if (c[i] != 0x89 || c[i + 1] != modrm || c[i + 2] != 0x24) return false;  // mov [esp+d], r32
+    i += 3;
+    if ((modrm & 0xC0) == 0x40) { if (int8_t(c[i]) != disp) return false; ++i; }
+    if (c[i] != 0x75 || i + 2 != len) return false;                 // jnz rel8, the last insn
+    return uint32_t(i + 2) + uint32_t(int32_t(int8_t(c[i + 1]))) == 0;  // back to the start
+}
+
 // Link the exit whose slot is `slot` (the one the last dispatch left
 // through, in whichever trace) to `to`, just looked up or built at its
 // target and so known to be current, under the rules of try_link_trace.
@@ -1082,6 +1104,40 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 try_link_trace(t);
             if (prev_trace && prev_exit_slot)
                 link_slot_to(prev_exit_slot, t);
+        }
+
+        // Xbox: a delay loop counting a stack slot down to zero (Halo's
+        // wait spins through one of 400 iterations, over and over) does
+        // nothing but let time pass.  Skip all but its last iteration and
+        // count the skipped ones as executed (steps and device ticks), so
+        // device time moves exactly as if they had run; the last iteration
+        // runs for real and leaves the registers, the slot and the flags.
+        if (xbox && hle_handler && t->links_to_self()) {
+            if (t->countdown == 0) {
+                int8_t disp = 0;
+                t->countdown = in_ram(code_pa, t->guest_len) &&
+                               stack_countdown(ram + code_pa, t->guest_len, disp) ? 2 : 1;
+                t->countdown_disp = disp;
+            }
+            if (t->countdown == 2) {
+                const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
+                uint32_t count = 0;
+                if (read_guest_block(slot, 4, &count) && count > 1) {
+                    uint64_t skip = count - 1;
+                    if (max_steps) skip = std::min<uint64_t>(skip, max_steps - steps - 1);
+                    if (skip) {
+                        const uint32_t left = count - uint32_t(skip);
+                        write_guest_block(slot, 4, &left);
+                        steps += skip;
+                        countdown_skipped += skip;
+                        if (tick_period) {
+                            uint64_t tc = tick_counter + skip;
+                            for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
+                            tick_counter = uint32_t(tc);
+                        }
+                    }
+                }
+            }
         }
 
         // Execute the trace.

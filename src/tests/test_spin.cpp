@@ -91,6 +91,29 @@ int main() {
         check(e->ctx.gp[GP_ECX] == 0 && e->ctx.eip >= 0x1008, "delay loop: fast-forwarded");
         e->destroy();
     }
+    {
+        // push 0 ; mov dword [esp], 1000000
+        // l: mov eax, [esp] ; dec eax ; mov [esp], eax ; jnz l ; hlt
+        // A stack countdown delay loop: all but its last iteration are
+        // skipped, and counted as run (steps, device ticks).
+        const uint8_t code[] = { 0x6A, 0x00, 0xC7, 0x04, 0x24, 0x40, 0x42, 0x0F, 0x00,
+                                 0x8B, 0x04, 0x24, 0x48, 0x89, 0x04, 0x24, 0x75, 0xF7, 0xF4 };
+        auto e = make();
+        static uint32_t ticks;
+        ticks = 0;
+        e->tick_fn = [](void*) { ++ticks; };
+        e->tick_period = 1024;
+        e->load_guest(0x1000, code, sizeof code);
+        const uint32_t esp0 = e->ctx.gp[GP_ESP];
+        e->run(0x1000, 2'000'000);
+        uint32_t slot = ~0u;
+        std::memcpy(&slot, e->ram + esp0 - 4, 4);
+        check(e->ctx.halted && e->ctx.gp[GP_EAX] == 0 && slot == 0,
+              "countdown loop: ends with the counter at zero");
+        check(e->countdown_skipped > 900'000, "countdown loop: iterations skipped");
+        check(ticks >= 1'000'000 / 1024 - 2, "countdown loop: skipped iterations tick the devices");
+        e->destroy();
+    }
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

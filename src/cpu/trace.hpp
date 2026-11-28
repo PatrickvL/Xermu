@@ -36,6 +36,11 @@ struct Trace {
     bool      mem_writes = false;
     bool      loop_computes() const { return compute_streak >= COMPUTE_STREAK; }
 
+    // A countdown delay loop on a stack slot (Executor::stack_countdown):
+    // 0 = not checked yet, 1 = no, 2 = yes, with its slot offset from ESP.
+    uint8_t   countdown = 0;
+    int8_t    countdown_disp = 0;
+
     bool links_to_self() const {
         for (int i = 0; i < num_links; ++i)
             if (links[i].target_eip == guest_eip) return true;
