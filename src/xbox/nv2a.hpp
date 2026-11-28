@@ -486,9 +486,12 @@ struct Nv2aState {
     // notifiers, semaphores) plus the surface registers scanout uses.
     // `method` is the method offset / 4.  Returns true when the pusher
     // should stop after the current batch, so the guest can poll a fence
-    // before the next one is processed.
+    // before the next one is processed.  *inert (when given) is set when no
+    // case handles the method: then no parameter value would make it do
+    // anything, as long as the subchannel's class stays the same.
     bool fifo_method(const uint8_t* ram, uint32_t ram_size_bytes,
-                     uint32_t subchan, uint32_t method, uint32_t param) {
+                     uint32_t subchan, uint32_t method, uint32_t param,
+                     bool* inert = nullptr) {
         auto write_ram32 = [&](uint32_t addr, uint32_t v) {
             if (addr <= ram_size_bytes - 4)
                 memcpy(const_cast<uint8_t*>(ram) + addr, &v, 4);
@@ -518,7 +521,10 @@ struct Nv2aState {
         // Kelvin (NV097) methods; also applied while the subchannel's class
         // is unknown (RAMHT unreadable), as before SET_OBJECT was tracked.
         uint32_t cls = subchan_class[subchan];
-        if (cls != 0 && cls != 0x97) return false;
+        if (cls != 0 && cls != 0x97) {
+            if (inert) *inert = true;
+            return false;
+        }
         switch (method) {
         case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
             semaphore_ctx = param;
@@ -549,6 +555,7 @@ struct Nv2aState {
                 write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x07FFFFFFu, param);
             return true;
         default:
+            if (inert) *inert = true;
             return false;
         }
     }
@@ -655,13 +662,19 @@ struct Nv2aState {
 
                 // Dispatch every dword: increasing methods advance by one
                 // register per dword, non-increasing ones repeat.
+                // A method no case handles does nothing for any parameter:
+                // the rest of a non-increasing run (inline vertex data,
+                // ARRAY_ELEMENT16 indices...) is skipped, not dispatched
+                // dword by dword.
                 bool stop = false;
                 for (uint32_t i = 0; i < count; ++i) {
                     uint32_t param;
                     memcpy(&param, ram + dma_base + get + i * 4, 4);
                     uint32_t m = masked == 0 ? method + i : method;
-                    if (fifo_method(ram, ram_size_bytes, subchan, m, param))
+                    bool inert = false;
+                    if (fifo_method(ram, ram_size_bytes, subchan, m, param, &inert))
                         stop = true;
+                    if (inert && masked != 0) break;
                 }
                 if (stop) {
                     // Stop after a fence so the guest can poll it before
