@@ -325,6 +325,14 @@ struct Nv2aState {
     // the rest of the run, resumed after the trap.
     struct FifoRun { uint32_t get = 0, method = 0, subchan = 0, left = 0; bool increasing = false; } fifo_run;
 
+    // Runs the GPU pusher now (set by the frontend that owns it).  The GPU
+    // pusher normally runs once per emulation step; a GET read can need it
+    // sooner, see get_for_cpu().
+    using PusherSync = void(*)(void* user);
+    PusherSync pusher_sync      = nullptr;
+    void*      pusher_sync_user = nullptr;
+    bool       pusher_syncing   = false;
+
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
     // Class of the object bound to each subchannel (SET_OBJECT), 0 = unknown.
@@ -821,6 +829,25 @@ struct Nv2aState {
         set_dma_get(get);
     }
 
+    // DMA_GET as the CPU reads it (USER DMA_GET, PFIFO CACHE1_DMA_GET).
+    // The hardware pusher consumes the push buffer as soon as PUT moves; the
+    // GPU pusher runs lazily.  While PUT is behind GET (the CPU wrapped the
+    // ring and the pusher has not followed yet), a stale GET is what D3D's
+    // MakeSpace bases its wait on: it then blocks only on the fence of the
+    // first kick-off past half its request and refills push buffer the
+    // pusher has not read (which the pusher then reads as commands).  So the
+    // pusher catches up first: GET is where a fast GPU would be.
+    uint32_t get_for_cpu() {
+        const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
+        const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (gpu_pusher && pusher_sync && !pusher_syncing && put < get) {
+            pusher_syncing = true;
+            pusher_sync(pusher_sync_user);
+            pusher_syncing = false;
+        }
+        return pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+    }
+
     // Publish the pusher's GET position: CACHE1_DMA_GET, the RAMFC copy in
     // instance memory (the hardware pusher writes it back too) and the
     // CACHE1 idle status.
@@ -882,6 +909,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
         if (r == 0x1F04) return nv->diag_dwords;
         if (r == 0x1F08) return nv->diag_jumps;
         if (r == 0x1F0C) return nv->diag_calls;
+        if (r == pfifo::CACHE1_DMA_GET && nv->gpu_pusher) return nv->get_for_cpu();
         if (r / 4 < Nv2aState::PFIFO_COUNT) return nv->pfifo_regs[r / 4];
         return 0;
     }
@@ -959,7 +987,8 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     if (off >= 0x800000) {
         uint32_t chan_off = off & 0xFFFF;
         if (chan_off == 0x44) {
-            // The DMA pusher's position (tick_fifo is the only consumer).
+            // The DMA pusher's position.
+            if (nv->gpu_pusher) return nv->get_for_cpu();
             return nv->fifo_get_valid ? nv->fifo_get : nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         }
         if (chan_off == 0x40)

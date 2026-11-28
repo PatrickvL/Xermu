@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <mutex>
 
 namespace xbox {
 
@@ -122,6 +123,27 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     if (p.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = p.pgraph_ref;
     nv.set_dma_get(p.dma_get);
 }
+
+// Lets the emulated CPU run the GPU pusher when it reads DMA_GET
+// (Nv2aState::get_for_cpu).  When the CPU runs on another thread than the
+// frontend, `lock` serialises the pusher and the shared Vulkan queue: the
+// frontend holds it around its own run_gpu_pusher and queue submissions.
+struct PusherSync {
+    Nv2aVkRenderer* renderer = nullptr;
+    Nv2aState*      nv       = nullptr;
+    std::mutex*     lock     = nullptr;
+
+    void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
+        renderer = &r; nv = &n; lock = l;
+        n.pusher_sync_user = this;
+        n.pusher_sync = [](void* u) {
+            auto* s = static_cast<PusherSync*>(u);
+            if (!s->lock) { run_gpu_pusher(*s->renderer, *s->nv); return; }
+            std::lock_guard<std::mutex> g(*s->lock);
+            run_gpu_pusher(*s->renderer, *s->nv);
+        };
+    }
+};
 
 // Scanout display mode.  From the HLE AvSetDisplayMode values (D3D format
 // and pitch); the height follows from the width (NTSC/HD modes).

@@ -582,6 +582,10 @@ struct App {
     xbox::BootMode         boot_mode = xbox::BootMode::None;
     xbox::EmuThread        emu_thread;  // dedicated emulation thread
     xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
+    // The emulation thread runs the GPU pusher too (DMA_GET reads): this
+    // serialises it and the shared Vulkan queue with the frame loop.
+    std::mutex             gpu_lock;
+    xbox::PusherSync       pusher_sync;
     std::string            status = "Ready";
     std::vector<std::string> log_lines;
     xbox::BootConfig       detected;   // files found in data/ (other boot modes)
@@ -699,8 +703,10 @@ struct App {
         }
         // The GPU renderer's pusher becomes the push buffer's only consumer.
         if (sys.hw && nv2a_renderer.device &&
-            nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size))
+            nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size)) {
             sys.hw->nv2a.gpu_pusher = true;
+            pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
+        }
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
 
@@ -1337,6 +1343,7 @@ int main(int argc, char** argv) {
         // what it finds); scanout below reads the framebuffer from RAM.
         const bool has_display = app.state != AppState::Menu && app.sys.hw && app.nv2a_renderer.guest_ram;
         if (has_display && app.state == AppState::Running) {
+            std::lock_guard<std::mutex> g(app.gpu_lock);
             xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
             app.nv2a_renderer.sync_ram_to_gpu();
@@ -1378,6 +1385,7 @@ int main(int argc, char** argv) {
         submit.pCommandBuffers = &cmd;
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores = &vk.render_finished[img_idx];
+        std::unique_lock<std::mutex> queue_lock(app.gpu_lock);
         vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]);
 
         VkPresentInfoKHR present = {};
@@ -1388,6 +1396,7 @@ int main(int argc, char** argv) {
         present.pSwapchains = &vk.swapchain;
         present.pImageIndices = &img_idx;
         VkResult pres = vkQueuePresentKHR(vk.queue, &present);
+        queue_lock.unlock();
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
 
         if (shot.recorded && shot.buffer) {

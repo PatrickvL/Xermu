@@ -417,6 +417,8 @@ int capture_main(int argc, char** argv) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
+    xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
+    pusher_sync.install(renderer, nv);
 
     uint32_t images = 0, step = 0;
     std::vector<uint8_t> rgba;
