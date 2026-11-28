@@ -45,6 +45,12 @@
 //                         and inline vertex data, copied out of the push
 //                         buffer so that a primitive split over several
 //                         method commands stays one draw
+//   [0x5E0000..0x7A0000)  Vertex state versions: copies of the vertex
+//                         state (transform / lighting / fog registers and
+//                         current attributes: 256 × 864 dwords; vertex
+//                         program constants: 256 × 768 dwords) that the
+//                         batch's draws reference, so that state changes
+//                         between draws need not end the batch
 // All offsets are mirrored in the shaders.
 // ---------------------------------------------------------------------------
 
@@ -82,7 +88,10 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_OFFSET       = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
-    static constexpr uint32_t TOTAL_SIZE           = SCRATCH_OFFSET + SCRATCH_SIZE;
+    static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
+    static constexpr uint32_t VSTATE_SIZE          = 256 * (864 + 768) * 4;
+
+    static constexpr uint32_t TOTAL_SIZE           = VSTATE_OFFSET + VSTATE_SIZE;
 
     static constexpr uint32_t MAX_DRAWS            = 1024;
 };
@@ -91,7 +100,8 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
               GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
               GpuBufferLayout::IMMEDIATE_OFFSET == 0xE0000 &&
-              GpuBufferLayout::SCRATCH_OFFSET == 0x1E0000, "layout is mirrored in the shaders");
+              GpuBufferLayout::SCRATCH_OFFSET == 0x1E0000 &&
+              GpuBufferLayout::VSTATE_OFFSET == 0x5E0000, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -141,7 +151,8 @@ struct PfifoControlBlock {
     uint32_t ram_size;           // 57 guest RAM bytes (64/128/256 MB; CPU → GPU)
     uint32_t pending_kind;       // 58 pending draw kind (~0 = none)
     uint32_t scratch_count;      // 59 vertex scratch dwords used by the batch
-    uint32_t reserved60;         // 60
+    uint32_t vstate_count;       // 60 vertex state versions in the batch: registers
+                                 //    [15:0], constants [31:16]
     uint32_t display_format;     // 61 0 = X8R8G8B8, 1 = R5G6B5, 2 = X1R5G5B5 (CPU → GPU)
     uint32_t reserved[2];        // 62..63
     // RAM written by the GPU in this render: { offset, size } pairs, for the

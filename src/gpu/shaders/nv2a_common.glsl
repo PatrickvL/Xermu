@@ -84,6 +84,25 @@ const uint IMMEDIATE_DW       = 0xE0000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x1E0000 / 4;  // indices / inline vertex data
 const uint MAX_SCRATCH        = 1u << 20;
+const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
+
+// Vertex state versions.  A register version holds the method registers
+// 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256) and the
+// current attributes (64); a constant version the 192 vertex program
+// constants.  Each draw names the versions it uses (EXT_VSTATE).
+const uint VSTATE_DW          = 0x5E0000 / 4;
+const uint MAX_VSTATE         = 256;
+const uint VSTATE_REG_DWORDS  = 864;
+const uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
+const uint VSTATE_CONST_DWORDS = 768;
+
+// Version-block dword of a method register (~0 when not versioned).
+uint vstate_index(uint method) {
+    if (method >= 0x0280u && method < 0x0B00u) return (method - 0x0280u) / 4u;
+    if (method >= 0x1000u && method < 0x1400u) return 544u + (method - 0x1000u) / 4u;
+    return 0xFFFFFFFFu;
+}
+const uint VSTATE_CUR_ATTR    = 800u;
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
 const uint DS_SURFACE_FORMAT  = 0;
@@ -114,6 +133,8 @@ const uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline:
                                       // vertex scratch dword; immediate: first vertex
 // Per-draw extension records (32 dwords each, see EXT_*).
 const uint DRAW_EXT_DW        = 0xC0000 / 4;
+const uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
+                                      // constants [31:16]
 const uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
 const uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
 const uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
@@ -142,6 +163,20 @@ uint zeta_kind(uint surface_format) {
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * 32 + field]; }
 uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
+
+#ifndef NV2A_WRITABLE
+// Draw shaders: the vertex state version of the draw being shaded.
+uint g_vstate_regs, g_vstate_consts;
+void select_vstate(uint draw) {
+    uint v = dext(draw, EXT_VSTATE);
+    g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+    g_vstate_consts = VSTATE_CONST_DW + (v >> 16) * VSTATE_CONST_DWORDS;
+}
+uint vs_read(uint method) {
+    uint i = vstate_index(method);
+    return i != 0xFFFFFFFFu ? gpu.data[g_vstate_regs + i] : pg_read(method);
+}
+#endif
 
 // ===================== RAM access ==========================================
 // Addresses wrap at the RAM size (a power of two), as the NV2A's do.

@@ -110,7 +110,7 @@ vec4 decode_attribute(uint fmt, uint addr) {
 }
 
 vec4 current_attribute(uint i) {
-    uint b = CUR_ATTR_DW + i * 4u;
+    uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
@@ -156,7 +156,7 @@ const uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
            LIGHT_HALF_VECTOR = 0x28u, LIGHT_DIRECTION = 0x34u, LIGHT_SPOT_FALLOFF = 0x40u,
            LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
 
-float pg_float(uint method) { return uintBitsToFloat(pg_read(method)); }
+float pg_float(uint method) { return uintBitsToFloat(vs_read(method)); }
 vec3 pg_vec3(uint method) { return vec3(pg_float(method), pg_float(method + 4u), pg_float(method + 8u)); }
 vec4 pg_vec4(uint method) { return vec4(pg_vec3(method), pg_float(method + 12u)); }
 
@@ -184,13 +184,13 @@ vec4 eye_position(vec4 position) {
 vec3 eye_normal(vec3 normal) {
     vec3 n = vec3(0.0);
     for (uint i = 0u; i < 3u; i++) n += normal[i] * pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, i).xyz;
-    if (pg_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
+    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
     return n;
 }
 
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular,
                              out vec4 d0, out vec4 d1) {
-    uint cm = pg_read(NV097_SET_COLOR_MATERIAL);
+    uint cm = vs_read(NV097_SET_COLOR_MATERIAL);
     uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
     uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
     vec3 scene = pg_vec3(NV097_SET_SCENE_AMBIENT_COLOR);
@@ -202,7 +202,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec4 ep = eye_position(position);
     vec3 p = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
     vec3 n = eye_normal(normal);
-    bool local_eye = (pg_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
+    bool local_eye = (vs_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
 
     vec3 c0 = ambient_src == 0u ? scene : material_source(ambient_src, vec4(0.0), diffuse, specular).rgb;
     if (ambient_src != 0u) {
@@ -212,7 +212,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec3 c1 = vec3(0.0);
     vec3 dmat = diffuse_src == 0u ? vec3(1.0) : material_source(diffuse_src, vec4(1.0), diffuse, specular).rgb;
     vec3 smat = specular_src == 0u ? vec3(1.0) : material_source(specular_src, vec4(1.0), diffuse, specular).rgb;
-    uint mask = pg_read(NV097_SET_LIGHT_ENABLE_MASK);
+    uint mask = vs_read(NV097_SET_LIGHT_ENABLE_MASK);
     for (uint i = 0u; i < 8u; i++) {
         uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
         if (kind == 0u) continue;
@@ -245,7 +245,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         c1 += pg_vec3(l + LIGHT_SPECULAR) * smat * (pf * att * spot);
     }
     d0 = vec4(c0, alpha);
-    d1 = pg_read(NV097_SET_SPECULAR_ENABLE) != 0u ? vec4(c1, specular.a) : vec4(0.0, 0.0, 0.0, specular.a);
+    d1 = vs_read(NV097_SET_SPECULAR_ENABLE) != 0u ? vec4(c1, specular.a) : vec4(0.0, 0.0, 0.0, specular.a);
 }
 
 // ===================== Texture coordinates =================================
@@ -264,7 +264,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     uint gen[4];
     bool any_gen = false;
     for (uint c = 0u; c < 4u; c++) {
-        gen[c] = pg_read(NV097_SET_TEXGEN_S + t * 16u + c * 4u);
+        gen[c] = vs_read(NV097_SET_TEXGEN_S + t * 16u + c * 4u);
         any_gen = any_gen || gen[c] != 0u;
     }
     if (any_gen) {
@@ -287,7 +287,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
             }
         }
     }
-    if (pg_read(NV097_SET_TEXTURE_MATRIX_ENABLE + t * 4u) != 0u) {
+    if (vs_read(NV097_SET_TEXTURE_MATRIX_ENABLE + t * 4u) != 0u) {
         vec4 o;
         for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0 + t * 64u, j));
         tc = o;
@@ -309,7 +309,7 @@ const uint NV097_SET_FOG_PLANE    = 0x09D0;
 
 float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) {
     vec4 ep = eye_position(position);
-    switch (pg_read(NV097_SET_FOG_GEN_MODE)) {
+    switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
     case 0u: return specular.a;
     case 1u: return length(ep.xyz);
     case 2u: return dot(pg_vec4(NV097_SET_FOG_PLANE), ep);
@@ -320,7 +320,7 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
 
 float fog_factor(float d) {
     float bias = pg_float(NV097_SET_FOG_PARAMS), scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
-    uint mode = pg_read(NV097_SET_FOG_MODE);
+    uint mode = vs_read(NV097_SET_FOG_MODE);
     if (mode >= 0x802u) d = abs(d);             // *_ABS
     float f;
     switch (mode) {
@@ -347,7 +347,7 @@ uint fld(uvec4 w, uint word, uint bit, uint len) {
 }
 
 vec4 const_reg(uint i) {
-    uint b = VS_CONST_DW + min(i, 191u) * 4u;
+    uint b = g_vstate_consts + min(i, 191u) * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
@@ -460,6 +460,7 @@ void run_program(uint start) {
 void main() {
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
+    select_vstate(draw);
     uint prim = ds(draw, DS_PRIMITIVE);
     uint kind = ds(draw, DS_DRAW_KIND);
     uint first = ds(draw, DS_FIRST);
@@ -498,14 +499,14 @@ void main() {
         // NV2A order out[j] = dot(v, M[j]).
         vec4 h;
         for (uint j = 0u; j < 4u; j++) {
-            uint b = PGRAPH_DW + NV097_SET_COMPOSITE_MATRIX / 4u + j * 4u;
+            uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
             h[j] = dot(v_regs[0], row);
         }
         float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
         screen = vec4(h.xyz / w, h.w);
-        if (pg_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
             fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], o_regs[3], o_regs[4]);
         } else {
             o_regs[3] = v_regs[3];   // diffuse
@@ -524,8 +525,8 @@ void main() {
     // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1] (geometry
     // outside it is clipped, as the NV2A does); the fragment shader turns
     // it back into zeta units.
-    float zmin = uintBitsToFloat(pg_read(NV097_SET_CLIP_MIN));
-    float zmax = uintBitsToFloat(pg_read(NV097_SET_CLIP_MAX));
+    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN));
+    float zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
     float sc = float(max(scale, 1u));
     vec3 ndc = vec3(2.0 * screen.x * sc / float(rt_width) - 1.0,
@@ -536,7 +537,7 @@ void main() {
     v_color0 = clamp(o_regs[3], 0.0, 1.0);
     v_color1 = clamp(o_regs[4], 0.0, 1.0);
     // Fog factor (the combiners' FOG register alpha); 1 without fog.
-    v_fog    = vec4(pg_read(NV097_SET_FOG_ENABLE) != 0u ? fog_factor(o_regs[5].x) : 1.0);
+    v_fog    = vec4(vs_read(NV097_SET_FOG_ENABLE) != 0u ? fog_factor(o_regs[5].x) : 1.0);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
     v_tex2   = o_regs[11];

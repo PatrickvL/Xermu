@@ -345,7 +345,7 @@ vec4 surface_quantize(vec4 c, uint fmt) {
 // The vertex shader maps the clip range [CLIP_MIN, CLIP_MAX] to [0, 1];
 // with Z_PERSPECTIVE (w-buffering) the value is the interpolated w.
 uint fragment_depth(uint kind, uint control0) {
-    float zmin = uintBitsToFloat(pg_read(0x0394u)), zmax = uintBitsToFloat(pg_read(0x0398u));
+    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
     float z = (control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
     float limit = kind == 1u ? 65535.0 : 16777215.0;
@@ -354,6 +354,7 @@ uint fragment_depth(uint kind, uint control0) {
 
 void main() {
     g_draw = v_draw_idx;
+    select_vstate(g_draw);
     uint control = ds(g_draw, DS_COMBINER_CONTROL);
     uint stages = clamp(control & 0xFFu, 1u, 8u);
     bool factor0_per_stage = (control & 0x1000u) != 0u;

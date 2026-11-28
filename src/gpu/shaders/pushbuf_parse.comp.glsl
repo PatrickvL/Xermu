@@ -64,8 +64,6 @@ const uint NV097_SET_BLEND_EQUATION             = 0x0350;
 const uint NV097_SET_DEPTH_FUNC                 = 0x0354;
 const uint NV097_SET_COLOR_MASK                 = 0x0358;
 const uint NV097_SET_DEPTH_MASK                 = 0x035C;
-const uint NV097_MATRICES_START                 = 0x0480;  // modelview .. composite
-const uint NV097_MATRICES_END                   = 0x07C0;  // .. texture matrix 3
 const uint NV097_SET_VIEWPORT_OFFSET            = 0x0A20;
 const uint NV097_SET_COMBINER_FACTOR0           = 0x0A60;
 const uint NV097_SET_COMBINER_FACTOR1           = 0x0A80;
@@ -110,6 +108,8 @@ uint vs_program_write_pos;
 uint vs_const_write_pos;
 bool batch_has_draws;
 bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
+// The live vertex state differs from the batch's latest version.
+bool vstate_regs_dirty, vstate_consts_dirty;
 
 void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = value; }
 
@@ -174,6 +174,32 @@ uint list_vertex_count(uint prim, uint n) {
     }
 }
 
+// The versions of the vertex state for a draw: new copies of whatever
+// changed since the batch's latest ones.
+uint snapshot_vstate() {
+    uint n = gpu.data[CTL_VSTATE_COUNT];
+    uint nr = n & 0xFFFFu, nc = n >> 16;
+    // (ends_batch keeps one version of each in reserve)
+    if (nr >= MAX_VSTATE) { vstate_regs_dirty = false; gpu.data[CTL_ERROR] += 1u; }
+    if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
+    if (vstate_regs_dirty || nr == 0u) {
+        uint dst = VSTATE_DW + nr * VSTATE_REG_DWORDS;
+        for (uint i = 0u; i < 544u; i++) gpu.data[dst + i] = gpu.data[PGRAPH_DW + 0x0280u / 4u + i];
+        for (uint i = 0u; i < 256u; i++) gpu.data[dst + 544u + i] = gpu.data[PGRAPH_DW + 0x1000u / 4u + i];
+        for (uint i = 0u; i < 64u; i++) gpu.data[dst + VSTATE_CUR_ATTR + i] = gpu.data[CUR_ATTR_DW + i];
+        nr++;
+        vstate_regs_dirty = false;
+    }
+    if (vstate_consts_dirty || nc == 0u) {
+        uint dst = VSTATE_CONST_DW + nc * VSTATE_CONST_DWORDS;
+        for (uint i = 0u; i < VSTATE_CONST_DWORDS; i++) gpu.data[dst + i] = gpu.data[VS_CONST_DW + i];
+        nc++;
+        vstate_consts_dirty = false;
+    }
+    gpu.data[CTL_VSTATE_COUNT] = nr | (nc << 16);
+    return (nr - 1u) | ((nc - 1u) << 16);
+}
+
 void emit_draw(uint kind, uint first, uint stream_count) {
     uint prim = pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
@@ -217,6 +243,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
         gpu.data[s + 99u + i] = pg_read(NV097_SET_COMBINER_FACTOR1 + i * 4u);
     }
     uint e = DRAW_EXT_DW + draw_idx * 32u;
+    gpu.data[e + EXT_VSTATE] = snapshot_vstate();
     for (uint t = 0u; t < 4u; t++) {
         uint stage = t * 64u;  // texture stage stride
         gpu.data[s + 53u + t] = pg_read(NV097_SET_TEXTURE_OFFSET + stage);
@@ -391,6 +418,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         return;
     }
     if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT + 128u) {
+        vstate_consts_dirty = true;
         if (vs_const_write_pos < 192u * 4u)
             gpu.data[VS_CONST_DW + vs_const_write_pos] = d;
         vs_const_write_pos++;
@@ -400,6 +428,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     // attribute 0 (the position) emits an immediate-mode vertex.
     if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB + 64u) {
         uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
+        vstate_regs_dirty = true;
         for (uint c = 0u; c < 4u; c++)
             gpu.data[CUR_ATTR_DW + a * 4u + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
         pg_write(method, d);
@@ -408,6 +437,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
         uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
+        vstate_regs_dirty = true;
         gpu.data[CUR_ATTR_DW + i] = d;
         pg_write(method, d);
         if (i == 3u) immediate_vertex();
@@ -415,6 +445,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
         uint a = (method - NV097_SET_VERTEX_DATA2F_M) / 8u, c = ((method - NV097_SET_VERTEX_DATA2F_M) / 4u) & 1u;
+        vstate_regs_dirty = true;
         gpu.data[CUR_ATTR_DW + a * 4u + c] = d;
         if (c == 1u) {
             gpu.data[CUR_ATTR_DW + a * 4u + 2u] = floatBitsToUint(0.0);
@@ -497,6 +528,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     default:
         break;
     }
+    if (vstate_index(method) != 0xFFFFFFFFu && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
 }
 
@@ -542,23 +574,6 @@ bool flip_stalled() {
     return (s & 7u) == ((s >> 4) & 7u);
 }
 
-// Fixed-function vertex state the vertex shader reads from the method
-// registers (not the per-draw snapshot).
-bool vertex_global(uint method) {
-    return (method >= 0x1000u && method < 0x1400u) ||           // lights
-           (method >= 0x0A10u && method < 0x0A1Cu) ||           // scene ambient
-           (method >= 0x09E0u && method < 0x09F8u) ||           // specular params
-           (method >= 0x03A4u && method <= 0x03BCu) ||          // normalization .. light enable mask
-           (method >= 0x03C0u && method < 0x0400u) ||           // texgen modes
-           (method >= 0x0420u && method < 0x0430u) ||           // texture matrix enables
-           (method >= 0x0840u && method < 0x0940u) ||           // texgen planes
-           method == 0x0294u || method == 0x0298u ||            // light control, colour material
-           method == 0x0314u ||                                 // lighting enable
-           (method >= 0x029Cu && method <= 0x02A4u) ||          // fog mode, gen mode, enable
-           (method >= 0x09C0u && method < 0x09E0u) ||           // fog params, plane
-           method == 0x0394u || method == 0x0398u;              // clip min / max
-}
-
 bool ends_batch(uint subch, uint method, uint d) {
     uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
     if (cls != 0u && cls != 0x97u) return false;
@@ -568,12 +583,12 @@ bool ends_batch(uint subch, uint method, uint d) {
     if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET)
         return pg_read(method) != d;
     if (method == NV097_CLEAR_SURFACE) return true;
-    // Read by the vertex shader from the global copies, not the snapshot.
-    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_CONSTANT + 128u) return true;
-    if (method >= NV097_MATRICES_START && method < NV097_MATRICES_END) return pg_read(method) != d;
-    if (vertex_global(method)) return pg_read(method) != d;
-    if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u)
-        return pg_read(NV097_SET_BEGIN_END) == 0u;   // never inside BEGIN/END
+    // The vertex program is read from the global copy: an upload ends the
+    // batch.  Vertex state (registers, constants) is versioned per draw;
+    // the batch ends when the versions run out.
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) return true;
+    uint n = gpu.data[CTL_VSTATE_COUNT];
+    if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return true;
     if (method == NV097_SET_BEGIN_END && d != 0u)
         return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
                gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
@@ -597,6 +612,9 @@ void main() {
     gpu.data[CTL_DRAW_COUNT] = 0u;
     gpu.data[CTL_IMM_COUNT] = 0u;
     gpu.data[CTL_SCRATCH_COUNT] = 0u;
+    gpu.data[CTL_VSTATE_COUNT] = 0u;
+    vstate_regs_dirty = true;
+    vstate_consts_dirty = true;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
     gpu.data[CTL_CLEAR + 2u] = 0u;
