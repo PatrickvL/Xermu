@@ -84,12 +84,13 @@ void Executor::invalidate_code_page(uint32_t pa) {
 }
 
 thread_local const Executor* Executor::tl_cpu_executor = nullptr;
+thread_local bool Executor::tl_device_thread = false;
 
 bool Executor::on_cpu_thread() const { return tl_cpu_executor == this; }
 
 void Executor::code_page_written(uint32_t pa) {
     const uint32_t page = pa & GUEST_PAGE_MASK;
-    if (on_cpu_thread() || running_.load(std::memory_order_acquire) == 0) {
+    if (on_cpu_thread() || (running_.load(std::memory_order_acquire) == 0 && !tl_device_thread)) {
         invalidate_code_page(page);
         return;
     }

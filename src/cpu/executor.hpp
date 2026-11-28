@@ -212,6 +212,25 @@ struct Executor {
     void*    tick_user      = nullptr;
     uint32_t tick_period    = 0;
     uint32_t tick_counter   = 0;
+
+    // Device events (src/xbox/device_events.hpp): device threads publish
+    // guest-visible results that the CPU thread commits.  After
+    // signal_device_events() (any thread) the run loop calls
+    // device_commit_fn at its next trace boundary, before it checks for
+    // interrupts.
+    using DeviceCommitFn = void(*)(void*);
+    DeviceCommitFn device_commit_fn   = nullptr;
+    void*          device_commit_user = nullptr;
+    void signal_device_events() { device_events_pending_.store(true, std::memory_order_release); }
+    std::atomic<bool> device_events_pending_{false};
+    void commit_device_events() {
+        device_events_pending_.store(false, std::memory_order_relaxed);
+        if (device_commit_fn) device_commit_fn(device_commit_user);
+    }
+    // Set on device threads: their writes into code pages always take the
+    // cross-thread path (code_page_written), even while no run() is active,
+    // since the CPU thread may be busy outside run() (HLE).
+    static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
 
     // An MMIO access by an instruction the fault handler does not emulate:

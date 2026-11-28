@@ -8,6 +8,7 @@
 // +0x30000 maps its memories and reset control.
 #include "address_map.hpp"
 #include "apu_dsp.hpp"
+#include "device_events.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
 #include <cstring>
@@ -580,7 +581,6 @@ inline void apu_frame(ApuState& apu) {
 // second of device time, which runs at DEVICE_TICKS_PER_SECOND (the clock
 // KeTickCount follows: 716 ticks per ms).
 static constexpr uint32_t APU_FRAMES_PER_SECOND   = 48000 / 32;
-static constexpr uint32_t DEVICE_TICKS_PER_SECOND = 716'000;
 inline void apu_device_tick(ApuState& apu) {
     apu.frame_accum += APU_FRAMES_PER_SECOND;
     if (apu.frame_accum >= DEVICE_TICKS_PER_SECOND) {

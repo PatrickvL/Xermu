@@ -443,6 +443,18 @@ target_link_libraries(test_apu_dsp PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_apu_dsp)
 
 # ---------------------------------------------------------------------------
+# Device event queue, device workers and the run loop's commit point
+# ---------------------------------------------------------------------------
+add_executable(test_device_events src/tests/test_device_events.cpp)
+target_include_directories(test_device_events PRIVATE src src/cpu)
+target_link_libraries(test_device_events PRIVATE xermu_cpu)
+xermu_warnings(test_device_events)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_device_events PRIVATE Threads::Threads)
+endif()
+
+# ---------------------------------------------------------------------------
 # C++ unit tests (no NASM dependency)
 # ---------------------------------------------------------------------------
 add_executable(test_x64 src/tests/test_x64.cpp)
@@ -499,7 +511,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

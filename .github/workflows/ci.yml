@@ -55,6 +55,14 @@ jobs:
         working-directory: build
         run: ctest -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE known-failure
 
+      # Device emulation on the CPU thread (deterministic), as the opt-out
+      # selects; the step above runs the default, device threads.
+      - name: Test (deterministic devices)
+        working-directory: build
+        env:
+          XERMU_DEVICE_THREADS: 0
+        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE known-failure
+
   # Windows code paths the MSVC job cannot reach: a MinGW build (zig) run
   # under Wine, whose VirtualAlloc2 lacks placeholders, so the fastmem
   # window takes the fixed-address path, as on Windows before 10 1803.

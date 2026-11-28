@@ -18,12 +18,26 @@
 #include "cmos.hpp"
 #include "misc_io.hpp"
 #include "acpi.hpp"
+#include "device_events.hpp"
 #include "cpu/executor.hpp"
 #include <cstring>
 
 namespace xbox {
 
+struct XboxOptions {
+    // Device emulation on device threads (device_events.hpp); false keeps it
+    // on the CPU thread, deterministically.  XERMU_DEVICE_THREADS=0 in the
+    // environment makes false the default.
+    bool device_threads = device_threads_from_env();
+};
+
 struct XboxHardware {
+    // Declared first, destroyed last: device threads (in the devices below)
+    // end before the queue they publish to.
+    DeviceEventQueue events;
+    DeviceTime       device_time = 0;   // hw ticks so far (the device clock)
+    bool             device_threads = false;
+
     MmioMap     mmio;
     Nv2aState    nv2a;
     Nv2aThread   nv2a_thread;
@@ -45,10 +59,34 @@ struct XboxHardware {
     uint32_t    ram_size = 0;
     uint32_t    tick_accum = 0;     // accumulator for KeTickCount timing
     uint32_t    ke_tick_addr = 0;   // HLE: KeTickCount in guest RAM (0 = none)
+
+    XboxHardware() = default;
+    XboxHardware(const XboxHardware&) = delete;
+    XboxHardware& operator=(const XboxHardware&) = delete;
+    ~XboxHardware() { stop_device_threads(); }
+
+    // End the device threads (device emulation continues on the CPU thread).
+    // Call before guest RAM goes away: Executor::destroy().
+    void stop_device_threads() {
+        device_threads = false;
+    }
+
+    // Commit the device events that are due (CPU thread).
+    void commit_device_events() {
+        if (events.has_due(device_time)) events.commit(device_time);
+    }
 };
+
+// Executor::device_commit_fn: a device thread published an event.
+inline void hw_commit_device_events(void* user) {
+    static_cast<XboxHardware*>(user)->commit_device_events();
+}
 
 inline void hw_tick_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
+    // Advance the device clock; what is now due becomes visible first.
+    ++hw->device_time;
+    hw->commit_device_events();
     hw->pit.tick();
     hw->nv2a.tick_timer();
     hw->usb0.tick_frame();
@@ -202,6 +240,9 @@ inline void hw_tick_callback(void* user) {
 
     // Advance ACPI PM Timer (~3.58 ticks per µs callback).
     hw->acpi.tick();
+
+    // Results due at once (devices with no commit lag).
+    hw->commit_device_events();
 }
 
 // Burst tick: same as hw_tick_callback but skips VBLANK (tick_timer).
@@ -237,8 +278,12 @@ inline void nv2a_irq_callback(void* user, bool level) {
         pic->lower_irq(3);
 }
 
-inline XboxHardware* xbox_setup(Executor& exec) {
+inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOptions{}) {
     auto* hw = new XboxHardware();
+    hw->device_threads = opts.device_threads;
+    hw->events.set_wake([](void* e) { static_cast<Executor*>(e)->signal_device_events(); }, &exec);
+    exec.device_commit_fn   = hw_commit_device_events;
+    exec.device_commit_user = hw;
 
     hw->pci.init_xbox_devices();
     exec.init(&hw->mmio);

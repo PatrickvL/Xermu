@@ -193,6 +193,7 @@ struct XboxSystem {
     XboxSystem& operator=(XboxSystem&&) = default;
 
     void shutdown() {
+        if (hw) hw->stop_device_threads();   // they use guest RAM
         if (exec) exec->destroy();
         delete hw;
         hw = nullptr;

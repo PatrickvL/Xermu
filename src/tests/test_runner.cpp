@@ -502,6 +502,7 @@ int main(int argc, char** argv) {
     printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
            result == 0 ? "PASS" : "FAIL", result, exec->ctx.eip);
 
+    if (hw) hw->stop_device_threads();   // they use guest RAM
     exec->destroy();
     delete hw;
     return result == 0 ? 0 : 1;

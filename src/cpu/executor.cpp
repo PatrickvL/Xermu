@@ -874,6 +874,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Code pages written by other threads, or a full thunk slab.
         if (pending_code_writes_.load(std::memory_order_acquire) && process_pending_code_writes())
             prev_trace = nullptr;
+        // Results published by device threads.
+        if (device_events_pending_.load(std::memory_order_acquire)) {
+            commit_device_events();
+            prev_trace = nullptr;
+        }
         // A plain load first: the locked exchange only when a request is
         // pending (this check runs on every dispatch).
         if (exit_requested_.load(std::memory_order_relaxed) &&
