@@ -439,8 +439,9 @@ void run_program(uint start) {
         if (mac_writes && mac_mask != 0u && out_r < 12u)
             write_masked(r_regs[out_r], m, mac_mask);
         if (ilu != 0u && ilu_mask != 0u) {
-            // With both units writing temps, the ILU writes r1.
-            uint ir = (mac_writes && mac_mask != 0u) ? 1u : out_r;
+            // When the MAC unit is busy too (any MAC op, even one that only
+            // writes an output register), the ILU's temp destination is r1.
+            uint ir = mac != 0u ? 1u : out_r;
             if (ir < 12u) write_masked(r_regs[ir], il, ilu_mask);
         }
         uint o_mask = fld(w, 3u, 12u, 4u);
