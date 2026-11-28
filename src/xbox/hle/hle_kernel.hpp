@@ -160,6 +160,15 @@ namespace xbe {
 // stdcall convention: callee pops args. For HLE stubs, we read args from
 // the guest stack (ESP+4, ESP+8, ...) and adjust ESP to pop them.
 
+// Offset in guest RAM of a kernel object given by its VA: titles also
+// address RAM through the contiguous (0x80000000) and 0xF0000000 aliases
+// (XAPI's USB driver keeps its DPC in contiguous memory, for one).
+inline uint32_t hle_ram_pa(uint32_t va) {
+    if (va >= 0xF0000000u) return va - 0xF0000000u;
+    if (va >= 0x80000000u) return va - 0x80000000u;
+    return va;
+}
+
 // Helper: read a 32-bit value from guest stack at [ESP + offset]
 inline uint32_t stack_arg(Executor& exec, int index) {
     // ESP points to INT return address (stub's RET addr), args start at +4
@@ -1493,12 +1502,13 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
         const int32_t one = 1;
         if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
         heap.sync_progress = true;
-        if (t.dpc && t.dpc + 0x1C <= ram_size) {
+        const uint32_t dpc = hle_ram_pa(t.dpc);
+        if (t.dpc && dpc + 0x1C <= ram_size) {
             uint32_t routine = 0, context = 0;
-            memcpy(&routine, ram + t.dpc + 0x0C, 4);
-            memcpy(&context, ram + t.dpc + 0x10, 4);
+            memcpy(&routine, ram + dpc + 0x0C, 4);
+            memcpy(&context, ram + dpc + 0x10, 4);
             bool queued = false;
-            for (const auto& d : heap.pending_dpcs) queued |= d.dpc_va == t.dpc;
+            for (const auto& d : heap.pending_dpcs) queued |= hle_ram_pa(d.dpc_va) == dpc;
             const uint64_t st = boot_system_time + now;
             if (routine && !queued)
                 heap.pending_dpcs.push_back({routine, context, t.dpc, (uint32_t)st, (uint32_t)(st >> 32)});
@@ -1891,7 +1901,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_KeCancelTimer: {
         // BOOLEAN KeCancelTimer(PKTIMER Timer): whether it was set.
-        const uint32_t timer = stack_arg(exec, 0);
+        const uint32_t timer = hle_ram_pa(stack_arg(exec, 0));
         const bool was = heap->timers.erase(timer) > 0;
         if (timer && timer + 4 <= GUEST_RAM_SIZE) exec.ram[timer + 3] = 0;   // Inserted
         exec.ctx.gp[GP_EAX] = was ? 1 : 0;
@@ -1904,7 +1914,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // KDPC layout: Type(0x00,1B), Inserted(0x02,1B), Padding(0x03,1B),
         //   DpcListEntry(0x04,8B), DeferredRoutine(0x0C,4B),
         //   DeferredContext(0x10,4B), SystemArgument1(0x14,4B), SystemArgument2(0x18,4B)
-        uint32_t dpc_va  = stack_arg(exec, 0);
+        uint32_t dpc_va  = hle_ram_pa(stack_arg(exec, 0));
         uint32_t routine = stack_arg(exec, 1);
         uint32_t context = stack_arg(exec, 2);
         if (dpc_va + 0x1C <= GUEST_RAM_SIZE) {
@@ -2031,7 +2041,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // Returns whether the timer was already set.  The timer is
         // unsignaled until it expires (hle_fire_timers).
         const bool ex = ordinal == ORD_KeSetTimerEx;
-        const uint32_t timer = stack_arg(exec, 0);
+        const uint32_t timer = hle_ram_pa(stack_arg(exec, 0));
         const int64_t due_in = (int64_t)(((uint64_t)stack_arg(exec, 2) << 32) | stack_arg(exec, 1));
         const uint32_t period_ms = ex ? stack_arg(exec, 3) : 0;
         const uint32_t dpc = stack_arg(exec, ex ? 4 : 3);
@@ -2219,7 +2229,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // KTIMER: Header (Type, Absolute, Size, Inserted; SignalState;
         // WaitListHead), DueTime (0x10), TimerListEntry (0x18), Dpc (0x20),
         // Period (0x24).
-        const uint32_t timer = stack_arg(exec, 0);
+        const uint32_t timer = hle_ram_pa(stack_arg(exec, 0));
         heap->timers.erase(timer);
         if (timer && timer + 0x28 <= GUEST_RAM_SIZE) {
             memset(exec.ram + timer, 0, 0x28);
@@ -2994,13 +3004,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // D3D's ISR passes its interrupt status this way.  A DPC that is
         // already queued is not queued again (FALSE).
         uint32_t dpc_va = stack_arg(exec, 0);
+        const uint32_t dpc_pa = hle_ram_pa(dpc_va);
         bool inserted = false;
-        if (dpc_va + 0x1C <= GUEST_RAM_SIZE) {
+        if (dpc_pa + 0x1C <= GUEST_RAM_SIZE) {
             uint32_t routine = 0, context = 0;
-            memcpy(&routine, exec.ram + dpc_va + 0x0C, 4);
-            memcpy(&context, exec.ram + dpc_va + 0x10, 4);
+            memcpy(&routine, exec.ram + dpc_pa + 0x0C, 4);
+            memcpy(&context, exec.ram + dpc_pa + 0x10, 4);
             bool queued = false;
-            for (const auto& d : heap->pending_dpcs) queued |= d.dpc_va == dpc_va;
+            for (const auto& d : heap->pending_dpcs) queued |= hle_ram_pa(d.dpc_va) == dpc_pa;
             if (routine && !queued) {
                 heap->pending_dpcs.push_back({routine, context, dpc_va, stack_arg(exec, 1), stack_arg(exec, 2)});
                 inserted = true;
