@@ -224,6 +224,11 @@ struct Nv2aState {
     struct PgraphState;  // forward decl — full definition in pgraph.hpp
     void* pgraph_ptr = nullptr;
 
+    // Display mode from AvSetDisplayMode (HLE): AV mode, D3D format of the
+    // framebuffer and its pitch in bytes (0 = not set).  The real kernel
+    // programs the CRTC/RAMDAC registers instead, which are not modelled.
+    uint32_t av_mode = 0, av_format = 0, av_pitch = 0;
+
     // PCRTC vblank
     uint32_t vblank_counter = 0;
     static constexpr uint32_t VBLANK_PERIOD = 600;  // ticks between vblanks (~1ms at tick_period=1024)

@@ -1526,6 +1526,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (heap->nv2a_ptr) {
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             nv->pcrtc_regs[xbox::pcrtc::START / 4] = stack_arg(exec, 5);
+            nv->av_mode   = stack_arg(exec, 2);
+            nv->av_format = stack_arg(exec, 3);
+            nv->av_pitch  = stack_arg(exec, 4);
         }
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 6);
