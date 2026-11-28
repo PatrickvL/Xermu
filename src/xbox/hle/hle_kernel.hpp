@@ -624,7 +624,21 @@ struct XbeHeap {
         uint32_t base = (next_alloc + align - 1) & ~(align - 1);
         if (base + size > limit) return 0;
         next_alloc = base + size;
+        alloc_sizes[base] = size;
         return base;
+    }
+    // Requested sizes of the allocations above, for MmQueryAllocationSize
+    // and ExQueryPoolBlockSize.  The allocator never frees.
+    std::unordered_map<uint32_t, uint32_t> alloc_sizes;
+    // Size of the allocation (or NtAllocateVirtualMemory region) at `base`,
+    // which may be given through the 0x80000000 / 0xF0000000 RAM aliases; 0
+    // if unknown.
+    uint32_t allocation_size(uint32_t base) const {
+        if (base >= 0xF0000000u) base -= 0xF0000000u;
+        else if (base >= 0x80000000u) base -= 0x80000000u;
+        if (auto it = alloc_sizes.find(base); it != alloc_sizes.end()) return it->second;
+        if (const VmRegion* r = vm_find(base); r && r->base == base) return r->size;
+        return 0;
     }
 
     // Set up the XBE path (mounts are configured separately by boot_hle)
@@ -1992,7 +2006,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ExQueryPoolBlockSize:
         // ULONG ExQueryPoolBlockSize(PVOID)
-        exec.ctx.gp[GP_EAX] = 0x1000; // return page-sized block
+        if (const uint32_t size = heap->allocation_size(stack_arg(exec, 0))) exec.ctx.gp[GP_EAX] = size;
+        else exec.ctx.gp[GP_EAX] = 0x1000;  // unknown: a page
         stdcall_cleanup(exec, 1);
         return true;
 
@@ -2869,10 +2884,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0x04; // PAGE_READWRITE
         stdcall_cleanup(exec, 1);
         return true;
-    case ORD_MmQueryAllocationSize:
-        exec.ctx.gp[GP_EAX] = 0x1000; // 4KB default
+    case ORD_MmQueryAllocationSize: {
+        // ULONG MmQueryAllocationSize(PVOID BaseAddress): the allocation's
+        // size in whole pages.
+        const uint32_t size = heap->allocation_size(stack_arg(exec, 0));
+        exec.ctx.gp[GP_EAX] = size ? (size + 0xFFFu) & ~0xFFFu : 0x1000;
         stdcall_cleanup(exec, 1);
         return true;
+    }
 
     // ---- Nt object manager stubs ----
     case ORD_NtOpenSymbolicLinkObject:

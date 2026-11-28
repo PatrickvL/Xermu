@@ -80,7 +80,7 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -103,6 +103,7 @@ int main(int argc, char** argv) {
     bool generic = false;
     bool report_time = false;
     uint64_t max_steps = 10'000'000;
+    int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -114,6 +115,9 @@ int main(int argc, char** argv) {
             argi++;
         } else if (strcmp(argv[argi], "--steps") == 0 && argi + 1 < argc) {
             max_steps = strtoull(argv[argi + 1], nullptr, 0);  // step limit per run
+            argi += 2;
+        } else if (strcmp(argv[argi], "--run-steps") == 0 && argi + 1 < argc) {
+            max_run_iters = atoi(argv[argi + 1]);  // XBE mode: run_step calls
             argi += 2;
         } else if (strcmp(argv[argi], "--time") == 0) {
             report_time = true;   // print the run time (benchmarks)
@@ -372,10 +376,12 @@ int main(int argc, char** argv) {
                 fprintf(stderr, "[test_runner] auto-detected HLE boot\n");
                 sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
                 int run_iters = 0;
-                constexpr int MAX_RUN_ITERS = 2000;
-                while (run_iters < MAX_RUN_ITERS && xbox::run_step(sys, 1'000'000)) {
+                while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
                     ++run_iters;
                 }
+                if (run_iters >= max_run_iters)
+                    fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
+                            run_iters, sys.exec->ctx.eip);
                 uint32_t result = sys.exec->ctx.gp[GP_EAX];
                 printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
                        result == 0 ? "PASS" : "FAIL", result, sys.exec->ctx.eip);
@@ -420,11 +426,10 @@ int main(int argc, char** argv) {
 
         // Run to completion (handles threads + DPCs via run_step)
         int run_iters = 0;
-        constexpr int MAX_RUN_ITERS = 2000;
-        while (run_iters < MAX_RUN_ITERS && xbox::run_step(sys, 1'000'000)) {
+        while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
             ++run_iters;
         }
-        if (run_iters >= MAX_RUN_ITERS)
+        if (run_iters >= max_run_iters)
             fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                     run_iters, sys.exec->ctx.eip);
 
