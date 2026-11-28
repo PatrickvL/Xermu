@@ -307,6 +307,8 @@ enum KernelOrdinal : uint32_t {
     ORD_NtWriteFile                    = 236,
     ORD_NtYieldExecution               = 238,
     ORD_ObReferenceObjectByHandle      = 246,
+    ORD_IoQueryFileInformation         = 75,
+    ORD_IoQueryVolumeInformation       = 76,
     ORD_ObfDereferenceObject           = 250,
     ORD_ObfReferenceObject             = 251,
     ORD_PsCreateSystemThread           = 254,
@@ -550,6 +552,13 @@ struct XbeHeap {
     std::unordered_map<uint32_t, uint32_t> thread_suspend;
     // Dispatcher objects behind Nt* handles (handle -> guest address).
     std::unordered_map<uint32_t, uint32_t> objects;
+    // FILE_OBJECT stand-ins handed out by ObReferenceObjectByHandle for file
+    // handles (guest address -> file handle), for the Io*Information calls.
+    std::unordered_map<uint32_t, uint32_t> file_objects;
+    uint32_t file_handle_of(uint32_t file_object) const {
+        auto it = file_objects.find(file_object);
+        return it == file_objects.end() ? 0 : it->second;
+    }
     // A thread handle is a thread object: signaled when the thread exits.
     void add_thread_object(uint8_t* ram, uint32_t handle) {
         uint32_t obj = alloc(16, 16);
@@ -618,6 +627,7 @@ struct XbeHeap {
         pending_threads.clear();
         thread_suspend.clear();
         objects.clear();
+        file_objects.clear();
         wait_deadline.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
@@ -724,9 +734,17 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         set_iosb(arg(1), SUCCESS, 0);
         return finish(SUCCESS, 2);
 
-    case ORD_NtQueryInformationFile: {
-        // (HANDLE, PIO_STATUS_BLOCK, PVOID FileInformation, ULONG Length, FILE_INFORMATION_CLASS)
-        uint32_t handle = arg(0), iosb = arg(1), info = arg(2), len = arg(3), cls = arg(4);
+    case ORD_NtQueryInformationFile:
+    case ORD_IoQueryFileInformation: {
+        // NtQueryInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID FileInformation,
+        //     ULONG Length, FILE_INFORMATION_CLASS)
+        // IoQueryFileInformation(PFILE_OBJECT, FILE_INFORMATION_CLASS, ULONG Length,
+        //     PVOID FileInformation, PULONG ReturnedLength)
+        bool io = ordinal == ORD_IoQueryFileInformation;
+        uint32_t handle = io ? heap->file_handle_of(arg(0)) : arg(0);
+        uint32_t iosb = io ? 0 : arg(1), info = io ? arg(3) : arg(2), len = io ? arg(2) : arg(3);
+        uint32_t cls = io ? arg(1) : arg(4);
+        if (io) mem.wr32(arg(4), 0);
         HleFs::Handle* h = fs.get(handle);
         if (!h) { set_iosb(iosb, INVALID_HANDLE, 0); return finish(INVALID_HANDLE, 5); }
         HleFs::Stat st = fs.stat_handle(*h);
@@ -761,6 +779,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         default: break;
         }
         set_iosb(iosb, SUCCESS, need);
+        if (io) mem.wr32(arg(4), need);
         return finish(SUCCESS, 5);
     }
 
@@ -791,9 +810,16 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(status, 5);
     }
 
-    case ORD_NtQueryVolumeInformationFile: {
-        // (HANDLE, PIO_STATUS_BLOCK, PVOID FsInformation, ULONG Length, FS_INFORMATION_CLASS)
-        uint32_t handle = arg(0), iosb = arg(1), info = arg(2), len = arg(3), cls = arg(4);
+    case ORD_NtQueryVolumeInformationFile:
+    case ORD_IoQueryVolumeInformation: {
+        // NtQueryVolumeInformationFile(HANDLE, PIO_STATUS_BLOCK, PVOID FsInformation,
+        //     ULONG Length, FS_INFORMATION_CLASS)
+        // IoQueryVolumeInformation(PFILE_OBJECT, FS_INFORMATION_CLASS, ULONG Length,
+        //     PVOID FsInformation, PULONG ReturnedLength)
+        bool io = ordinal == ORD_IoQueryVolumeInformation;
+        uint32_t handle = io ? heap->file_handle_of(arg(0)) : arg(0);
+        uint32_t iosb = io ? 0 : arg(1), info = io ? arg(3) : arg(2), len = io ? arg(2) : arg(3);
+        uint32_t cls = io ? arg(1) : arg(4);
         HleFs::Handle* h = fs.get(handle);
         int part = h ? fs.device_partition(h->device) : 1;
         bool cdrom = part < 0;
@@ -841,6 +867,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             }
         }
         set_iosb(iosb, status, written);
+        if (io) mem.wr32(arg(4), written);
         return finish(status, 5);
     }
 
@@ -1832,17 +1859,23 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_ObReferenceObjectByHandle: {
-        // NTSTATUS ObReferenceObjectByHandle(HANDLE, ACCESS_MASK, POBJECT_TYPE,
-        //          KPROCESSOR_MODE, PVOID *Object, POBJECT_HANDLE_INFORMATION)
-        uint32_t obj_out = stack_arg(exec, 4);
-        if (obj_out + 4 <= GUEST_RAM_SIZE) {
-            // Return a fake object pointer (use a page from the heap)
-            uint32_t fake_obj = heap->alloc(0x100);
-            if (fake_obj) memset(exec.ram + fake_obj, 0, 0x100);
-            memcpy(exec.ram + obj_out, &fake_obj, 4);
+        // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)
+        // Dispatcher objects return their header; file handles a FILE_OBJECT
+        // stand-in remembered for the Io*Information calls; anything else a
+        // zeroed dummy object.
+        uint32_t handle  = stack_arg(exec, 0);
+        uint32_t obj_out = stack_arg(exec, 2);
+        uint32_t obj = 0;
+        if (auto it = heap->objects.find(handle); it != heap->objects.end()) {
+            obj = it->second;
+        } else {
+            obj = heap->alloc(0x100, 16);
+            if (obj) memset(exec.ram + obj, 0, 0x100);
+            if (obj && heap->fs.is_file_handle(handle)) heap->file_objects[obj] = handle;
         }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 6);
+        if (obj_out + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + obj_out, &obj, 4);
+        exec.ctx.gp[GP_EAX] = obj ? 0 : 0xC0000017u;
+        stdcall_cleanup(exec, 3);
         return true;
     }
 
