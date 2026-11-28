@@ -10,6 +10,7 @@
 
 #include "executor.hpp"
 #include "log.hpp"
+#include "insn_dispatch.hpp"
 #include <Zydis/Zydis.h>
 #include <cstdio>
 #include <cstring>
@@ -80,8 +81,7 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 
 void Executor::handle_privileged() {
     ZydisDecoder decoder;
-    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LEGACY_32,
-                     ZYDIS_STACK_WIDTH_32);
+    init_guest_decoder(decoder);
 
     ZydisDecodedInstruction insn;
     ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];

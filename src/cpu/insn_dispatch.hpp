@@ -41,6 +41,49 @@ using EmitHandler = bool (*)(Emitter&                         e,
                               GuestContext*                    ctx,
                               bool                             save_flags);
 
+// ---------------------------------------------------------------------------
+// Guest ISA filter.  Zydis decodes every extension up to AVX-512; the guest
+// CPU (TARGET_SSE) must raise #UD for what it does not have, or the trace
+// would copy a 66-prefixed PADDB xmm, MOVDQA, LFENCE, POPCNT... to the host
+// and run it there.  Decoder modes that reinterpret old encodings are turned
+// off, so F3 0F BD / F3 0F BC decode as BSR / BSF (as on a Pentium III) and
+// the MPX / CET / CLDEMOTE hint encodings stay plain NOPs.
+// ---------------------------------------------------------------------------
+inline void init_guest_decoder(ZydisDecoder& d) {
+    ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    for (auto m : { ZYDIS_DECODER_MODE_MPX, ZYDIS_DECODER_MODE_CET,
+                    ZYDIS_DECODER_MODE_LZCNT, ZYDIS_DECODER_MODE_TZCNT,
+                    ZYDIS_DECODER_MODE_CLDEMOTE, ZYDIS_DECODER_MODE_IPREFETCH })
+        ZydisDecoderEnableMode(&d, m, ZYAN_FALSE);
+}
+
+inline bool guest_isa_supported(const ZydisDecodedInstruction& insn) {
+    switch (insn.meta.isa_set) {
+    case ZYDIS_ISA_SET_I86:           case ZYDIS_ISA_SET_I186:
+    case ZYDIS_ISA_SET_I286REAL:      case ZYDIS_ISA_SET_I286PROTECTED:
+    case ZYDIS_ISA_SET_I386:          case ZYDIS_ISA_SET_I486REAL:
+    case ZYDIS_ISA_SET_I486:          case ZYDIS_ISA_SET_PENTIUMREAL:
+    case ZYDIS_ISA_SET_PPRO:          case ZYDIS_ISA_SET_CMOV:
+    case ZYDIS_ISA_SET_LAHF:          case ZYDIS_ISA_SET_RDPMC:
+    case ZYDIS_ISA_SET_FAT_NOP:       case ZYDIS_ISA_SET_PAUSE:  // F3 90 = REP NOP
+    case ZYDIS_ISA_SET_X87:           case ZYDIS_ISA_SET_FCMOV:
+    case ZYDIS_ISA_SET_FCOMI:         case ZYDIS_ISA_SET_PENTIUMMMX:
+        return true;
+#if TARGET_SSE >= 1
+    case ZYDIS_ISA_SET_SSE:           case ZYDIS_ISA_SET_SSEMXCSR:
+    case ZYDIS_ISA_SET_SSE_PREFETCH:  case ZYDIS_ISA_SET_FXSAVE:
+        return true;
+#endif
+#if TARGET_SSE >= 2
+    case ZYDIS_ISA_SET_SSE2:          case ZYDIS_ISA_SET_SSE2MMX:
+    case ZYDIS_ISA_SET_CLFSH:
+        return true;
+#endif
+    default:
+        return false;
+    }
+}
+
 enum InsnClassFlags : uint8_t {
     ICF_NONE         = 0,
     ICF_HAS_DISPATCH = 1 << 0,  // has fastmem CMP — may clobber EFLAGS

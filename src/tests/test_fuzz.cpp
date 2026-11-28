@@ -26,6 +26,7 @@
 #include "executor.hpp"
 #include "log.hpp"
 #include "x64.hpp"
+#include "insn_dispatch.hpp"
 
 #include <Zydis/Zydis.h>
 #include <cinttypes>
@@ -183,7 +184,21 @@ public:
         else b.push_back(uint8_t(0xC0 | (reg << 3) | below(8)));
     }
 
+    // An SSE/MMX instruction the guest CPU has (TARGET_SSE): the forms below
+    // include SSE2, which the guest must reject with #UD rather than run.
     Bytes sse() {
+        static ZydisDecoder dec = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
+        for (;;) {
+            Bytes b = sse_any();
+            ZydisDecodedInstruction insn;
+            ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+            if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, b.data(), b.size(), &insn, ops)) &&
+                guest_isa_supported(insn))
+                return b;
+        }
+    }
+
+    Bytes sse_any() {
         Bytes b;
         const uint8_t x = uint8_t(below(8));
         auto op = [&](std::initializer_list<uint8_t> pfx_op) { b.insert(b.end(), pfx_op); };
@@ -937,7 +952,7 @@ struct Guest {
 
 void disassemble(const Bytes& seq) {
     ZydisDecoder dec;
-    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    init_guest_decoder(dec);
     size_t off = 0;
     while (off < seq.size()) {
         ZydisDecodedInstruction insn;

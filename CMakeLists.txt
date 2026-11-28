@@ -540,6 +540,7 @@ set(TEST_ASM_FILES
     src/tests/straddle.asm
     src/tests/flags_live.asm
     src/tests/host_ud.asm
+    src/tests/guest_isa.asm
     src/tests/straddle_stack.asm
     src/tests/smc_paging.asm
     src/tests/loop_flags.asm

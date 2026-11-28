@@ -12,9 +12,7 @@
 #include <cstring>
 
 TraceBuilder::TraceBuilder() {
-    ZydisDecoderInit(&decoder_,
-                     ZYDIS_MACHINE_MODE_LEGACY_32,
-                     ZYDIS_STACK_WIDTH_32);
+    init_guest_decoder(decoder_);
     init_mnemonic_table();
 }
 
@@ -131,6 +129,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             ZyanStatus st = ZydisDecoderDecodeFull(&decoder_, scan_pc, avail,
                                                    &insn, ops);
             if (!ZYAN_SUCCESS(st)) break;
+            if (!guest_isa_supported(insn)) break;  // #UD, see the emit phase
 
             uint32_t tested = 0, written = 0;
             if (insn.cpu_flags) {
@@ -268,6 +267,16 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 break;
             }
             // Truly undecodable instruction → #UD.
+            emit_save_all_gp(e);
+            emit_save_eflags(e);
+            emit_write_next_eip_imm(e, guest_pc);
+            emit_set_stop_reason(e, StopReason::invalid_opcode);
+            x64::ret(e);
+            break;
+        }
+
+        // An extension the guest CPU lacks (SSE2 on a Pentium III...) → #UD.
+        if (!guest_isa_supported(insn)) {
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
@@ -463,10 +472,22 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         // ---- Dispatch table handler ----
         {
+            // A REP prefix on BSF/BSR is ignored by a Pentium III, but the
+            // host reads F3 0F BC/BD as TZCNT/LZCNT.  Copy the bytes with
+            // that prefix turned into DS (0x3E, a null prefix in 64-bit
+            // mode), so the length and every decoded offset stay the same.
+            const uint8_t* raw = pc;
+            uint8_t patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
+            if (insn.mnemonic == ZYDIS_MNEMONIC_BSF || insn.mnemonic == ZYDIS_MNEMONIC_BSR) {
+                std::memcpy(patched, pc, insn.length);
+                for (uint8_t i = 0; i < insn.raw.prefix_count; ++i)
+                    if (patched[i] == 0xF3 || patched[i] == 0xF2) patched[i] = 0x3E;
+                raw = patched;
+            }
             const InsnClass* ic = lookup_insn_class(insn.mnemonic);
             if (ic && ic->handler) {
                 bool save = false;  // helper calls preserve flags (emit_call_abs)
-                if (!ic->handler(e, insn, ops, pc, ctx, save)) {
+                if (!ic->handler(e, insn, ops, raw, ctx, save)) {
                     // Handler rejected this form → #UD.
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
@@ -489,7 +510,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 (ops[mem_idx].actions & (ZYDIS_OPERAND_ACTION_MASK_READ |
                                          ZYDIS_OPERAND_ACTION_MASK_WRITE))) {
                 bool save = false;  // helper calls preserve flags (emit_call_abs)
-                if (!emit_handler_fpu_mem(e, insn, ops, pc, ctx, save)) {
+                if (!emit_handler_fpu_mem(e, insn, ops, raw, ctx, save)) {
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
@@ -499,7 +520,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 }
                 goto advance;
             }
-            emit_register_form(e, insn, ops, pc);
+            emit_register_form(e, insn, ops, raw);
         }
 
     advance:

@@ -139,10 +139,12 @@ STATUS equ 0x8D5
 
     ; ---- 64-bit compare-exchange, SSE and x87 (results through EAX) ----
     FORM cmpxchg8b qword [RAM_OR_MMIO_Q]
-    FORM movd xmm1, OPND
-    FORM movd eax, xmm1
+    ; (Pentium III: MOVD to/from XMM is SSE2, so MMX MOVD and SSE1 MOVSS.)
+    FORM movd mm1, OPND
+    FORM movd eax, mm1
+    FORM emms
     FORM movss xmm2, OPND
-    FORM movd eax, xmm2
+    FORM movss OPND, xmm2
     FORM fld OPND
     FORM fistp OPND
     FORM push OPND

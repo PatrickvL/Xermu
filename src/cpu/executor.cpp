@@ -1,5 +1,6 @@
 #include "executor.hpp"
 #include "log.hpp"
+#include "insn_dispatch.hpp"
 #include "fault_handler.hpp"
 #include <cstdio>
 #include <cstring>
@@ -664,7 +665,7 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
 struct MemoryUse { bool reads = false, writes = false; };
 static MemoryUse code_memory_use(const uint8_t* code, uint32_t len) {
     ZydisDecoder dec;
-    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    init_guest_decoder(dec);
     MemoryUse use;
     for (uint32_t off = 0; off < len;) {
         ZydisDecodedInstruction insn;
