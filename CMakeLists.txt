@@ -371,6 +371,7 @@ if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 add_executable(xermu src/main.cpp
     src/gpu/nv2a_vk_renderer.cpp
+    src/tools/capture.cpp
 )
 add_dependencies(xermu shader_spirv)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
@@ -393,6 +394,7 @@ add_executable(xermu_capture src/tools/capture.cpp src/gpu/nv2a_vk_renderer.cpp)
 add_dependencies(xermu_capture shader_spirv)
 target_include_directories(xermu_capture PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 target_link_libraries(xermu_capture PRIVATE xermu_cpu volk Vulkan::Headers)
+target_compile_definitions(xermu_capture PRIVATE XERMU_CAPTURE_STANDALONE)
 xermu_warnings(xermu_capture)
 if(UNIX)
     target_link_libraries(xermu_capture PRIVATE m dl pthread)

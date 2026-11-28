@@ -42,34 +42,23 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         uint32_t limit = nv.pramin_read32(((regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4) + 4);
         p.dma_limit = limit ? limit : 0xFFFFFFFF;
     }
-    const uint32_t get_before = p.dma_get;
-    if (getenv("XERMU_GPU_PUSHER_TRACE"))
-    {
-        fprintf(stderr, "[gpu-pusher] render get=0x%08X put=0x%08X:", p.dma_get, p.dma_put);
-        for (uint32_t i = 0; i < 24 && nv.pramin_ram; ++i) {
+    // XERMU_GPU_PUSHER_TRACE=1: one line per render (and the first dwords
+    // at GET, from guest RAM).
+    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e == '1'; }();
+    if (trace) {
+        fprintf(stderr, "[gpu-pusher] get=0x%08X put=0x%08X base=0x%08X:", p.dma_get, p.dma_put, p.dma_base);
+        for (uint32_t i = 0; i < 8 && nv.pramin_ram; ++i) {
             uint32_t v;
-            memcpy(&v, nv.pramin_ram + ((p.dma_base + p.dma_get + i * 4) & 0x07FFFFFF), 4);
+            memcpy(&v, nv.pramin_ram + ((p.dma_base + p.dma_get + i * 4) & (r.ram_bytes - 1)), 4);
             fprintf(stderr, " %08X", v);
         }
         fprintf(stderr, "\n");
     }
     r.render(p);
-    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e == '1'; }();
     if (trace) {
         auto* c = r.ctl();
-        fprintf(stderr, "[gpu-pusher] base=0x%08X get 0x%08X -> 0x%08X put=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
-                p.dma_base, get_before, p.dma_get, p.dma_put, c->status, c->stat_methods,
-                c->stat_draws, c->stat_clears, c->error);
-        static int dumps = 0;
-        if (nv.pramin_ram && dumps < 8 && p.dma_get != p.dma_put) {
-            ++dumps;
-            for (uint32_t a = get_before; a < p.dma_put && a < get_before + 0x1000; a += 4) {
-                uint32_t v;
-                memcpy(&v, nv.pramin_ram + ((p.dma_base + a) & 0x07FFFFFF), 4);
-                fprintf(stderr, "%s%08X", (a - get_before) % 32 == 0 ? "\n  " : " ", v);
-            }
-            fprintf(stderr, "\n");
-        }
+        fprintf(stderr, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
+                p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error);
     }
     regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = p.subroutine;
     nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = p.pgraph_surface;

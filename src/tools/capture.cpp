@@ -8,6 +8,8 @@
 // PCRTC_START converted on the CPU straight from guest RAM, as a cross-check.
 //
 //   xermu_capture [options] <default.xbe>
+//   xermu --headless [options] <default.xbe>   (same code; the capture
+//                                              options imply --headless)
 //     --out DIR            output directory (default: .)
 //     --capture-at A,B,..  scheduler steps to capture at
 //     --capture-every K    capture every K steps
@@ -73,6 +75,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
     }
@@ -391,7 +394,8 @@ bool write_rgb_png(const std::string& path, uint32_t w, uint32_t h, const std::v
 
 } // namespace
 
-int main(int argc, char** argv) {
+// Shared by xermu_capture and `xermu --headless`.
+int capture_main(int argc, char** argv) {
     Options opt;
     if (!parse_args(argc, argv, opt)) {
         fprintf(stderr,
@@ -484,3 +488,7 @@ int main(int argc, char** argv) {
     vkDestroyInstance(vk.instance, nullptr);
     return 0;
 }
+
+#ifdef XERMU_CAPTURE_STANDALONE
+int main(int argc, char** argv) { return capture_main(argc, argv); }
+#endif

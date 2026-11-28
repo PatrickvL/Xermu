@@ -643,7 +643,18 @@ static void draw_running(AppContext& app) {
 // Main loop
 // ---------------------------------------------------------------------------
 
+int capture_main(int argc, char** argv);   // src/tools/capture.cpp
+
 int main(int argc, char** argv) {
+    // Headless (no window): only on request — --headless, or any of the
+    // capture options.  Same renderer and GPU pusher as the window.
+    for (int i = 1; i < argc; ++i) {
+        const char* a = argv[i];
+        if (!strcmp(a, "--headless") || !strcmp(a, "--capture-at") || !strcmp(a, "--capture-every") ||
+            !strcmp(a, "--out") || !strcmp(a, "--ramfb"))
+            return capture_main(argc, argv);
+    }
+
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     // Locate project data/ directory (works from any CWD)
     std::string data_root = find_data_root(argv[0]);
