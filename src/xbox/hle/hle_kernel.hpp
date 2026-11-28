@@ -307,6 +307,12 @@ enum KernelOrdinal : uint32_t {
     ORD_NtWriteFile                    = 236,
     ORD_NtYieldExecution               = 238,
     ORD_ObReferenceObjectByHandle      = 246,
+    ORD_KeQueryInterruptTime           = 125,
+    ORD_KeSetDisableBoostThread        = 144,
+    ORD_NtProtectVirtualMemory         = 204,
+    ORD_NtQueueApcThread               = 206,
+    ORD_NtUserIoApcDispatcher          = 232,
+    ORD_RtlWalkFrameChain              = 319,
     ORD_IoQueryFileInformation         = 75,
     ORD_IoQueryVolumeInformation       = 76,
     ORD_ObfDereferenceObject           = 250,
@@ -1616,6 +1622,60 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
+    case ORD_KeQueryInterruptTime: {
+        // ULONGLONG KeQueryInterruptTime(void): 100 ns units since boot (EDX:EAX)
+        uint32_t ms = 0;
+        memcpy(&ms, exec.ram + KDATA_KeTickCount(), 4);
+        uint64_t t = (uint64_t)ms * 10000u;
+        exec.ctx.gp[GP_EAX] = (uint32_t)t;
+        exec.ctx.gp[GP_EDX] = (uint32_t)(t >> 32);
+        return true;
+    }
+
+    case ORD_KeSetDisableBoostThread:
+        // BOOLEAN KeSetDisableBoostThread(PKTHREAD, BOOLEAN Disable): previous setting
+        exec.ctx.gp[GP_EAX] = 0;
+        stdcall_cleanup(exec, 2);
+        return true;
+
+    case ORD_NtProtectVirtualMemory: {
+        // NTSTATUS NtProtectVirtualMemory(PVOID *BaseAddress, PSIZE_T RegionSize,
+        //                                 ULONG NewProtect, PULONG OldProtect)
+        // Memory is not protected here: report PAGE_READWRITE as before.
+        uint32_t old_ptr = stack_arg(exec, 3);
+        uint32_t rw = 0x04;
+        if (old_ptr && old_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + old_ptr, &rw, 4);
+        exec.ctx.gp[GP_EAX] = 0;
+        stdcall_cleanup(exec, 4);
+        return true;
+    }
+
+    case ORD_NtQueueApcThread: {
+        // NTSTATUS NtQueueApcThread(HANDLE Thread, PPS_APC_ROUTINE ApcRoutine,
+        //                           PVOID Arg1, PVOID Arg2, PVOID Arg3)
+        // User APCs are not delivered yet.
+        static int warned = 0;
+        if (warned++ < 4)
+            fprintf(stderr, "[hle] NtQueueApcThread(thread=0x%X routine=0x%08X): APCs not delivered\n",
+                    stack_arg(exec, 0), stack_arg(exec, 1));
+        exec.ctx.gp[GP_EAX] = 0;
+        stdcall_cleanup(exec, 5);
+        return true;
+    }
+
+    case ORD_NtUserIoApcDispatcher:
+        // VOID NtUserIoApcDispatcher(PVOID ApcContext, PIO_STATUS_BLOCK, ULONG Reserved):
+        // the APC routine XAPI passes for ReadFileEx/WriteFileEx completion;
+        // only an APC delivery would call it.
+        stdcall_cleanup(exec, 3);
+        return true;
+
+    case ORD_RtlWalkFrameChain:
+        // ULONG RtlWalkFrameChain(PVOID *Callers, ULONG Count, ULONG Flags): no frames
+        exec.ctx.gp[GP_EAX] = 0;
+        stdcall_cleanup(exec, 3);
+        return true;
+
     case ORD_KeQueryPerformanceCounter: {
         // ULONGLONG KeQueryPerformanceCounter()
         // Returns 64-bit counter in EDX:EAX.  Use host rdtsc scaled to
@@ -2506,10 +2566,26 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
 
-        case ORD_AvSendTVEncoderOption:
+        case ORD_AvSendTVEncoderOption: {
         // void AvSendTVEncoderOption(PVOID RegisterBase, ULONG Option, ULONG Param, PULONG Result)
+        // AV_QUERY_AV_CAPABILITIES (6): the AV pack and the factory video
+        // standard.  D3D's device creation fails without it (Gunvalkrye then
+        // used a NULL device).  Report a standard AV pack, NTSC-M, 60 Hz, as
+        // the factory AV region (0x00400100) says.
+        uint32_t option = stack_arg(exec, 1), result = stack_arg(exec, 3);
+        uint32_t value = 0;
+        bool answer = true;
+        switch (option) {
+        case 6:  value = 0x00000001u | 0x00400100u; break; // AV_PACK_STANDARD | NTSC-M | 60 Hz
+        case 16: value = 0; break;                          // AV_QUERY_ENCODER_TYPE: Conexant
+        case 17: value = 1; break;                          // AV_QUERY_MODE_TABLE_VERSION
+        default: answer = false; break;
+        }
+        if (answer && result && result + 4 <= GUEST_RAM_SIZE)
+            memcpy(exec.ram + result, &value, 4);
         stdcall_cleanup(exec, 4);
         return true;
+    }
 
     case ORD_DbgBreakPoint:
         // void DbgBreakPoint(void)
