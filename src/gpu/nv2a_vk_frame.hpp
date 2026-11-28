@@ -15,8 +15,9 @@
 namespace xbox {
 
 // Run the GPU pusher over the pending push buffer, if any.  Makes the GPU
-// the push buffer's only consumer (Nv2aState::gpu_pusher).
-inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
+// the push buffer's only consumer (Nv2aState::gpu_pusher).  True when the
+// run stopped at a software method trap.
+inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     nv.gpu_pusher = true;
     auto& regs = nv.pfifo_regs;
     // A software method trap stalls the pusher until the CPU has handled
@@ -24,16 +25,16 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     if (nv.pgraph_trap_pending) {
         if ((nv.pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
             !(nv.pgraph_regs[pgraph_ctl::FIFO / 4] & 1))
-            return;
+            return false;
         nv.pgraph_trap_pending = false;
     }
     if (!(regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) ||
         !(regs[pfifo::CACHE1_PUSH0 / 4] & 1))
-        return;
+        return false;
     Nv2aVkRenderer::PusherRegs p;
     p.dma_put     = regs[pfifo::CACHE1_DMA_PUT / 4];
     p.dma_get     = regs[pfifo::CACHE1_DMA_GET / 4];
-    if (p.dma_put == p.dma_get && r.ctl()->cache1_count == 0) return;
+    if (p.dma_put == p.dma_get && r.ctl()->cache1_count == 0) return false;
     p.dma_base    = nv.resolve_dma_base();
     p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
     p.ramht       = regs[pfifo::RAMHT / 4];
@@ -122,25 +123,39 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     if (p.ref_valid) regs[pfifo::CACHE1_REF / 4] = p.ref;
     if (p.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = p.pgraph_ref;
     nv.set_dma_get(p.dma_get);
+    return p.trapped;
 }
 
 // Lets the emulated CPU run the GPU pusher when it reads DMA_GET
 // (Nv2aState::get_for_cpu).  When the CPU runs on another thread than the
 // frontend, `lock` serialises the pusher and the shared Vulkan queue: the
 // frontend holds it around its own run_gpu_pusher and queue submissions.
+//
+// A software method trap raised by such a run (mid time slice) calls
+// `end_slice`: the HLE scheduler calls device ISRs between time slices, and
+// the CPU must not run on for the rest of the slice (often a whole frame of
+// push buffer, written past the trapped GET) before the trap is handled, as
+// the hardware's interrupt would preempt it.
 struct PusherSync {
     Nv2aVkRenderer* renderer = nullptr;
     Nv2aState*      nv       = nullptr;
     std::mutex*     lock     = nullptr;
+    void (*end_slice)(void* user) = nullptr;
+    void*           end_slice_user = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
         renderer = &r; nv = &n; lock = l;
         n.pusher_sync_user = this;
         n.pusher_sync = [](void* u) {
             auto* s = static_cast<PusherSync*>(u);
-            if (!s->lock) { run_gpu_pusher(*s->renderer, *s->nv); return; }
-            std::lock_guard<std::mutex> g(*s->lock);
-            run_gpu_pusher(*s->renderer, *s->nv);
+            bool trapped;
+            if (!s->lock) {
+                trapped = run_gpu_pusher(*s->renderer, *s->nv);
+            } else {
+                std::lock_guard<std::mutex> g(*s->lock);
+                trapped = run_gpu_pusher(*s->renderer, *s->nv);
+            }
+            if (trapped && s->end_slice) s->end_slice(s->end_slice_user);
         };
     }
 };

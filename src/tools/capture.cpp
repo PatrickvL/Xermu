@@ -419,6 +419,8 @@ int capture_main(int argc, char** argv) {
     }
     xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
     pusher_sync.install(renderer, nv);
+    pusher_sync.end_slice_user = sys.exec.get();
+    pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
 
     uint32_t images = 0, step = 0;
     std::vector<uint8_t> rgba;
