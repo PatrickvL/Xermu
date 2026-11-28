@@ -443,16 +443,21 @@ void Executor::try_link_trace(Trace* t) {
     }
 }
 
-// Link the exits of `from` that lead to `to` (just looked up or built at
-// its address, so known to be current), under the rules of try_link_trace.
-void Executor::link_exit_to(Trace* from, Trace* to) {
+// Link the exit whose slot is `slot` (the one the last dispatch left
+// through, in whichever trace) to `to`, just looked up or built at its
+// target and so known to be current, under the rules of try_link_trace.
+void Executor::link_slot_to(uint8_t* slot, Trace* to) {
+    Trace* from = arena.containing(slot);
+    if (!from || !from->valid || to->self_check) return;
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
-        if (lk.linked || lk.target_eip != to->guest_eip || to->self_check) continue;
-        if (lk.target_eip <= from->guest_eip && !lk.budgeted) continue;
-        if (is_hooked(lk.target_eip)) continue;
+        if (lk.jmp_rel32 != slot) continue;
+        if (lk.linked || lk.target_eip != to->guest_eip) return;
+        if (lk.target_eip <= from->guest_eip && !lk.budgeted) return;
+        if (is_hooked(lk.target_eip)) return;
         Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
         lk.linked = true;
+        return;
     }
 }
 
@@ -849,6 +854,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
     uint64_t steps = 0;
     Trace* prev_trace = nullptr;
+    uint8_t* prev_exit_slot = nullptr;  // the static exit the last dispatch took
 
     // Spin-loop detection: if the same trace is executed many times in a row,
     // scan for CMP immediate and fast-forward the counter register.
@@ -1074,8 +1080,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (insn_trace_ != InsnTrace::execute) {
             if (fresh)
                 try_link_trace(t);
-            if (prev_trace && prev_trace->valid)
-                link_exit_to(prev_trace, t);
+            if (prev_trace && prev_exit_slot)
+                link_slot_to(prev_exit_slot, t);
         }
 
         // Execute the trace.
@@ -1100,6 +1106,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 budget = 0;
         }
         ctx.link_budget = budget;
+        ctx.exit_slot   = nullptr;
         ctx.eip         = eip;
         ctx.stop_reason = StopReason::none;
         if (insn_trace_ == InsnTrace::execute) log_executed_insn();
@@ -1130,6 +1137,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
         prev_trace = t;
+        prev_exit_slot = ctx.exit_slot;
 
         // Spin-loop detection: if the trace loops back to itself many times,
         // it's a busy-wait or memclear loop. Break out by scanning the trace

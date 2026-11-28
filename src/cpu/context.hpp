@@ -192,6 +192,12 @@ struct alignas(16) GuestContext {
     uint32_t  bounce_split_at = 0;
     uint32_t  bounce_size    = 0;
     alignas(16) uint8_t bounce[512];   // FXSAVE is the largest access
+
+    // The link slot (rel32 address) of the static exit the last dispatch
+    // left through, or nullptr (a dynamic or other exit).  Written by the
+    // exit path itself, so the run loop links exactly the exit taken, also
+    // in a trace reached through links (Executor::link_slot_to).
+    uint8_t*  exit_slot = nullptr;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

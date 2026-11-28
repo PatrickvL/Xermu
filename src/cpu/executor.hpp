@@ -499,7 +499,7 @@ struct Executor {
 
     // Block linking: try to patch a trace's unlinked exits to their targets.
     void try_link_trace(Trace* t);
-    void link_exit_to(Trace* from, Trace* to);
+    void link_slot_to(uint8_t* slot, Trace* to);
     // Unlink every jump into a trace at one of these guest EIPs.
     void unlink_targets(const std::vector<uint32_t>& eips);
     // Whether the code at t->guest_eip is still at t->code_pa, as far as the

@@ -309,6 +309,10 @@ inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
         *out = (uint8_t)(e.cur() - out - 1);
         x64::mov(e, x64::RCX, x64::R9);                            // out:
     }
+    // Not linked (yet): tell the run loop which slot this exit is.
+    //     mov r10, patch_site ; mov [r13+exit_slot], r10
+    x64::movabs(e, x64::R10, (uint64_t)(uintptr_t)patch_site);
+    x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, exit_slot)), x64::R10);
     e.add_pending_link(patch_site, target, budgeted);
     return patch_site;
 }
