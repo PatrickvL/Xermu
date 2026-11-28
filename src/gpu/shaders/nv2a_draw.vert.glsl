@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 #include "nv2a_common.glsl"
 
 layout(push_constant) uniform PushConstants {
@@ -124,7 +125,7 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
     if (kind == 2u) {
         // Inline: enabled attributes packed in order, dword aligned.
         uint stride = 0u, offset = 0u;
-        for (uint j = 0u; j < 16u; j++) {
+        [[dont_unroll]] for (uint j = 0u; j < 16u; j++) {
             uint f = ds(draw, DS_ATTR_FORMAT + j);
             if (((f >> 4) & 0xFu) == 0u) continue;
             uint bytes = (attr_bytes(f) + 3u) & ~3u;
@@ -244,7 +245,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec3 dmat = diffuse_src == 0u ? vec3(1.0) : material_source(diffuse_src, vec4(1.0), diffuse, specular).rgb;
     vec3 smat = specular_src == 0u ? vec3(1.0) : material_source(specular_src, vec4(1.0), diffuse, specular).rgb;
     uint mask = vs_read(NV097_SET_LIGHT_ENABLE_MASK);
-    for (uint i = 0u; i < 8u; i++) {
+    [[dont_unroll]] for (uint i = 0u; i < 8u; i++) {
         uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
         if (kind == 0u) continue;
         uint l = NV097_SET_LIGHT + i * 0x80u;
@@ -401,7 +402,7 @@ vec4 transform_vertex(uint draw, uint s) {
                              uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
         }
     } else {
-        for (uint i = 0u; i < 16u; i++)
+        [[dont_unroll]] for (uint i = 0u; i < 16u; i++)
             v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
     }
 
@@ -433,9 +434,15 @@ vec4 transform_vertex(uint draw, uint s) {
         float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
         screen = vec4(h.xyz / w, h.w);
         if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
-            fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], false, o_regs[3], o_regs[4]);
-            if (dext(draw, EXT_TWO_SIDE_LIGHT) != 0u)
-                fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], true, o_regs[7], o_regs[8]);
+            // Front, and with two-sided lighting back colours (one call
+            // site: the lighting is large).
+            uint sides = dext(draw, EXT_TWO_SIDE_LIGHT) != 0u ? 2u : 1u;
+            [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
+                vec4 d, sp;
+                fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], side != 0u, d, sp);
+                o_regs[side == 0u ? 3u : 7u] = d;
+                o_regs[side == 0u ? 4u : 8u] = sp;
+            }
         } else {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
@@ -443,7 +450,7 @@ vec4 transform_vertex(uint draw, uint s) {
             o_regs[8] = v_regs[8];
         }
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
-        for (uint t = 0u; t < 4u; t++)   // texture coordinates
+        [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
     }
 
@@ -489,30 +496,42 @@ void main() {
     uint lv = uint(gl_VertexIndex);
     bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
     vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
-    vec4 screen;
     v_point = vec2(0.0);
+    // The stream vertices to transform (one call site of transform_vertex:
+    // the vertex program interpreter and the fixed function are large).
+    // Lines transform the segment's other end first; the vertex's own
+    // outputs are those of the last one.
+    bool line = prim >= 2u && prim <= 4u;
+    vec2 corner = quad_corner(lv % 6u);
+    uint first, last;
     if (prim == 1u) {
-        // POINTS: a screen-aligned square of the point size (in pixels,
-        // whatever the anti-aliasing), the corner as sprite coordinate.
-        vec2 corner = quad_corner(lv % 6u);
-        screen = transform_vertex(draw, lv / 6u);
-        screen.xy += (corner - 0.5) * point_size(program) / aa;
-        v_point = corner;
-    } else if (prim >= 2u && prim <= 4u) {
-        // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
-        // across the segment.
+        first = last = lv / 6u;
+    } else if (line) {
         uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
         uint a = prim == 2u ? seg * 2u : seg;
         uint b = prim == 2u ? a + 1u : prim == 3u ? (seg + 1u) % max(n, 1u) : seg + 1u;
-        vec2 corner = quad_corner(lv % 6u);
-        vec4 other = transform_vertex(draw, corner.x == 0.0 ? b : a);
-        screen = transform_vertex(draw, corner.x == 0.0 ? a : b);
+        first = corner.x == 0.0 ? b : a;
+        last  = corner.x == 0.0 ? a : b;
+    } else {
+        first = last = stream_vertex(prim, lv);
+    }
+    vec4 other = vec4(0.0), screen = vec4(0.0);
+    [[dont_unroll]] for (uint i = 0u; i < (line ? 2u : 1u); i++) {
+        other = screen;
+        screen = transform_vertex(draw, i == 0u ? first : last);
+    }
+    if (prim == 1u) {
+        // POINTS: a screen-aligned square of the point size (in pixels,
+        // whatever the anti-aliasing), the corner as sprite coordinate.
+        screen.xy += (corner - 0.5) * point_size(program) / aa;
+        v_point = corner;
+    } else if (line) {
+        // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
+        // across the segment.
         vec2 d = (corner.x == 0.0 ? other.xy - screen.xy : screen.xy - other.xy) * aa;
         vec2 nrm = dot(d, d) > 0.0 ? normalize(vec2(-d.y, d.x)) : vec2(0.0, 1.0);
         float width = max(float(vs_read(NV097_SET_LINE_WIDTH) & 0x1FFu) / 8.0, 1.0);
         screen.xy += nrm * (corner.y - 0.5) * width / aa;
-    } else {
-        screen = transform_vertex(draw, stream_vertex(prim, lv));
     }
 
     // Screen space → clip space of the render target (surface pixel x maps

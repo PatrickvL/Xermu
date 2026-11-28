@@ -16,6 +16,7 @@
 // ---------------------------------------------------------------------------
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_control_flow_attributes : require
 #extension GL_ARB_fragment_shader_interlock : require
 #include "nv2a_common.glsl"
 
@@ -96,7 +97,7 @@ uint bytes_per_texel(uint cf) {
 // (x, y, z order), each axis contributing log2 of its size.
 uint swizzle_offset(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
     uint off = 0u, bit = 0u;
-    for (uint i = 0u; i < 12u; i++) {
+    [[dont_unroll]] for (uint i = 0u; i < 12u; i++) {
         if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
         if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
         if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
@@ -320,7 +321,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     vec3 f = linear ? q - vec3(i0) : vec3(0.0);
     uint corners = !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
     vec4 r = vec4(0.0);
-    for (uint c = 0u; c < corners; c++) {
+    [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
         uvec3 o = uvec3(c & 1u, (c >> 1) & 1u, c >> 2);
         vec3 w3 = mix(1.0 - f, f, vec3(o));
         float w = linear ? w3.x * w3.y * (corners == 8u ? w3.z : 1.0) : 1.0;
@@ -425,7 +426,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     vec4 r = vec4(0.0);
-    for (uint i = 0u; i < nlev; i++) {
+    [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
              sample_level(face, l, p0 / float(1u << l), linear, modes);
@@ -479,7 +480,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
     uint dotmaps = dext(g_draw, EXT_DOT_MAPPING);
     uint inputs = dext(g_draw, EXT_STAGE_INPUT);
     float dots[4] = float[4](0.0, 0.0, 0.0, 0.0);
-    for (uint t = 0u; t < 4u; t++) {
+    [[dont_unroll]] for (uint t = 0u; t < 4u; t++) {
         uint mode = (modes >> (t * 5u)) & 0x1Fu;
         uint in_stage = t == 0u ? 0u : t == 1u ? 0u : t == 2u ? (inputs >> 16) & 3u : (inputs >> 20) & 3u;
         in_stage = min(in_stage, t == 0u ? 0u : t - 1u);
@@ -743,7 +744,7 @@ void main() {
     regs[11] = tex[3];
     regs[12].a = regs[8].a;   // r0.a starts as t0.a
 
-    for (uint s = 0u; s < stages; s++) {
+    [[dont_unroll]] for (uint s = 0u; s < stages; s++) {
         regs[1] = unpack_color(ds(g_draw, DS_FACTOR0 + (factor0_per_stage ? s : 0u)));
         regs[2] = unpack_color(ds(g_draw, DS_FACTOR1 + (factor1_per_stage ? s : 0u)));
         uint cicw = ds(g_draw, DS_COLOR_ICW + s), cocw = ds(g_draw, DS_COLOR_OCW + s);

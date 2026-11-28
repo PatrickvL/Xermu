@@ -45,7 +45,7 @@ void write_masked(inout vec4 dst, vec4 v, uint mask) {
 }
 
 void run_program(uint start) {
-    for (uint slot = start; slot < 136u; slot++) {
+    [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = VS_PROGRAM_DW + slot * 4u;
         uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
         uint ilu = fld(w, 1u, 25u, 3u), mac = fld(w, 1u, 21u, 4u);
