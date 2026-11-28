@@ -258,6 +258,20 @@ static void test_moves() {
           c->xmem[0x10], c->ymem[0x10]);
     CHECK(acc1(c->acc[1]) == 0x123456 && acc0(c->acc[1]) == 0x789ABC, "l move in b=%014llX",
           (unsigned long long)c->acc[1]);
+    // Reserved register codes 0-3 in a register-to-register move, as the EP
+    // program uses them: 0x202A41 (move <1>,a2 with ALU $41) reads 0 into a2;
+    // 0x202110 (move <1>,<1> with add b,a) only runs the ALU.  No warnings.
+    Prog u;
+    u.movei8(A2, 0x05).movei(B, 0x100000).movei(A, 0x200000)
+     .op(0x202110)
+     .op(0x202A41 & ~0xFFu);        // move <1>,a2 alone (ALU byte 0: plain move)
+    c = load(u);
+    const uint32_t budget = c->warn_budget;
+    run(*c, u);
+    CHECK(acc1(c->acc[0]) == 0x300000, "reserved-code move still runs the ALU: a=%014llX",
+          (unsigned long long)c->acc[0]);
+    CHECK(acc2(c->acc[0]) == 0, "reserved source reads 0 into a2: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK(c->warn_budget == budget, "reserved codes do not warn (budget %u -> %u)", budget, c->warn_budget);
 }
 
 static void test_loops() {

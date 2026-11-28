@@ -691,11 +691,16 @@ inline void par_imm(Core& c, uint32_t op) {
         reg_write(c, dst, imm);             // integer: LSB aligned
 }
 
-// R: 001000ee eeeddddd — register to register.
+// R: 001000ee eeeddddd — register to register.  Register codes 0-3 are
+// reserved in the DSP56300 table, but the MCPX EP program uses them
+// (0x202A41, 0x202110): such a source reads 0 and such a destination drops
+// the value, quietly (the result xemu gets too; the silicon's is not
+// documented).
 inline void par_reg(Core& c, uint32_t op) {
-    const uint32_t v = reg_read(c, (op >> 13) & 0x1F);
+    const uint32_t src = (op >> 13) & 0x1F, dst = (op >> 8) & 0x1F;
+    const uint32_t v = src < kRegX0 ? 0 : reg_read(c, src);
     alu(c, op);
-    reg_write(c, (op >> 8) & 0x1F, v);
+    if (dst >= kRegX0) reg_write(c, dst, v);
 }
 
 // X:/Y: 01dd?ddd W1MMMRRR (ea) or W0aaaaaa (absolute short).
