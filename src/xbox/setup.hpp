@@ -43,6 +43,7 @@ struct XboxHardware {
     uint8_t*    ram = nullptr;
     uint32_t    ram_size = 0;
     uint32_t    tick_accum = 0;     // accumulator for KeTickCount timing
+    uint32_t    ke_tick_addr = 0;   // HLE: KeTickCount in guest RAM (0 = none)
 };
 
 static void hw_tick_callback(void* user) {
@@ -177,14 +178,15 @@ static void hw_tick_callback(void* user) {
     // Increment KeTickCount approximately every ~1ms.
     // Each tick callback fires once per tick_period instructions (1024).
     // ~733 MHz / 1024 ≈ 716K ticks/s → 716 ticks per ms.
-    if (hw->ram && ++hw->tick_accum >= 716) {
+    // Only HLE has a KeTickCount to maintain (the address of its kernel data
+    // export, which the XBE loader places after the image); with a real
+    // kernel the guest keeps time itself.
+    if (hw->ram && hw->ke_tick_addr && ++hw->tick_accum >= 716) {
         hw->tick_accum = 0;
-        // KDATA_BASE (0x81000) + offset 0 = KeTickCount
-        constexpr uint32_t KE_TICK_ADDR = 0x81000;
         uint32_t tick = 0;
-        memcpy(&tick, hw->ram + KE_TICK_ADDR, 4);
+        memcpy(&tick, hw->ram + hw->ke_tick_addr, 4);
         ++tick;
-        memcpy(hw->ram + KE_TICK_ADDR, &tick, 4);
+        memcpy(hw->ram + hw->ke_tick_addr, &tick, 4);
     }
 
     // Advance ACPI PM Timer (~3.58 ticks per µs callback).

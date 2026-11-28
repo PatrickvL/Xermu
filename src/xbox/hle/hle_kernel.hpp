@@ -538,7 +538,8 @@ struct PendingDpc {
     uint32_t routine;     // PKDEFERRED_ROUTINE
     uint32_t context;     // DeferredContext
     uint32_t dpc_va;      // VA of the KDPC object (Arg1 to routine)
-    uint32_t timer_va;    // VA of the KTIMER object (SystemArgument1)
+    uint32_t timer_va;    // SystemArgument1 (the KTIMER object for timer DPCs)
+    uint32_t arg2 = 0;    // SystemArgument2
 };
 
 
@@ -591,6 +592,11 @@ struct XbeHeap {
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
     std::unordered_map<uint32_t, uint32_t> thread_fs;   // thread handle -> FS base
+    // Interrupt service routines connected with KeConnectInterrupt, by bus
+    // interrupt level (the NV2A is level 3); run_step calls them while the
+    // device's interrupt is pending.
+    struct Isr { uint32_t object, routine, context; };
+    std::unordered_map<uint32_t, Isr> isrs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
@@ -641,6 +647,7 @@ struct XbeHeap {
         file_objects.clear();
         apcs.clear();
         thread_fs.clear();
+        isrs.clear();
         wait_deadline.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
@@ -2249,17 +2256,36 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeConnectInterrupt:
+    case ORD_KeConnectInterrupt: {
         // BOOLEAN KeConnectInterrupt(PKINTERRUPT)
-        exec.ctx.gp[GP_EAX] = 1; // TRUE
+        uint32_t obj = stack_arg(exec, 0);
+        uint32_t routine = 0, context = 0, vector = 0;
+        if (obj && obj + 12 <= GUEST_RAM_SIZE) {
+            memcpy(&routine, exec.ram + obj + 0, 4);
+            memcpy(&context, exec.ram + obj + 4, 4);
+            memcpy(&vector, exec.ram + obj + 8, 4);
+        }
+        // HalGetInterruptVector hands out vector = level + 0x30.
+        bool ok = routine && vector >= 0x30;
+        if (ok) heap->isrs[vector - 0x30] = {obj, routine, context};
+        fprintf(stderr, "[hle] KeConnectInterrupt: level %u -> ISR 0x%08X\n", vector - 0x30, routine);
+        exec.ctx.gp[GP_EAX] = ok ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
+    }
 
-    case ORD_KeInitializeInterrupt:
-        // void KeInitializeInterrupt(PKINTERRUPT, PKSERVICE_ROUTINE, PVOID, ULONG,
-        //     KIRQL, KINTERRUPT_MODE, BOOLEAN ShareVector)
+    case ORD_KeInitializeInterrupt: {
+        // void KeInitializeInterrupt(PKINTERRUPT, PKSERVICE_ROUTINE ServiceRoutine,
+        //     PVOID ServiceContext, ULONG Vector, KIRQL Irql, KINTERRUPT_MODE, BOOLEAN ShareVector)
+        // KINTERRUPT: ServiceRoutine (0), ServiceContext (4), BusInterruptLevel (8), Irql (12)
+        uint32_t obj = stack_arg(exec, 0);
+        if (obj && obj + 16 <= GUEST_RAM_SIZE) {
+            uint32_t v[4] = { stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4) };
+            memcpy(exec.ram + obj, v, sizeof(v));
+        }
         stdcall_cleanup(exec, 7);
         return true;
+    }
 
     case ORD_KeStallExecutionProcessor:
         // void KeStallExecutionProcessor(ULONG MicroSeconds)
@@ -2728,15 +2754,23 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_KeInsertQueueDpc: {
         // BOOLEAN KeInsertQueueDpc(PKDPC Dpc, PVOID SystemArgument1, PVOID SystemArgument2)
+        // The routine gets (Dpc, DeferredContext, SystemArgument1, SystemArgument2);
+        // D3D's ISR passes its interrupt status this way.  A DPC that is
+        // already queued is not queued again (FALSE).
         uint32_t dpc_va = stack_arg(exec, 0);
+        bool inserted = false;
         if (dpc_va + 0x1C <= GUEST_RAM_SIZE) {
             uint32_t routine = 0, context = 0;
             memcpy(&routine, exec.ram + dpc_va + 0x0C, 4);
             memcpy(&context, exec.ram + dpc_va + 0x10, 4);
-            if (routine)
-                heap->pending_dpcs.push_back({routine, context, dpc_va, 0});
+            bool queued = false;
+            for (const auto& d : heap->pending_dpcs) queued |= d.dpc_va == dpc_va;
+            if (routine && !queued) {
+                heap->pending_dpcs.push_back({routine, context, dpc_va, stack_arg(exec, 1), stack_arg(exec, 2)});
+                inserted = true;
+            }
         }
-        exec.ctx.gp[GP_EAX] = 1; // TRUE (inserted)
+        exec.ctx.gp[GP_EAX] = inserted ? 1 : 0;
         stdcall_cleanup(exec, 3);
         return true;
     }

@@ -392,6 +392,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // Parse XBE headers and map sections.
     sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size());
+    sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // KDATA follows the image
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
         return false;
@@ -817,6 +818,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
 
     // Parse XBE (this also writes HLE stubs and resolves thunks to HLE)
     sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size());
+    sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // KDATA follows the image
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
         return false;
@@ -981,14 +983,37 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     sys.started = true;
 
+    // --- Device interrupts: call the connected ISR while the NV2A (bus
+    // level 3) interrupt is pending -- vblank, for D3D.  The ISR runs on the
+    // current thread's stack, like a DPC, and queues its DPC (which signals
+    // the vblank event) for the loop below.
+    {
+        auto it = sys.hle_heap.isrs.find(3);
+        auto& nv = sys.hw->nv2a;
+        if (it != sys.hle_heap.isrs.end() &&
+            nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1)) {
+            uint32_t esp = sys.exec->ctx.gp[GP_ESP];
+            auto push = [&](uint32_t v) {
+                esp -= 4;
+                if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
+            };
+            push(it->second.context);
+            push(it->second.object);
+            push(0xFFFFFFFFu);                          // returns to the sentinel
+            sys.exec->ctx.gp[GP_ESP] = esp;
+            sys.exec->ctx.halted = false;
+            sys.exec->ctx.stop_reason = StopReason::none;
+            sys.exec->run(it->second.routine, max_steps);
+        }
+    }
+
     // --- Fire pending DPCs (run on current thread's stack) ---
     while (!sys.hle_heap.pending_dpcs.empty()) {
         xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
         sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
 
         uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-        uint32_t zero = 0;
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &zero, 4);
+        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.context, 4);
         esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
@@ -1027,6 +1052,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // signaled, release the wait of the first waiting thread (the main
     // thread, when it waits).  It stands in for the events only hardware
     // signals here (vblank, GPU, audio).
+    // A thread blocked in a wait runs almost no instructions, and device time
+    // only advances with executed instructions: advance it by about 1 ms
+    // (716 device ticks, see hw_tick_callback) per blocked step, so sleeps
+    // and timeouts end and vblanks keep coming while every thread waits.
+    if (sys.hle_heap.wait_retry && sys.exec->tick_fn)
+        for (int t = 0; t < 716; ++t) sys.exec->tick_fn(sys.exec->tick_user);
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
     if (sys.hle_heap.sync_progress) {
