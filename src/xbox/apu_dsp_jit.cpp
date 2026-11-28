@@ -865,12 +865,15 @@ struct Gen {
         uint32_t rn = 0;
     };
 
-    // dst = Rn (value in rv) + offset under Mn.  kind: 0 -Nn, 1 +Nn, 2 -1, 3 +1.
-    void agu(Gpr dst, Gpr rv, uint32_t i, int kind) {
+    // dst = Rn (value in rv) + offset under Mn.  kind: 0 -Nn, 1 +Nn, 2 -1,
+    // 3 +1, 4 the constant `off`.
+    void agu(Gpr dst, Gpr rv, uint32_t i, int kind, int32_t off = 0) {
         agu_used |= uint8_t(1u << i);
+        if (kind == 2) { kind = 4; off = -1; }
+        if (kind == 3) { kind = 4; off = 1; }
         if (linear(i)) {
-            if (kind >= 2) {
-                x64::lea(a, dst, x64::mem(w64(rv), kind == 2 ? -1 : 1));
+            if (kind == 4) {
+                x64::lea(a, dst, x64::mem(w64(rv), off));
             } else {
                 if (dst.reg != rv.reg) x64::mov(a, dst, rv);
                 enc::alu_rm(a, kind ? Alu::add : Alu::sub, dst, nreg(i));
@@ -881,8 +884,8 @@ struct Gen {
         x64::mov(a, kArg0, x64::RBX);
         x64::mov(a, w32(kArg1), i);
         x64::mov(a, w32(kArg2), rv);
-        if (kind >= 2) {
-            x64::mov(a, w32(kArg3), kind == 2 ? 0xFFFFFFFFu : 1u);
+        if (kind == 4) {
+            x64::mov(a, w32(kArg3), uint32_t(off));
         } else {
             x64::mov(a, w32(kArg3), nreg(i));
             enc::shl(a, w32(kArg3), 8);
@@ -1151,6 +1154,224 @@ struct Gen {
         return true;
     }
 
+    // ---- Non-parallel instructions ------------------------------------------------
+
+    // MOVE X:/Y:(Rn+off) <-> R (short 7-bit and long displacement forms).
+    bool move_disp(bool lng) {
+        uint32_t space, reg, i = (op >> 8) & 7;
+        int32_t off;
+        bool w;
+        if (lng) {
+            space = (op >> 16) & 1;
+            reg = op & 0x3F;
+            w = op & 0x40;
+            off = int32_t(pword(pc + 1));
+            words++;
+            cycles++;
+        } else {
+            const uint32_t raw = (((op >> 11) & 0x3F) << 1) | ((op >> 6) & 1);
+            off = int32_t(raw << 25) >> 25;
+            space = (op >> 5) & 1;
+            reg = op & 0xF;
+            w = op & 0x10;
+        }
+        if (!reg_ok(reg)) return false;
+        EaR r;
+        r.ta = kT[0];
+        x64::mov(a, kT[0], rreg(i));                          // (Rn + off) & $FFFFFF, no modifier
+        x64::lea(a, kT[0], x64::mem(w64(kT[0]), off));
+        x64::and_(a, kT[0], int32_t(kM24));
+        if (w) {
+            mem_read(space, r, kT[2]);
+            reg_write(reg, kT[2]);
+        } else {
+            precheck(space, r);
+            reg_read(reg, kT[2]);
+            mem_write(space, r, kT[2]);
+        }
+        return true;
+    }
+
+    // ADD/SUB/CMP/AND/OR/EOR #xx (6-bit) or #xxxxxx, D.
+    bool alu_imm() {
+        const bool lng = (op & 0xFFFFF0) == 0x0140C0;
+        const uint32_t imm = lng ? pword(pc + 1) : (op >> 8) & 0x3F;
+        if (lng) { words++; cycles++; }
+        const uint32_t d = (op >> 3) & 1;
+        switch (op & 7) {
+        case 0: case 4: case 5: {
+            const int64_t sv = lng ? hi24(imm) : int64_t(imm) << 24;
+            acc_shifted(x64::RAX, d);
+            x64::movabs(a, x64::RCX, uint64_t(sv) << 8);
+            arith((op & 7) == 0 ? Alu::add : Alu::sub, d, (op & 7) == 5);
+            return true;
+        }
+        case 2: case 3: case 6:
+            load_acc1(d);
+            x64::alu(a, (op & 7) == 2 ? Alu::or_ : (op & 7) == 3 ? Alu::xor_ : Alu::and_, x64::ECX, int32_t(imm));
+            store_acc1(d);
+            flags_logic(false);
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    bool inc_dec() {
+        const uint32_t d = op & 1;
+        acc_shifted(x64::RAX, d);
+        x64::mov(a, x64::ECX, 256u);                          // 1 << 8
+        arith((op & 2) ? Alu::sub : Alu::add, d, false);
+        return true;
+    }
+
+    // LUA ea,D / LUA (Rn+aa),D.
+    bool lua() {
+        const uint32_t i = (op >> 8) & 7, dst = op & 7;
+        x64::mov(a, kT[0], rreg(i));
+        if ((op >> 14) == 0x11) {
+            agu(kT[0], kT[0], i, int((op >> 11) & 3));
+        } else {
+            const uint32_t raw = (((op >> 11) & 7) << 4) | ((op >> 4) & 0xF);
+            agu(kT[0], kT[0], i, 4, int32_t(raw << 25) >> 25);
+        }
+        x64::mov(a, core(((op & 8) ? DSP_OFF(n) : DSP_OFF(r)) + int32_t(4 * dst)), kT[0]);
+        cycles++;
+        return true;
+    }
+
+    // Jump to `skip` unless condition cc holds.
+    void cond_skip(uint32_t cc, int skip) {
+        static constexpr uint32_t kReads[8] = {kSrC, kSrN | kSrV, kSrZ, kSrN, kSrZ | kSrU | kSrE, kSrE, 0, kSrZ | kSrN | kSrV};
+        fr |= kReads[cc & 7];
+        x64::mov(a, x64::EAX, kSr);
+        switch (cc & 7) {                                     // EAX != 0: the "set" form (cc | 8) holds
+        case 0: x64::and_(a, x64::EAX, int32_t(kSrC)); break;
+        case 1: case 7:                                       // N != V (LT), Z || N != V (LE)
+            enc::shr(a, x64::EAX, 2);
+            x64::alu(a, Alu::xor_, x64::EAX, kSr);
+            x64::and_(a, x64::EAX, int32_t(kSrV));
+            if ((cc & 7) == 7) {
+                x64::mov(a, x64::ECX, kSr);
+                x64::and_(a, x64::ECX, int32_t(kSrZ));
+                x64::or_(a, x64::EAX, x64::ECX);
+            }
+            break;
+        case 2: x64::and_(a, x64::EAX, int32_t(kSrZ)); break;
+        case 3: x64::and_(a, x64::EAX, int32_t(kSrN)); break;
+        case 4:                                               // Z || (!U && !E) (NR)
+            x64::and_(a, x64::EAX, int32_t(kSrU | kSrE));
+            enc::setcc(a, Cond::e, x64::EAX);
+            enc::movzx8(a, x64::EAX, x64::EAX);
+            x64::mov(a, x64::ECX, kSr);
+            x64::and_(a, x64::ECX, int32_t(kSrZ));
+            x64::or_(a, x64::EAX, x64::ECX);
+            break;
+        case 5: x64::and_(a, x64::EAX, int32_t(kSrE)); break;
+        default: x64::and_(a, x64::EAX, int32_t(kSrL)); break;
+        }
+        x64::test(a, x64::EAX, x64::EAX);
+        a.jcc((cc & 8) ? Cond::e : Cond::ne, skip);
+    }
+
+    // Tcc S1,D1 [S2,D2] / Tcc S2,D2.
+    bool tcc() {
+        const bool regs_only = (op & 0x010800) == 0x000800;
+        const uint32_t jd = (op >> 3) & 0xF, d = jd & 1;
+        if (!regs_only && (jd >> 1) != 0 && (jd >> 1) < 4) return false;   // illegal
+        const int skip = a.label();
+        cond_skip((op >> 12) & 0xF, skip);
+        if (!regs_only) {
+            static constexpr uint8_t kS[8] = {0, 0, 0, 0, 0, 2, 1, 3};
+            if ((jd >> 1) == 0) {
+                x64::mov(a, x64::RAX, acc(d ^ 1));
+            } else {
+                x64::mov(a, x64::EAX, xy(kS[jd >> 1]));
+                enc::shl(a, x64::RAX, 40);
+                enc::sar(a, x64::RAX, 16);
+            }
+            x64::mov(a, acc(d), x64::RAX);
+        }
+        if (regs_only || (op & 0x010000)) {
+            x64::mov(a, x64::EAX, rreg((op >> 8) & 7));
+            x64::mov(a, rreg(op & 7), x64::EAX);
+        }
+        a.bind(skip);
+        return true;
+    }
+
+    // ASL/ASR #n (do_asl_asr with a constant count).
+    bool asl_asr_imm() {
+        const bool left = op & 0x100;
+        const uint32_t src = (op >> 7) & 1, dst = op & 1, n = (op >> 1) & 0x3F;
+        if (left && n > 54) return false;                     // (the interpreter shifts by -1 there)
+        const uint32_t nn = n > 56 ? 56 : n;
+        x64::mov(a, x64::RAX, acc(src));
+        bool has_v = false;
+        x64::alu(a, Alu::xor_, x64::EDX, x64::EDX);
+        if (nn && left) {
+            x64::mov(a, x64::RDX, x64::RAX);                  // C: bit 56 - n
+            enc::shr(a, x64::RDX, 56 - nn);
+            x64::and_(a, x64::EDX, 1);
+            x64::mov(a, x64::RCX, x64::RAX);                  // V: the top n+1 bits not all equal
+            enc::sar(a, x64::RCX, 55 - nn);
+            x64::alu(a, Alu::add, x64::RCX, 1);
+            x64::cmp(a, x64::RCX, 1);
+            enc::setcc(a, Cond::a, x64::R8d);
+            enc::movzx8(a, x64::R8d, x64::R8d);
+            has_v = true;
+            enc::shl(a, x64::RAX, nn + 8);
+            enc::sar(a, x64::RAX, 8);
+        } else if (nn) {
+            x64::mov(a, x64::RDX, x64::RAX);
+            enc::shr(a, x64::RDX, nn - 1);
+            x64::and_(a, x64::EDX, 1);
+            if (nn == 56) enc::sar(a, x64::RAX, 63); else enc::sar(a, x64::RAX, nn);
+        }
+        x64::mov(a, acc(dst), x64::RAX);
+        flags_arith(kSrC | kSrV | kSrN | kSrZ | kSrE | kSrU, true, has_v);
+        return true;
+    }
+
+    // LSL/LSR #n.
+    bool lsl_lsr_imm() {
+        const bool left = !(op & 0x40);
+        const uint32_t d = op & 1, n = (op >> 1) & 0x1F;
+        load_acc1(d);
+        x64::alu(a, Alu::xor_, x64::EDX, x64::EDX);
+        if (n > 24) {
+            x64::alu(a, Alu::xor_, x64::ECX, x64::ECX);
+        } else if (n && left) {
+            x64::mov(a, x64::EDX, x64::ECX);
+            enc::shr(a, x64::EDX, 24 - n);
+            x64::and_(a, x64::EDX, 1);
+            enc::shl(a, x64::ECX, n);
+            x64::and_(a, x64::ECX, int32_t(kM24));
+        } else if (n) {
+            x64::mov(a, x64::EDX, x64::ECX);
+            enc::shr(a, x64::EDX, n - 1);
+            x64::and_(a, x64::EDX, 1);
+            enc::shr(a, x64::ECX, n);
+        }
+        store_acc1(d);
+        flags_logic(true);
+        return true;
+    }
+
+    bool nonparallel() {
+        const Handler h = decode(op);
+        if (h == op_nop) return op == 0;
+        if (h == op_move_short_disp) return move_disp(false);
+        if (h == op_move_long_disp) return move_disp(true);
+        if (h == op_alu_imm) return alu_imm();
+        if (h == op_inc_dec) return inc_dec();
+        if (h == op_lua) return lua();
+        if (h == op_tcc) return tcc();
+        if (h == op_asl_asr_imm) return asl_asr_imm();
+        if (h == op_lsl_lsr_imm) return lsl_lsr_imm();
+        return false;
+    }
+
     // ---- One instruction ----------------------------------------------------------
 
     // Code for the instruction at pc; false if it is left to the interpreter.
@@ -1171,8 +1392,7 @@ struct Gen {
             return par_xr_ry();
         }
         if ((op & 0xFE4000) == 0x080000) return alu_ok(op & 0xFF) && par_class2();
-        if (op == 0) return true;                             // NOP
-        return false;
+        return nonparallel();
     }
 };
 
