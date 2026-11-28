@@ -51,25 +51,45 @@ const uint NV097_SET_POINT_SMOOTH_ENABLE = 0x031C;
 // [27:24] log2 V.  Linear (LIN_*) formats take their size from IMAGE_RECT
 // and their pitch from CONTROL1 [31:16], and are addressed in texels.
 
-bool is_linear(uint cf) {
-    return (cf >= 0x10u && cf <= 0x18u) || (cf >= 0x1Bu && cf <= 0x20u) ||
-           (cf >= 0x2Eu && cf <= 0x31u) || (cf >= 0x35u && cf <= 0x37u) ||
-           cf == 0x3Fu || cf == 0x40u || cf == 0x41u;
+// Colour-format sets.  A set of colour formats is a 128-bit mask (word
+// cf / 32, bit cf % 32; the formats run 0x00..0x41), built from FMT() bits:
+// membership is then one shift and mask per sample instead of a chain of
+// compares, which glslang and the drivers do not fold into a bit test.
+#define FMT(cf) (uvec4(equal(uvec4((cf) >> 5), uvec4(0u, 1u, 2u, 3u))) << ((cf) & 31u))
+
+bool in_fmt_set(uint cf, uvec4 set) {
+    bool valid = cf < 128u;
+    bool member = ((set[(cf >> 5) & 3u] >> (cf & 31u)) & 1u) != 0u;
+    return valid && member;
 }
 
+const uvec4 FMTS_LINEAR =                                  // LU_IMAGE_* / LC_IMAGE_*
+    FMT(0x10u) | FMT(0x11u) | FMT(0x12u) | FMT(0x13u) |   // A1R5G5B5 R5G6B5 A8R8G8B8 Y8
+    FMT(0x14u) | FMT(0x15u) | FMT(0x16u) | FMT(0x17u) |   // (0x14-0x16) G8B8
+    FMT(0x18u) | FMT(0x1Bu) | FMT(0x1Cu) | FMT(0x1Du) |   // (0x18) AY8 X1R5G5B5 A4R4G4B4
+    FMT(0x1Eu) | FMT(0x1Fu) | FMT(0x20u) |                // X8R8G8B8 A8 A8Y8
+    FMT(0x2Eu) | FMT(0x2Fu) | FMT(0x30u) | FMT(0x31u) |   // DEPTH X8_Y24 / Y16 (FIXED, FLOAT)
+    FMT(0x35u) | FMT(0x36u) | FMT(0x37u) |                // Y16 (0x36-0x37)
+    FMT(0x3Fu) | FMT(0x40u) | FMT(0x41u);                 // A8B8G8R8 B8G8R8A8 R8G8B8A8
+
+const uvec4 FMTS_1BPP =
+    FMT(0x00u) | FMT(0x01u) | FMT(0x19u) | FMT(0x0Bu) |   // SZ_ Y8 AY8 A8 I8 (P8)
+    FMT(0x13u) | FMT(0x1Bu) | FMT(0x1Fu);                 // LU_ Y8 AY8 A8
+
+const uvec4 FMTS_2BPP =
+    FMT(0x02u) | FMT(0x03u) | FMT(0x04u) | FMT(0x05u) |   // SZ_ A1R5G5B5 X1R5G5B5 A4R4G4B4 R5G6B5
+    FMT(0x1Au) | FMT(0x27u) | FMT(0x28u) | FMT(0x29u) |   // SZ_ A8Y8 R6G5B5 G8B8 R8B8
+    FMT(0x2Cu) | FMT(0x2Du) | FMT(0x32u) |                // SZ_ DEPTH_Y16 (FIXED, FLOAT) Y16
+    FMT(0x10u) | FMT(0x11u) | FMT(0x1Cu) | FMT(0x1Du) |   // LU_ A1R5G5B5 R5G6B5 X1R5G5B5 A4R4G4B4
+    FMT(0x17u) | FMT(0x20u) | FMT(0x30u) | FMT(0x31u) |   // LU_ G8B8 A8Y8 DEPTH_Y16 (FIXED, FLOAT)
+    FMT(0x35u);                                           // LU_ Y16
+
+const uvec4 FMTS_DXT = FMT(0x0Cu) | FMT(0x0Eu) | FMT(0x0Fu);   // DXT1 DXT23 DXT45
+
+bool is_linear(uint cf) { return in_fmt_set(cf, FMTS_LINEAR); }
+
 uint bytes_per_texel(uint cf) {
-    switch (cf) {
-    case 0x00u: case 0x01u: case 0x13u: case 0x19u: case 0x1Bu: case 0x1Fu:
-    case 0x0Bu:                                   // Y8, AY8, A8, P8
-        return 1u;
-    case 0x02u: case 0x03u: case 0x04u: case 0x05u: case 0x10u: case 0x11u:
-    case 0x1Au: case 0x1Cu: case 0x1Du: case 0x20u: case 0x27u: case 0x28u:
-    case 0x17u: case 0x29u: case 0x2Cu: case 0x2Du: case 0x30u: case 0x31u:
-    case 0x32u: case 0x35u:                       // G8B8, R8B8, depth 16, Y16
-        return 2u;
-    default:
-        return 4u;
-    }
+    return in_fmt_set(cf, FMTS_1BPP) ? 1u : in_fmt_set(cf, FMTS_2BPP) ? 2u : 4u;
 }
 
 // Swizzled offset of texel (x, y, z): the coordinate bits interleaved
@@ -124,10 +144,11 @@ vec4 dxt_texel(uint cf, uint addr, uint x, uint y) {
 // Depth texture formats: 1 = 24-bit (X8_Y24), 2 = 16-bit (Y16).  (The
 // FLOAT variants are compared as their raw bits, which order the same way
 // for non-negative depths.)
+const uvec4 FMTS_DEPTH24 = FMT(0x2Au) | FMT(0x2Bu) | FMT(0x2Eu) | FMT(0x2Fu);  // SZ_, LU_
+const uvec4 FMTS_DEPTH16 = FMT(0x2Cu) | FMT(0x2Du) | FMT(0x30u) | FMT(0x31u);  // SZ_, LU_
+
 uint depth_format(uint cf) {
-    if (cf == 0x2Au || cf == 0x2Bu || cf == 0x2Eu || cf == 0x2Fu) return 1u;
-    if (cf == 0x2Cu || cf == 0x2Du || cf == 0x30u || cf == 0x31u) return 2u;
-    return 0u;
+    return in_fmt_set(cf, FMTS_DEPTH24) ? 1u : in_fmt_set(cf, FMTS_DEPTH16) ? 2u : 0u;
 }
 
 // The sampled stage's texture (set by sample_stage()).
@@ -343,7 +364,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.dims = (fmt >> 4) & 0xFu;
     g_tex.cube = (fmt & 4u) != 0u;
     g_tex.lin = is_linear(g_tex.cf);
-    g_tex.dxt = g_tex.cf == 0x0Cu || g_tex.cf == 0x0Eu || g_tex.cf == 0x0Fu;
+    g_tex.dxt = in_fmt_set(g_tex.cf, FMTS_DXT);
     g_tex.levels = g_tex.lin ? 1u : max((fmt >> 16) & 0xFu, 1u);
     g_tex.pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
     g_tex.palette = dext(g_draw, EXT_TEX_PALETTE + t) & ~63u;
