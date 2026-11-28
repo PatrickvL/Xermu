@@ -72,7 +72,7 @@ struct XboxHardware {
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
     XboxHardware& operator=(const XboxHardware&) = delete;
-    ~XboxHardware() { stop_device_threads(); }
+    ~XboxHardware() { stop_device_threads(); ac97.flush(); }
 
     // End the device threads (device emulation continues on the CPU thread).
     // Call before guest RAM goes away: Executor::destroy().
@@ -143,6 +143,7 @@ inline void hw_tick_callback(void* user) {
     hw->usb0.tick();
     hw->usb1.tick();
     apu_device_tick(hw->apu, hw->device_time);
+    hw->ac97.device_tick();
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
     if (hw->cmos.tick()) {
@@ -299,6 +300,7 @@ inline void hw_tick_burst_callback(void* user) {
     hw->usb0.tick();
     hw->usb1.tick();
     apu_device_tick(hw->apu, hw->device_time);
+    hw->ac97.device_tick();
     if (hw->cmos.tick()) {
         hw->pic.raise_irq(8);
     }
@@ -312,6 +314,13 @@ inline void apu_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     if (level) pic->raise_irq(5);
     else       pic->lower_irq(5);
+}
+
+// ACI (AC'97) interrupt: PIC IRQ 6.
+inline void ac97_irq_callback(void* user, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(6);
+    else       pic->lower_irq(6);
 }
 
 // OHCI interrupts: USB0 on PIC IRQ 1, USB1 on IRQ 9.
@@ -434,6 +443,11 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // Frames on the APU thread (or the CPU thread), results through the
     // device event queue.
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
+    // ACI: bus-master DMA from guest RAM, PCI INTA# -> PIC IRQ 6.
+    hw->ac97.ram          = exec.ram;
+    hw->ac97.ram_size     = GUEST_RAM_SIZE;
+    hw->ac97.irq_callback = ac97_irq_callback;
+    hw->ac97.irq_user     = &hw->pic;
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
     hw->usb0.init(4);

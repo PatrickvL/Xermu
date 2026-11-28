@@ -491,6 +491,15 @@ if(NOT MSVC)
     target_link_libraries(test_apu_dsp PRIVATE Threads::Threads)
 endif()
 
+# Host audio: voice processor sample generation, AC'97 DMA and the sink.
+add_executable(test_apu_vp src/tests/test_apu_vp.cpp)
+target_include_directories(test_apu_vp PRIVATE src src/cpu)
+target_link_libraries(test_apu_vp PRIVATE xermu_cpu)  # xlog
+xermu_warnings(test_apu_vp)
+if(NOT MSVC)
+    target_link_libraries(test_apu_vp PRIVATE Threads::Threads)
+endif()
+
 # ---------------------------------------------------------------------------
 # Device event queue, device workers and the run loop's commit point
 # ---------------------------------------------------------------------------
@@ -560,7 +569,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp apu_vp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid frontend)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

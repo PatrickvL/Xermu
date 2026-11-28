@@ -1035,8 +1035,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
     // --- Device interrupts: call the connected ISR while its device's
     // interrupt is pending: the NV2A (bus level 3; vblank, for D3D), the
-    // APU (level 5; DirectSound's voice notifications) and the USB host
-    // controllers (levels 1 and 9; XAPI's USB stack).  The ISR runs on the
+    // APU (level 5; DirectSound's voice notifications), the USB host
+    // controllers (levels 1 and 9; XAPI's USB stack) and the AC'97
+    // controller (level 6; DirectSound's output buffer service).  The ISR runs on the
     // current thread's stack, like a DPC, and queues its DPC for the loop
     // below.
     {
@@ -1065,6 +1066,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             call_isr(1);
         if (sys.hw->usb1.irq_pending())
             call_isr(9);
+        if (sys.hw->ac97.irq_pending())
+            call_isr(6);
     }
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
