@@ -40,6 +40,7 @@ namespace {
 struct Periph {
     std::vector<uint64_t> log;
     uint32_t reads = 0;
+    Core* core = nullptr;          // X:$FFFFC4 bit 0 idles it, as on the MCPX
 };
 uint32_t periph_read(void* user, uint32_t addr) {
     auto* p = static_cast<Periph*>(user);
@@ -47,7 +48,9 @@ uint32_t periph_read(void* user, uint32_t addr) {
     return (addr * 2654435761u + p->reads++ * 40503u) & kMask24;
 }
 void periph_write(void* user, uint32_t addr, uint32_t val) {
-    static_cast<Periph*>(user)->log.push_back((uint64_t)addr << 32 | val);
+    auto* p = static_cast<Periph*>(user);
+    p->log.push_back((uint64_t)addr << 32 | val);
+    if (addr == 0xFFFFC4 && (val & 1) && p->core) p->core->idle = true;
 }
 
 constexpr uint32_t kVba = 0x800;     // exception vectors: NOPs, so exceptions are fast interrupts
@@ -101,6 +104,21 @@ uint32_t random_parallel(Rng& r) {
     if (r.chance(30)) op = (op & ~0x7FC000u) | 0x404000 | (r.below(4) << 11 | 0x800);
     if (r.chance(20)) op = (op & ~0xFFu) | (0x80 | r.below(0x80));
     return op;
+}
+
+// A well-formed common instruction (DSP kernels): an X:/Y: move between a
+// data register and (Rn)+ / (Rn)- / (Rn)+Nn / (Rn), or an XY move, with a
+// defined ALU operation or none.
+uint32_t random_common(Rng& r) {
+    static constexpr uint8_t kRegs[6] = {4, 5, 6, 7, 14, 15};   // x0 x1 y0 y1 a b
+    uint32_t alu;
+    do alu = r.chance(30) ? 0 : r.below(256); while ((alu & 0xF7) == 0x04);
+    if (r.chance(70)) {
+        const uint32_t reg = kRegs[r.below(6)];
+        return 0x404000 | (reg & 0x18) << 17 | (reg & 7) << 16 | r.below(2) << 19 | r.below(2) << 15 |
+               (1 + r.below(4)) << 11 | r.below(8) << 8 | alu;
+    }
+    return 0x800000 | r.below(0x800000 >> 8) << 8 | alu;    // XY (its modes are all register modes)
 }
 
 uint32_t random_nonparallel(Rng& r) {
@@ -170,14 +188,16 @@ void emit_flow(Rng& r, Program& p, std::vector<Fix>& fixes, bool sub) {
 }
 
 // `subs`: calls to patch to the subroutines (null inside subroutines: no calls, no loops).
-void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls) {
+void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls, bool kernel = false) {
     std::vector<uint32_t> starts;                              // later instruction starts at this level
     std::vector<Fix> fixes;                                    // forward branches of this level
     for (uint32_t i = 0; i < n; ++i) {
         starts.push_back((uint32_t)p.w.size());
         if (calls) p.all.push_back((uint32_t)p.w.size());
-        const uint32_t k = r.below(100);
-        if (k < 64) {
+        const uint32_t k = kernel ? 0 : r.below(100);
+        if (kernel) {
+            emit_insn(r, p, random_common(r));
+        } else if (k < 64) {
             emit_insn(r, p, random_parallel(r));
         } else if (k < 80) {
             emit_insn(r, p, random_nonparallel(r));
@@ -198,7 +218,7 @@ void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls
                 else p.op(0x060080 | ((1 + r.below(4)) << 8) | kinds[l] << 4);
                 p.op(0);                                       // LA, patched
             }
-            gen_body(r, p, depth + (shared ? 2 : 1), len, calls);
+            gen_body(r, p, depth + (shared ? 2 : 1), len, calls, r.chance(40));
             for (int l = 0; l < (shared ? 2 : 1); ++l) {
                 const uint32_t la = (uint32_t)p.w.size() - 1;
                 p.w[at[l] + 1] = kinds[l] ? la - at[l] : la;
@@ -239,7 +259,8 @@ void randomise(Rng& r, Core& c) {
     if (r.chance(20)) c.acc[r.below(2)] = sx56((int64_t)(r.u32() & kMask24) << 24);
     for (uint32_t i = 0; i < 8; ++i) {
         const uint32_t k = r.below(100);
-        c.r[i] = k < 75 ? r.below(0x1800) : k < 85 ? 0xFFFF80 + r.below(0x80) : k < 95 ? r.below(0x4000) : r.u32() & kMask24;
+        // (Just below the end of X:/Y: RAM: a loop walks out of it.)
+        c.r[i] = k < 63 ? r.below(0x1800) : k < 69 ? 0x1800 - 1 - r.below(6) : k < 75 ? 0x800 - 1 - r.below(6) : k < 85 ? 0xFFFF80 + r.below(0x80) : k < 95 ? r.below(0x4000) : r.u32() & kMask24;
         c.n[i] = r.chance(70) ? r.below(16) : r.u32() & kMask24;
         const uint32_t m = r.below(100);
         c.m[i] = m < 55 ? kMask24 : m < 75 ? r.below(64) : m < 85 ? 0 : m < 92 ? 0x8000 | ((1u << r.below(10)) - 1) : r.u32() & kMask24;
@@ -294,6 +315,50 @@ void dump(const Core& a, const Core& b) {
 
 } // namespace
 
+// Directed: a DO loop whose block iterates in itself and writes through
+// (r0)+n0: to X: RAM, then to the idle register, so the block stops before
+// that write in its second iteration and the DSP idles after it, with the
+// flags of the first iteration's ADD.  Run for every budget.
+int sweep_budgets() {
+    auto init = std::make_unique<Core>(), ci = std::make_unique<Core>(), cj = std::make_unique<Core>();
+    reset(*init);
+    const uint32_t prog[] = {0x060480, 0x000004,     // do #4,$4
+                             0x444800,               // move x0,x:(r0)+n0
+                             0x200040,               // add x0,a
+                             0x000000,               // $4: nop
+                             0x000086};              // wait
+    for (uint32_t i = 0; i < sizeof prog / sizeof prog[0]; ++i) init->pmem[i] = prog[i];
+    invalidate_decoded(*init);
+    init->r[0] = 1;
+    init->n[0] = 0xFFFFC3;                           // 1 + n0 = $FFFFC4
+    init->xy[0] = 0x600001;
+    init->acc[0] = hi24(0x300000);
+    init->vba = kVba;
+    init->warn_budget = 0;
+    int fails = 0;
+    char what[64];
+    Periph pi, pj;
+    for (uint64_t budget = 1; budget < 64; ++budget) {
+        *ci = *init;
+        *cj = *init;
+        pi = Periph{};
+        pj = Periph{};
+        pi.core = ci.get();
+        pj.core = cj.get();
+        for (Core* c : {ci.get(), cj.get()}) { c->periph_read = periph_read; c->periph_write = periph_write; }
+        ci->periph_user = &pi;
+        cj->periph_user = &pj;
+        run_interp(*ci, budget);
+        run_jit(*cj, budget);
+        if (!same(*ci, *cj, what, sizeof what)) {
+            fprintf(stderr, "FAIL budget sweep at %llu: %s differs\n", (unsigned long long)budget, what);
+            dump(*ci, *cj);
+            ++fails;
+        }
+    }
+    return fails;
+}
+
 int main(int argc, char** argv) {
     const int cases = argc > 1 ? atoi(argv[1]) : 10000;
     const uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 0) : 1;
@@ -301,7 +366,7 @@ int main(int argc, char** argv) {
     xlog::set_level(only >= 0 ? xlog::Level::info : xlog::Level::error);
     auto ci = std::make_unique<Core>(), cj = std::make_unique<Core>(), init = std::make_unique<Core>();
     Periph pi, pj;
-    int fails = 0;
+    int fails = only >= 0 ? 0 : sweep_budgets();
     for (int t = only >= 0 ? only : 0; t < (only >= 0 ? only + 1 : cases) && fails < 5; ++t) {
         Rng r(seed * 1000003u + (uint64_t)t);
         Program p;
@@ -331,6 +396,8 @@ int main(int argc, char** argv) {
                 ci->periph_write = cj->periph_write = periph_write;
                 ci->periph_user = &pi;
                 cj->periph_user = &pj;
+                pi.core = ci.get();
+                pj.core = cj.get();
             } else {                                           // rewrite a P word, run again
                 if (p.singles.empty()) break;
                 const uint32_t at = p.singles[r.below((uint32_t)p.singles.size())];

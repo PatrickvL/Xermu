@@ -180,6 +180,12 @@ uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo); return hi; }     // 
 // (core, cycles left in the budget)
 using BlockFn = uint32_t (*)(Core*, uint64_t);
 enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2, kExitBranch = 3 };
+enum { kProdNone, kProdArith, kProdLogic, kProdEager };
+
+// Stack frame of the blocks (shared by chained blocks): shadow space, the
+// cycle budget at +32, a 16-byte slot per instruction for deferred flags.
+constexpr int32_t kSlotBase = 48;
+constexpr int32_t kFrame = kSlotBase + 16 * 64 + 8;     // 16-byte aligned after 8 pushes
 
 // Leave the block: PC, the cycles and instructions done, the exit code.
 // `pc_reg`: the PC from a register instead of `pc` (when not RSP).
@@ -266,6 +272,8 @@ bool stats_wanted() {
 struct InsInfo {
     uint32_t pc, words, cycles, fw, fr;
     bool exit_capable;
+    int  prod_kind;
+    bool prod_has_v;
 };
 
 struct Gen {
@@ -282,6 +290,12 @@ struct Gen {
     uint32_t live = kCCR;              // flags live after the instruction
     bool exit_capable = false;
     bool terminal = false;             // control flow: the block ends after it
+    // Deferred flags: flags only exits want are computed there, from the
+    // values the producing instruction leaves in its stack slot.
+    uint32_t stash_need = 0;           // flags of this instruction some exit wants (code pass)
+    uint32_t slot = 0;                 // this instruction's stack slot
+    int  prod_kind = kProdNone;        // how its flags are computed (analysis)
+    bool prod_has_v = false;
     int side_exit = -1;
     // block position (code pass): for the exits of a taken branch
     uint32_t blk_cycles = 0, blk_ins = 0;
@@ -306,10 +320,15 @@ struct Gen {
         exit_capable = false;
         side_exit = -1;
         terminal = false;
+        stash_need = 0;
+        prod_kind = kProdNone;
+        prod_has_v = false;
         live = kCCR;
     }
 
     uint32_t pword(uint32_t at) const { return at < c.psize ? c.pmem[at] : 0; }
+    x64::Mem stash(int32_t off) const { return x64::mem(x64::RSP, kSlotBase + int32_t(16 * slot) + off); }
+    bool need(uint32_t f) const { return ((live | stash_need) & f) != 0; }
     uint32_t lim(uint32_t space) const { return space == kSpaceX ? xlim : ylim; }
     static int32_t moff(uint32_t space) { return space == kSpaceX ? DSP_OFF(xmem) : DSP_OFF(ymem); }
     bool linear(uint32_t i) const { return (c.m[i] & 0xFFFF) == 0xFFFF; }
@@ -333,12 +352,22 @@ struct Gen {
     void flags_arith(uint32_t def, bool has_c, bool has_v) {
         fw |= def;
         if (def & (kSrE | kSrU)) mode_used = true;
-        const uint32_t m = def & live;
+        prod_kind = kProdArith;
+        prod_has_v = has_v;
         if (has_v) {                                   // L |= V
             x64::mov(a, x64::ECX, x64::R8d);
             enc::shl(a, x64::ECX, 6);
             x64::or_(a, kSr, x64::ECX);
         }
+        if (stash_need & def) {                        // for the exits that want the flags
+            x64::mov(a, stash(0), x64::RAX);
+            if (has_c) x64::mov(a, stash(8), x64::EDX);
+            if (has_v) x64::mov(a, stash(12), x64::R8d);
+        }
+        flags_arith_bits(def & live, has_c, has_v);
+    }
+    // The flags `m` of a flags_arith result (RAX, EDX, R8D as above).
+    void flags_arith_bits(uint32_t m, bool has_c, bool has_v) {
         if (!m) return;
         x64::alu(a, Alu::and_, kSr, int32_t(~m));
         if ((m & kSrC) && has_c) x64::or_(a, kSr, x64::EDX);
@@ -386,7 +415,15 @@ struct Gen {
     void flags_logic(bool has_c) {
         const uint32_t def = kSrN | kSrZ | kSrV | (has_c ? kSrC : 0u);
         fw |= def;
-        const uint32_t m = def & live;
+        prod_kind = kProdLogic;
+        if (stash_need & def) {
+            x64::mov(a, stash(0), x64::ECX);
+            if (has_c) x64::mov(a, stash(8), x64::EDX);
+        }
+        flags_logic_bits(def & live);
+    }
+    // The flags `m` of a flags_logic result (ECX, EDX as above).
+    void flags_logic_bits(uint32_t m) {
         if (!m) return;
         x64::alu(a, Alu::and_, kSr, int32_t(~m));
         if (m & kSrC) x64::or_(a, kSr, x64::EDX);
@@ -456,7 +493,7 @@ struct Gen {
     }
     // Host flags of the shifted add/sub in CF/OF; RAX shifted.
     void finish_arith(uint32_t d, bool cmp, uint32_t def) {
-        const bool want_c = (def & kSrC) && (live & kSrC);
+        const bool want_c = (def & kSrC) && need(kSrC);
         if (want_c) enc::setcc(a, Cond::b, x64::EDX);
         enc::setcc(a, Cond::o, x64::R8d);
         if (want_c) enc::movzx8(a, x64::EDX, x64::EDX);
@@ -624,7 +661,7 @@ struct Gen {
                 enc::setcc(a, Cond::o, x64::R9d);
                 acc_shifted(x64::RCX, e);
                 x64::alu(a, o == 2 ? Alu::add : Alu::sub, x64::RAX, x64::RCX);
-                const bool want_c = live & kSrC;
+                const bool want_c = need(kSrC);
                 if (want_c) enc::setcc(a, Cond::b, x64::EDX);
                 enc::setcc(a, Cond::o, x64::R8d);
                 if (want_c) enc::movzx8(a, x64::EDX, x64::EDX);
@@ -640,6 +677,7 @@ struct Gen {
                 enc::mov_m64(a, acc(d), 0);
                 const uint32_t def = kSrE | kSrN | kSrV | kSrU | kSrZ;
                 fw |= def;
+                prod_kind = kProdEager;
                 const uint32_t m = def & live;
                 if (m) {
                     x64::alu(a, Alu::and_, kSr, int32_t(~m));
@@ -667,6 +705,7 @@ struct Gen {
                 enc::cmov(a, Cond::le, x64::R9, x64::R8);
                 x64::mov(a, acc(1), x64::R9);
                 fw |= kSrC;
+                prod_kind = kProdEager;
                 if (live & kSrC) {
                     enc::movzx8(a, x64::EDX, x64::EDX);
                     x64::alu(a, Alu::and_, kSr, int32_t(~kSrC));
@@ -1428,6 +1467,7 @@ struct Gen {
     // push when `sub`.  Not taken: on to the block's end.
     void transfer(bool conditional, uint32_t cc, bool sub, uint32_t target, Gpr treg = x64::ESP) {
         terminal = true;
+        fr |= kCCR;
         const int not_taken = a.label();
         if (conditional) cond_skip(cc, not_taken);
         if (sub) {
@@ -1481,6 +1521,7 @@ struct Gen {
 
     bool rts() {
         terminal = true;
+        fr |= kCCR;
         x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
         x64::mov(a, kArg0, x64::RBX);
         call(reinterpret_cast<const void*>(&h_pop));
@@ -1531,6 +1572,7 @@ struct Gen {
         const uint32_t ext = pword(pc + 1);
         // Condition: bit (op & 31) of kT[2] == (op & 0x20 ? 1 : 0).
         terminal = true;
+        fr |= kCCR;
         const int not_taken = a.label();
         enc::bt(a, kT[2], uint8_t(op & 0x1F));
         a.jcc((op & 0x20) ? Cond::ae : Cond::b, not_taken);
@@ -1556,6 +1598,7 @@ struct Gen {
         const uint32_t reg = (op >> 8) & 0x3F;
         if (!by_imm && !reg_ok(reg)) return false;
         terminal = true;
+        fr |= kCCR;
         const uint32_t ext = pword(pc + 1);
         words++;
         cycles += 1 + 4;
@@ -1677,19 +1720,54 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     for (uint32_t pc = start; pc < limit && n < kMaxWords;) {
         g.begin(pc);
         if (!g.gen() || pc + g.words > limit) break;
-        ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable};
+        ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable, g.prod_kind, g.prod_has_v};
         pc += g.words;
         if (g.terminal) break;
     }
     if (n == 0) return;
 
-    // Liveness of the flags (all live at the end and at the exits).
+    // Liveness of the flags in the main path: what later instructions read,
+    // and at the end what the block reads before writing (an in-block DO
+    // loop iteration).  Exits get the rest from the deferred values.  Flags
+    // without a deferred form are computed in the main path.
+    // (Flags an exit wants before their producer in the block: live at the
+    // end too, for the next iteration's exits.)
     uint32_t live_after[kMaxWords];
-    uint32_t live = kCCR;
-    for (uint32_t i = n; i-- > 0;) {
-        live_after[i] = live;
-        live = (live & ~ins[i].fw) | ins[i].fr;
-        if (ins[i].exit_capable) live = kCCR;
+    uint32_t exposed = 0, written = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (ins[i].exit_capable) exposed |= kCCR & ~written;
+        written |= ins[i].fw;
+    }
+    uint32_t live_in = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        uint32_t live = live_in | exposed;
+        for (uint32_t i = n; i-- > 0;) {
+            if (ins[i].prod_kind != kProdArith && ins[i].prod_kind != kProdLogic) live |= ins[i].fw;
+            live_after[i] = live;
+            live = (live & ~ins[i].fw) | ins[i].fr;
+        }
+        live_in = live;
+    }
+    // Per exit (before each exit-capable instruction, and the end), the
+    // flags whose last producer did not compute them.
+    uint32_t stash_need[kMaxWords] = {};
+    struct Defer { uint32_t prod, flags; };
+    auto deferred = [&](uint32_t at, Defer* out) {       // exit before instruction `at` (n: the end)
+        uint32_t k = 0, left = kCCR;
+        for (uint32_t p = at; p-- > 0 && left;) {
+            const uint32_t w = ins[p].fw & left;
+            if (!w) continue;
+            left &= ~w;
+            const uint32_t miss = w & ~live_after[p];
+            if (miss) out[k++] = {p, miss};
+        }
+        return k;
+    };
+    for (uint32_t i = 0; i <= n; ++i) {
+        if (i < n && !ins[i].exit_capable) continue;
+        Defer d[8];
+        const uint32_t k = deferred(i, d);
+        for (uint32_t q = 0; q < k; ++q) stash_need[d[q].prod] |= d[q].flags;
     }
 
     uint32_t cycles_before_last = 0;
@@ -1701,9 +1779,29 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     const bool mode_used = g.mode_used;
     a.reset(false);
     Gen e(a, c);
+    // The flags deferred at the exit before instruction `at` (n: the end).
+    auto materialize = [&](uint32_t at) {
+        Defer d[8];
+        const uint32_t k = deferred(at, d);
+        for (uint32_t q = 0; q < k; ++q) {
+            const InsInfo& pi = ins[d[q].prod];
+            e.slot = d[q].prod;
+            if (pi.prod_kind == kProdArith) {
+                x64::mov(a, x64::RAX, e.stash(0));
+                const bool hc = d[q].flags & kSrC;
+                if (hc) x64::mov(a, x64::EDX, e.stash(8));
+                if (pi.prod_has_v) x64::mov(a, x64::R8d, e.stash(12));
+                e.flags_arith_bits(d[q].flags, hc, pi.prod_has_v);
+            } else {
+                x64::mov(a, x64::ECX, e.stash(0));
+                if (d[q].flags & kSrC) x64::mov(a, x64::EDX, e.stash(8));
+                e.flags_logic_bits(d[q].flags);
+            }
+        }
+    };
     const int epilogue = a.label(), epilogue_nosr = a.label(), guard_fail = a.label();
     for (Gpr r : kSaved) x64::push(a, r);
-    x64::alu(a, Alu::sub, x64::RSP, 40);                      // shadow space, 16-byte alignment
+    x64::alu(a, Alu::sub, x64::RSP, kFrame);
     x64::mov(a, x64::RBX, kArg0);
     x64::mov(a, x64::mem(x64::RSP, 32), kArg1);               // cycles left
     // Chained exits enter here (same frame).  What jit_run checks before a
@@ -1758,6 +1856,8 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     for (uint32_t i = 0; i < n; ++i) {
         e.begin(ins[i].pc);
         e.live = live_after[i];
+        e.stash_need = stash_need[i];
+        e.slot = i;
         e.blk_cycles = cycles;
         e.blk_ins = i;
         e.epilogue = epilogue;
@@ -1777,6 +1877,41 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // else through the chain table); after the last, the loop's stack entry
     // is popped (when the stack holds it: else the interpreter's turn).
     const uint32_t last = ins[n - 1].cycles;
+    // Another iteration of this block itself: the main-path flags suffice.
+    if (2ull * cycles - last < 0x7FFFFFFF) {
+        const int no = a.label(), fv = a.label();
+        x64::mov(a, x64::EAX, kSr);
+        x64::and_(a, x64::EAX, int32_t(kSrLF));
+        a.jcc(Cond::e, no);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));
+        x64::alu(a, Alu::add, x64::EAX, 1);
+        x64::and_(a, x64::EAX, int32_t(kMask24));
+        x64::cmp(a, x64::EAX, int32_t(end));
+        a.jcc(Cond::ne, no);
+        x64::mov(a, x64::EDX, Gen::core(DSP_OFF(sp)));
+        x64::and_(a, x64::EDX, 0xF);
+        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh)));
+        x64::cmp(a, x64::EAX, int32_t(start));
+        a.jcc(Cond::ne, no);
+        x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));        // left > K + (K - last)
+        x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
+        a.jcc(Cond::be, no);
+        enc::bt(a, kSr, 16);                                  // FV: no count
+        a.jcc(Cond::b, fv);
+        x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
+        x64::alu(a, Alu::sub, x64::ECX, 1);
+        x64::and_(a, x64::ECX, int32_t(kMask24));
+        a.jcc(Cond::e, no);                                   // the last iteration
+        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
+        a.bind(fv);
+        x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
+        x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+        enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
+        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
+        a.jmp(body);
+        a.bind(no);
+    }
+    materialize(n);
     {
         const int plain = a.label(), back = a.label(), to_cpp = a.label(), other = a.label();
         x64::mov(a, x64::EAX, kSr);
@@ -1841,6 +1976,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     a.cur = 1;
     for (uint32_t k = 0; k < nsides; ++k) {
         a.bind(sides[k].label);
+        materialize(sides[k].ins);
         exit_seq(a, sides[k].pc, sides[k].cycles, sides[k].ins, kExitSide, epilogue);
     }
     a.bind(stop);                                             // the interpreter goes on here
@@ -1852,7 +1988,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     a.bind(epilogue);
     x64::mov(a, Gen::core(DSP_OFF(sr)), kSr);
     a.bind(epilogue_nosr);
-    x64::alu(a, Alu::add, x64::RSP, 40);
+    x64::alu(a, Alu::add, x64::RSP, kFrame);
     for (int k = 7; k >= 0; --k) x64::pop(a, kSaved[k]);
     x64::ret(a);
     a.cur = 0;
