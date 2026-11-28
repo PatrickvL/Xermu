@@ -79,6 +79,11 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
                     pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
                     pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
                     pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
+            // Texture stages: offset, format, CONTROL0, filter (methods 0x1B00 + 64 · t).
+            for (uint32_t t = 0; t < 4; ++t)
+                fprintf(stderr, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
+                        pg[(0x1B00 + t * 64) / 4], pg[(0x1B04 + t * 64) / 4], pg[(0x1B0C + t * 64) / 4],
+                        pg[(0x1B14 + t * 64) / 4]);
         }
         if (trace >= 4) {
             // =4 also dumps the vertex program (from its start slot to the
