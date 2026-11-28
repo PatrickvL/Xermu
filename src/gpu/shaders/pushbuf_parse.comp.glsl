@@ -89,6 +89,7 @@ const uint NV097_SET_TEXTURE_CONTROL0           = 0x1B0C;
 const uint NV097_SET_TEXTURE_CONTROL1           = 0x1B10;
 const uint NV097_SET_TEXTURE_FILTER             = 0x1B14;
 const uint NV097_SET_TEXTURE_IMAGE_RECT         = 0x1B1C;
+const uint NV097_SET_TEXTURE_PALETTE            = 0x1B20;
 const uint NV097_SET_SEMAPHORE_OFFSET           = 0x1D6C;
 const uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
 const uint NV097_SET_ZSTENCIL_CLEAR_VALUE       = 0x1D8C;
@@ -254,6 +255,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
         gpu.data[s + 69u + t] = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage);
         gpu.data[e + EXT_TEX_CONTROL1 + t] = pg_read(NV097_SET_TEXTURE_CONTROL1 + stage);
         gpu.data[e + EXT_TEX_ADDRESS + t]  = pg_read(NV097_SET_TEXTURE_ADDRESS + stage);
+        gpu.data[e + EXT_TEX_PALETTE + t]  = pg_read(NV097_SET_TEXTURE_PALETTE + stage);
     }
     for (uint i = 0u; i < 16u; i++) {
         gpu.data[s + 73u + i]  = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u);

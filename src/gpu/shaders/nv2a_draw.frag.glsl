@@ -66,11 +66,14 @@ uint bytes_per_texel(uint cf) {
     }
 }
 
-uint swizzle_offset(uint x, uint y, uint lw, uint lh) {
+// Swizzled offset of texel (x, y, z): the coordinate bits interleaved
+// (x, y, z order), each axis contributing log2 of its size.
+uint swizzle_offset(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
     uint off = 0u, bit = 0u;
     for (uint i = 0u; i < 12u; i++) {
         if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
         if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
+        if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
     }
     return off;
 }
@@ -112,24 +115,50 @@ vec4 dxt_texel(uint cf, uint addr, uint x, uint y) {
     return c;
 }
 
-// The texel decode point: texel (x, y) of stage `t`'s level 0.
-vec4 texel(uint t, uint x, uint y, uint w, uint h) {
-    uint fmt = ds(g_draw, DS_TEX_FORMAT + t);
-    uint cf = (fmt >> 8) & 0xFFu;
-    uint base = ds(g_draw, DS_TEX_OFFSET + t);
-    if (cf == 0x0Cu || cf == 0x0Eu || cf == 0x0Fu) {
+// The sampled stage's texture (set by sample_stage()).
+struct TexState {
+    uint cf, bpp, base, levels, dims, pitch, palette;
+    uvec3 size;            // level 0
+    bool lin, dxt, cube;
+};
+TexState g_tex;
+
+// Bytes of one level of one face.
+uint level_bytes(uint l) {
+    uvec3 s = max(g_tex.size >> l, uvec3(1u));
+    if (g_tex.dxt) return max(s.x / 4u, 1u) * max(s.y / 4u, 1u) * (g_tex.cf == 0x0Cu ? 8u : 16u) * s.z;
+    return s.x * s.y * s.z * g_tex.bpp;
+}
+
+// Address of a level of a face: the levels follow each other, and cube
+// faces (+X, -X, +Y, -Y, +Z, -Z) each hold a whole mipmap chain, 128-byte
+// aligned.
+uint level_base(uint face, uint level) {
+    uint off = 0u;
+    for (uint l = 0u; l < level; l++) off += level_bytes(l);
+    if (face != 0u) {
+        uint chain = 0u;
+        for (uint l = 0u; l < g_tex.levels; l++) chain += level_bytes(l);
+        off += face * ((chain + 127u) & ~127u);
+    }
+    return g_tex.base + off;
+}
+
+// The texel decode point: texel (x, y, z) of the level at `base`, of size `s`.
+vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
+    uint cf = g_tex.cf;
+    if (g_tex.dxt) {
         uint block_bytes = cf == 0x0Cu ? 8u : 16u;
-        uint bw = max(w / 4u, 1u);
-        uint addr = base + ((y / 4u) * bw + x / 4u) * block_bytes;
+        uint bw = max(s.x / 4u, 1u), bh = max(s.y / 4u, 1u);
+        uint addr = base + ((z * bh + y / 4u) * bw + x / 4u) * block_bytes;
         return dxt_texel(cf, addr, x & 3u, y & 3u);
     }
-    uint bpp = bytes_per_texel(cf);
+    uint bpp = g_tex.bpp;
     uint addr;
-    if (is_linear(cf)) {
-        uint pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
-        addr = base + y * pitch + x * bpp;
+    if (g_tex.lin) {
+        addr = base + y * g_tex.pitch + x * bpp;
     } else {
-        addr = base + swizzle_offset(x, y, (fmt >> 20) & 0xFu, (fmt >> 24) & 0xFu) * bpp;
+        addr = base + swizzle_offset(x, y, z, uint(findMSB(s.x)), uint(findMSB(s.y)), uint(findMSB(s.z))) * bpp;
     }
     uint v = bpp == 4u ? ram_read32(addr) : bpp == 2u ? ram_read16(addr) : ram_read8(addr);
     switch (cf) {
@@ -155,6 +184,10 @@ vec4 texel(uint t, uint x, uint y, uint w, uint h) {
         return vec4(vec3(float(v & 0xFFu)), float(v >> 8)) / 255.0;
     case 0x3Au: case 0x3Fu:                                    // A8B8G8R8
         return vec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24) / 255.0;
+    case 0x0Bu: {                                              // P8: A8R8G8B8 palette
+        uint e = ram_read32(g_tex.palette + v * 4u);
+        return vec4((e >> 16) & 0xFFu, (e >> 8) & 0xFFu, e & 0xFFu, e >> 24) / 255.0;
+    }
     default:                                                   // A8R8G8B8 and the rest
         return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24) / 255.0;
     }
@@ -171,50 +204,130 @@ int address(int c, int size, uint mode) {
     return clamp(c, 0, size - 1);
 }
 
-vec4 sample_stage(uint t, vec4 tc) {
-    uint fmt = ds(g_draw, DS_TEX_FORMAT + t);
-    uint cf = (fmt >> 8) & 0xFFu;
-    uint w, h;
-    vec2 uv = tc.xy;
-    if (tc.w != 0.0 && tc.w != 1.0) uv /= tc.w;
-    if (is_linear(cf)) {
-        uint rect = ds(g_draw, DS_TEX_IMAGE_RECT + t);
-        w = max(rect >> 16, 1u);
-        h = max(rect & 0xFFFFu, 1u);
-        uv /= vec2(w, h);        // linear textures are addressed in texels
-    } else {
-        w = 1u << ((fmt >> 20) & 0xFu);
-        h = 1u << ((fmt >> 24) & 0xFu);
-    }
-    uint addr_mode = dext(g_draw, EXT_TEX_ADDRESS + t);
-    uint mu = addr_mode & 0xFu, mv = (addr_mode >> 8) & 0xFu;
-    // SET_TEXTURE_FILTER [27:24] magnification: 1 = nearest, 2 = linear.
-    uint filt = ds(g_draw, DS_TEX_FILTER + t);
-    bool linear = ((filt >> 24) & 0xFu) != 1u;
-    vec2 p = uv * vec2(w, h);
+// One level, point or (bi/tri)linear: `p` in the level's texel units.
+vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
+    uvec3 s = max(g_tex.size >> level, uvec3(1u));
+    uint base = level_base(face, level);
+    ivec3 is = ivec3(s);
+    bool vol = g_tex.dims == 3u;
     if (!linear) {
-        ivec2 i = ivec2(floor(p));
-        return texel(t, uint(address(i.x, int(w), mu)), uint(address(i.y, int(h), mv)), w, h);
+        ivec3 i = ivec3(floor(p));
+        return texel(base, uint(address(i.x, is.x, modes.x)), uint(address(i.y, is.y, modes.y)),
+                     vol ? uint(address(i.z, is.z, modes.z)) : 0u, s);
     }
-    vec2 q = p - 0.5;
-    ivec2 i0 = ivec2(floor(q));
-    vec2 f = q - vec2(i0);
-    uint x0 = uint(address(i0.x, int(w), mu)), x1 = uint(address(i0.x + 1, int(w), mu));
-    uint y0 = uint(address(i0.y, int(h), mv)), y1 = uint(address(i0.y + 1, int(h), mv));
-    vec4 a = mix(texel(t, x0, y0, w, h), texel(t, x1, y0, w, h), f.x);
-    vec4 b = mix(texel(t, x0, y1, w, h), texel(t, x1, y1, w, h), f.x);
-    return mix(a, b, f.y);
+    vec3 q = p - 0.5;
+    ivec3 i0 = ivec3(floor(q));
+    vec3 f = q - vec3(i0);
+    uint x0 = uint(address(i0.x, is.x, modes.x)), x1 = uint(address(i0.x + 1, is.x, modes.x));
+    uint y0 = uint(address(i0.y, is.y, modes.y)), y1 = uint(address(i0.y + 1, is.y, modes.y));
+    uint z0 = vol ? uint(address(i0.z, is.z, modes.z)) : 0u;
+    vec4 r = mix(mix(texel(base, x0, y0, z0, s), texel(base, x1, y0, z0, s), f.x),
+                 mix(texel(base, x0, y1, z0, s), texel(base, x1, y1, z0, s), f.x), f.y);
+    if (vol && s.z > 1u) {
+        uint z1 = uint(address(i0.z + 1, is.z, modes.z));
+        vec4 r1 = mix(mix(texel(base, x0, y0, z1, s), texel(base, x1, y0, z1, s), f.x),
+                      mix(texel(base, x0, y1, z1, s), texel(base, x1, y1, z1, s), f.x), f.y);
+        r = mix(r, r1, f.z);
+    }
+    return r;
+}
+
+// Cube map face (+X, -X, +Y, -Y, +Z, -Z) and its [0, 1] coordinates for a
+// direction (the GL / D3D convention).
+uint cube_face(vec3 r, out vec2 st) {
+    vec3 a = abs(r);
+    uint face;
+    float sc, tc, ma;
+    if (a.x >= a.y && a.x >= a.z) {
+        face = r.x >= 0.0 ? 0u : 1u; ma = a.x;
+        sc = r.x >= 0.0 ? -r.z : r.z; tc = -r.y;
+    } else if (a.y >= a.z) {
+        face = r.y >= 0.0 ? 2u : 3u; ma = a.y;
+        sc = r.x; tc = r.y >= 0.0 ? r.z : -r.z;
+    } else {
+        face = r.z >= 0.0 ? 4u : 5u; ma = a.z;
+        sc = r.z >= 0.0 ? r.x : -r.x; tc = -r.y;
+    }
+    ma = max(ma, 1e-30);
+    st = vec2(sc, tc) / ma * 0.5 + 0.5;
+    return face;
+}
+
+// Stage t's texture at coordinates `tc` for the stage mode (1 = 2D
+// projective, 2 = 3D projective, 3 = cube).  Mipmap level from the screen
+// space derivatives, SET_TEXTURE_FILTER's LOD bias [12:0] (s4.8) and
+// CONTROL0's LOD clamps (MAX [17:6], MIN [29:18], 4.8).
+vec4 sample_stage(uint t, vec4 tc, uint mode) {
+    uint fmt = ds(g_draw, DS_TEX_FORMAT + t);
+    g_tex.cf = (fmt >> 8) & 0xFFu;
+    g_tex.bpp = bytes_per_texel(g_tex.cf);
+    g_tex.base = ds(g_draw, DS_TEX_OFFSET + t);
+    g_tex.dims = (fmt >> 4) & 0xFu;
+    g_tex.cube = (fmt & 4u) != 0u;
+    g_tex.lin = is_linear(g_tex.cf);
+    g_tex.dxt = g_tex.cf == 0x0Cu || g_tex.cf == 0x0Eu || g_tex.cf == 0x0Fu;
+    g_tex.levels = g_tex.lin ? 1u : max((fmt >> 16) & 0xFu, 1u);
+    g_tex.pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
+    g_tex.palette = dext(g_draw, EXT_TEX_PALETTE + t) & ~63u;
+
+    vec3 uvw;
+    uint face = 0u;
+    if (mode == 3u) {
+        vec2 st;
+        face = cube_face(tc.xyz, st);
+        uvw = vec3(st, 0.0);
+    } else {
+        uvw = tc.xyz;
+        if (tc.w != 0.0 && tc.w != 1.0) uvw /= tc.w;
+    }
+    if (g_tex.lin) {
+        uint rect = ds(g_draw, DS_TEX_IMAGE_RECT + t);
+        g_tex.size = uvec3(max(rect >> 16, 1u), max(rect & 0xFFFFu, 1u), 1u);
+        uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
+    } else {
+        g_tex.size = uvec3(1u << ((fmt >> 20) & 0xFu), 1u << ((fmt >> 24) & 0xFu),
+                           g_tex.dims == 3u ? 1u << (fmt >> 28) : 1u);
+    }
+    uint am = dext(g_draw, EXT_TEX_ADDRESS + t);
+    uvec3 modes = mode == 3u ? uvec3(3u) : uvec3(am & 0xFu, (am >> 8) & 0xFu, (am >> 16) & 0xFu);
+
+    vec3 p0 = uvw * vec3(g_tex.size);
+    vec3 dx = dFdx(p0), dy = dFdy(p0);
+    if (g_tex.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
+    float rho = max(length(dx), length(dy));
+    uint filt = ds(g_draw, DS_TEX_FILTER + t);
+    uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
+    float bias = float(int(filt << 19) >> 19) / 256.0;
+    float lod = (rho > 0.0 ? log2(rho) : -32.0) + bias;
+    uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    if (lod <= 0.0 || minf <= 2u || minf == 7u) {
+        bool linear = lod <= 0.0 ? magf != 1u : minf != 1u;
+        return sample_level(face, 0u, p0, linear, modes);
+    }
+    float max_lod = min(float((c0 >> 6) & 0xFFFu) / 256.0, float(g_tex.levels - 1u));
+    float min_lod = float((c0 >> 18) & 0xFFFu) / 256.0;
+    lod = clamp(lod, min(min_lod, max_lod), max_lod);
+    bool linear = minf == 4u || minf == 6u;
+    if (minf <= 4u) {                                   // *_MIPMAP_NEAREST
+        uint l = uint(floor(lod + 0.5));
+        return sample_level(face, l, p0 / float(1u << l), linear, modes);
+    }
+    uint l0 = uint(floor(lod)), l1 = min(l0 + 1u, g_tex.levels - 1u);
+    vec4 a = sample_level(face, l0, p0 / float(1u << l0), linear, modes);
+    vec4 b = sample_level(face, l1, p0 / float(1u << l1), linear, modes);
+    return mix(a, b, fract(lod));
 }
 
 // Texture stage t: SET_SHADER_STAGE_PROGRAM selects the stage mode (0 =
-// none, 1 = 2D projective, 2 = 3D, 3 = cube, 4 = pass-through, others:
-// dependent reads, not supported yet → 2D); CONTROL0 bit 30 enables it.
+// none, 1 = 2D projective, 2 = 3D projective, 3 = cube, 4 = pass-through,
+// others: dependent reads, not supported yet → 2D); CONTROL0 bit 30
+// enables it.
 vec4 texture_stage(uint t, vec4 tc) {
     uint mode = (dext(g_draw, EXT_SHADER_STAGES) >> (t * 5u)) & 0x1Fu;
     if (mode == 0u) return vec4(0.0);
     if (mode == 4u) return clamp(tc, 0.0, 1.0);
     if ((ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) == 0u) return vec4(0.0);
-    return sample_stage(t, tc);
+    return sample_stage(t, tc, mode == 2u || mode == 3u ? mode : 1u);
 }
 
 // ===================== Register combiners ==================================
