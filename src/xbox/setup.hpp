@@ -94,6 +94,41 @@ inline void hw_commit_device_events(void* user) {
     static_cast<XboxHardware*>(user)->commit_device_events();
 }
 
+// HLE kernel time from the device clock: KeTickCount about once a millisecond,
+// and KeInterruptTime / KeSystemTime with it.
+inline void hw_tick_kernel_time(XboxHardware* hw) {
+    // Increment KeTickCount approximately every ~1ms.
+    // Each tick callback fires once per tick_period instructions (1024).
+    // ~733 MHz / 1024 ≈ 716K ticks/s → 716 ticks per ms.
+    // Only HLE has a KeTickCount to maintain (the address of its kernel data
+    // export, which the XBE loader places after the image); with a real
+    // kernel the guest keeps time itself.
+    if (hw->ram && hw->ke_tick_addr && ++hw->tick_accum >= 716) {
+        hw->tick_accum = 0;
+        uint32_t tick = 0;
+        memcpy(&tick, hw->ram + hw->ke_tick_addr, 4);
+        ++tick;
+        memcpy(hw->ram + hw->ke_tick_addr, &tick, 4);
+        // KeInterruptTime (since boot) and KeSystemTime (boot time + that),
+        // in 100 ns units, from the device clock.  KSYSTEM_TIME is
+        // {LowPart, High1Time, High2Time}: High2Time first, High1Time last,
+        // so a reader that finds High1Time == High2Time read a whole value.
+        const uint64_t t = hw->device_time;
+        const uint64_t since_boot = (t / DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
+                                    (t % DEVICE_TICKS_PER_SECOND) * 10'000'000ull / DEVICE_TICKS_PER_SECOND;
+        auto put_time = [&](uint32_t addr, uint64_t v) {
+            if (!addr || addr + 12 > hw->ram_size) return;
+            const uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+            memcpy(hw->ram + addr + 8, &hi, 4);
+            memcpy(hw->ram + addr + 0, &lo, 4);
+            memcpy(hw->ram + addr + 4, &hi, 4);
+        };
+        put_time(hw->ke_interrupt_time_addr, since_boot);
+        put_time(hw->ke_system_time_addr, hw->ke_boot_system_time + since_boot);
+    }
+
+}
+
 inline void hw_tick_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     // Advance the device clock; what is now due becomes visible first.
@@ -236,35 +271,7 @@ inline void hw_tick_callback(void* user) {
         hw->nv2a.tick_fifo(hw->ram, hw->ram_size);
     }
 
-    // Increment KeTickCount approximately every ~1ms.
-    // Each tick callback fires once per tick_period instructions (1024).
-    // ~733 MHz / 1024 ≈ 716K ticks/s → 716 ticks per ms.
-    // Only HLE has a KeTickCount to maintain (the address of its kernel data
-    // export, which the XBE loader places after the image); with a real
-    // kernel the guest keeps time itself.
-    if (hw->ram && hw->ke_tick_addr && ++hw->tick_accum >= 716) {
-        hw->tick_accum = 0;
-        uint32_t tick = 0;
-        memcpy(&tick, hw->ram + hw->ke_tick_addr, 4);
-        ++tick;
-        memcpy(hw->ram + hw->ke_tick_addr, &tick, 4);
-        // KeInterruptTime (since boot) and KeSystemTime (boot time + that),
-        // in 100 ns units, from the device clock.  KSYSTEM_TIME is
-        // {LowPart, High1Time, High2Time}: High2Time first, High1Time last,
-        // so a reader that finds High1Time == High2Time read a whole value.
-        const uint64_t t = hw->device_time;
-        const uint64_t since_boot = (t / DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
-                                    (t % DEVICE_TICKS_PER_SECOND) * 10'000'000ull / DEVICE_TICKS_PER_SECOND;
-        auto put_time = [&](uint32_t addr, uint64_t v) {
-            if (!addr || addr + 12 > hw->ram_size) return;
-            const uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
-            memcpy(hw->ram + addr + 8, &hi, 4);
-            memcpy(hw->ram + addr + 0, &lo, 4);
-            memcpy(hw->ram + addr + 4, &hi, 4);
-        };
-        put_time(hw->ke_interrupt_time_addr, since_boot);
-        put_time(hw->ke_system_time_addr, hw->ke_boot_system_time + since_boot);
-    }
+    hw_tick_kernel_time(hw);
 
     // Advance ACPI PM Timer (~3.58 ticks per µs callback).
     hw->acpi.tick();
@@ -278,14 +285,22 @@ inline void hw_tick_callback(void* user) {
 // NV2A interrupts that the guest is actively trying to acknowledge.
 inline void hw_tick_burst_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
+    // Time spent spinning is time on hardware: the device clock, the
+    // device events due by then, APU frames and kernel time advance as in
+    // hw_tick_callback.  Only VBLANKs are not re-asserted.
+    ++hw->device_time;
+    hw->commit_device_events();
     hw->pit.tick();
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
     hw->usb0.tick_frame();
     hw->usb1.tick_frame();
+    apu_device_tick(hw->apu, hw->device_time);
     if (hw->cmos.tick()) {
         hw->pic.raise_irq(8);
     }
+    hw_tick_kernel_time(hw);
     hw->acpi.tick();
+    hw->commit_device_events();
 }
 
 // NV2A IRQ callback: assert/deassert PIC IRQ 3 (PCI INTA# routing on Xbox).
