@@ -1039,57 +1039,83 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // controllers (levels 1 and 9; XAPI's USB stack) and the AC'97
     // controller (level 6; DirectSound's output buffer service).  The ISR runs on the
     // current thread's stack, like a DPC, and queues its DPC for the loop
-    // below.
-    {
-        auto call_isr = [&](uint32_t level) {
-            auto it = sys.hle_heap.isrs.find(level);
-            if (it == sys.hle_heap.isrs.end()) return;
-            uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-            auto push = [&](uint32_t v) {
-                esp -= 4;
-                if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
-            };
-            push(it->second.context);
-            push(it->second.object);
-            push(xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN));  // ends the run
-            sys.exec->ctx.gp[GP_ESP] = esp;
-            sys.exec->ctx.halted = false;
-            sys.exec->ctx.stop_reason = StopReason::none;
-            sys.exec->run(it->second.routine, max_steps);
+    // below.  The lines are level triggered: one that a DPC raises or
+    // unmasks again is taken before the thread runs on, as on hardware,
+    // where the interrupt preempts the DPC.  (D3D's DPC acknowledges a
+    // software method trap, the pusher reaches the next one, and the DPC
+    // re-enables the NV2A interrupt; the main thread then reuses push
+    // buffer memory right behind that trap.)
+    auto call_isr = [&](uint32_t level) {
+        auto it = sys.hle_heap.isrs.find(level);
+        if (it == sys.hle_heap.isrs.end()) return;
+        uint32_t esp = sys.exec->ctx.gp[GP_ESP];
+        auto push = [&](uint32_t v) {
+            esp -= 4;
+            if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
         };
-        auto& nv = sys.hw->nv2a;
-        if (nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1))
-            call_isr(3);
-        if (sys.hw->apu.irq_pending())
-            call_isr(5);
-        if (sys.hw->usb0.irq_pending())
-            call_isr(1);
-        if (sys.hw->usb1.irq_pending())
-            call_isr(9);
-        if (sys.hw->ac97.irq_pending())
-            call_isr(6);
-    }
+        push(it->second.context);
+        push(it->second.object);
+        push(xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN));  // ends the run
+        sys.exec->ctx.gp[GP_ESP] = esp;
+        sys.exec->ctx.halted = false;
+        sys.exec->ctx.stop_reason = StopReason::none;
+        sys.exec->run(it->second.routine, max_steps);
+    };
+    auto line_pending = [&](uint32_t level) {
+        switch (level) {
+        case 3: {
+            const auto& nv = sys.hw->nv2a;
+            return nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1) != 0;
+        }
+        case 5: return sys.hw->apu.irq_pending();
+        case 1: return sys.hw->usb0.irq_pending();
+        case 9: return sys.hw->usb1.irq_pending();
+        case 6: return sys.hw->ac97.irq_pending();
+        default: return false;
+        }
+    };
+    // The first delivery takes every pending line; later ones only a line
+    // that was not still pending when its ISR last returned (an ISR that
+    // leaves its line asserted is not called again in this step).
+    struct Line { uint32_t level; bool after_isr; };
+    Line lines[] = {{3, false}, {5, false}, {1, false}, {9, false}, {6, false}};
+    auto deliver = [&](bool first) {
+        bool any = false;
+        for (Line& l : lines) {
+            if (!line_pending(l.level)) { l.after_isr = false; continue; }
+            if (!first && l.after_isr) continue;
+            call_isr(l.level);
+            l.after_isr = line_pending(l.level);
+            any = true;
+        }
+        return any;
+    };
+    deliver(true);
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
     xbe::hle_fire_timers(sys.hle_heap, sys.exec->ram, sys.exec->ram_size, xbe::XBOX_BOOT_SYSTEM_TIME);
 
-    // --- Fire pending DPCs (run on current thread's stack) ---
-    while (!sys.hle_heap.pending_dpcs.empty()) {
-        xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
-        sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
+    // --- Fire pending DPCs (run on current thread's stack), then the
+    // interrupts they raised or unmasked, and so on (bounded) ---
+    for (int round = 0; round < 8; ++round) {
+        while (!sys.hle_heap.pending_dpcs.empty()) {
+            xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
+            sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
 
-        uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.context, 4);
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
-        uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
-        esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &sentinel, 4);
-        sys.exec->ctx.gp[GP_ESP] = esp;
+            uint32_t esp = sys.exec->ctx.gp[GP_ESP];
+            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
+            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
+            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.context, 4);
+            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
+            uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
+            esp -= 4; if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &sentinel, 4);
+            sys.exec->ctx.gp[GP_ESP] = esp;
 
-        sys.exec->ctx.halted = false;
-        sys.exec->ctx.stop_reason = StopReason::none;
-        sys.exec->run(dpc.routine, max_steps);
+            sys.exec->ctx.halted = false;
+            sys.exec->ctx.stop_reason = StopReason::none;
+            sys.exec->run(dpc.routine, max_steps);
+        }
+        if (!deliver(false)) break;
     }
 
     // --- Wire PRAMIN if needed ---
