@@ -16,6 +16,13 @@
 ;   8.  CALL/RETURN: subroutine dispatches method, GET resumes after CALL
 ;   9.  CALL count incremented
 ;  10.  Cumulative methods correct after CALL/RETURN
+;  11.  Software method: Kelvin NO_OPERATION with a parameter raises the
+;       PGRAPH ERROR interrupt (TRAPPED_ADDR/DATA_LOW, NSOURCE, PMC bit 12)
+;       and stalls the pusher right behind it, until the interrupt is
+;       cleared and PGRAPH FIFO access is on; then the run resumes.
+;  15.  Flip counters (SET_FLIP_READ/WRITE/MODULO, FLIP_INCREMENT_WRITE) in
+;       NV_PGRAPH_SURFACE; FLIP_STALL waits while READ_3D == WRITE_3D until
+;       INCREMENT advances READ_3D.
 ; ===========================================================================
 
 %include "harness.inc"
@@ -29,6 +36,16 @@ CACHE1_PUSH0      equ NV2A + 0x003200
 CACHE1_DMA_PUSH   equ NV2A + 0x003220
 CACHE1_DMA_PUT    equ NV2A + 0x003240
 CACHE1_DMA_GET    equ NV2A + 0x003244
+
+PMC_INTR_0        equ NV2A + 0x000100
+PGRAPH_INTR       equ NV2A + 0x400100
+PGRAPH_NSOURCE    equ NV2A + 0x400108
+PGRAPH_INTR_EN    equ NV2A + 0x400140
+PGRAPH_TRAP_ADDR  equ NV2A + 0x400704
+PGRAPH_TRAP_DATA  equ NV2A + 0x400708
+PGRAPH_SURFACE    equ NV2A + 0x400710
+PGRAPH_INCREMENT  equ NV2A + 0x40071C
+PGRAPH_FIFO       equ NV2A + 0x400720
 
 ; Emulator extension: PFIFO stats
 FIFO_METHODS      equ NV2A + 0x003F00
@@ -54,10 +71,10 @@ PB_BASE equ 0x00060000
 ; Write push buffer commands into RAM at PB_BASE.
 ; ===========================================================================
 
-    ; --- Command 0: INCREASING method 0x100, subchannel 0, count=1 ---
+    ; --- Command 0: INCREASING method 0x108 (nothing handles it), subchannel 0, count=1 ---
     ; Header (1 dword) + data (1 dword) = 2 dwords total
-    mov dword [PB_BASE +  0], PB_HDR_INC(0x100, 0, 1)
-    mov dword [PB_BASE +  4], 0xDEADBEEF       ; data for method 0x100
+    mov dword [PB_BASE +  0], PB_HDR_INC(0x108, 0, 1)
+    mov dword [PB_BASE +  4], 0xDEADBEEF       ; data for method 0x108
 
     ; --- Command 1: INCREASING method 0x200, subchannel 1, count=3 ---
     ; Header (1 dword) + data (3 dwords) = 4 dwords total
@@ -213,5 +230,152 @@ PB_BASE equ 0x00060000
     ; Phase 3: CALL hdr(1) + subr hdr(1) + subr data(1) + RETURN(1) + main hdr(1) + main data(1) = 6
     mov eax, [FIFO_DWORDS]
     ASSERT_EQ eax, 19
+
+
+    ; -----------------------------------------------------------------------
+    ; Phase 4: software method trap.
+    ;   +0x500: INC 0x100 count 2: NO_OPERATION(5), NOTIFY(0)
+    ;   +0x50C: INC 0x108 count 1
+    ;   +0x514: <end>
+    ; -----------------------------------------------------------------------
+    mov dword [PB_BASE + 0x500], PB_HDR_INC(0x100, 0, 2)
+    mov dword [PB_BASE + 0x504], 5
+    mov dword [PB_BASE + 0x508], 0
+    mov dword [PB_BASE + 0x50C], PB_HDR_INC(0x108, 0, 1)
+    mov dword [PB_BASE + 0x510], 1
+
+    mov dword [PGRAPH_INTR_EN], 0x00100000   ; ERROR enabled (PMC_INTR_0 shows it)
+    mov dword [CACHE1_DMA_PUSH], 0
+    mov dword [CACHE1_DMA_GET], PB_BASE + 0x500
+    mov dword [CACHE1_DMA_PUT], PB_BASE + 0x514
+    mov dword [CACHE1_DMA_PUSH], 1
+
+    ; Spin until GET stops behind the NO_OPERATION's parameter.
+    mov ecx, 400000
+.spin4:
+    mov eax, [CACHE1_DMA_GET]
+    cmp eax, PB_BASE + 0x508
+    je .done4
+    dec ecx
+    jnz .spin4
+    mov eax, 0xFC
+    hlt
+.done4:
+    ; === 11. The trap ===
+    mov eax, [PGRAPH_INTR]
+    and eax, 0x00100000
+    ASSERT_EQ eax, 0x00100000
+    mov eax, [PMC_INTR_0]
+    and eax, 0x00001000
+    ASSERT_EQ eax, 0x00001000
+    mov eax, [PGRAPH_TRAP_ADDR]
+    and eax, 0x0007FFFC                 ; method | subchannel
+    ASSERT_EQ eax, 0x00000100
+    mov eax, [PGRAPH_TRAP_DATA]
+    ASSERT_EQ eax, 5
+    mov eax, [PGRAPH_NSOURCE]
+    ASSERT_EQ eax, 1
+
+    ; === 12. Stalled while the interrupt is pending ... ===
+    mov ecx, 20000
+.stall1:
+    dec ecx
+    jnz .stall1
+    mov eax, [CACHE1_DMA_GET]
+    ASSERT_EQ eax, PB_BASE + 0x508
+
+    ; === 13. ... and while FIFO access is off ===
+    mov dword [PGRAPH_FIFO], 0
+    mov dword [PGRAPH_INTR], 0x00100000 ; acknowledge (write 1 to clear)
+    mov eax, [PMC_INTR_0]
+    and eax, 0x00001000
+    ASSERT_EQ eax, 0
+    mov ecx, 20000
+.stall2:
+    dec ecx
+    jnz .stall2
+    mov eax, [CACHE1_DMA_GET]
+    ASSERT_EQ eax, PB_BASE + 0x508
+
+    ; === 14. FIFO access back on: the run resumes and the pusher drains ===
+    mov dword [PGRAPH_FIFO], 1
+    mov ecx, 400000
+.spin5:
+    mov eax, [CACHE1_DMA_GET]
+    cmp eax, PB_BASE + 0x514
+    je .done5
+    dec ecx
+    jnz .spin5
+    mov eax, 0xFB
+    hlt
+.done5:
+    ; Methods: 9 + NO_OPERATION + NOTIFY + 0x108 = 12
+    mov eax, [FIFO_METHODS]
+    ASSERT_EQ eax, 12
+    mov eax, [PGRAPH_INTR]
+    and eax, 0x00100000
+    ASSERT_EQ eax, 0                    ; no second trap
+
+
+    ; -----------------------------------------------------------------------
+    ; Phase 5: flip counters and FLIP_STALL.
+    ;   +0x600: INC 0x120 count 4: FLIP_READ 1, FLIP_WRITE 1, FLIP_MODULO 2,
+    ;           FLIP_INCREMENT_WRITE  -> READ 1, WRITE 0, MODULO 2
+    ;   +0x614: INC 0x12C count 1: FLIP_INCREMENT_WRITE -> WRITE 1
+    ;   +0x61C: INC 0x130 count 1: FLIP_STALL (READ == WRITE: waits)
+    ;   +0x624: <end>
+    ; -----------------------------------------------------------------------
+    mov dword [PB_BASE + 0x600], PB_HDR_INC(0x120, 0, 4)
+    mov dword [PB_BASE + 0x604], 1
+    mov dword [PB_BASE + 0x608], 1
+    mov dword [PB_BASE + 0x60C], 2
+    mov dword [PB_BASE + 0x610], 0
+    mov dword [PB_BASE + 0x614], PB_HDR_INC(0x12C, 0, 1)
+    mov dword [PB_BASE + 0x618], 0
+    mov dword [PB_BASE + 0x61C], PB_HDR_INC(0x130, 0, 1)
+    mov dword [PB_BASE + 0x620], 0
+
+    mov dword [CACHE1_DMA_PUSH], 0
+    mov dword [CACHE1_DMA_GET], PB_BASE + 0x600
+    mov dword [CACHE1_DMA_PUT], PB_BASE + 0x624
+    mov dword [CACHE1_DMA_PUSH], 1
+
+    ; Spin until GET stops in front of FLIP_STALL's parameter.
+    mov ecx, 400000
+.spin6:
+    mov eax, [CACHE1_DMA_GET]
+    cmp eax, PB_BASE + 0x620
+    je .done6
+    dec ecx
+    jnz .spin6
+    mov eax, 0xFA
+    hlt
+.done6:
+    ; === 15. READ 1, WRITE 1, MODULO 2; stalled ===
+    mov eax, [PGRAPH_SURFACE]
+    and eax, 0x777
+    ASSERT_EQ eax, 0x211
+    mov ecx, 20000
+.stall3:
+    dec ecx
+    jnz .stall3
+    mov eax, [CACHE1_DMA_GET]
+    ASSERT_EQ eax, PB_BASE + 0x620
+
+    ; The vblank handler advances READ_3D (1 + 1 mod 2 = 0): the stall ends.
+    mov dword [PGRAPH_INCREMENT], 2
+    mov ecx, 400000
+.spin7:
+    mov eax, [CACHE1_DMA_GET]
+    cmp eax, PB_BASE + 0x624
+    je .done7
+    dec ecx
+    jnz .spin7
+    mov eax, 0xF9
+    hlt
+.done7:
+    mov eax, [PGRAPH_SURFACE]
+    and eax, 0x777
+    ASSERT_EQ eax, 0x210
 
     PASS

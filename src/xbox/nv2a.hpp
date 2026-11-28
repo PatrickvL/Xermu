@@ -321,6 +321,9 @@ struct Nv2aState {
     // raised); it resumes once the interrupt is acknowledged and PGRAPH
     // FIFO access is enabled again.
     bool pgraph_trap_pending = false;
+    // tick_fifo stopped inside a method run (at a software method trap):
+    // the rest of the run, resumed after the trap.
+    struct FifoRun { uint32_t get = 0, method = 0, subchan = 0, left = 0; bool increasing = false; } fifo_run;
 
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
@@ -558,6 +561,24 @@ struct Nv2aState {
             return false;
         }
         switch (method) {
+        // Flip counters: NV_PGRAPH_SURFACE READ_3D [2:0], WRITE_3D [6:4],
+        // MODULO_3D [10:8] (the CPU's vblank handler advances READ_3D;
+        // FLIP_STALL is tick_fifo's).
+        case 0x048:  // SET_FLIP_READ (0x0120)
+        case 0x049:  // SET_FLIP_WRITE (0x0124)
+        case 0x04A: {  // SET_FLIP_MODULO (0x0128)
+            const uint32_t shift = (method - 0x048) * 4;
+            uint32_t& surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
+            surf = (surf & ~(7u << shift)) | ((param & 7u) << shift);
+            return false;
+        }
+        case 0x04B: {  // FLIP_INCREMENT_WRITE (0x012C)
+            uint32_t& surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
+            const uint32_t modulo = (surf >> 8) & 7u;
+            const uint32_t w = modulo ? (((surf >> 4) & 7u) + 1u) % modulo : 0u;
+            surf = (surf & ~0x70u) | (w << 4);
+            return false;
+        }
         case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
             semaphore_ctx = param;
             return false;
@@ -599,6 +620,15 @@ struct Nv2aState {
         auto& subr     = pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
 
         if (gpu_pusher) return;   // the GPU parser consumes the push buffer
+        // A software method trap stalls the pusher until the CPU has
+        // handled the PGRAPH interrupt and given FIFO access back (as the
+        // GPU pusher, run_gpu_pusher).
+        if (pgraph_trap_pending) {
+            if ((pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
+                !(pgraph_regs[pgraph_ctl::FIFO / 4] & 1))
+                return;
+            pgraph_trap_pending = false;
+        }
         if (!(dma_push & pfifo::DMA_PUSH_ENABLE)) return;
         if (!(push0 & 1)) return;
         // Initialize fifo_get from dma_get once push is first enabled with data
@@ -615,6 +645,76 @@ struct Nv2aState {
         uint32_t put = dma_put;
         uint32_t consumed = 0;
 
+        // Dispatch the parameter dwords of a method run at GET, up to
+        // `count`: increasing methods advance by one register per dword,
+        // non-increasing ones repeat.  A method no case handles does
+        // nothing for any parameter: the rest of a non-increasing run
+        // (inline vertex data, ARRAY_ELEMENT16 indices...) is skipped, not
+        // dispatched dword by dword.  Kelvin NO_OPERATION (0x0100) with a
+        // parameter is a software method: it raises the PGRAPH ERROR interrupt
+        // (TRAPPED_ADDR/DATA, NSOURCE = NOTIFICATION) and the pusher stops
+        // behind it, the rest of the run kept in fifo_run; FLIP_STALL keeps
+        // it (and the pusher) in front of itself.  Returns 0 to go on, 1 to
+        // stop after the run (a fence), 2 trapped or stalled.
+        auto run_methods = [&](uint32_t method, uint32_t subchan, uint32_t count, bool increasing) -> int {
+            const uint32_t skip = count * 4;
+            bool stop = false, skipping = false;
+            for (uint32_t i = 0; i < count; ++i) {
+                uint32_t param;
+                memcpy(&param, ram + dma_base + get + i * 4, 4);
+                const uint32_t m = increasing ? method + i : method;
+                const uint32_t cls = subchan_class[subchan];
+                const bool kelvin = cls == 0 || cls == 0x97;
+                // FLIP_STALL (0x0130) waits, before it runs, until the
+                // vblank handler has advanced READ_3D past WRITE_3D.
+                if (kelvin && m == 0x130 / 4) {
+                    const uint32_t surf = pgraph_regs[pgraph_ctl::SURFACE / 4];
+                    if ((surf & 7u) == ((surf >> 4) & 7u)) {
+                        get += i * 4;
+                        consumed += i;
+                        diag_methods += i;
+                        fifo_run = {get, m, subchan, count - i, increasing};
+                        return 2;
+                    }
+                }
+                bool inert = false;
+                if (!skipping && fifo_method(ram, ram_size_bytes, subchan, m, param, &inert))
+                    stop = true;
+                if (inert && !increasing) {
+                    // (NO_OPERATION and FLIP_STALL still act per dword.)
+                    if (!(kelvin && (m == 0x100 / 4 || m == 0x130 / 4))) break;
+                    skipping = true;
+                }
+                if (kelvin && m == 0x100 / 4 && param != 0) {
+                    const uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
+                    pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = ((m * 4) & 0x1FFC) | (subchan << 16) | (channel << 20);
+                    pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = param;
+                    pgraph_regs[pgraph_ctl::NSOURCE / 4] = 1;
+                    pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
+                    pgraph_trap_pending = true;
+                    update_irq();
+                    get += (i + 1) * 4;
+                    fifo_run = {get, increasing ? m + 1 : m, subchan, count - i - 1, increasing};
+                    consumed += i + 1;
+                    diag_methods += i + 1;
+                    return 2;
+                }
+            }
+            get += skip;
+            consumed += count;
+            diag_methods += count;
+            return stop ? 1 : 0;
+        };
+
+        // The rest of a run a trap interrupted (unless GET was moved since).
+        if (fifo_run.left && fifo_run.get != get) fifo_run = {};
+        if (fifo_run.left) {
+            const FifoRun r = fifo_run;
+            fifo_run = {};
+            if (dma_base + get + r.left * 4 <= ram_size_bytes &&
+                run_methods(r.method, r.subchan, r.left, r.increasing) != 0)
+                goto fifo_done;
+        }
 
         while (get != put && consumed < MAX_DWORDS_PER_TICK) {
             uint32_t phys = dma_base + get;
@@ -690,33 +790,11 @@ struct Nv2aState {
                     }
                 }
 
-                // Dispatch every dword: increasing methods advance by one
-                // register per dword, non-increasing ones repeat.
-                // A method no case handles does nothing for any parameter:
-                // the rest of a non-increasing run (inline vertex data,
-                // ARRAY_ELEMENT16 indices...) is skipped, not dispatched
-                // dword by dword.
-                bool stop = false;
-                for (uint32_t i = 0; i < count; ++i) {
-                    uint32_t param;
-                    memcpy(&param, ram + dma_base + get + i * 4, 4);
-                    uint32_t m = masked == 0 ? method + i : method;
-                    bool inert = false;
-                    if (fifo_method(ram, ram_size_bytes, subchan, m, param, &inert))
-                        stop = true;
-                    if (inert && masked != 0) break;
-                }
-                if (stop) {
-                    // Stop after a fence so the guest can poll it before
-                    // the next epoch is processed.
-                    get += skip;
-                    consumed += count;
+                // A fence stops the pusher after its run, so the guest can
+                // poll it before the next epoch is processed; a trap right
+                // behind the software method.
+                if (run_methods(method, subchan, count, masked == 0) != 0)
                     goto fifo_done;
-                }
-
-                get += skip;
-                consumed += count;
-                diag_methods += count;
             }
             // else: unknown command, skip header only
         }
