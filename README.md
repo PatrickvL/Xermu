@@ -329,6 +329,13 @@ cpu.set_registers(r);
 cpu.run();
 ```
 
+[examples/hello_cpu.cpp](examples/hello_cpu.cpp) is a complete small machine
+(a console port, an MMIO timer with an interrupt, a guest that prints, sleeps
+in HLT and takes interrupts); it builds with `XERMU_BUILD_EXAMPLES` (on for a
+top-level build) and runs as the `example_hello` test.  `request_exit()` and
+`load()` may be called from other threads while `run()` executes; everything
+else belongs to the thread that calls `run()`.
+
 For emulators written against lib86cpu (such as nxbx), the `xermu_lib86cpu`
 library offers lib86cpu's API on top of the core: put
 `include/lib86cpu-compat` on the include path instead of lib86cpu's

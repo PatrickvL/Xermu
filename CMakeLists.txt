@@ -27,6 +27,7 @@ FetchContent_MakeAvailable(zydis)
 # the xermu_cpu library), the frontend and the tests default to off.
 option(XERMU_BUILD_FRONTEND "Build the xermu frontend (SDL3, ImGui, Vulkan, shaders)" ${PROJECT_IS_TOP_LEVEL})
 option(XERMU_BUILD_TESTS    "Build and register the tests" ${PROJECT_IS_TOP_LEVEL})
+option(XERMU_BUILD_EXAMPLES "Build the examples of the public CPU interface" ${PROJECT_IS_TOP_LEVEL})
 
 if(XERMU_BUILD_TESTS)
     enable_testing()
@@ -244,6 +245,17 @@ else()
 endif()
 
 if(XERMU_BUILD_TESTS)
+
+# ---------------------------------------------------------------------------
+# Examples of the public interface (examples/); run as tests when enabled.
+# ---------------------------------------------------------------------------
+if(XERMU_BUILD_EXAMPLES)
+    add_executable(xermu_example_hello examples/hello_cpu.cpp)
+    target_link_libraries(xermu_example_hello PRIVATE xermu_cpu)
+    if(XERMU_BUILD_TESTS)
+        add_test(NAME example_hello COMMAND xermu_example_hello)
+    endif()
+endif()
 
 # ---------------------------------------------------------------------------
 # Test: basic inline tests (formerly main.cpp — byte-array self-tests)

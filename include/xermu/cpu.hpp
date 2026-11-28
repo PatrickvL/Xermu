@@ -12,7 +12,9 @@
 // can be bound to C code or to C++ objects alike.  Access sizes are 1, 2 or
 // 4 bytes.
 //
-// A Cpu is not thread-safe, except for request_exit(): run() and every other
+// A Cpu is not thread-safe, except for request_exit() and load(), which may
+// be called from any thread while run() executes (a load over translated
+// code takes effect at the CPU's next trace boundary): run() and every other
 // member must be called from one thread at a time.  Several Cpu objects can
 // exist in one process.
 // ---------------------------------------------------------------------------
@@ -102,6 +104,7 @@ public:
     size_t   ram_size() const;
 
     // Copy into guest RAM, invalidating any translated code it overwrites.
+    // May be called from another thread while run() executes (e.g. DMA).
     void load(uint32_t phys_addr, const void* src, size_t size);
 
     // Route physical accesses in [base, base + size) to the callbacks.
