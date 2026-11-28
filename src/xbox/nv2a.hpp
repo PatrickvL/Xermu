@@ -611,7 +611,25 @@ struct Nv2aState {
         }
     }
 
+    // Guest RAM as the last tick_fifo saw it (for resume_fifo).
+    const uint8_t* fifo_ram = nullptr;
+    uint32_t fifo_ram_size = 0;
+
+    // The guest released a PGRAPH stall (acknowledged a trap, gave FIFO
+    // access back, advanced the flip read counter): the pusher continues
+    // at once, as on hardware, instead of at the next device tick.  D3D
+    // relies on that: its trap handler acknowledges the swap software
+    // method and the main thread then reuses push buffer memory right
+    // behind it.  (Called on the CPU thread, as tick_fifo is: the
+    // Nv2aThread pusher is not started.  The GPU pusher, run_gpu_pusher,
+    // still resumes at its next kick; it wants the same.)
+    void resume_fifo() {
+        if (!gpu_pusher && fifo_ram) tick_fifo(fifo_ram, fifo_ram_size);
+    }
+
     void tick_fifo(const uint8_t* ram, uint32_t ram_size_bytes) {
+        fifo_ram = ram;
+        fifo_ram_size = ram_size_bytes;
         auto& dma_push = pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4];
         auto& push0    = pfifo_regs[pfifo::CACHE1_PUSH0 / 4];
         auto& dma_get  = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
@@ -1111,7 +1129,12 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
     // --- PGRAPH control (0x400000) ---
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
-        if (r == pgraph_ctl::INTR) { nv->pgraph_regs[r / 4] &= ~val; nv->update_irq(); return; }
+        if (r == pgraph_ctl::INTR) {
+            nv->pgraph_regs[r / 4] &= ~val;
+            nv->update_irq();
+            if (nv->pgraph_trap_pending) nv->resume_fifo();
+            return;
+        }
         // REF_CNT (0xB10) is read-only — only written via NV097_SET_REFERENCE method
         if (r == 0xB10) return;
         // INCREMENT: the vblank handler advances the flip read counter.
@@ -1121,11 +1144,13 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
                 uint32_t modulo = (s >> 8) & 7;
                 uint32_t read = modulo ? ((s & 7) + 1) % modulo : 0;
                 s = (s & ~7u) | read;
+                nv->resume_fifo();
             }
             return;
         }
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
+        if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo();
         return;
     }
     // --- PCRTC (0x600000) ---
