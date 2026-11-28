@@ -361,7 +361,8 @@ void main() {
     bool mux_msb = (control & 0x100u) != 0u;
 
     for (uint i = 0u; i < 16u; i++) regs[i] = vec4(0.0);
-    regs[3] = vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).rgb, 1.0);  // fog factor: no fog yet
+    // SET_FOG_COLOR is ABGR.
+    regs[3] = vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, clamp(v_fog.x, 0.0, 1.0));
     regs[4] = v_color0;
     regs[5] = v_color1;
     regs[8]  = texture_stage(0u, v_tex0);

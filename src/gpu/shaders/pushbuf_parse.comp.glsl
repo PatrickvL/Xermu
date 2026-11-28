@@ -554,6 +554,8 @@ bool vertex_global(uint method) {
            (method >= 0x0840u && method < 0x0940u) ||           // texgen planes
            method == 0x0294u || method == 0x0298u ||            // light control, colour material
            method == 0x0314u ||                                 // lighting enable
+           (method >= 0x029Cu && method <= 0x02A4u) ||          // fog mode, gen mode, enable
+           (method >= 0x09C0u && method < 0x09E0u) ||           // fog params, plane
            method == 0x0394u || method == 0x0398u;              // clip min / max
 }
 

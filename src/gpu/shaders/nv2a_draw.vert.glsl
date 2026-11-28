@@ -295,6 +295,45 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     return tc;
 }
 
+// ===================== Fog =================================================
+// The fog distance comes from the fixed-function fog generator
+// (SET_FOG_GEN_MODE: 0 = specular alpha, 1 = radial, 2 = planar, 3 = |planar|,
+// 6 = the vertex's fog coordinate) or a vertex program's oFog.x; the fog
+// factor from SET_FOG_MODE with the SET_FOG_PARAMS bias / scale, as xemu.
+
+const uint NV097_SET_FOG_MODE     = 0x029C;
+const uint NV097_SET_FOG_GEN_MODE = 0x02A0;
+const uint NV097_SET_FOG_ENABLE   = 0x02A4;
+const uint NV097_SET_FOG_PARAMS   = 0x09C0;
+const uint NV097_SET_FOG_PLANE    = 0x09D0;
+
+float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) {
+    vec4 ep = eye_position(position);
+    switch (pg_read(NV097_SET_FOG_GEN_MODE)) {
+    case 0u: return specular.a;
+    case 1u: return length(ep.xyz);
+    case 2u: return dot(pg_vec4(NV097_SET_FOG_PLANE), ep);
+    case 3u: return abs(dot(pg_vec4(NV097_SET_FOG_PLANE), ep));
+    default: return fog_coord.x;
+    }
+}
+
+float fog_factor(float d) {
+    float bias = pg_float(NV097_SET_FOG_PARAMS), scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
+    uint mode = pg_read(NV097_SET_FOG_MODE);
+    if (mode >= 0x802u) d = abs(d);             // *_ABS
+    float f;
+    switch (mode) {
+    case 0x0800u: case 0x0802u:                 // EXP
+        f = bias + exp2(d * scale * 16.0) - 1.5; break;
+    case 0x0801u: case 0x0803u:                 // EXP2
+        f = bias + exp2(-d * d * scale * scale * 32.0) - 1.5; break;
+    default:                                    // LINEAR (0x2601), LINEAR_ABS (0x804)
+        f = bias + d * scale - 1.0; break;
+    }
+    return clamp(f, 0.0, 1.0);
+}
+
 // ===================== Vertex program interpreter ==========================
 
 vec4 r_regs[13];   // r0..r11, r12 = oPos alias
@@ -472,7 +511,7 @@ void main() {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
         }
-        o_regs[5] = v_regs[5];   // fog
+        o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
         for (uint t = 0u; t < 4u; t++)   // texture coordinates
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
     }
@@ -496,7 +535,8 @@ void main() {
 
     v_color0 = clamp(o_regs[3], 0.0, 1.0);
     v_color1 = clamp(o_regs[4], 0.0, 1.0);
-    v_fog    = o_regs[5];
+    // Fog factor (the combiners' FOG register alpha); 1 without fog.
+    v_fog    = vec4(pg_read(NV097_SET_FOG_ENABLE) != 0u ? fog_factor(o_regs[5].x) : 1.0);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
     v_tex2   = o_regs[11];
