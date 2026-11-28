@@ -149,6 +149,7 @@ struct ThreadSlot {
     uint32_t eip     = 0;
     uint32_t eflags  = 0x202;
     uint32_t fs_base = 0;
+    uint32_t handle  = 0;     // kernel thread handle (0 = main thread)
     bool     alive   = true;  // false = finished, can be removed
 };
 
@@ -164,6 +165,9 @@ struct XboxSystem {
     // Cooperative round-robin thread slots.
     std::vector<ThreadSlot>   threads;
     int                       current_thread = -1; // index, or -1 = no threads
+    // Consecutive run_step calls that ended in a wait still to be retried,
+    // with no object signaled in between (see the deadlock breaker).
+    int                       wait_streak = 0;
 
     XboxSystem() : exec(std::make_unique<Executor>()) {}
 
@@ -204,12 +208,19 @@ struct XboxSystem {
 
     // Find the next alive thread after `from` (wraps around).
     // Returns -1 if none alive.
+    bool runnable(int idx) const {
+        const ThreadSlot& t = threads[idx];
+        if (!t.alive) return false;
+        auto it = hle_heap.thread_suspend.find(t.handle);
+        return t.handle == 0 || it == hle_heap.thread_suspend.end() || it->second == 0;
+    }
+    // Next runnable thread after `from` (wrapping, may return `from`).
     int next_alive_thread(int from) const {
         int n = (int)threads.size();
         if (n == 0) return -1;
         for (int i = 1; i <= n; i++) {
             int idx = (from + i) % n;
-            if (threads[idx].alive) return idx;
+            if (runnable(idx)) return idx;
         }
         return -1;
     }
@@ -913,19 +924,22 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
                                        t.tls_size, sys.xbe_info.tls_addr);
 
-            uint32_t halt_ret = xbe::hle_stub_addr(xbe::ORD_HalReturnToFirmware);
-            esp -= 4;
-            if (esp + 4 <= GUEST_RAM_SIZE)
-                memcpy(sys.exec->ram + esp, &t.start_context, 4);
-            esp -= 4;
-            if (esp + 4 <= GUEST_RAM_SIZE)
-                memcpy(sys.exec->ram + esp, &halt_ret, 4);
+            // SystemRoutine(StartRoutine, StartContext) or
+            // StartRoutine(StartContext), returning into PsTerminateSystemThread.
+            auto push = [&](uint32_t v) {
+                esp -= 4;
+                if (esp + 4 <= GUEST_RAM_SIZE) memcpy(sys.exec->ram + esp, &v, 4);
+            };
+            push(t.start_context);
+            if (t.system_routine) push(t.start_routine);
+            push(xbe::hle_stub_addr(xbe::ORD_PsTerminateSystemThread));
 
 
             ThreadSlot slot;
             memset(slot.gp, 0, sizeof(slot.gp));
             slot.gp[GP_ESP] = esp;
-            slot.eip     = t.start_routine;
+            slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
+            slot.handle  = t.handle;
             slot.eflags  = 0x0000'0202u;
             slot.fs_base = fs;
             slot.alive   = true;
@@ -982,7 +996,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
     // --- Run the current thread ---
     int cur = sys.current_thread;
-    if (cur < 0 || cur >= (int)sys.threads.size() || !sys.threads[cur].alive) {
+    if (cur < 0 || cur >= (int)sys.threads.size() || !sys.runnable(cur)) {
         cur = sys.next_alive_thread(cur >= 0 ? cur : 0);
         if (cur < 0) { sys.running = false; return false; }
         sys.current_thread = cur;
@@ -991,7 +1005,27 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.restore_thread(cur);
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = StopReason::none;
+    sys.hle_heap.wait_retry = false;
     const RunExit why = sys.exec->run(sys.exec->ctx.eip, max_steps);
+
+    // Deadlock breaker: when every runnable thread keeps retrying a wait and
+    // nothing gets signaled, release the main thread's wait.  It stands in
+    // for the events only hardware signals here (vblank, GPU, audio).
+    if (sys.hle_heap.wait_retry && !sys.hle_heap.sync_progress) {
+        int runnable = 0;
+        for (int i = 0; i < (int)sys.threads.size(); ++i) runnable += sys.runnable(i);
+        if (++sys.wait_streak >= 2 * runnable + 2) {
+            for (int i = 0; i < (int)sys.threads.size(); ++i)
+                if (sys.runnable(i)) {
+                    sys.hle_heap.wake_fs = (i == cur) ? sys.exec->ctx.fs_base : sys.threads[i].fs_base;
+                    break;
+                }
+            sys.wait_streak = 0;
+        }
+    } else {
+        sys.wait_streak = 0;
+    }
+    sys.hle_heap.sync_progress = false;
 
     // Save back
     sys.save_thread(cur);
@@ -1012,6 +1046,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (real_halt) {
         // This thread is done
         sys.threads[cur].alive = false;
+        sys.hle_heap.signal_thread_object(sys.exec->ram, sys.threads[cur].handle);
         fprintf(stderr, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 
         // Promote any threads that were queued during this execution

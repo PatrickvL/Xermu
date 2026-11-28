@@ -239,6 +239,7 @@ enum KernelOrdinal : uint32_t {
     ORD_KeInitializeApc                = 105,
     ORD_KeInitializeDpc                = 107,
     ORD_KeInitializeEvent              = 108,
+    ORD_KePulseEvent                   = 123,
     ORD_KeInitializeInterrupt          = 109,
     ORD_KeInitializeMutant             = 110,
     ORD_KeInitializeQueue              = 111,
@@ -285,6 +286,7 @@ enum KernelOrdinal : uint32_t {
     ORD_NtClearEvent                   = 186,
     ORD_NtClose                        = 187,
     ORD_NtCreateEvent                  = 189,
+    ORD_NtPulseEvent                   = 205,
     ORD_NtCreateFile                   = 190,
     ORD_NtCreateMutant                 = 192,
     ORD_NtCreateSemaphore              = 193,
@@ -371,6 +373,7 @@ enum KernelOrdinal : uint32_t {
     ORD_NtReleaseMutant                     = 221,
     ORD_NtReleaseSemaphore                  = 222,
     ORD_NtResumeThread                      = 224,
+    ORD_NtSuspendThread                     = 231,
     ORD_NtSetSystemTime                     = 228,
     ORD_NtSignalAndWaitForSingleObjectEx    = 230,
     ORD_ObReferenceObjectByName             = 247,
@@ -517,6 +520,8 @@ struct PendingThread {
     uint32_t start_context;
     uint32_t stack_size = 0;   // KernelStackSize (0 = default)
     uint32_t tls_size   = 0;   // TlsDataSize
+    uint32_t system_routine = 0; // runs SystemRoutine(StartRoutine, StartContext) when set
+    uint32_t handle     = 0;
 };
 
 // Pending DPC (Deferred Procedure Call) from KeSetTimer/KeSetTimerEx
@@ -540,6 +545,35 @@ struct XbeHeap {
 
     // Pending threads created by PsCreateSystemThread(Ex)
     std::vector<PendingThread> pending_threads;
+    // Suspend counts by thread handle (CreateSuspended, NtSuspendThread,
+    // NtResumeThread); the scheduler skips threads with a non-zero count.
+    std::unordered_map<uint32_t, uint32_t> thread_suspend;
+    // Dispatcher objects behind Nt* handles (handle -> guest address).
+    std::unordered_map<uint32_t, uint32_t> objects;
+    // A thread handle is a thread object: signaled when the thread exits.
+    void add_thread_object(uint8_t* ram, uint32_t handle) {
+        uint32_t obj = alloc(16, 16);
+        if (!obj) return;
+        memset(ram + obj, 0, 16);
+        ram[obj] = 6;        // ThreadObject
+        ram[obj + 2] = 4;
+        uint32_t list = obj + 8;
+        memcpy(ram + obj + 8, &list, 4);
+        memcpy(ram + obj + 12, &list, 4);
+        objects[handle] = obj;
+    }
+    void signal_thread_object(uint8_t* ram, uint32_t handle) {
+        auto it = objects.find(handle);
+        if (it == objects.end()) return;
+        uint32_t one = 1;
+        memcpy(ram + it->second + 4, &one, 4);
+        sync_progress = true;
+    }
+    // Waits with a timeout: deadline (KeTickCount) per waiting thread (fs base).
+    std::unordered_map<uint32_t, uint32_t> wait_deadline;
+    bool     wait_retry    = false;  // the last kernel call was a wait to retry
+    bool     sync_progress = false;  // an object was signaled since the scheduler looked
+    uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
 
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
@@ -582,6 +616,11 @@ struct XbeHeap {
         fs.configure("", "");
         vm_regions.clear();
         pending_threads.clear();
+        thread_suspend.clear();
+        objects.clear();
+        wait_deadline.clear();
+        wait_retry = sync_progress = false;
+        wake_fs = 0;
         xbe_directory.clear();
         next_alloc = 0x01000000u;
         limit = GUEST_RAM_SIZE;
@@ -934,10 +973,254 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Dispatcher objects and waits.
+//
+// Events, semaphores, mutants and thread objects are DISPATCHER_HEADERs in
+// guest memory ({UCHAR Type; UCHAR Absolute, Size, Inserted; LONG
+// SignalState; LIST_ENTRY WaitListHead}); Nt* handles map to them.  A wait
+// on an unsignaled object yields and re-executes the kernel stub, so the
+// thread retries when it is next scheduled: until the object is signaled,
+// the timeout (KeTickCount) passes, or the scheduler finds every thread
+// waiting and releases the main thread (see run_step) -- the stand-in for
+// events only hardware signals here (vblank, GPU, audio).
+// ---------------------------------------------------------------------------
+namespace hle_sync {
+constexpr uint8_t EVENT_NOTIFICATION = 0, EVENT_SYNCHRONIZATION = 1, MUTANT = 2,
+                  SEMAPHORE = 5, THREAD = 6, TIMER_NOTIFICATION = 8, TIMER_SYNCHRONIZATION = 9;
+constexpr uint32_t STATUS_TIMEOUT = 0x00000102u, STATUS_INVALID_HANDLE = 0xC0000008u,
+                   STATUS_SEMAPHORE_LIMIT_EXCEEDED = 0xC0000047u, STATUS_MUTANT_NOT_OWNED = 0xC0000046u;
+}
+
+inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
+    using namespace hle_sync;
+    GuestMem mem { exec.ram, GUEST_RAM_SIZE };
+    auto arg = [&](int i) { return stack_arg(exec, i); };
+    auto finish = [&](uint32_t status, int nargs) {
+        exec.ctx.gp[GP_EAX] = status;
+        stdcall_cleanup(exec, nargs);
+        return true;
+    };
+    auto type_of  = [&](uint32_t obj) { return mem.ok(obj, 1) ? exec.ram[obj] : (uint8_t)0xFF; };
+    auto signal   = [&](uint32_t obj) { return (int32_t)mem.rd32(obj + 4); };
+    auto set_sig  = [&](uint32_t obj, int32_t v) { mem.wr32(obj + 4, (uint32_t)v); };
+    auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + 0x28) : 0u; };
+    auto init_header = [&](uint32_t obj, uint8_t type, uint8_t size_dw, int32_t state) {
+        if (!mem.ok(obj, 16)) return;
+        exec.ram[obj] = type; exec.ram[obj + 1] = 0; exec.ram[obj + 2] = size_dw; exec.ram[obj + 3] = 0;
+        set_sig(obj, state);
+        mem.wr32(obj + 8, obj + 8);    // empty wait list
+        mem.wr32(obj + 12, obj + 8);
+    };
+    auto new_object = [&](uint32_t size) {
+        uint32_t obj = heap->alloc(size, 16);
+        if (obj) memset(exec.ram + obj, 0, size);
+        return obj;
+    };
+    auto add_handle = [&](uint32_t handle_ptr, uint32_t obj) {
+        uint32_t h = heap->next_handle++;
+        heap->objects[h] = obj;
+        mem.wr32(handle_ptr, h);
+        return h;
+    };
+    auto object_of = [&](uint32_t handle) -> uint32_t {
+        auto it = heap->objects.find(handle);
+        return it == heap->objects.end() ? 0 : it->second;
+    };
+    // Mutants are signaled when free or owned by the waiting thread.
+    auto satisfied = [&](uint32_t obj) {
+        if (type_of(obj) == MUTANT)
+            return signal(obj) > 0 || mem.rd32(obj + 0x18) == current_kthread();
+        return signal(obj) > 0;
+    };
+    auto consume = [&](uint32_t obj) {
+        switch (type_of(obj)) {
+        case EVENT_SYNCHRONIZATION: case TIMER_SYNCHRONIZATION: set_sig(obj, 0); break;
+        case SEMAPHORE: set_sig(obj, signal(obj) - 1); break;
+        case MUTANT: set_sig(obj, signal(obj) - 1); mem.wr32(obj + 0x18, current_kthread()); break;
+        default: break;
+        }
+    };
+    // Wait on objects; `timeout_ptr` = PLARGE_INTEGER (null = forever).
+    // Returns true when the call completes (EAX = status).
+    auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs) {
+        bool all = true;
+        for (size_t i = 0; i < objs.size(); ++i) {
+            if (!objs[i]) return finish(STATUS_INVALID_HANDLE, nargs);
+            if (satisfied(objs[i])) {
+                if (!wait_all) { consume(objs[i]); heap->wait_deadline.erase(exec.ctx.fs_base); return finish((uint32_t)i, nargs); }
+            } else all = false;
+        }
+        if (wait_all && all) {
+            for (uint32_t o : objs) consume(o);
+            heap->wait_deadline.erase(exec.ctx.fs_base);
+            return finish(0, nargs);
+        }
+        uint32_t now = mem.rd32(KDATA_KeTickCount());
+        bool timed_out = false;
+        if (timeout_ptr) {
+            int64_t t = (int64_t)(((uint64_t)mem.rd32(timeout_ptr + 4) << 32) | mem.rd32(timeout_ptr));
+            if (t >= 0) timed_out = true;   // zero, or an absolute time: no waiting here
+            else {
+                auto it = heap->wait_deadline.find(exec.ctx.fs_base);
+                if (it == heap->wait_deadline.end())
+                    heap->wait_deadline[exec.ctx.fs_base] = now + (uint32_t)std::max<int64_t>(1, -t / 10000);
+                else if ((int32_t)(now - it->second) >= 0) timed_out = true;
+            }
+        }
+        if (heap->wake_fs && heap->wake_fs == exec.ctx.fs_base) {
+            // Released by the scheduler: every thread was waiting.
+            heap->wake_fs = 0;
+            heap->wait_deadline.erase(exec.ctx.fs_base);
+            if (timeout_ptr) return finish(STATUS_TIMEOUT, nargs);
+            if (!objs.empty()) consume(objs[0]);
+            return finish(0, nargs);
+        }
+        if (timed_out) {
+            heap->wait_deadline.erase(exec.ctx.fs_base);
+            return finish(STATUS_TIMEOUT, nargs);
+        }
+        // Retry later: back to the start of the stub (MOV EAX, ord; INT; RET).
+        exec.ctx.eip -= 7;
+        exec.ctx.halted = true;
+        heap->wait_retry = true;
+        return true;
+    };
+
+    switch (ordinal) {
+    // ---- object initialisation ----
+    case ORD_KeInitializeEvent:     // (PRKEVENT, EVENT_TYPE, BOOLEAN SignalState)
+        init_header(arg(0), arg(1) ? EVENT_SYNCHRONIZATION : EVENT_NOTIFICATION, 4, arg(2) & 0xFF);
+        return finish(0, 3);
+    case ORD_KeInitializeSemaphore: // (PRKSEMAPHORE, LONG Count, LONG Limit)
+        init_header(arg(0), SEMAPHORE, 5, (int32_t)arg(1));
+        mem.wr32(arg(0) + 16, arg(2));
+        return finish(0, 3);
+    case ORD_KeInitializeMutant: {  // (PRKMUTANT, BOOLEAN InitialOwner)
+        bool owned = arg(1) & 0xFF;
+        init_header(arg(0), MUTANT, 8, owned ? 0 : 1);
+        mem.wr32(arg(0) + 0x18, owned ? current_kthread() : 0);
+        return finish(0, 2);
+    }
+
+    // ---- Ke* signalling ----
+    case ORD_KeSetEvent:            // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
+    case ORD_KePulseEvent: {
+        int32_t prev = signal(arg(0));
+        set_sig(arg(0), ordinal == ORD_KeSetEvent ? 1 : 0);
+        if (ordinal == ORD_KeSetEvent) heap->sync_progress = true;
+        return finish((uint32_t)prev, 3);
+    }
+    case ORD_KeResetEvent: {        // LONG (PRKEVENT)
+        int32_t prev = signal(arg(0));
+        set_sig(arg(0), 0);
+        return finish((uint32_t)prev, 1);
+    }
+    case ORD_KeReleaseSemaphore: {  // LONG (PRKSEMAPHORE, KPRIORITY, LONG Adjustment, BOOLEAN Wait)
+        int32_t prev = signal(arg(0));
+        set_sig(arg(0), prev + (int32_t)arg(2));
+        heap->sync_progress = true;
+        return finish((uint32_t)prev, 4);
+    }
+    case ORD_KeReleaseMutant: {     // LONG (PRKMUTANT, KPRIORITY, BOOLEAN Abandoned, BOOLEAN Wait)
+        int32_t prev = signal(arg(0));
+        set_sig(arg(0), prev + 1);
+        if (prev + 1 > 0) mem.wr32(arg(0) + 0x18, 0);
+        heap->sync_progress = true;
+        return finish((uint32_t)prev, 4);
+    }
+
+    // ---- Nt* objects ----
+    case ORD_NtCreateEvent: {       // (PHANDLE, POBJECT_ATTRIBUTES, EVENT_TYPE, BOOLEAN InitialState)
+        uint32_t obj = new_object(16);
+        if (!obj) return finish(0xC0000017u, 4);
+        init_header(obj, arg(2) ? EVENT_SYNCHRONIZATION : EVENT_NOTIFICATION, 4, arg(3) & 0xFF);
+        add_handle(arg(0), obj);
+        return finish(0, 4);
+    }
+    case ORD_NtCreateSemaphore: {   // (PHANDLE, POBJECT_ATTRIBUTES, LONG InitialCount, LONG MaximumCount)
+        uint32_t obj = new_object(20);
+        if (!obj) return finish(0xC0000017u, 4);
+        init_header(obj, SEMAPHORE, 5, (int32_t)arg(2));
+        mem.wr32(obj + 16, arg(3));
+        add_handle(arg(0), obj);
+        return finish(0, 4);
+    }
+    case ORD_NtCreateMutant: {      // (PHANDLE, POBJECT_ATTRIBUTES, BOOLEAN InitialOwner)
+        uint32_t obj = new_object(32);
+        if (!obj) return finish(0xC0000017u, 3);
+        bool owned = arg(2) & 0xFF;
+        init_header(obj, MUTANT, 8, owned ? 0 : 1);
+        mem.wr32(obj + 0x18, owned ? current_kthread() : 0);
+        add_handle(arg(0), obj);
+        return finish(0, 3);
+    }
+    case ORD_NtSetEvent:            // (HANDLE, PLONG PreviousState)
+    case ORD_NtPulseEvent: {
+        uint32_t obj = object_of(arg(0));
+        if (!obj) return finish(STATUS_INVALID_HANDLE, 2);
+        mem.wr32(arg(1), (uint32_t)signal(obj));
+        set_sig(obj, ordinal == ORD_NtSetEvent ? 1 : 0);
+        heap->sync_progress = true;
+        return finish(0, 2);
+    }
+    case ORD_NtClearEvent: {        // (HANDLE)
+        uint32_t obj = object_of(arg(0));
+        if (!obj) return finish(STATUS_INVALID_HANDLE, 1);
+        set_sig(obj, 0);
+        return finish(0, 1);
+    }
+    case ORD_NtReleaseSemaphore: {  // (HANDLE, ULONG ReleaseCount, PULONG PreviousCount)
+        uint32_t obj = object_of(arg(0));
+        if (!obj) return finish(STATUS_INVALID_HANDLE, 3);
+        int32_t prev = signal(obj), limit = (int32_t)mem.rd32(obj + 16);
+        if (limit > 0 && prev + (int32_t)arg(1) > limit) return finish(STATUS_SEMAPHORE_LIMIT_EXCEEDED, 3);
+        set_sig(obj, prev + (int32_t)arg(1));
+        mem.wr32(arg(2), (uint32_t)prev);
+        heap->sync_progress = true;
+        return finish(0, 3);
+    }
+    case ORD_NtReleaseMutant: {     // (HANDLE, PLONG PreviousCount)
+        uint32_t obj = object_of(arg(0));
+        if (!obj) return finish(STATUS_INVALID_HANDLE, 2);
+        int32_t prev = signal(obj);
+        set_sig(obj, prev + 1);
+        if (prev + 1 > 0) mem.wr32(obj + 0x18, 0);
+        mem.wr32(arg(1), (uint32_t)prev);
+        heap->sync_progress = true;
+        return finish(0, 2);
+    }
+
+    // ---- waits ----
+    case ORD_KeWaitForSingleObject: // (PVOID Object, WaitReason, WaitMode, Alertable, PLARGE_INTEGER)
+        return wait({arg(0)}, false, arg(4), 5);
+    case ORD_KeWaitForMultipleObjects: { // (Count, PVOID Object[], WAIT_TYPE, Reason, Mode, Alertable, Timeout, WaitBlocks)
+        std::vector<uint32_t> objs;
+        for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(mem.rd32(arg(1) + 4 * i));
+        return wait(objs, arg(2) == 0, arg(6), 8);
+    }
+    case ORD_NtWaitForSingleObject:   // (HANDLE, BOOLEAN Alertable, PLARGE_INTEGER)
+    case ORD_NtWaitForSingleObjectEx: { // (HANDLE, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
+        bool ex = ordinal == ORD_NtWaitForSingleObjectEx;
+        uint32_t h = arg(0), obj = object_of(h);
+        if (!obj && heap->fs.is_file_handle(h)) return finish(0, ex ? 4 : 3); // files: always signaled
+        return wait({obj}, false, arg(ex ? 3 : 2), ex ? 4 : 3);
+    }
+    case ORD_NtWaitForMultipleObjectsEx: { // (Count, HANDLE*, WAIT_TYPE, WaitMode, Alertable, PLARGE_INTEGER)
+        std::vector<uint32_t> objs;
+        for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(object_of(mem.rd32(arg(1) + 4 * i)));
+        return wait(objs, arg(2) == 0, arg(5), 6);
+    }
+    default:
+        return false;
+    }
+}
+
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 
     if (hle_fs_ordinal(exec, heap, ordinal)) return true;
+    if (hle_sync_ordinal(exec, heap, ordinal)) return true;
 
     // Trace HLE calls with their return address: the first calls of each
     // ordinal, or all of them with XERMU_HLE_TRACE=1.  Tracing every call
@@ -1387,20 +1670,25 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_PsCreateSystemThread: {
-        // PsCreateSystemThread(OUT PHANDLE, ..., IN PKSTART_ROUTINE StartRoutine,
-        //                      IN PVOID StartContext)
-        // stdcall: 7 args. Args[0]=PHANDLE, Args[5]=StartRoutine, Args[6]=StartContext
+        // PsCreateSystemThread(OUT PHANDLE ThreadHandle, OUT PHANDLE ThreadId,
+        //     PKSTART_ROUTINE StartRoutine, PVOID StartContext, BOOLEAN DebuggerThread)
         uint32_t handle_ptr    = stack_arg(exec, 0);
-        uint32_t start_routine = stack_arg(exec, 5);
-        uint32_t start_context = stack_arg(exec, 6);
+        uint32_t tid_ptr       = stack_arg(exec, 1);
+        uint32_t start_routine = stack_arg(exec, 2);
+        uint32_t start_context = stack_arg(exec, 3);
         uint32_t handle = heap->next_handle++;
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE)
+        if (handle_ptr && handle_ptr + 4 <= GUEST_RAM_SIZE)
             memcpy(exec.ram + handle_ptr, &handle, 4);
-        heap->pending_threads.push_back({start_routine, start_context});
+        if (tid_ptr && tid_ptr + 4 <= GUEST_RAM_SIZE)
+            memcpy(exec.ram + tid_ptr, &handle, 4);
+        PendingThread t {start_routine, start_context};
+        t.handle = handle;
+        heap->add_thread_object(exec.ram, handle);
+        heap->pending_threads.push_back(t);
         fprintf(stderr, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 7);
+        stdcall_cleanup(exec, 5);
         return true;
     }
 
@@ -1421,10 +1709,19 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             uint32_t tid = handle;
             memcpy(exec.ram + tid_ptr, &tid, 4);
         }
-        heap->pending_threads.push_back({start_routine, start_context,
-                                         stack_arg(exec, 2), stack_arg(exec, 3)});
-        fprintf(stderr, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X handle=0x%X\n",
-                start_routine, start_context, handle);
+        // XAPI's CreateThread passes SystemRoutine = its thread startup
+        // (SEH, TLS, ExitThread), which then calls StartRoutine(StartContext),
+        // and creates CREATE_SUSPENDED threads suspended until ResumeThread.
+        PendingThread t {start_routine, start_context, stack_arg(exec, 2), stack_arg(exec, 3)};
+        t.system_routine = stack_arg(exec, 9);
+        t.handle = handle;
+        heap->add_thread_object(exec.ram, handle);
+        if (stack_arg(exec, 7) & 0xFF)
+            heap->thread_suspend[handle] = 1;
+        heap->pending_threads.push_back(t);
+        fprintf(stderr, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X system=0x%08X%s handle=0x%X\n",
+                start_routine, start_context, t.system_routine,
+                (stack_arg(exec, 7) & 0xFF) ? " suspended" : "", handle);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 10);
         return true;
@@ -1529,130 +1826,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- Synchronisation primitives (single-threaded stubs) ----
 
-    case ORD_KeInitializeEvent:
-        // void KeInitializeEvent(PKEVENT, EVENT_TYPE, BOOLEAN InitialState)
-        stdcall_cleanup(exec, 3);
-        return true;
-
-    case ORD_KeInitializeMutant:
-        // void KeInitializeMutex(PKMUTEX, ULONG Level)
-        stdcall_cleanup(exec, 2);
-        return true;
-
-    case ORD_KeInitializeSemaphore:
-        // void KeInitializeSemaphore(PKSEMAPHORE, LONG Count, LONG Limit)
-        stdcall_cleanup(exec, 3);
-        return true;
-
     case ORD_KeInitializeTimerEx:
         // void KeInitializeTimerEx(PKTIMER, TIMER_TYPE)
         stdcall_cleanup(exec, 2);
         return true;
-
-    case ORD_KeSetEvent:
-        // LONG KeSetEvent(PKEVENT, KPRIORITY Increment, BOOLEAN Wait)
-        exec.ctx.gp[GP_EAX] = 0; // previous state = not-signaled
-        stdcall_cleanup(exec, 3);
-        return true;
-
-    case ORD_KeResetEvent:
-        // LONG KeResetEvent(PKEVENT)
-        exec.ctx.gp[GP_EAX] = 0; // previous state
-        stdcall_cleanup(exec, 1);
-        return true;
-
-    case ORD_KeReleaseMutant:
-        // LONG KeReleaseMutex(PKMUTEX, BOOLEAN Wait)
-        exec.ctx.gp[GP_EAX] = 0; // previous count
-        stdcall_cleanup(exec, 2);
-        return true;
-
-    case ORD_KeReleaseSemaphore:
-        // LONG KeReleaseSemaphore(PKSEMAPHORE, KPRIORITY, LONG Adjustment, BOOLEAN Wait)
-        exec.ctx.gp[GP_EAX] = 0; // previous count
-        stdcall_cleanup(exec, 4);
-        return true;
-
-    case ORD_KeWaitForSingleObject:
-        // NTSTATUS KeWaitForSingleObject(PVOID Object, KWAIT_REASON, KPROCESSOR_MODE,
-        //                                BOOLEAN Alertable, PLARGE_INTEGER Timeout)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS (object signaled immediately)
-        stdcall_cleanup(exec, 5);
-        exec.ctx.halted = true; // yield to frame loop
-        return true;
-
-    case ORD_KeWaitForMultipleObjects:
-        // NTSTATUS KeWaitForMultipleObjects(ULONG Count, PVOID *Objects,
-        //          WAIT_TYPE, KWAIT_REASON, KPROCESSOR_MODE, BOOLEAN Alertable,
-        //          PLARGE_INTEGER Timeout, PKWAIT_BLOCK WaitBlockArray)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_WAIT_0
-        stdcall_cleanup(exec, 8);
-        exec.ctx.halted = true; // yield to frame loop
-        return true;
-
-    case ORD_NtCreateEvent: {
-        // NTSTATUS NtCreateEvent(PHANDLE Handle, ...)
-        // Write a fake handle to *Handle
-        uint32_t handle_ptr = stack_arg(exec, 0);
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE) {
-            uint32_t fake_handle = 0x100;
-            memcpy(exec.ram + handle_ptr, &fake_handle, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 5);
-        return true;
-    }
-
-    case ORD_NtCreateMutant: {
-        uint32_t handle_ptr = stack_arg(exec, 0);
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE) {
-            uint32_t fake_handle = 0x104;
-            memcpy(exec.ram + handle_ptr, &fake_handle, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 4);
-        return true;
-    }
-
-    case ORD_NtCreateSemaphore: {
-        uint32_t handle_ptr = stack_arg(exec, 0);
-        if (handle_ptr + 4 <= GUEST_RAM_SIZE) {
-            uint32_t fake_handle = 0x108;
-            memcpy(exec.ram + handle_ptr, &fake_handle, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 5);
-        return true;
-    }
-
-    case ORD_NtSetEvent:
-        // NTSTATUS NtSetEvent(HANDLE, PLONG PreviousState)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 2);
-        return true;
-
-    case ORD_NtClearEvent:
-        // NTSTATUS NtClearEvent(HANDLE)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 1);
-        return true;
-
-    case ORD_NtWaitForSingleObject:
-        // NTSTATUS NtWaitForSingleObject(HANDLE, BOOLEAN Alertable, PLARGE_INTEGER Timeout)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 3);
-        exec.ctx.halted = true; // yield to frame loop
-        return true;
-
-    case ORD_NtWaitForMultipleObjectsEx:
-        // NTSTATUS NtWaitForMultipleObjects(ULONG Count, PHANDLE Handles,
-        //          WAIT_TYPE, BOOLEAN Alertable, PLARGE_INTEGER Timeout)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 5);
-        exec.ctx.halted = true; // yield to frame loop
-        return true;
-
-    // ---- Object manager stubs ----
 
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, ACCESS_MASK, POBJECT_TYPE,
@@ -2303,13 +2480,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_NtWaitForSingleObjectEx:
-        // NTSTATUS NtWaitForSingleObjectEx(HANDLE, KPROCESSOR_MODE, BOOLEAN, PLARGE_INTEGER)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 4);
-        exec.ctx.halted = true;
-        return true;
-
     case ORD_XeUnloadSection:
         // NTSTATUS XeUnloadSection(PXBE_SECTION_HEADER)
         exec.ctx.gp[GP_EAX] = 0;
@@ -2541,31 +2711,21 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 4);
         return true;
     }
-    case ORD_NtReleaseMutant:
-        // NTSTATUS NtReleaseMutant(HANDLE, PLONG PreviousCount)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 2);
-        return true;
-    case ORD_NtReleaseSemaphore: {
-        // NTSTATUS NtReleaseSemaphore(HANDLE, ULONG ReleaseCount, PULONG PreviousCount)
-        uint32_t prev_ptr = stack_arg(exec, 2);
-        if (prev_ptr && prev_ptr + 4 <= GUEST_RAM_SIZE) {
-            uint32_t prev = 0;
-            memcpy(exec.ram + prev_ptr, &prev, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 3);
-        return true;
-    }
-    case ORD_NtResumeThread: {
-        // NTSTATUS NtResumeThread(HANDLE, PULONG PreviousSuspendCount)
+    case ORD_NtResumeThread:
+    case ORD_NtSuspendThread: {
+        // NTSTATUS Nt{Resume,Suspend}Thread(HANDLE, PULONG PreviousSuspendCount)
+        uint32_t handle   = stack_arg(exec, 0);
         uint32_t prev_ptr = stack_arg(exec, 1);
-        if (prev_ptr && prev_ptr + 4 <= GUEST_RAM_SIZE) {
-            uint32_t prev = 0;
+        uint32_t& count = heap->thread_suspend[handle];
+        uint32_t prev = count;
+        if (ordinal == ORD_NtResumeThread) { if (count) --count; }
+        else ++count;
+        if (prev_ptr && prev_ptr + 4 <= GUEST_RAM_SIZE)
             memcpy(exec.ram + prev_ptr, &prev, 4);
-        }
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
+        // A suspended thread stops here; the scheduler picks another one.
+        if (ordinal == ORD_NtSuspendThread) exec.ctx.halted = true;
         return true;
     }
     case ORD_NtSetSystemTime:
