@@ -9,7 +9,9 @@
 //    (linear, modulo, multiple-wrap modulo and reverse-carry), the 16-entry
 //    system stack, hardware DO/REP loops, exceptions, and the instruction set
 //    with parallel moves.  Instructions are decoded once per P-memory word
-//    into a cached handler, invalidated when that word is written.
+//    into a cached handler, invalidated when that word is written.  Runs of
+//    them are compiled to host code (apu_dsp_jit.cpp, off with
+//    XERMU_DSP_JIT=0), bit-exact with this interpreter.
 //  * McpxDsp — the MCPX side: the peripheral registers in X:$FFFF80.., the
 //    DMA engine between DSP memory and scratch memory / FIFOs, bootstrap from
 //    scratch memory, and the per-frame start/idle handshake.  Guest memory is
