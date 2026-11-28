@@ -526,6 +526,16 @@ void kelvin_method(uint method, uint d, uint addr) {
     default:
         break;
     }
+    // The viewport scale and offset are also the transform context's
+    // VPSCL / VPOFF slots 0x3A / 0x3B (c[-38] / c[-37]), which the
+    // screen-space epilogue D3D appends to vertex programs reads.
+    if (method >= NV097_SET_VIEWPORT_OFFSET && method < NV097_SET_VIEWPORT_OFFSET + 16u) {
+        gpu.data[VS_CONST_DW + 0x3Bu * 4u + (method - NV097_SET_VIEWPORT_OFFSET) / 4u] = d;
+        vstate_consts_dirty = true;
+    } else if (method >= NV097_SET_VIEWPORT_SCALE && method < NV097_SET_VIEWPORT_SCALE + 16u) {
+        gpu.data[VS_CONST_DW + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u] = d;
+        vstate_consts_dirty = true;
+    }
     if (vstate_index(method) != 0xFFFFFFFFu && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
 }

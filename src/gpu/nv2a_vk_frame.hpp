@@ -49,8 +49,8 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     static const int trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9' ? *e - '0' : 0; }();
     if (trace) {
         fprintf(stderr, "[gpu-pusher] get=0x%08X put=0x%08X base=0x%08X:", p.dma_get, p.dma_put, p.dma_base);
-        // =3 dumps up to 256 dwords.
-        uint32_t n = trace >= 3 ? std::min<uint32_t>((p.dma_put - p.dma_get) / 4, 256) : 8;
+        // =3 dumps up to 256 dwords, =4 up to 4096.
+        uint32_t n = trace >= 3 ? std::min<uint32_t>((p.dma_put - p.dma_get) / 4, trace >= 4 ? 4096 : 256) : 8;
         for (uint32_t i = 0; i < n && nv.pramin_ram; ++i) {
             uint32_t v;
             memcpy(&v, nv.pramin_ram + ((p.dma_base + p.dma_get + i * 4) & (r.ram_bytes - 1)), 4);
@@ -77,6 +77,24 @@ inline void run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
                     pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
                     pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
                     pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
+        }
+        if (trace >= 4) {
+            // =4 also dumps the vertex program (from its start slot to the
+            // final flag) and the non-zero program constants.
+            const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
+            const uint32_t* prog = pg + 0xA0000 / 4;
+            const float* cst = reinterpret_cast<const float*>(prog + 136 * 4);
+            uint32_t start = std::min<uint32_t>(pg[0x1EA0 / 4], 135);
+            for (uint32_t s = start; s < 136; ++s) {
+                const uint32_t* w = prog + s * 4;
+                fprintf(stderr, "[gpu-pusher]   vp[%3u] %08X %08X %08X %08X\n", s, w[0], w[1], w[2], w[3]);
+                if (w[3] & 1) break;
+            }
+            for (uint32_t c = 0; c < 192; ++c) {
+                const float* v = cst + c * 4;
+                if (v[0] != 0 || v[1] != 0 || v[2] != 0 || v[3] != 0)
+                    fprintf(stderr, "[gpu-pusher]   c[%4d] %g %g %g %g\n", int(c) - 96, v[0], v[1], v[2], v[3]);
+            }
         }
     }
     regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = p.subroutine;
