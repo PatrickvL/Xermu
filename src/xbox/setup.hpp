@@ -68,6 +68,7 @@ struct XboxHardware {
     // End the device threads (device emulation continues on the CPU thread).
     // Call before guest RAM goes away: Executor::destroy().
     void stop_device_threads() {
+        apu_stop_thread(apu);
         device_threads = false;
     }
 
@@ -91,7 +92,7 @@ inline void hw_tick_callback(void* user) {
     hw->nv2a.tick_timer();
     hw->usb0.tick_frame();
     hw->usb1.tick_frame();
-    apu_device_tick(hw->apu);
+    apu_device_tick(hw->apu, hw->device_time);
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
     if (hw->cmos.tick()) {
@@ -333,6 +334,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->apu.ram_size     = GUEST_RAM_SIZE;
     hw->apu.irq_callback = apu_irq_callback;
     hw->apu.irq_user     = &hw->pic;
+    // Frames on the APU thread (or the CPU thread), results through the
+    // device event queue.
+    apu_start_thread(hw->apu, &hw->events, hw->device_threads);
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
     hw->usb0.init(2);

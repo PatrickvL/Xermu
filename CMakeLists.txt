@@ -441,6 +441,10 @@ add_executable(test_apu_dsp src/tests/test_apu_dsp.cpp)
 target_include_directories(test_apu_dsp PRIVATE src src/cpu)
 target_link_libraries(test_apu_dsp PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_apu_dsp)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_apu_dsp PRIVATE Threads::Threads)
+endif()
 
 # ---------------------------------------------------------------------------
 # Device event queue, device workers and the run loop's commit point

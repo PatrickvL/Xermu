@@ -6,9 +6,11 @@
 // the ALU, limiting, XY and L moves), hardware loops (DO, nested DO, REP),
 // the system stack (JSR/RTS, SSH), modulo and reverse-carry addressing,
 // and the MCPX glue: DMA between DSP memory and scratch memory, bootstrap,
-// and the frame start / idle handshake.
+// and the frame start / idle handshake; and APU frames on the APU thread
+// against frames run inline.
 // ---------------------------------------------------------------------------
 
+#include "xbox/apu.hpp"
 #include "xbox/apu_dsp.hpp"
 #include <cstdio>
 #include <cstdlib>
@@ -443,6 +445,172 @@ static void test_glue() {
           (unsigned long long)d->frame_cycles);
 }
 
+// ---- APU frames on the APU thread ----------------------------------------
+// A synthetic DirectSound-like workload: a GP program that, each frame,
+// counts in X:$10 and DMAs the count to scratch $810 (a command word) and
+// four words to output FIFO 0; four voices in the 2D list, two of them
+// inactive, so the front end traps on idle voices; and a "CPU" that acks the
+// traps, turns voices off now and then, polls and writes the GP's memory.
+// Run with frames inline (deterministic) and on the APU thread, the
+// guest-visible state must be the same at every device tick.  (The CPU's
+// writes to voice memory wait for the frame job: a voice-list scan racing
+// them, as the hardware's does, could see either value.)
+
+namespace {
+
+constexpr uint32_t kRamSize   = 0x100000;
+constexpr uint32_t kGpsTable  = 0x10000, kGpsPages = 0x20000;   // scratch: 4 pages
+constexpr uint32_t kGpfTable  = 0x11000, kGpfPages = 0x30000;   // FIFOs: 2 pages
+constexpr uint32_t kVoices    = 0x40000;
+constexpr uint32_t kNotifiers = 0x48000;
+
+struct ApuRig {
+    std::vector<uint8_t>       ram = std::vector<uint8_t>(kRamSize);
+    std::unique_ptr<ApuState>  apu = std::make_unique<ApuState>();
+    DeviceEventQueue           events;
+    bool                       irq = false;
+    uint32_t                   traps = 0;
+    DeviceTime                 now = 0;
+
+    void w32(uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); }
+    uint32_t r32(uint32_t pa) const { uint32_t v; memcpy(&v, ram.data() + pa, 4); return v; }
+    void reg_w(uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); }
+    uint32_t reg_r(uint32_t off) { return apu_read(APU_BASE + off, 4, apu.get()); }
+
+    explicit ApuRig(bool threaded) {
+        apu->ram = ram.data();
+        apu->ram_size = kRamSize;
+        apu->irq_callback = [](void* u, bool level) { static_cast<ApuRig*>(u)->irq = level; };
+        apu->irq_user = this;
+        apu_start_thread(*apu, &events, threaded);
+
+        // Scatter-gather tables.
+        for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
+        for (uint32_t i = 0; i < 2; ++i) w32(kGpfTable + i * 8, kGpfPages + i * 0x1000);
+        reg_w(papu::GPSADDR, kGpsTable);
+        reg_w(papu::GPSMAXSGE, 3);
+        reg_w(papu::GPFADDR, kGpfTable);
+        reg_w(papu::GPFMAXSGE, 1);
+        reg_w(papu::GPOFBASE0, 0);
+        reg_w(papu::GPOFEND0, 0x100);
+        reg_w(papu::GPOFCUR0, 0);
+
+        // The GP program, at scratch 0 for the boot ROM.
+        Prog p;
+        p.op(0x0A8581, 0)                   // 0: jclr #1,x:$ffffc5,0 (frame start)
+         .op(0x0A8521)                      // 2: bset #1,x:$ffffc5 (ack)
+         .alu(kClrA)                        // 3: clr a
+         .movem_aa(A0, kSpaceX, 0x10, 1)    // 4: move x:$10,a0
+         .op(0x000008)                      // 5: inc a
+         .movem_aa(A0, kSpaceX, 0x10, 0)    // 6: move a0,x:$10
+         .movei(X0, 0x100)                  // 7: move #$100,x0
+         .movem_ea(X0, kSpaceX, 0x30, 0).op(mcpx_dsp::kRegDmaNext)     // move x0,x:$ffffd4
+         .movei(X0, mcpx_dsp::kDmaActionStart)
+         .movem_ea(X0, kSpaceX, 0x30, 0).op(mcpx_dsp::kRegDmaControl)  // move x0,x:$ffffd6
+         .op(0x0A8420)                      // bset #0,x:$ffffc4 (idle)
+         .jmp(0);
+        for (uint32_t i = 0; i < p.here(); ++i) w32(kGpsPages + i * 4, p.w[i]);
+
+        // DMA descriptors (through the GP window): X:$10 -> scratch $810,
+        // then X:$10..$13 -> output FIFO 0.
+        const uint32_t d0[7] = {0x108, 0x9E2, 1, 0x10, 0x810, 0, 0xFFFF};
+        const uint32_t d1[7] = {mcpx_dsp::kNodeEol, 0x802, 4, 0x10, 0, 0, 0};
+        for (uint32_t i = 0; i < 7; ++i) {
+            reg_w(papu::GP_BASE + papu::GPXMEM + (0x100 + i) * 4, d0[i]);
+            reg_w(papu::GP_BASE + papu::GPXMEM + (0x108 + i) * 4, d1[i]);
+        }
+        reg_w(papu::GP_BASE + papu::GPRST, papu::GPRST_GPRST | papu::GPRST_GPDSPRST);
+
+        // Voices 0-3 in the 2D list; 1 and 3 inactive.
+        for (uint32_t v = 0; v < 4; ++v) {
+            w32(kVoices + v * pavs::VOICE_SIZE + pavs::TAR_PITCH_LINK, v == 3 ? pavs::NULL_HANDLE : v + 1);
+            w32(kVoices + v * pavs::VOICE_SIZE + pavs::PAR_STATE, (v & 1) ? 0 : pavs::PAR_STATE_ACTIVE);
+        }
+        reg_w(papu::VPVADDR, kVoices);
+        reg_w(papu::FENADDR, kNotifiers);
+        reg_w(papu::TVL2D, 0);
+        reg_w(papu::TVL3D, pavs::NULL_HANDLE);
+        reg_w(papu::TVLMP, pavs::NULL_HANDLE);
+        reg_w(papu::FETFORCE1, papu::FETFORCE1_SE2FE_IDLE_VOICE);
+        reg_w(papu::IEN, papu::ISTS_GINTSTS | papu::ISTS_FETINTSTS);
+        reg_w(papu::SECTL, papu::SECTL_XCNTMODE);
+    }
+    ~ApuRig() { apu_stop_thread(*apu); }
+
+    // One device tick, as hw_tick_callback does it, then the CPU's part.
+    void tick() {
+        ++now;
+        if (events.has_due(now)) events.commit(now);
+        apu_device_tick(*apu, now);
+        if (events.has_due(now)) events.commit(now);
+        // The CPU: take a front-end trap (relink the idle voice as active,
+        // ack, resume); every 700 ticks turn voice 2 off; every 100 ticks
+        // poll the GP's count and post a command word to X:$20.
+        if ((reg_r(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED) {
+            ++traps;
+            const uint32_t v = reg_r(papu::FEDECPARAM) & 0xFFFF;
+            if (traps % 3 == 0) {
+                apu_wait_frame_job(*apu);
+                w32(kVoices + v * pavs::VOICE_SIZE + pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE);
+            }
+            reg_w(papu::ISTS, papu::ISTS_FETINTSTS);
+            reg_w(papu::FECTL, 0);
+        }
+        if (now % 700 == 0) {
+            apu_wait_frame_job(*apu);
+            reg_w(pavs::VP_BASE + nv1ba0::VOICE_OFF, 2);
+        }
+        if (now % 100 == 0) {
+            const uint32_t count = reg_r(papu::GP_BASE + papu::GPXMEM + 0x10 * 4);
+            reg_w(papu::GP_BASE + papu::GPXMEM + 0x20 * 4, count + (uint32_t)now);
+        }
+    }
+
+    // What the guest can see now.
+    std::vector<uint32_t> visible() {
+        std::vector<uint32_t> s;
+        for (uint32_t off : {papu::ISTS, papu::FECTL, papu::FEDECMETH, papu::FEDECPARAM,
+                             papu::XGSCNT, papu::GPOFCUR0, papu::CVL2D, papu::NVL2D})
+            s.push_back(apu->reg(off));
+        s.push_back(irq ? 1u : 0u);
+        s.push_back(traps);
+        s.push_back((uint32_t)apu->idle_queue.size());
+        return s;
+    }
+};
+
+} // namespace
+
+static void test_threads() {
+    constexpr int kTicks = 20000;   // ~42 frames
+    ApuRig det(false), thr(true);
+    CHECK(!det.apu->worker.threaded() && thr.apu->worker.threaded(), "rig modes");
+    int first_diff = -1;
+    uint32_t xgscnt_at_954 = ~0u, xgscnt_at_955 = ~0u;
+    for (int t = 1; t <= kTicks; ++t) {
+        det.tick();
+        thr.tick();
+        if (t == 954) xgscnt_at_954 = det.apu->reg(papu::XGSCNT);
+        if (t == 955) xgscnt_at_955 = det.apu->reg(papu::XGSCNT);
+        if (first_diff < 0 && det.visible() != thr.visible()) first_diff = t;
+    }
+    CHECK(first_diff < 0, "threaded state differs from deterministic from tick %d", first_diff);
+    // The first frame starts at tick 478 and is visible APU_COMMIT_LAG_TICKS
+    // later.
+    CHECK(xgscnt_at_954 == 0 && xgscnt_at_955 == papu::FRAME_SAMPLES,
+          "first frame committed at tick 955: XGSCNT %u then %u", xgscnt_at_954, xgscnt_at_955);
+    apu_wait_frame_job(*thr.apu);
+    CHECK(det.traps > 10, "front end trapped on idle voices (%u traps)", det.traps);
+    const uint32_t count = det.apu->gp.core.xmem[0x10];
+    CHECK(count > 20 && count == thr.apu->gp.core.xmem[0x10], "GP ran in the frames the SE did not stall: %u / %u",
+          count, thr.apu->gp.core.xmem[0x10]);
+    CHECK(det.r32(kGpsPages + 0x810) == thr.r32(kGpsPages + 0x810) && det.r32(kGpsPages + 0x810) != 0,
+          "GP command word in scratch: %X / %X", det.r32(kGpsPages + 0x810), thr.r32(kGpsPages + 0x810));
+    CHECK(memcmp(det.ram.data() + kGpfPages, thr.ram.data() + kGpfPages, 0x100) == 0 &&
+          det.apu->reg(papu::GPOFCUR0) != 0, "FIFO 0 contents and pointer (%X)", det.apu->reg(papu::GPOFCUR0));
+    CHECK(det.apu->gp.core.xmem[0x20] == thr.apu->gp.core.xmem[0x20], "GP command word from the CPU");
+}
+
 int main() {
     test_alu();
     test_mac();
@@ -451,6 +619,7 @@ int main() {
     test_stack();
     test_addressing();
     test_glue();
+    test_threads();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

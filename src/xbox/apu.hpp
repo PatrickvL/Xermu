@@ -6,6 +6,18 @@
 // register offsets from the hardware documentation.  The Global Processor
 // DSP runs DirectSound's DSP program (apu_dsp.hpp); the GP window at
 // +0x30000 maps its memories and reset control.
+//
+// Threads (device_events.hpp).  The register file, the voice processor's
+// front end (methods, traps, the idle-voice queue) and the interrupt belong
+// to the CPU thread.  Each frame's work, the setup engine's voice-list scan
+// and the GP DSP run, is a job on the APU thread: the CPU thread starts it
+// at the frame's device time with a copy of the registers it uses, and the
+// frame's guest-visible results (XGSCNT, the voice-list and FIFO pointers,
+// the idle voices and so the FE traps and the interrupt) are committed on
+// the CPU thread APU_COMMIT_LAG_TICKS later, at most one frame: the CPU
+// waits there if the frame is not done.  The GP's memories belong to the
+// frame job while it runs: CPU accesses to the GP window wait for it.  The
+// GP's DMA reads and writes guest RAM from the APU thread.
 #include "address_map.hpp"
 #include "apu_dsp.hpp"
 #include "device_events.hpp"
@@ -170,6 +182,49 @@ static constexpr uint32_t PAUSE_ACTION         = 1u << 18;
 
 // =========================== APU State =====================================
 
+// Device tick (hw_tick_callback): frames at exactly 48000 / 32 = 1500 per
+// second of device time (DEVICE_TICKS_PER_SECOND).
+static constexpr uint32_t APU_FRAMES_PER_SECOND = 48000 / 32;
+// Device ticks per frame, rounded down (frames are 477 or 478 ticks apart).
+static constexpr uint32_t APU_FRAME_TICKS = DEVICE_TICKS_PER_SECOND / APU_FRAMES_PER_SECOND;
+// A frame's results become guest-visible this many device ticks after the
+// frame starts: the most the APU thread may lag the CPU.  At most one frame
+// (APU_FRAME_TICKS), so that one frame at a time is in flight.
+static constexpr uint32_t APU_COMMIT_LAG_TICKS = APU_FRAME_TICKS;
+static constexpr uint32_t APU_MAX_VOICES = 256;
+static constexpr uint32_t APU_VOICE_LISTS = 3;   // 2D, 3D, multipass
+static constexpr uint32_t APU_GP_FIFOS = papu::GP_OUTPUT_FIFOS + papu::GP_INPUT_FIFOS;
+
+struct ApuState;
+
+// What the GP's DMA uses from the register file, copied when a frame
+// starts: the scatter-gather tables and the FIFOs (output 0-3, then input
+// 0-1: base, end, current, FIFO_VALUE bits).  The frame advances `fifo`'s
+// current pointers.
+struct ApuGpDma {
+    ApuState* apu = nullptr;
+    uint32_t  gpsaddr = 0, gpsmaxsge = 0, gpfaddr = 0, gpfmaxsge = 0;
+    uint32_t  fifo[APU_GP_FIFOS][3] = {};
+};
+
+// One frame's work on the APU thread: inputs copied from the register file
+// when it starts, results committed at `due`.
+struct ApuFrameJob {
+    DeviceTime due = 0;
+    // Inputs
+    bool       scan = false;     // the SE scans the voice lists (no idle voice queued)
+    bool       gp = false;       // the GP DSP runs
+    uint32_t   vpvaddr = 0;
+    uint32_t   top[APU_VOICE_LISTS] = {};
+    uint32_t   fifo_cur_in[APU_GP_FIFOS] = {};
+    ApuGpDma   dma;
+    // Results
+    bool       list_seen[APU_VOICE_LISTS] = {};
+    uint32_t   cvl[APU_VOICE_LISTS] = {}, nvl[APU_VOICE_LISTS] = {};
+    uint32_t   idle_count = 0;
+    uint16_t   idle[APU_VOICE_LISTS * APU_MAX_VOICES] = {};
+};
+
 struct ApuState {
     // Flat register file covering MMIO offsets 0x0000..0x4FFF.
     // Indexed by offset / 4.  Most registers are plain read/write;
@@ -182,7 +237,7 @@ struct ApuState {
     // The VP can address up to 256 voice slots. Each voice is 128 bytes
     // (32 dwords) in the NV_PAVS voice memory region.
     // For now we just provide a flat R/W array for software to configure.
-    static constexpr uint32_t MAX_VOICES       = 256;
+    static constexpr uint32_t MAX_VOICES       = APU_MAX_VOICES;
     static constexpr uint32_t VOICE_SIZE_DWORDS = 32;  // 128 bytes
     uint32_t voices[MAX_VOICES * VOICE_SIZE_DWORDS] = {};
 
@@ -193,6 +248,8 @@ struct ApuState {
     uint8_t*  ram = nullptr;
     uint32_t  ram_size = 0;
     uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
+    // Device ticks from a frame's start to its results (at most one frame).
+    uint32_t  commit_lag_ticks = APU_COMMIT_LAG_TICKS;
     uint32_t  gp_starts = 0;     // GP (re)starts, for limiting the log
 
     // Idle voices the setup engine has reported and the front end has not
@@ -200,7 +257,9 @@ struct ApuState {
     std::deque<uint16_t> idle_queue;
 
     // Sample generation hook, called once per frame after the voice lists
-    // are processed; null = no audio (mixing and output are not emulated).
+    // are processed and the GP has run, on the APU thread: it may read the
+    // GP's memories but not the register file.  Null = no audio (mixing and
+    // output are not emulated).
     using MixHook = void(*)(void* user, ApuState& apu);
     MixHook mix_hook = nullptr;
     void*   mix_user = nullptr;
@@ -217,6 +276,15 @@ struct ApuState {
     uint32_t& gp_rst() { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
     uint32_t  gp_rst() const { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
     uint64_t gp_cycles_per_frame = DSP_CLOCK_HZ * papu::FRAME_SAMPLES / SAMPLE_RATE;
+
+    // Frames: the queue the results go to (null: each frame runs and is
+    // committed at once, on the caller's thread), the frame in flight, and
+    // the APU thread (declared last: it ends before the state it uses).
+    DeviceEventQueue* events = nullptr;
+    ApuFrameJob       job;
+    bool              frame_in_flight = false;
+    uint64_t          frame_seq = 0;       // frames started
+    DeviceWorker      worker{"APU"};
 
     ApuState();
     ApuState(const ApuState&) = delete;
@@ -291,16 +359,23 @@ inline constexpr uint32_t voice_list_regs[3][3] = {
 };
 } // namespace apu_detail
 
-// Voice field at `off` of voice `v`, or null outside guest RAM.
-inline uint8_t* apu_voice_field(ApuState& apu, uint32_t v, uint32_t off) {
-    const uint32_t pa = apu.reg(papu::VPVADDR) + v * pavs::VOICE_SIZE + off;
+// Voice field at `off` of voice `v` in the voice memory at `vpvaddr`, or
+// null outside guest RAM.
+inline uint8_t* apu_voice_field_at(const ApuState& apu, uint32_t vpvaddr, uint32_t v, uint32_t off) {
+    const uint32_t pa = vpvaddr + v * pavs::VOICE_SIZE + off;
     if (!apu.ram || pa >= apu.ram_size || apu.ram_size - pa < 4) return nullptr;
     return apu.ram + pa;
 }
-inline uint32_t apu_voice_get(ApuState& apu, uint32_t v, uint32_t off) {
+inline uint8_t* apu_voice_field(ApuState& apu, uint32_t v, uint32_t off) {
+    return apu_voice_field_at(apu, apu.reg(papu::VPVADDR), v, off);
+}
+inline uint32_t apu_voice_get_at(const ApuState& apu, uint32_t vpvaddr, uint32_t v, uint32_t off) {
     uint32_t val = 0;
-    if (uint8_t* p = apu_voice_field(apu, v, off)) memcpy(&val, p, 4);
+    if (uint8_t* p = apu_voice_field_at(apu, vpvaddr, v, off)) memcpy(&val, p, 4);
     return val;
+}
+inline uint32_t apu_voice_get(ApuState& apu, uint32_t v, uint32_t off) {
+    return apu_voice_get_at(apu, apu.reg(papu::VPVADDR), v, off);
 }
 inline void apu_voice_set(ApuState& apu, uint32_t v, uint32_t off, uint32_t mask, uint32_t val) {
     if (uint8_t* p = apu_voice_field(apu, v, off)) {
@@ -395,7 +470,8 @@ inline bool apu_fe_stopped(const ApuState& apu) {
 // the scatter-gather tables, and the per-frame run (xemu: apu/dsp/gp_ep.c).
 
 // Copy between `buf` and the scatter-gather buffer described by the table at
-// physical `table` (max_sge + 1 entries), at byte offset `addr`.
+// physical `table` (max_sge + 1 entries), at byte offset `addr`.  Runs where
+// the GP runs (the APU thread for frames).
 inline bool apu_sge_rw(ApuState& apu, uint32_t table, uint32_t max_sge, uint8_t* buf,
                        uint32_t addr, uint32_t len, bool to_guest) {
     while (len > 0) {
@@ -429,16 +505,36 @@ inline bool apu_sge_rw(ApuState& apu, uint32_t table, uint32_t max_sge, uint8_t*
     return true;
 }
 
+// Register of GP FIFO `k` (output 0-3, then input 0-1): base; end and
+// current follow.
+inline uint32_t apu_gp_fifo_reg(uint32_t k) {
+    return k < papu::GP_OUTPUT_FIFOS ? papu::GPOFBASE0 + k * papu::FIFO_STRIDE
+                                     : papu::GPIFBASE0 + (k - papu::GP_OUTPUT_FIFOS) * papu::FIFO_STRIDE;
+}
+
+// Copy what the GP's DMA uses from the register file (CPU thread, with the
+// GP not running).
+inline void apu_gp_dma_load(const ApuState& apu, ApuGpDma& d) {
+    d.gpsaddr = apu.reg(papu::GPSADDR);
+    d.gpsmaxsge = apu.reg(papu::GPSMAXSGE);
+    d.gpfaddr = apu.reg(papu::GPFADDR);
+    d.gpfmaxsge = apu.reg(papu::GPFMAXSGE);
+    for (uint32_t k = 0; k < APU_GP_FIFOS; ++k)
+        for (uint32_t i = 0; i < 3; ++i)
+            d.fifo[k][i] = apu.reg(apu_gp_fifo_reg(k) + 4 * i) & papu::FIFO_VALUE;
+}
+
 inline void apu_gp_scratch_rw(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
-    auto& apu = *static_cast<ApuState*>(host);
-    apu_sge_rw(apu, apu.reg(papu::GPSADDR), apu.reg(papu::GPSMAXSGE), buf, addr, len, to_guest);
+    auto& d = *static_cast<ApuGpDma*>(host);
+    apu_sge_rw(*d.apu, d.gpsaddr, d.gpsmaxsge, buf, addr, len, to_guest);
 }
 
 // GP FIFOs: circular buffers [base, end) in the GPFADDR scatter-gather space;
 // output FIFOs (DSP -> memory) 0-3, input FIFOs 0-1.  Advances the current
-// pointer, which DirectSound reads back.
+// pointer, which DirectSound reads back (once the frame is committed).
 inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t len, bool to_guest) {
-    auto& apu = *static_cast<ApuState*>(host);
+    auto& d = *static_cast<ApuGpDma*>(host);
+    ApuState& apu = *d.apu;
     if (index >= (to_guest ? papu::GP_OUTPUT_FIFOS : papu::GP_INPUT_FIFOS)) {
         if (dsp56k::warn_ok(apu.gp.core))
             xlog::print(xlog::Level::warning, "[APU] GP %s FIFO %u does not exist\n",
@@ -446,10 +542,9 @@ inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
         if (!to_guest) memset(buf, 0, len);
         return;
     }
-    const uint32_t r = (to_guest ? papu::GPOFBASE0 : papu::GPIFBASE0) + index * papu::FIFO_STRIDE;
-    const uint32_t base = apu.reg(r) & papu::FIFO_VALUE;
-    const uint32_t end = apu.reg(r + 4) & papu::FIFO_VALUE;
-    uint32_t cur = apu.reg(r + 8) & papu::FIFO_VALUE;
+    uint32_t* f = d.fifo[to_guest ? index : papu::GP_OUTPUT_FIFOS + index];
+    const uint32_t base = f[0], end = f[1];
+    uint32_t cur = f[2];
     if (end <= base) {
         if (!to_guest) memset(buf, 0, len);
         return;
@@ -457,20 +552,27 @@ inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
     if (cur < base || cur >= end) cur = base;
     while (len > 0) {
         const uint32_t chunk = len < end - cur ? len : end - cur;
-        apu_sge_rw(apu, apu.reg(papu::GPFADDR), apu.reg(papu::GPFMAXSGE), buf, cur, chunk, to_guest);
+        apu_sge_rw(apu, d.gpfaddr, d.gpfmaxsge, buf, cur, chunk, to_guest);
         buf += chunk;
         len -= chunk;
         cur += chunk;
         if (cur >= end) cur = base;
     }
-    apu.reg(r + 8) = (apu.reg(r + 8) & ~papu::FIFO_VALUE) | cur;
+    f[2] = cur;
 }
 
 inline ApuState::ApuState() {
     mcpx_dsp_init(gp, "GP", papu::GP_X_SPACE, papu::GP_YMEM_WORDS, papu::GP_PMEM_WORDS);
-    gp.host = this;
+    job.dma.apu = this;
+    gp.host = &job.dma;
     gp.scratch_rw = apu_gp_scratch_rw;
     gp.fifo_rw = apu_gp_fifo_rw;
+}
+
+// Wait for the frame job running on the APU thread, if any (CPU thread):
+// afterwards the GP and its memories may be used.  No-op without a thread.
+inline void apu_wait_frame_job(ApuState& apu) {
+    apu.worker.wait_idle();
 }
 
 inline bool apu_gp_running(const ApuState& apu) {
@@ -480,29 +582,20 @@ inline bool apu_gp_running(const ApuState& apu) {
 
 // GPRST: the DSP is held in reset unless both GPRST and GPDSPRST are set;
 // setting them starts it after the boot ROM copies the program image from
-// scratch memory into P memory.
+// scratch memory into P memory.  (CPU thread, frame job finished.)
 inline void apu_gp_reset_write(ApuState& apu, uint32_t val) {
     const bool was_running = apu_gp_running(apu);
     apu.gp_rst() = val;
     if (!apu_gp_running(apu)) {
         mcpx_dsp_reset(apu.gp);
     } else if (!was_running) {
+        apu_gp_dma_load(apu, apu.job.dma);
         mcpx_dsp_bootstrap(apu.gp);
         // Some titles restart the GP very often: log the first few only.
         if (++apu.gp_starts <= 8)
             xlog::print(xlog::Level::info, "[APU] GP started (GPRST=%X, P:0=%06X)%s\n",
                         val, apu.gp.core.pmem[0], apu.gp_starts == 8 ? " (further starts not logged)" : "");
     }
-}
-
-// One frame of the GP.  The voice processor's output for the frame (the
-// mixbins) belongs in the mix buffer at X:$1400 before this runs; there is
-// no voice mixing yet, so the GP processes whatever is there.  The GP's
-// output reaches memory through its DMA (scratch / FIFOs); producing host
-// audio from it is left for later.
-inline void apu_gp_frame(ApuState& apu) {
-    if (!apu_gp_running(apu)) return;
-    mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
 }
 
 inline uint32_t apu_gp_read(ApuState& apu, uint32_t off) {
@@ -550,43 +643,133 @@ inline void apu_fe_next_idle(ApuState& apu) {
 // One setup-engine frame (32 samples at 48 kHz) while the sample counter
 // runs: advance it, queue every voice in the lists that is no longer active
 // (SE2FE_IDLE_VOICE, once per frame for as long as it stays linked, as the
-// SE does), hand them to the front end one trap at a time, and give the
-// frame to the mixing hook.  The SE stalls while the FE is trapped or
-// halted, as in xemu.
-inline void apu_frame(ApuState& apu) {
+// SE does), run the GP, give the frame to the mixing hook, and hand the idle
+// voices to the front end one trap at a time.  The SE stalls while the FE
+// is trapped or halted, as in xemu.
+//
+// In three parts: apu_frame_start (CPU thread, at the frame's device time)
+// copies the inputs, apu_frame_run (the APU thread, or inline) does the
+// work, and apu_frame_commit (CPU thread, at the due time) makes the results
+// guest-visible.
+
+// The frame's work: no access to the register file.
+inline void apu_frame_run(ApuState& apu) {
+    ApuFrameJob& j = apu.job;
+    j.idle_count = 0;
+    for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
+        j.list_seen[l] = false;
+        if (!j.scan) continue;
+        uint32_t v = j.top[l] & 0xFFFF;
+        for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < APU_MAX_VOICES; ++i) {
+            j.list_seen[l] = true;
+            j.cvl[l] = v;
+            const uint32_t next = apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
+            j.nvl[l] = next;
+            if (!(apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE))
+                j.idle[j.idle_count++] = (uint16_t)v;
+            v = next;
+        }
+    }
+    // The voice processor's output for the frame (the mixbins) belongs in
+    // the mix buffer at X:$1400 before the GP runs; there is no voice mixing
+    // yet, so the GP processes whatever is there.  Its output reaches memory
+    // through its DMA (scratch / FIFOs); producing host audio from it is
+    // left for later.
+    if (j.gp) mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
+    if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
+}
+
+// The frame's results (CPU thread).  A FIFO pointer the CPU wrote while the
+// frame ran keeps the CPU's value.
+inline void apu_frame_commit(ApuState& apu) {
+    ApuFrameJob& j = apu.job;
+    apu.frame_in_flight = false;
+    apu.reg(papu::XGSCNT) += papu::FRAME_SAMPLES;
+    for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l)
+        if (j.list_seen[l]) {
+            apu.reg(apu_detail::voice_list_regs[l][1]) = j.cvl[l];
+            apu.reg(apu_detail::voice_list_regs[l][2]) = j.nvl[l];
+        }
+    for (uint32_t k = 0; k < APU_GP_FIFOS; ++k) {
+        uint32_t& cur = apu.reg(apu_gp_fifo_reg(k) + 8);
+        if ((cur & papu::FIFO_VALUE) == j.fifo_cur_in[k])
+            cur = (cur & ~papu::FIFO_VALUE) | j.dma.fifo[k][2];
+    }
+    for (uint32_t i = 0; i < j.idle_count; ++i) apu.idle_queue.push_back(j.idle[i]);
+    apu_fe_next_idle(apu);
+}
+
+// The queued commit of frame `seq` (a frame committed early is not again).
+inline void apu_frame_commit_event(void* user, uint64_t seq) {
+    auto& apu = *static_cast<ApuState*>(user);
+    if (apu.frame_in_flight && apu.frame_seq == seq) apu_frame_commit(apu);
+}
+
+// Start a frame at device time `now` (CPU thread).  Without an event queue,
+// or `synchronous`, it runs and is committed at once.
+inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     if ((apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) == 0 || apu_fe_stopped(apu)) {
         apu.update_irq();
         return;
     }
-    apu.reg(papu::XGSCNT) += 32;
-    if (apu.idle_queue.empty()) {
-        for (const auto& l : apu_detail::voice_list_regs) {
-            uint32_t v = apu.reg(l[0]) & 0xFFFF;
-            for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < ApuState::MAX_VOICES; ++i) {
-                apu.reg(l[1]) = v;
-                const uint32_t next = apu_voice_get(apu, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
-                apu.reg(l[2]) = next;
-                if (!(apu_voice_get(apu, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE))
-                    apu.idle_queue.push_back((uint16_t)v);
-                v = next;
-            }
-        }
+    // The previous frame is committed by now (the lag is at most a frame);
+    // a synchronous frame commits it early.
+    if (apu.frame_in_flight) {
+        if (!synchronous && apu.events) apu.events->commit(apu.job.due);
+        apu_wait_frame_job(apu);
+        if (apu.frame_in_flight) apu_frame_commit(apu);
     }
-    apu_gp_frame(apu);
-    if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
-    apu_fe_next_idle(apu);
+
+    ApuFrameJob& j = apu.job;
+    j.scan = apu.idle_queue.empty();
+    j.gp = apu_gp_running(apu);
+    j.vpvaddr = apu.reg(papu::VPVADDR);
+    for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) j.top[l] = apu.reg(apu_detail::voice_list_regs[l][0]);
+    apu_gp_dma_load(apu, j.dma);
+    for (uint32_t k = 0; k < APU_GP_FIFOS; ++k) j.fifo_cur_in[k] = j.dma.fifo[k][2];
+    const uint32_t lag = apu.commit_lag_ticks < APU_FRAME_TICKS ? apu.commit_lag_ticks : APU_FRAME_TICKS;
+    j.due = now + lag;
+    apu.frame_in_flight = true;
+    ++apu.frame_seq;
+
+    if (synchronous || !apu.events) {
+        apu_frame_run(apu);
+        apu_frame_commit(apu);
+        return;
+    }
+    const uint64_t ticket = apu.events->reserve(j.due, apu_frame_commit_event, &apu, apu.frame_seq);
+    apu.worker.submit([&apu, ticket] {
+        apu_frame_run(apu);
+        apu.events->publish(ticket);
+    });
 }
 
-// Device tick (hw_tick_callback): frames at exactly 48000 / 32 = 1500 per
-// second of device time, which runs at DEVICE_TICKS_PER_SECOND (the clock
-// KeTickCount follows: 716 ticks per ms).
-static constexpr uint32_t APU_FRAMES_PER_SECOND   = 48000 / 32;
-inline void apu_device_tick(ApuState& apu) {
+// One whole frame now, on the caller's thread.
+inline void apu_frame(ApuState& apu) {
+    apu_frame_start(apu, 0, /*synchronous=*/true);
+}
+
+// Device tick at device time `now`: frames at APU_FRAMES_PER_SECOND.
+inline void apu_device_tick(ApuState& apu, DeviceTime now) {
     apu.frame_accum += APU_FRAMES_PER_SECOND;
     if (apu.frame_accum >= DEVICE_TICKS_PER_SECOND) {
         apu.frame_accum -= DEVICE_TICKS_PER_SECOND;
-        apu_frame(apu);
+        apu_frame_start(apu, now, /*synchronous=*/false);
     }
+}
+
+// Run frames on the APU thread (threaded) or on the CPU thread, with their
+// results committed through `events` either way.
+inline void apu_start_thread(ApuState& apu, DeviceEventQueue* events, bool threaded) {
+    apu_wait_frame_job(apu);
+    apu.events = events;
+    apu.worker.start(threaded);
+}
+
+// End the APU thread; the frame in flight finishes first (its results are
+// still committed when due, on the CPU thread).
+inline void apu_stop_thread(ApuState& apu) {
+    apu.worker.stop();
 }
 
 // ========================== MMIO Handlers ==================================
@@ -605,8 +788,10 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
         return apu->voices[voff / 4];
     }
 
-    if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE)
+    if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE) {
+        apu_wait_frame_job(*apu);   // the GP's memories: as the frame left them
         return apu_gp_read(*apu, off - papu::GP_BASE);
+    }
     if (off >= papu::EP_BASE + papu::DSP_CTL && off < papu::EP_BASE + papu::GP_SIZE)
         return apu->ep_ctl[(off - papu::EP_BASE - papu::DSP_CTL) / 4];
 
@@ -635,6 +820,7 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     }
 
     if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE) {
+        apu_wait_frame_job(*apu);
         const uint32_t goff = off - papu::GP_BASE;
         if (goff >= papu::DSP_CTL) apu_gp_ctl_write(*apu, goff, val);
         else apu_gp_write(*apu, goff, val);

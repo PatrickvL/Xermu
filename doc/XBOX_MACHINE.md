@@ -747,6 +747,18 @@ waiting for DSP status transitions.
 
 **PCI identity:** Bus 0, Device 3, Function 0 — Vendor 0x10DE, Device 0x01B0.
 
+**APU thread** (`src/xbox/device_events.hpp`, `apu.hpp`): each frame's work
+(the setup engine's voice-list scan and the GP DSP run) is a job on the APU
+thread, started by the CPU thread at the frame's device time with a copy of
+the registers it uses.  Its guest-visible results (XGSCNT, voice-list and
+FIFO pointers, idle voices and so FE traps, ISTS and the interrupt) are
+committed on the CPU thread `APU_COMMIT_LAG_TICKS` (one frame) later, through
+the device event queue; the CPU waits there if the frame is not done.  The
+register file stays the CPU thread's; CPU accesses to the GP window wait for
+the frame job.  `XERMU_DEVICE_THREADS=0` (or `XboxOptions::device_threads =
+false`) runs the jobs inline on the CPU thread, deterministically: the same
+results at the same device times.
+
 **Test:** `tests/apu.asm` — 20 assertions covering init defaults, R/W, W1C,
 FETFORCE1 idle-voice, VP addresses, voice lists, SGE limits, GP/EP FIFOs.
 
