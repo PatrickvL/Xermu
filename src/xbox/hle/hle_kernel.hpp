@@ -1785,13 +1785,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (info_ptr + info_len <= GUEST_RAM_SIZE && info_len > 0)
             memset(exec.ram + info_ptr, 0, info_len);
 
-        // FileFsSizeInformation (class 3): report 8 GB free
+        // FileFsSizeInformation (class 3): an 8 GB volume, half free.
+        // FATX clusters are 16 KB: XAPI's utility drive mount checks
+        // SectorsPerAllocationUnit * BytesPerSector == 0x4000 and boots to
+        // the dashboard (HalReturnToFirmware) when it differs.
         if (info_class == 3 && info_len >= 24 && info_ptr + 24 <= GUEST_RAM_SIZE) {
-            uint64_t total_units = 8ULL * 1024 * 1024 * 1024 / (512 * 8); // ~2M clusters
+            uint64_t total_units = 8ULL * 1024 * 1024 * 1024 / (512 * 32);
             uint64_t avail_units = total_units / 2;
             memcpy(exec.ram + info_ptr + 0, &total_units, 8);
             memcpy(exec.ram + info_ptr + 8, &avail_units, 8);
-            uint32_t spc = 8;  // sectors per cluster
+            uint32_t spc = 32; // sectors per cluster
             memcpy(exec.ram + info_ptr + 16, &spc, 4);
             uint32_t bps = 512; // bytes per sector
             memcpy(exec.ram + info_ptr + 20, &bps, 4);
