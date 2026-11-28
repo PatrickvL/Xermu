@@ -17,7 +17,11 @@
 // the CPU thread APU_COMMIT_LAG_TICKS later, at most one frame: the CPU
 // waits there if the frame is not done.  The GP's memories belong to the
 // frame job while it runs: CPU accesses to the GP window wait for it.  The
-// GP's DMA reads and writes guest RAM from the APU thread.
+// GP's and EP's DMA read guest RAM from the APU thread; what they write
+// (scratch, output FIFOs) is logged and written at the commit, on the CPU
+// thread, so the AC'97 controller, which reads the output FIFOs' buffers
+// on the CPU thread, never races the frame, and threaded and inline runs
+// see the same memory at every device tick (see ApuDmaLog).
 #include "address_map.hpp"
 #include "apu_dsp.hpp"
 #include "apu_vp.hpp"
@@ -27,6 +31,7 @@
 #include <cstring>
 #include <cmath>
 #include <deque>
+#include <vector>
 
 namespace xbox {
 
@@ -274,6 +279,39 @@ struct ApuVoicePlay {
     uint32_t env_state = 0, ecnt = 0, ealvl = 0, eflvl = 0;
 };
 
+// A frame's DMA writes to guest RAM, written when the frame is committed
+// (CPU thread), in order: physical writes (scratch memory, through its
+// scatter-gather table when the frame ran) and output FIFO writes, which
+// go where the FIFO's current pointer is at the commit and advance it.  So
+// a FIFO the CPU repositioned while the frame was in flight gets the data
+// at the CPU's position, not at the stale one (where the AC'97 would have
+// played it and the next frames overwritten it).  The frame's own reads
+// see its earlier physical writes.
+struct ApuDmaLog {
+    enum : uint8_t { kPhys, kGpFifo, kEpFifo };
+    struct Entry {
+        uint8_t  kind = kPhys, fifo = 0;
+        uint32_t pa = 0, off = 0, len = 0;   // pa: kPhys only; off: into data
+    };
+    std::vector<Entry>   entries;
+    std::vector<uint8_t> data;
+
+    void clear() { entries.clear(); data.clear(); }
+    void add(uint8_t kind, uint8_t fifo, uint32_t pa, const uint8_t* p, uint32_t len) {
+        entries.push_back(Entry{kind, fifo, pa, (uint32_t)data.size(), len});
+        data.insert(data.end(), p, p + len);
+    }
+    // The physical writes logged so far over guest bytes [pa, pa + len) in `buf`.
+    void overlay(uint32_t pa, uint8_t* buf, uint32_t len) const {
+        for (const Entry& e : entries) {
+            if (e.kind != kPhys || e.pa >= pa + len || pa >= e.pa + e.len) continue;
+            const uint32_t lo = e.pa > pa ? e.pa : pa;
+            const uint32_t hi = e.pa + e.len < pa + len ? e.pa + e.len : pa + len;
+            memcpy(buf + (lo - pa), data.data() + e.off + (lo - e.pa), hi - lo);
+        }
+    }
+};
+
 // The voice processor's settings outside voice memory (front-end methods):
 // headroom per mixbin, and the HRTF submixes and their headroom (3D voices).
 struct ApuVpConfig {
@@ -300,6 +338,7 @@ struct ApuFrameJob {
     uint32_t   vpssladdr = 0;
     uint32_t   vpsgeaddr = 0;   // buffers' scatter-gather table
     ApuVpConfig vp;
+    ApuDmaLog  dma_log;         // the frame's guest-RAM writes (see ApuDmaLog)
     ApuVoicePos pos_in[APU_MAX_VOICES];
     // Results: one entry per voice that played this frame
     uint32_t   played = 0;
@@ -395,6 +434,7 @@ struct ApuState {
     // the APU thread (declared last: it ends before the state it uses).
     DeviceEventQueue* events = nullptr;
     ApuFrameJob       job;
+    ApuDmaLog*        dma_log = nullptr;   // set while a frame job runs: its DMA writes go there
     bool              frame_in_flight = false;
     uint64_t          frame_seq = 0;       // frames started
     DeviceWorker      worker{"APU"};
@@ -726,8 +766,13 @@ inline bool apu_sge_rw(ApuState& apu, dsp56k::Core& core, uint32_t table, uint32
             if (!to_guest) memset(buf, 0, len);
             return false;
         }
-        if (to_guest) memcpy(apu.ram + pa, buf, chunk);
-        else memcpy(buf, apu.ram + pa, chunk);
+        if (to_guest) {
+            if (apu.dma_log) apu.dma_log->add(ApuDmaLog::kPhys, 0, pa, buf, chunk);
+            else memcpy(apu.ram + pa, buf, chunk);
+        } else {
+            memcpy(buf, apu.ram + pa, chunk);
+            if (apu.dma_log) apu.dma_log->overlay(pa, buf, chunk);
+        }
         buf += chunk;
         addr += chunk;
         len -= chunk;
@@ -773,6 +818,10 @@ inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
         return;
     }
     uint32_t* f = d.fifo[to_guest ? index : papu::GP_OUTPUT_FIFOS + index];
+    if (to_guest && apu.dma_log) {          // written at the commit (ApuDmaLog)
+        apu.dma_log->add(ApuDmaLog::kGpFifo, (uint8_t)index, 0, buf, len);
+        return;
+    }
     const uint32_t base = f[0], end = f[1];
     uint32_t cur = f[2];
     if (end <= base) {
@@ -828,6 +877,10 @@ inline void apu_ep_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
         return;
     }
     uint32_t* f = d.fifo[to_guest ? index : papu::EP_OUTPUT_FIFOS + index];
+    if (to_guest && apu.dma_log) {          // written at the commit (ApuDmaLog)
+        apu.dma_log->add(ApuDmaLog::kEpFifo, (uint8_t)index, 0, buf, len);
+        return;
+    }
     const uint32_t base = f[0], end = f[1];
     uint32_t cur = f[2];
     if (end <= base) {
@@ -1327,6 +1380,8 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
 // The frame's work: no access to the register file.
 inline void apu_frame_run(ApuState& apu) {
     ApuFrameJob& j = apu.job;
+    j.dma_log.clear();
+    apu.dma_log = &j.dma_log;
     j.idle_count = 0;
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
         j.list_seen[l] = false;
@@ -1365,7 +1420,41 @@ inline void apu_frame_run(ApuState& apu) {
     if (j.gp) mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
     // The EP encodes EP_FRAME_DIV frames at a time (xemu: ep_frame_div).
     if (j.ep) mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
+    apu.dma_log = nullptr;
     if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
+}
+
+// Write a frame's logged DMA writes to guest RAM (CPU thread, at the
+// commit).  Output FIFO data goes where the FIFO's current pointer is now,
+// through the FIFO scatter-gather table now, and advances the pointer.
+inline void apu_dma_log_apply(ApuState& apu, const ApuDmaLog& log) {
+    for (const ApuDmaLog::Entry& e : log.entries) {
+        const uint8_t* p = log.data.data() + e.off;
+        if (e.kind == ApuDmaLog::kPhys) {   // (in RAM: checked when logged)
+            if (apu.ram && e.pa <= apu.ram_size && apu.ram_size - e.pa >= e.len) memcpy(apu.ram + e.pa, p, e.len);
+            continue;
+        }
+        const bool gp = e.kind == ApuDmaLog::kGpFifo;
+        const uint32_t reg = gp ? apu_gp_fifo_reg(e.fifo) : apu_ep_fifo_reg(e.fifo);
+        const uint32_t base = apu.reg(reg) & papu::FIFO_VALUE, end = apu.reg(reg + 4) & papu::FIFO_VALUE;
+        uint32_t& curreg = apu.reg(reg + 8);
+        uint32_t cur = curreg & papu::FIFO_VALUE;
+        if (end <= base) continue;
+        if (gp) { if (cur < base || cur >= end) cur = base; }
+        else { if (cur >= end) cur = cur % (end - base); if (cur < base) cur = base; }
+        const uint32_t table = apu.reg(gp ? papu::GPFADDR : papu::EPFADDR);
+        const uint32_t max_sge = apu.reg(gp ? papu::GPFMAXSGE : papu::EPFMAXSGE);
+        dsp56k::Core& core = gp ? apu.gp.core : apu.ep.core;
+        for (uint32_t done = 0; done < e.len;) {
+            const uint32_t chunk = e.len - done < end - cur ? e.len - done : end - cur;
+            // (a write to the guest only reads the buffer)
+            apu_sge_rw(apu, core, table, max_sge, const_cast<uint8_t*>(p + done), cur, chunk, true);
+            done += chunk;
+            cur += chunk;
+            if (cur >= end) cur = base;
+        }
+        curreg = (curreg & ~papu::FIFO_VALUE) | cur;
+    }
 }
 
 // The frame's results (CPU thread).  A FIFO pointer the CPU wrote while the
@@ -1379,13 +1468,16 @@ inline void apu_frame_commit(ApuState& apu) {
             apu.reg(apu_detail::voice_list_regs[l][1]) = j.cvl[l];
             apu.reg(apu_detail::voice_list_regs[l][2]) = j.nvl[l];
         }
-    for (uint32_t k = 0; k < APU_GP_FIFOS; ++k) {
+    // DMA: the logged writes (output FIFOs advance from where they are
+    // now); input FIFOs advance unless the CPU moved them meanwhile.
+    apu_dma_log_apply(apu, j.dma_log);
+    for (uint32_t k = papu::GP_OUTPUT_FIFOS; k < APU_GP_FIFOS; ++k) {
         uint32_t& cur = apu.reg(apu_gp_fifo_reg(k) + 8);
         if ((cur & papu::FIFO_VALUE) == j.fifo_cur_in[k])
             cur = (cur & ~papu::FIFO_VALUE) | j.dma.fifo[k][2];
     }
     if (j.ep)
-        for (uint32_t k = 0; k < APU_EP_FIFOS; ++k) {
+        for (uint32_t k = papu::EP_OUTPUT_FIFOS; k < APU_EP_FIFOS; ++k) {
             uint32_t& cur = apu.reg(apu_ep_fifo_reg(k) + 8);
             if ((cur & papu::FIFO_VALUE) == j.ep_fifo_cur_in[k])
                 cur = (cur & ~papu::FIFO_VALUE) | j.ep_dma.fifo[k][2];

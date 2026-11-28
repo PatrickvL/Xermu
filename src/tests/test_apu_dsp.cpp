@@ -593,6 +593,10 @@ struct ApuRig {
         s.push_back(irq ? 1u : 0u);
         s.push_back(traps);
         s.push_back((uint32_t)apu->idle_queue.size());
+        // Guest RAM the GP's DMA writes: its scratch command word and the
+        // FIFO 0 buffer (which the AC'97 reads on the CPU thread).
+        s.push_back(r32(kGpsPages + 0x810));
+        for (uint32_t i = 0; i < 0x100; i += 4) s.push_back(r32(kGpfPages + i));
         return s;
     }
 };
@@ -627,6 +631,26 @@ static void test_threads() {
     CHECK(memcmp(det.ram.data() + kGpfPages, thr.ram.data() + kGpfPages, 0x100) == 0 &&
           det.apu->reg(papu::GPOFCUR0) != 0, "FIFO 0 contents and pointer (%X)", det.apu->reg(papu::GPOFCUR0));
     CHECK(det.apu->gp.core.xmem[0x20] == thr.apu->gp.core.xmem[0x20], "GP command word from the CPU");
+}
+
+// A FIFO the CPU repositions while a frame is in flight: the frame's output
+// goes where the FIFO is at the commit (not at the stale position, where it
+// would be played and then overwritten) and the pointer advances from there.
+static void test_fifo_moved_in_flight() {
+    for (int threaded = 0; threaded < 2; ++threaded) {
+        ApuRig rig(threaded != 0);
+        // Frame 1 starts at tick 478 and is committed at 955.
+        while (rig.now < 600) rig.tick();
+        rig.reg_w(papu::GPOFCUR0, 0x80);
+        while (rig.now < 955) rig.tick();
+        CHECK(rig.r32(kGpfPages + 0x80) == 1 && rig.r32(kGpfPages + 0x00) == 0 &&
+                  rig.apu->reg(papu::GPOFCUR0) == 0x90,
+              "%s: frame output at the moved FIFO position: [80]=%X [00]=%X cur=%X",
+              threaded ? "threaded" : "inline", rig.r32(kGpfPages + 0x80), rig.r32(kGpfPages + 0x00),
+              rig.apu->reg(papu::GPOFCUR0));
+        CHECK(rig.r32(kGpsPages + 0x810) == 1, "%s: scratch write at the commit: %X",
+              threaded ? "threaded" : "inline", rig.r32(kGpsPages + 0x810));
+    }
 }
 
 // ---- Voice play positions -------------------------------------------------
@@ -721,6 +745,7 @@ int main() {
     test_addressing();
     test_glue();
     test_threads();
+    test_fifo_moved_in_flight();
     test_voice_positions();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
