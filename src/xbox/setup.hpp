@@ -5,6 +5,7 @@
 #include "nv2a_thread.hpp"
 #include "pgraph.hpp"
 #include "apu.hpp"
+#include "ac97.hpp"
 #include "ide.hpp"
 #include "usb.hpp"
 #include "ioapic.hpp"
@@ -32,6 +33,7 @@ struct XboxHardware {
     OhciState   usb0;
     OhciState   usb1;
     IoApicState ioapic;
+    Ac97State   ac97;
     FlashState  flash;
     PciState    pci;
     SmbusState  smbus;
@@ -264,8 +266,12 @@ inline XboxHardware* xbox_setup(Executor& exec) {
 
     hw->mmio.add(APU_BASE, APU_SIZE,
                  apu_read, apu_write, &hw->apu);
-    hw->mmio.add(IOAPIC_BASE, IOAPIC_SIZE,
+    // 0xFEC00000 is shared: the I/O APIC model's registers (0x00-0x40) and
+    // the AC'97 controller's bus master block from 0x100.
+    hw->mmio.add(IOAPIC_BASE, AC97_NABM,
                  ioapic_read, ioapic_write, &hw->ioapic);
+    hw->mmio.add(AC97_BASE + AC97_NABM, AC97_SIZE - AC97_NABM,
+                 ac97_read, ac97_write, &hw->ac97);
     hw->usb0.init(2);
     hw->usb1.init(2);
     hw->mmio.add(USB0_BASE, USB0_SIZE,
