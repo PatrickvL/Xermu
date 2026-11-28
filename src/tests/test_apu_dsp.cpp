@@ -87,16 +87,20 @@ enum : uint32_t {
 // Condition codes
 enum : uint32_t { kCcNE = 2, kCcEQ = 10, kCcLT = 9, kCcGE = 1 };
 
+// A WAIT after the program: compiled blocks (XERMU_DSP_JIT) stop there.
 static std::unique_ptr<Core> load(const Prog& p) {
     auto c = std::make_unique<Core>();
     reset(*c);
     for (uint32_t i = 0; i < p.w.size(); ++i) load_p(*c, i, p.w[i]);
+    load_p(*c, p.here(), 0x000086);
     return c;
 }
 
-// Run until the PC falls off the end of the program.
+// Run until the PC falls off the end of the program: compiled blocks and
+// the interpreter, or the interpreter alone with XERMU_DSP_JIT=0.
 static void run(Core& c, const Prog& p, int max_steps = 100000) {
-    for (int i = 0; i < max_steps && c.pc < p.here() && !c.halted; ++i) step(c);
+    JitShared* j = jit_enabled() ? jit_attach(c) : nullptr;
+    for (int i = 0; i < max_steps && c.pc < p.here() && !c.halted; ++i) jit_step(c, j);
     CHECK(c.pc == p.here(), "program did not finish (pc=$%04X)", c.pc);
 }
 
