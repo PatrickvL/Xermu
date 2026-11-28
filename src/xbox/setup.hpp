@@ -46,7 +46,7 @@ struct XboxHardware {
     uint32_t    ke_tick_addr = 0;   // HLE: KeTickCount in guest RAM (0 = none)
 };
 
-static void hw_tick_callback(void* user) {
+inline void hw_tick_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     hw->pit.tick();
     hw->nv2a.tick_timer();
@@ -196,7 +196,7 @@ static void hw_tick_callback(void* user) {
 // Burst tick: same as hw_tick_callback but skips VBLANK (tick_timer).
 // Used by spin-detection to advance PIT/RTC time without re-asserting
 // NV2A interrupts that the guest is actively trying to acknowledge.
-static void hw_tick_burst_callback(void* user) {
+inline void hw_tick_burst_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     hw->pit.tick();
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
@@ -209,7 +209,7 @@ static void hw_tick_burst_callback(void* user) {
 }
 
 // NV2A IRQ callback: assert/deassert PIC IRQ 3 (PCI INTA# routing on Xbox).
-static void nv2a_irq_callback(void* user, bool level) {
+inline void nv2a_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     static int irq_diag = 0;
     if (level && irq_diag < 5) { irq_diag++; fprintf(stderr, "[diag] NV2A IRQ assert (PIC IRQ 3) count=%d imr=0x%02X isr=0x%02X irr=0x%02X\n",

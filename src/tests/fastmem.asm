@@ -1,4 +1,4 @@
-ove; ===========================================================================
+; ===========================================================================
 ; fastmem.asm — 4 GB fastmem window + VEH fault handling stress tests.
 ;
 ; Exercises the VEH-based MMIO dispatch, trace rebuild, slow-path

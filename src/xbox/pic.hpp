@@ -135,23 +135,23 @@ struct PicPair {
     }
 };
 
-static uint32_t pic_master_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t pic_master_read(uint16_t port, unsigned /*size*/, void* user) {
     return static_cast<PicPair*>(user)->master.read(port & 1);
 }
-static void pic_master_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void pic_master_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     static_cast<PicPair*>(user)->master.write(port & 1, (uint8_t)val);
 }
-static uint32_t pic_slave_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t pic_slave_read(uint16_t port, unsigned /*size*/, void* user) {
     return static_cast<PicPair*>(user)->slave.read(port & 1);
 }
-static void pic_slave_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void pic_slave_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     static_cast<PicPair*>(user)->slave.write(port & 1, (uint8_t)val);
 }
 
-static bool pic_irq_check(void* user) {
+inline bool pic_irq_check(void* user) {
     return static_cast<PicPair*>(user)->has_pending();
 }
-static uint8_t pic_irq_ack(void* user) {
+inline uint8_t pic_irq_ack(void* user) {
     return static_cast<PicPair*>(user)->ack();
 }
 

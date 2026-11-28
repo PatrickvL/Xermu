@@ -89,7 +89,7 @@ struct OhciState {
     }
 };
 
-static uint32_t ohci_read(uint32_t pa, unsigned size, void* user) {
+inline uint32_t ohci_read(uint32_t pa, unsigned /*size*/, void* user) {
     auto* s = static_cast<OhciState*>(user);
     uint32_t off = pa & 0xFFF;
     if (off >= sizeof(s->regs)) return 0;
@@ -99,7 +99,7 @@ static uint32_t ohci_read(uint32_t pa, unsigned size, void* user) {
     return val;
 }
 
-static void ohci_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+inline void ohci_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
     auto* s = static_cast<OhciState*>(user);
     uint32_t off = pa & 0xFFF;
     if (off >= sizeof(s->regs)) return;

@@ -70,7 +70,7 @@ struct Ac97State {
     void reset_channels() { for (uint32_t base : ac97::CHANNEL_BASES) reset_channel(base); }
 };
 
-static uint32_t ac97_read(uint32_t pa, unsigned size, void* user) {
+inline uint32_t ac97_read(uint32_t pa, unsigned size, void* user) {
     auto* ac = static_cast<Ac97State*>(user);
     uint32_t off = pa - ACI_BASE;
     if (off + size > ACI_SIZE) return 0;
@@ -81,7 +81,7 @@ static uint32_t ac97_read(uint32_t pa, unsigned size, void* user) {
     return v;
 }
 
-static void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+inline void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
     auto* ac = static_cast<Ac97State*>(user);
     uint32_t off = pa - ACI_BASE;
     if (off + size > ACI_SIZE) return;

@@ -103,7 +103,7 @@ struct FlashState {
     }
 };
 
-static uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
+inline uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
     auto* f = static_cast<FlashState*>(user);
 
     // MCPX hidden ROM: 0xFFFFFE00–0xFFFFFFFF (512 bytes at top of address space)
@@ -136,7 +136,7 @@ static uint32_t flash_read(uint32_t pa, unsigned size, void* user) {
     return val;
 }
 
-static void flash_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+inline void flash_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
     auto* f = static_cast<FlashState*>(user);
     uint8_t cmd = (uint8_t)val;
 

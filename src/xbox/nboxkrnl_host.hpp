@@ -98,7 +98,7 @@ static inline uint64_t calculate_clock_increment(HostState& s) {
 // I/O port read callback.
 // ---------------------------------------------------------------------------
 
-static uint32_t nboxkrnl_host_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t nboxkrnl_host_read(uint16_t port, unsigned /*size*/, void* user) {
     auto& s = *static_cast<HostState*>(user);
 
     switch (port) {
@@ -148,7 +148,7 @@ static uint32_t nboxkrnl_host_read(uint16_t port, unsigned /*size*/, void* user)
 // I/O port write callback.
 // ---------------------------------------------------------------------------
 
-static void nboxkrnl_host_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void nboxkrnl_host_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto& s = *static_cast<HostState*>(user);
 
     switch (port) {

@@ -117,14 +117,14 @@ struct PciState {
     }
 };
 
-static void pci_io_write_cf8(uint16_t /*port*/, uint32_t val, unsigned /*size*/, void* user) {
+inline void pci_io_write_cf8(uint16_t /*port*/, uint32_t val, unsigned /*size*/, void* user) {
     static_cast<PciState*>(user)->config_address = val;
 }
-static uint32_t pci_io_read_cf8(uint16_t /*port*/, unsigned /*size*/, void* user) {
+inline uint32_t pci_io_read_cf8(uint16_t /*port*/, unsigned /*size*/, void* user) {
     return static_cast<PciState*>(user)->config_address;
 }
 
-static uint32_t pci_io_read_cfc(uint16_t port, unsigned size, void* user) {
+inline uint32_t pci_io_read_cfc(uint16_t port, unsigned size, void* user) {
     auto* pci = static_cast<PciState*>(user);
     uint32_t addr = pci->config_address;
     if (!(addr & 0x80000000u)) return 0xFFFFFFFFu;
@@ -143,7 +143,7 @@ static uint32_t pci_io_read_cfc(uint16_t port, unsigned size, void* user) {
     return val;
 }
 
-static void pci_io_write_cfc(uint16_t port, uint32_t val, unsigned size, void* user) {
+inline void pci_io_write_cfc(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* pci = static_cast<PciState*>(user);
     uint32_t addr = pci->config_address;
     if (!(addr & 0x80000000u)) return;

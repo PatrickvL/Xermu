@@ -82,7 +82,7 @@ struct CmosState {
 // Port 0x70 write: select CMOS register (and optionally disable NMI).
 // Port 0x71 read/write: data register.
 
-static uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
     if (port == 0x70) return cmos->selected_reg;
     if (port == 0x71) {
@@ -95,7 +95,7 @@ static uint32_t cmos_io_read(uint16_t port, unsigned /*size*/, void* user) {
     return 0xFF;
 }
 
-static void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
     if (port == 0x70) {
         cmos->selected_reg = (uint8_t)(val & 0xFF);
@@ -113,12 +113,12 @@ static void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* 
 
 // ELCR ports 0x4D0 (master) / 0x4D1 (slave).
 
-static uint32_t elcr_io_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t elcr_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
     return cmos->elcr[port - 0x4D0];
 }
 
-static void elcr_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void elcr_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* cmos = static_cast<CmosState*>(user);
     cmos->elcr[port - 0x4D0] = (uint8_t)(val & 0xFF);
 }

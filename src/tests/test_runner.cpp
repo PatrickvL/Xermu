@@ -257,9 +257,9 @@ int main(int argc, char** argv) {
         printf("[test_runner] Scanning RAM for PE images...\n");
         std::string dump_path = cfg.dump_kernel_path;
         if (dump_path.empty()) dump_path = "data/xboxkrnl_dumped.exe";
-        uint32_t kernel_pa = xbox::scan_and_dump_kernel(
+        const uint32_t kernel_pa = xbox::scan_and_dump_kernel(
             sys.exec->ram, GUEST_RAM_SIZE, dump_path);
-        return 0;
+        return kernel_pa ? 0 : 1;  // no kernel image found: failure
     }
 
     // ---- nboxkrnl boot mode ----

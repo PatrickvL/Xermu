@@ -14,7 +14,7 @@
 // Stub MMIO
 // ---------------------------------------------------------------------------
 
-static uint32_t stub_mmio_read(uint32_t pa, unsigned, void*) { return 0; }
+static uint32_t stub_mmio_read(uint32_t, unsigned, void*) { return 0; }
 static void stub_mmio_write(uint32_t, uint32_t, unsigned, void*) {}
 
 static MmioMap make_mmio() {

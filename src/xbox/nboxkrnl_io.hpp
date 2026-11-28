@@ -13,7 +13,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
-#include "xbox/hle/xbe_loader.hpp"
+#include "xbox/hle/ucs2.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>

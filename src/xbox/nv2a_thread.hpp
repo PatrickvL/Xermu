@@ -87,7 +87,7 @@ private:
 };
 
 // Static callback for wiring to Nv2aState::fifo_notify.
-static void nv2a_thread_notify(void* user) {
+inline void nv2a_thread_notify(void* user) {
     static_cast<Nv2aThread*>(user)->notify();
 }
 

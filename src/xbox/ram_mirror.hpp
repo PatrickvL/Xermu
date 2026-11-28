@@ -6,7 +6,7 @@
 
 namespace xbox {
 
-static uint32_t ram_mirror_read(uint32_t pa, unsigned size, void* user) {
+inline uint32_t ram_mirror_read(uint32_t pa, unsigned size, void* user) {
     auto* ram = static_cast<uint8_t*>(user);
     uint32_t off = (pa - RAM_MIRROR_BASE) & (RAM_SIZE_RETAIL - 1);
     uint32_t val = 0;
@@ -14,7 +14,7 @@ static uint32_t ram_mirror_read(uint32_t pa, unsigned size, void* user) {
     return val;
 }
 
-static void ram_mirror_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
+inline void ram_mirror_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
     auto* ram = static_cast<uint8_t*>(user);
     uint32_t off = (pa - RAM_MIRROR_BASE) & (RAM_SIZE_RETAIL - 1);
     memcpy(ram + off, &val, size);

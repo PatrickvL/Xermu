@@ -250,7 +250,7 @@ struct IdeState {
 
 // ========================== I/O Handlers ===================================
 
-static uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
+inline uint32_t ide_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     IdeChannel* ch;
     int reg;
@@ -266,7 +266,7 @@ static uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
         // Data port — 16-bit PIO read from data_buf.
         if (ch->data_len == 0) return 0;
         uint16_t w = 0;
-        if (ch->data_pos + 1 < IdeChannel::SECTOR_SIZE)
+        if (uint32_t(ch->data_pos) + 1 < IdeChannel::SECTOR_SIZE)
             memcpy(&w, ch->data_buf + ch->data_pos, 2);
         ch->data_pos += 2;
         ch->data_len -= 2;
@@ -295,7 +295,7 @@ static uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
     }
 }
 
-static void ide_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void ide_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     IdeChannel* ch;
     int reg;
@@ -363,7 +363,7 @@ static void ide_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* u
         }
         if (ch->data_len == 0) break;
         uint16_t w = (uint16_t)(val & 0xFFFF);
-        if (ch->data_pos + 1 < IdeChannel::SECTOR_SIZE)
+        if (uint32_t(ch->data_pos) + 1 < IdeChannel::SECTOR_SIZE)
             memcpy(ch->data_buf + ch->data_pos, &w, 2);
         ch->data_pos += 2;
         ch->data_len -= 2;
@@ -486,7 +486,7 @@ static void ide_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* u
 // BAR4 base is typically 0xFF60 on Xbox.
 // Primary channel: offsets 0x00-0x07, Secondary: 0x08-0x0F.
 
-static uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
+inline uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     uint32_t off = port & 0x0F;
     IdeChannel* ch = (off < 8) ? &ide->primary : &ide->secondary;
@@ -502,7 +502,7 @@ static uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
     }
 }
 
-static void ide_bm_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+inline void ide_bm_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     uint32_t off = port & 0x0F;
     IdeChannel* ch = (off < 8) ? &ide->primary : &ide->secondary;

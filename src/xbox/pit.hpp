@@ -18,7 +18,7 @@ struct PitChannel {
     bool     output     = false;
 
     void load_count(uint16_t val) {
-        reload  = val ? val : 65536;
+        reload  = val;  // 0 means 65536: the count wraps through 0xFFFF
         count   = reload;
         enabled = true;
         output  = false;
@@ -53,7 +53,7 @@ struct PitState {
     }
 };
 
-static uint32_t pit_io_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t pit_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* pit = static_cast<PitState*>(user);
     int ch = port - 0x40;
     if (ch < 0 || ch > 2) return 0;
@@ -75,7 +75,7 @@ static uint32_t pit_io_read(uint16_t port, unsigned /*size*/, void* user) {
     return 0;
 }
 
-static void pit_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void pit_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* pit = static_cast<PitState*>(user);
 
     if (port == 0x43) {

@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "ucs2.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -98,24 +99,6 @@ struct TlsDirectory {
 
 static constexpr uint32_t XBE_MAGIC = 0x48454258u; // "XBEH"
 
-// Convert a UCS-2 (little-endian) string to UTF-8.
-inline std::string ucs2_to_utf8(const uint16_t* src, size_t max_chars) {
-    std::string out;
-    for (size_t i = 0; i < max_chars && src[i]; ++i) {
-        uint16_t ch = src[i];
-        if (ch < 0x80) {
-            out += (char)ch;
-        } else if (ch < 0x800) {
-            out += (char)(0xC0 | (ch >> 6));
-            out += (char)(0x80 | (ch & 0x3F));
-        } else {
-            out += (char)(0xE0 | (ch >> 12));
-            out += (char)(0x80 | ((ch >> 6) & 0x3F));
-            out += (char)(0x80 | (ch & 0x3F));
-        }
-    }
-    return out;
-}
 
 // XOR keys for entry point / kernel thunk decoding
 static constexpr uint32_t XOR_EP_DEBUG  = 0x94859D4Bu;

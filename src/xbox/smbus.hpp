@@ -149,7 +149,7 @@ struct SmbusState {
 
 // ========================== I/O Handlers ==================================
 
-static uint32_t smbus_io_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t smbus_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* s = static_cast<SmbusState*>(user);
     uint32_t r = port & 0xF;
     if (r == smbus::FIFO) {
@@ -161,7 +161,7 @@ static uint32_t smbus_io_read(uint16_t port, unsigned /*size*/, void* user) {
     return 0;
 }
 
-static void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* s = static_cast<SmbusState*>(user);
     uint32_t r = port & 0xF;
     if (r >= SmbusState::REG_COUNT) return;
@@ -196,9 +196,10 @@ static void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void*
                 }
             } else {
                 // Byte/word protocol
-                if (is_read && cmd < sizeof(s->eeprom))
+                static_assert(sizeof(s->eeprom) == 256, "an 8-bit command indexes the EEPROM");
+                if (is_read)
                     s->regs[smbus::DATA] = s->eeprom[cmd];
-                else if (!is_read && cmd < sizeof(s->eeprom))
+                else
                     s->eeprom[cmd] = s->regs[smbus::DATA];
             }
         } else if (dev_addr == smbus::DEV_SMC) {

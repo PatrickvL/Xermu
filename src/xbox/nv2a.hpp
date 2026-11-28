@@ -646,7 +646,7 @@ struct Nv2aState {
 
 // ========================== MMIO Handlers ==================================
 
-static uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
+inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 
@@ -778,7 +778,7 @@ static uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     return 0;
 }
 
-static void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
+inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 

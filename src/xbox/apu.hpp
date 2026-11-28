@@ -135,7 +135,7 @@ static constexpr uint32_t V_ERR         = 0x4C;  // envelope release rate
 
 // ========================== MMIO Handlers ==================================
 
-static uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
+inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     auto* apu = static_cast<ApuState*>(user);
     uint32_t off = pa - APU_BASE;
 
@@ -160,7 +160,7 @@ static uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     return val;
 }
 
-static void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
+inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
     auto* apu = static_cast<ApuState*>(user);
     uint32_t off = pa - APU_BASE;
 

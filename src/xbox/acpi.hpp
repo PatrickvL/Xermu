@@ -34,7 +34,7 @@ struct AcpiState {
 
 // I/O port callbacks — user pointer is AcpiState*.
 
-static uint32_t acpi_pm1a_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t acpi_pm1a_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* s = static_cast<AcpiState*>(user);
     switch (port) {
     case 0x8000: return s->pm1a_sts;
@@ -42,7 +42,7 @@ static uint32_t acpi_pm1a_read(uint16_t port, unsigned /*size*/, void* user) {
     default:     return 0;
     }
 }
-static void acpi_pm1a_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void acpi_pm1a_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* s = static_cast<AcpiState*>(user);
     switch (port) {
     case 0x8000: s->pm1a_sts &= ~(uint16_t)val; break;  // W1C
@@ -50,15 +50,15 @@ static void acpi_pm1a_write(uint16_t port, uint32_t val, unsigned /*size*/, void
     }
 }
 
-static uint32_t acpi_pmtmr_read(uint16_t, unsigned /*size*/, void* user) {
+inline uint32_t acpi_pmtmr_read(uint16_t, unsigned /*size*/, void* user) {
     return static_cast<AcpiState*>(user)->pmtmr;
 }
 
-static uint32_t acpi_gpe0_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t acpi_gpe0_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* s = static_cast<AcpiState*>(user);
     return (port == 0x80C0) ? s->gpe0_sts : s->gpe0_en;
 }
-static void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* s = static_cast<AcpiState*>(user);
     if (port == 0x80C0) s->gpe0_sts &= ~(uint8_t)val;  // W1C
     else                s->gpe0_en   = (uint8_t)val;

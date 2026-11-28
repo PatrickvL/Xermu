@@ -263,7 +263,6 @@ inline uint32_t resolve_export_by_ordinal(const uint8_t* ram, uint32_t image_bas
     memcpy(&pe_sig, ram + image_base + pe_off, 4);
     if (pe_sig != PE_SIG) return 0;
 
-    auto* coff = reinterpret_cast<const CoffHeader*>(ram + image_base + pe_off + 4);
     auto* opt = reinterpret_cast<const OptionalHeader32*>(
         ram + image_base + pe_off + 4 + sizeof(CoffHeader));
 
