@@ -306,6 +306,7 @@ struct Executor {
     // next trace boundary (the trace cache is the CPU thread's).
     void code_page_written(uint32_t pa);
     bool on_cpu_thread() const;
+    static thread_local const Executor* tl_cpu_executor;  // set by run()
     std::atomic<int>  running_{0};          // threads inside run()
     std::atomic<bool> pending_code_writes_{false};
     std::mutex        pending_mutex_;

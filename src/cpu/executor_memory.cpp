@@ -1,0 +1,281 @@
+// Executor: guest memory — code-page write protection (SMC detection, also
+// for writes from other threads), the page-table walk and block access to
+// guest virtual memory.
+#include "executor.hpp"
+#include "log.hpp"
+#include <cstring>
+#include <mutex>
+
+// ---------------------------------------------------------------------------
+// SMC page protection — mark code pages read-only, invalidate on write.
+// ---------------------------------------------------------------------------
+
+// Call fn(host_page) for every host mapping of RAM page `page`: the RAM
+// view itself and any alias views in the fastmem window.
+template <class Fn>
+static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
+    const platform::AliasedWindow& w = exec.fastmem_window;
+    if (!w.base) { fn(exec.ram + page); return; }
+    for (int i = 0; i < w.range_count; ++i) {
+        const platform::WindowRange& r = w.ranges[i];
+        if (r.view && page >= r.backing_offset && page - r.backing_offset < r.length)
+            fn(static_cast<uint8_t*>(w.base) + r.offset + (page - r.backing_offset));
+    }
+}
+
+uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
+    const platform::AliasedWindow& w = fastmem_window;
+    if (!w.base) return offset < ram_size ? uint32_t(offset) : ~0u;
+    for (int i = 0; i < w.range_count; ++i) {
+        const platform::WindowRange& r = w.ranges[i];
+        if (r.view && offset >= r.offset && offset - r.offset < r.length)
+            return uint32_t(r.backing_offset + (offset - r.offset));
+    }
+    return ~0u;
+}
+
+void Executor::protect_code_page(uint32_t pa) {
+    uint32_t page = pa & GUEST_PAGE_MASK;
+    if (is_code_page(page)) return; // already protected
+    set_code_page(page);
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
+    });
+}
+
+void Executor::invalidate_code_page(uint32_t pa) {
+    uint32_t page = pa & GUEST_PAGE_MASK;
+    if (!is_code_page(page)) return;
+    clear_code_page(page);
+    // Make the page writable again, in every view.
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    });
+    // Invalidate the traces with code on this physical page, whatever
+    // virtual address they run at, and every jump into them.
+    std::vector<uint32_t> gone;
+    if ((page >> 12) < page_traces_.size()) {
+        auto& list = page_traces_[page >> 12];
+        for (Trace* t : list) {
+            if (!t->valid) continue;
+            // Its own outbound links too: the trace may still be running
+            // (a store into its own page) and must not jump on.
+            for (int j = 0; j < t->num_links; ++j) {
+                auto& lk = t->links[j];
+                if (lk.linked) {
+                    int32_t zero = 0;
+                    memcpy(lk.jmp_rel32, &zero, 4);
+                    lk.linked = false;
+                }
+            }
+            t->valid = false;
+            gone.push_back(t->guest_eip);
+        }
+        list.clear();
+    }
+    if (!gone.empty()) {
+        unlink_targets(gone);
+        ibtc_clear();
+    }
+}
+
+thread_local const Executor* Executor::tl_cpu_executor = nullptr;
+
+bool Executor::on_cpu_thread() const { return tl_cpu_executor == this; }
+
+void Executor::code_page_written(uint32_t pa) {
+    const uint32_t page = pa & GUEST_PAGE_MASK;
+    if (on_cpu_thread() || running_.load(std::memory_order_acquire) == 0) {
+        invalidate_code_page(page);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(pending_mutex_);
+    if (!is_code_page(page)) return;
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    });
+    pending_pages_.push_back(page);
+    pending_code_writes_.store(true, std::memory_order_release);
+}
+
+bool Executor::process_pending_code_writes() {
+    std::vector<uint32_t> pages;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        pages.swap(pending_pages_);
+        pending_code_writes_.store(false, std::memory_order_relaxed);
+    }
+    for (uint32_t page : pages) invalidate_code_page(page);
+    if (!translation_reset_requested_) return false;
+    translation_reset_requested_ = false;
+    xlog::print(xlog::Level::warning, "[exec] thunk slab full, dropping all translations\n");
+    reset_translations();
+    return true;
+}
+
+void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
+    t->code_pa = code_pa;
+    auto add = [&](uint32_t pa) {
+        if (pa >= ram_size || (pa >> 12) >= page_traces_.size()) return;
+        page_traces_[pa >> 12].push_back(t);
+        protect_code_page(pa);
+    };
+    add(code_pa);
+    // The last instruction may continue on the next page.
+    if ((code_pa & 0xFFF) + t->guest_len > GUEST_PAGE_SIZE) {
+        const uint32_t next_va = (t->guest_eip | 0xFFF) + 1;
+        const uint32_t next_pa = paging_enabled() ? translate_va(next_va, false)
+                                                  : (code_pa | 0xFFF) + 1;
+        if (next_pa != ~0u) add(next_pa);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// VA → PA page-table walk (32-bit non-PAE, 4 KB pages).
+//
+// Page directory: 1024 × 4-byte entries at PA = CR3 & ~0xFFF.
+//   PDE[31:12] = page table PA base
+//   PDE[7]     = PS (page size): 1 = 4 MB page (direct map), 0 = 4 KB page table
+//   PDE[0]     = P (present)
+//
+// Page table (if PS=0): 1024 × 4-byte entries.
+//   PTE[31:12] = physical page base
+//   PTE[1]     = R/W (0 = read-only)
+//   PTE[0]     = P (present)
+//
+// Returns PA on success, ~0u on fault.
+// On fault: sets CR2 = faulting VA.  The caller should deliver #PF (vector 14)
+// with an appropriate error code.
+// ---------------------------------------------------------------------------
+
+uint32_t Executor::translate_va(uint32_t va, bool is_write) {
+    // Software TLB lookup.
+    uint32_t vpn = va >> 12;
+    uint32_t tlb_idx = vpn & SoftTlb::MASK;
+    auto& te = is_write ? tlb.write_tlb[tlb_idx] : tlb.read_tlb[tlb_idx];
+    if (te.tag == vpn)
+        return te.pa_page | (va & 0xFFF);
+
+    uint32_t pdir_pa = alias_pa(ctx, ctx.cr3 & GUEST_PAGE_MASK);
+    uint32_t pdi     = (va >> 22) & 0x3FF;
+    uint32_t pti     = (va >> 12) & 0x3FF;
+
+    // Read PDE
+    uint32_t pde_pa = pdir_pa + pdi * 4;
+    if (!in_ram(pde_pa, 4)) goto fault_np;
+    uint32_t pde;
+    memcpy(&pde, ram + pde_pa, 4);
+
+    if (!(pde & PTE_PRESENT)) goto fault_np;
+
+    // 4 MB page (PS=1)?
+    if (pde & PDE_PS) {
+        uint32_t pa = alias_pa(ctx, (pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
+        if (is_write && !(pde & PTE_RW)) goto fault_prot;
+        if (!(pde & PTE_ACCESSED) || (is_write && !(pde & PTE_DIRTY))) {
+            pde |= PTE_ACCESSED;
+            if (is_write) pde |= PTE_DIRTY;
+            memcpy(ram + pde_pa, &pde, 4);
+        }
+        // TLB fill (also populate read TLB on write hits for future reads).
+        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
+        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
+        return pa;
+    }
+
+    // 4 KB page table
+    {
+        uint32_t pt_pa = alias_pa(ctx, (pde & GUEST_PAGE_MASK)) + pti * 4;
+        if (!in_ram(pt_pa, 4)) goto fault_np;
+        uint32_t pte;
+        memcpy(&pte, ram + pt_pa, 4);
+
+        if (!(pte & PTE_PRESENT)) goto fault_np;
+        if (is_write && !(pte & PTE_RW)) goto fault_prot;
+
+        uint32_t pa = alias_pa(ctx, (pte & GUEST_PAGE_MASK) | (va & 0xFFF));
+
+        bool need_pde_update = !(pde & PTE_ACCESSED);
+        bool need_pte_update = !(pte & PTE_ACCESSED) || (is_write && !(pte & PTE_DIRTY));
+        if (need_pde_update) {
+            pde |= PTE_ACCESSED;
+            memcpy(ram + pde_pa, &pde, 4);
+        }
+        if (need_pte_update) {
+            pte |= PTE_ACCESSED;
+            if (is_write) pte |= PTE_DIRTY;
+            memcpy(ram + pt_pa, &pte, 4);
+        }
+
+        // TLB fill.
+        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
+        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
+        return pa;
+    }
+
+fault_prot:
+    ctx.cr2 = va;
+    ctx.pf_error_code = 1u | (is_write ? 2u : 0u);  // P=1 (present), W/R, U/S=0
+    return ~0u;
+
+fault_np:
+    ctx.cr2 = va;
+    ctx.pf_error_code = (is_write ? 2u : 0u);  // P=0 (not present), W/R, U/S=0
+    return ~0u;
+}
+
+// ---------------------------------------------------------------------------
+// Block memory read: copy 'size' bytes from guest VA to host buffer.
+// Handles paging translation and page boundary crossings.
+// Returns false if any page translation faults.
+// ---------------------------------------------------------------------------
+
+bool Executor::read_guest_block(uint32_t va, uint32_t size, void* buf) {
+    auto* dst = static_cast<uint8_t*>(buf);
+    while (size > 0) {
+        uint32_t pa;
+        if (paging_enabled()) {
+            pa = translate_va(va, /*is_write=*/false);
+            if (pa == ~0u) return false;
+        } else {
+            pa = unpaged_alias(ctx, va);
+        }
+        if (pa >= ram_size) return false;
+
+        uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
+        uint32_t chunk = (size < page_remain) ? size : page_remain;
+        memcpy(dst, ram + pa, chunk);
+        dst  += chunk;
+        va   += chunk;
+        size -= chunk;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Block memory write: copy 'size' bytes from host buffer to guest VA.
+// Handles paging translation and page boundary crossings.
+// Returns false if any page translation faults.
+// ---------------------------------------------------------------------------
+
+bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
+    auto* src = static_cast<const uint8_t*>(buf);
+    while (size > 0) {
+        uint32_t pa;
+        if (paging_enabled()) {
+            pa = translate_va(va, /*is_write=*/true);
+            if (pa == ~0u) return false;
+        } else {
+            pa = unpaged_alias(ctx, va);
+        }
+        if (pa >= ram_size) return false;
+
+        uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
+        uint32_t chunk = (size < page_remain) ? size : page_remain;
+        memcpy(ram + pa, src, chunk);
+        src  += chunk;
+        va   += chunk;
+        size -= chunk;
+    }
+    return true;
+}

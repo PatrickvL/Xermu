@@ -194,6 +194,8 @@ set(COMMON_SOURCES
     src/cpu/trace_exits.cpp
     src/cpu/shared_stubs.cpp
     src/cpu/executor.cpp
+    src/cpu/executor_memory.cpp
+    src/cpu/executor_realmode.cpp
     src/cpu/jit_helpers.cpp
     src/cpu/privileged.cpp
     src/cpu/fault_handler.cpp

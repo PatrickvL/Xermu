@@ -1,4 +1,4 @@
-﻿#include "executor.hpp"
+#include "executor.hpp"
 #include "log.hpp"
 #include "fault_handler.hpp"
 #include <cstdio>
@@ -23,12 +23,12 @@
 //   R14 = EA scratch     (callee-saved — we push/pop it ourselves)
 //   R15 = parks guest RAX while flags are saved (callee-saved: pushed here)
 //
-// Guest GP registers live in host EAXâ€“EDI while a trace runs.
+// Guest GP registers live in host EAX–EDI while a trace runs.
 // ESP is NOT mapped to host RSP; it stays in ctx->gp[GP_ESP] and is
 // accessed by the inline sequences emitted for PUSH/POP/CALL/RET.
 //
 // Windows x64 note:
-//   Swap RDIâ†”RCX and RSIâ†”RDX in the prolog; also push/pop RDI and RSI
+//   Swap RDI↔RCX and RSI↔RDX in the prolog; also push/pop RDI and RSI
 //   (they are callee-saved on Windows but not on SysV).
 // ---------------------------------------------------------------------------
 
@@ -49,8 +49,8 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         "push %%rdi\n\t"
         "push %%rsi\n\t"
         // On Windows, args arrive in RCX (ctx) and RDX (code).
-        "mov %%rcx, %%rdi\n\t"   // normalise: ctx â†’ RDI
-        "mov %%rdx, %%rsi\n\t"   // code â†’ RSI
+        "mov %%rcx, %%rdi\n\t"   // normalise: ctx → RDI
+        "mov %%rdx, %%rsi\n\t"   // code → RSI
 #endif
         // ---- Set up pinned executor registers ----------------------------
         "mov %%rdi, %%r13\n\t"              // R13 = ctx
@@ -272,132 +272,6 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
             code_page_written(p);
     }
     memcpy(ram + pa, src, size);
-}
-
-// ---------------------------------------------------------------------------
-// SMC page protection — mark code pages read-only, invalidate on write.
-// ---------------------------------------------------------------------------
-
-// Call fn(host_page) for every host mapping of RAM page `page`: the RAM
-// view itself and any alias views in the fastmem window.
-template <class Fn>
-static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
-    const platform::AliasedWindow& w = exec.fastmem_window;
-    if (!w.base) { fn(exec.ram + page); return; }
-    for (int i = 0; i < w.range_count; ++i) {
-        const platform::WindowRange& r = w.ranges[i];
-        if (r.view && page >= r.backing_offset && page - r.backing_offset < r.length)
-            fn(static_cast<uint8_t*>(w.base) + r.offset + (page - r.backing_offset));
-    }
-}
-
-uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
-    const platform::AliasedWindow& w = fastmem_window;
-    if (!w.base) return offset < ram_size ? uint32_t(offset) : ~0u;
-    for (int i = 0; i < w.range_count; ++i) {
-        const platform::WindowRange& r = w.ranges[i];
-        if (r.view && offset >= r.offset && offset - r.offset < r.length)
-            return uint32_t(r.backing_offset + (offset - r.offset));
-    }
-    return ~0u;
-}
-
-void Executor::protect_code_page(uint32_t pa) {
-    uint32_t page = pa & GUEST_PAGE_MASK;
-    if (is_code_page(page)) return; // already protected
-    set_code_page(page);
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
-    });
-}
-
-void Executor::invalidate_code_page(uint32_t pa) {
-    uint32_t page = pa & GUEST_PAGE_MASK;
-    if (!is_code_page(page)) return;
-    clear_code_page(page);
-    // Make the page writable again, in every view.
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
-    });
-    // Invalidate the traces with code on this physical page, whatever
-    // virtual address they run at, and every jump into them.
-    std::vector<uint32_t> gone;
-    if ((page >> 12) < page_traces_.size()) {
-        auto& list = page_traces_[page >> 12];
-        for (Trace* t : list) {
-            if (!t->valid) continue;
-            // Its own outbound links too: the trace may still be running
-            // (a store into its own page) and must not jump on.
-            for (int j = 0; j < t->num_links; ++j) {
-                auto& lk = t->links[j];
-                if (lk.linked) {
-                    int32_t zero = 0;
-                    memcpy(lk.jmp_rel32, &zero, 4);
-                    lk.linked = false;
-                }
-            }
-            t->valid = false;
-            gone.push_back(t->guest_eip);
-        }
-        list.clear();
-    }
-    if (!gone.empty()) {
-        unlink_targets(gone);
-        ibtc_clear();
-    }
-}
-
-namespace {
-thread_local const Executor* tl_cpu_executor = nullptr;  // the Executor this thread runs
-}
-
-bool Executor::on_cpu_thread() const { return tl_cpu_executor == this; }
-
-void Executor::code_page_written(uint32_t pa) {
-    const uint32_t page = pa & GUEST_PAGE_MASK;
-    if (on_cpu_thread() || running_.load(std::memory_order_acquire) == 0) {
-        invalidate_code_page(page);
-        return;
-    }
-    std::lock_guard<std::mutex> lock(pending_mutex_);
-    if (!is_code_page(page)) return;
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
-    });
-    pending_pages_.push_back(page);
-    pending_code_writes_.store(true, std::memory_order_release);
-}
-
-bool Executor::process_pending_code_writes() {
-    std::vector<uint32_t> pages;
-    {
-        std::lock_guard<std::mutex> lock(pending_mutex_);
-        pages.swap(pending_pages_);
-        pending_code_writes_.store(false, std::memory_order_relaxed);
-    }
-    for (uint32_t page : pages) invalidate_code_page(page);
-    if (!translation_reset_requested_) return false;
-    translation_reset_requested_ = false;
-    xlog::print(xlog::Level::warning, "[exec] thunk slab full, dropping all translations\n");
-    reset_translations();
-    return true;
-}
-
-void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
-    t->code_pa = code_pa;
-    auto add = [&](uint32_t pa) {
-        if (pa >= ram_size || (pa >> 12) >= page_traces_.size()) return;
-        page_traces_[pa >> 12].push_back(t);
-        protect_code_page(pa);
-    };
-    add(code_pa);
-    // The last instruction may continue on the next page.
-    if ((code_pa & 0xFFF) + t->guest_len > GUEST_PAGE_SIZE) {
-        const uint32_t next_va = (t->guest_eip | 0xFFF) + 1;
-        const uint32_t next_pa = paging_enabled() ? translate_va(next_va, false)
-                                                  : (code_pa | 0xFFF) + 1;
-        if (next_pa != ~0u) add(next_pa);
-    }
 }
 
 // An entry matches only an EIP whose low bits equal its index; these never do.
@@ -698,315 +572,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
     ctx.eip = handler;
 }
 
-// ---------------------------------------------------------------------------
-// VA â†’ PA page-table walk (32-bit non-PAE, 4 KB pages).
-//
-// Page directory: 1024 Ã— 4-byte entries at PA = CR3 & ~0xFFF.
-//   PDE[31:12] = page table PA base
-//   PDE[7]     = PS (page size): 1 = 4 MB page (direct map), 0 = 4 KB page table
-//   PDE[0]     = P (present)
-//
-// Page table (if PS=0): 1024 Ã— 4-byte entries.
-//   PTE[31:12] = physical page base
-//   PTE[1]     = R/W (0 = read-only)
-//   PTE[0]     = P (present)
-//
-// Returns PA on success, ~0u on fault.
-// On fault: sets CR2 = faulting VA.  The caller should deliver #PF (vector 14)
-// with an appropriate error code.
-// ---------------------------------------------------------------------------
 
-uint32_t Executor::translate_va(uint32_t va, bool is_write) {
-    // Software TLB lookup.
-    uint32_t vpn = va >> 12;
-    uint32_t tlb_idx = vpn & SoftTlb::MASK;
-    auto& te = is_write ? tlb.write_tlb[tlb_idx] : tlb.read_tlb[tlb_idx];
-    if (te.tag == vpn)
-        return te.pa_page | (va & 0xFFF);
-
-    uint32_t pdir_pa = alias_pa(ctx, ctx.cr3 & GUEST_PAGE_MASK);
-    uint32_t pdi     = (va >> 22) & 0x3FF;
-    uint32_t pti     = (va >> 12) & 0x3FF;
-
-    // Read PDE
-    uint32_t pde_pa = pdir_pa + pdi * 4;
-    if (!in_ram(pde_pa, 4)) goto fault_np;
-    uint32_t pde;
-    memcpy(&pde, ram + pde_pa, 4);
-
-    if (!(pde & PTE_PRESENT)) goto fault_np;
-
-    // 4 MB page (PS=1)?
-    if (pde & PDE_PS) {
-        uint32_t pa = alias_pa(ctx, (pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
-        if (is_write && !(pde & PTE_RW)) goto fault_prot;
-        if (!(pde & PTE_ACCESSED) || (is_write && !(pde & PTE_DIRTY))) {
-            pde |= PTE_ACCESSED;
-            if (is_write) pde |= PTE_DIRTY;
-            memcpy(ram + pde_pa, &pde, 4);
-        }
-        // TLB fill (also populate read TLB on write hits for future reads).
-        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
-        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
-        return pa;
-    }
-
-    // 4 KB page table
-    {
-        uint32_t pt_pa = alias_pa(ctx, (pde & GUEST_PAGE_MASK)) + pti * 4;
-        if (!in_ram(pt_pa, 4)) goto fault_np;
-        uint32_t pte;
-        memcpy(&pte, ram + pt_pa, 4);
-
-        if (!(pte & PTE_PRESENT)) goto fault_np;
-        if (is_write && !(pte & PTE_RW)) goto fault_prot;
-
-        uint32_t pa = alias_pa(ctx, (pte & GUEST_PAGE_MASK) | (va & 0xFFF));
-
-        bool need_pde_update = !(pde & PTE_ACCESSED);
-        bool need_pte_update = !(pte & PTE_ACCESSED) || (is_write && !(pte & PTE_DIRTY));
-        if (need_pde_update) {
-            pde |= PTE_ACCESSED;
-            memcpy(ram + pde_pa, &pde, 4);
-        }
-        if (need_pte_update) {
-            pte |= PTE_ACCESSED;
-            if (is_write) pte |= PTE_DIRTY;
-            memcpy(ram + pt_pa, &pte, 4);
-        }
-
-        // TLB fill.
-        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
-        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
-        return pa;
-    }
-
-fault_prot:
-    ctx.cr2 = va;
-    ctx.pf_error_code = 1u | (is_write ? 2u : 0u);  // P=1 (present), W/R, U/S=0
-    return ~0u;
-
-fault_np:
-    ctx.cr2 = va;
-    ctx.pf_error_code = (is_write ? 2u : 0u);  // P=0 (not present), W/R, U/S=0
-    return ~0u;
-}
-
-// ---------------------------------------------------------------------------
-// Block memory read: copy 'size' bytes from guest VA to host buffer.
-// Handles paging translation and page boundary crossings.
-// Returns false if any page translation faults.
-// ---------------------------------------------------------------------------
-
-bool Executor::read_guest_block(uint32_t va, uint32_t size, void* buf) {
-    auto* dst = static_cast<uint8_t*>(buf);
-    while (size > 0) {
-        uint32_t pa;
-        if (paging_enabled()) {
-            pa = translate_va(va, /*is_write=*/false);
-            if (pa == ~0u) return false;
-        } else {
-            pa = unpaged_alias(ctx, va);
-        }
-        if (pa >= ram_size) return false;
-
-        uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
-        uint32_t chunk = (size < page_remain) ? size : page_remain;
-        memcpy(dst, ram + pa, chunk);
-        dst  += chunk;
-        va   += chunk;
-        size -= chunk;
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Block memory write: copy 'size' bytes from host buffer to guest VA.
-// Handles paging translation and page boundary crossings.
-// Returns false if any page translation faults.
-// ---------------------------------------------------------------------------
-
-bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
-    auto* src = static_cast<const uint8_t*>(buf);
-    while (size > 0) {
-        uint32_t pa;
-        if (paging_enabled()) {
-            pa = translate_va(va, /*is_write=*/true);
-            if (pa == ~0u) return false;
-        } else {
-            pa = unpaged_alias(ctx, va);
-        }
-        if (pa >= ram_size) return false;
-
-        uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
-        uint32_t chunk = (size < page_remain) ? size : page_remain;
-        memcpy(ram + pa, src, chunk);
-        src  += chunk;
-        va   += chunk;
-        size -= chunk;
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Real-mode boot stub interpreter.
-//
-// The x86 reset vector (0xFFFFFFF0) executes in 16-bit real mode.  The Xbox
-// BIOS prologue is a small sequence: JMP, LGDT, LIDT, MOV CR0 (PE=1), far JMP
-// to 32-bit protected mode.  Rather than implementing a full 16-bit decoder,
-// we interpret just enough instructions to reach the far JMP, then switch to
-// the JIT for 32-bit protected mode execution.
-//
-// Supports: JMP rel8, LGDT/LIDT, MOV EAX,CR0, OR AL,imm8, MOV CR0,EAX,
-//           JMP ptr16:32, NOP, CLI, CLD.
-// ---------------------------------------------------------------------------
-bool Executor::interpret_real_mode_boot() {
-    // Real mode after reset: CS base = 0xFFFF0000, flat physical addressing.
-    uint32_t cs_base = 0xFFFF0000u;
-    uint32_t eip = 0xFFF0u;  // CS:IP = F000:FFF0 â†’ PA 0xFFFFFFF0
-
-    auto fetch_byte = [&](uint32_t pa) -> uint8_t {
-        if (pa < ram_size) return ram[pa];
-        if (ctx.mmio) return (uint8_t)ctx.mmio->read(pa, 1);
-        return 0xCC;
-    };
-    auto fetch_word = [&](uint32_t pa) -> uint16_t {
-        uint8_t lo = fetch_byte(pa), hi = fetch_byte(pa + 1);
-        return (uint16_t)((hi << 8) | lo);
-    };
-    auto fetch_dword = [&](uint32_t pa) -> uint32_t {
-        uint16_t lo = fetch_word(pa), hi = fetch_word(pa + 2);
-        return ((uint32_t)hi << 16) | lo;
-    };
-
-    for (int step = 0; step < 100; ++step) {
-        uint32_t pa = cs_base + eip;
-        uint8_t b0 = fetch_byte(pa);
-
-        // Check for prefixes.
-        bool has_66 = false;
-        bool has_seg = false;
-        uint32_t seg_base = cs_base;
-        int prefix_len = 0;
-
-        while (b0 == 0x66 || b0 == 0x2E || b0 == 0x90 || b0 == 0xFC || b0 == 0xFA) {
-            if (b0 == 0x66) has_66 = true;
-            else if (b0 == 0x2E) { has_seg = true; seg_base = cs_base; }
-            else if (b0 == 0x90) { eip++; pa = cs_base + eip; b0 = fetch_byte(pa); continue; } // NOP
-            else if (b0 == 0xFC) { /* CLD — ignored, DF already 0 */ }
-            else if (b0 == 0xFA) { ctx.virtual_if = false; } // CLI
-            prefix_len++;
-            b0 = fetch_byte(pa + prefix_len);
-        }
-        pa += prefix_len;
-        eip += prefix_len;
-
-        // JMP rel8
-        if (b0 == 0xEB) {
-            int8_t rel = (int8_t)fetch_byte(pa + 1);
-            eip += 2 + rel;
-            continue;
-        }
-
-        // 0F group (LGDT, LIDT, MOV CR)
-        if (b0 == 0x0F) {
-            uint8_t b1 = fetch_byte(pa + 1);
-
-            // LGDT/LIDT: 0F 01 /2 or 0F 01 /3, mod=00, rm=6 â†’ [disp16]
-            if (b1 == 0x01) {
-                uint8_t modrm = fetch_byte(pa + 2);
-                uint8_t reg = (modrm >> 3) & 7;
-                // mod=00, rm=6 â†’ [disp16] in 16-bit addressing
-                uint16_t disp = fetch_word(pa + 3);
-                uint32_t desc_pa = (has_seg ? seg_base : cs_base) + disp;
-
-                // Load 6-byte pseudo-descriptor: 2-byte limit, 4-byte base
-                // (with 66 prefix, base is 32-bit; without, only 24-bit)
-                uint16_t limit = fetch_word(desc_pa);
-                uint32_t base;
-                if (has_66)
-                    base = fetch_dword(desc_pa + 2);
-                else
-                    base = fetch_word(desc_pa + 2) | ((uint32_t)fetch_byte(desc_pa + 4) << 16);
-
-                if (reg == 2) { // LGDT
-                    ctx.gdtr_base = base;
-                    ctx.gdtr_limit = limit;
-                } else if (reg == 3) { // LIDT
-                    ctx.idtr_base = base;
-                    ctx.idtr_limit = limit;
-                }
-                eip += 5; // 0F 01 modrm disp16
-                continue;
-            }
-
-            // MOV r32, CR0: 0F 20 C0 (ModRM = 11 000 000 â†’ CR0 â†’ EAX)
-            if (b1 == 0x20) {
-                uint8_t modrm = fetch_byte(pa + 2);
-                uint8_t rm = modrm & 7;
-                ctx.gp[rm] = ctx.cr0;
-                eip += 3;
-                continue;
-            }
-
-            // MOV CR0, r32: 0F 22 C0
-            if (b1 == 0x22) {
-                uint8_t modrm = fetch_byte(pa + 2);
-                uint8_t rm = modrm & 7;
-                ctx.cr0 = ctx.gp[rm];
-                eip += 3;
-                // If PE is now set, next instruction should be a far JMP.
-                continue;
-            }
-            // Unknown 0F instruction in boot stub.
-            xlog::print(xlog::Level::info, "[boot16] unhandled 0F %02X at PA %08X\n", b1, pa);
-            return false;
-        }
-
-        // OR AL, imm8
-        if (b0 == 0x0C) {
-            uint8_t imm = fetch_byte(pa + 1);
-            ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFF) | ((ctx.gp[GP_EAX] & 0xFF) | imm);
-            eip += 2;
-            continue;
-        }
-
-        // Far JMP: EA offset selector (16-bit: offset16 sel16; with 66: offset32 sel16)
-        if (b0 == 0xEA) {
-            uint32_t target;
-            uint16_t sel;
-            if (has_66) {
-                target = fetch_dword(pa + 1);
-                sel = fetch_word(pa + 5);
-            } else {
-                target = fetch_word(pa + 1);
-                sel = fetch_word(pa + 3);
-            }
-            // Switch to protected mode: set EIP, we're done with real mode.
-            ctx.eip = target;
-            ctx.cr0 |= 1; // ensure PE=1
-            xlog::print(xlog::Level::info, "[boot16] Far JMP to %04X:%08X - entering protected mode\n", sel, target);
-            return true;
-        }
-
-        // XOR EAX, EAX (33 C0) — might appear in some boot stubs
-        if (b0 == 0x33) {
-            uint8_t modrm = fetch_byte(pa + 1);
-            if (modrm == 0xC0) {
-                ctx.gp[GP_EAX] = 0;
-                eip += 2;
-                continue;
-            }
-        }
-
-        xlog::print(xlog::Level::info, "[boot16] unhandled opcode %02X at PA %08X (eip=%04X)\n",
-                b0, pa, eip);
-        return false;
-    }
-
-    xlog::print(xlog::Level::info, "[boot16] exceeded step limit\n");
-    return false;
-}
 
 // ---------------------------------------------------------------------------
 // Run loop
@@ -1128,13 +694,13 @@ struct FpuScope {
 struct CpuThreadScope {
     Executor& x;
     const Executor* outer;
-    explicit CpuThreadScope(Executor& e) : x(e), outer(tl_cpu_executor) {
-        tl_cpu_executor = &e;
+    explicit CpuThreadScope(Executor& e) : x(e), outer(Executor::tl_cpu_executor) {
+        Executor::tl_cpu_executor = &e;
         e.running_.fetch_add(1, std::memory_order_acq_rel);
     }
     ~CpuThreadScope() {
         x.running_.fetch_sub(1, std::memory_order_acq_rel);
-        tl_cpu_executor = outer;
+        Executor::tl_cpu_executor = outer;
     }
 };
 

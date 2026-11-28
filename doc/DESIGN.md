@@ -266,6 +266,8 @@ device threads still find their owner.
 | `trace_builder.cpp`   | Decode → flag liveness → emit loop (table-driven) | ✅ Working |
 | `executor.hpp`        | `Executor` struct, `dispatch_trace` decl       | ✅ Working    |
 | `executor.cpp`        | ASM trampoline (GCC/Clang), run loop           | ✅ Working    |
+| `executor_memory.cpp` | SMC page protection, page walk, block access   | ✅ Working    |
+| `executor_realmode.cpp` | Real-mode boot stub interpreter              | ✅ Working    |
 | `dispatch_trace.asm`  | MASM trampoline for MSVC                       | ✅ Working    |
 | `main.cpp`            | Xermu GUI: SDL3/ImGui/Vulkan window, XBE/XISO file picker, emulation loop | ✅ Working |
 | `bootstrap.hpp`       | Shared Xbox bootstrap (BootConfig, XboxSystem, boot_hle/lle, run_step) | ✅ Working |
