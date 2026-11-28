@@ -1,0 +1,486 @@
+// ---------------------------------------------------------------------------
+// capture.cpp — xermu_capture: headless frame capture.
+//
+// Boots an XBE in HLE mode, runs it on the calling thread with the Vulkan
+// NV2A renderer off-screen (the GPU pusher consumes the push buffer), and
+// writes the displayed image — the scanout at the native display size — to
+// PNG at chosen scheduler steps.  Optionally also the framebuffer at
+// PCRTC_START converted on the CPU straight from guest RAM, as a cross-check.
+//
+//   xermu_capture [options] <default.xbe>
+//     --out DIR            output directory (default: .)
+//     --capture-at A,B,..  scheduler steps to capture at
+//     --capture-every K    capture every K steps
+//     --steps N            steps to run (default: last capture step, or 2000)
+//     --step-size N        instructions per scheduler step (default 1000000)
+//     --time-limit SEC     stop after SEC seconds of wall time
+//     --ramfb              also write step_N_ramfb.png from guest RAM
+//     --device TEXT        Vulkan device whose name contains TEXT
+//     --scale S            internal render scale (default 1 = native)
+//
+// The last step is always captured.  The last line printed is a summary:
+//   [capture] RESULT end=<halted|steps|time-limit|boot-failed|vulkan-failed> ...
+// Uses the GPU: run it under the machine's GPU lock.
+// ---------------------------------------------------------------------------
+
+#include "xbox/hle/bootstrap.hpp"
+#include "gpu/nv2a_vk_frame.hpp"
+#include "gpu/nv2a_vk_renderer.hpp"
+#include "tools/png_write.hpp"
+#include "cpu/log.hpp"
+
+#include <volk.h>
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace {
+
+struct Options {
+    std::string xbe, out = ".", device;
+    std::set<uint32_t> capture_at;
+    uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1;
+    double time_limit = 0;
+    bool ramfb = false;
+};
+
+bool parse_args(int argc, char** argv, Options& o) {
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto next = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
+        const char* v = nullptr;
+        if (a == "--out" && (v = next())) o.out = v;
+        else if (a == "--capture-at" && (v = next())) {
+            std::string s = v;
+            size_t p = 0;
+            while (p < s.size()) {
+                size_t q = s.find(',', p);
+                if (q == std::string::npos) q = s.size();
+                if (q > p) o.capture_at.insert(uint32_t(strtoul(s.substr(p, q - p).c_str(), nullptr, 10)));
+                p = q + 1;
+            }
+        }
+        else if (a == "--capture-every" && (v = next())) o.capture_every = uint32_t(atoi(v));
+        else if (a == "--steps" && (v = next())) o.steps = uint32_t(atoi(v));
+        else if (a == "--step-size" && (v = next())) o.step_size = uint32_t(atoi(v));
+        else if (a == "--time-limit" && (v = next())) o.time_limit = atof(v);
+        else if (a == "--device" && (v = next())) o.device = v;
+        else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
+        else if (a == "--ramfb") o.ramfb = true;
+        else if (!a.empty() && a[0] != '-') o.xbe = a;
+        else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
+    }
+    if (o.xbe.empty()) return false;
+    if (o.steps == 0)
+        o.steps = o.capture_at.empty() ? 2000 : *o.capture_at.rbegin();
+    return true;
+}
+
+// ----------------------------------------------------------------- Vulkan --
+
+struct Vk {
+    VkInstance       instance = VK_NULL_HANDLE;
+    VkPhysicalDevice physical = VK_NULL_HANDLE;
+    VkDevice         device   = VK_NULL_HANDLE;
+    VkQueue          queue    = VK_NULL_HANDLE;
+    uint32_t         family   = 0;
+    bool             host_memory = false;
+    // Off-screen scanout target (display size, RGBA8) + readback.
+    VkRenderPass     pass     = VK_NULL_HANDLE;
+    VkImage          image    = VK_NULL_HANDLE;
+    VkDeviceMemory   image_mem = VK_NULL_HANDLE;
+    VkImageView      view     = VK_NULL_HANDLE;
+    VkFramebuffer    fb       = VK_NULL_HANDLE;
+    VkBuffer         readback = VK_NULL_HANDLE;
+    VkDeviceMemory   readback_mem = VK_NULL_HANDLE;
+    void*            readback_ptr = nullptr;
+    uint32_t         width = 0, height = 0;
+    VkCommandPool    pool = VK_NULL_HANDLE;
+    VkCommandBuffer  cmd = VK_NULL_HANDLE;
+    VkFence          fence = VK_NULL_HANDLE;
+};
+
+uint32_t memory_type(VkPhysicalDevice phys, uint32_t bits, VkMemoryPropertyFlags props) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & props) == props) return i;
+    return UINT32_MAX;
+}
+
+bool init_vulkan(Vk& vk, const std::string& want) {
+    if (volkInitialize() != VK_SUCCESS) { fprintf(stderr, "[capture] no Vulkan loader\n"); return false; }
+    VkApplicationInfo app = {};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "xermu_capture";
+    app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &app;
+    if (vkCreateInstance(&ici, nullptr, &vk.instance) != VK_SUCCESS) return false;
+    volkLoadInstance(vk.instance);
+
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(vk.instance, &n, nullptr);
+    std::vector<VkPhysicalDevice> devs(n);
+    vkEnumeratePhysicalDevices(vk.instance, &n, devs.data());
+    // Prefer: name match, then discrete, integrated, anything but CPU.
+    int best = -1, best_score = -1;
+    for (uint32_t i = 0; i < n; ++i) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(devs[i], &p);
+        if (p.apiVersion < VK_API_VERSION_1_2) continue;
+        int score = p.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? 3
+                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? 2
+                  : p.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU ? 0 : 1;
+        if (!want.empty()) score = strstr(p.deviceName, want.c_str()) ? 10 : -1;
+        if (score > best_score) { best = int(i); best_score = score; }
+    }
+    if (best < 0) { fprintf(stderr, "[capture] no suitable Vulkan device\n"); return false; }
+    vk.physical = devs[size_t(best)];
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(vk.physical, &props);
+
+    uint32_t qn = 0;
+    vkGetPhysicalDeviceQueueFamilyProperties(vk.physical, &qn, nullptr);
+    std::vector<VkQueueFamilyProperties> qf(qn);
+    vkGetPhysicalDeviceQueueFamilyProperties(vk.physical, &qn, qf.data());
+    vk.family = UINT32_MAX;
+    for (uint32_t i = 0; i < qn; ++i)
+        if ((qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qf[i].queueFlags & VK_QUEUE_COMPUTE_BIT)) {
+            vk.family = i;
+            break;
+        }
+    if (vk.family == UINT32_MAX) return false;
+
+    uint32_t en = 0;
+    vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &en, nullptr);
+    std::vector<VkExtensionProperties> exts(en);
+    vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &en, exts.data());
+    std::vector<const char*> enable;
+    for (auto& e : exts)
+        if (strcmp(e.extensionName, xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY) == 0) {
+            enable.push_back(xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY);
+            vk.host_memory = true;
+        }
+
+    float prio = 1.0f;
+    VkDeviceQueueCreateInfo qci = {};
+    qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+    qci.queueFamilyIndex = vk.family;
+    qci.queueCount = 1;
+    qci.pQueuePriorities = &prio;
+    VkPhysicalDeviceVulkan12Features f12 = {};
+    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    f12.drawIndirectCount = VK_TRUE;
+    VkPhysicalDeviceFeatures2 f2 = {};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &f12;
+    VkDeviceCreateInfo dci = {};
+    dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+    dci.pNext = &f2;
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos = &qci;
+    dci.enabledExtensionCount = uint32_t(enable.size());
+    dci.ppEnabledExtensionNames = enable.data();
+    if (vkCreateDevice(vk.physical, &dci, nullptr, &vk.device) != VK_SUCCESS) {
+        fprintf(stderr, "[capture] vkCreateDevice failed\n");
+        return false;
+    }
+    volkLoadDevice(vk.device);
+    vkGetDeviceQueue(vk.device, vk.family, 0, &vk.queue);
+    fprintf(stderr, "[capture] Vulkan device: %s\n", props.deviceName);
+
+    // Scanout render pass (RGBA8 → transfer source).
+    VkAttachmentDescription att = {};
+    att.format = VK_FORMAT_R8G8B8A8_UNORM;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+    att.finalLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
+    VkSubpassDescription sub = {};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkSubpassDependency dep = {};
+    dep.srcSubpass = 0;
+    dep.dstSubpass = VK_SUBPASS_EXTERNAL;
+    dep.srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    dep.dstStageMask = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    dep.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    VkRenderPassCreateInfo rpi = {};
+    rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpi.attachmentCount = 1;
+    rpi.pAttachments = &att;
+    rpi.subpassCount = 1;
+    rpi.pSubpasses = &sub;
+    rpi.dependencyCount = 1;
+    rpi.pDependencies = &dep;
+    if (vkCreateRenderPass(vk.device, &rpi, nullptr, &vk.pass) != VK_SUCCESS) return false;
+
+    VkCommandPoolCreateInfo cpi = {};
+    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpi.queueFamilyIndex = vk.family;
+    vkCreateCommandPool(vk.device, &cpi, nullptr, &vk.pool);
+    VkCommandBufferAllocateInfo cai = {};
+    cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cai.commandPool = vk.pool;
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    vkAllocateCommandBuffers(vk.device, &cai, &vk.cmd);
+    VkFenceCreateInfo fci = {};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vkCreateFence(vk.device, &fci, nullptr, &vk.fence);
+    return vk.cmd && vk.fence;
+}
+
+void destroy_target(Vk& vk) {
+    if (vk.fb) vkDestroyFramebuffer(vk.device, vk.fb, nullptr);
+    if (vk.view) vkDestroyImageView(vk.device, vk.view, nullptr);
+    if (vk.image) vkDestroyImage(vk.device, vk.image, nullptr);
+    if (vk.image_mem) vkFreeMemory(vk.device, vk.image_mem, nullptr);
+    if (vk.readback_ptr) vkUnmapMemory(vk.device, vk.readback_mem);
+    if (vk.readback) vkDestroyBuffer(vk.device, vk.readback, nullptr);
+    if (vk.readback_mem) vkFreeMemory(vk.device, vk.readback_mem, nullptr);
+    vk.fb = VK_NULL_HANDLE; vk.view = VK_NULL_HANDLE; vk.image = VK_NULL_HANDLE;
+    vk.image_mem = VK_NULL_HANDLE; vk.readback = VK_NULL_HANDLE;
+    vk.readback_mem = VK_NULL_HANDLE; vk.readback_ptr = nullptr;
+    vk.width = vk.height = 0;
+}
+
+bool ensure_target(Vk& vk, uint32_t w, uint32_t h) {
+    if (vk.width == w && vk.height == h && vk.fb) return true;
+    vkDeviceWaitIdle(vk.device);
+    destroy_target(vk);
+    VkImageCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = VK_FORMAT_R8G8B8A8_UNORM;
+    ici.extent = { w, h, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+    if (vkCreateImage(vk.device, &ici, nullptr, &vk.image) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(vk.device, vk.image, &req);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = memory_type(vk.physical, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (vkAllocateMemory(vk.device, &ai, nullptr, &vk.image_mem) != VK_SUCCESS) return false;
+    vkBindImageMemory(vk.device, vk.image, vk.image_mem, 0);
+    VkImageViewCreateInfo vci = {};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = vk.image;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCreateImageView(vk.device, &vci, nullptr, &vk.view);
+    VkFramebufferCreateInfo fci = {};
+    fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fci.renderPass = vk.pass;
+    fci.attachmentCount = 1;
+    fci.pAttachments = &vk.view;
+    fci.width = w;
+    fci.height = h;
+    fci.layers = 1;
+    vkCreateFramebuffer(vk.device, &fci, nullptr, &vk.fb);
+
+    VkBufferCreateInfo bci = {};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = VkDeviceSize(w) * h * 4;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    vkCreateBuffer(vk.device, &bci, nullptr, &vk.readback);
+    vkGetBufferMemoryRequirements(vk.device, vk.readback, &req);
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = memory_type(vk.physical, req.memoryTypeBits,
+                                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (vkAllocateMemory(vk.device, &ai, nullptr, &vk.readback_mem) != VK_SUCCESS) return false;
+    vkBindBufferMemory(vk.device, vk.readback, vk.readback_mem, 0);
+    vkMapMemory(vk.device, vk.readback_mem, 0, VK_WHOLE_SIZE, 0, &vk.readback_ptr);
+    vk.width = w;
+    vk.height = h;
+    return vk.fb && vk.readback_ptr;
+}
+
+// Scanout at the native display size → RGBA8 pixels (GPU → readback).
+bool capture_scanout(Vk& vk, xbox::Nv2aVkRenderer& r, uint32_t w, uint32_t h,
+                     std::vector<uint8_t>& rgba) {
+    if (!ensure_target(vk, w, h)) return false;
+    r.sync_ram_to_gpu();
+    vkResetCommandBuffer(vk.cmd, 0);
+    VkCommandBufferBeginInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    vkBeginCommandBuffer(vk.cmd, &bi);
+    VkRenderPassBeginInfo rp = {};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp.renderPass = vk.pass;
+    rp.framebuffer = vk.fb;
+    rp.renderArea.extent = { w, h };
+    vkCmdBeginRenderPass(vk.cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    r.scanout(vk.cmd, { w, h });
+    vkCmdEndRenderPass(vk.cmd);
+    VkBufferImageCopy region = {};
+    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.imageExtent = { w, h, 1 };
+    vkCmdCopyImageToBuffer(vk.cmd, vk.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, vk.readback, 1, &region);
+    VkMemoryBarrier mb = {};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(vk.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 1, &mb, 0, nullptr, 0, nullptr);
+    vkEndCommandBuffer(vk.cmd);
+    VkSubmitInfo si = {};
+    si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+    si.commandBufferCount = 1;
+    si.pCommandBuffers = &vk.cmd;
+    vkResetFences(vk.device, 1, &vk.fence);
+    if (vkQueueSubmit(vk.queue, 1, &si, vk.fence) != VK_SUCCESS) return false;
+    vkWaitForFences(vk.device, 1, &vk.fence, VK_TRUE, UINT64_MAX);
+    rgba.assign(static_cast<uint8_t*>(vk.readback_ptr),
+                static_cast<uint8_t*>(vk.readback_ptr) + size_t(w) * h * 4);
+    return true;
+}
+
+// The same framebuffer converted on the CPU from guest RAM (cross-check).
+void ram_framebuffer(const uint8_t* ram, uint32_t ram_size, const xbox::DisplayMode& m,
+                     std::vector<uint8_t>& rgba) {
+    rgba.assign(size_t(m.width) * m.height * 4, 0);
+    auto e5 = [](uint32_t v) { return uint8_t((v << 3) | (v >> 2)); };
+    auto e6 = [](uint32_t v) { return uint8_t((v << 2) | (v >> 4)); };
+    for (uint32_t y = 0; y < m.height; ++y)
+        for (uint32_t x = 0; x < m.width; ++x) {
+            uint32_t a = (m.start + y * m.pitch + x * m.bpp()) & (ram_size - 1);
+            uint8_t* o = &rgba[(size_t(y) * m.width + x) * 4];
+            uint32_t v = 0;
+            memcpy(&v, ram + (a & ~3u), 4);
+            if (m.bpp() == 2) v = (v >> ((a & 2) * 8)) & 0xFFFF;
+            using F = xbox::Nv2aVkRenderer::DisplayFormat;
+            if (m.format == F::X8R8G8B8) { o[0] = uint8_t(v >> 16); o[1] = uint8_t(v >> 8); o[2] = uint8_t(v); }
+            else if (m.format == F::R5G6B5) { o[0] = e5(v >> 11); o[1] = e6((v >> 5) & 0x3F); o[2] = e5(v & 0x1F); }
+            else { o[0] = e5((v >> 10) & 0x1F); o[1] = e5((v >> 5) & 0x1F); o[2] = e5(v & 0x1F); }
+            o[3] = 255;
+        }
+}
+
+bool write_rgb_png(const std::string& path, uint32_t w, uint32_t h, const std::vector<uint8_t>& rgba) {
+    std::vector<uint8_t> rgb(size_t(w) * h * 3);
+    for (size_t i = 0; i < size_t(w) * h; ++i) {
+        rgb[i * 3 + 0] = rgba[i * 4 + 0];
+        rgb[i * 3 + 1] = rgba[i * 4 + 1];
+        rgb[i * 3 + 2] = rgba[i * 4 + 2];
+    }
+    return png::write(path.c_str(), w, h, 3, rgb.data(), size_t(w) * 3);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    Options opt;
+    if (!parse_args(argc, argv, opt)) {
+        fprintf(stderr,
+            "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
+            "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
+            "                     [--device TEXT] [--scale S] <default.xbe>\n");
+        return 2;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(opt.out, ec);
+    const auto t0 = std::chrono::steady_clock::now();
+
+    Vk vk;
+    xbox::Nv2aVkRenderer renderer;
+    renderer.render_scale = opt.scale;
+    if (!init_vulkan(vk, opt.device) ||
+        !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.host_memory)) {
+        printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
+        return 3;
+    }
+
+    xbox::XboxSystem sys;
+    xbox::BootConfig cfg;
+    cfg.xbe_path = opt.xbe;
+    if (!xbox::boot_hle(sys, cfg)) {
+        printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
+        return 2;
+    }
+    auto& nv = sys.hw->nv2a;
+    nv.gpu_pusher = true;   // the GPU pusher is the only consumer from here on
+    if (!renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size)) {
+        printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
+        return 3;
+    }
+
+    uint32_t images = 0, step = 0;
+    std::vector<uint8_t> rgba;
+    auto capture = [&](const char* tag) {
+        xbox::DisplayMode m = xbox::display_mode(nv);
+        renderer.set_display(m.start, m.width, m.height, m.pitch, m.format);
+        char name[64];
+        snprintf(name, sizeof name, "step_%06u%s", step, tag);
+        std::string base = opt.out + "/" + name;
+        if (capture_scanout(vk, renderer, m.width, m.height, rgba) &&
+            write_rgb_png(base + ".png", m.width, m.height, rgba))
+            ++images;
+        if (opt.ramfb) {
+            ram_framebuffer(sys.exec->ram, sys.hw->ram_size, m, rgba);
+            if (write_rgb_png(base + "_ramfb.png", m.width, m.height, rgba)) ++images;
+        }
+        auto* c = renderer.ctl();
+        fprintf(stderr, "[capture] step %u: %ux%u fb=0x%08X pitch=%u  methods=%u draws=%u clears=%u batches=%u errors=%u\n",
+                step, m.width, m.height, m.start, m.pitch, c->stat_methods, c->stat_draws,
+                c->stat_clears, c->stat_batches, c->error);
+    };
+
+    const char* end = "steps";
+    bool captured_last = false;
+    while (step < opt.steps) {
+        bool alive = xbox::run_step(sys, opt.step_size);
+        ++step;
+        xbox::run_gpu_pusher(renderer, nv);
+        captured_last = false;
+        if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
+            capture("");
+            captured_last = true;
+        }
+        if (!alive) { end = "halted"; break; }
+        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
+    }
+    if (!captured_last) capture("_last");
+
+    auto* c = renderer.ctl();
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f methods=%u draws=%u "
+           "clears=%u batches=%u errors=%u ram=%s\n",
+           end, step, images, sys.exec->ctx.eip, secs, c->stat_methods, c->stat_draws, c->stat_clears,
+           c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored");
+    fflush(stdout);
+
+    vkDeviceWaitIdle(vk.device);
+    renderer.destroy();
+    sys.shutdown();
+    destroy_target(vk);
+    vkDestroyFence(vk.device, vk.fence, nullptr);
+    vkDestroyCommandPool(vk.device, vk.pool, nullptr);
+    vkDestroyRenderPass(vk.device, vk.pass, nullptr);
+    vkDestroyDevice(vk.device, nullptr);
+    vkDestroyInstance(vk.instance, nullptr);
+    return 0;
+}

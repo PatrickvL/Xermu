@@ -385,6 +385,19 @@ else()
     endif()
 endif()
 
+# ---------------------------------------------------------------------------
+# Headless capture: boots an XBE (HLE) with the Vulkan NV2A renderer
+# off-screen and writes the scanout to PNG at given scheduler steps.
+# ---------------------------------------------------------------------------
+add_executable(xermu_capture src/tools/capture.cpp src/gpu/nv2a_vk_renderer.cpp)
+add_dependencies(xermu_capture shader_spirv)
+target_include_directories(xermu_capture PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+target_link_libraries(xermu_capture PRIVATE xermu_cpu volk Vulkan::Headers)
+xermu_warnings(xermu_capture)
+if(UNIX)
+    target_link_libraries(xermu_capture PRIVATE m dl pthread)
+endif()
+
 endif() # XERMU_BUILD_FRONTEND
 
 if(XERMU_BUILD_TESTS)
