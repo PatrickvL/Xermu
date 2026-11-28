@@ -995,15 +995,15 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     sys.started = true;
 
-    // --- Device interrupts: call the connected ISR while the NV2A (bus
-    // level 3) interrupt is pending -- vblank, for D3D.  The ISR runs on the
-    // current thread's stack, like a DPC, and queues its DPC (which signals
-    // the vblank event) for the loop below.
+    // --- Device interrupts: call the connected ISR while its device's
+    // interrupt is pending: the NV2A (bus level 3; vblank, for D3D) and the
+    // APU (level 5; DirectSound's voice notifications).  The ISR runs on the
+    // current thread's stack, like a DPC, and queues its DPC for the loop
+    // below.
     {
-        auto it = sys.hle_heap.isrs.find(3);
-        auto& nv = sys.hw->nv2a;
-        if (it != sys.hle_heap.isrs.end() &&
-            nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1)) {
+        auto call_isr = [&](uint32_t level) {
+            auto it = sys.hle_heap.isrs.find(level);
+            if (it == sys.hle_heap.isrs.end()) return;
             uint32_t esp = sys.exec->ctx.gp[GP_ESP];
             auto push = [&](uint32_t v) {
                 esp -= 4;
@@ -1016,7 +1016,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             sys.exec->ctx.halted = false;
             sys.exec->ctx.stop_reason = StopReason::none;
             sys.exec->run(it->second.routine, max_steps);
-        }
+        };
+        auto& nv = sys.hw->nv2a;
+        if (nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1))
+            call_isr(3);
+        if (sys.hw->apu.irq_pending())
+            call_isr(5);
     }
 
     // --- Fire pending DPCs (run on current thread's stack) ---

@@ -23,6 +23,9 @@ static constexpr uint32_t FECV        = 0x1110;  // FE current voice
 static constexpr uint32_t FEAV        = 0x1118;  // FE active voice
 static constexpr uint32_t FESTATE     = 0x1108;  // FE state
 static constexpr uint32_t FESTATUS    = 0x110C;  // FE status
+static constexpr uint32_t FENADDR     = 0x115C;  // FE notifier base (PA)
+static constexpr uint32_t FEDECMETH   = 0x1300;  // FE method being decoded (trap)
+static constexpr uint32_t FEDECPARAM  = 0x1304;  // its parameter
 static constexpr uint32_t FETFORCE0   = 0x1500;  // FE test force 0
 static constexpr uint32_t FETFORCE1   = 0x1504;  // FE test force 1 (SE2FE_IDLE_VOICE)
 
@@ -86,7 +89,44 @@ static constexpr uint32_t EPIFBASE0   = 0x4064;  // EP input FIFO base
 static constexpr uint32_t EPIFEND0    = 0x4068;
 static constexpr uint32_t EPIFCUR0    = 0x406C;
 
+// ISTS / IEN bits
+static constexpr uint32_t ISTS_GINTSTS  = 1u << 0;   // any enabled interrupt
+static constexpr uint32_t ISTS_FETINTSTS = 1u << 4;  // FE trapped
+static constexpr uint32_t ISTS_FENINTSTS = 1u << 5;  // FE notifier written
+static constexpr uint32_t ISTS_FEVINTSTS = 1u << 6;  // FE voice
+
+// FECTL
+static constexpr uint32_t FECTL_FEMETHMODE         = 0xE0;
+static constexpr uint32_t FECTL_FEMETHMODE_HALTED  = 0x80;
+static constexpr uint32_t FECTL_FEMETHMODE_TRAPPED = 0xE0;
+static constexpr uint32_t FECTL_FETRAPREASON       = 0xF00;
+static constexpr uint32_t FECTL_FETRAPREASON_REQUESTED = 0xF00;
+
+static constexpr uint32_t FETFORCE1_SE2FE_IDLE_VOICE = 1u << 15;
+static constexpr uint32_t SECTL_XCNTMODE = 0x18;   // 0 = sample counter off
+static constexpr uint32_t FEAV_LST       = 0x30000;
+
 } // namespace papu
+
+// NV1BA0 voice processor methods (written at APU_BASE + 0x20000 + method).
+namespace nv1ba0 {
+static constexpr uint32_t SET_ANTECEDENT_VOICE = 0x120;
+static constexpr uint32_t VOICE_ON             = 0x124;
+static constexpr uint32_t VOICE_OFF            = 0x128;
+static constexpr uint32_t VOICE_PAUSE          = 0x140;
+static constexpr uint32_t SET_CURRENT_VOICE    = 0x2F8;
+static constexpr uint32_t SET_VOICE_CFG_VBIN   = 0x300;   // .. CFG_MISC 0x318
+static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
+static constexpr uint32_t SET_VOICE_TAR_VOLA   = 0x360;
+static constexpr uint32_t SET_VOICE_TAR_VOLB   = 0x364;
+static constexpr uint32_t SET_VOICE_TAR_VOLC   = 0x368;
+static constexpr uint32_t SET_VOICE_LFO_ENV    = 0x36C;
+static constexpr uint32_t SET_VOICE_TAR_FCA    = 0x374;
+static constexpr uint32_t SET_VOICE_TAR_FCB    = 0x378;
+static constexpr uint32_t SET_VOICE_TAR_PITCH  = 0x37C;
+static constexpr uint32_t SE2FE_IDLE_VOICE     = 0x8000;  // internal: SE reports an idle voice
+static constexpr uint32_t PAUSE_ACTION         = 1u << 18;
+} // namespace nv1ba0
 
 // =========================== APU State =====================================
 
@@ -108,6 +148,28 @@ struct ApuState {
 
     uint32_t& reg(uint32_t off)       { return regs[off / 4]; }
     uint32_t  reg(uint32_t off) const { return regs[off / 4]; }
+
+    // Guest RAM, for the voice memory (at VPVADDR) and notifiers (FENADDR).
+    uint8_t*  ram = nullptr;
+    uint32_t  ram_size = 0;
+    uint32_t  frame_accum = 0;   // device ticks towards the next frame
+
+    // Interrupt line (PCI INTA#), like Nv2aState::irq_callback.
+    using IrqCallback = void(*)(void* user, bool level);
+    IrqCallback irq_callback = nullptr;
+    void*       irq_user = nullptr;
+
+    // GINTSTS follows the enabled interrupts (as in xemu); the line follows
+    // GINTSTS.
+    void update_irq() {
+        uint32_t& ists = reg(papu::ISTS);
+        const uint32_t ien = reg(papu::IEN);
+        const bool level = (ien & papu::ISTS_GINTSTS) && (ists & ~papu::ISTS_GINTSTS & ien);
+        if (level) ists |= papu::ISTS_GINTSTS;
+        else       ists &= ~papu::ISTS_GINTSTS;
+        if (irq_callback) irq_callback(irq_user, level);
+    }
+    bool irq_pending() const { return (reg(papu::ISTS) & papu::ISTS_GINTSTS) != 0; }
 };
 
 // ========================== NV_PAVS Voice Offsets ==========================
@@ -131,7 +193,159 @@ static constexpr uint32_t V_EAR         = 0x40;  // envelope attack rate
 static constexpr uint32_t V_EDR         = 0x44;  // envelope decay rate
 static constexpr uint32_t V_ESR         = 0x48;  // envelope sustain rate
 static constexpr uint32_t V_ERR         = 0x4C;  // envelope release rate
+
+// Voice memory in guest RAM (NV_PAVS_VOICE_*, 128 bytes per voice at VPVADDR).
+static constexpr uint32_t VOICE_SIZE      = 0x80;
+static constexpr uint32_t PAR_STATE       = 0x54;
+static constexpr uint32_t PAR_STATE_PAUSED = 1u << 18;
+static constexpr uint32_t PAR_STATE_ACTIVE = 1u << 21;
+static constexpr uint32_t TAR_VOLA        = 0x60;   // .. VOLC 0x68
+static constexpr uint32_t TAR_LFO_ENV     = 0x6C;
+static constexpr uint32_t TAR_FCA         = 0x74;
+static constexpr uint32_t TAR_FCB         = 0x78;
+static constexpr uint32_t TAR_PITCH_LINK  = 0x7C;   // pitch (31:16), next voice (15:0)
+static constexpr uint32_t NULL_HANDLE     = 0xFFFF;
 } // namespace pavs
+
+// ===================== Voice processor front end ===========================
+// Enough of the NV1BA0 front end for DirectSound's voice bookkeeping: voices
+// are linked into the 2D / 3D / multipass lists by VOICE_ON, VOICE_OFF makes
+// them inactive (writing their notifier), and each frame the setup engine
+// reports the first inactive voice still in a list (SE2FE_IDLE_VOICE), which
+// traps the front end and interrupts so that DirectSound unlinks it
+// (xemu: hw/xbox/mcpx/apu/vp/vp.c).  No samples are mixed.
+
+namespace apu_detail {
+inline constexpr uint32_t voice_list_regs[3][3] = {
+    { papu::TVL2D, papu::CVL2D, papu::NVL2D },
+    { papu::TVL3D, papu::CVL3D, papu::NVL3D },
+    { papu::TVLMP, papu::CVLMP, papu::NVLMP },
+};
+} // namespace apu_detail
+
+// Voice field at `off` of voice `v`, or null outside guest RAM.
+inline uint8_t* apu_voice_field(ApuState& apu, uint32_t v, uint32_t off) {
+    const uint32_t pa = apu.reg(papu::VPVADDR) + v * pavs::VOICE_SIZE + off;
+    if (!apu.ram || pa >= apu.ram_size || apu.ram_size - pa < 4) return nullptr;
+    return apu.ram + pa;
+}
+inline uint32_t apu_voice_get(ApuState& apu, uint32_t v, uint32_t off) {
+    uint32_t val = 0;
+    if (uint8_t* p = apu_voice_field(apu, v, off)) memcpy(&val, p, 4);
+    return val;
+}
+inline void apu_voice_set(ApuState& apu, uint32_t v, uint32_t off, uint32_t mask, uint32_t val) {
+    if (uint8_t* p = apu_voice_field(apu, v, off)) {
+        uint32_t cur;
+        memcpy(&cur, p, 4);
+        cur = (cur & ~mask) | (val & mask);
+        memcpy(p, &cur, 4);
+    }
+}
+
+// Write a voice's notifier status (done) and raise the notifier interrupt.
+inline void apu_voice_notify(ApuState& apu, uint32_t v) {
+    // 16-byte notifiers: 2 global, then 4 per voice; status is the last byte.
+    const uint32_t pa = apu.reg(papu::FENADDR) + 16u * (2u + v * 4u) + 15u;
+    if (apu.ram && pa < apu.ram_size) {
+        apu.ram[pa] = 1;        // NV1BA0_NOTIFICATION_STATUS_DONE_SUCCESS
+        apu.ram[pa - 1] = 1;    // envelope state
+    }
+    apu.reg(papu::ISTS) |= papu::ISTS_FEVINTSTS | papu::ISTS_FENINTSTS;
+}
+
+inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
+    using namespace nv1ba0;
+    apu.reg(papu::FEDECMETH) = method;
+    apu.reg(papu::FEDECPARAM) = arg;
+    const uint32_t cur = apu.reg(papu::FECV) & 0xFFFF;
+    switch (method) {
+    case SET_ANTECEDENT_VOICE:
+        apu.reg(papu::FEAV) = arg;
+        break;
+    case VOICE_ON: {
+        const uint32_t v = arg & 0xFFFF;
+        const uint32_t list = (apu.reg(papu::FEAV) & papu::FEAV_LST) >> 16;
+        if (list != 0) {        // to the top of the list
+            const uint32_t top = apu_detail::voice_list_regs[list - 1][0];
+            apu_voice_set(apu, v, pavs::TAR_PITCH_LINK, 0xFFFF, apu.reg(top));
+            apu.reg(top) = v;
+        } else {                // after the antecedent voice
+            const uint32_t ante = apu.reg(papu::FEAV) & 0xFFFF;
+            apu_voice_set(apu, v, pavs::TAR_PITCH_LINK, 0xFFFF,
+                          apu_voice_get(apu, ante, pavs::TAR_PITCH_LINK));
+            apu_voice_set(apu, ante, pavs::TAR_PITCH_LINK, 0xFFFF, v);
+        }
+        apu_voice_set(apu, v, pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE, pavs::PAR_STATE_ACTIVE);
+        break;
+    }
+    case VOICE_OFF:
+        apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE, 0);
+        apu_voice_notify(apu, arg & 0xFFFF);
+        break;
+    case VOICE_PAUSE:
+        apu_voice_set(apu, arg & 0xFFFF, pavs::PAR_STATE, pavs::PAR_STATE_PAUSED,
+                      (arg & PAUSE_ACTION) ? pavs::PAR_STATE_PAUSED : 0);
+        break;
+    case SET_CURRENT_VOICE:
+        apu.reg(papu::FECV) = arg;
+        break;
+    case SET_VOICE_TAR_VOLA: apu_voice_set(apu, cur, pavs::TAR_VOLA,     ~0u, arg); break;
+    case SET_VOICE_TAR_VOLB: apu_voice_set(apu, cur, pavs::TAR_VOLA + 4, ~0u, arg); break;
+    case SET_VOICE_TAR_VOLC: apu_voice_set(apu, cur, pavs::TAR_VOLA + 8, ~0u, arg); break;
+    case SET_VOICE_LFO_ENV:  apu_voice_set(apu, cur, pavs::TAR_LFO_ENV,  ~0u, arg); break;
+    case SET_VOICE_TAR_FCA:  apu_voice_set(apu, cur, pavs::TAR_FCA,      ~0u, arg); break;
+    case SET_VOICE_TAR_FCB:  apu_voice_set(apu, cur, pavs::TAR_FCB,      ~0u, arg); break;
+    case SET_VOICE_TAR_PITCH:
+        apu_voice_set(apu, cur, pavs::TAR_PITCH_LINK, 0xFFFF0000u, arg & 0xFFFF0000u);
+        break;
+    case SE2FE_IDLE_VOICE:
+        if (apu.reg(papu::FETFORCE1) & papu::FETFORCE1_SE2FE_IDLE_VOICE) {
+            uint32_t& fectl = apu.reg(papu::FECTL);
+            fectl = (fectl & ~(papu::FECTL_FEMETHMODE | papu::FECTL_FETRAPREASON))
+                  | papu::FECTL_FEMETHMODE_TRAPPED | papu::FECTL_FETRAPREASON_REQUESTED;
+        }
+        break;
+    default:
+        // CFG_VBIN .. CFG_MISC map 1:1 onto the voice's first dwords.
+        if (method >= SET_VOICE_CFG_VBIN && method <= SET_VOICE_CFG_MISC)
+            apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
+        break;
+    }
+}
+
+inline bool apu_fe_stopped(const ApuState& apu) {
+    const uint32_t mode = apu.reg(papu::FECTL) & papu::FECTL_FEMETHMODE;
+    return mode == papu::FECTL_FEMETHMODE_TRAPPED || mode == papu::FECTL_FEMETHMODE_HALTED;
+}
+
+// One setup-engine frame (32 samples at 48 kHz): advance the sample counter
+// and report the first idle voice in the lists.  Called from the device tick.
+inline void apu_frame(ApuState& apu) {
+    if ((apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) == 0 || apu_fe_stopped(apu)) {
+        apu.update_irq();
+        return;
+    }
+    apu.reg(papu::XGSCNT) += 32;
+    for (const auto& l : apu_detail::voice_list_regs) {
+        uint32_t v = apu.reg(l[0]) & 0xFFFF;
+        for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < ApuState::MAX_VOICES; ++i) {
+            apu.reg(l[1]) = v;
+            const uint32_t next = apu_voice_get(apu, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
+            apu.reg(l[2]) = next;
+            if (!(apu_voice_get(apu, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE)) {
+                apu_fe_method(apu, nv1ba0::SE2FE_IDLE_VOICE, v);
+                if (apu_fe_stopped(apu)) {
+                    apu.reg(papu::ISTS) |= papu::ISTS_FETINTSTS;
+                    apu.update_irq();
+                    return;
+                }
+            }
+            v = next;
+        }
+    }
+    apu.update_irq();
+}
 
 // ========================== MMIO Handlers ==================================
 
@@ -168,6 +382,8 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     if (off >= pavs::VP_BASE && off < pavs::VP_BASE + pavs::VP_SIZE) {
         uint32_t voff = off - pavs::VP_BASE;
         apu->voices[voff / 4] = val;
+        apu_fe_method(*apu, voff, val);
+        apu->update_irq();
         return;
     }
 
@@ -179,6 +395,11 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     case papu::GPISTS:
     case papu::EPISTS:
         apu->reg(off) &= ~val;
+        if (off == papu::ISTS) apu->update_irq();
+        return;
+    case papu::IEN:
+        apu->reg(off) = val;
+        apu->update_irq();
         return;
     default:
         apu->reg(off) = val;

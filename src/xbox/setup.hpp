@@ -53,6 +53,11 @@ inline void hw_tick_callback(void* user) {
     hw->nv2a.tick_timer();
     hw->usb0.tick_frame();
     hw->usb1.tick_frame();
+    // APU frames: 32 samples at 48 kHz, ~0.67 ms = ~477 device ticks.
+    if (++hw->apu.frame_accum >= 477) {
+        hw->apu.frame_accum = 0;
+        apu_frame(hw->apu);
+    }
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
     if (hw->cmos.tick()) {
@@ -210,6 +215,12 @@ inline void hw_tick_burst_callback(void* user) {
 }
 
 // NV2A IRQ callback: assert/deassert PIC IRQ 3 (PCI INTA# routing on Xbox).
+inline void apu_irq_callback(void* user, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(5);
+    else       pic->lower_irq(5);
+}
+
 inline void nv2a_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     static int irq_diag = 0;
@@ -267,6 +278,11 @@ inline XboxHardware* xbox_setup(Executor& exec) {
 
     hw->mmio.add(APU_BASE, APU_SIZE,
                  apu_read, apu_write, &hw->apu);
+    // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
+    hw->apu.ram          = exec.ram;
+    hw->apu.ram_size     = GUEST_RAM_SIZE;
+    hw->apu.irq_callback = apu_irq_callback;
+    hw->apu.irq_user     = &hw->pic;
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
     hw->usb0.init(2);
