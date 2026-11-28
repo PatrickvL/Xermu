@@ -1,0 +1,202 @@
+// test_hle_fs.cpp — unit tests for the HLE kernel's host-backed file system
+// (src/xbox/hle/hle_fs.hpp): name resolution, create dispositions, file I/O,
+// directory enumeration and raw partitions.
+#include "xbox/hle/hle_fs.hpp"
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+
+namespace fsys = std::filesystem;
+using namespace xbe;
+using namespace xbe::fs_status;
+
+static int g_failures = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
+
+constexpr uint32_t GENERIC_READ  = 0x80000000u;
+constexpr uint32_t GENERIC_WRITE = 0x40000000u;
+constexpr uint32_t FILE_DIRECTORY_FILE  = 0x00000001;
+constexpr uint32_t FILE_DELETE_ON_CLOSE = 0x00001000;
+enum { SUPERSEDE, OPEN, CREATE, OPEN_IF, OVERWRITE, OVERWRITE_IF };
+
+static void write_host(const fsys::path& p, const std::string& data) {
+    fsys::create_directories(p.parent_path());
+    std::ofstream(p, std::ios::binary) << data;
+}
+
+static std::string read_all(HleFs& fs, uint32_t h) {
+    std::string out;
+    uint8_t buf[64];
+    uint32_t done = 0;
+    while (fs.read(h, buf, sizeof(buf), -1, done) == SUCCESS && done) out.append((char*)buf, done);
+    return out;
+}
+
+static void test_resolution(HleFs& fs, const fsys::path& dvd) {
+    printf("=== resolution ===\n");
+    auto r = fs.resolve("D:\\Media\\FONT.XPR");
+    CHECK(r.device >= 0);
+    CHECK(r.host == (dvd / "media" / "Font.xpr").string() ||
+          fsys::equivalent(r.host, dvd / "media" / "Font.xpr"));
+    // XAPI opens DOS paths relative to ObDosDevicesDirectory() = (HANDLE)-3.
+    auto r2 = fs.resolve("d:\\media\\font.xpr", 0xFFFFFFFDu);
+    CHECK(r2.device == r.device && r2.host == r.host);
+    // Links to directories inside a device (XAPI's T: drive).
+    fs.create_link("\\??\\T:", "\\Device\\Harddisk0\\Partition1\\TDATA\\4d530004");
+    auto t = fs.resolve("T:\\save.dat");
+    CHECK(t.host.find("Partition1/TDATA/4d530004/save.dat") != std::string::npos);
+    CHECK(fs.delete_link("\\??\\t:"));
+    CHECK(fs.resolve("T:\\save.dat").device < 0);
+    // Volume opens.
+    CHECK(fs.resolve("\\Device\\Harddisk0\\Partition5").volume);
+    CHECK(fs.resolve("\\Device\\Harddisk0\\Partition0").volume);
+    CHECK(fs.resolve("\\Device\\Nope\\x").device < 0);
+}
+
+static void test_media_read_only(HleFs& fs) {
+    printf("=== title media is read-only ===\n");
+    uint32_t h = 0;
+    auto o = fs.create("D:\\media\\font.xpr", 0, GENERIC_READ, OPEN, 0, h);
+    CHECK(o.status == SUCCESS && o.information == 1 /*FILE_OPENED*/);
+    CHECK(read_all(fs, h) == "font-data");
+    uint32_t done = 0;
+    CHECK(fs.write(h, (const uint8_t*)"x", 1, 0, done) == MEDIA_WRITE_PROTECTED);
+    fs.close(h);
+    o = fs.create("D:\\new.txt", 0, GENERIC_WRITE, CREATE, 0, h);
+    CHECK(o.status == MEDIA_WRITE_PROTECTED);
+    CHECK(fs.remove_path("D:\\media\\font.xpr", 0) == MEDIA_WRITE_PROTECTED);
+}
+
+static void test_dispositions_and_io(HleFs& fs) {
+    printf("=== dispositions and file I/O ===\n");
+    const char* dir = "\\Device\\Harddisk0\\Partition1\\TDATA";
+    uint32_t h = 0;
+    CHECK(fs.create(dir, 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == OBJECT_NAME_NOT_FOUND);
+    auto o = fs.create(dir, 0, GENERIC_READ, OPEN_IF, FILE_DIRECTORY_FILE, h);
+    CHECK(o.status == SUCCESS && o.information == 2 /*FILE_CREATED*/);
+    fs.close(h);
+    o = fs.create(dir, 0, GENERIC_READ, OPEN_IF, FILE_DIRECTORY_FILE, h);
+    CHECK(o.status == SUCCESS && o.information == 1);
+    fs.close(h);
+
+    std::string file = std::string(dir) + "\\game.sav";
+    CHECK(fs.create(std::string(dir) + "\\missing\\x.sav", 0, GENERIC_WRITE, CREATE, 0, h).status == OBJECT_PATH_NOT_FOUND);
+    o = fs.create(file, 0, GENERIC_READ | GENERIC_WRITE, CREATE, 0, h);
+    CHECK(o.status == SUCCESS && o.information == 2);
+    uint32_t done = 0;
+    CHECK(fs.write(h, (const uint8_t*)"hello", 5, -1, done) == SUCCESS && done == 5);
+    CHECK(fs.write(h, (const uint8_t*)"XY", 2, 1, done) == SUCCESS);       // explicit offset
+    CHECK(fs.get(h)->pos == 3);
+    uint8_t buf[16] = {};
+    CHECK(fs.read(h, buf, sizeof(buf), 0, done) == SUCCESS && done == 5 && memcmp(buf, "hXYlo", 5) == 0);
+    CHECK(fs.read(h, buf, sizeof(buf), -1, done) == END_OF_FILE && done == 0);
+    CHECK(fs.file_size(*fs.get(h)) == 5);
+    CHECK(fs.set_end_of_file(*fs.get(h), 2) == SUCCESS);
+    CHECK(fs.file_size(*fs.get(h)) == 2);
+    fs.close(h);
+
+    CHECK(fs.create(file, 0, GENERIC_WRITE, CREATE, 0, h).status == OBJECT_NAME_COLLISION);
+    o = fs.create(file, 0, GENERIC_WRITE, OVERWRITE, 0, h);
+    CHECK(o.status == SUCCESS && o.information == 3 /*FILE_OVERWRITTEN*/);
+    CHECK(fs.file_size(*fs.get(h)) == 0);
+    // Rename within the partition, then delete on close.
+    CHECK(fs.rename(*fs.get(h), std::string(dir) + "\\renamed.sav", 0, false) == SUCCESS);
+    fs.get(h)->delete_on_close = true;
+    fs.close(h);
+    CHECK(fs.create(std::string(dir) + "\\renamed.sav", 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_NAME_NOT_FOUND);
+    CHECK(fs.create(file, 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_NAME_NOT_FOUND);
+
+    // FILE_DELETE_ON_CLOSE and directory deletion.
+    o = fs.create(std::string(dir) + "\\tmp.bin", 0, GENERIC_WRITE, CREATE, FILE_DELETE_ON_CLOSE, h);
+    CHECK(o.status == SUCCESS);
+    fs.close(h);
+    CHECK(fs.remove_path(std::string(dir) + "\\tmp.bin", 0) == OBJECT_NAME_NOT_FOUND);
+    o = fs.create(std::string(dir) + "\\keep.bin", 0, GENERIC_WRITE, CREATE, 0, h);
+    fs.close(h);
+    CHECK(fs.remove_path(dir, 0) == DIRECTORY_NOT_EMPTY);
+    CHECK(fs.remove_path(std::string(dir) + "\\keep.bin", 0) == SUCCESS);
+    CHECK(fs.remove_path(dir, 0) == SUCCESS);
+}
+
+static void test_directory_enumeration(HleFs& fs) {
+    printf("=== directory enumeration ===\n");
+    uint32_t h = 0;
+    fs.create_link("\\??\\Z:", "\\Device\\Harddisk0\\Partition5");
+    for (const char* n : { "Z:\\cache001.map", "Z:\\cache000.map", "Z:\\readme.txt" }) {
+        CHECK(fs.create(n, 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+        fs.close(h);
+    }
+    CHECK(fs.create("Z:\\", 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+    HleFs::Handle* d = fs.get(h);
+    CHECK(d && d->dir);
+    std::string name;
+    HleFs::Stat st;
+    CHECK(fs.next_dir_entry(*d, "*.MAP", false, name, st) && name == "cache000.map");
+    CHECK(fs.next_dir_entry(*d, "", false, name, st) && name == "cache001.map");
+    CHECK(!fs.next_dir_entry(*d, "", false, name, st));
+    CHECK(fs.next_dir_entry(*d, "*", true, name, st) && name == "cache000.map");   // restart
+    fs.close(h);
+
+    CHECK(HleFs::wildcard_match("*.*", "anything"));
+    CHECK(HleFs::wildcard_match("cache0??.map", "CACHE012.MAP"));
+    CHECK(!HleFs::wildcard_match("cache0??.map", "cache0123.map"));
+    CHECK(HleFs::wildcard_match("*save*", "my_SAVE_1"));
+    CHECK(!HleFs::wildcard_match("*.xbe", "default.xbx"));
+}
+
+static void test_raw_partitions(HleFs& fs, const fsys::path& hdd, const fsys::path& dvd) {
+    printf("=== raw partitions ===\n");
+    uint32_t h = 0, done = 0;
+    // A FATX boot sector written to a cache partition formats it.
+    CHECK(fs.create("\\Device\\Harddisk0\\Partition5", 0, GENERIC_READ | GENERIC_WRITE, OPEN, 0, h).status == SUCCESS);
+    CHECK(fs.get(h)->volume);
+    uint8_t sector[512] = {};
+    CHECK(fs.read(h, sector, 512, 0x1000, done) == SUCCESS && done == 512 && sector[0] == 0);
+    memcpy(sector, "FATX", 4);
+    CHECK(fs.write(h, sector, 512, 0, done) == SUCCESS);
+    CHECK(fsys::is_empty(hdd / "Partition5"));
+    uint8_t back[8] = {};
+    CHECK(fs.read(h, back, 8, 0, done) == SUCCESS && memcmp(back, "FATX", 4) == 0);
+    fs.close(h);
+
+    // Partition0 (the cache partition table) persists across sessions.
+    CHECK(fs.create("\\Device\\Harddisk0\\Partition0", 0, GENERIC_READ | GENERIC_WRITE, OPEN, 0, h).status == SUCCESS);
+    uint32_t sig = 0x97315286u;
+    CHECK(fs.write(h, (const uint8_t*)&sig, 4, 0x800, done) == SUCCESS);
+    fs.close(h);
+    HleFs fs2;
+    fs2.configure(dvd.string(), hdd.string());
+    CHECK(fs2.create("\\Device\\Harddisk0\\partition0", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    uint32_t got = 0;
+    CHECK(fs2.read(h, (uint8_t*)&got, 4, 0x800, done) == SUCCESS && got == sig);
+    fs2.close(h);
+
+    auto g = HleFs::partition_geometry(5);
+    CHECK(g.start == 0x5DC80000ull && g.length == 0x2EE00000ull);
+}
+
+int main() {
+    fsys::path root = fsys::temp_directory_path() / ("xermu_hle_fs_test_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    fsys::path dvd = root / "dvd", hdd = root / "hdd";
+    write_host(dvd / "media" / "Font.xpr", "font-data");
+    write_host(dvd / "default.xbe", "XBEH");
+
+    {
+        HleFs fs;
+        fs.configure(dvd.string(), hdd.string());
+        fs.create_link("\\??\\D:", "\\Device\\CdRom0");
+        for (int p = 1; p <= 5; ++p) CHECK(fsys::is_directory(hdd / ("Partition" + std::to_string(p))));
+        test_resolution(fs, dvd);
+        test_media_read_only(fs);
+        test_dispositions_and_io(fs);
+        test_directory_enumeration(fs);
+        test_raw_partitions(fs, hdd, dvd);
+    }
+    std::error_code ec;
+    fsys::remove_all(root, ec);
+    printf(g_failures ? "FAILED (%d)\n" : "PASS\n", g_failures);
+    return g_failures ? 1 : 0;
+}

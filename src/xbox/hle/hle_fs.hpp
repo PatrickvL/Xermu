@@ -172,6 +172,9 @@ public:
 
     // Resolve an Xbox object name, relative to `root_handle` when non-zero.
     Resolved resolve(const std::string& name, uint32_t root_handle = 0) const {
+        // "\Device\Harddisk0\Partition5" is the volume, "...Partition5\" (or
+        // "Z:\") its root directory.
+        bool trailing_sep = !name.empty() && (name.back() == '\\' || name.back() == '/');
         std::string path = normalize(name);
         // ObDosDevicesDirectory() — (HANDLE)-3: XAPI opens "D:\..." relative to it.
         if (root_handle == 0xFFFFFFFDu) {
@@ -208,7 +211,7 @@ public:
             r.device = (int)i;
             std::string rel = path.substr(d.nt.size());
             while (!rel.empty() && rel[0] == '\\') rel.erase(0, 1);
-            r.volume = rel.empty() && path.size() == d.nt.size();
+            r.volume = rel.empty() && !trailing_sep;
             if (d.partition == 0) { r.volume = true; return r; }
             r.host = rel.empty() ? d.host : join_ci(d.host, rel);
             return r;
@@ -252,6 +255,8 @@ public:
         Resolved r = resolve(name, root_handle);
         if (r.device < 0) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
         const Device& dev = devices_[r.device];
+        if (r.volume && (options & FILE_DIRECTORY_FILE) && dev.partition != 0)
+            r.volume = false;  // the volume's root directory
 
         Handle h;
         h.device = r.device;
