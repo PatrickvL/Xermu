@@ -24,8 +24,18 @@
 // guest-visible state it produces (scratch memory, FIFO pointers, flags).
 #include "cpu/log.hpp"
 #include <algorithm>
+#include <array>
+#include <utility>
 #include <cstdint>
 #include <cstring>
+
+#if defined(_MSC_VER)
+#define DSP_FORCE_INLINE __forceinline
+#define DSP_LIKELY(x) (x)
+#else
+#define DSP_FORCE_INLINE inline __attribute__((always_inline))
+#define DSP_LIKELY(x) __builtin_expect(!!(x), 1)
+#endif
 
 namespace xbox {
 namespace dsp56k {
@@ -417,11 +427,9 @@ inline void reg_write(Core& c, uint32_t id, uint32_t v) {
 
 // ============================== Address generation =========================
 
-// Rn + offset under modifier Mn.
-inline uint32_t agu_add(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
+// Rn + offset under modifier Mn: the modulo / reverse-carry cases.
+inline uint32_t agu_add_mod(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
     const uint32_t mm = c.m[i] & kMask24;
-    if ((mm & 0xFFFF) == 0xFFFF)                       // linear ($FFFFFF; $FFFF in SC mode)
-        return (rv + (uint32_t)off) & kMask24;
     if (mm == 0)                                        // reverse carry
         return bitrev24((bitrev24(rv) + bitrev24((uint32_t)off & kMask24)) & kMask24);
     if (mm <= 0x7FFF) {                                 // modulo M+1
@@ -442,6 +450,13 @@ inline uint32_t agu_add(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
         return (rv & ~(bs - 1)) | ((rv + (uint32_t)off) & (bs - 1));
     }
     return (rv + (uint32_t)off) & kMask24;              // reserved: treat as linear
+}
+
+// Rn + offset under modifier Mn; the linear case (the common one) inline.
+DSP_FORCE_INLINE uint32_t agu_add(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
+    if ((c.m[i] & 0xFFFF) == 0xFFFF)                   // linear ($FFFFFF; $FFFF in SC mode)
+        return (rv + (uint32_t)off) & kMask24;
+    return agu_add_mod(c, i, rv, off);
 }
 
 // Effective address of MMMRRR; `imm` reports immediate data (#xxxxxx).
@@ -668,23 +683,29 @@ inline void alu(Core& c, uint32_t a) {
     }
 }
 
+// The ALU for a byte known at compile time (folds to its one operation).
+DSP_FORCE_INLINE void alu_fixed(Core& c, uint32_t a) { alu(c, a); }
+
 // ============================== Parallel moves =============================
 // Sources are read (and Rn updated) before the ALU operation, destinations
 // written after it, so the ALU sees the old register values.
 
-inline void par_none(Core& c, uint32_t op) { alu(c, op); }
+template <class AluFn>
+DSP_FORCE_INLINE void par_none_body(Core&, uint32_t, AluFn&& run_alu) { run_alu(); }
 
 // U: 00100000 010MMRRR — address register update.
-inline void par_update(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_update_body(Core& c, uint32_t op, AluFn&& run_alu) {
     calc_ea(c, (op >> 8) & 0x1F);
-    alu(c, op);
+    run_alu();
 }
 
 // I: 001ddddd iiiiiiii — short immediate.
-inline void par_imm(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_imm_body(Core& c, uint32_t op, AluFn&& run_alu) {
     const uint32_t dst = (op >> 16) & 0x1F;
     const uint32_t imm = (op >> 8) & 0xFF;
-    alu(c, op);
+    run_alu();
     if ((dst >= kRegX0 && dst <= kRegY1) || dst == kRegA || dst == kRegB)
         reg_write(c, dst, imm << 16);       // fractional: MSB aligned
     else
@@ -696,37 +717,40 @@ inline void par_imm(Core& c, uint32_t op) {
 // (0x202A41, 0x202110): such a source reads 0 and such a destination drops
 // the value, quietly (the result xemu gets too; the silicon's is not
 // documented).
-inline void par_reg(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_reg_body(Core& c, uint32_t op, AluFn&& run_alu) {
     const uint32_t src = (op >> 13) & 0x1F, dst = (op >> 8) & 0x1F;
     const uint32_t v = src < kRegX0 ? 0 : reg_read(c, src);
-    alu(c, op);
+    run_alu();
     if (dst >= kRegX0) reg_write(c, dst, v);
 }
 
 // X:/Y: 01dd?ddd W1MMMRRR (ea) or W0aaaaaa (absolute short).
-inline void par_mem(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_mem_body(Core& c, uint32_t op, AluFn&& run_alu) {
     const uint32_t reg = ((op >> 17) & 0x18) | ((op >> 16) & 7);
     const uint32_t space = (op >> 19) & 1;
     bool imm = false;
     const uint32_t addr = (op & 0x4000) ? calc_ea(c, (op >> 8) & 0x3F, imm) : (op >> 8) & 0x3F;
     if (op & 0x8000) {
         const uint32_t v = imm ? addr : mem_read(c, space, addr);
-        alu(c, op);
+        run_alu();
         reg_write(c, reg, v);
     } else {
         const uint32_t v = reg_read(c, reg);
-        alu(c, op);
+        run_alu();
         mem_write(c, space, addr, v);
     }
 }
 
 // L: 0100L0LL W1MMMRRR / W0aaaaaa — 48-bit move, high word X:, low word Y:.
-inline void par_long(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_long_body(Core& c, uint32_t op, AluFn&& run_alu) {
     const uint32_t lll = ((op >> 17) & 4) | ((op >> 16) & 3);
     const uint32_t addr = (op & 0x4000) ? calc_ea(c, (op >> 8) & 0x3F) : (op >> 8) & 0x3F;
     if (op & 0x8000) {
         const uint32_t hi = mem_read(c, kSpaceX, addr), lo = mem_read(c, kSpaceY, addr);
-        alu(c, op);
+        run_alu();
         switch (lll) {
         case 0: case 1:                                       // A10 / B10
             c.acc[lll] = set_acc0(set_acc1(c.acc[lll], hi), lo);
@@ -754,7 +778,7 @@ inline void par_long(Core& c, uint32_t op) {
         case 6: hi = read_acc24(c, 0); lo = read_acc24(c, 1); break;
         default: hi = read_acc24(c, 1); lo = read_acc24(c, 0); break;
         }
-        alu(c, op);
+        run_alu();
         mem_write(c, kSpaceX, addr, hi);
         mem_write(c, kSpaceY, addr, lo);
     }
@@ -762,7 +786,8 @@ inline void par_long(Core& c, uint32_t op) {
 
 // X:R class I: 0001ffdf W0MMMRRR — X:ea <-> x0/x1/a/b, and a/b -> y0/y1.
 // R:Y class I: 0001deff W1MMMRRR — a/b -> x0/x1, and Y:ea <-> y0/y1/a/b.
-inline void par_xr_ry(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_xr_ry_body(Core& c, uint32_t op, AluFn&& run_alu) {
     static constexpr uint8_t kX[4] = {kRegX0, kRegX1, kRegA, kRegB};
     static constexpr uint8_t kY[4] = {kRegY0, kRegY1, kRegA, kRegB};
     const bool ry = op & 0x4000;
@@ -775,11 +800,11 @@ inline void par_xr_ry(Core& c, uint32_t op) {
     const uint32_t v2 = read_acc24(c, sacc);
     if (op & 0x8000) {
         const uint32_t v1 = imm ? addr : mem_read(c, space, addr);
-        alu(c, op);
+        run_alu();
         reg_write(c, mreg, v1);
     } else {
         const uint32_t v1 = reg_read(c, mreg);
-        alu(c, op);
+        run_alu();
         mem_write(c, space, addr, v1);
     }
     reg_write(c, dreg, v2);
@@ -787,19 +812,21 @@ inline void par_xr_ry(Core& c, uint32_t op) {
 
 // X:R class II: 0000100d 00MMMRRR — a/b -> X:ea, x0 -> a/b.
 // R:Y class II: 0000100d 10MMMRRR — a/b -> Y:ea, y0 -> a/b.
-inline void par_class2(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_class2_body(Core& c, uint32_t op, AluFn&& run_alu) {
     const uint32_t d = (op >> 16) & 1;
     const bool ry = op & 0x8000;
     const uint32_t addr = calc_ea(c, (op >> 8) & 0x3F);
     const uint32_t v1 = read_acc24(c, d);
     const uint32_t v2 = c.xy[ry ? 2 : 0];
-    alu(c, op);
+    run_alu();
     mem_write(c, ry ? kSpaceY : kSpaceX, addr, v1);
     c.acc[d] = hi24(v2);
 }
 
 // XY: 1wmmeeff WrrMMRRR — X:ea and Y:ea in one instruction.
-inline void par_xy(Core& c, uint32_t op) {
+template <class AluFn>
+DSP_FORCE_INLINE void par_xy_body(Core& c, uint32_t op, AluFn&& run_alu) {
     static constexpr uint8_t kMode[4] = {4, 1, 2, 3};   // (Rn), (Rn)+Nn, (Rn)-, (Rn)+
     static constexpr uint8_t kX[4] = {kRegX0, kRegX1, kRegA, kRegB};
     static constexpr uint8_t kY[4] = {kRegY0, kRegY1, kRegA, kRegB};
@@ -811,9 +838,112 @@ inline void par_xy(Core& c, uint32_t op) {
     const bool xw = op & 0x8000, yw = op & 0x400000;
     const uint32_t xv = xw ? mem_read(c, kSpaceX, xa) : reg_read(c, xreg);
     const uint32_t yv = yw ? mem_read(c, kSpaceY, ya) : reg_read(c, yreg);
-    alu(c, op);
+    run_alu();
     if (xw) reg_write(c, xreg, xv); else mem_write(c, kSpaceX, xa, xv);
     if (yw) reg_write(c, yreg, yv); else mem_write(c, kSpaceY, ya, yv);
+}
+
+
+// The handlers (the bodies above, with the ALU operation decoded at run
+// time).
+inline void par_none(Core& c, uint32_t op) { par_none_body(c, op, [&] { alu(c, op); }); }
+// ALU-only instructions (a fifth of a typical GP frame), one handler per ALU
+// byte: the operation resolved at compile time.
+template <uint32_t A> void par_none_a(Core& c, uint32_t) { alu_fixed(c, A); }
+template <uint32_t... A>
+constexpr std::array<Handler, 256> par_none_table(std::integer_sequence<uint32_t, A...>) {
+    return { &par_none_a<A>... };
+}
+inline constexpr std::array<Handler, 256> kParNone = par_none_table(std::make_integer_sequence<uint32_t, 256>{});
+inline void par_update(Core& c, uint32_t op) { par_update_body(c, op, [&] { alu(c, op); }); }
+inline void par_imm(Core& c, uint32_t op) { par_imm_body(c, op, [&] { alu(c, op); }); }
+inline void par_reg(Core& c, uint32_t op) { par_reg_body(c, op, [&] { alu(c, op); }); }
+inline void par_mem(Core& c, uint32_t op) { par_mem_body(c, op, [&] { alu(c, op); }); }
+inline void par_long(Core& c, uint32_t op) { par_long_body(c, op, [&] { alu(c, op); }); }
+inline void par_xr_ry(Core& c, uint32_t op) { par_xr_ry_body(c, op, [&] { alu(c, op); }); }
+inline void par_class2(Core& c, uint32_t op) { par_class2_body(c, op, [&] { alu(c, op); }); }
+inline void par_xy(Core& c, uint32_t op) { par_xy_body(c, op, [&] { alu(c, op); }); }
+
+
+
+// The most frequent form of X:/Y: moves, specialised at decode time: an
+// (Rn)+Nn / (Rn)- / (Rn)+ / (Rn) address, a data register (x0, x1, y0, y1,
+// a, b), and either no ALU operation or any.  Same steps in the same order
+// as par_mem_body; the other forms use the general handler.
+// One out-of-line ALU entry for the specialised handlers (not a copy each).
+#if defined(_MSC_VER)
+__declspec(noinline)
+#else
+__attribute__((noinline))
+#endif
+inline void alu_op(Core& c, uint32_t op) { alu(c, op); }
+
+template <uint32_t Reg>
+DSP_FORCE_INLINE uint32_t reg_read_fixed(Core& c) {
+    if constexpr (Reg >= kRegX0 && Reg <= kRegY1) return c.xy[Reg - kRegX0];
+    else if constexpr (Reg == kRegA) return read_acc24(c, 0);
+    else if constexpr (Reg == kRegB) return read_acc24(c, 1);
+    else return reg_read(c, Reg);
+}
+template <uint32_t Reg>
+DSP_FORCE_INLINE void reg_write_fixed(Core& c, uint32_t v) {
+    v &= kMask24;
+    if constexpr (Reg >= kRegX0 && Reg <= kRegY1) c.xy[Reg - kRegX0] = v;
+    else if constexpr (Reg == kRegA) c.acc[0] = hi24(v);
+    else if constexpr (Reg == kRegB) c.acc[1] = hi24(v);
+    else reg_write(c, Reg, v);
+}
+template <bool Read, uint32_t Space, uint32_t Mode, uint32_t Reg, bool Move>
+void par_mem_fast(Core& c, uint32_t op) {
+    const uint32_t i = (op >> 8) & 7;
+    const uint32_t a = c.r[i];
+    if constexpr (Mode == 1) c.r[i] = agu_add(c, i, a, sx24(c.n[i]));   // (Rn)+Nn
+    else if constexpr (Mode == 2) c.r[i] = agu_add(c, i, a, -1);        // (Rn)-
+    else if constexpr (Mode == 3) c.r[i] = agu_add(c, i, a, 1);         // (Rn)+
+    if constexpr (Read) {
+        const uint32_t v = mem_read(c, Space, a);
+        if constexpr (!Move) alu_op(c, op);
+        reg_write_fixed<Reg>(c, v);
+    } else {
+        const uint32_t v = reg_read_fixed<Reg>(c);
+        if constexpr (!Move) alu_op(c, op);
+        mem_write(c, Space, a, v);
+    }
+}
+inline constexpr uint8_t kFastRegs[6] = {kRegX0, kRegX1, kRegY0, kRegY1, kRegA, kRegB};
+template <bool Read, uint32_t Space, uint32_t Mode, uint32_t R, bool Move>
+constexpr Handler par_mem_fast_ptr() { return &par_mem_fast<Read, Space, Mode, kFastRegs[R], Move>; }
+template <bool Read, uint32_t Space, uint32_t Mode, bool Move, uint32_t... R>
+constexpr std::array<Handler, 6> par_mem_fast_regs(std::integer_sequence<uint32_t, R...>) {
+    return { par_mem_fast_ptr<Read, Space, Mode, R, Move>()... };
+}
+// [read][space][mode - 1][reg slot][move]
+struct ParMemFastTable {
+    Handler t[2][2][4][6][2] = {};
+    template <bool Read, uint32_t Space, uint32_t Mode, bool Move>
+    constexpr void fill() {
+        const auto regs = par_mem_fast_regs<Read, Space, Mode, Move>(std::make_integer_sequence<uint32_t, 6>{});
+        for (uint32_t r = 0; r < 6; ++r) t[Read][Space][Mode - 1][r][Move] = regs[r];
+    }
+    template <bool Read, uint32_t Space, bool Move>
+    constexpr void fill_modes() { fill<Read, Space, 1, Move>(); fill<Read, Space, 2, Move>(); fill<Read, Space, 3, Move>(); fill<Read, Space, 4, Move>(); }
+    constexpr ParMemFastTable() {
+        fill_modes<false, 0, false>(); fill_modes<false, 0, true>(); fill_modes<false, 1, false>(); fill_modes<false, 1, true>();
+        fill_modes<true, 0, false>();  fill_modes<true, 0, true>();  fill_modes<true, 1, false>();  fill_modes<true, 1, true>();
+    }
+};
+inline constexpr ParMemFastTable kParMemFast{};
+
+// The specialised X:/Y: move handler for `op`, or nullptr.
+inline Handler par_mem_fast_for(uint32_t op) {
+    if (!(op & 0x4000)) return nullptr;                       // absolute short
+    const uint32_t mode = (op >> 11) & 7;
+    if (mode < 1 || mode > 4) return nullptr;
+    const uint32_t reg = ((op >> 17) & 0x18) | ((op >> 16) & 7);
+    uint32_t slot = 6;
+    for (uint32_t k = 0; k < 6; ++k) if (kFastRegs[k] == reg) slot = k;
+    if (slot == 6) return nullptr;
+    return kParMemFast.t[(op >> 15) & 1][(op >> 19) & 1][mode - 1][slot][(op & 0xFF) == 0];
 }
 
 // ============================== Non-parallel instructions ==================
@@ -1655,15 +1785,16 @@ inline Handler decode(uint32_t op) {
         if (op & 0x800000) return par_xy;
         if (op & 0x400000) {
             if (((op >> 20) & 3) == 0 && !(op & 0x40000)) return par_long;
+            if (const Handler f = par_mem_fast_for(op)) return f;
             return par_mem;
         }
         if (op & 0x200000) {
             if ((op & 0x1C0000) != 0) return par_imm;
-            if ((op & 0xFFFF00) == 0x200000) return par_none;
+            if ((op & 0xFFFF00) == 0x200000) return kParNone[op & 0xFF];
             if ((op & 0xFFE000) == 0x204000) return par_update;
             return par_reg;
         }
-        return par_xr_ry;                                     // 0001....
+        return par_xr_ry;                     // 0001....
     }
     if ((op & 0xFE4000) == 0x080000) return par_class2;
     static const PatternTable table;
@@ -1756,6 +1887,8 @@ inline void step(Core& c) {
         h(c, op);
     }
     c.pc = c.npc & kMask24;
+    // The rare cases: in a DO loop, a fast interrupt, a pending exception.
+    if (DSP_LIKELY(((c.sr & kSrLF) | c.exc_pending | uint32_t(c.fast_irq)) == 0)) return;
     if (c.sr & kSrLF) {
         // End of a DO loop: the instruction at LA completed in sequence.
         while ((c.sr & kSrLF) && !c.branched && c.pc == ((c.la + 1) & kMask24)) {
