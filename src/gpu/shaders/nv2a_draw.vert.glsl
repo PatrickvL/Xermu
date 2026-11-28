@@ -261,8 +261,17 @@ void main() {
         vertex = s < n16 ? ram_read16(first + s * 2u)
                          : ram_read32(dext(draw, EXT_A32) + (s - n16) * 4u);
     }
-    for (uint i = 0u; i < 16u; i++)
-        v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
+    if (kind == 3u) {
+        // Immediate mode: the attributes as SET_VERTEX_DATA* left them.
+        for (uint i = 0u; i < 16u; i++) {
+            uint b = IMMEDIATE_DW + (first + s) * 64u + i * 4u;
+            v_regs[i] = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+        }
+    } else {
+        for (uint i = 0u; i < 16u; i++)
+            v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
+    }
 
     for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
     for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);

@@ -28,6 +28,12 @@ layout(push_constant) uniform PushConstants {
 };
 
 // Kelvin methods (byte offsets).
+const uint NV097_NO_OPERATION                   = 0x0100;
+const uint NV097_SET_FLIP_READ                  = 0x0120;
+const uint NV097_SET_FLIP_WRITE                 = 0x0124;
+const uint NV097_SET_FLIP_MODULO                = 0x0128;
+const uint NV097_FLIP_INCREMENT_WRITE           = 0x012C;
+const uint NV097_FLIP_STALL                     = 0x0130;
 const uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
 const uint NV097_SET_SURFACE_CLIP_HORIZONTAL    = 0x0200;
 const uint NV097_SET_SURFACE_CLIP_VERTICAL      = 0x0204;
@@ -230,7 +236,8 @@ void emit_draw(uint kind, uint first, uint stream_count) {
 // The vertices of one BEGIN/END accumulate into a pending draw while they
 // stay contiguous (DRAW_ARRAYS ranges, index or inline dwords in the push
 // buffer, which is still intact when the draws execute).
-const uint KIND_NONE = 0xFFFFFFFFu, KIND_ARRAYS = 0u, KIND_INDEXED = 1u, KIND_INLINE = 2u;
+const uint KIND_NONE = 0xFFFFFFFFu, KIND_ARRAYS = 0u, KIND_INDEXED = 1u, KIND_INLINE = 2u,
+           KIND_IMMEDIATE = 3u;
 
 void flush_pending() {
     uint kind = gpu.data[CTL_PENDING_KIND];
@@ -265,6 +272,21 @@ void start_pending(uint kind, uint first, uint count) {
     gpu.data[CTL_PENDING_FIRST] = first;
     gpu.data[CTL_PENDING_COUNT] = count;
     gpu.data[CTL_PENDING_N32]   = 0u;
+}
+
+// Immediate mode: snapshot the current attributes as one vertex.
+void immediate_vertex() {
+    if (pg_read(NV097_SET_BEGIN_END) == 0u) return;
+    uint n = gpu.data[CTL_IMM_COUNT];
+    if (n >= MAX_IMMEDIATE) { gpu.data[CTL_ERROR] += 1u; return; }
+    for (uint i = 0u; i < 64u; i++)
+        gpu.data[IMMEDIATE_DW + n * 64u + i] = gpu.data[CUR_ATTR_DW + i];
+    gpu.data[CTL_IMM_COUNT] = n + 1u;
+    if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
+        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n)
+        gpu.data[CTL_PENDING_COUNT] += 1u;
+    else
+        start_pending(KIND_IMMEDIATE, n, 1u);
 }
 
 // ===================== Clear ===============================================
@@ -320,17 +342,21 @@ void kelvin_method(uint method, uint d, uint addr) {
         vs_const_write_pos++;
         return;
     }
-    // Current vertex attribute values.
+    // Current vertex attribute values.  Inside BEGIN/END, completing
+    // attribute 0 (the position) emits an immediate-mode vertex.
     if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB + 64u) {
         uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
         for (uint c = 0u; c < 4u; c++)
             gpu.data[CUR_ATTR_DW + a * 4u + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
         pg_write(method, d);
+        if (a == 0u) immediate_vertex();
         return;
     }
     if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
-        gpu.data[CUR_ATTR_DW + (method - NV097_SET_VERTEX_DATA4F_M) / 4u] = d;
+        uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
+        gpu.data[CUR_ATTR_DW + i] = d;
         pg_write(method, d);
+        if (i == 3u) immediate_vertex();
         return;
     }
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
@@ -339,6 +365,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         if (c == 1u) {
             gpu.data[CUR_ATTR_DW + a * 4u + 2u] = floatBitsToUint(0.0);
             gpu.data[CUR_ATTR_DW + a * 4u + 3u] = floatBitsToUint(1.0);
+            if (a == 0u) immediate_vertex();
         }
         pg_write(method, d);
         return;
@@ -393,6 +420,24 @@ void kelvin_method(uint method, uint d, uint addr) {
         pg_write(method, d);
         clear_surface(d);
         return;
+    // Flip counters: NV_PGRAPH_SURFACE READ_3D [2:0], WRITE_3D [6:4],
+    // MODULO_3D [10:8] (the CPU's vblank handler advances READ_3D).
+    case NV097_SET_FLIP_READ:
+        gpu.data[CTL_PGRAPH_SURFACE] = (gpu.data[CTL_PGRAPH_SURFACE] & ~0x7u) | (d & 7u);
+        break;
+    case NV097_SET_FLIP_WRITE:
+        gpu.data[CTL_PGRAPH_SURFACE] = (gpu.data[CTL_PGRAPH_SURFACE] & ~0x70u) | ((d & 7u) << 4);
+        break;
+    case NV097_SET_FLIP_MODULO:
+        gpu.data[CTL_PGRAPH_SURFACE] = (gpu.data[CTL_PGRAPH_SURFACE] & ~0x700u) | ((d & 7u) << 8);
+        break;
+    case NV097_FLIP_INCREMENT_WRITE: {
+        uint s = gpu.data[CTL_PGRAPH_SURFACE];
+        uint modulo = (s >> 8) & 7u;
+        uint w = modulo != 0u ? (((s >> 4) & 7u) + 1u) % modulo : 0u;
+        gpu.data[CTL_PGRAPH_SURFACE] = (s & ~0x70u) | (w << 4);
+        break;
+    }
     case NV097_SET_SEMAPHORE_OFFSET:
         gpu.data[CTL_SEM_OFFSET] = d;
         break;
@@ -453,6 +498,12 @@ void process_method(uint subch, uint method, uint d, uint addr) {
 
 // Would this method change what the current batch's draws see?  Then the
 // batch ends before it.
+// FLIP_STALL waits while the buffer to render next is still displayed.
+bool flip_stalled() {
+    uint s = gpu.data[CTL_PGRAPH_SURFACE];
+    return (s & 7u) == ((s >> 4) & 7u);
+}
+
 bool ends_batch(uint subch, uint method, uint d) {
     uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
     if (cls != 0u && cls != 0x97u) return false;
@@ -466,9 +517,10 @@ bool ends_batch(uint subch, uint method, uint d) {
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_CONSTANT + 128u) return true;
     if (method >= NV097_MATRICES_START && method < NV097_MATRICES_END) return pg_read(method) != d;
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u)
-        return gpu.data[CTL_PENDING_KIND] == KIND_NONE;   // never inside BEGIN/END
+        return pg_read(NV097_SET_BEGIN_END) == 0u;   // never inside BEGIN/END
     if (method == NV097_SET_BEGIN_END && d != 0u)
-        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u;
+        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
+               gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u;
     return false;
 }
 
@@ -483,13 +535,21 @@ void main() {
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
     gpu.data[CTL_DRAW_COUNT] = 0u;
+    gpu.data[CTL_IMM_COUNT] = 0u;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
     gpu.data[CTL_CLEAR + 2u] = 0u;
     gpu.data[CTL_CLEAR + 3u] = 1u;
 
-    uint budget = 1u << 22;   // dwords per dispatch
+    uint stall = 0u;          // 2 = trapped, 3 = flip stall, 4 = DMA fault
+    // A trap or flip stall from an earlier dispatch of this render: wait
+    // for the CPU (it re-runs the pusher once it is resolved).
+    if (gpu.data[CTL_TRAP_PENDING] != 0u) stall = 2u;
+    uint budget = stall != 0u ? 0u : 1u << 22;   // dwords per dispatch
     while (budget > 0u) {
+        // The push buffer DMA object bounds GET (a derailed pusher faults
+        // instead of walking through memory).
+        if (get > gpu.data[CTL_DMA_LIMIT]) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
         if (pc == 0u) {
             if (get == put) break;
             uint hdr = ram_read32(base + get);
@@ -517,6 +577,9 @@ void main() {
         uint subch  = (pm >> 13) & 7u;
         uint d      = ram_read32(base + get);
         if (ends_batch(subch, method, d)) break;
+        uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+        bool kelvin = cls == 0u || cls == 0x97u;
+        if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
         uint addr = (base + get) & ram_mask();
         get += 4u;
         budget--;
@@ -524,6 +587,15 @@ void main() {
         process_method(subch, method, d, addr);
         if ((pm & 0x40000000u) == 0u)   // increasing methods advance
             pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
+        // Software method: NO_OPERATION with a parameter traps to the CPU
+        // (PGRAPH ERROR interrupt); the pusher waits until it is handled.
+        if (kelvin && method == NV097_NO_OPERATION && d != 0u) {
+            gpu.data[CTL_TRAP_PENDING] = 1u;
+            gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
+            gpu.data[CTL_TRAP_DATA] = d;
+            stall = 2u;
+            break;
+        }
     }
 
     gpu.data[CTL_DMA_GET]        = get;
@@ -532,7 +604,7 @@ void main() {
     gpu.data[CTL_PARTIAL_COUNT]  = pc;
     gpu.data[CTL_VS_PROGRAM_POS] = vs_program_write_pos;
     gpu.data[CTL_VS_CONST_POS]   = vs_const_write_pos;
-    gpu.data[CTL_STATUS]         = (pc == 0u && get == put) ? 0u : 1u;
+    gpu.data[CTL_STATUS]         = stall != 0u ? stall : (pc == 0u && get == put) ? 0u : 1u;
     gpu.data[CTL_BATCH_HAS_DRAWS] = batch_has_draws ? 1u : 0u;
 
     // Surface passes for the batch: the colour surface its draws render to.

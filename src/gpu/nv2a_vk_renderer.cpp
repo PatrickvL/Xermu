@@ -632,6 +632,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->pramin_base = regs.pramin_base;
     c->ram_size    = ram_bytes;
     c->dirty_count = 0;
+    c->pgraph_surface = regs.pgraph_surface;
+    c->dma_limit   = regs.dma_limit;
+    c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get ? 1 : 0;
     if (!c->status) return;
 
@@ -687,6 +690,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     }
 
     write_back_dirty();
+    regs.pgraph_surface = c->pgraph_surface;
+    regs.trapped    = c->trap_pending != 0;
+    regs.dma_fault  = c->status == 4;
+    regs.trap_addr  = c->trap_addr;
+    regs.trap_data  = c->trap_data;
     regs.dma_get    = c->dma_get;
     regs.subroutine = c->subroutine;
     regs.ref        = c->ref;

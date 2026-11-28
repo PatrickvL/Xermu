@@ -74,6 +74,14 @@ const uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
 const uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 const uint MAX_DIRTY          = 1024;
 const uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
+const uint CTL_PGRAPH_SURFACE = CTL_DW + 2128;
+const uint CTL_TRAP_PENDING   = CTL_DW + 2129;
+const uint CTL_TRAP_ADDR      = CTL_DW + 2130;
+const uint CTL_TRAP_DATA      = CTL_DW + 2131;
+const uint CTL_DMA_LIMIT      = CTL_DW + 2132;
+const uint CTL_IMM_COUNT      = CTL_DW + 2133;
+const uint IMMEDIATE_DW       = 0xE0000 / 4;   // [4096][16] vec4
+const uint MAX_IMMEDIATE      = 4096;
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
 const uint DS_SURFACE_FORMAT  = 0;
@@ -99,7 +107,7 @@ const uint DS_FOG_COLOR       = 107;
 const uint DS_SPEC_FOG_CW0    = 108;
 const uint DS_SPEC_FOG_CW1    = 109;
 const uint DS_ATTR_OFFSET     = 110;
-const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline
+const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
 const uint DS_FIRST           = 127;  // arrays: first vertex; indexed: 16-bit index
                                       // address; inline: data address
 // Per-draw extension records (32 dwords each, see EXT_*).

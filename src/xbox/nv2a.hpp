@@ -136,9 +136,17 @@ static constexpr uint32_t CFG0_64MB = 0x03070103;  // 64 MB RAM configuration
 
 namespace pgraph_ctl {
 static constexpr uint32_t INTR       = 0x100;
+static constexpr uint32_t NSOURCE    = 0x108;
 static constexpr uint32_t INTR_EN    = 0x140;
 static constexpr uint32_t CTX_STATUS = 0x170;
+static constexpr uint32_t TRAPPED_ADDR     = 0x704;
+static constexpr uint32_t TRAPPED_DATA_LOW = 0x708;
+static constexpr uint32_t SURFACE    = 0x710;   // flip counters: READ_3D [2:0], WRITE_3D [6:4], MODULO_3D [10:8]
+static constexpr uint32_t INCREMENT  = 0x71C;   // bit 1: advance READ_3D
 static constexpr uint32_t FIFO       = 0x720;
+
+static constexpr uint32_t INTR_ERROR = 1u << 20;
+static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
 } // namespace pgraph_ctl
 
 namespace pcrtc {
@@ -271,6 +279,10 @@ struct Nv2aState {
     // DMA_GET from here before it parses and hands it back with
     // set_dma_get() afterwards.
     bool gpu_pusher = false;
+    // The GPU pusher stopped at a software method (PGRAPH ERROR interrupt
+    // raised); it resumes once the interrupt is acknowledged and PGRAPH
+    // FIFO access is enabled again.
+    bool pgraph_trap_pending = false;
 
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
@@ -345,6 +357,12 @@ struct Nv2aState {
             pending |= pmc::INTR_PFIFO;
         else
             pending &= ~pmc::INTR_PFIFO;
+
+        // PGRAPH
+        if (pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_regs[pgraph_ctl::INTR_EN / 4])
+            pending |= pmc::INTR_PGRAPH;
+        else
+            pending &= ~pmc::INTR_PGRAPH;
 
         // PCRTC
         if (pcrtc_regs[pcrtc::INTR / 4] & pcrtc_regs[pcrtc::INTR_EN / 4])
@@ -955,6 +973,16 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         if (r == pgraph_ctl::INTR) { nv->pgraph_regs[r / 4] &= ~val; nv->update_irq(); return; }
         // REF_CNT (0xB10) is read-only — only written via NV097_SET_REFERENCE method
         if (r == 0xB10) return;
+        // INCREMENT: the vblank handler advances the flip read counter.
+        if (r == pgraph_ctl::INCREMENT) {
+            if (val & pgraph_ctl::INCREMENT_READ_3D) {
+                uint32_t& s = nv->pgraph_regs[pgraph_ctl::SURFACE / 4];
+                uint32_t modulo = (s >> 8) & 7;
+                uint32_t read = modulo ? ((s & 7) + 1) % modulo : 0;
+                s = (s & ~7u) | read;
+            }
+            return;
+        }
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
         return;

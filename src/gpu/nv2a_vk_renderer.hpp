@@ -39,6 +39,8 @@
 //   [0x20000 .. 0xA0000)  Per-draw state snapshots (1024 × 512 B)
 //   [0xA0000 .. 0xC0000)  Vertex program + constants
 //   [0xC0000 .. 0xE0000)  Per-draw extension records (1024 × 128 B)
+//   [0xE0000 ..0x1E0000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
+//                         BEGIN/END), 4096 × 16 attributes × vec4
 // All offsets are mirrored in the shaders.
 // ---------------------------------------------------------------------------
 
@@ -70,14 +72,18 @@ struct GpuBufferLayout {
     static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
     static constexpr uint32_t DRAW_EXT_SIZE        = 128 * 1024;   // 1024 × 128 B
 
-    static constexpr uint32_t TOTAL_SIZE           = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
+    static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
+    static constexpr uint32_t IMMEDIATE_SIZE       = 1024 * 1024;  // 4096 vertices × 16 attributes
+
+    static constexpr uint32_t TOTAL_SIZE           = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
 
     static constexpr uint32_t MAX_DRAWS            = 1024;
 };
 // Mirrored in nv2a_common.glsl.
 static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
               GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
-              GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000, "layout is mirrored in the shaders");
+              GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
+              GpuBufferLayout::IMMEDIATE_OFFSET == 0xE0000, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -106,7 +112,9 @@ struct PfifoControlBlock {
     uint32_t subchan_class[8];   // 23..30 class bound to each subchannel
     uint32_t vs_program_pos;     // 31 vertex program upload position
     uint32_t vs_const_pos;       // 32 vertex constant upload position
-    uint32_t status;             // 33 0 = idle (GET == PUT), 1 = more to do
+    uint32_t status;             // 33 0 = idle (GET == PUT), 1 = more to do,
+                                 //    2 = trapped (software method), 3 = flip stall,
+                                 //    4 = DMA fault (GET beyond the push buffer's limit)
     uint32_t batch_has_draws;    // 34
     uint32_t batch_surface[7];   // 35..41 colour offset, pitch, format, clip x/y/w/h
     uint32_t dispatch[3];        // 42..44 surface load/store dispatch (x, y, z)
@@ -136,6 +144,16 @@ struct PfifoControlBlock {
     // pending, dispatch x/y/z, surface offset, pitch, format, rectangle
     // x0/y0/x1/y1 (exclusive end), clear value, CLEAR_SURFACE flags.
     uint32_t clear[16];             // 2112..
+    // PGRAPH synchronisation with the CPU side: NV_PGRAPH_SURFACE (flip
+    // read/write/modulo counters; CPU → GPU before, GPU → CPU after) and
+    // the software method trap (NO_OPERATION with a parameter): pending,
+    // TRAPPED_ADDR (method | subchannel << 16), TRAPPED_DATA.
+    uint32_t pgraph_surface;        // 2128
+    uint32_t trap_pending;          // 2129
+    uint32_t trap_addr;             // 2130
+    uint32_t trap_data;             // 2131
+    uint32_t dma_limit;             // 2132 push buffer DMA object limit (CPU → GPU)
+    uint32_t immediate_count;       // 2133 immediate vertices in this batch
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -189,7 +207,7 @@ struct alignas(16) DrawStateSnapshot {
     uint32_t combiner_spec_fog_cw0;   // 108
     uint32_t combiner_spec_fog_cw1;   // 109
     uint32_t vertex_attr_offset[16];  // 110
-    uint32_t draw_kind;               // 126 0 = arrays, 1 = indexed, 2 = inline
+    uint32_t draw_kind;               // 126 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
     uint32_t first;                   // 127 first vertex / index or data address
 };
 static_assert(sizeof(DrawStateSnapshot) == 512, "mirrored in the shaders (128 dwords)");
@@ -250,7 +268,7 @@ struct Nv2aVkRenderer {
     // Pusher iterations (parse → load → draw → store) per submission, and
     // submissions per render() before giving up for this call.
     static constexpr uint32_t ITERATIONS_PER_SUBMIT = 8;
-    static constexpr uint32_t MAX_SUBMITS           = 64;
+    static constexpr uint32_t MAX_SUBMITS           = 32;
 
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
 
@@ -274,10 +292,15 @@ struct Nv2aVkRenderer {
     struct PusherRegs {
         uint32_t dma_put = 0, dma_get = 0, dma_base = 0, subroutine = 0;
         uint32_t ramht = 0, pramin_base = 0;
+        uint32_t dma_limit = 0xFFFFFFFF;    // push buffer DMA object limit
+        uint32_t pgraph_surface = 0;        // NV_PGRAPH_SURFACE (in/out)
         // Out:
         uint32_t ref = 0, pgraph_ref = 0;
         bool     ref_valid = false;         // the parser has seen SET_REFERENCE
         bool     pgraph_ref_valid = false;  //   / a semaphore release
+        bool     dma_fault = false;         // GET went beyond dma_limit
+        bool     trapped = false;           // stopped at a software method:
+        uint32_t trap_addr = 0, trap_data = 0;  //   method | subchannel << 16, data
     };
 
     // Run the GPU pusher over [dma_get, dma_put) and everything it draws.
