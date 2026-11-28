@@ -60,6 +60,51 @@ uint32_t Nv2aVkRenderer::find_memory_type(uint32_t type_bits, VkMemoryPropertyFl
     return UINT32_MAX;
 }
 
+bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
+    uint32_t n = 0;
+    vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
+    VkExtensionProperties* exts = new VkExtensionProperties[n ? n : 1];
+    vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, exts);
+    bool interlock_ext = false;
+    for (uint32_t i = 0; i < n; ++i) {
+        if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_HOST_MEMORY) == 0) setup.host_memory = true;
+        if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_INTERLOCK) == 0) interlock_ext = true;
+    }
+    delete[] exts;
+
+    // Query, then request exactly what the renderer uses.
+    VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT il = {};
+    il.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+    VkPhysicalDeviceVulkan12Features v12 = {};
+    v12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    v12.pNext = interlock_ext ? &il : nullptr;
+    VkPhysicalDeviceFeatures2 f2 = {};
+    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    f2.pNext = &v12;
+    vkGetPhysicalDeviceFeatures2(phys, &f2);
+    bool ok = v12.drawIndirectCount && f2.features.fragmentStoresAndAtomics &&
+              interlock_ext && il.fragmentShaderPixelInterlock;
+    if (!ok)
+        fprintf(stderr, "[nv2a_vk] device lacks drawIndirectCount / fragmentStoresAndAtomics / "
+                        "ordered pixel interlock (%s)\n", DEVICE_EXTENSION_INTERLOCK);
+
+    setup.extension_count = 0;
+    if (setup.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
+    if (interlock_ext) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
+    setup.interlock = {};
+    setup.interlock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
+    setup.interlock.fragmentShaderPixelInterlock = il.fragmentShaderPixelInterlock;
+    setup.vk12 = {};
+    setup.vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
+    setup.vk12.pNext = interlock_ext ? &setup.interlock : nullptr;
+    setup.vk12.drawIndirectCount = v12.drawIndirectCount;
+    setup.features = {};
+    setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+    setup.features.pNext = &setup.vk12;
+    setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // Buffers
 // ---------------------------------------------------------------------------
@@ -212,21 +257,23 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size) {
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_descriptors() {
-    VkDescriptorSetLayoutBinding b[3] = {};
+    VkDescriptorSetLayoutBinding b[4] = {};
     for (uint32_t i = 0; i < 2; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_ALL;
     }
-    b[2].binding = 2;
-    b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    b[2].descriptorCount = 1;
-    b[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+    for (uint32_t i = 2; i < 4; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    }
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 3;
+    dci.bindingCount = 4;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -241,7 +288,7 @@ bool Nv2aVkRenderer::create_descriptors() {
 
     VkDescriptorPoolSize sizes[2] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -271,54 +318,61 @@ bool Nv2aVkRenderer::create_descriptors() {
 }
 
 bool Nv2aVkRenderer::create_render_target() {
-    // RGBA8: renderable and storage-capable everywhere; the surface passes
-    // convert from / to the guest's surface format.
-    const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
-    VkImageCreateInfo ici = {};
-    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    ici.imageType = VK_IMAGE_TYPE_2D;
-    ici.format = fmt;
-    ici.extent = { rt_width, rt_height, 1 };
-    ici.mipLevels = 1;
-    ici.arrayLayers = 1;
-    ici.samples = VK_SAMPLE_COUNT_1_BIT;
-    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
-    vk_check(vkCreateImage(device, &ici, nullptr, &rt_color), "render target");
-    if (!rt_color) return false;
+    // Two storage images, written only by shaders: the colour target
+    // (RGBA8; the surface passes convert from / to the guest's surface
+    // format) and the zeta target (R32UI, the raw depth/stencil word).  The
+    // draws rasterize without attachments: the fragment shader performs the
+    // NV2A raster operations (alpha test, depth/stencil, blending, colour
+    // mask) on them inside an ordered pixel interlock, so that every draw
+    // of a batch can carry its own state.
+    auto make_image = [&](VkFormat fmt, VkImage& img, VkDeviceMemory& mem, VkImageView& view,
+                          uint32_t binding) {
+        VkImageCreateInfo ici = {};
+        ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ici.imageType = VK_IMAGE_TYPE_2D;
+        ici.format = fmt;
+        ici.extent = { rt_width, rt_height, 1 };
+        ici.mipLevels = 1;
+        ici.arrayLayers = 1;
+        ici.samples = VK_SAMPLE_COUNT_1_BIT;
+        ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+        vk_check(vkCreateImage(device, &ici, nullptr, &img), "render target");
+        if (!img) return false;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(device, img, &req);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        vk_check(vkAllocateMemory(device, &ai, nullptr, &mem), "render target memory");
+        if (!mem) return false;
+        vk_check(vkBindImageMemory(device, img, mem, 0), "bind render target");
+        VkImageViewCreateInfo vci = {};
+        vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vci.image = img;
+        vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vci.format = fmt;
+        vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vk_check(vkCreateImageView(device, &vci, nullptr, &view), "render target view");
+        if (!view) return false;
+        VkDescriptorImageInfo ii = { VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL };
+        VkWriteDescriptorSet wr = {};
+        wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr.dstSet = desc_set;
+        wr.dstBinding = binding;
+        wr.descriptorCount = 1;
+        wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+        wr.pImageInfo = &ii;
+        vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+        return true;
+    };
+    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2)) return false;
+    if (!make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3)) return false;
 
-    VkMemoryRequirements req;
-    vkGetImageMemoryRequirements(device, rt_color, &req);
-    VkMemoryAllocateInfo ai = {};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    vk_check(vkAllocateMemory(device, &ai, nullptr, &rt_color_mem), "render target memory");
-    vk_check(vkBindImageMemory(device, rt_color, rt_color_mem, 0), "bind render target");
-
-    VkImageViewCreateInfo vci = {};
-    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    vci.image = rt_color;
-    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    vci.format = fmt;
-    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    vk_check(vkCreateImageView(device, &vci, nullptr, &rt_color_view), "render target view");
-
-    // The image stays in GENERAL: compute loads/stores it, the pass draws.
-    VkAttachmentDescription att = {};
-    att.format = fmt;
-    att.samples = VK_SAMPLE_COUNT_1_BIT;
-    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
-    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    att.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
-    att.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
-    VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL };
+    // A render pass without attachments (the images stay in GENERAL).
     VkSubpassDescription sub = {};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    sub.colorAttachmentCount = 1;
-    sub.pColorAttachments = &ref;
     VkSubpassDependency deps[2] = {};
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     deps[0].dstSubpass = 0;
@@ -334,8 +388,6 @@ bool Nv2aVkRenderer::create_render_target() {
     deps[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
     VkRenderPassCreateInfo rpi = {};
     rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rpi.attachmentCount = 1;
-    rpi.pAttachments = &att;
     rpi.subpassCount = 1;
     rpi.pSubpasses = &sub;
     rpi.dependencyCount = 2;
@@ -345,28 +397,16 @@ bool Nv2aVkRenderer::create_render_target() {
     VkFramebufferCreateInfo fci = {};
     fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
     fci.renderPass = rt_render_pass;
-    fci.attachmentCount = 1;
-    fci.pAttachments = &rt_color_view;
     fci.width = rt_width;
     fci.height = rt_height;
     fci.layers = 1;
     vk_check(vkCreateFramebuffer(device, &fci, nullptr, &rt_framebuffer), "render target framebuffer");
-
-    VkDescriptorImageInfo ii = { VK_NULL_HANDLE, rt_color_view, VK_IMAGE_LAYOUT_GENERAL };
-    VkWriteDescriptorSet wr = {};
-    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = desc_set;
-    wr.dstBinding = 2;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    wr.pImageInfo = &ii;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
     return rt_framebuffer != VK_NULL_HANDLE;
 }
 
 VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                                     const uint32_t* fs, size_t fs_words,
-                                                    VkRenderPass pass) {
+                                                    VkRenderPass pass, uint32_t color_attachments) {
     VkShaderModule vm = create_shader(device, vs, vs_words);
     VkShaderModule fm = create_shader(device, fs, fs_words);
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -403,8 +443,8 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     cba.colorWriteMask = 0xF;
     VkPipelineColorBlendStateCreateInfo cb = {};
     cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = 1;
-    cb.pAttachments = &cba;
+    cb.attachmentCount = color_attachments;
+    cb.pAttachments = color_attachments ? &cba : nullptr;
     VkDynamicState dyn_states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dyn = {};
     dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
@@ -460,11 +500,11 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     surface_clear_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     draw_pipeline = create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
                                              spv_nv2a_draw_frag, spv_nv2a_draw_frag_size,
-                                             rt_render_pass);
+                                             rt_render_pass, 0);
     if (present_pass)
         scanout_pipeline = create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
                                                     spv_scanout_frag, spv_scanout_frag_size,
-                                                    present_pass);
+                                                    present_pass, 1);
     return pushbuf_pipeline && surface_pipeline && surface_store_pipeline &&
            surface_clear_pipeline && draw_pipeline &&
            (!present_pass || scanout_pipeline);
@@ -518,6 +558,9 @@ void Nv2aVkRenderer::destroy() {
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
     if (rt_color_view)    vkDestroyImageView(device, rt_color_view, nullptr);
+    if (rt_zeta_view)     vkDestroyImageView(device, rt_zeta_view, nullptr);
+    if (rt_zeta)          vkDestroyImage(device, rt_zeta, nullptr);
+    if (rt_zeta_mem)      vkFreeMemory(device, rt_zeta_mem, nullptr);
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
     if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
     if (layout)           vkDestroyPipelineLayout(device, layout, nullptr);
@@ -640,7 +683,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 
     sync_ram_to_gpu();
     ++frame_id;
-    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e == '1'; }();
+    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9'; }();
 
     auto submit_and_wait = [&]() {
         VkSubmitInfo si = {};
@@ -666,10 +709,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
         ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        ib.image = rt_color;
         ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        VkImageMemoryBarrier ibs[2] = { ib, ib };
+        ibs[0].image = rt_color;
+        ibs[1].image = rt_zeta;
         vkCmdPipelineBarrier(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, ibs);
         vkEndCommandBuffer(cmd_render);
         submit_and_wait();
         rt_initialized = true;

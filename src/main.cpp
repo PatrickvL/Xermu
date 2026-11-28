@@ -146,32 +146,16 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     queue_info.queueCount = 1;
     queue_info.pQueuePriorities = &priority;
 
+    xbox::Nv2aVkRenderer::DeviceSetup setup;
+    // (Without what the NV2A renderer needs, the UI still comes up.)
+    xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup);
+    vk.host_memory = setup.host_memory;
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
-    {
-        // Guest RAM import for the NV2A renderer, when available.
-        uint32_t n = 0;
-        vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &n, nullptr);
-        std::vector<VkExtensionProperties> exts(n);
-        vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &n, exts.data());
-        for (auto& e : exts)
-            if (strcmp(e.extensionName, xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY) == 0) {
-                dev_exts.push_back(xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY);
-                vk.host_memory = true;
-            }
-    }
-
-    // Enable Vulkan 1.2 features needed by the NV2A renderer.
-    VkPhysicalDeviceVulkan12Features vk12_features = {};
-    vk12_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    vk12_features.drawIndirectCount   = VK_TRUE;
-
-    VkPhysicalDeviceFeatures2 features2 = {};
-    features2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    features2.pNext = &vk12_features;
+    dev_exts.insert(dev_exts.end(), setup.extensions, setup.extensions + setup.extension_count);
 
     VkDeviceCreateInfo dev_info = {};
     dev_info.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dev_info.pNext = &features2;
+    dev_info.pNext = &setup.features;
     dev_info.queueCreateInfoCount = 1;
     dev_info.pQueueCreateInfos = &queue_info;
     dev_info.enabledExtensionCount = uint32_t(dev_exts.size());

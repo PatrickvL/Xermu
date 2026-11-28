@@ -35,6 +35,7 @@ layout(location = 6) out vec4 v_fog;
 layout(location = 7) flat out uint v_draw_idx;
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
+const uint NV097_SET_CLIP_MIN         = 0x0394;
 const uint NV097_SET_CLIP_MAX         = 0x0398;
 
 // ===================== Stream / index mapping ==============================
@@ -309,12 +310,16 @@ void main() {
     // interpolation stays perspective-correct.
     float w = screen.w;
     if (w == 0.0 || isinf(w) || isnan(w)) w = 1.0;
+    // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1] (geometry
+    // outside it is clipped, as the NV2A does); the fragment shader turns
+    // it back into zeta units.
+    float zmin = uintBitsToFloat(pg_read(NV097_SET_CLIP_MIN));
     float zmax = uintBitsToFloat(pg_read(NV097_SET_CLIP_MAX));
-    if (!(zmax > 0.0)) zmax = 16777215.0;
+    float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
     float sc = float(max(scale, 1u));
     vec3 ndc = vec3(2.0 * screen.x * sc / float(rt_width) - 1.0,
                     2.0 * screen.y * sc / float(rt_height) - 1.0,
-                    clamp(screen.z / zmax, 0.0, 1.0));
+                    zn);
     gl_Position = vec4(ndc * w, w);
 
     v_color0 = clamp(o_regs[3], 0.0, 1.0);

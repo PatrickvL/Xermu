@@ -80,6 +80,7 @@ const uint CTL_TRAP_ADDR      = CTL_DW + 2130;
 const uint CTL_TRAP_DATA      = CTL_DW + 2131;
 const uint CTL_DMA_LIMIT      = CTL_DW + 2132;
 const uint CTL_IMM_COUNT      = CTL_DW + 2133;
+const uint CTL_BATCH_ZETA     = CTL_DW + 2134; // [4] offset, pitch, kind, used
 const uint IMMEDIATE_DW       = 0xE0000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 
@@ -120,6 +121,25 @@ const uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
 const uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
 const uint EXT_TRANSFORM_MODE = 13;   // SET_TRANSFORM_EXECUTION_MODE
 const uint EXT_PROGRAM_START  = 14;   // SET_TRANSFORM_PROGRAM_START
+// Raster operation state (raw method values).
+const uint EXT_ALPHA_TEST     = 15;   // SET_ALPHA_TEST_ENABLE
+const uint EXT_ALPHA_FUNC     = 16;   // SET_ALPHA_FUNC
+const uint EXT_ALPHA_REF      = 17;   // SET_ALPHA_REF
+const uint EXT_STENCIL_TEST   = 18;   // SET_STENCIL_TEST_ENABLE
+const uint EXT_STENCIL_MASK   = 19;   // SET_STENCIL_MASK (write mask)
+const uint EXT_STENCIL_FUNC   = 20;   // SET_STENCIL_FUNC .. _OP_ZPASS (6)
+const uint EXT_BLEND_COLOR    = 26;   // SET_BLEND_COLOR
+const uint EXT_CULL_ENABLE    = 27;   // SET_CULL_FACE_ENABLE
+const uint EXT_CULL_FACE      = 28;   // SET_CULL_FACE
+const uint EXT_FRONT_FACE     = 29;   // SET_FRONT_FACE
+const uint EXT_CONTROL0       = 30;   // SET_CONTROL0
+const uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
+
+// Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
+uint zeta_kind(uint surface_format) {
+    uint z = (surface_format >> 4) & 0xFu;
+    return z == 1u || z == 2u ? z : 0u;
+}
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * 32 + field]; }

@@ -162,16 +162,9 @@ bool init_vulkan(Vk& vk, const std::string& want) {
         }
     if (vk.family == UINT32_MAX) return false;
 
-    uint32_t en = 0;
-    vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &en, nullptr);
-    std::vector<VkExtensionProperties> exts(en);
-    vkEnumerateDeviceExtensionProperties(vk.physical, nullptr, &en, exts.data());
-    std::vector<const char*> enable;
-    for (auto& e : exts)
-        if (strcmp(e.extensionName, xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY) == 0) {
-            enable.push_back(xbox::Nv2aVkRenderer::DEVICE_EXTENSION_HOST_MEMORY);
-            vk.host_memory = true;
-        }
+    xbox::Nv2aVkRenderer::DeviceSetup setup;
+    if (!xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup)) return false;
+    vk.host_memory = setup.host_memory;
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {};
@@ -179,19 +172,13 @@ bool init_vulkan(Vk& vk, const std::string& want) {
     qci.queueFamilyIndex = vk.family;
     qci.queueCount = 1;
     qci.pQueuePriorities = &prio;
-    VkPhysicalDeviceVulkan12Features f12 = {};
-    f12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    f12.drawIndirectCount = VK_TRUE;
-    VkPhysicalDeviceFeatures2 f2 = {};
-    f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
-    f2.pNext = &f12;
     VkDeviceCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
-    dci.pNext = &f2;
+    dci.pNext = &setup.features;
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos = &qci;
-    dci.enabledExtensionCount = uint32_t(enable.size());
-    dci.ppEnabledExtensionNames = enable.data();
+    dci.enabledExtensionCount = setup.extension_count;
+    dci.ppEnabledExtensionNames = setup.extensions;
     if (vkCreateDevice(vk.physical, &dci, nullptr, &vk.device) != VK_SUCCESS) {
         fprintf(stderr, "[capture] vkCreateDevice failed\n");
         return false;

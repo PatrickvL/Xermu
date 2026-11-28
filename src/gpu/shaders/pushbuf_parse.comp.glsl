@@ -42,6 +42,17 @@ const uint NV097_SET_SURFACE_PITCH              = 0x020C;
 const uint NV097_SET_SURFACE_COLOR_OFFSET       = 0x0210;
 const uint NV097_SET_SURFACE_ZETA_OFFSET        = 0x0214;
 const uint NV097_SET_COMBINER_ALPHA_ICW         = 0x0260;
+const uint NV097_SET_CONTROL0                   = 0x0290;
+const uint NV097_SET_ALPHA_TEST_ENABLE          = 0x0300;
+const uint NV097_SET_CULL_FACE_ENABLE           = 0x0308;
+const uint NV097_SET_STENCIL_TEST_ENABLE        = 0x032C;
+const uint NV097_SET_ALPHA_FUNC                 = 0x033C;
+const uint NV097_SET_ALPHA_REF                  = 0x0340;
+const uint NV097_SET_BLEND_COLOR                = 0x034C;
+const uint NV097_SET_STENCIL_MASK               = 0x0360;
+const uint NV097_SET_STENCIL_FUNC               = 0x0364;
+const uint NV097_SET_CULL_FACE                  = 0x039C;
+const uint NV097_SET_FRONT_FACE                 = 0x03A0;
 const uint NV097_SET_COMBINER_SPECULAR_FOG_CW0  = 0x0288;
 const uint NV097_SET_COMBINER_SPECULAR_FOG_CW1  = 0x028C;
 const uint NV097_SET_FOG_COLOR                  = 0x02A8;
@@ -82,6 +93,7 @@ const uint NV097_SET_TEXTURE_FILTER             = 0x1B14;
 const uint NV097_SET_TEXTURE_IMAGE_RECT         = 0x1B1C;
 const uint NV097_SET_SEMAPHORE_OFFSET           = 0x1D6C;
 const uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
+const uint NV097_SET_ZSTENCIL_CLEAR_VALUE       = 0x1D8C;
 const uint NV097_SET_COLOR_CLEAR_VALUE          = 0x1D90;
 const uint NV097_CLEAR_SURFACE                  = 0x1D94;
 const uint NV097_SET_CLEAR_RECT_HORIZONTAL      = 0x1D98;
@@ -97,6 +109,7 @@ const uint NV097_SET_TRANSFORM_CONSTANT_LOAD    = 0x1EA4;
 uint vs_program_write_pos;
 uint vs_const_write_pos;
 bool batch_has_draws;
+bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
 
 void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = value; }
 
@@ -231,6 +244,23 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_SHADER_STAGES]  = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     gpu.data[e + EXT_TRANSFORM_MODE] = pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE);
     gpu.data[e + EXT_PROGRAM_START]  = pg_read(NV097_SET_TRANSFORM_PROGRAM_START);
+    gpu.data[e + EXT_ALPHA_TEST]     = pg_read(NV097_SET_ALPHA_TEST_ENABLE);
+    gpu.data[e + EXT_ALPHA_FUNC]     = pg_read(NV097_SET_ALPHA_FUNC);
+    gpu.data[e + EXT_ALPHA_REF]      = pg_read(NV097_SET_ALPHA_REF);
+    gpu.data[e + EXT_STENCIL_TEST]   = pg_read(NV097_SET_STENCIL_TEST_ENABLE);
+    gpu.data[e + EXT_STENCIL_MASK]   = pg_read(NV097_SET_STENCIL_MASK);
+    for (uint i = 0u; i < 6u; i++)   // func, ref, func mask, op fail / zfail / zpass
+        gpu.data[e + EXT_STENCIL_FUNC + i] = pg_read(NV097_SET_STENCIL_FUNC + i * 4u);
+    gpu.data[e + EXT_BLEND_COLOR]    = pg_read(NV097_SET_BLEND_COLOR);
+    gpu.data[e + EXT_CULL_ENABLE]    = pg_read(NV097_SET_CULL_FACE_ENABLE);
+    gpu.data[e + EXT_CULL_FACE]      = pg_read(NV097_SET_CULL_FACE);
+    gpu.data[e + EXT_FRONT_FACE]     = pg_read(NV097_SET_FRONT_FACE);
+    gpu.data[e + EXT_CONTROL0]       = pg_read(NV097_SET_CONTROL0);
+    uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
+    gpu.data[e + EXT_ZETA_KIND]      = zk;
+    if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
+                     pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
+        batch_uses_zeta = true;
 }
 
 // The vertices of one BEGIN/END accumulate into a pending draw while they
@@ -291,11 +321,13 @@ void immediate_vertex() {
 
 // ===================== Clear ===============================================
 
-// Record a colour clear for the clear pass (parallel compute, before the
-// batch's surface load).  Z/stencil: no zeta surface yet.
+// Record a clear for the clear pass (parallel compute, before the batch's
+// surface load): colour channels (flags [7:4]) and Z / stencil ([1:0]).
 void clear_surface(uint flags) {
     gpu.data[CTL_STAT_CLEARS] += 1u;
-    if ((flags & 0xF0u) == 0u) return;
+    uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
+    if (zk == 0u) flags &= ~3u;
+    if ((flags & 0xF3u) == 0u) return;
     uint fb_offset  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
     uint pitch      = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
     uint format     = pg_read(NV097_SET_SURFACE_FORMAT);
@@ -309,7 +341,10 @@ void clear_surface(uint flags) {
     uint x0 = rect_h & 0xFFFFu, x1 = min((rect_h >> 16) + 1u, surf_w);
     uint y0 = rect_v & 0xFFFFu, y1 = min((rect_v >> 16) + 1u, surf_h);
     uint fmt = format & 0xFu;
-    if (x1 > 4096u || y1 > 4096u || pitch == 0u || x0 >= x1 || y0 >= y1 || fmt == 0u || fmt > 8u) return;
+    if (x1 > 4096u || y1 > 4096u || x0 >= x1 || y0 >= y1) return;
+    if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~0xF0u;
+    if ((pg_read(NV097_SET_SURFACE_PITCH) >> 16) == 0u) flags &= ~3u;
+    if ((flags & 0xF3u) == 0u) return;
     gpu.data[CTL_CLEAR + 0u] = 1u;
     gpu.data[CTL_CLEAR + 1u] = (x1 - x0 + 7u) / 8u;
     gpu.data[CTL_CLEAR + 2u] = (y1 - y0 + 7u) / 8u;
@@ -323,7 +358,16 @@ void clear_surface(uint flags) {
     gpu.data[CTL_CLEAR + 10u] = y1;
     gpu.data[CTL_CLEAR + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
     gpu.data[CTL_CLEAR + 12u] = flags;
-    mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * (fmt <= 3u ? 2u : 4u));
+    if ((flags & 0xF0u) != 0u)
+        mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * (fmt <= 3u ? 2u : 4u));
+    if ((flags & 3u) != 0u) {
+        uint zoff = pg_read(NV097_SET_SURFACE_ZETA_OFFSET) & ram_mask();
+        uint zpitch = pg_read(NV097_SET_SURFACE_PITCH) >> 16;
+        gpu.data[CTL_CLEAR + 13u] = zoff;
+        gpu.data[CTL_CLEAR + 14u] = zpitch | (zk << 16);
+        gpu.data[CTL_CLEAR + 15u] = pg_read(NV097_SET_ZSTENCIL_CLEAR_VALUE);
+        mark_dirty(zoff + y0 * zpitch, (y1 - y0 - 1u) * zpitch + x1 * (zk == 1u ? 2u : 4u));
+    }
 }
 
 // ===================== Kelvin methods ======================================
@@ -510,7 +554,7 @@ bool ends_batch(uint subch, uint method, uint d) {
     // One clear per iteration (the clear pass runs before the draws).
     if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
     if (!batch_has_draws) return false;
-    if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_COLOR_OFFSET)
+    if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET)
         return pg_read(method) != d;
     if (method == NV097_CLEAR_SURFACE) return true;
     // Read by the vertex shader from the global copies, not the snapshot.
@@ -524,6 +568,8 @@ bool ends_batch(uint subch, uint method, uint d) {
     return false;
 }
 
+uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
+
 void main() {
     uint get  = gpu.data[CTL_DMA_GET];
     uint put  = gpu.data[CTL_DMA_PUT];
@@ -534,6 +580,7 @@ void main() {
     vs_program_write_pos = gpu.data[CTL_VS_PROGRAM_POS];
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
+    batch_uses_zeta = false;
     gpu.data[CTL_DRAW_COUNT] = 0u;
     gpu.data[CTL_IMM_COUNT] = 0u;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
@@ -627,6 +674,15 @@ void main() {
     gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 1u] = drawable ? (h + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 2u] = 1u;
+    uint zk = zeta_kind(format);
+    uint zoff = pg_read(NV097_SET_SURFACE_ZETA_OFFSET) & ram_mask();
+    uint zpitch = pitch_reg_zeta();
+    bool zeta = drawable && batch_uses_zeta && zk != 0u && zpitch != 0u;
+    gpu.data[CTL_BATCH_ZETA + 0u] = zoff;
+    gpu.data[CTL_BATCH_ZETA + 1u] = zpitch;
+    gpu.data[CTL_BATCH_ZETA + 2u] = zk;
+    gpu.data[CTL_BATCH_ZETA + 3u] = zeta ? 1u : 0u;
+    if (zeta) mark_dirty(zoff, (h - 1u) * zpitch + w * (zk == 1u ? 2u : 4u));
     if (drawable) {
         uint bpp = fmt <= 3u ? 2u : 4u;
         gpu.data[CTL_STAT_BATCHES] += 1u;

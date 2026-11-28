@@ -1,11 +1,14 @@
 // ---------------------------------------------------------------------------
-// surface.comp.glsl — colour surface load / store between guest RAM and the
-// render target (the surface format conversion point).
+// surface.comp.glsl — colour and zeta surface load / store between guest
+// RAM and the render targets (the surface format conversion point).
 //
 // mode 0 (load):  RAM surface → render target, before a batch's draws.
 // mode 1 (store): render target → RAM surface, after them; only inside the
 //                 surface clip rectangle (the NV2A clips there).
-// mode 2 (clear): the pending colour clear, in RAM (before the load).
+// mode 2 (clear): the pending colour / Z / stencil clear, in RAM (before
+//                 the load).
+// The zeta surface (Z16 or Z24S8, raw words in an R32UI target) is loaded
+// and stored only when a draw of the batch depth or stencil tests.
 // One invocation per surface pixel; the batch's surface comes from the
 // control block (written by the parser), the dispatch size too.  With an
 // internal render scale s, surface pixel (x, y) covers the render target's
@@ -18,6 +21,7 @@
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 2, rgba8) uniform image2D rt;
+layout(set = 0, binding = 3, r32ui) uniform uimage2D zt;
 
 layout(push_constant) uniform PushConstants {
     uint mode;     // 0 = load, 1 = store, 2 = clear
@@ -39,10 +43,37 @@ uint pixel_address(uint base, uint pitch, uint format, uint x, uint y, uint bpp)
     return base + off * bpp;
 }
 
+// 16-bit read-modify-write in RAM (two invocations may share a dword).
+void ram_write16_masked(uint addr, uint v, uint m) {
+    uint word = (addr & ~3u) & ram_mask(), shift = (addr & 2u) * 8u;
+    atomicAnd(ram.d[word >> 2], ~(m << shift));
+    atomicOr(ram.d[word >> 2], (v & m) << shift);
+}
+
+void clear_zeta_pixel(uint x, uint y, uint flags) {
+    uint format = gpu.data[CTL_CLEAR + 6u];
+    uint zpitch = gpu.data[CTL_CLEAR + 14u] & 0xFFFFu, kind = gpu.data[CTL_CLEAR + 14u] >> 16;
+    uint value = gpu.data[CTL_CLEAR + 15u];
+    if (kind == 1u) {
+        if ((flags & 1u) == 0u) return;
+        uint addr = pixel_address(gpu.data[CTL_CLEAR + 13u], zpitch, format, x, y, 2u);
+        ram_write16_masked(addr, value, 0xFFFFu);
+        return;
+    }
+    // Z24S8: Z [31:8], stencil [7:0].
+    uint m = ((flags & 1u) != 0u ? 0xFFFFFF00u : 0u) | ((flags & 2u) != 0u ? 0xFFu : 0u);
+    uint addr = pixel_address(gpu.data[CTL_CLEAR + 13u], zpitch, format, x, y, 4u);
+    uint old = m == 0xFFFFFFFFu ? 0u : ram_read32(addr);
+    ram_write32(addr, (old & ~m) | (value & m));
+}
+
 void clear_pixel() {
     uint x = gl_GlobalInvocationID.x + gpu.data[CTL_CLEAR + 7u];
     uint y = gl_GlobalInvocationID.y + gpu.data[CTL_CLEAR + 8u];
     if (x >= gpu.data[CTL_CLEAR + 9u] || y >= gpu.data[CTL_CLEAR + 10u]) return;
+    uint flags0 = gpu.data[CTL_CLEAR + 12u];
+    if ((flags0 & 3u) != 0u) clear_zeta_pixel(x, y, flags0);
+    if ((flags0 & 0xF0u) == 0u) return;
     uint format = gpu.data[CTL_CLEAR + 6u];
     uint fmt = format & 0xFu;
     uint value = gpu.data[CTL_CLEAR + 11u];
@@ -73,9 +104,26 @@ void clear_pixel() {
         if ((mask & 0x0000FF00u) != 0u) m |= 0x03E0u;
         if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
     }
-    uint word = (addr & ~3u) & ram_mask(), shift = (addr & 2u) * 8u;
-    atomicAnd(ram.d[word >> 2], ~(m << shift));
-    atomicOr(ram.d[word >> 2], (v & m) << shift);
+    ram_write16_masked(addr, v, m);
+}
+
+// Zeta surface pixel (x, y) ↔ the zeta target's s × s block at p.
+void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
+    if (gpu.data[CTL_BATCH_ZETA + 3u] == 0u) return;
+    uint kind = gpu.data[CTL_BATCH_ZETA + 2u];
+    uint bpp = kind == 1u ? 2u : 4u;
+    uint addr = pixel_address(gpu.data[CTL_BATCH_ZETA + 0u], gpu.data[CTL_BATCH_ZETA + 1u],
+                              format, x, y, bpp);
+    if (load) {
+        uint v = bpp == 2u ? ram_read16(addr) : ram_read32(addr);
+        for (uint j = 0u; j < s; j++)
+            for (uint i = 0u; i < s; i++)
+                imageStore(zt, p + ivec2(i, j), uvec4(v));
+        return;
+    }
+    uint v = imageLoad(zt, p).r;
+    if (bpp == 2u) ram_write16_masked(addr, v, 0xFFFFu);
+    else           ram_write32(addr, v);
 }
 
 void main() {
@@ -117,10 +165,12 @@ void main() {
         for (uint j = 0u; j < s; j++)
             for (uint i = 0u; i < s; i++)
                 imageStore(rt, p + ivec2(i, j), f);
+        zeta_pixel(true, format, x, y, p, s);
         return;
     }
 
     if (x < clip_x || y < clip_y) return;
+    zeta_pixel(false, format, x, y, p, s);
     uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
     if (bpp == 2u) {
         uint v = fmt == 3u

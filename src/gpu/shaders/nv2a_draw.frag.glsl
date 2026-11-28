@@ -7,10 +7,21 @@
 // filter state.  The combiner encodings follow xemu's psh.c: input byte =
 // register [3:0], alpha [4], mapping [7:5]; output word = CD [3:0], AB [7:4],
 // SUM [11:8], CD dot [12], AB dot [13], mux [14], scale/bias [17:15].
+//
+// Then the raster operations, in NV2A order: cull, alpha test, stencil and
+// depth test against the zeta render target, blending and the colour mask
+// into the colour render target.  Both are storage images updated inside an
+// ordered pixel interlock (primitive order, as the hardware's ROP), so each
+// draw of a batch carries its own state and the arithmetic is exact.
 // ---------------------------------------------------------------------------
 #version 450
 #extension GL_GOOGLE_include_directive : require
+#extension GL_ARB_fragment_shader_interlock : require
 #include "nv2a_common.glsl"
+
+layout(pixel_interlock_ordered) in;
+layout(set = 0, binding = 2, rgba8) uniform coherent image2D rt;
+layout(set = 0, binding = 3, r32ui) uniform coherent uimage2D zt;
 
 layout(location = 0) in  vec4 v_color0;   // oD0 (diffuse)
 layout(location = 1) in  vec4 v_color1;   // oD1 (specular)
@@ -21,7 +32,12 @@ layout(location = 5) in  vec4 v_tex3;
 layout(location = 6) in  vec4 v_fog;
 layout(location = 7) flat in uint v_draw_idx;
 
-layout(location = 0) out vec4 o_color;
+layout(push_constant) uniform PushConstants {
+    uint rt_width;
+    uint rt_height;
+    uint scale;
+    uint pc_pad0;
+};
 
 uint g_draw;
 
@@ -245,6 +261,97 @@ vec4 output_mapping(vec4 v, uint m) {
     }
 }
 
+// ===================== Raster operations ===================================
+
+// GL comparison functions (NEVER 0x200 .. ALWAYS 0x207).
+bool compare(uint func, uint a, uint b) {
+    switch (func & 7u) {
+    case 0u: return false;
+    case 1u: return a < b;
+    case 2u: return a == b;
+    case 3u: return a <= b;
+    case 4u: return a > b;
+    case 5u: return a != b;
+    case 6u: return a >= b;
+    default: return true;
+    }
+}
+
+// GL stencil operations; `ref` for REPLACE.
+uint stencil_op(uint op, uint s, uint ref) {
+    switch (op) {
+    case 0x0000u: return 0u;                          // ZERO
+    case 0x1E01u: return ref;                         // REPLACE
+    case 0x1E02u: return min(s + 1u, 255u);           // INCR (saturate)
+    case 0x1E03u: return s > 0u ? s - 1u : 0u;        // DECR (saturate)
+    case 0x150Au: return ~s & 0xFFu;                  // INVERT
+    case 0x8507u: return (s + 1u) & 0xFFu;            // INCR_WRAP
+    case 0x8508u: return (s - 1u) & 0xFFu;            // DECR_WRAP
+    default:      return s;                           // KEEP (0x1E00)
+    }
+}
+
+// GL blend factors.
+vec4 blend_factor(uint f, vec4 s, vec4 d, vec4 k) {
+    switch (f) {
+    case 0x0000u: return vec4(0.0);
+    case 0x0001u: return vec4(1.0);
+    case 0x0300u: return s;
+    case 0x0301u: return 1.0 - s;
+    case 0x0302u: return vec4(s.a);
+    case 0x0303u: return vec4(1.0 - s.a);
+    case 0x0304u: return vec4(d.a);
+    case 0x0305u: return vec4(1.0 - d.a);
+    case 0x0306u: return d;
+    case 0x0307u: return 1.0 - d;
+    case 0x0308u: { float f = min(s.a, 1.0 - d.a); return vec4(f, f, f, 1.0); }
+    case 0x8001u: return k;
+    case 0x8002u: return 1.0 - k;
+    case 0x8003u: return vec4(k.a);
+    case 0x8004u: return vec4(1.0 - k.a);
+    default:      return vec4(1.0);
+    }
+}
+
+vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
+    switch (eq) {
+    case 0x800Au: return s * sf - d * df;             // SUBTRACT
+    case 0x800Bu: return d * df - s * sf;             // REVERSE_SUBTRACT
+    case 0x8007u: return min(s, d);                   // MIN
+    case 0x8008u: return max(s, d);                   // MAX
+    case 0xF005u: return d * df - s * sf + 0.5;       // REVERSE_SUBTRACT_SIGNED
+    case 0xF006u: return s * sf + d * df - 0.5;       // ADD_SIGNED
+    default:      return s * sf + d * df;             // ADD (0x8006)
+    }
+}
+
+// The value the colour surface holds for `c` (its channel depth), kept
+// expanded to 8 bits in the render target so that later reads (blending)
+// see what the hardware would.
+vec4 surface_quantize(vec4 c, uint fmt) {
+    c = clamp(c, 0.0, 1.0);
+    if (fmt == 3u) {                                    // R5G6B5
+        uvec3 q = uvec3(round(c.rgb * vec3(31.0, 63.0, 31.0)));
+        return vec4(expand5(q.r), expand6(q.g), expand5(q.b), 255u) / 255.0;
+    }
+    if (fmt <= 2u) {                                    // X1R5G5B5
+        uvec3 q = uvec3(round(c.rgb * 31.0));
+        return vec4(expand5(q.r), expand5(q.g), expand5(q.b), 255u) / 255.0;
+    }
+    return c;
+}
+
+// The fragment's depth in zeta units: Z16 0..0xFFFF, Z24 0..0xFFFFFF.
+// The vertex shader maps the clip range [CLIP_MIN, CLIP_MAX] to [0, 1];
+// with Z_PERSPECTIVE (w-buffering) the value is the interpolated w.
+uint fragment_depth(uint kind, uint control0) {
+    float zmin = uintBitsToFloat(pg_read(0x0394u)), zmax = uintBitsToFloat(pg_read(0x0398u));
+    float z = (control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w
+                                          : zmin + gl_FragCoord.z * (zmax - zmin);
+    float limit = kind == 1u ? 65535.0 : 16777215.0;
+    return uint(clamp(z, 0.0, limit));
+}
+
 void main() {
     g_draw = v_draw_idx;
     uint control = ds(g_draw, DS_COMBINER_CONTROL);
@@ -316,5 +423,72 @@ void main() {
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
     vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
-    o_color = clamp(vec4(rgb, alpha), 0.0, 1.0);
+    vec4 color = clamp(vec4(rgb, alpha), 0.0, 1.0);
+
+    // ---- Raster operations ----
+    uint x = DRAW_EXT_DW + g_draw * 32u;
+    bool live = true;
+    if (gpu.data[x + EXT_CULL_ENABLE] != 0u) {
+        // gl_FrontFacing: clockwise on screen (the pipeline's front face is
+        // counter-clockwise in y-down framebuffer space); NV2A FRONT_FACE
+        // CW = 0x900, CCW = 0x901; CULL_FACE FRONT 0x404, BACK 0x405,
+        // FRONT_AND_BACK 0x408.
+        bool front = (gpu.data[x + EXT_FRONT_FACE] == 0x901u) != gl_FrontFacing;
+        uint cf = gpu.data[x + EXT_CULL_FACE];
+        if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
+    }
+    if (gpu.data[x + EXT_ALPHA_TEST] != 0u &&
+        !compare(gpu.data[x + EXT_ALPHA_FUNC], uint(round(color.a * 255.0)),
+                 gpu.data[x + EXT_ALPHA_REF] & 0xFFu))
+        live = false;
+
+    ivec2 p = ivec2(gl_FragCoord.xy);
+    uint zkind = gpu.data[x + EXT_ZETA_KIND];
+    bool depth_test = ds(g_draw, 16u) != 0u && zkind != 0u;
+    bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
+    uint control0 = gpu.data[x + EXT_CONTROL0];
+
+    beginInvocationInterlockARB();
+    if (live && (depth_test || stencil_test)) {
+        uint word = imageLoad(zt, p).r;
+        uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
+        uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
+        uint z = fragment_depth(zkind, control0);
+        bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
+        uint snew = sbuf;
+        if (stencil_test) {
+            uint ref = gpu.data[x + EXT_STENCIL_FUNC + 1u] & 0xFFu;
+            uint fmask = gpu.data[x + EXT_STENCIL_FUNC + 2u] & 0xFFu;
+            bool spass = compare(gpu.data[x + EXT_STENCIL_FUNC], ref & fmask, sbuf & fmask);
+            uint op = !spass ? gpu.data[x + EXT_STENCIL_FUNC + 3u]
+                    : !zpass ? gpu.data[x + EXT_STENCIL_FUNC + 4u]
+                             : gpu.data[x + EXT_STENCIL_FUNC + 5u];
+            if ((control0 & 1u) != 0u) {            // STENCIL_WRITE_ENABLE
+                uint wmask = gpu.data[x + EXT_STENCIL_MASK] & 0xFFu;
+                snew = (sbuf & ~wmask) | (stencil_op(op, sbuf, ref) & wmask);
+            }
+            if (!spass) zpass = false;
+        }
+        uint znew = zpass && depth_test && ds(g_draw, 18u) != 0u ? z : zbuf;
+        uint nword = zkind == 1u ? (word & 0xFFFF0000u) | znew : (znew << 8) | snew;
+        if (nword != word) imageStore(zt, p, uvec4(nword));
+        live = zpass;
+    }
+    if (live) {
+        uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
+        bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,
+                         (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
+        if (any(wm)) {
+            vec4 dst = imageLoad(rt, p);
+            vec4 src = color;
+            if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
+                vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
+                src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
+                            dst, blend_factor(ds(g_draw, 14u), color, dst, k));
+            }
+            src = surface_quantize(src, ds(g_draw, DS_SURFACE_FORMAT) & 0xFu);
+            imageStore(rt, p, mix(dst, src, vec4(wm)));
+        }
+    }
+    endInvocationInterlockARB();
 }

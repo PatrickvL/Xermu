@@ -142,7 +142,9 @@ struct PfifoControlBlock {
     uint32_t dirty[MAX_DIRTY * 2];  // 64..
     // Pending colour clear for the clear pass (written by the parser):
     // pending, dispatch x/y/z, surface offset, pitch, format, rectangle
-    // x0/y0/x1/y1 (exclusive end), clear value, CLEAR_SURFACE flags.
+    // x0/y0/x1/y1 (exclusive end), clear value, CLEAR_SURFACE flags, zeta
+    // offset, zeta pitch | kind << 16 (0 = none, 1 = Z16, 2 = Z24S8), zeta
+    // clear value.
     uint32_t clear[16];             // 2112..
     // PGRAPH synchronisation with the CPU side: NV_PGRAPH_SURFACE (flip
     // read/write/modulo counters; CPU → GPU before, GPU → CPU after) and
@@ -154,10 +156,16 @@ struct PfifoControlBlock {
     uint32_t trap_data;             // 2131
     uint32_t dma_limit;             // 2132 push buffer DMA object limit (CPU → GPU)
     uint32_t immediate_count;       // 2133 immediate vertices in this batch
+    // The batch's zeta (depth/stencil) surface, loaded into / stored from
+    // the zeta render target around the draws when one of them depth or
+    // stencil tests: offset, pitch, kind (0 = none, 1 = Z16, 2 = Z24S8),
+    // used (nonzero: load/store it).
+    uint32_t batch_zeta[4];         // 2134..2137
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, dirty) == 64 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -233,7 +241,8 @@ struct Nv2aVkRenderer {
     bool             ram_imported   = false;           // ram_buffer aliases guest_ram
     bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
 
-    // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = render target) ---
+    // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = colour
+    //     render target, 3 = zeta render target) ---
     VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
     VkDescriptorSet  desc_set       = VK_NULL_HANDLE;
@@ -249,6 +258,11 @@ struct Nv2aVkRenderer {
     VkImage          rt_color         = VK_NULL_HANDLE;
     VkDeviceMemory   rt_color_mem     = VK_NULL_HANDLE;
     VkImageView      rt_color_view    = VK_NULL_HANDLE;
+    // Zeta render target (R32UI, the raw Z16 / Z24S8 word): the raster
+    // operations in the fragment shader test and update it.
+    VkImage          rt_zeta          = VK_NULL_HANDLE;
+    VkDeviceMemory   rt_zeta_mem      = VK_NULL_HANDLE;
+    VkImageView      rt_zeta_view     = VK_NULL_HANDLE;
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
     uint32_t         rt_width         = 2048;
@@ -271,6 +285,30 @@ struct Nv2aVkRenderer {
     static constexpr uint32_t MAX_SUBMITS           = 32;
 
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
+    static constexpr const char* DEVICE_EXTENSION_INTERLOCK   = "VK_EXT_fragment_shader_interlock";
+
+    // What the renderer needs from the logical device: extensions and a
+    // feature chain (Vulkan 1.2 drawIndirectCount, fragment stores, ordered
+    // pixel interlock for the raster operations).  Fill it with
+    // prepare_device(), add the caller's own extensions, and chain `features`
+    // into VkDeviceCreateInfo::pNext.  Not copyable (the chain points into it).
+    struct DeviceSetup {
+        static constexpr uint32_t MAX_EXTENSIONS = 8;
+        const char* extensions[MAX_EXTENSIONS] = {};
+        uint32_t extension_count = 0;
+        bool host_memory = false;            // DEVICE_EXTENSION_HOST_MEMORY enabled
+        VkPhysicalDeviceFeatures2 features = {};
+        VkPhysicalDeviceVulkan12Features vk12 = {};
+        VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT interlock = {};
+        DeviceSetup() = default;
+        DeviceSetup(const DeviceSetup&) = delete;
+        DeviceSetup& operator=(const DeviceSetup&) = delete;
+        void add_extension(const char* e) {
+            if (extension_count < MAX_EXTENSIONS) extensions[extension_count++] = e;
+        }
+    };
+    // False when the device lacks something the renderer requires.
+    static bool prepare_device(VkPhysicalDevice phys, DeviceSetup& setup);
 
     // ----- Lifecycle -----
 
@@ -335,7 +373,7 @@ private:
     bool create_pipelines(VkRenderPass present_pass);
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
-                                        VkRenderPass pass);
+                                        VkRenderPass pass, uint32_t color_attachments);
     void record_iteration(VkCommandBuffer cmd);
     void write_back_dirty();
     void destroy_ram_buffer();
