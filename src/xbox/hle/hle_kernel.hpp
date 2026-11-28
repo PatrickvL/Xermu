@@ -1141,43 +1141,65 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_ExQueryNonVolatileSetting: {
-        // NTSTATUS ExQueryNonVolatileSetting(DWORD ValueIndex, DWORD *Type,
-        //          PVOID Value, DWORD ValueLength, DWORD *ResultLength)
+        // NTSTATUS ExQueryNonVolatileSetting(ULONG ValueIndex, ULONG *Type,
+        //          PVOID Value, ULONG ValueLength, ULONG *ResultLength)
+        // Values come from an XBOX_USER_SETTINGS block (0x60 bytes, the
+        // EEPROM user section: English, NTSC, stereo, no parental limits)
+        // and the factory section.  XC_MAX_OS (0xFF) returns the whole user
+        // block (XAPI reads the time zone from it).
         uint32_t value_index = stack_arg(exec, 0);
         uint32_t type_ptr    = stack_arg(exec, 1);
         uint32_t value_ptr   = stack_arg(exec, 2);
         uint32_t value_len   = stack_arg(exec, 3);
         uint32_t result_ptr  = stack_arg(exec, 4);
+        constexpr uint32_t REG_BINARY = 3, REG_DWORD = 4;
 
-        // Default: return a DWORD of 0
-        uint32_t result_val = 0;
-        uint32_t result_size = 4;
-        uint32_t type = 4; // REG_DWORD
+        uint8_t user[0x60] = {};
+        auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
+        put32(0x30, 1);            // Language: English
+        put32(0x34, 0);            // VideoFlags: XDK defaults
+        put32(0x38, 0);            // AudioFlags: stereo
+        put32(0x5C, 1);            // DvdRegion 1
 
-        // Provide specific values for known settings
-        switch (value_index) {
-        case 0x04: result_val = 0x00000100; break; // AVRegion: NTSC-M
-        case 0x07: result_val = 1; break;          // Language: English
-        case 0x08: result_val = 0; break;          // DvdRegion: region free
-        case 0x09: result_val = 0; break;          // TimeZone bias: UTC
-        case 0x0A: result_val = 0; break;          // TimeZone std name (empty)
-        case 0x10: result_val = 0; break;          // Audio flags: stereo
-        case 0x11: result_val = 0; break;          // Parental control: no restrictions
-        case 0x103: result_val = 0x00000100; break; // Factory AV region: NTSC_M
-        case 0x104: result_val = 0x00000001; break; // Factory game region: North America
-        default: break;
+        uint8_t data[0x60] = {};
+        uint32_t size = 4, type = REG_DWORD;
+        // XC index → offset in the user block (names and dates are 4 bytes)
+        static const uint8_t user_off[0x13] = {
+            0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
+            0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C };
+        uint32_t status = 0;
+        if (value_index < 0x13) {
+            memcpy(data, user + user_off[value_index], 4);
+            if (value_index == 1 || value_index == 4) type = REG_BINARY;
+        } else if (value_index == 0xFF) {
+            memcpy(data, user, sizeof(user));
+            size = sizeof(user);
+            type = REG_BINARY;
+        } else if (value_index == 0x100) {          // serial number
+            memcpy(data, "000000000000", 12); size = 12; type = REG_BINARY;
+        } else if (value_index == 0x101) {          // Ethernet address
+            const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+            memcpy(data, mac, 6); size = 6; type = REG_BINARY;
+        } else if (value_index == 0x102) {          // online key
+            size = 16; type = REG_BINARY;
+        } else if (value_index == 0x103) {          // AV region: NTSC-M
+            uint32_t v = 0x00400100; memcpy(data, &v, 4);
+        } else if (value_index == 0x104) {          // game region: North America
+            uint32_t v = 1; memcpy(data, &v, 4);
+        } else {
+            status = 0xC000000Du;                   // STATUS_INVALID_PARAMETER
         }
-
-        if (type_ptr + 4 <= GUEST_RAM_SIZE)
-            memcpy(exec.ram + type_ptr, &type, 4);
-        if (value_ptr + result_size <= GUEST_RAM_SIZE && result_size <= value_len)
-            memcpy(exec.ram + value_ptr, &result_val, result_size);
-        if (result_ptr + 4 <= GUEST_RAM_SIZE)
-            memcpy(exec.ram + result_ptr, &result_size, 4);
-
-        fprintf(stderr, "[hle] ExQueryNonVolatileSetting(0x%02X) -> 0x%08X\n",
-                value_index, result_val);
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
+        if (status == 0) {
+            if (type_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + type_ptr, &type, 4);
+            if (result_ptr + 4 <= GUEST_RAM_SIZE) memcpy(exec.ram + result_ptr, &size, 4);
+            if (value_len < size) status = 0xC0000023u;   // STATUS_BUFFER_TOO_SMALL
+            else if (value_ptr + size <= GUEST_RAM_SIZE) memcpy(exec.ram + value_ptr, data, size);
+        }
+        uint32_t first = 0;
+        memcpy(&first, data, 4);
+        fprintf(stderr, "[hle] ExQueryNonVolatileSetting(0x%02X) -> 0x%08X (size %u, status 0x%08X)\n",
+                value_index, first, size, status);
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 5);
         return true;
     }
