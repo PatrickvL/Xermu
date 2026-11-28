@@ -339,6 +339,10 @@ target_include_directories(test_hle_timers PRIVATE src src/cpu)
 target_link_libraries(test_hle_timers PRIVATE xermu_cpu)
 xermu_warnings(test_hle_timers)
 
+add_executable(test_usb_xid src/tests/test_usb_xid.cpp)
+target_include_directories(test_usb_xid PRIVATE src src/cpu)
+xermu_warnings(test_usb_xid)
+
 add_executable(test_nboxkrnl_paths src/tests/test_nboxkrnl_paths.cpp)
 target_include_directories(test_nboxkrnl_paths PRIVATE src src/cpu)
 target_link_libraries(test_nboxkrnl_paths PRIVATE xermu_cpu)
@@ -527,7 +531,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
-          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers)
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

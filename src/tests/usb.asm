@@ -1,14 +1,14 @@
 ; ===========================================================================
-; usb.asm — USB OHCI controller register stub tests (--xbox mode).
+; usb.asm — USB OHCI controller register tests (--xbox mode).
 ;
 ; Tests:
 ;   1. USB0 HcRevision = 0x0110 (OHCI 1.1)
 ;   2. USB0 HcControl initial = 0 (USBReset)
-;   3. USB0 HcRhDescriptorA NDP = 2 (2 downstream ports)
+;   3. USB0 HcRhDescriptorA NDP = 4 (4 downstream ports)
 ;   4. USB0 HcFmInterval = default (0x27782EDF)
 ;   5. USB1 HcRevision = 0x0110
-;   6. USB1 HcRhDescriptorA NDP = 2
-;   7. USB0 HcCommandStatus reset: controller re-inits
+;   6. USB1 HcRhDescriptorA NDP = 4
+;   7. USB0 HcCommandStatus reset: controller re-inits, in USBSUSPEND
 ;   8. USB0 HcInterruptStatus W1C
 ;   9. USB0 HcInterruptEnable / HcInterruptDisable
 ;  10. PCI config: USB0 vendor ID = 0x10DE
@@ -33,7 +33,7 @@ ORG 0x1000
 ; === 3. USB0 HcRhDescriptorA NDP ===
     mov eax, [0xFED00048]       ; HcRhDescriptorA
     and eax, 0xFF               ; NDP = low byte
-    ASSERT_EQ eax, 2
+    ASSERT_EQ eax, 4
 
 ; === 4. USB0 HcFmInterval ===
     mov eax, [0xFED00034]       ; HcFmInterval (offset 0x34 per OHCI spec)
@@ -46,20 +46,18 @@ ORG 0x1000
 ; === 6. USB1 HcRhDescriptorA NDP ===
     mov eax, [0xFED08048]       ; USB1 HcRhDescriptorA
     and eax, 0xFF
-    ASSERT_EQ eax, 2
+    ASSERT_EQ eax, 4
 
 ; === 7. USB0 HcCommandStatus reset ===
     ; Write a known value to HcControl, then reset via HcCommandStatus bit 0.
     mov dword [0xFED00004], 0x00000080  ; set HCFS=operational
     mov dword [0xFED00008], 0x00000001  ; HostControllerReset
-    mov eax, [0xFED00004]               ; HcControl should be 0 after reset
-    ASSERT_EQ eax, 0x00000000
+    mov eax, [0xFED00004]               ; HCFS = USBSUSPEND after a reset (OHCI 7.1.2)
+    ASSERT_EQ eax, 0x000000C0
 
 ; === 8. USB0 HcInterruptStatus W1C ===
-    ; Write some bits to HcInterruptStatus (which resets to 0), then clear them.
-    ; First set a bit via direct write (simulate hardware setting it).
-    mov dword [0xFED0000C], 0x00000004  ; set bit 2 (SF)
-    ; It was 0 and W1C means writing 1 clears: 0 & ~4 = 0, still 0.
+    ; HcInterruptStatus is 0 after the reset; writing a 1 clears, never sets.
+    mov dword [0xFED0000C], 0x00000004  ; bit 2 (SF)
     mov eax, [0xFED0000C]
     ASSERT_EQ eax, 0x00000000           ; should be 0 (W1C of 0 = 0)
 

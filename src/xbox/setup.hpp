@@ -47,6 +47,10 @@ struct XboxHardware {
     IdeState    ide;
     OhciState   usb0;
     OhciState   usb1;
+    // Controller ports 1-4: the frontend's input per port, and the
+    // controller (hub + XID gamepad) plugged into USB0 while connected.
+    XboxPadInput pads[XBOX_PAD_PORTS];
+    std::unique_ptr<XboxController> controllers[XBOX_PAD_PORTS];
     Ac97State   ac97;
     FlashState  flash;
     PciState    pci;
@@ -136,8 +140,8 @@ inline void hw_tick_callback(void* user) {
     hw->commit_device_events();
     hw->pit.tick();
     hw->nv2a.tick_timer();
-    hw->usb0.tick_frame();
-    hw->usb1.tick_frame();
+    hw->usb0.tick();
+    hw->usb1.tick();
     apu_device_tick(hw->apu, hw->device_time);
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
@@ -292,8 +296,8 @@ inline void hw_tick_burst_callback(void* user) {
     hw->commit_device_events();
     hw->pit.tick();
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
-    hw->usb0.tick_frame();
-    hw->usb1.tick_frame();
+    hw->usb0.tick();
+    hw->usb1.tick();
     apu_device_tick(hw->apu, hw->device_time);
     if (hw->cmos.tick()) {
         hw->pic.raise_irq(8);
@@ -308,6 +312,34 @@ inline void apu_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     if (level) pic->raise_irq(5);
     else       pic->lower_irq(5);
+}
+
+// OHCI interrupts: USB0 on PIC IRQ 1, USB1 on IRQ 9.
+inline void usb0_irq_callback(void* user, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(1);
+    else       pic->lower_irq(1);
+}
+inline void usb1_irq_callback(void* user, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(9);
+    else       pic->lower_irq(9);
+}
+
+// Plug in (or pull) the controller of port `port` (0-3).  Controller ports
+// 1-4 are USB0 root ports 3, 4, 1 and 2, as wired on the motherboard.
+inline void xbox_pad_set_connected(XboxHardware* hw, int port, bool connected) {
+    static constexpr uint32_t kRootPort[XBOX_PAD_PORTS] = {2, 3, 0, 1};
+    if (port < 0 || port >= XBOX_PAD_PORTS) return;
+    hw->pads[port].connected = connected;
+    if (connected == (hw->controllers[port] != nullptr)) return;
+    if (connected) {
+        hw->controllers[port] = std::make_unique<XboxController>(&hw->pads[port]);
+        hw->usb0.attach(kRootPort[port], &hw->controllers[port]->hub);
+    } else {
+        hw->usb0.attach(kRootPort[port], nullptr);
+        hw->controllers[port].reset();
+    }
 }
 
 inline void nv2a_irq_callback(void* user, bool level) {
@@ -404,8 +436,18 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
-    hw->usb0.init(2);
-    hw->usb1.init(2);
+    hw->usb0.init(4);
+    hw->usb1.init(4);
+    for (OhciState* u : {&hw->usb0, &hw->usb1}) {
+        u->ram = exec.ram;
+        u->ram_size = GUEST_RAM_SIZE;
+        u->irq_user = &hw->pic;
+    }
+    hw->usb0.irq_callback = usb0_irq_callback;
+    hw->usb1.irq_callback = usb1_irq_callback;
+    // A controller in port 1, nothing pressed, until the frontend says
+    // otherwise.
+    xbox_pad_set_connected(hw, 0, true);
     hw->mmio.add(USB0_BASE, USB0_SIZE,
                  ohci_read, ohci_write, &hw->usb0);
     hw->mmio.add(USB1_BASE, USB1_SIZE,

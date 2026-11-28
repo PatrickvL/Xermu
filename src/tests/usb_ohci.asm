@@ -4,7 +4,7 @@
 ; Tests expanded OHCI register emulation:
 ;   1. HcFmNumber starts at 0
 ;   2. HcFmInterval = 0x27782EDF (OHCI 1.1 default)
-;   3. HcFmRemaining reads ~0x2710
+;   3. HcFmRemaining reads 0 (frame timer stopped in USBRESET)
 ;   4. Set operational mode (HcControl HCFS=0x80)
 ;   5. HcPeriodicStart write + readback
 ;   6. HCCA pointer write + readback
@@ -28,9 +28,9 @@ USB0 equ 0xFED00000
     mov eax, [USB0 + 0x34]         ; FM_INTERVAL
     ASSERT_EQ eax, 0x27782EDF
 
-; === 3. HcFmRemaining reads ~0x2710 ===
+; === 3. HcFmRemaining: 0 until the controller is operational ===
     mov eax, [USB0 + 0x38]         ; FM_REMAINING
-    ASSERT_EQ eax, 0x2710
+    ASSERT_EQ eax, 0
 
 ; === 4. Set operational mode ===
     mov dword [USB0 + 0x04], 0x80  ; HCFS = Operational
