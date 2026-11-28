@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <deque>
 #include <vector>
 #include <string>
 #include <sys/stat.h>
@@ -586,6 +587,9 @@ struct XbeHeap {
     }
     // Waits with a timeout: deadline (KeTickCount) per waiting thread (fs base).
     std::unordered_map<uint32_t, uint32_t> wait_deadline;
+    // User APCs queued per thread (FS base), delivered by alertable waits.
+    struct Apc { uint32_t routine, context, arg2, arg3; };
+    std::unordered_map<uint32_t, std::deque<Apc>> apcs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
@@ -634,6 +638,7 @@ struct XbeHeap {
         thread_suspend.clear();
         objects.clear();
         file_objects.clear();
+        apcs.clear();
         wait_deadline.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
@@ -733,6 +738,14 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         else if (is_read) status = fs.read(handle, exec.ram + buf, len, off, done);
         else              status = fs.write(handle, exec.ram + buf, len, off, done);
         set_iosb(iosb, status, done);
+        // The I/O completes at once: signal the Event, queue the APC
+        // (ReadFileEx/WriteFileEx: XAPI's NtUserIoApcDispatcher with the
+        // completion routine as context) for the next alertable wait.
+        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end())
+            mem.wr32(it->second + 4, 1);
+        if (arg(2) && (status & 0xC0000000u) != 0xC0000000u)
+            heap->apcs[exec.ctx.fs_base].push_back({arg(2), arg(3), iosb, 0});
+        heap->sync_progress = true;
         return finish(status, 8);
     }
 
@@ -1076,7 +1089,29 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     };
     // Wait on objects; `timeout_ptr` = PLARGE_INTEGER (null = forever).
     // Returns true when the call completes (EAX = status).
-    auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs) {
+    // Alertable waits run one queued user APC: the wait's arguments are
+    // popped and the APC routine is called (stdcall: context, arg2, arg3)
+    // with the trampoline stub (pseudo-ordinal 0) as its return address,
+    // which completes the wait with STATUS_USER_APC.
+    auto push = [&](uint32_t v) {
+        exec.ctx.gp[GP_ESP] -= 4;
+        mem.wr32(exec.ctx.gp[GP_ESP], v);
+    };
+    auto deliver_apc = [&](int nargs) {
+        auto it = heap->apcs.find(exec.ctx.fs_base);
+        if (it == heap->apcs.end() || it->second.empty()) return false;
+        XbeHeap::Apc a = it->second.front();
+        it->second.pop_front();
+        stdcall_cleanup(exec, nargs);             // [ESP] = the wait's return address
+        push(a.arg3); push(a.arg2); push(a.context);
+        push(hle_stub_addr(0));                   // the APC routine returns here
+        exec.ctx.eip = a.routine;
+        heap->wait_deadline.erase(exec.ctx.fs_base);
+        return true;
+    };
+    auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
+                    bool alertable = false) {
+        if (alertable && deliver_apc(nargs)) return true;
         bool all = true;
         for (size_t i = 0; i < objs.size(); ++i) {
             if (!objs[i]) return finish(STATUS_INVALID_HANDLE, nargs);
@@ -1224,25 +1259,61 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(0, 2);
     }
 
+    // ---- user APCs ----
+    case 0:  // APC trampoline (see deliver_apc): the wait returns STATUS_USER_APC
+        exec.ctx.gp[GP_EAX] = 0x000000C0u;
+        return true;
+    case ORD_NtUserIoApcDispatcher: {
+        // VOID NtUserIoApcDispatcher(PVOID ApcContext, PIO_STATUS_BLOCK, ULONG Reserved):
+        // calls the completion routine XAPI passed as context,
+        // CompletionRoutine(DWORD ErrorCode, DWORD Bytes, LPOVERLAPPED), where
+        // the OVERLAPPED starts with the IO_STATUS_BLOCK.
+        uint32_t routine = arg(0), iosb = arg(1);
+        uint32_t status = mem.rd32(iosb), bytes = mem.rd32(iosb + 4);
+        uint32_t error = status == 0 ? 0u : status == 0xC0000011u ? 38u /*ERROR_HANDLE_EOF*/ : 31u;
+        stdcall_cleanup(exec, 3);
+        uint32_t ret = mem.rd32(exec.ctx.gp[GP_ESP]);
+        exec.ctx.gp[GP_ESP] += 4;
+        push(iosb); push(bytes); push(error); push(ret);
+        exec.ctx.eip = routine;
+        return true;
+    }
+    case ORD_KeDelayExecutionThread: {
+        // NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE, BOOLEAN Alertable, PLARGE_INTEGER Interval)
+        // Sleeps until the interval passes (KeTickCount), or runs a queued
+        // APC when alertable; a zero interval just yields.
+        if ((arg(1) & 0xFF) && deliver_apc(3)) return true;
+        uint32_t interval = arg(2);
+        int64_t t = mem.ok(interval, 8)
+            ? (int64_t)(((uint64_t)mem.rd32(interval + 4) << 32) | mem.rd32(interval)) : 0;
+        if (t >= 0) {                        // zero or absolute: yield once
+            exec.ctx.halted = true;
+            return finish(0, 3);
+        }
+        uint32_t st = wait({}, false, interval, 3);
+        if (exec.ctx.gp[GP_EAX] == STATUS_TIMEOUT && !heap->wait_retry) exec.ctx.gp[GP_EAX] = 0;
+        return st;
+    }
+
     // ---- waits ----
     case ORD_KeWaitForSingleObject: // (PVOID Object, WaitReason, WaitMode, Alertable, PLARGE_INTEGER)
-        return wait({arg(0)}, false, arg(4), 5);
+        return wait({arg(0)}, false, arg(4), 5, (arg(3) & 0xFF) != 0);
     case ORD_KeWaitForMultipleObjects: { // (Count, PVOID Object[], WAIT_TYPE, Reason, Mode, Alertable, Timeout, WaitBlocks)
         std::vector<uint32_t> objs;
         for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(mem.rd32(arg(1) + 4 * i));
-        return wait(objs, arg(2) == 0, arg(6), 8);
+        return wait(objs, arg(2) == 0, arg(6), 8, (arg(5) & 0xFF) != 0);
     }
     case ORD_NtWaitForSingleObject:   // (HANDLE, BOOLEAN Alertable, PLARGE_INTEGER)
     case ORD_NtWaitForSingleObjectEx: { // (HANDLE, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
         bool ex = ordinal == ORD_NtWaitForSingleObjectEx;
         uint32_t h = arg(0), obj = object_of(h);
         if (!obj && heap->fs.is_file_handle(h)) return finish(0, ex ? 4 : 3); // files: always signaled
-        return wait({obj}, false, arg(ex ? 3 : 2), ex ? 4 : 3);
+        return wait({obj}, false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
     }
     case ORD_NtWaitForMultipleObjectsEx: { // (Count, HANDLE*, WAIT_TYPE, WaitMode, Alertable, PLARGE_INTEGER)
         std::vector<uint32_t> objs;
         for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(object_of(mem.rd32(arg(1) + 4 * i)));
-        return wait(objs, arg(2) == 0, arg(5), 6);
+        return wait(objs, arg(2) == 0, arg(5), 6, (arg(4) & 0xFF) != 0);
     }
     default:
         return false;
@@ -1662,13 +1733,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 5);
         return true;
     }
-
-    case ORD_NtUserIoApcDispatcher:
-        // VOID NtUserIoApcDispatcher(PVOID ApcContext, PIO_STATUS_BLOCK, ULONG Reserved):
-        // the APC routine XAPI passes for ReadFileEx/WriteFileEx completion;
-        // only an APC delivery would call it.
-        stdcall_cleanup(exec, 3);
-        return true;
 
     case ORD_RtlWalkFrameChain:
         // ULONG RtlWalkFrameChain(PVOID *Callers, ULONG Count, ULONG Flags): no frames
@@ -2160,14 +2224,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // KIRQL KeGetCurrentIrql(void)
         exec.ctx.gp[GP_EAX] = 0; // PASSIVE_LEVEL
         return true; // no args to clean
-
-    case ORD_KeDelayExecutionThread:
-        // NTSTATUS KeDelayExecutionThread(KPROCESSOR_MODE, BOOLEAN, PLARGE_INTEGER)
-        // Yield to host: halt the executor so the frame loop advances time.
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 3);
-        exec.ctx.halted = true;
-        return true;
 
     case ORD_KeEnterCriticalRegion:
         // void KeEnterCriticalRegion(void) â€” no args
