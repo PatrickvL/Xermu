@@ -287,29 +287,25 @@ int address(int c, int size, uint mode) {
 }
 
 // One level, point or (bi/tri)linear: `p` in the level's texel units.
+// The filter footprint's texels go through a single fetch() call site (a
+// loop over the corners), which keeps the inlined decoder count down.
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
     uint base = level_base(face, level);
     ivec3 is = ivec3(s);
     bool vol = g_tex.dims == 3u && !g_tex.shadow;
-    if (!linear) {
-        ivec3 i = ivec3(floor(p));
-        return fetch(base, uint(address(i.x, is.x, modes.x)), uint(address(i.y, is.y, modes.y)),
-                     vol ? uint(address(i.z, is.z, modes.z)) : 0u, s);
-    }
-    vec3 q = p - 0.5;
+    vec3 q = linear ? p - 0.5 : p;
     ivec3 i0 = ivec3(floor(q));
-    vec3 f = q - vec3(i0);
-    uint x0 = uint(address(i0.x, is.x, modes.x)), x1 = uint(address(i0.x + 1, is.x, modes.x));
-    uint y0 = uint(address(i0.y, is.y, modes.y)), y1 = uint(address(i0.y + 1, is.y, modes.y));
-    uint z0 = vol ? uint(address(i0.z, is.z, modes.z)) : 0u;
-    vec4 r = mix(mix(fetch(base, x0, y0, z0, s), fetch(base, x1, y0, z0, s), f.x),
-                 mix(fetch(base, x0, y1, z0, s), fetch(base, x1, y1, z0, s), f.x), f.y);
-    if (vol && s.z > 1u) {
-        uint z1 = uint(address(i0.z + 1, is.z, modes.z));
-        vec4 r1 = mix(mix(fetch(base, x0, y0, z1, s), fetch(base, x1, y0, z1, s), f.x),
-                      mix(fetch(base, x0, y1, z1, s), fetch(base, x1, y1, z1, s), f.x), f.y);
-        r = mix(r, r1, f.z);
+    vec3 f = linear ? q - vec3(i0) : vec3(0.0);
+    uint corners = !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
+    vec4 r = vec4(0.0);
+    for (uint c = 0u; c < corners; c++) {
+        uvec3 o = uvec3(c & 1u, (c >> 1) & 1u, c >> 2);
+        vec3 w3 = mix(1.0 - f, f, vec3(o));
+        float w = linear ? w3.x * w3.y * (corners == 8u ? w3.z : 1.0) : 1.0;
+        ivec3 i = i0 + ivec3(o);
+        r += w * fetch(base, uint(address(i.x, is.x, modes.x)), uint(address(i.y, is.y, modes.y)),
+                       vol ? uint(address(i.z, is.z, modes.z)) : 0u, s);
     }
     return r;
 }
@@ -389,22 +385,31 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     float bias = float(int(filt << 19) >> 19) / 256.0;
     float lod = (rho > 0.0 ? log2(rho) : -32.0) + bias;
     uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
+    uint l0 = 0u, l1 = 0u, nlev = 1u;
+    float lf = 0.0;
+    bool linear;
     if (lod <= 0.0 || minf <= 2u || minf == 7u) {
-        bool linear = lod <= 0.0 ? magf != 1u : minf != 1u;
-        return sample_level(face, 0u, p0, linear, modes);
+        linear = lod <= 0.0 ? magf != 1u : minf != 1u;
+    } else {
+        float max_lod = min(float((c0 >> 6) & 0xFFFu) / 256.0, float(g_tex.levels - 1u));
+        float min_lod = float((c0 >> 18) & 0xFFFu) / 256.0;
+        lod = clamp(lod, min(min_lod, max_lod), max_lod);
+        linear = minf == 4u || minf == 6u;
+        if (minf <= 4u) {                               // *_MIPMAP_NEAREST
+            l0 = uint(floor(lod + 0.5));
+        } else {
+            l0 = uint(floor(lod)); l1 = min(l0 + 1u, g_tex.levels - 1u);
+            lf = fract(lod); nlev = 2u;
+        }
     }
-    float max_lod = min(float((c0 >> 6) & 0xFFFu) / 256.0, float(g_tex.levels - 1u));
-    float min_lod = float((c0 >> 18) & 0xFFFu) / 256.0;
-    lod = clamp(lod, min(min_lod, max_lod), max_lod);
-    bool linear = minf == 4u || minf == 6u;
-    if (minf <= 4u) {                                   // *_MIPMAP_NEAREST
-        uint l = uint(floor(lod + 0.5));
-        return sample_level(face, l, p0 / float(1u << l), linear, modes);
+    vec4 r = vec4(0.0);
+    for (uint i = 0u; i < nlev; i++) {
+        uint l = i == 0u ? l0 : l1;
+        r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
+             sample_level(face, l, p0 / float(1u << l), linear, modes);
     }
-    uint l0 = uint(floor(lod)), l1 = min(l0 + 1u, g_tex.levels - 1u);
-    vec4 a = sample_level(face, l0, p0 / float(1u << l0), linear, modes);
-    vec4 b = sample_level(face, l1, p0 / float(1u << l1), linear, modes);
-    return mix(a, b, fract(lod));
+    return r;
 }
 
 // The texture stages.  SET_SHADER_STAGE_PROGRAM selects each stage's mode
@@ -461,10 +466,16 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         uint dmap = t == 0u ? 0u : (dotmaps >> ((t - 1u) * 4u)) & 0xFu;
         vec4 r = vec4(0.0);
         bool en = stage_enabled(t);
+        // One sample_stage() call site per stage (the modes only choose its
+        // coordinates and mode): inlined per mode, the shader grows past
+        // what the driver's compiler handles in reasonable time.
+        vec4 scoord = tc[t];
+        uint smode = 0u;
+        float lum = 1.0;
         switch (mode) {
         case 0u: break;
         case 1u: case 2u: case 3u:
-            if (en) r = sample_stage(t, tc[t], mode);
+            if (en) smode = mode;
             break;
         case 4u: r = clamp(tc[t], 0.0, 1.0); break;
         case 5u: {
@@ -485,19 +496,18 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             mat2 m = mat2(uintBitsToFloat(dext(g_draw, b + 0u)), uintBitsToFloat(dext(g_draw, b + 2u)),
                           uintBitsToFloat(dext(g_draw, b + 1u)), uintBitsToFloat(dext(g_draw, b + 3u)));
             vec2 d = vec2(bump_channel(in_stage, 0x80000000u, src.b), bump_channel(in_stage, 0x40000000u, src.g));
-            vec2 st = tc[t].xy + m * d;
-            r = sample_stage(t, vec4(st, tc[t].z, 1.0), 1u);
-            if (mode == 7u) {
-                float l = src.r;
-                r *= l * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
-            }
+            scoord = vec4(tc[t].xy + m * d, tc[t].z, 1.0);
+            smode = 1u;
+            if (mode == 7u)
+                lum = src.r * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
             break;
         }
         case 9u: case 10u: case 11u: case 12u: case 13u: case 14u: case 17u: case 18u: {
             if (t == 0u) break;
             dots[t] = dot(tc[t].xyz, dot_map(dmap, src));
-            if (mode == 9u && t >= 2u && en)                  // DOT_ST
-                r = sample_stage(t, vec4(dots[t - 1u], dots[t], 0.0, 1.0), 1u);
+            if (mode == 9u && t >= 2u && en) {                // DOT_ST
+                scoord = vec4(dots[t - 1u], dots[t], 0.0, 1.0); smode = 1u;
+            }
             if (mode == 10u && t >= 2u) {                     // DOT_ZW
                 g_depth_replace = true;
                 g_depth_value = dots[t] != 0.0 ? clamp(dots[t - 1u] / dots[t], 0.0, 1.0) : 1.0;
@@ -505,8 +515,8 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             if (mode == 11u && t == 2u && en) {               // DOT_RFLCT_DIFF
                 uint in3 = min((inputs >> 20) & 3u, 2u);
                 uint map3 = (dotmaps >> 8) & 0xFu;
-                vec3 n = vec3(dots[1], dots[2], dot(tc[3].xyz, dot_map(map3, tex[in3])));
-                r = sample_stage(t, vec4(n, 1.0), 3u);
+                scoord = vec4(dots[1], dots[2], dot(tc[3].xyz, dot_map(map3, tex[in3])), 1.0);
+                smode = 3u;
             }
             if ((mode == 12u || mode == 18u) && t == 3u && en) {   // DOT_RFLCT_SPEC(_CONST)
                 vec3 n = vec3(dots[1], dots[2], dots[3]);
@@ -515,24 +525,25 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
                               uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 1u)),
                               uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 2u)));
                 float nn = dot(n, n);
-                vec3 rv = nn != 0.0 ? 2.0 * n * dot(n, e) / nn - e : -e;
-                r = sample_stage(t, vec4(rv, 1.0), 3u);
+                scoord = vec4(nn != 0.0 ? 2.0 * n * dot(n, e) / nn - e : -e, 1.0);
+                smode = 3u;
             }
-            if (mode == 13u && t == 3u && en)                 // DOT_STR_3D
-                r = sample_stage(t, vec4(dots[1], dots[2], dots[3], 1.0), 2u);
-            if (mode == 14u && t == 3u && en)                 // DOT_STR_CUBE
-                r = sample_stage(t, vec4(dots[1], dots[2], dots[3], 1.0), 3u);
+            if ((mode == 13u || mode == 14u) && t == 3u && en) {   // DOT_STR_3D / CUBE
+                scoord = vec4(dots[1], dots[2], dots[3], 1.0);
+                smode = mode == 13u ? 2u : 3u;
+            }
             break;
         }
         case 15u:                                             // DPNDNT_AR
-            if (t != 0u && en) r = sample_stage(t, vec4(src.a, src.r, 0.0, 1.0), 1u);
+            if (t != 0u && en) { scoord = vec4(src.a, src.r, 0.0, 1.0); smode = 1u; }
             break;
         case 16u:                                             // DPNDNT_GB
-            if (t != 0u && en) r = sample_stage(t, vec4(src.g, src.b, 0.0, 1.0), 1u);
+            if (t != 0u && en) { scoord = vec4(src.g, src.b, 0.0, 1.0); smode = 1u; }
             break;
         default:                                              // BRDF: not modelled
             break;
         }
+        if (smode != 0u) r = sample_stage(t, scoord, smode) * lum;
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
         // the fragment.
         if (en && mode != 0u && mode != 4u && mode != 5u && mode != 10u && mode != 17u &&
