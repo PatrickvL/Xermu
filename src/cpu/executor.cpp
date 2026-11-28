@@ -434,7 +434,8 @@ void Executor::try_link_trace(Trace* t) {
         if (lk.target_eip <= t->guest_eip && !lk.budgeted) continue;
 
         Trace* target = tcache.lookup(lk.target_eip);
-        if (!target || !target->valid || target->self_check || !mapping_current(target)) continue;
+        if (!target || !target->valid || target->self_check || target->countdown == 2 ||
+            !mapping_current(target)) continue;
         if (is_hooked(lk.target_eip)) continue;
 
         // Patch the JMP rel32 to jump directly to the target's host_code.
@@ -469,8 +470,9 @@ bool Executor::stack_countdown(const uint8_t* c, uint32_t len, int8_t& disp) {
 // through, in whichever trace) to `to`, just looked up or built at its
 // target and so known to be current, under the rules of try_link_trace.
 void Executor::link_slot_to(uint8_t* slot, Trace* to) {
+    if (to->self_check || to->countdown == 2) return;   // never linked into
     Trace* from = arena.containing(slot);
-    if (!from || !from->valid || to->self_check) return;
+    if (!from || !from->valid) return;
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
         if (lk.jmp_rel32 != slot) continue;
@@ -1085,9 +1087,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             register_trace_code(t, code_pa);
         }
 
+        // Xbox: a delay loop counting a stack slot down to zero (see the
+        // skip below).  Recognised when built, before anything links to it:
+        // it is entered through the run loop only, so that every entry is
+        // skipped (a linked entry would run all its iterations).
+        if (xbox && hle_handler && t->countdown == 0 && t->links_to_self()) {
+            int8_t disp = 0;
+            t->countdown = in_ram(code_pa, t->guest_len) &&
+                           stack_countdown(ram + code_pa, t->guest_len, disp) ? 2 : 1;
+            t->countdown_disp = disp;
+        }
+
         // Indirect branch cache: dynamic exits to this EIP may now jump here
         // directly (the mapping was just checked).
-        if (ctx.link_back_edges && !is_hooked(eip) && !t->self_check) {
+        if (ctx.link_back_edges && !is_hooked(eip) && !t->self_check && t->countdown != 2) {
             GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
             ent.eip  = eip;
             ent.host = t->host_code;
@@ -1112,13 +1125,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // count the skipped ones as executed (steps and device ticks), so
         // device time moves exactly as if they had run; the last iteration
         // runs for real and leaves the registers, the slot and the flags.
-        if (xbox && hle_handler && t->links_to_self()) {
-            if (t->countdown == 0) {
-                int8_t disp = 0;
-                t->countdown = in_ram(code_pa, t->guest_len) &&
-                               stack_countdown(ram + code_pa, t->guest_len, disp) ? 2 : 1;
-                t->countdown_disp = disp;
-            }
+        if (xbox && hle_handler) {
             if (t->countdown == 2) {
                 const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
                 uint32_t count = 0;
