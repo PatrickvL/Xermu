@@ -25,6 +25,7 @@
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
+#include "audio_sdl.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/input_map.hpp"
@@ -534,8 +535,35 @@ static void set_env(const char* name, const char* value) {
 }
 
 // Host audio (the AudioSink): apply Settings::audio_device / audio_volume /
-// audio_muted.  Called at startup and whenever they change.
-static void audio_settings_changed(const frontend::Settings& /*settings*/) {}
+// audio_muted.  Called at startup and whenever they change.  The sink is an
+// SDL audio stream on the chosen device (reopened when it changes); volume
+// and mute are host gain only.  XERMU_AUDIO_WAV=<path> writes a file
+// instead, XERMU_AUDIO=0 turns host audio off.
+static std::unique_ptr<SdlAudioSink> g_audio_sink;
+static std::vector<std::unique_ptr<SdlAudioSink>> g_audio_retired;   // freed once emulation stops
+static std::string g_audio_device;
+static void audio_settings_changed(const frontend::Settings& settings) {
+    const char* off = std::getenv("XERMU_AUDIO");
+    if (std::getenv("XERMU_AUDIO_WAV") || (off && !strcmp(off, "0"))) return;
+    if (!g_audio_sink || settings.audio_device != g_audio_device) {
+        // The emulator may be pushing to the old sink right now: it is
+        // retired (muted), not freed, until audio_shutdown.
+        g_audio_device = settings.audio_device;
+        auto sink = std::make_unique<SdlAudioSink>(SdlAudioSink::find_device(g_audio_device));
+        xbox::audio_sink_set_default(sink->ok() ? sink.get() : nullptr);
+        if (g_audio_sink) {
+            g_audio_sink->set_gain(0.0f);
+            g_audio_retired.push_back(std::move(g_audio_sink));
+        }
+        g_audio_sink = std::move(sink);
+    }
+    g_audio_sink->set_gain(settings.audio_muted ? 0.0f : settings.audio_volume / 100.0f);
+}
+static void audio_shutdown() {   // after emulation has stopped
+    xbox::audio_sink_set_default(nullptr);
+    g_audio_sink.reset();
+    g_audio_retired.clear();
+}
 
 // ---------------------------------------------------------------------------
 // Application
@@ -1384,6 +1412,7 @@ int main(int argc, char** argv) {
     // Cleanup
     if (app.settings_dirty) app.save_settings();
     app.emu_thread.stop();
+    audio_shutdown();
     app.stop_rumble();
     for (SDL_Gamepad* g : app.gamepads) SDL_CloseGamepad(g);
     app.gamepads.clear();

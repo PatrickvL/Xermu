@@ -1,0 +1,136 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// audio_sdl.hpp — the frontend's host audio sink: an SDL3 audio stream.
+//
+// The emulator pushes PCM on its CPU thread (Ac97State, in device time); SDL
+// pulls on its audio thread.  Between them is a bounded single-producer /
+// single-consumer ring: a push that does not fit is dropped (emulation ahead
+// of real time), a pull that finds too little plays silence for the rest
+// (emulation behind).  Neither side waits for the other, and nothing of the
+// host's audio timing goes back to the guest.  SDL converts rate and channel
+// layout to the device's; the device (null: the default) and the ring's
+// length are parameters.
+// ---------------------------------------------------------------------------
+#include "xbox/audio_sink.hpp"
+#include <SDL3/SDL.h>
+#include <atomic>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+class SdlAudioSink final : public xbox::AudioSink {
+public:
+    // `ring_ms`: how much audio the ring holds (the most latency it adds).
+    explicit SdlAudioSink(SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, uint32_t ring_ms = 120)
+        : ring_ms_(ring_ms) {
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+            xlog::print(xlog::Level::warning, "[audio] SDL audio unavailable: %s\n", SDL_GetError());
+            return;
+        }
+        subsystem_ = true;
+        const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels_, (int)rate_};
+        resize_ring();
+        stream_ = SDL_OpenAudioDeviceStream(device, &spec, &SdlAudioSink::pull, this);
+        if (!stream_) {
+            xlog::print(xlog::Level::warning, "[audio] cannot open the audio device: %s\n", SDL_GetError());
+            return;
+        }
+        SDL_ResumeAudioStreamDevice(stream_);
+        xlog::print(xlog::Level::info, "[audio] SDL audio stream open (%u Hz x %u in, %u ms ring)\n", rate_,
+                    channels_, ring_ms_);
+    }
+    ~SdlAudioSink() override {
+        if (stream_) SDL_DestroyAudioStream(stream_);
+        if (subsystem_) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        if (dropped_ || underruns_)
+            xlog::print(xlog::Level::info, "[audio] %llu sample frames dropped, %llu underruns\n",
+                        (unsigned long long)dropped_.load(), (unsigned long long)underruns_.load());
+    }
+    SdlAudioSink(const SdlAudioSink&) = delete;
+    SdlAudioSink& operator=(const SdlAudioSink&) = delete;
+
+    bool ok() const { return stream_ != nullptr; }
+
+    // Host-side gain (volume, mute): not seen by the guest.
+    void set_gain(float gain) { if (stream_) SDL_SetAudioStreamGain(stream_, gain); }
+
+    // The playback device named `name` ("" or not found: the default).
+    static SDL_AudioDeviceID find_device(const std::string& name) {
+        SDL_AudioDeviceID found = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+        if (name.empty() || !SDL_InitSubSystem(SDL_INIT_AUDIO)) return found;
+        int n = 0;
+        if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
+            for (int i = 0; i < n; ++i)
+                if (const char* d = SDL_GetAudioDeviceName(ids[i]); d && name == d) found = ids[i];
+            SDL_free(ids);
+        }
+        if (found == SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK)
+            xlog::print(xlog::Level::warning, "[audio] no device \"%s\"; using the default\n", name.c_str());
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return found;
+    }
+
+    // CPU thread.
+    void push(const int16_t* samples, uint32_t frames, uint32_t rate, uint32_t channels) override {
+        if (!stream_ || frames == 0) return;
+        if (rate != rate_ || channels != channels_) {
+            // A new input format (rare): SDL converts from it from now on;
+            // what is still in the ring plays in the new format.
+            rate_ = rate;
+            channels_ = channels;
+            const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels, (int)rate};
+            SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
+        }
+        const uint32_t n = frames * channels;
+        const uint32_t cap = (uint32_t)ring_.size();
+        const uint32_t head = head_.load(std::memory_order_relaxed);
+        const uint32_t tail = tail_.load(std::memory_order_acquire);
+        // At most ring_ms of audio in the current format is queued.
+        uint32_t limit = (uint32_t)((uint64_t)rate * ring_ms_ / 1000) * channels;
+        if (limit > cap - 1) limit = cap - 1;
+        const uint32_t used = (head - tail + cap) % cap;
+        const uint32_t space = used < limit ? limit - used : 0;
+        uint32_t take = n <= space ? n : space - space % channels;
+        if (take < n) dropped_ += (n - take) / channels;
+        for (uint32_t i = 0, h = head; i < take; ++i, h = (h + 1) % cap) ring_[h] = samples[i];
+        head_.store((head + take) % cap, std::memory_order_release);
+    }
+
+private:
+    // SDL's audio thread: hand the stream what it asks for.
+    static void SDLCALL pull(void* user, SDL_AudioStream* stream, int additional, int /*total*/) {
+        auto* self = static_cast<SdlAudioSink*>(user);
+        int16_t buf[1024];
+        uint32_t want = (uint32_t)additional / 2;
+        const uint32_t cap = (uint32_t)self->ring_.size();
+        bool short_of = false;
+        while (want > 0) {
+            const uint32_t head = self->head_.load(std::memory_order_acquire);
+            uint32_t tail = self->tail_.load(std::memory_order_relaxed);
+            const uint32_t avail = (head - tail + cap) % cap;
+            uint32_t n = want < 1024 ? want : 1024;
+            uint32_t got = n <= avail ? n : avail;
+            for (uint32_t i = 0; i < got; ++i, tail = (tail + 1) % cap) buf[i] = self->ring_[tail];
+            self->tail_.store(tail, std::memory_order_release);
+            if (got < n) {               // underrun: silence for the rest
+                for (uint32_t i = got; i < n; ++i) buf[i] = 0;
+                short_of = true;
+            }
+            SDL_PutAudioStreamData(stream, buf, (int)(n * 2));
+            want -= n;
+        }
+        if (short_of) ++self->underruns_;
+    }
+    void resize_ring() {
+        // Room for up to 6 channels at 48 kHz (push limits the fill).
+        ring_.assign((size_t)48 * ring_ms_ * 6 + 1, 0);
+    }
+
+    SDL_AudioStream* stream_ = nullptr;
+    bool             subsystem_ = false;
+    uint32_t         ring_ms_;
+    uint32_t         rate_ = 48000, channels_ = 2;   // the current input format (CPU thread)
+    std::vector<int16_t> ring_;
+    std::atomic<uint32_t> head_{0}, tail_{0};
+    std::atomic<uint64_t> dropped_{0}, underruns_{0};
+};

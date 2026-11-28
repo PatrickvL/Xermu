@@ -113,7 +113,7 @@ struct Ac97State {
     uint8_t regs[ACI_SIZE] = {};
 
     // Guest RAM (the DMA's address space), the interrupt line, and the host
-    // sink for PCM out (null: audio_sink_default() at the first output).
+    // sink for PCM out (null: audio_sink_default() at each push).
     uint8_t*    ram = nullptr;
     uint32_t    ram_size = 0;
     using IrqCallback = void(*)(void* user, bool level);
@@ -249,8 +249,8 @@ struct Ac97State {
     }
     void flush_out() {
         if (out_frames == 0) return;
-        if (!sink) sink = audio_sink_default();
-        if (sink) sink->push(out, out_frames, out_rate, out_channels);
+        AudioSink* to = sink ? sink : audio_sink_default();   // not kept: the default may change
+        to->push(out, out_frames, out_rate, out_channels);
         out_frames = 0;
     }
     // The codec's volume on a PCM-out sample: master and PCM out (each 6
