@@ -94,15 +94,18 @@ struct Trace {
     }
 };
 
-// Two-level direct-mapped trace cache: page_map[eip >> 12][offset >> 1].
+// Two-level direct-mapped trace cache: page_map[eip >> 12][eip & 0xFFF].
 // Level 1: fixed array indexed by (guest_page & L1_MASK).
-// Level 2: per-page array of 2048 Trace* slots, allocated on demand.
+// Level 2: per-page array of 4096 Trace* slots (one per byte), allocated on demand.
 // Full guest_eip is verified on lookup to handle L1 aliasing.
 struct TraceCache {
     static constexpr size_t L1_BITS = 15;                 // 32768 pages (128 MB)
     static constexpr size_t L1_SIZE = 1u << L1_BITS;
     static constexpr size_t L1_MASK = L1_SIZE - 1;
-    static constexpr size_t L2_SIZE = 2048;               // 4096 >> 1
+    // One slot per byte offset: traces may start at adjacent bytes (e.g.
+    // after one-byte instructions, or one instruction per trace), and a
+    // shared slot made them evict each other and be rebuilt over and over.
+    static constexpr size_t L2_SIZE = 4096;
 
     struct PageTable {
         Trace* slots[L2_SIZE] = {};
@@ -135,7 +138,7 @@ struct TraceCache {
 
     void insert(Trace* t) {
         size_t l1 = (t->guest_eip >> 12) & L1_MASK;
-        size_t l2 = (t->guest_eip & 0xFFF) >> 1;
+        size_t l2 = t->guest_eip & 0xFFF;
         if (!page_map[l1]) page_map[l1] = new PageTable{};
         page_map[l1]->slots[l2] = t;
     }
@@ -143,14 +146,14 @@ struct TraceCache {
     Trace* lookup(uint32_t eip) const {
         size_t l1 = (eip >> 12) & L1_MASK;
         if (!page_map[l1]) return nullptr;
-        Trace* t = page_map[l1]->slots[(eip & 0xFFF) >> 1];
+        Trace* t = page_map[l1]->slots[eip & 0xFFF];
         return (t && t->guest_eip == eip) ? t : nullptr;
     }
 
     void invalidate(uint32_t eip) {
         size_t l1 = (eip >> 12) & L1_MASK;
         if (!page_map[l1]) return;
-        size_t l2 = (eip & 0xFFF) >> 1;
+        size_t l2 = eip & 0xFFF;
         Trace* t = page_map[l1]->slots[l2];
         if (t && t->guest_eip == eip) {
             t->valid = false;
