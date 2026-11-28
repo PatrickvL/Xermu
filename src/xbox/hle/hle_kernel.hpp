@@ -590,6 +590,7 @@ struct XbeHeap {
     // User APCs queued per thread (FS base), delivered by alertable waits.
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
+    std::unordered_map<uint32_t, uint32_t> thread_fs;   // thread handle -> FS base
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
@@ -639,6 +640,7 @@ struct XbeHeap {
         objects.clear();
         file_objects.clear();
         apcs.clear();
+        thread_fs.clear();
         wait_deadline.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
@@ -1724,12 +1726,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_NtQueueApcThread: {
         // NTSTATUS NtQueueApcThread(HANDLE Thread, PPS_APC_ROUTINE ApcRoutine,
         //                           PVOID Arg1, PVOID Arg2, PVOID Arg3)
-        // User APCs are not delivered yet.
-        static int warned = 0;
-        if (warned++ < 4)
-            fprintf(stderr, "[hle] NtQueueApcThread(thread=0x%X routine=0x%08X): APCs not delivered\n",
-                    stack_arg(exec, 0), stack_arg(exec, 1));
-        exec.ctx.gp[GP_EAX] = 0;
+        // Runs ApcRoutine(Arg1, Arg2, Arg3) in that thread's next alertable wait.
+        uint32_t thread = stack_arg(exec, 0);
+        uint32_t fs = 0;
+        if (thread == 0xFFFFFFFEu) fs = exec.ctx.fs_base;             // NtCurrentThread()
+        else if (auto it = heap->thread_fs.find(thread); it != heap->thread_fs.end()) fs = it->second;
+        uint32_t status = 0xC0000008u;                                   // STATUS_INVALID_HANDLE
+        if (fs) {
+            heap->apcs[fs].push_back({stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4)});
+            heap->sync_progress = true;
+            status = 0;
+        }
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 5);
         return true;
     }

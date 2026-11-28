@@ -950,6 +950,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             slot.gp[GP_ESP] = esp;
             slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
             slot.handle  = t.handle;
+            sys.hle_heap.thread_fs[t.handle] = fs;
             slot.eflags  = 0x0000'0202u;
             slot.fs_base = fs;
             slot.alive   = true;
