@@ -151,6 +151,14 @@ struct ThreadSlot {
     uint32_t fs_base = 0;
     uint32_t handle  = 0;     // kernel thread handle (0 = main thread)
     bool     alive   = true;  // false = finished, can be removed
+    // x87/SSE state (FXSAVE image): FNINIT-like for a new thread.
+    alignas(16) uint8_t fpu[512] = {};
+    ThreadSlot() {
+        uint16_t fcw = 0x037F;
+        uint32_t mxcsr = 0x1F80;
+        memcpy(fpu + 0, &fcw, 2);
+        memcpy(fpu + 24, &mxcsr, 4);
+    }
 };
 
 struct XboxSystem {
@@ -194,6 +202,7 @@ struct XboxSystem {
         t.eip     = exec->ctx.eip;
         t.eflags  = exec->ctx.eflags;
         t.fs_base = exec->ctx.fs_base;
+        exec->save_fpu_state(t.fpu);
     }
 
     // Restore CPU context from the thread slot at `idx`.
@@ -204,6 +213,7 @@ struct XboxSystem {
         exec->ctx.eip     = t.eip;
         exec->ctx.eflags  = t.eflags;
         exec->ctx.fs_base = t.fs_base;
+        exec->load_fpu_state(t.fpu);
     }
 
     // Find the next alive thread after `from` (wraps around).
@@ -962,6 +972,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         main_t.eflags  = sys.exec->ctx.eflags;
         main_t.fs_base = sys.exec->ctx.fs_base;
         main_t.alive   = true;
+        sys.exec->save_fpu_state(main_t.fpu);
         sys.threads.push_back(main_t);
         sys.current_thread = 0;
     }
