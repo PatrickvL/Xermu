@@ -95,6 +95,21 @@ inline constexpr uint32_t kVecTrap       = 0x08;
 struct Core;
 using Handler = void (*)(Core&, uint32_t op);
 
+// The JIT (apu_dsp_jit.cpp): straight-line runs of data ALU instructions and
+// parallel moves compiled to host code, per core.
+struct JitShared;
+void jit_destroy(JitShared* j);
+// Owner of a core's compiled code.  A copy of a core compiles its own; a
+// core assigned over keeps its code buffer but drops every block (its P
+// memory may differ).
+struct JitHandle {
+    JitShared* p = nullptr;
+    JitHandle() = default;
+    JitHandle(const JitHandle&) {}
+    JitHandle& operator=(const JitHandle&);
+    ~JitHandle() { if (p) jit_destroy(p); }
+};
+
 struct Core {
     // Largest memories of the MCPX DSPs (the GP's); an instance may use less.
     static constexpr uint32_t kMaxX = 0x1800;
@@ -135,7 +150,28 @@ struct Core {
 
     const char* name = "DSP";
     uint32_t warn_budget = 64;      // diagnostics left before going quiet
+
+    JitHandle jit;                  // compiled code (null: interpreter only so far)
 };
+
+// The part of the JIT's state the inline code below touches.
+struct JitShared {
+    uint8_t  nojit[Core::kMaxP] = {};        // 1: no compiled block starts at this word
+    uint32_t inval_lo = ~0u, inval_hi = 0;   // P words written since the JIT last looked
+};
+
+inline JitHandle& JitHandle::operator=(const JitHandle&) {
+    if (p) { p->inval_lo = 0; p->inval_hi = Core::kMaxP - 1; }
+    return *this;
+}
+
+// A P-memory word changed: blocks over it are recompiled before they run.
+inline void jit_note_pwrite(Core& c, uint32_t a) {
+    if (JitShared* j = c.jit.p) {
+        if (a < j->inval_lo) j->inval_lo = a;
+        if (a > j->inval_hi) j->inval_hi = a;
+    }
+}
 
 // ============================== Helpers ====================================
 
@@ -213,6 +249,7 @@ inline void mem_write(Core& c, uint32_t space, uint32_t a, uint32_t v) {
     } else if (a < c.psize && a < Core::kMaxP) {
         c.pmem[a] = v;
         c.decoded[a] = nullptr;
+        jit_note_pwrite(c, a);
         return;
     }
     bad_access(c, space, a, "write");
@@ -1825,7 +1862,10 @@ inline void reset(Core& c) {
     c.halted = false;
 }
 
-inline void invalidate_decoded(Core& c) { memset(c.decoded, 0, sizeof(c.decoded)); }
+inline void invalidate_decoded(Core& c) {
+    memset(c.decoded, 0, sizeof(c.decoded));
+    if (c.jit.p) { jit_note_pwrite(c, 0); jit_note_pwrite(c, Core::kMaxP - 1); }
+}
 
 // Take the highest-priority pending exception.  A JSR at the vector makes it
 // a long interrupt (return address and SR stacked, handler entered); any
@@ -1854,6 +1894,27 @@ inline void service_exception(Core& c) {
         c.fast_irq_end = vec + 2;
         c.pc = vec;
     }
+}
+
+// After an instruction: the end of a DO loop, a fast interrupt's return, a
+// pending exception.
+inline void step_tail(Core& c) {
+    // The rare cases: in a DO loop, a fast interrupt, a pending exception.
+    if (DSP_LIKELY(((c.sr & kSrLF) | c.exc_pending | uint32_t(c.fast_irq)) == 0)) return;
+    if (c.sr & kSrLF) {
+        // End of a DO loop: the instruction at LA completed in sequence.
+        while ((c.sr & kSrLF) && !c.branched && c.pc == ((c.la + 1) & kMask24)) {
+            if (c.sr & kSrFV) { c.pc = c.ssh[c.sp & 0xF]; break; }
+            c.lc = (c.lc - 1) & kMask24;
+            if (c.lc != 0) { c.pc = c.ssh[c.sp & 0xF]; break; }
+            end_loop(c);
+        }
+    }
+    if (c.fast_irq && c.pc == c.fast_irq_end) {
+        c.fast_irq = false;
+        c.pc = c.fast_irq_ret;
+    }
+    if (c.exc_pending && !c.fast_irq) service_exception(c);
 }
 
 // Execute one instruction.
@@ -1887,27 +1948,31 @@ inline void step(Core& c) {
         h(c, op);
     }
     c.pc = c.npc & kMask24;
-    // The rare cases: in a DO loop, a fast interrupt, a pending exception.
-    if (DSP_LIKELY(((c.sr & kSrLF) | c.exc_pending | uint32_t(c.fast_irq)) == 0)) return;
-    if (c.sr & kSrLF) {
-        // End of a DO loop: the instruction at LA completed in sequence.
-        while ((c.sr & kSrLF) && !c.branched && c.pc == ((c.la + 1) & kMask24)) {
-            if (c.sr & kSrFV) { c.pc = c.ssh[c.sp & 0xF]; break; }
-            c.lc = (c.lc - 1) & kMask24;
-            if (c.lc != 0) { c.pc = c.ssh[c.sp & 0xF]; break; }
-            end_loop(c);
-        }
-    }
-    if (c.fast_irq && c.pc == c.fast_irq_end) {
-        c.fast_irq = false;
-        c.pc = c.fast_irq_ret;
-    }
-    if (c.exc_pending && !c.fast_irq) service_exception(c);
+    step_tail(c);
 }
 
 // Load a 24-bit word into P memory (host side), keeping the decode cache valid.
 inline void load_p(Core& c, uint32_t a, uint32_t v) {
-    if (a < c.psize) { c.pmem[a] = v & kMask24; c.decoded[a] = nullptr; }
+    if (a < c.psize) { c.pmem[a] = v & kMask24; c.decoded[a] = nullptr; jit_note_pwrite(c, a); }
+}
+
+// ============================== JIT interface ==============================
+
+// On unless XERMU_DSP_JIT=0 (and only on x86-64 hosts).
+bool jit_enabled();
+// The core's JIT, created on first use; null if it cannot be.
+JitShared* jit_attach(Core& c);
+// Run the compiled block at c.pc, if there is one that fits in `cycles_left`
+// cycles.  False when the interpreter must execute the next instruction
+// (no block, or the block stopped before an instruction it leaves to the
+// interpreter); true after a block ran to its end, step_tail included.
+// Callers check nojit[pc] first (the common "interpret" answer, inline).
+bool jit_run(Core& c, uint64_t cycles_left);
+
+// One block or one instruction (tests).
+inline void jit_step(Core& c, JitShared* j, uint64_t cycles_left = ~0ull >> 1) {
+    if (j && c.pc < Core::kMaxP && !j->nojit[c.pc] && jit_run(c, cycles_left)) return;
+    step(c);
 }
 
 } // namespace dsp56k
@@ -2187,7 +2252,13 @@ inline uint64_t mcpx_dsp_run(McpxDsp& d, uint64_t budget) {
     using namespace mcpx_dsp;
     dsp56k::Core& c = d.core;
     const uint64_t start = c.cycles;
+    dsp56k::JitShared* const jit = dsp56k::jit_enabled() ? dsp56k::jit_attach(c) : nullptr;
     while (!c.idle && !c.halted && c.cycles - start < budget) {
+        // Compiled blocks never write peripherals: none starts while the
+        // DMA status counts down per instruction.
+        if (jit && d.dma_busy == 0 && c.pc < dsp56k::Core::kMaxP && !jit->nojit[c.pc] &&
+            dsp56k::jit_run(c, budget - (c.cycles - start)))
+            continue;
         dsp56k::step(c);
         if (d.dma_busy && --d.dma_busy == 0)
             d.dma_control = (d.dma_control & ~kDmaRunning) | kDmaStopped;

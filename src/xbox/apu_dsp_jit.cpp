@@ -1,0 +1,1419 @@
+// MCPX APU DSP56300 JIT: straight-line runs of the frequent instructions
+// (data ALU operations with parallel moves) compiled to x86-64.
+//
+// A block starts at a P address and runs instructions in sequence until the
+// first one it leaves to the interpreter (control flow, loops, peripherals,
+// control registers, ...), at most kMaxWords words.  It is bit-exact with
+// the interpreter in apu_dsp.hpp: the same steps in the same order, the
+// flags, the limiter, rounding, scaling and the AGU's modulo /
+// reverse-carry modes.
+//
+// State stays in the Core; the block keeps SR in a host register.  Flags an
+// instruction sets that a later instruction of the block sets again before
+// any reads them are not computed (L and S, sticky, always are).
+//
+// Exits are precise.  A memory write whose address comes from an address
+// register is checked before its instruction changes anything: outside X:/Y:
+// RAM (peripherals, unmapped) the block stops there and the interpreter runs
+// that instruction.  So blocks never write peripherals, never start DMA, and
+// never write P memory.  Reads outside RAM call mem_read.
+//
+// Specialisation: a block is compiled for the scaling and rounding modes in
+// SR and for the class (linear or not) of each Mn it uses; a guard on entry
+// checks them and asks for a recompile when they differ.  Blocks are keyed
+// by start address; a P write anywhere in a block drops it.  A block running
+// over the end of the current DO loop (LA) is recompiled to end there, so
+// the interpreter's per-instruction loop check stays exact.
+//
+// Thread safety: each Core owns its JIT (code buffer, blocks); a core is run
+// by one thread at a time (the APU worker, or the CPU thread inline).
+#include "xbox/apu_dsp.hpp"
+
+#include <cstddef>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#if defined(__x86_64__) || defined(_M_X64)
+#define XERMU_DSP_JIT_X64 1
+#include "cpu/platform.hpp"
+#include "cpu/x64.hpp"
+#endif
+
+namespace xbox {
+namespace dsp56k {
+
+#if !XERMU_DSP_JIT_X64
+
+bool jit_enabled() { return false; }
+JitShared* jit_attach(Core&) { return nullptr; }
+bool jit_run(Core&, uint64_t) { return false; }
+void jit_destroy(JitShared* j) { delete j; }
+
+#else
+
+namespace {
+
+using x64::Gpr;
+using x64::Alu;
+using x64::Cond;
+
+constexpr uint32_t kMaxWords = 64;          // per block (instruction boundaries in a uint64_t)
+constexpr uint32_t kMaxRecompiles = 8;      // guard failures before a start is left to the interpreter
+constexpr size_t   kCodeBytes = 4u << 20;
+constexpr uint32_t kCCR = kSrC | kSrV | kSrZ | kSrN | kSrU | kSrE;   // flags with liveness (L, S: sticky)
+constexpr uint32_t kM24 = kMask24;
+
+#ifdef _WIN32
+constexpr Gpr kArg0 = x64::RCX, kArg1 = x64::RDX, kArg2 = x64::R8, kArg3 = x64::R9;
+#else
+constexpr Gpr kArg0 = x64::RDI, kArg1 = x64::RSI, kArg2 = x64::RDX, kArg3 = x64::RCX;
+#endif
+
+constexpr Gpr w32(Gpr g) { return Gpr{g.reg, false}; }
+constexpr Gpr w64(Gpr g) { return Gpr{g.reg, true}; }
+
+// Host registers: RBX = Core*, R12D = SR.  The move temporaries live in
+// callee-saved registers (they survive helper calls); the ALU uses RAX, RCX,
+// RDX, R8-R11.
+constexpr Gpr kSr = x64::R12d;
+constexpr Gpr kT[4] = {x64::EBP, x64::R13d, x64::R14d, x64::R15d};
+
+#define DSP_OFF(f) static_cast<int32_t>(offsetof(Core, f))
+
+// ---- Code assembly: a hot and a cold section, labels with rel32 fixups ----
+
+struct Asm {
+    std::vector<uint8_t> sec[2];
+    int  cur = 0;
+    bool dry = false;              // analysis pass: nothing is kept
+    struct Lbl { int sec = -1; uint32_t pos = 0; };
+    struct Fix { int sec; uint32_t at; int label; };
+    std::vector<Lbl> lbls;
+    std::vector<Fix> fixes;
+
+    void emit8(uint8_t v) { if (!dry) sec[cur].push_back(v); }
+    void emit32(uint32_t v) { for (int i = 0; i < 4; ++i) emit8(uint8_t(v >> (8 * i))); }
+    int  label() { lbls.push_back({}); return int(lbls.size()) - 1; }
+    void bind(int l) { if (!dry) lbls[l] = {cur, uint32_t(sec[cur].size())}; }
+    void ref(int l) {
+        if (!dry) fixes.push_back({cur, uint32_t(sec[cur].size()), l});
+        emit32(0);
+    }
+    void jcc(Cond c, int l) { emit8(0x0F); emit8(uint8_t(0x80 | uint8_t(c))); ref(l); }
+    void jmp(int l) { emit8(0xE9); ref(l); }
+    size_t size() const { return sec[0].size() + sec[1].size(); }
+    void reset(bool d) {
+        sec[0].clear(); sec[1].clear();
+        lbls.clear(); fixes.clear();
+        cur = 0; dry = d;
+    }
+    void finish(uint8_t* dst) const {
+        const uint32_t base1 = uint32_t(sec[0].size());
+        memcpy(dst, sec[0].data(), sec[0].size());
+        memcpy(dst + base1, sec[1].data(), sec[1].size());
+        for (const Fix& f : fixes) {
+            const Lbl& l = lbls[f.label];
+            const int64_t target = (l.sec ? base1 : 0) + l.pos;
+            const int64_t site = (f.sec ? base1 : 0) + f.at;
+            const int32_t rel = int32_t(target - (site + 4));
+            memcpy(dst + site, &rel, 4);
+        }
+    }
+};
+
+// ---- Encodings x64.hpp does not have ---------------------------------------
+
+namespace enc {
+using x64::detail::op_rr;
+using x64::detail::op_mem;
+using x64::detail::rex;
+
+inline bool byte_rex(Gpr r) { return r.code() >= 4 && r.code() < 8; }   // SPL..DIL, not AH..BH
+
+inline void op2(Asm& s, bool w, uint8_t op, uint8_t reg, uint8_t rm, bool force = false) {
+    rex(s, w, reg, 0, rm, force);
+    s.emit8(0x0F);
+    s.emit8(op);
+    s.emit8(uint8_t(0xC0 | ((reg & 7) << 3) | (rm & 7)));
+}
+inline void shift(Asm& s, Gpr r, uint8_t ext, unsigned n) {
+    if (n == 0) return;
+    op_rr(s, r.wide, 0xC1, ext, r.code());
+    s.emit8(uint8_t(n));
+}
+inline void shl(Asm& s, Gpr r, unsigned n) { shift(s, r, 4, n); }
+inline void shr(Asm& s, Gpr r, unsigned n) { shift(s, r, 5, n); }
+inline void sar(Asm& s, Gpr r, unsigned n) { shift(s, r, 7, n); }
+inline void imul(Asm& s, Gpr d, Gpr r) { op2(s, d.wide, 0xAF, d.code(), r.code()); }
+inline void setcc(Asm& s, Cond c, Gpr r8) { op2(s, false, uint8_t(0x90 | uint8_t(c)), 0, r8.code(), byte_rex(r8)); }
+inline void movzx8(Asm& s, Gpr d, Gpr r8) { op2(s, false, 0xB6, d.code(), r8.code(), byte_rex(r8)); }
+inline void cmov(Asm& s, Cond c, Gpr d, Gpr r) { op2(s, d.wide, uint8_t(0x40 | uint8_t(c)), d.code(), r.code()); }
+inline void movsxd(Asm& s, Gpr d, Gpr r) { op_rr(s, true, 0x63, d.code(), r.code()); }
+inline void neg(Asm& s, Gpr r) { op_rr(s, r.wide, 0xF7, 3, r.code()); }
+inline void not_(Asm& s, Gpr r) { op_rr(s, r.wide, 0xF7, 2, r.code()); }
+inline void alu_rm(Asm& s, Alu op, Gpr d, const x64::Mem& m) { op_mem(s, d.wide, uint8_t(uint8_t(op) * 8 + 3), d.code(), m); }
+inline void add_m64(Asm& s, const x64::Mem& m, int32_t imm) { op_mem(s, true, 0x81, 0, m); s.emit32(uint32_t(imm)); }
+inline void mov_m64(Asm& s, const x64::Mem& m, int32_t imm) { op_mem(s, true, 0xC7, 0, m); s.emit32(uint32_t(imm)); }
+inline void bt(Asm& s, Gpr r, uint8_t bit) {
+    rex(s, r.wide, 0, 0, r.code());
+    s.emit8(0x0F); s.emit8(0xBA);
+    s.emit8(uint8_t(0xC0 | (4 << 3) | (r.code() & 7)));
+    s.emit8(bit);
+}
+} // namespace enc
+
+// ---- Helpers the compiled code calls ----------------------------------------
+
+uint32_t h_mem_read(Core* c, uint32_t space, uint32_t a) { return mem_read(*c, space, a); }
+uint32_t h_agu(const Core* c, uint32_t i, uint32_t rv, int32_t off) { return agu_add_mod(*c, i, rv, off); }
+
+// ---- Blocks -------------------------------------------------------------------
+
+using BlockFn = uint32_t (*)(Core*);
+enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2 };
+
+struct Block {
+    BlockFn  fn = nullptr;
+    uint32_t end = 0;                  // first word after the block
+    uint32_t cycles_before_last = 0;   // cycles of all but the last instruction
+    uint64_t bounds = 0;               // bit k: an instruction starts at start + k (0 < k < length)
+};
+
+struct JitCache : JitShared {
+    Block    blocks[Core::kMaxP];
+    uint8_t  cap[Core::kMaxP];         // block length limit per start (words); 0 = kMaxWords
+    uint8_t  fails[Core::kMaxP];       // guard failures per start
+    uint8_t* code = nullptr;
+    size_t   code_used = 0;
+    bool     code_failed = false;
+    Asm      as;
+    // XERMU_DSP_JIT_STATS=1: counts, printed when the core goes away.
+    struct Stats {
+        uint64_t runs = 0, ins = 0, side = 0, guard = 0, compiles = 0, bytes = 0;
+        uint64_t ends[Core::kMaxP] = {};   // block runs ending (or stopping) before this word
+    };
+    Stats*   stats = nullptr;
+    const Core* stats_core = nullptr;
+};
+
+bool stats_wanted() {
+    static const bool on = std::getenv("XERMU_DSP_JIT_STATS") != nullptr;
+    return on;
+}
+
+// ---- The code generator --------------------------------------------------------
+
+// Instruction properties found by the analysis pass.
+struct InsInfo {
+    uint32_t pc, words, cycles, fw, fr;
+    bool exit_capable;
+};
+
+struct Gen {
+    Asm& a;
+    const Core& c;
+    int msb = 47;
+    bool rm = false;
+    uint32_t xlim = 0, ylim = 0;
+
+    // per instruction
+    uint32_t pc = 0, op = 0;
+    uint32_t words = 1, cycles = 1;
+    uint32_t fw = 0, fr = 0;           // CCR flags written / read
+    uint32_t live = kCCR;              // flags live after the instruction
+    bool exit_capable = false;
+    int side_exit = -1;
+    // per block
+    uint8_t agu_used = 0;              // Mn whose class the code depends on
+    bool mode_used = false;            // the code depends on S1:S0 / RM
+
+    Gen(Asm& as, const Core& core) : a(as), c(core) {
+        msb = scale_msb(core);
+        rm = (core.sr & kSrRM) != 0;
+        xlim = std::min(core.xsize, Core::kMaxX);
+        ylim = std::min(core.ysize, Core::kMaxY);
+    }
+
+    void begin(uint32_t at) {
+        pc = at;
+        op = pword(at);
+        words = 1; cycles = 1;
+        fw = fr = 0;
+        exit_capable = false;
+        side_exit = -1;
+        live = kCCR;
+    }
+
+    uint32_t pword(uint32_t at) const { return at < c.psize ? c.pmem[at] : 0; }
+    uint32_t lim(uint32_t space) const { return space == kSpaceX ? xlim : ylim; }
+    static int32_t moff(uint32_t space) { return space == kSpaceX ? DSP_OFF(xmem) : DSP_OFF(ymem); }
+    bool linear(uint32_t i) const { return (c.m[i] & 0xFFFF) == 0xFFFF; }
+
+    static x64::Mem core(int32_t off) { return x64::mem(x64::RBX, off); }
+    static x64::Mem xy(uint32_t k) { return core(DSP_OFF(xy) + int32_t(4 * k)); }
+    static x64::Mem acc(uint32_t d) { return core(DSP_OFF(acc) + int32_t(8 * d)); }
+    static x64::Mem rreg(uint32_t i) { return core(DSP_OFF(r) + int32_t(4 * i)); }
+    static x64::Mem nreg(uint32_t i) { return core(DSP_OFF(n) + int32_t(4 * i)); }
+
+    void call(const void* fn) {
+        x64::movabs(a, x64::RAX, reinterpret_cast<uint64_t>(fn));
+        x64::call(a, x64::RAX);
+    }
+
+    // ---- Flags ------------------------------------------------------------
+
+    // flags_arith: result in RAX (sign-extended 56-bit), carry 0/1 in EDX
+    // when `has_c`, overflow 0/1 in R8D when `has_v`.  `def`: the flags the
+    // operation sets (V cleared when it cannot overflow).
+    void flags_arith(uint32_t def, bool has_c, bool has_v) {
+        fw |= def;
+        if (def & (kSrE | kSrU)) mode_used = true;
+        const uint32_t m = def & live;
+        if (has_v) {                                   // L |= V
+            x64::mov(a, x64::ECX, x64::R8d);
+            enc::shl(a, x64::ECX, 6);
+            x64::or_(a, kSr, x64::ECX);
+        }
+        if (!m) return;
+        x64::alu(a, Alu::and_, kSr, int32_t(~m));
+        if ((m & kSrC) && has_c) x64::or_(a, kSr, x64::EDX);
+        if ((m & kSrV) && has_v) {
+            x64::alu(a, Alu::add, x64::R8d, x64::R8d);
+            x64::or_(a, kSr, x64::R8d);
+        }
+        if (m & (kSrN | kSrZ)) {
+            x64::test(a, x64::RAX, x64::RAX);
+            if (m & kSrN) enc::setcc(a, Cond::s, x64::ECX);
+            if (m & kSrZ) enc::setcc(a, Cond::e, x64::EDX);
+            if (m & kSrN) {
+                enc::movzx8(a, x64::ECX, x64::ECX);
+                enc::shl(a, x64::ECX, 3);
+                x64::or_(a, kSr, x64::ECX);
+            }
+            if (m & kSrZ) {
+                enc::movzx8(a, x64::EDX, x64::EDX);
+                enc::shl(a, x64::EDX, 2);
+                x64::or_(a, kSr, x64::EDX);
+            }
+        }
+        if (m & kSrE) {                                // bits above the MSB not all equal
+            x64::mov(a, x64::RCX, x64::RAX);
+            enc::sar(a, x64::RCX, unsigned(msb));
+            x64::alu(a, Alu::add, x64::RCX, 1);
+            x64::cmp(a, x64::RCX, 1);
+            enc::setcc(a, Cond::a, x64::ECX);
+            enc::movzx8(a, x64::ECX, x64::ECX);
+            enc::shl(a, x64::ECX, 5);
+            x64::or_(a, kSr, x64::ECX);
+        }
+        if (m & kSrU) {                                // MSB and the bit below it equal
+            x64::mov(a, x64::RCX, x64::RAX);
+            enc::shr(a, x64::RCX, unsigned(msb - 1));
+            x64::alu(a, Alu::add, x64::ECX, 1);
+            x64::and_(a, x64::ECX, 2);
+            x64::alu(a, Alu::xor_, x64::ECX, 2);
+            enc::shl(a, x64::ECX, 3);
+            x64::or_(a, kSr, x64::ECX);
+        }
+    }
+
+    // flags_logic: the 24-bit result in ECX; carry 0/1 in EDX when `has_c`.
+    void flags_logic(bool has_c) {
+        const uint32_t def = kSrN | kSrZ | kSrV | (has_c ? kSrC : 0u);
+        fw |= def;
+        const uint32_t m = def & live;
+        if (!m) return;
+        x64::alu(a, Alu::and_, kSr, int32_t(~m));
+        if (m & kSrC) x64::or_(a, kSr, x64::EDX);
+        if (m & kSrN) {
+            x64::mov(a, x64::EAX, x64::ECX);
+            enc::shr(a, x64::EAX, 20);
+            x64::and_(a, x64::EAX, int32_t(kSrN));
+            x64::or_(a, kSr, x64::EAX);
+        }
+        if (m & kSrZ) {
+            x64::test(a, x64::ECX, x64::ECX);
+            enc::setcc(a, Cond::e, x64::EAX);
+            enc::movzx8(a, x64::EAX, x64::EAX);
+            enc::shl(a, x64::EAX, 2);
+            x64::or_(a, kSr, x64::EAX);
+        }
+    }
+
+    // ---- Accumulator pieces -----------------------------------------------
+
+    // dst = hi24(xy[k]) << 8 (S in the shifted domain: bit 55 at bit 63).
+    void xy_shifted(Gpr dst, uint32_t k) {
+        x64::mov(a, w32(dst), xy(k));
+        enc::shl(a, w64(dst), 40);
+        enc::sar(a, w64(dst), 8);
+    }
+    // dst = sx48(xy[hi]:xy[lo]) << 8.
+    void pair_shifted(Gpr dst, uint32_t hi, uint32_t lo) {
+        xy_shifted(dst, hi);
+        x64::mov(a, x64::R9d, xy(lo));
+        enc::shl(a, x64::R9, 8);
+        x64::or_(a, w64(dst), x64::R9);
+    }
+    void acc_shifted(Gpr dst, uint32_t d) {
+        x64::mov(a, w64(dst), acc(d));
+        enc::shl(a, w64(dst), 8);
+    }
+    // r = r < 0 ? -r : r, in the shifted domain (wraps like sx56(-x)).
+    void abs_shifted(Gpr r) {
+        x64::mov(a, x64::R10, w64(r));
+        enc::neg(a, x64::R10);
+        x64::test(a, w64(r), w64(r));
+        enc::cmov(a, Cond::s, w64(r), x64::R10);
+    }
+    // RAX (the accumulator) with A1/B1 replaced by ECX (24 bits); stored to acc(d).
+    void store_acc1(uint32_t d) {
+        x64::movabs(a, x64::R10, ~(uint64_t(kM24) << 24));
+        x64::alu(a, Alu::and_, x64::RAX, x64::R10);
+        x64::mov(a, x64::R11d, x64::ECX);
+        enc::shl(a, x64::R11, 24);
+        x64::or_(a, x64::RAX, x64::R11);
+        x64::mov(a, acc(d), x64::RAX);
+    }
+    // ECX = A1/B1 of acc(d); RAX = the accumulator.
+    void load_acc1(uint32_t d) {
+        x64::mov(a, x64::RAX, acc(d));
+        x64::mov(a, x64::RCX, x64::RAX);
+        enc::shr(a, x64::RCX, 24);
+        x64::and_(a, x64::ECX, int32_t(kM24));
+    }
+
+    // RAX op= RCX (shifted domain), then the arithmetic flags; stores to
+    // acc(d) unless `cmp`.
+    void arith(Alu op, uint32_t d, bool cmp) {
+        x64::alu(a, op, x64::RAX, x64::RCX);
+        finish_arith(d, cmp, kSrC | kSrV | kSrN | kSrZ | kSrE | kSrU);
+    }
+    // Host flags of the shifted add/sub in CF/OF; RAX shifted.
+    void finish_arith(uint32_t d, bool cmp, uint32_t def) {
+        const bool want_c = (def & kSrC) && (live & kSrC);
+        if (want_c) enc::setcc(a, Cond::b, x64::EDX);
+        enc::setcc(a, Cond::o, x64::R8d);
+        if (want_c) enc::movzx8(a, x64::EDX, x64::EDX);
+        enc::movzx8(a, x64::R8d, x64::R8d);
+        enc::sar(a, x64::RAX, 8);
+        if (!cmp) x64::mov(a, acc(d), x64::RAX);
+        flags_arith(def, want_c, true);
+    }
+
+    // Round RAX (shifted domain) to the MSP; overflow 0/1 in R9D.
+    void rnd_shifted() {
+        mode_used = true;
+        const unsigned pos = unsigned(msb - 24) + 8;          // half-LSB bit, shifted
+        const uint64_t half = 1ull << pos, below = (half << 1) - 1;
+        if (!rm) {                                            // convergent: a tie rounds to even
+            x64::mov(a, x64::RDX, x64::RAX);
+            x64::movabs(a, x64::R10, below);
+            x64::alu(a, Alu::and_, x64::RDX, x64::R10);
+            x64::movabs(a, x64::R11, half);
+            x64::alu(a, Alu::cmp, x64::RDX, x64::R11);
+            enc::setcc(a, Cond::e, x64::R10d);
+        } else {
+            x64::movabs(a, x64::R11, half);
+        }
+        x64::alu(a, Alu::add, x64::RAX, x64::R11);
+        enc::setcc(a, Cond::o, x64::R9d);
+        enc::movzx8(a, x64::R9d, x64::R9d);
+        if (!rm) {
+            enc::movzx8(a, x64::R10d, x64::R10d);
+            enc::shl(a, x64::R10, pos + 1);
+            enc::not_(a, x64::R10);
+            x64::alu(a, Alu::and_, x64::RAX, x64::R10);
+        }
+        x64::movabs(a, x64::R10, ~below);
+        x64::alu(a, Alu::and_, x64::RAX, x64::R10);
+    }
+
+    // ---- The data ALU (parallel instructions) -----------------------------
+
+    static bool alu_ok(uint32_t b) { return !((b & 0xF7) == 0x04); }   // 0x04/0x0C undefined
+
+    void alu_mul(uint32_t b) {
+        static constexpr uint8_t kQ[8][2] = {
+            {0, 0}, {2, 2}, {1, 0}, {3, 2}, {0, 3}, {2, 0}, {1, 2}, {3, 1}};
+        const uint32_t q = (b >> 4) & 7, d = (b >> 3) & 1;
+        x64::mov(a, x64::EAX, xy(kQ[q][0]));
+        enc::shl(a, x64::EAX, 8);
+        enc::movsxd(a, x64::RAX, x64::EAX);                   // sx24 * 256
+        x64::mov(a, x64::ECX, xy(kQ[q][1]));
+        enc::shl(a, x64::ECX, 8);
+        enc::sar(a, x64::ECX, 8);
+        enc::movsxd(a, x64::RCX, x64::ECX);
+        enc::imul(a, x64::RAX, x64::RCX);
+        x64::alu(a, Alu::add, x64::RAX, x64::RAX);            // product << 8
+        if (b & 4) enc::neg(a, x64::RAX);
+        bool has_v = false;
+        if (b & 2) {                                          // MAC
+            acc_shifted(x64::RDX, d);
+            x64::alu(a, Alu::add, x64::RAX, x64::RDX);
+            enc::setcc(a, Cond::o, x64::R8d);
+            enc::movzx8(a, x64::R8d, x64::R8d);
+            has_v = true;
+        }
+        if (b & 1) {                                          // ...R
+            rnd_shifted();
+            if (has_v) x64::or_(a, x64::R8d, x64::R9d);
+            else x64::mov(a, x64::R8d, x64::R9d);
+            has_v = true;
+        }
+        enc::sar(a, x64::RAX, 8);
+        x64::mov(a, acc(d), x64::RAX);
+        flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, has_v);
+    }
+
+    void alu(uint32_t b) {
+        b &= 0xFF;
+        if (b & 0x80) { alu_mul(b); return; }
+        const uint32_t jjj = (b >> 4) & 7, d = (b >> 3) & 1, o = b & 7;
+        constexpr uint32_t kAll = kSrC | kSrV | kSrN | kSrZ | kSrE | kSrU;
+
+        if (jjj >= 4) {                                       // source x0, y0, x1, y1
+            static constexpr uint8_t kSrc[4] = {0, 2, 1, 3};
+            const uint32_t k = kSrc[jjj - 4];
+            switch (o) {
+            case 0: case 4: case 5:                           // ADD / SUB / CMP
+                acc_shifted(x64::RAX, d);
+                xy_shifted(x64::RCX, k);
+                arith(o == 0 ? Alu::add : Alu::sub, d, o == 5);
+                break;
+            case 1:                                           // TFR
+                x64::mov(a, x64::EAX, xy(k));
+                enc::shl(a, x64::RAX, 40);
+                enc::sar(a, x64::RAX, 16);
+                x64::mov(a, acc(d), x64::RAX);
+                break;
+            case 2: case 3: case 6: {                         // OR / EOR / AND
+                load_acc1(d);
+                enc::alu_rm(a, o == 2 ? Alu::or_ : o == 3 ? Alu::xor_ : Alu::and_, x64::ECX, xy(k));
+                store_acc1(d);
+                flags_logic(false);
+                break;
+            }
+            default:                                          // CMPM
+                acc_shifted(x64::RAX, d);
+                abs_shifted(x64::RAX);
+                xy_shifted(x64::RCX, k);
+                abs_shifted(x64::RCX);
+                arith(Alu::sub, d, true);
+                break;
+            }
+            return;
+        }
+        const uint32_t e = d ^ 1;
+        switch (jjj) {
+        case 0:
+            switch (o) {
+            case 0: break;                                    // MOVE
+            case 1:                                           // TFR
+                x64::mov(a, x64::RAX, acc(e));
+                x64::mov(a, acc(d), x64::RAX);
+                break;
+            case 2: case 6:                                   // ADDR / SUBR
+                x64::mov(a, x64::RAX, acc(d));
+                enc::sar(a, x64::RAX, 1);
+                enc::shl(a, x64::RAX, 8);
+                acc_shifted(x64::RCX, e);
+                arith(o == 2 ? Alu::add : Alu::sub, d, false);
+                break;
+            case 3:                                           // TST
+                x64::mov(a, x64::RAX, acc(d));
+                flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, false);
+                break;
+            case 5:                                           // CMP
+                acc_shifted(x64::RAX, d);
+                acc_shifted(x64::RCX, e);
+                arith(Alu::sub, d, true);
+                break;
+            default:                                          // CMPM (o == 7)
+                acc_shifted(x64::RAX, d);
+                abs_shifted(x64::RAX);
+                acc_shifted(x64::RCX, e);
+                abs_shifted(x64::RCX);
+                arith(Alu::sub, d, true);
+                break;
+            }
+            return;
+        case 1:
+            switch (o) {
+            case 0: case 4:                                   // ADD / SUB
+                acc_shifted(x64::RAX, d);
+                acc_shifted(x64::RCX, e);
+                arith(o == 0 ? Alu::add : Alu::sub, d, false);
+                break;
+            case 1:                                           // RND
+                acc_shifted(x64::RAX, d);
+                rnd_shifted();
+                x64::mov(a, x64::R8d, x64::R9d);
+                enc::sar(a, x64::RAX, 8);
+                x64::mov(a, acc(d), x64::RAX);
+                flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, true);
+                break;
+            case 2: case 6: {                                 // ADDL / SUBL
+                acc_shifted(x64::RAX, d);
+                x64::alu(a, Alu::add, x64::RAX, x64::RAX);    // D << 1; OF: bit 55 != bit 54
+                enc::setcc(a, Cond::o, x64::R9d);
+                acc_shifted(x64::RCX, e);
+                x64::alu(a, o == 2 ? Alu::add : Alu::sub, x64::RAX, x64::RCX);
+                const bool want_c = live & kSrC;
+                if (want_c) enc::setcc(a, Cond::b, x64::EDX);
+                enc::setcc(a, Cond::o, x64::R8d);
+                if (want_c) enc::movzx8(a, x64::EDX, x64::EDX);
+                enc::movzx8(a, x64::R8d, x64::R8d);
+                enc::movzx8(a, x64::R9d, x64::R9d);
+                x64::or_(a, x64::R8d, x64::R9d);
+                enc::sar(a, x64::RAX, 8);
+                x64::mov(a, acc(d), x64::RAX);
+                flags_arith(kAll, want_c, true);
+                break;
+            }
+            case 3: {                                         // CLR
+                enc::mov_m64(a, acc(d), 0);
+                const uint32_t def = kSrE | kSrN | kSrV | kSrU | kSrZ;
+                fw |= def;
+                const uint32_t m = def & live;
+                if (m) {
+                    x64::alu(a, Alu::and_, kSr, int32_t(~m));
+                    if (m & (kSrU | kSrZ)) x64::alu(a, Alu::or_, kSr, int32_t(m & (kSrU | kSrZ)));
+                }
+                break;
+            }
+            case 5: {                                         // MAXM A,B (d = 0) / MAX A,B (d = 1)
+                x64::mov(a, x64::R8, acc(0));
+                x64::mov(a, x64::R9, acc(1));
+                x64::mov(a, x64::RAX, x64::R8);
+                x64::mov(a, x64::RCX, x64::R9);
+                if (!d) {
+                    for (Gpr r : {x64::RAX, x64::RCX}) {
+                        x64::mov(a, x64::R10, r);
+                        enc::neg(a, x64::R10);
+                        enc::shl(a, x64::R10, 8);
+                        enc::sar(a, x64::R10, 8);
+                        x64::test(a, r, r);
+                        enc::cmov(a, Cond::s, r, x64::R10);
+                    }
+                }
+                x64::alu(a, Alu::sub, x64::RCX, x64::RAX);    // mb - ma <= 0: B = A
+                enc::setcc(a, Cond::le, x64::EDX);
+                enc::cmov(a, Cond::le, x64::R9, x64::R8);
+                x64::mov(a, acc(1), x64::R9);
+                fw |= kSrC;
+                if (live & kSrC) {
+                    enc::movzx8(a, x64::EDX, x64::EDX);
+                    x64::alu(a, Alu::and_, kSr, int32_t(~kSrC));
+                    x64::or_(a, kSr, x64::EDX);
+                }
+                break;
+            }
+            default:                                          // NOT
+                load_acc1(d);
+                x64::alu(a, Alu::xor_, x64::ECX, int32_t(kM24));
+                store_acc1(d);
+                flags_logic(false);
+                break;
+            }
+            return;
+        default: {                                            // 2: X (x1:x0), 3: Y (y1:y0)
+            const uint32_t hi = jjj == 2 ? 1 : 3, lo = jjj == 2 ? 0 : 2;
+            switch (o) {
+            case 0: case 4:                                   // ADD / SUB
+                acc_shifted(x64::RAX, d);
+                pair_shifted(x64::RCX, hi, lo);
+                arith(o == 0 ? Alu::add : Alu::sub, d, false);
+                break;
+            case 1: case 5:                                   // ADC / SBC
+                fr |= kSrC;
+                acc_shifted(x64::RAX, d);
+                pair_shifted(x64::RCX, hi, lo);
+                // Carry in at bit 8: S's low byte all ones when C, then ADC/SBB.
+                x64::mov(a, x64::EDX, kSr);
+                x64::and_(a, x64::EDX, 1);
+                enc::neg(a, x64::EDX);
+                enc::movzx8(a, x64::EDX, x64::EDX);
+                x64::or_(a, x64::RCX, x64::RDX);
+                enc::bt(a, kSr, 0);
+                arith(o == 1 ? Alu::adc : Alu::sbb, d, false);
+                break;
+            case 2:
+                if (jjj == 2) {                               // ASR
+                    x64::mov(a, x64::RAX, acc(d));
+                    x64::mov(a, x64::EDX, x64::EAX);
+                    x64::and_(a, x64::EDX, 1);
+                    enc::sar(a, x64::RAX, 1);
+                    x64::mov(a, acc(d), x64::RAX);
+                    const bool want_c = true;
+                    flags_arith(kAll, want_c, false);
+                } else {                                      // ASL
+                    acc_shifted(x64::RAX, d);
+                    x64::alu(a, Alu::add, x64::RAX, x64::RAX);
+                    finish_arith(d, false, kAll);
+                }
+                break;
+            case 3:                                           // LSR / LSL
+                load_acc1(d);
+                x64::mov(a, x64::EDX, x64::ECX);
+                if (jjj == 2) {
+                    x64::and_(a, x64::EDX, 1);
+                    enc::shr(a, x64::ECX, 1);
+                } else {
+                    enc::shr(a, x64::EDX, 23);
+                    x64::alu(a, Alu::add, x64::ECX, x64::ECX);
+                    x64::and_(a, x64::ECX, int32_t(kM24));
+                }
+                store_acc1(d);
+                flags_logic(true);
+                break;
+            case 6:                                           // ABS / NEG
+                acc_shifted(x64::RAX, d);
+                x64::mov(a, x64::RDX, x64::RAX);
+                enc::neg(a, x64::RDX);
+                enc::setcc(a, Cond::o, x64::R8d);
+                enc::movzx8(a, x64::R8d, x64::R8d);
+                if (jjj == 2) {
+                    x64::test(a, x64::RAX, x64::RAX);
+                    enc::cmov(a, Cond::s, x64::RAX, x64::RDX);
+                } else {
+                    x64::mov(a, x64::RAX, x64::RDX);
+                }
+                enc::sar(a, x64::RAX, 8);
+                x64::mov(a, acc(d), x64::RAX);
+                flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, true);
+                break;
+            default:                                          // ROR / ROL
+                fr |= kSrC;
+                load_acc1(d);
+                x64::mov(a, x64::EDX, x64::ECX);
+                x64::mov(a, x64::R9d, kSr);
+                x64::and_(a, x64::R9d, 1);
+                if (jjj == 2) {
+                    x64::and_(a, x64::EDX, 1);
+                    enc::shr(a, x64::ECX, 1);
+                    enc::shl(a, x64::R9d, 23);
+                    x64::or_(a, x64::ECX, x64::R9d);
+                } else {
+                    enc::shr(a, x64::EDX, 23);
+                    x64::alu(a, Alu::add, x64::ECX, x64::ECX);
+                    x64::or_(a, x64::ECX, x64::R9d);
+                    x64::and_(a, x64::ECX, int32_t(kM24));
+                }
+                store_acc1(d);
+                flags_logic(true);
+                break;
+            }
+            return;
+        }
+        }
+    }
+
+    // ---- Registers as move sources and destinations ---------------------------
+
+    static bool reg_ok(uint32_t id) { return id >= kRegX0 && id < kRegR0 + 16; }   // x0..b, r0-r7, n0-n7
+
+    // read_acc24 into tv: the limiter (L), the scaling bit (S).
+    void read_acc24(uint32_t i, Gpr tv) {
+        mode_used = true;
+        x64::mov(a, x64::RAX, acc(i));
+        x64::mov(a, x64::RCX, x64::RAX);                      // S: bits msb-1, msb-2 differ
+        enc::shr(a, x64::RCX, unsigned(msb - 2));
+        x64::alu(a, Alu::add, x64::ECX, 1);
+        x64::and_(a, x64::ECX, 2);
+        enc::shl(a, x64::ECX, 6);
+        x64::or_(a, kSr, x64::ECX);
+        if (msb == 48) enc::sar(a, x64::RAX, 1);
+        else if (msb == 46) x64::alu(a, Alu::add, x64::RAX, x64::RAX);
+        x64::mov(a, x64::RCX, x64::RAX);
+        enc::sar(a, x64::RCX, 47);
+        x64::alu(a, Alu::add, x64::RCX, 1);
+        x64::cmp(a, x64::RCX, 1);
+        const int cold = a.label(), back = a.label();
+        a.jcc(Cond::a, cold);
+        enc::shr(a, x64::RAX, 24);
+        x64::and_(a, x64::EAX, int32_t(kM24));
+        x64::mov(a, tv, x64::EAX);
+        a.bind(back);
+        a.cur = 1;                                            // limited: $800000 / $7FFFFF
+        a.bind(cold);
+        x64::alu(a, Alu::or_, kSr, int32_t(kSrL));
+        x64::mov(a, x64::RAX, acc(i));
+        enc::sar(a, x64::RAX, 63);
+        x64::and_(a, x64::EAX, int32_t(kM24));
+        x64::alu(a, Alu::xor_, x64::EAX, 0x7FFFFF);
+        x64::mov(a, tv, x64::EAX);
+        a.jmp(back);
+        a.cur = 0;
+    }
+
+    // read_acc48 into hi/lo (L moves of A/B).
+    void read_acc48(uint32_t i, Gpr hi, Gpr lo) {
+        mode_used = true;
+        x64::mov(a, x64::RAX, acc(i));
+        x64::mov(a, x64::RCX, x64::RAX);
+        enc::shr(a, x64::RCX, unsigned(msb - 2));
+        x64::alu(a, Alu::add, x64::ECX, 1);
+        x64::and_(a, x64::ECX, 2);
+        enc::shl(a, x64::ECX, 6);
+        x64::or_(a, kSr, x64::ECX);
+        if (msb == 48) enc::sar(a, x64::RAX, 1);
+        else if (msb == 46) x64::alu(a, Alu::add, x64::RAX, x64::RAX);
+        x64::mov(a, x64::RCX, x64::RAX);
+        enc::sar(a, x64::RCX, 47);
+        x64::alu(a, Alu::add, x64::RCX, 1);
+        x64::cmp(a, x64::RCX, 1);
+        const int cold = a.label(), back = a.label();
+        a.jcc(Cond::a, cold);
+        x64::mov(a, lo, x64::EAX);
+        x64::and_(a, lo, int32_t(kM24));
+        enc::shr(a, x64::RAX, 24);
+        x64::and_(a, x64::EAX, int32_t(kM24));
+        x64::mov(a, hi, x64::EAX);
+        a.bind(back);
+        a.cur = 1;                                            // $800000:000000 / $7FFFFF:FFFFFF
+        a.bind(cold);
+        x64::alu(a, Alu::or_, kSr, int32_t(kSrL));
+        x64::mov(a, x64::RAX, acc(i));
+        enc::sar(a, x64::RAX, 63);                            // -1 / 0
+        x64::mov(a, lo, x64::EAX);
+        enc::not_(a, lo);
+        x64::and_(a, lo, int32_t(kM24));                      // 000000 / FFFFFF
+        x64::and_(a, x64::EAX, int32_t(kM24));
+        x64::alu(a, Alu::xor_, x64::EAX, 0x7FFFFF);
+        x64::mov(a, hi, x64::EAX);
+        a.jmp(back);
+        a.cur = 0;
+    }
+
+    void reg_read(uint32_t id, Gpr tv) {
+        if (id >= kRegX0 && id <= kRegY1) { x64::mov(a, tv, xy(id - kRegX0)); return; }
+        switch (id) {
+        case kRegA0: case kRegB0:
+            x64::mov(a, tv, acc(id - kRegA0));
+            x64::and_(a, tv, int32_t(kM24));
+            return;
+        case kRegA1: case kRegB1:
+            x64::mov(a, x64::RAX, acc(id - kRegA1));
+            enc::shr(a, x64::RAX, 24);
+            x64::and_(a, x64::EAX, int32_t(kM24));
+            x64::mov(a, tv, x64::EAX);
+            return;
+        case kRegA2: case kRegB2:
+            x64::mov(a, x64::RAX, acc(id - kRegA2));
+            enc::sar(a, x64::RAX, 48);
+            x64::and_(a, x64::EAX, int32_t(kM24));
+            x64::mov(a, tv, x64::EAX);
+            return;
+        case kRegA: case kRegB:
+            read_acc24(id - kRegA, tv);
+            return;
+        default:                                              // r0-r7, n0-n7 (destinations mask)
+            x64::mov(a, tv, core((id < kRegN0 ? DSP_OFF(r) : DSP_OFF(n)) + int32_t(4 * (id & 7))));
+            x64::and_(a, tv, int32_t(kM24));
+            return;
+        }
+    }
+
+    // tv: a 24-bit value.
+    void reg_write(uint32_t id, Gpr tv) {
+        if (id >= kRegX0 && id <= kRegY1) { x64::mov(a, xy(id - kRegX0), tv); return; }
+        switch (id) {
+        case kRegA0: case kRegB0:                             // bits 23:0
+            x64::mov(a, x64::EAX, acc(id - kRegA0));
+            x64::and_(a, x64::EAX, int32_t(0xFF000000u));
+            x64::or_(a, x64::EAX, tv);
+            x64::mov(a, acc(id - kRegA0), x64::EAX);
+            return;
+        case kRegA1: case kRegB1:
+            x64::mov(a, x64::RAX, acc(id - kRegA1));
+            x64::mov(a, x64::ECX, tv);
+            store_acc1(id - kRegA1);
+            return;
+        case kRegA2: case kRegB2:                             // bits 55:48 from the low byte, sign-extended
+            x64::mov(a, x64::RAX, acc(id - kRegA2));
+            enc::shl(a, x64::RAX, 16);
+            enc::shr(a, x64::RAX, 16);
+            x64::mov(a, x64::ECX, tv);
+            enc::shl(a, x64::RCX, 56);
+            enc::sar(a, x64::RCX, 8);
+            x64::or_(a, x64::RAX, x64::RCX);
+            x64::mov(a, acc(id - kRegA2), x64::RAX);
+            return;
+        case kRegA: case kRegB:
+            x64::mov(a, x64::EAX, tv);
+            enc::shl(a, x64::RAX, 40);
+            enc::sar(a, x64::RAX, 16);
+            x64::mov(a, acc(id - kRegA), x64::RAX);
+            return;
+        default:
+            x64::mov(a, core((id < kRegN0 ? DSP_OFF(r) : DSP_OFF(n)) + int32_t(4 * (id & 7))), tv);
+            return;
+        }
+    }
+
+    // ---- Effective addresses ----------------------------------------------------
+
+    enum EaKind { kEaAgu, kEaAbs, kEaImm };
+    struct EaR {
+        EaKind   kind = kEaAgu;
+        uint32_t value = 0;            // absolute address / immediate
+        Gpr      ta{};                 // address (agu)
+        bool     upd = false;          // Rn changes: new value in tn, written by commit()
+        Gpr      tn{};
+        uint32_t rn = 0;
+    };
+
+    // dst = Rn (value in rv) + offset under Mn.  kind: 0 -Nn, 1 +Nn, 2 -1, 3 +1.
+    void agu(Gpr dst, Gpr rv, uint32_t i, int kind) {
+        agu_used |= uint8_t(1u << i);
+        if (linear(i)) {
+            if (kind >= 2) {
+                x64::lea(a, dst, x64::mem(w64(rv), kind == 2 ? -1 : 1));
+            } else {
+                if (dst.reg != rv.reg) x64::mov(a, dst, rv);
+                enc::alu_rm(a, kind ? Alu::add : Alu::sub, dst, nreg(i));
+            }
+            x64::and_(a, dst, int32_t(kM24));
+            return;
+        }
+        x64::mov(a, kArg0, x64::RBX);
+        x64::mov(a, w32(kArg1), i);
+        x64::mov(a, w32(kArg2), rv);
+        if (kind >= 2) {
+            x64::mov(a, w32(kArg3), kind == 2 ? 0xFFFFFFFFu : 1u);
+        } else {
+            x64::mov(a, w32(kArg3), nreg(i));
+            enc::shl(a, w32(kArg3), 8);
+            enc::sar(a, w32(kArg3), 8);
+            if (kind == 0) enc::neg(a, w32(kArg3));
+        }
+        call(reinterpret_cast<const void*>(&h_agu));
+        x64::mov(a, dst, x64::EAX);
+    }
+
+    // calc_ea of MMMRRR: the address in ta (or a constant).
+    void ea(uint32_t mode6, Gpr ta, Gpr tn, EaR& r) {
+        const uint32_t mmm = (mode6 >> 3) & 7, i = mode6 & 7;
+        r = EaR{};
+        r.ta = ta; r.tn = tn; r.rn = i;
+        switch (mmm) {
+        case 0: case 1: case 2: case 3:                       // (Rn)-Nn (Rn)+Nn (Rn)- (Rn)+
+            x64::mov(a, ta, rreg(i));
+            agu(tn, ta, i, int(mmm));
+            r.upd = true;
+            break;
+        case 4:                                               // (Rn)
+            x64::mov(a, ta, rreg(i));
+            break;
+        case 5:                                               // (Rn+Nn)
+            x64::mov(a, ta, rreg(i));
+            agu(ta, ta, i, 1);
+            cycles++;
+            break;
+        case 6:                                               // absolute / immediate
+            r.kind = i == 4 ? kEaImm : kEaAbs;
+            r.value = pword(pc + 1);
+            words++;
+            cycles++;
+            break;
+        default:                                              // -(Rn)
+            x64::mov(a, ta, rreg(i));
+            agu(ta, ta, i, 2);
+            r.upd = true;
+            r.tn = ta;
+            cycles++;
+            break;
+        }
+    }
+    // An absolute short address aa.
+    static EaR ea_abs(uint32_t aa) { EaR r; r.kind = kEaAbs; r.value = aa; return r; }
+
+    void commit(const EaR& r) {
+        if (r.upd) x64::mov(a, rreg(r.rn), r.tn);
+    }
+
+    // A memory write at r: in RAM, or the block stops before this
+    // instruction.  False: not compilable (a constant address outside RAM).
+    bool precheck(uint32_t space, const EaR& r) {
+        if (r.kind != kEaAgu) return r.value < lim(space);    // an immediate mode writes to the address
+        exit_capable = true;
+        x64::cmp(a, r.ta, int32_t(lim(space)));
+        a.jcc(Cond::ae, side_exit);
+        return true;
+    }
+
+    void slow_read(uint32_t space, Gpr addr_or_none, uint32_t addr_const, Gpr tv) {
+        x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
+        x64::mov(a, kArg0, x64::RBX);
+        x64::mov(a, w32(kArg1), space);
+        if (addr_or_none.reg == x64::Reg::rsp) x64::mov(a, w32(kArg2), addr_const);
+        else x64::mov(a, w32(kArg2), addr_or_none);
+        call(reinterpret_cast<const void*>(&h_mem_read));
+        x64::mov(a, tv, x64::EAX);
+    }
+
+    void mem_read(uint32_t space, const EaR& r, Gpr tv) {
+        if (r.kind == kEaImm) { x64::mov(a, tv, r.value); return; }
+        if (r.kind == kEaAbs) {
+            if (r.value < lim(space)) x64::mov(a, tv, core(moff(space) + int32_t(4 * r.value)));
+            else slow_read(space, x64::ESP, r.value, tv);
+            return;
+        }
+        const int cold = a.label(), back = a.label();
+        x64::cmp(a, r.ta, int32_t(lim(space)));
+        a.jcc(Cond::ae, cold);
+        x64::mov(a, tv, x64::mem(x64::RBX, w64(r.ta), 4, moff(space)));
+        a.bind(back);
+        a.cur = 1;
+        a.bind(cold);
+        slow_read(space, r.ta, 0, tv);
+        a.jmp(back);
+        a.cur = 0;
+    }
+
+    void mem_write(uint32_t space, const EaR& r, Gpr tv) {
+        if (r.kind != kEaAgu) x64::mov(a, core(moff(space) + int32_t(4 * r.value)), tv);
+        else x64::mov(a, x64::mem(x64::RBX, w64(r.ta), 4, moff(space)), tv);
+    }
+
+    // ---- Parallel move classes (same steps, same order as the *_body) -------
+
+    bool par_imm() {
+        const uint32_t dst = (op >> 16) & 0x1F, imm = (op >> 8) & 0xFF;
+        if (!reg_ok(dst)) return false;
+        alu(op);
+        const bool frac = (dst >= kRegX0 && dst <= kRegY1) || dst == kRegA || dst == kRegB;
+        x64::mov(a, kT[0], frac ? imm << 16 : imm);
+        reg_write(dst, kT[0]);
+        return true;
+    }
+
+    bool par_reg() {
+        const uint32_t src = (op >> 13) & 0x1F, dst = (op >> 8) & 0x1F;
+        if ((src >= kRegX0 && !reg_ok(src)) || (dst >= kRegX0 && !reg_ok(dst))) return false;
+        if (src < kRegX0) x64::mov(a, kT[0], 0u);
+        else reg_read(src, kT[0]);
+        alu(op);
+        if (dst >= kRegX0) reg_write(dst, kT[0]);
+        return true;
+    }
+
+    bool par_update() {
+        EaR r;
+        ea((op >> 8) & 0x1F, kT[0], kT[1], r);
+        commit(r);
+        alu(op);
+        return true;
+    }
+
+    bool par_mem() {
+        const uint32_t reg = ((op >> 17) & 0x18) | ((op >> 16) & 7);
+        const uint32_t space = (op >> 19) & 1;
+        if (!reg_ok(reg)) return false;
+        EaR r;
+        if (op & 0x4000) ea((op >> 8) & 0x3F, kT[0], kT[1], r);
+        else r = ea_abs((op >> 8) & 0x3F);
+        if (op & 0x8000) {
+            commit(r);
+            mem_read(space, r, kT[2]);
+            alu(op);
+            reg_write(reg, kT[2]);
+        } else {
+            if (!precheck(space, r)) return false;
+            commit(r);
+            reg_read(reg, kT[2]);
+            alu(op);
+            mem_write(space, r, kT[2]);
+        }
+        return true;
+    }
+
+    bool par_long() {
+        const uint32_t lll = ((op >> 17) & 4) | ((op >> 16) & 3);
+        EaR r;
+        if (op & 0x4000) ea((op >> 8) & 0x3F, kT[0], kT[1], r);
+        else r = ea_abs((op >> 8) & 0x3F);
+        if (r.kind == kEaImm) r.kind = kEaAbs;                // L: always an address
+        const Gpr hi = kT[2], lo = kT[3];
+        if (op & 0x8000) {
+            commit(r);
+            mem_read(kSpaceX, r, hi);
+            mem_read(kSpaceY, r, lo);
+            alu(op);
+            switch (lll) {
+            case 0: case 1:                                   // A10 / B10
+                x64::mov(a, x64::RAX, acc(lll));
+                enc::shr(a, x64::RAX, 48);
+                enc::shl(a, x64::RAX, 48);
+                x64::mov(a, x64::ECX, hi);
+                enc::shl(a, x64::RCX, 24);
+                x64::or_(a, x64::RAX, x64::RCX);
+                x64::mov(a, x64::ECX, lo);
+                x64::or_(a, x64::RAX, x64::RCX);
+                x64::mov(a, acc(lll), x64::RAX);
+                break;
+            case 2: x64::mov(a, xy(1), hi); x64::mov(a, xy(0), lo); break;
+            case 3: x64::mov(a, xy(3), hi); x64::mov(a, xy(2), lo); break;
+            case 4: case 5:                                   // A / B: sx48(hi:lo)
+                x64::mov(a, x64::EAX, hi);
+                enc::shl(a, x64::RAX, 40);
+                enc::sar(a, x64::RAX, 16);
+                x64::mov(a, x64::ECX, lo);
+                x64::or_(a, x64::RAX, x64::RCX);
+                x64::mov(a, acc(lll - 4), x64::RAX);
+                break;
+            case 6: reg_write(kRegA, hi); reg_write(kRegB, lo); break;
+            default: reg_write(kRegB, hi); reg_write(kRegA, lo); break;
+            }
+        } else {
+            if (!precheck(kSpaceX, r) || !precheck(kSpaceY, r)) return false;
+            commit(r);
+            switch (lll) {
+            case 0: case 1: reg_read(kRegA1 + lll, hi); reg_read(kRegA0 + lll, lo); break;
+            case 2: x64::mov(a, hi, xy(1)); x64::mov(a, lo, xy(0)); break;
+            case 3: x64::mov(a, hi, xy(3)); x64::mov(a, lo, xy(2)); break;
+            case 4: case 5: read_acc48(lll - 4, hi, lo); break;
+            case 6: read_acc24(0, hi); read_acc24(1, lo); break;
+            default: read_acc24(1, hi); read_acc24(0, lo); break;
+            }
+            alu(op);
+            mem_write(kSpaceX, r, hi);
+            mem_write(kSpaceY, r, lo);
+        }
+        return true;
+    }
+
+    bool par_xr_ry() {
+        static constexpr uint8_t kX[4] = {kRegX0, kRegX1, kRegA, kRegB};
+        static constexpr uint8_t kY[4] = {kRegY0, kRegY1, kRegA, kRegB};
+        const bool ry = op & 0x4000;
+        const uint32_t mreg = ry ? kY[(op >> 16) & 3] : kX[(op >> 18) & 3];
+        const uint32_t sacc = ry ? (op >> 19) & 1 : (op >> 17) & 1;
+        const uint32_t dreg = ry ? kRegX0 + ((op >> 18) & 1) : kRegY0 + ((op >> 16) & 1);
+        const uint32_t space = ry ? kSpaceY : kSpaceX;
+        EaR r;
+        ea((op >> 8) & 0x3F, kT[0], kT[1], r);
+        if (!(op & 0x8000) && !precheck(space, r)) return false;
+        commit(r);
+        read_acc24(sacc, kT[3]);                              // v2
+        if (op & 0x8000) {
+            mem_read(space, r, kT[2]);
+            alu(op);
+            reg_write(mreg, kT[2]);
+        } else {
+            reg_read(mreg, kT[2]);
+            alu(op);
+            mem_write(space, r, kT[2]);
+        }
+        reg_write(dreg, kT[3]);
+        return true;
+    }
+
+    bool par_class2() {
+        const uint32_t d = (op >> 16) & 1;
+        const bool ry = op & 0x8000;
+        const uint32_t space = ry ? kSpaceY : kSpaceX;
+        EaR r;
+        ea((op >> 8) & 0x3F, kT[0], kT[1], r);
+        if (r.kind == kEaImm) r.kind = kEaAbs;
+        if (!precheck(space, r)) return false;
+        commit(r);
+        read_acc24(d, kT[2]);                                 // v1
+        x64::mov(a, kT[3], xy(ry ? 2 : 0));                   // v2
+        alu(op);
+        mem_write(space, r, kT[2]);
+        reg_write(d ? kRegB : kRegA, kT[3]);
+        return true;
+    }
+
+    bool par_xy() {
+        static constexpr uint8_t kMode[4] = {4, 1, 2, 3};
+        static constexpr uint8_t kX[4] = {kRegX0, kRegX1, kRegA, kRegB};
+        static constexpr uint8_t kY[4] = {kRegY0, kRegY1, kRegA, kRegB};
+        const uint32_t xr = (op >> 8) & 7;
+        const uint32_t yr = ((op >> 13) & 3) | ((xr & 4) ? 0u : 4u);
+        const uint32_t xreg = kX[(op >> 18) & 3], yreg = kY[(op >> 16) & 3];
+        const bool xw = op & 0x8000, yw = op & 0x400000;
+        EaR rx, ry;
+        ea(uint32_t(kMode[(op >> 11) & 3] << 3) | xr, kT[0], kT[2], rx);
+        ea(uint32_t(kMode[(op >> 20) & 3] << 3) | yr, kT[1], kT[3], ry);
+        if (!xw && !precheck(kSpaceX, rx)) return false;
+        if (!yw && !precheck(kSpaceY, ry)) return false;
+        commit(rx);
+        commit(ry);
+        if (xw) mem_read(kSpaceX, rx, kT[2]); else reg_read(xreg, kT[2]);
+        if (yw) mem_read(kSpaceY, ry, kT[3]); else reg_read(yreg, kT[3]);
+        alu(op);
+        if (xw) reg_write(xreg, kT[2]); else mem_write(kSpaceX, rx, kT[2]);
+        if (yw) reg_write(yreg, kT[3]); else mem_write(kSpaceY, ry, kT[3]);
+        return true;
+    }
+
+    // ---- One instruction ----------------------------------------------------------
+
+    // Code for the instruction at pc; false if it is left to the interpreter.
+    bool gen() {
+        if (op >= 0x100000) {
+            if (!alu_ok(op & 0xFF)) return false;
+            if (op & 0x800000) return par_xy();
+            if (op & 0x400000) {
+                if (((op >> 20) & 3) == 0 && !(op & 0x40000)) return par_long();
+                return par_mem();
+            }
+            if (op & 0x200000) {
+                if ((op & 0x1C0000) != 0) return par_imm();
+                if ((op & 0xFFFF00) == 0x200000) { alu(op); return true; }
+                if ((op & 0xFFE000) == 0x204000) return par_update();
+                return par_reg();
+            }
+            return par_xr_ry();
+        }
+        if ((op & 0xFE4000) == 0x080000) return alu_ok(op & 0xFF) && par_class2();
+        if (op == 0) return true;                             // NOP
+        return false;
+    }
+};
+
+// ---- Block management -------------------------------------------------------------
+
+void kill(JitCache& j, uint32_t s) { j.blocks[s].fn = nullptr; }
+
+void flush_all(JitCache& j) {
+    for (Block& b : j.blocks) b.fn = nullptr;
+    j.code_used = 0;
+}
+
+void apply_invalidation(JitCache& j) {
+    const uint32_t lo = j.inval_lo, hi = std::min<uint32_t>(j.inval_hi, Core::kMaxP - 1);
+    j.inval_lo = ~0u;
+    j.inval_hi = 0;
+    if (lo > hi) return;
+    for (uint32_t s = lo >= kMaxWords - 1 ? lo - (kMaxWords - 1) : 0; s <= hi; ++s)
+        if (j.blocks[s].fn && j.blocks[s].end > lo) kill(j, s);
+    for (uint32_t s = lo ? lo - 1 : 0; s <= hi; ++s) {
+        j.nojit[s] = 0;
+        j.fails[s] = 0;
+        j.cap[s] = 0;
+    }
+}
+
+void exit_seq(Asm& a, uint32_t pc, uint32_t cycles, uint32_t ins, uint32_t code, int epilogue) {
+    x64::mov_imm32(a, Gen::core(DSP_OFF(pc)), pc);
+    if (cycles) enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
+    if (ins) enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ins));
+    x64::mov(a, x64::EAX, code);
+    a.jmp(epilogue);
+}
+
+constexpr Gpr kSaved[8] = {x64::RBX, x64::RBP, x64::RSI, x64::RDI, x64::R12, x64::R13, x64::R14, x64::R15};
+
+// Compile the block at `start` into j.blocks[start] (left empty if the
+// first instruction is not compilable).
+void compile(JitCache& j, Core& c, uint32_t start) {
+    Block& b = j.blocks[start];
+    b.fn = nullptr;
+    if (j.code_failed) return;
+    if (!j.code) {
+        j.code = static_cast<uint8_t*>(platform::alloc_exec(kCodeBytes));
+        if (!j.code) {
+            j.code_failed = true;
+            xlog::print(xlog::Level::warning, "[%s] DSP JIT: no executable memory, interpreting\n", c.name);
+            return;
+        }
+    }
+    const uint32_t cap = j.cap[start] ? j.cap[start] : kMaxWords;
+    const uint32_t limit = std::min(c.psize, start + cap);
+
+    // Pass 1: which instructions, their flags and exits.
+    Asm& a = j.as;
+    a.reset(true);
+    Gen g(a, c);
+    InsInfo ins[kMaxWords];
+    uint32_t n = 0;
+    for (uint32_t pc = start; pc < limit && n < kMaxWords;) {
+        g.begin(pc);
+        if (!g.gen() || pc + g.words > limit) break;
+        ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable};
+        pc += g.words;
+    }
+    if (n == 0) return;
+
+    // Liveness of the flags (all live at the end and at the exits).
+    uint32_t live_after[kMaxWords];
+    uint32_t live = kCCR;
+    for (uint32_t i = n; i-- > 0;) {
+        live_after[i] = live;
+        live = (live & ~ins[i].fw) | ins[i].fr;
+        if (ins[i].exit_capable) live = kCCR;
+    }
+
+    // Pass 2: code.
+    const uint8_t agu_used = g.agu_used;
+    const bool mode_used = g.mode_used;
+    a.reset(false);
+    Gen e(a, c);
+    const int epilogue = a.label(), epilogue_nosr = a.label(), guard_fail = a.label();
+    for (Gpr r : kSaved) x64::push(a, r);
+    x64::alu(a, Alu::sub, x64::RSP, 40);                      // shadow space, 16-byte alignment
+    x64::mov(a, x64::RBX, kArg0);
+    if (mode_used) {
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sr)));
+        x64::and_(a, x64::EAX, int32_t(kSrS0 | kSrS1 | kSrRM));
+        x64::cmp(a, x64::EAX, int32_t(c.sr & (kSrS0 | kSrS1 | kSrRM)));
+        a.jcc(Cond::ne, guard_fail);
+    }
+    for (uint32_t i = 0; i < 8; ++i) {
+        if (!((agu_used >> i) & 1)) continue;
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(m) + int32_t(4 * i)));
+        x64::and_(a, x64::EAX, 0xFFFF);
+        x64::cmp(a, x64::EAX, 0xFFFF);
+        a.jcc(e.linear(i) ? Cond::ne : Cond::e, guard_fail);
+    }
+    x64::mov(a, kSr, Gen::core(DSP_OFF(sr)));
+
+    struct Side { int label; uint32_t pc, cycles, ins; };
+    Side sides[kMaxWords];
+    uint32_t nsides = 0;
+    uint32_t cycles = 0;
+    for (uint32_t i = 0; i < n; ++i) {
+        e.begin(ins[i].pc);
+        e.live = live_after[i];
+        if (ins[i].exit_capable) {
+            sides[nsides] = {a.label(), ins[i].pc, cycles, i};
+            e.side_exit = sides[nsides++].label;
+        }
+        e.gen();
+        cycles += ins[i].cycles;
+    }
+    const uint32_t end = ins[n - 1].pc + ins[n - 1].words;
+    exit_seq(a, end, cycles, n, kExitEnd, epilogue);
+
+    a.cur = 1;
+    for (uint32_t k = 0; k < nsides; ++k) {
+        a.bind(sides[k].label);
+        exit_seq(a, sides[k].pc, sides[k].cycles, sides[k].ins, kExitSide, epilogue);
+    }
+    a.bind(guard_fail);
+    x64::mov(a, x64::EAX, kExitGuard);
+    a.jmp(epilogue_nosr);
+    a.bind(epilogue);
+    x64::mov(a, Gen::core(DSP_OFF(sr)), kSr);
+    a.bind(epilogue_nosr);
+    x64::alu(a, Alu::add, x64::RSP, 40);
+    for (int k = 7; k >= 0; --k) x64::pop(a, kSaved[k]);
+    x64::ret(a);
+    a.cur = 0;
+
+    const size_t size = a.size();
+    size_t at = (j.code_used + 15) & ~size_t(15);
+    if (at + size > kCodeBytes) {                             // full: start over
+        flush_all(j);
+        at = 0;
+    }
+    a.finish(j.code + at);
+    j.code_used = at + size;
+
+    if (j.stats) { j.stats->compiles++; j.stats->bytes += size; }
+    b.fn = reinterpret_cast<BlockFn>(j.code + at);
+    b.end = end;
+    b.cycles_before_last = cycles - ins[n - 1].cycles;
+    b.bounds = 0;
+    for (uint32_t i = 1; i < n; ++i) b.bounds |= 1ull << (ins[i].pc - start);
+}
+
+} // namespace
+
+bool jit_enabled() {
+    static const bool on = [] {
+        const char* v = std::getenv("XERMU_DSP_JIT");
+        return !(v && v[0] == '0' && v[1] == 0);
+    }();
+    return on;
+}
+
+JitShared* jit_attach(Core& c) {
+    if (!c.jit.p) {
+        JitCache* j = new JitCache();
+        if (stats_wanted()) j->stats = new JitCache::Stats();
+        j->stats_core = &c;
+        c.jit.p = j;
+    }
+    return c.jit.p;
+}
+
+void jit_destroy(JitShared* p) {
+    JitCache* j = static_cast<JitCache*>(p);
+    if (JitCache::Stats* st = j->stats) {
+        const Core& c = *j->stats_core;
+        xlog::print(xlog::Level::info,
+                    "[%s] DSP JIT: %llu block runs, %llu instructions (%.1f per run), %llu side exits, "
+                    "%llu guard failures, %llu compiles (%llu bytes)\n", c.name,
+                    (unsigned long long)st->runs, (unsigned long long)st->ins,
+                    st->runs ? (double)st->ins / (double)st->runs : 0.0, (unsigned long long)st->side,
+                    (unsigned long long)st->guard, (unsigned long long)st->compiles, (unsigned long long)st->bytes);
+        for (int k = 0; k < 24; ++k) {                    // the most frequent block ends
+            uint32_t best = 0;
+            for (uint32_t a = 1; a < Core::kMaxP; ++a) if (st->ends[a] > st->ends[best]) best = a;
+            if (!st->ends[best]) break;
+            xlog::print(xlog::Level::info, "  stop before P:%04X %06X: %llu\n", best, c.pmem[best],
+                        (unsigned long long)st->ends[best]);
+            st->ends[best] = 0;
+        }
+        delete st;
+    }
+    if (j->code) platform::free_exec(j->code, kCodeBytes);
+    delete j;
+}
+
+bool jit_run(Core& c, uint64_t cycles_left) {
+    JitCache& j = *static_cast<JitCache*>(c.jit.p);
+    if (j.inval_lo <= j.inval_hi) apply_invalidation(j);
+    const uint32_t pc = c.pc;
+    if (pc >= c.psize || c.rep_count || c.exc_pending || c.fast_irq) return false;
+    Block& b = j.blocks[pc];
+    if (!b.fn) {
+        compile(j, c, pc);
+        if (!b.fn) { j.nojit[pc] = 1; return false; }
+    }
+    if (c.sr & kSrLF) {
+        // The current DO loop ends inside the block: one that ends there.
+        const uint32_t off = ((c.la + 1) & kMask24) - pc;
+        if (off - 1 < b.end - pc - 1 && ((b.bounds >> off) & 1)) {
+            j.cap[pc] = uint8_t(off);
+            compile(j, c, pc);
+            if (!b.fn) { j.nojit[pc] = 1; return false; }
+        }
+    }
+    if (b.cycles_before_last >= cycles_left) return false;
+    if (JitCache::Stats* st = j.stats) {
+        const uint64_t i0 = c.instructions;
+        const uint32_t r = b.fn(&c);
+        st->runs++;
+        st->ins += c.instructions - i0;
+        if (r == kExitSide) st->side++;
+        if (r == kExitGuard) st->guard++;
+        else if (c.pc < Core::kMaxP) st->ends[c.pc]++;
+        if (r == kExitEnd) { c.branched = false; step_tail(c); return true; }
+        if (r == kExitGuard) { kill(j, pc); if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1; }
+        return false;
+    }
+    switch (b.fn(&c)) {
+    case kExitEnd:
+        c.branched = false;
+        step_tail(c);
+        return true;
+    case kExitGuard:                                          // modes changed: recompile next time
+        kill(j, pc);
+        if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1;
+        return false;
+    default:                                                  // stopped before an instruction
+        return false;
+    }
+}
+
+#endif // XERMU_DSP_JIT_X64
+
+} // namespace dsp56k
+} // namespace xbox

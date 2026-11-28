@@ -217,6 +217,9 @@ endif()
 # xermu_cpu — the CPU core as a static library (JIT, executor, fault handler).
 # ---------------------------------------------------------------------------
 add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
+# The MCPX APU DSP's JIT: the Xbox device code is header-only, compiled into
+# each executable, all of which link this library.
+target_sources(xermu_cpu PRIVATE src/xbox/apu_dsp_jit.cpp)
 # include/ holds the public interface (xermu/cpu.hpp); src and src/cpu stay
 # public for the existing tests and the frontend, which use Executor directly.
 target_include_directories(xermu_cpu PUBLIC include src src/cpu)
@@ -500,6 +503,12 @@ if(NOT MSVC)
     target_link_libraries(test_apu_vp PRIVATE Threads::Threads)
 endif()
 
+# The DSP JIT against the interpreter: random programs, whole-state compare
+add_executable(test_apu_dsp_jit src/tests/test_apu_dsp_jit.cpp)
+target_include_directories(test_apu_dsp_jit PRIVATE src src/cpu)
+target_link_libraries(test_apu_dsp_jit PRIVATE xermu_cpu)
+xermu_warnings(test_apu_dsp_jit)
+
 # ---------------------------------------------------------------------------
 # Device event queue, device workers and the run loop's commit point
 # ---------------------------------------------------------------------------
@@ -569,7 +578,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp apu_vp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp apu_vp apu_dsp_jit device_events basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid frontend)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()

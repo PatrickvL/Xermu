@@ -1,0 +1,278 @@
+// ---------------------------------------------------------------------------
+// test_apu_dsp_jit.cpp — Differential test of the MCPX APU DSP JIT.
+//
+// Random DSP56300 programs run on two copies of a randomised core: one on
+// the interpreter alone, one through the JIT (compiled blocks, the
+// interpreter for the rest), each for the same cycle budget.  Afterwards
+// the whole core state must match: memories, registers, flags, stack, loop
+// state, cycle and instruction counts, and the sequence of peripheral
+// accesses.
+//
+// Programs mix random parallel-move instructions (every class, every ALU
+// operation), non-parallel instructions that do not change control flow
+// (some of them change the scaling mode or a modifier register, which the
+// compiled code is specialised on), DO loops (nested) and REP.  Address
+// registers point into X:/Y: RAM, sometimes at the peripherals or beyond
+// RAM; modifiers are linear, modulo, reverse-carry or multiple-wrap.  A
+// second run after rewriting a P word checks that compiled blocks follow
+// P-memory writes.
+//
+//   test_apu_dsp_jit [cases] [seed] [case]
+// With a case number, only that case runs, with the cores' diagnostics.
+// ---------------------------------------------------------------------------
+
+#include "xbox/apu_dsp.hpp"
+#include <cinttypes>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <random>
+#include <vector>
+
+using namespace xbox;
+using namespace xbox::dsp56k;
+
+namespace {
+
+// Peripheral accesses, recorded per core.  Reads return a value that depends
+// on how many reads came before, so their number and order must match too.
+struct Periph {
+    std::vector<uint64_t> log;
+    uint32_t reads = 0;
+};
+uint32_t periph_read(void* user, uint32_t addr) {
+    auto* p = static_cast<Periph*>(user);
+    p->log.push_back((uint64_t)addr << 32 | 0x80000000u | p->reads);
+    return (addr * 2654435761u + p->reads++ * 40503u) & kMask24;
+}
+void periph_write(void* user, uint32_t addr, uint32_t val) {
+    static_cast<Periph*>(user)->log.push_back((uint64_t)addr << 32 | val);
+}
+
+constexpr uint32_t kVba = 0x800;     // exception vectors: NOPs, so exceptions are fast interrupts
+
+struct Rng {
+    std::mt19937_64 g;
+    explicit Rng(uint64_t seed) : g(seed) {}
+    uint32_t u32() { return (uint32_t)g(); }
+    uint32_t below(uint32_t n) { return (uint32_t)(g() % n); }
+    bool chance(uint32_t pct) { return below(100) < pct; }
+};
+
+bool allowed_nonparallel(uint32_t op) {
+    const Handler h = decode(op);
+    if (h == op_alu_imm || h == op_asl_asr_imm || h == op_asl_asr_reg || h == op_lsl_lsr_imm ||
+        h == op_lsl_lsr_reg || h == op_inc_dec || h == op_div || h == op_norm || h == op_cmpu ||
+        h == op_mul_shift || h == op_mul_imm || h == op_mul_su || h == op_dmac || h == op_tcc ||
+        h == op_lua || h == op_nop || h == par_class2 || h == op_move_short_disp)
+        return true;
+    if (h == op_andi_ori) {
+        // Not LF (MR bit 7 = SR bit 15) or the sixteen-bit / reserved MR bits.
+        const uint32_t ee = op & 3, imm = (op >> 8) & 0xFF;
+        if (ee == 0) return (op & 0x40) ? !(imm & 0xA0) : (imm & 0xA0) == 0xA0;
+        return true;
+    }
+    if (h == op_move_long_disp) return (op & 0x3F) < 0x20;
+    if (h == op_movec) {                       // to/from M registers only
+        if ((op & 0x1F) >= 8) return false;
+        if ((op >> 16) == 0x04) return ((op >> 8) & 0x3F) < 0x20 && ((op >> 8) & 0x3F) >= 4;
+        return true;
+    }
+    return false;
+}
+
+// Words of a straight-line instruction: run it once on a scratch core.
+uint32_t words_of(uint32_t op) {
+    static Core* scratch = new Core();
+    reset(*scratch);
+    scratch->pmem[0] = op;
+    scratch->pmem[1] = 0;
+    scratch->decoded[0] = scratch->decoded[1] = nullptr;
+    scratch->warn_budget = 0;
+    step(*scratch);
+    return scratch->pc;
+}
+
+// A random parallel-move instruction (any class, any ALU byte).
+uint32_t random_parallel(Rng& r) {
+    uint32_t op = 0x100000 + r.below(0x1000000 - 0x100000);
+    // More of the common forms: (Rn)+ / (Rn)+Nn / (Rn) / (Rn)- moves, MAC, ADD.
+    if (r.chance(30)) op = (op & ~0x7FC000u) | 0x404000 | (r.below(4) << 11 | 0x800);
+    if (r.chance(20)) op = (op & ~0xFFu) | (0x80 | r.below(0x80));
+    return op;
+}
+
+uint32_t random_nonparallel(Rng& r) {
+    for (;;) {
+        const uint32_t op = r.below(0x100000);
+        if (allowed_nonparallel(op)) return op;
+    }
+}
+
+struct Program {
+    std::vector<uint32_t> w;
+    std::vector<uint32_t> singles;   // one-word instructions (may be rewritten)
+    void op(uint32_t v) { w.push_back(v & kMask24); }
+};
+
+// An instruction and its extension word, if it has one.
+void emit_insn(Rng& r, Program& p, uint32_t op) {
+    if (words_of(op) == 1) p.singles.push_back((uint32_t)p.w.size());
+    p.op(op);
+    if (words_of(op) == 2) p.op(r.chance(70) ? r.below(0x1800) : r.u32());
+}
+
+void gen_body(Rng& r, Program& p, int depth, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) {
+        const uint32_t k = r.below(100);
+        if (k < 70) {
+            emit_insn(r, p, random_parallel(r));
+        } else if (k < 88) {
+            emit_insn(r, p, random_nonparallel(r));
+        } else if (k < 93 && depth < 2) {                      // DO #n, body
+            const uint32_t len = 1 + r.below(8);
+            const uint32_t at = (uint32_t)p.w.size();
+            p.op(0x060080 | ((1 + r.below(4)) << 8));
+            p.op(0);                                           // LA, patched
+            gen_body(r, p, depth + 1, len);
+            p.w[at + 1] = (uint32_t)p.w.size() - 1;
+        } else if (k < 96) {                                   // REP #n, one-word instruction
+            uint32_t op;
+            do op = r.chance(70) ? random_parallel(r) : random_nonparallel(r);
+            while (words_of(op) != 1);
+            p.op(0x0600A0 | ((1 + r.below(5)) << 8));
+            p.singles.push_back((uint32_t)p.w.size());
+            p.op(op);
+        } else {
+            p.op(0);                                           // NOP
+        }
+    }
+}
+
+void randomise(Rng& r, Core& c) {
+    reset(c);
+    for (uint32_t i = 0; i < Core::kMaxX; ++i) c.xmem[i] = r.u32() & kMask24;
+    for (uint32_t i = 0; i < Core::kMaxY; ++i) c.ymem[i] = r.u32() & kMask24;
+    for (auto& v : c.xy) v = r.u32() & kMask24;
+    for (auto& v : c.acc) v = sx56((int64_t)r.g());
+    if (r.chance(20)) c.acc[r.below(2)] = sx56((int64_t)(r.u32() & kMask24) << 24);
+    for (uint32_t i = 0; i < 8; ++i) {
+        const uint32_t k = r.below(100);
+        c.r[i] = k < 75 ? r.below(0x1800) : k < 85 ? 0xFFFF80 + r.below(0x80) : k < 95 ? r.below(0x4000) : r.u32() & kMask24;
+        c.n[i] = r.chance(70) ? r.below(16) : r.u32() & kMask24;
+        const uint32_t m = r.below(100);
+        c.m[i] = m < 55 ? kMask24 : m < 75 ? r.below(64) : m < 85 ? 0 : m < 92 ? 0x8000 | ((1u << r.below(10)) - 1) : r.u32() & kMask24;
+    }
+    c.sr = (r.u32() & 0xFF) | (r.below(3) << 10) | (r.chance(30) ? kSrRM : 0u) | kSrI;
+    c.omr = 0;
+    c.vba = kVba;
+}
+
+// Every architectural field (not the decode cache, the JIT or the name).
+bool same(const Core& a, const Core& b, char* what, size_t n) {
+#define CMP(f) if (memcmp(&a.f, &b.f, sizeof(a.f)) != 0) { snprintf(what, n, "%s", #f); return false; }
+    CMP(xmem) CMP(ymem) CMP(pmem) CMP(pc) CMP(xy) CMP(acc) CMP(r) CMP(n) CMP(m) CMP(sr) CMP(omr)
+    CMP(sp) CMP(la) CMP(lc) CMP(vba) CMP(sc) CMP(sz) CMP(ep) CMP(ssh) CMP(ssl) CMP(rep_count)
+    CMP(rep_saved_lc) CMP(exc_pending) CMP(fast_irq) CMP(fast_irq_end) CMP(fast_irq_ret)
+    CMP(cycles) CMP(instructions) CMP(idle) CMP(halted) CMP(warn_budget)
+#undef CMP
+    return true;
+}
+
+uint64_t g_jit_ins = 0, g_all_ins = 0;
+
+void run_interp(Core& c, uint64_t budget) {
+    const uint64_t start = c.cycles;
+    while (!c.idle && !c.halted && c.cycles - start < budget) step(c);
+}
+
+void run_jit(Core& c, uint64_t budget) {
+    JitShared* j = jit_attach(c);
+    const uint64_t start = c.cycles;
+    while (!c.idle && !c.halted && c.cycles - start < budget) {
+        const uint64_t i0 = c.instructions;
+        if (j && c.pc < Core::kMaxP && !j->nojit[c.pc] && jit_run(c, budget - (c.cycles - start))) {
+            g_jit_ins += c.instructions - i0;
+            continue;
+        }
+        step(c);
+    }
+}
+
+void dump(const Core& a, const Core& b) {
+    fprintf(stderr, "  pc %04X/%04X sr %06X/%06X cycles %" PRIu64 "/%" PRIu64 " ins %" PRIu64 "/%" PRIu64 "\n",
+            a.pc, b.pc, a.sr, b.sr, a.cycles, b.cycles, a.instructions, b.instructions);
+    for (int i = 0; i < 2; ++i)
+        fprintf(stderr, "  acc%d %014" PRIX64 " / %014" PRIX64 "\n", i, (uint64_t)a.acc[i] & kMask56, (uint64_t)b.acc[i] & kMask56);
+    for (int i = 0; i < 4; ++i) fprintf(stderr, "  xy%d %06X / %06X\n", i, a.xy[i], b.xy[i]);
+    for (int i = 0; i < 8; ++i)
+        fprintf(stderr, "  r%d %06X/%06X n%d %06X/%06X m%d %06X\n", i, a.r[i], b.r[i], i, a.n[i], b.n[i], i, a.m[i]);
+    for (uint32_t i = 0; i < Core::kMaxX; ++i)
+        if (a.xmem[i] != b.xmem[i]) { fprintf(stderr, "  X:%04X %06X / %06X\n", i, a.xmem[i], b.xmem[i]); break; }
+    for (uint32_t i = 0; i < Core::kMaxY; ++i)
+        if (a.ymem[i] != b.ymem[i]) { fprintf(stderr, "  Y:%04X %06X / %06X\n", i, a.ymem[i], b.ymem[i]); break; }
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    const int cases = argc > 1 ? atoi(argv[1]) : 3000;
+    const uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 0) : 1;
+    const int only = argc > 3 ? atoi(argv[3]) : -1;
+    xlog::set_level(only >= 0 ? xlog::Level::info : xlog::Level::error);
+    auto ci = std::make_unique<Core>(), cj = std::make_unique<Core>(), init = std::make_unique<Core>();
+    Periph pi, pj;
+    int fails = 0;
+    for (int t = only >= 0 ? only : 0; t < (only >= 0 ? only + 1 : cases) && fails < 5; ++t) {
+        Rng r(seed * 1000003u + (uint64_t)t);
+        Program p;
+        gen_body(r, p, 0, 4 + r.below(60));
+        p.op(0x000086);                                        // WAIT: done
+        randomise(r, *init);
+        for (uint32_t i = 0; i < p.w.size(); ++i) init->pmem[i] = p.w[i];
+        invalidate_decoded(*init);
+        const uint64_t budget = r.chance(20) ? 1 + r.below(400) : 100000;
+        bool ok = true;
+        char what[64] = "";
+        for (int phase = 0; phase < 2 && ok; ++phase) {
+            if (phase == 0) {
+                *ci = *init;
+                *cj = *init;
+                pi = Periph{};
+                pj = Periph{};
+                ci->periph_read = cj->periph_read = periph_read;
+                ci->periph_write = cj->periph_write = periph_write;
+                ci->periph_user = &pi;
+                cj->periph_user = &pj;
+            } else {                                           // rewrite a P word, run again
+                if (p.singles.empty()) break;
+                const uint32_t at = p.singles[r.below((uint32_t)p.singles.size())];
+                uint32_t v;
+                do v = random_parallel(r); while (words_of(v) != 1);
+                load_p(*ci, at, v);
+                load_p(*cj, at, v);
+                for (Core* c : {ci.get(), cj.get()}) { c->pc = 0; c->idle = false; c->sr &= ~(kSrLF | kSrFV); c->sp = 0; }
+            }
+            if (only >= 0) fprintf(stderr, "-- interpreter\n");
+            run_interp(*ci, budget);
+            if (only >= 0) fprintf(stderr, "-- JIT\n");
+            const uint64_t before = cj->instructions;
+            run_jit(*cj, budget);
+            g_all_ins += cj->instructions - before;
+            if (!same(*ci, *cj, what, sizeof what)) ok = false;
+            else if (pi.log != pj.log) { snprintf(what, sizeof what, "peripheral accesses"); ok = false; }
+            if (!ok) {
+                fprintf(stderr, "FAIL case %d (seed %" PRIu64 ") phase %d: %s differs\n", t, seed, phase, what);
+                dump(*ci, *cj);
+                fprintf(stderr, "  program:");
+                for (size_t i = 0; i < p.w.size(); ++i) fprintf(stderr, "%s%06X", i % 12 ? " " : "\n   ", p.w[i]);
+                fprintf(stderr, "\n");
+                ++fails;
+            }
+        }
+    }
+    printf("test_apu_dsp_jit: %d cases, %d failed; %.1f%% of instructions in compiled blocks\n",
+           cases, fails, g_all_ins ? 100.0 * (double)g_jit_ins / (double)g_all_ins : 0.0);
+    return fails ? 1 : 0;
+}
