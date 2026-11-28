@@ -112,6 +112,8 @@ const uint NV097_SET_TRANSFORM_EXECUTION_MODE   = 0x1E94;
 const uint NV097_SET_TRANSFORM_PROGRAM_LOAD     = 0x1E9C;
 const uint NV097_SET_TRANSFORM_PROGRAM_START    = 0x1EA0;
 const uint NV097_SET_TRANSFORM_CONSTANT_LOAD    = 0x1EA4;
+const uint NV097_SET_TRANSFORM_DATA             = 0x1E80;  // [4]
+const uint NV097_LAUNCH_TRANSFORM_PROGRAM       = 0x1E90;
 
 uint vs_program_write_pos;
 uint vs_const_write_pos;
@@ -121,6 +123,38 @@ bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
 bool vstate_regs_dirty, vstate_consts_dirty;
 
 void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = value; }
+
+// ===================== State shaders ======================================
+// LAUNCH_TRANSFORM_PROGRAM runs the transform program once, on
+// SET_TRANSFORM_DATA as v0; what it writes to constant memory stays (D3D's
+// RunVertexStateShader).
+
+vec4 vsh_const(uint i) {
+    uint b = VS_CONST_DW + min(i, 191u) * 4u;
+    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+}
+void vsh_const_write(uint i, vec4 v, uint mask) {
+    if (i >= 192u) return;
+    uint b = VS_CONST_DW + i * 4u;
+    if ((mask & 8u) != 0u) gpu.data[b]      = floatBitsToUint(v.x);
+    if ((mask & 4u) != 0u) gpu.data[b + 1u] = floatBitsToUint(v.y);
+    if ((mask & 2u) != 0u) gpu.data[b + 2u] = floatBitsToUint(v.z);
+    if ((mask & 1u) != 0u) gpu.data[b + 3u] = floatBitsToUint(v.w);
+    vstate_consts_dirty = true;
+}
+
+#include "nv2a_vsh.glsl"
+
+void launch_transform_program(uint start) {
+    for (uint i = 0u; i < 16u; i++) v_regs[i] = vec4(0.0);
+    for (uint c = 0u; c < 4u; c++)
+        v_regs[0][c] = uintBitsToFloat(pg_read(NV097_SET_TRANSFORM_DATA + c * 4u));
+    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
+    for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);
+    a0 = 0;
+    run_program(min(start, 135u));
+}
 
 // Record RAM written by the GPU (copied back when RAM is a mirror).
 void mark_dirty(uint start, uint size) {
@@ -557,6 +591,9 @@ void kelvin_method(uint method, uint d, uint addr) {
         break;
     case NV097_SET_BEGIN_END:
         flush_pending();
+        break;
+    case NV097_LAUNCH_TRANSFORM_PROGRAM:
+        launch_transform_program(d);
         break;
     case NV097_DRAW_ARRAYS: {
         // [23:0] = first vertex, [31:24] = count - 1.
