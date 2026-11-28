@@ -460,14 +460,19 @@ static constexpr uint32_t ARITH_FLAGS_MASK = 0x8D5u; // CF|PF|AF|ZF|SF|OF
 // the next page boundary of each operand (or all of them without paging),
 // when both ranges are RAM.  Returns the number of elements done; 0 sends
 // the next element down the general path (MMIO, an element across a page
-// boundary, a #PF, or an overlap that the element-by-element copy turns
-// into a pattern fill).
+// boundary, a #PF).  *overlap: the destination starts inside the source
+// range, so the elements must be copied one by one in order (the copy
+// then repeats a pattern, as decompressors use it).
 static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has_src,
-                         uint32_t count, uint32_t size, uint8_t** src_p, uint8_t** dst_p) {
+                         uint32_t count, uint32_t size, uint8_t** src_p, uint8_t** dst_p,
+                         bool* overlap = nullptr) {
     const bool paging = (ctx->cr0 & 0x80000000u) != 0;
     uint64_t bytes = uint64_t(count) * size;
     uint32_t dpa = dst, spa = src;
-    if (paging) {
+    // A run stays within one page of each operand where pages map apart:
+    // with paging, and with the RAM aliases (whose overlay maps one range
+    // elsewhere).
+    if (paging || ctx->unpaged_aliases) {
         bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (dst & (GUEST_PAGE_SIZE - 1)));
         if (has_src) bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (src & (GUEST_PAGE_SIZE - 1)));
     }
@@ -481,9 +486,16 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
         dpa = translate_va_jit(ctx, dst, 1);
         if (ctx->stop_reason != StopReason::none) { ctx->stop_reason = StopReason::none; return 0; }
     }
+    // The RAM aliases (Xbox: the contiguous view at 0x80000000) are RAM,
+    // as phys_copy_in/out treat them.
+    dpa = unpaged_alias(*ctx, dpa);
+    if (has_src) spa = unpaged_alias(*ctx, spa);
     const uint32_t len = n * size;
     if (!in_ram(*ctx, dpa, len) || (has_src && !in_ram(*ctx, spa, len))) return 0;
-    if (has_src && spa < dpa && dpa < spa + len) return 0;  // element order matters
+    if (has_src && spa < dpa && dpa < spa + len) {          // element order matters
+        if (!overlap) return 0;
+        *overlap = true;
+    }
     auto* ram = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
     *dst_p = ram + dpa;
     if (has_src) *src_p = ram + spa;
@@ -505,9 +517,20 @@ uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
     if (rep_mode == 0) { one(); return eflags; }
     while (ecx > 0) {
         uint8_t *s = nullptr, *d = nullptr;
-        const uint32_t n = dir > 0 ? fast_run(ctx, esi, edi, true, ecx, elem_size, &s, &d) : 0;
+        bool overlap = false;
+        const uint32_t n = dir > 0 ? fast_run(ctx, esi, edi, true, ecx, elem_size, &s, &d, &overlap) : 0;
         if (n) {
-            std::memmove(d, s, size_t(n) * elem_size);   // may fault into SMC handling
+            // May fault into SMC handling.
+            if (!overlap) {
+                std::memmove(d, s, size_t(n) * elem_size);
+            } else {
+                // In order, each element read whole before it is written.
+                for (uint32_t i = 0; i < n; ++i) {
+                    uint32_t v = 0;
+                    std::memcpy(&v, s + size_t(i) * elem_size, elem_size);
+                    std::memcpy(d + size_t(i) * elem_size, &v, elem_size);
+                }
+            }
             esi += n * elem_size; edi += n * elem_size; ecx -= n;
             continue;
         }
