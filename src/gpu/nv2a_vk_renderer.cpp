@@ -5,6 +5,7 @@
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #ifndef _WIN32
@@ -512,7 +513,17 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
         vkDestroyShaderModule(device, m, nullptr);
         return p;
     };
+    // Pipeline creation compiles the ubershaders (slow on a cold driver
+    // shader cache): logged with its time.
+    auto t0 = std::chrono::steady_clock::now();
+    auto lap = [&](const char* what) {
+        auto t1 = std::chrono::steady_clock::now();
+        fprintf(stderr, "[nv2a_vk] %s pipeline: %.1f s\n", what,
+                std::chrono::duration<double>(t1 - t0).count());
+        t0 = t1;
+    };
     pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size);
+    lap("push buffer parser");
     surface_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     // The store gets a pipeline object of its own although the shader is
     // the same: Mesa ANV (22.3) keeps running a stale compute pipeline when
@@ -524,6 +535,7 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     draw_pipeline = create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
                                              spv_nv2a_draw_frag, spv_nv2a_draw_frag_size,
                                              rt_render_pass, 0);
+    lap("draw");
     if (present_pass)
         scanout_pipeline = create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
                                                     spv_scanout_frag, spv_scanout_frag_size,
