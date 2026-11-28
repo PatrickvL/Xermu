@@ -317,6 +317,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // Wire NV2A PCI INTA# → PIC IRQ 3.
     hw->nv2a.irq_callback = nv2a_irq_callback;
     hw->nv2a.irq_user     = &hw->pic;
+    // PTIMER follows the device clock (deterministic, not wall time).
+    hw->nv2a.device_clock    = &hw->device_time;
+    hw->nv2a.device_clock_hz = DEVICE_TICKS_PER_SECOND;
 
     // Wire PRAMIN to the Xbox instance memory pages in guest RAM.
     // On Xbox, NV2A instance memory lives at physical 0x03FE0000 (16 pages).

@@ -226,16 +226,41 @@ struct Nv2aState {
     uint32_t pramin_ram_base = 0;         // guest PA of GPU instance memory
     uint32_t pramin_ram_size = 0;         // size of GPU instance memory
 
-    // PTIMER: free-running nanosecond counter, from the host clock (as in
-    // xemu): time since the NV2A was created, plus an offset set by guest
-    // writes to TIME_0/TIME_1.
+    // PTIMER: free-running nanosecond counter, plus an offset set by guest
+    // writes to TIME_0/TIME_1.  It follows the device clock (device_clock
+    // ticks at device_clock_hz, set by the Xbox setup), so guest-visible time
+    // depends only on what the guest ran, as the other devices' time does.
+    // The device clock is coarser (about 1.4 us) than the timer (32 ns), so
+    // each read also moves it at least one timer step past the last value
+    // read: back-to-back reads see time pass, as on hardware.  Without a
+    // device clock (an NV2A on its own) it falls back to the host clock.
+    static constexpr uint64_t PTIMER_STEP_NS = 32;   // TIME_0 bits 4:0 read 0
+    const uint64_t* device_clock = nullptr;
+    uint32_t device_clock_hz = 0;
+    mutable uint64_t ptimer_last = 0;
     std::chrono::steady_clock::time_point ptimer_epoch = std::chrono::steady_clock::now();
     int64_t ptimer_offset = 0;
-    uint64_t ptimer_ns() const {
+    // The clock's time in ns, without the offset.
+    uint64_t ptimer_clock_ns() const {
+        if (device_clock && device_clock_hz) {
+            const uint64_t t = *device_clock, hz = device_clock_hz;
+            return (t / hz) * 1'000'000'000ull + (t % hz) * 1'000'000'000ull / hz;
+        }
         const auto elapsed = std::chrono::steady_clock::now() - ptimer_epoch;
-        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count() + ptimer_offset);
+        return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
     }
-    void set_ptimer_ns(uint64_t ns) { ptimer_offset += int64_t(ns) - int64_t(ptimer_ns()); }
+    uint64_t ptimer_ns() const {
+        uint64_t ns = ptimer_clock_ns() + uint64_t(ptimer_offset);
+        if (device_clock && device_clock_hz) {
+            if (ns < ptimer_last + PTIMER_STEP_NS) ns = ptimer_last + PTIMER_STEP_NS;
+            ptimer_last = ns;
+        }
+        return ns;
+    }
+    void set_ptimer_ns(uint64_t ns) {
+        ptimer_offset = int64_t(ns) - int64_t(ptimer_clock_ns());
+        ptimer_last = ns > PTIMER_STEP_NS ? ns - PTIMER_STEP_NS : 0;   // the next read is `ns` on
+    }
 
     // PBUS PCI config space mirror (offsets 0x800-0x8FF within PBUS block).
     // On real NV2A, PBUS[0x800+reg] mirrors the GPU's own PCI config space.
