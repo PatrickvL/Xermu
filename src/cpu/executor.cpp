@@ -984,26 +984,31 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
     }
 }
 
-// Whether the instructions in [code, code + len) write memory (explicit or
-// implicit operands: stores, PUSH/CALL, string instructions, ...).  The spin
-// heuristics only fast-forward loops that do not: a loop that stores is
-// doing work, not waiting.
-static bool code_writes_memory(const uint8_t* code, uint32_t len) {
+// Which memory accesses the instructions in [code, code + len) make
+// (explicit or implicit operands; LEA and NOP-style operands do not count).
+// The spin heuristics only fast-forward loops that do not store (a loop that
+// stores is doing work), and set a counter register only in loops that do
+// not touch memory at all (a loop that reads, like strlen, exits on what it
+// reads).  Undecodable code counts as both.
+struct MemoryUse { bool reads = false, writes = false; };
+static MemoryUse code_memory_use(const uint8_t* code, uint32_t len) {
     ZydisDecoder dec;
     ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    MemoryUse use;
     for (uint32_t off = 0; off < len;) {
         ZydisDecodedInstruction insn;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
         if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + off, len - off, &insn, ops)))
-            return true;  // unknown: assume it does
-        for (int i = 0; i < insn.operand_count; ++i)
-            if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
-                ops[i].mem.type == ZYDIS_MEMOP_TYPE_MEM &&
-                (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
-                return true;
+            return { true, true };
+        for (int i = 0; i < insn.operand_count; ++i) {
+            if (ops[i].type != ZYDIS_OPERAND_TYPE_MEMORY || ops[i].mem.type != ZYDIS_MEMOP_TYPE_MEM)
+                continue;
+            if (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_READ)  use.reads = true;
+            if (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) use.writes = true;
+        }
         off += insn.length;
     }
-    return false;
+    return use;
 }
 
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
@@ -1263,22 +1268,27 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // belong to the code after the loop.
                     const uint32_t body_end = t->guest_len < 28 ? t->guest_len : 28;
                     // Loops that store are real work (array fills, copies):
-                    // never fast-forward those.
-                    const bool stores = !in_ram(code_pa, t->guest_len) ||
-                                        code_writes_memory(ram + code_pa, t->guest_len);
+                    // never fast-forward those.  Setting a counter register
+                    // only ends a pure delay loop: one that reads memory
+                    // (strlen, polling) exits on what it reads.
+                    const MemoryUse use = in_ram(code_pa, t->guest_len)
+                                              ? code_memory_use(ram + code_pa, t->guest_len)
+                                              : MemoryUse{ true, true };
+                    const bool stores = use.writes;
+                    const bool counter_only = !use.reads && !use.writes;
                     if (!stores && in_ram(code_pa, 32)) {
                         // Pass 1: look for CMP r32, imm or DEC [mem] patterns
                         for (uint32_t off = 0; off < body_end && !handled; ++off) {
                             uint8_t b = ram[code_pa + off];
                             // CMP EAX, imm32 (opcode 3D)
-                            if (b == 0x3D && off + 5 <= body_end) {
+                            if (b == 0x3D && off + 5 <= body_end && counter_only) {
                                 uint32_t imm;
                                 memcpy(&imm, ram + code_pa + off + 1, 4);
                                 ctx.gp[GP_EAX] = imm;
                                 handled = true;
                             }
                             // 81 F8..FF = CMP r32, imm32 (/7 = CMP in ModR/M)
-                            else if (b == 0x81 && off + 6 <= body_end) {
+                            else if (b == 0x81 && off + 6 <= body_end && counter_only) {
                                 uint8_t modrm = ram[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8) { // /7 reg-direct
                                     uint32_t imm;
@@ -1289,7 +1299,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 }
                             }
                             // 83 F8..FF = CMP r32, imm8
-                            else if (b == 0x83 && off + 3 <= body_end) {
+                            else if (b == 0x83 && off + 3 <= body_end && counter_only) {
                                 uint8_t modrm = ram[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8) {
                                     uint32_t imm = (uint32_t)(int32_t)(int8_t)ram[code_pa + off + 2];
@@ -1328,8 +1338,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 handled = true;
                             }
                         }
-                        // Pass 2: DEC r32 at offset 0 = pure delay loop (no stores)
-                        if (!handled) {
+                        // Pass 2: DEC r32 at offset 0 = pure delay loop (no
+                        // memory accesses at all)
+                        if (!handled && counter_only) {
                             uint8_t b0 = ram[code_pa];
                             if (b0 >= 0x48 && b0 <= 0x4F) {
                                 unsigned reg = b0 - 0x48;

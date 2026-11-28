@@ -71,8 +71,9 @@ start:
     ; ================================================================
     ; Test 3: Wait for vblank — PCRTC_INTR_0 bit 0 set.
     ; ================================================================
-    ; Spin until vblank fires (should happen within VBLANK_PERIOD ticks).
-    mov ecx, 200000
+    ; Spin until vblank fires: VBLANK_PERIOD (600) device ticks of 1024
+    ; traces each, i.e. a few hundred thousand loop iterations.
+    mov ecx, 2000000
 .spin_vblank:
     mov eax, [PCRTC_INTR_0]
     test eax, 1
@@ -102,8 +103,8 @@ start:
     mov dword [PCRTC_INTR_EN_0], 1
     sti
 
-    ; Spin until ISR runs.
-    mov ecx, 200000
+    ; Spin until ISR runs (up to one vblank period).
+    mov ecx, 2000000
 .spin_irq:
     cmp dword [vblank_flag], 0
     jne .got_irq

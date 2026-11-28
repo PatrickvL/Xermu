@@ -126,4 +126,14 @@ ORG 0x1000
     ; Restore ESP
     mov esp, 0x80000
 
+    ; XCHG ESP, EAX in its one-byte form (94), as in MSVC's _chkstk tail.
+    mov edx, esp
+    lea eax, [esp - 8]
+    xchg esp, eax
+    ASSERT_EQ eax, edx              ; EAX = the old ESP
+    lea ecx, [esp + 8]
+    ASSERT_EQ ecx, edx              ; ESP = old ESP - 8
+    xchg eax, esp                   ; and back
+    ASSERT_EQ esp, edx
+
     PASS

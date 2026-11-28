@@ -350,7 +350,8 @@ public:
         case 7: b = { 0x9C, uint8_t(0x58 + dst()) }; break;                       // pushfd; pop r32
         case 8: {                                                                 // ESP arithmetic
             const int8_t d = int8_t(4 * (int(below(9)) - 4));
-            switch (below(6)) {
+            switch (below(7)) {
+            case 6: b = { 0x8D, 0x44, 0x24, uint8_t(d), 0x94, 0x94 }; break;      // lea eax,[esp+d]; xchg esp,eax x2
             case 0: b = { 0x83, 0xC4, uint8_t(d) }; break;                        // add esp, d
             case 1: b = { 0x83, 0xEC, uint8_t(d) }; break;                        // sub esp, d
             case 2: b = { uint8_t(chance(50) ? 0x44 : 0x4C) }; break;             // inc/dec esp

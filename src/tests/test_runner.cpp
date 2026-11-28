@@ -486,7 +486,8 @@ int main(int argc, char** argv) {
     // there is no scheduler here, so simply resume.
     const auto t0 = std::chrono::steady_clock::now();
     RunExit why = exec->run(load_pa, max_steps);
-    for (int resumes = 0; why == RunExit::yielded && resumes < 1000; ++resumes)
+    // (A polling loop yields every few iterations; resume until it ends.)
+    for (int resumes = 0; why == RunExit::yielded && resumes < 1'000'000; ++resumes)
         why = exec->run(exec->ctx.eip, max_steps);
     if (report_time)
         printf("[test_runner] time %.3f ms\n",

@@ -260,6 +260,18 @@ static bool emit_alu_esp_reg(Emitter& e,
         return true;
     }
 
+    // XCHG eAX, ESP/SP in its one-byte form (90+r, no ModRM): exchange
+    // with R14 standing in for the stack pointer.
+    if (insn.mnemonic == ZYDIS_MNEMONIC_XCHG && !insn.raw.modrm.offset) {
+        const ZydisRegister other = is_guest_sp(ops[0].reg.value) ? ops[1].reg.value : ops[0].reg.value;
+        uint8_t enc = 0;
+        if (!guest_reg_enc(other, enc)) return false;
+        if (insn.operand_width == 16) e.emit8(0x66);
+        x64::xchg(e, x64::Gpr{x64::Reg(enc), false}, x64::R14d);
+        emit_store_r14_to_esp(e);
+        return true;
+    }
+
     // For instructions with a ModRM byte (mod=11), we re-encode with R14.
     if (!insn.raw.modrm.offset) return false; // no ModRM → unsupported
 

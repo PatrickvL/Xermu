@@ -533,6 +533,7 @@ set(TEST_ASM_FILES
     src/tests/loop_flags.asm
     src/tests/helper_pf.asm
     src/tests/mmio_forms.asm
+    src/tests/spin_reads.asm
 )
 
 if(NASM_EXECUTABLE)
@@ -606,7 +607,10 @@ endif()
 # platform: list them here with the reason (assembly tests also run as
 # <name>_handlers and <name>_generic).  CI excludes them with
 # `ctest -LE known-failure`; remove an entry once its test passes.
-set(XERMU_KNOWN_FAILING_TESTS)
+#   pcrtc        the vblank interrupt (test 5) never reaches the ISR; the
+#                test used to pass by accident (test_runner gave up resuming
+#                the polling loop after 1000 yields and read EAX = 0)
+set(XERMU_KNOWN_FAILING_TESTS pcrtc pcrtc_handlers)
 foreach(t ${XERMU_KNOWN_FAILING_TESTS})
     if(TEST ${t})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)
