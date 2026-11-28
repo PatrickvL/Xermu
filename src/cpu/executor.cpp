@@ -1161,9 +1161,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // never fast-forward those.  Setting a counter register
                     // only ends a pure delay loop: one that reads memory
                     // (strlen, polling) exits on what it reads.
-                    const MemoryUse use = in_ram(code_pa, t->guest_len)
-                                              ? code_memory_use(ram + code_pa, t->guest_len)
-                                              : MemoryUse{ true, true };
+                    // Decoded once per trace (its code does not change while
+                    // it is valid); this runs at every evaluation of a loop.
+                    if (!t->mem_use_known) {
+                        const MemoryUse u = in_ram(code_pa, t->guest_len)
+                                                ? code_memory_use(ram + code_pa, t->guest_len)
+                                                : MemoryUse{ true, true };
+                        t->mem_reads = u.reads;
+                        t->mem_writes = u.writes;
+                        t->mem_use_known = true;
+                    }
+                    const MemoryUse use{ t->mem_reads, t->mem_writes };
                     const bool stores = use.writes;
                     const bool counter_only = !use.reads && !use.writes;
                     if (!stores && in_ram(code_pa, 32)) {
@@ -1201,18 +1209,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 else if ((modrm & 0xF8) == 0xE8 && only(modrm & 7)) {
                                     unsigned reg = modrm & 7;
                                     if (ctx.gp[reg] > SPIN_THRESHOLD * 2) break;
-                                    // Don't fast-forward loops that contain memory
-                                    // stores (0x88=MOV r/m8,r8  0x89=MOV r/m32,r32).
-                                    // Those are data-copy loops (memcpy/memmove), not
-                                    // spin-waits.
-                                    bool has_store = false;
-                                    for (uint32_t s = 0; s < off; ++s) {
-                                        uint8_t sb = ram[code_pa + s];
-                                        if (sb == 0x88 || sb == 0x89) {
-                                            has_store = true; break;
-                                        }
-                                    }
-                                    if (has_store) break;
+                                    // (counter_only: the loop does not store.)
                                     ctx.gp[reg] = 1; // after SUB 1: 0→ZF=1, JNZ falls through
                                     handled = true;
                                 }
@@ -1310,17 +1307,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // Exception: loops containing memory stores are real work
                         // (push buffer writing, memcpy, etc.) — don't yield.
                         if (hle_handler) {
-                            bool has_store = false;
-                            if (in_ram(code_pa, 32)) {
-                                for (uint32_t s = 0; s < body_end; ++s) {
-                                    uint8_t sb = ram[code_pa + s];
-                                    if (sb == 0x88 || sb == 0x89 || sb == 0xA2 || sb == 0xA3 ||
-                                        sb == 0xC6 || sb == 0xC7 || sb == 0xAA || sb == 0xAB) {
-                                        has_store = true; break;
-                                    }
-                                }
-                            }
-                            if (!has_store && changed == 0) {
+                            // Decoded, not a byte scan: 3B C7 (CMP EAX, EDI)
+                            // is no MOV store.
+                            if (!stores && changed == 0) {
                                 static int nospin_diag = 0;
                                 if (nospin_diag < 5) {
                                     nospin_diag++;

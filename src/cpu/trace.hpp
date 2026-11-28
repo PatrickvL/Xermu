@@ -30,6 +30,10 @@ struct Trace {
     // runs linked between evaluations (Executor::run).
     static constexpr uint8_t COMPUTE_STREAK = 4;
     uint8_t   compute_streak = 0;
+    // Which memory the trace's code reads and writes (decoded on demand).
+    bool      mem_use_known = false;
+    bool      mem_reads = false;
+    bool      mem_writes = false;
     bool      loop_computes() const { return compute_streak >= COMPUTE_STREAK; }
 
     bool links_to_self() const {
