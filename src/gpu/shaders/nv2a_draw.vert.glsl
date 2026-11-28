@@ -43,7 +43,8 @@ const uint NV097_SET_CLIP_MAX         = 0x0398;
 uint stream_vertex(uint prim, uint lv) {
     uint t = lv / 3u, k = lv % 3u;
     switch (prim) {
-    case 6u:  return t + k;                              // TRIANGLE_STRIP
+    case 6u:                                             // TRIANGLE_STRIP: odd triangles
+        return (t & 1u) == 0u || k == 2u ? t + k : t + 1u - k;  // swap 0/1 (keep winding)
     case 7u:
     case 10u: return k == 0u ? 0u : t + k;               // TRIANGLE_FAN / POLYGON
     case 8u: {                                           // QUADS: 0 1 2, 0 2 3

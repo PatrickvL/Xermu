@@ -429,11 +429,12 @@ void main() {
     uint x = DRAW_EXT_DW + g_draw * 32u;
     bool live = true;
     if (gpu.data[x + EXT_CULL_ENABLE] != 0u) {
-        // gl_FrontFacing: clockwise on screen (the pipeline's front face is
-        // counter-clockwise in y-down framebuffer space); NV2A FRONT_FACE
-        // CW = 0x900, CCW = 0x901; CULL_FACE FRONT 0x404, BACK 0x405,
+        // gl_FrontFacing: counter-clockwise as seen on screen (the
+        // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
+        // area sign accounts for y pointing down); NV2A FRONT_FACE CW =
+        // 0x900, CCW = 0x901; CULL_FACE FRONT 0x404, BACK 0x405,
         // FRONT_AND_BACK 0x408.
-        bool front = (gpu.data[x + EXT_FRONT_FACE] == 0x901u) != gl_FrontFacing;
+        bool front = (gpu.data[x + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
         uint cf = gpu.data[x + EXT_CULL_FACE];
         if (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)) live = false;
     }
