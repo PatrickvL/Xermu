@@ -168,6 +168,11 @@ inline void bt(Asm& s, Gpr r, uint8_t bit) {
 uint32_t h_mem_read(Core* c, uint32_t space, uint32_t a) { return mem_read(*c, space, a); }
 uint32_t h_agu(const Core* c, uint32_t i, uint32_t rv, int32_t off) { return agu_add_mod(*c, i, rv, off); }
 void h_push(Core* c, uint32_t ret) { push(*c, ret, c->sr); }                 // JSR's push (SR stored)
+void h_do(Core* c, uint32_t count, uint32_t last, uint32_t npc) {           // DO/DOR (SR stored)
+    c->npc = npc;
+    start_loop(*c, count, last, false);
+    c->cycles -= 4;                                                          // counted by the block
+}
 uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo); return hi; }     // RTS
 
 // ---- Blocks -------------------------------------------------------------------
@@ -1542,9 +1547,43 @@ struct Gen {
         return true;
     }
 
+    // DO/DOR #xxx or S (a register): start the loop, go on in its body.
+    bool do_loop() {
+        const uint32_t kind = (op >> 4) & 3;                  // 0 DO, 1 DOR, 2 REP
+        if (kind > 1) return false;
+        const bool by_imm = op & 0x80;
+        if (!by_imm && ((op >> 14) & 3) != 3) return false;   // the memory forms: interpreted
+        const uint32_t reg = (op >> 8) & 0x3F;
+        if (!by_imm && !reg_ok(reg)) return false;
+        terminal = true;
+        const uint32_t ext = pword(pc + 1);
+        words++;
+        cycles += 1 + 4;
+        if (by_imm) x64::mov(a, kT[0], ((op & 0xF) << 8) | ((op >> 8) & 0xFF));
+        else reg_read(reg, kT[0]);
+        x64::mov(a, core(DSP_OFF(sr)), kSr);
+        x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
+        x64::mov(a, kArg0, x64::RBX);
+        x64::mov(a, w32(kArg1), kT[0]);
+        x64::mov(a, w32(kArg2), (kind ? pc + ext : ext) & kM24);
+        x64::mov(a, w32(kArg3), (pc + 2) & kM24);
+        call(reinterpret_cast<const void*>(&h_do));
+        x64::mov(a, kSr, core(DSP_OFF(sr)));
+        // A stack overflow (exception pending): step_tail's turn.
+        const int fault = a.label();
+        x64::mov(a, x64::EAX, core(DSP_OFF(exc_pending)));
+        x64::test(a, x64::EAX, x64::EAX);
+        a.jcc(Cond::ne, fault);
+        exit_seq(a, (pc + 2) & kM24, blk_cycles + cycles, blk_ins + 1, kExitEnd, epilogue, x64::ESP, chain);
+        a.bind(fault);
+        exit_seq(a, (pc + 2) & kM24, blk_cycles + cycles, blk_ins + 1, kExitEnd, epilogue);
+        return true;
+    }
+
     bool nonparallel() {
         const Handler h = decode(op);
         if (h == op_jmp) return jmp();
+        if (h == op_loop) return do_loop();
         if (h == op_branch) return branch();
         if (h == op_rts) return rts();
         if (h == op_jbit) return jbit(false);
@@ -1732,45 +1771,70 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     }
     const uint32_t end = ins[n - 1].pc + ins[n - 1].words;
 
-    // The block is a DO loop's body: iterate here while the interpreter's
-    // step_tail would jump back to the start (LF, the end at LA + 1, the
-    // loop start on the stack, LC not running out) and the next iteration
-    // fits the budget as the interpreter would count it.
+    // The end of the current DO loop (LF, LA + 1 here): step_tail's work in
+    // the block.  Another iteration jumps back to the loop start (within this
+    // block when it starts there and the next iteration fits the budget,
+    // else through the chain table); after the last, the loop's stack entry
+    // is popped (when the stack holds it: else the interpreter's turn).
     const uint32_t last = ins[n - 1].cycles;
-    if ((c.sr & kSrLF) && ((c.la + 1) & kMask24) == end && c.ssh[c.sp & 0xF] == start &&
-        2ull * cycles - last < 0x7FFFFFFF) {
-        const int done = a.label(), forever = a.label(), next = a.label();
+    {
+        const int plain = a.label(), back = a.label(), to_cpp = a.label(), other = a.label();
         x64::mov(a, x64::EAX, kSr);
         x64::and_(a, x64::EAX, int32_t(kSrLF));
-        a.jcc(Cond::e, done);
+        a.jcc(Cond::e, plain);
         x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));
         x64::alu(a, Alu::add, x64::EAX, 1);
         x64::and_(a, x64::EAX, int32_t(kMask24));
         x64::cmp(a, x64::EAX, int32_t(end));
-        a.jcc(Cond::ne, done);
-        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sp)));
-        x64::and_(a, x64::EAX, 0xF);
-        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RAX, 4, DSP_OFF(ssh)));
-        x64::cmp(a, x64::EAX, int32_t(start));
-        a.jcc(Cond::ne, done);
-        x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));        // left > K + (K - last)
-        x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
-        a.jcc(Cond::be, done);
-        x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
-        x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+        a.jcc(Cond::ne, plain);
+        x64::mov(a, x64::EDX, Gen::core(DSP_OFF(sp)));
+        x64::and_(a, x64::EDX, 0xF);                          // EDX = stack pointer
+        x64::mov(a, kT[0], x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh)));   // loop start
         enc::bt(a, kSr, 16);                                  // FV: no count
-        a.jcc(Cond::b, forever);
-        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(lc)));
-        x64::alu(a, Alu::sub, x64::EAX, 1);
-        x64::and_(a, x64::EAX, int32_t(kMask24));
-        a.jcc(Cond::e, done);                                 // the last iteration: step_tail ends the loop
+        a.jcc(Cond::b, back);
+        x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
+        x64::alu(a, Alu::sub, x64::ECX, 1);
+        x64::and_(a, x64::ECX, int32_t(kMask24));
+        const int last_iter = a.label();
+        a.jcc(Cond::e, last_iter);
+        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
+        a.bind(back);
+        x64::cmp(a, kT[0], int32_t(start));                   // this block again?
+        a.jcc(Cond::ne, other);
+        if (2ull * cycles - last < 0x7FFFFFFF) {
+            x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));    // left > K + (K - last)
+            x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
+            a.jcc(Cond::be, other);
+            x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
+            x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+            enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
+            enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
+            a.jmp(body);
+        }
+        a.bind(other);                                        // as after a jump to the start
+        x64::and_(a, kT[0], int32_t(kMask24));
+        exit_seq(a, 0, cycles, n, kExitBranch, epilogue, kT[0], j.chain);
+        a.bind(last_iter);                                    // end_loop: two stack entries
+        x64::cmp(a, x64::EDX, 2);
+        a.jcc(Cond::b, to_cpp);
+        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);        // (0; the pop below replaces it)
+        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssl)));   // SR's LF/FV back
+        x64::and_(a, x64::EAX, int32_t(kSrLF | kSrFV));
+        x64::alu(a, Alu::and_, kSr, int32_t(~(kSrLF | kSrFV)));
+        x64::or_(a, kSr, x64::EAX);
+        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh) - 4));   // LA, LC
+        x64::mov(a, Gen::core(DSP_OFF(la)), x64::EAX);
+        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssl) - 4));
         x64::mov(a, Gen::core(DSP_OFF(lc)), x64::EAX);
-        a.bind(forever);
-        a.bind(next);
-        enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
-        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
-        a.jmp(body);
-        a.bind(done);
+        x64::alu(a, Alu::sub, x64::EDX, 2);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sp)));
+        x64::and_(a, x64::EAX, int32_t(~0xFu));
+        x64::or_(a, x64::EAX, x64::EDX);
+        x64::mov(a, Gen::core(DSP_OFF(sp)), x64::EAX);
+        a.jmp(plain);                                         // (an enclosing loop ending here: the chain check)
+        a.bind(to_cpp);
+        exit_seq(a, end, cycles, n, kExitEnd, epilogue);
+        a.bind(plain);
     }
     exit_seq(a, end, cycles, n, kExitEnd, epilogue, x64::ESP, j.chain);
 

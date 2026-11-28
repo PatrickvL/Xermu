@@ -185,13 +185,24 @@ void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls
             emit_flow(r, p, fixes, false);
         } else if (k < 88 && calls) {
             emit_flow(r, p, *calls, true);
-        } else if (k < 93 && depth < 2 && calls) {             // DO #n, body
+        } else if (k < 93 && depth < 2 && calls) {             // DO/DOR #n or n-register, body
             const uint32_t len = 1 + r.below(8);
-            const uint32_t at = (uint32_t)p.w.size();
-            p.op(0x060080 | ((1 + r.below(4)) << 8));
-            p.op(0);                                           // LA, patched
-            gen_body(r, p, depth + 1, len, calls);
-            p.w[at + 1] = (uint32_t)p.w.size() - 1;
+            // Sometimes two loops ending at the same LA (the outer one's body
+            // is the inner loop).
+            const bool shared = depth == 0 && r.chance(25);
+            uint32_t at[2], kinds[2];
+            for (int l = 0; l < (shared ? 2 : 1); ++l) {
+                at[l] = (uint32_t)p.w.size();
+                kinds[l] = r.below(2);                         // DO / DOR
+                if (r.chance(30)) p.op(0x06C000 | (0x18 + r.below(8)) << 8 | kinds[l] << 4);   // n0-n7
+                else p.op(0x060080 | ((1 + r.below(4)) << 8) | kinds[l] << 4);
+                p.op(0);                                       // LA, patched
+            }
+            gen_body(r, p, depth + (shared ? 2 : 1), len, calls);
+            for (int l = 0; l < (shared ? 2 : 1); ++l) {
+                const uint32_t la = (uint32_t)p.w.size() - 1;
+                p.w[at[l] + 1] = kinds[l] ? la - at[l] : la;
+            }
         } else if (k < 96) {                                   // REP #n, one-word instruction
             uint32_t op;
             do op = r.chance(70) ? random_parallel(r) : random_nonparallel(r);
