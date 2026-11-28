@@ -194,9 +194,44 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
     return m;
 }
 
+// The PVIDEO overlay state: the registers of the buffer in use (BUFFER
+// [0] / [4]; buffer 1's registers follow buffer 0's by 4 bytes).  A
+// SIZE_IN of 0xFFFFFFFF, which titles write when they set up or tear down
+// the overlay, hides it (as xemu).
+inline Nv2aVkRenderer::Overlay overlay_state(const Nv2aState& nv) {
+    Nv2aVkRenderer::Overlay o;
+    const uint32_t* p = nv.pvideo_regs;
+    const uint32_t buffer = p[pvideo::BUFFER / 4];
+    if (!(buffer & 0x11)) return o;
+    const uint32_t b = (buffer & 1) ? 0 : 1;   // register pair index
+    auto reg = [&](uint32_t r0) { return p[r0 / 4 + b]; };
+    const uint32_t size_in = reg(pvideo::SIZE_IN0);
+    if (size_in == 0xFFFFFFFFu) return o;
+    const uint32_t fmt = reg(pvideo::FORMAT0);
+    o.enabled   = true;
+    o.color_key = (fmt >> 20) & 1;
+    o.yuy2      = ((fmt >> 16) & 3) == 1;
+    o.address   = reg(pvideo::BASE0) + reg(pvideo::OFFSET0);
+    o.limit     = reg(pvideo::BASE0) + reg(pvideo::LIMIT0);
+    o.pitch     = fmt & 0x1FFF;
+    o.in_width  = size_in & 0x7FF;
+    o.in_height = (size_in >> 16) & 0x7FF;
+    o.point_in  = reg(pvideo::POINT_IN0);
+    const uint32_t point_out = reg(pvideo::POINT_OUT0), size_out = reg(pvideo::SIZE_OUT0);
+    o.out_x      = point_out & 0xFFF;
+    o.out_y      = (point_out >> 16) & 0xFFF;
+    o.out_width  = size_out & 0xFFF;
+    o.out_height = (size_out >> 16) & 0xFFF;
+    o.ds_dx = reg(pvideo::DS_DX0);
+    o.dt_dy = reg(pvideo::DT_DY0);
+    o.key   = p[pvideo::COLOR_KEY / 4];
+    return o;
+}
+
 inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     DisplayMode m = display_mode(nv);
     r.set_display(m.start, m.width, m.height, m.pitch, m.format);
+    r.set_overlay(overlay_state(nv));
 }
 
 } // namespace xbox

@@ -84,6 +84,7 @@ const uint CTL_CACHE1_HEAD    = CTL_DW + 2138; // see PfifoControlBlock::cache1
 const uint CTL_CACHE1_COUNT   = CTL_DW + 2139;
 const uint CTL_CACHE1         = CTL_DW + 2140; // [CACHE1_DEPTH][3]
 const uint CACHE1_DEPTH       = 128u;
+const uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
 const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data

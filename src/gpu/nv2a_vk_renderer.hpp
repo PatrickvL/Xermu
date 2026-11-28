@@ -190,12 +190,16 @@ struct PfifoControlBlock {
     uint32_t cache1_head;           // 2138
     uint32_t cache1_count;          // 2139
     uint32_t cache1[CACHE1_DEPTH * 3];  // 2140..
+    // The PVIDEO video overlay, composited by scanout (CPU -> GPU, see
+    // Nv2aVkRenderer::Overlay).
+    uint32_t overlay[12];               // 2524..2535
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, dirty) == 64 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -387,6 +391,23 @@ struct Nv2aVkRenderer {
     enum class DisplayFormat : uint32_t { X8R8G8B8 = 0, R5G6B5 = 1, X1R5G5B5 = 2 };
     void set_display(uint32_t start, uint32_t width, uint32_t height,
                      uint32_t pitch, DisplayFormat format);
+
+    // The PVIDEO video overlay, composited over the framebuffer by scanout
+    // (PVIDEO registers of the buffer in use; see update_display).
+    struct Overlay {
+        bool     enabled = false;
+        bool     color_key = false;     // FORMAT DISPLAY: only where the framebuffer has the key
+        bool     yuy2 = false;          // FORMAT COLOR: 1 = CR8YB8CB8YA8 (YUY2), 0 = YB8CR8YA8CB8 (UYVY)
+        uint32_t address = 0;           // BASE + OFFSET (guest RAM)
+        uint32_t limit = 0;             // BASE + LIMIT
+        uint32_t pitch = 0;             // bytes per line
+        uint32_t in_width = 0, in_height = 0;
+        uint32_t point_in = 0;          // POINT_IN: S [14:0] (1/16), T [31:17] (1/8)
+        uint32_t out_x = 0, out_y = 0, out_width = 0, out_height = 0;
+        uint32_t ds_dx = 0, dt_dy = 0;  // input step per output pixel (1 << 20 = 1)
+        uint32_t key = 0;               // COLOR_KEY (R8G8B8)
+    };
+    void set_overlay(const Overlay& o);
 
     // Copy mode only: refresh the RAM mirror from guest RAM (no-op when
     // imported).  Call before scanout() when the guest may have drawn with

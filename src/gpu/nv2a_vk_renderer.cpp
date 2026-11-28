@@ -625,6 +625,24 @@ void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height
     c->display_format = uint32_t(format);
 }
 
+void Nv2aVkRenderer::set_overlay(const Overlay& o) {
+    if (!state_ptr) return;
+    uint32_t* v = ctl()->overlay;
+    const uint32_t mask = ram_bytes ? ram_bytes - 1 : 0xFFFFFFFFu;
+    v[0] = (o.enabled ? 1u : 0u) | (o.color_key ? 2u : 0u) | (o.yuy2 ? 4u : 0u);
+    v[1] = o.address & mask;
+    v[2] = o.pitch;
+    v[3] = o.in_width | (o.in_height << 16);
+    v[4] = o.point_in;
+    v[5] = o.out_x | (o.out_y << 16);
+    v[6] = o.out_width | (o.out_height << 16);
+    v[7] = o.ds_dx;
+    v[8] = o.dt_dy;
+    v[9] = o.key & 0xFFFFFFu;
+    v[10] = o.limit & mask;
+    v[11] = 0;
+}
+
 void Nv2aVkRenderer::sync_ram_to_gpu() {
     if (ram_mirror && guest_ram)
         memcpy(ram_mirror, guest_ram, ram_bytes);

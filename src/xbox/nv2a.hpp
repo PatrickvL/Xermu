@@ -117,6 +117,7 @@ static constexpr uint32_t SIZE_OUT0  = 0x950;  // buffer 0 output size
 static constexpr uint32_t SIZE_OUT1  = 0x954;  // buffer 1 output size
 static constexpr uint32_t FORMAT0  = 0x958;    // buffer 0 format (color, pitch)
 static constexpr uint32_t FORMAT1  = 0x95C;    // buffer 1 format
+static constexpr uint32_t COLOR_KEY = 0xB00;   // overlay colour key (X8R8G8B8)
 } // namespace pvideo
 
 namespace ptimer {
@@ -193,7 +194,7 @@ struct Nv2aState {
     static constexpr uint32_t PMC_COUNT     = 0x400  / 4;  // 256 slots
     static constexpr uint32_t PBUS_COUNT    = 0x400  / 4;
     static constexpr uint32_t PFIFO_COUNT   = 0x2000 / 4;  // 2048 slots (0x002000-0x003FFF)
-    static constexpr uint32_t PVIDEO_COUNT  = 0xA00  / 4;  // covers up to 0x960
+    static constexpr uint32_t PVIDEO_COUNT  = 0x1000 / 4;  // covers up to COLOR_KEY (0xB00)
     static constexpr uint32_t PTIMER_COUNT  = 0x800  / 4;
     static constexpr uint32_t PFB_COUNT     = 0x600  / 4;  // covers tile regs at 0x240+
     static constexpr uint32_t PGRAPH_COUNT  = 0x2000 / 4;  // covers tile regs at 0x900+

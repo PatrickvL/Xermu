@@ -431,7 +431,7 @@ int capture_main(int argc, char** argv) {
     std::vector<uint8_t> rgba;
     auto capture = [&](const char* tag) {
         xbox::DisplayMode m = xbox::display_mode(nv);
-        renderer.set_display(m.start, m.width, m.height, m.pitch, m.format);
+        xbox::update_display(renderer, nv);   // display mode and video overlay
         char name[64];
         snprintf(name, sizeof name, "step_%06u%s", step, tag);
         std::string base = opt.out + "/" + name;
