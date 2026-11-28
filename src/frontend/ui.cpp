@@ -1,0 +1,470 @@
+// ui.cpp — the frontend's ImGui panels (see ui.hpp).
+#include "frontend/ui.hpp"
+
+#include "imgui.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+namespace frontend {
+
+namespace {
+
+const ImVec4 kDim(0.55f, 0.55f, 0.6f, 1.0f);
+const ImVec4 kAccent(0.45f, 0.85f, 0.45f, 1.0f);
+const ImVec4 kWarn(1.0f, 0.6f, 0.2f, 1.0f);
+
+// The list the library shows: section headers and titles.
+struct Row {
+    const TitleEntry* entry = nullptr;   // nullptr: header
+    const char*       header = nullptr;
+};
+
+std::vector<Row> build_rows(const UiState& ui) {
+    std::vector<Row> rows;
+    const std::string_view q = ui.search;
+    const auto& lib = *ui.library;
+    std::vector<const TitleEntry*> recent;
+    for (const TitleEntry& e : ui.recent)
+        if (title_matches(e, q)) recent.push_back(&e);
+    if (!recent.empty()) {
+        rows.push_back({nullptr, "Recent"});
+        for (const TitleEntry* e : recent) rows.push_back({e, nullptr});
+    }
+    std::vector<int> all = filter_titles(lib, q);
+    if (!all.empty()) {
+        rows.push_back({nullptr, "Library"});
+        for (int i : all) rows.push_back({&lib[size_t(i)], nullptr});
+    }
+    return rows;
+}
+
+int search_callback(ImGuiInputTextCallbackData* d) {
+    auto* ui = static_cast<UiState*>(d->UserData);
+    if (d->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
+        if (d->EventKey == ImGuiKey_UpArrow) ui->selected -= 1;
+        else if (d->EventKey == ImGuiKey_DownArrow) ui->selected += 1;
+    } else if (d->EventFlag == ImGuiInputTextFlags_CallbackEdit) {
+        ui->selected = 0;   // first match
+    }
+    return 0;
+}
+
+void help_marker(const char* text) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("(?)");
+    ImGui::SetItemTooltip("%s", text);
+}
+
+// A binding cell: click to rebind, right-click for more.
+bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int slot, float width) {
+    bool changed = false;
+    const bool waiting = ui.rebind.active && ui.rebind.hotkey == hotkey && ui.rebind.target == target &&
+                         ui.rebind.slot == slot;
+    std::string label = waiting ? "press..." : (src.empty() ? "-" : source_label(src));
+    label += "##b";
+    if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(label.c_str(), ImVec2(width, 0))) {
+        ui.rebind = {true, hotkey, target, slot};
+    }
+    if (waiting) ImGui::PopStyleColor();
+    ImGui::SetItemTooltip(waiting ? "Press a key, mouse button or gamepad control (Esc cancels)"
+                                  : "Click to rebind; right-click for mouse axes or to clear");
+    if (ImGui::BeginPopupContextItem("ctx")) {
+        if (ImGui::MenuItem("Clear")) { src = InputSource{}; changed = true; }
+        if (!hotkey) {
+            ImGui::Separator();
+            struct Opt { const char* name; InputSource s; };
+            const Opt opts[] = {
+                {"Mouse X+ (right)", InputSource::mouse_axis(0, +1)},
+                {"Mouse X- (left)", InputSource::mouse_axis(0, -1)},
+                {"Mouse Y- (up)", InputSource::mouse_axis(1, -1)},
+                {"Mouse Y+ (down)", InputSource::mouse_axis(1, +1)},
+                {"Wheel up", InputSource::mouse_wheel(+1)},
+                {"Wheel down", InputSource::mouse_wheel(-1)},
+            };
+            for (const Opt& o : opts)
+                if (ImGui::MenuItem(o.name)) { src = o.s; changed = true; }
+        }
+        ImGui::EndPopup();
+    }
+    return changed;
+}
+
+void tab_general(UiState& ui) {
+    Settings& s = *ui.settings;
+
+    ImGui::SeparatorText("Library folders");
+    int remove = -1;
+    for (size_t i = 0; i < s.library_dirs.size(); ++i) {
+        ImGui::PushID(int(i));
+        if (ImGui::SmallButton("Remove")) remove = int(i);
+        ImGui::SameLine();
+        ImGui::TextUnformatted(s.library_dirs[i].c_str());
+        ImGui::PopID();
+    }
+    if (s.library_dirs.empty()) ImGui::TextColored(kDim, "No folders yet: add one that holds your titles.");
+    if (remove >= 0) {
+        s.library_dirs.erase(s.library_dirs.begin() + remove);
+        ui.act.settings_changed = ui.act.library_changed = true;
+    }
+    ImGui::SetNextItemWidth(-160);
+    const bool enter = ImGui::InputTextWithHint("##folder", "Folder path", ui.folder_input, sizeof ui.folder_input,
+                                                ImGuiInputTextFlags_EnterReturnsTrue);
+    ImGui::SameLine();
+    if ((ImGui::Button("Add") || enter) && ui.folder_input[0]) {
+        std::string dir = ui.folder_input;
+        if (std::find(s.library_dirs.begin(), s.library_dirs.end(), dir) == s.library_dirs.end())
+            s.library_dirs.push_back(dir);
+        ui.folder_input[0] = 0;
+        ui.act.settings_changed = ui.act.library_changed = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Browse...")) ui.act.browse_folder = true;
+
+    ImGui::SeparatorText("System");
+    ImGui::TextUnformatted("RAM");
+    for (int mb : kRamSizesMb) {
+        ImGui::SameLine();
+        char label[16];
+        snprintf(label, sizeof label, "%d MB", mb);
+        ImGui::BeginDisabled(!ram_size_supported(mb));
+        if (ImGui::RadioButton(label, s.ram_mb == mb)) { s.ram_mb = mb; ui.act.settings_changed = true; }
+        ImGui::EndDisabled();
+    }
+    help_marker("64 and 256 MB are not supported yet: the HLE kernel and the devices assume the "
+                "128 MB devkit layout.  Applies when a title starts.");
+
+    ImGui::SetNextItemWidth(160);
+    const char* scales[] = {"1x (native)", "2x", "3x", "4x"};
+    int scale = std::clamp(s.render_scale, 1, kMaxRenderScale) - 1;
+    if (ImGui::Combo("Render scale", &scale, scales, kMaxRenderScale)) {
+        s.render_scale = scale + 1;
+        ui.act.settings_changed = true;
+    }
+    help_marker("Internal render-target pixels per Xbox pixel.  Applies when Xermu starts.");
+
+    ImGui::BeginDisabled(ui.device_threads_env);
+    if (ImGui::Checkbox("Device threads", &s.device_threads)) ui.act.settings_changed = true;
+    ImGui::EndDisabled();
+    help_marker(ui.device_threads_env ? "Set by XERMU_DEVICE_THREADS in the environment."
+                                      : "Emulate devices (audio, ...) on their own threads; off is "
+                                        "deterministic.  Applies when a title starts.");
+
+    ImGui::SeparatorText("Audio");
+    ImGui::SetNextItemWidth(240);
+    char dev[128];
+    snprintf(dev, sizeof dev, "%s", s.audio_device.c_str());
+    if (ImGui::InputTextWithHint("Output device", "System default", dev, sizeof dev)) {
+        s.audio_device = dev;
+        ui.act.settings_changed = ui.act.audio_changed = true;
+    }
+    ImGui::SetNextItemWidth(240);
+    if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
+}
+
+void tab_input(UiState& ui) {
+    Settings& s = *ui.settings;
+
+    ImGui::SeparatorText("Controller ports");
+    static const char* kPortLabels[] = {"Auto", "Keyboard & mouse", "Gamepad 1", "Gamepad 2", "Gamepad 3",
+                                        "Gamepad 4", "Unplugged"};
+    constexpr int kPortOptions = int(sizeof kPortLabels / sizeof kPortLabels[0]);
+    if (ImGui::BeginTable("ports", xbox::XBOX_PAD_PORTS, ImGuiTableFlags_SizingStretchSame)) {
+        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+            ImGui::TableNextColumn();
+            ImGui::PushID(p);
+            int cur = 0;
+            for (int i = 0; i < kPortOptions; ++i)
+                if (s.ports[size_t(p)] == kPortSettings[i]) cur = i;
+            ImGui::Text("Port %d", p + 1);
+            if (ui.running) {
+                ImGui::SameLine();
+                ImGui::TextColored(ui.port_connected[p] ? kAccent : kDim, ui.port_connected[p] ? "(plugged in)" : "(empty)");
+            }
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::Combo("##port", &cur, kPortLabels, kPortOptions)) {
+                s.ports[size_t(p)] = kPortSettings[cur];
+                ui.act.settings_changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::TextColored(kDim, "Auto: port 1 = keyboard/mouse + gamepad 1, port N = gamepad N.");
+    if (ui.gamepads.empty()) ImGui::TextColored(kDim, "No gamepads connected.");
+    for (size_t i = 0; i < ui.gamepads.size(); ++i)
+        ImGui::Text("Gamepad %d: %s", int(i) + 1, ui.gamepads[i].c_str());
+
+    ImGui::SeparatorText("Tuning");
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::SliderFloat("Mouse sensitivity", &s.tuning.mouse_sensitivity, 0.1f, 5.0f, "%.2f")) ui.act.settings_changed = true;
+    ImGui::SameLine();
+    if (ImGui::Checkbox("Invert mouse Y", &s.tuning.mouse_invert_y)) ui.act.settings_changed = true;
+    ImGui::SetNextItemWidth(160);
+    if (ImGui::SliderFloat("Key smoothing", &s.tuning.stick_smoothing, 0.0f, 0.5f, s.tuning.stick_smoothing > 0 ? "%.2f s" : "off"))
+        ui.act.settings_changed = true;
+    help_marker("Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(120);
+    if (ImGui::SliderFloat("Pad deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
+
+    const xbox::XboxPadInput& p = ui.pad_preview[0];
+    ImGui::TextColored(kDim, "Port 1 now: buttons %04X  A %d B %d X %d Y %d  LT %d RT %d  L %d,%d  R %d,%d",
+                       p.buttons, p.analog[0], p.analog[1], p.analog[2], p.analog[3], p.analog[6], p.analog[7],
+                       p.thumb[0], p.thumb[1], p.thumb[2], p.thumb[3]);
+
+    ImGui::SeparatorText("Bindings");
+    if (ImGui::Button("Reset to defaults")) {
+        s.bindings = Bindings::defaults();
+        ui.act.settings_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::TextColored(kDim, "Click a cell, then press the input.");
+    if (ImGui::BeginTable("bindings", 4, ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInnerH |
+                                         ImGuiTableFlags_ScrollY | ImGuiTableFlags_SizingStretchProp,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch, 1.2f);
+        ImGui::TableSetupColumn("Primary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Alternate", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Gamepad", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
+        for (int t = 0; t < kTargetCount; ++t) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(target_label(PadTarget(t)));
+            for (int slot = 0; slot < kSlots; ++slot) {
+                ImGui::TableSetColumnIndex(slot + 1);
+                ImGui::PushID(t * kSlots + slot);
+                if (binding_button(ui, s.bindings.map[size_t(t)][size_t(slot)], false, t, slot, -1))
+                    ui.act.settings_changed = true;
+                ImGui::PopID();
+            }
+        }
+        ImGui::EndTable();
+    }
+}
+
+void tab_hotkeys(UiState& ui) {
+    Settings& s = *ui.settings;
+    ImGui::TextColored(kDim, "Frontend shortcuts; they never reach the title.");
+    if (ImGui::BeginTable("hotkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        for (int i = 0; i < kHotkeyCount; ++i) {
+            std::string* key = hotkey_slot(s.hotkeys, i);
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextUnformatted(hotkey_label(i));
+            ImGui::TableSetColumnIndex(1);
+            ImGui::PushID(i);
+            InputSource src = key->empty() ? InputSource{} : InputSource::make_key(*key);
+            if (binding_button(ui, src, true, i, 0, 160)) {
+                *key = src.key;
+                ui.act.settings_changed = true;
+            }
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    if (ImGui::Button("Reset hotkeys")) {
+        s.hotkeys = Hotkeys{};
+        ui.act.settings_changed = true;
+    }
+}
+
+} // namespace
+
+std::string* hotkey_slot(Hotkeys& h, int index) {
+    switch (index) {
+    case 0: return &h.release_mouse;
+    case 1: return &h.library;
+    case 2: return &h.settings;
+    case 3: return &h.restart;
+    case 4: return &h.fullscreen;
+    default: return nullptr;
+    }
+}
+
+const char* hotkey_label(int index) {
+    static const char* kLabels[kHotkeyCount] = {"Release the mouse", "Back to the library", "Settings panel",
+                                                "Restart the title", "Fullscreen"};
+    return index >= 0 && index < kHotkeyCount ? kLabels[index] : "";
+}
+
+void draw_library(UiState& ui) {
+    const Settings& s = *ui.settings;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(vp->WorkPos);
+    ImGui::SetNextWindowSize(vp->WorkSize);
+    ImGui::Begin("Library", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kAccent, "Xermu");
+    ImGui::SameLine();
+    const float buttons_w = 300;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons_w);
+    // Typing goes to the search box unless another widget is in use.
+    if (ui.focus_search || (!ui.show_settings && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)))
+        ImGui::SetKeyboardFocusHere();
+    ui.focus_search = false;
+    const bool enter = ImGui::InputTextWithHint(
+        "##search", "Type to search titles; Enter launches the selection", ui.search, sizeof ui.search,
+        ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackHistory | ImGuiInputTextFlags_CallbackEdit |
+            ImGuiInputTextFlags_EscapeClearsAll,
+        search_callback, &ui);
+    ImGui::SameLine();
+    if (ImGui::Button("Open XBE...")) ui.act.open_xbe = true;
+    ImGui::SameLine();
+    if (ImGui::Button("Rescan")) ui.act.rescan = true;
+    ImGui::SameLine();
+    char settings_label[48];
+    snprintf(settings_label, sizeof settings_label, "Settings (%s)", s.hotkeys.settings.c_str());
+    if (ImGui::Button(settings_label)) ui.show_settings = !ui.show_settings;
+
+    std::vector<Row> rows = build_rows(ui);
+    std::vector<int> selectable;
+    for (size_t i = 0; i < rows.size(); ++i)
+        if (rows[i].entry) selectable.push_back(int(i));
+    const int nsel = int(selectable.size());
+    if (nsel) ui.selected = std::clamp(ui.selected, 0, nsel - 1);
+    else ui.selected = 0;
+    if (enter && nsel) ui.act.launch = rows[size_t(selectable[size_t(ui.selected)])].entry->path;
+
+    const float footer = ImGui::GetFrameHeightWithSpacing() * (ui.extra_boots.empty() ? 1.0f : 2.0f) + 4;
+    if (ImGui::BeginTable("titles", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_ScrollY |
+                                       ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersOuterH,
+                          ImVec2(0, ImGui::GetContentRegionAvail().y - footer))) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch, 2.5f);
+        ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Title ID", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+        ImGui::TableHeadersRow();
+        int sel_index = 0;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const Row& r = rows[i];
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (!r.entry) {
+                ImGui::TextColored(kAccent, "%s", r.header);
+                continue;
+            }
+            const TitleEntry& e = *r.entry;
+            const bool sel = sel_index == ui.selected;
+            ImGui::PushID(int(i));
+            if (!e.valid) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
+                ui.selected = sel_index;
+                ui.act.launch = e.path;
+            }
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.path.c_str());
+            if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
+            ImGui::TableSetColumnIndex(1);
+            ImGui::TextUnformatted(e.folder.c_str());
+            ImGui::TableSetColumnIndex(2);
+            if (e.title_id) ImGui::Text("%08X", e.title_id);
+            if (!e.valid) ImGui::PopStyleColor();
+            ImGui::PopID();
+            if (sel && (ImGui::IsKeyPressed(ImGuiKey_UpArrow) || ImGui::IsKeyPressed(ImGuiKey_DownArrow)))
+                ImGui::SetScrollHereY();
+            ++sel_index;
+        }
+        if (rows.empty()) {
+            ImGui::TableNextRow();
+            ImGui::TableSetColumnIndex(0);
+            if (s.library_dirs.empty())
+                ImGui::TextColored(kWarn, "No library folders.  Add one under Settings > General, or open an XBE.");
+            else if (ui.library->empty())
+                ImGui::TextColored(kWarn, "No XBEs found in the library folders.");
+            else
+                ImGui::TextColored(kDim, "No title matches \"%s\".", ui.search);
+        }
+        ImGui::EndTable();
+    }
+
+    if (!ui.extra_boots.empty()) {
+        ImGui::TextColored(kDim, "Other:");
+        for (size_t i = 0; i < ui.extra_boots.size(); ++i) {
+            ImGui::SameLine();
+            if (ImGui::SmallButton(ui.extra_boots[i].c_str())) ui.act.extra_boot = int(i);
+        }
+    }
+    ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
+                       ui.library->size(), s.hotkeys.library.c_str(), s.hotkeys.settings.c_str());
+    ImGui::SameLine();
+    ImGui::TextUnformatted(ui.status.c_str());
+    const float log_w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Log").x;
+    ImGui::SameLine(ImGui::GetContentRegionMax().x - log_w);
+    bool show_log = ui.settings->show_log;
+    if (ImGui::Checkbox("Log", &show_log)) { ui.settings->show_log = show_log; ui.act.settings_changed = true; }
+    ImGui::End();
+}
+
+void draw_running_bar(UiState& ui) {
+    if (ui.mouse_captured) return;
+    const Hotkeys& h = ui.settings->hotkeys;
+    if (!ImGui::BeginMainMenuBar()) return;
+    if (ImGui::MenuItem("Library", h.library.c_str())) ui.act.library = true;
+    if (ImGui::MenuItem("Restart", h.restart.c_str())) ui.act.restart = true;
+    if (ImGui::MenuItem("Settings", h.settings.c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
+    if (ImGui::MenuItem("Fullscreen", h.fullscreen.c_str())) ui.act.fullscreen = true;
+    if (ImGui::MenuItem("Log", nullptr, ui.settings->show_log)) {
+        ui.settings->show_log = !ui.settings->show_log;
+        ui.act.settings_changed = true;
+    }
+    ImGui::Separator();
+    ImGui::TextColored(kAccent, "%s", ui.title.c_str());
+    if (ui.halted) {
+        ImGui::SameLine();
+        ImGui::TextColored(kWarn, "%s", ui.status.c_str());
+    } else {
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "Click the game to capture the mouse; %s releases it", h.release_mouse.c_str());
+    }
+    ImGui::EndMainMenuBar();
+}
+
+void draw_settings(UiState& ui) {
+    if (!ui.show_settings) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(std::min(720.0f, vp->WorkSize.x - 20), std::min(600.0f, vp->WorkSize.y - 20)),
+                             ImGuiCond_Appearing);
+    ImGui::SetNextWindowBgAlpha(1.0f);
+    if (!ImGui::Begin("Settings", &ui.show_settings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::End();
+        return;
+    }
+    if (ImGui::BeginTabBar("tabs")) {
+        auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
+        if (ImGui::BeginTabItem("General", nullptr, flags(0))) { tab_general(ui); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Input", nullptr, flags(1))) { tab_input(ui); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Hotkeys", nullptr, flags(2))) { tab_hotkeys(ui); ImGui::EndTabItem(); }
+        ui.settings_tab = -1;
+        ImGui::EndTabBar();
+    }
+    ImGui::End();
+    if (!ui.show_settings) ui.rebind.active = false;
+}
+
+void draw_log_window(UiState& ui) {
+    if (!ui.settings->show_log || !ui.log) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - 230), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f, vp->WorkSize.x - 20), 220), ImGuiCond_FirstUseEver);
+    bool open = true;
+    if (ImGui::Begin("Log", &open)) {
+        for (const std::string& line : *ui.log) ImGui::TextUnformatted(line.c_str());
+        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY()) ImGui::SetScrollHereY(1.0f);
+    }
+    ImGui::End();
+    if (!open) { ui.settings->show_log = false; ui.act.settings_changed = true; }
+}
+
+} // namespace frontend

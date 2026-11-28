@@ -1,0 +1,78 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// ui.hpp — the frontend's ImGui panels: the title library (start screen),
+// the bar over a running title, and the settings window.  They draw from
+// UiState and report what the user asked for in UiState::act; main.cpp
+// owns the emulator, SDL and Vulkan and acts on it.
+// ---------------------------------------------------------------------------
+
+#include "frontend/library.hpp"
+#include "frontend/settings.hpp"
+
+#include <string>
+#include <vector>
+
+namespace frontend {
+
+// Waiting for the next host input to bind (captured by main.cpp's event
+// loop): a pad control's slot, or a hotkey.
+struct RebindRequest {
+    bool active = false;
+    bool hotkey = false;
+    int  target = 0;     // PadTarget, or the hotkey index (hotkey_names())
+    int  slot = 0;
+};
+std::string* hotkey_slot(Hotkeys& h, int index);   // nullptr past the end
+const char* hotkey_label(int index);
+inline constexpr int kHotkeyCount = 5;
+
+struct UiState {
+    // ---- Model (set by main.cpp every frame) ----
+    Settings*                       settings = nullptr;
+    const std::vector<TitleEntry>*  library = nullptr;
+    std::vector<TitleEntry>         recent;            // resolved Settings::recent
+    bool        running = false;                       // a title is loaded
+    bool        halted = false;
+    bool        mouse_captured = false;
+    std::string title;                                 // running title
+    std::string status;                                // last status line
+    const std::vector<std::string>* log = nullptr;
+    std::vector<std::string> gamepads;                 // host gamepad names, connection order
+    xbox::XboxPadInput pad_preview[xbox::XBOX_PAD_PORTS];
+    bool        port_connected[xbox::XBOX_PAD_PORTS] = {};
+    bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
+    std::vector<std::string> extra_boots;              // other boot options (labels)
+
+    // ---- UI state ----
+    char  search[128] = {};
+    int   selected = 0;
+    bool  focus_search = true;
+    bool  show_settings = false;
+    int   settings_tab = -1;                           // tab to select once (0-2), -1 none
+    RebindRequest rebind;
+    char  folder_input[512] = {};
+
+    // ---- Requests from this frame (cleared by begin_frame) ----
+    struct Actions {
+        std::string launch;           // XBE path to start (HLE)
+        int  extra_boot = -1;         // index into extra_boots
+        bool library = false;         // stop the title, show the library
+        bool restart = false;
+        bool open_xbe = false;        // file dialog
+        bool browse_folder = false;   // folder dialog for the library
+        bool rescan = false;
+        bool fullscreen = false;
+        bool settings_changed = false;
+        bool library_changed = false; // folders changed: rescan
+        bool audio_changed = false;
+    } act;
+
+    void begin_frame() { act = Actions{}; }
+};
+
+void draw_library(UiState& ui);
+void draw_running_bar(UiState& ui);
+void draw_settings(UiState& ui);
+void draw_log_window(UiState& ui);
+
+} // namespace frontend

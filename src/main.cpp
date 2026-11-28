@@ -1,8 +1,25 @@
 // ---------------------------------------------------------------------------
 // main.cpp — Xermu: Xbox emulator with SDL3 / ImGui / Vulkan UI.
 //
-// Creates a window, lets the user select an XBE or XISO to boot, and runs
-// the emulated Xbox system.  Falls back to the dashboard XBE if present.
+// Starts on the title library (src/frontend/ui.cpp): type to search, Enter
+// or a click launches (HLE).  A title path on the command line launches
+// directly, with the boot modes below.  Host keyboard, mouse and gamepads
+// drive the emulated controllers through the binding table in the settings
+// file (src/frontend/input_map.hpp); click the game to capture the mouse.
+//
+//   xermu [<title.xbe>]                          library, or boot the XBE
+//   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   nboxkrnl mode
+//   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
+//   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
+//   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
+//   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
+// Frontend options:
+//   --config FILE            settings file (default: the platform config dir)
+//   --screenshot-ui PNG      write the window to PNG after N frames and quit
+//   --screenshot-frames N    (default 10)
+//   --settings-tab general|input|hotkeys   open the settings panel there
+//   --hold-keys K1,K2,...    test: hold these keys (scancode names) for the
+//                            title, focus or not (with --screenshot-ui)
 // ---------------------------------------------------------------------------
 
 #include "xbox/hle/bootstrap.hpp"
@@ -10,6 +27,12 @@
 #include "xbox/emu_thread.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
+#include "frontend/input_map.hpp"
+#include "frontend/library.hpp"
+#include "frontend/paths.hpp"
+#include "frontend/settings.hpp"
+#include "frontend/ui.hpp"
+#include "tools/png_write.hpp"
 
 #include <filesystem>
 #include <SDL3/SDL.h>
@@ -22,9 +45,13 @@
 #include "imgui_impl_sdl3.h"
 #include "imgui_impl_vulkan.h"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -42,20 +69,24 @@ struct VulkanContext {
     VkDescriptorPool         descriptor_pool= VK_NULL_HANDLE;
     VkDebugUtilsMessengerEXT debug_messenger= VK_NULL_HANDLE;
 
-    // ImGui render pass resources
+    // Present pass and swapchain (re-created on resize).
     VkRenderPass             render_pass    = VK_NULL_HANDLE;
     VkSwapchainKHR           swapchain      = VK_NULL_HANDLE;
     std::vector<VkImage>     swapchain_images;
     std::vector<VkImageView> swapchain_views;
     std::vector<VkFramebuffer> framebuffers;
-    VkCommandPool            cmd_pool       = VK_NULL_HANDLE;
-    std::vector<VkCommandBuffer> cmd_buffers;
-    std::vector<VkSemaphore> image_available;
-    std::vector<VkSemaphore> render_finished;
-    std::vector<VkFence>     in_flight;
+    std::vector<VkSemaphore> render_finished;   // per swapchain image
     VkFormat                 swapchain_format = VK_FORMAT_B8G8R8A8_UNORM;
     VkExtent2D               swapchain_extent = {1280, 720};
-    uint32_t                 frame_count    = 0;
+    bool                     swapchain_readable = false;   // TRANSFER_SRC usage (screenshots)
+    uint32_t                 image_count    = 0;
+
+    // Frames in flight.
+    static constexpr uint32_t FRAMES = 2;
+    VkCommandPool            cmd_pool       = VK_NULL_HANDLE;
+    VkCommandBuffer          cmd_buffers[FRAMES] = {};
+    VkSemaphore              image_available[FRAMES] = {};
+    VkFence                  in_flight[FRAMES] = {};
     uint32_t                 current_frame  = 0;
     bool                     host_memory    = false;  // VK_EXT_external_memory_host enabled
 };
@@ -182,61 +213,14 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     return true;
 }
 
-static bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
-    VkSurfaceCapabilitiesKHR caps;
-    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &caps);
-
-    int w, h;
-    SDL_GetWindowSizeInPixels(window, &w, &h);
-    vk.swapchain_extent = { (uint32_t)w, (uint32_t)h };
-
-    uint32_t image_count = caps.minImageCount + 1;
-    if (caps.maxImageCount > 0 && image_count > caps.maxImageCount)
-        image_count = caps.maxImageCount;
-    vk.frame_count = image_count;
-
-    VkSwapchainCreateInfoKHR sc_info = {};
-    sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
-    sc_info.surface = vk.surface;
-    sc_info.minImageCount = image_count;
-    sc_info.imageFormat = vk.swapchain_format;
-    sc_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-    sc_info.imageExtent = vk.swapchain_extent;
-    sc_info.imageArrayLayers = 1;
-    sc_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-    sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    sc_info.preTransform = caps.currentTransform;
-    sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-    sc_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // vsync
-    sc_info.clipped = VK_TRUE;
-    sc_info.oldSwapchain = vk.swapchain;
-
-    check_vk(vkCreateSwapchainKHR(vk.device, &sc_info, nullptr, &vk.swapchain),
-             "vkCreateSwapchainKHR");
-
-    // Swapchain images + views
-    vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &image_count, nullptr);
-    vk.swapchain_images.resize(image_count);
-    vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &image_count, vk.swapchain_images.data());
-
-    vk.swapchain_views.resize(image_count);
-    for (uint32_t i = 0; i < image_count; i++) {
-        VkImageViewCreateInfo iv = {};
-        iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        iv.image = vk.swapchain_images[i];
-        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        iv.format = vk.swapchain_format;
-        iv.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        check_vk(vkCreateImageView(vk.device, &iv, nullptr, &vk.swapchain_views[i]),
-                 "vkCreateImageView");
-    }
-
-    // Render pass
+static bool create_render_pass(VulkanContext& vk) {
     VkAttachmentDescription att = {};
     att.format = vk.swapchain_format;
     att.samples = VK_SAMPLE_COUNT_1_BIT;
     att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
     att.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     att.finalLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
 
@@ -262,12 +246,109 @@ static bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
     rp_info.pSubpasses = &subpass;
     rp_info.dependencyCount = 1;
     rp_info.pDependencies = &dep;
-    check_vk(vkCreateRenderPass(vk.device, &rp_info, nullptr, &vk.render_pass),
-             "vkCreateRenderPass");
+    check_vk(vkCreateRenderPass(vk.device, &rp_info, nullptr, &vk.render_pass), "vkCreateRenderPass");
+    return vk.render_pass != VK_NULL_HANDLE;
+}
 
-    // Framebuffers
+static bool create_frame_resources(VulkanContext& vk) {
+    VkCommandPoolCreateInfo cp = {};
+    cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cp.queueFamilyIndex = vk.queue_family;
+    check_vk(vkCreateCommandPool(vk.device, &cp, nullptr, &vk.cmd_pool), "vkCreateCommandPool");
+
+    VkCommandBufferAllocateInfo cb = {};
+    cb.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cb.commandPool = vk.cmd_pool;
+    cb.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cb.commandBufferCount = VulkanContext::FRAMES;
+    check_vk(vkAllocateCommandBuffers(vk.device, &cb, vk.cmd_buffers), "vkAllocateCommandBuffers");
+
+    for (uint32_t i = 0; i < VulkanContext::FRAMES; i++) {
+        VkSemaphoreCreateInfo si = {};
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        vkCreateSemaphore(vk.device, &si, nullptr, &vk.image_available[i]);
+        VkFenceCreateInfo fi = {};
+        fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        vkCreateFence(vk.device, &fi, nullptr, &vk.in_flight[i]);
+    }
+    return vk.cmd_buffers[0] != VK_NULL_HANDLE;
+}
+
+static void destroy_swapchain_views(VulkanContext& vk) {
+    for (auto& s : vk.render_finished) if (s) vkDestroySemaphore(vk.device, s, nullptr);
+    for (auto& fb : vk.framebuffers)   if (fb) vkDestroyFramebuffer(vk.device, fb, nullptr);
+    for (auto& iv : vk.swapchain_views) if (iv) vkDestroyImageView(vk.device, iv, nullptr);
+    vk.render_finished.clear();
+    vk.framebuffers.clear();
+    vk.swapchain_views.clear();
+    vk.swapchain_images.clear();
+}
+
+// (Re)create the swapchain for the window's current size.  False while the
+// window has no area (minimized).
+static bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
+    VkSurfaceCapabilitiesKHR caps;
+    vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &caps);
+
+    int w, h;
+    SDL_GetWindowSizeInPixels(window, &w, &h);
+    if (caps.currentExtent.width != UINT32_MAX) {
+        w = int(caps.currentExtent.width);
+        h = int(caps.currentExtent.height);
+    }
+    if (w <= 0 || h <= 0) return false;
+    vk.swapchain_extent = { (uint32_t)w, (uint32_t)h };
+
+    vkDeviceWaitIdle(vk.device);
+    destroy_swapchain_views(vk);
+
+    uint32_t image_count = std::max(caps.minImageCount + 1, 2u);
+    if (caps.maxImageCount > 0 && image_count > caps.maxImageCount)
+        image_count = caps.maxImageCount;
+
+    vk.swapchain_readable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
+    VkSwapchainCreateInfoKHR sc_info = {};
+    sc_info.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
+    sc_info.surface = vk.surface;
+    sc_info.minImageCount = image_count;
+    sc_info.imageFormat = vk.swapchain_format;
+    sc_info.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    sc_info.imageExtent = vk.swapchain_extent;
+    sc_info.imageArrayLayers = 1;
+    sc_info.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                         (vk.swapchain_readable ? VK_IMAGE_USAGE_TRANSFER_SRC_BIT : 0);
+    sc_info.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    sc_info.preTransform = caps.currentTransform;
+    sc_info.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+    sc_info.presentMode = VK_PRESENT_MODE_FIFO_KHR;  // vsync
+    sc_info.clipped = VK_TRUE;
+    VkSwapchainKHR old = vk.swapchain;
+    sc_info.oldSwapchain = old;
+
+    vk.swapchain = VK_NULL_HANDLE;
+    check_vk(vkCreateSwapchainKHR(vk.device, &sc_info, nullptr, &vk.swapchain), "vkCreateSwapchainKHR");
+    if (old) vkDestroySwapchainKHR(vk.device, old, nullptr);
+    if (!vk.swapchain) return false;
+
+    vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &image_count, nullptr);
+    vk.swapchain_images.resize(image_count);
+    vkGetSwapchainImagesKHR(vk.device, vk.swapchain, &image_count, vk.swapchain_images.data());
+    vk.image_count = image_count;
+
+    vk.swapchain_views.resize(image_count);
     vk.framebuffers.resize(image_count);
+    vk.render_finished.resize(image_count);
     for (uint32_t i = 0; i < image_count; i++) {
+        VkImageViewCreateInfo iv = {};
+        iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        iv.image = vk.swapchain_images[i];
+        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        iv.format = vk.swapchain_format;
+        iv.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        check_vk(vkCreateImageView(vk.device, &iv, nullptr, &vk.swapchain_views[i]), "vkCreateImageView");
+
         VkFramebufferCreateInfo fb = {};
         fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
         fb.renderPass = vk.render_pass;
@@ -276,55 +357,24 @@ static bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
         fb.width = vk.swapchain_extent.width;
         fb.height = vk.swapchain_extent.height;
         fb.layers = 1;
-        check_vk(vkCreateFramebuffer(vk.device, &fb, nullptr, &vk.framebuffers[i]),
-                 "vkCreateFramebuffer");
-    }
+        check_vk(vkCreateFramebuffer(vk.device, &fb, nullptr, &vk.framebuffers[i]), "vkCreateFramebuffer");
 
-    // Command pool + buffers
-    VkCommandPoolCreateInfo cp = {};
-    cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cp.queueFamilyIndex = vk.queue_family;
-    check_vk(vkCreateCommandPool(vk.device, &cp, nullptr, &vk.cmd_pool),
-             "vkCreateCommandPool");
-
-    vk.cmd_buffers.resize(image_count);
-    VkCommandBufferAllocateInfo cb = {};
-    cb.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cb.commandPool = vk.cmd_pool;
-    cb.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cb.commandBufferCount = image_count;
-    check_vk(vkAllocateCommandBuffers(vk.device, &cb, vk.cmd_buffers.data()),
-             "vkAllocateCommandBuffers");
-
-    // Sync objects
-    vk.image_available.resize(image_count);
-    vk.render_finished.resize(image_count);
-    vk.in_flight.resize(image_count);
-    for (uint32_t i = 0; i < image_count; i++) {
         VkSemaphoreCreateInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-        vkCreateSemaphore(vk.device, &si, nullptr, &vk.image_available[i]);
         vkCreateSemaphore(vk.device, &si, nullptr, &vk.render_finished[i]);
-        VkFenceCreateInfo fi = {};
-        fi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fi.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-        vkCreateFence(vk.device, &fi, nullptr, &vk.in_flight[i]);
     }
-
     return true;
 }
 
 static void cleanup_vulkan(VulkanContext& vk) {
     if (vk.device) vkDeviceWaitIdle(vk.device);
-
-    for (auto& f : vk.in_flight)       if (f) vkDestroyFence(vk.device, f, nullptr);
-    for (auto& s : vk.render_finished) if (s) vkDestroySemaphore(vk.device, s, nullptr);
-    for (auto& s : vk.image_available) if (s) vkDestroySemaphore(vk.device, s, nullptr);
+    for (uint32_t i = 0; i < VulkanContext::FRAMES; i++) {
+        if (vk.in_flight[i])       vkDestroyFence(vk.device, vk.in_flight[i], nullptr);
+        if (vk.image_available[i]) vkDestroySemaphore(vk.device, vk.image_available[i], nullptr);
+    }
     if (vk.cmd_pool)        vkDestroyCommandPool(vk.device, vk.cmd_pool, nullptr);
-    for (auto& fb : vk.framebuffers)   if (fb) vkDestroyFramebuffer(vk.device, fb, nullptr);
+    if (vk.device)          destroy_swapchain_views(vk);
     if (vk.render_pass)     vkDestroyRenderPass(vk.device, vk.render_pass, nullptr);
-    for (auto& iv : vk.swapchain_views) if (iv) vkDestroyImageView(vk.device, iv, nullptr);
     if (vk.swapchain)       vkDestroySwapchainKHR(vk.device, vk.swapchain, nullptr);
     if (vk.descriptor_pool) vkDestroyDescriptorPool(vk.device, vk.descriptor_pool, nullptr);
     if (vk.device)          vkDestroyDevice(vk.device, nullptr);
@@ -332,63 +382,93 @@ static void cleanup_vulkan(VulkanContext& vk) {
     if (vk.instance)        vkDestroyInstance(vk.instance, nullptr);
 }
 
-// ---------------------------------------------------------------------------
-// Application state
-// ---------------------------------------------------------------------------
-
-enum class AppState {
-    Menu,       // showing file picker / boot options
-    Running,    // emulation active
-    Halted,     // guest halted or crashed
+// --screenshot-ui: copy a swapchain image (after the frame's render pass)
+// to a host buffer, then to PNG.
+struct UiScreenshot {
+    std::string    path;
+    int            frames = 10;      // frames to render first
+    VkBuffer       buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    bool           recorded = false;
 };
 
-struct AppContext {
-    AppState               state       = AppState::Menu;
-    xbox::XboxSystem       sys;
-    xbox::BootConfig       cfg;
-    xbox::NboxkrnlState    nbox;       // kept alive for nboxkrnl boot mode
-    xbox::BootMode         boot_mode = xbox::BootMode::None;
-    xbox::EmuThread        emu_thread;  // dedicated emulation thread
-    std::string            status_msg  = "Ready";
-    std::vector<std::string> log_lines;
-    xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
+static bool record_screenshot(VulkanContext& vk, UiScreenshot& shot, VkCommandBuffer cmd, uint32_t img) {
+    const VkDeviceSize size = VkDeviceSize(vk.swapchain_extent.width) * vk.swapchain_extent.height * 4;
+    VkBufferCreateInfo bci = {};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = size;
+    bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    if (vkCreateBuffer(vk.device, &bci, nullptr, &shot.buffer) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(vk.device, shot.buffer, &req);
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(vk.physical, &mp);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    uint32_t type = UINT32_MAX;
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((req.memoryTypeBits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) { type = i; break; }
+    if (type == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = type;
+    if (vkAllocateMemory(vk.device, &ai, nullptr, &shot.memory) != VK_SUCCESS) return false;
+    vkBindBufferMemory(vk.device, shot.buffer, shot.memory, 0);
 
-    // Paths found on disk (legacy — now also mirrored in cfg)
-    std::string            dashboard_xbe;  // auto-detected dashboard
-    std::string            bios_path;
-    std::string            mcpx_path;
-    std::string            rc4_key_path;   // RC4 key for 2BL decryption
-    std::string            kernel_path;    // xboxkrnl.exe for LLE-kernel mode
+    VkImageMemoryBarrier b = {};
+    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+    b.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+    b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    b.oldLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.image = vk.swapchain_images[img];
+    b.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &b);
+    VkBufferImageCopy region = {};
+    region.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    region.imageExtent = { vk.swapchain_extent.width, vk.swapchain_extent.height, 1 };
+    vkCmdCopyImageToBuffer(cmd, b.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot.buffer, 1, &region);
+    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+    b.dstAccessMask = 0;
+    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+    b.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         0, 0, nullptr, 0, nullptr, 1, &b);
+    shot.recorded = true;
+    return true;
+}
 
-    void log(const char* msg) {
-        log_lines.emplace_back(msg);
-        if (log_lines.size() > 500) log_lines.erase(log_lines.begin());
-        status_msg = msg;
+static bool write_screenshot(VulkanContext& vk, UiScreenshot& shot) {
+    vkQueueWaitIdle(vk.queue);
+    const uint32_t w = vk.swapchain_extent.width, h = vk.swapchain_extent.height;
+    void* p = nullptr;
+    bool ok = false;
+    if (vkMapMemory(vk.device, shot.memory, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS) {
+        const uint8_t* src = static_cast<const uint8_t*>(p);
+        std::vector<uint8_t> rgb(size_t(w) * h * 3);
+        for (size_t i = 0; i < size_t(w) * h; ++i) {   // B8G8R8A8 → RGB
+            rgb[i * 3 + 0] = src[i * 4 + 2];
+            rgb[i * 3 + 1] = src[i * 4 + 1];
+            rgb[i * 3 + 2] = src[i * 4 + 0];
+        }
+        vkUnmapMemory(vk.device, shot.memory);
+        ok = png::write(shot.path.c_str(), w, h, 3, rgb.data(), size_t(w) * 3);
     }
-
-    /// Start emulation on the dedicated thread after a successful boot.
-    void start_emu() {
-        state = AppState::Running;
-        // The GPU renderer's pusher becomes the push buffer's only consumer.
-        if (sys.hw && nv2a_renderer.device &&
-            nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size))
-            sys.hw->nv2a.gpu_pusher = true;
-        emu_thread.start(&sys, &nbox, boot_mode);
-    }
-
-    /// Stop emulation thread and reset to menu.
-    void stop_emu() {
-        emu_thread.stop();
-    }
-};
+    vkDestroyBuffer(vk.device, shot.buffer, nullptr);
+    vkFreeMemory(vk.device, shot.memory, nullptr);
+    shot.buffer = VK_NULL_HANDLE;
+    shot.memory = VK_NULL_HANDLE;
+    return ok;
+}
 
 // ---------------------------------------------------------------------------
-// find_data_root — locate the project data/ directory.
-// Walks up from the executable's directory until a "data" subfolder is found.
-// Falls back to CWD-relative "data/" if nothing is found.
+// find_data_root — locate the project data/ directory (BIOS, kernels,
+// dashboard for the other boot modes).  Walks up from the executable's
+// directory until a "data" subfolder is found; falls back to "data".
 // ---------------------------------------------------------------------------
 static std::string find_data_root(const char* argv0) {
-    // Get directory containing the executable
     std::string exe_dir;
     if (argv0) {
         exe_dir = argv0;
@@ -399,14 +479,12 @@ static std::string find_data_root(const char* argv0) {
         exe_dir = ".";
     }
 
-    // Walk up from exe_dir looking for a "data" subfolder that contains
-    // at least one expected file (nboxkrnl.exe or any .xbe), to avoid
-    // picking up stale/empty data directories in build output folders.
+    // A "data" folder with at least one expected file (nboxkrnl.exe or a
+    // dashboard), to avoid stale/empty data directories in build folders.
     auto is_valid_data_dir = [](const std::string& path) {
         std::string probe = path + "/nboxkrnl.exe";
         FILE* f = fopen(probe.c_str(), "rb");
         if (f) { fclose(f); return true; }
-        // Check for a dashboard XBE in any immediate subdirectory.
         std::error_code ec;
         for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
             if (!entry.is_directory(ec)) continue;
@@ -423,205 +501,435 @@ static std::string find_data_root(const char* argv0) {
         std::error_code ec;
         if (std::filesystem::is_directory(candidate, ec) && is_valid_data_dir(candidate))
             return candidate;
-        // Go up one level
         size_t sep = dir.find_last_of("/\\");
         if (sep == std::string::npos) break;
         dir = dir.substr(0, sep);
     }
-
-    return "data";  // fallback: CWD-relative
+    return "data";
 }
 
-// Scan data/ for known files — delegates to shared scan_boot_files, then
-// copies results into AppContext legacy fields for UI display.
-static void scan_data_dir(AppContext& app, const std::string& data_root) {
-    xbox::scan_boot_files(app.cfg, data_root);
+// SDL file dialogs answer through a callback, possibly on another thread.
+enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER };
+struct DialogResult {
+    std::mutex  m;
+    int         kind = 0;      // 0: nothing pending
+    std::string path;
+};
+static DialogResult g_dialog;
 
-    // Mirror into legacy AppContext fields used by UI
-    app.dashboard_xbe = app.cfg.xbe_path;
-    app.bios_path     = app.cfg.bios_path;
-    app.mcpx_path     = app.cfg.mcpx_path;
-    app.rc4_key_path  = app.cfg.rc4_key_path;
-    app.kernel_path   = app.cfg.kernel_path;
-}
-
-// File dialog helper — uses SDL3 file dialog (async callback)
-static std::string g_picked_file;
-static bool g_file_picked = false;
-
-static void SDLCALL file_dialog_callback(void* /*userdata*/, const char* const* filelist, int /*filter*/) {
+static void SDLCALL dialog_callback(void* userdata, const char* const* filelist, int /*filter*/) {
     if (filelist && filelist[0]) {
-        g_picked_file = filelist[0];
-        g_file_picked = true;
+        std::lock_guard<std::mutex> lock(g_dialog.m);
+        g_dialog.kind = int(reinterpret_cast<intptr_t>(userdata));
+        g_dialog.path = filelist[0];
     }
 }
+
+static void set_env(const char* name, const char* value) {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    setenv(name, value, 1);
+#endif
+}
+
+// Host audio (the AudioSink): apply Settings::audio_device / audio_volume /
+// audio_muted.  Called at startup and whenever they change.
+static void audio_settings_changed(const frontend::Settings& /*settings*/) {}
 
 // ---------------------------------------------------------------------------
-// ImGui frame — menu / boot UI
+// Application
 // ---------------------------------------------------------------------------
 
-static void draw_menu(AppContext& app) {
-    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(500, 400), ImGuiCond_FirstUseEver);
+enum class AppState {
+    Menu,       // title library
+    Running,    // emulation active
+    Halted,     // guest halted or crashed
+};
 
-    ImGui::Begin("Xermu — Xbox Emulator");
+// How a title was started (for restart).
+struct Launch {
+    enum class Kind { None, Hle, Auto, Lle, LleKernel, Nboxkrnl } kind = Kind::None;
+    xbox::BootConfig cfg;
+};
 
-    // Status
-    ImGui::TextColored(ImVec4(0.4f, 1.0f, 0.4f, 1.0f), "%s", app.status_msg.c_str());
-    ImGui::Separator();
+struct App {
+    SDL_Window*            window = nullptr;
+    VkDevice               device = VK_NULL_HANDLE;
+    AppState               state = AppState::Menu;
+    xbox::XboxSystem       sys;
+    std::unique_ptr<xbox::NboxkrnlState> nbox = std::make_unique<xbox::NboxkrnlState>();
+    xbox::BootMode         boot_mode = xbox::BootMode::None;
+    xbox::EmuThread        emu_thread;  // dedicated emulation thread
+    xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
+    std::string            status = "Ready";
+    std::vector<std::string> log_lines;
+    xbox::BootConfig       detected;   // files found in data/ (other boot modes)
+    Launch                 last;
+    std::string            title;
 
-    // Auto-detected files
-    if (!app.dashboard_xbe.empty())
-        ImGui::Text("Dashboard: %s", app.dashboard_xbe.c_str());
-    else
-        ImGui::TextColored(ImVec4(1, 0.5f, 0, 1), "No dashboard found");
+    frontend::Settings     settings;
+    std::string            settings_path;
+    bool                   settings_dirty = false;
+    uint64_t               settings_dirty_ms = 0;
+    std::vector<frontend::TitleEntry> library;
+    frontend::UiState      ui;
+    std::vector<int>       extra_boot_ids;   // per ui.extra_boots
+    bool                   device_threads_env = false;
 
-    if (!app.bios_path.empty())
-        ImGui::Text("BIOS: %s", app.bios_path.c_str());
-    else
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1), "No BIOS ROM found");
+    // Input
+    frontend::HostKbm      kbm;
+    bool                   kbm_allowed = false;
+    std::vector<std::string> held_keys;      // --hold-keys
+    bool                   mouse_captured = false;
+    std::vector<SDL_Gamepad*> gamepads;      // connection order
+    frontend::PadMapper    mappers[xbox::XBOX_PAD_PORTS];
+    xbox::XboxPadInput     pad_out[xbox::XBOX_PAD_PORTS];
+    bool                   port_connected[xbox::XBOX_PAD_PORTS] = {};
+    int                    port_pad[xbox::XBOX_PAD_PORTS] = {-1, -1, -1, -1};
+    uint16_t               rumble_sent[xbox::XBOX_PAD_PORTS][2] = {};
+    uint64_t               rumble_ms[xbox::XBOX_PAD_PORTS] = {};
 
-    if (!app.mcpx_path.empty())
-        ImGui::Text("MCPX: %s", app.mcpx_path.c_str());
+    void log(const char* msg) {
+        log_lines.emplace_back(msg);
+        if (log_lines.size() > 500) log_lines.erase(log_lines.begin());
+        status = msg;
+    }
 
-    if (!app.rc4_key_path.empty())
-        ImGui::Text("RC4 Key: %s", app.rc4_key_path.c_str());
+    void mark_settings() {
+        settings_dirty = true;
+        settings_dirty_ms = SDL_GetTicks();
+    }
+    void save_settings() {
+        if (settings_path.empty()) return;
+        if (!frontend::settings_save(settings_path, settings))
+            log(("[ui] cannot write " + settings_path).c_str());
+        settings_dirty = false;
+    }
 
-    if (!app.kernel_path.empty())
-        ImGui::Text("Kernel: %s", app.kernel_path.c_str());
-    else
-        ImGui::TextColored(ImVec4(0.5f, 0.5f, 0.5f, 1), "No xboxkrnl.exe found");
+    void resolve_recent() {
+        ui.recent.clear();
+        for (const std::string& p : settings.recent) {
+            auto it = std::find_if(library.begin(), library.end(),
+                                   [&](const frontend::TitleEntry& e) { return e.path == p; });
+            if (it != library.end()) { ui.recent.push_back(*it); continue; }
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(frontend::path_from_utf8(p), ec))
+                ui.recent.push_back(frontend::make_entry(p));
+        }
+    }
+    void rescan_library() {
+        library = frontend::scan_library(settings.library_dirs);
+        resolve_recent();
+        char msg[96];
+        snprintf(msg, sizeof msg, "[ui] %zu titles in %zu library folders", library.size(),
+                 settings.library_dirs.size());
+        log(msg);
+    }
 
-    ImGui::Separator();
+    void capture_mouse(bool on) {
+        if (on == mouse_captured) return;
+        mouse_captured = on;
+        SDL_SetWindowRelativeMouseMode(window, on);
+        kbm.mouse_buttons = 0;
+        kbm.end_frame();
+    }
 
-    // Boot options
-    ImGui::Text("Boot Options:");
-    ImGui::Spacing();
+    void stop_rumble() {
+        for (SDL_Gamepad* g : gamepads) SDL_RumbleGamepad(g, 0, 0, 0);
+        memset(rumble_sent, 0, sizeof rumble_sent);
+    }
 
-    // Boot dashboard (HLE)
-    if (!app.dashboard_xbe.empty()) {
-        if (ImGui::Button("Boot Dashboard (HLE)", ImVec2(300, 30))) {
-            app.cfg = {};
-            app.cfg.xbe_path = app.dashboard_xbe;
-            app.log("[ui] Booting dashboard (HLE)...");
+    // Stop the title and drop the emulated machine (back to the library).
+    void stop_title() {
+        capture_mouse(false);
+        emu_thread.stop();
+        if (sys.hw || sys.exec->ram) {
+            vkDeviceWaitIdle(device);
+            nv2a_renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
+        }
+        sys.shutdown();
+        sys = xbox::XboxSystem();
+        nbox = std::make_unique<xbox::NboxkrnlState>();
+        boot_mode = xbox::BootMode::None;
+        state = AppState::Menu;
+        stop_rumble();
+        for (auto& m : mappers) m.reset();
+        for (bool& c : port_connected) c = false;
+        ui.focus_search = true;
+        SDL_SetWindowTitle(window, "Xermu");
+    }
 
-            auto log_fn = [&](const char* msg) { app.log(msg); };
-            if (xbox::boot_hle(app.sys, app.cfg, log_fn)) {
-                app.start_emu();
-            } else {
-                app.log("[ui] Boot failed!");
-                app.state = AppState::Halted;
-            }
+    // Settings that apply when the machine is created.
+    void apply_system_settings() {
+        if (!device_threads_env)
+            set_env("XERMU_DEVICE_THREADS", settings.device_threads ? "1" : "0");
+        if (frontend::ram_size_supported(settings.ram_mb))
+            sys.exec->ram_size = uint32_t(settings.ram_mb) << 20;
+    }
+
+    void start_emu() {
+        state = AppState::Running;
+        // Controller ports as routed now (before the guest enumerates USB).
+        const int npads = int(gamepads.size());
+        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+            const frontend::PortRoute r = frontend::route_port(settings.ports[size_t(p)], p, npads);
+            xbox::xbox_pad_set_connected(sys.hw, p, r.connected);
+            port_connected[p] = r.connected;
+        }
+        // The GPU renderer's pusher becomes the push buffer's only consumer.
+        if (sys.hw && nv2a_renderer.device &&
+            nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size))
+            sys.hw->nv2a.gpu_pusher = true;
+        emu_thread.start(&sys, nbox.get(), boot_mode);
+    }
+
+    bool boot(const Launch& l) {
+        stop_title();
+        apply_system_settings();
+        xbox::BootConfig cfg = l.cfg;
+        auto log_fn = [&](const char* msg) { log(msg); };
+        bool ok = false;
+        switch (l.kind) {
+        case Launch::Kind::None: break;
+        case Launch::Kind::Hle:
+            ok = xbox::boot_hle(sys, cfg, log_fn);
+            boot_mode = xbox::BootMode::Hle;
+            break;
+        case Launch::Kind::Auto:
+            boot_mode = xbox::auto_boot(sys, cfg, *nbox, log_fn);
+            ok = boot_mode != xbox::BootMode::None;
+            break;
+        case Launch::Kind::Lle:
+            ok = xbox::boot_lle(sys, cfg, log_fn);
+            boot_mode = xbox::BootMode::Lle;
+            break;
+        case Launch::Kind::LleKernel:
+            ok = xbox::boot_lle_kernel(sys, cfg, log_fn);
+            boot_mode = xbox::BootMode::LleKernel;
+            break;
+        case Launch::Kind::Nboxkrnl:
+            cfg.kernel_path = cfg.nboxkrnl_path;   // boot_nboxkrnl_system loads kernel_path
+            ok = xbox::boot_nboxkrnl_system(sys, cfg, *nbox, log_fn);
+            boot_mode = xbox::BootMode::Nboxkrnl;
+            break;
+        }
+        if (!ok) {
+            log("[ui] Boot failed (see the log)");
+            settings.show_log = true;
+            stop_title();
+            return false;
+        }
+        last = l;
+        start_emu();
+        title.clear();
+        if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
+        else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
+        else title = l.kind == Launch::Kind::Lle ? "BIOS" : "Xbox";
+        if (!l.cfg.xbe_path.empty() && l.cfg.xiso_path.empty()) {
+            frontend::settings_add_recent(settings, l.cfg.xbe_path);
+            resolve_recent();
+            save_settings();
+        }
+        std::string caption = "Xermu \xe2\x80\x94 " + title;
+        SDL_SetWindowTitle(window, caption.c_str());
+        log(("[ui] Started " + title).c_str());
+        ui.show_settings = false;
+        return true;
+    }
+
+    bool launch_xbe(const std::string& path) {
+        Launch l;
+        l.kind = Launch::Kind::Hle;
+        l.cfg.xbe_path = path;
+        return boot(l);
+    }
+
+    // Other boot options from data/ (dashboard, BIOS, LLE kernel, XISO).
+    enum ExtraBoot { EXTRA_DASH, EXTRA_XISO, EXTRA_BIOS, EXTRA_DASH_LLE };
+    void build_extra_boots() {
+        ui.extra_boots.clear();
+        extra_boot_ids.clear();
+        auto add = [&](const char* label, int id) { ui.extra_boots.push_back(label); extra_boot_ids.push_back(id); };
+        if (!detected.xbe_path.empty()) { add("Dashboard (HLE)", EXTRA_DASH); add("Open XISO...", EXTRA_XISO); }
+        if (!detected.bios_path.empty()) add("BIOS (LLE)", EXTRA_BIOS);
+        if (!detected.kernel_path.empty() && !detected.xbe_path.empty()) add("Dashboard (LLE kernel)", EXTRA_DASH_LLE);
+    }
+    void extra_boot(int index) {
+        if (index < 0 || index >= int(extra_boot_ids.size())) return;
+        Launch l;
+        switch (extra_boot_ids[size_t(index)]) {
+        case EXTRA_DASH:
+            l.kind = Launch::Kind::Hle;
+            l.cfg.xbe_path = detected.xbe_path;
+            boot(l);
+            break;
+        case EXTRA_XISO: {
+            SDL_DialogFileFilter filters[] = {{ "XISO images", "iso;xiso" }, { "All files", "*" }};
+            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_XISO)), window,
+                                   filters, 2, nullptr, false);
+            break;
+        }
+        case EXTRA_BIOS:
+            l.kind = Launch::Kind::Lle;
+            l.cfg.bios_path = detected.bios_path;
+            l.cfg.mcpx_path = detected.mcpx_path;
+            l.cfg.rc4_key_path = detected.rc4_key_path;
+            boot(l);
+            break;
+        case EXTRA_DASH_LLE:
+            l.kind = Launch::Kind::LleKernel;
+            l.cfg.xbe_path = detected.xbe_path;
+            l.cfg.kernel_path = detected.kernel_path;
+            boot(l);
+            break;
         }
     }
 
-    // Boot custom XBE
-    if (ImGui::Button("Select XBE...", ImVec2(300, 30))) {
-        SDL_DialogFileFilter filters[] = {{ "XBE files", "xbe" }, { "All files", "*" }};
-        SDL_ShowOpenFileDialog(file_dialog_callback, nullptr, nullptr, filters, 2, nullptr, false);
+    // ----- Input -----
+
+    void gamepad_added(SDL_JoystickID id) {
+        for (SDL_Gamepad* g : gamepads)
+            if (SDL_GetGamepadID(g) == id) return;
+        if (SDL_Gamepad* g = SDL_OpenGamepad(id)) {
+            gamepads.push_back(g);
+            const char* name = SDL_GetGamepadName(g);
+            log((std::string("[input] gamepad connected: ") + (name ? name : "?")).c_str());
+        }
     }
-
-    // Boot XISO
-    if (ImGui::Button("Select XISO...", ImVec2(300, 30))) {
-        SDL_DialogFileFilter filters[] = {{ "XISO images", "iso;xiso" }, { "All files", "*" }};
-        SDL_ShowOpenFileDialog(file_dialog_callback, nullptr, nullptr, filters, 2, nullptr, false);
-    }
-
-    // LLE boot (if BIOS available)
-    if (!app.bios_path.empty()) {
-        ImGui::Spacing();
-        if (ImGui::Button("Boot BIOS (LLE)", ImVec2(300, 30))) {
-            app.cfg = {};
-            app.cfg.bios_path = app.bios_path;
-            app.cfg.mcpx_path = app.mcpx_path;
-            app.cfg.rc4_key_path = app.rc4_key_path;
-            app.log("[ui] Booting BIOS (LLE)...");
-
-            auto log_fn = [&](const char* msg) { app.log(msg); };
-            if (xbox::boot_lle(app.sys, app.cfg, log_fn)) {
-                app.start_emu();
-            } else {
-                app.log("[ui] LLE boot failed!");
-                app.state = AppState::Halted;
+    void gamepad_removed(SDL_JoystickID id) {
+        for (size_t i = 0; i < gamepads.size(); ++i)
+            if (SDL_GetGamepadID(gamepads[i]) == id) {
+                SDL_CloseGamepad(gamepads[i]);
+                gamepads.erase(gamepads.begin() + std::ptrdiff_t(i));
+                log("[input] gamepad disconnected");
+                return;
             }
+    }
+
+    // Host input → the controller ports, once per frame.
+    void update_input(float dt, bool focused) {
+        if (!held_keys.empty() && state == AppState::Running) {
+            kbm_allowed = true;
+            for (const std::string& k : held_keys) kbm.key(k, true);
+        }
+        if (!kbm_allowed) kbm.clear();
+        if (!mouse_captured) { kbm.mouse_buttons = 0; kbm.mouse_dx = kbm.mouse_dy = kbm.wheel = 0; }
+
+        const int npads = int(std::min<size_t>(gamepads.size(), 8));
+        frontend::HostPad hp[8];
+        for (int i = 0; i < npads; ++i) {
+            SDL_Gamepad* g = gamepads[size_t(i)];
+            hp[i].present = true;
+            for (int b = 0; b < frontend::kPadButtons; ++b)
+                if (SDL_GetGamepadButton(g, SDL_GamepadButton(b))) hp[i].buttons |= 1u << b;
+            for (int a = 0; a < frontend::kPadAxes; ++a)
+                hp[i].axes[a] = std::max(-1.0f, float(SDL_GetGamepadAxis(g, SDL_GamepadAxis(a))) / 32767.0f);
+        }
+        const bool pads_allowed = focused && !ui.rebind.active;
+        const bool live = state == AppState::Running && sys.hw;
+        const uint64_t now = SDL_GetTicks();
+        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
+            const frontend::PortRoute r = frontend::route_port(settings.ports[size_t(p)], p, npads);
+            port_pad[p] = r.pad;
+            const frontend::HostKbm* k = r.kbm && kbm_allowed ? &kbm : nullptr;
+            const frontend::HostPad* g = r.pad >= 0 && pads_allowed ? &hp[r.pad] : nullptr;
+            mappers[p].update(settings.bindings, settings.tuning, k, g, dt, pad_out[p]);
+            ui.pad_preview[p] = pad_out[p];
+            if (!live) continue;
+            if (r.connected != port_connected[p]) {
+                port_connected[p] = r.connected;
+                const bool c = r.connected;
+                emu_thread.post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
+            }
+            xbox::XboxPadInput& dst = sys.hw->pads[p];
+            dst.buttons = pad_out[p].buttons;
+            memcpy(dst.analog, pad_out[p].analog, sizeof dst.analog);
+            memcpy(dst.thumb, pad_out[p].thumb, sizeof dst.thumb);
+            // Rumble back to the host gamepad (re-sent while on: SDL's is timed).
+            if (r.pad >= 0) {
+                const uint16_t l = dst.rumble_left, rr = dst.rumble_right;
+                const bool on = l || rr;
+                if (l != rumble_sent[p][0] || rr != rumble_sent[p][1] || (on && now - rumble_ms[p] > 1000)) {
+                    SDL_RumbleGamepad(gamepads[size_t(r.pad)], l, rr, on ? 2000 : 0);
+                    rumble_sent[p][0] = l;
+                    rumble_sent[p][1] = rr;
+                    rumble_ms[p] = now;
+                }
+            }
+        }
+        for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) ui.port_connected[p] = port_connected[p];
+        kbm.end_frame();
+    }
+
+    // Finish a rebind with `src` (hotkeys take keys only).
+    bool bind(const frontend::InputSource& src) {
+        frontend::RebindRequest& rb = ui.rebind;
+        if (rb.hotkey) {
+            if (src.kind != frontend::SourceKind::Key) return false;
+            if (std::string* k = frontend::hotkey_slot(settings.hotkeys, rb.target)) *k = src.key;
+        } else {
+            settings.bindings.map[size_t(rb.target)][size_t(rb.slot)] = src;
+        }
+        rb.active = false;
+        mark_settings();
+        return true;
+    }
+
+    // Rebind capture: true if the event was used.
+    bool rebind_event(const SDL_Event& e) {
+        using S = frontend::InputSource;
+        switch (e.type) {
+        case SDL_EVENT_KEY_DOWN:
+            if (e.key.repeat) return true;
+            if (e.key.scancode == SDL_SCANCODE_ESCAPE) { ui.rebind.active = false; return true; }
+            bind(S::make_key(SDL_GetScancodeName(e.key.scancode)));
+            return true;
+        case SDL_EVENT_KEY_UP:
+            return true;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            return bind(S::mouse_button(e.button.button));
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (e.wheel.y != 0) return bind(S::mouse_wheel(e.wheel.y > 0 ? +1 : -1));
+            return false;
+        case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+            if (e.gbutton.button < frontend::kPadButtons) bind(S::pad_button(e.gbutton.button));
+            return true;
+        case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+            const float v = float(e.gaxis.value) / 32767.0f;
+            const int a = e.gaxis.axis;
+            if (a >= frontend::kPadAxes) return true;
+            const bool trigger = a == frontend::AXIS_LTRIGGER || a == frontend::AXIS_RTRIGGER;
+            if (trigger && v > 0.6f) bind(S::pad_axis(a, 0));
+            else if (!trigger && std::abs(v) > 0.6f) bind(S::pad_axis(a, v > 0 ? +1 : -1));
+            return true;
+        }
+        default:
+            return false;
         }
     }
 
-    // LLE-kernel boot (if kernel + dashboard available)
-    if (!app.kernel_path.empty() && !app.dashboard_xbe.empty()) {
-        ImGui::Spacing();
-        if (ImGui::Button("Boot Dashboard (LLE Kernel)", ImVec2(300, 30))) {
-            app.cfg = {};
-            app.cfg.xbe_path = app.dashboard_xbe;
-            app.cfg.kernel_path = app.kernel_path;
-            app.log("[ui] Booting dashboard with real kernel...");
-
-            auto log_fn = [&](const char* msg) { app.log(msg); };
-            if (xbox::boot_lle_kernel(app.sys, app.cfg, log_fn)) {
-                app.start_emu();
-            } else {
-                app.log("[ui] LLE-kernel boot failed!");
-                app.state = AppState::Halted;
-            }
+    // Frontend hotkeys: true if the key was one.
+    bool hotkey(const std::string& key, bool& fullscreen) {
+        const frontend::Hotkeys& h = settings.hotkeys;
+        if (key == h.release_mouse && mouse_captured) { capture_mouse(false); return true; }
+        if (key == h.library) {
+            if (state != AppState::Menu) { stop_title(); log("[ui] Back to the library"); }
+            return true;
         }
+        if (key == h.settings) {
+            ui.show_settings = !ui.show_settings;
+            if (ui.show_settings) capture_mouse(false);
+            return true;
+        }
+        if (key == h.restart) {
+            if (last.kind != Launch::Kind::None) boot(last);
+            return true;
+        }
+        if (key == h.fullscreen) { fullscreen = true; return true; }
+        return false;
     }
-
-    ImGui::Separator();
-
-    // Log window
-    if (ImGui::CollapsingHeader("Log", ImGuiTreeNodeFlags_DefaultOpen)) {
-        ImGui::BeginChild("LogScroll", ImVec2(0, 150), ImGuiChildFlags_Borders);
-        for (auto& line : app.log_lines)
-            ImGui::TextUnformatted(line.c_str());
-        if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
-            ImGui::SetScrollHereY(1.0f);
-        ImGui::EndChild();
-    }
-
-    ImGui::End();
-}
-
-static void draw_running(AppContext& app) {
-    ImGui::SetNextWindowPos(ImVec2(20, 20), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(400, 300), ImGuiCond_FirstUseEver);
-
-    ImGui::Begin("Xermu — Running");
-
-    auto& ctx = app.sys.exec->ctx;
-    ImGui::Text("EIP: 0x%08X  EAX: 0x%08X", ctx.eip, ctx.gp[GP_EAX]);
-    ImGui::Text("ESP: 0x%08X  EBP: 0x%08X", ctx.gp[GP_ESP], ctx.gp[GP_EBP]);
-    ImGui::Text("State: %s", app.emu_thread.running() ? "Running" : (app.emu_thread.halted() ? "Halted" : "Stopped"));
-
-    ImGui::Separator();
-
-    if (ImGui::Button("Stop", ImVec2(100, 25))) {
-        app.stop_emu();
-        app.sys.running = false;
-        app.state = AppState::Halted;
-        app.log("[ui] Stopped by user");
-    }
-
-    ImGui::SameLine();
-    if (ImGui::Button("Back to Menu", ImVec2(150, 25))) {
-        app.stop_emu();
-        app.nv2a_renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
-        app.sys.shutdown();
-        app.sys = xbox::XboxSystem();
-        app.state = AppState::Menu;
-        app.log("[ui] Returned to menu");
-    }
-
-    // Log
-    ImGui::Separator();
-    ImGui::BeginChild("LogScroll", ImVec2(0, 120), ImGuiChildFlags_Borders);
-    for (auto& line : app.log_lines)
-        ImGui::TextUnformatted(line.c_str());
-    if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY())
-        ImGui::SetScrollHereY(1.0f);
-    ImGui::EndChild();
-
-    ImGui::End();
-}
+};
 
 // ---------------------------------------------------------------------------
 // Main loop
@@ -646,25 +954,91 @@ int main(int argc, char** argv) {
     // Locate project data/ directory (works from any CWD)
     std::string data_root = find_data_root(argv[0]);
 
+    // Command line:
+    //   xermu [<game.xbe>]                           library, or auto-detect a boot
+    //                                                 mode for the XBE: nboxkrnl → BIOS → HLE
+    //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   explicit nboxkrnl mode
+    //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
+    //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab;
+    bool explicit_mode = false, cli_bios_auto = false;
+    UiScreenshot shot;
+    std::vector<std::string> app_held_keys;
+    for (int i = 1; i < argc; ++i) {
+        std::string flag = argv[i];
+        auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (flag == "--nboxkrnl" && i + 1 < argc) { cli_nboxkrnl = value(); explicit_mode = true; }
+        else if (flag == "--kernel" && i + 1 < argc) { cli_kernel = value(); explicit_mode = true; }
+        else if (flag == "--bios") {
+            if (i + 1 < argc && argv[i + 1][0] != '-') cli_bios = value();
+            else cli_bios_auto = true;
+            explicit_mode = true;
+        }
+        else if (flag == "--mcpx" && i + 1 < argc) cli_mcpx = value();
+        else if (flag == "--config" && i + 1 < argc) cli_config = value();
+        else if (flag == "--screenshot-ui" && i + 1 < argc) shot.path = value();
+        else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
+        else if (flag == "--settings-tab" && i + 1 < argc) cli_tab = value();
+        else if (flag == "--hold-keys" && i + 1 < argc) {
+            const std::string list = value();
+            size_t p = 0;
+            while (p <= list.size()) {
+                size_t q = std::min(list.find(',', p), list.size());
+                if (q > p) app_held_keys.push_back(list.substr(p, q - p));
+                p = q + 1;
+            }
+        }
+        else if (!flag.empty() && flag[0] != '-') {
+            if (flag.size() > 4 && (flag.substr(flag.size() - 4) == ".xbe" || flag.substr(flag.size() - 4) == ".XBE"))
+                cli_xbe = flag;
+        }
+    }
+
     // Init SDL
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
 
-    SDL_Window* window = SDL_CreateWindow("Xermu — Xbox Emulator",
-                                          1280, 720,
-                                          SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    // Settings: the platform's config dir unless --config.
+    App app;
+    app.settings_path = cli_config;
+    if (app.settings_path.empty()) {
+        if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
+            app.settings_path = std::string(pref) + "xermu.ini";
+            SDL_free(pref);
+        }
+    }
+    const bool first_run = !frontend::settings_load(app.settings_path, app.settings);
+    if (first_run) {
+        const char* home = SDL_getenv("HOME");
+        if (!home) home = SDL_getenv("USERPROFILE");
+        app.settings.library_dirs = frontend::suggested_library_dirs(home ? home : "");
+    }
+    app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
+    app.held_keys = app_held_keys;
+    app.ui.settings = &app.settings;
+    app.ui.library = &app.library;
+    app.ui.log = &app.log_lines;
+    app.ui.device_threads_env = app.device_threads_env;
+    if (!cli_tab.empty()) {
+        app.ui.show_settings = true;
+        app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : 0;
+    }
+
+    SDL_Window* window = SDL_CreateWindow("Xermu", 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
+    app.window = window;
 
     // Init Vulkan
     VulkanContext vk;
-    if (!init_vulkan(vk, window)) {
+    if (!init_vulkan(vk, window) || !create_render_pass(vk) || !create_frame_resources(vk)) {
         fprintf(stderr, "Vulkan init failed\n");
+        cleanup_vulkan(vk);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
@@ -676,13 +1050,16 @@ int main(int argc, char** argv) {
         SDL_Quit();
         return 1;
     }
+    app.device = vk.device;
 
     // Init ImGui
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.IniFilename = nullptr;   // layout is fixed; settings live in xermu.ini
     ImGui::StyleColorsDark();
+    ImGui::GetStyle().FrameRounding = 3.0f;
 
     ImGui_ImplSDL3_InitForVulkan(window);
 
@@ -694,191 +1071,150 @@ int main(int argc, char** argv) {
     init_info.Queue = vk.queue;
     init_info.DescriptorPool = vk.descriptor_pool;
     init_info.RenderPass = vk.render_pass;
-    init_info.MinImageCount = vk.frame_count;
-    init_info.ImageCount = vk.frame_count;
+    init_info.MinImageCount = 2;
+    init_info.ImageCount = std::max(vk.image_count, VulkanContext::FRAMES);
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ImGui_ImplVulkan_Init(&init_info);
 
-    // App state
-    AppContext app;
-    scan_data_dir(app, data_root);
+    // Boot files in data/ (other boot modes), the library, audio.
+    xbox::scan_boot_files(app.detected, data_root);
+    app.build_extra_boots();
+    app.rescan_library();
+    audio_settings_changed(app.settings);
+    if (first_run) app.save_settings();
 
-    // Init NV2A Vulkan renderer (after AppContext so app.nv2a_renderer exists).
+    // NV2A renderer (render scale applies from here on).
+    app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
     if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,
                                 vk.render_pass, vk.host_memory)) {
         fprintf(stderr, "[nv2a_vk] Renderer init failed (non-fatal)\n");
     }
 
-    // Handle command-line args:
-    //   xermu                                        — auto-detect: nboxkrnl → BIOS → HLE
-    //   xermu <game.xbe>                             — auto-detect with specific XBE
-    //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>  — explicit nboxkrnl mode
-    //   xermu --kernel <xboxkrnl.exe> <game.xbe>    — LLE-kernel mode
-    //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] — LLE BIOS boot
+    // Command-line boot.
     {
-        int cli_argi = 1;
-        std::string cli_kernel;
-        std::string cli_nboxkrnl;
-        std::string cli_bios;
-        std::string cli_mcpx;
-        bool explicit_mode = false;
-
-        // Parse flags
-        while (cli_argi < argc && argv[cli_argi][0] == '-') {
-            std::string flag = argv[cli_argi];
-            if (flag == "--nboxkrnl" && cli_argi + 1 < argc) {
-                cli_nboxkrnl = argv[++cli_argi];
-                ++cli_argi;
-                explicit_mode = true;
-            } else if (flag == "--kernel" && cli_argi + 1 < argc) {
-                cli_kernel = argv[++cli_argi];
-                ++cli_argi;
-                explicit_mode = true;
-            } else if (flag == "--bios") {
-                ++cli_argi;
-                if (cli_argi < argc && argv[cli_argi][0] != '-') {
-                    cli_bios = argv[cli_argi++];
-                } else {
-                    cli_bios = app.bios_path;  // use auto-detected
-                }
-                explicit_mode = true;
-            } else if (flag == "--mcpx" && cli_argi + 1 < argc) {
-                cli_mcpx = argv[++cli_argi];
-                ++cli_argi;
-            } else {
-                ++cli_argi;
-            }
-        }
-
-        // Positional XBE argument overrides auto-detected dashboard
-        if (cli_argi < argc) {
-            std::string arg = argv[cli_argi];
-            if (arg.size() > 4 && (arg.substr(arg.size()-4) == ".xbe" || arg.substr(arg.size()-4) == ".XBE")) {
-                app.cfg.xbe_path = arg;
-            }
-        }
-
-        auto log_fn = [&](const char* msg) { app.log(msg); };
-
-        // Update window title with XBE software title after boot.
-        // In nboxkrnl mode the title arrives later (via I/O read interception),
-        // so the main loop also polls for it until the title is set.
-        auto update_title = [&]() {
-            std::string title;
-            // Prefer runtime-extracted title from I/O read buffer interception.
-            if (app.nbox.io.xbe_title_ready.load(std::memory_order_acquire))
-                title = app.nbox.io.xbe_title;
-            else if (!app.sys.xbe_info.title.empty())
-                title = app.sys.xbe_info.title;
-            else if (!app.cfg.xbe_path.empty())
-                title = xbe::read_xbe_title(app.cfg.xbe_path);
-            if (title.empty()) return;
-            std::string caption = "Xermu \xe2\x80\x94 " + title;
-            SDL_SetWindowTitle(window, caption.c_str());
-        };
-
+        Launch l;
+        l.cfg = app.detected;
+        if (!cli_xbe.empty()) l.cfg.xbe_path = cli_xbe;
         if (explicit_mode) {
-            // Explicit mode flags — use the specific boot method requested
-            if (!cli_bios.empty()) {
-                app.cfg.bios_path = cli_bios;
-                if (!cli_mcpx.empty()) app.cfg.mcpx_path = cli_mcpx;
-                if (xbox::boot_lle(app.sys, app.cfg, log_fn)) {
-                    app.boot_mode = xbox::BootMode::Lle;
-                    app.start_emu();
-                    update_title();
-                } else {
-                    app.log("[ui] LLE BIOS boot failed");
-                }
-            } else if (!cli_nboxkrnl.empty() && !app.cfg.xbe_path.empty()) {
-                app.cfg.nboxkrnl_path = cli_nboxkrnl;
-                std::string saved = app.cfg.kernel_path;
-                app.cfg.kernel_path = cli_nboxkrnl;
-                if (xbox::boot_nboxkrnl_system(app.sys, app.cfg, app.nbox, log_fn)) {
-                    app.boot_mode = xbox::BootMode::Nboxkrnl;
-                    app.start_emu();
-                    update_title();
-                } else {
-                    app.log("[ui] nboxkrnl boot failed");
-                }
-                app.cfg.kernel_path = saved;
-            } else if (!cli_kernel.empty() && !app.cfg.xbe_path.empty()) {
-                app.cfg.kernel_path = cli_kernel;
-                if (xbox::boot_lle_kernel(app.sys, app.cfg, log_fn)) {
-                    app.boot_mode = xbox::BootMode::LleKernel;
-                    app.start_emu();
-                    update_title();
-                } else {
-                    app.log("[ui] LLE-kernel boot failed");
-                }
+            if (!cli_bios.empty() || cli_bios_auto) {
+                l.kind = Launch::Kind::Lle;
+                if (!cli_bios.empty()) l.cfg.bios_path = cli_bios;
+                if (!cli_mcpx.empty()) l.cfg.mcpx_path = cli_mcpx;
+            } else if (!cli_nboxkrnl.empty() && !l.cfg.xbe_path.empty()) {
+                l.kind = Launch::Kind::Nboxkrnl;
+                l.cfg.nboxkrnl_path = cli_nboxkrnl;
+            } else if (!cli_kernel.empty() && !l.cfg.xbe_path.empty()) {
+                l.kind = Launch::Kind::LleKernel;
+                l.cfg.kernel_path = cli_kernel;
             }
-        } else {
-            // No explicit flags — auto-detect: nboxkrnl → BIOS → HLE
-            app.boot_mode = xbox::auto_boot(app.sys, app.cfg, app.nbox, log_fn);
-            if (app.boot_mode != xbox::BootMode::None) {
-                app.start_emu();
-                update_title();
-            }
-            // If nothing found, stay in Menu state (user can pick a file)
+        } else if (!cli_xbe.empty()) {
+            l.kind = Launch::Kind::Auto;   // nboxkrnl → BIOS → HLE, as found in data/
         }
+        if (l.kind != Launch::Kind::None) app.boot(l);
     }
 
     // Main loop
     bool quit = false;
+    bool swapchain_stale = false;
     std::string last_window_title;
+    uint64_t last_ticks = SDL_GetTicksNS();
+    int frame_number = 0;
     while (!quit) {
+        bool want_fullscreen = false;
+        const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
         SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            ImGui_ImplSDL3_ProcessEvent(&event);
-            if (event.type == SDL_EVENT_QUIT)
+            bool used = false;   // not for ImGui
+            switch (event.type) {
+            case SDL_EVENT_QUIT:
+            case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
                 quit = true;
-            if (event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED)
-                quit = true;
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_LOST:
+                app.capture_mouse(false);
+                app.kbm.clear();
+                break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+                swapchain_stale = true;
+                break;
+            case SDL_EVENT_GAMEPAD_ADDED:
+                app.gamepad_added(event.gdevice.which);
+                break;
+            case SDL_EVENT_GAMEPAD_REMOVED:
+                app.gamepad_removed(event.gdevice.which);
+                break;
+            default:
+                break;
+            }
+            if (app.ui.rebind.active && app.rebind_event(event)) continue;
+            switch (event.type) {
+            case SDL_EVENT_KEY_DOWN: {
+                const std::string key = SDL_GetScancodeName(event.key.scancode);
+                if (!event.key.repeat && (app.mouse_captured || !io.WantTextInput) &&
+                    app.hotkey(key, want_fullscreen)) {
+                    used = true;
+                    break;
+                }
+                if (app.kbm_allowed) app.kbm.key(key, true);
+                used = app.mouse_captured;
+                break;
+            }
+            case SDL_EVENT_KEY_UP:
+                app.kbm.key(SDL_GetScancodeName(event.key.scancode), false);
+                used = app.mouse_captured;
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+                if (app.mouse_captured) { app.kbm.button(event.button.button, true); used = true; }
+                else if (app.state == AppState::Running && !io.WantCaptureMouse) {
+                    app.capture_mouse(true);   // this click only captures
+                    used = true;
+                }
+                break;
+            case SDL_EVENT_MOUSE_BUTTON_UP:
+                app.kbm.button(event.button.button, false);
+                used = app.mouse_captured;
+                break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (app.mouse_captured) { app.kbm.mouse_dx += event.motion.xrel; app.kbm.mouse_dy += event.motion.yrel; used = true; }
+                break;
+            case SDL_EVENT_MOUSE_WHEEL:
+                if (app.mouse_captured) { app.kbm.wheel += event.wheel.y; used = true; }
+                break;
+            default:
+                break;
+            }
+            if (!used) ImGui_ImplSDL3_ProcessEvent(&event);
         }
 
-        // Handle file dialog result
-        if (g_file_picked) {
-            g_file_picked = false;
-            std::string path = g_picked_file;
-            g_picked_file.clear();
-
-            // Determine file type by extension
-            std::string ext;
-            auto dot = path.rfind('.');
-            if (dot != std::string::npos) ext = path.substr(dot);
-            for (auto& c : ext) c = (char)tolower(c);
-
-            if (ext == ".xbe") {
-                app.cfg = {};
-                app.cfg.xbe_path = path;
-                app.log(("[ui] Loading: " + path).c_str());
-                auto log_fn = [&](const char* msg) { app.log(msg); };
-                if (xbox::boot_hle(app.sys, app.cfg, log_fn)) {
-                    app.start_emu();
-                } else {
-                    app.log("[ui] Boot failed!");
-                }
-            } else if (ext == ".iso" || ext == ".xiso") {
-                // XISO: look for default.xbe inside or mount as D:
-                app.cfg = {};
-                if (!app.dashboard_xbe.empty()) {
-                    app.cfg.xbe_path = app.dashboard_xbe;
-                    app.cfg.xiso_path = path;
-                    app.log(("[ui] Mounting XISO: " + path).c_str());
-                    auto log_fn = [&](const char* msg) { app.log(msg); };
-                    if (xbox::boot_hle(app.sys, app.cfg, log_fn)) {
-                        app.start_emu();
-                    } else {
-                        app.log("[ui] Boot failed!");
-                    }
-                } else {
-                    app.log("[ui] No dashboard XBE available to host XISO");
-                }
+        // File dialog results.
+        {
+            int kind = 0;
+            std::string path;
+            {
+                std::lock_guard<std::mutex> lock(g_dialog.m);
+                std::swap(kind, g_dialog.kind);
+                path.swap(g_dialog.path);
+            }
+            if (kind == DIALOG_XBE) app.launch_xbe(path);
+            else if (kind == DIALOG_XISO) {
+                Launch l;
+                l.kind = Launch::Kind::Hle;
+                l.cfg.xbe_path = app.detected.xbe_path;   // the dashboard hosts the disc
+                l.cfg.xiso_path = path;
+                app.boot(l);
+            } else if (kind == DIALOG_FOLDER) {
+                if (std::find(app.settings.library_dirs.begin(), app.settings.library_dirs.end(), path) ==
+                    app.settings.library_dirs.end())
+                    app.settings.library_dirs.push_back(path);
+                app.save_settings();
+                app.rescan_library();
             }
         }
 
         // Check if emulation thread reported a halt
         if (app.state == AppState::Running && app.emu_thread.halted()) {
             app.state = AppState::Halted;
+            app.capture_mouse(false);
             char msg[128];
             snprintf(msg, sizeof(msg), "[emu] Halted: EIP=0x%08X EAX=0x%08X",
                      app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
@@ -887,49 +1223,100 @@ int main(int argc, char** argv) {
 
         // Update window title when runtime XBE metadata arrives (I/O read interception).
         if (app.state == AppState::Running
-            && app.nbox.io.xbe_title_ready.load(std::memory_order_acquire)
-            && last_window_title != app.nbox.io.xbe_title) {
-            last_window_title = app.nbox.io.xbe_title;
+            && app.nbox->io.xbe_title_ready.load(std::memory_order_acquire)
+            && last_window_title != app.nbox->io.xbe_title) {
+            last_window_title = app.nbox->io.xbe_title;
+            app.title = last_window_title;
             std::string caption = "Xermu \xe2\x80\x94 " + last_window_title;
             SDL_SetWindowTitle(window, caption.c_str());
         }
 
-        // Render ImGui frame
+        // Input: keys reach the guest while a title runs, the window has
+        // focus and no ImGui widget wants them; the mouse only when captured.
+        const uint64_t ticks = SDL_GetTicksNS();
+        const float dt = std::clamp(float(double(ticks - last_ticks) * 1e-9), 1e-4f, 0.1f);
+        last_ticks = ticks;
+        app.update_input(dt, focused);
+
+        // UI
         ImGui_ImplVulkan_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
-        switch (app.state) {
-        case AppState::Menu:   draw_menu(app);    break;
-        case AppState::Running:
-        case AppState::Halted: draw_running(app); break;
+        frontend::UiState& ui = app.ui;
+        ui.begin_frame();
+        ui.running = app.state != AppState::Menu;
+        ui.halted = app.state == AppState::Halted;
+        ui.mouse_captured = app.mouse_captured;
+        ui.title = app.title;
+        ui.status = app.status;
+        ui.gamepads.clear();
+        for (SDL_Gamepad* g : app.gamepads) {
+            const char* n = SDL_GetGamepadName(g);
+            ui.gamepads.push_back(n ? n : "Gamepad");
         }
-
+        if (app.state == AppState::Menu) frontend::draw_library(ui);
+        else frontend::draw_running_bar(ui);
+        frontend::draw_settings(ui);
+        frontend::draw_log_window(ui);
         ImGui::Render();
 
+        app.kbm_allowed = app.state == AppState::Running && focused && !ui.rebind.active &&
+                          (app.mouse_captured || !io.WantCaptureKeyboard);
+
+        // Requests from the UI.
+        const auto& act = ui.act;
+        if (act.settings_changed) app.mark_settings();
+        if (act.audio_changed) audio_settings_changed(app.settings);
+        if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
+        if (act.open_xbe) {
+            SDL_DialogFileFilter filters[] = {{ "XBE files", "xbe" }, { "All files", "*" }};
+            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_XBE)), window,
+                                   filters, 2, nullptr, false);
+        }
+        if (act.browse_folder)
+            SDL_ShowOpenFolderDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_FOLDER)), window,
+                                     nullptr, false);
+        if (act.fullscreen) want_fullscreen = true;
+        if (act.library && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Back to the library"); }
+        if (act.restart && app.last.kind != Launch::Kind::None) app.boot(app.last);
+        if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
+        if (!act.launch.empty()) app.launch_xbe(act.launch);
+        if (want_fullscreen) {
+            const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
+            SDL_SetWindowFullscreen(window, !fs);
+        }
+        if (app.settings_dirty && SDL_GetTicks() - app.settings_dirty_ms > 500) app.save_settings();
+
         // Vulkan rendering
+        if (swapchain_stale) {
+            if (!create_swapchain(vk, window)) { SDL_Delay(16); continue; }   // minimized
+            swapchain_stale = false;
+        }
         uint32_t fi = vk.current_frame;
         vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE, UINT64_MAX);
-        vkResetFences(vk.device, 1, &vk.in_flight[fi]);
 
         uint32_t img_idx;
         VkResult acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
                                               vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
-            // Recreate swapchain on resize (simplified: skip this frame)
-            vk.current_frame = (fi + 1) % vk.frame_count;
+            swapchain_stale = true;
             continue;
         }
+        if (acq == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
+        vkResetFences(vk.device, 1, &vk.in_flight[fi]);
 
-        vkResetCommandBuffer(vk.cmd_buffers[fi], 0);
+        VkCommandBuffer cmd = vk.cmd_buffers[fi];
+        vkResetCommandBuffer(cmd, 0);
         VkCommandBufferBeginInfo begin = {};
         begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(vk.cmd_buffers[fi], &begin);
+        vkBeginCommandBuffer(cmd, &begin);
 
         // NV2A: the GPU pusher consumes the pending push buffer (and draws
         // what it finds); scanout below reads the framebuffer from RAM.
-        if (app.state == AppState::Running && app.sys.hw && app.nv2a_renderer.guest_ram) {
+        const bool has_display = app.state != AppState::Menu && app.sys.hw && app.nv2a_renderer.guest_ram;
+        if (has_display && app.state == AppState::Running) {
             xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
             app.nv2a_renderer.sync_ram_to_gpu();
@@ -943,17 +1330,23 @@ int main(int argc, char** argv) {
         rp_begin.renderArea.extent = vk.swapchain_extent;
         rp_begin.clearValueCount = 1;
         rp_begin.pClearValues = &clear;
-        vkCmdBeginRenderPass(vk.cmd_buffers[fi], &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
+        vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 
         // NV2A: scanout Xbox framebuffer to swapchain (inside render pass).
-        if (app.state == AppState::Running && app.nv2a_renderer.guest_ram)
-            app.nv2a_renderer.scanout(vk.cmd_buffers[fi], vk.swapchain_extent);
+        if (has_display)
+            app.nv2a_renderer.scanout(cmd, vk.swapchain_extent);
 
         // ImGui overlay on top of scanout.
-        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), vk.cmd_buffers[fi]);
+        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
-        vkCmdEndRenderPass(vk.cmd_buffers[fi]);
-        vkEndCommandBuffer(vk.cmd_buffers[fi]);
+        vkCmdEndRenderPass(cmd);
+        ++frame_number;
+        const bool take_shot = !shot.path.empty() && frame_number >= shot.frames && !shot.recorded;
+        if (take_shot && !(vk.swapchain_readable && record_screenshot(vk, shot, cmd, img_idx))) {
+            fprintf(stderr, "[ui] screenshot not possible on this swapchain\n");
+            quit = true;
+        }
+        vkEndCommandBuffer(cmd);
 
         VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo submit = {};
@@ -962,25 +1355,38 @@ int main(int argc, char** argv) {
         submit.pWaitSemaphores = &vk.image_available[fi];
         submit.pWaitDstStageMask = &wait_stage;
         submit.commandBufferCount = 1;
-        submit.pCommandBuffers = &vk.cmd_buffers[fi];
+        submit.pCommandBuffers = &cmd;
         submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &vk.render_finished[fi];
+        submit.pSignalSemaphores = &vk.render_finished[img_idx];
         vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]);
 
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
-        present.pWaitSemaphores = &vk.render_finished[fi];
+        present.pWaitSemaphores = &vk.render_finished[img_idx];
         present.swapchainCount = 1;
         present.pSwapchains = &vk.swapchain;
         present.pImageIndices = &img_idx;
-        vkQueuePresentKHR(vk.queue, &present);
+        VkResult pres = vkQueuePresentKHR(vk.queue, &present);
+        if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
 
-        vk.current_frame = (fi + 1) % vk.frame_count;
+        if (shot.recorded && shot.buffer) {
+            const bool ok = write_screenshot(vk, shot);
+            printf("[ui] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED", shot.path.c_str(),
+                   vk.swapchain_extent.width, vk.swapchain_extent.height);
+            fflush(stdout);
+            quit = true;
+        }
+
+        vk.current_frame = (fi + 1) % VulkanContext::FRAMES;
     }
 
     // Cleanup
-    app.stop_emu();
+    if (app.settings_dirty) app.save_settings();
+    app.emu_thread.stop();
+    app.stop_rumble();
+    for (SDL_Gamepad* g : app.gamepads) SDL_CloseGamepad(g);
+    app.gamepads.clear();
     vkDeviceWaitIdle(vk.device);
     app.nv2a_renderer.destroy();
     ImGui_ImplVulkan_Shutdown();

@@ -399,6 +399,7 @@ if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 add_executable(xermu src/main.cpp
     src/frontend/input_test.cpp
+    src/frontend/ui.cpp
     src/gpu/nv2a_vk_renderer.cpp
     src/tools/capture.cpp
 )
