@@ -678,6 +678,13 @@ inline void emit_helper_fault_check(Emitter& e) {
     x64::mov(e, x64::RCX, x64::R9);
 }
 
+// ctx->jit_call_rsp = 0 (flag-neutral).
+inline void emit_clear_jit_call_rsp(Emitter& e) {
+    const int32_t off = (int32_t)offsetof(GuestContext, jit_call_rsp);
+    x64::mov_imm32(e, x64::mem(x64::R13, off), 0);
+    x64::mov_imm32(e, x64::mem(x64::R13, off + 4), 0);
+}
+
 inline void emit_call_abs(Emitter& e, const void* target) {
     // C code requires DF = 0, but the guest may have set it (STD) and may
     // still need it after the call, even where its status flags are dead.
@@ -692,6 +699,7 @@ inline void emit_call_abs(Emitter& e, const void* target) {
     x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)target);
     x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_call_rsp)), x64::RSP);
     x64::call(e, x64::RAX);
+    emit_clear_jit_call_rsp(e);  // no longer inside a call from JIT code
     emit_reload_xmm(e);
 #ifdef _WIN32
     x64::alu(e, x64::Alu::add, x64::RSP, 0x20);

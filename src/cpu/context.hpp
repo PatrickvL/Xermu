@@ -161,9 +161,10 @@ struct alignas(16) GuestContext {
     // [mem], POP [mem]); the accesses may call C, which clobbers R8-R11.
     uint32_t  scratch = 0;
 
-    // RSP just before JIT code's last CALL into C (emit_call_abs): the
-    // return address into the trace is at [jit_call_rsp - 8].  Lets the
-    // fault handler attribute a fault in a C helper to the calling trace.
+    // While JIT code calls into C (emit_call_abs, the shared MMIO helpers):
+    // a stack pointer whose [jit_call_rsp - 8] is the return address into
+    // the trace; 0 otherwise.  Lets the fault handler attribute a fault in
+    // a C helper to the calling trace.
     uint64_t  jit_call_rsp = 0;
 
     // Guest XMM0-7 while JIT code calls into C (all are caller-saved in

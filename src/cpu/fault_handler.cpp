@@ -267,19 +267,14 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             auto* store_rip = (const uint8_t*)(uintptr_t)regs.rip;
             if (!exec->cc.contains(store_rip)) {
                 store_rip = nullptr;
-                // The C call made by emit_call_abs: exact.
+                // A call from JIT code into C in progress (exact).
                 if (const uint64_t rsp = exec->ctx.jit_call_rsp) {
                     const uint8_t* ret;
                     std::memcpy(&ret, reinterpret_cast<const void*>(rsp - 8), sizeof ret);
                     if (exec->cc.contains(ret) && find_trace(*exec, ret)) store_rip = ret - 1;
                 }
-                // Otherwise (shared MMIO stubs) the nearest code-cache return
-                // address on the stack.
-                const auto* stack = reinterpret_cast<const uint64_t*>(regs.gpr[4]);
-                for (int i = 0; i < 128 && !store_rip; ++i) {
-                    auto* p = reinterpret_cast<const uint8_t*>(stack[i]);
-                    if (exec->cc.contains(p) && find_trace(*exec, p)) store_rip = p - 1;
-                }
+                // Otherwise the store does not come from a trace (the run
+                // loop, an HLE handler, a device thread): nothing is running.
             }
             if (store_rip)
                 if (Trace* t = find_trace(*exec, store_rip); t && !t->valid)

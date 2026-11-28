@@ -8,6 +8,7 @@
 #include "jit_helpers.hpp"
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 
 // ---------------------------------------------------------------------------
 // generate_shared_stubs — pre-generate shared MMIO slow-path stubs.
@@ -47,6 +48,7 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         emit_spill_xmm(e);  // guest SSE state survives the call
         x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)fn);
         x64::call(e, x64::RAX);
+        emit_clear_jit_call_rsp(e);
         emit_reload_xmm(e);
 #ifdef _WIN32
         x64::alu(e, x64::Alu::add, x64::RSP, 40);
@@ -72,6 +74,11 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
                                   bool is_load, bool is_write_imm,
                                   bool arg2_from_r15 = false) -> uint8_t* {
         uint8_t* entry = e.cur();
+
+        // [RSP] is the return address into the trace: record it for fault
+        // attribution (lea r9, [rsp + 8]; mov [r13 + jit_call_rsp], r9).
+        x64::lea(e, x64::R9, x64::mem(x64::RSP, 8));
+        x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_call_rsp)), x64::R9);
 
         // Prologue: save guest EFLAGS + all GP regs.
         emit_save_flags(e);     // PUSHFQ; LEA RSP,[RSP-8]
@@ -190,4 +197,9 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
 
     xlog::print(xlog::Level::debug, "[mmio] generated %zu bytes of helpers in %zu-byte page\n",
             e.pos, page_cap);
+    if (e.pos > page_cap) {  // Emitter checks bounds only in debug builds
+        xlog::print(xlog::Level::error, "[mmio] shared stubs overflow the helper page (%zu > %zu bytes)\n",
+                    e.pos, page_cap);
+        std::abort();
+    }
 }

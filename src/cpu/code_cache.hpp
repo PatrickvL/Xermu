@@ -5,7 +5,7 @@
 #include <cstdint>
 
 static constexpr size_t CODE_CACHE_BYTES   = 32u * 1024u * 1024u; // 32 MB for JIT code
-static constexpr size_t HELPER_PAGE_BYTES  = 4096u;               // pre-generated MMIO helpers
+static constexpr size_t HELPER_PAGE_BYTES  = 8192u;               // shared stubs (shared_stubs.cpp)
 static constexpr size_t THUNK_SLAB_BYTES   = 1024u * 1024u;       // per-site thunks (write-imm, MMIO RMW)
 
 struct CodeCache {
