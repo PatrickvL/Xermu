@@ -351,8 +351,15 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         return Result::not_handled;
     }
 
+    // Out of thunk space (e.g. runaway code full of MMIO read-modify-writes):
+    // emulate this access and drop all translations at the next trace
+    // boundary, which empties the slab.
+    constexpr size_t THUNK_RESERVE = 1024;  // the largest thunk (build_rmw_thunk)
+    const bool slab_full = exec->cc.thunk_cap - exec->cc.thunk_used < THUNK_RESERVE;
+    if (slab_full) exec->request_translation_reset();
+
     // Generic site padded for patching: jump to a resolve thunk from now on.
-    if (site->rmw) {
+    if (site->rmw && !slab_full) {
         uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
         if (uint8_t* thunk = build_rmw_thunk(*exec, site_ptr, site->patch_len)) {
             const int32_t rel = int32_t(thunk - (site_ptr + 5));
@@ -369,7 +376,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     // Non-patchable site (ALU/TEST/SETcc/CMOVcc/FPU/SSE MMIO).
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
-    if (site->patch_len == 0 || site->rmw) {
+    if (site->patch_len == 0 || site->rmw || slab_full) {
         uint32_t mmio_pa = (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 

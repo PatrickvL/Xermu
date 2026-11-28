@@ -368,7 +368,7 @@ void Executor::code_page_written(uint32_t pa) {
     pending_code_writes_.store(true, std::memory_order_release);
 }
 
-void Executor::process_pending_code_writes() {
+bool Executor::process_pending_code_writes() {
     std::vector<uint32_t> pages;
     {
         std::lock_guard<std::mutex> lock(pending_mutex_);
@@ -376,6 +376,11 @@ void Executor::process_pending_code_writes() {
         pending_code_writes_.store(false, std::memory_order_relaxed);
     }
     for (uint32_t page : pages) invalidate_code_page(page);
+    if (!translation_reset_requested_) return false;
+    translation_reset_requested_ = false;
+    xlog::print(xlog::Level::warning, "[exec] thunk slab full, dropping all translations\n");
+    reset_translations();
+    return true;
 }
 
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
@@ -1161,9 +1166,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             result = RunExit::step_limit;
             break;
         }
-        // Code pages written by other threads since the last boundary.
-        if (pending_code_writes_.load(std::memory_order_acquire))
-            process_pending_code_writes();
+        // Code pages written by other threads, or a full thunk slab.
+        if (pending_code_writes_.load(std::memory_order_acquire) && process_pending_code_writes())
+            prev_trace = nullptr;
         if (exit_requested_.exchange(false, std::memory_order_relaxed)) {
             result = RunExit::exit_requested;
             break;

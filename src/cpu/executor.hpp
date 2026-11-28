@@ -310,7 +310,15 @@ struct Executor {
     std::atomic<bool> pending_code_writes_{false};
     std::mutex        pending_mutex_;
     std::vector<uint32_t> pending_pages_;
-    void process_pending_code_writes();
+    // The fault handler (CPU thread) ran out of thunk space: drop all
+    // translations at the next trace boundary (it shares the flag above).
+    bool translation_reset_requested_ = false;
+    void request_translation_reset() {
+        translation_reset_requested_ = true;
+        pending_code_writes_.store(true, std::memory_order_release);
+    }
+    // Returns true when all translations were dropped.
+    bool process_pending_code_writes();
 
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).
