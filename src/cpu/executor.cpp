@@ -273,7 +273,11 @@ bool Executor::init(MmioMap* mmio) {
     ctx.overlay_va   = unpaged_overlay_va;
     ctx.overlay_size = unpaged_aliases ? unpaged_overlay_size : 0;
     ctx.overlay_ram  = unpaged_overlay_ram;
-    ctx.link_back_edges = !xbox;  // the Xbox spin heuristics need loops to exit
+    // Loops are linked through budget-checked slots: a loop still returns to
+    // the run loop every LINK_BUDGET iterations (or sooner, for the next
+    // device tick), with EIP at its start, so the Xbox spin heuristics still
+    // see it repeat, in chunks instead of single iterations.
+    ctx.link_back_edges = true;
     if (const char* env = std::getenv("XERMU_INSN_TRACE")) {
         if (!std::strcmp(env, "translate"))    insn_trace_ = InsnTrace::translate;
         else if (!std::strcmp(env, "execute")) insn_trace_ = InsnTrace::execute;
@@ -434,6 +438,19 @@ void Executor::try_link_trace(Trace* t) {
     }
 }
 
+// Link the exits of `from` that lead to `to` (just looked up or built at
+// its address, so known to be current), under the rules of try_link_trace.
+void Executor::link_exit_to(Trace* from, Trace* to) {
+    for (int i = 0; i < from->num_links; ++i) {
+        auto& lk = from->links[i];
+        if (lk.linked || lk.target_eip != to->guest_eip) continue;
+        if (lk.target_eip <= from->guest_eip && !lk.budgeted) continue;
+        if (is_hooked(lk.target_eip)) continue;
+        Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
+        lk.linked = true;
+    }
+}
+
 // Before invalidating a trace, unlink every trace that has a JMP patched
 // into this trace's host_code.  We scan all traces in the arena — this is
 // rare (only on SMC) so the O(N) scan is acceptable.
@@ -488,7 +505,7 @@ void Executor::apply_insn_trace() {
     builder.log_insns = insn_trace_ == InsnTrace::translate;
     builder.max_insns = insn_trace_ == InsnTrace::execute ? 1 : 512;
     builder.follow    = insn_trace_ != InsnTrace::execute;
-    ctx.link_back_edges = !xbox && insn_trace_ != InsnTrace::execute;
+    ctx.link_back_edges = insn_trace_ != InsnTrace::execute;
 }
 
 void Executor::log_executed_insn() {
@@ -851,7 +868,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Code pages written by other threads, or a full thunk slab.
         if (pending_code_writes_.load(std::memory_order_acquire) && process_pending_code_writes())
             prev_trace = nullptr;
-        if (exit_requested_.exchange(false, std::memory_order_relaxed)) {
+        // A plain load first: the locked exchange only when a request is
+        // pending (this check runs on every dispatch).
+        if (exit_requested_.load(std::memory_order_relaxed) &&
+            exit_requested_.exchange(false, std::memory_order_relaxed)) {
             result = RunExit::exit_requested;
             break;
         }
@@ -921,6 +941,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Lookup trace in cache.  The cache is keyed by virtual address;
         // after a page-table change the code there may be different.
         Trace* t = tcache.lookup(eip);
+        bool fresh = false;  // built in this iteration
 
         if (t && !t->valid) t = nullptr;
         if (t && t->code_pa != code_pa) {
@@ -1002,6 +1023,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 }
             }
             tcache.insert(t);
+            fresh = true;
             ++traces_built;
             // Track (and write-protect) its code pages for SMC detection.
             register_trace_code(t, code_pa);
@@ -1015,13 +1037,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             ent.host = t->host_code;
         }
 
-        // Block linking: eagerly link this trace's exits to existing targets,
-        // and try to link the previous trace's exits to this trace.
+        // Block linking: a new trace links its exits to the traces that
+        // exist; the previous trace links the exit that led here.  Together
+        // these find every link without searching on every dispatch: an
+        // exit whose target is built later is linked the first time it is
+        // taken to that target.
         // (Not for the execute trace: every instruction returns here.)
         if (insn_trace_ != InsnTrace::execute) {
-            try_link_trace(t);
+            if (fresh)
+                try_link_trace(t);
             if (prev_trace && prev_trace->valid)
-                try_link_trace(prev_trace);
+                link_exit_to(prev_trace, t);
         }
 
         // Execute the trace.
