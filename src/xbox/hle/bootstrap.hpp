@@ -1062,6 +1062,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             call_isr(5);
     }
 
+    // --- Kernel timers that are due: signaled, their DPCs queued ---
+    xbe::hle_fire_timers(sys.hle_heap, sys.exec->ram, sys.exec->ram_size, xbe::XBOX_BOOT_SYSTEM_TIME);
+
     // --- Fire pending DPCs (run on current thread's stack) ---
     while (!sys.hle_heap.pending_dpcs.empty()) {
         xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
@@ -1111,7 +1114,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // only advances with executed instructions: advance it by about 1 ms
     // (716 device ticks, see hw_tick_callback) per blocked step, so sleeps
     // and timeouts end and vblanks keep coming while every thread waits.
-    if (sys.hle_heap.wait_retry && sys.exec->tick_fn)
+    // The same when a spin heuristic yielded: the guest is polling for
+    // something (a DSP, a timer, the GPU) that only device time brings.
+    if ((sys.hle_heap.wait_retry || why == RunExit::yielded) && sys.exec->tick_fn)
         for (int t = 0; t < 716; ++t) sys.exec->tick_fn(sys.exec->tick_user);
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);

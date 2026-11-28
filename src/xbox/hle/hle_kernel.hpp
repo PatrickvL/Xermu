@@ -566,6 +566,14 @@ struct XbeHeap {
     const uint64_t* device_clock = nullptr;
     uint64_t perf_last = 0;               // last KeQueryPerformanceCounter value
 
+    // Kernel timers set with KeSetTimer(Ex), by KTIMER address: when they
+    // expire (interrupt time, 100 ns), their period (100 ns, 0 = one-shot)
+    // and DPC (0 = none).  See hle_fire_timers.
+    struct Timer { uint64_t due = 0, period = 0; uint32_t dpc = 0; };
+    std::map<uint32_t, Timer> timers;
+    // Interrupt time (100 ns since boot) from the device clock.
+    uint64_t interrupt_time() const;
+
     // Pending threads created by PsCreateSystemThread(Ex)
     std::vector<PendingThread> pending_threads;
     // Suspend counts by thread handle (CreateSuspended, NtSuspendThread,
@@ -772,6 +780,7 @@ struct XbeHeap {
         file_objects.clear();
         apcs.clear();
         pending_apcs.clear();
+        timers.clear();
         thread_fs.clear();
         isrs.clear();
         wait_deadline.clear();
@@ -822,6 +831,19 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto set_iosb = [&](uint32_t iosb, uint32_t status, uint32_t info) {
         mem.wr32(iosb, status);
         mem.wr32(iosb + 4, info);
+    };
+    // An I/O call's completion (the calls complete at once): the status
+    // block, then the caller's Event signaled and its APC (ReadFileEx-style:
+    // XAPI's NtUserIoApcDispatcher with the completion routine as context)
+    // queued for the thread's next alertable wait, unless the call failed.
+    // Args 1-3 are Event, ApcRoutine, ApcContext in all of these calls.
+    auto complete_io = [&](uint32_t iosb, uint32_t status, uint32_t info) {
+        set_iosb(iosb, status, info);
+        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end())
+            mem.wr32(it->second + 4, 1);
+        if (arg(2) && (status & 0xC0000000u) != 0xC0000000u)
+            heap->apcs[exec.ctx.fs_base].push_back({arg(2), arg(3), iosb, 0});
+        heap->sync_progress = true;
     };
     // OBJECT_ATTRIBUTES {HANDLE RootDirectory; POBJECT_STRING ObjectName; ULONG Attributes}
     auto obj_root = [&](uint32_t oa) { return mem.rd32(oa); };
@@ -876,15 +898,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (len && !mem.ok(buf, len)) status = INVALID_PARAMETER;
         else if (is_read) status = fs.read(handle, exec.ram + buf, len, off, done);
         else              status = fs.write(handle, exec.ram + buf, len, off, done);
-        set_iosb(iosb, status, done);
-        // The I/O completes at once: signal the Event, queue the APC
-        // (ReadFileEx/WriteFileEx: XAPI's NtUserIoApcDispatcher with the
-        // completion routine as context) for the next alertable wait.
-        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end())
-            mem.wr32(it->second + 4, 1);
-        if (arg(2) && (status & 0xC0000000u) != 0xC0000000u)
-            heap->apcs[exec.ctx.fs_base].push_back({arg(2), arg(3), iosb, 0});
-        heap->sync_progress = true;
+        complete_io(iosb, status, done);
         return finish(status, 8);
     }
 
@@ -1085,7 +1099,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 written = need;
             }
         }
-        set_iosb(iosb, status, written);
+        complete_io(iosb, status, written);
         return finish(status, 10);
     }
 
@@ -1135,7 +1149,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                     ordinal == ORD_NtFsControlFile ? "NtFsControlFile" : "NtDeviceIoControlFile",
                     code, handle, part);
         }
-        set_iosb(iosb, status, written);
+        complete_io(iosb, status, written);
         return finish(status, 10);
     }
 
@@ -1457,6 +1471,46 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     default:
         return false;
+    }
+}
+
+inline uint64_t XbeHeap::interrupt_time() const {
+    if (!device_clock) return 0;
+    const uint64_t t = *device_clock, hz = xbox::DEVICE_TICKS_PER_SECOND;
+    return (t / hz) * 10'000'000ull + (t % hz) * 10'000'000ull / hz;
+}
+
+// Expire the kernel timers that are due (run_step, before the DPCs run):
+// signal each, queue its DPC (SystemArgument1/2 = the system time, as the
+// kernel passes), and set a periodic one again (or take a one-shot off).
+inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint64_t boot_system_time) {
+    if (heap.timers.empty()) return;
+    const uint64_t now = heap.interrupt_time();
+    for (auto it = heap.timers.begin(); it != heap.timers.end();) {
+        const uint32_t timer = it->first;
+        XbeHeap::Timer& t = it->second;
+        if (t.due > now) { ++it; continue; }
+        const int32_t one = 1;
+        if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
+        heap.sync_progress = true;
+        if (t.dpc && t.dpc + 0x1C <= ram_size) {
+            uint32_t routine = 0, context = 0;
+            memcpy(&routine, ram + t.dpc + 0x0C, 4);
+            memcpy(&context, ram + t.dpc + 0x10, 4);
+            bool queued = false;
+            for (const auto& d : heap.pending_dpcs) queued |= d.dpc_va == t.dpc;
+            const uint64_t st = boot_system_time + now;
+            if (routine && !queued)
+                heap.pending_dpcs.push_back({routine, context, t.dpc, (uint32_t)st, (uint32_t)(st >> 32)});
+        }
+        if (t.period) {
+            t.due += t.period;
+            if (t.due <= now) t.due = now + t.period;
+            ++it;
+        } else {
+            if (timer + 4 <= ram_size) ram[timer + 3] = 0;              // Inserted
+            it = heap.timers.erase(it);
+        }
     }
 }
 
@@ -1835,12 +1889,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeCancelTimer:
-        // BOOLEAN KeCancelTimer(PKTIMER Timer)
-        // Return FALSE (timer was not in the queue)
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_KeCancelTimer: {
+        // BOOLEAN KeCancelTimer(PKTIMER Timer): whether it was set.
+        const uint32_t timer = stack_arg(exec, 0);
+        const bool was = heap->timers.erase(timer) > 0;
+        if (timer && timer + 4 <= GUEST_RAM_SIZE) exec.ram[timer + 3] = 0;   // Inserted
+        exec.ctx.gp[GP_EAX] = was ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
+    }
 
     case ORD_KeInitializeDpc: {
         // void KeInitializeDpc(PKDPC Dpc, PKDEFERRED_ROUTINE Routine, PVOID Context)
@@ -1966,35 +2023,35 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeSetTimer: {
-        // BOOLEAN KeSetTimer(PKTIMER Timer, LARGE_INTEGER DueTime, PKDPC Dpc)
-        uint32_t timer_va = stack_arg(exec, 0);
-        uint32_t dpc_va   = stack_arg(exec, 3); // after 8-byte DueTime
-        if (dpc_va && dpc_va + 0x1C <= GUEST_RAM_SIZE) {
-            uint32_t routine = 0, context = 0;
-            memcpy(&routine, exec.ram + dpc_va + 0x0C, 4);
-            memcpy(&context, exec.ram + dpc_va + 0x10, 4);
-            if (routine)
-                heap->pending_dpcs.push_back({routine, context, dpc_va, timer_va});
-        }
-        exec.ctx.gp[GP_EAX] = 0; // was not already in queue
-        stdcall_cleanup(exec, 4);
-        return true;
-    }
-
+    case ORD_KeSetTimer:
     case ORD_KeSetTimerEx: {
-        // BOOLEAN KeSetTimerEx(PKTIMER Timer, LARGE_INTEGER DueTime, LONG Period, PKDPC Dpc)
-        uint32_t timer_va = stack_arg(exec, 0);
-        uint32_t dpc_va   = stack_arg(exec, 4); // after 8-byte DueTime + Period
-        if (dpc_va && dpc_va + 0x1C <= GUEST_RAM_SIZE) {
-            uint32_t routine = 0, context = 0;
-            memcpy(&routine, exec.ram + dpc_va + 0x0C, 4);
-            memcpy(&context, exec.ram + dpc_va + 0x10, 4);
-            if (routine)
-                heap->pending_dpcs.push_back({routine, context, dpc_va, timer_va});
+        // BOOLEAN KeSetTimer(PKTIMER, LARGE_INTEGER DueTime, PKDPC)
+        // BOOLEAN KeSetTimerEx(PKTIMER, LARGE_INTEGER DueTime, LONG Period (ms), PKDPC)
+        // DueTime < 0: relative (100 ns); otherwise absolute system time.
+        // Returns whether the timer was already set.  The timer is
+        // unsignaled until it expires (hle_fire_timers).
+        const bool ex = ordinal == ORD_KeSetTimerEx;
+        const uint32_t timer = stack_arg(exec, 0);
+        const int64_t due_in = (int64_t)(((uint64_t)stack_arg(exec, 2) << 32) | stack_arg(exec, 1));
+        const uint32_t period_ms = ex ? stack_arg(exec, 3) : 0;
+        const uint32_t dpc = stack_arg(exec, ex ? 4 : 3);
+        const uint64_t now = heap->interrupt_time();
+        uint64_t due;
+        if (due_in < 0) due = now + (uint64_t)(-due_in);
+        else due = (uint64_t)due_in > XBOX_BOOT_SYSTEM_TIME ? (uint64_t)due_in - XBOX_BOOT_SYSTEM_TIME : 0;
+        const bool was = heap->timers.erase(timer) > 0;
+        heap->timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc};
+        if (timer && timer + 0x28 <= GUEST_RAM_SIZE) {
+            const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
+            exec.ram[timer + 3] = 1;                            // Inserted
+            memcpy(exec.ram + timer + 4, &zero, 4);             // SignalState
+            memcpy(exec.ram + timer + 0x10, &lo, 4);            // DueTime
+            memcpy(exec.ram + timer + 0x14, &hi, 4);
+            memcpy(exec.ram + timer + 0x20, &dpc, 4);           // Dpc
+            memcpy(exec.ram + timer + 0x24, &period_ms, 4);     // Period
         }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 5);
+        exec.ctx.gp[GP_EAX] = was ? 1 : 0;
+        stdcall_cleanup(exec, ex ? 5 : 4);
         return true;
     }
 
@@ -2156,10 +2213,25 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- Synchronisation primitives (single-threaded stubs) ----
 
-    case ORD_KeInitializeTimerEx:
-        // void KeInitializeTimerEx(PKTIMER, TIMER_TYPE)
+    case ORD_KeInitializeTimerEx: {
+        // void KeInitializeTimerEx(PKTIMER, TIMER_TYPE): an unset,
+        // unsignaled notification (0) or synchronization (1) timer.
+        // KTIMER: Header (Type, Absolute, Size, Inserted; SignalState;
+        // WaitListHead), DueTime (0x10), TimerListEntry (0x18), Dpc (0x20),
+        // Period (0x24).
+        const uint32_t timer = stack_arg(exec, 0);
+        heap->timers.erase(timer);
+        if (timer && timer + 0x28 <= GUEST_RAM_SIZE) {
+            memset(exec.ram + timer, 0, 0x28);
+            exec.ram[timer] = (uint8_t)(8 + (stack_arg(exec, 1) & 1));   // TimerNotification/SynchronizationObject
+            exec.ram[timer + 2] = 0x28 / 4;
+            const uint32_t wl = timer + 8, le = timer + 0x18;
+            memcpy(exec.ram + timer + 8, &wl, 4);  memcpy(exec.ram + timer + 12, &wl, 4);
+            memcpy(exec.ram + timer + 0x18, &le, 4); memcpy(exec.ram + timer + 0x1C, &le, 4);
+        }
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)

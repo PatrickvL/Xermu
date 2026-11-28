@@ -24,6 +24,7 @@
 ;  20. RtlCompareMemory (ordinal 268) — returns matching byte count
 ;  21. MmMapIoSpace (ordinal 177) — returns physical address
 ;  22. KeSynchronizeExecution (ordinal 153) — calls the routine, returns its result
+;  23. Kernel timers — initialise, set and cancel results
 ;
 ; Convention: these tests call the HLE stubs directly (not through a thunk
 ; table). The HLE stub at address 0x80000 + ordinal * 8 does:
@@ -223,6 +224,35 @@ ORG 0x1000
     mov eax, esp
     sub eax, ebp
     ASSERT_EQ eax, 0           ; 3 arguments popped
+
+; === 23. Kernel timers: KeInitializeTimerEx (113), KeSetTimer (149),
+;         KeCancelTimer (97) ===
+    push 0                     ; NotificationTimer
+    push 0x60600               ; KTIMER
+    call HLE_STUB(113)
+    movzx eax, byte [0x60600]
+    ASSERT_EQ eax, 8           ; TimerNotificationObject, unsignaled
+    push 0                     ; Dpc
+    push -1                    ; DueTime high
+    push -10000000             ; DueTime low: 1 s from now (relative)
+    push 0x60600
+    call HLE_STUB(149)
+    ASSERT_EQ eax, 0           ; was not set
+    mov eax, [0x60604]
+    ASSERT_EQ eax, 0           ; unsignaled while set
+    push 0
+    push -1
+    push -1000                 ; 100 us from now
+    push 0x60600
+    call HLE_STUB(149)
+    ASSERT_EQ eax, 1           ; set again: it was set
+    push 0x60600
+    call HLE_STUB(97)
+    ASSERT_EQ eax, 1           ; cancelled a set timer
+    push 0x60600
+    call HLE_STUB(97)
+    ASSERT_EQ eax, 0           ; nothing to cancel
+    ; (Expiry runs in the HLE scheduler: test_hle_timers.)
 
     PASS
 
