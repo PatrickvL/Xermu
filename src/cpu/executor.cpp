@@ -691,6 +691,30 @@ struct FpuScope {
 };
 
 // Marks the calling thread as this executor's CPU thread for run().
+// Inside run() the x87 registers live in the host FPU (MXCSR and XMM0-7 are
+// in guest_fpu between traces); outside, guest_fpu holds everything.
+void Executor::save_fpu_state(uint8_t* image) {
+    if (fpu_depth_ > 0) {
+        alignas(16) uint8_t now[512];
+        FpuScope::fx_save(now);
+        std::memcpy(ctx.guest_fpu, now, 24);              // FCW..FDS
+        std::memcpy(ctx.guest_fpu + 32, now + 32, 128);   // ST0-ST7
+    }
+    std::memcpy(image, ctx.guest_fpu, 512);
+}
+
+void Executor::load_fpu_state(const uint8_t* image) {
+    std::memcpy(ctx.guest_fpu, image, 512);
+    if (fpu_depth_ > 0) {
+        // Load only the x87 part: keep the host's MXCSR and XMM registers.
+        alignas(16) uint8_t now[512];
+        FpuScope::fx_save(now);
+        std::memcpy(now, image, 24);
+        std::memcpy(now + 32, image + 32, 128);
+        FpuScope::fx_restore(now);
+    }
+}
+
 struct CpuThreadScope {
     Executor& x;
     const Executor* outer;

@@ -239,6 +239,13 @@ struct Executor {
     uint32_t stop_at_eip = ~0u;
     int      fpu_depth_  = 0;  // nesting of run() (FpuScope in executor.cpp)
 
+    // The guest's x87/MMX/SSE state as a 512-byte FXSAVE image (32-bit
+    // layout, XMM0-7), e.g. for switching HLE threads.  Valid outside run()
+    // and from callbacks called inside it (I/O, MMIO, HLE handlers); never
+    // touches the host's own MXCSR/XMM state.
+    void save_fpu_state(uint8_t* image512);
+    void load_fpu_state(const uint8_t* image512);
+
     // HLE callback: if non-null, INT with this vector calls the handler
     // instead of delivering through IDT. Handler receives ordinal from EAX.
     // Returns true if handled, false to fall through to IDT delivery.
