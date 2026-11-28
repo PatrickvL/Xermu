@@ -343,6 +343,26 @@ int main() {
           hook_remove(cpu, CODE + 0x40) == lc86_status::not_found, "hook_remove");
     check(run_main() == 105, "removed: the guest function runs again");
 
+    std::printf("cross-thread code writes\n");
+    // The guest spins until the immediate changes; a host thread patches it
+    // through the memory API while the CPU runs the translated loop.
+    load(cpu, CODE, {
+        0xB8, 0x34, 0x12, 0x00, 0x00,        // l: mov eax, 0x1234
+        0x3D, 0x78, 0x56, 0x00, 0x00,        //    cmp eax, 0x5678
+        0x75, 0xF4,                          //    jne l
+        0xFA, 0xF4,                          //    cli ; hlt
+    });
+    start_at(cpu, CODE);
+    std::thread patcher([cpu] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        const uint32_t imm = 0x5678;
+        mem_write_block_phys(cpu, CODE + 1, 4, &imm);
+    });
+    cpu_run_until(cpu, 500'000);            // halts (IF clear) until the timeout
+    patcher.join();
+    check(get_regs_ptr(cpu)->eax == 0x5678 && get_regs_ptr(cpu)->eip == CODE + 14,
+          "a write from another thread retranslates the running loop");
+
     check(g_log_lines > 0, "register_log_func receives the core's messages");
     cpu_free(cpu);
 

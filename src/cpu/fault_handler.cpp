@@ -258,7 +258,8 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     if (info.is_write) {
         uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
-            exec->invalidate_code_page(ram_pa);
+            exec->code_page_written(ram_pa);
+            if (!exec->on_cpu_thread()) return Result::resume;  // a device thread's write
             // A store into the trace that is running: let the store complete,
             // then leave the trace so the modified code is translated anew.
             // A store made by a C helper (handler-mode commit, REP MOVS, ...)

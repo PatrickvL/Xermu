@@ -269,7 +269,7 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
     uint32_t page_end   = (pa + (uint32_t)size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK;
     for (uint32_t p = page_start; p < page_end; p += GUEST_PAGE_SIZE) {
         if (is_code_page(p))
-            invalidate_code_page(p);
+            code_page_written(p);
     }
     memcpy(ram + pa, src, size);
 }
@@ -345,6 +345,37 @@ void Executor::invalidate_code_page(uint32_t pa) {
         unlink_targets(gone);
         ibtc_clear();
     }
+}
+
+namespace {
+thread_local const Executor* tl_cpu_executor = nullptr;  // the Executor this thread runs
+}
+
+bool Executor::on_cpu_thread() const { return tl_cpu_executor == this; }
+
+void Executor::code_page_written(uint32_t pa) {
+    const uint32_t page = pa & GUEST_PAGE_MASK;
+    if (on_cpu_thread() || running_.load(std::memory_order_acquire) == 0) {
+        invalidate_code_page(page);
+        return;
+    }
+    std::lock_guard<std::mutex> lock(pending_mutex_);
+    if (!is_code_page(page)) return;
+    for_each_view(*this, page, [](uint8_t* p) {
+        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/true);
+    });
+    pending_pages_.push_back(page);
+    pending_code_writes_.store(true, std::memory_order_release);
+}
+
+void Executor::process_pending_code_writes() {
+    std::vector<uint32_t> pages;
+    {
+        std::lock_guard<std::mutex> lock(pending_mutex_);
+        pages.swap(pending_pages_);
+        pending_code_writes_.store(false, std::memory_order_relaxed);
+    }
+    for (uint32_t page : pages) invalidate_code_page(page);
 }
 
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
@@ -1088,7 +1119,22 @@ struct FpuScope {
     }
 };
 
+// Marks the calling thread as this executor's CPU thread for run().
+struct CpuThreadScope {
+    Executor& x;
+    const Executor* outer;
+    explicit CpuThreadScope(Executor& e) : x(e), outer(tl_cpu_executor) {
+        tl_cpu_executor = &e;
+        e.running_.fetch_add(1, std::memory_order_acq_rel);
+    }
+    ~CpuThreadScope() {
+        x.running_.fetch_sub(1, std::memory_order_acq_rel);
+        tl_cpu_executor = outer;
+    }
+};
+
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
+    CpuThreadScope cpu_thread(*this);
     FpuScope fpu(*this);
     ctx.eip    = entry_eip;
     ctx.halted = false;
@@ -1115,6 +1161,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             result = RunExit::step_limit;
             break;
         }
+        // Code pages written by other threads since the last boundary.
+        if (pending_code_writes_.load(std::memory_order_acquire))
+            process_pending_code_writes();
         if (exit_requested_.exchange(false, std::memory_order_relaxed)) {
             result = RunExit::exit_requested;
             break;

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <mutex>
 #include <unordered_set>
 #include <vector>
 
@@ -297,6 +298,19 @@ struct Executor {
     // alias such as the Xbox mirror).
     void protect_code_page(uint32_t pa);
     void invalidate_code_page(uint32_t pa);
+
+    // A code page was written (store fault, load_guest, ...), possibly by
+    // another thread than the one in run(): invalidate it now on the CPU
+    // thread (or when no run() is active); otherwise only lift the write
+    // protection and queue it, and the CPU thread invalidates it at its
+    // next trace boundary (the trace cache is the CPU thread's).
+    void code_page_written(uint32_t pa);
+    bool on_cpu_thread() const;
+    std::atomic<int>  running_{0};          // threads inside run()
+    std::atomic<bool> pending_code_writes_{false};
+    std::mutex        pending_mutex_;
+    std::vector<uint32_t> pending_pages_;
+    void process_pending_code_writes();
 
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).

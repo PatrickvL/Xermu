@@ -52,4 +52,23 @@ automatically); the frontend and tests are off by default in a subproject.
 * Several CPUs may exist in one process; each has its own code cache and
   address window.
 
+## Threads
+
+One thread runs the CPU (`cpu_run_until`); the I/O handlers, hooks, the
+interrupt-vector callback and the log function are called on that thread.
+From other threads (device, timer, UI threads) you may call:
+
+* `cpu_raise_hw_int_line` / `cpu_lower_hw_int_line`, `cpu_exit` and
+  `cpu_set_timeout`;
+* the `mem_read_block_*` / `mem_write_block_*` / `mem_fill_block_*` functions
+  for RAM, e.g. DMA.  A write into a page with translated code lifts the page's
+  write protection at once; the CPU thread drops the stale code at its next
+  trace boundary (within one trace).  As on real hardware, a write racing the
+  CPU's *first* fetch of that code may or may not be seen by it.
+
+Everything else (region setup and removal, `tlb_invalidate`, hooks,
+snapshots, `get_regs_ptr` / `cpu_sync_state`) must be called on the CPU
+thread or while no `cpu_run_until` is running.  Port and MMIO handlers called
+from other threads through `io_*` / `mem_*` functions run on those threads.
+
 See `src/tests/test_lib86cpu_compat.cpp` for usage of each function.
