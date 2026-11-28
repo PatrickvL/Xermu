@@ -1525,10 +1525,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // kernel does (NV_PCRTC_START).
         if (heap->nv2a_ptr) {
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
-            nv->pcrtc_regs[xbox::pcrtc::START / 4] = stack_arg(exec, 5);
+            const uint32_t fb = stack_arg(exec, 5);
+            nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
+            // With the NV2A registers committed to fastmem the device tick
+            // takes PCRTC_START from that copy: keep it in step, or the
+            // next tick puts the old start back.
+            if (nv->fastmem_nv2a)
+                memcpy(nv->fastmem_nv2a + 0x600000 + xbox::pcrtc::START, &fb, 4);
             nv->av_mode   = stack_arg(exec, 2);
             nv->av_format = stack_arg(exec, 3);
             nv->av_pitch  = stack_arg(exec, 4);
+            xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: mode=%08X format=%X pitch=%u fb=%08X\n",
+                        nv->av_mode, nv->av_format, nv->av_pitch, fb);
         }
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 6);
