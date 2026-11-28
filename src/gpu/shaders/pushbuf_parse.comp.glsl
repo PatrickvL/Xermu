@@ -1,435 +1,565 @@
-// pushbuf_parse.comp.glsl — NV2A DMA push buffer parser (compute shader).
+// ---------------------------------------------------------------------------
+// pushbuf_parse.comp.glsl — the NV2A PFIFO DMA pusher + PGRAPH method
+// processing, on the GPU.
+//
+// The only consumer of the push buffer: walks [DMA_GET, DMA_PUT) in guest
+// RAM (jumps, calls, method headers), performs the side effects the CPU
+// polls (SET_REFERENCE, NOTIFY, semaphore release), keeps the Kelvin
+// (NV097) state in the PGRAPH register file and emits indirect draws with a
+// per-draw state snapshot.
+//
+// One invocation per dispatch.  It stops at the end of a batch — before a
+// method that would change what the batch's draws see (colour surface,
+// clear, vertex program/constants, transform matrices) when the batch has
+// draws, or when the draw buffer is nearly full — and leaves the indirect
+// arguments for the surface load/store passes.  Mid-command resume state is
+// kept in the control block, like the hardware's DMA_STATE.
+// ---------------------------------------------------------------------------
 #version 450
-#extension GL_EXT_shader_explicit_arithmetic_types : enable
+#extension GL_GOOGLE_include_directive : require
+#define NV2A_WRITABLE
+#include "nv2a_common.glsl"
 
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform PushConstants {
-    uint max_dwords;   // budget per dispatch
     uint frame_id;
-    uint pad0;
-    uint pad1;
+    uint pc_pad0, pc_pad1, pc_pad2;
 };
 
-// Single SSBO covering the entire GPU allocation.
-// Accessed as uint32 array.  Offsets match GpuBufferLayout.
-layout(set = 0, binding = 0) buffer GpuBuffer {
-    uint data[];
-} gpu;
+// Kelvin methods (byte offsets).
+const uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
+const uint NV097_SET_SURFACE_CLIP_HORIZONTAL    = 0x0200;
+const uint NV097_SET_SURFACE_CLIP_VERTICAL      = 0x0204;
+const uint NV097_SET_SURFACE_FORMAT             = 0x0208;
+const uint NV097_SET_SURFACE_PITCH              = 0x020C;
+const uint NV097_SET_SURFACE_COLOR_OFFSET       = 0x0210;
+const uint NV097_SET_SURFACE_ZETA_OFFSET        = 0x0214;
+const uint NV097_SET_COMBINER_ALPHA_ICW         = 0x0260;
+const uint NV097_SET_COMBINER_SPECULAR_FOG_CW0  = 0x0288;
+const uint NV097_SET_COMBINER_SPECULAR_FOG_CW1  = 0x028C;
+const uint NV097_SET_FOG_COLOR                  = 0x02A8;
+const uint NV097_SET_BLEND_ENABLE               = 0x0304;
+const uint NV097_SET_DEPTH_TEST_ENABLE          = 0x030C;
+const uint NV097_SET_BLEND_FUNC_SFACTOR         = 0x0344;
+const uint NV097_SET_BLEND_FUNC_DFACTOR         = 0x0348;
+const uint NV097_SET_BLEND_EQUATION             = 0x0350;
+const uint NV097_SET_DEPTH_FUNC                 = 0x0354;
+const uint NV097_SET_COLOR_MASK                 = 0x0358;
+const uint NV097_SET_DEPTH_MASK                 = 0x035C;
+const uint NV097_MATRICES_START                 = 0x0480;  // modelview .. composite
+const uint NV097_MATRICES_END                   = 0x0700;
+const uint NV097_SET_VIEWPORT_OFFSET            = 0x0A20;
+const uint NV097_SET_COMBINER_FACTOR0           = 0x0A60;
+const uint NV097_SET_COMBINER_FACTOR1           = 0x0A80;
+const uint NV097_SET_COMBINER_ALPHA_OCW         = 0x0AA0;
+const uint NV097_SET_COMBINER_COLOR_ICW         = 0x0AC0;
+const uint NV097_SET_VIEWPORT_SCALE             = 0x0AF0;
+const uint NV097_SET_TRANSFORM_PROGRAM          = 0x0B00;  // 32-dword upload window
+const uint NV097_SET_TRANSFORM_CONSTANT         = 0x0B80;  // 32-dword upload window
+const uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET   = 0x1720;
+const uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT   = 0x1760;
+const uint NV097_SET_BEGIN_END                  = 0x17FC;
+const uint NV097_ARRAY_ELEMENT16                = 0x1800;
+const uint NV097_ARRAY_ELEMENT32                = 0x1808;
+const uint NV097_DRAW_ARRAYS                    = 0x1810;
+const uint NV097_INLINE_ARRAY                   = 0x1818;
+const uint NV097_SET_VERTEX_DATA2F_M            = 0x1880;
+const uint NV097_SET_VERTEX_DATA4UB             = 0x1940;
+const uint NV097_SET_VERTEX_DATA4F_M            = 0x1A00;
+const uint NV097_SET_TEXTURE_OFFSET             = 0x1B00;
+const uint NV097_SET_TEXTURE_FORMAT             = 0x1B04;
+const uint NV097_SET_TEXTURE_ADDRESS            = 0x1B08;
+const uint NV097_SET_TEXTURE_CONTROL0           = 0x1B0C;
+const uint NV097_SET_TEXTURE_CONTROL1           = 0x1B10;
+const uint NV097_SET_TEXTURE_FILTER             = 0x1B14;
+const uint NV097_SET_TEXTURE_IMAGE_RECT         = 0x1B1C;
+const uint NV097_SET_SEMAPHORE_OFFSET           = 0x1D6C;
+const uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
+const uint NV097_SET_COLOR_CLEAR_VALUE          = 0x1D90;
+const uint NV097_CLEAR_SURFACE                  = 0x1D94;
+const uint NV097_SET_CLEAR_RECT_HORIZONTAL      = 0x1D98;
+const uint NV097_SET_CLEAR_RECT_VERTICAL        = 0x1D9C;
+const uint NV097_SET_COMBINER_COLOR_OCW         = 0x1E40;
+const uint NV097_SET_COMBINER_CONTROL           = 0x1E60;
+const uint NV097_SET_SHADER_STAGE_PROGRAM       = 0x1E70;
+const uint NV097_SET_TRANSFORM_EXECUTION_MODE   = 0x1E94;
+const uint NV097_SET_TRANSFORM_PROGRAM_LOAD     = 0x1E9C;
+const uint NV097_SET_TRANSFORM_PROGRAM_START    = 0x1EA0;
+const uint NV097_SET_TRANSFORM_CONSTANT_LOAD    = 0x1EA4;
 
-const uint XBOX_RAM_OFFSET      = 0;
-const uint XBOX_RAM_SIZE        = 64 * 1024 * 1024;
-const uint PGRAPH_STATE_OFFSET  = XBOX_RAM_SIZE;
-const uint PGRAPH_STATE_SIZE    = 32 * 1024;
-const uint PFIFO_CTL_OFFSET     = PGRAPH_STATE_OFFSET + PGRAPH_STATE_SIZE;
-const uint PFIFO_CTL_SIZE       = 32 * 1024;
-const uint DRAW_CMD_OFFSET      = PFIFO_CTL_OFFSET + PFIFO_CTL_SIZE;
-const uint DRAW_CMD_SIZE        = 64 * 1024;
-const uint DRAW_STATE_OFFSET    = DRAW_CMD_OFFSET + DRAW_CMD_SIZE;
-const uint DRAW_STATE_SIZE      = 128 * 1024;
-const uint VS_PROGRAM_OFFSET    = DRAW_STATE_OFFSET + DRAW_STATE_SIZE;
-const uint VS_PROGRAM_SIZE      = 128 * 1024;
+uint vs_program_write_pos;
+uint vs_const_write_pos;
+bool batch_has_draws;
 
-// All offsets in uint32 (dword) units.
-const uint XBOX_RAM_DW      = XBOX_RAM_OFFSET / 4;
-const uint PGRAPH_STATE_DW  = PGRAPH_STATE_OFFSET / 4;
-const uint PFIFO_CTL_DW     = PFIFO_CTL_OFFSET / 4;
-const uint DRAW_CMD_DW      = DRAW_CMD_OFFSET / 4;
-const uint DRAW_STATE_DW    = DRAW_STATE_OFFSET / 4;
-const uint VS_PROGRAM_DW    = VS_PROGRAM_OFFSET / 4;
+void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = value; }
 
-const uint CTL_DMA_PUT        = PFIFO_CTL_DW + 0;
-const uint CTL_DMA_GET        = PFIFO_CTL_DW + 1;
-const uint CTL_PUSH_ENABLED   = PFIFO_CTL_DW + 2;
-const uint CTL_DRAW_COUNT     = PFIFO_CTL_DW + 3;
-const uint CTL_FRAME_ID       = PFIFO_CTL_DW + 4;
-const uint CTL_FLAGS          = PFIFO_CTL_DW + 5;
-const uint CTL_SUBR_RETURN    = PFIFO_CTL_DW + 6;
-const uint CTL_SUBR_ACTIVE    = PFIFO_CTL_DW + 7;
-const uint CTL_PCRTC_START    = PFIFO_CTL_DW + 8;
-const uint CTL_DMA_BASE       = PFIFO_CTL_DW + 9;
-const uint PGRAPH_REG_COUNT = 2048;
-
-const uint NV097_SET_BEGIN_END = 0x17FC;
-const uint NV097_DRAW_ARRAYS = 0x1810;
-const uint NV097_SET_SURFACE_FORMAT = 0x0208;
-const uint NV097_SET_SURFACE_PITCH = 0x020C;
-const uint NV097_SET_SURFACE_COLOR_OFFSET = 0x0210;
-const uint NV097_SET_SURFACE_ZETA_OFFSET = 0x0214;
-const uint NV097_SET_VIEWPORT_OFFSET_X = 0x0A20;
-const uint NV097_SET_VIEWPORT_SCALE_X = 0x0AF0;
-const uint NV097_SET_FOG_COLOR = 0x02A8;
-const uint NV097_SET_BLEND_ENABLE = 0x0304;
-const uint NV097_SET_DEPTH_TEST_ENABLE = 0x030C;
-const uint NV097_SET_BLEND_FUNC_SFACTOR = 0x0344;
-const uint NV097_SET_BLEND_FUNC_DFACTOR = 0x0348;
-const uint NV097_SET_BLEND_EQUATION = 0x0350;
-const uint NV097_SET_DEPTH_FUNC = 0x0354;
-const uint NV097_SET_COLOR_MASK = 0x0358;
-const uint NV097_SET_DEPTH_MASK = 0x035C;
-const uint NV097_SET_COMBINER_ALPHA_ICW_0 = 0x0260;
-const uint NV097_SET_COMBINER_SPECULAR_FOG_CW0 = 0x0288;
-const uint NV097_SET_COMBINER_SPECULAR_FOG_CW1 = 0x028C;
-const uint NV097_SET_COMBINER_FACTOR0_0 = 0x0A60;
-const uint NV097_SET_COMBINER_FACTOR1_0 = 0x0A80;
-const uint NV097_SET_COMBINER_ALPHA_OCW_0 = 0x0AA0;
-const uint NV097_SET_COMBINER_COLOR_ICW_0 = 0x0AC0;
-const uint NV097_SET_COMBINER_COLOR_OCW_0 = 0x1E40;
-const uint NV097_SET_COMBINER_CONTROL = 0x1E60;
-const uint NV097_SET_TEXTURE_OFFSET = 0x1B00;
-const uint NV097_SET_TEXTURE_FORMAT = 0x1B04;
-const uint NV097_SET_TEXTURE_CONTROL0 = 0x1B0C;
-const uint NV097_SET_TEXTURE_FILTER = 0x1B14;
-const uint NV097_SET_TEXTURE_IMAGE_RECT = 0x1B1C;
-const uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT = 0x1760;
-const uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET  = 0x1720;
-const uint NV097_SET_TRANSFORM_PROGRAM_LOAD    = 0x1E9C;
-const uint NV097_SET_TRANSFORM_PROGRAM_START   = 0x1EA0;
-const uint NV097_SET_TRANSFORM_CONSTANT_LOAD   = 0x1EA4;
-const uint NV097_SET_TRANSFORM_CONSTANT_START  = 0x0B80;
-const uint NV097_CLEAR_SURFACE                 = 0x1D94;
-
-// DrawStateSnapshot size in dwords (must match C++ struct, 512B = 128 dwords).
-const uint DRAW_STATE_DWORDS = 128;
-
-// ===================== Local state for streaming uploads ===================
-// VS program/constant upload state (mirrors CPU-side PgraphState members).
-uint vs_program_write_pos = 0;
-uint vs_const_write_pos   = 0;
-
-// ===================== Helper: read PGRAPH register ========================
-uint pg_read(uint method_byte_offset) {
-    return gpu.data[PGRAPH_STATE_DW + method_byte_offset / 4];
-}
-
-// ===================== Helper: write PGRAPH register =======================
-void pg_write(uint method_byte_offset, uint value) {
-    gpu.data[PGRAPH_STATE_DW + method_byte_offset / 4] = value;
-}
-
-// ===================== Helper: read dword from Xbox RAM ====================
-uint ram_read(uint byte_offset) {
-    if (byte_offset + 4 > XBOX_RAM_SIZE) return 0;
-    return gpu.data[XBOX_RAM_DW + byte_offset / 4];
-}
-
-// ===================== Emit a draw command ==================================
-void emit_draw(uint vertex_count, uint primitive_mode) {
-    uint draw_idx = atomicAdd(gpu.data[CTL_DRAW_COUNT], 1);
-    if (draw_idx >= 1024) return;  // overflow guard
-
-    // Write VkDrawIndirectCommand at DRAW_CMD region.
-    uint cmd_dw = DRAW_CMD_DW + draw_idx * 4;
-    gpu.data[cmd_dw + 0] = vertex_count;       // vertexCount
-    gpu.data[cmd_dw + 1] = 1;                  // instanceCount
-    gpu.data[cmd_dw + 2] = 0;                  // firstVertex
-    gpu.data[cmd_dw + 3] = draw_idx;           // firstInstance (= draw index)
-
-    // Snapshot per-draw state from PGRAPH registers.
-    uint snap_dw = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
-
-    // Surface state
-    gpu.data[snap_dw +  0] = pg_read(NV097_SET_SURFACE_FORMAT);
-    gpu.data[snap_dw +  1] = pg_read(NV097_SET_SURFACE_PITCH);
-    gpu.data[snap_dw +  2] = pg_read(NV097_SET_SURFACE_COLOR_OFFSET);
-    gpu.data[snap_dw +  3] = pg_read(NV097_SET_SURFACE_ZETA_OFFSET);
-
-    // Viewport offset (4 floats stored as uint bits)
-    for (uint i = 0; i < 4; i++)
-        gpu.data[snap_dw + 4 + i] = pg_read(NV097_SET_VIEWPORT_OFFSET_X + i * 4);
-    // Viewport scale (4 floats)
-    for (uint i = 0; i < 4; i++)
-        gpu.data[snap_dw + 8 + i] = pg_read(NV097_SET_VIEWPORT_SCALE_X + i * 4);
-
-    // Blend/depth state
-    gpu.data[snap_dw + 12] = pg_read(NV097_SET_BLEND_ENABLE);
-    gpu.data[snap_dw + 13] = pg_read(NV097_SET_BLEND_FUNC_SFACTOR);
-    gpu.data[snap_dw + 14] = pg_read(NV097_SET_BLEND_FUNC_DFACTOR);
-    gpu.data[snap_dw + 15] = pg_read(NV097_SET_BLEND_EQUATION);
-    gpu.data[snap_dw + 16] = pg_read(NV097_SET_DEPTH_TEST_ENABLE);
-    gpu.data[snap_dw + 17] = pg_read(NV097_SET_DEPTH_FUNC);
-    gpu.data[snap_dw + 18] = pg_read(NV097_SET_DEPTH_MASK);
-    gpu.data[snap_dw + 19] = pg_read(NV097_SET_COLOR_MASK);
-
-    // Combiner control
-    gpu.data[snap_dw + 20] = pg_read(NV097_SET_COMBINER_CONTROL);
-    // Color ICW [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 21 + i] = pg_read(NV097_SET_COMBINER_COLOR_ICW_0 + i * 4);
-    // Color OCW [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 29 + i] = pg_read(NV097_SET_COMBINER_COLOR_OCW_0 + i * 4);
-    // Alpha ICW [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 37 + i] = pg_read(NV097_SET_COMBINER_ALPHA_ICW_0 + i * 4);
-    // Alpha OCW [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 45 + i] = pg_read(NV097_SET_COMBINER_ALPHA_OCW_0 + i * 4);
-
-    // Texture state (4 stages, 5 regs each, stride 64 bytes = 16 dwords per stage)
-    for (uint s = 0; s < 4; s++) {
-        uint tex_base = s * 64;  // byte stride between texture stages
-        gpu.data[snap_dw + 53 + s]      = pg_read(NV097_SET_TEXTURE_OFFSET + tex_base);
-        gpu.data[snap_dw + 57 + s]      = pg_read(NV097_SET_TEXTURE_FORMAT + tex_base);
-        gpu.data[snap_dw + 61 + s]      = pg_read(NV097_SET_TEXTURE_CONTROL0 + tex_base);
-        gpu.data[snap_dw + 65 + s]      = pg_read(NV097_SET_TEXTURE_FILTER + tex_base);
-        gpu.data[snap_dw + 69 + s]      = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + tex_base);
+// Record RAM written by the GPU (copied back when RAM is a mirror).
+void mark_dirty(uint start, uint size) {
+    uint n = gpu.data[CTL_DIRTY_COUNT];
+    if (n > 0u && n <= MAX_DIRTY &&
+        gpu.data[CTL_DIRTY + (n - 1u) * 2u] == start &&
+        gpu.data[CTL_DIRTY + (n - 1u) * 2u + 1u] == size)
+        return;
+    if (n < MAX_DIRTY) {
+        gpu.data[CTL_DIRTY + n * 2u] = start;
+        gpu.data[CTL_DIRTY + n * 2u + 1u] = size;
     }
-
-    // Vertex attribute format descriptors [16]
-    for (uint i = 0; i < 16; i++)
-        gpu.data[snap_dw + 73 + i] = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4);
-
-    // Vertex data offset (attribute 0 offset as base)
-    gpu.data[snap_dw + 89] = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET);
-
-    // Primitive mode
-    gpu.data[snap_dw + 90] = primitive_mode;
-
-    // Combiner factor colors C0 per-stage [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 91 + i] = pg_read(NV097_SET_COMBINER_FACTOR0_0 + i * 4);
-    // Combiner factor colors C1 per-stage [8]
-    for (uint i = 0; i < 8; i++)
-        gpu.data[snap_dw + 99 + i] = pg_read(NV097_SET_COMBINER_FACTOR1_0 + i * 4);
-
-    // Fog color
-    gpu.data[snap_dw + 107] = pg_read(NV097_SET_FOG_COLOR);
-
-    // Final combiner specular/fog config words
-    gpu.data[snap_dw + 108] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW0);
-    gpu.data[snap_dw + 109] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW1);
+    gpu.data[CTL_DIRTY_COUNT] = n + 1u;
 }
 
-// ===================== Process a single method write ========================
-void handle_method(uint method, uint data_val) {
-    // Vertex shader program streaming upload
-    if (method >= NV097_SET_TRANSFORM_PROGRAM_START &&
-        method <  NV097_SET_TRANSFORM_PROGRAM_START + 136 * 4 * 4) {
-        if (vs_program_write_pos < 136 * 4)
-            gpu.data[VS_PROGRAM_DW + vs_program_write_pos] = data_val;
+// ===================== Instance memory (RAMHT, DMA objects) ================
+
+uint pramin_read(uint off) { return ram_read32(gpu.data[CTL_PRAMIN_BASE] + off); }
+
+// Object handle → instance offset (RAMHT scan; ~0 when absent).  Each entry
+// is { handle, context }; context bit 31 = valid, [15:0] = instance / 16.
+uint ramht_lookup(uint handle) {
+    uint reg  = gpu.data[CTL_RAMHT];
+    uint base = (reg & 0x1F0u) << 8;
+    uint size = 0x1000u << ((reg >> 16) & 3u);
+    for (uint e = base; e < base + size; e += 8u) {
+        if (pramin_read(e) != handle) continue;
+        uint ctx = pramin_read(e + 4u);
+        if ((ctx & 0x80000000u) != 0u) return (ctx & 0xFFFFu) << 4;
+    }
+    return 0xFFFFFFFFu;
+}
+
+// DMA object base: frame[31:12] | flags[31:20] (as xemu).
+uint dma_object_base(uint inst) {
+    uint flags = pramin_read(inst);
+    uint frame = pramin_read(inst + 8u);
+    return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFFu)) & 0x07FFFFFFu;
+}
+
+uint dma_handle_base(uint handle) {
+    uint inst = ramht_lookup(handle);
+    return dma_object_base(inst != 0xFFFFFFFFu ? inst : (handle & 0xFFFFu) << 4);
+}
+
+// ===================== Draws ===============================================
+
+// Triangle-list vertices for an NV2A primitive of `n` stream vertices (the
+// vertex shader maps each list vertex back to its stream vertex).  Points
+// and lines are not rasterized yet.
+uint list_vertex_count(uint prim, uint n) {
+    switch (prim) {
+    case 5u:  return n - n % 3u;                       // TRIANGLES
+    case 6u:                                           // TRIANGLE_STRIP
+    case 7u:                                           // TRIANGLE_FAN
+    case 10u: return n >= 3u ? (n - 2u) * 3u : 0u;     // POLYGON
+    case 8u:  return (n / 4u) * 6u;                    // QUADS
+    case 9u:  return n >= 4u ? ((n - 2u) / 2u) * 6u : 0u; // QUAD_STRIP
+    default:  return 0u;
+    }
+}
+
+void emit_draw(uint kind, uint first, uint stream_count) {
+    uint prim = pg_read(NV097_SET_BEGIN_END);
+    uint list_count = list_vertex_count(prim, stream_count);
+    if (list_count == 0u) return;
+    uint draw_idx = gpu.data[CTL_DRAW_COUNT];
+    if (draw_idx >= MAX_DRAWS) { gpu.data[CTL_ERROR] += 1u; return; }
+    gpu.data[CTL_DRAW_COUNT] = draw_idx + 1u;
+    gpu.data[CTL_STAT_DRAWS] += 1u;
+    batch_has_draws = true;
+
+    uint cmd = DRAW_CMD_DW + draw_idx * 4u;
+    gpu.data[cmd + 0u] = list_count;
+    gpu.data[cmd + 1u] = 1u;
+    gpu.data[cmd + 2u] = 0u;
+    gpu.data[cmd + 3u] = draw_idx;
+
+    uint s = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
+    gpu.data[s + 0u] = pg_read(NV097_SET_SURFACE_FORMAT);
+    gpu.data[s + 1u] = pg_read(NV097_SET_SURFACE_PITCH);
+    gpu.data[s + 2u] = pg_read(NV097_SET_SURFACE_COLOR_OFFSET);
+    gpu.data[s + 3u] = pg_read(NV097_SET_SURFACE_ZETA_OFFSET);
+    for (uint i = 0u; i < 4u; i++) {
+        gpu.data[s + 4u + i] = pg_read(NV097_SET_VIEWPORT_OFFSET + i * 4u);
+        gpu.data[s + 8u + i] = pg_read(NV097_SET_VIEWPORT_SCALE + i * 4u);
+    }
+    gpu.data[s + 12u] = pg_read(NV097_SET_BLEND_ENABLE);
+    gpu.data[s + 13u] = pg_read(NV097_SET_BLEND_FUNC_SFACTOR);
+    gpu.data[s + 14u] = pg_read(NV097_SET_BLEND_FUNC_DFACTOR);
+    gpu.data[s + 15u] = pg_read(NV097_SET_BLEND_EQUATION);
+    gpu.data[s + 16u] = pg_read(NV097_SET_DEPTH_TEST_ENABLE);
+    gpu.data[s + 17u] = pg_read(NV097_SET_DEPTH_FUNC);
+    gpu.data[s + 18u] = pg_read(NV097_SET_DEPTH_MASK);
+    gpu.data[s + 19u] = pg_read(NV097_SET_COLOR_MASK);
+    gpu.data[s + 20u] = pg_read(NV097_SET_COMBINER_CONTROL);
+    for (uint i = 0u; i < 8u; i++) {
+        gpu.data[s + 21u + i] = pg_read(NV097_SET_COMBINER_COLOR_ICW + i * 4u);
+        gpu.data[s + 29u + i] = pg_read(NV097_SET_COMBINER_COLOR_OCW + i * 4u);
+        gpu.data[s + 37u + i] = pg_read(NV097_SET_COMBINER_ALPHA_ICW + i * 4u);
+        gpu.data[s + 45u + i] = pg_read(NV097_SET_COMBINER_ALPHA_OCW + i * 4u);
+        gpu.data[s + 91u + i] = pg_read(NV097_SET_COMBINER_FACTOR0 + i * 4u);
+        gpu.data[s + 99u + i] = pg_read(NV097_SET_COMBINER_FACTOR1 + i * 4u);
+    }
+    uint e = DRAW_EXT_DW + draw_idx * 32u;
+    for (uint t = 0u; t < 4u; t++) {
+        uint stage = t * 64u;  // texture stage stride
+        gpu.data[s + 53u + t] = pg_read(NV097_SET_TEXTURE_OFFSET + stage);
+        gpu.data[s + 57u + t] = pg_read(NV097_SET_TEXTURE_FORMAT + stage);
+        gpu.data[s + 61u + t] = pg_read(NV097_SET_TEXTURE_CONTROL0 + stage);
+        gpu.data[s + 65u + t] = pg_read(NV097_SET_TEXTURE_FILTER + stage);
+        gpu.data[s + 69u + t] = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage);
+        gpu.data[e + EXT_TEX_CONTROL1 + t] = pg_read(NV097_SET_TEXTURE_CONTROL1 + stage);
+        gpu.data[e + EXT_TEX_ADDRESS + t]  = pg_read(NV097_SET_TEXTURE_ADDRESS + stage);
+    }
+    for (uint i = 0u; i < 16u; i++) {
+        gpu.data[s + 73u + i]  = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u);
+        gpu.data[s + 110u + i] = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET + i * 4u);
+    }
+    gpu.data[s + DS_STREAM_COUNT] = stream_count;
+    gpu.data[s + DS_PRIMITIVE]    = prim;
+    gpu.data[s + 107u] = pg_read(NV097_SET_FOG_COLOR);
+    gpu.data[s + 108u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW0);
+    gpu.data[s + 109u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW1);
+    gpu.data[s + DS_DRAW_KIND] = kind;
+    gpu.data[s + DS_FIRST]     = first;
+    gpu.data[e + EXT_N16] = kind == 1u ? gpu.data[CTL_PENDING_COUNT] : 0u;
+    gpu.data[e + EXT_A32] = gpu.data[CTL_PENDING_A32];
+    gpu.data[e + EXT_N32] = kind == 1u ? gpu.data[CTL_PENDING_N32] : 0u;
+    gpu.data[e + EXT_SHADER_STAGES]  = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+    gpu.data[e + EXT_TRANSFORM_MODE] = pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE);
+    gpu.data[e + EXT_PROGRAM_START]  = pg_read(NV097_SET_TRANSFORM_PROGRAM_START);
+}
+
+// The vertices of one BEGIN/END accumulate into a pending draw while they
+// stay contiguous (DRAW_ARRAYS ranges, index or inline dwords in the push
+// buffer, which is still intact when the draws execute).
+const uint KIND_NONE = 0xFFFFFFFFu, KIND_ARRAYS = 0u, KIND_INDEXED = 1u, KIND_INLINE = 2u;
+
+void flush_pending() {
+    uint kind = gpu.data[CTL_PENDING_KIND];
+    if (kind == KIND_NONE) return;
+    uint first = gpu.data[CTL_PENDING_FIRST];
+    uint count = gpu.data[CTL_PENDING_COUNT];
+    uint stream = count;
+    if (kind == KIND_INDEXED) stream = count + gpu.data[CTL_PENDING_N32];
+    if (kind == KIND_INLINE) {
+        // Inline vertices: packed enabled attributes, in attribute order.
+        uint stride = 0u;
+        for (uint i = 0u; i < 16u; i++) {
+            uint fmt = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u);
+            uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
+            if (comps == 0u) continue;
+            uint bytes = (type == 0u || type == 4u) ? 4u          // UB: 4 bytes
+                       : (type == 1u || type == 5u) ? comps * 2u  // shorts
+                       : (type == 6u) ? 4u : comps * 4u;          // CMP / float
+            stride += (bytes + 3u) / 4u;
+        }
+        stream = stride != 0u ? count / stride : 0u;
+    }
+    emit_draw(kind, first, stream);
+    gpu.data[CTL_PENDING_KIND]  = KIND_NONE;
+    gpu.data[CTL_PENDING_COUNT] = 0u;
+    gpu.data[CTL_PENDING_N32]   = 0u;
+}
+
+void start_pending(uint kind, uint first, uint count) {
+    flush_pending();
+    gpu.data[CTL_PENDING_KIND]  = kind;
+    gpu.data[CTL_PENDING_FIRST] = first;
+    gpu.data[CTL_PENDING_COUNT] = count;
+    gpu.data[CTL_PENDING_N32]   = 0u;
+}
+
+// ===================== Clear ===============================================
+
+// Record a colour clear for the clear pass (parallel compute, before the
+// batch's surface load).  Z/stencil: no zeta surface yet.
+void clear_surface(uint flags) {
+    gpu.data[CTL_STAT_CLEARS] += 1u;
+    if ((flags & 0xF0u) == 0u) return;
+    uint fb_offset  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
+    uint pitch      = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
+    uint format     = pg_read(NV097_SET_SURFACE_FORMAT);
+    uint clip_h     = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
+    uint clip_v     = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
+    uint rect_h     = pg_read(NV097_SET_CLEAR_RECT_HORIZONTAL);
+    uint rect_v     = pg_read(NV097_SET_CLEAR_RECT_VERTICAL);
+    uint surf_w = (clip_h & 0xFFFFu) + (clip_h >> 16);
+    uint surf_h = (clip_v & 0xFFFFu) + (clip_v >> 16);
+    // Clear rectangle: inclusive x1..x2 / y1..y2, clipped to the surface.
+    uint x0 = rect_h & 0xFFFFu, x1 = min((rect_h >> 16) + 1u, surf_w);
+    uint y0 = rect_v & 0xFFFFu, y1 = min((rect_v >> 16) + 1u, surf_h);
+    uint fmt = format & 0xFu;
+    if (x1 > 4096u || y1 > 4096u || pitch == 0u || x0 >= x1 || y0 >= y1 || fmt == 0u || fmt > 8u) return;
+    gpu.data[CTL_CLEAR + 0u] = 1u;
+    gpu.data[CTL_CLEAR + 1u] = (x1 - x0 + 7u) / 8u;
+    gpu.data[CTL_CLEAR + 2u] = (y1 - y0 + 7u) / 8u;
+    gpu.data[CTL_CLEAR + 3u] = 1u;
+    gpu.data[CTL_CLEAR + 4u] = fb_offset;
+    gpu.data[CTL_CLEAR + 5u] = pitch;
+    gpu.data[CTL_CLEAR + 6u] = format;
+    gpu.data[CTL_CLEAR + 7u] = x0;
+    gpu.data[CTL_CLEAR + 8u] = y0;
+    gpu.data[CTL_CLEAR + 9u] = x1;
+    gpu.data[CTL_CLEAR + 10u] = y1;
+    gpu.data[CTL_CLEAR + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
+    gpu.data[CTL_CLEAR + 12u] = flags;
+    mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * (fmt <= 3u ? 2u : 4u));
+}
+
+// ===================== Kelvin methods ======================================
+
+void kelvin_method(uint method, uint d, uint addr) {
+    // Vertex program / constant upload windows.
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
+        if (vs_program_write_pos < 136u * 4u)
+            gpu.data[VS_PROGRAM_DW + vs_program_write_pos] = d;
         vs_program_write_pos++;
         return;
     }
-
-    // Vertex shader constant streaming upload
-    // Constants stored at VS_PROGRAM_DW + 136*4 (after program slots).
-    if (method >= NV097_SET_TRANSFORM_CONSTANT_START &&
-        method <  NV097_SET_TRANSFORM_CONSTANT_START + 192 * 4 * 4) {
-        uint const_base = 136 * 4;  // offset past program data
-        if (vs_const_write_pos < 192 * 4)
-            gpu.data[VS_PROGRAM_DW + const_base + vs_const_write_pos] = data_val;
+    if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT + 128u) {
+        if (vs_const_write_pos < 192u * 4u)
+            gpu.data[VS_CONST_DW + vs_const_write_pos] = d;
         vs_const_write_pos++;
         return;
     }
+    // Current vertex attribute values.
+    if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB + 64u) {
+        uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
+        for (uint c = 0u; c < 4u; c++)
+            gpu.data[CUR_ATTR_DW + a * 4u + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
+        pg_write(method, d);
+        return;
+    }
+    if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
+        gpu.data[CUR_ATTR_DW + (method - NV097_SET_VERTEX_DATA4F_M) / 4u] = d;
+        pg_write(method, d);
+        return;
+    }
+    if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
+        uint a = (method - NV097_SET_VERTEX_DATA2F_M) / 8u, c = ((method - NV097_SET_VERTEX_DATA2F_M) / 4u) & 1u;
+        gpu.data[CUR_ATTR_DW + a * 4u + c] = d;
+        if (c == 1u) {
+            gpu.data[CUR_ATTR_DW + a * 4u + 2u] = floatBitsToUint(0.0);
+            gpu.data[CUR_ATTR_DW + a * 4u + 3u] = floatBitsToUint(1.0);
+        }
+        pg_write(method, d);
+        return;
+    }
 
-    // Special methods
     switch (method) {
-    case NV097_SET_SURFACE_COLOR_OFFSET:
-        // Update the PCRTC_START used by scanout with the new framebuffer address.
-        // On Xbox, Present() flips by setting the surface color offset.
-        // Validate: must be 64-byte aligned to reject garbage from parsing noise.
-        if ((data_val & 0x3Fu) == 0u && data_val < XBOX_RAM_SIZE)
-            gpu.data[CTL_PCRTC_START] = data_val;
-        pg_write(method, data_val);
-        return;
-
-    case NV097_SET_SURFACE_PITCH:
-        // bits [15:0] = color pitch, [31:16] = zeta pitch
-        gpu.data[PFIFO_CTL_DW + 12] = data_val & 0xFFFFu;  // display_pitch
-        pg_write(method, data_val);
-        return;
-
-    case NV097_SET_SURFACE_FORMAT: {
-        // bits [15:12] = color format: 0x5=X1R5G5B5, 0x7=R5G6B5, 0xA=X8R8G8B8, 0xC=A8R8G8B8
-        uint color_fmt = (data_val >> 12) & 0xF;
-        uint bpp = 4;
-        if (color_fmt == 0x5 || color_fmt == 0x7) bpp = 2;
-        gpu.data[PFIFO_CTL_DW + 13] = bpp;  // display_bpp
-        pg_write(method, data_val);
-        return;
-    }
-
     case NV097_SET_TRANSFORM_PROGRAM_LOAD:
-        vs_program_write_pos = data_val * 4;
-        pg_write(method, data_val);
-        return;
-
+        vs_program_write_pos = d * 4u;
+        break;
     case NV097_SET_TRANSFORM_CONSTANT_LOAD:
-        vs_const_write_pos = data_val * 4;
-        pg_write(method, data_val);
-        return;
-
-    case NV097_SET_BEGIN_END: {
-        uint prev = pg_read(NV097_SET_BEGIN_END);
-        pg_write(method, data_val);
-
-        if (prev != 0 && data_val == 0) {
-            // END: emit the draw with accumulated vertex count.
-            // For now, vertex count = 0 (populated by DRAW_ARRAYS or inline data).
-            // The draw was already emitted at BEGIN with vertex count 0;
-            // a later DRAW_ARRAYS overrides it.
-        }
-        if (prev == 0 && data_val != 0) {
-            // BEGIN: record primitive mode, draw will be emitted at END or DRAW_ARRAYS.
-        }
-        return;
-    }
-
+        vs_const_write_pos = d * 4u;
+        break;
+    case NV097_SET_BEGIN_END:
+        flush_pending();
+        break;
     case NV097_DRAW_ARRAYS: {
-        // data = (start << 0) | (count << 24)  — NV2A encoding
-        // Actually: bits[23:0] = start_index, bits[31:24] = count - 1
-        uint start = data_val & 0x00FFFFFFu;
-        uint count = ((data_val >> 24) & 0xFF) + 1;
-        uint prim  = pg_read(NV097_SET_BEGIN_END);
-        emit_draw(count, prim);
+        // [23:0] = first vertex, [31:24] = count - 1.
+        uint first = d & 0x00FFFFFFu, count = (d >> 24) + 1u;
+        if (gpu.data[CTL_PENDING_KIND] == KIND_ARRAYS &&
+            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == first)
+            gpu.data[CTL_PENDING_COUNT] += count;
+        else
+            start_pending(KIND_ARRAYS, first, count);
         return;
     }
-
-    case NV097_CLEAR_SURFACE: {
-        pg_write(method, data_val);
-        // Debug: increment clear counter (pad[0] in control block)
-        gpu.data[PFIFO_CTL_DW + 14] = gpu.data[PFIFO_CTL_DW + 14] + 1u;
-        // Directly fill the framebuffer in Xbox RAM with the clear color.
-        uint clear_color = pg_read(0x1D90);  // NV097_SET_COLOR_CLEAR_VALUE
-        uint fb_offset   = pg_read(NV097_SET_SURFACE_COLOR_OFFSET);
-        uint surf_pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
-        uint surf_fmt    = (pg_read(NV097_SET_SURFACE_FORMAT) >> 12) & 0xF;
-        uint clip_h      = pg_read(0x0200);  // SET_SURFACE_CLIP_HORIZONTAL
-        uint clip_v      = pg_read(0x0204);  // SET_SURFACE_CLIP_VERTICAL
-        uint clip_x      = clip_h & 0xFFFFu;
-        uint clip_w      = (clip_h >> 16) & 0xFFFFu;
-        uint clip_y      = clip_v & 0xFFFFu;
-        uint clip_h_val  = (clip_v >> 16) & 0xFFFFu;
-        if (clip_w == 0) clip_w = 640;
-        if (clip_h_val == 0) clip_h_val = 480;
-        if (surf_pitch == 0) surf_pitch = clip_w * 4;
-        // Store debug info: clear_color at pad[1]
-        gpu.data[PFIFO_CTL_DW + 15] = clear_color;
-
-        // Only clear color buffer if bit 4 (F flag) or bits 0-3 are set
-        if ((data_val & 0xF0) != 0) {
-            // Determine bytes per pixel from surface format
-            uint bpp = 4;
-            if (surf_fmt == 0x5 || surf_fmt == 0x7) bpp = 2;
-
-            // Fill framebuffer region with clear color
-            // Limit to prevent excessive work (max 640x480)
-            uint max_w = min(clip_w, 1024u);
-            uint max_h = min(clip_h_val, 1024u);
-            for (uint y = clip_y; y < clip_y + max_h; y++) {
-                uint row_byte = fb_offset + y * surf_pitch + clip_x * bpp;
-                if (bpp == 4) {
-                    for (uint x = 0; x < max_w; x++) {
-                        uint addr = row_byte + x * 4;
-                        if (addr + 4 <= XBOX_RAM_SIZE)
-                            gpu.data[XBOX_RAM_DW + addr / 4] = clear_color;
-                    }
-                } else {
-                    // 16bpp: pack clear color to R5G6B5
-                    uint r5 = (clear_color >> 19) & 0x1F;
-                    uint g6 = (clear_color >> 10) & 0x3F;
-                    uint b5 = (clear_color >>  3) & 0x1F;
-                    uint pixel16 = (r5 << 11) | (g6 << 5) | b5;
-                    uint packed = pixel16 | (pixel16 << 16);
-                    for (uint x = 0; x < max_w; x += 2) {
-                        uint addr = row_byte + x * 2;
-                        if (addr + 4 <= XBOX_RAM_SIZE)
-                            gpu.data[XBOX_RAM_DW + addr / 4] = packed;
-                    }
-                }
-            }
+    case NV097_ARRAY_ELEMENT16:
+        // Two 16-bit indices per dword, read in place by the vertex shader.
+        if (gpu.data[CTL_PENDING_KIND] == KIND_INDEXED && gpu.data[CTL_PENDING_N32] == 0u &&
+            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] * 2u == addr)
+            gpu.data[CTL_PENDING_COUNT] += 2u;
+        else
+            start_pending(KIND_INDEXED, addr, 2u);
+        return;
+    case NV097_ARRAY_ELEMENT32:
+        if (gpu.data[CTL_PENDING_KIND] != KIND_INDEXED) {
+            start_pending(KIND_INDEXED, addr, 0u);
+        } else if (gpu.data[CTL_PENDING_N32] != 0u &&
+                   gpu.data[CTL_PENDING_A32] + gpu.data[CTL_PENDING_N32] * 4u != addr) {
+            start_pending(KIND_INDEXED, addr, 0u);
         }
-        // Also update PCRTC_START if it's still 0 and we have a valid fb_offset
-        if (gpu.data[CTL_PCRTC_START] == 0 && fb_offset != 0 &&
-            (fb_offset & 0x3Fu) == 0 && fb_offset < XBOX_RAM_SIZE)
-            gpu.data[CTL_PCRTC_START] = fb_offset;
+        if (gpu.data[CTL_PENDING_N32] == 0u) gpu.data[CTL_PENDING_A32] = addr;
+        gpu.data[CTL_PENDING_N32] += 1u;
         return;
+    case NV097_INLINE_ARRAY:
+        if (gpu.data[CTL_PENDING_KIND] == KIND_INLINE &&
+            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] * 4u == addr)
+            gpu.data[CTL_PENDING_COUNT] += 1u;
+        else
+            start_pending(KIND_INLINE, addr, 1u);
+        return;
+    case NV097_CLEAR_SURFACE:
+        pg_write(method, d);
+        clear_surface(d);
+        return;
+    case NV097_SET_SEMAPHORE_OFFSET:
+        gpu.data[CTL_SEM_OFFSET] = d;
+        break;
+    case NV097_SET_CONTEXT_DMA_SEMAPHORE:
+        gpu.data[CTL_SEM_CTX] = d;
+        break;
+    case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE: {
+        // D3D's fences poll the semaphore in memory; PGRAPH 0xB10 too.
+        gpu.data[CTL_PGRAPH_REF] = d;
+        gpu.data[CTL_REF_SEEN] |= 2u;
+        uint ctx = gpu.data[CTL_SEM_CTX];
+        if (ctx != 0u) {
+            uint a = (dma_handle_base(ctx) + gpu.data[CTL_SEM_OFFSET]) & ram_mask() & ~3u;
+            ram_write32(a, d);
+            mark_dirty(a, 4u);
+        }
+        break;
     }
-
     default:
         break;
     }
-
-    // Default: write method data into the PGRAPH state register file.
-    uint reg_idx = method / 4;
-    if (reg_idx < PGRAPH_REG_COUNT)
-        pg_write(method, data_val);
+    pg_write(method, d);
 }
 
-// ===================== Main entry point ====================================
+// One method dword: object management and notifiers for every class, the
+// Kelvin state for NV097 (or a subchannel whose class is not known).
+void process_method(uint subch, uint method, uint d, uint addr) {
+    gpu.data[CTL_STAT_METHODS] += 1u;
+    switch (method) {
+    case 0x0000u: {   // SET_OBJECT: remember the bound class
+        uint inst = ramht_lookup(d);
+        gpu.data[CTL_SUBCHAN_CLASS + subch] = inst != 0xFFFFFFFFu ? (pramin_read(inst) & 0xFFu) : 0u;
+        return;
+    }
+    case 0x0050u:     // SET_REFERENCE: CACHE1_REF, polled by CPU fences
+        gpu.data[CTL_REF] = d;
+        gpu.data[CTL_REF_SEEN] |= 1u;
+        return;
+    case 0x0180u:     // SET_CONTEXT_DMA_NOTIFIES
+        gpu.data[CTL_NOTIFIER + subch] = d;
+        return;
+    case 0x0104u: {   // NOTIFY: mark the notifier entry completed
+        uint handle = gpu.data[CTL_NOTIFIER + subch];
+        if (handle != 0u) {
+            uint entry = (dma_handle_base(handle) + d * 16u) & ram_mask();
+            ram_write32(entry + 12u, 0u);   // status 0 = completed
+            mark_dirty(entry + 12u, 4u);
+        }
+        return;
+    }
+    default:
+        break;
+    }
+    uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+    if ((cls == 0u || cls == 0x97u) && method >= 0x0100u)
+        kelvin_method(method, d, addr);
+}
+
+// Would this method change what the current batch's draws see?  Then the
+// batch ends before it.
+bool ends_batch(uint subch, uint method, uint d) {
+    uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+    if (cls != 0u && cls != 0x97u) return false;
+    // One clear per iteration (the clear pass runs before the draws).
+    if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
+    if (!batch_has_draws) return false;
+    if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_COLOR_OFFSET)
+        return pg_read(method) != d;
+    if (method == NV097_CLEAR_SURFACE) return true;
+    // Read by the vertex shader from the global copies, not the snapshot.
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_CONSTANT + 128u) return true;
+    if (method >= NV097_MATRICES_START && method < NV097_MATRICES_END) return pg_read(method) != d;
+    if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u)
+        return gpu.data[CTL_PENDING_KIND] == KIND_NONE;   // never inside BEGIN/END
+    if (method == NV097_SET_BEGIN_END && d != 0u)
+        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u;
+    return false;
+}
+
 void main() {
-    // Process push buffer data between GET and PUT (don't check push_enabled —
-    // NV2A thread may have drained and disabled before this shader runs).
-    uint get = gpu.data[CTL_DMA_GET];
-    uint put = gpu.data[CTL_DMA_PUT];
-    if (get == put) return;
+    uint get  = gpu.data[CTL_DMA_GET];
+    uint put  = gpu.data[CTL_DMA_PUT];
+    uint base = gpu.data[CTL_DMA_BASE];
+    uint subr = gpu.data[CTL_SUBROUTINE];
+    uint pm   = gpu.data[CTL_PARTIAL_METHOD];
+    uint pc   = gpu.data[CTL_PARTIAL_COUNT];
+    vs_program_write_pos = gpu.data[CTL_VS_PROGRAM_POS];
+    vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
+    batch_has_draws = false;
+    gpu.data[CTL_DRAW_COUNT] = 0u;
+    gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
+    gpu.data[CTL_CLEAR + 1u] = 0u;
+    gpu.data[CTL_CLEAR + 2u] = 0u;
+    gpu.data[CTL_CLEAR + 3u] = 1u;
 
-    uint dma_base = gpu.data[CTL_DMA_BASE];
-
-    // Debug: write invocation marker to PGRAPH state[0] unconditionally.
-    // Value is frame_id + 0xDEAD0000 so CPU can verify shader runs.
-    gpu.data[PGRAPH_STATE_DW] = 0xDEAD0000u + frame_id;
-
-    // Restore VS upload positions from PGRAPH state.
-    vs_program_write_pos = pg_read(NV097_SET_TRANSFORM_PROGRAM_LOAD) * 4;
-    vs_const_write_pos   = pg_read(NV097_SET_TRANSFORM_CONSTANT_LOAD) * 4;
-
-    uint consumed = 0;
-
-    while (get != put && consumed < max_dwords) {
-        uint phys = dma_base + get;
-        if (phys + 4 > XBOX_RAM_SIZE) break;
-
-        uint hdr = ram_read(phys);
-        get += 4;
-        consumed++;
-
-        if (hdr == 0) continue;  // NOP
-
-        // JUMP: bit[1:0] = 01. Target = hdr & 0xFFFFFFFC.
-        // Xbox D3D uses JUMP to wrap the circular push buffer.
-        if ((hdr & 3u) == 1u) {
-            get = hdr & 0xFFFFFFFCu;
+    uint budget = 1u << 22;   // dwords per dispatch
+    while (budget > 0u) {
+        if (pc == 0u) {
+            if (get == put) break;
+            uint hdr = ram_read32(base + get);
+            get += 4u;
+            budget--;
+            if (hdr == 0u) continue;                                    // NOP
+            if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; } // OLD_JUMP
+            if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; continue; }  // JUMP
+            if ((hdr & 3u) == 2u) {                                       // CALL
+                if ((subr & 1u) == 0u) { subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu; }
+                continue;
+            }
+            if (hdr == 0x00020000u) {                                     // RETURN
+                if ((subr & 1u) != 0u) { get = subr & 0x1FFFFFFCu; subr = 0u; }
+                continue;
+            }
+            uint masked = hdr & 0xE0030003u;
+            if (masked != 0u && masked != 0x40000000u) { gpu.data[CTL_ERROR] += 1u; continue; }
+            pm = hdr;
+            pc = (hdr >> 18) & 0x7FFu;
             continue;
         }
-        // CALL/RETURN and other types: skip.
-        if ((hdr & 3u) != 0u) continue;
-
-        // Method command detection (matching xemu/NV2A hardware):
-        // Increasing: (hdr & 0xE0030003) == 0
-        // Non-increasing: (hdr & 0xE0030003) == 0x40000000
-        uint type;
-        if ((hdr & 0xE0030003u) == 0u)
-            type = 0;  // increasing
-        else if ((hdr & 0xE0030003u) == 0x40000000u)
-            type = 4;  // non-increasing
-        else
-            continue;  // unknown, skip
-
-        {
-            uint method     = hdr & 0x1FFCu;
-            uint subchannel = (hdr >> 13) & 0x7;
-            uint count      = (hdr >> 18) & 0x7FFu;
-
-            for (uint i = 0; i < count && consumed < max_dwords; i++) {
-                uint dphys = dma_base + get;
-                if (dphys + 4 > XBOX_RAM_SIZE) { get = put; break; }
-
-                uint data_val = ram_read(dphys);
-                get += 4;
-                consumed++;
-
-                uint m = (type == 0) ? (method + i * 4) : method;
-
-                // Only process subchannel 0 (3D engine / Kelvin) methods >= 0x100.
-                // Methods < 0x100 are PFIFO internals (SET_OBJECT, etc.).
-                if (m >= 0x0100)
-                    handle_method(m, data_val);
-            }
-        }
+        // A data dword of the current method command.
+        uint method = pm & 0x1FFCu;
+        uint subch  = (pm >> 13) & 7u;
+        uint d      = ram_read32(base + get);
+        if (ends_batch(subch, method, d)) break;
+        uint addr = (base + get) & ram_mask();
+        get += 4u;
+        budget--;
+        pc--;
+        process_method(subch, method, d, addr);
+        if ((pm & 0x40000000u) == 0u)   // increasing methods advance
+            pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
     }
 
-    // Update DMA_GET.
-    gpu.data[CTL_DMA_GET] = get;
+    gpu.data[CTL_DMA_GET]        = get;
+    gpu.data[CTL_SUBROUTINE]     = subr;
+    gpu.data[CTL_PARTIAL_METHOD] = pm;
+    gpu.data[CTL_PARTIAL_COUNT]  = pc;
+    gpu.data[CTL_VS_PROGRAM_POS] = vs_program_write_pos;
+    gpu.data[CTL_VS_CONST_POS]   = vs_const_write_pos;
+    gpu.data[CTL_STATUS]         = (pc == 0u && get == put) ? 0u : 1u;
+    gpu.data[CTL_BATCH_HAS_DRAWS] = batch_has_draws ? 1u : 0u;
+
+    // Surface passes for the batch: the colour surface its draws render to.
+    uint clip_h = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
+    uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
+    uint w = min((clip_h & 0xFFFFu) + (clip_h >> 16), 4096u);
+    uint h = min((clip_v & 0xFFFFu) + (clip_v >> 16), 4096u);
+    uint color  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
+    uint pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
+    uint format = pg_read(NV097_SET_SURFACE_FORMAT);
+    gpu.data[CTL_BATCH_SURFACE + 0u] = color;
+    gpu.data[CTL_BATCH_SURFACE + 1u] = pitch;
+    gpu.data[CTL_BATCH_SURFACE + 2u] = format;
+    gpu.data[CTL_BATCH_SURFACE + 3u] = clip_h & 0xFFFFu;
+    gpu.data[CTL_BATCH_SURFACE + 4u] = clip_v & 0xFFFFu;
+    gpu.data[CTL_BATCH_SURFACE + 5u] = clip_h >> 16;
+    gpu.data[CTL_BATCH_SURFACE + 6u] = clip_v >> 16;
+    uint fmt = format & 0xFu;
+    bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 8u;
+    gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;
+    gpu.data[CTL_DISPATCH + 1u] = drawable ? (h + 7u) / 8u : 0u;
+    gpu.data[CTL_DISPATCH + 2u] = 1u;
+    if (drawable) {
+        uint bpp = fmt <= 3u ? 2u : 4u;
+        gpu.data[CTL_STAT_BATCHES] += 1u;
+        mark_dirty(color, (h - 1u) * pitch + w * bpp);
+    } else {
+        gpu.data[CTL_DRAW_COUNT] = 0u;   // nothing to render onto
+    }
 }

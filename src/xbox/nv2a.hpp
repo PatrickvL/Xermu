@@ -261,10 +261,16 @@ struct Nv2aState {
     uint32_t diag_jumps    = 0;
     uint32_t diag_calls    = 0;
 
-    // tick_fifo's own GET position (independent of GPU shader GET)
+    // The DMA pusher's GET position (tick_fifo's, or the GPU parser's).
     uint32_t fifo_get      = 0;
     bool     fifo_get_valid = false;
-    uint32_t gpu_shader_get = 0;  // GPU compute shader's DMA_GET position
+
+    // True while a GPU renderer's compute parser consumes the push buffer
+    // (the GPU-driven renderer, see nv2a_vk_renderer.hpp): tick_fifo then
+    // leaves it alone, so there is exactly one consumer.  The renderer takes
+    // DMA_GET from here before it parses and hands it back with
+    // set_dma_get() afterwards.
+    bool gpu_pusher = false;
 
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
@@ -486,9 +492,12 @@ struct Nv2aState {
         case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
             semaphore_ctx = param;
             return false;
-        case 0x080:  // SET_SURFACE_FORMAT (0x0200)
-        case 0x082:  // SET_SURFACE_COLOR_OFFSET (0x0208)
+        case 0x080:  // SET_SURFACE_CLIP_HORIZONTAL (0x0200)
+        case 0x081:  // SET_SURFACE_CLIP_VERTICAL (0x0204)
+        case 0x082:  // SET_SURFACE_FORMAT (0x0208)
         case 0x083:  // SET_SURFACE_PITCH (0x020C)
+        case 0x084:  // SET_SURFACE_COLOR_OFFSET (0x0210)
+        case 0x085:  // SET_SURFACE_ZETA_OFFSET (0x0214)
             pgraph_regs[method] = param;
             return false;
         case 0x75B:  // SET_SEMAPHORE_OFFSET (0x1D6C)
@@ -514,6 +523,7 @@ struct Nv2aState {
         auto& status   = pfifo_regs[pfifo::CACHE1_STATUS / 4];
         auto& subr     = pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
 
+        if (gpu_pusher) return;   // the GPU parser consumes the push buffer
         if (!(dma_push & pfifo::DMA_PUSH_ENABLE)) return;
         if (!(push0 & 1)) return;
         // Initialize fifo_get from dma_get once push is first enabled with data
@@ -529,6 +539,7 @@ struct Nv2aState {
         uint32_t get = fifo_get;
         uint32_t put = dma_put;
         uint32_t consumed = 0;
+
 
         while (get != put && consumed < MAX_DWORDS_PER_TICK) {
             uint32_t phys = dma_base + get;
@@ -630,23 +641,27 @@ struct Nv2aState {
         }
     fifo_done:
         diag_dwords += consumed;
+        set_dma_get(get);
+    }
+
+    // Publish the pusher's GET position: CACHE1_DMA_GET, the RAMFC copy in
+    // instance memory (the hardware pusher writes it back too) and the
+    // CACHE1 idle status.
+    void set_dma_get(uint32_t get) {
         fifo_get = get;
         fifo_get_valid = true;
-        // Update CACHE1_DMA_GET register to reflect processed position.
         pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = get;
-        // Write GET back to RAMFC in guest RAM (real HW DMA pusher does this).
         if (pramin_ram) {
-            uint32_t ramfc_reg = pfifo_regs[0x0214 / 4];
+            uint32_t ramfc_reg = pfifo_regs[pfifo::RAMFC / 4];
             uint32_t ramfc_base = ((ramfc_reg >> 12) & 0x1FFF) << 4;
             uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
             uint32_t ctx_off = ramfc_base + channel * 64;
             uint32_t ram_addr = pramin_ram_base + ctx_off + 4; // +4 = GET offset in RAMFC entry
-            if (ram_addr + 4 <= pramin_ram_base + pramin_ram_size) {
+            if (ram_addr + 4 <= pramin_ram_base + pramin_ram_size)
                 memcpy(pramin_ram + ram_addr, &get, 4);
-            }
         }
-        if (get == put)
-            status = pfifo::STATUS_IDLE;
+        pfifo_regs[pfifo::CACHE1_STATUS / 4] =
+            get == pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] ? pfifo::STATUS_IDLE : 0u;
     }
 };
 
@@ -767,11 +782,8 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     if (off >= 0x800000) {
         uint32_t chan_off = off & 0xFFFF;
         if (chan_off == 0x44) {
-            // Return the furthest GET position between tick_fifo and GPU shader
-            uint32_t fg = nv->fifo_get_valid ? nv->fifo_get : nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
-            uint32_t sg = nv->gpu_shader_get;
-            uint32_t result = (sg > fg) ? sg : fg;
-            return result;
+            // The DMA pusher's position (tick_fifo is the only consumer).
+            return nv->fifo_get_valid ? nv->fifo_get : nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         }
         if (chan_off == 0x40)
             return nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];

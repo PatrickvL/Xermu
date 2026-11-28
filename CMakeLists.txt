@@ -121,6 +121,7 @@ file(MAKE_DIRECTORY ${SHADER_OUT_DIR})
 # Map shader files to their glslangValidator stage flags and array names
 set(SHADER_SOURCES
     pushbuf_parse.comp.glsl
+    surface.comp.glsl
     scanout.vert.glsl
     scanout.frag.glsl
     nv2a_draw.vert.glsl
@@ -128,6 +129,7 @@ set(SHADER_SOURCES
 )
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
+    spv_surface_comp
     spv_scanout_vert
     spv_scanout_frag
     spv_nv2a_draw_vert
@@ -149,7 +151,7 @@ foreach(I RANGE 0 ${SHADER_LAST})
         OUTPUT  ${SPV_PATH}
         COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2
                 ${GLSL_PATH} -o ${SPV_PATH}
-        DEPENDS ${GLSL_PATH} glslang-standalone
+        DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl glslang-standalone
         COMMENT "GLSL→SPIR-V: ${SHADER_FILE}"
         VERBATIM
     )

@@ -5,36 +5,49 @@
 #include "nv2a_vk_renderer.hpp"
 #include "nv2a_shaders.hpp"       // precompiled SPIR-V
 #include <algorithm>
-#include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 
 namespace xbox {
 
-// Persistent shader SPIR-V — compiled once at init.
-static Nv2aShaders g_shaders;
+namespace {
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-static void vk_check(VkResult r, const char* msg) {
+void vk_check(VkResult r, const char* msg) {
     if (r != VK_SUCCESS)
         fprintf(stderr, "[nv2a_vk] %s failed: %d\n", msg, (int)r);
 }
 
-static VkShaderModule create_shader(VkDevice dev, const uint32_t* code, size_t size) {
+VkShaderModule create_shader(VkDevice dev, const uint32_t* code, size_t words) {
     VkShaderModuleCreateInfo ci = {};
     ci.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    ci.codeSize = size;
+    ci.codeSize = words * sizeof(uint32_t);
     ci.pCode = code;
     VkShaderModule sm = VK_NULL_HANDLE;
     vk_check(vkCreateShaderModule(dev, &ci, nullptr, &sm), "vkCreateShaderModule");
     return sm;
 }
 
-// ---------------------------------------------------------------------------
-// GPU Buffer Allocation
-// ---------------------------------------------------------------------------
+// Push constants shared by all pipelines (16 bytes).
+struct PushConstants {
+    uint32_t a, b, c, d;
+};
+
+// Surface pass modes (surface.comp).
+constexpr uint32_t SURFACE_LOAD  = 0;
+constexpr uint32_t SURFACE_STORE = 1;
+constexpr uint32_t SURFACE_CLEAR = 2;
+
+void barrier_all(VkCommandBuffer cmd) {
+    VkMemoryBarrier bar = {};
+    bar.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    bar.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    bar.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                         0, 1, &bar, 0, nullptr, 0, nullptr);
+}
+
+} // namespace
 
 uint32_t Nv2aVkRenderer::find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props) {
     VkPhysicalDeviceMemoryProperties mem_props;
@@ -47,864 +60,650 @@ uint32_t Nv2aVkRenderer::find_memory_type(uint32_t type_bits, VkMemoryPropertyFl
     return UINT32_MAX;
 }
 
-bool Nv2aVkRenderer::create_gpu_buffer() {
-    // Create a single large buffer covering Xbox RAM + GPU state.
-    VkBufferCreateInfo buf_ci = {};
-    buf_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    buf_ci.size  = GpuBufferLayout::TOTAL_SIZE;
-    buf_ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
-                 | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT
-                 | VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                 | VK_BUFFER_USAGE_TRANSFER_SRC_BIT
-                 | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
-    buf_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+// ---------------------------------------------------------------------------
+// Buffers
+// ---------------------------------------------------------------------------
 
-    vk_check(vkCreateBuffer(device, &buf_ci, nullptr, &gpu_buffer), "create gpu_buffer");
-    if (!gpu_buffer) return false;
+bool Nv2aVkRenderer::create_state_buffer() {
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size  = GpuBufferLayout::TOTAL_SIZE;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
+    if (!state_buffer) return false;
 
-    VkMemoryRequirements mem_req;
-    vkGetBufferMemoryRequirements(device, gpu_buffer, &mem_req);
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, state_buffer, &req);
+    uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    if (mt == UINT32_MAX) return false;
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    vk_check(vkAllocateMemory(device, &ai, nullptr, &state_memory), "state memory");
+    if (!state_memory) return false;
+    vk_check(vkBindBufferMemory(device, state_buffer, state_memory, 0), "bind state");
+    vk_check(vkMapMemory(device, state_memory, 0, VK_WHOLE_SIZE, 0, &state_ptr), "map state");
+    if (!state_ptr) return false;
+    memset(state_ptr, 0, GpuBufferLayout::TOTAL_SIZE);
+    ctl()->pending_kind = ~0u;
+    return true;
+}
 
-    // Prefer device-local + host-visible (resizable BAR).
-    // Fallback to host-visible + host-coherent (staging path).
-    VkMemoryPropertyFlags desired =
-        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-        VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+void Nv2aVkRenderer::destroy_ram_buffer() {
+    if (!device) return;
+    vkDeviceWaitIdle(device);
+    if (ram_mirror) vkUnmapMemory(device, ram_memory);
+    if (ram_buffer) vkDestroyBuffer(device, ram_buffer, nullptr);
+    if (ram_memory) vkFreeMemory(device, ram_memory, nullptr);
+    ram_buffer = VK_NULL_HANDLE;
+    ram_memory = VK_NULL_HANDLE;
+    ram_mirror = nullptr;
+    ram_imported = false;
+    guest_ram = nullptr;
+    ram_bytes = 0;
+}
 
-    uint32_t mem_type = find_memory_type(mem_req.memoryTypeBits, desired);
-    if (mem_type == UINT32_MAX) {
-        // Fallback: host-visible only (non-BAR)
-        desired = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                  VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-        mem_type = find_memory_type(mem_req.memoryTypeBits, desired);
+bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size) {
+    destroy_ram_buffer();
+    if (!ram || size == 0 || (size & (size - 1)) != 0) return false;
+    const VkDeviceSize ram_size = size;
+
+    // 1. Import the guest RAM itself (zero copy).
+    // Opt-in (XERMU_VK_IMPORT=1) for now: the guest RAM is a shared memfd
+    // mapping (fastmem), and on Mesa ANV 22.3 the import succeeds but the
+    // first GPU access to it loses the device.
+    const char* want_import = getenv("XERMU_VK_IMPORT");
+    if (host_memory_ext && vkGetMemoryHostPointerPropertiesEXT && want_import && *want_import == '1') {
+        VkMemoryHostPointerPropertiesEXT hp = {};
+        hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+        VkResult r = vkGetMemoryHostPointerPropertiesEXT(
+            device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ram, &hp);
+        VkExternalMemoryBufferCreateInfo ext = {};
+        ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
+        ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+        VkBufferCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        ci.pNext = &ext;
+        ci.size  = ram_size;
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (r == VK_SUCCESS && vkCreateBuffer(device, &ci, nullptr, &ram_buffer) == VK_SUCCESS) {
+            VkMemoryRequirements req;
+            vkGetBufferMemoryRequirements(device, ram_buffer, &req);
+            uint32_t bits = req.memoryTypeBits & hp.memoryTypeBits;
+            uint32_t mt = find_memory_type(bits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                 VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+            VkImportMemoryHostPointerInfoEXT imp = {};
+            imp.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
+            imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
+            imp.pHostPointer = ram;
+            VkMemoryAllocateInfo ai = {};
+            ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+            ai.pNext = &imp;
+            ai.allocationSize = ram_size;
+            ai.memoryTypeIndex = mt;
+            if (mt != UINT32_MAX &&
+                vkAllocateMemory(device, &ai, nullptr, &ram_memory) == VK_SUCCESS &&
+                vkBindBufferMemory(device, ram_buffer, ram_memory, 0) == VK_SUCCESS) {
+                ram_imported = true;
+            } else {
+                if (ram_memory) vkFreeMemory(device, ram_memory, nullptr);
+                vkDestroyBuffer(device, ram_buffer, nullptr);
+                ram_memory = VK_NULL_HANDLE;
+                ram_buffer = VK_NULL_HANDLE;
+            }
+        }
     }
-    if (mem_type == UINT32_MAX) {
-        fprintf(stderr, "[nv2a_vk] No suitable memory type for GPU buffer\n");
-        return false;
+
+    // 2. Fallback: a mirror, synced around each render.
+    if (!ram_imported) {
+        VkBufferCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        ci.size  = ram_size;
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        vk_check(vkCreateBuffer(device, &ci, nullptr, &ram_buffer), "RAM buffer");
+        if (!ram_buffer) return false;
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, ram_buffer, &req);
+        uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+        if (mt == UINT32_MAX)
+            mt = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = mt;
+        vk_check(vkAllocateMemory(device, &ai, nullptr, &ram_memory), "RAM memory");
+        if (!ram_memory) return false;
+        vk_check(vkBindBufferMemory(device, ram_buffer, ram_memory, 0), "bind RAM");
+        void* p = nullptr;
+        vk_check(vkMapMemory(device, ram_memory, 0, VK_WHOLE_SIZE, 0, &p), "map RAM");
+        ram_mirror = static_cast<uint8_t*>(p);
+        if (!ram_mirror) return false;
     }
+    guest_ram = ram;
+    ram_bytes = size;
+    ctl()->ram_size = size;
 
-    // Allocate with device address enabled
-    VkMemoryAllocateFlagsInfo flags_info = {};
-    flags_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO;
-    flags_info.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
+    VkDescriptorBufferInfo bi = { ram_buffer, 0, VK_WHOLE_SIZE };
+    VkWriteDescriptorSet wr = {};
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr.dstSet = desc_set;
+    wr.dstBinding = 1;
+    wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    wr.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
 
-    VkMemoryAllocateInfo alloc_info = {};
-    alloc_info.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    alloc_info.pNext = &flags_info;
-    alloc_info.allocationSize = mem_req.size;
-    alloc_info.memoryTypeIndex = mem_type;
-
-    vk_check(vkAllocateMemory(device, &alloc_info, nullptr, &gpu_memory), "allocate gpu_memory");
-    if (!gpu_memory) return false;
-
-    vk_check(vkBindBufferMemory(device, gpu_buffer, gpu_memory, 0), "bind gpu_buffer");
-
-    // Persistently map
-    vk_check(vkMapMemory(device, gpu_memory, 0, VK_WHOLE_SIZE, 0, &mapped_ptr), "map gpu_memory");
-    memset(mapped_ptr, 0, GpuBufferLayout::TOTAL_SIZE);
-
-    // Get buffer device address
-    VkBufferDeviceAddressInfo addr_info = {};
-    addr_info.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO;
-    addr_info.buffer = gpu_buffer;
-    gpu_buffer_addr = vkGetBufferDeviceAddress(device, &addr_info);
-
-    fprintf(stderr, "[nv2a_vk] GPU buffer: %u MB mapped at %p, device addr 0x%llX\n",
-            (unsigned)(GpuBufferLayout::TOTAL_SIZE / (1024*1024)),
-            mapped_ptr, (unsigned long long)gpu_buffer_addr);
+    fprintf(stderr, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
+            ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
     return true;
 }
 
 // ---------------------------------------------------------------------------
-// Push Buffer Parser Compute Pipeline
+// Descriptors, render target, pipelines
 // ---------------------------------------------------------------------------
 
-bool Nv2aVkRenderer::create_pushbuf_pipeline() {
-    // Descriptor set layout: single storage buffer (the entire GPU allocation)
-    VkDescriptorSetLayoutBinding binding = {};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+bool Nv2aVkRenderer::create_descriptors() {
+    VkDescriptorSetLayoutBinding b[3] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+        b[i].binding = i;
+        b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags = VK_SHADER_STAGE_ALL;
+    }
+    b[2].binding = 2;
+    b[2].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    b[2].descriptorCount = 1;
+    b[2].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
 
-    VkDescriptorSetLayoutCreateInfo dsl_ci = {};
-    dsl_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_ci.bindingCount = 1;
-    dsl_ci.pBindings = &binding;
-    vk_check(vkCreateDescriptorSetLayout(device, &dsl_ci, nullptr, &pushbuf_dsl),
-             "pushbuf descriptor set layout");
+    VkDescriptorSetLayoutCreateInfo dci = {};
+    dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    dci.bindingCount = 3;
+    dci.pBindings = b;
+    vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
-    // Push constants: frame parameters
-    VkPushConstantRange pc_range = {};
-    pc_range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
-    pc_range.offset = 0;
-    pc_range.size = 16;  // max_dwords, frame_id, reserved[2]
+    VkPushConstantRange pc = { VK_SHADER_STAGE_ALL, 0, sizeof(PushConstants) };
+    VkPipelineLayoutCreateInfo pli = {};
+    pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    pli.setLayoutCount = 1;
+    pli.pSetLayouts = &dsl;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges = &pc;
+    vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
-    VkPipelineLayoutCreateInfo pl_ci = {};
-    pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pl_ci.setLayoutCount = 1;
-    pl_ci.pSetLayouts = &pushbuf_dsl;
-    pl_ci.pushConstantRangeCount = 1;
-    pl_ci.pPushConstantRanges = &pc_range;
-    vk_check(vkCreatePipelineLayout(device, &pl_ci, nullptr, &pushbuf_layout),
-             "pushbuf pipeline layout");
+    VkDescriptorPoolSize sizes[2] = {
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 },
+    };
+    VkDescriptorPoolCreateInfo pci = {};
+    pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    pci.maxSets = 1;
+    pci.poolSizeCount = 2;
+    pci.pPoolSizes = sizes;
+    vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
 
-    // Shader module
-    pushbuf_shader = create_shader(device, g_shaders.pushbuf_comp.data(),
-                                   g_shaders.pushbuf_comp.size() * sizeof(uint32_t));
-    if (!pushbuf_shader) return false;
+    VkDescriptorSetAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+    ai.descriptorPool = desc_pool;
+    ai.descriptorSetCount = 1;
+    ai.pSetLayouts = &dsl;
+    vk_check(vkAllocateDescriptorSets(device, &ai, &desc_set), "descriptor set");
+    if (!desc_set) return false;
 
-    // Compute pipeline
-    VkComputePipelineCreateInfo cp_ci = {};
-    cp_ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-    cp_ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    cp_ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-    cp_ci.stage.module = pushbuf_shader;
-    cp_ci.stage.pName = "main";
-    cp_ci.layout = pushbuf_layout;
-
-    vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp_ci, nullptr,
-                                      &pushbuf_pipeline), "pushbuf compute pipeline");
-
-    // Descriptor pool + set
-    VkDescriptorPoolSize pool_size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
-    VkDescriptorPoolCreateInfo dp_ci = {};
-    dp_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dp_ci.maxSets = 1;
-    dp_ci.poolSizeCount = 1;
-    dp_ci.pPoolSizes = &pool_size;
-    vk_check(vkCreateDescriptorPool(device, &dp_ci, nullptr, &pushbuf_desc_pool),
-             "pushbuf descriptor pool");
-
-    VkDescriptorSetAllocateInfo ds_ai = {};
-    ds_ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ds_ai.descriptorPool = pushbuf_desc_pool;
-    ds_ai.descriptorSetCount = 1;
-    ds_ai.pSetLayouts = &pushbuf_dsl;
-    vk_check(vkAllocateDescriptorSets(device, &ds_ai, &pushbuf_desc_set),
-             "pushbuf descriptor set");
-
-    // Write descriptor: bind entire GPU buffer
-    VkDescriptorBufferInfo buf_info = {};
-    buf_info.buffer = gpu_buffer;
-    buf_info.offset = 0;
-    buf_info.range  = VK_WHOLE_SIZE;
-
+    VkDescriptorBufferInfo bi = { state_buffer, 0, VK_WHOLE_SIZE };
     VkWriteDescriptorSet wr = {};
     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = pushbuf_desc_set;
+    wr.dstSet = desc_set;
     wr.dstBinding = 0;
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    wr.pBufferInfo = &buf_info;
+    wr.pBufferInfo = &bi;
     vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
-
     return true;
 }
 
-// ---------------------------------------------------------------------------
-// Scanout Pipeline (blit framebuffer to swapchain)
-// ---------------------------------------------------------------------------
+bool Nv2aVkRenderer::create_render_target() {
+    // RGBA8: renderable and storage-capable everywhere; the surface passes
+    // convert from / to the guest's surface format.
+    const VkFormat fmt = VK_FORMAT_R8G8B8A8_UNORM;
+    VkImageCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    ici.imageType = VK_IMAGE_TYPE_2D;
+    ici.format = fmt;
+    ici.extent = { rt_width, rt_height, 1 };
+    ici.mipLevels = 1;
+    ici.arrayLayers = 1;
+    ici.samples = VK_SAMPLE_COUNT_1_BIT;
+    ici.tiling = VK_IMAGE_TILING_OPTIMAL;
+    ici.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_STORAGE_BIT;
+    vk_check(vkCreateImage(device, &ici, nullptr, &rt_color), "render target");
+    if (!rt_color) return false;
 
-bool Nv2aVkRenderer::create_scanout_pipeline(VkRenderPass present_pass, VkFormat) {
-    // Single SSBO binding: the entire GPU buffer (Xbox RAM + PGRAPH state).
-    // The shader reads PCRTC_START, surface format/pitch directly — no push constants.
-    VkDescriptorSetLayoutBinding binding = {};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkMemoryRequirements req;
+    vkGetImageMemoryRequirements(device, rt_color, &req);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    vk_check(vkAllocateMemory(device, &ai, nullptr, &rt_color_mem), "render target memory");
+    vk_check(vkBindImageMemory(device, rt_color, rt_color_mem, 0), "bind render target");
 
-    VkDescriptorSetLayoutCreateInfo dsl_ci = {};
-    dsl_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_ci.bindingCount = 1;
-    dsl_ci.pBindings = &binding;
-    vk_check(vkCreateDescriptorSetLayout(device, &dsl_ci, nullptr, &scanout_dsl),
-             "scanout dsl");
+    VkImageViewCreateInfo vci = {};
+    vci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+    vci.image = rt_color;
+    vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    vci.format = fmt;
+    vci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+    vk_check(vkCreateImageView(device, &vci, nullptr, &rt_color_view), "render target view");
 
-    VkPipelineLayoutCreateInfo pl_ci = {};
-    pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pl_ci.setLayoutCount = 1;
-    pl_ci.pSetLayouts = &scanout_dsl;
-    vk_check(vkCreatePipelineLayout(device, &pl_ci, nullptr, &scanout_layout),
-             "scanout pipeline layout");
+    // The image stays in GENERAL: compute loads/stores it, the pass draws.
+    VkAttachmentDescription att = {};
+    att.format = fmt;
+    att.samples = VK_SAMPLE_COUNT_1_BIT;
+    att.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+    att.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+    att.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+    att.initialLayout = VK_IMAGE_LAYOUT_GENERAL;
+    att.finalLayout = VK_IMAGE_LAYOUT_GENERAL;
+    VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL };
+    VkSubpassDescription sub = {};
+    sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
+    sub.colorAttachmentCount = 1;
+    sub.pColorAttachments = &ref;
+    VkSubpassDependency deps[2] = {};
+    deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
+    deps[0].dstSubpass = 0;
+    deps[0].srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    deps[0].dstStageMask = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+    deps[0].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    deps[0].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    deps[1].srcSubpass = 0;
+    deps[1].dstSubpass = VK_SUBPASS_EXTERNAL;
+    deps[1].srcStageMask = VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT;
+    deps[1].dstStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    deps[1].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    deps[1].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    VkRenderPassCreateInfo rpi = {};
+    rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
+    rpi.attachmentCount = 1;
+    rpi.pAttachments = &att;
+    rpi.subpassCount = 1;
+    rpi.pSubpasses = &sub;
+    rpi.dependencyCount = 2;
+    rpi.pDependencies = deps;
+    vk_check(vkCreateRenderPass(device, &rpi, nullptr, &rt_render_pass), "render target pass");
 
-    // Shaders
-    scanout_vert = create_shader(device, g_shaders.scanout_vert.data(),
-                                 g_shaders.scanout_vert.size() * sizeof(uint32_t));
-    scanout_frag = create_shader(device, g_shaders.scanout_frag.data(),
-                                 g_shaders.scanout_frag.size() * sizeof(uint32_t));
-    if (!scanout_vert || !scanout_frag) return false;
+    VkFramebufferCreateInfo fci = {};
+    fci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+    fci.renderPass = rt_render_pass;
+    fci.attachmentCount = 1;
+    fci.pAttachments = &rt_color_view;
+    fci.width = rt_width;
+    fci.height = rt_height;
+    fci.layers = 1;
+    vk_check(vkCreateFramebuffer(device, &fci, nullptr, &rt_framebuffer), "render target framebuffer");
 
-    // Graphics pipeline (fullscreen triangle, no vertex input)
+    VkDescriptorImageInfo ii = { VK_NULL_HANDLE, rt_color_view, VK_IMAGE_LAYOUT_GENERAL };
+    VkWriteDescriptorSet wr = {};
+    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr.dstSet = desc_set;
+    wr.dstBinding = 2;
+    wr.descriptorCount = 1;
+    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    wr.pImageInfo = &ii;
+    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+    return rt_framebuffer != VK_NULL_HANDLE;
+}
+
+VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
+                                                    const uint32_t* fs, size_t fs_words,
+                                                    VkRenderPass pass) {
+    VkShaderModule vm = create_shader(device, vs, vs_words);
+    VkShaderModule fm = create_shader(device, fs, fs_words);
     VkPipelineShaderStageCreateInfo stages[2] = {};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = scanout_vert;
+    stages[0].module = vm;
     stages[0].pName = "main";
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = scanout_frag;
+    stages[1].module = fm;
     stages[1].pName = "main";
 
     VkPipelineVertexInputStateCreateInfo vi = {};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-
     VkPipelineInputAssemblyStateCreateInfo ia = {};
     ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
     ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
     VkPipelineViewportStateCreateInfo vp = {};
     vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
     vp.viewportCount = 1;
     vp.scissorCount = 1;
-
     VkPipelineRasterizationStateCreateInfo rs = {};
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
     rs.cullMode = VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
-
     VkPipelineMultisampleStateCreateInfo ms = {};
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
     ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
+    VkPipelineDepthStencilStateCreateInfo ds = {};
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
     VkPipelineColorBlendAttachmentState cba = {};
     cba.colorWriteMask = 0xF;
-
     VkPipelineColorBlendStateCreateInfo cb = {};
     cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
     cb.attachmentCount = 1;
     cb.pAttachments = &cba;
-
     VkDynamicState dyn_states[] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dyn = {};
     dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
     dyn.dynamicStateCount = 2;
     dyn.pDynamicStates = dyn_states;
 
-    VkGraphicsPipelineCreateInfo gp_ci = {};
-    gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    gp_ci.stageCount = 2;
-    gp_ci.pStages = stages;
-    gp_ci.pVertexInputState = &vi;
-    gp_ci.pInputAssemblyState = &ia;
-    gp_ci.pViewportState = &vp;
-    gp_ci.pRasterizationState = &rs;
-    gp_ci.pMultisampleState = &ms;
-    gp_ci.pColorBlendState = &cb;
-    gp_ci.pDynamicState = &dyn;
-    gp_ci.layout = scanout_layout;
-    gp_ci.renderPass = present_pass;
-    gp_ci.subpass = 0;
+    VkGraphicsPipelineCreateInfo gp = {};
+    gp.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+    gp.stageCount = 2;
+    gp.pStages = stages;
+    gp.pVertexInputState = &vi;
+    gp.pInputAssemblyState = &ia;
+    gp.pViewportState = &vp;
+    gp.pRasterizationState = &rs;
+    gp.pMultisampleState = &ms;
+    gp.pDepthStencilState = &ds;
+    gp.pColorBlendState = &cb;
+    gp.pDynamicState = &dyn;
+    gp.layout = layout;
+    gp.renderPass = pass;
+    VkPipeline p = VK_NULL_HANDLE;
+    vk_check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, &p),
+             "graphics pipeline");
+    vkDestroyShaderModule(device, vm, nullptr);
+    vkDestroyShaderModule(device, fm, nullptr);
+    return p;
+}
 
-    vk_check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp_ci, nullptr,
-                                       &scanout_pipeline), "scanout graphics pipeline");
-    if (!scanout_pipeline) return false;
-
-    // Allocate descriptor set and bind the GPU buffer.
-    VkDescriptorPoolSize pool_size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
-    VkDescriptorPoolCreateInfo dp_ci = {};
-    dp_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dp_ci.maxSets = 1;
-    dp_ci.poolSizeCount = 1;
-    dp_ci.pPoolSizes = &pool_size;
-    vk_check(vkCreateDescriptorPool(device, &dp_ci, nullptr, &scanout_desc_pool),
-             "scanout descriptor pool");
-
-    VkDescriptorSetAllocateInfo ds_ai = {};
-    ds_ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ds_ai.descriptorPool = scanout_desc_pool;
-    ds_ai.descriptorSetCount = 1;
-    ds_ai.pSetLayouts = &scanout_dsl;
-    vk_check(vkAllocateDescriptorSets(device, &ds_ai, &scanout_desc_set),
-             "scanout descriptor set");
-
-    VkDescriptorBufferInfo buf_info = {};
-    buf_info.buffer = gpu_buffer;
-    buf_info.offset = 0;
-    buf_info.range  = VK_WHOLE_SIZE;
-
-    VkWriteDescriptorSet wr = {};
-    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = scanout_desc_set;
-    wr.dstBinding = 0;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    wr.pBufferInfo = &buf_info;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
-
-    return true;
+bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
+    auto compute = [&](const uint32_t* code, size_t words) {
+        VkShaderModule m = create_shader(device, code, words);
+        VkComputePipelineCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = m;
+        ci.stage.pName = "main";
+        ci.layout = layout;
+        VkPipeline p = VK_NULL_HANDLE;
+        vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
+                 "compute pipeline");
+        vkDestroyShaderModule(device, m, nullptr);
+        return p;
+    };
+    pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size);
+    surface_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    // The store gets a pipeline object of its own although the shader is
+    // the same: Mesa ANV (22.3) keeps running a stale compute pipeline when
+    // the compute pipeline bound before a render pass is bound again after
+    // it (the parser ran in the store's place, corrupting the pusher state
+    // and hanging the GPU).
+    surface_store_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    surface_clear_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    draw_pipeline = create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
+                                             spv_nv2a_draw_frag, spv_nv2a_draw_frag_size,
+                                             rt_render_pass);
+    if (present_pass)
+        scanout_pipeline = create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
+                                                    spv_scanout_frag, spv_scanout_frag_size,
+                                                    present_pass);
+    return pushbuf_pipeline && surface_pipeline && surface_store_pipeline &&
+           surface_clear_pipeline && draw_pipeline &&
+           (!present_pass || scanout_pipeline);
 }
 
 // ---------------------------------------------------------------------------
 // Lifecycle
 // ---------------------------------------------------------------------------
 
-bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys,
-                           VkQueue compute_q, uint32_t compute_family,
-                           VkQueue graphics_q, uint32_t graphics_family,
-                           VkRenderPass present_pass, VkFormat present_format) {
-    device         = dev;
-    physical       = phys;
-    compute_queue  = compute_q;
-    graphics_queue = graphics_q;
-    compute_qf     = compute_family;
-    graphics_qf    = graphics_family;
+bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
+                          VkRenderPass present_pass, bool host_memory) {
+    device = dev;
+    physical = phys;
+    queue = q;
+    queue_family = family;
+    host_memory_ext = host_memory;
 
-    if (!create_gpu_buffer()) return false;
-
-    // Load precompiled SPIR-V shaders.
-    if (g_shaders.pushbuf_comp.empty()) {
-        if (!g_shaders.compile_all()) {
-            fprintf(stderr, "[nv2a_vk] Shader loading failed\n");
-            return false;
-        }
-    }
-
-    if (!create_pushbuf_pipeline()) return false;
-    if (!create_scanout_pipeline(present_pass, present_format)) return false;
+    if (!create_state_buffer()) return false;
+    if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
-    if (!create_draw_pipeline()) return false;
-    if (!create_command_buffers()) return false;
-    if (!create_sync_objects()) return false;
+    if (!create_pipelines(present_pass)) return false;
 
-    fprintf(stderr, "[nv2a_vk] Renderer initialized\n");
-    return true;
+    VkCommandPoolCreateInfo cpi = {};
+    cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+    cpi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpi.queueFamilyIndex = queue_family;
+    vk_check(vkCreateCommandPool(device, &cpi, nullptr, &cmd_pool), "command pool");
+    VkCommandBufferAllocateInfo cai = {};
+    cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+    cai.commandPool = cmd_pool;
+    cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cai.commandBufferCount = 1;
+    vk_check(vkAllocateCommandBuffers(device, &cai, &cmd_render), "command buffer");
+    VkFenceCreateInfo fci = {};
+    fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+    vk_check(vkCreateFence(device, &fci, nullptr, &frame_fence), "fence");
+    return cmd_render && frame_fence;
 }
 
 void Nv2aVkRenderer::destroy() {
     if (!device) return;
-    vkDeviceWaitIdle(device);
-
-    // Sync
-    if (frame_fence)   vkDestroyFence(device, frame_fence, nullptr);
-    if (compute_done)  vkDestroySemaphore(device, compute_done, nullptr);
-
-    // Command pool
-    if (cmd_pool) vkDestroyCommandPool(device, cmd_pool, nullptr);
-
-    // Render target
-    if (rt_framebuffer)  vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
-    if (rt_render_pass)  vkDestroyRenderPass(device, rt_render_pass, nullptr);
-    if (rt_color_view)   vkDestroyImageView(device, rt_color_view, nullptr);
-    if (rt_depth_view)   vkDestroyImageView(device, rt_depth_view, nullptr);
-    if (rt_color)        vkDestroyImage(device, rt_color, nullptr);
-    if (rt_depth)        vkDestroyImage(device, rt_depth, nullptr);
-    if (rt_color_mem)    vkFreeMemory(device, rt_color_mem, nullptr);
-    if (rt_depth_mem)    vkFreeMemory(device, rt_depth_mem, nullptr);
-
-    // Draw pipeline
-    if (draw_pipeline)   vkDestroyPipeline(device, draw_pipeline, nullptr);
-    if (draw_layout)     vkDestroyPipelineLayout(device, draw_layout, nullptr);
-    if (draw_dsl)        vkDestroyDescriptorSetLayout(device, draw_dsl, nullptr);
-    if (draw_vert)       vkDestroyShaderModule(device, draw_vert, nullptr);
-    if (draw_frag)       vkDestroyShaderModule(device, draw_frag, nullptr);
-    if (draw_desc_pool)  vkDestroyDescriptorPool(device, draw_desc_pool, nullptr);
-
-    // Scanout
+    destroy_ram_buffer();
+    if (frame_fence)      vkDestroyFence(device, frame_fence, nullptr);
+    if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);
+    if (pushbuf_pipeline) vkDestroyPipeline(device, pushbuf_pipeline, nullptr);
+    if (surface_pipeline) vkDestroyPipeline(device, surface_pipeline, nullptr);
+    if (surface_store_pipeline) vkDestroyPipeline(device, surface_store_pipeline, nullptr);
+    if (surface_clear_pipeline) vkDestroyPipeline(device, surface_clear_pipeline, nullptr);
+    if (draw_pipeline)    vkDestroyPipeline(device, draw_pipeline, nullptr);
     if (scanout_pipeline) vkDestroyPipeline(device, scanout_pipeline, nullptr);
-    if (scanout_layout)   vkDestroyPipelineLayout(device, scanout_layout, nullptr);
-    if (scanout_dsl)       vkDestroyDescriptorSetLayout(device, scanout_dsl, nullptr);
-    if (scanout_vert)      vkDestroyShaderModule(device, scanout_vert, nullptr);
-    if (scanout_frag)      vkDestroyShaderModule(device, scanout_frag, nullptr);
-    if (scanout_desc_pool) vkDestroyDescriptorPool(device, scanout_desc_pool, nullptr);
-
-    // Push buffer
-    if (pushbuf_pipeline)  vkDestroyPipeline(device, pushbuf_pipeline, nullptr);
-    if (pushbuf_layout)    vkDestroyPipelineLayout(device, pushbuf_layout, nullptr);
-    if (pushbuf_dsl)       vkDestroyDescriptorSetLayout(device, pushbuf_dsl, nullptr);
-    if (pushbuf_shader)    vkDestroyShaderModule(device, pushbuf_shader, nullptr);
-    if (pushbuf_desc_pool) vkDestroyDescriptorPool(device, pushbuf_desc_pool, nullptr);
-
-    // GPU buffer
-    if (mapped_ptr)  vkUnmapMemory(device, gpu_memory);
-    if (gpu_buffer)  vkDestroyBuffer(device, gpu_buffer, nullptr);
-    if (gpu_memory)  vkFreeMemory(device, gpu_memory, nullptr);
-
+    if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
+    if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
+    if (rt_color_view)    vkDestroyImageView(device, rt_color_view, nullptr);
+    if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
+    if (rt_color_mem)     vkFreeMemory(device, rt_color_mem, nullptr);
+    if (layout)           vkDestroyPipelineLayout(device, layout, nullptr);
+    if (desc_pool)        vkDestroyDescriptorPool(device, desc_pool, nullptr);
+    if (dsl)              vkDestroyDescriptorSetLayout(device, dsl, nullptr);
+    if (state_ptr)        vkUnmapMemory(device, state_memory);
+    if (state_buffer)     vkDestroyBuffer(device, state_buffer, nullptr);
+    if (state_memory)     vkFreeMemory(device, state_memory, nullptr);
     device = VK_NULL_HANDLE;
 }
 
 // ---------------------------------------------------------------------------
-// Command Buffers + Sync
+// Per-frame
 // ---------------------------------------------------------------------------
 
-bool Nv2aVkRenderer::create_command_buffers() {
-    VkCommandPoolCreateInfo cp_ci = {};
-    cp_ci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
-    cp_ci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-    cp_ci.queueFamilyIndex = graphics_qf;
-    vk_check(vkCreateCommandPool(device, &cp_ci, nullptr, &cmd_pool), "cmd_pool");
-
-    VkCommandBufferAllocateInfo cb_ai = {};
-    cb_ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
-    cb_ai.commandPool = cmd_pool;
-    cb_ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cb_ai.commandBufferCount = 1;
-
-    vk_check(vkAllocateCommandBuffers(device, &cb_ai, &cmd_compute), "cmd_compute");
-    vk_check(vkAllocateCommandBuffers(device, &cb_ai, &cmd_render), "cmd_render");
-    return true;
+void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height,
+                                 uint32_t pitch, DisplayFormat format) {
+    if (!state_ptr) return;
+    PfifoControlBlock* c = ctl();
+    c->pcrtc_start    = ram_bytes ? (start & (ram_bytes - 1)) : start;
+    c->display_width  = width;
+    c->display_height = height;
+    c->display_pitch  = pitch;
+    c->display_bpp    = format == DisplayFormat::X8R8G8B8 ? 4 : 2;
+    c->display_format = uint32_t(format);
 }
 
-bool Nv2aVkRenderer::create_sync_objects() {
-    VkSemaphoreCreateInfo sem_ci = {};
-    sem_ci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-    vk_check(vkCreateSemaphore(device, &sem_ci, nullptr, &compute_done), "compute_done sem");
-
-    VkFenceCreateInfo fence_ci = {};
-    fence_ci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    fence_ci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
-    vk_check(vkCreateFence(device, &fence_ci, nullptr, &frame_fence), "frame_fence");
-
-    return true;
+void Nv2aVkRenderer::sync_ram_to_gpu() {
+    if (ram_mirror && guest_ram)
+        memcpy(ram_mirror, guest_ram, ram_bytes);
 }
 
-// Unused stubs for now (render target creation deferred)
-bool Nv2aVkRenderer::create_draw_pipeline() {
-    // Descriptor: same SSBO layout as pushbuf/scanout (entire GPU buffer).
-    VkDescriptorSetLayoutBinding binding = {};
-    binding.binding = 0;
-    binding.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    binding.descriptorCount = 1;
-    binding.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+// One pusher iteration, all GPU-driven: parse until the end of a batch,
+// then load the batch's surface, draw, store the surface.  When the parser
+// found nothing to draw it zeroes the dispatch and draw counts.
+void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd) {
+    const VkDeviceSize ctl_off = GpuBufferLayout::CTL_OFFSET;
+    PushConstants pc = { frame_id, 0, 0, 0 };
 
-    VkDescriptorSetLayoutCreateInfo dsl_ci = {};
-    dsl_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl_ci.bindingCount = 1;
-    dsl_ci.pBindings = &binding;
-
-    VkDescriptorSetLayout tmp_draw_dsl = VK_NULL_HANDLE;
-    vk_check(vkCreateDescriptorSetLayout(device, &dsl_ci, nullptr, &tmp_draw_dsl), "draw dsl");
-    draw_dsl = tmp_draw_dsl;
-
-    VkPipelineLayoutCreateInfo pl_ci = {};
-    pl_ci.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-    pl_ci.setLayoutCount = 1;
-    pl_ci.pSetLayouts = &draw_dsl;
-    vk_check(vkCreatePipelineLayout(device, &pl_ci, nullptr, &draw_layout), "draw pipeline layout");
-
-    // Shader modules
-    draw_vert = create_shader(device, g_shaders.draw_vert.data(),
-                              g_shaders.draw_vert.size() * sizeof(uint32_t));
-    draw_frag = create_shader(device, g_shaders.draw_frag.data(),
-                              g_shaders.draw_frag.size() * sizeof(uint32_t));
-    if (!draw_vert || !draw_frag) return false;
-
-    // Graphics pipeline
-    VkPipelineShaderStageCreateInfo stages[2] = {};
-    stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
-    stages[0].module = draw_vert;
-    stages[0].pName = "main";
-    stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
-    stages[1].module = draw_frag;
-    stages[1].pName = "main";
-
-    VkPipelineVertexInputStateCreateInfo vi = {};
-    vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
-    // No vertex input — the VS fetches from SSBO.
-
-    VkPipelineInputAssemblyStateCreateInfo ia = {};
-    ia.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO;
-    ia.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-
-    VkPipelineViewportStateCreateInfo vp = {};
-    vp.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO;
-    vp.viewportCount = 1;
-    vp.scissorCount = 1;
-
-    VkPipelineRasterizationStateCreateInfo rs = {};
-    rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode = VK_CULL_MODE_NONE;
-    rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-    rs.lineWidth = 1.0f;
-
-    VkPipelineMultisampleStateCreateInfo ms = {};
-    ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
-
-    VkPipelineDepthStencilStateCreateInfo ds = {};
-    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
-    ds.depthTestEnable = VK_TRUE;
-    ds.depthWriteEnable = VK_TRUE;
-    ds.depthCompareOp = VK_COMPARE_OP_LESS;
-
-    VkPipelineColorBlendAttachmentState cba = {};
-    cba.colorWriteMask = 0xF;
-    cba.blendEnable = VK_FALSE;
-
-    VkPipelineColorBlendStateCreateInfo cb = {};
-    cb.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO;
-    cb.attachmentCount = 1;
-    cb.pAttachments = &cba;
-
-    VkDynamicState dyn_states[] = {
-        VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR,
-        VK_DYNAMIC_STATE_DEPTH_TEST_ENABLE, VK_DYNAMIC_STATE_DEPTH_WRITE_ENABLE,
-        VK_DYNAMIC_STATE_DEPTH_COMPARE_OP,
-        VK_DYNAMIC_STATE_BLEND_CONSTANTS,
-    };
-    VkPipelineDynamicStateCreateInfo dyn = {};
-    dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dyn.dynamicStateCount = sizeof(dyn_states) / sizeof(dyn_states[0]);
-    dyn.pDynamicStates = dyn_states;
-
-    VkGraphicsPipelineCreateInfo gp_ci = {};
-    gp_ci.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
-    gp_ci.stageCount = 2;
-    gp_ci.pStages = stages;
-    gp_ci.pVertexInputState = &vi;
-    gp_ci.pInputAssemblyState = &ia;
-    gp_ci.pViewportState = &vp;
-    gp_ci.pRasterizationState = &rs;
-    gp_ci.pMultisampleState = &ms;
-    gp_ci.pDepthStencilState = &ds;
-    gp_ci.pColorBlendState = &cb;
-    gp_ci.pDynamicState = &dyn;
-    gp_ci.layout = draw_layout;
-    gp_ci.renderPass = rt_render_pass;
-    gp_ci.subpass = 0;
-
-    vk_check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp_ci, nullptr,
-                                       &draw_pipeline), "draw graphics pipeline");
-
-    // Allocate draw descriptor set (reuse scanout desc pool pattern).
-    VkDescriptorPoolSize pool_size = { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 };
-    VkDescriptorPoolCreateInfo dp_ci = {};
-    dp_ci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    dp_ci.maxSets = 1;
-    dp_ci.poolSizeCount = 1;
-    dp_ci.pPoolSizes = &pool_size;
-
-    VkDescriptorPool tmp_dp = VK_NULL_HANDLE;
-    vk_check(vkCreateDescriptorPool(device, &dp_ci, nullptr, &tmp_dp), "draw desc pool");
-    draw_desc_pool = tmp_dp;
-
-    VkDescriptorSetAllocateInfo ds_ai = {};
-    ds_ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    ds_ai.descriptorPool = draw_desc_pool;
-    ds_ai.descriptorSetCount = 1;
-    ds_ai.pSetLayouts = &draw_dsl;
-
-    VkDescriptorSet tmp_draw_desc_set = VK_NULL_HANDLE;
-    vk_check(vkAllocateDescriptorSets(device, &ds_ai, &tmp_draw_desc_set), "draw desc set");
-    draw_desc_set = tmp_draw_desc_set;
-
-    VkDescriptorBufferInfo buf_info = {};
-    buf_info.buffer = gpu_buffer;
-    buf_info.offset = 0;
-    buf_info.range  = VK_WHOLE_SIZE;
-
-    VkWriteDescriptorSet wr = {};
-    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = draw_desc_set;
-    wr.dstBinding = 0;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    wr.pBufferInfo = &buf_info;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
-
-    return draw_pipeline != VK_NULL_HANDLE;
-}
-
-bool Nv2aVkRenderer::create_render_target() {
-    // Off-screen render target: 640x480, color + depth.
-    // Color: B8G8R8A8_UNORM (matches NV2A X8R8G8B8).
-    // Depth: D24_UNORM_S8_UINT (matches NV2A Z24S8).
-
-    VkFormat color_fmt = VK_FORMAT_B8G8R8A8_UNORM;
-    VkFormat depth_fmt = VK_FORMAT_D24_UNORM_S8_UINT;
-
-    // Check if D24_UNORM_S8_UINT is supported; fall back to D32_SFLOAT_S8_UINT.
-    VkFormatProperties fmt_props;
-    vkGetPhysicalDeviceFormatProperties(physical, depth_fmt, &fmt_props);
-    if (!(fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
-        depth_fmt = VK_FORMAT_D32_SFLOAT_S8_UINT;
-
-    // Color image
-    VkImageCreateInfo img_ci = {};
-    img_ci.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-    img_ci.imageType = VK_IMAGE_TYPE_2D;
-    img_ci.format = color_fmt;
-    img_ci.extent = { rt_width, rt_height, 1 };
-    img_ci.mipLevels = 1;
-    img_ci.arrayLayers = 1;
-    img_ci.samples = VK_SAMPLE_COUNT_1_BIT;
-    img_ci.tiling = VK_IMAGE_TILING_OPTIMAL;
-    img_ci.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT;
-    vk_check(vkCreateImage(device, &img_ci, nullptr, &rt_color), "rt_color image");
-
-    // Depth image
-    img_ci.format = depth_fmt;
-    img_ci.usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
-    vk_check(vkCreateImage(device, &img_ci, nullptr, &rt_depth), "rt_depth image");
-
-    // Allocate and bind memory for both images.
-    auto alloc_image = [&](VkImage img) -> VkDeviceMemory {
-        VkMemoryRequirements req;
-        vkGetImageMemoryRequirements(device, img, &req);
-        uint32_t mt = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        VkMemoryAllocateInfo ai = {};
-        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ai.allocationSize = req.size;
-        ai.memoryTypeIndex = mt;
-        VkDeviceMemory mem = VK_NULL_HANDLE;
-        vk_check(vkAllocateMemory(device, &ai, nullptr, &mem), "rt image memory");
-        vk_check(vkBindImageMemory(device, img, mem, 0), "bind rt image");
-        return mem;
-    };
-
-    rt_color_mem = alloc_image(rt_color);
-    rt_depth_mem = alloc_image(rt_depth);
-
-    // Color view
-    VkImageViewCreateInfo iv_ci = {};
-    iv_ci.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-    iv_ci.image = rt_color;
-    iv_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    iv_ci.format = color_fmt;
-    iv_ci.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    vk_check(vkCreateImageView(device, &iv_ci, nullptr, &rt_color_view), "rt_color view");
-
-    // Depth view
-    iv_ci.image = rt_depth;
-    iv_ci.format = depth_fmt;
-    iv_ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
-    vk_check(vkCreateImageView(device, &iv_ci, nullptr, &rt_depth_view), "rt_depth view");
-
-    // Render pass: color + depth attachments.
-    VkAttachmentDescription atts[2] = {};
-    atts[0].format = color_fmt;
-    atts[0].samples = VK_SAMPLE_COUNT_1_BIT;
-    atts[0].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    atts[0].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-    atts[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    atts[0].finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-    atts[1].format = depth_fmt;
-    atts[1].samples = VK_SAMPLE_COUNT_1_BIT;
-    atts[1].loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    atts[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    atts[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
-    atts[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
-    atts[1].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-    atts[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
-
-    VkAttachmentReference color_ref = { 0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL };
-    VkAttachmentReference depth_ref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
-
-    VkSubpassDescription subpass = {};
-    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    subpass.colorAttachmentCount = 1;
-    subpass.pColorAttachments = &color_ref;
-    subpass.pDepthStencilAttachment = &depth_ref;
-
-    VkSubpassDependency dep = {};
-    dep.srcSubpass = VK_SUBPASS_EXTERNAL;
-    dep.dstSubpass = 0;
-    dep.srcStageMask = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    dep.dstStageMask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT;
-    dep.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    dep.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-
-    VkRenderPassCreateInfo rp_ci = {};
-    rp_ci.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
-    rp_ci.attachmentCount = 2;
-    rp_ci.pAttachments = atts;
-    rp_ci.subpassCount = 1;
-    rp_ci.pSubpasses = &subpass;
-    rp_ci.dependencyCount = 1;
-    rp_ci.pDependencies = &dep;
-    vk_check(vkCreateRenderPass(device, &rp_ci, nullptr, &rt_render_pass), "rt render pass");
-
-    // Framebuffer
-    VkImageView fb_views[] = { rt_color_view, rt_depth_view };
-    VkFramebufferCreateInfo fb_ci = {};
-    fb_ci.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
-    fb_ci.renderPass = rt_render_pass;
-    fb_ci.attachmentCount = 2;
-    fb_ci.pAttachments = fb_views;
-    fb_ci.width = rt_width;
-    fb_ci.height = rt_height;
-    fb_ci.layers = 1;
-    vk_check(vkCreateFramebuffer(device, &fb_ci, nullptr, &rt_framebuffer), "rt framebuffer");
-
-    fprintf(stderr, "[nv2a_vk] Render target: %ux%u\n", rt_width, rt_height);
-    return rt_framebuffer != VK_NULL_HANDLE;
-}
-
-// ---------------------------------------------------------------------------
-// Per-Frame Operations
-// ---------------------------------------------------------------------------
-
-void Nv2aVkRenderer::set_dma_put(uint32_t put_addr) {
-    auto* ctl = mapped<PfifoControlBlock>(GpuBufferLayout::PFIFO_CTL_OFFSET);
-    ctl->dma_put = put_addr;
-    ctl->push_enabled = 1;
-}
-
-void Nv2aVkRenderer::set_pcrtc_start(uint32_t addr) {
-    auto* ctl = mapped<PfifoControlBlock>(GpuBufferLayout::PFIFO_CTL_OFFSET);
-    ctl->pcrtc_start = addr;
-}
-
-void Nv2aVkRenderer::dispatch_pushbuf_parse(VkCommandBuffer cmd) {
-    // Reset draw_count to 0 at the start of each frame so the compute shader
-    // can emit fresh draws via atomicAdd.
-    VkDeviceSize draw_count_offset = GpuBufferLayout::PFIFO_CTL_OFFSET
-                                   + offsetof(PfifoControlBlock, draw_count);
-    vkCmdFillBuffer(cmd, gpu_buffer, draw_count_offset, 4, 0);
-
-    // Barrier: transfer write → compute shader read/write
-    VkMemoryBarrier fill_barrier = {};
-    fill_barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    fill_barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    fill_barrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         0, 1, &fill_barrier, 0, nullptr, 0, nullptr);
-
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_layout,
-                            0, 1, &pushbuf_desc_set, 0, nullptr);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+    vkCmdDispatch(cmd, 1, 1, 1);   // serial: one invocation walks the push buffer
+    barrier_all(cmd);
 
-    // Push constants: max_dwords to process this frame
-    struct { uint32_t max_dwords; uint32_t frame_id; uint32_t pad[2]; } pc;
-    pc.max_dwords = 1048576;  // process up to 1M dwords (~4 MB) per dispatch
-    pc.frame_id = frame_id;
-    pc.pad[0] = pc.pad[1] = 0;
-    vkCmdPushConstants(cmd, pushbuf_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, &pc);
+    // Surface passes: a = mode, b = internal render scale (1 = native).
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
+    pc = { SURFACE_CLEAR, render_scale, 0, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
+    barrier_all(cmd);
 
-    // Single workgroup — the shader loops internally over the push buffer.
-    // This is intentional: NV2A push buffer processing is inherently serial.
-    vkCmdDispatch(cmd, 1, 1, 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
+    pc = { SURFACE_LOAD, render_scale, 0, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+    barrier_all(cmd);
 
-    // Memory barrier: compute writes → indirect draw reads + vertex fetch
-    VkMemoryBarrier barrier = {};
-    barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-    barrier.dstAccessMask = VK_ACCESS_INDIRECT_COMMAND_READ_BIT |
-                            VK_ACCESS_SHADER_READ_BIT;
-    vkCmdPipelineBarrier(cmd,
-                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
-                         VK_PIPELINE_STAGE_VERTEX_SHADER_BIT |
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                         0, 1, &barrier, 0, nullptr, 0, nullptr);
-}
-
-void Nv2aVkRenderer::execute_draws(VkCommandBuffer cmd) {
-    // GPU-driven indirect draws — draw_count is read from the PFIFO control
-    // block by the GPU at draw time, no CPU readback.
-    if (!draw_pipeline || !rt_framebuffer) return;
-
-    // Begin off-screen render pass.
-    VkClearValue clears[2] = {};
-    clears[0].color = {{0.0f, 0.0f, 0.0f, 1.0f}};
-    clears[1].depthStencil = {1.0f, 0};
-
-    VkRenderPassBeginInfo rp_begin = {};
-    rp_begin.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-    rp_begin.renderPass = rt_render_pass;
-    rp_begin.framebuffer = rt_framebuffer;
-    rp_begin.renderArea.extent = { rt_width, rt_height };
-    rp_begin.clearValueCount = 2;
-    rp_begin.pClearValues = clears;
-    vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
-
-    // Bind 3D draw pipeline + descriptor set.
+    VkRenderPassBeginInfo rp = {};
+    rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
+    rp.renderPass = rt_render_pass;
+    rp.framebuffer = rt_framebuffer;
+    rp.renderArea.extent = { rt_width, rt_height };
+    vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_layout,
-                            0, 1, &draw_desc_set, 0, nullptr);
-
-    VkViewport viewport = { 0, 0, (float)rt_width, (float)rt_height, 0, 1 };
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
+    // Render target size and internal render scale.
+    PushConstants dpc = { rt_width, rt_height, render_scale, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof dpc, &dpc);
+    VkViewport viewport = { 0, 0, float(rt_width), float(rt_height), 0, 1 };
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    // vkCmdDrawIndirectCount reads the count from the buffer at runtime.
-    // maxDrawCount caps it to prevent runaway draws.
-    VkDeviceSize cmd_offset   = GpuBufferLayout::DRAW_CMD_OFFSET;
-    VkDeviceSize count_offset = GpuBufferLayout::PFIFO_CTL_OFFSET
-                              + offsetof(PfifoControlBlock, draw_count);
-
-    vkCmdDrawIndirectCount(cmd,
-        gpu_buffer, cmd_offset,
-        gpu_buffer, count_offset,
-        1024,                     // maxDrawCount
-        sizeof(GpuDrawCommand));
-
+    vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
+                           state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
+                           GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     vkCmdEndRenderPass(cmd);
+    barrier_all(cmd);
+
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
+    pc = { SURFACE_STORE, render_scale, 0, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+    barrier_all(cmd);
 }
 
-void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkFramebuffer /*dst_fb*/,
-                              VkExtent2D extent) {
-    // Scanout: the fragment shader reads PCRTC_START, surface format/pitch
-    // directly from the GPU buffer (PFIFO control block + PGRAPH state).
-    // No CPU readback — only the viewport (host swapchain size) is set here.
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_layout,
-                            0, 1, &scanout_desc_set, 0, nullptr);
+void Nv2aVkRenderer::write_back_dirty() {
+    if (!ram_mirror || !guest_ram) return;
+    PfifoControlBlock* c = ctl();
+    if (c->dirty_count > PfifoControlBlock::MAX_DIRTY) {
+        // Overflow: everything (the guest did not run meanwhile).
+        memcpy(guest_ram, ram_mirror, ram_bytes);
+        return;
+    }
+    for (uint32_t i = 0; i < c->dirty_count; ++i) {
+        uint32_t start = c->dirty[i * 2], size = c->dirty[i * 2 + 1];
+        if (start >= ram_bytes) continue;
+        size = std::min(size, ram_bytes - start);
+        memcpy(guest_ram + start, ram_mirror + start, size);
+    }
+}
 
+void Nv2aVkRenderer::render(PusherRegs& regs) {
+    if (!device || !guest_ram) return;
+    PfifoControlBlock* c = ctl();
+    c->dma_put     = regs.dma_put;
+    c->dma_get     = regs.dma_get;
+    c->dma_base    = regs.dma_base & (ram_bytes - 1);
+    c->subroutine  = regs.subroutine;
+    c->ramht       = regs.ramht;
+    c->pramin_base = regs.pramin_base;
+    c->ram_size    = ram_bytes;
+    c->dirty_count = 0;
+    c->status      = regs.dma_put != regs.dma_get ? 1 : 0;
+    if (!c->status) return;
+
+    sync_ram_to_gpu();
+    ++frame_id;
+    static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e == '1'; }();
+
+    auto submit_and_wait = [&]() {
+        VkSubmitInfo si = {};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd_render;
+        vkResetFences(device, 1, &frame_fence);
+        vk_check(vkQueueSubmit(queue, 1, &si, frame_fence), "submit");
+        vkWaitForFences(device, 1, &frame_fence, VK_TRUE, UINT64_MAX);
+    };
+    VkCommandBufferBeginInfo bi = {};
+    bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+
+    if (!rt_initialized) {
+        // GENERAL layout for the render target's whole life.
+        vkResetCommandBuffer(cmd_render, 0);
+        vkBeginCommandBuffer(cmd_render, &bi);
+        VkImageMemoryBarrier ib = {};
+        ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        ib.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ib.newLayout = VK_IMAGE_LAYOUT_GENERAL;
+        ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        ib.image = rt_color;
+        ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        vkCmdPipelineBarrier(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1, &ib);
+        vkEndCommandBuffer(cmd_render);
+        submit_and_wait();
+        rt_initialized = true;
+    }
+
+    for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
+        vkResetCommandBuffer(cmd_render, 0);
+        vkBeginCommandBuffer(cmd_render, &bi);
+        barrier_all(cmd_render);   // host writes → GPU
+        for (uint32_t i = 0; i < ITERATIONS_PER_SUBMIT; ++i)
+            record_iteration(cmd_render);
+        vkEndCommandBuffer(cmd_render);
+        submit_and_wait();
+        if (trace)
+            fprintf(stderr, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
+                    submit, c->dma_get, c->partial_method, c->partial_count, c->status,
+                    c->stat_draws, c->stat_methods, c->stat_batches);
+    }
+
+    write_back_dirty();
+    regs.dma_get    = c->dma_get;
+    regs.subroutine = c->subroutine;
+    regs.ref        = c->ref;
+    regs.pgraph_ref = c->pgraph_ref;
+    regs.ref_valid        = (c->ref_seen & 1) != 0;
+    regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+}
+
+void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
+    if (!scanout_pipeline || !guest_ram) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
     VkViewport viewport = { 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
     VkRect2D scissor = { {0, 0}, extent };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-
-    // Fullscreen triangle (3 vertices, no vertex buffer).
-    // The shader reads all NV2A state from the bound storage buffer.
-    vkCmdDraw(cmd, 3, 1, 0, 0);
-}
-
-VkCommandBuffer Nv2aVkRenderer::record_frame(VkFramebuffer dst_fb, VkExtent2D extent) {
-    // Wait for previous frame
-    vkWaitForFences(device, 1, &frame_fence, VK_TRUE, UINT64_MAX);
-    vkResetFences(device, 1, &frame_fence);
-
-    ++frame_id;
-
-    // Record compute + render into a single command buffer
-    VkCommandBuffer cmd = cmd_render;
-    vkResetCommandBuffer(cmd, 0);
-
-    VkCommandBufferBeginInfo begin = {};
-    begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-    vkBeginCommandBuffer(cmd, &begin);
-
-    // Reset draw_count and update frame_id via GPU commands (no CPU mapped writes)
-    VkDeviceSize count_off = GpuBufferLayout::PFIFO_CTL_OFFSET
-                           + offsetof(PfifoControlBlock, draw_count);
-    VkDeviceSize fid_off   = GpuBufferLayout::PFIFO_CTL_OFFSET
-                           + offsetof(PfifoControlBlock, frame_id);
-    vkCmdFillBuffer(cmd, gpu_buffer, count_off, sizeof(uint32_t), 0);
-    vkCmdUpdateBuffer(cmd, gpu_buffer, fid_off, sizeof(uint32_t), &frame_id);
-
-    // Barrier: transfer writes → compute shader reads
-    VkMemoryBarrier xfer_bar = {};
-    xfer_bar.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-    xfer_bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-    xfer_bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1, &xfer_bar, 0, nullptr, 0, nullptr);
-
-    // Phase 1: parse push buffer (compute)
-    dispatch_pushbuf_parse(cmd);
-
-    // Phase 2: execute 3D draws (currently a no-op until full pipeline is ready)
-    execute_draws(cmd);
-
-    // Phase 3: scanout is done by the caller inside their render pass
-    // (the scanout() method is called separately within the presentation pass)
-
-    vkEndCommandBuffer(cmd);
-    return cmd;
+    vkCmdDraw(cmd, 3, 1, 0, 0);   // fullscreen triangle
 }
 
 } // namespace xbox

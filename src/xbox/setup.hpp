@@ -124,10 +124,9 @@ inline void hw_tick_callback(void* user) {
             }
         }
         // Sync DMA_GET back to committed memory so game reads see progress
-        // Use fifo_get (tick_fifo's progress) or gpu_shader_get, whichever is further
+        // (fifo_get: tick_fifo, the only consumer of the push buffer)
         uint32_t get_val = hw->nv2a.fifo_get_valid ? hw->nv2a.fifo_get
                          : hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
-        if (hw->nv2a.gpu_shader_get > get_val) get_val = hw->nv2a.gpu_shader_get;
         memcpy(nv2a_mem + 0x800044, &get_val, 4);
         // Also sync to PFIFO register space (game may read 0xFD003244 directly)
         memcpy(nv2a_mem + 0x002000 + pfifo::CACHE1_DMA_GET, &get_val, 4);

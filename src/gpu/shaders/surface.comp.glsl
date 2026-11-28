@@ -1,0 +1,141 @@
+// ---------------------------------------------------------------------------
+// surface.comp.glsl — colour surface load / store between guest RAM and the
+// render target (the surface format conversion point).
+//
+// mode 0 (load):  RAM surface → render target, before a batch's draws.
+// mode 1 (store): render target → RAM surface, after them; only inside the
+//                 surface clip rectangle (the NV2A clips there).
+// mode 2 (clear): the pending colour clear, in RAM (before the load).
+// One invocation per surface pixel; the batch's surface comes from the
+// control block (written by the parser), the dispatch size too.  With an
+// internal render scale s, surface pixel (x, y) covers the render target's
+// s × s block at (x·s, y·s); the store takes its top-left sample.
+// ---------------------------------------------------------------------------
+#version 450
+#extension GL_GOOGLE_include_directive : require
+#define NV2A_WRITABLE
+#include "nv2a_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 2, rgba8) uniform image2D rt;
+
+layout(push_constant) uniform PushConstants {
+    uint mode;     // 0 = load, 1 = store, 2 = clear
+    uint scale;    // internal render scale (1 = native)
+    uint pc_pad0, pc_pad1;
+};
+
+// Byte address of surface pixel (x, y): pitch-linear, or swizzled (bits of
+// x and y interleaved, x first, over the log2 dimensions in the format).
+uint pixel_address(uint base, uint pitch, uint format, uint x, uint y, uint bpp) {
+    if (((format >> 8) & 0xFu) != 2u)
+        return base + y * pitch + x * bpp;
+    uint lw = (format >> 16) & 0xFFu, lh = (format >> 24) & 0xFFu;
+    uint off = 0u, bit = 0u;
+    for (uint i = 0u; i < 12u; i++) {
+        if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
+        if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
+    }
+    return base + off * bpp;
+}
+
+void clear_pixel() {
+    uint x = gl_GlobalInvocationID.x + gpu.data[CTL_CLEAR + 7u];
+    uint y = gl_GlobalInvocationID.y + gpu.data[CTL_CLEAR + 8u];
+    if (x >= gpu.data[CTL_CLEAR + 9u] || y >= gpu.data[CTL_CLEAR + 10u]) return;
+    uint format = gpu.data[CTL_CLEAR + 6u];
+    uint fmt = format & 0xFu;
+    uint value = gpu.data[CTL_CLEAR + 11u];
+    uint flags = gpu.data[CTL_CLEAR + 12u];
+    uint bpp = fmt <= 3u ? 2u : 4u;
+    uint addr = pixel_address(gpu.data[CTL_CLEAR + 4u], gpu.data[CTL_CLEAR + 5u], format, x, y, bpp);
+    // CLEAR_SURFACE bits 4..7 = R, G, B, A.
+    uint mask = 0u;
+    if ((flags & 0x10u) != 0u) mask |= 0x00FF0000u;
+    if ((flags & 0x20u) != 0u) mask |= 0x0000FF00u;
+    if ((flags & 0x40u) != 0u) mask |= 0x000000FFu;
+    if ((flags & 0x80u) != 0u) mask |= 0xFF000000u;
+    if (bpp == 4u) {
+        uint old = ram_read32(addr);
+        ram_write32(addr, (old & ~mask) | (value & mask));
+        return;
+    }
+    // 16 bpp: the clear value is X8R8G8B8; per-channel masks on 5/6 bits.
+    uint v, m = 0u;
+    if (fmt == 3u) {
+        v = (((value >> 19) & 0x1Fu) << 11) | (((value >> 10) & 0x3Fu) << 5) | ((value >> 3) & 0x1Fu);
+        if ((mask & 0x00FF0000u) != 0u) m |= 0xF800u;
+        if ((mask & 0x0000FF00u) != 0u) m |= 0x07E0u;
+        if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
+    } else {
+        v = (((value >> 19) & 0x1Fu) << 10) | (((value >> 11) & 0x1Fu) << 5) | ((value >> 3) & 0x1Fu);
+        if ((mask & 0x00FF0000u) != 0u) m |= 0x7C00u;
+        if ((mask & 0x0000FF00u) != 0u) m |= 0x03E0u;
+        if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
+    }
+    uint word = (addr & ~3u) & ram_mask(), shift = (addr & 2u) * 8u;
+    atomicAnd(ram.d[word >> 2], ~(m << shift));
+    atomicOr(ram.d[word >> 2], (v & m) << shift);
+}
+
+void main() {
+    if (mode == 2u) { clear_pixel(); return; }
+    uint color  = gpu.data[CTL_BATCH_SURFACE + 0u];
+    uint pitch  = gpu.data[CTL_BATCH_SURFACE + 1u];
+    uint format = gpu.data[CTL_BATCH_SURFACE + 2u];
+    uint clip_x = gpu.data[CTL_BATCH_SURFACE + 3u];
+    uint clip_y = gpu.data[CTL_BATCH_SURFACE + 4u];
+    uint clip_w = gpu.data[CTL_BATCH_SURFACE + 5u];
+    uint clip_h = gpu.data[CTL_BATCH_SURFACE + 6u];
+    uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
+    if (x >= clip_x + clip_w || y >= clip_y + clip_h) return;
+    uint s = max(scale, 1u);
+    ivec2 rt_size = imageSize(rt);
+    if (int((x + 1u) * s) > rt_size.x || int((y + 1u) * s) > rt_size.y) return;
+
+    // SET_SURFACE_FORMAT colour: 1/2 = X1R5G5B5 (Z/O), 3 = R5G6B5,
+    // 4/5 = X8R8G8B8 (Z/O), 6/7 = X1A7R8G8B8 (Z/O), 8 = A8R8G8B8.
+    uint fmt = format & 0xFu;
+    uint bpp = fmt <= 3u ? 2u : 4u;
+    uint addr = pixel_address(color, pitch, format, x, y, bpp);
+    ivec2 p = ivec2(x * s, y * s);
+
+    if (mode == 0u) {
+        uvec4 c;   // 8-bit RGBA
+        if (bpp == 2u) {
+            uint v = ram_read16(addr);
+            if (fmt == 3u) c = uvec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u);
+            else           c = uvec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u);
+        } else {
+            uint v = ram_read32(addr);
+            uint a = v >> 24;
+            if (fmt == 4u || fmt == 5u) a = 255u;                    // X8: reads as one
+            else if (fmt == 6u || fmt == 7u) a = ((a & 0x7Fu) << 1) | ((a >> 6) & 1u); // A7
+            c = uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
+        }
+        vec4 f = vec4(c) / 255.0;
+        for (uint j = 0u; j < s; j++)
+            for (uint i = 0u; i < s; i++)
+                imageStore(rt, p + ivec2(i, j), f);
+        return;
+    }
+
+    if (x < clip_x || y < clip_y) return;
+    uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
+    if (bpp == 2u) {
+        uint v = fmt == 3u
+            ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
+            : ((fmt == 2u ? 1u : 0u) << 15) | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
+        uint word = addr & ~3u, shift = (addr & 2u) * 8u;
+        // Two invocations may share a dword: atomics keep both halves.
+        atomicAnd(ram.d[(word & ram_mask()) >> 2], ~(0xFFFFu << shift));
+        atomicOr(ram.d[(word & ram_mask()) >> 2], v << shift);
+    } else {
+        uint a = c.a;
+        if (fmt == 4u) a = 0u;                       // X8 written as zero
+        else if (fmt == 5u) a = 255u;                // X8 written as one
+        else if (fmt == 6u) a = c.a >> 1;            // X1A7: X = 0
+        else if (fmt == 7u) a = 0x80u | (c.a >> 1);  // X1A7: X = 1
+        ram_write32(addr, (a << 24) | (c.r << 16) | (c.g << 8) | c.b);
+    }
+}

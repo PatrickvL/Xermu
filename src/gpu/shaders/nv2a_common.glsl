@@ -1,0 +1,147 @@
+// ---------------------------------------------------------------------------
+// nv2a_common.glsl — layout shared by all NV2A shaders (mirrors
+// nv2a_vk_renderer.hpp): bindings, buffer offsets, control block fields and
+// RAM access.  Define NV2A_WRITABLE before including it in shaders that
+// write the buffers (compute); vertex/fragment shaders read only.
+// ---------------------------------------------------------------------------
+
+#ifdef NV2A_WRITABLE
+#define NV2A_ACCESS
+#else
+#define NV2A_ACCESS readonly
+#endif
+
+// Binding 0: renderer state (PGRAPH registers, control block, draws, VS).
+layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu;
+// Binding 1: guest RAM (64/128/256 MB; size in the control block).
+layout(set = 0, binding = 1) NV2A_ACCESS buffer RamBuffer { uint d[]; } ram;
+
+// State buffer layout, in dwords.
+const uint PGRAPH_DW      = 0;
+const uint CTL_DW         = 0x08000 / 4;
+const uint DRAW_CMD_DW    = 0x10000 / 4;
+const uint DRAW_STATE_DW  = 0x20000 / 4;
+const uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
+const uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
+const uint MAX_DRAWS      = 1024;
+const uint DRAW_STATE_DWORDS = 128;
+
+// Current vertex attribute values (SET_VERTEX_DATA*), 16 × vec4, kept by
+// the parser after the method registers.
+const uint CUR_ATTR_DW    = PGRAPH_DW + 2048;
+
+// Control block fields (PfifoControlBlock).
+const uint CTL_DMA_PUT        = CTL_DW + 0;
+const uint CTL_DMA_GET        = CTL_DW + 1;
+const uint CTL_DMA_BASE       = CTL_DW + 2;
+const uint CTL_RAMHT          = CTL_DW + 3;
+const uint CTL_PRAMIN_BASE    = CTL_DW + 4;
+const uint CTL_PCRTC_START    = CTL_DW + 5;
+const uint CTL_DISPLAY_WIDTH  = CTL_DW + 6;
+const uint CTL_DISPLAY_HEIGHT = CTL_DW + 7;
+const uint CTL_DISPLAY_PITCH  = CTL_DW + 8;
+const uint CTL_DISPLAY_BPP    = CTL_DW + 9;
+const uint CTL_SUBROUTINE     = CTL_DW + 10;
+const uint CTL_DRAW_COUNT     = CTL_DW + 11;
+const uint CTL_REF            = CTL_DW + 12;
+const uint CTL_SEM_CTX        = CTL_DW + 13;
+const uint CTL_SEM_OFFSET     = CTL_DW + 14;
+const uint CTL_NOTIFIER       = CTL_DW + 15;   // [8]
+const uint CTL_SUBCHAN_CLASS  = CTL_DW + 23;   // [8]
+const uint CTL_VS_PROGRAM_POS = CTL_DW + 31;
+const uint CTL_VS_CONST_POS   = CTL_DW + 32;
+const uint CTL_STATUS         = CTL_DW + 33;
+const uint CTL_BATCH_HAS_DRAWS= CTL_DW + 34;
+const uint CTL_BATCH_SURFACE  = CTL_DW + 35;   // [7]
+const uint CTL_DISPATCH       = CTL_DW + 42;   // [3]
+const uint CTL_PGRAPH_REF     = CTL_DW + 45;
+const uint CTL_STAT_METHODS   = CTL_DW + 46;
+const uint CTL_STAT_DRAWS     = CTL_DW + 47;
+const uint CTL_STAT_CLEARS    = CTL_DW + 48;
+const uint CTL_STAT_BATCHES   = CTL_DW + 49;
+const uint CTL_DIRTY_COUNT    = CTL_DW + 50;
+const uint CTL_PARTIAL_METHOD = CTL_DW + 51;
+const uint CTL_PARTIAL_COUNT  = CTL_DW + 52;
+const uint CTL_PENDING_FIRST  = CTL_DW + 53;
+const uint CTL_PENDING_COUNT  = CTL_DW + 54;
+const uint CTL_ERROR          = CTL_DW + 55;
+const uint CTL_REF_SEEN       = CTL_DW + 56;
+const uint CTL_RAM_SIZE       = CTL_DW + 57;
+const uint CTL_PENDING_KIND   = CTL_DW + 58;
+const uint CTL_PENDING_A32    = CTL_DW + 59;
+const uint CTL_PENDING_N32    = CTL_DW + 60;
+const uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
+const uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
+const uint MAX_DIRTY          = 1024;
+const uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
+
+// Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
+const uint DS_SURFACE_FORMAT  = 0;
+const uint DS_SURFACE_PITCH   = 1;
+const uint DS_COLOR_OFFSET    = 2;
+const uint DS_ZETA_OFFSET     = 3;
+const uint DS_COMBINER_CONTROL= 20;
+const uint DS_COLOR_ICW       = 21;
+const uint DS_COLOR_OCW       = 29;
+const uint DS_ALPHA_ICW       = 37;
+const uint DS_ALPHA_OCW       = 45;
+const uint DS_TEX_OFFSET      = 53;
+const uint DS_TEX_FORMAT      = 57;
+const uint DS_TEX_CONTROL0    = 61;
+const uint DS_TEX_FILTER      = 65;
+const uint DS_TEX_IMAGE_RECT  = 69;
+const uint DS_ATTR_FORMAT     = 73;
+const uint DS_STREAM_COUNT    = 89;
+const uint DS_PRIMITIVE       = 90;
+const uint DS_FACTOR0         = 91;
+const uint DS_FACTOR1         = 99;
+const uint DS_FOG_COLOR       = 107;
+const uint DS_SPEC_FOG_CW0    = 108;
+const uint DS_SPEC_FOG_CW1    = 109;
+const uint DS_ATTR_OFFSET     = 110;
+const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline
+const uint DS_FIRST           = 127;  // arrays: first vertex; indexed: 16-bit index
+                                      // address; inline: data address
+// Per-draw extension records (32 dwords each, see EXT_*).
+const uint DRAW_EXT_DW        = 0xC0000 / 4;
+const uint EXT_N16            = 0;    // indexed: 16-bit indices
+const uint EXT_A32            = 1;    // indexed: 32-bit index address
+const uint EXT_N32            = 2;    // indexed: 32-bit indices
+const uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
+const uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
+const uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
+const uint EXT_TRANSFORM_MODE = 13;   // SET_TRANSFORM_EXECUTION_MODE
+const uint EXT_PROGRAM_START  = 14;   // SET_TRANSFORM_PROGRAM_START
+
+uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
+uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * 32 + field]; }
+uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
+
+// ===================== RAM access ==========================================
+// Addresses wrap at the RAM size (a power of two), as the NV2A's do.
+
+uint ram_mask() { return gpu.data[CTL_RAM_SIZE] - 1u; }
+
+uint ram_read32(uint addr) {
+    return ram.d[(addr & ram_mask()) >> 2];
+}
+uint ram_read16(uint addr) {
+    uint a = addr & ram_mask();
+    return (ram.d[a >> 2] >> ((a & 2u) * 8u)) & 0xFFFFu;
+}
+uint ram_read8(uint addr) {
+    uint a = addr & ram_mask();
+    return (ram.d[a >> 2] >> ((a & 3u) * 8u)) & 0xFFu;
+}
+
+#ifdef NV2A_WRITABLE
+void ram_write32(uint addr, uint v) {
+    ram.d[(addr & ram_mask()) >> 2] = v;
+}
+#endif
+
+// Exact unorm conversions (bit replication), so that 5/6-bit channels
+// expand the way a DAC does: 0 → 0, max → 255.
+uint expand5(uint v) { return (v << 3) | (v >> 2); }
+uint expand6(uint v) { return (v << 2) | (v >> 4); }
+uint expand4(uint v) { return (v << 4) | v; }

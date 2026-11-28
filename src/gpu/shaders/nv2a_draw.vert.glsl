@@ -1,34 +1,30 @@
 // ---------------------------------------------------------------------------
-// nv2a_draw.vert.glsl — NV2A vertex shader interpreter (ubershader).
+// nv2a_draw.vert.glsl — NV2A vertex processing (ubershader).
 //
-// Pre-compiled interpreter that executes the NV2A vertex program stored in
-// the VS_PROGRAM region of the GPU buffer.  Fetches vertex attributes from
-// Xbox RAM using per-draw format descriptors.
-//
-// Based on the same interpreter approach as Cxbx-Reloaded's
-// CxbxVertexShaderInterpreter.hlsl, ported to GLSL.
+//   1. Maps the triangle-list vertex to its vertex in the NV2A primitive
+//      stream (strips, fans, quads, ... are drawn as lists), then to the
+//      vertex index (arrays, 16/32-bit indices or inline data read in place
+//      from the push buffer).
+//   2. Fetches the 16 attributes through fetch_attribute() — the single
+//      vertex decode point.
+//   3. Runs the vertex program (interpreter of the NV2A transform program
+//      encoding, as in xemu's vsh.c) or a fixed-function approximation
+//      (composite matrix, pass-through colours and texture coordinates; no
+//      lighting, texgen or texture matrices yet).
+//   4. Converts the screen-space position to clip space for the render
+//      target (internal render scale applied here).
 // ---------------------------------------------------------------------------
 #version 450
-#extension GL_ARB_shader_draw_parameters : enable
+#extension GL_GOOGLE_include_directive : require
+#include "nv2a_common.glsl"
 
-layout(set = 0, binding = 0) buffer readonly GpuBuffer {
-    uint data[];
-} gpu;
+layout(push_constant) uniform PushConstants {
+    uint rt_width;
+    uint rt_height;
+    uint scale;
+    uint pc_pad0;
+};
 
-// ===================== Layout constants ====================================
-const uint XBOX_RAM_DW     = 0;
-const uint PGRAPH_STATE_DW = (64 * 1024 * 1024) / 4;
-const uint PFIFO_CTL_DW    = PGRAPH_STATE_DW + (32 * 1024) / 4;
-const uint DRAW_CMD_DW     = PFIFO_CTL_DW + (32 * 1024) / 4;
-const uint DRAW_STATE_DW   = DRAW_CMD_DW + (64 * 1024) / 4;
-const uint VS_PROGRAM_DW   = DRAW_STATE_DW + (128 * 1024) / 4;
-const uint DRAW_STATE_DWORDS = 128;
-
-// VS program: 136 slots × 4 dwords = 544 dwords.
-// VS constants: 192 slots × 4 floats = 768 floats, stored after program.
-const uint VS_CONST_DW     = VS_PROGRAM_DW + 136 * 4;
-
-// ===================== Outputs =============================================
 layout(location = 0) out vec4 v_color0;   // oD0 (diffuse)
 layout(location = 1) out vec4 v_color1;   // oD1 (specular)
 layout(location = 2) out vec4 v_tex0;
@@ -38,322 +34,286 @@ layout(location = 5) out vec4 v_tex3;
 layout(location = 6) out vec4 v_fog;
 layout(location = 7) flat out uint v_draw_idx;
 
-// ===================== Helpers =============================================
+const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
+const uint NV097_SET_CLIP_MAX         = 0x0398;
 
-// Read PGRAPH register by method byte offset.
-uint pg_read(uint method_byte_offset) {
-    return gpu.data[PGRAPH_STATE_DW + method_byte_offset / 4];
+// ===================== Stream / index mapping ==============================
+
+uint stream_vertex(uint prim, uint lv) {
+    uint t = lv / 3u, k = lv % 3u;
+    switch (prim) {
+    case 6u:  return t + k;                              // TRIANGLE_STRIP
+    case 7u:
+    case 10u: return k == 0u ? 0u : t + k;               // TRIANGLE_FAN / POLYGON
+    case 8u: {                                           // QUADS: 0 1 2, 0 2 3
+        uint q = lv / 6u, r = lv % 6u;
+        uint o = r < 3u ? r : (r == 3u ? 0u : r - 2u);
+        return q * 4u + o;
+    }
+    case 9u: {                                           // QUAD_STRIP: 0 1 3, 0 3 2
+        uint q = lv / 6u, r = lv % 6u;
+        uint o = r == 0u ? 0u : r == 1u ? 1u : r == 2u ? 3u : r == 3u ? 0u : r == 4u ? 3u : 2u;
+        return q * 2u + o;
+    }
+    default:  return lv;                                 // TRIANGLES
+    }
 }
 
-// Read per-draw state snapshot field.
-uint draw_state(uint draw_idx, uint field_dw) {
-    return gpu.data[DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS + field_dw];
+// ===================== Vertex attribute decode =============================
+// The one place vertex data is decoded.  NV097_SET_VERTEX_DATA_ARRAY_FORMAT:
+// [3:0] type (0 = UB_D3D, 1 = S1, 2 = F, 4 = UB_OGL, 5 = S32K, 6 = CMP),
+// [7:4] components, [31:8] stride.  Absent attributes take the current
+// value (SET_VERTEX_DATA*).
+
+uint attr_bytes(uint fmt) {
+    uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
+    if (type == 0u || type == 4u || type == 6u) return 4u;
+    if (type == 1u || type == 5u) return comps * 2u;
+    return comps * 4u;
 }
 
-// Read float from uint bits.
-float as_float(uint bits) {
-    return uintBitsToFloat(bits);
+vec4 decode_attribute(uint fmt, uint addr) {
+    uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
+    vec4 r = vec4(0.0, 0.0, 0.0, 1.0);
+    if (type == 2u) {
+        for (uint c = 0u; c < min(comps, 4u); c++)
+            r[c] = uintBitsToFloat(ram_read32(addr + c * 4u));
+    } else if (type == 0u || type == 4u) {
+        uint d = ram_read32(addr);
+        vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0;
+        r = type == 0u ? b.zyxw : b;   // D3DCOLOR is BGRA in memory
+    } else if (type == 1u || type == 5u) {
+        for (uint c = 0u; c < min(comps, 4u); c++) {
+            int v = int(ram_read16(addr + c * 2u) << 16) >> 16;
+            r[c] = type == 1u ? max(float(v) / 32767.0, -1.0) : float(v);
+        }
+    } else if (type == 6u) {
+        // CMP: 11:11:10 signed normalized.
+        uint d = ram_read32(addr);
+        r.x = float(int(d << 21) >> 21) / 1023.0;
+        r.y = float(int(d << 10) >> 21) / 1023.0;
+        r.z = float(int(d) >> 22) / 511.0;
+    }
+    return r;
 }
 
-// ===================== Vertex attribute fetch ===============================
-// NV2A vertex attribute format:
-//   bits[3:0]  = type (0=UB_D3D, 1=S1, 2=F, 4=UB_OGL, 5=S32K, 6=CMP)
-//   bits[7:4]  = component count
-//   bits[31:8] = stride
-
-const uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT  = 0x1760;
-const uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET  = 0x1720;
-
-vec4 fetch_attribute(uint attr_idx, uint vertex_id) {
-    uint fmt_reg = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + attr_idx * 4);
-    uint offset  = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET + attr_idx * 4);
-
-    uint type    = fmt_reg & 0xF;
-    uint count   = (fmt_reg >> 4) & 0xF;
-    uint stride  = fmt_reg >> 8;
-
-    if (count == 0) return vec4(0.0, 0.0, 0.0, 1.0);
-
-    // Base address in Xbox RAM (byte offset).
-    uint base = offset + vertex_id * stride;
-
-    vec4 result = vec4(0.0, 0.0, 0.0, 1.0);
-
-    if (type == 2) {
-        // Float32
-        for (uint c = 0; c < min(count, 4u); c++) {
-            uint dw = gpu.data[XBOX_RAM_DW + (base + c * 4) / 4];
-            result[c] = as_float(dw);
-        }
-    }
-    else if (type == 0 || type == 4) {
-        // Unsigned byte (D3D: BGRA, OGL: RGBA), always 4 components.
-        uint dw = gpu.data[XBOX_RAM_DW + base / 4];
-        if (type == 0) {
-            // D3D byte order: BGRA
-            result.r = float((dw >> 16) & 0xFF) / 255.0;
-            result.g = float((dw >>  8) & 0xFF) / 255.0;
-            result.b = float((dw >>  0) & 0xFF) / 255.0;
-            result.a = float((dw >> 24) & 0xFF) / 255.0;
-        } else {
-            // OGL byte order: RGBA
-            result.r = float((dw >>  0) & 0xFF) / 255.0;
-            result.g = float((dw >>  8) & 0xFF) / 255.0;
-            result.b = float((dw >> 16) & 0xFF) / 255.0;
-            result.a = float((dw >> 24) & 0xFF) / 255.0;
-        }
-    }
-    else if (type == 1) {
-        // Signed 16-bit normalized (S1)
-        for (uint c = 0; c < min(count, 4u); c++) {
-            uint byte_off = base + c * 2;
-            uint dw = gpu.data[XBOX_RAM_DW + byte_off / 4];
-            uint shift = (byte_off & 2) * 8;
-            int s = int((dw >> shift) & 0xFFFF);
-            if (s >= 0x8000) s -= 0x10000;
-            result[c] = float(s) / 32767.0;
-        }
-    }
-    else if (type == 5) {
-        // Signed 16-bit scaled (S32K) — not normalized
-        for (uint c = 0; c < min(count, 4u); c++) {
-            uint byte_off = base + c * 2;
-            uint dw = gpu.data[XBOX_RAM_DW + byte_off / 4];
-            uint shift = (byte_off & 2) * 8;
-            int s = int((dw >> shift) & 0xFFFF);
-            if (s >= 0x8000) s -= 0x10000;
-            result[c] = float(s);
-        }
-    }
-
-    return result;
+vec4 current_attribute(uint i) {
+    uint b = CUR_ATTR_DW + i * 4u;
+    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
 
-// ===================== VS interpreter ======================================
-// NV2A vertex shader instructions: 4 dwords per slot.
-// dword[0] = ILU/MAC opcode + input/output masks
-// dword[1..3] = input/constant/swizzle encoding
-//
-// Registers: r[12] (temp), v[16] (input), o[16] (output), c[192] (constant),
-//            a0 (address register).
+vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr) {
+    uint fmt = ds(draw, DS_ATTR_FORMAT + i);
+    if (((fmt >> 4) & 0xFu) == 0u) return current_attribute(i);
+    if (kind == 2u) {
+        // Inline: enabled attributes packed in order, dword aligned.
+        uint stride = 0u, offset = 0u;
+        for (uint j = 0u; j < 16u; j++) {
+            uint f = ds(draw, DS_ATTR_FORMAT + j);
+            if (((f >> 4) & 0xFu) == 0u) continue;
+            uint bytes = (attr_bytes(f) + 3u) & ~3u;
+            if (j < i) offset += bytes;
+            stride += bytes;
+        }
+        return decode_attribute(fmt, inline_addr + vertex * stride + offset);
+    }
+    uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
+    return decode_attribute(fmt, base + vertex * (fmt >> 8));
+}
 
-// VS output register indices (NV2A conventions):
-const uint OREG_OPOS = 0;
-const uint OREG_OD0  = 3;
-const uint OREG_OD1  = 4;
-const uint OREG_OFOG = 5;
-const uint OREG_OPT  = 6;   // point size
-const uint OREG_OB0  = 7;   // back diffuse
-const uint OREG_OB1  = 8;   // back specular
-const uint OREG_OT0  = 9;
-const uint OREG_OT1  = 10;
-const uint OREG_OT2  = 11;
-const uint OREG_OT3  = 12;
+// ===================== Vertex program interpreter ==========================
 
-// MAC opcodes
-const uint MAC_NOP = 0;
-const uint MAC_MOV = 1;
-const uint MAC_MUL = 2;
-const uint MAC_ADD = 3;
-const uint MAC_MAD = 4;
-const uint MAC_DP3 = 5;
-const uint MAC_DPH = 6;
-const uint MAC_DP4 = 7;
-const uint MAC_DST = 8;
-const uint MAC_MIN = 9;
-const uint MAC_MAX = 10;
-const uint MAC_SLT = 11;
-const uint MAC_SGE = 12;
-const uint MAC_ARL = 13;
+vec4 r_regs[13];   // r0..r11, r12 = oPos alias
+vec4 o_regs[16];
+vec4 v_regs[16];
+int a0;
+uint g_draw;
 
-// ILU opcodes
-const uint ILU_NOP = 0;
-const uint ILU_MOV = 1;
-const uint ILU_RCP = 2;
-const uint ILU_RCC = 3;
-const uint ILU_RSQ = 4;
-const uint ILU_EXP = 5;
-const uint ILU_LOG = 6;
-const uint ILU_LIT = 7;
+uint fld(uvec4 w, uint word, uint bit, uint len) {
+    return (w[word] >> bit) & ((1u << len) - 1u);
+}
+
+vec4 const_reg(uint i) {
+    uint b = VS_CONST_DW + min(i, 191u) * 4u;
+    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+}
+
+// Operand: mux 1 = temp, 2 = input, 3 = constant.
+vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
+    vec4 x;
+    if (mux == 1u)      x = r_regs[min(r, 12u)];
+    else if (mux == 2u) x = v_regs[v];
+    else                x = const_reg(uint(max(int(c) + (rel ? a0 : 0), 0)));
+    x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
+    return neg != 0u ? -x : x;
+}
+
+void write_masked(inout vec4 dst, vec4 v, uint mask) {
+    if ((mask & 8u) != 0u) dst.x = v.x;
+    if ((mask & 4u) != 0u) dst.y = v.y;
+    if ((mask & 2u) != 0u) dst.z = v.z;
+    if ((mask & 1u) != 0u) dst.w = v.w;
+}
+
+void run_program(uint start) {
+    for (uint slot = start; slot < 136u; slot++) {
+        uint b = VS_PROGRAM_DW + slot * 4u;
+        uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
+        uint ilu = fld(w, 1u, 25u, 3u), mac = fld(w, 1u, 21u, 4u);
+        uint cidx = fld(w, 1u, 13u, 8u), vidx = fld(w, 1u, 9u, 4u);
+        bool rel = fld(w, 3u, 1u, 1u) != 0u;
+        uint a_swz = fld(w, 1u, 0u, 8u);
+        uint b_swz = fld(w, 2u, 17u, 8u);
+        uint c_swz = fld(w, 2u, 2u, 8u);
+        vec4 A = operand(fld(w, 2u, 26u, 2u), fld(w, 2u, 28u, 4u), vidx, cidx, rel, fld(w, 1u, 8u, 1u), a_swz);
+        vec4 B = operand(fld(w, 2u, 11u, 2u), fld(w, 2u, 13u, 4u), vidx, cidx, rel, fld(w, 2u, 25u, 1u), b_swz);
+        uint c_r = (fld(w, 2u, 0u, 2u) << 2) | fld(w, 3u, 30u, 2u);
+        vec4 C = operand(fld(w, 3u, 28u, 2u), c_r, vidx, cidx, rel, fld(w, 2u, 10u, 1u), c_swz);
+
+        vec4 m = vec4(0.0);
+        switch (mac) {
+        case 1u:  m = A; break;                                     // MOV
+        case 2u:  m = A * B; break;                                 // MUL
+        case 3u:  m = A + C; break;                                 // ADD
+        case 4u:  m = A * B + C; break;                             // MAD
+        case 5u:  m = vec4(dot(A.xyz, B.xyz)); break;               // DP3
+        case 6u:  m = vec4(dot(A.xyz, B.xyz) + B.w); break;         // DPH
+        case 7u:  m = vec4(dot(A, B)); break;                       // DP4
+        case 8u:  m = vec4(1.0, A.y * B.y, A.z, B.w); break;        // DST
+        case 9u:  m = min(A, B); break;                             // MIN
+        case 10u: m = max(A, B); break;                             // MAX
+        case 11u: m = vec4(lessThan(A, B)); break;                  // SLT
+        case 12u: m = vec4(greaterThanEqual(A, B)); break;          // SGE
+        case 13u: a0 = int(floor(A.x + 0.001)); break;              // ARL
+        default: break;
+        }
+        vec4 il = vec4(0.0);
+        switch (ilu) {
+        case 1u: il = C; break;                                     // MOV
+        case 2u: il = vec4(1.0 / C.x); break;                       // RCP
+        case 3u: {                                                  // RCC
+            float v = 1.0 / C.x;
+            float av = clamp(abs(v), 5.42101e-20, 1.884467e+19);
+            il = vec4(v < 0.0 ? -av : av);
+            break;
+        }
+        case 4u: il = vec4(inversesqrt(abs(C.x))); break;           // RSQ
+        case 5u: {                                                  // EXP
+            float f = floor(C.x);
+            il = vec4(exp2(f), C.x - f, exp2(C.x), 1.0);
+            break;
+        }
+        case 6u: {                                                  // LOG
+            float a = abs(C.x);
+            float e = a != 0.0 ? floor(log2(a)) : -1e30;
+            il = vec4(e, a != 0.0 ? a / exp2(e) : 1.0, a != 0.0 ? log2(a) : -1e30, 1.0);
+            break;
+        }
+        case 7u: {                                                  // LIT
+            float d = max(C.x, 0.0);
+            float p = clamp(C.w, -127.9961, 127.9961);
+            float s = C.x > 0.0 ? pow(max(C.y, 0.0), p) : 0.0;
+            il = vec4(1.0, d, s, 1.0);
+            break;
+        }
+        default: break;
+        }
+
+        uint mac_mask = fld(w, 3u, 24u, 4u), ilu_mask = fld(w, 3u, 16u, 4u);
+        uint out_r = fld(w, 3u, 20u, 4u);
+        bool mac_writes = mac != 0u && mac != 13u;
+        if (mac_writes && mac_mask != 0u && out_r < 12u)
+            write_masked(r_regs[out_r], m, mac_mask);
+        if (ilu != 0u && ilu_mask != 0u) {
+            // With both units writing temps, the ILU writes r1.
+            uint ir = (mac_writes && mac_mask != 0u) ? 1u : out_r;
+            if (ir < 12u) write_masked(r_regs[ir], il, ilu_mask);
+        }
+        uint o_mask = fld(w, 3u, 12u, 4u);
+        if (o_mask != 0u) {
+            vec4 val = fld(w, 3u, 2u, 1u) == 0u ? m : il;
+            uint addr = fld(w, 3u, 3u, 8u);
+            if (fld(w, 3u, 11u, 1u) != 0u) {
+                write_masked(o_regs[addr & 0xFu], val, o_mask);
+                if ((addr & 0xFu) == 0u) r_regs[12] = o_regs[0];
+            }
+            // (writes to constant memory, orb = 0, are not supported)
+        }
+        if (fld(w, 3u, 0u, 1u) != 0u) break;   // final
+    }
+}
 
 void main() {
-    uint draw_idx = gl_DrawIDARB;
-    uint vid = gl_VertexIndex;
+    uint draw = uint(gl_InstanceIndex);
+    g_draw = draw;
+    uint prim = ds(draw, DS_PRIMITIVE);
+    uint kind = ds(draw, DS_DRAW_KIND);
+    uint first = ds(draw, DS_FIRST);
+    uint s = stream_vertex(prim, uint(gl_VertexIndex));
 
-    // Fetch vertex input attributes.
-    vec4 v_regs[16];
-    for (uint i = 0; i < 16; i++)
-        v_regs[i] = fetch_attribute(i, vid);
+    uint vertex = s;
+    if (kind == 0u) {
+        vertex = first + s;
+    } else if (kind == 1u) {
+        uint n16 = dext(draw, EXT_N16);
+        vertex = s < n16 ? ram_read16(first + s * 2u)
+                         : ram_read32(dext(draw, EXT_A32) + (s - n16) * 4u);
+    }
+    for (uint i = 0u; i < 16u; i++)
+        v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
 
-    // Temp registers.
-    vec4 r_regs[12];
-    for (uint i = 0; i < 12; i++)
-        r_regs[i] = vec4(0.0);
+    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
+    for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);
+    o_regs[3] = vec4(1.0);   // oD0 default
+    a0 = 0;
 
-    // Output registers.
-    vec4 o_regs[16];
-    for (uint i = 0; i < 16; i++)
-        o_regs[i] = vec4(0.0);
-
-    // Constants.
-    vec4 c_regs[192];
-    for (uint i = 0; i < 192; i++) {
-        uint base = VS_CONST_DW + i * 4;
-        c_regs[i] = vec4(
-            as_float(gpu.data[base + 0]),
-            as_float(gpu.data[base + 1]),
-            as_float(gpu.data[base + 2]),
-            as_float(gpu.data[base + 3])
-        );
+    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    vec4 screen;   // xyz screen space, w = clip w
+    if (program) {
+        run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        screen = o_regs[0];
+    } else {
+        // Fixed function: composite matrix (world·view·projection·viewport),
+        // NV2A order out[j] = dot(v, M[j]).
+        vec4 h;
+        for (uint j = 0u; j < 4u; j++) {
+            uint b = PGRAPH_DW + NV097_SET_COMPOSITE_MATRIX / 4u + j * 4u;
+            vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                            uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+            h[j] = dot(v_regs[0], row);
+        }
+        float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
+        screen = vec4(h.xyz / w, h.w);
+        o_regs[3] = v_regs[3];   // diffuse
+        o_regs[4] = v_regs[4];   // specular
+        o_regs[5] = v_regs[5];   // fog
+        o_regs[9] = v_regs[9];   // texture coordinates
+        o_regs[10] = v_regs[10];
+        o_regs[11] = v_regs[11];
+        o_regs[12] = v_regs[12];
     }
 
-    int a0 = 0;  // address register
+    // Screen space → clip space of the render target (surface pixel x maps
+    // to render target pixel x·scale); undo the perspective divide so that
+    // interpolation stays perspective-correct.
+    float w = screen.w;
+    if (w == 0.0 || isinf(w) || isnan(w)) w = 1.0;
+    float zmax = uintBitsToFloat(pg_read(NV097_SET_CLIP_MAX));
+    if (!(zmax > 0.0)) zmax = 16777215.0;
+    float sc = float(max(scale, 1u));
+    vec3 ndc = vec3(2.0 * screen.x * sc / float(rt_width) - 1.0,
+                    2.0 * screen.y * sc / float(rt_height) - 1.0,
+                    clamp(screen.z / zmax, 0.0, 1.0));
+    gl_Position = vec4(ndc * w, w);
 
-    // Read program start slot from PGRAPH.
-    uint start_slot = 0;  // default: slot 0 (fixed function passthrough mode starts at 0)
-
-    // Execute instructions.
-    for (uint slot = start_slot; slot < 136; slot++) {
-        uint base = VS_PROGRAM_DW + slot * 4;
-        uint d0 = gpu.data[base + 0];
-        uint d1 = gpu.data[base + 1];
-        uint d2 = gpu.data[base + 2];
-        uint d3 = gpu.data[base + 3];
-
-        // Decode instruction fields (NV2A vertex shader encoding).
-        // d0: bits[24:21] = ILU opcode, bits[28:25] = MAC opcode
-        //     bit[0] = final instruction flag
-        uint ilu_op = (d0 >> 21) & 0xF;
-        uint mac_op = (d0 >> 25) & 0xF;
-        bool is_final = (d0 & 1) != 0;
-
-        // d1: input sources, swizzles, negation.
-        // Simplified decoding — full NV2A encoding has complex bit packing.
-        // For now: A = input A, B = input B, C = input C
-        // Each input: type (2 bits), index (4 bits), swizzle (8 bits), negate (1 bit)
-
-        // d2: bits[31:28] = MAC output write mask
-        //     bits[15:12] = ILU output write mask
-        //     bits[10:8]  = MAC output register index
-        //     bits[6:4]   = ILU output register index
-
-        // Input A source: d1 bits[31:24]
-        uint a_src_type = (d1 >> 30) & 0x3;  // 0=temp, 1=input, 2=const
-        uint a_src_idx  = (d1 >> 24) & 0xF;
-        // Input B source: d1 bits[23:16]
-        uint b_src_type = (d1 >> 22) & 0x3;
-        uint b_src_idx  = (d1 >> 16) & 0xF;
-        // Input C source: d1 bits[15:8]
-        uint c_src_type = (d1 >> 14) & 0x3;
-        uint c_src_idx  = (d1 >>  8) & 0xF;
-
-        // Resolve inputs.
-        vec4 A, B, C;
-        if (a_src_type == 0)      A = r_regs[min(a_src_idx, 11u)];
-        else if (a_src_type == 1) A = v_regs[a_src_idx];
-        else                      A = c_regs[min(a_src_idx + uint(max(a0, 0)), 191u)];
-
-        if (b_src_type == 0)      B = r_regs[min(b_src_idx, 11u)];
-        else if (b_src_type == 1) B = v_regs[b_src_idx];
-        else                      B = c_regs[min(b_src_idx + uint(max(a0, 0)), 191u)];
-
-        if (c_src_type == 0)      C = r_regs[min(c_src_idx, 11u)];
-        else if (c_src_type == 1) C = v_regs[c_src_idx];
-        else                      C = c_regs[min(c_src_idx + uint(max(a0, 0)), 191u)];
-
-        // MAC output register.
-        uint mac_dst = (d2 >> 8) & 0xF;
-        uint mac_mask = (d2 >> 28) & 0xF;
-
-        // ILU output register.
-        uint ilu_dst = (d2 >> 4) & 0xF;
-        uint ilu_mask = (d2 >> 12) & 0xF;
-
-        // Execute MAC operation.
-        vec4 mac_result = vec4(0.0);
-        switch (mac_op) {
-        case MAC_NOP: break;
-        case MAC_MOV: mac_result = A; break;
-        case MAC_MUL: mac_result = A * B; break;
-        case MAC_ADD: mac_result = A + C; break;
-        case MAC_MAD: mac_result = A * B + C; break;
-        case MAC_DP3: mac_result = vec4(dot(A.xyz, B.xyz)); break;
-        case MAC_DPH: mac_result = vec4(dot(A.xyz, B.xyz) + B.w); break;
-        case MAC_DP4: mac_result = vec4(dot(A, B)); break;
-        case MAC_DST: mac_result = vec4(1.0, A.y * B.y, A.z, B.w); break;
-        case MAC_MIN: mac_result = min(A, B); break;
-        case MAC_MAX: mac_result = max(A, B); break;
-        case MAC_SLT: mac_result = vec4(lessThan(A, B)); break;
-        case MAC_SGE: mac_result = vec4(greaterThanEqual(A, B)); break;
-        case MAC_ARL: a0 = int(floor(A.x)); break;
-        }
-
-        // Write MAC result to destination (temp or output register).
-        if (mac_op != MAC_NOP && mac_op != MAC_ARL && mac_mask != 0) {
-            bool mac_to_output = (d2 & 0x40000000u) != 0;
-            if (mac_to_output && mac_dst < 16) {
-                if ((mac_mask & 8) != 0) o_regs[mac_dst].x = mac_result.x;
-                if ((mac_mask & 4) != 0) o_regs[mac_dst].y = mac_result.y;
-                if ((mac_mask & 2) != 0) o_regs[mac_dst].z = mac_result.z;
-                if ((mac_mask & 1) != 0) o_regs[mac_dst].w = mac_result.w;
-            } else if (mac_dst < 12) {
-                if ((mac_mask & 8) != 0) r_regs[mac_dst].x = mac_result.x;
-                if ((mac_mask & 4) != 0) r_regs[mac_dst].y = mac_result.y;
-                if ((mac_mask & 2) != 0) r_regs[mac_dst].z = mac_result.z;
-                if ((mac_mask & 1) != 0) r_regs[mac_dst].w = mac_result.w;
-            }
-        }
-
-        // Execute ILU operation (uses C input).
-        vec4 ilu_result = vec4(0.0);
-        switch (ilu_op) {
-        case ILU_NOP: break;
-        case ILU_MOV: ilu_result = C; break;
-        case ILU_RCP: ilu_result = vec4(1.0 / C.x); break;
-        case ILU_RCC: {
-            float v = 1.0 / C.x;
-            v = clamp(v, 5.42101e-020, 1.884467e+019);
-            ilu_result = vec4(v);
-            break;
-        }
-        case ILU_RSQ: ilu_result = vec4(inversesqrt(abs(C.x))); break;
-        case ILU_EXP: ilu_result = vec4(exp2(C.x)); break;
-        case ILU_LOG: ilu_result = vec4(log2(abs(C.x))); break;
-        case ILU_LIT: {
-            float diffuse  = max(C.x, 0.0);
-            float specular = (C.x > 0.0) ? pow(max(C.y, 0.0), clamp(C.w, -128.0, 128.0)) : 0.0;
-            ilu_result = vec4(1.0, diffuse, specular, 1.0);
-            break;
-        }
-        }
-
-        // Write ILU result.
-        if (ilu_op != ILU_NOP && ilu_mask != 0) {
-            bool ilu_to_output = (d2 & 0x20000000u) != 0;
-            if (ilu_to_output && ilu_dst < 16) {
-                if ((ilu_mask & 8) != 0) o_regs[ilu_dst].x = ilu_result.x;
-                if ((ilu_mask & 4) != 0) o_regs[ilu_dst].y = ilu_result.y;
-                if ((ilu_mask & 2) != 0) o_regs[ilu_dst].z = ilu_result.z;
-                if ((ilu_mask & 1) != 0) o_regs[ilu_dst].w = ilu_result.w;
-            } else if (ilu_dst < 12) {
-                if ((ilu_mask & 8) != 0) r_regs[ilu_dst].x = ilu_result.x;
-                if ((ilu_mask & 4) != 0) r_regs[ilu_dst].y = ilu_result.y;
-                if ((ilu_mask & 2) != 0) r_regs[ilu_dst].z = ilu_result.z;
-                if ((ilu_mask & 1) != 0) r_regs[ilu_dst].w = ilu_result.w;
-            }
-        }
-
-        if (is_final) break;
-    }
-
-    // Map NV2A output registers to Vulkan outputs.
-    gl_Position = o_regs[OREG_OPOS];
-    v_color0    = o_regs[OREG_OD0];
-    v_color1    = o_regs[OREG_OD1];
-    v_fog       = o_regs[OREG_OFOG];
-    v_tex0      = o_regs[OREG_OT0];
-    v_tex1      = o_regs[OREG_OT1];
-    v_tex2      = o_regs[OREG_OT2];
-    v_tex3      = o_regs[OREG_OT3];
-    v_draw_idx  = uint(gl_InstanceIndex);
+    v_color0 = clamp(o_regs[3], 0.0, 1.0);
+    v_color1 = clamp(o_regs[4], 0.0, 1.0);
+    v_fog    = o_regs[5];
+    v_tex0   = o_regs[9];
+    v_tex1   = o_regs[10];
+    v_tex2   = o_regs[11];
+    v_tex3   = o_regs[12];
+    v_draw_idx = draw;
 }

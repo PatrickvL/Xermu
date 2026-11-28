@@ -3,37 +3,47 @@
 // nv2a_vk_renderer.hpp — GPU-driven NV2A renderer (Vulkan).
 //
 // Architecture:
-//   1. Xbox RAM resides in a single host-visible VkBuffer (BAR / staging).
-//   2. NV2A PGRAPH state lives in a device-local storage buffer, updated
-//      exclusively by a compute shader — the CPU never touches render state.
-//   3. A push buffer parser compute shader consumes NV2A DMA commands:
-//        • Reads [DMA_GET .. DMA_PUT] from Xbox RAM buffer.
-//        • Decodes method/data pairs and writes into the PGRAPH state buffer.
-//        • On draw triggers (BEGIN_END, DRAW_ARRAYS, CLEAR_SURFACE), emits
-//          entries into an indirect draw buffer + per-draw state snapshot.
-//        • Advances DMA_GET atomically.
-//   4. Draw execution uses vkCmdDrawIndirectCount, where:
-//        • The vertex shader fetches vertices from Xbox RAM using format
-//          descriptors in the per-draw state snapshot.
-//        • The fragment shader implements NV2A register combiners by reading
-//          combiner config from the per-draw state buffer.
-//   5. Pipeline state (blend/depth/stencil/cull) is interpreted in shaders
-//      or configured via Vulkan 1.3 extended dynamic state from constants —
-//      no CPU readback of GPU state.  Per-frame resets use vkCmdFillBuffer.
+//   1. Xbox RAM is a storage buffer.  Where the driver supports
+//      VK_EXT_external_memory_host it IS the emulator's guest RAM (imported
+//      host pointer, zero copy); otherwise it is a mirror that render()
+//      refreshes from guest RAM, and the ranges the GPU wrote (recorded by
+//      the GPU) are copied back afterwards.
+//   2. The PFIFO DMA pusher runs on the GPU: a compute shader is the only
+//      consumer of the push buffer.  It walks [DMA_GET, DMA_PUT) in RAM
+//      (jumps, calls, method headers), keeps the PGRAPH state, and performs
+//      the side effects the guest CPU waits on (SET_REFERENCE, NOTIFY,
+//      semaphore release).  While a renderer drives the pusher,
+//      Nv2aState::gpu_pusher keeps the CPU-side tick_fifo out of the way.
+//      The CPU only hands over DMA_PUT/DMA_GET and kicks work; it takes the
+//      pusher's registers (DMA_GET, REF) back afterwards.
+//   3. The parser stops at the end of a batch (a colour surface change or a
+//      clear after draws, or a full draw buffer) and writes indirect
+//      arguments for the rest of the iteration:
+//        • a compute pass performs a pending colour clear in RAM,
+//        • a compute pass loads the colour surface from RAM into the render
+//          target (the format conversion point; the render target is a
+//          separate image, so it can later be kept at a higher resolution),
+//        • vkCmdDrawIndirectCount executes the batch's draws: the vertex
+//          shader fetches vertices from RAM using the per-draw state
+//          snapshot, the fragment shader interprets the register combiners,
+//        • a compute pass stores the surface back into RAM.
+//      render() records a fixed number of such iterations per submission and
+//      submits again while the parser reports more work.
+//   4. Scanout reads the framebuffer at PCRTC_START from RAM, with the
+//      display mode the CPU side reports.
 //
-// Memory layout (single VkDeviceMemory, persistently mapped — Xbox RAM
-// is the emulator's physical memory, accessed directly via the mapping):
-//   [0x0000_0000 .. 0x0400_0000)  Xbox RAM (64 MB)
-//   [0x0400_0000 .. 0x0400_8000)  PGRAPH state buffer (32 KB)
-//   [0x0400_8000 .. 0x0401_0000)  PFIFO control buffer (DMA_GET/PUT, etc.)
-//   [0x0401_0000 .. 0x0402_0000)  Indirect draw buffer (draw commands)
-//   [0x0402_0000 .. 0x0404_0000)  Per-draw state snapshots (128 KB)
-//   [0x0404_0000 .. 0x0406_0000)  Vertex shader program + constants (128 KB)
-//
-// All offsets are relative to the base of the allocation.
+// State buffer layout (host-visible, persistently mapped):
+//   [0x00000 .. 0x08000)  PGRAPH state (method registers, by offset / 4)
+//   [0x08000 .. 0x10000)  Control block + dirty list
+//   [0x10000 .. 0x20000)  Indirect draw commands
+//   [0x20000 .. 0xA0000)  Per-draw state snapshots (1024 × 512 B)
+//   [0xA0000 .. 0xC0000)  Vertex program + constants
+//   [0xC0000 .. 0xE0000)  Per-draw extension records (1024 × 128 B)
+// All offsets are mirrored in the shaders.
 // ---------------------------------------------------------------------------
 
 #include <volk.h>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 
@@ -42,76 +52,117 @@ namespace xbox {
 // ============================= GPU Buffer Layout ===========================
 
 struct GpuBufferLayout {
-    static constexpr uint32_t XBOX_RAM_OFFSET      = 0;
-    static constexpr uint32_t XBOX_RAM_SIZE        = 64 * 1024 * 1024;
+    static constexpr uint32_t PGRAPH_STATE_OFFSET  = 0;
+    static constexpr uint32_t PGRAPH_STATE_SIZE    = 32 * 1024;
 
-    static constexpr uint32_t PGRAPH_STATE_OFFSET  = XBOX_RAM_SIZE;
-    static constexpr uint32_t PGRAPH_STATE_SIZE    = 32 * 1024;   // 2048 uint32 regs + padding
+    static constexpr uint32_t CTL_OFFSET           = PGRAPH_STATE_OFFSET + PGRAPH_STATE_SIZE;
+    static constexpr uint32_t CTL_SIZE             = 32 * 1024;
 
-    static constexpr uint32_t PFIFO_CTL_OFFSET     = PGRAPH_STATE_OFFSET + PGRAPH_STATE_SIZE;
-    static constexpr uint32_t PFIFO_CTL_SIZE       = 32 * 1024;
-
-    static constexpr uint32_t DRAW_CMD_OFFSET      = PFIFO_CTL_OFFSET + PFIFO_CTL_SIZE;
-    static constexpr uint32_t DRAW_CMD_SIZE        = 64 * 1024;    // up to 1024 draws/frame
+    static constexpr uint32_t DRAW_CMD_OFFSET      = CTL_OFFSET + CTL_SIZE;
+    static constexpr uint32_t DRAW_CMD_SIZE        = 64 * 1024;    // 1024 × 16 B
 
     static constexpr uint32_t DRAW_STATE_OFFSET    = DRAW_CMD_OFFSET + DRAW_CMD_SIZE;
-    static constexpr uint32_t DRAW_STATE_SIZE      = 128 * 1024;
+    static constexpr uint32_t DRAW_STATE_SIZE      = 512 * 1024;   // 1024 × 512 B
 
     static constexpr uint32_t VS_PROGRAM_OFFSET    = DRAW_STATE_OFFSET + DRAW_STATE_SIZE;
-    static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots × 16B + constants
+    static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants
 
-    static constexpr uint32_t TOTAL_SIZE           = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
+    static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
+    static constexpr uint32_t DRAW_EXT_SIZE        = 128 * 1024;   // 1024 × 128 B
+
+    static constexpr uint32_t TOTAL_SIZE           = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
+
+    static constexpr uint32_t MAX_DRAWS            = 1024;
 };
+// Mirrored in nv2a_common.glsl.
+static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
+              GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
+              GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000, "layout is mirrored in the shaders");
 
-// ============================= PFIFO Control Block =========================
-// Written by CPU (DMA_PUT), read/written by compute shader (DMA_GET, flags).
+// ============================= Control Block ===============================
+// Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
+// "CPU → GPU" fields are written before each render; the others belong to
+// the GPU pusher and persist across submissions.
 
 struct PfifoControlBlock {
-    uint32_t dma_put;            // written by CPU when guest writes CACHE1_DMA_PUT
-    uint32_t dma_get;            // read/written by compute shader
-    uint32_t push_enabled;       // 1 = DMA push active
-    uint32_t draw_count;         // atomic counter: draws emitted this frame
-    uint32_t frame_id;           // incremented per frame via vkCmdUpdateBuffer
-    uint32_t flags;              // bit 0 = flush requested
-    uint32_t subroutine_return;  // CALL/RETURN stack (single level)
-    uint32_t subroutine_active;
-    uint32_t pcrtc_start;        // written by CPU on guest PCRTC_START MMIO write
-    uint32_t dma_base;           // DMA context physical base address
-    uint32_t display_width;      // scanout display width  (from PRAMDAC/mode, 0 = 640)
-    uint32_t display_height;     // scanout display height (from PRAMDAC/mode, 0 = 480)
-    uint32_t display_pitch;      // scanout pitch in bytes (from PCRTC_CONFIG,  0 = width*4)
-    uint32_t display_bpp;        // bytes per pixel (0/4 = X8R8G8B8, 2 = R5G6B5)
-    uint32_t pad[2];             // pad to 64 bytes
+    // CPU → GPU
+    uint32_t dma_put;            // 0  CACHE1_DMA_PUT
+    uint32_t dma_get;            // 1  CACHE1_DMA_GET (the GPU advances it)
+    uint32_t dma_base;           // 2  push buffer DMA object base (RAM offset)
+    uint32_t ramht;              // 3  PFIFO_RAMHT
+    uint32_t pramin_base;        // 4  instance memory base in RAM
+    uint32_t pcrtc_start;        // 5  scanout address (RAM offset)
+    uint32_t display_width;      // 6  (0 = 640)
+    uint32_t display_height;     // 7  (0 = 480)
+    uint32_t display_pitch;      // 8  bytes (0 = width * bpp)
+    uint32_t display_bpp;        // 9  bytes per pixel (4 = X8R8G8B8, 2 = R5G6B5)
+    uint32_t subroutine;         // 10 CACHE1_DMA_SUBROUTINE (the GPU updates it)
+    // GPU pusher state
+    uint32_t draw_count;         // 11 draws emitted in the current batch
+    uint32_t ref;                // 12 CACHE1_REF (SET_REFERENCE)
+    uint32_t semaphore_ctx;      // 13
+    uint32_t semaphore_offset;   // 14
+    uint32_t notifier_ctx[8];    // 15..22
+    uint32_t subchan_class[8];   // 23..30 class bound to each subchannel
+    uint32_t vs_program_pos;     // 31 vertex program upload position
+    uint32_t vs_const_pos;       // 32 vertex constant upload position
+    uint32_t status;             // 33 0 = idle (GET == PUT), 1 = more to do
+    uint32_t batch_has_draws;    // 34
+    uint32_t batch_surface[7];   // 35..41 colour offset, pitch, format, clip x/y/w/h
+    uint32_t dispatch[3];        // 42..44 surface load/store dispatch (x, y, z)
+    uint32_t pgraph_ref;         // 45 last semaphore release value (PGRAPH 0xB10)
+    uint32_t stat_methods;       // 46 method dwords processed (cumulative)
+    uint32_t stat_draws;         // 47 draws emitted (cumulative)
+    uint32_t stat_clears;        // 48 CLEAR_SURFACE (cumulative)
+    uint32_t stat_batches;       // 49 batches with draws (cumulative)
+    uint32_t dirty_count;        // 50 entries in dirty[] (> MAX_DIRTY: overflow)
+    uint32_t partial_method;     // 51 resume state inside a method command:
+    uint32_t partial_count;      // 52   method header, data dwords left
+    uint32_t pending_first;      // 53 DRAW_ARRAYS being merged (first vertex,
+    uint32_t pending_count;      // 54   count; 0 = none)
+    uint32_t error;              // 55 parse errors (cumulative)
+    uint32_t ref_seen;           // 56 nonzero once SET_REFERENCE / a release ran
+    uint32_t ram_size;           // 57 guest RAM bytes (64/128/256 MB; CPU → GPU)
+    uint32_t pending_kind;       // 58 pending draw kind (~0 = none)
+    uint32_t pending_a32;        // 59 pending 32-bit index address
+    uint32_t pending_n32;        // 60   and count
+    uint32_t display_format;     // 61 0 = X8R8G8B8, 1 = R5G6B5, 2 = X1R5G5B5 (CPU → GPU)
+    uint32_t reserved[2];        // 62..63
+    // RAM written by the GPU in this render: { offset, size } pairs, for the
+    // copy-back when RAM is a mirror.
+    static constexpr uint32_t MAX_DIRTY = 1024;
+    uint32_t dirty[MAX_DIRTY * 2];  // 64..
+    // Pending colour clear for the clear pass (written by the parser):
+    // pending, dispatch x/y/z, surface offset, pitch, format, rectangle
+    // x0/y0/x1/y1 (exclusive end), clear value, CLEAR_SURFACE flags.
+    uint32_t clear[16];             // 2112..
 };
+static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, dirty) == 64 * 4, "mirrored in the shaders");
+static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
-// Written by the compute shader, consumed by vkCmdDrawIndirectCount.
 
 struct GpuDrawCommand {
     // VkDrawIndirectCommand fields:
-    uint32_t vertex_count;
+    uint32_t vertex_count;       // triangle-list vertices (see primitive_mode)
     uint32_t instance_count;
-    uint32_t first_vertex;
-    uint32_t first_instance;     // encodes draw index for per-draw state lookup
+    uint32_t first_vertex;       // first vertex of the NV2A stream
+    uint32_t first_instance;     // = draw index, for the per-draw snapshot
 };
 
 // ============================= Per-Draw State Snapshot =====================
-// Captured by the compute shader at each draw trigger.  Read by vertex/
-// fragment shaders to configure transforms, textures, and combiners.
+// Captured by the parser at each draw.  Read by the vertex/fragment shaders.
 
 struct alignas(16) DrawStateSnapshot {
-    // Surface
-    uint32_t surface_format;     // SET_SURFACE_FORMAT register
+    uint32_t surface_format;          // 0
     uint32_t surface_pitch;
     uint32_t color_offset;
     uint32_t zeta_offset;
-
-    // Viewport (floats)
-    float    viewport_offset[4];
-    float    viewport_scale[4];
-
-    // Blend/depth/stencil (raw register values — decoded by fragment shader)
-    uint32_t blend_enable;
+    float    viewport_offset[4];      // 4
+    float    viewport_scale[4];       // 8
+    uint32_t blend_enable;            // 12
     uint32_t blend_sfactor;
     uint32_t blend_dfactor;
     uint32_t blend_equation;
@@ -119,32 +170,29 @@ struct alignas(16) DrawStateSnapshot {
     uint32_t depth_func;
     uint32_t depth_mask;
     uint32_t color_mask;
-
-    // Combiner control
-    uint32_t combiner_control;
-    uint32_t combiner_color_icw[8];
-    uint32_t combiner_color_ocw[8];
-    uint32_t combiner_alpha_icw[8];
-    uint32_t combiner_alpha_ocw[8];
-
-    // Texture state (4 stages)
-    uint32_t tex_offset[4];
-    uint32_t tex_format[4];
-    uint32_t tex_control0[4];
-    uint32_t tex_filter[4];
-    uint32_t tex_image_rect[4];
-
-    // Vertex format (inline vertex array attributes)
-    uint32_t vertex_attr_format[16];  // NV2A vertex attribute format descriptors
-    uint32_t vertex_data_offset;      // offset into Xbox RAM for vertex data
-
-    // Primitive type (from BEGIN_END)
-    uint32_t primitive_mode;
-
-    // Padding to 256 bytes
-    uint32_t _pad[3];
+    uint32_t combiner_control;        // 20
+    uint32_t combiner_color_icw[8];   // 21
+    uint32_t combiner_color_ocw[8];   // 29
+    uint32_t combiner_alpha_icw[8];   // 37
+    uint32_t combiner_alpha_ocw[8];   // 45
+    uint32_t tex_offset[4];           // 53
+    uint32_t tex_format[4];           // 57
+    uint32_t tex_control0[4];         // 61
+    uint32_t tex_filter[4];           // 65
+    uint32_t tex_image_rect[4];       // 69
+    uint32_t vertex_attr_format[16];  // 73
+    uint32_t stream_vertex_count;     // 89 vertices in the NV2A primitive stream
+    uint32_t primitive_mode;          // 90 BEGIN_END
+    uint32_t combiner_factor0[8];     // 91
+    uint32_t combiner_factor1[8];     // 99
+    uint32_t fog_color;               // 107
+    uint32_t combiner_spec_fog_cw0;   // 108
+    uint32_t combiner_spec_fog_cw1;   // 109
+    uint32_t vertex_attr_offset[16];  // 110
+    uint32_t draw_kind;               // 126 0 = arrays, 1 = indexed, 2 = inline
+    uint32_t first;                   // 127 first vertex / index or data address
 };
-static_assert(sizeof(DrawStateSnapshot) <= 512, "DrawStateSnapshot must fit in 512B");
+static_assert(sizeof(DrawStateSnapshot) == 512, "mirrored in the shaders (128 dwords)");
 
 // ============================= Renderer ====================================
 
@@ -152,172 +200,122 @@ struct Nv2aVkRenderer {
     // --- Vulkan handles (externally owned device/queue) ---
     VkDevice         device         = VK_NULL_HANDLE;
     VkPhysicalDevice physical       = VK_NULL_HANDLE;
-    VkQueue          compute_queue  = VK_NULL_HANDLE;
-    VkQueue          graphics_queue = VK_NULL_HANDLE;
-    uint32_t         compute_qf     = 0;
-    uint32_t         graphics_qf    = 0;
+    VkQueue          queue          = VK_NULL_HANDLE;  // graphics + compute
+    uint32_t         queue_family   = 0;
 
-    // --- Main GPU allocation ---
-    VkDeviceMemory   gpu_memory     = VK_NULL_HANDLE;
-    VkBuffer         gpu_buffer     = VK_NULL_HANDLE;  // entire allocation as storage buffer
-    void*            mapped_ptr     = nullptr;         // persistently mapped (BAR)
-    VkDeviceAddress  gpu_buffer_addr = 0;              // buffer device address
+    // --- Buffers ---
+    VkBuffer         state_buffer   = VK_NULL_HANDLE;
+    VkDeviceMemory   state_memory   = VK_NULL_HANDLE;
+    void*            state_ptr      = nullptr;         // persistently mapped
+    VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
+    VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
+    uint8_t*         ram_mirror     = nullptr;         // mapped mirror (copy mode)
+    uint8_t*         guest_ram      = nullptr;         // attached emulator RAM
+    uint32_t         ram_bytes      = 0;               // guest RAM size (power of two)
+    bool             ram_imported   = false;           // ram_buffer aliases guest_ram
+    bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
 
-    // --- Push buffer parser compute pipeline ---
-    VkShaderModule       pushbuf_shader   = VK_NULL_HANDLE;
-    VkPipelineLayout     pushbuf_layout   = VK_NULL_HANDLE;
-    VkPipeline           pushbuf_pipeline = VK_NULL_HANDLE;
-    VkDescriptorSetLayout pushbuf_dsl     = VK_NULL_HANDLE;
-    VkDescriptorPool     pushbuf_desc_pool = VK_NULL_HANDLE;
-    VkDescriptorSet      pushbuf_desc_set = VK_NULL_HANDLE;
-
-    // --- Scanout (framebuffer blit to swapchain) ---
-    VkShaderModule   scanout_vert     = VK_NULL_HANDLE;
-    VkShaderModule   scanout_frag     = VK_NULL_HANDLE;
-    VkPipelineLayout scanout_layout   = VK_NULL_HANDLE;
-    VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
-    VkDescriptorSetLayout scanout_dsl = VK_NULL_HANDLE;
-    VkDescriptorPool scanout_desc_pool = VK_NULL_HANDLE;
-    VkDescriptorSet  scanout_desc_set = VK_NULL_HANDLE;
-
-    // --- 3D rendering pipeline (vertex fetch + register combiners) ---
-    VkShaderModule   draw_vert        = VK_NULL_HANDLE;
-    VkShaderModule   draw_frag        = VK_NULL_HANDLE;
-    VkPipelineLayout draw_layout      = VK_NULL_HANDLE;
+    // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = render target) ---
+    VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
+    VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
+    VkDescriptorSet  desc_set       = VK_NULL_HANDLE;
+    VkPipelineLayout layout         = VK_NULL_HANDLE;  // push constants: 16 B, all stages
+    VkPipeline       pushbuf_pipeline = VK_NULL_HANDLE;
+    VkPipeline       surface_pipeline = VK_NULL_HANDLE; // surface load (compute)
+    VkPipeline       surface_store_pipeline = VK_NULL_HANDLE; // same shader, store
+    VkPipeline       surface_clear_pipeline = VK_NULL_HANDLE; // same shader, clear
     VkPipeline       draw_pipeline    = VK_NULL_HANDLE;
-    VkDescriptorSetLayout draw_dsl    = VK_NULL_HANDLE;
-    VkDescriptorPool draw_desc_pool   = VK_NULL_HANDLE;
-    VkDescriptorSet  draw_desc_set    = VK_NULL_HANDLE;
+    VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
-    // --- Render target (off-screen, NV2A resolution) ---
+    // --- Render target (2048², covers any NV2A surface) ---
     VkImage          rt_color         = VK_NULL_HANDLE;
     VkDeviceMemory   rt_color_mem     = VK_NULL_HANDLE;
     VkImageView      rt_color_view    = VK_NULL_HANDLE;
-    VkImage          rt_depth         = VK_NULL_HANDLE;
-    VkDeviceMemory   rt_depth_mem     = VK_NULL_HANDLE;
-    VkImageView      rt_depth_view    = VK_NULL_HANDLE;
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
-    uint32_t         rt_width         = 640;
-    uint32_t         rt_height        = 480;
+    uint32_t         rt_width         = 2048;
+    uint32_t         rt_height        = 2048;
+    bool             rt_initialized   = false;
+    // Internal render scale: render-target pixels per surface pixel.  1 =
+    // native (exact); larger values are for future upscaling (surfaces up
+    // to rt_width / render_scale wide).  Set before the first render().
+    uint32_t         render_scale     = 1;
 
-    // --- Command buffers ---
+    // --- Submission ---
     VkCommandPool    cmd_pool         = VK_NULL_HANDLE;
-    VkCommandBuffer  cmd_compute      = VK_NULL_HANDLE;  // push buffer parse
-    VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;  // 3D draws + scanout
-
-    // --- Synchronization ---
-    VkSemaphore      compute_done     = VK_NULL_HANDLE;
+    VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;
     VkFence          frame_fence      = VK_NULL_HANDLE;
-
-    // --- Frame state ---
     uint32_t         frame_id         = 0;
-    bool             gpu_get_initialized = false;  // true once we've seeded GPU's DMA_GET
+
+    // Pusher iterations (parse → load → draw → store) per submission, and
+    // submissions per render() before giving up for this call.
+    static constexpr uint32_t ITERATIONS_PER_SUBMIT = 8;
+    static constexpr uint32_t MAX_SUBMITS           = 64;
+
+    static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
 
     // ----- Lifecycle -----
 
-    // Initialize: allocate GPU memory, create pipelines, etc.
-    // After init(), xbox_ram() returns a pointer the emulator uses directly as
-    // Xbox physical memory — no separate upload step.
-    bool init(VkDevice dev, VkPhysicalDevice phys,
-              VkQueue compute_q, uint32_t compute_family,
-              VkQueue graphics_q, uint32_t graphics_family,
-              VkRenderPass present_pass, VkFormat present_format);
-
+    // `present_pass` is the render pass scanout() is recorded in (swapchain
+    // pass, or an off-screen one for headless capture).  The device needs
+    // Vulkan 1.2 drawIndirectCount.  Pass host_memory = true if the device
+    // was created with DEVICE_EXTENSION_HOST_MEMORY (guest RAM import).
+    bool init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
+              VkRenderPass present_pass, bool host_memory);
     void destroy();
+
+    // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128
+    // or 256 MB): imported when the driver allows, else mirrored.  Call again after re-creating the emulator.
+    bool attach_guest_ram(uint8_t* ram, uint32_t size);
 
     // ----- Per-frame -----
 
-    // Sync executor RAM into the GPU buffer's XBOX_RAM region.
-    // Must be called before dispatch_pushbuf_parse each frame.
-    void sync_ram(const uint8_t* src_ram, uint32_t size) {
-        uint32_t copy_size = (size < GpuBufferLayout::XBOX_RAM_SIZE) ? size : GpuBufferLayout::XBOX_RAM_SIZE;
-        memcpy(mapped_ptr, src_ram, copy_size);
-    }
+    // The PFIFO pusher registers handed to / taken back from the GPU.
+    struct PusherRegs {
+        uint32_t dma_put = 0, dma_get = 0, dma_base = 0, subroutine = 0;
+        uint32_t ramht = 0, pramin_base = 0;
+        // Out:
+        uint32_t ref = 0, pgraph_ref = 0;
+        bool     ref_valid = false;         // the parser has seen SET_REFERENCE
+        bool     pgraph_ref_valid = false;  //   / a semaphore release
+    };
 
-    // Sync PFIFO control block from NV2A state (DMA_PUT/push enable/pcrtc).
-    // The GPU compute shader maintains its own DMA_GET independently.
-    // We seed it once using the initial GET captured at DMA_PUSH enable time.
-    void sync_pfifo(uint32_t dma_put, uint32_t dma_get, uint32_t push_enabled,
-                    uint32_t pcrtc_start, uint32_t dma_base = 0,
-                    uint32_t disp_w = 0, uint32_t disp_h = 0,
-                    uint32_t disp_pitch = 0, uint32_t disp_bpp = 0,
-                    uint32_t initial_get = 0, bool initial_get_valid = false) {
-        auto* ctl = mapped<PfifoControlBlock>(GpuBufferLayout::PFIFO_CTL_OFFSET);
-        ctl->dma_put = dma_put;
-        // Seed GPU's DMA_GET once — set to CPU's current GET (from RAMFC).
-        // If GET==PUT, there's nothing to process initially (initial commands
-        // were "consumed" before emulation started). The game's render loop
-        // will submit new commands that we'll catch on subsequent frames.
-        if (!gpu_get_initialized && push_enabled && initial_get_valid) {
-            ctl->dma_get = initial_get;
-            gpu_get_initialized = true;
-        }
-        ctl->push_enabled = push_enabled;
-        // Only set pcrtc_start from CPU if GPU hasn't set it via push buffer.
-        if (pcrtc_start != 0 || ctl->pcrtc_start == 0)
-            ctl->pcrtc_start = pcrtc_start;
-        ctl->dma_base = dma_base;
-        ctl->display_width  = disp_w;
-        ctl->display_height = disp_h;
-        // Only set pitch/bpp from CPU if GPU hasn't set them via push buffer.
-        if (disp_pitch != 0 || ctl->display_pitch == 0)
-            ctl->display_pitch  = disp_pitch;
-        if (disp_bpp != 0 || ctl->display_bpp == 0)
-            ctl->display_bpp    = disp_bpp;
-    }
+    // Run the GPU pusher over [dma_get, dma_put) and everything it draws.
+    // Blocking.  Updates regs.dma_get / subroutine / ref.
+    void render(PusherRegs& regs);
 
-    // Sync CPU-side PGRAPH register state into the GPU buffer so shaders can read it.
-    void sync_pgraph(const uint32_t* regs, uint32_t count) {
-        uint32_t copy_count = (count < 2048) ? count : 2048;
-        memcpy(mapped<uint32_t>(GpuBufferLayout::PGRAPH_STATE_OFFSET),
-               regs, copy_count * sizeof(uint32_t));
-    }
+    // Display mode for scanout: framebuffer address (RAM offset), size,
+    // pitch in bytes and pixel format.
+    enum class DisplayFormat : uint32_t { X8R8G8B8 = 0, R5G6B5 = 1, X1R5G5B5 = 2 };
+    void set_display(uint32_t start, uint32_t width, uint32_t height,
+                     uint32_t pitch, DisplayFormat format);
 
-    // Called by the CPU when the guest writes CACHE1_DMA_PUT.
-    // Updates the PFIFO control block in mapped GPU memory.
-    void set_dma_put(uint32_t put_addr);
+    // Copy mode only: refresh the RAM mirror from guest RAM (no-op when
+    // imported).  Call before scanout() when the guest may have drawn with
+    // the CPU.
+    void sync_ram_to_gpu();
 
-    // Dispatch the push buffer parser compute shader.
-    // This processes [DMA_GET..DMA_PUT], updates PGRAPH state, emits draws.
-    void dispatch_pushbuf_parse(VkCommandBuffer cmd);
+    // Record the scanout into `cmd`, inside the present pass given to
+    // init(): framebuffer at PCRTC_START → full viewport, nearest
+    // sampling (1:1 when the viewport is the display size).
+    void scanout(VkCommandBuffer cmd, VkExtent2D extent);
 
-    // Execute the emitted draw commands using state from the GPU buffers.
-    // Renders to the off-screen render target.
-    void execute_draws(VkCommandBuffer cmd);
-
-    // Blit the off-screen render target to the given swapchain framebuffer.
-    // Uses the PCRTC_START register to determine the scanout address.
-    void scanout(VkCommandBuffer cmd, VkFramebuffer dst_fb,
-                 VkExtent2D extent);
-
-    // Full frame: parse + draw + scanout.  Returns the command buffer to submit.
-    VkCommandBuffer record_frame(VkFramebuffer dst_fb, VkExtent2D extent);
-
-    // ----- Helpers -----
-
-    // Direct pointer to Xbox RAM within the mapped GPU buffer.
-    // The emulator reads/writes Xbox RAM through this pointer — no copies.
-    uint8_t* xbox_ram() { return static_cast<uint8_t*>(mapped_ptr); }
-
-    // Called by CPU when guest writes PCRTC_START (not a push buffer method).
-    void set_pcrtc_start(uint32_t addr);
-
-    // Get pointer into mapped GPU memory at given offset.
-    template<typename T = void>
-    T* mapped(uint32_t offset) {
-        return reinterpret_cast<T*>(static_cast<uint8_t*>(mapped_ptr) + offset);
+    PfifoControlBlock* ctl() {
+        return reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state_ptr) +
+                                                   GpuBufferLayout::CTL_OFFSET);
     }
 
 private:
-    bool create_gpu_buffer();
-    bool create_pushbuf_pipeline();
-    bool create_scanout_pipeline(VkRenderPass present_pass, VkFormat present_format);
-    bool create_draw_pipeline();
+    bool create_state_buffer();
+    bool create_descriptors();
     bool create_render_target();
-    bool create_command_buffers();
-    bool create_sync_objects();
-
+    bool create_pipelines(VkRenderPass present_pass);
+    VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
+                                        const uint32_t* fs, size_t fs_words,
+                                        VkRenderPass pass);
+    void record_iteration(VkCommandBuffer cmd);
+    void write_back_dirty();
+    void destroy_ram_buffer();
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);
 };
 
