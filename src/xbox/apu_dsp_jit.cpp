@@ -170,7 +170,8 @@ uint32_t h_agu(const Core* c, uint32_t i, uint32_t rv, int32_t off) { return agu
 
 // ---- Blocks -------------------------------------------------------------------
 
-using BlockFn = uint32_t (*)(Core*);
+// (core, cycles left in the budget)
+using BlockFn = uint32_t (*)(Core*, uint64_t);
 enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2 };
 
 struct Block {
@@ -1478,6 +1479,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     for (Gpr r : kSaved) x64::push(a, r);
     x64::alu(a, Alu::sub, x64::RSP, 40);                      // shadow space, 16-byte alignment
     x64::mov(a, x64::RBX, kArg0);
+    x64::mov(a, x64::mem(x64::RSP, 32), kArg1);               // cycles left
     if (mode_used) {
         x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sr)));
         x64::and_(a, x64::EAX, int32_t(kSrS0 | kSrS1 | kSrRM));
@@ -1492,6 +1494,8 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         a.jcc(e.linear(i) ? Cond::ne : Cond::e, guard_fail);
     }
     x64::mov(a, kSr, Gen::core(DSP_OFF(sr)));
+    const int body = a.label();
+    a.bind(body);
 
     struct Side { int label; uint32_t pc, cycles, ins; };
     Side sides[kMaxWords];
@@ -1508,6 +1512,47 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         cycles += ins[i].cycles;
     }
     const uint32_t end = ins[n - 1].pc + ins[n - 1].words;
+
+    // The block is a DO loop's body: iterate here while the interpreter's
+    // step_tail would jump back to the start (LF, the end at LA + 1, the
+    // loop start on the stack, LC not running out) and the next iteration
+    // fits the budget as the interpreter would count it.
+    const uint32_t last = ins[n - 1].cycles;
+    if ((c.sr & kSrLF) && ((c.la + 1) & kMask24) == end && c.ssh[c.sp & 0xF] == start &&
+        2ull * cycles - last < 0x7FFFFFFF) {
+        const int done = a.label(), forever = a.label(), next = a.label();
+        x64::mov(a, x64::EAX, kSr);
+        x64::and_(a, x64::EAX, int32_t(kSrLF));
+        a.jcc(Cond::e, done);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));
+        x64::alu(a, Alu::add, x64::EAX, 1);
+        x64::and_(a, x64::EAX, int32_t(kMask24));
+        x64::cmp(a, x64::EAX, int32_t(end));
+        a.jcc(Cond::ne, done);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sp)));
+        x64::and_(a, x64::EAX, 0xF);
+        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RAX, 4, DSP_OFF(ssh)));
+        x64::cmp(a, x64::EAX, int32_t(start));
+        a.jcc(Cond::ne, done);
+        x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));        // left > K + (K - last)
+        x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
+        a.jcc(Cond::be, done);
+        x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
+        x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+        enc::bt(a, kSr, 16);                                  // FV: no count
+        a.jcc(Cond::b, forever);
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(lc)));
+        x64::alu(a, Alu::sub, x64::EAX, 1);
+        x64::and_(a, x64::EAX, int32_t(kMask24));
+        a.jcc(Cond::e, done);                                 // the last iteration: step_tail ends the loop
+        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::EAX);
+        a.bind(forever);
+        a.bind(next);
+        enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
+        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
+        a.jmp(body);
+        a.bind(done);
+    }
     exit_seq(a, end, cycles, n, kExitEnd, epilogue);
 
     a.cur = 1;
@@ -1609,7 +1654,7 @@ bool jit_run(Core& c, uint64_t cycles_left) {
     if (b.cycles_before_last >= cycles_left) return false;
     if (JitCache::Stats* st = j.stats) {
         const uint64_t i0 = c.instructions;
-        const uint32_t r = b.fn(&c);
+        const uint32_t r = b.fn(&c, cycles_left);
         st->runs++;
         st->ins += c.instructions - i0;
         if (r == kExitSide) st->side++;
@@ -1619,7 +1664,7 @@ bool jit_run(Core& c, uint64_t cycles_left) {
         if (r == kExitGuard) { kill(j, pc); if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1; }
         return false;
     }
-    switch (b.fn(&c)) {
+    switch (b.fn(&c, cycles_left)) {
     case kExitEnd:
         c.branched = false;
         step_tail(c);
