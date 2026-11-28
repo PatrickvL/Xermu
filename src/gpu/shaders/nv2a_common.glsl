@@ -156,6 +156,7 @@ const uint EXT_CONTROL0       = 30;   // SET_CONTROL0
 const uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
 const uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
 const uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
+const uint EXT_TWO_SIDE_LIGHT = 38;   // SET_TWO_SIDE_LIGHT_EN
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {

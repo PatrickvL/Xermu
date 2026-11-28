@@ -74,6 +74,7 @@ const uint NV097_SET_TRANSFORM_PROGRAM          = 0x0B00;  // 32-dword upload wi
 const uint NV097_SET_TRANSFORM_CONSTANT         = 0x0B80;  // 32-dword upload window
 const uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET   = 0x1720;
 const uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT   = 0x1760;
+const uint NV097_SET_TWO_SIDE_LIGHT_EN          = 0x17C4;
 const uint NV097_SET_BEGIN_END                  = 0x17FC;
 const uint NV097_ARRAY_ELEMENT16                = 0x1800;
 const uint NV097_ARRAY_ELEMENT32                = 0x1808;
@@ -287,6 +288,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_ZETA_KIND]      = zk;
     gpu.data[e + EXT_SPEC_FOG_FACTOR]      = pg_read(NV097_SET_SPECULAR_FOG_FACTOR);
     gpu.data[e + EXT_SPEC_FOG_FACTOR + 1u] = pg_read(NV097_SET_SPECULAR_FOG_FACTOR + 4u);
+    gpu.data[e + EXT_TWO_SIDE_LIGHT]       = pg_read(NV097_SET_TWO_SIDE_LIGHT_EN);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
                      pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
         batch_uses_zeta = true;
