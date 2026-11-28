@@ -167,12 +167,27 @@ inline void bt(Asm& s, Gpr r, uint8_t bit) {
 
 uint32_t h_mem_read(Core* c, uint32_t space, uint32_t a) { return mem_read(*c, space, a); }
 uint32_t h_agu(const Core* c, uint32_t i, uint32_t rv, int32_t off) { return agu_add_mod(*c, i, rv, off); }
+void h_push(Core* c, uint32_t ret) { push(*c, ret, c->sr); }                 // JSR's push (SR stored)
+uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo); return hi; }     // RTS
 
 // ---- Blocks -------------------------------------------------------------------
 
 // (core, cycles left in the budget)
 using BlockFn = uint32_t (*)(Core*, uint64_t);
-enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2 };
+enum : uint32_t { kExitEnd = 0, kExitSide = 1, kExitGuard = 2, kExitBranch = 3 };
+
+// Leave the block: PC, the cycles and instructions done, the exit code.
+// `pc_reg`: the PC from a register instead of `pc` (when not RSP).
+void exit_seq(Asm& a, uint32_t pc, uint32_t cycles, uint32_t ins, uint32_t code, int epilogue,
+              Gpr pc_reg = x64::ESP) {
+    const x64::Mem mpc = x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, pc)));
+    if (pc_reg.reg != x64::Reg::rsp) x64::mov(a, mpc, pc_reg);
+    else x64::mov_imm32(a, mpc, pc);
+    if (cycles) { x64::detail::op_mem(a, true, 0x81, 0, x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, cycles)))); a.emit32(cycles); }
+    if (ins) { x64::detail::op_mem(a, true, 0x81, 0, x64::mem(x64::RBX, static_cast<int32_t>(offsetof(Core, instructions)))); a.emit32(ins); }
+    x64::mov(a, x64::EAX, code);
+    a.jmp(epilogue);
+}
 
 struct Block {
     BlockFn  fn = nullptr;
@@ -224,7 +239,11 @@ struct Gen {
     uint32_t fw = 0, fr = 0;           // CCR flags written / read
     uint32_t live = kCCR;              // flags live after the instruction
     bool exit_capable = false;
+    bool terminal = false;             // control flow: the block ends after it
     int side_exit = -1;
+    // block position (code pass): for the exits of a taken branch
+    uint32_t blk_cycles = 0, blk_ins = 0;
+    int epilogue = -1;
     // per block
     uint8_t agu_used = 0;              // Mn whose class the code depends on
     bool mode_used = false;            // the code depends on S1:S0 / RM
@@ -243,6 +262,7 @@ struct Gen {
         fw = fr = 0;
         exit_capable = false;
         side_exit = -1;
+        terminal = false;
         live = kCCR;
     }
 
@@ -1359,8 +1379,136 @@ struct Gen {
         return true;
     }
 
+    // ---- Control flow (the last instruction of a block) -------------------------
+
+    // Taken: to `target` (a constant, or the register `treg`), after JSR's
+    // push when `sub`.  Not taken: on to the block's end.
+    void transfer(bool conditional, uint32_t cc, bool sub, uint32_t target, Gpr treg = x64::ESP) {
+        terminal = true;
+        const int not_taken = a.label();
+        if (conditional) cond_skip(cc, not_taken);
+        if (sub) {
+            x64::mov(a, core(DSP_OFF(sr)), kSr);
+            x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
+            x64::mov(a, kArg0, x64::RBX);
+            x64::mov(a, w32(kArg1), (pc + words) & kM24);
+            call(reinterpret_cast<const void*>(&h_push));
+        }
+        if (treg.reg != x64::Reg::rsp) x64::and_(a, treg, int32_t(kM24));
+        exit_seq(a, target & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, treg);
+        a.bind(not_taken);
+    }
+
+    // JMP/JSR/Jcc/JScc ea or xxx.
+    bool jmp() {
+        const uint32_t top = op >> 16;
+        if (top == 0x0A || top == 0x0B) {
+            EaR r;
+            ea((op >> 8) & 0x3F, kT[0], kT[1], r);
+            commit(r);
+            if (r.kind != kEaAgu) transfer(op & 0x20, op & 0xF, top & 1, r.value);
+            else transfer(op & 0x20, op & 0xF, top & 1, 0, r.ta);
+        } else {
+            transfer(top & 2, (op >> 12) & 0xF, top & 1, op & 0xFFF);
+        }
+        return true;
+    }
+
+    // Bcc/BScc/BRA/BSR: short, long and Rn forms.
+    bool branch() {
+        if ((op >> 16) == 0x05) {
+            const uint32_t kind = (op >> 10) & 3;
+            transfer(!(kind & 2), (op >> 12) & 0xF, !(kind & 1), pc + short_disp(op));
+            return true;
+        }
+        const uint32_t k = (op >> 4) & 0xF;
+        if (op & 0x800) {                                     // PC + Rn
+            x64::mov(a, kT[0], rreg((op >> 8) & 7));
+            x64::alu(a, Alu::add, kT[0], int32_t(pc));
+            transfer(!(k & 8), op & 0xF, !(k & 4), 0, kT[0]);
+        } else {
+            const uint32_t disp = pword(pc + 1);
+            words++;
+            cycles++;
+            transfer(!(k & 8), op & 0xF, !(k & 4), pc + disp);
+        }
+        return true;
+    }
+
+    bool rts() {
+        terminal = true;
+        x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
+        x64::mov(a, kArg0, x64::RBX);
+        call(reinterpret_cast<const void*>(&h_pop));
+        x64::mov(a, kT[0], x64::EAX);
+        x64::and_(a, kT[0], int32_t(kM24));
+        exit_seq(a, 0, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, kT[0]);
+        return true;
+    }
+
+    // The bit operand of JCLR/JSET/JSCLR/JSSET (jbit) or BRCLR/BRSET/BSCLR/BSSET
+    // into kT[2]; false if not compilable.
+    bool bit_operand(bool br) {
+        const uint32_t top = op >> 16, f = (op >> 8) & 0x3F, space = (op >> 6) & 1;
+        EaR r;
+        uint32_t reg = 0;
+        bool is_reg = false;
+        if (br) {
+            if (top == 0x04) r = ea_abs(kQqBase + f);
+            else if (((op >> 14) & 3) == 2) {
+                if (op & 0x80) r = ea_abs(f);
+                else { ea(f, kT[0], kT[1], r); commit(r); }
+            } else if (op & 0x80) { is_reg = true; reg = f; }
+            else r = ea_abs(kPpBase + f);
+        } else if (top == 0x01) {
+            r = ea_abs(kQqBase + f);
+        } else {
+            switch ((op >> 14) & 3) {
+            case 0: r = ea_abs(f); break;
+            case 1: ea(f, kT[0], kT[1], r); commit(r); break;
+            case 2: r = ea_abs(kPpBase + f); break;
+            default: is_reg = true; reg = f; break;
+            }
+        }
+        if (is_reg && !reg_ok(reg)) return false;
+        words++;                                              // the target / displacement
+        cycles++;
+        if (is_reg) reg_read(reg, kT[2]);
+        else mem_read(space, r, kT[2]);
+        return true;
+    }
+
+    bool jbit(bool br) {
+        const uint32_t top = op >> 16;
+        const bool sub = br ? (top == 0x0D) || (top == 0x04 && (op & 0x80))
+                            : top == 0x01 ? (op & 0x4000) != 0 : top == 0x0B;
+        // Decide before any code: the ea form may update Rn first.
+        if (!bit_operand(br)) return false;
+        const uint32_t ext = pword(pc + 1);
+        // Condition: bit (op & 31) of kT[2] == (op & 0x20 ? 1 : 0).
+        terminal = true;
+        const int not_taken = a.label();
+        enc::bt(a, kT[2], uint8_t(op & 0x1F));
+        a.jcc((op & 0x20) ? Cond::ae : Cond::b, not_taken);
+        if (sub) {
+            x64::mov(a, core(DSP_OFF(sr)), kSr);
+            x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
+            x64::mov(a, kArg0, x64::RBX);
+            x64::mov(a, w32(kArg1), (pc + words) & kM24);
+            call(reinterpret_cast<const void*>(&h_push));
+        }
+        exit_seq(a, (br ? pc + ext : ext) & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue);
+        a.bind(not_taken);
+        return true;
+    }
+
     bool nonparallel() {
         const Handler h = decode(op);
+        if (h == op_jmp) return jmp();
+        if (h == op_branch) return branch();
+        if (h == op_rts) return rts();
+        if (h == op_jbit) return jbit(false);
+        if (h == op_brbit) return jbit(true);
         if (h == op_nop) return op == 0;
         if (h == op_move_short_disp) return move_disp(false);
         if (h == op_move_long_disp) return move_disp(true);
@@ -1420,13 +1568,6 @@ void apply_invalidation(JitCache& j) {
     }
 }
 
-void exit_seq(Asm& a, uint32_t pc, uint32_t cycles, uint32_t ins, uint32_t code, int epilogue) {
-    x64::mov_imm32(a, Gen::core(DSP_OFF(pc)), pc);
-    if (cycles) enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
-    if (ins) enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ins));
-    x64::mov(a, x64::EAX, code);
-    a.jmp(epilogue);
-}
 
 constexpr Gpr kSaved[8] = {x64::RBX, x64::RBP, x64::RSI, x64::RDI, x64::R12, x64::R13, x64::R14, x64::R15};
 
@@ -1458,6 +1599,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         if (!g.gen() || pc + g.words > limit) break;
         ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable};
         pc += g.words;
+        if (g.terminal) break;
     }
     if (n == 0) return;
 
@@ -1504,6 +1646,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     for (uint32_t i = 0; i < n; ++i) {
         e.begin(ins[i].pc);
         e.live = live_after[i];
+        e.blk_cycles = cycles;
+        e.blk_ins = i;
+        e.epilogue = epilogue;
         if (ins[i].exit_capable) {
             sides[nsides] = {a.label(), ins[i].pc, cycles, i};
             e.side_exit = sides[nsides++].label;
@@ -1660,13 +1805,17 @@ bool jit_run(Core& c, uint64_t cycles_left) {
         if (r == kExitSide) st->side++;
         if (r == kExitGuard) st->guard++;
         else if (c.pc < Core::kMaxP) st->ends[c.pc]++;
-        if (r == kExitEnd) { c.branched = false; step_tail(c); return true; }
+        if (r == kExitEnd || r == kExitBranch) { c.branched = r == kExitBranch; step_tail(c); return true; }
         if (r == kExitGuard) { kill(j, pc); if (++j.fails[pc] >= kMaxRecompiles) j.nojit[pc] = 1; }
         return false;
     }
     switch (b.fn(&c, cycles_left)) {
     case kExitEnd:
         c.branched = false;
+        step_tail(c);
+        return true;
+    case kExitBranch:                                         // a taken jump: no DO-loop end
+        c.branched = true;
         step_tail(c);
         return true;
     case kExitGuard:                                          // modes changed: recompile next time

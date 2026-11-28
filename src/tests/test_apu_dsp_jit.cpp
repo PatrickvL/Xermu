@@ -123,19 +123,72 @@ void emit_insn(Rng& r, Program& p, uint32_t op) {
     if (words_of(op) == 2) p.op(r.chance(70) ? r.below(0x1800) : r.u32());
 }
 
-void gen_body(Rng& r, Program& p, int depth, uint32_t n) {
+// Control flow: forward branches inside a body (to one of its later
+// instruction starts), calls to subroutines after the program.
+enum FixKind { kAbs12, kExtAbs, kShort, kExtRel };
+struct Fix { uint32_t at, pc; FixKind kind; int sub; };   // sub >= 0: to subroutine `sub`
+
+void patch(Program& p, const Fix& f, uint32_t target) {
+    const uint32_t d = (target - f.pc) & kMask24;
+    switch (f.kind) {
+    case kAbs12: p.w[f.at] |= target & 0xFFF; break;
+    case kExtAbs: p.w[f.at + 1] = target; break;
+    case kExtRel: p.w[f.at + 1] = d; break;
+    case kShort: p.w[f.at] |= ((d >> 5) & 0xF) << 6 | (d & 0x1F); break;
+    }
+}
+
+constexpr int kSubs = 3;
+
+// A branch or call; `sub`: to a subroutine (else forward in this body).
+void emit_flow(Rng& r, Program& p, std::vector<Fix>& fixes, bool sub) {
+    const uint32_t at = (uint32_t)p.w.size(), cc = r.below(16), b = r.below(24), sp = r.below(2);
+    const int target_sub = sub ? (int)r.below(kSubs) : -1;
+    switch (r.below(sub ? 4 : 9)) {
+    case 0: p.op(sub ? 0x0D0000 : 0x0C0000); fixes.push_back({at, at, kAbs12, target_sub}); break;        // JSR / JMP xxx
+    case 1: p.op((sub ? 0x0F0000 : 0x0E0000) | cc << 12); fixes.push_back({at, at, kAbs12, target_sub}); break;  // JScc / Jcc
+    case 2: p.op(sub ? 0x050800 : (r.chance(50) ? 0x050C00 : 0x050400 | cc << 12));                        // BSR / BRA / Bcc short
+            fixes.push_back({at, at, kShort, target_sub}); break;
+    case 3: p.op(sub ? 0x0D1080 : (r.chance(50) ? 0x0D10C0 : 0x0D1040 | cc)); p.op(0);                      // BSR / BRA / Bcc long
+            fixes.push_back({at, at, kExtRel, target_sub}); break;
+    case 4: p.op(0x0A0080 | r.below(64) << 8 | sp << 6 | (r.chance(50) ? 0x20 : 0) | b); p.op(0);           // JCLR/JSET aa
+            fixes.push_back({at, at, kExtAbs, -1}); break;
+    case 5: {                                                                                              // JCLR/JSET ea
+        uint32_t mode;
+        do mode = r.below(8); while (mode == 6);
+        p.op(0x0A4080 | (mode << 3 | r.below(8)) << 8 | sp << 6 | (r.chance(50) ? 0x20 : 0) | b); p.op(0);
+        fixes.push_back({at, at, kExtAbs, -1}); break;
+    }
+    case 6: p.op(0x0AC000 | (4 + r.below(28)) << 8 | (r.chance(50) ? 0x20 : 0) | b); p.op(0);                // JCLR/JSET reg
+            fixes.push_back({at, at, kExtAbs, -1}); break;
+    case 7: p.op(0x0A8080 | r.below(64) << 8 | sp << 6 | (r.chance(50) ? 0x20 : 0) | b); p.op(0);           // JCLR/JSET pp
+            fixes.push_back({at, at, kExtAbs, -1}); break;
+    default: p.op(0x0C8080 | r.below(64) << 8 | sp << 6 | (r.chance(50) ? 0x20 : 0) | b); p.op(0);          // BRCLR/BRSET aa
+            fixes.push_back({at, at, kExtRel, -1}); break;
+    }
+}
+
+// `subs`: calls to patch to the subroutines (null inside subroutines: no calls, no loops).
+void gen_body(Rng& r, Program& p, int depth, uint32_t n, std::vector<Fix>* calls) {
+    std::vector<uint32_t> starts;                              // later instruction starts at this level
+    std::vector<Fix> fixes;                                    // forward branches of this level
     for (uint32_t i = 0; i < n; ++i) {
+        starts.push_back((uint32_t)p.w.size());
         const uint32_t k = r.below(100);
-        if (k < 70) {
+        if (k < 64) {
             emit_insn(r, p, random_parallel(r));
-        } else if (k < 88) {
+        } else if (k < 80) {
             emit_insn(r, p, random_nonparallel(r));
-        } else if (k < 93 && depth < 2) {                      // DO #n, body
+        } else if (k < 86) {
+            emit_flow(r, p, fixes, false);
+        } else if (k < 88 && calls) {
+            emit_flow(r, p, *calls, true);
+        } else if (k < 93 && depth < 2 && calls) {             // DO #n, body
             const uint32_t len = 1 + r.below(8);
             const uint32_t at = (uint32_t)p.w.size();
             p.op(0x060080 | ((1 + r.below(4)) << 8));
             p.op(0);                                           // LA, patched
-            gen_body(r, p, depth + 1, len);
+            gen_body(r, p, depth + 1, len, calls);
             p.w[at + 1] = (uint32_t)p.w.size() - 1;
         } else if (k < 96) {                                   // REP #n, one-word instruction
             uint32_t op;
@@ -147,6 +200,16 @@ void gen_body(Rng& r, Program& p, int depth, uint32_t n) {
         } else {
             p.op(0);                                           // NOP
         }
+    }
+    // At the top level the end (the WAIT) is a target too.  A DO body (or a
+    // subroutine) ends in a NOP, so every branch has a target inside: a jump
+    // past LA would leave the loop running elsewhere.
+    starts.push_back((uint32_t)p.w.size());
+    if (depth > 0) p.op(0);
+    for (const Fix& f : fixes) {
+        std::vector<uint32_t> later;
+        for (uint32_t s2 : starts) if (s2 > f.at) later.push_back(s2);
+        patch(p, f, later[r.below((uint32_t)later.size())]);
     }
 }
 
@@ -227,8 +290,16 @@ int main(int argc, char** argv) {
     for (int t = only >= 0 ? only : 0; t < (only >= 0 ? only + 1 : cases) && fails < 5; ++t) {
         Rng r(seed * 1000003u + (uint64_t)t);
         Program p;
-        gen_body(r, p, 0, 4 + r.below(60));
+        std::vector<Fix> calls;
+        gen_body(r, p, 0, 4 + r.below(60), &calls);
         p.op(0x000086);                                        // WAIT: done
+        uint32_t sub_at[kSubs];
+        for (int k = 0; k < kSubs; ++k) {                      // subroutines: straight code, RTS
+            sub_at[k] = (uint32_t)p.w.size();
+            gen_body(r, p, 1, 1 + r.below(6), nullptr);
+            p.op(0x00000C);
+        }
+        for (const Fix& f : calls) patch(p, f, sub_at[f.sub]);
         randomise(r, *init);
         for (uint32_t i = 0; i < p.w.size(); ++i) init->pmem[i] = p.w[i];
         invalidate_decoded(*init);
