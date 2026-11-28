@@ -269,6 +269,7 @@ struct Nv2aVkRenderer {
     uint8_t*         guest_ram      = nullptr;         // attached emulator RAM
     uint32_t         ram_bytes      = 0;               // guest RAM size (power of two)
     bool             ram_imported   = false;           // ram_buffer aliases guest_ram
+    void*            import_view    = nullptr;         // our own mapping of the RAM's backing object
     bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
 
     // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = colour
@@ -353,7 +354,12 @@ struct Nv2aVkRenderer {
 
     // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128
     // or 256 MB): imported when the driver allows, else mirrored.  Call again after re-creating the emulator.
-    bool attach_guest_ram(uint8_t* ram, uint32_t size);
+    // `backing_fd` (POSIX, optional) is the shared-memory object behind
+    // `ram` (the fastmem memfd, RAM at offset 0): the renderer then imports
+    // its own read-write view of it, zero copy.  The emulator's view of
+    // guest RAM has read-only (SMC-tracked) code pages, which the import
+    // cannot pin.  XERMU_VK_IMPORT=0 forces copy mode.
+    bool attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd = -1);
 
     // ----- Per-frame -----
 

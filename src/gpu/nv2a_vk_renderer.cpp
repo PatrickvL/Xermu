@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#ifndef _WIN32
+#include <sys/mman.h>
+#endif
 
 namespace xbox {
 
@@ -149,6 +152,10 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     if (ram_mirror) vkUnmapMemory(device, ram_memory);
     if (ram_buffer) vkDestroyBuffer(device, ram_buffer, nullptr);
     if (ram_memory) vkFreeMemory(device, ram_memory, nullptr);
+#ifndef _WIN32
+    if (import_view) munmap(import_view, ram_bytes);   // after the memory that imported it
+#endif
+    import_view = nullptr;
     ram_buffer = VK_NULL_HANDLE;
     ram_memory = VK_NULL_HANDLE;
     ram_mirror = nullptr;
@@ -157,21 +164,29 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     ram_bytes = 0;
 }
 
-bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size) {
+bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd) {
     destroy_ram_buffer();
     if (!ram || size == 0 || (size & (size - 1)) != 0) return false;
     const VkDeviceSize ram_size = size;
 
-    // 1. Import the guest RAM itself (zero copy).
-    // Opt-in (XERMU_VK_IMPORT=1) for now: the guest RAM is a shared memfd
-    // mapping (fastmem), and on Mesa ANV 22.3 the import succeeds but the
-    // first GPU access to it loses the device.
-    const char* want_import = getenv("XERMU_VK_IMPORT");
-    if (host_memory_ext && vkGetMemoryHostPointerPropertiesEXT && want_import && *want_import == '1') {
+    // 1. Import (zero copy) a view of the guest RAM's backing object of our
+    // own.  Not the emulator's view: its code pages are made read-only for
+    // SMC detection, and the import (an i915 userptr on Mesa anv) pins its
+    // pages for writing, so the first GPU access to it lost the device.
+    // XERMU_VK_IMPORT=0 forces copy mode.
+    const char* import_env = getenv("XERMU_VK_IMPORT");
+    bool want_import = backing_fd >= 0 && !(import_env && *import_env == '0');
+#ifndef _WIN32
+    if (want_import && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT) {
+        void* v = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, backing_fd, 0);
+        if (v != MAP_FAILED) import_view = v;
+    }
+#endif
+    if (import_view) {
         VkMemoryHostPointerPropertiesEXT hp = {};
         hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
         VkResult r = vkGetMemoryHostPointerPropertiesEXT(
-            device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, ram, &hp);
+            device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, import_view, &hp);
         VkExternalMemoryBufferCreateInfo ext = {};
         ext.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
         ext.handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
@@ -189,7 +204,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size) {
             VkImportMemoryHostPointerInfoEXT imp = {};
             imp.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT;
             imp.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT;
-            imp.pHostPointer = ram;
+            imp.pHostPointer = import_view;
             VkMemoryAllocateInfo ai = {};
             ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
             ai.pNext = &imp;
@@ -206,6 +221,10 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size) {
                 ram_buffer = VK_NULL_HANDLE;
             }
         }
+#ifndef _WIN32
+        if (!ram_imported) munmap(import_view, size);
+#endif
+        if (!ram_imported) import_view = nullptr;
     }
 
     // 2. Fallback: a mirror, synced around each render.
