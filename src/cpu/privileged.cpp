@@ -13,6 +13,7 @@
 #include <Zydis/Zydis.h>
 #include <cstdio>
 #include <cstring>
+#include <string>
 #ifdef _MSC_VER
 #include <intrin.h>
 #endif
@@ -688,6 +689,25 @@ void Executor::handle_privileged() {
                 return;
             // Handler returned false — fall through to IDT delivery.
             ctx.eip -= insn.length; // undo advance
+        }
+        // HLE without an IDT: INT 2Dh is the kernel debug service (DbgPrint
+        // and friends).  With no debugger attached the Xbox kernel returns to
+        // the next instruction; print BREAKPOINT_PRINT (EAX = 1) strings,
+        // ECX -> ANSI_STRING {USHORT Length, MaximumLength; PCHAR Buffer}.
+        if (hle_handler && ctx.idtr_limit == 0 && vector == 0x2D) {
+            if (ctx.gp[GP_EAX] == 1 && in_ram(ctx.gp[GP_ECX], 8)) {
+                uint16_t len;
+                uint32_t buf;
+                memcpy(&len, ram + ctx.gp[GP_ECX], 2);
+                memcpy(&buf, ram + ctx.gp[GP_ECX] + 4, 4);
+                if (len && in_ram(buf, len)) {
+                    std::string text(reinterpret_cast<const char*>(ram + buf), len);
+                    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+                    xlog::print(xlog::Level::info, "[DbgPrint] %s\n", text.c_str());
+                }
+            }
+            ctx.eip += insn.length;
+            return;
         }
         deliver_interrupt(vector, ctx.eip + insn.length);
         return;
