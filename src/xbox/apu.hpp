@@ -192,6 +192,7 @@ struct ApuState {
     uint8_t*  ram = nullptr;
     uint32_t  ram_size = 0;
     uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
+    uint32_t  gp_starts = 0;     // GP (re)starts, for limiting the log
 
     // Idle voices the setup engine has reported and the front end has not
     // trapped on yet (the SE -> FE message queue); one trap at a time.
@@ -486,8 +487,10 @@ inline void apu_gp_reset_write(ApuState& apu, uint32_t val) {
         mcpx_dsp_reset(apu.gp);
     } else if (!was_running) {
         mcpx_dsp_bootstrap(apu.gp);
-        xlog::print(xlog::Level::info, "[APU] GP started (GPRST=%X, P:0=%06X)\n",
-                    val, apu.gp.core.pmem[0]);
+        // Some titles restart the GP very often: log the first few only.
+        if (++apu.gp_starts <= 8)
+            xlog::print(xlog::Level::info, "[APU] GP started (GPRST=%X, P:0=%06X)%s\n",
+                        val, apu.gp.core.pmem[0], apu.gp_starts == 8 ? " (further starts not logged)" : "");
     }
 }
 
