@@ -837,14 +837,18 @@ struct Nv2aState {
     // first kick-off past half its request and refills push buffer the
     // pusher has not read (which the pusher then reads as commands).  So the
     // pusher catches up first: GET is where a fast GPU would be.
-    uint32_t get_for_cpu() {
+    // Both pushers read GET through here: the hook runs whichever pusher
+    // the frontend owns (the GPU pusher installs it; the CPU pusher may).
+    // Before the CPU pusher has started, USER DMA_GET reads as PUT (idle).
+    uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
-        if (gpu_pusher && pusher_sync && !pusher_syncing && put < get) {
+        if (pusher_sync && !pusher_syncing && put < get) {
             pusher_syncing = true;
             pusher_sync(pusher_sync_user);
             pusher_syncing = false;
         }
+        if (user_area && !gpu_pusher && !fifo_get_valid) return put;
         return pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
     }
 
@@ -909,7 +913,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
         if (r == 0x1F04) return nv->diag_dwords;
         if (r == 0x1F08) return nv->diag_jumps;
         if (r == 0x1F0C) return nv->diag_calls;
-        if (r == pfifo::CACHE1_DMA_GET && nv->gpu_pusher) return nv->get_for_cpu();
+        if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
         if (r / 4 < Nv2aState::PFIFO_COUNT) return nv->pfifo_regs[r / 4];
         return 0;
     }
@@ -988,8 +992,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
         uint32_t chan_off = off & 0xFFFF;
         if (chan_off == 0x44) {
             // The DMA pusher's position.
-            if (nv->gpu_pusher) return nv->get_for_cpu();
-            return nv->fifo_get_valid ? nv->fifo_get : nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
+            return nv->get_for_cpu(true);
         }
         if (chan_off == 0x40)
             return nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
