@@ -59,6 +59,10 @@ struct XboxHardware {
     uint32_t    ram_size = 0;
     uint32_t    tick_accum = 0;     // accumulator for KeTickCount timing
     uint32_t    ke_tick_addr = 0;   // HLE: KeTickCount in guest RAM (0 = none)
+    // HLE: KeInterruptTime and KeSystemTime (KSYSTEM_TIME) in guest RAM
+    // (0 = none), and the system time at boot (100 ns units since 1601).
+    uint32_t    ke_interrupt_time_addr = 0, ke_system_time_addr = 0;
+    uint64_t    ke_boot_system_time = 0;
 
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
@@ -243,6 +247,22 @@ inline void hw_tick_callback(void* user) {
         memcpy(&tick, hw->ram + hw->ke_tick_addr, 4);
         ++tick;
         memcpy(hw->ram + hw->ke_tick_addr, &tick, 4);
+        // KeInterruptTime (since boot) and KeSystemTime (boot time + that),
+        // in 100 ns units, from the device clock.  KSYSTEM_TIME is
+        // {LowPart, High1Time, High2Time}: High2Time first, High1Time last,
+        // so a reader that finds High1Time == High2Time read a whole value.
+        const uint64_t t = hw->device_time;
+        const uint64_t since_boot = (t / DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
+                                    (t % DEVICE_TICKS_PER_SECOND) * 10'000'000ull / DEVICE_TICKS_PER_SECOND;
+        auto put_time = [&](uint32_t addr, uint64_t v) {
+            if (!addr || addr + 12 > hw->ram_size) return;
+            const uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+            memcpy(hw->ram + addr + 8, &hi, 4);
+            memcpy(hw->ram + addr + 0, &lo, 4);
+            memcpy(hw->ram + addr + 4, &hi, 4);
+        };
+        put_time(hw->ke_interrupt_time_addr, since_boot);
+        put_time(hw->ke_system_time_addr, hw->ke_boot_system_time + since_boot);
     }
 
     // Advance ACPI PM Timer (~3.58 ticks per µs callback).

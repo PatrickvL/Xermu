@@ -404,6 +404,9 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Parse XBE headers and map sections.
     sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size(), kimage_pa);
     sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
+    sys.hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
+    sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
+    sys.hw->ke_boot_system_time    = xbe::XBOX_BOOT_SYSTEM_TIME;
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
         return false;
