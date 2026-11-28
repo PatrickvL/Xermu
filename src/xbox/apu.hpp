@@ -142,6 +142,10 @@ static uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
     // VP voice memory region
     if (off >= pavs::VP_BASE && off < pavs::VP_BASE + pavs::VP_SIZE) {
         uint32_t voff = off - pavs::VP_BASE;
+        // NV1BA0_PIO_FREE: free space in the voice processor's method FIFO.
+        // Methods are consumed at once here, so it is never full; DirectSound
+        // polls it before every method batch (xemu reports 0x80 too).
+        if (voff == 0x10) return 0x80;
         return apu->voices[voff / 4];
     }
 
