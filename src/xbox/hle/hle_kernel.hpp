@@ -2309,66 +2309,60 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // FASTCALL void ObfReferenceObject(PVOID Object (ECX)): nothing on the stack
         return true;
 
-    case ORD_RtlAnsiStringToUnicodeString: {
-        // NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING, PCANSI_STRING, BOOLEAN)
-        uint32_t dest = stack_arg(exec, 0);
-        uint32_t src  = stack_arg(exec, 1);
-        uint16_t src_len = 0;
-        uint32_t src_buf = 0;
-        if (src + 8 <= GUEST_RAM_SIZE) {
-            memcpy(&src_len, exec.ram + src, 2);
-            memcpy(&src_buf, exec.ram + src + 4, 4);
-        }
-        uint32_t uni_len = (uint32_t)src_len * 2;
-        uint32_t uni_buf = heap->alloc(uni_len + 2);
-        if (uni_buf && src_buf + src_len <= GUEST_RAM_SIZE) {
-            for (uint16_t i = 0; i < src_len; i++) {
-                uint16_t ch = exec.ram[src_buf + i];
-                memcpy(exec.ram + uni_buf + i * 2, &ch, 2);
-            }
-            uint16_t zero = 0;
-            memcpy(exec.ram + uni_buf + uni_len, &zero, 2);
-        }
-        if (dest + 8 <= GUEST_RAM_SIZE) {
-            uint16_t u_len = (uint16_t)uni_len;
-            uint16_t u_max = (uint16_t)(uni_len + 2);
-            memcpy(exec.ram + dest + 0, &u_len, 2);
-            memcpy(exec.ram + dest + 2, &u_max, 2);
-            memcpy(exec.ram + dest + 4, &uni_buf, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 3);
-        return true;
-    }
-
+    case ORD_RtlAnsiStringToUnicodeString:
     case ORD_RtlUnicodeStringToAnsiString: {
-        // NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING, PCUNICODE_STRING, BOOLEAN)
-        uint32_t dest = stack_arg(exec, 0);
-        uint32_t src  = stack_arg(exec, 1);
+        // NTSTATUS RtlAnsiStringToUnicodeString(PUNICODE_STRING Dest, PCANSI_STRING Src,
+        //                                       BOOLEAN AllocateDestinationString)
+        // NTSTATUS RtlUnicodeStringToAnsiString(PANSI_STRING Dest, PCUNICODE_STRING Src,
+        //                                       BOOLEAN AllocateDestinationString)
+        // {USHORT Length (bytes), USHORT MaximumLength; PVOID Buffer}.  Without
+        // AllocateDestinationString the result goes into Dest's own buffer
+        // (XAPI's CreateFileW converts into a stack buffer that way).
+        bool to_unicode = ordinal == ORD_RtlAnsiStringToUnicodeString;
+        uint32_t dest = stack_arg(exec, 0), src = stack_arg(exec, 1);
+        bool allocate = (stack_arg(exec, 2) & 0xFF) != 0;
         uint16_t src_len = 0;
         uint32_t src_buf = 0;
         if (src + 8 <= GUEST_RAM_SIZE) {
             memcpy(&src_len, exec.ram + src, 2);
             memcpy(&src_buf, exec.ram + src + 4, 4);
         }
-        uint32_t ansi_len = src_len / 2;
-        uint32_t ansi_buf = heap->alloc(ansi_len + 1);
-        if (ansi_buf && src_buf + src_len <= GUEST_RAM_SIZE) {
-            for (uint32_t i = 0; i < ansi_len; i++) {
-                uint16_t ch;
-                memcpy(&ch, exec.ram + src_buf + i * 2, 2);
-                exec.ram[ansi_buf + i] = (uint8_t)(ch & 0xFF);
+        uint32_t chars = to_unicode ? src_len : src_len / 2u;
+        uint32_t out_unit = to_unicode ? 2u : 1u;
+        uint32_t out_len = chars * out_unit;               // bytes, without the terminator
+        uint32_t status = 0;
+        uint32_t out_buf = 0;
+        uint16_t out_max = 0;
+        if (allocate) {
+            out_max = (uint16_t)(out_len + out_unit);
+            out_buf = heap->alloc(out_max, 16);
+            if (!out_buf) status = 0xC0000017u;            // STATUS_NO_MEMORY
+        } else if (dest + 8 <= GUEST_RAM_SIZE) {
+            memcpy(&out_max, exec.ram + dest + 2, 2);
+            memcpy(&out_buf, exec.ram + dest + 4, 4);
+            if (out_len > out_max) status = 0x80000005u;   // STATUS_BUFFER_OVERFLOW
+        }
+        if (status == 0 && out_buf && src_buf + src_len <= GUEST_RAM_SIZE &&
+            out_buf + std::min<uint32_t>(out_max, out_len + out_unit) <= GUEST_RAM_SIZE) {
+            for (uint32_t i = 0; i < chars; i++) {
+                if (to_unicode) {
+                    uint16_t ch = exec.ram[src_buf + i];
+                    memcpy(exec.ram + out_buf + i * 2, &ch, 2);
+                } else {
+                    uint16_t ch;
+                    memcpy(&ch, exec.ram + src_buf + i * 2, 2);
+                    exec.ram[out_buf + i] = ch < 0x100 ? (uint8_t)ch : (uint8_t)'?';
+                }
             }
-            exec.ram[ansi_buf + ansi_len] = 0;
+            if (out_len + out_unit <= out_max) memset(exec.ram + out_buf + out_len, 0, out_unit);
+            uint16_t l = (uint16_t)out_len;
+            memcpy(exec.ram + dest + 0, &l, 2);
+            if (allocate) {
+                memcpy(exec.ram + dest + 2, &out_max, 2);
+                memcpy(exec.ram + dest + 4, &out_buf, 4);
+            }
         }
-        if (dest + 8 <= GUEST_RAM_SIZE) {
-            uint16_t a_len = (uint16_t)ansi_len;
-            uint16_t a_max = (uint16_t)(ansi_len + 1);
-            memcpy(exec.ram + dest + 0, &a_len, 2);
-            memcpy(exec.ram + dest + 2, &a_max, 2);
-            memcpy(exec.ram + dest + 4, &ansi_buf, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
     }
