@@ -126,12 +126,45 @@ static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 // Each HLE stub is 8 bytes:   MOV EAX, ordinal (5 bytes) + INT 0x20 (2 bytes) + RET (1 byte)
 static constexpr uint32_t HLE_STUB_SIZE  = 8;
 
-// Default base addresses for HLE stubs and kernel data exports.
-// These are recalculated by load_xbe() to sit above the XBE image so they
-// never overlap with any section.  The defaults are only used by tests that
-// don't load a full XBE.
+// RAM (physical) addresses of the HLE stubs and kernel data exports.
+// load_xbe() places them in the HLE kernel image (below), or else above the
+// XBE image.  The defaults are only used by tests that don't load a full XBE.
 inline uint32_t HLE_STUB_BASE  = 0x00080000u;
 inline uint32_t KDATA_BASE     = 0x00081000u;
+
+// ============================ HLE kernel image ==============================
+// Under HLE the kernel range looks occupied like on hardware: a small
+// synthesized xboxkrnl.exe PE image (headers, export directory, the HLE
+// stubs as its code and the kernel data exports as its data) lives in RAM
+// reserved at the top of RAM, and the unpaged contiguous view shows it at
+// the retail kernel's base (Executor::set_unpaged_overlay).  Thunks then
+// point into the kernel range, the export directory can be inspected, and
+// stores into its code or headers are detected (kernel_image.hpp).
+static constexpr uint32_t KIMAGE_VA        = 0x80010000u;  // xboxkrnl.exe ImageBase
+static constexpr uint32_t KIMAGE_SIZE      = 0x10000u;     // RAM reserved and mapped (64 KB granule)
+static constexpr uint32_t KIMAGE_OFF_TEXT  = 0x1000u;      // .text:  the HLE stubs
+static constexpr uint32_t KIMAGE_OFF_EDATA = 0x2000u;      // .edata: the export directory
+static constexpr uint32_t KIMAGE_OFF_DATA  = 0x3000u;      // .data:  the kernel data exports
+static constexpr uint32_t KIMAGE_USED      = 0x4000u;      // SizeOfImage
+
+// The kernel version the HLE kernel reports (XboxKrnlVersion, the image's
+// version fields): a late retail kernel.
+struct KernelVersion { uint16_t major, minor, build, qfe; };
+static constexpr KernelVersion HLE_KERNEL_VERSION = { 1, 0, 5838, 1 };
+
+// Where the image goes in RAM: its top KIMAGE_SIZE bytes.
+inline uint32_t kernel_image_pa(uint32_t ram_size) { return ram_size - KIMAGE_SIZE; }
+
+// RAM address of the HLE kernel image (0: none, the stubs and kernel data
+// follow the XBE image and are used at their RAM addresses).
+inline uint32_t KIMAGE_PA = 0;
+
+// The address guest code uses for RAM address `pa` of the HLE kernel
+// (stubs, kernel data): in the kernel range when there is a kernel image.
+inline uint32_t hle_guest_addr(uint32_t pa) {
+    if (KIMAGE_PA && pa - KIMAGE_PA < KIMAGE_SIZE) return pa - KIMAGE_PA + KIMAGE_VA;
+    return pa;
+}
 
 // Kernel data area layout (offsets from KDATA_BASE)
 // The area is 0x1000 bytes (4KB page) to hold all data exports.
@@ -230,8 +263,39 @@ inline void write_hle_stubs(uint8_t* ram) {
     }
 }
 
+// Guest address of the stub for `ordinal` (what EIP is in it).
 inline uint32_t hle_stub_addr(uint32_t ordinal) {
-    return HLE_STUB_BASE + ordinal * HLE_STUB_SIZE;
+    return hle_guest_addr(HLE_STUB_BASE + ordinal * HLE_STUB_SIZE);
+}
+
+// Guest address a kernel import of `ordinal` resolves to: the data of a
+// data export, else the function's stub.
+inline uint32_t kernel_export_addr(uint32_t ordinal) {
+    const uint32_t data = kernel_data_addr(ordinal);
+    return data ? hle_guest_addr(data) : hle_stub_addr(ordinal);
+}
+
+// Place the HLE stubs and kernel data exports, and write them: in the HLE
+// kernel image at RAM `kernel_image_pa` (whose headers write_kernel_image()
+// adds), or with 0 for none, above the XBE image ending at `image_end`.
+inline void install_hle_kernel(uint8_t* ram, uint32_t kernel_image_pa, uint32_t image_end) {
+    static_assert((HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
+                  "the HLE stubs fit the kernel image's .text");
+    static_assert(KDATA_SIZE <= KIMAGE_USED - KIMAGE_OFF_DATA, "KDATA fits the kernel image's .data");
+    KIMAGE_PA = kernel_image_pa;
+    uint32_t stubs_needed = (HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE; // ~3 KB
+    uint32_t hle_base = (image_end + 0xFFFu) & ~0xFFFu;         // page-align
+    if (KIMAGE_PA) {
+        HLE_STUB_BASE = KIMAGE_PA + KIMAGE_OFF_TEXT;
+        KDATA_BASE    = KIMAGE_PA + KIMAGE_OFF_DATA;
+    } else if (hle_base + stubs_needed + 0x1000 < GUEST_RAM_SIZE) {
+        HLE_STUB_BASE = hle_base;
+        KDATA_BASE    = (hle_base + stubs_needed + 0xFFFu) & ~0xFFFu;
+    }
+    xlog::print(xlog::Level::info, "[xbe] HLE stubs at 0x%08X  KDATA at 0x%08X\n",
+                hle_guest_addr(HLE_STUB_BASE), hle_guest_addr(KDATA_BASE));
+    write_hle_stubs(ram);
+    init_kernel_data(ram);
 }
 
 // ============================= XBE Loader ==================================
@@ -245,8 +309,8 @@ struct XbeInfo {
     uint32_t num_sections;
     uint32_t tls_addr;          // VA of TLS directory (0 if none)
     uint32_t init_flags;        // XBE header initialization flags (XBE_INIT_*)
-    uint32_t hle_stub_base;     // where HLE stubs were placed
-    uint32_t kdata_base;        // where kernel data exports were placed
+    uint32_t hle_stub_base;     // where HLE stubs were placed (RAM address)
+    uint32_t kdata_base;        // where kernel data exports were placed (RAM address)
     bool     valid;
     std::string title;          // software title from certificate (UTF-8)
 };
@@ -265,8 +329,12 @@ inline uint32_t decode_xor(uint32_t encoded, uint32_t retail_key, uint32_t debug
 // Load an XBE file into guest RAM and resolve kernel imports.
 // `file_data` points to the entire .xbe file contents, `file_size` is its length.
 // `ram` is the guest RAM pointer (GUEST_RAM_SIZE bytes).
+// `kernel_image_pa`: RAM of the HLE kernel image to put the stubs and kernel
+// data in (see KIMAGE_VA; the caller maps it and writes its headers), 0 for
+// none.
 // Returns XbeInfo with decoded entry point and metadata.
-inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size) {
+inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size,
+                        uint32_t kernel_image_pa = 0) {
     XbeInfo info {};
 
     // Validate minimum size
@@ -299,6 +367,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                                        XOR_KT_RETAIL, XOR_KT_DEBUG,
                                        base, image_end);
     info.base_address  = base;
+    info.image_size    = hdr->size_of_image;
     info.stack_size    = hdr->stack_size;
     info.num_sections  = hdr->num_sections;
     info.tls_addr      = hdr->tls_addr;
@@ -367,23 +436,9 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                i, va, vsz, roff, rsz, sec.flags);
     }
 
-    // Place HLE stubs and kernel data above the XBE image to avoid overlap.
-    uint32_t stubs_needed = (HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE; // ~3 KB
-    uint32_t hle_base = (image_end + 0xFFFu) & ~0xFFFu;         // page-align
-    if (hle_base + stubs_needed + 0x1000 < GUEST_RAM_SIZE) {
-        HLE_STUB_BASE = hle_base;
-        KDATA_BASE    = (hle_base + stubs_needed + 0xFFFu) & ~0xFFFu;
-    }
+    install_hle_kernel(ram, kernel_image_pa, image_end);
     info.hle_stub_base = HLE_STUB_BASE;
     info.kdata_base    = KDATA_BASE;
-
-    xlog::print(xlog::Level::info, "[xbe] HLE stubs at 0x%08X  KDATA at 0x%08X\n", HLE_STUB_BASE, KDATA_BASE);
-
-    // Write HLE stub table
-    write_hle_stubs(ram);
-
-    // Initialize kernel data exports
-    init_kernel_data(ram);
 
     // Resolve kernel thunk table
     uint32_t thunk_offset = info.kernel_thunk_va;
@@ -398,8 +453,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                 uint32_t ordinal = entry & 0x7FFFFFFFu;
                 // Data exports get the address of the actual data;
                 // function exports get the address of the HLE stub.
-                uint32_t data_va = kernel_data_addr(ordinal);
-                uint32_t resolved_va = data_va ? data_va : hle_stub_addr(ordinal);
+                uint32_t resolved_va = kernel_export_addr(ordinal);
                 memcpy(ram + off, &resolved_va, 4);
                 ++resolved;
             }

@@ -320,6 +320,11 @@ add_executable(test_hle_fs src/tests/test_hle_fs.cpp)
 target_include_directories(test_hle_fs PRIVATE src src/cpu)
 xermu_warnings(test_hle_fs)
 
+add_executable(test_hle_kernel_image src/tests/test_hle_kernel_image.cpp)
+target_include_directories(test_hle_kernel_image PRIVATE src src/cpu)
+target_link_libraries(test_hle_kernel_image PRIVATE xermu_cpu)
+xermu_warnings(test_hle_kernel_image)
+
 add_executable(test_nboxkrnl_paths src/tests/test_nboxkrnl_paths.cpp)
 target_include_directories(test_nboxkrnl_paths PRIVATE src src/cpu)
 target_link_libraries(test_nboxkrnl_paths PRIVATE xermu_cpu)
@@ -463,7 +468,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
-          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs)
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

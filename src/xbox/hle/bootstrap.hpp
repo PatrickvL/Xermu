@@ -12,6 +12,7 @@
 #include "xbox/xbox.hpp"
 #include "xbox/pe_loader.hpp"
 #include "xbox/hle/hle_kernel.hpp"
+#include "xbox/hle/kernel_image.hpp"
 #include "xbox/nboxkrnl_boot.hpp"
 #include "xbox/nboxkrnl_host.hpp"
 #include "xbox/nboxkrnl_io.hpp"
@@ -378,6 +379,13 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // write-combined (0xF0000000) views of RAM directly (e.g. D3D's push
     // buffer setup).
     sys.exec->unpaged_aliases = true;
+    // The kernel range shows the HLE kernel image (kernel_image.hpp), kept
+    // at the top of RAM.
+    const uint32_t kimage_pa = xbe::kernel_image_pa(sys.exec->ram_size);
+    if (!sys.exec->set_unpaged_overlay(xbe::KIMAGE_VA, xbe::KIMAGE_SIZE, kimage_pa)) {
+        say("[boot] cannot map the HLE kernel image");
+        return false;
+    }
     sys.hw = xbox_setup(*sys.exec);
 
     // Load XBE file.
@@ -392,23 +400,25 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->load_guest(load_pa, xbe_data.data(), xbe_data.size());
 
     // Parse XBE headers and map sections.
-    sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size());
-    sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // KDATA follows the image
+    sys.xbe_info = xbe::load_xbe(sys.exec->ram, xbe_data.data(), xbe_data.size(), kimage_pa);
+    sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
         return false;
     }
+    xbe::write_kernel_image(sys.exec->ram);
 
     char msg[256];
     snprintf(msg, sizeof(msg), "[boot] XBE entry=0x%08X sections=%u",
              sys.xbe_info.entry_point, sys.xbe_info.num_sections);
     say(msg);
 
-    // Memory layout above the XBE image, its HLE stubs and kernel data:
+    // Memory layout above the XBE image:
     // the main thread's stack (1 MB area, top at 11 MB at least), its KPCR
     // (at 13 MB at least) and the heap (from 16 MB at least).  Large images
     // (Gauntlet Dark Legacy: about 12 MB) push all three up.
-    const uint32_t image_end = (xbe::KDATA_BASE + xbe::KDATA_SIZE + 0xFFFFu) & ~0xFFFFu;
+    const uint32_t image_end =
+        (sys.xbe_info.base_address + sys.xbe_info.image_size + 0xFFFFu) & ~0xFFFFu;
     const uint32_t STACK_TOP = std::max<uint32_t>(0x00B0'0000u, image_end + 0x10'0000u);
     const uint32_t FS_BASE   = std::max<uint32_t>(0x00D0'0000u, STACK_TOP + 0x1'0000u);
     const uint32_t HEAP_BASE = std::max<uint32_t>(0x0100'0000u, (FS_BASE + 0x2000u + 0xFFFFu) & ~0xFFFFu);
@@ -429,6 +439,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     xbe::write_hle_stubs(sys.exec->ram);
     sys.hle_heap.reset(HEAP_BASE);
     sys.hle_heap.set_ram(sys.exec->ram_size, sys.xbe_info.init_flags);
+    sys.hle_heap.reserve_top(kimage_pa);
     // The low memory the boot does not use goes to the allocator too:
     // between the image and the main stack
     // area, and between the main stack and the main KPCR, and after it.
@@ -447,6 +458,12 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_user    = &sys.hle_heap;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
+    xbe::watch_kernel_image(*sys.exec);     // report kernel patches
+
+    snprintf(msg, sizeof(msg), "[boot] HLE kernel image: 0x%08X-0x%08X at RAM 0x%08X (stubs 0x%08X, data 0x%08X)",
+             xbe::KIMAGE_VA, xbe::KIMAGE_VA + xbe::KIMAGE_USED - 1, kimage_pa,
+             xbe::hle_stub_addr(0), xbe::hle_guest_addr(xbe::KDATA_BASE));
+    say(msg);
 
     sys.entry_eip = sys.xbe_info.entry_point;
     sys.running = true;
@@ -853,9 +870,10 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
 
         // Determine which ordinal this thunk was for by checking if it
         // points into the HLE stub region
-        if (current_va >= xbe::HLE_STUB_BASE &&
-            current_va < xbe::HLE_STUB_BASE + xbe::MAX_KERNEL_ORDINALS * xbe::HLE_STUB_SIZE) {
-            uint32_t ordinal = (current_va - xbe::HLE_STUB_BASE) / xbe::HLE_STUB_SIZE;
+        const uint32_t stubs = xbe::hle_stub_addr(0);
+        if (current_va >= stubs &&
+            current_va < stubs + xbe::MAX_KERNEL_ORDINALS * xbe::HLE_STUB_SIZE) {
+            uint32_t ordinal = (current_va - stubs) / xbe::HLE_STUB_SIZE;
 
             // Also check if it's a data export (those point to KDATA_BASE area)
             // — skip re-resolving those, they're fine as-is
@@ -1147,8 +1165,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         }
     }
 
-    // Check for bad jump
-    if (eip >= GUEST_RAM_SIZE && eip < 0xF0000000u) {
+    // Check for bad jump (the kernel image and other RAM aliases are fine)
+    if (unpaged_alias(sys.exec->ctx, eip) >= sys.exec->ram_size && eip < 0xF0000000u) {
         sys.running = false;
         return false;
     }

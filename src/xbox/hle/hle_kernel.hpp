@@ -407,7 +407,8 @@ enum KernelOrdinal : uint32_t {
     ORD_HalBootSMCVideoMode            = 356,
 };
 
-// Returns the guest VA for a data export ordinal, or 0 if it's not a data export
+// Returns the RAM address of a data export ordinal, or 0 if it's not a data
+// export (kernel_export_addr() gives the address guest code sees).
 inline uint32_t kernel_data_addr(uint32_t ordinal) {
     switch (ordinal) {
     case ORD_KeTickCount:       return KDATA_KeTickCount();
@@ -478,8 +479,9 @@ inline void init_kernel_data(uint8_t* ram) {
     ram[KDATA_XboxHardwareInfo() + 4] = 0xA1; // GPU revision (NV2A A1)
     ram[KDATA_XboxHardwareInfo() + 5] = 0xD4; // MCP revision (X3)
 
-    // XboxKrnlVersion: 1.0.5838.1
-    uint16_t ver[4] = { 1, 0, 5838, 1 };
+    // XboxKrnlVersion
+    const uint16_t ver[4] = { HLE_KERNEL_VERSION.major, HLE_KERNEL_VERSION.minor,
+                              HLE_KERNEL_VERSION.build, HLE_KERNEL_VERSION.qfe };
     memcpy(ram + KDATA_XboxKrnlVersion(), ver, 8);
 
     // LaunchDataPage: NULL (no launch data)
@@ -650,6 +652,14 @@ struct XbeHeap {
         contiguous_limit = std::min(ram_size, RETAIL_RAM_SIZE);
         title_ram_limit  = title_ram_limit_for(ram_size, init_flags);
         next_high        = contiguous_limit;
+    }
+
+    // Keep [from, RAM end) for the system (the HLE kernel image): no
+    // allocation reaches it.  After set_ram().
+    void reserve_top(uint32_t from) {
+        contiguous_limit = std::min(contiguous_limit, from);
+        title_ram_limit  = std::min(title_ram_limit, from);
+        next_high        = std::min(next_high, title_ram_limit);
     }
 
     // First fit from the freed blocks, else from the top (memory above
