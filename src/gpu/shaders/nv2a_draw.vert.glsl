@@ -143,7 +143,6 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
 // PGRAPH state, read from the method registers (the parser ends a batch
 // before any of it changes).  Light i's block is at 0x1000 + i·0x80.
 
-const uint NV097_SET_PROJECTION_MATRIX          = 0x0440;
 const uint NV097_SET_MODEL_VIEW_MATRIX0         = 0x0480;
 const uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 = 0x0580;
 const uint NV097_SET_LIGHTING_ENABLE            = 0x0314;
@@ -527,17 +526,18 @@ vec4 transform_vertex(uint draw, uint s) {
         screen = o_regs[0];
     } else {
         // Fixed function: composite matrix (world·view·projection·viewport),
-        // NV2A order out[j] = dot(v, M[j]); skinned, the eye space position
-        // by the projection matrix (projection·viewport).
+        // NV2A order out[j] = dot(v, M[j]).  Skinned, D3D loads the
+        // composite with projection·viewport, applied to the blended eye
+        // space position.
         eye_space(v_regs[0], v_regs[2].xyz, v_regs[1]);
         vec4 h;
         bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
+        vec4 src = skinned ? g_eye_pos : v_regs[0];
         for (uint j = 0u; j < 4u; j++) {
-            if (skinned) { h[j] = dot(g_eye_pos, pg_row(NV097_SET_PROJECTION_MATRIX, j)); continue; }
             uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-            h[j] = dot(v_regs[0], row);
+            h[j] = dot(src, row);
         }
         float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
         screen = vec4(h.xyz / w, h.w);
