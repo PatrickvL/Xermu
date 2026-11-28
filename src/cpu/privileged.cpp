@@ -132,7 +132,9 @@ void Executor::handle_privileged() {
 
     // Polling loops run the same IN/OUT over and over: reuse the decode
     // while the instruction bytes at this EIP are unchanged.
-    PrivilegedDecode& cached = priv_decode_[ctx.eip % priv_decode_.size()];
+    // Indexed so that the HLE kernel stubs (8 bytes apart) do not share
+    // slots: EIP % size alone put all of them in 8 of them.
+    PrivilegedDecode& cached = priv_decode_[((ctx.eip >> 3) ^ ctx.eip) % priv_decode_.size()];
     if (cached.eip == ctx.eip && cached.insn.length && cached.insn.length <= avail &&
         std::memcmp(cached.bytes, pc, cached.insn.length) == 0) {
         insn = cached.insn;

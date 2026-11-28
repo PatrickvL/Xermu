@@ -485,7 +485,7 @@ struct Executor {
         ZydisDecodedInstruction insn {};
         ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT] {};
     };
-    std::array<PrivilegedDecode, 64> priv_decode_ {};
+    std::array<PrivilegedDecode, 256> priv_decode_ {};
 
     // Deliver an interrupt/exception through the IDT.
     //   vector       — IDT vector number (0..255)
