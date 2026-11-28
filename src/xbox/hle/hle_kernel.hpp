@@ -590,6 +590,39 @@ struct XbeHeap {
     }
 
     // Translate Xbox path to host path
+    // Join `rel` ('/'-separated) onto `dir`.  Xbox file systems ignore
+    // case, host file systems may not: when the exact path does not exist,
+    // match each component case-insensitively against the directory
+    // entries.  Components that match nothing are kept as given (so a file
+    // about to be created gets the guest's spelling).
+    static std::string resolve_case_insensitive(const std::string& dir, const std::string& rel) {
+        std::error_code ec;
+        std::string exact = dir + "/" + rel;
+        if (rel.empty() || std::filesystem::exists(exact, ec)) return exact;
+        std::string cur = dir;
+        size_t pos = 0;
+        while (pos <= rel.size()) {
+            size_t end = rel.find('/', pos);
+            if (end == std::string::npos) end = rel.size();
+            std::string comp = rel.substr(pos, end - pos);
+            pos = end + 1;
+            if (comp.empty()) continue;
+            std::string next = cur + "/" + comp;
+            if (!std::filesystem::exists(next, ec)) {
+                for (const auto& e : std::filesystem::directory_iterator(cur, ec)) {
+                    std::string name = e.path().filename().string();
+                    if (name.size() == comp.size() &&
+                        hle_detail::strnicmp_ascii(name.c_str(), comp.c_str(), name.size()) == 0) {
+                        next = cur + "/" + name;
+                        break;
+                    }
+                }
+            }
+            cur = next;
+        }
+        return cur;
+    }
+
     std::string translate_path(const std::string& xbox_path) const {
         for (auto& m : mounts) {
             if (hle_detail::strnicmp_ascii(xbox_path.c_str(), m.xbox_prefix.c_str(), m.xbox_prefix.size()) == 0) {
@@ -601,7 +634,7 @@ struct XbeHeap {
                 if (sep == '\\' || sep == '/') {
                     std::string rel = xbox_path.substr(m.xbox_prefix.size() + 1);
                     for (auto& c : rel) if (c == '\\') c = '/';
-                    return m.host_dir + "/" + rel;
+                    return resolve_case_insensitive(m.host_dir, rel);
                 }
             }
         }
