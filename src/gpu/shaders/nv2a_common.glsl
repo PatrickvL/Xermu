@@ -163,6 +163,15 @@ uint zeta_kind(uint surface_format) {
     return z == 1u || z == 2u ? z : 0u;
 }
 
+// Anti-aliasing (SET_SURFACE_FORMAT [15:12]: 0 = CENTER_1, 1 =
+// CENTER_CORNER_2, 2 = SQUARE_OFFSET_4): the surface holds 2 × 1 or 2 × 2
+// samples per pixel; the clip / clear rectangles and the rasterized
+// positions scale by these factors.
+uvec2 aa_factor(uint surface_format) {
+    uint aa = (surface_format >> 12) & 0xFu;
+    return aa == 1u ? uvec2(2u, 1u) : aa == 2u ? uvec2(2u, 2u) : uvec2(1u);
+}
+
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
 uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }

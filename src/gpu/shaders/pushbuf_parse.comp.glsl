@@ -437,11 +437,13 @@ void clear_surface(uint flags) {
     uint clip_v     = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
     uint rect_h     = pg_read(NV097_SET_CLEAR_RECT_HORIZONTAL);
     uint rect_v     = pg_read(NV097_SET_CLEAR_RECT_VERTICAL);
-    uint surf_w = (clip_h & 0xFFFFu) + (clip_h >> 16);
-    uint surf_h = (clip_v & 0xFFFFu) + (clip_v >> 16);
-    // Clear rectangle: inclusive x1..x2 / y1..y2, clipped to the surface.
-    uint x0 = rect_h & 0xFFFFu, x1 = min((rect_h >> 16) + 1u, surf_w);
-    uint y0 = rect_v & 0xFFFFu, y1 = min((rect_v >> 16) + 1u, surf_h);
+    uvec2 aa = aa_factor(format);
+    uint surf_w = ((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x;
+    uint surf_h = ((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y;
+    // Clear rectangle: inclusive x1..x2 / y1..y2 (in pixels: scaled by the
+    // anti-aliasing factors), clipped to the surface.
+    uint x0 = (rect_h & 0xFFFFu) * aa.x, x1 = min(((rect_h >> 16) + 1u) * aa.x, surf_w);
+    uint y0 = (rect_v & 0xFFFFu) * aa.y, y1 = min(((rect_v >> 16) + 1u) * aa.y, surf_h);
     uint fmt = format & 0xFu;
     if (x1 > 4096u || y1 > 4096u || x0 >= x1 || y0 >= y1) return;
     if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~0xF0u;
@@ -777,18 +779,21 @@ void main() {
     // Surface passes for the batch: the colour surface its draws render to.
     uint clip_h = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
     uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
-    uint w = min((clip_h & 0xFFFFu) + (clip_h >> 16), 4096u);
-    uint h = min((clip_v & 0xFFFFu) + (clip_v >> 16), 4096u);
+    // (In surface pixels: anti-aliased surfaces hold 2 × 1 / 2 × 2 samples
+    // per clip unit.)
+    uint format = pg_read(NV097_SET_SURFACE_FORMAT);
+    uvec2 aa = aa_factor(format);
+    uint w = min(((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x, 4096u);
+    uint h = min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u);
     uint color  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
     uint pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
-    uint format = pg_read(NV097_SET_SURFACE_FORMAT);
     gpu.data[CTL_BATCH_SURFACE + 0u] = color;
     gpu.data[CTL_BATCH_SURFACE + 1u] = pitch;
     gpu.data[CTL_BATCH_SURFACE + 2u] = format;
-    gpu.data[CTL_BATCH_SURFACE + 3u] = clip_h & 0xFFFFu;
-    gpu.data[CTL_BATCH_SURFACE + 4u] = clip_v & 0xFFFFu;
-    gpu.data[CTL_BATCH_SURFACE + 5u] = clip_h >> 16;
-    gpu.data[CTL_BATCH_SURFACE + 6u] = clip_v >> 16;
+    gpu.data[CTL_BATCH_SURFACE + 3u] = (clip_h & 0xFFFFu) * aa.x;
+    gpu.data[CTL_BATCH_SURFACE + 4u] = (clip_v & 0xFFFFu) * aa.y;
+    gpu.data[CTL_BATCH_SURFACE + 5u] = (clip_h >> 16) * aa.x;
+    gpu.data[CTL_BATCH_SURFACE + 6u] = (clip_v >> 16) * aa.y;
     uint fmt = format & 0xFu;
     bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 8u;
     gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;

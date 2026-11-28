@@ -529,9 +529,10 @@ void main() {
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN));
     float zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
-    float sc = float(max(scale, 1u));
-    vec3 ndc = vec3(2.0 * screen.x * sc / float(rt_width) - 1.0,
-                    2.0 * screen.y * sc / float(rt_height) - 1.0,
+    // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit.
+    vec2 sc = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT))) * float(max(scale, 1u));
+    vec3 ndc = vec3(2.0 * screen.x * sc.x / float(rt_width) - 1.0,
+                    2.0 * screen.y * sc.y / float(rt_height) - 1.0,
                     zn);
     gl_Position = vec4(ndc * w, w);
 
