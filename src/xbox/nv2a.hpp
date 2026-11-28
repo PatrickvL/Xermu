@@ -260,8 +260,13 @@ struct Nv2aState {
     bool     fifo_get_valid = false;
     uint32_t gpu_shader_get = 0;  // GPU compute shader's DMA_GET position
 
-    // Per-subchannel notifier DMA context instance (for NOTIFY handling).
+    // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
+    // Class of the object bound to each subchannel (SET_OBJECT), 0 = unknown.
+    uint32_t subchan_class[8] = {};
+    // NV097 (Kelvin) semaphore: DMA object handle and byte offset.
+    uint32_t semaphore_ctx    = 0;
+    uint32_t semaphore_offset = 0;
 
     Nv2aState() {
         pmc_regs[pmc::BOOT_0 / 4]             = pmc::NV2A_CHIP_ID;
@@ -379,35 +384,120 @@ struct Nv2aState {
     // Budget per tick — generous since we only advance GET, no method dispatch.
     static constexpr uint32_t MAX_DWORDS_PER_TICK = 256 * 1024;
 
-    // Resolve the DMA context object from PRAMIN to get the push buffer
+    // Read a dword of instance memory: from pramin_ram (guest RAM backing)
+    // when configured and non-zero, else from the internal pramin[] array
+    // (DMA objects may have been written before MmClaimGpuInstanceMemory
+    // configured pramin_ram).
+    uint32_t pramin_read32(uint32_t off) const {
+        uint32_t v = 0;
+        if (pramin_ram && off + 4 <= pramin_ram_size)
+            memcpy(&v, pramin_ram + pramin_ram_base + off, 4);
+        if (v == 0 && off + 4 <= PRAMIN_SIZE)
+            memcpy(&v, pramin + off, 4);
+        return v;
+    }
+
+    // Look up an object handle in RAMHT (the hash table PFIFO_RAMHT points
+    // at).  Each 8-byte entry is {handle, context}; context bit 31 = valid,
+    // bits [15:0] = instance address / 16.  Returns the instance offset in
+    // PRAMIN, or ~0u if the handle is not found.  Scans the table instead of
+    // hashing: the hash depends on the channel and table size, a scan of
+    // at most 4096 entries does not.
+    uint32_t ramht_lookup(uint32_t handle) const {
+        uint32_t reg  = pfifo_regs[pfifo::RAMHT / 4];
+        uint32_t base = (reg & 0x1F0u) << 8;
+        uint32_t size = 0x1000u << ((reg >> 16) & 3);
+        for (uint32_t e = base; e + 8 <= base + size; e += 8) {
+            if (pramin_read32(e) != handle) continue;
+            uint32_t ctx = pramin_read32(e + 4);
+            if (ctx & 0x80000000u) return (ctx & 0xFFFFu) << 4;
+        }
+        return ~0u;
+    }
+
+    // Physical base address of the DMA object at instance offset `inst_off`.
+    // NV_DMA_ADDRESS: frame[31:12] provides bits [31:12], flags[31:20]
+    // provides bits [11:0] (matches xemu).
+    uint32_t dma_object_base(uint32_t inst_off) const {
+        uint32_t flags = pramin_read32(inst_off);
+        uint32_t frame = pramin_read32(inst_off + 8);
+        return ((frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFF)) & 0x07FFFFFFu;
+    }
+
+    // Base address of the DMA object a method parameter names: an object
+    // handle, resolved through RAMHT.  Falls back to treating the value as
+    // an instance address / 16 when RAMHT has no entry for it.
+    uint32_t dma_handle_base(uint32_t handle) const {
+        uint32_t inst = ramht_lookup(handle);
+        return dma_object_base(inst != ~0u ? inst : (handle & 0xFFFF) << 4);
+    }
+
+    // Resolve the push buffer DMA object (CACHE1_DMA_INSTANCE) to its
     // physical base address.  DMA_GET/DMA_PUT are byte offsets relative
     // to this base.
     uint32_t resolve_dma_base() const {
-        uint32_t inst_reg = pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4];
-        uint32_t inst_addr = (inst_reg & 0xFFFF) << 4;
+        return dma_object_base((pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4);
+    }
 
-        // Read 3 dwords from PRAMIN at inst_addr.
-        // Try pramin_ram first (guest RAM backing), then internal pramin[].
-        // If the pramin_ram read yields zeros (common when DMA objects were
-        // written before MmClaimGpuInstanceMemory configured pramin_ram),
-        // fall back to the internal pramin[] array.
-        uint32_t flags = 0, limit = 0, frame = 0;
-        if (pramin_ram && inst_addr + 12 <= pramin_ram_size) {
-            memcpy(&flags, pramin_ram + pramin_ram_base + inst_addr, 4);
-            memcpy(&limit, pramin_ram + pramin_ram_base + inst_addr + 4, 4);
-            memcpy(&frame, pramin_ram + pramin_ram_base + inst_addr + 8, 4);
+    // Side effects of one method dword that the CPU can observe (fences,
+    // notifiers, semaphores) plus the surface registers scanout uses.
+    // `method` is the method offset / 4.  Returns true when the pusher
+    // should stop after the current batch, so the guest can poll a fence
+    // before the next one is processed.
+    bool fifo_method(const uint8_t* ram, uint32_t ram_size_bytes,
+                     uint32_t subchan, uint32_t method, uint32_t param) {
+        auto write_ram32 = [&](uint32_t addr, uint32_t v) {
+            if (addr <= ram_size_bytes - 4)
+                memcpy(const_cast<uint8_t*>(ram) + addr, &v, 4);
+        };
+        switch (method) {
+        case 0x000: {  // SET_OBJECT: remember the class bound to the subchannel
+            uint32_t inst = ramht_lookup(param);
+            subchan_class[subchan] = inst != ~0u ? (pramin_read32(inst) & 0xFFu) : 0u;
+            return false;
         }
-        // Fallback: read from internal pramin[] if primary read got zeros.
-        if (flags == 0 && frame == 0 && inst_addr + 12 <= PRAMIN_SIZE) {
-            memcpy(&flags, pramin + inst_addr, 4);
-            memcpy(&limit, pramin + inst_addr + 4, 4);
-            memcpy(&frame, pramin + inst_addr + 8, 4);
+        case 0x014:  // SET_REFERENCE (0x0050): CACHE1_REF, polled by CPU fences
+            pfifo_regs[pfifo::CACHE1_REF / 4] = param;
+            return false;
+        case 0x060:  // SET_CONTEXT_DMA_NOTIFIES (0x0180)
+            notifier_ctx[subchan] = param;
+            return false;
+        case 0x041:  // NOTIFY (0x0104): mark the notifier entry completed
+            if (notifier_ctx[subchan] != 0) {
+                uint32_t entry = dma_handle_base(notifier_ctx[subchan]) + param * 16;
+                write_ram32(entry + 12, 0);  // DW3 = status, 0 = completed
+            }
+            return false;
+        default:
+            break;
         }
 
-        // NV_DMA_ADDRESS: standard NV2A format (matches xemu).
-        // frame[31:12] provides bits [31:12], flags[31:20] provides bits [11:0].
-        uint32_t base = (frame & 0xFFFFF000u) | ((flags >> 20) & 0xFFF);
-        return base & 0x07FFFFFFu;  // mask to 128 MB
+        // Kelvin (NV097) methods; also applied while the subchannel's class
+        // is unknown (RAMHT unreadable), as before SET_OBJECT was tracked.
+        uint32_t cls = subchan_class[subchan];
+        if (cls != 0 && cls != 0x97) return false;
+        switch (method) {
+        case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
+            semaphore_ctx = param;
+            return false;
+        case 0x080:  // SET_SURFACE_FORMAT (0x0200)
+        case 0x082:  // SET_SURFACE_COLOR_OFFSET (0x0208)
+        case 0x083:  // SET_SURFACE_PITCH (0x020C)
+            pgraph_regs[method] = param;
+            return false;
+        case 0x75B:  // SET_SEMAPHORE_OFFSET (0x1D6C)
+            semaphore_offset = param;
+            return false;
+        case 0x75C:  // BACK_END_WRITE_SEMAPHORE_RELEASE (0x1D70)
+            // D3D's fences poll the semaphore in memory; PGRAPH 0xB10 keeps
+            // the value too.
+            pgraph_regs[0xB10 / 4] = param;
+            if (semaphore_ctx != 0)
+                write_ram32((dma_handle_base(semaphore_ctx) + semaphore_offset) & 0x07FFFFFFu, param);
+            return true;
+        default:
+            return false;
+        }
     }
 
     void tick_fifo(const uint8_t* ram, uint32_t ram_size_bytes) {
@@ -508,81 +598,22 @@ struct Nv2aState {
                     }
                 }
 
-                // SET_REFERENCE (method 0x0050, i.e. method>>2 = 0x14)
-                // Updates CACHE1_REF so CPU fence polls succeed.
-                if (method == 0x14 && count >= 1) {
-                    uint32_t ref_val;
-                    memcpy(&ref_val, ram + dma_base + get, 4);
-                    pfifo_regs[pfifo::CACHE1_REF / 4] = ref_val;
+                // Dispatch every dword: increasing methods advance by one
+                // register per dword, non-increasing ones repeat.
+                bool stop = false;
+                for (uint32_t i = 0; i < count; ++i) {
+                    uint32_t param;
+                    memcpy(&param, ram + dma_base + get + i * 4, 4);
+                    uint32_t m = masked == 0 ? method + i : method;
+                    if (fifo_method(ram, ram_size_bytes, subchan, m, param))
+                        stop = true;
                 }
-
-                // NV097_SET_REFERENCE (method 0x1D70, method>>2 = 0x75C)
-                // Updates PGRAPH REF_CNT register at NV2A offset 0x400B10.
-                // Does NOT update PFIFO CACHE1_REF (that's only method 0x14).
-                if (method == 0x75C && count >= 1) {
-                    uint32_t ref_val;
-                    memcpy(&ref_val, ram + dma_base + get, 4);
-                    pgraph_regs[0xB10 / 4] = ref_val;
-                    // Stop after writing fence so game can poll before next epoch
+                if (stop) {
+                    // Stop after a fence so the guest can poll it before
+                    // the next epoch is processed.
                     get += skip;
                     consumed += count;
                     goto fifo_done;
-                }
-
-                // SET_CONTEXT_DMA_NOTIFIES (method 0x0180, method>>2 = 0x60)
-                // Track notifier DMA context per subchannel.
-                if (method == 0x60 && count >= 1) {
-                    uint32_t ctx_inst;
-                    memcpy(&ctx_inst, ram + dma_base + get, 4);
-                    notifier_ctx[subchan] = ctx_inst;
-                }
-
-                // NOTIFY (method 0x0104, method>>2 = 0x41)
-                // Write completion status to notifier area in RAM.
-                if (method == 0x41 && count >= 1) {
-                    uint32_t notify_type = 0;
-                    memcpy(&notify_type, ram + dma_base + get, 4);
-                    uint32_t inst = notifier_ctx[subchan];
-                    if (inst != 0) {
-                        // Resolve DMA object from PRAMIN
-                        uint32_t inst_off = inst << 4;
-                        uint32_t n_flags = 0, n_frame = 0;
-                        if (pramin_ram && inst_off + 12 <= pramin_ram_size) {
-                            memcpy(&n_flags, pramin_ram + pramin_ram_base + inst_off, 4);
-                            memcpy(&n_frame, pramin_ram + pramin_ram_base + inst_off + 8, 4);
-                        }
-                        if (n_flags == 0 && n_frame == 0 && inst_off + 12 <= PRAMIN_SIZE) {
-                            memcpy(&n_flags, pramin + inst_off, 4);
-                            memcpy(&n_frame, pramin + inst_off + 8, 4);
-                        }
-                        uint32_t notif_base = (n_frame & 0xFFFFF000u) | ((n_flags >> 20) & 0xFFF);
-                        notif_base &= 0x07FFFFFFu;
-                        uint32_t entry_off = notif_base + notify_type * 16;
-                        if (entry_off + 16 <= ram_size_bytes) {
-                            // Write status=0 (completed) at DW3 (offset+12)
-                            uint32_t zero = 0;
-                            memcpy(const_cast<uint8_t*>(ram) + entry_off + 12, &zero, 4);
-                        }
-                    }
-                }
-
-                // NV097_SET_SURFACE_COLOR_OFFSET (method 0x0208, method>>2 = 0x82)
-                if (method == 0x82 && count >= 1) {
-                    uint32_t surf_off;
-                    memcpy(&surf_off, ram + dma_base + get, 4);
-                    pgraph_regs[0x208 / 4] = surf_off;  // surface color offset
-                }
-                // NV097_SET_SURFACE_PITCH (method 0x020C, method>>2 = 0x83)
-                if (method == 0x83 && count >= 1) {
-                    uint32_t pitch_val;
-                    memcpy(&pitch_val, ram + dma_base + get, 4);
-                    pgraph_regs[0x20C / 4] = pitch_val;
-                }
-                // NV097_SET_SURFACE_FORMAT (method 0x0200, method>>2 = 0x80)
-                if (method == 0x80 && count >= 1) {
-                    uint32_t fmt_val;
-                    memcpy(&fmt_val, ram + dma_base + get, 4);
-                    pgraph_regs[0x200 / 4] = fmt_val;
                 }
 
                 get += skip;
