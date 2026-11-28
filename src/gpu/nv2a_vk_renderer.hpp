@@ -41,6 +41,10 @@
 //   [0xC0000 .. 0xE0000)  Per-draw extension records (1024 × 128 B)
 //   [0xE0000 ..0x1E0000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
 //                         BEGIN/END), 4096 × 16 attributes × vec4
+//   [0x1E0000..0x5E0000)  Vertex scratch: the batch's indices (one per dword)
+//                         and inline vertex data, copied out of the push
+//                         buffer so that a primitive split over several
+//                         method commands stays one draw
 // All offsets are mirrored in the shaders.
 // ---------------------------------------------------------------------------
 
@@ -75,7 +79,10 @@ struct GpuBufferLayout {
     static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
     static constexpr uint32_t IMMEDIATE_SIZE       = 1024 * 1024;  // 4096 vertices × 16 attributes
 
-    static constexpr uint32_t TOTAL_SIZE           = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
+    static constexpr uint32_t SCRATCH_OFFSET       = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
+    static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
+
+    static constexpr uint32_t TOTAL_SIZE           = SCRATCH_OFFSET + SCRATCH_SIZE;
 
     static constexpr uint32_t MAX_DRAWS            = 1024;
 };
@@ -83,7 +90,8 @@ struct GpuBufferLayout {
 static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
               GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
               GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
-              GpuBufferLayout::IMMEDIATE_OFFSET == 0xE0000, "layout is mirrored in the shaders");
+              GpuBufferLayout::IMMEDIATE_OFFSET == 0xE0000 &&
+              GpuBufferLayout::SCRATCH_OFFSET == 0x1E0000, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -132,8 +140,8 @@ struct PfifoControlBlock {
     uint32_t ref_seen;           // 56 nonzero once SET_REFERENCE / a release ran
     uint32_t ram_size;           // 57 guest RAM bytes (64/128/256 MB; CPU → GPU)
     uint32_t pending_kind;       // 58 pending draw kind (~0 = none)
-    uint32_t pending_a32;        // 59 pending 32-bit index address
-    uint32_t pending_n32;        // 60   and count
+    uint32_t scratch_count;      // 59 vertex scratch dwords used by the batch
+    uint32_t reserved60;         // 60
     uint32_t display_format;     // 61 0 = X8R8G8B8, 1 = R5G6B5, 2 = X1R5G5B5 (CPU → GPU)
     uint32_t reserved[2];        // 62..63
     // RAM written by the GPU in this render: { offset, size } pairs, for the

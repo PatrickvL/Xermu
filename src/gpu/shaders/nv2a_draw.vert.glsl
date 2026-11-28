@@ -73,24 +73,34 @@ uint attr_bytes(uint fmt) {
     return comps * 4u;
 }
 
+// Vertex data source: guest RAM (byte address) or, for inline vertices,
+// the vertex scratch (byte offset into it).
+bool g_from_scratch;
+uint src_read32(uint addr) {
+    return g_from_scratch ? gpu.data[SCRATCH_DW + ((addr >> 2) & (MAX_SCRATCH - 1u))] : ram_read32(addr);
+}
+uint src_read16(uint addr) {
+    return (src_read32(addr & ~3u) >> ((addr & 2u) * 8u)) & 0xFFFFu;
+}
+
 vec4 decode_attribute(uint fmt, uint addr) {
     uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
     vec4 r = vec4(0.0, 0.0, 0.0, 1.0);
     if (type == 2u) {
         for (uint c = 0u; c < min(comps, 4u); c++)
-            r[c] = uintBitsToFloat(ram_read32(addr + c * 4u));
+            r[c] = uintBitsToFloat(src_read32(addr + c * 4u));
     } else if (type == 0u || type == 4u) {
-        uint d = ram_read32(addr);
+        uint d = src_read32(addr);
         vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0;
         r = type == 0u ? b.zyxw : b;   // D3DCOLOR is BGRA in memory
     } else if (type == 1u || type == 5u) {
         for (uint c = 0u; c < min(comps, 4u); c++) {
-            int v = int(ram_read16(addr + c * 2u) << 16) >> 16;
+            int v = int(src_read16(addr + c * 2u) << 16) >> 16;
             r[c] = type == 1u ? max(float(v) / 32767.0, -1.0) : float(v);
         }
     } else if (type == 6u) {
         // CMP: 11:11:10 signed normalized.
-        uint d = ram_read32(addr);
+        uint d = src_read32(addr);
         r.x = float(int(d << 21) >> 21) / 1023.0;
         r.y = float(int(d << 10) >> 21) / 1023.0;
         r.z = float(int(d) >> 22) / 511.0;
@@ -117,9 +127,11 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
             if (j < i) offset += bytes;
             stride += bytes;
         }
-        return decode_attribute(fmt, inline_addr + vertex * stride + offset);
+        g_from_scratch = true;
+        return decode_attribute(fmt, inline_addr * 4u + vertex * stride + offset);
     }
     uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
+    g_from_scratch = false;
     return decode_attribute(fmt, base + vertex * (fmt >> 8));
 }
 
@@ -417,9 +429,7 @@ void main() {
     if (kind == 0u) {
         vertex = first + s;
     } else if (kind == 1u) {
-        uint n16 = dext(draw, EXT_N16);
-        vertex = s < n16 ? ram_read16(first + s * 2u)
-                         : ram_read32(dext(draw, EXT_A32) + (s - n16) * 4u);
+        vertex = gpu.data[SCRATCH_DW + first + s];   // the index
     }
     if (kind == 3u) {
         // Immediate mode: the attributes as SET_VERTEX_DATA* left them.

@@ -238,9 +238,6 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[s + 109u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW1);
     gpu.data[s + DS_DRAW_KIND] = kind;
     gpu.data[s + DS_FIRST]     = first;
-    gpu.data[e + EXT_N16] = kind == 1u ? gpu.data[CTL_PENDING_COUNT] : 0u;
-    gpu.data[e + EXT_A32] = gpu.data[CTL_PENDING_A32];
-    gpu.data[e + EXT_N32] = kind == 1u ? gpu.data[CTL_PENDING_N32] : 0u;
     gpu.data[e + EXT_SHADER_STAGES]  = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     gpu.data[e + EXT_TRANSFORM_MODE] = pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE);
     gpu.data[e + EXT_PROGRAM_START]  = pg_read(NV097_SET_TRANSFORM_PROGRAM_START);
@@ -263,9 +260,10 @@ void emit_draw(uint kind, uint first, uint stream_count) {
         batch_uses_zeta = true;
 }
 
-// The vertices of one BEGIN/END accumulate into a pending draw while they
-// stay contiguous (DRAW_ARRAYS ranges, index or inline dwords in the push
-// buffer, which is still intact when the draws execute).
+// The vertices of one BEGIN/END accumulate into a pending draw: contiguous
+// DRAW_ARRAYS ranges, or indices / inline vertex dwords, which are copied
+// into the vertex scratch (D3D splits long primitives over several method
+// commands; a strip or list must not break where a command ends).
 const uint KIND_NONE = 0xFFFFFFFFu, KIND_ARRAYS = 0u, KIND_INDEXED = 1u, KIND_INLINE = 2u,
            KIND_IMMEDIATE = 3u;
 
@@ -275,7 +273,6 @@ void flush_pending() {
     uint first = gpu.data[CTL_PENDING_FIRST];
     uint count = gpu.data[CTL_PENDING_COUNT];
     uint stream = count;
-    if (kind == KIND_INDEXED) stream = count + gpu.data[CTL_PENDING_N32];
     if (kind == KIND_INLINE) {
         // Inline vertices: packed enabled attributes, in attribute order.
         uint stride = 0u;
@@ -293,7 +290,6 @@ void flush_pending() {
     emit_draw(kind, first, stream);
     gpu.data[CTL_PENDING_KIND]  = KIND_NONE;
     gpu.data[CTL_PENDING_COUNT] = 0u;
-    gpu.data[CTL_PENDING_N32]   = 0u;
 }
 
 void start_pending(uint kind, uint first, uint count) {
@@ -301,7 +297,21 @@ void start_pending(uint kind, uint first, uint count) {
     gpu.data[CTL_PENDING_KIND]  = kind;
     gpu.data[CTL_PENDING_FIRST] = first;
     gpu.data[CTL_PENDING_COUNT] = count;
-    gpu.data[CTL_PENDING_N32]   = 0u;
+}
+
+// Append `n` (1 or 2) dwords to the vertex scratch as part of a pending
+// indexed / inline draw.
+void scratch_append(uint kind, uint a, uint b, uint n) {
+    uint pos = gpu.data[CTL_SCRATCH_COUNT];
+    if (pos + n > MAX_SCRATCH) { gpu.data[CTL_ERROR] += 1u; return; }
+    gpu.data[SCRATCH_DW + pos] = a;
+    if (n > 1u) gpu.data[SCRATCH_DW + pos + 1u] = b;
+    gpu.data[CTL_SCRATCH_COUNT] = pos + n;
+    if (gpu.data[CTL_PENDING_KIND] == kind &&
+        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos)
+        gpu.data[CTL_PENDING_COUNT] += n;
+    else
+        start_pending(kind, pos, n);
 }
 
 // Immediate mode: snapshot the current attributes as one vertex.
@@ -435,30 +445,14 @@ void kelvin_method(uint method, uint d, uint addr) {
             start_pending(KIND_ARRAYS, first, count);
         return;
     }
-    case NV097_ARRAY_ELEMENT16:
-        // Two 16-bit indices per dword, read in place by the vertex shader.
-        if (gpu.data[CTL_PENDING_KIND] == KIND_INDEXED && gpu.data[CTL_PENDING_N32] == 0u &&
-            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] * 2u == addr)
-            gpu.data[CTL_PENDING_COUNT] += 2u;
-        else
-            start_pending(KIND_INDEXED, addr, 2u);
+    case NV097_ARRAY_ELEMENT16:   // two 16-bit indices, low half first
+        scratch_append(KIND_INDEXED, d & 0xFFFFu, d >> 16, 2u);
         return;
     case NV097_ARRAY_ELEMENT32:
-        if (gpu.data[CTL_PENDING_KIND] != KIND_INDEXED) {
-            start_pending(KIND_INDEXED, addr, 0u);
-        } else if (gpu.data[CTL_PENDING_N32] != 0u &&
-                   gpu.data[CTL_PENDING_A32] + gpu.data[CTL_PENDING_N32] * 4u != addr) {
-            start_pending(KIND_INDEXED, addr, 0u);
-        }
-        if (gpu.data[CTL_PENDING_N32] == 0u) gpu.data[CTL_PENDING_A32] = addr;
-        gpu.data[CTL_PENDING_N32] += 1u;
+        scratch_append(KIND_INDEXED, d, 0u, 1u);
         return;
     case NV097_INLINE_ARRAY:
-        if (gpu.data[CTL_PENDING_KIND] == KIND_INLINE &&
-            gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] * 4u == addr)
-            gpu.data[CTL_PENDING_COUNT] += 1u;
-        else
-            start_pending(KIND_INLINE, addr, 1u);
+        scratch_append(KIND_INLINE, d, 0u, 1u);
         return;
     case NV097_CLEAR_SURFACE:
         pg_write(method, d);
@@ -580,7 +574,8 @@ bool ends_batch(uint subch, uint method, uint d) {
         return pg_read(NV097_SET_BEGIN_END) == 0u;   // never inside BEGIN/END
     if (method == NV097_SET_BEGIN_END && d != 0u)
         return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
-               gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u;
+               gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
+               gpu.data[CTL_SCRATCH_COUNT] >= MAX_SCRATCH / 2u;
     return false;
 }
 
@@ -599,6 +594,7 @@ void main() {
     batch_uses_zeta = false;
     gpu.data[CTL_DRAW_COUNT] = 0u;
     gpu.data[CTL_IMM_COUNT] = 0u;
+    gpu.data[CTL_SCRATCH_COUNT] = 0u;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
     gpu.data[CTL_CLEAR + 2u] = 0u;
@@ -660,6 +656,11 @@ void main() {
             break;
         }
     }
+
+    // A primitive still open at the end of the dispatch (out of budget, a
+    // trap or stall inside BEGIN/END) is drawn now: its scratch / immediate
+    // data belongs to this batch.  (A strip split here restarts.)
+    if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS) flush_pending();
 
     gpu.data[CTL_DMA_GET]        = get;
     gpu.data[CTL_SUBROUTINE]     = subr;

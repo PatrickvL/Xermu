@@ -68,8 +68,7 @@ const uint CTL_ERROR          = CTL_DW + 55;
 const uint CTL_REF_SEEN       = CTL_DW + 56;
 const uint CTL_RAM_SIZE       = CTL_DW + 57;
 const uint CTL_PENDING_KIND   = CTL_DW + 58;
-const uint CTL_PENDING_A32    = CTL_DW + 59;
-const uint CTL_PENDING_N32    = CTL_DW + 60;
+const uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
 const uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
 const uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 const uint MAX_DIRTY          = 1024;
@@ -83,6 +82,8 @@ const uint CTL_IMM_COUNT      = CTL_DW + 2133;
 const uint CTL_BATCH_ZETA     = CTL_DW + 2134; // [4] offset, pitch, kind, used
 const uint IMMEDIATE_DW       = 0xE0000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
+const uint SCRATCH_DW         = 0x1E0000 / 4;  // indices / inline vertex data
+const uint MAX_SCRATCH        = 1u << 20;
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
 const uint DS_SURFACE_FORMAT  = 0;
@@ -109,13 +110,10 @@ const uint DS_SPEC_FOG_CW0    = 108;
 const uint DS_SPEC_FOG_CW1    = 109;
 const uint DS_ATTR_OFFSET     = 110;
 const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
-const uint DS_FIRST           = 127;  // arrays: first vertex; indexed: 16-bit index
-                                      // address; inline: data address
+const uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
+                                      // vertex scratch dword; immediate: first vertex
 // Per-draw extension records (32 dwords each, see EXT_*).
 const uint DRAW_EXT_DW        = 0xC0000 / 4;
-const uint EXT_N16            = 0;    // indexed: 16-bit indices
-const uint EXT_A32            = 1;    // indexed: 32-bit index address
-const uint EXT_N32            = 2;    // indexed: 32-bit indices
 const uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
 const uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
 const uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
