@@ -14,6 +14,7 @@
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
+#include "cpu/log.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -46,7 +47,7 @@ inline KeyConfig default_keys() {
 inline bool load_keys(const char* path, KeyConfig& out) {
     FILE* f = fopen(path, "rb");
     if (!f) {
-        fprintf(stderr, "[nboxkrnl] cannot open keys file: %s\n", path);
+        xlog::print(xlog::Level::error, "[nboxkrnl] cannot open keys file: %s\n", path);
         return false;
     }
 
@@ -55,21 +56,21 @@ inline bool load_keys(const char* path, KeyConfig& out) {
     fseek(f, 0, SEEK_SET);
 
     if (sz != KEY_SIZE) {
-        fprintf(stderr, "[nboxkrnl] keys file must be exactly %zu bytes (got %ld)\n",
+        xlog::print(xlog::Level::info, "[nboxkrnl] keys file must be exactly %zu bytes (got %ld)\n",
                 KEY_SIZE, sz);
         fclose(f);
         return false;
     }
 
     if (fread(out.data, 1, KEY_SIZE, f) != KEY_SIZE) {
-        fprintf(stderr, "[nboxkrnl] failed to read keys file\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] failed to read keys file\n");
         fclose(f);
         return false;
     }
 
     fclose(f);
 
-    fprintf(stderr, "[nboxkrnl] loaded keys from %s (%s)\n",
+    xlog::print(xlog::Level::info, "[nboxkrnl] loaded keys from %s (%s)\n",
             path, out.is_zero() ? "all-zero" : "non-zero");
     return true;
 }

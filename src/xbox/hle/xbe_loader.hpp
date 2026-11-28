@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "cpu/log.hpp"
 #include "ucs2.hpp"
 #include <cstdint>
 #include <cstdio>
@@ -269,7 +270,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
 
     // Validate minimum size
     if (file_size < sizeof(ImageHeader)) {
-        fprintf(stderr, "[xbe] File too small (%zu bytes)\n", file_size);
+        xlog::print(xlog::Level::error, "[xbe] File too small (%zu bytes)\n", file_size);
         return info;
     }
 
@@ -277,7 +278,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
 
     // Check magic
     if (hdr->magic != XBE_MAGIC) {
-        fprintf(stderr, "[xbe] Bad magic: 0x%08X (expected 0x%08X)\n",
+        xlog::print(xlog::Level::error, "[xbe] Bad magic: 0x%08X (expected 0x%08X)\n",
                 hdr->magic, XBE_MAGIC);
         return info;
     }
@@ -285,7 +286,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     uint32_t base = hdr->base_address;
     uint32_t image_end = base + hdr->size_of_image;
 
-    printf("[xbe] Base=0x%08X  ImageSize=0x%08X  Sections=%u\n",
+    xlog::print(xlog::Level::info, "[xbe] Base=0x%08X  ImageSize=0x%08X  Sections=%u\n",
            base, hdr->size_of_image, hdr->num_sections);
 
     // Decode entry point
@@ -310,12 +311,12 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
         }
     }
 
-    printf("[xbe] EntryPoint=0x%08X  KernelThunk=0x%08X  TLS=0x%08X\n",
+    xlog::print(xlog::Level::info, "[xbe] EntryPoint=0x%08X  KernelThunk=0x%08X  TLS=0x%08X\n",
            info.entry_point, info.kernel_thunk_va, info.tls_addr);
 
     // Copy headers into guest RAM at base address
     if (base + hdr->size_of_headers > GUEST_RAM_SIZE) {
-        fprintf(stderr, "[xbe] Headers don't fit in RAM\n");
+        xlog::print(xlog::Level::error, "[xbe] Headers don't fit in RAM\n");
         return info;
     }
     uint32_t hdr_copy = hdr->size_of_headers;
@@ -325,7 +326,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     // Load sections
     uint32_t sec_hdr_offset = hdr->section_headers_addr - base;
     if (sec_hdr_offset + hdr->num_sections * sizeof(SectionHeader) > file_size) {
-        fprintf(stderr, "[xbe] Section headers out of bounds\n");
+        xlog::print(xlog::Level::error, "[xbe] Section headers out of bounds\n");
         return info;
     }
 
@@ -341,7 +342,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
 
         // Bounds check: section must fit in guest RAM
         if (va + vsz > GUEST_RAM_SIZE) {
-            fprintf(stderr, "[xbe] Section %u: VA 0x%08X+0x%08X exceeds RAM\n",
+            xlog::print(xlog::Level::error, "[xbe] Section %u: VA 0x%08X+0x%08X exceeds RAM\n",
                     i, va, vsz);
             continue;
         }
@@ -352,7 +353,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
         // Copy raw data from file
         uint32_t copy_size = rsz;
         if (roff + copy_size > file_size) {
-            fprintf(stderr, "[xbe] Section %u: raw data truncated\n", i);
+            xlog::print(xlog::Level::error, "[xbe] Section %u: raw data truncated\n", i);
             copy_size = (uint32_t)(file_size > roff ? file_size - roff : 0);
         }
         if (copy_size > vsz) copy_size = vsz;
@@ -360,7 +361,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
             memcpy(ram + va, file_data + roff, copy_size);
         }
 
-        printf("[xbe] Section %u: VA=0x%08X  VSize=0x%08X  RawOff=0x%08X  RawSz=0x%08X  Flags=0x%X\n",
+        xlog::print(xlog::Level::info, "[xbe] Section %u: VA=0x%08X  VSize=0x%08X  RawOff=0x%08X  RawSz=0x%08X  Flags=0x%X\n",
                i, va, vsz, roff, rsz, sec.flags);
     }
 
@@ -374,7 +375,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     info.hle_stub_base = HLE_STUB_BASE;
     info.kdata_base    = KDATA_BASE;
 
-    printf("[xbe] HLE stubs at 0x%08X  KDATA at 0x%08X\n", HLE_STUB_BASE, KDATA_BASE);
+    xlog::print(xlog::Level::info, "[xbe] HLE stubs at 0x%08X  KDATA at 0x%08X\n", HLE_STUB_BASE, KDATA_BASE);
 
     // Write HLE stub table
     write_hle_stubs(ram);
@@ -401,14 +402,14 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
                 ++resolved;
             }
         }
-        printf("[xbe] Resolved %u kernel thunk entries\n", resolved);
+        xlog::print(xlog::Level::info, "[xbe] Resolved %u kernel thunk entries\n", resolved);
     }
 
     // Handle TLS directory
     if (info.tls_addr != 0 && info.tls_addr + sizeof(TlsDirectory) <= GUEST_RAM_SIZE) {
         TlsDirectory tls;
         memcpy(&tls, ram + info.tls_addr, sizeof(tls));
-        printf("[xbe] TLS: data=[0x%08X..0x%08X] index=0x%08X callbacks=0x%08X\n",
+        xlog::print(xlog::Level::info, "[xbe] TLS: data=[0x%08X..0x%08X] index=0x%08X callbacks=0x%08X\n",
                tls.raw_data_start, tls.raw_data_end,
                tls.tls_index_addr, tls.tls_callback_addr);
 

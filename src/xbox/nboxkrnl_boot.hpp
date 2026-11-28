@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "cpu/log.hpp"
 #include "pe_loader.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -118,7 +119,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     // Load the PE file to get header info.
     FILE* f = fopen(cfg.kernel_pe_path, "rb");
     if (!f) {
-        fprintf(stderr, "[nboxkrnl] cannot open kernel PE: %s\n", cfg.kernel_pe_path);
+        xlog::print(xlog::Level::error, "[nboxkrnl] cannot open kernel PE: %s\n", cfg.kernel_pe_path);
         return 0;
     }
 
@@ -136,7 +137,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     // Parse PE headers manually (same as pe_loader but we load to PA offset).
     auto* dos = reinterpret_cast<const pe::DosHeader*>(file_buf);
     if (dos->e_magic != pe::DOS_MAGIC) {
-        fprintf(stderr, "[nboxkrnl] invalid DOS magic\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] invalid DOS magic\n");
         free(file_buf); return 0;
     }
 
@@ -144,20 +145,20 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t pe_sig;
     memcpy(&pe_sig, file_buf + pe_offset, 4);
     if (pe_sig != pe::PE_SIG) {
-        fprintf(stderr, "[nboxkrnl] invalid PE signature\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] invalid PE signature\n");
         free(file_buf); return 0;
     }
 
     auto* coff = reinterpret_cast<const pe::CoffHeader*>(file_buf + pe_offset + 4);
     if (coff->machine != pe::MACHINE_I386) {
-        fprintf(stderr, "[nboxkrnl] not an i386 PE\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] not an i386 PE\n");
         free(file_buf); return 0;
     }
 
     auto* opt = reinterpret_cast<const pe::OptionalHeader32*>(
         file_buf + pe_offset + 4 + sizeof(pe::CoffHeader));
     if (opt->magic != pe::PE32_MAGIC) {
-        fprintf(stderr, "[nboxkrnl] not PE32\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] not PE32\n");
         free(file_buf); return 0;
     }
 
@@ -166,7 +167,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t hdr_size   = opt->size_of_headers;
 
     if (image_base < KERNEL_VA_BASE) {
-        fprintf(stderr, "[nboxkrnl] unexpected image base 0x%08X (expected >= 0x%08X)\n",
+        xlog::print(xlog::Level::error, "[nboxkrnl] unexpected image base 0x%08X (expected >= 0x%08X)\n",
                 image_base, KERNEL_VA_BASE);
         free(file_buf); return 0;
     }
@@ -176,12 +177,12 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t end_pa  = load_pa + image_size;
 
     if (end_pa > GUEST_RAM_SIZE) {
-        fprintf(stderr, "[nboxkrnl] image too large: PA 0x%08X + 0x%08X > 0x%08X\n",
+        xlog::print(xlog::Level::error, "[nboxkrnl] image too large: PA 0x%08X + 0x%08X > 0x%08X\n",
                 load_pa, image_size, GUEST_RAM_SIZE);
         free(file_buf); return 0;
     }
 
-    fprintf(stderr, "[nboxkrnl] loading PE at PA 0x%08X (VA 0x%08X), size 0x%08X\n",
+    xlog::print(xlog::Level::info, "[nboxkrnl] loading PE at PA 0x%08X (VA 0x%08X), size 0x%08X\n",
             load_pa, image_base, image_size);
 
     // Zero-fill the image region in guest RAM.
@@ -219,7 +220,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
 
         char name[9] = {};
         memcpy(name, sect->name, 8);
-        fprintf(stderr, "[nboxkrnl]   section %-8s: VA 0x%08X PA 0x%08X size 0x%08X\n",
+        xlog::print(xlog::Level::info, "[nboxkrnl]   section %-8s: VA 0x%08X PA 0x%08X size 0x%08X\n",
                 name, image_base + va, dest_pa, vsize);
     }
 
@@ -246,7 +247,7 @@ inline uint32_t boot_nboxkrnl(Executor& exec, const BootConfig& cfg) {
     uint32_t stack_pa = STACK_VA - KERNEL_VA_OFFSET;  // 0x400000
     memcpy(exec.ram + stack_pa, keys, 32);
 
-    fprintf(stderr, "[nboxkrnl] entry: EIP=0x%08X ESP=0x%08X CR3=0x%08X\n",
+    xlog::print(xlog::Level::info, "[nboxkrnl] entry: EIP=0x%08X ESP=0x%08X CR3=0x%08X\n",
             entry_eip, STACK_VA, PAGE_DIR_PA);
 
     return entry_eip;

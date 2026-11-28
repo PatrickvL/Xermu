@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbe_loader.hpp"
+#include "cpu/log.hpp"
 #include "hle_fs.hpp"
 #include <cstdint>
 #include <cstring>
@@ -724,7 +725,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         auto r = fs.create(name, obj_root(oa), access, disposition, options, h);
         mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
         set_iosb(iosb, r.status, r.information);
-        fprintf(stderr, "[hle] %s: '%s' disp=%u -> %s 0x%X (status 0x%08X)\n",
+        xlog::print(xlog::Level::info, "[hle] %s: '%s' disp=%u -> %s 0x%X (status 0x%08X)\n",
                 is_open ? "NtOpenFile" : "NtCreateFile", name.c_str(), disposition,
                 r.status == SUCCESS ? "handle" : "failed", h, r.status);
         return finish(r.status, is_open ? 6 : 9);
@@ -790,7 +791,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         default: need = 0;  break;
         }
         if (need == 0) {
-            fprintf(stderr, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
+            xlog::print(xlog::Level::warning, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
             set_iosb(iosb, INVALID_PARAMETER, 0);
             return finish(INVALID_PARAMETER, 5);
         }
@@ -823,7 +824,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             bool replace = mem.ok(info, 1) && exec.ram[info] != 0;
             std::string to = mem.object_string(info + 8);
             status = fs.rename(*h, to, mem.rd32(info + 4), replace);
-            fprintf(stderr, "[hle] rename '%s' -> '%s': 0x%08X\n", h->host.c_str(), to.c_str(), status);
+            xlog::print(xlog::Level::info, "[hle] rename '%s' -> '%s': 0x%08X\n", h->host.c_str(), to.c_str(), status);
             break;
         }
         case 13: h->delete_on_close = mem.ok(info, 1) && exec.ram[info] != 0; break; // FileDispositionInformation
@@ -831,7 +832,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         case 19: break;                                                  // FileAllocationInformation
         case 20: if (mem.ok(info, 8)) { uint64_t e; memcpy(&e, exec.ram + info, 8); status = fs.set_end_of_file(*h, e); } break;
         default:
-            fprintf(stderr, "[hle] NtSetInformationFile: class %u ignored\n", cls);
+            xlog::print(xlog::Level::warning, "[hle] NtSetInformationFile: class %u ignored\n", cls);
             break;
         }
         set_iosb(iosb, status, 0);
@@ -889,7 +890,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 }
                 break;
             default:
-                fprintf(stderr, "[hle] NtQueryVolumeInformationFile: class %u not supported\n", cls);
+                xlog::print(xlog::Level::warning, "[hle] NtQueryVolumeInformationFile: class %u not supported\n", cls);
                 status = INVALID_PARAMETER;
                 break;
             }
@@ -907,7 +908,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         HleFs::Stat st;
         if (r.device >= 0 && !r.host.empty()) st = fs.stat_host(r.host, fs.device_read_only(r.device));
         if (!st.exists) {
-            fprintf(stderr, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n", name.c_str());
+            xlog::print(xlog::Level::warning, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n", name.c_str());
             return finish(OBJECT_NAME_NOT_FOUND, 2);
         }
         if (mem.ok(info, 56)) {
@@ -933,7 +934,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         HleFs::Stat st;
         if (!h || !h->dir) status = INVALID_HANDLE;
         else if (cls != 1 && cls != 2 && cls != 3) {
-            fprintf(stderr, "[hle] NtQueryDirectoryFile: class %u not supported\n", cls);
+            xlog::print(xlog::Level::warning, "[hle] NtQueryDirectoryFile: class %u not supported\n", cls);
             status = INVALID_PARAMETER;
         } else if (!fs.next_dir_entry(*h, mask, restart, name, st)) {
             status = h->entries.empty() || !h->next_entry ? OBJECT_NAME_NOT_FOUND : NO_MORE_FILES;
@@ -963,7 +964,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t oa = arg(0);
         std::string name = obj_name(oa);
         uint32_t status = fs.remove_path(name, obj_root(oa));
-        fprintf(stderr, "[hle] NtDeleteFile: '%s' -> 0x%08X\n", name.c_str(), status);
+        xlog::print(xlog::Level::info, "[hle] NtDeleteFile: '%s' -> 0x%08X\n", name.c_str(), status);
         return finish(status, 1);
     }
 
@@ -1001,7 +1002,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 written = 32;
             }
         } else {
-            fprintf(stderr, "[hle] %s: code 0x%08X on handle 0x%X (partition %d) -> success\n",
+            xlog::print(xlog::Level::info, "[hle] %s: code 0x%08X on handle 0x%X (partition %d) -> success\n",
                     ordinal == ORD_NtFsControlFile ? "NtFsControlFile" : "NtDeviceIoControlFile",
                     code, handle, part);
         }
@@ -1013,7 +1014,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // (POBJECT_STRING SymbolicLinkName, POBJECT_STRING DeviceName)
         std::string link = mem.object_string(arg(0)), target = mem.object_string(arg(1));
         fs.create_link(link, target);
-        fprintf(stderr, "[hle] IoCreateSymbolicLink: '%s' -> '%s'\n", link.c_str(), target.c_str());
+        xlog::print(xlog::Level::info, "[hle] IoCreateSymbolicLink: '%s' -> '%s'\n", link.c_str(), target.c_str());
         return finish(SUCCESS, 2);
     }
 
@@ -1367,9 +1368,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             repeat_count++;
         } else {
             if (repeat_count > 0 && trace_all)
-                fprintf(stderr, "[hle]   ... repeated %u times\n", repeat_count);
+                xlog::print(xlog::Level::info, "[hle]   ... repeated %u times\n", repeat_count);
             repeat_count = 0;
-            fprintf(stderr, "[hle] ordinal %u  EIP=0x%08X  ESP=0x%08X  EBP=0x%08X  ret=0x%08X%s\n",
+            xlog::print(xlog::Level::info, "[hle] ordinal %u  EIP=0x%08X  ESP=0x%08X  EBP=0x%08X  ret=0x%08X%s\n",
                     ordinal, exec.ctx.eip, hle_esp, exec.ctx.gp[GP_EBP], ret_addr,
                     !trace_all && n == TRACE_FIRST ? "  (further calls not traced; XERMU_HLE_TRACE=1 traces all)" : "");
         }
@@ -1437,7 +1438,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (align < 0x1000) align = 0x1000;
         uint32_t addr = heap->alloc(size, align);
         if (addr) memset(exec.ram + addr, 0, size);
-        fprintf(stderr, "[hle] MmAllocateContiguousMemoryEx: size=%08X align=%08X -> addr=%08X\n",
+        xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X align=%08X -> addr=%08X\n",
                 size, align, addr);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 5);
@@ -1613,7 +1614,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         }
         uint32_t first = 0;
         memcpy(&first, data, 4);
-        fprintf(stderr, "[hle] ExQueryNonVolatileSetting(0x%02X) -> 0x%08X (size %u, status 0x%08X)\n",
+        xlog::print(xlog::Level::info, "[hle] ExQueryNonVolatileSetting(0x%02X) -> 0x%08X (size %u, status 0x%08X)\n",
                 value_index, first, size, status);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 5);
@@ -1644,28 +1645,28 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_HalReturnToFirmware: {
         // HalReturnToFirmware(FIRMWARE_REENTRY: 0=Halt, 1=Reboot, 2=QuickReboot, 3=KdReboot, 4=Fatal)
         uint32_t reason = stack_arg(exec, 0);
-        fprintf(stderr, "[hle] HalReturnToFirmware(%u) at EIP=0x%08X\n", reason, exec.ctx.eip);
+        xlog::print(xlog::Level::warning, "[hle] HalReturnToFirmware(%u) at EIP=0x%08X\n", reason, exec.ctx.eip);
         // Dump stack frames for debugging
         uint32_t esp_val = exec.ctx.gp[GP_ESP];
         uint32_t ebp_val = exec.ctx.gp[GP_EBP];
-        fprintf(stderr, "[hle]   ESP=0x%08X EBP=0x%08X\n", esp_val, ebp_val);
+        xlog::print(xlog::Level::warning, "[hle]   ESP=0x%08X EBP=0x%08X\n", esp_val, ebp_val);
         // Walk EBP chain for up to 10 frames
         for (int i = 0; i < 10 && ebp_val > 0 && ebp_val + 8 <= GUEST_RAM_SIZE; ++i) {
             uint32_t saved_ebp = 0, ret_addr = 0;
             memcpy(&saved_ebp, exec.ram + ebp_val, 4);
             memcpy(&ret_addr, exec.ram + ebp_val + 4, 4);
-            fprintf(stderr, "[hle]   frame %d: [%08X] ret=%08X\n", i, ebp_val, ret_addr);
+            xlog::print(xlog::Level::warning, "[hle]   frame %d: [%08X] ret=%08X\n", i, ebp_val, ret_addr);
             if (saved_ebp <= ebp_val) break; // ascending or stuck
             ebp_val = saved_ebp;
         }
         // Also dump raw stack words
-        fprintf(stderr, "[hle]   stack:");
+        xlog::print(xlog::Level::warning, "[hle]   stack:");
         for (int i = 0; i < 16 && esp_val + i*4 + 4 <= GUEST_RAM_SIZE; ++i) {
             uint32_t w = 0;
             memcpy(&w, exec.ram + esp_val + i*4, 4);
-            fprintf(stderr, " %08X", w);
+            xlog::print(xlog::Level::warning, " %08X", w);
         }
-        fprintf(stderr, "\n");
+        xlog::print(xlog::Level::warning, "\n");
         stdcall_cleanup(exec, 1);
         exec.ctx.eip = 0xFFFFFFFF;
         exec.ctx.halted = true;
@@ -1856,7 +1857,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         t.handle = handle;
         heap->add_thread_object(exec.ram, handle);
         heap->pending_threads.push_back(t);
-        fprintf(stderr, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
+        xlog::print(xlog::Level::info, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 5);
@@ -1890,7 +1891,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (stack_arg(exec, 7) & 0xFF)
             heap->thread_suspend[handle] = 1;
         heap->pending_threads.push_back(t);
-        fprintf(stderr, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X system=0x%08X%s handle=0x%X\n",
+        xlog::print(xlog::Level::info, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X system=0x%08X%s handle=0x%X\n",
                 start_routine, start_context, t.system_routine,
                 (stack_arg(exec, 7) & 0xFF) ? " suspended" : "", handle);
         exec.ctx.gp[GP_EAX] = 0;
@@ -2087,7 +2088,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // PHYSICAL_ADDRESS is a ULONG on the Xbox: 3 arguments.
         // On Xbox, MMIO is identity-mapped. Return PhysAddr.lo as-is.
         uint32_t phys = stack_arg(exec, 0);
-        fprintf(stderr, "[hle] MmMapIoSpace: phys=0x%08X → va=0x%08X\n", phys, phys);
+        xlog::print(xlog::Level::info, "[hle] MmMapIoSpace: phys=0x%08X → va=0x%08X\n", phys, phys);
         exec.ctx.gp[GP_EAX] = phys;
         stdcall_cleanup(exec, 3);
         return true;
@@ -2273,7 +2274,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // HalGetInterruptVector hands out vector = level + 0x30.
         bool ok = routine && vector >= 0x30;
         if (ok) heap->isrs[vector - 0x30] = {obj, routine, context};
-        fprintf(stderr, "[hle] KeConnectInterrupt: level %u -> ISR 0x%08X\n", vector - 0x30, routine);
+        xlog::print(xlog::Level::info, "[hle] KeConnectInterrupt: level %u -> ISR 0x%08X\n", vector - 0x30, routine);
         exec.ctx.gp[GP_EAX] = ok ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
@@ -2312,12 +2313,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_KeBugCheck:
-        fprintf(stderr, "[hle] KeBugCheck(0x%08X)\n", exec.ctx.gp[GP_EAX]);
+        xlog::print(xlog::Level::error, "[hle] KeBugCheck(0x%08X)\n", exec.ctx.gp[GP_EAX]);
         exec.ctx.halted = true;
         return true;
 
     case ORD_KeBugCheckEx:
-        fprintf(stderr, "[hle] KeBugCheckEx(0x%08X, ...)\n", stack_arg(exec, 0));
+        xlog::print(xlog::Level::error, "[hle] KeBugCheckEx(0x%08X, ...)\n", stack_arg(exec, 0));
         exec.ctx.halted = true;
         stdcall_cleanup(exec, 5);
         return true;
@@ -2361,7 +2362,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // PVOID MmClaimGpuInstanceMemory(SIZE_T NumberOfBytes, PSIZE_T NumberOfPaddingBytes)
         uint32_t num_bytes = stack_arg(exec, 0);
         uint32_t pad_ptr   = stack_arg(exec, 1);
-        fprintf(stderr, "[hle] MmClaimGpuInstanceMemory(0x%X, 0x%X)\n", num_bytes, pad_ptr);
+        xlog::print(xlog::Level::info, "[hle] MmClaimGpuInstanceMemory(0x%X, 0x%X)\n", num_bytes, pad_ptr);
         // The GPU instance memory is one fixed region: a title that creates
         // its D3D device again (Halo) claims it again and must get the same
         // memory, or PRAMIN moves under the GPU's DMA objects.
@@ -2693,7 +2694,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_DbgBreakPoint:
         // void DbgBreakPoint(void)
-        fprintf(stderr, "[hle] DbgBreakPoint at EIP=0x%08X\n", exec.ctx.eip);
+        xlog::print(xlog::Level::warning, "[hle] DbgBreakPoint at EIP=0x%08X\n", exec.ctx.eip);
         return true;
 
     case ORD_ExAcquireReadWriteLockExclusive:
@@ -2961,7 +2962,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0; // FALSE
         return true;
     case ORD_HalInitiateShutdown:
-        fprintf(stderr, "[hle] HalInitiateShutdown called\n");
+        xlog::print(xlog::Level::info, "[hle] HalInitiateShutdown called\n");
         exec.ctx.halted = true;
         return true;
     case ORD_HalEnableSecureTrayEject:
@@ -2989,7 +2990,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
     case ORD_RtlRaiseException:
         // Just log and halt -- this is a fatal exception
-        fprintf(stderr, "[hle] RtlRaiseException at EIP=0x%08X\n", exec.ctx.eip);
+        xlog::print(xlog::Level::warning, "[hle] RtlRaiseException at EIP=0x%08X\n", exec.ctx.eip);
         exec.ctx.halted = true;
         stdcall_cleanup(exec, 1);
         return true;
@@ -3243,7 +3244,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         default:
         // Unhandled: log and halt (cannot continue safely because
         // we don't know the argument count for stdcall cleanup).
-        fprintf(stderr, "[hle] FATAL: unhandled kernel ordinal %u at EIP=0x%08X\n",
+        xlog::print(xlog::Level::error, "[hle] FATAL: unhandled kernel ordinal %u at EIP=0x%08X\n",
                 ordinal, exec.ctx.eip);
         exec.ctx.gp[GP_EAX] = 0xC0000002u; // STATUS_NOT_IMPLEMENTED
         exec.ctx.halted = true;

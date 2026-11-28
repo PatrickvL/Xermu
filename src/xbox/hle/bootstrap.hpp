@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "cpu/log.hpp"
 #include "xbox/xbox.hpp"
 #include "xbox/pe_loader.hpp"
 #include "xbox/hle/hle_kernel.hpp"
@@ -361,7 +362,7 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     fs.create_link("\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
     fs.create_link("\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
                                      ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
-    fprintf(stderr, "[boot] HLE file system: D: = %s, hard disk = %s\n", media_dir.c_str(), hdd.c_str());
+    xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s\n", media_dir.c_str(), hdd.c_str());
 }
 
 // ---------------------------------------------------------------------------
@@ -371,7 +372,7 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // HLE runs unpaged but titles use the contiguous (0x80000000) and
     // write-combined (0xF0000000) views of RAM directly (e.g. D3D's push
@@ -537,7 +538,7 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
                                      const std::string& dump_path,
                                      std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
     uint32_t found_pa = 0;
 
     for (uint32_t pa = 0; pa + 0x200 < ram_size; pa += 0x1000) {
@@ -604,7 +605,7 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     sys.hw = xbox_setup(*sys.exec);
 
@@ -789,7 +790,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
 inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
                             std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     sys.hw = xbox_setup(*sys.exec);
 
@@ -932,7 +933,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             uint32_t stack_base = sys.hle_heap.alloc(total);
             uint32_t fs = sys.hle_heap.alloc(0x2000);
             if (!stack_base || !fs) {
-                fprintf(stderr, "[sched] out of memory for a thread\n");
+                xlog::print(xlog::Level::error, "[sched] out of memory for a thread\n");
                 continue;
             }
             uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
@@ -960,7 +961,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             slot.alive   = true;
             sys.threads.push_back(slot);
 
-            fprintf(stderr, "[sched] Thread %d created: routine=%08X ctx=%08X esp=%08X fs=%08X\n",
+            xlog::print(xlog::Level::info, "[sched] Thread %d created: routine=%08X ctx=%08X esp=%08X fs=%08X\n",
                     (int)sys.threads.size() - 1, t.start_routine, t.start_context, esp, fs);
         }
     };
@@ -1100,7 +1101,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         // This thread is done
         sys.threads[cur].alive = false;
         sys.hle_heap.signal_thread_object(sys.exec->ram, sys.threads[cur].handle);
-        fprintf(stderr, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
+        xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 
         // Promote any threads that were queued during this execution
         promote_pending();
@@ -1153,7 +1154,7 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
                                  NboxkrnlState& nbox,
                                  std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // ---- Xbox hardware (MMIO, PIC, PIT, SMBus, NV2A, etc.) ----
     sys.hw = xbox_setup(*sys.exec);
@@ -1214,7 +1215,7 @@ inline BootMode auto_boot(XboxSystem& sys, BootConfig& cfg,
                           NboxkrnlState& nbox,
                           std::function<void(const char*)> log = nullptr)
 {
-    auto say = [&](const char* msg) { if (log) log(msg); else fprintf(stderr, "%s\n", msg); };
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     // 1. nboxkrnl — preferred
     if (!cfg.nboxkrnl_path.empty() && !cfg.xbe_path.empty()) {

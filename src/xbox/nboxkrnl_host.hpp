@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "cpu/log.hpp"
 #include "nboxkrnl_io.hpp"
 #include <chrono>
 #include <cstdio>
@@ -158,12 +159,12 @@ inline void nboxkrnl_host_write(uint16_t port, uint32_t val, unsigned /*size*/, 
         memset(buf, 0, sizeof(buf));
         s.exec->read_guest_block(val, 512, buf);
         buf[511] = '\0';
-        fprintf(stderr, "[nboxkrnl] %s", buf);
+        xlog::print(xlog::Level::info, "[nboxkrnl] %s", buf);
         break;
     }
 
     case PORT_ABORT:
-        fprintf(stderr, "[nboxkrnl] ABORT requested\n");
+        xlog::print(xlog::Level::error, "[nboxkrnl] ABORT requested\n");
         s.exec->ctx.halted = true;
         break;
 
@@ -171,7 +172,7 @@ inline void nboxkrnl_host_write(uint16_t port, uint32_t val, unsigned /*size*/, 
         if (s.io) {
             s.io->submit_io_packet(val);
         } else {
-            fprintf(stderr, "[nboxkrnl] IO_START: packet at VA 0x%08X (no I/O system)\n", val);
+            xlog::print(xlog::Level::info, "[nboxkrnl] IO_START: packet at VA 0x%08X (no I/O system)\n", val);
         }
         break;
 

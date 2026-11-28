@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "nboxkrnl_host.hpp"
+#include "cpu/log.hpp"
 #include "nboxkrnl_io.hpp"
 #include <filesystem>
 #include <string>
@@ -48,7 +49,7 @@ inline bool setup_paths(HostState& host_state,
         std::error_code ec;
         fs::create_directories(dir, ec);
         if (ec) {
-            fprintf(stderr, "[nboxkrnl] failed to create %s: %s\n",
+            xlog::print(xlog::Level::error, "[nboxkrnl] failed to create %s: %s\n",
                     dir.c_str(), ec.message().c_str());
             return false;
         }
@@ -70,9 +71,9 @@ inline bool setup_paths(HostState& host_state,
         io_sys.dvd_dir = dvd_dir_str;
         io_sys.hdd_dir = hdd_dir;
 
-        fprintf(stderr, "[nboxkrnl] DVD dir:  %s\n", dvd_dir_str.c_str());
-        fprintf(stderr, "[nboxkrnl] XBE path: %s\n", host_state.xbe_path.c_str());
-        fprintf(stderr, "[nboxkrnl] HDD dir:  %s\n", hdd_dir);
+        xlog::print(xlog::Level::info, "[nboxkrnl] DVD dir:  %s\n", dvd_dir_str.c_str());
+        xlog::print(xlog::Level::info, "[nboxkrnl] XBE path: %s\n", host_state.xbe_path.c_str());
+        xlog::print(xlog::Level::info, "[nboxkrnl] HDD dir:  %s\n", hdd_dir);
     }
     else if (ext == ".iso" || ext == ".xiso") {
         // XISO mode (placeholder — not yet implemented).
@@ -80,11 +81,11 @@ inline bool setup_paths(HostState& host_state,
         io_sys.dvd_dir = ".";
         io_sys.hdd_dir = hdd_dir;
 
-        fprintf(stderr, "[nboxkrnl] XISO mode not yet implemented\n");
+        xlog::print(xlog::Level::warning, "[nboxkrnl] XISO mode not yet implemented\n");
         return false;
     }
     else {
-        fprintf(stderr, "[nboxkrnl] unknown input type: %s\n", ext.c_str());
+        xlog::print(xlog::Level::warning, "[nboxkrnl] unknown input type: %s\n", ext.c_str());
         return false;
     }
 

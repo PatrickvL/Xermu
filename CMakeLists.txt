@@ -394,6 +394,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_pe_loader src/tests/test_pe_loader.cpp)
 target_include_directories(test_pe_loader PRIVATE src src/cpu)
+target_link_libraries(test_pe_loader PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_pe_loader)
 
 # ---------------------------------------------------------------------------
@@ -401,6 +402,7 @@ xermu_warnings(test_pe_loader)
 # ---------------------------------------------------------------------------
 add_executable(test_pgraph src/tests/test_pgraph.cpp)
 target_include_directories(test_pgraph PRIVATE src src/cpu)
+target_link_libraries(test_pgraph PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_pgraph)
 
 # ---------------------------------------------------------------------------

@@ -7,6 +7,7 @@
 // namespaces mirror NV2A register documentation.
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
+#include "cpu/log.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -592,7 +593,7 @@ struct Nv2aState {
                             if (seen_methods[i] == method) { found = true; break; }
                         if (!found) {
                             seen_methods[seen_count++] = method;
-                            fprintf(stderr, "[diag] method=0x%03X (off=0x%04X) subchan=%u count=%u\n",
+                            xlog::print(xlog::Level::debug, "[diag] method=0x%03X (off=0x%04X) subchan=%u count=%u\n",
                                     method, method*4, subchan, count);
                         }
                     }
@@ -771,7 +772,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
         if (chan_off == 0x48)
             return nv->pfifo_regs[pfifo::CACHE1_REF / 4];
         static int user_diag = 0;
-        if (user_diag < 5) { user_diag++; fprintf(stderr, "[diag] USER read: chan_off=0x%X\n", chan_off); }
+        if (user_diag < 5) { user_diag++; xlog::print(xlog::Level::debug, "[diag] USER read: chan_off=0x%X\n", chan_off); }
         return 0;
     }
 
@@ -829,7 +830,7 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         // Diagnostic: DMA_GET writes
         if (r == pfifo::CACHE1_DMA_GET) {
             static int get_diag = 0;
-            if (get_diag < 10) { get_diag++; fprintf(stderr, "[diag] PFIFO DMA_GET write: val=0x%X (count=%d)\n", val, get_diag); }
+            if (get_diag < 10) { get_diag++; xlog::print(xlog::Level::debug, "[diag] PFIFO DMA_GET write: val=0x%X (count=%d)\n", val, get_diag); }
         }
 
         // When DMA_PUT is written directly (Xbox D3D uses PFIFO CACHE1_DMA_PUT
@@ -837,7 +838,7 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         // is enabled. Do NOT seed GET — the kernel sets GET via RAMFC context.
         if (r == pfifo::CACHE1_DMA_PUT) {
             static int put_diag_count = 0;
-            if (put_diag_count < 10) { put_diag_count++; fprintf(stderr, "[diag] PFIFO DMA_PUT write: val=0x%X (count=%d)\n", val, put_diag_count); }
+            if (put_diag_count < 10) { put_diag_count++; xlog::print(xlog::Level::debug, "[diag] PFIFO DMA_PUT write: val=0x%X (count=%d)\n", val, put_diag_count); }
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
         }
@@ -865,15 +866,15 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
                     memcpy(&put, nv->pramin_ram + ram_addr + 0, 4);
                     memcpy(&get, nv->pramin_ram + ram_addr + 4, 4);
                 }
-                fprintf(stderr, "[diag] RAMFC load: pramin_ram=%p base=0x%X ctx_off=0x%X ram_addr=0x%X -> PUT=0x%X GET=0x%X\n",
+                xlog::print(xlog::Level::debug, "[diag] RAMFC load: pramin_ram=%p base=0x%X ctx_off=0x%X ram_addr=0x%X -> PUT=0x%X GET=0x%X\n",
                     (void*)nv->pramin_ram, nv->pramin_ram_base, ctx_off, ram_addr, put, get);
             } else {
-                fprintf(stderr, "[diag] RAMFC load: pramin_ram=NULL, using internal pramin[]\n");
+                xlog::print(xlog::Level::debug, "[diag] RAMFC load: pramin_ram=NULL, using internal pramin[]\n");
             }
             if (put == 0 && get == 0 && ctx_off + 64 <= Nv2aState::PRAMIN_SIZE) {
                 memcpy(&put, nv->pramin + ctx_off + 0, 4);
                 memcpy(&get, nv->pramin + ctx_off + 4, 4);
-                fprintf(stderr, "[diag] RAMFC fallback: pramin[0x%X] -> PUT=0x%X GET=0x%X\n", ctx_off, put, get);
+                xlog::print(xlog::Level::debug, "[diag] RAMFC fallback: pramin[0x%X] -> PUT=0x%X GET=0x%X\n", ctx_off, put, get);
             }
 
             if (put != 0 || get != 0) {
@@ -882,7 +883,7 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
                 // RAMFC context loaded — push is active.
                 nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
                 nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
-                fprintf(stderr, "[diag] RAMFC loaded: ch=%u PUT=0x%X GET=0x%X (ramfc_reg=0x%X ramfc_base=0x%X)\n",
+                xlog::print(xlog::Level::debug, "[diag] RAMFC loaded: ch=%u PUT=0x%X GET=0x%X (ramfc_reg=0x%X ramfc_base=0x%X)\n",
                     channel, put, get, ramfc_reg, ramfc_base);
             }
         }
@@ -945,7 +946,7 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         if (r == pcrtc::START) {
             static int pcrtc_diag = 0;
             if (pcrtc_diag++ < 3)
-                fprintf(stderr, "[diag] PCRTC_START write: 0x%X\n", val);
+                xlog::print(xlog::Level::debug, "[diag] PCRTC_START write: 0x%X\n", val);
         }
         if (r == pcrtc::INTR_EN) nv->update_irq();
         return;
@@ -972,7 +973,7 @@ inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
         uint32_t chan_off = off & 0xFFFF;
         if (chan_off == 0x40) {
             static int user_put_count = 0;
-            if (user_put_count < 10) { user_put_count++; fprintf(stderr, "[diag] USER PUT write: val=0x%X (count=%d)\n", val, user_put_count); }
+            if (user_put_count < 10) { user_put_count++; xlog::print(xlog::Level::debug, "[diag] USER PUT write: val=0x%X (count=%d)\n", val, user_put_count); }
             // DMA_PUT: update PFIFO registers and ensure push is enabled.
             // Do NOT seed GET here — in nboxkrnl mode, the kernel initializes
             // GET=0 (via RAMFC) and fills the push buffer from 0..PUT.

@@ -1,6 +1,7 @@
 #pragma once
 // Xbox hardware setup — XboxHardware struct, tick callback, xbox_setup().
 #include "address_map.hpp"
+#include "cpu/log.hpp"
 #include "nv2a.hpp"
 #include "nv2a_thread.hpp"
 #include "pgraph.hpp"
@@ -74,7 +75,7 @@ inline void hw_tick_callback(void* user) {
             hw->nv2a.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
             hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             static int put_diag = 0;
-            if (put_diag < 3) { put_diag++; fprintf(stderr, "[diag] USER PUT sync: 0x%X\n", user_put); }
+            if (put_diag < 3) { put_diag++; xlog::print(xlog::Level::debug, "[diag] USER PUT sync: 0x%X\n", user_put); }
         }
         // Check PFIFO CACHE1_DMA_PUT direct register (offset 0x002000 + 0x1240)
         uint32_t pfifo_put;
@@ -212,7 +213,7 @@ inline void hw_tick_burst_callback(void* user) {
 inline void nv2a_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     static int irq_diag = 0;
-    if (level && irq_diag < 5) { irq_diag++; fprintf(stderr, "[diag] NV2A IRQ assert (PIC IRQ 3) count=%d imr=0x%02X isr=0x%02X irr=0x%02X\n",
+    if (level && irq_diag < 5) { irq_diag++; xlog::print(xlog::Level::debug, "[diag] NV2A IRQ assert (PIC IRQ 3) count=%d imr=0x%02X isr=0x%02X irr=0x%02X\n",
         irq_diag, pic->master.imr, pic->master.isr, pic->master.irr); }
     if (level)
         pic->raise_irq(3);

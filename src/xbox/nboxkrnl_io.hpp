@@ -13,6 +13,7 @@
 // ---------------------------------------------------------------------------
 
 #include "cpu/executor.hpp"
+#include "cpu/log.hpp"
 #include "xbox/hle/ucs2.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -312,7 +313,7 @@ struct IoSystem {
         if (!title.empty()) {
             xbe_title = std::move(title);
             xbe_title_ready.store(true, std::memory_order_release);
-            fprintf(stderr, "[io] XBE \"%s\": title=\"%s\" (ID: %08X)\n",
+            xlog::print(xlog::Level::info, "[io] XBE \"%s\": title=\"%s\" (ID: %08X)\n",
                     path.c_str(), xbe_title.c_str(), xbe_title_id);
         }
     }
@@ -637,7 +638,7 @@ private:
                 }
                 handle_map[dev][req->handle] = std::move(fi);
 
-                fprintf(stderr, "[io] opened %s handle=0x%08X path=%s\n",
+                xlog::print(xlog::Level::info, "[io] opened %s handle=0x%08X path=%s\n",
                         is_dir ? "dir" : "file", req->handle, relative.c_str());
             }
             else if (disposition == IO_CREATE) {
@@ -709,7 +710,7 @@ private:
                     }
                     handle_map[dev][req->handle] = std::move(fi);
 
-                    fprintf(stderr, "[io] created %s handle=0x%08X path=%s\n",
+                    xlog::print(xlog::Level::info, "[io] created %s handle=0x%08X path=%s\n",
                             is_dir ? "dir" : "file", req->handle, relative.c_str());
                 }
             }
@@ -759,7 +760,7 @@ private:
                     return;
                 }
             }
-            fprintf(stderr, "[io] handle 0x%08X not found (dev=%u type=0x%08X)\n",
+            xlog::print(xlog::Level::warning, "[io] handle 0x%08X not found (dev=%u type=0x%08X)\n",
                     req->handle, dev, io_type);
             return;
         }
@@ -769,7 +770,7 @@ private:
         switch (io_type) {
         case REQ_CLOSE: {
             std::string path = it->second->relative_path;
-            fprintf(stderr, "[io] closed handle=0x%08X path=%s\n",
+            xlog::print(xlog::Level::info, "[io] closed handle=0x%08X path=%s\n",
                     req->handle, path.c_str());
             handle_map[dev].erase(it);
             req->info.header.status = STATUS_SUCCESS;
@@ -781,7 +782,7 @@ private:
             req->info.header.info   = INFO_NO_DATA;
 
             if (!fs->is_open()) {
-                fprintf(stderr, "[io] read on directory handle 0x%08X\n", req->handle);
+                xlog::print(xlog::Level::info, "[io] read on directory handle 0x%08X\n", req->handle);
                 break;
             }
             fs->seekg(req->offset);
@@ -789,7 +790,7 @@ private:
             if (fs->good() || fs->eof()) {
                 req->info.header.status = STATUS_SUCCESS;
                 req->info.header.info   = static_cast<uint32_t>(fs->gcount());
-                fprintf(stderr, "[io] read handle=0x%08X off=%lld req_size=%u got=%u addr=0x%08X\n",
+                xlog::print(xlog::Level::info, "[io] read handle=0x%08X off=%lld req_size=%u got=%u addr=0x%08X\n",
                         req->handle, (long long)req->offset, req->size,
                         (unsigned)fs->gcount(), req->address);
                 // Actual size to transfer back may be less than requested.
@@ -806,7 +807,7 @@ private:
                         it->second->relative_path);
                 }
             } else {
-                fprintf(stderr, "[io] read failed handle=0x%08X offset=%lld size=%u\n",
+                xlog::print(xlog::Level::error, "[io] read failed handle=0x%08X offset=%lld size=%u\n",
                         req->handle, (long long)req->offset, req->size);
             }
             fs->clear();
@@ -818,7 +819,7 @@ private:
             req->info.header.info   = INFO_NO_DATA;
 
             if (!fs->is_open()) {
-                fprintf(stderr, "[io] write on directory handle 0x%08X\n", req->handle);
+                xlog::print(xlog::Level::info, "[io] write on directory handle 0x%08X\n", req->handle);
                 break;
             }
             fs->seekp(req->offset);
@@ -827,7 +828,7 @@ private:
                 req->info.header.status = STATUS_SUCCESS;
                 req->info.header.info   = req->size;
             } else {
-                fprintf(stderr, "[io] write failed handle=0x%08X offset=%lld size=%u\n",
+                xlog::print(xlog::Level::error, "[io] write failed handle=0x%08X offset=%lld size=%u\n",
                         req->handle, (long long)req->offset, req->size);
                 fs->clear();
             }
@@ -835,13 +836,13 @@ private:
         }
 
         case REQ_REMOVE:
-            fprintf(stderr, "[io] remove handle=0x%08X path=%s (stub)\n",
+            xlog::print(xlog::Level::warning, "[io] remove handle=0x%08X path=%s (stub)\n",
                     req->handle, it->second->relative_path.c_str());
             req->info.header.status = STATUS_SUCCESS;
             break;
 
         default:
-            fprintf(stderr, "[io] unknown request type 0x%08X\n", io_type);
+            xlog::print(xlog::Level::warning, "[io] unknown request type 0x%08X\n", io_type);
             break;
         }
     }
