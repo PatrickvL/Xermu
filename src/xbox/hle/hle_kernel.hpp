@@ -546,8 +546,12 @@ struct PendingDpc {
 
 
 struct XbeHeap {
-    uint32_t next_alloc;  // next free PA
-    uint32_t limit;       // end of allocatable region
+    uint32_t next_alloc;  // next free PA below contiguous_limit
+    uint32_t next_high;   // next free PA in [contiguous_limit, title_ram_limit)
+    // Memory a title sees (see set_ram): Mm (contiguous) allocations stay
+    // below contiguous_limit, everything else may use up to title_ram_limit.
+    uint32_t contiguous_limit;
+    uint32_t title_ram_limit;
     uint32_t next_handle; // fake handle counter
 
     // GPU instance memory (set by MmClaimGpuInstanceMemory)
@@ -619,37 +623,66 @@ struct XbeHeap {
         return nullptr;
     }
 
-    // Retail Xbox RAM: titles derive physical addresses with a 64 MB mask, so
-    // memory handed out above it aliases low memory (Smashing Drive wrote
-    // its textures over its own code).
-    static constexpr uint32_t RETAIL_RAM = 0x04000000u;
+    // Retail Xbox RAM.  The kernel's Mm (contiguous) allocations always
+    // come from the first 64 MB, which titles rely on when they derive
+    // physical addresses with a 64 MB mask (Smashing Drive wrote its textures
+    // over its own code when they came from above it).  On a machine with
+    // more RAM (devkits, upgrades) the other allocations may use the rest,
+    // unless the title asks to be limited to 64 MB (XBE_INIT_LIMIT_64MB).
+    static constexpr uint32_t RETAIL_RAM_SIZE = 0x04000000u;
+    static constexpr uint32_t XBE_INIT_LIMIT_64MB = 0x4u;
 
-    XbeHeap() : next_alloc(0x01000000u), limit(RETAIL_RAM), next_handle(0x100) {}
+    static uint32_t title_ram_limit_for(uint32_t ram_size, uint32_t init_flags) {
+        if (ram_size > RETAIL_RAM_SIZE && !(init_flags & XBE_INIT_LIMIT_64MB)) return ram_size;
+        return std::min(ram_size, RETAIL_RAM_SIZE);
+    }
 
-    // First fit from the freed blocks, else from the top.  Blocks are kept
-    // in 16-byte units; `align` must be a power of two.
-    uint32_t alloc(uint32_t size, uint32_t align = 0x1000) {
+    XbeHeap() : next_alloc(0x01000000u), next_high(RETAIL_RAM_SIZE),
+                contiguous_limit(RETAIL_RAM_SIZE), title_ram_limit(RETAIL_RAM_SIZE),
+                next_handle(0x100) {}
+
+    // Size the allocator for `ram_size` bytes of guest RAM and the XBE's
+    // initialization flags.
+    void set_ram(uint32_t ram_size, uint32_t init_flags) {
+        contiguous_limit = std::min(ram_size, RETAIL_RAM_SIZE);
+        title_ram_limit  = title_ram_limit_for(ram_size, init_flags);
+        next_high        = contiguous_limit;
+    }
+
+    // First fit from the freed blocks, else from the top (memory above
+    // contiguous_limit first for non-contiguous allocations).  Blocks are
+    // kept in 16-byte units; `align` must be a power of two.  Contiguous
+    // allocations end at or below `max_end` (and contiguous_limit).
+    uint32_t alloc(uint32_t size, uint32_t align = 0x1000, bool contiguous = false,
+                   uint32_t max_end = 0xFFFFFFFFu) {
         if (align < 16) align = 16;
+        const uint32_t cap = contiguous ? std::min(contiguous_limit, max_end) : title_ram_limit;
         uint32_t block = (std::max<uint32_t>(size, 1) + 15u) & ~15u;
         uint32_t base = 0;
         for (auto it = free_blocks.begin(); it != free_blocks.end(); ++it) {
             uint32_t a = it->first, end = it->first + it->second;
             uint32_t b = (a + align - 1) & ~(align - 1);
-            if (b < a || b + block > end) continue;
+            if (b < a || b + block > end || b + block > cap) continue;
             free_blocks.erase(it);
             if (b > a) free_blocks[a] = b - a;                       // leading gap
             if (b + block < end) free_blocks[b + block] = end - (b + block);  // tail
             base = b;
             break;
         }
-        if (!base) {
-            base = (next_alloc + align - 1) & ~(align - 1);
-            if (base < next_alloc || base + block > limit) return 0;
-            if (base > next_alloc) free_blocks[next_alloc] = base - next_alloc;
-            next_alloc = base + block;
-        }
+        if (!base && !contiguous) base = bump(next_high, title_ram_limit, block, align);
+        if (!base) base = bump(next_alloc, cap, block, align);
+        if (!base) return 0;
         alloc_sizes[base] = size;
         block_sizes[base] = block;
+        return base;
+    }
+
+    // Take `block` bytes at `align` from the bump region [next, end).
+    uint32_t bump(uint32_t& next, uint32_t end, uint32_t block, uint32_t align) {
+        uint32_t base = (next + align - 1) & ~(align - 1);
+        if (base < next || base >= end || block > end - base) return 0;
+        if (base > next) free_blocks[next] = base - next;
+        next = base + block;
         return base;
     }
 
@@ -679,6 +712,7 @@ struct XbeHeap {
             if (prev->first + prev->second == a) { a = prev->first; size += prev->second; free_blocks.erase(prev); }
         }
         if (a + size == next_alloc) next_alloc = a;
+        else if (a + size == next_high && a >= contiguous_limit) next_high = a;
         else free_blocks[a] = size;
         return freed;
     }
@@ -725,7 +759,7 @@ struct XbeHeap {
         wake_fs = 0;
         xbe_directory.clear();
         next_alloc = heap_base;
-        limit = RETAIL_RAM;
+        contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
         alloc_sizes.clear();
         block_sizes.clear();
         free_blocks.clear();
@@ -1498,7 +1532,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // PVOID ExAllocatePool(ULONG size)
         // PVOID MmAllocateContiguousMemory(ULONG size)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->alloc(size);
+        uint32_t addr = heap->alloc(size, 0x1000, ordinal == ORD_MmAllocateContiguousMemory);
         if (addr) memset(exec.ram + addr, 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 1);
@@ -1508,9 +1542,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_MmAllocateContiguousMemoryEx: {
         // PVOID MmAllocateContiguousMemoryEx(SIZE, LowAddr, HighAddr, Align, Protect)
         uint32_t size = stack_arg(exec, 0);
+        uint32_t highest = stack_arg(exec, 2);
         uint32_t align = stack_arg(exec, 3);
         if (align < 0x1000) align = 0x1000;
-        uint32_t addr = heap->alloc(size, align);
+        uint32_t addr = heap->alloc(size, align, true,
+                                    highest == 0xFFFFFFFFu ? highest : highest + 1);
         if (addr) memset(exec.ram + addr, 0, size);
         xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X align=%08X -> addr=%08X\n",
                 size, align, addr);
@@ -2445,7 +2481,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t want = num_bytes > 0 ? num_bytes : 0x1000;
         uint32_t addr = heap->gpu_instance_base;
         if (!addr || want > heap->gpu_instance_size) {
-            addr = heap->alloc(want);
+            addr = heap->alloc(want, 0x1000, true);
             if (addr) memset(exec.ram + addr, 0, want);
         } else {
             want = heap->gpu_instance_size;
@@ -2472,7 +2508,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // PVOID MmCreateKernelStack(SIZE_T NumberOfBytes, BOOLEAN DebuggerThread)
         uint32_t size = stack_arg(exec, 0);
         if (size == 0) size = 0x10000;
-        uint32_t base = heap->alloc(size);
+        uint32_t base = heap->alloc(size, 0x1000, true);
         exec.ctx.gp[GP_EAX] = base ? (base + size) : 0;
         stdcall_cleanup(exec, 2);
         return true;
@@ -2486,7 +2522,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_MmAllocateSystemMemory: {
         // PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->alloc(size > 0 ? size : 0x1000);
+        uint32_t addr = heap->alloc(size > 0 ? size : 0x1000, 0x1000, true);
         if (addr && size > 0) memset(exec.ram + addr, 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);

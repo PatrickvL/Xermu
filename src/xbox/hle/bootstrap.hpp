@@ -428,8 +428,9 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Write HLE stubs and install handler.
     xbe::write_hle_stubs(sys.exec->ram);
     sys.hle_heap.reset(HEAP_BASE);
-    // The low memory the boot does not use goes to the allocator too
-    // (retail RAM ends at 64 MB): between the image and the main stack
+    sys.hle_heap.set_ram(sys.exec->ram_size, sys.xbe_info.init_flags);
+    // The low memory the boot does not use goes to the allocator too:
+    // between the image and the main stack
     // area, and between the main stack and the main KPCR, and after it.
     if (image_end < STACK_TOP - 0x10'0000u) sys.hle_heap.add_free(image_end, STACK_TOP - 0x10'0000u);
     sys.hle_heap.add_free(STACK_TOP, FS_BASE);

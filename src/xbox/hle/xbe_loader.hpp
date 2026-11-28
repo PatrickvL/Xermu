@@ -244,6 +244,7 @@ struct XbeInfo {
     uint32_t kernel_thunk_va;   // decoded kernel thunk VA
     uint32_t num_sections;
     uint32_t tls_addr;          // VA of TLS directory (0 if none)
+    uint32_t init_flags;        // XBE header initialization flags (XBE_INIT_*)
     uint32_t hle_stub_base;     // where HLE stubs were placed
     uint32_t kdata_base;        // where kernel data exports were placed
     bool     valid;
@@ -301,6 +302,7 @@ inline XbeInfo load_xbe(uint8_t* ram, const uint8_t* file_data, size_t file_size
     info.stack_size    = hdr->stack_size;
     info.num_sections  = hdr->num_sections;
     info.tls_addr      = hdr->tls_addr;
+    info.init_flags    = hdr->init_flags;
 
     // Extract title from certificate (if present)
     if (hdr->certificate_addr) {
