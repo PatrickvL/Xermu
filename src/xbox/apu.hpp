@@ -1,10 +1,14 @@
 #pragma once
-// MCPX APU register stubs — Voice/Global/Encode Processors.
+// MCPX APU — Voice/Global/Encode Processors.
 //
 // Flat register file indexed by MMIO offset / 4, matching the PGRAPH
 // pattern.  Named constants in the papu:: namespace mirror NV_PAPU_*
-// register offsets from the hardware documentation.
+// register offsets from the hardware documentation.  The Global Processor
+// DSP runs DirectSound's DSP program (apu_dsp.hpp); the GP window at
+// +0x30000 maps its memories and reset control.
 #include "address_map.hpp"
+#include "apu_dsp.hpp"
+#include "cpu/log.hpp"
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -58,9 +62,7 @@ static constexpr uint32_t GPFMAXSGE   = 0x20D8;  // GP frame max SGE
 static constexpr uint32_t EPSMAXSGE   = 0x20DC;  // EP scratch max SGE
 static constexpr uint32_t EPFMAXSGE   = 0x20E0;  // EP frame max SGE
 
-// Global Processor (GP) — DSP
-static constexpr uint32_t GPRST       = 0x3000;  // GP reset
-static constexpr uint32_t GPISTS      = 0x3004;  // GP interrupt status (W1C)
+// Global Processor (GP) — DSP FIFOs (base/end/current, 0x10 apart per FIFO)
 static constexpr uint32_t GPOFBASE0   = 0x3024;  // GP output FIFO base ch0
 static constexpr uint32_t GPOFEND0    = 0x3028;  // GP output FIFO end  ch0
 static constexpr uint32_t GPOFCUR0    = 0x302C;  // GP output FIFO cur  ch0
@@ -80,15 +82,50 @@ static constexpr uint32_t GPIFBASE1   = 0x3074;  // ch1
 static constexpr uint32_t GPIFEND1    = 0x3078;
 static constexpr uint32_t GPIFCUR1    = 0x307C;
 
-// Encode Processor (EP) — DSP
-static constexpr uint32_t EPRST       = 0x4000;  // EP reset
-static constexpr uint32_t EPISTS      = 0x4004;  // EP interrupt status (W1C)
+static constexpr uint32_t FIFO_STRIDE = 0x10;
+static constexpr uint32_t FIFO_VALUE  = 0x00FFFFFF;
+static constexpr uint32_t GP_OUTPUT_FIFOS = 4;
+static constexpr uint32_t GP_INPUT_FIFOS  = 2;
+
+// Encode Processor (EP) — DSP FIFOs
 static constexpr uint32_t EPOFBASE0   = 0x4024;  // EP output FIFO base
 static constexpr uint32_t EPOFEND0    = 0x4028;
 static constexpr uint32_t EPOFCUR0    = 0x402C;
 static constexpr uint32_t EPIFBASE0   = 0x4064;  // EP input FIFO base
 static constexpr uint32_t EPIFEND0    = 0x4068;
 static constexpr uint32_t EPIFCUR0    = 0x406C;
+
+// GP window (APU_BASE + 0x30000): DSP memories as 32-bit words holding
+// 24-bit data, and reset control.  Offsets relative to GP_BASE.
+static constexpr uint32_t GP_BASE     = 0x30000;
+static constexpr uint32_t GP_SIZE     = 0x10000;
+static constexpr uint32_t GPXMEM      = 0x0000;  // X:$0000.. (0x1000 words)
+static constexpr uint32_t GPMIXBUF    = 0x5000;  // X:$1400.. mix buffer (0x400 words)
+static constexpr uint32_t GPYMEM      = 0x6000;  // Y:$0000.. (0x800 words)
+static constexpr uint32_t GPPMEM      = 0xA000;  // P:$0000.. (0x1000 words)
+static constexpr uint32_t DSP_CTL     = 0xFF00;  // control registers (GP and EP windows)
+static constexpr uint32_t DSP_CTL_WORDS = 0x40;
+static constexpr uint32_t GPRST       = 0xFFFC;  // reset / run control
+static constexpr uint32_t GPRST_GPRST    = 1u << 0;
+static constexpr uint32_t GPRST_GPDSPRST = 1u << 1;
+static constexpr uint32_t GPRST_GPNMI    = 1u << 2;
+static constexpr uint32_t GPRST_GPABORT  = 1u << 3;
+static constexpr uint32_t GP_XMEM_WORDS   = 0x1000;
+static constexpr uint32_t GP_MIXBUF_WORDS = 0x400;
+static constexpr uint32_t GP_MIXBUF_X     = 0x1400;   // X address of the mix buffer
+static constexpr uint32_t GP_YMEM_WORDS   = 0x800;
+static constexpr uint32_t GP_PMEM_WORDS   = 0x1000;
+static constexpr uint32_t GP_X_SPACE      = GP_MIXBUF_X + GP_MIXBUF_WORDS;   // DSP X: size
+
+// EP window (APU_BASE + 0x50000).  The EP DSP is not run yet; its control
+// registers (DSP_CTL..) read back.
+static constexpr uint32_t EP_BASE     = 0x50000;
+static constexpr uint32_t EPRST       = 0xFFFC;
+
+// Scatter-gather tables (GPSADDR, GPFADDR, ...): 8-byte entries, the first
+// dword the physical address of a 4 KB page.
+static constexpr uint32_t SGE_PAGE    = 0x1000;
+static constexpr uint32_t SGE_ENTRY   = 8;
 
 // ISTS / IEN bits
 static constexpr uint32_t ISTS_GINTSTS  = 1u << 0;   // any enabled interrupt
@@ -105,6 +142,7 @@ static constexpr uint32_t FECTL_FETRAPREASON_REQUESTED = 0xF00;
 
 static constexpr uint32_t FETFORCE1_SE2FE_IDLE_VOICE = 1u << 15;
 static constexpr uint32_t SECTL_XCNTMODE = 0x18;   // 0 = sample counter off
+static constexpr uint32_t FRAME_SAMPLES  = 32;     // samples per SE frame
 static constexpr uint32_t FEAV_LST       = 0x30000;
 
 } // namespace papu
@@ -164,6 +202,23 @@ struct ApuState {
     using MixHook = void(*)(void* user, ApuState& apu);
     MixHook mix_hook = nullptr;
     void*   mix_user = nullptr;
+
+    // Global Processor DSP.  Runs each frame while GPRST has both GPRST and
+    // GPDSPRST set, for at most gp_cycles_per_frame DSP cycles (it normally
+    // idles much earlier).  The MCPX DSPs are clocked at 160 MHz; a frame is
+    // 32 samples at 48 kHz.
+    static constexpr uint64_t DSP_CLOCK_HZ = 160000000;
+    static constexpr uint32_t SAMPLE_RATE  = 48000;
+    McpxDsp  gp;
+    uint32_t gp_ctl[papu::DSP_CTL_WORDS] = {};   // GP window +0xFF00.. (GPRST last)
+    uint32_t ep_ctl[papu::DSP_CTL_WORDS] = {};   // EP window +0xFF00.. (EPRST last)
+    uint32_t& gp_rst() { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
+    uint32_t  gp_rst() const { return gp_ctl[(papu::GPRST - papu::DSP_CTL) / 4]; }
+    uint64_t gp_cycles_per_frame = DSP_CLOCK_HZ * papu::FRAME_SAMPLES / SAMPLE_RATE;
+
+    ApuState();
+    ApuState(const ApuState&) = delete;
+    ApuState& operator=(const ApuState&) = delete;
 
     // Interrupt line (PCI INTA#), like Nv2aState::irq_callback.
     using IrqCallback = void(*)(void* user, bool level);
@@ -333,6 +388,151 @@ inline bool apu_fe_stopped(const ApuState& apu) {
     return mode == papu::FECTL_FEMETHMODE_TRAPPED || mode == papu::FECTL_FEMETHMODE_HALTED;
 }
 
+// ===================== Global Processor glue ===============================
+// GP memories and reset in the GP window, scratch memory and FIFOs through
+// the scatter-gather tables, and the per-frame run (xemu: apu/dsp/gp_ep.c).
+
+// Copy between `buf` and the scatter-gather buffer described by the table at
+// physical `table` (max_sge + 1 entries), at byte offset `addr`.
+inline bool apu_sge_rw(ApuState& apu, uint32_t table, uint32_t max_sge, uint8_t* buf,
+                       uint32_t addr, uint32_t len, bool to_guest) {
+    while (len > 0) {
+        const uint32_t entry = addr / papu::SGE_PAGE;
+        const uint32_t off = addr % papu::SGE_PAGE;
+        const uint32_t chunk = len < papu::SGE_PAGE - off ? len : papu::SGE_PAGE - off;
+        const uint32_t pte = table + entry * papu::SGE_ENTRY;
+        uint32_t page = 0;
+        if (entry > max_sge || !apu.ram || apu.ram_size < 4 || pte > apu.ram_size - 4) {
+            if (dsp56k::warn_ok(apu.gp.core))
+                xlog::print(xlog::Level::warning,
+                            "[APU] scatter-gather entry %u outside table %08X (max %u)\n",
+                            entry, table, max_sge);
+            if (!to_guest) memset(buf, 0, len);
+            return false;
+        }
+        memcpy(&page, apu.ram + pte, 4);
+        const uint32_t pa = page + off;
+        if (pa > apu.ram_size || apu.ram_size - pa < chunk) {
+            if (dsp56k::warn_ok(apu.gp.core))
+                xlog::print(xlog::Level::warning, "[APU] scatter-gather page %08X outside RAM\n", page);
+            if (!to_guest) memset(buf, 0, len);
+            return false;
+        }
+        if (to_guest) memcpy(apu.ram + pa, buf, chunk);
+        else memcpy(buf, apu.ram + pa, chunk);
+        buf += chunk;
+        addr += chunk;
+        len -= chunk;
+    }
+    return true;
+}
+
+inline void apu_gp_scratch_rw(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
+    auto& apu = *static_cast<ApuState*>(host);
+    apu_sge_rw(apu, apu.reg(papu::GPSADDR), apu.reg(papu::GPSMAXSGE), buf, addr, len, to_guest);
+}
+
+// GP FIFOs: circular buffers [base, end) in the GPFADDR scatter-gather space;
+// output FIFOs (DSP -> memory) 0-3, input FIFOs 0-1.  Advances the current
+// pointer, which DirectSound reads back.
+inline void apu_gp_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t len, bool to_guest) {
+    auto& apu = *static_cast<ApuState*>(host);
+    if (index >= (to_guest ? papu::GP_OUTPUT_FIFOS : papu::GP_INPUT_FIFOS)) {
+        if (dsp56k::warn_ok(apu.gp.core))
+            xlog::print(xlog::Level::warning, "[APU] GP %s FIFO %u does not exist\n",
+                        to_guest ? "output" : "input", index);
+        if (!to_guest) memset(buf, 0, len);
+        return;
+    }
+    const uint32_t r = (to_guest ? papu::GPOFBASE0 : papu::GPIFBASE0) + index * papu::FIFO_STRIDE;
+    const uint32_t base = apu.reg(r) & papu::FIFO_VALUE;
+    const uint32_t end = apu.reg(r + 4) & papu::FIFO_VALUE;
+    uint32_t cur = apu.reg(r + 8) & papu::FIFO_VALUE;
+    if (end <= base) {
+        if (!to_guest) memset(buf, 0, len);
+        return;
+    }
+    if (cur < base || cur >= end) cur = base;
+    while (len > 0) {
+        const uint32_t chunk = len < end - cur ? len : end - cur;
+        apu_sge_rw(apu, apu.reg(papu::GPFADDR), apu.reg(papu::GPFMAXSGE), buf, cur, chunk, to_guest);
+        buf += chunk;
+        len -= chunk;
+        cur += chunk;
+        if (cur >= end) cur = base;
+    }
+    apu.reg(r + 8) = (apu.reg(r + 8) & ~papu::FIFO_VALUE) | cur;
+}
+
+inline ApuState::ApuState() {
+    mcpx_dsp_init(gp, "GP", papu::GP_X_SPACE, papu::GP_YMEM_WORDS, papu::GP_PMEM_WORDS);
+    gp.host = this;
+    gp.scratch_rw = apu_gp_scratch_rw;
+    gp.fifo_rw = apu_gp_fifo_rw;
+}
+
+inline bool apu_gp_running(const ApuState& apu) {
+    constexpr uint32_t run = papu::GPRST_GPRST | papu::GPRST_GPDSPRST;
+    return (apu.gp_rst() & run) == run;
+}
+
+// GPRST: the DSP is held in reset unless both GPRST and GPDSPRST are set;
+// setting them starts it after the boot ROM copies the program image from
+// scratch memory into P memory.
+inline void apu_gp_reset_write(ApuState& apu, uint32_t val) {
+    const bool was_running = apu_gp_running(apu);
+    apu.gp_rst() = val;
+    if (!apu_gp_running(apu)) {
+        mcpx_dsp_reset(apu.gp);
+    } else if (!was_running) {
+        mcpx_dsp_bootstrap(apu.gp);
+        xlog::print(xlog::Level::info, "[APU] GP started (GPRST=%X, P:0=%06X)\n",
+                    val, apu.gp.core.pmem[0]);
+    }
+}
+
+// One frame of the GP.  The voice processor's output for the frame (the
+// mixbins) belongs in the mix buffer at X:$1400 before this runs; there is
+// no voice mixing yet, so the GP processes whatever is there.  The GP's
+// output reaches memory through its DMA (scratch / FIFOs); producing host
+// audio from it is left for later.
+inline void apu_gp_frame(ApuState& apu) {
+    if (!apu_gp_running(apu)) return;
+    mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
+}
+
+inline uint32_t apu_gp_read(ApuState& apu, uint32_t off) {
+    using namespace papu;
+    const dsp56k::Core& c = apu.gp.core;
+    if (off < GPXMEM + GP_XMEM_WORDS * 4) return c.xmem[(off - GPXMEM) / 4];
+    if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
+        return c.xmem[GP_MIXBUF_X + (off - GPMIXBUF) / 4];
+    if (off >= GPYMEM && off < GPYMEM + GP_YMEM_WORDS * 4) return c.ymem[(off - GPYMEM) / 4];
+    if (off >= GPPMEM && off < GPPMEM + GP_PMEM_WORDS * 4) return c.pmem[(off - GPPMEM) / 4];
+    if (off >= DSP_CTL) return apu.gp_ctl[(off - DSP_CTL) / 4];
+    return 0;
+}
+
+inline void apu_gp_write(ApuState& apu, uint32_t off, uint32_t val) {
+    using namespace papu;
+    dsp56k::Core& c = apu.gp.core;
+    val &= dsp56k::kMask24;
+    if (off < GPXMEM + GP_XMEM_WORDS * 4)
+        c.xmem[(off - GPXMEM) / 4] = val;
+    else if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
+        c.xmem[GP_MIXBUF_X + (off - GPMIXBUF) / 4] = val;
+    else if (off >= GPYMEM && off < GPYMEM + GP_YMEM_WORDS * 4)
+        c.ymem[(off - GPYMEM) / 4] = val;
+    else if (off >= GPPMEM && off < GPPMEM + GP_PMEM_WORDS * 4)
+        dsp56k::load_p(c, (off - GPPMEM) / 4, val);
+}
+
+inline void apu_gp_ctl_write(ApuState& apu, uint32_t off, uint32_t val) {
+    if (off == papu::GPRST) apu_gp_reset_write(apu, val);
+    else apu.gp_ctl[(off - papu::DSP_CTL) / 4] = val;
+}
+
+
 // Hand the next queued idle voice to a running front end.
 inline void apu_fe_next_idle(ApuState& apu) {
     while (!apu_fe_stopped(apu) && !apu.idle_queue.empty()) {
@@ -368,6 +568,7 @@ inline void apu_frame(ApuState& apu) {
             }
         }
     }
+    apu_gp_frame(apu);
     if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
     apu_fe_next_idle(apu);
 }
@@ -401,6 +602,11 @@ inline uint32_t apu_read(uint32_t pa, unsigned /*size*/, void* user) {
         return apu->voices[voff / 4];
     }
 
+    if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE)
+        return apu_gp_read(*apu, off - papu::GP_BASE);
+    if (off >= papu::EP_BASE + papu::DSP_CTL && off < papu::EP_BASE + papu::GP_SIZE)
+        return apu->ep_ctl[(off - papu::EP_BASE - papu::DSP_CTL) / 4];
+
     if (off / 4 >= ApuState::REG_COUNT) return 0;
 
     uint32_t val = apu->reg(off);
@@ -425,15 +631,24 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         return;
     }
 
+    if (off >= papu::GP_BASE && off < papu::GP_BASE + papu::GP_SIZE) {
+        const uint32_t goff = off - papu::GP_BASE;
+        if (goff >= papu::DSP_CTL) apu_gp_ctl_write(*apu, goff, val);
+        else apu_gp_write(*apu, goff, val);
+        return;
+    }
+    if (off >= papu::EP_BASE + papu::DSP_CTL && off < papu::EP_BASE + papu::GP_SIZE) {
+        apu->ep_ctl[(off - papu::EP_BASE - papu::DSP_CTL) / 4] = val;
+        return;
+    }
+
     if (off / 4 >= ApuState::REG_COUNT) return;
 
     switch (off) {
-    // Write-1-to-clear interrupt status registers
+    // Write-1-to-clear interrupt status
     case papu::ISTS:
-    case papu::GPISTS:
-    case papu::EPISTS:
         apu->reg(off) &= ~val;
-        if (off == papu::ISTS) apu->update_irq();
+        apu->update_irq();
         return;
     case papu::IEN:
         apu->reg(off) = val;
