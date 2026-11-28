@@ -411,6 +411,12 @@ add_executable(test_runner src/tests/test_runner.cpp)
 target_include_directories(test_runner PRIVATE src src/cpu)
 target_link_libraries(test_runner PRIVATE xermu_cpu)
 
+# Xbox runs with device threads off repeat exactly (determinism.asm).
+add_executable(test_determinism src/tests/test_determinism.cpp)
+target_include_directories(test_determinism PRIVATE src src/cpu)
+target_link_libraries(test_determinism PRIVATE xermu_cpu)
+xermu_warnings(test_determinism)
+
 xermu_warnings(test_runner)
 if(NOT MSVC)
     if(UNIX)
@@ -596,6 +602,7 @@ set(TEST_ASM_FILES
     src/tests/helper_pf.asm
     src/tests/mmio_forms.asm
     src/tests/spin_reads.asm
+    src/tests/determinism.asm
 )
 
 if(NASM_EXECUTABLE)
@@ -641,7 +648,7 @@ if(NASM_EXECUTABLE)
     foreach(asm_file ${TEST_ASM_FILES})
         get_filename_component(test_name ${asm_file} NAME_WE)
         set(bin_file ${CMAKE_CURRENT_BINARY_DIR}/tests/${test_name}.bin)
-        if(test_name STREQUAL "xbox" OR test_name STREQUAL "hle" OR test_name STREQUAL "pic" OR test_name STREQUAL "pit" OR test_name STREQUAL "nv2a_timer" OR test_name STREQUAL "pcrtc" OR test_name STREQUAL "smbus" OR test_name STREQUAL "nv2a_gpu" OR test_name STREQUAL "apu" OR test_name STREQUAL "ide" OR test_name STREQUAL "usb" OR test_name STREQUAL "flash" OR test_name STREQUAL "pfifo" OR test_name STREQUAL "ac97" OR test_name STREQUAL "pci" OR test_name STREQUAL "pvideo" OR test_name STREQUAL "pbus" OR test_name STREQUAL "pramdac" OR test_name STREQUAL "ptimer_alarm" OR test_name STREQUAL "smbus_smc" OR test_name STREQUAL "ide_dma" OR test_name STREQUAL "usb_ohci" OR test_name STREQUAL "flash_cmd" OR test_name STREQUAL "apu_voice" OR test_name STREQUAL "nv2a_pmc" OR test_name STREQUAL "xbox_io" OR test_name STREQUAL "fastmem" OR test_name STREQUAL "smc_alias")
+        if(test_name STREQUAL "xbox" OR test_name STREQUAL "hle" OR test_name STREQUAL "pic" OR test_name STREQUAL "pit" OR test_name STREQUAL "nv2a_timer" OR test_name STREQUAL "pcrtc" OR test_name STREQUAL "smbus" OR test_name STREQUAL "nv2a_gpu" OR test_name STREQUAL "apu" OR test_name STREQUAL "ide" OR test_name STREQUAL "usb" OR test_name STREQUAL "flash" OR test_name STREQUAL "pfifo" OR test_name STREQUAL "ac97" OR test_name STREQUAL "pci" OR test_name STREQUAL "pvideo" OR test_name STREQUAL "pbus" OR test_name STREQUAL "pramdac" OR test_name STREQUAL "ptimer_alarm" OR test_name STREQUAL "smbus_smc" OR test_name STREQUAL "ide_dma" OR test_name STREQUAL "usb_ohci" OR test_name STREQUAL "flash_cmd" OR test_name STREQUAL "apu_voice" OR test_name STREQUAL "nv2a_pmc" OR test_name STREQUAL "xbox_io" OR test_name STREQUAL "fastmem" OR test_name STREQUAL "smc_alias" OR test_name STREQUAL "determinism")
             set(runner_args --xbox)
         else()
             set(runner_args)
@@ -661,6 +668,10 @@ if(NASM_EXECUTABLE)
         if(test_name STREQUAL "mmio_forms")
             add_test(NAME ${test_name}_generic_handlers
                      COMMAND test_runner --generic --mem-handlers ${bin_file})
+        endif()
+        # Run twice with device threads off: the same hash of every clock read.
+        if(test_name STREQUAL "determinism")
+            add_test(NAME determinism_repeat COMMAND test_determinism ${bin_file})
         endif()
     endforeach()
 endif()
