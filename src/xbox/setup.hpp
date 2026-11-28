@@ -53,11 +53,7 @@ inline void hw_tick_callback(void* user) {
     hw->nv2a.tick_timer();
     hw->usb0.tick_frame();
     hw->usb1.tick_frame();
-    // APU frames: 32 samples at 48 kHz, ~0.67 ms = ~477 device ticks.
-    if (++hw->apu.frame_accum >= 477) {
-        hw->apu.frame_accum = 0;
-        apu_frame(hw->apu);
-    }
+    apu_device_tick(hw->apu);
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
     if (hw->cmos.tick()) {

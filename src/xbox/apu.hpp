@@ -7,6 +7,7 @@
 #include "address_map.hpp"
 #include <cstdint>
 #include <cstring>
+#include <deque>
 
 namespace xbox {
 
@@ -152,7 +153,17 @@ struct ApuState {
     // Guest RAM, for the voice memory (at VPVADDR) and notifiers (FENADDR).
     uint8_t*  ram = nullptr;
     uint32_t  ram_size = 0;
-    uint32_t  frame_accum = 0;   // device ticks towards the next frame
+    uint32_t  frame_accum = 0;   // frame pacing (see apu_device_tick)
+
+    // Idle voices the setup engine has reported and the front end has not
+    // trapped on yet (the SE -> FE message queue); one trap at a time.
+    std::deque<uint16_t> idle_queue;
+
+    // Sample generation hook, called once per frame after the voice lists
+    // are processed; null = no audio (mixing and output are not emulated).
+    using MixHook = void(*)(void* user, ApuState& apu);
+    MixHook mix_hook = nullptr;
+    void*   mix_user = nullptr;
 
     // Interrupt line (PCI INTA#), like Nv2aState::irq_callback.
     using IrqCallback = void(*)(void* user, bool level);
@@ -300,10 +311,13 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         apu_voice_set(apu, cur, pavs::TAR_PITCH_LINK, 0xFFFF0000u, arg & 0xFFFF0000u);
         break;
     case SE2FE_IDLE_VOICE:
+        // Trap the front end so the CPU can unlink the voice (DirectSound
+        // asks for these with FETFORCE1_SE2FE_IDLE_VOICE).
         if (apu.reg(papu::FETFORCE1) & papu::FETFORCE1_SE2FE_IDLE_VOICE) {
             uint32_t& fectl = apu.reg(papu::FECTL);
             fectl = (fectl & ~(papu::FECTL_FEMETHMODE | papu::FECTL_FETRAPREASON))
                   | papu::FECTL_FEMETHMODE_TRAPPED | papu::FECTL_FETRAPREASON_REQUESTED;
+            apu.reg(papu::ISTS) |= papu::ISTS_FETINTSTS;
         }
         break;
     default:
@@ -319,32 +333,56 @@ inline bool apu_fe_stopped(const ApuState& apu) {
     return mode == papu::FECTL_FEMETHMODE_TRAPPED || mode == papu::FECTL_FEMETHMODE_HALTED;
 }
 
-// One setup-engine frame (32 samples at 48 kHz): advance the sample counter
-// and report the first idle voice in the lists.  Called from the device tick.
+// Hand the next queued idle voice to a running front end.
+inline void apu_fe_next_idle(ApuState& apu) {
+    while (!apu_fe_stopped(apu) && !apu.idle_queue.empty()) {
+        const uint16_t v = apu.idle_queue.front();
+        apu.idle_queue.pop_front();
+        apu_fe_method(apu, nv1ba0::SE2FE_IDLE_VOICE, v);
+    }
+    apu.update_irq();
+}
+
+// One setup-engine frame (32 samples at 48 kHz) while the sample counter
+// runs: advance it, queue every voice in the lists that is no longer active
+// (SE2FE_IDLE_VOICE, once per frame for as long as it stays linked, as the
+// SE does), hand them to the front end one trap at a time, and give the
+// frame to the mixing hook.  The SE stalls while the FE is trapped or
+// halted, as in xemu.
 inline void apu_frame(ApuState& apu) {
     if ((apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) == 0 || apu_fe_stopped(apu)) {
         apu.update_irq();
         return;
     }
     apu.reg(papu::XGSCNT) += 32;
-    for (const auto& l : apu_detail::voice_list_regs) {
-        uint32_t v = apu.reg(l[0]) & 0xFFFF;
-        for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < ApuState::MAX_VOICES; ++i) {
-            apu.reg(l[1]) = v;
-            const uint32_t next = apu_voice_get(apu, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
-            apu.reg(l[2]) = next;
-            if (!(apu_voice_get(apu, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE)) {
-                apu_fe_method(apu, nv1ba0::SE2FE_IDLE_VOICE, v);
-                if (apu_fe_stopped(apu)) {
-                    apu.reg(papu::ISTS) |= papu::ISTS_FETINTSTS;
-                    apu.update_irq();
-                    return;
-                }
+    if (apu.idle_queue.empty()) {
+        for (const auto& l : apu_detail::voice_list_regs) {
+            uint32_t v = apu.reg(l[0]) & 0xFFFF;
+            for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < ApuState::MAX_VOICES; ++i) {
+                apu.reg(l[1]) = v;
+                const uint32_t next = apu_voice_get(apu, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
+                apu.reg(l[2]) = next;
+                if (!(apu_voice_get(apu, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE))
+                    apu.idle_queue.push_back((uint16_t)v);
+                v = next;
             }
-            v = next;
         }
     }
-    apu.update_irq();
+    if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
+    apu_fe_next_idle(apu);
+}
+
+// Device tick (hw_tick_callback): frames at exactly 48000 / 32 = 1500 per
+// second of device time, which runs at DEVICE_TICKS_PER_SECOND (the clock
+// KeTickCount follows: 716 ticks per ms).
+static constexpr uint32_t APU_FRAMES_PER_SECOND   = 48000 / 32;
+static constexpr uint32_t DEVICE_TICKS_PER_SECOND = 716'000;
+inline void apu_device_tick(ApuState& apu) {
+    apu.frame_accum += APU_FRAMES_PER_SECOND;
+    if (apu.frame_accum >= DEVICE_TICKS_PER_SECOND) {
+        apu.frame_accum -= DEVICE_TICKS_PER_SECOND;
+        apu_frame(apu);
+    }
 }
 
 // ========================== MMIO Handlers ==================================
@@ -400,6 +438,11 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
     case papu::IEN:
         apu->reg(off) = val;
         apu->update_irq();
+        return;
+    case papu::FECTL:
+        // Resuming the front end lets it take the next queued idle voice.
+        apu->reg(off) = val;
+        apu_fe_next_idle(*apu);
         return;
     default:
         apu->reg(off) = val;
