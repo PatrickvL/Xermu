@@ -356,6 +356,66 @@ void immediate_vertex() {
         start_pending(KIND_IMMEDIATE, n, 1u);
 }
 
+// The other current-attribute methods: the named ones (SET_VERTEX3F ..
+// SET_WEIGHT1F) as {method, attribute, kind (0 = float, 1 = two s16 per
+// dword, 2 = 4 unorm bytes), components}, and SET_VERTEX_DATA2S /
+// SET_VERTEX_DATA4S_M.  The components a method leaves out take (0, 0, 0,
+// 1); completing attribute 0 emits an immediate-mode vertex.
+const uvec4 NAMED_ATTRIBUTE[29] = uvec4[](
+    uvec4(0x1500u, 0u, 0u, 3u), uvec4(0x1518u, 0u, 0u, 4u), uvec4(0x1528u, 0u, 1u, 4u),   // VERTEX
+    uvec4(0x1530u, 2u, 0u, 3u), uvec4(0x1540u, 2u, 1u, 3u),                             // NORMAL
+    uvec4(0x1550u, 3u, 0u, 4u), uvec4(0x1560u, 3u, 0u, 3u), uvec4(0x156Cu, 3u, 2u, 4u),   // DIFFUSE
+    uvec4(0x1570u, 4u, 0u, 4u), uvec4(0x1580u, 4u, 0u, 3u), uvec4(0x158Cu, 4u, 2u, 4u),   // SPECULAR
+    uvec4(0x1590u, 9u, 0u, 2u), uvec4(0x1598u, 9u, 1u, 2u), uvec4(0x15A0u, 9u, 0u, 4u), uvec4(0x15B0u, 9u, 1u, 4u),
+    uvec4(0x15B8u, 10u, 0u, 2u), uvec4(0x15C0u, 10u, 1u, 2u), uvec4(0x15C8u, 10u, 0u, 4u), uvec4(0x15D8u, 10u, 1u, 4u),
+    uvec4(0x15E0u, 11u, 0u, 2u), uvec4(0x15E8u, 11u, 1u, 2u), uvec4(0x15F0u, 11u, 0u, 4u), uvec4(0x1600u, 11u, 1u, 4u),
+    uvec4(0x1608u, 12u, 0u, 2u), uvec4(0x1610u, 12u, 1u, 2u), uvec4(0x1620u, 12u, 0u, 4u), uvec4(0x1630u, 12u, 1u, 4u),
+    uvec4(0x1698u, 5u, 0u, 1u), uvec4(0x169Cu, 1u, 0u, 1u));                             // FOG, WEIGHT
+
+void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
+    uint b = CUR_ATTR_DW + a * 4u;
+    uint last;
+    if (kind == 0u) {
+        gpu.data[b + k] = d;
+        last = comps - 1u;
+    } else if (kind == 1u) {
+        gpu.data[b + 2u * k] = floatBitsToUint(float(int(d << 16) >> 16));
+        if (2u * k + 1u < comps) gpu.data[b + 2u * k + 1u] = floatBitsToUint(float(int(d) >> 16));
+        last = (comps + 1u) / 2u - 1u;
+    } else {
+        for (uint c = 0u; c < 4u; c++)
+            gpu.data[b + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
+        last = 0u;
+    }
+    vstate_regs_dirty = true;
+    if (k != last) return;
+    for (uint c = comps; c < 4u; c++) gpu.data[b + c] = floatBitsToUint(c == 3u ? 1.0 : 0.0);
+    if (a == 0u) immediate_vertex();
+}
+
+bool attribute_method(uint method, uint d) {
+    if (method >= 0x1500u && method < 0x16A0u) {
+        for (uint i = 0u; i < 29u; i++) {
+            uvec4 e = NAMED_ATTRIBUTE[i];
+            uint dwords = e.z == 0u ? e.w : e.z == 1u ? (e.w + 1u) / 2u : 1u;
+            if (method >= e.x && method < e.x + dwords * 4u) {
+                set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
+                return true;
+            }
+        }
+        return false;
+    }
+    if (method >= 0x1900u && method < 0x1940u) {          // SET_VERTEX_DATA2S
+        set_attribute_dword((method - 0x1900u) / 4u, 1u, 2u, 0u, d);
+        return true;
+    }
+    if (method >= 0x1980u && method < 0x1A00u) {          // SET_VERTEX_DATA4S_M
+        set_attribute_dword((method - 0x1980u) / 8u, 1u, 4u, ((method - 0x1980u) / 4u) & 1u, d);
+        return true;
+    }
+    return false;
+}
+
 // ===================== Clear ===============================================
 
 // Record a clear for the clear pass (parallel compute, before the batch's
@@ -452,6 +512,10 @@ void kelvin_method(uint method, uint d, uint addr) {
             gpu.data[CUR_ATTR_DW + a * 4u + 3u] = floatBitsToUint(1.0);
             if (a == 0u) immediate_vertex();
         }
+        pg_write(method, d);
+        return;
+    }
+    if (attribute_method(method, d)) {
         pg_write(method, d);
         return;
     }
