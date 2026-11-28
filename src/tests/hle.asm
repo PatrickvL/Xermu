@@ -13,9 +13,9 @@
 ;   9. RtlEnterCriticalSection (ordinal 277) — returns cleanly
 ;  10. RtlLeaveCriticalSection (ordinal 294) — returns cleanly
 ;  11. KeCancelTimer (ordinal 97) — returns 0 (not in queue)
-;  12. InterlockedIncrement (ordinal 53) — increments [ptr]
-;  13. InterlockedDecrement (ordinal 52) — decrements [ptr]
-;  14. InterlockedExchange (ordinal 54) — swaps value
+;  12. InterlockedIncrement (ordinal 53, fastcall) — increments [ECX]
+;  13. InterlockedDecrement (ordinal 52, fastcall) — decrements [ECX]
+;  14. InterlockedExchange (ordinal 54, fastcall) — swaps [ECX] with EDX
 ;  15. KeSetEvent (ordinal 145) — returns 0 (previous state)
 ;  16. KeWaitForSingleObject (ordinal 159) — returns STATUS_SUCCESS
 ;  17. NtCreateEvent (ordinal 189) — writes handle, returns SUCCESS
@@ -113,24 +113,24 @@ ORG 0x1000
     ASSERT_EQ eax, 0           ; timer was not in queue
 
 ; === 12. InterlockedIncrement (ordinal 53) ===
-; stdcall: 1 arg (ptr to LONG). Increments and returns new value.
+; fastcall: ECX = ptr to LONG. Increments and returns new value.
     mov dword [0x60100], 41    ; initial value = 41
-    push 0x60100               ; arg: pointer to value
+    mov ecx, 0x60100           ; arg: pointer to value
     call HLE_STUB(53)
     ASSERT_EQ eax, 42          ; should return 42 after increment
 
 ; === 13. InterlockedDecrement (ordinal 52) ===
-; stdcall: 1 arg (ptr to LONG). Decrements and returns new value.
+; fastcall: ECX = ptr to LONG. Decrements and returns new value.
     mov dword [0x60100], 10
-    push 0x60100
+    mov ecx, 0x60100
     call HLE_STUB(52)
     ASSERT_EQ eax, 9           ; should return 9 after decrement
 
 ; === 14. InterlockedExchange (ordinal 54) ===
-; stdcall: 2 args (ptr, new value). Returns old value.
+; fastcall: ECX = target pointer, EDX = new value. Returns old value.
     mov dword [0x60100], 0xAA
-    push 0xBB                  ; new value
-    push 0x60100               ; target pointer
+    mov edx, 0xBB              ; new value
+    mov ecx, 0x60100           ; target pointer
     call HLE_STUB(54)
     ASSERT_EQ eax, 0xAA        ; returns old value
     mov eax, [0x60100]

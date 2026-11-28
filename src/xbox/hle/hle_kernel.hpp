@@ -1880,69 +1880,59 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_ObfDereferenceObject:
-        // void ObDereferenceObject(PVOID Object)
-        stdcall_cleanup(exec, 1);
+        // FASTCALL void ObfDereferenceObject(PVOID Object (ECX)): nothing on the stack
         return true;
 
     // ---- Interlocked operations ----
 
     case ORD_InterlockedCompareExchange: {
-        // LONG InterlockedCompareExchange(LONG volatile *Dest, LONG Exchange, LONG Comparand)
-        // fastcall: Dest=ECX, Exchange=EDX, Comparand=stack_arg(0)
-        // Actually stdcall on Xbox: 3 args on stack
-        uint32_t dest_ptr  = stack_arg(exec, 0);
-        uint32_t exchange  = stack_arg(exec, 1);
-        uint32_t comparand = stack_arg(exec, 2);
+        // FASTCALL LONG InterlockedCompareExchange(LONG volatile *Destination (ECX),
+        //     LONG Exchange (EDX), LONG Comparand (stack))
+        uint32_t dest = exec.ctx.gp[GP_ECX], exchange = exec.ctx.gp[GP_EDX], comparand = stack_arg(exec, 0);
         uint32_t current = 0;
-        if (dest_ptr + 4 <= GUEST_RAM_SIZE) {
-            memcpy(&current, exec.ram + dest_ptr, 4);
-            if (current == comparand)
-                memcpy(exec.ram + dest_ptr, &exchange, 4);
+        if (dest + 4 <= GUEST_RAM_SIZE) {
+            memcpy(&current, exec.ram + dest, 4);
+            if (current == comparand) memcpy(exec.ram + dest, &exchange, 4);
         }
-        exec.ctx.gp[GP_EAX] = current; // returns old value
-        stdcall_cleanup(exec, 3);
+        exec.ctx.gp[GP_EAX] = current;
+        stdcall_cleanup(exec, 1);
         return true;
     }
 
     case ORD_InterlockedDecrement: {
-        // LONG InterlockedDecrement(LONG volatile *Addend)
-        uint32_t ptr = stack_arg(exec, 0);
-        int32_t val = 0;
+        // FASTCALL LONG InterlockedDecrement(LONG volatile *Addend (ECX)): the new value
+        uint32_t ptr = exec.ctx.gp[GP_ECX];
+        uint32_t val = 0;
         if (ptr + 4 <= GUEST_RAM_SIZE) {
             memcpy(&val, exec.ram + ptr, 4);
-            val--;
+            val = val - 1;
             memcpy(exec.ram + ptr, &val, 4);
         }
-        exec.ctx.gp[GP_EAX] = (uint32_t)val;
-        stdcall_cleanup(exec, 1);
+        exec.ctx.gp[GP_EAX] = val;
         return true;
     }
 
     case ORD_InterlockedIncrement: {
-        // LONG InterlockedIncrement(LONG volatile *Addend)
-        uint32_t ptr = stack_arg(exec, 0);
-        int32_t val = 0;
+        // FASTCALL LONG InterlockedIncrement(LONG volatile *Addend (ECX)): the new value
+        uint32_t ptr = exec.ctx.gp[GP_ECX];
+        uint32_t val = 0;
         if (ptr + 4 <= GUEST_RAM_SIZE) {
             memcpy(&val, exec.ram + ptr, 4);
-            val++;
+            val = val + 1;
             memcpy(exec.ram + ptr, &val, 4);
         }
-        exec.ctx.gp[GP_EAX] = (uint32_t)val;
-        stdcall_cleanup(exec, 1);
+        exec.ctx.gp[GP_EAX] = val;
         return true;
     }
 
     case ORD_InterlockedExchange: {
-        // LONG InterlockedExchange(LONG volatile *Target, LONG Value)
-        uint32_t ptr = stack_arg(exec, 0);
-        uint32_t new_val = stack_arg(exec, 1);
-        uint32_t old_val = 0;
+        // FASTCALL LONG InterlockedExchange(LONG volatile *Target (ECX), LONG Value (EDX))
+        uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
         if (ptr + 4 <= GUEST_RAM_SIZE) {
-            memcpy(&old_val, exec.ram + ptr, 4);
-            memcpy(exec.ram + ptr, &new_val, 4);
+            memcpy(&old, exec.ram + ptr, 4);
+            memcpy(exec.ram + ptr, &value, 4);
         }
-        exec.ctx.gp[GP_EAX] = old_val;
-        stdcall_cleanup(exec, 2);
+        exec.ctx.gp[GP_EAX] = old;
         return true;
     }
 
@@ -1950,12 +1940,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_MmMapIoSpace: {
         // PVOID MmMapIoSpace(PHYSICAL_ADDRESS PhysAddr, SIZE_T Size, ULONG CacheType)
-        // PhysAddr is LARGE_INTEGER = 8 bytes on stack. Total = 8+4+4 = 16 = 4 dwords.
+        // PHYSICAL_ADDRESS is a ULONG on the Xbox: 3 arguments.
         // On Xbox, MMIO is identity-mapped. Return PhysAddr.lo as-is.
         uint32_t phys = stack_arg(exec, 0);
         fprintf(stderr, "[hle] MmMapIoSpace: phys=0x%08X → va=0x%08X\n", phys, phys);
         exec.ctx.gp[GP_EAX] = phys;
-        stdcall_cleanup(exec, 4);
+        stdcall_cleanup(exec, 3);
         return true;
     }
 
@@ -2089,14 +2079,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_IoCreateFile: {
         // NTSTATUS IoCreateFile(OUT PHANDLE, ACCESS, OBJ_ATTRS, IO_STATUS,
-        //     PLARGE_INT, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG, ULONG)
+        //     PLARGE_INTEGER AllocationSize, FileAttributes, ShareAccess,
+        //     Disposition, CreateOptions, Options)
         // Write a fake handle
         uint32_t handle_ptr = stack_arg(exec, 0);
         uint32_t h = heap->next_handle++;
         if (handle_ptr + 4 <= GUEST_RAM_SIZE)
             memcpy(exec.ram + handle_ptr, &h, 4);
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 14);
+        stdcall_cleanup(exec, 10);
         return true;
     }
 
@@ -2315,8 +2306,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
 
     case ORD_ObfReferenceObject:
-        // void ObfReferenceObject(PVOID)
-        stdcall_cleanup(exec, 1);
+        // FASTCALL void ObfReferenceObject(PVOID Object (ECX)): nothing on the stack
         return true;
 
     case ORD_RtlAnsiStringToUnicodeString: {
@@ -2499,17 +2489,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_InterlockedExchangeAdd: {
-        // LONG InterlockedExchangeAdd(LONG volatile *Addend, LONG Value)
-        uint32_t ptr = stack_arg(exec, 0);
-        int32_t val = (int32_t)stack_arg(exec, 1);
-        int32_t old_val = 0;
+        // FASTCALL LONG InterlockedExchangeAdd(LONG volatile *Addend (ECX), LONG Value (EDX))
+        uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
         if (ptr + 4 <= GUEST_RAM_SIZE) {
-            memcpy(&old_val, exec.ram + ptr, 4);
-            int32_t new_val = old_val + val;
-            memcpy(exec.ram + ptr, &new_val, 4);
+            memcpy(&old, exec.ram + ptr, 4);
+            uint32_t sum = old + value;
+            memcpy(exec.ram + ptr, &sum, 4);
         }
-        exec.ctx.gp[GP_EAX] = (uint32_t)old_val;
-        stdcall_cleanup(exec, 2);
+        exec.ctx.gp[GP_EAX] = old;
         return true;
     }
 
@@ -2628,25 +2615,25 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_IoBuildSynchronousFsdRequest:
         exec.ctx.gp[GP_EAX] = 0; // NULL IRP
-        stdcall_cleanup(exec, 6);
+        stdcall_cleanup(exec, 7);
         return true;
     case ORD_IoInvalidDeviceRequest:
         exec.ctx.gp[GP_EAX] = 0xC0000010u; // STATUS_INVALID_DEVICE_REQUEST
         stdcall_cleanup(exec, 2);
         return true;
     case ORD_IoStartNextPacket:
-        stdcall_cleanup(exec, 2);
+        stdcall_cleanup(exec, 1);
         return true;
     case ORD_IoStartPacket:
-        stdcall_cleanup(exec, 4);
+        stdcall_cleanup(exec, 3);
         return true;
     case ORD_IoSynchronousDeviceIoControlRequest:
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 7);
+        stdcall_cleanup(exec, 8);
         return true;
     case ORD_IoSynchronousFsdRequest:
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 4);
+        stdcall_cleanup(exec, 5);
         return true;
     case ORD_IofCallDriver: {
         // NTSTATUS fastcall IofCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
@@ -2715,9 +2702,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 3);
         return true;
     case ORD_NtQueryVirtualMemory: {
-        // NTSTATUS NtQueryVirtualMemory(PVOID Base, PMEMORY_BASIC_INFORMATION, ULONG Len, PULONG RetLen)
+        // NTSTATUS NtQueryVirtualMemory(PVOID BaseAddress, PMEMORY_BASIC_INFORMATION)
+        // (the Xbox form: two arguments, a 28-byte structure)
         uint32_t info_ptr = stack_arg(exec, 1);
-        uint32_t info_len = stack_arg(exec, 2);
+        uint32_t info_len = 28;
         if (info_ptr + info_len <= GUEST_RAM_SIZE && info_len >= 28) {
             memset(exec.ram + info_ptr, 0, info_len);
             // Fill in basic info: AllocationBase, RegionSize, State=MEM_COMMIT, Protect=RW
@@ -2741,7 +2729,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(exec.ram + info_ptr + 24, &type, 4);
         }
         exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 4);
+        stdcall_cleanup(exec, 2);
         return true;
     }
     case ORD_NtResumeThread:
@@ -2775,7 +2763,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_ObReferenceObjectByName:
         // NTSTATUS(POBJECT_STRING, ULONG, PACCESS_STATE, ACCESS_MASK, POBJECT_TYPE, KPROCESSOR_MODE, PVOID, PVOID*)
         exec.ctx.gp[GP_EAX] = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
-        stdcall_cleanup(exec, 8);
+        stdcall_cleanup(exec, 5);
         return true;
 
     // ---- Ex/HAL stubs ----
@@ -2943,9 +2931,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_PhyInitialize:
-        // BOOLEAN PhyInitialize(BOOLEAN param) -- Ethernet PHY; return FALSE (no network)
+        // NTSTATUS PhyInitialize(ULONG forceReset, PVOID Parameter2) -- Ethernet PHY; return 0
         exec.ctx.gp[GP_EAX] = 0; // FALSE
-        stdcall_cleanup(exec, 1);
+        stdcall_cleanup(exec, 2);
         return true;
 
     case ORD_XcSHAInit: {
