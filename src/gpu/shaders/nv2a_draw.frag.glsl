@@ -760,8 +760,11 @@ void main() {
     uint cw0 = ds(g_draw, DS_SPEC_FOG_CW0), cw1 = ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
     regs[15] = vec4(e.rgb * f.rgb, 0.0);
-    // CW1 [7]: clamp V1 + R0.
-    vec3 vr = regs[5].rgb + regs[12].rgb;
+    // CW1 [7]: clamp V1 + R0; [6] / [5]: complement V1 / R0 (unsigned
+    // invert) in the sum.
+    vec3 v1 = (cw1 & 0x40u) != 0u ? 1.0 - clamp(regs[5].rgb, 0.0, 1.0) : regs[5].rgb;
+    vec3 r0 = (cw1 & 0x20u) != 0u ? 1.0 - clamp(regs[12].rgb, 0.0, 1.0) : regs[12].rgb;
+    vec3 vr = v1 + r0;
     regs[14] = vec4((cw1 & 0x80u) != 0u ? clamp(vr, 0.0, 1.0) : vr, 0.0);
     vec3 fa = color_input(cw0 >> 24).rgb, fb = color_input((cw0 >> 16) & 0xFFu).rgb;
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
