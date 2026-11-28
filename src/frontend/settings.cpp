@@ -1,0 +1,237 @@
+// settings.cpp — settings file (see settings.hpp).
+#include "frontend/settings.hpp"
+#include "frontend/paths.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+namespace frontend {
+
+namespace {
+
+std::string_view trim(std::string_view s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r' || s.back() == '\n'))
+        s.remove_suffix(1);
+    return s;
+}
+
+bool parse_bool(std::string_view v, bool& out) {
+    if (v == "true" || v == "1" || v == "yes" || v == "on") { out = true; return true; }
+    if (v == "false" || v == "0" || v == "no" || v == "off") { out = false; return true; }
+    return false;
+}
+
+bool parse_int(std::string_view v, int& out) {
+    std::string s(v);
+    char* end = nullptr;
+    long x = std::strtol(s.c_str(), &end, 10);
+    if (s.empty() || *end) return false;
+    out = int(x);
+    return true;
+}
+
+bool parse_float(std::string_view v, float& out) {
+    std::string s(v);
+    char* end = nullptr;
+    float x = std::strtof(s.c_str(), &end);
+    if (s.empty() || *end) return false;
+    out = x;
+    return true;
+}
+
+std::string fmt_float(float v) {
+    char buf[32];
+    snprintf(buf, sizeof buf, "%g", double(v));
+    return buf;
+}
+
+const char* fmt_bool(bool b) { return b ? "true" : "false"; }
+
+// Split "a, b, c" (three binding slots; empty slots kept).
+std::vector<std::string_view> split_commas(std::string_view v) {
+    std::vector<std::string_view> out;
+    size_t p = 0;
+    while (true) {
+        size_t q = v.find(',', p);
+        out.push_back(trim(v.substr(p, q == std::string_view::npos ? std::string_view::npos : q - p)));
+        if (q == std::string_view::npos) break;
+        p = q + 1;
+    }
+    return out;
+}
+
+} // namespace
+
+std::string settings_to_text(const Settings& s) {
+    std::ostringstream o;
+    o << "# Xermu settings (written by Xermu; edit while it is not running)\n";
+    o << "\n[library]\n";
+    for (const auto& d : s.library_dirs) o << "dir = " << d << "\n";
+    for (const auto& r : s.recent) o << "recent = " << r << "\n";
+    o << "\n[system]\n";
+    o << "ram_mb = " << s.ram_mb << "\n";
+    o << "render_scale = " << s.render_scale << "\n";
+    o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
+    o << "\n[audio]\n";
+    o << "device = " << s.audio_device << "\n";
+    o << "volume = " << s.audio_volume << "\n";
+    o << "muted = " << fmt_bool(s.audio_muted) << "\n";
+    o << "\n[input]\n";
+    for (size_t p = 0; p < s.ports.size(); ++p) o << "port" << (p + 1) << " = " << s.ports[p] << "\n";
+    o << "mouse_sensitivity = " << fmt_float(s.tuning.mouse_sensitivity) << "\n";
+    o << "mouse_invert_y = " << fmt_bool(s.tuning.mouse_invert_y) << "\n";
+    o << "stick_smoothing = " << fmt_float(s.tuning.stick_smoothing) << "\n";
+    o << "pad_deadzone = " << fmt_float(s.tuning.pad_deadzone) << "\n";
+    o << "\n[bindings]\n";
+    o << "# <control> = <primary>, <alternate>, <gamepad>; sources: Key:<name>, Mouse:Left|Right|Middle|X1|X2,\n"
+         "# Mouse:X+|X-|Y+|Y-|Wheel+|Wheel-, Pad:<button>, Pad:<leftx|lefty|rightx|righty>+|-, Pad:lefttrigger\n";
+    for (int t = 0; t < kTargetCount; ++t) {
+        o << target_id(PadTarget(t)) << " =";
+        const auto& slots = s.bindings.map[size_t(t)];
+        for (int i = 0; i < kSlots; ++i) {
+            std::string src = format_source(slots[size_t(i)]);
+            o << (i ? "," : "") << (src.empty() ? "" : " ") << src;
+        }
+        o << "\n";
+    }
+    o << "\n[hotkeys]\n";
+    o << "release_mouse = " << s.hotkeys.release_mouse << "\n";
+    o << "library = " << s.hotkeys.library << "\n";
+    o << "settings = " << s.hotkeys.settings << "\n";
+    o << "restart = " << s.hotkeys.restart << "\n";
+    o << "fullscreen = " << s.hotkeys.fullscreen << "\n";
+    o << "\n[ui]\n";
+    o << "show_log = " << fmt_bool(s.show_log) << "\n";
+    return o.str();
+}
+
+bool settings_from_text(std::string_view text, Settings& s) {
+    bool ok = true;
+    std::string section;
+    bool library_seen = false, recent_seen = false;
+    size_t p = 0;
+    while (p < text.size()) {
+        size_t q = text.find('\n', p);
+        std::string_view line = trim(text.substr(p, q == std::string_view::npos ? std::string_view::npos : q - p));
+        p = q == std::string_view::npos ? text.size() : q + 1;
+        if (line.empty() || line[0] == '#' || line[0] == ';') continue;
+        if (line.front() == '[') {
+            if (line.back() != ']') { ok = false; continue; }
+            section = std::string(trim(line.substr(1, line.size() - 2)));
+            continue;
+        }
+        size_t eq = line.find('=');
+        if (eq == std::string_view::npos) { ok = false; continue; }
+        std::string_view key = trim(line.substr(0, eq)), v = trim(line.substr(eq + 1));
+        bool good = true;
+        if (section == "library") {
+            // The file's lists replace the defaults.
+            if (key == "dir") {
+                if (!library_seen) { s.library_dirs.clear(); library_seen = true; }
+                if (!v.empty()) s.library_dirs.emplace_back(v);
+            } else if (key == "recent") {
+                if (!recent_seen) { s.recent.clear(); recent_seen = true; }
+                if (!v.empty() && s.recent.size() < Settings::kMaxRecent) s.recent.emplace_back(v);
+            }
+        } else if (section == "system") {
+            if (key == "ram_mb") good = parse_int(v, s.ram_mb);
+            else if (key == "render_scale") {
+                good = parse_int(v, s.render_scale);
+                s.render_scale = std::clamp(s.render_scale, 1, kMaxRenderScale);
+            }
+            else if (key == "device_threads") good = parse_bool(v, s.device_threads);
+        } else if (section == "audio") {
+            if (key == "device") s.audio_device = std::string(v);
+            else if (key == "volume") { good = parse_int(v, s.audio_volume); s.audio_volume = std::clamp(s.audio_volume, 0, 100); }
+            else if (key == "muted") good = parse_bool(v, s.audio_muted);
+        } else if (section == "input") {
+            if (key.size() == 5 && key.substr(0, 4) == "port" && key[4] >= '1' && key[4] <= '4')
+                s.ports[size_t(key[4] - '1')] = v.empty() ? "auto" : std::string(v);
+            else if (key == "mouse_sensitivity") good = parse_float(v, s.tuning.mouse_sensitivity);
+            else if (key == "mouse_invert_y") good = parse_bool(v, s.tuning.mouse_invert_y);
+            else if (key == "stick_smoothing") good = parse_float(v, s.tuning.stick_smoothing);
+            else if (key == "pad_deadzone") good = parse_float(v, s.tuning.pad_deadzone);
+        } else if (section == "bindings") {
+            PadTarget t;
+            if (target_from_id(key, t)) {
+                auto parts = split_commas(v);
+                std::array<InputSource, kSlots> slots;
+                for (size_t i = 0; i < parts.size() && i < size_t(kSlots); ++i)
+                    if (!parse_source(parts[i], slots[i])) good = false;
+                s.bindings[t] = slots;
+            }
+        } else if (section == "hotkeys") {
+            if (key == "release_mouse") s.hotkeys.release_mouse = std::string(v);
+            else if (key == "library") s.hotkeys.library = std::string(v);
+            else if (key == "settings") s.hotkeys.settings = std::string(v);
+            else if (key == "restart") s.hotkeys.restart = std::string(v);
+            else if (key == "fullscreen") s.hotkeys.fullscreen = std::string(v);
+        } else if (section == "ui") {
+            if (key == "show_log") good = parse_bool(v, s.show_log);
+        }
+        if (!good) ok = false;
+    }
+    return ok;
+}
+
+bool settings_load(const std::string& path, Settings& s) {
+    std::ifstream f(path_from_utf8(path), std::ios::binary);
+    if (!f) return false;
+    std::stringstream ss;
+    ss << f.rdbuf();
+    settings_from_text(ss.str(), s);
+    return true;
+}
+
+bool settings_save(const std::string& path, const Settings& s) {
+    namespace fs = std::filesystem;
+    const fs::path target = path_from_utf8(path);
+    std::error_code ec;
+    if (target.has_parent_path()) fs::create_directories(target.parent_path(), ec);
+    fs::path tmp = target;
+    tmp += ".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f) return false;
+        f << settings_to_text(s);
+        if (!f.flush()) return false;
+    }
+    fs::rename(tmp, target, ec);
+    if (ec) {   // e.g. rename over an open file on Windows
+        fs::remove(target, ec);
+        fs::rename(tmp, target, ec);
+    }
+    return !ec;
+}
+
+void settings_add_recent(Settings& s, const std::string& path) {
+    if (path.empty()) return;
+    s.recent.erase(std::remove(s.recent.begin(), s.recent.end(), path), s.recent.end());
+    s.recent.insert(s.recent.begin(), path);
+    if (s.recent.size() > Settings::kMaxRecent) s.recent.resize(Settings::kMaxRecent);
+}
+
+std::vector<std::string> suggested_library_dirs(const std::string& home) {
+    namespace fs = std::filesystem;
+    static const char* const kCandidates[] = {
+        "Downloads/Xbox/GamesExtracted",
+        "Downloads/Xbox/XDK_Samples/Compiled",
+        "Xbox/Games",
+        "Games/Xbox",
+    };
+    std::vector<std::string> out;
+    if (home.empty()) return out;
+    for (const char* c : kCandidates) {
+        std::error_code ec;
+        fs::path p = path_from_utf8(home) / c;
+        if (fs::is_directory(p, ec)) out.push_back(path_to_utf8(p.lexically_normal()));
+    }
+    return out;
+}
+
+} // namespace frontend

@@ -252,6 +252,20 @@ target_include_directories(xermu_lib86cpu PUBLIC include/lib86cpu-compat)
 target_link_libraries(xermu_lib86cpu PUBLIC xermu_cpu)
 xermu_warnings(xermu_lib86cpu)
 
+# ---------------------------------------------------------------------------
+# xermu_frontend_core — the frontend's SDL-free parts (settings file, input
+# bindings, title library), unit tested without a window.
+# ---------------------------------------------------------------------------
+if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
+    add_library(xermu_frontend_core STATIC
+        src/frontend/input_map.cpp
+        src/frontend/settings.cpp
+    )
+    target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
+    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu)
+    xermu_warnings(xermu_frontend_core)
+endif()
+
 if(XERMU_BUILD_TESTS)
 
 # ---------------------------------------------------------------------------
@@ -339,6 +353,10 @@ target_include_directories(test_hle_timers PRIVATE src src/cpu)
 target_link_libraries(test_hle_timers PRIVATE xermu_cpu)
 xermu_warnings(test_hle_timers)
 
+add_executable(test_frontend src/tests/test_frontend.cpp)
+target_link_libraries(test_frontend PRIVATE xermu_frontend_core)
+xermu_warnings(test_frontend)
+
 add_executable(test_usb_xid src/tests/test_usb_xid.cpp)
 target_include_directories(test_usb_xid PRIVATE src src/cpu)
 xermu_warnings(test_usb_xid)
@@ -384,7 +402,7 @@ add_executable(xermu src/main.cpp
 )
 add_dependencies(xermu shader_spirv)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(xermu PRIVATE xermu_cpu imgui_lib SDL3::SDL3-static volk)
+target_link_libraries(xermu PRIVATE xermu_cpu xermu_frontend_core imgui_lib SDL3::SDL3-static volk)
 
 if(MSVC)
     target_compile_options(xermu PRIVATE /W3)
@@ -531,7 +549,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp device_events basic block_rw nboxkrnl_ports nboxkrnl_io
-          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid)
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid frontend)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

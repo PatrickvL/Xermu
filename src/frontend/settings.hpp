@@ -1,0 +1,79 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// settings.hpp — the frontend's persistent settings (library folders, recent
+// titles, system options, audio, input bindings, hotkeys) and their text
+// file: an INI-style "key = value" file with [sections], kept in the
+// platform's config directory (the frontend passes SDL_GetPrefPath()).
+//
+// Unknown keys are ignored and missing keys keep their defaults, so the
+// file survives versions in both directions.
+// ---------------------------------------------------------------------------
+
+#include "frontend/input_map.hpp"
+
+#include <array>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace frontend {
+
+// Frontend shortcuts (SDL scancode names); never forwarded to the guest.
+struct Hotkeys {
+    std::string release_mouse = "Escape";   // release the captured mouse
+    std::string library       = "F1";       // stop the title, back to the library
+    std::string settings      = "F2";       // show / hide the settings panel
+    std::string restart       = "F5";       // restart the running title
+    std::string fullscreen    = "F11";
+};
+
+struct Settings {
+    // Library
+    std::vector<std::string> library_dirs;
+    std::vector<std::string> recent;        // XBE paths, most recent first
+    static constexpr size_t kMaxRecent = 10;
+
+    // System (applied when a title starts, render_scale when Xermu starts)
+    int  ram_mb = 128;
+    int  render_scale = 1;                  // 1 = native
+    bool device_threads = true;
+
+    // Audio: read by the host audio sink (not implemented here).
+    std::string audio_device;               // "" = system default
+    int  audio_volume = 100;                // percent
+    bool audio_muted = false;
+
+    // Input
+    std::array<std::string, xbox::XBOX_PAD_PORTS> ports = {"auto", "auto", "auto", "auto"};
+    Bindings    bindings = Bindings::defaults();
+    InputTuning tuning;
+    Hotkeys     hotkeys;
+
+    // UI
+    bool show_log = false;
+};
+
+// RAM sizes offered, and whether the emulator supports them yet (the HLE
+// kernel and the device models assume the 128 MB devkit layout).
+inline constexpr int kRamSizesMb[] = {64, 128, 256};
+inline constexpr bool ram_size_supported(int mb) { return mb == 128; }
+inline constexpr int kMaxRenderScale = 4;
+
+std::string settings_to_text(const Settings& s);
+// Applies what `text` sets on top of `s`.  Returns false on a malformed
+// file (what parsed is still applied).
+bool settings_from_text(std::string_view text, Settings& s);
+
+// File I/O (UTF-8 paths).  load: false if the file is missing / unreadable
+// (s unchanged).  save: writes a temporary file and renames it over.
+bool settings_load(const std::string& path, Settings& s);
+bool settings_save(const std::string& path, const Settings& s);
+
+// Put `path` first in the recent list (deduplicated, capped).
+void settings_add_recent(Settings& s, const std::string& path);
+
+// First run: library folders worth suggesting under `home`, those that
+// exist (e.g. ~/Downloads/Xbox/GamesExtracted).
+std::vector<std::string> suggested_library_dirs(const std::string& home);
+
+} // namespace frontend

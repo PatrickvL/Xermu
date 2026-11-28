@@ -1,0 +1,238 @@
+// test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
+// pad mapper, port routing and the settings file.
+#include "frontend/input_map.hpp"
+#include "frontend/settings.hpp"
+#include "frontend/paths.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+using namespace frontend;
+
+static int g_failures = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
+
+static void test_sources() {
+    const char* texts[] = {"Key:W", "Key:Left Shift", "Mouse:Left", "Mouse:X2", "Mouse:X+", "Mouse:Y-",
+                           "Mouse:Wheel+", "Pad:a", "Pad:dpright", "Pad:leftx-", "Pad:righty+", "Pad:lefttrigger"};
+    for (const char* t : texts) {
+        InputSource s;
+        CHECK(parse_source(t, s));
+        CHECK(!s.empty());
+        CHECK(format_source(s) == t);
+        CHECK(!source_label(s).empty());
+    }
+    InputSource s;
+    CHECK(parse_source("", s) && s.empty());
+    CHECK(parse_source("  mouse:right ", s) && s.kind == SourceKind::MouseButton && s.index == 3);
+    CHECK(!parse_source("Pad:leftx", s));      // stick axes need a direction
+    CHECK(!parse_source("Mouse:Sideways", s));
+    CHECK(!parse_source("W", s));
+
+    for (int t = 0; t < kTargetCount; ++t) {
+        PadTarget back;
+        CHECK(target_from_id(target_id(PadTarget(t)), back) && back == PadTarget(t));
+    }
+}
+
+static void test_mapper() {
+    const Bindings b = Bindings::defaults();
+    InputTuning tune;
+    HostKbm kbm;
+    PadMapper m;
+    xbox::XboxPadInput out;
+    const float dt = 1.0f / 60;
+
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.buttons == 0 && out.analog[0] == 0 && out.thumb[0] == 0 && out.thumb[1] == 0);
+
+    // Keys: full deflection, 255 on the analog buttons.
+    kbm.key("W", true);
+    kbm.key("Space", true);
+    kbm.key("Return", true);
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[1] == 32767);
+    CHECK(out.analog[0] == 255);
+    CHECK(out.buttons == xbox::XPAD_START);
+    // Opposite directions cancel.
+    kbm.key("A", true);
+    kbm.key("D", true);
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[0] == 0);
+    kbm.key("D", false);
+    kbm.key("S", true);
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[0] == -32768 && out.thumb[1] == 0);
+    kbm.clear();
+
+    // Mouse buttons: triggers; motion: right stick by speed.
+    kbm.button(1, true);
+    kbm.mouse_dx = kMouseFullSpeed * dt * 0.5f;    // half speed to the right
+    kbm.mouse_dy = -kMouseFullSpeed * dt * 2.0f;   // fast upwards: clamps
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.analog[7] == 255 && out.analog[6] == 0);
+    CHECK(out.thumb[2] > 16000 && out.thumb[2] < 16800);
+    CHECK(out.thumb[3] == 32767);
+    kbm.end_frame();
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[2] == 0 && out.thumb[3] == 0);
+    tune.mouse_invert_y = true;
+    kbm.mouse_dy = -kMouseFullSpeed * dt;
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[3] == -32768);
+    tune.mouse_invert_y = false;
+    kbm.clear();
+
+    // Wheel: a pulse on the d-pad.
+    kbm.wheel = 1;
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.buttons == xbox::XPAD_DPAD_UP);
+    kbm.end_frame();
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.buttons == 0);
+
+    // No keyboard routed: keys do nothing.
+    kbm.key("W", true);
+    m.update(b, tune, nullptr, nullptr, dt, out);
+    CHECK(out.thumb[1] == 0);
+
+    // Smoothing: ramps towards full deflection.
+    tune.stick_smoothing = 0.1f;
+    m.reset();
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[1] > 0 && out.thumb[1] < 32767);
+    int16_t prev = out.thumb[1];
+    m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[1] > prev);
+    for (int i = 0; i < 20; ++i) m.update(b, tune, &kbm, nullptr, dt, out);
+    CHECK(out.thumb[1] == 32767);
+    tune.stick_smoothing = 0;
+    kbm.clear();
+
+    // Gamepad: buttons, triggers and sticks pass through (SDL +Y down → Xbox +Y up).
+    HostPad pad;
+    pad.present = true;
+    pad.buttons = (1u << 0) | (1u << 11) | (1u << 10);   // a, dpup, rightshoulder (Black)
+    pad.axes[AXIS_LEFTX] = 0.5f;
+    pad.axes[AXIS_LEFTY] = -1.0f;
+    pad.axes[AXIS_RTRIGGER] = 1.0f;
+    pad.axes[AXIS_LTRIGGER] = 0.25f;
+    m.update(b, tune, nullptr, &pad, dt, out);
+    CHECK(out.analog[0] == 255 && out.analog[4] == 255);
+    CHECK(out.buttons == xbox::XPAD_DPAD_UP);
+    CHECK(out.analog[7] == 255 && out.analog[6] == 64);
+    CHECK(out.thumb[0] == 16384 && out.thumb[1] == 32767);
+    tune.pad_deadzone = 0.6f;
+    m.update(b, tune, nullptr, &pad, dt, out);
+    CHECK(out.thumb[0] == 0 && out.thumb[1] == 32767);
+    pad.present = false;
+    m.update(b, tune, nullptr, &pad, dt, out);
+    CHECK(out.analog[0] == 0 && out.thumb[1] == 0);
+
+    // Rebinding: a custom table.
+    Bindings c = b;
+    c[PadTarget::A] = {InputSource::make_key("J"), InputSource{}, InputSource{}};
+    kbm.key("Space", true);
+    m.update(c, tune, &kbm, nullptr, dt, out);
+    CHECK(out.analog[0] == 0);
+    kbm.key("J", true);
+    m.update(c, tune, &kbm, nullptr, dt, out);
+    CHECK(out.analog[0] == 255);
+}
+
+static void test_routes() {
+    PortRoute r = route_port("auto", 0, 0);
+    CHECK(r.connected && r.kbm && r.pad == -1);
+    r = route_port("auto", 0, 2);
+    CHECK(r.connected && r.kbm && r.pad == 0);
+    r = route_port("auto", 1, 1);
+    CHECK(!r.connected);
+    r = route_port("auto", 1, 2);
+    CHECK(r.connected && !r.kbm && r.pad == 1);
+    r = route_port("none", 0, 4);
+    CHECK(!r.connected);
+    r = route_port("keyboard", 2, 0);
+    CHECK(r.connected && r.kbm && r.pad == -1);
+    r = route_port("gamepad2", 0, 1);
+    CHECK(!r.connected);
+    r = route_port("gamepad2", 0, 2);
+    CHECK(r.connected && !r.kbm && r.pad == 1);
+}
+
+static void test_settings(const std::filesystem::path& dir) {
+    Settings s;
+    s.library_dirs = {"/games/a", "/games/b c"};
+    settings_add_recent(s, "/games/a/x/default.xbe");
+    settings_add_recent(s, "/games/a/y/default.xbe");
+    settings_add_recent(s, "/games/a/x/default.xbe");
+    CHECK(s.recent.size() == 2 && s.recent[0] == "/games/a/x/default.xbe");
+    for (int i = 0; i < 20; ++i) settings_add_recent(s, "/r" + std::to_string(i));
+    CHECK(s.recent.size() == Settings::kMaxRecent && s.recent[0] == "/r19");
+    s.render_scale = 2;
+    s.device_threads = false;
+    s.audio_device = "Speakers";
+    s.audio_volume = 40;
+    s.ports[1] = "gamepad2";
+    s.tuning.mouse_sensitivity = 1.5f;
+    s.tuning.stick_smoothing = 0.05f;
+    s.bindings[PadTarget::A] = {InputSource::make_key("Left Alt"), InputSource{}, InputSource::pad_button(1)};
+    s.bindings[PadTarget::B] = {};
+    s.hotkeys.library = "F3";
+
+    Settings t;
+    CHECK(settings_from_text(settings_to_text(s), t));
+    CHECK(t.library_dirs == s.library_dirs);
+    CHECK(t.recent == s.recent);
+    CHECK(t.render_scale == 2 && !t.device_threads && t.ram_mb == 128);
+    CHECK(t.audio_device == "Speakers" && t.audio_volume == 40 && !t.audio_muted);
+    CHECK(t.ports[0] == "auto" && t.ports[1] == "gamepad2");
+    CHECK(t.tuning.mouse_sensitivity == 1.5f && t.tuning.stick_smoothing == 0.05f);
+    for (int i = 0; i < kTargetCount; ++i) CHECK(t.bindings.map[size_t(i)] == s.bindings.map[size_t(i)]);
+    CHECK(t.hotkeys.library == "F3" && t.hotkeys.release_mouse == "Escape");
+
+    // Partial and malformed files: the rest keeps its defaults.
+    Settings u;
+    CHECK(!settings_from_text("[system]\nrender_scale = 9\nram_mb = x\n[bindings]\nY = Key:U\njunk\n", u));
+    CHECK(u.render_scale == kMaxRenderScale && u.ram_mb == 128);
+    CHECK(u.bindings[PadTarget::Y][0] == InputSource::make_key("U") && u.bindings[PadTarget::Y][2].empty());
+    CHECK(u.bindings[PadTarget::X] == Bindings::defaults()[PadTarget::X]);
+
+    // File round trip (UTF-8 path).
+    const std::string file = path_to_utf8(dir / "cfg \xc3\xa9" / "xermu.ini");
+    Settings missing;
+    CHECK(!settings_load(file, missing));
+    CHECK(settings_save(file, s));
+    CHECK(settings_save(file, s));   // over an existing file
+    Settings v;
+    CHECK(settings_load(file, v));
+    CHECK(v.library_dirs == s.library_dirs && v.recent == s.recent && v.hotkeys.library == "F3");
+
+    // First-run suggestions: only folders that exist.
+    std::filesystem::create_directories(dir / "home" / "Downloads" / "Xbox" / "GamesExtracted");
+    auto sug = suggested_library_dirs(path_to_utf8(dir / "home"));
+    CHECK(sug.size() == 1 && sug[0].find("GamesExtracted") != std::string::npos);
+    CHECK(suggested_library_dirs("").empty());
+}
+
+int main() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+    fs::create_directories(dir);
+
+    test_sources();
+    test_mapper();
+    test_routes();
+    test_settings(dir);
+    fs::remove_all(dir, ec);
+    if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
+    printf("test_frontend: all passed\n");
+    return 0;
+}
