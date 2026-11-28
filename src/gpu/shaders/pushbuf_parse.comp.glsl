@@ -65,7 +65,7 @@ const uint NV097_SET_DEPTH_FUNC                 = 0x0354;
 const uint NV097_SET_COLOR_MASK                 = 0x0358;
 const uint NV097_SET_DEPTH_MASK                 = 0x035C;
 const uint NV097_MATRICES_START                 = 0x0480;  // modelview .. composite
-const uint NV097_MATRICES_END                   = 0x0700;
+const uint NV097_MATRICES_END                   = 0x07C0;  // .. texture matrix 3
 const uint NV097_SET_VIEWPORT_OFFSET            = 0x0A20;
 const uint NV097_SET_COMBINER_FACTOR0           = 0x0A60;
 const uint NV097_SET_COMBINER_FACTOR1           = 0x0A80;
@@ -548,6 +548,21 @@ bool flip_stalled() {
     return (s & 7u) == ((s >> 4) & 7u);
 }
 
+// Fixed-function vertex state the vertex shader reads from the method
+// registers (not the per-draw snapshot).
+bool vertex_global(uint method) {
+    return (method >= 0x1000u && method < 0x1400u) ||           // lights
+           (method >= 0x0A10u && method < 0x0A1Cu) ||           // scene ambient
+           (method >= 0x09E0u && method < 0x09F8u) ||           // specular params
+           (method >= 0x03A4u && method <= 0x03BCu) ||          // normalization .. light enable mask
+           (method >= 0x03C0u && method < 0x0400u) ||           // texgen modes
+           (method >= 0x0420u && method < 0x0430u) ||           // texture matrix enables
+           (method >= 0x0840u && method < 0x0940u) ||           // texgen planes
+           method == 0x0294u || method == 0x0298u ||            // light control, colour material
+           method == 0x0314u ||                                 // lighting enable
+           method == 0x0394u || method == 0x0398u;              // clip min / max
+}
+
 bool ends_batch(uint subch, uint method, uint d) {
     uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
     if (cls != 0u && cls != 0x97u) return false;
@@ -560,6 +575,7 @@ bool ends_batch(uint subch, uint method, uint d) {
     // Read by the vertex shader from the global copies, not the snapshot.
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_CONSTANT + 128u) return true;
     if (method >= NV097_MATRICES_START && method < NV097_MATRICES_END) return pg_read(method) != d;
+    if (vertex_global(method)) return pg_read(method) != d;
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u)
         return pg_read(NV097_SET_BEGIN_END) == 0u;   // never inside BEGIN/END
     if (method == NV097_SET_BEGIN_END && d != 0u)

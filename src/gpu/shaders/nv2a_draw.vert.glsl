@@ -123,6 +123,165 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
     return decode_attribute(fmt, base + vertex * (fmt >> 8));
 }
 
+// ===================== Fixed-function lighting =============================
+// PGRAPH state, read from the method registers (the parser ends a batch
+// before any of it changes).  Light i's block is at 0x1000 + i·0x80.
+
+const uint NV097_SET_MODEL_VIEW_MATRIX0         = 0x0480;
+const uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 = 0x0580;
+const uint NV097_SET_LIGHTING_ENABLE            = 0x0314;
+const uint NV097_SET_COLOR_MATERIAL             = 0x0298;
+const uint NV097_SET_LIGHT_CONTROL              = 0x0294;
+const uint NV097_SET_NORMALIZATION_ENABLE       = 0x03A4;
+const uint NV097_SET_MATERIAL_EMISSION          = 0x03A8;
+const uint NV097_SET_MATERIAL_ALPHA             = 0x03B4;
+const uint NV097_SET_SPECULAR_ENABLE            = 0x03B8;
+const uint NV097_SET_LIGHT_ENABLE_MASK          = 0x03BC;
+const uint NV097_SET_SCENE_AMBIENT_COLOR        = 0x0A10;
+const uint NV097_SET_LIGHT                      = 0x1000;
+const uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
+           LIGHT_HALF_VECTOR = 0x28u, LIGHT_DIRECTION = 0x34u, LIGHT_SPOT_FALLOFF = 0x40u,
+           LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
+
+float pg_float(uint method) { return uintBitsToFloat(pg_read(method)); }
+vec3 pg_vec3(uint method) { return vec3(pg_float(method), pg_float(method + 4u), pg_float(method + 8u)); }
+vec4 pg_vec4(uint method) { return vec4(pg_vec3(method), pg_float(method + 12u)); }
+
+// Row j of the matrix at `method` (out[j] = dot(v, row j)).
+vec4 pg_row(uint method, uint j) { return pg_vec4(method + j * 16u); }
+
+// Material colour source (SET_COLOR_MATERIAL, 2 bits each: emission [1:0],
+// ambient [3:2], diffuse [5:4], specular [7:6]): 0 = material, 1 = vertex
+// diffuse, 2 = vertex specular.
+vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
+    return src == 1u ? diffuse : src == 2u ? specular : material;
+}
+
+// The NV2A light model as D3D programs it: the light colours arrive
+// premultiplied by the material, SCENE_AMBIENT_COLOR is the global
+// ambient·material ambient + emission (as xemu).  Specular uses the
+// half-vector power approximation pow(N·H, power) with the power D3D's
+// SPECULAR_PARAMS encode not yet decoded: a fixed exponent.
+// Eye space position (model-view 0) and normal (inverse transpose).
+vec4 eye_position(vec4 position) {
+    vec4 ep;
+    for (uint j = 0u; j < 4u; j++) ep[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0, j));
+    return ep;
+}
+vec3 eye_normal(vec3 normal) {
+    vec3 n = vec3(0.0);
+    for (uint i = 0u; i < 3u; i++) n += normal[i] * pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, i).xyz;
+    if (pg_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
+    return n;
+}
+
+void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular,
+                             out vec4 d0, out vec4 d1) {
+    uint cm = pg_read(NV097_SET_COLOR_MATERIAL);
+    uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
+    uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
+    vec3 scene = pg_vec3(NV097_SET_SCENE_AMBIENT_COLOR);
+    vec3 emission = pg_vec3(NV097_SET_MATERIAL_EMISSION);
+    float alpha = diffuse_src == 0u ? pg_float(NV097_SET_MATERIAL_ALPHA)
+                : diffuse_src == 2u ? specular.a : diffuse.a;
+
+    // Eye space position and normal (the normal by the inverse transpose).
+    vec4 ep = eye_position(position);
+    vec3 p = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
+    vec3 n = eye_normal(normal);
+    bool local_eye = (pg_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
+
+    vec3 c0 = ambient_src == 0u ? scene : material_source(ambient_src, vec4(0.0), diffuse, specular).rgb;
+    if (ambient_src != 0u) {
+        c0 *= emission;
+        c0 += emission_src == 0u ? scene : material_source(emission_src, vec4(0.0), diffuse, specular).rgb;
+    }
+    vec3 c1 = vec3(0.0);
+    vec3 dmat = diffuse_src == 0u ? vec3(1.0) : material_source(diffuse_src, vec4(1.0), diffuse, specular).rgb;
+    vec3 smat = specular_src == 0u ? vec3(1.0) : material_source(specular_src, vec4(1.0), diffuse, specular).rgb;
+    uint mask = pg_read(NV097_SET_LIGHT_ENABLE_MASK);
+    for (uint i = 0u; i < 8u; i++) {
+        uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
+        if (kind == 0u) continue;
+        uint l = NV097_SET_LIGHT + i * 0x80u;
+        float att = 1.0, spot = 1.0, ndl, ndh;
+        if (kind == 1u) {
+            ndl = dot(n, pg_vec3(l + LIGHT_DIRECTION));
+            ndh = dot(n, pg_vec3(l + LIGHT_HALF_VECTOR));
+        } else {
+            vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
+            float d = length(vp);
+            vp = d > 0.0 ? vp / d : vp;
+            vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
+            att = 1.0 / max(a.x + a.y * d + a.z * d * d, 1e-30);
+            vec3 eye = local_eye ? -normalize(p) : vec3(0.0, 0.0, 1.0);
+            ndl = dot(n, vp);
+            ndh = dot(n, normalize(vp + eye));
+            if (kind == 3u) {
+                // Spot: falloff (a, b, c) and direction (xyz scaled, w).
+                vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
+                vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
+                float rho = dot(sd.xyz, vp) + sd.w;
+                spot = rho > 0.0 ? clamp(sf.x + rho * (sf.y + rho * sf.z), 0.0, 1.0) : 0.0;
+            }
+        }
+        ndl = max(ndl, 0.0);
+        float pf = ndl > 0.0 && ndh > 0.0 ? pow(ndh, 16.0) : 0.0;
+        c0 += pg_vec3(l + LIGHT_AMBIENT) * att * spot;
+        c0 += pg_vec3(l + LIGHT_DIFFUSE) * dmat * (ndl * att * spot);
+        c1 += pg_vec3(l + LIGHT_SPECULAR) * smat * (pf * att * spot);
+    }
+    d0 = vec4(c0, alpha);
+    d1 = pg_read(NV097_SET_SPECULAR_ENABLE) != 0u ? vec4(c1, specular.a) : vec4(0.0, 0.0, 0.0, specular.a);
+}
+
+// ===================== Texture coordinates =================================
+// Per stage t: texgen per component (SET_TEXGEN_S/T/R/Q at 0x3C0 + t·16:
+// 0 = off (the vertex's coordinate), EYE_LINEAR 0x2400, OBJECT_LINEAR
+// 0x2401, SPHERE_MAP 0x2402, NORMAL_MAP 0x8511, REFLECTION_MAP 0x8512;
+// planes at 0x840 + t·64), then the texture matrix (0x6C0 + t·64) when
+// SET_TEXTURE_MATRIX_ENABLE[t].
+
+const uint NV097_SET_TEXGEN_S              = 0x03C0;
+const uint NV097_SET_TEXTURE_MATRIX_ENABLE = 0x0420;
+const uint NV097_SET_TEXTURE_MATRIX0       = 0x06C0;
+const uint NV097_SET_TEXGEN_PLANE_S        = 0x0840;
+
+vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
+    uint gen[4];
+    bool any_gen = false;
+    for (uint c = 0u; c < 4u; c++) {
+        gen[c] = pg_read(NV097_SET_TEXGEN_S + t * 16u + c * 4u);
+        any_gen = any_gen || gen[c] != 0u;
+    }
+    if (any_gen) {
+        vec4 ep = eye_position(position);
+        vec3 n = eye_normal(normal);
+        vec3 u = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
+        u = dot(u, u) > 0.0 ? normalize(u) : u;
+        vec3 r = reflect(u, n);
+        float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
+        vec2 sphere = m > 0.0 ? r.xy / m + 0.5 : vec2(0.5);
+        for (uint c = 0u; c < 4u; c++) {
+            vec4 plane = pg_vec4(NV097_SET_TEXGEN_PLANE_S + t * 64u + c * 16u);
+            switch (gen[c]) {
+            case 0x2400u: tc[c] = dot(ep, plane); break;
+            case 0x2401u: tc[c] = dot(position, plane); break;
+            case 0x2402u: tc[c] = c < 2u ? sphere[c] : tc[c]; break;
+            case 0x8511u: tc[c] = c < 3u ? n[c] : tc[c]; break;
+            case 0x8512u: tc[c] = c < 3u ? r[c] : tc[c]; break;
+            default: break;
+            }
+        }
+    }
+    if (pg_read(NV097_SET_TEXTURE_MATRIX_ENABLE + t * 4u) != 0u) {
+        vec4 o;
+        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0 + t * 64u, j));
+        tc = o;
+    }
+    return tc;
+}
+
 // ===================== Vertex program interpreter ==========================
 
 vec4 r_regs[13];   // r0..r11, r12 = oPos alias
@@ -296,13 +455,15 @@ void main() {
         }
         float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
         screen = vec4(h.xyz / w, h.w);
-        o_regs[3] = v_regs[3];   // diffuse
-        o_regs[4] = v_regs[4];   // specular
+        if (pg_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], o_regs[3], o_regs[4]);
+        } else {
+            o_regs[3] = v_regs[3];   // diffuse
+            o_regs[4] = v_regs[4];   // specular
+        }
         o_regs[5] = v_regs[5];   // fog
-        o_regs[9] = v_regs[9];   // texture coordinates
-        o_regs[10] = v_regs[10];
-        o_regs[11] = v_regs[11];
-        o_regs[12] = v_regs[12];
+        for (uint t = 0u; t < 4u; t++)   // texture coordinates
+            o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
     }
 
     // Screen space → clip space of the render target (surface pixel x maps
