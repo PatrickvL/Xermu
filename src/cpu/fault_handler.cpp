@@ -122,7 +122,7 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
     }
     if (a.size == 0 || a.size > sizeof(exec.ctx.bounce)) return nullptr;
 
-    constexpr size_t CAP = 512;
+    constexpr size_t CAP = 1024;  // resolve + instruction + commit, with their slow paths
     uint8_t* t = exec.cc.alloc_thunk(CAP);
     if (!t) return nullptr;
     Emitter e(t, CAP);
