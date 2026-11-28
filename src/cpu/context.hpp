@@ -250,6 +250,17 @@ inline constexpr int CTX_HOST_FPU      = (int)offsetof(GuestContext, host_fpu);
 #define CTX_ASM_FASTMEM_BASE 48
 #define CTX_ASM_GUEST_FPU  112
 #define CTX_ASM_HOST_FPU   624
+// In the FXSAVE images: MXCSR at +24, XMM0-7 at +160 (16 bytes each).
+#define CTX_ASM_GUEST_MXCSR 136
+#define CTX_ASM_HOST_MXCSR  648
+#define CTX_ASM_GUEST_XMM0  272
+#define CTX_ASM_GUEST_XMM1  288
+#define CTX_ASM_GUEST_XMM2  304
+#define CTX_ASM_GUEST_XMM3  320
+#define CTX_ASM_GUEST_XMM4  336
+#define CTX_ASM_GUEST_XMM5  352
+#define CTX_ASM_GUEST_XMM6  368
+#define CTX_ASM_GUEST_XMM7  384
 
 static_assert(CTX_ASM_GP_EAX  == (int)offsetof(GuestContext, gp[0]));
 static_assert(CTX_ASM_GP_ECX  == (int)offsetof(GuestContext, gp[1]));
@@ -263,3 +274,7 @@ static_assert(CTX_ASM_EFLAGS       == (int)offsetof(GuestContext, eflags));
 static_assert(CTX_ASM_FASTMEM_BASE == (int)offsetof(GuestContext, fastmem_base));
 static_assert(CTX_ASM_GUEST_FPU    == (int)offsetof(GuestContext, guest_fpu));
 static_assert(CTX_ASM_HOST_FPU     == (int)offsetof(GuestContext, host_fpu));
+static_assert(CTX_ASM_GUEST_MXCSR  == CTX_ASM_GUEST_FPU + 24);
+static_assert(CTX_ASM_HOST_MXCSR   == CTX_ASM_HOST_FPU + 24);
+static_assert(CTX_ASM_GUEST_XMM0   == CTX_ASM_GUEST_FPU + 160);
+static_assert(CTX_ASM_GUEST_XMM7   == CTX_ASM_GUEST_FPU + 160 + 7 * 16);

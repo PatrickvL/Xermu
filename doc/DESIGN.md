@@ -57,7 +57,7 @@ Since guest ISA ≈ host ISA:
 | ESP           | NOT in host RSP — lives in `ctx->gp[GP_ESP]`     |
 | EIP           | Implicit (host instruction pointer within trace)  |
 | EFLAGS        | Host RFLAGS (DF cleared around every call into C) |
-| FPU / SSE     | Host FPU/SSE via FXSAVE/FXRSTOR in trampoline     |
+| FPU / SSE     | Host FPU/SSE: x87 switched per run(), MXCSR and XMM0-7 per dispatch, XMM0-7 spilled around calls into C |
 | CR0/CR3/CR4   | Emulated fields in `GuestContext`                 |
 | GDT/IDT       | Emulated fields in `GuestContext`                 |
 | IF            | Virtual (`ctx->virtual_if` bool)                  |

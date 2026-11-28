@@ -12,7 +12,8 @@
 ; Guest GP registers live in host EAX–EDI while a trace runs.
 ; ESP is NOT mapped to host RSP; it stays in ctx->gp[GP_ESP].
 ;
-; FPU/SSE state is saved/restored via FXSAVE/FXRSTOR on entry/exit.
+; The x87 state is switched once per run() (Executor::FpuScope); per dispatch
+; only MXCSR and XMM0-7 are switched.
 
 ; GuestContext field offsets (must match offsetof values in context.hpp)
 CTX_GP_EAX      EQU 0
@@ -30,6 +31,9 @@ CTX_STOP_REASON EQU 44
 CTX_FASTMEM_BASE EQU 48
 CTX_GUEST_FPU   EQU 112
 CTX_HOST_FPU    EQU 624
+CTX_GUEST_MXCSR EQU 136     ; CTX_GUEST_FPU + 24
+CTX_HOST_MXCSR  EQU 648     ; CTX_HOST_FPU + 24
+CTX_GUEST_XMM0  EQU 272     ; CTX_GUEST_FPU + 160
 
 .code
 
@@ -53,11 +57,22 @@ dispatch_trace PROC
     mov     r12, QWORD PTR [r13+CTX_FASTMEM_BASE]  ; R12 = ctx->fastmem_base
     mov     r14, rsi                        ; Stash host_code in R14
 
-    ; Save host FPU/SSE state, load guest FPU/SSE state
-    lea     rax, [r13 + CTX_HOST_FPU]
-    fxsave  [rax]
-    lea     rax, [r13 + CTX_GUEST_FPU]
-    fxrstor [rax]
+    ; XMM6/7 are callee-saved on Windows: keep the host's (32 bytes keep
+    ; RSP = 0 mod 16 inside the trace)
+    sub     rsp, 32
+    movups  XMMWORD PTR [rsp],      xmm6
+    movups  XMMWORD PTR [rsp + 16], xmm7
+
+    ; Guest MXCSR and XMM0-7
+    ldmxcsr DWORD PTR [r13 + CTX_GUEST_MXCSR]
+    movups  xmm0, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 0]
+    movups  xmm1, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 16]
+    movups  xmm2, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 32]
+    movups  xmm3, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 48]
+    movups  xmm4, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 64]
+    movups  xmm5, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 80]
+    movups  xmm6, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 96]
+    movups  xmm7, XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 112]
 
     ; Load guest GP registers into host registers
     ; (ESP intentionally skipped — stays in ctx->gp[GP_ESP])
@@ -95,11 +110,20 @@ dispatch_trace PROC
     mov     DWORD PTR [r13+CTX_GP_ESI],  esi
     mov     DWORD PTR [r13+CTX_GP_EDI],  edi
 
-    ; Save guest FPU/SSE state, restore host FPU/SSE state
-    lea     rax, [r13 + CTX_GUEST_FPU]
-    fxsave  [rax]
-    lea     rax, [r13 + CTX_HOST_FPU]
-    fxrstor [rax]
+    ; Save guest XMM0-7 and MXCSR, restore the host MXCSR
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 0],   xmm0
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 16],  xmm1
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 32],  xmm2
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 48],  xmm3
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 64],  xmm4
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 80],  xmm5
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 96],  xmm6
+    movups  XMMWORD PTR [r13 + CTX_GUEST_XMM0 + 112], xmm7
+    stmxcsr DWORD PTR [r13 + CTX_GUEST_MXCSR]
+    ldmxcsr DWORD PTR [r13 + CTX_HOST_MXCSR]
+    movups  xmm6, XMMWORD PTR [rsp]
+    movups  xmm7, XMMWORD PTR [rsp + 16]
+    add     rsp, 32
 
     ; Restore callee-saved registers
     pop     rsi

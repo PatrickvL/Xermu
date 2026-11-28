@@ -7,6 +7,7 @@
 #include <cassert>
 #ifdef _MSC_VER
 #include <intrin.h>
+#include <immintrin.h>
 #endif
 
 // ---------------------------------------------------------------------------
@@ -58,10 +59,25 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         "mov %%rsi, %%r14\n\t"
 
         // ---- Save host FPU/SSE state, load guest FPU/SSE state ----------
-        "lea " CTX_STR_(CTX_ASM_HOST_FPU) "(%%r13), %%rax\n\t"   // RAX = &ctx->host_fpu
-        "fxsave (%%rax)\n\t"
-        "lea " CTX_STR_(CTX_ASM_GUEST_FPU) "(%%r13), %%rax\n\t"  // RAX = &ctx->guest_fpu
-        "fxrstor (%%rax)\n\t"
+        // The x87 state is switched once per run() (Executor::FpuScope);
+        // per dispatch only what the run loop's C++ code uses: MXCSR and
+        // XMM0-7 (the guest can only name XMM0-7).
+#ifdef _WIN32
+        // XMM6/7 are callee-saved on Windows: keep the host's (32 bytes
+        // keep RSP = 0 mod 16 inside the trace).
+        "sub $32, %%rsp\n\t"
+        "movups %%xmm6, (%%rsp)\n\t"
+        "movups %%xmm7, 16(%%rsp)\n\t"
+#endif
+        "ldmxcsr " CTX_STR_(CTX_ASM_GUEST_MXCSR) "(%%r13)\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM0) "(%%r13), %%xmm0\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM1) "(%%r13), %%xmm1\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM2) "(%%r13), %%xmm2\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM3) "(%%r13), %%xmm3\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM4) "(%%r13), %%xmm4\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM5) "(%%r13), %%xmm5\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM6) "(%%r13), %%xmm6\n\t"
+        "movups " CTX_STR_(CTX_ASM_GUEST_XMM7) "(%%r13), %%xmm7\n\t"
 
         // ---- Load guest GP registers into host registers -----------------
         // (ESP intentionally skipped — stays in ctx->gp[4])
@@ -101,10 +117,21 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         "movl %%edi, " CTX_STR_(CTX_ASM_GP_EDI) "(%%r13)\n\t"
 
         // ---- Save guest FPU/SSE state, restore host FPU/SSE state -------
-        "lea " CTX_STR_(CTX_ASM_GUEST_FPU) "(%%r13), %%rax\n\t"  // RAX = &ctx->guest_fpu
-        "fxsave (%%rax)\n\t"
-        "lea " CTX_STR_(CTX_ASM_HOST_FPU) "(%%r13), %%rax\n\t"   // RAX = &ctx->host_fpu
-        "fxrstor (%%rax)\n\t"
+        "movups %%xmm0, " CTX_STR_(CTX_ASM_GUEST_XMM0) "(%%r13)\n\t"
+        "movups %%xmm1, " CTX_STR_(CTX_ASM_GUEST_XMM1) "(%%r13)\n\t"
+        "movups %%xmm2, " CTX_STR_(CTX_ASM_GUEST_XMM2) "(%%r13)\n\t"
+        "movups %%xmm3, " CTX_STR_(CTX_ASM_GUEST_XMM3) "(%%r13)\n\t"
+        "movups %%xmm4, " CTX_STR_(CTX_ASM_GUEST_XMM4) "(%%r13)\n\t"
+        "movups %%xmm5, " CTX_STR_(CTX_ASM_GUEST_XMM5) "(%%r13)\n\t"
+        "movups %%xmm6, " CTX_STR_(CTX_ASM_GUEST_XMM6) "(%%r13)\n\t"
+        "movups %%xmm7, " CTX_STR_(CTX_ASM_GUEST_XMM7) "(%%r13)\n\t"
+        "stmxcsr " CTX_STR_(CTX_ASM_GUEST_MXCSR) "(%%r13)\n\t"
+        "ldmxcsr " CTX_STR_(CTX_ASM_HOST_MXCSR) "(%%r13)\n\t"
+#ifdef _WIN32
+        "movups (%%rsp), %%xmm6\n\t"
+        "movups 16(%%rsp), %%xmm7\n\t"
+        "add $32, %%rsp\n\t"
+#endif
 
         // ---- Epilog: restore host registers ------------------------------
 #ifdef _WIN32
@@ -1011,7 +1038,58 @@ static MemoryUse code_memory_use(const uint8_t* code, uint32_t len) {
     return use;
 }
 
+// The guest's x87/SSE state is loaded for the whole outermost run(): the
+// host state is saved, the guest image loaded and the host MXCSR restored
+// (dispatch_trace switches MXCSR and XMM0-7 per trace).  On the way out the
+// guest's x87 part goes back into its image (MXCSR and XMM0-7 are already
+// there) and the host state is restored.  Between traces the run loop and
+// device callbacks therefore see the guest's x87 registers: compiled x86-64
+// code does not use x87 (no long double here).
+struct FpuScope {
+    Executor& x;
+    bool outer;
+    explicit FpuScope(Executor& e) : x(e), outer(e.fpu_depth_++ == 0) {
+        if (!outer) return;
+        fx_save(x.ctx.host_fpu);
+        fx_restore(x.ctx.guest_fpu);
+        uint32_t host_mxcsr;
+        std::memcpy(&host_mxcsr, x.ctx.host_fpu + 24, 4);
+        set_mxcsr(host_mxcsr);
+    }
+    ~FpuScope() {
+        --x.fpu_depth_;
+        if (!outer) return;
+        alignas(16) uint8_t now[512];
+        fx_save(now);
+        std::memcpy(x.ctx.guest_fpu, now, 24);              // FCW..FDS
+        std::memcpy(x.ctx.guest_fpu + 32, now + 32, 128);    // ST0-ST7
+        fx_restore(x.ctx.host_fpu);
+    }
+    static void fx_save(uint8_t* p) {
+#if defined(_MSC_VER)
+        _fxsave(p);   // the 32-bit image layout, like the guest's
+#else
+        __asm__ volatile("fxsave %0" : "=m"(*reinterpret_cast<uint8_t(*)[512]>(p)));
+#endif
+    }
+    static void fx_restore(const uint8_t* p) {
+#if defined(_MSC_VER)
+        _fxrstor(p);
+#else
+        __asm__ volatile("fxrstor %0" : : "m"(*reinterpret_cast<const uint8_t(*)[512]>(p)));
+#endif
+    }
+    static void set_mxcsr(uint32_t v) {
+#if defined(_MSC_VER)
+        _mm_setcsr(v);
+#else
+        __asm__ volatile("ldmxcsr %0" : : "m"(v));
+#endif
+    }
+};
+
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
+    FpuScope fpu(*this);
     ctx.eip    = entry_eip;
     ctx.halted = false;
 

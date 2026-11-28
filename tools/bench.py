@@ -6,7 +6,7 @@
 
 Each workload runs --repeat times per runner and memory mode, interleaved;
 the median of the runner-reported run time is shown (startup excluded).
-Workloads run on a generic machine (--generic).  Run nothing else that
+Workloads run on a generic machine (--generic) unless --machine xbox.  Run nothing else that
 loads the machine at the same time; timings are only comparable then.
 """
 import argparse
@@ -20,8 +20,11 @@ TIME_RE = re.compile(r"\[test_runner\] time ([0-9.]+) ms")
 PASS_RE = re.compile(r"\[test_runner\] PASS")
 
 
+MACHINE_ARGS = ["--generic"]
+
+
 def run_once(runner, mode_args, binary):
-    out = subprocess.run([runner, "--generic", "--steps", "4000000000", "--time", *mode_args, binary],
+    out = subprocess.run([runner, *MACHINE_ARGS, "--steps", "4000000000", "--time", *mode_args, binary],
                          capture_output=True, text=True, timeout=600).stdout
     m = TIME_RE.search(out)
     if not m or not PASS_RE.search(out):
@@ -36,7 +39,11 @@ def main():
     ap.add_argument("--repeat", type=int, default=5)
     ap.add_argument("--modes", default="fastmem,handlers", help="comma-separated: fastmem, handlers")
     ap.add_argument("--only", help="comma-separated workload names")
+    ap.add_argument("--machine", choices=["generic", "xbox"], default="generic",
+                    help="xbox: Xbox mode (loops not linked, spin heuristics on)")
     args = ap.parse_args()
+    if args.machine == "xbox":
+        MACHINE_ARGS.clear()
 
     bench_dir = args.bench_dir or os.path.join(os.path.dirname(os.path.abspath(args.runners[0])), "bench")
     names = sorted(f[:-4] for f in os.listdir(bench_dir) if f.endswith(".bin"))

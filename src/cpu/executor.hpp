@@ -236,6 +236,7 @@ struct Executor {
     // address at a trace boundary (~0u: never).  Linked loops and the
     // indirect branch cache are off while it is set.
     uint32_t stop_at_eip = ~0u;
+    int      fpu_depth_  = 0;  // nesting of run() (FpuScope in executor.cpp)
 
     // HLE callback: if non-null, INT with this vector calls the handler
     // instead of delivering through IDT. Handler receives ordinal from EAX.
