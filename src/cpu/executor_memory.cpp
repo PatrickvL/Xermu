@@ -3,6 +3,7 @@
 // guest virtual memory.
 #include "executor.hpp"
 #include "log.hpp"
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 
@@ -37,6 +38,7 @@ uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
 void Executor::protect_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (is_code_page(page)) return; // already protected
+    if (is_self_check_page(page)) return;  // its traces check themselves
     set_code_page(page);
     for_each_view(*this, page, [](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
@@ -142,6 +144,29 @@ bool Executor::code_overlaps(uint32_t pa, uint32_t len) const {
     return false;
 }
 
+bool Executor::note_data_write_fault(uint32_t pa) {
+    const uint32_t n = pa >> 12;
+    if (n >= data_write_faults_.size() || ++data_write_faults_[n] < SELF_CHECK_THRESHOLD)
+        return false;
+    self_check_page_[n] = 1;
+    ++self_check_pages_;
+    xlog::print(xlog::Level::info, "[smc] page %08X: data written next to code, traces check themselves\n",
+                pa & GUEST_PAGE_MASK);
+    invalidate_code_page(pa);  // writable from now on; traces built anew
+    return true;
+}
+
+bool Executor::self_check_ok(const Trace* t) const {
+    const uint8_t* saved = check_pool_.data() + t->check_off;
+    const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (t->code_pa & 0xFFF));
+    if (!in_ram(t->code_pa, first) || std::memcmp(ram + t->code_pa, saved, first) != 0)
+        return false;
+    if (t->guest_len == first) return true;
+    const uint32_t rest = t->guest_len - first;
+    return t->spill_pa != ~0u && in_ram(t->spill_pa, rest) &&
+           std::memcmp(ram + t->spill_pa, saved + first, rest) == 0;
+}
+
 void Executor::set_code_page_writable(uint32_t page, bool writable) {
     for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
@@ -202,7 +227,9 @@ bool Executor::watched_page_written(uint32_t pa) {
 }
 
 void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
-    t->code_pa = code_pa;
+    t->code_pa    = code_pa;
+    t->spill_pa   = ~0u;
+    t->self_check = is_self_check_page(code_pa);
     auto add = [&](uint32_t pa) {
         if (pa >= ram_size || (pa >> 12) >= page_traces_.size()) return;
         page_traces_[pa >> 12].push_back(t);
@@ -211,11 +238,38 @@ void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
     add(code_pa);
     // The last instruction may continue on the next page.
     if ((code_pa & 0xFFF) + t->guest_len > GUEST_PAGE_SIZE) {
-        const uint32_t next_va = (t->guest_eip | 0xFFF) + 1;
-        const uint32_t next_pa = paging_enabled() ? translate_va(next_va, false)
-                                                  : (code_pa | 0xFFF) + 1;
-        if (next_pa != ~0u) add(next_pa);
+        const uint32_t next_pa = next_code_page(t->guest_eip, code_pa);
+        if (next_pa != ~0u) {
+            t->spill_pa = next_pa & GUEST_PAGE_MASK;
+            t->self_check |= is_self_check_page(next_pa);
+            add(next_pa);
+        }
     }
+    if (t->self_check) {
+        // Save the code bytes for the entry check.
+        t->check_off = uint32_t(check_pool_.size());
+        const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (code_pa & 0xFFF));
+        if (in_ram(code_pa, first))
+            check_pool_.insert(check_pool_.end(), ram + code_pa, ram + code_pa + first);
+        else
+            check_pool_.resize(check_pool_.size() + first);
+        const uint32_t rest = t->guest_len - first;
+        if (rest && t->spill_pa != ~0u && in_ram(t->spill_pa, rest))
+            check_pool_.insert(check_pool_.end(), ram + t->spill_pa, ram + t->spill_pa + rest);
+        else
+            check_pool_.resize(check_pool_.size() + rest);
+    }
+}
+
+uint32_t Executor::next_code_page(uint32_t eip, uint32_t code_pa) {
+    const uint32_t next_va = (eip | 0xFFF) + 1;
+    if (!paging_enabled()) return (code_pa | 0xFFF) + 1;
+    // Only a look-up: an unmapped page must not show in CR2.
+    const uint32_t cr2 = ctx.cr2, err = ctx.pf_error_code;
+    const uint32_t pa = translate_va(next_va, false);
+    ctx.cr2 = cr2;
+    ctx.pf_error_code = err;
+    return pa;
 }
 
 // ---------------------------------------------------------------------------

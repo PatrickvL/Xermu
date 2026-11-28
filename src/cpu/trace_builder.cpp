@@ -58,6 +58,16 @@ uint8_t TraceBuilder::jcc_short_opcode(ZydisMnemonic m) {
 // Build entry point
 // ---------------------------------------------------------------------------
 
+// Whether the instruction stores to memory (explicit or implicit operands,
+// e.g. PUSH, CALL, STOS; not LEA-style address operands).
+static bool writes_memory(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    for (int i = 0; i < insn.operand_count; ++i)
+        if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY && ops[i].mem.type == ZYDIS_MEMOP_TYPE_MEM &&
+            (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE))
+            return true;
+    return false;
+}
+
 static constexpr size_t MAX_TRACE_BYTES = 65536;
 static constexpr size_t MAX_INSN_COUNT  = 512;
 
@@ -170,6 +180,12 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             bool dispatch = (icf & ICF_HAS_DISPATCH) != 0;
 
             meta[n_insns++] = { insn.length, tested, written, dispatch, true, true };
+
+            // The emit phase ends the trace here (end_after_store): the
+            // flags must then be live after this instruction.
+            if (end_after_store) {
+                if (writes_memory(insn, ops)) break;
+            }
 
             if (follow && scan_followed < MAX_FOLLOWED) {
                 if (uint32_t target = follow_target(insn, ops, scan_guest_pc, guest_eip, code_len, hooks)) {
@@ -536,6 +552,11 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         emit_off += insn.length;
         guest_pc  = pc_after;
         ++insn_idx;
+
+        if (end_after_store && !done_flag && writes_memory(insn, ops)) {
+            emit_epilog_static(e, guest_pc);
+            done_flag = true;
+        }
 
         if (!done_flag && (guest_pc & ~0xFFFu) != page_base) {
             emit_epilog_static(e, guest_pc);

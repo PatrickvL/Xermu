@@ -575,6 +575,7 @@ set(TEST_ASM_FILES
     src/tests/guest_isa.asm
     src/tests/straddle_stack.asm
     src/tests/smc_paging.asm
+    src/tests/smc_selfcheck.asm
     src/tests/loop_flags.asm
     src/tests/helper_pf.asm
     src/tests/mmio_forms.asm

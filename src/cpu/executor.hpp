@@ -342,6 +342,32 @@ struct Executor {
     // Lift or restore the write protection of a code page in every view,
     // without changing what is registered on it.
     void set_code_page_writable(uint32_t page, bool writable);
+
+    // Self-check pages.  A store that misses the code bytes of a protected
+    // page is single-stepped with the page unprotected (two faults and an
+    // mprotect per view, twice): fine for occasional data writes, ruinous
+    // for data written all the time next to code.  After
+    // SELF_CHECK_THRESHOLD such stores a page stays writable for the rest of
+    // the run, and its traces check their code bytes on entry instead
+    // (Trace::self_check): they are never linked into or cached in the IBTC,
+    // follow no jumps and end after every store, so a store into their own
+    // code is seen at the next entry.
+    static constexpr uint16_t SELF_CHECK_THRESHOLD = 64;
+    bool is_self_check_page(uint32_t pa) const {
+        return (pa >> 12) < self_check_page_.size() && self_check_page_[pa >> 12];
+    }
+    // A data-only store fault on code page `pa` (CPU thread): count it and
+    // return true if the page has just become a self-check page (it is then
+    // writable and its traces are gone).
+    bool note_data_write_fault(uint32_t pa);
+    // Whether a self-check trace's code bytes are still what it was built from.
+    bool self_check_ok(const Trace* t) const;
+    std::vector<uint16_t> data_write_faults_;  // per RAM page
+    std::vector<uint8_t>  self_check_page_;    // per RAM page
+    uint32_t              self_check_pages_ = 0;
+    std::vector<uint8_t>  check_pool_;         // self-check traces' code bytes
+    static constexpr size_t MAX_CHECK_POOL = 64u << 20;  // then drop all translations
+
     bool on_cpu_thread() const;
     static thread_local const Executor* tl_cpu_executor;  // set by run()
     std::atomic<int>  running_{0};          // threads inside run()
@@ -392,6 +418,8 @@ struct Executor {
     // next page when its last instruction runs into it), and protect the
     // pages for SMC detection.
     void register_trace_code(Trace* t, uint32_t code_pa);
+    // Physical address of the page after the one holding `eip` (~0u: unmapped).
+    uint32_t next_code_page(uint32_t eip, uint32_t code_pa);
     // The page tables changed (CR3 write): linked jumps may lead to code
     // that is no longer mapped at their target address.
     void unlink_all();

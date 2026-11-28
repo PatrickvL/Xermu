@@ -307,6 +307,12 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             // Only on the CPU thread, which owns the trace lists.
             if (exec->on_cpu_thread() && !tl_smc_step.exec &&
                 !exec->code_overlaps(ram_pa, store_bytes(regs.rip, ram_pa))) {
+                // Written this way too often: the page stays writable and
+                // its traces check their code instead.  The store runs again
+                // on the writable page; the running trace may go on (the
+                // store missed its code).
+                if (exec->note_data_write_fault(ram_pa))
+                    return Result::resume;
                 exec->set_code_page_writable(ram_pa, true);
                 tl_smc_step = { exec, ram_pa & GUEST_PAGE_MASK };
                 regs.rflags |= 0x100;  // TF: trap after this one instruction

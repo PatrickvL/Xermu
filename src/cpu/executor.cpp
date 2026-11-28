@@ -243,6 +243,10 @@ bool Executor::init(MmioMap* mmio) {
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
+    data_write_faults_.assign(ram_size / GUEST_PAGE_SIZE, 0);
+    self_check_page_.assign(ram_size / GUEST_PAGE_SIZE, 0);
+    self_check_pages_ = 0;
+    check_pool_.clear();
     watch_count_.store(0, std::memory_order_relaxed);  // fresh RAM: no watches
     pending_rearm_.clear();
     builder.hooks = &hooks_;
@@ -351,6 +355,7 @@ void Executor::reset_translations() {
     cc.reset();
     arena.reset();
     for (auto& list : page_traces_) list.clear();
+    check_pool_.clear();
 }
 
 void Executor::unlink_all() {
@@ -429,7 +434,7 @@ void Executor::try_link_trace(Trace* t) {
         if (lk.target_eip <= t->guest_eip && !lk.budgeted) continue;
 
         Trace* target = tcache.lookup(lk.target_eip);
-        if (!target || !target->valid || !mapping_current(target)) continue;
+        if (!target || !target->valid || target->self_check || !mapping_current(target)) continue;
         if (is_hooked(lk.target_eip)) continue;
 
         // Patch the JMP rel32 to jump directly to the target's host_code.
@@ -443,7 +448,7 @@ void Executor::try_link_trace(Trace* t) {
 void Executor::link_exit_to(Trace* from, Trace* to) {
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
-        if (lk.linked || lk.target_eip != to->guest_eip) continue;
+        if (lk.linked || lk.target_eip != to->guest_eip || to->self_check) continue;
         if (lk.target_eip <= from->guest_eip && !lk.budgeted) continue;
         if (is_hooked(lk.target_eip)) continue;
         Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
@@ -944,6 +949,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         bool fresh = false;  // built in this iteration
 
         if (t && !t->valid) t = nullptr;
+        // A self-check trace whose code bytes changed: build it anew.
+        if (t && t->self_check && !self_check_ok(t)) {
+            t->valid = false;
+            tcache.invalidate(eip);
+            t = nullptr;
+        }
         if (t && t->code_pa != code_pa) {
             t->valid = false;
             unlink_targets({ eip });
@@ -997,6 +1008,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 code_len = fetch_len;
             }
 
+            // Code on a self-check page (or running into one): a
+            // self-checking trace (see Executor::note_data_write_fault).
+            if (check_pool_.size() > MAX_CHECK_POOL) {
+                reset_translations();
+                prev_trace = nullptr;
+            }
+            const bool self_check = self_check_pages_ &&
+                                    (is_self_check_page(code_pa) ||
+                                     is_self_check_page(next_code_page(eip, code_pa)));
+            builder.end_after_store = self_check;
+            builder.follow = !self_check && insn_trace_ != InsnTrace::execute;
             t = builder.build(eip, code_ptr, code_len, ram,
                               cc, arena, &ctx);
             if (!t) {
@@ -1031,7 +1053,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Indirect branch cache: dynamic exits to this EIP may now jump here
         // directly (the mapping was just checked).
-        if (ctx.link_back_edges && !is_hooked(eip)) {
+        if (ctx.link_back_edges && !is_hooked(eip) && !t->self_check) {
             GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
             ent.eip  = eip;
             ent.host = t->host_code;

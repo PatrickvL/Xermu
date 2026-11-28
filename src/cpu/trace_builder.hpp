@@ -49,6 +49,9 @@ struct TraceBuilder {
     // trace), and whether a trace continues through direct JMP/CALL.
     uint32_t max_insns = 512;
     bool     follow    = true;
+    // End the trace after every instruction that writes memory (self-check
+    // traces: a store into the trace's own code is seen at the next entry).
+    bool     end_after_store = false;
 
     // Hooked guest addresses (Executor::hooks_): a trace never continues
     // into one.

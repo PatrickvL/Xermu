@@ -17,6 +17,14 @@ struct Trace {
     uint8_t*  host_code   = nullptr;   // pointer into CodeCache slab
     size_t    host_size   = 0;         // emitted host code size in bytes
     bool      valid       = false;
+    // Self-checking trace (code on a page that is not write-protected, see
+    // Executor::note_data_write_fault): its guest code bytes, saved at build
+    // time at check_off in Executor::check_pool_, are compared on every entry.
+    // Nothing links into it.  spill_pa: the physical page its last
+    // instruction continues on (~0u: none).
+    bool      self_check  = false;
+    uint32_t  check_off   = 0;
+    uint32_t  spill_pa    = ~0u;
 
     // Block linking: up to 2 exit edges.
     static constexpr int MAX_LINKS = 2;
