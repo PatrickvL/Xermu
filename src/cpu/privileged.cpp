@@ -126,6 +126,7 @@ void Executor::handle_privileged() {
 
     switch (insn.mnemonic) {
     case ZYDIS_MNEMONIC_HLT:
+        ctx.eip += insn.length;  // resume after the HLT once woken
         ctx.halted = true;
         return;
 

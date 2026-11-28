@@ -1231,12 +1231,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             handle_privileged();
             ++steps;  // count privileged ops toward budget
 
-            // HLT: spin-tick until an external interrupt arrives.
-            // On real x86, HLT suspends the CPU until the next interrupt.
-            // Advance EIP past the HLT opcode (1 byte) so execution resumes
-            // at the following instruction after the ISR returns via IRET.
+            // HLT (or an HLE handler yielding): spin-tick until an external
+            // interrupt arrives.  ctx.eip already points where execution
+            // resumes: past the HLT, or wherever the HLE handler left it.
+            // Error stops leave it at the instruction that failed.
             if (ctx.halted) {
-                ctx.eip += 1;  // HLT is always 1 byte (0xF4)
                 ctx.halted = false;
                 // Fast-forward ticks (not individual steps) until an IRQ fires.
                 // This keeps the host GUI responsive by limiting spin duration.
