@@ -68,6 +68,12 @@ struct XboxHardware {
     // End the device threads (device emulation continues on the CPU thread).
     // Call before guest RAM goes away: Executor::destroy().
     void stop_device_threads() {
+        if (apu.worker.threaded())
+            xlog::print(xlog::Level::debug,
+                        "[dev] APU thread: %llu frames; at a commit %llu were not done, %llu "
+                        "of them not started (run on the CPU thread); %llu waits for the GP\n",
+                        (unsigned long long)apu.worker.jobs(), (unsigned long long)events.waits(),
+                        (unsigned long long)apu.worker.helped(), (unsigned long long)apu.worker.waits());
         apu_stop_thread(apu);
         device_threads = false;
     }

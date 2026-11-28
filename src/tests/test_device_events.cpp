@@ -121,10 +121,55 @@ void test_worker(bool threaded) {
     bool in_order = order.size() == 100;
     for (int i = 0; in_order && i < 100; ++i) in_order = order[i] == i;
     check(in_order, "worker: jobs run in order, all done after wait_idle");
-    check(other_thread == threaded, "worker: jobs on the worker thread only when threaded");
+    // (Threaded, wait_idle() may run jobs the worker has not started.)
+    if (!threaded) check(!other_thread, "worker: inline jobs on the caller's thread");
+    if (threaded) {
+        std::atomic<bool> started{false};
+        std::thread::id ran_on;
+        w.submit([&] { ran_on = std::this_thread::get_id(); started = true; });
+        while (!started) std::this_thread::yield();
+        w.wait_idle();
+        check(ran_on != cpu, "worker: a job the caller does not wait for runs on the worker thread");
+    }
     check(!w.busy(), "worker: idle afterwards");
     w.stop();
     check(!w.threaded(), "worker: stopped");
+}
+
+// help(): a thread about to wait runs jobs the worker has not started; jobs
+// still run once each, one at a time, in order.  And a reserved event's help
+// function runs before the commit waits.
+void test_help() {
+    DeviceWorker w("test");
+    w.start(true);
+    std::vector<int> order;
+    std::atomic<int> running{0};
+    bool overlap = false;
+    for (int i = 0; i < 2000; ++i) {
+        w.submit([&, i] {
+            if (running.fetch_add(1) != 0) overlap = true;
+            order.push_back(i);
+            running.fetch_sub(1);
+        });
+        if (i % 3 == 0) w.help();
+    }
+    w.wait_idle();
+    bool in_order = order.size() == 2000;
+    for (int i = 0; in_order && i < 2000; ++i) in_order = order[i] == i;
+    check(in_order && !overlap, "help: jobs once each, in order, never two at once");
+    check(w.helped() <= 2000, "help: counted");
+
+    DeviceEventQueue q;
+    struct H { DeviceEventQueue* q; uint64_t t = 0; int helps = 0; } h{&q};
+    g_log.clear();
+    h.t = q.reserve(10, log_arg, nullptr, 7, [](void* u) {
+        auto* h = static_cast<H*>(u);
+        ++h->helps;
+        h->q->publish(h->t);    // the work, done by the helper
+    }, &h);
+    q.commit(10);
+    check(h.helps == 1 && g_log == std::vector<uint64_t>({7}), "help: called before the commit waits");
+    w.stop();
 }
 
 // The run loop commits events published by another thread at a trace
@@ -179,6 +224,7 @@ int main() {
     test_wake();
     test_worker(false);
     test_worker(true);
+    test_help();
     test_run_loop();
     std::printf("test_device_events: %s\n", g_failures ? "FAILED" : "all passed");
     return g_failures ? 1 : 0;

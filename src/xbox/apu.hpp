@@ -737,7 +737,8 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
         apu_frame_commit(apu);
         return;
     }
-    const uint64_t ticket = apu.events->reserve(j.due, apu_frame_commit_event, &apu, apu.frame_seq);
+    const uint64_t ticket = apu.events->reserve(j.due, apu_frame_commit_event, &apu, apu.frame_seq,
+                                                DeviceWorker::help_fn, &apu.worker);
     apu.worker.submit([&apu, ticket] {
         apu_frame_run(apu);
         apu.events->publish(ticket);

@@ -70,6 +70,7 @@ class DeviceEventQueue {
 public:
     using CommitFn = void(*)(void* user, uint64_t arg);
     using WakeFn   = void(*)(void* user);
+    using HelpFn   = void(*)(void* user);
 
     DeviceEventQueue() = default;
     DeviceEventQueue(const DeviceEventQueue&) = delete;
@@ -85,10 +86,14 @@ public:
     }
 
     // Reserve an event due at `due` whose work is still being done; it is
-    // committed (fn(user, arg)) once published and due.  Any thread.
-    uint64_t reserve(DeviceTime due, CommitFn fn, void* user, uint64_t arg = 0) {
+    // committed (fn(user, arg)) once published and due.  Any thread.  If it
+    // is due and still unpublished, the CPU thread calls help(help_user)
+    // before it waits (e.g. DeviceWorker::help: run the work itself if no
+    // device thread has started it).
+    uint64_t reserve(DeviceTime due, CommitFn fn, void* user, uint64_t arg = 0,
+                     HelpFn help = nullptr, void* help_user = nullptr) {
         std::lock_guard<std::mutex> lock(m_);
-        return insert_locked(due, fn, user, arg, false);
+        return insert_locked(due, fn, user, arg, false, help, help_user);
     }
 
     // The work behind a reserved event is done.  Any thread; everything the
@@ -115,7 +120,7 @@ public:
         void* wake_user = nullptr;
         {
             std::lock_guard<std::mutex> lock(m_);
-            insert_locked(due, fn, user, arg, true);
+            insert_locked(due, fn, user, arg, true, nullptr, nullptr);
             if (due <= now_) { wake = wake_fn_; wake_user = wake_user_; }
         }
         if (wake) wake(wake_user);
@@ -131,7 +136,14 @@ public:
         if (now > now_) now_ = now;
         while (!q_.empty() && q_.front().due <= now) {
             if (!q_.front().ready) {
+                ++waits_;
                 const uint64_t seq = q_.front().seq;
+                if (const HelpFn help = q_.front().help) {
+                    void* help_user = q_.front().help_user;
+                    lock.unlock();
+                    help(help_user);
+                    lock.lock();
+                }
                 auto ready = [&] { return q_.empty() || q_.front().seq != seq || q_.front().ready; };
                 while (!cv_.wait_for(lock, DEVICE_WAIT_WARN_INTERVAL, ready))
                     xlog::print(xlog::Level::warning,
@@ -157,6 +169,8 @@ public:
         std::lock_guard<std::mutex> lock(m_);
         return q_.size();
     }
+    // Commits that had to wait for a device thread (CPU thread).
+    uint64_t waits() const { return waits_; }
 
 private:
     struct Event {
@@ -166,13 +180,16 @@ private:
         void*      user;
         uint64_t   arg;
         bool       ready;
+        HelpFn     help;
+        void*      help_user;
     };
 
-    uint64_t insert_locked(DeviceTime due, CommitFn fn, void* user, uint64_t arg, bool ready) {
+    uint64_t insert_locked(DeviceTime due, CommitFn fn, void* user, uint64_t arg, bool ready,
+                           HelpFn help, void* help_user) {
         const uint64_t seq = ++seq_;
         auto it = q_.end();
         while (it != q_.begin() && std::prev(it)->due > due) --it;
-        q_.insert(it, Event{due, seq, fn, user, arg, ready});
+        q_.insert(it, Event{due, seq, fn, user, arg, ready, help, help_user});
         update_next_due_locked();
         return seq;
     }
@@ -189,6 +206,7 @@ private:
     WakeFn                   wake_fn_ = nullptr;
     void*                    wake_user_ = nullptr;
     bool                     committing_ = false;   // CPU thread only
+    uint64_t                 waits_ = 0;            // CPU thread only
 };
 
 // ---------------------------------------------------------------------------
@@ -222,6 +240,7 @@ public:
     bool threaded() const { return thread_.joinable(); }
 
     void submit(std::function<void()> job) {
+        ++jobs_submitted_;
         if (!threaded()) { job(); return; }
         {
             std::lock_guard<std::mutex> lock(m_);
@@ -234,15 +253,37 @@ public:
     // Whether a job is queued or running (any thread; a hint).
     bool busy() const { return pending_.load(std::memory_order_acquire) != 0; }
 
+    // Run the next job on the caller's thread if the device thread has not
+    // started it (and is not running one): a thread about to wait for the
+    // job does it rather than wait for the device thread to wake.  Returns
+    // whether it ran one.
+    bool help() {
+        if (pending_.load(std::memory_order_acquire) == 0) return false;
+        std::unique_lock<std::mutex> lock(m_);
+        if (running_ || jobs_.empty()) return false;
+        ++helped_;
+        run_front_locked(lock);
+        return true;
+    }
+    static void help_fn(void* worker) { static_cast<DeviceWorker*>(worker)->help(); }
+
     // Wait until every submitted job has finished; everything they wrote is
     // visible afterwards.
     void wait_idle() {
         if (pending_.load(std::memory_order_acquire) == 0) return;
+        ++waits_;
+        while (help()) {}
         std::unique_lock<std::mutex> lock(m_);
         auto idle = [&] { return pending_.load(std::memory_order_relaxed) == 0; };
         while (!idle_cv_.wait_for(lock, DEVICE_WAIT_WARN_INTERVAL, idle))
             xlog::print(xlog::Level::warning, "[dev] CPU waiting for the %s thread\n", name_);
     }
+    // Jobs submitted, wait_idle() calls that had to wait, and jobs help()
+    // ran (the submitting thread's counts).
+    uint64_t jobs() const { return jobs_submitted_; }
+    uint64_t waits() const { return waits_; }
+    uint64_t helped() const { return helped_; }
+    const char* name() const { return name_; }
 
 private:
     void loop() {
@@ -251,16 +292,24 @@ private:
         Executor::tl_device_thread = true;
         std::unique_lock<std::mutex> lock(m_);
         for (;;) {
-            cv_.wait(lock, [&] { return stop_ || !jobs_.empty(); });
+            // One job at a time, in order, here or in help().
+            cv_.wait(lock, [&] { return !running_ && (stop_ || !jobs_.empty()); });
             if (jobs_.empty()) break;   // stop_, and nothing left to do
-            std::function<void()> job = std::move(jobs_.front());
-            jobs_.pop_front();
-            lock.unlock();
-            job();
-            lock.lock();
-            pending_.fetch_sub(1, std::memory_order_release);
-            idle_cv_.notify_all();
+            run_front_locked(lock);
         }
+    }
+
+    void run_front_locked(std::unique_lock<std::mutex>& lock) {
+        std::function<void()> job = std::move(jobs_.front());
+        jobs_.pop_front();
+        running_ = true;
+        lock.unlock();
+        job();
+        lock.lock();
+        running_ = false;
+        pending_.fetch_sub(1, std::memory_order_release);
+        idle_cv_.notify_all();
+        cv_.notify_all();
     }
 
     const char*                       name_;
@@ -271,6 +320,10 @@ private:
     std::deque<std::function<void()>> jobs_;
     std::atomic<uint32_t>             pending_{0};
     bool                              stop_ = false;
+    bool                              running_ = false;      // a job is running
+    uint64_t                          jobs_submitted_ = 0;   // submitting thread only
+    uint64_t                          helped_ = 0;           // submitting thread only
+    uint64_t                          waits_ = 0;            // waiting thread only
 };
 
 } // namespace xbox
