@@ -3011,12 +3011,30 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
         stdcall_cleanup(exec, 1);
         return true;
-    case ORD_KeSynchronizeExecution:
-        // BOOLEAN KeSynchronizeExecution(PKINTERRUPT, PKSYNC_ROUTINE, PVOID)
-        // Just call the routine -- stub: return TRUE
-        exec.ctx.gp[GP_EAX] = 1;
-        stdcall_cleanup(exec, 3);
+    case ORD_KeSynchronizeExecution: {
+        // BOOLEAN KeSynchronizeExecution(PKINTERRUPT, PKSYNC_ROUTINE Routine,
+        //                                PVOID Context)
+        // Runs Routine(Context) (stdcall, BOOLEAN) synchronised with the
+        // interrupt's ISR and returns its result.  An ISR never runs in the
+        // middle of guest code here, so a tail call is enough: drop the
+        // first two arguments and enter the routine, which returns to our
+        // caller.  DirectSound's DPC takes the interrupt status its ISR
+        // collected this way; without the call it never saw a voice
+        // notification.
+        const uint32_t esp = exec.ctx.gp[GP_ESP];
+        const uint32_t routine = stack_arg(exec, 1);
+        if (esp + 16 > exec.ram_size || !routine) {   // nothing to run: FALSE
+            exec.ctx.gp[GP_EAX] = 0;
+            stdcall_cleanup(exec, 3);
+            return true;
+        }
+        uint32_t ret;
+        memcpy(&ret, exec.ram + esp, 4);
+        exec.ctx.gp[GP_ESP] = esp + 8;             // [ESP] = ret, [ESP+4] = Context
+        memcpy(exec.ram + esp + 8, &ret, 4);
+        exec.ctx.eip = routine;
         return true;
+    }
 
     // ---- Memory manager stubs ----
     case ORD_MmLockUnlockPhysicalPage:

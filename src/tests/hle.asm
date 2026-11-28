@@ -23,6 +23,7 @@
 ;  19. RtlFillMemory (ordinal 284) — fills buffer
 ;  20. RtlCompareMemory (ordinal 268) — returns matching byte count
 ;  21. MmMapIoSpace (ordinal 177) — returns physical address
+;  22. KeSynchronizeExecution (ordinal 153) — calls the routine, returns its result
 ;
 ; Convention: these tests call the HLE stubs directly (not through a thunk
 ; table). The HLE stub at address 0x80000 + ordinal * 8 does:
@@ -207,4 +208,27 @@ ORG 0x1000
     call HLE_STUB(177)
     ASSERT_EQ eax, 0xFD000000  ; returns same address
 
+; === 22. KeSynchronizeExecution (ordinal 153) ===
+; stdcall: 3 args (Interrupt, Routine, Context).  Calls Routine(Context)
+; and returns its result; the stack is balanced afterwards.
+    mov dword [0x60500], 0
+    mov ebp, esp
+    push 0x60500               ; Context
+    push sync_routine          ; Routine
+    push 0                     ; Interrupt
+    call HLE_STUB(153)
+    ASSERT_EQ eax, 0x5A        ; the routine's result
+    mov eax, [0x60500]
+    ASSERT_EQ eax, 0x1234      ; the routine ran with the context
+    mov eax, esp
+    sub eax, ebp
+    ASSERT_EQ eax, 0           ; 3 arguments popped
+
     PASS
+
+; KeSynchronizeExecution routine: BOOLEAN NTAPI routine(PVOID Context)
+sync_routine:
+    mov eax, [esp + 4]
+    mov dword [eax], 0x1234
+    mov eax, 0x5A
+    ret 4
