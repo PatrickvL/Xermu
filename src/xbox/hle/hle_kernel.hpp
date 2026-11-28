@@ -1545,11 +1545,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t highest = stack_arg(exec, 2);
         uint32_t align = stack_arg(exec, 3);
         if (align < 0x1000) align = 0x1000;
+        // The range is a preference: HLE memory is laid out unlike the
+        // real kernel's, so a range that names a fixed physical region
+        // (Halo asks for [0x61000, 0x3A6000), which is its own image here)
+        // falls back to any contiguous memory.
         uint32_t addr = heap->alloc(size, align, true,
                                     highest == 0xFFFFFFFFu ? highest : highest + 1);
+        if (!addr) addr = heap->alloc(size, align, true);
         if (addr) memset(exec.ram + addr, 0, size);
-        xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X align=%08X -> addr=%08X\n",
-                size, align, addr);
+        xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X range=%08X-%08X align=%08X -> addr=%08X\n",
+                size, stack_arg(exec, 1), highest, align, addr);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 5);
         return true;
