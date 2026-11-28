@@ -1,0 +1,456 @@
+// ---------------------------------------------------------------------------
+// test_apu_dsp.cpp — Unit test for the MCPX APU DSP56300 core and its glue.
+//
+// Small hand-assembled DSP56300 programs exercise the data ALU (add/sub,
+// logic, shifts, MPY/MAC/rounding, DIV), parallel moves (ordering against
+// the ALU, limiting, XY and L moves), hardware loops (DO, nested DO, REP),
+// the system stack (JSR/RTS, SSH), modulo and reverse-carry addressing,
+// and the MCPX glue: DMA between DSP memory and scratch memory, bootstrap,
+// and the frame start / idle handshake.
+// ---------------------------------------------------------------------------
+
+#include "xbox/apu_dsp.hpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+using namespace xbox;
+using namespace xbox::dsp56k;
+
+static int g_pass = 0;
+static int g_fail = 0;
+
+#define CHECK(cond, ...) do { \
+    if (cond) { g_pass++; } \
+    else { g_fail++; fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); \
+           fprintf(stderr, __VA_ARGS__); fprintf(stderr, "\n"); } \
+} while (0)
+
+// ---- A tiny assembler for the encodings used below ------------------------
+
+// 5-bit parallel-move register numbers.
+enum : uint32_t { X0 = 4, X1, Y0, Y1, A0, B0, A2, B2, A1, B1, A, B, R0 = 16, N0 = 24 };
+
+struct Prog {
+    std::vector<uint32_t> w;
+    uint32_t here() const { return (uint32_t)w.size(); }
+    Prog& op(uint32_t a) { w.push_back(a & 0xFFFFFF); return *this; }
+    Prog& op(uint32_t a, uint32_t b) { op(a); return op(b); }
+
+    // move #xxxxxx,D (long immediate, X: field)
+    Prog& movei(uint32_t reg, uint32_t v) {
+        return op(0x40F400 | ((reg & 0x18) << 17) | ((reg & 7) << 16), v);
+    }
+    // move #xx,D (short immediate) with an ALU op
+    Prog& movei8(uint32_t reg, uint32_t imm, uint32_t alu_op = 0) {
+        return op(0x200000 | (reg << 16) | ((imm & 0xFF) << 8) | alu_op);
+    }
+    Prog& alu(uint32_t alu_op) { return op(0x200000 | alu_op); }
+    // X:/Y: move with an ea mode (MMMRRR); w=1 memory -> register
+    Prog& movem_ea(uint32_t reg, uint32_t space, uint32_t mode, uint32_t w, uint32_t alu_op = 0) {
+        return op(0x404000 | ((reg & 0x18) << 17) | ((reg & 7) << 16) | (space << 19) |
+                  (w << 15) | (mode << 8) | alu_op);
+    }
+    // X:/Y: move with an absolute short address
+    Prog& movem_aa(uint32_t reg, uint32_t space, uint32_t aa, uint32_t w, uint32_t alu_op = 0) {
+        return op(0x400000 | ((reg & 0x18) << 17) | ((reg & 7) << 16) | (space << 19) |
+                  (w << 15) | (aa << 8) | alu_op);
+    }
+    // move S,D (register to register)
+    Prog& mover(uint32_t src, uint32_t dst, uint32_t alu_op = 0) {
+        return op(0x200000 | (src << 13) | (dst << 8) | alu_op);
+    }
+    Prog& update(uint32_t mm, uint32_t rn) { return op(0x204000 | (mm << 11) | (rn << 8)); }
+    Prog& movec_imm(uint32_t ctl, uint32_t imm) { return op(0x0500A0 | (imm << 8) | ctl); }
+    Prog& do_imm(uint32_t n, uint32_t la) { return op(0x060080 | ((n & 0xFF) << 8) | ((n >> 8) & 0xF), la); }
+    Prog& rep_imm(uint32_t n) { return op(0x0600A0 | ((n & 0xFF) << 8) | ((n >> 8) & 0xF)); }
+    Prog& jsr(uint32_t a) { return op(0x0D0000 | a); }
+    Prog& jmp(uint32_t a) { return op(0x0C0000 | a); }
+    Prog& jcc(uint32_t cc, uint32_t a) { return op(0x0E0000 | (cc << 12) | a); }
+    Prog& rts() { return op(0x00000C); }
+    Prog& nop() { return op(0x000000); }
+};
+
+// ALU opcodes
+enum : uint32_t {
+    kTstA = 0x03, kTfrAB = 0x09, kAddBA = 0x10, kRndA = 0x11, kAddlBA = 0x12, kClrA = 0x13,
+    kNotA = 0x17, kClrB = 0x1B, kAsrA = 0x22, kLsrA = 0x23, kAbsA = 0x26, kRorA = 0x27,
+    kAslA = 0x32, kLslA = 0x33, kNegA = 0x36, kRolA = 0x37,
+    kAddX0A = 0x40, kOrX0A = 0x42, kEorX0A = 0x43, kSubX0A = 0x44, kCmpX0A = 0x45, kAndX0A = 0x46,
+    kMpyX0Y0A = 0xD0, kMacX0Y0A = 0xD2, kMacrX0Y0A = 0xD3, kMacNegX0Y0A = 0xD6,
+};
+
+// Condition codes
+enum : uint32_t { kCcNE = 2, kCcEQ = 10, kCcLT = 9, kCcGE = 1 };
+
+static std::unique_ptr<Core> load(const Prog& p) {
+    auto c = std::make_unique<Core>();
+    reset(*c);
+    for (uint32_t i = 0; i < p.w.size(); ++i) load_p(*c, i, p.w[i]);
+    return c;
+}
+
+// Run until the PC falls off the end of the program.
+static void run(Core& c, const Prog& p, int max_steps = 100000) {
+    for (int i = 0; i < max_steps && c.pc < p.here() && !c.halted; ++i) step(c);
+    CHECK(c.pc == p.here(), "program did not finish (pc=$%04X)", c.pc);
+}
+
+// ---- Tests ----------------------------------------------------------------
+
+static void test_alu() {
+    Prog p;
+    p.movei(X0, 0x400000)           // 0.5
+     .movei(A, 0x200000)            // 0.25
+     .alu(kAddX0A);                 // 0.75
+    auto c = load(p);
+    run(*c, p);
+    CHECK(acc1(c->acc[0]) == 0x600000 && acc2(c->acc[0]) == 0, "add x0,a: a1=%06X", acc1(c->acc[0]));
+    CHECK(!(c->sr & (kSrN | kSrZ | kSrV | kSrC)), "add flags %06X", c->sr);
+
+    Prog q;
+    q.movei(X0, 0x400000).movei(A, 0x200000).alu(kSubX0A);   // -0.25
+    c = load(q);
+    run(*c, q);
+    CHECK(c->acc[0] == hi24(0xE00000), "sub x0,a: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK((c->sr & kSrN) && !(c->sr & kSrZ), "sub sets N: %06X", c->sr);
+    CHECK(c->sr & kSrC, "sub borrow sets C: %06X", c->sr);
+
+    // Logic on A1 only; shifts and rotates.
+    Prog r;
+    r.movei(X0, 0x0F0F0F).movei(A, 0x00FF00)
+     .alu(kAndX0A)                  // 000F00
+     .movei(X0, 0x800001).alu(kOrX0A)    // 800F01
+     .alu(kLslA)                    // 001E02, C=1
+     .alu(kRolA)                    // 003C05, C=0
+     .alu(kNotA);                   // FFC3FA
+    c = load(r);
+    run(*c, r);
+    CHECK(acc1(c->acc[0]) == 0xFFC3FA, "logic chain: a1=%06X", acc1(c->acc[0]));
+    CHECK(acc2(c->acc[0]) == 0 && acc0(c->acc[0]) == 0, "logic leaves a2/a0: a=%014llX",
+          (unsigned long long)c->acc[0]);
+    CHECK((c->sr & kSrN) && !(c->sr & kSrC), "logic flags %06X", c->sr);
+
+    // ASL overflow into the extension; TST; NEG; ABS.
+    Prog s;
+    s.movei(A, 0x600000).alu(kAslA);      // 0.75*2 = 1.5: extension in use
+    c = load(s);
+    run(*c, s);
+    CHECK(c->acc[0] == (int64_t)0xC00000 << 24, "asl a: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK((c->sr & kSrE) && !(c->sr & kSrV), "asl uses the extension, no 56-bit overflow: %06X", c->sr);
+
+    Prog t;
+    t.movei(A, 0x200000).alu(kNegA).alu(kAbsA).alu(kAsrA);
+    c = load(t);
+    run(*c, t);
+    CHECK(c->acc[0] == hi24(0x100000), "neg/abs/asr: a=%014llX", (unsigned long long)c->acc[0]);
+
+    // CMP and conditional jump: cmp x0,a with a == x0 -> EQ.
+    Prog u;
+    u.movei(X0, 0x123456).movei(A, 0x123456).alu(kCmpX0A);
+    const uint32_t j = u.here();
+    u.jcc(kCcEQ, j + 2).movei8(B1, 0x11).movei8(B1, 0x22);    // skipped / landed
+    c = load(u);
+    run(*c, u);
+    CHECK(acc1(c->acc[1]) == 0x22, "jeq taken: b1=%06X", acc1(c->acc[1]));
+}
+
+static void test_mac() {
+    Prog p;
+    p.movei(X0, 0x400000).movei(Y0, 0x400000)
+     .alu(kMpyX0Y0A)                // 0.25
+     .alu(kMacX0Y0A)                // 0.5
+     .alu(kMacX0Y0A)                // 0.75
+     .alu(kMacNegX0Y0A);            // 0.5
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->acc[0] == hi24(0x400000), "mpy/mac: a=%014llX", (unsigned long long)c->acc[0]);
+
+    // -1 * -1 = +1: needs the extension, E set, no overflow.
+    Prog q;
+    q.movei(X0, 0x800000).movei(Y0, 0x800000).alu(kMpyX0Y0A);
+    c = load(q);
+    run(*c, q);
+    CHECK(c->acc[0] == (int64_t)0x800000 << 24, "-1*-1: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK((c->sr & kSrE) && !(c->sr & kSrV), "-1*-1 flags %06X", c->sr);
+
+    // MACR convergent rounding: a tie rounds to even.
+    Prog r;
+    r.movei(X0, 0x400000).movei(Y0, 0x000001)   // product = 2^-24 = half an LSB of a1
+     .movei(A, 0x000001)                        // a1 odd
+     .alu(kMacrX0Y0A)                           // 1 + 0.5 -> 2 (even)
+     .movei(B, 0x000002).alu(kMacrX0Y0A | 8);   // b: 2 + 0.5 -> 2 (even)
+    c = load(r);
+    run(*c, r);
+    CHECK(c->acc[0] == hi24(0x000002), "macr tie up: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK(c->acc[1] == hi24(0x000002), "macr tie down: b=%014llX", (unsigned long long)c->acc[1]);
+
+    // RND with two's-complement rounding (SR.RM) rounds a tie up.
+    Prog s;
+    s.movei(A, 0x000002).movei(A0, 0x800000)
+     .movei(X0, kSrReset | kSrRM).op(0x04C4B9)    // movec x0,sr (RM)
+     .alu(kRndA);
+    c = load(s);
+    run(*c, s);
+    CHECK(c->acc[0] == hi24(0x000003), "rnd (RM): a=%014llX", (unsigned long long)c->acc[0]);
+
+    // DIV: 0.25 / 0.5 = 0.5, 24 steps under REP; quotient in a0.
+    Prog t;
+    t.movei(A, 0x200000).movei(X0, 0x400000)
+     .op(0x00FEB9)                  // andi #$fe,ccr (clear C)
+     .rep_imm(24)
+     .op(0x018040);                 // div x0,a
+    c = load(t);
+    run(*c, t);
+    CHECK(acc0(c->acc[0]) == 0x400000, "div: a0=%06X", acc0(c->acc[0]));
+}
+
+static void test_moves() {
+    // The ALU reads x0 before the parallel move overwrites it.
+    Prog p;
+    p.movei(X0, 0x100000).movei(R0, 0).movei(A, 0)
+     .movem_ea(X0, kSpaceX, 0x18 /* (r0)+ */, 1, kAddX0A);
+    auto c = load(p);
+    c->xmem[0] = 0x200000;
+    run(*c, p);
+    CHECK(c->acc[0] == hi24(0x100000), "pre-ALU source: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK(c->xy[0] == 0x200000 && c->r[0] == 1, "move result x0=%06X r0=%X", c->xy[0], c->r[0]);
+
+    // Limiting: a = +2.0 moved to x0 gives $7FFFFF and sets L.
+    Prog q;
+    q.movei8(A2, 0x01).mover(A, X0).movem_aa(A, kSpaceY, 5, 0);
+    c = load(q);
+    run(*c, q);
+    CHECK(c->xy[0] == 0x7FFFFF, "limited x0=%06X", c->xy[0]);
+    CHECK(c->ymem[5] == 0x7FFFFF, "limited y:5=%06X", c->ymem[5]);
+    CHECK(c->sr & kSrL, "limit sets L: %06X", c->sr);
+
+    // Short immediates: fractional to data registers, integer to others.
+    Prog r;
+    r.movei8(X1, 0x12).movei8(N0 + 3, 0x34).movei8(B, 0x80);
+    c = load(r);
+    run(*c, r);
+    CHECK(c->xy[1] == 0x120000 && c->n[3] == 0x34, "short imm x1=%06X n3=%06X", c->xy[1], c->n[3]);
+    CHECK(c->acc[1] == hi24(0x800000), "short imm b=%014llX", (unsigned long long)c->acc[1]);
+
+    // XY move with MAC: mac x0,y0,a x:(r0)+,x0 y:(r4)+,y0, twice.
+    Prog s;
+    s.movei(R0, 0).movei(R0 + 4, 0).alu(kClrA).op(0xF098D2).op(0xF098D2);
+    c = load(s);
+    c->xmem[0] = c->xmem[1] = 0x400000;
+    c->ymem[0] = c->ymem[1] = 0x400000;
+    run(*c, s);
+    CHECK(c->acc[0] == hi24(0x200000), "xy mac: a=%014llX", (unsigned long long)c->acc[0]);
+    CHECK(c->r[0] == 2 && c->r[4] == 2, "xy updates r0=%X r4=%X", c->r[0], c->r[4]);
+
+    // L move: a -> L:$10, then L:$10 -> b (a10 form keeps b2).
+    Prog t;
+    t.movei(A, 0x123456).movei(A0, 0x789ABC)
+     .op(0x481000)                  // move a,l:$10   (0100L0LL W0aaaaaa, LLL=100)
+     .op(0x419000);                 // move l:$10,b10 (LLL=001, W=1)
+    c = load(t);
+    run(*c, t);
+    CHECK(c->xmem[0x10] == 0x123456 && c->ymem[0x10] == 0x789ABC, "l move out x=%06X y=%06X",
+          c->xmem[0x10], c->ymem[0x10]);
+    CHECK(acc1(c->acc[1]) == 0x123456 && acc0(c->acc[1]) == 0x789ABC, "l move in b=%014llX",
+          (unsigned long long)c->acc[1]);
+}
+
+static void test_loops() {
+    // Nested DO: 3 x 4 increments.
+    Prog p;
+    p.alu(kClrA)                    // 0
+     .do_imm(3, 6)                  // 1-2
+     .do_imm(4, 5)                  // 3-4
+     .op(0x000008)                  // 5: inc a
+     .nop();                        // 6
+    auto c = load(p);
+    run(*c, p);
+    CHECK(acc0(c->acc[0]) == 12, "nested do: a0=%u", acc0(c->acc[0]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "loops unwound: sr=%06X sp=%X", c->sr, c->sp);
+
+    // REP restores LC.
+    Prog q;
+    q.alu(kClrA).movec_imm(0x1F /* lc */, 0x77).rep_imm(10).op(0x000008);
+    c = load(q);
+    run(*c, q);
+    CHECK(acc0(c->acc[0]) == 10, "rep: a0=%u", acc0(c->acc[0]));
+    CHECK(c->lc == 0x77, "rep restores lc=%X", c->lc);
+
+    // DO with a two-instruction body and the count from a register.
+    Prog r;
+    r.alu(kClrA).alu(kClrB).movei(X0, 5)
+     .op(0x06C400, 0)               // do x0,end  (0000011011DDDDDD00000000; LA patched below)
+     .op(0x000008)                  // inc a
+     .op(0x000009);                 // inc b   (end)
+    r.w[r.here() - 3] = r.here() - 1;
+    c = load(r);
+    run(*c, r);
+    CHECK(acc0(c->acc[0]) == 5 && acc0(c->acc[1]) == 5, "do x0: a0=%u b0=%u",
+          acc0(c->acc[0]), acc0(c->acc[1]));
+
+    // ENDDO / BRKcc: leave a loop early once a reaches 3.
+    Prog s;
+    s.alu(kClrA).movei(X0, 0x000003);
+    const uint32_t d = s.here();
+    s.do_imm(100, d + 6)            // body d+2 .. d+6
+     .op(0x000008)                  // d+2: inc a
+     .mover(A0, B1)                 // d+3: b1 = a0
+     .op(0x0140CD, 3)               // d+4: cmp #3,b
+     .op(0x00021A);                 // d+6: brkeq
+    c = load(s);
+    run(*c, s);
+    CHECK(acc0(c->acc[0]) == 3, "brkcc: a0=%u", acc0(c->acc[0]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "brkcc unwound: sr=%06X sp=%X", c->sr, c->sp);
+}
+
+static void test_stack() {
+    // jsr sub1; sub1: jsr sub2; rts; sub2: movec sp,x0; rts
+    Prog p;
+    p.jsr(3)                        // 0
+     .jmp(8)                        // 1
+     .nop()                         // 2
+     .jsr(5)                        // 3: sub1
+     .rts()                         // 4
+     .op(0x0444BB)                  // 5: sub2: movec sp,x0
+     .rts()                         // 6
+     .nop();                        // 7
+    auto c = load(p);
+    for (int i = 0; i < 100 && c->pc != 8; ++i) step(*c);
+    CHECK(c->pc == 8, "call chain returned, pc=$%X", c->pc);
+    CHECK(c->xy[0] == 2, "sp in sub2 = %X", c->xy[0]);
+    CHECK((c->sp & 0xF) == 0, "sp balanced = %X", c->sp);
+
+    // SSH as a data stack: push x1, pop into y1.
+    Prog q;
+    q.movei(X1, 0xABCDEF).op(0x04C5BC).op(0x0447BC);
+    c = load(q);
+    run(*c, q);
+    CHECK(c->xy[3] == 0xABCDEF && (c->sp & 0xF) == 0, "ssh push/pop y1=%06X sp=%X", c->xy[3], c->sp);
+
+    // Underflow sets SE/UF.
+    Prog r;
+    r.op(0x0447BC);                 // movec ssh,y1 with an empty stack
+    c = load(r);
+    c->warn_budget = 0;
+    step(*c);
+    CHECK((c->sp & (kSpSE | kSpUF)) == (kSpSE | kSpUF), "underflow sp=%X", c->sp);
+    CHECK(c->pc == kVecStackError, "stack error vectored, pc=$%X", c->pc);
+}
+
+static void test_addressing() {
+    // Modulo 4 at base $10: (r0)+ five times wraps to $11.
+    Prog p;
+    p.movei8(R0, 0x10).movec_imm(0x00 /* m0 */, 3);
+    for (int i = 0; i < 5; ++i) p.update(3, 0);
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->r[0] == 0x11, "modulo (r0)+: r0=%X", c->r[0]);
+
+    // Modulo 5 with (r0)+n0, n0 = 3: 20 -> 23 -> 21 -> 24 -> 22 (buffer $20..$24).
+    Prog q;
+    q.movei8(R0, 0x20).movei8(N0, 3).movec_imm(0x00, 4);
+    for (int i = 0; i < 4; ++i) q.update(1, 0);
+    c = load(q);
+    run(*c, q);
+    CHECK(c->r[0] == 0x22, "modulo (r0)+n0: r0=%X", c->r[0]);
+
+    // (r0)- below the base wraps to the top.
+    Prog r;
+    r.movei8(R0, 0x10).movec_imm(0x00, 3).update(2, 0);
+    c = load(r);
+    run(*c, r);
+    CHECK(c->r[0] == 0x13, "modulo (r0)-: r0=%X", c->r[0]);
+
+    // Reverse carry (m0 = 0), n0 = 4: 0, 4, 2, 6, 1 (8-point FFT order).
+    Prog s;
+    s.movei8(R0, 0).movei8(N0, 4).movec_imm(0x00, 0);
+    for (int i = 0; i < 4; ++i) s.update(1, 0);
+    c = load(s);
+    run(*c, s);
+    CHECK(c->r[0] == 1, "reverse carry: r0=%X", c->r[0]);
+
+    // Linear by default; (Rn+Nn) does not update Rn.
+    Prog t;
+    t.movei8(R0 + 1, 0x30).movei8(N0 + 1, 2).movem_ea(X0, kSpaceX, 0x29 /* (r1+n1) */, 1);
+    c = load(t);
+    c->xmem[0x32] = 0x5A5A5A;
+    run(*c, t);
+    CHECK(c->xy[0] == 0x5A5A5A && c->r[1] == 0x30, "(r1+n1): x0=%06X r1=%X", c->xy[0], c->r[1]);
+}
+
+// ---- MCPX glue -----------------------------------------------------------
+
+static uint8_t g_scratch[0x10000];
+
+static void scratch_rw(void*, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
+    if (addr + len > sizeof(g_scratch)) { g_fail++; fprintf(stderr, "FAIL scratch range\n"); return; }
+    if (to_guest) memcpy(g_scratch + addr, buf, len);
+    else memcpy(buf, g_scratch + addr, len);
+}
+
+static void test_glue() {
+    auto d = std::make_unique<McpxDsp>();
+    mcpx_dsp_init(*d, "GP", 0x1800, 0x800, 0x1000);
+    d->scratch_rw = scratch_rw;
+    memset(g_scratch, 0, sizeof(g_scratch));
+
+    // Scratch -> X:$200, four 24-bit words, then X:$200 -> scratch $40.
+    for (uint32_t i = 0; i < 4; ++i) {
+        const uint32_t v = 0xAA000000u | (0x111111u * (i + 1));
+        memcpy(g_scratch + 0x10 + i * 4, &v, 4);
+    }
+    const uint32_t desc[7] = {mcpx_dsp::kNodeEol, 0x9E0 /* scratch, 24-bit, read */, 4, 0x200, 0x10, 0, 0xFFFF};
+    for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = desc[i];
+    mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
+    mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
+    CHECK(d->core.xmem[0x200] == 0x111111 && d->core.xmem[0x203] == 0x444444,
+          "dma read X:200=%06X X:203=%06X", d->core.xmem[0x200], d->core.xmem[0x203]);
+    CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegIrq) & mcpx_dsp::kIrqDmaEol, "dma eol flag");
+    CHECK(mcpx_dsp_periph_read(d.get(), mcpx_dsp::kRegDmaControl) & mcpx_dsp::kDmaRunning, "dma running");
+
+    d->core.xmem[0x101] = 0x9E2;    // direction: DSP -> scratch
+    d->core.xmem[0x104] = 0x40;
+    mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
+    mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
+    uint32_t w;
+    memcpy(&w, g_scratch + 0x4C, 4);
+    CHECK(w == 0x444444, "dma write scratch[4C]=%08X", w);
+
+    // Bootstrap: a program in scratch at offset 0 runs from P:0.  It waits
+    // for the start of a frame, acknowledges it, increments X:$10, goes idle,
+    // and loops.
+    Prog p;
+    p.op(0x0A8581, 0)               // 0: jclr #1,x:$ffffc5,0
+     .op(0x0A8521)                  // 2: bset #1,x:$ffffc5 (write 1 to clear)
+     .alu(kClrA)                    // 3: clr a
+     .movem_aa(A0, kSpaceX, 0x10, 1)// 4: move x:$10,a0
+     .op(0x000008)                  // 5: inc a
+     .movem_aa(A0, kSpaceX, 0x10, 0)// 6: move a0,x:$10
+     .op(0x0A8420)                  // 7: bset #0,x:$ffffc4 (idle)
+     .jmp(0);                       // 8
+    for (uint32_t i = 0; i < p.here(); ++i) memcpy(g_scratch + i * 4, &p.w[i], 4);
+    mcpx_dsp_reset(*d);
+    mcpx_dsp_bootstrap(*d);
+    // Before a frame starts the program spins on the start bit.
+    mcpx_dsp_run(*d, 200);
+    CHECK(d->core.xmem[0x10] == 0, "no work before frame start");
+    for (int f = 0; f < 3; ++f) mcpx_dsp_frame(*d, 10000);
+    CHECK(d->core.xmem[0x10] == 3, "three frames ran: X:10=%X", d->core.xmem[0x10]);
+    CHECK(d->core.idle && d->frame_cycles < 100, "idle after work, %llu cycles",
+          (unsigned long long)d->frame_cycles);
+}
+
+int main() {
+    test_alu();
+    test_mac();
+    test_moves();
+    test_loops();
+    test_stack();
+    test_addressing();
+    test_glue();
+    printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
+    return g_fail ? 1 : 0;
+}

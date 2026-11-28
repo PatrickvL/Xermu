@@ -418,6 +418,14 @@ target_link_libraries(test_pgraph PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_pgraph)
 
 # ---------------------------------------------------------------------------
+# MCPX APU DSP56300 core and GP glue unit test (standalone)
+# ---------------------------------------------------------------------------
+add_executable(test_apu_dsp src/tests/test_apu_dsp.cpp)
+target_include_directories(test_apu_dsp PRIVATE src src/cpu)
+target_link_libraries(test_apu_dsp PRIVATE xermu_cpu)  # xlog
+xermu_warnings(test_apu_dsp)
+
+# ---------------------------------------------------------------------------
 # C++ unit tests (no NASM dependency)
 # ---------------------------------------------------------------------------
 add_executable(test_x64 src/tests/test_x64.cpp)
@@ -474,7 +482,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph basic block_rw nboxkrnl_ports nboxkrnl_io
+foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp basic block_rw nboxkrnl_ports nboxkrnl_io
           nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
