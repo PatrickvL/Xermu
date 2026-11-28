@@ -164,10 +164,14 @@ uint dma_handle_base(uint handle) {
 // ===================== Draws ===============================================
 
 // Triangle-list vertices for an NV2A primitive of `n` stream vertices (the
-// vertex shader maps each list vertex back to its stream vertex).  Points
-// and lines are not rasterized yet.
+// vertex shader maps each list vertex back to its stream vertex; points
+// and line segments become quads of six).
 uint list_vertex_count(uint prim, uint n) {
     switch (prim) {
+    case 1u:  return n * 6u;                           // POINTS
+    case 2u:  return (n / 2u) * 6u;                    // LINES
+    case 3u:  return n >= 2u ? n * 6u : 0u;            // LINE_LOOP
+    case 4u:  return n >= 2u ? (n - 1u) * 6u : 0u;     // LINE_STRIP
     case 5u:  return n - n % 3u;                       // TRIANGLES
     case 6u:                                           // TRIANGLE_STRIP
     case 7u:                                           // TRIANGLE_FAN

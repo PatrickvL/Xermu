@@ -35,6 +35,7 @@ layout(location = 6) out vec4 v_fog;
 layout(location = 7) flat out uint v_draw_idx;
 layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
+layout(location = 10) out vec2 v_point;   // point sprite coordinate
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
@@ -490,15 +491,12 @@ void run_program(uint start) {
     }
 }
 
-void main() {
-    uint draw = uint(gl_InstanceIndex);
-    g_draw = draw;
-    select_vstate(draw);
-    uint prim = ds(draw, DS_PRIMITIVE);
+// Fetches stream vertex `s` and runs the vertex program or the fixed
+// function on it: o_regs hold its outputs; returns its screen position
+// (xyz screen space, w = clip w).
+vec4 transform_vertex(uint draw, uint s) {
     uint kind = ds(draw, DS_DRAW_KIND);
     uint first = ds(draw, DS_FIRST);
-    uint s = stream_vertex(prim, uint(gl_VertexIndex));
-
     uint vertex = s;
     if (kind == 0u) {
         vertex = first + s;
@@ -523,7 +521,7 @@ void main() {
     a0 = 0;
 
     bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
-    vec4 screen;   // xyz screen space, w = clip w
+    vec4 screen;
     if (program) {
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
         screen = o_regs[0];
@@ -558,6 +556,74 @@ void main() {
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
     }
 
+    return screen;
+}
+
+// Points and lines are drawn as quads (two triangles, six list vertices
+// each); corner k of a quad: (0,0) (1,0) (1,1) (0,0) (1,1) (0,1).
+vec2 quad_corner(uint k) {
+    return vec2(k == 1u || k == 2u || k == 4u ? 1.0 : 0.0, k == 2u || k == 4u || k == 5u ? 1.0 : 0.0);
+}
+
+const uint NV097_SET_POINT_PARAMS_ENABLE = 0x0318;
+const uint NV097_SET_LINE_WIDTH          = 0x0380;
+const uint NV097_SET_POINT_PARAMS        = 0x0A30;
+const uint NV097_SET_POINT_SIZE          = 0x043C;
+
+// Point size in pixels: a vertex program's oPts.x; fixed function
+// SET_POINT_SIZE (6.3) or, with SET_POINT_PARAMS_ENABLE, the distance
+// attenuation of SET_POINT_PARAMS (a, b, c, scale, -, -, bias, bias2), as
+// xemu.
+float point_size(bool program) {
+    float size;
+    if (program) {
+        size = o_regs[6].x;
+    } else if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) != 0u) {
+        float d = length(g_eye_pos.xyz);
+        float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS + 4u);
+        float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
+        size = inversesqrt(max(a + b * d + c * d * d, 1e-30)) + pg_float(NV097_SET_POINT_PARAMS + 24u);
+        size = size * pg_float(NV097_SET_POINT_PARAMS + 12u) + pg_float(NV097_SET_POINT_PARAMS + 28u);
+    } else {
+        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0;
+    }
+    return clamp(size, 1.0, 64.0);
+}
+
+void main() {
+    uint draw = uint(gl_InstanceIndex);
+    g_draw = draw;
+    select_vstate(draw);
+    uint prim = ds(draw, DS_PRIMITIVE);
+    uint lv = uint(gl_VertexIndex);
+    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
+    vec4 screen;
+    v_point = vec2(0.0);
+    if (prim == 1u) {
+        // POINTS: a screen-aligned square of the point size (in pixels,
+        // whatever the anti-aliasing), the corner as sprite coordinate.
+        vec2 corner = quad_corner(lv % 6u);
+        screen = transform_vertex(draw, lv / 6u);
+        screen.xy += (corner - 0.5) * point_size(program) / aa;
+        v_point = corner;
+    } else if (prim >= 2u && prim <= 4u) {
+        // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
+        // across the segment.
+        uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
+        uint a = prim == 2u ? seg * 2u : seg;
+        uint b = prim == 2u ? a + 1u : prim == 3u ? (seg + 1u) % max(n, 1u) : seg + 1u;
+        vec2 corner = quad_corner(lv % 6u);
+        vec4 other = transform_vertex(draw, corner.x == 0.0 ? b : a);
+        screen = transform_vertex(draw, corner.x == 0.0 ? a : b);
+        vec2 d = (corner.x == 0.0 ? other.xy - screen.xy : screen.xy - other.xy) * aa;
+        vec2 nrm = dot(d, d) > 0.0 ? normalize(vec2(-d.y, d.x)) : vec2(0.0, 1.0);
+        float width = max(float(vs_read(NV097_SET_LINE_WIDTH) & 0x1FFu) / 8.0, 1.0);
+        screen.xy += nrm * (corner.y - 0.5) * width / aa;
+    } else {
+        screen = transform_vertex(draw, stream_vertex(prim, lv));
+    }
+
     // Screen space → clip space of the render target (surface pixel x maps
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
@@ -570,7 +636,7 @@ void main() {
     float zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
     // Anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per screen unit.
-    vec2 sc = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT))) * float(max(scale, 1u));
+    vec2 sc = aa * float(max(scale, 1u));
     vec3 ndc = vec3(2.0 * screen.x * sc.x / float(rt_width) - 1.0,
                     2.0 * screen.y * sc.y / float(rt_height) - 1.0,
                     zn);
