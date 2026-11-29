@@ -225,7 +225,7 @@ inline void res_sample(const float* b0, const float* b1, uint32_t idx, float fra
 
 // ---- Best guesses: LFOs, the EF cutoff scale, ParaEQ ---------------------------
 //
-// BEST GUESS (see docs/apu-vp-best-guesses.md).  The register layout is
+// BEST GUESS (see doc/APU_VP_BEST_GUESSES.md).  The register layout is
 // from DirectSound's own code (SetLFO, SetEG, SetFilter as linked into the
 // titles); what the voice processor does with the values is not documented
 // anywhere we have.  The rates, units and curves below are named so they

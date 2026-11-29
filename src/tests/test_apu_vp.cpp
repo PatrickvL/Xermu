@@ -583,7 +583,7 @@ static void test_resampler() {
 
 // ---- Best guesses: LFOs, EF cutoff scale, DLS2 channels, ParaEQ -------------------
 // (The register layout is from DirectSound's code; the maths is a documented
-// guess, docs/apu-vp-best-guesses.md.  These pin the guess down so a change
+// guess, doc/APU_VP_BEST_GUESSES.md.  These pin the guess down so a change
 // to it is deliberate.)
 
 static void test_best_guesses() {
