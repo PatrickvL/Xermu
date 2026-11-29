@@ -374,18 +374,21 @@ void Executor::destroy() {
 
 void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by physical address
     assert(pa + size <= ram_size);
-    // If loading into a write-protected code page, temporarily unprotect.
-    uint32_t page_start = pa & GUEST_PAGE_MASK;
-    uint32_t page_end   = (pa + (uint32_t)size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK;
-    // A page already queued by another thread needs no second entry.  (Should
-    // the CPU thread protect it again meanwhile, the copy faults: phys is
-    // protected like every other view.)
+    prepare_host_write(pa, uint32_t(size));
+    memcpy(phys + pa, src, size);
+}
+
+void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
+    if (!size || pa >= ram_size) return;
+    if (size > ram_size - pa) size = ram_size - pa;
+    const uint32_t page_start = pa & GUEST_PAGE_MASK;
+    const uint32_t page_end   = uint32_t(((uint64_t)pa + size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK);
+    // A page already queued by another thread is writable and needs no
+    // second entry.
     const bool cpu_thread = on_cpu_thread();
-    for (uint32_t p = page_start; p < page_end; p += GUEST_PAGE_SIZE) {
+    for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE)
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
-    }
-    memcpy(phys + pa, src, size);
 }
 
 // An entry matches only an EIP whose low bits equal its index; these never do.

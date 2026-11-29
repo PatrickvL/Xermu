@@ -340,6 +340,15 @@ struct Executor {
 
     // Load `size` bytes at guest PA `pa` from the host buffer `src`.
     void load_guest(uint32_t pa, const void* src, size_t size);
+    // Guest RAM [pa, pa + size) is about to be written through something
+    // that cannot take the SMC write fault: a host system call (fread's
+    // read(2) into a guest buffer gets EFAULT on a protected page, it does
+    // not fault).  Lifts the protection of the code pages there and drops
+    // their traces (CPU thread) or queues them (any other thread, where the
+    // CPU thread may protect a page again before the write: call it from
+    // the CPU thread, as HLE does).  Plain stores need nothing: they fault
+    // on a code page, through every view, phys included.
+    void prepare_host_write(uint32_t pa, uint32_t size);
 
     // Run the executor loop from `entry_eip` until the guest halts,
     // `max_steps` traces have been dispatched (0 = unlimited), or

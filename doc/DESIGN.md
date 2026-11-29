@@ -208,7 +208,11 @@ called it: every call from JIT code into C records its stack pointer in
 
 HLE code and device models write guest RAM through host pointers into
 `phys` (`gptr`/`pptr`, DMA): those stores fault like guest stores, on any
-thread, so they need no notification of their own.
+thread, so they need no notification of their own.  A host system call
+cannot take the fault, though: `read(2)` into a protected page fails with
+EFAULT.  Code that has the OS write guest RAM (NtReadFile's `fread`) calls
+`Executor::prepare_host_write` first, which lifts the protection and drops
+or queues the page's traces.
 
 The trace cache belongs to the thread in `run()`.  A write into a code page
 from another thread (the memory API, device DMA) only lifts the page's

@@ -387,6 +387,14 @@ target_include_directories(test_title_updates PRIVATE src src/cpu)
 target_link_libraries(test_title_updates PRIVATE xermu_cpu)
 xermu_warnings(test_title_updates)
 
+add_executable(test_hle_smc src/tests/test_hle_smc.cpp)
+target_include_directories(test_hle_smc PRIVATE src src/cpu)
+target_link_libraries(test_hle_smc PRIVATE xermu_cpu)
+xermu_warnings(test_hle_smc)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_hle_smc PRIVATE Threads::Threads)
+endif()
 add_executable(test_hle_objects src/tests/test_hle_objects.cpp)
 target_include_directories(test_hle_objects PRIVATE src src/cpu)
 target_link_libraries(test_hle_objects PRIVATE xermu_cpu)
@@ -662,7 +670,7 @@ endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
-          nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects)
+          nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

@@ -1034,7 +1034,12 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
         if (len && !mem.ok(buf, len)) status = INVALID_PARAMETER;
-        else if (is_read) status = fs.read(handle, gptr(exec, buf), len, off, done);
+        else if (is_read) {
+            // fread writes the buffer with read(2), which cannot take the
+            // SMC fault of a code page (an overlay loaded over old code).
+            exec.prepare_host_write(unpaged_alias(exec.ctx, buf), len);
+            status = fs.read(handle, gptr(exec, buf), len, off, done);
+        }
         else              status = fs.write(handle, gptr(exec, buf), len, off, done);
         complete_io(iosb, status, done);
         return finish(status, 8);
