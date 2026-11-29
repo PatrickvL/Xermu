@@ -580,6 +580,34 @@ static void test_saved_data_dbgprint_stacks(Kernel& k) {
     CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x4000) == 0);
 }
 
+static void test_time_fields(Kernel& k) {
+    printf("=== RtlTimeToTimeFields / RtlTimeFieldsToTime ===\n");
+    const uint32_t tm = SCRATCH + 0x800, tf = SCRATCH + 0x810;
+    // 2002-11-15 13:45:30.250, a Friday: 100 ns units since 1601.
+    const uint64_t t = 126818415302500000ull;
+    k.wr32(tm, (uint32_t)t); k.wr32(tm + 4, (uint32_t)(t >> 32));
+    k.call(ORD_RtlTimeToTimeFields, {tm, tf});
+    CHECK(k.pops == 2);
+    int16_t f[8];
+    memcpy(f, k.ram.data() + tf, 16);
+    CHECK(f[0] == 2002 && f[1] == 11 && f[2] == 15 && f[3] == 13 && f[4] == 45 && f[5] == 30 && f[6] == 250 && f[7] == 5);
+    k.wr32(tm, 0); k.wr32(tm + 4, 0);
+    CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1 && k.pops == 2);
+    CHECK(k.rd32(tm) == (uint32_t)t && k.rd32(tm + 4) == (uint32_t)(t >> 32));
+    // The epoch is a Monday; February 29th only in leap years.
+    k.wr32(tm, 0); k.wr32(tm + 4, 0);
+    k.call(ORD_RtlTimeToTimeFields, {tm, tf});
+    memcpy(f, k.ram.data() + tf, 16);
+    CHECK(f[0] == 1601 && f[1] == 1 && f[2] == 1 && f[7] == 1);
+    const int16_t feb29[8] = { 2003, 2, 29, 0, 0, 0, 0, 0 };
+    memcpy(k.ram.data() + tf, feb29, 16);
+    k.wr32(tm, 0x5A5A5A5Au);
+    CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 0 && k.rd32(tm) == 0x5A5A5A5Au);
+    const int16_t leap[8] = { 2004, 2, 29, 0, 0, 0, 0, 0 };
+    memcpy(k.ram.data() + tf, leap, 16);
+    CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -608,6 +636,7 @@ int main() {
         test_dpc_and_interrupt_removal(k);
         test_thread_priorities(k);
         test_saved_data_dbgprint_stacks(k);
+        test_time_fields(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

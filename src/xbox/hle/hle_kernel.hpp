@@ -2021,6 +2021,28 @@ inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
     return out;
 }
 
+// Days since 1970-01-01 of a proleptic Gregorian date, and back (Howard
+// Hinnant's algorithms), for the Rtl time conversions.
+inline int64_t hle_days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    const int64_t era = (y >= 0 ? y : y - 399) / 400;
+    const int64_t yoe = y - era * 400;
+    const int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    const int64_t doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+inline void hle_civil_from_days(int64_t z, int& y, int& m, int& d) {
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const int64_t doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    d = (int)(doy - (153 * mp + 2) / 5 + 1);
+    m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    y = (int)(yoe + era * 400 + (m <= 2));
+}
+
 // Whether `obj` is of the object type `type` points to (one of the kernel's
 // object type exports; null: any type).
 inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
@@ -3937,29 +3959,47 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
     case ORD_RtlTimeFieldsToTime: {
-        // BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS, PLARGE_INTEGER)
-        // Stub: write epoch time
-        uint32_t time_ptr = stack_arg(exec, 1);
-        if (time_ptr + 8 <= exec.ram_size) {
-            // Windows epoch: January 1, 1601 in 100ns intervals
-            // For Xbox, just use a reasonable time: 2004-01-01 = 127488000000000000
-            int64_t t = 127488000000000000LL;
-            memcpy(gptr(exec, time_ptr), &t, 8);
+        // BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS, PLARGE_INTEGER Time)
+        // TIME_FIELDS: Year, Month, Day, Hour, Minute, Second, Milliseconds,
+        // Weekday (CSHORTs; Weekday ignored).  FALSE for fields out of range
+        // (years 1601 on), the time left alone.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t tf = stack_arg(exec, 0), out = stack_arg(exec, 1);
+        uint32_t ok = 0;
+        if (mem.ok(tf, 16) && mem.ok(out, 8)) {
+            int f[7];
+            for (int i = 0; i < 7; ++i) f[i] = (int16_t)mem.rd16(tf + 2 * i);
+            static constexpr int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+            const int y = f[0], m = f[1], d = f[2];
+            const bool leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+            if (y >= 1601 && m >= 1 && m <= 12 && d >= 1 && d <= mdays[m - 1] + (m == 2 && leap) &&
+                f[3] >= 0 && f[3] < 24 && f[4] >= 0 && f[4] < 60 && f[5] >= 0 && f[5] < 60 &&
+                f[6] >= 0 && f[6] < 1000) {
+                const int64_t days = hle_days_from_civil(y, m, d) - hle_days_from_civil(1601, 1, 1);
+                const int64_t t = (((days * 24 + f[3]) * 60 + f[4]) * 60 + f[5]) * 10'000'000LL + f[6] * 10'000LL;
+                mem.wr64(out, (uint64_t)t);
+                ok = 1;
+            }
         }
-        exec.ctx.gp[GP_EAX] = 1; // TRUE
+        exec.ctx.gp[GP_EAX] = ok;
         stdcall_cleanup(exec, 2);
         return true;
     }
     case ORD_RtlTimeToTimeFields: {
-        // VOID RtlTimeToTimeFields(PLARGE_INTEGER, PTIME_FIELDS)
-        // TIME_FIELDS: Year(2), Month(2), Day(2), Hour(2), Minute(2), Second(2), Milliseconds(2), Weekday(2)
-        uint32_t tf_ptr = stack_arg(exec, 1);
-        if (tf_ptr + 16 <= exec.ram_size) {
-            memset(gptr(exec, tf_ptr), 0, 16);
-            uint16_t year = 2004, month = 1, day = 1;
-            memcpy(gptr(exec, tf_ptr) + 0, &year, 2);
-            memcpy(gptr(exec, tf_ptr) + 2, &month, 2);
-            memcpy(gptr(exec, tf_ptr) + 4, &day, 2);
+        // VOID RtlTimeToTimeFields(PLARGE_INTEGER Time, PTIME_FIELDS): the
+        // date and time of 100 ns units since 1601-01-01 (a Monday).
+        GuestMem mem = guest_mem(exec);
+        const uint32_t in = stack_arg(exec, 0), tf = stack_arg(exec, 1);
+        if (mem.ok(in, 8) && mem.ok(tf, 16)) {
+            const int64_t t = (int64_t)(((uint64_t)mem.rd32(in + 4) << 32) | mem.rd32(in));
+            const int64_t days = t / 864'000'000'000LL, rest = t % 864'000'000'000LL;
+            int y, m, d;
+            hle_civil_from_days(days + hle_days_from_civil(1601, 1, 1), y, m, d);
+            const int16_t f[8] = { (int16_t)y, (int16_t)m, (int16_t)d,
+                                   (int16_t)(rest / 36'000'000'000LL), (int16_t)(rest / 600'000'000 % 60),
+                                   (int16_t)(rest / 10'000'000 % 60), (int16_t)(rest / 10'000 % 1000),
+                                   (int16_t)((days + 1) % 7) };   // 0 = Sunday
+            memcpy(mem.ptr(tf), f, 16);
         }
         stdcall_cleanup(exec, 2);
         return true;
