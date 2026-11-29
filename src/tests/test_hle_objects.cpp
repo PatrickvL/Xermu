@@ -2,7 +2,8 @@
 // (src/xbox/hle/hle_kernel.hpp), made through default_hle_handler as a title
 // makes them: stdcall arguments on the guest stack, the status in EAX.
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
-// DUPLICATE_CLOSE_SOURCE, NtCurrentThread()) and ObReferenceObjectByHandle.
+// DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
+// mutant ownership and NtSignalAndWaitForSingleObjectEx.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -151,6 +152,46 @@ static void test_thread_handles(Kernel& k) {
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
 }
 
+static void test_mutants_and_signal_and_wait(Kernel& k) {
+    printf("=== NtReleaseMutant ownership, NtSignalAndWaitForSingleObjectEx ===\n");
+    constexpr uint32_t MUTANT_NOT_OWNED = 0xC0000046u, KTHREAD_A = 0x00071000u, KTHREAD_B = 0x00072000u;
+    const uint32_t out = SCRATCH + 0x60, prev = SCRATCH + 0x64;
+    k.wr32(FS_BASE + 0x28, KTHREAD_A);                     // the current thread
+    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 1 /*InitialOwner*/}) == STATUS_SUCCESS && k.pops == 3);
+    const uint32_t mu = k.rd32(out);
+    k.wr32(FS_BASE + 0x28, KTHREAD_B);                     // another thread may not release it
+    CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == MUTANT_NOT_OWNED && k.pops == 2);
+    k.wr32(FS_BASE + 0x28, KTHREAD_A);
+    CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == STATUS_SUCCESS && k.rd32(prev) == 0);
+    CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == MUTANT_NOT_OWNED);  // free now
+
+    // Signal an event and wait on a semaphore that is not available: the
+    // event is set once, the wait retries (the stub re-executes) until the
+    // semaphore is released.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out);
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, 0, 0, 1}) == STATUS_SUCCESS && k.pops == 4);
+    const uint32_t sem = k.rd32(out);
+    const uint32_t ev_obj = k.heap.objects[ev], sem_obj = k.heap.objects[sem];
+    k.exec.ctx.eip = 0x80011100u;
+    k.exec.ctx.halted = false;
+    k.call(ORD_NtSignalAndWaitForSingleObjectEx, {ev, sem, 1, 0, 0});
+    CHECK(k.rd32(ev_obj + 4) == 1);                        // signaled
+    CHECK(k.exec.ctx.eip == 0x80011100u - 7 && k.exec.ctx.halted);  // retrying
+    k.wr32(ev_obj + 4, 0);                                 // someone consumed the event
+    k.exec.ctx.eip = 0x80011100u;
+    k.call(ORD_NtSignalAndWaitForSingleObjectEx, {ev, sem, 1, 0, 0});
+    CHECK(k.rd32(ev_obj + 4) == 0);                        // not signaled again
+    k.wr32(sem_obj + 4, 1);                                // the semaphore is released
+    k.exec.ctx.eip = 0x80011100u;
+    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {ev, sem, 1, 0, 0}) == STATUS_SUCCESS && k.pops == 5);
+    CHECK(k.rd32(sem_obj + 4) == 0 && k.heap.signal_and_wait.empty());
+    // A semaphore at its limit cannot be signaled.
+    k.wr32(sem_obj + 4, 1);
+    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {sem, ev, 1, 0, 0}) == 0xC0000047u);
+    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {0x4321, ev, 1, 0, 0}) == STATUS_INVALID_HANDLE);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -163,6 +204,7 @@ int main() {
         test_close_and_duplicate_events(k);
         test_file_handles(k);
         test_thread_handles(k);
+        test_mutants_and_signal_and_wait(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

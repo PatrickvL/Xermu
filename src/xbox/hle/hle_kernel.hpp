@@ -55,6 +55,7 @@ inline int strnicmp_ascii(const char* a, const char* b, size_t n) {
 
 namespace xbox { struct Nv2aState; }
 #include <unordered_map>
+#include <unordered_set>
 #include <algorithm>
 
 
@@ -602,6 +603,9 @@ struct XbeHeap {
     }
     // Waits with a timeout: deadline (KeTickCount) per waiting thread (fs base).
     std::unordered_map<uint32_t, uint32_t> wait_deadline;
+    // Threads (FS base) in an NtSignalAndWaitForSingleObjectEx whose signal
+    // was given and whose wait is being retried.
+    std::unordered_set<uint32_t> signal_and_wait;
     // User APCs queued per thread (FS base), delivered by alertable waits.
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
@@ -809,6 +813,7 @@ struct XbeHeap {
         thread_fs.clear();
         isrs.clear();
         wait_deadline.clear();
+        signal_and_wait.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
         resume_handle = 0;
@@ -1436,6 +1441,9 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_NtReleaseMutant: {     // (HANDLE, PLONG PreviousCount)
         uint32_t obj = object_of(arg(0));
         if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
+        // Only the owning thread releases a mutant (a free one has no owner).
+        if (signal(obj) > 0 || mem.rd32(obj + 0x18) != current_kthread())
+            return finish(X_STATUS_MUTANT_NOT_OWNED, 2);
         int32_t prev = signal(obj);
         set_sig(obj, prev + 1);
         if (prev + 1 > 0) mem.wr32(obj + 0x18, 0);
@@ -1494,6 +1502,42 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t h = arg(0), obj = object_of(h);
         if (!obj && heap->fs.is_file_handle(h)) return finish(0, ex ? 4 : 3); // files: always signaled
         return wait({obj}, false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
+    }
+    case ORD_NtSignalAndWaitForSingleObjectEx: {
+        // (HANDLE SignalHandle, HANDLE WaitHandle, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
+        // Signals one object (sets an event, releases a semaphore or an
+        // owned mutant) and waits on the other.  A wait that has to retry
+        // re-executes the call: the signal is given on the first pass only.
+        uint32_t sig = object_of(arg(0)), obj = object_of(arg(1));
+        if (!sig || !obj) return finish(X_STATUS_INVALID_HANDLE, 5);
+        const uint32_t fs = exec.ctx.fs_base;
+        if (!heap->signal_and_wait.count(fs)) {
+            switch (type_of(sig)) {
+            case EVENT_NOTIFICATION: case EVENT_SYNCHRONIZATION:
+                set_sig(sig, 1);
+                break;
+            case SEMAPHORE: {
+                int32_t prev = signal(sig), limit = (int32_t)mem.rd32(sig + 16);
+                if (limit > 0 && prev + 1 > limit) return finish(X_STATUS_SEMAPHORE_LIMIT_EXCEEDED, 5);
+                set_sig(sig, prev + 1);
+                break;
+            }
+            case MUTANT:
+                if (signal(sig) > 0 || mem.rd32(sig + 0x18) != current_kthread())
+                    return finish(X_STATUS_MUTANT_NOT_OWNED, 5);
+                set_sig(sig, signal(sig) + 1);
+                if (signal(sig) > 0) mem.wr32(sig + 0x18, 0);
+                break;
+            default:
+                return finish(0xC0000024u, 5);          // STATUS_OBJECT_TYPE_MISMATCH
+            }
+            heap->sync_progress = true;
+            heap->signal_and_wait.insert(fs);
+        }
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        wait({obj}, false, arg(4), 5, (arg(3) & 0xFF) != 0);
+        if (exec.ctx.eip != retry_eip) heap->signal_and_wait.erase(fs);  // the call completed
+        return true;
     }
     case ORD_NtWaitForMultipleObjectsEx: { // (Count, HANDLE*, WAIT_TYPE, WaitMode, Alertable, PLARGE_INTEGER)
         std::vector<uint32_t> objs;
@@ -3295,11 +3339,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_NtSetSystemTime:
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
-        return true;
-    case ORD_NtSignalAndWaitForSingleObjectEx:
-        // NTSTATUS(HANDLE SignalObj, HANDLE WaitObj, ULONG WaitMode, BOOLEAN Alertable, PLARGE_INTEGER Timeout)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 5);
         return true;
 
     // ---- Object manager stubs ----
