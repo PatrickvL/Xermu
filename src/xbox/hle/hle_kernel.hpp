@@ -333,6 +333,8 @@ enum KernelOrdinal : uint32_t {
     ORD_NtSignalAndWaitForSingleObjectEx    = 230,
     ORD_ObReferenceObjectByName             = 247,
     ORD_ObOpenObjectByName                  = 243,
+    ORD_ObOpenObjectByPointer               = 244,
+    ORD_ObReferenceObjectByPointer          = 248,
     ORD_RtlCompareMemoryUlong               = 269,
     ORD_RtlRaiseException                   = 302,
     ORD_RtlTimeFieldsToTime                 = 304,
@@ -537,9 +539,51 @@ struct XbeHeap {
     // NtResumeThread); the scheduler skips threads with a non-zero count.
     std::unordered_map<uint32_t, uint32_t> thread_suspend;
     // Dispatcher objects behind Nt* handles (handle -> guest address).
-    // NtClose takes a handle out; the object itself stays (pointers from
-    // ObReferenceObjectByHandle may outlive the handle; no reference counts).
+    // Each handle holds a reference to its object (see `refs`).
     std::unordered_map<uint32_t, uint32_t> objects;
+    // Reference counts (the object header's PointerCount) of the objects
+    // this kernel allocates: dispatcher objects, thread objects, FILE_OBJECT
+    // stand-ins and the dummy objects of pseudo-handles.  A reference is held
+    // by each handle, by each ObReferenceObjectByHandle / ByPointer /
+    // ObfReferenceObject caller until its ObfDereferenceObject, by a running
+    // thread for its own object and by an Nt*Wait* for the objects it waits
+    // on; at zero the object is freed.  Objects the guest initialises in its
+    // own memory (KeInitializeEvent, ...) are not counted.
+    std::unordered_map<uint32_t, uint32_t> refs;
+    // A new object, counted from zero references.
+    void track_object(uint32_t obj) { if (obj) refs[obj] = 0; }
+    void ref_object(uint32_t obj) {
+        if (auto it = refs.find(obj); it != refs.end()) ++it->second;
+    }
+    void deref_object(uint32_t obj) {
+        auto it = refs.find(obj);
+        if (it == refs.end() || --it->second) return;
+        refs.erase(it);
+        destroy_object(obj);
+    }
+    // A handle to `obj` (a reference).
+    uint32_t add_object_handle(uint32_t obj) {
+        const uint32_t h = next_handle++;
+        objects[h] = obj;
+        ref_object(obj);
+        return h;
+    }
+    // The last reference is gone: drop what refers to the object and free it.
+    void destroy_object(uint32_t obj) {
+        if (auto f = file_objects.find(obj); f != file_objects.end()) {
+            fs.close(f->second);                    // the stand-in's own file handle
+            file_objects.erase(f);
+        }
+        for (auto it = file_object_of.begin(); it != file_object_of.end(); )
+            it = it->second == obj ? file_object_of.erase(it) : std::next(it);
+        for (auto it = named_objects.begin(); it != named_objects.end(); )
+            it = it->second == obj ? named_objects.erase(it) : std::next(it);
+        for (auto it = thread_objects.begin(); it != thread_objects.end(); )
+            it = it->second == obj ? thread_objects.erase(it) : std::next(it);
+        for (auto it = pulsed.begin(); it != pulsed.end(); )
+            it = it->second == obj ? pulsed.erase(it) : std::next(it);
+        free(obj);
+    }
     // Thread objects by the thread's own handle (the one the scheduler
     // knows), kept when the guest closes that handle: an exiting thread still
     // signals its object for waiters holding a pointer or a duplicate.
@@ -564,8 +608,7 @@ struct XbeHeap {
         const uint32_t own = thread_handle(handle, fs_base);
         auto it = objects.find(own);
         if (it == objects.end()) return 0;
-        const uint32_t obj = it->second, h = next_handle++;
-        objects[h] = obj;
+        const uint32_t h = add_object_handle(it->second);
         if (thread_objects.count(own)) thread_aliases[h] = own;
         return h;
     }
@@ -591,11 +634,15 @@ struct XbeHeap {
             std::none_of(objects.begin(), objects.end(), [&](const auto& o) { return o.second == obj; }))
             for (auto n = named_objects.begin(); n != named_objects.end(); )
                 n = n->second == obj ? named_objects.erase(n) : std::next(n);
+        deref_object(obj);
         return true;
     }
     // FILE_OBJECT stand-ins handed out by ObReferenceObjectByHandle for file
-    // handles (guest address -> file handle), for the Io*Information calls.
+    // handles (guest address -> a file handle of the stand-in's own, open
+    // while the stand-in is referenced), for the Io*Information calls; and
+    // the stand-in of each open file handle.
     std::unordered_map<uint32_t, uint32_t> file_objects;
+    std::unordered_map<uint32_t, uint32_t> file_object_of;
     uint32_t file_handle_of(uint32_t file_object) const {
         auto it = file_objects.find(file_object);
         return it == file_objects.end() ? 0 : it->second;
@@ -610,15 +657,21 @@ struct XbeHeap {
         uint32_t list = obj + 8;
         memcpy(ram + obj + 8, &list, 4);
         memcpy(ram + obj + 12, &list, 4);
+        refs[obj] = 2;       // the handle's reference and the running thread's
         objects[handle] = obj;
         thread_objects[handle] = obj;
     }
+    // The thread exited: its object is signaled and loses the thread's
+    // reference.
     void signal_thread_object(uint8_t* ram, uint32_t handle) {
         auto it = thread_objects.find(handle);
         if (it == thread_objects.end()) return;
+        const uint32_t obj = it->second;
         uint32_t one = 1;
-        memcpy(ram + it->second + 4, &one, 4);
+        memcpy(ram + obj + 4, &one, 4);
         sync_progress = true;
+        thread_objects.erase(it);
+        deref_object(obj);
     }
     // Waits with a timeout: deadline (KeTickCount) per waiting thread (fs base).
     std::unordered_map<uint32_t, uint32_t> wait_deadline;
@@ -631,6 +684,9 @@ struct XbeHeap {
     // waiting at that moment only).
     std::unordered_map<uint32_t, std::vector<uint32_t>> waiting_on;
     std::unordered_map<uint32_t, uint32_t> pulsed;
+    // The objects an Nt*Wait* call holds (referenced) while it retries, by
+    // thread (FS base): the wait goes on even if a handle is closed meanwhile.
+    std::unordered_map<uint32_t, std::vector<uint32_t>> wait_objects;
     // User APCs queued per thread (FS base), delivered by alertable waits.
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
@@ -843,6 +899,9 @@ struct XbeHeap {
         signal_and_wait.clear();
         waiting_on.clear();
         pulsed.clear();
+        wait_objects.clear();
+        refs.clear();
+        file_object_of.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
         resume_handle = 0;
@@ -951,7 +1010,8 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // object stays for pointers to it).  Anything else, the
         // NtCurrentThread() / NtCurrentProcess() pseudo-handles too, is not
         // in the handle table: STATUS_INVALID_HANDLE (nboxkrnl's NtClose).
-        if (fs.close(arg(0)) || heap->close_object(arg(0))) return finish(SUCCESS, 1);
+        if (fs.close(arg(0))) { heap->file_object_of.erase(arg(0)); return finish(SUCCESS, 1); }
+        if (heap->close_object(arg(0))) return finish(SUCCESS, 1);
         return finish(INVALID_HANDLE, 1);
 
     case ORD_NtReadFile:
@@ -1361,13 +1421,31 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto new_object = [&](uint32_t size) {
         uint32_t obj = heap->alloc(size, 16);
         if (obj) memset(gptr(exec, obj), 0, size);
+        heap->track_object(obj);
         return obj;
     };
     auto add_handle = [&](uint32_t handle_ptr, uint32_t obj) {
-        uint32_t h = heap->next_handle++;
-        heap->objects[h] = obj;
+        const uint32_t h = heap->add_object_handle(obj);
         mem.wr32(handle_ptr, h);
         return h;
+    };
+    // An Nt*Wait* call: the objects behind its handles are referenced on its
+    // first pass and held while it retries (a handle closed meanwhile does
+    // not end the wait), and released when the call completes.
+    auto held_objects = [&](std::vector<uint32_t> objs) {
+        auto it = heap->wait_objects.find(exec.ctx.fs_base);
+        if (it != heap->wait_objects.end()) return it->second;
+        for (uint32_t o : objs) heap->ref_object(o);
+        heap->wait_objects[exec.ctx.fs_base] = objs;
+        return objs;
+    };
+    auto release_if_done = [&](uint32_t retry_eip) {
+        if (exec.ctx.eip == retry_eip) return;
+        auto it = heap->wait_objects.find(exec.ctx.fs_base);
+        if (it == heap->wait_objects.end()) return;
+        std::vector<uint32_t> objs = std::move(it->second);
+        heap->wait_objects.erase(it);
+        for (uint32_t o : objs) heap->deref_object(o);
     };
     auto object_of = [&](uint32_t handle) -> uint32_t {
         auto it = heap->objects.find(handle);
@@ -1711,17 +1789,22 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_NtWaitForSingleObjectEx: { // (HANDLE, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
         bool ex = ordinal == ORD_NtWaitForSingleObjectEx;
         uint32_t h = arg(0), obj = object_of(h);
-        if (!obj && heap->fs.is_file_handle(h)) return finish(0, ex ? 4 : 3); // files: always signaled
-        return wait({obj}, false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
+        if (!obj && !heap->wait_objects.count(exec.ctx.fs_base) && heap->fs.is_file_handle(h))
+            return finish(0, ex ? 4 : 3);           // files: always signaled
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        wait(held_objects({obj}), false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
+        release_if_done(retry_eip);
+        return true;
     }
     case ORD_NtSignalAndWaitForSingleObjectEx: {
         // (HANDLE SignalHandle, HANDLE WaitHandle, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
         // Signals one object (sets an event, releases a semaphore or an
         // owned mutant) and waits on the other.  A wait that has to retry
         // re-executes the call: the signal is given on the first pass only.
-        uint32_t sig = object_of(arg(0)), obj = object_of(arg(1));
-        if (!sig || !obj) return finish(X_STATUS_INVALID_HANDLE, 5);
         const uint32_t fs = exec.ctx.fs_base;
+        uint32_t sig = object_of(arg(0)), obj = object_of(arg(1));
+        if (heap->wait_objects.count(fs)) sig = obj = heap->wait_objects[fs][0];  // retrying: held
+        if (!sig || !obj) return finish(X_STATUS_INVALID_HANDLE, 5);
         if (!heap->signal_and_wait.count(fs)) {
             switch (type_of(sig)) {
             case EVENT_NOTIFICATION: case EVENT_SYNCHRONIZATION:
@@ -1746,14 +1829,18 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             heap->signal_and_wait.insert(fs);
         }
         const uint32_t retry_eip = exec.ctx.eip - 7;
-        wait({obj}, false, arg(4), 5, (arg(3) & 0xFF) != 0);
+        wait(held_objects({obj}), false, arg(4), 5, (arg(3) & 0xFF) != 0);
         if (exec.ctx.eip != retry_eip) heap->signal_and_wait.erase(fs);  // the call completed
+        release_if_done(retry_eip);
         return true;
     }
     case ORD_NtWaitForMultipleObjectsEx: { // (Count, HANDLE*, WAIT_TYPE, WaitMode, Alertable, PLARGE_INTEGER)
         std::vector<uint32_t> objs;
         for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(object_of(mem.rd32(arg(1) + 4 * i)));
-        return wait(objs, arg(2) == 0, arg(5), 6, (arg(4) & 0xFF) != 0);
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        wait(held_objects(objs), arg(2) == 0, arg(5), 6, (arg(4) & 0xFF) != 0);
+        release_if_done(retry_eip);
+        return true;
     }
     default:
         return false;
@@ -1817,6 +1904,22 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
 // Kernel time sources (see KeQueryPerformanceCounter, KeQuerySystemTime).
 inline constexpr uint64_t XBOX_ACPI_FREQUENCY   = 3'375'000;            // 3.375 MHz
 inline constexpr uint64_t XBOX_BOOT_SYSTEM_TIME = 0x01C16D6877FA4000ull; // 2001-11-15 00:00 UTC
+
+// Whether `obj` is of the object type `type` points to (one of the kernel's
+// object type exports; null: any type).
+inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
+    if (!type) return true;
+    if (heap.file_objects.count(obj)) return type == KDATA_BASE + KDATA_OFF_IoFileObjectType;
+    GuestMem mem = guest_mem(exec);
+    if (!mem.ok(obj, 1)) return false;
+    const uint8_t t = *mem.ptr(obj);              // DISPATCHER_HEADER Type
+    if (type == KDATA_BASE + KDATA_OFF_ExEventObjectType)     return t == 0 || t == 1;
+    if (type == KDATA_BASE + KDATA_OFF_ExMutantObjectType)    return t == 2;
+    if (type == KDATA_BASE + KDATA_OFF_ExSemaphoreObjectType) return t == 5;
+    if (type == KDATA_BASE + KDATA_OFF_PsThreadObjectType)    return t == 6;
+    if (type == KDATA_BASE + KDATA_OFF_ExTimerObjectType)     return t == 8 || t == 9;
+    return false;
+}
 
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
@@ -2567,32 +2670,71 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)
-        // Dispatcher objects return their header (NtCurrentThread() the
+        // A referenced object for the handle, of the type asked for (null:
+        // any): dispatcher objects their header (NtCurrentThread() the
         // calling thread's); a file handle its FILE_OBJECT stand-in (one per
-        // handle) for the Io*Information calls; NtCurrentProcess(), or the
-        // current thread when it has no object, a zeroed dummy object.
-        // Other handles are invalid.  No reference counts: objects are never
-        // freed, so ObfDereferenceObject has nothing to do.
+        // handle, with a file handle of its own while referenced) for the
+        // Io*Information calls; NtCurrentProcess(), or the current thread
+        // when it has no object, a zeroed dummy object.  The caller releases
+        // it with ObfDereferenceObject.
         uint32_t handle  = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
+        uint32_t type    = stack_arg(exec, 1);
         uint32_t obj_out = stack_arg(exec, 2);
         uint32_t obj = 0, status = 0;
         auto dummy = [&] {
             uint32_t o = heap->alloc(0x100, 16);
             if (o) memset(gptr(exec, o), 0, 0x100);
+            heap->track_object(o);
             return o;
         };
         if (auto it = heap->objects.find(handle); it != heap->objects.end()) {
             obj = it->second;
+            if (!ob_type_matches(exec, *heap, obj, type)) status = 0xC0000024u;   // TYPE_MISMATCH
         } else if (heap->fs.is_file_handle(handle)) {
-            for (const auto& [o, h] : heap->file_objects) if (h == handle) { obj = o; break; }
-            if (!obj && (obj = dummy())) heap->file_objects[obj] = handle;
+            if (type && type != KDATA_BASE + KDATA_OFF_IoFileObjectType) status = 0xC0000024u;
+            else if (auto f = heap->file_object_of.find(handle); f != heap->file_object_of.end()) obj = f->second;
+            else if ((obj = dummy())) {
+                heap->file_objects[obj] = heap->fs.duplicate(handle);
+                heap->file_object_of[handle] = obj;
+            }
         } else if (handle == XbeHeap::CURRENT_THREAD || handle == XbeHeap::CURRENT_PROCESS) {
             obj = dummy();
         } else {
             status = 0xC0000008u;                       // STATUS_INVALID_HANDLE
         }
-        if (!status && !obj) status = 0xC0000017u;      // STATUS_NO_MEMORY
+        if (status) obj = 0;
+        else if (!obj) status = 0xC0000017u;            // STATUS_NO_MEMORY
+        else heap->ref_object(obj);
         if (obj_out + 4 <= exec.ram_size) memcpy(gptr(exec, obj_out), &obj, 4);
+        exec.ctx.gp[GP_EAX] = status;
+        stdcall_cleanup(exec, 3);
+        return true;
+    }
+
+    case ORD_ObReferenceObjectByPointer:
+        // NTSTATUS ObReferenceObjectByPointer(PVOID Object, POBJECT_TYPE)
+        if (!ob_type_matches(exec, *heap, stack_arg(exec, 0), stack_arg(exec, 1))) {
+            exec.ctx.gp[GP_EAX] = 0xC0000024u;          // STATUS_OBJECT_TYPE_MISMATCH
+        } else {
+            heap->ref_object(stack_arg(exec, 0));
+            exec.ctx.gp[GP_EAX] = 0;
+        }
+        stdcall_cleanup(exec, 2);
+        return true;
+
+    case ORD_ObOpenObjectByPointer: {
+        // NTSTATUS ObOpenObjectByPointer(PVOID Object, POBJECT_TYPE, PHANDLE)
+        // A new handle to the object (a thread object's handle names its thread).
+        const uint32_t obj = stack_arg(exec, 0), handle_out = stack_arg(exec, 2);
+        uint32_t h = 0, status = 0;
+        if (!obj || !ob_type_matches(exec, *heap, obj, stack_arg(exec, 1))) {
+            status = obj ? 0xC0000024u : 0xC000000Du;   // TYPE_MISMATCH / INVALID_PARAMETER
+        } else {
+            h = heap->add_object_handle(obj);
+            for (const auto& [th, o] : heap->thread_objects)
+                if (o == obj) { heap->thread_aliases[h] = th; break; }
+        }
+        if (handle_out && handle_out + 4 <= exec.ram_size) memcpy(gptr(exec, handle_out), &h, 4);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
@@ -2600,6 +2742,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ObfDereferenceObject:
         // FASTCALL void ObfDereferenceObject(PVOID Object (ECX)): nothing on the stack
+        heap->deref_object(exec.ctx.gp[GP_ECX]);
         return true;
 
     // ---- Interlocked operations ----
@@ -3047,6 +3190,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ObfReferenceObject:
         // FASTCALL void ObfReferenceObject(PVOID Object (ECX)): nothing on the stack
+        heap->ref_object(exec.ctx.gp[GP_ECX]);
         return true;
 
     case ORD_RtlAnsiStringToUnicodeString:

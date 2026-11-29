@@ -5,7 +5,7 @@
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
 // symbolic link objects, the file and volume queries, pulsed events, named
-// objects and NtClose of handles not in the table.
+// objects, NtClose of handles not in the table and object reference counts.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -59,6 +59,12 @@ struct Kernel {
         pops = (exec.ctx.gp[GP_ESP] - esp) / 4;
         CHECK(rd32(exec.ctx.gp[GP_ESP]) == RET_ADDR);   // the return address moved up
         return exec.ctx.gp[GP_EAX];
+    }
+    // A FASTCALL export taking one argument in ECX (ObfReferenceObject, ...).
+    void fastcall(uint32_t ordinal, uint32_t ecx) {
+        exec.ctx.gp[GP_ECX] = ecx;
+        call(ordinal, {});
+        CHECK(pops == 0);
     }
 };
 
@@ -133,15 +139,27 @@ static void test_file_handles(Kernel& k) {
     CHECK(k.call(ORD_NtDuplicateObject, {h, out, 0}) == X_STATUS_SUCCESS);
     const uint32_t dup = k.rd32(out);
     CHECK(dup != h && k.heap.fs.is_file_handle(dup));
-    // One FILE_OBJECT per handle, however often it is referenced.
-    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == X_STATUS_SUCCESS && k.pops == 3);
-    const uint32_t fo = k.rd32(out);
-    CHECK(fo != 0 && k.heap.file_handle_of(fo) == h);
+    // One FILE_OBJECT per handle, however often it is referenced; it has a
+    // file handle of its own, open while it is referenced.
+    const uint32_t file_type = KDATA_BASE + KDATA_OFF_IoFileObjectType;
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, file_type, out}) == X_STATUS_SUCCESS && k.pops == 3);
+    const uint32_t fo = k.rd32(out), own = k.heap.file_handle_of(fo);
+    CHECK(fo != 0 && own != h && k.heap.fs.is_file_handle(own));
     CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(out) == fo);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, KDATA_BASE + KDATA_OFF_ExEventObjectType, out}) == 0xC0000024u);
     CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     CHECK(!k.heap.fs.is_file_handle(h) && k.heap.fs.is_file_handle(dup));
     CHECK(k.call(ORD_NtClose, {dup}) == X_STATUS_SUCCESS);
+    // The file stays open for the referenced FILE_OBJECT (IoQueryFileInformation
+    // reads its size) until the last ObfDereferenceObject.
+    const uint32_t info = SCRATCH + 0x400, ret_len = SCRATCH + 0x24;
+    CHECK(k.call(ORD_IoQueryFileInformation, {fo, 5, 24, info, ret_len}) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(info + 8) == 10);
+    k.fastcall(ORD_ObfDereferenceObject, fo);
+    CHECK(k.heap.fs.is_file_handle(own) && k.heap.refs.count(fo));
+    k.fastcall(ORD_ObfDereferenceObject, fo);
+    CHECK(!k.heap.fs.is_file_handle(own) && !k.heap.refs.count(fo) && !k.heap.file_objects.count(fo));
     // Handles that name nothing are invalid.
     CHECK(k.call(ORD_ObReferenceObjectByHandle, {0x4321, 0, out}) == X_STATUS_INVALID_HANDLE);
     CHECK(k.rd32(out) == 0);
@@ -427,6 +445,56 @@ static void test_query_name_classes(Kernel& k) {
     CHECK(k.call(ORD_NtClose, {XbeHeap::CURRENT_THREAD}) == X_STATUS_INVALID_HANDLE);
 }
 
+static void test_reference_counts(Kernel& k) {
+    printf("=== object reference counts ===\n");
+    const uint32_t out = SCRATCH + 0x500, prev = SCRATCH + 0x504;
+    constexpr uint32_t A = 0x00076000u;
+    uint32_t st = 0;
+    // A handle holds one reference; ObReferenceObjectByHandle adds one.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out), obj = k.heap.objects[ev];
+    CHECK(k.heap.refs[obj] == 1);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {ev, KDATA_BASE + KDATA_OFF_ExEventObjectType, out}) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(out) == obj && k.heap.refs[obj] == 2);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {ev, KDATA_BASE + KDATA_OFF_ExMutantObjectType, out}) == 0xC0000024u);
+    CHECK(k.heap.refs[obj] == 2);
+    k.fastcall(ORD_ObfReferenceObject, obj);
+    CHECK(k.heap.refs[obj] == 3);
+    CHECK(k.call(ORD_ObReferenceObjectByPointer, {obj, KDATA_BASE + KDATA_OFF_ExEventObjectType}) == X_STATUS_SUCCESS);
+    CHECK(k.pops == 2 && k.heap.refs[obj] == 4);
+    // Closing the handle drops its reference; the object lives on.
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS && k.heap.refs[obj] == 3);
+    // ObOpenObjectByPointer gives a handle back.
+    CHECK(k.call(ORD_ObOpenObjectByPointer, {obj, 0, out}) == X_STATUS_SUCCESS && k.pops == 3);
+    const uint32_t h2 = k.rd32(out);
+    CHECK(k.heap.objects[h2] == obj && k.heap.refs[obj] == 4);
+    CHECK(k.call(ORD_NtClose, {h2}) == X_STATUS_SUCCESS);
+    for (int i = 0; i < 2; ++i) k.fastcall(ORD_ObfDereferenceObject, obj);
+    CHECK(k.heap.refs[obj] == 1);
+    k.fastcall(ORD_ObfDereferenceObject, obj);          // the last reference: freed
+    CHECK(!k.heap.refs.count(obj) && k.heap.allocation_size(obj) == 0);
+
+    // A waited object is kept alive: the wait holds it although its only
+    // handle is closed, and it is freed when the wait completes.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t w = k.rd32(out), wobj = k.heap.objects[w];
+    CHECK(!wait_as(k, A, w, st) && k.heap.refs[wobj] == 2);
+    CHECK(k.call(ORD_NtClose, {w}) == X_STATUS_SUCCESS && k.heap.refs[wobj] == 1);
+    CHECK(!wait_as(k, A, w, st));                        // still waiting, on the held object
+    k.wr32(wobj + 4, 1);                                 // signaled (by a pointer the guest kept)
+    CHECK(wait_as(k, A, w, st) && st == 0);
+    CHECK(!k.heap.refs.count(wobj) && !k.heap.wait_objects.count(A));
+
+    // A thread object outlives its handle while the thread runs.
+    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, 0, 0x11000, 0, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t th = k.rd32(out), tobj = k.heap.objects[th];
+    CHECK(k.heap.refs[tobj] == 2);
+    CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS && k.heap.refs[tobj] == 1);
+    k.heap.signal_thread_object(k.ram.data(), th);       // the thread exits
+    CHECK(!k.heap.refs.count(tobj));
+    (void)prev;
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -450,6 +518,7 @@ int main() {
         test_mutants_and_signal_and_wait(k);
         test_pulse_event(k);
         test_named_objects(k);
+        test_reference_counts(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
