@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Basic Xbox kernel types.  Freestanding: needs only <stdint.h>/<stddef.h>.
+// Basic Xbox kernel types and the structures of the kernel interface as C
+// types (the byte offsets and constants are in xboxkrnl.hpp).  Freestanding: needs only <stdint.h>/<stddef.h>.
 //
 // This header is shared: the guest kernel (kernel/) and host-side code (an
 // HLE kernel, tools) may both include it.  Structures that describe guest
@@ -113,20 +114,6 @@ typedef struct _ANSI_STRING {
     USHORT MaximumLength;
     XK_GUEST_PTR(CHAR) Buffer;
 } ANSI_STRING;
-
-// Dispatcher object types (DISPATCHER_HEADER.Type).
-enum {
-    XK_EventNotificationObject    = 0,
-    XK_EventSynchronizationObject = 1,
-    XK_MutantObject               = 2,
-    XK_ProcessObject              = 3,
-    XK_QueueObject                = 4,
-    XK_SemaphoreObject            = 5,
-    XK_ThreadObject               = 6,
-    XK_TimerNotificationObject    = 8,
-    XK_TimerSynchronizationObject = 9,
-    XK_DpcObject                  = 19,
-};
 
 XK_STATIC_ASSERT(sizeof(LIST_ENTRY) == 8, "LIST_ENTRY layout");
 XK_STATIC_ASSERT(sizeof(DISPATCHER_HEADER) == 0x10, "DISPATCHER_HEADER layout");

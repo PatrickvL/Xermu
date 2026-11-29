@@ -29,7 +29,9 @@ struct XkKthread {
     void* TlsData;              // 0x28: what titles' TLS accesses read
     UCHAR rest[0x110 - 0x2C];
 };
-static_assert(__builtin_offsetof(XkKthread, TlsData) == 0x28, "KTHREAD.TlsData");
+static_assert(__builtin_offsetof(XkKthread, StackBase) == xboxkrnl::kthread::STACK_BASE, "KTHREAD.StackBase");
+static_assert(__builtin_offsetof(XkKthread, StackLimit) == xboxkrnl::kthread::STACK_LIMIT, "KTHREAD.StackLimit");
+static_assert(__builtin_offsetof(XkKthread, TlsData) == xboxkrnl::kthread::TLS_DATA, "KTHREAD.TlsData");
 static_assert(sizeof(XkKthread) == 0x110, "KTHREAD size");
 
 struct XkKprcb {
@@ -50,7 +52,10 @@ struct XkKpcr {
     UCHAR pad[3];
     XkKprcb PrcbData; // 0x28
 };
-static_assert(__builtin_offsetof(XkKpcr, PrcbData) == 0x28, "KPCR.PrcbData");
+static_assert(__builtin_offsetof(XkKpcr, PrcbData) == xboxkrnl::kpcr::PRCB_DATA, "KPCR.PrcbData");
+static_assert(__builtin_offsetof(XkKpcr, SelfPcr) == xboxkrnl::kpcr::SELF_PCR, "KPCR.SelfPcr");
+static_assert(__builtin_offsetof(XkKpcr, Prcb) == xboxkrnl::kpcr::PRCB, "KPCR.Prcb");
+static_assert(__builtin_offsetof(XkNtTib, Self) == xboxkrnl::kpcr::NT_TIB_SELF, "NT_TIB.Self");
 
 extern "C" unsigned char xk_boot_stack[];
 constexpr ULONG XK_BOOT_STACK_SIZE = 0x8000;   // matches entry.S
@@ -135,7 +140,7 @@ void xk_ki_init() {
     g_pcr.SelfPcr = &g_pcr;
     g_pcr.Prcb = &g_pcr.PrcbData;
     g_pcr.Irql = 0;
-    g_boot_thread.Header.Type = XK_ThreadObject;
+    g_boot_thread.Header.Type = xboxkrnl::object_type::THREAD;
     g_boot_thread.Header.Size = sizeof(XkKthread) / 4;
     g_boot_thread.StackBase = stack_base;
     g_boot_thread.StackLimit = (ULONG)xk_boot_stack;

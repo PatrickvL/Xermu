@@ -133,7 +133,7 @@ const char* xk_export_name(unsigned ordinal) {
 extern "C" LONG XKCDECL xk_unimplemented(ULONG ordinal, ULONG return_address) {
     xk_printf("xboxkrnl: unimplemented %u %s (called from %08x)\n", ordinal, xk_export_name(ordinal),
               return_address);
-    return STATUS_NOT_IMPLEMENTED;
+    return (LONG)X_STATUS_NOT_IMPLEMENTED;
 }
 
 // ---- Exports ------------------------------------------------------------------
@@ -143,7 +143,7 @@ extern "C" ULONG XKCDECL DbgPrint(const char* format, ...) {
     va_start(ap, format);
     vprint(format, ap);
     va_end(ap);
-    return STATUS_SUCCESS;
+    return X_STATUS_SUCCESS;
 }
 XK_EXPORT(DbgPrint);
 

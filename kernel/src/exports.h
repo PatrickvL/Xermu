@@ -12,7 +12,7 @@
 //
 // The build scans the sources for these markers: a marked name is exported
 // at its ordinal from include/xboxkrnl/exports.inc, every other ordinal
-// gets a stub that logs and returns STATUS_NOT_IMPLEMENTED (or 0).
+// gets a stub that logs and returns X_STATUS_NOT_IMPLEMENTED (or 0).
 // XK_EXPORT also checks at compile time that the definition's calling
 // convention and argument size match the table, so a title calling through
 // its thunk finds the stack the way it left it.

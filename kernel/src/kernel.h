@@ -5,10 +5,25 @@
 
 #include <stdarg.h>
 #include <xboxkrnl/types.h>
-#include <xboxkrnl/ntstatus.h>
+#include <xboxkrnl/xboxkrnl.hpp>
 #include <xboxkrnl/bootinfo.h>
 
 #include "exports.h"
+
+using namespace xboxkrnl::status;   // X_STATUS_*
+
+// The C structures match the shared offsets (xboxkrnl.hpp).
+static_assert(sizeof(DISPATCHER_HEADER) == xboxkrnl::dispatcher_header::BYTES);
+static_assert(__builtin_offsetof(DISPATCHER_HEADER, SignalState) == xboxkrnl::dispatcher_header::SIGNAL_STATE);
+static_assert(__builtin_offsetof(DISPATCHER_HEADER, WaitListHead) == xboxkrnl::dispatcher_header::WAIT_LIST_HEAD);
+static_assert(sizeof(KDPC) == xboxkrnl::kdpc::BYTES);
+static_assert(__builtin_offsetof(KDPC, DeferredRoutine) == xboxkrnl::kdpc::DEFERRED_ROUTINE);
+static_assert(__builtin_offsetof(KDPC, SystemArgument2) == xboxkrnl::kdpc::SYSTEM_ARGUMENT2);
+static_assert(sizeof(KTIMER) == xboxkrnl::ktimer::BYTES);
+static_assert(__builtin_offsetof(KTIMER, DueTime) == xboxkrnl::ktimer::DUE_TIME);
+static_assert(__builtin_offsetof(KTIMER, TimerListEntry) == xboxkrnl::ktimer::TIMER_LIST_ENTRY);
+static_assert(__builtin_offsetof(KTIMER, Dpc) == xboxkrnl::ktimer::DPC);
+static_assert(__builtin_offsetof(KTIMER, Period) == xboxkrnl::ktimer::PERIOD);
 
 #define XK_VERSION_STRING "0.1 (phase 1 skeleton)"
 

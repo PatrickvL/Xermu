@@ -191,12 +191,12 @@ extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR /*mode*/, BOOLEAN /*aler
         __asm__ volatile("sti; hlt; cli" ::: "memory");
     }
     xk_restore_flags(flags);
-    return STATUS_SUCCESS;
+    return X_STATUS_SUCCESS;
 }
 XK_EXPORT(KeDelayExecutionThread);
 
 extern "C" VOID XBOXAPI KeInitializeDpc(KDPC* dpc, void* routine, void* context) {
-    dpc->Type = XK_DpcObject;
+    dpc->Type = xboxkrnl::object_type::DPC;
     dpc->Inserted = 0;
     dpc->DeferredRoutine = routine;
     dpc->DeferredContext = context;
@@ -220,7 +220,7 @@ extern "C" BOOLEAN XBOXAPI KeRemoveQueueDpc(KDPC* dpc) {
 XK_EXPORT(KeRemoveQueueDpc);
 
 extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type) {
-    timer->Header.Type = (UCHAR)(XK_TimerNotificationObject + type);
+    timer->Header.Type = (UCHAR)(xboxkrnl::object_type::TIMER_NOTIFICATION + type);
     timer->Header.Inserted = 0;
     timer->Header.Size = sizeof(KTIMER) / 4;
     timer->Header.SignalState = 0;
