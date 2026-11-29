@@ -36,7 +36,15 @@ Cxbx-Reloaded.
 Ported code
 -----------
 
-None yet.  Files ported from nboxkrnl (GPL-2.0-or-later; some files there
+src/ex_rwlock.cpp  <- nboxkrnl src/ex/rwlock.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720, PatrickvL, Fisherman166; from Cxbx-Reloaded)
+
+Written after (semantics, not code): src/seh.cpp follows the dispatch and
+unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
+the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and
+ERWLOCK layouts follow Cxbx-Reloaded's types.h.
+
+Further files ported from nboxkrnl (GPL-2.0-or-later; some files there
 are BSD-2-Clause or LGPL-2.0-or-later) or from Cxbx-Reloaded
 (GPL-2.0-or-later; parts of it derive from ReactOS, GPL-2.0-or-later) are
 added below as they come, as:
