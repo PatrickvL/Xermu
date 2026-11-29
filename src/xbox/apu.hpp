@@ -406,6 +406,7 @@ struct ApuState {
     uint32_t    ssl_base_page = 0;
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
     bool        method_seen[0x2000 / 4] = {};   // methods not emulated, logged once
+    uint32_t    methods_logged = 0;
     // VP output buffers (SET_OUTBUF_BA / LEN, and their scatter-gather
     // pages through SET_CURRENT_OUTBUF_SGE(_OFFSET)): kept here, not in the
     // VPSGEADDR table (the voices' input buffers; xemu writes there, with a
@@ -787,9 +788,12 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             if (pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(apu.ram + pa, &arg, 4);
         }
         else if (method < 0x2000 && !apu.method_seen[method / 4]) {
-            // Not emulated: said once per method (which ones titles use).
+            // Not emulated: said once per method (which ones titles use),
+            // the first 32 (some titles write the whole method window).
             apu.method_seen[method / 4] = true;
-            xlog::print(xlog::Level::info, "[APU] front-end method %04X (%08X) not emulated\n", method, arg);
+            if (++apu.methods_logged <= 32)
+                xlog::print(xlog::Level::info, "[APU] front-end method %04X (%08X) not emulated%s\n", method, arg,
+                            apu.methods_logged == 32 ? " (further ones not logged)" : "");
         }
         break;
     }
