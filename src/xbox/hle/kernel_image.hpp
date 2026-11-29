@@ -125,7 +125,7 @@ inline void write_kernel_image(uint8_t* ram) {
 // Kernel patch detection: what has been reported (once per function, or
 // per page outside the stubs).
 struct KernelPatchLog {
-    bool ordinal_seen[MAX_KERNEL_ORDINALS + 1] = {};
+    bool ordinal_seen[HLE_LAST_STUB + 1] = {};
     bool page_seen[KIMAGE_USED / 0x1000] = {};
 };
 inline KernelPatchLog g_kernel_patch_log;
@@ -134,7 +134,7 @@ inline void on_kernel_patch(Executor&, uint32_t pa, void*) {
     if (!KIMAGE_PA || pa - KIMAGE_PA >= KIMAGE_USED) return;
     const uint32_t off = pa - KIMAGE_PA, va = KIMAGE_VA + off;
     KernelPatchLog& seen = g_kernel_patch_log;
-    if (pa - HLE_STUB_BASE < (HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE) {
+    if (pa - HLE_STUB_BASE < (HLE_LAST_STUB + 1) * HLE_STUB_SIZE) {
         const uint32_t ordinal = (pa - HLE_STUB_BASE) / HLE_STUB_SIZE;
         if (seen.ordinal_seen[ordinal]) return;
         seen.ordinal_seen[ordinal] = true;

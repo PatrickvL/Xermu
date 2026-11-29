@@ -121,6 +121,15 @@ static constexpr uint32_t MAX_KERNEL_ORDINALS = 379;  // ordinals 1..378
 // Pseudo-ordinal past the kernel's: its stub ends a host-initiated call into
 // guest code (ISR, DPC) without the 0xFFFFFFFF sentinel's state dump.
 static constexpr uint32_t HLE_CALLBACK_RETURN = MAX_KERNEL_ORDINALS;
+// Pseudo-ordinals of structured exception handling (hle_seh.hpp): a
+// handler's return to the dispatcher (a stub of its own that keeps EAX: PUSH
+// EAX; MOV EAX, ordinal; INT 0x20), the guards around handler calls, and a
+// thread stopped by an exception nothing handled.
+static constexpr uint32_t HLE_SEH_RETURN        = MAX_KERNEL_ORDINALS + 1;
+static constexpr uint32_t HLE_SEH_NESTED        = MAX_KERNEL_ORDINALS + 2;
+static constexpr uint32_t HLE_SEH_NESTED_UNWIND = MAX_KERNEL_ORDINALS + 3;
+static constexpr uint32_t HLE_THREAD_PARKED     = MAX_KERNEL_ORDINALS + 4;
+static constexpr uint32_t HLE_LAST_STUB         = HLE_THREAD_PARKED;
 static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 
 // Each HLE stub is 8 bytes:   MOV EAX, ordinal (5 bytes) + INT 0x20 (2 bytes) + RET (1 byte)
@@ -253,8 +262,16 @@ inline void init_kernel_data(uint8_t* ram);
 // Write kernel HLE stub table into guest RAM at HLE_STUB_BASE.
 // Returns the VA of stub for a given ordinal: HLE_STUB_BASE + ordinal * HLE_STUB_SIZE.
 inline void write_hle_stubs(uint8_t* ram) {
-    for (uint32_t ord = 0; ord <= HLE_CALLBACK_RETURN; ++ord) {
+    for (uint32_t ord = 0; ord <= HLE_LAST_STUB; ++ord) {
         uint8_t* stub = ram + HLE_STUB_BASE + ord * HLE_STUB_SIZE;
+        if (ord == HLE_SEH_RETURN) {       // keeps the handler's EAX on the stack
+            stub[0] = 0x50;                // PUSH EAX
+            stub[1] = 0xB8;                // MOV EAX, imm32
+            memcpy(stub + 2, &ord, 4);
+            stub[6] = 0xCD;                // INT imm8
+            stub[7] = HLE_INT_VECTOR;
+            continue;
+        }
         stub[0] = 0xB8;                    // MOV EAX, imm32
         memcpy(stub + 1, &ord, 4);         // ordinal
         stub[5] = 0xCD;                    // INT imm8
@@ -299,11 +316,11 @@ inline uint32_t kernel_export_addr(uint32_t ordinal) {
 // kernel image at RAM `kernel_image_pa` (whose headers write_kernel_image()
 // adds), or with 0 for none, above the XBE image ending at `image_end`.
 inline void install_hle_kernel(uint8_t* ram, uint32_t ram_size, uint32_t kernel_image_pa, uint32_t image_end) {
-    static_assert((HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
+    static_assert((HLE_LAST_STUB + 1) * HLE_STUB_SIZE <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
                   "the HLE stubs fit the kernel image's .text");
     static_assert(KDATA_SIZE <= KIMAGE_USED - KIMAGE_OFF_DATA, "KDATA fits the kernel image's .data");
     KIMAGE_PA = kernel_image_pa;
-    uint32_t stubs_needed = (HLE_CALLBACK_RETURN + 1) * HLE_STUB_SIZE; // ~3 KB
+    uint32_t stubs_needed = (HLE_LAST_STUB + 1) * HLE_STUB_SIZE; // ~3 KB
     uint32_t hle_base = (image_end + 0xFFFu) & ~0xFFFu;         // page-align
     if (KIMAGE_PA) {
         HLE_STUB_BASE = KIMAGE_PA + KIMAGE_OFF_TEXT;

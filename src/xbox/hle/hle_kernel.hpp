@@ -137,6 +137,10 @@ inline void stdcall_cleanup(Executor& exec, int n_args) {
         memcpy(gptr(exec, new_esp), &ret_addr, 4);
 }
 
+} // namespace xbe
+#include "hle_seh.hpp"
+namespace xbe {
+
 // Named kernel ordinals used in the handler below
 // Reference: https://xboxdevwiki.net/Kernel#Kernel_exports
 enum KernelOrdinal : uint32_t {
@@ -712,6 +716,9 @@ struct XbeHeap {
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
 
+    // Structured exception handling in progress, per thread (FS base).
+    std::unordered_map<uint32_t, SehFrames> seh;
+
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
 
@@ -908,6 +915,7 @@ struct XbeHeap {
         thread_disable_boost.clear();
         isrs.clear();
         wait_deadline.clear();
+        seh.clear();
         signal_and_wait.clear();
         waiting_on.clear();
         pulsed.clear();
@@ -2073,6 +2081,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     if (ordinal == HLE_CALLBACK_RETURN) {   // an ISR or DPC returned: end the run
         exec.ctx.halted = true;
         return true;
+    }
+    switch (ordinal) {                      // structured exception handling (hle_seh.hpp)
+    case HLE_SEH_RETURN:        seh_handler_returned(exec, heap->seh[exec.ctx.fs_base]); return true;
+    case HLE_SEH_NESTED:        seh_guard_handler(exec, false); return true;
+    case HLE_SEH_NESTED_UNWIND: seh_guard_handler(exec, true); return true;
+    case HLE_THREAD_PARKED:                 // stopped for good: run the stub again
+        exec.ctx.eip -= 7;
+        exec.ctx.halted = true;
+        return true;
+    default: break;
     }
     bool traced = false, traced_all = false;
     // Trace HLE calls with their return address: the first calls of each
@@ -3961,10 +3979,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
     case ORD_RtlRaiseException:
-        // Just log and halt -- this is a fatal exception
-        xlog::print(xlog::Level::warning, "[hle] RtlRaiseException at EIP=0x%08X\n", exec.ctx.eip);
-        exec.ctx.halted = true;
-        stdcall_cleanup(exec, 1);
+        // VOID RtlRaiseException(PEXCEPTION_RECORD): dispatched to the
+        // thread's exception handlers (hle_seh.hpp)
+        seh_rtl_raise(exec, heap->seh[exec.ctx.fs_base]);
         return true;
     case ORD_RtlTimeFieldsToTime: {
         // BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS, PLARGE_INTEGER Time)
@@ -4014,8 +4031,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
     case ORD_RtlUnwind:
         // VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD, PVOID ReturnValue)
-        // This is complex SEH unwinding -- for now just return
-        stdcall_cleanup(exec, 4);
+        seh_rtl_unwind(exec, heap->seh[exec.ctx.fs_base]);
         return true;
     case ORD_RtlUpcaseUnicodeChar: {
         // WCHAR RtlUpcaseUnicodeChar(WCHAR SourceChar)

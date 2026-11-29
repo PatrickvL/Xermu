@@ -1,0 +1,218 @@
+; ===========================================================================
+; seh.asm — structured exception handling in the HLE kernel (--xbox mode):
+; RtlRaiseException and RtlUnwind dispatched to the FS:[0]
+; chain of EXCEPTION_REGISTRATION_RECORDs {Prev, Handler}.
+;
+;   1. A C++-style throw / catch: RtlRaiseException; the inner handler
+;      continues the search, the outer one unwinds to its own frame with
+;      RtlUnwind (the inner handler sees the unwind) and jumps to its catch
+;      block; RtlUnwind returns its ReturnValue.
+;   2. A handler continues execution with a changed CONTEXT.
+;   3. Continuing a non-continuable exception raises
+;      STATUS_NONCONTINUABLE_EXCEPTION, chained to the first.
+;   4. An exception raised inside a handler is a nested exception: the
+;      handler's frame sees it again with EXCEPTION_NESTED_CALL.
+;
+; Handlers: EXCEPTION_DISPOSITION __cdecl (EXCEPTION_RECORD*, Establisher,
+; CONTEXT*, DispatcherContext*).  The Xbox CONTEXT keeps Ebx at 0x210.
+; ===========================================================================
+
+%include "harness.inc"
+
+ORG 0x1000
+
+%define HLE_BASE 0x00080000
+%define HLE_STUB(ord) (HLE_BASE + (ord) * 8)
+%define RtlRaiseException HLE_STUB(302)
+%define RtlUnwind         HLE_STUB(312)
+
+%define CTX_EBX 0x210
+
+    mov dword [fs:0], 0xFFFFFFFF          ; empty chain
+    mov [saved_ebp], ebp
+
+; === 1. throw / catch ===
+    push handler_a                        ; frame A
+    push dword [fs:0]
+    mov [fs:0], esp
+    mov [frame_a], esp
+    push handler_b                        ; frame B, inside A
+    push dword [fs:0]
+    mov [fs:0], esp
+    push record1
+    call RtlRaiseException
+    mov eax, 100                          ; not reached
+    hlt
+catch1:
+    ASSERT_EQ_MEM b_calls, 2              ; searched, then unwound
+    ASSERT_EQ_MEM b_unwound, 1
+    ASSERT_EQ_MEM a_calls, 1
+    ASSERT_EQ_MEM unwind_ret, 0x1234
+    mov eax, [fs0_after_unwind]
+    cmp eax, [frame_a]                    ; B came off the chain, A stays
+    je .chain_ok
+    mov eax, 101
+    hlt
+.chain_ok:
+    pop dword [fs:0]                      ; A off
+    add esp, 4
+    mov eax, [fs:0]
+    ASSERT_EQ eax, 0xFFFFFFFF
+
+; === 2. continue execution with a changed CONTEXT ===
+    push handler_c
+    push dword [fs:0]
+    mov [fs:0], esp
+    mov [esp_before], esp
+    mov ebx, 0x11111111
+    push record2
+    call RtlRaiseException                ; goes on here, EBX from the CONTEXT
+    ASSERT_EQ ebx, 0x22222222
+    cmp esp, [esp_before]                 ; the argument popped
+    je .esp_ok
+    mov eax, 102
+    hlt
+.esp_ok:
+    pop dword [fs:0]
+    add esp, 4
+
+; === 3. non-continuable ===
+    push handler_e
+    push dword [fs:0]
+    mov [fs:0], esp
+    mov [frame_e], esp
+    push record3
+    call RtlRaiseException
+    mov eax, 103                          ; not reached
+    hlt
+catch4:
+    ASSERT_EQ_MEM e_calls, 2
+    ASSERT_EQ_MEM e_second_code, 0xC0000025
+    ASSERT_EQ_MEM e_second_chained, record3
+    pop dword [fs:0]
+    add esp, 4
+
+; === 4. nested exception ===
+    push handler_f
+    push dword [fs:0]
+    mov [fs:0], esp
+    push record4
+    call RtlRaiseException                ; F continues execution
+    ASSERT_EQ_MEM f_calls, 2
+    ASSERT_EQ_MEM f_nested_seen, 1
+    pop dword [fs:0]
+    add esp, 4
+    mov eax, [fs:0]
+    ASSERT_EQ eax, 0xFFFFFFFF
+
+    xor eax, eax                          ; PASS
+    hlt
+
+; ---------------------------------------------------------------------------
+handler_a:
+    inc dword [a_calls]
+    mov eax, [esp + 4]                    ; EXCEPTION_RECORD
+    test dword [eax + 4], 6               ; unwinding: nothing to do
+    jnz .search
+    push 0x1234                           ; RtlUnwind(A, 0, record, 0x1234)
+    push eax
+    push 0
+    push dword [frame_a]
+    call RtlUnwind
+    mov [unwind_ret], eax
+    mov ecx, [fs:0]
+    mov [fs0_after_unwind], ecx
+    mov esp, [frame_a]                    ; into the catch block
+    mov ebp, [saved_ebp]
+    jmp catch1
+.search:
+    mov eax, 1
+    ret
+
+handler_b:
+    inc dword [b_calls]
+    mov eax, [esp + 4]
+    test dword [eax + 4], 6               ; EXCEPTION_UNWINDING | EXCEPTION_EXIT_UNWIND
+    jz .search
+    mov dword [b_unwound], 1
+.search:
+    mov eax, 1                            ; ExceptionContinueSearch
+    ret
+
+handler_c:
+    mov eax, [esp + 12]                   ; CONTEXT
+    mov dword [eax + CTX_EBX], 0x22222222
+    xor eax, eax                          ; ExceptionContinueExecution
+    ret
+
+handler_e:
+    inc dword [e_calls]
+    mov eax, [esp + 4]
+    test dword [eax + 4], 6
+    jnz .search
+    cmp dword [e_calls], 1
+    jne .second
+    xor eax, eax                          ; continue a non-continuable exception
+    ret
+.second:
+    mov ecx, [eax]
+    mov [e_second_code], ecx
+    mov ecx, [eax + 8]                    ; ExceptionRecord: the first one
+    mov [e_second_chained], ecx
+    push 0                                ; unwind to E and catch
+    push eax
+    push 0
+    push dword [frame_e]
+    call RtlUnwind
+    mov esp, [frame_e]
+    mov ebp, [saved_ebp]
+    jmp catch4
+.search:
+    mov eax, 1
+    ret
+
+handler_f:
+    inc dword [f_calls]
+    mov eax, [esp + 4]
+    cmp dword [eax], 0xAAAA0002           ; the nested one
+    je .nested
+    push record5                          ; raise inside the handler
+    call RtlRaiseException
+    xor eax, eax                          ; then continue the first
+    ret
+.nested:
+    test dword [eax + 4], 0x10            ; EXCEPTION_NESTED_CALL
+    jz .done
+    mov dword [f_nested_seen], 1
+.done:
+    xor eax, eax
+    ret
+
+; ---------------------------------------------------------------------------
+align 4
+saved_ebp:        dd 0
+frame_a:          dd 0
+frame_e:          dd 0
+esp_before:       dd 0
+a_calls:          dd 0
+b_calls:          dd 0
+b_unwound:        dd 0
+e_calls:          dd 0
+e_second_code:    dd 0
+e_second_chained: dd 0
+f_calls:          dd 0
+f_nested_seen:    dd 0
+unwind_ret:       dd 0
+fs0_after_unwind: dd 0
+
+; EXCEPTION_RECORDs {Code, Flags, Record, Address, NumberParameters, Information[15]}
+record1: dd 0xE06D7363, 0, 0, 0, 0
+         times 15 dd 0
+record2: dd 0x12345678, 0, 0, 0, 0
+         times 15 dd 0
+record3: dd 0xBAD00001, 1, 0, 0, 0       ; EXCEPTION_NONCONTINUABLE
+         times 15 dd 0
+record4: dd 0xAAAA0001, 0, 0, 0, 0
+         times 15 dd 0
+record5: dd 0xAAAA0002, 0, 0, 0, 0
+         times 15 dd 0
