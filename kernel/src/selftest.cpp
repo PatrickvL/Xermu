@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Kernel self-test, run instead of a title when the loader sets
+// XK_BOOT_SELFTEST: threads, the scheduler, waits, timers, DPCs, APCs,
+// critical sections and exception dispatch, through the exported APIs as
+// a title uses them.  Prints "[selftest] <name>: ok" per test and
+// "[selftest] done: N passed, M failed" at the end.
+#include "ob.h"
+#include "ps.h"
+
+extern "C" NTSTATUS XBOXAPI NtClose(ULONG);
+extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(ULONG, BOOLEAN, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG*, ULONG, ULONG, ULONG, ULONG*, void*, void*, BOOLEAN,
+                                                   BOOLEAN, void*);
+extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR, BOOLEAN, LARGE_INTEGER*);
+extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
+extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE*, KPRIORITY, LONG, BOOLEAN);
+extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT*, BOOLEAN);
+extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT*, KPRIORITY, BOOLEAN, BOOLEAN);
+extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER*, ULONG);
+extern "C" BOOLEAN XBOXAPI KeSetTimer(KTIMER*, LARGE_INTEGER, KDPC*);
+extern "C" VOID XBOXAPI KeInitializeApc(KAPC*, XkThread*, void*, void*, void*, CHAR, void*);
+extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC*, void*, void*, KPRIORITY);
+extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread*, LONG);
+extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG, void**, ULONG, ULONG, CHAR, BOOLEAN, LARGE_INTEGER*,
+                                                     KWAIT_BLOCK*);
+extern "C" VOID XBOXAPI RtlInitializeCriticalSection(void*);
+extern "C" VOID XBOXAPI RtlEnterCriticalSection(void*);
+extern "C" VOID XBOXAPI RtlLeaveCriticalSection(void*);
+extern "C" VOID XBOXAPI RtlRaiseException(void*);
+extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
+extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
+extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
+
+namespace {
+
+int g_passed, g_failed;
+
+void check(const char* name, bool ok) {
+    xk_printf("[selftest] %s: %s\n", name, ok ? "ok" : "FAILED");
+    ++(ok ? g_passed : g_failed);
+}
+
+LARGE_INTEGER ms(LONG n) {
+    LARGE_INTEGER t;
+    t.QuadPart = -(LONGLONG)n * 10000;
+    return t;
+}
+
+ULONG spawn(void* routine, void* context, bool suspended = false) {
+    ULONG h = 0;
+    if (!XK_NT_SUCCESS(PsCreateSystemThreadEx(&h, 0, 0x4000, 0, nullptr, routine, context, suspended, 0, nullptr)))
+        return 0;
+    return h;
+}
+
+// ---- Threads ------------------------------------------------------------------------
+
+void XBOXAPI set_flag(void* p) { *static_cast<volatile LONG*>(p) = 1; }
+
+void test_thread_runs() {
+    volatile LONG flag = 0;
+    ULONG h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag);
+    NTSTATUS s = h ? NtWaitForSingleObject(h, 0, nullptr) : -1;
+    check("a thread runs and its handle signals on exit", h && s == X_STATUS_SUCCESS && flag == 1);
+    if (h) NtClose(h);
+}
+
+// ---- Events: ping-pong ----------------------------------------------------------------
+
+struct PingPong {
+    KEVENT ping, pong;
+    volatile LONG count;
+};
+
+void XBOXAPI ponger(void* p) {
+    auto* pp = static_cast<PingPong*>(p);
+    for (int i = 0; i < 50; ++i) {
+        KeWaitForSingleObject(&pp->ping, 0, 0, 0, nullptr);
+        ++pp->count;
+        KeSetEvent(&pp->pong, 0, 0);
+    }
+}
+
+void test_events() {
+    PingPong pp;
+    KeInitializeEvent(&pp.ping, 1, 0);
+    KeInitializeEvent(&pp.pong, 1, 0);
+    pp.count = 0;
+    ULONG h = spawn(reinterpret_cast<void*>(ponger), &pp);
+    bool ok = h != 0;
+    for (int i = 0; i < 50 && ok; ++i) {
+        KeSetEvent(&pp.ping, 0, 0);
+        LARGE_INTEGER t = ms(1000);
+        ok = KeWaitForSingleObject(&pp.pong, 0, 0, 0, &t) == X_STATUS_SUCCESS && pp.count == i + 1;
+    }
+    if (h) {
+        NtWaitForSingleObject(h, 0, nullptr);
+        NtClose(h);
+    }
+    check("synchronization events ping-pong between threads", ok);
+}
+
+// ---- Timeouts, delays and timers --------------------------------------------------------
+
+void test_timeouts() {
+    KEVENT e;
+    KeInitializeEvent(&e, 0, 0);
+    ULONG t0 = KeTickCount;
+    LARGE_INTEGER t = ms(20);
+    NTSTATUS s = KeWaitForSingleObject(&e, 0, 0, 0, &t);
+    ULONG waited = KeTickCount - t0;
+    check("a wait times out after its timeout", s == X_STATUS_TIMEOUT && waited >= 19 && waited < 200);
+
+    t0 = KeTickCount;
+    t = ms(15);
+    s = KeDelayExecutionThread(0, 0, &t);
+    waited = KeTickCount - t0;
+    check("KeDelayExecutionThread sleeps", s == X_STATUS_SUCCESS && waited >= 14 && waited < 200);
+
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    check("a zero timeout polls", KeWaitForSingleObject(&e, 0, 0, 0, &zero) == X_STATUS_TIMEOUT);
+}
+
+volatile LONG g_dpc_ran;
+void XBOXAPI count_dpc(KDPC*, void* context, void*, void*) {
+    g_dpc_ran += (LONG)(ULONG)context;
+}
+
+void test_timer_dpc() {
+    KTIMER timer;
+    KDPC dpc;
+    KeInitializeTimerEx(&timer, 0);
+    KeInitializeDpc(&dpc, reinterpret_cast<void*>(count_dpc), (void*)1);
+    g_dpc_ran = 0;
+    KeSetTimer(&timer, ms(10), &dpc);
+    LARGE_INTEGER t = ms(1000);
+    NTSTATUS s = KeWaitForSingleObject(&timer, 0, 0, 0, &t);
+    LARGE_INTEGER d = ms(2);
+    KeDelayExecutionThread(0, 0, &d);
+    check("a timer signals and queues its DPC", s == X_STATUS_SUCCESS && g_dpc_ran == 1);
+
+    KDPC direct;
+    KeInitializeDpc(&direct, reinterpret_cast<void*>(count_dpc), (void*)10);
+    KeInsertQueueDpc(&direct, nullptr, nullptr);
+    check("a DPC queued at PASSIVE_LEVEL runs at once", g_dpc_ran == 11);
+}
+
+// ---- Semaphores, mutants, wait-all ----------------------------------------------------------
+
+void test_semaphore_mutant() {
+    KSEMAPHORE sem;
+    KeInitializeSemaphore(&sem, 2, 3);
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    bool ok = KeWaitForSingleObject(&sem, 0, 0, 0, &zero) == 0 && KeWaitForSingleObject(&sem, 0, 0, 0, &zero) == 0 &&
+              KeWaitForSingleObject(&sem, 0, 0, 0, &zero) == X_STATUS_TIMEOUT;
+    KeReleaseSemaphore(&sem, 0, 1, 0);
+    ok = ok && KeWaitForSingleObject(&sem, 0, 0, 0, &zero) == 0;
+    check("semaphores count", ok);
+
+    KMUTANT m;
+    KeInitializeMutant(&m, 0);
+    ok = KeWaitForSingleObject(&m, 0, 0, 0, &zero) == 0 && KeWaitForSingleObject(&m, 0, 0, 0, &zero) == 0 &&
+         m.OwnerThread == xk_thread();
+    KeReleaseMutant(&m, 0, 0, 0);
+    ok = ok && m.OwnerThread == xk_thread();
+    KeReleaseMutant(&m, 0, 0, 0);
+    ok = ok && m.OwnerThread == nullptr && m.Header.SignalState == 1;
+    check("mutants are recursive and owned", ok);
+
+    KEVENT a, b;
+    KeInitializeEvent(&a, 0, 1);
+    KeInitializeEvent(&b, 0, 0);
+    void* objs[2] = {&a, &b};
+    NTSTATUS s1 = KeWaitForMultipleObjects(2, objs, WaitAll, 0, 0, 0, &zero, nullptr);
+    NTSTATUS s2 = KeWaitForMultipleObjects(2, objs, WaitAny, 0, 0, 0, &zero, nullptr);
+    KeSetEvent(&b, 0, 0);
+    NTSTATUS s3 = KeWaitForMultipleObjects(2, objs, WaitAll, 0, 0, 0, &zero, nullptr);
+    check("wait-any and wait-all", s1 == X_STATUS_TIMEOUT && s2 == 0 && s3 == 0);
+}
+
+// ---- Scheduling ---------------------------------------------------------------------------
+
+struct Spin {
+    volatile LONG* stop;
+    volatile LONG counter;
+};
+
+void XBOXAPI spinner(void* p) {
+    auto* s = static_cast<Spin*>(p);
+    while (!*s->stop) ++s->counter;
+}
+
+void test_round_robin() {
+    volatile LONG stop = 0;
+    Spin a = {&stop, 0}, b = {&stop, 0};
+    ULONG ha = spawn(reinterpret_cast<void*>(spinner), &a);
+    ULONG hb = spawn(reinterpret_cast<void*>(spinner), &b);
+    // Same priority as us: we only run again when our quantum comes round;
+    // a delay lets them share the processor meanwhile.
+    LARGE_INTEGER t = ms(100);
+    KeDelayExecutionThread(0, 0, &t);
+    stop = 1;
+    if (ha) NtWaitForSingleObject(ha, 0, nullptr);
+    if (hb) NtWaitForSingleObject(hb, 0, nullptr);
+    if (ha) NtClose(ha);
+    if (hb) NtClose(hb);
+    check("equal-priority busy threads share the processor", a.counter > 0 && b.counter > 0);
+}
+
+struct Preempt {
+    KEVENT go;
+    volatile LONG order;
+    volatile LONG high_saw;
+};
+
+void XBOXAPI high_thread(void* p) {
+    auto* pp = static_cast<Preempt*>(p);
+    KeSetBasePriorityThread(xk_thread(), 4);   // above normal
+    KeWaitForSingleObject(&pp->go, 0, 0, 0, nullptr);
+    pp->high_saw = pp->order;   // runs before the setter continues
+}
+
+void test_preemption() {
+    Preempt pp;
+    KeInitializeEvent(&pp.go, 0, 0);
+    pp.order = 0;
+    pp.high_saw = -1;
+    ULONG h = spawn(reinterpret_cast<void*>(high_thread), &pp);
+    LARGE_INTEGER t = ms(5);
+    KeDelayExecutionThread(0, 0, &t);   // let it reach its wait
+    KeSetEvent(&pp.go, 0, 0);           // it preempts us here
+    pp.order = 1;
+    if (h) {
+        NtWaitForSingleObject(h, 0, nullptr);
+        NtClose(h);
+    }
+    check("a higher-priority thread preempts at once", pp.high_saw == 0);
+}
+
+void test_suspend() {
+    volatile LONG flag = 0;
+    ULONG h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag, true);
+    LARGE_INTEGER t = ms(10);
+    KeDelayExecutionThread(0, 0, &t);
+    bool ok = h && flag == 0;
+    ULONG prev = 0;
+    if (h) NtResumeThread(h, &prev);
+    if (h) NtWaitForSingleObject(h, 0, nullptr);
+    if (h) NtClose(h);
+    check("a thread created suspended runs after resume", ok && prev == 1 && flag == 1);
+}
+
+// ---- Critical sections ------------------------------------------------------------------------
+
+struct CsTest {
+    UCHAR cs[0x1C];
+    volatile LONG inside, max_inside, total;
+};
+
+void XBOXAPI cs_worker(void* p) {
+    auto* c = static_cast<CsTest*>(p);
+    for (int i = 0; i < 20; ++i) {
+        RtlEnterCriticalSection(c->cs);
+        LONG n = ++c->inside;
+        if (n > c->max_inside) c->max_inside = n;
+        LARGE_INTEGER t = ms(1);
+        KeDelayExecutionThread(0, 0, &t);   // hold it across a context switch
+        ++c->total;
+        --c->inside;
+        RtlLeaveCriticalSection(c->cs);
+    }
+}
+
+void test_critical_section() {
+    CsTest c = {};
+    RtlInitializeCriticalSection(c.cs);
+    ULONG h1 = spawn(reinterpret_cast<void*>(cs_worker), &c);
+    ULONG h2 = spawn(reinterpret_cast<void*>(cs_worker), &c);
+    if (h1) NtWaitForSingleObject(h1, 0, nullptr);
+    if (h2) NtWaitForSingleObject(h2, 0, nullptr);
+    if (h1) NtClose(h1);
+    if (h2) NtClose(h2);
+    check("a critical section excludes", c.total == 40 && c.max_inside == 1);
+}
+
+// ---- APCs ------------------------------------------------------------------------------------
+
+volatile LONG g_apc_kernel, g_apc_normal;
+void XBOXAPI apc_kernel_routine(KAPC*, void**, void**, void**, void**) { ++g_apc_kernel; }
+void XBOXAPI apc_normal_routine(void* context, void*, void*) { g_apc_normal += (LONG)(ULONG)context; }
+
+struct ApcTarget {
+    KEVENT done;
+    NTSTATUS user_wait;
+};
+
+void XBOXAPI apc_waiter(void* p) {
+    auto* a = static_cast<ApcTarget*>(p);
+    KEVENT never;
+    KeInitializeEvent(&never, 0, 0);
+    LARGE_INTEGER t = ms(2000);
+    a->user_wait = KeWaitForSingleObject(&never, 0, 1 /* UserMode */, 1 /* alertable */, &t);
+    KeSetEvent(&a->done, 0, 0);
+}
+
+void test_apcs() {
+    // A kernel APC to ourselves runs when the IRQL drops.
+    KAPC k;
+    g_apc_kernel = g_apc_normal = 0;
+    KeInitializeApc(&k, xk_thread(), reinterpret_cast<void*>(apc_kernel_routine), nullptr,
+                    reinterpret_cast<void*>(apc_normal_routine), 0, (void*)5);
+    KeInsertQueueApc(&k, nullptr, nullptr, 0);
+    check("a kernel APC runs its kernel and normal routines", g_apc_kernel == 1 && g_apc_normal == 5);
+
+    // A user APC ends an alertable user-mode wait.
+    ApcTarget a;
+    KeInitializeEvent(&a.done, 0, 0);
+    a.user_wait = 0;
+    XkThread* t = nullptr;
+    ULONG h = 0;
+    xk_create_thread(&h, 0, 0x4000, 0, nullptr, reinterpret_cast<void*>(apc_waiter), &a, false, nullptr, &t);
+    LARGE_INTEGER d = ms(5);
+    KeDelayExecutionThread(0, 0, &d);
+    KAPC u;
+    KeInitializeApc(&u, t, reinterpret_cast<void*>(apc_kernel_routine), nullptr,
+                    reinterpret_cast<void*>(apc_normal_routine), 1, (void*)100);
+    bool queued = t && KeInsertQueueApc(&u, nullptr, nullptr, 0);
+    LARGE_INTEGER w = ms(1000);
+    KeWaitForSingleObject(&a.done, 0, 0, 0, &w);
+    if (h) NtClose(h);
+    check("a user APC ends an alertable wait with STATUS_USER_APC",
+          queued && a.user_wait == X_STATUS_USER_APC && g_apc_normal == 105 && g_apc_kernel == 2);
+}
+
+// ---- Exceptions -------------------------------------------------------------------------------
+
+struct Registration {
+    Registration* next;
+    void* handler;
+};
+inline Registration* seh_head() {
+    Registration* r;
+    __asm__ volatile("movl %%fs:0, %0" : "=r"(r));
+    return r;
+}
+inline void seh_set_head(Registration* r) { __asm__ volatile("movl %0, %%fs:0" ::"r"(r) : "memory"); }
+
+volatile LONG g_seh_code, g_seh_unwinds;
+
+// Skips the faulting 2-byte instruction (UD2) and continues.
+ULONG XKCDECL skip_handler(ULONG* record, void*, UCHAR* context, void*) {
+    if (record[1] & 0x06) {   // unwinding
+        ++g_seh_unwinds;
+        return 1;
+    }
+    g_seh_code = (LONG)record[0];
+    *reinterpret_cast<ULONG*>(context + 0x224) += 2;   // EIP
+    return 0;   // ExceptionContinueExecution
+}
+
+ULONG XKCDECL raise_handler(ULONG* record, void*, UCHAR*, void*) {
+    if (record[1] & 0x06) {
+        ++g_seh_unwinds;
+        return 1;
+    }
+    g_seh_code = (LONG)record[0];
+    return 0;   // continue after RtlRaiseException
+}
+
+void test_exceptions() {
+    Registration reg = {seh_head(), reinterpret_cast<void*>(skip_handler)};
+    seh_set_head(&reg);
+    g_seh_code = 0;
+    __asm__ volatile("ud2" ::: "memory");
+    seh_set_head(reg.next);
+    check("a CPU exception reaches the handler, which continues", g_seh_code == (LONG)0xC000001D);
+
+    Registration reg2 = {seh_head(), reinterpret_cast<void*>(raise_handler)};
+    seh_set_head(&reg2);
+    g_seh_code = 0;
+    ULONG record[20] = {0xE0001234, 0, 0, 0, 0};
+    RtlRaiseException(record);
+    seh_set_head(reg2.next);
+    check("RtlRaiseException reaches the handler", g_seh_code == (LONG)0xE0001234);
+
+    // RtlUnwind calls the handlers of the frames it removes.
+    Registration outer = {seh_head(), reinterpret_cast<void*>(raise_handler)};
+    seh_set_head(&outer);
+    Registration inner = {&outer, reinterpret_cast<void*>(raise_handler)};
+    seh_set_head(&inner);
+    g_seh_unwinds = 0;
+    ULONG r = RtlUnwind(&outer, nullptr, nullptr, 0x55);
+    bool ok = r == 0x55 && g_seh_unwinds == 1 && seh_head() == &outer;
+    seh_set_head(outer.next);
+    check("RtlUnwind unwinds to its target", ok);
+}
+
+void XBOXAPI selftest_main(void*) {
+    xk_printf("[selftest] start\n");
+    test_thread_runs();
+    test_events();
+    test_timeouts();
+    test_timer_dpc();
+    test_semaphore_mutant();
+    test_round_robin();
+    test_preemption();
+    test_suspend();
+    test_critical_section();
+    test_apcs();
+    test_exceptions();
+    xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
+    HalReturnToFirmware(0);
+}
+
+}  // namespace
+
+void xk_start_selftest() {
+    if (!spawn(reinterpret_cast<void*>(selftest_main), nullptr)) xk_panic("cannot start the self-test");
+}

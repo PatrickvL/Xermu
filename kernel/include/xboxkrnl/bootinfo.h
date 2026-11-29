@@ -19,6 +19,7 @@
 
 // XkBootInfo.flags
 #define XK_BOOT_HAVE_KEYS 0x1u        // eeprom_key/cert_key are valid
+#define XK_BOOT_SELFTEST  0x2u        // run the kernel self-test instead of the XBE
 
 typedef struct XkBootInfo {
     uint32_t magic;          // XK_BOOT_MAGIC

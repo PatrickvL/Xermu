@@ -10,6 +10,7 @@
 #include <xboxkrnl/xbe.h>
 
 #include "kernel.h"
+#include "ps.h"
 
 namespace {
 
@@ -42,9 +43,9 @@ ULONG xk_export_address(ULONG ordinal) {
     return rva ? XK_KERNEL_BASE + rva : 0;
 }
 
-void xk_run_xbe(const XkBootInfo* bi) {
+bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
     if (!bi || !bi->xbe_pa || bi->xbe_size < sizeof(XbeImageHeader))
-        xk_panic("no XBE to launch (loading from the DVD drive is not implemented yet)");
+        return false;
 
     const auto* file = xk_pa_ptr<const UCHAR>(bi->xbe_pa);
     const auto* fh = reinterpret_cast<const XbeImageHeader*>(file);
@@ -54,7 +55,8 @@ void xk_run_xbe(const XkBootInfo* bi) {
     const ULONG base = fh->base_address;
     xk_printf("[xe] loading %s: base %08x, image %08x bytes, %u sections\n", bi->xbe_path, base, fh->size_of_image,
               fh->num_sections);
-    if (!xk_map_user_range(base, fh->size_of_image)) xk_panic("out of memory mapping the XBE");
+    if (!xk_vm_reserve_image(base, fh->size_of_image) || !xk_map_user_range(base, fh->size_of_image))
+        xk_panic("cannot map the XBE");
 
     // Headers, then the sections.
     memcpy(reinterpret_cast<void*>(base), file, fh->size_of_headers);
@@ -97,20 +99,18 @@ void xk_run_xbe(const XkBootInfo* bi) {
     }
     xk_printf("[xe] %s XBE: entry %08x, %u kernel thunks resolved, %u unknown\n", kind, entry, resolved, missing);
 
-    // TLS for the boot thread: [pointer to the data][data][zero fill], the
-    // layout titles expect at KTHREAD.TlsData.
+    // TLS: every thread gets [pointer to the data][the TLS data][zeros];
+    // the main thread's size comes from the directory.
+    launch->tls_size = 0;
     if (h->tls_addr && in_image(h->tls_addr, h)) {
         const auto* tls = reinterpret_cast<const XbeTlsDirectory*>(h->tls_addr);
         ULONG raw = tls->raw_data_end > tls->raw_data_start ? tls->raw_data_end - tls->raw_data_start : 0;
-        ULONG size = (raw + tls->size_of_zero_fill + 4 + 15) & ~15u;
-        auto* block = static_cast<UCHAR*>(xk_pool_alloc(size, 0x20534C54 /* "TLS " */));
-        if (!block) xk_panic("out of memory for TLS");
-        memset(block, 0, size);
-        *reinterpret_cast<ULONG*>(block) = (ULONG)(block + 4);
-        if (raw) memcpy(block + 4, reinterpret_cast<const void*>(tls->raw_data_start), raw);
+        xk_ps_set_tls_template(tls->raw_data_start, raw);
+        launch->tls_size = raw + tls->size_of_zero_fill + 4;
         if (tls->tls_index_addr && in_image(tls->tls_index_addr, h)) *reinterpret_cast<ULONG*>(tls->tls_index_addr) = 0;
-        xk_thread_set_tls(block);
     }
+    launch->entry = entry;
+    launch->stack_size = h->stack_size < 0x10000 ? 0x10000 : h->stack_size;
 
     // XeImageFileName names the running image.
     size_t len = strlen(bi->xbe_path);
@@ -121,9 +121,21 @@ void xk_run_xbe(const XkBootInfo* bi) {
     XeImageFileName.Length = (USHORT)len;
     XeImageFileName.MaximumLength = (USHORT)sizeof g_image_name;
 
-    xk_printf("[xe] calling XBE entry point %08x\n", entry);
-    using Entry = void(XBOXAPI*)();
-    reinterpret_cast<Entry>(entry)();
+    return true;
+}
+
+namespace {
+void XBOXAPI xbe_main(void* entry, void*) {
+    xk_printf("[xe] calling XBE entry point %08x\n", (ULONG)entry);
+    reinterpret_cast<void(XBOXAPI*)()>(entry)();
     xk_printf("[xe] XBE entry point returned\n");
-    xk_halt_forever();
+}
+}  // namespace
+
+bool xk_start_xbe(const XkXbeLaunch& launch) {
+    NTSTATUS s = xk_create_thread(nullptr, 0, launch.stack_size, launch.tls_size, nullptr,
+                                  reinterpret_cast<void*>(launch.entry), nullptr, false,
+                                  reinterpret_cast<void*>(xbe_main), nullptr);
+    if (!XK_NT_SUCCESS(s)) xk_printf("[xe] cannot create the title's thread (%08x)\n", s);
+    return XK_NT_SUCCESS(s);
 }

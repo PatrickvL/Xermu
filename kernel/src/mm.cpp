@@ -76,6 +76,9 @@ void xk_mm_init(const XkBootInfo* bi) {
     // the kernel image, the boot information and the XBE it points to.
     reserve(0, 0x10000);
     reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
+    // The NV2A instance memory and the page above it, at the top of the
+    // first 64 MB (MmClaimGpuInstanceMemory).
+    reserve(0x03FE0000, 0x20000);
     if (bi) {
         ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
         reserve(bi_pa, sizeof(XkBootInfo));
@@ -162,6 +165,41 @@ bool xk_map_user_range(ULONG va, ULONG size) {
         invlpg(v);
     }
     return true;
+}
+
+void xk_unmap_user_range(ULONG va, ULONG size) {
+    ULONG end = (va + size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
+    for (ULONG v = va & ~(XK_PAGE_SIZE - 1); v < end; v += XK_PAGE_SIZE) {
+        ULONG pde = page_dir()[v >> 22];
+        if (!(pde & PTE_PRESENT) || (pde & PTE_LARGE)) continue;
+        ULONG& pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(v >> 12) & 0x3FF];
+        if (!(pte & PTE_PRESENT)) continue;
+        ULONG pfn = pte >> 12;
+        pte = 0;
+        invlpg(v);
+        if (pfn < g_pages) {
+            set_used(pfn, false);
+            g_run[pfn] = 0;
+        }
+    }
+}
+
+bool xk_user_page_present(ULONG va) {
+    ULONG pde = page_dir()[va >> 22];
+    if (!(pde & PTE_PRESENT)) return false;
+    if (pde & PTE_LARGE) return true;
+    return xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF] & PTE_PRESENT;
+}
+
+ULONG xk_contiguous_allocation_size(ULONG pa) {
+    ULONG pfn = pa / XK_PAGE_SIZE;
+    return pfn < g_pages ? (ULONG)g_run[pfn] * XK_PAGE_SIZE : 0;
+}
+
+ULONG xk_free_page_count() {
+    ULONG n = 0;
+    for (ULONG p = 0; p < g_pages; ++p) n += !page_used(p);
+    return n;
 }
 
 void* xk_pool_alloc(ULONG size, ULONG tag) {
@@ -254,3 +292,8 @@ XK_EXPORT(ExAllocatePool);
 
 extern "C" VOID XBOXAPI ExFreePool(PVOID_32 p) { xk_pool_free((void*)p); }
 XK_EXPORT(ExFreePool);
+
+extern "C" ULONG XBOXAPI ExQueryPoolBlockSize(PVOID_32 p) {
+    return p ? (reinterpret_cast<PoolBlock*>(p) - 1)->size - sizeof(PoolBlock) : 0;
+}
+XK_EXPORT(ExQueryPoolBlockSize);

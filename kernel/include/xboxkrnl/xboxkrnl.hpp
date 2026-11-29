@@ -18,6 +18,8 @@ namespace xboxkrnl {
 // ---- NTSTATUS ----
 namespace status {
 constexpr uint32_t X_STATUS_SUCCESS         = 0x00000000u;
+constexpr uint32_t X_STATUS_WAIT_0          = 0x00000000u;
+constexpr uint32_t X_STATUS_ABANDONED       = 0x00000080u;
 constexpr uint32_t X_STATUS_ALERTED         = 0x00000101u;
 constexpr uint32_t X_STATUS_TIMEOUT         = 0x00000102u;
 constexpr uint32_t X_STATUS_PENDING         = 0x00000103u;
@@ -34,6 +36,7 @@ constexpr uint32_t X_STATUS_INVALID_PARAMETER = 0xC000000Du;
 constexpr uint32_t X_STATUS_INVALID_DEVICE_REQUEST = 0xC0000010u;
 constexpr uint32_t X_STATUS_END_OF_FILE     = 0xC0000011u;
 constexpr uint32_t X_STATUS_NO_MEMORY       = 0xC0000017u;
+constexpr uint32_t X_STATUS_CONFLICTING_ADDRESSES = 0xC0000018u;
 constexpr uint32_t X_STATUS_ACCESS_DENIED   = 0xC0000022u;
 constexpr uint32_t X_STATUS_BUFFER_TOO_SMALL = 0xC0000023u;
 constexpr uint32_t X_STATUS_OBJECT_TYPE_MISMATCH = 0xC0000024u;

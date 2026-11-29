@@ -20,18 +20,37 @@ endif()
 project(xboxkrnl VERSION 0.1 LANGUAGES C CXX ASM)
 
 set(XK_SOURCES
+    src/apc.cpp
     src/clock.cpp
     src/debug.cpp
+    src/dispatch.cpp
+    src/ex_rwlock.cpp
     src/hal.cpp
+    src/interrupt.cpp
+    src/io.cpp
     src/ki.cpp
     src/main.cpp
+    src/misc.cpp
     src/mm.cpp
+    src/nt.cpp
+    src/ob.cpp
+    src/ps.cpp
     src/rt.cpp
+    src/rtl.cpp
+    src/seh.cpp
+    src/selftest.cpp
+    src/smbus.cpp
+    src/thread.cpp
+    src/vm.cpp
+    src/wait.cpp
+    src/xc.cpp
     src/xbe.cpp
 )
 set(XK_ASM_SOURCES
     src/entry.S
     src/isr.S
+    src/seh.S
+    src/swap.S
 )
 
 # Exports: the .def file and the stubs, from the table and the sources' marks.
@@ -64,8 +83,9 @@ target_include_directories(xboxkrnl PRIVATE include src)
 # FPU/SSE state), no exceptions, no stack probes, no stack protector.
 target_compile_options(xboxkrnl PRIVATE
     -ffreestanding -nostdlibinc -fno-stack-protector -mno-stack-arg-probe
-    -march=pentium3 -mno-mmx -mno-sse -mno-sse2 "SHELL:-Xclang -target-feature -Xclang -nopl"
+    -march=pentium3 -mno-mmx -mno-sse -mno-sse2
     -fno-asynchronous-unwind-tables -fno-unwind-tables
+    $<$<COMPILE_LANGUAGE:CXX>:-Wno-deprecated-volatile>
     $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics>
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-Wall -Wextra -Wno-unused-parameter>
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-O2>)

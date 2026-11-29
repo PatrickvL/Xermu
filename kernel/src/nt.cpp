@@ -1,0 +1,292 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Nt services over the dispatcher objects: events, semaphores, mutants,
+// timers (with their APCs), APCs to threads, signal-and-wait.  Objects are
+// unnamed for now: a name in the OBJECT_ATTRIBUTES is not looked up.
+#include "ob.h"
+
+extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
+extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE*, KPRIORITY, LONG, BOOLEAN);
+extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT*, BOOLEAN);
+extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT*, KPRIORITY, BOOLEAN, BOOLEAN);
+extern "C" LONG XBOXAPI KeResetEvent(KEVENT*);
+extern "C" LONG XBOXAPI KePulseEvent(KEVENT*, KPRIORITY, BOOLEAN);
+extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER*, ULONG);
+extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER*, LARGE_INTEGER, LONG, KDPC*);
+extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER*);
+extern "C" VOID XBOXAPI KeInitializeApc(KAPC*, XkThread*, void*, void*, void*, CHAR, void*);
+extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC*, void*, void*, KPRIORITY);
+
+namespace {
+
+template <class T>
+NTSTATUS create(ULONG* handle, OBJECT_TYPE* type, T** out) {
+    auto* o = static_cast<T*>(xk_ob_create(type, sizeof(T)));
+    if (!o) return X_STATUS_INSUFFICIENT_RESOURCES;
+    *out = o;
+    return X_STATUS_SUCCESS;
+}
+
+template <class T>
+NTSTATUS reference(ULONG handle, OBJECT_TYPE* type, T** out) {
+    void* o;
+    NTSTATUS s = xk_ob_reference_handle(handle, type, &o);
+    if (XK_NT_SUCCESS(s)) *out = static_cast<T*>(o);
+    return s;
+}
+
+// The executive timer: a KTIMER whose expiry may queue an APC to the
+// thread that set it.
+struct ETIMER {
+    KTIMER KeTimer;
+    KAPC TimerApc;
+    KDPC TimerDpc;
+    BOOLEAN ApcAssociated;
+};
+
+void XBOXAPI timer_apc_kernel(KAPC*, void**, void**, void**, void**) {}
+
+void XBOXAPI timer_dpc(KDPC*, void* context, void* due_lo, void* due_hi) {
+    auto* t = static_cast<ETIMER*>(context);
+    if (t->ApcAssociated) KeInsertQueueApc(&t->TimerApc, due_lo, due_hi, 0);
+}
+
+}  // namespace
+
+// ---- Events ------------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG* handle, void* /*attributes*/, ULONG type, BOOLEAN state) {
+    if (type > 1) return X_STATUS_INVALID_PARAMETER;
+    KEVENT* e;
+    NTSTATUS s = create(handle, &ExEventObjectType, &e);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KeInitializeEvent(e, type, state);
+    return xk_ob_insert(e, handle);
+}
+XK_EXPORT(NtCreateEvent);
+
+extern "C" NTSTATUS XBOXAPI NtSetEvent(ULONG handle, LONG* previous) {
+    KEVENT* e;
+    NTSTATUS s = reference(handle, &ExEventObjectType, &e);
+    if (!XK_NT_SUCCESS(s)) return s;
+    LONG was = KeSetEvent(e, 1, 0);
+    if (previous) *previous = was;
+    xk_ob_dereference(e);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtSetEvent);
+
+extern "C" NTSTATUS XBOXAPI NtClearEvent(ULONG handle) {
+    KEVENT* e;
+    NTSTATUS s = reference(handle, &ExEventObjectType, &e);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KeResetEvent(e);
+    xk_ob_dereference(e);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtClearEvent);
+
+extern "C" NTSTATUS XBOXAPI NtPulseEvent(ULONG handle, LONG* previous) {
+    KEVENT* e;
+    NTSTATUS s = reference(handle, &ExEventObjectType, &e);
+    if (!XK_NT_SUCCESS(s)) return s;
+    LONG was = KePulseEvent(e, 1, 0);
+    if (previous) *previous = was;
+    xk_ob_dereference(e);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtPulseEvent);
+
+// ---- Semaphores and mutants ------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(ULONG* handle, void*, LONG initial, LONG maximum) {
+    if (maximum <= 0 || initial < 0 || initial > maximum) return X_STATUS_INVALID_PARAMETER;
+    KSEMAPHORE* sem;
+    NTSTATUS s = create(handle, &ExSemaphoreObjectType, &sem);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KeInitializeSemaphore(sem, initial, maximum);
+    return xk_ob_insert(sem, handle);
+}
+XK_EXPORT(NtCreateSemaphore);
+
+extern "C" NTSTATUS XBOXAPI NtReleaseSemaphore(ULONG handle, LONG count, LONG* previous) {
+    KSEMAPHORE* sem;
+    NTSTATUS s = reference(handle, &ExSemaphoreObjectType, &sem);
+    if (!XK_NT_SUCCESS(s)) return s;
+    if (count <= 0 || sem->Header.SignalState + count > sem->Limit) {
+        xk_ob_dereference(sem);
+        return X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+    }
+    LONG was = KeReleaseSemaphore(sem, 1, count, 0);
+    if (previous) *previous = was;
+    xk_ob_dereference(sem);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtReleaseSemaphore);
+
+extern "C" NTSTATUS XBOXAPI NtQuerySemaphore(ULONG handle, LONG* info) {   // {CurrentCount, MaximumCount}
+    KSEMAPHORE* sem;
+    NTSTATUS s = reference(handle, &ExSemaphoreObjectType, &sem);
+    if (!XK_NT_SUCCESS(s)) return s;
+    info[0] = sem->Header.SignalState;
+    info[1] = sem->Limit;
+    xk_ob_dereference(sem);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtQuerySemaphore);
+
+extern "C" NTSTATUS XBOXAPI NtCreateMutant(ULONG* handle, void*, BOOLEAN initial_owner) {
+    KMUTANT* m;
+    NTSTATUS s = create(handle, &ExMutantObjectType, &m);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KeInitializeMutant(m, initial_owner);
+    return xk_ob_insert(m, handle);
+}
+XK_EXPORT(NtCreateMutant);
+
+extern "C" NTSTATUS XBOXAPI NtReleaseMutant(ULONG handle, LONG* previous) {
+    KMUTANT* m;
+    NTSTATUS s = reference(handle, &ExMutantObjectType, &m);
+    if (!XK_NT_SUCCESS(s)) return s;
+    if (m->OwnerThread != xk_thread()) {
+        xk_ob_dereference(m);
+        return X_STATUS_MUTANT_NOT_OWNED;
+    }
+    LONG was = KeReleaseMutant(m, 1, 0, 0);
+    if (previous) *previous = was;
+    xk_ob_dereference(m);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtReleaseMutant);
+
+extern "C" NTSTATUS XBOXAPI NtQueryMutant(ULONG handle, LONG* info) {   // {CurrentCount, OwnedByCaller, AbandonedState}
+    KMUTANT* m;
+    NTSTATUS s = reference(handle, &ExMutantObjectType, &m);
+    if (!XK_NT_SUCCESS(s)) return s;
+    info[0] = m->Header.SignalState;
+    reinterpret_cast<BOOLEAN*>(info)[4] = m->OwnerThread == xk_thread();
+    reinterpret_cast<BOOLEAN*>(info)[5] = m->Abandoned;
+    xk_ob_dereference(m);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtQueryMutant);
+
+// ---- Timers ------------------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtCreateTimer(ULONG* handle, void*, ULONG type) {
+    if (type > 1) return X_STATUS_INVALID_PARAMETER;
+    ETIMER* t;
+    NTSTATUS s = create(handle, &ExTimerObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KeInitializeTimerEx(&t->KeTimer, type);
+    KeInitializeDpc(&t->TimerDpc, reinterpret_cast<void*>(timer_dpc), t);
+    return xk_ob_insert(t, handle);
+}
+XK_EXPORT(NtCreateTimer);
+
+// NtSetTimerEx(Handle, DueTime*, ApcRoutine, ApcMode, ApcContext, Resume, Period, PreviousState*)
+extern "C" NTSTATUS XBOXAPI NtSetTimerEx(ULONG handle, LARGE_INTEGER* due, void* apc_routine, CHAR apc_mode,
+                                         void* apc_context, BOOLEAN, LONG period, BOOLEAN* previous) {
+    if (period < 0) return X_STATUS_INVALID_PARAMETER;
+    ETIMER* t;
+    NTSTATUS s = reference(handle, &ExTimerObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    t->ApcAssociated = 0;
+    BOOLEAN was = t->KeTimer.Header.SignalState != 0;
+    if (apc_routine) {
+        KeInitializeApc(&t->TimerApc, xk_thread(), reinterpret_cast<void*>(timer_apc_kernel), nullptr, apc_routine,
+                        apc_mode, apc_context);
+        t->ApcAssociated = 1;
+    }
+    KeSetTimerEx(&t->KeTimer, *due, period, &t->TimerDpc);
+    xk_lower_irql(old);
+    if (previous) *previous = was;
+    xk_ob_dereference(t);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtSetTimerEx);
+
+extern "C" NTSTATUS XBOXAPI NtCancelTimer(ULONG handle, BOOLEAN* current_state) {
+    ETIMER* t;
+    NTSTATUS s = reference(handle, &ExTimerObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    KeCancelTimer(&t->KeTimer);
+    t->ApcAssociated = 0;
+    BOOLEAN state = t->KeTimer.Header.SignalState != 0;
+    xk_lower_irql(old);
+    if (current_state) *current_state = state;
+    xk_ob_dereference(t);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtCancelTimer);
+
+// ---- APCs and signal-and-wait -----------------------------------------------------------
+
+namespace {
+void XBOXAPI user_apc_kernel(KAPC* apc, void**, void**, void**, void**) { xk_pool_free(apc); }
+}
+
+// NtQueueApcThread(Thread, ApcRoutine, ApcContext, IoStatusBlock, Reserved):
+// a user APC calling ApcRoutine(ApcContext, IoStatusBlock, Reserved).
+extern "C" NTSTATUS XBOXAPI NtQueueApcThread(ULONG handle, void* routine, void* context, void* arg1, void* arg2) {
+    XkThread* t;
+    NTSTATUS s = reference(handle, &PsThreadObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    auto* apc = static_cast<KAPC*>(xk_pool_alloc(sizeof(KAPC), 0x20637041 /* "Apc " */));
+    if (!apc) {
+        xk_ob_dereference(t);
+        return X_STATUS_NO_MEMORY;
+    }
+    KeInitializeApc(apc, t, reinterpret_cast<void*>(user_apc_kernel), nullptr, routine, 1, context);
+    if (!KeInsertQueueApc(apc, arg1, arg2, 0)) {
+        xk_pool_free(apc);
+        s = X_STATUS_UNSUCCESSFUL;
+    }
+    xk_ob_dereference(t);
+    return s;
+}
+XK_EXPORT(NtQueueApcThread);
+
+extern "C" NTSTATUS XBOXAPI NtSignalAndWaitForSingleObjectEx(ULONG signal_handle, ULONG wait_handle, CHAR mode,
+                                                             BOOLEAN alertable, LARGE_INTEGER* timeout) {
+    void* sig;
+    void* wait;
+    NTSTATUS s = xk_ob_reference_handle(signal_handle, nullptr, &sig);
+    if (!XK_NT_SUCCESS(s)) return s;
+    s = xk_ob_reference_handle(wait_handle, nullptr, &wait);
+    if (!XK_NT_SUCCESS(s)) {
+        xk_ob_dereference(sig);
+        return s;
+    }
+    OBJECT_TYPE* type = xk_ob_header(sig)->Type;
+    // Signal, keeping the dispatcher lock into the wait.
+    if (type == &ExEventObjectType) KeSetEvent(static_cast<KEVENT*>(sig), 1, 1);
+    else if (type == &ExSemaphoreObjectType) KeReleaseSemaphore(static_cast<KSEMAPHORE*>(sig), 1, 1, 1);
+    else if (type == &ExMutantObjectType) KeReleaseMutant(static_cast<KMUTANT*>(sig), 1, 0, 1);
+    else s = X_STATUS_OBJECT_TYPE_MISMATCH;
+    if (XK_NT_SUCCESS(s)) s = KeWaitForSingleObject(wait, 6, mode, alertable, timeout);
+    xk_ob_dereference(wait);
+    xk_ob_dereference(sig);
+    return s;
+}
+XK_EXPORT(NtSignalAndWaitForSingleObjectEx);
+
+// ---- Small things ------------------------------------------------------------------------
+
+extern "C" VOID XBOXAPI DbgBreakPoint() { __asm__ volatile("int3"); }
+XK_EXPORT(DbgBreakPoint);
+
+extern "C" VOID XBOXAPI DbgBreakPointWithStatus(ULONG) { __asm__ volatile("int3"); }
+XK_EXPORT(DbgBreakPointWithStatus);
+
+extern "C" NTSTATUS XBOXAPI PsSetCreateThreadNotifyRoutine(void*) { return X_STATUS_SUCCESS; }
+XK_EXPORT(PsSetCreateThreadNotifyRoutine);
+
+// The FPU belongs to the thread already (saved on every switch).
+extern "C" NTSTATUS XBOXAPI KeSaveFloatingPointState(void*) { return X_STATUS_SUCCESS; }
+XK_EXPORT(KeSaveFloatingPointState);
+
+extern "C" NTSTATUS XBOXAPI KeRestoreFloatingPointState(void*) { return X_STATUS_SUCCESS; }
+XK_EXPORT(KeRestoreFloatingPointState);

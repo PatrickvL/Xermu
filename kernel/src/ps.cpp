@@ -1,0 +1,138 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Process structure: system threads.  Every thread on the Xbox, the
+// title's too, is a kernel thread with one stack (KernelStackSize) that
+// carries the FXSAVE area and the thread's TLS data at its top.
+#include "ob.h"
+#include "ps.h"
+
+namespace {
+
+constexpr KPRIORITY NORMAL_PRIORITY = 8;
+constexpr ULONG MIN_STACK = 0x3000;
+ULONG g_next_thread_id = 1;
+
+struct TlsTemplate {
+    ULONG raw_start, raw_size;
+} g_tls;
+
+void ps_thread_start(void* start_routine, void* start_context, void* system_routine) {
+    if (system_routine)
+        reinterpret_cast<void(XBOXAPI*)(void*, void*)>(system_routine)(start_routine, start_context);
+    else
+        reinterpret_cast<void(XBOXAPI*)(void*)>(start_routine)(start_context);
+    PsTerminateSystemThread(X_STATUS_SUCCESS);
+}
+
+}  // namespace
+
+void xk_ps_set_tls_template(ULONG raw_start, ULONG raw_size) {
+    g_tls.raw_start = raw_start;
+    g_tls.raw_size = raw_size;
+}
+
+NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size, ULONG tls_size, ULONG* thread_id,
+                          void* start_routine, void* start_context, bool suspended, void* system_routine,
+                          XkThread** out) {
+    auto* t = static_cast<XkThread*>(xk_ob_create(&PsThreadObjectType, ETHREAD_SIZE + extension_size));
+    if (!t) return X_STATUS_INSUFFICIENT_RESOURCES;
+
+    // Stack pages: the stack, then the TLS data and the FXSAVE area on top.
+    stack_size = (stack_size < MIN_STACK ? MIN_STACK : stack_size + 0xFFF) & ~0xFFFu;
+    ULONG tls = (tls_size + 15) & ~15u;
+    ULONG total = (stack_size + tls + XK_NPX_AREA + 0xFFF) & ~0xFFFu;
+    ULONG pa = xk_alloc_pages(total / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+    if (!pa) {
+        xk_ob_dereference(t);
+        return X_STATUS_NO_MEMORY;
+    }
+    ULONG base = xk_pa_to_va(pa) + total;
+    xk_init_thread(t, base - total, base, tls_size, NORMAL_PRIORITY, ps_thread_start, start_routine, start_context,
+                   system_routine);
+    t->StackAllocation = pa;
+    t->StartAddress = start_routine;
+    KeQuerySystemTime(&t->CreateTime);
+
+    // TLS: [pointer to the data][the image's TLS data][zeros].
+    if (tls_size >= 4) {
+        auto* area = static_cast<UCHAR*>(t->TlsData);
+        memset(area, 0, tls);
+        *reinterpret_cast<ULONG*>(area) = (ULONG)(area + 4);
+        ULONG raw = g_tls.raw_size < tls_size - 4 ? g_tls.raw_size : tls_size - 4;
+        if (raw) memcpy(area + 4, reinterpret_cast<const void*>(g_tls.raw_start), raw);
+    }
+
+    xk_ob_reference(t);   // the running thread's own reference, dropped by the reaper
+    t->UniqueThread = __atomic_fetch_add(&g_next_thread_id, 1, __ATOMIC_SEQ_CST);
+    if (thread_id) *thread_id = t->UniqueThread;
+    if (handle) {
+        NTSTATUS s = xk_ob_insert(t, handle);
+        if (!XK_NT_SUCCESS(s)) return s;   // the thread is not started; its stack leaks with it
+    } else {
+        xk_ob_dereference(t);   // nobody holds a handle
+    }
+    if (out) *out = t;
+
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    if (suspended) {
+        KeSuspendThread(t);
+    }
+    xk_ready_thread(t);
+    xk_lower_irql(old);
+    return X_STATUS_SUCCESS;
+}
+
+// ---- Exports ------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG* handle, ULONG extension_size, ULONG stack_size,
+                                                   ULONG tls_size, ULONG* thread_id, void* start_routine,
+                                                   void* start_context, BOOLEAN suspended, BOOLEAN /*debugger*/,
+                                                   void* system_routine) {
+    return xk_create_thread(handle, extension_size, stack_size, tls_size, thread_id, start_routine, start_context,
+                            suspended, system_routine, nullptr);
+}
+XK_EXPORT(PsCreateSystemThreadEx);
+
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThread(ULONG* handle, ULONG* thread_id, void* start_routine,
+                                                 void* start_context, BOOLEAN debugger) {
+    return PsCreateSystemThreadEx(handle, 0, 0x3000, 0, thread_id, start_routine, start_context, 0, debugger,
+                                  nullptr);
+}
+XK_EXPORT(PsCreateSystemThread);
+
+extern "C" VOID XBOXAPI PsTerminateSystemThread(NTSTATUS status) { xk_terminate_current_thread(status); }
+XK_EXPORT(PsTerminateSystemThread);
+
+struct PS_STATISTICS {
+    ULONG Length, ThreadCount, HandleCount;
+};
+
+extern "C" NTSTATUS XBOXAPI PsQueryStatistics(PS_STATISTICS* stats) {
+    if (stats->Length != sizeof(PS_STATISTICS)) return X_STATUS_INVALID_PARAMETER;
+    stats->ThreadCount = g_next_thread_id;   // an upper bound for now
+    stats->HandleCount = 0;
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(PsQueryStatistics);
+
+extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG handle, ULONG* previous) {
+    void* t;
+    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    ULONG was = KeResumeThread(static_cast<XkThread*>(t));
+    if (previous) *previous = was;
+    xk_ob_dereference(t);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtResumeThread);
+
+extern "C" NTSTATUS XBOXAPI NtSuspendThread(ULONG handle, ULONG* previous) {
+    void* t;
+    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    ULONG was = KeSuspendThread(static_cast<XkThread*>(t));
+    if (previous) *previous = was;
+    xk_ob_dereference(t);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtSuspendThread);

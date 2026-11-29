@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Kernel start-up: from KernelEntry (entry.S) to the launch XBE.
-#include "kernel.h"
+#include "ke.h"
 
 // ---- System information exports -------------------------------------------------
 
@@ -18,24 +18,10 @@ XK_EXPORT_DATA(XboxEEPROMKey);
 // never import it, so it has no ordinal.
 UCHAR XboxCERTKey[16] = {};
 
-// ---- Rtl memory helpers -----------------------------------------------------------
-
-extern "C" VOID XBOXAPI RtlZeroMemory(void* d, ULONG n) { memset(d, 0, n); }
-XK_EXPORT(RtlZeroMemory);
-extern "C" VOID XBOXAPI RtlFillMemory(void* d, ULONG n, UCHAR v) { memset(d, v, n); }
-XK_EXPORT(RtlFillMemory);
-extern "C" VOID XBOXAPI RtlMoveMemory(void* d, const void* s, ULONG n) { memmove(d, s, n); }
-XK_EXPORT(RtlMoveMemory);
-extern "C" ULONG XBOXAPI RtlCompareMemory(const void* a, const void* b, ULONG n) {
-    auto* x = static_cast<const UCHAR*>(a);
-    auto* y = static_cast<const UCHAR*>(b);
-    ULONG i = 0;
-    while (i < n && x[i] == y[i]) ++i;
-    return i;
-}
-XK_EXPORT(RtlCompareMemory);
-
 // ---- Start-up ---------------------------------------------------------------------
+
+extern "C" unsigned char xk_boot_stack[];
+void xk_start_selftest();
 
 namespace {
 
@@ -68,7 +54,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
         memcpy(XboxCERTKey, bi->cert_key, 16);
     }
 
-    xk_ki_init();
+    xk_ki_init((ULONG)xk_boot_stack, (ULONG)xk_boot_stack + 0x8000 - XK_NPX_AREA);
     xk_printf("[ki] GDT, IDT and TSS loaded\n");
 
     xk_mm_init(bi);
@@ -77,7 +63,10 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[hal] PIC vectors %02x-%02x, PIT at 1 kHz\n", XK_IRQ_VECTOR_BASE, XK_IRQ_VECTOR_BASE + 15);
     xk_pci_log_devices();
     fill_hardware_info();
+    xk_smbus_init();
+    xk_io_init();
 
+    xk_sched_init();
     xk_clock_init();
     xk_sti();
     ULONGLONG pc0 = KeQueryPerformanceCounter();
@@ -86,5 +75,12 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[ke] clock running: KeTickCount=%u, performance counter +%u over 10 ticks\n", KeTickCount,
               (ULONG)(pc1 - pc0));
 
-    xk_run_xbe(bi);
+    if (bi && (bi->flags & XK_BOOT_SELFTEST)) {
+        xk_start_selftest();
+    } else {
+        XkXbeLaunch launch;
+        if (xk_load_xbe(bi, &launch)) xk_start_xbe(launch);
+        else xk_printf("[xe] no XBE to launch (loading from the DVD drive is not implemented yet)\n");
+    }
+    xk_idle_loop();   // the boot thread becomes the idle thread
 }

@@ -1,0 +1,268 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Virtual memory for titles: reserved regions (VADs) in the user range,
+// committed page by page with fresh zeroed pages; the XBE image is one
+// region too.  NtAllocate/Free/QueryVirtualMemory and the Mm queries.
+#include "ke.h"
+
+namespace {
+
+constexpr ULONG MEM_COMMIT = 0x1000, MEM_RESERVE = 0x2000, MEM_DECOMMIT = 0x4000, MEM_RELEASE = 0x8000,
+                MEM_FREE = 0x10000, MEM_PRIVATE = 0x20000, MEM_IMAGE = 0x1000000, MEM_TOP_DOWN = 0x100000,
+                MEM_NOZERO = 0x800000;
+constexpr ULONG PAGE_NOACCESS = 0x01, PAGE_READWRITE = 0x04;
+constexpr ULONG USER_LOW = 0x00010000, USER_HIGH = 0x7FFF0000;   // exclusive
+constexpr ULONG GRANULARITY = 0x10000;
+
+struct Vad {
+    ULONG base, size, protect, type;
+};
+constexpr ULONG MAX_VADS = 1024;
+Vad g_vads[MAX_VADS];   // sorted by base
+ULONG g_vad_count;
+
+ULONG round_up(ULONG v, ULONG a) { return (v + a - 1) & ~(a - 1); }
+
+Vad* find(ULONG va) {
+    for (ULONG i = 0; i < g_vad_count; ++i)
+        if (va >= g_vads[i].base && va - g_vads[i].base < g_vads[i].size) return &g_vads[i];
+    return nullptr;
+}
+
+bool range_free(ULONG base, ULONG size) {
+    for (ULONG i = 0; i < g_vad_count; ++i)
+        if (base < g_vads[i].base + g_vads[i].size && g_vads[i].base < base + size) return false;
+    return true;
+}
+
+Vad* insert(ULONG base, ULONG size, ULONG protect, ULONG type) {
+    if (g_vad_count == MAX_VADS) return nullptr;
+    ULONG i = 0;
+    while (i < g_vad_count && g_vads[i].base < base) ++i;
+    memmove(&g_vads[i + 1], &g_vads[i], (g_vad_count - i) * sizeof(Vad));
+    g_vads[i] = {base, size, protect, type};
+    ++g_vad_count;
+    return &g_vads[i];
+}
+
+void erase(Vad* v) {
+    ULONG i = (ULONG)(v - g_vads);
+    memmove(&g_vads[i], &g_vads[i + 1], (g_vad_count - i - 1) * sizeof(Vad));
+    --g_vad_count;
+}
+
+ULONG find_free(ULONG size, bool top_down) {
+    if (top_down) {
+        for (ULONG b = (USER_HIGH - size) & ~(GRANULARITY - 1); b >= USER_LOW; b -= GRANULARITY)
+            if (range_free(b, size)) return b;
+        return 0;
+    }
+    for (ULONG b = USER_LOW; b + size <= USER_HIGH && b + size > b; b += GRANULARITY)
+        if (range_free(b, size)) return b;
+    return 0;
+}
+
+}  // namespace
+
+// The XBE image's region (xbe.cpp maps it).
+bool xk_vm_reserve_image(ULONG base, ULONG size) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    bool ok = range_free(base, round_up(size, XK_PAGE_SIZE)) &&
+              insert(base, round_up(size, XK_PAGE_SIZE), PAGE_READWRITE, MEM_IMAGE);
+    xk_lower_irql(old);
+    return ok;
+}
+
+// ---- Exports ------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG zero_bits, ULONG* region_size,
+                                                    ULONG type, ULONG protect) {
+    if (!(type & (MEM_COMMIT | MEM_RESERVE)) || (type & ~(MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN | MEM_NOZERO)) ||
+        !*region_size || zero_bits > 21)
+        return X_STATUS_INVALID_PARAMETER;
+    ULONG base = *base_address;
+    ULONG size = *region_size;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    NTSTATUS status = X_STATUS_SUCCESS;
+    Vad* v = base ? find(base) : nullptr;
+    if (type & MEM_RESERVE || !v) {
+        if (!(type & MEM_RESERVE)) {
+            status = X_STATUS_CONFLICTING_ADDRESSES;   // commit in nothing reserved
+        } else {
+            ULONG start = base & ~(GRANULARITY - 1);
+            ULONG end = round_up(base + size, XK_PAGE_SIZE);
+            size = end - start;
+            if (base) {
+                if (start < USER_LOW || end > USER_HIGH || !range_free(start, size)) status = X_STATUS_CONFLICTING_ADDRESSES;
+            } else {
+                size = round_up(*region_size, XK_PAGE_SIZE);
+                start = find_free(size, type & MEM_TOP_DOWN);
+                if (!start) status = X_STATUS_NO_MEMORY;
+            }
+            if (XK_NT_SUCCESS(status) && !(v = insert(start, size, protect, MEM_PRIVATE))) status = X_STATUS_NO_MEMORY;
+            if (XK_NT_SUCCESS(status)) {
+                base = start;
+                if (!*base_address) size = round_up(*region_size, XK_PAGE_SIZE);
+            }
+        }
+    } else {
+        ULONG start = base & ~(XK_PAGE_SIZE - 1);
+        size = round_up(base + size, XK_PAGE_SIZE) - start;
+        base = start;
+        if (base + size > v->base + v->size) status = X_STATUS_CONFLICTING_ADDRESSES;
+    }
+    if (XK_NT_SUCCESS(status) && (type & MEM_COMMIT)) {
+        if (!xk_map_user_range(base, size)) status = X_STATUS_NO_MEMORY;
+    }
+    xk_lower_irql(old);
+    if (XK_NT_SUCCESS(status)) {
+        *base_address = base;
+        *region_size = size;
+    }
+    return status;
+}
+XK_EXPORT(NtAllocateVirtualMemory);
+
+extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG* base_address, ULONG* region_size, ULONG type) {
+    if (type != MEM_DECOMMIT && type != MEM_RELEASE) return X_STATUS_INVALID_PARAMETER;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    Vad* v = find(*base_address);
+    NTSTATUS status = X_STATUS_SUCCESS;
+    if (!v || v->type == MEM_IMAGE) {
+        status = 0xC000009F;   // STATUS_FREE_VM_NOT_AT_BASE / not a region
+    } else if (type == MEM_RELEASE) {
+        if (*base_address != v->base || (*region_size && *region_size != v->size)) {
+            status = 0xC000009F;
+        } else {
+            xk_unmap_user_range(v->base, v->size);
+            *region_size = v->size;
+            erase(v);
+        }
+    } else {
+        ULONG start = *base_address & ~(XK_PAGE_SIZE - 1);
+        ULONG size = *region_size ? round_up(*base_address + *region_size, XK_PAGE_SIZE) - start
+                                  : v->base + v->size - start;
+        xk_unmap_user_range(start, size);
+        *base_address = start;
+        *region_size = size;
+    }
+    xk_lower_irql(old);
+    return status;
+}
+XK_EXPORT(NtFreeVirtualMemory);
+
+struct MEMORY_BASIC_INFORMATION {
+    ULONG BaseAddress, AllocationBase, AllocationProtect, RegionSize, State, Protect, Type;
+};
+
+extern "C" NTSTATUS XBOXAPI NtQueryVirtualMemory(ULONG address, MEMORY_BASIC_INFORMATION* info) {
+    if (address >= USER_HIGH) return X_STATUS_INVALID_PARAMETER;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    ULONG page = address & ~(XK_PAGE_SIZE - 1);
+    Vad* v = find(address);
+    if (!v) {
+        // A free range: up to the next region.
+        ULONG end = USER_HIGH;
+        for (ULONG i = 0; i < g_vad_count; ++i)
+            if (g_vads[i].base > page) {
+                end = g_vads[i].base;
+                break;
+            }
+        *info = {page, 0, 0, end - page, MEM_FREE, PAGE_NOACCESS, 0};
+    } else {
+        bool committed = xk_user_page_present(page);
+        ULONG end = page;
+        while (end < v->base + v->size && xk_user_page_present(end) == committed) end += XK_PAGE_SIZE;
+        *info = {page, v->base, v->protect, end - page, committed ? MEM_COMMIT : MEM_RESERVE,
+                 committed ? v->protect : 0, v->type};
+    }
+    xk_lower_irql(old);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtQueryVirtualMemory);
+
+extern "C" ULONG XBOXAPI MmQueryAllocationSize(ULONG base) {
+    if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size())
+        return xk_contiguous_allocation_size(base - XK_CONTIGUOUS_VA);
+    Vad* v = find(base);
+    return v ? v->size : 0;
+}
+XK_EXPORT(MmQueryAllocationSize);
+
+extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG va) {
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return PAGE_READWRITE;
+    if (va >= 0xFD000000u) return PAGE_READWRITE | 0x200;   // PAGE_NOCACHE
+    Vad* v = find(va);
+    return v && xk_user_page_present(va & ~(XK_PAGE_SIZE - 1)) ? v->protect : 0;
+}
+XK_EXPORT(MmQueryAddressProtect);
+
+// Protection is recorded; all pages stay read/write (no write protection yet).
+extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG, ULONG protect) {
+    if (Vad* v = find(base)) v->protect = protect;
+}
+XK_EXPORT(MmSetAddressProtect);
+
+extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG* base, ULONG* size, ULONG protect, ULONG* old_protect) {
+    Vad* v = find(*base);
+    if (!v) return X_STATUS_CONFLICTING_ADDRESSES;
+    if (old_protect) *old_protect = v->protect;
+    v->protect = protect;
+    (void)size;
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtProtectVirtualMemory);
+
+// Contiguous memory that survives a quick reboot: nothing to do until
+// relaunching keeps memory.
+extern "C" VOID XBOXAPI MmPersistContiguousMemory(ULONG, ULONG, BOOLEAN) {}
+XK_EXPORT(MmPersistContiguousMemory);
+
+// The NV2A's instance memory: the 64 KB at physical 0x03FE0000, below the
+// top of the first 64 MB (reserved at boot).  D3D takes its top part.
+extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG bytes, ULONG* padding) {
+    constexpr ULONG INSTANCE_END = 0x03FF0000;
+    if (padding) *padding = 0;
+    if (bytes > 0x10000) return 0;
+    return xk_pa_to_va(INSTANCE_END - bytes);
+}
+XK_EXPORT(MmClaimGpuInstanceMemory);
+
+extern "C" BOOLEAN XBOXAPI MmIsAddressValid(ULONG va) {
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return 1;
+    if (va >= 0xFD000000u) return 1;
+    return xk_user_page_present(va & ~(XK_PAGE_SIZE - 1));
+}
+XK_EXPORT(MmIsAddressValid);
+
+// System memory (kernel stacks, drivers): page-granular contiguous memory.
+extern "C" ULONG XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG /*protect*/) {
+    ULONG pa = xk_alloc_pages(round_up(bytes, XK_PAGE_SIZE) / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+    if (!pa) return 0;
+    memset(xk_pa_ptr<void>(pa), 0, round_up(bytes, XK_PAGE_SIZE));
+    return xk_pa_to_va(pa);
+}
+XK_EXPORT(MmAllocateSystemMemory);
+
+extern "C" ULONG XBOXAPI MmFreeSystemMemory(ULONG base, ULONG /*bytes*/) {
+    if (base >= XK_CONTIGUOUS_VA) xk_free_pages(base - XK_CONTIGUOUS_VA);
+    return 0;
+}
+XK_EXPORT(MmFreeSystemMemory);
+
+struct MM_STATISTICS {
+    ULONG Length, TotalPhysicalPages, AvailablePages, VirtualMemoryBytesCommitted, VirtualMemoryBytesReserved,
+        CachePagesCommitted, PoolPagesCommitted, StackPagesCommitted, ImagePagesCommitted;
+};
+
+extern "C" NTSTATUS XBOXAPI MmQueryStatistics(MM_STATISTICS* s) {
+    if (!s || s->Length != sizeof(MM_STATISTICS)) return X_STATUS_INVALID_PARAMETER;
+    ULONG length = s->Length;
+    memset(s, 0, sizeof *s);
+    s->Length = length;
+    s->TotalPhysicalPages = xk_ram_size() / XK_PAGE_SIZE;
+    s->AvailablePages = xk_free_page_count();
+    for (ULONG i = 0; i < g_vad_count; ++i) s->VirtualMemoryBytesReserved += g_vads[i].size;
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(MmQueryStatistics);

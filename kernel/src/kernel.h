@@ -11,6 +11,7 @@
 #include "exports.h"
 
 using namespace xboxkrnl::status;   // X_STATUS_*
+#define XK_NT_SUCCESS(s) ((LONG)(s) >= 0)
 
 // The C structures match the shared offsets (xboxkrnl.hpp).
 static_assert(sizeof(DISPATCHER_HEADER) == xboxkrnl::dispatcher_header::BYTES);
@@ -80,9 +81,11 @@ struct XkTrapFrame {
     ULONG vector, error;
     ULONG eip, cs, eflags;
 };
-void xk_ki_init();
-using XkIrqHandler = void (*)(XkTrapFrame*);
-void xk_set_irq_handler(ULONG irq, XkIrqHandler fn);
+void xk_ki_init(ULONG boot_stack_limit, ULONG boot_stack_base);
+void xk_dispatch_trap(XkTrapFrame* f);   // seh.cpp: CPU exceptions
+void xk_dispatch_irq(ULONG irq);         // interrupt.cpp: PIC lines
+using XkIrqHandler = void (*)();         // kernel-internal ISR (the clock)
+void xk_set_irq_handler(ULONG irq, XkIrqHandler fn, KIRQL irql);
 
 // ---- Hal: PIC, PIT (hal.cpp) -----------------------------------------------
 constexpr ULONG XK_IRQ_VECTOR_BASE = 0x30;   // as the original kernel
@@ -91,6 +94,8 @@ void xk_pic_unmask(ULONG irq);
 void xk_pic_eoi(ULONG irq);
 ULONG xk_pci_read32(ULONG bus, ULONG dev, ULONG fn, ULONG reg);
 void xk_pci_log_devices();
+void xk_smbus_init();   // smbus.cpp: reads the EEPROM
+void xk_io_init();      // io.cpp: the kernel's symbolic links
 
 // ---- Ke: clock, timers (clock.cpp) -----------------------------------------
 void xk_clock_init();
@@ -102,18 +107,23 @@ ULONG xk_ram_size();
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages);
 void xk_free_pages(ULONG pa);
 bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
+void xk_unmap_user_range(ULONG va, ULONG size); // frees the pages
+bool xk_user_page_present(ULONG va);
+ULONG xk_contiguous_allocation_size(ULONG pa);
+ULONG xk_free_page_count();
+bool xk_vm_reserve_image(ULONG base, ULONG size);   // vm.cpp
 void* xk_pool_alloc(ULONG size, ULONG tag);
 void xk_pool_free(void* p);
 
 // ---- Xe: XBE loader (xbe.cpp) ----------------------------------------------
 ULONG xk_export_address(ULONG ordinal);          // from our own export directory
-[[noreturn]] void xk_run_xbe(const XkBootInfo* bi);
+struct XkXbeLaunch {
+    ULONG entry, stack_size, tls_size;
+};
+bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch);   // false: no XBE handed over
+bool xk_start_xbe(const XkXbeLaunch& launch);                  // the title's thread
 
 // ---- Exports used internally ----------------------------------------------
 extern "C" volatile ULONG KeTickCount;
 extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter();
 
-// ---- Thread/processor block (ki.cpp) ---------------------------------------
-struct XkKthread;
-XkKthread* xk_current_thread();
-void xk_thread_set_tls(void* tls_data);

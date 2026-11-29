@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// SMBus host controller (MCPX, I/O 0xC000) and what hangs off it: the
+// EEPROM (0x54), the SMC (0x10), the video encoder.  Transactions are
+// polled; one at a time behind a mutant-free lock (raised IRQL), as they
+// are short.
+//
+// ExQueryNonVolatileSetting reads the EEPROM copy taken at boot: the user
+// section (0x60-0xBF) and the factory section (0x30-0x5F).  The game
+// region lives in the encrypted section, which needs the EEPROM key and
+// the Xc crypto routines: North America until then.
+#include "ke.h"
+
+namespace {
+
+constexpr USHORT SMB_STATUS = 0xC000, SMB_CONTROL = 0xC002, SMB_ADDRESS = 0xC004, SMB_DATA = 0xC006,
+                 SMB_COMMAND = 0xC008;
+constexpr UCHAR ST_DONE = 0x10, ST_ERRORS = 0x0F & ~0x08;   // collision, protocol, timeout... (bit 3: busy)
+constexpr UCHAR CT_BYTE = 0x02, CT_WORD = 0x03, CT_START = 0x08;
+constexpr UCHAR EEPROM_ADDRESS = 0x54;
+
+UCHAR g_eeprom[256];
+bool g_eeprom_valid;
+
+NTSTATUS transact(UCHAR address, UCHAR command, bool word, bool write, ULONG* value) {
+    ULONG flags = xk_save_flags_cli();
+    outb(SMB_STATUS, 0xFF);   // clear
+    outb(SMB_ADDRESS, (UCHAR)((address << 1) | (write ? 0 : 1)));
+    outb(SMB_COMMAND, command);
+    if (write) outw(SMB_DATA, (USHORT)*value);
+    outb(SMB_CONTROL, (UCHAR)((word ? CT_WORD : CT_BYTE) | CT_START));
+    UCHAR st = 0;
+    for (int i = 0; i < 1000000; ++i) {
+        st = inb(SMB_STATUS);
+        if (st & (ST_DONE | ST_ERRORS)) break;
+    }
+    NTSTATUS s = X_STATUS_SUCCESS;
+    if (!(st & ST_DONE) || (st & ST_ERRORS)) s = (NTSTATUS)0xC0000185;   // STATUS_IO_DEVICE_ERROR
+    else if (!write) *value = word ? inw(SMB_DATA) : inb(SMB_DATA);
+    outb(SMB_STATUS, st);
+    xk_restore_flags(flags);
+    return s;
+}
+
+ULONG rd32(ULONG off) {
+    ULONG v;
+    memcpy(&v, g_eeprom + off, 4);
+    return v;
+}
+
+}  // namespace
+
+void xk_smbus_init() {
+    g_eeprom_valid = true;
+    for (ULONG i = 0; i < 256; ++i) {
+        ULONG v = 0;
+        if (!XK_NT_SUCCESS(transact(EEPROM_ADDRESS, (UCHAR)i, false, false, &v))) {
+            g_eeprom_valid = false;
+            break;
+        }
+        g_eeprom[i] = (UCHAR)v;
+    }
+    if (g_eeprom_valid) {
+        char serial[13] = {};
+        memcpy(serial, g_eeprom + 0x34, 12);
+        xk_printf("[hal] EEPROM read: serial %s, video standard %08x, language %u\n", serial, rd32(0x58), rd32(0x90));
+    }
+    else
+        xk_printf("[hal] EEPROM not readable; defaults\n");
+}
+
+// ---- Exports ------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value) {
+    // Callers pass the 8-bit address (read bit set).
+    return transact((UCHAR)(address >> 1), command, read_word, false, value);
+}
+XK_EXPORT(HalReadSMBusValue);
+
+extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value) {
+    return transact((UCHAR)(address >> 1), command, write_word, true, &value);
+}
+XK_EXPORT(HalWriteSMBusValue);
+
+extern "C" NTSTATUS XBOXAPI HalReadSMCTrayState(ULONG* state, ULONG* count) {
+    ULONG v = 0;
+    NTSTATUS s = transact(0x10, 0x03, false, false, &v);
+    if (state) *state = v & 0x70;
+    if (count) *count = 0;
+    return s;
+}
+XK_EXPORT(HalReadSMCTrayState);
+
+extern "C" NTSTATUS XBOXAPI HalWriteSMCScratchRegister(ULONG value) {
+    return transact(0x10, 0x0E, false, true, &value);
+}
+XK_EXPORT(HalWriteSMCScratchRegister);
+
+// ExQueryNonVolatileSetting(ValueIndex, Type*, Value, ValueLength, ResultLength*)
+extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
+                                                      ULONG* result_length) {
+    constexpr ULONG REG_BINARY = 3, REG_DWORD = 4;
+    UCHAR user[0x60] = {};
+    if (g_eeprom_valid) {
+        memcpy(user, g_eeprom + 0x60, sizeof user);
+    } else {
+        user[0x30] = 1;   // English
+        user[0x5C] = 1;   // DVD region 1
+    }
+    // XC index -> offset in the user section (names and dates are 4 bytes).
+    static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
+                                         0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
+    UCHAR data[0x60] = {};
+    ULONG size = 4, t = REG_DWORD;
+    if (index < 0x13) {
+        memcpy(data, user + user_off[index], 4);
+        if (index == 1 || index == 4) t = REG_BINARY;
+    } else if (index == 0xFF) {
+        memcpy(data, user, sizeof user);
+        size = sizeof user;
+        t = REG_BINARY;
+    } else if (index == 0x100) {   // serial number
+        memcpy(data, g_eeprom_valid ? (const char*)g_eeprom + 0x34 : "000000000000", 12);
+        size = 12;
+        t = REG_BINARY;
+    } else if (index == 0x101) {   // Ethernet address
+        static const UCHAR mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+        memcpy(data, g_eeprom_valid ? g_eeprom + 0x40 : mac, 6);
+        size = 6;
+        t = REG_BINARY;
+    } else if (index == 0x102) {   // online key
+        if (g_eeprom_valid) memcpy(data, g_eeprom + 0x48, 16);
+        size = 16;
+        t = REG_BINARY;
+    } else if (index == 0x103) {   // AV region
+        ULONG v = g_eeprom_valid ? rd32(0x58) : 0x00400100;   // NTSC-M
+        memcpy(data, &v, 4);
+    } else if (index == 0x104) {   // game region (encrypted section)
+        ULONG v = 1;
+        memcpy(data, &v, 4);
+    } else {
+        return X_STATUS_INVALID_PARAMETER;
+    }
+    if (type) *type = t;
+    if (result_length) *result_length = size;
+    if (length < size) return X_STATUS_BUFFER_TOO_SMALL;
+    memcpy(value, data, size);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(ExQueryNonVolatileSetting);
+
+extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG index, ULONG type, const void* value, ULONG length) {
+    // Written to the EEPROM copy only (and its user section checksum is not
+    // recomputed yet): a reboot forgets it.
+    static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
+                                         0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
+    (void)type;
+    if (index >= 0x13 || length > 4) return X_STATUS_INVALID_PARAMETER;
+    memcpy(g_eeprom + 0x60 + user_off[index], value, length);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(ExSaveNonVolatileSetting);
