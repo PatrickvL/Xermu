@@ -133,7 +133,7 @@ int main(int argc, char** argv) {
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
 
     const char* milestones_title[] = {
-        "xboxkrnl: open Xbox kernel", "debug output on COM1", "[ki] GDT, IDT and TSS loaded", "[mm] 64 MB RAM",
+        "xboxkrnl: open Xbox kernel", "debug output on COM1", "[ki] GDT, IDT and TSS loaded", " MB RAM, ",
         "[hal] pci 0:", "[ke] clock running", "[xe] calling XBE entry point",
     };
     const char* milestones_synthetic[] = {
