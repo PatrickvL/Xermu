@@ -465,9 +465,15 @@ void test_symbolic_links() {
 
 namespace { struct SELFTEST_IOSB { NTSTATUS Status; ULONG Information; }; }
 extern "C" NTSTATUS XBOXAPI NtOpenFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES*, SELFTEST_IOSB*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtCreateFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES*, SELFTEST_IOSB*, LARGE_INTEGER*,
+                                         ULONG, ULONG, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 
-void test_fatx() {
+// Kept out of line so its sizeable frame (path buffers, I/O status blocks) is
+// not folded into selftest_main's, which shares the self-test thread's stack
+// with the deep exception-dispatch tests.
+__attribute__((noinline)) void test_fatx() {
     constexpr ACCESS_MASK GENERIC_READ_ = 0x80000000u, SYNCHRONIZE_ = 0x100000u;
     constexpr ULONG FILE_SHARE_READ_ = 1, FILE_DIRECTORY_FILE_ = 1, FILE_SYNCHRONOUS_IO_NONALERT_ = 0x20;
 
@@ -501,6 +507,42 @@ void test_fatx() {
     }
     if (fh) NtClose(fh);
     check("FATX: open and read a file on partition1", ok);
+
+    // Create a new file, write to it, then reopen and read it back.
+    constexpr ACCESS_MASK GENERIC_WRITE_ = 0x40000000u;
+    constexpr ULONG FILE_NON_DIRECTORY_FILE_ = 0x40, FILE_OVERWRITE_IF_ = 5;
+    const char* payload = "oxkrnl writes FATX!";   // 19 bytes
+    char newpath_buf[] = "\\Device\\Harddisk0\\Partition1\\new.txt";
+    ANSI_STRING np = {sizeof newpath_buf - 1, sizeof newpath_buf, newpath_buf};
+    OBJECT_ATTRIBUTES na; InitializeObjectAttributes(&na, &np, OBJ_CASE_INSENSITIVE, nullptr);
+    HANDLE nh = nullptr; SELFTEST_IOSB niosb = {};
+    s = NtCreateFile(&nh, GENERIC_WRITE_ | SYNCHRONIZE_, &na, &niosb, nullptr, 0, FILE_SHARE_READ_,
+                     FILE_OVERWRITE_IF_, FILE_NON_DIRECTORY_FILE_ | FILE_SYNCHRONOUS_IO_NONALERT_);
+    bool wok = NT_SUCCESS(s) && nh;
+    if (wok) {
+        LARGE_INTEGER off; off.QuadPart = 0;
+        SELFTEST_IOSB w = {};
+        s = NtWriteFile(nh, nullptr, nullptr, nullptr, &w, (void*)payload, 19, &off);
+        wok = NT_SUCCESS(s) && w.Information == 19;
+    }
+    if (nh) NtClose(nh);
+    // Reopen and verify.
+    if (wok) {
+        HANDLE rh2 = nullptr; SELFTEST_IOSB r2 = {};
+        s = NtOpenFile(&rh2, GENERIC_READ_ | SYNCHRONIZE_, &na, &r2, FILE_SHARE_READ_, FILE_SYNCHRONOUS_IO_NONALERT_);
+        wok = NT_SUCCESS(s) && rh2;
+        char back[32] = {};
+        if (wok) {
+            LARGE_INTEGER off; off.QuadPart = 0;
+            SELFTEST_IOSB r3 = {};
+            s = NtReadFile(rh2, nullptr, nullptr, nullptr, &r3, back, 19, &off);
+            bool match = NT_SUCCESS(s) && r3.Information == 19;
+            for (int i = 0; i < 19 && match; ++i) if (back[i] != payload[i]) match = false;
+            wok = match;
+        }
+        if (rh2) NtClose(rh2);
+    }
+    check("FATX: create, write and read back a file", wok);
 }
 
 void XBOXAPI selftest_main(void*) {
