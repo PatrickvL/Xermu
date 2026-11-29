@@ -707,6 +707,7 @@ struct XbeHeap {
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
+    uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
 
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
@@ -913,6 +914,7 @@ struct XbeHeap {
         wait_retry = sync_progress = false;
         wake_fs = 0;
         resume_handle = 0;
+        av_saved_data = 0;
         xbe_directory.clear();
         xbe_path.clear();
         relaunch = RelaunchRequest{};
@@ -1963,6 +1965,62 @@ inline uint32_t xe_unload_section(Executor& exec, uint32_t sec) {
     return 0;
 }
 
+// printf-style formatting of a guest format string and its cdecl arguments
+// (stack argument `first` onwards), for DbgPrint: %d %i %u %x %X %o %p %c
+// %s %%, with flags, width, precision and the l / h / ll / I64 sizes.
+inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
+    GuestMem mem = guest_mem(exec);
+    std::string out;
+    int argi = first;
+    auto next = [&] { return stack_arg(exec, argi++); };
+    for (uint32_t p = fmt_va; mem.ok(p, 1) && out.size() < 1024; ++p) {
+        char c = (char)*mem.ptr(p);
+        if (!c) break;
+        if (c != '%') { out += c; continue; }
+        std::string spec = "%";
+        for (++p; mem.ok(p, 1); ++p) {          // flags, width, precision
+            c = (char)*mem.ptr(p);
+            if (c == '*') { spec += std::to_string((int32_t)next()); continue; }
+            if (!strchr("-+ #0123456789.", c)) break;
+            spec += c;
+        }
+        bool wide = false;
+        while (mem.ok(p, 1) && strchr("lhIL6", (char)*mem.ptr(p))) {     // sizes
+            if (*mem.ptr(p) == 'l' && mem.ok(p + 1, 1) && *mem.ptr(p + 1) == 'l') wide = true;
+            if (*mem.ptr(p) == 'I' && mem.ok(p + 2, 2) && *mem.ptr(p + 1) == '6') { wide = true; p += 2; }
+            ++p;
+        }
+        if (!mem.ok(p, 1)) break;
+        c = (char)*mem.ptr(p);
+        char buf[512];
+        switch (c) {
+        case 'd': case 'i': case 'u': case 'x': case 'X': case 'o': {
+            uint64_t v = next();
+            if (wide) v |= (uint64_t)next() << 32;
+            const bool sign = c == 'd' || c == 'i';
+            const std::string f = spec + "ll" + c;
+            if (sign) snprintf(buf, sizeof buf, f.c_str(), wide ? (long long)v : (long long)(int32_t)v);
+            else      snprintf(buf, sizeof buf, f.c_str(), (unsigned long long)v);
+            out += buf;
+            break;
+        }
+        case 'p': snprintf(buf, sizeof buf, "%08X", next()); out += buf; break;
+        case 'c': out += (char)next(); break;
+        case 's': {
+            uint32_t sp = next();
+            std::string str = "(null)";
+            if (sp) { str.clear(); for (uint32_t q = sp; mem.ok(q, 1) && *mem.ptr(q) && str.size() < 512; ++q) str += (char)*mem.ptr(q); }
+            snprintf(buf, sizeof buf, (spec + "s").c_str(), str.c_str());
+            out += buf;
+            break;
+        }
+        case '%': out += '%'; break;
+        default: out += spec; out += c; break;
+        }
+    }
+    return out;
+}
+
 // Whether `obj` is of the object type `type` points to (one of the kernel's
 // object type exports; null: any type).
 inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
@@ -2050,7 +2108,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     switch (ordinal) {
     case ORD_AvGetSavedDataAddress:
-        exec.ctx.gp[GP_EAX] = 0; // NULL
+        // PVOID AvGetSavedDataAddress(void): what AvSetSavedDataAddress kept
+        // (the frame buffer a title leaves for the next one), NULL at boot.
+        exec.ctx.gp[GP_EAX] = heap->av_saved_data;
         return true;
 
     case ORD_AvSetDisplayMode:
@@ -2079,14 +2139,19 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_AvSetSavedDataAddress:
+        // void AvSetSavedDataAddress(PVOID)
+        heap->av_saved_data = stack_arg(exec, 0);
         stdcall_cleanup(exec, 1);
         return true;
 
-    case ORD_DbgPrint:
-        // int DbgPrint(const char* fmt, ...)
-        // We just return 0 (STATUS_SUCCESS). Can't easily parse varargs.
+    case ORD_DbgPrint: {
+        // ULONG DbgPrint(PCH Format, ...) (cdecl: the caller pops): the
+        // debug output goes to the log, formatted (%d %i %u %x %X %p %c %s,
+        // flags, width, precision, l / h / ll).
+        xlog::print(xlog::Level::info, "[dbg] %s", hle_format(exec, stack_arg(exec, 0), 1).c_str());
         exec.ctx.gp[GP_EAX] = 0;
         return true;
+    }
 
     case ORD_ExAllocatePool:
     case ORD_MmAllocateContiguousMemory: {
@@ -3168,7 +3233,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_MmDeleteKernelStack:
-        // void MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit)
+        // void MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit): frees
+        // what MmCreateKernelStack allocated (StackLimit is its bottom).
+        heap->free(stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
 

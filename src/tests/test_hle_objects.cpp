@@ -558,6 +558,28 @@ static void test_thread_priorities(Kernel& k) {
     CHECK(k.call(ORD_KeSetDisableBoostThread, {kthread, 0}) == 1);
 }
 
+static void test_saved_data_dbgprint_stacks(Kernel& k) {
+    printf("=== saved data address, DbgPrint, kernel stacks ===\n");
+    // AvSetSavedDataAddress / AvGetSavedDataAddress.
+    CHECK(k.call(ORD_AvGetSavedDataAddress, {}) == 0 && k.pops == 0);
+    k.call(ORD_AvSetSavedDataAddress, {0x03C00000u});
+    CHECK(k.pops == 1 && k.call(ORD_AvGetSavedDataAddress, {}) == 0x03C00000u);
+    // DbgPrint formats its arguments (cdecl: nothing popped).
+    const uint32_t fmt = SCRATCH + 0x780, str = SCRATCH + 0x7C0;
+    const char* f = "x=%d y=%04X s=%s %%\n";
+    memcpy(k.ram.data() + fmt, f, strlen(f) + 1);
+    memcpy(k.ram.data() + str, "ok", 3);
+    k.wr32(STACK + 4, fmt); k.wr32(STACK + 8, (uint32_t)-5); k.wr32(STACK + 12, 0xAB); k.wr32(STACK + 16, str);
+    k.exec.ctx.gp[GP_ESP] = STACK;
+    CHECK(hle_format(k.exec, fmt, 1) == "x=-5 y=00AB s=ok %\n");
+    CHECK(k.call(ORD_DbgPrint, {fmt, (uint32_t)-5, 0xAB, str}) == 0 && k.pops == 0);
+    // MmDeleteKernelStack frees what MmCreateKernelStack allocated.
+    const uint32_t top = k.call(ORD_MmCreateKernelStack, {0x4000, 0});
+    CHECK(top && k.heap.allocation_size(top - 0x4000) == 0x4000);
+    k.call(ORD_MmDeleteKernelStack, {top, top - 0x4000});
+    CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x4000) == 0);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -585,6 +607,7 @@ int main() {
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
         test_thread_priorities(k);
+        test_saved_data_dbgprint_stacks(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
