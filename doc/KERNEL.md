@@ -64,10 +64,7 @@ Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
   MS inline-asm blocks and `__declspec(naked)` available for nboxkrnl
   code).  C++20, `-ffreestanding -nostdlibinc`, no exceptions or RTTI, no
   stack probes or stack protector, `-mno-mmx -mno-sse` (titles own the
-  FPU/SSE state), and no multi-byte NOPs (`-target-feature -nopl`): a
-  Pentium III runs `0F 1F`, but Xermu's JIT raises #UD on the padding
-  form `66 2E 0F 1F 84 00 ...` clang emits (to be fixed in the CPU core,
-  then the flag can go).  No C runtime: `rt.cpp` has memcpy/memset/memmove and a
+  FPU/SSE state).  No C runtime: `rt.cpp` has memcpy/memset/memmove and a
   small printf; 64-bit division helpers (`_aulldiv` etc.) are added when
   needed.
 - **Linker:** `lld-link /base:0x80010000 /fixed /subsystem:native
@@ -225,9 +222,10 @@ POST codes instead).
   copyright notices, gains a line saying it was ported and from which
   upstream commit, and is listed in `kernel/NOTICE`.  Changes to it are
   made under its own licence (all are compatible with Xermu's GPL-3.0),
-  which keeps fixes upstreamable to nboxkrnl.  New files are
-  GPL-3.0-or-later; making new kernel files GPL-2.0-or-later instead would
-  let nboxkrnl take code back — a licensing decision left open.
+  which keeps fixes upstreamable to nboxkrnl.
+- **Licence of new files:** GPL-2.0-or-later (decided), so nboxkrnl,
+  Cxbx-Reloaded and other GPL-2.0-or-later projects can take code back.
+  Xermu around the kernel stays GPL-3.0-or-later.
 
 ## Sharing with the HLE kernel
 

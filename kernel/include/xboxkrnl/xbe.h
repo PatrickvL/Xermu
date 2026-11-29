@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // XBE (Xbox executable) image layout.  Fixed-size fields only, so the same
 // structures describe guest memory from the guest kernel and from host code.

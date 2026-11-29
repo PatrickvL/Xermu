@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Basic Xbox kernel types and the structures of the kernel interface as C
 // types (the byte offsets and constants are in xboxkrnl.hpp).  Freestanding: needs only <stdint.h>/<stddef.h>.

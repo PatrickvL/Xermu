@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // XBE loader: maps the launch image, resolves its kernel thunks against our
 // own export directory, sets up TLS for the boot thread and calls the entry

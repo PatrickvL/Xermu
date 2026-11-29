@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Hardware abstraction: the 8259A PIC pair, the 8254 PIT, PCI configuration
 // space, and returning to firmware.  Real registers only.

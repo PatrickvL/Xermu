@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Generates the export definitions of xboxkrnl.exe:
 #   DEF    module-definition file: every ordinal, NONAME

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Freestanding runtime: the memory/string functions the compiler may call,
 // and a small printf.  Built with -fno-builtin so these loops stay loops.

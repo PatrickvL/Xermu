@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // The xboxkrnl.exe export table: every ordinal, its name and its ABI.
 //

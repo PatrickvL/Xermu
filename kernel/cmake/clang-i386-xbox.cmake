@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: GPL-2.0-or-later
 #
 # Cross toolchain for the kernel: clang and lld-link, freestanding i386,
 # PE/COFF output (the format of xboxkrnl.exe).  No MSVC, no C runtime.

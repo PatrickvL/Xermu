@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Interrupt and exception entry stubs.  Each pushes an error code (0 when
 // the CPU does not) and its vector, then the common path saves the general

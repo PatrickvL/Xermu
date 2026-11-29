@@ -1,8 +1,11 @@
 Open Xbox kernel (kernel/)
 ==========================
 
-Copyright (C) Xermu contributors.  New files are licensed GPL-3.0-or-later
-(see ../LICENSE) unless their SPDX header says otherwise.
+Copyright (C) Xermu contributors.  Files written for this kernel are
+licensed GPL-2.0-or-later, unless their SPDX header says otherwise, so that
+nboxkrnl, Cxbx-Reloaded and others under GPL-2.0-or-later can take code
+back.  Xermu as a whole is GPL-3.0-or-later (see ../LICENSE); the kernel's
+files are compatible with it.
 
 Code and data taken from other projects keep their original copyright and
 SPDX headers; changes to such files are made under the file's own licence.
