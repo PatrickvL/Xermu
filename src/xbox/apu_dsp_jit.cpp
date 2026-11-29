@@ -30,6 +30,7 @@
 #include "xbox/apu_dsp.hpp"
 
 #include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -274,6 +275,9 @@ struct InsInfo {
     bool exit_capable;
     int  prod_kind;
     bool prod_has_v;
+    uint32_t ins;         // instructions it counts (REP #n + its instruction: 1 + n)
+    uint32_t tail;        // cycles of its last interpreter step (the budget check before it)
+    bool inner;           // a REP pair: an instruction boundary at pc + 1 too
 };
 
 struct Gen {
@@ -290,6 +294,8 @@ struct Gen {
     uint32_t live = kCCR;              // flags live after the instruction
     bool exit_capable = false;
     bool terminal = false;             // control flow: the block ends after it
+    uint32_t ins_count = 1, tail_cycles = 0;   // (REP pairs; tail 0: all of `cycles`)
+    bool rep_inner = false;
     // Deferred flags: flags only exits want are computed there, from the
     // values the producing instruction leaves in its stack slot.
     uint32_t stash_need = 0;           // flags of this instruction some exit wants (code pass)
@@ -320,6 +326,9 @@ struct Gen {
         exit_capable = false;
         side_exit = -1;
         terminal = false;
+        ins_count = 1;
+        tail_cycles = 0;
+        rep_inner = false;
         stash_need = 0;
         prod_kind = kProdNone;
         prod_has_v = false;
@@ -1666,9 +1675,52 @@ struct Gen {
         return true;
     }
 
+    // REP #xxx and the one-word instruction after it, as a host loop (the
+    // interpreter: two steps, the second running the instruction n times
+    // with LC counting, LC as before afterwards).  The instruction must not
+    // stop the block (a write that may leave RAM) or end it; its flags are
+    // all computed in the loop (each iteration may read the last's).
+    bool rep_loop() {
+        if (!(op & 0x80) || pc + 1 >= c.psize) return false;   // the #xxx form only
+        const uint32_t count = ((op & 0xF) << 8) | ((op >> 8) & 0xFF);
+        const uint32_t n = count ? count : 0x10000u;
+        const uint32_t rep_pc = pc, body = pword(pc + 1);
+        if ((body >> 16) == 0x06 || decode(body) == op_loop) return false;   // (no REP of a loop)
+        const x64::Mem counter = x64::mem(x64::RSP, 40);
+        x64::mov(a, x64::EAX, core(DSP_OFF(lc)));              // the interpreter's rep_saved_lc
+        x64::mov(a, core(DSP_OFF(rep_saved_lc)), x64::EAX);
+        x64::mov_imm32(a, counter, n);
+        const int top = a.label();
+        a.bind(top);
+        const uint32_t live_out = live, need_out = stash_need;
+        pc = rep_pc + 1;
+        op = body;
+        words = 1;
+        cycles = 1;
+        live = kCCR;
+        stash_need = 0;
+        const bool ok = gen();
+        const uint32_t body_cycles = cycles;
+        const bool fit = ok && words == 1 && !terminal && !exit_capable;
+        live = live_out;
+        stash_need = need_out;
+        pc = rep_pc;
+        if (!fit) return false;
+        x64::alu_dword(a, Alu::sub, counter, 1);
+        a.jcc(Cond::ne, top);
+        words = 2;
+        cycles = 2 + n * body_cycles;                         // REP: 1 + 1; then n x the instruction
+        tail_cycles = n * body_cycles;
+        ins_count = 1 + n;
+        rep_inner = true;
+        prod_kind = kProdEager;                               // (computed in the loop)
+        return true;
+    }
+
     // DO/DOR #xxx or S (a register): start the loop, go on in its body.
     bool do_loop() {
         const uint32_t kind = (op >> 4) & 3;                  // 0 DO, 1 DOR, 2 REP
+        if (kind == 2) return rep_loop();
         if (kind > 1) return false;
         const bool by_imm = op & 0x80;
         if (!by_imm && ((op >> 14) & 3) != 3) return false;   // the memory forms: interpreted
@@ -1798,7 +1850,8 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     for (uint32_t pc = start; pc < limit && n < kMaxWords;) {
         g.begin(pc);
         if (!g.gen() || pc + g.words > limit) break;
-        ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable, g.prod_kind, g.prod_has_v};
+        ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable, g.prod_kind, g.prod_has_v,
+                    g.ins_count, g.tail_cycles ? g.tail_cycles : g.cycles, g.rep_inner};
         pc += g.words;
         if (g.terminal) break;
     }
@@ -1848,9 +1901,16 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         for (uint32_t q = 0; q < k; ++q) stash_need[d[q].prod] |= d[q].flags;
     }
 
-    uint32_t cycles_before_last = 0;
-    for (uint32_t i = 0; i + 1 < n; ++i) cycles_before_last += ins[i].cycles;
-    if (cycles_before_last > 0x7FFFFFFF) return;
+    // Instructions before each entry (a REP pair counts 1 + n), and the
+    // cycles before the last interpreter step of the block.
+    uint32_t ins_before[kMaxWords + 1];
+    uint64_t total_cycles = 0;
+    ins_before[0] = 0;
+    for (uint32_t i = 0; i < n; ++i) { ins_before[i + 1] = ins_before[i] + ins[i].ins; total_cycles += ins[i].cycles; }
+    const uint32_t ntotal = ins_before[n];
+    const uint64_t cbl = total_cycles - ins[n - 1].tail;
+    if (total_cycles > 0x3FFFFFFF) return;
+    const uint32_t cycles_before_last = (uint32_t)cbl;
 
     // Pass 2: code.
     const uint8_t agu_used = g.agu_used;
@@ -1888,7 +1948,10 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     const int chain_entry = a.label(), stop = a.label();
     a.bind(chain_entry);
     uint64_t bounds = 0;
-    for (uint32_t i = 1; i < n; ++i) bounds |= 1ull << (ins[i].pc - start);
+    for (uint32_t i = 0; i < n; ++i) {
+        if (i) bounds |= 1ull << (ins[i].pc - start);
+        if (ins[i].inner) bounds |= 1ull << (ins[i].pc + 1 - start);   // (inside a REP pair)
+    }
     const uint32_t blen = ins[n - 1].pc + ins[n - 1].words - start;
     if (bounds) {
         const int no_loop = a.label();
@@ -1934,7 +1997,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     const int body = a.label();
     a.bind(body);
 
-    struct Side { int label; uint32_t pc, cycles, ins; };
+    struct Side { int label; uint32_t pc, cycles, ins, idx; };
     Side sides[kMaxWords];
     uint32_t nsides = 0;
     uint32_t cycles = 0;
@@ -1944,11 +2007,11 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         e.stash_need = stash_need[i];
         e.slot = i;
         e.blk_cycles = cycles;
-        e.blk_ins = i;
+        e.blk_ins = ins_before[i];
         e.epilogue = epilogue;
         e.chain = j.chain;
         if (ins[i].exit_capable) {
-            sides[nsides] = {a.label(), ins[i].pc, cycles, i};
+            sides[nsides] = {a.label(), ins[i].pc, cycles, ins_before[i], i};
             e.side_exit = sides[nsides++].label;
         }
         e.gen();
@@ -1961,7 +2024,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // block when it starts there and the next iteration fits the budget,
     // else through the chain table); after the last, the loop's stack entry
     // is popped (when the stack holds it: else the interpreter's turn).
-    const uint32_t last = ins[n - 1].cycles;
+    const uint32_t last = ins[n - 1].tail;           // (the last interpreter step's cycles)
     // Another iteration of this block itself: the main-path flags suffice.
     if (2ull * cycles - last < 0x7FFFFFFF) {
         const int no = a.label(), fv = a.label();
@@ -1992,7 +2055,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
         x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
         enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
-        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
+        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ntotal));
         a.jmp(body);
         a.bind(no);
     }
@@ -2028,12 +2091,12 @@ void compile(JitCache& j, Core& c, uint32_t start) {
             x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
             x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
             enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
-            enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(n));
+            enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ntotal));
             a.jmp(body);
         }
         a.bind(other);                                        // as after a jump to the start
         x64::and_(a, kT[0], int32_t(kMask24));
-        exit_seq(a, 0, cycles, n, kExitBranch, epilogue, kT[0], j.chain);
+        exit_seq(a, 0, cycles, ntotal, kExitBranch, epilogue, kT[0], j.chain);
         a.bind(last_iter);                                    // end_loop: two stack entries
         x64::cmp(a, x64::EDX, 2);
         a.jcc(Cond::b, to_cpp);
@@ -2053,15 +2116,15 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         x64::mov(a, Gen::core(DSP_OFF(sp)), x64::EAX);
         a.jmp(plain);                                         // (an enclosing loop ending here: the chain check)
         a.bind(to_cpp);
-        exit_seq(a, end, cycles, n, kExitEnd, epilogue);
+        exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue);
         a.bind(plain);
     }
-    exit_seq(a, end, cycles, n, kExitEnd, epilogue, x64::ESP, j.chain);
+    exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue, x64::ESP, j.chain);
 
     a.cur = 1;
     for (uint32_t k = 0; k < nsides; ++k) {
         a.bind(sides[k].label);
-        materialize(sides[k].ins);
+        materialize(sides[k].idx);
         exit_seq(a, sides[k].pc, sides[k].cycles, sides[k].ins, kExitSide, epilogue);
     }
     a.bind(stop);                                             // the interpreter goes on here
@@ -2086,14 +2149,19 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     }
     a.finish(j.code + at);
     j.code_used = at + size;
+    // XERMU_DSP_JIT_DUMP=<dir>: each block's code to <dir>/<start>.bin (debugging).
+    if (const char* dir = std::getenv("XERMU_DSP_JIT_DUMP")) {
+        char path[512];
+        snprintf(path, sizeof path, "%s/%04X.bin", dir, start);
+        if (FILE* f = fopen(path, "wb")) { fwrite(j.code + at, 1, size, f); fclose(f); }
+    }
 
     if (j.stats) { j.stats->compiles++; j.stats->bytes += size; }
     b.fn = reinterpret_cast<BlockFn>(j.code + at);
     j.chain[start] = j.code + at + a.lbls[chain_entry].pos;
     b.end = end;
-    b.cycles_before_last = cycles - ins[n - 1].cycles;
-    b.bounds = 0;
-    for (uint32_t i = 1; i < n; ++i) b.bounds |= 1ull << (ins[i].pc - start);
+    b.cycles_before_last = cycles_before_last;
+    b.bounds = bounds;
 }
 
 } // namespace

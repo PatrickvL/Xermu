@@ -338,6 +338,8 @@ void dump(const Core& a, const Core& b) {
 // (r0)+n0: to X: RAM, then to the idle register, so the block stops before
 // that write in its second iteration and the DSP idles after it, with the
 // flags of the first iteration's ADD.  Run for every budget.
+// Then a block ending in a REP pair (its last interpreter step: all of
+// the repeated instruction).
 int sweep_budgets(const uint32_t* prog, uint32_t len, const char* name) {
     auto init = std::make_unique<Core>(), ci = std::make_unique<Core>(), cj = std::make_unique<Core>();
     reset(*init);
@@ -379,7 +381,11 @@ int sweep_budgets() {
                                 0x200040,            // add x0,a
                                 0x000000,            // $4: nop
                                 0x000086};           // wait
-    return sweep_budgets(do_prog, 6, "DO");
+    const uint32_t rep_prog[] = {0x200040,           // add x0,a
+                                 0x0605A0,           // rep #5
+                                 0x200040,           //   add x0,a
+                                 0x000086};          // wait
+    return sweep_budgets(do_prog, 6, "DO") + sweep_budgets(rep_prog, 4, "REP");
 }
 
 int main(int argc, char** argv) {
