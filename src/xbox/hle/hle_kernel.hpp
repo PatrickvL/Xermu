@@ -789,11 +789,17 @@ struct XbeHeap {
     bool in_image_pa(uint32_t base, uint32_t size) const {
         return base < image_pa_hi && base + size > image_pa_lo;
     }
-    // What a contiguous allocation at `base` is returned as: the real
-    // kernel's 0x80000000 + PA when it lies in the image's physical pages
-    // (identity addresses there are the image), else its identity address.
+    // What a contiguous allocation at `base` is returned as.  The real kernel
+    // always hands back the cached contiguous (KSEG0) alias, 0x80000000 + PA —
+    // contiguous memory has no identity mapping on hardware.  Titles that only
+    // dereference the pointer work either way (both views alias the same RAM
+    // under unpaged_alias), but ones that round-trip it through the 0x80000000
+    // bit — nxdk's allocator tags free-list pointers with it and recovers the
+    // physical address via MmGetPhysicalAddress — hang in an endless free-list
+    // walk unless the bit is already set here.
     uint32_t contiguous_va(uint32_t base, uint32_t size) const {
-        return base && in_image_pa(base, std::max<uint32_t>(size, 1)) ? base | 0x80000000u : base;
+        (void)size;
+        return base ? base | 0x80000000u : base;
     }
 
     // Top-down, as the kernel's allocators: the highest free placement
