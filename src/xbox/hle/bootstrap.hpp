@@ -1050,8 +1050,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // --- Device interrupts: call the connected ISR while its device's
     // interrupt is pending: the NV2A (bus level 3; vblank, for D3D), the
     // APU (level 5; DirectSound's voice notifications), the USB host
-    // controllers (levels 1 and 9; XAPI's USB stack) and the AC'97
-    // controller (level 6; DirectSound's output buffer service).  The ISR runs on the
+    // controllers (levels 1 and 9; XAPI's USB stack), the AC'97
+    // controller (level 6; DirectSound's output buffer service) and the NIC
+    // (level 4; XNet's driver).  The ISR runs on the
     // current thread's stack, like a DPC, and queues its DPC for the loop
     // below.  The lines are level triggered: one that a DPC raises or
     // unmasks again is taken before the thread runs on, as on hardware,
@@ -1085,6 +1086,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         case 1: return sys.hw->usb0.irq_pending();
         case 9: return sys.hw->usb1.irq_pending();
         case 6: return sys.hw->ac97.irq_pending();
+        case 4: return sys.hw->nvnet.irq_pending();
         default: return false;
         }
     };
@@ -1092,7 +1094,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // that was not still pending when its ISR last returned (an ISR that
     // leaves its line asserted is not called again in this step).
     struct Line { uint32_t level; bool after_isr; };
-    Line lines[] = {{3, false}, {5, false}, {1, false}, {9, false}, {6, false}};
+    Line lines[] = {{3, false}, {5, false}, {1, false}, {9, false}, {6, false}, {4, false}};
     auto deliver = [&](bool first) {
         bool any = false;
         for (Line& l : lines) {
