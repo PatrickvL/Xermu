@@ -145,8 +145,33 @@ struct UserNat : NetBackend {
     // Statistics (for logs and tests).
     std::atomic<uint32_t> stat_dhcp_acks{0}, stat_dns_queries{0}, stat_udp_out{0}, stat_udp_in{0};
     std::atomic<uint32_t> stat_tcp_connects{0}, stat_tcp_retransmits{0};
+    std::atomic<uint32_t> stat_dns_answered{0}, stat_dns_failed{0};
+
+    Status status() const override {
+        Status s;
+        s.dhcp_leased = stat_dhcp_acks.load() > 0;
+        s.dns_answered = stat_dns_answered.load();
+        s.dns_failed = stat_dns_failed.load();
+        s.udp_out = stat_udp_out.load();
+        s.udp_in = stat_udp_in.load();
+        s.tcp_connects = stat_tcp_connects.load();
+        std::lock_guard<std::mutex> g(error_lock);
+        s.last_error = last_error;
+        return s;
+    }
 
 private:
+    mutable std::mutex error_lock;
+    std::string last_error;
+    void note_error(std::string e) {
+        std::lock_guard<std::mutex> g(error_lock);
+        last_error = std::move(e);
+    }
+    static std::string ip_string(uint32_t a) {
+        return std::to_string(a >> 24) + "." + std::to_string((a >> 16) & 255) + "." +
+               std::to_string((a >> 8) & 255) + "." + std::to_string(a & 255);
+    }
+
 #ifdef _WIN32
     using sock_t = SOCKET;
     static constexpr sock_t BAD_SOCK = INVALID_SOCKET;
@@ -333,6 +358,10 @@ private:
                 }
             }
             xlog::print(xlog::Level::info, "[net] DNS: %s -> %u address(es)\n", name.c_str(), unsigned(addrs.size()));
+            if (qtype == 1 && qclass == 1) {
+                if (addrs.empty()) { ++stat_dns_failed; note_error("DNS: " + name + " not found"); }
+                else ++stat_dns_answered;
+            }
             std::vector<uint8_t> r = query;
             r[2] = 0x81 | (query[2] & 0x01);                    // response, opcode 0, RD copied
             r[3] = 0x80 | (addrs.empty() && qtype == 1 ? 3 : 0);   // RA; NXDOMAIN when nothing
@@ -355,10 +384,14 @@ private:
         auto it = udp.find(sport);
         if (it == udp.end()) {
             sock_t s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            if (s == BAD_SOCK) return;
+            if (s == BAD_SOCK) { note_error("UDP: cannot open a host socket"); return; }
             sockaddr_in any = {};
             any.sin_family = AF_INET;
-            if (bind(s, reinterpret_cast<sockaddr*>(&any), sizeof any) != 0) { close_socket(s); return; }
+            if (bind(s, reinterpret_cast<sockaddr*>(&any), sizeof any) != 0) {
+                close_socket(s);
+                note_error("UDP: cannot bind a host socket");
+                return;
+            }
 #ifdef _WIN32
             u_long nb = 1;
             ioctlsocket(s, FIONBIO, &nb);
@@ -372,8 +405,9 @@ private:
         to.sin_family = AF_INET;
         to.sin_port = htons(dport);
         to.sin_addr.s_addr = htonl(dst == GATEWAY ? 0x7F000001u : dst);   // the gateway is the host
-        sendto(it->second.sock, reinterpret_cast<const char*>(data), int(n), 0,
-               reinterpret_cast<sockaddr*>(&to), sizeof to);
+        if (sendto(it->second.sock, reinterpret_cast<const char*>(data), int(n), 0,
+                   reinterpret_cast<sockaddr*>(&to), sizeof to) < 0 && !would_block())
+            note_error("UDP: send to " + ip_string(dst) + ":" + std::to_string(dport) + " failed");
         ++stat_udp_out;
     }
 
@@ -490,7 +524,11 @@ private:
                 return;
             }
             sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-            if (s == BAD_SOCK) { emit_rst(dst, dport, sport, 0, seq + 1, true); return; }
+            if (s == BAD_SOCK) {
+                note_error("TCP: cannot open a host socket");
+                emit_rst(dst, dport, sport, 0, seq + 1, true);
+                return;
+            }
             set_nonblocking(s);
             sockaddr_in to = {};
             to.sin_family = AF_INET;
@@ -498,6 +536,7 @@ private:
             to.sin_addr.s_addr = htonl(dst == GATEWAY ? 0x7F000001u : dst);
             if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to) != 0 && !would_block()) {
                 close_socket(s);
+                note_error("TCP: connecting to " + ip_string(dst) + ":" + std::to_string(dport) + " failed");
                 emit_rst(dst, dport, sport, 0, seq + 1, true);
                 return;
             }

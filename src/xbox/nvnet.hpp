@@ -33,6 +33,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <vector>
 
 namespace xbox {
@@ -138,6 +139,16 @@ static constexpr uint32_t XNET_LINK_HALF_DUPLEX = 0x10;
 struct NetBackend {
     virtual ~NetBackend() = default;
     virtual void send(const uint8_t* frame, size_t len) = 0;
+
+    // What the guest got from the network so far, for the frontend's
+    // status line (any thread).
+    struct Status {
+        bool        dhcp_leased = false;   // the guest took its address
+        uint32_t    dns_answered = 0, dns_failed = 0;
+        uint32_t    udp_out = 0, udp_in = 0, tcp_connects = 0;
+        std::string last_error;            // "" when none
+    };
+    virtual Status status() const { return {}; }
 };
 
 struct NvNetState {
