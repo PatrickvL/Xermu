@@ -141,16 +141,18 @@ address, the XBE copied 1 MB below the top of RAM, the boot information
 below it.  The run loop is the nboxkrnl one: plain `Executor::run` with
 real interrupt delivery from the emulated PIC; no HLE thunks.
 
-Why not `boot_lle_kernel` (`--kernel`): it starts at the XBE's entry and
-points the thunks at kernel code without ever running the kernel's
-initialisation, which is fine for calling functions of a real kernel image
-but is not a kernel boot.
+The frontend boots a kernel image this way with `--kernel <xboxkrnl.exe>
+<title.xbe>`, or `--xkernel <xboxkrnl.exe> [<title.xbe>]` where the title
+is optional (the kernel alone); `test_runner --xbox --kernel` does the same
+headless.  The emulator thread runs such a boot like nboxkrnl's and stops
+when the kernel halts with interrupts off.  (The earlier `--kernel` mode,
+which pointed the XBE's thunks at kernel code and started at the XBE without
+running the kernel, is gone: it could not load a kernel linked at
+0x80010000.)
 
 Today the kernel boots from `test_xkernel_boot` (headless, also the ctest
-`xkernel_boot`).  Next steps: a frontend flag `--xkernel <xboxkrnl.exe>
-<title.xbe>` once the HLE session's bootstrap refactor has landed
-(`bootstrap.hpp` is theirs meanwhile), and a BIOS image with this kernel
-inside for `--bios`, which exercises the real 2BL hand-off end to end.
+`xkernel_boot`) and from those flags.  Next step: a BIOS image with this
+kernel inside for `--bios`, which exercises the real 2BL hand-off end to end.
 
 ## Testing
 

@@ -1209,9 +1209,11 @@ int main(int argc, char** argv) {
     //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   explicit nboxkrnl mode
     //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode: the kernel
     //                                                 boots from its entry point
+    //   xermu --xkernel <xboxkrnl.exe> [<game.xbe>]  the same, the title optional
+    //                                                 (the open kernel, kernel/)
     //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab;
-    bool explicit_mode = false, cli_bios_auto = false;
+    bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     UiScreenshot shot;
     std::vector<std::string> app_held_keys;
     for (int i = 1; i < argc; ++i) {
@@ -1219,6 +1221,7 @@ int main(int argc, char** argv) {
         auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
         if (flag == "--nboxkrnl" && i + 1 < argc) { cli_nboxkrnl = value(); explicit_mode = true; }
         else if (flag == "--kernel" && i + 1 < argc) { cli_kernel = value(); explicit_mode = true; }
+        else if (flag == "--xkernel" && i + 1 < argc) { cli_kernel = value(); cli_xkernel = explicit_mode = true; }
         else if (flag == "--bios") {
             if (i + 1 < argc && argv[i + 1][0] != '-') cli_bios = value();
             else cli_bios_auto = true;
@@ -1358,9 +1361,10 @@ int main(int argc, char** argv) {
             } else if (!cli_nboxkrnl.empty() && !l.cfg.xbe_path.empty()) {
                 l.kind = Launch::Kind::Nboxkrnl;
                 l.cfg.nboxkrnl_path = cli_nboxkrnl;
-            } else if (!cli_kernel.empty() && !l.cfg.xbe_path.empty()) {
+            } else if (!cli_kernel.empty() && (cli_xkernel || !l.cfg.xbe_path.empty())) {
                 l.kind = Launch::Kind::LleKernel;
                 l.cfg.kernel_path = cli_kernel;
+                if (cli_xkernel && cli_xbe.empty()) l.cfg.xbe_path.clear();   // the kernel alone
             }
         } else if (!cli_xbe.empty()) {
             l.kind = Launch::Kind::Auto;   // nboxkrnl → BIOS → HLE, as found in data/

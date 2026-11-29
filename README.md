@@ -160,6 +160,7 @@ Other boot modes:
 ```bash
 ./build/xermu --nboxkrnl nboxkrnl.exe game.xbe   # nboxkrnl replacement kernel
 ./build/xermu --kernel xboxkrnl.exe game.xbe     # a kernel image, booted from its entry point
+./build/xermu --xkernel build/kernel/xboxkrnl.exe [game.xbe]  # the open kernel (kernel/), title optional
 ./build/xermu --bios bios.bin [--mcpx mcpx.bin]  # full boot from the reset vector
 ```
 
