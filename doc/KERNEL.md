@@ -218,6 +218,25 @@ POST codes instead).
   export table (already derived from it); self-contained algorithms (Rtl
   string/time, crypto) port as code.
 - **xemu** (GPL-2.0-or-later): register behaviour only, not kernel code.
+- **oxos** (GPL-2.0-*only*, no per-file headers): read-only reference for
+  the real-hardware drivers nboxkrnl lacks (IDE/ATAPI, NV2A and encoder
+  bring-up, PHY).  None of its code goes into `kernel/`: v2-only code would
+  pin the kernel to GPL-2.0 and block upstreaming to nboxkrnl.  Its
+  Microsoft-derived data (encoder and pad tables, certificate key) is never
+  copied either.
+- **Which source per subsystem** (doc/KERNEL_COMPARISON.md): about 75-80%
+  of the kernel can come from nboxkrnl, as-is (Ob, Ps, Rtl, Ex pool, Xc,
+  Nt) or adapted to real hardware (Ke/Ki, Mm, Hal, Io upper half, Fs, Xe,
+  Ex settings); the rest is reimplemented with xemu's registers and Cxbx-R's
+  tables as the specification (the IDE/ATAPI bottom half, Av, Phy) or is
+  ours already (Dbg).  The first phase-2 batch wrote Ke/Ki, Ps, Ob, Mm and
+  SEH from the specification (GPL-2.0-or-later like nboxkrnl, so either
+  side can take code from the other); from here on missing pieces are
+  ported from nboxkrnl first, and nboxkrnl's versions replace ours where
+  they are more complete (its timer table, Ob name space, VAD tree).
+- **Special licences inside nboxkrnl:** `xc/sha.cpp` is
+  LGPL-2.0-or-later (from Wine) and one file is BSD-2-Clause; both keep
+  their own headers when ported.
 - **Attribution:** a ported file keeps its original SPDX line and
   copyright notices, gains a line saying it was ported and from which
   upstream commit, and is listed in `kernel/NOTICE`.  Changes to it are
@@ -332,7 +351,9 @@ for 1 ms (right for 1.125 MHz); under Xermu a tick is 0.94 ms.
 ## Port plan (phase 2 on)
 
 Ordered by what XAPI's start-up and the XDK samples need.  Source of truth
-per subsystem: **port** = code taken over, **ref** = semantics/layouts.
+per subsystem: **port** = code taken over, **ref** = semantics/layouts,
+**reimplement** = written here from those specifications.  Items 1-6 are
+done (see Phase 2 status); next are 8-10, then 7.
 
 | # | Subsystem | Work | Source of truth | Milestone |
 |---|---|---|---|---|
@@ -342,14 +363,14 @@ per subsystem: **port** = code taken over, **ref** = semantics/layouts.
 | 4 | Ex/Rtl | critical sections, Rtl strings/time/compression helpers, ExQueryNonVolatileSetting, Ex*Interlocked*, RtlRaiseException | port nboxkrnl ex/rtl; ref Cxbx | samples' CRT start-up |
 | 5 | Ob | object manager, handle table, NtClose, ObReferenceObjectByHandle/Name, directories, symbolic links | port nboxkrnl ob | named objects work |
 | 6 | Hal | SMBus driver (EEPROM, SMC: tray, LED, reset for HalReturnToFirmware), HalGetInterruptVector, HalBootSMCVideoMode, HalRead/WriteSMCScratchRegister | port nboxkrnl hal; ref xemu smbus/smc | settings read, reboot works |
-| 7 | Av | AvSetDisplayMode, AvSendTVEncoderOption, AvGet/SetSavedDataAddress: NV2A CRTC/RAMDAC + encoder over SMBus | ref Cxbx Av tables, xemu nv2a/encoders, Cromwell (GPL) | CreateDevice shows its clear colour |
+| 7 | Av | AvSetDisplayMode, AvSendTVEncoderOption, AvGet/SetSavedDataAddress: NV2A CRTC/RAMDAC + encoder over SMBus | **reimplement**: Cxbx Av tables, xemu nv2a/encoders; oxos and Cromwell read-only | CreateDevice shows its clear colour |
 | 8 | Io | I/O manager: device/file objects, IRPs, IoCreateFile, Nt file APIs, completion | port nboxkrnl io core; ref Cxbx | file opens reach a driver |
-| 9 | IDE/ATAPI | ATA PIO then DMA for the HDD, ATAPI READ(10) for the DVD (Xermu needs 2048-byte ATAPI reads and an XISO-backed DVD) | ref xemu ide; nboxkrnl hdd/cdrom upper halves | sectors read from both drives |
+| 9 | IDE/ATAPI | ATA PIO then DMA for the HDD, ATAPI READ(10) for the DVD (Xermu needs 2048-byte ATAPI reads and an XISO-backed DVD) | **reimplement**: xemu ide; nboxkrnl hdd/cdrom upper halves; oxos read-only | sectors read from both drives |
 | 10 | Fs | FATX (HDD partitions), XDVDFS (DVD), raw partitions | port nboxkrnl fatx/xdvdfs parsing; ref xboxdevwiki | samples load media files |
 | 11 | Xe | XeLoadSection/XeUnloadSection reference counts, launching from the DVD (XkBootInfo's XBE becomes optional), relaunch with LaunchDataPage | port nboxkrnl xe; ref Xermu HLE relaunch notes | dashboard-free launch from DVD |
-| 12 | Xc | SHA-1, RC4, HMAC, RSA PKCS#1 verify, key exchange | port nboxkrnl xc; own code where missing | XBE signature/section checks |
+| 12 | Xc | SHA-1, RC4, HMAC, RSA PKCS#1 verify, key exchange | port nboxkrnl xc (sha.cpp keeps its LGPL header); own code where missing | XBE signature/section checks |
 | 13 | Nt | remaining Nt* objects (events, semaphores, timers, I/O completion) over Ke/Ob | port nboxkrnl nt | API coverage |
-| 14 | Phy | PhyInitialize, PhyGetLinkState over NVNet MII | ref xemu/Xermu nvnet, Cxbx | XNet link up |
+| 14 | Phy | PhyInitialize, PhyGetLinkState over NVNet MII | **reimplement**: xemu/Xermu nvnet, Cxbx; oxos read-only | XNet link up |
 | 15 | Dbg | DbgBreakPoint(WithStatus), DbgPrompt | own | - |
 
 Alongside: the frontend `--xkernel` flag; a call-trace format shared with
