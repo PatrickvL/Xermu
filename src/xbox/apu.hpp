@@ -399,6 +399,7 @@ struct ApuState {
     float vp_src[2][VP_SRC_MAX] = {};
     uint32_t    ssl_base_page = 0;
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
+    bool        method_seen[0x2000 / 4] = {};   // methods not emulated, logged once
     // HRTF entries (front end: SET_CURRENT_HRTF_ENTRY, SET_HRIR(_X)) and the
     // targets SET_VOICE_TAR_HRTF takes from them for the 3D voices (CPU
     // thread; the frame job copies the targets when hrtf_seq moves).
@@ -759,6 +760,11 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             const uint32_t pa = apu.reg(papu::VPSSLADDR) + apu.ssl_base_page * 8 +
                                 (method - SET_SSL_SEGMENT_OFFSET);
             if (pa < apu.ram_size && apu.ram_size - pa >= 4) memcpy(apu.ram + pa, &arg, 4);
+        }
+        else if (method < 0x2000 && !apu.method_seen[method / 4]) {
+            // Not emulated: said once per method (which ones titles use).
+            apu.method_seen[method / 4] = true;
+            xlog::print(xlog::Level::info, "[APU] front-end method %04X (%08X) not emulated\n", method, arg);
         }
         break;
     }

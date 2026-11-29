@@ -99,6 +99,13 @@ struct PciState {
         set_bar(0, 5, 0, pci_cfg::BAR0, 0xFED08000); // USB1 MMIO
         set_irq(0, 5, 0, 9, 1);   // IRQ 9, INTA#
 
+        // --- Bus 0, Dev 6: MCPX AC'97 audio codec interface (ACI) ---
+        // (xemu: mcpx-aci at 6.0, 10DE:01B1 rev B1, multimedia audio, the
+        // 4 KB MMIO window in BAR2)
+        set_id(0, 6, 0, 0x10DE, 0x01B1, 0x04, 0x01, 0x00, 0xB1);
+        set_bar(0, 6, 0, pci_cfg::BAR2, 0xFEC00000); // ACI MMIO
+        set_irq(0, 6, 0, 6, 1);   // IRQ 6, INTA#
+
         // --- Bus 0, Dev 7: NVNet Ethernet (MCPX; xemu has it at 0:4.0, which
         // is USB0 here; drivers find it by its fixed MMIO and IRQ) ---
         set_id(0, 7, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xB1);

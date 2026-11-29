@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbox/ac97.hpp"
+#include "xbox/pci.hpp"
 #include "xbox/apu.hpp"
 #include "xbox/apu_vp.hpp"
 #include <cmath>
@@ -448,6 +449,54 @@ static void test_vp_frames() {
     }
 }
 
+// ---- ACI inputs and PCI entry --------------------------------------------------
+
+// PCM in (stereo) and mic (mono) run as from a codec with nothing connected:
+// silence written into the guest's buffers, descriptors walked, interrupts.
+static void test_aci_inputs() {
+    AciRig r;
+    const uint32_t kList = 0x1000, kBuf0 = 0x4000, kBuf1 = 0x5000, kMicList = 0x2000, kMic = 0x6000;
+    memset(r.ram.data() + kBuf0, 0x55, 0x2000);
+    memset(r.ram.data() + kMic, 0x55, 0x100);
+    r.bd(kList, 0, kBuf0, 64, ac97::BD_IOC);             // 64 samples = 32 stereo frames
+    r.bd(kList, 1, kBuf1, 64, ac97::BD_IOC);
+    r.w32(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_BDBAR, kList);
+    r.w8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_LVI, 1);
+    r.w8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE);
+    r.bd(kMicList, 0, kMic, 16, ac97::BD_IOC);           // 16 mono samples
+    r.w32(ac97::CHANNEL_BASES[ac97::CH_MC] + ac97::CH_BDBAR, kMicList);
+    r.w8(ac97::CHANNEL_BASES[ac97::CH_MC] + ac97::CH_CR, ac97::CR_RPBM);
+    r.run_frames(40);
+    const uint8_t* b = r.ram.data();
+    bool silent = true;
+    for (uint32_t i = 0; i < 128; ++i) silent &= b[kBuf0 + i] == 0;
+    for (uint32_t i = 0; i < 32; ++i) silent &= b[kBuf1 + i] == 0;   // 8 frames into buffer 1
+    CHECK(silent && b[kBuf1 + 32] == 0x55, "PCM in: silence written, %u bytes into buffer 1", 32u);
+    CHECK(r.r8(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_CIV) == 1 &&
+          (r.r16(ac97::CHANNEL_BASES[ac97::CH_PI] + ac97::CH_SR) & ac97::SR_BCIS) && r.irq &&
+          (r.r32(ac97::GLOB_STA) & ac97::STA_CH_INT[ac97::CH_PI]),
+          "PCM in: buffer 0 done (BCIS, interrupt, Global Status bit 5), CIV 1");
+    bool mic_silent = true;
+    for (uint32_t i = 0; i < 32; ++i) mic_silent &= b[kMic + i] == 0;
+    CHECK(mic_silent && b[kMic + 32] == 0x55 && r.ac.ch[ac97::CH_MC].buffers >= 2,
+          "mic: mono silence, 16 samples a buffer (%u buffers)", r.ac.ch[ac97::CH_MC].buffers);
+    CHECK(r.sink.samples.empty(), "inputs reach no host sink");
+
+    // The ACI in PCI configuration space (xemu's: 0:6.0, 10DE:01B1).
+    auto pci = std::make_unique<PciState>();
+    pci->init_xbox_devices();
+    pci_io_write_cf8(0xCF8, 0x80000000u | (6u << 11), 4, pci.get());
+    const uint32_t id = pci_io_read_cfc(0xCFC, 4, pci.get());
+    pci_io_write_cf8(0xCF8, 0x80000000u | (6u << 11) | 0x08, 4, pci.get());
+    const uint32_t cls = pci_io_read_cfc(0xCFC, 4, pci.get());
+    pci_io_write_cf8(0xCF8, 0x80000000u | (6u << 11) | 0x18, 4, pci.get());
+    const uint32_t bar2 = pci_io_read_cfc(0xCFC, 4, pci.get());
+    pci_io_write_cf8(0xCF8, 0x80000000u | (6u << 11) | 0x3C, 4, pci.get());
+    const uint32_t irq = pci_io_read_cfc(0xCFC, 4, pci.get()) & 0xFFFF;
+    CHECK(id == 0x01B110DE && cls == 0x040100B1 && bar2 == ACI_BASE && irq == 0x0106,
+          "ACI PCI entry: id %08X class %08X BAR2 %08X irq %04X", id, cls, bar2, irq);
+}
+
 // ---- HRTF ---------------------------------------------------------------------
 
 static void test_hrtf() {
@@ -541,6 +590,7 @@ int main() {
     test_vp_frames();
     test_hrtf();
     test_aci_dma();
+    test_aci_inputs();
     printf("test_apu_vp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

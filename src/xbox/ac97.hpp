@@ -24,8 +24,10 @@
 // raise the ACI interrupt (PCI INTA#, PIC IRQ 6), reflected in Global
 // Status (PCM out bit 6, S/PDIF bit 4).  The PCM-out samples
 // go to the host audio sink (audio_sink.hpp), never back into guest timing;
-// S/PDIF data (PCM or AC3) is fetched and dropped.  PCM in and mic do not
-// run (no capture).  All of this runs on the CPU thread.
+// S/PDIF data (PCM or AC3) is fetched and dropped.  The input channels (PCM
+// in, stereo; mic, mono) run as from a codec with nothing connected: the
+// same descriptor walk, status and interrupts, writing silence into the
+// guest's buffers (no host capture).  All of this runs on the CPU thread.
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
 #include "audio_sink.hpp"
@@ -213,7 +215,8 @@ struct Ac97State {
             logged_start[c] = true;
             xlog::print(xlog::Level::info, "[ACI] %s DMA started: BDL %08X, CIV %u, LVI %u, CR %02X "
                         "(codec master %04X, PCM out %04X)\n",
-                        c == ac97::CH_PO ? "PCM out" : c == ac97::CH_SP ? "S/PDIF out" : "input",
+                        c == ac97::CH_PO ? "PCM out" : c == ac97::CH_SP ? "S/PDIF out" :
+                        c == ac97::CH_PI ? "PCM in (silent)" : "mic in (silent)",
                         bdbar(c), civ(c), lvi(c), cr(c), nam16(ac97::CODEC_MASTER_VOL),
                         nam16(ac97::CODEC_PCM_VOL));
         }
@@ -272,11 +275,13 @@ struct Ac97State {
         return (int16_t)(((int32_t)s * t.g[att]) >> 16);
     }
 
-    // One sample frame (all its channels) of channel `c`.
+    // One sample frame (all its channels) of channel `c`: read from guest
+    // memory (outputs), or silence written to it (inputs).
     void transfer_frame(uint32_t c) {
         if ((sr(c) & ac97::SR_DCH) || !(cr(c) & ac97::CR_RPBM)) return;
         if (!ch[c].bd_valid) fetch_bd(c);
-        const uint32_t nch = c == ac97::CH_PO ? po_channels() : 2;
+        const bool input = c == ac97::CH_PI || c == ac97::CH_MC;
+        const uint32_t nch = c == ac97::CH_PO ? po_channels() : c == ac97::CH_MC ? 1 : 2;
         // Descriptors with no samples are skipped.
         for (uint32_t guard = 0; picb(c) == 0 && guard < ac97::BD_ENTRIES; ++guard) advance_bd(c);
         if (picb(c) == 0) return;
@@ -291,7 +296,10 @@ struct Ac97State {
         for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) {
             int16_t s = 0;
             const uint32_t pa = ch[c].bd_addr;
-            if (ram && pa < ram_size && ram_size - pa >= 2) memcpy(&s, ram + pa, 2);
+            if (ram && pa < ram_size && ram_size - pa >= 2) {
+                if (input) memcpy(ram + pa, &s, 2);
+                else memcpy(&s, ram + pa, 2);
+            }
             ch[c].bd_addr += 2;
             ++ch[c].samples;
             set_picb(c, (uint16_t)(picb(c) - 1));
@@ -322,7 +330,9 @@ struct Ac97State {
         sample_accum += ac97::RATE;
         while (sample_accum >= DEVICE_TICKS_PER_SECOND) {
             sample_accum -= DEVICE_TICKS_PER_SECOND;
+            transfer_frame(ac97::CH_PI);
             transfer_frame(ac97::CH_PO);
+            transfer_frame(ac97::CH_MC);
             transfer_frame(ac97::CH_SP);
         }
     }
