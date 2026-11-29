@@ -160,12 +160,12 @@ bool Executor::note_data_write_fault(uint32_t pa) {
 bool Executor::self_check_ok(const Trace* t) const {
     const uint8_t* saved = check_pool_.data() + t->check_off;
     const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (t->code_pa & 0xFFF));
-    if (!in_ram(t->code_pa, first) || std::memcmp(ram + t->code_pa, saved, first) != 0)
+    if (!in_ram(t->code_pa, first) || std::memcmp(phys + t->code_pa, saved, first) != 0)
         return false;
     if (t->guest_len == first) return true;
     const uint32_t rest = t->guest_len - first;
     return t->spill_pa != ~0u && in_ram(t->spill_pa, rest) &&
-           std::memcmp(ram + t->spill_pa, saved + first, rest) == 0;
+           std::memcmp(phys + t->spill_pa, saved + first, rest) == 0;
 }
 
 void Executor::set_code_page_writable(uint32_t page, bool writable) {
@@ -254,12 +254,12 @@ void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
         t->check_off = uint32_t(check_pool_.size());
         const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (code_pa & 0xFFF));
         if (in_ram(code_pa, first))
-            check_pool_.insert(check_pool_.end(), ram + code_pa, ram + code_pa + first);
+            check_pool_.insert(check_pool_.end(), phys + code_pa, phys + code_pa + first);
         else
             check_pool_.resize(check_pool_.size() + first);
         const uint32_t rest = t->guest_len - first;
         if (rest && t->spill_pa != ~0u && in_ram(t->spill_pa, rest))
-            check_pool_.insert(check_pool_.end(), ram + t->spill_pa, ram + t->spill_pa + rest);
+            check_pool_.insert(check_pool_.end(), phys + t->spill_pa, phys + t->spill_pa + rest);
         else
             check_pool_.resize(check_pool_.size() + rest);
     }
@@ -310,7 +310,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
     uint32_t pde_pa = pdir_pa + pdi * 4;
     if (!in_ram(pde_pa, 4)) goto fault_np;
     uint32_t pde;
-    memcpy(&pde, ram + pde_pa, 4);
+    memcpy(&pde, phys + pde_pa, 4);
 
     if (!(pde & PTE_PRESENT)) goto fault_np;
 
@@ -321,7 +321,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
         if (!(pde & PTE_ACCESSED) || (is_write && !(pde & PTE_DIRTY))) {
             pde |= PTE_ACCESSED;
             if (is_write) pde |= PTE_DIRTY;
-            memcpy(ram + pde_pa, &pde, 4);
+            memcpy(phys + pde_pa, &pde, 4);
         }
         // TLB fill (also populate read TLB on write hits for future reads).
         te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
@@ -334,7 +334,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
         uint32_t pt_pa = alias_pa(ctx, (pde & GUEST_PAGE_MASK)) + pti * 4;
         if (!in_ram(pt_pa, 4)) goto fault_np;
         uint32_t pte;
-        memcpy(&pte, ram + pt_pa, 4);
+        memcpy(&pte, phys + pt_pa, 4);
 
         if (!(pte & PTE_PRESENT)) goto fault_np;
         if (is_write && !(pte & PTE_RW)) goto fault_prot;
@@ -345,12 +345,12 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
         bool need_pte_update = !(pte & PTE_ACCESSED) || (is_write && !(pte & PTE_DIRTY));
         if (need_pde_update) {
             pde |= PTE_ACCESSED;
-            memcpy(ram + pde_pa, &pde, 4);
+            memcpy(phys + pde_pa, &pde, 4);
         }
         if (need_pte_update) {
             pte |= PTE_ACCESSED;
             if (is_write) pte |= PTE_DIRTY;
-            memcpy(ram + pt_pa, &pte, 4);
+            memcpy(phys + pt_pa, &pte, 4);
         }
 
         // TLB fill.
@@ -390,7 +390,7 @@ bool Executor::read_guest_block(uint32_t va, uint32_t size, void* buf) {
 
         uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
         uint32_t chunk = (size < page_remain) ? size : page_remain;
-        memcpy(dst, ram + pa, chunk);
+        memcpy(dst, phys + pa, chunk);
         dst  += chunk;
         va   += chunk;
         size -= chunk;
@@ -418,7 +418,7 @@ bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
 
         uint32_t page_remain = GUEST_PAGE_SIZE - (pa & (GUEST_PAGE_SIZE - 1));
         uint32_t chunk = (size < page_remain) ? size : page_remain;
-        memcpy(ram + pa, src, chunk);
+        memcpy(phys + pa, src, chunk);
         src  += chunk;
         va   += chunk;
         size -= chunk;

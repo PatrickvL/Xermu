@@ -153,6 +153,9 @@ struct alignas(16) GuestContext {
     uint32_t  overlay_va   = 0;        // Executor::set_unpaged_overlay
     uint32_t  overlay_size = 0;        //   (0: no overlay)
     uint32_t  overlay_ram  = 0;
+    uint32_t  remap_va     = 0;        // Executor::set_identity_remap
+    uint32_t  remap_size   = 0;        //   (0: none)
+    uint32_t  remap_ram    = 0;
     bool      link_back_edges = false; // budgeted linking of loop back-edges
                                        // (off while the Xbox spin heuristics,
                                        // which need loops to exit, are on)
@@ -198,6 +201,11 @@ struct alignas(16) GuestContext {
     // exit path itself, so the run loop links exactly the exit taken, also
     // in a trace reached through links (Executor::link_slot_to).
     uint8_t*  exit_slot = nullptr;
+
+    // Host pointer to guest physical RAM (offset == PA): fastmem_base,
+    // unless an identity remap moves part of the window's PA-0 view
+    // (Executor::phys).  For accesses by physical address.
+    uint64_t  phys_base = 0;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

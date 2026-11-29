@@ -170,6 +170,24 @@ static bool valid_unpaged_overlay(uint32_t ram_size, uint32_t va, uint32_t size,
     return false;
 }
 
+// Whether [va, va + size) of the identity range can be remapped onto RAM at
+// ram_offset (see Executor::set_identity_remap).
+static bool valid_identity_remap(uint32_t ram_size, uint32_t va, uint32_t size, uint32_t ram_offset) {
+    constexpr uint32_t ALIGN = 0xFFFFu;  // fastmem views: 64 KB granularity
+    if (!size || (va | size | ram_offset) & ALIGN) return false;
+    if (va > ram_size || size > ram_size - va) return false;
+    if (ram_offset > ram_size || size > ram_size - ram_offset) return false;
+    return ram_offset >= va + size || va >= ram_offset + size;   // disjoint
+}
+
+bool Executor::set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset) {
+    if (!valid_identity_remap(ram_size, va, size, ram_offset)) return false;
+    identity_remap_va   = va;
+    identity_remap_size = size;
+    identity_remap_ram  = ram_offset;
+    return true;
+}
+
 bool Executor::set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offset) {
     if (!valid_unpaged_overlay(ram_size, va, size, ram_offset)) return false;
     unpaged_overlay_va   = va;
@@ -182,14 +200,23 @@ bool Executor::set_unpaged_overlay(uint32_t va, uint32_t size, uint32_t ram_offs
 // at 0x0C000000 (two 64 MB aliases of the first 64 MB) with zero-filled
 // memory between the end of RAM and the mirror.  With unpaged aliases, the
 // contiguous and write-combined views follow, the one holding the overlay
-// (if any) split around it.  Returns the range count.
+// (if any) split around it.  An identity remap splits the RAM view at PA 0
+// the same way.  Returns the range count.
 static int fastmem_layout(uint32_t ram_size, bool xbox, bool unpaged_aliases,
                           uint32_t ov_va, uint32_t ov_size, uint32_t ov_ram,
+                          uint32_t rm_va, uint32_t rm_size, uint32_t rm_ram,
                           platform::WindowRange (&out)[platform::MAX_WINDOW_RANGES]) {
     constexpr uint32_t MIRROR_BASE = 0x0C000000u;
     constexpr uint32_t MIRROR_SIZE = 0x04000000u;  // 64 MB
     int n = 0;
-    out[n++] = { 0, ram_size, 0, true };
+    if (unpaged_aliases && rm_size) {
+        if (rm_va) out[n++] = { 0, rm_va, 0, true };
+        out[n++] = { rm_va, rm_size, rm_ram, true };
+        if (rm_va + rm_size < ram_size)
+            out[n++] = { uint64_t(rm_va) + rm_size, ram_size - (rm_va + rm_size), uint64_t(rm_va) + rm_size, true };
+    } else {
+        out[n++] = { 0, ram_size, 0, true };
+    }
     if (xbox && ram_size >= MIRROR_SIZE && ram_size <= MIRROR_BASE) {
         if (ram_size < MIRROR_BASE)
             out[n++] = { ram_size, MIRROR_BASE - ram_size, 0, false };
@@ -225,11 +252,18 @@ bool Executor::init(MmioMap* mmio) {
                     unpaged_overlay_va, unpaged_overlay_size, unpaged_overlay_ram);
         unpaged_overlay_size = 0;
     }
+    if (identity_remap_size &&
+        !valid_identity_remap(ram_size, identity_remap_va, identity_remap_size, identity_remap_ram)) {
+        xlog::print(xlog::Level::error, "[mem] invalid identity remap 0x%08X+0x%X -> RAM 0x%08X: ignored\n",
+                    identity_remap_va, identity_remap_size, identity_remap_ram);
+        identity_remap_size = 0;
+    }
     live_ = true;
     if (memory_mode == MemoryMode::fastmem) {
         platform::WindowRange ranges[platform::MAX_WINDOW_RANGES];
         int count = fastmem_layout(ram_size, xbox, unpaged_aliases, unpaged_overlay_va,
-                                   unpaged_overlay_size, unpaged_overlay_ram, ranges);
+                                   unpaged_overlay_size, unpaged_overlay_ram, identity_remap_va,
+                                   identity_remap_size, identity_remap_ram, ranges);
         fastmem_window = platform::alloc_window(ram_size, ranges, count);
         if (!fastmem_window.base) {
             // Without the 4 GB window, fastmem accesses to MMIO would reach
@@ -243,6 +277,15 @@ bool Executor::init(MmioMap* mmio) {
         ram = static_cast<uint8_t*>(fastmem_window.base);
     else
         ram = static_cast<uint8_t*>(platform::alloc_ram(ram_size + RAM_TAIL_SLACK));
+    // The physical view: the window's identity range is it, unless remapped.
+    phys = ram;
+    if (fastmem_window.base && unpaged_aliases && identity_remap_size) {
+        phys = static_cast<uint8_t*>(platform::map_backing(fastmem_window));
+        if (!phys) {
+            xlog::print(xlog::Level::error, "[mem] cannot map the physical RAM view\n");
+            phys = ram;
+        }
+    }
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
@@ -280,6 +323,10 @@ bool Executor::init(MmioMap* mmio) {
     ctx.overlay_va   = unpaged_overlay_va;
     ctx.overlay_size = unpaged_aliases ? unpaged_overlay_size : 0;
     ctx.overlay_ram  = unpaged_overlay_ram;
+    ctx.remap_va     = identity_remap_va;
+    ctx.remap_size   = unpaged_aliases ? identity_remap_size : 0;
+    ctx.remap_ram    = identity_remap_ram;
+    ctx.phys_base    = (uint64_t)(uintptr_t)phys;
     // Loops are linked through budget-checked slots: a loop still returns to
     // the run loop every LINK_BUDGET iterations (or sooner, for the next
     // device tick), with EIP at its start, so the Xbox spin heuristics still
@@ -316,6 +363,8 @@ void Executor::destroy() {
     fault::detach(*this);
 
     cc.destroy();
+    if (phys && phys != ram) platform::unmap_backing(phys, ram_size);
+    phys = nullptr;
     if (fastmem_window.base)
         platform::free_window(fastmem_window);
     else if (ram)
@@ -323,7 +372,7 @@ void Executor::destroy() {
     ram = nullptr;
 }
 
-void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
+void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by physical address
     assert(pa + size <= ram_size);
     // If loading into a write-protected code page, temporarily unprotect.
     uint32_t page_start = pa & GUEST_PAGE_MASK;
@@ -332,7 +381,7 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {
         if (is_code_page(p))
             code_page_written(p);
     }
-    memcpy(ram + pa, src, size);
+    memcpy(phys + pa, src, size);
 }
 
 // An entry matches only an EIP whose low bits equal its index; these never do.
@@ -553,7 +602,7 @@ void Executor::log_executed_insn() {
         const uint32_t va = ctx.eip + len;
         const uint32_t pa = paging_enabled() ? translate_va(va, false) : unpaged_alias(ctx, va);
         if (pa == ~0u) break;
-        if (pa < ram_size)  bytes[len] = ram[pa];
+        if (pa < ram_size)  bytes[len] = phys[pa];
         else if (ctx.mmio)  bytes[len] = uint8_t(ctx.mmio->read(pa, 1));
         else break;
     }
@@ -635,7 +684,7 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
             uint32_t pde_pa = (ctx.cr3 & 0xFFFFF000u) + pdi * 4;
             uint32_t pde = 0;
             if (in_ram(pde_pa, 4))
-                memcpy(&pde, ram + pde_pa, 4);
+                memcpy(&pde, phys + pde_pa, 4);
             xlog::print(xlog::Level::error, "[exec] IDT descriptor VA %08X page fault (vector=%u CR2=%08X CR3=%08X PDE[%03X]=%08X)\n",
                     desc_addr, vector, ctx.cr2, ctx.cr3, pdi, pde);
             ctx.halted = true;
@@ -651,17 +700,17 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
     // Parse gate descriptor.
     uint16_t offset_lo, selector, offset_hi;
     uint8_t  type_attr;
-    memcpy(&offset_lo, ram + desc_pa + 0, 2);
-    memcpy(&selector,  ram + desc_pa + 2, 2);
-    memcpy(&type_attr, ram + desc_pa + 5, 1);
-    memcpy(&offset_hi, ram + desc_pa + 6, 2);
+    memcpy(&offset_lo, phys + desc_pa + 0, 2);
+    memcpy(&selector,  phys + desc_pa + 2, 2);
+    memcpy(&type_attr, phys + desc_pa + 5, 1);
+    memcpy(&offset_hi, phys + desc_pa + 6, 2);
 
     if (!(type_attr & 0x80)) {
         xlog::print(xlog::Level::error, "[exec] IDT vector %u not present (type_attr=0x%02X desc_pa=0x%08X return_eip=0x%08X current_eip=0x%08X)\n",
                 vector, type_attr, desc_pa, return_eip, ctx.eip);
         // Dump 8 bytes of the IDT entry
         uint8_t idt_bytes[8];
-        memcpy(idt_bytes, ram + desc_pa, 8);
+        memcpy(idt_bytes, phys + desc_pa, 8);
         xlog::print(xlog::Level::error, "[exec] IDT[%u] bytes: %02X %02X %02X %02X %02X %02X %02X %02X\n",
                 vector, idt_bytes[0], idt_bytes[1], idt_bytes[2], idt_bytes[3],
                 idt_bytes[4], idt_bytes[5], idt_bytes[6], idt_bytes[7]);
@@ -691,12 +740,12 @@ void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
 
     auto push32 = [&](uint32_t val) {
         esp -= 4;
-        uint32_t pa = esp;
+        uint32_t pa = unpaged_alias(ctx, esp);
         if (paging_enabled()) {
             pa = translate_va(esp, true);
             if (pa == ~0u) return; // page fault during push
         }
-        if (pa < ram_size) memcpy(ram + pa, &val, 4);
+        if (pa < ram_size) memcpy(phys + pa, &val, 4);
     };
 
     push32(saved_eflags);
@@ -1010,7 +1059,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
             if (code_pa < ram_size) {
                 // Code is in RAM — read directly.
-                code_ptr = ram + code_pa;
+                code_ptr = phys + code_pa;
                 if (!paging_enabled()) {
                     code_len = ram_size - code_pa;
                 } else {
@@ -1018,12 +1067,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     if (page_remain >= 15) {
                         code_len = page_remain;
                     } else {
-                        memcpy(rom_buf, ram + code_pa, page_remain);
+                        memcpy(rom_buf, phys + code_pa, page_remain);
                         uint32_t next_va = (eip | 0xFFF) + 1;
                         uint32_t next_pa = translate_va(next_va, false);
                         if (next_pa != ~0u && next_pa < ram_size) {
                             uint32_t extra = 15 - page_remain;
-                            memcpy(rom_buf + page_remain, ram + next_pa, extra);
+                            memcpy(rom_buf + page_remain, phys + next_pa, extra);
                             code_ptr = rom_buf;
                             code_len = page_remain + extra;
                         } else {
@@ -1077,7 +1126,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         build_fail_count++;
                         xlog::print(xlog::Level::error, "[exec] build failed at EIP=%08X (PA=%08X) bytes:", eip, code_pa);
                         for (uint32_t i = 0; i < 16 && code_pa + i < ram_size; i++)
-                            xlog::print(xlog::Level::debug, " %02X", ram[code_pa + i]);
+                            xlog::print(xlog::Level::debug, " %02X", phys[code_pa + i]);
                         xlog::print(xlog::Level::debug, "\n");
                     }
                     break;
@@ -1097,7 +1146,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (xbox && hle_handler && t->countdown == 0 && t->links_to_self()) {
             int8_t disp = 0;
             t->countdown = in_ram(code_pa, t->guest_len) &&
-                           stack_countdown(ram + code_pa, t->guest_len, disp) ? 2 : 1;
+                           stack_countdown(phys + code_pa, t->guest_len, disp) ? 2 : 1;
             t->countdown_disp = disp;
         }
 
@@ -1197,7 +1246,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         (unsigned long long)steps, ctx.eip);
                 if (sample_pa != ~0u && in_ram(sample_pa, 16)) {
                     for (int i = 0; i < 16; ++i)
-                        xlog::print(xlog::Level::debug, " %02X", ram[sample_pa + i]);
+                        xlog::print(xlog::Level::debug, " %02X", phys[sample_pa + i]);
                 }
                 xlog::print(xlog::Level::debug, "\n");
             }
@@ -1244,7 +1293,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     // it is valid); this runs at every evaluation of a loop.
                     if (!t->mem_use_known) {
                         const MemoryUse u = in_ram(code_pa, t->guest_len)
-                                                ? code_memory_use(ram + code_pa, t->guest_len)
+                                                ? code_memory_use(phys + code_pa, t->guest_len)
                                                 : MemoryUse{ true, true };
                         t->mem_reads = u.reads;
                         t->mem_writes = u.writes;
@@ -1256,20 +1305,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     if (!stores && in_ram(code_pa, 32)) {
                         // Pass 1: look for CMP r32, imm or DEC [mem] patterns
                         for (uint32_t off = 0; off < body_end && !handled; ++off) {
-                            uint8_t b = ram[code_pa + off];
+                            uint8_t b = phys[code_pa + off];
                             // CMP EAX, imm32 (opcode 3D)
                             if (b == 0x3D && off + 5 <= body_end && counter_only && only(GP_EAX)) {
                                 uint32_t imm;
-                                memcpy(&imm, ram + code_pa + off + 1, 4);
+                                memcpy(&imm, phys + code_pa + off + 1, 4);
                                 ctx.gp[GP_EAX] = imm;
                                 handled = true;
                             }
                             // 81 F8..FF = CMP r32, imm32 (/7 = CMP in ModR/M)
                             else if (b == 0x81 && off + 6 <= body_end && counter_only) {
-                                uint8_t modrm = ram[code_pa + off + 1];
+                                uint8_t modrm = phys[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) { // /7 reg-direct
                                     uint32_t imm;
-                                    memcpy(&imm, ram + code_pa + off + 2, 4);
+                                    memcpy(&imm, phys + code_pa + off + 2, 4);
                                     unsigned reg = modrm & 7;
                                     ctx.gp[reg] = imm;
                                     handled = true;
@@ -1277,9 +1326,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             }
                             // 83 F8..FF = CMP r32, imm8
                             else if (b == 0x83 && off + 3 <= body_end && counter_only) {
-                                uint8_t modrm = ram[code_pa + off + 1];
+                                uint8_t modrm = phys[code_pa + off + 1];
                                 if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) {
-                                    uint32_t imm = (uint32_t)(int32_t)(int8_t)ram[code_pa + off + 2];
+                                    uint32_t imm = (uint32_t)(int32_t)(int8_t)phys[code_pa + off + 2];
                                     unsigned reg = modrm & 7;
                                     ctx.gp[reg] = imm;
                                     handled = true;
@@ -1294,9 +1343,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                 }
                             }
                             // FF /1 = DEC [EBP+disp8]  (FF 4D xx)
-                            else if (b == 0xFF && off + 3 <= body_end && ram[code_pa + off + 1] == 0x4D &&
+                            else if (b == 0xFF && off + 3 <= body_end && phys[code_pa + off + 1] == 0x4D &&
                                      changed == 0) {
-                                int8_t disp = (int8_t)ram[code_pa + off + 2];
+                                int8_t disp = (int8_t)phys[code_pa + off + 2];
                                 uint32_t addr = ctx.gp[GP_EBP] + (int32_t)disp;
                                 if (in_ram(addr, 4)) {
                                     uint32_t one = 1;

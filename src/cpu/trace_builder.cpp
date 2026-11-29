@@ -245,6 +245,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.indirect_exit   = ctx->link_back_edges ? ctx->indirect_exit : nullptr;
     e.trace_eip    = guest_eip;
     e.ram_size     = ctx->ram_size;
+    e.remap_va     = ctx->remap_va;
+    e.remap_size   = ctx->remap_size;
     const uint8_t* pc        = code;
     uint32_t       emit_off  = 0;  // offset into code buffer
     uint32_t       guest_pc  = guest_eip;

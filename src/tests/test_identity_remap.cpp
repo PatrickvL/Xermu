@@ -1,0 +1,55 @@
+// Executor::set_identity_remap remaps part of the unpaged identity range
+// onto other RAM, as the Xbox kernel's page tables do for the XBE image: the
+// image's virtual addresses reach the remapped RAM, while the physical RAM
+// at those addresses stays reachable through the contiguous (0x80000000)
+// view and, for devices, through Executor::phys.  One content per physical
+// address, in both memory modes.
+
+#include "executor.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+
+static uint32_t rd32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
+
+int main() {
+    constexpr uint32_t REMAP_VA = 0x00010000u, REMAP_SIZE = 0x00020000u, REMAP_RAM = 0x01000000u;
+    int failures = 0;
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
+        const char* name = mode == MemoryMode::fastmem ? "fastmem" : "handlers";
+        auto exec = std::make_unique<Executor>();
+        exec->xbox = true;
+        exec->unpaged_aliases = true;
+        exec->memory_mode = mode;
+        bool ok = !exec->set_identity_remap(REMAP_VA + 0x1000, REMAP_SIZE, REMAP_RAM) &&      // unaligned
+                  !exec->set_identity_remap(REMAP_VA, REMAP_SIZE, REMAP_VA + 0x10000) &&      // overlapping
+                  exec->set_identity_remap(REMAP_VA, REMAP_SIZE, REMAP_RAM);
+        if (!exec->init()) { std::printf("init failed\n"); return 1; }
+        const uint8_t code[] = {
+            0xC7, 0x05, 0x00, 0x00, 0x01, 0x00, 0x11, 0x11, 0x11, 0x11,  // mov dword [0x00010000], 0x11111111 (image VA)
+            0xC7, 0x05, 0x04, 0x00, 0x01, 0x80, 0x22, 0x22, 0x22, 0x22,  // mov dword [0x80010004], 0x22222222 (PA view)
+            0xA1, 0x00, 0x00, 0x01, 0x00,                                // mov eax, [0x00010000]
+            0x8B, 0x1D, 0x04, 0x00, 0x01, 0x80,                          // mov ebx, [0x80010004]
+            0x8B, 0x0D, 0x00, 0x00, 0x00, 0x81,                          // mov ecx, [0x81000000] (the remapped RAM's own PA)
+            0x8B, 0x15, 0x04, 0x00, 0x01, 0x00,                          // mov edx, [0x00010004] (image VA: not the PA write)
+            0xF4,                                                        // hlt
+        };
+        exec->load_guest(0x1000, code, sizeof code);
+        exec->ctx.gp[GP_ESP] = 0x80000;
+        exec->run(0x1000, 1000);
+        ok &= exec->ctx.gp[GP_EAX] == 0x11111111u && exec->ctx.gp[GP_EBX] == 0x22222222u &&
+              exec->ctx.gp[GP_ECX] == 0x11111111u && exec->ctx.gp[GP_EDX] == 0;
+        // Devices (physical view): the PA write at 0x10004, the image's at the remapped RAM.
+        ok &= rd32(exec->phys + REMAP_VA + 4) == 0x22222222u && rd32(exec->phys + REMAP_VA) == 0 &&
+              rd32(exec->phys + REMAP_RAM) == 0x11111111u && rd32(exec->phys + REMAP_RAM + 4) == 0;
+        // The translation the HLE and the JIT helpers use.
+        ok &= unpaged_alias(exec->ctx, REMAP_VA + 8) == REMAP_RAM + 8 &&
+              unpaged_alias(exec->ctx, 0x80000000u + REMAP_VA + 8) == REMAP_VA + 8 &&
+              unpaged_alias(exec->ctx, REMAP_VA + REMAP_SIZE) == REMAP_VA + REMAP_SIZE;
+        std::printf("  %-9s %s eax=%08X ebx=%08X ecx=%08X edx=%08X phys[va]=%08X phys[va+4]=%08X phys[X]=%08X\n", name, ok ? "ok" : "FAIL", exec->ctx.gp[GP_EAX], exec->ctx.gp[GP_EBX], exec->ctx.gp[GP_ECX], exec->ctx.gp[GP_EDX], rd32(exec->phys + REMAP_VA), rd32(exec->phys + REMAP_VA + 4), rd32(exec->phys + REMAP_RAM));
+        if (!ok) ++failures;
+        exec->destroy();
+    }
+    return failures ? 1 : 0;
+}

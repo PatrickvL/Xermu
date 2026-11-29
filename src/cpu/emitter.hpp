@@ -24,6 +24,8 @@ struct Emitter {
     bool     park_flags     = true;
     uint32_t trace_eip    = 0;     // guest EIP of the trace being built
     uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
+    uint32_t remap_va     = 0;     // identity remap (GuestContext::remap_*):
+    uint32_t remap_size   = 0;     //   not plain RAM for the inline check
     // Paged store that may straddle pages: the split path's jump to its own
     // copy of the instruction (patched by emit_guest_access_done), and where
     // the instruction's code starts.
@@ -981,9 +983,21 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
         // JA slow when pa + size > ram (unsigned)
         x64::cmp(e, x64::R14d, int32_t(e.ram_size - a.size));
         uint8_t* slow = emit_jcc32(e, 0x7);   // JA
+        // An access touching the identity remap goes through mem_resolve
+        // (unpaged_alias): R14 - start < len, with LEA keeping the flags.
+        uint8_t* slow_remap = nullptr;
+        if (e.remap_size) {
+            const uint32_t start = e.remap_va > a.size - 1 ? e.remap_va - (a.size - 1) : 0;
+            const uint32_t len = e.remap_size + (e.remap_va - start);
+            x64::lea(e, x64::R14d, x64::mem(x64::R14, -int32_t(start)));
+            x64::cmp(e, x64::R14d, int32_t(len));
+            x64::lea(e, x64::R14d, x64::mem(x64::R14, int32_t(start)));
+            slow_remap = emit_jcc32(e, 0x2);   // JB
+        }
         emit_unpark_flags(e);
         done = emit_jmp32(e);
         emit_patch_rel32(e, slow);
+        if (slow_remap) emit_patch_rel32(e, slow_remap);
         emit_unpark_flags(e);
     }
     emit_save_flags(e);

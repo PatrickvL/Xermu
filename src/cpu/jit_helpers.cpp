@@ -31,7 +31,7 @@ void mmio_dispatch_read(GuestContext* ctx, uint32_t pa,
         // Direct RAM access (site was patched on prior MMIO fault for this EIP,
         // but this execution's PA happens to land in RAM).
         val = 0;
-        memcpy(&val, reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, size_bytes);
+        memcpy(&val, reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, size_bytes);
     } else if (ctx->mmio) {
         val = ctx->mmio->read(pa, size_bytes);
     } else {
@@ -65,7 +65,7 @@ void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
                          uint32_t src_gp_idx, uint32_t size_bytes) {
     if (pa < ctx->ram_size) {
         uint32_t val = ctx->gp[src_gp_idx];
-        memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, &val, size_bytes);
+        memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &val, size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, ctx->gp[src_gp_idx], size_bytes);
     }
@@ -74,7 +74,7 @@ void mmio_dispatch_write(GuestContext* ctx, uint32_t pa,
 void mmio_dispatch_write_imm(GuestContext* ctx, uint32_t pa,
                              uint32_t value, uint32_t size_bytes) {
     if (pa < ctx->ram_size) {
-        memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, &value, size_bytes);
+        memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, &value, size_bytes);
     } else if (ctx->mmio) {
         ctx->mmio->write(pa, value, size_bytes);
     }
@@ -110,7 +110,7 @@ static void mmio_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, ui
 static void phys_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t size) {
     pa = unpaged_alias(*ctx, pa);
     if (in_ram(*ctx, pa, size))
-        memcpy(dst, reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, size);
+        memcpy(dst, reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, size);
     else
         mmio_copy_in(ctx, pa, dst, size);
 }
@@ -118,7 +118,7 @@ static void phys_copy_in(GuestContext* ctx, uint32_t pa, uint8_t* dst, uint32_t 
 static void phys_copy_out(GuestContext* ctx, uint32_t pa, const uint8_t* src, uint32_t size) {
     pa = unpaged_alias(*ctx, pa);
     if (in_ram(*ctx, pa, size))
-        memcpy(reinterpret_cast<uint8_t*>(ctx->fastmem_base) + pa, src, size);
+        memcpy(reinterpret_cast<uint8_t*>(ctx->phys_base) + pa, src, size);
     else
         mmio_copy_out(ctx, pa, src, size);
 }
@@ -185,7 +185,7 @@ uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
 // VA→PA page-table walk called from JIT code when paging is enabled.
 // Returns PA on success, ~0u on fault (CR2 set to faulting VA).
 uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
-    auto* ram = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
+    auto* ram = reinterpret_cast<uint8_t*>(ctx->phys_base);
     uint32_t ram_size = ctx->ram_size;
     uint32_t cr3 = ctx->cr3;
     SoftTlb* tlb = ctx->soft_tlb;
@@ -496,7 +496,7 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
         if (!overlap) return 0;
         *overlap = true;
     }
-    auto* ram = reinterpret_cast<uint8_t*>(ctx->fastmem_base);
+    auto* ram = reinterpret_cast<uint8_t*>(ctx->phys_base);
     *dst_p = ram + dpa;
     if (has_src) *src_p = ram + spa;
     return n;

@@ -138,6 +138,8 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
     if (!t) return nullptr;
     Emitter e(t, CAP);
     e.ram_size       = exec.ctx.ram_size;
+    e.remap_va       = exec.ctx.remap_va;
+    e.remap_size     = exec.ctx.remap_size;
     e.park_flags     = true;   // the guest flags may be live: keep them
     e.flags_live_out = true;
     emit_resolve_r14(e, a);

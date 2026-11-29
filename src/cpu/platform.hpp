@@ -96,7 +96,7 @@ inline void free_ram(void* p, size_t size) {
 // ---------------------------------------------------------------------------
 
 static constexpr uint64_t WINDOW_SIZE = 0x100000000ULL;  // 4 GB
-static constexpr int      MAX_WINDOW_RANGES = 10;
+static constexpr int      MAX_WINDOW_RANGES = 12;
 
 struct WindowRange {
     uint64_t offset;          // within the window; 64 KB aligned
@@ -373,6 +373,29 @@ inline AliasedWindow alloc_window(size_t backing_size, const WindowRange* ranges
     if (w.base)
         xlog::print(xlog::Level::info, "[mem] 4GB window allocated at %p\n", w.base);
     return w;
+}
+
+// A second host view of a window's whole backing object (offset == backing
+// offset), outside the window; nullptr on failure.  Release with
+// unmap_backing().
+inline void* map_backing(const AliasedWindow& w) {
+    if (!w.base) return nullptr;
+#ifdef _WIN32
+    return MapViewOfFile(w.section, FILE_MAP_ALL_ACCESS, 0, 0, w.backing_size);
+#else
+    void* p = mmap(nullptr, w.backing_size, PROT_READ | PROT_WRITE, MAP_SHARED, w.memfd, 0);
+    return p == MAP_FAILED ? nullptr : p;
+#endif
+}
+
+inline void unmap_backing(void* p, size_t size) {
+    if (!p) return;
+#ifdef _WIN32
+    (void)size;
+    UnmapViewOfFile(p);
+#else
+    munmap(p, size);
+#endif
 }
 
 inline void free_window(AliasedWindow& w) {

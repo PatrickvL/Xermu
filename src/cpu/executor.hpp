@@ -56,8 +56,12 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
 // ctx.unpaged_aliases those physical addresses alias RAM too.
 // Part of those views may be overlaid onto other RAM
 // (Executor::set_unpaged_overlay): the overlay wins.
+// The identity range may have a part remapped onto other RAM
+// (Executor::set_identity_remap): the Xbox kernel pages the XBE image, so
+// the image's virtual addresses are not its physical ones.
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
     if (!ctx.unpaged_aliases) return pa;
+    if (pa - ctx.remap_va < ctx.remap_size) return pa - ctx.remap_va + ctx.remap_ram;
     if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
@@ -154,7 +158,14 @@ struct Executor {
     InsnTrace insn_trace() const { return insn_trace_; }
 
     GuestContext   ctx {};
-    uint8_t*       ram  = nullptr;   // guest physical RAM [0 .. ram_size)
+    // Guest memory as the CPU addresses it with paging off: in fastmem mode
+    // the 4 GB window (RAM, its aliases and remaps at their guest
+    // addresses); in handlers mode plain RAM, indexed by unpaged_alias().
+    uint8_t*       ram  = nullptr;
+    // Guest physical RAM [0 .. ram_size), offset == physical address, for
+    // devices (DMA) and anything else that works with physical addresses.
+    // The same as ram unless an identity remap is set in fastmem mode.
+    uint8_t*       phys = nullptr;
     platform::AliasedWindow fastmem_window;  // 4 GB fastmem window (RAM + aliases)
 
     bool in_ram(uint32_t pa, uint32_t size) const { return ::in_ram(ctx, pa, size); }
@@ -263,6 +274,17 @@ struct Executor {
     uint32_t unpaged_overlay_va   = 0;
     uint32_t unpaged_overlay_size = 0;   // 0: none
     uint32_t unpaged_overlay_ram  = 0;
+    // Remap [va, va + size) of the unpaged identity range onto RAM at
+    // ram_offset (64 KB aligned, inside RAM, not overlapping each other):
+    // what the Xbox kernel's page tables do for the XBE image, whose pages
+    // are not at the physical addresses equal to its virtual ones.  The
+    // physical RAM at [va, va + size) stays reachable through the 0x80000000
+    // / 0xF0000000 views and through phys (devices).  Call before init();
+    // needs unpaged_aliases.  False if invalid.
+    bool set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset);
+    uint32_t identity_remap_va   = 0;
+    uint32_t identity_remap_size = 0;    // 0: none
+    uint32_t identity_remap_ram  = 0;
 
     // Host hooks: when execution reaches a hooked address at a trace
     // boundary, on_hook runs instead of the guest code there; it updates the
