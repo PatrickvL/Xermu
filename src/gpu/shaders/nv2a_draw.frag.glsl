@@ -235,6 +235,8 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(v & 0xFFu, v >> 8, v & 0xFFu, v >> 8) / 255.0;
     case 0x29u:                                                // R8B8: R high, B low
         return vec4(v >> 8, v & 0xFFu, v & 0xFFu, v >> 8) / 255.0;
+    case 0x33u: case 0x36u:                                    // HILO16 (V16U16): HI high word, LO low
+        return vec4(float(v >> 16) / 65535.0, float(v & 0xFFFFu) / 65535.0, 1.0, 1.0);
     case 0x32u: case 0x35u:                                    // Y16
         return vec4(255u, v >> 8, v & 0xFFu, 255u) / 255.0;
     case 0x2Au: case 0x2Bu: case 0x2Eu: case 0x2Fu:            // depth X8_Y24
@@ -278,6 +280,15 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(pass ? 1.0 : 0.0);
     }
     uint sm = g_tex.signed_mask;
+    if (g_tex.cf == 0x33u || g_tex.cf == 0x36u) {
+        // HILO16: two's complement 16-bit HI (R) / LO (G) when signed.
+        uvec2 x = uvec2(round(c.rg * 65535.0));
+        vec2 sv = vec2(ivec2(x) - ivec2(greaterThanEqual(x, uvec2(32768u))) * 65536);
+        vec2 sn = max(sv / 32767.0, vec2(-1.0));
+        if ((sm & 2u) != 0u) c.r = sn.x;
+        if ((sm & 4u) != 0u) c.g = sn.y;
+        return c;
+    }
     if (sm != 0u && g_tex.cf == 0x27u) {
         // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
         uvec3 x = uvec3(round(c.rgb * 255.0)) >> uvec3(2u, 3u, 3u);
@@ -452,9 +463,12 @@ float g_depth_value = 0.0;
 
 // SET_DOT_RGBMAPPING: 0 = zero to one, 1 = -1..1 (D3D, excess 128),
 // 2 = -1..1 (GL, two's complement), 3 = -1..1 (two's complement / 127);
-// the HILO modes (4-7) take the channels as they are.
+// the HILO modes take (HI, LO) as the texture gave them (signed per its
+// filter): 4 = (HI, LO, 1), 5-7 = hemisphere, (HI, LO, sqrt(1 - HI² - LO²)).
 vec3 dot_map(uint m, vec4 c) {
-    if (m == 0u || m >= 4u) return c.rgb;
+    if (m == 4u) return vec3(c.rg, 1.0);
+    if (m >= 5u) return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
+    if (m == 0u) return c.rgb;
     vec3 x = round(c.rgb * 255.0);
     if (m == 1u) return (x - 128.0) / 127.0;
     vec3 sx = mix(x, x - 256.0, greaterThanEqual(x, vec3(128.0)));
