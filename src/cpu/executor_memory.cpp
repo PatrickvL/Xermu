@@ -227,7 +227,7 @@ bool Executor::watched_page_written(uint32_t pa) {
     return true;
 }
 
-void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
+bool Executor::register_trace_code(Trace* t, uint32_t code_pa, const uint8_t* bytes) {
     t->code_pa    = code_pa;
     t->spill_pa   = ~0u;
     t->self_check = is_self_check_page(code_pa);
@@ -249,20 +249,23 @@ void Executor::register_trace_code(Trace* t, uint32_t code_pa) {
             add(next_pa);
         }
     }
+    // The code bytes on each page: [code_pa, +first), then [spill_pa, +rest).
+    const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (code_pa & 0xFFF));
+    const uint32_t rest  = t->guest_len - first;
+    const bool spill_ram = rest && t->spill_pa != ~0u && in_ram(t->spill_pa, rest);
     if (t->self_check) {
-        // Save the code bytes for the entry check.
+        // Save the code bytes for the entry check: those it was built from,
+        // so that a write since then fails the check.
         t->check_off = uint32_t(check_pool_.size());
-        const uint32_t first = std::min<uint32_t>(t->guest_len, GUEST_PAGE_SIZE - (code_pa & 0xFFF));
-        if (in_ram(code_pa, first))
-            check_pool_.insert(check_pool_.end(), phys + code_pa, phys + code_pa + first);
-        else
-            check_pool_.resize(check_pool_.size() + first);
-        const uint32_t rest = t->guest_len - first;
-        if (rest && t->spill_pa != ~0u && in_ram(t->spill_pa, rest))
-            check_pool_.insert(check_pool_.end(), phys + t->spill_pa, phys + t->spill_pa + rest);
-        else
-            check_pool_.resize(check_pool_.size() + rest);
+        check_pool_.insert(check_pool_.end(), bytes, bytes + t->guest_len);
     }
+    // Writes to a protected page fault and invalidate the page from here
+    // on; one that came in before the protection, after the bytes were
+    // read, did not.  (A self-check page is never protected: its traces
+    // check themselves on entry.)
+    if (in_ram(code_pa, first) && std::memcmp(phys + code_pa, bytes, first) != 0) return false;
+    if (spill_ram && std::memcmp(phys + t->spill_pa, bytes + first, rest) != 0) return false;
+    return true;
 }
 
 uint32_t Executor::next_code_page(uint32_t eip, uint32_t code_pa) {

@@ -249,6 +249,13 @@ struct Executor {
     // since the CPU thread may be busy outside run() (HLE).
     static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
+    uint64_t stale_builds   = 0;  // traces whose code was written while built
+    // Test hook: called on the CPU thread after a trace is built from a copy
+    // of its code bytes and before it is installed (tests force a write from
+    // another thread into that window).
+    using TranslatedFn = void(*)(Executor& exec, uint32_t eip, void* user);
+    TranslatedFn on_translated   = nullptr;
+    void*        translated_user = nullptr;
     uint64_t countdown_skipped = 0;  // delay-loop iterations skipped (counted as run)
 
     // An MMIO access by an instruction the fault handler does not emulate:
@@ -464,8 +471,10 @@ struct Executor {
     void reset_translations();
     // Record that `t` holds guest code from physical `code_pa` (and the
     // next page when its last instruction runs into it), and protect the
-    // pages for SMC detection.
-    void register_trace_code(Trace* t, uint32_t code_pa);
+    // pages for SMC detection.  `bytes` are the code bytes it was built
+    // from; returns false if RAM no longer holds them (written by another
+    // thread before the protection was in place).
+    bool register_trace_code(Trace* t, uint32_t code_pa, const uint8_t* bytes);
     // Physical address of the page after the one holding `eip` (~0u: unmapped).
     uint32_t next_code_page(uint32_t eip, uint32_t code_pa);
     // The page tables changed (CR3 write): linked jumps may lead to code

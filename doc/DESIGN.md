@@ -210,6 +210,16 @@ from another thread (the memory API, device DMA) only lifts the page's
 protection and queues the page; the CPU thread invalidates it at its next
 trace boundary (`Executor::code_page_written`).
 
+A page is protected only once its first trace is installed, after its code
+bytes were read: a write from another thread in between neither faults nor
+queues anything.  So the builder decodes a copy of the bytes (it also
+decodes them twice), and once the trace's pages are protected
+`register_trace_code` compares the copy with RAM; if they differ the trace
+is dropped and built again.  Self-check traces save that same copy for
+their entry check.  The cost is a copy of at most a page per translation;
+dispatch is unchanged.  `test_smc_threads` forces such writes through the
+`Executor::on_translated` test hook.
+
 The trace cache is keyed by virtual address.  Each trace records its
 physical address; the run loop rebuilds a trace whose virtual page now maps
 elsewhere, CR3 writes unlink all traces and INVLPG unlinks those on the

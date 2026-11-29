@@ -1055,29 +1055,32 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // Prepare code bytes for the trace builder.
             const uint8_t* code_ptr = nullptr;
             uint32_t code_len = 0;
-            uint8_t rom_buf[4096];  // temp buffer for non-RAM code fetch
+            // The builder decodes a copy of the code bytes, never RAM
+            // itself: another thread may write them meanwhile (it decodes
+            // them twice), and register_trace_code checks the copy against
+            // RAM once the page is protected.  A trace ends on its first
+            // page, its last instruction spilling at most 14 bytes over.
+            alignas(16) uint8_t rom_buf[GUEST_PAGE_SIZE + 16];
 
             if (code_pa < ram_size) {
-                // Code is in RAM — read directly.
-                code_ptr = phys + code_pa;
+                const uint32_t page_remain = GUEST_PAGE_SIZE - (code_pa & 0xFFF);
+                code_ptr = rom_buf;
                 if (!paging_enabled()) {
-                    code_len = ram_size - code_pa;
+                    code_len = std::min(ram_size - code_pa, page_remain + 15);
+                    memcpy(rom_buf, phys + code_pa, code_len);
+                } else if (page_remain >= 15) {
+                    code_len = page_remain;
+                    memcpy(rom_buf, phys + code_pa, code_len);
                 } else {
-                    uint32_t page_remain = 0x1000 - (code_pa & 0xFFF);
-                    if (page_remain >= 15) {
-                        code_len = page_remain;
+                    memcpy(rom_buf, phys + code_pa, page_remain);
+                    uint32_t next_va = (eip | 0xFFF) + 1;
+                    uint32_t next_pa = translate_va(next_va, false);
+                    if (next_pa != ~0u && next_pa < ram_size) {
+                        uint32_t extra = 15 - page_remain;
+                        memcpy(rom_buf + page_remain, phys + next_pa, extra);
+                        code_len = page_remain + extra;
                     } else {
-                        memcpy(rom_buf, phys + code_pa, page_remain);
-                        uint32_t next_va = (eip | 0xFFF) + 1;
-                        uint32_t next_pa = translate_va(next_va, false);
-                        if (next_pa != ~0u && next_pa < ram_size) {
-                            uint32_t extra = 15 - page_remain;
-                            memcpy(rom_buf + page_remain, phys + next_pa, extra);
-                            code_ptr = rom_buf;
-                            code_len = page_remain + extra;
-                        } else {
-                            code_len = page_remain;
-                        }
+                        code_len = page_remain;
                     }
                 }
             } else if (ctx.mmio) {
@@ -1132,11 +1135,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     break;
                 }
             }
+            if (on_translated) on_translated(*this, eip, translated_user);
             tcache.insert(t);
             fresh = true;
             ++traces_built;
             // Track (and write-protect) its code pages for SMC detection.
-            register_trace_code(t, code_pa);
+            // Another thread may have written the code since it was read,
+            // before the page was protected (no fault, no invalidation):
+            // then build it again from the new bytes.
+            if (!register_trace_code(t, code_pa, code_ptr)) {
+                t->valid = false;
+                tcache.invalidate(eip);
+                ++stale_builds;
+                continue;
+            }
         }
 
         // Xbox: a delay loop counting a stack slot down to zero (see the
