@@ -9,6 +9,7 @@
 #include "xbox/nv2a.hpp"
 #include "xbox/pgraph.hpp"
 #include <cstdio>
+#include <memory>
 #include <cstdlib>
 #include <cstring>
 
@@ -416,7 +417,8 @@ int main() {
     // divisions) equals the direct (t / hz) * 1e9 + (t % hz) * 1e9 / hz,
     // across second boundaries and after jumps.
     {
-        Nv2aState nv;
+        auto nv_owner = std::make_unique<Nv2aState>();   // ~1 MB: not on the stack (MSVC's is 1 MB)
+        Nv2aState& nv = *nv_owner;
         uint64_t t = 0;
         nv.device_clock = &t;
         nv.device_clock_hz = 716000;   // the Xbox device clock
