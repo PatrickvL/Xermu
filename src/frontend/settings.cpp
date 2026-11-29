@@ -105,8 +105,12 @@ std::string settings_to_text(const Settings& s) {
     o << "settings = " << s.hotkeys.settings << "\n";
     o << "restart = " << s.hotkeys.restart << "\n";
     o << "fullscreen = " << s.hotkeys.fullscreen << "\n";
+    o << "pause = " << s.hotkeys.pause << "\n";
+    o << "screenshot = " << s.hotkeys.screenshot << "\n";
+    o << "overlay = " << s.hotkeys.overlay << "\n";
     o << "\n[ui]\n";
     o << "show_log = " << fmt_bool(s.show_log) << "\n";
+    o << "show_overlay = " << fmt_bool(s.show_overlay) << "\n";
     return o.str();
 }
 
@@ -171,8 +175,12 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "settings") s.hotkeys.settings = std::string(v);
             else if (key == "restart") s.hotkeys.restart = std::string(v);
             else if (key == "fullscreen") s.hotkeys.fullscreen = std::string(v);
+            else if (key == "pause") s.hotkeys.pause = std::string(v);
+            else if (key == "screenshot") s.hotkeys.screenshot = std::string(v);
+            else if (key == "overlay") s.hotkeys.overlay = std::string(v);
         } else if (section == "ui") {
             if (key == "show_log") good = parse_bool(v, s.show_log);
+            else if (key == "show_overlay") good = parse_bool(v, s.show_overlay);
         }
         if (!good) ok = false;
     }

@@ -118,6 +118,8 @@ cd build && cpack          # .tar.gz on Linux, .zip on Windows
 
 On first start the library suggests folders to scan for `.xbe` files; add your
 own under **Settings (F2) → General**. Enter or a click launches a title.
+Dropping an `.xbe`, a title folder (with a `default.xbe`) or an XISO on the
+window starts it; dropping another folder adds it to the library.
 
 | Key | Action |
 |---|---|
@@ -125,8 +127,13 @@ own under **Settings (F2) → General**. Enter or a click launches a title.
 | Esc | release the mouse |
 | F1 | back to the library |
 | F2 | settings |
+| F3 | FPS / emulation speed overlay |
 | F5 | restart the title |
+| F6 | pause / resume |
 | F11 | fullscreen |
+| F12 | screenshot (PNG in the `screenshots` folder next to `xermu.ini`) |
+
+The keys can be changed under **Settings → Hotkeys**.
 
 The default controller mapping is:
 

@@ -184,6 +184,8 @@ static void test_settings(const std::filesystem::path& dir) {
     s.bindings[PadTarget::A] = {InputSource::make_key("Left Alt"), InputSource{}, InputSource::pad_button(1)};
     s.bindings[PadTarget::B] = {};
     s.hotkeys.library = "F3";
+    s.hotkeys.screenshot = "P";
+    s.show_overlay = true;
 
     Settings t;
     CHECK(settings_from_text(settings_to_text(s), t));
@@ -195,6 +197,7 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(t.tuning.mouse_sensitivity == 1.5f && t.tuning.stick_smoothing == 0.05f);
     for (int i = 0; i < kTargetCount; ++i) CHECK(t.bindings.map[size_t(i)] == s.bindings.map[size_t(i)]);
     CHECK(t.hotkeys.library == "F3" && t.hotkeys.release_mouse == "Escape");
+    CHECK(t.hotkeys.screenshot == "P" && t.hotkeys.pause == "F6" && t.show_overlay);
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;

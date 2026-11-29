@@ -25,6 +25,9 @@ struct Hotkeys {
     std::string settings      = "F2";       // show / hide the settings panel
     std::string restart       = "F5";       // restart the running title
     std::string fullscreen    = "F11";
+    std::string pause         = "F6";
+    std::string screenshot    = "F12";
+    std::string overlay       = "F3";    // FPS / speed overlay
 };
 
 struct Settings {
@@ -51,6 +54,7 @@ struct Settings {
 
     // UI
     bool show_log = false;
+    bool show_overlay = false;   // FPS / emulation speed in a corner
 };
 
 // RAM sizes offered: 64 MB (retail), 128 MB (development kit), 256 MB

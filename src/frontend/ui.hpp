@@ -24,7 +24,7 @@ struct RebindRequest {
 };
 std::string* hotkey_slot(Hotkeys& h, int index);   // nullptr past the end
 const char* hotkey_label(int index);
-inline constexpr int kHotkeyCount = 5;
+inline constexpr int kHotkeyCount = 8;
 
 struct UiState {
     // ---- Model (set by main.cpp every frame) ----
@@ -33,6 +33,7 @@ struct UiState {
     std::vector<TitleEntry>         recent;            // resolved Settings::recent
     bool        running = false;                       // a title is loaded
     bool        halted = false;
+    bool        paused = false;
     bool        mouse_captured = false;
     std::string title;                                 // running title
     std::string status;                                // last status line
@@ -42,6 +43,8 @@ struct UiState {
     bool        port_connected[xbox::XBOX_PAD_PORTS] = {};
     bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
     std::vector<std::string> extra_boots;              // other boot options (labels)
+    float       host_fps = 0;                          // overlay: frames presented per second
+    float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)
 
     // ---- UI state ----
     char  search[128] = {};
@@ -51,6 +54,11 @@ struct UiState {
     int   settings_tab = -1;                           // tab to select once (0-2), -1 none
     RebindRequest rebind;
     char  folder_input[512] = {};
+    // Short notices in a corner (controller plugged in, screenshot saved).
+    struct Toast { std::string text; double shown_at = -1; };
+    std::vector<Toast> toasts;
+    // A modal error (boot failed, title halted) until dismissed.
+    std::string error_title, error_text;
 
     // ---- Requests from this frame (cleared by begin_frame) ----
     struct Actions {
@@ -62,17 +70,27 @@ struct UiState {
         bool browse_folder = false;   // folder dialog for the library
         bool rescan = false;
         bool fullscreen = false;
+        bool pause = false;           // toggle pause
+        bool screenshot = false;
         bool settings_changed = false;
         bool library_changed = false; // folders changed: rescan
         bool audio_changed = false;
     } act;
 
     void begin_frame() { act = Actions{}; }
+    void notify(std::string text) {
+        if (toasts.size() >= 4) toasts.erase(toasts.begin());
+        toasts.push_back({std::move(text)});
+    }
+    void error(std::string title_, std::string text) { error_title = std::move(title_); error_text = std::move(text); }
 };
 
 void draw_library(UiState& ui);
 void draw_running_bar(UiState& ui);
 void draw_settings(UiState& ui);
 void draw_log_window(UiState& ui);
+void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner
+void draw_toasts(UiState& ui);
+void draw_error(UiState& ui);     // modal while error_title is set
 
 } // namespace frontend

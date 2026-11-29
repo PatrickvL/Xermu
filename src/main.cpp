@@ -48,7 +48,10 @@
 #include "imgui_impl_vulkan.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cctype>
 #include <cmath>
+#include <ctime>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -465,6 +468,48 @@ static bool write_screenshot(VulkanContext& vk, UiScreenshot& shot) {
     return ok;
 }
 
+static void discard_screenshot(VulkanContext& vk, UiScreenshot& shot) {
+    if (shot.buffer) vkDestroyBuffer(vk.device, shot.buffer, nullptr);
+    if (shot.memory) vkFreeMemory(vk.device, shot.memory, nullptr);
+    shot.buffer = VK_NULL_HANDLE;
+    shot.memory = VK_NULL_HANDLE;
+    shot.recorded = false;
+}
+
+// <pref dir>/screenshots/<title>-YYYYMMDD-HHMMSS[-n].png, the folder made
+// on demand; "" if it cannot be.
+static std::string screenshot_path(const std::string& pref_dir, const std::string& title) {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    const fs::path dir = (pref_dir.empty() ? fs::current_path(ec) : frontend::path_from_utf8(pref_dir)) / "screenshots";
+    fs::create_directories(dir, ec);
+    if (!fs::is_directory(dir, ec)) return {};
+    std::string name;
+    for (char c : title.empty() ? std::string("xermu") : title) {
+        const unsigned char u = static_cast<unsigned char>(c);
+        if (std::isalnum(u) || c == '-' || c == '_') name += c;
+        else if (!name.empty() && name.back() != '_') name += '_';
+        if (name.size() >= 40) break;
+    }
+    while (!name.empty() && name.back() == '_') name.pop_back();
+    if (name.empty()) name = "xermu";
+    char stamp[32];
+    const std::time_t now = std::time(nullptr);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &now);
+#else
+    localtime_r(&now, &tm);
+#endif
+    std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
+    for (int n = 0; n < 100; ++n) {
+        std::string file = name + "-" + stamp + (n ? "-" + std::to_string(n) : "") + ".png";
+        const fs::path p = dir / frontend::path_from_utf8(file);
+        if (!fs::exists(p, ec)) return frontend::path_to_utf8(p);
+    }
+    return {};
+}
+
 // ---------------------------------------------------------------------------
 // find_data_root — locate the project data/ directory (BIOS, kernels,
 // dashboard for the other boot modes).  Walks up from the executable's
@@ -592,9 +637,12 @@ struct App {
     xbox::BootConfig       detected;   // files found in data/ (other boot modes)
     Launch                 last;
     std::string            title;
+    bool                   paused = false;
+    bool                   screenshot_requested = false;
 
     frontend::Settings     settings;
     std::string            settings_path;
+    std::string            pref_dir;        // per-user data dir (screenshots/), may be empty
     bool                   settings_dirty = false;
     uint64_t               settings_dirty_ms = 0;
     std::vector<frontend::TitleEntry> library;
@@ -681,6 +729,7 @@ struct App {
         stop_rumble();
         for (auto& m : mappers) m.reset();
         for (bool& c : port_connected) c = false;
+        paused = false;
         ui.focus_search = true;
         SDL_SetWindowTitle(window, "Xermu " XERMU_VERSION);
     }
@@ -718,8 +767,17 @@ struct App {
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
 
+    void set_paused(bool on) {
+        if (state != AppState::Running || on == paused) return;
+        paused = on;
+        if (on) { emu_thread.pause(); capture_mouse(false); stop_rumble(); }
+        else emu_thread.resume();
+        log(on ? "[ui] Paused" : "[ui] Resumed");
+    }
+
     bool boot(const Launch& l) {
         stop_title();
+        const size_t first_line = log_lines.size();
         xbox::BootConfig cfg = l.cfg;
         apply_system_settings(cfg);
         auto log_fn = [&](const char* msg) { log(msg); };
@@ -749,8 +807,16 @@ struct App {
             break;
         }
         if (!ok) {
+            // What the boot path logged says why: show its last lines.
+            std::string why;
+            const size_t from = std::max(std::min(first_line, log_lines.size()),
+                                         log_lines.size() > 8 ? log_lines.size() - 8 : size_t(0));
+            for (size_t i = from; i < log_lines.size(); ++i) why += log_lines[i] + "\n";
+            if (why.empty()) why = "No details were logged.\n";
+            const std::string& file = !cfg.xbe_path.empty() ? cfg.xbe_path : !cfg.bios_path.empty() ? cfg.bios_path : cfg.kernel_path;
+            if (!file.empty()) why = "File: " + file + "\n\n" + why;
             log("[ui] Boot failed (see the log)");
-            settings.show_log = true;
+            ui.error("The title could not be started", why);
             stop_title();
             return false;
         }
@@ -829,11 +895,14 @@ struct App {
             gamepads.push_back(g);
             const char* name = SDL_GetGamepadName(g);
             log((std::string("[input] gamepad connected: ") + (name ? name : "?")).c_str());
+            ui.notify(std::string("Controller connected: ") + (name ? name : "gamepad"));
         }
     }
     void gamepad_removed(SDL_JoystickID id) {
         for (size_t i = 0; i < gamepads.size(); ++i)
             if (SDL_GetGamepadID(gamepads[i]) == id) {
+                const char* name = SDL_GetGamepadName(gamepads[i]);
+                ui.notify(std::string("Controller disconnected: ") + (name ? name : "gamepad"));
                 SDL_CloseGamepad(gamepads[i]);
                 gamepads.erase(gamepads.begin() + std::ptrdiff_t(i));
                 log("[input] gamepad disconnected");
@@ -961,7 +1030,49 @@ struct App {
             return true;
         }
         if (key == h.fullscreen) { fullscreen = true; return true; }
+        if (key == h.pause) { set_paused(!paused); return true; }
+        if (key == h.screenshot) { screenshot_requested = true; return true; }
+        if (key == h.overlay) {
+            settings.show_overlay = !settings.show_overlay;
+            mark_settings();
+            return true;
+        }
         return false;
+    }
+
+    // A file or folder dropped on the window: an XBE starts, a folder with
+    // a default.xbe starts it, another folder joins the library, an XISO
+    // boots through the dashboard.
+    void dropped(const std::string& path) {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        const fs::path p = frontend::path_from_utf8(path);
+        std::string ext = p.extension().string();
+        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (fs::is_directory(p, ec)) {
+            const fs::path xbe = p / "default.xbe";
+            if (fs::is_regular_file(xbe, ec)) { launch_xbe(frontend::path_to_utf8(xbe)); return; }
+            auto& dirs = settings.library_dirs;
+            if (std::find(dirs.begin(), dirs.end(), path) == dirs.end()) dirs.push_back(path);
+            save_settings();
+            rescan_library();
+            ui.notify("Added to the library: " + path);
+        } else if (ext == ".xbe") {
+            launch_xbe(path);
+        } else if (ext == ".iso" || ext == ".xiso") {
+            if (detected.xbe_path.empty()) {
+                ui.error("Cannot open the disc image",
+                         "An XISO boots through the dashboard, and no dashboard was found in the data folder.");
+                return;
+            }
+            Launch l;
+            l.kind = Launch::Kind::Hle;
+            l.cfg.xbe_path = detected.xbe_path;
+            l.cfg.xiso_path = path;
+            boot(l);
+        } else {
+            ui.notify("Not an Xbox title: " + frontend::path_to_utf8(p.filename()));
+        }
     }
 };
 
@@ -1041,13 +1152,12 @@ int main(int argc, char** argv) {
 
     // Settings: the platform's config dir unless --config.
     App app;
-    app.settings_path = cli_config;
-    if (app.settings_path.empty()) {
-        if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
-            app.settings_path = std::string(pref) + "xermu.ini";
-            SDL_free(pref);
-        }
+    if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
+        app.pref_dir = pref;
+        SDL_free(pref);
     }
+    app.settings_path = cli_config;
+    if (app.settings_path.empty() && !app.pref_dir.empty()) app.settings_path = app.pref_dir + "xermu.ini";
     const bool first_run = !frontend::settings_load(app.settings_path, app.settings);
     if (first_run) {
         const char* home = SDL_getenv("HOME");
@@ -1158,6 +1268,9 @@ int main(int argc, char** argv) {
     std::string last_window_title;
     uint64_t last_ticks = SDL_GetTicksNS();
     int frame_number = 0;
+    uint64_t stats_start = 0, stats_dev = 0;   // overlay
+    int stats_frames = 0;
+    UiScreenshot user_shot;                    // the screenshot hotkey
     while (!quit) {
         bool want_fullscreen = false;
         const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -1181,6 +1294,9 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
                 app.gamepad_removed(event.gdevice.which);
+                break;
+            case SDL_EVENT_DROP_FILE:
+                if (event.drop.data) app.dropped(event.drop.data);
                 break;
             default:
                 break;
@@ -1258,6 +1374,13 @@ int main(int argc, char** argv) {
             snprintf(msg, sizeof(msg), "[emu] Halted: EIP=0x%08X EAX=0x%08X",
                      app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
             app.log(msg);
+            char detail[256];
+            snprintf(detail, sizeof detail,
+                     "%s stopped running (EIP=0x%08X, EAX=0x%08X).\n\n"
+                     "The log may say why. Restart the title or go back to the library.",
+                     app.title.empty() ? "The title" : app.title.c_str(),
+                     app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
+            app.ui.error("The title halted", detail);
         }
 
         // Update window title when runtime XBE metadata arrives (I/O read interception).
@@ -1282,10 +1405,26 @@ int main(int argc, char** argv) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
 
+        // Overlay numbers, over half-second windows: frames presented, and
+        // the device clock against the wall clock (1 = real-time speed).
+        {
+            const uint64_t dev = app.state == AppState::Running && app.sys.hw
+                ? std::atomic_ref<uint64_t>(app.sys.hw->device_time).load(std::memory_order_relaxed) : 0;
+            if (stats_start == 0 || dev < stats_dev) { stats_start = ticks; stats_dev = dev; stats_frames = 0; }
+            ++stats_frames;
+            const double secs = double(ticks - stats_start) * 1e-9;
+            if (secs >= 0.5) {
+                app.ui.host_fps = float(stats_frames / secs);
+                app.ui.emu_speed = dev && !app.paused ? float(double(dev - stats_dev) / xbox::DEVICE_TICKS_PER_SECOND / secs) : 0.0f;
+                stats_start = ticks; stats_dev = dev; stats_frames = 0;
+            }
+        }
+
         frontend::UiState& ui = app.ui;
         ui.begin_frame();
         ui.running = app.state != AppState::Menu;
         ui.halted = app.state == AppState::Halted;
+        ui.paused = app.paused;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;
@@ -1298,6 +1437,9 @@ int main(int argc, char** argv) {
         else frontend::draw_running_bar(ui);
         frontend::draw_settings(ui);
         frontend::draw_log_window(ui);
+        frontend::draw_overlay(ui);
+        frontend::draw_toasts(ui);
+        frontend::draw_error(ui);
         ImGui::Render();
 
         app.kbm_allowed = app.state == AppState::Running && focused && !ui.rebind.active &&
@@ -1317,6 +1459,8 @@ int main(int argc, char** argv) {
             SDL_ShowOpenFolderDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_FOLDER)), window,
                                      nullptr, false);
         if (act.fullscreen) want_fullscreen = true;
+        if (act.pause) app.set_paused(!app.paused);
+        if (act.screenshot) app.screenshot_requested = true;
         if (act.library && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Back to the library"); }
         if (act.restart && app.last.kind != Launch::Kind::None) app.boot(app.last);
         if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
@@ -1376,8 +1520,18 @@ int main(int argc, char** argv) {
         if (has_display)
             app.nv2a_renderer.scanout(cmd, vk.swapchain_extent);
 
+        // The screenshot hotkey captures the title's picture alone: this
+        // frame goes out without the UI.
+        bool user_shot_now = false;
+        if (app.screenshot_requested) {
+            app.screenshot_requested = false;
+            if (!has_display) ui.notify("Start a title to take a screenshot");
+            else if (!vk.swapchain_readable) ui.notify("Screenshots are not possible on this display");
+            else if (!user_shot.buffer) user_shot_now = true;
+        }
+
         // ImGui overlay on top of scanout.
-        ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
+        if (!user_shot_now) ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(), cmd);
 
         vkCmdEndRenderPass(cmd);
         ++frame_number;
@@ -1385,6 +1539,13 @@ int main(int argc, char** argv) {
         if (take_shot && !(vk.swapchain_readable && record_screenshot(vk, shot, cmd, img_idx))) {
             fprintf(stderr, "[ui] screenshot not possible on this swapchain\n");
             quit = true;
+        }
+        if (user_shot_now) {
+            user_shot.path = screenshot_path(app.pref_dir, app.title);
+            if (user_shot.path.empty() || !record_screenshot(vk, user_shot, cmd, img_idx)) {
+                discard_screenshot(vk, user_shot);
+                ui.notify("Screenshot failed: cannot create the screenshots folder or buffer");
+            }
         }
         vkEndCommandBuffer(cmd);
 
@@ -1418,6 +1579,16 @@ int main(int argc, char** argv) {
                    vk.swapchain_extent.width, vk.swapchain_extent.height);
             fflush(stdout);
             quit = true;
+        }
+        if (user_shot.recorded && user_shot.buffer) {
+            bool ok;
+            {
+                std::lock_guard<std::mutex> g(app.gpu_lock);   // the queue is shared with the pusher
+                ok = write_screenshot(vk, user_shot);
+            }
+            app.log(((ok ? "[ui] Screenshot saved: " : "[ui] Screenshot FAILED: ") + user_shot.path).c_str());
+            ui.notify(ok ? "Screenshot saved: " + user_shot.path : "Screenshot failed: " + user_shot.path);
+            user_shot.recorded = false;
         }
 
         vk.current_frame = (fi + 1) % VulkanContext::FRAMES;

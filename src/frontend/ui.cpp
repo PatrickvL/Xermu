@@ -287,13 +287,17 @@ std::string* hotkey_slot(Hotkeys& h, int index) {
     case 2: return &h.settings;
     case 3: return &h.restart;
     case 4: return &h.fullscreen;
+    case 5: return &h.pause;
+    case 6: return &h.screenshot;
+    case 7: return &h.overlay;
     default: return nullptr;
     }
 }
 
 const char* hotkey_label(int index) {
     static const char* kLabels[kHotkeyCount] = {"Release the mouse", "Back to the library", "Settings panel",
-                                                "Restart the title", "Fullscreen"};
+                                                "Restart the title", "Fullscreen",
+                                                "Pause / resume", "Screenshot", "FPS overlay"};
     return index >= 0 && index < kHotkeyCount ? kLabels[index] : "";
 }
 
@@ -415,7 +419,13 @@ void draw_running_bar(UiState& ui) {
     if (ImGui::MenuItem("Library", h.library.c_str())) ui.act.library = true;
     if (ImGui::MenuItem("Restart", h.restart.c_str())) ui.act.restart = true;
     if (ImGui::MenuItem("Settings", h.settings.c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
+    if (!ui.halted && ImGui::MenuItem(ui.paused ? "Resume" : "Pause", h.pause.c_str())) ui.act.pause = true;
+    if (ImGui::MenuItem("Screenshot", h.screenshot.c_str())) ui.act.screenshot = true;
     if (ImGui::MenuItem("Fullscreen", h.fullscreen.c_str())) ui.act.fullscreen = true;
+    if (ImGui::MenuItem("FPS", h.overlay.c_str(), ui.settings->show_overlay)) {
+        ui.settings->show_overlay = !ui.settings->show_overlay;
+        ui.act.settings_changed = true;
+    }
     if (ImGui::MenuItem("Log", nullptr, ui.settings->show_log)) {
         ui.settings->show_log = !ui.settings->show_log;
         ui.act.settings_changed = true;
@@ -425,6 +435,9 @@ void draw_running_bar(UiState& ui) {
     if (ui.halted) {
         ImGui::SameLine();
         ImGui::TextColored(kWarn, "%s", ui.status.c_str());
+    } else if (ui.paused) {
+        ImGui::SameLine();
+        ImGui::TextColored(kWarn, "Paused (%s resumes)", h.pause.c_str());
     } else {
         ImGui::SameLine();
         ImGui::TextColored(kDim, "Click the game to capture the mouse; %s releases it", h.release_mouse.c_str());
@@ -468,6 +481,97 @@ void draw_log_window(UiState& ui) {
     }
     ImGui::End();
     if (!open) { ui.settings->show_log = false; ui.act.settings_changed = true; }
+}
+
+namespace {
+// A borderless, input-transparent box at a corner of the work area.
+bool begin_corner(const char* id, int corner, float y_offset = 0) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float pad = 10;
+    const bool right = corner & 1, bottom = corner & 2;
+    ImVec2 pos(right ? vp->WorkPos.x + vp->WorkSize.x - pad : vp->WorkPos.x + pad,
+               bottom ? vp->WorkPos.y + vp->WorkSize.y - pad - y_offset : vp->WorkPos.y + pad + y_offset);
+    ImGui::SetNextWindowPos(pos, ImGuiCond_Always, ImVec2(right ? 1.0f : 0.0f, bottom ? 1.0f : 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                   ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                   ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs;
+    return ImGui::Begin(id, nullptr, flags);
+}
+}  // namespace
+
+void draw_overlay(UiState& ui) {
+    if (!ui.running) return;
+    if (ui.settings->show_overlay) {
+        if (begin_corner("##overlay", 1)) {
+            ImGui::Text("%.0f FPS", ui.host_fps);
+            if (ui.emu_speed > 0) ImGui::Text("%.0f%% speed", ui.emu_speed * 100.0f);
+        }
+        ImGui::End();
+    }
+    if (ui.paused && !ui.halted) {
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.7f);
+        if (ImGui::Begin("##paused", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                                                 ImGuiWindowFlags_NoNav))
+            ImGui::TextColored(kAccent, "Paused  (%s resumes)", ui.settings->hotkeys.pause.c_str());
+        ImGui::End();
+    }
+}
+
+void draw_toasts(UiState& ui) {
+    constexpr double kShowSeconds = 4.0;
+    const double now = ImGui::GetTime();
+    std::erase_if(ui.toasts, [&](const UiState::Toast& t) { return t.shown_at >= 0 && now - t.shown_at > kShowSeconds; });
+    float y = 0;
+    for (size_t i = 0; i < ui.toasts.size(); ++i) {
+        UiState::Toast& t = ui.toasts[ui.toasts.size() - 1 - i];   // newest at the bottom
+        if (t.shown_at < 0) t.shown_at = now;
+        char id[32];
+        snprintf(id, sizeof id, "##toast%zu", i);
+        if (begin_corner(id, 3, y)) {
+            ImGui::TextUnformatted(t.text.c_str());
+            y += ImGui::GetWindowHeight() + 6;
+        }
+        ImGui::End();
+    }
+}
+
+void draw_error(UiState& ui) {
+    if (ui.error_title.empty()) return;
+    const char* id = "##error";
+    if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 0), ImVec2(std::min(640.0f, vp->WorkSize.x - 20), vp->WorkSize.y - 20));
+    if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+        ImGui::TextColored(kWarn, "%s", ui.error_title.c_str());
+        ImGui::Separator();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 600);
+        ImGui::TextUnformatted(ui.error_text.c_str());
+        ImGui::PopTextWrapPos();
+        ImGui::Spacing();
+        bool close = false;
+        if (ImGui::Button("OK", ImVec2(90, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+            ImGui::IsKeyPressed(ImGuiKey_Escape))
+            close = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Show the log")) {
+            ui.settings->show_log = true;
+            ui.act.settings_changed = true;
+            close = true;
+        }
+        if (close) {
+            ui.error_title.clear();
+            ui.error_text.clear();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
 }
 
 } // namespace frontend
