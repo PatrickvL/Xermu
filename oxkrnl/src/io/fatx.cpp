@@ -17,6 +17,21 @@
 #include "hdd.hpp"
 #include <string.h>
 
+// FATX timestamps: a packed local date and time, two-second resolution, years
+// counted from 2000 (from nboxkrnl io/hdd/fatx.cpp, see FatxPackTimestamp).
+#define FATX_TIMESTAMP_SECONDS2_SHIFT 0
+#define FATX_TIMESTAMP_MINUTES_SHIFT  5
+#define FATX_TIMESTAMP_HOURS_SHIFT    11
+#define FATX_TIMESTAMP_DAY_SHIFT      16
+#define FATX_TIMESTAMP_MONTH_SHIFT    21
+#define FATX_TIMESTAMP_YEAR_SHIFT     25
+#define FATX_TIMESTAMP_SECONDS2_MASK  0x1F
+#define FATX_TIMESTAMP_MINUTES_MASK   0x3F
+#define FATX_TIMESTAMP_HOURS_MASK     0x1F
+#define FATX_TIMESTAMP_DAY_MASK       0x1F
+#define FATX_TIMESTAMP_MONTH_MASK     0x0F
+#define FATX_TIMESTAMP_YEAR_MASK      0x7F
+
 #pragma pack(1)
 struct FATX_SUPERBLOCK {
 	ULONG Signature;
@@ -95,6 +110,56 @@ static NTSTATUS FatxCompleteRequest(PIRP Irp, NTSTATUS Status, PFATX_VOLUME_EXTE
 	Irp->IoStatus.Status = Status;
 	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
 	return Status;
+}
+
+// ---- Timestamps -------------------------------------------------------------------
+// FatxPackTimestamp and FatxUnpackTimestamp are nboxkrnl's (io/hdd/fatx.cpp @
+// 9c81dbfa358db6872d26652d9c6dc5988de87f58, GPL-2.0-or-later, ergo720); see NOTICE.
+
+static BOOLEAN FatxPackTimestamp(PLARGE_INTEGER Time, PULONG FatxTimestamp)
+{
+	LARGE_INTEGER LocalTime{ .QuadPart = Time->QuadPart + (2 * 1000 * 1000 * 10 - 1) };
+	TIME_FIELDS TimeField;
+	RtlTimeToTimeFields(&LocalTime, &TimeField);
+
+	*FatxTimestamp = ((ULONG)TimeField.Year - 2000) << FATX_TIMESTAMP_YEAR_SHIFT; // fatx tracks the year from 2000
+	*FatxTimestamp |= ((ULONG)TimeField.Month << FATX_TIMESTAMP_MONTH_SHIFT);
+	*FatxTimestamp |= ((ULONG)TimeField.Day << FATX_TIMESTAMP_DAY_SHIFT);
+	*FatxTimestamp |= ((ULONG)TimeField.Hour << FATX_TIMESTAMP_HOURS_SHIFT);
+	*FatxTimestamp |= ((ULONG)TimeField.Minute << FATX_TIMESTAMP_MINUTES_SHIFT);
+	*FatxTimestamp |= ((ULONG)(TimeField.Second >> 1) << FATX_TIMESTAMP_SECONDS2_SHIFT);
+
+	return (TimeField.Year >= 2000) && (TimeField.Year <= 2000 + 127); // the years will overflow after 2127 because it's 7 bits wide
+}
+
+static LARGE_INTEGER FatxUnpackTimestamp(ULONG FatxTimestamp)
+{
+	TIME_FIELDS TimeField;
+
+	TimeField.Year = ((FatxTimestamp >> FATX_TIMESTAMP_YEAR_SHIFT) & FATX_TIMESTAMP_YEAR_MASK) + 2000; // fatx tracks the year from 2000
+	TimeField.Month = (FatxTimestamp >> FATX_TIMESTAMP_MONTH_SHIFT) & FATX_TIMESTAMP_MONTH_MASK;
+	TimeField.Day = (FatxTimestamp >> FATX_TIMESTAMP_DAY_SHIFT) & FATX_TIMESTAMP_DAY_MASK;
+	TimeField.Hour = (FatxTimestamp >> FATX_TIMESTAMP_HOURS_SHIFT) & FATX_TIMESTAMP_HOURS_MASK;
+	TimeField.Minute = (FatxTimestamp >> FATX_TIMESTAMP_MINUTES_SHIFT) & FATX_TIMESTAMP_MINUTES_MASK;
+	TimeField.Second = ((FatxTimestamp >> FATX_TIMESTAMP_SECONDS2_SHIFT) & FATX_TIMESTAMP_SECONDS2_MASK) * 2;
+	TimeField.Millisecond = 0;
+
+	LARGE_INTEGER LocalTime;
+	if (!RtlTimeFieldsToTime(&TimeField, &LocalTime)) {
+		LocalTime.QuadPart = 0;
+	}
+
+	return LocalTime;
+}
+
+// The current system time as a FATX timestamp (0, which reads back as time 0,
+// when the clock is outside FATX's 2000-2127 range).
+static ULONG FatxCurrentTimestamp()
+{
+	LARGE_INTEGER now;
+	KeQuerySystemTime(&now);
+	ULONG ts;
+	return FatxPackTimestamp(&now, &ts) ? ts : 0;
 }
 
 // ---- On-disk helpers --------------------------------------------------------------
@@ -218,15 +283,16 @@ static ULONG FatxAllocCluster(PFATX_VOLUME_EXTENSION Vol)
 	return 0;
 }
 
-// Write the first-cluster and size fields of a file's directory entry back to disk.
+// Write the first-cluster, size and timestamp fields of a file's directory entry
+// (its last 20 bytes) back to disk.
 static NTSTATUS FatxUpdateDirent(PFATX_VOLUME_EXTENSION Vol, PFATX_FILE File)
 {
 	if (!File->DirentOffset) {
 		return STATUS_SUCCESS;
 	}
-	NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + 0x2C, 4, &File->FirstCluster);
-	if (!NT_SUCCESS(s)) return s;
-	return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + 0x30, 4, &File->FileSize);
+	ULONG tail[5] = { File->FirstCluster, File->FileSize, File->CreationTime, File->LastWriteTime, File->LastAccessTime };
+	static_assert(offsetof(FATX_DIRENT, FirstCluster) == 0x2C && sizeof(tail) == FATX_DIRENT_SIZE - 0x2C, "dirent tail");
+	return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + offsetof(FATX_DIRENT, FirstCluster), sizeof(tail), tail);
 }
 
 // Case-insensitive compare of a FATX dirent name against `Name`.
@@ -282,7 +348,8 @@ static NTSTATUS FatxLookupInDirectory(PFATX_VOLUME_EXTENSION Vol, ULONG DirClust
 	return STATUS_OBJECT_NAME_NOT_FOUND;
 }
 
-// Fill and write a fresh 64-byte directory entry at `Offset`.
+// Fill and write a fresh 64-byte directory entry at `Offset`, all three times
+// set to now.
 static NTSTATUS FatxWriteNewDirent(PFATX_VOLUME_EXTENSION Vol, ULONGLONG Offset, POBJECT_STRING Name, UCHAR Attributes)
 {
 	FATX_DIRENT dirent;
@@ -293,6 +360,7 @@ static NTSTATUS FatxWriteNewDirent(PFATX_VOLUME_EXTENSION Vol, ULONGLONG Offset,
 	memcpy(dirent.Name, Name->Buffer, Name->Length);
 	dirent.FirstCluster = 0;
 	dirent.FileSize = 0;
+	dirent.CreationTime = dirent.LastWriteTime = dirent.LastAccessTime = FatxCurrentTimestamp();
 	return FatxWriteRaw(Vol->TargetDeviceObject, Offset, FATX_DIRENT_SIZE, &dirent);
 }
 
@@ -572,6 +640,8 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		nf->DirentOffset = newOff;
 		nf->FirstCluster = 0;
 		nf->FileSize = 0;
+		FatxReadRaw(Vol->TargetDeviceObject, newOff + offsetof(FATX_DIRENT, CreationTime), 4, &nf->CreationTime);
+		nf->LastWriteTime = nf->LastAccessTime = nf->CreationTime;
 		if (attr & FILE_ATTRIBUTE_DIRECTORY) {
 			ULONG c = FatxAllocCluster(Vol);
 			if (!c) {
@@ -811,6 +881,7 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (newEnd > file->FileSize) {
 		file->FileSize = newEnd;
 	}
+	file->LastWriteTime = file->LastAccessTime = FatxCurrentTimestamp();
 	NTSTATUS s = FatxUpdateDirent(Vol, file);
 	if (!NT_SUCCESS(s)) {
 		return FatxCompleteRequest(Irp, s, Vol);
@@ -858,10 +929,26 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 		((PFILE_POSITION_INFORMATION)Irp->UserBuffer)->CurrentByteOffset = FileObject->CurrentByteOffset;
 		bytes = sizeof(FILE_POSITION_INFORMATION);
 		break;
+	case FileBasicInformation: {
+		PFILE_BASIC_INFORMATION bi = (PFILE_BASIC_INFORMATION)Irp->UserBuffer;
+		if (file && !file->IsVolume && !file->IsRoot) {
+			bi->CreationTime = FatxUnpackTimestamp(file->CreationTime);
+			bi->LastAccessTime = FatxUnpackTimestamp(file->LastAccessTime);
+			bi->LastWriteTime = FatxUnpackTimestamp(file->LastWriteTime);
+			bi->ChangeTime = bi->LastWriteTime;
+		}
+		bi->FileAttributes = isDir ? FILE_ATTRIBUTE_DIRECTORY : (file && file->Attributes ? file->Attributes : FILE_ATTRIBUTE_NORMAL);
+		bytes = sizeof(FILE_BASIC_INFORMATION);
+		break;
+	}
 	case FileNetworkOpenInformation: {
 		PFILE_NETWORK_OPEN_INFORMATION ni = (PFILE_NETWORK_OPEN_INFORMATION)Irp->UserBuffer;
-		// Timestamps are reported as zero for now (RtlTime* conversions land with
-		// the write/create path).
+		if (file && !file->IsVolume && !file->IsRoot) {
+			ni->CreationTime = FatxUnpackTimestamp(file->CreationTime);
+			ni->LastAccessTime = FatxUnpackTimestamp(file->LastAccessTime);
+			ni->LastWriteTime = FatxUnpackTimestamp(file->LastWriteTime);
+			ni->ChangeTime = ni->LastWriteTime;
+		}
 		if (isDir) {
 			ni->FileAttributes = FILE_ATTRIBUTE_DIRECTORY;
 		}

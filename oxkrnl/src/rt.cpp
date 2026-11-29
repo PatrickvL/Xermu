@@ -38,6 +38,34 @@ extern "C" size_t strlen(const char* s) {
     return n;
 }
 
+// ---- 64-bit division ----------------------------------------------------------
+// clang's MSVC target calls _alldiv/_aulldiv/_allrem/_aullrem for 64-bit
+// division; divide.S has those entry points and calls this.  mode bit 0:
+// signed operands; bit 1: return the remainder instead of the quotient.  As
+// with the CPU's DIV, a zero divisor raises #DE.
+
+extern "C" ULONGLONG XKCDECL xk_divmod64(ULONGLONG n, ULONGLONG d, ULONG mode) {
+    bool neg_q = false, neg_r = false;
+    if (mode & 1) {
+        if ((LONGLONG)n < 0) { n = 0 - n; neg_q = !neg_q; neg_r = true; }
+        if ((LONGLONG)d < 0) { d = 0 - d; neg_q = !neg_q; }
+    }
+    if (d == 0) __asm__ volatile("xorl %%ecx, %%ecx\n\tdivl %%ecx" ::: "eax", "ecx", "edx");
+    ULONGLONG q = 0, r = 0;
+    if ((n >> 32) == 0 && (d >> 32) == 0) {   // both fit in 32 bits: one DIV
+        q = (ULONG)n / (ULONG)d;
+        r = (ULONG)n % (ULONG)d;
+    } else {                                   // shift and subtract
+        for (int i = 63; i >= 0; --i) {
+            ULONGLONG carry = r >> 63;   // r << 1 would overflow: r > d then
+            r = (r << 1) | ((n >> i) & 1);
+            if (carry || r >= d) { r -= d; q |= 1ULL << i; }
+        }
+    }
+    if (mode & 2) return neg_r ? 0 - r : r;
+    return neg_q ? 0 - q : q;
+}
+
 // ---- printf -----------------------------------------------------------------
 // %[-][0][width][l|ll|h]{d,i,u,x,X,p,s,c,%}.  No floating point.
 

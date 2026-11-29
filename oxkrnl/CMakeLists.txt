@@ -55,6 +55,7 @@ set(XK_SOURCES
     src/ps.cpp
     src/rt.cpp
     src/rtl.cpp
+    src/rtl_time.cpp
     src/seh.cpp
     src/selftest.cpp
     src/smbus.cpp
@@ -65,6 +66,7 @@ set(XK_SOURCES
     src/xbe.cpp
 )
 set(XK_ASM_SOURCES
+    src/divide.S
     src/entry.S
     src/isr.S
     src/seh.S

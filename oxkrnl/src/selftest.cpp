@@ -457,6 +457,36 @@ void test_symbolic_links() {
     check("symbolic links: create, query, delete", ok);
 }
 
+// ---- Rtl time and 64-bit division --------------------------------------------------
+
+// RtlTime* and TIME_FIELDS come from nbox.hpp.
+
+__attribute__((noinline)) void test_rtl_time() {
+    // 2000-01-01 00:00:00 is FILETIME 125911584000000000, a Saturday.
+    TIME_FIELDS tf = {2000, 1, 1, 0, 0, 0, 0, 0};
+    LARGE_INTEGER t = {};
+    bool ok = RtlTimeFieldsToTime(&tf, &t) && t.QuadPart == 125911584000000000LL;
+    TIME_FIELDS back = {};
+    RtlTimeToTimeFields(&t, &back);
+    ok = ok && back.Year == 2000 && back.Month == 1 && back.Day == 1 && back.Hour == 0 && back.Weekday == 6;
+    // A leap day with every field set survives the round trip.
+    TIME_FIELDS leap = {2024, 2, 29, 23, 59, 58, 999, 0};
+    ok = ok && RtlTimeFieldsToTime(&leap, &t);
+    RtlTimeToTimeFields(&t, &back);
+    ok = ok && back.Year == 2024 && back.Month == 2 && back.Day == 29 && back.Hour == 23 && back.Minute == 59 &&
+         back.Second == 58 && back.Millisecond == 999 && back.Weekday == 4;
+    TIME_FIELDS bad = {2023, 2, 29, 0, 0, 0, 0, 0};
+    ok = ok && !RtlTimeFieldsToTime(&bad, &t);
+    check("RtlTimeFieldsToTime and RtlTimeToTimeFields", ok);
+
+    // The _alldiv family (volatile: the divisions happen at run time).
+    volatile LONGLONG a = -1000000000007LL, b = 7;
+    volatile ULONGLONG ua = 0xFFFFFFFFFFFFFFFFULL, ub = 0x100000001ULL;
+    bool dok = a / b == -142857142858LL && a % b == -1 && ua / ub == 0xFFFFFFFFULL && ua % ub == 0 &&
+               (ULONGLONG)ua / 10 == 1844674407370955161ULL;
+    check("64-bit division helpers", dok);
+}
+
 // ---- FATX on the HDD ---------------------------------------------------------------
 // The test harness attaches a small FATX image to the IDE primary master: a
 // 1 MiB partition 1 holding one file, "test.txt" = "Hello, FATX!\n".  This
@@ -469,6 +499,48 @@ extern "C" NTSTATUS XBOXAPI NtCreateFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES
                                          ULONG, ULONG, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+
+namespace {
+constexpr ACCESS_MASK ST_GENERIC_READ = 0x80000000u, ST_GENERIC_WRITE = 0x40000000u, ST_SYNCHRONIZE = 0x100000u;
+constexpr ULONG ST_FILE_SHARE_READ = 1, ST_FILE_NON_DIRECTORY_FILE = 0x40, ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+constexpr ULONG ST_FILE_OVERWRITE_IF = 5;
+
+// An ANSI path on partition 1 ("\Device\Harddisk0\Partition1\" + name).
+struct StPath {
+    char buf[96];
+    ANSI_STRING str;
+    OBJECT_ATTRIBUTES attr;
+    explicit StPath(const char* name) {
+        const char* prefix = "\\Device\\Harddisk0\\Partition1\\";
+        USHORT n = 0;
+        for (const char* p = prefix; *p; ++p) buf[n++] = *p;
+        for (const char* p = name; *p && n < sizeof buf - 1; ++p) buf[n++] = *p;
+        buf[n] = 0;
+        str = {n, (USHORT)(n + 1), buf};
+        InitializeObjectAttributes(&attr, &str, OBJ_CASE_INSENSITIVE, nullptr);
+    }
+};
+
+NTSTATUS st_create(HANDLE* h, const char* name, ACCESS_MASK access, ULONG disposition, ULONG options) {
+    StPath p(name);
+    SELFTEST_IOSB iosb = {};
+    *h = nullptr;
+    return NtCreateFile(h, access | ST_SYNCHRONIZE, &p.attr, &iosb, nullptr, 0, ST_FILE_SHARE_READ, disposition,
+                        options | ST_FILE_SYNCHRONOUS_IO_NONALERT);
+}
+
+ULONG st_write(HANDLE h, const char* data, ULONG n, LONGLONG offset) {
+    LARGE_INTEGER off; off.QuadPart = offset;
+    SELFTEST_IOSB w = {};
+    NTSTATUS s = NtWriteFile(h, nullptr, nullptr, nullptr, &w, (void*)data, n, &off);
+    return NT_SUCCESS(s) ? w.Information : 0;
+}
+
+// FILE_NETWORK_OPEN_INFORMATION
+struct StNetOpen { LARGE_INTEGER Creation, LastAccess, LastWrite, Change, Allocation, EndOfFile; ULONG Attributes; };
+constexpr ULONG ST_FileNetworkOpenInformation = 34;
+}  // namespace
 
 // Kept out of line so its sizeable frame (path buffers, I/O status blocks) is
 // not folded into selftest_main's, which shares the self-test thread's stack
@@ -545,6 +617,24 @@ __attribute__((noinline)) void test_fatx() {
     check("FATX: create, write and read back a file", wok);
 }
 
+// Created and written files carry the current time, to FATX's two seconds.
+__attribute__((noinline)) void test_fatx_times() {
+    LARGE_INTEGER before; KeQuerySystemTime(&before);
+    HANDLE h;
+    NTSTATUS s = st_create(&h, "stamp.txt", ST_GENERIC_WRITE | ST_GENERIC_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && st_write(h, "tick", 4, 0) == 4;
+    StNetOpen ni = {};
+    SELFTEST_IOSB iosb = {};
+    ok = ok && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation));
+    if (h) NtClose(h);
+    const LONGLONG slack = 4LL * 10000000;   // two-second resolution, rounded up
+    ok = ok && ni.EndOfFile.QuadPart == 4 && ni.Creation.QuadPart > before.QuadPart - slack &&
+         ni.Creation.QuadPart < before.QuadPart + slack && ni.LastWrite.QuadPart >= ni.Creation.QuadPart &&
+         ni.LastWrite.QuadPart < before.QuadPart + 2 * slack;
+    if (!ok) xk_printf("[selftest]   created %lld, written %lld, now %lld\n", ni.Creation.QuadPart, ni.LastWrite.QuadPart, before.QuadPart);
+    check("FATX: create and write set the timestamps", ok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -560,7 +650,9 @@ void XBOXAPI selftest_main(void*) {
     test_exceptions();
     test_named_objects();
     test_symbolic_links();
+    test_rtl_time();
     test_fatx();
+    test_fatx_times();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

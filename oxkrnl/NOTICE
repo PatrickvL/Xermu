@@ -65,6 +65,14 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     parameter check is parenthesised so its disposition test applies to
     FILE_DIRECTORY_FILE requests only.
 
+src/rtl_time.cpp   <- nboxkrnl src/rtl/rtl.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720, Fisherman166, PatrickvL; from Cxbx-Reloaded)
+    RtlExtendedMagicDivide, RtlTimeFieldsToTime and RtlTimeToTimeFields only.
+    Changes: MSVC i64 literals become ULL literals; nboxkrnl's LOWER_32/UPPER_32
+    and time constants are defined in the file; DWORD/BOOL locals use this
+    kernel's types.  Its 64-bit divisions use the _alldiv family, which is
+    oxkrnl's own (src/divide.S and xk_divmod64 in src/rt.cpp).
+
 src/io/device_queue.cpp is oxkrnl's own (GPL-2.0-or-later): the Ke device-queue
 routines, following the NT/Cxbx-Reloaded semantics (KeInitializeDeviceQueue
 in nboxkrnl's ke/device_queue.cpp is credited to Luca1991/Cxbx-Reloaded).
@@ -91,7 +99,9 @@ The on-disk format (superblock, FAT16/FAT32, 64-byte directory entries, cluster
 chains) follows the public xboxdevwiki description; the mount path mirrors
 nboxkrnl's FatxCreateVolume/FatxSetupVolumeExtension (whose file I/O is a host
 hypercall), while the directory lookup, cluster-chain traversal and IRP handlers
-are written here.
+are written here.  FatxPackTimestamp/FatxUnpackTimestamp and the FATX_TIMESTAMP_*
+layout are taken from nboxkrnl src/io/hdd/fatx.cpp @
+9c81dbfa358db6872d26652d9c6dc5988de87f58 (GPL-2.0-or-later, ergo720).
 
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
