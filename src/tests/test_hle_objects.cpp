@@ -25,7 +25,7 @@ using namespace xbe;
 static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
-constexpr uint32_t STATUS_SUCCESS = 0, STATUS_INVALID_HANDLE = 0xC0000008u;
+constexpr uint32_t X_STATUS_SUCCESS = 0, X_STATUS_INVALID_HANDLE = 0xC0000008u;
 constexpr uint32_t RAM_SIZE = 0x02000000u, STACK = 0x00080000u, SCRATCH = 0x00090000u;
 constexpr uint32_t RET_ADDR = 0x00012345u, FS_BASE = 0x00070000u;
 
@@ -78,7 +78,7 @@ static uint32_t open_media_file(Kernel& k) {
     const uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\file.bin");
     const uint32_t handle_out = SCRATCH, iosb = SCRATCH + 8;
     uint32_t st = k.call(ORD_NtCreateFile, {handle_out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0});
-    CHECK(st == STATUS_SUCCESS && k.pops == 9);
+    CHECK(st == X_STATUS_SUCCESS && k.pops == 9);
     return k.rd32(handle_out);
 }
 
@@ -87,15 +87,15 @@ static void test_io_create_file(Kernel& k) {
     const uint32_t out = SCRATCH, iosb = SCRATCH + 8, buf = SCRATCH + 0x200;
     // IoCreateFile opens the file like NtCreateFile, with one more argument.
     uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\file.bin");
-    CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0, 0}) == STATUS_SUCCESS);
-    CHECK(k.pops == 10 && k.rd32(iosb) == STATUS_SUCCESS && k.rd32(iosb + 4) == 1 /*FILE_OPENED*/);
+    CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0, 0}) == X_STATUS_SUCCESS);
+    CHECK(k.pops == 10 && k.rd32(iosb) == X_STATUS_SUCCESS && k.rd32(iosb + 4) == 1 /*FILE_OPENED*/);
     const uint32_t h = k.rd32(out);
     CHECK(k.heap.fs.is_file_handle(h));
     const uint32_t off = SCRATCH + 0x10;
     k.wr32(off, 2); k.wr32(off + 4, 0);
-    CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, buf, 4, off}) == STATUS_SUCCESS && k.pops == 8);
+    CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, buf, 4, off}) == X_STATUS_SUCCESS && k.pops == 8);
     CHECK(memcmp(k.ram.data() + buf, "2345", 4) == 0 && k.rd32(iosb + 4) == 4);
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     oa = object_attributes(k, "\\Device\\CdRom0\\missing.bin");
     CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1, 0, 0}) == 0xC0000034u);  // NAME_NOT_FOUND
     CHECK(k.pops == 10 && k.rd32(out) == 0);
@@ -104,46 +104,46 @@ static void test_io_create_file(Kernel& k) {
 static void test_close_and_duplicate_events(Kernel& k) {
     printf("=== events: NtClose, NtDuplicateObject ===\n");
     const uint32_t out = SCRATCH, prev = SCRATCH + 4;
-    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == STATUS_SUCCESS && k.pops == 4);
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == X_STATUS_SUCCESS && k.pops == 4);
     const uint32_t ev = k.rd32(out);
-    CHECK(k.call(ORD_NtDuplicateObject, {ev, out, 0}) == STATUS_SUCCESS && k.pops == 3);
+    CHECK(k.call(ORD_NtDuplicateObject, {ev, out, 0}) == X_STATUS_SUCCESS && k.pops == 3);
     const uint32_t dup = k.rd32(out);
     CHECK(dup != ev && dup != 0);
     // One object: setting it through the copy signals the source.
-    CHECK(k.call(ORD_NtSetEvent, {dup, prev}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtSetEvent, {dup, prev}) == X_STATUS_SUCCESS);
     CHECK(k.call(ORD_NtWaitForSingleObject, {ev, 0, 0}) == 0 && k.pops == 3);
     // Closing the source leaves the copy usable; a closed handle is invalid.
-    CHECK(k.call(ORD_NtClose, {ev}) == STATUS_SUCCESS && k.pops == 1);
-    CHECK(k.call(ORD_NtSetEvent, {ev, prev}) == STATUS_INVALID_HANDLE);
-    CHECK(k.call(ORD_NtSetEvent, {dup, prev}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS && k.pops == 1);
+    CHECK(k.call(ORD_NtSetEvent, {ev, prev}) == X_STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtSetEvent, {dup, prev}) == X_STATUS_SUCCESS);
     // DUPLICATE_CLOSE_SOURCE.
-    CHECK(k.call(ORD_NtDuplicateObject, {dup, out, 1}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtDuplicateObject, {dup, out, 1}) == X_STATUS_SUCCESS);
     const uint32_t moved = k.rd32(out);
     CHECK(moved != dup);
-    CHECK(k.call(ORD_NtClearEvent, {dup}) == STATUS_INVALID_HANDLE);
-    CHECK(k.call(ORD_NtClearEvent, {moved}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClearEvent, {dup}) == X_STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtClearEvent, {moved}) == X_STATUS_SUCCESS);
     // Handles not tracked (NtCurrentProcess()) are copied as they are.
-    CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_PROCESS, out, 2}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_PROCESS, out, 2}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(out) == XbeHeap::CURRENT_PROCESS);
 }
 
 static void test_file_handles(Kernel& k) {
     printf("=== file handles: duplicate, close, ObReferenceObjectByHandle ===\n");
     const uint32_t h = open_media_file(k), out = SCRATCH + 0x20;
-    CHECK(k.call(ORD_NtDuplicateObject, {h, out, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtDuplicateObject, {h, out, 0}) == X_STATUS_SUCCESS);
     const uint32_t dup = k.rd32(out);
     CHECK(dup != h && k.heap.fs.is_file_handle(dup));
     // One FILE_OBJECT per handle, however often it is referenced.
-    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == STATUS_SUCCESS && k.pops == 3);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == X_STATUS_SUCCESS && k.pops == 3);
     const uint32_t fo = k.rd32(out);
     CHECK(fo != 0 && k.heap.file_handle_of(fo) == h);
-    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {h, 0, out}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(out) == fo);
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     CHECK(!k.heap.fs.is_file_handle(h) && k.heap.fs.is_file_handle(dup));
-    CHECK(k.call(ORD_NtClose, {dup}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {dup}) == X_STATUS_SUCCESS);
     // Handles that name nothing are invalid.
-    CHECK(k.call(ORD_ObReferenceObjectByHandle, {0x4321, 0, out}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {0x4321, 0, out}) == X_STATUS_INVALID_HANDLE);
     CHECK(k.rd32(out) == 0);
 }
 
@@ -152,27 +152,27 @@ static void test_thread_handles(Kernel& k) {
     const uint32_t out = SCRATCH + 0x40, prev = SCRATCH + 0x44;
     // PsCreateSystemThreadEx(Handle, ExtSize, StackSize, TlsSize, ThreadId,
     //     StartRoutine, StartContext, CreateSuspended, Debugger, SystemRoutine)
-    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, 0, 0x11000, 0, 1, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, 0, 0x11000, 0, 1, 0, 0}) == X_STATUS_SUCCESS);
     const uint32_t th = k.rd32(out);
     CHECK(k.heap.thread_suspend[th] == 1);
     // Resuming through a duplicate resumes the thread.
-    CHECK(k.call(ORD_NtDuplicateObject, {th, out, 2}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtDuplicateObject, {th, out, 2}) == X_STATUS_SUCCESS);
     const uint32_t dup = k.rd32(out);
     CHECK(dup != th);
-    CHECK(k.call(ORD_NtResumeThread, {dup, prev}) == STATUS_SUCCESS && k.pops == 2);
+    CHECK(k.call(ORD_NtResumeThread, {dup, prev}) == X_STATUS_SUCCESS && k.pops == 2);
     CHECK(k.rd32(prev) == 1 && k.heap.thread_suspend[th] == 0);
     // The thread runs on FS_BASE: NtCurrentThread() duplicates to a real
     // handle to it, and references give its object.
     k.heap.thread_fs[th] = FS_BASE;
-    CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_THREAD, out, 2}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_THREAD, out, 2}) == X_STATUS_SUCCESS);
     const uint32_t cur = k.rd32(out);
     CHECK(cur != XbeHeap::CURRENT_THREAD && cur != th);
-    CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_THREAD, 0, out}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_THREAD, 0, out}) == X_STATUS_SUCCESS);
     const uint32_t obj = k.rd32(out);
     CHECK(obj == k.heap.objects[th] && obj == k.heap.objects[cur]);
     // Closing the thread's own handle: the thread still signals its object
     // when it exits, seen through the duplicate.
-    CHECK(k.call(ORD_NtClose, {th}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS);
     k.heap.signal_thread_object(k.ram.data(), th);
     CHECK(k.rd32(obj + 4) == 1);
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
@@ -183,20 +183,20 @@ static void test_mutants_and_signal_and_wait(Kernel& k) {
     constexpr uint32_t MUTANT_NOT_OWNED = 0xC0000046u, KTHREAD_A = 0x00071000u, KTHREAD_B = 0x00072000u;
     const uint32_t out = SCRATCH + 0x60, prev = SCRATCH + 0x64;
     k.wr32(FS_BASE + 0x28, KTHREAD_A);                     // the current thread
-    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 1 /*InitialOwner*/}) == STATUS_SUCCESS && k.pops == 3);
+    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 1 /*InitialOwner*/}) == X_STATUS_SUCCESS && k.pops == 3);
     const uint32_t mu = k.rd32(out);
     k.wr32(FS_BASE + 0x28, KTHREAD_B);                     // another thread may not release it
     CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == MUTANT_NOT_OWNED && k.pops == 2);
     k.wr32(FS_BASE + 0x28, KTHREAD_A);
-    CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == STATUS_SUCCESS && k.rd32(prev) == 0);
+    CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == X_STATUS_SUCCESS && k.rd32(prev) == 0);
     CHECK(k.call(ORD_NtReleaseMutant, {mu, prev}) == MUTANT_NOT_OWNED);  // free now
 
     // Signal an event and wait on a semaphore that is not available: the
     // event is set once, the wait retries (the stub re-executes) until the
     // semaphore is released.
-    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == X_STATUS_SUCCESS);
     const uint32_t ev = k.rd32(out);
-    CHECK(k.call(ORD_NtCreateSemaphore, {out, 0, 0, 1}) == STATUS_SUCCESS && k.pops == 4);
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, 0, 0, 1}) == X_STATUS_SUCCESS && k.pops == 4);
     const uint32_t sem = k.rd32(out);
     const uint32_t ev_obj = k.heap.objects[ev], sem_obj = k.heap.objects[sem];
     k.exec.ctx.eip = 0x80011100u;
@@ -210,12 +210,12 @@ static void test_mutants_and_signal_and_wait(Kernel& k) {
     CHECK(k.rd32(ev_obj + 4) == 0);                        // not signaled again
     k.wr32(sem_obj + 4, 1);                                // the semaphore is released
     k.exec.ctx.eip = 0x80011100u;
-    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {ev, sem, 1, 0, 0}) == STATUS_SUCCESS && k.pops == 5);
+    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {ev, sem, 1, 0, 0}) == X_STATUS_SUCCESS && k.pops == 5);
     CHECK(k.rd32(sem_obj + 4) == 0 && k.heap.signal_and_wait.empty());
     // A semaphore at its limit cannot be signaled.
     k.wr32(sem_obj + 4, 1);
     CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {sem, ev, 1, 0, 0}) == 0xC0000047u);
-    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {0x4321, ev, 1, 0, 0}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {0x4321, ev, 1, 0, 0}) == X_STATUS_INVALID_HANDLE);
 }
 
 static void test_symbolic_links(Kernel& k) {
@@ -226,21 +226,21 @@ static void test_symbolic_links(Kernel& k) {
     memcpy(k.ram.data() + dbuf, "\\Device\\CdRom0", 14);
     k.wr32(link, 6 | 7 << 16); k.wr32(link + 4, lbuf);
     k.wr32(dev, 14 | 15 << 16); k.wr32(dev + 4, dbuf);
-    CHECK(k.call(ORD_IoCreateSymbolicLink, {link, dev}) == STATUS_SUCCESS && k.pops == 2);
+    CHECK(k.call(ORD_IoCreateSymbolicLink, {link, dev}) == X_STATUS_SUCCESS && k.pops == 2);
 
     const uint32_t out = SCRATCH, target = SCRATCH + 0x340, tbuf = SCRATCH + 0x350, ret_len = SCRATCH + 0x348;
     uint32_t oa = object_attributes(k, "\\??\\d:");          // names ignore case
-    CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == STATUS_SUCCESS && k.pops == 2);
+    CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == X_STATUS_SUCCESS && k.pops == 2);
     const uint32_t h = k.rd32(out);
     k.wr32(target, 0 | 64 << 16); k.wr32(target + 4, tbuf);    // empty, 64 bytes of room
-    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == STATUS_SUCCESS && k.pops == 3);
+    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == X_STATUS_SUCCESS && k.pops == 3);
     CHECK((k.rd32(target) & 0xFFFF) == 14 && memcmp(k.ram.data() + tbuf, "\\Device\\CdRom0", 14) == 0);
     CHECK(k.rd32(ret_len) == 15);
     k.wr32(target, 0 | 8 << 16);                                 // too small
     CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == 0xC0000023u);
     CHECK(k.rd32(ret_len) == 15);
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
-    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, 0}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, 0}) == X_STATUS_INVALID_HANDLE);
     oa = object_attributes(k, "\\??\\Q:");
     CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == 0xC0000034u && k.rd32(out) == 0);
 }
@@ -250,62 +250,62 @@ static void test_query_information(Kernel& k) {
     constexpr uint32_t INVALID_INFO_CLASS = 0xC0000003u, INFO_LENGTH_MISMATCH = 0xC0000004u, INVALID_PARAMETER = 0xC000000Du;
     const uint32_t h = open_media_file(k), iosb = SCRATCH + 8, info = SCRATCH + 0x400;
     // FileStandardInformation: EndOfFile = 10.
-    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 5}) == STATUS_SUCCESS && k.pops == 5);
-    CHECK(k.rd32(info + 8) == 10 && k.rd32(iosb) == STATUS_SUCCESS && k.rd32(iosb + 4) == 24);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 5}) == X_STATUS_SUCCESS && k.pops == 5);
+    CHECK(k.rd32(info + 8) == 10 && k.rd32(iosb) == X_STATUS_SUCCESS && k.rd32(iosb + 4) == 24);
     // Class and length are checked first; the status block is left alone.
     k.wr32(iosb, 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 8 /*FileAccessInformation*/}) == INVALID_INFO_CLASS);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 99}) == INVALID_INFO_CLASS);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 16, 5}) == INFO_LENGTH_MISMATCH);
-    CHECK(k.call(ORD_NtQueryInformationFile, {0x4321, iosb, info, 24, 5}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtQueryInformationFile, {0x4321, iosb, info, 24, 5}) == X_STATUS_INVALID_HANDLE);
     CHECK(k.rd32(iosb) == 0x5A5A5A5Au && k.pops == 5);
 
     // The title media is a DVD: 2048-byte sectors, read-only removable media.
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 3 /*FileFsSizeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 3 /*FileFsSizeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.pops == 5 && k.rd32(info + 16) == 1 && k.rd32(info + 20) == 2048 && k.rd32(info + 8) == 0);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 8, 4 /*FileFsDeviceInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 8, 4 /*FileFsDeviceInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 2 && k.rd32(info + 4) == 3);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 1 /*FileFsVolumeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 1 /*FileFsVolumeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(iosb + 4) == 17);
     k.wr32(iosb, 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 18, 1}) == INFO_LENGTH_MISMATCH);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 2 /*FileFsLabelInformation*/}) == INVALID_INFO_CLASS);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {0x4321, iosb, info, 24, 3}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {0x4321, iosb, info, 24, 3}) == X_STATUS_INVALID_HANDLE);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 64, 8 /*FileFsObjectIdInformation*/}) == INVALID_PARAMETER);
     CHECK(k.rd32(iosb) == 0x5A5A5A5Au);
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
 
     // A hard disk partition: FATX, 16 KB clusters of 512-byte sectors.
     const uint32_t out = SCRATCH, oa = object_attributes(k, "\\Device\\Harddisk0\\Partition1\\");
-    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == STATUS_SUCCESS && k.pops == 6);
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == X_STATUS_SUCCESS && k.pops == 6);
     const uint32_t d = k.rd32(out);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info + 4) == 42 && k.rd32(info + 8) == 4 && memcmp(k.ram.data() + info + 12, "FATX", 4) == 0);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 8, 4}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 8, 4}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 7 && k.rd32(info + 4) == 0);
-    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info + 24) == 32 && k.rd32(info + 28) == 512 && k.rd32(iosb + 4) == 32);
-    CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
 }
 
 static void test_query_directory(Kernel& k) {
     printf("=== NtQueryDirectoryFile ===\n");
     const uint32_t out = SCRATCH, iosb = SCRATCH + 8, info = SCRATCH + 0x400;
     const uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\dir");
-    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == X_STATUS_SUCCESS);
     const uint32_t d = k.rd32(out);
     // (HANDLE, Event, ApcRoutine, ApcContext, IOSB, FileInformation, Length,
     //  FILE_INFORMATION_CLASS, POBJECT_STRING FileMask, BOOLEAN RestartScan)
     // An entry that does not fit is returned again by the next call.
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x42, 1, 0, 1}) == 0x80000005u);  // BUFFER_OVERFLOW
     CHECK(k.pops == 10 && k.rd32(info + 0x3C) == 7 && k.rd32(iosb + 4) == 0x42);
-    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info + 0x3C) == 7 && memcmp(k.ram.data() + info + 0x40, "aaa.bin", 7) == 0);
     CHECK(k.rd32(info + 0x28) == 3);                                 // EndOfFile
-    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == X_STATUS_SUCCESS);
     CHECK(memcmp(k.ram.data() + info + 0x40, "bbb.bin", 7) == 0);
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == 0x80000006u);  // NO_MORE_FILES
-    CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
 }
 
 // A wait made by the thread on FS base `fs`: true if it completed (EAX), false
@@ -325,17 +325,17 @@ static void test_pulse_event(Kernel& k) {
     const uint32_t out = SCRATCH + 0x80, prev = SCRATCH + 0x84;
     uint32_t st = 0;
     // A notification event releases every thread waiting at the pulse.
-    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == X_STATUS_SUCCESS);
     const uint32_t ev = k.rd32(out), ev_obj = k.heap.objects[ev];
     CHECK(!wait_as(k, A, ev, st) && !wait_as(k, B, ev, st));
-    CHECK(k.call(ORD_NtPulseEvent, {ev, prev}) == STATUS_SUCCESS && k.pops == 2 && k.rd32(prev) == 0);
+    CHECK(k.call(ORD_NtPulseEvent, {ev, prev}) == X_STATUS_SUCCESS && k.pops == 2 && k.rd32(prev) == 0);
     CHECK(k.rd32(ev_obj + 4) == 0);                        // left not signaled
     CHECK(!wait_as(k, C, ev, st));                         // C came after the pulse
     CHECK(wait_as(k, A, ev, st) && st == 0);
     CHECK(wait_as(k, B, ev, st) && st == 0);
     CHECK(!wait_as(k, C, ev, st));
     // A synchronization event releases one of them.
-    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == X_STATUS_SUCCESS);
     const uint32_t sync = k.rd32(out), sync_obj = k.heap.objects[sync];
     CHECK(!wait_as(k, A, sync, st) && !wait_as(k, B, sync, st));
     CHECK(k.call(ORD_KePulseEvent, {sync_obj, 0, 0}) == 0 && k.pops == 3);
@@ -355,7 +355,7 @@ static void test_named_objects(Kernel& k) {
     // XAPI's CreateEvent: relative to ObWin32NamedObjectsDirectory(), OBJ_OPENIF.
     uint32_t oa = object_attributes(k, "GameReady");
     k.wr32(oa, 0xFFFFFFFCu); k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
-    CHECK(k.call(ORD_NtCreateEvent, {out, oa, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtCreateEvent, {out, oa, 0, 0}) == X_STATUS_SUCCESS);
     const uint32_t ev = k.rd32(out);
     // The same name (any case) opens the same event.
     oa = object_attributes(k, "gameready");
@@ -363,7 +363,7 @@ static void test_named_objects(Kernel& k) {
     CHECK(k.call(ORD_NtCreateEvent, {out, oa, 1, 0}) == NAME_EXISTS && k.pops == 4);
     const uint32_t ev2 = k.rd32(out);
     CHECK(ev2 != ev && k.heap.objects[ev2] == k.heap.objects[ev]);
-    CHECK(k.call(ORD_NtSetEvent, {ev2, prev}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtSetEvent, {ev2, prev}) == X_STATUS_SUCCESS);
     uint32_t st = 0;
     CHECK(wait_as(k, FS_BASE, ev, st) && st == 0);
     // Without OBJ_OPENIF the name collides; another kind of object mismatches.
@@ -373,9 +373,9 @@ static void test_named_objects(Kernel& k) {
     CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == TYPE_MISMATCH && k.pops == 4);
     // ObOpenObjectByName(ObjectAttributes, ObjectType, ParseContext, Handle).
     const uint32_t event_type = KDATA_BASE + KDATA_OFF_ExEventObjectType;
-    CHECK(k.call(ORD_ObOpenObjectByName, {oa, event_type, 0, out}) == STATUS_SUCCESS && k.pops == 4);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, event_type, 0, out}) == X_STATUS_SUCCESS && k.pops == 4);
     CHECK(k.heap.objects[k.rd32(out)] == k.heap.objects[ev]);
-    CHECK(k.call(ORD_ObOpenObjectByName, {oa, 0, 0, out}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, 0, 0, out}) == X_STATUS_SUCCESS);
     CHECK(k.call(ORD_ObOpenObjectByName, {oa, KDATA_BASE + KDATA_OFF_ExMutantObjectType, 0, out}) == TYPE_MISMATCH);
     CHECK(k.rd32(out) == 0);
     oa = object_attributes(k, "Nobody");
@@ -385,15 +385,15 @@ static void test_named_objects(Kernel& k) {
     oa = object_attributes(k, "NoRoot");
     CHECK(k.call(ORD_NtCreateMutant, {out, oa, 0}) == NAME_INVALID && k.pops == 3);
     // Unnamed objects are never found by name.
-    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 0}) == X_STATUS_SUCCESS);
     // The name goes with the object's last handle.
     oa = object_attributes(k, "GameReady");
     k.wr32(oa, 0xFFFFFFFCu); k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
     std::vector<uint32_t> handles;
     for (const auto& [h, o] : k.heap.objects) if (o == k.heap.objects[ev]) handles.push_back(h);
-    for (uint32_t h : handles) CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    for (uint32_t h : handles) CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     CHECK(k.call(ORD_ObOpenObjectByName, {oa, 0, 0, out}) == NAME_NOT_FOUND);
-    CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == STATUS_SUCCESS);   // the name is free again
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == X_STATUS_SUCCESS);   // the name is free again
 }
 
 static void test_query_name_classes(Kernel& k) {
@@ -401,7 +401,7 @@ static void test_query_name_classes(Kernel& k) {
     constexpr uint32_t BUFFER_OVERFLOW = 0x80000005u, INVALID_PARAMETER = 0xC000000Du;
     const uint32_t h = open_media_file(k), iosb = SCRATCH + 8, info = SCRATCH + 0x400;
     // FileNameInformation: the name on the volume.
-    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 9}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 9}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 9 && memcmp(k.ram.data() + info + 4, "\\file.bin", 9) == 0);
     CHECK(k.rd32(iosb + 4) == 13);
     // Too small for the name: what fits, STATUS_BUFFER_OVERFLOW.
@@ -411,20 +411,20 @@ static void test_query_name_classes(Kernel& k) {
     // at 80, the name at 96.
     const uint32_t pos = SCRATCH + 0x10;
     k.wr32(pos, 3); k.wr32(pos + 4, 0);
-    CHECK(k.call(ORD_NtSetInformationFile, {h, iosb, pos, 8, 14}) == STATUS_SUCCESS);
-    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 128, 18}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtSetInformationFile, {h, iosb, pos, 8, 14}) == X_STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 128, 18}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info + 48) == 10 && k.rd32(info + 76) == 0x80000000u && k.rd32(info + 80) == 3);
     CHECK(k.rd32(info + 96) == 9 && memcmp(k.ram.data() + info + 100, "\\file.bin", 9) == 0);
     CHECK(k.rd32(iosb + 4) == 109);
     // FileAttributeTagInformation; no short names or streams on FATX.
-    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 35}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 35}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(info) == 0x01 /*READONLY: the media*/ && k.rd32(info + 4) == 0);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 21}) == INVALID_PARAMETER);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 22}) == INVALID_PARAMETER);
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
     // Closing again, or closing a pseudo-handle: not in the handle table.
-    CHECK(k.call(ORD_NtClose, {h}) == STATUS_INVALID_HANDLE && k.pops == 1);
-    CHECK(k.call(ORD_NtClose, {XbeHeap::CURRENT_THREAD}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_INVALID_HANDLE && k.pops == 1);
+    CHECK(k.call(ORD_NtClose, {XbeHeap::CURRENT_THREAD}) == X_STATUS_INVALID_HANDLE);
 }
 
 int main() {
