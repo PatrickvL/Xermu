@@ -169,14 +169,37 @@ static void test_aci_dma() {
     for (int16_t v : r.sink.samples) silent &= v == 0;
     CHECK(silent, "muted codec: silence (%zu samples)", r.sink.samples.size());
 
-    // S/PDIF runs too, raising its own Global Status bit (4 on the MCPX).
+    // S/PDIF runs too, raising its own Global Status bit (4 on the MCPX);
+    // with PCM out idle its PCM goes to the host (no codec volume).
     AciRig s;
+    const int16_t pcm[4] = {1000, -1000, 2000, -2000};
+    memcpy(s.ram.data() + BUF0, pcm, sizeof(pcm));
     s.bd(BDL, 0, BUF0, 4, ac97::BD_IOC);
     s.w32(0x170 + ac97::CH_BDBAR, BDL);
     s.w8(0x170 + ac97::CH_CR, ac97::CR_RPBM | ac97::CR_IOCE);
     s.run_frames(2);
-    CHECK(s.irq && (s.r32(ac97::GLOB_STA) & 0x10) && s.sink.samples.empty(),
-          "S/PDIF buffer done: GLOB_STA %X, nothing to the host", s.r32(ac97::GLOB_STA));
+    s.ac.flush();
+    CHECK(s.irq && (s.r32(ac97::GLOB_STA) & 0x10), "S/PDIF buffer done: GLOB_STA %X", s.r32(ac97::GLOB_STA));
+    CHECK(s.sink.samples.size() >= 4 && s.sink.samples[0] == 1000 && s.sink.samples[3] == -2000 &&
+              s.sink.channels == 2 && s.sink.rate == 48000,
+          "S/PDIF PCM to the host while PCM out is idle (%zu samples)", s.sink.samples.size());
+
+    // An AC3 stream (IEC 61937 bursts: Pa F872, Pb 4E1F) is recognised and
+    // not played.
+    AciRig a3;
+    const uint32_t kBurst = 1536 * 2;                 // one AC3 frame of 16-bit stereo
+    for (uint32_t i = 0; i < kBurst; i += 2) {
+        const uint16_t w[2] = {(uint16_t)(i == 0 ? 0xF872 : 0x1234), (uint16_t)(i == 0 ? 0x4E1F : 0x5678)};
+        memcpy(a3.ram.data() + BUF0 + i * 2, w, 4);
+    }
+    a3.bd(BDL, 0, BUF0, kBurst, 0);
+    a3.w32(0x170 + ac97::CH_BDBAR, BDL);
+    a3.w8(0x170 + ac97::CH_CR, ac97::CR_RPBM);
+    a3.run_frames(1536 * 2);
+    a3.ac.flush();
+    CHECK(a3.ac.spdif_bursts == 2 && a3.sink.samples.size() <= 2,
+          "S/PDIF AC3: %llu bursts recognised, %zu samples to the host",
+          (unsigned long long)a3.ac.spdif_bursts, a3.sink.samples.size());
 }
 
 // ---- Voice processor primitives --------------------------------------------

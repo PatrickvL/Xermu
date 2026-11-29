@@ -23,8 +23,11 @@
 // FEIE)
 // raise the ACI interrupt (PCI INTA#, PIC IRQ 6), reflected in Global
 // Status (PCM out bit 6, S/PDIF bit 4).  The PCM-out samples
-// go to the host audio sink (audio_sink.hpp), never back into guest timing;
-// S/PDIF data (PCM or AC3) is fetched and dropped.  The input channels (PCM
+// go to the host audio sink (audio_sink.hpp), never back into guest timing.
+// S/PDIF out carries PCM or, as IEC 61937 bursts, the EP's AC3 encoding of
+// the same mix: an AC3 stream is recognised by its burst preambles and not
+// played (the analog PCM out has the mix; no AC3 decoder); S/PDIF PCM goes
+// to the host while PCM out is not running.  The input channels (PCM
 // in, stereo; mic, mono) run as from a codec with nothing connected: the
 // same descriptor walk, status and interrupts, writing silence into the
 // guest's buffers (no host capture).  All of this runs on the CPU thread.
@@ -130,6 +133,9 @@ struct Ac97State {
     int16_t     out[ac97::SINK_BLOCK_FRAMES * 6] = {};
     uint32_t    out_frames = 0, out_channels = 2, out_rate = ac97::RATE;
     bool        logged_start[ac97::CHANNELS] = {};
+    // S/PDIF: IEC 61937 burst preambles seen (AC3), and when the last one was.
+    uint64_t    spdif_bursts = 0, spdif_frames = 0, spdif_last_burst = 0;
+    bool        spdif_logged_ac3 = false, spdif_logged_pcm = false;
 
     Ac97State() { reset_codec(); reset_channels(); }
 
@@ -281,12 +287,17 @@ struct Ac97State {
         if ((sr(c) & ac97::SR_DCH) || !(cr(c) & ac97::CR_RPBM)) return;
         if (!ch[c].bd_valid) fetch_bd(c);
         const bool input = c == ac97::CH_PI || c == ac97::CH_MC;
+        // S/PDIF PCM to the host while PCM out does not run (and the
+        // stream is not AC3: no burst in the last two AC3 frames).
+        const bool po_running = !(sr(ac97::CH_PO) & ac97::SR_DCH) && (cr(ac97::CH_PO) & ac97::CR_RPBM);
+        const bool spdif_out = c == ac97::CH_SP && !po_running &&
+                               (spdif_bursts == 0 || spdif_frames - spdif_last_burst > 2 * 1536);
         const uint32_t nch = c == ac97::CH_PO ? po_channels() : c == ac97::CH_MC ? 1 : 2;
         // Descriptors with no samples are skipped.
         for (uint32_t guard = 0; picb(c) == 0 && guard < ac97::BD_ENTRIES; ++guard) advance_bd(c);
         if (picb(c) == 0) return;
-        if (c == ac97::CH_PO) {
-            const uint32_t rate = po_rate();
+        if (c == ac97::CH_PO || spdif_out) {
+            const uint32_t rate = c == ac97::CH_PO ? po_rate() : ac97::RATE;
             if (rate != out_rate || nch != out_channels) {
                 flush_out();
                 out_rate = rate;
@@ -304,9 +315,31 @@ struct Ac97State {
             ++ch[c].samples;
             set_picb(c, (uint16_t)(picb(c) - 1));
             if (c == ac97::CH_PO) out[out_frames * nch + k] = codec_volume(s, k & 1);
+            else if (spdif_out) out[out_frames * nch + k] = s;          // digital: no codec volume
+            if (c == ac97::CH_SP) spdif_word(k, s);
         }
-        if (c == ac97::CH_PO && ++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
+        if (c == ac97::CH_SP) ++spdif_frames;
+        if (spdif_out && !spdif_logged_pcm) {
+            spdif_logged_pcm = true;
+            xlog::print(xlog::Level::info, "[ACI] S/PDIF PCM to the host (PCM out not running)\n");
+        }
+        if ((c == ac97::CH_PO || spdif_out) && ++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
         if (picb(c) == 0) buffer_done(c);
+    }
+
+    // An S/PDIF sample (channel k of a frame): an IEC 61937 burst starts
+    // with Pa = F872 (left) and Pb = 4E1F (right) in one frame.
+    int16_t spdif_left = 0;
+    void spdif_word(uint32_t k, int16_t s) {
+        if (k == 0) { spdif_left = s; return; }
+        if ((uint16_t)spdif_left != 0xF872 || (uint16_t)s != 0x4E1F) return;
+        ++spdif_bursts;
+        spdif_last_burst = spdif_frames;
+        if (!spdif_logged_ac3) {
+            spdif_logged_ac3 = true;
+            xlog::print(xlog::Level::info, "[ACI] S/PDIF carries IEC 61937 bursts (AC3): not played, "
+                                           "the analog PCM out has the mix\n");
+        }
     }
 
     // The current buffer is done: status, interrupt, next descriptor.  The
