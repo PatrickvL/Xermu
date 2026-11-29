@@ -277,7 +277,13 @@ struct Nv2aState {
 
     // PCRTC vblank
     uint32_t vblank_counter = 0;
-    static constexpr uint32_t VBLANK_PERIOD = 600;  // ticks between vblanks (~1ms at tick_period=1024)
+    // Ticks between vblanks without a device clock (unit tests).
+    static constexpr uint32_t VBLANK_PERIOD = 600;
+    // Ticks between vblanks: NTSC, 59.94 Hz of the device clock (VBLANK_PERIOD
+    // without one).
+    uint32_t vblank_period() const {
+        return device_clock_hz ? uint32_t(uint64_t(device_clock_hz) * 1001 / 60000) : VBLANK_PERIOD;
+    }
 
     // Captured initial DMA_GET at the moment DMA push is first enabled.
     // Used by the GPU compute shader to know where to start parsing.
@@ -387,7 +393,7 @@ struct Nv2aState {
             if (time_lo >= alarm_lo)
                 ptimer_regs[ptimer::INTR / 4] |= 1;
         }
-        if (++vblank_counter >= VBLANK_PERIOD) {
+        if (++vblank_counter >= vblank_period()) {
             vblank_counter = 0;
             if ((pcrtc_regs[pcrtc::INTR_EN / 4] & 1) && !(pcrtc_regs[pcrtc::INTR / 4] & 1)) {
                 pcrtc_regs[pcrtc::INTR / 4] |= 1;
@@ -956,7 +962,7 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
         // RASTER: current scanline (computed from vblank_counter).
         // NTSC: 525 lines total, 480 visible. Map counter to scanline.
         if (r == pcrtc::RASTER) {
-            uint32_t line = (nv->vblank_counter * pcrtc::NTSC_TOTAL_LINES) / Nv2aState::VBLANK_PERIOD;
+            uint32_t line = uint32_t(uint64_t(nv->vblank_counter) * pcrtc::NTSC_TOTAL_LINES / nv->vblank_period());
             return line;
         }
         if (r / 4 < Nv2aState::PCRTC_COUNT) return nv->pcrtc_regs[r / 4];
