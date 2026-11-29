@@ -332,6 +332,7 @@ enum KernelOrdinal : uint32_t {
     ORD_NtSetSystemTime                     = 228,
     ORD_NtSignalAndWaitForSingleObjectEx    = 230,
     ORD_ObReferenceObjectByName             = 247,
+    ORD_ObOpenObjectByName                  = 243,
     ORD_RtlCompareMemoryUlong               = 269,
     ORD_RtlRaiseException                   = 302,
     ORD_RtlTimeFieldsToTime                 = 304,
@@ -568,14 +569,29 @@ struct XbeHeap {
         if (thread_objects.count(own)) thread_aliases[h] = own;
         return h;
     }
+    // Named dispatcher objects (NtCreateEvent / NtCreateSemaphore /
+    // NtCreateMutant with a name in their OBJECT_ATTRIBUTES), by root
+    // directory and name (Xbox object names ignore case).  A name goes when
+    // the object's last handle is closed (the object itself stays).
+    std::map<std::pair<uint32_t, std::string>, uint32_t> named_objects;
     // Symbolic link objects opened with NtOpenSymbolicLinkObject: handle ->
     // link target.
     std::unordered_map<uint32_t, std::string> symlinks;
     // NtClose for dispatcher object and symbolic link handles.  Returns
     // false if `handle` is neither.
+    // A named object's name goes with its last handle (ObpDetachNamedObject).
     bool close_object(uint32_t handle) {
         thread_aliases.erase(handle);
-        return (objects.erase(handle) + symlinks.erase(handle)) != 0;
+        if (symlinks.erase(handle)) return true;
+        auto it = objects.find(handle);
+        if (it == objects.end()) return false;
+        const uint32_t obj = it->second;
+        objects.erase(it);
+        if (!named_objects.empty() &&
+            std::none_of(objects.begin(), objects.end(), [&](const auto& o) { return o.second == obj; }))
+            for (auto n = named_objects.begin(); n != named_objects.end(); )
+                n = n->second == obj ? named_objects.erase(n) : std::next(n);
+        return true;
     }
     // FILE_OBJECT stand-ins handed out by ObReferenceObjectByHandle for file
     // handles (guest address -> file handle), for the Io*Information calls.
@@ -815,6 +831,7 @@ struct XbeHeap {
         objects.clear();
         thread_objects.clear();
         thread_aliases.clear();
+        named_objects.clear();
         symlinks.clear();
         file_objects.clear();
         apcs.clear();
@@ -1322,6 +1339,49 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         auto it = heap->objects.find(handle);
         return it == heap->objects.end() ? 0 : it->second;
     };
+    // Object names: OBJECT_ATTRIBUTES {HANDLE RootDirectory; POBJECT_STRING
+    // ObjectName; ULONG Attributes}.  A name is absolute (starts with '\')
+    // without a root, relative with one (ObWin32NamedObjectsDirectory(),
+    // (HANDLE)-4, for XAPI's CreateEvent etc.).
+    struct ObjName { uint32_t status; std::pair<uint32_t, std::string> key; };
+    auto object_name = [&](uint32_t oa) -> ObjName {
+        if (!oa || !mem.rd32(oa + 4)) return { 0, {} };
+        const uint32_t root = mem.rd32(oa);
+        std::string name = mem.object_string(mem.rd32(oa + 4));
+        if (name.empty() || (root != 0) == (name[0] == '\\'))
+            return { 0xC0000033u, {} };                  // STATUS_OBJECT_NAME_INVALID
+        for (auto& c : name) c = (char)tolower((unsigned char)c);
+        return { 0, { root, name } };
+    };
+    // The kind of object, for name lookups: events of either type are one.
+    auto kind_of = [&](uint32_t obj) {
+        const uint8_t t = type_of(obj);
+        return t == EVENT_SYNCHRONIZATION ? EVENT_NOTIFICATION : t;
+    };
+    // Create a dispatcher object with `make(obj)`, or open the object of
+    // that name: STATUS_OBJECT_NAME_EXISTS with OBJ_OPENIF (0x80),
+    // STATUS_OBJECT_NAME_COLLISION without it, STATUS_OBJECT_TYPE_MISMATCH
+    // for another kind of object (ObInsertObject).
+    auto create_object = [&](uint32_t handle_ptr, uint32_t oa, uint32_t size, uint8_t kind,
+                             int nargs, auto make) {
+        const ObjName n = object_name(oa);
+        if (n.status) return finish(n.status, nargs);
+        const bool named = !n.key.second.empty();
+        if (named) {
+            if (auto it = heap->named_objects.find(n.key); it != heap->named_objects.end()) {
+                if (kind_of(it->second) != kind) return finish(0xC0000024u, nargs);  // TYPE_MISMATCH
+                if (!(mem.rd32(oa + 8) & 0x80u)) return finish(0xC0000035u, nargs); // NAME_COLLISION
+                add_handle(handle_ptr, it->second);
+                return finish(0x40000000u, nargs);                                    // NAME_EXISTS
+            }
+        }
+        uint32_t obj = new_object(size);
+        if (!obj) return finish(0xC0000017u, nargs);
+        make(obj);
+        if (named) heap->named_objects[n.key] = obj;
+        add_handle(handle_ptr, obj);
+        return finish(0, nargs);
+    };
     // Mutants are signaled when free or owned by the waiting thread.
     auto satisfied = [&](uint32_t obj) {
         if (type_of(obj) == MUTANT)
@@ -1488,28 +1548,43 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     // ---- Nt* objects ----
     case ORD_NtCreateEvent: {       // (PHANDLE, POBJECT_ATTRIBUTES, EVENT_TYPE, BOOLEAN InitialState)
-        uint32_t obj = new_object(16);
-        if (!obj) return finish(0xC0000017u, 4);
-        init_header(obj, arg(2) ? EVENT_SYNCHRONIZATION : EVENT_NOTIFICATION, 4, arg(3) & 0xFF);
-        add_handle(arg(0), obj);
-        return finish(0, 4);
+        const uint8_t type = arg(2) ? EVENT_SYNCHRONIZATION : EVENT_NOTIFICATION;
+        const int32_t state = arg(3) & 0xFF;
+        return create_object(arg(0), arg(1), 16, EVENT_NOTIFICATION, 4,
+                             [&](uint32_t obj) { init_header(obj, type, 4, state); });
     }
     case ORD_NtCreateSemaphore: {   // (PHANDLE, POBJECT_ATTRIBUTES, LONG InitialCount, LONG MaximumCount)
-        uint32_t obj = new_object(20);
-        if (!obj) return finish(0xC0000017u, 4);
-        init_header(obj, SEMAPHORE, 5, (int32_t)arg(2));
-        mem.wr32(obj + 16, arg(3));
-        add_handle(arg(0), obj);
-        return finish(0, 4);
+        const uint32_t count = arg(2), limit = arg(3);
+        return create_object(arg(0), arg(1), 20, SEMAPHORE, 4, [&](uint32_t obj) {
+            init_header(obj, SEMAPHORE, 5, (int32_t)count);
+            mem.wr32(obj + 16, limit);
+        });
     }
     case ORD_NtCreateMutant: {      // (PHANDLE, POBJECT_ATTRIBUTES, BOOLEAN InitialOwner)
-        uint32_t obj = new_object(32);
-        if (!obj) return finish(0xC0000017u, 3);
-        bool owned = arg(2) & 0xFF;
-        init_header(obj, MUTANT, 8, owned ? 0 : 1);
-        mem.wr32(obj + 0x18, owned ? current_kthread() : 0);
-        add_handle(arg(0), obj);
-        return finish(0, 3);
+        const bool owned = arg(2) & 0xFF;
+        return create_object(arg(0), arg(1), 32, MUTANT, 3, [&](uint32_t obj) {
+            init_header(obj, MUTANT, 8, owned ? 0 : 1);
+            mem.wr32(obj + 0x18, owned ? current_kthread() : 0);
+        });
+    }
+    case ORD_ObOpenObjectByName: {  // (POBJECT_ATTRIBUTES, POBJECT_TYPE, PVOID ParseContext, PHANDLE)
+        // XAPI's OpenEvent, OpenSemaphore, OpenMutex: a handle to a named
+        // dispatcher object of the type asked for (the kernel's
+        // Ex*ObjectType exports; null for any).
+        mem.wr32(arg(3), 0);
+        const ObjName n = object_name(arg(0));
+        if (n.status || n.key.second.empty()) return finish(n.status ? n.status : 0xC0000033u, 4);
+        auto it = heap->named_objects.find(n.key);
+        if (it == heap->named_objects.end()) return finish(0xC0000034u, 4);  // NAME_NOT_FOUND
+        const uint32_t type = arg(1);
+        if (type) {
+            const uint8_t kind = type == KDATA_BASE + KDATA_OFF_ExEventObjectType     ? EVENT_NOTIFICATION
+                               : type == KDATA_BASE + KDATA_OFF_ExMutantObjectType    ? MUTANT
+                               : type == KDATA_BASE + KDATA_OFF_ExSemaphoreObjectType ? SEMAPHORE : 0xFF;
+            if (kind_of(it->second) != kind) return finish(0xC0000024u, 4);  // TYPE_MISMATCH
+        }
+        add_handle(arg(3), it->second);
+        return finish(0, 4);
     }
     case ORD_NtSetEvent:            // (HANDLE, PLONG PreviousState)
     case ORD_NtPulseEvent: {

@@ -4,7 +4,8 @@
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
-// symbolic link objects, the file and volume queries and pulsed events.
+// symbolic link objects, the file and volume queries, pulsed events and named
+// objects.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -346,6 +347,55 @@ static void test_pulse_event(Kernel& k) {
     CHECK(k.heap.pulsed.empty());
 }
 
+static void test_named_objects(Kernel& k) {
+    printf("=== named objects: create, open, ObOpenObjectByName ===\n");
+    constexpr uint32_t NAME_EXISTS = 0x40000000u, NAME_COLLISION = 0xC0000035u, TYPE_MISMATCH = 0xC0000024u,
+                       NAME_NOT_FOUND = 0xC0000034u, NAME_INVALID = 0xC0000033u, OBJ_OPENIF = 0x80u;
+    const uint32_t out = SCRATCH + 0x90, prev = SCRATCH + 0x94;
+    // XAPI's CreateEvent: relative to ObWin32NamedObjectsDirectory(), OBJ_OPENIF.
+    uint32_t oa = object_attributes(k, "GameReady");
+    k.wr32(oa, 0xFFFFFFFCu); k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
+    CHECK(k.call(ORD_NtCreateEvent, {out, oa, 0, 0}) == STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out);
+    // The same name (any case) opens the same event.
+    oa = object_attributes(k, "gameready");
+    k.wr32(oa, 0xFFFFFFFCu); k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
+    CHECK(k.call(ORD_NtCreateEvent, {out, oa, 1, 0}) == NAME_EXISTS && k.pops == 4);
+    const uint32_t ev2 = k.rd32(out);
+    CHECK(ev2 != ev && k.heap.objects[ev2] == k.heap.objects[ev]);
+    CHECK(k.call(ORD_NtSetEvent, {ev2, prev}) == STATUS_SUCCESS);
+    uint32_t st = 0;
+    CHECK(wait_as(k, FS_BASE, ev, st) && st == 0);
+    // Without OBJ_OPENIF the name collides; another kind of object mismatches.
+    k.wr32(oa + 8, 0x40);
+    CHECK(k.call(ORD_NtCreateEvent, {out, oa, 0, 0}) == NAME_COLLISION);
+    k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == TYPE_MISMATCH && k.pops == 4);
+    // ObOpenObjectByName(ObjectAttributes, ObjectType, ParseContext, Handle).
+    const uint32_t event_type = KDATA_BASE + KDATA_OFF_ExEventObjectType;
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, event_type, 0, out}) == STATUS_SUCCESS && k.pops == 4);
+    CHECK(k.heap.objects[k.rd32(out)] == k.heap.objects[ev]);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, 0, 0, out}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, KDATA_BASE + KDATA_OFF_ExMutantObjectType, 0, out}) == TYPE_MISMATCH);
+    CHECK(k.rd32(out) == 0);
+    oa = object_attributes(k, "Nobody");
+    k.wr32(oa, 0xFFFFFFFCu);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, event_type, 0, out}) == NAME_NOT_FOUND);
+    // An absolute name has no root; a relative one needs one.
+    oa = object_attributes(k, "NoRoot");
+    CHECK(k.call(ORD_NtCreateMutant, {out, oa, 0}) == NAME_INVALID && k.pops == 3);
+    // Unnamed objects are never found by name.
+    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 0}) == STATUS_SUCCESS);
+    // The name goes with the object's last handle.
+    oa = object_attributes(k, "GameReady");
+    k.wr32(oa, 0xFFFFFFFCu); k.wr32(oa + 8, 0x40 | OBJ_OPENIF);
+    std::vector<uint32_t> handles;
+    for (const auto& [h, o] : k.heap.objects) if (o == k.heap.objects[ev]) handles.push_back(h);
+    for (uint32_t h : handles) CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObOpenObjectByName, {oa, 0, 0, out}) == NAME_NOT_FOUND);
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == STATUS_SUCCESS);   // the name is free again
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -367,6 +417,7 @@ int main() {
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
         test_pulse_event(k);
+        test_named_objects(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
