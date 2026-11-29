@@ -121,6 +121,9 @@ struct LoadResult {
 //   ram       — pointer to guest RAM buffer
 //   ram_size  — size of guest RAM in bytes
 //   path      — path to the PE file on the host filesystem
+//   va_to_pa  — subtracted from virtual addresses to get the RAM offset:
+//               0 for an identity-mapped image, 0x80000000 for a kernel
+//               linked at 0x80010000 that lives at physical 0x10000
 //
 // The image is loaded at its preferred base address (image_base).
 // Sections are mapped according to their virtual addresses.
@@ -128,7 +131,7 @@ struct LoadResult {
 // No relocations or imports are processed.
 //
 // Returns a LoadResult with ok=true on success.
-inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path) {
+inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path, uint32_t va_to_pa = 0) {
     LoadResult result{};
 
     FILE* f = fopen(path, "rb");
@@ -178,14 +181,16 @@ inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path) {
     uint32_t hdr_size   = opt->size_of_headers;
 
     // Bounds check: image must fit within guest RAM
-    if (image_base + image_size > ram_size) { free(buf); return result; }
+    if (image_base < va_to_pa) { free(buf); return result; }
+    const uint32_t load_pa = image_base - va_to_pa;
+    if (uint64_t(load_pa) + image_size > ram_size) { free(buf); return result; }
 
     // Zero-fill the entire image region in guest RAM
-    memset(ram + image_base, 0, image_size);
+    memset(ram + load_pa, 0, image_size);
 
     // Copy PE headers to image base
     if (hdr_size > (uint32_t)file_size) hdr_size = (uint32_t)file_size;
-    memcpy(ram + image_base, buf, hdr_size);
+    memcpy(ram + load_pa, buf, hdr_size);
 
     // Parse section table (immediately after optional header)
     uint32_t sect_offset = pe_offset + 4 + sizeof(CoffHeader) + coff->size_of_optional;
@@ -203,7 +208,7 @@ inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path) {
         uint32_t rsize = sect->size_of_raw_data;
 
         // Bounds check for destination
-        if (image_base + va + vsize > ram_size) continue;
+        if (uint64_t(load_pa) + va + vsize > ram_size) continue;
 
         // Copy raw data (if any)
         uint32_t copy_size = (rsize < vsize) ? rsize : vsize;
@@ -211,7 +216,7 @@ inline LoadResult load_pe(uint8_t* ram, uint32_t ram_size, const char* path) {
             copy_size = ((uint32_t)file_size > roff) ? (uint32_t)file_size - roff : 0;
         }
         if (copy_size > 0) {
-            memcpy(ram + image_base + va, buf + roff, copy_size);
+            memcpy(ram + load_pa + va, buf + roff, copy_size);
         }
         // Remainder (vsize - copy_size) is already zeroed from the memset above
     }
