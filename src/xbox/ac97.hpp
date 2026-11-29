@@ -314,7 +314,10 @@ struct Ac97State {
             ch[c].bd_addr += 2;
             ++ch[c].samples;
             set_picb(c, (uint16_t)(picb(c) - 1));
-            if (c == ac97::CH_PO) out[out_frames * nch + k] = codec_volume(s, k & 1);
+            // Six channels: memory in the ICH's order (FL FR RL RR FC LFE),
+            // to the sink in WAV/SDL's (FL FR FC LFE RL RR).
+            static constexpr uint8_t kIch6[6] = {0, 1, 4, 5, 2, 3};
+            if (c == ac97::CH_PO) out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = codec_volume(s, k & 1);
             else if (spdif_out) out[out_frames * nch + k] = s;          // digital: no codec volume
             if (c == ac97::CH_SP) spdif_word(k, s);
         }

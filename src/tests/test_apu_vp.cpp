@@ -81,6 +81,30 @@ struct AciRig {
 
 } // namespace
 
+// Six-channel PCM out (Global Control mode 2): memory in the ICH's order
+// FL FR RL RR FC LFE, to the sink as FL FR FC LFE RL RR.
+static void test_aci_six_channels() {
+    constexpr uint32_t PO = 0x110, BDL = 0x1000, BUF0 = 0x2000;
+    AciRig r;
+    for (int i = 0; i < 12; ++i) { int16_t v = (int16_t)(100 + i); memcpy(r.ram.data() + BUF0 + i * 2, &v, 2); }
+    r.bd(BDL, 0, BUF0, 12, 0);
+    r.w16(ac97::CODEC_MASTER_VOL, 0);
+    r.w16(ac97::CODEC_PCM_VOL, 0x0808);
+    r.w32(ac97::GLOB_CNT, r.r32(ac97::GLOB_CNT) | (2u << ac97::CNT_PCM_SHIFT));
+    r.w32(PO + ac97::CH_BDBAR, BDL);
+    r.w8(PO + ac97::CH_LVI, 0);
+    r.w8(PO + ac97::CH_CR, ac97::CR_RPBM);
+    r.run_frames(2);
+    r.ac.flush();
+    static const int16_t want[12] = {100, 101, 104, 105, 102, 103, 106, 107, 110, 111, 108, 109};
+    const size_t got = r.sink.samples.size();
+    bool same = r.sink.channels == 6 && got >= 12;
+    for (int i = 0; same && i < 12; ++i) same = r.sink.samples[i] == want[i];
+    CHECK(same, "6 channels reordered to FL FR FC LFE RL RR: %u ch, %zu samples, [2..5] %d %d %d %d",
+          r.sink.channels, got, got >= 6 ? r.sink.samples[2] : 0, got >= 6 ? r.sink.samples[3] : 0,
+          got >= 6 ? r.sink.samples[4] : 0, got >= 6 ? r.sink.samples[5] : 0);
+}
+
 static void test_aci_dma() {
     constexpr uint32_t PO = 0x110, BDL = 0x1000, BUF0 = 0x2000, BUF1 = 0x3000;
     AciRig r;
@@ -851,6 +875,7 @@ int main() {
     test_fe_memory_fence();
     test_outbuf();
     test_aci_dma();
+    test_aci_six_channels();
     test_aci_inputs();
     printf("test_apu_vp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
