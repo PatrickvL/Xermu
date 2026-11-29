@@ -10,6 +10,7 @@
 #include "xbe_loader.hpp"
 #include "cpu/log.hpp"
 #include "hle_fs.hpp"
+#include "xbox/nvnet.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
@@ -569,6 +570,7 @@ struct XbeHeap {
     uint32_t gpu_instance_base = 0;
     uint32_t gpu_instance_size = 0;
     void*    nv2a_ptr = nullptr;  // pointer to Nv2aState, set during boot
+    xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     // The device clock (XboxHardware::device_time, ticking at
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
     // runs do not depend on the host's clock.
@@ -3377,16 +3379,21 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_PhyGetLinkState:
-        // BOOLEAN PhyGetLinkState(BOOLEAN param) -- return FALSE (cable not connected)
-        exec.ctx.gp[GP_EAX] = 0; // FALSE
+        // DWORD PhyGetLinkState(BOOLEAN Update): XNET_ETHERNET_LINK_* flags
+        // from the PHY (active, 100 Mbps, full duplex); 0 = no cable.
+        exec.ctx.gp[GP_EAX] = heap->nvnet ? heap->nvnet->link_state_flags() : 0;
         stdcall_cleanup(exec, 1);
         return true;
 
-    case ORD_PhyInitialize:
-        // NTSTATUS PhyInitialize(ULONG forceReset, PVOID Parameter2) -- Ethernet PHY; return 0
-        exec.ctx.gp[GP_EAX] = 0; // FALSE
+    case ORD_PhyInitialize: {
+        // NTSTATUS PhyInitialize(BOOLEAN ForceReset, PVOID Param): bring the
+        // PHY up, waiting for autonegotiation (a forced reset renegotiates).
+        bool force = (stack_arg(exec, 0) & 0xFF) != 0;
+        if (heap->nvnet) heap->nvnet->phy_initialize(force);
+        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     case ORD_XcSHAInit: {
         // VOID XcSHAInit(PUCHAR SHAContext)  -- 116-byte context

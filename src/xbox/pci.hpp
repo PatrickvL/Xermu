@@ -99,6 +99,13 @@ struct PciState {
         set_bar(0, 5, 0, pci_cfg::BAR0, 0xFED08000); // USB1 MMIO
         set_irq(0, 5, 0, 9, 1);   // IRQ 9, INTA#
 
+        // --- Bus 0, Dev 7: NVNet Ethernet (MCPX; xemu has it at 0:4.0, which
+        // is USB0 here; drivers find it by its fixed MMIO and IRQ) ---
+        set_id(0, 7, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xB1);
+        set_bar(0, 7, 0, pci_cfg::BAR0, 0xFEF00000); // NVNet MMIO (1 KB)
+        set_bar(0, 7, 0, pci_cfg::BAR1, 0xE001);     // I/O BAR at 0xE000 (8 ports)
+        set_irq(0, 7, 0, 4, 1);   // IRQ 4, INTA#
+
         // --- Bus 0, Dev 9: IDE Controller ---
         set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xB1);
         set_bar(0, 9, 0, pci_cfg::BAR4, 0xFF61);    // Bus master I/O (bit 0 = I/O)

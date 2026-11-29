@@ -9,6 +9,7 @@
 #include "ac97.hpp"
 #include "ide.hpp"
 #include "usb.hpp"
+#include "nvnet.hpp"
 #include "ram_mirror.hpp"
 #include "flash.hpp"
 #include "pci.hpp"
@@ -67,6 +68,7 @@ struct XboxHardware {
     IdeState    ide;
     OhciState   usb0;
     OhciState   usb1;
+    NvNetState  nvnet;      // MCPX Ethernet (no backend attached: no cable)
     // Controller ports 1-4: the frontend's input per port, and the
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
@@ -162,6 +164,7 @@ inline void hw_tick_callback(void* user) {
     hw->nv2a.tick_timer();
     hw->usb0.tick();
     hw->usb1.tick();
+    hw->nvnet.tick();
     apu_device_tick(hw->apu, hw->device_time);
     hw->ac97.device_tick();
 
@@ -319,6 +322,7 @@ inline void hw_tick_burst_callback(void* user) {
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
     hw->usb0.tick();
     hw->usb1.tick();
+    hw->nvnet.tick();
     apu_device_tick(hw->apu, hw->device_time);
     hw->ac97.device_tick();
     if (hw->cmos.tick()) {
@@ -353,6 +357,13 @@ inline void usb1_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     if (level) pic->raise_irq(9);
     else       pic->lower_irq(9);
+}
+
+// NVNet (MCPX Ethernet) interrupts on PIC IRQ 4.
+inline void nvnet_irq_callback(void* user, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(NVNET_IRQ);
+    else       pic->lower_irq(NVNET_IRQ);
 }
 
 // Plug in (or pull) the controller of port `port` (0-3).  Controller ports
@@ -490,6 +501,12 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                  ohci_read, ohci_write, &hw->usb0);
     hw->mmio.add(USB1_BASE, USB1_SIZE,
                  ohci_read, ohci_write, &hw->usb1);
+    hw->nvnet.ram = exec.ram;
+    hw->nvnet.ram_size = exec.ram_size;
+    hw->nvnet.irq_callback = nvnet_irq_callback;
+    hw->nvnet.irq_user = &hw->pic;
+    hw->nvnet.reset();
+    hw->mmio.add(NVNET_BASE, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet);
     hw->mmio.add(BIOS_BASE, BIOS_SIZE,
                  flash_read, flash_write, &hw->flash);
 
