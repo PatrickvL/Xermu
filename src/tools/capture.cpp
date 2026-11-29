@@ -126,7 +126,7 @@ struct Vk {
     VkDevice         device   = VK_NULL_HANDLE;
     VkQueue          queue    = VK_NULL_HANDLE;
     uint32_t         family   = 0;
-    bool             host_memory = false;
+    xbox::Nv2aVkRenderer::Capabilities caps;   // NV2A renderer paths (prepare_device)
     // Off-screen scanout target (display size, RGBA8) + readback.
     VkRenderPass     pass     = VK_NULL_HANDLE;
     VkImage          image    = VK_NULL_HANDLE;
@@ -197,7 +197,7 @@ bool init_vulkan(Vk& vk, const std::string& want) {
 
     xbox::Nv2aVkRenderer::DeviceSetup setup;
     if (!xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup)) return false;
-    vk.host_memory = setup.host_memory;
+    vk.caps = setup.caps;
 
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qci = {};
@@ -440,7 +440,7 @@ int capture_main(int argc, char** argv) {
     xbox::Nv2aVkRenderer renderer;
     renderer.render_scale = opt.scale;
     if (!init_vulkan(vk, opt.device) ||
-        !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.host_memory)) {
+        !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.caps)) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }

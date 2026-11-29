@@ -295,6 +295,7 @@ struct Nv2aVkRenderer {
     VkPipeline       surface_pipeline = VK_NULL_HANDLE; // surface load (compute)
     VkPipeline       surface_store_pipeline = VK_NULL_HANDLE; // same shader, store
     VkPipeline       surface_clear_pipeline = VK_NULL_HANDLE; // same shader, clear
+    VkPipeline       draw_cull_pipeline = VK_NULL_HANDLE;     // same shader, draw slot cull
     VkPipeline       draw_pipeline    = VK_NULL_HANDLE;
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
@@ -332,16 +333,41 @@ struct Nv2aVkRenderer {
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
     static constexpr const char* DEVICE_EXTENSION_INTERLOCK   = "VK_EXT_fragment_shader_interlock";
 
+    // The optional device features the renderer adapts to, chosen at device
+    // creation by prepare_device() and handed to init().  Each has a
+    // fallback; XERMU_VK_DISABLE=dic,mdi,import (or "all") turns them off
+    // for testing.
+    struct Capabilities {
+        // The device has what the renderer requires (prepare_device's result).
+        bool supported = false;
+        // VK_EXT_external_memory_host: guest RAM imported zero copy (else a
+        // mirror, synced around each render).
+        bool host_memory = false;
+        // Ordered pixel interlock (VK_EXT_fragment_shader_interlock), for
+        // the raster operations in the draw fragment shader (required).
+        bool interlock = false;
+        // drawIndirectCount (Vulkan 1.2) with maxDrawIndirectCount >=
+        // MAX_DRAWS: the parser's draw count drives one indirect draw.
+        // Else a cull pass zeroes the unused slots and MAX_DRAWS are drawn.
+        bool draw_indirect_count = false;
+        // multiDrawIndirect with maxDrawIndirectCount >= MAX_DRAWS: the
+        // fixed-count fallback is one call (else one call per slot).
+        bool multi_draw_indirect = false;
+        // The fast path: interlock and drawIndirectCount.
+        bool full() const { return interlock && draw_indirect_count; }
+    };
+
     // What the renderer needs from the logical device: extensions and a
-    // feature chain (Vulkan 1.2 drawIndirectCount, fragment stores, ordered
-    // pixel interlock for the raster operations).  Fill it with
-    // prepare_device(), add the caller's own extensions, and chain `features`
-    // into VkDeviceCreateInfo::pNext.  Not copyable (the chain points into it).
+    // feature chain (fragment stores and atomics and the ordered pixel
+    // interlock required; drawIndirectCount, multiDrawIndirect when present).  Fill
+    // it with prepare_device(), add the caller's own extensions, and chain
+    // `features` into VkDeviceCreateInfo::pNext.  Not copyable (the chain
+    // points into it).
     struct DeviceSetup {
         static constexpr uint32_t MAX_EXTENSIONS = 8;
         const char* extensions[MAX_EXTENSIONS] = {};
         uint32_t extension_count = 0;
-        bool host_memory = false;            // DEVICE_EXTENSION_HOST_MEMORY enabled
+        Capabilities caps;                   // what the renderer will use
         VkPhysicalDeviceFeatures2 features = {};
         VkPhysicalDeviceVulkan12Features vk12 = {};
         VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT interlock = {};
@@ -352,17 +378,19 @@ struct Nv2aVkRenderer {
             if (extension_count < MAX_EXTENSIONS) extensions[extension_count++] = e;
         }
     };
-    // False when the device lacks something the renderer requires.
+    // False when the device lacks something the renderer requires (Vulkan
+    // 1.2, fragmentStoresAndAtomics, ordered pixel interlock).  Logs the
+    // chosen paths.
     static bool prepare_device(VkPhysicalDevice phys, DeviceSetup& setup);
 
     // ----- Lifecycle -----
 
     // `present_pass` is the render pass scanout() is recorded in (swapchain
-    // pass, or an off-screen one for headless capture).  The device needs
-    // Vulkan 1.2 drawIndirectCount.  Pass host_memory = true if the device
-    // was created with DEVICE_EXTENSION_HOST_MEMORY (guest RAM import).
+    // pass, or an off-screen one for headless capture).  `caps`: those of
+    // the DeviceSetup the device was created with.
     bool init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
-              VkRenderPass present_pass, bool host_memory);
+              VkRenderPass present_pass, const Capabilities& caps);
+    Capabilities caps;                       // as given to init()
     void destroy();
 
     // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128

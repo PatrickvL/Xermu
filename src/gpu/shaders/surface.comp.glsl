@@ -7,6 +7,10 @@
 //                 surface clip rectangle (the NV2A clips there).
 // mode 2 (clear): the pending colour / Z / stencil clear, in RAM (before
 //                 the load).
+// mode 3 (cull):  zero the instance count of the draw command slots past
+//                 the batch's draw count, for devices that draw a fixed
+//                 MAX_DRAWS slots (no drawIndirectCount, or the portable
+//                 per-draw path).  One invocation per slot.
 // The zeta surface (Z16 or Z24S8, raw words in an R32UI target) is loaded
 // and stored only when a draw of the batch depth or stencil tests.
 // One invocation per surface pixel; the batch's surface comes from the
@@ -24,7 +28,7 @@ layout(set = 0, binding = 2, rgba8) uniform image2D rt;
 layout(set = 0, binding = 3, r32ui) uniform uimage2D zt;
 
 layout(push_constant) uniform PushConstants {
-    uint mode;     // 0 = load, 1 = store, 2 = clear
+    uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull
     uint scale;    // internal render scale (1 = native)
     uint pc_pad0, pc_pad1;
 };
@@ -128,6 +132,12 @@ void zeta_pixel(bool load, uint format, uint x, uint y, ivec2 p, uint s) {
 
 void main() {
     if (mode == 2u) { clear_pixel(); return; }
+    if (mode == 3u) {
+        uint slot = gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex;
+        if (slot < MAX_DRAWS && slot >= gpu.data[CTL_DRAW_COUNT])
+            gpu.data[DRAW_CMD_DW + slot * 4u + 1u] = 0u;
+        return;
+    }
     uint color  = gpu.data[CTL_BATCH_SURFACE + 0u];
     uint pitch  = gpu.data[CTL_BATCH_SURFACE + 1u];
     uint format = gpu.data[CTL_BATCH_SURFACE + 2u];

@@ -40,6 +40,7 @@ struct PushConstants {
 constexpr uint32_t SURFACE_LOAD  = 0;
 constexpr uint32_t SURFACE_STORE = 1;
 constexpr uint32_t SURFACE_CLEAR = 2;
+constexpr uint32_t SURFACE_CULL  = 3;   // draw command slots past the draw count
 
 void barrier_all(VkCommandBuffer cmd) {
     VkMemoryBarrier bar = {};
@@ -64,14 +65,48 @@ uint32_t Nv2aVkRenderer::find_memory_type(uint32_t type_bits, VkMemoryPropertyFl
     return UINT32_MAX;
 }
 
+namespace {
+// XERMU_VK_DISABLE: comma-separated optional features to leave off (testing
+// the fallbacks on a device that has them): interlock, dic
+// (drawIndirectCount), mdi (multiDrawIndirect), import (host memory), all.
+bool vk_feature_disabled(const char* name) {
+    const char* e = getenv("XERMU_VK_DISABLE");
+    if (!e || !*e) return false;
+    size_t len = strlen(name);
+    for (const char* p = e; *p;) {
+        const char* q = strchr(p, ',');
+        size_t n = q ? size_t(q - p) : strlen(p);
+        if ((n == len && strncmp(p, name, n) == 0) || (n == 3 && strncmp(p, "all", 3) == 0))
+            return true;
+        if (!q) break;
+        p = q + 1;
+    }
+    return false;
+}
+} // namespace
+
 bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(phys, &props);
+    setup.caps = {};
+    setup.extension_count = 0;
+    if (props.apiVersion < VK_API_VERSION_1_2) {
+        // (The shaders are SPIR-V 1.5, the feature query is Vulkan 1.2's.)
+        fprintf(stderr, "[nv2a_vk] %s: Vulkan %u.%u; the NV2A renderer needs Vulkan 1.2\n",
+                props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+                VK_API_VERSION_MINOR(props.apiVersion));
+        setup.features = {};
+        setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        return false;
+    }
+
     uint32_t n = 0;
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
     VkExtensionProperties* exts = new VkExtensionProperties[n ? n : 1];
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, exts);
-    bool interlock_ext = false;
+    bool interlock_ext = false, host_memory_ext = false;
     for (uint32_t i = 0; i < n; ++i) {
-        if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_HOST_MEMORY) == 0) setup.host_memory = true;
+        if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_HOST_MEMORY) == 0) host_memory_ext = true;
         if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_INTERLOCK) == 0) interlock_ext = true;
     }
     delete[] exts;
@@ -86,26 +121,54 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     f2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     f2.pNext = &v12;
     vkGetPhysicalDeviceFeatures2(phys, &f2);
-    bool ok = v12.drawIndirectCount && f2.features.fragmentStoresAndAtomics &&
-              interlock_ext && il.fragmentShaderPixelInterlock;
-    if (!ok)
-        fprintf(stderr, "[nv2a_vk] device lacks drawIndirectCount / fragmentStoresAndAtomics / "
-                        "ordered pixel interlock (%s)\n", DEVICE_EXTENSION_INTERLOCK);
 
-    setup.extension_count = 0;
-    if (setup.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
-    if (interlock_ext) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
+    // Required: the raster operations are storage-image writes (and the
+    // occlusion count an atomic) in the fragment shader.
+    bool ok = f2.features.fragmentStoresAndAtomics;
+    if (!ok)
+        fprintf(stderr, "[nv2a_vk] %s lacks fragmentStoresAndAtomics, which the NV2A renderer "
+                        "requires\n", props.deviceName);
+    // ... inside an ordered pixel interlock.
+    if (!(interlock_ext && il.fragmentShaderPixelInterlock) || vk_feature_disabled("interlock")) {
+        fprintf(stderr, "[nv2a_vk] %s lacks the ordered pixel interlock (%s), which the NV2A "
+                        "renderer requires\n", props.deviceName, DEVICE_EXTENSION_INTERLOCK);
+        ok = false;
+    }
+
+    const bool enough_draws = props.limits.maxDrawIndirectCount >= GpuBufferLayout::MAX_DRAWS;
+    Capabilities& c = setup.caps;
+    c.supported = ok;
+    c.host_memory = host_memory_ext && !vk_feature_disabled("import");
+    c.interlock = interlock_ext && il.fragmentShaderPixelInterlock &&
+                  !vk_feature_disabled("interlock");
+    c.draw_indirect_count = v12.drawIndirectCount && enough_draws && !vk_feature_disabled("dic");
+    c.multi_draw_indirect = f2.features.multiDrawIndirect && enough_draws &&
+                            !vk_feature_disabled("mdi");
+
+    if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
+    if (c.interlock) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
     setup.interlock = {};
     setup.interlock.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADER_INTERLOCK_FEATURES_EXT;
-    setup.interlock.fragmentShaderPixelInterlock = il.fragmentShaderPixelInterlock;
+    setup.interlock.fragmentShaderPixelInterlock = c.interlock;
     setup.vk12 = {};
     setup.vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
-    setup.vk12.pNext = interlock_ext ? &setup.interlock : nullptr;
-    setup.vk12.drawIndirectCount = v12.drawIndirectCount;
+    setup.vk12.pNext = c.interlock ? &setup.interlock : nullptr;
+    setup.vk12.drawIndirectCount = c.draw_indirect_count;
     setup.features = {};
     setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     setup.features.pNext = &setup.vk12;
     setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
+    setup.features.features.multiDrawIndirect = c.multi_draw_indirect;
+
+    fprintf(stderr, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
+            VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+            VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
+    fprintf(stderr, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s\n",
+            "in an ordered pixel interlock",
+            c.draw_indirect_count ? "by indirect count"
+            : c.multi_draw_indirect ? "fixed max count, unused slots culled"
+                                    : "one call per slot, unused slots culled",
+            c.host_memory ? "import when possible" : "mirrored (copy mode)");
     // Profiling only: draw-pass vertex / primitive / fragment counts.
     bool stats = Nv2aVkProfiler::requested() && f2.features.pipelineStatisticsQuery;
     setup.features.features.pipelineStatisticsQuery = stats;
@@ -169,6 +232,16 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     destroy_ram_buffer();
     if (!ram || size == 0 || (size & (size - 1)) != 0) return false;
     const VkDeviceSize ram_size = size;
+    // All of guest RAM is one storage buffer binding.  Vulkan guarantees
+    // 128 MB (2^27) of range, which covers retail (64) and debug (128 MB)
+    // RAM; 256 MB needs a driver that allows more.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physical, &props);
+    if (ram_size > props.limits.maxStorageBufferRange) {
+        fprintf(stderr, "[nv2a_vk] guest RAM (%u MB) exceeds the device's maxStorageBufferRange "
+                        "(%u MB)\n", size >> 20, props.limits.maxStorageBufferRange >> 20);
+        return false;
+    }
 
     // 1. Import (zero copy) a view of the guest RAM's backing object of our
     // own.  Not the emulator's view: its code pages are made read-only for
@@ -532,6 +605,8 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     // and hanging the GPU).
     surface_store_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     surface_clear_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    if (!caps.full())
+        draw_cull_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     draw_pipeline = create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
                                              spv_nv2a_draw_frag, spv_nv2a_draw_frag_size,
                                              rt_render_pass, 0);
@@ -541,7 +616,7 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
                                                     spv_scanout_frag, spv_scanout_frag_size,
                                                     present_pass, 1);
     return pushbuf_pipeline && surface_pipeline && surface_store_pipeline &&
-           surface_clear_pipeline && draw_pipeline &&
+           surface_clear_pipeline && draw_pipeline && (caps.full() || draw_cull_pipeline) &&
            (!present_pass || scanout_pipeline);
 }
 
@@ -550,12 +625,13 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
-                          VkRenderPass present_pass, bool host_memory) {
+                          VkRenderPass present_pass, const Capabilities& device_caps) {
     device = dev;
     physical = phys;
     queue = q;
     queue_family = family;
-    host_memory_ext = host_memory;
+    caps = device_caps;
+    host_memory_ext = caps.host_memory;
 
     if (!create_state_buffer()) return false;
     if (!create_descriptors()) return false;
@@ -590,6 +666,7 @@ void Nv2aVkRenderer::destroy() {
     if (surface_pipeline) vkDestroyPipeline(device, surface_pipeline, nullptr);
     if (surface_store_pipeline) vkDestroyPipeline(device, surface_store_pipeline, nullptr);
     if (surface_clear_pipeline) vkDestroyPipeline(device, surface_clear_pipeline, nullptr);
+    if (draw_cull_pipeline) vkDestroyPipeline(device, draw_cull_pipeline, nullptr);
     if (draw_pipeline)    vkDestroyPipeline(device, draw_pipeline, nullptr);
     if (scanout_pipeline) vkDestroyPipeline(device, scanout_pipeline, nullptr);
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
@@ -664,6 +741,16 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     barrier_all(cmd);
     profiler.mark(cmd, iteration, P::PARSE + 1);
 
+    if (!caps.full()) {
+        // A fixed MAX_DRAWS slots are drawn: zero the unused ones' instance
+        // count (the parser writes whole commands for the slots it uses).
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, draw_cull_pipeline);
+        PushConstants cpc = { SURFACE_CULL, render_scale, 0, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof cpc, &cpc);
+        vkCmdDispatch(cmd, (GpuBufferLayout::MAX_DRAWS + 63) / 64, 1, 1);
+        barrier_all(cmd);
+    }
+
     // Surface passes: a = mode, b = internal render scale (1 = native).
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
     pc = { SURFACE_CLEAR, render_scale, 0, 0 };
@@ -695,9 +782,19 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
-                           state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
-                           GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
+    if (caps.full()) {
+        vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
+                               state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
+                               GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
+    } else if (caps.multi_draw_indirect) {
+        vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
+                          GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
+    } else {
+        for (uint32_t i = 0; i < GpuBufferLayout::MAX_DRAWS; ++i)
+            vkCmdDrawIndirect(cmd, state_buffer,
+                              GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand), 1,
+                              sizeof(GpuDrawCommand));
+    }
     vkCmdEndRenderPass(cmd);
     profiler.end_draw_stats(cmd, iteration);
     barrier_all(cmd);

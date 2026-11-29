@@ -96,7 +96,7 @@ struct VulkanContext {
     VkSemaphore              image_available[FRAMES] = {};
     VkFence                  in_flight[FRAMES] = {};
     uint32_t                 current_frame  = 0;
-    bool                     host_memory    = false;  // VK_EXT_external_memory_host enabled
+    xbox::Nv2aVkRenderer::Capabilities caps;           // NV2A renderer paths (prepare_device)
 };
 
 static void check_vk(VkResult r, const char* msg) {
@@ -188,7 +188,7 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     xbox::Nv2aVkRenderer::DeviceSetup setup;
     // (Without what the NV2A renderer needs, the UI still comes up.)
     xbox::Nv2aVkRenderer::prepare_device(vk.physical, setup);
-    vk.host_memory = setup.host_memory;
+    vk.caps = setup.caps;
     std::vector<const char*> dev_exts = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
     dev_exts.insert(dev_exts.end(), setup.extensions, setup.extensions + setup.extension_count);
 
@@ -1347,8 +1347,10 @@ int main(int argc, char** argv) {
 
     // NV2A renderer (render scale applies from here on).
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
-    if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,
-                                vk.render_pass, vk.host_memory)) {
+    if (!vk.caps.supported) {
+        fprintf(stderr, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
+    } else if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,
+                                       vk.render_pass, vk.caps)) {
         fprintf(stderr, "[nv2a_vk] Renderer init failed (non-fatal)\n");
     }
 
