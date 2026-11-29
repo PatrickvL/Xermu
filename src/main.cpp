@@ -25,6 +25,7 @@
 #include "xermu_version.h"
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/hle/relaunch.hpp"
+#include "xbox/hle/xbe_integrity.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
 #include "audio_sdl.hpp"
@@ -557,7 +558,7 @@ static std::string find_data_root(const char* argv0) {
 }
 
 // SDL file dialogs answer through a callback, possibly on another thread.
-enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER };
+enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY };
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -842,6 +843,20 @@ struct App {
             last = l;
             last.cfg = cfg;   // with the settings it started with (relaunches keep them)
         }
+        // A modified XBE (patched code) goes online only with a warning:
+        // other players run the original (online_session.hpp).
+        ui.modified_xbe = false;
+        ui.modified_xbe_detail.clear();
+        if (l.kind != Launch::Kind::Lle && !cfg.xbe_path.empty() && cfg.xiso_path.empty()) {
+            const xbe::XbeIntegrity integrity = xbe::check_xbe_integrity(cfg.xbe_path);
+            ui.modified_xbe = integrity.modified;
+            ui.modified_xbe_detail = integrity.detail;
+            if (integrity.modified && cfg.options.network != xbox::NetworkMode::Off) {
+                log(("[ui] Going online with a modified XBE (" + integrity.detail +
+                     "): other players run the original game").c_str());
+                ui.notify("Modified XBE online: other players may see it misbehave");
+            }
+        }
         start_emu();
         title.clear();
         if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
@@ -891,6 +906,30 @@ struct App {
         l.kind = Launch::Kind::Hle;
         l.cfg = plan.cfg;
         boot(l, true);
+    }
+
+    // The network settings now differ from those the running title started
+    // with (they apply when a title starts).
+    bool network_settings_pending() const {
+        if (state == AppState::Menu || last.kind == Launch::Kind::None) return false;
+        xbox::BootConfig now = last.cfg;
+        apply_system_settings(now);
+        return now.options.network != last.cfg.options.network || now.title_updates != last.cfg.title_updates ||
+               now.eeprom_path != last.cfg.eeprom_path || now.eeprom_key_path != last.cfg.eeprom_key_path;
+    }
+
+    // An EEPROM dump (or its key) chosen or dropped: set it and say what it is.
+    void set_eeprom(const std::string& path, bool key) {
+        (key ? settings.eeprom_key_path : settings.eeprom_path) = path;
+        save_settings();
+        const frontend::EepromSummary e = frontend::describe_eeprom(settings.eeprom_path, settings.eeprom_key_path);
+        std::string msg;
+        if (key) msg = "EEPROM key set: security section " + e.security;
+        else if (!e.loaded) msg = "EEPROM not usable: " + e.error;
+        else msg = "EEPROM set: serial " + e.serial + ", MAC " + e.mac +
+                   (e.factory_ok && e.user_ok ? ", checksums ok" : ", checksum BAD");
+        ui.notify(msg);
+        log(("[ui] " + msg).c_str());
     }
 
     bool launch_xbe(const std::string& path) {
@@ -1114,6 +1153,10 @@ struct App {
             ui.notify("Added to the library: " + path);
         } else if (ext == ".xbe") {
             launch_xbe(path);
+        } else if (frontend::looks_like_eeprom(path)) {
+            set_eeprom(path, false);
+        } else if (!settings.eeprom_path.empty() && frontend::looks_like_eeprom_key(path)) {
+            set_eeprom(path, true);
         } else if (ext == ".iso" || ext == ".xiso") {
             if (detected.xbe_path.empty()) {
                 ui.error("Cannot open the disc image",
@@ -1222,6 +1265,8 @@ int main(int argc, char** argv) {
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
+    if (app.network_env) app.ui.network_env_value = SDL_getenv("XERMU_NET");
+    if (app.title_updates_env) app.ui.title_updates_env_value = SDL_getenv("XERMU_TITLE_UPDATES");
     app.held_keys = app_held_keys;
     app.ui.settings = &app.settings;
     app.ui.library = &app.library;
@@ -1231,7 +1276,7 @@ int main(int argc, char** argv) {
     app.ui.title_updates_env = app.title_updates_env;
     if (!cli_tab.empty()) {
         app.ui.show_settings = true;
-        app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : 0;
+        app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : cli_tab == "network" ? 3 : 0;
     }
 
     SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
@@ -1416,6 +1461,8 @@ int main(int argc, char** argv) {
                 l.cfg.xbe_path = app.detected.xbe_path;   // the dashboard hosts the disc
                 l.cfg.xiso_path = path;
                 app.boot(l);
+            } else if (kind == DIALOG_EEPROM || kind == DIALOG_EEPROM_KEY) {
+                app.set_eeprom(path, kind == DIALOG_EEPROM_KEY);
             } else if (kind == DIALOG_FOLDER) {
                 if (std::find(app.settings.library_dirs.begin(), app.settings.library_dirs.end(), path) ==
                     app.settings.library_dirs.end())
@@ -1505,6 +1552,28 @@ int main(int argc, char** argv) {
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;
+        // The Network tab's status line and restart hint (only while it can show).
+        if (ui.show_settings) {
+            ui.net_status = {};
+            if (ui.running && app.sys.hw) {
+                xbox::XboxHardware& hw = *app.sys.hw;
+                ui.net_status.nat = hw.net != nullptr;
+                ui.net_status.link_up =
+                    (std::atomic_ref<uint16_t>(hw.nvnet.phy[xbox::nvnet::MII_BMSR]).load(std::memory_order_relaxed) &
+                     xbox::nvnet::BMSR_LINK) != 0;
+                if (hw.net) {
+                    const xbox::NetBackend::Status st = hw.net->status();
+                    ui.net_status.dhcp_leased = st.dhcp_leased;
+                    ui.net_status.dns_answered = st.dns_answered;
+                    ui.net_status.dns_failed = st.dns_failed;
+                    ui.net_status.udp_in = st.udp_in;
+                    ui.net_status.udp_out = st.udp_out;
+                    ui.net_status.tcp_connects = st.tcp_connects;
+                    ui.net_status.last_error = st.last_error;
+                }
+            }
+            ui.network_restart_needed = app.network_settings_pending();
+        }
         ui.gamepads.clear();
         for (SDL_Gamepad* g : app.gamepads) {
             const char* n = SDL_GetGamepadName(g);
@@ -1531,6 +1600,12 @@ int main(int argc, char** argv) {
             SDL_DialogFileFilter filters[] = {{ "XBE files", "xbe" }, { "All files", "*" }};
             SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_XBE)), window,
                                    filters, 2, nullptr, false);
+        }
+        if (act.browse_eeprom || act.browse_eeprom_key) {
+            SDL_DialogFileFilter filters[] = {{ "Binary files", "bin" }, { "All files", "*" }};
+            SDL_ShowOpenFileDialog(dialog_callback,
+                                   reinterpret_cast<void*>(intptr_t(act.browse_eeprom ? DIALOG_EEPROM : DIALOG_EEPROM_KEY)),
+                                   window, filters, 2, nullptr, false);
         }
         if (act.browse_folder)
             SDL_ShowOpenFolderDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_FOLDER)), window,

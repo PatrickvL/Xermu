@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 
 #include "frontend/library.hpp"
+#include "frontend/network.hpp"
 #include "frontend/settings.hpp"
 
 #include <string>
@@ -44,6 +45,11 @@ struct UiState {
     bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
     bool        network_env = false;                   // XERMU_NET overrides
     bool        title_updates_env = false;             // XERMU_TITLE_UPDATES overrides
+    std::string network_env_value, title_updates_env_value;   // their values
+    NetStatusView net_status;                          // the running machine's network
+    bool        network_restart_needed = false;        // network settings differ from the running title's
+    bool        modified_xbe = false;                  // the running title's XBE fails its digests
+    std::string modified_xbe_detail;
     std::vector<std::string> extra_boots;              // other boot options (labels)
     float       host_fps = 0;                          // overlay: frames presented per second
     float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)
@@ -53,7 +59,9 @@ struct UiState {
     int   selected = 0;
     bool  focus_search = true;
     bool  show_settings = false;
-    int   settings_tab = -1;                           // tab to select once (0-2), -1 none
+    int   settings_tab = -1;                           // tab to select once (0-3), -1 none
+    EepromSummary eeprom;                              // Network tab: the EEPROM chosen
+    std::string   eeprom_checked_for;                  // the paths it describes
     RebindRequest rebind;
     char  folder_input[512] = {};
     // Short notices in a corner (controller plugged in, screenshot saved).
@@ -70,6 +78,8 @@ struct UiState {
         bool restart = false;
         bool open_xbe = false;        // file dialog
         bool browse_folder = false;   // folder dialog for the library
+        bool browse_eeprom = false;   // file dialogs for the EEPROM and its key
+        bool browse_eeprom_key = false;
         bool rescan = false;
         bool fullscreen = false;
         bool pause = false;           // toggle pause

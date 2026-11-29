@@ -1,9 +1,12 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
-// pad mapper, port routing, the settings file, and the title library.
+// pad mapper, port routing, the settings file, the title library and the
+// Network tab's helpers.
 #include "frontend/input_map.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/library.hpp"
+#include "frontend/network.hpp"
+#include "xbox/eeprom.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -298,6 +301,64 @@ static void test_library(const std::filesystem::path& dir) {
     CHECK(e.valid && e.title == "Halo" && e.title_id == 0x4D530004);
 }
 
+static void test_network(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    // A made-up EEPROM with valid checksums.
+    uint8_t raw[xbox::XboxEeprom::SIZE] = {};
+    memcpy(raw + xbox::XboxEeprom::SERIAL, "123456789012", 12);
+    const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x12, 0x34, 0x56};
+    memcpy(raw + xbox::XboxEeprom::MAC, mac, 6);
+    uint32_t sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::SERIAL, 0x2C);
+    memcpy(raw + xbox::XboxEeprom::FACTORY_CHECKSUM, &sum, 4);
+    sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C);
+    memcpy(raw + xbox::XboxEeprom::USER, &sum, 4);
+    const fs::path eeprom = dir / "eeprom.bin", key = dir / "eeprom_key.bin", junk = dir / "notes.txt";
+    std::ofstream(eeprom, std::ios::binary).write(reinterpret_cast<const char*>(raw), sizeof raw);
+    std::ofstream(key, std::ios::binary) << std::string(16, '\x11');
+    std::ofstream(junk, std::ios::binary) << "hello";
+
+    EepromSummary e = describe_eeprom(path_to_utf8(eeprom), "");
+    CHECK(e.loaded && e.factory_ok && e.user_ok);
+    CHECK(e.serial == "123456789012" && e.mac == "00:50:F2:12:34:56");
+    CHECK(e.security == "no key" && !e.security_ok);
+    e = describe_eeprom(path_to_utf8(eeprom), path_to_utf8(key));
+    CHECK(e.loaded && e.security == "key does not match");   // nothing was encrypted with it
+    e = describe_eeprom(path_to_utf8(junk), "");
+    CHECK(!e.loaded && e.error.find("256 bytes") != std::string::npos);
+    CHECK(!describe_eeprom("", "").loaded);
+
+    CHECK(looks_like_eeprom(path_to_utf8(eeprom)));
+    CHECK(!looks_like_eeprom(path_to_utf8(junk)) && !looks_like_eeprom(path_to_utf8(key)));
+    raw[xbox::XboxEeprom::SERIAL] ^= 1;   // factory checksum off: not taken for an EEPROM when dropped
+    const fs::path bad = dir / "bad.bin";
+    std::ofstream(bad, std::ios::binary).write(reinterpret_cast<const char*>(raw), sizeof raw);
+    CHECK(!looks_like_eeprom(path_to_utf8(bad)));
+    CHECK(looks_like_eeprom_key(path_to_utf8(key)) && !looks_like_eeprom_key(path_to_utf8(junk)));
+
+    NetStatusView v;
+    CHECK(format_net_status(v) == "Not connected (no cable)");
+    v.nat = true;
+    CHECK(format_net_status(v).find("Link down") == 0);
+    v.link_up = true; v.dhcp_leased = true; v.dns_answered = 3; v.last_error = "DNS: x not found";
+    const std::string line = format_net_status(v);
+    CHECK(line.find("Link up") == 0 && line.find("DHCP 10.0.2.15") != std::string::npos);
+    CHECK(line.find("DNS ok (3)") != std::string::npos && line.find("last error: DNS: x not found") != std::string::npos);
+
+    // The network settings round-trip with everything set.
+    Settings s;
+    s.network_nat = true;
+    s.title_updates_allow = true;
+    s.eeprom_path = path_to_utf8(eeprom);
+    s.eeprom_key_path = path_to_utf8(key);
+    Settings t;
+    CHECK(settings_from_text(settings_to_text(s), t));
+    CHECK(t.network_nat && t.title_updates_allow && t.eeprom_path == s.eeprom_path && t.eeprom_key_path == s.eeprom_key_path);
+    CHECK(settings_save(path_to_utf8(dir / "xermu.ini"), s));
+    Settings u;
+    CHECK(settings_load(path_to_utf8(dir / "xermu.ini"), u));
+    CHECK(u.network_nat && u.title_updates_allow && u.eeprom_path == s.eeprom_path);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -311,6 +372,7 @@ int main() {
     test_routes();
     test_settings(dir);
     test_library(dir);
+    test_network(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

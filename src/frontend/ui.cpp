@@ -1,6 +1,7 @@
 // ui.cpp — the frontend's ImGui panels (see ui.hpp).
 #include "xermu_version.h"
 #include "frontend/ui.hpp"
+#include "frontend/network.hpp"
 
 #include "imgui.h"
 
@@ -153,49 +154,6 @@ void tab_general(UiState& ui) {
                                       : "Emulate devices (audio, ...) on their own threads; off is "
                                         "deterministic.  Applies when a title starts.");
 
-    ImGui::SeparatorText("Network");
-    ImGui::BeginDisabled(ui.network_env);
-    ImGui::TextUnformatted("Network");
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Off", !s.network_nat)) { s.network_nat = false; ui.act.settings_changed = true; }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("NAT", s.network_nat)) { s.network_nat = true; ui.act.settings_changed = true; }
-    ImGui::EndDisabled();
-    help_marker(ui.network_env ? "Set by XERMU_NET in the environment."
-                               : "Off: no network cable.  NAT: the console reaches the internet "
-                                 "through Xermu (DHCP, DNS from this computer, UDP and TCP), as behind a "
-                                 "home router; system link to other consoles is not bridged.  "
-                                 "Applies when a title starts.");
-    ImGui::BeginDisabled(ui.title_updates_env);
-    ImGui::TextUnformatted("Title updates");
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Block", !s.title_updates_allow)) { s.title_updates_allow = false; ui.act.settings_changed = true; }
-    ImGui::SameLine();
-    if (ImGui::RadioButton("Allow", s.title_updates_allow)) { s.title_updates_allow = true; ui.act.settings_changed = true; }
-    ImGui::EndDisabled();
-    help_marker(ui.title_updates_env ? "Set by XERMU_TITLE_UPDATES in the environment."
-                                     : "Block: a title cannot install an update it downloads, and an update "
-                                       "already on the hard disk is not run (nothing is deleted); the disc "
-                                       "version runs.  Online services may refuse sign-in to titles that need "
-                                       "an update.  Allow: as a console.  Applies when a title starts.");
-    auto path_field = [&](const char* label, const char* hint, std::string& value) {
-        char buf[512];
-        snprintf(buf, sizeof buf, "%s", value.c_str());
-        ImGui::SetNextItemWidth(360);
-        if (ImGui::InputTextWithHint(label, hint, buf, sizeof buf)) {
-            value = buf;
-            ui.act.settings_changed = true;
-        }
-    };
-    path_field("EEPROM", "None (built-in defaults)", s.eeprom_path);
-    help_marker("A dump of your own Xbox's 256-byte EEPROM (eeprom.bin).  Online services such "
-                "as Insignia identify a console by the serial number, MAC address and online "
-                "key in it; sign-up also needs your console's hard disk.  Applies when a title "
-                "starts.");
-    path_field("EEPROM key", "None", s.eeprom_key_path);
-    help_marker("Your own BIOS's 16-byte EEPROM key (or a 32-byte key file), to decrypt the "
-                "EEPROM's HDD key and game region.  Nothing ships with Xermu.");
-
     ImGui::SeparatorText("Audio");
     ImGui::SetNextItemWidth(240);
     char dev[128];
@@ -208,6 +166,108 @@ void tab_general(UiState& ui) {
     if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
+}
+
+// Network: one toggle for the common case, then what going online needs.
+void tab_network(UiState& ui) {
+    Settings& s = *ui.settings;
+    const bool online = s.network_nat;
+
+    ImGui::SeparatorText("Connection");
+    ImGui::BeginDisabled(ui.network_env);
+    bool nat = s.network_nat;
+    if (ImGui::Checkbox("Online (NAT)", &nat)) { s.network_nat = nat; ui.act.settings_changed = true; }
+    ImGui::EndDisabled();
+    if (ui.network_env) {
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "set by the environment (XERMU_NET=%s)", ui.network_env_value.c_str());
+    }
+    help_marker("Off: no network cable.  Online: the console reaches the internet through Xermu "
+                "(DHCP, DNS from this computer, UDP and TCP), as behind a home router; system link to "
+                "other consoles is not bridged.");
+    ImGui::TextColored(kDim, "Online, titles run unmodified at real-time speed: patched or sped-up games "
+                             "fall out of step with other players.");
+
+    // The guest's network right now.
+    if (ui.running) {
+        const std::string line = format_net_status(ui.net_status);
+        const bool bad = ui.net_status.nat && (!ui.net_status.link_up || !ui.net_status.last_error.empty());
+        ImGui::TextColored(bad ? kWarn : (ui.net_status.nat ? kAccent : kDim), "Now: %s", line.c_str());
+    }
+
+    ImGui::SeparatorText("Title updates");
+    ImGui::BeginDisabled(ui.title_updates_env);
+    if (ImGui::RadioButton("Block", !s.title_updates_allow)) { s.title_updates_allow = false; ui.act.settings_changed = true; }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Allow", s.title_updates_allow)) { s.title_updates_allow = true; ui.act.settings_changed = true; }
+    ImGui::EndDisabled();
+    if (ui.title_updates_env) {
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "set by the environment (XERMU_TITLE_UPDATES=%s)", ui.title_updates_env_value.c_str());
+    }
+    help_marker("Block: a title cannot install an update it downloads, and an update already on the hard "
+                "disk is not run (nothing is deleted); the disc version runs.  Online services may refuse "
+                "sign-in to titles that need an update.  Allow: as a console.");
+
+    ImGui::SeparatorText("EEPROM");
+    auto path_field = [&](const char* label, const char* hint, std::string& value, bool& browse) {
+        char buf[512];
+        snprintf(buf, sizeof buf, "%s", value.c_str());
+        ImGui::SetNextItemWidth(-170);
+        if (ImGui::InputTextWithHint(label, hint, buf, sizeof buf)) {
+            value = buf;
+            ui.act.settings_changed = true;
+        }
+        ImGui::SameLine();
+        ImGui::PushID(label);
+        if (ImGui::Button("Browse...")) browse = true;
+        ImGui::SameLine();
+        ImGui::BeginDisabled(value.empty());
+        if (ImGui::Button("Clear")) { value.clear(); ui.act.settings_changed = true; }
+        ImGui::EndDisabled();
+        ImGui::PopID();
+    };
+    path_field("##eeprom", "eeprom.bin: browse or drop it on the window", s.eeprom_path, ui.act.browse_eeprom);
+    path_field("##eeprom_key", "EEPROM key (optional)", s.eeprom_key_path, ui.act.browse_eeprom_key);
+    help_marker("Your own BIOS's 16-byte EEPROM key (or a 32-byte key file) decrypts the EEPROM's HDD "
+                "key and game region.  Nothing ships with Xermu.");
+    // What the file is (re-read when a path changes).
+    const std::string key = s.eeprom_path + '\n' + s.eeprom_key_path;
+    if (key != ui.eeprom_checked_for) {
+        ui.eeprom = describe_eeprom(s.eeprom_path, s.eeprom_key_path);
+        ui.eeprom_checked_for = key;
+    }
+    const EepromSummary& e = ui.eeprom;
+    if (s.eeprom_path.empty()) {
+        ImGui::TextColored(online ? kWarn : kDim, "No EEPROM: built-in defaults%s.",
+                           online ? " (online services will not know this console)" : "");
+    } else if (!e.loaded) {
+        ImGui::TextColored(kWarn, "%s", e.error.c_str());
+    } else {
+        const bool ok = e.factory_ok && e.user_ok;
+        ImGui::TextColored(ok ? kAccent : kWarn, "Serial %s  MAC %s  checksums %s, security section %s",
+                           e.serial.c_str(), e.mac.c_str(),
+                           ok ? "ok" : (!e.factory_ok ? "BAD (factory)" : "BAD (user settings)"), e.security.c_str());
+    }
+
+    ImGui::SeparatorText("Insignia");
+    ImGui::TextWrapped("Insignia revives Xbox Live for the original Xbox.  It needs your own console's "
+                       "EEPROM (above), and its hard disk to sign up; you sign up with Insignia, never in Xermu.");
+    ImGui::TextLinkOpenURL("insignia.live", "https://insignia.live/");
+
+    if (ui.modified_xbe && online) {
+        ImGui::Spacing();
+        ImGui::TextColored(kWarn, "The running title's XBE is modified (%s): other players may see it misbehave.",
+                           ui.modified_xbe_detail.c_str());
+    }
+    if (ui.running && ui.network_restart_needed) {
+        ImGui::Spacing();
+        ImGui::TextColored(kWarn, "These settings apply when a title starts.");
+        ImGui::SameLine();
+        if (ImGui::Button("Apply and restart title")) ui.act.restart = true;
+    } else if (!ui.running) {
+        ImGui::TextColored(kDim, "Applies when a title starts.");
+    }
 }
 
 void tab_input(UiState& ui) {
@@ -503,6 +563,7 @@ void draw_settings(UiState& ui) {
     if (ImGui::BeginTabBar("tabs")) {
         auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabItem("General", nullptr, flags(0))) { tab_general(ui); ImGui::EndTabItem(); }
+        if (ImGui::BeginTabItem("Network", nullptr, flags(3))) { tab_network(ui); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Input", nullptr, flags(1))) { tab_input(ui); ImGui::EndTabItem(); }
         if (ImGui::BeginTabItem("Hotkeys", nullptr, flags(2))) { tab_hotkeys(ui); ImGui::EndTabItem(); }
         ui.settings_tab = -1;
