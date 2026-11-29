@@ -88,6 +88,47 @@ std::vector<uint8_t> make_test_xbe() {
 
 bool contains(const char* s) { return g_out.find(s) != std::string::npos; }
 
+// A small FATX disk for the self-test: sector 0 holds a ****PARTINFO**** table
+// and partition 1 (at LBA 8, 1 MiB) is a FATX volume with 512-byte clusters
+// holding one file, "test.txt" = "Hello, FATX!\n".  Layout matches the kernel's
+// FATX reader (superblock 0x1000, FAT16 padded to 0x1000, data at 0x2000).
+std::vector<uint8_t> make_fatx_disk() {
+    constexpr uint32_t PART_LBA = 8, PART_SECTORS = 2048;
+    constexpr uint64_t PART_OFF = (uint64_t)PART_LBA * 512;   // 0x1000
+    constexpr uint32_t CLUSTER_BYTES = 512, DATA_OFF = 0x2000;
+    std::vector<uint8_t> disk(0x1000 + 0x4000, 0);   // table + volume prefix; the rest reads back as zeros
+
+    memcpy(&disk[0], "****PARTINFO****", 16);
+    size_t e = 48;                                    // Magic[16] + Res0[32]
+    memcpy(&disk[e], "XBOX DATA       ", 16);
+    put32(disk, e + 16, 0x80000000u);                 // Flags = PE_PARTFLAGS_IN_USE
+    put32(disk, e + 20, PART_LBA);
+    put32(disk, e + 24, PART_SECTORS);
+    put32(disk, e + 28, 0);
+
+    // Superblock.
+    put32(disk, PART_OFF + 0, 0x58544146u);           // 'FATX'
+    put32(disk, PART_OFF + 4, 0x12345678u);           // VolumeID
+    put32(disk, PART_OFF + 8, 1);                     // ClusterSize (sectors) -> 512-byte clusters
+    put32(disk, PART_OFF + 12, 1);                    // RootDirCluster
+    // FAT16 at partition offset 0x1000.
+    auto fat16 = [&](uint32_t idx, uint16_t v) { memcpy(&disk[PART_OFF + 0x1000 + idx * 2], &v, 2); };
+    fat16(0, 0xFFF8);                                 // reserved
+    fat16(1, 0xFFFF);                                 // root dir: one cluster
+    fat16(2, 0xFFFF);                                 // test.txt: one cluster
+    // Root directory at cluster 1 (partition offset DATA_OFF).
+    uint8_t* d = &disk[PART_OFF + DATA_OFF];
+    d[0] = 8;                                         // name length
+    d[1] = 0x20;                                      // FILE_ATTRIBUTE_ARCHIVE
+    memcpy(&d[2], "test.txt", 8);
+    for (int i = 10; i < 44; ++i) d[i] = 0xFF;        // pad the name field
+    put32(disk, PART_OFF + DATA_OFF + 0x2C, 2);       // first cluster
+    put32(disk, PART_OFF + DATA_OFF + 0x30, 13);      // file size
+    // File data at cluster 2 (partition offset DATA_OFF + one cluster).
+    memcpy(&disk[PART_OFF + DATA_OFF + CLUSTER_BYTES], "Hello, FATX!\n", 13);
+    return disk;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -129,11 +170,17 @@ int main(int argc, char** argv) {
     cfg.xbe_path = xbe;
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
+    std::vector<uint8_t> fatx_disk;
     if (selftest) {   // XkBootInfo.flags, at EBX
         uint32_t info = sys.exec->ctx.gp[GP_EBX], flags;
         memcpy(&flags, sys.exec->ram + info + 12, 4);
         flags |= XK_BOOT_SELFTEST;
         memcpy(sys.exec->ram + info + 12, &flags, 4);
+
+        // Attach a FATX disk for the file-system self-test.
+        fatx_disk = make_fatx_disk();
+        sys.hw->ide.primary.image_data = fatx_disk.data();
+        sys.hw->ide.primary.image_size = fatx_disk.size();
     }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.

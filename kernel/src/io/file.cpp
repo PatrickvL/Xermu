@@ -24,6 +24,9 @@
 #include "io.hpp"
 #include "iop.hpp"
 
+// The Nt file exports use the C calling convention (stdcall, undecorated export
+// names), like the rest of xboxkrnl.exe.
+extern "C" {
 
 EXPORTNUM(190) NTSTATUS XBOXAPI NtCreateFile
 (
@@ -394,3 +397,5 @@ EXPORTNUM(236) NTSTATUS XBOXAPI NtWriteFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+
+}  // extern "C"

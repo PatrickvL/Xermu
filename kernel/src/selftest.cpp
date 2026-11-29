@@ -457,6 +457,52 @@ void test_symbolic_links() {
     check("symbolic links: create, query, delete", ok);
 }
 
+// ---- FATX on the HDD ---------------------------------------------------------------
+// The test harness attaches a small FATX image to the IDE primary master: a
+// 1 MiB partition 1 holding one file, "test.txt" = "Hello, FATX!\n".  This
+// exercises the I/O manager, the HDD/ATA driver and the FATX file system end to
+// end, and is the CreateDevice milestone (opening \Device\Harddisk0\Partition1).
+
+namespace { struct SELFTEST_IOSB { NTSTATUS Status; ULONG Information; }; }
+extern "C" NTSTATUS XBOXAPI NtOpenFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES*, SELFTEST_IOSB*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
+
+void test_fatx() {
+    constexpr ACCESS_MASK GENERIC_READ_ = 0x80000000u, SYNCHRONIZE_ = 0x100000u;
+    constexpr ULONG FILE_SHARE_READ_ = 1, FILE_DIRECTORY_FILE_ = 1, FILE_SYNCHRONOUS_IO_NONALERT_ = 0x20;
+
+    // Open the partition's root directory (the CreateDevice milestone).
+    char root_buf[] = "\\Device\\Harddisk0\\Partition1\\";
+    ANSI_STRING root = {sizeof root_buf - 1, sizeof root_buf, root_buf};
+    OBJECT_ATTRIBUTES ra; InitializeObjectAttributes(&ra, &root, OBJ_CASE_INSENSITIVE, nullptr);
+    HANDLE rh = nullptr; SELFTEST_IOSB riosb = {};
+    NTSTATUS s = NtOpenFile(&rh, GENERIC_READ_ | SYNCHRONIZE_, &ra, &riosb,
+                            FILE_SHARE_READ_, FILE_DIRECTORY_FILE_ | FILE_SYNCHRONOUS_IO_NONALERT_);
+    bool root_ok = NT_SUCCESS(s) && rh;
+    if (rh) NtClose(rh);
+    check("FATX: open partition1 root directory", root_ok);
+
+    // Open and read the file.
+    char path_buf[] = "\\Device\\Harddisk0\\Partition1\\test.txt";
+    ANSI_STRING path = {sizeof path_buf - 1, sizeof path_buf, path_buf};
+    OBJECT_ATTRIBUTES fa; InitializeObjectAttributes(&fa, &path, OBJ_CASE_INSENSITIVE, nullptr);
+    HANDLE fh = nullptr; SELFTEST_IOSB fiosb = {};
+    s = NtOpenFile(&fh, GENERIC_READ_ | SYNCHRONIZE_, &fa, &fiosb, FILE_SHARE_READ_, FILE_SYNCHRONOUS_IO_NONALERT_);
+    bool ok = NT_SUCCESS(s) && fh;
+    char data[32] = {};
+    if (ok) {
+        LARGE_INTEGER off; off.QuadPart = 0;
+        SELFTEST_IOSB r = {};
+        s = NtReadFile(fh, nullptr, nullptr, nullptr, &r, data, 13, &off);
+        const char* expect = "Hello, FATX!\n";
+        bool match = true;
+        for (int i = 0; i < 13; ++i) if (data[i] != expect[i]) match = false;
+        ok = NT_SUCCESS(s) && r.Information == 13 && match;
+    }
+    if (fh) NtClose(fh);
+    check("FATX: open and read a file on partition1", ok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -472,6 +518,7 @@ void XBOXAPI selftest_main(void*) {
     test_exceptions();
     test_named_objects();
     test_symbolic_links();
+    test_fatx();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }
