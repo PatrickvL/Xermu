@@ -353,6 +353,9 @@ enum KernelOrdinal : uint32_t {
     ORD_XcBlockCryptCBC                 = 349,
     ORD_HalBootSMCVideoMode            = 356,
 };
+// write_hle_stubs() gives these x86 stubs by number.
+static_assert(ORD_KeGetCurrentIrql == 103 && ORD_KeRaiseIrqlToDpcLevel == 129 &&
+              ORD_KfRaiseIrql == 160 && ORD_KfLowerIrql == 161, "native HLE stubs");
 
 // Returns the RAM address of a data export ordinal, or 0 if it's not a data
 // export (kernel_export_addr() gives the address guest code sees).

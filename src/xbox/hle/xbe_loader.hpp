@@ -261,6 +261,26 @@ inline void write_hle_stubs(uint8_t* ram) {
         stub[6] = HLE_INT_VECTOR;          // 0x20
         stub[7] = 0xC3;                    // RET
     }
+    // The IRQL functions do nothing here but return PASSIVE_LEVEL (there
+    // is one IRQL, and interrupts are delivered between traces), yet titles
+    // call them in pairs around every lock, thousands of times a frame
+    // (XInputGetState polled in a loop).  Their stubs are that x86 code,
+    // which runs inside the caller's trace instead of leaving the JIT for
+    // the HLE handler.  (default_hle_handler keeps their cases.)
+    static constexpr uint8_t RETURN_PASSIVE[] = {0x31, 0xC0, 0xC3};   // XOR EAX, EAX; RET
+    static constexpr uint8_t RETURN_VOID[]    = {0xC3};               // RET
+    struct Native { uint32_t ord; const uint8_t* code; uint32_t len; };
+    static constexpr Native natives[] = {
+        {103, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KeGetCurrentIrql()
+        {129, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KeRaiseIrqlToDpcLevel()
+        {160, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KfRaiseIrql(CL), fastcall
+        {161, RETURN_VOID,    sizeof RETURN_VOID},      // KfLowerIrql(CL), fastcall
+    };
+    for (const Native& n : natives) {
+        uint8_t* stub = ram + HLE_STUB_BASE + n.ord * HLE_STUB_SIZE;
+        memset(stub, 0xCC, HLE_STUB_SIZE);   // INT3 after the code
+        memcpy(stub, n.code, n.len);
+    }
 }
 
 // Guest address of the stub for `ordinal` (what EIP is in it).
