@@ -654,20 +654,6 @@ struct XbeHeap {
         auto it = file_objects.find(file_object);
         return it == file_objects.end() ? 0 : it->second;
     }
-    // A thread handle is a thread object: signaled when the thread exits.
-    void add_thread_object(uint8_t* ram, uint32_t handle) {
-        uint32_t obj = alloc(16, 16);
-        if (!obj) return;
-        memset(ram + obj, 0, 16);
-        ram[obj] = 6;        // ThreadObject
-        ram[obj + 2] = 4;
-        uint32_t list = obj + 8;
-        memcpy(ram + obj + 8, &list, 4);
-        memcpy(ram + obj + 12, &list, 4);
-        refs[obj] = 2;       // the handle's reference and the running thread's
-        objects[handle] = obj;
-        thread_objects[handle] = obj;
-    }
     // The thread exited: its object is signaled and loses the thread's
     // reference.
     void signal_thread_object(uint8_t* ram, uint32_t handle) {
@@ -1461,6 +1447,29 @@ using xboxkrnl::status::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
 using xboxkrnl::status::X_STATUS_MUTANT_NOT_OWNED;
 }
 
+// KeInitialize*'s common part: a dispatcher header (type, size in dwords,
+// signal state) with an empty wait list.
+inline void ke_initialize_dispatcher_header(Executor& exec, uint32_t obj, uint8_t type, uint8_t size_dw,
+                                            int32_t state) {
+    namespace dh = xboxkrnl::dispatcher_header;
+    GuestMem mem = guest_mem(exec);
+    if (!mem.ok(obj, dh::BYTES)) return;
+    uint8_t* p = gptr(exec, obj);
+    p[dh::TYPE] = type; p[dh::ABSOLUTE_TIME] = 0; p[dh::SIZE] = size_dw; p[dh::INSERTED] = 0;
+    mem.wr32(obj + dh::SIGNAL_STATE, (uint32_t)state);
+    mem.wr32(obj + dh::WAIT_LIST_HEAD, obj + dh::WAIT_LIST_HEAD);
+    mem.wr32(obj + dh::WAIT_LIST_HEAD + 4, obj + dh::WAIT_LIST_HEAD);
+}
+
+// ObCreateObject: zeroed kernel memory for a new object, counted from zero
+// references (ObInsertObject's handle adds one).  0 when memory ran out.
+inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size) {
+    const uint32_t obj = heap.alloc(size, 16);
+    if (obj) memset(gptr(exec, obj), 0, size);
+    heap.track_object(obj);
+    return obj;
+}
+
 inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     using namespace hle_sync;
     GuestMem mem = guest_mem(exec);
@@ -1475,18 +1484,9 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto set_sig  = [&](uint32_t obj, int32_t v) { mem.wr32(obj + 4, (uint32_t)v); };
     auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0u; };
     auto init_header = [&](uint32_t obj, uint8_t type, uint8_t size_dw, int32_t state) {
-        if (!mem.ok(obj, 16)) return;
-        (*gptr(exec, obj)) = type; (*gptr(exec, obj + 1)) = 0; (*gptr(exec, obj + 2)) = size_dw; (*gptr(exec, obj + 3)) = 0;
-        set_sig(obj, state);
-        mem.wr32(obj + 8, obj + 8);    // empty wait list
-        mem.wr32(obj + 12, obj + 8);
+        ke_initialize_dispatcher_header(exec, obj, type, size_dw, state);
     };
-    auto new_object = [&](uint32_t size) {
-        uint32_t obj = heap->alloc(size, 16);
-        if (obj) memset(gptr(exec, obj), 0, size);
-        heap->track_object(obj);
-        return obj;
-    };
+    auto new_object = [&](uint32_t size) { return ob_create_object(*heap, exec, size); };
     auto add_handle = [&](uint32_t handle_ptr, uint32_t obj) {
         const uint32_t h = heap->add_object_handle(obj);
         mem.wr32(handle_ptr, h);
@@ -1957,8 +1957,18 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
 // thread object, suspended if asked, queued for the scheduler (run_step),
 // which gives it its stack, KPCR and TLS.  Returns the handle.
 inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
-    t.handle = heap.next_handle++;
-    heap.add_thread_object(exec.phys, t.handle);
+    // The thread object: signaled when the thread exits; referenced by
+    // its handle and by the running thread.
+    const uint32_t obj = ob_create_object(heap, exec, xboxkrnl::dispatcher_header::BYTES);
+    if (obj) {
+        ke_initialize_dispatcher_header(exec, obj, xboxkrnl::object_type::THREAD,
+                                        xboxkrnl::dispatcher_header::BYTES / 4, 0);
+        heap.ref_object(obj);
+        t.handle = heap.add_object_handle(obj);
+        heap.thread_objects[t.handle] = obj;
+    } else {
+        t.handle = heap.next_handle++;
+    }
     if (suspended) heap.thread_suspend[t.handle] = 1;
     heap.pending_threads.push_back(t);
     return t.handle;
