@@ -1114,6 +1114,56 @@ check but no online library.
 Tests: `test_title_updates` (policy parsing, the hidden directory, the
 relaunch plan), `test_frontend` (the setting).
 
+**Online fairness: the online-safe gate** ✅
+
+Networked play only works when every machine runs the original game logic
+at the original speed.  A title patched to tick faster (FPS unlocks to 60 or
+120, tick-rate or physics patches) moves in steps the unmodified game of the
+other players cannot follow: on real hardware and other emulators its
+players teleport and are nearly impossible to hit; players with different
+patches fall out of step with each other the same way.  A machine running
+faster than real time is the same problem.  Rules while the network is on
+(`src/xbox/online_session.hpp`):
+
+- `XboxHardware::online` (an `OnlineSession`) is held while a network
+  backend is attached; `xbox::online_session_active()` says whether any
+  machine is online.  Every feature that would change guest code or guest
+  timing — patches, cheats, frame-rate unlocks, speed-up, fast-forward —
+  must call `xbox::online_safe_allows(feature, &why)` and refuse (show
+  `why` as a toast) when it returns false.  None exists yet; the gate is
+  there so none can be added without it.
+- Guest timing stays hardware-accurate: the TSC (733 MHz), vblank (59.94 Hz)
+  and kernel time all follow the device clock, and online the emulation
+  thread (and `xermu_capture`) hold the device clock to the wall clock with
+  `RealtimePacer` (sleeping while ahead, resynchronising after a stall
+  instead of catching up at speed).  Offline the device clock runs free, as
+  before.  The executor's spin-loop fast-forwarding only skips guest delay
+  loops in device time and does not change this.
+- Presentation-only enhancements (render scale; texture or mesh replacement
+  later) are allowed: they change neither guest code nor guest timing.
+- A modified XBE on disk is warned about, not blocked: `xbe_integrity.hpp`
+  checks each section against the SHA-1 digest in its header (over the
+  32-bit raw size and the data).  The frontend logs and toasts it when such
+  a title starts with the network on, and the Network tab says so.  All
+  titles of the test corpus pass except Gauntlet Dark Legacy, whose `.text`
+  does not match (a patched dump).  A patcher that rewrites the digests too
+  breaks the header's RSA signature instead, which Xermu cannot check.
+
+**Network settings (frontend)**
+
+Settings (F2) → Network: **Online (NAT)** (one toggle), **Title updates**
+(Block / Allow), the **EEPROM** and its key (file pickers, or drop
+`eeprom.bin` on the window: a 256-byte file with a valid factory checksum is
+taken as the EEPROM, a 16- or 32-byte key file as its key), with the
+serial, MAC, checksums and whether the key decrypts the security section;
+a status line for the running guest (link, DHCP lease, DNS answers, last
+NAT error, from `NetBackend::status()`); `XERMU_NET` and
+`XERMU_TITLE_UPDATES` shown as set by the environment; a short Insignia
+note with a link.  Settings are saved in `xermu.ini` ([network] mode,
+title_updates, eeprom, eeprom_key) and apply when a title starts; when they
+differ from the running title's, **Apply and restart title** restarts it.
+Headless tools use the environment variables.
+
 **Flash ROM / MCPX Boot ROM** ✅ DONE
 
 Implemented in `src/xbox/flash.hpp`:

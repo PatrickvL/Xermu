@@ -168,7 +168,7 @@ ROMs, kernels and games are not included.
 ### Network and Insignia
 
 The emulated Ethernet port has no cable by default. With **Settings (F2) →
-General → Network: NAT** (or `XERMU_NET=nat`), it is connected through a NAT
+Network → Online (NAT)** (or `XERMU_NET=nat`), it is connected through a NAT
 inside Xermu, like a console behind a home router. The console gets
 10.0.2.15 by DHCP, looks names up through this computer's resolver, and
 reaches the internet over UDP and TCP (connections it opens). Xbox Live,
@@ -177,19 +177,39 @@ the console and system link to other consoles are not supported.
 
 Online services identify a console by the serial number, MAC address and
 online key in its EEPROM. To use Insignia, import **your own console's**
-EEPROM dump (`eeprom.bin`, 256 bytes) under **Settings → General → EEPROM**.
+EEPROM dump (`eeprom.bin`, 256 bytes) under **Settings → Network → EEPROM**
+(browse, or drop the file on the window: Xermu recognises a dump by its size
+and checksum, and shows its serial number, MAC and checksums).
 Signing up also needs that console's hard disk, as with other emulators.
 The EEPROM's HDD key is encrypted with the BIOS's EEPROM key. It is
 decrypted only if you also give your own BIOS's 16-byte EEPROM key. No
 EEPROMs, keys or accounts ship with Xermu, and the online key is never
-written to the log. Follow Insignia's own instructions to sign up.
+written to the log. Follow Insignia's own instructions to sign up; no
+credentials are entered in Xermu. The Network tab shows the guest's link,
+its DHCP lease, DNS answers and the last network error while a title runs.
+Network settings apply when a title starts; the tab offers **Apply and
+restart title** when they differ from the running title's.
+
+**Online, games run unmodified and at real-time speed.** A game patched to
+run its logic faster (a 60 or 120 FPS unlock, a tick-rate or physics patch)
+moves in steps that the unmodified games of other players, on consoles or
+emulators, cannot follow: its players seem to teleport. The same happens
+between players using different patches, and with a machine that runs
+faster than real time. So while the network is on, Xermu holds the guest's
+clocks to the wall clock (the 733 MHz CPU clock, 59.94 Hz vblank and kernel
+time never run ahead), and any future patch, cheat, frame-rate unlock or
+fast-forward feature must pass the online-safe gate
+(`xbox::online_safe_allows()`, `src/xbox/online_session.hpp`) and is refused
+while online. Presentation-only enhancements, such as the render scale, stay
+available. An XBE on disk that does not match its own section digests (a
+patched game) gets a warning when it goes online.
 
 **Title updates are blocked by default.** When a title signs in and is told
 to update, it downloads the update to the hard disk and from then on runs it
 instead of the disc. Xermu keeps the update out: the title finds no update
 on the disk, an installer finds no room for it (and gives up with its own
 error), and a relaunch into an update starts the disc version instead, with
-a notice. Nothing on the disk is deleted. Set **Settings → General → Title
+a notice. Nothing on the disk is deleted. Set **Settings → Network → Title
 updates: Allow** (or `XERMU_TITLE_UPDATES=allow`) to let titles update as
 on a console; Insignia may refuse sign-in to titles that need an update.
 Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
