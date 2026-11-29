@@ -520,6 +520,28 @@ static void test_aci_inputs() {
           "ACI PCI entry: id %08X class %08X BAR2 %08X irq %04X", id, cls, bar2, irq);
 }
 
+// ---- VP output buffers ----------------------------------------------------------
+
+// The outbuf methods keep their state, and leave the voices' input buffer
+// table (VPSGEADDR) alone (Galleon: outbuf 0 at 0, 0x2000 bytes, SGE 0 at
+// page 0x00AE8000, after setting up voice buffer pages).
+static void test_outbuf() {
+    VpRig r;
+    uint32_t before;
+    memcpy(&before, r.ram.data() + VpRig::kSge, 4);
+    r.m(nv1ba0::SET_OUTBUF_BA, 0);
+    r.m(nv1ba0::SET_OUTBUF_LEN, 0x2000);
+    r.m(nv1ba0::SET_OUTBUF_BA + 8 * 3, 0x4100);
+    r.m(nv1ba0::SET_CURRENT_OUTBUF_SGE, 0);
+    r.m(nv1ba0::SET_CURRENT_OUTBUF_SGE_OFFSET, 0x00AE8000);
+    uint32_t after;
+    memcpy(&after, r.ram.data() + VpRig::kSge, 4);
+    CHECK(r.apu->outbuf_len[0] == 0x2000 && r.apu->outbuf_ba[3] == 0x4100 &&
+              r.apu->outbuf_sge_page[0] == 0x00AE8000 && after == before && before == VpRig::kPages,
+          "outbuf state kept (len %X, ba3 %X, sge0 %X); voice buffer table untouched (%X)",
+          r.apu->outbuf_len[0], r.apu->outbuf_ba[3], r.apu->outbuf_sge_page[0], after);
+}
+
 // ---- HRTF ---------------------------------------------------------------------
 
 static void test_hrtf() {
@@ -612,6 +634,7 @@ int main() {
     test_envelope();
     test_vp_frames();
     test_hrtf();
+    test_outbuf();
     test_aci_dma();
     test_aci_inputs();
     printf("test_apu_vp: %d passed, %d failed\n", g_pass, g_fail);

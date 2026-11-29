@@ -203,6 +203,10 @@ static constexpr uint32_t SET_VOICE_CFG_ENVF   = 0x314;
 static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
 static constexpr uint32_t SET_VOICE_TAR_HRTF   = 0x31C;
 static constexpr uint32_t SET_CURRENT_HRTF_ENTRY = 0x160;  // entry SET_HRIR / SET_HRIR_X load
+static constexpr uint32_t SET_OUTBUF_BA        = 0x1000;  // 4 outbufs, 8 bytes apart: base
+static constexpr uint32_t SET_OUTBUF_LEN       = 0x1004;  //   and length
+static constexpr uint32_t SET_CURRENT_OUTBUF_SGE        = 0x1800;   // outbuf SGE entry
+static constexpr uint32_t SET_CURRENT_OUTBUF_SGE_OFFSET = 0x1808;   // its page (31:12)
 static constexpr uint32_t SET_HRIR             = 0x400;   // .. 0x438: taps 2n, 2n+1 (L0 R0 L1 R1 bytes)
 static constexpr uint32_t SET_HRIR_X           = 0x43C;   // tap 30 (L R bytes), ITD 31:16 (s6.9)
 static constexpr uint32_t SET_VOICE_TAR_VOLA   = 0x360;
@@ -400,6 +404,14 @@ struct ApuState {
     uint32_t    ssl_base_page = 0;
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
     bool        method_seen[0x2000 / 4] = {};   // methods not emulated, logged once
+    // VP output buffers (SET_OUTBUF_BA / LEN, and their scatter-gather
+    // pages through SET_CURRENT_OUTBUF_SGE(_OFFSET)): kept here, not in the
+    // VPSGEADDR table (the voices' input buffers; xemu writes there, with a
+    // FIXME).  What the VP writes to them is not known: nothing yet.
+    static constexpr uint32_t OUTBUFS = 4, OUTBUF_SGES = 256;
+    uint32_t    outbuf_ba[OUTBUFS] = {}, outbuf_len[OUTBUFS] = {};
+    uint32_t    outbuf_sge = 0;
+    uint32_t    outbuf_sge_page[OUTBUF_SGES] = {};
     // HRTF entries (front end: SET_CURRENT_HRTF_ENTRY, SET_HRIR(_X)) and the
     // targets SET_VOICE_TAR_HRTF takes from them for the 3D voices (CPU
     // thread; the frame job copies the targets when hrtf_seq moves).
@@ -673,6 +685,12 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case SET_CURRENT_HRTF_ENTRY:
         apu.hrtf_entry = arg & 0xFFFF;
         break;
+    case SET_CURRENT_OUTBUF_SGE:
+        apu.outbuf_sge = arg;
+        break;
+    case SET_CURRENT_OUTBUF_SGE_OFFSET:
+        if (apu.outbuf_sge < ApuState::OUTBUF_SGES) apu.outbuf_sge_page[apu.outbuf_sge] = arg & 0xFFFFF000u;
+        break;
     case SET_HRIR_X:
         if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
             apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
@@ -744,6 +762,11 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
         else if (method >= SET_SUBMIX_HEADROOM && method < SET_SUBMIX_HEADROOM + 4 * apu_vp::MIXBINS)
             apu.vp_config.submix_headroom[(method - SET_SUBMIX_HEADROOM) / 4] = arg & 7;
+        else if (method >= SET_OUTBUF_BA && method < SET_OUTBUF_BA + 8 * ApuState::OUTBUFS) {
+            const uint32_t k = (method - SET_OUTBUF_BA) / 8;
+            if (method & 4) apu.outbuf_len[k] = arg & 0x007FFF00u;
+            else apu.outbuf_ba[k] = arg & 0x007FFF00u;
+        }
         else if (method >= SET_HRIR && method < SET_HRIR_X) {
             if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
                 apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
