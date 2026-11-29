@@ -218,7 +218,12 @@ queues anything.  So the builder decodes a copy of the bytes (it also
 decodes them twice), and once the trace's pages are protected
 `register_trace_code` compares the copy with RAM; if they differ the trace
 is dropped and built again.  Self-check traces save that same copy for
-their entry check.  The cost is a copy of at most a page per translation;
+their entry check.  `Executor::phys` is not protected when it is a mapping
+of its own (an identity remap): `load_guest` from another thread looks for
+code on its pages again after its copy, ordered against that comparison by
+a fence on both sides, so one of the two sees the write.  (Device writes
+straight through `phys` bypass SMC detection in that case.)  The cost is a
+copy of at most a page per translation;
 dispatch is unchanged.  `test_smc_threads` forces such writes through the
 `Executor::on_translated` test hook.
 

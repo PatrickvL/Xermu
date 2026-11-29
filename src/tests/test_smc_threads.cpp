@@ -142,6 +142,38 @@ void test(MemoryMode mode, bool generic) {
     }
 }
 
+// An identity remap (Xbox HLE: the XBE image): code at VA 0x10000 runs from
+// RAM at PA 0x1000000, and phys is a mapping of its own, which is not
+// write-protected; another thread writes the code through it.
+void test_remap(MemoryMode mode) {
+    std::printf("%s, identity remap (code written through phys)\n",
+                mode == MemoryMode::fastmem ? "fastmem" : "handlers");
+    constexpr uint32_t VA = 0x10000, PA = 0x1000000;
+    for (bool protected_page : { false, true }) {
+        auto e = std::make_unique<Executor>();
+        e->memory_mode = mode;
+        e->xbox = true;
+        e->unpaged_aliases = true;
+        if (!e->set_identity_remap(VA, 0x20000, PA) || !e->init()) { check(false, "init"); return; }
+        e->ctx.gp[GP_ESP] = 0x8000;
+        e->load_guest(PA, kLoop, sizeof kLoop);
+        if (protected_page) {
+            const uint8_t hlt = 0xF4;
+            e->load_guest(PA + 0x800, &hlt, 1);
+            e->run(VA + 0x800, 10);
+        }
+        Patch patch{ VA, PA + 1, 0x5678 };
+        e->on_translated = patch_from_other_thread;
+        e->translated_user = &patch;
+        const RunExit why = e->run(VA, kSteps);
+        e->on_translated = nullptr;
+        check(patch.done && why == RunExit::halted && e->ctx.gp[GP_EAX] == 0x5678 &&
+              e->ctx.eip == VA + sizeof kLoop,
+              protected_page ? "protected code page: retranslated" : "new code page: retranslated");
+        e->destroy();
+    }
+}
+
 // Between two run() calls (lib86cpu's cpu_run_until runs in slices) the
 // CPU thread may start the next run() at any moment: a write from another
 // thread queues the page instead of dropping its traces itself.
@@ -171,6 +203,7 @@ int main() {
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers })
         for (bool generic : { true, false }) test(mode, generic);
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) test_write_between_runs(mode);
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) test_remap(mode);
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
                 g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
