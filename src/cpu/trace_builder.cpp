@@ -496,6 +496,17 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             }
         }
 
+        // ---- NOP, in every form: 90, 66 90, the multi-byte 0F 1F /0 with
+        //      any prefixes, ModRM, SIB and displacement (compilers' padding,
+        //      e.g. 66 2E 0F 1F 84 00 00 00 00 00), the 0F 19..1E hint
+        //      space.  Its memory operand is never accessed, so nothing is
+        //      rewritten: a one-byte host NOP keeps the instruction map
+        //      distinct.  (F3 90 decodes as PAUSE.) ----
+        if (insn.mnemonic == ZYDIS_MNEMONIC_NOP) {
+            e.emit8(0x90);
+            goto advance;
+        }
+
         // ---- Dispatch table handler ----
         {
             // A REP prefix on BSF/BSR is ignored by a Pentium III, but the

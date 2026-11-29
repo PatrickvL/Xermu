@@ -1,0 +1,211 @@
+// The guest CPU (Pentium III) instruction set at the JIT's edges:
+//   - every NOP form runs as a NOP: 90, 66 90, the multi-byte 0F 1F /0 with
+//     any ModRM/SIB/displacement and with operand-size and segment-override
+//     prefixes (clang pads with 66 2E 0F 1F 84 00 00 00 00 00), register
+//     forms and the 0F 19..1E hint space; the memory operand is never
+//     accessed, even when it points nowhere;
+//   - CS: and ES: overrides on real memory accesses address flat memory,
+//     like DS: (they raised #UD);
+//   - the ISA filter (guest_isa_supported) admits the P6 / Pentium III
+//     instructions and rejects later extensions.
+// In fastmem and handlers mode.
+
+#include "executor.hpp"
+#include "insn_dispatch.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+
+void check(bool ok, const char* what) {
+    if (!ok) { std::printf("  FAIL %s\n", what); ++g_failures; }
+}
+
+constexpr uint32_t CODE = 0x1000, DATA = 0x3000;
+
+std::unique_ptr<Executor> make(MemoryMode mode) {
+    auto e = std::make_unique<Executor>();
+    e->memory_mode = mode;
+    if (!e->init()) return nullptr;
+    e->ctx.gp[GP_ESP] = 0x8000;
+    return e;
+}
+
+// Runs `code` ; mov ecx, 0x77 ; hlt with base registers pointing nowhere.
+bool runs_as_nop(MemoryMode mode, const std::vector<uint8_t>& form) {
+    auto e = make(mode);
+    if (!e) return false;
+    std::vector<uint8_t> c = form;
+    for (uint8_t b : { 0xB9, 0x77, 0x00, 0x00, 0x00, 0xF4 }) c.push_back(b);
+    e->load_guest(CODE, c.data(), c.size());
+    for (int r : { GP_EAX, GP_EBX, GP_EDX, GP_ESI, GP_EDI }) e->ctx.gp[r] = 0xFFFFF000u;  // unmapped
+    const RunExit why = e->run(CODE, 100);
+    const bool ok = why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode &&
+                    e->ctx.gp[GP_ECX] == 0x77 && e->ctx.eip == CODE + c.size() &&
+                    e->ctx.gp[GP_EAX] == 0xFFFFF000u && e->ctx.gp[GP_ESP] == 0x8000;
+    e->destroy();
+    return ok;
+}
+
+void test_nops(MemoryMode mode) {
+    // The Intel-recommended multi-byte NOPs (SDM Vol. 2B, NOP), then the
+    // same with prefixes compilers and assemblers add.
+    const std::vector<std::vector<uint8_t>> base = {
+        { 0x0F, 0x1F, 0x00 },                                     // nop [eax]
+        { 0x0F, 0x1F, 0x40, 0x00 },                               // nop [eax+0]
+        { 0x0F, 0x1F, 0x44, 0x00, 0x00 },                         // nop [eax+eax+0]
+        { 0x0F, 0x1F, 0x80, 0x00, 0x00, 0x00, 0x00 },             // nop [eax+0] (disp32)
+        { 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 },       // nop [eax+eax+0] (disp32)
+        { 0x0F, 0x1F, 0x05, 0x00, 0x00, 0x00, 0xF0 },             // nop [0xF0000000]
+        { 0x0F, 0x1F, 0x04, 0x24 },                               // nop [esp]
+        { 0x0F, 0x1F, 0x44, 0x9E, 0x7F },                         // nop [esi+ebx*4+0x7F]
+        { 0x0F, 0x1F, 0xC0 },                                     // nop eax (register form)
+        { 0x0F, 0x1F, 0xC4 },                                     // nop esp
+    };
+    const std::vector<std::vector<uint8_t>> prefixes = {
+        {}, { 0x66 }, { 0x2E }, { 0x66, 0x2E }, { 0x66, 0x66, 0x2E }, { 0x66, 0x66, 0x66, 0x2E },
+        { 0x3E }, { 0x26 }, { 0x36 }, { 0x64 }, { 0x65 },
+    };
+    int n = 0;
+    for (const auto& p : prefixes)
+        for (const auto& b : base) {
+            std::vector<uint8_t> f = p;
+            f.insert(f.end(), b.begin(), b.end());
+            char what[96];
+            int at = std::snprintf(what, sizeof what, "NOP form");
+            for (uint8_t x : f) at += std::snprintf(what + at, sizeof what - at, " %02X", x);
+            check(runs_as_nop(mode, f), what);
+            ++n;
+        }
+    // One-byte and two-byte NOPs; the 0F 19..1E hint space (NOP Ev on a P6).
+    for (const auto& f : std::vector<std::vector<uint8_t>>{
+             { 0x90 }, { 0x66, 0x90 }, { 0x0F, 0x19, 0x00 }, { 0x0F, 0x1A, 0x40, 0x00 },
+             { 0x0F, 0x1B, 0x04, 0x24 }, { 0x0F, 0x1C, 0x00 }, { 0x0F, 0x1D, 0xC0 }, { 0x0F, 0x1E, 0xC8 },
+             { 0x2E, 0x0F, 0x19, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 } }) {
+        check(runs_as_nop(mode, f), "NOP / hint-space form");
+        ++n;
+    }
+    // A loop padded the way clang aligns loop heads, run many times.
+    {
+        auto e = make(mode);
+        const std::vector<uint8_t> c = {
+            0xB9, 0x10, 0x27, 0x00, 0x00,                               // mov ecx, 10000
+            0x66, 0x2E, 0x0F, 0x1F, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00, // l: nop
+            0x0F, 0x1F, 0x40, 0x00,                                     //    nop
+            0x40,                                                       //    inc eax
+            0x49,                                                       //    dec ecx
+            0x75, 0xEE,                                                 //    jnz l
+            0xF4,
+        };
+        e->load_guest(CODE, c.data(), c.size());
+        e->ctx.gp[GP_EAX] = 0;
+        const RunExit why = e->run(CODE, 1'000'000);
+        check(why == RunExit::halted && e->ctx.gp[GP_EAX] == 10000 && e->ctx.gp[GP_ECX] == 0,
+              "a loop padded with 66 2E 0F 1F 84 / 0F 1F 40 NOPs");
+        e->destroy();
+    }
+    std::printf("  %d NOP forms\n", n);
+}
+
+void test_segment_overrides(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0x2E, 0x8B, 0x05, 0x00, 0x30, 0x00, 0x00,       // mov eax, cs:[0x3000]
+        0x26, 0x89, 0x1D, 0x04, 0x30, 0x00, 0x00,       // mov es:[0x3004], ebx
+        0x2E, 0x03, 0x0D, 0x08, 0x30, 0x00, 0x00,       // add ecx, cs:[0x3008]
+        0x26, 0x83, 0x05, 0x0C, 0x30, 0x00, 0x00, 0x05, // add dword es:[0x300C], 5
+        0x36, 0x8B, 0x15, 0x00, 0x30, 0x00, 0x00,       // mov edx, ss:[0x3000]
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const uint32_t data[4] = { 0x11111111u, 0, 0x22u, 0x30u };
+    e->load_guest(DATA, data, sizeof data);
+    e->ctx.gp[GP_EBX] = 0x33333333u;
+    e->ctx.gp[GP_ECX] = 0x100;
+    const RunExit why = e->run(CODE, 100);
+    uint32_t out[4];
+    std::memcpy(out, e->phys + DATA, sizeof out);
+    check(why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode, "CS:/ES: overrides run");
+    check(e->ctx.gp[GP_EAX] == 0x11111111u && out[1] == 0x33333333u && e->ctx.gp[GP_ECX] == 0x122 &&
+          out[3] == 0x35 && e->ctx.gp[GP_EDX] == 0x11111111u, "CS:/ES:/SS: address flat memory");
+    e->destroy();
+}
+
+struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
+
+void test_isa_filter() {
+    std::printf("ISA filter\n");
+    ZydisDecoder d;
+    init_guest_decoder(d);
+    const std::vector<Form> forms = {
+        // P6 / Pentium III: admitted.
+        { "cpuid", { 0x0F, 0xA2 }, true },           { "rdtsc", { 0x0F, 0x31 }, true },
+        { "rdmsr", { 0x0F, 0x32 }, true },           { "wrmsr", { 0x0F, 0x30 }, true },
+        { "rdpmc", { 0x0F, 0x33 }, true },           { "sysenter", { 0x0F, 0x34 }, true },
+        { "sysexit", { 0x0F, 0x35 }, true },         { "cmpxchg8b", { 0x0F, 0xC7, 0x08 }, true },
+        { "ud2", { 0x0F, 0x0B }, true },             { "bswap", { 0x0F, 0xC8 }, true },
+        { "xadd", { 0x0F, 0xC1, 0xC0 }, true },      { "cmpxchg", { 0x0F, 0xB1, 0xC0 }, true },
+        { "wbinvd", { 0x0F, 0x09 }, true },          { "invlpg", { 0x0F, 0x01, 0x38 }, true },
+        { "cmovz", { 0x0F, 0x44, 0xC1 }, true },     { "fcmovb", { 0xDA, 0xC1 }, true },
+        { "fcomi", { 0xDB, 0xF1 }, true },           { "fucomip", { 0xDF, 0xE9 }, true },
+        { "ffreep", { 0xDF, 0xC0 }, true },          { "lahf", { 0x9F }, true },
+        { "pause", { 0xF3, 0x90 }, true },           { "salc", { 0xD6 }, true },
+        { "emms", { 0x0F, 0x77 }, true },            { "movd mm", { 0x0F, 0x6E, 0xC0 }, true },
+        { "fxsave", { 0x0F, 0xAE, 0x00 }, true },    { "fxrstor", { 0x0F, 0xAE, 0x08 }, true },
+        { "ldmxcsr", { 0x0F, 0xAE, 0x10 }, true },   { "stmxcsr", { 0x0F, 0xAE, 0x18 }, true },
+        { "sfence", { 0x0F, 0xAE, 0xF8 }, true },    { "prefetcht0", { 0x0F, 0x18, 0x08 }, true },
+        { "prefetchnta", { 0x0F, 0x18, 0x00 }, true },
+        { "movntq", { 0x0F, 0xE7, 0x00 }, true },    { "maskmovq", { 0x0F, 0xF7, 0xC1 }, true },
+        { "pshufw", { 0x0F, 0x70, 0xC1, 0x00 }, true }, { "pavgb mm", { 0x0F, 0xE0, 0xC1 }, true },
+        { "pminub mm", { 0x0F, 0xDA, 0xC1 }, true }, { "pmaxsw mm", { 0x0F, 0xEE, 0xC1 }, true },
+        { "pextrw mm", { 0x0F, 0xC5, 0xC0, 0x01 }, true }, { "pinsrw mm", { 0x0F, 0xC4, 0xC0, 0x01 }, true },
+        { "pmovmskb mm", { 0x0F, 0xD7, 0xC0 }, true }, { "psadbw mm", { 0x0F, 0xF6, 0xC1 }, true },
+        { "pmulhuw mm", { 0x0F, 0xE4, 0xC1 }, true }, { "movaps", { 0x0F, 0x28, 0xC1 }, true },
+        { "movntps", { 0x0F, 0x2B, 0x00 }, true },   { "cvtpi2ps", { 0x0F, 0x2A, 0xC1 }, true },
+        { "cvttps2pi", { 0x0F, 0x2C, 0xC1 }, true }, { "shufps", { 0x0F, 0xC6, 0xC1, 0x00 }, true },
+        { "comiss", { 0x0F, 0x2F, 0xC1 }, true },    { "movss", { 0xF3, 0x0F, 0x10, 0xC1 }, true },
+        { "cvttss2si", { 0xF3, 0x0F, 0x2C, 0xC0 }, true }, { "rcpps", { 0x0F, 0x53, 0xC1 }, true },
+        { "nop 66 2E 0F 1F 84", { 0x66, 0x2E, 0x0F, 0x1F, 0x84, 0, 0, 0, 0, 0 }, true },
+        // Later extensions: #UD on a Pentium III.
+        { "lfence (SSE2)", { 0x0F, 0xAE, 0xE8 }, false },
+        { "mfence (SSE2)", { 0x0F, 0xAE, 0xF0 }, false },
+        { "movdqa (SSE2)", { 0x66, 0x0F, 0x6F, 0xC1 }, false },
+        { "paddb xmm (SSE2)", { 0x66, 0x0F, 0xFC, 0xC1 }, false },
+        { "cvtsi2sd (SSE2)", { 0xF2, 0x0F, 0x2A, 0xC0 }, false },
+        { "fisttp (SSE3)", { 0xDF, 0x08 }, false },
+        { "popcnt", { 0xF3, 0x0F, 0xB8, 0xC0 }, false },
+        { "movbe", { 0x0F, 0x38, 0xF0, 0x00 }, false },
+        { "pshufb (SSSE3)", { 0x0F, 0x38, 0x00, 0xC1 }, false },
+        { "prefetchw 0F 0D (3DNow!)", { 0x0F, 0x0D, 0x08 }, false },
+        { "rdtscp", { 0x0F, 0x01, 0xF9 }, false },
+        { "crc32 (SSE4.2)", { 0xF2, 0x0F, 0x38, 0xF1, 0xC0 }, false },
+    };
+    for (const Form& f : forms) {
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        const bool decoded = ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, f.bytes.data(), f.bytes.size(), &insn, ops));
+        const bool ok = decoded && guest_isa_supported(insn) == f.supported;
+        char what[96];
+        std::snprintf(what, sizeof what, "%s %s", f.name, f.supported ? "admitted" : "rejected");
+        check(ok, what);
+    }
+    std::printf("  %zu forms\n", forms.size());
+}
+
+} // namespace
+
+int main() {
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
+        std::printf("%s\n", mode == MemoryMode::fastmem ? "fastmem" : "handlers");
+        test_nops(mode);
+        test_segment_overrides(mode);
+    }
+    test_isa_filter();
+    std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
+    return g_failures ? 1 : 0;
+}

@@ -612,6 +612,10 @@ add_executable(test_smc_data src/tests/test_smc_data.cpp)
 xermu_warnings(test_smc_data)
 target_include_directories(test_smc_data PRIVATE src/cpu)
 target_link_libraries(test_smc_data PRIVATE xermu_cpu)
+add_executable(test_p6_isa src/tests/test_p6_isa.cpp)
+xermu_warnings(test_p6_isa)
+target_include_directories(test_p6_isa PRIVATE src/cpu)
+target_link_libraries(test_p6_isa PRIVATE xermu_cpu)
 add_executable(test_smc_threads src/tests/test_smc_threads.cpp)
 xermu_warnings(test_smc_threads)
 target_include_directories(test_smc_threads PRIVATE src/cpu)
@@ -668,7 +672,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads api lib86cpu_compat lib86cpu_boot pe_loader
+foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})

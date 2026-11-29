@@ -396,16 +396,18 @@ inline bool emit_ea_to_r14(Emitter& e, const ZydisDecodedOperand& op) {
     assert(op.type == ZYDIS_OPERAND_TYPE_MEMORY);
     const auto& m = op.mem;
 
-    // Determine segment base offset (FS/GS add ctx field; DS/SS/NONE = 0)
+    // Segment base: FS/GS add their ctx field; CS, DS, ES and SS are flat
+    // (base 0), as the guest sets them up, so an override such as 2E (CS:)
+    // addresses the same memory as DS.
     int seg_ctx_offset = -1; // -1 = no segment base adjustment needed
     if (m.segment == ZYDIS_REGISTER_FS) {
         seg_ctx_offset = CTX_FS_BASE;
     } else if (m.segment == ZYDIS_REGISTER_GS) {
         seg_ctx_offset = CTX_GS_BASE;
-    } else if (m.segment != ZYDIS_REGISTER_NONE &&
-               m.segment != ZYDIS_REGISTER_DS   &&
-               m.segment != ZYDIS_REGISTER_SS) {
-        return false; // CS/ES not supported
+    } else if (m.segment != ZYDIS_REGISTER_NONE && m.segment != ZYDIS_REGISTER_DS &&
+               m.segment != ZYDIS_REGISTER_SS && m.segment != ZYDIS_REGISTER_CS &&
+               m.segment != ZYDIS_REGISTER_ES) {
+        return false;
     }
 
     const bool    has_base  = m.base != ZYDIS_REGISTER_NONE && m.base != ZYDIS_REGISTER_EIP;
