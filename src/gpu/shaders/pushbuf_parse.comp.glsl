@@ -23,6 +23,16 @@
 
 layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 
+// The state buffer as vec4s, for bulk copies (vertex state snapshots):
+// four dwords per access instead of one.  (Aliases binding 0; offsets are
+// dword offsets / 4, all 16-byte aligned.)
+layout(set = 0, binding = 0) buffer StateBuffer4 { uvec4 data4[]; } gpu4;
+
+// Copy `n4` × 4 dwords from dword offset `src` to `dst` (both multiples of 4).
+void copy4(uint dst, uint src, uint n4) {
+    [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = gpu4.data4[src / 4u + i];
+}
+
 layout(push_constant) uniform PushConstants {
     uint frame_id;
     uint pc_pad0, pc_pad1, pc_pad2;
@@ -237,15 +247,15 @@ uint snapshot_vstate() {
     if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (vstate_regs_dirty || nr == 0u) {
         uint dst = VSTATE_DW + nr * VSTATE_REG_DWORDS;
-        for (uint i = 0u; i < 544u; i++) gpu.data[dst + i] = gpu.data[PGRAPH_DW + 0x0280u / 4u + i];
-        for (uint i = 0u; i < 256u; i++) gpu.data[dst + 544u + i] = gpu.data[PGRAPH_DW + 0x1000u / 4u + i];
-        for (uint i = 0u; i < 64u; i++) gpu.data[dst + VSTATE_CUR_ATTR + i] = gpu.data[CUR_ATTR_DW + i];
+        copy4(dst, PGRAPH_DW + 0x0280u / 4u, 544u / 4u);
+        copy4(dst + 544u, PGRAPH_DW + 0x1000u / 4u, 256u / 4u);
+        copy4(dst + VSTATE_CUR_ATTR, CUR_ATTR_DW, 64u / 4u);
         nr++;
         vstate_regs_dirty = false;
     }
     if (vstate_consts_dirty || nc == 0u) {
         uint dst = VSTATE_CONST_DW + nc * VSTATE_CONST_DWORDS;
-        for (uint i = 0u; i < VSTATE_CONST_DWORDS; i++) gpu.data[dst + i] = gpu.data[VS_CONST_DW + i];
+        copy4(dst, VS_CONST_DW, VSTATE_CONST_DWORDS / 4u);
         nc++;
         vstate_consts_dirty = false;
     }
