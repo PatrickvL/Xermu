@@ -2538,7 +2538,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         const xbox::XboxEeprom* ee = heap->eeprom && heap->eeprom->imported ? heap->eeprom : nullptr;
         if (ee) memcpy(user, ee->user(), sizeof(user));
 
-        uint8_t data[0x60] = {};
+        uint8_t data[0x100] = {};
         uint32_t size = 4, type = X_REG_DWORD;
         // XC index → offset in the user block (names and dates are 4 bytes)
         static const uint8_t user_off[0x13] = {
@@ -2564,6 +2564,28 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             uint32_t v = ee ? ee->video_standard() : 0x00400100; memcpy(data, &v, 4);
         } else if (value_index == 0x104) {          // game region: North America
             uint32_t v = ee ? ee->game_region : 1; memcpy(data, &v, 4);
+        } else if (value_index == 0xFFFF) {          // XC_MAX_ALL: the whole 256-byte EEPROM
+            if (ee) {
+                memcpy(data, ee->raw, xbox::XboxEeprom::SIZE);
+            } else {
+                // Synthesise a coherent image from the same defaults used above,
+                // with valid factory and user checksums (nxdk reads the whole
+                // EEPROM via XC_MAX_ALL during start-up and asserts on failure).
+                memcpy(data + xbox::XboxEeprom::USER, user, sizeof(user));   // user section
+                memcpy(data + xbox::XboxEeprom::SERIAL, "000000000000", 12);
+                const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
+                memcpy(data + xbox::XboxEeprom::MAC, mac, 6);
+                uint32_t vstd = 0x00400100;          // AV region NTSC-M
+                memcpy(data + xbox::XboxEeprom::VIDEO_STANDARD, &vstd, 4);
+                uint32_t region = 1;                 // game region North America
+                memcpy(data + xbox::XboxEeprom::GAME_REGION, &region, 4);
+                uint32_t fchk = xbox::XboxEeprom::checksum(data + xbox::XboxEeprom::SERIAL, 0x2C);
+                memcpy(data + xbox::XboxEeprom::FACTORY_CHECKSUM, &fchk, 4);
+                uint32_t uchk = xbox::XboxEeprom::checksum(data + xbox::XboxEeprom::USER + 4, 0x5C);
+                memcpy(data + xbox::XboxEeprom::USER, &uchk, 4);
+            }
+            size = xbox::XboxEeprom::SIZE;
+            type = X_REG_BINARY;
         } else {
             status = 0xC000000Du;                   // STATUS_INVALID_PARAMETER
         }
