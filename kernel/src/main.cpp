@@ -55,6 +55,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     }
 
     xk_ki_init((ULONG)xk_boot_stack, (ULONG)xk_boot_stack + 0x8000 - XK_NPX_AREA);
+    xk_sched_init();   // the boot thread is a thread (the idle thread later)
     xk_printf("[ki] GDT, IDT and TSS loaded\n");
 
     xk_mm_init(bi);
@@ -66,7 +67,6 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_smbus_init();
     xk_io_init();
 
-    xk_sched_init();
     xk_clock_init();
     xk_sti();
     ULONGLONG pc0 = KeQueryPerformanceCounter();
