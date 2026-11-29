@@ -5,18 +5,23 @@
 // Key ports:
 //   0x8000-0x8001  PM1a_STS / PM1a_EN (event status/enable)
 //   0x8004-0x8005  PM1a_CNT (control)
-//   0x8008-0x800B  PM_TMR (32-bit 3.579545 MHz counter)
+//   0x8008-0x800B  PM_TMR (32-bit 3.375 MHz counter)
 //   0x80C0         GPE0_STS (general-purpose event status, W1C)
 //   0x80C1         GPE0_EN  (general-purpose event enable)
 //
 // Reference: xemu hw/xbox/acpi_xbox.c, ACPI spec (PM Timer).
+#include "device_events.hpp"
+
 #include <cstdint>
 
 namespace xbox {
 
 struct AcpiState {
-    // PM Timer: 32-bit free-running counter at 3,579,545 Hz.
-    // On real Xbox this is 32-bit (not 24-bit like standard ACPI).
+    // PM Timer: 32-bit free-running counter (not 24-bit as on a PC) at
+    // 3,375,000 Hz, not the PC's 3,579,545: the Xbox kernel's
+    // KeQueryPerformanceFrequency returns 3,375,000 and counts this timer
+    // (xemu: PM_TIMER_FREQUENCY under XBOX).
+    static constexpr uint64_t PM_TIMER_HZ = 3'375'000;
     uint32_t pmtmr       = 0;
 
     // PM1a event registers (16-bit each)
@@ -28,8 +33,9 @@ struct AcpiState {
     uint8_t  gpe0_sts    = 0;   // GPE0_STS: W1C status
     uint8_t  gpe0_en     = 0;   // GPE0_EN: enable
 
-    // Advance the PM timer by the given number of ticks.
-    void tick(uint32_t n = 4) { pmtmr += n; }
+    // The PM timer at device time `t` (the device clock drives it, so it is
+    // deterministic and keeps time with the PIT, KeTickCount and the rest).
+    void set_time(DeviceTime t) { pmtmr = uint32_t(device_time_cycles(t, PM_TIMER_HZ)); }
 };
 
 // I/O port callbacks — user pointer is AcpiState*.

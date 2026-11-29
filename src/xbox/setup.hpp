@@ -311,8 +311,7 @@ inline void hw_tick_callback(void* user) {
 
     hw_tick_kernel_time(hw);
 
-    // Advance ACPI PM Timer (~3.58 ticks per µs callback).
-    hw->acpi.tick();
+    hw->acpi.set_time(hw->device_time);
 
     // Results due at once (devices with no commit lag).
     hw->commit_device_events();
@@ -339,7 +338,7 @@ inline void hw_tick_burst_callback(void* user) {
         hw->pic.raise_irq(8);
     }
     hw_tick_kernel_time(hw);
-    hw->acpi.tick();
+    hw->acpi.set_time(hw->device_time);
     hw->commit_device_events();
 }
 

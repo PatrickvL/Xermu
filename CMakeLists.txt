@@ -522,6 +522,10 @@ target_include_directories(test_runner PRIVATE src src/cpu)
 target_link_libraries(test_runner PRIVATE xermu_cpu)
 
 # Xbox runs with device threads off repeat exactly (determinism.asm).
+add_executable(test_xbox_clocks src/tests/test_xbox_clocks.cpp)
+target_include_directories(test_xbox_clocks PRIVATE src src/cpu)
+target_link_libraries(test_xbox_clocks PRIVATE xermu_cpu)
+xermu_warnings(test_xbox_clocks)
 add_executable(test_determinism src/tests/test_determinism.cpp)
 target_include_directories(test_determinism PRIVATE src src/cpu)
 target_link_libraries(test_determinism PRIVATE xermu_cpu)
@@ -672,7 +676,7 @@ if(NOT MSVC)
     target_link_libraries(test_api PRIVATE Threads::Threads)
 endif()
 
-foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa api lib86cpu_compat lib86cpu_boot pe_loader
+foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
