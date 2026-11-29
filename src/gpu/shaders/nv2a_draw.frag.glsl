@@ -590,8 +590,19 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
 }
 
 // ===================== Register combiners ==================================
+// Precision: the combiner registers hold 9-bit signed values, sign and 8
+// bits of magnitude in steps of 1/255 over [-1, 1] (unsigned colours,
+// n / 255, are exact in it).  The inputs are loaded into that format and
+// each stage's outputs are rounded to it when written; the mappings,
+// products, sums and scale / bias are evaluated exactly in between.  The
+// final combiner's result is an 8-bit unsigned colour.
 
 vec4 regs[16];
+
+vec4  q9(vec4 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
+vec3  q9(vec3 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
+float q9(float v) { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
+vec4  q8(vec4 v)  { return round(clamp(v, 0.0, 1.0) * 255.0) / 255.0; }
 
 vec4 unpack_color(uint c) {
     return vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24) / 255.0;
@@ -735,14 +746,14 @@ void main() {
 
     for (uint i = 0u; i < 16u; i++) regs[i] = vec4(0.0);
     // SET_FOG_COLOR is ABGR.
-    regs[3] = vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, clamp(v_fog.x, 0.0, 1.0));
+    regs[3] = q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, v_fog.x));
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (ds(g_draw, DS_PRIMITIVE) <= 4u) front_facing = true;   // points and lines
     bool back_colors = dext(g_draw, EXT_TWO_SIDE_LIGHT) != 0u && !front_facing;
-    regs[4] = back_colors ? v_bcolor0 : v_color0;
-    regs[5] = back_colors ? v_bcolor1 : v_color1;
+    regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
+    regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
     // Point sprites (SET_POINT_SMOOTH_ENABLE): the texture coordinates are
     // the position within the point.
     uint prim = ds(g_draw, DS_PRIMITIVE);
@@ -752,6 +763,7 @@ void main() {
                          sprite ? sprite_tc : v_tex2, sprite ? sprite_tc : v_tex3);
     vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     texture_stages(tc, tex);
+    for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
     regs[8]  = tex[0];
     regs[9]  = tex[1];
     regs[10] = tex[2];
@@ -772,9 +784,9 @@ void main() {
         vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
         vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
         uint cmap = (cocw >> 15) & 7u;
-        ab  = clamp(output_mapping(vec4(ab, 0.0), cmap).rgb, -1.0, 1.0);
-        cd  = clamp(output_mapping(vec4(cd, 0.0), cmap).rgb, -1.0, 1.0);
-        sum = clamp(output_mapping(vec4(sum, 0.0), cmap).rgb, -1.0, 1.0);
+        ab  = q9(output_mapping(vec4(ab, 0.0), cmap).rgb);
+        cd  = q9(output_mapping(vec4(cd, 0.0), cmap).rgb);
+        sum = q9(output_mapping(vec4(sum, 0.0), cmap).rgb);
 
         // Alpha.
         float aA = alpha_input(aicw >> 24), aB = alpha_input((aicw >> 16) & 0xFFu);
@@ -782,9 +794,9 @@ void main() {
         float aab = aA * aB, acd = aC * aD;
         float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
         uint amap = (aocw >> 15) & 7u;
-        aab  = clamp(output_mapping(vec4(aab), amap).x, -1.0, 1.0);
-        acd  = clamp(output_mapping(vec4(acd), amap).x, -1.0, 1.0);
-        asum = clamp(output_mapping(vec4(asum), amap).x, -1.0, 1.0);
+        aab  = q9(output_mapping(vec4(aab), amap).x);
+        acd  = q9(output_mapping(vec4(acd), amap).x);
+        asum = q9(output_mapping(vec4(asum), amap).x);
 
         // Writes (register 0 = discard).  AB/CD "blue to alpha" flags.
         uint cd_dst = cocw & 0xFu, ab_dst = (cocw >> 4) & 0xFu, sum_dst = (cocw >> 8) & 0xFu;
@@ -806,7 +818,7 @@ void main() {
     regs[2] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR + 1u));
     uint cw0 = ds(g_draw, DS_SPEC_FOG_CW0), cw1 = ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
-    regs[15] = vec4(e.rgb * f.rgb, 0.0);
+    regs[15] = vec4(q9(e.rgb * f.rgb), 0.0);
     // CW1 [7]: clamp V1 + R0; [6] / [5]: complement V1 / R0 (unsigned
     // invert) in the sum.
     vec3 v1 = (cw1 & 0x40u) != 0u ? 1.0 - clamp(regs[5].rgb, 0.0, 1.0) : regs[5].rgb;
@@ -817,7 +829,7 @@ void main() {
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
     vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
-    vec4 color = clamp(vec4(rgb, alpha), 0.0, 1.0);
+    vec4 color = q8(vec4(rgb, alpha));
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
