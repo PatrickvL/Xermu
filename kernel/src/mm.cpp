@@ -1,0 +1,256 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Minimal memory manager: a physical page bitmap, the kernel's own page
+// tables and a first-fit pool.
+//
+// Address space (as the original kernel lays it out where titles can see):
+//   0x00010000 ...           title image and allocations, 4 KB pages
+//   0x80000000 + PA          all of RAM, 4 MB pages (contiguous memory)
+//   0xC0000000               the page tables (self-map)
+//   0xFD000000-0xFFFFFFFF    devices and flash, identity mapped, uncached
+#include "kernel.h"
+
+namespace {
+
+constexpr ULONG MAX_RAM = 128u << 20;
+constexpr ULONG MAX_PAGES = MAX_RAM / XK_PAGE_SIZE;
+constexpr ULONG PTE_PRESENT = 0x001, PTE_WRITE = 0x002, PTE_USER = 0x004, PTE_PWT = 0x008, PTE_PCD = 0x010,
+                PTE_LARGE = 0x080;
+constexpr ULONG POOL_SIZE = 2u << 20;
+
+ULONG g_ram_size = 64u << 20;
+ULONG g_pages;
+ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
+USHORT g_run[MAX_PAGES];             // allocation length in pages, at its first page
+ULONG g_page_dir_pa;
+
+bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
+void set_used(ULONG pfn, bool used) {
+    if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
+    else g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
+}
+void reserve(ULONG pa, ULONG size) {
+    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
+        set_used(p, true);
+}
+
+ULONG* page_dir() { return xk_pa_ptr<ULONG>(g_page_dir_pa); }
+
+// The page table for a VA, created if needed.  0 if out of memory.
+ULONG* page_table(ULONG va) {
+    ULONG& pde = page_dir()[va >> 22];
+    if (!(pde & PTE_PRESENT)) {
+        ULONG pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+        if (!pa) return nullptr;
+        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
+        pde = pa | PTE_PRESENT | PTE_WRITE | PTE_USER;
+    }
+    return xk_pa_ptr<ULONG>(pde & ~0xFFFu);
+}
+
+void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
+
+// Pool: first-fit list of blocks, each with a header.
+struct PoolBlock {
+    ULONG size;   // bytes including this header; low bit set = free
+    ULONG tag;
+};
+UCHAR* g_pool;
+
+// Size of the image we are running (from our own PE header).
+ULONG kernel_image_size() {
+    auto* base = reinterpret_cast<const UCHAR*>(XK_KERNEL_BASE);
+    ULONG pe = *reinterpret_cast<const ULONG*>(base + 0x3C);
+    return *reinterpret_cast<const ULONG*>(base + pe + 4 + 20 + 56);   // OptionalHeader.SizeOfImage
+}
+
+}  // namespace
+
+ULONG xk_ram_size() { return g_ram_size; }
+
+void xk_mm_init(const XkBootInfo* bi) {
+    if (bi && (bi->ram_size == (64u << 20) || bi->ram_size == (128u << 20))) g_ram_size = bi->ram_size;
+    g_pages = g_ram_size / XK_PAGE_SIZE;
+
+    // In use: the first 64 KB (real mode area, the 2BL's page directory),
+    // the kernel image, the boot information and the XBE it points to.
+    reserve(0, 0x10000);
+    reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
+    if (bi) {
+        ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
+        reserve(bi_pa, sizeof(XkBootInfo));
+        if (bi->xbe_pa && bi->xbe_size) reserve(bi->xbe_pa, bi->xbe_size);
+    }
+
+    // Our page directory: RAM at 0x80000000, devices identity mapped.
+    g_page_dir_pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+    if (!g_page_dir_pa) xk_panic("no memory for the page directory");
+    ULONG* pd = page_dir();
+    memset(pd, 0, XK_PAGE_SIZE);
+    for (ULONG pa = 0; pa < g_ram_size; pa += 0x400000)
+        pd[(XK_CONTIGUOUS_VA + pa) >> 22] = pa | PTE_PRESENT | PTE_WRITE | PTE_LARGE;
+    for (ULONG va = 0xFD000000u; va != 0; va += 0x400000)
+        pd[va >> 22] = va | PTE_PRESENT | PTE_WRITE | PTE_LARGE | PTE_PCD | PTE_PWT;
+    pd[0xC0000000u >> 22] = g_page_dir_pa | PTE_PRESENT | PTE_WRITE;   // self-map
+
+    // Large pages on, then switch.  The kernel runs at 0x80010000 and its
+    // stack is in its image, both mapped the same in the old and new tables.
+    __asm__ volatile(
+        "movl %%cr4, %%eax\n\t"
+        "orl $0x10, %%eax\n\t"     // PSE
+        "movl %%eax, %%cr4\n\t"
+        "movl %0, %%cr3"
+        :
+        : "r"(g_page_dir_pa)
+        : "eax", "memory");
+
+    ULONG pool_pa = xk_alloc_pages(POOL_SIZE / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+    if (!pool_pa) xk_panic("no memory for the pool");
+    g_pool = xk_pa_ptr<UCHAR>(pool_pa);
+    reinterpret_cast<PoolBlock*>(g_pool)->size = POOL_SIZE | 1;
+
+    ULONG free_pages = 0;
+    for (ULONG p = 0; p < g_pages; ++p) free_pages += !page_used(p);
+    xk_printf("[mm] %u MB RAM, %u pages free, page directory at %08x, pool %u KB\n", g_ram_size >> 20, free_pages,
+              g_page_dir_pa, POOL_SIZE >> 10);
+}
+
+// Highest free run first, as the original kernel hands out contiguous memory.
+ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages) {
+    if (!count || count > 0xFFFF) return 0;
+    if (!align_pages) align_pages = 1;
+    ULONG lo = lowest_pa / XK_PAGE_SIZE;
+    ULONG hi = highest_pa >= g_ram_size ? g_pages : (highest_pa + 1) / XK_PAGE_SIZE;   // exclusive
+    if (hi < count) return 0;
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG start = (hi - count) / align_pages * align_pages;; start -= align_pages) {
+        if (start < lo) break;
+        ULONG n = 0;
+        while (n < count && !page_used(start + n)) ++n;
+        if (n == count) {
+            for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
+            g_run[start] = (USHORT)count;
+            xk_restore_flags(flags);
+            return start * XK_PAGE_SIZE;
+        }
+        if (start < align_pages) break;
+    }
+    xk_restore_flags(flags);
+    return 0;
+}
+
+void xk_free_pages(ULONG pa) {
+    ULONG pfn = pa / XK_PAGE_SIZE;
+    if (pfn >= g_pages) return;
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG i = 0; i < g_run[pfn]; ++i) set_used(pfn + i, false);
+    g_run[pfn] = 0;
+    xk_restore_flags(flags);
+}
+
+bool xk_map_user_range(ULONG va, ULONG size) {
+    ULONG end = (va + size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
+    for (ULONG v = va & ~(XK_PAGE_SIZE - 1); v < end; v += XK_PAGE_SIZE) {
+        ULONG* pt = page_table(v);
+        if (!pt) return false;
+        ULONG& pte = pt[(v >> 12) & 0x3FF];
+        if (pte & PTE_PRESENT) continue;
+        ULONG pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+        if (!pa) return false;
+        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
+        pte = pa | PTE_PRESENT | PTE_WRITE | PTE_USER;
+        invlpg(v);
+    }
+    return true;
+}
+
+void* xk_pool_alloc(ULONG size, ULONG tag) {
+    ULONG need = (size + sizeof(PoolBlock) + 15) & ~15u;
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG off = 0; off < POOL_SIZE;) {
+        auto* b = reinterpret_cast<PoolBlock*>(g_pool + off);
+        ULONG bsize = b->size & ~1u;
+        if ((b->size & 1) && bsize >= need) {
+            if (bsize - need >= 32) {
+                reinterpret_cast<PoolBlock*>(g_pool + off + need)->size = (bsize - need) | 1;
+                bsize = need;
+            }
+            b->size = bsize;
+            b->tag = tag;
+            xk_restore_flags(flags);
+            return b + 1;
+        }
+        off += bsize;
+    }
+    xk_restore_flags(flags);
+    return nullptr;
+}
+
+void xk_pool_free(void* p) {
+    if (!p) return;
+    ULONG flags = xk_save_flags_cli();
+    auto* b = static_cast<PoolBlock*>(p) - 1;
+    b->size |= 1;
+    // Merge with the following free blocks.
+    for (;;) {
+        ULONG next = (ULONG)((UCHAR*)b - g_pool) + (b->size & ~1u);
+        if (next >= POOL_SIZE) break;
+        auto* n = reinterpret_cast<PoolBlock*>(g_pool + next);
+        if (!(n->size & 1)) break;
+        b->size += n->size & ~1u;
+    }
+    xk_restore_flags(flags);
+}
+
+// ---- Exports ------------------------------------------------------------------
+
+extern "C" PVOID_32 XBOXAPI MmAllocateContiguousMemoryEx(ULONG bytes, ULONG lowest, ULONG highest, ULONG alignment,
+                                                          ULONG /*protect*/) {
+    ULONG pages = (bytes + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
+    ULONG align = alignment > XK_PAGE_SIZE ? alignment / XK_PAGE_SIZE : 1;
+    ULONG pa = xk_alloc_pages(pages, lowest, highest, align);
+    return pa ? (PVOID_32)xk_pa_to_va(pa) : 0;
+}
+XK_EXPORT(MmAllocateContiguousMemoryEx);
+
+extern "C" PVOID_32 XBOXAPI MmAllocateContiguousMemory(ULONG bytes) {
+    return MmAllocateContiguousMemoryEx(bytes, 0, 0xFFFFFFFF, 0, 0x04 /* PAGE_READWRITE */);
+}
+XK_EXPORT(MmAllocateContiguousMemory);
+
+extern "C" VOID XBOXAPI MmFreeContiguousMemory(PVOID_32 base) {
+    if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + g_ram_size) xk_free_pages(base - XK_CONTIGUOUS_VA);
+}
+XK_EXPORT(MmFreeContiguousMemory);
+
+extern "C" ULONG XBOXAPI MmGetPhysicalAddress(PVOID_32 va) {
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + g_ram_size) return va - XK_CONTIGUOUS_VA;
+    ULONG pde = page_dir()[va >> 22];
+    if (!(pde & PTE_PRESENT)) return 0;
+    if (pde & PTE_LARGE) return (pde & 0xFFC00000u) | (va & 0x3FFFFF);
+    ULONG pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF];
+    return (pte & PTE_PRESENT) ? (pte & ~0xFFFu) | (va & 0xFFF) : 0;
+}
+XK_EXPORT(MmGetPhysicalAddress);
+
+// Devices are identity mapped and RAM is at 0x80000000.
+extern "C" PVOID_32 XBOXAPI MmMapIoSpace(ULONG pa, ULONG /*bytes*/, ULONG /*protect*/) {
+    if (pa >= 0xFD000000u) return pa;
+    if (pa < g_ram_size) return xk_pa_to_va(pa);
+    return 0;
+}
+XK_EXPORT(MmMapIoSpace);
+
+extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID_32, ULONG) {}
+XK_EXPORT(MmUnmapIoSpace);
+
+extern "C" PVOID_32 XBOXAPI ExAllocatePoolWithTag(ULONG bytes, ULONG tag) {
+    return (PVOID_32)xk_pool_alloc(bytes, tag);
+}
+XK_EXPORT(ExAllocatePoolWithTag);
+
+extern "C" PVOID_32 XBOXAPI ExAllocatePool(ULONG bytes) { return ExAllocatePoolWithTag(bytes, 0x656E6F4E /* "None" */); }
+XK_EXPORT(ExAllocatePool);
+
+extern "C" VOID XBOXAPI ExFreePool(PVOID_32 p) { xk_pool_free((void*)p); }
+XK_EXPORT(ExFreePool);

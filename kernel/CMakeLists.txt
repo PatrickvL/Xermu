@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# The open Xbox kernel: a freestanding i386 replacement for xboxkrnl.exe.
+# Standalone project, independent of the rest of Xermu:
+#
+#   cmake -S kernel -B build-kernel -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=kernel/cmake/clang-i386-xbox.cmake
+#   cmake --build build-kernel        # -> build-kernel/xboxkrnl.exe
+#
+# See doc/KERNEL.md.
+cmake_minimum_required(VERSION 3.20)
+
+if(NOT CMAKE_TOOLCHAIN_FILE)
+    set(CMAKE_TOOLCHAIN_FILE "${CMAKE_CURRENT_LIST_DIR}/cmake/clang-i386-xbox.cmake")
+endif()
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+project(xboxkrnl VERSION 0.1 LANGUAGES C CXX ASM)
+
+set(XK_SOURCES
+    src/clock.cpp
+    src/debug.cpp
+    src/hal.cpp
+    src/ki.cpp
+    src/main.cpp
+    src/mm.cpp
+    src/rt.cpp
+    src/xbe.cpp
+)
+set(XK_ASM_SOURCES
+    src/entry.S
+    src/isr.S
+)
+
+# Exports: the .def file and the stubs, from the table and the sources' marks.
+set(XK_TABLE ${CMAKE_CURRENT_SOURCE_DIR}/include/xboxkrnl/exports.inc)
+set(XK_DEF ${CMAKE_CURRENT_BINARY_DIR}/xboxkrnl.def)
+set(XK_STUBS ${CMAKE_CURRENT_BINARY_DIR}/exports_stubs.S)
+set(XK_SOURCE_LIST ${CMAKE_CURRENT_BINARY_DIR}/export_sources.txt)
+set(_abs_sources "")
+foreach(s ${XK_SOURCES})
+    list(APPEND _abs_sources ${CMAKE_CURRENT_SOURCE_DIR}/${s})
+endforeach()
+string(REPLACE ";" "\n" _source_lines "${_abs_sources}")
+file(WRITE ${XK_SOURCE_LIST}.in "${_source_lines}\n")
+configure_file(${XK_SOURCE_LIST}.in ${XK_SOURCE_LIST} COPYONLY)
+add_custom_command(
+    OUTPUT ${XK_DEF} ${XK_STUBS}
+    COMMAND ${CMAKE_COMMAND} -DTABLE=${XK_TABLE} -DSOURCE_LIST=${XK_SOURCE_LIST}
+            -DDEF=${XK_DEF} -DSTUBS=${XK_STUBS}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_exports.cmake
+    DEPENDS ${XK_TABLE} ${_abs_sources} ${XK_SOURCE_LIST} ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_exports.cmake
+    COMMENT "Generating the xboxkrnl export table"
+    VERBATIM)
+
+add_executable(xboxkrnl ${XK_SOURCES} ${XK_ASM_SOURCES} ${XK_STUBS})
+set_target_properties(xboxkrnl PROPERTIES OUTPUT_NAME xboxkrnl SUFFIX .exe LINK_DEPENDS ${XK_DEF}
+                                          CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
+target_include_directories(xboxkrnl PRIVATE include src)
+
+# Freestanding, no floating point or SIMD in the kernel (titles own the
+# FPU/SSE state), no exceptions, no stack probes, no stack protector.
+target_compile_options(xboxkrnl PRIVATE
+    -ffreestanding -nostdlibinc -fno-stack-protector -mno-stack-arg-probe
+    -march=pentium3 -mno-mmx -mno-sse -mno-sse2 "SHELL:-Xclang -target-feature -Xclang -nopl"
+    -fno-asynchronous-unwind-tables -fno-unwind-tables
+    $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti -fno-threadsafe-statics>
+    $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-Wall -Wextra -Wno-unused-parameter>
+    $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-O2>)
+set_source_files_properties(src/rt.cpp PROPERTIES COMPILE_OPTIONS -fno-builtin)
+
+# The image: base 0x80010000, no relocations, native subsystem, exports by
+# ordinal only, reproducible.
+target_link_options(xboxkrnl PRIVATE
+    /machine:x86 /base:0x80010000 /fixed /dynamicbase:no /subsystem:native
+    /entry:KernelEntry /nodefaultlib /safeseh:no /noimplib /Brepro /opt:ref
+    /def:${XK_DEF})
+
+install(TARGETS xboxkrnl RUNTIME DESTINATION .)

@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Internal declarations shared by the kernel's subsystems.
+#pragma once
+
+#include <stdarg.h>
+#include <xboxkrnl/types.h>
+#include <xboxkrnl/ntstatus.h>
+#include <xboxkrnl/bootinfo.h>
+
+#include "exports.h"
+
+#define XK_VERSION_STRING "0.1 (phase 1 skeleton)"
+
+// ---- Memory layout ---------------------------------------------------------
+constexpr ULONG XK_PAGE_SIZE      = 0x1000;
+constexpr ULONG XK_CONTIGUOUS_VA  = 0x80000000u;  // RAM mirrored here (the 2BL's layout)
+constexpr ULONG XK_KERNEL_BASE    = 0x80010000u;  // our image base (as xboxkrnl.exe)
+
+using PVOID_32 = ULONG;   // a guest pointer handed out as a number
+
+inline ULONG xk_pa_to_va(ULONG pa) { return pa | XK_CONTIGUOUS_VA; }
+template <class T> inline T* xk_pa_ptr(ULONG pa) { return reinterpret_cast<T*>(xk_pa_to_va(pa)); }
+
+// ---- Port I/O and CPU helpers ---------------------------------------------
+inline void outb(USHORT port, UCHAR v) { __asm__ volatile("outb %0, %1" ::"a"(v), "Nd"(port)); }
+inline void outw(USHORT port, USHORT v) { __asm__ volatile("outw %0, %1" ::"a"(v), "Nd"(port)); }
+inline void outl(USHORT port, ULONG v) { __asm__ volatile("outl %0, %1" ::"a"(v), "Nd"(port)); }
+inline UCHAR inb(USHORT port) { UCHAR v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+inline USHORT inw(USHORT port) { USHORT v; __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+inline ULONG inl(USHORT port) { ULONG v; __asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+
+inline void xk_cli() { __asm__ volatile("cli" ::: "memory"); }
+inline void xk_sti() { __asm__ volatile("sti" ::: "memory"); }
+inline void xk_hlt() { __asm__ volatile("hlt" ::: "memory"); }
+inline ULONG xk_save_flags_cli() {
+    ULONG f;
+    __asm__ volatile("pushfl; popl %0; cli" : "=r"(f)::"memory");
+    return f;
+}
+inline void xk_restore_flags(ULONG f) { __asm__ volatile("pushl %0; popfl" ::"r"(f) : "memory", "cc"); }
+inline ULONG xk_read_cr2() { ULONG v; __asm__ volatile("movl %%cr2, %0" : "=r"(v)); return v; }
+
+[[noreturn]] void xk_halt_forever();
+
+// ---- Freestanding runtime (rt.cpp) ----------------------------------------
+extern "C" void* memcpy(void* d, const void* s, size_t n);
+extern "C" void* memset(void* d, int c, size_t n);
+extern "C" void* memmove(void* d, const void* s, size_t n);
+extern "C" int memcmp(const void* a, const void* b, size_t n);
+extern "C" size_t strlen(const char* s);
+int xk_vsnprintf(char* buf, size_t size, const char* fmt, va_list ap);
+int xk_snprintf(char* buf, size_t size, const char* fmt, ...);
+
+// ---- Debug output (debug.cpp) ----------------------------------------------
+void xk_debug_init();
+const char* xk_debug_channel();
+void xk_puts(const char* s);
+void xk_printf(const char* fmt, ...);
+[[noreturn]] void xk_panic(const char* fmt, ...);
+
+// ---- Ki: descriptor tables, traps (ki.cpp) ---------------------------------
+struct XkTrapFrame {
+    ULONG edi, esi, ebp, esp_at_pusha, ebx, edx, ecx, eax;
+    ULONG vector, error;
+    ULONG eip, cs, eflags;
+};
+void xk_ki_init();
+using XkIrqHandler = void (*)(XkTrapFrame*);
+void xk_set_irq_handler(ULONG irq, XkIrqHandler fn);
+
+// ---- Hal: PIC, PIT (hal.cpp) -----------------------------------------------
+constexpr ULONG XK_IRQ_VECTOR_BASE = 0x30;   // as the original kernel
+void xk_hal_init();
+void xk_pic_unmask(ULONG irq);
+void xk_pic_eoi(ULONG irq);
+ULONG xk_pci_read32(ULONG bus, ULONG dev, ULONG fn, ULONG reg);
+void xk_pci_log_devices();
+
+// ---- Ke: clock, timers (clock.cpp) -----------------------------------------
+void xk_clock_init();
+ULONGLONG xk_interrupt_time();
+
+// ---- Mm: physical pages, page tables, pool (mm.cpp) -------------------------
+void xk_mm_init(const XkBootInfo* bi);
+ULONG xk_ram_size();
+ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages);
+void xk_free_pages(ULONG pa);
+bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
+void* xk_pool_alloc(ULONG size, ULONG tag);
+void xk_pool_free(void* p);
+
+// ---- Xe: XBE loader (xbe.cpp) ----------------------------------------------
+ULONG xk_export_address(ULONG ordinal);          // from our own export directory
+[[noreturn]] void xk_run_xbe(const XkBootInfo* bi);
+
+// ---- Exports used internally ----------------------------------------------
+extern "C" volatile ULONG KeTickCount;
+extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter();
+
+// ---- Thread/processor block (ki.cpp) ---------------------------------------
+struct XkKthread;
+XkKthread* xk_current_thread();
+void xk_thread_set_tls(void* tls_data);
