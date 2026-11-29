@@ -286,7 +286,7 @@ static ULONG FatxAllocCluster(PFATX_VOLUME_EXTENSION Vol)
 
 // Write the first-cluster, size and timestamp fields of a file's directory entry
 // (its last 20 bytes) back to disk.
-static NTSTATUS FatxUpdateDirent(PFATX_VOLUME_EXTENSION Vol, PFATX_FILE File)
+static NTSTATUS FatxUpdateDirent(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File)
 {
 	if (!File->DirentOffset) {
 		return STATUS_SUCCESS;
@@ -518,15 +518,72 @@ NTSTATUS FatxCreateVolume(PDEVICE_OBJECT DeviceObject)
 	return STATUS_SUCCESS;
 }
 
-// ---- File open helper -------------------------------------------------------------
+// ---- File control blocks ----------------------------------------------------------
 
-static PFATX_FILE FatxAllocFile()
+static PFATX_FCB FatxAllocFcb()
 {
-	PFATX_FILE f = (PFATX_FILE)ExAllocatePoolWithTag(sizeof(FATX_FILE), 'xtaF');
+	PFATX_FCB f = (PFATX_FCB)ExAllocatePoolWithTag(sizeof(FATX_FCB), 'FtaF');
 	if (f) {
-		memset(f, 0, sizeof(FATX_FILE));
+		memset(f, 0, sizeof(FATX_FCB));
 	}
 	return f;
+}
+
+// The open FCB of the directory entry at DirentOffset, if any.
+static PFATX_FCB FatxFindFcb(PFATX_VOLUME_EXTENSION Vol, ULONGLONG DirentOffset)
+{
+	for (PFATX_FCB f = Vol->OpenFcbs; f; f = f->Next) {
+		if (f->DirentOffset == DirentOffset) {
+			return f;
+		}
+	}
+	return nullptr;
+}
+
+static VOID FatxLinkFcb(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb)
+{
+	Fcb->Next = Vol->OpenFcbs;
+	Vol->OpenFcbs = Fcb;
+}
+
+static VOID FatxUnlinkFcb(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb)
+{
+	for (PFATX_FCB* p = &Vol->OpenFcbs; *p; p = &(*p)->Next) {
+		if (*p == Fcb) {
+			*p = Fcb->Next;
+			return;
+		}
+	}
+}
+
+// Attach a file object to an FCB with a fresh CCB: the FCB gains a reference
+// and an open handle.
+static NTSTATUS FatxAttachFile(PFATX_VOLUME_EXTENSION Vol, PFILE_OBJECT FileObject, PFATX_FCB Fcb)
+{
+	PFATX_CCB ccb = (PFATX_CCB)ExAllocatePoolWithTag(sizeof(FATX_CCB), 'CtaF');
+	if (!ccb) {
+		return STATUS_INSUFFICIENT_RESOURCES;
+	}
+	memset(ccb, 0, sizeof(FATX_CCB));
+	++Fcb->ReferenceCount;
+	++Fcb->CleanupCount;
+	FileObject->FsContext = Fcb;
+	FileObject->FsContext2 = ccb;
+	InterlockedIncrement(&Vol->OpenFileCount);
+	return STATUS_SUCCESS;
+}
+
+// Undo FatxAttachFile for an open that fails afterwards (the FCB stays, it is
+// shared and has other references).
+static VOID FatxDetachFile(PFATX_VOLUME_EXTENSION Vol, PFILE_OBJECT FileObject)
+{
+	PFATX_FCB fcb = (PFATX_FCB)FileObject->FsContext;
+	--fcb->ReferenceCount;
+	--fcb->CleanupCount;
+	ExFreePool(FileObject->FsContext2);
+	FileObject->FsContext = nullptr;
+	FileObject->FsContext2 = nullptr;
+	InterlockedDecrement(&Vol->OpenFileCount);
 }
 
 // ---- IRP handlers -----------------------------------------------------------------
@@ -553,7 +610,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	ULONG dirCluster = Vol->RootDirCluster;
 	bool openVolume = false, openDirectory = false;
 	if (RelatedFileObject) {
-		PFATX_FILE rel = (PFATX_FILE)RelatedFileObject->FsContext2;
+		PFATX_FCB rel = (PFATX_FCB)RelatedFileObject->FsContext;
 		if (!rel || !(rel->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 			return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
 		}
@@ -628,14 +685,15 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	// Create a new file or directory for a missing last component.
 	if (doCreate) {
 		UCHAR attr = (CreateOptions & FILE_DIRECTORY_FILE) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+		PFATX_FCB nf = FatxAllocFcb();
+		if (!nf) {
+			return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
+		}
 		ULONGLONG newOff = 0;
 		NTSTATUS cs = FatxCreateDirent(Vol, createParent, &createName, attr, &newOff);
 		if (!NT_SUCCESS(cs)) {
+			ExFreePool(nf);
 			return FatxCompleteRequest(Irp, cs, Vol);
-		}
-		PFATX_FILE nf = FatxAllocFile();
-		if (!nf) {
-			return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
 		}
 		nf->Attributes = attr;
 		nf->DirentOffset = newOff;
@@ -654,9 +712,13 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 			FatxWriteRaw(Vol->TargetDeviceObject, FatxClusterOffset(Vol, c), 1, &zero);
 			FatxUpdateDirent(Vol, nf);
 		}
+		NTSTATUS as = FatxAttachFile(Vol, FileObject, nf);
+		if (!NT_SUCCESS(as)) {
+			ExFreePool(nf);
+			return FatxCompleteRequest(Irp, as, Vol);
+		}
 		IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &nf->ShareAccess);
-		FileObject->FsContext2 = nf;
-		InterlockedIncrement(&Vol->OpenFileCount);
+		FatxLinkFcb(Vol, nf);
 		Irp->IoStatus.Information = FILE_CREATED;
 		return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 	}
@@ -665,7 +727,34 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_NOT_FOUND, Vol);
 	}
 
-	PFATX_FILE file = FatxAllocFile();
+	if (haveTarget) {
+		if ((target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_NON_DIRECTORY_FILE)) {
+			return FatxCompleteRequest(Irp, STATUS_FILE_IS_A_DIRECTORY, Vol);
+		}
+		if (!(target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_DIRECTORY_FILE)) {
+			return FatxCompleteRequest(Irp, STATUS_NOT_A_DIRECTORY, Vol);
+		}
+		// An entry already open shares its FCB, after the sharing check.
+		PFATX_FCB open = FatxFindFcb(Vol, direntOffset);
+		if (open) {
+			if (open->DeletePending) {
+				return FatxCompleteRequest(Irp, STATUS_DELETE_PENDING, Vol);
+			}
+			NTSTATUS as = FatxAttachFile(Vol, FileObject, open);
+			if (!NT_SUCCESS(as)) {
+				return FatxCompleteRequest(Irp, as, Vol);
+			}
+			NTSTATUS ss = IoCheckShareAccess(DesiredAccess, ShareAccess, FileObject, &open->ShareAccess, TRUE);
+			if (!NT_SUCCESS(ss)) {
+				FatxDetachFile(Vol, FileObject);
+				return FatxCompleteRequest(Irp, ss, Vol);
+			}
+			Irp->IoStatus.Information = FILE_OPENED;
+			return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+		}
+	}
+
+	PFATX_FCB file = FatxAllocFcb();
 	if (!file) {
 		return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
 	}
@@ -680,14 +769,6 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		file->Attributes = FILE_ATTRIBUTE_DIRECTORY;
 	}
 	else {
-		if ((target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_NON_DIRECTORY_FILE)) {
-			ExFreePool(file);
-			return FatxCompleteRequest(Irp, STATUS_FILE_IS_A_DIRECTORY, Vol);
-		}
-		if (!(target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_DIRECTORY_FILE)) {
-			ExFreePool(file);
-			return FatxCompleteRequest(Irp, STATUS_NOT_A_DIRECTORY, Vol);
-		}
 		file->FirstCluster = target.FirstCluster;
 		file->FileSize = target.FileSize;
 		file->Attributes = target.Attributes;
@@ -697,9 +778,15 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		file->LastAccessTime = target.LastAccessTime;
 	}
 
+	NTSTATUS as = FatxAttachFile(Vol, FileObject, file);
+	if (!NT_SUCCESS(as)) {
+		ExFreePool(file);
+		return FatxCompleteRequest(Irp, as, Vol);
+	}
 	IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &file->ShareAccess);
-	FileObject->FsContext2 = file;
-	InterlockedIncrement(&Vol->OpenFileCount);
+	if (file->DirentOffset) {
+		FatxLinkFcb(Vol, file);   // volume and directory-by-handle opens stay private
+	}
 	Irp->IoStatus.Information = FILE_OPENED;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
@@ -714,7 +801,7 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	ULONG Length = isp->Parameters.Read.Length;
 	LARGE_INTEGER FileOffset = isp->Parameters.Read.ByteOffset;
 	PVOID Buffer = Irp->UserBuffer;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
 
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
@@ -793,7 +880,7 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	ULONG Length = isp->Parameters.Write.Length;
 	LARGE_INTEGER FileOffset = isp->Parameters.Write.ByteOffset;
 	const UCHAR* src = (const UCHAR*)Irp->UserBuffer;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
 
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
@@ -901,7 +988,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 
 	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
 	PFILE_OBJECT FileObject = isp->FileObject;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
 
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
@@ -1073,7 +1160,7 @@ static bool FatxMatchMask(const CHAR* Name, ULONG NameLength, const CHAR* Mask, 
 // IRP_MN_QUERY_DIRECTORY: return the next entry of the directory that matches
 // the handle's mask, one per request.  The mask comes with the first request on
 // the handle (or a restart); without one every entry matches.  The scan
-// position lives in the handle's FATX_FILE (FsContext2), so FindNextFile
+// position lives in the handle's CCB (FsContext2), so FindNextFile
 // resumes where the last request stopped.
 static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
@@ -1082,7 +1169,8 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 
 	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
 	PFILE_OBJECT FileObject = isp->FileObject;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
+	PFATX_CCB ccb = (PFATX_CCB)FileObject->FsContext2;
 
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
@@ -1115,32 +1203,32 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 	// Take the mask on the first query of this handle or on a restart with one.
 	POBJECT_STRING Mask = isp->Parameters.QueryDirectory.FileName;
 	BOOLEAN Restart = (isp->Flags & SL_RESTART_SCAN) != 0;
-	BOOLEAN Initial = !file->DirMaskSet || Restart;
-	if (!file->DirMaskSet || (Restart && Mask)) {
+	BOOLEAN Initial = !ccb->DirMaskSet || Restart;
+	if (!ccb->DirMaskSet || (Restart && Mask)) {
 		if (Mask && Mask->Length) {
 			if (Mask->Length > FATX_DIR_MASK_MAX) {
 				return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_INVALID, Vol);
 			}
-			memcpy(file->DirMask, Mask->Buffer, Mask->Length);
-			file->DirMaskLength = (UCHAR)Mask->Length;
+			memcpy(ccb->DirMask, Mask->Buffer, Mask->Length);
+			ccb->DirMaskLength = (UCHAR)Mask->Length;
 			// "*.*" means every name, with or without a dot (DOS semantics).
-			if (file->DirMaskLength == 3 && !memcmp(file->DirMask, "*.*", 3)) {
-				file->DirMaskLength = 1;
+			if (ccb->DirMaskLength == 3 && !memcmp(ccb->DirMask, "*.*", 3)) {
+				ccb->DirMaskLength = 1;
 			}
 		}
 		else {
-			file->DirMask[0] = '*';
-			file->DirMaskLength = 1;
+			ccb->DirMask[0] = '*';
+			ccb->DirMaskLength = 1;
 		}
-		file->DirMaskSet = TRUE;
+		ccb->DirMaskSet = TRUE;
 	}
 	if (Initial) {
-		file->DirScanIndex = 0;
+		ccb->DirScanIndex = 0;
 	}
 
 	// Walk the chain to the cluster holding the resume index, then scan on.
 	ULONG entriesPerCluster = Vol->BytesPerCluster / FATX_DIRENT_SIZE;
-	ULONG index = file->DirScanIndex;
+	ULONG index = ccb->DirScanIndex;
 	ULONG cluster = file->IsRoot ? Vol->RootDirCluster : file->FirstCluster;
 	for (ULONG k = index / entriesPerCluster; k && cluster && !FatxClusterIsEoc(Vol, cluster); --k) {
 		NTSTATUS s = FatxNextCluster(Vol, cluster, &cluster);
@@ -1164,7 +1252,7 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 		}
 		++index;
 		if (dirent.NameLength != FATX_DIRENT_DELETED && dirent.NameLength <= FATX_MAX_NAME_LENGTH &&
-			FatxMatchMask(dirent.Name, dirent.NameLength, file->DirMask, file->DirMaskLength)) {
+			FatxMatchMask(dirent.Name, dirent.NameLength, ccb->DirMask, ccb->DirMaskLength)) {
 			found = true;
 			break;
 		}
@@ -1178,7 +1266,7 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 			}
 		}
 	}
-	file->DirScanIndex = index;
+	ccb->DirScanIndex = index;
 	if (!found) {
 		Irp->IoStatus.Information = 0;
 		return FatxCompleteRequest(Irp, Initial ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES, Vol);
@@ -1228,9 +1316,10 @@ static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
 	PFILE_OBJECT FileObject = isp->FileObject;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
-	if (file) {
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
+	if (file && !(FileObject->Flags & FO_CLEANUP_COMPLETE)) {
 		IoRemoveShareAccess(FileObject, &file->ShareAccess);
+		--file->CleanupCount;
 	}
 	FileObject->Flags |= FO_CLEANUP_COMPLETE;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
@@ -1243,9 +1332,14 @@ static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
 	PFILE_OBJECT FileObject = isp->FileObject;
-	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
 	if (file) {
-		ExFreePool(file);
+		if (--file->ReferenceCount == 0) {
+			FatxUnlinkFcb(Vol, file);
+			ExFreePool(file);
+		}
+		ExFreePool(FileObject->FsContext2);
+		FileObject->FsContext = nullptr;
 		FileObject->FsContext2 = nullptr;
 		InterlockedDecrement(&Vol->OpenFileCount);
 	}

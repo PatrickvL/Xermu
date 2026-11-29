@@ -48,28 +48,43 @@ struct FATX_VOLUME_EXTENSION {
 	ULONG VolumeID;
 	ERWLOCK VolumeMutex;
 	LONG OpenFileCount;
+	struct FATX_FCB* OpenFcbs;           // shared FCBs of open files and directories
 };
 using PFATX_VOLUME_EXTENSION = FATX_VOLUME_EXTENSION *;
 
-// Per-open context (FILE_OBJECT::FsContext2).
-struct FATX_FILE {
+// File control block (FILE_OBJECT::FsContext): one per open file or directory,
+// shared by all its handles, so they see one size and cluster chain, sharing
+// is checked across them and a delete waits for the last one.  The volume and
+// root directory opens get a private FCB each.
+struct FATX_FCB {
+	struct FATX_FCB* Next;   // the volume's list of shared FCBs
+	LONG ReferenceCount;     // file objects using it (dropped on IRP_MJ_CLOSE)
+	LONG CleanupCount;       // handles still open (dropped on IRP_MJ_CLEANUP)
 	ULONG FirstCluster;      // first cluster of the file/dir data (0 = empty)
 	ULONG FileSize;          // bytes (0 for directories)
 	UCHAR Attributes;        // FILE_ATTRIBUTE_* (DIRECTORY set for directories)
 	BOOLEAN IsRoot;          // the volume root directory
 	BOOLEAN IsVolume;        // the volume device itself
-	// Location of this file's directory entry, for size/time updates on write.
+	BOOLEAN DeletePending;   // delete at the last cleanup
+	// Location of this file's directory entry, for size/time updates on write;
+	// it also identifies the file among the open ones.
 	ULONGLONG DirentOffset;  // partition-relative byte offset of the 64-byte dirent (0 if none)
 	ULONG CreationTime;
 	ULONG LastWriteTime;
 	ULONG LastAccessTime;
 	SHARE_ACCESS ShareAccess;
-	// Directory enumeration state (IRP_MJ_DIRECTORY_CONTROL), per open.
-	ULONG DirScanIndex;      // index of the next directory entry to examine
+};
+using PFATX_FCB = FATX_FCB *;
+
+// Per-open context (FILE_OBJECT::FsContext2).
+struct FATX_CCB {
+	BOOLEAN DeleteOnClose;   // FILE_DELETE_ON_CLOSE: set DeletePending at cleanup
+	// Directory enumeration state (IRP_MJ_DIRECTORY_CONTROL).
 	BOOLEAN DirMaskSet;      // the first query on this handle set the mask
 	UCHAR DirMaskLength;
+	ULONG DirScanIndex;      // index of the next directory entry to examine
 	CHAR DirMask[FATX_DIR_MASK_MAX];
 };
-using PFATX_FILE = FATX_FILE *;
+using PFATX_CCB = FATX_CCB *;
 
 NTSTATUS FatxCreateVolume(PDEVICE_OBJECT DeviceObject);

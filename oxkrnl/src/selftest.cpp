@@ -730,6 +730,44 @@ __attribute__((noinline)) void test_fatx_dirs() {
     check("FATX: enumerate the root directory", ok && s == STATUS_NO_MORE_FILES && saw_test && saw_dir);
 }
 
+// Handles of one file share its state: sharing is checked across them and a
+// write through one is seen through the other.
+__attribute__((noinline)) void test_fatx_sharing() {
+    HANDLE a, b, c;
+    NTSTATUS s = st_create(&a, "share.txt", ST_GENERIC_READ | ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s);
+    // a allows readers only: a second writer is refused, a reader is not.
+    s = st_create(&b, "share.txt", ST_GENERIC_WRITE, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    ok = ok && s == STATUS_SHARING_VIOLATION && !b;
+    s = st_create(&c, "share.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    // ...but c, a reader, does not share writing, while a writes: refused too.
+    ok = ok && s == STATUS_SHARING_VIOLATION;
+    if (c) NtClose(c);
+    ok = ok && st_write(a, "shared", 6, 0) == 6;
+    if (a) NtClose(a);
+    // After a is closed the file opens again, and a second handle sees the size
+    // a write through the first one left.
+    s = st_create(&a, "share.txt", ST_GENERIC_READ | ST_GENERIC_WRITE, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    ok = ok && NT_SUCCESS(s);
+    {
+        StPath p("share.txt");
+        SELFTEST_IOSB iosb = {};
+        b = nullptr;
+        s = NtOpenFile(&b, ST_GENERIC_READ | ST_SYNCHRONIZE, &p.attr, &iosb, ST_FILE_SHARE_READ | 2 /* FILE_SHARE_WRITE */,
+                       ST_FILE_SYNCHRONOUS_IO_NONALERT);
+        // b only reads, which a shares, and b shares writing, which a does.
+        ok = ok && NT_SUCCESS(s);
+    }
+    ok = ok && st_write(a, "-and-seen", 9, 6) == 9;
+    StNetOpen ni = {};
+    SELFTEST_IOSB iosb = {};
+    ok = ok && b && NT_SUCCESS(NtQueryInformationFile(b, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
+         ni.EndOfFile.QuadPart == 15;
+    if (b) NtClose(b);
+    if (a) NtClose(a);
+    check("FATX: handles share one file: sharing checks and size", ok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -749,6 +787,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx();
     test_fatx_times();
     test_fatx_dirs();
+    test_fatx_sharing();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }
