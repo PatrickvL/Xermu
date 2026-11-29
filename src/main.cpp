@@ -763,7 +763,7 @@ struct App {
         const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
 #endif
         if (sys.hw && nv2a_renderer.device &&
-            nv2a_renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size, ram_fd)) {
+            nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd)) {
             sys.hw->nv2a.gpu_pusher = true;
             pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
             pusher_sync.end_slice_user = sys.exec.get();

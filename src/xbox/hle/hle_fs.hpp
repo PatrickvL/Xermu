@@ -55,29 +55,38 @@ constexpr uint32_t NOT_IMPLEMENTED        = 0xC0000002u;
 } // namespace fs_status
 
 // Bounds-checked access to guest physical memory.
+// Guest memory by virtual address (see gptr in hle_kernel.hpp): `ram` is
+// the physical RAM view (Executor::phys) and `alias`, when set, maps a
+// virtual address to its physical one (unpaged_alias: the 0x80000000 /
+// 0xF0000000 views, the remapped XBE image).
 struct GuestMem {
     uint8_t* ram  = nullptr;
     uint32_t size = 0;
+    uint32_t (*alias)(const void* user, uint32_t va) = nullptr;
+    const void* alias_user = nullptr;
 
+    uint32_t pa(uint32_t addr) const { return alias ? alias(alias_user, addr) : addr; }
+    uint8_t* ptr(uint32_t addr) const { return ram + pa(addr); }
     bool ok(uint32_t addr, uint32_t len) const {
-        return addr != 0 && len <= size && addr <= size - len;
+        const uint32_t p = pa(addr);
+        return addr != 0 && len <= size && p <= size - len;
     }
     uint32_t rd32(uint32_t addr) const {
-        uint32_t v = 0; if (ok(addr, 4)) memcpy(&v, ram + addr, 4); return v;
+        uint32_t v = 0; if (ok(addr, 4)) memcpy(&v, ptr(addr), 4); return v;
     }
     uint16_t rd16(uint32_t addr) const {
-        uint16_t v = 0; if (ok(addr, 2)) memcpy(&v, ram + addr, 2); return v;
+        uint16_t v = 0; if (ok(addr, 2)) memcpy(&v, ptr(addr), 2); return v;
     }
-    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) memcpy(ram + addr, &v, 4); }
-    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) memcpy(ram + addr, &v, 8); }
-    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) memset(ram + addr, 0, len); }
+    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) memcpy(ptr(addr), &v, 4); }
+    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) memcpy(ptr(addr), &v, 8); }
+    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) memset(ptr(addr), 0, len); }
     // OBJECT_STRING {USHORT Length; USHORT MaximumLength; PCHAR Buffer}
     std::string object_string(uint32_t addr) const {
         if (!ok(addr, 8)) return "";
         uint16_t len = rd16(addr);
         uint32_t buf = rd32(addr + 4);
         if (!ok(buf, len)) return "";
-        return std::string(reinterpret_cast<const char*>(ram + buf), len);
+        return std::string(reinterpret_cast<const char*>(ptr(buf)), len);
     }
 };
 

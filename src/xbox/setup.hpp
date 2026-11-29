@@ -424,7 +424,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->pci.init_xbox_devices();
     exec.init(&hw->mmio);
 
-    hw->ram = exec.ram;
+    hw->ram = exec.phys;   // devices: physical addresses (Executor::phys)
     hw->ram_size = exec.ram_size;
 
     // The RAM mirror, where it does not overlap RAM (256 MB of RAM covers
@@ -432,7 +432,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     if (const uint32_t mirror_lo = std::max(RAM_MIRROR_BASE, exec.ram_size);
         mirror_lo < RAM_MIRROR_BASE + RAM_MIRROR_SIZE)
         hw->mmio.add(mirror_lo, RAM_MIRROR_BASE + RAM_MIRROR_SIZE - mirror_lo,
-                     ram_mirror_read, ram_mirror_write, exec.ram);
+                     ram_mirror_read, ram_mirror_write, exec.phys);
     hw->mmio.add(FLASH_BASE, FLASH_SIZE,
                  flash_read, flash_write, &hw->flash);
     hw->mmio.add(NV2A_BASE, NV2A_SIZE,
@@ -462,7 +462,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // The D3D runtime writes RAMFC/DMA objects here via normal RAM access,
     // and MmClaimGpuInstanceMemory may shrink it later.  Wire early so
     // PRAMIN reads see the correct RAMFC context from the start.
-    hw->nv2a.pramin_ram      = exec.ram;
+    hw->nv2a.pramin_ram      = exec.phys;
     hw->nv2a.pramin_ram_base = 0x03FE0000;
     hw->nv2a.pramin_ram_size = 16 * 4096;  // 64 KB
 
@@ -475,7 +475,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->mmio.add(APU_BASE, APU_SIZE,
                  apu_read, apu_write, &hw->apu);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
-    hw->apu.ram          = exec.ram;
+    hw->apu.ram          = exec.phys;
     hw->apu.ram_size     = exec.ram_size;
     hw->apu.irq_callback = apu_irq_callback;
     hw->apu.irq_user     = &hw->pic;
@@ -483,7 +483,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // device event queue.
     apu_start_thread(hw->apu, &hw->events, hw->device_threads);
     // ACI: bus-master DMA from guest RAM, PCI INTA# -> PIC IRQ 6.
-    hw->ac97.ram          = exec.ram;
+    hw->ac97.ram          = exec.phys;
     hw->ac97.ram_size     = exec.ram_size;
     hw->ac97.irq_callback = ac97_irq_callback;
     hw->ac97.irq_user     = &hw->pic;
@@ -492,7 +492,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {
-        u->ram = exec.ram;
+        u->ram = exec.phys;
         u->ram_size = exec.ram_size;
         u->irq_user = &hw->pic;
     }
@@ -505,7 +505,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                  ohci_read, ohci_write, &hw->usb0);
     hw->mmio.add(USB1_BASE, USB1_SIZE,
                  ohci_read, ohci_write, &hw->usb1);
-    hw->nvnet.ram = exec.ram;
+    hw->nvnet.ram = exec.phys;
     hw->nvnet.ram_size = exec.ram_size;
     hw->nvnet.irq_callback = nvnet_irq_callback;
     hw->nvnet.irq_user = &hw->pic;

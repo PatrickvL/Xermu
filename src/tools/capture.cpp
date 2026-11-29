@@ -418,7 +418,7 @@ int capture_main(int argc, char** argv) {
 #else
     const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
 #endif
-    if (!renderer.attach_guest_ram(sys.exec->ram, sys.hw->ram_size, ram_fd)) {
+    if (!renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd)) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
@@ -439,7 +439,7 @@ int capture_main(int argc, char** argv) {
             write_rgb_png(base + ".png", m.width, m.height, rgba))
             ++images;
         if (opt.ramfb) {
-            ram_framebuffer(sys.exec->ram, sys.hw->ram_size, m, rgba);
+            ram_framebuffer(sys.exec->phys, sys.hw->ram_size, m, rgba);
             if (write_rgb_png(base + "_ramfb.png", m.width, m.height, rgba)) ++images;
         }
         auto* c = renderer.ctl();

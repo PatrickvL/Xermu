@@ -31,6 +31,9 @@
 
 namespace xbox {
 
+using xbe::gptr;   // guest memory access (hle_kernel.hpp)
+using xbe::pptr;
+
 // ---------------------------------------------------------------------------
 // BootConfig — describes what to boot and how.
 // ---------------------------------------------------------------------------
@@ -272,40 +275,40 @@ inline std::vector<uint8_t> read_file_to_vec(const std::string& path) {
 // ---------------------------------------------------------------------------
 inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
     uint32_t kthread_base = fs_base + 0x1000;
-    memset(exec.ram + fs_base, 0, 0x2000);
+    memset(gptr(exec, fs_base), 0, 0x2000);
 
     // KPCR.NtTib.ExceptionList = -1
     uint32_t neg1 = 0xFFFFFFFF;
-    memcpy(exec.ram + fs_base + 0x00, &neg1, 4);
+    memcpy(gptr(exec, fs_base) + 0x00, &neg1, 4);
     // KPCR.NtTib.StackBase
-    memcpy(exec.ram + fs_base + 0x04, &stack_top, 4);
+    memcpy(gptr(exec, fs_base) + 0x04, &stack_top, 4);
     // KPCR.NtTib.StackLimit
     uint32_t stack_limit = stack_top - 0x10000;
-    memcpy(exec.ram + fs_base + 0x08, &stack_limit, 4);
+    memcpy(gptr(exec, fs_base) + 0x08, &stack_limit, 4);
     // KPCR.NtTib.Self = fs_base
-    memcpy(exec.ram + fs_base + 0x18, &fs_base, 4);
+    memcpy(gptr(exec, fs_base) + 0x18, &fs_base, 4);
     // KPCR.SelfPcr = fs_base
-    memcpy(exec.ram + fs_base + 0x1C, &fs_base, 4);
+    memcpy(gptr(exec, fs_base) + 0x1C, &fs_base, 4);
     // KPCR.Prcb (offset 0x20) — points into KPCR
     uint32_t prcb = fs_base + 0x28;
-    memcpy(exec.ram + fs_base + 0x20, &prcb, 4);
+    memcpy(gptr(exec, fs_base) + 0x20, &prcb, 4);
     // KPCR.CurrentThread (offset 0x28)
-    memcpy(exec.ram + fs_base + 0x28, &kthread_base, 4);
+    memcpy(gptr(exec, fs_base) + 0x28, &kthread_base, 4);
 
     // KTHREAD.TlsData (offset 0x28)
     uint32_t tls_data = kthread_base + 0x200;
-    memcpy(exec.ram + kthread_base + 0x28, &tls_data, 4);
-    memset(exec.ram + kthread_base + 0x200, 0, 0x100);
+    memcpy(gptr(exec, kthread_base) + 0x28, &tls_data, 4);
+    memset(gptr(exec, kthread_base) + 0x200, 0, 0x100);
 }
 
 // ---------------------------------------------------------------------------
 // TLS data size the kernel reserves for the title's threads (as the real
 // kernel computes it for the main thread from the XBE TLS directory).
 // ---------------------------------------------------------------------------
-inline uint32_t xbe_tls_data_size(const uint8_t* ram, uint32_t ram_size, uint32_t tls_dir) {
-    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > ram_size) return 0;
+inline uint32_t xbe_tls_data_size(Executor& exec, uint32_t tls_dir) {
+    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > exec.ram_size) return 0;
     xbe::TlsDirectory tls;
-    memcpy(&tls, ram + tls_dir, sizeof(tls));
+    memcpy(&tls, xbe::gptr(exec, tls_dir), sizeof(tls));
     uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
     return ((raw + tls.size_of_zero_fill + 15) & ~15u) + 4;
 }
@@ -327,25 +330,25 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
     tls_size = (tls_size + 3) & ~3u;
     uint32_t tls_data = tib_stack_base - tls_size;
     setup_kpcr(exec, fs_base, tib_stack_base);
-    memset(exec.ram + tls_data, 0, stack_top - tls_data);
+    memset(gptr(exec, tls_data), 0, stack_top - tls_data);
 
     uint32_t kthread = fs_base + 0x1000;
     uint32_t stack_limit = stack_top - stack_size;
-    memcpy(exec.ram + fs_base + 0x08, &stack_limit, 4);   // NtTib.StackLimit
-    memcpy(exec.ram + kthread + 0x1C, &stack_top, 4);     // KTHREAD.StackBase
-    memcpy(exec.ram + kthread + 0x20, &stack_limit, 4);   // KTHREAD.StackLimit
+    memcpy(gptr(exec, fs_base) + 0x08, &stack_limit, 4);   // NtTib.StackLimit
+    memcpy(gptr(exec, kthread) + 0x1C, &stack_top, 4);     // KTHREAD.StackBase
+    memcpy(gptr(exec, kthread) + 0x20, &stack_limit, 4);   // KTHREAD.StackLimit
     uint32_t tls_ptr = tls_size ? tls_data : 0;
-    memcpy(exec.ram + kthread + 0x28, &tls_ptr, 4);       // KTHREAD.TlsData
+    memcpy(gptr(exec, kthread) + 0x28, &tls_ptr, 4);       // KTHREAD.TlsData
     if (tls_size >= 4) {
         uint32_t data = tls_data + 4;
-        memcpy(exec.ram + tls_data, &data, 4);            // TlsData[0] → the copy
+        memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy
         xbe::TlsDirectory tls {};
         if (tls_dir && tls_dir + sizeof(tls) <= exec.ram_size)
-            memcpy(&tls, exec.ram + tls_dir, sizeof(tls));
+            memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
         uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
         raw = std::min(raw, tls_size - 4);
         if (raw && tls.raw_data_start + raw <= exec.ram_size)
-            memmove(exec.ram + data, exec.ram + tls.raw_data_start, raw);
+            memmove(gptr(exec, data), gptr(exec, tls.raw_data_start), raw);
     }
     return tls_data;
 }
@@ -411,7 +414,7 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     say(msg);
     memcpy(sys.hw->smbus.eeprom, sys.eeprom.raw, XboxEeprom::SIZE);
     if (sys.eeprom.security_valid)
-        memcpy(sys.exec->ram + xbe::KDATA_XboxHDKey(), sys.eeprom.hdd_key, 16);
+        memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxHDKey()), sys.eeprom.hdd_key, 16);
     sys.hle_heap.eeprom = &sys.eeprom;
 }
 
@@ -435,7 +438,6 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         say("[boot] cannot map the HLE kernel image");
         return false;
     }
-    sys.hw = xbox_setup(*sys.exec, cfg.options);
 
     // Load XBE file.
     auto xbe_data = read_file_to_vec(cfg.xbe_path);
@@ -444,12 +446,43 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         return false;
     }
 
+    // The kernel pages the XBE image: its virtual addresses (from 0x10000)
+    // are not its physical pages, and titles claim that physical memory
+    // with MmAllocateContiguousMemoryEx (Halo: [0x61000, 0x19A6000)).  Here
+    // the image's pages are RAM just below the kernel image, reached
+    // through an identity remap of its virtual range; the physical RAM under
+    // that range is free.
+    uint32_t image_lo = 0, image_size = 0, image_ram = 0;
+    if (xbe_data.size() >= 0x110 && memcmp(xbe_data.data(), "XBEH", 4) == 0) {
+        uint32_t base = 0, size_of_image = 0;
+        memcpy(&base, xbe_data.data() + 0x104, 4);
+        memcpy(&size_of_image, xbe_data.data() + 0x10C, 4);
+        image_lo = base & ~0xFFFFu;
+        const uint64_t hi = (uint64_t(base) + size_of_image + 0xFFFFu) & ~0xFFFFull;
+        if (image_lo && hi > image_lo && hi <= kimage_pa) image_size = uint32_t(hi - image_lo);
+    }
+    if (image_size) {
+        image_ram = (kimage_pa - image_size) & ~0xFFFFu;
+        if (image_ram < image_lo + image_size ||
+            !sys.exec->set_identity_remap(image_lo, image_size, image_ram)) {
+            say("[boot] cannot remap the XBE image");
+            return false;
+        }
+    }
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
+
     // Copy raw file into RAM at the load PA for load_xbe to parse.
     uint32_t load_pa = 0x1000;
     sys.exec->load_guest(load_pa, xbe_data.data(), xbe_data.size());
 
     // Parse XBE headers and map sections.
-    sys.xbe_info = xbe::load_xbe(sys.exec->ram, sys.exec->ram_size, xbe_data.data(), xbe_data.size(), kimage_pa);
+    sys.xbe_info = xbe::load_xbe(sys.exec->phys, sys.exec->ram_size, xbe_data.data(), xbe_data.size(), kimage_pa);
+    if (image_size) {
+        // The loader wrote the image at its virtual addresses as physical
+        // ones: move it to its pages, leaving that physical RAM free.
+        memcpy(sys.exec->phys + image_ram, sys.exec->phys + image_lo, image_size);
+        memset(sys.exec->phys + image_lo, 0, image_size);
+    }
     sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
     sys.hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
     sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
@@ -458,19 +491,20 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         say("[boot] XBE parsing failed");
         return false;
     }
-    xbe::write_kernel_image(sys.exec->ram);
+    xbe::write_kernel_image(sys.exec->phys);
 
     char msg[256];
     snprintf(msg, sizeof(msg), "[boot] XBE entry=0x%08X sections=%u",
              sys.xbe_info.entry_point, sys.xbe_info.num_sections);
     say(msg);
 
-    // Memory layout above the XBE image:
-    // the main thread's stack (top at 11 MB at least), its KPCR (at 13 MB at
-    // least) and the heap (from 16 MB at least).  Large images (Gauntlet
-    // Dark Legacy: about 12 MB) push all three up.  The stack is the size
-    // the XBE asks for (in 64 KB units, 1 MB at most), like the kernel's;
-    // the rest of low memory goes to the allocator (Halo needs all of it).
+    // Memory: the allocator hands out all RAM between the XBE image (its
+    // virtual range; its physical pages are free memory, see above) and
+    // the system's (image pages, HLE kernel image) top-down, as the
+    // kernel's allocators do, so low physical memory stays free for the
+    // fixed regions titles claim.  The main thread's stack (the size the
+    // XBE asks for, in 64 KB units, 1 MB at most, like the kernel's) and its
+    // KPCR come from it too.
     const uint32_t image_end =
         (sys.xbe_info.base_address + sys.xbe_info.image_size + 0xFFFFu) & ~0xFFFFu;
     constexpr uint32_t MAIN_STACK_GRANULE = 0x1'0000u;   // 64 KB units
@@ -479,36 +513,39 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     const uint32_t STACK_RESERVE = std::clamp<uint32_t>(
         (sys.xbe_info.stack_size + MAIN_STACK_GRANULE - 1) & ~(MAIN_STACK_GRANULE - 1),
         MAIN_STACK_MIN, MAIN_STACK_MAX);
-    const uint32_t STACK_TOP = std::max<uint32_t>(0x00B0'0000u, image_end + MAIN_STACK_MAX);
-    const uint32_t FS_BASE   = std::max<uint32_t>(0x00D0'0000u, STACK_TOP + 0x1'0000u);
-    const uint32_t HEAP_BASE = std::max<uint32_t>(0x0100'0000u, (FS_BASE + 0x2000u + 0xFFFFu) & ~0xFFFFu);
+    sys.hle_heap.reset(image_size ? image_lo : image_end);
+    sys.hle_heap.set_ram(sys.exec->ram_size, sys.xbe_info.init_flags);
+    if (image_size) {
+        sys.hle_heap.image_pa_lo = image_lo;
+        sys.hle_heap.image_pa_hi = image_lo + image_size;
+    }
+    sys.hle_heap.reserve_top(image_size ? image_ram : kimage_pa);
+    const uint32_t STACK_BASE = sys.hle_heap.alloc(STACK_RESERVE, 0x10000);
+    const uint32_t FS_BASE    = sys.hle_heap.alloc(0x2000, 0x1000);
+    if (!STACK_BASE || !FS_BASE) {
+        say("[boot] no memory for the main thread");
+        return false;
+    }
+    const uint32_t STACK_TOP = STACK_BASE + STACK_RESERVE;
     constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
     sys.exec->ctx.eflags = 0x0000'0202;
 
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
     {
-        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.exec->ram_size, sys.xbe_info.tls_addr);
-        uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
+        uint32_t tls_size = xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr);
+        uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, STACK_RESERVE, tls_size,
                                    sys.xbe_info.tls_addr) - 4;
-        memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
+        memcpy(gptr(*sys.exec, esp), &SENTINEL, 4);   // entry point's return address
         sys.exec->ctx.gp[GP_ESP] = esp;
     }
 
     // Write HLE stubs and install handler.
-    xbe::write_hle_stubs(sys.exec->ram);
-    sys.hle_heap.reset(HEAP_BASE);
-    sys.hle_heap.set_ram(sys.exec->ram_size, sys.xbe_info.init_flags);
-    sys.hle_heap.reserve_top(kimage_pa);
-    // The low memory the boot does not use goes to the allocator too:
-    // between the image and the main stack
-    // area, and between the main stack and the main KPCR, and after it.
-    if (image_end < STACK_TOP - STACK_RESERVE) sys.hle_heap.add_free(image_end, STACK_TOP - STACK_RESERVE);
-    sys.hle_heap.add_free(STACK_TOP, FS_BASE);
-    sys.hle_heap.add_free(FS_BASE + 0x2000u, HEAP_BASE);
+    xbe::write_hle_stubs(sys.exec->phys);
     sys.hle_heap.set_xbe_path(cfg.xbe_path);
-    sys.hw->apu.image_lo = sys.xbe_info.base_address;   // DSP DMA warning (apu.hpp)
-    sys.hw->apu.image_hi = image_end;
+    // DSP DMA warning (apu.hpp): the image's physical pages.
+    sys.hw->apu.image_lo = image_size ? image_ram : sys.xbe_info.base_address;
+    sys.hw->apu.image_hi = image_size ? image_ram + image_size : image_end;
     const std::string& xbe_dir = sys.hle_heap.xbe_directory;
 
     // ---- Xbox devices and drive letters ----
@@ -801,24 +838,24 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
         } else {
             // Copy 2BL from flash offset 0 into RAM at BL2_LOAD_ADDR
             if (BL2_LOAD_ADDR + BL2_SIZE <= sys.exec->ram_size) {
-                memcpy(sys.exec->ram + BL2_LOAD_ADDR,
+                memcpy(gptr(*sys.exec, BL2_LOAD_ADDR),
                        sys.hw->flash.data, BL2_SIZE);
                 // RC4-decrypt the 2BL in-place
                 rc4_crypt(rc4_key, MCPX_KEY_LEN,
-                          sys.exec->ram + BL2_LOAD_ADDR, BL2_SIZE);
+                          gptr(*sys.exec, BL2_LOAD_ADDR), BL2_SIZE);
 
                 char msg[256];
                 snprintf(msg, sizeof(msg),
                          "[boot] 2BL decrypted: first bytes %02X %02X %02X %02X at 0x%08X",
-                         sys.exec->ram[BL2_LOAD_ADDR + 0],
-                         sys.exec->ram[BL2_LOAD_ADDR + 1],
-                         sys.exec->ram[BL2_LOAD_ADDR + 2],
-                         sys.exec->ram[BL2_LOAD_ADDR + 3],
+                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 0)),
+                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 1)),
+                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 2)),
+                         (*gptr(*sys.exec, BL2_LOAD_ADDR + 3)),
                          BL2_LOAD_ADDR);
                 say(msg);
 
                 // Check if decryption produced valid code
-                uint8_t first = sys.exec->ram[BL2_LOAD_ADDR];
+                uint8_t first = (*gptr(*sys.exec, BL2_LOAD_ADDR));
                 if (first == 0xCC || first == 0xFF || first == 0x00) {
                     say("[boot] WARNING: decrypted 2BL starts with suspicious byte — wrong key?");
                 }
@@ -938,7 +975,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     uint32_t resolved_lle = 0, fallback_hle = 0;
     for (uint32_t off = thunk_va; off + 4 <= sys.exec->ram_size; off += 4) {
         uint32_t current_va;
-        memcpy(&current_va, sys.exec->ram + off, 4);
+        memcpy(&current_va, gptr(*sys.exec, off), 4);
         if (current_va == 0) break;
 
         // Determine which ordinal this thunk was for by checking if it
@@ -957,7 +994,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
             uint32_t real_va = pe::resolve_export_by_ordinal(
                 sys.exec->ram, krnl.image_base, ordinal);
             if (real_va != 0) {
-                memcpy(sys.exec->ram + off, &real_va, 4);
+                memcpy(gptr(*sys.exec, off), &real_va, 4);
                 ++resolved_lle;
             } else {
                 ++fallback_hle;
@@ -979,10 +1016,10 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
     {
-        uint32_t tls_size = xbe_tls_data_size(sys.exec->ram, sys.exec->ram_size, sys.xbe_info.tls_addr);
+        uint32_t tls_size = xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr);
         uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, 0x10000, tls_size,
                                    sys.xbe_info.tls_addr) - 4;
-        memcpy(sys.exec->ram + esp, &SENTINEL, 4);   // entry point's return address
+        memcpy(gptr(*sys.exec, esp), &SENTINEL, 4);   // entry point's return address
         sys.exec->ctx.gp[GP_ESP] = esp;
     }
 
@@ -1045,7 +1082,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             // StartRoutine(StartContext), returning into PsTerminateSystemThread.
             auto push = [&](uint32_t v) {
                 esp -= 4;
-                if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &v, 4);
+                if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
             };
             push(t.start_context);
             if (t.system_routine) push(t.start_routine);
@@ -1109,7 +1146,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         uint32_t esp = sys.exec->ctx.gp[GP_ESP];
         auto push = [&](uint32_t v) {
             esp -= 4;
-            if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &v, 4);
+            if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
         };
         push(it->second.context);
         push(it->second.object);
@@ -1152,7 +1189,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     deliver(true);
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
-    xbe::hle_fire_timers(sys.hle_heap, sys.exec->ram, sys.exec->ram_size, xbe::XBOX_BOOT_SYSTEM_TIME);
+    xbe::hle_fire_timers(sys.hle_heap, sys.exec->phys, sys.exec->ram_size, xbe::XBOX_BOOT_SYSTEM_TIME, sys.exec->ctx);
 
     // --- Fire pending DPCs (run on current thread's stack), then the
     // interrupts they raised or unmasked, and so on (bounded) ---
@@ -1162,12 +1199,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
 
             uint32_t esp = sys.exec->ctx.gp[GP_ESP];
-            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.arg2, 4);
-            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.timer_va, 4);
-            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.context, 4);
-            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &dpc.dpc_va, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.arg2, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.timer_va, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.context, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.dpc_va, 4);
             uint32_t sentinel = xbe::hle_stub_addr(xbe::HLE_CALLBACK_RETURN);  // ends the run
-            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(sys.exec->ram + esp, &sentinel, 4);
+            esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &sentinel, 4);
             sys.exec->ctx.gp[GP_ESP] = esp;
 
             sys.exec->ctx.halted = false;
@@ -1179,7 +1216,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
     // --- Wire PRAMIN if needed ---
     if (sys.hle_heap.gpu_instance_base && !sys.hw->nv2a.pramin_ram) {
-        sys.hw->nv2a.pramin_ram      = sys.exec->ram;
+        sys.hw->nv2a.pramin_ram      = sys.exec->phys;
         sys.hw->nv2a.pramin_ram_base = sys.hle_heap.gpu_instance_base;
         sys.hw->nv2a.pramin_ram_size = sys.hle_heap.gpu_instance_size;
     }
@@ -1252,7 +1289,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (real_halt) {
         // This thread is done
         sys.threads[cur].alive = false;
-        sys.hle_heap.signal_thread_object(sys.exec->ram, sys.threads[cur].handle);
+        sys.hle_heap.signal_thread_object(sys.exec->phys, sys.threads[cur].handle);
         xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 
         // Promote any threads that were queued during this execution

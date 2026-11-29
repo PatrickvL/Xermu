@@ -232,7 +232,7 @@ int input_test_main(int argc, char** argv) {
             int count = 0;
             uint32_t waited = 1;
             while (alive) {
-                count = count_in_ram(sys.exec->ram, sys.exec->ram_size, img, sizeof img);
+                count = count_in_ram(sys.exec->phys, sys.exec->ram_size, img, sizeof img);
                 if (count >= min_count || waited >= max_steps) break;
                 run(1);
                 ++waited;
@@ -241,7 +241,7 @@ int input_test_main(int argc, char** argv) {
             for (int i = 0; i < 18; ++i) snprintf(hex + 3 * i, 4, "%02X ", img[i]);
             if (count >= min_count) {
                 std::string where;
-                count_in_ram(sys.exec->ram, sys.exec->ram_size, img, sizeof img, &where);
+                count_in_ram(sys.exec->phys, sys.exec->ram_size, img, sizeof img, &where);
                 printf("[input-test] ok   guest has the pad state %d times after %u steps (step %u): %s at %s\n",
                        count, waited, step, hex, where.c_str());
             }

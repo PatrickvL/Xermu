@@ -602,6 +602,10 @@ xermu_warnings(test_unpaged_aliases)
 target_include_directories(test_unpaged_aliases PRIVATE src/cpu)
 target_link_libraries(test_unpaged_aliases PRIVATE xermu_cpu)
 
+add_test(NAME hle_guest_access
+         COMMAND ${CMAKE_COMMAND} -DHLE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/xbox/hle
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/check_hle_guest_access.cmake)
+
 add_executable(test_identity_remap src/tests/test_identity_remap.cpp)
 xermu_warnings(test_identity_remap)
 target_include_directories(test_identity_remap PRIVATE src/cpu)
