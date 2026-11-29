@@ -14,6 +14,10 @@
 //     once per frame with counts in frames (xemu: vp.c voice_step_envelope,
 //     whose rules these follow);
 //   - volumes (12-bit attenuation in 1/64 dB, 0xFFF = off) and headroom;
+//   - resampling to the voice's pitch with a windowed-sinc interpolator
+//     (how the MCPX interpolates is not documented; xemu uses a sinc
+//     resampler too, saying it may be linear on the hardware: the
+//     highest-fidelity choice, see res_sample);
 //   - the DLS2 low-pass filter (a state-variable filter, as xemu);
 //   - HRTF filtering of 3D voices: per ear a 31-tap HRIR and an interaural
 //     time difference (a fractional delay), from the entries the front end
@@ -150,6 +154,71 @@ inline bool adpcm_decode_block(const uint8_t* in, unsigned channels, int16_t* ou
         }
     }
     return true;
+}
+
+// ---- Resampling -----------------------------------------------------------------
+
+// A Kaiser-windowed sinc (beta 8: side lobes near -80 dB), RES_HALF taps
+// each side.  Pitching up widens it by the step (cutoff at the output's
+// Nyquist frequency, so no aliasing) up to RES_MAX_SCALE; weights are
+// normalised, so DC passes exactly; at integer positions (pitch 0) samples
+// pass through unchanged.  The voice keeps RES_HIST source samples from
+// before its position (VoiceHist) and the frame reads RES look-ahead
+// samples past it without moving it.
+static constexpr uint32_t RES_HALF      = 8;
+static constexpr uint32_t RES_MAX_SCALE = 4;
+static constexpr uint32_t RES_HIST      = RES_HALF * RES_MAX_SCALE;
+static constexpr uint32_t RES_LOOKAHEAD = RES_HALF * RES_MAX_SCALE + 1;
+
+static constexpr uint32_t RES_TABLE_PER = 512;   // kernel table points per unit
+
+inline float res_kernel(float t) {
+    constexpr uint32_t PER = RES_TABLE_PER;
+    struct Table {
+        float k[RES_HALF * PER + 2];
+        Table() {
+            auto i0 = [](double x) {                  // modified Bessel function of order 0
+                double sum = 1.0, term = 1.0;
+                for (int n = 1; n < 40; ++n) { term *= (x / (2 * n)) * (x / (2 * n)); sum += term; }
+                return sum;
+            };
+            const double beta = 8.0, norm = i0(beta), pi = 3.14159265358979323846;
+            for (uint32_t i = 0; i < RES_HALF * PER + 2; ++i) {
+                const double t = (double)i / PER;
+                if (t >= RES_HALF) { k[i] = 0.0f; continue; }
+                const double r = t / RES_HALF;
+                const double win = i0(beta * std::sqrt(1.0 - r * r)) / norm;
+                const double sinc = t == 0.0 ? 1.0 : std::sin(pi * t) / (pi * t);
+                k[i] = (float)(sinc * win);
+            }
+        }
+    };
+    static const Table tab;
+    const float a = std::fabs(t) * PER;
+    if (a >= (float)(RES_HALF * PER)) return 0.0f;
+    const uint32_t i = (uint32_t)a;
+    const float f = a - (float)i;
+    return tab.k[i] + (tab.k[i + 1] - tab.k[i]) * f;
+}
+
+// Both channels at position `idx` + `frac` of `b0` / `b1` (which hold
+// RES_HIST samples of history before the voice's position and enough
+// after it), for a step of `scale` source samples per output sample
+// (>= 1: the kernel's width).
+inline void res_sample(const float* b0, const float* b1, uint32_t idx, float frac, float scale,
+                       float& o0, float& o1) {
+    if (frac == 0.0f && scale == 1.0f) { o0 = b0[idx]; o1 = b1[idx]; return; }
+    const float inv = 1.0f / scale;
+    const int32_t reach = (int32_t)std::ceil(RES_HALF * scale);
+    float a0 = 0.0f, a1 = 0.0f, wsum = 0.0f;
+    for (int32_t n = -reach + 1; n <= reach; ++n) {
+        const float w = res_kernel(((float)n - frac) * inv);
+        a0 += w * b0[idx + n];
+        a1 += w * b1[idx + n];
+        wsum += w;
+    }
+    o0 = a0 / wsum;
+    o1 = a1 / wsum;
 }
 
 // ---- Volume -----------------------------------------------------------------
@@ -394,6 +463,7 @@ struct VoiceHist {
     bool     valid = false;
     float    gain[8] = {};
     Svf      svf[2];
+    float    src_hist[2][RES_HIST] = {};   // source samples before the position (resampler)
 };
 
 } // namespace apu_vp

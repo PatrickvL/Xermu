@@ -371,9 +371,11 @@ static void test_vp_frames() {
         r.voice(64, fmt16, 255, (uint32_t)(-4096) & 0xFFFF);
         r.on(64);
         apu_frame(*r.apu);
+        // (From output 16 the resampler's window lies within the ramp:
+        // samples at integer positions, exact midpoints between them.)
         bool ok = true;
-        for (uint32_t i = 0; i < 32; ++i) ok &= std::fabs(r.mix(0, i) - i * 32 / 32768.0f) < 2e-6f;
-        CHECK(ok, "half-speed ramp interpolated: %f %f %f", r.mix(0, 0), r.mix(0, 1), r.mix(0, 31));
+        for (uint32_t i = 16; i < 32; ++i) ok &= std::fabs(r.mix(0, i) - i * 32 / 32768.0f) < 2e-6f;
+        CHECK(ok, "half-speed ramp interpolated: %f %f %f", r.mix(0, 16), r.mix(0, 17), r.mix(0, 31));
         CHECK((r.field(64, pavs::PAR_OFFSET) & pavs::OFFSET_MASK) == 16 && r.apu->voice_pos[64].frac == 0,
               "position advanced 16 samples");
         CHECK(r.mix(1, 5) == 0.0f, "volume 1 off: nothing in bin 1");
@@ -520,6 +522,64 @@ static void test_aci_inputs() {
           "ACI PCI entry: id %08X class %08X BAR2 %08X irq %04X", id, cls, bar2, irq);
 }
 
+// ---- Resampler ------------------------------------------------------------------
+
+namespace {
+// A looping 16-bit voice of `n` samples of amplitude 0.5 at `freq` cycles a
+// sample (whole periods), at `pitch`; returns the error against the exact
+// signal at each output position over `frames` frames after `skip`.
+struct ResRun { double max_err = 0, rms_out = 0; };
+ResRun res_run(double freq, int32_t pitch, uint32_t n, uint32_t skip, uint32_t frames, bool dc = false) {
+    VpRig r;
+    for (uint32_t k = 0; k < n; ++k) {
+        const double v = dc ? 0.5 : 0.5 * std::sin(2 * 3.14159265358979323846 * freq * k);
+        const int16_t s16 = (int16_t)std::lround(v * 32767.0);
+        memcpy(r.ram.data() + VpRig::kPages + k * 2, &s16, 2);
+    }
+    const uint32_t fmt16 = (apu_vp::fmt::CS_B16 << apu_vp::fmt::CONTAINER_SHIFT) |
+                           (apu_vp::fmt::SS_S16 << apu_vp::fmt::SAMPLE_SIZE_SHIFT) | pavs::FMT_LOOP;
+    r.voice(64, fmt16, n - 1, (uint32_t)pitch & 0xFFFF);
+    r.on(64);
+    const double step = std::lround(std::exp2(pitch / 4096.0) * 65536.0) / 65536.0;
+    ResRun out;
+    double sum = 0;
+    uint32_t cnt = 0;
+    for (uint32_t f = 0; f < skip + frames; ++f) {
+        apu_frame(*r.apu);
+        if (f < skip) continue;
+        for (uint32_t i = 0; i < 32; ++i) {
+            const double pos = std::fmod((f * 32.0 + i) * step, (double)n);
+            const double want = dc ? std::lround(0.5 * 32767.0) / 32768.0 : 0.5 * 32767 / 32768.0 * std::sin(2 * 3.14159265358979323846 * freq * pos);
+            const double got = r.mix(0, i);
+            out.max_err = std::fmax(out.max_err, std::fabs(got - want));
+            sum += got * got;
+            ++cnt;
+        }
+    }
+    out.rms_out = std::sqrt(sum / cnt);
+    return out;
+}
+} // namespace
+
+static void test_resampler() {
+    using namespace apu_vp;
+    // The kernel: 1 at 0, 0 at the other integers, symmetric.
+    CHECK(res_kernel(0.0f) == 1.0f && std::fabs(res_kernel(1.0f)) < 1e-6f && std::fabs(res_kernel(3.0f)) < 1e-6f &&
+              res_kernel(0.37f) == res_kernel(-0.37f) && res_kernel(8.0f) == 0.0f,
+          "windowed sinc kernel: %f %g %g", res_kernel(0.0f), res_kernel(1.0f), res_kernel(3.0f));
+    // DC passes exactly, an octave down and up (the window widens).
+    const ResRun d1 = res_run(0, -4096, 512, 4, 8, true), d2 = res_run(0, 4096, 512, 4, 8, true);
+    CHECK(d1.max_err < 1e-5 && d2.max_err < 1e-5, "DC exact: %g (down), %g (up)", d1.max_err, d2.max_err);
+    // A sine at 0.6 of Nyquist at an irrational ratio: close to the exact
+    // signal (linear interpolation is off by over 10% here).
+    const ResRun q = res_run(0.3, -1000, 3000, 4, 20);
+    CHECK(q.max_err < 2e-3, "0.6 Nyquist sine resampled: max error %g", q.max_err);
+    // An octave up, a sine at 0.8 of the source's Nyquist would alias to
+    // 0.4 of the output's: the widened kernel removes it.
+    const ResRun a = res_run(0.4, 4096, 3000, 4, 20);
+    CHECK(a.rms_out < 0.005, "aliasing an octave up: RMS %g (input 0.35)", a.rms_out);
+}
+
 // ---- VP output buffers ----------------------------------------------------------
 
 // The outbuf methods keep their state, and leave the voices' input buffer
@@ -634,6 +694,7 @@ int main() {
     test_envelope();
     test_vp_frames();
     test_hrtf();
+    test_resampler();
     test_outbuf();
     test_aci_dma();
     test_aci_inputs();

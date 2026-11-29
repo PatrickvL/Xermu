@@ -399,7 +399,9 @@ struct ApuState {
     apu_vp::VoiceHist vp_hist[APU_MAX_VOICES];
     apu_vp::Hrtf      vp_hrtf[apu_vp::MAX_3D_VOICES];   // 3D voices' HRTF filters
     float vp_mix[apu_vp::MIXBINS][apu_vp::FRAME] = {};
-    static constexpr uint32_t VP_SRC_MAX = 32 * 512 + 4;   // pitch at most 2^9
+    // A frame's source samples: resampler history, up to 32 x 2^9 (the
+    // highest pitch), look-ahead.
+    static constexpr uint32_t VP_SRC_MAX = apu_vp::RES_HIST + 32 * 512 + apu_vp::RES_LOOKAHEAD + 4;
     float vp_src[2][VP_SRC_MAX] = {};
     uint32_t    ssl_base_page = 0;
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
@@ -1361,7 +1363,12 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
         const uint32_t step = (uint32_t)std::lround(std::exp2(pitch / 4096.0f) * 65536.0f);
         const uint64_t total = (uint64_t)r.frac + (uint64_t)FRAME * step;
         const uint32_t consumed = (uint32_t)(total >> 16);
-        const uint32_t needed = (uint32_t)(((uint64_t)r.frac + (uint64_t)(FRAME - 1) * step) >> 16) + 2;
+        // The resampler's width (pitching up widens it), and so how far past
+        // the last output position it reads.
+        float scale = (float)step / 65536.0f;
+        scale = scale < 1.0f ? 1.0f : scale > (float)RES_MAX_SCALE ? (float)RES_MAX_SCALE : scale;
+        const uint32_t reach = (uint32_t)std::ceil(RES_HALF * scale);
+        const uint32_t needed = (uint32_t)(((uint64_t)r.frac + (uint64_t)(FRAME - 1) * step) >> 16) + 1 + reach;
         const uint32_t count = consumed > needed ? consumed : needed;
 
         ApuVoiceSource src(apu, in);
@@ -1386,8 +1393,14 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
         src.ssl_index = r.ssl_index;
         src.ssl_seg = r.ssl_seg;
 
-        float* s0 = apu.vp_src[0];
-        float* s1 = apu.vp_src[1];
+        // Source samples after the voice's history (b0/b1[RES_HIST] is the
+        // sample at the position).
+        float* b0 = apu.vp_src[0];
+        float* b1 = apu.vp_src[1];
+        memcpy(b0, h.src_hist[0], sizeof(h.src_hist[0]));
+        memcpy(b1, h.src_hist[1], sizeof(h.src_hist[1]));
+        float* s0 = b0 + RES_HIST;
+        float* s1 = b1 + RES_HIST;
         auto save = [&] {
             r.cbo = src.cbo;
             r.ssl_index = src.ssl_index;
@@ -1404,14 +1417,13 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
             if (k + 1 == consumed) save();
         }
         r.frac = (uint32_t)(total & 0xFFFF);
-        // Linear interpolation at the position of each output sample.
         uint64_t phase = in.frac;
-        for (uint32_t i = 0; i < FRAME; ++i, phase += step) {
-            const uint32_t k = (uint32_t)(phase >> 16);
-            const float t = (float)(phase & 0xFFFF) * (1.0f / 65536.0f);
-            out[0][i] = s0[k] + (s0[k + 1] - s0[k]) * t;
-            out[1][i] = s1[k] + (s1[k + 1] - s1[k]) * t;
-        }
+        for (uint32_t i = 0; i < FRAME; ++i, phase += step)
+            res_sample(b0, b1, RES_HIST + (uint32_t)(phase >> 16), (float)(phase & 0xFFFF) * (1.0f / 65536.0f),
+                       scale, out[0][i], out[1][i]);
+        // History for the next frame: the samples before the new position.
+        memcpy(h.src_hist[0], b0 + consumed, sizeof(h.src_hist[0]));
+        memcpy(h.src_hist[1], b1 + consumed, sizeof(h.src_hist[1]));
     }
 
     // DLS2 low-pass filter (cutoff and Q per channel in FCA / FCB).
