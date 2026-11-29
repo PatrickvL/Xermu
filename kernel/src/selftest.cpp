@@ -433,7 +433,12 @@ void test_named_objects() {
 }
 
 void test_symbolic_links() {
-    char link_buffer[] = "\\??\\Q:", target_buffer[] = "\\Device\\CdRom0";
+    // The I/O manager's IoCreateSymbolicLink (ported from nboxkrnl) validates
+    // that the target object exists, as the real kernel does, so the link must
+    // point at a real object: the \Device directory, created by the object
+    // manager at boot.  (A drive letter to \Device\CdRom0 needs the DVD driver,
+    // which is not built yet.)
+    char link_buffer[] = "\\??\\Q:", target_buffer[] = "\\Device";
     ANSI_STRING link = {sizeof link_buffer - 1, sizeof link_buffer, link_buffer};
     ANSI_STRING target = {sizeof target_buffer - 1, sizeof target_buffer, target_buffer};
     bool ok = NT_SUCCESS(IoCreateSymbolicLink(&link, &target));

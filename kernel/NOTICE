@@ -50,6 +50,23 @@ src/ob/nt_objects.cpp
     is removed (no compiler SEH runtime here); ObpDeleteSymbolicLink, left
     unimplemented there, releases the link's target object.
 
+src/io/io.hpp, src/io/iop.hpp, src/io/io.cpp, src/io/iop.cpp
+                   <- nboxkrnl src/io/ (io.hpp, iop.hpp, io.cpp, iop.cpp) @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+    Changes to the I/O manager: includes point at src/nbox.hpp and src/ob.h;
+    the host-hypercall drivers are replaced by real ones (IoInitSystem no
+    longer re-reads the EEPROM, the kernel caches it at boot); KeInitializeApc
+    takes this kernel's KTHREAD directly (no ETHREAD.Tcb) and void* routine
+    pointers; LARGE_INTEGER fields are accessed through .u; IoDeleteSymbolicLink
+    is oxkrnl's own (nboxkrnl leaves it unimplemented); RtlMapGenericMask lives
+    in io.cpp where GENERIC_MAPPING is complete.
+
+src/io/device_queue.cpp is oxkrnl's own (GPL-2.0-or-later): the Ke device-queue
+routines, following the NT/Cxbx-Reloaded semantics (KeInitializeDeviceQueue
+in nboxkrnl's ke/device_queue.cpp is credited to Luca1991/Cxbx-Reloaded).
+
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
 the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and

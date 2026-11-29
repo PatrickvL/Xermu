@@ -96,3 +96,143 @@ extern "C" NTSTATUS XBOXAPI NtWaitForSingleObjectEx(HANDLE handle, KPROCESSOR_MO
 extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(HANDLE handle, BOOLEAN alertable, PLARGE_INTEGER timeout);
 extern "C" NTSTATUS XBOXAPI NtOpenSymbolicLinkObject(PHANDLE handle, OBJECT_ATTRIBUTES* attributes);
 extern "C" NTSTATUS XBOXAPI NtQuerySymbolicLinkObject(HANDLE handle, PSTRING target, PULONG returned_length);
+
+// ---- More nboxkrnl name mappings, for the ported I/O manager and drivers --------
+// (io/, nt/file.cpp, fatx and the ATA HDD driver).
+
+using CCHAR = char;
+using BOOL = int;
+using PBYTE = UCHAR*;
+using PWCHAR = WCHAR*;
+using PLIST_ENTRY = LIST_ENTRY*;
+using DWORD_PTR = ULONG;
+using PKDPC = KDPC*;
+using PKAPC = KAPC*;
+using PKEVENT = KEVENT*;
+using PKSEMAPHORE = KSEMAPHORE*;
+
+struct UNICODE_STRING {
+    USHORT Length;
+    USHORT MaximumLength;
+    PWCHAR Buffer;
+};
+using PUNICODE_STRING = UNICODE_STRING*;
+
+struct KDEVICE_QUEUE {
+    CSHORT Type;
+    UCHAR Size;
+    BOOLEAN Busy;
+    LIST_ENTRY DeviceListHead;
+};
+using PKDEVICE_QUEUE = KDEVICE_QUEUE*;
+
+struct KDEVICE_QUEUE_ENTRY {
+    LIST_ENTRY DeviceListEntry;
+    ULONG SortKey;
+    BOOLEAN Inserted;
+};
+using PKDEVICE_QUEUE_ENTRY = KDEVICE_QUEUE_ENTRY*;
+
+// APC routine pointer types (our KAPC lives in ke.h).
+using PKNORMAL_ROUTINE = VOID(XBOXAPI*)(PVOID NormalContext, PVOID SystemArgument1, PVOID SystemArgument2);
+using PKKERNEL_ROUTINE = VOID(XBOXAPI*)(PKAPC Apc, PKNORMAL_ROUTINE* NormalRoutine, PVOID* NormalContext,
+                                        PVOID* SystemArgument1, PVOID* SystemArgument2);
+using PKRUNDOWN_ROUTINE = VOID(XBOXAPI*)(PKAPC Apc);
+
+// NT doubly linked list helpers, on top of ke.h's list_* primitives.
+inline VOID InitializeListHead(PLIST_ENTRY Head) { list_init(Head); }
+inline BOOLEAN IsListEmpty(const LIST_ENTRY* Head) { return list_empty(Head); }
+inline VOID InsertTailList(PLIST_ENTRY Head, PLIST_ENTRY Entry) { list_insert_tail(Head, Entry); }
+inline VOID InsertHeadList(PLIST_ENTRY Head, PLIST_ENTRY Entry) { list_insert_head(Head, Entry); }
+inline BOOLEAN RemoveEntryList(PLIST_ENTRY Entry) {
+    BOOLEAN empty = (Entry->Flink == Entry->Blink);
+    list_remove(Entry);
+    return empty;
+}
+inline PLIST_ENTRY RemoveHeadList(PLIST_ENTRY Head) { return list_remove_head(Head); }
+
+static inline UCHAR bit_scan_forward(ULONG* Index, ULONG Mask) {
+    if (Mask == 0) return 0;
+    *Index = (ULONG)__builtin_ctz(Mask);
+    return 1;
+}
+
+#define NT_WARNING(Status) ((ULONG)(Status) >> 30 == 2)
+#define NT_ERROR(Status)   ((ULONG)(Status) >> 30 == 3)
+
+#define PAGE_SHIFT 12
+#define PAGE_SIZE  (1u << PAGE_SHIFT)
+#define PAGE_MASK  (PAGE_SIZE - 1)
+#define BYTE_OFFSET(Va) ((ULONG)((ULONG_PTR)(Va) & (PAGE_SIZE - 1)))
+
+#define PRIORITY_BOOST_IO 0
+constexpr CSHORT DeviceQueueObject = 20;   // KOBJECTS
+
+#define MULTIPLE_IRP_COMPLETE_REQUESTS 0x44
+
+// RIP = unrecoverable kernel error, like nboxkrnl's; we panic.
+#define RIP_API_MSG(Msg) xk_panic("RIP %s: %s", __func__, Msg)
+#define RIP_API_FMT(Msg, ...) xk_panic("RIP %s: " Msg, __func__, __VA_ARGS__)
+
+// Status codes used by the I/O stack that are not in xboxkrnl.hpp.
+#define STATUS_MORE_PROCESSING_REQUIRED ((NTSTATUS)0xC0000016)
+#define STATUS_SHARING_VIOLATION        ((NTSTATUS)0xC0000043)
+#define STATUS_NO_SUCH_DEVICE           ((NTSTATUS)0xC000000E)
+#define STATUS_UNRECOGNIZED_VOLUME      ((NTSTATUS)0xC000014F)
+#define STATUS_VOLUME_DISMOUNTED        ((NTSTATUS)0xC000026E)
+#define STATUS_DELETE_PENDING           ((NTSTATUS)0xC0000056)
+#define STATUS_CANNOT_DELETE            ((NTSTATUS)0xC0000121)
+#define STATUS_FILE_CLOSED              ((NTSTATUS)0xC0000128)
+#define STATUS_IO_DEVICE_ERROR          ((NTSTATUS)0xC0000185)
+#define STATUS_DISK_FULL                ((NTSTATUS)X_STATUS_DISK_FULL)
+#define STATUS_FILE_IS_A_DIRECTORY      ((NTSTATUS)X_STATUS_FILE_IS_A_DIRECTORY)
+#define STATUS_NOT_A_DIRECTORY          ((NTSTATUS)X_STATUS_NOT_A_DIRECTORY)
+#define STATUS_INVALID_INFO_CLASS       ((NTSTATUS)X_STATUS_INVALID_INFO_CLASS)
+#define STATUS_INFO_LENGTH_MISMATCH     ((NTSTATUS)X_STATUS_INFO_LENGTH_MISMATCH)
+
+// TIME_FIELDS, for FATX timestamps (RtlTime* implemented in rtl.cpp).
+struct TIME_FIELDS {
+    SHORT Year, Month, Day, Hour, Minute, Second, Millisecond, Weekday;
+};
+using PTIME_FIELDS = TIME_FIELDS*;
+
+// Read/write lock (ex_rwlock.cpp), used by the file-system drivers.
+struct ERWLOCK {
+    LONG LockCount;
+    ULONG WritersWaitingCount;
+    ULONG ReadersWaitingCount;
+    ULONG ReadersEntryCount;
+    KEVENT WriterEvent;
+    KSEMAPHORE ReaderSemaphore;
+};
+using PERWLOCK = ERWLOCK*;
+
+using PACCESS_MASK = ACCESS_MASK*;
+
+// ---- Ke/Ex/Rtl/Dbg entry points the ported code calls -------------------------------
+extern "C" {
+VOID XBOXAPI KeInitializeApc(PKAPC Apc, XkThread* Thread, PVOID KernelRoutine, PVOID RundownRoutine,
+                             PVOID NormalRoutine, CHAR ApcMode, PVOID NormalContext);
+BOOLEAN XBOXAPI KeInsertQueueApc(PKAPC Apc, PVOID SystemArgument1, PVOID SystemArgument2, KPRIORITY Increment);
+LONG XBOXAPI KeSetEvent(KEVENT* Event, KPRIORITY Increment, BOOLEAN Wait);
+VOID XBOXAPI KeInitializeEvent(KEVENT* Event, ULONG Type, BOOLEAN State);
+NTSTATUS XBOXAPI KeWaitForSingleObject(PVOID Object, ULONG WaitReason, CHAR WaitMode, BOOLEAN Alertable,
+                                       LARGE_INTEGER* Timeout);
+VOID XBOXAPI KeQuerySystemTime(LARGE_INTEGER* CurrentTime);
+NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR WaitMode, BOOLEAN Alertable, LARGE_INTEGER* Interval);
+KIRQL XBOXAPI KeGetCurrentIrql();
+VOID XBOXAPI KeEnterCriticalRegion();
+VOID XBOXAPI KeLeaveCriticalRegion();
+KIRQL FASTCALL KfRaiseIrql(KIRQL NewIrql);
+VOID FASTCALL KfLowerIrql(KIRQL NewIrql);
+VOID XBOXAPI KeBugCheckEx(ULONG Code, ULONG P1, ULONG P2, ULONG P3, ULONG P4);
+VOID XBOXAPI KeInitializeDeviceQueue(struct KDEVICE_QUEUE* DeviceQueue);
+VOID XBOXAPI ExAcquireReadWriteLockExclusive(PERWLOCK Lock);
+VOID XBOXAPI ExAcquireReadWriteLockShared(PERWLOCK Lock);
+VOID XBOXAPI ExReleaseReadWriteLock(PERWLOCK Lock);
+VOID XBOXAPI ExInitializeReadWriteLock(PERWLOCK Lock);
+VOID XBOXAPI RtlMapGenericMask(PACCESS_MASK AccessMask, struct GENERIC_MAPPING* GenericMapping);
+VOID XBOXAPI RtlTimeToTimeFields(LARGE_INTEGER* Time, PTIME_FIELDS TimeFields);
+BOOLEAN XBOXAPI RtlTimeFieldsToTime(PTIME_FIELDS TimeFields, LARGE_INTEGER* Time);
+ULONG XKCDECL DbgPrint(const char* Format, ...);
+}
