@@ -1,0 +1,316 @@
+# The open Xbox kernel (`kernel/`)
+
+A freestanding, open-source replacement for the original Xbox kernel
+(`xboxkrnl.exe`) that runs as guest code: under Xermu's full-system (LLE)
+emulation now, on a modded console later.  Xermu's host-side HLE kernel
+(`src/xbox/hle/`) stays as the fast mode.
+
+## Goals and non-goals
+
+Goals:
+
+- **Binary compatible with retail XBEs.**  Same image base (0x80010000),
+  all 378 exports at their ordinals with the original calling conventions
+  and argument sizes, the structure layouts titles touch (KPCR, KTHREAD,
+  dispatcher objects, DPCs, timers) and the same NTSTATUS behaviour.
+- **Real hardware only.**  Drivers program the Xbox's registers (PIC, PIT,
+  ACPI timer, CMOS, PCI, SMBus, IDE/ATAPI, NV2A, ...).  No emulator-only
+  I/O ports.  If Xermu lacks a register the kernel needs, Xermu's device
+  model gets it (as it got the COM1 UART), checked against xemu or the
+  hardware.
+- **Standalone.**  `kernel/` is its own CMake project with its own headers
+  and toolchain; it includes nothing from Xermu's `src/`.  It could move to
+  its own repository unchanged.  Its only interface to a loader is the
+  entry state the 2BL leaves plus an optional boot information block.
+- **Testable.**  Milestones on the debug serial port; every phase is
+  checked by booting XDK samples under Xermu and comparing with HLE.
+
+Non-goals (for now):
+
+- Running on an unmodified retail console (impossible, see below).
+- Kernel debugger (KD), devkit-only exports beyond stubs, Chihiro and
+  devkit hardware variants.
+- Replacing the HLE kernel: it stays the default and fast mode.
+- MSVC builds.  clang only (the MSVC ABI is used, so porting MSVC code
+  from nboxkrnl stays easy).
+
+## Layout
+
+```
+kernel/
+  CMakeLists.txt              standalone project -> xboxkrnl.exe
+  NOTICE                      origin and licence of everything not written here
+  cmake/clang-i386-xbox.cmake toolchain: clang + lld-link, i386 PE, freestanding
+  cmake/gen_exports.cmake     .def file and stubs from the export table
+  include/xboxkrnl/           freestanding headers, also usable by host code
+    exports.inc               X-macro table: ordinal, name, convention, arg bytes, return kind
+    types.h                   NT types and kernel structure layouts (32-bit on any host)
+    ntstatus.h                status codes
+    xbe.h                     XBE image layout
+    bootinfo.h                loader hand-off (XkBootInfo)
+  src/                        the kernel: entry.S, isr.S, ki, hal, clock, mm, xbe, debug, rt
+  tools/gen_exports_table.py  regenerates exports.inc from Cxbx-Reloaded/nboxkrnl
+```
+
+Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
+`src/xbox/xkernel_boot.hpp` (loader), `pe::load_pe(..., va_to_pa)`,
+`src/tests/test_xkernel_boot.cpp`, and an `ExternalProject` in the top
+`CMakeLists.txt` (`XERMU_BUILD_KERNEL=AUTO|ON|OFF`).
+
+## Toolchain
+
+- **Compiler:** clang (14 or newer) with `--target=i686-pc-windows-msvc`:
+  COFF objects with the MSVC ABI (stdcall `_Name@N`, fastcall `@Name@N`,
+  MS inline-asm blocks and `__declspec(naked)` available for nboxkrnl
+  code).  C++20, `-ffreestanding -nostdlibinc`, no exceptions or RTTI, no
+  stack probes or stack protector, `-mno-mmx -mno-sse` (titles own the
+  FPU/SSE state), and no multi-byte NOPs (`-target-feature -nopl`): a
+  Pentium III runs `0F 1F`, but Xermu's JIT raises #UD on the padding
+  form `66 2E 0F 1F 84 00 ...` clang emits (to be fixed in the CPU core,
+  then the flag can go).  No C runtime: `rt.cpp` has memcpy/memset/memmove and a
+  small printf; 64-bit division helpers (`_aulldiv` etc.) are added when
+  needed.
+- **Linker:** `lld-link /base:0x80010000 /fixed /subsystem:native
+  /entry:KernelEntry /nodefaultlib /def:xboxkrnl.def /Brepro`.  The image
+  has a real PE export directory with the ordinals and no names, as
+  xboxkrnl.exe has.  Sections use 4 KB alignment (xboxkrnl.exe packs them
+  at 0x20; that matters only for flash, see below).
+- **Exports:** `include/xboxkrnl/exports.inc` lists every ordinal.  A
+  source exports a function by marking it after its definition:
+
+  ```cpp
+  extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter() { ... }
+  XK_EXPORT(KeQueryPerformanceCounter);
+  ```
+
+  `XK_EXPORT` checks at compile time that the convention and argument size
+  match the table.  At build time `gen_exports.cmake` scans the sources for
+  these marks and writes the `.def` file; every unmarked ordinal gets an
+  assembly stub that logs `xboxkrnl: unimplemented <ord> <name> (called
+  from <addr>)`, returns `STATUS_NOT_IMPLEMENTED` (NTSTATUS functions) or
+  0 (others, so no title mistakes the status for a pointer) and pops the
+  arguments as the real function would.  Unimplemented data exports are 64
+  zero bytes.
+- **Build:** `cmake -S kernel -B build-kernel -G Ninja && cmake --build
+  build-kernel` (the toolchain file is the default).  Linux: `apt install
+  clang lld llvm ninja-build`; Windows: the LLVM installer and Ninja.
+  Inside Xermu's build it is an `ExternalProject` (Ninja or Make), built
+  when clang and lld-link are found.  CI builds it standalone on Linux and
+  Windows and runs the boot test on Linux.
+
+## Hardware abstraction
+
+| Device | Registers | Kernel use | Phase |
+|---|---|---|---|
+| 8259A PIC pair | 0x20/0x21, 0xA0/0xA1 (ELCR 0x4D0) | vectors 0x30-0x3F as the original | 1 |
+| 8254 PIT | 0x40-0x43, 1.125 MHz input | 1 ms clock (count 1125) | 1 |
+| ACPI PM timer | 0x8008 (32-bit) | KeQueryPerformanceCounter, 3.375 MHz | 1 |
+| CMOS RTC | 0x70/0x71 (century at 0x7F) | initial KeSystemTime | 1 |
+| PCI config | 0xCF8/0xCFC | enumeration, HalReadWritePCISpace | 1 |
+| Debug serial | 16550 at 0x3F8 (LPC SuperIO); else port 0xE9 if it reads 0xE9 | all logs | 1 |
+| SMBus | 0xC000-0xC00F; SMC 0x10, EEPROM 0x54, encoders 0x45/0x6A/0x70 | EEPROM settings, tray, LEDs, reset, video encoder | 2 |
+| NV2A | 0xFD000000: PMC, PFB (RAM size), PCRTC, PRAMDAC; IRQ 3 | AvSetDisplayMode, vblank | 2-3 |
+| IDE / ATAPI | 0x1F0, 0x170, bus master 0xFF60; IRQ 14/15 | HDD (FATX), DVD (XDVDFS) | 3 |
+| NVNet MII | 0xFEF00000 | PhyInitialize, PhyGetLinkState | 3 |
+| USB OHCI, APU, AC'97 | 0xFED00000/0xFED08000, 0xFE800000, 0xFEC00000 | none: titles bring these drivers (XAPI, DirectSound, XNet); the kernel only connects interrupts | - |
+
+Two things a 2BL already did on a real console and the kernel relies on:
+MTRRs/cache setup and the memory controller.  Phase 1 takes the RAM size
+from the boot information or assumes 64 MB; a real-hardware kernel reads
+it from the NV2A PFB.
+
+## Booting under Xermu
+
+The loader hand-off (`include/xboxkrnl/bootinfo.h`) is the 2BL's entry
+state plus, optionally, a boot information block:
+
+- the PE at 0x80010000 (physical 0x10000); page directory at physical
+  0xF000 mapping low RAM 1:1 and all RAM at 0x80000000 with 4 MB pages;
+  protected mode, flat segments, interrupts off, EIP = KernelEntry;
+- `EAX = XK_BOOT_MAGIC` ("XKBI"), `EBX` = physical address of an
+  `XkBootInfo`: RAM size, the EEPROM and certificate keys (what the 2BL
+  passes), and a raw XBE already in RAM with its NT path.
+
+Without the magic the kernel boots with defaults and (phase 3) loads the
+launch XBE from the DVD itself.  The kernel loads its own GDT, IDT, TSS and
+page tables at once, so it depends on nothing else the loader did.
+
+`src/xbox/xkernel_boot.hpp` implements this on top of the same machine as
+the other LLE modes (`xbox_setup`, `pe::load_pe`): kernel at its link
+address, the XBE copied 1 MB below the top of RAM, the boot information
+below it.  The run loop is the nboxkrnl one: plain `Executor::run` with
+real interrupt delivery from the emulated PIC; no HLE thunks.
+
+Why not `boot_lle_kernel` (`--kernel`): it starts at the XBE's entry and
+points the thunks at kernel code without ever running the kernel's
+initialisation, which is fine for calling functions of a real kernel image
+but is not a kernel boot.
+
+Today the kernel boots from `test_xkernel_boot` (headless, also the ctest
+`xkernel_boot`).  Next steps: a frontend flag `--xkernel <xboxkrnl.exe>
+<title.xbe>` once the HLE session's bootstrap refactor has landed
+(`bootstrap.hpp` is theirs meanwhile), and a BIOS image with this kernel
+inside for `--bios`, which exercises the real 2BL hand-off end to end.
+
+## Testing
+
+1. **Boot test (ctest `xkernel_boot`):** boots the kernel with a generated
+   XBE that calls DbgPrint, KeQueryPerformanceCounter, a stubbed export,
+   MmAllocateContiguousMemory and HalReturnToFirmware, and checks the
+   serial output for each milestone (start-up, GDT/IDT, memory manager,
+   PCI enumeration, the clock ticking, XBE load, thunks, entry, the stub's
+   log, the return to firmware).  Runs in both `XERMU_DEVICE_THREADS`
+   modes like every test.
+2. **XDK samples, simplest first** (CreateDevice, then Tri, Vertices,
+   Gamepad, ...): `test_xkernel_boot --xbe <sample.xbe>` prints the
+   kernel's log.  Each phase is done when the next sample reaches its
+   milestone.
+3. **Differential against HLE:** both kernels log every call as
+   `ordinal name(args) -> result`; a script aligns the two traces of the
+   same XBE and reports the first divergence.  Once video works, compare
+   `xermu_capture` screenshots of HLE and kernel runs (same renderer).
+4. **Host unit tests** for portable kernel code (Rtl strings and time,
+   FATX/XDVDFS parsing, crypto): the headers compile on the host, so such
+   files can be built into ordinary Xermu tests.
+5. **Real hardware**, later: the same serial milestones on a console with
+   an LPC SuperIO, POST codes on port 0x80 for an LPC POST card.
+
+## Running on real hardware
+
+A retail console only runs the kernel its BIOS carries.  The MCPX boot ROM
+(512 bytes inside the southbridge) decrypts the first boot loader from
+flash (RC4 on MCPX 1.0, a TEA-hashed loader from 1.1 on, which the ROM
+verifies); the 2BL unpacks the kernel from flash (compressed, and on most
+BIOS versions encrypted), writes it to 0x80010000, hands over the EEPROM
+key and jumps to its entry.  Nothing on that path accepts unsigned code
+without an exploit, so this kernel needs a modded console:
+
+- **Flashed BIOS** (modchip or TSOP flash): a BIOS image whose kernel is
+  this one.  Tooling: `kernel/tools/mkbios` (to write) packs
+  `xboxkrnl.exe` in the 2BL's format into the user's own BIOS dump, or
+  pairs it with a free 2BL (Cromwell-style, GPL) that loads the PE and
+  passes an `XkBootInfo`.  No Microsoft code is distributed.
+- **Chainloading** (softmod, no flashing; best for development): an XBE
+  run under the original kernel disables interrupts, copies this kernel
+  to physical 0x10000, rebuilds the 2BL's page tables and jumps to
+  KernelEntry with an `XkBootInfo`, like `kexec`.
+
+What the kernel itself must do for real hardware, beyond what Xermu
+forgives: size RAM from the NV2A PFB, set up the SMC (LED, fan mode,
+reset/power through SMBus), initialise video (encoder over SMBus, NV2A
+CRTC) since nothing before the kernel does, program IDE timings, and cope
+with missing debug hardware (no SuperIO on a retail board: LED patterns and
+POST codes instead).
+
+## Porting from nboxkrnl and Cxbx-Reloaded
+
+- **nboxkrnl** (ergo720; GPL-2.0-or-later, some files BSD-2-Clause or
+  LGPL-2.0-or-later) is guest code already: ke/ki (dispatcher, waits,
+  APCs, DPCs, timers, scheduler, traps, SEH), ex (pool, events, mutants,
+  rwlocks), ob, ps, rtl, mm (VAD tree, PFN), xe, hal (SMBus) port with
+  their MSVC asm intact (clang's MS asm support) and their host calls
+  replaced.  Its I/O manager talks to nxbx through ports 0x200-0x210
+  (`IoRequest` packets): its upper layers (IRPs, file objects, FATX and
+  XDVDFS on-disk parsing) port, the bottom is rewritten as real IDE/ATAPI
+  drivers.  Its ACPI time and machine-type ports become the PM timer and
+  PCI IDs.
+- **Cxbx-Reloaded** (GPL-2.0-or-later, parts from ReactOS) is host code:
+  mostly the source of truth for semantics, structure layouts and the
+  export table (already derived from it); self-contained algorithms (Rtl
+  string/time, crypto) port as code.
+- **xemu** (GPL-2.0-or-later): register behaviour only, not kernel code.
+- **Attribution:** a ported file keeps its original SPDX line and
+  copyright notices, gains a line saying it was ported and from which
+  upstream commit, and is listed in `kernel/NOTICE`.  Changes to it are
+  made under its own licence (all are compatible with Xermu's GPL-3.0),
+  which keeps fixes upstreamable to nboxkrnl.  New files are
+  GPL-3.0-or-later; making new kernel files GPL-2.0-or-later instead would
+  let nboxkrnl take code back — a licensing decision left open.
+
+## Sharing with the HLE kernel
+
+- **Definitions, not code.**  The structure layouts, status codes, object
+  types, the XBE format and the export table are facts both kernels need.
+  They live in `kernel/include/xboxkrnl/`: freestanding, C and C++,
+  compilable on the host (`XK_GUEST_PTR(T)` keeps pointer fields 32-bit
+  on a 64-bit host) and next to `<windows.h>`.  The HLE includes them
+  (one-way: Xermu depends on `kernel/include`, never the reverse).
+  `xboxkrnl.hpp` (the HLE session's shared offsets header) moves there so
+  the kernel can check its structures against the same numbers.
+- **The export table** gives the HLE each ordinal's argument bytes, so
+  stdcall cleanup can come from the table, and a test can check every HLE
+  handler against it.
+- **Behaviour knowledge** is shared through the differential tests and a
+  common trace format.
+- **Not shared:** implementation.  HLE code runs on the host and reaches
+  guest memory through `gptr`; kernel code runs in the guest.  Pure,
+  freestanding algorithms (time conversion, FATX/XDVDFS parsing, SHA-1)
+  may later become header-only code under `kernel/include` compiled into
+  both, as long as they stay free of either side's runtime.
+
+## Phase 1 status
+
+`kernel/` builds with clang 14 + lld 18 to a 36 KB `xboxkrnl.exe`:
+47 exports implemented, 331 stubs.  Under Xermu it starts, sets up GDT,
+IDT, TSS and its KPCR, takes over paging (RAM at 0x80000000, devices
+identity mapped, a page bitmap, a 2 MB pool), programs the PIC and PIT,
+lists the PCI devices, runs the 1 ms clock (tick count, interrupt and
+system time from the RTC, timers with DPCs, the ACPI performance counter),
+maps the XBE, resolves its thunks against its own export directory, sets
+up TLS and `XeImageFileName`, and calls the entry point.
+
+Implemented: DbgPrint, KeBugCheck(Ex), Kd flags; KeQueryPerformanceCounter/
+Frequency, KeQuerySystemTime, KeQueryInterruptTime, KeStallExecutionProcessor,
+KeDelayExecutionThread, KeInitializeDpc, KeInsertQueueDpc, KeRemoveQueueDpc,
+KeInitializeTimerEx, KeSetTimer(Ex), KeCancelTimer, KeTickCount,
+KeTimeIncrement, KeSystemTime, KeInterruptTime; KeGetCurrentThread,
+KeGetCurrentIrql, KfRaiseIrql, KfLowerIrql, KeRaiseIrqlToDpcLevel;
+MmAllocateContiguousMemory(Ex), MmFreeContiguousMemory, MmGetPhysicalAddress,
+MmMapIoSpace, MmUnmapIoSpace, ExAllocatePool(WithTag), ExFreePool;
+HalReadWritePCISpace, HalReturnToFirmware (halts); RtlZeroMemory,
+RtlFillMemory, RtlMoveMemory, RtlCompareMemory; XboxKrnlVersion,
+XboxHardwareInfo, XboxEEPROMKey, XeImageFileName, LaunchDataPage.
+
+**CreateDevice (XDK tutorial 1)** under `test_xkernel_boot --xbe`: the
+debug XBE loads (5 sections, 77 kernel thunks resolved, none unknown) and
+its entry point runs.  XAPI's start-up calls `PsCreateSystemThreadEx`
+(stub: fails), then `RtlNtStatusToDosError` (stub: 0), then writes
+through the thread it never got and page-faults (CR2 = 4); the kernel
+reports the fault and stops.  Ps (with Ke threads) is therefore first in
+the plan below.  In the same log the ACPI timer advances about 45,000
+ticks per 10 ms of PIT time: Xermu's device clocks do not yet agree with
+the 3.375 MHz the original kernel assumes.
+
+Limits: no scheduler (one thread; DPCs run at once; delays sleep in place),
+IRQLs are bookkeeping, the XBE comes from the loader, all sections are
+loaded, HalReturnToFirmware halts.
+
+## Port plan (phase 2 on)
+
+Ordered by what XAPI's start-up and the XDK samples need.  Source of truth
+per subsystem: **port** = code taken over, **ref** = semantics/layouts.
+
+| # | Subsystem | Work | Source of truth | Milestone |
+|---|---|---|---|---|
+| 1 | Ke/Ki | threads, context switch, scheduler, dispatcher objects (events, semaphores, mutants, waitable timers), KeWaitFor*, APCs, DPC queue and real IRQLs, KeConnectInterrupt, exception dispatch to titles (SEH, RtlUnwind), FPU/SSE switching | port nboxkrnl ke/ki; ref Cxbx, ReactOS | XAPI start-up thread runs |
+| 2 | Ps | PsCreateSystemThread(Ex), PsTerminateSystemThread, thread objects | port nboxkrnl ps | CreateDevice reaches main() |
+| 3 | Mm | NtAllocate/Free/Query/ProtectVirtualMemory (VADs), MmAllocateSystemMemory, kernel stacks, MmQueryStatistics, MmPersistContiguousMemory, MmClaimGpuInstanceMemory, page protection, RAM sizing from PFB | port nboxkrnl mm; ref Cxbx VMManager | XAPI heap created |
+| 4 | Ex/Rtl | critical sections, Rtl strings/time/compression helpers, ExQueryNonVolatileSetting, Ex*Interlocked*, RtlRaiseException | port nboxkrnl ex/rtl; ref Cxbx | samples' CRT start-up |
+| 5 | Ob | object manager, handle table, NtClose, ObReferenceObjectByHandle/Name, directories, symbolic links | port nboxkrnl ob | named objects work |
+| 6 | Hal | SMBus driver (EEPROM, SMC: tray, LED, reset for HalReturnToFirmware), HalGetInterruptVector, HalBootSMCVideoMode, HalRead/WriteSMCScratchRegister | port nboxkrnl hal; ref xemu smbus/smc | settings read, reboot works |
+| 7 | Av | AvSetDisplayMode, AvSendTVEncoderOption, AvGet/SetSavedDataAddress: NV2A CRTC/RAMDAC + encoder over SMBus | ref Cxbx Av tables, xemu nv2a/encoders, Cromwell (GPL) | CreateDevice shows its clear colour |
+| 8 | Io | I/O manager: device/file objects, IRPs, IoCreateFile, Nt file APIs, completion | port nboxkrnl io core; ref Cxbx | file opens reach a driver |
+| 9 | IDE/ATAPI | ATA PIO then DMA for the HDD, ATAPI READ(10) for the DVD (Xermu needs 2048-byte ATAPI reads and an XISO-backed DVD) | ref xemu ide; nboxkrnl hdd/cdrom upper halves | sectors read from both drives |
+| 10 | Fs | FATX (HDD partitions), XDVDFS (DVD), raw partitions | port nboxkrnl fatx/xdvdfs parsing; ref xboxdevwiki | samples load media files |
+| 11 | Xe | XeLoadSection/XeUnloadSection reference counts, launching from the DVD (XkBootInfo's XBE becomes optional), relaunch with LaunchDataPage | port nboxkrnl xe; ref Xermu HLE relaunch notes | dashboard-free launch from DVD |
+| 12 | Xc | SHA-1, RC4, HMAC, RSA PKCS#1 verify, key exchange | port nboxkrnl xc; own code where missing | XBE signature/section checks |
+| 13 | Nt | remaining Nt* objects (events, semaphores, timers, I/O completion) over Ke/Ob | port nboxkrnl nt | API coverage |
+| 14 | Phy | PhyInitialize, PhyGetLinkState over NVNet MII | ref xemu/Xermu nvnet, Cxbx | XNet link up |
+| 15 | Dbg | DbgBreakPoint(WithStatus), DbgPrompt | own | - |
+
+Alongside: the frontend `--xkernel` flag; a call-trace format shared with
+the HLE and the trace-diff script; the HLE including
+`kernel/include/xboxkrnl`; and on the Xermu side, checking the ACPI timer
+frequency (Xermu runs it at 3.579545 MHz, the original kernel reports
+3.375 MHz).  Real-hardware track, lower priority: RAM sizing, SMC LEDs and
+POST codes, the chainloader XBE, `mkbios`.
