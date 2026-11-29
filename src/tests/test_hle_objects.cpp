@@ -3,7 +3,8 @@
 // makes them: stdcall arguments on the guest stack, the status in EAX.
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
-// mutant ownership, NtSignalAndWaitForSingleObjectEx and IoCreateFile.
+// mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
+// symbolic link objects.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -216,6 +217,33 @@ static void test_mutants_and_signal_and_wait(Kernel& k) {
     CHECK(k.call(ORD_NtSignalAndWaitForSingleObjectEx, {0x4321, ev, 1, 0, 0}) == STATUS_INVALID_HANDLE);
 }
 
+static void test_symbolic_links(Kernel& k) {
+    printf("=== NtOpenSymbolicLinkObject, NtQuerySymbolicLinkObject ===\n");
+    // IoCreateSymbolicLink(POBJECT_STRING Link, POBJECT_STRING Device), as XAPI makes D:.
+    const uint32_t link = SCRATCH + 0x300, dev = SCRATCH + 0x308, lbuf = SCRATCH + 0x310, dbuf = SCRATCH + 0x320;
+    memcpy(k.ram.data() + lbuf, "\\??\\D:", 6);
+    memcpy(k.ram.data() + dbuf, "\\Device\\CdRom0", 14);
+    k.wr32(link, 6 | 7 << 16); k.wr32(link + 4, lbuf);
+    k.wr32(dev, 14 | 15 << 16); k.wr32(dev + 4, dbuf);
+    CHECK(k.call(ORD_IoCreateSymbolicLink, {link, dev}) == STATUS_SUCCESS && k.pops == 2);
+
+    const uint32_t out = SCRATCH, target = SCRATCH + 0x340, tbuf = SCRATCH + 0x350, ret_len = SCRATCH + 0x348;
+    uint32_t oa = object_attributes(k, "\\??\\d:");          // names ignore case
+    CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == STATUS_SUCCESS && k.pops == 2);
+    const uint32_t h = k.rd32(out);
+    k.wr32(target, 0 | 64 << 16); k.wr32(target + 4, tbuf);    // empty, 64 bytes of room
+    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == STATUS_SUCCESS && k.pops == 3);
+    CHECK((k.rd32(target) & 0xFFFF) == 14 && memcmp(k.ram.data() + tbuf, "\\Device\\CdRom0", 14) == 0);
+    CHECK(k.rd32(ret_len) == 15);
+    k.wr32(target, 0 | 8 << 16);                                 // too small
+    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, ret_len}) == 0xC0000023u);
+    CHECK(k.rd32(ret_len) == 15);
+    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQuerySymbolicLinkObject, {h, target, 0}) == STATUS_INVALID_HANDLE);
+    oa = object_attributes(k, "\\??\\Q:");
+    CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == 0xC0000034u && k.rd32(out) == 0);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -228,6 +256,7 @@ int main() {
         test_close_and_duplicate_events(k);
         test_file_handles(k);
         test_io_create_file(k);
+        test_symbolic_links(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
     }

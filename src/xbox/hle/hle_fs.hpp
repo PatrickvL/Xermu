@@ -201,6 +201,16 @@ public:
         for (auto& l : links_) if (l.first == n) { l.second = normalize(target); return; }
         links_.push_back({ n, normalize(target) });
     }
+    // The target of the symbolic link `name` (NtOpenSymbolicLinkObject):
+    // "\??\D:", or "D:" relative to ObDosDevicesDirectory() (root -3).
+    bool link_target(const std::string& name, uint32_t root_handle, std::string& target) const {
+        std::string n = normalize(name);
+        if (root_handle == 0xFFFFFFFDu || (n.size() == 2 && n[1] == ':')) n = "\\??\\" + n;
+        else if (root_handle) return false;
+        n = lower(n);
+        for (auto& l : links_) if (l.first == n) { target = l.second; return true; }
+        return false;
+    }
     bool delete_link(const std::string& name) {
         std::string n = lower(normalize(name));
         auto it = std::find_if(links_.begin(), links_.end(), [&](auto& l) { return l.first == n; });

@@ -568,11 +568,14 @@ struct XbeHeap {
         if (thread_objects.count(own)) thread_aliases[h] = own;
         return h;
     }
-    // NtClose for dispatcher object handles.  Returns false if `handle` is
-    // not one.
+    // Symbolic link objects opened with NtOpenSymbolicLinkObject: handle ->
+    // link target.
+    std::unordered_map<uint32_t, std::string> symlinks;
+    // NtClose for dispatcher object and symbolic link handles.  Returns
+    // false if `handle` is neither.
     bool close_object(uint32_t handle) {
         thread_aliases.erase(handle);
-        return objects.erase(handle) != 0;
+        return (objects.erase(handle) + symlinks.erase(handle)) != 0;
     }
     // FILE_OBJECT stand-ins handed out by ObReferenceObjectByHandle for file
     // handles (guest address -> file handle), for the Io*Information calls.
@@ -806,6 +809,7 @@ struct XbeHeap {
         objects.clear();
         thread_objects.clear();
         thread_aliases.clear();
+        symlinks.clear();
         file_objects.clear();
         apcs.clear();
         pending_apcs.clear();
@@ -3261,15 +3265,52 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     // ---- Nt object manager stubs ----
-    case ORD_NtOpenSymbolicLinkObject:
-        // NTSTATUS NtOpenSymbolicLinkObject(PHANDLE, POBJECT_ATTRIBUTES)
-        exec.ctx.gp[GP_EAX] = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
+    case ORD_NtOpenSymbolicLinkObject: {
+        // NTSTATUS NtOpenSymbolicLinkObject(PHANDLE LinkHandle, POBJECT_ATTRIBUTES)
+        // The links are the file system's (IoCreateSymbolicLink: XAPI's D:,
+        // T:, U:, Z:); titles read D:'s target to tell where they run from.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t handle_ptr = stack_arg(exec, 0), oa = stack_arg(exec, 1);
+        std::string target;
+        uint32_t status = 0xC0000034u;                  // STATUS_OBJECT_NAME_NOT_FOUND
+        if (heap->fs.link_target(mem.object_string(mem.rd32(oa + 4)), mem.rd32(oa), target)) {
+            const uint32_t h = heap->next_handle++;
+            heap->symlinks[h] = target;
+            mem.wr32(handle_ptr, h);
+            status = 0;
+        } else {
+            mem.wr32(handle_ptr, 0);
+        }
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 2);
         return true;
-    case ORD_NtQuerySymbolicLinkObject:
-        exec.ctx.gp[GP_EAX] = 0xC0000008u; // STATUS_INVALID_HANDLE
+    }
+    case ORD_NtQuerySymbolicLinkObject: {
+        // NTSTATUS NtQuerySymbolicLinkObject(HANDLE, POBJECT_STRING LinkTarget,
+        //     PULONG ReturnedLength OPTIONAL)
+        // The target is copied when it fits the buffer's MaximumLength
+        // (STATUS_BUFFER_TOO_SMALL otherwise); ReturnedLength gets the size
+        // the target needs with its terminating NUL, either way.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t str = stack_arg(exec, 1), ret_len = stack_arg(exec, 2);
+        uint32_t status = 0xC0000008u;                  // STATUS_INVALID_HANDLE
+        if (auto it = heap->symlinks.find(stack_arg(exec, 0)); it != heap->symlinks.end()) {
+            const std::string& t = it->second;
+            const uint32_t len = (uint32_t)t.size(), max = mem.rd16(str + 2), buf = mem.rd32(str + 4);
+            if (len <= max && mem.ok(str, 8) && mem.ok(buf, len ? len : 1)) {
+                memcpy(mem.ptr(buf), t.data(), len);
+                const uint16_t len16 = (uint16_t)len;
+                memcpy(mem.ptr(str), &len16, 2);
+                status = 0;
+            } else {
+                status = 0xC0000023u;                   // STATUS_BUFFER_TOO_SMALL
+            }
+            if (ret_len) mem.wr32(ret_len, len + 1);
+        }
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
+    }
     case ORD_NtQueryVirtualMemory: {
         // NTSTATUS NtQueryVirtualMemory(PVOID BaseAddress, PMEMORY_BASIC_INFORMATION)
         // (the Xbox form: two arguments, a 28-byte structure)
