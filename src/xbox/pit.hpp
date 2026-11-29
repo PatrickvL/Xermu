@@ -26,8 +26,18 @@ struct PitChannel {
 };
 
 struct PitState {
+    // The 8254's input clock (as on a PC).
+    static constexpr uint64_t PIT_HZ = 1'193'182;
     PitChannel ch[3];
     PicPair*   pic = nullptr;
+    uint64_t   counted = 0;   // input clock cycles counted so far (advance_to)
+
+    // Count up to `cycles` input clock cycles in all (the caller converts
+    // device time: device_time_cycles(t, PIT_HZ)).
+    void advance_to(uint64_t cycles) {
+        if (cycles > counted) tick(uint32_t(cycles - counted));
+        counted = cycles;
+    }
 
     void tick(uint32_t n = 1) {
         auto& c = ch[0];

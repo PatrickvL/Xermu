@@ -170,7 +170,7 @@ inline void hw_tick_callback(void* user) {
     // Advance the device clock; what is now due becomes visible first.
     ++hw->device_time;
     hw->commit_device_events();
-    hw->pit.tick();
+    hw->pit.advance_to(device_time_cycles(hw->device_time, PitState::PIT_HZ));
     hw->nv2a.tick_timer();
     hw->usb0.tick();
     hw->usb1.tick();
@@ -327,7 +327,7 @@ inline void hw_tick_burst_callback(void* user) {
     // hw_tick_callback.  Only VBLANKs are not re-asserted.
     ++hw->device_time;
     hw->commit_device_events();
-    hw->pit.tick();
+    hw->pit.advance_to(device_time_cycles(hw->device_time, PitState::PIT_HZ));
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst
     hw->usb0.tick();
     hw->usb1.tick();
