@@ -312,6 +312,7 @@ bool Executor::init(MmioMap* mmio) {
     ibtc_clear();
 
     ctx = GuestContext{};
+    ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
     ctx.indirect_exit = stubs.indirect_exit;
     ctx.fastmem_base = (uint64_t)(uintptr_t)ram;

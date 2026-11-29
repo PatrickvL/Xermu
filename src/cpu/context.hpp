@@ -77,6 +77,8 @@ inline constexpr uint32_t MSR_MTRRCAP          = 0x2FF;
 // via CTX_* / CTX_ASM_* constants below.  Adding, removing, or reordering
 // fields will shift offsets and break the static_asserts — fix those first,
 // then rebuild.
+struct Executor;
+
 struct alignas(16) GuestContext {
     // GP registers [offsets 0..28], in x86 ModRM encoding order.
     uint32_t  gp[8];         // [0]  EAX ECX EDX EBX ESP EBP ESI EDI
@@ -206,6 +208,10 @@ struct alignas(16) GuestContext {
     // unless an identity remap moves part of the window's PA-0 view
     // (Executor::phys).  For accesses by physical address.
     uint64_t  phys_base = 0;
+
+    // The Executor this context belongs to (set by init()): JIT helpers that
+    // need machine hooks reach them here (rdtsc_helper: Executor::read_tsc).
+    Executor* owner = nullptr;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

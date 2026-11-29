@@ -398,6 +398,16 @@ void enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting) {
 // XLATB helper: AL = byte at [EBX + zero_extend(AL)], merged into ctx.
 // ---------------------------------------------------------------------------
 
+// RDTSC inside a trace: EDX:EAX = the guest's time-stamp counter, the
+// machine's (Executor::read_tsc, e.g. the Xbox device clock) as when the
+// run loop handled it as a privileged instruction.  Titles read it in their
+// timing loops (QueryPerformanceCounter), so it no longer ends the trace.
+void rdtsc_helper(GuestContext* ctx) {
+    const uint64_t tsc = ctx->owner->read_tsc();
+    ctx->gp[GP_EAX] = (uint32_t)tsc;
+    ctx->gp[GP_EDX] = (uint32_t)(tsc >> 32);
+}
+
 void xlatb_helper(GuestContext* ctx) {
     uint32_t v;
     if (guest_read(ctx, ctx->gp[GP_EBX] + (ctx->gp[GP_EAX] & 0xFF), v, 1))
