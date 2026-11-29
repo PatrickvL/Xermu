@@ -32,7 +32,7 @@
 #include <cstdint>
 #include <cstring>
 #if defined(__x86_64__) || defined(_M_X64)
-#include <xmmintrin.h>
+#include <emmintrin.h>
 #endif
 
 namespace xbox {
@@ -99,6 +99,25 @@ inline float s32_to_float(int32_t v)  { return (float)v * (1.0f / 2147483648.0f)
 inline float s24_to_float(uint32_t v) { return s32_to_float((int32_t)(v << 8)); }
 
 // A float sample as the DSP's 24-bit word (saturated).
+// float_to_s24 of `n` values (n a multiple of 4).  SSE2: the same steps
+// four at a time (the clamps as min/max, a NaN passing through to the
+// conversion, which rounds to nearest even as cvtss2si does).
+inline uint32_t float_to_s24(float v);
+inline void floats_to_s24(const float* in, uint32_t* out, uint32_t n) {
+#if defined(__x86_64__) || defined(_M_X64)
+    const __m128 scale = _mm_set1_ps(8388608.0f), hi = _mm_set1_ps(8388607.0f), lo = _mm_set1_ps(-8388608.0f);
+    const __m128i mask = _mm_set1_epi32(0xFFFFFF);
+    for (uint32_t k = 0; k < n; k += 4) {
+        __m128 s = _mm_mul_ps(_mm_loadu_ps(in + k), scale);
+        s = _mm_min_ps(hi, s);          // (MINPS returns its second operand for a NaN)
+        s = _mm_max_ps(lo, s);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(out + k), _mm_and_si128(_mm_cvtps_epi32(s), mask));
+    }
+#else
+    for (uint32_t k = 0; k < n; ++k) out[k] = float_to_s24(in[k]);
+#endif
+}
+
 inline uint32_t float_to_s24(float v) {
     const float s = v * 8388608.0f;
     int32_t i;

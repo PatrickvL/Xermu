@@ -731,6 +731,23 @@ static void test_float_to_s24() {
         ok &= float_to_s24(v) == ((uint32_t)(int32_t)std::lrintf(v * 8388608.0f) & 0xFFFFFF);
     }
     CHECK(ok, "float_to_s24: as lrintf (ties to even), clamped");
+
+    // floats_to_s24 (four at a time): the same as float_to_s24 one by one,
+    // edges, ties, infinities and NaN included.
+    std::vector<float> in;
+    const float edge[] = {0.0f, -0.0f, 1.0f, -1.0f, 2.0f, -2.0f, 8388607.0f / 8388608.0f, 8388606.5f / 8388608.0f,
+                          -8388607.5f / 8388608.0f, 2.5f / 8388608.0f, -2.5f / 8388608.0f, INFINITY, -INFINITY, NAN};
+    for (float e : edge) in.push_back(e);
+    for (int i = 0; i < 4002; ++i) {
+        x = x * 1664525u + 1013904223u;
+        in.push_back(((float)(int32_t)x / 2147483648.0f) * 1.5f);
+    }
+    in.resize(in.size() / 4 * 4);
+    std::vector<uint32_t> out(in.size());
+    apu_vp::floats_to_s24(in.data(), out.data(), (uint32_t)in.size());
+    size_t bad = 0;
+    for (size_t i = 0; i < in.size(); ++i) bad += out[i] != float_to_s24(in[i]);
+    CHECK(bad == 0, "floats_to_s24 as float_to_s24: %zu of %zu differ", bad, in.size());
 }
 
 // ---- FE memory fence ------------------------------------------------------------

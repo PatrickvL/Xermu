@@ -1574,9 +1574,7 @@ inline void apu_frame_run(ApuState& apu) {
     }
     {
         uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_X;
-        for (uint32_t b = 0; b < apu_vp::MIXBINS; ++b)
-            for (uint32_t i = 0; i < apu_vp::FRAME; ++i)
-                mixbuf[b * apu_vp::FRAME + i] = apu_vp::float_to_s24(apu.vp_mix[b][i]);
+        apu_vp::floats_to_s24(&apu.vp_mix[0][0], mixbuf, apu_vp::MIXBINS * apu_vp::FRAME);
     }
     // The GP mixes the bins (effects, the final mix) and writes its output
     // through its DMA (FIFOs) to guest RAM, where the AC'97 controller's
