@@ -13,6 +13,7 @@
 #include "xbox/xbox.hpp"
 #include "xbox/pe_loader.hpp"
 #include "xbox/hle/hle_kernel.hpp"
+#include "xbox/eeprom.hpp"
 #include "xbox/hle/kernel_image.hpp"
 #include "xbox/nboxkrnl_boot.hpp"
 #include "xbox/nboxkrnl_host.hpp"
@@ -44,6 +45,12 @@ struct BootConfig {
     std::string inner_key_path;    // 16-byte inner RC4 key (restores NOP-filled key)
     std::string dump_kernel_path;  // output path for dumped kernel image
     std::string hdd_dir;           // HLE hard disk directory ("" = HleFs::default_hdd_dir())
+    // The user's own console EEPROM (256-byte eeprom.bin) and, to decrypt
+    // its security section (HDD key, game region), their BIOS's EEPROM key
+    // (16 bytes, or a 32-byte nboxkrnl key file).  Empty: XERMU_EEPROM /
+    // XERMU_EEPROM_KEY, else no EEPROM (built-in defaults).
+    std::string eeprom_path;
+    std::string eeprom_key_path;
     XboxOptions options;           // machine options (RAM size, device threads)
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
@@ -171,6 +178,7 @@ struct XboxSystem {
     XboxHardware*             hw       = nullptr;
     xbe::XbeHeap              hle_heap;
     xbe::XbeInfo              xbe_info {};
+    XboxEeprom                eeprom;       // imported, or not (HLE defaults)
     bool                      running  = false;
     bool                      started  = false;   // true after first run_step
     uint32_t                  entry_eip = 0;
@@ -373,6 +381,40 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
 // boot_hle — load an XBE and set up HLE stubs.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
+// The user's EEPROM, if configured: its values back ExQueryNonVolatileSetting,
+// the SMBus EEPROM and, when its security section decrypts, XboxHDKey.
+template <typename Say>
+inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+    auto env = [](const char* name) { const char* e = getenv(name); return std::string(e ? e : ""); };
+    std::string path = cfg.eeprom_path.empty() ? env("XERMU_EEPROM") : cfg.eeprom_path;
+    std::string key_path = cfg.eeprom_key_path.empty() ? env("XERMU_EEPROM_KEY") : cfg.eeprom_key_path;
+    sys.eeprom = XboxEeprom{};
+    if (path.empty()) return;
+    std::string err;
+    char msg[512];
+    if (!sys.eeprom.load(path, err)) {
+        snprintf(msg, sizeof msg, "[boot] EEPROM not imported: %s", err.c_str());
+        say(msg);
+        return;
+    }
+    const char* security = "not decrypted (no EEPROM key)";
+    if (!key_path.empty()) {
+        uint8_t key[XboxEeprom::KEY_SIZE];
+        if (!XboxEeprom::load_key(key_path, key, err)) security = "not decrypted (key file unreadable)";
+        else if (!sys.eeprom.decrypt_security(key)) security = "not decrypted (the key does not match)";
+        else security = "decrypted (HDD key, game region)";
+        memset(key, 0, sizeof key);
+    }
+    snprintf(msg, sizeof msg, "[boot] EEPROM imported from %s: factory checksum %s, user checksum %s, security section %s",
+             path.c_str(), sys.eeprom.factory_checksum_ok() ? "ok" : "BAD",
+             sys.eeprom.user_checksum_ok() ? "ok" : "BAD", security);
+    say(msg);
+    memcpy(sys.hw->smbus.eeprom, sys.eeprom.raw, XboxEeprom::SIZE);
+    if (sys.eeprom.security_valid)
+        memcpy(sys.exec->ram + xbe::KDATA_XboxHDKey(), sys.eeprom.hdd_key, 16);
+    sys.hle_heap.eeprom = &sys.eeprom;
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -479,6 +521,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_user    = &sys.hle_heap;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
+    load_eeprom(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     xbe::watch_kernel_image(*sys.exec);     // report kernel patches
 
