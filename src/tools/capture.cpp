@@ -424,6 +424,14 @@ int capture_main(int argc, char** argv) {
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... <default.xbe>\n");
         return 2;
     }
+    // XERMU_LOG=error|warning|info|debug raises the core's log verbosity
+    // (default: warning).  info surfaces the title's DbgPrint output.
+    if (const char* lv = getenv("XERMU_LOG")) {
+        if (!strcmp(lv, "error"))        xlog::set_level(xlog::Level::error);
+        else if (!strcmp(lv, "warning")) xlog::set_level(xlog::Level::warning);
+        else if (!strcmp(lv, "info"))    xlog::set_level(xlog::Level::info);
+        else if (!strcmp(lv, "debug"))   xlog::set_level(xlog::Level::debug);
+    }
     std::error_code ec;
     std::filesystem::create_directories(opt.out, ec);
     const auto t0 = std::chrono::steady_clock::now();
@@ -480,7 +488,12 @@ int capture_main(int argc, char** argv) {
                 step, m.width, m.height, m.start, m.pitch, c->stat_methods, c->stat_draws,
                 c->stat_clears, c->stat_batches, c->error);
         const auto o = xbox::overlay_state(nv);
-        fprintf(stderr, "[capture]   zpass count %u\n", c->zpass_count);
+        fprintf(stderr, "[capture]   surface color=0x%08X pitch=%u fmt=0x%X clip=%u,%u %ux%u dispatch=%u,%u,%u\n",
+                c->batch_surface[0], c->batch_surface[1], c->batch_surface[2], c->batch_surface[3],
+                c->batch_surface[4], c->batch_surface[5], c->batch_surface[6],
+                c->dispatch[0], c->dispatch[1], c->dispatch[2]);
+        fprintf(stderr, "[capture]   ramht=0x%08X pramin_base=0x%08X zpass count %u\n",
+                c->ramht, c->pramin_base, c->zpass_count);
         fprintf(stderr, "[capture]   overlay buffer=%X %s at 0x%08X pitch=%u in %ux%u out %u,%u %ux%u key %s\n",
                 nv.pvideo_regs[xbox::pvideo::BUFFER / 4], o.enabled ? "on" : "off", o.address, o.pitch,
                 o.in_width, o.in_height, o.out_x, o.out_y, o.out_width, o.out_height, o.color_key ? "on" : "off");
@@ -488,8 +501,45 @@ int capture_main(int argc, char** argv) {
 
     const char* end = "steps";
     bool captured_last = false;
+    // Debug: XERMU_TRACE_AT_STEP=N enables the instruction trace once step N
+    // is reached, then runs XERMU_TRACE_INSNS (default 4000) instructions at a
+    // small step size and stops.  Used to inspect a hang in situ.
+    const char* trace_at_env = getenv("XERMU_TRACE_AT_STEP");
+    const uint32_t trace_at_step = trace_at_env ? uint32_t(atoi(trace_at_env)) : 0;
+    const char* trace_n_env = getenv("XERMU_TRACE_INSNS");
+    const uint32_t trace_insns = trace_n_env ? uint32_t(atoi(trace_n_env)) : 4000;
+    bool tracing = false;
     xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);   // online: real time
     while (step < opt.steps) {
+        if (trace_at_step && step >= trace_at_step && !tracing) {
+            // One-shot memory dump for hang diagnosis.  XERMU_DUMP_VA / _PA =
+            // comma-separated hex addresses; dumps 16 dwords from each.
+            auto dump = [&](const char* what, uint32_t a, bool phys) {
+                uint32_t pa = phys ? a : unpaged_alias(sys.exec->ctx, a);
+                fprintf(stderr, "[dump] %s %s=0x%08X pa=0x%08X:", what, phys ? "pa" : "va", a, pa);
+                for (int i = 0; i < 16; ++i) {
+                    uint32_t v = 0;
+                    if (pa + 4 <= sys.hw->ram_size) memcpy(&v, sys.exec->phys + pa + i * 4, 4);
+                    fprintf(stderr, " %08X", v);
+                }
+                fprintf(stderr, "\n");
+            };
+            for (const char* ev : {"XERMU_DUMP_VA", "XERMU_DUMP_PA"}) {
+                const char* s = getenv(ev);
+                if (!s) continue;
+                std::string list = s;
+                size_t p = 0;
+                while (p < list.size()) {
+                    size_t q = std::min(list.find(',', p), list.size());
+                    uint32_t a = uint32_t(strtoul(list.substr(p, q - p).c_str(), nullptr, 16));
+                    dump(ev, a, ev[11] == 'P');
+                    p = q + 1;
+                }
+            }
+            sys.exec->set_insn_trace(InsnTrace::execute);
+            opt.step_size = trace_insns;
+            tracing = true;
+        }
         if (sys.hw->online.active()) pacer.pace(sys.hw->device_time);
         if (!opt.presses.empty()) {             // controller 1 as the script says
             xbox::XboxPadInput& pad = sys.hw->pads[0];
@@ -503,6 +553,7 @@ int capture_main(int argc, char** argv) {
         }
         bool alive = xbox::run_step(sys, opt.step_size);
         ++step;
+        if (tracing) { end = "trace-done"; break; }
         xbox::run_gpu_pusher(renderer, nv);
         captured_last = false;
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
