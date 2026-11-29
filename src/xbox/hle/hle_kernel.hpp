@@ -680,7 +680,7 @@ struct XbeHeap {
         };
         for (auto it = free_blocks.rbegin(); it != free_blocks.rend(); ++it) {
             const uint32_t a = std::max(it->first, min_start);
-            const uint32_t end = std::min<uint64_t>(uint64_t(it->first) + it->second, cap);
+            const uint32_t end = uint32_t(std::min<uint64_t>(uint64_t(it->first) + it->second, uint64_t(cap)));
             if (end <= a) continue;
             uint32_t b = 0;
             if (image_pa_ok || image_pa_hi <= a || end <= image_pa_lo) {
