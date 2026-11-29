@@ -535,7 +535,44 @@ struct XbeHeap {
     // NtResumeThread); the scheduler skips threads with a non-zero count.
     std::unordered_map<uint32_t, uint32_t> thread_suspend;
     // Dispatcher objects behind Nt* handles (handle -> guest address).
+    // NtClose takes a handle out; the object itself stays (pointers from
+    // ObReferenceObjectByHandle may outlive the handle; no reference counts).
     std::unordered_map<uint32_t, uint32_t> objects;
+    // Thread objects by the thread's own handle (the one the scheduler
+    // knows), kept when the guest closes that handle: an exiting thread still
+    // signals its object for waiters holding a pointer or a duplicate.
+    std::unordered_map<uint32_t, uint32_t> thread_objects;
+    // Duplicates of thread handles -> the thread's own handle.
+    std::unordered_map<uint32_t, uint32_t> thread_aliases;
+    // NtCurrentThread() and NtCurrentProcess() pseudo-handles.
+    static constexpr uint32_t CURRENT_THREAD = 0xFFFFFFFEu, CURRENT_PROCESS = 0xFFFFFFFFu;
+    // The thread's own handle for a thread handle, duplicate or pseudo-handle
+    // (`fs_base` = the calling thread); other handles are returned as they are.
+    uint32_t thread_handle(uint32_t handle, uint32_t fs_base) const {
+        if (handle == CURRENT_THREAD) {
+            for (const auto& [h, fs] : thread_fs) if (fs == fs_base) return h;
+            return handle;
+        }
+        auto it = thread_aliases.find(handle);
+        return it == thread_aliases.end() ? handle : it->second;
+    }
+    // NtDuplicateObject for dispatcher objects: a new handle to the same
+    // object (0 if `handle` names none).
+    uint32_t duplicate_object(uint32_t handle, uint32_t fs_base) {
+        const uint32_t own = thread_handle(handle, fs_base);
+        auto it = objects.find(own);
+        if (it == objects.end()) return 0;
+        const uint32_t obj = it->second, h = next_handle++;
+        objects[h] = obj;
+        if (thread_objects.count(own)) thread_aliases[h] = own;
+        return h;
+    }
+    // NtClose for dispatcher object handles.  Returns false if `handle` is
+    // not one.
+    bool close_object(uint32_t handle) {
+        thread_aliases.erase(handle);
+        return objects.erase(handle) != 0;
+    }
     // FILE_OBJECT stand-ins handed out by ObReferenceObjectByHandle for file
     // handles (guest address -> file handle), for the Io*Information calls.
     std::unordered_map<uint32_t, uint32_t> file_objects;
@@ -554,10 +591,11 @@ struct XbeHeap {
         memcpy(ram + obj + 8, &list, 4);
         memcpy(ram + obj + 12, &list, 4);
         objects[handle] = obj;
+        thread_objects[handle] = obj;
     }
     void signal_thread_object(uint8_t* ram, uint32_t handle) {
-        auto it = objects.find(handle);
-        if (it == objects.end()) return;
+        auto it = thread_objects.find(handle);
+        if (it == thread_objects.end()) return;
         uint32_t one = 1;
         memcpy(ram + it->second + 4, &one, 4);
         sync_progress = true;
@@ -762,6 +800,8 @@ struct XbeHeap {
         pending_threads.clear();
         thread_suspend.clear();
         objects.clear();
+        thread_objects.clear();
+        thread_aliases.clear();
         file_objects.clear();
         apcs.clear();
         pending_apcs.clear();
@@ -871,8 +911,10 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 
     case ORD_NtClose:
-        // Not a file handle: events, threads, ... (not tracked) — succeed.
-        fs.close(arg(0));
+        // A file handle or a dispatcher object's handle goes away (the
+        // object stays for pointers to it).  Handles not tracked here
+        // (pseudo-handles, ...) close successfully.
+        if (!fs.close(arg(0))) heap->close_object(arg(0));
         return finish(SUCCESS, 1);
 
     case ORD_NtReadFile:
@@ -1981,9 +2023,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS NtQueueApcThread(HANDLE Thread, PPS_APC_ROUTINE ApcRoutine,
         //                           PVOID Arg1, PVOID Arg2, PVOID Arg3)
         // Runs ApcRoutine(Arg1, Arg2, Arg3) in that thread's next alertable wait.
-        uint32_t thread = stack_arg(exec, 0);
+        uint32_t thread = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
         uint32_t fs = 0;
-        if (thread == 0xFFFFFFFEu) fs = exec.ctx.fs_base;             // NtCurrentThread()
+        if (thread == XbeHeap::CURRENT_THREAD) fs = exec.ctx.fs_base;  // NtCurrentThread()
         else if (auto it = heap->thread_fs.find(thread); it != heap->thread_fs.end()) fs = it->second;
         uint32_t status = 0xC0000008u;                                   // STATUS_INVALID_HANDLE
         const XbeHeap::Apc apc{stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4)};
@@ -2267,21 +2309,33 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)
-        // Dispatcher objects return their header; file handles a FILE_OBJECT
-        // stand-in remembered for the Io*Information calls; anything else a
-        // zeroed dummy object.
-        uint32_t handle  = stack_arg(exec, 0);
+        // Dispatcher objects return their header (NtCurrentThread() the
+        // calling thread's); a file handle its FILE_OBJECT stand-in (one per
+        // handle) for the Io*Information calls; NtCurrentProcess(), or the
+        // current thread when it has no object, a zeroed dummy object.
+        // Other handles are invalid.  No reference counts: objects are never
+        // freed, so ObfDereferenceObject has nothing to do.
+        uint32_t handle  = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
         uint32_t obj_out = stack_arg(exec, 2);
-        uint32_t obj = 0;
+        uint32_t obj = 0, status = 0;
+        auto dummy = [&] {
+            uint32_t o = heap->alloc(0x100, 16);
+            if (o) memset(gptr(exec, o), 0, 0x100);
+            return o;
+        };
         if (auto it = heap->objects.find(handle); it != heap->objects.end()) {
             obj = it->second;
+        } else if (heap->fs.is_file_handle(handle)) {
+            for (const auto& [o, h] : heap->file_objects) if (h == handle) { obj = o; break; }
+            if (!obj && (obj = dummy())) heap->file_objects[obj] = handle;
+        } else if (handle == XbeHeap::CURRENT_THREAD || handle == XbeHeap::CURRENT_PROCESS) {
+            obj = dummy();
         } else {
-            obj = heap->alloc(0x100, 16);
-            if (obj) memset(gptr(exec, obj), 0, 0x100);
-            if (obj && heap->fs.is_file_handle(handle)) heap->file_objects[obj] = handle;
+            status = 0xC0000008u;                       // STATUS_INVALID_HANDLE
         }
+        if (!status && !obj) status = 0xC0000017u;      // STATUS_NO_MEMORY
         if (obj_out + 4 <= exec.ram_size) memcpy(gptr(exec, obj_out), &obj, 4);
-        exec.ctx.gp[GP_EAX] = obj ? 0 : 0xC0000017u;
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
     }
@@ -2722,10 +2776,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_NtDuplicateObject: {
         // NTSTATUS NtDuplicateObject(HANDLE Source, PHANDLE Target, ULONG Options)
-        // A file handle gets a handle of its own to the same file object:
-        // titles close the source and keep reading through the copy (Turok
-        // Evolution's archives).  DUPLICATE_CLOSE_SOURCE (1) closes the
-        // source.  Other handles are not tracked: the copy is the source.
+        // The copy is a handle of its own to the same file or dispatcher
+        // object: titles close the source and keep using the copy (Turok
+        // Evolution's archives).  NtCurrentThread() gives a real handle to
+        // the calling thread.  DUPLICATE_CLOSE_SOURCE (1) closes the source.
+        // Handles not tracked here (NtCurrentProcess(), ...) are copied as
+        // they are.
         uint32_t source     = stack_arg(exec, 0);
         uint32_t target_ptr = stack_arg(exec, 1);
         uint32_t options    = stack_arg(exec, 2);
@@ -2733,6 +2789,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (uint32_t dup = heap->fs.duplicate(source)) {
             target = dup;
             if (options & 1u) heap->fs.close(source);
+        } else if (uint32_t obj_dup = heap->duplicate_object(source, exec.ctx.fs_base)) {
+            target = obj_dup;
+            if (options & 1u) heap->close_object(source);
         }
         if (target_ptr + 4 <= exec.ram_size)
             memcpy(gptr(exec, target_ptr), &target, 4);
@@ -3213,7 +3272,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_NtResumeThread:
     case ORD_NtSuspendThread: {
         // NTSTATUS Nt{Resume,Suspend}Thread(HANDLE, PULONG PreviousSuspendCount)
-        uint32_t handle   = stack_arg(exec, 0);
+        uint32_t handle   = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
         uint32_t prev_ptr = stack_arg(exec, 1);
         uint32_t& count = heap->thread_suspend[handle];
         uint32_t prev = count;
