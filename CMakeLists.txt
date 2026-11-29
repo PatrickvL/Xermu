@@ -390,13 +390,7 @@ target_include_directories(test_nvnet PRIVATE src src/cpu)
 xermu_warnings(test_nvnet)
 
 add_executable(test_net_nat src/tests/test_net_nat.cpp)
-target_include_directories(test_net_nat PRIVATE src src/cpu)
-if(WIN32)
-    target_link_libraries(test_net_nat PRIVATE ws2_32)
-else()
-    find_package(Threads REQUIRED)
-    target_link_libraries(test_net_nat PRIVATE Threads::Threads)
-endif()
+target_link_libraries(test_net_nat PRIVATE xermu_cpu)   # logging, sockets, threads
 xermu_warnings(test_net_nat)
 
 add_executable(test_nboxkrnl_paths src/tests/test_nboxkrnl_paths.cpp)

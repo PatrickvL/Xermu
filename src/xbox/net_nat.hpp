@@ -22,6 +22,7 @@
 #pragma once
 
 #include "nvnet.hpp"
+#include "cpu/log.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -273,7 +274,9 @@ private:
         opt(6, DNS);
         r.push_back(255);
         r.resize(std::max<size_t>(r.size(), 300), 0);
-        if (reply_type == 5) ++stat_dhcp_acks;
+        if (reply_type == 5 && stat_dhcp_acks++ == 0)
+            xlog::print(xlog::Level::info, "[net] DHCP: 10.0.2.15 leased to %02X:%02X:%02X:%02X:%02X:%02X\n",
+                        d[28], d[29], d[30], d[31], d[32], d[33]);
         emit_udp(GATEWAY, 67, 0xFFFFFFFFu, 68, r.data(), r.size());
     }
 
@@ -312,6 +315,7 @@ private:
                     freeaddrinfo(res);
                 }
             }
+            xlog::print(xlog::Level::info, "[net] DNS: %s -> %u address(es)\n", name.c_str(), unsigned(addrs.size()));
             std::vector<uint8_t> r = query;
             r[2] = 0x81 | (query[2] & 0x01);                    // response, opcode 0, RD copied
             r[3] = 0x80 | (addrs.empty() && qtype == 1 ? 3 : 0);   // RA; NXDOMAIN when nothing
