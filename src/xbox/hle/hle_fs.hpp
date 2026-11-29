@@ -28,6 +28,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <cerrno>
 #include <cstdint>
 #include "xbox/kernel/xboxkrnl.hpp"
 #include <cstdio>
@@ -452,6 +453,22 @@ public:
         return true;
     }
 
+    // A read into guest memory that failed, rather than ending at the end of
+    // the file: most likely a write-protected code page, which read(2) does
+    // not fault on (EFAULT) - a missing Executor::prepare_host_write.
+    // Logged once; only on this error path.
+    static void note_read_error(FILE* f, const void* buf, size_t got, size_t want) {
+        if (!ferror(f)) return;
+        const int err = errno;
+        clearerr(f);
+        static std::atomic<bool> logged{false};
+        if (logged.exchange(true)) return;
+        // (stderr: this header stays free of the core's logging.)
+        std::fprintf(stderr,
+                    "[hle] file read into guest memory at %p failed after %zu of %zu bytes: %s "
+                    "(a code page without prepare_host_write?)\n", buf, got, want, std::strerror(err));
+    }
+
     // NtReadFile.  `offset` < 0: use the current position.
     uint32_t read(uint32_t handle, uint8_t* buf, uint32_t length, int64_t offset, uint32_t& done) {
         using namespace fs_status;
@@ -466,6 +483,7 @@ public:
         } else {
             if (!seek(h->fp, pos)) return END_OF_FILE;
             done = (uint32_t)fread(buf, 1, length, h->fp);
+            if (done < length) note_read_error(h->fp, buf, done, length);
             if (done == 0 && length > 0) return END_OF_FILE;
         }
         h->pos = pos + done;
@@ -729,7 +747,10 @@ private:
         int part = devices_[device].partition;
         if (part == 0) {
             if (FILE* f = fopen((hdd_dir_ + "/partition0.bin").c_str(), "rb")) {
-                if (seek(f, pos)) { size_t n = fread(buf, 1, len, f); (void)n; }
+                if (seek(f, pos)) {
+                    const size_t n = fread(buf, 1, len, f);
+                    if (n < len) note_read_error(f, buf, n, len);
+                }
                 fclose(f);
             }
             return;
