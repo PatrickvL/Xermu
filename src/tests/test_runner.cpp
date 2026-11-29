@@ -73,6 +73,14 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
     if (val < 16) pic->raise_irq((int)val);
 }
 
+// --time in the XBE modes: run time, translations, and stores by host code
+// (HLE, devices) into write-protected code pages.
+static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::time_point t0) {
+    printf("[test_runner] time %.3f ms, traces built %llu, phys write faults %llu\n",
+           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+           (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load());
+}
+
 // ---------------------------------------------------------------------------
 // Main
 // ---------------------------------------------------------------------------
@@ -383,10 +391,12 @@ int main(int argc, char** argv) {
             } else if (mode == xbox::BootMode::Hle) {
                 fprintf(stderr, "[test_runner] auto-detected HLE boot\n");
                 sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
+                const auto t0 = std::chrono::steady_clock::now();
                 int run_iters = 0;
                 while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
                     ++run_iters;
                 }
+                if (report_time) print_hle_stats(*sys.exec, t0);
                 if (run_iters >= max_run_iters)
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
@@ -434,10 +444,12 @@ int main(int argc, char** argv) {
         sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
 
         // Run to completion (handles threads + DPCs via run_step)
+        const auto t0 = std::chrono::steady_clock::now();
         int run_iters = 0;
         while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
             ++run_iters;
         }
+        if (report_time) print_hle_stats(*sys.exec, t0);
         if (run_iters >= max_run_iters)
             fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                     run_iters, sys.exec->ctx.eip);
