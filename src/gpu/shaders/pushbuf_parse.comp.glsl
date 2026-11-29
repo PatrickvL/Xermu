@@ -36,6 +36,8 @@ const uint NV097_SET_FLIP_MODULO                = 0x0128;
 const uint NV097_FLIP_INCREMENT_WRITE           = 0x012C;
 const uint NV097_FLIP_STALL                     = 0x0130;
 const uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
+const uint NV097_SET_CONTEXT_DMA_REPORT         = 0x01A8;
+const uint NV097_GET_REPORT                     = 0x17D0;
 const uint NV097_SET_SURFACE_CLIP_HORIZONTAL    = 0x0200;
 const uint NV097_SET_SURFACE_CLIP_VERTICAL      = 0x0204;
 const uint NV097_SET_SURFACE_FORMAT             = 0x0208;
@@ -705,6 +707,22 @@ void kelvin_method(uint method, uint d, uint addr) {
     case NV097_SET_CONTEXT_DMA_SEMAPHORE:
         gpu.data[CTL_SEM_CTX] = d;
         break;
+    case NV097_GET_REPORT: {
+        // A report (D3D visibility tests poll its status, Halo waits for
+        // them): timestamp, the ZPASS pixel count, status 0 = done, at the
+        // offset in the report DMA object.  Pixels are not counted yet: the
+        // count is 0 (occluded).  The timestamp is xemu's placeholder.
+        uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
+        if (ctx != 0u) {
+            uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
+            ram_write32(a + 0u, 0x44556677u);
+            ram_write32(a + 4u, 0x00112233u);
+            ram_write32(a + 8u, 0u);
+            ram_write32(a + 12u, 0u);
+            mark_dirty(a, 16u);
+        }
+        break;
+    }
     case NV097_BACK_END_WRITE_SEMAPHORE_RELEASE: {
         // D3D's fences poll the semaphore in memory.
         uint ctx = gpu.data[CTL_SEM_CTX];

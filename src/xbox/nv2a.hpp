@@ -346,6 +346,7 @@ struct Nv2aState {
     uint32_t subchan_class[8] = {};
     // NV097 (Kelvin) semaphore: DMA object handle and byte offset.
     uint32_t semaphore_ctx    = 0;
+    uint32_t report_ctx       = 0;   // SET_CONTEXT_DMA_REPORT
     uint32_t semaphore_offset = 0;
 
     Nv2aState() {
@@ -596,6 +597,21 @@ struct Nv2aState {
         }
         case 0x069:  // SET_CONTEXT_DMA_SEMAPHORE (0x01A4)
             semaphore_ctx = param;
+            return false;
+        case 0x06A:  // SET_CONTEXT_DMA_REPORT (0x01A8)
+            report_ctx = param;
+            return false;
+        case 0x5F4:  // GET_REPORT (0x17D0)
+            // A report, as the GPU pusher writes it (pushbuf_parse): D3D's
+            // visibility tests poll its status (Halo waits for them).
+            // Pixels are not counted: the ZPASS count is 0.
+            if (report_ctx != 0) {
+                const uint32_t a = (dma_handle_base(report_ctx) + (param & 0x00FFFFFFu)) & 0x0FFFFFFCu;
+                write_ram32(a + 0, 0x44556677u);   // timestamp (xemu's placeholder)
+                write_ram32(a + 4, 0x00112233u);
+                write_ram32(a + 8, 0);             // ZPASS pixel count
+                write_ram32(a + 12, 0);            // status: done
+            }
             return false;
         case 0x080:  // SET_SURFACE_CLIP_HORIZONTAL (0x0200)
         case 0x081:  // SET_SURFACE_CLIP_VERTICAL (0x0204)
