@@ -953,13 +953,28 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         //     ULONG Length, FILE_INFORMATION_CLASS)
         // IoQueryFileInformation(PFILE_OBJECT, FILE_INFORMATION_CLASS, ULONG Length,
         //     PVOID FileInformation, PULONG ReturnedLength)
+        // NtQueryInformationFile first checks the class and the buffer
+        // length against the I/O manager's table (IopQueryOperationLength),
+        // then the handle; these failures leave the status block alone, as
+        // do errors from the file system.
         bool io = ordinal == ORD_IoQueryFileInformation;
         uint32_t handle = io ? heap->file_handle_of(arg(0)) : arg(0);
         uint32_t iosb = io ? 0 : arg(1), info = io ? arg(3) : arg(2), len = io ? arg(2) : arg(3);
         uint32_t cls = io ? arg(1) : arg(4);
         if (io) mem.wr32(arg(4), 0);
+        if (!io) {
+            // Minimum lengths of the classes NtQueryInformationFile accepts
+            // (Xbox structures): Basic, Standard, Internal, Ea, Name,
+            // Position, Mode, Alignment, All, AlternateName, Stream,
+            // NetworkOpen, AttributeTag.
+            static constexpr uint8_t min_len[36] = {
+                0, 0, 0, 0, 40, 24, 8, 4, 0, 8, 0, 0, 0, 0, 8, 0, 4, 4, 104, 0, 0, 8, 32,
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 56, 8 };
+            if (cls >= 36 || !min_len[cls]) return finish(0xC0000003u, 5);   // STATUS_INVALID_INFO_CLASS
+            if (len < min_len[cls]) return finish(0xC0000004u, 5);           // STATUS_INFO_LENGTH_MISMATCH
+        }
         HleFs::Handle* h = fs.get(handle);
-        if (!h) { set_iosb(iosb, INVALID_HANDLE, 0); return finish(INVALID_HANDLE, 5); }
+        if (!h) return finish(INVALID_HANDLE, 5);
         HleFs::Stat st = fs.stat_handle(*h);
         uint64_t alloc = (st.size + 0x3FFF) & ~0x3FFFull;
         uint32_t need = 0;
@@ -976,10 +991,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         }
         if (need == 0) {
             xlog::print(xlog::Level::warning, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
-            set_iosb(iosb, INVALID_PARAMETER, 0);
             return finish(INVALID_PARAMETER, 5);
         }
-        if (len < need || !mem.ok(info, need)) { set_iosb(iosb, INVALID_PARAMETER, 0); return finish(INVALID_PARAMETER, 5); }
+        if (len < need || !mem.ok(info, need)) return finish(INVALID_PARAMETER, 5);
         mem.zero(info, need);
         switch (cls) {
         case 4:  write_times(info, st); mem.wr32(info + 32, st.attributes); break;
@@ -1029,57 +1043,81 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         //     ULONG Length, FS_INFORMATION_CLASS)
         // IoQueryVolumeInformation(PFILE_OBJECT, FS_INFORMATION_CLASS, ULONG Length,
         //     PVOID FsInformation, PULONG ReturnedLength)
+        // The class and the buffer length are checked first (the I/O
+        // manager's IopValidFsInformationQueries), then the handle; these
+        // failures, and the file system's errors, leave the status block
+        // alone.  The file system then answers like FATX (nboxkrnl's
+        // FatxIrpQueryVolumeInformation), or like the DVD's for the title
+        // media: 2048-byte sectors, nothing free.
         bool io = ordinal == ORD_IoQueryVolumeInformation;
         uint32_t handle = io ? heap->file_handle_of(arg(0)) : arg(0);
         uint32_t iosb = io ? 0 : arg(1), info = io ? arg(3) : arg(2), len = io ? arg(2) : arg(3);
         uint32_t cls = io ? arg(1) : arg(4);
-        HleFs::Handle* h = fs.get(handle);
-        int part = h ? fs.device_partition(h->device) : 1;
-        bool cdrom = part < 0;
-        uint64_t bytes = HleFs::partition_geometry(part > 0 ? part : 1).length;
-        uint32_t status = SUCCESS, written = 0;
-        if (!mem.ok(info, len) || len == 0) status = INVALID_PARAMETER;
-        else {
-            mem.zero(info, len);
-            switch (cls) {
-            case 1:  // FileFsVolumeInformation
-                if (len >= 0x12) { mem.wr32(info + 8, 0x12345678u + (uint32_t)part); written = 0x12; }
-                break;
-            case 3:  // FileFsSizeInformation
-            case 7:  // FileFsFullSizeInformation
-                // FATX clusters (16 KB unless the partition was formatted
-                // otherwise): XAPI's utility drive mount checks
-                // SectorsPerAllocationUnit * BytesPerSector against the
-                // cluster size the XBE asks for.
-                if (len >= (cls == 3 ? 24u : 32u)) {
-                    uint32_t spc = part > 0 ? fs.cluster_sectors(part) : 32u;
-                    uint64_t units = bytes / (spc * 512ull), avail = cdrom ? 0 : units / 2;
-                    mem.wr64(info, units);
-                    mem.wr64(info + 8, avail);
-                    uint32_t o = 16;
-                    if (cls == 7) { mem.wr64(info + 16, avail); o = 24; }
-                    mem.wr32(info + o, spc);      // sectors per allocation unit
-                    mem.wr32(info + o + 4, 512);  // bytes per sector
-                    written = o + 8;
-                }
-                break;
-            case 4:  // FileFsDeviceInformation
-                if (len >= 8) { mem.wr32(info, cdrom ? 0x02u : 0x07u); written = 8; }
-                break;
-            case 5:  // FileFsAttributeInformation
-                if (len >= 16) {
-                    mem.wr32(info, 0); mem.wr32(info + 4, 42); mem.wr32(info + 8, 4);
-                    memcpy(gptr(exec, info) + 12, cdrom ? "CDFS" : "FATX", 4);
-                    written = 16;
-                }
-                break;
-            default:
-                xlog::print(xlog::Level::warning, "[hle] NtQueryVolumeInformationFile: class %u not supported\n", cls);
-                status = INVALID_PARAMETER;
-                break;
-            }
+        if (io) mem.wr32(arg(4), 0);
+        // Minimum lengths: Volume, (Label), Size, Device, Attribute, Control,
+        // FullSize, ObjectId (Xbox structure sizes).
+        static constexpr uint8_t min_len[9] = { 0, 24, 0, 24, 8, 16, 48, 32, 64 };
+        if (!io) {
+            if (cls >= 9 || !min_len[cls]) return finish(0xC0000003u, 5);   // STATUS_INVALID_INFO_CLASS
+            if (len < min_len[cls]) return finish(0xC0000004u, 5);          // STATUS_INFO_LENGTH_MISMATCH
         }
-        set_iosb(iosb, status, written);
+        HleFs::Handle* h = fs.get(handle);
+        if (!h) return finish(INVALID_HANDLE, 5);
+        if (!mem.ok(info, len)) return finish(INVALID_PARAMETER, 5);
+        const int part = fs.device_partition(h->device);
+        const bool cdrom = part < 0;
+        // An Xbox game disc's data area: 3,820,880 sectors of 2048 bytes.
+        constexpr uint64_t DVD_SECTORS = 3820880;
+        uint32_t status = SUCCESS, written = 0;
+        mem.zero(info, len);
+        switch (cls) {
+        case 1:  // FileFsVolumeInformation: no label
+            if (len < 17) { status = INVALID_PARAMETER; break; }
+            mem.wr32(info + 8, 0x12345678u + (uint32_t)part);  // VolumeSerialNumber
+            written = 17;                                      // offsetof(VolumeLabel)
+            break;
+        case 3:  // FileFsSizeInformation
+        case 7:  // FileFsFullSizeInformation
+            // FATX clusters (16 KB unless the partition was formatted
+            // otherwise): XAPI's utility drive mount checks
+            // SectorsPerAllocationUnit * BytesPerSector against the
+            // cluster size the XBE asks for.
+            if (len < (cls == 3 ? 24u : 32u)) { status = INVALID_PARAMETER; break; }
+            {
+                uint32_t spc = cdrom ? 1u : fs.cluster_sectors(part > 0 ? part : 1);
+                uint32_t sector = cdrom ? 2048u : 512u;
+                uint64_t units = cdrom ? DVD_SECTORS
+                                       : HleFs::partition_geometry(part > 0 ? part : 1).length / (spc * 512ull);
+                uint64_t avail = cdrom ? 0 : units / 2;
+                mem.wr64(info, units);
+                mem.wr64(info + 8, avail);
+                uint32_t o = 16;
+                if (cls == 7) { mem.wr64(info + 16, avail); o = 24; }
+                mem.wr32(info + o, spc);         // sectors per allocation unit
+                mem.wr32(info + o + 4, sector);  // bytes per sector
+                written = o + 8;
+            }
+            break;
+        case 4:  // FileFsDeviceInformation {DeviceType, Characteristics}
+            if (len < 8) { status = INVALID_PARAMETER; break; }
+            mem.wr32(info, cdrom ? 0x02u /*FILE_DEVICE_CD_ROM*/ : 0x07u /*FILE_DEVICE_DISK*/);
+            mem.wr32(info + 4, cdrom ? 0x03u /*FILE_REMOVABLE_MEDIA | FILE_READ_ONLY_DEVICE*/ : 0u);
+            written = 8;
+            break;
+        case 5:  // FileFsAttributeInformation: the name in ANSI (OCHAR)
+            if (len < 12) { status = INVALID_PARAMETER; break; }
+            mem.wr32(info + 4, 42);                              // MaximumComponentNameLength
+            mem.wr32(info + 8, 4);                               // FileSystemNameLength
+            if (len < 16) { status = 0x80000005u; written = 12; break; }  // STATUS_BUFFER_OVERFLOW
+            memcpy(gptr(exec, info + 12), cdrom ? "CDFS" : "FATX", 4);
+            written = 16;
+            break;
+        default:
+            xlog::print(xlog::Level::warning, "[hle] NtQueryVolumeInformationFile: class %u not supported\n", cls);
+            status = INVALID_PARAMETER;
+            break;
+        }
+        if ((status & 0xC0000000u) != 0xC0000000u) set_iosb(iosb, status, written);
         if (io) mem.wr32(arg(4), written);
         return finish(status, 5);
     }

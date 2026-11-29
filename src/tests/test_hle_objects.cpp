@@ -4,7 +4,7 @@
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
-// symbolic link objects.
+// symbolic link objects, and the file and volume queries.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -244,11 +244,57 @@ static void test_symbolic_links(Kernel& k) {
     CHECK(k.call(ORD_NtOpenSymbolicLinkObject, {out, oa}) == 0xC0000034u && k.rd32(out) == 0);
 }
 
+static void test_query_information(Kernel& k) {
+    printf("=== NtQueryInformationFile, NtQueryVolumeInformationFile ===\n");
+    constexpr uint32_t INVALID_INFO_CLASS = 0xC0000003u, INFO_LENGTH_MISMATCH = 0xC0000004u, INVALID_PARAMETER = 0xC000000Du;
+    const uint32_t h = open_media_file(k), iosb = SCRATCH + 8, info = SCRATCH + 0x400;
+    // FileStandardInformation: EndOfFile = 10.
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 5}) == STATUS_SUCCESS && k.pops == 5);
+    CHECK(k.rd32(info + 8) == 10 && k.rd32(iosb) == STATUS_SUCCESS && k.rd32(iosb + 4) == 24);
+    // Class and length are checked first; the status block is left alone.
+    k.wr32(iosb, 0x5A5A5A5Au);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 8 /*FileAccessInformation*/}) == INVALID_INFO_CLASS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 24, 99}) == INVALID_INFO_CLASS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 16, 5}) == INFO_LENGTH_MISMATCH);
+    CHECK(k.call(ORD_NtQueryInformationFile, {0x4321, iosb, info, 24, 5}) == STATUS_INVALID_HANDLE);
+    CHECK(k.rd32(iosb) == 0x5A5A5A5Au && k.pops == 5);
+
+    // The title media is a DVD: 2048-byte sectors, read-only removable media.
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 3 /*FileFsSizeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.pops == 5 && k.rd32(info + 16) == 1 && k.rd32(info + 20) == 2048 && k.rd32(info + 8) == 0);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 8, 4 /*FileFsDeviceInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info) == 2 && k.rd32(info + 4) == 3);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 1 /*FileFsVolumeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.rd32(iosb + 4) == 17);
+    k.wr32(iosb, 0x5A5A5A5Au);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 18, 1}) == INFO_LENGTH_MISMATCH);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 2 /*FileFsLabelInformation*/}) == INVALID_INFO_CLASS);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {0x4321, iosb, info, 24, 3}) == STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 64, 8 /*FileFsObjectIdInformation*/}) == INVALID_PARAMETER);
+    CHECK(k.rd32(iosb) == 0x5A5A5A5Au);
+    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+
+    // A hard disk partition: FATX, 16 KB clusters of 512-byte sectors.
+    const uint32_t out = SCRATCH, oa = object_attributes(k, "\\Device\\Harddisk0\\Partition1\\");
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == STATUS_SUCCESS && k.pops == 6);
+    const uint32_t d = k.rd32(out);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info + 4) == 42 && k.rd32(info + 8) == 4 && memcmp(k.ram.data() + info + 12, "FATX", 4) == 0);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 8, 4}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info) == 7 && k.rd32(info + 4) == 0);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {d, iosb, info, 32, 7 /*FileFsFullSizeInformation*/}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info + 24) == 32 && k.rd32(info + 28) == 512 && k.rd32(iosb + 4) == 32);
+    CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
     fsys::create_directories(root / "dvd");
     std::ofstream(root / "dvd" / "file.bin", std::ios::binary) << "0123456789";
+    fsys::create_directories(root / "dvd" / "dir");
+    std::ofstream(root / "dvd" / "dir" / "aaa.bin", std::ios::binary) << "abc";
+    std::ofstream(root / "dvd" / "dir" / "bbb.bin", std::ios::binary) << "defg";
     {
         auto kp = std::make_unique<Kernel>();   // Executor is too large for the stack
         Kernel& k = *kp;
@@ -257,6 +303,7 @@ int main() {
         test_file_handles(k);
         test_io_create_file(k);
         test_symbolic_links(k);
+        test_query_information(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
     }
