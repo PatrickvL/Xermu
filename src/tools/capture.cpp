@@ -19,6 +19,10 @@
 //     --ramfb              also write step_N_ramfb.png from guest RAM
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
+//     --press S:B[:N]      hold controller 1's button B from step S for N
+//                          steps (default 10); repeatable.  B: a b x y black
+//                          white lt rt (analog, fully pressed), up down left
+//                          right start back lthumb rthumb
 //
 // The last step is always captured.  The last line printed is a summary:
 //   [capture] RESULT end=<halted|relaunch|steps|time-limit|boot-failed|vulkan-failed> ...
@@ -51,7 +55,30 @@ struct Options {
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1;
     double time_limit = 0;
     bool ramfb = false;
+    struct Press { uint32_t step, len; int analog; uint16_t buttons; };
+    std::vector<Press> presses;   // scripted controller 1 input (--press)
 };
+
+// "S:B[:N]" -> a press of button B at step S for N steps.
+bool parse_press(const std::string& v, Options::Press& p) {
+    static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
+        {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
+        {"lt", 6, 0}, {"rt", 7, 0},
+        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
+        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
+        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
+        {"lthumb", -1, xbox::XPAD_LEFT_THUMB}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB},
+    };
+    const size_t c1 = v.find(':');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = v.find(':', c1 + 1);
+    const std::string name = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+    p.step = uint32_t(strtoul(v.substr(0, c1).c_str(), nullptr, 10));
+    p.len = c2 == std::string::npos ? 10u : uint32_t(strtoul(v.substr(c2 + 1).c_str(), nullptr, 10));
+    for (const auto& b : kButtons)
+        if (name == b.name) { p.analog = b.analog; p.buttons = b.buttons; return true; }
+    return false;
+}
 
 bool parse_args(int argc, char** argv, Options& o) {
     for (int i = 1; i < argc; ++i) {
@@ -76,6 +103,11 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--press" && (v = next())) {
+            Options::Press p{};
+            if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
+            o.presses.push_back(p);
+        }
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
@@ -389,7 +421,7 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr,
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
-            "                     [--device TEXT] [--scale S] <default.xbe>\n");
+            "                     [--device TEXT] [--scale S] [--press S:B[:N]]... <default.xbe>\n");
         return 2;
     }
     std::error_code ec;
@@ -458,6 +490,16 @@ int capture_main(int argc, char** argv) {
     xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);   // online: real time
     while (step < opt.steps) {
         if (sys.hw->online.active()) pacer.pace(sys.hw->device_time);
+        if (!opt.presses.empty()) {             // controller 1 as the script says
+            xbox::XboxPadInput& pad = sys.hw->pads[0];
+            pad.buttons = 0;
+            std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
+            for (const auto& p : opt.presses) {
+                if (step < p.step || step >= p.step + p.len) continue;
+                if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
+                else pad.buttons |= p.buttons;
+            }
+        }
         bool alive = xbox::run_step(sys, opt.step_size);
         ++step;
         xbox::run_gpu_pusher(renderer, nv);
