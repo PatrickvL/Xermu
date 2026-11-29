@@ -83,6 +83,14 @@ LBA28 PIO driver for the primary IDE channel, written from the register model
 in xemu (hw/ide) and Cromwell's IDE driver, not ported from nboxkrnl (which has
 no real disk driver).
 
+src/io/fatx.hpp, src/io/fatx.cpp are oxkrnl's own (GPL-2.0-or-later): the FATX
+file system reading the volume on the real disk through the HDD/ATA block layer.
+The on-disk format (superblock, FAT16/FAT32, 64-byte directory entries, cluster
+chains) follows the public xboxdevwiki description; the mount path mirrors
+nboxkrnl's FatxCreateVolume/FatxSetupVolumeExtension (whose file I/O is a host
+hypercall), while the directory lookup, cluster-chain traversal and IRP handlers
+are written here.
+
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
 the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and

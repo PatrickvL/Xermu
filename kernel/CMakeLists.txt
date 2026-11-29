@@ -37,6 +37,7 @@ set(XK_SOURCES
     src/io/ata.cpp
     src/io/device_queue.cpp
     src/io/drivers_stub.cpp
+    src/io/fatx.cpp
     src/io/file.cpp
     src/io/hdd.cpp
     src/io/io.cpp

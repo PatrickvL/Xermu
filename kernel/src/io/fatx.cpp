@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// oxkrnl - the open Xbox kernel.
+//
+// FATX file system: real on-disk parsing over the ATA/HDD block layer.  The
+// mount path (superblock, cluster size, FAT width, free-cluster count) follows
+// nboxkrnl's FatxCreateVolume/FatxSetupVolumeExtension; the directory lookup,
+// cluster-chain traversal and the create/read/query/close IRP handlers are
+// written here (nboxkrnl's are host hypercalls).  See fatx.hpp and kernel/NOTICE.
+//
+// This commit implements mount, open (volume / root / existing path), read,
+// query information and close.  Write, create-new and directory enumeration are
+// completed with STATUS_NOT_IMPLEMENTED for now; they come in a later commit.
+#include "fatx.hpp"
+#include "hdd.hpp"
+#include <string.h>
+
+#pragma pack(1)
+struct FATX_SUPERBLOCK {
+	ULONG Signature;
+	ULONG VolumeID;
+	ULONG ClusterSize;     // sectors per cluster
+	ULONG RootDirCluster;
+	// name / online data / reserved follow, up to FATX_SUPERBLOCK_SIZE
+};
+struct FATX_DIRENT {
+	UCHAR NameLength;
+	UCHAR Attributes;
+	CHAR  Name[FATX_MAX_NAME_LENGTH];
+	ULONG FirstCluster;
+	ULONG FileSize;
+	ULONG CreationTime;
+	ULONG LastWriteTime;
+	ULONG LastAccessTime;
+};
+#pragma pack()
+static_assert(sizeof(FATX_DIRENT) == FATX_DIRENT_SIZE, "FATX dirent must be 64 bytes");
+
+static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+
+static DRIVER_OBJECT FatxDriverObject = {
+	nullptr,                               // DriverStartIo
+	nullptr,                               // DriverDeleteDevice
+	IopUnimplementedDriverDismountVolume,  // DriverDismountVolume
+	{
+		FatxIrpCreate,                  // IRP_MJ_CREATE
+		FatxIrpClose,                   // IRP_MJ_CLOSE
+		FatxIrpRead,                    // IRP_MJ_READ
+		FatxIrpNotImplemented,          // IRP_MJ_WRITE
+		FatxIrpQueryInformation,        // IRP_MJ_QUERY_INFORMATION
+		FatxIrpNotImplemented,          // IRP_MJ_SET_INFORMATION
+		FatxIrpNotImplemented,          // IRP_MJ_FLUSH_BUFFERS
+		FatxIrpQueryVolumeInformation,  // IRP_MJ_QUERY_VOLUME_INFORMATION
+		FatxIrpNotImplemented,          // IRP_MJ_DIRECTORY_CONTROL
+		FatxIrpNotImplemented,          // IRP_MJ_FILE_SYSTEM_CONTROL
+		FatxIrpNotImplemented,          // IRP_MJ_DEVICE_CONTROL
+		IoInvalidDeviceRequest,         // IRP_MJ_INTERNAL_DEVICE_CONTROL
+		IoInvalidDeviceRequest,         // IRP_MJ_SHUTDOWN
+		FatxIrpCleanup,                 // IRP_MJ_CLEANUP
+	}
+};
+
+// ---- Locking and completion -------------------------------------------------------
+
+static VOID FatxVolumeLockExclusive(PFATX_VOLUME_EXTENSION VolumeExtension)
+{
+	KeEnterCriticalRegion();
+	ExAcquireReadWriteLockExclusive(&VolumeExtension->VolumeMutex);
+}
+
+static VOID FatxVolumeLockShared(PFATX_VOLUME_EXTENSION VolumeExtension)
+{
+	KeEnterCriticalRegion();
+	ExAcquireReadWriteLockShared(&VolumeExtension->VolumeMutex);
+}
+
+static VOID FatxVolumeUnlock(PFATX_VOLUME_EXTENSION VolumeExtension)
+{
+	ExReleaseReadWriteLock(&VolumeExtension->VolumeMutex);
+	KeLeaveCriticalRegion();
+}
+
+static NTSTATUS FatxCompleteRequest(PIRP Irp, NTSTATUS Status, PFATX_VOLUME_EXTENSION VolumeExtension)
+{
+	FatxVolumeUnlock(VolumeExtension);
+	Irp->IoStatus.Status = Status;
+	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	return Status;
+}
+
+// ---- On-disk helpers --------------------------------------------------------------
+
+// Read [ByteOffset, ByteOffset+Length) of the partition, handling non-sector
+// alignment on top of the sector-aligned HDD block helper.
+static NTSTATUS FatxReadRaw(PDEVICE_OBJECT Hdd, ULONGLONG ByteOffset, ULONG Length, void* Dst)
+{
+	UCHAR* d = (UCHAR*)Dst;
+	UCHAR sector[512];
+	while (Length) {
+		ULONGLONG aligned = ByteOffset & ~(ULONGLONG)511;
+		ULONG within = (ULONG)(ByteOffset - aligned);
+		if (within == 0 && Length >= 512) {
+			ULONG n = (Length / 512) * 512;
+			NTSTATUS s = HddReadPartition(Hdd, aligned, n, d);
+			if (!NT_SUCCESS(s)) return s;
+			d += n; ByteOffset += n; Length -= n;
+		}
+		else {
+			NTSTATUS s = HddReadPartition(Hdd, aligned, 512, sector);
+			if (!NT_SUCCESS(s)) return s;
+			ULONG chunk = 512 - within;
+			if (chunk > Length) chunk = Length;
+			memcpy(d, sector + within, chunk);
+			d += chunk; ByteOffset += chunk; Length -= chunk;
+		}
+	}
+	return STATUS_SUCCESS;
+}
+
+// Partition-relative byte offset of a cluster's data (clusters are 1-based).
+static ULONGLONG FatxClusterOffset(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster)
+{
+	return Vol->DataOffset + (ULONGLONG)(Cluster - 1) * Vol->BytesPerCluster;
+}
+
+static bool FatxClusterIsEoc(PFATX_VOLUME_EXTENSION Vol, ULONG Entry)
+{
+	return Vol->IsFat16 ? (Entry >= FATX_FAT16_RESERVED) : (Entry >= FATX_FAT32_RESERVED);
+}
+
+// Read the FAT entry for Cluster, returning the next cluster (or an EOC/bad
+// value >= the reserved range).
+static NTSTATUS FatxNextCluster(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG* Next)
+{
+	if (Vol->IsFat16) {
+		USHORT v = 0;
+		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 2, 2, &v);
+		if (!NT_SUCCESS(s)) return s;
+		*Next = v;
+	}
+	else {
+		ULONG v = 0;
+		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 4, 4, &v);
+		if (!NT_SUCCESS(s)) return s;
+		*Next = v;
+	}
+	return STATUS_SUCCESS;
+}
+
+// Case-insensitive compare of a FATX dirent name against `Name`.
+static bool FatxNameEquals(const FATX_DIRENT* Dirent, POBJECT_STRING Name)
+{
+	if (Dirent->NameLength != Name->Length) {
+		return false;
+	}
+	for (USHORT i = 0; i < Name->Length; ++i) {
+		CHAR a = Dirent->Name[i], b = Name->Buffer[i];
+		if (a >= 'a' && a <= 'z') a = (CHAR)(a - 'a' + 'A');
+		if (b >= 'a' && b <= 'z') b = (CHAR)(b - 'a' + 'A');
+		if (a != b) return false;
+	}
+	return true;
+}
+
+// Search directory `DirCluster` (a cluster chain) for `Name`.  On success fills
+// `OutDirent` and the partition-relative offset of its 64-byte entry.
+static NTSTATUS FatxLookupInDirectory(PFATX_VOLUME_EXTENSION Vol, ULONG DirCluster, POBJECT_STRING Name,
+	FATX_DIRENT* OutDirent, ULONGLONG* OutDirentOffset)
+{
+	ULONG entriesPerCluster = Vol->BytesPerCluster / FATX_DIRENT_SIZE;
+	ULONG cluster = DirCluster;
+	ULONG guard = 0;
+	while (cluster != 0 && !FatxClusterIsEoc(Vol, cluster)) {
+		ULONGLONG base = FatxClusterOffset(Vol, cluster);
+		for (ULONG i = 0; i < entriesPerCluster; ++i) {
+			FATX_DIRENT dirent;
+			ULONGLONG off = base + (ULONGLONG)i * FATX_DIRENT_SIZE;
+			NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, off, FATX_DIRENT_SIZE, &dirent);
+			if (!NT_SUCCESS(s)) return s;
+			if (dirent.NameLength == FATX_DIRENT_END1 || dirent.NameLength == FATX_DIRENT_END2) {
+				return STATUS_OBJECT_NAME_NOT_FOUND;   // end of directory
+			}
+			if (dirent.NameLength == FATX_DIRENT_DELETED || dirent.NameLength > FATX_MAX_NAME_LENGTH) {
+				continue;
+			}
+			if (FatxNameEquals(&dirent, Name)) {
+				*OutDirent = dirent;
+				*OutDirentOffset = off;
+				return STATUS_SUCCESS;
+			}
+		}
+		ULONG next;
+		NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+		if (!NT_SUCCESS(s)) return s;
+		cluster = next;
+		if (++guard > Vol->NumberOfClusters + 2) {
+			return STATUS_IO_DEVICE_ERROR;   // cycle guard
+		}
+	}
+	return STATUS_OBJECT_NAME_NOT_FOUND;
+}
+
+// ---- Mount ------------------------------------------------------------------------
+
+static NTSTATUS FatxSetupVolumeExtension(PFATX_VOLUME_EXTENSION Vol, PPARTITION_INFORMATION PartitionInformation)
+{
+	UCHAR page[FATX_SUPERBLOCK_SIZE > 512 ? 512 : FATX_SUPERBLOCK_SIZE];
+	// The superblock's fixed fields live in the first 16 bytes; read one sector.
+	NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, 0, sizeof(page), page);
+	if (!NT_SUCCESS(s)) {
+		return STATUS_UNRECOGNIZED_VOLUME;
+	}
+	FATX_SUPERBLOCK* sb = (FATX_SUPERBLOCK*)page;
+
+	if (sb->Signature != FATX_SIGNATURE) {
+		return STATUS_UNRECOGNIZED_VOLUME;
+	}
+	switch (sb->ClusterSize) {
+	case 1: case 2: case 4: case 8: case 16: case 32: case 64: case 128:
+		break;
+	default:
+		return STATUS_UNRECOGNIZED_VOLUME;
+	}
+
+	Vol->SectorSize = (ULONG)HDD_SECTOR_SIZE;
+	Vol->PartitionLength = (ULONGLONG)PartitionInformation->PartitionLength.QuadPart;
+	ULONG sectorShift;
+	bit_scan_forward(&sectorShift, Vol->SectorSize);
+	Vol->BytesPerCluster = sb->ClusterSize << sectorShift;
+	Vol->RootDirCluster = sb->RootDirCluster ? sb->RootDirCluster : 1;
+	Vol->VolumeID = sb->VolumeID;
+
+	// Number of clusters (as nboxkrnl computes it: over the partition minus the
+	// superblock).  FAT width follows the cluster count.  BytesPerCluster is a
+	// power of two, so divide by a shift (the kernel has no 64-bit divide helper).
+	ULONG clusterShift;
+	bit_scan_forward(&clusterShift, Vol->BytesPerCluster);
+	Vol->NumberOfClusters = (ULONG)((Vol->PartitionLength - FATX_SUPERBLOCK_SIZE) >> clusterShift);
+	Vol->IsFat16 = Vol->NumberOfClusters < 0xFFF4;
+	ULONG entrySize = Vol->IsFat16 ? 2 : 4;
+
+	// The FAT follows the superblock, padded up to a 4 KiB boundary; the cluster
+	// data area begins after it.
+	ULONG fatBytes = Vol->NumberOfClusters * entrySize;
+	Vol->FatByteLength = (fatBytes + (FATX_SUPERBLOCK_SIZE - 1)) & ~(FATX_SUPERBLOCK_SIZE - 1);
+	Vol->DataOffset = (ULONGLONG)FATX_SUPERBLOCK_SIZE + Vol->FatByteLength;
+
+	// Count free clusters by scanning the FAT.
+	Vol->NumberOfClustersAvailable = 0;
+	for (ULONG c = 0; c < Vol->NumberOfClusters; ++c) {
+		ULONG entry;
+		if (!NT_SUCCESS(FatxNextCluster(Vol, c, &entry))) {
+			break;
+		}
+		if (entry == FATX_CLUSTER_FREE) {
+			++Vol->NumberOfClustersAvailable;
+		}
+	}
+
+	return STATUS_SUCCESS;
+}
+
+NTSTATUS FatxCreateVolume(PDEVICE_OBJECT DeviceObject)
+{
+	// Called while holding DeviceObject->DeviceLock.
+	if (DeviceObject->DeviceType != FILE_DEVICE_DISK) {
+		return STATUS_UNRECOGNIZED_VOLUME;
+	}
+
+	PDEVICE_OBJECT FatxDeviceObject;
+	NTSTATUS Status = IoCreateDevice(&FatxDriverObject, sizeof(FATX_VOLUME_EXTENSION), nullptr, FILE_DEVICE_DISK_FILE_SYSTEM, FALSE, &FatxDeviceObject);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+
+	FatxDeviceObject->StackSize = FatxDeviceObject->StackSize + DeviceObject->StackSize;
+	FatxDeviceObject->SectorSize = DeviceObject->SectorSize;
+	if (FatxDeviceObject->AlignmentRequirement < DeviceObject->AlignmentRequirement) {
+		FatxDeviceObject->AlignmentRequirement = DeviceObject->AlignmentRequirement;
+	}
+
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)FatxDeviceObject->DeviceExtension;
+	memset(Vol, 0, sizeof(FATX_VOLUME_EXTENSION));
+	Vol->TargetDeviceObject = DeviceObject;
+	ExInitializeReadWriteLock(&Vol->VolumeMutex);
+
+	PIDE_DISK_EXTENSION HddExtension = (PIDE_DISK_EXTENSION)DeviceObject->DeviceExtension;
+	Status = FatxSetupVolumeExtension(Vol, &HddExtension->PartitionInformation);
+	if (!NT_SUCCESS(Status)) {
+		// Unwind: delete the FATX device object we just created.
+		IoDeleteDevice(FatxDeviceObject);
+		return Status;
+	}
+
+	FatxDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
+	DeviceObject->MountedOrSelfDevice = FatxDeviceObject;
+	return STATUS_SUCCESS;
+}
+
+// ---- File open helper -------------------------------------------------------------
+
+static PFATX_FILE FatxAllocFile()
+{
+	PFATX_FILE f = (PFATX_FILE)ExAllocatePoolWithTag(sizeof(FATX_FILE), 'xtaF');
+	if (f) {
+		memset(f, 0, sizeof(FATX_FILE));
+	}
+	return f;
+}
+
+// ---- IRP handlers -----------------------------------------------------------------
+
+static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	POBJECT_STRING RemainingName = isp->Parameters.Create.RemainingName;
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFILE_OBJECT RelatedFileObject = FileObject->RelatedFileObject;
+	ACCESS_MASK DesiredAccess = isp->Parameters.Create.DesiredAccess;
+	USHORT ShareAccess = isp->Parameters.Create.ShareAccess;
+	ULONG Disposition = (isp->Parameters.Create.Options >> 24) & 0xFF;
+	ULONG CreateOptions = isp->Parameters.Create.Options & 0xFFFFFF;
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+
+	// Starting directory: the related directory's first cluster, else the root.
+	ULONG dirCluster = Vol->RootDirCluster;
+	bool openVolume = false, openDirectory = false;
+	if (RelatedFileObject) {
+		PFATX_FILE rel = (PFATX_FILE)RelatedFileObject->FsContext2;
+		if (!rel || !(rel->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+			return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
+		}
+		dirCluster = rel->IsRoot ? Vol->RootDirCluster : rel->FirstCluster;
+	}
+
+	FATX_DIRENT target;
+	ULONGLONG direntOffset = 0;
+	bool haveTarget = false;        // target describes an existing on-disk entry
+	bool targetIsRoot = false;
+
+	if (RemainingName->Length == 0 && !RelatedFileObject) {
+		// Open the volume device itself.
+		openVolume = true;
+	}
+	else {
+		// Walk the path components.
+		OBJECT_STRING ori = *RemainingName, first, rem;
+		bool done = false;
+		while (!done) {
+			ObpParseName(&ori, &first, &rem);
+			if (first.Length == 0) {
+				// "\" or the related directory itself: open this directory.
+				targetIsRoot = true;
+				openDirectory = true;
+				done = true;
+				break;
+			}
+			if (first.Length > FATX_MAX_NAME_LENGTH) {
+				return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_INVALID, Vol);
+			}
+			NTSTATUS s = FatxLookupInDirectory(Vol, dirCluster, &first, &target, &direntOffset);
+			if (s == STATUS_OBJECT_NAME_NOT_FOUND) {
+				if (rem.Length == 0) {
+					// Last component missing: creating files is not implemented yet.
+					if ((Disposition == FILE_CREATE) || (Disposition == FILE_OPEN_IF) ||
+						(Disposition == FILE_OVERWRITE_IF) || (Disposition == FILE_SUPERSEDE)) {
+						return FatxCompleteRequest(Irp, STATUS_NOT_IMPLEMENTED, Vol);
+					}
+					return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_NOT_FOUND, Vol);
+				}
+				return FatxCompleteRequest(Irp, STATUS_OBJECT_PATH_NOT_FOUND, Vol);
+			}
+			if (!NT_SUCCESS(s)) {
+				return FatxCompleteRequest(Irp, s, Vol);
+			}
+			if (rem.Length == 0) {
+				haveTarget = true;
+				done = true;
+				break;
+			}
+			// Must be a directory to continue descending.
+			if (!(target.Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+				return FatxCompleteRequest(Irp, STATUS_OBJECT_PATH_NOT_FOUND, Vol);
+			}
+			dirCluster = target.FirstCluster ? target.FirstCluster : Vol->RootDirCluster;
+			ori = rem;
+		}
+	}
+
+	// Disposition: this commit opens existing objects only.
+	if (!openVolume && !haveTarget && !openDirectory) {
+		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_NOT_FOUND, Vol);
+	}
+	if (haveTarget && ((Disposition == FILE_CREATE))) {
+		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_COLLISION, Vol);
+	}
+
+	PFATX_FILE file = FatxAllocFile();
+	if (!file) {
+		return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
+	}
+
+	if (openVolume) {
+		file->IsVolume = TRUE;
+		file->Attributes = 0;
+	}
+	else if (openDirectory) {
+		file->IsRoot = targetIsRoot && !RelatedFileObject;
+		file->FirstCluster = dirCluster;
+		file->Attributes = FILE_ATTRIBUTE_DIRECTORY;
+	}
+	else {
+		if ((target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_NON_DIRECTORY_FILE)) {
+			ExFreePool(file);
+			return FatxCompleteRequest(Irp, STATUS_FILE_IS_A_DIRECTORY, Vol);
+		}
+		if (!(target.Attributes & FILE_ATTRIBUTE_DIRECTORY) && (CreateOptions & FILE_DIRECTORY_FILE)) {
+			ExFreePool(file);
+			return FatxCompleteRequest(Irp, STATUS_NOT_A_DIRECTORY, Vol);
+		}
+		file->FirstCluster = target.FirstCluster;
+		file->FileSize = target.FileSize;
+		file->Attributes = target.Attributes;
+		file->DirentOffset = direntOffset;
+		file->CreationTime = target.CreationTime;
+		file->LastWriteTime = target.LastWriteTime;
+		file->LastAccessTime = target.LastAccessTime;
+	}
+
+	IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &file->ShareAccess);
+	FileObject->FsContext2 = file;
+	InterlockedIncrement(&Vol->OpenFileCount);
+	Irp->IoStatus.Information = FILE_OPENED;
+	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+}
+
+static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockShared(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	ULONG Length = isp->Parameters.Read.Length;
+	LARGE_INTEGER FileOffset = isp->Parameters.Read.ByteOffset;
+	PVOID Buffer = Irp->UserBuffer;
+	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
+		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
+	}
+	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY) || file->IsVolume) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
+	}
+	if (Length == 0) {
+		Irp->IoStatus.Information = 0;
+		return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	}
+	if (FileOffset.u.HighPart || (FileOffset.u.LowPart >= file->FileSize)) {
+		return FatxCompleteRequest(Irp, STATUS_END_OF_FILE, Vol);
+	}
+	if ((FileOffset.u.LowPart + Length) > file->FileSize) {
+		Length = file->FileSize - FileOffset.u.LowPart;
+	}
+
+	// Walk the cluster chain to the starting cluster.
+	ULONG startOffset = FileOffset.u.LowPart;
+	ULONG clusterIndex = startOffset / Vol->BytesPerCluster;
+	ULONG offsetInCluster = startOffset % Vol->BytesPerCluster;
+	ULONG cluster = file->FirstCluster;
+	for (ULONG k = 0; k < clusterIndex; ++k) {
+		if (cluster == 0 || FatxClusterIsEoc(Vol, cluster)) {
+			return FatxCompleteRequest(Irp, STATUS_END_OF_FILE, Vol);
+		}
+		ULONG next;
+		NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+		if (!NT_SUCCESS(s)) {
+			return FatxCompleteRequest(Irp, s, Vol);
+		}
+		cluster = next;
+	}
+
+	UCHAR* dst = (UCHAR*)Buffer;
+	ULONG remaining = Length;
+	while (remaining && cluster != 0 && !FatxClusterIsEoc(Vol, cluster)) {
+		ULONG avail = Vol->BytesPerCluster - offsetInCluster;
+		ULONG chunk = avail < remaining ? avail : remaining;
+		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FatxClusterOffset(Vol, cluster) + offsetInCluster, chunk, dst);
+		if (!NT_SUCCESS(s)) {
+			return FatxCompleteRequest(Irp, s, Vol);
+		}
+		dst += chunk;
+		remaining -= chunk;
+		offsetInCluster = 0;
+		if (remaining) {
+			ULONG next;
+			s = FatxNextCluster(Vol, cluster, &next);
+			if (!NT_SUCCESS(s)) {
+				return FatxCompleteRequest(Irp, s, Vol);
+			}
+			cluster = next;
+		}
+	}
+
+	ULONG bytesRead = Length - remaining;
+	if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
+		FileObject->CurrentByteOffset.QuadPart += bytesRead;
+	}
+	Irp->IoStatus.Information = bytesRead;
+	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+}
+
+static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockShared(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
+		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
+	}
+
+	memset(Irp->UserBuffer, 0, isp->Parameters.QueryFile.Length);
+	ULONG bytes = 0;
+	NTSTATUS Status = STATUS_SUCCESS;
+	bool isDir = file && ((file->Attributes & FILE_ATTRIBUTE_DIRECTORY) || file->IsVolume);
+
+	switch (isp->Parameters.QueryFile.FileInformationClass) {
+	case FileStandardInformation: {
+		PFILE_STANDARD_INFORMATION si = (PFILE_STANDARD_INFORMATION)Irp->UserBuffer;
+		si->AllocationSize.QuadPart = file ? file->FileSize : 0;
+		si->EndOfFile.QuadPart = file ? file->FileSize : 0;
+		si->NumberOfLinks = 1;
+		si->DeletePending = FALSE;
+		si->Directory = isDir ? TRUE : FALSE;
+		bytes = sizeof(FILE_STANDARD_INFORMATION);
+		break;
+	}
+	case FilePositionInformation:
+		((PFILE_POSITION_INFORMATION)Irp->UserBuffer)->CurrentByteOffset = FileObject->CurrentByteOffset;
+		bytes = sizeof(FILE_POSITION_INFORMATION);
+		break;
+	case FileNetworkOpenInformation: {
+		PFILE_NETWORK_OPEN_INFORMATION ni = (PFILE_NETWORK_OPEN_INFORMATION)Irp->UserBuffer;
+		// Timestamps are reported as zero for now (RtlTime* conversions land with
+		// the write/create path).
+		if (isDir) {
+			ni->FileAttributes = FILE_ATTRIBUTE_DIRECTORY;
+		}
+		else {
+			ni->FileAttributes = file && file->Attributes ? file->Attributes : FILE_ATTRIBUTE_NORMAL;
+			ni->AllocationSize.QuadPart = file ? file->FileSize : 0;
+			ni->EndOfFile.QuadPart = file ? file->FileSize : 0;
+		}
+		bytes = sizeof(FILE_NETWORK_OPEN_INFORMATION);
+		break;
+	}
+	case FileAlignmentInformation:
+		((PFILE_ALIGNMENT_INFORMATION)Irp->UserBuffer)->AlignmentRequirement = DeviceObject->AlignmentRequirement;
+		bytes = sizeof(FILE_ALIGNMENT_INFORMATION);
+		break;
+	default:
+		Status = STATUS_INVALID_PARAMETER;
+		break;
+	}
+
+	Irp->IoStatus.Information = bytes;
+	return FatxCompleteRequest(Irp, Status, Vol);
+}
+
+static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockShared(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+
+	memset(Irp->UserBuffer, 0, isp->Parameters.QueryVolume.Length);
+	ULONG bytes = 0;
+	NTSTATUS Status = STATUS_SUCCESS;
+
+	switch (isp->Parameters.QueryVolume.FsInformationClass) {
+	case FileFsVolumeInformation:
+		((PFILE_FS_VOLUME_INFORMATION)Irp->UserBuffer)->VolumeSerialNumber = Vol->VolumeID;
+		bytes = offsetof(FILE_FS_VOLUME_INFORMATION, VolumeLabel);
+		break;
+	case FileFsSizeInformation: {
+		PFILE_FS_SIZE_INFORMATION si = (PFILE_FS_SIZE_INFORMATION)Irp->UserBuffer;
+		si->TotalAllocationUnits.QuadPart = Vol->NumberOfClusters;
+		si->AvailableAllocationUnits.QuadPart = Vol->NumberOfClustersAvailable;
+		si->SectorsPerAllocationUnit = Vol->BytesPerCluster / Vol->SectorSize;
+		si->BytesPerSector = Vol->SectorSize;
+		bytes = sizeof(FILE_FS_SIZE_INFORMATION);
+		break;
+	}
+	case FileFsDeviceInformation: {
+		PFILE_FS_DEVICE_INFORMATION di = (PFILE_FS_DEVICE_INFORMATION)Irp->UserBuffer;
+		di->DeviceType = Vol->TargetDeviceObject->DeviceType;
+		di->Characteristics = 0;
+		bytes = sizeof(FILE_FS_DEVICE_INFORMATION);
+		break;
+	}
+	case FileFsAttributeInformation: {
+		PFILE_FS_ATTRIBUTE_INFORMATION ai = (PFILE_FS_ATTRIBUTE_INFORMATION)Irp->UserBuffer;
+		ai->FileSystemAttributes = 0;
+		ai->MaximumComponentNameLength = FATX_MAX_NAME_LENGTH;
+		ai->FileSystemNameLength = 4;
+		const ULONG nameOff = offsetof(FILE_FS_ATTRIBUTE_INFORMATION, FileSystemName);
+		if (isp->Parameters.QueryVolume.Length < nameOff + 4) {
+			bytes = nameOff;
+			Status = STATUS_BUFFER_OVERFLOW;
+		}
+		else {
+			memcpy((PCHAR)&ai->FileSystemName, "FATX", 4);
+			bytes = nameOff + 4;
+		}
+		break;
+	}
+	default:
+		Status = STATUS_INVALID_PARAMETER;
+		break;
+	}
+
+	Irp->IoStatus.Information = bytes;
+	return FatxCompleteRequest(Irp, Status, Vol);
+}
+
+static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	if (file) {
+		IoRemoveShareAccess(FileObject, &file->ShareAccess);
+	}
+	FileObject->Flags |= FO_CLEANUP_COMPLETE;
+	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+}
+
+static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+	if (file) {
+		ExFreePool(file);
+		FileObject->FsContext2 = nullptr;
+		InterlockedDecrement(&Vol->OpenFileCount);
+	}
+
+	FatxVolumeUnlock(Vol);
+	Irp->IoStatus.Status = STATUS_SUCCESS;
+	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	return STATUS_SUCCESS;
+}
+
+static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockShared(Vol);
+	return FatxCompleteRequest(Irp, STATUS_NOT_IMPLEMENTED, Vol);
+}
