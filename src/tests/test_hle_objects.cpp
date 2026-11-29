@@ -514,19 +514,19 @@ static void test_xe_sections(Kernel& k, const fsys::path& xbe) {
     k.wr32(sec + 0x18, 0); k.wr32(sec + 0x1C, head); k.wr32(sec + 0x20, tail); k.wr32(head, 0);
     memset(k.ram.data() + va, 0xCC, 0x40);
     // The first load reads the section: its data, zeros to VirtualSize.
-    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.pops == 1);
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.pops == 1);
     CHECK(memcmp(k.ram.data() + va, "SECTION!", 8) == 0 && k.ram[va + 8] == 0 && k.ram[va + 0x1F] == 0);
     CHECK(k.ram[va + 0x20] == 0xCC);                                    // past VirtualSize
     CHECK(k.rd32(sec + 0x18) == 1 && (k.rd32(head) & 0xFFFF) == 1 && (k.rd32(head) >> 16) == 1);
     // Later loads only count; unloads count down and keep the contents.
     k.ram[va] = 'X';
-    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.rd32(sec + 0x18) == 2 && k.ram[va] == 'X');
-    CHECK(k.call(ORD_XeUnloadSection, {sec}) == STATUS_SUCCESS && k.pops == 1 && k.rd32(sec + 0x18) == 1);
-    CHECK(k.call(ORD_XeUnloadSection, {sec}) == STATUS_SUCCESS && k.rd32(sec + 0x18) == 0);
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.rd32(sec + 0x18) == 2 && k.ram[va] == 'X');
+    CHECK(k.call(ORD_XeUnloadSection, {sec}) == X_STATUS_SUCCESS && k.pops == 1 && k.rd32(sec + 0x18) == 1);
+    CHECK(k.call(ORD_XeUnloadSection, {sec}) == X_STATUS_SUCCESS && k.rd32(sec + 0x18) == 0);
     CHECK(k.rd32(head) == 0 && k.ram[va] == 'X');
     CHECK(k.call(ORD_XeUnloadSection, {sec}) == INVALID_PARAMETER);
     // Loaded again: read afresh (an overlay switched back in).
-    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.ram[va] == 'S');
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == X_STATUS_SUCCESS && k.ram[va] == 'S');
 }
 
 static void test_dpc_and_interrupt_removal(Kernel& k) {
