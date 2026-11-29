@@ -18,9 +18,9 @@ static int g_failures = 0;
 #define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
 
 enum { SUPERSEDE, OPEN, CREATE, OPEN_IF, OVERWRITE, OVERWRITE_IF };
-constexpr uint32_t GENERIC_READ  = 0x80000000u;
-constexpr uint32_t GENERIC_WRITE = 0x40000000u;
-constexpr uint32_t FILE_DIRECTORY_FILE = 0x00000001;
+constexpr uint32_t X_GENERIC_READ  = 0x80000000u;
+constexpr uint32_t X_GENERIC_WRITE = 0x40000000u;
+constexpr uint32_t X_FILE_DIRECTORY_FILE = 0x00000001;
 
 static void write_host(const fsys::path& p, const std::string& data) {
     fsys::create_directories(p.parent_path());
@@ -109,21 +109,21 @@ static void test_hidden_updates(const fsys::path& dvd, const fsys::path& hdd) {
 
     uint32_t h = 0;
     // XAPI's start-up check: nothing there.
-    CHECK(fs.create("T:\\$u\\contentmeta.xbx", 0, GENERIC_READ, OPEN, 0, h).status == OBJECT_PATH_NOT_FOUND);
-    CHECK(fs.create("T:\\$U", 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == OBJECT_NAME_NOT_FOUND);
-    CHECK(fs.create("\\Device\\Harddisk0\\Partition1\\TDATA\\4D4A000C\\$u\\default.xbe", 0, GENERIC_READ,
+    CHECK(fs.create("T:\\$u\\contentmeta.xbx", 0, X_GENERIC_READ, OPEN, 0, h).status == OBJECT_PATH_NOT_FOUND);
+    CHECK(fs.create("T:\\$U", 0, X_GENERIC_READ, OPEN, X_FILE_DIRECTORY_FILE, h).status == OBJECT_NAME_NOT_FOUND);
+    CHECK(fs.create("\\Device\\Harddisk0\\Partition1\\TDATA\\4D4A000C\\$u\\default.xbe", 0, X_GENERIC_READ,
                     OPEN, 0, h).status == OBJECT_PATH_NOT_FOUND);
     // An installer: no room.
-    CHECK(fs.create("T:\\$u", 0, GENERIC_WRITE, CREATE, FILE_DIRECTORY_FILE, h).status == DISK_FULL);
-    CHECK(fs.create("T:\\$u\\new.xbe", 0, GENERIC_WRITE, OVERWRITE_IF, 0, h).status == DISK_FULL);
-    CHECK(fs.create("T:\\$u\\default.xbe", 0, GENERIC_WRITE, SUPERSEDE, 0, h).status == DISK_FULL);
+    CHECK(fs.create("T:\\$u", 0, X_GENERIC_WRITE, CREATE, X_FILE_DIRECTORY_FILE, h).status == DISK_FULL);
+    CHECK(fs.create("T:\\$u\\new.xbe", 0, X_GENERIC_WRITE, OVERWRITE_IF, 0, h).status == DISK_FULL);
+    CHECK(fs.create("T:\\$u\\default.xbe", 0, X_GENERIC_WRITE, SUPERSEDE, 0, h).status == DISK_FULL);
     CHECK(fs.remove_path("T:\\$u\\default.xbe", 0) == OBJECT_NAME_NOT_FOUND);
     // A file renamed into it.
-    CHECK(fs.create("T:\\staging.bin", 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+    CHECK(fs.create("T:\\staging.bin", 0, X_GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
     if (HleFs::Handle* f = fs.get(h)) CHECK(fs.rename(*f, "T:\\$u\\staging.bin", 0, true) == DISK_FULL);
     fs.close(h);
     // Enumerating T:\ does not list it; the rest of the title's data is there.
-    CHECK(fs.create("T:\\", 0, GENERIC_READ, OPEN, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+    CHECK(fs.create("T:\\", 0, X_GENERIC_READ, OPEN, X_FILE_DIRECTORY_FILE, h).status == SUCCESS);
     if (HleFs::Handle* d = fs.get(h)) {
         std::string name, names;
         HleFs::Stat st;
@@ -133,9 +133,9 @@ static void test_hidden_updates(const fsys::path& dvd, const fsys::path& hdd) {
         CHECK(names.find("settings.dat") != std::string::npos);
     }
     fs.close(h);
-    CHECK(fs.create("T:\\settings.dat", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    CHECK(fs.create("T:\\settings.dat", 0, X_GENERIC_READ, OPEN, 0, h).status == SUCCESS);
     fs.close(h);
-    CHECK(fs.create("U:\\save.dat", 0, GENERIC_READ | GENERIC_WRITE, OPEN, 0, h).status == SUCCESS);
+    CHECK(fs.create("U:\\save.dat", 0, X_GENERIC_READ | X_GENERIC_WRITE, OPEN, 0, h).status == SUCCESS);
     fs.close(h);
     CHECK(fs.title_update_blocks() >= 8);
     // Nothing on the host changed.
@@ -146,9 +146,9 @@ static void test_hidden_updates(const fsys::path& dvd, const fsys::path& hdd) {
     // Allow: as a console.
     fs.set_title_update_policy(TitleUpdatePolicy::Allow);
     const uint32_t blocks = fs.title_update_blocks();
-    CHECK(fs.create("T:\\$u\\contentmeta.xbx", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    CHECK(fs.create("T:\\$u\\contentmeta.xbx", 0, X_GENERIC_READ, OPEN, 0, h).status == SUCCESS);
     fs.close(h);
-    CHECK(fs.create("T:\\$u\\new.xbe", 0, GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+    CHECK(fs.create("T:\\$u\\new.xbe", 0, X_GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
     fs.close(h);
     CHECK(fs.title_update_blocks() == blocks);
     std::error_code ec;
