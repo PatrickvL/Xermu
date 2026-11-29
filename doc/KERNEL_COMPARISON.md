@@ -6,6 +6,17 @@ see [KERNEL.md](KERNEL.md)) can **port** instead of writing from scratch.
 
 This is analysis only. Nothing in `kernel/` or elsewhere is changed by it.
 
+> **Update: oxos is removed as a reference.**  oxos is reported to have been
+> built partly by decompiling Cerbios, a closed-source *modified retail* Xbox
+> BIOS that contains Microsoft's copyrighted 2BL and kernel.  Code derived
+> from that decompilation is derived from Microsoft code, whatever licence
+> label oxos carries, and reading it to write "our own" version would not be
+> clean.  So oxos is neither ported nor read nor imitated for `kernel/`.  The
+> real-hardware driver references (IDE/ATAPI, NV2A/encoder, PHY) are **xemu**
+> (register-level models) and **Cromwell** (github.com/XboxDev/cromwell,
+> GPL-2.0, a clean legal BIOS).  The oxos survey below is kept only as the
+> record of what was compared; its "reference" recommendations are void.
+
 ## Sources compared
 
 | Short name | Path | What it is | Licence | Role here |
@@ -14,12 +25,12 @@ This is analysis only. Nothing in `kernel/` or elsewhere is changed by it.
 | **nboxkrnl** | `~/Git/nboxkrnl` | ergo720's standalone guest `xboxkrnl.exe` for the nxbx emulator. ~27 kLOC kernel code (+3.4k `winerror.hpp`). Real guest code, MSVC ABI. | GPL-2.0-**or-later** (94 files); 2 LGPL-2.0-or-later (SHA); 1 BSD-2-Clause | **primary port source** |
 | **Cxbx-R** | `~/Git/Cxbx-Reloaded/src/core/kernel` | Host-side HLE emulator kernel (`EmuKrnl*.cpp`). ~30 kLOC. Runs on the host, reaches guest memory through emulation; heavy logging macros; parts derive from ReactOS. | GPL-2.0-or-later (ReactOS parts GPL-2.0-or-later) | **reference** (semantics, layouts, export table — already the source of `exports.inc`) |
 | **xemu** | `~/Git/xemu` | QEMU-derived full-system emulator: hardware *device models*, not a kernel. | GPL-2.0-or-later | **reference** (register behaviour only) |
-| **oxos** | github.com/kooscode/oxos | Clean-room reimplementation `oxoskrnl.exe` that boots retail games on real consoles 1.0–1.6. ~37 kLOC, monolithic BIOS (FS, drivers, UI, FTP, trainers). | **GPL-2.0-only** (version 2, *not* "or-later"); no per-file SPDX headers; carries Microsoft-derived *data* | **reference**, incompatible as a direct port source (see §oxos) |
+| **oxos** | github.com/kooscode/oxos | Clean-room reimplementation `oxoskrnl.exe` that boots retail games on real consoles 1.0–1.6. ~37 kLOC, monolithic BIOS (FS, drivers, UI, FTP, trainers). | **GPL-2.0-only** (version 2, *not* "or-later"); no per-file SPDX headers; carries Microsoft-derived *data* | **not used** (Cerbios provenance, see the update above) |
 
 ### Licensing frame
 
-`kernel/` new files are GPL-2.0-or-later (user decision — note this supersedes
-`KERNEL.md`/`NOTICE`, which still say GPL-3.0-or-later with the decision "open").
+`kernel/` new files are GPL-2.0-or-later (user decision; `KERNEL.md` and
+`NOTICE` say so).
 Under GPL-2.0-or-later:
 
 - **nboxkrnl** (GPL-2.0-or-later, plus LGPL-2.0-or-later SHA and one
@@ -32,7 +43,7 @@ Under GPL-2.0-or-later:
   path chosen for `kernel/`. It also lacks the per-file SPDX/copyright headers
   the port convention needs, and bundles Microsoft-derived data (video-encoder
   and pad-calibration tables, the 16-byte certificate key) that must **not** be
-  copied. Treat oxos as **reference-only** (reimplement, don't copy).
+  copied. **Superseded:** oxos is not used at all (Cerbios provenance).
 
 ## The 75%+ convergence hypothesis: confirmed
 
@@ -143,7 +154,7 @@ into `kernel/`.
 |---|---|
 | **Sources** | nboxkrnl `src/av/av.cpp` 240. Cxbx-R `EmuKrnlAv.cpp` 408 (+ `EmuKrnlAvModes.h` tables). oxos `src/hardware/video/` 1.5k (nv2a, video) + encoder tables. |
 | **Similarity** | Low in implementation — the Av exports are a thin API over NV2A CRTC/RAMDAC + an encoder over SMBus, and real bring-up differs sharply from an emulator stub. nboxkrnl's Av is light (it relies on the host). |
-| **Best source** | **Reference** mix: Cxbx-R Av **mode tables**, xemu nv2a/encoders for register behaviour, Cromwell (GPL) and oxos for a real encoder bring-up sequence. The encoder/calibration tables oxos carries are Microsoft-derived *data* — rederive from Cxbx-R/xemu, do not copy oxos's. |
+| **Best source** | **Reference** mix: Cxbx-R Av **mode tables**, xemu nv2a/encoders for register behaviour, Cromwell (GPL) for a real encoder bring-up sequence. The encoder/calibration tables oxos carries are Microsoft-derived *data* — rederive from Cxbx-R/xemu, do not copy oxos's. |
 | **kernel/ has / needs** | Has: none. Needs (plan #7): `AvSetDisplayMode`, `AvSendTVEncoderOption`, `AvGet/SetSavedDataAddress`. |
 | **Effort** | **Reimplement** (adapt nboxkrnl's Av API shell; drive real NV2A/encoder from references). |
 
@@ -163,7 +174,7 @@ into `kernel/`.
 |---|---|
 | **Sources** | nboxkrnl: **none** (host hypercall). oxos `src/hardware/ide/` (ide_channel, hard_disk, dvd_drive — real `inb/outb` 0x1F0/0x170, bus-master DMA, ATAPI READ(10), LBA48). xemu `hw/ide` for register behaviour. |
 | **Similarity** | n/a — this is the one place with no NT lineage; it's a real ATA/ATAPI driver. |
-| **Best source** | **Reference**: xemu `ide` (register truth) + oxos's IDE driver as a working GPL real-hardware example. Licensing blocks copying oxos; **reimplement**. |
+| **Best source** | **Reference**: xemu `ide` (register truth) + Cromwell's IDE driver as the real-hardware example (oxos: not used). Licensing blocks copying oxos; **reimplement**. |
 | **kernel/ has / needs** | Needs (plan #9): ATA PIO then DMA (HDD), ATAPI READ(10) 2048-byte reads (DVD). |
 | **Effort** | **Reimplement**. |
 
@@ -213,7 +224,7 @@ into `kernel/`.
 |---|---|
 | **Sources** | nboxkrnl: no dedicated Phy (network is title-side). Cxbx-R `EmuKrnlPhy.cpp` 322. oxos `src/hardware/ethernet/phy.cpp`. |
 | **Similarity** | Low; small, hardware-specific. |
-| **Best source** | **Reference**: xemu/Xermu nvnet + Cxbx-R Phy; oxos's PHY as a real example. |
+| **Best source** | **Reference**: xemu/Xermu nvnet + Cxbx-R Phy; Cromwell where it covers the PHY. |
 | **kernel/ has / needs** | Needs (plan #14): `PhyInitialize`, `PhyGetLinkState`. |
 | **Effort** | **Reimplement** (small). |
 
@@ -240,7 +251,7 @@ Counting by the port plan's subsystems and export surface:
   with Xermu's real-hardware register access and `kernel/`'s existing paging/
   clock/PCI code.
 - **Reimplement** (~20%): the IDE/ATAPI driver bottom half, Av (NV2A/encoder
-  bring-up), Phy, Dbg — nboxkrnl is absent here; oxos and xemu are references.
+  bring-up), Phy, Dbg — nboxkrnl is absent here; xemu and Cromwell are references.
 
 **Overall ~75–80% of the kernel can come from nboxkrnl** (as-is or adapted),
 which matches the user's expectation. The ~20–25% that must be written is the
@@ -254,7 +265,7 @@ routine level; they diverge only at the hardware/host boundary.
 | Subsystem | Port from | Reference |
 |---|---|---|
 | Ke/Ki, Ex, Mm, Ob, Ps, Rtl, Xc, Nt, Io (upper), Fs, Xe, Hal | **nboxkrnl** | Cxbx-R (semantics, VMManager), xemu (registers) |
-| IDE/ATAPI, Av, Phy | **reimplement** | xemu (register truth), Cxbx-R tables, oxos & Cromwell (real-hw examples) |
+| IDE/ATAPI, Av, Phy | **reimplement** | xemu (register truth), Cxbx-R tables, Cromwell (real-hw example) |
 | Dbg | **own** (already present) | — |
 
 ### Recommended porting order
@@ -309,6 +320,6 @@ But adopting it wholesale is wrong for Xermu's `kernel/`:
   the HLE/LLE sharing story intact.
 
 **Verdict:** keep building `kernel/` by porting **nboxkrnl** for the NT core and
-HAL, and mine **oxos** (alongside xemu and Cromwell) purely as a real-hardware
+HAL, and use **xemu and Cromwell** (not oxos, see the update at the top) as the real-hardware
 driver reference for the parts nboxkrnl lacks — IDE/ATAPI, NV2A/encoder
 bring-up, PHY — reimplementing rather than copying them.
