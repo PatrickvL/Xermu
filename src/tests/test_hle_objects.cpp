@@ -4,7 +4,7 @@
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
-// symbolic link objects, and the file and volume queries.
+// symbolic link objects, the file and volume queries and pulsed events.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -307,6 +307,45 @@ static void test_query_directory(Kernel& k) {
     CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
 }
 
+// A wait made by the thread on FS base `fs`: true if it completed (EAX), false
+// if it is to be retried (the stub re-executes).
+static bool wait_as(Kernel& k, uint32_t fs, uint32_t handle, uint32_t& status) {
+    k.exec.ctx.fs_base = fs;
+    k.exec.ctx.eip = 0x80011100u;
+    status = k.call(ORD_NtWaitForSingleObject, {handle, 0, 0});
+    const bool done = k.exec.ctx.eip != 0x80011100u - 7;
+    k.exec.ctx.fs_base = FS_BASE;
+    return done;
+}
+
+static void test_pulse_event(Kernel& k) {
+    printf("=== KePulseEvent / NtPulseEvent release the waiting threads ===\n");
+    constexpr uint32_t A = 0x00073000u, B = 0x00074000u, C = 0x00075000u;
+    const uint32_t out = SCRATCH + 0x80, prev = SCRATCH + 0x84;
+    uint32_t st = 0;
+    // A notification event releases every thread waiting at the pulse.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out), ev_obj = k.heap.objects[ev];
+    CHECK(!wait_as(k, A, ev, st) && !wait_as(k, B, ev, st));
+    CHECK(k.call(ORD_NtPulseEvent, {ev, prev}) == STATUS_SUCCESS && k.pops == 2 && k.rd32(prev) == 0);
+    CHECK(k.rd32(ev_obj + 4) == 0);                        // left not signaled
+    CHECK(!wait_as(k, C, ev, st));                         // C came after the pulse
+    CHECK(wait_as(k, A, ev, st) && st == 0);
+    CHECK(wait_as(k, B, ev, st) && st == 0);
+    CHECK(!wait_as(k, C, ev, st));
+    // A synchronization event releases one of them.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == STATUS_SUCCESS);
+    const uint32_t sync = k.rd32(out), sync_obj = k.heap.objects[sync];
+    CHECK(!wait_as(k, A, sync, st) && !wait_as(k, B, sync, st));
+    CHECK(k.call(ORD_KePulseEvent, {sync_obj, 0, 0}) == 0 && k.pops == 3);
+    const bool a = wait_as(k, A, sync, st), b = wait_as(k, B, sync, st);
+    CHECK(a != b);
+    // Pulsing a signaled event resets it and releases nobody.
+    k.wr32(sync_obj + 4, 1);
+    CHECK(k.call(ORD_KePulseEvent, {sync_obj, 0, 0}) == 1 && k.rd32(sync_obj + 4) == 0);
+    CHECK(k.heap.pulsed.empty());
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -327,6 +366,7 @@ int main() {
         test_query_directory(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
+        test_pulse_event(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

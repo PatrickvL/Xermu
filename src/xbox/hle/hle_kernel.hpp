@@ -609,6 +609,12 @@ struct XbeHeap {
     // Threads (FS base) in an NtSignalAndWaitForSingleObjectEx whose signal
     // was given and whose wait is being retried.
     std::unordered_set<uint32_t> signal_and_wait;
+    // Objects (physical addresses) each waiting thread (FS base) waits on,
+    // while its wait retries; and the object a pulse released a thread's
+    // wait with (KePulseEvent: the event is signaled for the threads
+    // waiting at that moment only).
+    std::unordered_map<uint32_t, std::vector<uint32_t>> waiting_on;
+    std::unordered_map<uint32_t, uint32_t> pulsed;
     // User APCs queued per thread (FS base), delivered by alertable waits.
     struct Apc { uint32_t routine, context, arg2, arg3; };
     std::unordered_map<uint32_t, std::deque<Apc>> apcs;
@@ -818,6 +824,8 @@ struct XbeHeap {
         isrs.clear();
         wait_deadline.clear();
         signal_and_wait.clear();
+        waiting_on.clear();
+        pulsed.clear();
         wait_retry = sync_progress = false;
         wake_fs = 0;
         resume_handle = 0;
@@ -1350,19 +1358,34 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         heap->wait_deadline.erase(exec.ctx.fs_base);
         return true;
     };
+    auto obj_key = [&](uint32_t obj) { return hle_ram_pa(exec.ctx, obj); };
     auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
                     bool alertable = false) {
+        const uint32_t fs = exec.ctx.fs_base;
+        heap->waiting_on.erase(fs);
+        // An event pulsed while this thread waited on it (its retry has not
+        // seen it signaled): satisfied once, nothing to consume.
+        uint32_t pulse = 0;
+        if (auto it = heap->pulsed.find(fs); it != heap->pulsed.end()) { pulse = it->second; heap->pulsed.erase(it); }
+        if (pulse && !wait_all)   // the pulse ended the wait before any APC could run
+            for (size_t i = 0; i < objs.size(); ++i)
+                if (objs[i] && obj_key(objs[i]) == pulse) { heap->wait_deadline.erase(fs); return finish((uint32_t)i, nargs); }
         if (alertable && deliver_apc(nargs)) return true;
         bool all = true;
         for (size_t i = 0; i < objs.size(); ++i) {
             if (!objs[i]) return finish(X_STATUS_INVALID_HANDLE, nargs);
-            if (satisfied(objs[i])) {
-                if (!wait_all) { consume(objs[i]); heap->wait_deadline.erase(exec.ctx.fs_base); return finish((uint32_t)i, nargs); }
+            const bool by_pulse = pulse && obj_key(objs[i]) == pulse;
+            if (by_pulse || satisfied(objs[i])) {
+                if (!wait_all) {
+                    if (!by_pulse) consume(objs[i]);
+                    heap->wait_deadline.erase(fs);
+                    return finish((uint32_t)i, nargs);
+                }
             } else all = false;
         }
         if (wait_all && all) {
-            for (uint32_t o : objs) consume(o);
-            heap->wait_deadline.erase(exec.ctx.fs_base);
+            for (uint32_t o : objs) if (!(pulse && obj_key(o) == pulse)) consume(o);
+            heap->wait_deadline.erase(fs);
             return finish(0, nargs);
         }
         uint32_t now = mem.rd32(KDATA_KeTickCount());
@@ -1390,10 +1413,33 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             return finish(X_STATUS_TIMEOUT, nargs);
         }
         // Retry later: back to the start of the stub (MOV EAX, ord; INT; RET).
+        auto& on = heap->waiting_on[fs];
+        for (uint32_t o : objs) on.push_back(obj_key(o));
         exec.ctx.eip -= 7;
         exec.ctx.halted = true;
         heap->wait_retry = true;
         return true;
+    };
+    // KePulseEvent / NtPulseEvent: release the threads waiting on the event
+    // now (one for a synchronization event), then leave it not signaled.
+    // Returns the previous state.
+    auto pulse_event = [&](uint32_t obj) {
+        const int32_t prev = signal(obj);
+        if (prev <= 0) {
+            const uint32_t key = obj_key(obj);
+            const bool one = type_of(obj) == EVENT_SYNCHRONIZATION;
+            std::vector<uint32_t> waiters;
+            for (const auto& [fs, keys] : heap->waiting_on)
+                if (std::find(keys.begin(), keys.end(), key) != keys.end()) waiters.push_back(fs);
+            std::sort(waiters.begin(), waiters.end());     // a deterministic choice of the one
+            for (uint32_t fs : waiters) {
+                heap->pulsed[fs] = key;
+                heap->sync_progress = true;
+                if (one) break;
+            }
+        }
+        set_sig(obj, 0);
+        return prev;
     };
 
     switch (ordinal) {
@@ -1413,13 +1459,14 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 
     // ---- Ke* signalling ----
-    case ORD_KeSetEvent:            // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
-    case ORD_KePulseEvent: {
+    case ORD_KeSetEvent: {          // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
         int32_t prev = signal(arg(0));
-        set_sig(arg(0), ordinal == ORD_KeSetEvent ? 1 : 0);
-        if (ordinal == ORD_KeSetEvent) heap->sync_progress = true;
+        set_sig(arg(0), 1);
+        heap->sync_progress = true;
         return finish((uint32_t)prev, 3);
     }
+    case ORD_KePulseEvent:          // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
+        return finish((uint32_t)pulse_event(arg(0)), 3);
     case ORD_KeResetEvent: {        // LONG (PRKEVENT)
         int32_t prev = signal(arg(0));
         set_sig(arg(0), 0);
@@ -1468,8 +1515,12 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_NtPulseEvent: {
         uint32_t obj = object_of(arg(0));
         if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
+        if (ordinal == ORD_NtPulseEvent) {
+            mem.wr32(arg(1), (uint32_t)pulse_event(obj));
+            return finish(0, 2);
+        }
         mem.wr32(arg(1), (uint32_t)signal(obj));
-        set_sig(obj, ordinal == ORD_NtSetEvent ? 1 : 0);
+        set_sig(obj, 1);
         heap->sync_progress = true;
         return finish(0, 2);
     }
