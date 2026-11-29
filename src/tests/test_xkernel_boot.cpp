@@ -61,9 +61,10 @@ std::vector<uint8_t> make_test_xbe() {
     put32(f, 0x180 + 0x14, BASE + 0x200);
     memcpy(&f[0x200], ".text", 6);
 
-    // Kernel thunks: DbgPrint, KeQueryPerformanceCounter, AvGetSavedDataAddress
-    // (a stub), HalReturnToFirmware, MmAllocateContiguousMemory.
-    const uint32_t ords[] = {8, 126, 1, 49, 165, 0};
+    // Kernel thunks: DbgPrint, KeQueryPerformanceCounter, XProfpGetData (a
+    // profiling export that stays a stub), HalReturnToFirmware,
+    // MmAllocateContiguousMemory.
+    const uint32_t ords[] = {8, 126, 371, 49, 165, 0};
     for (int i = 0; i < 6; ++i) put32(f, 0x1800 + 4 * i, ords[i] ? (0x80000000u | ords[i]) : 0);
     const char* s1 = "xbe: hello from the title\n";
     const char* s2 = "xbe: contiguous memory at %08x\n";
@@ -76,7 +77,7 @@ std::vector<uint8_t> make_test_xbe() {
     auto call_thunk = [&](int i) { b({0xFF, 0x15}); d(THUNKS + 4 * i); };
     b({0x68}); d(STR1); call_thunk(0); b({0x83, 0xC4, 0x04});   // DbgPrint(s1)
     call_thunk(1);                                                  // KeQueryPerformanceCounter()
-    call_thunk(2);                                                  // AvGetSavedDataAddress()
+    call_thunk(2);                                                  // XProfpGetData()
     b({0x68}); d(0x1000); call_thunk(4);                            // MmAllocateContiguousMemory(0x1000)
     b({0x50}); b({0x68}); d(STR2); call_thunk(0); b({0x83, 0xC4, 0x08});   // DbgPrint(s2, eax)
     b({0x6A, 0x02}); call_thunk(3);                                 // HalReturnToFirmware(2)
@@ -156,7 +157,7 @@ int main(int argc, char** argv) {
     const char* milestones_synthetic[] = {
         "[xe] retail XBE: entry 00011000, 5 kernel thunks resolved, 0 unknown",
         "xbe: hello from the title",
-        "xboxkrnl: unimplemented 1 AvGetSavedDataAddress",
+        "xboxkrnl: unimplemented 371 XProfpGetData",
         "xbe: contiguous memory at 8",
         "[hal] HalReturnToFirmware(2)",
     };
