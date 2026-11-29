@@ -184,6 +184,16 @@ decrypted only if you also give your own BIOS's 16-byte EEPROM key. No
 EEPROMs, keys or accounts ship with Xermu, and the online key is never
 written to the log. Follow Insignia's own instructions to sign up.
 
+**Title updates are blocked by default.** When a title signs in and is told
+to update, it downloads the update to the hard disk and from then on runs it
+instead of the disc. Xermu keeps the update out: the title finds no update
+on the disk, an installer finds no room for it (and gives up with its own
+error), and a relaunch into an update starts the disc version instead, with
+a notice. Nothing on the disk is deleted. Set **Settings → General → Title
+updates: Allow** (or `XERMU_TITLE_UPDATES=allow`) to let titles update as
+on a console; Insignia may refuse sign-in to titles that need an update.
+Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
+
 ### Headless tools
 
 - `test_runner` runs assembly test binaries or XBEs without a window, using
@@ -206,6 +216,7 @@ written to the log. Follow Insignia's own instructions to sign up.
 | `XERMU_AUDIO_WAV=file` | write the audio output to a WAV file |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
+| `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 

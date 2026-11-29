@@ -1052,6 +1052,68 @@ EEPROM key its security section (HDD key → `XboxHDKey`, game region).
 
 Tests: `test_nvnet`, `test_net_nat` (host loopback only), `test_eeprom`.
 
+**Title updates (HLE)** ✅
+
+Online, a title can download a title update and run it from then on.  The
+mechanism, read from the XAPI and XONLINE code linked into the titles
+(Ultra Bust-A-Move, XDK 5849) and from Cxbx-Reloaded's kernel
+(`CxbxKrnl.cpp` XeImageFileName, `XLaunchNewImageA` in
+`Xapi.cpp.unused-patches`):
+
+- *Relaunch.*  `XLaunchNewImage` writes `LaunchDataPage`, a 4 KB page from
+  `MmAllocateContiguousMemory` (+0 launch type, +4 title id, +8
+  `szLaunchPath[520]` as `<directory>;<file>` for `D:\` images or a full
+  object name, +0x210 flags, +0x400 launch data), and calls
+  `HalReturnToFirmware(QuickReboot)`.  XAPI accepts only `D:\...`,
+  `T:\$u\...` (as `\Device\Harddisk0\Partition1\TDATA\<id>\$u\...`) and,
+  for the dashboard, `Y:\...`.  The next kernel sets `XeImageFileName` from
+  the path (`\Device\CdRom0\default.xbe` on a cold boot from the disc).
+- *Install.*  When sign-in reports a required update the title calls
+  `XOnlineTitleUpdate`, which relaunches into the update installer:
+  `T:\$u\update.xbe` if a valid one is installed, else the disc's
+  `D:\update.xbe`.  The installer writes the update to `T:\$u` with a signed
+  `contentmeta.xbx`.
+- *Run.*  On every boot of an image started from `D:` (`XeImageFileName`
+  under the `D:` device), XAPI checks `T:\$u\contentmeta.xbx` (signature,
+  title id, the base versions it applies to) and `T:\$u\<own name>` (same
+  title id), then relaunches into it with the same launch data.
+
+Xermu's HLE kernel now relaunches: `HalReturnToFirmware(1 or 2)` with a
+launch path records the page (`XbeHeap::relaunch`) and halts the CPU; the
+frontend boots the image (`plan_relaunch`, `src/xbox/hle/relaunch.hpp`)
+with the page as its `LaunchDataPage` and `D:` still the disc.  An empty
+path (the dashboard) halts as before.  `XeImageFileName` names the running
+image.  `xermu_capture` reports a relaunch (`end=relaunch`) without
+following it.
+
+The policy (`src/xbox/hle/title_updates.hpp`; the frontend's **Title
+updates** setting or `XERMU_TITLE_UPDATES=block|allow`) is **block** by
+default, online or not:
+
+| What the title does | What it sees when blocked |
+|---|---|
+| XAPI's start-up check opens `T:\$u\contentmeta.xbx` | `STATUS_OBJECT_PATH_NOT_FOUND` (`T:\$u` itself: `..._NAME_NOT_FOUND`): no update, the disc image runs |
+| Enumerates `T:\` or queries `T:\$u` attributes | no `$u` |
+| An installer creates `T:\$u` or files in it, or renames into it | `STATUS_DISK_FULL`: its own "not enough space" error, then back to the title |
+| Deletes in `T:\$u` | `STATUS_OBJECT_NAME_NOT_FOUND`; nothing is deleted |
+| Relaunches into `TDATA\<id>\$u\*.xbe`, or into an image on the hard disk with the disc title's id | the disc image boots instead, with the launch data and `\Device\CdRom0;<disc image>` as its path; logged and shown as a toast.  More than three in a row stop the title with an error |
+| Relaunches into another disc image (`D:\other.xbe`) | launched |
+
+Files already in `$u` on the host stay as they are, and `$c`
+(downloadable content), `UDATA` (saves) and the rest of `TDATA` are not
+touched.  The frontend shows a toast the first time a title is refused.
+**allow** behaves as a console: the update installs and runs.  The
+trade-off: Insignia (as Xbox Live did) may refuse sign-in to a title that
+needs a minimum update; those titles need **allow** to go online.  "Ask"
+is not offered: the start-up check runs inside the guest's file I/O,
+where the emulator cannot stop to ask.  Of the test corpus only Ultra
+Bust-A-Move links XONLINE (title 4D4A000C, version 1); AMF Extreme
+Bowling, Galleon and Namco Museum 50th Anniversary have XAPI's start-up
+check but no online library.
+
+Tests: `test_title_updates` (policy parsing, the hidden directory, the
+relaunch plan), `test_frontend` (the setting).
+
 **Flash ROM / MCPX Boot ROM** ✅ DONE
 
 Implemented in `src/xbox/flash.hpp`:
