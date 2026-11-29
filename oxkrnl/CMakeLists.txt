@@ -3,9 +3,9 @@
 # The open Xbox kernel: a freestanding i386 replacement for xboxkrnl.exe.
 # Standalone project, independent of the rest of Xermu:
 #
-#   cmake -S kernel -B build-kernel -G Ninja \
-#         -DCMAKE_TOOLCHAIN_FILE=kernel/cmake/clang-i386-xbox.cmake
-#   cmake --build build-kernel        # -> build-kernel/xboxkrnl.exe
+#   cmake -S oxkrnl -B build-oxkrnl -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=oxkrnl/cmake/clang-i386-xbox.cmake
+#   cmake --build build-oxkrnl        # -> build-oxkrnl/xboxkrnl.exe
 #
 # See doc/KERNEL.md.
 cmake_minimum_required(VERSION 3.20)

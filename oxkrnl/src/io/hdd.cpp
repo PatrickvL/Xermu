@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/hdd/hdd.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/hdd/hdd.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 // Adapted: the host-hypercall reads become real ATA PIO (ata.cpp); the driver
 // services IRP_MJ_READ/WRITE with ATA; a direct block helper backs the FATX
 // cache and the raw driver.  If the disk cannot be read at init, the standard

@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/io.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/io.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 // Adapted: nboxkrnl's ob.hpp include folds into iop.hpp (which pulls in ob.h).
 
 #pragma once

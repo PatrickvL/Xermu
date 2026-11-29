@@ -11,7 +11,7 @@
 // are X_STATUS_*, and the other names are checked against it (a
 // Windows-target build of a file including both).
 // ---------------------------------------------------------------------------
-#include <stdint.h>   // not <cstdint>: also built freestanding (kernel/)
+#include <stdint.h>   // not <cstdint>: also built freestanding (oxkrnl/)
 
 namespace xboxkrnl {
 

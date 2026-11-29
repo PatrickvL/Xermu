@@ -844,12 +844,12 @@ if(NASM_EXECUTABLE)
 endif()
 
 # ---------------------------------------------------------------------------
-# The open Xbox kernel (kernel/, doc/KERNEL.md): a guest-side xboxkrnl.exe,
+# The open Xbox kernel (oxkrnl/, doc/KERNEL.md): a guest-side xboxkrnl.exe,
 # a project of its own built with clang and lld-link.  test_xkernel_boot
 # boots it.  AUTO builds it when clang, lld-link and a Ninja or Makefile
 # generator are available.
 # ---------------------------------------------------------------------------
-set(XERMU_BUILD_KERNEL AUTO CACHE STRING "Build the guest kernel in kernel/ (ON, OFF, AUTO)")
+set(XERMU_BUILD_KERNEL AUTO CACHE STRING "Build the guest kernel in oxkrnl/ (ON, OFF, AUTO)")
 set(_xk_enable OFF)
 if(NOT XERMU_BUILD_KERNEL STREQUAL "OFF")
     set(_xk_hints "$ENV{ProgramFiles}/LLVM/bin" "C:/Program Files/LLVM/bin")
@@ -874,7 +874,7 @@ if(NOT XERMU_BUILD_KERNEL STREQUAL "OFF")
     elseif(XERMU_BUILD_KERNEL STREQUAL "ON")
         message(FATAL_ERROR "XERMU_BUILD_KERNEL=ON needs clang, lld-link and Ninja or Make")
     else()
-        message(STATUS "Guest kernel (kernel/) not built: needs clang, lld-link and Ninja or Make")
+        message(STATUS "Guest kernel (oxkrnl/) not built: needs clang, lld-link and Ninja or Make")
     endif()
 endif()
 
@@ -887,12 +887,12 @@ if(UNIX)
 endif()
 if(_xk_enable)
     include(ExternalProject)
-    set(XERMU_KERNEL_DIR ${CMAKE_CURRENT_BINARY_DIR}/kernel)
+    set(XERMU_KERNEL_DIR ${CMAKE_CURRENT_BINARY_DIR}/oxkrnl)
     ExternalProject_Add(xkernel
-        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel
+        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/oxkrnl
         BINARY_DIR ${XERMU_KERNEL_DIR}
         CMAKE_GENERATOR ${_xk_generator}
-        CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/kernel/cmake/clang-i386-xbox.cmake
+        CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/oxkrnl/cmake/clang-i386-xbox.cmake
                    -DCMAKE_MAKE_PROGRAM=${_xk_make}
                    -DXK_CLANG=${XERMU_KERNEL_CLANG} -DXK_LLD_LINK=${XERMU_KERNEL_LINKER}
                    -DCMAKE_BUILD_TYPE=Release

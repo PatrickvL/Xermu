@@ -17,7 +17,7 @@
 // Derived from the declarations in Cxbx-Reloaded's kernel headers
 // (src/core/kernel/common/*.h, GPL-2.0-or-later) and checked against
 // nboxkrnl's (GPL-2.0-or-later) where both declare an ordinal; see
-// kernel/NOTICE.  Regenerate with kernel/tools/gen_exports_table.py.
+// oxkrnl/NOTICE.  Regenerate with oxkrnl/tools/gen_exports_table.py.
 //
 // No include guard: it may be included several times with different macros.
 

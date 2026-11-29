@@ -1,4 +1,4 @@
-# The open Xbox kernel (`kernel/`)
+# The open Xbox kernel (`oxkrnl/`)
 
 A freestanding, open-source replacement for the original Xbox kernel
 (`xboxkrnl.exe`) that runs as guest code: under Xermu's full-system (LLE)
@@ -18,7 +18,7 @@ Goals:
   I/O ports.  If Xermu lacks a register the kernel needs, Xermu's device
   model gets it (as it got the COM1 UART), checked against xemu or the
   hardware.
-- **Standalone.**  `kernel/` is its own CMake project with its own headers
+- **Standalone.**  `oxkrnl/` is its own CMake project with its own headers
   and toolchain; it includes nothing from Xermu's `src/`.  It could move to
   its own repository unchanged.  Its only interface to a loader is the
   entry state the 2BL leaves plus an optional boot information block.
@@ -37,7 +37,7 @@ Non-goals (for now):
 ## Layout
 
 ```
-kernel/
+oxkrnl/
   CMakeLists.txt              standalone project -> xboxkrnl.exe
   NOTICE                      origin and licence of everything not written here
   cmake/clang-i386-xbox.cmake toolchain: clang + lld-link, i386 PE, freestanding
@@ -88,8 +88,8 @@ Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
   0 (others, so no title mistakes the status for a pointer) and pops the
   arguments as the real function would.  Unimplemented data exports are 64
   zero bytes.
-- **Build:** `cmake -S kernel -B build-kernel -G Ninja && cmake --build
-  build-kernel` (the toolchain file is the default).  Linux: `apt install
+- **Build:** `cmake -S oxkrnl -B build-oxkrnl -G Ninja && cmake --build
+  build-oxkrnl` (the toolchain file is the default).  Linux: `apt install
   clang lld llvm ninja-build`; Windows: the LLVM installer and Ninja.
   Inside Xermu's build it is an `ExternalProject` (Ninja or Make), built
   when clang and lld-link are found.  CI builds it standalone on Linux and
@@ -185,7 +185,7 @@ key and jumps to its entry.  Nothing on that path accepts unsigned code
 without an exploit, so this kernel needs a modded console:
 
 - **Flashed BIOS** (modchip or TSOP flash): a BIOS image whose kernel is
-  this one.  Tooling: `kernel/tools/mkbios` (to write) packs
+  this one.  Tooling: `oxkrnl/tools/mkbios` (to write) packs
   `xboxkrnl.exe` in the 2BL's format into the user's own BIOS dump, or
   pairs it with a free 2BL (Cromwell-style, GPL) that loads the PE and
   passes an `XkBootInfo`.  No Microsoft code is distributed.
@@ -225,7 +225,7 @@ POST codes instead).
   built partly by decompiling Cerbios, a modified retail BIOS that contains
   Microsoft's 2BL and kernel, so its code is derived from Microsoft code
   whatever its licence says, and reading it to write our own would not be
-  clean.  Code already in `kernel/` was written without it.
+  clean.  Code already in `oxkrnl/` was written without it.
 - **Which source per subsystem** (doc/KERNEL_COMPARISON.md): about 75-80%
   of the kernel can come from nboxkrnl, as-is (Ob, Ps, Rtl, Ex pool, Xc,
   Nt) or adapted to real hardware (Ke/Ki, Mm, Hal, Io upper half, Fs, Xe,
@@ -242,7 +242,7 @@ POST codes instead).
   their own headers when ported.
 - **Attribution:** a ported file keeps its original SPDX line and
   copyright notices, gains a line saying it was ported and from which
-  upstream commit, and is listed in `kernel/NOTICE`.  Changes to it are
+  upstream commit, and is listed in `oxkrnl/NOTICE`.  Changes to it are
   made under its own licence (all are compatible with Xermu's GPL-3.0),
   which keeps fixes upstreamable to nboxkrnl.
 - **Licence of new files:** GPL-2.0-or-later (decided), so nboxkrnl,
@@ -253,10 +253,10 @@ POST codes instead).
 
 - **Definitions, not code.**  The structure layouts, status codes, object
   types, the XBE format and the export table are facts both kernels need.
-  They live in `kernel/include/xboxkrnl/`: freestanding, C and C++,
+  They live in `oxkrnl/include/xboxkrnl/`: freestanding, C and C++,
   compilable on the host (`XK_GUEST_PTR(T)` keeps pointer fields 32-bit
   on a 64-bit host) and next to `<windows.h>`.  The HLE includes them
-  (one-way: Xermu depends on `kernel/include`, never the reverse).
+  (one-way: Xermu depends on `oxkrnl/include`, never the reverse).
   `xboxkrnl.hpp` (the HLE session's shared offsets header) moves there so
   the kernel can check its structures against the same numbers.
 - **The export table** gives the HLE each ordinal's argument bytes, so
@@ -268,14 +268,14 @@ POST codes instead).
   on the host and reaches guest memory through `gptr`; kernel code runs in
   the guest.  The HLE kernel stays the independent fast path, and no
   algorithm is moved into shared code for both.
-- **No dependency of Xermu on the kernel** (decided).  `kernel/` stays a
+- **No dependency of Xermu on the kernel** (decided).  `oxkrnl/` stays a
   standalone project.  Xermu may build it (optional, `XERMU_BUILD_KERNEL`)
   and boot it as a guest, but none of Xermu's own code links or requires
   it; the shared header-only definitions above are the only contact.
 
 ## Phase 1 status
 
-`kernel/` builds with clang 14 + lld 18 to a 36 KB `xboxkrnl.exe`:
+`oxkrnl/` builds with clang 14 + lld 18 to a 36 KB `xboxkrnl.exe`:
 47 exports implemented, 331 stubs.  Under Xermu it starts, sets up GDT,
 IDT, TSS and its KPCR, takes over paging (RAM at 0x80000000, devices
 identity mapped, a page bitmap, a 2 MB pool), programs the PIC and PIT,
@@ -382,6 +382,6 @@ done (see Phase 2 status); next are 8-10, then 7.
 
 Alongside: the frontend `--xkernel` flag; a call-trace format shared with
 the HLE and the trace-diff script; the HLE including
-`kernel/include/xboxkrnl`; and on the Xermu side, the PIT input clock
+`oxkrnl/include/xboxkrnl`; and on the Xermu side, the PIT input clock
 (see the timing note above).  Real-hardware track, lower priority: RAM sizing, SMC LEDs and
 POST codes, the chainloader XBE, `mkbios`.

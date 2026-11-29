@@ -1211,7 +1211,7 @@ int main(int argc, char** argv) {
     //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode: the kernel
     //                                                 boots from its entry point
     //   xermu --xkernel <xboxkrnl.exe> [<game.xbe>]  the same, the title optional
-    //                                                 (the open kernel, kernel/)
+    //                                                 (the open kernel, oxkrnl/)
     //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
     //   --dvd <image.iso>                            disc image in the DVD drive
     //                                                 (BIOS and kernel boots)

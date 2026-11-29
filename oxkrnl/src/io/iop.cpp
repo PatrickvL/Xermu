@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/iop.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/iop.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 // Adapted: the file-system mounts (fatx/xdvdfs/raw) are this kernel's; KeInitializeApc
 // takes our KTHREAD directly and void* routine pointers.
 

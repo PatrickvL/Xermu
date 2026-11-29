@@ -6,7 +6,7 @@
 // mount path (superblock, cluster size, FAT width, free-cluster count) follows
 // nboxkrnl's FatxCreateVolume/FatxSetupVolumeExtension; the directory lookup,
 // cluster-chain traversal and the create/read/query/close IRP handlers are
-// written here (nboxkrnl's are host hypercalls).  See fatx.hpp and kernel/NOTICE.
+// written here (nboxkrnl's are host hypercalls).  See fatx.hpp and oxkrnl/NOTICE.
 //
 // Implemented: mount, open (volume / root / existing path), create a new file or
 // directory, read and write (extending the cluster chain and the directory),

@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/hdd/hdd.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/hdd/hdd.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 // Adapted: the back end is a real ATA driver (ata.cpp), not a host hypercall.
 
 #pragma once

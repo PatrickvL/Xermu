@@ -3,8 +3,8 @@
 # Cross toolchain for the kernel: clang and lld-link, freestanding i386,
 # PE/COFF output (the format of xboxkrnl.exe).  No MSVC, no C runtime.
 #
-#   cmake -S kernel -B build-kernel -G Ninja \
-#         -DCMAKE_TOOLCHAIN_FILE=kernel/cmake/clang-i386-xbox.cmake
+#   cmake -S oxkrnl -B build-oxkrnl -G Ninja \
+#         -DCMAKE_TOOLCHAIN_FILE=oxkrnl/cmake/clang-i386-xbox.cmake
 #
 # Override the tools with -DXK_CLANG=... -DXK_LLD_LINK=... -DXK_AR=...
 

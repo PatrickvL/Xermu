@@ -3,7 +3,7 @@
 // Basic Xbox kernel types and the structures of the kernel interface as C
 // types (the byte offsets and constants are in xboxkrnl.hpp).  Freestanding: needs only <stdint.h>/<stddef.h>.
 //
-// This header is shared: the guest kernel (kernel/) and host-side code (an
+// This header is shared: the guest kernel (oxkrnl/) and host-side code (an
 // HLE kernel, tools) may both include it.  Structures that describe guest
 // memory use XK_GUEST_PTR(T) for their pointer fields, which is T* when
 // compiled for the guest (i386) and a 32-bit integer everywhere else, so the

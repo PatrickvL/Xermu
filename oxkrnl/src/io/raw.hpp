@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/raw/raw.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/raw/raw.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 
 #pragma once
 

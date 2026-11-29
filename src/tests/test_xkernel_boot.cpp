@@ -1,4 +1,4 @@
-// test_xkernel_boot.cpp — boot the open Xbox kernel (kernel/, doc/KERNEL.md)
+// test_xkernel_boot.cpp — boot the open Xbox kernel (oxkrnl/, doc/KERNEL.md)
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --selftest] [--steps N]
@@ -13,7 +13,7 @@
 // timers, DPCs, APCs, exceptions) and passes when all of them do.
 
 #include "xbox/xkernel_boot.hpp"
-#include "../../kernel/include/xboxkrnl/xbe.h"
+#include "../../oxkrnl/include/xboxkrnl/xbe.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

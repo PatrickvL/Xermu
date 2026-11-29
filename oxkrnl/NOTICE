@@ -1,4 +1,4 @@
-Open Xbox kernel (kernel/)
+Open Xbox kernel (oxkrnl/)
 ==========================
 
 Copyright (C) Xermu contributors.  Files written for this kernel are
@@ -101,4 +101,4 @@ are BSD-2-Clause or LGPL-2.0-or-later) or from Cxbx-Reloaded
 (GPL-2.0-or-later; parts of it derive from ReactOS, GPL-2.0-or-later) are
 added below as they come, as:
 
-    <path in kernel/>  <- <project> <path> @ <commit>, <SPDX licence>
+    <path in oxkrnl/>  <- <project> <path> @ <commit>, <SPDX licence>

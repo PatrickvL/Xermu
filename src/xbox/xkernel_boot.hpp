@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // xkernel_boot.hpp — boot a guest kernel through the loader hand-off of the
-// open Xbox kernel (kernel/, doc/KERNEL.md).
+// open Xbox kernel (oxkrnl/, doc/KERNEL.md).
 //
 // What a real boot's 2BL leaves behind, plus the launch XBE preloaded:
 //   - the kernel PE at its link address (0x80010000 = physical 0x10000);
@@ -15,7 +15,7 @@
 
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/pe_loader.hpp"
-#include "../../kernel/include/xboxkrnl/bootinfo.h"
+#include "../../oxkrnl/include/xboxkrnl/bootinfo.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

@@ -26,7 +26,7 @@ jobs:
 
       - name: Install build tools (Linux)
         if: runner.os == 'Linux'
-        # clang and lld build the guest kernel (kernel/) for the xkernel_boot test.
+        # clang and lld build the guest kernel (oxkrnl/) for the xkernel_boot test.
         run: (sudo apt-get update || true) && sudo apt-get install -y ninja-build nasm clang lld llvm
 
       - name: Install NASM (Windows)
@@ -64,7 +64,7 @@ jobs:
           XERMU_DEVICE_THREADS: 0
         run: ctest -C ${{ matrix.config }} --output-on-failure --timeout 120 -LE known-failure
 
-  # The guest kernel (kernel/) on its own: clang + lld-link, no MSVC.
+  # The guest kernel (oxkrnl/) on its own: clang + lld-link, no MSVC.
   kernel:
     name: Kernel (clang, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -85,10 +85,10 @@ jobs:
         run: choco install ninja -y --no-progress
 
       - name: Configure
-        run: cmake -S kernel -B build-kernel -G Ninja
+        run: cmake -S oxkrnl -B build-oxkrnl -G Ninja
 
       - name: Build
-        run: cmake --build build-kernel
+        run: cmake --build build-oxkrnl
 
   # Windows code paths the MSVC job cannot reach: a MinGW build (zig) run
   # under Wine, whose VirtualAlloc2 lacks placeholders, so the fastmem

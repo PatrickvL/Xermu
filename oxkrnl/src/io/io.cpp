@@ -18,7 +18,7 @@
 * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
 */
 
-// Ported from nboxkrnl src/io/io.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see kernel/NOTICE.
+// Ported from nboxkrnl src/io/io.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 // Adapted: the host-hypercall drivers become real ones (HddInitDriver, below);
 // IoInitSystem no longer re-reads the EEPROM (the kernel does that at boot);
 // IoDeleteSymbolicLink is this kernel's own; KeInitializeApc takes our KTHREAD
