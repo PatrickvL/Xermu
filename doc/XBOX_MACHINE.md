@@ -1039,8 +1039,11 @@ enable/disable, PCI vendor/device/BAR readback.
 
 `src/xbox/net_nat.hpp` is the backend (`XboxOptions::network`): a user-mode
 NAT with the guest at 10.0.2.15 (DHCP), the gateway 10.0.2.2 (the host's
-127.0.0.1) and DNS at 10.0.2.3 (answered from the host resolver), and a host
-UDP socket per guest source port.  No TCP yet; LAN broadcasts stay inside.
+127.0.0.1) and DNS at 10.0.2.3 (answered from the host resolver), a host
+UDP socket per guest source port, and TCP connections the guest opens made
+from the host (non-blocking connect; the bytes relayed in order within the
+guest's window, retransmitted toward it).  No ICMP or inbound connections;
+LAN broadcasts stay inside.
 
 The EEPROM (`src/xbox/eeprom.hpp`) can be the user's own dump: its serial,
 MAC, online key, video standard and user settings back

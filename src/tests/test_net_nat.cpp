@@ -2,7 +2,9 @@
 // with the host's loopback only (no traffic leaves the machine): ARP for the
 // gateway, the DHCP exchange, a DNS lookup of "localhost" through the host
 // resolver, a UDP round trip to a socket on 127.0.0.1 through the gateway
-// address, and LAN broadcasts staying inside.
+// address, LAN broadcasts staying inside, and TCP: a connection to a
+// listener on 127.0.0.1 (handshake, data both ways within the guest's
+// window, retransmission, the close) and a refused one.
 #include "xbox/net_nat.hpp"
 
 #include <chrono>
@@ -207,6 +209,156 @@ static void test_udp(UserNat& nat) {
 #endif
 }
 
+
+// ----- TCP -----
+static std::vector<uint8_t> tcp_frame(uint16_t sport, uint16_t dport, uint32_t seq, uint32_t ack, uint8_t flags,
+                                      uint16_t window, const uint8_t* data = nullptr, size_t n = 0, bool mss = false) {
+    size_t hdr = TCP_HDR + (mss ? 4 : 0);
+    std::vector<uint8_t> t(hdr + n, 0);
+    put16(t.data(), sport); put16(t.data() + 2, dport);
+    put32(t.data() + 4, seq); put32(t.data() + 8, ack);
+    t[12] = uint8_t((hdr / 4) << 4); t[13] = flags; put16(t.data() + 14, window);
+    if (mss) { t[20] = 2; t[21] = 4; put16(t.data() + 22, 1460); }
+    if (n) memcpy(t.data() + hdr, data, n);
+    uint8_t pseudo[12];
+    put32(pseudo, UserNat::GUEST); put32(pseudo + 4, UserNat::GATEWAY);
+    pseudo[8] = 0; pseudo[9] = IP_TCP; put16(pseudo + 10, uint16_t(t.size()));
+    put16(t.data() + 16, fold(sum16(t.data(), t.size(), sum16(pseudo, 12))));
+    std::vector<uint8_t> f(ETH_HDR + IP_HDR + t.size());
+    memcpy(f.data(), UserNat::GATEWAY_MAC, 6);
+    memcpy(f.data() + 6, GUEST_MAC, 6);
+    put16(f.data() + 12, ETH_IPV4);
+    uint8_t* ip = f.data() + ETH_HDR;
+    ip[0] = 0x45; put16(ip + 2, uint16_t(IP_HDR + t.size())); ip[8] = 64; ip[9] = IP_TCP;
+    put32(ip + 12, UserNat::GUEST); put32(ip + 16, UserNat::GATEWAY);
+    put16(ip + 10, fold(sum16(ip, IP_HDR)));
+    memcpy(ip + IP_HDR, t.data(), t.size());
+    return f;
+}
+
+struct Seg { bool ok = false; uint8_t flags = 0; uint32_t seq = 0, ack = 0; std::vector<uint8_t> data; };
+
+// The next frame, as a TCP segment to the guest with valid checksums.
+static Seg next_seg() {
+    Seg sg;
+    std::vector<uint8_t> f = next_frame();
+    if (f.size() < ETH_HDR + IP_HDR + TCP_HDR) return sg;
+    const uint8_t* ip = f.data() + ETH_HDR;
+    if (ip[9] != IP_TCP || fold(sum16(ip, IP_HDR)) != 0) return sg;
+    const uint8_t* t = ip + IP_HDR;
+    size_t tl = get16(ip + 2) - IP_HDR;
+    uint8_t pseudo[12];
+    memcpy(pseudo, ip + 12, 8); pseudo[8] = 0; pseudo[9] = IP_TCP; put16(pseudo + 10, uint16_t(tl));
+    CHECK(fold(sum16(t, tl, sum16(pseudo, 12))) == 0);
+    size_t off = size_t(t[12] >> 4) * 4;
+    sg.ok = true; sg.flags = t[13]; sg.seq = get32(t + 4); sg.ack = get32(t + 8);
+    sg.data.assign(t + off, t + tl);
+    return sg;
+}
+
+#ifdef _WIN32
+using test_sock = SOCKET;
+static void close_test(test_sock s) { closesocket(s); }
+#else
+using test_sock = int;
+static void close_test(test_sock s) { close(s); }
+#endif
+
+static void test_tcp(UserNat& nat) {
+    printf("TCP through the gateway\n");
+    test_sock ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    sockaddr_in addr = {};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(0x7F000001u);
+    CHECK(bind(ls, reinterpret_cast<sockaddr*>(&addr), sizeof addr) == 0);
+    CHECK(listen(ls, 1) == 0);
+    socklen_t al = sizeof addr;
+    getsockname(ls, reinterpret_cast<sockaddr*>(&addr), &al);
+    const uint16_t port = ntohs(addr.sin_port), gport = 40000;
+
+    // Handshake.
+    uint32_t gseq = 1000;
+    auto f = tcp_frame(gport, port, gseq, 0, TCP_SYN, 1000, nullptr, 0, true);   // a small window
+    nat.send(f.data(), f.size());
+    Seg sa = next_seg();
+    CHECK(sa.ok && sa.flags == (TCP_SYN | TCP_ACK) && sa.ack == gseq + 1);
+    uint32_t hseq = sa.seq + 1;
+    ++gseq;
+    f = tcp_frame(gport, port, gseq, hseq, TCP_ACK, 1000);
+    nat.send(f.data(), f.size());
+    test_sock hs = accept(ls, nullptr, nullptr);
+    CHECK(nat.stat_tcp_connects == 1);
+
+    // Guest to host.
+    const char req[] = "GET /news HTTP/1.0\r\n\r\n";
+    f = tcp_frame(gport, port, gseq, hseq, TCP_ACK | TCP_PSH, 1000, reinterpret_cast<const uint8_t*>(req), sizeof req - 1);
+    nat.send(f.data(), f.size());
+    Seg a = next_seg();
+    CHECK(a.ok && (a.flags & TCP_ACK) && a.ack == gseq + sizeof req - 1);
+    gseq += uint32_t(sizeof req - 1);
+    char got[64] = {};
+    int n = int(recv(hs, got, sizeof got, 0));
+    CHECK(n == int(sizeof req - 1) && memcmp(got, req, sizeof req - 1) == 0);
+
+    // Host to guest: 3000 bytes in MSS-sized segments, 1000 bytes of window
+    // at a time; the first segment is ignored once, to see it come again.
+    std::vector<uint8_t> body(3000);
+    for (size_t i = 0; i < body.size(); ++i) body[i] = uint8_t(i * 7);
+    CHECK(send(hs, reinterpret_cast<const char*>(body.data()), int(body.size()), 0) == int(body.size()));
+    std::vector<uint8_t> rx;
+    bool dropped_once = false;
+    while (rx.size() < body.size()) {
+        Seg d = next_seg();
+        if (!d.ok) { CHECK(false); break; }
+        CHECK(d.data.size() <= 1000);                       // within the window
+        if (!dropped_once) { dropped_once = true; continue; }   // "lost": wait for it again
+        CHECK(d.seq == hseq);
+        rx.insert(rx.end(), d.data.begin(), d.data.end());
+        hseq += uint32_t(d.data.size());
+        f = tcp_frame(gport, port, gseq, hseq, TCP_ACK, 1000);
+        nat.send(f.data(), f.size());
+    }
+    CHECK(rx == body);
+    CHECK(nat.stat_tcp_retransmits >= 1);
+
+    // The host closes: FIN after the data; the guest closes too.
+#ifdef _WIN32
+    shutdown(hs, SD_SEND);
+#else
+    shutdown(hs, SHUT_WR);
+#endif
+    Seg fin = next_seg();
+    CHECK(fin.ok && (fin.flags & TCP_FIN) && fin.seq == hseq);
+    hseq += 1;
+    f = tcp_frame(gport, port, gseq, hseq, TCP_ACK | TCP_FIN, 1000);
+    nat.send(f.data(), f.size());
+    Seg last = next_seg();
+    CHECK(last.ok && (last.flags & TCP_ACK) && last.ack == gseq + 1);
+    CHECK(recv(hs, got, sizeof got, 0) == 0);              // the guest's FIN reached the host
+    close_test(hs);
+    close_test(ls);
+
+    // The connection is gone: a stray segment gets a RST.
+    f = tcp_frame(gport, port, gseq + 1, hseq, TCP_ACK, 1000);
+    nat.send(f.data(), f.size());
+    Seg rst = next_seg();
+    CHECK(rst.ok && (rst.flags & TCP_RST) && rst.seq == hseq);
+
+    printf("TCP connection refused\n");
+    test_sock tmp = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);   // a port nobody listens on
+    sockaddr_in a2 = {};
+    a2.sin_family = AF_INET;
+    a2.sin_addr.s_addr = htonl(0x7F000001u);
+    bind(tmp, reinterpret_cast<sockaddr*>(&a2), sizeof a2);
+    socklen_t l2 = sizeof a2;
+    getsockname(tmp, reinterpret_cast<sockaddr*>(&a2), &l2);
+    close_test(tmp);
+    f = tcp_frame(40001, ntohs(a2.sin_port), 5000, 0, TCP_SYN, 8192, nullptr, 0, true);
+    nat.send(f.data(), f.size());
+    Seg refused = next_seg();
+    CHECK(refused.ok && refused.flags == (TCP_RST | TCP_ACK) && refused.ack == 5001);
+}
+
 int main() {
     UserNat nat;
     nat.deliver = [](const uint8_t* f, size_t n) {
@@ -218,6 +370,7 @@ int main() {
     test_dhcp(nat);
     test_dns(nat);
     test_udp(nat);
+    test_tcp(nat);
     nat.stop();
     {
         std::lock_guard<std::mutex> g(got_lock);

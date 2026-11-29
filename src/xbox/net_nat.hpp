@@ -14,7 +14,12 @@
 //   destination (the gateway's address to 127.0.0.1) and replies come back
 //   from wherever they were sent from.  Xbox Live (and so Insignia) runs
 //   over UDP: Kerberos on port 88, the security gateway on 3074.
-// - Not yet: TCP, ICMP.  LAN broadcasts (system link) stay inside.
+// - TCP: connections the guest opens are made from the host (a SYN starts
+//   a non-blocking connect; its outcome is the SYN-ACK or a RST), and the
+//   bytes are relayed in order both ways, within the guest's window, with
+//   retransmission toward the guest (its receive queue can drop frames).
+// - Not yet: ICMP, connections into the guest.  LAN broadcasts (system
+//   link) stay inside.
 //
 // send() runs on the emulation thread; a poll thread services the host
 // sockets and hands frames to `deliver` (NvNetState::deliver).
@@ -51,6 +56,7 @@
 #  include <poll.h>
 #  include <sys/socket.h>
 #  include <unistd.h>
+#  include <cerrno>
 #endif
 
 namespace xbox {
@@ -73,7 +79,9 @@ inline uint16_t fold(uint32_t sum) {
 }
 
 constexpr uint16_t ETH_IPV4 = 0x0800, ETH_ARP = 0x0806;
-constexpr uint8_t  IP_UDP = 17;
+constexpr uint8_t  IP_UDP = 17, IP_TCP = 6;
+constexpr uint8_t  TCP_FIN = 0x01, TCP_SYN = 0x02, TCP_RST = 0x04, TCP_PSH = 0x08, TCP_ACK = 0x10;
+constexpr size_t   TCP_HDR = 20;
 constexpr size_t   ETH_HDR = 14, IP_HDR = 20, UDP_HDR = 8;
 }
 
@@ -113,6 +121,8 @@ struct UserNat : NetBackend {
         std::lock_guard<std::mutex> g(lock);
         for (auto& [port, m] : udp) close_socket(m.sock);
         udp.clear();
+        for (auto& [key, c] : tcp) close_socket(c.sock);
+        tcp.clear();
 #ifdef _WIN32
         if (wsa_started) WSACleanup();
         wsa_started = false;
@@ -134,6 +144,7 @@ struct UserNat : NetBackend {
 
     // Statistics (for logs and tests).
     std::atomic<uint32_t> stat_dhcp_acks{0}, stat_dns_queries{0}, stat_udp_out{0}, stat_udp_in{0};
+    std::atomic<uint32_t> stat_tcp_connects{0}, stat_tcp_retransmits{0};
 
 private:
 #ifdef _WIN32
@@ -228,6 +239,12 @@ private:
         if (ihl < IP_HDR || total > n || total < ihl) return;
         if (get16(ip + 6) & 0x3FFF) return;                     // fragments: not handled
         uint32_t src = get32(ip + 12), dst = get32(ip + 16);
+        if (ip[9] == IP_TCP) {
+            if ((dst & MASK) == NET && dst != GATEWAY) return;       // nobody else on this LAN
+            if (dst == 0xFFFFFFFFu || (dst & ~MASK) == ~MASK) return;
+            tcp_in(src, dst, ip + ihl, total - ihl);
+            return;
+        }
         if (ip[9] != IP_UDP || total < ihl + UDP_HDR) return;
         const uint8_t* u = ip + ihl;
         uint16_t sport = get16(u), dport = get16(u + 2), ulen = get16(u + 4);
@@ -360,10 +377,271 @@ private:
         ++stat_udp_out;
     }
 
+
+    // ----- TCP NAT -----
+    struct TcpConn {
+        enum State { CONNECTING, ESTABLISHED } state = CONNECTING;
+        sock_t   sock = BAD_SOCK;
+        uint32_t remote = 0;                 // the guest's destination
+        uint16_t remote_port = 0, guest_port = 0;
+        uint32_t rcv_nxt = 0;                // next byte expected from the guest
+        uint32_t snd_una = 0, snd_nxt = 0;   // toward the guest: oldest unacknowledged, next new
+        uint32_t guest_window = 0;
+        uint16_t mss = 536;                  // the guest's (from its SYN), at most 1460
+        std::vector<uint8_t> to_guest;       // host bytes from snd_una on
+        std::vector<uint8_t> to_host;        // guest bytes the host socket has not taken
+        bool guest_fin = false;              // the guest is done sending
+        bool host_eof = false;               // the host is done sending
+        bool fin_sent = false;               // our FIN occupies the sequence number before snd_nxt
+        bool host_shut = false;              // shutdown(SHUT_WR) done
+        std::chrono::steady_clock::time_point last_send, last_activity;
+    };
+    static constexpr size_t TCP_BUFFER = 256 * 1024;   // per direction
+    static constexpr int    TCP_RTO_MS = 300;
+    static constexpr int    TCP_IDLE_SECONDS = 600;
+    std::map<uint64_t, TcpConn> tcp;                   // under `lock`
+    uint32_t tcp_iss = 0x1000;
+
+    static uint64_t tcp_key(uint16_t guest_port, uint32_t remote, uint16_t remote_port) {
+        return uint64_t(guest_port) << 48 | uint64_t(remote_port) << 32 | remote;
+    }
+    static bool seq_lt(uint32_t a, uint32_t b) { return int32_t(a - b) < 0; }
+    static bool seq_le(uint32_t a, uint32_t b) { return int32_t(a - b) <= 0; }
+
+    static void set_nonblocking(sock_t s) {
+#ifdef _WIN32
+        u_long nb = 1;
+        ioctlsocket(s, FIONBIO, &nb);
+#else
+        fcntl(s, F_SETFL, fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
+    }
+    static bool would_block() {
+#ifdef _WIN32
+        int e = WSAGetLastError();
+        return e == WSAEWOULDBLOCK || e == WSAEINPROGRESS;
+#else
+        return errno == EWOULDBLOCK || errno == EAGAIN || errno == EINPROGRESS;
+#endif
+    }
+
+    void emit_tcp(const TcpConn& c, uint8_t flags, uint32_t seq, const uint8_t* data, size_t len) {
+        using namespace netpkt;
+        bool syn = flags & TCP_SYN;
+        size_t hdr = TCP_HDR + (syn ? 4 : 0);
+        std::vector<uint8_t> t(hdr + len, 0);
+        put16(t.data(), c.remote_port);
+        put16(t.data() + 2, c.guest_port);
+        put32(t.data() + 4, seq);
+        put32(t.data() + 8, (flags & TCP_ACK) ? c.rcv_nxt : 0);
+        t[12] = uint8_t((hdr / 4) << 4);
+        t[13] = flags;
+        size_t pending = c.to_host.size();
+        put16(t.data() + 14, uint16_t(pending >= 65535 ? 0 : 65535 - pending));   // our window
+        if (syn) { t[20] = 2; t[21] = 4; put16(t.data() + 22, 1460); }            // MSS option
+        if (len) memcpy(t.data() + hdr, data, len);
+        uint32_t src = c.remote == GATEWAY ? GATEWAY : c.remote;
+        uint8_t pseudo[12];
+        put32(pseudo, src); put32(pseudo + 4, GUEST);
+        pseudo[8] = 0; pseudo[9] = IP_TCP; put16(pseudo + 10, uint16_t(t.size()));
+        put16(t.data() + 16, fold(sum16(t.data(), t.size(), sum16(pseudo, 12))));
+        emit_ipv4(src, GUEST, IP_TCP, t.data(), t.size());
+    }
+    // A RST for a segment without a connection (RFC 793).
+    void emit_rst(uint32_t remote, uint16_t remote_port, uint16_t guest_port, uint32_t seq, uint32_t ack, bool ack_valid) {
+        TcpConn c;
+        c.remote = remote; c.remote_port = remote_port; c.guest_port = guest_port;
+        c.rcv_nxt = ack;
+        c.to_host.resize(65535);                       // window 0
+        emit_tcp(c, ack_valid ? uint8_t(netpkt::TCP_RST | netpkt::TCP_ACK) : netpkt::TCP_RST, seq, nullptr, 0);
+    }
+
+    void tcp_in(uint32_t /*src*/, uint32_t dst, const uint8_t* t, size_t n) {
+        using namespace netpkt;
+        if (n < TCP_HDR) return;
+        size_t off = size_t(t[12] >> 4) * 4;
+        if (off < TCP_HDR || off > n) return;
+        uint16_t sport = get16(t), dport = get16(t + 2);
+        uint32_t seq = get32(t + 4), ack = get32(t + 8);
+        uint8_t flags = t[13];
+        uint32_t window = get16(t + 14);
+        const uint8_t* data = t + off;
+        size_t len = n - off;
+        uint16_t mss = 536;
+        for (size_t i = TCP_HDR; i + 1 < off;) {                 // options: MSS only
+            if (t[i] == 0) break;
+            if (t[i] == 1) { ++i; continue; }
+            if (t[i + 1] < 2 || i + t[i + 1] > off) break;
+            if (t[i] == 2 && t[i + 1] == 4) mss = get16(t + i + 2);
+            i += t[i + 1];
+        }
+
+        std::lock_guard<std::mutex> g(lock);
+        uint64_t key = tcp_key(sport, dst, dport);
+        auto it = tcp.find(key);
+        auto now = std::chrono::steady_clock::now();
+
+        if ((flags & TCP_SYN) && !(flags & TCP_ACK)) {
+            if (it != tcp.end()) {
+                // A retransmitted SYN: the SYN-ACK was lost (or is pending).
+                if (it->second.state == TcpConn::ESTABLISHED && it->second.snd_una == it->second.snd_nxt &&
+                    it->second.to_guest.empty())
+                    emit_tcp(it->second, TCP_SYN | TCP_ACK, it->second.snd_una - 1, nullptr, 0);
+                return;
+            }
+            sock_t s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            if (s == BAD_SOCK) { emit_rst(dst, dport, sport, 0, seq + 1, true); return; }
+            set_nonblocking(s);
+            sockaddr_in to = {};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(dport);
+            to.sin_addr.s_addr = htonl(dst == GATEWAY ? 0x7F000001u : dst);
+            if (connect(s, reinterpret_cast<sockaddr*>(&to), sizeof to) != 0 && !would_block()) {
+                close_socket(s);
+                emit_rst(dst, dport, sport, 0, seq + 1, true);
+                return;
+            }
+            TcpConn c;
+            c.sock = s;
+            c.remote = dst; c.remote_port = dport; c.guest_port = sport;
+            c.rcv_nxt = seq + 1;
+            tcp_iss += 0x10000;
+            c.snd_una = c.snd_nxt = tcp_iss + 1;                 // the SYN-ACK takes tcp_iss
+            c.guest_window = window;
+            c.mss = uint16_t(std::min<uint32_t>(std::max<uint32_t>(mss, 64), 1460));
+            c.last_activity = c.last_send = now;
+            tcp.emplace(key, std::move(c));
+            ++stat_tcp_connects;
+            return;                                              // the SYN-ACK waits for the connect
+        }
+
+        if (it == tcp.end()) {
+            if (!(flags & TCP_RST))
+                emit_rst(dst, dport, sport, (flags & TCP_ACK) ? ack : 0, seq + uint32_t(len) + ((flags & TCP_FIN) ? 1 : 0),
+                         !(flags & TCP_ACK));
+            return;
+        }
+        TcpConn& c = it->second;
+        c.last_activity = now;
+        if (flags & TCP_RST) { close_socket(c.sock); tcp.erase(it); return; }
+        if (c.state == TcpConn::CONNECTING) return;              // nothing to acknowledge yet
+
+        if (flags & TCP_ACK) {
+            if (seq_lt(c.snd_una, ack) && seq_le(ack, c.snd_nxt)) {
+                uint32_t acked = ack - c.snd_una;
+                size_t data_acked = std::min<size_t>(acked, c.to_guest.size());
+                c.to_guest.erase(c.to_guest.begin(), c.to_guest.begin() + ptrdiff_t(data_acked));
+                c.snd_una = ack;
+            }
+            c.guest_window = window;
+        }
+        bool ack_now = false;
+        if (len) {
+            if (seq == c.rcv_nxt && c.to_host.size() + len <= TCP_BUFFER) {
+                c.to_host.insert(c.to_host.end(), data, data + len);
+                c.rcv_nxt += uint32_t(len);
+            }
+            ack_now = true;                                      // in order or not: (re)acknowledge
+        }
+        if ((flags & TCP_FIN) && seq + uint32_t(len) == c.rcv_nxt && !c.guest_fin) {
+            c.rcv_nxt += 1;
+            c.guest_fin = true;
+            ack_now = true;
+        }
+        flush_to_host(c);
+        if (ack_now) emit_tcp(c, TCP_ACK, c.snd_nxt, nullptr, 0);
+        push_to_guest(c, now);
+        if (tcp_done(c)) { close_socket(c.sock); tcp.erase(it); }
+    }
+
+    void flush_to_host(TcpConn& c) {
+        while (!c.to_host.empty()) {
+            int sent = int(::send(c.sock, reinterpret_cast<const char*>(c.to_host.data()), int(c.to_host.size()), 0));
+            if (sent <= 0) break;
+            c.to_host.erase(c.to_host.begin(), c.to_host.begin() + sent);
+        }
+        if (c.guest_fin && c.to_host.empty() && !c.host_shut) {
+#ifdef _WIN32
+            shutdown(c.sock, SD_SEND);
+#else
+            shutdown(c.sock, SHUT_WR);
+#endif
+            c.host_shut = true;
+        }
+    }
+
+    // Send what the guest's window allows; FIN once the host's data is all out.
+    void push_to_guest(TcpConn& c, std::chrono::steady_clock::time_point now) {
+        using namespace netpkt;
+        if (c.state != TcpConn::ESTABLISHED) return;
+        for (;;) {
+            size_t sent = size_t(c.snd_nxt - c.snd_una) - (c.fin_sent ? 1 : 0);
+            if (sent >= c.to_guest.size()) break;
+            size_t in_flight = sent;
+            if (in_flight >= c.guest_window) break;
+            size_t chunk = std::min({c.to_guest.size() - sent, size_t(c.mss), size_t(c.guest_window) - in_flight});
+            emit_tcp(c, TCP_ACK | TCP_PSH, c.snd_nxt, c.to_guest.data() + sent, chunk);
+            c.snd_nxt += uint32_t(chunk);
+            c.last_send = now;
+        }
+        size_t sent = size_t(c.snd_nxt - c.snd_una) - (c.fin_sent ? 1 : 0);
+        if (c.host_eof && !c.fin_sent && sent == c.to_guest.size()) {
+            emit_tcp(c, TCP_FIN | TCP_ACK, c.snd_nxt, nullptr, 0);
+            c.snd_nxt += 1;
+            c.fin_sent = true;
+            c.last_send = now;
+        }
+    }
+
+    // Both sides finished and everything acknowledged.
+    static bool tcp_done(const TcpConn& c) {
+        return c.guest_fin && c.fin_sent && c.snd_una == c.snd_nxt && c.to_host.empty();
+    }
+
+    // Poll-thread work for one connection after poll(); false: drop it.
+    bool tcp_service(TcpConn& c, short revents, std::vector<uint8_t>& buf, std::chrono::steady_clock::time_point now) {
+        using namespace netpkt;
+        if (c.state == TcpConn::CONNECTING) {
+            if (!(revents & (POLLOUT | POLLERR | POLLHUP))) return true;
+            int err = 0;
+            socklen_t el = sizeof err;
+            getsockopt(c.sock, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &el);
+            if (err || (revents & (POLLERR | POLLHUP))) {
+                emit_rst(c.remote, c.remote_port, c.guest_port, 0, c.rcv_nxt, true);
+                return false;
+            }
+            c.state = TcpConn::ESTABLISHED;
+            emit_tcp(c, TCP_SYN | TCP_ACK, c.snd_una - 1, nullptr, 0);
+            c.last_send = now;
+            return true;
+        }
+        if ((revents & (POLLIN | POLLHUP | POLLERR)) && !c.host_eof) {
+            while (c.to_guest.size() < TCP_BUFFER) {
+                int got = int(recv(c.sock, reinterpret_cast<char*>(buf.data()),
+                                   int(std::min(buf.size(), TCP_BUFFER - c.to_guest.size())), 0));
+                if (got > 0) { c.to_guest.insert(c.to_guest.end(), buf.data(), buf.data() + got); continue; }
+                if (got == 0 || !would_block()) c.host_eof = true;   // closed (or failed): FIN after the data
+                break;
+            }
+            c.last_activity = now;
+        }
+        if (revents & POLLOUT) flush_to_host(c);
+        // Retransmission: back to the oldest unacknowledged byte.
+        if (c.snd_una != c.snd_nxt && now - c.last_send > std::chrono::milliseconds(TCP_RTO_MS)) {
+            c.snd_nxt = c.snd_una;
+            c.fin_sent = false;
+            ++stat_tcp_retransmits;
+        }
+        push_to_guest(c, now);
+        if (tcp_done(c)) return false;
+        return now - c.last_activity < std::chrono::seconds(TCP_IDLE_SECONDS);
+    }
+
     void poll_loop() {
         std::vector<uint8_t> buf(65536);
+        struct Watch { bool is_tcp; uint64_t key; sock_t sock; short events; };
         while (running) {
-            std::vector<std::pair<uint16_t, sock_t>> socks;
+            std::vector<Watch> w;
             {
                 std::lock_guard<std::mutex> g(lock);
                 auto now = std::chrono::steady_clock::now();
@@ -372,35 +650,56 @@ private:
                         close_socket(it->second.sock);
                         it = udp.erase(it);
                     } else {
-                        socks.emplace_back(it->first, it->second.sock);
+                        w.push_back({false, it->first, it->second.sock, POLLIN});
                         ++it;
                     }
                 }
+                for (auto& [key, c] : tcp) {
+                    short ev = 0;
+                    if (c.state == TcpConn::CONNECTING || !c.to_host.empty()) ev |= POLLOUT;
+                    if (c.state == TcpConn::ESTABLISHED && !c.host_eof && c.to_guest.size() < TCP_BUFFER) ev |= POLLIN;
+                    w.push_back({true, key, c.sock, ev});
+                }
             }
-            if (socks.empty()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
+            if (w.empty()) { std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue; }
 #ifdef _WIN32
-            std::vector<WSAPOLLFD> pfd(socks.size());
-            for (size_t i = 0; i < socks.size(); ++i) pfd[i] = { socks[i].second, POLLRDNORM, 0 };
-            int r = WSAPoll(pfd.data(), ULONG(pfd.size()), 10);
+            std::vector<WSAPOLLFD> pfd(w.size());
+            for (size_t i = 0; i < w.size(); ++i) {
+                short ev = 0;
+                if (w[i].events & POLLIN) ev |= POLLRDNORM;
+                if (w[i].events & POLLOUT) ev |= POLLWRNORM;
+                pfd[i] = { w[i].sock, ev, 0 };
+            }
+            WSAPoll(pfd.data(), ULONG(pfd.size()), 10);
 #else
-            std::vector<pollfd> pfd(socks.size());
-            for (size_t i = 0; i < socks.size(); ++i) pfd[i] = { socks[i].second, POLLIN, 0 };
-            int r = ::poll(pfd.data(), nfds_t(pfd.size()), 10);
+            std::vector<pollfd> pfd(w.size());
+            for (size_t i = 0; i < w.size(); ++i) pfd[i] = { w[i].sock, w[i].events, 0 };
+            ::poll(pfd.data(), nfds_t(pfd.size()), 10);
 #endif
-            if (r <= 0) continue;
-            for (size_t i = 0; i < socks.size(); ++i) {
-                if (!(pfd[i].revents & POLLIN)) continue;
+            auto now = std::chrono::steady_clock::now();
+            for (size_t i = 0; i < w.size(); ++i) {
+                short rev = pfd[i].revents;
+                if (w[i].is_tcp) {
+                    std::lock_guard<std::mutex> g(lock);         // timers run even without events
+                    auto it = tcp.find(w[i].key);
+                    if (it != tcp.end() && it->second.sock == w[i].sock && !tcp_service(it->second, rev, buf, now)) {
+                        close_socket(it->second.sock);
+                        tcp.erase(it);
+                    }
+                    continue;
+                }
+                if (!(rev & POLLIN)) continue;
                 for (;;) {
                     sockaddr_in from = {};
                     socklen_t fl = sizeof from;
-                    int got = int(recvfrom(socks[i].second, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0,
+                    int got = int(recvfrom(w[i].sock, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0,
                                            reinterpret_cast<sockaddr*>(&from), &fl));
                     if (got < 0) break;
                     uint32_t src = ntohl(from.sin_addr.s_addr);
                     if (src == 0x7F000001u) src = GATEWAY;      // the host is the gateway
                     size_t max_payload = nvnet::MAX_FRAME - netpkt::ETH_HDR - netpkt::IP_HDR - netpkt::UDP_HDR;
                     if (size_t(got) > max_payload) continue;     // would need IP fragments
-                    emit_udp(src, ntohs(from.sin_port), GUEST, socks[i].first, buf.data(), size_t(got));
+                    emit_udp(src, ntohs(from.sin_port), GUEST, uint16_t(w[i].key), buf.data(), size_t(got));
                     ++stat_udp_in;
                 }
             }

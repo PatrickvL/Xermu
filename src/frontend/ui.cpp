@@ -163,7 +163,7 @@ void tab_general(UiState& ui) {
     ImGui::EndDisabled();
     help_marker(ui.network_env ? "Set by XERMU_NET in the environment."
                                : "Off: no network cable.  NAT: the console reaches the internet "
-                                 "through Xermu (DHCP, DNS from this computer, UDP), as behind a "
+                                 "through Xermu (DHCP, DNS from this computer, UDP and TCP), as behind a "
                                  "home router; system link to other consoles is not bridged.  "
                                  "Applies when a title starts.");
     auto path_field = [&](const char* label, const char* hint, std::string& value) {

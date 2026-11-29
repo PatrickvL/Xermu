@@ -171,9 +171,9 @@ The emulated Ethernet port has no cable by default. With **Settings (F2) →
 General → Network: NAT** (or `XERMU_NET=nat`), it is connected through a NAT
 inside Xermu, like a console behind a home router. The console gets
 10.0.2.15 by DHCP, looks names up through this computer's resolver, and
-reaches the internet over UDP. Xbox Live, and so
-[Insignia](https://insignia.live/), runs over UDP. TCP is not forwarded
-yet, and system link to other consoles is not bridged.
+reaches the internet over UDP and TCP (connections it opens). Xbox Live,
+and so [Insignia](https://insignia.live/), runs over UDP. Connections into
+the console and system link to other consoles are not supported.
 
 Online services identify a console by the serial number, MAC address and
 online key in its EEPROM. To use Insignia, import **your own console's**
