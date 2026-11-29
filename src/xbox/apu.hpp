@@ -342,6 +342,12 @@ struct ApuFrameJob {
     bool       ep = false;       // the EP DSP runs (every EP_FRAME_DIV frames)
     uint32_t   vpvaddr = 0;
     uint32_t   top[APU_VOICE_LISTS] = {};
+    // The voices as the frame sees them: voice memory copied when the frame
+    // starts, except voices the CPU has locked (VOICE_LOCK: in the middle of
+    // an update), which keep the copy of the frame before.  The frame job
+    // reads only this, never voice memory: no half-made update, and the
+    // same voice parameters threaded or not.
+    uint32_t   voice[APU_MAX_VOICES][32] = {};
     uint32_t   fifo_cur_in[APU_GP_FIFOS] = {};
     ApuGpDma   dma;
     uint32_t   ep_fifo_cur_in[APU_EP_FIFOS] = {};
@@ -765,9 +771,9 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case SET_VOICE_LFO_DELAY: apu_voice_set(apu, cur, apu_vp::vf::LFO_DELAY, ~0u, arg); break;
     case SET_VOICE_LFO_DEPTH: apu_voice_set(apu, cur, apu_vp::vf::LFO_DEPTH, ~0u, arg); break;
     case VOICE_LOCK:
-        // DirectSound brackets each voice update with a lock (xemu: the VP
-        // waits for locked voices).  Kept; the frame takes voice memory as
-        // the frame job reads it.
+        // DirectSound brackets each voice update with a lock.  A frame that
+        // starts while a voice is locked takes the voice as it was at the
+        // frame before (xemu holds the VP back until the unlock instead).
         if (cur < APU_MAX_VOICES) apu.voice_locked[cur] = arg & 1;
         break;
     case SET_VOICE_TAR_FCA:  apu_voice_set(apu, cur, pavs::TAR_FCA,      ~0u, arg); break;
@@ -1326,10 +1332,7 @@ struct ApuVoiceSource {
 // into apu.vp_mix.
 inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     using namespace apu_vp;
-    const uint32_t vpa = j.vpvaddr + v * pavs::VOICE_SIZE;
-    if (!apu.ram || vpa >= apu.ram_size || apu.ram_size - vpa < pavs::VOICE_SIZE) return;
-    uint32_t vr[pavs::VOICE_SIZE / 4];
-    memcpy(vr, apu.ram + vpa, sizeof(vr));
+    const uint32_t* vr = j.voice[v];          // (the frame's copy of the voice)
     auto f = [&](uint32_t off) { return vr[off / 4]; };
     const uint32_t state = f(vf::PAR_STATE);
     if (!(state & pavs::PAR_STATE_ACTIVE) || (state & pavs::PAR_STATE_PAUSED)) return;
@@ -1549,9 +1552,9 @@ inline void apu_frame_run(ApuState& apu) {
         for (uint32_t i = 0; v != pavs::NULL_HANDLE && i < APU_MAX_VOICES; ++i) {
             j.list_seen[l] = true;
             j.cvl[l] = v;
-            const uint32_t next = apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
+            const uint32_t next = v < APU_MAX_VOICES ? j.voice[v][pavs::TAR_PITCH_LINK / 4] & 0xFFFF : pavs::NULL_HANDLE;
             j.nvl[l] = next;
-            if (!(apu_voice_get_at(apu, j.vpvaddr, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE))
+            if (v < APU_MAX_VOICES && !(j.voice[v][pavs::PAR_STATE / 4] & pavs::PAR_STATE_ACTIVE))
                 j.idle[j.idle_count++] = (uint16_t)v;
             v = next;
         }
@@ -1564,7 +1567,7 @@ inline void apu_frame_run(ApuState& apu) {
         uint32_t v = j.top[l] & 0xFFFF;
         for (uint32_t i = 0; v != pavs::NULL_HANDLE && v < APU_MAX_VOICES && i < APU_MAX_VOICES; ++i) {
             apu_voice_process(apu, j, v);
-            v = apu_voice_get_at(apu, j.vpvaddr, v, pavs::TAR_PITCH_LINK) & 0xFFFF;
+            v = j.voice[v][pavs::TAR_PITCH_LINK / 4] & 0xFFFF;
         }
     }
     {
@@ -1693,6 +1696,12 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     j.scan = apu.idle_queue.empty();
     j.gp = apu_gp_running(apu);
     j.vpvaddr = apu.reg(papu::VPVADDR);
+    for (uint32_t v = 0; v < APU_MAX_VOICES; ++v) {            // the voices (see ApuFrameJob::voice)
+        if (apu.voice_locked[v]) continue;
+        const uint64_t pa = (uint64_t)j.vpvaddr + (uint64_t)v * pavs::VOICE_SIZE;
+        if (apu.ram && pa + pavs::VOICE_SIZE <= apu.ram_size) memcpy(j.voice[v], apu.ram + pa, pavs::VOICE_SIZE);
+        else memset(j.voice[v], 0, sizeof(j.voice[v]));
+    }
     j.vpssladdr = apu.reg(papu::VPSSLADDR);
     j.vpsgeaddr = apu.reg(papu::VPSGEADDR);
     j.vp = apu.vp_config;

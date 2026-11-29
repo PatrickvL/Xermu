@@ -30,7 +30,7 @@ that build the method arguments are:
   lFilterCutOffRange, lAmplitudeModulation}`.
 
   | Field | Multi LFO (`dwLFO` 0) | Pitch LFO (`dwLFO` 1) |
-  |---|---|---|
+  | --- | --- | --- |
   | CFG_MISC enable bit (set when `dwDelay != 0`) | 14 | 15 |
   | Delay in method `0x350` (voice word 0x50) | 14:0 | 30:16 |
   | Delta in `LFO_ENV` (`0x36C`, voice 0x6C) | 21:12 | 31:22 |
@@ -55,7 +55,7 @@ Zapper were traced for 200 s each (menus and early play). In all three:
 ## Guesses (`apu_vp::guess`)
 
 | Feature | Guess |
-|---|---|
+| --- | --- |
 | LFO waveform and rate | Triangle in [-1, 1] on a 16-bit phase advanced by `delta` each 32-sample frame (0.023 Hz per unit, up to 23 Hz), after `delay` frames from voice start. |
 | LFO and EF pitch/cutoff depth | `depth × 32` in the 4.12 log2 pitch/cutoff units at full swing. This is how the EF pitch scale is applied (xemu), and the EF cutoff scale is its counterpart in ENV1. |
 | LFO amplitude depth | gain × (1 + depth/128 × lfo), not below 0. |
@@ -75,8 +75,10 @@ Zapper were traced for 200 s each (menus and early play). In all three:
 5. Where the hardware keeps current volumes (voice words 0x28-0x30?) and at
    what rate they track the targets. Nothing is written to those words.
 6. Methods 0x2A0-0x2B0, and 0x104/0x10C (Halo).
-7. VOICE_LOCK. xemu holds the voice processor back while a voice is locked;
-   here the frame job reads voice memory as it finds it.
+7. VOICE_LOCK. A frame that starts while a voice is locked uses that voice
+   as it was at the frame before; xemu instead holds the voice processor back
+   until the unlock. Either way the VP never sees a half-made update. Which
+   of the two the hardware does is open.
 
 To test a guess against a title, trace it with `XERMU_APU_TRACE=1` and
 look for non-zero FCA/FCB, 0x350/0x370 and ENV1 31:24 writes. None of the

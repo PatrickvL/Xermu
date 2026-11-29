@@ -688,6 +688,31 @@ static void test_best_guesses() {
     }
 }
 
+// ---- VOICE_LOCK ----------------------------------------------------------------
+
+// A frame that starts while the CPU has a voice locked (in the middle of an
+// update) takes the voice as it was at the frame before; after the unlock,
+// the update.
+static void test_voice_lock() {
+    using namespace apu_vp;
+    VpRig r;
+    for (uint32_t k = 0; k < 64; ++k) { const int16_t s16 = 16384; memcpy(r.ram.data() + VpRig::kPages + k * 2, &s16, 2); }
+    r.voice(64, (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) | pavs::FMT_LOOP, 63, 0);
+    r.on(64);
+    apu_frame(*r.apu);
+    const float before = r.mix(0, 31);
+    r.m(nv1ba0::SET_CURRENT_VOICE, 64);
+    r.m(nv1ba0::VOICE_LOCK, 1);
+    r.m(nv1ba0::SET_VOICE_TAR_VOLA, 0xFFFFFFFFu);    // all volumes off ...
+    apu_frame(*r.apu);
+    const float locked = r.mix(0, 31);
+    r.m(nv1ba0::VOICE_LOCK, 0);                       // ... from the unlock on
+    apu_frame(*r.apu);
+    const float after = r.mix(0, 31);
+    CHECK(std::fabs(before - 0.5f) < 1e-4f && locked == before && after == 0.0f,
+          "VOICE_LOCK: %f, locked %f (the voice before the update), unlocked %f", before, locked, after);
+}
+
 // ---- VP output buffers ----------------------------------------------------------
 
 // The outbuf methods keep their state, and leave the voices' input buffer
@@ -804,6 +829,7 @@ int main() {
     test_hrtf();
     test_resampler();
     test_best_guesses();
+    test_voice_lock();
     test_outbuf();
     test_aci_dma();
     test_aci_inputs();
