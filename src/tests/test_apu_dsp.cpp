@@ -439,6 +439,32 @@ static void test_glue() {
     memcpy(&w, g_scratch + 0x4C, 4);
     CHECK(w == 0x444444, "dma write scratch[4C]=%08X", w);
 
+    // Interleaved, 16-bit, DSP -> scratch: 2 channels of 3 words each at
+    // X:$300 (channel-major) go out frame by frame (L R L R L R), the top
+    // 16 bits of each word; the same from P memory (word by word).
+    for (uint32_t src : {0x300u, mcpx_dsp::kDmaPBase + 0x300u}) {
+        for (uint32_t i = 0; i < 6; ++i) {
+            const uint32_t v = 0x10000u * (i + 1) + 0x12u * i;
+            if (src < mcpx_dsp::kDmaYBase) d->core.xmem[0x300 + i] = v;
+            else d->core.pmem[0x300 + i] = v;
+        }
+        const uint32_t idesc[7] = {mcpx_dsp::kNodeEol, 0x5E3 /* scratch, 16-bit, write, interleaved */,
+                                   (3u << 4) | 1u /* 3 blocks, 2 channels */, src, 0x80, 0, 0xFFFF};
+        for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = idesc[i];
+        memset(g_scratch + 0x80, 0, 12);
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
+        bool ok = true;
+        for (uint32_t b = 0; b < 3; ++b)
+            for (uint32_t ch = 0; ch < 2; ++ch) {
+                uint16_t h;
+                memcpy(&h, g_scratch + 0x80 + (b * 2 + ch) * 2, 2);
+                const uint32_t k = ch * 3 + b;
+                ok &= h == (uint16_t)((0x10000u * (k + 1) + 0x12u * k) >> 8);
+            }
+        CHECK(ok, "interleaved 16-bit DMA from %s", src < mcpx_dsp::kDmaYBase ? "X" : "P");
+    }
+
     // Bootstrap: a program in scratch at offset 0 runs from P:0.  It waits
     // for the start of a frame, acknowledges it, increments X:$10, goes idle,
     // and loops.

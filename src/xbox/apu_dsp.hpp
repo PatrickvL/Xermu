@@ -2179,12 +2179,28 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
             }
         };
 
+        // The DSP side all in X or Y RAM: the words directly (as mem_read
+        // and mem_write would take them), else word by word.
+        uint32_t* direct = nullptr;
+        if (mspace == dsp56k::kSpaceX && (uint64_t)maddr + words <= std::min<uint32_t>(c.xsize, dsp56k::Core::kMaxX))
+            direct = c.xmem + maddr;
+        else if (mspace == dsp56k::kSpaceY && (uint64_t)maddr + words <= std::min<uint32_t>(c.ysize, dsp56k::Core::kMaxY))
+            direct = c.ymem + maddr;
+        auto put = [&](uint32_t i, uint32_t v) {
+            if (item_size == 2) { const uint16_t h = (uint16_t)(v >> 8); memcpy(buf + i * 2, &h, 2); }
+            else memcpy(buf + i * 4, &v, 4);
+        };
         if (to_guest) {
-            for (uint32_t i = 0; i < words; ++i) {
-                const uint32_t src = interleave ? maddr + (i % channels) * blocks + i / channels : maddr + i;
-                const uint32_t v = dsp56k::mem_read(c, mspace, src);
-                if (item_size == 2) { const uint16_t h = (uint16_t)(v >> 8); memcpy(buf + i * 2, &h, 2); }
-                else memcpy(buf + i * 4, &v, 4);
+            if (direct && interleave) {
+                for (uint32_t b = 0, i = 0; b < blocks; ++b)
+                    for (uint32_t ch = 0; ch < channels; ++ch, ++i) put(i, direct[ch * blocks + b]);
+            } else if (direct) {
+                for (uint32_t i = 0; i < words; ++i) put(i, direct[i]);
+            } else {
+                for (uint32_t i = 0; i < words; ++i) {
+                    const uint32_t src = interleave ? maddr + (i % channels) * blocks + i / channels : maddr + i;
+                    put(i, dsp56k::mem_read(c, mspace, src));
+                }
             }
             transfer(true);
         } else {
@@ -2193,7 +2209,8 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
                 uint32_t v;
                 if (item_size == 2) { uint16_t h; memcpy(&h, buf + i * 2, 2); v = (uint32_t)h << 8; }
                 else { memcpy(&v, buf + i * 4, 4); v &= item_mask; }
-                dsp56k::mem_write(c, mspace, maddr + i, v);
+                if (direct) direct[i] = v & dsp56k::kMask24;
+                else dsp56k::mem_write(c, mspace, maddr + i, v);
             }
         }
         if (writeback) dsp56k::mem_write(c, bspace, baddr + 4, scratch_off);
