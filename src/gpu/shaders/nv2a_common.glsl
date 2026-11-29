@@ -85,6 +85,7 @@ const uint CTL_CACHE1_COUNT   = CTL_DW + 2139;
 const uint CTL_CACHE1         = CTL_DW + 2140; // [CACHE1_DEPTH][3]
 const uint CACHE1_DEPTH       = 128u;
 const uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
+const uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_attr_mask
 const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
@@ -133,6 +134,7 @@ const uint DS_FOG_COLOR       = 107;
 const uint DS_SPEC_FOG_CW0    = 108;
 const uint DS_SPEC_FOG_CW1    = 109;
 const uint DS_ATTR_OFFSET     = 110;
+const uint DS_IMM_ATTR_MASK   = 110;  // immediate draws (no arrays): the attributes their records hold
 const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
 const uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
                                       // vertex scratch dword; immediate: first vertex

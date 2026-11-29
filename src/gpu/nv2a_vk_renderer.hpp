@@ -193,6 +193,9 @@ struct PfifoControlBlock {
     // The PVIDEO video overlay, composited by scanout (CPU -> GPU, see
     // Nv2aVkRenderer::Overlay).
     uint32_t overlay[12];               // 2524..2535
+    // Immediate mode: the attributes written since SET_BEGIN_END (bit per
+    // attribute; the vertex records hold only these, see the parser).
+    uint32_t imm_attr_mask;             // 2536
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -200,6 +203,7 @@ static_assert(offsetof(PfifoControlBlock, dirty) == 64 * 4, "mirrored in the sha
 static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================

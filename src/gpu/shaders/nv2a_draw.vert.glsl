@@ -396,9 +396,13 @@ vec4 transform_vertex(uint draw, uint s) {
     }
     if (kind == 3u) {
         // Immediate mode: the attributes as SET_VERTEX_DATA* left them.
+        // The record holds those written inside BEGIN/END; the others are
+        // the current values of the draw's vertex state.
+        uint held = ds(draw, DS_IMM_ATTR_MASK);
         for (uint i = 0u; i < 16u; i++) {
             uint b = IMMEDIATE_DW + (first + s) * 64u + i * 4u;
-            v_regs[i] = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+            v_regs[i] = (held & (1u << i)) == 0u ? current_attribute(i)
+                      : vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                              uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
         }
     } else {

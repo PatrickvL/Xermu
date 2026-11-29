@@ -315,6 +315,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[s + 109u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW1);
     gpu.data[s + DS_DRAW_KIND] = kind;
     gpu.data[s + DS_FIRST]     = first;
+    if (kind == 3u) gpu.data[s + DS_IMM_ATTR_MASK] = gpu.data[CTL_IMM_ATTR_MASK];   // KIND_IMMEDIATE
     gpu.data[e + EXT_SHADER_STAGES]  = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     gpu.data[e + EXT_TRANSFORM_MODE] = pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE);
     gpu.data[e + EXT_PROGRAM_START]  = pg_read(NV097_SET_TRANSFORM_PROGRAM_START);
@@ -415,8 +416,16 @@ void immediate_vertex_now() {
     if (pg_read(NV097_SET_BEGIN_END) == 0u) return;
     uint n = gpu.data[CTL_IMM_COUNT];
     if (n >= MAX_IMMEDIATE) { gpu.data[CTL_ERROR] += 1u; return; }
-    for (uint i = 0u; i < 64u; i++)
-        gpu.data[IMMEDIATE_DW + n * 64u + i] = gpu.data[CUR_ATTR_DW + i];
+    // Only the attributes written since SET_BEGIN_END: the draw takes the
+    // others from its vertex state snapshot (unchanged through the
+    // primitive, so the same for every vertex).
+    uint mask = gpu.data[CTL_IMM_ATTR_MASK];
+    [[dont_unroll]] while (mask != 0u) {
+        uint a = uint(findLSB(mask));
+        mask &= mask - 1u;
+        for (uint c = 0u; c < 4u; c++)
+            gpu.data[IMMEDIATE_DW + n * 64u + a * 4u + c] = gpu.data[CUR_ATTR_DW + a * 4u + c];
+    }
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
         gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n)
@@ -441,7 +450,22 @@ const uvec4 NAMED_ATTRIBUTE[29] = uvec4[](
     uvec4(0x1608u, 12u, 0u, 2u), uvec4(0x1610u, 12u, 1u, 2u), uvec4(0x1620u, 12u, 0u, 4u), uvec4(0x1630u, 12u, 1u, 4u),
     uvec4(0x1698u, 5u, 0u, 1u), uvec4(0x169Cu, 1u, 0u, 1u));                             // FOG, WEIGHT
 
+// Attribute `a` is about to be written.  Inside BEGIN/END, its first
+// write adds it to the immediate-vertex attribute mask; the vertices of
+// the pending immediate draw recorded before get its value until now.
+void imm_attr_touch(uint a) {
+    uint mask = gpu.data[CTL_IMM_ATTR_MASK];
+    if ((mask & (1u << a)) != 0u || pg_read(NV097_SET_BEGIN_END) == 0u) return;
+    gpu.data[CTL_IMM_ATTR_MASK] = mask | (1u << a);
+    if (gpu.data[CTL_PENDING_KIND] != KIND_IMMEDIATE) return;
+    uint first = gpu.data[CTL_PENDING_FIRST], end = gpu.data[CTL_IMM_COUNT];
+    [[dont_unroll]] for (uint v = first; v < end; v++)
+        for (uint c = 0u; c < 4u; c++)
+            gpu.data[IMMEDIATE_DW + v * 64u + a * 4u + c] = gpu.data[CUR_ATTR_DW + a * 4u + c];
+}
+
 void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
+    imm_attr_touch(a);
     uint b = CUR_ATTR_DW + a * 4u;
     uint last;
     if (kind == 0u) {
@@ -462,17 +486,44 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     if (a == 0u) immediate_vertex();
 }
 
+// The candidate NAMED_ATTRIBUTE entry for a method in 0x1500..0x169F (the
+// caller checks the method lies in it), or 29.  Texture coordinate sets
+// 0-2 repeat every 0x28 bytes from 0x1590 (2F, 2S, 4F, 4S at +0, +8,
+// +0x10, +0x20); set 3 (0x1608) has 4F / 4S at +0x18 / +0x28.
+uint named_attribute_index(uint m) {
+    if (m >= 0x1608u && m < 0x1638u) {
+        uint o = m - 0x1608u;
+        return o < 0x08u ? 23u : o < 0x10u ? 24u : o < 0x28u ? 25u : 26u;
+    }
+    if (m >= 0x1590u && m < 0x1608u) {
+        uint t = (m - 0x1590u) / 0x28u, o = (m - 0x1590u) % 0x28u;
+        return 11u + t * 4u + (o < 0x08u ? 0u : o < 0x10u ? 1u : o < 0x20u ? 2u : 3u);
+    }
+    if (m < 0x150Cu) return 0u;                                  // VERTEX3F
+    if (m >= 0x1518u && m < 0x1528u) return 1u;                  // VERTEX4F
+    if (m >= 0x1528u && m < 0x1530u) return 2u;                  // VERTEX4S
+    if (m >= 0x1530u && m < 0x153Cu) return 3u;                  // NORMAL3F
+    if (m >= 0x1540u && m < 0x1548u) return 4u;                  // NORMAL3S
+    if (m >= 0x1550u && m < 0x1560u) return 5u;                  // DIFFUSE4F
+    if (m >= 0x1560u && m < 0x156Cu) return 6u;                  // DIFFUSE3F
+    if (m == 0x156Cu) return 7u;                                 // DIFFUSE4UB
+    if (m >= 0x1570u && m < 0x1580u) return 8u;                  // SPECULAR4F
+    if (m >= 0x1580u && m < 0x158Cu) return 9u;                  // SPECULAR3F
+    if (m == 0x158Cu) return 10u;                                // SPECULAR4UB
+    if (m == 0x1698u) return 27u;                                // FOG1F
+    if (m == 0x169Cu) return 28u;                                // WEIGHT1F
+    return 29u;
+}
+
 bool attribute_method(uint method, uint d) {
     if (method >= 0x1500u && method < 0x16A0u) {
-        for (uint i = 0u; i < 29u; i++) {
-            uvec4 e = NAMED_ATTRIBUTE[i];
-            uint dwords = e.z == 0u ? e.w : e.z == 1u ? (e.w + 1u) / 2u : 1u;
-            if (method >= e.x && method < e.x + dwords * 4u) {
-                set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
-                return true;
-            }
-        }
-        return false;
+        uint i = named_attribute_index(method);
+        if (i >= 29u) return false;
+        uvec4 e = NAMED_ATTRIBUTE[i];
+        uint dwords = e.z == 0u ? e.w : e.z == 1u ? (e.w + 1u) / 2u : 1u;
+        if (method < e.x || method >= e.x + dwords * 4u) return false;
+        set_attribute_dword(e.y, e.z, e.w, (method - e.x) / 4u, d);
+        return true;
     }
     if (method >= 0x1900u && method < 0x1940u) {          // SET_VERTEX_DATA2S
         set_attribute_dword((method - 0x1900u) / 4u, 1u, 2u, 0u, d);
@@ -559,6 +610,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     // attribute 0 (the position) emits an immediate-mode vertex.
     if (method >= NV097_SET_VERTEX_DATA4UB && method < NV097_SET_VERTEX_DATA4UB + 64u) {
         uint a = (method - NV097_SET_VERTEX_DATA4UB) / 4u;
+        imm_attr_touch(a);
         vstate_regs_dirty = true;
         for (uint c = 0u; c < 4u; c++)
             gpu.data[CUR_ATTR_DW + a * 4u + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
@@ -568,6 +620,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_VERTEX_DATA4F_M && method < NV097_SET_VERTEX_DATA4F_M + 256u) {
         uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
+        imm_attr_touch(i / 4u);
         vstate_regs_dirty = true;
         gpu.data[CUR_ATTR_DW + i] = d;
         pg_write(method, d);
@@ -576,6 +629,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_VERTEX_DATA2F_M && method < NV097_SET_VERTEX_DATA2F_M + 128u) {
         uint a = (method - NV097_SET_VERTEX_DATA2F_M) / 8u, c = ((method - NV097_SET_VERTEX_DATA2F_M) / 4u) & 1u;
+        imm_attr_touch(a);
         vstate_regs_dirty = true;
         gpu.data[CUR_ATTR_DW + a * 4u + c] = d;
         if (c == 1u) {
@@ -599,6 +653,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         vs_const_write_pos = d * 4u;
         break;
     case NV097_SET_BEGIN_END:   // (the pending draw was flushed before)
+        gpu.data[CTL_IMM_ATTR_MASK] = 0u;
         break;
     case NV097_LAUNCH_TRANSFORM_PROGRAM:
         launch_transform_program(d);
