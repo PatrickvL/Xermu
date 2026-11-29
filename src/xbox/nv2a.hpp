@@ -238,14 +238,52 @@ struct Nv2aState {
     static constexpr uint64_t PTIMER_STEP_NS = 32;   // TIME_0 bits 4:0 read 0
     const uint64_t* device_clock = nullptr;
     uint32_t device_clock_hz = 0;
+    mutable uint64_t ptimer_step_frac = 0, ptimer_step_rem = 0;   // 1e9 / hz, 1e9 % hz
     mutable uint64_t ptimer_last = 0;
     std::chrono::steady_clock::time_point ptimer_epoch = std::chrono::steady_clock::now();
     int64_t ptimer_offset = 0;
-    // The clock's time in ns, without the offset.
+    // The clock's time in ns, without the offset:
+    // (t / hz) * 1e9 + (t % hz) * 1e9 / hz for device time t.  The device
+    // tick reads it every tick (the alarm), so the value is kept for the
+    // last t and stepped without divisions when t has advanced by one:
+    // the quotient and remainder of (t % hz) * 1e9 / hz grow by those of
+    // 1e9 / hz each step.
+    struct PtimerClockCache {
+        uint64_t t = ~0ull;    // device time of the values below
+        uint64_t hz = 0;       // device_clock_hz they were computed for
+        uint64_t sec = 0;      // t / hz
+        uint64_t sub = 0;      // t % hz
+        uint64_t frac = 0;     // sub * 1e9 / hz
+        uint64_t rem = 0;      // sub * 1e9 % hz
+    };
+    mutable PtimerClockCache ptimer_cc;
     uint64_t ptimer_clock_ns() const {
         if (device_clock && device_clock_hz) {
+            constexpr uint64_t NS = 1'000'000'000ull;
             const uint64_t t = *device_clock, hz = device_clock_hz;
-            return (t / hz) * 1'000'000'000ull + (t % hz) * 1'000'000'000ull / hz;
+            PtimerClockCache& c = ptimer_cc;
+            if (t != c.t || hz != c.hz) {
+                if (t == c.t + 1 && hz == c.hz) {
+                    if (++c.sub == hz) {
+                        c.sub = c.frac = c.rem = 0;
+                        ++c.sec;
+                    } else {
+                        c.frac += ptimer_step_frac;
+                        c.rem  += ptimer_step_rem;
+                        if (c.rem >= hz) { c.rem -= hz; ++c.frac; }
+                    }
+                } else {
+                    c.sec = t / hz;
+                    c.sub = t % hz;
+                    c.frac = c.sub * NS / hz;
+                    c.rem  = c.sub * NS % hz;
+                    ptimer_step_frac = NS / hz;
+                    ptimer_step_rem  = NS % hz;
+                    c.hz = hz;
+                }
+                c.t = t;
+            }
+            return c.sec * NS + c.frac;
         }
         const auto elapsed = std::chrono::steady_clock::now() - ptimer_epoch;
         return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());

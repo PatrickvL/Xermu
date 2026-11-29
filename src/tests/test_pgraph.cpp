@@ -412,6 +412,27 @@ int main() {
     free(ram);
     delete nv2a_ptr;
 
+    // PTIMER from the device clock: the value stepped tick by tick (no
+    // divisions) equals the direct (t / hz) * 1e9 + (t % hz) * 1e9 / hz,
+    // across second boundaries and after jumps.
+    {
+        Nv2aState nv;
+        uint64_t t = 0;
+        nv.device_clock = &t;
+        nv.device_clock_hz = 716000;   // the Xbox device clock
+        const uint64_t hz = 716000, NS = 1000000000ull;
+        uint64_t bad = 0;
+        const uint64_t starts[] = {0, hz - 10, 123456789, 5000000000ull};
+        for (uint64_t start : starts) {
+            t = start;
+            for (int i = 0; i < 1'000'000; ++i, ++t) {
+                if (i % 1000 == 7) t += 3;   // a jump: the direct path
+                if (nv.ptimer_clock_ns() != (t / hz) * NS + (t % hz) * NS / hz) ++bad;
+            }
+        }
+        CHECK(bad == 0, "PTIMER clock stepped per tick equals the direct value");
+    }
+
     printf("PGRAPH state test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;
 }
