@@ -52,6 +52,8 @@ static constexpr uint32_t CFG_ENV1   = 0x10;  // EF attack 11:0, EF delay 23:12,
 static constexpr uint32_t CFG_ENVF   = 0x14;  // EF decay 11:0, EF hold 23:12, EF sustain 31:24
 static constexpr uint32_t CFG_MISC   = 0x18;  // EF release 11:0, FMODE 17:16
 static constexpr uint32_t CFG_HRTF_TARGET = 0x1C;  // HRTF entry handle 15:0 (0xFFFF: none)
+static constexpr uint32_t LFO_DELAY  = 0x50;  // multi LFO delay 14:0, pitch LFO delay 30:16 (method 0x350)
+static constexpr uint32_t LFO_DEPTH  = 0x70;  // multi LFO: amplitude 7:0, pitch 15:8, cutoff 23:16; pitch LFO 31:24 (0x370)
 static constexpr uint32_t CUR_PSL_START = 0x20;
 static constexpr uint32_t CUR_PSH_SAMPLE = 0x24;
 static constexpr uint32_t CUR_ECNT   = 0x34;  // EA count 15:0, EF count 31:16
@@ -221,6 +223,84 @@ inline void res_sample(const float* b0, const float* b1, uint32_t idx, float fra
     o1 = a1 / wsum;
 }
 
+// ---- Best guesses: LFOs, the EF cutoff scale, ParaEQ ---------------------------
+//
+// BEST GUESS (see docs/apu-vp-best-guesses.md).  The register layout is
+// from DirectSound's own code (SetLFO, SetEG, SetFilter as linked into the
+// titles); what the voice processor does with the values is not documented
+// anywhere we have.  The rates, units and curves below are named so they
+// can be replaced when documentation turns up.
+//
+//   CFG_MISC:  14 multi LFO on, 15 pitch LFO on (DirectSound: when its
+//              delay is not 0), 17:16 FMODE, 20:18 ParaEQ Q (0-7)
+//   0x50:      multi LFO delay 14:0, pitch LFO delay 30:16
+//   0x6C:      EA release 11:0, multi LFO delta 21:12, pitch LFO delta 31:22
+//   0x70:      multi LFO depths: amplitude 7:0, pitch 15:8, cutoff 23:16;
+//              pitch LFO depth 31:24 (all signed 8-bit)
+//   ENV1 31:24 EF cutoff scale (signed 8-bit; ENV0 31:24 is the pitch scale)
+//   FCA:       DLS2 cutoff 15:0 and resonance 31:16 (both channels)
+//   FCB:       2D voices: ParaEQ frequency 15:0, gain 31:16; 3D voices: the
+//              I3DL2 values DirectSound computes (not applied: unknown)
+namespace guess {
+static constexpr uint32_t CFG_MULTI_LFO = 1u << 14, CFG_PITCH_LFO = 1u << 15;
+// LFO: a triangle in [-1, 1] on a 16-bit phase that moves by `delta` each
+// frame (so 0.023 Hz per unit, up to 23 Hz) once `delay` frames have passed
+// since the voice started.
+static constexpr float LFO_PHASE_UNITS = 65536.0f;
+// Pitch and cutoff move by depth x 32 in their 4.12 log2 units at the
+// LFO's peak (as the EF pitch scale does: 127 is almost an octave).
+static constexpr float LFO_LOG2_PER_DEPTH = 32.0f;
+// Amplitude: gain x (1 + depth / 128 x lfo), not below 0.
+static constexpr float LFO_AMP_PER_DEPTH = 1.0f / 128.0f;
+// EF cutoff scale: cutoff + scale x 32 x EF (4.12 log2), as the pitch scale.
+static constexpr float EF_CUTOFF_PER_SCALE = 32.0f;
+// ParaEQ: a peaking biquad (RBJ cookbook) at the frequency the DLS2 cutoff
+// encoding gives (2^(fc/4096) of the half sample rate), gain in 1/256 dB,
+// Q = 2^(q - 2) (0.25-32).
+static constexpr float PEQ_DB_PER_UNIT = 1.0f / 256.0f;
+} // namespace guess
+
+struct Lfo {
+    uint32_t frames = 0;          // frames since the voice started
+    uint16_t phase = 0;
+};
+// One frame of an LFO; its value (0 while off or delayed).
+inline float lfo_step(Lfo& l, bool on, uint32_t delay, uint32_t delta) {
+    const uint32_t f = l.frames++;
+    if (!on || f < delay) return 0.0f;
+    const uint16_t ph = l.phase;
+    l.phase = (uint16_t)(l.phase + delta);
+    // Triangle: 0 -> 1 -> 0 -> -1 -> 0 over the phase.
+    const float x = (float)ph / guess::LFO_PHASE_UNITS;
+    return x < 0.25f ? 4.0f * x : x < 0.75f ? 2.0f - 4.0f * x : 4.0f * x - 4.0f;
+}
+
+// Peaking EQ biquad (transposed direct form II).
+struct Biquad {
+    float b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+    float run(float x) {
+        const float y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+inline void peq_params(Biquad& q, uint32_t fcb, uint32_t qsel) {
+    float f = (float)std::exp2((int16_t)(fcb & 0xFFFF) / 4096.0);
+    f = f < 0.001f ? 0.001f : f > 0.999f ? 0.999f : f;
+    const float db = (float)(int16_t)(fcb >> 16) * guess::PEQ_DB_PER_UNIT;
+    const float Q = (float)std::exp2((int)(qsel & 7) - 2);
+    const float A = (float)std::pow(10.0, db / 40.0);
+    const float w0 = 3.14159265f * f;                       // f of the half sample rate
+    const float alpha = std::sin(w0) / (2.0f * Q);
+    const float a0 = 1.0f + alpha / A;
+    q.b0 = (1.0f + alpha * A) / a0;
+    q.b1 = -2.0f * std::cos(w0) / a0;
+    q.b2 = (1.0f - alpha * A) / a0;
+    q.a1 = q.b1;
+    q.a2 = (1.0f - alpha / A) / a0;
+}
+
 // ---- Volume -----------------------------------------------------------------
 
 // Gain of a 12-bit attenuation (1/64 dB steps; 0xFFF is off).
@@ -334,8 +414,10 @@ struct Svf {
     float b = 0, l = 0;
 };
 inline float flush_denormal(float v) { return std::fabs(v) < 1e-15f ? 0.0f : v; }
-inline void svf_params(uint32_t fc_reg, float& f, float& q, float& qnrm) {
-    const int16_t fc = (int16_t)(fc_reg & 0xFFFF);
+// `fc_offset`: added to the cutoff (4.12 log2), the EF cutoff scale and the
+// multi LFO (best guess, see above).
+inline void svf_params(uint32_t fc_reg, float& f, float& q, float& qnrm, float fc_offset = 0.0f) {
+    const float fc = (float)(int16_t)(fc_reg & 0xFFFF) + fc_offset;
     f = (float)std::exp2(fc / 4096.0);
     f = f < 0.003906f ? 0.003906f : f > 1.0f ? 1.0f : f;
     q = (float)((fc_reg >> 16) & 0xFFFF) / 32768.0f;
@@ -358,6 +440,14 @@ inline bool fmode_lowpass(uint32_t v, uint32_t misc, bool stereo) {
     const uint32_t fmode = (misc >> 16) & 3;
     if (v < MAX_3D_VOICES) return fmode == 1;
     return stereo ? fmode == 1 : (fmode & 1) != 0;
+}
+// Whether it runs the ParaEQ (best guess): 2D voices in mode 2, and mode 3
+// when mono (xemu's table: 2 ParaEQ, 3 mono DLS2 + ParaEQ).  3D voices'
+// FCB holds the I3DL2 values instead: no ParaEQ for them here.
+inline bool fmode_paraeq(uint32_t v, uint32_t misc, bool stereo) {
+    const uint32_t fmode = (misc >> 16) & 3;
+    if (v < MAX_3D_VOICES) return false;
+    return fmode == 2 || (fmode == 3 && !stereo);
 }
 
 // ---- HRTF (3D voices) ---------------------------------------------------------------
@@ -464,6 +554,8 @@ struct VoiceHist {
     float    gain[8] = {};
     Svf      svf[2];
     float    src_hist[2][RES_HIST] = {};   // source samples before the position (resampler)
+    Lfo      lfo_multi, lfo_pitch;         // (best guess)
+    Biquad   peq[2];
 };
 
 } // namespace apu_vp

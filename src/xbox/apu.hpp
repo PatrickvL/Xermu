@@ -28,6 +28,7 @@
 #include "device_events.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <cmath>
 #include <deque>
@@ -203,6 +204,10 @@ static constexpr uint32_t SET_VOICE_CFG_ENVF   = 0x314;
 static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
 static constexpr uint32_t SET_VOICE_TAR_HRTF   = 0x31C;
 static constexpr uint32_t SET_CURRENT_HRTF_ENTRY = 0x160;  // entry SET_HRIR / SET_HRIR_X load
+static constexpr uint32_t SET_VOICE_LFO_DELAY  = 0x350;   // -> voice 0x50 (LFO delays)
+static constexpr uint32_t SET_VOICE_LFO_DEPTH  = 0x370;   // -> voice 0x70 (LFO depths)
+static constexpr uint32_t VOICE_LOCK           = 0x2FC;   // bit 0: the current voice is being updated
+static constexpr uint32_t SET_GLOBAL_2A0       = 0x2A0;   // .. 0x2B0: written once at init, 0xFFF each (unknown)
 static constexpr uint32_t SET_OUTBUF_BA        = 0x1000;  // 4 outbufs, 8 bytes apart: base
 static constexpr uint32_t SET_OUTBUF_LEN       = 0x1004;  //   and length
 static constexpr uint32_t SET_CURRENT_OUTBUF_SGE        = 0x1800;   // outbuf SGE entry
@@ -407,6 +412,9 @@ struct ApuState {
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
     bool        method_seen[0x2000 / 4] = {};   // methods not emulated, logged once
     uint32_t    methods_logged = 0;
+    bool        voice_locked[APU_MAX_VOICES] = {};   // VOICE_LOCK per voice
+    uint32_t    global_2a0[5] = {};                  // methods 0x2A0-0x2B0 (DirectSound: 0xFFF at init)
+    uint32_t    traced = 0;                     // XERMU_APU_TRACE lines written
     // VP output buffers (SET_OUTBUF_BA / LEN, and their scatter-gather
     // pages through SET_CURRENT_OUTBUF_SGE(_OFFSET)): kept here, not in the
     // VPSGEADDR table (the voices' input buffers; xemu writes there, with a
@@ -610,6 +618,15 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     apu.reg(papu::FEDECMETH) = method;
     apu.reg(papu::FEDECPARAM) = arg;
     const uint32_t cur = apu.reg(papu::FECV) & 0xFFFF;
+    // XERMU_APU_TRACE=1: every method with the current voice (not the bulk
+    // HRIR, SSL segment and buffer-page uploads), the first 200000.
+    static const bool trace = [] { const char* e = std::getenv("XERMU_APU_TRACE"); return e && *e == '1'; }();
+    if (trace && !(method >= SET_HRIR && method <= SET_HRIR_X) &&
+        !(method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END) &&
+        method != SET_CURRENT_INBUF_SGE && method != SET_CURRENT_INBUF_SGE_OFFSET && apu.traced < 200000) {
+        ++apu.traced;
+        xlog::print(xlog::Level::info, "[APU trace] v%u m%04X %08X\n", cur, method, arg);
+    }
     switch (method) {
     case SET_ANTECEDENT_VOICE:
         apu.reg(papu::FEAV) = arg;
@@ -743,6 +760,16 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case SET_VOICE_TAR_VOLB: apu_voice_set(apu, cur, pavs::TAR_VOLA + 4, ~0u, arg); break;
     case SET_VOICE_TAR_VOLC: apu_voice_set(apu, cur, pavs::TAR_VOLA + 8, ~0u, arg); break;
     case SET_VOICE_LFO_ENV:  apu_voice_set(apu, cur, pavs::TAR_LFO_ENV,  ~0u, arg); break;
+    // LFO delays and depths: voice words 0x50 and 0x70, as DirectSound's
+    // SetLFO lays them out (the methods map 1:1 onto the voice here).
+    case SET_VOICE_LFO_DELAY: apu_voice_set(apu, cur, apu_vp::vf::LFO_DELAY, ~0u, arg); break;
+    case SET_VOICE_LFO_DEPTH: apu_voice_set(apu, cur, apu_vp::vf::LFO_DEPTH, ~0u, arg); break;
+    case VOICE_LOCK:
+        // DirectSound brackets each voice update with a lock (xemu: the VP
+        // waits for locked voices).  Kept; the frame takes voice memory as
+        // the frame job reads it.
+        if (cur < APU_MAX_VOICES) apu.voice_locked[cur] = arg & 1;
+        break;
     case SET_VOICE_TAR_FCA:  apu_voice_set(apu, cur, pavs::TAR_FCA,      ~0u, arg); break;
     case SET_VOICE_TAR_FCB:  apu_voice_set(apu, cur, pavs::TAR_FCB,      ~0u, arg); break;
     case SET_VOICE_TAR_PITCH:
@@ -765,6 +792,8 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
         else if (method >= SET_SUBMIX_HEADROOM && method < SET_SUBMIX_HEADROOM + 4 * apu_vp::MIXBINS)
             apu.vp_config.submix_headroom[(method - SET_SUBMIX_HEADROOM) / 4] = arg & 7;
+        else if (method >= SET_GLOBAL_2A0 && method <= SET_GLOBAL_2A0 + 0x10)
+            apu.global_2a0[(method - SET_GLOBAL_2A0) / 4] = arg;   // kept; meaning unknown
         else if (method >= SET_OUTBUF_BA && method < SET_OUTBUF_BA + 8 * ApuState::OUTBUFS) {
             const uint32_t k = (method - SET_OUTBUF_BA) / 8;
             if (method & 4) apu.outbuf_len[k] = arg & 0x007FFF00u;
@@ -1355,6 +1384,17 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     const uint32_t channels = stereo ? 2 : 1;
     float out[2][FRAME];
 
+    // LFOs (BEST GUESS, apu_vp.hpp): the multi LFO moves amplitude, pitch
+    // and cutoff, the pitch LFO pitch.
+    const uint32_t lfo_delay = f(vf::LFO_DELAY), lfo_env = f(vf::TAR_LFO_ENV), lfo_depth = f(vf::LFO_DEPTH);
+    const float lfo_m = lfo_step(h.lfo_multi, misc & guess::CFG_MULTI_LFO, lfo_delay & 0x7FFF, (lfo_env >> 12) & 0x3FF);
+    const float lfo_p = lfo_step(h.lfo_pitch, misc & guess::CFG_PITCH_LFO, (lfo_delay >> 16) & 0x7FFF, lfo_env >> 22);
+    const float lfo_pitch = guess::LFO_LOG2_PER_DEPTH *
+                            ((float)(int8_t)(lfo_depth >> 8) * lfo_m + (float)(int8_t)(lfo_depth >> 24) * lfo_p);
+    const float lfo_cut = guess::LFO_LOG2_PER_DEPTH * (float)(int8_t)(lfo_depth >> 16) * lfo_m;
+    float lfo_amp = 1.0f + guess::LFO_AMP_PER_DEPTH * (float)(int8_t)lfo_depth * lfo_m;
+    if (lfo_amp < 0.0f) lfo_amp = 0.0f;
+
     if (fmtw & fmt::MULTIPASS) {            // source: a mixbin
         const uint32_t bin = (fmtw >> fmt::MP_BIN_SHIFT) & 0x1F;
         for (uint32_t i = 0; i < FRAME; ++i) out[0][i] = out[1][i] = apu.vp_mix[bin][i];
@@ -1362,7 +1402,7 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     } else {
         // Pitch (4.12 log2), modulated by EF through the pitch scale.
         const int8_t pscale = (int8_t)(env0 >> 24);
-        float pitch = (float)(int16_t)(f(vf::TAR_PITCH_LINK) >> 16) + pscale * 32.0f * ef_val;
+        float pitch = (float)(int16_t)(f(vf::TAR_PITCH_LINK) >> 16) + pscale * 32.0f * ef_val + lfo_pitch;
         if (pitch > 9.0f * 4096) pitch = 9.0f * 4096;
         const uint32_t step = (uint32_t)std::lround(std::exp2(pitch / 4096.0f) * 65536.0f);
         const uint64_t total = (uint64_t)r.frac + (uint64_t)FRAME * step;
@@ -1430,12 +1470,29 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
         memcpy(h.src_hist[1], b1 + consumed, sizeof(h.src_hist[1]));
     }
 
-    // DLS2 low-pass filter (cutoff and Q per channel in FCA / FCB).
+    // DLS2 low-pass filter: cutoff and resonance in FCA for both channels
+    // (DirectSound puts nothing else there; xemu takes FCB for the right
+    // channel, where DirectSound puts the ParaEQ or I3DL2 values), the
+    // cutoff moved by the EF cutoff scale and the multi LFO (best guess).
     if (fmode_lowpass(v, misc, stereo)) {
+        const float fc_offset = guess::EF_CUTOFF_PER_SCALE * (float)(int8_t)(env1 >> 24) * ef_val + lfo_cut;
         for (uint32_t ch = 0; ch < channels; ++ch) {
             float fc, q, qnrm;
-            svf_params(f(ch ? vf::TAR_FCB : vf::TAR_FCA), fc, q, qnrm);
+            svf_params(f(vf::TAR_FCA), fc, q, qnrm, fc_offset);
             for (uint32_t i = 0; i < FRAME; ++i) out[ch][i] = svf_lowpass(h.svf[ch], fc, q, qnrm, out[ch][i]);
+        }
+        if (channels == 1) memcpy(out[1], out[0], sizeof(out[0]));
+    }
+
+    // ParaEQ (2D voices, BEST GUESS): a peaking filter from FCB and the Q
+    // in CFG_MISC 20:18.
+    if (fmode_paraeq(v, misc, stereo)) {
+        for (uint32_t ch = 0; ch < channels; ++ch) {
+            peq_params(h.peq[ch], f(vf::TAR_FCB), misc >> 18 & 7);
+            for (uint32_t i = 0; i < FRAME; ++i) {
+                const float y = flush_denormal(h.peq[ch].run(out[ch][i]));
+                out[ch][i] = y < -1.0f ? -1.0f : y > 1.0f ? 1.0f : y;
+            }
         }
         if (channels == 1) memcpy(out[1], out[0], sizeof(out[0]));
     }
@@ -1467,7 +1524,7 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
         for (uint32_t b = 0; b < 4; ++b) bin[b] = j.vp.hrtf_submix[b];
     for (uint32_t b = 0; b < 8; ++b) {
         const uint32_t hr = (is3d && b < 4) ? j.vp.hrtf_headroom : j.vp.submix_headroom[bin[b]];
-        const float g = ea_val * vol_gain(vol[b]) / (float)(1u << hr);
+        const float g = ea_val * lfo_amp * vol_gain(vol[b]) / (float)(1u << hr);
         const float g0 = h.valid ? h.gain[b] : g;
         h.gain[b] = g;
         if (g == 0.0f && g0 == 0.0f) continue;

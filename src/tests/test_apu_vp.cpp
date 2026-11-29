@@ -10,6 +10,7 @@
 #include "xbox/pci.hpp"
 #include "xbox/apu.hpp"
 #include "xbox/apu_vp.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -580,6 +581,113 @@ static void test_resampler() {
     CHECK(a.rms_out < 0.005, "aliasing an octave up: RMS %g (input 0.35)", a.rms_out);
 }
 
+// ---- Best guesses: LFOs, EF cutoff scale, DLS2 channels, ParaEQ -------------------
+// (The register layout is from DirectSound's code; the maths is a documented
+// guess, docs/apu-vp-best-guesses.md.  These pin the guess down so a change
+// to it is deliberate.)
+
+static void test_best_guesses() {
+    using namespace apu_vp;
+    const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) |
+                           pavs::FMT_LOOP;
+    // LFO: off for `delay` frames, then a triangle 0, 1, 0, -1 at a quarter
+    // period per frame (delta 0x4000).
+    {
+        Lfo l;
+        float v[7];
+        for (float& x : v) x = lfo_step(l, true, 2, 0x4000);
+        CHECK(v[0] == 0 && v[1] == 0 && v[2] == 0 && v[3] == 1 && v[4] == 0 && v[5] == -1 && v[6] == 0,
+              "LFO triangle after a 2-frame delay: %g %g %g %g %g %g %g", v[0], v[1], v[2], v[3], v[4], v[5], v[6]);
+        Lfo off;
+        CHECK(lfo_step(off, false, 0, 0x4000) == 0 && lfo_step(off, false, 0, 0x4000) == 0, "LFO off: 0");
+    }
+    // A pitch LFO (enabled in CFG_MISC bit 15, delta in LFO_ENV 31:22, depth
+    // in 0x70 31:24 through methods 0x350/0x370) makes frames play faster
+    // and slower; a voice without one advances 32 samples a frame.
+    {
+        VpRig r;
+        for (uint32_t k = 0; k < 4096; ++k) { const int16_t s16 = 1000; memcpy(r.ram.data() + VpRig::kPages + k * 2, &s16, 2); }
+        r.voice(64, fmt16, 4095, 0);
+        r.m(nv1ba0::SET_VOICE_CFG_MISC, guess::CFG_PITCH_LFO);
+        r.m(nv1ba0::SET_VOICE_LFO_ENV, 1023u << 22);
+        r.m(nv1ba0::SET_VOICE_LFO_DEPTH, (uint32_t)(uint8_t)100 << 24);
+        r.on(64);
+        uint32_t lo = ~0u, hi = 0, prev = 0;
+        for (int f = 0; f < 80; ++f) {
+            apu_frame(*r.apu);
+            const uint32_t cbo = r.field(64, pavs::PAR_OFFSET) & pavs::OFFSET_MASK;
+            const uint32_t adv = (cbo + 4096 - prev) % 4096;
+            prev = cbo;
+            if (f > 0) { lo = std::min(lo, adv); hi = std::max(hi, adv); }
+        }
+        CHECK(lo < 26 && hi > 40, "pitch LFO: %u to %u samples a frame", lo, hi);
+    }
+    // The multi LFO's amplitude depth (0x70 7:0): DC rises and falls.
+    {
+        VpRig r;
+        for (uint32_t k = 0; k < 64; ++k) { const int16_t s16 = 8192; memcpy(r.ram.data() + VpRig::kPages + k * 2, &s16, 2); }
+        r.voice(64, fmt16, 63, 0);
+        r.m(nv1ba0::SET_VOICE_CFG_MISC, guess::CFG_MULTI_LFO);
+        r.m(nv1ba0::SET_VOICE_LFO_ENV, 1023u << 12);
+        r.m(nv1ba0::SET_VOICE_LFO_DEPTH, 64);                     // +-50%
+        r.on(64);
+        float lo = 1, hi = 0;
+        for (int f = 0; f < 80; ++f) { apu_frame(*r.apu); lo = std::fmin(lo, r.mix(0, 31)); hi = std::fmax(hi, r.mix(0, 31)); }
+        CHECK(lo < 0.14f && lo > 0.11f && hi > 0.36f && hi < 0.38f, "amplitude LFO: %f to %f (0.25 +-50%%)", lo, hi);
+    }
+    // EF cutoff scale (ENV1 31:24) lowers the DLS2 cutoff with EF at full
+    // level; and the right channel of a stereo voice takes FCA too (FCB
+    // holds other things).
+    {
+        auto run = [](int8_t fcscale, uint32_t fcb) {
+            VpRig r;
+            for (uint32_t k = 0; k < 64; ++k) {     // stereo: the same Nyquist square wave on both sides
+                const int16_t s16 = (k & 1) ? -8192 : 8192;
+                memcpy(r.ram.data() + VpRig::kPages + k * 4, &s16, 2);
+                memcpy(r.ram.data() + VpRig::kPages + k * 4 + 2, &s16, 2);
+            }
+            r.voice(64, fmt16 | fmt::STEREO | (1u << fmt::SPB_SHIFT), 63, 0, 0, 0);   // outputs 0 and 1 on
+            r.m(nv1ba0::SET_VOICE_CFG_MISC, 1u << 16);             // FMODE 1: DLS2
+            r.m(nv1ba0::SET_VOICE_TAR_FCA, (0x7FFFu << 16) | 0xF000);   // cutoff 2^-1, Q 1
+            r.m(nv1ba0::SET_VOICE_TAR_FCB, fcb);
+            r.m(nv1ba0::SET_VOICE_CFG_ENV1, (uint32_t)(uint8_t)fcscale << 24);
+            r.m(nv1ba0::SET_VOICE_CFG_ENVF, 0xFFu << 24);           // EF sustain at full
+            r.on(64, ENV_SUSTAIN << 24);
+            double l = 0, rr = 0;
+            for (int f = 0; f < 6; ++f) apu_frame(*r.apu);
+            for (uint32_t i = 0; i < 32; ++i) { l += r.mix(0, i) * r.mix(0, i); rr += r.mix(1, i) * r.mix(1, i); }
+            return std::pair<double, double>(std::sqrt(l / 32), std::sqrt(rr / 32));
+        };
+        const auto open = run(0, 0), closed = run(-127, 0), odd_fcb = run(0, 0x8000F000u);
+        CHECK(closed.first < open.first * 0.5, "EF cutoff scale -127: %g vs %g", closed.first, open.first);
+        CHECK(std::fabs(odd_fcb.first - odd_fcb.second) < 1e-6 && std::fabs(odd_fcb.first - open.first) < 1e-6,
+              "DLS2 right channel takes FCA: %g / %g", odd_fcb.first, odd_fcb.second);
+    }
+    // ParaEQ (2D, FMODE 2): +12 dB at its frequency (0.25 of Nyquist), unity at DC.
+    {
+        auto run = [](bool dc) {
+            VpRig r;
+            for (uint32_t k = 0; k < 64; ++k) {
+                const double v = dc ? 0.25 : 0.25 * std::sin(2 * 3.14159265358979323846 * 0.125 * k);
+                const int16_t s16 = (int16_t)std::lround(v * 32767);
+                memcpy(r.ram.data() + VpRig::kPages + k * 2, &s16, 2);
+            }
+            r.voice(64, (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) | pavs::FMT_LOOP,
+                    63, 0);
+            r.m(nv1ba0::SET_VOICE_CFG_MISC, (2u << 16) | (2u << 18));  // FMODE 2, Q index 2 (Q 1)
+            r.m(nv1ba0::SET_VOICE_TAR_FCB, (3072u << 16) | 0xE000);   // +12 dB, 2^-2 of Nyquist
+            r.on(64);
+            float peak = 0;
+            for (int f = 0; f < 40; ++f) apu_frame(*r.apu);
+            for (uint32_t i = 0; i < 32; ++i) peak = std::fmax(peak, std::fabs(r.mix(0, i)));
+            return peak;
+        };
+        const float boosted = run(false), dc = run(true);
+        CHECK(boosted > 0.25f * 3.9f && boosted < 0.25f * 4.05f && std::fabs(dc - 0.25f) < 2e-3f,
+              "ParaEQ: sine at f0 %g (x%.2f), DC %g", boosted, boosted / 0.25f, dc);
+    }
+}
+
 // ---- VP output buffers ----------------------------------------------------------
 
 // The outbuf methods keep their state, and leave the voices' input buffer
@@ -695,6 +803,7 @@ int main() {
     test_vp_frames();
     test_hrtf();
     test_resampler();
+    test_best_guesses();
     test_outbuf();
     test_aci_dma();
     test_aci_inputs();
