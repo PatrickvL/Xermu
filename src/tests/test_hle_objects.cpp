@@ -3,7 +3,7 @@
 // makes them: stdcall arguments on the guest stack, the status in EAX.
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
-// mutant ownership and NtSignalAndWaitForSingleObjectEx.
+// mutant ownership, NtSignalAndWaitForSingleObjectEx and IoCreateFile.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -60,19 +60,43 @@ struct Kernel {
     }
 };
 
-// A file opened on the title media (D:).
-static uint32_t open_media_file(Kernel& k) {
-    // OBJECT_STRING and OBJECT_ATTRIBUTES {Root, ObjectName, Attributes}
-    const char* name = "\\Device\\CdRom0\\file.bin";
-    const uint32_t str = SCRATCH + 0x100, buf = SCRATCH + 0x120, oa = SCRATCH + 0x140;
-    memcpy(k.ram.data() + buf, name, strlen(name));
-    k.wr32(str, (uint32_t)strlen(name) | (uint32_t)(strlen(name) + 1) << 16);
+// OBJECT_ATTRIBUTES {Root, ObjectName, Attributes} for `name`, in scratch memory.
+static uint32_t object_attributes(Kernel& k, const char* name) {
+    const uint32_t str = SCRATCH + 0x100, buf = SCRATCH + 0x120, oa = SCRATCH + 0x1A0;
+    const uint32_t len = (uint32_t)strlen(name);
+    memcpy(k.ram.data() + buf, name, len);
+    k.wr32(str, len | (len + 1) << 16);                  // OBJECT_STRING {Length, MaximumLength, Buffer}
     k.wr32(str + 4, buf);
     k.wr32(oa, 0); k.wr32(oa + 4, str); k.wr32(oa + 8, 0x40);
+    return oa;
+}
+
+// A file opened on the title media (\Device\CdRom0).
+static uint32_t open_media_file(Kernel& k) {
+    const uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\file.bin");
     const uint32_t handle_out = SCRATCH, iosb = SCRATCH + 8;
     uint32_t st = k.call(ORD_NtCreateFile, {handle_out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0});
     CHECK(st == STATUS_SUCCESS && k.pops == 9);
     return k.rd32(handle_out);
+}
+
+static void test_io_create_file(Kernel& k) {
+    printf("=== IoCreateFile ===\n");
+    const uint32_t out = SCRATCH, iosb = SCRATCH + 8, buf = SCRATCH + 0x200;
+    // IoCreateFile opens the file like NtCreateFile, with one more argument.
+    uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\file.bin");
+    CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1 /*FILE_OPEN*/, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.pops == 10 && k.rd32(iosb) == STATUS_SUCCESS && k.rd32(iosb + 4) == 1 /*FILE_OPENED*/);
+    const uint32_t h = k.rd32(out);
+    CHECK(k.heap.fs.is_file_handle(h));
+    const uint32_t off = SCRATCH + 0x10;
+    k.wr32(off, 2); k.wr32(off + 4, 0);
+    CHECK(k.call(ORD_NtReadFile, {h, 0, 0, 0, iosb, buf, 4, off}) == STATUS_SUCCESS && k.pops == 8);
+    CHECK(memcmp(k.ram.data() + buf, "2345", 4) == 0 && k.rd32(iosb + 4) == 4);
+    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    oa = object_attributes(k, "\\Device\\CdRom0\\missing.bin");
+    CHECK(k.call(ORD_IoCreateFile, {out, 0x80000000u, oa, iosb, 0, 0, 1, 1, 0, 0}) == 0xC0000034u);  // NAME_NOT_FOUND
+    CHECK(k.pops == 10 && k.rd32(out) == 0);
 }
 
 static void test_close_and_duplicate_events(Kernel& k) {
@@ -203,6 +227,7 @@ int main() {
         k.heap.fs.configure((root / "dvd").string(), (root / "hdd").string());
         test_close_and_duplicate_events(k);
         test_file_handles(k);
+        test_io_create_file(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
     }

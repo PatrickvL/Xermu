@@ -894,10 +894,12 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     switch (ordinal) {
     case ORD_NtCreateFile:
+    case ORD_IoCreateFile:
     case ORD_NtOpenFile: {
         // NtCreateFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
         //     PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess,
         //     ULONG CreateDisposition, ULONG CreateOptions)
+        // IoCreateFile: the same, and ULONG Options (I/O manager flags).
         // NtOpenFile(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
         //     ULONG ShareAccess, ULONG OpenOptions)
         bool is_open = ordinal == ORD_NtOpenFile;
@@ -910,9 +912,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
         set_iosb(iosb, r.status, r.information);
         xlog::print(xlog::Level::info, "[hle] %s: '%s' disp=%u -> %s 0x%X (status 0x%08X)\n",
-                is_open ? "NtOpenFile" : "NtCreateFile", name.c_str(), disposition,
-                r.status == SUCCESS ? "handle" : "failed", h, r.status);
-        return finish(r.status, is_open ? 6 : 9);
+                is_open ? "NtOpenFile" : ordinal == ORD_IoCreateFile ? "IoCreateFile" : "NtCreateFile",
+                name.c_str(), disposition, r.status == SUCCESS ? "handle" : "failed", h, r.status);
+        return finish(r.status, is_open ? 6 : ordinal == ORD_IoCreateFile ? 10 : 9);
     }
 
     case ORD_NtClose:
@@ -2579,20 +2581,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         }
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
         stdcall_cleanup(exec, 6);
-        return true;
-    }
-
-    case ORD_IoCreateFile: {
-        // NTSTATUS IoCreateFile(OUT PHANDLE, ACCESS, OBJ_ATTRS, IO_STATUS,
-        //     PLARGE_INTEGER AllocationSize, FileAttributes, ShareAccess,
-        //     Disposition, CreateOptions, Options)
-        // Write a fake handle
-        uint32_t handle_ptr = stack_arg(exec, 0);
-        uint32_t h = heap->next_handle++;
-        if (handle_ptr + 4 <= exec.ram_size)
-            memcpy(gptr(exec, handle_ptr), &h, 4);
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 10);
         return true;
     }
 
