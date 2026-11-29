@@ -712,6 +712,27 @@ static void test_best_guesses() {
     }
 }
 
+// ---- float_to_s24 --------------------------------------------------------------
+
+// As lrintf on the scaled value (ties to even), clamped to 24 bits.
+static void test_float_to_s24() {
+    using apu_vp::float_to_s24;
+    bool ok = true;
+    const float ties[] = {0.5f, 1.5f, 2.5f, -0.5f, -1.5f, -2.5f, 1023.5f, -1023.5f};
+    for (float t : ties) {
+        const int32_t want = (int32_t)std::lrintf(t);
+        ok &= float_to_s24(t / 8388608.0f) == ((uint32_t)want & 0xFFFFFF);
+    }
+    ok &= float_to_s24(1.0f) == 0x7FFFFF && float_to_s24(-1.0f) == 0x800000 && float_to_s24(2.0f) == 0x7FFFFF;
+    uint32_t x = 12345;
+    for (int i = 0; i < 100000; ++i) {
+        x = x * 1664525u + 1013904223u;
+        const float v = ((float)(int32_t)x / 2147483648.0f) * 0.999f;
+        ok &= float_to_s24(v) == ((uint32_t)(int32_t)std::lrintf(v * 8388608.0f) & 0xFFFFFF);
+    }
+    CHECK(ok, "float_to_s24: as lrintf (ties to even), clamped");
+}
+
 // ---- FE memory fence ------------------------------------------------------------
 
 // Writing FEMEMDATA writes its value to guest memory at FEMEMADDR (what
@@ -873,6 +894,7 @@ int main() {
     test_best_guesses();
     test_voice_lock();
     test_fe_memory_fence();
+    test_float_to_s24();
     test_outbuf();
     test_aci_dma();
     test_aci_six_channels();

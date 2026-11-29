@@ -31,6 +31,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 namespace xbox {
 namespace apu_vp {
@@ -101,7 +104,11 @@ inline uint32_t float_to_s24(float v) {
     int32_t i;
     if (s >= 8388607.0f) i = 0x7FFFFF;
     else if (s <= -8388608.0f) i = -0x800000;
+#if defined(__x86_64__) || defined(_M_X64)
+    else i = _mm_cvtss_si32(_mm_set_ss(s));   // lrintf without the call (rounding: MXCSR's, nearest)
+#else
     else i = (int32_t)std::lrintf(s);
+#endif
     return (uint32_t)i & 0xFFFFFF;
 }
 
