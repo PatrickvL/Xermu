@@ -82,7 +82,11 @@ Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
 
   `XK_EXPORT` checks at compile time that the convention and argument size
   match the table.  At build time `gen_exports.cmake` scans the sources for
-  these marks and writes the `.def` file; every unmarked ordinal gets an
+  these marks (and nboxkrnl's `EXPORTNUM(n)` in ported files) and writes
+  the `.def` file.  It names each stdcall export by its exact decorated
+  symbol, `_Name@bytes`, so a definition that lost its `extern "C"` (and
+  got C++-mangled) or has another argument size fails to link instead of
+  being matched loosely by lld-link.  Every unmarked ordinal gets an
   assembly stub that logs `xboxkrnl: unimplemented <ord> <name> (called
   from <addr>)`, returns `STATUS_NOT_IMPLEMENTED` (NTSTATUS functions) or
   0 (others, so no title mistakes the status for a pointer) and pops the

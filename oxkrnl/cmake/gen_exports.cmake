@@ -56,7 +56,15 @@ foreach(line ${lines})
         set(bytes ${CMAKE_MATCH_4})
         set(ret ${CMAKE_MATCH_5})
         if(name IN_LIST implemented OR ord IN_LIST implemented_ordinals)
-            string(APPEND def "    ${name} @${ord} NONAME\n")
+            # stdcall exports name their exact decorated symbol, _Name@bytes.
+            # An undecorated name would let lld-link fall back to a fuzzy
+            # match, which also accepts a C++-mangled definition (a missing
+            # extern "C") or one with the wrong argument size.
+            if(conv STREQUAL "STD")
+                string(APPEND def "    _${name}@${bytes} @${ord} NONAME\n")
+            else()
+                string(APPEND def "    ${name} @${ord} NONAME\n")
+            endif()
             math(EXPR n_impl "${n_impl} + 1")
         else()
             string(APPEND def "    xk_stub_${ord} @${ord} NONAME\n")
@@ -91,7 +99,8 @@ endforeach()
 # Every marked name must be in the table.
 foreach(name ${implemented})
     string(FIND "${def}" "    ${name} @" pos)
-    if(pos EQUAL -1)
+    string(REGEX MATCH "    _${name}@[0-9]+ @" decorated "${def}")
+    if(pos EQUAL -1 AND NOT decorated)
         message(FATAL_ERROR "gen_exports.cmake: ${name} is marked XK_EXPORT but is not in exports.inc")
     endif()
 endforeach()
