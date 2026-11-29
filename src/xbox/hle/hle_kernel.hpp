@@ -470,6 +470,16 @@ inline void init_kernel_data(uint8_t* ram) {
     // Encryption keys: all zero (no real key data in HLE mode)
 }
 
+// XeImageFileName: the running image's Xbox object name, as the kernel
+// sets it when it loads the image (\Device\CdRom0\default.xbe from the
+// disc, szLaunchPath with ';' as '\' after a relaunch).  XAPI's start-up
+// title update check reads it.  The buffer holds 63 characters.
+inline void set_image_file_name(Executor& exec, const std::string& nt_path) {
+    char text[KDATA_OFF_HalDiskCachePartCount - KDATA_OFF_XeImageFileNameBuf];
+    snprintf(text, sizeof text, "%s", nt_path.c_str());
+    write_guest_ansi_string(pptr(exec, 0), KDATA_XeImageFileName(), KDATA_XeImageFileNameBuf(), text);
+}
+
 // Simple bump allocator for guest heap (contiguous memory requests)
 struct PendingThread {
     uint32_t start_routine;
@@ -577,6 +587,10 @@ struct XbeHeap {
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
     HleFs fs;
+
+    // HalReturnToFirmware(Reboot / QuickReboot) with a LaunchDataPage: the
+    // image to start next (the frontend boots it: title_updates.hpp).
+    RelaunchRequest relaunch;
 
     // NtAllocateVirtualMemory reservations (identity-mapped: VA = PA).
     struct VmRegion { uint32_t base, size; };
@@ -759,6 +773,7 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         xbe_directory.clear();
+        relaunch = RelaunchRequest{};
         next_alloc = heap_base;
         contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
         image_pa_lo = image_pa_hi = 0;
@@ -1022,7 +1037,8 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         std::string name = obj_name(oa);
         auto r = fs.resolve(name, obj_root(oa));
         HleFs::Stat st;
-        if (r.device >= 0 && !r.host.empty()) st = fs.stat_host(r.host, fs.device_read_only(r.device));
+        if (r.device >= 0 && !r.host.empty() && !fs.title_update_hidden(r))
+            st = fs.stat_host(r.host, fs.device_read_only(r.device));
         if (!st.exists) {
             xlog::print(xlog::Level::warning, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n", name.c_str());
             return finish(OBJECT_NAME_NOT_FOUND, 2);
@@ -1845,6 +1861,28 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_HalReturnToFirmware: {
         // HalReturnToFirmware(FIRMWARE_REENTRY: 0=Halt, 1=Reboot, 2=QuickReboot, 3=KdReboot, 4=Fatal)
         uint32_t reason = stack_arg(exec, 0);
+        // Reboot / QuickReboot with a launch path (XLaunchNewImage,
+        // XOnlineTitleUpdate): the frontend boots that image next with the
+        // page as its LaunchDataPage.  An empty path means the dashboard.
+        if (reason == 1 || reason == 2) {
+            uint32_t ldp = 0;
+            memcpy(&ldp, pptr(exec, KDATA_LaunchDataPage()), 4);
+            const uint32_t ldp_pa = ldp ? unpaged_alias(exec.ctx, ldp) : 0;
+            if (ldp_pa && ldp_pa <= exec.ram_size - LAUNCH_DATA_PAGE_SIZE) {
+                RelaunchRequest& rq = heap->relaunch;
+                memcpy(rq.page.data(), pptr(exec, ldp_pa), LAUNCH_DATA_PAGE_SIZE);
+                rq.routine = reason;
+                rq.pending = !rq.raw_launch_path().empty();
+                xlog::print(xlog::Level::info, "[hle] HalReturnToFirmware(%u): launch '%s' (title %08X)\n",
+                            reason, rq.raw_launch_path().c_str(), rq.title_id());
+                if (rq.pending) {
+                    stdcall_cleanup(exec, 1);
+                    exec.ctx.eip = 0xFFFFFFFF;
+                    exec.ctx.halted = true;
+                    return true;
+                }
+            }
+        }
         xlog::print(xlog::Level::warning, "[hle] HalReturnToFirmware(%u) at EIP=0x%08X\n", reason, exec.ctx.eip);
         // Dump stack frames for debugging
         uint32_t esp_val = exec.ctx.gp[GP_ESP];

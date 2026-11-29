@@ -21,11 +21,12 @@
 //     --scale S            internal render scale (default 1 = native)
 //
 // The last step is always captured.  The last line printed is a summary:
-//   [capture] RESULT end=<halted|steps|time-limit|boot-failed|vulkan-failed> ...
+//   [capture] RESULT end=<halted|relaunch|steps|time-limit|boot-failed|vulkan-failed> ...
 // Uses the GPU: run it under the machine's GPU lock.
 // ---------------------------------------------------------------------------
 
 #include "xbox/hle/bootstrap.hpp"
+#include "xbox/hle/relaunch.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "tools/png_write.hpp"
@@ -463,7 +464,17 @@ int capture_main(int argc, char** argv) {
             capture("");
             captured_last = true;
         }
-        if (!alive) { end = "halted"; break; }
+        if (!alive) {
+            end = "halted";
+            // A relaunch (XLaunchNewImage) is not followed here: say where to.
+            if (sys.hle_heap.relaunch.pending) {
+                end = "relaunch";
+                const xbox::RelaunchPlan plan = xbox::plan_relaunch(sys.hle_heap.relaunch, sys.hle_heap.fs, cfg);
+                fprintf(stderr, "%s%s\n", plan.message.c_str(),
+                        plan.ok ? " (not followed by the capture)" : "");
+            }
+            break;
+        }
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
     }

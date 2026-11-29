@@ -17,8 +17,16 @@
 //
 // The guest structures follow the Xbox kernel (ANSI names, OBJECT_STRING
 // {USHORT Length, USHORT MaximumLength, PCHAR Buffer}).
+//
+// Title updates (title_updates.hpp): under TitleUpdatePolicy::Block the
+// update directories TDATA\<title id>\$u on Partition1 are hidden — opens
+// and enumerations do not find them, creating there fails with
+// STATUS_DISK_FULL — and their host files are left as they are.
 // ---------------------------------------------------------------------------
+#include "xbox/hle/title_updates.hpp"
+
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
@@ -46,6 +54,7 @@ constexpr uint32_t OBJECT_NAME_INVALID    = 0xC0000033u;
 constexpr uint32_t OBJECT_NAME_NOT_FOUND  = 0xC0000034u;
 constexpr uint32_t OBJECT_NAME_COLLISION  = 0xC0000035u;
 constexpr uint32_t OBJECT_PATH_NOT_FOUND  = 0xC000003Au;
+constexpr uint32_t DISK_FULL              = 0xC000007Fu;
 constexpr uint32_t MEDIA_WRITE_PROTECTED  = 0xC00000A2u;
 constexpr uint32_t FILE_IS_A_DIRECTORY    = 0xC00000BAu;
 constexpr uint32_t NOT_A_DIRECTORY        = 0xC0000103u;
@@ -131,6 +140,8 @@ public:
             raw_sectors_ = std::move(o.raw_sectors_);
             cluster_sectors_ = std::move(o.cluster_sectors_);
             fallback_handle_ = o.fallback_handle_;
+            title_updates_ = o.title_updates_;
+            title_update_blocks_.store(o.title_update_blocks_.load());
             o.handles_.clear();
         }
         return *this;
@@ -166,6 +177,13 @@ public:
     }
 
     const std::string& hdd_dir() const { return hdd_dir_; }
+
+    // Title updates (see the top of the file).  Kept across configure().
+    void set_title_update_policy(TitleUpdatePolicy p) { title_updates_ = p; }
+    TitleUpdatePolicy title_update_policy() const { return title_updates_; }
+    // Guest accesses to an update directory refused so far (any thread may
+    // read it: the frontend tells the user once it moves).
+    uint32_t title_update_blocks() const { return title_update_blocks_.load(std::memory_order_relaxed); }
 
     // Sectors per cluster of a partition's FATX volume: from the boot
     // sector last written to it (titles format their utility drive with
@@ -247,6 +265,17 @@ public:
         return {};
     }
 
+    // A resolved name is inside a hidden update directory.
+    bool title_update_hidden(const Resolved& r) const {
+        if (title_updates_ != TitleUpdatePolicy::Block || r.device < 0 || r.host.empty()) return false;
+        const Device& d = devices_[size_t(r.device)];
+        if (d.partition != 1 || r.host.size() <= d.host.size() ||
+            r.host.compare(0, d.host.size(), d.host) != 0)
+            return false;
+        const char c = r.host[d.host.size()];
+        return (c == '/' || c == '\\') && is_title_update_rel_path(std::string_view(r.host).substr(d.host.size()));
+    }
+
     // ---- File handles ---------------------------------------------------
     struct Handle {
         int         device   = -1;
@@ -282,6 +311,17 @@ public:
 
         Resolved r = resolve(name, root_handle);
         if (r.device < 0) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+        if (title_update_hidden(r)) {
+            // Not there to open; no room to create it.
+            note_title_update_block(name, disposition);
+            if (disposition == 1 || disposition == 4) {   // FILE_OPEN, FILE_OVERWRITE
+                // The $u directory itself is a missing name, what is in it
+                // a missing path.
+                const bool dir_itself = lower(r.host.substr(r.host.find_last_of("/\\") + 1)) == "$u";
+                return { dir_itself ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+            }
+            return { DISK_FULL, 0 };
+        }
         const Device& dev = devices_[r.device];
         if (r.volume && (options & X_FILE_DIRECTORY_FILE) && dev.partition != 0)
             r.volume = false;  // the volume's root directory
@@ -449,6 +489,7 @@ public:
         Resolved r = resolve(new_name, root);
         if (r.device < 0 || r.host.empty() || r.volume) return fs_status::OBJECT_PATH_NOT_FOUND;
         if (devices_[r.device].read_only || devices_[h.device].read_only) return fs_status::MEDIA_WRITE_PROTECTED;
+        if (title_update_hidden(r)) { note_title_update_block(new_name, 2); return fs_status::DISK_FULL; }
         std::error_code ec;
         if (std::filesystem::exists(r.host, ec)) {
             if (!replace) return fs_status::OBJECT_NAME_COLLISION;
@@ -471,6 +512,7 @@ public:
     uint32_t remove_path(const std::string& name, uint32_t root) {
         Resolved r = resolve(name, root);
         if (r.device < 0 || r.host.empty() || r.volume) return fs_status::OBJECT_PATH_NOT_FOUND;
+        if (title_update_hidden(r)) { note_title_update_block(name, 1); return fs_status::OBJECT_NAME_NOT_FOUND; }
         if (devices_[r.device].read_only) return fs_status::MEDIA_WRITE_PROTECTED;
         std::error_code ec;
         if (!std::filesystem::exists(r.host, ec)) return fs_status::OBJECT_NAME_NOT_FOUND;
@@ -531,6 +573,7 @@ public:
         while (h.next_entry < h.entries.size()) {
             const std::string& n = h.entries[h.next_entry++];
             if (!wildcard_match(h.mask, n)) continue;
+            if (title_update_hidden(Resolved{ h.device, h.host + "/" + n, false })) continue;
             name = n;
             st = stat_host(h.host + "/" + n, devices_[h.device].read_only);
             return true;
@@ -630,6 +673,13 @@ private:
         return hdd_dir_ + "/Partition" + std::to_string(part) + ".fatx";
     }
 
+    void note_title_update_block(const std::string& name, uint32_t disposition) {
+        const uint32_t n = title_update_blocks_.fetch_add(1, std::memory_order_relaxed);
+        if (n < 8)
+            fprintf(stderr, "[hle-fs] title update blocked: %s %s (XERMU_TITLE_UPDATES=allow lets it through)\n",
+                    disposition == 1 || disposition == 4 ? "hid" : "refused to create", name.c_str());
+    }
+
     uint32_t add_handle(Handle&& h) {
         uint32_t id = fallback_handle_;
         fallback_handle_ += 4;
@@ -703,6 +753,8 @@ private:
     std::unordered_map<uint32_t, std::shared_ptr<Handle>> handles_;
     std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
     std::map<int, uint32_t> cluster_sectors_;
+    TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
+    std::atomic<uint32_t> title_update_blocks_{0};
 };
 
 } // namespace xbe

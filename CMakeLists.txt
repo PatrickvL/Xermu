@@ -377,6 +377,11 @@ target_include_directories(test_hle_timers PRIVATE src src/cpu)
 target_link_libraries(test_hle_timers PRIVATE xermu_cpu)
 xermu_warnings(test_hle_timers)
 
+add_executable(test_title_updates src/tests/test_title_updates.cpp)
+target_include_directories(test_title_updates PRIVATE src src/cpu)
+target_link_libraries(test_title_updates PRIVATE xermu_cpu)
+xermu_warnings(test_title_updates)
+
 add_executable(test_frontend src/tests/test_frontend.cpp)
 target_link_libraries(test_frontend PRIVATE xermu_frontend_core)
 xermu_warnings(test_frontend)
@@ -638,7 +643,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io
-          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid nvnet net_nat eeprom frontend)
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates usb_xid nvnet net_nat eeprom frontend)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

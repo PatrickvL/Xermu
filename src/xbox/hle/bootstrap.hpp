@@ -55,6 +55,14 @@ struct BootConfig {
     std::string eeprom_path;
     std::string eeprom_key_path;
     XboxOptions options;           // machine options (RAM size, device threads)
+    // Title updates (title_updates.hpp); XERMU_TITLE_UPDATES makes the default.
+    xbe::TitleUpdatePolicy title_updates = xbe::title_update_policy_from_env();
+    // A relaunch (HalReturnToFirmware with a launch path, HLE): the image's
+    // Xbox object name, the D: directory when it is not the XBE's own (an
+    // image on the hard disk), and the LaunchDataPage to hand it.
+    std::string image_nt_path;
+    std::string media_dir;
+    std::vector<uint8_t> launch_data_page;
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -355,9 +363,10 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
 
 // ---------------------------------------------------------------------------
 // setup_hle_fs — devices and base drive letters for the HLE file system.
+// True when the image is the dashboard.
 // ---------------------------------------------------------------------------
-inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
-    std::string media_dir = xbe_dir;
+inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
+    std::string media_dir = !cfg.media_dir.empty() ? cfg.media_dir : xbe_dir;
     if (!cfg.xiso_path.empty()) {
         size_t sep = cfg.xiso_path.find_last_of("/\\");
         media_dir = (sep != std::string::npos) ? cfg.xiso_path.substr(0, sep) : ".";
@@ -365,6 +374,7 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     std::string hdd = cfg.hdd_dir.empty() ? xbe::HleFs::default_hdd_dir() : cfg.hdd_dir;
     auto& fs = sys.hle_heap.fs;
     fs.configure(media_dir, hdd);
+    fs.set_title_update_policy(cfg.title_updates);
     fs.create_link("\\??\\D:", "\\Device\\CdRom0");
     fs.create_link("\\??\\CdRom0:", "\\Device\\CdRom0");
     fs.create_link("CDROM0:", "\\Device\\CdRom0");
@@ -377,7 +387,9 @@ inline void setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     fs.create_link("\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
     fs.create_link("\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
                                      ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
-    xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s\n", media_dir.c_str(), hdd.c_str());
+    xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s, title updates: %s\n",
+                media_dir.c_str(), hdd.c_str(), xbe::title_update_policy_name(cfg.title_updates));
+    return dashboard;
 }
 
 // ---------------------------------------------------------------------------
@@ -552,7 +564,14 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // D: is the title media (the XBE's directory, or an XISO's), the
     // hard disk partitions live under cfg.hdd_dir.  XAPI links T:, U: and
     // Z: itself (IoCreateSymbolicLink) when the title starts.
-    setup_hle_fs(sys, cfg, xbe_dir);
+    const bool dashboard = setup_hle_fs(sys, cfg, xbe_dir);
+    // XeImageFileName, as the kernel sets it (the dashboard keeps its own).
+    if (!dashboard) {
+        std::string image = cfg.image_nt_path;
+        if (image.empty() && cfg.xiso_path.empty())
+            image = "\\Device\\CdRom0\\" + std::filesystem::path(cfg.xbe_path).filename().string();
+        if (!image.empty()) xbe::set_image_file_name(*sys.exec, image);
+    }
 
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_user    = &sys.hle_heap;
@@ -560,6 +579,17 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
     load_eeprom(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
+    // After a relaunch: the launch data page the last image wrote (the
+    // kernel keeps it across the quick reboot), in contiguous memory.
+    if (cfg.launch_data_page.size() == xbe::LAUNCH_DATA_PAGE_SIZE) {
+        const uint32_t page = sys.hle_heap.alloc(xbe::LAUNCH_DATA_PAGE_SIZE, 0x1000, true,
+                                                 0xFFFFFFFFu, 0, true);
+        if (page) {
+            memcpy(xbe::pptr(*sys.exec, page), cfg.launch_data_page.data(), xbe::LAUNCH_DATA_PAGE_SIZE);
+            const uint32_t va = sys.hle_heap.contiguous_va(page, xbe::LAUNCH_DATA_PAGE_SIZE);
+            memcpy(xbe::pptr(*sys.exec, xbe::KDATA_LaunchDataPage()), &va, 4);
+        }
+    }
     xbe::watch_kernel_image(*sys.exec);     // report kernel patches
 
     snprintf(msg, sizeof(msg), "[boot] HLE kernel image: 0x%08X-0x%08X at RAM 0x%08X (stubs 0x%08X, data 0x%08X)",
