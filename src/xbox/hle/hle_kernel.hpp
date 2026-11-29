@@ -1448,12 +1448,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.halted = true;
         return true;
     }
-    if (hle_fs_ordinal(exec, heap, ordinal)) return true;
-    if (hle_sync_ordinal(exec, heap, ordinal)) return true;
-
+    bool traced = false, traced_all = false;
     // Trace HLE calls with their return address: the first calls of each
     // ordinal, or all of them with XERMU_HLE_TRACE=1.  Tracing every call
-    // made busy titles log tens of MB and run far slower.
+    // made busy titles log tens of MB and run far slower.  This runs before
+    // any handler (the file system and dispatcher ones too), while the
+    // arguments are still on the stack.
     uint32_t ret_addr = 0;
     uint32_t hle_esp = exec.ctx.gp[GP_ESP];
     if (hle_esp + 4 <= exec.ram_size)
@@ -1474,18 +1474,28 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
              ordinal == ORD_KeDelayExecutionThread   || ordinal == ORD_KeWaitForSingleObject ||
              ordinal == ORD_KeWaitForMultipleObjects  || ordinal == ORD_NtWaitForSingleObject ||
              ordinal == ORD_NtWaitForMultipleObjectsEx || ordinal == ORD_RtlInitializeCriticalSection);
+        traced_all = trace_all;
         if (trace_all ? repeat : n > TRACE_FIRST) {
             repeat_count++;
         } else {
             if (repeat_count > 0 && trace_all)
                 xlog::print(xlog::Level::info, "[hle]   ... repeated %u times\n", repeat_count);
             repeat_count = 0;
+            traced = true;
             xlog::print(xlog::Level::info, "[hle] ordinal %u  EIP=0x%08X  ESP=0x%08X  EBP=0x%08X  ret=0x%08X%s\n",
                     ordinal, exec.ctx.eip, hle_esp, exec.ctx.gp[GP_EBP], ret_addr,
                     !trace_all && n == TRACE_FIRST ? "  (further calls not traced; XERMU_HLE_TRACE=1 traces all)" : "");
         }
         last_ordinal = ordinal;
     }
+
+    // File system calls return an NTSTATUS: log it with the traced call.
+    if (hle_fs_ordinal(exec, heap, ordinal)) {
+        if (traced && traced_all)
+            xlog::print(xlog::Level::info, "[hle]   -> 0x%08X\n", exec.ctx.gp[GP_EAX]);
+        return true;
+    }
+    if (hle_sync_ordinal(exec, heap, ordinal)) return true;
 
     // Detect spin-wait: rapid repeated Enter/Leave CS pattern.
     // After enough spins, yield to let DPCs/timers fire.
