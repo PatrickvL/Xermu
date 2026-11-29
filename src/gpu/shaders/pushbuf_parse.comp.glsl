@@ -836,6 +836,45 @@ void main() {
             }
             method = pm & 0x1FFCu;
             subch  = (pm >> 13) & 7u;
+            // Fast path: the rest of an index / inline-vertex run that
+            // extends the pending draw goes to the vertex scratch in one
+            // loop (what process_method -> scratch_append does per dword;
+            // these methods never end a batch).  Most method dwords of a
+            // frame are such runs.
+            if (!prefetch && (pm & 0x40000000u) != 0u &&
+                (method == NV097_ARRAY_ELEMENT16 || method == NV097_ARRAY_ELEMENT32 ||
+                 method == NV097_INLINE_ARRAY)) {
+                uint fcls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+                uint kind = method == NV097_INLINE_ARRAY ? KIND_INLINE : KIND_INDEXED;
+                uint per = method == NV097_ARRAY_ELEMENT16 ? 2u : 1u;
+                uint pos = gpu.data[CTL_SCRATCH_COUNT];
+                if ((fcls == 0u || fcls == 0x97u) && gpu.data[CTL_PENDING_KIND] == kind &&
+                    gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos) {
+                    uint n = min(pc, budget);
+                    if (put > get) n = min(n, (put - get) / 4u);
+                    n = min(n, (MAX_SCRATCH - min(pos, MAX_SCRATCH)) / per);
+                    uint lim = gpu.data[CTL_DMA_LIMIT];
+                    n = get <= lim ? min(n, (lim - get) / 4u + 1u) : 0u;
+                    if (n > 0u) {
+                        [[dont_unroll]] for (uint i = 0u; i < n; i++) {
+                            uint v = ram_read32(base + get + i * 4u);
+                            if (per == 2u) {
+                                gpu.data[SCRATCH_DW + pos + 2u * i]      = v & 0xFFFFu;
+                                gpu.data[SCRATCH_DW + pos + 2u * i + 1u] = v >> 16;
+                            } else {
+                                gpu.data[SCRATCH_DW + pos + i] = v;
+                            }
+                        }
+                        get += 4u * n;
+                        pc -= n;
+                        budget -= n;
+                        gpu.data[CTL_SCRATCH_COUNT] = pos + n * per;
+                        gpu.data[CTL_PENDING_COUNT] += n * per;
+                        gpu.data[CTL_STAT_METHODS] += n;
+                        continue;
+                    }
+                }
+            }
             d      = ram_read32(base + get);
             addr   = (base + get) & ram_mask();
         }
