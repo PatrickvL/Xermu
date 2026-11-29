@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <chrono>
 #include <map>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -203,8 +204,8 @@ public:
             auto it = handles_.find(root_handle);
             if (it == handles_.end()) return {};
             Resolved r;
-            r.device = it->second.device;
-            r.host   = join_ci(it->second.host, path);
+            r.device = it->second->device;
+            r.host   = join_ci(it->second->host, path);
             return r;
         }
         // Bare drive letters ("D:\foo") are the \??\ form.
@@ -345,20 +346,34 @@ public:
     bool is_file_handle(uint32_t handle) const { return handles_.count(handle) != 0; }
     Handle* get(uint32_t handle) {
         auto it = handles_.find(handle);
-        return it == handles_.end() ? nullptr : &it->second;
+        return it == handles_.end() ? nullptr : it->second.get();
+    }
+
+    // NtDuplicateObject: a second handle to the same open file (shared
+    // position; the file stays open until its last handle is closed).
+    // Returns 0 if `handle` is not a file handle.
+    uint32_t duplicate(uint32_t handle) {
+        auto it = handles_.find(handle);
+        if (it == handles_.end()) return 0;
+        uint32_t id = fallback_handle_;
+        fallback_handle_ += 4;
+        handles_[id] = it->second;
+        return id;
     }
 
     // NtClose.  Returns false if the handle is not a file handle.
     bool close(uint32_t handle) {
         auto it = handles_.find(handle);
         if (it == handles_.end()) return false;
-        Handle& h = it->second;
+        std::shared_ptr<Handle> hp = std::move(it->second);
+        handles_.erase(it);
+        if (hp.use_count() > 1) return true;   // other handles to the file remain
+        Handle& h = *hp;
         if (h.fp) fclose(h.fp);
         if (h.delete_on_close && !h.volume) {
             std::error_code ec;
             std::filesystem::remove(h.host, ec);
         }
-        handles_.erase(it);
         return true;
     }
 
@@ -609,12 +624,15 @@ private:
     uint32_t add_handle(Handle&& h) {
         uint32_t id = fallback_handle_;
         fallback_handle_ += 4;
-        handles_[id] = std::move(h);
+        handles_[id] = std::make_shared<Handle>(std::move(h));
         return id;
     }
 
     void close_all() {
-        for (auto& [id, h] : handles_) if (h.fp) fclose(h.fp);
+        for (auto& [id, h] : handles_) {   // the file's last handle closes it
+            if (h.use_count() == 1 && h->fp) fclose(h->fp);
+            h.reset();
+        }
         handles_.clear();
     }
 
@@ -672,7 +690,8 @@ private:
     std::string hdd_dir_;
     std::vector<Device> devices_;
     std::vector<std::pair<std::string, std::string>> links_;
-    std::unordered_map<uint32_t, Handle> handles_;
+    // Handles to the same file object (NtDuplicateObject) share it.
+    std::unordered_map<uint32_t, std::shared_ptr<Handle>> handles_;
     std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
     std::map<int, uint32_t> cluster_sectors_;
 };

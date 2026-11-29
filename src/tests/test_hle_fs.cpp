@@ -70,6 +70,24 @@ static void test_media_read_only(HleFs& fs) {
     CHECK(fs.remove_path("D:\\media\\font.xpr", 0) == MEDIA_WRITE_PROTECTED);
 }
 
+static void test_duplicate_handle(HleFs& fs) {
+    printf("=== duplicated handles share the file ===\n");
+    uint32_t h = 0;
+    CHECK(fs.create("D:\\media\\font.xpr", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    uint32_t d = fs.duplicate(h);
+    CHECK(d != 0 && d != h);
+    CHECK(fs.duplicate(0x1234) == 0);
+    uint8_t buf[4] = {};
+    uint32_t done = 0;
+    CHECK(fs.read(h, buf, 4, 0, done) == SUCCESS && done == 4);
+    CHECK(fs.get(d)->pos == 4);                 // one file object, one position
+    fs.close(h);                                // the copy stays usable
+    CHECK(fs.get(h) == nullptr);
+    CHECK(fs.read(d, buf, 4, -1, done) == SUCCESS && done == 4 && memcmp(buf, "-dat", 4) == 0);
+    fs.close(d);
+    CHECK(fs.get(d) == nullptr);
+}
+
 static void test_dispositions_and_io(HleFs& fs) {
     printf("=== dispositions and file I/O ===\n");
     const char* dir = "\\Device\\Harddisk0\\Partition1\\TDATA";
@@ -197,6 +215,7 @@ int main() {
         for (int p = 1; p <= 5; ++p) CHECK(fsys::is_directory(hdd / ("Partition" + std::to_string(p))));
         test_resolution(fs, dvd);
         test_media_read_only(fs);
+        test_duplicate_handle(fs);
         test_dispositions_and_io(fs);
         test_directory_enumeration(fs);
         test_raw_partitions(fs, hdd, dvd);

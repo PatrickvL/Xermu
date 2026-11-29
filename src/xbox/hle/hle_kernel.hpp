@@ -2617,10 +2617,20 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_NtDuplicateObject: {
         // NTSTATUS NtDuplicateObject(HANDLE Source, PHANDLE Target, ULONG Options)
+        // A file handle gets a handle of its own to the same file object:
+        // titles close the source and keep reading through the copy (Turok
+        // Evolution's archives).  DUPLICATE_CLOSE_SOURCE (1) closes the
+        // source.  Other handles are not tracked: the copy is the source.
         uint32_t source     = stack_arg(exec, 0);
         uint32_t target_ptr = stack_arg(exec, 1);
+        uint32_t options    = stack_arg(exec, 2);
+        uint32_t target     = source;
+        if (uint32_t dup = heap->fs.duplicate(source)) {
+            target = dup;
+            if (options & 1u) heap->fs.close(source);
+        }
         if (target_ptr + 4 <= exec.ram_size)
-            memcpy(exec.ram + target_ptr, &source, 4);
+            memcpy(exec.ram + target_ptr, &target, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 3);
         return true;
