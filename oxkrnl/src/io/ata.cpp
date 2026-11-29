@@ -27,6 +27,8 @@ constexpr USHORT REG_DEVICE    = ATA_IO_BASE + 6;
 constexpr USHORT REG_STATUS    = ATA_IO_BASE + 7;   // read
 constexpr USHORT REG_COMMAND   = ATA_IO_BASE + 7;   // write
 
+constexpr UCHAR CTL_NIEN = 0x02;   // device control: no INTRQ (this driver polls)
+
 constexpr UCHAR STATUS_ERR = 0x01;
 constexpr UCHAR STATUS_DRQ = 0x08;
 constexpr UCHAR STATUS_DF  = 0x20;
@@ -82,6 +84,7 @@ bool IssueOneSector(ULONG lba, UCHAR command)
 		return false;
 	}
 	outb(REG_DEVICE, (UCHAR)(0xE0 | ((lba >> 24) & 0x0F)));   // LBA, master
+	outb(ATA_CTL_PORT, CTL_NIEN);   // polled: keep IRQ 14, which nothing acknowledges, quiet
 	outb(REG_FEATURES, 0);
 	outb(REG_SECTCOUNT, 1);
 	outb(REG_LBA_LOW, (UCHAR)(lba & 0xFF));

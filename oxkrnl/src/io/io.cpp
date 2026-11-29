@@ -264,7 +264,10 @@ EXPORTNUM(66) NTSTATUS XBOXAPI IoCreateFile
 			return STATUS_INVALID_PARAMETER;
 		}
 
-		if ((CreateOptions & FILE_DIRECTORY_FILE) && !(CreateOptions & FILE_NON_DIRECTORY_FILE) && (CreateOptions & ~(FILE_DIRECTORY_FILE |
+		// A directory open may only carry directory options and a disposition that
+		// opens or creates (NT's IopCreateFile): both tests apply to
+		// FILE_DIRECTORY_FILE requests only, hence the parentheses around the ||.
+		if ((CreateOptions & FILE_DIRECTORY_FILE) && !(CreateOptions & FILE_NON_DIRECTORY_FILE) && ((CreateOptions & ~(FILE_DIRECTORY_FILE |
 				FILE_SYNCHRONOUS_IO_ALERT |
 				FILE_SYNCHRONOUS_IO_NONALERT |
 				FILE_WRITE_THROUGH |
@@ -276,7 +279,7 @@ EXPORTNUM(66) NTSTATUS XBOXAPI IoCreateFile
 				FILE_OPEN_REPARSE_POINT))
 			|| ((Disposition != FILE_CREATE)
 				&& (Disposition != FILE_OPEN)
-				&& (Disposition != FILE_OPEN_IF))
+				&& (Disposition != FILE_OPEN_IF)))
 			) {
 			return STATUS_INVALID_PARAMETER;
 		}

@@ -61,7 +61,9 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     takes this kernel's KTHREAD directly (no ETHREAD.Tcb) and void* routine
     pointers; LARGE_INTEGER fields are accessed through .u; IoDeleteSymbolicLink
     is oxkrnl's own (nboxkrnl leaves it unimplemented); RtlMapGenericMask lives
-    in io.cpp where GENERIC_MAPPING is complete.
+    in io.cpp where GENERIC_MAPPING is complete; IoCreateFile's directory-open
+    parameter check is parenthesised so its disposition test applies to
+    FILE_DIRECTORY_FILE requests only.
 
 src/io/device_queue.cpp is oxkrnl's own (GPL-2.0-or-later): the Ke device-queue
 routines, following the NT/Cxbx-Reloaded semantics (KeInitializeDeviceQueue
