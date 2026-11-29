@@ -249,6 +249,9 @@ inline void mem_write(Core& c, uint32_t space, uint32_t a, uint32_t v) {
     } else if (space == kSpaceY) {
         if (a < c.ysize && a < Core::kMaxY) { c.ymem[a] = v; return; }
     } else if (a < c.psize && a < Core::kMaxP) {
+        // An unchanged word keeps its decoded handler and compiled blocks
+        // (DMA reloading the same code overlay every frame: the EP).
+        if (c.pmem[a] == v) return;
         c.pmem[a] = v;
         c.decoded[a] = nullptr;
         jit_note_pwrite(c, a);
