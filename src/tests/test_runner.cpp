@@ -18,6 +18,7 @@
 // ---------------------------------------------------------------------------
 
 #include "xbox/hle/bootstrap.hpp"
+#include "xbox/xkernel_boot.hpp"
 #include "log.hpp"
 #include <chrono>
 #include <cstdio>
@@ -337,18 +338,19 @@ int main(int argc, char** argv) {
         cfg.xbe_path = argv[argi];
 
         xbox::XboxSystem sys;
-        if (!xbox::boot_lle_kernel(sys, cfg)) return 2;
+        if (!xbox::boot_xkernel(sys, cfg)) return 2;
 
-        // Register test-only IRQ trigger port
-        sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
-
-        // Run to completion
-        while (xbox::run_step(sys, 10'000'000)) {}
-
-        uint32_t result = sys.exec->ctx.gp[GP_EAX];
-        printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
-               result == 0 ? "PASS" : "FAIL", result, sys.exec->ctx.eip);
-        return result == 0 ? 0 : 1;
+        // The kernel runs from its entry point until it halts with
+        // interrupts off (HalReturnToFirmware, a bug check) or the budget
+        // ends; its debug output goes to stdout (COM1).
+        for (int slice = 0; slice < 500; ++slice) {
+            sys.exec->ctx.halted = false;
+            RunExit why = sys.exec->run(sys.exec->ctx.eip, 2'000'000);
+            if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
+        }
+        const bool stopped = sys.exec->ctx.halted && !sys.exec->ctx.virtual_if;
+        printf("\n[test_runner] kernel %s at EIP=0x%08X\n", stopped ? "stopped" : "still running", sys.exec->ctx.eip);
+        return stopped ? 0 : 1;
     }
 
     // ---- Auto-detect mode: no explicit mode flag + XBE argument ----

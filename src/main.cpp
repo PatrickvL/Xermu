@@ -26,6 +26,7 @@
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/hle/relaunch.hpp"
 #include "xbox/hle/xbe_integrity.hpp"
+#include "xbox/xkernel_boot.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
 #include "audio_sdl.hpp"
@@ -816,7 +817,7 @@ struct App {
             boot_mode = xbox::BootMode::Lle;
             break;
         case Launch::Kind::LleKernel:
-            ok = xbox::boot_lle_kernel(sys, cfg, log_fn);
+            ok = xbox::boot_xkernel(sys, cfg, log_fn);
             boot_mode = xbox::BootMode::LleKernel;
             break;
         case Launch::Kind::Nboxkrnl:
@@ -1206,7 +1207,8 @@ int main(int argc, char** argv) {
     //   xermu [<game.xbe>]                           library, or auto-detect a boot
     //                                                 mode for the XBE: nboxkrnl → BIOS → HLE
     //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   explicit nboxkrnl mode
-    //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
+    //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode: the kernel
+    //                                                 boots from its entry point
     //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab;
     bool explicit_mode = false, cli_bios_auto = false;

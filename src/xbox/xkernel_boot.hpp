@@ -17,6 +17,7 @@
 #include "xbox/pe_loader.hpp"
 #include "../../kernel/include/xboxkrnl/bootinfo.h"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <string>
@@ -67,6 +68,7 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     }
     sys.hw = xbox_setup(*sys.exec, cfg.options);
     Executor& exec = *sys.exec;
+    load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
 
     pe::LoadResult krnl = pe::load_pe(exec.ram, exec.ram_size, cfg.kernel_path.c_str(), xkernel::CONTIGUOUS_VA);
     if (!krnl.ok) {
@@ -103,6 +105,20 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     info.xbe_size = (uint32_t)xbe.size();
     if (!xbe.empty())
         snprintf(info.xbe_path, sizeof info.xbe_path, "%s", xkernel_xbe_nt_path(cfg.xbe_path).c_str());
+    // The EEPROM key, as the 2BL passes it (the certificate key has no
+    // source yet).
+    const char* key_env = getenv("XERMU_EEPROM_KEY");
+    const std::string key_path = !cfg.eeprom_key_path.empty() ? cfg.eeprom_key_path : key_env ? key_env : "";
+    if (!key_path.empty()) {
+        uint8_t key[XboxEeprom::KEY_SIZE];
+        std::string err;
+        if (XboxEeprom::load_key(key_path, key, err)) {
+            static_assert(sizeof info.eeprom_key == XboxEeprom::KEY_SIZE, "EEPROM key size");
+            memcpy(info.eeprom_key, key, sizeof info.eeprom_key);
+            info.flags |= XK_BOOT_HAVE_KEYS;
+            memset(key, 0, sizeof key);
+        }
+    }
     memcpy(exec.ram + info_pa, &info, sizeof info);
 
     xkernel_setup_2bl_state(exec);

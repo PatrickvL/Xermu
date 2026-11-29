@@ -134,7 +134,9 @@ private:
             }
 
             if (sys->hw && sys->hw->online.active()) pacer.pace(sys->hw->device_time);
-            if (boot_mode == BootMode::Nboxkrnl) {
+            if (boot_mode == BootMode::Nboxkrnl || boot_mode == BootMode::LleKernel) {
+                // A kernel of its own (nboxkrnl, or an xboxkrnl.exe booted
+                // from its entry point): plain execution, real interrupts.
                 sys->exec->ctx.halted = false;
                 sys->exec->run(sys->exec->ctx.eip, STEPS_PER_ITER);
 
@@ -144,7 +146,10 @@ private:
                 if (sys->exec->ctx.halted) {
                     uint32_t eip = sys->exec->ctx.eip;
                     // Fatal: EIP=0xFFFFFFFF or execution of illegal instruction
-                    if (eip == 0xFFFF'FFFFu) {
+                    // A kernel that halts with interrupts off has stopped
+                    // (HalReturnToFirmware, a bug check).
+                    const bool stopped = boot_mode == BootMode::LleKernel && !sys->exec->ctx.virtual_if;
+                    if (eip == 0xFFFF'FFFFu || stopped) {
                         halt_eip_.store(eip, std::memory_order_relaxed);
                         halt_eax_.store(sys->exec->ctx.gp[GP_EAX], std::memory_order_relaxed);
                         halted_flag.store(true, std::memory_order_release);
