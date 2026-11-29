@@ -690,10 +690,24 @@ struct Nv2aState {
     // relies on that: its trap handler acknowledges the swap software
     // method and the main thread then reuses push buffer memory right
     // behind it.  (Called on the CPU thread, as tick_fifo is: the
-    // Nv2aThread pusher is not started.  The GPU pusher, run_gpu_pusher,
-    // still resumes at its next kick; it wants the same.)
+    // Nv2aThread pusher is not started.  The GPU pusher runs through the
+    // frontend's hook, as for a DMA_GET read, under its lock.  The release
+    // usually comes from the trap's ISR: a trap the run raises again must
+    // not end the time slice there (that would abandon the ISR's run), it
+    // is taken after the ISR returns.)
+    bool pusher_sync_in_release = false;
     void resume_fifo() {
-        if (!gpu_pusher && fifo_ram) tick_fifo(fifo_ram, fifo_ram_size);
+        if (gpu_pusher) {
+            if (pusher_sync && !pusher_syncing) {
+                pusher_syncing = true;
+                pusher_sync_in_release = true;
+                pusher_sync(pusher_sync_user);
+                pusher_sync_in_release = false;
+                pusher_syncing = false;
+            }
+        } else if (fifo_ram) {
+            tick_fifo(fifo_ram, fifo_ram_size);
+        }
     }
 
     void tick_fifo(const uint8_t* ram, uint32_t ram_size_bytes) {

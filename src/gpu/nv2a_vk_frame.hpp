@@ -160,7 +160,7 @@ struct PusherSync {
                 std::lock_guard<std::mutex> g(*s->lock);
                 trapped = run_gpu_pusher(*s->renderer, *s->nv);
             }
-            if (trapped && s->end_slice) s->end_slice(s->end_slice_user);
+            if (trapped && s->end_slice && !s->nv->pusher_sync_in_release) s->end_slice(s->end_slice_user);
         };
     }
 };
