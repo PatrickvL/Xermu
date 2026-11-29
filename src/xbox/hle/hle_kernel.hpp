@@ -1473,7 +1473,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto type_of  = [&](uint32_t obj) { return mem.ok(obj, 1) ? (*gptr(exec, obj)) : (uint8_t)0xFF; };
     auto signal   = [&](uint32_t obj) { return (int32_t)mem.rd32(obj + 4); };
     auto set_sig  = [&](uint32_t obj, int32_t v) { mem.wr32(obj + 4, (uint32_t)v); };
-    auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + 0x28) : 0u; };
+    auto current_kthread = [&]() { return exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0u; };
     auto init_header = [&](uint32_t obj, uint8_t type, uint8_t size_dw, int32_t state) {
         if (!mem.ok(obj, 16)) return;
         (*gptr(exec, obj)) = type; (*gptr(exec, obj + 1)) = 0; (*gptr(exec, obj + 2)) = size_dw; (*gptr(exec, obj + 3)) = 0;
@@ -1560,14 +1560,14 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // Mutants are signaled when free or owned by the waiting thread.
     auto satisfied = [&](uint32_t obj) {
         if (type_of(obj) == MUTANT)
-            return signal(obj) > 0 || mem.rd32(obj + 0x18) == current_kthread();
+            return signal(obj) > 0 || mem.rd32(obj + xboxkrnl::kmutant::OWNER_THREAD) == current_kthread();
         return signal(obj) > 0;
     };
     auto consume = [&](uint32_t obj) {
         switch (type_of(obj)) {
         case EVENT_SYNCHRONIZATION: case TIMER_SYNCHRONIZATION: set_sig(obj, 0); break;
         case SEMAPHORE: set_sig(obj, signal(obj) - 1); break;
-        case MUTANT: set_sig(obj, signal(obj) - 1); mem.wr32(obj + 0x18, current_kthread()); break;
+        case MUTANT: set_sig(obj, signal(obj) - 1); mem.wr32(obj + xboxkrnl::kmutant::OWNER_THREAD, current_kthread()); break;
         default: break;
         }
     };
@@ -1689,7 +1689,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_KeInitializeMutant: {  // (PRKMUTANT, BOOLEAN InitialOwner)
         bool owned = arg(1) & 0xFF;
         init_header(arg(0), MUTANT, 8, owned ? 0 : 1);
-        mem.wr32(arg(0) + 0x18, owned ? current_kthread() : 0);
+        mem.wr32(arg(0) + xboxkrnl::kmutant::OWNER_THREAD, owned ? current_kthread() : 0);
         return finish(0, 2);
     }
 
@@ -1716,7 +1716,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_KeReleaseMutant: {     // LONG (PRKMUTANT, KPRIORITY, BOOLEAN Abandoned, BOOLEAN Wait)
         int32_t prev = signal(arg(0));
         set_sig(arg(0), prev + 1);
-        if (prev + 1 > 0) mem.wr32(arg(0) + 0x18, 0);
+        if (prev + 1 > 0) mem.wr32(arg(0) + xboxkrnl::kmutant::OWNER_THREAD, 0);
         heap->sync_progress = true;
         return finish((uint32_t)prev, 4);
     }
@@ -1739,7 +1739,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         const bool owned = arg(2) & 0xFF;
         return create_object(arg(0), arg(1), 32, MUTANT, 3, [&](uint32_t obj) {
             init_header(obj, MUTANT, 8, owned ? 0 : 1);
-            mem.wr32(obj + 0x18, owned ? current_kthread() : 0);
+            mem.wr32(obj + xboxkrnl::kmutant::OWNER_THREAD, owned ? current_kthread() : 0);
         });
     }
     case ORD_ObOpenObjectByName: {  // (POBJECT_ATTRIBUTES, POBJECT_TYPE, PVOID ParseContext, PHANDLE)
@@ -1794,11 +1794,11 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t obj = object_of(arg(0));
         if (!obj) return finish(X_STATUS_INVALID_HANDLE, 2);
         // Only the owning thread releases a mutant (a free one has no owner).
-        if (signal(obj) > 0 || mem.rd32(obj + 0x18) != current_kthread())
+        if (signal(obj) > 0 || mem.rd32(obj + xboxkrnl::kmutant::OWNER_THREAD) != current_kthread())
             return finish(X_STATUS_MUTANT_NOT_OWNED, 2);
         int32_t prev = signal(obj);
         set_sig(obj, prev + 1);
-        if (prev + 1 > 0) mem.wr32(obj + 0x18, 0);
+        if (prev + 1 > 0) mem.wr32(obj + xboxkrnl::kmutant::OWNER_THREAD, 0);
         mem.wr32(arg(1), (uint32_t)prev);
         heap->sync_progress = true;
         return finish(0, 2);
@@ -1880,10 +1880,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 break;
             }
             case MUTANT:
-                if (signal(sig) > 0 || mem.rd32(sig + 0x18) != current_kthread())
+                if (signal(sig) > 0 || mem.rd32(sig + xboxkrnl::kmutant::OWNER_THREAD) != current_kthread())
                     return finish(X_STATUS_MUTANT_NOT_OWNED, 5);
                 set_sig(sig, signal(sig) + 1);
-                if (signal(sig) > 0) mem.wr32(sig + 0x18, 0);
+                if (signal(sig) > 0) mem.wr32(sig + xboxkrnl::kmutant::OWNER_THREAD, 0);
                 break;
             default:
                 return finish(0xC0000024u, 5);          // STATUS_OBJECT_TYPE_MISMATCH
@@ -1962,6 +1962,112 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
     if (suspended) heap.thread_suspend[t.handle] = 1;
     heap.pending_threads.push_back(t);
     return t.handle;
+}
+
+// ---------------------------------------------------------------------------
+// setup_kpcr — initialise a minimal KPCR + KTHREAD at the given FS base.
+// ---------------------------------------------------------------------------
+inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
+    uint32_t kthread_base = fs_base + 0x1000;
+    memset(gptr(exec, fs_base), 0, 0x2000);
+
+    namespace kpcr = xboxkrnl::kpcr;
+    uint32_t neg1 = 0xFFFFFFFF;
+    memcpy(gptr(exec, fs_base) + kpcr::EXCEPTION_LIST, &neg1, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::STACK_BASE, &stack_top, 4);
+    uint32_t stack_limit = stack_top - 0x10000;
+    memcpy(gptr(exec, fs_base) + kpcr::STACK_LIMIT, &stack_limit, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::NT_TIB_SELF, &fs_base, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::SELF_PCR, &fs_base, 4);
+    uint32_t prcb = fs_base + kpcr::PRCB_DATA;              // the KPRCB is inside the KPCR
+    memcpy(gptr(exec, fs_base) + kpcr::PRCB, &prcb, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::CURRENT_THREAD, &kthread_base, 4);
+
+    uint32_t tls_data = kthread_base + 0x200;
+    memcpy(gptr(exec, kthread_base) + xboxkrnl::kthread::TLS_DATA, &tls_data, 4);
+    memset(gptr(exec, kthread_base) + 0x200, 0, 0x100);
+}
+
+// ---------------------------------------------------------------------------
+// TLS data size the kernel reserves for the title's threads (as the real
+// kernel computes it for the main thread from the XBE TLS directory).
+// ---------------------------------------------------------------------------
+inline uint32_t xbe_tls_data_size(Executor& exec, uint32_t tls_dir) {
+    if (tls_dir == 0 || tls_dir + sizeof(TlsDirectory) > exec.ram_size) return 0;
+    TlsDirectory tls;
+    memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
+    uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
+    return ((raw + tls.size_of_zero_fill + 15) & ~15u) + 4;
+}
+
+// ---------------------------------------------------------------------------
+// init_thread — KPCR + KTHREAD (at fs_base, 8 KB) and the TLS block of a
+// thread whose stack ends at stack_top.  Returns the initial ESP.
+//
+// Layout below stack_top, as the Xbox kernel builds it: the FX save area
+// (0x210 bytes), then TlsData.  KPCR.NtTib.StackBase points just above
+// TlsData: compiled TLS accesses read [StackBase + _tls_index * 4] with a
+// negative index (set by XAPI) to reach TlsData[0], which points at the
+// thread's copy of the TLS template (TlsData + 4).
+// ---------------------------------------------------------------------------
+inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top,
+                            uint32_t stack_size, uint32_t tls_size, uint32_t tls_dir) {
+    constexpr uint32_t FX_SAVE_AREA = 0x210;
+    uint32_t tib_stack_base = stack_top - FX_SAVE_AREA;
+    tls_size = (tls_size + 3) & ~3u;
+    uint32_t tls_data = tib_stack_base - tls_size;
+    setup_kpcr(exec, fs_base, tib_stack_base);
+    memset(gptr(exec, tls_data), 0, stack_top - tls_data);
+
+    uint32_t kthread = fs_base + 0x1000;
+    uint32_t stack_limit = stack_top - stack_size;
+    memcpy(gptr(exec, fs_base) + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_LIMIT, &stack_limit, 4);
+    uint32_t tls_ptr = tls_size ? tls_data : 0;
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::TLS_DATA, &tls_ptr, 4);
+    if (tls_size >= 4) {
+        uint32_t data = tls_data + 4;
+        memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy
+        TlsDirectory tls {};
+        if (tls_dir && tls_dir + sizeof(tls) <= exec.ram_size)
+            memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
+        uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
+        raw = std::min(raw, tls_size - 4);
+        if (raw && tls.raw_data_start + raw <= exec.ram_size)
+            memmove(gptr(exec, data), gptr(exec, tls.raw_data_start), raw);
+    }
+    return tls_data;
+}
+
+// The environment the kernel builds for a thread when it first runs it:
+// its stack (with the FX save area and TLS data at its top), a KPCR +
+// KTHREAD of its own, and a frame that calls SystemRoutine(StartRoutine,
+// StartContext) or StartRoutine(StartContext), returning into
+// PsTerminateSystemThread.  fs_base is 0 when memory ran out.
+struct ThreadStart { uint32_t esp = 0, eip = 0, fs_base = 0; };
+
+inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingThread& t, uint32_t tls_dir) {
+    const uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
+    const uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
+    const uint32_t stack_base = heap.alloc(total);
+    const uint32_t fs = heap.alloc(0x2000);
+    if (!stack_base || !fs) return {};
+    uint32_t esp = init_thread(exec, fs, stack_base + total, stack_size, t.tls_size, tls_dir);
+    auto push = [&](uint32_t v) {
+        esp -= 4;
+        if (esp + 4 <= exec.ram_size) memcpy(gptr(exec, esp), &v, 4);
+    };
+    push(t.start_context);
+    if (t.system_routine) push(t.start_routine);
+    push(hle_stub_addr(ORD_PsTerminateSystemThread));
+
+    heap.thread_fs[t.handle] = fs;
+    if (auto pa = heap.pending_apcs.find(t.handle); pa != heap.pending_apcs.end()) {
+        heap.apcs[fs] = std::move(pa->second);
+        heap.pending_apcs.erase(pa);
+    }
+    return {esp, t.system_routine ? t.system_routine : t.start_routine, fs};
 }
 
 // Kernel time sources (see KeQueryPerformanceCounter, KeQuerySystemTime).
@@ -2545,7 +2651,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // KTHREAD when no KPCR is set up, as in bare HLE tests).
         uint32_t kthread = 0;
         if (exec.ctx.fs_base && exec.ctx.fs_base + 0x2C <= exec.ram_size)
-            memcpy(&kthread, gptr(exec, exec.ctx.fs_base) + 0x28, 4);
+            memcpy(&kthread, gptr(exec, exec.ctx.fs_base) + xboxkrnl::kpcr::CURRENT_THREAD, 4);
         exec.ctx.gp[GP_EAX] = kthread ? kthread : 0x00060000u;
         return true;
     }

@@ -124,4 +124,13 @@ constexpr uint32_t STACK_LIMIT       = 0x20;
 constexpr uint32_t TLS_DATA          = 0x28;
 } // namespace kthread
 
+// KMUTANT
+namespace kmutant {
+constexpr uint32_t HEADER            = 0x00;   // DISPATCHER_HEADER
+constexpr uint32_t MUTANT_LIST_ENTRY = 0x10;   // LIST_ENTRY
+constexpr uint32_t OWNER_THREAD      = 0x18;   // PKTHREAD
+constexpr uint32_t ABANDONED         = 0x1C;   // BOOLEAN
+constexpr uint32_t BYTES             = 0x20;
+} // namespace kmutant
+
 } // namespace xboxkrnl

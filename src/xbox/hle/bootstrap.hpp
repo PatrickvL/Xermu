@@ -279,82 +279,6 @@ inline std::vector<uint8_t> read_file_to_vec(const std::string& path) {
 }
 
 // ---------------------------------------------------------------------------
-// setup_kpcr — initialise a minimal KPCR + KTHREAD at the given FS base.
-// ---------------------------------------------------------------------------
-inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
-    uint32_t kthread_base = fs_base + 0x1000;
-    memset(gptr(exec, fs_base), 0, 0x2000);
-
-    namespace kpcr = xboxkrnl::kpcr;
-    uint32_t neg1 = 0xFFFFFFFF;
-    memcpy(gptr(exec, fs_base) + kpcr::EXCEPTION_LIST, &neg1, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::STACK_BASE, &stack_top, 4);
-    uint32_t stack_limit = stack_top - 0x10000;
-    memcpy(gptr(exec, fs_base) + kpcr::STACK_LIMIT, &stack_limit, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::NT_TIB_SELF, &fs_base, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::SELF_PCR, &fs_base, 4);
-    uint32_t prcb = fs_base + kpcr::PRCB_DATA;              // the KPRCB is inside the KPCR
-    memcpy(gptr(exec, fs_base) + kpcr::PRCB, &prcb, 4);
-    memcpy(gptr(exec, fs_base) + kpcr::CURRENT_THREAD, &kthread_base, 4);
-
-    uint32_t tls_data = kthread_base + 0x200;
-    memcpy(gptr(exec, kthread_base) + xboxkrnl::kthread::TLS_DATA, &tls_data, 4);
-    memset(gptr(exec, kthread_base) + 0x200, 0, 0x100);
-}
-
-// ---------------------------------------------------------------------------
-// TLS data size the kernel reserves for the title's threads (as the real
-// kernel computes it for the main thread from the XBE TLS directory).
-// ---------------------------------------------------------------------------
-inline uint32_t xbe_tls_data_size(Executor& exec, uint32_t tls_dir) {
-    if (tls_dir == 0 || tls_dir + sizeof(xbe::TlsDirectory) > exec.ram_size) return 0;
-    xbe::TlsDirectory tls;
-    memcpy(&tls, xbe::gptr(exec, tls_dir), sizeof(tls));
-    uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
-    return ((raw + tls.size_of_zero_fill + 15) & ~15u) + 4;
-}
-
-// ---------------------------------------------------------------------------
-// init_thread — KPCR + KTHREAD (at fs_base, 8 KB) and the TLS block of a
-// thread whose stack ends at stack_top.  Returns the initial ESP.
-//
-// Layout below stack_top, as the Xbox kernel builds it: the FX save area
-// (0x210 bytes), then TlsData.  KPCR.NtTib.StackBase points just above
-// TlsData: compiled TLS accesses read [StackBase + _tls_index * 4] with a
-// negative index (set by XAPI) to reach TlsData[0], which points at the
-// thread's copy of the TLS template (TlsData + 4).
-// ---------------------------------------------------------------------------
-inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top,
-                            uint32_t stack_size, uint32_t tls_size, uint32_t tls_dir) {
-    constexpr uint32_t FX_SAVE_AREA = 0x210;
-    uint32_t tib_stack_base = stack_top - FX_SAVE_AREA;
-    tls_size = (tls_size + 3) & ~3u;
-    uint32_t tls_data = tib_stack_base - tls_size;
-    setup_kpcr(exec, fs_base, tib_stack_base);
-    memset(gptr(exec, tls_data), 0, stack_top - tls_data);
-
-    uint32_t kthread = fs_base + 0x1000;
-    uint32_t stack_limit = stack_top - stack_size;
-    memcpy(gptr(exec, fs_base) + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_LIMIT, &stack_limit, 4);
-    uint32_t tls_ptr = tls_size ? tls_data : 0;
-    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::TLS_DATA, &tls_ptr, 4);
-    if (tls_size >= 4) {
-        uint32_t data = tls_data + 4;
-        memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy
-        xbe::TlsDirectory tls {};
-        if (tls_dir && tls_dir + sizeof(tls) <= exec.ram_size)
-            memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
-        uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
-        raw = std::min(raw, tls_size - 4);
-        if (raw && tls.raw_data_start + raw <= exec.ram_size)
-            memmove(gptr(exec, data), gptr(exec, tls.raw_data_start), raw);
-    }
-    return tls_data;
-}
-
-// ---------------------------------------------------------------------------
 // setup_hle_fs — devices and base drive letters for the HLE file system.
 // True when the image is the dashboard.
 // ---------------------------------------------------------------------------
@@ -533,7 +457,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->ctx.gs_base = 0;
     xbe::ps_create_thread(sys.hle_heap, *sys.exec,
                           xbe::PendingThread{sys.xbe_info.entry_point, 0, STACK_RESERVE,
-                                             xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr)},
+                                             xbe::xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr)},
                           false);
 
     // Write HLE stubs and install handler.
@@ -932,51 +856,26 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
 // alive thread is resumed.  Pending threads from PsCreateSystemThread are
 // promoted to live thread slots.
 // ---------------------------------------------------------------------------
-// A queued thread (ps_create_thread) becomes a live thread slot: its stack
-// (with the FX save area and TLS data at its top), a KPCR + KTHREAD of its
-// own, and a frame that calls SystemRoutine(StartRoutine, StartContext) or
-// StartRoutine(StartContext), returning into PsTerminateSystemThread.
+// A queued thread (ps_create_thread) becomes a live thread slot, with the
+// environment the kernel builds for it (ps_start_thread).
 inline void materialize_thread(XboxSystem& sys, const xbe::PendingThread& t) {
-    // Stack (with the FX save area and TLS data at its top) and a
-    // KPCR + KTHREAD of its own.
-    uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
-    uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
-    uint32_t stack_base = sys.hle_heap.alloc(total);
-    uint32_t fs = sys.hle_heap.alloc(0x2000);
-    if (!stack_base || !fs) {
+    const xbe::ThreadStart start = xbe::ps_start_thread(sys.hle_heap, *sys.exec, t, sys.xbe_info.tls_addr);
+    if (!start.fs_base) {
         xlog::print(xlog::Level::error, "[sched] out of memory for a thread\n");
         return;
     }
-    uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
-                               t.tls_size, sys.xbe_info.tls_addr);
-
-    // SystemRoutine(StartRoutine, StartContext) or
-    // StartRoutine(StartContext), returning into PsTerminateSystemThread.
-    auto push = [&](uint32_t v) {
-        esp -= 4;
-        if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
-    };
-    push(t.start_context);
-    if (t.system_routine) push(t.start_routine);
-    push(xbe::hle_stub_addr(xbe::ORD_PsTerminateSystemThread));
-
     ThreadSlot slot;
     memset(slot.gp, 0, sizeof(slot.gp));
-    slot.gp[GP_ESP] = esp;
-    slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
+    slot.gp[GP_ESP] = start.esp;
+    slot.eip     = start.eip;
     slot.handle  = t.handle;
-    sys.hle_heap.thread_fs[t.handle] = fs;
-    if (auto pa = sys.hle_heap.pending_apcs.find(t.handle); pa != sys.hle_heap.pending_apcs.end()) {
-        sys.hle_heap.apcs[fs] = std::move(pa->second);
-        sys.hle_heap.pending_apcs.erase(pa);
-    }
     slot.eflags  = 0x0000'0202u;
-    slot.fs_base = fs;
+    slot.fs_base = start.fs_base;
     slot.alive   = true;
     sys.threads.push_back(slot);
 
     xlog::print(xlog::Level::info, "[sched] Thread %d created: routine=%08X ctx=%08X esp=%08X fs=%08X\n",
-            (int)sys.threads.size() - 1, t.start_routine, t.start_context, esp, fs);
+            (int)sys.threads.size() - 1, t.start_routine, t.start_context, start.esp, start.fs_base);
 }
 
 inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
