@@ -448,10 +448,98 @@ static void test_vp_frames() {
     }
 }
 
+// ---- HRTF ---------------------------------------------------------------------
+
+static void test_hrtf() {
+    using namespace apu_vp;
+    // The filter: a tap at 3 on the left, a negative one at 0 on the right,
+    // ITD +2 samples (left later): an impulse comes out at 5 and 0.
+    {
+        HrtfEntry e;
+        e.hrir[0][3] = 64;
+        e.hrir[1][0] = -128;
+        e.itd = 2 * 512;
+        HrtfTarget t;
+        hrtf_target_from(t, e);
+        CHECK(t.coeff[0][3] == 1.0f && t.coeff[1][0] == -1.0f && t.itd == 2.0f,
+              "target normalised: %f %f itd %f", t.coeff[0][3], t.coeff[1][0], t.itd);
+        Hrtf h;
+        h.set_target(t);
+        h.snap();
+        float io[2][FRAME] = {};
+        io[0][0] = io[1][0] = 0.5f;
+        h.process(io);
+        bool rest_zero = true;
+        for (uint32_t n = 0; n < FRAME; ++n) {
+            if (n != 5) rest_zero &= io[0][n] == 0.0f;
+            if (n != 0) rest_zero &= io[1][n] == 0.0f;
+        }
+        CHECK(io[0][5] == 0.5f && io[1][0] == -0.5f && rest_zero, "impulse: left %f at 5, right %f at 0",
+              io[0][5], io[1][0]);
+        // ITD -0.5 (right later by half a sample): split between 0 and 1.
+        e.itd = -256;
+        hrtf_target_from(t, e);
+        Hrtf g;
+        g.set_target(t);
+        g.snap();
+        float jo[2][FRAME] = {};
+        jo[1][0] = 1.0f;
+        g.process(jo);
+        CHECK(jo[1][0] == -0.5f && jo[1][1] == -0.5f, "fractional ITD: %f %f", jo[1][0], jo[1][1]);
+        // A new target is reached gradually (1% a sample), then exactly.
+        HrtfEntry e2;
+        e2.hrir[0][0] = e2.hrir[1][0] = 127;
+        hrtf_target_from(t, e2);
+        Hrtf m;
+        m.set_target(t);
+        float dc[2][FRAME];
+        for (auto& c : dc) for (float& x : c) x = 1.0f;
+        m.process(dc);
+        const float first = dc[0][0], last = dc[0][31];
+        for (int f = 0; f < 60; ++f) { for (auto& c : dc) for (float& x : c) x = 1.0f; m.process(dc); }
+        CHECK(first < 0.02f && last > 0.2f && last < 0.3f && dc[0][31] == 1.0f && !m.moving,
+              "smoothing: %f, %f after a frame, %f settled", first, last, dc[0][31]);
+    }
+    // In frames: entry 5 loaded through the methods, voice 0 (3D) takes it;
+    // its output goes to the HRTF submixes at the right delays.
+    {
+        VpRig r;
+        const uint32_t fmt16 = (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT);
+        const int16_t one = 16384;                       // a single sample of 0.5 at 0
+        memcpy(r.ram.data() + VpRig::kPages, &one, 2);
+        r.m(nv1ba0::SET_HRTF_SUBMIXES, 10 | (11 << 8) | (12 << 16) | (13 << 24));
+        r.m(nv1ba0::SET_CURRENT_HRTF_ENTRY, 5);
+        for (uint32_t k = 0; k < 15; ++k) r.m(nv1ba0::SET_HRIR + 4 * k, k == 1 ? 0x7F : 0);   // left tap 2
+        r.m(nv1ba0::SET_HRIR_X, (3u * 512) << 16 | 0x7F00);                                   // right tap 30; ITD +3
+        r.voice(0, fmt16 | pavs::FMT_LOOP, 199, 0);
+        r.m(nv1ba0::SET_VOICE_TAR_VOLA, 0xFFF00000u | 0xF000Fu);   // volume 0 full (bin 0 = submix 10), 1 off
+        r.m(nv1ba0::SET_VOICE_TAR_HRTF, 5);
+        r.on(0);
+        // Settle the taps (smoothing from silence), then the position back
+        // to 0: the history is cleared, the taps stay.
+        for (int f = 0; f < 80; ++f) apu_frame(*r.apu);
+        r.m(nv1ba0::SET_CURRENT_VOICE, 0);
+        r.m(nv1ba0::SET_VOICE_BUF_CBO, 0);
+        apu_frame(*r.apu);
+        CHECK(std::fabs(r.mix(10, 5) - 0.5f) < 1e-4f && r.mix(10, 4) == 0.0f && r.mix(10, 6) == 0.0f,
+              "3D voice through the HRTF: left tap 2 + ITD 3 -> sample 5 = %f (4: %f, 6: %f)",
+              r.mix(10, 5), r.mix(10, 4), r.mix(10, 6));
+        CHECK(r.field(0, vf::CFG_HRTF_TARGET) == 5, "handle in the voice: %X", r.field(0, vf::CFG_HRTF_TARGET));
+        // No entry (0xFFFF): bypassed, the sample at 0.
+        r.m(nv1ba0::SET_CURRENT_VOICE, 0);
+        r.m(nv1ba0::SET_VOICE_TAR_HRTF, 0xFFFF);
+        r.m(nv1ba0::SET_VOICE_BUF_CBO, 0);
+        apu_frame(*r.apu);
+        CHECK(std::fabs(r.mix(10, 0) - 0.5f) < 1e-4f && r.mix(10, 5) == 0.0f, "no HRTF: bypassed (%f, %f)",
+              r.mix(10, 0), r.mix(10, 5));
+    }
+}
+
 int main() {
     test_adpcm();
     test_envelope();
     test_vp_frames();
+    test_hrtf();
     test_aci_dma();
     printf("test_apu_vp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;

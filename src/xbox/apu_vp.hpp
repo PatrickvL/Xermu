@@ -14,7 +14,10 @@
 //     once per frame with counts in frames (xemu: vp.c voice_step_envelope,
 //     whose rules these follow);
 //   - volumes (12-bit attenuation in 1/64 dB, 0xFFF = off) and headroom;
-//   - the DLS2 low-pass filter (a state-variable filter, as xemu).
+//   - the DLS2 low-pass filter (a state-variable filter, as xemu);
+//   - HRTF filtering of 3D voices: per ear a 31-tap HRIR and an interaural
+//     time difference (a fractional delay), from the entries the front end
+//     loads (the model of xemu's hrtf.h, written anew).
 //
 // Sample values are floats in [-1, 1): the mixbins are converted to the GP
 // DSP's 24-bit words at the end of the frame.  Nothing here touches guest
@@ -44,6 +47,7 @@ static constexpr uint32_t CFG_ENVA   = 0x0C;  // EA decay 11:0, EA hold 23:12, E
 static constexpr uint32_t CFG_ENV1   = 0x10;  // EF attack 11:0, EF delay 23:12, EF cutoff scale 31:24
 static constexpr uint32_t CFG_ENVF   = 0x14;  // EF decay 11:0, EF hold 23:12, EF sustain 31:24
 static constexpr uint32_t CFG_MISC   = 0x18;  // EF release 11:0, FMODE 17:16
+static constexpr uint32_t CFG_HRTF_TARGET = 0x1C;  // HRTF entry handle 15:0 (0xFFFF: none)
 static constexpr uint32_t CUR_PSL_START = 0x20;
 static constexpr uint32_t CUR_PSH_SAMPLE = 0x24;
 static constexpr uint32_t CUR_ECNT   = 0x34;  // EA count 15:0, EF count 31:16
@@ -286,6 +290,101 @@ inline bool fmode_lowpass(uint32_t v, uint32_t misc, bool stereo) {
     if (v < MAX_3D_VOICES) return fmode == 1;
     return stereo ? fmode == 1 : (fmode & 1) != 0;
 }
+
+// ---- HRTF (3D voices) ---------------------------------------------------------------
+
+static constexpr uint32_t HRTF_TAPS      = 31;
+static constexpr uint32_t HRTF_ENTRIES   = 128;
+static constexpr uint32_t HRTF_NULL      = 0xFFFF;
+static constexpr uint32_t HRTF_MAX_DELAY = 42;     // samples of interaural delay
+static constexpr uint32_t HRTF_BUFLEN    = HRTF_TAPS + HRTF_MAX_DELAY;
+
+// An entry as the front end loads it (SET_HRIR / SET_HRIR_X): per ear the
+// taps (signed 8-bit, /128), and the interaural time difference in samples
+// as s6.9 (positive: the left ear hears later).
+struct HrtfEntry {
+    int8_t  hrir[2][HRTF_TAPS] = {};
+    int16_t itd = 0;
+};
+
+// A voice's target, taken from an entry when SET_VOICE_TAR_HRTF names it:
+// each ear's taps scaled to an absolute sum of 1 (unity gain at most; an
+// ear whose taps are all zero stays silent) and the ITD in samples.
+// `seq` tells the frame job a new target arrived.
+struct HrtfTarget {
+    float    coeff[2][HRTF_TAPS] = {};
+    float    itd = 0.0f;
+    uint32_t seq = 0;
+};
+inline void hrtf_target_from(HrtfTarget& t, const HrtfEntry& e) {
+    for (uint32_t ch = 0; ch < 2; ++ch) {
+        float sum = 0.0f;
+        for (uint32_t k = 0; k < HRTF_TAPS; ++k) sum += std::fabs(e.hrir[ch][k] / 128.0f);
+        for (uint32_t k = 0; k < HRTF_TAPS; ++k)
+            t.coeff[ch][k] = sum > 0.0f ? (e.hrir[ch][k] / 128.0f) / sum : 0.0f;
+    }
+    const float itd = e.itd / 512.0f;
+    t.itd = itd > (float)HRTF_MAX_DELAY ? (float)HRTF_MAX_DELAY : itd < -(float)HRTF_MAX_DELAY ? -(float)HRTF_MAX_DELAY : itd;
+}
+
+// A 3D voice's HRTF filter: each output sample, the taps and the ITD move
+// 1% of the way to the target (xemu's smoothing; how the hardware moves
+// between HRIRs is not known), then each ear convolves its delayed input
+// with its taps (a fractional delay interpolates linearly).
+struct Hrtf {
+    float    buf[2][HRTF_BUFLEN] = {};
+    uint32_t pos = 0;
+    float    cur[2][HRTF_TAPS] = {}, tar[2][HRTF_TAPS] = {};
+    float    itd_cur = 0.0f, itd_tar = 0.0f;
+    bool     moving = false;      // still smoothing towards the target
+    uint32_t seq = 0;             // the target's seq
+
+    void clear_history() { memset(buf, 0, sizeof(buf)); pos = 0; }
+    void set_target(const HrtfTarget& t) {
+        memcpy(tar, t.coeff, sizeof(tar));
+        itd_tar = t.itd;
+        seq = t.seq;
+        moving = true;
+    }
+    void snap() { memcpy(cur, tar, sizeof(cur)); itd_cur = itd_tar; moving = false; }
+    // In place, a frame of both channels.
+    void process(float io[2][FRAME]) {
+        constexpr float kAlpha = 0.01f;
+        for (uint32_t n = 0; n < FRAME; ++n) {
+            if (moving) {
+                // Until a step changes nothing (float steps stall a few ulps
+                // short of the target): then exactly the target.
+                bool changed = false;
+                auto step = [&](float& c, float t) {
+                    const float n = c + kAlpha * (t - c);
+                    changed |= n != c;
+                    c = n;
+                };
+                step(itd_cur, itd_tar);
+                for (uint32_t ch = 0; ch < 2; ++ch)
+                    for (uint32_t k = 0; k < HRTF_TAPS; ++k) step(cur[ch][k], tar[ch][k]);
+                if (!changed) snap();
+            }
+            for (uint32_t ch = 0; ch < 2; ++ch) buf[ch][pos] = io[ch][n];
+            for (uint32_t ch = 0; ch < 2; ++ch) {
+                float d = ch == 0 ? itd_cur : -itd_cur;          // the later ear's delay
+                if (d < 0.0f) d = 0.0f;
+                const uint32_t di = (uint32_t)d;
+                const float frac = d - (float)di;
+                const float* b = buf[ch];
+                float acc = 0.0f;
+                for (uint32_t k = 0; k < HRTF_TAPS; ++k) {
+                    const uint32_t i1 = (pos + 2 * HRTF_BUFLEN - di - k) % HRTF_BUFLEN;
+                    float x = b[i1];
+                    if (frac > 0.0f) x = x * (1.0f - frac) + b[(i1 + HRTF_BUFLEN - 1) % HRTF_BUFLEN] * frac;
+                    acc += cur[ch][k] * x;
+                }
+                io[ch][n] = acc;
+            }
+            pos = (pos + 1) % HRTF_BUFLEN;
+        }
+    }
+};
 
 // The frame job's own state for one voice (not guest-visible): the gains
 // of the last frame per output (volumes ramp from them across a frame) and

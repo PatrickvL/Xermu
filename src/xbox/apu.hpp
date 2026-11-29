@@ -202,6 +202,9 @@ static constexpr uint32_t SET_VOICE_CFG_ENV1   = 0x310;
 static constexpr uint32_t SET_VOICE_CFG_ENVF   = 0x314;
 static constexpr uint32_t SET_VOICE_CFG_MISC   = 0x318;
 static constexpr uint32_t SET_VOICE_TAR_HRTF   = 0x31C;
+static constexpr uint32_t SET_CURRENT_HRTF_ENTRY = 0x160;  // entry SET_HRIR / SET_HRIR_X load
+static constexpr uint32_t SET_HRIR             = 0x400;   // .. 0x438: taps 2n, 2n+1 (L0 R0 L1 R1 bytes)
+static constexpr uint32_t SET_HRIR_X           = 0x43C;   // tap 30 (L R bytes), ITD 31:16 (s6.9)
 static constexpr uint32_t SET_VOICE_TAR_VOLA   = 0x360;
 static constexpr uint32_t SET_VOICE_TAR_VOLB   = 0x364;
 static constexpr uint32_t SET_VOICE_TAR_VOLC   = 0x368;
@@ -338,6 +341,8 @@ struct ApuFrameJob {
     uint32_t   vpssladdr = 0;
     uint32_t   vpsgeaddr = 0;   // buffers' scatter-gather table
     ApuVpConfig vp;
+    uint32_t   hrtf_seq = 0;                                   // HRTF targets as of hrtf_seq
+    apu_vp::HrtfTarget hrtf_tar[apu_vp::MAX_3D_VOICES];
     ApuDmaLog  dma_log;         // the frame's guest-RAM writes (see ApuDmaLog)
     ApuVoicePos pos_in[APU_MAX_VOICES];
     // Results: one entry per voice that played this frame
@@ -388,11 +393,19 @@ struct ApuState {
     // The frame job's own voice processor state: per-voice history, the
     // mixbins and a voice's source samples (APU thread while a frame runs).
     apu_vp::VoiceHist vp_hist[APU_MAX_VOICES];
+    apu_vp::Hrtf      vp_hrtf[apu_vp::MAX_3D_VOICES];   // 3D voices' HRTF filters
     float vp_mix[apu_vp::MIXBINS][apu_vp::FRAME] = {};
     static constexpr uint32_t VP_SRC_MAX = 32 * 512 + 4;   // pitch at most 2^9
     float vp_src[2][VP_SRC_MAX] = {};
     uint32_t    ssl_base_page = 0;
     uint32_t    inbuf_sge = 0;   // the VPSGEADDR entry SET_CURRENT_INBUF_SGE_OFFSET writes
+    // HRTF entries (front end: SET_CURRENT_HRTF_ENTRY, SET_HRIR(_X)) and the
+    // targets SET_VOICE_TAR_HRTF takes from them for the 3D voices (CPU
+    // thread; the frame job copies the targets when hrtf_seq moves).
+    apu_vp::HrtfEntry  hrtf_entries[apu_vp::HRTF_ENTRIES];
+    uint32_t           hrtf_entry = 0;
+    apu_vp::HrtfTarget hrtf_tar[apu_vp::MAX_3D_VOICES];
+    uint32_t           hrtf_seq = 0;
 
     // Sample generation hook, called once per frame after the voice lists
     // are processed and the GP has run, on the APU thread: it may read the
@@ -656,6 +669,29 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case SET_HRTF_HEADROOM:
         apu.vp_config.hrtf_headroom = arg & 7;
         break;
+    case SET_CURRENT_HRTF_ENTRY:
+        apu.hrtf_entry = arg & 0xFFFF;
+        break;
+    case SET_HRIR_X:
+        if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
+            apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
+            e.hrir[0][30] = (int8_t)(arg & 0xFF);
+            e.hrir[1][30] = (int8_t)(arg >> 8 & 0xFF);
+            e.itd = (int16_t)(arg >> 16);
+        }
+        break;
+    case SET_VOICE_TAR_HRTF: {
+        // The handle goes to the voice; a 3D voice takes the entry's taps
+        // and ITD as its target now (later changes to the entry do not
+        // reach it until the next SET_VOICE_TAR_HRTF, as in xemu).
+        const uint32_t h = arg & 0xFFFF;
+        apu_voice_set(apu, cur, apu_vp::vf::CFG_HRTF_TARGET, 0xFFFF, h);
+        if (cur < apu_vp::MAX_3D_VOICES && h < apu_vp::HRTF_ENTRIES) {
+            apu_vp::hrtf_target_from(apu.hrtf_tar[cur], apu.hrtf_entries[h]);
+            apu.hrtf_tar[cur].seq = ++apu.hrtf_seq;
+        }
+        break;
+    }
     case SET_HRTF_SUBMIXES:
         for (uint32_t k = 0; k < 4; ++k) apu.vp_config.hrtf_submix[k] = (arg >> (8 * k)) & 0x1F;
         break;
@@ -707,6 +743,16 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             apu_voice_set(apu, cur, method - SET_VOICE_CFG_VBIN, ~0u, arg);
         else if (method >= SET_SUBMIX_HEADROOM && method < SET_SUBMIX_HEADROOM + 4 * apu_vp::MIXBINS)
             apu.vp_config.submix_headroom[(method - SET_SUBMIX_HEADROOM) / 4] = arg & 7;
+        else if (method >= SET_HRIR && method < SET_HRIR_X) {
+            if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
+                apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
+                const uint32_t k = (method - SET_HRIR) / 4 * 2;
+                e.hrir[0][k] = (int8_t)(arg & 0xFF);
+                e.hrir[1][k] = (int8_t)(arg >> 8 & 0xFF);
+                e.hrir[0][k + 1] = (int8_t)(arg >> 16 & 0xFF);
+                e.hrir[1][k + 1] = (int8_t)(arg >> 24);
+            }
+        }
         // SSL segments: (offset, length) pairs in memory at VPSSLADDR, from
         // the page SET_CURRENT_SSL chose.
         else if (method >= SET_SSL_SEGMENT_OFFSET && method < SSL_SEGMENT_END && apu.ram) {
@@ -1268,6 +1314,7 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     if (!h.valid || h.gen != in.gen) {
         h = VoiceHist{};
         h.gen = in.gen;
+        if (v < MAX_3D_VOICES) apu.vp_hrtf[v].clear_history();   // (its taps carry on, as xemu)
     }
     const bool stereo = fmtw & fmt::STEREO;
     const uint32_t channels = stereo ? 2 : 1;
@@ -1346,6 +1393,16 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
             for (uint32_t i = 0; i < FRAME; ++i) out[ch][i] = svf_lowpass(h.svf[ch], fc, q, qnrm, out[ch][i]);
         }
         if (channels == 1) memcpy(out[1], out[0], sizeof(out[0]));
+    }
+
+    // HRTF (3D voices with an entry): after the low-pass, as xemu.
+    if (v < MAX_3D_VOICES) {
+        Hrtf& hf = apu.vp_hrtf[v];
+        if (hf.seq != j.hrtf_tar[v].seq) hf.set_target(j.hrtf_tar[v]);
+        if ((f(vf::CFG_HRTF_TARGET) & 0xFFFF) != HRTF_NULL) {
+            if (channels == 1) memcpy(out[1], out[0], sizeof(out[0]));
+            hf.process(out);
+        }
     }
 
     // Eight volumes into eight mixbins (3D voices: bins 0-3 are the HRTF
@@ -1537,6 +1594,10 @@ inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     j.vpssladdr = apu.reg(papu::VPSSLADDR);
     j.vpsgeaddr = apu.reg(papu::VPSGEADDR);
     j.vp = apu.vp_config;
+    if (j.hrtf_seq != apu.hrtf_seq) {
+        memcpy(j.hrtf_tar, apu.hrtf_tar, sizeof(j.hrtf_tar));
+        j.hrtf_seq = apu.hrtf_seq;
+    }
     memcpy(j.pos_in, apu.voice_pos, sizeof(j.pos_in));
     for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) j.top[l] = apu.reg(apu_detail::voice_list_regs[l][0]);
     apu_gp_dma_load(apu, j.dma);
