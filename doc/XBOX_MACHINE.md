@@ -926,50 +926,74 @@ Remaining devices:
 - PCI configuration space — implemented
 - MCPX boot ROM — implemented (see below)
 
-**IDE Controller (ATA)** ✅ DONE (stub)
+**IDE Controller (ATA)** ✅ DONE
 
-Dual-channel ATA controller (PCI Bus 0, Dev 9) with standard I/O ports:
+Dual-channel ATA controller (PCI Bus 0, Dev 9) with standard I/O ports
+(`src/xbox/ide.hpp`):
 
-- **Primary channel** (HDD): 0x1F0–0x1F7 (task file), 0x3F6 (control/alt status)
-- **Secondary channel** (DVD): 0x170–0x177 (task file), 0x376 (control/alt status)
+- **Primary channel** (HDD): 0x1F0–0x1F7 (task file), 0x3F6 (control/alt status), IRQ 14
+- **Secondary channel** (DVD): 0x170–0x177 (task file), 0x376 (control/alt status), IRQ 15
+- **Bus master** (BAR4 = 0xFF60): command, status, PRD table address; primary at +0, secondary at +8
 
-**Architecture:** flat `uint8_t regs[9]` task-file register array per channel,
-indexed by port offset (0–8).  Named constants in `ide_tf::` namespace.
-Port 1 is dual-function: read = error, write = features (shared array slot).
-Port 7 is dual-function: read = status, write = command dispatch.
+Only device 0 exists on each channel: with device 1 selected, status reads 0
+and commands are ignored.  Port 1 reads ERROR and writes FEATURES (separate
+registers); port 7 reads STATUS (acknowledging INTRQ) and writes COMMAND.
+Commands complete synchronously; BSY is only seen during a software reset.
 
-**ATA commands handled:**
+**ATA commands (hard disk, LBA28):**
 
 | Command | Opcode | Behaviour |
 |---|---|---|
-| IDENTIFY DEVICE | 0xEC | Sets DRQ, serves 512-byte identify buffer via data port |
-| IDENTIFY PACKET DEVICE | 0xA1 | Same (for ATAPI/DVD) |
-| READ SECTORS | 0x20 | LBA28 PIO read — loads sector from backing image into data buf |
-| WRITE SECTORS | 0x30 | LBA28 PIO write — receives sector via data port, stores to image |
-| SET FEATURES | 0xEF | Succeeds immediately (status = 0x50) |
-| INITIALIZE DEVICE PARAMETERS | 0x91 | Succeeds immediately |
-| FLUSH CACHE | 0xE7 | Succeeds immediately |
-| Unknown | * | Sets ERR + ABRT (status = 0x51, error = 0x04) |
+| READ SECTORS | 0x20, 0x21 | PIO data-in, one sector per DRQ block |
+| WRITE SECTORS | 0x30, 0x31 | PIO data-out, one sector per DRQ block |
+| READ / WRITE MULTIPLE | 0xC4 / 0xC5 | PIO, SET MULTIPLE MODE sectors per block (aborted while disabled) |
+| SET MULTIPLE MODE | 0xC6 | 0 (off) or a power of two up to 16 (IDENTIFY word 47); word 59 follows |
+| READ / WRITE DMA | 0xC8, 0xC9 / 0xCA, 0xCB | Bus-master DMA |
+| READ VERIFY, SEEK, RECALIBRATE | 0x40, 0x41, 0x70, 0x10 | No data; IDNF past the capacity |
+| IDENTIFY DEVICE | 0xEC | PIO data-in of the identify block |
+| SET FEATURES | 0xEF | Transfer mode (0x03) shows in IDENTIFY words 63 / 88 |
+| EXECUTE DEVICE DIAGNOSTIC | 0x90 | Signature, error = 0x01 |
+| Power management, FLUSH CACHE, INITIALIZE DEVICE PARAMETERS | 0xE0–0xE7, 0x91 | Succeed; CHECK POWER MODE reports active |
+| Unknown | * | ERR + ABRT (status = 0x51, error = 0x04) |
 
-**PIO data transfer:** 16-bit reads/writes on the data port (0x1F0 / 0x170)
-transfer one word at a time from a 512-byte sector buffer.  IDENTIFY fills
-the buffer from the identify table; READ SECTORS fills it from the backing
-image; WRITE SECTORS collects writes and flushes to the image.  Multi-sector
-transfers advance the LBA automatically.
+**PIO sequencing** (ATA PIO data-in / data-out protocols): a data-in command
+raises DRQ and INTRQ for each block, and none after the last; a data-out
+command raises DRQ without INTRQ for the first block, then INTRQ after each
+block it took, the last one included.  The sector count counts down and the
+LBA registers hold the sector in the buffer, so at the end the count is 0 and
+the LBA is the last sector transferred.  A sector count of 0 means 256.  The
+data port takes 16- and 32-bit accesses.
+
+**Bus-master DMA:** the transfer runs when both the DMA command is issued and
+the bus master is started (either order), through the PRD table in guest RAM
+(address, byte count with 0 = 64 KB, end-of-table bit 31).  At the end the
+bus-master status has IRQ set and ACTIVE cleared, or ACTIVE still set when the
+table describes more than the transfer (PIIX semantics); a table that runs out
+first leaves the command waiting; a region outside RAM sets the error bit and
+aborts the command.
+
+**Interrupts:** INTRQ is asserted while an interrupt is pending, nIEN is clear
+and device 0 is selected; reading STATUS (not the alternate status) clears
+it.  It reaches the PIC through `IdeState::set_irq` (setup.hpp).
+
+**Software reset:** SRST set makes the channel busy and ends any transfer;
+clearing it loads the signature (sector count / LBA low = 1, LBA mid/high =
+0 or 0x14/0xEB for ATAPI), error = 0x01 and status = 0x50.
 
 **Disk backing:** Set `IdeChannel::image_data` / `image_size` to a raw
-sector image (512 bytes per sector).  No image = zero-fill on read, discard
-on write.
+sector image (512 bytes per sector).  No image, or a sector past its end,
+reads as zeros and writes are discarded; past `capacity` (IDENTIFY words
+60–61, 16383×16×63 sectors by default) a command fails with IDNF.
 
-**Device identity:** Primary master = "XBOX HDD" (~8 GB LBA28), secondary
-master = "XBOX DVD" (ATAPI CD-ROM).  Both report ATA-6, LBA capable.
+**Device identity:** Primary master = "XBOX HDD" (LBA, DMA, multiple up to
+16), secondary master = "XBOX DVD" (ATAPI CD/DVD).  The DVD drive aborts ATA
+commands other than its own set and shows the PACKET signature.
 
-**Software reset:** Writing SRST (bit 2) to control register resets
-task-file to post-reset defaults (status = 0x50, error = 0x01).
-
-**Test:** `tests/ide.asm` — 19 assertions covering init status, task-file
-R/W, IDENTIFY with data port transfer (word 0 + full 256-word drain),
-SET FEATURES, unknown command error, alternate status, and software reset.
+**Tests:** `tests/ide.asm` (init status, task-file R/W, IDENTIFY, SET
+FEATURES, unknown command, alternate status, software reset, ATAPI PACKET +
+INQUIRY), `tests/ide_dma.asm` (bus-master registers) and
+`src/tests/test_ide_ata.cpp` (multi-sector PIO, READ/WRITE MULTIPLE, DMA,
+nIEN, SRST, device 1, IDNF).
 
 **SMBus Controller** ✅ DONE
 

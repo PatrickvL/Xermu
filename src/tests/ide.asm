@@ -217,7 +217,7 @@ SEC_ALT_STAT  equ 0x376
     out dx, ax
     mov ax, 0x0000          ; word 1
     out dx, ax
-    mov ax, 0x2400          ; word 2: alloc_len=0x24 (36) in high byte
+    mov ax, 0x0024          ; word 2: byte 4 = alloc_len 0x24 (36), byte 5 = control
     out dx, ax
     mov ax, 0x0000          ; word 3
     out dx, ax

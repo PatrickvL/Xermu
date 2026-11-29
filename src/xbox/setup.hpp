@@ -356,6 +356,13 @@ inline void ac97_irq_callback(void* user, bool level) {
     else       pic->lower_irq(6);
 }
 
+// IDE INTRQ: the primary channel on PIC IRQ 14, the secondary on IRQ 15.
+inline void ide_irq_callback(void* user, int irq, bool level) {
+    auto* pic = static_cast<PicPair*>(user);
+    if (level) pic->raise_irq(irq);
+    else       pic->lower_irq(irq);
+}
+
 // OHCI interrupts: USB0 on PIC IRQ 1, USB1 on IRQ 9.
 inline void usb0_irq_callback(void* user, bool level) {
     auto* pic = static_cast<PicPair*>(user);
@@ -494,6 +501,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->ac97.irq_user     = &hw->pic;
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
+    // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
+    hw->ide.set_ram(exec.phys, exec.ram_size);
+    hw->ide.set_irq(ide_irq_callback, &hw->pic);
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {
