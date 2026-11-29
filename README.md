@@ -13,6 +13,10 @@ Xermu's CPU core is also usable on its own, as a library: through its own
 `xermu::Cpu` interface, or as a drop-in for lib86cpu users such as
 [nxbx](https://github.com/ergo720/nxbx).
 
+![Halo: Combat Evolved's opening cutscene, the Pillar of Autumn, rendered by Xermu in HLE mode](doc/images/halo-pillar-of-autumn.png)
+
+*Halo: Combat Evolved, the opening cutscene (HLE mode).*
+
 ## Status
 
 Work in progress. It runs real Xbox software in HLE mode, and many XDK
