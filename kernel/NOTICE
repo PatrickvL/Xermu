@@ -67,6 +67,22 @@ src/io/device_queue.cpp is oxkrnl's own (GPL-2.0-or-later): the Ke device-queue
 routines, following the NT/Cxbx-Reloaded semantics (KeInitializeDeviceQueue
 in nboxkrnl's ke/device_queue.cpp is credited to Luca1991/Cxbx-Reloaded).
 
+src/io/hdd.hpp, src/io/hdd.cpp
+                   <- nboxkrnl src/io/hdd/hdd.hpp, src/io/hdd/hdd.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+src/io/raw.hpp, src/io/raw.cpp
+                   <- nboxkrnl src/io/raw/raw.hpp, src/io/raw/raw.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+    Changes: the host-hypercall disk back end is replaced by real ATA PIO; the
+    HDD driver services IRP_MJ_READ/WRITE and backs the file-system layer with a
+    direct block helper; the raw driver reads/writes through that helper; on an
+    unreadable disk the standard Xbox partition layout is assumed.
+
+src/io/ata.hpp, src/io/ata.cpp are oxkrnl's own (GPL-2.0-or-later): the ATA
+LBA28 PIO driver for the primary IDE channel, written from the register model
+in xemu (hw/ide) and Cromwell's IDE driver, not ported from nboxkrnl (which has
+no real disk driver).
+
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
 the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and

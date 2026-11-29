@@ -34,11 +34,14 @@ set(XK_SOURCES
     src/ex_rwlock.cpp
     src/hal.cpp
     src/interrupt.cpp
+    src/io/ata.cpp
     src/io/device_queue.cpp
     src/io/drivers_stub.cpp
     src/io/file.cpp
+    src/io/hdd.cpp
     src/io/io.cpp
     src/io/iop.cpp
+    src/io/raw.cpp
     src/ki.cpp
     src/main.cpp
     src/misc.cpp
@@ -106,7 +109,7 @@ target_compile_options(xboxkrnl PRIVATE
 set_source_files_properties(src/rt.cpp PROPERTIES COMPILE_OPTIONS -fno-builtin)
 # Ported nboxkrnl sources keep their code as it is.
 set_source_files_properties(src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp src/ex_rwlock.cpp
-                            src/io/io.cpp src/io/iop.cpp src/io/file.cpp
+                            src/io/io.cpp src/io/iop.cpp src/io/file.cpp src/io/hdd.cpp src/io/raw.cpp
                             PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-variable")
 
 # The image: base 0x80010000, no relocations, native subsystem, exports by
