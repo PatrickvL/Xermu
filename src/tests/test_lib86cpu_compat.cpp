@@ -345,23 +345,39 @@ int main() {
 
     std::printf("cross-thread code writes\n");
     // The guest spins until the immediate changes; a host thread patches it
-    // through the memory API while the CPU runs the translated loop.
-    load(cpu, CODE, {
-        0xB8, 0x34, 0x12, 0x00, 0x00,        // l: mov eax, 0x1234
-        0x3D, 0x78, 0x56, 0x00, 0x00,        //    cmp eax, 0x5678
-        0x75, 0xF4,                          //    jne l
-        0xFA, 0xF4,                          //    cli ; hlt
-    });
-    start_at(cpu, CODE);
-    std::thread patcher([cpu] {
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-        const uint32_t imm = 0x5678;
-        mem_write_block_phys(cpu, CODE + 1, 4, &imm);
-    });
-    cpu_run_until(cpu, 500'000);            // halts (IF clear) until the timeout
-    patcher.join();
-    check(get_regs_ptr(cpu)->eax == 0x5678 && get_regs_ptr(cpu)->eip == CODE + 14,
-          "a write from another thread retranslates the running loop");
+    // through the memory API while the CPU runs the translated loop.  The
+    // write lands at different points (before the loop is translated,
+    // while it runs); HLT then ends the run, and the generous timeout only
+    // bounds a failure, so a slow or loaded host does not fail the test.
+    check(LC86_SUCCESS(cpu_set_flags(cpu, CPU_ABORT_ON_HLT)), "cpu_set_flags(CPU_ABORT_ON_HLT)");
+    bool all_ok = true;
+    for (int delay_ms : { 0, 1, 5, 20 }) {
+        load(cpu, CODE, {
+            0xB8, 0x34, 0x12, 0x00, 0x00,        // l: mov eax, 0x1234
+            0x3D, 0x78, 0x56, 0x00, 0x00,        //    cmp eax, 0x5678
+            0x75, 0xF4,                          //    jne l
+            0xFA, 0xF4,                          //    cli ; hlt
+        });
+        start_at(cpu, CODE);
+        std::thread patcher([cpu, delay_ms] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(delay_ms));
+            const uint32_t imm = 0x5678;
+            mem_write_block_phys(cpu, CODE + 1, 4, &imm);
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        const lc86_status st = cpu_run_until(cpu, 10'000'000);
+        patcher.join();
+        const regs_t* r = get_regs_ptr(cpu);
+        if (st != lc86_status::success || r->eax != 0x5678 || r->eip != CODE + 14) {
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0).count();
+            std::printf("    patch after %d ms: eax=0x%X eip=0x%X status=%d after %lld ms\n", delay_ms,
+                        r->eax, r->eip, int(st), (long long)ms);
+            all_ok = false;
+        }
+    }
+    check(all_ok, "a write from another thread retranslates the running loop");
+    cpu_set_flags(cpu, 0);
 
     check(g_log_lines > 0, "register_log_func receives the core's messages");
     cpu_free(cpu);
