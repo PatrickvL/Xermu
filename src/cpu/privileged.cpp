@@ -14,6 +14,7 @@
 #include <Zydis/Zydis.h>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -95,9 +96,6 @@ uint64_t Executor::read_tsc() {
 void Executor::handle_privileged() {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
 
-    ZydisDecodedInstruction insn;
-    ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
-
     // Fetch instruction bytes (from RAM or via MMIO for flash ROM).
     uint8_t ibuf[15];
     const uint8_t* pc;
@@ -130,27 +128,36 @@ void Executor::handle_privileged() {
         return;
     }
 
-    // Polling loops run the same IN/OUT over and over: reuse the decode
-    // while the instruction bytes at this EIP are unchanged.
+    // Polling loops and the HLE kernel stubs run the same instructions over
+    // and over: decode into a cache slot by EIP and use it in place while the
+    // instruction bytes there are unchanged (copying the decode out on every
+    // hit cost more than the rest of a kernel call's dispatch).
     // Indexed so that the HLE kernel stubs (8 bytes apart) do not share
     // slots: EIP % size alone put all of them in 8 of them.
-    PrivilegedDecode& cached = priv_decode_[((ctx.eip >> 3) ^ ctx.eip) % priv_decode_.size()];
-    if (cached.eip == ctx.eip && cached.insn.length && cached.insn.length <= avail &&
-        std::memcmp(cached.bytes, pc, cached.insn.length) == 0) {
-        insn = cached.insn;
-        std::memcpy(ops, cached.ops, sizeof ops[0] * insn.operand_count);
-    } else {
-        ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &insn, ops);
+    // A nested call (a handler running guest code that reaches another
+    // privileged instruction) could reuse the slot while this call still
+    // reads it, so nested calls decode into their own frame.
+    static thread_local int depth = 0;
+    struct DepthGuard { DepthGuard() { ++depth; } ~DepthGuard() { --depth; } } depth_guard;
+    std::unique_ptr<PrivilegedDecode> nested;
+    if (depth > 1) nested = std::make_unique<PrivilegedDecode>();
+    PrivilegedDecode& cached = nested ? *nested
+                             : priv_decode_[((ctx.eip >> 3) ^ ctx.eip) % priv_decode_.size()];
+    if (!(cached.eip == ctx.eip && cached.insn.length && cached.insn.length <= avail &&
+          std::memcmp(cached.bytes, pc, cached.insn.length) == 0)) {
+        cached.eip = 0;
+        ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &cached.insn, cached.ops);
         if (!ZYAN_SUCCESS(st)) {
+            cached.insn.length = 0;
             xlog::print(xlog::Level::error, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
             ctx.halted = true;
             return;
         }
-        cached.eip  = ctx.eip;
-        cached.insn = insn;
-        std::memcpy(cached.bytes, pc, insn.length);
-        std::memcpy(cached.ops, ops, sizeof ops[0] * insn.operand_count);
+        cached.eip = ctx.eip;
+        std::memcpy(cached.bytes, pc, cached.insn.length);
     }
+    const ZydisDecodedInstruction& insn = cached.insn;
+    const ZydisDecodedOperand*     ops  = cached.ops;
 
     switch (insn.mnemonic) {
     case ZYDIS_MNEMONIC_HLT:
