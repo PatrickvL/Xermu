@@ -1802,6 +1802,18 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
     }
 }
 
+// PsCreateSystemThreadEx's work, for the handlers and the boot (the
+// title's main thread is a system thread too): a thread handle and its
+// thread object, suspended if asked, queued for the scheduler (run_step),
+// which gives it its stack, KPCR and TLS.  Returns the handle.
+inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
+    t.handle = heap.next_handle++;
+    heap.add_thread_object(exec.phys, t.handle);
+    if (suspended) heap.thread_suspend[t.handle] = 1;
+    heap.pending_threads.push_back(t);
+    return t.handle;
+}
+
 // Kernel time sources (see KeQueryPerformanceCounter, KeQuerySystemTime).
 inline constexpr uint64_t XBOX_ACPI_FREQUENCY   = 3'375'000;            // 3.375 MHz
 inline constexpr uint64_t XBOX_BOOT_SYSTEM_TIME = 0x01C16D6877FA4000ull; // 2001-11-15 00:00 UTC
@@ -2391,15 +2403,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t tid_ptr       = stack_arg(exec, 1);
         uint32_t start_routine = stack_arg(exec, 2);
         uint32_t start_context = stack_arg(exec, 3);
-        uint32_t handle = heap->next_handle++;
+        const uint32_t handle = ps_create_thread(*heap, exec, PendingThread{start_routine, start_context}, false);
         if (handle_ptr && handle_ptr + 4 <= exec.ram_size)
             memcpy(gptr(exec, handle_ptr), &handle, 4);
         if (tid_ptr && tid_ptr + 4 <= exec.ram_size)
             memcpy(gptr(exec, tid_ptr), &handle, 4);
-        PendingThread t {start_routine, start_context};
-        t.handle = handle;
-        heap->add_thread_object(exec.phys, handle);
-        heap->pending_threads.push_back(t);
         xlog::print(xlog::Level::info, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
@@ -2417,23 +2425,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t tid_ptr       = stack_arg(exec, 4);
         uint32_t start_routine = stack_arg(exec, 5);
         uint32_t start_context = stack_arg(exec, 6);
-        uint32_t handle = heap->next_handle++;
+        // XAPI's CreateThread passes SystemRoutine = its thread startup
+        // (SEH, TLS, ExitThread), which then calls StartRoutine(StartContext),
+        // and creates CREATE_SUSPENDED threads suspended until ResumeThread.
+        PendingThread t {start_routine, start_context, stack_arg(exec, 2), stack_arg(exec, 3)};
+        t.system_routine = stack_arg(exec, 9);
+        const uint32_t handle = ps_create_thread(*heap, exec, t, (stack_arg(exec, 7) & 0xFF) != 0);
         if (handle_ptr + 4 <= exec.ram_size)
             memcpy(gptr(exec, handle_ptr), &handle, 4);
         if (tid_ptr && tid_ptr + 4 <= exec.ram_size) {
             uint32_t tid = handle;
             memcpy(gptr(exec, tid_ptr), &tid, 4);
         }
-        // XAPI's CreateThread passes SystemRoutine = its thread startup
-        // (SEH, TLS, ExitThread), which then calls StartRoutine(StartContext),
-        // and creates CREATE_SUSPENDED threads suspended until ResumeThread.
-        PendingThread t {start_routine, start_context, stack_arg(exec, 2), stack_arg(exec, 3)};
-        t.system_routine = stack_arg(exec, 9);
-        t.handle = handle;
-        heap->add_thread_object(exec.phys, handle);
-        if (stack_arg(exec, 7) & 0xFF)
-            heap->thread_suspend[handle] = 1;
-        heap->pending_threads.push_back(t);
         xlog::print(xlog::Level::info, "[hle] PsCreateSystemThreadEx: routine=0x%08X ctx=0x%08X system=0x%08X%s handle=0x%X\n",
                 start_routine, start_context, t.system_routine,
                 (stack_arg(exec, 7) & 0xFF) ? " suspended" : "", handle);

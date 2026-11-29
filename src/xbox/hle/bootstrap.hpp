@@ -532,25 +532,16 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         sys.hle_heap.image_pa_hi = image_lo + image_size;
     }
     sys.hle_heap.reserve_top(image_size ? image_ram : kimage_pa);
-    const uint32_t STACK_BASE = sys.hle_heap.alloc(STACK_RESERVE, 0x10000);
-    const uint32_t FS_BASE    = sys.hle_heap.alloc(0x2000, 0x1000);
-    if (!STACK_BASE || !FS_BASE) {
-        say("[boot] no memory for the main thread");
-        return false;
-    }
-    const uint32_t STACK_TOP = STACK_BASE + STACK_RESERVE;
-    constexpr uint32_t SENTINEL  = 0xFFFF'FFFFu;
+    // The title's main thread: a system thread like any other (the kernel
+    // starts the XBE on one, PsCreateSystemThreadEx), given its stack, KPCR
+    // and TLS by the scheduler (materialize_thread).  It returns into
+    // PsTerminateSystemThread.
     sys.exec->ctx.eflags = 0x0000'0202;
-
-    sys.exec->ctx.fs_base = FS_BASE;
     sys.exec->ctx.gs_base = 0;
-    {
-        uint32_t tls_size = xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr);
-        uint32_t esp = init_thread(*sys.exec, FS_BASE, STACK_TOP, STACK_RESERVE, tls_size,
-                                   sys.xbe_info.tls_addr) - 4;
-        memcpy(gptr(*sys.exec, esp), &SENTINEL, 4);   // entry point's return address
-        sys.exec->ctx.gp[GP_ESP] = esp;
-    }
+    xbe::ps_create_thread(sys.hle_heap, *sys.exec,
+                          xbe::PendingThread{sys.xbe_info.entry_point, 0, STACK_RESERVE,
+                                             xbe_tls_data_size(*sys.exec, sys.xbe_info.tls_addr)},
+                          false);
 
     // Write HLE stubs and install handler.
     xbe::write_hle_stubs(sys.exec->phys);
@@ -1086,6 +1077,53 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
 // alive thread is resumed.  Pending threads from PsCreateSystemThread are
 // promoted to live thread slots.
 // ---------------------------------------------------------------------------
+// A queued thread (ps_create_thread) becomes a live thread slot: its stack
+// (with the FX save area and TLS data at its top), a KPCR + KTHREAD of its
+// own, and a frame that calls SystemRoutine(StartRoutine, StartContext) or
+// StartRoutine(StartContext), returning into PsTerminateSystemThread.
+inline void materialize_thread(XboxSystem& sys, const xbe::PendingThread& t) {
+    // Stack (with the FX save area and TLS data at its top) and a
+    // KPCR + KTHREAD of its own.
+    uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
+    uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
+    uint32_t stack_base = sys.hle_heap.alloc(total);
+    uint32_t fs = sys.hle_heap.alloc(0x2000);
+    if (!stack_base || !fs) {
+        xlog::print(xlog::Level::error, "[sched] out of memory for a thread\n");
+        return;
+    }
+    uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
+                               t.tls_size, sys.xbe_info.tls_addr);
+
+    // SystemRoutine(StartRoutine, StartContext) or
+    // StartRoutine(StartContext), returning into PsTerminateSystemThread.
+    auto push = [&](uint32_t v) {
+        esp -= 4;
+        if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
+    };
+    push(t.start_context);
+    if (t.system_routine) push(t.start_routine);
+    push(xbe::hle_stub_addr(xbe::ORD_PsTerminateSystemThread));
+
+    ThreadSlot slot;
+    memset(slot.gp, 0, sizeof(slot.gp));
+    slot.gp[GP_ESP] = esp;
+    slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
+    slot.handle  = t.handle;
+    sys.hle_heap.thread_fs[t.handle] = fs;
+    if (auto pa = sys.hle_heap.pending_apcs.find(t.handle); pa != sys.hle_heap.pending_apcs.end()) {
+        sys.hle_heap.apcs[fs] = std::move(pa->second);
+        sys.hle_heap.pending_apcs.erase(pa);
+    }
+    slot.eflags  = 0x0000'0202u;
+    slot.fs_base = fs;
+    slot.alive   = true;
+    sys.threads.push_back(slot);
+
+    xlog::print(xlog::Level::info, "[sched] Thread %d created: routine=%08X ctx=%08X esp=%08X fs=%08X\n",
+            (int)sys.threads.size() - 1, t.start_routine, t.start_context, esp, fs);
+}
+
 inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (!sys.running) return false;
 
@@ -1094,48 +1132,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         while (!sys.hle_heap.pending_threads.empty()) {
             xbe::PendingThread t = sys.hle_heap.pending_threads.front();
             sys.hle_heap.pending_threads.erase(sys.hle_heap.pending_threads.begin());
-
-            // Stack (with the FX save area and TLS data at its top) and a
-            // KPCR + KTHREAD of its own.
-            uint32_t stack_size = std::max<uint32_t>(t.stack_size, 0x10000u);
-            uint32_t total = (stack_size + 0x210 + t.tls_size + 0xFFF) & ~0xFFFu;
-            uint32_t stack_base = sys.hle_heap.alloc(total);
-            uint32_t fs = sys.hle_heap.alloc(0x2000);
-            if (!stack_base || !fs) {
-                xlog::print(xlog::Level::error, "[sched] out of memory for a thread\n");
-                continue;
-            }
-            uint32_t esp = init_thread(*sys.exec, fs, stack_base + total, stack_size,
-                                       t.tls_size, sys.xbe_info.tls_addr);
-
-            // SystemRoutine(StartRoutine, StartContext) or
-            // StartRoutine(StartContext), returning into PsTerminateSystemThread.
-            auto push = [&](uint32_t v) {
-                esp -= 4;
-                if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &v, 4);
-            };
-            push(t.start_context);
-            if (t.system_routine) push(t.start_routine);
-            push(xbe::hle_stub_addr(xbe::ORD_PsTerminateSystemThread));
-
-
-            ThreadSlot slot;
-            memset(slot.gp, 0, sizeof(slot.gp));
-            slot.gp[GP_ESP] = esp;
-            slot.eip     = t.system_routine ? t.system_routine : t.start_routine;
-            slot.handle  = t.handle;
-            sys.hle_heap.thread_fs[t.handle] = fs;
-            if (auto pa = sys.hle_heap.pending_apcs.find(t.handle); pa != sys.hle_heap.pending_apcs.end()) {
-                sys.hle_heap.apcs[fs] = std::move(pa->second);
-                sys.hle_heap.pending_apcs.erase(pa);
-            }
-            slot.eflags  = 0x0000'0202u;
-            slot.fs_base = fs;
-            slot.alive   = true;
-            sys.threads.push_back(slot);
-
-            xlog::print(xlog::Level::info, "[sched] Thread %d created: routine=%08X ctx=%08X esp=%08X fs=%08X\n",
-                    (int)sys.threads.size() - 1, t.start_routine, t.start_context, esp, fs);
+            materialize_thread(sys, t);
         }
     };
 
