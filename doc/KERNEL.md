@@ -347,9 +347,10 @@ with HalReturnToFirmware(2).  Next: the I/O manager and the drivers
 (items 8-10).  Xermu's IDE model needs ATAPI READ(10) and a disc image
 for the DVD path.
 
-Timing note: Xermu's PIT counts at 1.193182 MHz (as a PC); nboxkrnl and
-the Xbox documentation give 1.125 MHz.  The kernel programs 1125 counts
-for 1 ms (right for 1.125 MHz); under Xermu a tick is 0.94 ms.
+Timing note: Xermu's PIT counts at 1.125 MHz, the Xbox's 8254 clock
+(nboxkrnl's PIT_COUNTER_1MS = 1125; xemu's PIT_FREQ 1125001): the
+kernel's 1125 counts make a 1 ms tick, and 10 ticks measure 33,750 ACPI
+PM timer ticks.
 
 ## Port plan (phase 2 on)
 

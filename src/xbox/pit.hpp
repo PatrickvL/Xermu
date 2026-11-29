@@ -26,8 +26,12 @@ struct PitChannel {
 };
 
 struct PitState {
-    // The 8254's input clock (as on a PC).
-    static constexpr uint64_t PIT_HZ = 1'193'182;
+    // The 8254's input clock: 1.125 MHz on the Xbox (a PC's is 1.193182
+    // MHz).  The kernel programs 1125 counts per millisecond (nboxkrnl's
+    // PIT_COUNTER_1MS).  xemu uses 1125001 because its 8254 code cannot
+    // count exactly 1125000; device_time_cycles() converts device time to
+    // input cycles exactly, so this is the true rate.
+    static constexpr uint64_t PIT_HZ = 1'125'000;
     PitChannel ch[3];
     PicPair*   pic = nullptr;
     uint64_t   counted = 0;   // input clock cycles counted so far (advance_to)
