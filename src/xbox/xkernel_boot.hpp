@@ -1,0 +1,122 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// xkernel_boot.hpp — boot a guest kernel through the loader hand-off of the
+// open Xbox kernel (kernel/, doc/KERNEL.md).
+//
+// What a real boot's 2BL leaves behind, plus the launch XBE preloaded:
+//   - the kernel PE at its link address (0x80010000 = physical 0x10000);
+//   - page tables at physical 0xF000: low RAM identity mapped and all of
+//     RAM again at 0x80000000, with 4 MB pages;
+//   - protected mode, flat segments, interrupts off, EIP = KernelEntry;
+//   - EAX = XK_BOOT_MAGIC, EBX = physical address of an XkBootInfo naming
+//     the RAM size and the raw XBE file, copied below the top of RAM.
+// No emulator I/O ports: the kernel drives the emulated hardware.
+// ---------------------------------------------------------------------------
+
+#include "xbox/hle/bootstrap.hpp"
+#include "xbox/pe_loader.hpp"
+#include "../../kernel/include/xboxkrnl/bootinfo.h"
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <string>
+
+namespace xbox {
+
+namespace xkernel {
+static constexpr uint32_t CONTIGUOUS_VA = 0x80000000u;  // RAM mirrored here
+static constexpr uint32_t PAGE_DIR_PA   = 0x0000F000u;  // where the 2BL puts it
+static constexpr uint32_t TOP_RESERVE   = 0x00100000u;  // kept free below the top of RAM
+}
+
+// The kernel's entry state, as the 2BL leaves it.
+inline void xkernel_setup_2bl_state(Executor& exec) {
+    auto* pd = reinterpret_cast<uint32_t*>(exec.ram + xkernel::PAGE_DIR_PA);
+    memset(pd, 0, 0x1000);
+    for (uint32_t pa = 0; pa < exec.ram_size; pa += 0x400000u) {
+        pd[pa >> 22] = pa | 0xE3u;                                  // identity
+        pd[(xkernel::CONTIGUOUS_VA + pa) >> 22] = pa | 0xE3u;       // contiguous view
+    }
+    auto& ctx = exec.ctx;
+    ctx.cr0 = 0x80000021u;   // PE, NE, PG
+    ctx.cr3 = xkernel::PAGE_DIR_PA;
+    ctx.cr4 = 0x00000610u;   // PSE, OSFXSR, OSXMMEXCPT
+    ctx.cs_sel = 0x08;
+    ctx.ds_sel = ctx.es_sel = ctx.ss_sel = ctx.fs_sel = ctx.gs_sel = 0x10;
+    ctx.fs_base = ctx.gs_base = 0;
+    ctx.gp[GP_ESP] = xkernel::CONTIGUOUS_VA + xkernel::PAGE_DIR_PA;   // below the page directory
+    ctx.gp[GP_EBP] = 0;
+    ctx.eflags = 0x00000002u;
+    ctx.virtual_if = false;
+}
+
+// The XBE's Xbox object name: \Device\CdRom0\<file name>.
+inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
+    size_t sep = host_path.find_last_of("/\\");
+    return "\\Device\\CdRom0\\" + (sep == std::string::npos ? host_path : host_path.substr(sep + 1));
+}
+
+// Load cfg.kernel_path and cfg.xbe_path and leave the CPU at KernelEntry.
+inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
+                         std::function<void(const char*)> log = nullptr) {
+    auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
+    char msg[320];
+    if (!apply_ram_size(*sys.exec, cfg.options)) {
+        say("[xkernel] unsupported RAM size");
+        return false;
+    }
+    sys.hw = xbox_setup(*sys.exec, cfg.options);
+    Executor& exec = *sys.exec;
+
+    pe::LoadResult krnl = pe::load_pe(exec.ram, exec.ram_size, cfg.kernel_path.c_str(), xkernel::CONTIGUOUS_VA);
+    if (!krnl.ok) {
+        snprintf(msg, sizeof msg, "[xkernel] cannot load the kernel image %s", cfg.kernel_path.c_str());
+        say(msg);
+        return false;
+    }
+    const uint32_t kernel_end_pa = krnl.image_base - xkernel::CONTIGUOUS_VA + krnl.image_size;
+
+    // The XBE, if any, below the top of RAM; the boot information below it.
+    std::vector<uint8_t> xbe;
+    if (!cfg.xbe_path.empty()) {
+        xbe = read_file_to_vec(cfg.xbe_path);
+        if (xbe.empty()) {
+            snprintf(msg, sizeof msg, "[xkernel] cannot read %s", cfg.xbe_path.c_str());
+            say(msg);
+            return false;
+        }
+    }
+    const uint32_t xbe_pa = (exec.ram_size - xkernel::TOP_RESERVE - (uint32_t)xbe.size()) & ~0xFFFu;
+    const uint32_t info_pa = xbe_pa - 0x1000;
+    if (xbe.size() > exec.ram_size / 2 || info_pa < kernel_end_pa) {
+        say("[xkernel] the XBE does not fit in RAM");
+        return false;
+    }
+    if (!xbe.empty()) memcpy(exec.ram + xbe_pa, xbe.data(), xbe.size());
+
+    XkBootInfo info{};
+    info.magic = XK_BOOT_MAGIC;
+    info.version = XK_BOOT_VERSION;
+    info.size = sizeof info;
+    info.ram_size = exec.ram_size;
+    info.xbe_pa = xbe.empty() ? 0 : xbe_pa;
+    info.xbe_size = (uint32_t)xbe.size();
+    if (!xbe.empty())
+        snprintf(info.xbe_path, sizeof info.xbe_path, "%s", xkernel_xbe_nt_path(cfg.xbe_path).c_str());
+    memcpy(exec.ram + info_pa, &info, sizeof info);
+
+    xkernel_setup_2bl_state(exec);
+    exec.ctx.gp[GP_EAX] = XK_BOOT_MAGIC;
+    exec.ctx.gp[GP_EBX] = info_pa;
+    exec.ctx.eip = krnl.entry_point;
+    sys.entry_eip = krnl.entry_point;
+    sys.running = true;
+
+    snprintf(msg, sizeof msg,
+             "[xkernel] kernel at %08X (%u KB), entry %08X; XBE %u bytes at PA %08X; boot info at PA %08X",
+             krnl.image_base, krnl.image_size >> 10, krnl.entry_point, info.xbe_size, info.xbe_pa, info_pa);
+    say(msg);
+    return true;
+}
+
+} // namespace xbox

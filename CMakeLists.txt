@@ -824,6 +824,68 @@ if(NASM_EXECUTABLE)
     endforeach()
 endif()
 
+# ---------------------------------------------------------------------------
+# The open Xbox kernel (kernel/, doc/KERNEL.md): a guest-side xboxkrnl.exe,
+# a project of its own built with clang and lld-link.  test_xkernel_boot
+# boots it.  AUTO builds it when clang, lld-link and a Ninja or Makefile
+# generator are available.
+# ---------------------------------------------------------------------------
+set(XERMU_BUILD_KERNEL AUTO CACHE STRING "Build the guest kernel in kernel/ (ON, OFF, AUTO)")
+set(_xk_enable OFF)
+if(NOT XERMU_BUILD_KERNEL STREQUAL "OFF")
+    set(_xk_hints "$ENV{ProgramFiles}/LLVM/bin" "C:/Program Files/LLVM/bin")
+    set(_xk_clang_names clang)
+    set(_xk_lld_names lld-link)
+    foreach(v 21 20 19 18 17 16 15 14)
+        list(APPEND _xk_clang_names clang-${v})
+        list(APPEND _xk_lld_names lld-link-${v})
+    endforeach()
+    find_program(XERMU_KERNEL_CLANG NAMES ${_xk_clang_names} HINTS ${_xk_hints})
+    find_program(XERMU_KERNEL_LINKER NAMES ${_xk_lld_names} HINTS ${_xk_hints})
+    if(CMAKE_GENERATOR MATCHES "Ninja|Makefiles")
+        set(_xk_generator ${CMAKE_GENERATOR})
+        set(_xk_make ${CMAKE_MAKE_PROGRAM})
+    else()
+        find_program(XERMU_KERNEL_NINJA ninja)
+        set(_xk_generator Ninja)
+        set(_xk_make ${XERMU_KERNEL_NINJA})
+    endif()
+    if(XERMU_KERNEL_CLANG AND XERMU_KERNEL_LINKER AND _xk_make)
+        set(_xk_enable ON)
+    elseif(XERMU_BUILD_KERNEL STREQUAL "ON")
+        message(FATAL_ERROR "XERMU_BUILD_KERNEL=ON needs clang, lld-link and Ninja or Make")
+    else()
+        message(STATUS "Guest kernel (kernel/) not built: needs clang, lld-link and Ninja or Make")
+    endif()
+endif()
+
+add_executable(test_xkernel_boot src/tests/test_xkernel_boot.cpp)
+target_include_directories(test_xkernel_boot PRIVATE src src/cpu)
+target_link_libraries(test_xkernel_boot PRIVATE xermu_cpu)
+xermu_warnings(test_xkernel_boot)
+if(UNIX)
+    target_link_libraries(test_xkernel_boot PRIVATE m)
+endif()
+if(_xk_enable)
+    include(ExternalProject)
+    set(XERMU_KERNEL_DIR ${CMAKE_CURRENT_BINARY_DIR}/kernel)
+    ExternalProject_Add(xkernel
+        SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/kernel
+        BINARY_DIR ${XERMU_KERNEL_DIR}
+        CMAKE_GENERATOR ${_xk_generator}
+        CMAKE_ARGS -DCMAKE_TOOLCHAIN_FILE=${CMAKE_CURRENT_SOURCE_DIR}/kernel/cmake/clang-i386-xbox.cmake
+                   -DCMAKE_MAKE_PROGRAM=${_xk_make}
+                   -DXK_CLANG=${XERMU_KERNEL_CLANG} -DXK_LLD_LINK=${XERMU_KERNEL_LINKER}
+                   -DCMAKE_BUILD_TYPE=Release
+        INSTALL_COMMAND ""
+        BUILD_ALWAYS ON
+        BUILD_BYPRODUCTS ${XERMU_KERNEL_DIR}/xboxkrnl.exe)
+    add_dependencies(test_xkernel_boot xkernel)
+    target_compile_definitions(test_xkernel_boot PRIVATE XERMU_KERNEL_IMAGE="${XERMU_KERNEL_DIR}/xboxkrnl.exe")
+    add_test(NAME xkernel_boot COMMAND test_xkernel_boot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(xkernel_boot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+endif()
+
 # Tests that currently fail on every host, for reasons unrelated to the host
 # platform: list them here with the reason (assembly tests also run as
 # <name>_handlers and <name>_generic).  CI excludes them with
