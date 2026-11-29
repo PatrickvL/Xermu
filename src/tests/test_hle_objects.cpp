@@ -545,6 +545,19 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 0);
 }
 
+static void test_thread_priorities(Kernel& k) {
+    printf("=== thread base priorities, disable boost ===\n");
+    // Base priority increments and the disable-boost flag, per thread.
+    const uint32_t kthread = 0x00071000u;
+    CHECK(k.call(ORD_KeQueryBasePriorityThread, {kthread}) == 0 && k.pops == 1);
+    CHECK(k.call(ORD_KeSetBasePriorityThread, {kthread, 2}) == 0 && k.pops == 2);
+    CHECK(k.call(ORD_KeSetBasePriorityThread, {kthread, 31}) == 2);          // saturates at 16
+    CHECK(k.call(ORD_KeQueryBasePriorityThread, {kthread}) == 16);
+    CHECK(k.call(ORD_KeQueryBasePriorityThread, {kthread + 0x1000}) == 0);
+    CHECK(k.call(ORD_KeSetDisableBoostThread, {kthread, 1}) == 0 && k.pops == 2);
+    CHECK(k.call(ORD_KeSetDisableBoostThread, {kthread, 0}) == 1);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -571,6 +584,7 @@ int main() {
         test_reference_counts(k);
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
+        test_thread_priorities(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

@@ -694,6 +694,10 @@ struct XbeHeap {
     // to `apcs` when the thread starts.
     std::unordered_map<uint32_t, std::deque<Apc>> pending_apcs;
     std::unordered_map<uint32_t, uint32_t> thread_fs;   // thread handle -> FS base
+    // Per thread (KTHREAD physical address): the base priority increment
+    // (KeSetBasePriorityThread) and the disable-boost flag.
+    std::unordered_map<uint32_t, int32_t> thread_priority;
+    std::unordered_map<uint32_t, uint8_t> thread_disable_boost;
     // Interrupt service routines connected with KeConnectInterrupt, by bus
     // interrupt level (the NV2A is level 3); run_step calls them while the
     // device's interrupt is pending.
@@ -896,6 +900,8 @@ struct XbeHeap {
         pending_apcs.clear();
         timers.clear();
         thread_fs.clear();
+        thread_priority.clear();
+        thread_disable_boost.clear();
         isrs.clear();
         wait_deadline.clear();
         signal_and_wait.clear();
@@ -2423,11 +2429,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeSetDisableBoostThread:
-        // BOOLEAN KeSetDisableBoostThread(PKTHREAD, BOOLEAN Disable): previous setting
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_KeSetDisableBoostThread: {
+        // BOOLEAN KeSetDisableBoostThread(PKTHREAD, BOOLEAN Disable): the
+        // previous setting, kept per thread.
+        uint8_t& cur = heap->thread_disable_boost[hle_ram_pa(exec.ctx, stack_arg(exec, 0))];
+        exec.ctx.gp[GP_EAX] = cur;
+        cur = (stack_arg(exec, 1) & 0xFF) != 0;
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     case ORD_NtProtectVirtualMemory: {
         // NTSTATUS NtProtectVirtualMemory(PVOID *BaseAddress, PSIZE_T RegionSize,
@@ -3553,11 +3563,21 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeSetBasePriorityThread:
-        // LONG KeSetBasePriorityThread(PKTHREAD, LONG Increment)
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_KeSetBasePriorityThread: {
+        // LONG KeSetBasePriorityThread(PKTHREAD, LONG Increment): the
+        // thread's base priority increment over the process's, the previous
+        // one returned; increments of 16 or more saturate (XAPI's
+        // THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16).  Kept per thread
+        // (the scheduler here does not use priorities).
+        const uint32_t thread = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        int32_t inc = (int32_t)stack_arg(exec, 1);
+        inc = std::clamp(inc, -16, 16);
+        int32_t& cur = heap->thread_priority[thread];
+        exec.ctx.gp[GP_EAX] = (uint32_t)cur;
+        cur = inc;
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     case ORD_KfRaiseIrql:
         // KIRQL KfRaiseIrql(KIRQL) - fastcall, arg in CL
@@ -3618,10 +3638,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
     }
-    case ORD_KeQueryBasePriorityThread:
-        exec.ctx.gp[GP_EAX] = 8; // THREAD_PRIORITY_NORMAL
+    case ORD_KeQueryBasePriorityThread: {
+        // LONG KeQueryBasePriorityThread(PKTHREAD): the base priority
+        // increment KeSetBasePriorityThread set (0: the process's priority).
+        auto it = heap->thread_priority.find(hle_ram_pa(exec.ctx, stack_arg(exec, 0)));
+        exec.ctx.gp[GP_EAX] = it == heap->thread_priority.end() ? 0u : (uint32_t)it->second;
         stdcall_cleanup(exec, 1);
         return true;
+    }
     case ORD_KeRemoveQueueDpc: {
         // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
         // queue (it will not run); FALSE if it was not queued.
