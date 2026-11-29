@@ -368,17 +368,17 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
     auto& fs = sys.hle_heap.fs;
     fs.configure(media_dir, hdd);
     fs.set_title_update_policy(cfg.title_updates);
-    fs.create_link("\\??\\D:", "\\Device\\CdRom0");
-    fs.create_link("\\??\\CdRom0:", "\\Device\\CdRom0");
-    fs.create_link("CDROM0:", "\\Device\\CdRom0");
-    fs.create_link("\\??\\E:", "\\Device\\Harddisk0\\Partition1");
+    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\D:", "\\Device\\CdRom0");
+    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\CdRom0:", "\\Device\\CdRom0");
+    xbe::io_create_symbolic_link(sys.hle_heap, "CDROM0:", "\\Device\\CdRom0");
+    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\E:", "\\Device\\Harddisk0\\Partition1");
     // The dashboard runs from C: and finds xodash/ on Y:; titles see the
     // system and cache partitions there.
     std::error_code ec;
     bool dashboard = std::filesystem::exists(xbe_dir + "/xboxdashdata.185ead00", ec) ||
                      cfg.xbe_path.find("xboxdash.xbe") != std::string::npos;
-    fs.create_link("\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
-    fs.create_link("\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
+    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\C:", dashboard ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition2");
+    xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\Y:", std::filesystem::exists(xbe_dir + "/xodash", ec)
                                      ? "\\Device\\CdRom0" : "\\Device\\Harddisk0\\Partition4");
     xlog::print(xlog::Level::info, "[boot] HLE file system: D: = %s, hard disk = %s, title updates: %s\n",
                 media_dir.c_str(), hdd.c_str(), xbe::title_update_policy_name(cfg.title_updates));
@@ -566,15 +566,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     // After a relaunch: the launch data page the last image wrote (the
     // kernel keeps it across the quick reboot), in contiguous memory.
-    if (cfg.launch_data_page.size() == xbe::LAUNCH_DATA_PAGE_SIZE) {
-        const uint32_t page = sys.hle_heap.alloc(xbe::LAUNCH_DATA_PAGE_SIZE, 0x1000, true,
-                                                 0xFFFFFFFFu, 0, true);
-        if (page) {
-            memcpy(xbe::pptr(*sys.exec, page), cfg.launch_data_page.data(), xbe::LAUNCH_DATA_PAGE_SIZE);
-            const uint32_t va = sys.hle_heap.contiguous_va(page, xbe::LAUNCH_DATA_PAGE_SIZE);
-            memcpy(xbe::pptr(*sys.exec, xbe::KDATA_LaunchDataPage()), &va, 4);
-        }
-    }
+    if (cfg.launch_data_page.size() == xbe::LAUNCH_DATA_PAGE_SIZE)
+        xbe::restore_launch_data_page(sys.hle_heap, *sys.exec, cfg.launch_data_page.data());
     xbe::watch_kernel_image(*sys.exec);     // report kernel patches
 
     snprintf(msg, sizeof(msg), "[boot] HLE kernel image: 0x%08X-0x%08X at RAM 0x%08X (stubs 0x%08X, data 0x%08X)",

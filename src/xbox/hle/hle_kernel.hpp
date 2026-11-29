@@ -961,6 +961,25 @@ inline std::string read_object_name(Executor& exec, uint32_t obj_attrs_ptr) {
 // File system ordinals (host-backed, see hle_fs.hpp).
 // Returns false for ordinals it does not handle.
 // ---------------------------------------------------------------------------
+// IoCreateSymbolicLink: links an object name (a drive letter) to a device.
+// Boot uses it for the links the kernel creates itself (D:, C:, E:, Y:).
+inline void io_create_symbolic_link(XbeHeap& heap, const std::string& link, const std::string& target) {
+    heap.fs.create_link(link, target);
+    xlog::print(xlog::Level::info, "[hle] IoCreateSymbolicLink: '%s' -> '%s'\n", link.c_str(), target.c_str());
+}
+
+// The LaunchDataPage the last image handed HalReturnToFirmware, which the
+// kernel keeps across the quick reboot: copied to contiguous memory and
+// published at LaunchDataPage.  False when there is no room for it.
+inline bool restore_launch_data_page(XbeHeap& heap, Executor& exec, const uint8_t* data) {
+    const uint32_t page = heap.alloc(LAUNCH_DATA_PAGE_SIZE, 0x1000, true, 0xFFFFFFFFu, 0, true);
+    if (!page) return false;
+    memcpy(pptr(exec, page), data, LAUNCH_DATA_PAGE_SIZE);
+    const uint32_t va = heap.contiguous_va(page, LAUNCH_DATA_PAGE_SIZE);
+    memcpy(pptr(exec, KDATA_LaunchDataPage()), &va, 4);
+    return true;
+}
+
 inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     using namespace fs_status;
     HleFs& fs = heap->fs;
@@ -1388,9 +1407,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     case ORD_IoCreateSymbolicLink: {
         // (POBJECT_STRING SymbolicLinkName, POBJECT_STRING DeviceName)
-        std::string link = mem.object_string(arg(0)), target = mem.object_string(arg(1));
-        fs.create_link(link, target);
-        xlog::print(xlog::Level::info, "[hle] IoCreateSymbolicLink: '%s' -> '%s'\n", link.c_str(), target.c_str());
+        io_create_symbolic_link(*heap, mem.object_string(arg(0)), mem.object_string(arg(1)));
         return finish(SUCCESS, 2);
     }
 
