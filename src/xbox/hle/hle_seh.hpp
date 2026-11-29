@@ -47,7 +47,7 @@ constexpr uint32_t REC_CODE = 0x00, REC_FLAGS = 0x04, REC_RECORD = 0x08, REC_ADD
 constexpr uint32_t CTX_FLAGS = 0x000, CTX_EDI = 0x208, CTX_ESI = 0x20C, CTX_EBX = 0x210, CTX_EDX = 0x214,
                    CTX_ECX = 0x218, CTX_EAX = 0x21C, CTX_EBP = 0x220, CTX_EIP = 0x224, CTX_CS = 0x228,
                    CTX_EFLAGS = 0x22C, CTX_ESP = 0x230, CTX_SS = 0x234, CTX_SIZE = 0x238;
-constexpr uint32_t CONTEXT_FULL = 0x00010007u;   // CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS
+constexpr uint32_t X_CONTEXT_FULL = 0x00010007u;   // CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS
 // NTSTATUS codes
 constexpr uint32_t ST_UNWIND = 0xC0000027u, ST_BAD_STACK = 0xC0000028u, ST_INVALID_UNWIND_TARGET = 0xC0000029u,
                    ST_NONCONTINUABLE = 0xC0000025u, ST_INVALID_DISPOSITION = 0xC0000026u,
@@ -96,7 +96,7 @@ inline void seh_capture(Executor& exec, uint32_t ctx, uint32_t eip, uint32_t esp
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(ctx, CTX_SIZE)) return;
     mem.zero(ctx, CTX_SIZE);
-    mem.wr32(ctx + CTX_FLAGS, CONTEXT_FULL);
+    mem.wr32(ctx + CTX_FLAGS, X_CONTEXT_FULL);
     mem.wr32(ctx + CTX_EDI, exec.ctx.gp[GP_EDI]);
     mem.wr32(ctx + CTX_ESI, exec.ctx.gp[GP_ESI]);
     mem.wr32(ctx + CTX_EBX, exec.ctx.gp[GP_EBX]);
