@@ -19,6 +19,13 @@ endif()
 
 project(xboxkrnl VERSION 0.1 LANGUAGES C CXX ASM)
 
+# Header dependencies: CMake does not ask a clang that targets the MSVC ABI
+# on the Generic platform for them.
+foreach(lang C CXX ASM)
+    set(CMAKE_DEPFILE_FLAGS_${lang} "-MD -MT <DEP_TARGET> -MF <DEP_FILE>")
+    set(CMAKE_${lang}_DEPFILE_FORMAT gcc)
+endforeach()
+
 set(XK_SOURCES
     src/apc.cpp
     src/clock.cpp
