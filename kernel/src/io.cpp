@@ -128,3 +128,33 @@ extern "C" NTSTATUS XBOXAPI NtQuerySymbolicLinkObject(ULONG handle, ANSI_STRING*
     return s;
 }
 XK_EXPORT(NtQuerySymbolicLinkObject);
+
+// ---- Files (no file systems yet) ------------------------------------------------
+// Until the IDE/ATAPI drivers and FATX/XDVDFS exist, opening a file fails
+// as a missing object does; the path is logged (after the drive letter's
+// link) so the log shows what a title wanted.
+
+namespace {
+void log_open(const char* what, OBJECT_ATTRIBUTES* attributes) {
+    char path[MAX_NAME] = {};
+    const ANSI_STRING* name = attributes ? attributes->ObjectName : nullptr;
+    USHORT n = name ? (name->Length < MAX_NAME - 1 ? name->Length : (USHORT)(MAX_NAME - 1)) : 0;
+    if (n) memcpy(path, name->Buffer, n);
+    xk_printf("[io] %s %s: no file systems yet\n", what, path);
+}
+}  // namespace
+
+extern "C" NTSTATUS XBOXAPI NtOpenFile(ULONG* handle, ACCESS_MASK, OBJECT_ATTRIBUTES* attributes, void*, ULONG, ULONG) {
+    log_open("NtOpenFile", attributes);
+    if (handle) *handle = 0;
+    return X_STATUS_OBJECT_PATH_NOT_FOUND;
+}
+XK_EXPORT(NtOpenFile);
+
+extern "C" NTSTATUS XBOXAPI NtCreateFile(ULONG* handle, ACCESS_MASK, OBJECT_ATTRIBUTES* attributes, void*,
+                                         LARGE_INTEGER*, ULONG, ULONG, ULONG, ULONG) {
+    log_open("NtCreateFile", attributes);
+    if (handle) *handle = 0;
+    return X_STATUS_OBJECT_PATH_NOT_FOUND;
+}
+XK_EXPORT(NtCreateFile);
