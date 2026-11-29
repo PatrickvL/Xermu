@@ -3410,7 +3410,13 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // The GPU instance memory is one fixed region: a title that creates
         // its D3D device again (Halo) claims it again and must get the same
         // memory, or PRAMIN moves under the GPU's DMA objects.
-        uint32_t want = num_bytes > 0 ? num_bytes : 0x1000;
+        // The NV2A instance memory is a fixed 16-page (0x10000-byte) region
+        // the kernel reserves at the top of RAM.  A title claims part of it;
+        // pbkit passes 0xFFFFFFFF (MAXULONG) to claim it whole.  Clamp so the
+        // request never exceeds the reservation — a literal 0xFFFFFFFF would
+        // allocate (and zero) 4 GB and run off the end of guest RAM.
+        constexpr uint32_t NV2A_INSTANCE_SIZE = 0x10000;
+        uint32_t want = (num_bytes == 0 || num_bytes > NV2A_INSTANCE_SIZE) ? NV2A_INSTANCE_SIZE : num_bytes;
         uint32_t addr = heap->gpu_instance_base;
         if (!addr || want > heap->gpu_instance_size) {
             addr = heap->alloc(want, 0x1000, true);
