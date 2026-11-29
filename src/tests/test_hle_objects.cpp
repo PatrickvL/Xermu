@@ -4,8 +4,8 @@
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
-// symbolic link objects, the file and volume queries, pulsed events and named
-// objects.
+// symbolic link objects, the file and volume queries, pulsed events, named
+// objects and NtClose of handles not in the table.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -422,6 +422,9 @@ static void test_query_name_classes(Kernel& k) {
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 21}) == INVALID_PARAMETER);
     CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 22}) == INVALID_PARAMETER);
     CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+    // Closing again, or closing a pseudo-handle: not in the handle table.
+    CHECK(k.call(ORD_NtClose, {h}) == STATUS_INVALID_HANDLE && k.pops == 1);
+    CHECK(k.call(ORD_NtClose, {XbeHeap::CURRENT_THREAD}) == STATUS_INVALID_HANDLE);
 }
 
 int main() {

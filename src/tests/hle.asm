@@ -4,7 +4,7 @@
 ; Tests the INT 0x20 HLE mechanism used by the XBE loader:
 ;   1. KeGetCurrentThread (ordinal 104) — returns non-zero fake KTHREAD ptr
 ;   2. MmGetPhysicalAddress (ordinal 173) — identity maps VA to PA
-;   3. NtClose (ordinal 187) — returns STATUS_SUCCESS (0)
+;   3. NtClose (ordinal 187) — STATUS_INVALID_HANDLE for a handle not in the table
 ;   4. ExAllocatePool (ordinal 14) — returns non-zero address
 ;   5. KeQueryPerformanceCounter (ordinal 126) — returns the ACPI timer count
 ;   6. KeQueryPerformanceFrequency (ordinal 127) — returns 3375000 (ACPI timer)
@@ -57,10 +57,10 @@ ORG 0x1000
     ASSERT_EQ eax, 0x00012345  ; PA should equal VA
 
 ; === 3. NtClose (ordinal 187) ===
-; stdcall: 1 arg (handle). Returns STATUS_SUCCESS = 0.
+; stdcall: 1 arg (handle).  0x42 was never handed out: STATUS_INVALID_HANDLE.
     push 0x42                  ; arg: handle
     call HLE_STUB(187)
-    ASSERT_EQ eax, 0           ; STATUS_SUCCESS
+    ASSERT_EQ eax, 0xC0000008  ; STATUS_INVALID_HANDLE
 
 ; === 4. ExAllocatePool (ordinal 14) ===
 ; stdcall: 1 arg (size). Returns non-zero address.

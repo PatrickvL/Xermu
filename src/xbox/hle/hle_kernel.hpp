@@ -947,11 +947,12 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
 
     case ORD_NtClose:
-        // A file handle or a dispatcher object's handle goes away (the
-        // object stays for pointers to it).  Handles not tracked here
-        // (pseudo-handles, ...) close successfully.
-        if (!fs.close(arg(0))) heap->close_object(arg(0));
-        return finish(SUCCESS, 1);
+        // A file, dispatcher object or symbolic link handle goes away (the
+        // object stays for pointers to it).  Anything else, the
+        // NtCurrentThread() / NtCurrentProcess() pseudo-handles too, is not
+        // in the handle table: STATUS_INVALID_HANDLE (nboxkrnl's NtClose).
+        if (fs.close(arg(0)) || heap->close_object(arg(0))) return finish(SUCCESS, 1);
+        return finish(INVALID_HANDLE, 1);
 
     case ORD_NtReadFile:
     case ORD_NtWriteFile: {
