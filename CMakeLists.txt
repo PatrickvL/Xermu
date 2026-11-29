@@ -1,5 +1,17 @@
 cmake_minimum_required(VERSION 3.21)
 project(xermu CXX)
+
+# Release packages: the C++ runtime linked in.  Windows: the MSVC runtime,
+# so that xermu.exe runs without the Visual C++ redistributable; Linux:
+# libstdc++ and libgcc, so that only glibc must be new enough.  Set before
+# any target.
+option(XERMU_STATIC_RUNTIME "Link the C++ runtime statically (release packages)" OFF)
+if(XERMU_STATIC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    if(NOT MSVC)
+        add_link_options(-static-libstdc++ -static-libgcc)
+    endif()
+endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -400,14 +412,27 @@ if(XERMU_BUILD_FRONTEND)
 # ---------------------------------------------------------------------------
 # Main executable — Xermu emulator with SDL3/ImGui/Vulkan UI
 # ---------------------------------------------------------------------------
+# Version string (git describe), regenerated on every build; the header
+# only changes with the version.  XERMU_VERSION_OVERRIDE sets it (CI, or a
+# source tree without git).
+set(XERMU_VERSION_OVERRIDE "" CACHE STRING "Version string instead of git describe")
+set(XERMU_VERSION_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/xermu_version.h)
+add_custom_target(xermu_version
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${XERMU_VERSION_HEADER}
+            -DXERMU_VERSION_OVERRIDE=${XERMU_VERSION_OVERRIDE}
+            -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/gen_version.cmake
+    BYPRODUCTS ${XERMU_VERSION_HEADER}
+    COMMENT "Version string")
+
 add_executable(xermu src/main.cpp
     src/frontend/input_test.cpp
     src/frontend/ui.cpp
     src/gpu/nv2a_vk_renderer.cpp
     src/tools/capture.cpp
 )
-add_dependencies(xermu shader_spirv)
-target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+add_dependencies(xermu shader_spirv xermu_version)
+target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders
+                                         ${CMAKE_CURRENT_BINARY_DIR}/generated)
 target_link_libraries(xermu PRIVATE xermu_cpu xermu_frontend_core imgui_lib SDL3::SDL3-static volk)
 
 if(MSVC)
@@ -750,3 +775,39 @@ if(NOT NASM_EXECUTABLE)
 endif()
 
 endif() # XERMU_BUILD_TESTS
+
+# ---------------------------------------------------------------------------
+# Release package (cpack): the xermu executable, the README and licence, and
+# an empty data folder that says what the user may put there.  No system
+# software: no kernels, BIOS images or keys.  Linux: .tar.gz; Windows: .zip
+# (with XERMU_STATIC_RUNTIME, nothing else needed next to xermu.exe: SDL3
+# and ImGui are linked in, Vulkan is the system's loader).
+# ---------------------------------------------------------------------------
+if(XERMU_BUILD_FRONTEND)
+    # Component "xermu": only these go into the package (dependencies such
+    # as Zydis install their own files, which do not belong in it).
+    install(TARGETS xermu RUNTIME DESTINATION . COMPONENT xermu)
+    install(FILES README.md LICENSE DESTINATION . COMPONENT xermu)
+    install(FILES packaging/data-README.txt DESTINATION data RENAME README.txt COMPONENT xermu)
+
+    set(CPACK_PACKAGE_NAME "xermu")
+    set(CPACK_PACKAGE_VENDOR "Xermu")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Xermu, an original Xbox emulator")
+    set(CPACK_RESOURCE_FILE_LICENSE "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+    if(WIN32)
+        set(CPACK_GENERATOR "ZIP")
+        set(_platform "windows-x86_64")
+    else()
+        set(CPACK_GENERATOR "TGZ")
+        set(_platform "linux-x86_64")
+    endif()
+    # XERMU_PACKAGE_VERSION: the name the package carries (CI passes the tag).
+    set(XERMU_PACKAGE_VERSION "dev" CACHE STRING "Version in the package file name")
+    set(CPACK_PACKAGE_FILE_NAME "xermu-${XERMU_PACKAGE_VERSION}-${_platform}")
+    set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
+    set(CPACK_COMPONENTS_ALL xermu)
+    set(CPACK_ARCHIVE_XERMU_FILE_NAME "${CPACK_PACKAGE_FILE_NAME}")
+    set(CPACK_INCLUDE_TOPLEVEL_DIRECTORY ON)
+    set(CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY ON)
+    include(CPack)
+endif()

@@ -1,4 +1,5 @@
 // ui.cpp — the frontend's ImGui panels (see ui.hpp).
+#include "xermu_version.h"
 #include "frontend/ui.hpp"
 
 #include "imgui.h"
@@ -306,6 +307,8 @@ void draw_library(UiState& ui) {
 
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(kAccent, "Xermu");
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", XERMU_VERSION);
     ImGui::SameLine();
     const float buttons_w = 300;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons_w);

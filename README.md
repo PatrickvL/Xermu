@@ -79,9 +79,35 @@ On Windows, use the Visual Studio generator (`cmake -B build -A x64`) and
 | `XERMU_BUILD_EXAMPLES` | on (top level) | examples of the public CPU interface |
 | `XERMU_WARNINGS_AS_ERRORS` | off | warnings as errors (CI turns it on) |
 | `XERMU_DISASM` | off | disassembly in the instruction trace (Zydis formatter) |
+| `XERMU_STATIC_RUNTIME` | off | link the C++ runtime statically (release packages) |
+| `XERMU_VERSION_OVERRIDE` | (git describe) | version string shown by `xermu --version` and in the window title |
 
 When Xermu is included in another project with `add_subdirectory()`, only the
 libraries are built.
+
+## Releases
+
+Release packages are built by the `Release` GitHub Actions workflow
+(`.github/workflows/release.yml`):
+
+- **Linux:** `xermu-<version>-linux-x86_64.tar.gz` and an AppImage. Needs
+  glibc as new as the build image's (Ubuntu 24.04).
+- **Windows:** `xermu-<version>-windows-x86_64.zip`. `xermu.exe` needs no other
+  files or the Visual C++ redistributable.
+
+Pushing a tag `v*` attaches the packages to a draft GitHub Release for review;
+running the workflow by hand produces them as workflow artifacts. A package
+holds `xermu`, this README, the licence and an empty `data` folder: no kernels,
+BIOS images or keys, which must come from your own console. To build one
+locally:
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_STATIC_RUNTIME=ON
+cmake --build build --target xermu
+cd build && cpack          # .tar.gz on Linux, .zip on Windows
+```
+
+`xermu --version` prints the version (`git describe`).
 
 ## Running
 

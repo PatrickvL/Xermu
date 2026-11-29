@@ -22,6 +22,7 @@
 //                            title, focus or not (with --screenshot-ui)
 // ---------------------------------------------------------------------------
 
+#include "xermu_version.h"
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
@@ -681,7 +682,7 @@ struct App {
         for (auto& m : mappers) m.reset();
         for (bool& c : port_connected) c = false;
         ui.focus_search = true;
-        SDL_SetWindowTitle(window, "Xermu");
+        SDL_SetWindowTitle(window, "Xermu " XERMU_VERSION);
     }
 
     // Settings that apply when the machine is created (XERMU_DEVICE_THREADS
@@ -972,6 +973,11 @@ int capture_main(int argc, char** argv);      // src/tools/capture.cpp
 int input_test_main(int argc, char** argv);   // src/frontend/input_test.cpp
 
 int main(int argc, char** argv) {
+    for (int i = 1; i < argc; ++i)
+        if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
+            printf("xermu %s\n", XERMU_VERSION);
+            return 0;
+        }
     // Headless (no window): only on request — --headless, or any of the
     // capture options.  Same renderer and GPU pusher as the window.
     for (int i = 1; i < argc; ++i) {
@@ -1059,7 +1065,7 @@ int main(int argc, char** argv) {
         app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : 0;
     }
 
-    SDL_Window* window = SDL_CreateWindow("Xermu", 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
         fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();

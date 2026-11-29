@@ -1,0 +1,132 @@
+name: Release
+
+# Release packages: a Linux .tar.gz and AppImage, and a Windows .zip.
+#   - Pushing a tag v* builds them and attaches them to a DRAFT GitHub
+#     Release for that tag (review it and publish it by hand).
+#   - "Run workflow" (manual dispatch) builds them as workflow artifacts only.
+# The packages hold the xermu executable, README, LICENSE and an empty data
+# folder: no kernels, BIOS images or keys.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux package
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0          # git describe needs the history and tags
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = tag ]; then v="${{ github.ref_name }}"; else v="$(git describe --tags --always)"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # SDL3's video (X11, Wayland) and audio back ends.  SDL3 and ImGui are
+      # linked into xermu; it loads these libraries at run time.
+      - name: Install build dependencies
+        run: |
+          (sudo apt-get update || true)
+          sudo apt-get install -y ninja-build \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev \
+            libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl-dev libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev \
+            libudev-dev libdbus-1-dev libdrm-dev libgbm-dev
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DXERMU_BUILD_TESTS=OFF
+          -DXERMU_STATIC_RUNTIME=ON
+          -DXERMU_VERSION_OVERRIDE=${{ steps.version.outputs.version }}
+          -DXERMU_PACKAGE_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Build
+        run: cmake --build build --target xermu --parallel
+
+      - name: Package (.tar.gz)
+        working-directory: build
+        run: cpack -G TGZ
+
+      - name: Package (AppImage)
+        run: |
+          curl -sSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          packaging/linux/make-appimage.sh build/xermu \
+            "build/xermu-${{ steps.version.outputs.version }}-linux-x86_64.AppImage" "$RUNNER_TEMP/appimagetool"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xermu-linux
+          path: |
+            build/xermu-*-linux-x86_64.tar.gz
+            build/xermu-*-linux-x86_64.AppImage
+
+  windows:
+    name: Windows package
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          if [ "${{ github.ref_type }}" = tag ]; then v="${{ github.ref_name }}"; else v="$(git describe --tags --always)"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # The MSVC runtime linked in: xermu.exe needs no redistributable, and
+      # nothing else next to it (SDL3 and ImGui are static, Vulkan is the
+      # system's loader).
+      - name: Configure
+        run: >
+          cmake -S . -B build -G "Visual Studio 17 2022"
+          -DXERMU_BUILD_TESTS=OFF
+          -DXERMU_STATIC_RUNTIME=ON
+          -DXERMU_VERSION_OVERRIDE=${{ steps.version.outputs.version }}
+          -DXERMU_PACKAGE_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Build
+        run: cmake --build build --config Release --target xermu --parallel
+
+      - name: Package (.zip)
+        working-directory: build
+        run: cpack -C Release -G ZIP
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xermu-windows
+          path: build/xermu-*-windows-x86_64.zip
+
+  release:
+    name: Draft GitHub Release
+    if: github.ref_type == 'tag'
+    needs: [linux, windows]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "${{ github.ref_name }}" packages/*
+          --repo "${{ github.repository }}" --draft --generate-notes
+          --title "Xermu ${{ github.ref_name }}"

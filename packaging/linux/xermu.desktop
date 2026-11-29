@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Xermu
+Comment=Original Xbox emulator
+Exec=xermu %f
+Icon=xermu
+Categories=Game;Emulator;
+Terminal=false
