@@ -28,8 +28,10 @@
 #pragma once
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -460,6 +462,21 @@ private:
         if (received) raise(nvnet::IRQ_RX);
     }
 };
+
+// Host networking for the NIC.
+enum class NetworkMode : uint8_t { Off, Nat };
+
+// XERMU_NET=nat turns the user-mode NAT on (default off).
+inline NetworkMode network_mode_from_env() {
+    const char* e = std::getenv("XERMU_NET");
+    if (e && (!strcmp(e, "nat") || !strcmp(e, "NAT") || !strcmp(e, "1"))) return NetworkMode::Nat;
+    return NetworkMode::Off;
+}
+
+// The user-mode NAT (net_nat.hpp), started and delivering into `nic`; null
+// when the host sockets cannot be set up.  Defined in net_nat.cpp, which
+// keeps the socket headers out of everything else.
+std::unique_ptr<NetBackend> make_user_nat(NvNetState& nic);
 
 inline uint32_t nvnet_read(uint32_t pa, unsigned size, void* user) {
     return static_cast<NvNetState*>(user)->mmio_read(pa - NVNET_BASE, size);

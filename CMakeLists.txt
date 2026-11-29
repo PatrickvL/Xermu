@@ -232,6 +232,14 @@ add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
 # The MCPX APU DSP's JIT: the Xbox device code is header-only, compiled into
 # each executable, all of which link this library.
 target_sources(xermu_cpu PRIVATE src/xbox/apu_dsp_jit.cpp)
+# The NIC's user-mode NAT (src/xbox/net_nat.hpp): host sockets, a poll thread.
+target_sources(xermu_cpu PRIVATE src/xbox/net_nat.cpp)
+if(WIN32)
+    target_link_libraries(xermu_cpu PUBLIC ws2_32)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(xermu_cpu PUBLIC Threads::Threads)
+endif()
 # include/ holds the public interface (xermu/cpu.hpp); src and src/cpu stay
 # public for the existing tests and the frontend, which use Executor directly.
 target_include_directories(xermu_cpu PUBLIC include src src/cpu)
@@ -380,6 +388,16 @@ xermu_warnings(test_usb_xid)
 add_executable(test_nvnet src/tests/test_nvnet.cpp)
 target_include_directories(test_nvnet PRIVATE src src/cpu)
 xermu_warnings(test_nvnet)
+
+add_executable(test_net_nat src/tests/test_net_nat.cpp)
+target_include_directories(test_net_nat PRIVATE src src/cpu)
+if(WIN32)
+    target_link_libraries(test_net_nat PRIVATE ws2_32)
+else()
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_net_nat PRIVATE Threads::Threads)
+endif()
+xermu_warnings(test_net_nat)
 
 add_executable(test_nboxkrnl_paths src/tests/test_nboxkrnl_paths.cpp)
 target_include_directories(test_nboxkrnl_paths PRIVATE src src/cpu)
@@ -608,7 +626,7 @@ if(NOT MSVC)
 endif()
 
 foreach(t x64 fuzz unpaged_aliases unpaged_overlay fpu_state spin smc_data api lib86cpu_compat lib86cpu_boot pe_loader pgraph apu_dsp apu_vp apu_dsp_jit device_events basic block_rw nboxkrnl_ports nboxkrnl_io
-          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid nvnet frontend)
+          nboxkrnl_paths nboxkrnl_boot nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers usb_xid nvnet net_nat frontend)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

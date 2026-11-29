@@ -35,6 +35,9 @@ struct XboxOptions {
     // GUEST_RAM_SIZE by default).  Applied by the boot functions before the
     // machine is built (apply_ram_size).
     uint32_t ram_size = 0;
+    // Host networking for the NIC: off (no cable) or the user-mode NAT.
+    // XERMU_NET=nat in the environment makes NAT the default.
+    NetworkMode network = network_mode_from_env();
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -69,6 +72,7 @@ struct XboxHardware {
     OhciState   usb0;
     OhciState   usb1;
     NvNetState  nvnet;      // MCPX Ethernet (no backend attached: no cable)
+    std::unique_ptr<NetBackend> net;   // after nvnet: stops before the NIC goes
     // Controller ports 1-4: the frontend's input per port, and the
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
@@ -506,6 +510,12 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->nvnet.irq_callback = nvnet_irq_callback;
     hw->nvnet.irq_user = &hw->pic;
     hw->nvnet.reset();
+    if (opts.network == NetworkMode::Nat) {
+        hw->net = make_user_nat(hw->nvnet);
+        if (hw->net) hw->nvnet.attach_backend(hw->net.get());
+        xlog::print(xlog::Level::info, "[net] user-mode NAT %s (guest 10.0.2.15, gateway 10.0.2.2)\n",
+                    hw->net ? "on" : "failed to start");
+    }
     hw->mmio.add(NVNET_BASE, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet);
     hw->mmio.add(BIOS_BASE, BIOS_SIZE,
                  flash_read, flash_write, &hw->flash);
