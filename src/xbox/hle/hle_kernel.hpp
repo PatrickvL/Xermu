@@ -3606,17 +3606,35 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     // ---- Kernel scheduler/DPC stubs ----
-    case ORD_KeDisconnectInterrupt:
+    case ORD_KeDisconnectInterrupt: {
+        // BOOLEAN KeDisconnectInterrupt(PKINTERRUPT): the ISR is no longer
+        // called; FALSE if the object was not connected.
+        const uint32_t obj = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        bool connected = false;
+        for (auto it = heap->isrs.begin(); it != heap->isrs.end(); )
+            if (hle_ram_pa(exec.ctx, it->second.object) == obj) { it = heap->isrs.erase(it); connected = true; }
+            else ++it;
+        exec.ctx.gp[GP_EAX] = connected ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
+    }
     case ORD_KeQueryBasePriorityThread:
         exec.ctx.gp[GP_EAX] = 8; // THREAD_PRIORITY_NORMAL
         stdcall_cleanup(exec, 1);
         return true;
-    case ORD_KeRemoveQueueDpc:
-        exec.ctx.gp[GP_EAX] = 0; // FALSE (wasn't queued)
+    case ORD_KeRemoveQueueDpc: {
+        // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
+        // queue (it will not run); FALSE if it was not queued.
+        const uint32_t dpc = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        auto& q = heap->pending_dpcs;
+        const size_t before = q.size();
+        q.erase(std::remove_if(q.begin(), q.end(),
+                               [&](const PendingDpc& d) { return hle_ram_pa(exec.ctx, d.dpc_va) == dpc; }),
+                q.end());
+        exec.ctx.gp[GP_EAX] = q.size() != before ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
+    }
     case ORD_KeRestoreFloatingPointState:
         exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
         stdcall_cleanup(exec, 1);

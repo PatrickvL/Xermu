@@ -529,6 +529,22 @@ static void test_xe_sections(Kernel& k, const fsys::path& xbe) {
     CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.ram[va] == 'S');
 }
 
+static void test_dpc_and_interrupt_removal(Kernel& k) {
+    printf("=== KeRemoveQueueDpc, KeDisconnectInterrupt ===\n");
+    // KeRemoveQueueDpc takes a queued DPC off the queue.
+    const uint32_t dpc = SCRATCH + 0x700;
+    k.wr32(dpc + 0x0C, 0x00012000u);                     // DeferredRoutine
+    CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 1, 2}) == 1 && k.heap.pending_dpcs.size() == 1);
+    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty());
+    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 0);
+    // KeDisconnectInterrupt: the ISR is no longer connected.
+    const uint32_t intr = SCRATCH + 0x740;
+    k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 0x33);   // routine, context, vector
+    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 1 && k.heap.isrs.count(3));
+    CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 1 && k.pops == 1 && !k.heap.isrs.count(3));
+    CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 0);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -554,6 +570,7 @@ int main() {
         test_named_objects(k);
         test_reference_counts(k);
         test_xe_sections(k, root / "default.xbe");
+        test_dpc_and_interrupt_removal(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
