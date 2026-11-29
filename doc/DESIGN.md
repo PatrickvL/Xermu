@@ -208,7 +208,9 @@ called it: every call from JIT code into C records its stack pointer in
 The trace cache belongs to the thread in `run()`.  A write into a code page
 from another thread (the memory API, device DMA) only lifts the page's
 protection and queues the page; the CPU thread invalidates it at its next
-trace boundary (`Executor::code_page_written`).
+trace boundary (`Executor::code_page_written`).  It does so even while no
+`run()` is active: the CPU thread may enter one at any moment (lib86cpu's
+`cpu_run_until` runs in slices), and `run()` takes the queue first.
 
 A page is protected only once its first trace is installed, after its code
 bytes were read: a write from another thread in between neither faults nor

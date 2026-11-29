@@ -90,7 +90,11 @@ bool Executor::on_cpu_thread() const { return tl_cpu_executor == this; }
 
 void Executor::code_page_written(uint32_t pa) {
     const uint32_t page = pa & GUEST_PAGE_MASK;
-    if (on_cpu_thread() || (running_.load(std::memory_order_acquire) == 0 && !tl_device_thread)) {
+    // Only the CPU thread touches the trace lists.  Any other thread
+    // queues the page, even while no run() is active: the CPU thread may
+    // enter run() at any moment (lib86cpu's cpu_run_until runs in slices),
+    // and run() takes the queue before its first trace.
+    if (on_cpu_thread()) {
         invalidate_code_page(page);
         return;
     }
@@ -100,7 +104,10 @@ void Executor::code_page_written(uint32_t pa) {
     for_each_view(*this, page, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
-    pending_pages_.push_back(page);
+    if (!page_pending(page)) {
+        set_page_pending(page, true);
+        pending_pages_.push_back(page);
+    }
     pending_code_writes_.store(true, std::memory_order_release);
 }
 
@@ -110,6 +117,7 @@ bool Executor::process_pending_code_writes() {
         std::lock_guard<std::mutex> lock(pending_mutex_);
         pages.swap(pending_pages_);
         rearm.swap(pending_rearm_);
+        for (uint32_t page : pages) set_page_pending(page, false);
         pending_code_writes_.store(false, std::memory_order_relaxed);
     }
     for (uint32_t page : pages) invalidate_code_page(page);

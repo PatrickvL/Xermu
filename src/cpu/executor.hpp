@@ -244,9 +244,9 @@ struct Executor {
         device_events_pending_.store(false, std::memory_order_relaxed);
         if (device_commit_fn) device_commit_fn(device_commit_user);
     }
-    // Set on device threads: their writes into code pages always take the
-    // cross-thread path (code_page_written), even while no run() is active,
-    // since the CPU thread may be busy outside run() (HLE).
+    // Set on device threads.  (Their writes into code pages take the
+    // cross-thread path of code_page_written, as those of every thread but
+    // the one in run() do.)
     static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
     uint64_t stale_builds   = 0;  // traces whose code was written while built
@@ -386,9 +386,9 @@ struct Executor {
 
     // A code page was written (store fault, load_guest, ...), possibly by
     // another thread than the one in run(): invalidate it now on the CPU
-    // thread (or when no run() is active); otherwise only lift the write
-    // protection and queue it, and the CPU thread invalidates it at its
-    // next trace boundary (the trace cache is the CPU thread's).
+    // thread; on any other (even while no run() is active) only lift the
+    // write protection and queue it, and the CPU thread invalidates it at
+    // its next trace boundary (the trace cache is the CPU thread's).
     void code_page_written(uint32_t pa);
     // Whether [pa, pa + len) (within one page) overlaps guest code bytes of
     // a trace registered on that page.  Data that shares a page with code
@@ -429,6 +429,18 @@ struct Executor {
     std::atomic<bool> pending_code_writes_{false};
     std::mutex        pending_mutex_;
     std::vector<uint32_t> pending_pages_;
+    // Pages in pending_pages_ (set and cleared under pending_mutex_; read
+    // without it by load_guest, as a hint: its page is writable then).
+    std::atomic<uint8_t> pending_page_bitmap_[CODE_PAGE_BITMAP_SIZE] = {};
+    bool page_pending(uint32_t pa) const {
+        const uint32_t page = pa >> 12;
+        return (pending_page_bitmap_[page / 8].load(std::memory_order_relaxed) >> (page % 8)) & 1;
+    }
+    void set_page_pending(uint32_t pa, bool on) {
+        const uint32_t page = pa >> 12;
+        if (on) pending_page_bitmap_[page / 8].fetch_or(uint8_t(1u << (page % 8)), std::memory_order_relaxed);
+        else    pending_page_bitmap_[page / 8].fetch_and(uint8_t(~(1u << (page % 8))), std::memory_order_relaxed);
+    }
     // The fault handler (CPU thread) ran out of thunk space: drop all
     // translations at the next trace boundary (it shares the flag above).
     bool translation_reset_requested_ = false;

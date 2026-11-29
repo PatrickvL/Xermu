@@ -142,11 +142,35 @@ void test(MemoryMode mode, bool generic) {
     }
 }
 
+// Between two run() calls (lib86cpu's cpu_run_until runs in slices) the
+// CPU thread may start the next run() at any moment: a write from another
+// thread queues the page instead of dropping its traces itself.
+void test_write_between_runs(MemoryMode mode) {
+    std::printf("%s, write from another thread between run() calls\n",
+                mode == MemoryMode::fastmem ? "fastmem" : "handlers");
+    auto e = make(mode);
+    if (!e) { check(false, "init"); return; }
+    e->load_guest(CODE, kLoop, sizeof kLoop);
+    e->run(CODE, 100);
+    Trace* t = e->tcache.lookup(CODE);
+    check(t && t->valid && e->is_code_page(CODE), "the loop is translated");
+    const uint32_t imm = 0x5678;
+    std::thread writer([&] { e->load_guest(CODE + 1, &imm, 4); });
+    writer.join();
+    check(t && t->valid && e->page_pending(CODE) && e->pending_code_writes_.load(),
+          "queued; the trace lists are left to the CPU thread");
+    const RunExit why = e->run(CODE, kSteps);
+    check(why == RunExit::halted && e->ctx.gp[GP_EAX] == 0x5678 && !e->page_pending(CODE),
+          "the next run() retranslates");
+    e->destroy();
+}
+
 } // namespace
 
 int main() {
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers })
         for (bool generic : { true, false }) test(mode, generic);
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) test_write_between_runs(mode);
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures,
                 g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;

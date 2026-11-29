@@ -377,8 +377,11 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by p
     // If loading into a write-protected code page, temporarily unprotect.
     uint32_t page_start = pa & GUEST_PAGE_MASK;
     uint32_t page_end   = (pa + (uint32_t)size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK;
+    // A page already queued by another thread is writable; should the
+    // CPU thread have protected it again meanwhile, the copy below faults
+    // and the fault handler queues it once more.
     for (uint32_t p = page_start; p < page_end; p += GUEST_PAGE_SIZE) {
-        if (is_code_page(p))
+        if (is_code_page(p) && (on_cpu_thread() || !page_pending(p)))
             code_page_written(p);
     }
     memcpy(phys + pa, src, size);
