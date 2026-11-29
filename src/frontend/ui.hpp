@@ -42,6 +42,7 @@ struct UiState {
     xbox::XboxPadInput pad_preview[xbox::XBOX_PAD_PORTS];
     bool        port_connected[xbox::XBOX_PAD_PORTS] = {};
     bool        device_threads_env = false;            // XERMU_DEVICE_THREADS overrides
+    bool        network_env = false;                   // XERMU_NET overrides
     std::vector<std::string> extra_boots;              // other boot options (labels)
     float       host_fps = 0;                          // overlay: frames presented per second
     float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)

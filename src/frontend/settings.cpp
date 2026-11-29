@@ -77,6 +77,10 @@ std::string settings_to_text(const Settings& s) {
     o << "ram_mb = " << s.ram_mb << "\n";
     o << "render_scale = " << s.render_scale << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
+    o << "\n[network]\n";
+    o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
+    o << "eeprom = " << s.eeprom_path << "\n";
+    o << "eeprom_key = " << s.eeprom_key_path << "\n";
     o << "\n[audio]\n";
     o << "device = " << s.audio_device << "\n";
     o << "volume = " << s.audio_volume << "\n";
@@ -149,6 +153,14 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 s.render_scale = std::clamp(s.render_scale, 1, kMaxRenderScale);
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
+        } else if (section == "network") {
+            if (key == "mode") {
+                if (v == "nat") s.network_nat = true;
+                else if (v == "off") s.network_nat = false;
+                else good = false;
+            }
+            else if (key == "eeprom") s.eeprom_path = std::string(v);
+            else if (key == "eeprom_key") s.eeprom_key_path = std::string(v);
         } else if (section == "audio") {
             if (key == "device") s.audio_device = std::string(v);
             else if (key == "volume") { good = parse_int(v, s.audio_volume); s.audio_volume = std::clamp(s.audio_volume, 0, 100); }

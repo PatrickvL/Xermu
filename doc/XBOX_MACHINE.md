@@ -16,6 +16,8 @@ Guest PA          Size       Type
 0xFD000000        16 MB      NV2A GPU registers (MMIO)
 0xFE800000         4 MB      APU / AC97 (MMIO)
 0xFEC00000         4 KB      AC'97 controller, ACI (MMIO)
+0xFED00000         4 KB      USB0 OHCI (MMIO); USB1 at 0xFED08000
+0xFEF00000         1 KB      NVNet Ethernet (MMIO), IRQ 4
 0xFF000000         1 MB      BIOS shadow (Flash alias)
 ```
 
@@ -920,6 +922,7 @@ Remaining devices:
 - SMBus — implemented (see below)
 - IDE controller — implemented (see below)
 - USB OHCI — implemented (see below)
+- NVNet Ethernet and the user-mode NAT — implemented (see below)
 - PCI configuration space — implemented
 - MCPX boot ROM — implemented (see below)
 
@@ -1015,6 +1018,36 @@ BAR0 pre-set to the MMIO base address.
 
 12-assertion test (`tests/usb.asm`): register defaults, reset, W1C,
 enable/disable, PCI vendor/device/BAR readback.
+
+**NVNet Ethernet** ✅
+
+`src/xbox/nvnet.hpp`: the MCPX Ethernet controller at `0xFEF00000` (PCI
+0:7.0, 10DE:01C3; IRQ 4), driven by XNet's driver, which titles link in.
+
+- Transmit and receive descriptor rings in guest RAM (8 bytes: buffer,
+  length, flags).  A frame may span transmit descriptors up to LASTPACKET;
+  receive buffers are handed over with AVAIL and come back with the
+  frame's length and DESCRIPTORVALID.  `TX_RX_CONTROL` kicks, resets the
+  ring pointers and clears the interrupts.
+- PHY 1 on the MDIO bus: with a backend attached the link comes up an
+  autonegotiation time after a reset, with a MII link-change interrupt.
+  `PhyInitialize` and `PhyGetLinkState` (HLE) use the same PHY.
+- Receive filtering (broadcast, the MAC, masked multicast, promiscuous);
+  `IRQ_STATUS & IRQ_MASK` on IRQ 4, write one to clear.
+- A `NetBackend` takes transmitted frames; received frames are queued from
+  any thread and moved into the ring every millisecond of device time.
+
+`src/xbox/net_nat.hpp` is the backend (`XboxOptions::network`): a user-mode
+NAT with the guest at 10.0.2.15 (DHCP), the gateway 10.0.2.2 (the host's
+127.0.0.1) and DNS at 10.0.2.3 (answered from the host resolver), and a host
+UDP socket per guest source port.  No TCP yet; LAN broadcasts stay inside.
+
+The EEPROM (`src/xbox/eeprom.hpp`) can be the user's own dump: its serial,
+MAC, online key, video standard and user settings back
+`ExQueryNonVolatileSetting` and the SMBus EEPROM, and with the user's
+EEPROM key its security section (HDD key → `XboxHDKey`, game region).
+
+Tests: `test_nvnet`, `test_net_nat` (host loopback only), `test_eeprom`.
 
 **Flash ROM / MCPX Boot ROM** ✅ DONE
 

@@ -45,7 +45,8 @@ degrees.
   - DSP56300 emulation of the global and encode processors.
   - AC'97 output DMA to the host sound device.
 - **Devices** — USB OHCI with a hub and an Xbox controller. The controller is
-  driven by the host keyboard, mouse or gamepads.
+  driven by the host keyboard, mouse or gamepads. The NVNet Ethernet
+  controller, with an optional user-mode NAT to the internet.
 - **Frontend**
   - A title library that opens on start: the last title is one key press away.
   - One settings panel, with configurable input bindings and 64/128/256 MB of RAM.
@@ -164,6 +165,25 @@ Other boot modes:
 
 ROMs, kernels and games are not included.
 
+### Network and Insignia
+
+The emulated Ethernet port has no cable by default. With **Settings (F2) →
+General → Network: NAT** (or `XERMU_NET=nat`), it is connected through a NAT
+inside Xermu, like a console behind a home router. The console gets
+10.0.2.15 by DHCP, looks names up through this computer's resolver, and
+reaches the internet over UDP. Xbox Live, and so
+[Insignia](https://insignia.live/), runs over UDP. TCP is not forwarded
+yet, and system link to other consoles is not bridged.
+
+Online services identify a console by the serial number, MAC address and
+online key in its EEPROM. To use Insignia, import **your own console's**
+EEPROM dump (`eeprom.bin`, 256 bytes) under **Settings → General → EEPROM**.
+Signing up also needs that console's hard disk, as with other emulators.
+The EEPROM's HDD key is encrypted with the BIOS's EEPROM key. It is
+decrypted only if you also give your own BIOS's 16-byte EEPROM key. No
+EEPROMs, keys or accounts ship with Xermu, and the online key is never
+written to the log. Follow Insignia's own instructions to sign up.
+
 ### Headless tools
 
 - `test_runner` runs assembly test binaries or XBEs without a window, using
@@ -184,7 +204,10 @@ ROMs, kernels and games are not included.
 | `XERMU_GPU_PUSHER_TRACE=1..4` | renderer/push-buffer diagnostics |
 | `XERMU_AUDIO=0` | no host audio |
 | `XERMU_AUDIO_WAV=file` | write the audio output to a WAV file |
-| `XERMU_VK_IMPORT=1` | import guest RAM into Vulkan instead of mirroring it (experimental) |
+| `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
+| `XERMU_NET=nat` | connect the network port through the user-mode NAT |
+| `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
+| `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 
 ## Using the CPU core as a library
 

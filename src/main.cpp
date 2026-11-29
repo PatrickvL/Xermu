@@ -649,6 +649,7 @@ struct App {
     frontend::UiState      ui;
     std::vector<int>       extra_boot_ids;   // per ui.extra_boots
     bool                   device_threads_env = false;
+    bool                   network_env = false;       // XERMU_NET set: it decides
 
     // Input
     frontend::HostKbm      kbm;
@@ -738,6 +739,10 @@ struct App {
     // in the environment overrides the device-threads setting).
     void apply_system_settings(xbox::BootConfig& cfg) const {
         if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
+        if (!network_env)
+            cfg.options.network = settings.network_nat ? xbox::NetworkMode::Nat : xbox::NetworkMode::Off;
+        cfg.eeprom_path = settings.eeprom_path;
+        cfg.eeprom_key_path = settings.eeprom_key_path;
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
     }
@@ -1165,11 +1170,13 @@ int main(int argc, char** argv) {
         app.settings.library_dirs = frontend::suggested_library_dirs(home ? home : "");
     }
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
+    app.network_env = SDL_getenv("XERMU_NET") != nullptr;
     app.held_keys = app_held_keys;
     app.ui.settings = &app.settings;
     app.ui.library = &app.library;
     app.ui.log = &app.log_lines;
     app.ui.device_threads_env = app.device_threads_env;
+    app.ui.network_env = app.network_env;
     if (!cli_tab.empty()) {
         app.ui.show_settings = true;
         app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : 0;

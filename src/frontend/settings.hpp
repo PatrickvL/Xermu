@@ -41,6 +41,14 @@ struct Settings {
     int  render_scale = 1;                  // 1 = native
     bool device_threads = true;
 
+    // Network (applied when a title starts).  The EEPROM is the user's own
+    // console's dump (Insignia signs a console in by its serial, MAC and
+    // online key); the key is their own BIOS's EEPROM key, which decrypts the
+    // HDD key.  Empty: none.
+    bool network_nat = false;               // false: no cable
+    std::string eeprom_path;
+    std::string eeprom_key_path;
+
     // Audio: read by the host audio sink (not implemented here).
     std::string audio_device;               // "" = system default
     int  audio_volume = 100;                // percent

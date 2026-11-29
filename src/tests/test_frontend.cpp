@@ -186,6 +186,9 @@ static void test_settings(const std::filesystem::path& dir) {
     s.hotkeys.library = "F3";
     s.hotkeys.screenshot = "P";
     s.show_overlay = true;
+    s.network_nat = true;
+    s.eeprom_path = "/xbox/my eeprom.bin";
+    s.eeprom_key_path = "/xbox/eeprom_key.bin";
 
     Settings t;
     CHECK(settings_from_text(settings_to_text(s), t));
@@ -198,6 +201,10 @@ static void test_settings(const std::filesystem::path& dir) {
     for (int i = 0; i < kTargetCount; ++i) CHECK(t.bindings.map[size_t(i)] == s.bindings.map[size_t(i)]);
     CHECK(t.hotkeys.library == "F3" && t.hotkeys.release_mouse == "Escape");
     CHECK(t.hotkeys.screenshot == "P" && t.hotkeys.pause == "F6" && t.show_overlay);
+    CHECK(t.network_nat && t.eeprom_path == "/xbox/my eeprom.bin" && t.eeprom_key_path == "/xbox/eeprom_key.bin");
+    Settings off;
+    CHECK(settings_from_text("[network]\nmode = off\n", off) && !off.network_nat && off.eeprom_path.empty());
+    CHECK(!settings_from_text("[network]\nmode = bridge\n", off));
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;

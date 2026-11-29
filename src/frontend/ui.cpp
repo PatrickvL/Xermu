@@ -153,6 +153,37 @@ void tab_general(UiState& ui) {
                                       : "Emulate devices (audio, ...) on their own threads; off is "
                                         "deterministic.  Applies when a title starts.");
 
+    ImGui::SeparatorText("Network");
+    ImGui::BeginDisabled(ui.network_env);
+    ImGui::TextUnformatted("Network");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Off", !s.network_nat)) { s.network_nat = false; ui.act.settings_changed = true; }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("NAT", s.network_nat)) { s.network_nat = true; ui.act.settings_changed = true; }
+    ImGui::EndDisabled();
+    help_marker(ui.network_env ? "Set by XERMU_NET in the environment."
+                               : "Off: no network cable.  NAT: the console reaches the internet "
+                                 "through Xermu (DHCP, DNS from this computer, UDP), as behind a "
+                                 "home router; system link to other consoles is not bridged.  "
+                                 "Applies when a title starts.");
+    auto path_field = [&](const char* label, const char* hint, std::string& value) {
+        char buf[512];
+        snprintf(buf, sizeof buf, "%s", value.c_str());
+        ImGui::SetNextItemWidth(360);
+        if (ImGui::InputTextWithHint(label, hint, buf, sizeof buf)) {
+            value = buf;
+            ui.act.settings_changed = true;
+        }
+    };
+    path_field("EEPROM", "None (built-in defaults)", s.eeprom_path);
+    help_marker("A dump of your own Xbox's 256-byte EEPROM (eeprom.bin).  Online services such "
+                "as Insignia identify a console by the serial number, MAC address and online "
+                "key in it; sign-up also needs your console's hard disk.  Applies when a title "
+                "starts.");
+    path_field("EEPROM key", "None", s.eeprom_key_path);
+    help_marker("Your own BIOS's 16-byte EEPROM key (or a 32-byte key file), to decrypt the "
+                "EEPROM's HDD key and game region.  Nothing ships with Xermu.");
+
     ImGui::SeparatorText("Audio");
     ImGui::SetNextItemWidth(240);
     char dev[128];
