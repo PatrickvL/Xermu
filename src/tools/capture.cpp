@@ -480,6 +480,7 @@ int capture_main(int argc, char** argv) {
                 step, m.width, m.height, m.start, m.pitch, c->stat_methods, c->stat_draws,
                 c->stat_clears, c->stat_batches, c->error);
         const auto o = xbox::overlay_state(nv);
+        fprintf(stderr, "[capture]   zpass count %u\n", c->zpass_count);
         fprintf(stderr, "[capture]   overlay buffer=%X %s at 0x%08X pitch=%u in %ux%u out %u,%u %ux%u key %s\n",
                 nv.pvideo_regs[xbox::pvideo::BUFFER / 4], o.enabled ? "on" : "off", o.address, o.pitch,
                 o.in_width, o.in_height, o.out_x, o.out_y, o.out_width, o.out_height, o.color_key ? "on" : "off");

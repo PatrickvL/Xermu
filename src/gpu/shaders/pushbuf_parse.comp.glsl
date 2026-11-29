@@ -38,6 +38,8 @@ const uint NV097_FLIP_STALL                     = 0x0130;
 const uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
 const uint NV097_SET_CONTEXT_DMA_REPORT         = 0x01A8;
 const uint NV097_GET_REPORT                     = 0x17D0;
+const uint NV097_CLEAR_REPORT_VALUE             = 0x17C8;
+const uint NV097_SET_ZPASS_PIXEL_COUNT_ENABLE   = 0x17CC;
 const uint NV097_SET_SURFACE_CLIP_HORIZONTAL    = 0x0200;
 const uint NV097_SET_SURFACE_CLIP_VERTICAL      = 0x0204;
 const uint NV097_SET_SURFACE_FORMAT             = 0x0208;
@@ -337,7 +339,8 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_ZETA_KIND]      = zk;
     gpu.data[e + EXT_SPEC_FOG_FACTOR]      = pg_read(NV097_SET_SPECULAR_FOG_FACTOR);
     gpu.data[e + EXT_SPEC_FOG_FACTOR + 1u] = pg_read(NV097_SET_SPECULAR_FOG_FACTOR + 4u);
-    gpu.data[e + EXT_TWO_SIDE_LIGHT]       = pg_read(NV097_SET_TWO_SIDE_LIGHT_EN);
+    gpu.data[e + EXT_TWO_SIDE_LIGHT]       = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
+                                             (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
     gpu.data[e + EXT_CLIP_PLANE_MODE]      = pg_read(NV097_SET_SHADER_CLIP_PLANE_MODE);
     for (uint t = 1u; t < 4u; t++)
         for (uint i = 0u; i < 6u; i++)
@@ -707,17 +710,20 @@ void kelvin_method(uint method, uint d, uint addr) {
     case NV097_SET_CONTEXT_DMA_SEMAPHORE:
         gpu.data[CTL_SEM_CTX] = d;
         break;
+    case NV097_CLEAR_REPORT_VALUE:   // type 1 = ZPASS_PIXEL_CNT
+        if (d == 1u) gpu.data[CTL_ZPASS_COUNT] = 0u;
+        break;
     case NV097_GET_REPORT: {
         // A report (D3D visibility tests poll its status, Halo waits for
-        // them): timestamp, the ZPASS pixel count, status 0 = done, at the
-        // offset in the report DMA object.  Pixels are not counted yet: the
-        // count is 0 (occluded).  The timestamp is xemu's placeholder.
+        // them): timestamp, the ZPASS pixel count (type [31:24] = 1), status
+        // 0 = done, at offset [23:0] in the report DMA object.  The
+        // timestamp is xemu's placeholder.
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
             ram_write32(a + 0u, 0x44556677u);
             ram_write32(a + 4u, 0x00112233u);
-            ram_write32(a + 8u, 0u);
+            ram_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
             ram_write32(a + 12u, 0u);
             mark_dirty(a, 16u);
         }
@@ -824,6 +830,9 @@ bool ends_batch(uint subch, uint method, uint d) {
     if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET)
         return pg_read(method) != d;
     if (method == NV097_CLEAR_SURFACE) return true;
+    // The occlusion count is the draws': they are drawn before it is read
+    // or cleared.
+    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return true;
     // The vertex program is read from the global copy: an upload ends the
     // batch.  Vertex state (registers, constants) is versioned per draw;
     // the batch ends when the versions run out.

@@ -196,6 +196,10 @@ struct PfifoControlBlock {
     // Immediate mode: the attributes written since SET_BEGIN_END (bit per
     // attribute; the vertex records hold only these, see the parser).
     uint32_t imm_attr_mask;             // 2536
+    // Occlusion queries: samples that passed the depth / stencil tests in
+    // draws with SET_ZPASS_PIXEL_COUNT_ENABLE, since CLEAR_REPORT_VALUE
+    // (fragment shader atomics; GET_REPORT writes it to the report).
+    uint32_t zpass_count;               // 2537
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -204,6 +208,7 @@ static_assert(offsetof(PfifoControlBlock, batch_zeta) == 2134 * 4, "mirrored in 
 static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, zpass_count) == 2537 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================

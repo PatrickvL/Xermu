@@ -21,6 +21,8 @@
 #include "nv2a_common.glsl"
 
 layout(pixel_interlock_ordered) in;
+// The state buffer, writable, for the occlusion query count only.
+layout(set = 0, binding = 0) buffer StateBufferCounters { uint data[]; } gpu_rw;
 layout(set = 0, binding = 2, rgba8) uniform coherent image2D rt;
 layout(set = 0, binding = 3, r32ui) uniform coherent uimage2D zt;
 
@@ -751,7 +753,7 @@ void main() {
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
     if (ds(g_draw, DS_PRIMITIVE) <= 4u) front_facing = true;   // points and lines
-    bool back_colors = dext(g_draw, EXT_TWO_SIDE_LIGHT) != 0u && !front_facing;
+    bool back_colors = (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
     // Point sprites (SET_POINT_SMOOTH_ENABLE): the texture coordinates are
@@ -882,6 +884,12 @@ void main() {
         if (nword != word) imageStore(zt, p, uvec4(nword));
         live = zpass;
     }
+    // Occlusion query: a sample that passed the depth / stencil tests (the
+    // render target's pixel of it at the top left of its scale × scale
+    // block, so that it counts once whatever the render scale).
+    if (live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
+        p.x % int(max(scale, 1u)) == 0 && p.y % int(max(scale, 1u)) == 0)
+        atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
     if (live) {
         uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
         bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,

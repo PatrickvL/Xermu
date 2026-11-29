@@ -86,6 +86,7 @@ const uint CTL_CACHE1         = CTL_DW + 2140; // [CACHE1_DEPTH][3]
 const uint CACHE1_DEPTH       = 128u;
 const uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
 const uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_attr_mask
+const uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
 const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
@@ -163,7 +164,7 @@ const uint EXT_CONTROL0       = 30;   // SET_CONTROL0
 const uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
 const uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
 const uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
-const uint EXT_TWO_SIDE_LIGHT = 38;   // SET_TWO_SIDE_LIGHT_EN
+const uint EXT_TWO_SIDE_LIGHT = 38;   // [0] SET_TWO_SIDE_LIGHT_EN, [1] SET_ZPASS_PIXEL_COUNT_ENABLE
 const uint EXT_CLIP_PLANE_MODE= 39;   // SET_SHADER_CLIP_PLANE_MODE
 const uint EXT_BUMP_ENV       = 40;   // [3][6] stages 1-3: SET_TEXTURE_SET_BUMP_ENV_MAT
                                       // (4), _SCALE, _OFFSET

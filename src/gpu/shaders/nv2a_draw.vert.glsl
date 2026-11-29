@@ -448,7 +448,7 @@ vec4 transform_vertex(uint draw, uint s) {
         if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
             // Front, and with two-sided lighting back colours (one call
             // site: the lighting is large).
-            uint sides = dext(draw, EXT_TWO_SIDE_LIGHT) != 0u ? 2u : 1u;
+            uint sides = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u ? 2u : 1u;
             [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
                 vec4 d, sp;
                 fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], side != 0u, d, sp);
