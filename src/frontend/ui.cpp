@@ -166,6 +166,18 @@ void tab_general(UiState& ui) {
                                  "through Xermu (DHCP, DNS from this computer, UDP and TCP), as behind a "
                                  "home router; system link to other consoles is not bridged.  "
                                  "Applies when a title starts.");
+    ImGui::BeginDisabled(ui.title_updates_env);
+    ImGui::TextUnformatted("Title updates");
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Block", !s.title_updates_allow)) { s.title_updates_allow = false; ui.act.settings_changed = true; }
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Allow", s.title_updates_allow)) { s.title_updates_allow = true; ui.act.settings_changed = true; }
+    ImGui::EndDisabled();
+    help_marker(ui.title_updates_env ? "Set by XERMU_TITLE_UPDATES in the environment."
+                                     : "Block: a title cannot install an update it downloads, and an update "
+                                       "already on the hard disk is not run (nothing is deleted); the disc "
+                                       "version runs.  Online services may refuse sign-in to titles that need "
+                                       "an update.  Allow: as a console.  Applies when a title starts.");
     auto path_field = [&](const char* label, const char* hint, std::string& value) {
         char buf[512];
         snprintf(buf, sizeof buf, "%s", value.c_str());

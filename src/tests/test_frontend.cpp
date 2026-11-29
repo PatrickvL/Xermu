@@ -205,6 +205,14 @@ static void test_settings(const std::filesystem::path& dir) {
     Settings off;
     CHECK(settings_from_text("[network]\nmode = off\n", off) && !off.network_nat && off.eeprom_path.empty());
     CHECK(!settings_from_text("[network]\nmode = bridge\n", off));
+    // Title updates: blocked unless the file allows them.
+    CHECK(!Settings{}.title_updates_allow);
+    Settings tu;
+    tu.title_updates_allow = true;
+    Settings tu2;
+    CHECK(settings_from_text(settings_to_text(tu), tu2) && tu2.title_updates_allow);
+    CHECK(settings_from_text("[network]\ntitle_updates = block\n", tu2) && !tu2.title_updates_allow);
+    CHECK(!settings_from_text("[network]\ntitle_updates = ask\n", tu2) && !tu2.title_updates_allow);
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;

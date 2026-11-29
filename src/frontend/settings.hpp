@@ -46,6 +46,10 @@ struct Settings {
     // online key); the key is their own BIOS's EEPROM key, which decrypts the
     // HDD key.  Empty: none.
     bool network_nat = false;               // false: no cable
+    // Title updates a title downloads from an online service: false blocks
+    // them (neither installed nor run; doc/XBOX_MACHINE.md), true lets the
+    // title install and run them as a console does.
+    bool title_updates_allow = false;
     std::string eeprom_path;
     std::string eeprom_key_path;
 

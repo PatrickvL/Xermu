@@ -24,6 +24,7 @@
 
 #include "xermu_version.h"
 #include "xbox/hle/bootstrap.hpp"
+#include "xbox/hle/relaunch.hpp"
 #include "log.hpp"
 #include "xbox/emu_thread.hpp"
 #include "audio_sdl.hpp"
@@ -650,6 +651,9 @@ struct App {
     std::vector<int>       extra_boot_ids;   // per ui.extra_boots
     bool                   device_threads_env = false;
     bool                   network_env = false;       // XERMU_NET set: it decides
+    bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
+    uint32_t               title_update_blocks_seen = 0;   // HleFs refusals told about
+    int                    blocked_relaunches = 0;    // in a row, this session
 
     // Input
     frontend::HostKbm      kbm;
@@ -741,6 +745,9 @@ struct App {
         if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
         if (!network_env)
             cfg.options.network = settings.network_nat ? xbox::NetworkMode::Nat : xbox::NetworkMode::Off;
+        if (!title_updates_env)
+            cfg.title_updates = settings.title_updates_allow ? xbe::TitleUpdatePolicy::Allow
+                                                             : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
         cfg.eeprom_key_path = settings.eeprom_key_path;
         if (frontend::ram_size_supported(settings.ram_mb))
@@ -780,11 +787,17 @@ struct App {
         log(on ? "[ui] Paused" : "[ui] Resumed");
     }
 
-    bool boot(const Launch& l) {
+    // `relaunch`: the title rebooted into another image (l.cfg is complete,
+    // settings applied); `last` stays what the user started.
+    bool boot(const Launch& l, bool relaunch = false) {
         stop_title();
         const size_t first_line = log_lines.size();
         xbox::BootConfig cfg = l.cfg;
-        apply_system_settings(cfg);
+        if (!relaunch) {
+            apply_system_settings(cfg);
+            blocked_relaunches = 0;
+        }
+        title_update_blocks_seen = 0;
         auto log_fn = [&](const char* msg) { log(msg); };
         bool ok = false;
         switch (l.kind) {
@@ -825,13 +838,16 @@ struct App {
             stop_title();
             return false;
         }
-        last = l;
+        if (!relaunch) {
+            last = l;
+            last.cfg = cfg;   // with the settings it started with (relaunches keep them)
+        }
         start_emu();
         title.clear();
         if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
         else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
         else title = l.kind == Launch::Kind::Lle ? "BIOS" : "Xbox";
-        if (!l.cfg.xbe_path.empty() && l.cfg.xiso_path.empty()) {
+        if (!relaunch && !l.cfg.xbe_path.empty() && l.cfg.xiso_path.empty()) {
             frontend::settings_add_recent(settings, l.cfg.xbe_path);
             resolve_recent();
             save_settings();
@@ -841,6 +857,40 @@ struct App {
         log(("[ui] Started " + title).c_str());
         ui.show_settings = false;
         return true;
+    }
+
+    // The halted title asked for another image (HalReturnToFirmware with a
+    // launch path).  The session is what the user started.
+    void relaunch() {
+        if (last.kind != Launch::Kind::Hle && last.kind != Launch::Kind::Auto) return;
+        xbox::RelaunchPlan plan = xbox::plan_relaunch(sys.hle_heap.relaunch, sys.hle_heap.fs, last.cfg);
+        sys.hle_heap.relaunch.pending = false;
+        log(plan.message.c_str());
+        if (!plan.ok) {
+            state = AppState::Halted;
+            capture_mouse(false);
+            ui.error("The title could not restart", plan.message.substr(plan.message.find(']') + 2));
+            return;
+        }
+        if (plan.blocked) {
+            // The disc image may ask again: stop going round.
+            if (++blocked_relaunches > 3) {
+                log("[ui] The title keeps relaunching into its update: stopped");
+                state = AppState::Halted;
+                capture_mouse(false);
+                ui.error("The title could not restart",
+                         "It keeps relaunching into a title update, which is blocked "
+                         "(Settings > Network > Title updates).");
+                return;
+            }
+            ui.notify("Title update blocked: started the disc version");
+        } else {
+            blocked_relaunches = 0;
+        }
+        Launch l = last;
+        l.kind = Launch::Kind::Hle;
+        l.cfg = plan.cfg;
+        boot(l, true);
     }
 
     bool launch_xbe(const std::string& path) {
@@ -1171,12 +1221,14 @@ int main(int argc, char** argv) {
     }
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
+    app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
     app.held_keys = app_held_keys;
     app.ui.settings = &app.settings;
     app.ui.library = &app.library;
     app.ui.log = &app.log_lines;
     app.ui.device_threads_env = app.device_threads_env;
     app.ui.network_env = app.network_env;
+    app.ui.title_updates_env = app.title_updates_env;
     if (!cli_tab.empty()) {
         app.ui.show_settings = true;
         app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : 0;
@@ -1370,6 +1422,24 @@ int main(int argc, char** argv) {
                     app.settings.library_dirs.push_back(path);
                 app.save_settings();
                 app.rescan_library();
+            }
+        }
+
+        // A title rebooting into another image (XLaunchNewImage): boot it,
+        // or the disc image when it is a blocked title update.
+        if (app.state == AppState::Running && app.emu_thread.halted() &&
+            app.boot_mode == xbox::BootMode::Hle && app.sys.hle_heap.relaunch.pending)
+            app.relaunch();
+
+        // A title update the file system kept out: say so once a title.
+        if (app.state == AppState::Running && app.boot_mode == xbox::BootMode::Hle) {
+            const uint32_t blocks = app.sys.hle_heap.fs.title_update_blocks();
+            if (blocks > app.title_update_blocks_seen) {
+                if (app.title_update_blocks_seen == 0) {
+                    app.log("[ui] Title update blocked (Settings > Network > Title updates)");
+                    app.ui.notify("Title update blocked (Settings > Network)");
+                }
+                app.title_update_blocks_seen = blocks;
             }
         }
 

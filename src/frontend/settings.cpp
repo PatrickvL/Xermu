@@ -79,6 +79,7 @@ std::string settings_to_text(const Settings& s) {
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
+    o << "title_updates = " << (s.title_updates_allow ? "allow" : "block") << "\n";
     o << "eeprom = " << s.eeprom_path << "\n";
     o << "eeprom_key = " << s.eeprom_key_path << "\n";
     o << "\n[audio]\n";
@@ -157,6 +158,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
             if (key == "mode") {
                 if (v == "nat") s.network_nat = true;
                 else if (v == "off") s.network_nat = false;
+                else good = false;
+            }
+            else if (key == "title_updates") {
+                if (v == "allow") s.title_updates_allow = true;
+                else if (v == "block") s.title_updates_allow = false;
                 else good = false;
             }
             else if (key == "eeprom") s.eeprom_path = std::string(v);
