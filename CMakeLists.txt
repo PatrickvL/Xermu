@@ -894,6 +894,8 @@ if(_xk_enable)
     target_compile_definitions(test_xkernel_boot PRIVATE XERMU_KERNEL_IMAGE="${XERMU_KERNEL_DIR}/xboxkrnl.exe")
     add_test(NAME xkernel_boot COMMAND test_xkernel_boot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(xkernel_boot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    add_test(NAME xkernel_selftest COMMAND test_xkernel_boot --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host

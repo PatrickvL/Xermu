@@ -1,13 +1,16 @@
 // test_xkernel_boot.cpp — boot the open Xbox kernel (kernel/, doc/KERNEL.md)
 // under the emulator and check its debug output (COM1) for milestones.
 //
-//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe] [--steps N]
+//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --selftest] [--steps N]
+//                     [--expect text]...
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
 // clock, the memory manager, the XBE loader, implemented exports and a
 // stub.  With --xbe it boots that title, prints the kernel's output and
-// passes once the title's entry point is called.
+// passes once the title's entry point is called and every --expect text
+// appeared.  --selftest runs the kernel's own tests (threads, waits,
+// timers, DPCs, APCs, exceptions) and passes when all of them do.
 
 #include "xbox/xkernel_boot.hpp"
 #include "../../kernel/include/xboxkrnl/xbe.h"
@@ -89,17 +92,25 @@ bool contains(const char* s) { return g_out.find(s) != std::string::npos; }
 int main(int argc, char** argv) {
     std::string kernel = XERMU_KERNEL_IMAGE, xbe;
     uint64_t steps = 400'000'000;
+    bool selftest = false;
+    std::vector<std::string> expect;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
-        else { fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe] [--steps N]\n", argv[0]); return 2; }
+        else if (!strcmp(argv[i], "--selftest")) selftest = true;
+        else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
+        else {
+            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --selftest] [--steps N] [--expect text]...\n",
+                    argv[0]);
+            return 2;
+        }
     }
     if (kernel.empty()) {
         printf("no kernel image (configure with the kernel build on)\n");
         return 77;
     }
-    const bool synthetic = xbe.empty();
+    const bool synthetic = xbe.empty() && !selftest;
     std::string tmp_xbe;
     if (synthetic) {
         tmp_xbe = "test_xkernel_boot.xbe";
@@ -117,6 +128,12 @@ int main(int argc, char** argv) {
     cfg.xbe_path = xbe;
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
+    if (selftest) {   // XkBootInfo.flags, at EBX
+        uint32_t info = sys.exec->ctx.gp[GP_EBX], flags;
+        memcpy(&flags, sys.exec->ram + info + 12, 4);
+        flags |= XK_BOOT_SELFTEST;
+        memcpy(sys.exec->ram + info + 12, &flags, 4);
+    }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.
     uint64_t done = 0;
@@ -126,7 +143,7 @@ int main(int argc, char** argv) {
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
-        if (contains("HalReturnToFirmware") || contains("panic")) break;
+        if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
     }
     printf("\n[test] stopped at EIP=%08X after <= %llu steps\n", sys.exec->ctx.eip, (unsigned long long)done);
     sys.shutdown();
@@ -134,7 +151,7 @@ int main(int argc, char** argv) {
 
     const char* milestones_title[] = {
         "xboxkrnl: open Xbox kernel", "debug output on COM1", "[ki] GDT, IDT and TSS loaded", " MB RAM, ",
-        "[hal] pci 0:", "[ke] clock running", "[xe] calling XBE entry point",
+        "[hal] pci 0:", "[ke] clock running",
     };
     const char* milestones_synthetic[] = {
         "[xe] retail XBE: entry 00011000, 5 kernel thunks resolved, 0 unknown",
@@ -146,6 +163,13 @@ int main(int argc, char** argv) {
     int failed = 0;
     for (const char* m : milestones_title)
         if (!contains(m)) { printf("[test] missing: %s\n", m); ++failed; }
+    if (!selftest && !contains("[xe] calling XBE entry point")) { printf("[test] missing: the XBE entry point\n"); ++failed; }
+    for (const std::string& m : expect)
+        if (!contains(m.c_str())) { printf("[test] missing: %s\n", m.c_str()); ++failed; }
+    if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {
+        printf("[test] the self-test did not pass\n");
+        ++failed;
+    }
     if (synthetic) {
         for (const char* m : milestones_synthetic)
             if (!contains(m)) { printf("[test] missing: %s\n", m); ++failed; }
