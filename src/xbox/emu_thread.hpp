@@ -111,6 +111,9 @@ private:
         // Steps per iteration.  Large enough for meaningful progress,
         // small enough that pause/stop respond promptly.
         constexpr uint32_t STEPS_PER_ITER = 4'000'000;
+        // Online the device clock is held to the wall clock: a fast host
+        // must not run the guest ahead of the other players.
+        RealtimePacer pacer(DEVICE_TICKS_PER_SECOND);
 
         while (!stop_flag.load(std::memory_order_acquire)) {
             // Handle pause.
@@ -130,6 +133,7 @@ private:
                 continue;
             }
 
+            if (sys->hw && sys->hw->online.active()) pacer.pace(sys->hw->device_time);
             if (boot_mode == BootMode::Nboxkrnl) {
                 sys->exec->ctx.halted = false;
                 sys->exec->run(sys->exec->ctx.eip, STEPS_PER_ITER);

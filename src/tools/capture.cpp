@@ -455,7 +455,9 @@ int capture_main(int argc, char** argv) {
 
     const char* end = "steps";
     bool captured_last = false;
+    xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);   // online: real time
     while (step < opt.steps) {
+        if (sys.hw->online.active()) pacer.pace(sys.hw->device_time);
         bool alive = xbox::run_step(sys, opt.step_size);
         ++step;
         xbox::run_gpu_pusher(renderer, nv);

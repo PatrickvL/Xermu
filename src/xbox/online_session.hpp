@@ -1,0 +1,108 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// online_session.hpp — the online-safe gate.
+//
+// Networked play needs every console in a session to run the original game
+// logic at the original speed: a title patched to tick faster (a 60 or 120
+// FPS unlock, a physics or tick-rate patch) moves in steps the unmodified
+// games of the other players cannot follow, and a machine running faster
+// than real time does the same.  So while a machine has its network
+// connected (the NAT; system link later), Xermu
+//
+//  * applies no code patches, cheats or framerate unlocks to the guest: any
+//    such feature asks online_safe_allows() first and refuses (with the
+//    reason, for a toast) when it says no;
+//  * keeps guest time at hardware speed: the guest's clocks (733 MHz TSC,
+//    59.94 Hz vblank, kernel time) follow the device clock as always, and
+//    the device clock is held to the wall clock (RealtimePacer) instead of
+//    running ahead on a fast host; there is no fast-forward;
+//  * still allows presentation-only enhancements (render scale, texture or
+//    mesh replacement) that change neither guest code nor guest timing.
+//
+// A title on disk that is already modified (an XBE whose sections do not
+// match the digests in its headers) gets a warning before it goes online,
+// not a block: xbe_integrity.hpp.
+// ---------------------------------------------------------------------------
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <string>
+#include <thread>
+
+namespace xbox {
+
+namespace detail {
+inline std::atomic<int>& online_session_count() {
+    static std::atomic<int> n{0};
+    return n;
+}
+} // namespace detail
+
+// True while an emulated machine with its network connected exists.
+inline bool online_session_active() {
+    return detail::online_session_count().load(std::memory_order_acquire) > 0;
+}
+
+// Held by a networked machine (XboxHardware) for its lifetime.
+class OnlineSession {
+public:
+    OnlineSession() = default;
+    ~OnlineSession() { end(); }
+    OnlineSession(const OnlineSession&) = delete;
+    OnlineSession& operator=(const OnlineSession&) = delete;
+    void begin() {
+        if (!active_) { active_ = true; detail::online_session_count().fetch_add(1, std::memory_order_acq_rel); }
+    }
+    void end() {
+        if (active_) { active_ = false; detail::online_session_count().fetch_sub(1, std::memory_order_acq_rel); }
+    }
+    bool active() const { return active_; }
+private:
+    bool active_ = false;
+};
+
+// The gate for anything that would change guest code or guest timing
+// (patches, cheats, framerate unlocks, speed-up, fast-forward).  False while
+// online, with `why` set to a sentence for the user.
+inline bool online_safe_allows(const char* feature, std::string* why = nullptr) {
+    if (!online_session_active()) return true;
+    if (why)
+        *why = std::string(feature) + " is off while the network is on: everyone in an online "
+               "game must run the original game at its original speed.";
+    return false;
+}
+
+// Holds a device clock to the wall clock: pace() sleeps while the guest is
+// ahead of real time.  It cannot help a host that is behind; after a stall
+// (pause, a slow stretch) it starts over instead of letting the guest
+// catch up at speed.
+class RealtimePacer {
+public:
+    explicit RealtimePacer(uint64_t ticks_per_second) : hz_(ticks_per_second) {}
+    void reset(uint64_t device_ticks) {
+        start_ticks_ = device_ticks;
+        start_wall_ = std::chrono::steady_clock::now();
+        started_ = true;
+    }
+    // Returns how long it slept.
+    std::chrono::nanoseconds pace(uint64_t device_ticks) {
+        using namespace std::chrono;
+        if (!started_ || device_ticks < start_ticks_) { reset(device_ticks); return nanoseconds(0); }
+        const auto guest = nanoseconds(int64_t(double(device_ticks - start_ticks_) * 1e9 / double(hz_)));
+        const auto wall = steady_clock::now() - start_wall_;
+        const auto ahead = guest - duration_cast<nanoseconds>(wall);
+        if (ahead < -milliseconds(250)) { reset(device_ticks); return nanoseconds(0); }   // fell behind
+        if (ahead <= nanoseconds(0)) return nanoseconds(0);
+        const auto nap = std::min<nanoseconds>(ahead, milliseconds(100));
+        std::this_thread::sleep_for(nap);
+        return nap;
+    }
+private:
+    uint64_t hz_;
+    uint64_t start_ticks_ = 0;
+    std::chrono::steady_clock::time_point start_wall_{};
+    bool started_ = false;
+};
+
+} // namespace xbox
