@@ -157,7 +157,7 @@ static constexpr uint32_t INCREMENT_READ_3D = 1u << 1;
 struct MethodMirror { uint32_t method, reg; };
 inline constexpr MethodMirror METHOD_MIRRORS[] = {
     { 0x1D8C, 0x1A88 },   // SET_ZSTENCIL_CLEAR_VALUE   → ZSTENCILCLEARVALUE
-    { 0x1D90, 0x1A8C },   // SET_COLOR_CLEAR_VALUE      → COLORCLEARVALUE
+    { 0x1D90, 0x186C },   // SET_COLOR_CLEAR_VALUE      → COLORCLEARVALUE (pbkit's PARAMETER_B)
     { 0x1D98, 0x1864 },   // SET_CLEAR_RECT_HORIZONTAL  → CLEARRECTX
     { 0x1D9C, 0x1868 },   // SET_CLEAR_RECT_VERTICAL    → CLEARRECTY
 };
