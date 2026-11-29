@@ -288,20 +288,39 @@ void run_interp(Core& c, uint64_t budget) {
     while (!c.idle && !c.halted && c.cycles - start < budget) step(c);
 }
 
+Core* g_ref = nullptr;            // XERMU_FUZZ_DIAG: an interpreter core stepped along (lock-step)
+bool g_diverged = false;
+
+bool same(const Core& a, const Core& b, char* what, size_t n);
+void dump(const Core& a, const Core& b);
+
 void run_jit(Core& c, uint64_t budget) {
     JitShared* j = jit_attach(c);
     const uint64_t start = c.cycles;
     while (!c.idle && !c.halted && c.cycles - start < budget) {
         const uint64_t i0 = c.instructions;
+        const uint32_t pc0 = c.pc;
         const bool ran = j && c.pc < Core::kMaxP && !j->nojit[c.pc] && jit_run(c, budget - (c.cycles - start));
         g_jit_ins += c.instructions - i0;
         if (!ran) step(c);
+        if (g_ref && !g_diverged) {
+            while (g_ref->instructions < c.instructions && !g_ref->idle) step(*g_ref);
+            char w[64];
+            if (!same(*g_ref, c, w, sizeof w)) {
+                g_diverged = true;
+                fprintf(stderr, "DIAG: %s differs after %s at P:%04X (instructions %llu -> %llu)\n", w,
+                        ran ? "a block" : "a step", pc0, (unsigned long long)i0, (unsigned long long)c.instructions);
+                dump(*g_ref, c);
+            }
+        }
     }
 }
 
 void dump(const Core& a, const Core& b) {
     fprintf(stderr, "  pc %04X/%04X sr %06X/%06X cycles %" PRIu64 "/%" PRIu64 " ins %" PRIu64 "/%" PRIu64 "\n",
             a.pc, b.pc, a.sr, b.sr, a.cycles, b.cycles, a.instructions, b.instructions);
+    fprintf(stderr, "  sp %X/%X la %X/%X lc %X/%X rep %X/%X saved %X/%X\n", a.sp, b.sp, a.la, b.la, a.lc, b.lc,
+            a.rep_count, b.rep_count, a.rep_saved_lc, b.rep_saved_lc);
     for (int i = 0; i < 2; ++i)
         fprintf(stderr, "  acc%d %014" PRIX64 " / %014" PRIX64 "\n", i, (uint64_t)a.acc[i] & kMask56, (uint64_t)b.acc[i] & kMask56);
     for (int i = 0; i < 4; ++i) fprintf(stderr, "  xy%d %06X / %06X\n", i, a.xy[i], b.xy[i]);
@@ -319,15 +338,10 @@ void dump(const Core& a, const Core& b) {
 // (r0)+n0: to X: RAM, then to the idle register, so the block stops before
 // that write in its second iteration and the DSP idles after it, with the
 // flags of the first iteration's ADD.  Run for every budget.
-int sweep_budgets() {
+int sweep_budgets(const uint32_t* prog, uint32_t len, const char* name) {
     auto init = std::make_unique<Core>(), ci = std::make_unique<Core>(), cj = std::make_unique<Core>();
     reset(*init);
-    const uint32_t prog[] = {0x060480, 0x000004,     // do #4,$4
-                             0x444800,               // move x0,x:(r0)+n0
-                             0x200040,               // add x0,a
-                             0x000000,               // $4: nop
-                             0x000086};              // wait
-    for (uint32_t i = 0; i < sizeof prog / sizeof prog[0]; ++i) init->pmem[i] = prog[i];
+    for (uint32_t i = 0; i < len; ++i) init->pmem[i] = prog[i];
     invalidate_decoded(*init);
     init->r[0] = 1;
     init->n[0] = 0xFFFFC3;                           // 1 + n0 = $FFFFC4
@@ -351,12 +365,21 @@ int sweep_budgets() {
         run_interp(*ci, budget);
         run_jit(*cj, budget);
         if (!same(*ci, *cj, what, sizeof what)) {
-            fprintf(stderr, "FAIL budget sweep at %llu: %s differs\n", (unsigned long long)budget, what);
+            fprintf(stderr, "FAIL %s budget sweep at %llu: %s differs\n", name, (unsigned long long)budget, what);
             dump(*ci, *cj);
             ++fails;
         }
     }
     return fails;
+}
+
+int sweep_budgets() {
+    const uint32_t do_prog[] = {0x060480, 0x000004,  // do #4,$4
+                                0x444800,            // move x0,x:(r0)+n0
+                                0x200040,            // add x0,a
+                                0x000000,            // $4: nop
+                                0x000086};           // wait
+    return sweep_budgets(do_prog, 6, "DO");
 }
 
 int main(int argc, char** argv) {
@@ -367,7 +390,8 @@ int main(int argc, char** argv) {
     auto ci = std::make_unique<Core>(), cj = std::make_unique<Core>(), init = std::make_unique<Core>();
     Periph pi, pj;
     int fails = only >= 0 ? 0 : sweep_budgets();
-    for (int t = only >= 0 ? only : 0; t < (only >= 0 ? only + 1 : cases) && fails < 5; ++t) {
+    const int first = std::getenv("XERMU_FUZZ_FIRST") ? atoi(std::getenv("XERMU_FUZZ_FIRST")) : 0;   // (bisecting)
+    for (int t = only >= 0 ? only : first; t < (only >= 0 ? only + 1 : cases) && fails < 5; ++t) {
         Rng r(seed * 1000003u + (uint64_t)t);
         Program p;
         std::vector<Fix> calls;
@@ -408,11 +432,23 @@ int main(int argc, char** argv) {
                 for (Core* c : {ci.get(), cj.get()}) { c->pc = 0; c->idle = false; c->sr &= ~(kSrLF | kSrFV); c->sp = 0; }
             }
             if (only >= 0) fprintf(stderr, "-- interpreter\n");
+            std::unique_ptr<Core> ref;
+            if (std::getenv("XERMU_FUZZ_DIAG")) {
+                ref = std::make_unique<Core>();
+                *ref = *ci;
+                static Periph pr;
+                pr = Periph{};
+                pr.core = ref.get();
+                ref->periph_user = &pr;
+                g_ref = ref.get();
+                g_diverged = false;
+            }
             run_interp(*ci, budget);
             if (only >= 0) fprintf(stderr, "-- JIT\n");
             const uint64_t before = cj->instructions;
             run_jit(*cj, budget);
             g_all_ins += cj->instructions - before;
+            g_ref = nullptr;
             if (!same(*ci, *cj, what, sizeof what)) ok = false;
             else if (pi.log != pj.log) { snprintf(what, sizeof what, "peripheral accesses"); ok = false; }
             if (!ok) {
