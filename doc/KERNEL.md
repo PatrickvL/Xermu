@@ -285,6 +285,50 @@ Limits: no scheduler (one thread; DPCs run at once; delays sleep in place),
 IRQLs are bookkeeping, the XBE comes from the loader, all sections are
 loaded, HalReturnToFirmware halts.
 
+## Phase 2 status (first part)
+
+Plan items 1-6 are in, with parts of 7, 8, 11, 12 and 13 (203 exports
+implemented, 175 stubs):
+
+- **Ke/Ki** (`thread.cpp`, `dispatch.cpp`, `wait.cpp`, `apc.cpp`,
+  `clock.cpp`, `interrupt.cpp`, `swap.S`): 32 priorities, round robin
+  with a 20-tick quantum, preemption by higher priorities, FXSAVE per
+  thread on every switch, the boot thread as idle thread and a reaper.
+  IRQLs drive two software interrupts: below DISPATCH_LEVEL the DPC queue
+  then rescheduling, below APC_LEVEL kernel APCs.  Dispatcher state is
+  only touched at DISPATCH_LEVEL (the dispatcher lock), never in a
+  hardware ISR; timers expire in a timer DPC.  Events, semaphores,
+  mutants, timers and threads with wait-any/wait-all, timeouts, alerts,
+  kernel and user APCs, suspend/resume through the suspend APC.  Interrupt
+  objects for titles' drivers (the original IRQL = 26 - level mapping).
+- **SEH** (`seh.cpp`, `seh.S`): CPU exceptions and RtlRaiseException
+  through FS:[0], RtlUnwind.  Not yet: the guard registration around
+  handler calls (nested exceptions, collided unwinds).
+- **Ps/Ob/Nt**: PsCreateSystemThread(Ex) with the image's TLS template,
+  a handle table, NtClose and the Nt sync objects (unnamed).
+- **Mm** (`vm.cpp`): VADs in the user range, commit by page, the Mm
+  queries, the NV2A instance memory at 0x03FE0000 reserved at boot.
+- **Hal/Ex/Rtl/Xc/Io/Av/Xe**: SMBus with the EEPROM read at boot and
+  ExQueryNonVolatileSetting, read/write locks (ported from nboxkrnl),
+  critical sections, strings, SHA-1/HMAC, symbolic links, the CRTC start,
+  section reference counts.
+
+Tests: ctest `xkernel_selftest` (19 checks run in the guest: threads,
+event ping-pong, timeouts and delays, timer DPCs, semaphores and
+mutants, wait-all, round robin, preemption, suspend, critical sections,
+kernel and user APCs, exceptions, RtlUnwind) besides `xkernel_boot`.
+
+**CreateDevice**: XAPI's start-up thread runs, creates the title's main
+thread and ends; the main thread runs until it opens its first file
+(`NtOpenFile`), which fails for want of file systems, and XAPI stops
+with HalReturnToFirmware(2).  Next: the I/O manager and the drivers
+(items 8-10).  Xermu's IDE model needs ATAPI READ(10) and a disc image
+for the DVD path.
+
+Timing note: Xermu's PIT counts at 1.193182 MHz (as a PC); nboxkrnl and
+the Xbox documentation give 1.125 MHz.  The kernel programs 1125 counts
+for 1 ms (right for 1.125 MHz); under Xermu a tick is 0.94 ms.
+
 ## Port plan (phase 2 on)
 
 Ordered by what XAPI's start-up and the XDK samples need.  Source of truth
@@ -310,7 +354,6 @@ per subsystem: **port** = code taken over, **ref** = semantics/layouts.
 
 Alongside: the frontend `--xkernel` flag; a call-trace format shared with
 the HLE and the trace-diff script; the HLE including
-`kernel/include/xboxkrnl`; and on the Xermu side, checking the ACPI timer
-frequency (Xermu runs it at 3.579545 MHz, the original kernel reports
-3.375 MHz).  Real-hardware track, lower priority: RAM sizing, SMC LEDs and
+`kernel/include/xboxkrnl`; and on the Xermu side, the PIT input clock
+(see the timing note above).  Real-hardware track, lower priority: RAM sizing, SMC LEDs and
 POST codes, the chainloader XBE, `mkbios`.

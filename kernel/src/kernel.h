@@ -26,7 +26,7 @@ static_assert(__builtin_offsetof(KTIMER, TimerListEntry) == xboxkrnl::ktimer::TI
 static_assert(__builtin_offsetof(KTIMER, Dpc) == xboxkrnl::ktimer::DPC);
 static_assert(__builtin_offsetof(KTIMER, Period) == xboxkrnl::ktimer::PERIOD);
 
-#define XK_VERSION_STRING "0.1 (phase 1 skeleton)"
+#define XK_VERSION_STRING "0.2"
 
 // ---- Memory layout ---------------------------------------------------------
 constexpr ULONG XK_PAGE_SIZE      = 0x1000;
