@@ -285,27 +285,20 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
     uint32_t kthread_base = fs_base + 0x1000;
     memset(gptr(exec, fs_base), 0, 0x2000);
 
-    // KPCR.NtTib.ExceptionList = -1
+    namespace kpcr = xboxkrnl::kpcr;
     uint32_t neg1 = 0xFFFFFFFF;
-    memcpy(gptr(exec, fs_base) + 0x00, &neg1, 4);
-    // KPCR.NtTib.StackBase
-    memcpy(gptr(exec, fs_base) + 0x04, &stack_top, 4);
-    // KPCR.NtTib.StackLimit
+    memcpy(gptr(exec, fs_base) + kpcr::EXCEPTION_LIST, &neg1, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::STACK_BASE, &stack_top, 4);
     uint32_t stack_limit = stack_top - 0x10000;
-    memcpy(gptr(exec, fs_base) + 0x08, &stack_limit, 4);
-    // KPCR.NtTib.Self = fs_base
-    memcpy(gptr(exec, fs_base) + 0x18, &fs_base, 4);
-    // KPCR.SelfPcr = fs_base
-    memcpy(gptr(exec, fs_base) + 0x1C, &fs_base, 4);
-    // KPCR.Prcb (offset 0x20) — points into KPCR
-    uint32_t prcb = fs_base + 0x28;
-    memcpy(gptr(exec, fs_base) + 0x20, &prcb, 4);
-    // KPCR.CurrentThread (offset 0x28)
-    memcpy(gptr(exec, fs_base) + 0x28, &kthread_base, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::STACK_LIMIT, &stack_limit, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::NT_TIB_SELF, &fs_base, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::SELF_PCR, &fs_base, 4);
+    uint32_t prcb = fs_base + kpcr::PRCB_DATA;              // the KPRCB is inside the KPCR
+    memcpy(gptr(exec, fs_base) + kpcr::PRCB, &prcb, 4);
+    memcpy(gptr(exec, fs_base) + kpcr::CURRENT_THREAD, &kthread_base, 4);
 
-    // KTHREAD.TlsData (offset 0x28)
     uint32_t tls_data = kthread_base + 0x200;
-    memcpy(gptr(exec, kthread_base) + 0x28, &tls_data, 4);
+    memcpy(gptr(exec, kthread_base) + xboxkrnl::kthread::TLS_DATA, &tls_data, 4);
     memset(gptr(exec, kthread_base) + 0x200, 0, 0x100);
 }
 
@@ -342,11 +335,11 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
 
     uint32_t kthread = fs_base + 0x1000;
     uint32_t stack_limit = stack_top - stack_size;
-    memcpy(gptr(exec, fs_base) + 0x08, &stack_limit, 4);   // NtTib.StackLimit
-    memcpy(gptr(exec, kthread) + 0x1C, &stack_top, 4);     // KTHREAD.StackBase
-    memcpy(gptr(exec, kthread) + 0x20, &stack_limit, 4);   // KTHREAD.StackLimit
+    memcpy(gptr(exec, fs_base) + xboxkrnl::kpcr::STACK_LIMIT, &stack_limit, 4);
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_BASE, &stack_top, 4);
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::STACK_LIMIT, &stack_limit, 4);
     uint32_t tls_ptr = tls_size ? tls_data : 0;
-    memcpy(gptr(exec, kthread) + 0x28, &tls_ptr, 4);       // KTHREAD.TlsData
+    memcpy(gptr(exec, kthread) + xboxkrnl::kthread::TLS_DATA, &tls_ptr, 4);
     if (tls_size >= 4) {
         uint32_t data = tls_data + 4;
         memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy

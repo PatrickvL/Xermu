@@ -1331,11 +1331,11 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 // events only hardware signals here (vblank, GPU, audio).
 // ---------------------------------------------------------------------------
 namespace hle_sync {
-constexpr uint8_t EVENT_NOTIFICATION = 0, EVENT_SYNCHRONIZATION = 1, MUTANT = 2,
-                  SEMAPHORE = 5, THREAD = 6, TIMER_NOTIFICATION = 8, TIMER_SYNCHRONIZATION = 9;
-// X_ prefix: <windows.h> defines STATUS_TIMEOUT and STATUS_INVALID_HANDLE as macros.
-constexpr uint32_t X_STATUS_TIMEOUT = 0x00000102u, X_STATUS_INVALID_HANDLE = 0xC0000008u,
-                   X_STATUS_SEMAPHORE_LIMIT_EXCEEDED = 0xC0000047u, X_STATUS_MUTANT_NOT_OWNED = 0xC0000046u;
+using namespace xboxkrnl::object_type;   // EVENT_NOTIFICATION, MUTANT, ...
+using xboxkrnl::status::X_STATUS_TIMEOUT;
+using xboxkrnl::status::X_STATUS_INVALID_HANDLE;
+using xboxkrnl::status::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
+using xboxkrnl::status::X_STATUS_MUTANT_NOT_OWNED;
 }
 
 inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
@@ -1781,10 +1781,10 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
         if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
         heap.sync_progress = true;
         const uint32_t dpc = hle_ram_pa(ctx, t.dpc);
-        if (t.dpc && dpc + 0x1C <= ram_size) {
+        if (t.dpc && dpc + xboxkrnl::kdpc::BYTES <= ram_size) {
             uint32_t routine = 0, context = 0;
-            memcpy(&routine, ram + dpc + 0x0C, 4);
-            memcpy(&context, ram + dpc + 0x10, 4);
+            memcpy(&routine, ram + dpc + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
+            memcpy(&context, ram + dpc + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
             bool queued = false;
             for (const auto& d : heap.pending_dpcs) queued |= hle_ram_pa(ctx, d.dpc_va) == dpc;
             const uint64_t st = boot_system_time + now;
@@ -2248,11 +2248,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dpc_va  = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
         uint32_t routine = stack_arg(exec, 1);
         uint32_t context = stack_arg(exec, 2);
-        if (dpc_va + 0x1C <= exec.ram_size) {
+        if (dpc_va + xboxkrnl::kdpc::BYTES <= exec.ram_size) {
             memset(pptr(exec, dpc_va), 0, 0x1C);
             (*pptr(exec, dpc_va)) = 19; // Type = DpcObject
-            memcpy(pptr(exec, dpc_va) + 0x0C, &routine, 4);
-            memcpy(pptr(exec, dpc_va) + 0x10, &context, 4);
+            memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_ROUTINE, &routine, 4);
+            memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_CONTEXT, &context, 4);
         }
         stdcall_cleanup(exec, 3);
         return true;
@@ -2382,14 +2382,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         else due = (uint64_t)due_in > XBOX_BOOT_SYSTEM_TIME ? (uint64_t)due_in - XBOX_BOOT_SYSTEM_TIME : 0;
         const bool was = heap->timers.erase(timer) > 0;
         heap->timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc};
-        if (timer && timer + 0x28 <= exec.ram_size) {
+        if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
             const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
             (*pptr(exec, timer + 3)) = 1;                            // Inserted
             memcpy(pptr(exec, timer) + 4, &zero, 4);             // SignalState
-            memcpy(pptr(exec, timer) + 0x10, &lo, 4);            // DueTime
-            memcpy(pptr(exec, timer) + 0x14, &hi, 4);
-            memcpy(pptr(exec, timer) + 0x20, &dpc, 4);           // Dpc
-            memcpy(pptr(exec, timer) + 0x24, &period_ms, 4);     // Period
+            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME, &lo, 4);
+            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME + 4, &hi, 4);
+            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DPC, &dpc, 4);
+            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::PERIOD, &period_ms, 4);
         }
         exec.ctx.gp[GP_EAX] = was ? 1 : 0;
         stdcall_cleanup(exec, ex ? 5 : 4);
@@ -2553,11 +2553,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // Period (0x24).
         const uint32_t timer = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
         heap->timers.erase(timer);
-        if (timer && timer + 0x28 <= exec.ram_size) {
+        if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
             memset(pptr(exec, timer), 0, 0x28);
             (*pptr(exec, timer)) = (uint8_t)(8 + (stack_arg(exec, 1) & 1));   // TimerNotification/SynchronizationObject
             (*pptr(exec, timer + 2)) = 0x28 / 4;
-            const uint32_t wl = timer + 8, le = timer + 0x18;
+            const uint32_t wl = timer + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD, le = timer + xboxkrnl::ktimer::TIMER_LIST_ENTRY;
             memcpy(pptr(exec, timer) + 8, &wl, 4);  memcpy(pptr(exec, timer) + 12, &wl, 4);
             memcpy(pptr(exec, timer) + 0x18, &le, 4); memcpy(pptr(exec, timer) + 0x1C, &le, 4);
         }
@@ -3341,10 +3341,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dpc_va = stack_arg(exec, 0);
         const uint32_t dpc_pa = hle_ram_pa(exec.ctx, dpc_va);
         bool inserted = false;
-        if (dpc_pa + 0x1C <= exec.ram_size) {
+        if (dpc_pa + xboxkrnl::kdpc::BYTES <= exec.ram_size) {
             uint32_t routine = 0, context = 0;
-            memcpy(&routine, pptr(exec, dpc_pa) + 0x0C, 4);
-            memcpy(&context, pptr(exec, dpc_pa) + 0x10, 4);
+            memcpy(&routine, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
+            memcpy(&context, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
             bool queued = false;
             for (const auto& d : heap->pending_dpcs) queued |= hle_ram_pa(exec.ctx, d.dpc_va) == dpc_pa;
             if (routine && !queued) {

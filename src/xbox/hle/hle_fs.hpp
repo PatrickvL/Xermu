@@ -29,6 +29,7 @@
 #include <atomic>
 #include <cctype>
 #include <cstdint>
+#include "xbox/kernel/xboxkrnl.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -43,24 +44,25 @@
 
 namespace xbe {
 
+// The status codes the file system returns (values: xboxkrnl.hpp).
 namespace fs_status {
-constexpr uint32_t SUCCESS                = 0x00000000u;
-constexpr uint32_t NO_MORE_FILES          = 0x80000006u;
-constexpr uint32_t INVALID_HANDLE         = 0xC0000008u;
-constexpr uint32_t INVALID_PARAMETER      = 0xC000000Du;
-constexpr uint32_t END_OF_FILE            = 0xC0000011u;
-constexpr uint32_t ACCESS_DENIED          = 0xC0000022u;
-constexpr uint32_t OBJECT_NAME_INVALID    = 0xC0000033u;
-constexpr uint32_t OBJECT_NAME_NOT_FOUND  = 0xC0000034u;
-constexpr uint32_t OBJECT_NAME_COLLISION  = 0xC0000035u;
-constexpr uint32_t OBJECT_PATH_NOT_FOUND  = 0xC000003Au;
-constexpr uint32_t DISK_FULL              = 0xC000007Fu;
-constexpr uint32_t MEDIA_WRITE_PROTECTED  = 0xC00000A2u;
-constexpr uint32_t FILE_IS_A_DIRECTORY    = 0xC00000BAu;
-constexpr uint32_t NOT_A_DIRECTORY        = 0xC0000103u;
-constexpr uint32_t DIRECTORY_NOT_EMPTY    = 0xC0000101u;
-constexpr uint32_t INVALID_DEVICE_REQUEST = 0xC0000010u;
-constexpr uint32_t NOT_IMPLEMENTED        = 0xC0000002u;
+constexpr uint32_t SUCCESS                = xboxkrnl::status::X_STATUS_SUCCESS;
+constexpr uint32_t NO_MORE_FILES          = xboxkrnl::status::X_STATUS_NO_MORE_FILES;
+constexpr uint32_t INVALID_HANDLE         = xboxkrnl::status::X_STATUS_INVALID_HANDLE;
+constexpr uint32_t INVALID_PARAMETER      = xboxkrnl::status::X_STATUS_INVALID_PARAMETER;
+constexpr uint32_t END_OF_FILE            = xboxkrnl::status::X_STATUS_END_OF_FILE;
+constexpr uint32_t ACCESS_DENIED          = xboxkrnl::status::X_STATUS_ACCESS_DENIED;
+constexpr uint32_t OBJECT_NAME_INVALID    = xboxkrnl::status::X_STATUS_OBJECT_NAME_INVALID;
+constexpr uint32_t OBJECT_NAME_NOT_FOUND  = xboxkrnl::status::X_STATUS_OBJECT_NAME_NOT_FOUND;
+constexpr uint32_t OBJECT_NAME_COLLISION  = xboxkrnl::status::X_STATUS_OBJECT_NAME_COLLISION;
+constexpr uint32_t OBJECT_PATH_NOT_FOUND  = xboxkrnl::status::X_STATUS_OBJECT_PATH_NOT_FOUND;
+constexpr uint32_t DISK_FULL              = xboxkrnl::status::X_STATUS_DISK_FULL;
+constexpr uint32_t MEDIA_WRITE_PROTECTED  = xboxkrnl::status::X_STATUS_MEDIA_WRITE_PROTECTED;
+constexpr uint32_t FILE_IS_A_DIRECTORY    = xboxkrnl::status::X_STATUS_FILE_IS_A_DIRECTORY;
+constexpr uint32_t NOT_A_DIRECTORY        = xboxkrnl::status::X_STATUS_NOT_A_DIRECTORY;
+constexpr uint32_t DIRECTORY_NOT_EMPTY    = xboxkrnl::status::X_STATUS_DIRECTORY_NOT_EMPTY;
+constexpr uint32_t INVALID_DEVICE_REQUEST = xboxkrnl::status::X_STATUS_INVALID_DEVICE_REQUEST;
+constexpr uint32_t NOT_IMPLEMENTED        = xboxkrnl::status::X_STATUS_NOT_IMPLEMENTED;
 } // namespace fs_status
 
 // Bounds-checked access to guest physical memory.
