@@ -3417,7 +3417,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- Object manager stubs ----
     case ORD_ObReferenceObjectByName:
-        // NTSTATUS(POBJECT_STRING, ULONG, PACCESS_STATE, ACCESS_MASK, POBJECT_TYPE, KPROCESSOR_MODE, PVOID, PVOID*)
+        // NTSTATUS(POBJECT_STRING ObjectName, ULONG Attributes, POBJECT_TYPE,
+        //     PVOID ParseContext, PVOID* Object) -- the Xbox form, five arguments
         exec.ctx.gp[GP_EAX] = 0xC0000034u; // STATUS_OBJECT_NAME_NOT_FOUND
         stdcall_cleanup(exec, 5);
         return true;
