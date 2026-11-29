@@ -10,10 +10,19 @@
 // host's audio timing goes back to the guest.  SDL converts rate and channel
 // layout to the device's; the device (null: the default) and the ring's
 // length are parameters.
+//
+// The device is opened asking for 48 kHz, the MCPX's rate (said in the log
+// when it runs at another: SDL resamples then).  The emulator's clock and
+// the device's drift apart by a fraction of a percent even at full speed,
+// so the ring is kept around half full by playing up to 0.5% faster or
+// slower (AudioDriftControl, through SDL's stream frequency ratio): a host
+// rate adjustment only, never seen by the guest.
 // ---------------------------------------------------------------------------
+#include "audio_drift.hpp"
 #include "xbox/audio_sink.hpp"
 #include <SDL3/SDL.h>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -30,17 +39,32 @@ public:
         subsystem_ = true;
         const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels_, (int)rate_};
         resize_ring();
-        stream_ = SDL_OpenAudioDeviceStream(device, &spec, &SdlAudioSink::pull, this);
-        if (!stream_) {
+        // The device at 48 kHz if it can; the stream converts to what it runs at.
+        device_ = SDL_OpenAudioDevice(device, &spec);
+        if (!device_) {
             xlog::print(xlog::Level::warning, "[audio] cannot open the audio device: %s\n", SDL_GetError());
             return;
         }
-        SDL_ResumeAudioStreamDevice(stream_);
-        xlog::print(xlog::Level::info, "[audio] SDL audio stream open (%u Hz x %u in, %u ms ring)\n", rate_,
-                    channels_, ring_ms_);
+        SDL_AudioSpec have{};
+        int frames = 0;
+        if (SDL_GetAudioDeviceFormat(device_, &have, &frames) && have.freq != (int)xbox_rate)
+            xlog::print(xlog::Level::warning, "[audio] the device runs at %d Hz, not %u: SDL resamples\n",
+                        have.freq, xbox_rate);
+        stream_ = SDL_CreateAudioStream(&spec, have.freq > 0 ? &have : &spec);
+        if (!stream_ || !SDL_SetAudioStreamGetCallback(stream_, &SdlAudioSink::pull, this) ||
+            !SDL_BindAudioStream(device_, stream_)) {
+            xlog::print(xlog::Level::warning, "[audio] cannot set up the audio stream: %s\n", SDL_GetError());
+            if (stream_) SDL_DestroyAudioStream(stream_);
+            stream_ = nullptr;
+            return;
+        }
+        SDL_ResumeAudioDevice(device_);
+        xlog::print(xlog::Level::info, "[audio] SDL audio open: %u Hz x %u in, device %d Hz x %d, %u ms ring\n",
+                    rate_, channels_, have.freq, have.channels, ring_ms_);
     }
     ~SdlAudioSink() override {
         if (stream_) SDL_DestroyAudioStream(stream_);
+        if (device_) SDL_CloseAudioDevice(device_);
         if (subsystem_) SDL_QuitSubSystem(SDL_INIT_AUDIO);
         if (dropped_ || underruns_)
             xlog::print(xlog::Level::info, "[audio] %llu sample frames dropped, %llu underruns\n",
@@ -94,6 +118,13 @@ public:
         if (take < n) dropped_ += (n - take) / channels;
         for (uint32_t i = 0, h = head; i < take; ++i, h = (h + 1) % cap) ring_[h] = samples[i];
         head_.store((head + take) % cap, std::memory_order_release);
+        // Drift: the fill after this push steers the playback ratio (set
+        // only when it moved: SDL takes its stream lock for it).
+        const double ratio = drift_.update(limit ? (double)(used + take) / limit : 0.5);
+        if (std::fabs(ratio - ratio_set_) >= 1e-5) {
+            ratio_set_ = ratio;
+            SDL_SetAudioStreamFrequencyRatio(stream_, (float)ratio);
+        }
     }
 
 private:
@@ -126,8 +157,12 @@ private:
         ring_.assign((size_t)48 * ring_ms_ * 6 + 1, 0);
     }
 
+    static constexpr uint32_t xbox_rate = 48000;
+    SDL_AudioDeviceID device_ = 0;
     SDL_AudioStream* stream_ = nullptr;
     bool             subsystem_ = false;
+    xbox::AudioDriftControl drift_;                     // CPU thread (push)
+    double           ratio_set_ = 1.0;
     uint32_t         ring_ms_;
     uint32_t         rate_ = 48000, channels_ = 2;   // the current input format (CPU thread)
     std::vector<int16_t> ring_;
