@@ -264,11 +264,14 @@ POST codes instead).
   handler against it.
 - **Behaviour knowledge** is shared through the differential tests and a
   common trace format.
-- **Not shared:** implementation.  HLE code runs on the host and reaches
-  guest memory through `gptr`; kernel code runs in the guest.  Pure,
-  freestanding algorithms (time conversion, FATX/XDVDFS parsing, SHA-1)
-  may later become header-only code under `kernel/include` compiled into
-  both, as long as they stay free of either side's runtime.
+- **Not shared:** implementation, now or later (decided).  HLE code runs
+  on the host and reaches guest memory through `gptr`; kernel code runs in
+  the guest.  The HLE kernel stays the independent fast path, and no
+  algorithm is moved into shared code for both.
+- **No dependency of Xermu on the kernel** (decided).  `kernel/` stays a
+  standalone project.  Xermu may build it (optional, `XERMU_BUILD_KERNEL`)
+  and boot it as a guest, but none of Xermu's own code links or requires
+  it; the shared header-only definitions above are the only contact.
 
 ## Phase 1 status
 
