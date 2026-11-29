@@ -5,7 +5,8 @@
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
 // symbolic link objects, the file and volume queries, pulsed events, named
-// objects, NtClose of handles not in the table and object reference counts.
+// objects, NtClose of handles not in the table, object reference counts and
+// XBE sections.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -495,6 +496,39 @@ static void test_reference_counts(Kernel& k) {
     (void)prev;
 }
 
+static void test_xe_sections(Kernel& k, const fsys::path& xbe) {
+    printf("=== XeLoadSection / XeUnloadSection ===\n");
+    constexpr uint32_t INVALID_PARAMETER = 0xC000000Du;
+    // An XBE whose section data is "SECTION!" at file offset 0x100.
+    {
+        std::string file(0x100, '\0');
+        file += "SECTION!";
+        std::ofstream(xbe, std::ios::binary) << file;
+    }
+    k.heap.set_xbe_path(xbe.string());
+    // XBEIMAGE_SECTION: Flags, VirtualAddress, VirtualSize, FileAddress,
+    // FileSize, SectionName, SectionReferenceCount, HeadReferenceCount*,
+    // TailReferenceCount*.
+    const uint32_t sec = SCRATCH + 0x600, head = SCRATCH + 0x640, tail = SCRATCH + 0x642, va = 0x00200000u;
+    k.wr32(sec, 0); k.wr32(sec + 4, va); k.wr32(sec + 8, 0x20); k.wr32(sec + 0xC, 0x100); k.wr32(sec + 0x10, 8);
+    k.wr32(sec + 0x18, 0); k.wr32(sec + 0x1C, head); k.wr32(sec + 0x20, tail); k.wr32(head, 0);
+    memset(k.ram.data() + va, 0xCC, 0x40);
+    // The first load reads the section: its data, zeros to VirtualSize.
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.pops == 1);
+    CHECK(memcmp(k.ram.data() + va, "SECTION!", 8) == 0 && k.ram[va + 8] == 0 && k.ram[va + 0x1F] == 0);
+    CHECK(k.ram[va + 0x20] == 0xCC);                                    // past VirtualSize
+    CHECK(k.rd32(sec + 0x18) == 1 && (k.rd32(head) & 0xFFFF) == 1 && (k.rd32(head) >> 16) == 1);
+    // Later loads only count; unloads count down and keep the contents.
+    k.ram[va] = 'X';
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.rd32(sec + 0x18) == 2 && k.ram[va] == 'X');
+    CHECK(k.call(ORD_XeUnloadSection, {sec}) == STATUS_SUCCESS && k.pops == 1 && k.rd32(sec + 0x18) == 1);
+    CHECK(k.call(ORD_XeUnloadSection, {sec}) == STATUS_SUCCESS && k.rd32(sec + 0x18) == 0);
+    CHECK(k.rd32(head) == 0 && k.ram[va] == 'X');
+    CHECK(k.call(ORD_XeUnloadSection, {sec}) == INVALID_PARAMETER);
+    // Loaded again: read afresh (an overlay switched back in).
+    CHECK(k.call(ORD_XeLoadSection, {sec}) == STATUS_SUCCESS && k.ram[va] == 'S');
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -519,6 +553,7 @@ int main() {
         test_pulse_event(k);
         test_named_objects(k);
         test_reference_counts(k);
+        test_xe_sections(k, root / "default.xbe");
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

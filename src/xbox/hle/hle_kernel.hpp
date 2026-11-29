@@ -709,6 +709,7 @@ struct XbeHeap {
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
+    std::string xbe_path;       // the XBE itself (XeLoadSection reads sections from it)
     HleFs fs;
 
     // HalReturnToFirmware(Reboot / QuickReboot) with a LaunchDataPage: the
@@ -868,9 +869,10 @@ struct XbeHeap {
     }
 
     // Set up the XBE path (mounts are configured separately by boot_hle)
-    void set_xbe_path(const std::string& xbe_path) {
-        size_t last_sep = xbe_path.find_last_of("/\\");
-        xbe_directory = (last_sep != std::string::npos) ? xbe_path.substr(0, last_sep) : ".";
+    void set_xbe_path(const std::string& path) {
+        size_t last_sep = path.find_last_of("/\\");
+        xbe_directory = (last_sep != std::string::npos) ? path.substr(0, last_sep) : ".";
+        xbe_path = path;
     }
 
     // Non-copyable (owns FILE* handles)
@@ -906,6 +908,7 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         xbe_directory.clear();
+        xbe_path.clear();
         relaunch = RelaunchRequest{};
         next_alloc = heap_base;
         contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
@@ -1905,6 +1908,55 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
 inline constexpr uint64_t XBOX_ACPI_FREQUENCY   = 3'375'000;            // 3.375 MHz
 inline constexpr uint64_t XBOX_BOOT_SYSTEM_TIME = 0x01C16D6877FA4000ull; // 2001-11-15 00:00 UTC
 
+// XBE sections (XBEIMAGE_SECTION in the image header: Flags, VirtualAddress,
+// VirtualSize, FileAddress, FileSize, SectionName, SectionReferenceCount,
+// HeadReferenceCount*, TailReferenceCount* (USHORT), ...).  A section's
+// first XeLoadSection reads it afresh from the XBE: zeroed, then its file
+// data (titles keep overlay sections at the same address and switch between
+// them); later loads only count.  XeUnloadSection counts down; the memory
+// keeps its contents (Cxbx-Reloaded: Apex needs them).  The loader counts
+// the preloaded sections as loaded once.  nboxkrnl's XeLoadSection.
+inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
+    GuestMem mem = guest_mem(exec);
+    if (!mem.ok(sec, 0x24)) return 0xC000000Du;             // STATUS_INVALID_PARAMETER
+    const uint32_t count = mem.rd32(sec + 0x18);
+    if (count == 0) {
+        const uint32_t va = mem.rd32(sec + 4), vsize = mem.rd32(sec + 8);
+        const uint32_t raw = mem.rd32(sec + 0x0C), rsize = std::min(mem.rd32(sec + 0x10), vsize);
+        std::vector<uint8_t> data(vsize, 0);
+        FILE* f = heap.xbe_path.empty() ? nullptr : fopen(heap.xbe_path.c_str(), "rb");
+        if (!f) return 0xC0000034u;                         // STATUS_OBJECT_NAME_NOT_FOUND
+        const bool ok = fseek(f, (long)raw, SEEK_SET) == 0 && fread(data.data(), 1, rsize, f) == rsize;
+        fclose(f);
+        if (!ok) return 0xC0000102u;                        // STATUS_FILE_CORRUPT_ERROR
+        // Page by page: the image's pages need not be contiguous in RAM.
+        for (uint32_t off = 0; off < vsize; ) {
+            const uint32_t n = std::min(vsize - off, 0x1000u - ((va + off) & 0xFFFu));
+            if (!mem.ok(va + off, n)) return 0xC000000Du;
+            // New code: drop the page's traces (and its write protection) first.
+            exec.code_page_written((uint32_t)(mem.ptr(va + off) - exec.phys) & ~0xFFFu);
+            memcpy(mem.ptr(va + off), data.data() + off, n);
+            off += n;
+        }
+        for (uint32_t at : { mem.rd32(sec + 0x1C), mem.rd32(sec + 0x20) })   // head and tail pages
+            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); ++c; memcpy(mem.ptr(at), &c, 2); }
+    }
+    mem.wr32(sec + 0x18, count + 1);
+    return 0;
+}
+
+inline uint32_t xe_unload_section(Executor& exec, uint32_t sec) {
+    GuestMem mem = guest_mem(exec);
+    if (!mem.ok(sec, 0x24)) return 0xC000000Du;
+    const uint32_t count = mem.rd32(sec + 0x18);
+    if (count == 0) return 0xC000000Du;                     // not loaded: STATUS_INVALID_PARAMETER
+    mem.wr32(sec + 0x18, count - 1);
+    if (count == 1)
+        for (uint32_t at : { mem.rd32(sec + 0x1C), mem.rd32(sec + 0x20) })
+            if (mem.ok(at, 2)) { uint16_t c = mem.rd16(at); if (c) --c; memcpy(mem.ptr(at), &c, 2); }
+    return 0;
+}
+
 // Whether `obj` is of the object type `type` points to (one of the kernel's
 // object type exports; null: any type).
 inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
@@ -2623,7 +2675,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_XeLoadSection:
         // NTSTATUS XeLoadSection(PXBE_SECTION_HEADER)
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS (already loaded)
+        exec.ctx.gp[GP_EAX] = xe_load_section(exec, *heap, stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
 
@@ -3380,7 +3432,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_XeUnloadSection:
         // NTSTATUS XeUnloadSection(PXBE_SECTION_HEADER)
-        exec.ctx.gp[GP_EAX] = 0;
+        exec.ctx.gp[GP_EAX] = xe_unload_section(exec, stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
 

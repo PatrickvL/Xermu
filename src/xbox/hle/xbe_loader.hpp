@@ -434,6 +434,24 @@ inline XbeInfo load_xbe(uint8_t* ram, uint32_t ram_size, const uint8_t* file_dat
 
         xlog::print(xlog::Level::info, "[xbe] Section %u: VA=0x%08X  VSize=0x%08X  RawOff=0x%08X  RawSz=0x%08X  Flags=0x%X\n",
                i, va, vsz, roff, rsz, sec.flags);
+
+        // A preloaded section counts as loaded once, as the kernel's loader
+        // leaves it (XeLoadSection), in the header copy at `base`: its
+        // reference count and its head and tail page counts.
+        if (sec.flags & SECTION_PRELOAD) {
+            const uint32_t hdr_at = hdr->section_headers_addr + i * (uint32_t)sizeof(SectionHeader);
+            if (hdr_at + sizeof(SectionHeader) <= ram_size) {
+                uint32_t one = 1;
+                memcpy(ram + hdr_at + 0x18, &one, 4);
+            }
+            for (uint32_t at : { sec.head_shared_refcount_addr, sec.tail_shared_refcount_addr }) {
+                if (at < base || at + 2 > ram_size) continue;
+                uint16_t c;
+                memcpy(&c, ram + at, 2);
+                ++c;
+                memcpy(ram + at, &c, 2);
+            }
+        }
     }
 
     install_hle_kernel(ram, ram_size, kernel_image_pa, image_end);
