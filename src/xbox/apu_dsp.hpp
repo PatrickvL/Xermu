@@ -1068,8 +1068,9 @@ inline void do_asl_asr(Core& c, bool left, uint32_t src, uint32_t dst, uint32_t 
     if (n != 0) {
         if (left) {
             carry = (uint32_t)((uint64_t)S >> (56 - n)) & 1;
-            // V: any change of bit 55 while shifting = top n+1 bits not all equal.
-            const int64_t top = S >> (55 - n);
+            // V: any change of bit 55 while shifting = top n+1 bits not all
+            // equal (for n = 56: all 56 bits).
+            const int64_t top = n >= 55 ? S : S >> (55 - n);
             ovf = top != 0 && top != -1;
             r = sx56((int64_t)((uint64_t)S << n));
         } else {

@@ -1407,7 +1407,7 @@ struct Gen {
     bool asl_asr_imm() {
         const bool left = op & 0x100;
         const uint32_t src = (op >> 7) & 1, dst = op & 1, n = (op >> 1) & 0x3F;
-        if (left && n > 54) return false;                     // (the interpreter shifts by -1 there)
+        if (left && n > 54) return false;                     // (V over all 56 bits: interpreted)
         const uint32_t nn = n > 56 ? 56 : n;
         x64::mov(a, x64::RAX, acc(src));
         bool has_v = false;
@@ -2055,6 +2055,12 @@ void jit_destroy(JitShared* p) {
     delete j;
 }
 
+// The blocks are generated code, without the function-type signature
+// clang's -fsanitize=function (in -fsanitize=undefined since clang 17)
+// reads in front of an indirect call's target: not checked here.
+#if defined(__clang__)
+__attribute__((no_sanitize("function")))
+#endif
 bool jit_run(Core& c, uint64_t cycles_left) {
     JitCache& j = *static_cast<JitCache*>(c.jit.p);
     if (j.inval_lo <= j.inval_hi) apply_invalidation(j);
