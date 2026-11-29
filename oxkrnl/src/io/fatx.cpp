@@ -10,9 +10,9 @@
 //
 // Implemented: mount, open (volume / root / existing path), create a new file or
 // directory, read and write (extending the cluster chain and the directory),
-// query information / query volume information, close.  Directory enumeration
-// (IRP_MJ_DIRECTORY_CONTROL), set-information (rename/delete/truncate) and
-// delete-on-close are completed with STATUS_NOT_IMPLEMENTED for now.
+// query information / query volume information, directory enumeration
+// (IRP_MJ_DIRECTORY_CONTROL), close.  Set-information (rename/delete/truncate)
+// and delete-on-close are completed with STATUS_NOT_IMPLEMENTED for now.
 #include "fatx.hpp"
 #include "hdd.hpp"
 #include <string.h>
@@ -60,6 +60,7 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 static DRIVER_OBJECT FatxDriverObject = {
@@ -75,7 +76,7 @@ static DRIVER_OBJECT FatxDriverObject = {
 		FatxIrpNotImplemented,          // IRP_MJ_SET_INFORMATION
 		FatxIrpNotImplemented,          // IRP_MJ_FLUSH_BUFFERS
 		FatxIrpQueryVolumeInformation,  // IRP_MJ_QUERY_VOLUME_INFORMATION
-		FatxIrpNotImplemented,          // IRP_MJ_DIRECTORY_CONTROL
+		FatxIrpDirectoryControl,        // IRP_MJ_DIRECTORY_CONTROL
 		FatxIrpNotImplemented,          // IRP_MJ_FILE_SYSTEM_CONTROL
 		FatxIrpNotImplemented,          // IRP_MJ_DEVICE_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_INTERNAL_DEVICE_CONTROL
@@ -1031,6 +1032,192 @@ static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObjec
 	}
 
 	Irp->IoStatus.Information = bytes;
+	return FatxCompleteRequest(Irp, Status, Vol);
+}
+
+// ---- Directory enumeration -------------------------------------------------------
+
+static CHAR FatxUpcase(CHAR c)
+{
+	return (c >= 'a' && c <= 'z') ? (CHAR)(c - 'a' + 'A') : c;
+}
+
+// Case-insensitive wildcard match: '*' matches any run of characters, '?' any
+// one character.
+static bool FatxMatchMask(const CHAR* Name, ULONG NameLength, const CHAR* Mask, ULONG MaskLength)
+{
+	ULONG n = 0, m = 0, starM = ~0u, starN = 0;
+	while (n < NameLength) {
+		if (m < MaskLength && Mask[m] == '*') {
+			starM = m++;
+			starN = n;
+		}
+		else if (m < MaskLength && (Mask[m] == '?' || FatxUpcase(Mask[m]) == FatxUpcase(Name[n]))) {
+			++m;
+			++n;
+		}
+		else if (starM != ~0u) {   // let the last '*' take one more character
+			m = starM + 1;
+			n = ++starN;
+		}
+		else {
+			return false;
+		}
+	}
+	while (m < MaskLength && Mask[m] == '*') {
+		++m;
+	}
+	return m == MaskLength;
+}
+
+// IRP_MN_QUERY_DIRECTORY: return the next entry of the directory that matches
+// the handle's mask, one per request.  The mask comes with the first request on
+// the handle (or a restart); without one every entry matches.  The scan
+// position lives in the handle's FATX_FILE (FsContext2), so FindNextFile
+// resumes where the last request stopped.
+static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);   // the per-handle scan state changes
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFATX_FILE file = (PFATX_FILE)FileObject->FsContext2;
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
+		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
+	}
+	if (isp->MinorFunction != IRP_MN_QUERY_DIRECTORY) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
+	}
+	if (!file || file->IsVolume || !(file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
+	}
+
+	FILE_INFORMATION_CLASS InfoClass = isp->Parameters.QueryDirectory.FileInformationClass;
+	ULONG fixed;
+	switch (InfoClass) {
+	case FileDirectoryInformation:     fixed = offsetof(FILE_DIRECTORY_INFORMATION, FileName); break;
+	case FileFullDirectoryInformation: fixed = offsetof(FILE_FULL_DIR_INFORMATION, FileName); break;
+	case FileBothDirectoryInformation: fixed = offsetof(FILE_BOTH_DIR_INFORMATION, FileName); break;
+	case FileNamesInformation:         fixed = offsetof(FILE_NAMES_INFORMATION, FileName); break;
+	default:
+		return FatxCompleteRequest(Irp, STATUS_INVALID_INFO_CLASS, Vol);
+	}
+	ULONG Length = isp->Parameters.QueryDirectory.Length;
+	if (Length < fixed) {
+		return FatxCompleteRequest(Irp, STATUS_BUFFER_TOO_SMALL, Vol);
+	}
+
+	// Take the mask on the first query of this handle or on a restart with one.
+	POBJECT_STRING Mask = isp->Parameters.QueryDirectory.FileName;
+	BOOLEAN Restart = (isp->Flags & SL_RESTART_SCAN) != 0;
+	BOOLEAN Initial = !file->DirMaskSet || Restart;
+	if (!file->DirMaskSet || (Restart && Mask)) {
+		if (Mask && Mask->Length) {
+			if (Mask->Length > FATX_DIR_MASK_MAX) {
+				return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_INVALID, Vol);
+			}
+			memcpy(file->DirMask, Mask->Buffer, Mask->Length);
+			file->DirMaskLength = (UCHAR)Mask->Length;
+			// "*.*" means every name, with or without a dot (DOS semantics).
+			if (file->DirMaskLength == 3 && !memcmp(file->DirMask, "*.*", 3)) {
+				file->DirMaskLength = 1;
+			}
+		}
+		else {
+			file->DirMask[0] = '*';
+			file->DirMaskLength = 1;
+		}
+		file->DirMaskSet = TRUE;
+	}
+	if (Initial) {
+		file->DirScanIndex = 0;
+	}
+
+	// Walk the chain to the cluster holding the resume index, then scan on.
+	ULONG entriesPerCluster = Vol->BytesPerCluster / FATX_DIRENT_SIZE;
+	ULONG index = file->DirScanIndex;
+	ULONG cluster = file->IsRoot ? Vol->RootDirCluster : file->FirstCluster;
+	for (ULONG k = index / entriesPerCluster; k && cluster && !FatxClusterIsEoc(Vol, cluster); --k) {
+		NTSTATUS s = FatxNextCluster(Vol, cluster, &cluster);
+		if (!NT_SUCCESS(s)) {
+			return FatxCompleteRequest(Irp, s, Vol);
+		}
+	}
+
+	FATX_DIRENT dirent;
+	bool found = false;
+	ULONG guard = 0;
+	while (cluster && !FatxClusterIsEoc(Vol, cluster)) {
+		ULONG i = index % entriesPerCluster;
+		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FatxClusterOffset(Vol, cluster) + (ULONGLONG)i * FATX_DIRENT_SIZE,
+			FATX_DIRENT_SIZE, &dirent);
+		if (!NT_SUCCESS(s)) {
+			return FatxCompleteRequest(Irp, s, Vol);
+		}
+		if (dirent.NameLength == FATX_DIRENT_END1 || dirent.NameLength == FATX_DIRENT_END2) {
+			break;   // end of directory
+		}
+		++index;
+		if (dirent.NameLength != FATX_DIRENT_DELETED && dirent.NameLength <= FATX_MAX_NAME_LENGTH &&
+			FatxMatchMask(dirent.Name, dirent.NameLength, file->DirMask, file->DirMaskLength)) {
+			found = true;
+			break;
+		}
+		if (index % entriesPerCluster == 0) {
+			s = FatxNextCluster(Vol, cluster, &cluster);
+			if (!NT_SUCCESS(s)) {
+				return FatxCompleteRequest(Irp, s, Vol);
+			}
+			if (++guard > Vol->NumberOfClusters + 2) {
+				return FatxCompleteRequest(Irp, STATUS_IO_DEVICE_ERROR, Vol);   // cycle guard
+			}
+		}
+	}
+	file->DirScanIndex = index;
+	if (!found) {
+		Irp->IoStatus.Information = 0;
+		return FatxCompleteRequest(Irp, Initial ? STATUS_NO_SUCH_FILE : STATUS_NO_MORE_FILES, Vol);
+	}
+
+	// Fill the record.  The directory classes share their layout up to the
+	// name; FileNamesInformation is its own.
+	PUCHAR Buffer = (PUCHAR)Irp->UserBuffer;
+	memset(Buffer, 0, fixed);
+	ULONG nameLength = dirent.NameLength;
+	ULONG fileIndex = index - 1;
+	if (InfoClass == FileNamesInformation) {
+		PFILE_NAMES_INFORMATION ni = (PFILE_NAMES_INFORMATION)Buffer;
+		ni->FileIndex = fileIndex;
+		ni->FileNameLength = nameLength;
+	}
+	else {
+		PFILE_DIRECTORY_INFORMATION di = (PFILE_DIRECTORY_INFORMATION)Buffer;
+		bool isDir = (dirent.Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+		di->FileIndex = fileIndex;
+		di->CreationTime = FatxUnpackTimestamp(dirent.CreationTime);
+		di->LastAccessTime = FatxUnpackTimestamp(dirent.LastAccessTime);
+		di->LastWriteTime = FatxUnpackTimestamp(dirent.LastWriteTime);
+		di->ChangeTime = di->LastWriteTime;
+		if (!isDir) {
+			di->EndOfFile.QuadPart = dirent.FileSize;
+			di->AllocationSize.QuadPart = ((ULONGLONG)dirent.FileSize + Vol->BytesPerCluster - 1) & ~(ULONGLONG)(Vol->BytesPerCluster - 1);
+		}
+		di->FileAttributes = dirent.Attributes ? dirent.Attributes : FILE_ATTRIBUTE_NORMAL;
+		di->FileNameLength = nameLength;
+	}
+	ULONG copy = nameLength;
+	NTSTATUS Status = STATUS_SUCCESS;
+	if (fixed + copy > Length) {
+		copy = Length - fixed;
+		Status = STATUS_BUFFER_OVERFLOW;   // the entry is consumed; the name is cut
+	}
+	memcpy(Buffer + fixed, dirent.Name, copy);
+	Irp->IoStatus.Information = fixed + copy;
 	return FatxCompleteRequest(Irp, Status, Vol);
 }
 

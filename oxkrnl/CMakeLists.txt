@@ -42,6 +42,7 @@ set(XK_SOURCES
     src/io/hdd.cpp
     src/io/io.cpp
     src/io/iop.cpp
+    src/io/nt_file.cpp
     src/io/raw.cpp
     src/ki.cpp
     src/main.cpp

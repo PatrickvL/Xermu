@@ -500,11 +500,14 @@ extern "C" NTSTATUS XBOXAPI NtCreateFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES
 extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtQueryDirectoryFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, ULONG,
+                                                 ANSI_STRING*, BOOLEAN);
 
 namespace {
 constexpr ACCESS_MASK ST_GENERIC_READ = 0x80000000u, ST_GENERIC_WRITE = 0x40000000u, ST_SYNCHRONIZE = 0x100000u;
-constexpr ULONG ST_FILE_SHARE_READ = 1, ST_FILE_NON_DIRECTORY_FILE = 0x40, ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
-constexpr ULONG ST_FILE_OVERWRITE_IF = 5;
+constexpr ULONG ST_FILE_SHARE_READ = 1, ST_FILE_DIRECTORY_FILE = 1, ST_FILE_NON_DIRECTORY_FILE = 0x40,
+                ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+constexpr ULONG ST_FILE_OPEN = 1, ST_FILE_CREATE = 2, ST_FILE_OVERWRITE_IF = 5;
 
 // An ANSI path on partition 1 ("\Device\Harddisk0\Partition1\" + name).
 struct StPath {
@@ -535,6 +538,22 @@ ULONG st_write(HANDLE h, const char* data, ULONG n, LONGLONG offset) {
     SELFTEST_IOSB w = {};
     NTSTATUS s = NtWriteFile(h, nullptr, nullptr, nullptr, &w, (void*)data, n, &off);
     return NT_SUCCESS(s) ? w.Information : 0;
+}
+
+// FILE_DIRECTORY_INFORMATION with room for a FATX name
+struct StDirInfo {
+    ULONG NextEntryOffset, FileIndex;
+    LARGE_INTEGER Creation, LastAccess, LastWrite, Change, EndOfFile, Allocation;
+    ULONG Attributes, FileNameLength;
+    char FileName[64];
+};
+constexpr ULONG ST_FileDirectoryInformation = 1, ST_FileBothDirectoryInformation = 3;
+constexpr ULONG ST_FILE_ATTRIBUTE_DIRECTORY = 0x10;
+
+bool st_name_is(const char* name, ULONG len, const char* expect) {
+    ULONG i = 0;
+    for (; expect[i]; ++i) if (i >= len || name[i] != expect[i]) return false;
+    return i == len;
 }
 
 // FILE_NETWORK_OPEN_INFORMATION
@@ -635,6 +654,82 @@ __attribute__((noinline)) void test_fatx_times() {
     check("FATX: create and write set the timestamps", ok);
 }
 
+// FindFirstFile/FindNextFile: wildcard enumeration of a directory that grows
+// past one cluster, restart, the BOTH record and the empty-result statuses.
+__attribute__((noinline)) void test_fatx_dirs() {
+    HANDLE d;
+    NTSTATUS s = st_create(&d, "dir", ST_GENERIC_READ, ST_FILE_CREATE, ST_FILE_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s);
+    if (d) NtClose(d);
+    // Nine files: eight *.txt, one *.dat.  512-byte clusters hold eight entries,
+    // so the directory takes a second cluster.
+    char name[] = "dir\\f0.txt";
+    for (int i = 0; i < 9 && ok; ++i) {
+        if (i == 8) { name[4] = 'g'; name[5] = '0'; name[7] = 'd'; name[8] = 'a'; name[9] = 't'; }
+        else name[5] = (char)('0' + i);
+        HANDLE f;
+        s = st_create(&f, name, ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+        ok = NT_SUCCESS(s) && st_write(f, "x", 1, 0) == 1;
+        if (f) NtClose(f);
+    }
+    check("FATX: a directory grows past one cluster", ok);
+
+    s = st_create(&d, "dir", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    ok = NT_SUCCESS(s);
+    char mask_buf[] = "*.TXT";
+    ANSI_STRING mask = {5, 6, mask_buf};
+    StDirInfo info;
+    SELFTEST_IOSB iosb;
+    int txt = 0, others = 0;
+    ULONG seen = 0;
+    for (int i = 0; ok && i < 20; ++i) {
+        s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                                 i == 0 ? &mask : nullptr, FALSE);
+        if (s == STATUS_NO_MORE_FILES) break;
+        if (!NT_SUCCESS(s)) { ok = false; break; }
+        if (info.FileNameLength == 6 && info.FileName[0] == 'f' && info.EndOfFile.QuadPart == 1 &&
+            !(info.Attributes & ST_FILE_ATTRIBUTE_DIRECTORY) && iosb.Information == 0x40 + 6) {
+            ++txt;
+            seen |= 1u << (info.FileName[1] - '0');
+        } else {
+            ++others;
+        }
+    }
+    ok = ok && s == STATUS_NO_MORE_FILES && txt == 8 && others == 0 && seen == 0xFF;
+    // Restart with another mask, through the BOTH record (FindFirstFile again).
+    char dat_buf[] = "g?.d*";
+    ANSI_STRING dat = {5, 6, dat_buf};
+    s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileBothDirectoryInformation,
+                             &dat, TRUE);
+    const char* both_name = (const char*)&info + 0x51;   // FILE_BOTH_DIR_INFORMATION.FileName
+    ok = ok && NT_SUCCESS(s) && info.FileNameLength == 6 && st_name_is(both_name, 6, "g0.dat");
+    s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                             nullptr, FALSE);
+    ok = ok && s == STATUS_NO_MORE_FILES;
+    char none_buf[] = "*.none";
+    ANSI_STRING none = {6, 7, none_buf};
+    s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                             &none, TRUE);
+    ok = ok && s == STATUS_NO_SUCH_FILE;
+    if (d) NtClose(d);
+    check("FATX: enumerate a directory with wildcards", ok);
+
+    // The root lists the original file and the new directory.
+    s = st_create(&d, "", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    ok = NT_SUCCESS(s);
+    bool saw_test = false, saw_dir = false;
+    for (int i = 0; ok && i < 20; ++i) {
+        s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                                 nullptr, FALSE);
+        if (!NT_SUCCESS(s)) break;
+        if (st_name_is(info.FileName, info.FileNameLength, "test.txt") && info.EndOfFile.QuadPart == 13) saw_test = true;
+        if (st_name_is(info.FileName, info.FileNameLength, "dir") && (info.Attributes & ST_FILE_ATTRIBUTE_DIRECTORY))
+            saw_dir = true;
+    }
+    if (d) NtClose(d);
+    check("FATX: enumerate the root directory", ok && s == STATUS_NO_MORE_FILES && saw_test && saw_dir);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -653,6 +748,7 @@ void XBOXAPI selftest_main(void*) {
     test_rtl_time();
     test_fatx();
     test_fatx_times();
+    test_fatx_dirs();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

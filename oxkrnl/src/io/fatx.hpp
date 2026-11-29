@@ -18,6 +18,7 @@
 #define FATX_SUPERBLOCK_SIZE      0x1000u       // 4 KiB
 #define FATX_MAX_NAME_LENGTH      42
 #define FATX_DIRENT_SIZE          64
+#define FATX_DIR_MASK_MAX         64            // longest wildcard pattern a directory query keeps
 
 #define FATX_CLUSTER_FREE         0u
 #define FATX_FAT16_RESERVED       0xFFF0u       // >= this is end/bad for FAT16
@@ -63,6 +64,11 @@ struct FATX_FILE {
 	ULONG LastWriteTime;
 	ULONG LastAccessTime;
 	SHARE_ACCESS ShareAccess;
+	// Directory enumeration state (IRP_MJ_DIRECTORY_CONTROL), per open.
+	ULONG DirScanIndex;      // index of the next directory entry to examine
+	BOOLEAN DirMaskSet;      // the first query on this handle set the mask
+	UCHAR DirMaskLength;
+	CHAR DirMask[FATX_DIR_MASK_MAX];
 };
 using PFATX_FILE = FATX_FILE *;
 

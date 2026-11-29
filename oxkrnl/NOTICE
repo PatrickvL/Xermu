@@ -63,7 +63,13 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     is oxkrnl's own (nboxkrnl leaves it unimplemented); RtlMapGenericMask lives
     in io.cpp where GENERIC_MAPPING is complete; IoCreateFile's directory-open
     parameter check is parenthesised so its disposition test applies to
-    FILE_DIRECTORY_FILE requests only.
+    FILE_DIRECTORY_FILE requests only; iop.hpp gains the directory-control
+    definitions (IRP_MN_QUERY_DIRECTORY, SL_RESTART_SCAN, the Xbox's 8-bit-name
+    FILE_*_DIR*_INFORMATION records), which nboxkrnl does not have.
+
+src/io/nt_file.cpp is oxkrnl's own (GPL-2.0-or-later): the Nt file services
+nboxkrnl lacks (NtQueryDirectoryFile), written to NT semantics with
+Cxbx-Reloaded and ReactOS as references, building their IRPs like file.cpp.
 
 src/rtl_time.cpp   <- nboxkrnl src/rtl/rtl.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720, Fisherman166, PatrickvL; from Cxbx-Reloaded)

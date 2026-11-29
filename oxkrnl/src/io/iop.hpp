@@ -68,6 +68,10 @@
 #define SL_CASE_SENSITIVE               0x00000080
 #define SL_OPEN_TARGET_DIRECTORY        0x00000004 // same as IO_OPEN_TARGET_DIRECTORY used by IoCreateFile
 
+// IRP_MJ_DIRECTORY_CONTROL (oxkrnl addition)
+#define IRP_MN_QUERY_DIRECTORY          0x01
+#define SL_RESTART_SCAN                 0x01
+
 #define SL_PENDING_RETURNED              0x01
 #define SL_MUST_COMPLETE                 0x02
 #define SL_INVOKE_ON_CANCEL              0x20
@@ -438,6 +442,67 @@ struct FILE_NETWORK_OPEN_INFORMATION {
 	ULONG FileAttributes;
 };
 using PFILE_NETWORK_OPEN_INFORMATION = FILE_NETWORK_OPEN_INFORMATION *;
+
+// Directory enumeration records (oxkrnl addition).  The Xbox's are NT's with
+// 8-bit names: FileName (and the short name) are CHARs, FileNameLength counts
+// bytes.  Each record type extends the previous one up to its name.
+struct FILE_DIRECTORY_INFORMATION {
+	ULONG NextEntryOffset;
+	ULONG FileIndex;
+	LARGE_INTEGER CreationTime;
+	LARGE_INTEGER LastAccessTime;
+	LARGE_INTEGER LastWriteTime;
+	LARGE_INTEGER ChangeTime;
+	LARGE_INTEGER EndOfFile;
+	LARGE_INTEGER AllocationSize;
+	ULONG FileAttributes;
+	ULONG FileNameLength;
+	CHAR FileName[1];
+};
+using PFILE_DIRECTORY_INFORMATION = FILE_DIRECTORY_INFORMATION *;
+static_assert(__builtin_offsetof(FILE_DIRECTORY_INFORMATION, FileName) == 0x40);
+
+struct FILE_FULL_DIR_INFORMATION {
+	ULONG NextEntryOffset;
+	ULONG FileIndex;
+	LARGE_INTEGER CreationTime;
+	LARGE_INTEGER LastAccessTime;
+	LARGE_INTEGER LastWriteTime;
+	LARGE_INTEGER ChangeTime;
+	LARGE_INTEGER EndOfFile;
+	LARGE_INTEGER AllocationSize;
+	ULONG FileAttributes;
+	ULONG FileNameLength;
+	ULONG EaSize;
+	CHAR FileName[1];
+};
+using PFILE_FULL_DIR_INFORMATION = FILE_FULL_DIR_INFORMATION *;
+
+struct FILE_BOTH_DIR_INFORMATION {
+	ULONG NextEntryOffset;
+	ULONG FileIndex;
+	LARGE_INTEGER CreationTime;
+	LARGE_INTEGER LastAccessTime;
+	LARGE_INTEGER LastWriteTime;
+	LARGE_INTEGER ChangeTime;
+	LARGE_INTEGER EndOfFile;
+	LARGE_INTEGER AllocationSize;
+	ULONG FileAttributes;
+	ULONG FileNameLength;
+	ULONG EaSize;
+	CCHAR ShortNameLength;
+	CHAR ShortName[12];
+	CHAR FileName[1];
+};
+using PFILE_BOTH_DIR_INFORMATION = FILE_BOTH_DIR_INFORMATION *;
+
+struct FILE_NAMES_INFORMATION {
+	ULONG NextEntryOffset;
+	ULONG FileIndex;
+	ULONG FileNameLength;
+	CHAR FileName[1];
+};
+using PFILE_NAMES_INFORMATION = FILE_NAMES_INFORMATION *;
 
 struct FILE_ATTRIBUTE_TAG_INFORMATION {
 	ULONG FileAttributes;
