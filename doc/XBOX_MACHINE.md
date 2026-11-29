@@ -989,11 +989,46 @@ reads as zeros and writes are discarded; past `capacity` (IDENTIFY words
 16), secondary master = "XBOX DVD" (ATAPI CD/DVD).  The DVD drive aborts ATA
 commands other than its own set and shows the PACKET signature.
 
+**DVD drive (ATAPI):** IDENTIFY PACKET DEVICE (ATAPI, CD/DVD, removable,
+12-byte packets, DMA), DEVICE RESET, EXECUTE DEVICE DIAGNOSTIC, and PACKET.
+PACKET raises DRQ for the packet without INTRQ (DRQ type 00) with interrupt
+reason C/D = 1.  A PIO data phase goes in DRQ blocks of at most the byte
+count limit given with PACKET (LBA mid/high; 0 or 0xFFFF taken as 0xFFFE),
+each with its byte count, interrupt reason I/O and INTRQ; the status phase
+has interrupt reason C/D + I/O and INTRQ.  With features bit 0 the data goes
+through the bus master instead.  Errors are CHECK CONDITION: ERR, the sense
+key in error bits 7:4, the details for REQUEST SENSE.
+
+| Packet command | Opcode | Behaviour |
+|---|---|---|
+| TEST UNIT READY | 0x00 | NOT READY / MEDIUM NOT PRESENT without a disc |
+| REQUEST SENSE | 0x03 | 18-byte fixed-format sense, then cleared |
+| INQUIRY | 0x12 | CD/DVD device, removable, "XBOX DVD" |
+| START STOP UNIT, PREVENT ALLOW MEDIUM REMOVAL | 0x1B, 0x1E | Succeed |
+| READ CAPACITY | 0x25 | Last LBA, 2048-byte blocks |
+| READ(10), READ(12) | 0x28, 0xA8 | 2048-byte sectors; LBA OUT OF RANGE past the end |
+| SEEK(10) | 0x2B | Range check |
+| MODE SENSE(10) | 0x5A | Pages 0x01, 0x2A, 0x3E, 0x3F (all); changeable = none; saved values not supported |
+| MODE SELECT(10) | 0x55 | Parameter list taken and ignored |
+| Others | * | ILLEGAL REQUEST / INVALID COMMAND OPERATION CODE |
+
+The disc is read only: `IdeChannel::attach_disc` (memory) or `open_disc`
+(a file, read on demand).  An XISO has the XDVDFS volume descriptor at
+sector 32; a full disc dump has its game partition at 0x18300000, which then
+becomes LBA 0, as the drive presents it after authentication.  The Xbox
+security page (0x3E, the DVDX2 authentication page) reports what a drive
+reports for an authenticated Xbox disc (partition area, CDF valid,
+authenticated = 1), and zeros for other media; the challenge/response is not
+emulated (nboxkrnl and Cxbx-R answer the same way at the IOCTL level; xemu
+has no 0x3E page).  No unit attention is posted.
+
 **Tests:** `tests/ide.asm` (init status, task-file R/W, IDENTIFY, SET
 FEATURES, unknown command, alternate status, software reset, ATAPI PACKET +
-INQUIRY), `tests/ide_dma.asm` (bus-master registers) and
+INQUIRY), `tests/ide_dma.asm` (bus-master registers),
 `src/tests/test_ide_ata.cpp` (multi-sector PIO, READ/WRITE MULTIPLE, DMA,
-nIEN, SRST, device 1, IDNF).
+nIEN, SRST, device 1, IDNF) and `src/tests/test_ide_atapi.cpp` (the packet
+command set, byte-count-limited PIO, DMA, sense data, a synthetic XDVDFS
+image in memory and in a file).
 
 **SMBus Controller** ✅ DONE
 

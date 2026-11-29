@@ -32,9 +32,23 @@
 // image (512 bytes per sector).  No image, or a sector past its end, reads
 // as zeros; writes past it are discarded.  IDENTIFY reports `capacity`
 // sectors, the limit for IDNF.
+//
+// The DVD drive (ATAPI, 12-byte packets, 2048-byte sectors): PACKET with
+// byte-count-limited PIO data phases or DMA (features bit 0), and TEST UNIT
+// READY, REQUEST SENSE, INQUIRY, START STOP UNIT, PREVENT ALLOW MEDIUM
+// REMOVAL, READ CAPACITY, READ(10), READ(12), SEEK(10), MODE SENSE(10) and
+// MODE SELECT(10).  Errors are CHECK CONDITION with sense data.  The disc is
+// an image in memory (attach_disc) or a file (open_disc), read only: an XISO
+// (XDVDFS at sector 32), a full disc dump (its game partition is LBA 0), or
+// any other ISO.  For an Xbox disc the Xbox security mode page (0x3E) reads
+// as a real drive reports an authenticated disc, as nboxkrnl and Cxbx-R do;
+// the challenge/response itself is not emulated (MODE SELECT is taken and
+// ignored).
 // ---------------------------------------------------------------------------
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 namespace xbox {
 
@@ -140,11 +154,34 @@ static constexpr uint32_t PACKET_SIZE = 12;
 // ===================== SCSI Command Codes ==================================
 namespace scsi {
 static constexpr uint8_t TEST_UNIT_READY = 0x00;
+static constexpr uint8_t REQUEST_SENSE   = 0x03;
 static constexpr uint8_t INQUIRY         = 0x12;
+static constexpr uint8_t START_STOP_UNIT = 0x1B;
+static constexpr uint8_t PREVENT_ALLOW   = 0x1E;   // PREVENT ALLOW MEDIUM REMOVAL
+static constexpr uint8_t READ_CAPACITY   = 0x25;
+static constexpr uint8_t READ_10         = 0x28;
+static constexpr uint8_t SEEK_10         = 0x2B;
+static constexpr uint8_t MODE_SELECT_10  = 0x55;
 static constexpr uint8_t MODE_SENSE_10   = 0x5A;
+static constexpr uint8_t READ_12         = 0xA8;
 // INQUIRY response device types
 static constexpr uint8_t INQ_TYPE_CDROM  = 0x05;
 static constexpr uint8_t INQ_REMOVABLE   = 0x80;
+// Sense keys (X_: windows.h-safe names).
+static constexpr uint8_t X_SENSE_NONE            = 0x00;
+static constexpr uint8_t X_SENSE_NOT_READY       = 0x02;
+static constexpr uint8_t X_SENSE_ILLEGAL_REQUEST = 0x05;
+// Additional sense codes.
+static constexpr uint8_t ASC_INVALID_OPCODE       = 0x20;
+static constexpr uint8_t ASC_LBA_OUT_OF_RANGE     = 0x21;
+static constexpr uint8_t ASC_INVALID_FIELD        = 0x24;   // in the command packet
+static constexpr uint8_t ASC_SAVING_NOT_SUPPORTED = 0x39;
+static constexpr uint8_t ASC_MEDIUM_NOT_PRESENT   = 0x3A;
+// Mode pages.
+static constexpr uint8_t PAGE_ERROR_RECOVERY = 0x01;
+static constexpr uint8_t PAGE_CAPABILITIES   = 0x2A;
+static constexpr uint8_t PAGE_XBOX_SECURITY  = 0x3E;   // DVDX2 authentication page
+static constexpr uint8_t PAGE_ALL            = 0x3F;
 } // namespace scsi
 
 // ===================== Bus Master DMA Offsets ==============================
@@ -204,6 +241,15 @@ struct IdeChannel {
     uint64_t image_size = 0;
     uint32_t capacity   = DEFAULT_CAPACITY;   // sectors IDENTIFY reports
 
+    // ATAPI disc: image_data / image_size, or a file (owned, read only) of
+    // image_size bytes.  LBA 0 is at image_offset (a full dump's game
+    // partition).  xbox_disc: XDVDFS found there.
+    static constexpr uint32_t DVD_SECTOR_SIZE = 2048;
+    static constexpr uint64_t DUMP_GAME_OFFSET = 0x18300000;   // full disc dumps (video partition first)
+    std::FILE* image_file   = nullptr;
+    uint64_t   image_offset = 0;
+    bool       xbox_disc    = false;
+
     // Guest RAM, for bus-master DMA.
     uint8_t* ram      = nullptr;
     uint32_t ram_size = 0;
@@ -223,6 +269,7 @@ struct IdeChannel {
         Identify,    // IDENTIFY (PACKET) DEVICE
         Packet,      // ATAPI: receiving the command packet
         AtapiIn,     // ATAPI: data to the host
+        AtapiOut,    // ATAPI: data from the host (MODE SELECT)
     };
     Xfer     xfer = Xfer::None;
     bool     dma  = false;        // the data phase goes through the bus master
@@ -241,6 +288,9 @@ struct IdeChannel {
     uint8_t  packet[atapi::PACKET_SIZE] = {};
     uint16_t byte_limit = 0;      // byte count limit given with PACKET
     bool     packet_dma = false;  // PACKET issued with the DMA feature bit
+    uint32_t disc_lba     = 0;    // READ: the next disc sector to load
+    uint32_t disc_sectors_left = 0;
+    uint8_t  sense_key = 0, sense_asc = 0, sense_ascq = 0;   // REQUEST SENSE
 
     // Bus Master DMA state
     uint8_t  bm_cmd     = 0;     // command register
@@ -318,11 +368,79 @@ struct IdeChannel {
 
     // ---- Backing store ----
     bool media_read(uint64_t off, void* dst, uint32_t n) const {
-        if (image_data && off <= image_size && n <= image_size - off) {
+        if (off > image_size || n > image_size - off) return false;
+        if (image_data) {
             memcpy(dst, image_data + off, n);
             return true;
         }
+        if (image_file && file_seek(image_file, off))
+            return std::fread(dst, 1, n, image_file) == n;
         return false;
+    }
+
+    static bool file_seek(std::FILE* f, uint64_t off) {
+#ifdef _WIN32
+        return _fseeki64(f, (long long)off, SEEK_SET) == 0;
+#else
+        return fseeko(f, (off_t)off, SEEK_SET) == 0;
+#endif
+    }
+    static uint64_t file_size(std::FILE* f) {
+#ifdef _WIN32
+        if (_fseeki64(f, 0, SEEK_END) != 0) return 0;
+        const long long n = _ftelli64(f);
+#else
+        if (fseeko(f, 0, SEEK_END) != 0) return 0;
+        const off_t n = ftello(f);
+#endif
+        return n > 0 ? (uint64_t)n : 0;
+    }
+
+    // ---- ATAPI disc ----
+    bool media_present() const { return image_data || image_file; }
+    uint32_t disc_sectors() const {
+        if (!media_present() || image_size <= image_offset) return 0;
+        const uint64_t n = (image_size - image_offset) / DVD_SECTOR_SIZE;
+        return n > 0xFFFFFFFFu ? 0xFFFFFFFFu : (uint32_t)n;
+    }
+    // XDVDFS volume descriptor ("MICROSOFT*XBOX*MEDIA") at sector 32 of the
+    // partition at `base`.
+    bool has_xdvdfs(uint64_t base) const {
+        char magic[20];
+        const uint64_t at = base + 32ull * DVD_SECTOR_SIZE;
+        if (!media_read(at, magic, sizeof magic)) return false;
+        return memcmp(magic, "MICROSOFT*XBOX*MEDIA", sizeof magic) == 0;
+    }
+    void detect_disc() {
+        image_offset = 0;
+        if (!has_xdvdfs(0) && has_xdvdfs(DUMP_GAME_OFFSET)) image_offset = DUMP_GAME_OFFSET;
+        xbox_disc = has_xdvdfs(image_offset);
+    }
+    // Insert a disc image held in memory (not owned).
+    void attach_disc(uint8_t* data, uint64_t size) {
+        close_disc();
+        image_data = data;
+        image_size = size;
+        detect_disc();
+    }
+    // Insert a disc image file.  False if it cannot be opened.
+    bool open_disc(const char* path) {
+        close_disc();
+        std::FILE* f = std::fopen(path, "rb");
+        if (!f) return false;
+        image_file = f;
+        image_size = file_size(f);
+        detect_disc();
+        return true;
+    }
+    // Eject: no disc.
+    void close_disc() {
+        if (image_file) std::fclose(image_file);
+        image_file = nullptr;
+        image_data = nullptr;
+        image_size = 0;
+        image_offset = 0;
+        xbox_disc = false;
     }
     void media_write(uint64_t off, const void* src, uint32_t n) {
         if (image_data && off <= image_size && n <= image_size - off)
@@ -432,6 +550,9 @@ struct IdeChannel {
                 if (!ata_load(cur_lba)) { abort_cmd(ata_err::IDNF); return false; }
             }
             return true;
+        case Xfer::AtapiIn:
+            if (total_left && disc_sectors_left) atapi_load_sector();
+            return true;
         default:
             return true;
         }
@@ -449,6 +570,9 @@ struct IdeChannel {
                 set_lba28(++cur_lba);
                 buf_pos = 0;
             }
+            return true;
+        case Xfer::AtapiOut:
+            buf_pos = 0;                   // a parameter list beyond buf: dropped
             return true;
         default:
             return true;
@@ -481,6 +605,10 @@ struct IdeChannel {
         case Xfer::Packet:
             atapi_execute();
             break;
+        case Xfer::AtapiOut:
+            if (total_left) atapi_begin_block(false);
+            else atapi_complete();         // MODE SELECT parameters: taken, not used
+            break;
         default:
             end_transfer();
             set_status(ata_status::DRDY_DSC);
@@ -489,7 +617,7 @@ struct IdeChannel {
     }
 
     bool xfer_in() const { return xfer == Xfer::AtaRead || xfer == Xfer::Identify || xfer == Xfer::AtapiIn; }
-    bool xfer_out() const { return xfer == Xfer::AtaWrite || xfer == Xfer::Packet; }
+    bool xfer_out() const { return xfer == Xfer::AtaWrite || xfer == Xfer::Packet || xfer == Xfer::AtapiOut; }
 
     // ---- PIO data port ----
     uint16_t data_read16() {
@@ -566,7 +694,7 @@ struct IdeChannel {
         // Done.  ACTIVE stays set when the table describes more than was
         // transferred (Intel PIIX semantics: interrupt with active).
         if (eot && cnt == 0) bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
-        if (xfer == Xfer::AtapiIn) {
+        if (xfer == Xfer::AtapiIn || xfer == Xfer::AtapiOut) {
             atapi_complete();
         } else {
             end_transfer();
@@ -593,18 +721,37 @@ struct IdeChannel {
 
     void atapi_complete() {
         end_transfer();
+        sense_key = sense_asc = sense_ascq = 0;
         regs[ide_tf::ERR_FEAT] = 0;
         regs[ide_tf::SECT_COUNT] = atapi::IR_IO | atapi::IR_COD;
         set_status(ata_status::DRDY_DSC);
         raise_irq();
     }
 
-    void atapi_fail() {
+    // CHECK CONDITION: the sense key in the error register, the details
+    // for REQUEST SENSE.
+    void atapi_check_condition(uint8_t key, uint8_t asc, uint8_t ascq = 0) {
         end_transfer();
-        regs[ide_tf::ERR_FEAT] = ata_err::ABRT;
+        sense_key = key;
+        sense_asc = asc;
+        sense_ascq = ascq;
+        regs[ide_tf::ERR_FEAT] = (uint8_t)(key << 4);
         regs[ide_tf::SECT_COUNT] = atapi::IR_IO | atapi::IR_COD;
         set_status(ata_status::DRDY_DSC_ERR);
         raise_irq();
+    }
+
+    // The data phase of the current packet command: total_left bytes, the
+    // first chunk in buf (data in).
+    void atapi_start_data(bool in) {
+        dma = packet_dma;
+        if (dma) {
+            regs[ide_tf::SECT_COUNT] = in ? atapi::IR_IO : 0;
+            set_status(ata_status::DRDY_DSC_DRQ);
+            try_dma();
+        } else {
+            atapi_begin_block(in);
+        }
     }
 
     // Start the data-in phase of a reply in buf[0, len), cut to `alloc`.
@@ -615,14 +762,102 @@ struct IdeChannel {
         buf_pos = 0;
         buf_len = n;
         total_left = n;
-        dma = packet_dma;
-        if (dma) {
-            regs[ide_tf::SECT_COUNT] = atapi::IR_IO;
-            set_status(ata_status::DRDY_DSC_DRQ);
-            try_dma();
-        } else {
-            atapi_begin_block(true);
+        disc_sectors_left = 0;
+        atapi_start_data(true);
+    }
+
+    void atapi_load_sector() {
+        if (!media_read(image_offset + (uint64_t)disc_lba * DVD_SECTOR_SIZE, buf, DVD_SECTOR_SIZE))
+            memset(buf, 0, DVD_SECTOR_SIZE);
+        ++disc_lba;
+        --disc_sectors_left;
+        buf_pos = 0;
+        buf_len = DVD_SECTOR_SIZE;
+    }
+
+    bool atapi_need_media() {
+        if (media_present()) return true;
+        atapi_check_condition(scsi::X_SENSE_NOT_READY, scsi::ASC_MEDIUM_NOT_PRESENT);
+        return false;
+    }
+
+    void atapi_read(uint32_t lba, uint32_t count) {
+        if (!atapi_need_media()) return;
+        if (lba > disc_sectors() || count > disc_sectors() - lba) {
+            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_LBA_OUT_OF_RANGE);
+            return;
         }
+        if (count == 0) { atapi_complete(); return; }
+        xfer = Xfer::AtapiIn;
+        disc_lba = lba;
+        disc_sectors_left = count;
+        total_left = (uint64_t)count * DVD_SECTOR_SIZE;
+        atapi_load_sector();
+        atapi_start_data(true);
+    }
+
+    // A mode page at dst; its length, 0 if not supported.  `changeable`:
+    // the mask of changeable parameters (none).
+    uint32_t mode_page(uint8_t code, uint8_t* dst, bool changeable) const {
+        uint32_t len = 0;
+        switch (code) {
+        case scsi::PAGE_ERROR_RECOVERY:
+            len = 12;
+            memset(dst, 0, len);
+            if (!changeable) dst[3] = 5;                 // read retry count
+            break;
+        case scsi::PAGE_CAPABILITIES:
+            len = 22;
+            memset(dst, 0, len);
+            if (!changeable) {
+                dst[2] = 0x08 | 0x01;                    // reads DVD-ROM, CD-R
+                dst[4] = 0x01;                           // audio play
+                dst[6] = (1 << 5) | (1 << 3) | 0x01;     // tray, eject, lock
+                dst[8] = 0x02; dst[9] = 0xC0;            // max speed (KB/s)
+                dst[12] = 0x02; dst[13] = 0x00;          // buffer (KB)
+                dst[14] = 0x02; dst[15] = 0xC0;          // current speed
+            }
+            break;
+        case scsi::PAGE_XBOX_SECURITY:
+            // DVDX2 authentication page: partition area, CDF valid and
+            // authenticated, as the drive reports after authenticating an
+            // Xbox game disc.  Not an Xbox disc: no CDF.
+            len = 20;
+            memset(dst, 0, len);
+            if (!changeable && xbox_disc) dst[2] = dst[3] = dst[4] = 1;
+            break;
+        default:
+            return 0;
+        }
+        dst[0] = code;
+        dst[1] = (uint8_t)(len - 2);
+        return len;
+    }
+
+    void atapi_mode_sense() {
+        const uint8_t pc   = packet[2] >> 6;
+        const uint8_t code = packet[2] & 0x3F;
+        const uint32_t alloc = (uint32_t)(packet[7] << 8 | packet[8]);
+        if (pc == 3) {
+            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_SAVING_NOT_SUPPORTED);
+            return;
+        }
+        memset(buf, 0, 8);                       // mode parameter header (10)
+        uint32_t len = 8;
+        if (code == scsi::PAGE_ALL) {
+            for (uint8_t c : {scsi::PAGE_ERROR_RECOVERY, scsi::PAGE_CAPABILITIES, scsi::PAGE_XBOX_SECURITY})
+                len += mode_page(c, buf + len, pc == 1);
+        } else {
+            const uint32_t n = mode_page(code, buf + len, pc == 1);
+            if (!n) {
+                atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_INVALID_FIELD);
+                return;
+            }
+            len += n;
+        }
+        buf[0] = (uint8_t)((len - 2) >> 8);
+        buf[1] = (uint8_t)(len - 2);
+        atapi_reply(len, alloc);
     }
 
     void start_packet() {
@@ -639,19 +874,33 @@ struct IdeChannel {
         set_status(ata_status::DRDY_DSC_DRQ);   // no INTRQ: IDENTIFY word 0 DRQ type 00
     }
 
+    static uint32_t be32(const uint8_t* p) {
+        return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+    }
+
     void atapi_execute() {
         memcpy(packet, buf, sizeof packet);
         end_transfer();
         switch (packet[0]) {
         case scsi::TEST_UNIT_READY:
-            atapi_complete();
+            if (atapi_need_media()) atapi_complete();
+            break;
+        case scsi::REQUEST_SENSE:
+            memset(buf, 0, 18);
+            buf[0]  = 0x70;                      // current error, fixed format
+            buf[2]  = sense_key;
+            buf[7]  = 10;                        // additional length
+            buf[12] = sense_asc;
+            buf[13] = sense_ascq;
+            sense_key = sense_asc = sense_ascq = 0;
+            atapi_reply(18, packet[4]);
             break;
         case scsi::INQUIRY: {
             memset(buf, 0, 36);
             buf[0] = scsi::INQ_TYPE_CDROM;
             buf[1] = scsi::INQ_REMOVABLE;
             buf[2] = 0x00;  // version
-            buf[3] = 0x21;  // response format
+            buf[3] = 0x21;  // ATAPI version 2, response format 1
             buf[4] = 31;    // additional length
             memcpy(buf + 8,  "XBOX    ", 8);  // vendor
             memcpy(buf + 16, "DVD             ", 16); // product
@@ -659,13 +908,49 @@ struct IdeChannel {
             atapi_reply(36, packet[4]);
             break;
         }
-        case scsi::MODE_SENSE_10:
-            memset(buf, 0, 8);
-            buf[1] = 6;  // mode data length - 1
-            atapi_reply(8, (uint32_t)(packet[7] << 8 | packet[8]));
+        case scsi::START_STOP_UNIT:
+        case scsi::PREVENT_ALLOW:
+            atapi_complete();
             break;
+        case scsi::READ_CAPACITY: {
+            if (!atapi_need_media()) break;
+            const uint32_t n = disc_sectors();
+            const uint32_t last = n ? n - 1 : 0;
+            const uint8_t reply[8] = {(uint8_t)(last >> 24), (uint8_t)(last >> 16), (uint8_t)(last >> 8), (uint8_t)last,
+                                      0, 0, (uint8_t)(DVD_SECTOR_SIZE >> 8), 0};
+            memcpy(buf, reply, sizeof reply);
+            atapi_reply(8, 8);
+            break;
+        }
+        case scsi::READ_10:
+            atapi_read(be32(packet + 2), (uint32_t)(packet[7] << 8 | packet[8]));
+            break;
+        case scsi::READ_12:
+            atapi_read(be32(packet + 2), be32(packet + 6));
+            break;
+        case scsi::SEEK_10:
+            if (!atapi_need_media()) break;
+            if (be32(packet + 2) >= disc_sectors()) {
+                atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_LBA_OUT_OF_RANGE);
+                break;
+            }
+            atapi_complete();
+            break;
+        case scsi::MODE_SENSE_10:
+            atapi_mode_sense();
+            break;
+        case scsi::MODE_SELECT_10: {
+            const uint32_t n = (uint32_t)(packet[7] << 8 | packet[8]);
+            if (n == 0) { atapi_complete(); break; }
+            xfer = Xfer::AtapiOut;
+            buf_pos = 0;
+            buf_len = n < sizeof buf ? (n + 1) & ~1u : (uint32_t)sizeof buf;
+            total_left = n;
+            atapi_start_data(false);
+            break;
+        }
         default:
-            atapi_fail();
+            atapi_check_condition(scsi::X_SENSE_ILLEGAL_REQUEST, scsi::ASC_INVALID_OPCODE);
             break;
         }
     }
@@ -815,6 +1100,13 @@ struct IdeState {
     static constexpr int PRIMARY_IRQ   = 14;
     static constexpr int SECONDARY_IRQ = 15;
 
+    IdeState(const IdeState&) = delete;
+    IdeState& operator=(const IdeState&) = delete;
+    ~IdeState() {
+        primary.close_disc();
+        secondary.close_disc();
+    }
+
     IdeState() {
         primary.present   = true;
         primary.irq_num   = PRIMARY_IRQ;
@@ -867,12 +1159,16 @@ struct IdeState {
     static void init_dvd_identify(IdeChannel& ch) {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
-        w[0]  = 0x8580;
+        w[0]  = 0x8580;   // ATAPI, CD/DVD, removable, 12-byte packets
         set_ata_string(w + 27, "XBOX DVD", 40);
         set_ata_string(w + 10, "0000000001", 20);
         set_ata_string(w + 23, "1.00", 8);
-        w[49] = 0x0200;
+        w[49] = 0x0300;   // LBA, DMA
+        w[53] = 0x0006;   // words 64-70 and 88 valid
+        w[63] = 0x0007;   // multiword DMA 0-2
+        w[64] = 0x0003;   // PIO modes 3, 4
         w[80] = 0x007E;
+        w[88] = 0x0007;   // UDMA 0-2
     }
 
     static void set_ata_string(uint16_t* dst, const char* src, int byte_len) {

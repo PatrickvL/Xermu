@@ -420,6 +420,10 @@ add_executable(test_ide_ata src/tests/test_ide_ata.cpp)
 target_include_directories(test_ide_ata PRIVATE src src/cpu)
 xermu_warnings(test_ide_ata)
 
+add_executable(test_ide_atapi src/tests/test_ide_atapi.cpp)
+target_include_directories(test_ide_atapi PRIVATE src src/cpu)
+xermu_warnings(test_ide_atapi)
+
 add_executable(test_net_nat src/tests/test_net_nat.cpp)
 target_link_libraries(test_net_nat PRIVATE xermu_cpu)   # logging, sockets, threads
 xermu_warnings(test_net_nat)
@@ -683,7 +687,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc
-          ide_ata)
+          ide_ata ide_atapi)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
