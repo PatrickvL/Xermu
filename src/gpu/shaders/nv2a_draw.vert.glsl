@@ -81,11 +81,19 @@ uint attr_bytes(uint fmt) {
 // Vertex data source: guest RAM (byte address) or, for inline vertices,
 // the vertex scratch (byte offset into it).
 bool g_from_scratch;
-uint src_read32(uint addr) {
+uint src_read32_aligned(uint addr) {
     return g_from_scratch ? gpu.data[SCRATCH_DW + ((addr >> 2) & (MAX_SCRATCH - 1u))] : ram_read32(addr);
 }
+// Vertex arrays need not be dword aligned (a stride of 18 with a float
+// attribute at offset 6, as MatrixPaletteSkinning's blend weights): an
+// unaligned dword is put together from the two it straddles.
+uint src_read32(uint addr) {
+    uint sh = (addr & 3u) * 8u;
+    uint lo = src_read32_aligned(addr & ~3u);
+    return sh == 0u ? lo : (lo >> sh) | (src_read32_aligned((addr & ~3u) + 4u) << (32u - sh));
+}
 uint src_read16(uint addr) {
-    return (src_read32(addr & ~3u) >> ((addr & 2u) * 8u)) & 0xFFFFu;
+    return (src_read32_aligned(addr & ~3u) >> ((addr & 2u) * 8u)) & 0xFFFFu;
 }
 
 vec4 decode_attribute(uint fmt, uint addr) {
