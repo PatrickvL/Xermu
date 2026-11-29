@@ -18,6 +18,7 @@
 #include "pit.hpp"
 #include "cmos.hpp"
 #include "misc_io.hpp"
+#include "uart.hpp"
 #include "acpi.hpp"
 #include "device_events.hpp"
 #include "online_session.hpp"
@@ -89,6 +90,7 @@ struct XboxHardware {
     PitState    pit;
     CmosState   cmos;
     MiscIoState misc;
+    UartState   uart;     // COM1: the LPC SuperIO serial port (debug output)
     AcpiState   acpi;
     uint8_t*    ram = nullptr;
     uint32_t    ram_size = 0;
@@ -558,6 +560,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x61, sysctl_read, sysctl_write, &hw->misc);
     exec.register_io(0x80, post_code_read, post_code_write, &hw->misc);
     exec.register_io(0xE9, debug_console_read, debug_console_write);
+    exec.register_io_range(UartState::COM1, 8, uart_io_read, uart_io_write, &hw->uart);
     exec.register_io(0xCF8, pci_io_read_cf8, pci_io_write_cf8, &hw->pci);
     exec.register_io(0xCFC, pci_io_read_cfc, pci_io_write_cfc, &hw->pci);
 
