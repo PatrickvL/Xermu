@@ -1549,6 +1549,23 @@ struct Gen {
 
     // ---- Control flow (the last instruction of a block) -------------------------
 
+    // A taken branch's exit, chained.  After JSR's push or RTS's pop
+    // (`stacked`): a stack error pending is step_tail's turn (no chaining).
+    void branch_exit(uint32_t target, Gpr treg, bool stacked) {
+        const uint32_t cyc = blk_cycles + cycles + 2;
+        if (stacked) {
+            const int fault = a.label();
+            x64::mov(a, x64::EAX, core(DSP_OFF(exc_pending)));
+            x64::test(a, x64::EAX, x64::EAX);
+            a.jcc(Cond::ne, fault);
+            exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg, chain);
+            a.bind(fault);
+            exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg);
+            return;
+        }
+        exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg, chain);
+    }
+
     // Taken: to `target` (a constant, or the register `treg`), after JSR's
     // push when `sub`.  Not taken: on to the block's end.
     void transfer(bool conditional, uint32_t cc, bool sub, uint32_t target, Gpr treg = x64::ESP) {
@@ -1564,8 +1581,7 @@ struct Gen {
             call(reinterpret_cast<const void*>(&h_push));
         }
         if (treg.reg != x64::Reg::rsp) x64::and_(a, treg, int32_t(kM24));
-        exit_seq(a, target & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, treg,
-                 sub ? nullptr : chain);
+        branch_exit(target & kM24, treg, sub);
         a.bind(not_taken);
     }
 
@@ -1613,7 +1629,7 @@ struct Gen {
         call(reinterpret_cast<const void*>(&h_pop));
         x64::mov(a, kT[0], x64::EAX);
         x64::and_(a, kT[0], int32_t(kM24));
-        exit_seq(a, 0, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue, kT[0]);
+        branch_exit(0, kT[0], true);
         return true;
     }
 
@@ -1669,8 +1685,7 @@ struct Gen {
             x64::mov(a, w32(kArg1), (pc + words) & kM24);
             call(reinterpret_cast<const void*>(&h_push));
         }
-        exit_seq(a, (br ? pc + ext : ext) & kM24, blk_cycles + cycles + 2, blk_ins + 1, kExitBranch, epilogue,
-                 x64::ESP, sub ? nullptr : chain);
+        branch_exit((br ? pc + ext : ext) & kM24, x64::ESP, sub);
         a.bind(not_taken);
         return true;
     }

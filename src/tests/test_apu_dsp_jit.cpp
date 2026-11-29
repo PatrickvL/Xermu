@@ -385,7 +385,10 @@ int sweep_budgets() {
                                  0x0605A0,           // rep #5
                                  0x200040,           //   add x0,a
                                  0x000086};          // wait
-    return sweep_budgets(do_prog, 6, "DO") + sweep_budgets(rep_prog, 4, "REP");
+    const uint32_t jsr_prog[] = {0x0D0000};          // jsr $0: chained to itself until the stack overflows
+    const uint32_t rts_prog[] = {0x00000C};          // rts with SP 0: underflow, to SSH0 = 0 (itself)
+    return sweep_budgets(do_prog, 6, "DO") + sweep_budgets(rep_prog, 4, "REP") + sweep_budgets(jsr_prog, 1, "JSR") +
+           sweep_budgets(rts_prog, 1, "RTS");
 }
 
 int main(int argc, char** argv) {
