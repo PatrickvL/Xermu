@@ -688,6 +688,24 @@ static void test_best_guesses() {
     }
 }
 
+// ---- FE memory fence ------------------------------------------------------------
+
+// Writing FEMEMDATA writes its value to guest memory at FEMEMADDR (what
+// DirectSound polls for after its methods); an address outside RAM is
+// ignored.
+static void test_fe_memory_fence() {
+    VpRig r;
+    apu_write(APU_BASE + papu::FEMEMADDR, 0x5000, 4, r.apu.get());
+    apu_write(APU_BASE + papu::FEMEMDATA, 0x12345678, 4, r.apu.get());
+    uint32_t got;
+    memcpy(&got, r.ram.data() + 0x5000, 4);
+    CHECK(got == 0x12345678 && apu_read(APU_BASE + papu::FEMEMDATA, 4, r.apu.get()) == 0x12345678,
+          "FEMEMDATA written to FEMEMADDR: %08X", got);
+    apu_write(APU_BASE + papu::FEMEMADDR, (uint32_t)r.ram.size() - 2, 4, r.apu.get());
+    apu_write(APU_BASE + papu::FEMEMDATA, 0xFFFFFFFF, 4, r.apu.get());
+    CHECK(r.ram[r.ram.size() - 2] == 0 && r.ram[r.ram.size() - 1] == 0, "FEMEMADDR past the end of RAM: ignored");
+}
+
 // ---- VOICE_LOCK ----------------------------------------------------------------
 
 // A frame that starts while the CPU has a voice locked (in the middle of an
@@ -830,6 +848,7 @@ int main() {
     test_resampler();
     test_best_guesses();
     test_voice_lock();
+    test_fe_memory_fence();
     test_outbuf();
     test_aci_dma();
     test_aci_inputs();

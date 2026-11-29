@@ -50,6 +50,8 @@ static constexpr uint32_t FEAV        = 0x1118;  // FE active voice
 static constexpr uint32_t FESTATE     = 0x1108;  // FE state
 static constexpr uint32_t FESTATUS    = 0x110C;  // FE status
 static constexpr uint32_t FENADDR     = 0x115C;  // FE notifier base (PA)
+static constexpr uint32_t FEMEMADDR   = 0x1324;  // FE memory fence: guest address
+static constexpr uint32_t FEMEMDATA   = 0x1334;  //   and the value written there (on writing this)
 static constexpr uint32_t FEDECMETH   = 0x1300;  // FE method being decoded (trap)
 static constexpr uint32_t FEDECPARAM  = 0x1304;  // its parameter
 static constexpr uint32_t FETFORCE0   = 0x1500;  // FE test force 0
@@ -1835,6 +1837,18 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         apu->reg(off) &= ~val;
         apu->update_irq();
         return;
+    case papu::FEMEMDATA: {
+        // The front end writes the value to guest memory at FEMEMADDR once
+        // the methods before it are done (xemu).  DirectSound polls that
+        // address after writing a counter here (Turok: up to 100 polls with
+        // KeStallExecutionProcessor(1) between them).  The front end's
+        // methods run here, on the CPU thread, as they are written: they
+        // are done now.
+        apu->reg(off) = val;
+        const uint32_t pa = apu->reg(papu::FEMEMADDR);
+        if (apu->ram && apu->ram_size >= 4 && pa <= apu->ram_size - 4) memcpy(apu->ram + pa, &val, 4);
+        return;
+    }
     case papu::IEN:
         apu->reg(off) = val;
         apu->update_irq();
