@@ -45,6 +45,8 @@ const uint NV097_SET_FLIP_WRITE                 = 0x0124;
 const uint NV097_SET_FLIP_MODULO                = 0x0128;
 const uint NV097_FLIP_INCREMENT_WRITE           = 0x012C;
 const uint NV097_FLIP_STALL                     = 0x0130;
+const uint NV097_SET_CONTEXT_DMA_COLOR          = 0x0194;
+const uint NV097_SET_CONTEXT_DMA_ZETA           = 0x0198;
 const uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
 const uint NV097_SET_CONTEXT_DMA_REPORT         = 0x01A8;
 const uint NV097_GET_REPORT                     = 0x17D0;
@@ -214,6 +216,21 @@ uint dma_object_base(uint inst) {
 uint dma_handle_base(uint handle) {
     uint inst = ramht_lookup(handle);
     return dma_object_base(inst != 0xFFFFFFFFu ? inst : (handle & 0xFFFFu) << 4);
+}
+
+// RAM address of the colour / zeta surface: the SET_SURFACE_*_OFFSET value is
+// relative to the DMA object named by SET_CONTEXT_DMA_COLOR / _ZETA.  Direct3D
+// points that object at RAM base 0 and puts the full address in the offset, so
+// the base is 0; pbkit (nxdk) points the colour object (DMA channel 9) at the
+// current back buffer and uses offset 0, so the base must be added or the
+// surface lands at RAM offset 0.
+uint color_surface_addr() {
+    return (dma_handle_base(pg_read(NV097_SET_CONTEXT_DMA_COLOR)) +
+            pg_read(NV097_SET_SURFACE_COLOR_OFFSET)) & ram_mask();
+}
+uint zeta_surface_addr() {
+    return (dma_handle_base(pg_read(NV097_SET_CONTEXT_DMA_ZETA)) +
+            pg_read(NV097_SET_SURFACE_ZETA_OFFSET)) & ram_mask();
 }
 
 // ===================== Draws ===============================================
@@ -560,7 +577,7 @@ void clear_surface(uint flags) {
     uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
     if (zk == 0u) flags &= ~3u;
     if ((flags & 0xF3u) == 0u) return;
-    uint fb_offset  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
+    uint fb_offset  = color_surface_addr();
     uint pitch      = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
     uint format     = pg_read(NV097_SET_SURFACE_FORMAT);
     uint clip_h     = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
@@ -595,7 +612,7 @@ void clear_surface(uint flags) {
     if ((flags & 0xF0u) != 0u)
         mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * (fmt <= 3u ? 2u : 4u));
     if ((flags & 3u) != 0u) {
-        uint zoff = pg_read(NV097_SET_SURFACE_ZETA_OFFSET) & ram_mask();
+        uint zoff = zeta_surface_addr();
         uint zpitch = pg_read(NV097_SET_SURFACE_PITCH) >> 16;
         gpu.data[CTL_CLEAR + 13u] = zoff;
         gpu.data[CTL_CLEAR + 14u] = zpitch | (zk << 16);
@@ -1032,7 +1049,7 @@ void main() {
     uvec2 aa = aa_factor(format);
     uint w = min(((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x, 4096u);
     uint h = min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u);
-    uint color  = pg_read(NV097_SET_SURFACE_COLOR_OFFSET) & ram_mask();
+    uint color  = color_surface_addr();
     uint pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
     gpu.data[CTL_BATCH_SURFACE + 0u] = color;
     gpu.data[CTL_BATCH_SURFACE + 1u] = pitch;
@@ -1047,7 +1064,7 @@ void main() {
     gpu.data[CTL_DISPATCH + 1u] = drawable ? (h + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 2u] = 1u;
     uint zk = zeta_kind(format);
-    uint zoff = pg_read(NV097_SET_SURFACE_ZETA_OFFSET) & ram_mask();
+    uint zoff = zeta_surface_addr();
     uint zpitch = pitch_reg_zeta();
     bool zeta = drawable && batch_uses_zeta && zk != 0u && zpitch != 0u;
     gpu.data[CTL_BATCH_ZETA + 0u] = zoff;
