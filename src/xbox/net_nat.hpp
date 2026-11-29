@@ -529,7 +529,7 @@ private:
         if (flags & TCP_ACK) {
             if (seq_lt(c.snd_una, ack) && seq_le(ack, c.snd_nxt)) {
                 uint32_t acked = ack - c.snd_una;
-                size_t data_acked = std::min<size_t>(acked, c.to_guest.size());
+                size_t data_acked = (std::min<size_t>)(acked, c.to_guest.size());
                 c.to_guest.erase(c.to_guest.begin(), c.to_guest.begin() + ptrdiff_t(data_acked));
                 c.snd_una = ack;
             }
@@ -579,7 +579,7 @@ private:
             if (sent >= c.to_guest.size()) break;
             size_t in_flight = sent;
             if (in_flight >= c.guest_window) break;
-            size_t chunk = std::min({c.to_guest.size() - sent, size_t(c.mss), size_t(c.guest_window) - in_flight});
+            size_t chunk = (std::min)({c.to_guest.size() - sent, size_t(c.mss), size_t(c.guest_window) - in_flight});
             emit_tcp(c, TCP_ACK | TCP_PSH, c.snd_nxt, c.to_guest.data() + sent, chunk);
             c.snd_nxt += uint32_t(chunk);
             c.last_send = now;
@@ -618,7 +618,7 @@ private:
         if ((revents & (POLLIN | POLLHUP | POLLERR)) && !c.host_eof) {
             while (c.to_guest.size() < TCP_BUFFER) {
                 int got = int(recv(c.sock, reinterpret_cast<char*>(buf.data()),
-                                   int(std::min(buf.size(), TCP_BUFFER - c.to_guest.size())), 0));
+                                   int((std::min)(buf.size(), TCP_BUFFER - c.to_guest.size())), 0));
                 if (got > 0) { c.to_guest.insert(c.to_guest.end(), buf.data(), buf.data() + got); continue; }
                 if (got == 0 || !would_block()) c.host_eof = true;   // closed (or failed): FIN after the data
                 break;
