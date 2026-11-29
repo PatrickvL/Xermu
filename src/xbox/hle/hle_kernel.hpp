@@ -719,6 +719,17 @@ struct XbeHeap {
     // Structured exception handling in progress, per thread (FS base).
     std::unordered_map<uint32_t, SehFrames> seh;
 
+    // The driver interface (hle_io.hpp), per thread (FS base): IofCompleteRequest
+    // calls running completion routines (the IRP, the caller's ESP, EAX to
+    // return), synchronous requests waiting for their driver; the IRPs the
+    // kernel built; IRPs marked must-complete.
+    struct IoCompletion { uint32_t irp, esp; bool set_eax; uint32_t eax; };
+    std::unordered_map<uint32_t, std::vector<IoCompletion>> io_completions;
+    struct IoSync { uint32_t irp = 0, block = 0, esp = 0, nargs = 0, returned_length = 0; bool pending = false; };
+    std::unordered_map<uint32_t, std::vector<IoSync>> io_syncs;
+    std::unordered_set<uint32_t> io_irps;
+    uint32_t io_must_complete = 0;
+
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
 
@@ -916,6 +927,10 @@ struct XbeHeap {
         isrs.clear();
         wait_deadline.clear();
         seh.clear();
+        io_completions.clear();
+        io_syncs.clear();
+        io_irps.clear();
+        io_must_complete = 0;
         signal_and_wait.clear();
         waiting_on.clear();
         pulsed.clear();
@@ -979,6 +994,10 @@ inline bool restore_launch_data_page(XbeHeap& heap, Executor& exec, const uint8_
     memcpy(pptr(exec, KDATA_LaunchDataPage()), &va, 4);
     return true;
 }
+
+} // namespace xbe
+#include "hle_io.hpp"
+namespace xbe {
 
 inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     using namespace fs_status;
@@ -2110,6 +2129,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_SEH_RETURN:        seh_handler_returned(exec, heap->seh[exec.ctx.fs_base]); return true;
     case HLE_SEH_NESTED:        seh_guard_handler(exec, false); return true;
     case HLE_SEH_NESTED_UNWIND: seh_guard_handler(exec, true); return true;
+    case HLE_IO_COMPLETION_RETURN: io_completion_returned(exec, *heap); return true;   // hle_io.hpp
+    case HLE_IO_SYNC_RETURN:       io_sync_returned(exec, *heap); return true;
+    case HLE_IO_SYNC_WAIT:         io_sync_wait(exec, *heap); return true;
     case HLE_THREAD_PARKED:                 // stopped for good: run the stub again
         exec.ctx.eip -= 7;
         exec.ctx.halted = true;
@@ -3116,27 +3138,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- I/O Manager stubs ----
 
-    case ORD_IoCreateDevice: {
-        // NTSTATUS IoCreateDevice(PDRIVER_OBJECT DriverObject, ULONG ExtensionSize,
-        //     PSTRING DeviceName, ULONG DeviceType, BOOLEAN Exclusive,
-        //     OUT PDEVICE_OBJECT *DeviceObject)
-        uint32_t ext_size   = stack_arg(exec, 1);
-        uint32_t dev_obj_pp = stack_arg(exec, 5);
-        // Allocate a fake DEVICE_OBJECT (>= 0xB8 bytes) + extension
-        uint32_t obj_size = 0xB8 + ext_size;
-        uint32_t obj_addr = heap->alloc(obj_size);
-        if (obj_addr) memset(gptr(exec, obj_addr), 0, obj_size);
-        if (dev_obj_pp + 4 <= exec.ram_size)
-            memcpy(gptr(exec, dev_obj_pp), &obj_addr, 4);
-        // Write DeviceExtension pointer at offset 0x28 in DEVICE_OBJECT
-        if (obj_addr && obj_addr + 0x2C <= exec.ram_size) {
-            uint32_t ext_ptr = (ext_size > 0) ? obj_addr + 0xB8 : 0;
-            memcpy(gptr(exec, obj_addr) + 0x28, &ext_ptr, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 6);
+    case ORD_IoCreateDevice:
+        io_create_device(exec, *heap);
         return true;
-    }
 
     case ORD_IoDeleteDevice:
         // void IoDeleteDevice(PDEVICE_OBJECT)
@@ -3727,42 +3731,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // void KiUnlockDispatcherDatabase(KIRQL) - fastcall
         return true;
 
-    case ORD_IoBuildSynchronousFsdRequest:
-        exec.ctx.gp[GP_EAX] = 0; // NULL IRP
-        stdcall_cleanup(exec, 7);
-        return true;
-    case ORD_IoInvalidDeviceRequest:
-        exec.ctx.gp[GP_EAX] = 0xC0000010u; // STATUS_INVALID_DEVICE_REQUEST
-        stdcall_cleanup(exec, 2);
-        return true;
-    case ORD_IoStartNextPacket:
-        stdcall_cleanup(exec, 1);
-        return true;
-    case ORD_IoStartPacket:
-        stdcall_cleanup(exec, 3);
-        return true;
-    case ORD_IoSynchronousDeviceIoControlRequest:
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 8);
-        return true;
-    case ORD_IoSynchronousFsdRequest:
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        stdcall_cleanup(exec, 5);
-        return true;
-    case ORD_IofCallDriver: {
-        // NTSTATUS fastcall IofCallDriver(PDEVICE_OBJECT Device, PIRP Irp)
-        // Args: ECX=Device, EDX=Irp
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
-        return true;
-    }
-    case ORD_IofCompleteRequest:
-        // VOID fastcall IofCompleteRequest(PIRP Irp, CCHAR Boost)
-        return true;
-    case ORD_IoMarkIrpMustComplete:
-        // BOOLEAN IoMarkIrpMustComplete(PIRP Irp)
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 1);
-        return true;
+    case ORD_IoBuildSynchronousFsdRequest:          io_build_synchronous_fsd_request(exec, *heap); return true;
+    case ORD_IoInvalidDeviceRequest:                io_invalid_device_request(exec, *heap); return true;
+    case ORD_IoStartNextPacket:                     io_start_next_packet(exec); return true;
+    case ORD_IoStartPacket:                         io_start_packet(exec); return true;
+    case ORD_IoSynchronousDeviceIoControlRequest:   io_synchronous_request(exec, *heap, true); return true;
+    case ORD_IoSynchronousFsdRequest:               io_synchronous_request(exec, *heap, false); return true;
+    case ORD_IofCallDriver:                         io_call_driver(exec); return true;   // FASTCALL (ECX, EDX)
+    case ORD_IofCompleteRequest:                    io_complete_request(exec, *heap); return true;  // FASTCALL
+    case ORD_IoMarkIrpMustComplete:                 io_mark_irp_must_complete(exec, *heap); return true;
 
     // ---- Kernel scheduler/DPC stubs ----
     case ORD_KeDisconnectInterrupt: {

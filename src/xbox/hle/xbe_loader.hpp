@@ -129,7 +129,17 @@ static constexpr uint32_t HLE_SEH_RETURN        = MAX_KERNEL_ORDINALS + 1;
 static constexpr uint32_t HLE_SEH_NESTED        = MAX_KERNEL_ORDINALS + 2;
 static constexpr uint32_t HLE_SEH_NESTED_UNWIND = MAX_KERNEL_ORDINALS + 3;
 static constexpr uint32_t HLE_THREAD_PARKED     = MAX_KERNEL_ORDINALS + 4;
-static constexpr uint32_t HLE_LAST_STUB         = HLE_THREAD_PARKED;
+// Pseudo-ordinals of the driver interface (hle_io.hpp): a completion
+// routine's and a dispatch routine's return (stubs that keep EAX), and the
+// wait of a synchronous request.
+static constexpr uint32_t HLE_IO_COMPLETION_RETURN = MAX_KERNEL_ORDINALS + 5;
+static constexpr uint32_t HLE_IO_SYNC_RETURN       = MAX_KERNEL_ORDINALS + 6;
+static constexpr uint32_t HLE_IO_SYNC_WAIT         = MAX_KERNEL_ORDINALS + 7;
+static constexpr uint32_t HLE_LAST_STUB            = HLE_IO_SYNC_WAIT;
+// Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
+inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
+    return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN;
+}
 static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 
 // Each HLE stub is 8 bytes:   MOV EAX, ordinal (5 bytes) + INT 0x20 (2 bytes) + RET (1 byte)
@@ -264,7 +274,7 @@ inline void init_kernel_data(uint8_t* ram);
 inline void write_hle_stubs(uint8_t* ram) {
     for (uint32_t ord = 0; ord <= HLE_LAST_STUB; ++ord) {
         uint8_t* stub = ram + HLE_STUB_BASE + ord * HLE_STUB_SIZE;
-        if (ord == HLE_SEH_RETURN) {       // keeps the handler's EAX on the stack
+        if (hle_stub_keeps_eax(ord)) {     // keeps the routine's EAX on the stack
             stub[0] = 0x50;                // PUSH EAX
             stub[1] = 0xB8;                // MOV EAX, imm32
             memcpy(stub + 2, &ord, 4);
