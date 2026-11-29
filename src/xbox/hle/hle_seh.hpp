@@ -1,7 +1,8 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // hle_seh.hpp — structured exception handling for the HLE kernel:
-// RtlRaiseException and RtlUnwind, dispatched through the thread's FS:[0] chain of
+// RtlRaiseException, RtlUnwind and the CPU exceptions a title takes
+// (KiDispatchException), dispatched through the thread's FS:[0] chain of
 // EXCEPTION_REGISTRATION_RECORDs {Prev, Handler} as the Xbox kernel does
 // (nboxkrnl's rtl/exp_sup.cpp, after NT's RtlDispatchException/RtlUnwind).
 //
@@ -49,10 +50,13 @@ constexpr uint32_t CTX_FLAGS = 0x000, CTX_EDI = 0x208, CTX_ESI = 0x20C, CTX_EBX 
 constexpr uint32_t CONTEXT_FULL = 0x00010007u;   // CONTEXT_CONTROL | CONTEXT_INTEGER | CONTEXT_SEGMENTS
 // NTSTATUS codes
 constexpr uint32_t ST_UNWIND = 0xC0000027u, ST_BAD_STACK = 0xC0000028u, ST_INVALID_UNWIND_TARGET = 0xC0000029u,
-                   ST_NONCONTINUABLE = 0xC0000025u, ST_INVALID_DISPOSITION = 0xC0000026u;
+                   ST_NONCONTINUABLE = 0xC0000025u, ST_INVALID_DISPOSITION = 0xC0000026u,
+                   ST_ACCESS_VIOLATION = 0xC0000005u, ST_ILLEGAL_INSTRUCTION = 0xC000001Du,
+                   ST_ARRAY_BOUNDS = 0xC000008Cu, ST_INTEGER_DIVIDE_BY_ZERO = 0xC0000094u,
+                   ST_INTEGER_OVERFLOW = 0xC0000095u, ST_BREAKPOINT = 0x80000003u, ST_SINGLE_STEP = 0x80000004u;
 }
 
-// One dispatch (RtlRaiseException) or unwind (RtlUnwind)
+// One dispatch (RtlRaiseException, a CPU exception) or unwind (RtlUnwind)
 // in progress on a thread.
 struct SehFrame {
     bool     unwind      = false;
@@ -381,6 +385,30 @@ inline void seh_rtl_unwind(Executor& exec, SehFrames& frames) {
     f.target = target;
     frames.push_back(f);
     seh_step(exec, frames);
+}
+
+// A CPU exception the guest took (no IDT in HLE): its code and record, as
+// KiDispatchException makes them.  Returns false for vectors not dispatched.
+inline bool seh_cpu_exception(Executor& exec, SehFrames& frames, uint8_t vector, uint32_t eip, uint32_t error) {
+    using namespace seh;
+    uint32_t code = 0, n = 0, params[2] = {};
+    uint32_t address = eip;
+    switch (vector) {
+    case 0:  code = ST_INTEGER_DIVIDE_BY_ZERO; break;
+    case 1:  code = ST_SINGLE_STEP; break;
+    case 3:  code = ST_BREAKPOINT; address = eip - 1; eip -= 1; break;   // after INT3
+    case 4:  code = ST_INTEGER_OVERFLOW; break;
+    case 5:  code = ST_ARRAY_BOUNDS; break;
+    case 6:  code = ST_ILLEGAL_INSTRUCTION; break;
+    case 13: code = ST_ACCESS_VIOLATION; n = 2; params[0] = 0; params[1] = 0xFFFFFFFFu; break;
+    case 14: code = ST_ACCESS_VIOLATION; n = 2; params[0] = (error & 2) ? 1 : 0; params[1] = exec.ctx.cr2; break;
+    default: return false;
+    }
+    // Rare, and a #UD may be an instruction the translator lacks: always told.
+    xlog::print(xlog::Level::warning, "[hle] CPU exception %u at 0x%08X (code 0x%08X) dispatched to the title's handlers\n",
+                vector, address, code);
+    seh_raise(exec, frames, 0, code, 0, address, n, params, eip, exec.ctx.gp[GP_ESP]);
+    return true;
 }
 
 } // namespace xbe

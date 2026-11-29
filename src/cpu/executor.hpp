@@ -329,6 +329,12 @@ struct Executor {
     HleHandler  hle_handler = nullptr;
     uint8_t     hle_vector  = 0x20;   // INT vector used for HLE traps
     void*       hle_user    = nullptr;
+    // HLE CPU exceptions: with no IDT (idtr_limit 0), an exception vector
+    // (0-31) goes to this callback (with hle_user) instead of halting; it
+    // returns false if it does not take the exception.
+    using HleExceptionHandler = bool(*)(Executor& exec, uint8_t vector, uint32_t eip,
+                                        uint32_t error_code, void* user);
+    HleExceptionHandler hle_exception = nullptr;
 
     // -----------------------------------------------------------------------
     // Allocate guest memory and the code cache, and start routing host faults

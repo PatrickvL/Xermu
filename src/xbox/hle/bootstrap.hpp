@@ -558,6 +558,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     }
 
     sys.exec->hle_handler = xbe::default_hle_handler;
+    sys.exec->hle_exception = xbe::hle_exception_handler;
     sys.exec->hle_user    = &sys.hle_heap;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
@@ -1046,6 +1047,7 @@ inline bool boot_lle_kernel(XboxSystem& sys, const BootConfig& cfg,
     setup_hle_fs(sys, cfg, sys.hle_heap.xbe_directory);
 
     sys.exec->hle_handler = xbe::default_hle_handler;
+    sys.exec->hle_exception = xbe::hle_exception_handler;
     sys.exec->hle_user    = &sys.hle_heap;
 
     // ---- Choose entry point ----

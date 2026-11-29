@@ -2075,6 +2075,13 @@ inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, u
     return false;
 }
 
+// A CPU exception the guest took (Executor::hle_exception: there is no IDT
+// in HLE): dispatched to the thread's exception handlers.
+inline bool hle_exception_handler(Executor& exec, uint8_t vector, uint32_t eip, uint32_t error, void* user) {
+    auto* heap = static_cast<XbeHeap*>(user);
+    return seh_cpu_exception(exec, heap->seh[exec.ctx.fs_base], vector, eip, error);
+}
+
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 

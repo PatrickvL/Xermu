@@ -505,6 +505,7 @@ int main(int argc, char** argv) {
         hle_heap.reset();
         hle_heap.device_clock = &hw->device_time;   // kernel time (KeQuery*), as at boot
         exec->hle_handler = xbe::default_hle_handler;
+        exec->hle_exception = xbe::hle_exception_handler;
         exec->hle_user    = &hle_heap;
         exec->register_io(0xEB, nullptr, io_irq_trigger_write, &hw->pic);
     }

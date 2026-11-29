@@ -1,6 +1,6 @@
 ; ===========================================================================
 ; seh.asm — structured exception handling in the HLE kernel (--xbox mode):
-; RtlRaiseException and RtlUnwind dispatched to the FS:[0]
+; RtlRaiseException, RtlUnwind and CPU exceptions dispatched to the FS:[0]
 ; chain of EXCEPTION_REGISTRATION_RECORDs {Prev, Handler}.
 ;
 ;   1. A C++-style throw / catch: RtlRaiseException; the inner handler
@@ -8,13 +8,16 @@
 ;      RtlUnwind (the inner handler sees the unwind) and jumps to its catch
 ;      block; RtlUnwind returns its ReturnValue.
 ;   2. A handler continues execution with a changed CONTEXT.
-;   3. Continuing a non-continuable exception raises
+;   3. A divide error (#DE) reaches the handler as
+;      STATUS_INTEGER_DIVIDE_BY_ZERO at the faulting instruction; it skips it.
+;   4. Continuing a non-continuable exception raises
 ;      STATUS_NONCONTINUABLE_EXCEPTION, chained to the first.
-;   4. An exception raised inside a handler is a nested exception: the
+;   5. An exception raised inside a handler is a nested exception: the
 ;      handler's frame sees it again with EXCEPTION_NESTED_CALL.
 ;
 ; Handlers: EXCEPTION_DISPOSITION __cdecl (EXCEPTION_RECORD*, Establisher,
-; CONTEXT*, DispatcherContext*).  The Xbox CONTEXT keeps Ebx at 0x210.
+; CONTEXT*, DispatcherContext*).  The Xbox CONTEXT keeps Ebx at 0x210, Eax
+; at 0x21C, Eip at 0x224.
 ; ===========================================================================
 
 %include "harness.inc"
@@ -27,6 +30,8 @@ ORG 0x1000
 %define RtlUnwind         HLE_STUB(312)
 
 %define CTX_EBX 0x210
+%define CTX_EAX 0x21C
+%define CTX_EIP 0x224
 
     mov dword [fs:0], 0xFFFFFFFF          ; empty chain
     mov [saved_ebp], ebp
@@ -76,7 +81,21 @@ catch1:
     pop dword [fs:0]
     add esp, 4
 
-; === 3. non-continuable ===
+; === 3. divide error ===
+    push handler_d
+    push dword [fs:0]
+    mov [fs:0], esp
+    mov eax, 7
+    xor edx, edx
+    xor ecx, ecx
+de_insn:
+    div ecx                               ; 2 bytes; the handler skips it
+    ASSERT_EQ eax, 0x77
+    ASSERT_EQ_MEM d_calls, 1
+    pop dword [fs:0]
+    add esp, 4
+
+; === 4. non-continuable ===
     push handler_e
     push dword [fs:0]
     mov [fs:0], esp
@@ -92,7 +111,7 @@ catch4:
     pop dword [fs:0]
     add esp, 4
 
-; === 4. nested exception ===
+; === 5. nested exception ===
     push handler_f
     push dword [fs:0]
     mov [fs:0], esp
@@ -143,6 +162,24 @@ handler_c:
     mov eax, [esp + 12]                   ; CONTEXT
     mov dword [eax + CTX_EBX], 0x22222222
     xor eax, eax                          ; ExceptionContinueExecution
+    ret
+
+handler_d:
+    inc dword [d_calls]
+    mov eax, [esp + 4]
+    cmp dword [eax], 0xC0000094           ; STATUS_INTEGER_DIVIDE_BY_ZERO
+    jne .bad
+    cmp dword [eax + 12], de_insn         ; ExceptionAddress
+    jne .bad
+    mov eax, [esp + 12]
+    cmp dword [eax + CTX_EIP], de_insn
+    jne .bad
+    add dword [eax + CTX_EIP], 2          ; skip DIV ECX
+    mov dword [eax + CTX_EAX], 0x77
+    xor eax, eax
+    ret
+.bad:
+    mov eax, 1                            ; continue search: unhandled
     ret
 
 handler_e:
@@ -197,6 +234,7 @@ esp_before:       dd 0
 a_calls:          dd 0
 b_calls:          dd 0
 b_unwound:        dd 0
+d_calls:          dd 0
 e_calls:          dd 0
 e_second_code:    dd 0
 e_second_chained: dd 0

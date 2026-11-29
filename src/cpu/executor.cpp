@@ -673,6 +673,10 @@ void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
 
 void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
                                   bool has_error, uint32_t error_code) {
+    // HLE without an IDT: CPU exceptions go to the HLE kernel's dispatcher.
+    if (hle_exception && ctx.idtr_limit == 0 && vector < 32 &&
+        hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
+        return;
     uint32_t idt_offset = (uint32_t)vector * 8;
     if (idt_offset + 7 > ctx.idtr_limit) {
         xlog::print(xlog::Level::error, "[exec] IDT vector %u exceeds limit (%u) at EIP=0x%08X\n",
@@ -1644,8 +1648,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Invalid opcode (#UD, vector 6): trace builder couldn't translate.
         if (ctx.stop_reason == StopReason::invalid_opcode) {
             prev_trace = nullptr;
-            // Xbox HLE without an IDT: nothing can handle it; halt.
-            if (hle_handler && ctx.idtr_limit == 0) {
+            // Xbox HLE without an IDT: the HLE kernel's dispatcher (if any)
+            // takes it, else nothing can handle it; halt.
+            if (hle_handler && ctx.idtr_limit == 0 && !hle_exception) {
                 log_guest_state(xlog::Level::error, "#UD with no IDT (HLE)");
                 ctx.halted = true;
                 break;
