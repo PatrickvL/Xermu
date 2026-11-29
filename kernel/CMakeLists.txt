@@ -40,6 +40,9 @@ set(XK_SOURCES
     src/misc.cpp
     src/mm.cpp
     src/nt.cpp
+    src/ob/nt_objects.cpp
+    src/ob/ob.cpp
+    src/ob/obp.cpp
     src/ob.cpp
     src/ps.cpp
     src/rt.cpp
@@ -84,7 +87,7 @@ add_custom_command(
 add_executable(xboxkrnl ${XK_SOURCES} ${XK_ASM_SOURCES} ${XK_STUBS})
 set_target_properties(xboxkrnl PROPERTIES OUTPUT_NAME xboxkrnl SUFFIX .exe LINK_DEPENDS ${XK_DEF}
                                           CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON CXX_EXTENSIONS OFF)
-target_include_directories(xboxkrnl PRIVATE include src)
+target_include_directories(xboxkrnl PRIVATE include src src/compat)
 
 # Freestanding, no floating point or SIMD in the kernel (titles own the
 # FPU/SSE state), no exceptions, no stack probes, no stack protector.
@@ -97,6 +100,9 @@ target_compile_options(xboxkrnl PRIVATE
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-Wall -Wextra -Wno-unused-parameter>
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-O2>)
 set_source_files_properties(src/rt.cpp PROPERTIES COMPILE_OPTIONS -fno-builtin)
+# Ported nboxkrnl sources keep their code as it is.
+set_source_files_properties(src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp src/ex_rwlock.cpp
+                            PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-variable")
 
 # The image: base 0x80010000, no relocations, native subsystem, exports by
 # ordinal only, reproducible.

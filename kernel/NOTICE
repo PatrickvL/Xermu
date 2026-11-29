@@ -38,6 +38,17 @@ Ported code
 
 src/ex_rwlock.cpp  <- nboxkrnl src/ex/rwlock.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720, PatrickvL, Fisherman166; from Cxbx-Reloaded)
+src/ob/ob.hpp, src/ob/obp.hpp, src/ob/ob.cpp, src/ob/obp.cpp
+                   <- nboxkrnl src/ob/ (same names) @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+src/ob/nt_objects.cpp
+                   <- nboxkrnl src/nt/objects.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+    Changes: includes point at src/nbox.hpp (nboxkrnl's type and service
+    names mapped onto this kernel's) and src/ob.h; line endings; the
+    __try/__except around KeWaitForSingleObject in NtWaitForSingleObjectEx
+    is removed (no compiler SEH runtime here); ObpDeleteSymbolicLink, left
+    unimplemented there, releases the link's target object.
 
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);

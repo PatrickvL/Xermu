@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Kernel start-up: from KernelEntry (entry.S) to the launch XBE.
-#include "ke.h"
+#include "ob.h"
 
 // ---- System information exports -------------------------------------------------
 
@@ -59,6 +59,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[ki] GDT, IDT and TSS loaded\n");
 
     xk_mm_init(bi);
+    if (!ObInitSystem()) xk_panic("object manager initialisation failed");
 
     xk_hal_init();
     xk_printf("[hal] PIC vectors %02x-%02x, PIT at 1 kHz\n", XK_IRQ_VECTOR_BASE, XK_IRQ_VECTOR_BASE + 15);

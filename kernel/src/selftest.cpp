@@ -8,8 +8,7 @@
 #include "ob.h"
 #include "ps.h"
 
-extern "C" NTSTATUS XBOXAPI NtClose(ULONG);
-extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(ULONG, BOOLEAN, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(void*, BOOLEAN, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG*, ULONG, ULONG, ULONG, ULONG*, void*, void*, BOOLEAN,
                                                    BOOLEAN, void*);
 extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR, BOOLEAN, LARGE_INTEGER*);
@@ -61,9 +60,9 @@ void XBOXAPI set_flag(void* p) { *static_cast<volatile LONG*>(p) = 1; }
 void test_thread_runs() {
     volatile LONG flag = 0;
     ULONG h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag);
-    NTSTATUS s = h ? NtWaitForSingleObject(h, 0, nullptr) : -1;
+    NTSTATUS s = h ? NtWaitForSingleObject((HANDLE)h, 0, nullptr) : -1;
     check("a thread runs and its handle signals on exit", h && s == X_STATUS_SUCCESS && flag == 1);
-    if (h) NtClose(h);
+    if (h) NtClose((HANDLE)h);
 }
 
 // ---- Events: ping-pong ----------------------------------------------------------------
@@ -95,8 +94,8 @@ void test_events() {
         ok = KeWaitForSingleObject(&pp.pong, 0, 0, 0, &t) == X_STATUS_SUCCESS && pp.count == i + 1;
     }
     if (h) {
-        NtWaitForSingleObject(h, 0, nullptr);
-        NtClose(h);
+        NtWaitForSingleObject((HANDLE)h, 0, nullptr);
+        NtClose((HANDLE)h);
     }
     check("synchronization events ping-pong between threads", ok);
 }
@@ -203,10 +202,10 @@ void test_round_robin() {
     LARGE_INTEGER t = ms(100);
     KeDelayExecutionThread(0, 0, &t);
     stop = 1;
-    if (ha) NtWaitForSingleObject(ha, 0, nullptr);
-    if (hb) NtWaitForSingleObject(hb, 0, nullptr);
-    if (ha) NtClose(ha);
-    if (hb) NtClose(hb);
+    if (ha) NtWaitForSingleObject((HANDLE)ha, 0, nullptr);
+    if (hb) NtWaitForSingleObject((HANDLE)hb, 0, nullptr);
+    if (ha) NtClose((HANDLE)ha);
+    if (hb) NtClose((HANDLE)hb);
     check("equal-priority busy threads share the processor", a.counter > 0 && b.counter > 0);
 }
 
@@ -234,8 +233,8 @@ void test_preemption() {
     KeSetEvent(&pp.go, 0, 0);           // it preempts us here
     pp.order = 1;
     if (h) {
-        NtWaitForSingleObject(h, 0, nullptr);
-        NtClose(h);
+        NtWaitForSingleObject((HANDLE)h, 0, nullptr);
+        NtClose((HANDLE)h);
     }
     check("a higher-priority thread preempts at once", pp.high_saw == 0);
 }
@@ -248,8 +247,8 @@ void test_suspend() {
     bool ok = h && flag == 0;
     ULONG prev = 0;
     if (h) NtResumeThread(h, &prev);
-    if (h) NtWaitForSingleObject(h, 0, nullptr);
-    if (h) NtClose(h);
+    if (h) NtWaitForSingleObject((HANDLE)h, 0, nullptr);
+    if (h) NtClose((HANDLE)h);
     check("a thread created suspended runs after resume", ok && prev == 1 && flag == 1);
 }
 
@@ -279,10 +278,10 @@ void test_critical_section() {
     RtlInitializeCriticalSection(c.cs);
     ULONG h1 = spawn(reinterpret_cast<void*>(cs_worker), &c);
     ULONG h2 = spawn(reinterpret_cast<void*>(cs_worker), &c);
-    if (h1) NtWaitForSingleObject(h1, 0, nullptr);
-    if (h2) NtWaitForSingleObject(h2, 0, nullptr);
-    if (h1) NtClose(h1);
-    if (h2) NtClose(h2);
+    if (h1) NtWaitForSingleObject((HANDLE)h1, 0, nullptr);
+    if (h2) NtWaitForSingleObject((HANDLE)h2, 0, nullptr);
+    if (h1) NtClose((HANDLE)h1);
+    if (h2) NtClose((HANDLE)h2);
     check("a critical section excludes", c.total == 40 && c.max_inside == 1);
 }
 
@@ -330,7 +329,7 @@ void test_apcs() {
     bool queued = t && KeInsertQueueApc(&u, nullptr, nullptr, 0);
     LARGE_INTEGER w = ms(1000);
     KeWaitForSingleObject(&a.done, 0, 0, 0, &w);
-    if (h) NtClose(h);
+    if (h) NtClose((HANDLE)h);
     check("a user APC ends an alertable wait with STATUS_USER_APC",
           queued && a.user_wait == X_STATUS_USER_APC && g_apc_normal == 105 && g_apc_kernel == 2);
 }
@@ -398,6 +397,61 @@ void test_exceptions() {
     check("RtlUnwind unwinds to its target", ok);
 }
 
+// ---- Object manager --------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG*, OBJECT_ATTRIBUTES*, ULONG, BOOLEAN);
+extern "C" NTSTATUS XBOXAPI NtSetEvent(ULONG, LONG*);
+extern "C" NTSTATUS XBOXAPI IoCreateSymbolicLink(ANSI_STRING*, ANSI_STRING*);
+extern "C" NTSTATUS XBOXAPI IoDeleteSymbolicLink(ANSI_STRING*);
+
+void test_named_objects() {
+    char name_buffer[] = "XkSelfTestEvent";
+    ANSI_STRING name = {sizeof name_buffer - 1, sizeof name_buffer, name_buffer};
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &name, OBJ_OPENIF, ObWin32NamedObjectsDirectory());
+    ULONG h1 = 0, h2 = 0;
+    NTSTATUS s1 = NtCreateEvent(&h1, &attributes, 0, 0);
+    NTSTATUS s2 = NtCreateEvent(&h2, &attributes, 0, 0);
+    bool ok = NT_SUCCESS(s1) && s2 == STATUS_OBJECT_NAME_EXISTS && h1 && h2 && h1 != h2;
+    if (ok) {
+        NtSetEvent(h1, nullptr);   // signals the one object both handles name
+        LARGE_INTEGER zero;
+        zero.QuadPart = 0;
+        ok = NtWaitForSingleObject((HANDLE)h2, 0, &zero) == X_STATUS_SUCCESS;
+    }
+    if (h1) NtClose((HANDLE)h1);
+    if (h2) NtClose((HANDLE)h2);
+    check("named objects: OBJ_OPENIF opens the existing one", ok);
+
+    // Handles are reused after closing.
+    ULONG first = 0, again = 0;
+    NtCreateEvent(&first, nullptr, 0, 0);
+    NtClose((HANDLE)first);
+    NtCreateEvent(&again, nullptr, 0, 0);
+    NtClose((HANDLE)again);
+    check("closed handles are reused", first && first == again);
+}
+
+void test_symbolic_links() {
+    char link_buffer[] = "\\??\\Q:", target_buffer[] = "\\Device\\CdRom0";
+    ANSI_STRING link = {sizeof link_buffer - 1, sizeof link_buffer, link_buffer};
+    ANSI_STRING target = {sizeof target_buffer - 1, sizeof target_buffer, target_buffer};
+    bool ok = NT_SUCCESS(IoCreateSymbolicLink(&link, &target));
+    OBJECT_ATTRIBUTES attributes;
+    InitializeObjectAttributes(&attributes, &link, OBJ_CASE_INSENSITIVE, nullptr);
+    HANDLE h = nullptr;
+    char out_buffer[64];
+    ANSI_STRING out = {0, sizeof out_buffer, out_buffer};
+    ULONG length = 0;
+    ok = ok && NT_SUCCESS(NtOpenSymbolicLinkObject(&h, &attributes)) &&
+         NT_SUCCESS(NtQuerySymbolicLinkObject(h, &out, &length)) && RtlEqualString(&out, &target, 1);
+    if (h) NtClose(h);
+    ok = ok && NT_SUCCESS(IoDeleteSymbolicLink(&link));
+    h = nullptr;
+    ok = ok && !NT_SUCCESS(NtOpenSymbolicLinkObject(&h, &attributes));
+    check("symbolic links: create, query, delete", ok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -411,6 +465,8 @@ void XBOXAPI selftest_main(void*) {
     test_critical_section();
     test_apcs();
     test_exceptions();
+    test_named_objects();
+    test_symbolic_links();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

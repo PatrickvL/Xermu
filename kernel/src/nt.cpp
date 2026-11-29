@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
 // Nt services over the dispatcher objects: events, semaphores, mutants,
-// timers (with their APCs), APCs to threads, signal-and-wait.  Objects are
-// unnamed for now: a name in the OBJECT_ATTRIBUTES is not looked up.
+// timers (with their APCs), APCs to threads, signal-and-wait.  Named
+// objects live in the object manager's name space (OBJ_OPENIF opens an
+// existing one).
 #include "ob.h"
 
 extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
@@ -20,11 +21,22 @@ extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC*, void*, void*, KPRIORITY);
 namespace {
 
 template <class T>
-NTSTATUS create(ULONG* handle, OBJECT_TYPE* type, T** out) {
-    auto* o = static_cast<T*>(xk_ob_create(type, sizeof(T)));
-    if (!o) return X_STATUS_INSUFFICIENT_RESOURCES;
-    *out = o;
+NTSTATUS create(OBJECT_ATTRIBUTES* attributes, OBJECT_TYPE* type, T** out) {
+    void* o = nullptr;
+    NTSTATUS s = ObCreateObject(type, attributes, sizeof(T), &o);
+    if (!NT_SUCCESS(s)) return s;
+    memset(o, 0, sizeof(T));
+    *out = static_cast<T*>(o);
     return X_STATUS_SUCCESS;
+}
+
+// Insert, by name if there is one; OBJ_OPENIF may hand out an existing
+// object of the name (STATUS_OBJECT_NAME_EXISTS) and drop the new one.
+NTSTATUS insert(void* object, OBJECT_ATTRIBUTES* attributes, ULONG* handle) {
+    HANDLE h = nullptr;
+    NTSTATUS s = ObInsertObject(object, attributes, 0, &h);
+    *handle = (ULONG)h;
+    return s;
 }
 
 template <class T>
@@ -55,13 +67,13 @@ void XBOXAPI timer_dpc(KDPC*, void* context, void* due_lo, void* due_hi) {
 
 // ---- Events ------------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG* handle, void* /*attributes*/, ULONG type, BOOLEAN state) {
+extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG* handle, OBJECT_ATTRIBUTES* attributes, ULONG type, BOOLEAN state) {
     if (type > 1) return X_STATUS_INVALID_PARAMETER;
     KEVENT* e;
-    NTSTATUS s = create(handle, &ExEventObjectType, &e);
+    NTSTATUS s = create(attributes, &ExEventObjectType, &e);
     if (!XK_NT_SUCCESS(s)) return s;
     KeInitializeEvent(e, type, state);
-    return xk_ob_insert(e, handle);
+    return insert(e, attributes, handle);
 }
 XK_EXPORT(NtCreateEvent);
 
@@ -99,13 +111,13 @@ XK_EXPORT(NtPulseEvent);
 
 // ---- Semaphores and mutants ------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(ULONG* handle, void*, LONG initial, LONG maximum) {
+extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(ULONG* handle, OBJECT_ATTRIBUTES* attributes, LONG initial, LONG maximum) {
     if (maximum <= 0 || initial < 0 || initial > maximum) return X_STATUS_INVALID_PARAMETER;
     KSEMAPHORE* sem;
-    NTSTATUS s = create(handle, &ExSemaphoreObjectType, &sem);
+    NTSTATUS s = create(attributes, &ExSemaphoreObjectType, &sem);
     if (!XK_NT_SUCCESS(s)) return s;
     KeInitializeSemaphore(sem, initial, maximum);
-    return xk_ob_insert(sem, handle);
+    return insert(sem, attributes, handle);
 }
 XK_EXPORT(NtCreateSemaphore);
 
@@ -135,12 +147,12 @@ extern "C" NTSTATUS XBOXAPI NtQuerySemaphore(ULONG handle, LONG* info) {   // {C
 }
 XK_EXPORT(NtQuerySemaphore);
 
-extern "C" NTSTATUS XBOXAPI NtCreateMutant(ULONG* handle, void*, BOOLEAN initial_owner) {
+extern "C" NTSTATUS XBOXAPI NtCreateMutant(ULONG* handle, OBJECT_ATTRIBUTES* attributes, BOOLEAN initial_owner) {
     KMUTANT* m;
-    NTSTATUS s = create(handle, &ExMutantObjectType, &m);
+    NTSTATUS s = create(attributes, &ExMutantObjectType, &m);
     if (!XK_NT_SUCCESS(s)) return s;
     KeInitializeMutant(m, initial_owner);
-    return xk_ob_insert(m, handle);
+    return insert(m, attributes, handle);
 }
 XK_EXPORT(NtCreateMutant);
 
@@ -173,14 +185,14 @@ XK_EXPORT(NtQueryMutant);
 
 // ---- Timers ------------------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateTimer(ULONG* handle, void*, ULONG type) {
+extern "C" NTSTATUS XBOXAPI NtCreateTimer(ULONG* handle, OBJECT_ATTRIBUTES* attributes, ULONG type) {
     if (type > 1) return X_STATUS_INVALID_PARAMETER;
     ETIMER* t;
-    NTSTATUS s = create(handle, &ExTimerObjectType, &t);
+    NTSTATUS s = create(attributes, &ExTimerObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
     KeInitializeTimerEx(&t->KeTimer, type);
     KeInitializeDpc(&t->TimerDpc, reinterpret_cast<void*>(timer_dpc), t);
-    return xk_ob_insert(t, handle);
+    return insert(t, attributes, handle);
 }
 XK_EXPORT(NtCreateTimer);
 
