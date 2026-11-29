@@ -1165,18 +1165,25 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         } else {
             // FILE_DIRECTORY_INFORMATION; Full adds EaSize (4), Both adds
             // EaSize + ShortNameLength/ShortName (1 + 1 + 24).
+            // An entry that does not fit is not consumed: the fixed part
+            // (with the whole name's length) and as much of the name as
+            // fits are returned with STATUS_BUFFER_OVERFLOW, and the next
+            // call returns the entry again.
             uint32_t hdr = cls == 1 ? 0x40u : cls == 2 ? 0x44u : 0x5Eu;
             uint32_t need = hdr + (uint32_t)name.size();
-            if (len < need || !mem.ok(info, need)) status = 0x80000005u; // BUFFER_OVERFLOW
-            else {
+            if (len < hdr || !mem.ok(info, std::min(len, need))) {
+                status = 0x80000005u;                   // STATUS_BUFFER_OVERFLOW
+                h->next_entry--;
+            } else {
                 mem.zero(info, hdr);
                 write_times(info + 8, st);
                 mem.wr64(info + 0x28, st.size);
                 mem.wr64(info + 0x30, (st.size + 0x3FFF) & ~0x3FFFull);
                 mem.wr32(info + 0x38, st.attributes);
                 mem.wr32(info + 0x3C, (uint32_t)name.size());
-                memcpy(gptr(exec, info) + hdr, name.data(), name.size());
-                written = need;
+                written = std::min(len, need);
+                memcpy(gptr(exec, info + hdr), name.data(), written - hdr);
+                if (written < need) { status = 0x80000005u; h->next_entry--; }
             }
         }
         complete_io(iosb, status, written);

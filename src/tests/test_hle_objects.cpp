@@ -287,6 +287,26 @@ static void test_query_information(Kernel& k) {
     CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
 }
 
+static void test_query_directory(Kernel& k) {
+    printf("=== NtQueryDirectoryFile ===\n");
+    const uint32_t out = SCRATCH, iosb = SCRATCH + 8, info = SCRATCH + 0x400;
+    const uint32_t oa = object_attributes(k, "\\Device\\CdRom0\\dir");
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, oa, iosb, 3, 1 /*FILE_DIRECTORY_FILE*/}) == STATUS_SUCCESS);
+    const uint32_t d = k.rd32(out);
+    // (HANDLE, Event, ApcRoutine, ApcContext, IOSB, FileInformation, Length,
+    //  FILE_INFORMATION_CLASS, POBJECT_STRING FileMask, BOOLEAN RestartScan)
+    // An entry that does not fit is returned again by the next call.
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x42, 1, 0, 1}) == 0x80000005u);  // BUFFER_OVERFLOW
+    CHECK(k.pops == 10 && k.rd32(info + 0x3C) == 7 && k.rd32(iosb + 4) == 0x42);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info + 0x3C) == 7 && memcmp(k.ram.data() + info + 0x40, "aaa.bin", 7) == 0);
+    CHECK(k.rd32(info + 0x28) == 3);                                 // EndOfFile
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == STATUS_SUCCESS);
+    CHECK(memcmp(k.ram.data() + info + 0x40, "bbb.bin", 7) == 0);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == 0x80000006u);  // NO_MORE_FILES
+    CHECK(k.call(ORD_NtClose, {d}) == STATUS_SUCCESS);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -304,6 +324,7 @@ int main() {
         test_io_create_file(k);
         test_symbolic_links(k);
         test_query_information(k);
+        test_query_directory(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
     }
