@@ -80,6 +80,7 @@ struct UiState {
         bool browse_folder = false;   // folder dialog for the library
         bool browse_eeprom = false;   // file dialogs for the EEPROM and its key
         bool browse_eeprom_key = false;
+        bool browse_dvd = false;      // file dialog for the DVD drive's disc image
         bool rescan = false;
         bool fullscreen = false;
         bool pause = false;           // toggle pause

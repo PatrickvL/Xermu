@@ -77,6 +77,7 @@ std::string settings_to_text(const Settings& s) {
     o << "ram_mb = " << s.ram_mb << "\n";
     o << "render_scale = " << s.render_scale << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
+    o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
     o << "title_updates = " << (s.title_updates_allow ? "allow" : "block") << "\n";
@@ -154,6 +155,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 s.render_scale = std::clamp(s.render_scale, 1, kMaxRenderScale);
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
+            else if (key == "dvd") s.dvd_path = std::string(v);
         } else if (section == "network") {
             if (key == "mode") {
                 if (v == "nat") s.network_nat = true;

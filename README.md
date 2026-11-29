@@ -168,6 +168,11 @@ Other boot modes:
 ./build/xermu --bios bios.bin [--mcpx mcpx.bin]  # full boot from the reset vector
 ```
 
+With `--bios`, `--kernel` and `--xkernel`, `--dvd game.iso` puts a disc image (an
+XISO, a full disc dump or another ISO) in the emulated DVD drive, read by the
+guest kernel; **Settings → General → DVD drive** keeps one there.  HLE mode
+reads the title's folder as D: instead.
+
 ROMs, kernels and games are not included.
 
 ### Network and Insignia

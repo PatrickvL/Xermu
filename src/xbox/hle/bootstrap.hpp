@@ -42,6 +42,10 @@ struct BootConfig {
     std::string bios_path;         // BIOS image for LLE boot
     std::string mcpx_path;         // optional MCPX ROM for LLE boot
     std::string xiso_path;         // XISO image to mount as D:
+    // Disc image (XISO, full dump or ISO) in the emulated DVD drive for the
+    // LLE boots (BIOS, guest kernel), read through ATAPI.  HLE ignores it
+    // and keeps its host-folder D:.
+    std::string dvd_path;
     std::string kernel_path;       // xboxkrnl.exe for LLE-kernel mode
     std::string nboxkrnl_path;     // nboxkrnl.exe for nboxkrnl mode
     std::string rc4_key_path;      // 16-byte RC4 key file for 2BL decryption
@@ -664,6 +668,25 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 // boot_lle — load BIOS (+ optional MCPX) and enter via reset vector.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
+// Put cfg.dvd_path in the DVD drive (secondary IDE channel).  False if it
+// cannot be opened.
+template <typename Say>
+inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+    if (cfg.dvd_path.empty()) return true;
+    IdeChannel& dvd = sys.hw->ide.secondary;
+    char msg[512];
+    if (!dvd.open_disc(cfg.dvd_path.c_str())) {
+        snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s", cfg.dvd_path.c_str());
+        say(msg);
+        return false;
+    }
+    snprintf(msg, sizeof msg, "[boot] DVD drive: %s (%s, %u sectors)", cfg.dvd_path.c_str(),
+             dvd.xbox_disc ? (dvd.image_offset ? "Xbox disc, full dump" : "Xbox disc") : "not an Xbox disc",
+             dvd.disc_sectors());
+    say(msg);
+    return true;
+}
+
 inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -674,6 +697,7 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
 
     sys.hw = xbox_setup(*sys.exec, cfg.options);
+    if (!attach_dvd_image(sys, cfg, say)) return false;
 
     if (!sys.hw->flash.load_bios(cfg.bios_path.c_str())) {
         say("[boot] Failed to load BIOS image");

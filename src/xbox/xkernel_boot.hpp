@@ -69,6 +69,7 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     sys.hw = xbox_setup(*sys.exec, cfg.options);
     Executor& exec = *sys.exec;
     load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
+    if (!attach_dvd_image(sys, cfg, say)) return false;
 
     pe::LoadResult krnl = pe::load_pe(exec.ram, exec.ram_size, cfg.kernel_path.c_str(), xkernel::CONTIGUOUS_VA);
     if (!krnl.ok) {

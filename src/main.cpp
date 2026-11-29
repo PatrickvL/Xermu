@@ -559,7 +559,7 @@ static std::string find_data_root(const char* argv0) {
 }
 
 // SDL file dialogs answer through a callback, possibly on another thread.
-enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY };
+enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD };
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -752,6 +752,7 @@ struct App {
                                                              : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
         cfg.eeprom_key_path = settings.eeprom_key_path;
+        if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
     }
@@ -1212,7 +1213,9 @@ int main(int argc, char** argv) {
     //   xermu --xkernel <xboxkrnl.exe> [<game.xbe>]  the same, the title optional
     //                                                 (the open kernel, kernel/)
     //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
-    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab;
+    //   --dvd <image.iso>                            disc image in the DVD drive
+    //                                                 (BIOS and kernel boots)
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab, cli_dvd;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     UiScreenshot shot;
     std::vector<std::string> app_held_keys;
@@ -1228,6 +1231,7 @@ int main(int argc, char** argv) {
             explicit_mode = true;
         }
         else if (flag == "--mcpx" && i + 1 < argc) cli_mcpx = value();
+        else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
         else if (flag == "--screenshot-ui" && i + 1 < argc) shot.path = value();
         else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
@@ -1353,6 +1357,7 @@ int main(int argc, char** argv) {
         Launch l;
         l.cfg = app.detected;
         if (!cli_xbe.empty()) l.cfg.xbe_path = cli_xbe;
+        l.cfg.dvd_path = cli_dvd;
         if (explicit_mode) {
             if (!cli_bios.empty() || cli_bios_auto) {
                 l.kind = Launch::Kind::Lle;
@@ -1469,6 +1474,9 @@ int main(int argc, char** argv) {
                 app.boot(l);
             } else if (kind == DIALOG_EEPROM || kind == DIALOG_EEPROM_KEY) {
                 app.set_eeprom(path, kind == DIALOG_EEPROM_KEY);
+            } else if (kind == DIALOG_DVD) {
+                app.settings.dvd_path = path;
+                app.save_settings();
             } else if (kind == DIALOG_FOLDER) {
                 if (std::find(app.settings.library_dirs.begin(), app.settings.library_dirs.end(), path) ==
                     app.settings.library_dirs.end())
@@ -1612,6 +1620,11 @@ int main(int argc, char** argv) {
             SDL_ShowOpenFileDialog(dialog_callback,
                                    reinterpret_cast<void*>(intptr_t(act.browse_eeprom ? DIALOG_EEPROM : DIALOG_EEPROM_KEY)),
                                    window, filters, 2, nullptr, false);
+        }
+        if (act.browse_dvd) {
+            SDL_DialogFileFilter filters[] = {{ "Disc images", "iso;xiso" }, { "All files", "*" }};
+            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_DVD)), window,
+                                   filters, 2, nullptr, false);
         }
         if (act.browse_folder)
             SDL_ShowOpenFolderDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_FOLDER)), window,

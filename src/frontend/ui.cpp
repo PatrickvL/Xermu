@@ -154,6 +154,25 @@ void tab_general(UiState& ui) {
                                       : "Emulate devices (audio, ...) on their own threads; off is "
                                         "deterministic.  Applies when a title starts.");
 
+    char dvd[1024];
+    snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
+    ImGui::SetNextItemWidth(-170);
+    if (ImGui::InputTextWithHint("##dvd", "DVD drive: disc image (.iso), BIOS / kernel boots", dvd, sizeof dvd)) {
+        s.dvd_path = dvd;
+        ui.act.settings_changed = true;
+    }
+    ImGui::SameLine();
+    ImGui::PushID("dvd");
+    if (ImGui::Button("Browse...")) ui.act.browse_dvd = true;
+    ImGui::SameLine();
+    ImGui::BeginDisabled(s.dvd_path.empty());
+    if (ImGui::Button("Eject")) { s.dvd_path.clear(); ui.act.settings_changed = true; }
+    ImGui::EndDisabled();
+    ImGui::PopID();
+    help_marker("An Xbox disc image (XISO or full dump) or other ISO in the emulated DVD drive, read "
+                "by a BIOS or guest-kernel boot.  HLE boots read the title's folder as D:.  Applies "
+                "when a title starts; --dvd on the command line overrides it.");
+
     ImGui::SeparatorText("Audio");
     ImGui::SetNextItemWidth(240);
     char dev[128];

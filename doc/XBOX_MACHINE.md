@@ -1013,7 +1013,9 @@ key in error bits 7:4, the details for REQUEST SENSE.
 | Others | * | ILLEGAL REQUEST / INVALID COMMAND OPERATION CODE |
 
 The disc is read only: `IdeChannel::attach_disc` (memory) or `open_disc`
-(a file, read on demand).  An XISO has the XDVDFS volume descriptor at
+(a file, read on demand).  The BIOS and guest-kernel boots open
+`BootConfig::dvd_path` (`--dvd <image>`, or Settings → General → DVD drive);
+HLE boots keep their host-folder D: and leave the drive empty.  An XISO has the XDVDFS volume descriptor at
 sector 32; a full disc dump has its game partition at 0x18300000, which then
 becomes LBA 0, as the drive presents it after authentication.  The Xbox
 security page (0x3E, the DVDX2 authentication page) reports what a drive

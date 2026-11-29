@@ -52,6 +52,9 @@ struct Settings {
     bool title_updates_allow = false;
     std::string eeprom_path;
     std::string eeprom_key_path;
+    // Disc image in the DVD drive for BIOS / guest-kernel boots ("" = no
+    // disc); --dvd overrides it.  HLE boots keep their folder D:.
+    std::string dvd_path;
 
     // Audio: read by the host audio sink (not implemented here).
     std::string audio_device;               // "" = system default
