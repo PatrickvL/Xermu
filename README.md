@@ -288,6 +288,7 @@ core: put `include/lib86cpu-compat` on the include path and link it. See
 | `src/api/`, `src/compat/` | `xermu::Cpu` and the lib86cpu-compatible shim |
 | `src/xbox/` | Xbox hardware: NV2A, APU and DSP, USB, AC'97, PIC/PIT, SMBus, IDE, PCI, … |
 | `src/xbox/hle/` | HLE kernel, XBE loader, host-backed file system, boot logic |
+| `kernel/` | open guest-side Xbox kernel (`xboxkrnl.exe`, clang-built, standalone); see [doc/KERNEL.md](doc/KERNEL.md) |
 | `src/gpu/` | Vulkan NV2A renderer and its shaders |
 | `src/frontend/`, `src/main.cpp` | library, settings, input mapping, window |
 | `src/tests/`, `tools/` | unit tests, NASM test suites, fuzzer, benchmarks, capture scripts |
