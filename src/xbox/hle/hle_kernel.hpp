@@ -1002,37 +1002,70 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (!h) return finish(INVALID_HANDLE, 5);
         HleFs::Stat st = fs.stat_handle(*h);
         uint64_t alloc = (st.size + 0x3FFF) & ~0x3FFFull;
+        // The file's name on its volume ("\dir\file"), for FileNameInformation
+        // and FileAllInformation: {ULONG FileNameLength; OCHAR FileName[]},
+        // as much of the name as fits, STATUS_BUFFER_OVERFLOW if not all.
+        const std::string name = fs.volume_path(*h);
+        uint32_t status = SUCCESS;
+        auto write_name = [&](uint32_t at, uint32_t room) {   // room: bytes from `at`
+            const uint32_t n = std::min<uint32_t>((uint32_t)name.size(), room - 4);
+            mem.wr32(at, (uint32_t)name.size());
+            if (n) memcpy(gptr(exec, at + 4), name.data(), n);
+            if (n < name.size()) status = 0x80000005u;           // STATUS_BUFFER_OVERFLOW
+            return 4 + n;
+        };
+        // The fixed-size classes, written at `at`.
+        auto write_fixed = [&](uint32_t c, uint32_t at) {
+            switch (c) {
+            case 4:  write_times(at, st); mem.wr32(at + 32, st.attributes); break;          // Basic
+            case 5:  mem.wr64(at, alloc); mem.wr64(at + 8, st.size); mem.wr32(at + 16, 1);  // Standard
+                     (*gptr(exec, at + 20)) = h->delete_on_close; (*gptr(exec, at + 21)) = st.dir; break;
+            case 6:  mem.wr64(at, handle); break;                                              // Internal
+            case 8:  mem.wr32(at, h->access); break;                                           // Access
+            case 14: mem.wr64(at, h->pos); break;                                              // Position
+            case 34: write_times(at, st); mem.wr64(at + 32, alloc); mem.wr64(at + 40, st.size); // NetworkOpen
+                     mem.wr32(at + 48, st.attributes); break;
+            case 35: mem.wr32(at, st.attributes); break;                                       // AttributeTag
+            default: break;  // Ea, Mode, Alignment: zero
+            }
+        };
         uint32_t need = 0;
         switch (cls) {
         case 4:  need = 40; break;  // FileBasicInformation
         case 5:  need = 24; break;  // FileStandardInformation
         case 6:  need = 8;  break;  // FileInternalInformation
         case 7:  need = 4;  break;  // FileEaInformation
+        case 9:  need = 8;  break;  // FileNameInformation (and the name)
         case 14: need = 8;  break;  // FilePositionInformation
         case 16: need = 4;  break;  // FileModeInformation
         case 17: need = 4;  break;  // FileAlignmentInformation
+        case 18: need = 104; break; // FileAllInformation (and the name)
         case 34: need = 56; break;  // FileNetworkOpenInformation
-        default: need = 0;  break;
+        case 35: need = 8;  break;  // FileAttributeTagInformation
+        default: need = 0;  break;  // FATX has no short names (21) or streams (22)
         }
         if (need == 0) {
             xlog::print(xlog::Level::warning, "[hle] NtQueryInformationFile: class %u not supported\n", cls);
             return finish(INVALID_PARAMETER, 5);
         }
-        if (len < need || !mem.ok(info, need)) return finish(INVALID_PARAMETER, 5);
+        if (len < need || !mem.ok(info, len)) return finish(INVALID_PARAMETER, 5);
         mem.zero(info, need);
-        switch (cls) {
-        case 4:  write_times(info, st); mem.wr32(info + 32, st.attributes); break;
-        case 5:  mem.wr64(info, alloc); mem.wr64(info + 8, st.size); mem.wr32(info + 16, 1);
-                 (*gptr(exec, info + 20)) = h->delete_on_close; (*gptr(exec, info + 21)) = st.dir; break;
-        case 6:  mem.wr64(info, handle); break;
-        case 14: mem.wr64(info, h->pos); break;
-        case 34: write_times(info, st); mem.wr64(info + 32, alloc); mem.wr64(info + 40, st.size);
-                 mem.wr32(info + 48, st.attributes); break;
-        default: break;
+        uint32_t written = need;
+        if (cls == 9) {
+            written = write_name(info, len);
+        } else if (cls == 18) {
+            // Basic, Standard, Internal, Ea, Access, Position, Mode,
+            // Alignment, then the name.
+            static constexpr uint32_t part[8][2] = { {4, 0}, {5, 40}, {6, 64}, {7, 72}, {8, 76},
+                                                     {14, 80}, {16, 88}, {17, 92} };
+            for (const auto& pt : part) write_fixed(pt[0], info + pt[1]);
+            written = 96 + write_name(info + 96, len - 96);
+        } else {
+            write_fixed(cls, info);
         }
-        set_iosb(iosb, SUCCESS, need);
-        if (io) mem.wr32(arg(4), need);
-        return finish(SUCCESS, 5);
+        set_iosb(iosb, status, written);
+        if (io) mem.wr32(arg(4), written);
+        return finish(status, 5);
     }
 
     case ORD_NtSetInformationFile: {

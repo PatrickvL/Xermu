@@ -396,6 +396,34 @@ static void test_named_objects(Kernel& k) {
     CHECK(k.call(ORD_NtCreateSemaphore, {out, oa, 0, 1}) == STATUS_SUCCESS);   // the name is free again
 }
 
+static void test_query_name_classes(Kernel& k) {
+    printf("=== NtQueryInformationFile: name, all, attribute tag ===\n");
+    constexpr uint32_t BUFFER_OVERFLOW = 0x80000005u, INVALID_PARAMETER = 0xC000000Du;
+    const uint32_t h = open_media_file(k), iosb = SCRATCH + 8, info = SCRATCH + 0x400;
+    // FileNameInformation: the name on the volume.
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 9}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info) == 9 && memcmp(k.ram.data() + info + 4, "\\file.bin", 9) == 0);
+    CHECK(k.rd32(iosb + 4) == 13);
+    // Too small for the name: what fits, STATUS_BUFFER_OVERFLOW.
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 9}) == BUFFER_OVERFLOW);
+    CHECK(k.rd32(info) == 9 && k.rd32(iosb) == BUFFER_OVERFLOW && k.rd32(iosb + 4) == 8);
+    // FileAllInformation: Standard at 40 (EndOfFile 10), Access at 76, Position
+    // at 80, the name at 96.
+    const uint32_t pos = SCRATCH + 0x10;
+    k.wr32(pos, 3); k.wr32(pos + 4, 0);
+    CHECK(k.call(ORD_NtSetInformationFile, {h, iosb, pos, 8, 14}) == STATUS_SUCCESS);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 128, 18}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info + 48) == 10 && k.rd32(info + 76) == 0x80000000u && k.rd32(info + 80) == 3);
+    CHECK(k.rd32(info + 96) == 9 && memcmp(k.ram.data() + info + 100, "\\file.bin", 9) == 0);
+    CHECK(k.rd32(iosb + 4) == 109);
+    // FileAttributeTagInformation; no short names or streams on FATX.
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 8, 35}) == STATUS_SUCCESS);
+    CHECK(k.rd32(info) == 0x01 /*READONLY: the media*/ && k.rd32(info + 4) == 0);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 21}) == INVALID_PARAMETER);
+    CHECK(k.call(ORD_NtQueryInformationFile, {h, iosb, info, 64, 22}) == INVALID_PARAMETER);
+    CHECK(k.call(ORD_NtClose, {h}) == STATUS_SUCCESS);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -414,6 +442,7 @@ int main() {
         test_symbolic_links(k);
         test_query_information(k);
         test_query_directory(k);
+        test_query_name_classes(k);
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
         test_pulse_event(k);

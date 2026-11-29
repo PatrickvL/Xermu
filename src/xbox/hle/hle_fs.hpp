@@ -295,6 +295,7 @@ public:
         bool        volume   = false; // raw partition handle
         bool        writable = false;
         bool        delete_on_close = false;
+        uint32_t    access   = 0;     // the access the open asked for
         uint64_t    pos      = 0;
         // directory enumeration
         std::vector<std::string> entries;
@@ -339,6 +340,7 @@ public:
         Handle h;
         h.device = r.device;
         h.host   = r.host;
+        h.access = access;
         if (r.volume) {
             // Raw partition (or the title media root as a directory).
             h.volume   = dev.partition >= 0;
@@ -400,6 +402,18 @@ public:
         h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
         out_handle = add_handle(std::move(h));
         return { SUCCESS, info };
+    }
+
+    // A handle's file as a path on its volume: "\dir\file", "\" for the
+    // root directory or the volume itself.
+    std::string volume_path(const Handle& h) const {
+        if (h.device < 0 || h.volume) return "\\";
+        const std::string& root = devices_[h.device].host;
+        std::string rel = h.host.size() > root.size() && h.host.compare(0, root.size(), root) == 0
+                              ? h.host.substr(root.size()) : std::string();
+        for (auto& c : rel) if (c == '/') c = '\\';
+        if (rel.empty() || rel[0] != '\\') rel.insert(rel.begin(), '\\');
+        return rel;
     }
 
     bool is_file_handle(uint32_t handle) const { return handles_.count(handle) != 0; }
