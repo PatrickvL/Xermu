@@ -377,24 +377,15 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by p
     // If loading into a write-protected code page, temporarily unprotect.
     uint32_t page_start = pa & GUEST_PAGE_MASK;
     uint32_t page_end   = (pa + (uint32_t)size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK;
-    // A page already queued by another thread needs no second entry.
+    // A page already queued by another thread needs no second entry.  (Should
+    // the CPU thread protect it again meanwhile, the copy faults: phys is
+    // protected like every other view.)
     const bool cpu_thread = on_cpu_thread();
     for (uint32_t p = page_start; p < page_end; p += GUEST_PAGE_SIZE) {
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
     }
     memcpy(phys + pa, src, size);
-    if (cpu_thread) return;
-    // phys is not write-protected when it is a mapping of its own (an
-    // identity remap), and the CPU thread may have translated these bytes,
-    // and protected the page, since the check above: check again.  Paired
-    // with the fence in register_trace_code: either it sees the new bytes,
-    // or this sees the page as code (and not yet queued) and queues it.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
-    for (uint32_t p = page_start; p < page_end; p += GUEST_PAGE_SIZE) {
-        if (is_code_page(p) && !page_pending(p))
-            code_page_written(p);
-    }
 }
 
 // An entry matches only an EIP whose low bits equal its index; these never do.

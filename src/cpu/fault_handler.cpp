@@ -66,6 +66,14 @@ struct SmcStep {
 };
 thread_local SmcStep tl_smc_step;
 
+// The physical address of `addr` in the physical RAM view when that is a
+// mapping of its own (Executor::phys with an identity remap), else ~0u.
+uint32_t phys_view_pa(const Executor& exec, uint64_t addr) {
+    const uintptr_t p = (uintptr_t)exec.phys;
+    if (!p || exec.phys == exec.ram || addr < p || addr - p >= exec.ram_size) return ~0u;
+    return uint32_t(addr - p);
+}
+
 Executor* find_owner(const Info& info, uint64_t rip) {
     if (info.kind == Kind::single_step && tl_smc_step.exec)
         return tl_smc_step.exec;
@@ -77,6 +85,8 @@ Executor* find_owner(const Info& info, uint64_t rip) {
         if (info.kind == Kind::access_violation) {
             uintptr_t base = (uintptr_t)exec->ctx.fastmem_base;
             if (info.address >= base && info.address - base < 0x100000000ULL)
+                return exec;
+            if (phys_view_pa(*exec, info.address) != ~0u)
                 return exec;
         }
     }
@@ -275,9 +285,10 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     // Only access violations remain.
     auto fault_addr = info.address;
 
-    // Step 1: Is the fault within the fastmem window?
+    // Step 1: Is the fault within the fastmem window (or the physical view)?
     auto base = (uintptr_t)exec->ctx.fastmem_base;
-    if (fault_addr < base || fault_addr >= base + 0x100000000ULL) {
+    const uint32_t phys_pa = phys_view_pa(*exec, fault_addr);
+    if (phys_pa == ~0u && (fault_addr < base || fault_addr >= base + 0x100000000ULL)) {
         // Not a guest memory access.  Faults from JIT code here mean the
         // emitted code is broken: report and stop instead of cascading.
         // Anything else (a bug elsewhere in the process) is not ours.
@@ -295,9 +306,10 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
 
     // Step 1b: SMC detection — write to a protected code page in RAM,
     // through the RAM mapping or an alias of it (Xbox mirror).
-    uint32_t guest_pa = (uint32_t)(fault_addr - base);
+    uint32_t guest_pa = phys_pa != ~0u ? phys_pa : (uint32_t)(fault_addr - base);
     if (info.is_write) {
-        uint32_t ram_pa = exec->ram_pa_of_window_offset(fault_addr - base);
+        uint32_t ram_pa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);
+        if (phys_pa != ~0u) exec->phys_write_faults.fetch_add(1, std::memory_order_relaxed);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
         if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa))

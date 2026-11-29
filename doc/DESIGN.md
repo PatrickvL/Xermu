@@ -190,8 +190,9 @@ to the two-byte `FF /0` / `FF /1` forms.
 ### 2.6 Self-Modifying Code Detection
 
 When a trace is built, every host view of the physical RAM pages holding its
-code (the RAM mapping and, for an Xbox, the mirror aliases) is made
-read-only, and the trace is listed for those pages.  A guest write — from JIT
+code (the RAM mapping, for an Xbox the mirror aliases, and `Executor::phys`
+when an identity remap makes it a mapping of its own) is made read-only, and
+the trace is listed for those pages.  A guest write — from JIT
 code, a helper or a device model, through any virtual address — faults; the
 fault handler maps the address back to the RAM page, lifts the protection and
 invalidates that page's traces (unlinking anything jumping into them).  Stores
@@ -204,6 +205,10 @@ there, so the modified code is translated before it runs.  A store made by a
 C helper (REP MOVS, a handler-mode commit) is attributed to the JIT code that
 called it: every call from JIT code into C records its stack pointer in
 `ctx.jit_call_rsp`, which gives the return address.
+
+HLE code and device models write guest RAM through host pointers into
+`phys` (`gptr`/`pptr`, DMA): those stores fault like guest stores, on any
+thread, so they need no notification of their own.
 
 The trace cache belongs to the thread in `run()`.  A write into a code page
 from another thread (the memory API, device DMA) only lifts the page's
@@ -218,12 +223,7 @@ queues anything.  So the builder decodes a copy of the bytes (it also
 decodes them twice), and once the trace's pages are protected
 `register_trace_code` compares the copy with RAM; if they differ the trace
 is dropped and built again.  Self-check traces save that same copy for
-their entry check.  `Executor::phys` is not protected when it is a mapping
-of its own (an identity remap): `load_guest` from another thread looks for
-code on its pages again after its copy, ordered against that comparison by
-a fence on both sides, so one of the two sees the write.  (Device writes
-straight through `phys` bypass SMC detection in that case.)  The cost is a
-copy of at most a page per translation;
+their entry check.  The cost is a copy of at most a page per translation;
 dispatch is unchanged.  `test_smc_threads` forces such writes through the
 `Executor::on_translated` test hook.
 

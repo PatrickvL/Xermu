@@ -250,6 +250,8 @@ struct Executor {
     static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
     uint64_t stale_builds   = 0;  // traces whose code was written while built
+    // Stores by host code (HLE, devices) through phys into a protected page.
+    std::atomic<uint64_t> phys_write_faults{0};
     // Test hook: called on the CPU thread after a trace is built from a copy
     // of its code bytes and before it is installed (tests force a write from
     // another thread into that window).

@@ -12,7 +12,9 @@
 // ---------------------------------------------------------------------------
 
 // Call fn(host_page) for every host mapping of RAM page `page`: the RAM
-// view itself and any alias views in the fastmem window.
+// view itself, any alias views in the fastmem window and the physical view
+// when it is a mapping of its own (an identity remap), through which HLE
+// code and devices write.
 template <class Fn>
 static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
     const platform::AliasedWindow& w = exec.fastmem_window;
@@ -22,6 +24,7 @@ static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
         if (r.view && page >= r.backing_offset && page - r.backing_offset < r.length)
             fn(static_cast<uint8_t*>(w.base) + r.offset + (page - r.backing_offset));
     }
+    if (exec.phys && exec.phys != exec.ram) fn(exec.phys + page);
 }
 
 uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
@@ -270,10 +273,7 @@ bool Executor::register_trace_code(Trace* t, uint32_t code_pa, const uint8_t* by
     // Writes to a protected page fault and invalidate the page from here
     // on; one that came in before the protection, after the bytes were
     // read, did not.  (A self-check page is never protected: its traces
-    // check themselves on entry.)  Writes through phys do not fault when
-    // it is a mapping of its own: load_guest checks for code after its
-    // copy, and the fence orders that against this comparison.
-    std::atomic_thread_fence(std::memory_order_seq_cst);
+    // check themselves on entry.)
     if (in_ram(code_pa, first) && std::memcmp(phys + code_pa, bytes, first) != 0) return false;
     if (spill_ram && std::memcmp(phys + t->spill_pa, bytes + first, rest) != 0) return false;
     return true;
