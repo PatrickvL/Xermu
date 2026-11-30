@@ -1,16 +1,18 @@
 // test_xkernel_boot.cpp — boot the open Xbox kernel (oxkrnl/, doc/KERNEL.md)
 // under the emulator and check its debug output (COM1) for milestones.
 //
-//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --selftest] [--steps N]
-//                     [--expect text]...
+//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest]
+//                     [--steps N] [--expect text]...
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
 // clock, the memory manager, the XBE loader, implemented exports and a
 // stub.  With --xbe it boots that title, prints the kernel's output and
 // passes once the title's entry point is called and every --expect text
-// appeared.  --selftest runs the kernel's own tests (threads, waits,
-// timers, DPCs, APCs, exceptions) and passes when all of them do.
+// appeared.  --dvd puts a disc image in the DVD drive; without --xbe the
+// kernel loads the disc's default.xbe itself.  --selftest runs the
+// kernel's own tests (threads, waits, timers, DPCs, APCs, exceptions, the
+// file systems) and passes when all of them do.
 
 #include "xbox/xkernel_boot.hpp"
 #include "../../oxkrnl/include/xboxkrnl/xbe.h"
@@ -131,6 +133,37 @@ std::vector<uint8_t> make_fatx_disk() {
     return disk;
 }
 
+// A hard disk for titles booted from a disc: the five partitions of a
+// retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), small (16 MiB
+// each) and freshly formatted FATX with 16 KiB clusters, as retail disks
+// have (XAPI checks the cluster size), and empty roots.
+std::vector<uint8_t> make_title_disk() {
+    constexpr uint32_t PARTS = 5, PART_SECTORS = 32768, FIRST_LBA = 8, CLUSTER = 16384;
+    constexpr uint32_t CLUSTERS = (PART_SECTORS * 512 - 0x1000) / CLUSTER;
+    constexpr uint32_t FAT_BYTES = (CLUSTERS * 2 + 0xFFF) & ~0xFFFu;   // FAT16, padded to 4 KiB
+    std::vector<uint8_t> disk((uint64_t)(FIRST_LBA + PARTS * PART_SECTORS) * 512, 0);
+    memcpy(&disk[0], "****PARTINFO****", 16);
+    const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
+                                "XBOX GAME SWAP 3"};
+    for (uint32_t p = 0; p < PARTS; ++p) {
+        const uint32_t lba = FIRST_LBA + p * PART_SECTORS;
+        const size_t e = 48 + p * 32;
+        memcpy(&disk[e], names[p], 16);
+        put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
+        put32(disk, e + 20, lba);
+        put32(disk, e + 24, PART_SECTORS);
+        const size_t off = (size_t)lba * 512;
+        put32(disk, off + 0, 0x58544146u);   // 'FATX'
+        put32(disk, off + 4, 0x10000000u + p);
+        put32(disk, off + 8, CLUSTER / 512);
+        put32(disk, off + 12, 1);            // root directory at cluster 1
+        const uint16_t fat[2] = {0xFFF8, 0xFFFF};
+        memcpy(&disk[off + 0x1000], fat, sizeof fat);
+        memset(&disk[off + 0x1000 + FAT_BYTES], 0xFF, CLUSTER);   // empty root directory
+    }
+    return disk;
+}
+
 // A small XDVDFS disc for the self-test (48 sectors of 2048 bytes): the
 // volume descriptor at sector 32, the root directory at 33 with
 //   media\        directory at sector 34, holding readme.txt (sector 40, 7 bytes)
@@ -179,18 +212,20 @@ std::vector<uint8_t> make_xdvdfs_disc() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string kernel = XERMU_KERNEL_IMAGE, xbe;
+    std::string kernel = XERMU_KERNEL_IMAGE, xbe, dvd;
     uint64_t steps = 400'000'000;
     bool selftest = false;
     std::vector<std::string> expect;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
+        else if (!strcmp(argv[i], "--dvd") && i + 1 < argc) dvd = argv[++i];
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else {
-            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --selftest] [--steps N] [--expect text]...\n",
+            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
+                            "[--expect text]...\n",
                     argv[0]);
             return 2;
         }
@@ -199,7 +234,7 @@ int main(int argc, char** argv) {
         printf("no kernel image (configure with the kernel build on)\n");
         return 77;
     }
-    const bool synthetic = xbe.empty() && !selftest;
+    const bool synthetic = xbe.empty() && dvd.empty() && !selftest;
     std::string tmp_xbe;
     if (synthetic) {
         tmp_xbe = "test_xkernel_boot.xbe";
@@ -215,6 +250,7 @@ int main(int argc, char** argv) {
     xbox::BootConfig cfg;
     cfg.kernel_path = kernel;
     cfg.xbe_path = xbe;
+    cfg.dvd_path = dvd;   // without --xbe the kernel starts the disc's default.xbe
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
     std::vector<uint8_t> fatx_disk, dvd_disc;
@@ -231,6 +267,11 @@ int main(int argc, char** argv) {
         // And an XDVDFS disc in the DVD drive for the CD-ROM self-test.
         dvd_disc = make_xdvdfs_disc();
         sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
+    } else if (!synthetic) {
+        // A title: give it a formatted hard disk to mount its drives on.
+        fatx_disk = make_title_disk();
+        sys.hw->ide.primary.image_data = fatx_disk.data();
+        sys.hw->ide.primary.image_size = fatx_disk.size();
     }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.

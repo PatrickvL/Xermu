@@ -93,6 +93,7 @@ void xk_sched_init() {
     list_init(&t->ApcState.ApcListHead[0]);
     list_init(&t->ApcState.ApcListHead[1]);
     list_init(&t->WaitListEntry);
+    list_init(&t->IrpList);
     t->StackBase = xk_pcr.NtTib.StackBase + XK_NPX_AREA;
     t->StackLimit = xk_pcr.NtTib.StackLimit;
     t->State = Running;

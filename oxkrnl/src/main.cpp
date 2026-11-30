@@ -2,6 +2,7 @@
 //
 // Kernel start-up: from KernelEntry (entry.S) to the launch XBE.
 #include "ob.h"
+#include "ps.h"
 
 // ---- System information exports -------------------------------------------------
 
@@ -36,6 +37,14 @@ void wait_for_ticks(ULONG ticks) {
     ULONG start = KeTickCount;
     // Bounded: report a dead clock instead of hanging.
     for (ULONG spins = 0; KeTickCount - start < ticks && spins < 50000000; ++spins) __asm__ volatile("hlt");
+}
+
+// The launch thread: load the XBE (handed over, or the disc's default.xbe)
+// and start the title's thread.
+void XBOXAPI launch_main(void* boot_info) {
+    XkXbeLaunch launch;
+    if (xk_load_xbe(static_cast<const XkBootInfo*>(boot_info), &launch)) xk_start_xbe(launch);
+    else xk_printf("[xe] no XBE to launch: none handed over, none on a disc\n");
 }
 
 }  // namespace
@@ -79,9 +88,10 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     if (bi && (bi->flags & XK_BOOT_SELFTEST)) {
         xk_start_selftest();
     } else {
-        XkXbeLaunch launch;
-        if (xk_load_xbe(bi, &launch)) xk_start_xbe(launch);
-        else xk_printf("[xe] no XBE to launch (loading from the DVD drive is not implemented yet)\n");
+        // Loading may read the disc and wait, which the idle thread must not.
+        if (!XK_NT_SUCCESS(xk_create_thread(nullptr, 0, 0x8000, 0, nullptr, reinterpret_cast<void*>(launch_main),
+                                            const_cast<XkBootInfo*>(bi), false, nullptr, nullptr)))
+            xk_panic("cannot start the launch thread");
     }
     xk_idle_loop();   // the boot thread becomes the idle thread
 }

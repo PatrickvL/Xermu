@@ -132,9 +132,10 @@ state plus, optionally, a boot information block:
   `XkBootInfo`: RAM size, the EEPROM and certificate keys (what the 2BL
   passes), and a raw XBE already in RAM with its NT path.
 
-Without the magic the kernel boots with defaults and (phase 3) loads the
-launch XBE from the DVD itself.  The kernel loads its own GDT, IDT, TSS and
-page tables at once, so it depends on nothing else the loader did.
+Without the magic the kernel boots with defaults; without an XBE (either
+way) it loads the launch XBE, `default.xbe`, from the DVD itself.  The
+kernel loads its own GDT, IDT, TSS and page tables at once, so it depends
+on nothing else the loader did.
 
 `src/xbox/xkernel_boot.hpp` implements this on top of the same machine as
 the other LLE modes (`xbox_setup`, `pe::load_pe`): kernel at its link
@@ -361,7 +362,7 @@ PM timer ticks.
 
 ## Phase 2 status (I/O)
 
-Items 8-10 are in for the hard disk:
+Items 8-10 are in for the hard disk and the DVD drive:
 
 - **Io** (`io/io.cpp`, `io/iop.cpp`, `io/file.cpp`, ported from nboxkrnl;
   `io/nt_file.cpp`, own): device and file objects, IRPs, IoCreateFile,
@@ -381,11 +382,46 @@ Items 8-10 are in for the hard disk:
   wildcards, set information (times, attributes, end of file, allocation),
   overwrite/supersede, delete (disposition, FILE_DELETE_ON_CLOSE, on the
   last handle) and rename/move.
-- Not yet: the DVD (ATAPI driver, XDVDFS, `\??\CdRom0:`), FATX cache,
-  deep cycle checks for directory moves, asynchronous I/O.
+- **CD-ROM** (`io/atapi.cpp`, own; `io/cdrom.cpp`, ported from nboxkrnl):
+  `\Device\CdRom0` and `\??\CdRom0:` on the secondary channel.  ATAPI
+  PACKET commands, PIO with byte-count-limited DRQ blocks, polled, REQUEST
+  SENSE on a CHECK CONDITION mapped to NTSTATUS (no disc, not ready, LBA
+  out of range, media changed).  IRP_MJ_READ with READ(10); the IOCTLs:
+  drive geometry (READ CAPACITY), check verify (TEST UNIT READY), SCSI
+  pass-through (the DVD authentication page comes from the drive), eject
+  and load.
+- **XDVDFS** (`io/xdvdfs.cpp`, ported from nboxkrnl's IRP side, the disc
+  parsing own): mounts the volume descriptor at sector 32; lookup down
+  the directory trees; file and raw volume reads with a one-sector cache;
+  directory enumeration with wildcards; file and volume information;
+  device controls passed down to the CD-ROM.  Read-only.
+  NtDeviceIoControlFile and NtFsControlFile reach the drivers.
+- **Launch from the disc**: without an XBE in the boot information the
+  kernel loads `\Device\CdRom0\default.xbe` itself, reading the headers
+  and sections straight to their addresses, and names it in
+  XeImageFileName.  The kernel makes no `D:`; XAPI maps it to the
+  directory of XeImageFileName.
+- Not yet: FATX cache, deep cycle checks for directory moves, asynchronous
+  I/O, IRQ-driven or DMA disk transfers, media change while a volume is
+  mounted (no remount on STATUS_VERIFY_REQUIRED), DVD authentication
+  itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 42 checks; the FATX ones run against a 1 MiB FATX
-partition the boot test attaches to the primary master.
+`xkernel_selftest` has 52 checks; the FATX ones run against a 1 MiB FATX
+partition the boot test attaches to the primary master, the CD-ROM and
+XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive.
+`test_xkernel_boot --dvd <iso>` (no `--xbe`) boots the kernel with a disc
+and lets it start the disc's `default.xbe`; for such title boots it
+attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with
+16 KiB clusters each: XAPI refuses a data partition with other clusters).
+
+**CreateDevice from a disc** (an XISO holding it as `default.xbe`): the
+kernel mounts XDVDFS, loads the XBE from `\Device\CdRom0`, and XAPI's
+start-up gets through: it opens `E:\` (partition 1), checks its size,
+creates `TDATA\<title id>` and `UDATA\<title id>` with `TitleMeta.xbx`,
+links T: and U:, and the title reaches Direct3D's device creation.  There
+it polls the push buffer's GET pointer (D3D section, 0x1EED7) waiting for
+the NV2A to consume commands, which needs the GPU side (item 7 and the
+NV2A interrupt/PFIFO set-up the kernel owes D3D).
 
 ## Port plan (phase 2 on)
 
