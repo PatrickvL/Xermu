@@ -46,6 +46,7 @@ set(XK_SOURCES
     src/io/fatx.cpp
     src/io/file.cpp
     src/io/hdd.cpp
+    src/io/idex.cpp
     src/io/io.cpp
     src/io/iop.cpp
     src/io/nt_file.cpp

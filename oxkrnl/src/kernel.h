@@ -131,6 +131,13 @@ inline void outl(USHORT port, ULONG v) { __asm__ volatile("outl %0, %1" ::"a"(v)
 inline UCHAR inb(USHORT port) { UCHAR v; __asm__ volatile("inb %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 inline USHORT inw(USHORT port) { USHORT v; __asm__ volatile("inw %1, %0" : "=a"(v) : "Nd"(port)); return v; }
 inline ULONG inl(USHORT port) { ULONG v; __asm__ volatile("inl %1, %0" : "=a"(v) : "Nd"(port)); return v; }
+// REP INSW / OUTSW: a whole PIO data block in one instruction.
+inline void insw(USHORT port, void* buf, ULONG count) {
+    __asm__ volatile("cld; rep insw" : "+D"(buf), "+c"(count) : "d"(port) : "memory");
+}
+inline void outsw(USHORT port, const void* buf, ULONG count) {
+    __asm__ volatile("cld; rep outsw" : "+S"(buf), "+c"(count) : "d"(port) : "memory");
+}
 
 inline void xk_cli() { __asm__ volatile("cli" ::: "memory"); }
 inline void xk_sti() { __asm__ volatile("sti" ::: "memory"); }

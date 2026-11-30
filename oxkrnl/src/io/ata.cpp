@@ -12,6 +12,7 @@
 // PIO data-in / data-out).  An IRQ-driven or DMA path (IRQ 14, bus master at
 // 0xFF60) can replace the polling later.
 #include "ata.hpp"
+#include "idex.hpp"
 
 namespace {
 
@@ -97,9 +98,7 @@ bool IssueCommand(ULONG lba, ULONG count, UCHAR command)
 	return true;
 }
 
-}  // namespace
-
-bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
+bool ReadSectors(ULONG lba, ULONG count, void* buffer)
 {
 	// One READ SECTORS per 256 sectors; the drive raises DRQ once per sector.
 	USHORT* out = (USHORT*)buffer;
@@ -112,9 +111,8 @@ bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
 			if (!WaitDataRequest()) {
 				return false;
 			}
-			for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
-				*out++ = inw(REG_DATA);
-			}
+			insw(REG_DATA, out, ATA_SECTOR_SIZE / 2);
+			out += ATA_SECTOR_SIZE / 2;
 		}
 		lba += n;
 		count -= n;
@@ -122,7 +120,7 @@ bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
 	return true;
 }
 
-bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
+bool WriteSectors(ULONG lba, ULONG count, const void* buffer)
 {
 	// One WRITE SECTORS per 256 sectors: a DRQ block per sector, then the
 	// drive takes it (BSY) and asks for the next.
@@ -136,9 +134,8 @@ bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 			if (!WaitDataRequest()) {
 				return false;
 			}
-			for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
-				outw(REG_DATA, *in++);
-			}
+			outsw(REG_DATA, in, ATA_SECTOR_SIZE / 2);
+			in += ATA_SECTOR_SIZE / 2;
 		}
 		// The last sector written: wait for the drive to finish and check it.
 		if (!WaitNotBusy() || (inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF))) {
@@ -153,4 +150,27 @@ bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 		WaitNotBusy();
 	}
 	return true;
+}
+
+}  // namespace
+
+// One command at a time on the channel the DVD drive shares (idex.cpp).
+bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
+{
+	if (!IdexAcquireChannel()) {
+		return false;
+	}
+	bool ok = ReadSectors(lba, count, buffer);
+	IdexReleaseChannel();
+	return ok;
+}
+
+bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
+{
+	if (!IdexAcquireChannel()) {
+		return false;
+	}
+	bool ok = WriteSectors(lba, count, buffer);
+	IdexReleaseChannel();
+	return ok;
 }

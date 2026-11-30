@@ -16,6 +16,7 @@
 // real-hardware sequence).  nboxkrnl's CD-ROM driver forwards to its host,
 // so nothing here comes from it.
 #include "atapi.hpp"
+#include "idex.hpp"
 #include <string.h>
 
 namespace {
@@ -48,25 +49,6 @@ constexpr UCHAR DEVICE_MASTER = 0xA0;
 constexpr USHORT ATAPI_BYTE_LIMIT = 0xF800;
 
 constexpr ULONG ATAPI_SPIN_LIMIT = 10'000'000;   // bound polling so a missing drive fails
-
-// One command at a time on the channel: a synchronization event, signalled
-// while the channel is free.
-KEVENT AtapiLock;
-bool AtapiLockReady;
-
-VOID AtapiAcquire()
-{
-	if (!AtapiLockReady) {
-		KeInitializeEvent(&AtapiLock, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, true);
-		AtapiLockReady = true;
-	}
-	KeWaitForSingleObject(&AtapiLock, 0 /*Executive*/, 0 /*KernelMode*/, false, nullptr);
-}
-
-VOID AtapiRelease()
-{
-	KeSetEvent(&AtapiLock, 0, false);
-}
 
 // Wait until BSY clears; the status then, or 0xFF on a timeout or floating bus.
 UCHAR WaitNotBusy()
@@ -151,7 +133,17 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 			if (Direction != AtapiDirection::In) {
 				return X_STATUS_IO_DEVICE_ERROR;
 			}
-			for (ULONG i = 0; i < wordCount; ++i) {
+			// Whole words that fit go straight to the buffer.
+			ULONG direct = 0;
+			if (done < Length) {
+				direct = (Length - done) / 2;
+				if (direct > wordCount) {
+					direct = wordCount;
+				}
+				insw(REG_DATA, data + done, direct);
+				done += 2 * direct;
+			}
+			for (ULONG i = direct; i < wordCount; ++i) {
 				USHORT w = inw(REG_DATA);
 				if (done + 1 < Length) {
 					data[done] = (UCHAR)w;
@@ -213,7 +205,9 @@ NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directi
 {
 	ULONG moved = 0;
 	ATAPI_SENSE sense = {};
-	AtapiAcquire();
+	if (!IdexAcquireChannel()) {
+		return X_STATUS_DEVICE_NOT_READY;
+	}
 	NTSTATUS Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved);
 	if (Status == (NTSTATUS)X_STATUS_VERIFY_REQUIRED) {
 		// CHECK CONDITION: ask the drive why.
@@ -234,7 +228,7 @@ NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directi
 			Status = X_STATUS_IO_DEVICE_ERROR;
 		}
 	}
-	AtapiRelease();
+	IdexReleaseChannel();
 	if (Transferred) {
 		*Transferred = moved;
 	}

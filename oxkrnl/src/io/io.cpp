@@ -26,6 +26,7 @@
 // directly (no ETHREAD.Tcb member).
 
 #include "io.hpp"
+#include "idex.hpp"
 #include "iop.hpp"
 #include <string.h>
 
@@ -77,6 +78,7 @@ BOOLEAN IoInitSystem()
 {
 	// The EEPROM is already cached by the kernel at boot (smbus.cpp), so unlike
 	// nboxkrnl we do not re-read it here.
+	IdexInitializeChannel();
 	if (!HddInitDriver()) {
 		return FALSE;
 	}
