@@ -172,6 +172,13 @@ kernel inside for `--bios`, which exercises the real 2BL hand-off end to end.
    `ordinal name(args) -> result`; a script aligns the two traces of the
    same XBE and reports the first divergence.  Once video works, compare
    `xermu_capture` screenshots of HLE and kernel runs (same renderer).
+   The kernel's side exists: `XERMU_XKERNEL_TRACE=1` (the loader sets
+   `XK_BOOT_TRACE`) makes the XBE loader point every function thunk at a
+   trampoline (`src/trace.cpp`), which logs the first 24 calls of each
+   export with thread, arguments, caller, object names and the results,
+   and every NTSTATUS error after that; `=all` logs every call.  The build
+   writes `xboxkrnl.map` to turn kernel addresses in a log into functions.
+   The HLE's `XERMU_HLE_TRACE` gives the other side (ordinals only).
 4. **Host unit tests** for portable kernel code (Rtl strings and time,
    FATX/XDVDFS parsing, crypto): the headers compile on the host, so such
    files can be built into ordinary Xermu tests.
@@ -463,12 +470,27 @@ Items 8-10 are in for the hard disk and the DVD drive:
   and sections straight to their addresses, and names it in
   XeImageFileName.  The kernel makes no `D:`; XAPI maps it to the
   directory of XeImageFileName.
-- Not yet: FATX cache, deep cycle checks for directory moves, asynchronous
-  I/O, IRQ-driven or DMA disk transfers, media change while a volume is
-  mounted (no remount on STATUS_VERIFY_REQUIRED), DVD authentication
-  itself (the drive model answers as authenticated).
+- **Asynchronous I/O**: the Nt file calls take handles opened without
+  FILE_SYNCHRONOUS_IO_*.  Completion writes the caller's status block,
+  signals its event or else the file object (the handle is waitable), and
+  queues the APC routine as a user APC, which runs on an alertable wait;
+  NtUserIoApcDispatcher calls ReadFileEx/WriteFileEx's completion routine.
+  The drivers still finish every request before returning, so nothing is
+  pending yet; a pending request would complete through the same path.
+- **Volume handles**: FATX passes device controls to the partition, reads
+  and writes the partition's sectors on a volume handle and dismounts on
+  FSCTL_DISMOUNT_VOLUME; a partition no file system recognises opens as a
+  raw volume.  That is how XAPI formats the utility drive (Z:).
+- Kernel-mode requests: IoBuild(A)SynchronousFsdRequest,
+  IoBuildDeviceIoControlRequest, IoSynchronousFsdRequest,
+  IoSynchronousDeviceIoControlRequest, IoQueryFileInformation and
+  IoQueryVolumeInformation.
+- Not yet: FATX cache, deep cycle checks for directory moves, IRQ-driven
+  or DMA disk transfers (so no request is ever pending), media change
+  while a volume is mounted (no remount on STATUS_VERIFY_REQUIRED), DVD
+  authentication itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 55 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 79 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
 XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, seven check
 AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
@@ -576,6 +598,37 @@ AvSendTVEncoderOption (`av_options.cpp`) is ported from nboxkrnl's
 `xermu` branch: the capability query (AV pack, factory standard and
 refresh, the user's flags), which the mode also uses, and the Conexant's
 flicker and luma filters.
+
+## Games under the kernel
+
+The thirteen corpus titles boot from discs built of their extracted
+directories (`tools/mkxiso.py out.iso default.xbe=<xbe> <dir>=<path> ...`)
+with `test_xkernel_boot --dvd out.iso --expect-frames N --steps N`, traced
+with `XERMU_XKERNEL_TRACE=1` and compared with an HLE run of the same XBE
+(`test_runner`, `XERMU_HLE_TRACE`).  282 of the 378 exports are implemented;
+of the exports the corpus and the XDK samples import, only the data export
+IdexChannelObject is still a placeholder (64 zero bytes; nothing seen
+fails on it).  Status at 1.5 G guest instructions (about two guest
+seconds), the gaps each title found first, all fixed:
+
+| Title | Frames | Kernel gaps it found |
+|---|---|---|
+| Smashing Drive | 137 in 2 G; the Namco logo renders (capture, step 300) | utility drive format (FATX volume IOCTLs, volume reads and writes, FSCTL_DISMOUNT_VOLUME, raw volumes); a commit without a base; asynchronous I/O (ReadFileEx) |
+| Ultra Bust-A-Move | 101 | RAM at 0xF0000000; a drive letter opened without a path; ExQueryNonVolatileSetting(XC_MAX_ALL) |
+| AMF Extreme Bowling | 92 in 2 G | none |
+| Zapper | 70 | none |
+| The Simpsons: Road Rage | 56 | INT 2D (debug prints) |
+| Kabuki Warriors | 229 | INT 2D; the handle table past 64 handles; suspend/resume cycles |
+| Galleon | 16 | IoQueryVolumeInformation; then it copies its resources to Z: and fills the test disk's 16 MiB utility partition (a harness limit) |
+| Gunvalkyrie | 5 (loading) | suspend/resume cycles |
+| Gauntlet Dark Legacy | 5 (loading) | none so far (36 reads past the end of a file, to check against HLE) |
+| Rayman Arena | 3 (loading) | NtDuplicateObject |
+| Halo | 1 | its map cache fills the 16 MiB utility partition (a harness limit) |
+| Namco Museum | 0 in 6 G | none found: it loads its menu script (MAINMENU.BSF) as under HLE, then its script loops, where HLE goes on to load the games' graphics; not explained yet |
+| Turok Evolution | not run yet (2.4 GB disc) | |
+
+The test disk's partitions are 16 MiB each (`xbox::xkernel_title_disk`):
+titles that cache to the utility drive need a larger partition 5 there.
 
 ## Port plan (phase 2 on)
 
