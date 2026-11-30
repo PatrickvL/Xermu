@@ -266,6 +266,29 @@ extern "C" ULONG XBOXAPI MmFreeSystemMemory(ULONG base, ULONG /*bytes*/) {
 }
 XK_EXPORT(MmFreeSystemMemory);
 
+// Kernel stacks: zeroed contiguous pages, returned by their top (the stack
+// grows down from it); MmDeleteKernelStack frees them by their limit.
+extern "C" ULONG XBOXAPI MmCreateKernelStack(ULONG bytes, BOOLEAN /*debugger_thread*/) {
+    bytes = round_up(bytes ? bytes : 0x3000, XK_PAGE_SIZE);
+    ULONG base = MmAllocateSystemMemory(bytes, PAGE_READWRITE);
+    return base ? base + bytes : 0;
+}
+XK_EXPORT(MmCreateKernelStack);
+
+extern "C" VOID XBOXAPI MmDeleteKernelStack(ULONG /*stack_base*/, ULONG stack_limit) {
+    MmFreeSystemMemory(stack_limit, 0);
+}
+XK_EXPORT(MmDeleteKernelStack);
+
+// Pages never move or get paged out here (contiguous memory stays where it
+// was allocated, nothing is swapped), so locking them for DMA, as XAPI's
+// USB and the title's drivers do, has nothing to do (as in nboxkrnl).
+extern "C" VOID XBOXAPI MmLockUnlockBufferPages(ULONG, ULONG, BOOLEAN) {}
+XK_EXPORT(MmLockUnlockBufferPages);
+
+extern "C" VOID XBOXAPI MmLockUnlockPhysicalPage(ULONG, BOOLEAN) {}
+XK_EXPORT(MmLockUnlockPhysicalPage);
+
 struct MM_STATISTICS {
     ULONG Length, TotalPhysicalPages, AvailablePages, VirtualMemoryBytesCommitted, VirtualMemoryBytesReserved,
         CachePagesCommitted, PoolPagesCommitted, StackPagesCommitted, ImagePagesCommitted;
