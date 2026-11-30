@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <deque>
 #include <map>
+#include <set>
 #include <vector>
 #include <string>
 #include <sys/stat.h>
@@ -738,6 +739,10 @@ struct XbeHeap {
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
+    // MmPersistContiguousMemory: the physical pages (page numbers) a quick
+    // reboot keeps, with their contents, for the next image (relaunch.hpp
+    // carries them, boot_hle puts them back at the same addresses).
+    std::set<uint32_t> persisted_pages;
     uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
 
     // Structured exception handling in progress, per thread (FS base).
@@ -1010,6 +1015,7 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
+        persisted_pages.clear();
         cs_spin_count = 0;
         xbe_directory.clear();
         xbe_path.clear();
@@ -2429,7 +2435,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     switch (ordinal) {
     case ORD_AvGetSavedDataAddress:
         // PVOID AvGetSavedDataAddress(void): what AvSetSavedDataAddress kept
-        // (the frame buffer a title leaves for the next one), NULL at boot.
+        // (the frame buffer a title leaves for the next one): NULL at a cold
+        // boot, the last image's after a quick reboot (BootConfig).
         exec.ctx.gp[GP_EAX] = heap->av_saved_data;
         return true;
 
@@ -2529,11 +2536,26 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
 
-    case ORD_MmPersistContiguousMemory:
+    case ORD_MmPersistContiguousMemory: {
         // VOID MmPersistContiguousMemory(PVOID BaseAddress, ULONG NumberOfBytes, BOOLEAN Persist)
-        // No-op: persistence across quick-reboots is not emulated.
+        // Marks (or unmarks) the pages under [BaseAddress, +NumberOfBytes)
+        // to be kept, contents and physical address, across a quick reboot
+        // (D3D's PersistDisplay: the frame buffer for the next title's
+        // loading screen).
+        const uint32_t va = stack_arg(exec, 0), bytes = stack_arg(exec, 1);
+        const bool persist = (stack_arg(exec, 2) & 0xFF) != 0;
+        const uint32_t pa = unpaged_alias(exec.ctx, va);
+        if (bytes && in_ram(exec.ctx, pa, bytes)) {
+            for (uint32_t p = pa >> 12; p <= (pa + bytes - 1) >> 12; ++p) {
+                if (persist) heap->persisted_pages.insert(p);
+                else heap->persisted_pages.erase(p);
+            }
+        }
+        xlog::print(xlog::Level::info, "[hle] MmPersistContiguousMemory(%08X, %08X, %d): %zu pages persisted\n",
+                    va, bytes, int(persist), heap->persisted_pages.size());
         stdcall_cleanup(exec, 3);
         return true;
+    }
 
     case ORD_MmGetPhysicalAddress: {
         // ULONG_PTR MmGetPhysicalAddress(PVOID va)

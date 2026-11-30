@@ -10,6 +10,7 @@
 #include "xbox/hle/title_updates.hpp"
 
 #include <filesystem>
+#include <set>
 #include <string>
 
 namespace xbox {
@@ -71,6 +72,46 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     plan.ok = true;
     plan.message = "[hle] The title relaunched into " + t.nt_path;
     return plan;
+}
+
+// A quick reboot (HalReturnToFirmware(QuickReboot)) keeps the pages the
+// image persisted (MmPersistContiguousMemory) and the saved frame buffer
+// address (AvSetSavedDataAddress): hand them to the next boot in `cfg`,
+// as the launch data page is.  The frame buffer's allocation is kept with
+// it even if not persisted page by page.  A page that went back to the
+// allocator is not kept, and a full reboot keeps nothing.  Ranges are split
+// where allocations start, so each can still be freed on its own.
+inline void carry_persisted_memory(const xbe::XbeHeap& heap, const Executor& exec, uint32_t routine,
+                                   BootConfig& cfg) {
+    cfg.persisted_memory.clear();
+    cfg.av_saved_data = 0;
+    if (routine != 2) return;   // ReturnFirmwareQuickReboot only
+    std::set<uint32_t> pages = heap.persisted_pages;
+    if (heap.av_saved_data) {
+        const uint32_t fb = unpaged_alias(exec.ctx, heap.av_saved_data);
+        const uint32_t size = heap.allocation_size(fb);
+        if (size && in_ram(exec.ctx, fb, size))
+            for (uint32_t p = fb >> 12; p <= (fb + size - 1) >> 12; ++p) pages.insert(p);
+    }
+    auto is_free = [&](uint32_t pa) {
+        auto it = heap.free_blocks.upper_bound(pa);
+        if (it == heap.free_blocks.begin()) return false;
+        --it;
+        return pa < it->first + it->second;
+    };
+    PersistedRange* run = nullptr;
+    uint32_t run_end = 0;
+    for (uint32_t p : pages) {
+        const uint32_t pa = p << 12;
+        if (pa >= exec.ram_size || is_free(pa)) { run = nullptr; continue; }
+        if (!run || pa != run_end || heap.block_sizes.count(pa)) {
+            cfg.persisted_memory.push_back({pa, {}});
+            run = &cfg.persisted_memory.back();
+        }
+        run->data.insert(run->data.end(), exec.phys + pa, exec.phys + pa + 0x1000);
+        run_end = pa + 0x1000;
+    }
+    if (!cfg.persisted_memory.empty()) cfg.av_saved_data = heap.av_saved_data;
 }
 
 } // namespace xbox

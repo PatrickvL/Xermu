@@ -365,19 +365,38 @@ power-on.
   keyed purely by content (pipelines, compiled shaders) may stay; anything
   holding guest addresses or guest state may not.
 * **The persistence exception.**  Real hardware keeps a little across a quick
-  reboot, and only that may cross: the launch data page (`XLaunchNewImage`,
-  `BootConfig::launch_data_page`, restored at the next boot) and the
-  contiguous pages a title asks to persist (`MmPersistContiguousMemory`, the
-  frame buffer `AvSetSavedDataAddress` names for the next title's loading
-  screen).  The launch data page is implemented; persisted contiguous memory
-  and the saved frame buffer are not yet (`MmPersistContiguousMemory` is a
-  no-op and `AvGetSavedDataAddress` returns NULL after a reboot).  When they
-  are, they are handed over explicitly in the `BootConfig`, as the launch
-  data is, never left behind in a host-lifetime object.
+  reboot, and only that may cross, handed over explicitly in the `BootConfig`
+  (never left behind in a host-lifetime object):
+  * the launch data page (`XLaunchNewImage`, `BootConfig::launch_data_page`),
+    copied to fresh contiguous memory at the next boot;
+  * on a quick reboot only (`HalReturnToFirmware(ReturnFirmwareQuickReboot)`),
+    the pages the title marked with `MmPersistContiguousMemory` (kept in
+    `XbeHeap::persisted_pages`; `Persist = FALSE` unmarks them) and the frame
+    buffer it named with `AvSetSavedDataAddress` for the next title's loading
+    screen (its whole allocation, persisted or not).
+    `carry_persisted_memory()` (`relaunch.hpp`) copies them, page runs split
+    where allocations start, into `BootConfig::persisted_memory` and
+    `av_saved_data`; pages already freed are not carried, and a full reboot
+    carries nothing.  `boot_hle()` puts them back at the same physical
+    addresses after the loader is done with low RAM, takes them out of the
+    allocator as allocations (still persisted; the title can unpersist and
+    free them), places the new XBE image's pages around them, and makes
+    `AvGetSavedDataAddress` return the saved address.  Everything else,
+    including the previous title's other memory, powers on fresh.
+
+  The frontend calls `carry_persisted_memory()` when it follows a relaunch.
+  oxkrnl has its own kernel and halts on `HalReturnToFirmware`; a quick
+  reboot under it would carry the same `BootConfig::persisted_memory`, with
+  the kernel told which pages to keep.
 
 `test_machine_reset` (no GPU, no XBE) checks it: a machine dirtied as a title
 would leave it, then a new one at power-on, the audio sink reset, and the
-renderer's power-on state buffer.
+renderer's power-on state buffer.  It also boots two HLE machines on a
+generated XBE: after a quick reboot the persisted pages and the saved frame
+buffer are where they were, allocated and still persisted, and
+`AvGetSavedDataAddress` returns the frame buffer.  Pages that were never
+persisted, or were unpersisted, are gone, a full reboot carries nothing, and a
+cold boot after it starts empty.
 
 ---
 

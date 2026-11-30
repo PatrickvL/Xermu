@@ -10,16 +10,28 @@
 // title would (APU registers and DSP memories, NV2A registers, the PIC, CMOS
 // RAM, a few hundred device ticks), drops it, powers on another and checks
 // what the guest sees is what a first machine saw.  No GPU, no XBE.
+//
+// The one exception, as on hardware: a quick reboot into another XBE keeps
+// the pages the title persisted (MmPersistContiguousMemory) at the same
+// physical addresses, and the saved frame buffer (AvSetSavedDataAddress).
+// That part boots two HLE machines on a minimal, generated XBE.
 // ---------------------------------------------------------------------------
 #include "xbox/setup.hpp"
+#include "xbox/hle/bootstrap.hpp"
+#include "xbox/hle/relaunch.hpp"
 #ifdef XERMU_TEST_RENDERER_RESET
 #include "gpu/nv2a_vk_renderer.hpp"
 #endif
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace {
@@ -219,12 +231,162 @@ void test_renderer_power_on_state() {
 }
 #endif
 
+// ---- The persistence exception: a quick reboot ----
+
+// The smallest XBE boot_hle takes: headers only, a 64 KB image at 0x10000,
+// an entry point and an empty kernel thunk table inside it.  It never runs.
+std::vector<uint8_t> tiny_xbe() {
+    std::vector<uint8_t> f(0x1000, 0);
+    auto put = [&](uint32_t off, uint32_t v) { memcpy(&f[off], &v, 4); };
+    const uint32_t base = 0x10000;
+    memcpy(f.data(), "XBEH", 4);
+    put(0x104, base);
+    put(0x108, 0x1000);                          // size of headers
+    put(0x10C, 0x10000);                         // size of image
+    put(0x110, 0x178);
+    put(0x120, base + 0x800);                    // section headers (none)
+    put(0x128, (base + 0x900) ^ 0xA8FC57ABu);    // entry point (retail key)
+    put(0x130, 0x10000);                         // stack
+    put(0x158, (base + 0xA00) ^ 0x5B6D40B6u);    // kernel thunk table (empty)
+    return f;
+}
+
+struct HleMachine {
+    xbox::XboxSystem sys;
+    bool ok = false;
+    uint32_t scratch = 0;   // a page for the calls' stack frames
+    explicit HleMachine(const xbox::BootConfig& cfg) {
+        ok = xbox::boot_hle(sys, cfg);
+        if (ok) scratch = sys.hle_heap.alloc(0x1000);
+    }
+    uint8_t* ram(uint32_t pa) { return sys.exec->phys + pa; }
+    // A kernel export, as the title's thunk calls it (stdcall).
+    uint32_t call(uint32_t ordinal, std::initializer_list<uint32_t> args) {
+        Executor& e = *sys.exec;
+        const uint32_t esp = scratch + 0x800;
+        uint32_t at = esp;
+        const uint32_t ret = 0;
+        memcpy(ram(at), &ret, 4);
+        for (uint32_t a : args) { at += 4; memcpy(ram(at), &a, 4); }
+        e.ctx.gp[GP_ESP] = esp;
+        xbe::default_hle_handler(e, ordinal, &sys.hle_heap);
+        return e.ctx.gp[GP_EAX];
+    }
+    uint32_t alloc_contiguous(uint32_t size, uint8_t fill) {
+        const uint32_t va = call(xbe::ORD_MmAllocateContiguousMemory, {size});
+        if (va) memset(ram(va & 0x7FFFFFFFu), fill, size);
+        return va;
+    }
+    bool filled(uint32_t va, uint32_t size, uint8_t fill) {
+        const uint8_t* p = ram(va & 0x7FFFFFFFu);
+        for (uint32_t i = 0; i < size; ++i)
+            if (p[i] != fill) return false;
+        return true;
+    }
+    bool none_filled(uint32_t va, uint32_t size, uint8_t fill) {
+        const uint8_t* p = ram(va & 0x7FFFFFFFu);
+        for (uint32_t i = 0; i < size; ++i)
+            if (p[i] == fill) return false;
+        return true;
+    }
+    bool is_free(uint32_t pa) const {
+        const auto& fb = sys.hle_heap.free_blocks;
+        auto it = fb.upper_bound(pa);
+        if (it == fb.begin()) return false;
+        --it;
+        return pa < it->first + it->second;
+    }
+};
+
+void test_quick_reboot_persistence() {
+    std::printf("A quick reboot keeps exactly the persisted pages and the saved frame buffer\n");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_machine_reset_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    const std::vector<uint8_t> xbe = tiny_xbe();
+    std::ofstream(dir / "default.xbe", std::ios::binary)
+        .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+    xbox::BootConfig cold;
+    cold.xbe_path = (dir / "default.xbe").string();
+    cold.hdd_dir = (dir / "hdd").string();
+
+    constexpr uint32_t KEEP = 0x3000, LOOSE = 0x2000, FB = 0x4000, UNDONE = 0x1000;
+    uint32_t keep = 0, loose = 0, fb = 0, undone = 0;
+    xbox::BootConfig next = cold;
+    {
+        HleMachine a(cold);
+        check(a.ok, "first title boots (HLE)");
+        if (!a.ok) return;
+        check(a.call(xbe::ORD_AvGetSavedDataAddress, {}) == 0, "cold boot: no saved frame buffer");
+        keep   = a.alloc_contiguous(KEEP, 0x11);
+        loose  = a.alloc_contiguous(LOOSE, 0x22);
+        fb     = a.alloc_contiguous(FB, 0x33);
+        undone = a.alloc_contiguous(UNDONE, 0x44);
+        check(keep && loose && fb && undone, "the title allocates contiguous memory");
+        a.call(xbe::ORD_MmPersistContiguousMemory, {keep, KEEP, 1});
+        a.call(xbe::ORD_MmPersistContiguousMemory, {undone, UNDONE, 1});
+        a.call(xbe::ORD_MmPersistContiguousMemory, {undone, UNDONE, 0});   // changed its mind
+        a.call(xbe::ORD_AvSetSavedDataAddress, {fb});                        // D3D's PersistDisplay
+        check(a.call(xbe::ORD_AvGetSavedDataAddress, {}) == fb, "AvGetSavedDataAddress: what was set");
+
+        xbox::BootConfig full = cold;
+        xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 1, full);
+        check(full.persisted_memory.empty() && full.av_saved_data == 0, "a full reboot keeps nothing");
+        xbox::carry_persisted_memory(a.sys.hle_heap, *a.sys.exec, 2, next);
+        uint32_t bytes = 0;
+        for (const auto& r : next.persisted_memory) bytes += uint32_t(r.data.size());
+        check(bytes == KEEP + FB && next.av_saved_data == fb,
+              "a quick reboot carries the persisted pages and the frame buffer");
+        // The machine goes; its RAM with it.
+    }
+
+    {
+        HleMachine b(next);
+        check(b.ok, "next title boots after the quick reboot");
+        if (!b.ok) return;
+        check(b.filled(keep, KEEP, 0x11), "next title: persisted pages kept at the same address");
+        check(b.filled(fb, FB, 0x33), "next title: the saved frame buffer kept");
+        check(b.call(xbe::ORD_AvGetSavedDataAddress, {}) == fb, "next title: AvGetSavedDataAddress returns it");
+        check(b.none_filled(loose, LOOSE, 0x22), "next title: pages not persisted are gone");
+        check(b.none_filled(undone, UNDONE, 0x44), "next title: pages un-persisted are gone");
+        check(!b.is_free(keep & 0x7FFFFFFFu) && !b.is_free(fb & 0x7FFFFFFFu),
+              "next title: kept pages are allocated, not free memory");
+        check(b.sys.hle_heap.persisted_pages.count((keep & 0x7FFFFFFFu) >> 12) == 1,
+              "next title: kept pages are still persisted");
+        b.call(xbe::ORD_MmPersistContiguousMemory, {fb, FB, 0});
+        b.call(xbe::ORD_MmFreeContiguousMemory, {fb});
+        check(b.is_free(fb & 0x7FFFFFFFu), "next title: the frame buffer can be freed");
+    }
+
+    {
+        HleMachine c(cold);
+        check(c.ok && c.call(xbe::ORD_AvGetSavedDataAddress, {}) == 0 && c.none_filled(keep, KEEP, 0x11),
+              "a cold boot after it keeps nothing");
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+
+    // The next title's image pages (just below the kernel image) go around
+    // persisted pages in their way, and those outside RAM are dropped.
+    xbox::BootConfig cfg;
+    cfg.persisted_memory.push_back({0x03E00000u, std::vector<uint8_t>(0x8000, 0)});
+    cfg.persisted_memory.push_back({0x08000000u, std::vector<uint8_t>(0x1000, 0)});   // past 64 MB
+    const auto kept = xbox::persisted_ranges_to_keep(cfg, 0x04000000u, 0x03F00000u);
+    check(kept.size() == 1 && kept[0]->pa == 0x03E00000u, "persisted ranges outside RAM are dropped");
+    check(xbox::place_image_pages(0x03F00000u, 0x200000u, 0x20000u, kept) == 0x03C00000u,
+          "the image's pages go below persisted pages in their way");
+    check(xbox::place_image_pages(0x03F00000u, 0x80000u, 0x20000u, {}) == 0x03E80000u,
+          "  and just below the kernel image otherwise");
+}
+
 } // namespace
 
 int main() {
     test_devices_at_power_on();
     test_pfifo_poll_per_machine();
     test_audio_sink_reset();
+    test_quick_reboot_persistence();
 #ifdef XERMU_TEST_RENDERER_RESET
     test_renderer_power_on_state();
 #endif

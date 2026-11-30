@@ -34,6 +34,13 @@ namespace xbox {
 using xbe::gptr;   // guest memory access (hle_kernel.hpp)
 using xbe::pptr;
 
+// Guest RAM a quick reboot keeps (MmPersistContiguousMemory): its physical
+// address and contents.
+struct PersistedRange {
+    uint32_t pa = 0;
+    std::vector<uint8_t> data;
+};
+
 // ---------------------------------------------------------------------------
 // BootConfig — describes what to boot and how.
 // ---------------------------------------------------------------------------
@@ -67,6 +74,13 @@ struct BootConfig {
     std::string image_nt_path;
     std::string media_dir;
     std::vector<uint8_t> launch_data_page;
+    // A quick reboot (HalReturnToFirmware(QuickReboot), relaunch.hpp): the
+    // pages the last image persisted, put back at the same physical
+    // addresses and kept allocated, and its AvSetSavedDataAddress (the
+    // loading-screen frame buffer, among those pages).  Nothing else of the
+    // last machine reaches the next (doc/DESIGN.md, "Machine lifetime").
+    std::vector<PersistedRange> persisted_memory;
+    uint32_t av_saved_data = 0;
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -351,6 +365,59 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     sys.hle_heap.eeprom = &sys.eeprom;
 }
 
+// The persisted ranges of `cfg` a machine with `ram_size` bytes of RAM can
+// take back, given the system's pages from `system_lo` up (the HLE kernel
+// image): whole pages inside RAM, below the system's.
+inline std::vector<const PersistedRange*> persisted_ranges_to_keep(const BootConfig& cfg, uint32_t ram_size,
+                                                                   uint32_t system_lo) {
+    std::vector<const PersistedRange*> keep;
+    for (const PersistedRange& r : cfg.persisted_memory) {
+        const uint64_t end = uint64_t(r.pa) + r.data.size();
+        if (r.data.empty() || (r.pa & 0xFFFu) || (r.data.size() & 0xFFFu) || end > ram_size || end > system_lo) {
+            xlog::print(xlog::Level::warning, "[boot] persisted memory %08X+%zX dropped (not this machine's RAM)\n",
+                        r.pa, r.data.size());
+            continue;
+        }
+        keep.push_back(&r);
+    }
+    return keep;
+}
+
+// Where the XBE image's pages go: just below `top`, 64 KB aligned, clear of
+// the persisted ranges (the kernel allocates the image around them).  0 if
+// there is no room above `floor`.
+inline uint32_t place_image_pages(uint32_t top, uint32_t size, uint32_t floor,
+                                  const std::vector<const PersistedRange*>& keep) {
+    uint32_t at = (top - size) & ~0xFFFFu;
+    for (bool moved = true; moved;) {
+        moved = false;
+        for (const PersistedRange* r : keep) {
+            const uint32_t end = r->pa + uint32_t(r->data.size());
+            if (at < end && r->pa < at + size) {
+                if (r->pa < size + floor) return 0;
+                at = (r->pa - size) & ~0xFFFFu;
+                moved = true;
+            }
+        }
+    }
+    return at >= floor ? at : 0;
+}
+
+// Take [pa, pa + size) out of the allocator's free memory and record it as
+// one allocation (MmFreeContiguousMemory / MmQueryAllocationSize know it).
+inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
+    const uint32_t end = pa + size;
+    for (auto it = heap.free_blocks.begin(); it != heap.free_blocks.end();) {
+        const uint32_t fa = it->first, fend = it->first + it->second;
+        if (fend <= pa || fa >= end) { ++it; continue; }
+        it = heap.free_blocks.erase(it);
+        if (fa < pa) heap.free_blocks[fa] = pa - fa;
+        if (fend > end) heap.free_blocks[end] = fend - end;
+    }
+    heap.alloc_sizes[pa] = size;
+    heap.block_sizes[pa] = size;
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -394,9 +461,12 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         const uint64_t hi = (uint64_t(base) + size_of_image + 0xFFFFu) & ~0xFFFFull;
         if (image_lo && hi > image_lo && hi <= kimage_pa) image_size = uint32_t(hi - image_lo);
     }
+    // After a quick reboot, the pages the last image persisted stay where
+    // they are: the image's pages go around them.
+    const std::vector<const PersistedRange*> keep = persisted_ranges_to_keep(cfg, sys.exec->ram_size, kimage_pa);
     if (image_size) {
-        image_ram = (kimage_pa - image_size) & ~0xFFFFu;
-        if (image_ram < image_lo + image_size ||
+        image_ram = place_image_pages(kimage_pa, image_size, image_lo + image_size, keep);
+        if (!image_ram ||
             !sys.exec->set_identity_remap(image_lo, image_size, image_ram)) {
             say("[boot] cannot remap the XBE image");
             return false;
@@ -455,6 +525,24 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         sys.hle_heap.image_pa_hi = image_lo + image_size;
     }
     sys.hle_heap.reserve_top(image_size ? image_ram : kimage_pa);
+    // The persisted pages, back at their physical addresses (after the
+    // loader, which used low RAM as scratch), allocated and still persisted;
+    // the saved frame buffer address with them.
+    for (const PersistedRange* r : keep) {
+        const uint32_t size = uint32_t(r->data.size());
+        claim_physical(sys.hle_heap, r->pa, size);
+        memcpy(sys.exec->phys + r->pa, r->data.data(), size);
+        for (uint32_t p = r->pa >> 12; p < (r->pa + size) >> 12; ++p) sys.hle_heap.persisted_pages.insert(p);
+    }
+    if (cfg.av_saved_data) {
+        const uint32_t fb_page = unpaged_alias(sys.exec->ctx, cfg.av_saved_data) >> 12;
+        if (sys.hle_heap.persisted_pages.count(fb_page)) sys.hle_heap.av_saved_data = cfg.av_saved_data;
+    }
+    if (!keep.empty()) {
+        snprintf(msg, sizeof(msg), "[boot] quick reboot: %zu persisted ranges kept, saved frame buffer %08X",
+                 keep.size(), sys.hle_heap.av_saved_data);
+        say(msg);
+    }
     // The title's main thread: a system thread like any other (the kernel
     // starts the XBE on one, PsCreateSystemThreadEx), given its stack, KPCR
     // and TLS by the scheduler (materialize_thread).  It returns into
