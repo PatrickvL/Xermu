@@ -490,7 +490,7 @@ Items 8-10 are in for the hard disk and the DVD drive:
   while a volume is mounted (no remount on STATUS_VERIFY_REQUIRED), DVD
   authentication itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 79 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 80 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
 XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, seven check
 AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
@@ -619,16 +619,23 @@ seconds), the gaps each title found first, all fixed:
 | Zapper | 70 | none |
 | The Simpsons: Road Rage | 56 | INT 2D (debug prints) |
 | Kabuki Warriors | 229 | INT 2D; the handle table past 64 handles; suspend/resume cycles |
-| Galleon | 16 | IoQueryVolumeInformation; then it copies its resources to Z: and fills the test disk's 16 MiB utility partition (a harness limit) |
+| Galleon | 16 | IoQueryVolumeInformation; it copies its resources to Z:, which needs `XERMU_XKERNEL_CACHE_MB=256` (then no disk-full errors; still copying at 2 G) |
 | Gunvalkyrie | 5 (loading) | suspend/resume cycles |
-| Gauntlet Dark Legacy | 5 (loading) | none so far (36 reads past the end of a file, to check against HLE) |
+| Gauntlet Dark Legacy | 5 (loading) | none (its reads at the end of a file get STATUS_END_OF_FILE, as NT returns) |
 | Rayman Arena | 3 (loading) | NtDuplicateObject |
-| Halo | 1 | its map cache fills the 16 MiB utility partition (a harness limit) |
-| Namco Museum | 0 in 6 G | none found: it loads its menu script (MAINMENU.BSF) as under HLE, then its script loops, where HLE goes on to load the games' graphics; not explained yet |
-| Turok Evolution | not run yet (2.4 GB disc) | |
+| Halo | 1 | its map cache needs `XERMU_XKERNEL_CACHE_MB=256` (then no disk-full errors; still copying at 2 G) |
+| Namco Museum | 89 after 5.2 G | none: after loading its menu script it waits on time() (5 million calls, as under HLE) for about 5 G instructions, then loads the games' graphics and presents |
+| Turok Evolution | 60 | none (its probes for loose text files fail as they should; the text is in its archives) |
 
-The test disk's partitions are 16 MiB each (`xbox::xkernel_title_disk`):
-titles that cache to the utility drive need a larger partition 5 there.
+The test disk's partitions are 16 MiB each (`xbox::xkernel_title_disk`);
+`XERMU_XKERNEL_CACHE_MB` (up to 256, held in RAM) enlarges partition 5, the
+utility drive, in `test_xkernel_boot` and `xermu_capture`.
+
+**Page protection**: committed user pages carry their protection in the
+PTEs (read-only clears the write bit, with CR0.WP so ring 0 honours it;
+PAGE_NOACCESS unmaps the page and keeps its frame; NOCACHE and
+WRITECOMBINE set PCD/PWT; PAGE_GUARD is not enforced).  Contiguous memory
+keeps its 4 MB read/write map, its protection recorded per page.
 
 ## Port plan (phase 2 on)
 
