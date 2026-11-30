@@ -130,7 +130,7 @@ it.
 | Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
 | Skinning modes | f3b7fefde4, c331854c55 | 1 = 2G, 2 = 2, ... ; G modes generate the last weight | a | — |
-| Invalid w and viewport offset | f54b207812, 854a001063, 63cb75ce84; vsh-ff.c | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport. The fixed function adds SET_VIEWPORT_OFFSET after the w divide (the composite matrix carries the viewport scale only), as xemu's vsh-ff.c | a (aee6a8e; the offset with the 1/16 truncation of the subpixel row): ±[2^-64, 2^64] for fixed function and programs. W_param 44 → 78 of 110 on Intel (by cmp3, core ≤ 20). The ff_w_zero / ff_w_zero_inf pages with w = 0 or ±Inf corners and the w_gaps / w_*_strip pages remain: whole quads differ in ways a clamp does not explain (the hardware draws an ff_w_zero_inf quad with a 2^-64 corner as a band towards the bottom right). Adding the offset alone (without the truncation) shifted every D3D fixed-function draw by its 0.53125 | w_param_tests.cpp |
+| Invalid w and viewport offset | f54b207812, 854a001063, 63cb75ce84; vsh-ff.c | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport. The fixed function adds SET_VIEWPORT_OFFSET after the w divide (the composite matrix carries the viewport scale only), as xemu's vsh-ff.c | a (aee6a8e; the offset with the 1/16 truncation of the subpixel row): ±[2^-64, 2^64] for fixed function and programs. W_param 44 → 78 of 110 on Intel (by cmp3, core ≤ 20). An infinite screen position (RCC's 2^64 times a large x) is drawn as a far finite one (±2^40) instead of dropping the triangle: rcc_w_zero_inf 7 pages match. With the linear interpolation row below, W_param 89 / 110. Still open: ff_w_zero_inf with a w of ±0 / ±1e-37 / ±Inf (the hardware draws the 2^-64 corner's quad as a band towards the bottom right; Xermu's finite but huge x / w is placed differently), prog_w_zero_inf -0 / tiny, and the "_tex_persp" w_gaps / w_neg_strip pages, where w ≤ 0 corners are behind the eye for Vulkan's clipper but drawn by the NV2A (see "Needs hardware"). Adding the offset alone (without the truncation) shifted every D3D fixed-function draw by its 0.53125 | w_param_tests.cpp |
 | Fog: curves and ABS modes | vsh.c; golden images | Golden fit (Fog_param, Fog_exceptional_value): EXP 2^(16(t + b − 1.5)), EXP_ABS 2^(−16\|t + b − 1.5\|), EXP2 / EXP2_ABS 2^(−32(t + b − 1.5)²), LINEAR b + t − 1, LINEAR_ABS b + \|d\|·scale − 1, with t = d·scale. xemu instead adds the bias outside the exponential and takes abs of the factor | a (aee6a8e), verified on Intel: Fog_param 54/54. The factor is clamped to [0, 1] before the NaN / infinity constant is mixed in (an infinite EXP factor made it NaN) | fog_tests.cpp, fog_param_tests.cpp |
 | Fog: clamping | 634577c753, db8d27b9f4, #2474 #2412 #2200 #632 | The [0, 1] clamp is **per pixel**, and so is the curve: hardware evaluates it on the interpolated distance (interpolating the factor, as xemu, leaves ~0.05 too little fog inside large EXP triangles; Fog_vsh). Infinite t and a NaN factor give mode-dependent constants | a (aee6a8e): Fog_vsh and Fog_inf_coord 6/6 up to edge pixels. Fog_exceptional_value 96/96 on Intel: a NaN distance stays NaN times a multiplier of 0, an infinite one times 0 is 0 for the EXP modes but NaN for LINEAR / LINEAR_ABS. With multiplier 0, x = b − 1.5 holds: b = 1 gives 2^-8, which the hardware shows as no fog at all (Xermu: 1 LSB off) | fog_tests.cpp, fog_exceptional_value_tests.cpp |
 | Fog off | vsh.c | With fog off, the FOG register alpha is still oFog.x | c: Xermu forces 1.0 | fog_tests.cpp |
@@ -357,6 +357,22 @@ render. The list is meant to become new tests for abaire's repository.
   factor rises slowly (L = 0, M = 1, N = 0 and D3D falloffs 0.5, 1, 2);
   then the same with attenuation (2^-20, 0, 0) and (2^-60, 0, 0). The
   lit radius per channel separates the cases.
+
+- **Rasterising corners with w ≤ 0 or w = 2^-64.** *Question:* how does
+  the NV2A set up a triangle with a vertex whose (clamped) w is negative or
+  2^-64, with perspective-correct interpolation on? *Why open:* W_param
+  ff_w_zero_inf_* (w ±0, ±1e-37, ±Inf), prog_w_zero_inf -0 / -1.88e-37 and
+  w_gaps / w_neg_strip "_tex_persp" show such triangles drawn as bands and
+  wedges reaching the screen edge, with colours that look like linear
+  interpolation; Vulkan clips the w ≤ 0 part away, and x / w ≈ 2^70 has no
+  pixel position to compare. The pages give one geometry per w and can't
+  tell a screen-space clamp of x / w, a fixed-point wrap or a separate
+  setup path apart. *Test:* one triangle with two fixed corners and a
+  third whose clip x, y = (100, 100) · w for w = 2^-64, 2^-40, 2^-20, -2^-20,
+  -1, with the fixed function (viewport offset 320, 240) and with a
+  program, perspective on; a single-colour texture per corner (or a 4 × 4
+  checker in s, t) shows where the far corner lands and how attributes
+  run towards it.
 
 ### Vertex and fog side
 

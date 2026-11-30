@@ -837,6 +837,11 @@ void main() {
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
     float w = clamp_away_zero_inf(screen.w);
+    // An infinite screen position (an RCC result of 2^64 times a large x)
+    // is drawn as a far but finite one: the hardware draws the triangle
+    // towards it (W_param rcc_w_zero_inf_*), where Vulkan would drop it.
+    // Finite positions stay (clamping them breaks ff_w_zero_inf_* w-1e-34).
+    screen.xy = mix(screen.xy, sign(screen.xy) * 1099511627776.0, isinf(screen.xy));   // 2^40
     // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1]; the
     // fragment shader turns it back into zeta units.  Geometry outside it
     // is culled or clamped per pixel there (depth_unclipped), else Vulkan
