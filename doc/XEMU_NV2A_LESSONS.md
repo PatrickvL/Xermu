@@ -39,7 +39,7 @@ it.
 | Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | a (298c3c0) | Combiner UnboundTex |
 | r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | a (298c3c0): r0.a = t0.a, which is 1.0 for a NONE stage | as above |
 | Colour/alpha portions of one stage independent | 7d6da227ba | Both portions read their inputs before either writes | a: all inputs are read before the writes | — |
-| AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a, with a different write order. xemu writes AB, CD, SUM (CD wins over AB on the same register) and the alpha portion after RGB's blue-to-alpha. Xermu writes CD, AB, SUM, then blue-to-alpha last | **c**: combiner tests |
+| AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a, with a different write order. xemu writes AB, CD, SUM (CD wins over AB on the same register) and the alpha portion after RGB's blue-to-alpha. Xermu writes CD, AB, SUM, then blue-to-alpha last | **c**: no golden page tells them apart (Combiner AlphaFromBlue discards the alpha portion's outputs; no page sends AB and CD to one register), so Xermu's order stays | combiner tests |
 | Output clamping | f21c2d7ddb | Results clamp to [-1, 1] (NV_register_combiners) | a: `q9` | — |
 | LSB / MSB mux select | cb0a92b46c | `COMBINER_CONTROL` bit 8 picks the r0.a MSB (≥ 0.5) or the LSB | a | — |
 | V1+R0 sum flags | 2ff5f23235 | Final combiner: clamp the sum and invert V1 or R0 | a | — |
@@ -51,18 +51,18 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Cube map in a 2D projective stage | c086cd107a, #2384 (Chase: black water) | A cube texture in PROJECT2D is remapped (`remap2DToCube`) | **b**: samples face 0 as 2D | texture_3d_as_2d_tests.cpp |
-| 2D texture in a cube-map mode | e6e828362e, #1622 (Dinosaur Hunting water) | A 2D texture in CUBEMAP / DOT_RFLCT / DOT_STR_CUBE is remapped (`remapCubeTo2D`) | **b**: `level_base` adds cube face offsets to a 2D texture and reads past it | texture_2d_as_cubemap_tests.cpp |
-| 3D texture in PROJECT2D | a143f66ce4 | Samples the volume at r = 0 | **b**: uses r = tc.z / q | texture_3d_as_2d_tests.cpp |
+| Cube map in a 2D projective stage | c086cd107a, #2384 (Chase: black water) | A cube texture in PROJECT2D is remapped (`remap2DToCube`): (s, t) / q is the direction (1, t, −s) | a: as xemu | Texture 3D as 2D Cubemap_as_2D (mean 19.7 → 0.07) |
+| 2D texture in a cube-map mode | e6e828362e, #1622 (Dinosaur Hunting water) | A 2D texture in CUBEMAP / DOT_RFLCT / DOT_STR_CUBE is remapped (`remapCubeTo2D`): the major axis's face coordinates in [−1, 1] address it, with its own wrap modes | a: as xemu | Texture 2D as cubemap (mean 5–28 → 0–0.55; the rest are edge pixels) |
+| 3D texture in PROJECT2D | a143f66ce4 | Samples the volume at r = 0 | a | Texture 3D as 2D Volumetric_as_2D (close) |
 | 2D texture in DOT_STR_3D | 6e513ed948 | Uses .xy | a: `vol` is false for 2D | — |
 | 3D texture in BUMPENVMAP | 8f478e017a | Volume texture allowed | c | — |
 | 3D texture in PROJECT3D | — | — | a | volume_texture (likely) |
 | Cube q ignored | 02659dd3cc | The cube map lookup ignores the 4th coordinate | a: uses `tc.xyz` | — |
 | Shadow compare in PROJECT2D | 7c5d8b6546 | Compares the texel against 0 | a: same as xemu | texture_shadow_comparator (likely) |
-| Z16 float shadow compare | 8a97cec99f | Float depth textures compare as floats (Y16 float range 0..511.9375) | **b**: raw bits are compared against a fixed-point r | as above |
+| Z16 float shadow compare | 8a97cec99f | Float depth textures compare as floats (Y16 float: 4-bit exponent, bias 7, 12-bit mantissa, 0..511.9375; X8_Y24 float: fp32 >> 7) | a: decoded and compared as floats | Texture shadow comparator, Texture format DepthFmt_*_FLOAT (mean 19–21 → 0.01–0.17) |
 | Point sprite coordinates | 41fa73d44c, #3093; psh.c | Only **texture coordinate 3** gets the sprite coordinate (s, t, 1, 1). Sprites need POINT_SMOOTH, and points or point fill mode, and not a line primitive | a (03b8d57): coordinate 3 only, (s, t, 1, 1); golden check pending. The fill-mode case waits for the fill modes | point_sprite_tests.cpp |
 | Linear texture for point sprites | 6f797b9c88, #3169 | Allowed | a | point_sprite_tests.cpp |
-| Texture colour key | 348b03d6ce | Per stage: `CONTROL0` colour-key mode (discard / kill alpha / kill colour and alpha) against `COLOR_KEY_COLOR[i]`. X8 formats mask out alpha | **b**: not implemented | color_key (likely) |
+| Texture colour key | 348b03d6ce | Per stage: `CONTROL0` [1:0] colour-key mode (1 kill alpha, 2 kill colour and alpha, 3 discard) against `COLOR_KEY_COLOR[i]` as A8R8G8B8. X8 formats mask out alpha. Applies to every sampled stage, used by the combiners or not | a: per texel, before filtering (xemu keys the filtered texel; the same for point sampling) | Color key (programmable pages: mean 5–7 → < 0.1, XAlphaFormat matches; the fixed-function pages keep vertex-precision edges) |
 | Alpha kill | — | Kills the fragment on texel alpha = 0 | a | — |
 | BRDF mode | — | — | **b**: not modelled (rare) | — |
 
@@ -73,8 +73,10 @@ it.
 | R6G5B5 unsigned | 03b988c9d7, #3126 | Expands as unsigned unless the filter's signed bits are set | a | texture_format_tests.cpp |
 | Y16 formats | ac72edfc2b, #2657 | Y16 reads as (1, hi, lo, 1) | a | texture_format_tests.cpp |
 | G8B8 / R8B8 swizzle | 183ed86aa6, f0abe3c4fc | G8B8 → (B, G, B, G); R8B8 → (R, B, B, R) | a | texture_format_tests.cpp |
+| A8 | — (golden images) | A8 reads as (1, 1, 1, A), as xemu's swizzle | a | Texture format TexFmt_A8(_L) (mean 50–57 → 0) |
+| YB16YA16 (0x33, 0x36) | — (golden images) | Reads as (HI, LO, LO, HI), the 16-bit R8B8 pattern; the HILO dot mappings use (HI, LO) | a | Texture format TexFmt_R16B16(_L) (mean 44 → 0, match) |
 | A8Y8 / AY8 / Y8 | f3d7e72a5c | Replicates luminance; A8Y8 alpha is the high byte | a | texture_format_tests.cpp |
-| YUV textures (LC_IMAGE_CR8YB8CB8YA8 0x24, YB8CR8YA8CB8 0x25) | be3df6ab8e, a3e507860e | 4:2:2 YUV, linear, 2 bytes per pixel, honouring the pitch | **b**: not in the linear or 2 bpp sets, so decoded as swizzled A8R8G8B8 | texture_format_tests.cpp |
+| YUV textures (LC_IMAGE_CR8YB8CB8YA8 0x24, YB8CR8YA8CB8 0x25) | be3df6ab8e, a3e507860e | 4:2:2 YUV, linear, 2 bytes per pixel, honouring the pitch | a: BT.601 studio range, as the overlay | Texture format YUY2_L / UYVY_L (mean 55 → 0.7) |
 | Palette length | 71e5f2477e, #2646 | A cache bug | a: the palette is read live from RAM | texture_palette_tests.cpp |
 | DXT sizes not divisible by 4; compressed padding; cube face 128-byte alignment | a00820746f, 280a1bb6a1, bb0fdef251 | Block rounding and face alignment | a | texture_format_dxt_tests.cpp |
 | Signed channels | 0f9b862e37 et al. | `SET_TEXTURE_FILTER` [31:28] converts channels to signed before filtering | a | texture_signed_component (likely) |
@@ -88,8 +90,8 @@ it.
 | Anisotropy | 518208e849 | `SET_TEXTURE_CONTROL0` aniso field | c: isotropic `max(|dx|, |dy|)` | — |
 | `_LOD0` min filters | a3d0131a03 | CONVOLUTION / `_LOD0` filters sample level 0 only | a | — |
 | Base / max level limits | 14748d9bbb | Clamp to the mip count and the CONTROL0 LOD clamps | a | — |
-| Border colour (address mode 4) | 0d84befb82 | Mode 4 samples `SET_TEXTURE_BORDER_COLOR` | **b**: `address()` clamps to the edge | texture_border_tests.cpp |
-| Border from texture data | 0d84befb82, c83b53e09d, #1171 | `TEXTURE_FORMAT` BORDER_SOURCE: the image carries a 4-texel border (3D: 4 border layers too) | **b**: not handled | texture_border_tests.cpp |
+| Border colour (address mode 4) | 0d84befb82 | Mode 4 samples `SET_TEXTURE_BORDER_COLOR` | a | Texture border, Texture border color (mean 8.8 → 1.2) |
+| Border from texture data | 0d84befb82, c83b53e09d, #1171 | `TEXTURE_FORMAT` [3] BORDER_SOURCE = 0 (texture): each level of s texels is stored as the next power of two of s + 8, the image at offset 4 (3D: in depth too); border mode reads the border texels | a | Texture border 3D_BorderTex_* (9/9 match); 2D pages keep 1-texel coordinate offsets |
 | CLAMP_OGL (mode 5) | af35a8b728 | xemu approximates with clamp to edge | same approximation | — |
 | Rect-texture coordinates | ec59148333 | Linear textures are addressed in texels | a | — |
 
@@ -137,13 +139,13 @@ it.
 |---|---|---|---|---|
 | Subpixel precision | 11dcae01b9, a316d74872 | Screen x, y snap to 4 fractional bits by **truncation** | **b**: Vulkan's own subpixel precision. Tried (2026-11-30): truncating in the vertex shader changed no golden image in Combiner, Texture format, Alpha func, Texture render target; not committed. The one-row offsets in Combiner (Independence, Mux, ...; rows 15, 30, ... of the unprojected checkerboard) are edges near y = n + 0.5 that the hardware puts just past n + 0.5 (larger y) and Xermu at or before it; most likely the fixed-function transform's precision (vertex side, VS rounding), not the rasterizer. Coverage at integer pixel coordinates was ruled out (it breaks Texture format's edges) | three_d_primitive_tests.cpp (ProjAdjacentGeometry) |
 | Top-left fill rule | 11dcae01b9 | Top-left | a: Vulkan with y down is top-left | — |
-| ZMIN_MAX_CONTROL | 875c0659d6, b3fc80b3a8, 191f927517 | `ZCLAMP_EN`: CULL discards outside [CLIP_MIN, CLIP_MAX], CLAMP clamps to it | **b**: always clips. Vulkan clips the normalised z, and in w-buffer mode it clips z, not w | z_min_max_control (likely) |
-| Polygon fill mode | b2ded13f6b, 594f787343 | LINE / POINT fill; strip and fan inner edges are drawn twice | **b**: fill only | — |
-| Flat shading | 4132845336, b2ded13f6b, 36e4772996 | `SET_SHADE_MODEL` FLAT, with the first or last provoking vertex | **b**: not implemented | shade_model_tests.cpp |
-| Window clip | 2497e2d7c4, 910dadc5ab, ebcc77c6c8, 989dbcc76d | Up to 8 window-clip rectangles, inclusive or exclusive | **b**: not implemented | window_clip (likely) |
+| ZMIN_MAX_CONTROL | 875c0659d6, b3fc80b3a8, 191f927517 | `ZCLAMP_EN` [7:4]: CULL discards outside [CLIP_MIN, CLIP_MAX], CLAMP clamps to it, per pixel, in zeta units (w with w-buffering). `CULL_NEAR_FAR_EN` [0]: a primitive whose vertices all lie before CLIP_MIN or all beyond it (screen z, also with w-buffering) is culled whole. `CULL_IGNORE_W` [8] changes no golden page | a where the device has `depthClamp` (else Vulkan clips the normalised z, as before): no Vulkan depth clipping; the fragment shader culls or clamps, the vertex shader culls near / far primitives | ZMinMaxControl 1 match / 4 close / 28 mismatch → 1 / 16 / 16 (all Ctrl_* close; CtrlFixed_* keep fixed-function edge pixels); W buffering (59-page subset) 16 / 6 / 96 → 24 / 20 / 74; Depth Clamp depth_equal_WBuf mean 39.8 → 0.13 |
+| Polygon fill mode | b2ded13f6b, 594f787343 | LINE / POINT fill; strip and fan inner edges are drawn twice | a: each polygon's edges / corners as line / point quads; facing (culling, two-sided colours) from the polygon; POINT fill draws sprites | Shade model ProgLM_* (mean 11–38 → < 1) |
+| Flat shading | 4132845336, b2ded13f6b, 36e4772996 | `SET_SHADE_MODE` FLAT: the colours (D0, D1, B0, B1) of the provoking vertex (`SET_PROVOKING_VERTEX`): triangles / strips their first or last vertex, fans never the hub, polygons their first vertex and quads / quad strips their last either way; lines in LINE fill mode their own end | a: the vertex shader transforms the provoking vertex too | Shade model (flat pages mean 4–39 → < 1; QuadStrip pages: the strip's diagonal is 1–2) |
+| Window clip | 2497e2d7c4, 910dadc5ab, ebcc77c6c8, 989dbcc76d | Up to 8 window-clip rectangles (inclusive min [11:0], max [27:16]), inclusive or exclusive (`SET_WINDOW_CLIP_TYPE`); writing rectangle i sets i..7 | a | Window clip (8 → 92/92 match) |
 | Surface clip as scissor | 860bccb722 | The clip origin applies | a: stores only inside the clip rectangle | surface_clip (likely) |
 | Line / polygon smoothing | a34cab69dd | AA lines and polygons | **b** (low) | antialiasing (likely) |
-| ANTI_ALIASING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage control | **b**: ignored | three_d_primitive_tests.cpp |
+| ANTI_ALIASING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage control | **b**: ignored (now kept in the vertex state for the fragment shader); no golden page isolates it | three_d_primitive_tests.cpp |
 | Empty BEGIN/END | 546fe068de, 3eff3370f6 | No-op | a | degenerate_begin_end_tests.cpp |
 
 ### Depth, stencil, zeta
@@ -151,10 +153,10 @@ it.
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
 | Depth interpolation precision | d6cb7536a2, #2041 (Riddick), #2191 (Battlefront II) | z interpolated precisely in zeta units, then **floored** | partly: `uint()` floors, but z comes from the driver-interpolated, normalised `gl_FragCoord.z` × range (fp32, ±1 LSB at 24 bits, vendor-dependent) | — |
-| Polygon offset | d6cb7536a2 | `POLY_OFFSET_{POINT,LINE,FILL}_ENABLE`, `POLYGON_OFFSET_SCALE_FACTOR / BIAS`; slope term; in w mode scaled by w² | **b**: not implemented | — |
+| Polygon offset | d6cb7536a2 | `POLY_OFFSET_{POINT,LINE,FILL}_ENABLE` per the polygon's fill mode, `POLYGON_OFFSET_SCALE_FACTOR / BIAS`; slope term; in w mode scaled by w² | a: bias + factor × max(\|dz/dx\|, \|dz/dy\|) from the derivatives, polygons only (as xemu) | Depth Clamp depth_equal_* |
 | W-buffer depth | 798ad30819 | Perspective-correct w stored in zeta units | a: `1 / gl_FragCoord.w` | — |
-| Float zeta | 0cdcdde70c, 1c6e75885c, #322, #60 | `CONTROL0` Z_FORMAT float for Z16 / Z24S8 | **b**: always fixed point | depth_format (likely) |
-| Invalid depth function | 9732026aca | Values outside 0x200..0x207 are ignored (the old one stays) | **b**: `func & 7` takes the new value | — |
+| Float zeta | 0cdcdde70c, 1c6e75885c, #322, #60 | `CONTROL0` Z_FORMAT [12] float for Z16 (e4m12, bias 7, max 511.9375) / Z24S8 (fp32 >> 7) | a: depths are encoded (truncated) and compared as their bits | Texture format DepthFmt_*_FLOAT, Texture shadow comparator *F16f* |
+| Invalid depth function | 9732026aca | Values outside 0x200..0x207 are ignored (the old one stays) | a: the parser drops the method | — |
 | Clear ignores masks | 440f4c53ec | CLEAR_SURFACE ignores the colour and depth masks | a: uses the clear flags only | clear (likely) |
 | Clear of X1A7 / X8 formats | 5c6c5501c7, #2426 #2427 | The clear forces the X bits (X8: the alpha byte, X1A7: bit 31, X1R5G5B5: bit 15) to 0 (Z) or 1 (O). 16-bit formats take the value's low 16 bits as they are (already in the surface format) | a (196ce29; 32-bit X bits 0ded88a) | Clear SCF_* / SFC_* (32/32) |
 
@@ -164,11 +166,11 @@ it.
 |---|---|---|---|---|
 | Alpha test on the rounded value | f701573d44 | `round(a × 255)` compared with the 8-bit reference | a | alpha_func (likely) |
 | Unknown blend factor / equation / front face | 21718399f2, 5622af4981, dcad9d62b3 | The method is discarded and the old state stays | c: unknown values map to defaults | — |
-| Surface formats B8 (9), G8B8 (0xA) | — | 1 and 2 bytes per pixel | **b**: `fmt <= 8` drawable check, 4 bytes per pixel | surface_format (likely) |
+| Surface formats B8 (9), G8B8 (0xA) | — | 1 and 2 bytes per pixel: B8 holds blue, G8B8 green (high) and blue (low) | a | Surface format Fmt_B8 match, Fmt_G8B8 close (mean 5.3 / 9.9 → 0) |
 | X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1, but only in the pixels drawn: pixels no draw touched keep their memory | a (0ded88a): the store skips unchanged pixels | Surface format (3 → 5 match; X1R5G5B5_O mean 30.7 → 1.2) |
 | Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | c: Xermu rounds; xemu relies on GL_DITHER | — |
 | Logic op | — | `SET_LOGIC_OP_ENABLE` | c: neither emulator implements it | — |
-| Gamma ramp | 69ceec4446, #2955 (Terminator 3) | The PRMDIO / PUSERDAC palette applies at scanout | **b**: scanout ignores it | — |
+| Gamma ramp | 69ceec4446, #2955 (Terminator 3) | The PRMDIO / PUSERDAC palette applies at scanout | a: PRMDIO 0x3C7–0x3C9 ports; scanout passes the framebuffer (not the overlay, whose colour key compares the raw value) through it once the guest wrote it | — (scanout, not in the test images) |
 
 ### PFIFO / pusher, vertex input, reports, PVIDEO
 
@@ -179,6 +181,7 @@ it.
 | Inline array alignment | 1c6f85cdd9, #104 | Attributes padded to a dword | a | — |
 | Unaligned array data | 2f910eeacf | Allowed | a | — |
 | DRAW_ARRAYS mixed with ARRAY_ELEMENT | 88409a92bf, baa7e914fb | Allowed within one BEGIN/END | c | — |
+| M2MF (class 0x39) | — | Memory-to-memory copy (OFFSET_IN / OUT, PITCH, LINE_LENGTH / COUNT, FORMAT, BUFFER_NOTIFY) | **b**: not implemented; neither nxdk_pgraph_tests nor pbkit uses it and no title has been seen to, so it waits for one | — |
 | Reports / occlusion | 80fda910b1, d47fef9467 | ZPASS count per sample | a | — |
 | PTIMER alarm / rounding | d73326b621, 75650bd8cd | Alarm interrupt; exact numerator / denominator | a | — |
 | PVIDEO colour key | 6b821d2062, fe030fdac9, 1fb9e050a4, #2421 | Key on R8G8B8, ignoring alpha | a | pvideo_tests.cpp |
@@ -200,26 +203,26 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    LINEAR_ABS of the distance), see the fog rows above. xemu's formulas
    differ. Fog_vsh / Fog_inf_coord match up to edge pixels; the
    fixed-function fog suites are to confirm on a working raster path.
-2. **Polygon offset is missing.** Decals, projected shadows and coplanar
-   multipass z-fight. *Next:* add the bias and slope offset in
-   `fragment_depth()`, with the slope from `dFdx` / `dFdy` of z, or better
-   from the triangle's plane as xemu does. No dedicated pgraph test is known;
-   check the suite.
+2. **Polygon offset.** *(Done.)* Bias and slope offset in zeta units,
+   the slope from `dFdx` / `dFdy` of the depth (w mode: of 1/w, times w²).
+   Test: Depth Clamp depth_equal_*.
 3. **Point sprites.** Done in 03b8d57 (coordinate 3 only, SET_POINT_SIZE
-   rules, point-params clamp); golden check pending. The POINT fill-mode
-   case waits for the fill modes. Tests: `point_sprite_tests.cpp` and the
+   rules, point-params clamp); golden check pending. Polygons in POINT fill
+   mode draw sprites too. Tests: `point_sprite_tests.cpp` and the
    Point_size suite.
 4. **Default stage output and r0.a.** *(Done: 298c3c0.)* A stage in mode NONE should give
    (0,0,0,1), and r0.a should start at 1.0 when stage 0 is NONE. This affects
    every combiner setup that reads an unused texture's alpha or r0.a.
    One-line fix in `texture_stages()` / `main()`. Test: the pixel-shader and
    combiner suites.
-5. **ZMIN_MAX_CONTROL clamp vs cull.** Xermu always clips at the clip range,
-   while CLAMP mode should draw geometry beyond the far or near plane at the
-   clamped depth (skies, far terrain). In w-buffer mode it clips the wrong
-   quantity. *Next:* turn off Vulkan depth clipping (`depthClampEnable` /
-   `VK_EXT_depth_clip_enable`) and clip or clamp in the fragment shader in
-   zeta units, as xemu does. Test: z_min_max_control (likely).
+5. **ZMIN_MAX_CONTROL clamp vs cull.** *(Done where the device has
+   `depthClamp`.)* The pipeline enables depth clamping, so Vulkan no longer
+   clips at the depth range; the fragment shader culls (ZCLAMP_EN CULL) or
+   clamps (CLAMP) at [CLIP_MIN, CLIP_MAX] in zeta units, w with
+   w-buffering. Fragments inside the range keep `gl_FragCoord.z`, so
+   frames that never left the range are unchanged. Without the feature
+   (or with `XERMU_VK_DISABLE=depthclamp`) Vulkan clips as before. Tests:
+   ZMinMaxControl, Depth Clamp.
 6. **SPECULAR_ENABLE / ALPHA_FROM_MATERIAL_SPECULAR for vertex programs**,
    and NaN colour outputs turning into 1.0. Done in 2c76792; golden check
    pending (`specular_tests.cpp`).
@@ -228,21 +231,15 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    vertex colour source, LOCALEYE with SET_EYE_POSITION, texgen
    INFINITE_VIEWER. Golden check pending (`specular_tests.cpp`,
    `texgen_tests.cpp`, the lighting / material-colour-source suites).
-8. **Texture borders.** Address mode 4 (border colour) is treated as clamp,
-   and BORDER_SOURCE textures (a 4-texel border in the image, 4 extra layers
-   for 3D) aren't handled. Test: `texture_border_tests.cpp`.
-9. **Texture colour key** (`CONTROL0` colour-key mode, `COLOR_KEY_COLOR[i]`)
-   isn't implemented. It is used for cut-out sprites in 2D and legacy-port
-   titles. Test: Color_key (likely).
-10. **Texture / mode dimension mismatches.** In Xermu:
-    - a 2D texture in a cube mode reads past the texture;
-    - a cube texture in PROJECT2D samples face 0;
-    - a 3D texture in PROJECT2D samples at r/q instead of 0.
-
-    Tests: `texture_2d_as_cubemap_tests.cpp`, `texture_3d_as_2d_tests.cpp`.
-11. **Float zeta formats** (Z24S8 float, Z16 float) and **float depth texture
-    compares**. Xermu treats them as fixed point and compares the raw bits.
-    Test: the depth-format and shadow-comparator suites.
+8. **Texture borders.** *(Done.)* Address mode 4 samples the border
+   colour; BORDER_SOURCE texture levels are stored padded with their 4-texel
+   border. Test: Texture border (3D pages match).
+9. **Texture colour key.** *(Done.)* Per stage, per texel before filtering.
+   Test: Color key.
+10. **Texture / mode dimension mismatches.** *(Done, as xemu's remaps.)*
+    Tests: Texture 2D as cubemap, Texture 3D as 2D.
+11. **Float zeta formats and float depth texture compares.** *(Done.)*
+    Test: Texture format DepthFmt_*_FLOAT, Texture shadow comparator.
 12. **Vertex program output carryover and the oFog write mask.** Unwritten
     outputs keep the previous vertex's value (seen for oFog in FIFA, Sensible
     Soccer, American Chopper 2), and oFog.x takes the most significant written
@@ -256,17 +253,18 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
       kept, not replaced by 1 (done in aee6a8e).
 
     Test: `three_d_primitive_tests.cpp` (ProjAdjacentGeometry_*) and w_param.
-14. **Missing raster features.** Flat shading (`shade_model_tests.cpp`),
-    polygon fill modes LINE / POINT, window clip, line and polygon smoothing,
-    ANTI_ALIASING_CONTROL.
-15. **Smaller format and surface gaps.** YUV textures 0x24 / 0x25 (FMV drawn
-    through textures), B8 and G8B8 render targets, the scanout gamma ramp
-    (Terminator 3, #2955), and keeping the old state on invalid depth
-    functions.
+14. **Missing raster features.** Flat shading, the LINE / POINT fill modes
+    and window clip are done (Shade model, Window clip). Left: line and
+    polygon smoothing, ANTI_ALIASING_CONTROL.
+15. **Smaller format and surface gaps.** *(Done.)* YUV textures 0x24 / 0x25,
+    B8 and G8B8 render targets, the scanout gamma ramp, invalid depth
+    functions; also A8 and YB16YA16 texels (Texture format).
 16. **To confirm with a test (status c).** Combiner write order when AB and
     CD target one register, or blue-to-alpha meets an alpha-portion write
-    (Xermu and xemu disagree; one of them is wrong). The FOG register when fog
-    is off. Anisotropy. Dithering of 16-bit surfaces.
+    (Xermu and xemu disagree; no golden page tells them apart, so Xermu's
+    order stays). The FOG register when fog is off. Anisotropy. Dithering
+    and rounding of 16-bit surfaces (Surface format R5G6B5 / X1R5G5B5 keep
+    mean ~1: the 5-bit red and blue of a steep gradient sit half a step off).
 
 The best follow-up for all of these is the golden-image comparison: every
 item marked with a test above should show as a diff in that suite before and
