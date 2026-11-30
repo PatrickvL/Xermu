@@ -933,6 +933,15 @@ if(_xk_enable)
     set_tests_properties(xkernel_boot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
     add_test(NAME xkernel_selftest COMMAND test_xkernel_boot --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    # A Direct3D title under the open kernel, until it presents frames, e.g.
+    # the XDK CreateDevice sample: -DXERMU_TEST_KERNEL_XBE=<path>/CreateDevice.xbe.
+    # No GPU (the CPU pusher consumes the push buffer).
+    set(XERMU_TEST_KERNEL_XBE "" CACHE FILEPATH "D3D XBE for the xkernel_title test (empty: test off)")
+    if(XERMU_TEST_KERNEL_XBE)
+        add_test(NAME xkernel_title COMMAND test_xkernel_boot --xbe ${XERMU_TEST_KERNEL_XBE} --expect-frames 4
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(xkernel_title PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+    endif()
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host

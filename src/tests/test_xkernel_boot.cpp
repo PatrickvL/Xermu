@@ -2,7 +2,7 @@
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest]
-//                     [--steps N] [--expect text]...
+//                     [--steps N] [--expect text]... [--expect-frames N]
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
@@ -12,7 +12,10 @@
 // appeared.  --dvd puts a disc image in the DVD drive; without --xbe the
 // kernel loads the disc's default.xbe itself.  --selftest runs the
 // kernel's own tests (threads, waits, timers, DPCs, APCs, exceptions, the
-// file systems) and passes when all of them do.
+// file systems) and passes when all of them do.  --expect-frames N also
+// requires the title to present N frames: N changes of the NV2A's scan-out
+// address (PCRTC_START, which D3D's vblank handler flips), and stops once
+// it has.
 
 #include "xbox/xkernel_boot.hpp"
 #include "../../oxkrnl/include/xboxkrnl/xbe.h"
@@ -185,6 +188,7 @@ int main(int argc, char** argv) {
     uint64_t steps = 400'000'000;
     bool selftest = false;
     std::vector<std::string> expect;
+    uint32_t expect_frames = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
@@ -192,9 +196,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
+        else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
-                            "[--expect text]...\n",
+                            "[--expect text]... [--expect-frames N]\n",
                     argv[0]);
             return 2;
         }
@@ -245,15 +250,23 @@ int main(int argc, char** argv) {
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.
     uint64_t done = 0;
-    constexpr uint64_t SLICE = 2'000'000;
+    constexpr uint64_t SLICE = 2'000'000;   // well below a frame (about 24M instructions)
+    uint32_t frames = 0, scanout = sys.hw->nv2a.pcrtc_regs[xbox::pcrtc::START / 4];
     while (done < steps) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
         if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
+        const uint32_t start = sys.hw->nv2a.pcrtc_regs[xbox::pcrtc::START / 4];
+        if (start != scanout) {
+            scanout = start;
+            ++frames;
+        }
+        if (expect_frames && frames >= expect_frames) break;
     }
-    printf("\n[test] stopped at EIP=%08X after <= %llu steps\n", sys.exec->ctx.eip, (unsigned long long)done);
+    printf("\n[test] stopped at EIP=%08X after <= %llu steps, %u frames presented\n", sys.exec->ctx.eip,
+           (unsigned long long)done, frames);
     sys.shutdown();
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
 
@@ -274,6 +287,7 @@ int main(int argc, char** argv) {
     if (!selftest && !contains("[xe] calling XBE entry point")) { printf("[test] missing: the XBE entry point\n"); ++failed; }
     for (const std::string& m : expect)
         if (!contains(m.c_str())) { printf("[test] missing: %s\n", m.c_str()); ++failed; }
+    if (frames < expect_frames) { printf("[test] %u frames presented, expected %u\n", frames, expect_frames); ++failed; }
     if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {
         printf("[test] the self-test did not pass\n");
         ++failed;

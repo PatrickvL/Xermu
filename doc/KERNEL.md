@@ -418,10 +418,29 @@ attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with
 kernel mounts XDVDFS, loads the XBE from `\Device\CdRom0`, and XAPI's
 start-up gets through: it opens `E:\` (partition 1), checks its size,
 creates `TDATA\<title id>` and `UDATA\<title id>` with `TitleMeta.xbx`,
-links T: and U:, and the title reaches Direct3D's device creation.  There
-it polls the push buffer's GET pointer (D3D section, 0x1EED7) waiting for
-the NV2A to consume commands, which needs the GPU side (item 7 and the
-NV2A interrupt/PFIFO set-up the kernel owes D3D).
+links T: and U:, and the title reaches Direct3D's device creation.
+
+**CreateDevice renders** under the kernel: D3D sets the NV2A up itself
+(PMC, PTIMER, PFIFO with RAMHT/RAMFC/RAMRO, the instance objects through
+the PRAMIN window, PGRAPH, the tiles), connects its vblank/PGRAPH
+interrupt (bus level 3) with HalGetInterruptVector/KeConnectInterrupt,
+claims the instance memory and sets the display mode.  Its push buffer is
+consumed, its software-method traps are serviced by its ISR and DPC, and
+it presents a frame every vblank: the scan-out flips between its two
+buffers at 60 Hz of guest time, and xermu_capture shows the same fading
+clear colour as under HLE (at the same frame, about 10% fewer frames per
+guest second: the kernel's own work).  The GET-pointer poll at 0x1EED7 is
+D3D waiting for the next vblank, where a run's step budget usually ends;
+the NV2A MMIO trace of both boots (XERMU_NV2A_MMIO=1) differs only in the
+addresses of contiguous memory (128 MB vs 64 MB of RAM).  Checks:
+
+    test_xkernel_boot --dvd cd.iso --expect-frames 4     # headless, no GPU
+    xermu_capture --xkernel build/oxkrnl/xboxkrnl.exe --dvd cd.iso --capture-at 1000
+
+and the ctest `xkernel_title` with `-DXERMU_TEST_KERNEL_XBE=<CreateDevice.xbe>`.
+Av is still minimal: AvSetDisplayMode only sets PCRTC_START (no CRTC
+timings, RAMDAC format or encoder programming), so the frontend shows the
+default 640x480 32-bit scan-out whatever mode the title asks for.
 
 ## Port plan (phase 2 on)
 
