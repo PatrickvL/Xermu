@@ -556,6 +556,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->pit.pic  = &hw->pic;
 
     hw->cmos.pic = &hw->pic;
+    hw->cmos.device_clock = &hw->device_time;
+    hw->cmos.device_hz = DEVICE_TICKS_PER_SECOND;
     hw->cmos.init();
     exec.register_io(0x70, cmos_io_read, cmos_io_write, &hw->cmos);
     exec.register_io(0x71, cmos_io_read, cmos_io_write, &hw->cmos);

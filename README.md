@@ -246,6 +246,7 @@ Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
 |---|---|
 | `XERMU_HDD_DIR` | host folder backing the virtual hard disk |
 | `XERMU_DEVICE_THREADS=0` | run device emulation on the CPU thread (deterministic) |
+| `XERMU_BOOT_TIME=<unix-seconds>` | set the console clock at boot (UTC; default: the host clock; never earlier than 2002-01-01) |
 | `XERMU_INSN_TRACE=translate\|execute` | instruction trace |
 | `XERMU_HLE_TRACE=1` | trace every HLE kernel call (default: the first 16 per ordinal) |
 | `XERMU_GPU_PUSHER_TRACE=1..4` | renderer/push-buffer diagnostics |

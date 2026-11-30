@@ -23,6 +23,8 @@
 #include <sys/stat.h>
 #include <filesystem>
 #include <cctype>
+#include <cstdlib>
+#include <ctime>
 
 // Forward declaration for NV2A PRAMIN mapping
 
@@ -140,6 +142,35 @@ inline void stdcall_cleanup(Executor& exec, int n_args) {
 } // namespace xbe
 #include "hle_seh.hpp"
 namespace xbe {
+
+// Kernel time sources (see KeQueryPerformanceCounter, KeQuerySystemTime).
+inline constexpr uint64_t XBOX_ACPI_FREQUENCY   = 3'375'000;            // 3.375 MHz
+// The console's launch date.  Deterministic tests use it; a booted console
+// uses the host's clock instead (see xbox_boot_system_time_from_host).
+inline constexpr uint64_t XBOX_BOOT_SYSTEM_TIME = 0x01C16D6877FA4000ull; // 2001-11-15 00:00 UTC
+// XNet's DHCP stack (and XCAT's launcher) rejects a lease when
+// KeQuerySystemTime is before 2002-01-01.  A used console has its RTC set to
+// the current date, so the HLE boot time follows the host clock (or
+// XERMU_BOOT_TIME, in Unix seconds UTC, for reproducible runs).
+inline constexpr uint64_t XBOX_MIN_SYSTEM_TIME = 0x01C1925741648000ull;  // 2002-01-01 00:00 UTC
+
+inline uint64_t xbox_filetime_from_unix(int64_t unix_seconds) {
+    return (uint64_t)(unix_seconds + 11644473600ll) * 10'000'000ull;
+}
+
+inline uint64_t xbox_boot_system_time_from_host() {
+    if (const char* s = std::getenv("XERMU_BOOT_TIME")) {
+        char* end = nullptr;
+        const long long v = std::strtoll(s, &end, 0);
+        if (end && end != s) {
+            uint64_t t = xbox_filetime_from_unix((int64_t)v);
+            return t < XBOX_MIN_SYSTEM_TIME ? XBOX_MIN_SYSTEM_TIME : t;
+        }
+    }
+    const std::time_t now = std::time(nullptr);
+    uint64_t t = now > 0 ? xbox_filetime_from_unix((int64_t)now) : XBOX_MIN_SYSTEM_TIME;
+    return t < XBOX_MIN_SYSTEM_TIME ? XBOX_MIN_SYSTEM_TIME : t;
+}
 
 // Named kernel ordinals used in the handler below
 // Reference: https://xboxdevwiki.net/Kernel#Kernel_exports
@@ -530,6 +561,10 @@ struct XbeHeap {
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
     // runs do not depend on the host's clock.
     const uint64_t* device_clock = nullptr;
+    // The system time at boot (100 ns since 1601), set during boot.  The
+    // default is the launch date for heap-only tests; an HLE boot uses the
+    // host clock so the guest sees a plausible current date.
+    uint64_t boot_system_time = XBOX_BOOT_SYSTEM_TIME;
     uint64_t perf_last = 0;               // last KeQueryPerformanceCounter value
 
     // Kernel timers set with KeSetTimer(Ex), by KTIMER address: when they
@@ -2086,10 +2121,6 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     return {esp, t.system_routine ? t.system_routine : t.start_routine, fs};
 }
 
-// Kernel time sources (see KeQueryPerformanceCounter, KeQuerySystemTime).
-inline constexpr uint64_t XBOX_ACPI_FREQUENCY   = 3'375'000;            // 3.375 MHz
-inline constexpr uint64_t XBOX_BOOT_SYSTEM_TIME = 0x01C16D6877FA4000ull; // 2001-11-15 00:00 UTC
-
 // XBE sections (XBEIMAGE_SECTION in the image header: Flags, VirtualAddress,
 // VirtualSize, FileAddress, FileSize, SectionName, SectionReferenceCount,
 // HeadReferenceCount*, TailReferenceCount* (USHORT), ...).  A section's
@@ -2816,11 +2847,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_KeQuerySystemTime: {
         // void KeQuerySystemTime(PLARGE_INTEGER CurrentTime): 100 ns units
-        // since 1601, from a fixed boot time (the Xbox's launch day, so runs
-        // repeat) plus the device clock.
+        // since 1601, from the boot time (the host clock by default) plus
+        // the device clock.
         uint32_t ptr = stack_arg(exec, 0);
         if (ptr + 8 <= exec.ram_size) {
-            uint64_t t100 = XBOX_BOOT_SYSTEM_TIME;
+            uint64_t t100 = heap->boot_system_time;
             if (heap->device_clock) {
                 const uint64_t t = *heap->device_clock;
                 t100 += (t / xbox::DEVICE_TICKS_PER_SECOND) * 10'000'000ull +
@@ -2847,7 +2878,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         const uint64_t now = heap->interrupt_time();
         uint64_t due;
         if (due_in < 0) due = now + (uint64_t)(-due_in);
-        else due = (uint64_t)due_in > XBOX_BOOT_SYSTEM_TIME ? (uint64_t)due_in - XBOX_BOOT_SYSTEM_TIME : 0;
+        else due = (uint64_t)due_in > heap->boot_system_time ? (uint64_t)due_in - heap->boot_system_time : 0;
         const bool was = heap->timers.erase(timer) > 0;
         heap->timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc};
         if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {

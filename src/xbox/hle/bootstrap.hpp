@@ -419,7 +419,9 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw->ke_tick_addr = xbe::KDATA_KeTickCount();  // in the kernel image
     sys.hw->ke_interrupt_time_addr = xbe::KDATA_KeInterruptTime();
     sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
-    sys.hw->ke_boot_system_time    = xbe::XBOX_BOOT_SYSTEM_TIME;
+    sys.hw->ke_boot_system_time    = xbe::xbox_boot_system_time_from_host();
+    sys.hle_heap.boot_system_time  = sys.hw->ke_boot_system_time;
+    sys.hw->cmos.set_boot_time(sys.hw->ke_boot_system_time);
     if (!sys.xbe_info.valid) {
         say("[boot] XBE parsing failed");
         return false;
@@ -994,7 +996,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     deliver(true);
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
-    xbe::hle_fire_timers(sys.hle_heap, sys.exec->phys, sys.exec->ram_size, xbe::XBOX_BOOT_SYSTEM_TIME, sys.exec->ctx);
+    xbe::hle_fire_timers(sys.hle_heap, sys.exec->phys, sys.exec->ram_size, sys.hle_heap.boot_system_time, sys.exec->ctx);
 
     // --- Fire pending DPCs (run on current thread's stack), then the
     // interrupts they raised or unmasked, and so on (bounded) ---

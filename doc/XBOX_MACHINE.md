@@ -1209,7 +1209,12 @@ faster than real time is the same problem.  Rules while the network is on
   `why` as a toast) when it returns false.  None exists yet; the gate is
   there so none can be added without it.
 - Guest timing stays hardware-accurate: the TSC (733 MHz), vblank (59.94 Hz)
-  and kernel time all follow the device clock, and online the emulation
+  and kernel time all follow the device clock.  The wall clock at boot (the
+  base for `KeQuerySystemTime` and the CMOS RTC) comes from the host's UTC
+  time (`XERMU_BOOT_TIME` overrides it for reproducible runs), never from the
+  Xbox's launch date: XNet's DHCP stack rejects a lease when the system time
+  is before 2002-01-01, which hangs titles such as XCAT at "Initializing
+  networking...".  Online the emulation
   thread (and `xermu_capture`) hold the device clock to the wall clock with
   `RealtimePacer` (sleeping while ahead, resynchronising after a stall
   instead of catching up at speed).  Offline the device clock runs free, as
