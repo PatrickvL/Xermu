@@ -7,8 +7,9 @@
 // NtDeviceIoControlFile, the same wrapper nboxkrnl has).  They
 // follow NT semantics (Cxbx-Reloaded's EmuKrnlNt.cpp and ReactOS as
 // references) and build their IRPs the way the ported file.cpp does
-// (NtReadFile/NtQueryInformationFile): synchronous file objects only, the
-// I/O status block written through deferred completion.
+// (NtReadFile/NtQueryInformationFile), the I/O status block written through
+// deferred completion.  Also IoQueryFileInformation and
+// IoQueryVolumeInformation, the same queries on a file object.
 #include "io.hpp"
 #include "iop.hpp"
 
@@ -307,5 +308,90 @@ NTSTATUS XBOXAPI NtFsControlFile
 		OutputBufferLength, IRP_MJ_FILE_SYSTEM_CONTROL);
 }
 XK_EXPORT(NtFsControlFile);
+
+}  // extern "C"
+
+// ---- Queries on a file object (kernel callers: XAPI, the D3D and DSound drivers) -----
+
+namespace {
+
+// IRP_MJ_QUERY_INFORMATION or IRP_MJ_QUERY_VOLUME_INFORMATION on a referenced
+// file object, waited for here; the bytes returned in *ReturnedLength.
+NTSTATUS IopQueryFileObject(PFILE_OBJECT FileObject, UCHAR MajorFunction, ULONG InformationClass, ULONG Length,
+	PVOID Information, PULONG ReturnedLength)
+{
+	ObfReferenceObject(FileObject);   // the completion drops it
+	BOOLEAN IsSynchronousIo = (FileObject->Flags & FO_SYNCHRONOUS_IO) != 0;
+	if (IsSynchronousIo) {
+		IopAcquireSynchronousFileLock(FileObject);
+	}
+
+	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
+	PIRP Irp = IoAllocateIrp(DeviceObject->StackSize);
+	if (!Irp) {
+		return IopCleanupFailedIrpAllocation(FileObject, nullptr);
+	}
+	IO_STATUS_BLOCK IoStatusBlock = {};
+	Irp->Tail.Overlay.OriginalFileObject = FileObject;
+	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
+	Irp->UserBuffer = Information;
+	Irp->UserIosb = &IoStatusBlock;
+	Irp->Flags |= (IRP_SYNCHRONOUS_API | IRP_DEFER_IO_COMPLETION);
+
+	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
+	IrpStackPointer->MajorFunction = MajorFunction;
+	IrpStackPointer->FileObject = FileObject;
+	if (MajorFunction == IRP_MJ_QUERY_INFORMATION) {
+		IrpStackPointer->Parameters.QueryFile.Length = Length;
+		IrpStackPointer->Parameters.QueryFile.FileInformationClass = (FILE_INFORMATION_CLASS)InformationClass;
+	}
+	else {
+		IrpStackPointer->Parameters.QueryVolume.Length = Length;
+		IrpStackPointer->Parameters.QueryVolume.FsInformationClass = (FS_INFORMATION_CLASS)InformationClass;
+	}
+
+	FileObject->Event.Header.SignalState = 0;
+	NTSTATUS Status = IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
+	if ((Status == STATUS_PENDING) && !IsSynchronousIo) {
+		KeWaitForSingleObject(&FileObject->Event, Executive, KernelMode, FALSE, nullptr);
+		Status = FileObject->FinalStatus;
+	}
+	if (ReturnedLength) {
+		*ReturnedLength = NT_SUCCESS(Status) ? IoStatusBlock.Information : 0;
+	}
+	return Status;
+}
+
+}  // namespace
+
+extern "C" {
+
+NTSTATUS XBOXAPI IoQueryFileInformation
+(
+	PFILE_OBJECT FileObject,
+	FILE_INFORMATION_CLASS FileInformationClass,
+	ULONG Length,
+	PVOID FileInformation,
+	PULONG ReturnedLength
+)
+{
+	return IopQueryFileObject(FileObject, IRP_MJ_QUERY_INFORMATION, FileInformationClass, Length, FileInformation,
+		ReturnedLength);
+}
+XK_EXPORT(IoQueryFileInformation);
+
+NTSTATUS XBOXAPI IoQueryVolumeInformation
+(
+	PFILE_OBJECT FileObject,
+	FS_INFORMATION_CLASS FsInformationClass,
+	ULONG Length,
+	PVOID FsInformation,
+	PULONG ReturnedLength
+)
+{
+	return IopQueryFileObject(FileObject, IRP_MJ_QUERY_VOLUME_INFORMATION, FsInformationClass, Length, FsInformation,
+		ReturnedLength);
+}
+XK_EXPORT(IoQueryVolumeInformation);
 
 }  // extern "C"
