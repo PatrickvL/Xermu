@@ -500,13 +500,15 @@ extern "C" NTSTATUS XBOXAPI NtCreateFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES
 extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtDeleteFile(OBJECT_ATTRIBUTES*);
 extern "C" NTSTATUS XBOXAPI NtSetInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtQueryVolumeInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtQueryDirectoryFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, ULONG,
                                                  ANSI_STRING*, BOOLEAN);
 
 namespace {
-constexpr ACCESS_MASK ST_GENERIC_READ = 0x80000000u, ST_GENERIC_WRITE = 0x40000000u, ST_SYNCHRONIZE = 0x100000u;
+constexpr ACCESS_MASK ST_GENERIC_READ = 0x80000000u, ST_GENERIC_WRITE = 0x40000000u, ST_SYNCHRONIZE = 0x100000u,
+                      ST_DELETE = 0x10000u;
 constexpr ULONG ST_FILE_SHARE_READ = 1, ST_FILE_DIRECTORY_FILE = 1, ST_FILE_NON_DIRECTORY_FILE = 0x40,
                 ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
 constexpr ULONG ST_FILE_OPEN = 1, ST_FILE_CREATE = 2, ST_FILE_OVERWRITE_IF = 5;
@@ -527,11 +529,12 @@ struct StPath {
     }
 };
 
-NTSTATUS st_create(HANDLE* h, const char* name, ACCESS_MASK access, ULONG disposition, ULONG options) {
+NTSTATUS st_create(HANDLE* h, const char* name, ACCESS_MASK access, ULONG disposition, ULONG options,
+                   ULONG share = ST_FILE_SHARE_READ) {
     StPath p(name);
     SELFTEST_IOSB iosb = {};
     *h = nullptr;
-    return NtCreateFile(h, access | ST_SYNCHRONIZE, &p.attr, &iosb, nullptr, 0, ST_FILE_SHARE_READ, disposition,
+    return NtCreateFile(h, access | ST_SYNCHRONIZE, &p.attr, &iosb, nullptr, 0, share, disposition,
                         options | ST_FILE_SYNCHRONOUS_IO_NONALERT);
 }
 
@@ -845,6 +848,71 @@ __attribute__((noinline)) void test_fatx_set_information() {
     check("FATX: set times and attributes; read-only refuses overwrite", aok);
 }
 
+// Delete: on the last handle after FileDispositionInformation, with
+// FILE_DELETE_ON_CLOSE, through NtDeleteFile; read-only files and non-empty
+// directories refuse; a deleted entry's slot is reused.
+__attribute__((noinline)) void test_fatx_delete() {
+    constexpr ULONG SHARE_ALL = 7;   // read | write | delete
+    HANDLE a, b, c;
+    NTSTATUS s = st_create(&a, "del.txt", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE, SHARE_ALL);
+    bool ok = NT_SUCCESS(s);
+    ULONG free0 = ok ? st_free_clusters(a) : 0;
+    char buf[600] = {};
+    ok = ok && st_write(a, buf, sizeof buf, 0) == sizeof buf && st_free_clusters(a) == free0 - 2;
+    s = st_create(&b, "del.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE, SHARE_ALL);
+    ok = ok && NT_SUCCESS(s);
+    SELFTEST_IOSB iosb = {};
+    BOOLEAN del = TRUE;
+    ok = ok && NT_SUCCESS(NtSetInformationFile(a, &iosb, &del, sizeof del, 13 /* FileDispositionInformation */));
+    s = st_create(&c, "del.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE, SHARE_ALL);
+    ok = ok && s == STATUS_DELETE_PENDING;
+    if (a) NtClose(a);
+    s = st_create(&c, "del.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE, SHARE_ALL);
+    ok = ok && s == STATUS_DELETE_PENDING;   // b still has it open
+    if (b) NtClose(b);
+    s = st_create(&c, "del.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE, SHARE_ALL);
+    ok = ok && s == STATUS_OBJECT_NAME_NOT_FOUND;
+    if (c) NtClose(c);
+    // The clusters are back; the freed slot takes the next new file.
+    s = st_create(&a, "del2.txt", ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    ok = ok && NT_SUCCESS(s) && st_free_clusters(a) == free0;
+    if (a) NtClose(a);
+    check("FATX: delete on the last handle", ok);
+
+    // FILE_DELETE_ON_CLOSE.
+    constexpr ULONG FILE_DELETE_ON_CLOSE_ = 0x1000;
+    s = st_create(&a, "tmp.txt", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE | FILE_DELETE_ON_CLOSE_);
+    bool dok = NT_SUCCESS(s) && st_write(a, "temp", 4, 0) == 4;
+    if (a) NtClose(a);
+    s = st_create(&a, "tmp.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    dok = dok && s == STATUS_OBJECT_NAME_NOT_FOUND;
+    if (a) NtClose(a);
+    check("FATX: FILE_DELETE_ON_CLOSE", dok);
+
+    // NtDeleteFile; refusals; an empty directory goes.
+    StPath ro("attr.txt");
+    bool nok = NtDeleteFile(&ro.attr) == STATUS_CANNOT_DELETE;
+    StPath g0("dir\\g0.dat");
+    nok = nok && NT_SUCCESS(NtDeleteFile(&g0.attr));
+    s = st_create(&a, "dir\\g0.dat", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    nok = nok && s == STATUS_OBJECT_NAME_NOT_FOUND;
+    if (a) NtClose(a);
+    s = st_create(&a, "dir", ST_DELETE, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    nok = nok && NT_SUCCESS(s) &&
+          NtSetInformationFile(a, &iosb, &del, sizeof del, 13) == STATUS_DIRECTORY_NOT_EMPTY;
+    if (a) NtClose(a);
+    s = st_create(&a, "empty", ST_GENERIC_READ, ST_FILE_CREATE, ST_FILE_DIRECTORY_FILE);
+    nok = nok && NT_SUCCESS(s);
+    if (a) NtClose(a);
+    s = st_create(&a, "empty", ST_DELETE, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    nok = nok && NT_SUCCESS(s) && NT_SUCCESS(NtSetInformationFile(a, &iosb, &del, sizeof del, 13));
+    if (a) NtClose(a);
+    s = st_create(&a, "empty", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    nok = nok && s == STATUS_OBJECT_NAME_NOT_FOUND;
+    if (a) NtClose(a);
+    check("FATX: NtDeleteFile, refusals, an empty directory", nok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -866,6 +934,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_dirs();
     test_fatx_sharing();
     test_fatx_set_information();
+    test_fatx_delete();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

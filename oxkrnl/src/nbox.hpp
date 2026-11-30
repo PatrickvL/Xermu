@@ -191,6 +191,7 @@ constexpr CSHORT DeviceQueueObject = 20;   // KOBJECTS
 #define STATUS_INFO_LENGTH_MISMATCH     ((NTSTATUS)X_STATUS_INFO_LENGTH_MISMATCH)
 #define STATUS_NO_MORE_FILES            ((NTSTATUS)0x80000006)
 #define STATUS_NO_SUCH_FILE             ((NTSTATUS)0xC000000F)
+#define STATUS_DIRECTORY_NOT_EMPTY      ((NTSTATUS)0xC0000101)
 
 // TIME_FIELDS, for FATX timestamps (RtlTime* implemented in rtl.cpp).
 struct TIME_FIELDS {

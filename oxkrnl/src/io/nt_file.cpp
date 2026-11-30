@@ -2,8 +2,8 @@
 //
 // oxkrnl - the open Xbox kernel.
 //
-// The Nt file services nboxkrnl does not have: NtQueryDirectoryFile and
-// NtSetInformationFile.  They
+// The Nt file services nboxkrnl does not have: NtDeleteFile,
+// NtQueryDirectoryFile and NtSetInformationFile.  They
 // follow NT semantics (Cxbx-Reloaded's EmuKrnlNt.cpp and ReactOS as
 // references) and build their IRPs the way the ported file.cpp does
 // (NtReadFile/NtQueryInformationFile): synchronous file objects only, the
@@ -45,6 +45,24 @@ NtpSetClass NtpSetInformationClass(FILE_INFORMATION_CLASS FileInformationClass)
 }  // namespace
 
 extern "C" {
+
+// Open with DELETE and FILE_DELETE_ON_CLOSE, then close: the file system
+// deletes the file with its last handle (DeleteFile, RemoveDirectory).
+NTSTATUS XBOXAPI NtDeleteFile
+(
+	POBJECT_ATTRIBUTES ObjectAttributes
+)
+{
+	HANDLE Handle;
+	IO_STATUS_BLOCK IoStatusBlock;
+	NTSTATUS Status = IoCreateFile(&Handle, DELETE, ObjectAttributes, &IoStatusBlock, nullptr, 0,
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, FILE_OPEN, FILE_DELETE_ON_CLOSE, 0);
+	if (NT_SUCCESS(Status)) {
+		NtClose(Handle);
+	}
+	return Status;
+}
+XK_EXPORT(NtDeleteFile);
 
 // One entry per call, as the Xbox's file systems return them.  FileMask (an
 // ANSI wildcard pattern, * and ?) is taken on the first call on a handle, or

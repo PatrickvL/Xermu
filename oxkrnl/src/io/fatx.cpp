@@ -12,8 +12,8 @@
 // directory, read and write (extending the cluster chain and the directory),
 // overwrite/supersede, query information / query volume information, directory
 // enumeration (IRP_MJ_DIRECTORY_CONTROL), set information (times, attributes,
-// end of file, allocation, position), close.  Delete and rename are completed
-// with STATUS_NOT_IMPLEMENTED for now.
+// end of file, allocation, position, delete), FILE_DELETE_ON_CLOSE, close.
+// Rename is completed with STATUS_NOT_IMPLEMENTED for now.
 #include "fatx.hpp"
 #include "hdd.hpp"
 #include <string.h>
@@ -758,6 +758,65 @@ static VOID FatxAbortOpen(PFATX_VOLUME_EXTENSION Vol, PFILE_OBJECT FileObject)
 	}
 }
 
+// Whether a directory holds no live entries.
+static NTSTATUS FatxIsDirectoryEmpty(PFATX_VOLUME_EXTENSION Vol, ULONG DirCluster, bool* Empty)
+{
+	ULONG entriesPerCluster = Vol->BytesPerCluster / FATX_DIRENT_SIZE;
+	ULONG cluster = DirCluster, guard = 0;
+	*Empty = true;
+	while (cluster != 0 && !FatxClusterIsEoc(Vol, cluster)) {
+		ULONGLONG base = FatxClusterOffset(Vol, cluster);
+		for (ULONG i = 0; i < entriesPerCluster; ++i) {
+			UCHAR nameLength;
+			NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, base + (ULONGLONG)i * FATX_DIRENT_SIZE, 1, &nameLength);
+			if (!NT_SUCCESS(s)) return s;
+			if (nameLength == FATX_DIRENT_END1 || nameLength == FATX_DIRENT_END2) {
+				return STATUS_SUCCESS;
+			}
+			if (nameLength != FATX_DIRENT_DELETED && nameLength <= FATX_MAX_NAME_LENGTH) {
+				*Empty = false;
+				return STATUS_SUCCESS;
+			}
+		}
+		NTSTATUS s = FatxNextCluster(Vol, cluster, &cluster);
+		if (!NT_SUCCESS(s)) return s;
+		if (++guard > Vol->NumberOfClusters + 2) return STATUS_IO_DEVICE_ERROR;
+	}
+	return STATUS_SUCCESS;
+}
+
+// Whether an open file may be deleted: not the root or volume, not read-only,
+// and a directory only when empty.
+static NTSTATUS FatxCanDelete(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb)
+{
+	if (Fcb->IsRoot || Fcb->IsVolume || !Fcb->DirentOffset || (Fcb->Attributes & FILE_ATTRIBUTE_READONLY)) {
+		return STATUS_CANNOT_DELETE;
+	}
+	if (Fcb->Attributes & FILE_ATTRIBUTE_DIRECTORY) {
+		bool empty;
+		NTSTATUS s = FatxIsDirectoryEmpty(Vol, Fcb->FirstCluster, &empty);
+		if (!NT_SUCCESS(s)) return s;
+		if (!empty) return STATUS_DIRECTORY_NOT_EMPTY;
+	}
+	return STATUS_SUCCESS;
+}
+
+// Delete a file whose last handle is gone: mark its directory entry deleted,
+// free its clusters and take its FCB off the volume's list (the entry's slot
+// can now be reused by another file).
+static NTSTATUS FatxDeleteFile(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb)
+{
+	UCHAR deleted = FATX_DIRENT_DELETED;
+	NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, Fcb->DirentOffset, 1, &deleted);
+	if (!NT_SUCCESS(s)) return s;
+	s = FatxFreeChain(Vol, Fcb->FirstCluster);
+	FatxUnlinkFcb(Vol, Fcb);
+	Fcb->FirstCluster = 0;
+	Fcb->FileSize = 0;
+	Fcb->DirentOffset = 0;
+	return s;
+}
+
 // FILE_OVERWRITE(_IF) / FILE_SUPERSEDE on an existing file: drop its data and
 // give it the attributes of the create (plus ARCHIVE).
 static NTSTATUS FatxOverwriteFile(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb, UCHAR Attributes)
@@ -867,6 +926,10 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (haveTarget && (Disposition == FILE_CREATE)) {
 		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_COLLISION, Vol);
 	}
+	if ((CreateOptions & FILE_DELETE_ON_CLOSE) && (openVolume || openDirectory ||
+		(haveTarget && (target.Attributes & FILE_ATTRIBUTE_READONLY)))) {
+		return FatxCompleteRequest(Irp, STATUS_CANNOT_DELETE, Vol);
+	}
 	// Overwriting an existing entry: only files that are not read-only.
 	bool overwrite = haveTarget &&
 		((Disposition == FILE_OVERWRITE) || (Disposition == FILE_OVERWRITE_IF) || (Disposition == FILE_SUPERSEDE));
@@ -919,6 +982,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		}
 		IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &nf->ShareAccess);
 		FatxLinkFcb(Vol, nf);
+		((PFATX_CCB)FileObject->FsContext2)->DeleteOnClose = (CreateOptions & FILE_DELETE_ON_CLOSE) != 0;
 		Irp->IoStatus.Information = FILE_CREATED;
 		return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 	}
@@ -956,6 +1020,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 					return FatxCompleteRequest(Irp, os, Vol);
 				}
 			}
+			((PFATX_CCB)FileObject->FsContext2)->DeleteOnClose = (CreateOptions & FILE_DELETE_ON_CLOSE) != 0;
 			Irp->IoStatus.Information = openedInformation;
 			return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 		}
@@ -1001,6 +1066,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 			return FatxCompleteRequest(Irp, os, Vol);
 		}
 	}
+	((PFATX_CCB)FileObject->FsContext2)->DeleteOnClose = (CreateOptions & FILE_DELETE_ON_CLOSE) != 0;
 	Irp->IoStatus.Information = openedInformation;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
@@ -1180,7 +1246,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 		si->AllocationSize.QuadPart = file ? file->FileSize : 0;
 		si->EndOfFile.QuadPart = file ? file->FileSize : 0;
 		si->NumberOfLinks = 1;
-		si->DeletePending = FALSE;
+		si->DeletePending = file ? file->DeletePending : FALSE;
 		si->Directory = isDir ? TRUE : FALSE;
 		bytes = sizeof(FILE_STANDARD_INFORMATION);
 		break;
@@ -1484,7 +1550,7 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 // ---- Set information ---------------------------------------------------------------
 
 // IRP_MJ_SET_INFORMATION: times and attributes, end of file and allocation
-// (truncate or extend), the file position.
+// (truncate or extend), the file position, delete.
 static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
@@ -1570,6 +1636,18 @@ static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP 
 		break;
 	}
 	case FileDispositionInformation:
+		// The delete happens when the last handle is closed; until then the file
+		// cannot be opened again, and FALSE takes the request back.
+		if (((PFILE_DISPOSITION_INFORMATION)Buffer)->DeleteFile) {
+			Status = FatxCanDelete(Vol, file);
+			if (NT_SUCCESS(Status)) {
+				file->DeletePending = TRUE;
+			}
+		}
+		else {
+			file->DeletePending = FALSE;
+		}
+		break;
 	case FileRenameInformation:
 		Status = STATUS_NOT_IMPLEMENTED;
 		break;
@@ -1590,9 +1668,16 @@ static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
 	PFILE_OBJECT FileObject = isp->FileObject;
 	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
+	PFATX_CCB ccb = (PFATX_CCB)FileObject->FsContext2;
 	if (file && !(FileObject->Flags & FO_CLEANUP_COMPLETE)) {
 		IoRemoveShareAccess(FileObject, &file->ShareAccess);
-		--file->CleanupCount;
+		if (ccb->DeleteOnClose && NT_SUCCESS(FatxCanDelete(Vol, file))) {
+			file->DeletePending = TRUE;
+		}
+		// The last handle of a file marked for deletion deletes it.
+		if (--file->CleanupCount == 0 && file->DeletePending && file->DirentOffset) {
+			FatxDeleteFile(Vol, file);
+		}
 	}
 	FileObject->Flags |= FO_CLEANUP_COMPLETE;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
