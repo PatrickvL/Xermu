@@ -7,6 +7,8 @@
 <meta name="description" content="Xermu is an original Xbox emulator: a JIT that runs x86-32 guest code almost natively on x86-64, an NV2A whose push buffer is parsed by a Vulkan compute shader, a DSP56300 JIT, and five ways to boot.">
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
 <link rel="stylesheet" href="style.css">
 <script>
   try { var t = localStorage.getItem("xermu-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
@@ -419,14 +421,16 @@ cpu.run();</pre></div>
 <section class="wrap sec" id="build">
   <p class="eyebrow">Build and run</p>
   <h2>CMake, a C++20 compiler, a Vulkan 1.2 GPU.</h2>
-  <p class="sub">x86-64 Linux, FreeBSD or Windows. Dependencies are fetched by CMake. ROMs, kernels,
-     keys and games are not included and must come from your own console.</p>
+  <p class="sub">x86-64 Linux, FreeBSD or Windows, or macOS (Intel, or Apple silicon through
+     Rosetta 2). Dependencies are fetched by CMake. ROMs, kernels, keys and games
+     are not included and must come from your own console.</p>
 
   <div class="demo" data-tabs>
     <div class="tabs" role="tablist" aria-label="Platform">
       <button role="tab" aria-selected="true"  aria-controls="b-linux" id="bb-linux">Linux</button>
       <button role="tab" aria-selected="false" aria-controls="b-win"   id="bb-win" tabindex="-1">Windows</button>
       <button role="tab" aria-selected="false" aria-controls="b-bsd"   id="bb-bsd" tabindex="-1">FreeBSD</button>
+      <button role="tab" aria-selected="false" aria-controls="b-mac"   id="bb-mac" tabindex="-1">macOS</button>
     </div>
     <div class="pane" role="tabpanel" id="b-linux" aria-labelledby="bb-linux">
       <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/PatrickvL/Xermu
@@ -451,6 +455,15 @@ cd Xermu
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ./build/xermu</pre></div>
+    </div>
+    <div class="pane" role="tabpanel" id="b-mac" aria-labelledby="bb-mac" hidden>
+      <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>brew install ninja
+git clone https://github.com/PatrickvL/Xermu
+cd Xermu
+packaging/macos/fetch-moltenvk.sh "$PWD/moltenvk"
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_MOLTENVK="$PWD/moltenvk/libMoltenVK.dylib"
+cmake --build build -j4
+open build/Xermu.app</pre></div>
     </div>
   </div>
 
