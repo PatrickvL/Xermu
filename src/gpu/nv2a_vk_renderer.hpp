@@ -155,7 +155,10 @@ struct PfifoControlBlock {
     uint32_t vstate_count;       // 60 vertex state versions in the batch: registers
                                  //    [15:0], constants [31:16]
     uint32_t display_format;     // 61 0 = X8R8G8B8, 1 = R5G6B5, 2 = X1R5G5B5 (CPU → GPU)
-    uint32_t reserved[2];        // 62..63
+    uint32_t loop_budget;        // 62 loop iterations per parser dispatch (CPU -> GPU; 0 = no
+                                 //    limit): drivers that cap a shader invocation's loop
+                                 //    iterations (llvmpipe: 65535 in all) get a smaller one
+    uint32_t reserved[1];        // 63
     // RAM written by the GPU in this render: { offset, size } pairs, for the
     // copy-back when RAM is a mirror.
     static constexpr uint32_t MAX_DIRTY = 1024;
@@ -397,6 +400,7 @@ struct Nv2aVkRenderer {
     bool init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
               VkRenderPass present_pass, const Capabilities& caps);
     Capabilities caps;                       // as given to init()
+    uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     void destroy();
 
     // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128

@@ -652,6 +652,26 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     caps = device_caps;
     host_memory_ext = caps.host_memory;
 
+    // llvmpipe (lavapipe) ends all loops of a shader invocation after 65535
+    // iterations in total (gallivm's loop limiter), wherever they are: the
+    // serial parser must end its dispatches before that, between methods.
+    // Its count is an estimate (the larger loops, a fixed charge per
+    // method), so the budget leaves a wide reserve: 20000 (golden: the XDK
+    // Fog sample's text, cut where a forced exit fell).
+    // XERMU_VK_LOOP_BUDGET overrides it (0 = none).
+    {
+        VkPhysicalDeviceVulkan12Properties p12 = {};
+        p12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES;
+        VkPhysicalDeviceProperties2 p2 = {};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &p12;
+        vkGetPhysicalDeviceProperties2(physical, &p2);
+        parser_loop_budget = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 20000u : 0u;
+        if (const char* e = getenv("XERMU_VK_LOOP_BUDGET")) parser_loop_budget = uint32_t(strtoul(e, nullptr, 0));
+        if (parser_loop_budget)
+            fprintf(stderr, "[nv2a_vk] parser dispatches capped at %u loop iterations\n", parser_loop_budget);
+    }
+
     if (!create_state_buffer()) return false;
     if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
@@ -875,6 +895,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->dirty_count = 0;
     c->pgraph_surface = regs.pgraph_surface;
     c->dma_limit   = regs.dma_limit;
+    c->loop_budget = parser_loop_budget;
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;

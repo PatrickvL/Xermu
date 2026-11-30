@@ -29,7 +29,13 @@ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0) buffer StateBuffer4 { uvec4 data4[]; } gpu4;
 
 // Copy `n4` × 4 dwords from dword offset `src` to `dst` (both multiples of 4).
+// Loop iterations of this dispatch, for drivers that cap a shader
+// invocation's total loop iterations (see CTL_LOOP_BUDGET; an estimate,
+// counted in the larger loops).
+uint g_work = 0u;
+
 void copy4(uint dst, uint src, uint n4) {
+    g_work += n4;
     [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = gpu4.data4[src / 4u + i];
 }
 
@@ -169,6 +175,7 @@ void vsh_const_write(uint i, vec4 v, uint mask) {
 #include "nv2a_vsh.glsl"
 
 void launch_transform_program(uint start) {
+    g_work += 4096u;
     for (uint i = 0u; i < 16u; i++) v_regs[i] = vec4(0.0);
     for (uint c = 0u; c < 4u; c++)
         v_regs[0][c] = uintBitsToFloat(pg_read(NV097_SET_TRANSFORM_DATA + c * 4u));
@@ -209,6 +216,7 @@ uint ramht_lookup(uint handle) {
     uint base = (reg & 0x1F0u) << 8;
     uint size = 0x1000u << ((reg >> 16) & 3u);
     for (uint e = base; e < base + size; e += 8u) {
+        g_work++;
         if (pramin_read(e) != handle) continue;
         uint ctx = pramin_read(e + 4u);
         if ((ctx & 0x80000000u) != 0u) return (ctx & 0xFFFFu) << 4;
@@ -297,6 +305,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     if (list_count == 0u) return;
     uint draw_idx = gpu.data[CTL_DRAW_COUNT];
     if (draw_idx >= MAX_DRAWS) { gpu.data[CTL_ERROR] += 1u; return; }
+    g_work += 128u;
     gpu.data[CTL_DRAW_COUNT] = draw_idx + 1u;
     gpu.data[CTL_STAT_DRAWS] += 1u;
     if (!batch_has_draws) {
@@ -467,6 +476,7 @@ void immediate_vertex() { g_imm_req = true; }
 // Immediate mode: snapshot the current attributes as one vertex.
 void immediate_vertex_now() {
     if (pg_read(NV097_SET_BEGIN_END) == 0u) return;
+    g_work += 80u;
     uint n = gpu.data[CTL_IMM_COUNT];
     if (n >= MAX_IMMEDIATE) { gpu.data[CTL_ERROR] += 1u; return; }
     // Only the attributes written since SET_BEGIN_END: the draw takes the
@@ -512,6 +522,7 @@ void imm_attr_touch(uint a) {
     gpu.data[CTL_IMM_ATTR_MASK] = mask | (1u << a);
     if (gpu.data[CTL_PENDING_KIND] != KIND_IMMEDIATE) return;
     uint first = gpu.data[CTL_PENDING_FIRST], end = gpu.data[CTL_IMM_COUNT];
+    g_work += (end - first) * 4u;
     [[dont_unroll]] for (uint v = first; v < end; v++)
         for (uint c = 0u; c < 4u; c++)
             gpu.data[IMMEDIATE_DW + v * 64u + a * 4u + c] = gpu.data[CUR_ATTR_DW + a * 4u + c];
@@ -812,6 +823,7 @@ void kelvin_method(uint method, uint d, uint addr) {
 // One method dword: object management and notifiers for every class, the
 // Kelvin state for NV097 (or a subchannel whose class is not known).
 void process_method(uint subch, uint method, uint d, uint addr) {
+    g_work += 64u;   // (the method's own small loops)
     gpu.data[CTL_STAT_METHODS] += 1u;
     switch (method) {
     case 0x0000u: {   // SET_OBJECT: remember the bound class
@@ -947,8 +959,13 @@ void main() {
     batch_color_range = uvec2(0u);
     batch_zeta_range = uvec2(0u);
     gpu.data[CTL_DRAW_COUNT] = 0u;
-    gpu.data[CTL_IMM_COUNT] = 0u;
-    gpu.data[CTL_SCRATCH_COUNT] = 0u;
+    // A primitive left open by the previous dispatch keeps its vertices
+    // (scratch / immediate records) where they are, and goes on there.
+    uint carried = gpu.data[CTL_PENDING_KIND];
+    if (carried == KIND_NONE || carried == KIND_ARRAYS) {
+        gpu.data[CTL_IMM_COUNT] = 0u;
+        gpu.data[CTL_SCRATCH_COUNT] = 0u;
+    }
     gpu.data[CTL_VSTATE_COUNT] = 0u;
     vstate_regs_dirty = true;
     vstate_consts_dirty = true;
@@ -966,7 +983,13 @@ void main() {
     // PfifoControlBlock::cache1); before that, CACHE1 is executed first.
     bool prefetch = false;
     uint qhead = gpu.data[CTL_CACHE1_HEAD], qcount = gpu.data[CTL_CACHE1_COUNT];
-    while (budget > 0u) {
+    // CTL_LOOP_BUDGET (CPU -> GPU, 0 = none): llvmpipe ends every loop of
+    // an invocation once 65535 loop iterations have run in all, wherever it
+    // is; the dispatch must end cleanly, between methods, before that (a
+    // reserve covers one method and the end of the dispatch).
+    uint loop_budget = gpu.data[CTL_LOOP_BUDGET];
+    while (budget > 0u && (loop_budget == 0u || g_work < loop_budget)) {
+        g_work++;
         // The next method: from CACHE1, or a data dword of the push buffer.
         uint method, subch, d, addr;
         bool queued = !prefetch && qcount != 0u;
@@ -1024,7 +1047,9 @@ void main() {
                     n = min(n, (MAX_SCRATCH - min(pos, MAX_SCRATCH)) / per);
                     uint lim = gpu.data[CTL_DMA_LIMIT];
                     n = get <= lim ? min(n, (lim - get) / 4u + 1u) : 0u;
+                    if (loop_budget != 0u) n = min(n, max(loop_budget - min(g_work, loop_budget), 1u));
                     if (n > 0u) {
+                        g_work += n;
                         [[dont_unroll]] for (uint i = 0u; i < n; i++) {
                             uint v = ram_read32(base + get + i * 4u);
                             if (per == 2u) {
@@ -1086,10 +1111,12 @@ void main() {
     gpu.data[CTL_CACHE1_HEAD]  = qhead;
     gpu.data[CTL_CACHE1_COUNT] = qcount;
 
-    // A primitive still open at the end of the dispatch (out of budget, a
-    // trap or stall inside BEGIN/END) is drawn now: its scratch / immediate
-    // data belongs to this batch.  (A strip split here restarts.)
-    if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS) flush_pending();
+    // A primitive still open at the end of the dispatch (GET reached a PUT
+    // the CPU set inside BEGIN/END, out of budget, a trap or stall) is
+    // drawn by the dispatch that reaches its END: drawing the part seen so
+    // far would cut a list mid-primitive and restart a strip, and where the
+    // dispatch ends depends on when the CPU kicked the pusher.
+    if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) == 0u) flush_pending();
 
     gpu.data[CTL_DMA_GET]        = get;
     gpu.data[CTL_SUBROUTINE]     = subr;

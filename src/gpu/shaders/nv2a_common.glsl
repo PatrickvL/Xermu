@@ -70,6 +70,7 @@ const uint CTL_RAM_SIZE       = CTL_DW + 57;
 const uint CTL_PENDING_KIND   = CTL_DW + 58;
 const uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
 const uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
+const uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
 const uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 const uint MAX_DIRTY          = 1024;
 const uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
