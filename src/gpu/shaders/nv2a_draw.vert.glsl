@@ -39,6 +39,12 @@ layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
 layout(location = 12) flat out float v_wslope;   // w-buffer polygon offset slope (see w_offset_slope)
+// Exact depth (see main): the triangle's reference z, floored, in zeta
+// units (flat, the same at all three vertices) and the vertex's z minus it
+// (small, so interpolating it keeps the fraction).  v_zok: 1 when used.
+layout(location = 11, component = 1) noperspective out float v_zlo;
+layout(location = 12, component = 1) flat out float v_zhi;
+layout(location = 12, component = 2) flat out float v_zok;
 layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE_PERSPECTIVE_ENABLE off)
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
@@ -771,12 +777,27 @@ void main() {
     bool wslope = prim >= 5u && !fill_line && !fill_point &&
                   (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(0x0338u) != 0u &&
                   vs_read(0x0384u) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
+    // Exact depth with a fixed-point z-buffer: fp32 interpolation of a
+    // zeta-unit z near 2^24 cannot keep the fraction that the floor needs
+    // (W buffering ZBuf24* pages one LSB low).  The triangle's first list
+    // vertex gives a reference z; each vertex passes its z minus that,
+    // which interpolates precisely, and the fragment shader adds the two
+    // as integers.  Costs one more vertex transform for two of the three
+    // vertices of each triangle.  Vertex programs only: the fixed
+    // function's own screen z is a few units off hardware (W buffering
+    // ZBuf24D FloorQuad_V0 prints z 1-2 low), and exact interpolation of it
+    // moved those pages further from golden.
+    bool zexact = program && prim >= 5u && !fill_line && !fill_point &&
+                  (vs_read(NV097_SET_CONTROL0) & 0x11000u) == 0u;   // not w-buffered, not float zeta
+    uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
     if ((near_far || wslope) && prim >= 5u && !fill_line && !fill_point) {
-        uint lt = (lv / 3u) * 3u, k = lv % 3u;
         tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
         tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
         extra = 2u;
+    } else if (zexact && k != 0u) {
+        tri0 = stream_vertex(prim, lt);
+        extra = 1u;
     }
     vec2 tri_z = vec2(0.0);
     vec4 tri_s0 = vec4(0.0), tri_s1 = vec4(0.0);
@@ -789,7 +810,7 @@ void main() {
                 : fill_line ? (i == 0u ? pre : i == 1u ? first : last)
                 : i == 0u && iters == 2u ? first : last;
         if (ii == 1u && extra != 0u) { tri_z.x = screen.z; tri_s0 = screen; }   // (tri0's)
-        if (ii == 2u && extra != 0u) { tri_z.y = screen.z; tri_s1 = screen; }   // (tri1's)
+        if (ii == 2u && extra == 2u) { tri_z.y = screen.z; tri_s1 = screen; }   // (tri1's)
         corner2 = other;
         other = screen;
         screen = transform_vertex(draw, sv);
@@ -870,6 +891,10 @@ void main() {
     v_rw = 1.0 / w;
     v_zn = zn;
     v_wslope = 0.0;
+    float zref = k == 0u ? screen.z : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
+    v_zok = zexact && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
+    v_zhi = floor(zref);
+    v_zlo = screen.z - v_zhi;
     if (wslope) {
         vec2 tp[3] = vec2[3](screen.xy * aa, tri_s0.xy * aa, tri_s1.xy * aa);
         v_wslope = w_offset_slope(tp, vec3(w, clamp_away_zero_inf(tri_s0.w), clamp_away_zero_inf(tri_s1.w)));

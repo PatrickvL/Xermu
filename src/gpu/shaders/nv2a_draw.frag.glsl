@@ -57,6 +57,9 @@ layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
 layout(location = 11) noperspective in float v_zn;
 layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope (vertex shader)
+layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
+layout(location = 12, component = 1) flat in float v_zhi;
+layout(location = 12, component = 2) flat in float v_zok;
 layout(location = 13) noperspective in float v_rw;   // 1 / w, for TEXTURE_PERSPECTIVE_ENABLE off   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
@@ -900,6 +903,12 @@ uint fragment_depth(uint kind, uint control0) {
     if ((control0 & 0x1000u) != 0u)
         return zeta_float_encode(min(z, kind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), kind);
     float limit = kind == 1u ? 65535.0 : 16777215.0;
+    // Exact depth: the reference's integer part plus the floored small
+    // remainder (see the vertex shader), unless clamped or w-buffered.
+    if (v_zok != 0.0 && !g_zclamped && (control0 & 0x10000u) == 0u) {
+        int zi = int(v_zhi) + int(floor(v_zlo + g_zoffset));
+        return uint(clamp(zi, 0, int(limit)));
+    }
     return uint(clamp(z, 0.0, limit));
 }
 
