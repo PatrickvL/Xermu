@@ -34,9 +34,9 @@ constexpr USHORT REG_COMMAND    = ATAPI_IO_BASE + 7;
 
 constexpr UCHAR CTL_NIEN = 0x02;   // no INTRQ: the driver polls
 
-constexpr UCHAR STATUS_ERR = 0x01;
-constexpr UCHAR STATUS_DRQ = 0x08;
-constexpr UCHAR STATUS_BSY = 0x80;
+constexpr UCHAR X_STATUS_ERR = 0x01;
+constexpr UCHAR X_STATUS_DRQ = 0x08;
+constexpr UCHAR X_STATUS_BSY = 0x80;
 
 constexpr UCHAR IR_COD = 0x01;   // interrupt reason: command packet / status
 constexpr UCHAR IR_IO  = 0x02;   // interrupt reason: to the host
@@ -57,15 +57,15 @@ bool AtapiLockReady;
 VOID AtapiAcquire()
 {
 	if (!AtapiLockReady) {
-		KeInitializeEvent(&AtapiLock, SynchronizationEvent, TRUE);
+		KeInitializeEvent(&AtapiLock, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, true);
 		AtapiLockReady = true;
 	}
-	KeWaitForSingleObject(&AtapiLock, 0 /*Executive*/, 0 /*KernelMode*/, FALSE, nullptr);
+	KeWaitForSingleObject(&AtapiLock, 0 /*Executive*/, 0 /*KernelMode*/, false, nullptr);
 }
 
 VOID AtapiRelease()
 {
-	KeSetEvent(&AtapiLock, 0, FALSE);
+	KeSetEvent(&AtapiLock, 0, false);
 }
 
 // Wait until BSY clears; the status then, or 0xFF on a timeout or floating bus.
@@ -76,7 +76,7 @@ UCHAR WaitNotBusy()
 		if (status == 0xFF) {
 			return 0xFF;   // no device
 		}
-		if (!(status & STATUS_BSY)) {
+		if (!(status & X_STATUS_BSY)) {
 			return status;
 		}
 	}
@@ -92,21 +92,21 @@ VOID SelectDelay()
 }
 
 // One packet command, without the lock and without fetching sense.  Returns
-// STATUS_SUCCESS, STATUS_IO_DEVICE_ERROR for a protocol failure or missing
-// drive, or STATUS_VERIFY_REQUIRED as the marker of a CHECK CONDITION (the
+// X_STATUS_SUCCESS, X_STATUS_IO_DEVICE_ERROR for a protocol failure or missing
+// drive, or X_STATUS_VERIFY_REQUIRED as the marker of a CHECK CONDITION (the
 // caller fetches the sense data).
-NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, PVOID Buffer, ULONG Length,
+NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred)
 {
 	*Transferred = 0;
 	if (WaitNotBusy() == 0xFF) {
-		return STATUS_IO_DEVICE_ERROR;
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
 	outb(REG_DEVICE, DEVICE_MASTER);
 	SelectDelay();
 	outb(ATAPI_CTL_PORT, CTL_NIEN);
 	if (WaitNotBusy() == 0xFF) {
-		return STATUS_IO_DEVICE_ERROR;
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
 	outb(REG_FEATURES, 0);   // PIO data phase
 	outb(REG_INT_REASON, 0);
@@ -117,13 +117,13 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 	// The drive asks for the packet: DRQ with CoD set, I/O clear.
 	UCHAR status = WaitNotBusy();
 	if (status == 0xFF) {
-		return STATUS_IO_DEVICE_ERROR;
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
-	if (status & STATUS_ERR) {
-		return STATUS_IO_DEVICE_ERROR;   // PACKET itself refused: not an ATAPI device
+	if (status & X_STATUS_ERR) {
+		return X_STATUS_IO_DEVICE_ERROR;   // PACKET itself refused: not an ATAPI device
 	}
-	if (!(status & STATUS_DRQ)) {
-		return STATUS_IO_DEVICE_ERROR;
+	if (!(status & X_STATUS_DRQ)) {
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
 	const USHORT* words = (const USHORT*)Cdb;
 	for (ULONG i = 0; i < ATAPI_PACKET_SIZE / 2; ++i) {
@@ -136,20 +136,20 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 	for (;;) {
 		status = WaitNotBusy();
 		if (status == 0xFF) {
-			return STATUS_IO_DEVICE_ERROR;
+			return X_STATUS_IO_DEVICE_ERROR;
 		}
-		if (!(status & STATUS_DRQ)) {
+		if (!(status & X_STATUS_DRQ)) {
 			break;
 		}
 		UCHAR reason = inb(REG_INT_REASON);
 		ULONG count = inb(REG_BYTES_LOW) | ((ULONG)inb(REG_BYTES_HIGH) << 8);
 		ULONG wordCount = (count + 1) / 2;
 		if (reason & IR_COD) {
-			return STATUS_IO_DEVICE_ERROR;   // the drive wants another packet: lost sync
+			return X_STATUS_IO_DEVICE_ERROR;   // the drive wants another packet: lost sync
 		}
 		if (reason & IR_IO) {
 			if (Direction != AtapiDirection::In) {
-				return STATUS_IO_DEVICE_ERROR;
+				return X_STATUS_IO_DEVICE_ERROR;
 			}
 			for (ULONG i = 0; i < wordCount; ++i) {
 				USHORT w = inw(REG_DATA);
@@ -165,7 +165,7 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 		}
 		else {
 			if (Direction != AtapiDirection::Out) {
-				return STATUS_IO_DEVICE_ERROR;
+				return X_STATUS_IO_DEVICE_ERROR;
 			}
 			for (ULONG i = 0; i < wordCount; ++i) {
 				USHORT w = 0;
@@ -181,10 +181,10 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 		}
 	}
 	*Transferred = done < Length ? done : Length;
-	if (status & STATUS_ERR) {
-		return STATUS_VERIFY_REQUIRED;   // CHECK CONDITION
+	if (status & X_STATUS_ERR) {
+		return X_STATUS_VERIFY_REQUIRED;   // CHECK CONDITION
 	}
-	return STATUS_SUCCESS;
+	return X_STATUS_SUCCESS;
 }
 
 }  // namespace
@@ -194,44 +194,44 @@ NTSTATUS AtapiSenseToStatus(const ATAPI_SENSE& Sense)
 	switch (Sense.Key) {
 	case SCSI_SENSE_NO_SENSE:
 	case SCSI_SENSE_RECOVERED_ERROR:
-		return STATUS_SUCCESS;
+		return X_STATUS_SUCCESS;
 	case SCSI_SENSE_NOT_READY:
-		return (Sense.Asc == SCSI_ADSENSE_NO_MEDIA_IN_DEVICE) ? STATUS_NO_MEDIA_IN_DEVICE : STATUS_DEVICE_NOT_READY;
+		return (Sense.Asc == SCSI_ADSENSE_NO_MEDIA_IN_DEVICE) ? X_STATUS_NO_MEDIA_IN_DEVICE : X_STATUS_DEVICE_NOT_READY;
 	case SCSI_SENSE_MEDIUM_ERROR:
-		return STATUS_DEVICE_DATA_ERROR;
+		return X_STATUS_DEVICE_DATA_ERROR;
 	case SCSI_SENSE_ILLEGAL_REQUEST:
-		return (Sense.Asc == SCSI_ADSENSE_LBA_OUT_OF_RANGE) ? STATUS_NONEXISTENT_SECTOR : STATUS_INVALID_DEVICE_REQUEST;
+		return (Sense.Asc == SCSI_ADSENSE_LBA_OUT_OF_RANGE) ? X_STATUS_NONEXISTENT_SECTOR : X_STATUS_INVALID_DEVICE_REQUEST;
 	case SCSI_SENSE_UNIT_ATTENTION:
-		return STATUS_VERIFY_REQUIRED;
+		return X_STATUS_VERIFY_REQUIRED;
 	default:
-		return STATUS_IO_DEVICE_ERROR;
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
 }
 
-NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, PVOID Buffer, ULONG Length,
+NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred, ATAPI_SENSE* Sense)
 {
 	ULONG moved = 0;
 	ATAPI_SENSE sense = {};
 	AtapiAcquire();
 	NTSTATUS Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved);
-	if (Status == STATUS_VERIFY_REQUIRED) {
+	if (Status == (NTSTATUS)X_STATUS_VERIFY_REQUIRED) {
 		// CHECK CONDITION: ask the drive why.
 		UCHAR rs[ATAPI_PACKET_SIZE] = { SCSIOP_REQUEST_SENSE, 0, 0, 0, 18 };
 		UCHAR data[18] = {};
 		ULONG n = 0;
-		if (NT_SUCCESS(AtapiPacket(rs, AtapiDirection::In, data, sizeof(data), &n)) && n >= 14) {
+		if (XK_NT_SUCCESS(AtapiPacket(rs, AtapiDirection::In, data, sizeof(data), &n)) && n >= 14) {
 			sense.Key = data[2] & 0x0F;
 			sense.Asc = data[12];
 			sense.Ascq = data[13];
 			Status = AtapiSenseToStatus(sense);
-			if (NT_SUCCESS(Status)) {
-				Status = STATUS_IO_DEVICE_ERROR;   // an error without a reason
+			if (XK_NT_SUCCESS(Status)) {
+				Status = X_STATUS_IO_DEVICE_ERROR;   // an error without a reason
 			}
 		}
 		else {
 			sense.Key = SCSI_SENSE_HARDWARE_ERROR;
-			Status = STATUS_IO_DEVICE_ERROR;
+			Status = X_STATUS_IO_DEVICE_ERROR;
 		}
 	}
 	AtapiRelease();
@@ -256,19 +256,19 @@ NTSTATUS AtapiReadCapacity(ULONG* SectorCount)
 	UCHAR data[8] = {};
 	ULONG n = 0;
 	NTSTATUS Status = AtapiExecute(cdb, AtapiDirection::In, data, sizeof(data), &n, nullptr);
-	if (!NT_SUCCESS(Status)) {
+	if (!XK_NT_SUCCESS(Status)) {
 		return Status;
 	}
 	if (n < 8) {
-		return STATUS_IO_DEVICE_ERROR;
+		return X_STATUS_IO_DEVICE_ERROR;
 	}
 	// The reply is the last LBA (big endian), then the block length.
 	ULONG last = ((ULONG)data[0] << 24) | ((ULONG)data[1] << 16) | ((ULONG)data[2] << 8) | data[3];
 	*SectorCount = last + 1;
-	return STATUS_SUCCESS;
+	return X_STATUS_SUCCESS;
 }
 
-NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, PVOID Buffer)
+NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, void* Buffer)
 {
 	// READ(10) takes a 16-bit count; 32 sectors (64 KiB) per command.
 	constexpr ULONG MAX_SECTORS = 32;
@@ -282,15 +282,15 @@ NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, PVOID Buffer)
 		};
 		ULONG moved = 0;
 		NTSTATUS Status = AtapiExecute(cdb, AtapiDirection::In, out, n * ATAPI_SECTOR_SIZE, &moved, nullptr);
-		if (!NT_SUCCESS(Status)) {
+		if (!XK_NT_SUCCESS(Status)) {
 			return Status;
 		}
 		if (moved != n * ATAPI_SECTOR_SIZE) {
-			return STATUS_IO_DEVICE_ERROR;
+			return X_STATUS_IO_DEVICE_ERROR;
 		}
 		out += moved;
 		Lba += n;
 		Count -= n;
 	}
-	return STATUS_SUCCESS;
+	return X_STATUS_SUCCESS;
 }

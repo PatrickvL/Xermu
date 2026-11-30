@@ -253,10 +253,44 @@ void xk_remove_timer(KTIMER* t);
 // ---- APCs (apc.cpp) --------------------------------------------------------------------
 void xk_deliver_apcs(CHAR mode);          // APC_LEVEL (kernel) or PASSIVE_LEVEL (user)
 
+// ---- Device queues (io/device_queue.cpp) ------------------------------------------------
+struct KDEVICE_QUEUE {
+    CSHORT Type;
+    UCHAR Size;
+    BOOLEAN Busy;
+    LIST_ENTRY DeviceListHead;
+};
+using PKDEVICE_QUEUE = KDEVICE_QUEUE*;
+
+struct KDEVICE_QUEUE_ENTRY {
+    LIST_ENTRY DeviceListEntry;
+    ULONG SortKey;
+    BOOLEAN Inserted;
+};
+using PKDEVICE_QUEUE_ENTRY = KDEVICE_QUEUE_ENTRY*;
+
+constexpr CSHORT XK_DEVICE_QUEUE_OBJECT = 20;   // KOBJECTS: DeviceQueueObject
+
+extern "C" VOID XBOXAPI KeInitializeDeviceQueue(KDEVICE_QUEUE* queue);
+extern "C" BOOLEAN XBOXAPI KeInsertDeviceQueue(KDEVICE_QUEUE* queue, KDEVICE_QUEUE_ENTRY* entry);
+extern "C" BOOLEAN XBOXAPI KeInsertByKeyDeviceQueue(KDEVICE_QUEUE* queue, KDEVICE_QUEUE_ENTRY* entry, ULONG sort_key);
+extern "C" KDEVICE_QUEUE_ENTRY* XBOXAPI KeRemoveDeviceQueue(KDEVICE_QUEUE* queue);
+extern "C" KDEVICE_QUEUE_ENTRY* XBOXAPI KeRemoveByKeyDeviceQueue(KDEVICE_QUEUE* queue, ULONG sort_key);
+
 // ---- DPCs (dispatch.cpp) ---------------------------------------------------------------
 extern "C" BOOLEAN XBOXAPI KeInsertQueueDpc(KDPC* dpc, void* arg1, void* arg2);
 
 // ---- Exports used across files --------------------------------------------------------
+extern "C" XkThread* XBOXAPI KeGetCurrentThread();
+extern "C" KIRQL XBOXAPI KeRaiseIrqlToDpcLevel();
+extern "C" KIRQL XBOXAPI KeGetCurrentIrql();
+extern "C" VOID XBOXAPI KeEnterCriticalRegion();
+extern "C" VOID XBOXAPI KeLeaveCriticalRegion();
+extern "C" VOID XBOXAPI KeBugCheckEx(ULONG code, ULONG p1, ULONG p2, ULONG p3, ULONG p4);
+extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR mode, BOOLEAN alertable, LARGE_INTEGER* interval);
+extern "C" VOID XBOXAPI KeInitializeApc(KAPC* apc, XkThread* thread, void* kernel_routine, void* rundown_routine,
+                                        void* normal_routine, CHAR mode, void* normal_context);
+extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC* apc, void* arg1, void* arg2, KPRIORITY increment);
 extern "C" LONG XBOXAPI KeSetEvent(KEVENT* event, KPRIORITY increment, BOOLEAN wait);
 extern "C" VOID XBOXAPI KeInitializeEvent(KEVENT* event, ULONG type, BOOLEAN state);
 extern "C" VOID XBOXAPI KeQuerySystemTime(LARGE_INTEGER* time);

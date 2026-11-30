@@ -250,6 +250,13 @@ POST codes instead).
   upstream commit, and is listed in `oxkrnl/NOTICE`.  Changes to it are
   made under its own licence (all are compatible with Xermu's GPL-3.0),
   which keeps fixes upstreamable to nboxkrnl.
+- **`src/nbox.hpp`** maps the names ported files use verbatim (nboxkrnl's
+  type and status aliases, macros, list helpers) onto the kernel's and
+  holds nothing else, so ported files stay diffable against upstream.  The
+  kernel's own definitions live in `ke.h`, `ex.h`, `rtl.h`, `nt.h`,
+  `kernel.h` and `include/xboxkrnl/`, which oxkrnl's own code includes
+  directly.  Ported code sits in files named by subsystem (as upstream
+  names them where possible), not in nbox-named files.
 - **Sources taken so far:** nboxkrnl at 9c81dbf (the first ports), and
   the exports the PatrickvL fork's branch `xermu` (@ 34e7e7b) adds that
   oxkrnl lacked: XcRC4Key/XcRC4Crypt (which now decrypt the EEPROM's

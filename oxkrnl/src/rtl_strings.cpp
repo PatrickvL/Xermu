@@ -19,10 +19,9 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301, USA.
  */
 
-// Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b): src/phy/phy.cpp,
-// ExReadWriteRefurbInfo from src/ex/ex.cpp, RtlFreeAnsiString from
-// src/rtl/strings.cpp, RtlUnicodeStringToAnsiString and RtlUpcaseUnicodeChar from
-// src/rtl/string_conversion.cpp; see oxkrnl/NOTICE.
+// Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b): RtlFreeAnsiString
+// from src/rtl/strings.cpp, RtlUnicodeStringToAnsiString and RtlUpcaseUnicodeChar
+// from src/rtl/string_conversion.cpp; see oxkrnl/NOTICE.
 
 #include "nbox.hpp"
 
@@ -30,52 +29,6 @@
 #define ANSI_NULL ((CHAR)0)
 
 extern "C" {
-
-// ---- Phy (src/phy/phy.cpp) ---------------------------------------------------------
-
-EXPORTNUM(252) ULONG XBOXAPI PhyGetLinkState
-(
-	BOOLEAN Param
-)
-{
-	// Return 0 = link down (no network cable connected)
-	return 0;
-}
-XK_EXPORT(PhyGetLinkState);
-
-EXPORTNUM(253) NTSTATUS XBOXAPI PhyInitialize
-(
-	BOOLEAN Param1,
-	PVOID Param2
-)
-{
-	// Stub: network PHY initialization
-	return STATUS_SUCCESS;
-}
-XK_EXPORT(PhyInitialize);
-
-// ---- Ex (src/ex/ex.cpp) ------------------------------------------------------------
-
-EXPORTNUM(25) NTSTATUS XBOXAPI ExReadWriteRefurbInfo
-(
-	PVOID Buffer,
-	ULONG Length,
-	BOOLEAN Write
-)
-{
-	if (Write) {
-		// Stub: writing refurb info is not supported
-		return STATUS_SUCCESS;
-	}
-	else {
-		// Return zeroed refurb info
-		memset(Buffer, 0, Length);
-		return STATUS_SUCCESS;
-	}
-}
-XK_EXPORT(ExReadWriteRefurbInfo);
-
-// ---- Rtl (src/rtl/strings.cpp, src/rtl/string_conversion.cpp) -------------------------
 
 EXPORTNUM(286) VOID XBOXAPI RtlFreeAnsiString
 (

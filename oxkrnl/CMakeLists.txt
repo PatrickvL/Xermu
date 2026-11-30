@@ -31,6 +31,7 @@ set(XK_SOURCES
     src/clock.cpp
     src/debug.cpp
     src/dispatch.cpp
+    src/ex.cpp
     src/ex_rwlock.cpp
     src/hal.cpp
     src/interrupt.cpp
@@ -43,7 +44,6 @@ set(XK_SOURCES
     src/io/hdd.cpp
     src/io/io.cpp
     src/io/iop.cpp
-    src/io/nbox_xermu_io.cpp
     src/io/nt_file.cpp
     src/io/raw.cpp
     src/io/start_packet.cpp
@@ -52,15 +52,16 @@ set(XK_SOURCES
     src/main.cpp
     src/misc.cpp
     src/mm.cpp
-    src/nbox_xermu.cpp
     src/nt.cpp
     src/ob/nt_objects.cpp
     src/ob/ob.cpp
     src/ob/obp.cpp
     src/ob.cpp
+    src/phy.cpp
     src/ps.cpp
     src/rt.cpp
     src/rtl.cpp
+    src/rtl_strings.cpp
     src/rtl_time.cpp
     src/seh.cpp
     src/selftest.cpp

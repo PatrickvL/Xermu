@@ -7,11 +7,11 @@
 // register model follows xemu / Xermu's IDE device.
 #pragma once
 
-#include "../nbox.hpp"
+#include "../ke.h"
 
 constexpr ULONG ATA_SECTOR_SIZE = 512;
 
 // Read/write `count` 512-byte sectors starting at absolute LBA `lba` to/from
-// `buffer`.  Return FALSE on a device error or timeout (e.g. no disk present).
+// `buffer`.  Return false on a device error or timeout (e.g. no disk present).
 bool AtaReadSectors(ULONG lba, ULONG count, void* buffer);
 bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer);

@@ -15,11 +15,6 @@
 
 extern "C" {
 
-BOOLEAN XBOXAPI KeInsertDeviceQueue(PKDEVICE_QUEUE DeviceQueue, PKDEVICE_QUEUE_ENTRY DeviceQueueEntry);
-BOOLEAN XBOXAPI KeInsertByKeyDeviceQueue(PKDEVICE_QUEUE DeviceQueue, PKDEVICE_QUEUE_ENTRY DeviceQueueEntry, ULONG SortKey);
-PKDEVICE_QUEUE_ENTRY XBOXAPI KeRemoveDeviceQueue(PKDEVICE_QUEUE DeviceQueue);
-PKDEVICE_QUEUE_ENTRY XBOXAPI KeRemoveByKeyDeviceQueue(PKDEVICE_QUEUE DeviceQueue, ULONG SortKey);
-
 static VOID IopStartIo(PDEVICE_OBJECT DeviceObject, PKDEVICE_QUEUE_ENTRY Entry)
 {
 	if (Entry) {

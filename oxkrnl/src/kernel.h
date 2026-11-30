@@ -10,6 +10,8 @@
 
 #include "exports.h"
 
+extern "C" ULONG XKCDECL DbgPrint(const char* format, ...);
+
 using namespace xboxkrnl::status;   // X_STATUS_*
 #define XK_NT_SUCCESS(s) ((LONG)(s) >= 0)
 

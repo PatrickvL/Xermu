@@ -5,7 +5,7 @@
 // and queues the timer DPC when a kernel timer is due.  The timer DPC (at
 // DISPATCH_LEVEL) signals the due timers, wakes their waiters and queues
 // their DPCs.  The performance counter is the ACPI PM timer.
-#include "nbox.hpp"   // RtlTimeToTimeFields
+#include "rtl.h"   // RtlTimeToTimeFields
 
 namespace {
 

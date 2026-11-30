@@ -2,6 +2,7 @@
 * SPDX-License-Identifier: GPL-2.0+
 *
 * ergo720                Copyright (c) 2023
+* PatrickvL              Copyright (c) 2026
 *
 * This program is free software; you can redistribute it
 * and/or modify it under the terms of the GNU General Public
@@ -959,3 +960,30 @@ PIRP IoAllocateIrpNoFail(CCHAR StackSize)
 		KeDelayExecutionThread(KernelMode, FALSE, &Timeout);
 	}
 }
+
+// IoDismountVolumeByName and IoMarkIrpMustComplete: from nboxkrnl (PatrickvL
+// fork, branch xermu @ 34e7e7b) src/io/io.cpp.
+extern "C" {
+
+EXPORTNUM(91) NTSTATUS XBOXAPI IoDismountVolumeByName
+(
+	PSTRING VolumeName
+)
+{
+	// Stub: the file systems keep no cached state to write back, and none
+	// implements DriverDismountVolume yet
+	return STATUS_SUCCESS;
+}
+XK_EXPORT(IoDismountVolumeByName);
+
+EXPORTNUM(359) BOOLEAN XBOXAPI IoMarkIrpMustComplete
+(
+	PIRP Irp
+)
+{
+	// Stub
+	return TRUE;
+}
+XK_EXPORT(IoMarkIrpMustComplete);
+
+}  // extern "C"

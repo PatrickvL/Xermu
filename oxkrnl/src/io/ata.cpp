@@ -30,10 +30,10 @@ constexpr USHORT REG_COMMAND   = ATA_IO_BASE + 7;   // write
 
 constexpr UCHAR CTL_NIEN = 0x02;   // device control: no INTRQ (this driver polls)
 
-constexpr UCHAR STATUS_ERR = 0x01;
-constexpr UCHAR STATUS_DRQ = 0x08;
-constexpr UCHAR STATUS_DF  = 0x20;
-constexpr UCHAR STATUS_BSY = 0x80;
+constexpr UCHAR X_STATUS_ERR = 0x01;
+constexpr UCHAR X_STATUS_DRQ = 0x08;
+constexpr UCHAR X_STATUS_DF  = 0x20;
+constexpr UCHAR X_STATUS_BSY = 0x80;
 
 constexpr UCHAR CMD_READ_SECTORS  = 0x20;
 constexpr UCHAR CMD_WRITE_SECTORS = 0x30;
@@ -42,7 +42,7 @@ constexpr UCHAR CMD_FLUSH_CACHE   = 0xE7;
 constexpr ULONG ATA_SPIN_LIMIT = 10'000'000;
 constexpr ULONG ATA_MAX_SECTORS = 256;   // per command (a sector count of 0)   // bound polling so a missing drive fails
 
-// Wait until BSY clears.  Returns FALSE on timeout (no drive).
+// Wait until BSY clears.  Returns false on timeout (no drive).
 bool WaitNotBusy()
 {
 	for (ULONG i = 0; i < ATA_SPIN_LIMIT; ++i) {
@@ -50,14 +50,14 @@ bool WaitNotBusy()
 		if (status == 0xFF) {
 			return false;   // floating bus: no device
 		}
-		if (!(status & STATUS_BSY)) {
+		if (!(status & X_STATUS_BSY)) {
 			return true;
 		}
 	}
 	return false;
 }
 
-// Wait until the drive asserts DRQ (data ready) with BSY clear.  Returns FALSE
+// Wait until the drive asserts DRQ (data ready) with BSY clear.  Returns false
 // on an error bit or timeout.
 bool WaitDataRequest()
 {
@@ -66,13 +66,13 @@ bool WaitDataRequest()
 		if (status == 0xFF) {
 			return false;
 		}
-		if (status & STATUS_BSY) {
+		if (status & X_STATUS_BSY) {
 			continue;
 		}
-		if (status & (STATUS_ERR | STATUS_DF)) {
+		if (status & (X_STATUS_ERR | X_STATUS_DF)) {
 			return false;
 		}
-		if (status & STATUS_DRQ) {
+		if (status & X_STATUS_DRQ) {
 			return true;
 		}
 	}
@@ -141,7 +141,7 @@ bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 			}
 		}
 		// The last sector written: wait for the drive to finish and check it.
-		if (!WaitNotBusy() || (inb(REG_STATUS) & (STATUS_ERR | STATUS_DF))) {
+		if (!WaitNotBusy() || (inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF))) {
 			return false;
 		}
 		lba += n;

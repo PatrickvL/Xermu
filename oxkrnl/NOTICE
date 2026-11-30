@@ -151,18 +151,21 @@ src/xc_rc4.cpp     <- src/xc/rc4.cpp: XcRC4Key, XcRC4Crypt and the stubs of
     Changes: XcHMAC stays oxkrnl's own (src/xc.cpp); XcDESKeyParity sets the
     odd parity bits (a stub there); XcModExp's stub zeroes ModulusLength
     32-bit digits instead of bytes; memset/memmove for RtlZero/MoveMemory.
-src/nbox_xermu.cpp <- src/phy/phy.cpp (PhyGetLinkState, PhyInitialize: stubs),
-                      src/ex/ex.cpp (ExReadWriteRefurbInfo: stub),
-                      src/rtl/strings.cpp (RtlFreeAnsiString),
-                      src/rtl/string_conversion.cpp (RtlUnicodeStringToAnsiString,
-                      RtlUpcaseUnicodeChar).
+src/phy.cpp        <- src/phy/phy.cpp: PhyGetLinkState, PhyInitialize (stubs).
     Changes: PhyInitialize returns STATUS_SUCCESS (an NTSTATUS, as the export
     table has it) instead of TRUE.
-src/io/nbox_xermu_io.cpp
-                   <- src/nt/file.cpp (NtFlushBuffersFile, NtQueryFullAttributesFile),
-                      src/io/io.cpp (IoDismountVolumeByName, IoMarkIrpMustComplete: stubs).
+src/ex.cpp         <- src/ex/ex.cpp: ExReadWriteRefurbInfo (stub).
+src/rtl_strings.cpp
+                   <- src/rtl/strings.cpp (RtlFreeAnsiString),
+                      src/rtl/string_conversion.cpp (RtlUnicodeStringToAnsiString,
+                      RtlUpcaseUnicodeChar).
+src/io/file.cpp    gains NtFlushBuffersFile and NtQueryFullAttributesFile from the
+                   branch's src/nt/file.cpp (the file itself is ported from
+                   nboxkrnl @ 9c81dbf, above).
     Changes: NtQueryFullAttributesFile opens a synchronous handle (the query
     needs one here).
+src/io/io.cpp      gains IoDismountVolumeByName and IoMarkIrpMustComplete (stubs)
+                   from the branch's src/io/io.cpp.
 
 Not taken from that branch, as oxkrnl's own versions are more complete:
 XcHMAC, the XboxHDKey/XboxLANKey/XePublicKeyData and HalDiskModelNumber/

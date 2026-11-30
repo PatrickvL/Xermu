@@ -55,6 +55,26 @@ constexpr uint32_t X_STATUS_NOT_SUPPORTED   = 0xC00000BBu;
 constexpr uint32_t X_STATUS_DIRECTORY_NOT_EMPTY = 0xC0000101u;
 constexpr uint32_t X_STATUS_NOT_A_DIRECTORY = 0xC0000103u;
 
+// Used by oxkrnl's I/O stack.
+constexpr uint32_t X_STATUS_MORE_PROCESSING_REQUIRED= 0xC0000016u;
+constexpr uint32_t X_STATUS_SHARING_VIOLATION  = 0xC0000043u;
+constexpr uint32_t X_STATUS_NO_SUCH_DEVICE     = 0xC000000Eu;
+constexpr uint32_t X_STATUS_UNRECOGNIZED_VOLUME= 0xC000014Fu;
+constexpr uint32_t X_STATUS_VOLUME_DISMOUNTED  = 0xC000026Eu;
+constexpr uint32_t X_STATUS_DELETE_PENDING     = 0xC0000056u;
+constexpr uint32_t X_STATUS_CANNOT_DELETE      = 0xC0000121u;
+constexpr uint32_t X_STATUS_FILE_CLOSED        = 0xC0000128u;
+constexpr uint32_t X_STATUS_IO_DEVICE_ERROR    = 0xC0000185u;
+constexpr uint32_t X_STATUS_NO_SUCH_FILE       = 0xC000000Fu;
+constexpr uint32_t X_STATUS_NOT_SAME_DEVICE    = 0xC00000D4u;
+constexpr uint32_t X_STATUS_VERIFY_REQUIRED    = 0x80000016u;
+constexpr uint32_t X_STATUS_NO_MEDIA_IN_DEVICE = 0xC0000013u;
+constexpr uint32_t X_STATUS_UNRECOGNIZED_MEDIA = 0xC0000014u;
+constexpr uint32_t X_STATUS_NONEXISTENT_SECTOR = 0xC0000015u;
+constexpr uint32_t X_STATUS_DISK_CORRUPT_ERROR = 0xC0000032u;
+constexpr uint32_t X_STATUS_DEVICE_DATA_ERROR  = 0xC000009Cu;
+constexpr uint32_t X_STATUS_DEVICE_NOT_READY   = 0xC00000A3u;
+
 constexpr bool success(uint32_t s) { return int32_t(s) >= 0; }
 } // namespace status
 

@@ -7,6 +7,7 @@
 // "[selftest] done: N passed, M failed" at the end.
 #include "ob.h"
 #include "ps.h"
+#include "rtl.h"
 
 extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(void*, BOOLEAN, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG*, ULONG, ULONG, ULONG, ULONG*, void*, void*, BOOLEAN,
@@ -486,7 +487,7 @@ void test_symbolic_links() {
 
 // ---- Rtl time and 64-bit division --------------------------------------------------
 
-// RtlTime* and TIME_FIELDS come from nbox.hpp.
+// RtlTime* and TIME_FIELDS come from rtl.h.
 
 __attribute__((noinline)) void test_rtl_time() {
     // 2000-01-01 00:00:00 is FILETIME 125911584000000000, a Saturday.

@@ -8,7 +8,7 @@
 // PACKET command as xemu's hw/ide models it and Cromwell drives it.
 #pragma once
 
-#include "../nbox.hpp"
+#include "../ke.h"
 
 constexpr ULONG ATAPI_SECTOR_SIZE = 2048;
 constexpr ULONG ATAPI_PACKET_SIZE = 12;
@@ -51,7 +51,7 @@ enum class AtapiDirection { None, In, Out };
 // sense data is fetched with REQUEST SENSE and returned in `Sense`, and the
 // result is the status it maps to.  `Transferred` (optional) receives the
 // bytes moved.  Serialised: one command at a time on the channel.
-NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, PVOID Buffer, ULONG Length,
+NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred, ATAPI_SENSE* Sense);
 
 // NTSTATUS for a sense key and code (as the original CD-ROM class driver maps them).
@@ -60,4 +60,4 @@ NTSTATUS AtapiSenseToStatus(const ATAPI_SENSE& Sense);
 // Convenience wrappers.
 NTSTATUS AtapiTestUnitReady();
 NTSTATUS AtapiReadCapacity(ULONG* SectorCount);   // number of 2048-byte sectors on the disc
-NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, PVOID Buffer);
+NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, void* Buffer);
