@@ -359,6 +359,34 @@ Timing note: Xermu's PIT counts at 1.125 MHz, the Xbox's 8254 clock
 kernel's 1125 counts make a 1 ms tick, and 10 ticks measure 33,750 ACPI
 PM timer ticks.
 
+## Phase 2 status (I/O)
+
+Items 8-10 are in for the hard disk:
+
+- **Io** (`io/io.cpp`, `io/iop.cpp`, `io/file.cpp`, ported from nboxkrnl;
+  `io/nt_file.cpp`, own): device and file objects, IRPs, IoCreateFile,
+  NtCreateFile/OpenFile/ReadFile/WriteFile/QueryInformationFile/
+  QueryVolumeInformationFile, and NtQueryDirectoryFile,
+  NtSetInformationFile (position on synchronous handles in the I/O
+  manager; rename opens its target directory with IO_OPEN_TARGET_DIRECTORY)
+  and NtDeleteFile.
+- **ATA** (`io/ata.cpp`): LBA28 PIO on the primary channel, polled, one
+  sector per command (Xermu's IDE model now does multi-sector, DMA and
+  IRQ 14, so this can move on).  `io/hdd.cpp`, `io/raw.cpp`: partitions and
+  raw volumes.
+- **FATX** (`io/fatx.cpp`, own): mount, open and create, read and write
+  (gaps zero-filled), FCBs shared by a file's handles with real share
+  checks, timestamps (RtlTimeFieldsToTime/RtlTimeToTimeFields ported to
+  `rtl_time.cpp`), directory enumeration one entry per request with
+  wildcards, set information (times, attributes, end of file, allocation),
+  overwrite/supersede, delete (disposition, FILE_DELETE_ON_CLOSE, on the
+  last handle) and rename/move.
+- Not yet: the DVD (ATAPI driver, XDVDFS, `\??\CdRom0:`), FATX cache,
+  deep cycle checks for directory moves, asynchronous I/O.
+
+`xkernel_selftest` has 42 checks; the FATX ones run against a 1 MiB FATX
+partition the boot test attaches to the primary master.
+
 ## Port plan (phase 2 on)
 
 Ordered by what XAPI's start-up and the XDK samples need.  Source of truth
