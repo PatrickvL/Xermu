@@ -473,6 +473,10 @@ open build/Xermu.app</pre></div>
       <p>Xermu opens on a title library and suggests folders to scan. Drop an <code>.xbe</code>,
          a title folder or an XISO on the window to start it. The last title is one key press
          away.</p>
+      <p>Xermu is also written to be used from a gamepad: hold <kbd>Back</kbd> + <kbd>Start</kbd>
+         for a second, or press <kbd>Guide</kbd>, for the menu. On a Steam Deck, add Xermu as a
+         non-Steam game; in Gaming Mode it is meant to start fullscreen with a larger interface
+         and its own file browser. Neither has been tried on real hardware yet.</p>
     </div>
     <dl class="keys">
       <div><dt><kbd>F1</kbd></dt><dd>library</dd></div>
@@ -494,6 +498,9 @@ open build/Xermu.app</pre></div>
     <p>Xermu runs real Xbox software in HLE mode. Many XDK samples render correctly.
        Commercial titles boot, load and render to varying degrees. There are no releases yet,
        and no compatibility list worth the name.</p>
+    <p>Titles are run and tested on Linux. The Windows, FreeBSD and macOS builds pass their
+       tests in CI; on macOS the packaged app starts, but no title has been run on a Mac yet.
+       Steam Deck support is written but not yet tried on a Deck.</p>
     <ul class="docs">
       <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md"><b>CPU core design</b><i>doc/DESIGN.md</i></a></li>
       <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md"><b>The Xbox machine</b><i>doc/XBOX_MACHINE.md</i></a></li>
