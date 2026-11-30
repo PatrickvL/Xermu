@@ -1299,6 +1299,35 @@ __attribute__((noinline)) void test_xermu_branch_exports() {
     check("NtFlushBuffersFile and NtQueryFullAttributesFile", ok);
 }
 
+// ---- Mm protection of contiguous memory (nboxkrnl upstream b624049) -----------------
+
+extern "C" ULONG XBOXAPI MmAllocateContiguousMemoryEx(ULONG, ULONG, ULONG, ULONG, ULONG);
+extern "C" VOID XBOXAPI MmFreeContiguousMemory(ULONG);
+extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG);
+extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG, ULONG, ULONG);
+
+__attribute__((noinline)) void test_contiguous_protect() {
+    constexpr ULONG RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
+    // The allocation's protection is what the query returns, page by page.
+    ULONG a = MmAllocateContiguousMemoryEx(3 * 4096, 0, 0xFFFFFFFF, 0, RW | WC);
+    bool ok = a && MmQueryAddressProtect(a) == (RW | WC) && MmQueryAddressProtect(a + 2 * 4096 + 5) == (RW | WC);
+    // MmSetAddressProtect changes the pages it covers; invalid protections
+    // and zero sizes change nothing.
+    MmSetAddressProtect(a + 4096, 4096, RO | NOCACHE);
+    ok = ok && MmQueryAddressProtect(a) == (RW | WC) && MmQueryAddressProtect(a + 4096) == (RO | NOCACHE) &&
+         MmQueryAddressProtect(a + 2 * 4096) == (RW | WC);
+    MmSetAddressProtect(a, 4096, RO | RW);
+    MmSetAddressProtect(a, 4096, RW | NOCACHE | WC);
+    MmSetAddressProtect(a, 0, RO);
+    ok = ok && MmQueryAddressProtect(a) == (RW | WC);
+    // Allocations with an invalid protection fail; freed pages forget theirs.
+    ok = ok && MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, 0x40 /* PAGE_EXECUTE_READWRITE */) == 0 &&
+         MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, RO | RW) == 0;
+    MmFreeContiguousMemory(a);
+    ok = ok && MmQueryAddressProtect(a + 4096) == RW;
+    check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);
+}
+
 namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
@@ -1328,6 +1357,7 @@ void XBOXAPI selftest_main(void*) {
     test_display_mode();
     test_gpu_instance_memory();
     test_xermu_branch_exports();
+    test_contiguous_protect();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

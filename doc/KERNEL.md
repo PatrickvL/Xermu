@@ -261,6 +261,18 @@ POST codes instead).
   only stubs what oxkrnl needs, oxkrnl has its own: NtSetSystemTime (the
   clock and the CMOS RTC), IoStartPacket/IoStartNextPacket(ByKey), and
   FATX's IRP_MJ_FLUSH_BUFFERS.
+- **Aligned with nboxkrnl upstream master b624049** (2026-11-30): its three
+  commits after 9c81dbf were checked against oxkrnl.  6c85da3
+  (MmFreeContiguousMemory) and 98b7adf (MmLockUnlockPhysicalPage, a
+  no-op in both; MmPersistContiguousMemory, a PTE mark nothing reads yet)
+  match what oxkrnl does.  b624049 (MmQueryAddressProtect,
+  MmSetAddressProtect) showed oxkrnl wrong for system memory: it now
+  validates a system protection as nboxkrnl does (read-only or read/write,
+  at most one of no-cache and write-combine), MmAllocateContiguousMemoryEx
+  refuses other protections, and the protection given at allocation or by
+  MmSetAddressProtect is what MmQueryAddressProtect returns for contiguous
+  memory.  It is recorded per page, not enforced: contiguous memory stays
+  a 4 MB-page read/write map (nboxkrnl writes it to 4 KB PTEs).
 - **Licence of new files:** GPL-2.0-or-later (decided), so nboxkrnl,
   Cxbx-Reloaded and other GPL-2.0-or-later projects can take code back.
   Xermu around the kernel stays GPL-3.0-or-later.

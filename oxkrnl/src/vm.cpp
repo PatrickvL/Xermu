@@ -190,16 +190,24 @@ extern "C" ULONG XBOXAPI MmQueryAllocationSize(ULONG base) {
 XK_EXPORT(MmQueryAllocationSize);
 
 extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG va) {
-    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return PAGE_READWRITE;
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_protect(va - XK_CONTIGUOUS_VA);
     if (va >= 0xFD000000u) return PAGE_READWRITE | 0x200;   // PAGE_NOCACHE
     Vad* v = find(va);
     return v && xk_user_page_present(va & ~(XK_PAGE_SIZE - 1)) ? v->protect : 0;
 }
 XK_EXPORT(MmQueryAddressProtect);
 
-// Protection is recorded; all pages stay read/write (no write protection yet).
-extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG, ULONG protect) {
-    if (Vad* v = find(base)) v->protect = protect;
+// MmSetAddressProtect is for system memory (contiguous memory, as
+// XPhysicalProtect and D3D use it): an invalid protection or a zero size
+// changes nothing, as in nboxkrnl (upstream b624049).  Protection is
+// recorded (see xk_set_contiguous_protect); pages stay read/write.  A user
+// address, which the original does not take, updates its VAD's record.
+extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG bytes, ULONG protect) {
+    if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size()) {
+        if (bytes && xk_valid_system_protect(protect)) xk_set_contiguous_protect(base - XK_CONTIGUOUS_VA, bytes, protect);
+    } else if (Vad* v = find(base)) {
+        v->protect = protect;
+    }
 }
 XK_EXPORT(MmSetAddressProtect);
 
@@ -214,7 +222,8 @@ extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG* base, ULONG* size, ULO
 XK_EXPORT(NtProtectVirtualMemory);
 
 // Contiguous memory that survives a quick reboot: nothing to do until
-// relaunching keeps memory.
+// relaunching keeps memory.  (nboxkrnl, upstream 98b7adf, marks the PTEs
+// persistent; nothing reads the mark there either yet.)
 extern "C" VOID XBOXAPI MmPersistContiguousMemory(ULONG, ULONG, BOOLEAN) {}
 XK_EXPORT(MmPersistContiguousMemory);
 

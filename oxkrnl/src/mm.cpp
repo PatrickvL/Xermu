@@ -22,6 +22,7 @@ ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
 ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
 USHORT g_run[MAX_PAGES];             // allocation length in pages, at its first page
+USHORT g_protect[MAX_PAGES];         // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
 ULONG g_page_dir_pa;
 
 bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
@@ -149,6 +150,7 @@ void xk_release_reserved_pages(ULONG pa, ULONG size) {
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size) / XK_PAGE_SIZE && p < g_pages; ++p) {
         set_used(p, false);
         g_run[p] = 0;
+        g_protect[p] = 0;
     }
     xk_restore_flags(flags);
 }
@@ -157,7 +159,10 @@ void xk_free_pages(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
     if (pfn >= g_pages) return;
     ULONG flags = xk_save_flags_cli();
-    for (ULONG i = 0; i < g_run[pfn]; ++i) set_used(pfn + i, false);
+    for (ULONG i = 0; i < g_run[pfn]; ++i) {
+        set_used(pfn + i, false);
+        g_protect[pfn + i] = 0;
+    }
     g_run[pfn] = 0;
     xk_restore_flags(flags);
 }
@@ -253,11 +258,41 @@ void xk_pool_free(void* p) {
 
 // ---- Exports ------------------------------------------------------------------
 
+// The protection of system memory (contiguous memory and the system PTE
+// ranges): PAGE_READONLY or PAGE_READWRITE, with at most one of
+// PAGE_NOCACHE and PAGE_WRITECOMBINE.  Anything else is refused, as by
+// nboxkrnl's MiConvertPageToSystemPtePermissions (upstream b624049).
+bool xk_valid_system_protect(ULONG protect) {
+    constexpr ULONG READONLY = 0x02, READWRITE = 0x04, NOCACHE = 0x200, WRITECOMBINE = 0x400;
+    if (protect & ~(NOCACHE | WRITECOMBINE | READWRITE | READONLY)) return false;
+    const ULONG access = protect & (READONLY | READWRITE), cache = protect & (NOCACHE | WRITECOMBINE);
+    return (access == READONLY || access == READWRITE) && cache != (NOCACHE | WRITECOMBINE);
+}
+
+// Contiguous memory is one 4 MB-page linear map of RAM, so the protection
+// is recorded per page for MmQueryAddressProtect, not put in the page
+// tables: the pages stay read/write and cached (caching means nothing to
+// an emulated GPU; no title is known to rely on read-only contiguous memory).
+void xk_set_contiguous_protect(ULONG pa, ULONG size, ULONG protect) {
+    const USHORT value = protect == 0x04 ? 0 : (USHORT)protect;
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
+        g_protect[p] = value;
+    xk_restore_flags(flags);
+}
+
+ULONG xk_contiguous_protect(ULONG pa) {
+    const ULONG pfn = pa / XK_PAGE_SIZE;
+    return pfn < g_pages && g_protect[pfn] ? g_protect[pfn] : 0x04;   // PAGE_READWRITE
+}
+
 extern "C" PVOID_32 XBOXAPI MmAllocateContiguousMemoryEx(ULONG bytes, ULONG lowest, ULONG highest, ULONG alignment,
-                                                          ULONG /*protect*/) {
+                                                          ULONG protect) {
+    if (!bytes || !xk_valid_system_protect(protect)) return 0;
     ULONG pages = (bytes + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
     ULONG align = alignment > XK_PAGE_SIZE ? alignment / XK_PAGE_SIZE : 1;
     ULONG pa = xk_alloc_pages(pages, lowest, highest, align);
+    if (pa) xk_set_contiguous_protect(pa, pages * XK_PAGE_SIZE, protect);
     return pa ? (PVOID_32)xk_pa_to_va(pa) : 0;
 }
 XK_EXPORT(MmAllocateContiguousMemoryEx);
