@@ -419,13 +419,14 @@ cpu.run();</pre></div>
 <section class="wrap sec" id="build">
   <p class="eyebrow">Build and run</p>
   <h2>CMake, a C++20 compiler, a Vulkan 1.2 GPU.</h2>
-  <p class="sub">x86-64 Linux or Windows. Dependencies are fetched by CMake. ROMs, kernels,
+  <p class="sub">x86-64 Linux, FreeBSD or Windows. Dependencies are fetched by CMake. ROMs, kernels,
      keys and games are not included and must come from your own console.</p>
 
   <div class="demo" data-tabs>
     <div class="tabs" role="tablist" aria-label="Platform">
       <button role="tab" aria-selected="true"  aria-controls="b-linux" id="bb-linux">Linux</button>
       <button role="tab" aria-selected="false" aria-controls="b-win"   id="bb-win" tabindex="-1">Windows</button>
+      <button role="tab" aria-selected="false" aria-controls="b-bsd"   id="bb-bsd" tabindex="-1">FreeBSD</button>
     </div>
     <div class="pane" role="tabpanel" id="b-linux" aria-labelledby="bb-linux">
       <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/PatrickvL/Xermu
@@ -440,6 +441,16 @@ cd Xermu
 cmake -B build -A x64
 cmake --build build --config Release
 build\Release\xermu.exe</pre></div>
+    </div>
+    <div class="pane" role="tabpanel" id="b-bsd" aria-labelledby="bb-bsd" hidden>
+      <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>pkg install cmake ninja pkgconf git nasm llvm19 vulkan-loader \
+    libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver \
+    libxkbcommon wayland wayland-protocols evdev-proto
+git clone https://github.com/PatrickvL/Xermu
+cd Xermu
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+./build/xermu</pre></div>
     </div>
   </div>
 
