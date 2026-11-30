@@ -32,7 +32,7 @@ layout(location = 2) out vec4 v_tex0;
 layout(location = 3) out vec4 v_tex1;
 layout(location = 4) out vec4 v_tex2;
 layout(location = 5) out vec4 v_tex3;
-layout(location = 6) out vec4 v_fog;
+layout(location = 6) out vec4 v_fog;   // see fog_output()
 layout(location = 7) flat out uint v_draw_idx;
 layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
@@ -349,30 +349,49 @@ const uint NV097_SET_FOG_PARAMS   = 0x09C0;
 const uint NV097_SET_FOG_PLANE    = 0x09D0;
 
 float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) {
+    // The eye space position after its w divide: the distance does not
+    // change with the eye w (fog_eye_space_w_tests).
     vec4 ep = eye_position(position);
+    vec3 e = ep.xyz / ep.w;
+    vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
     switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
-    case 0u: return specular.a;
-    case 1u: return length(ep.xyz);
-    case 2u: return dot(pg_vec4(NV097_SET_FOG_PLANE), ep);
-    case 3u: return abs(dot(pg_vec4(NV097_SET_FOG_PLANE), ep));
+    case 0u: return clamp(specular.a, 0.0, 1.0);
+    case 1u: return length(e);
+    case 2u: return dot(plane.xyz, e) + plane.w;
+    case 3u: return abs(dot(plane.xyz, e) + plane.w);
     default: return fog_coord.x;
     }
 }
 
-float fog_factor(float d) {
-    float bias = pg_float(NV097_SET_FOG_PARAMS), scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
+// Inf / NaN tests on the bits: they hold whatever float optimisations the
+// driver applies (a compiler may assume there are no NaNs in isnan()).
+bool bits_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }
+bool bits_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
+
+// The fog output: x = t, the fog distance · scale (an NV2A multiply: 0 if
+// either is 0), interpolated for fog_curve() per pixel; y = the weight of
+// z, the constant an infinite t or a NaN factor gives (per mode, as xemu),
+// or 1 without fog.  The [0, 1] clamp is per pixel too (q8() of the FOG
+// register), so a large triangle keeps its gradient.
+vec4 fog_output(float d) {
+    if (vs_read(NV097_SET_FOG_ENABLE) == 0u) return vec4(0.0, 1.0, 1.0, 0.0);
     uint mode = vs_read(NV097_SET_FOG_MODE);
-    if (mode >= 0x802u) d = abs(d);             // *_ABS
-    float f;
-    switch (mode) {
-    case 0x0800u: case 0x0802u:                 // EXP
-        f = bias + exp2(d * scale * 16.0) - 1.5; break;
-    case 0x0801u: case 0x0803u:                 // EXP2
-        f = bias + exp2(-d * d * scale * scale * 32.0) - 1.5; break;
-    default:                                    // LINEAR (0x2601), LINEAR_ABS (0x804)
-        f = bias + d * scale - 1.0; break;
-    }
-    return clamp(f, 0.0, 1.0);
+    float special = mode == 0x0801u || mode == 0x0802u || mode == 0x0803u ? 0.0 : 1.0;
+    float scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
+    float t = d == 0.0 || scale == 0.0 ? 0.0 : d * scale;
+    if (bits_isinf(t) || bits_isnan(t) || bits_isnan(fog_curve(t))) return vec4(0.0, 1.0, special, 0.0);
+    // (Clamped well inside the float range, where every curve has
+    // saturated, so that interpolation cannot overflow.)
+    return vec4(clamp(t, -1e18, 1e18), 0.0, special, 0.0);
+}
+
+// w is clamped away from 0 and infinity, keeping its sign, to
+// ±[2^-64, 2^64] (xemu f54b207812; -0 counts as negative).  NaN: 1.
+float clamp_away_zero_inf(float t) {
+    if (bits_isnan(t)) return 1.0;
+    uint b = floatBitsToUint(t);
+    return (b >> 31) == 0u ? clamp(t, uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u))
+                           : clamp(t, uintBitsToFloat(0xDF800000u), uintBitsToFloat(0x9F800000u));
 }
 
 // ===================== Vertex program interpreter ==========================
@@ -443,8 +462,8 @@ vec4 transform_vertex(uint draw, uint s) {
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
             h[j] = dot(src, row);
         }
-        float w = (h.w == 0.0 || isinf(h.w)) ? 1.0 : h.w;
-        screen = vec4(h.xyz / w, h.w);
+        float w = clamp_away_zero_inf(h.w);
+        screen = vec4(h.xyz / w, w);
         if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
             // Front, and with two-sided lighting back colours (one call
             // site: the lighting is large).
@@ -549,8 +568,7 @@ void main() {
     // Screen space → clip space of the render target (surface pixel x maps
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
-    float w = screen.w;
-    if (w == 0.0 || isinf(w) || isnan(w)) w = 1.0;
+    float w = clamp_away_zero_inf(screen.w);
     // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1] (geometry
     // outside it is clipped, as the NV2A does); the fragment shader turns
     // it back into zeta units.
@@ -568,8 +586,7 @@ void main() {
     v_color1 = clamp(o_regs[4], 0.0, 1.0);
     v_bcolor0 = clamp(o_regs[7], 0.0, 1.0);
     v_bcolor1 = clamp(o_regs[8], 0.0, 1.0);
-    // Fog factor (the combiners' FOG register alpha); 1 without fog.
-    v_fog    = vec4(vs_read(NV097_SET_FOG_ENABLE) != 0u ? fog_factor(o_regs[5].x) : 1.0);
+    v_fog    = fog_output(o_regs[5].x);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
     v_tex2   = o_regs[11];

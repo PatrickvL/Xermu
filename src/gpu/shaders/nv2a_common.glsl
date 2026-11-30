@@ -204,6 +204,26 @@ uint vs_read(uint method) {
     uint i = vstate_index(method);
     return i != 0xFFFFFFFFu ? gpu.data[g_vstate_regs + i] : pg_read(method);
 }
+
+// Fog: the factor of t = fog distance · SET_FOG_PARAMS scale, with the
+// SET_FOG_PARAMS bias b, per SET_FOG_MODE.  Fitted to the golden images of
+// fog_param_tests and fog_exceptional_value_tests (xemu adds the bias
+// outside the exponential and takes abs of the factor):
+//   LINEAR     b + t − 1           LINEAR_ABS  b + |d|·scale − 1
+//   EXP        2^(16 (t + b − 1.5))   EXP_ABS  2^(−16 |t + b − 1.5|)
+//   EXP2 / EXP2_ABS  2^(−32 (t + b − 1.5)²)
+// Evaluated per pixel on the interpolated t (the exponential modes differ
+// from interpolating the factor; fog_tests' Fog vsh pages).
+float fog_curve(float t) {
+    float bias = uintBitsToFloat(vs_read(0x09C0u)), scale = uintBitsToFloat(vs_read(0x09C4u));
+    uint mode = vs_read(0x029Cu);
+    float x = t + bias - 1.5;
+    if (mode == 0x0800u) return exp2(16.0 * x);                        // EXP
+    if (mode == 0x0802u) return exp2(-16.0 * abs(x));                  // EXP_ABS
+    if (mode == 0x0801u || mode == 0x0803u) return exp2(-32.0 * x * x); // EXP2(_ABS)
+    if (mode == 0x0804u) t = scale < 0.0 ? -abs(t) : abs(t);            // LINEAR_ABS
+    return bias + t - 1.0;                                              // LINEAR 0x2601
+}
 #endif
 
 // ===================== RAM access ==========================================
