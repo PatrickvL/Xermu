@@ -1,102 +1,124 @@
 #!/usr/bin/env python3
-"""Build a minimal XDVDFS image (XISO) from a flat list of files.
+"""Build a minimal XDVDFS image (XISO) from files and directories.
 
 Used to test oxkrnl's DVD path, e.g. boot an XBE from a disc image:
   tools/mkxiso.py cd.iso default.xbe=path/to/default.xbe
   build/test_xkernel_boot --dvd cd.iso
+or a title with its media:
+  tools/mkxiso.py cd.iso default.xbe=Textures/Textures.xbe media=Textures/media
 
 usage: mkxiso.py out.iso name=path [name=path ...]
-All files go in the root directory, as a balanced binary tree sorted by
-upper-cased name.  Sectors: volume descriptor at 32, root directory at 33,
-file data from 34 on.
+A path that is a directory becomes a directory of that name with its whole
+tree.  Each directory is a balanced binary tree sorted by upper-cased name,
+its entries in breadth-first order (the tree's root at offset 0), none
+crossing a sector.  Sectors: volume descriptor at 32, the root directory at
+33, the other directories after it, then the file data.
 """
-import struct, sys
+import os, struct, sys
 
 SECTOR = 2048
+ATTR_DIRECTORY, ATTR_NORMAL = 0x10, 0x20
 
-def main():
-    out = sys.argv[1]
-    files = []
-    for arg in sys.argv[2:]:
-        name, path = arg.split('=', 1)
-        with open(path, 'rb') as f:
-            files.append((name, f.read()))
-    files.sort(key=lambda t: t[0].upper())
 
-    # Root directory entries laid out in sorted order; tree = balanced BST by index.
-    def entry_size(name):
-        return (14 + len(name) + 3) & ~3
-    offsets, off = [], 0
-    for name, _ in files:
-        if (off % SECTOR) + entry_size(name) > SECTOR:
-            off = (off // SECTOR + 1) * SECTOR
-        offsets.append(off)
-        off += entry_size(name)
-    root_size = ((off + SECTOR - 1) // SECTOR) * SECTOR
-    root_sectors = root_size // SECTOR
+class Node:
+    def __init__(self, name, data=None, children=None):
+        self.name, self.data, self.children = name, data, children
+        self.sector, self.size = 0, 0          # where the data or the table is
+        self.offsets = {}                      # directory: child index -> byte offset in the table
 
-    # Tree: pick the middle of each range as the node; the root must sit at offset 0,
-    # so reorder: the entry at offset 0 must be the tree root.  Simplest: emit entries
-    # in BFS order of the balanced tree instead of sorted order.
-    order = []
-    def build(lo, hi, depth, acc):
+
+def load(name, path):
+    if os.path.isdir(path):
+        kids = [load(n, os.path.join(path, n)) for n in os.listdir(path)]
+        return Node(name, children=kids)
+    with open(path, 'rb') as f:
+        return Node(name, data=f.read())
+
+
+def entry_size(name):
+    return (14 + len(name.encode()) + 3) & ~3
+
+
+def layout_table(d):
+    """Sort the children, place them in breadth-first order of a balanced tree."""
+    d.children.sort(key=lambda n: n.name.upper())
+    acc = []
+    def build(lo, hi, depth):
         if lo > hi:
             return
         mid = (lo + hi) // 2
         acc.append((depth, mid))
-        build(lo, mid - 1, depth + 1, acc)
-        build(mid + 1, hi, depth + 1, acc)
-    acc = []
-    build(0, len(files) - 1, 0, acc)
+        build(lo, mid - 1, depth + 1)
+        build(mid + 1, hi, depth + 1)
+    build(0, len(d.children) - 1, 0)
     acc.sort(key=lambda t: t[0])
-    order = [i for _, i in acc]   # BFS-ish: root first
-    offsets, off = {}, 0
-    for i in order:
-        name = files[i][0]
-        if (off % SECTOR) + entry_size(name) > SECTOR:
+    off = 0
+    for _, i in acc:
+        es = entry_size(d.children[i].name)
+        if (off % SECTOR) + es > SECTOR:
             off = (off // SECTOR + 1) * SECTOR
-        offsets[i] = off
-        off += entry_size(name)
-    root_size = ((off + SECTOR - 1) // SECTOR) * SECTOR
-    root_sectors = root_size // SECTOR
+        d.offsets[i] = off
+        off += es
+    d.size = max(1, (off + SECTOR - 1) // SECTOR) * SECTOR
 
-    data_sector = 33 + root_sectors
-    sectors = {}
-    for i, (name, data) in enumerate(files):
-        sectors[i] = data_sector
-        data_sector += (len(data) + SECTOR - 1) // SECTOR or 1
-    total = data_sector
+
+def sectors_of(n):
+    return (n.size + SECTOR - 1) // SECTOR
+
+
+def main():
+    out = sys.argv[1]
+    root = Node('', children=[load(*arg.split('=', 1)) for arg in sys.argv[2:]])
+
+    # Directories first (breadth-first from the root at 33), then the files.
+    dirs, files, queue = [], [], [root]
+    while queue:
+        d = queue.pop(0)
+        layout_table(d)
+        dirs.append(d)
+        for c in d.children:
+            (queue if c.children is not None else files).append(c)
+    next_sector = 33
+    for d in dirs:
+        d.sector = next_sector
+        next_sector += sectors_of(d)
+    for f in files:
+        f.size = len(f.data)
+        f.sector = next_sector
+        next_sector += max(1, sectors_of(f))
+    total = next_sector
 
     img = bytearray(total * SECTOR)
     magic = b'MICROSOFT*XBOX*MEDIA'
     vd = 32 * SECTOR
     img[vd:vd + 20] = magic
-    struct.pack_into('<IIQ', img, vd + 20, 33, root_size, 0x01C0FFEE2A3B4C5D)
+    struct.pack_into('<IIQ', img, vd + 20, root.sector, root.size, 0x01C0FFEE2A3B4C5D)
     img[vd + 0x7EC:vd + 0x7EC + 20] = magic
 
-    root = 33 * SECTOR
-    img[root:root + root_size] = b'\xff' * root_size
-    def child(lo, hi):
-        if lo > hi:
-            return 0
-        return offsets[(lo + hi) // 2] // 4
-    def emit(lo, hi):
-        if lo > hi:
-            return
-        mid = (lo + hi) // 2
-        name, data = files[mid]
-        o = root + offsets[mid]
-        nb = name.encode()
-        struct.pack_into('<HHIIBB', img, o, child(lo, mid - 1), child(mid + 1, hi), sectors[mid], len(data), 0x20, len(nb))
-        img[o + 14:o + 14 + len(nb)] = nb
-        emit(lo, mid - 1)
-        emit(mid + 1, hi)
-    emit(0, len(files) - 1)
-    for i, (name, data) in enumerate(files):
-        s = sectors[i] * SECTOR
-        img[s:s + len(data)] = data
-    with open(out, 'wb') as f:
-        f.write(img)
-    print(f'{out}: {total} sectors, {len(files)} files')
+    for d in dirs:
+        base = d.sector * SECTOR
+        img[base:base + d.size] = b'\xff' * d.size
+        def child(lo, hi):
+            return 0 if lo > hi else d.offsets[(lo + hi) // 2] // 4
+        def emit(lo, hi):
+            if lo > hi:
+                return
+            mid = (lo + hi) // 2
+            c = d.children[mid]
+            nb = c.name.encode()
+            attr = ATTR_DIRECTORY if c.children is not None else ATTR_NORMAL
+            o = base + d.offsets[mid]
+            struct.pack_into('<HHIIBB', img, o, child(lo, mid - 1), child(mid + 1, hi), c.sector, c.size, attr, len(nb))
+            img[o + 14:o + 14 + len(nb)] = nb
+            emit(lo, mid - 1)
+            emit(mid + 1, hi)
+        emit(0, len(d.children) - 1)
+    for f in files:
+        s = f.sector * SECTOR
+        img[s:s + len(f.data)] = f.data
+    with open(out, 'wb') as fp:
+        fp.write(img)
+    print(f'{out}: {total} sectors, {len(files)} files, {len(dirs) - 1} directories')
+
 
 main()
