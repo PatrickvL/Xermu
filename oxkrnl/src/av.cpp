@@ -11,7 +11,8 @@
 //    1080i, widescreen, 60 Hz).  1920 wide is 1080i, 1280 wide 720p;
 //    narrower is 480p on an HDTV pack with AV_FLAGS_HDTV_480p and on VGA,
 //    else 576i for PAL-B/G/I at 50 Hz and 480i otherwise.  The height is
-//    the standard one for the width (480 for every SD mode).
+//    the standard one for the width (480 for SD), or 576 when the Mode
+//    names a 576-line PAL-I mode.
 //  - The raster: the standard timing of the mode (BT.601 / SMPTE 296M /
 //    274M), with a narrower or shorter frame buffer centred in it.  SD
 //    modes feed the encoder progressive frames at the field rate (its
@@ -28,8 +29,7 @@
 //    Xcalibur is detected but not programmed.
 //
 // Not done: the NV2A's interlaced scan-out for 1080i (the raster is
-// programmed per frame), the encoders' widescreen signalling, and a PAL
-// frame buffer of 576 lines (the height follows the width).
+// programmed per frame) and the encoders' widescreen signalling.
 #include "av.h"
 
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
@@ -77,7 +77,7 @@ const AvRaster& standard_raster(AvKind kind) {
     return r[(int)kind];
 }
 
-AvMode build_mode(ULONG width) {
+AvMode build_mode(ULONG width, ULONG av_mode) {
     const ULONG caps = AvpQueryAvCapabilities();
     const ULONG pack = caps & AV_PACK_MASK, standard = caps & AV_STANDARD_MASK;
     AvMode m;
@@ -96,7 +96,19 @@ AvMode build_mode(ULONG width) {
 
     // The frame buffer centred in the raster.
     m.r = standard_raster(m.kind);
-    const ULONG height = width >= 1920 ? 1080 : width >= 1280 ? 720 : 480;
+    ULONG height = width >= 1920 ? 1080 : width >= 1280 ? 720 : 480;
+    // A PAL-I frame buffer of 576 lines: AvSetDisplayMode has no height, but
+    // the Mode value D3D passes names it.  Its low byte indexes the TV mode,
+    // and these six index values are the 576-line PAL-I modes (640 and 720
+    // wide, to composite/S-video/SCART or component, and 640x576 with the
+    // full-frame pixel aspect), plain facts of the interface as Cxbx-Reloaded
+    // lists the Mode values.  Nothing of the mode tables behind them is used.
+    switch (av_mode & 0xFF) {
+    case 0x09: case 0x0A: case 0x16: case 0x17: case 0x1C: case 0x1D:
+        if (m.kind == AvKind::I576) height = 576;
+        break;
+    default: break;
+    }
     auto fit = [](ULONG& active, ULONG& front, ULONG& back, ULONG size) {
         if (size < active) {
             const ULONG extra = active - size;
@@ -203,11 +215,11 @@ void set_timing(Nv& nv, const AvRaster& r, ULONG pitch, UCHAR depth) {
 struct ModeKey {
     AvKind kind;
     AvTv tv;
-    ULONG pack, width, pitch;
+    ULONG pack, width, height, pitch;
     UCHAR depth;
     AvEncoder encoder;
     bool operator==(const ModeKey& o) const {
-        return kind == o.kind && tv == o.tv && pack == o.pack && width == o.width && pitch == o.pitch &&
+        return kind == o.kind && tv == o.tv && pack == o.pack && width == o.width && height == o.height && pitch == o.pitch &&
                depth == o.depth && encoder == o.encoder;
     }
 };
@@ -241,8 +253,8 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
         }
         nv.r32(NV_PRAMDAC_GENERAL_CONTROL) = control;
         nv.cr(0x1F, 0x57);                            // unlock the extended CRTC registers
-        const AvMode m = build_mode(pitch / bytes);
-        const ModeKey key{m.kind, m.tv, m.pack, m.r.hactive, pitch, depth, g_encoder};
+        const AvMode m = build_mode(pitch / bytes, mode);
+        const ModeKey key{m.kind, m.tv, m.pack, m.r.hactive, m.r.vactive, pitch, depth, g_encoder};
         if (!g_mode_set || !(key == g_mode)) {
             set_timing(nv, m.r, pitch, depth);
             xk_av_encoder_set_mode(g_encoder, m);
