@@ -796,19 +796,21 @@ void Executor::handle_privileged() {
         bool df = (ctx.eflags & 0x400) != 0; // direction flag
         int step = df ? -(int)sz : (int)sz;
 
+        // A page fault restarts the instruction with the elements done so
+        // far counted off ECX, so translate before reading the port.
         for (uint32_t i = 0; i < count; ++i) {
-            uint32_t val = io_read(port, sz);
             uint32_t ea = ctx.gp[GP_EDI];
             uint32_t pa = ea;
             if (paging_enabled()) {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
             }
+            uint32_t val = io_read(port, sz);
             if (pa < ram_size) memcpy(ram + pa, &val, sz);
             else if (ctx.mmio) ctx.mmio->write(pa, val, sz);
             ctx.gp[GP_EDI] += step;
+            if (has_rep) --ctx.gp[GP_ECX];
         }
-        if (has_rep) ctx.gp[GP_ECX] = 0;
         ctx.eip += insn.length;
         return;
     }
@@ -837,8 +839,8 @@ void Executor::handle_privileged() {
             else if (ctx.mmio) val = ctx.mmio->read(pa, sz);
             io_write(port, val, sz);
             ctx.gp[GP_ESI] += step;
+            if (has_rep) --ctx.gp[GP_ECX];
         }
-        if (has_rep) ctx.gp[GP_ECX] = 0;
         ctx.eip += insn.length;
         return;
     }
