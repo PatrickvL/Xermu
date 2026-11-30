@@ -21,15 +21,48 @@
 // its shader reads it) agrees with the PRAMIN window's, over the whole MB:
 // a title that runs here on the CPU pusher can otherwise stall on the GPU
 // pusher, whose RAMHT and DMA objects would not be where D3D wrote them.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
-// console's).
+// console's).  --press S:B[:N] holds controller 1's button B from million
+// instruction S for N million (default 10), as xermu_capture's --press
+// with its default step size: a b x y black white lt rt up down left right
+// start back lthumb rthumb; repeatable.
 
 #include "xbox/xkernel_boot.hpp"
 #include "../../oxkrnl/include/xboxkrnl/xbe.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
+
+namespace {
+
+struct Press { uint64_t from, to; int analog; uint16_t buttons; };
+
+// "S:B[:N]" (S and N in millions of instructions).
+bool parse_press(const std::string& v, Press& p) {
+    static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
+        {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
+        {"lt", 6, 0}, {"rt", 7, 0},
+        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
+        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
+        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
+        {"lthumb", -1, xbox::XPAD_LEFT_THUMB}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB},
+    };
+    const size_t c1 = v.find(':');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = v.find(':', c1 + 1);
+    const std::string name = v.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+    const uint64_t step = strtoull(v.substr(0, c1).c_str(), nullptr, 10);
+    const uint64_t len = c2 == std::string::npos ? 10u : strtoull(v.substr(c2 + 1).c_str(), nullptr, 10);
+    p.from = step * 1'000'000;
+    p.to = (step + len) * 1'000'000;
+    for (const auto& b : kButtons)
+        if (name == b.name) { p.analog = b.analog; p.buttons = b.buttons; return true; }
+    return false;
+}
+
+}  // namespace
 
 #ifndef XERMU_KERNEL_IMAGE
 #define XERMU_KERNEL_IMAGE ""
@@ -196,6 +229,7 @@ int main(int argc, char** argv) {
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0;
     xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
+    std::vector<Press> presses;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
@@ -205,6 +239,11 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
+            Press p{};
+            if (!parse_press(argv[++i], p)) { fprintf(stderr, "bad --press %s\n", argv[i]); return 2; }
+            presses.push_back(p);
+        }
         else if (!strcmp(argv[i], "--encoder") && i + 1 < argc) {
             const char* e = argv[++i];
             if (!strcmp(e, "focus")) encoder = xbox::VideoEncoder::Focus;
@@ -213,7 +252,7 @@ int main(int argc, char** argv) {
         }
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
-                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]\n",
+                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]...\n",
                     argv[0]);
             return 2;
         }
@@ -284,6 +323,16 @@ int main(int argc, char** argv) {
     uint32_t frames = 0;
     const bool progress = getenv("XERMU_XKERNEL_PROGRESS") != nullptr;   // a line every 10M steps
     while (done < steps) {
+        if (!presses.empty()) {   // controller 1 as the script says
+            xbox::XboxPadInput& pad = sys.hw->pads[0];
+            pad.buttons = 0;
+            std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
+            for (const auto& p : presses) {
+                if (done < p.from || done >= p.to) continue;
+                if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
+                else pad.buttons |= p.buttons;
+            }
+        }
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
@@ -291,8 +340,9 @@ int main(int argc, char** argv) {
         if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
         frames = sys.hw->nv2a.diag_scanouts;
         if (progress && done % 10'000'000 == 0)
-            printf("[test] %llu M steps: %u frames, device time %llu, EIP %08X\n", (unsigned long long)(done / 1'000'000),
-                   frames, (unsigned long long)sys.hw->device_time, sys.exec->ctx.eip);
+            printf("[test] %llu M steps: %u frames, %u overlay frames, device time %llu, EIP %08X\n",
+                   (unsigned long long)(done / 1'000'000), frames, sys.hw->nv2a.diag_overlay_frames,
+                   (unsigned long long)sys.hw->device_time, sys.exec->ctx.eip);
         if (expect_frames && frames >= expect_frames) break;
     }
     uint32_t pramin_mismatch = 0, pramin_first = 0;

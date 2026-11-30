@@ -418,6 +418,7 @@ struct Nv2aState {
     uint32_t diag_jumps    = 0;
     uint32_t diag_calls    = 0;
     uint32_t diag_scanouts = 0;   // PCRTC_START writes: presented frames (and mode sets)
+    uint32_t diag_overlay_frames = 0;   // PVIDEO_BUFFER writes that start a buffer: video frames
 
     // The DMA pusher's GET position (tick_fifo's, or the GPU parser's).
     uint32_t fifo_get      = 0;
@@ -1325,6 +1326,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // poll it after stopping, Gauntlet Dark Legacy among them).
         if (r == pvideo::STOP) { if (val & 1) nv->pvideo_regs[pvideo::BUFFER / 4] = 0; return; }
         if (r / 4 < Nv2aState::PVIDEO_COUNT) nv->pvideo_regs[r / 4] = val;
+        if (r == pvideo::BUFFER && val) ++nv->diag_overlay_frames;
         if (r == pvideo::INTR_EN) nv->update_irq();
         return;
     }
