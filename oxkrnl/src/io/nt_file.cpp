@@ -116,8 +116,7 @@ NTSTATUS XBOXAPI NtQueryDirectoryFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -131,9 +130,7 @@ NTSTATUS XBOXAPI NtQueryDirectoryFile
 	Irp->Overlay.AsynchronousParameters.UserApcContext = ApcContext;
 	Irp->UserBuffer = FileInformation;
 	Irp->UserEvent = UserEvent;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= IRP_DEFER_IO_COMPLETION;
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
@@ -202,8 +199,7 @@ NTSTATUS XBOXAPI NtSetInformationFile
 		}
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	// A rename with a path: open the directory that is to hold the new name
@@ -250,9 +246,7 @@ NTSTATUS XBOXAPI NtSetInformationFile
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
 	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
 	Irp->UserBuffer = FileInformation;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= IRP_DEFER_IO_COMPLETION;
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);

@@ -671,6 +671,73 @@ __attribute__((noinline)) void test_fatx() {
     check("FATX: create, write and read back a file", wok);
 }
 
+// Asynchronous I/O (a handle opened without FILE_SYNCHRONOUS_IO_*): the
+// handle signals when a read without an event completes; an APC routine runs
+// as a user APC when the thread waits alertably, with its context, the I/O
+// status block; NtUserIoApcDispatcher calls ReadFileEx's completion routine.
+extern "C" VOID XBOXAPI NtUserIoApcDispatcher(void*, SELFTEST_IOSB*, ULONG);
+namespace {
+volatile LONG g_io_apc_runs;
+void* volatile g_io_apc_context;
+SELFTEST_IOSB* volatile g_io_apc_iosb;
+void XBOXAPI io_apc(void* context, void* iosb, void*) {
+    ++g_io_apc_runs;
+    g_io_apc_context = context;
+    g_io_apc_iosb = static_cast<SELFTEST_IOSB*>(iosb);
+}
+volatile ULONG g_completion_error = ~0u, g_completion_bytes;
+void* volatile g_completion_overlapped;
+void XBOXAPI io_completion(ULONG error, ULONG bytes, void* overlapped) {
+    g_completion_error = error;
+    g_completion_bytes = bytes;
+    g_completion_overlapped = overlapped;
+}
+}  // namespace
+
+__attribute__((noinline)) void test_async_io() {
+    StPath p("test.txt");
+    SELFTEST_IOSB o = {};
+    HANDLE fh = nullptr;
+    NTSTATUS s = NtOpenFile(&fh, ST_GENERIC_READ | ST_SYNCHRONIZE, &p.attr, &o, ST_FILE_SHARE_READ,
+                            ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && fh;
+    char data[16] = {};
+    LARGE_INTEGER off; off.QuadPart = 7;
+    SELFTEST_IOSB r = {(NTSTATUS)0x103, 0};
+    LARGE_INTEGER zero; zero.QuadPart = 0;
+    if (ok) {
+        s = NtReadFile(fh, nullptr, nullptr, nullptr, &r, data, 6, &off);
+        ok = NT_SUCCESS(s) && r.Status == 0 && r.Information == 6 && data[0] == 'F' && data[4] == '!' &&
+             NtWaitForSingleObject(fh, 0, &zero) == X_STATUS_SUCCESS;
+        // No byte offset: an asynchronous handle has no position of its own.
+        ok = ok && NtReadFile(fh, nullptr, nullptr, nullptr, &r, data, 6, nullptr) == STATUS_INVALID_PARAMETER;
+    }
+    check("async I/O: a read completes, the file handle signals", ok);
+
+    bool apc_ok = false, ex_ok = false;
+    if (fh) {
+        g_io_apc_runs = 0;
+        SELFTEST_IOSB a = {};
+        off.QuadPart = 0;
+        s = NtReadFile(fh, nullptr, reinterpret_cast<void*>(io_apc), (void*)0x1234, &a, data, 5, &off);
+        const bool before = g_io_apc_runs == 0;   // not until the thread waits alertably
+        LARGE_INTEGER t = ms(50);
+        NTSTATUS w = KeDelayExecutionThread(1 /* UserMode */, 1 /* alertable */, &t);
+        apc_ok = NT_SUCCESS(s) && before && w == X_STATUS_USER_APC && g_io_apc_runs == 1 &&
+                 g_io_apc_context == (void*)0x1234 && g_io_apc_iosb == &a && a.Information == 5;
+
+        SELFTEST_IOSB e = {};
+        s = NtReadFile(fh, nullptr, reinterpret_cast<void*>(NtUserIoApcDispatcher),
+                       reinterpret_cast<void*>(io_completion), &e, data, 13, &off);
+        w = KeDelayExecutionThread(1, 1, &t);
+        ex_ok = NT_SUCCESS(s) && w == X_STATUS_USER_APC && g_completion_error == 0 && g_completion_bytes == 13 &&
+                g_completion_overlapped == &e;
+        NtClose(fh);
+    }
+    check("async I/O: the APC routine runs on an alertable wait", apc_ok);
+    check("async I/O: NtUserIoApcDispatcher calls the completion routine", ex_ok);
+}
+
 // Created and written files carry the current time, to FATX's two seconds.
 __attribute__((noinline)) void test_fatx_times() {
     LARGE_INTEGER before; KeQuerySystemTime(&before);
@@ -1423,6 +1490,7 @@ void XBOXAPI selftest_main(void*) {
     test_symbolic_links();
     test_rtl_time();
     test_fatx();
+    test_async_io();
     test_fatx_times();
     test_fatx_dirs();
     test_fatx_sharing();

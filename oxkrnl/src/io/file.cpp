@@ -103,8 +103,7 @@ NTSTATUS XBOXAPI NtQueryInformationFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -116,10 +115,8 @@ NTSTATUS XBOXAPI NtQueryInformationFile
 	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
 	Irp->UserBuffer = FileInformation;
 	Irp->Flags = IRP_DEFER_IO_COMPLETION;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
-	else {
+	Irp->UserIosb = IoStatusBlock;
+	if (!IsSynchronousIo) {
 		Irp->Flags |= IRP_SYNCHRONOUS_API;
 	}
 
@@ -190,8 +187,7 @@ NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -203,9 +199,7 @@ NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
 	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
 	Irp->UserBuffer = FileInformation;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= (IRP_SYNCHRONOUS_API | IRP_DEFER_IO_COMPLETION);
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
@@ -274,8 +268,7 @@ NTSTATUS XBOXAPI NtReadFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -289,9 +282,7 @@ NTSTATUS XBOXAPI NtReadFile
 	Irp->Overlay.AsynchronousParameters.UserApcContext = ApcContext;
 	Irp->UserBuffer = Buffer;
 	Irp->UserEvent = UserEvent;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= (IRP_READ_OPERATION | IRP_DEFER_IO_COMPLETION);
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
@@ -313,7 +304,18 @@ VOID XBOXAPI NtUserIoApcDispatcher
 	ULONG Reserved
 )
 {
-	xk_panic("unimplemented: %s", __func__);
+	// The user APC of ReadFileEx/WriteFileEx: ApcContext is the title's
+	// completion routine, the I/O status block the start of its OVERLAPPED
+	// (as Cxbx-Reloaded's NtUserIoApcDispatcher).
+	ULONG ErrorCode = 0, Transferred = 0;
+	if (NT_SUCCESS(IoStatusBlock->Status)) {
+		Transferred = (ULONG)IoStatusBlock->Information;
+	}
+	else {
+		ErrorCode = RtlNtStatusToDosError(IoStatusBlock->Status);
+	}
+	using CompletionRoutine = VOID(XBOXAPI *)(ULONG, ULONG, PVOID);
+	reinterpret_cast<CompletionRoutine>(ApcContext)(ErrorCode, Transferred, IoStatusBlock);
 }
 XK_EXPORT(NtUserIoApcDispatcher);
 
@@ -374,8 +376,7 @@ NTSTATUS XBOXAPI NtWriteFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -389,9 +390,7 @@ NTSTATUS XBOXAPI NtWriteFile
 	Irp->Overlay.AsynchronousParameters.UserApcContext = ApcContext;
 	Irp->UserBuffer = Buffer;
 	Irp->UserEvent = UserEvent;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= (IRP_WRITE_OPERATION | IRP_DEFER_IO_COMPLETION);
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
@@ -428,8 +427,7 @@ NTSTATUS XBOXAPI NtFlushBuffersFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -441,9 +439,7 @@ NTSTATUS XBOXAPI NtFlushBuffersFile
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
 	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
 	Irp->Flags = IRP_SYNCHRONOUS_API | IRP_DEFER_IO_COMPLETION;
-	if (IsSynchronousIo) {
-		Irp->UserIosb = IoStatusBlock;
-	}
+	Irp->UserIosb = IoStatusBlock;
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
 	IrpStackPointer->MajorFunction = IRP_MJ_FLUSH_BUFFERS;

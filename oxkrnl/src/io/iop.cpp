@@ -399,17 +399,28 @@ VOID XBOXAPI IopCompleteRequest(PKAPC Apc, PKNORMAL_ROUTINE *NormalRoutine, PVOI
 			KeSetEvent(&FileObject->Event, 0, FALSE);
 			FileObject->FinalStatus = Irp->IoStatus.Status;
 		}
+		else if (FileObject && !(FileObject->Flags & FO_SYNCHRONOUS_IO)) {
+			// Asynchronous I/O without an event: the file handle is what
+			// the caller waits on.
+			FileObject->FinalStatus = Irp->IoStatus.Status;
+			KeSetEvent(&FileObject->Event, 0, FALSE);
+		}
 
 		IopDequeueThreadIrp(Irp);
 
-		// If the original IO request supplied an APC, execute it now
+		// If the original IO request supplied an APC, queue it now: a user APC
+		// (NtUserIoApcDispatcher for ReadFileEx/WriteFileEx, or the title's own
+		// routine), which runs when the thread waits alertably, as NT runs
+		// I/O completion routines.  The title may have passed any address of
+		// NtUserIoApcDispatcher (a thunk, or the trace's trampoline), so the
+		// mode does not depend on which routine it is.
 		if (Irp->Overlay.AsynchronousParameters.UserApcRoutine) {
 			KeInitializeApc(&Irp->Tail.Apc,
 				KeGetCurrentThread(),
 				(PVOID)IopCompletionRoutine,
 				(PVOID)(PKRUNDOWN_ROUTINE)IopRundownRoutine,
 				(PVOID)Irp->Overlay.AsynchronousParameters.UserApcRoutine,
-				Irp->Overlay.AsynchronousParameters.UserApcRoutine == NtUserIoApcDispatcher ? UserMode : KernelMode,
+				UserMode,
 				Irp->Overlay.AsynchronousParameters.UserApcContext);
 
 			KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, nullptr, 2);
@@ -548,8 +559,7 @@ NTSTATUS XBOXAPI IopControlFile
 		IsSynchronousIo = TRUE;
 	}
 	else {
-		IsSynchronousIo = FALSE;
-		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
+		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
