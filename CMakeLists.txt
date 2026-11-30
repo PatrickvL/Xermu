@@ -953,14 +953,20 @@ if(_xk_enable)
     # The XDK's compiled samples under the open kernel, each booted from a disc
     # image with its media until it presents frames:
     # -DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled (a directory per
-    # sample, <Name>/<Name>.xbe and media).  Headless, no GPU.
+    # sample, <Name>/<Name>.xbe and media).  Headless, no GPU.  Gamepad must
+    # present 1000 frames, its controller page: its first 15 or so frames
+    # each wait for the vblank in a busy loop (about 12M instructions a
+    # frame, as on hardware), then it presents at every vblank.
     set(XERMU_TEST_KERNEL_SAMPLES "" CACHE PATH "Compiled XDK samples for the xkernel_<sample> tests (empty: off)")
     if(XERMU_TEST_KERNEL_SAMPLES)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
-        foreach(sample CreateDevice Vertices Matrices Lights Textures Gamepad)
+        foreach(entry CreateDevice:8 Vertices:8 Matrices:8 Lights:8 Textures:8 Gamepad:1000)
+            string(REPLACE ":" ";" entry "${entry}")
+            list(GET entry 0 sample)
+            list(GET entry 1 frames)
             add_test(NAME xkernel_${sample}
                      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_title_test.py
-                             $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} 8
+                             $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} ${frames}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
             set_tests_properties(xkernel_${sample} PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
         endforeach()

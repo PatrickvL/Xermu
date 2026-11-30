@@ -462,7 +462,19 @@ driver, now a no-op as pages never move; MmCreate/DeleteKernelStack came
 with it).  `-DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled` adds a
 ctest `xkernel_<sample>` for each of them (`tools/xkernel_title_test.py`
 builds the disc).  A frame is a write of PCRTC_START: Gamepad presents by
-copying, to the same scan-out address every vblank.
+copying, to the same scan-out address every vblank.  Its first 15 or so
+frames each wait for the vblank in D3D's busy loop on the pusher's GET
+(0x27D87, the pusher held at FLIP_STALL until the vblank handler advances
+READ_3D): about 12M instructions a frame, as a 733 MHz CPU spends, so the
+controller page appears after about 200M instructions (HLE, which
+fast-forwards spins, shows it by capture step 150; the kernel at about
+step 210).  From then on the title idles between frames and presents at
+every vblank (some 1000 frames per 10M instructions, the idle loop's HLT
+fast-forwarding device time), so `xkernel_Gamepad` requires 1000 frames.
+`test_xkernel_boot` prints where the GPU and the interrupt lines stand
+when it stops (PMC/PGRAPH/PCRTC interrupts, the flip counters, CACHE1
+GET/PUT, the PIC), and with `XERMU_XKERNEL_PROGRESS=1` the frames and
+device time every 10M instructions.
 With `--expect-frames` the test also checks that the GPU pusher's view of
 instance memory (guest RAM as its shader reads it) matches the PRAMIN
 window's over the whole MB: the headless runs use the CPU pusher, which
@@ -473,9 +485,11 @@ stays a capture under the GPU lock:
         --dvd Vertices.iso --capture-at 300     # Univers' gpu_lock; about 26 draws
 With the GPU pusher (xermu_capture --xkernel, step 600) Vertices,
 Matrices, Lights and Textures render as under HLE (50 frames against 55,
-same images up to animation phase); a Gamepad capture under the kernel ran
-for 28 minutes without finishing 600 steps (open: find where its GPU
-pusher time goes; headless it presents normally).
+same images up to animation phase).  Gamepad shows its controller page at
+step 215 as under HLE (both with the same garbled glyphs around some
+labels, a renderer issue); captures far past that are slow because each
+step then holds about a hundred rendered frames (the idle title, above),
+which is why a 600-step capture ran for half an hour.
 AvSetDisplayMode programs the scan-out the title asks for: the RAMDAC's
 pixel format (GENERAL_CONTROL), the CRTC's pixel depth, pitch and display
 size (through PRMCIO, extended registers unlocked) and PCRTC_START; Xermu

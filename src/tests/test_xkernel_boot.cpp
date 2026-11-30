@@ -260,6 +260,7 @@ int main(int argc, char** argv) {
     uint64_t done = 0;
     constexpr uint64_t SLICE = 2'000'000;   // well below a frame (about 24M instructions)
     uint32_t frames = 0;
+    const bool progress = getenv("XERMU_XKERNEL_PROGRESS") != nullptr;   // a line every 10M steps
     while (done < steps) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
@@ -267,6 +268,9 @@ int main(int argc, char** argv) {
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
         if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
         frames = sys.hw->nv2a.diag_scanouts;
+        if (progress && done % 10'000'000 == 0)
+            printf("[test] %llu M steps: %u frames, device time %llu, EIP %08X\n", (unsigned long long)(done / 1'000'000),
+                   frames, (unsigned long long)sys.hw->device_time, sys.exec->ctx.eip);
         if (expect_frames && frames >= expect_frames) break;
     }
     uint32_t pramin_mismatch = 0, pramin_first = 0;
@@ -279,6 +283,33 @@ int main(int argc, char** argv) {
     }
     printf("\n[test] stopped at EIP=%08X after <= %llu steps, %u frames presented\n", sys.exec->ctx.eip,
            (unsigned long long)done, frames);
+    if (!xbe.empty() || !dvd.empty()) {
+        // Where the GPU and the interrupt lines stand (a pusher stalled at a
+        // trap or FLIP_STALL, a lost interrupt).
+        const auto& nv = sys.hw->nv2a;
+        const auto& pic = sys.hw->pic;
+        namespace pf = xbox::pfifo;
+        namespace pg = xbox::pgraph_ctl;
+        printf("[test] PMC INTR %08X EN %08X; PGRAPH INTR %08X EN %08X FIFO %08X SURFACE %08X; PCRTC INTR %08X EN "
+               "%08X; trap pending %d\n",
+               nv.pmc_regs[xbox::pmc::INTR_0 / 4], nv.pmc_regs[xbox::pmc::INTR_EN / 4], nv.pgraph_regs[pg::INTR / 4],
+               nv.pgraph_regs[pg::INTR_EN / 4], nv.pgraph_regs[pg::FIFO / 4], nv.pgraph_regs[pg::SURFACE / 4],
+               nv.pcrtc_regs[xbox::pcrtc::INTR / 4], nv.pcrtc_regs[xbox::pcrtc::INTR_EN / 4], nv.pgraph_trap_pending);
+        printf("[test] CACHE1 PUSH0 %08X DMA_PUSH %08X GET %08X PUT %08X; run left %u; %u methods\n",
+               nv.pfifo_regs[pf::CACHE1_PUSH0 / 4], nv.pfifo_regs[pf::CACHE1_DMA_PUSH / 4],
+               nv.pfifo_regs[pf::CACHE1_DMA_GET / 4], nv.pfifo_regs[pf::CACHE1_DMA_PUT / 4], nv.fifo_run.left,
+               nv.diag_methods);
+        uint8_t irql = 0xFF;
+        const uint32_t pcr = sys.exec->ctx.fs_base & 0x0FFFFFFF;   // KPCR.Irql at 0x24
+        if (pcr + 0x24 < sys.exec->ram_size) irql = sys.exec->phys[pcr + 0x24];
+        printf("[test] CPU IF %d EFLAGS %08X IRQL %u; device time %llu, vblank counter %u/%u\n",
+               sys.exec->ctx.virtual_if, sys.exec->ctx.eflags, irql, (unsigned long long)sys.hw->device_time,
+               nv.vblank_counter, nv.vblank_period());
+        printf("[test] PIC master IRR %02X ISR %02X IMR %02X ELCR %02X level %02X; slave IRR %02X ISR %02X IMR %02X "
+               "ELCR %02X level %02X\n",
+               pic.master.irr, pic.master.isr, pic.master.imr, pic.master.elcr, pic.master.level, pic.slave.irr,
+               pic.slave.isr, pic.slave.imr, pic.slave.elcr, pic.slave.level);
+    }
     sys.shutdown();
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
 
