@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Xermu — an original Xbox emulator</title>
+<meta name="description" content="Xermu is an original Xbox emulator: a JIT that runs x86-32 guest code almost natively on x86-64, an NV2A whose push buffer is parsed by a Vulkan compute shader, a DSP56300 JIT, and five ways to boot.">
+<!-- Private preview: remove this line when the site goes public. -->
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>
+  try { var t = localStorage.getItem("xermu-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="mark" href="#" aria-label="Xermu, top of page">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path class="mk-g" d="M3 4 L10.5 12 L3 20"/><path class="mk-h" d="M21 4 L13.5 12 L21 20"/></svg>
+      <span>Xermu</span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="#cpu">CPU</a>
+      <a href="#nv2a">NV2A</a>
+      <a href="#apu">Audio</a>
+      <a href="#kernels">Kernels</a>
+      <a href="#accuracy">Accuracy</a>
+      <a href="#online">Online</a>
+      <a href="#build">Build</a>
+    </nav>
+    <div class="top-act">
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch colour theme" title="Switch colour theme">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>
+      </button>
+      <a class="btn btn-ghost" href="https://github.com/PatrickvL/Xermu">GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<!-- ───────────── Hero ───────────── -->
+<section class="hero wrap">
+  <div class="hero-text">
+    <p class="chip"><span class="dot"></span>Work in progress · pre-release · GPL-3.0-or-later</p>
+    <h1>The guest's instructions run <em>as themselves.</em></h1>
+    <p class="lede">
+      Xermu is an original Xbox emulator for x86-64. The Pentium III's code runs
+      almost natively, the NV2A's command stream is parsed by the host GPU, and
+      the audio DSPs are compiled to host code. The aim is output identical to
+      real hardware, at faster-than-original speed.
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#build">Build from source</a>
+      <a class="btn" href="#map">How it works</a>
+    </div>
+    <p class="legend" aria-hidden="true">
+      <span class="k k-g">guest</span> what the title sees
+      <span class="k k-h">host</span> what actually runs
+    </p>
+  </div>
+
+  <figure class="shot">
+    <div class="shot-frame">
+      <img src="assets/halo-pillar-of-autumn.png" width="640" height="480"
+           alt="Halo: Combat Evolved's opening cutscene: the Pillar of Autumn above a ringed planet, rendered by Xermu.">
+      <span class="tag tl">640 × 480 · native</span>
+      <span class="tag br">HLE kernel · Vulkan</span>
+    </div>
+    <figcaption>Halo: Combat Evolved, the opening cutscene, as Xermu renders it.</figcaption>
+  </figure>
+</section>
+
+<section class="wrap facts" aria-label="At a glance">
+  <div class="fact"><b>2</b><span>JITs to x86-64: the Pentium III and the DSP56300s</span></div>
+  <div class="fact"><b>0</b><span>push-buffer words parsed on the CPU: a compute shader is the single consumer</span></div>
+  <div class="fact"><b>5</b><span>ways to boot: HLE, three guest kernels, or a BIOS from the reset vector</span></div>
+  <div class="fact"><b>4</b><span>toolchains in CI: GCC, Clang with ASan/UBSan, MSVC, MinGW under Wine</span></div>
+</section>
+
+<!-- ───────────── Map ───────────── -->
+<section class="wrap sec" id="map">
+  <p class="eyebrow">The machine</p>
+  <h2>An Xbox on the left. What runs it on the right.</h2>
+  <p class="sub">The Xbox is a PC: a Pentium III, an Nvidia GPU, an NT-derived kernel.
+     Xermu leans on that kinship wherever the host can do the guest's work directly.</p>
+
+  <div class="map" role="table" aria-label="Guest hardware and its host implementation">
+    <div class="map-head" role="row">
+      <span role="columnheader" class="k k-g">guest</span>
+      <span role="columnheader" aria-hidden="true"></span>
+      <span role="columnheader" class="k k-h">host</span>
+    </div>
+    <a class="map-row" role="row" href="#cpu">
+      <span role="cell" class="g"><b>Pentium III "Coppermine"</b><i>733 MHz · x87, MMX, SSE · ring 0</i></span>
+      <span role="cell" class="arrow" aria-hidden="true"></span>
+      <span role="cell" class="h"><b>Guided executor</b><i>traces of mostly unmodified instructions, in ring 3</i></span>
+    </a>
+    <a class="map-row" role="row" href="#nv2a">
+      <span role="cell" class="g"><b>NV2A</b><i>PFIFO push buffer · PGRAPH · vertex programs · register combiners</i></span>
+      <span role="cell" class="arrow" aria-hidden="true"></span>
+      <span role="cell" class="h"><b>Vulkan, GPU-driven</b><i>compute-shader parser · vertex and fragment übershaders</i></span>
+    </a>
+    <a class="map-row" role="row" href="#apu">
+      <span role="cell" class="g"><b>MCPX APU</b><i>voice processor · two DSP56300 cores · AC'97</i></span>
+      <span role="cell" class="arrow" aria-hidden="true"></span>
+      <span role="cell" class="h"><b>DSP JIT</b><i>bit-exact with the interpreter · host sound device</i></span>
+    </a>
+    <a class="map-row" role="row" href="#kernels">
+      <span role="cell" class="g"><b>xboxkrnl.exe</b><i>378 exports at 0x80010000</i></span>
+      <span role="cell" class="arrow" aria-hidden="true"></span>
+      <span role="cell" class="h"><b>Your choice</b><i>HLE · the open kernel · nboxkrnl · a retail kernel · a BIOS</i></span>
+    </a>
+    <a class="map-row" role="row" href="#online">
+      <span role="cell" class="g"><b>Devices</b><i>USB OHCI + hub + controller · NVNet · IDE · SMBus · EEPROM</i></span>
+      <span role="cell" class="arrow" aria-hidden="true"></span>
+      <span role="cell" class="h"><b>Device models</b><i>keyboard, mouse, gamepads · user-mode NAT · disc images</i></span>
+    </a>
+  </div>
+</section>
+
+<!-- ───────────── CPU ───────────── -->
+<section class="wrap sec" id="cpu">
+  <p class="eyebrow">CPU core</p>
+  <h2>A guided executor, not a translator.</h2>
+  <p class="sub">Guest and host speak nearly the same language, so most instructions are
+     copied byte for byte. Guest registers live in host registers; guest flags are the host's
+     flags. Only memory accesses, privileged instructions and control flow are rewritten.</p>
+
+  <div class="demo" data-tabs>
+    <div class="tabs" role="tablist" aria-label="Kinds of instruction">
+      <button role="tab" aria-selected="true"  aria-controls="t-verb" id="tb-verb">Copied</button>
+      <button role="tab" aria-selected="false" aria-controls="t-mem"  id="tb-mem" tabindex="-1">Memory</button>
+      <button role="tab" aria-selected="false" aria-controls="t-priv" id="tb-priv" tabindex="-1">Privileged</button>
+      <button role="tab" aria-selected="false" aria-controls="t-enc"  id="tb-enc" tabindex="-1">Re-encoded</button>
+    </div>
+
+    <div class="pane" role="tabpanel" id="t-verb" aria-labelledby="tb-verb">
+      <div class="xl">
+        <div class="code g"><span class="lab">guest · x86-32</span><pre><span class="by">01 D8</span>  add  eax, ebx
+<span class="by">0F AF C1</span>  imul eax, ecx</pre></div>
+        <div class="code h"><span class="lab">host · x86-64</span><pre><span class="by">01 D8</span>  add  eax, ebx
+<span class="by">0F AF C1</span>  imul eax, ecx</pre></div>
+      </div>
+      <p>The same bytes. EAX to EDI stay in the host's EAX to EDI for the whole trace, and
+         the arithmetic sets the real flags. There is no intermediate representation to
+         lift into or lower from.</p>
+    </div>
+
+    <div class="pane" role="tabpanel" id="t-mem" aria-labelledby="tb-mem" hidden>
+      <div class="xl">
+        <div class="code g"><span class="lab">guest · x86-32</span><pre>mov  eax, [ebx+8]</pre></div>
+        <div class="code h"><span class="lab">host · x86-64</span><pre>lea  r14d, [ebx+8]
+mov  eax, [r12+r14]</pre></div>
+      </div>
+      <p>R12 points at a 4&nbsp;GB window covering the guest's whole physical address space.
+         A RAM access is one instruction. With paging on, an inline soft-TLB lookup comes first.
+         A device register is simply not mapped: the first access faults, and the fault handler
+         patches that one site into a call to the device. RAM never pays for MMIO.</p>
+    </div>
+
+    <div class="pane" role="tabpanel" id="t-priv" aria-labelledby="tb-priv" hidden>
+      <div class="xl">
+        <div class="code g"><span class="lab">guest · ring 0</span><pre>cli
+mov  cr3, eax
+out  dx, al</pre></div>
+        <div class="code h"><span class="lab">host · ring 3</span><pre>; virtual IF in the guest context
+; emulated CR3, traces unlinked
+; I/O port dispatch table</pre></div>
+      </div>
+      <p>The guest kernel believes it owns the machine. Control registers, descriptor tables,
+         the interrupt flag, MSRs and ports are all fields and tables in user space, so ring-0
+         guest code is sandboxed for free: it cannot leave the window or touch host hardware.</p>
+    </div>
+
+    <div class="pane" role="tabpanel" id="t-enc" aria-labelledby="tb-enc" hidden>
+      <div class="xl">
+        <div class="code g"><span class="lab">guest · x86-32</span><pre><span class="by">40</span>  inc  eax</pre></div>
+        <div class="code h"><span class="lab">host · x86-64</span><pre><span class="by">FF C0</span>  inc  eax</pre></div>
+      </div>
+      <p>One of the few places where the two instruction sets collide: the one-byte
+         <code>INC</code>/<code>DEC</code> opcodes became REX prefixes in 64-bit mode, so they
+         are emitted in their two-byte form. ESP is the other exception: the guest stack
+         pointer is kept out of RSP.</p>
+    </div>
+    <p class="note">Simplified for illustration. The real emitter is in
+       <a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md">doc/DESIGN.md</a>.</p>
+  </div>
+
+  <ul class="grid3">
+    <li><h3>Self-modifying code, at no cost elsewhere</h3>
+        <p>Pages holding translated code are write-protected. A store into one faults and drops
+           its traces, from any thread and through any alias. Stores to other pages have no
+           overhead.</p></li>
+    <li><h3>Deterministic on request</h3>
+        <p>With device threads off, RDTSC, the NV2A timer and kernel time run on emulated time.
+           Two runs of a title execute identically, and a regression test keeps it that way.</p></li>
+    <li><h3>Flag liveness</h3>
+        <p>Inline checks save guest flags with LAHF/SETO, and skip even that where the analysis
+           shows the flags are dead.</p></li>
+    <li><h3>Linked traces</h3>
+        <p>Exits with a known target are patched to jump straight to the next trace. Targets
+           known only at run time go through an indirect-branch cache.</p></li>
+    <li><h3>Real Pentium III behaviour</h3>
+        <p>x87, MMX and SSE. Later extensions raise #UD, as on the real CPU, even though the
+           host would happily run them.</p></li>
+    <li><h3>No address-space tricks required</h3>
+        <p>Where a 4&nbsp;GB range can't be reserved, a handler mode serves every access
+           through the core instead. Slower, same results.</p></li>
+  </ul>
+
+  <div class="lib">
+    <div>
+      <h3>Also a library</h3>
+      <p>The core builds on its own as <code>xermu_cpu</code>, with RAM, MMIO, port, interrupt
+         and tick callbacks. A second target provides lib86cpu's API on top of it, as a drop-in for
+         projects such as <a href="https://github.com/ergo720/nxbx">nxbx</a>.</p>
+      <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/include/xermu/cpu.hpp">include/xermu/cpu.hpp</a>
+         <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/NXBX_INTEGRATION.md">nxbx integration</a></p>
+    </div>
+    <div class="code plain"><span class="lab">C++20</span><pre>xermu::Cpu cpu({xermu::MemoryMode::handlers});
+cpu.add_mmio(0xFE000000, 0x1000,
+             my_read, my_write, &amp;my_device);
+cpu.load(0x1000, code, code_size);
+
+xermu::Registers r = cpu.registers();
+r.eip = 0x1000;
+cpu.set_registers(r);
+cpu.run();</pre></div>
+  </div>
+</section>
+
+<!-- ───────────── NV2A ───────────── -->
+<section class="wrap sec" id="nv2a">
+  <p class="eyebrow">NV2A</p>
+  <h2>The host GPU reads the Xbox's command stream itself.</h2>
+  <p class="sub">Other emulators decode the push buffer on the CPU and translate it into draw
+     calls. Here the CPU only feeds and kicks: a compute shader parses the NV2A methods out of
+     guest memory and writes the draws that the GPU then executes.</p>
+
+  <ol class="pipe" aria-label="Rendering pipeline">
+    <li class="g"><span class="n">guest RAM</span><b>Push buffer</b><i>NV097 methods, vertices and textures, where the title wrote them</i></li>
+    <li class="h"><span class="n">compute</span><b>Parser</b><i>the single consumer of the push buffer; emits indirect draws and exact per-draw state</i></li>
+    <li class="h"><span class="n">vertex</span><b>Vertex übershader</b><i>fetches from guest memory; runs vertex programs and fixed-function T&amp;L</i></li>
+    <li class="h"><span class="n">fragment</span><b>Fragment übershader</b><i>texture stages and combiners; depth, stencil and blend in the shader, in primitive order</i></li>
+    <li class="g"><span class="n">scanout</span><b>Framebuffer</b><i>the guest's own surface, presented as the encoder would</i></li>
+  </ol>
+
+  <ul class="grid3">
+    <li><h3>Raster operations in the shader</h3>
+        <p>Depth, stencil and blending follow the NV2A's rules, not the host's fixed-function
+           approximations of them, with per-pixel ordering through fragment-shader interlock.</p></li>
+    <li><h3>No shader compilation stutter</h3>
+        <p>State is data, not pipelines. One set of shaders interprets whatever the title
+           programs, so a new material never waits for a compile.</p></li>
+    <li><h3>Textures decoded from guest RAM</h3>
+        <p>Swizzled and compressed formats are read where they lie, including dependent
+           texture reads. No upload cache to invalidate.</p></li>
+    <li><h3>Traps and flips as on hardware</h3>
+        <p>Software methods interrupt the guest where the real FIFO would, and the guest's own
+           framebuffer is what gets scanned out.</p></li>
+    <li><h3>A Vulkan 1.2 floor</h3>
+        <p>Every optional feature is detected at run time and has a fallback. It runs on
+           desktop drivers, on lavapipe and on MoltenVK.</p></li>
+    <li><h3>Enhancements come second</h3>
+        <p>A render scale is there today. Upscaling and the rest must never change what a title
+           computes.</p></li>
+  </ul>
+
+  <div class="tbl-wrap">
+    <table class="tbl">
+      <caption>When the driver lacks a feature</caption>
+      <thead><tr><th>Optional feature</th><th>Without it</th><th>Result</th></tr></thead>
+      <tbody>
+        <tr><td><code>fragment_shader_interlock</code></td><td>A per-pixel lock built from image atomics</td><td>Exact, except overlapping blended primitives within one draw: a few pixels in 10,000 at most</td></tr>
+        <tr><td><code>drawIndirectCount</code></td><td>A compute pass blanks the unused draw slots</td><td>Exact</td></tr>
+        <tr><td><code>multiDrawIndirect</code></td><td>One indirect draw per slot</td><td>Exact</td></tr>
+        <tr><td><code>external_memory_host</code></td><td>Guest RAM is mirrored instead of imported</td><td>Exact, slower</td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/NV2A_Emulation_Vulkan.md">Renderer architecture</a>
+     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/XEMU_NV2A_LESSONS.md">Accuracy notes</a></p>
+</section>
+
+<!-- ───────────── APU ───────────── -->
+<section class="wrap sec" id="apu">
+  <p class="eyebrow">Audio</p>
+  <h2>Two DSPs, compiled.</h2>
+  <p class="sub">The MCPX mixes through programs running on Motorola DSP56300 cores. Xermu
+     emulates them at the instruction level, and compiles the hot straight-line code to x86-64.</p>
+
+  <ol class="chain" aria-label="Audio signal path">
+    <li><b>Voice processor</b><i>PCM and Xbox ADPCM voices, envelopes</i></li>
+    <li><b>Mixbins</b><i>32 accumulation buses</i></li>
+    <li class="j"><b>Global processor</b><i>DSP56300 · the title's effects program</i></li>
+    <li class="j"><b>Encode processor</b><i>DSP56300</i></li>
+    <li><b>AC'97</b><i>output DMA to the host device</i></li>
+  </ol>
+
+  <ul class="grid3">
+    <li><h3>Bit-exact with the interpreter</h3>
+        <p>The same steps in the same order: flags, the limiter, rounding, scaling, and the
+           address unit's modulo and reverse-carry modes.</p></li>
+    <li><h3>Precise exits</h3>
+        <p>A write that would land outside data RAM stops the block before anything changes.
+           Compiled code never touches a peripheral or starts DMA.</p></li>
+    <li><h3>Specialised, and guarded</h3>
+        <p>Blocks are compiled for the current scaling and rounding modes and checked on entry.
+           A write to program memory drops the blocks it touches.</p></li>
+  </ul>
+</section>
+
+<!-- ───────────── Kernels ───────────── -->
+<section class="wrap sec" id="kernels">
+  <p class="eyebrow">Kernels</p>
+  <h2>Five ways to boot.</h2>
+  <p class="sub">High-level emulation is the fast default. Everything below it trades speed
+     for fidelity, down to the first instruction after reset.</p>
+
+  <div class="kern">
+    <article class="kcard">
+      <header><span class="lvl">HLE</span><span class="def">default</span></header>
+      <h3>Xermu's HLE kernel</h3>
+      <p>A synthesized <code>xboxkrnl.exe</code> at its real address, with exports, data exports
+         and patch detection. Dispatcher objects, timers, DPCs and APCs. Host folders or real
+         FATX-style partitions.</p>
+      <code class="cmd">xermu game.xbe</code>
+    </article>
+    <article class="kcard">
+      <header><span class="lvl">Guest</span><span class="def open">open</span></header>
+      <h3>oxkrnl, the open kernel</h3>
+      <p>A freestanding replacement kernel in this repository. Binary compatible with retail
+         XBEs, drives real hardware registers only, and is meant to run on a modded console
+         too. 282 of 378 exports so far.</p>
+      <code class="cmd">xermu --xkernel xboxkrnl.exe [game.xbe]</code>
+    </article>
+    <article class="kcard">
+      <header><span class="lvl">Guest</span></header>
+      <h3>nboxkrnl</h3>
+      <p>ergo720's replacement kernel, booted as guest code with the host services it
+         expects.</p>
+      <code class="cmd">xermu --nboxkrnl nboxkrnl.exe game.xbe</code>
+    </article>
+    <article class="kcard">
+      <header><span class="lvl">Guest</span></header>
+      <h3>A retail kernel image</h3>
+      <p>Your own console's <code>xboxkrnl.exe</code>, started from its entry point against the
+         emulated hardware.</p>
+      <code class="cmd">xermu --kernel xboxkrnl.exe game.xbe</code>
+    </article>
+    <article class="kcard">
+      <header><span class="lvl">LLE</span></header>
+      <h3>BIOS, from the reset vector</h3>
+      <p>The whole boot chain, optionally with the MCPX ROM, reading a disc image in the
+         emulated DVD drive.</p>
+      <code class="cmd">xermu --bios bios.bin [--mcpx mcpx.bin]</code>
+    </article>
+  </div>
+  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/KERNEL.md">The open kernel</a>
+     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md">Machine and kernel modes</a></p>
+</section>
+
+<!-- ───────────── Accuracy ───────────── -->
+<section class="wrap sec" id="accuracy">
+  <p class="eyebrow">Accuracy</p>
+  <h2>Measured against the console, not against other emulators.</h2>
+  <p class="sub">Where real hardware has an answer, that answer is the specification. Where it
+     doesn't yet, the question is written down as a test that still has to be run on a console.</p>
+
+  <div class="acc">
+    <div class="gold">
+      <h3>Golden images</h3>
+      <p>The renderer is compared with captures from a real Xbox, using the
+         <code>nxdk_pgraph_tests</code> suite. A page counts when its only differences are
+         raster edges.</p>
+      <ul class="bars" aria-label="A sample of suites, pages matching">
+        <li><span>Fog exceptional values</span><meter min="0" max="96" value="96">96 of 96</meter><b>96/96</b></li>
+        <li><span>Fog generation</span><meter min="0" max="60" value="60">60 of 60</meter><b>60/60</b></li>
+        <li><span>Fog, eye-space w</span><meter min="0" max="36" value="34">34 of 36</meter><b>34/36</b></li>
+        <li><span>Specular, back faces</span><meter min="0" max="17" value="7">7 of 17</meter><b>7/17</b></li>
+      </ul>
+      <p class="note">A sample from 30 November 2026, misses included. The work is tracked in the open.</p>
+    </div>
+    <ul class="checks">
+      <li><h3>Differential fuzzing</h3><p>Random instruction sequences run on the JIT and on the host CPU, and must agree.</p></li>
+      <li><h3>Assembly suites</h3><p>NASM tests for the instruction set, paging, faults, self-modifying code and every device model.</p></li>
+      <li><h3>Determinism test</h3><p>The same title, twice, must take the same path.</p></li>
+      <li><h3>Kernel cross-checks</h3><p>Titles booted under the open kernel are traced and compared with the HLE run of the same title.</p></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ───────────── Online ───────────── -->
+<section class="wrap sec" id="online">
+  <p class="eyebrow">Online</p>
+  <h2>A fair player on Insignia.</h2>
+  <p class="sub">The emulated Ethernet port connects through a NAT inside Xermu, like a console
+     behind a home router. Xbox Live, and so <a href="https://insignia.live/">Insignia</a>, runs
+     over it.</p>
+  <ul class="grid3">
+    <li><h3>Real-time, unmodified</h3>
+        <p>While the network is on, the guest's clocks never run ahead of the wall clock, and
+           frame-rate unlocks, cheats and fast-forward are refused. Presentation-only
+           enhancements stay.</p></li>
+    <li><h3>Your console's identity</h3>
+        <p>Online services identify a console by its EEPROM. You import your own. Nothing
+           ships with Xermu, and the online key is never written to a log.</p></li>
+    <li><h3>Title updates stay out</h3>
+        <p>By default a title that is told to update keeps running its disc version. Nothing on
+           the disk is deleted, and you can allow updates.</p></li>
+  </ul>
+</section>
+
+<!-- ───────────── Build ───────────── -->
+<section class="wrap sec" id="build">
+  <p class="eyebrow">Build and run</p>
+  <h2>CMake, a C++20 compiler, a Vulkan 1.2 GPU.</h2>
+  <p class="sub">x86-64 Linux or Windows. Dependencies are fetched by CMake. ROMs, kernels,
+     keys and games are not included and must come from your own console.</p>
+
+  <div class="demo" data-tabs>
+    <div class="tabs" role="tablist" aria-label="Platform">
+      <button role="tab" aria-selected="true"  aria-controls="b-linux" id="bb-linux">Linux</button>
+      <button role="tab" aria-selected="false" aria-controls="b-win"   id="bb-win" tabindex="-1">Windows</button>
+    </div>
+    <div class="pane" role="tabpanel" id="b-linux" aria-labelledby="bb-linux">
+      <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/PatrickvL/Xermu
+cd Xermu
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+./build/xermu</pre></div>
+    </div>
+    <div class="pane" role="tabpanel" id="b-win" aria-labelledby="bb-win" hidden>
+      <div class="code plain copyable"><button class="copy" type="button">Copy</button><pre>git clone https://github.com/PatrickvL/Xermu
+cd Xermu
+cmake -B build -A x64
+cmake --build build --config Release
+build\Release\xermu.exe</pre></div>
+    </div>
+  </div>
+
+  <div class="run">
+    <div>
+      <h3>First start</h3>
+      <p>Xermu opens on a title library and suggests folders to scan. Drop an <code>.xbe</code>,
+         a title folder or an XISO on the window to start it. The last title is one key press
+         away.</p>
+    </div>
+    <dl class="keys">
+      <div><dt><kbd>F1</kbd></dt><dd>library</dd></div>
+      <div><dt><kbd>F2</kbd></dt><dd>settings</dd></div>
+      <div><dt><kbd>F3</kbd></dt><dd>speed overlay</dd></div>
+      <div><dt><kbd>F5</kbd></dt><dd>restart</dd></div>
+      <div><dt><kbd>F6</kbd></dt><dd>pause</dd></div>
+      <div><dt><kbd>F11</kbd></dt><dd>fullscreen</dd></div>
+      <div><dt><kbd>F12</kbd></dt><dd>screenshot</dd></div>
+    </dl>
+  </div>
+</section>
+
+<!-- ───────────── Status ───────────── -->
+<section class="wrap sec" id="status">
+  <p class="eyebrow">Status</p>
+  <h2>Where it stands.</h2>
+  <div class="status">
+    <p>Xermu runs real Xbox software in HLE mode. Many XDK samples render correctly.
+       Commercial titles boot, load and render to varying degrees. There are no releases yet,
+       and no compatibility list worth the name.</p>
+    <ul class="docs">
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md"><b>CPU core design</b><i>doc/DESIGN.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md"><b>The Xbox machine</b><i>doc/XBOX_MACHINE.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/NV2A_Emulation_Vulkan.md"><b>NV2A on Vulkan</b><i>doc/NV2A_Emulation_Vulkan.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/KERNEL.md"><b>The open kernel</b><i>doc/KERNEL.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/PROGRESS.md"><b>History</b><i>doc/PROGRESS.md</i></a></li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p><b>Xermu</b> is free software under the GNU General Public License v3.0 or later.</p>
+    <p>Not affiliated with or endorsed by Microsoft or Nvidia. Xbox is a trademark of Microsoft.
+       Halo: Combat Evolved is the property of its owners; the screenshot shows emulator output.</p>
+    <p><a href="https://github.com/PatrickvL/Xermu">Source</a> ·
+       <a href="https://github.com/PatrickvL/Xermu/issues">Issues</a> ·
+       <a href="https://github.com/PatrickvL/Xermu/blob/main/LICENSE">Licence</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>
