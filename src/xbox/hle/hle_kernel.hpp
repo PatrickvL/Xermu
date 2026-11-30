@@ -2509,8 +2509,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 1);
         uint32_t type     = stack_arg(exec, 2);
-        uint32_t req_base = 0;
+        uint32_t req_base = 0, req_size = 0;
         if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
+        if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
         uint32_t status = 0;
         auto& regions = heap->vm_regions;
         auto it = std::find_if(regions.begin(), regions.end(), [&](const XbeHeap::VmRegion& r) {
@@ -2522,6 +2523,13 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &sz, 4);
             regions.erase(it);
             heap->free(b);
+        } else if (type & 0x4000u) {
+            // MEM_DECOMMIT: the pages lose their contents.  The reservation
+            // stays; a later commit must see zeroed memory (the CRT heap and
+            // other allocators rely on this).
+            uint32_t end = it->base + it->size;
+            if (req_size && req_base + req_size < end) end = req_base + req_size;
+            if (end > req_base) memset(gptr(exec, req_base), 0, end - req_base);
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
