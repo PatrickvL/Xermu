@@ -205,9 +205,45 @@ NTSTATUS XBOXAPI NtSetInformationFile
 		RIP_API_MSG("Asynchronous IO is not supported");
 	}
 
+	// A rename with a path: open the directory that is to hold the new name
+	// (IO_OPEN_TARGET_DIRECTORY), which must be on the same volume; the file
+	// system takes the last component from the record.  A bare name renames in
+	// place.
+	HANDLE TargetHandle = nullptr;
+	PFILE_OBJECT TargetFileObject = nullptr;
+	if (FileInformationClass == FileRenameInformation) {
+		PFILE_RENAME_INFORMATION Rename = (PFILE_RENAME_INFORMATION)FileInformation;
+		bool HasPath = Rename->RootDirectory != nullptr;
+		for (USHORT i = 0; i < Rename->FileName.Length && !HasPath; ++i) {
+			HasPath = Rename->FileName.Buffer[i] == '\\';
+		}
+		if (HasPath) {
+			OBJECT_ATTRIBUTES TargetAttributes;
+			InitializeObjectAttributes(&TargetAttributes, &Rename->FileName, OBJ_CASE_INSENSITIVE, Rename->RootDirectory);
+			IO_STATUS_BLOCK TargetIoStatus;
+			Status = IoCreateFile(&TargetHandle, FILE_WRITE_DATA | SYNCHRONIZE, &TargetAttributes, &TargetIoStatus, nullptr, 0,
+				FILE_SHARE_READ | FILE_SHARE_WRITE, FILE_OPEN, FILE_DIRECTORY_FILE, IO_OPEN_TARGET_DIRECTORY);
+			if (NT_SUCCESS(Status)) {
+				Status = ObReferenceObjectByHandle(TargetHandle, &IoFileObjectType, (PVOID *)&TargetFileObject);
+				if (NT_SUCCESS(Status) && TargetFileObject->DeviceObject != FileObject->DeviceObject) {
+					Status = STATUS_NOT_SAME_DEVICE;
+				}
+			}
+			if (!NT_SUCCESS(Status)) {
+				if (TargetFileObject) ObfDereferenceObject(TargetFileObject);
+				if (TargetHandle) NtClose(TargetHandle);
+				if (IsSynchronousIo) IopReleaseSynchronousFileLock(FileObject);
+				ObfDereferenceObject(FileObject);
+				return Status;
+			}
+		}
+	}
+
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
 	PIRP Irp = IoAllocateIrp(DeviceObject->StackSize);
 	if (!Irp) {
+		if (TargetFileObject) ObfDereferenceObject(TargetFileObject);
+		if (TargetHandle) NtClose(TargetHandle);
 		return IopCleanupFailedIrpAllocation(FileObject, nullptr);
 	}
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
@@ -223,11 +259,16 @@ NTSTATUS XBOXAPI NtSetInformationFile
 	IrpStackPointer->FileObject = FileObject;
 	IrpStackPointer->Parameters.SetFile.Length = Length;
 	IrpStackPointer->Parameters.SetFile.FileInformationClass = FileInformationClass;
-	IrpStackPointer->Parameters.SetFile.FileObject = nullptr;
+	IrpStackPointer->Parameters.SetFile.FileObject = TargetFileObject;
 
 	FileObject->Event.Header.SignalState = 0;
 
-	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
+	Status = IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
+	if (TargetFileObject) {
+		ObfDereferenceObject(TargetFileObject);
+		NtClose(TargetHandle);
+	}
+	return Status;
 }
 XK_EXPORT(NtSetInformationFile);
 

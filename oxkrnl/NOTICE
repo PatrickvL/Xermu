@@ -65,7 +65,9 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     parameter check is parenthesised so its disposition test applies to
     FILE_DIRECTORY_FILE requests only; iop.hpp gains the directory-control
     definitions (IRP_MN_QUERY_DIRECTORY, SL_RESTART_SCAN, the Xbox's 8-bit-name
-    FILE_*_DIR*_INFORMATION records), which nboxkrnl does not have.
+    FILE_*_DIR*_INFORMATION records) and the set-information records
+    (FILE_RENAME/DISPOSITION/END_OF_FILE/ALLOCATION_INFORMATION), and io.hpp
+    IO_OPEN_TARGET_DIRECTORY, which nboxkrnl does not have.
 
 src/io/nt_file.cpp is oxkrnl's own (GPL-2.0-or-later): the Nt file services
 nboxkrnl lacks (NtDeleteFile, NtQueryDirectoryFile, NtSetInformationFile),

@@ -30,6 +30,7 @@
 #define IoUnlock(OldIrql) KfLowerIrql(OldIrql)
 
 #define IO_CHECK_CREATE_PARAMETERS 0x0200
+#define IO_OPEN_TARGET_DIRECTORY   0x0004
 
 #define ACCESS_SYSTEM_SECURITY 0x01000000L
 

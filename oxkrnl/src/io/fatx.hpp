@@ -69,6 +69,7 @@ struct FATX_FCB {
 	// Location of this file's directory entry, for size/time updates on write;
 	// it also identifies the file among the open ones.
 	ULONGLONG DirentOffset;  // partition-relative byte offset of the 64-byte dirent (0 if none)
+	ULONG ParentCluster;     // first cluster of the directory holding that entry
 	ULONG CreationTime;
 	ULONG LastWriteTime;
 	ULONG LastAccessTime;

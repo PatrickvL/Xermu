@@ -913,6 +913,77 @@ __attribute__((noinline)) void test_fatx_delete() {
     check("FATX: NtDeleteFile, refusals, an empty directory", nok);
 }
 
+// FILE_RENAME_INFORMATION: the Xbox's, with an OBJECT_STRING name.
+struct StRename { BOOLEAN ReplaceIfExists; HANDLE RootDirectory; ANSI_STRING FileName; };
+
+NTSTATUS st_rename(HANDLE h, char* to, USHORT n, BOOLEAN replace) {
+    StRename ri = {replace, nullptr, {n, (USHORT)(n + 1), to}};
+    SELFTEST_IOSB iosb = {};
+    return NtSetInformationFile(h, &iosb, &ri, sizeof ri, 10 /* FileRenameInformation */);
+}
+
+// Read a whole small file into buf (NUL-terminated); its length, or -1.
+int st_read_all(const char* name, char* buf, ULONG size) {
+    HANDLE h;
+    if (!NT_SUCCESS(st_create(&h, name, ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE))) return -1;
+    LARGE_INTEGER off; off.QuadPart = 0;
+    SELFTEST_IOSB r = {};
+    NTSTATUS s = NtReadFile(h, nullptr, nullptr, nullptr, &r, buf, size - 1, &off);
+    NtClose(h);
+    if (!NT_SUCCESS(s)) return -1;
+    buf[r.Information] = 0;
+    return (int)r.Information;
+}
+
+bool st_exists(const char* name) {
+    HANDLE h;
+    NTSTATUS s = st_create(&h, name, ST_GENERIC_READ, ST_FILE_OPEN, 0);
+    if (h) NtClose(h);
+    return NT_SUCCESS(s);
+}
+
+bool st_streq(const char* a, const char* b) {
+    while (*a && *a == *b) { ++a; ++b; }
+    return *a == *b;
+}
+
+// MoveFile: a rename in place, a move into another directory by full path
+// (the handle keeps working), and replacing an existing file only on request.
+__attribute__((noinline)) void test_fatx_rename() {
+    HANDLE h;
+    NTSTATUS s = st_create(&h, "old.txt", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && st_write(h, "rename me", 9, 0) == 9;
+    char bare[] = "renamed.txt";
+    ok = ok && NT_SUCCESS(st_rename(h, bare, sizeof bare - 1, FALSE));
+    if (h) NtClose(h);
+    char buf[32];
+    ok = ok && !st_exists("old.txt") && st_read_all("renamed.txt", buf, sizeof buf) == 9 && st_streq(buf, "rename me");
+    check("FATX: rename in place", ok);
+
+    s = st_create(&h, "renamed.txt", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    char full[] = "\\Device\\Harddisk0\\Partition1\\dir\\moved.txt";
+    bool mok = NT_SUCCESS(s) && NT_SUCCESS(st_rename(h, full, sizeof full - 1, FALSE));
+    mok = mok && st_write(h, "!", 1, 9) == 1;   // the handle follows the file
+    if (h) NtClose(h);
+    mok = mok && !st_exists("renamed.txt") && st_read_all("dir\\moved.txt", buf, sizeof buf) == 10 &&
+          st_streq(buf, "rename me!");
+    check("FATX: move into another directory", mok);
+
+    HANDLE c1, c2;
+    s = st_create(&c1, "c1.txt", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    bool cok = NT_SUCCESS(s) && st_write(c1, "one", 3, 0) == 3;
+    s = st_create(&c2, "c2.txt", ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    cok = cok && NT_SUCCESS(s) && st_write(c2, "two", 3, 0) == 3;
+    char to[] = "c2.txt";
+    cok = cok && st_rename(c1, to, sizeof to - 1, TRUE) == STATUS_ACCESS_DENIED;   // c2 is open
+    if (c2) NtClose(c2);
+    cok = cok && st_rename(c1, to, sizeof to - 1, FALSE) == STATUS_OBJECT_NAME_COLLISION;
+    cok = cok && NT_SUCCESS(st_rename(c1, to, sizeof to - 1, TRUE));
+    if (c1) NtClose(c1);
+    cok = cok && !st_exists("c1.txt") && st_read_all("c2.txt", buf, sizeof buf) == 3 && st_streq(buf, "one");
+    check("FATX: rename over an existing file", cok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -935,6 +1006,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_sharing();
     test_fatx_set_information();
     test_fatx_delete();
+    test_fatx_rename();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

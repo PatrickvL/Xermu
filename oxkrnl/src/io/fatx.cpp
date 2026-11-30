@@ -12,8 +12,8 @@
 // directory, read and write (extending the cluster chain and the directory),
 // overwrite/supersede, query information / query volume information, directory
 // enumeration (IRP_MJ_DIRECTORY_CONTROL), set information (times, attributes,
-// end of file, allocation, position, delete), FILE_DELETE_ON_CLOSE, close.
-// Rename is completed with STATUS_NOT_IMPLEMENTED for now.
+// end of file, allocation, position, delete, rename), FILE_DELETE_ON_CLOSE, the
+// rename target open (SL_OPEN_TARGET_DIRECTORY), close.
 #include "fatx.hpp"
 #include "hdd.hpp"
 #include <string.h>
@@ -844,6 +844,10 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	USHORT ShareAccess = isp->Parameters.Create.ShareAccess;
 	ULONG Disposition = (isp->Parameters.Create.Options >> 24) & 0xFF;
 	ULONG CreateOptions = isp->Parameters.Create.Options & 0xFFFFFF;
+	// SL_OPEN_TARGET_DIRECTORY (a rename's target): open the directory that
+	// holds the last component, and say whether that component exists.
+	bool openTarget = (isp->Flags & SL_OPEN_TARGET_DIRECTORY) != 0;
+	bool openTargetParent = false, targetExists = false;
 	UCHAR CreateAttributes = (UCHAR)(isp->Parameters.Create.FileAttributes &
 		(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE));
 
@@ -891,6 +895,15 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 				return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_INVALID, Vol);
 			}
 			NTSTATUS s = FatxLookupInDirectory(Vol, dirCluster, &first, &target, &direntOffset);
+			if (openTarget && rem.Length == 0) {
+				if (!NT_SUCCESS(s) && s != STATUS_OBJECT_NAME_NOT_FOUND) {
+					return FatxCompleteRequest(Irp, s, Vol);
+				}
+				targetExists = NT_SUCCESS(s);
+				openTargetParent = true;
+				done = true;
+				break;
+			}
 			if (s == STATUS_OBJECT_NAME_NOT_FOUND) {
 				if (rem.Length == 0) {
 					// Last component missing: create it if the disposition allows.
@@ -923,6 +936,23 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		}
 	}
 
+	if (openTargetParent) {
+		PFATX_FCB dir = FatxAllocFcb();
+		if (!dir) {
+			return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
+		}
+		dir->IsRoot = dirCluster == Vol->RootDirCluster;
+		dir->FirstCluster = dirCluster;
+		dir->Attributes = FILE_ATTRIBUTE_DIRECTORY;
+		NTSTATUS as = FatxAttachFile(Vol, FileObject, dir);
+		if (!NT_SUCCESS(as)) {
+			ExFreePool(dir);
+			return FatxCompleteRequest(Irp, as, Vol);
+		}
+		IoSetShareAccess(DesiredAccess, ShareAccess, FileObject, &dir->ShareAccess);
+		Irp->IoStatus.Information = targetExists ? FILE_EXISTS : FILE_DOES_NOT_EXIST;
+		return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	}
 	if (haveTarget && (Disposition == FILE_CREATE)) {
 		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_COLLISION, Vol);
 	}
@@ -960,6 +990,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		}
 		nf->Attributes = attr;
 		nf->DirentOffset = newOff;
+		nf->ParentCluster = createParent;
 		nf->FirstCluster = 0;
 		nf->FileSize = 0;
 		FatxReadRaw(Vol->TargetDeviceObject, newOff + offsetof(FATX_DIRENT, CreationTime), 4, &nf->CreationTime);
@@ -1045,6 +1076,7 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		file->FileSize = target.FileSize;
 		file->Attributes = target.Attributes;
 		file->DirentOffset = direntOffset;
+		file->ParentCluster = dirCluster;
 		file->CreationTime = target.CreationTime;
 		file->LastWriteTime = target.LastWriteTime;
 		file->LastAccessTime = target.LastAccessTime;
@@ -1549,8 +1581,98 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 
 // ---- Set information ---------------------------------------------------------------
 
+// FileRenameInformation: give the file the last component of the new name, in
+// the directory the I/O manager opened as the target (TargetFileObject), or in
+// its own directory when the name has no path.  An existing file of that name
+// is replaced only with ReplaceIfExists, and never when it is a directory or
+// open.  A rename within one directory rewrites the name in place; a move
+// writes the entry into the target directory and deletes the old one.
+static NTSTATUS FatxRename(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File, PFILE_RENAME_INFORMATION Info,
+	PFILE_OBJECT TargetFileObject)
+{
+	if (File->IsRoot || File->IsVolume || !File->DirentOffset) {
+		return STATUS_INVALID_PARAMETER;
+	}
+	if (File->DeletePending) {
+		return STATUS_DELETE_PENDING;
+	}
+
+	// The new name: the last path component.
+	OBJECT_STRING name = Info->FileName;
+	for (USHORT i = name.Length; i > 0; --i) {
+		if (name.Buffer[i - 1] == '\\') {
+			name.Buffer += i;
+			name.Length = (USHORT)(name.Length - i);
+			name.MaximumLength = name.Length;
+			break;
+		}
+	}
+	if (name.Length == 0 || name.Length > FATX_MAX_NAME_LENGTH ||
+		(name.Buffer[0] == '.' && (name.Length == 1 || (name.Length == 2 && name.Buffer[1] == '.')))) {
+		return STATUS_OBJECT_NAME_INVALID;
+	}
+
+	ULONG targetDir = File->ParentCluster;
+	if (TargetFileObject) {
+		PFATX_FCB dir = (PFATX_FCB)TargetFileObject->FsContext;
+		if (!dir || !(dir->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+			return STATUS_INVALID_PARAMETER;
+		}
+		targetDir = dir->IsRoot ? Vol->RootDirCluster : dir->FirstCluster;
+	}
+	if ((File->Attributes & FILE_ATTRIBUTE_DIRECTORY) && targetDir == File->FirstCluster) {
+		return STATUS_INVALID_PARAMETER;   // a directory into itself
+	}
+
+	// An entry of that name already there?
+	FATX_DIRENT existing;
+	ULONGLONG existingOffset;
+	NTSTATUS s = FatxLookupInDirectory(Vol, targetDir, &name, &existing, &existingOffset);
+	if (NT_SUCCESS(s) && existingOffset != File->DirentOffset) {
+		if (!Info->ReplaceIfExists) {
+			return STATUS_OBJECT_NAME_COLLISION;
+		}
+		if ((existing.Attributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_READONLY)) ||
+			FatxFindFcb(Vol, existingOffset)) {
+			return STATUS_ACCESS_DENIED;
+		}
+		UCHAR deleted = FATX_DIRENT_DELETED;
+		s = FatxWriteRaw(Vol->TargetDeviceObject, existingOffset, 1, &deleted);
+		if (!NT_SUCCESS(s)) return s;
+		s = FatxFreeChain(Vol, existing.FirstCluster);
+		if (!NT_SUCCESS(s)) return s;
+	}
+	else if (!NT_SUCCESS(s) && s != STATUS_OBJECT_NAME_NOT_FOUND) {
+		return s;
+	}
+
+	FATX_DIRENT dirent;
+	s = FatxReadRaw(Vol->TargetDeviceObject, File->DirentOffset, FATX_DIRENT_SIZE, &dirent);
+	if (!NT_SUCCESS(s)) return s;
+	dirent.NameLength = (UCHAR)name.Length;
+	memset(dirent.Name, 0xFF, sizeof(dirent.Name));
+	memcpy(dirent.Name, name.Buffer, name.Length);
+
+	if (targetDir == File->ParentCluster) {
+		return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset, FATX_DIRENT_SIZE, &dirent);
+	}
+
+	// Move: a new entry in the target directory, then the old one goes.
+	ULONGLONG newOffset;
+	s = FatxCreateDirent(Vol, targetDir, &name, dirent.Attributes, &newOffset);
+	if (!NT_SUCCESS(s)) return s;
+	s = FatxWriteRaw(Vol->TargetDeviceObject, newOffset, FATX_DIRENT_SIZE, &dirent);
+	if (!NT_SUCCESS(s)) return s;
+	UCHAR deleted = FATX_DIRENT_DELETED;
+	s = FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset, 1, &deleted);
+	if (!NT_SUCCESS(s)) return s;
+	File->DirentOffset = newOffset;
+	File->ParentCluster = targetDir;
+	return STATUS_SUCCESS;
+}
+
 // IRP_MJ_SET_INFORMATION: times and attributes, end of file and allocation
-// (truncate or extend), the file position, delete.
+// (truncate or extend), the file position, delete, rename.
 static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
@@ -1649,7 +1771,7 @@ static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP 
 		}
 		break;
 	case FileRenameInformation:
-		Status = STATUS_NOT_IMPLEMENTED;
+		Status = FatxRename(Vol, file, (PFILE_RENAME_INFORMATION)Buffer, isp->Parameters.SetFile.FileObject);
 		break;
 	default:
 		Status = STATUS_INVALID_PARAMETER;
