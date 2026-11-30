@@ -212,6 +212,8 @@ struct XkXbeLaunch {
 };
 bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch);   // false: no XBE handed over
 bool xk_start_xbe(const XkXbeLaunch& launch);                  // the title's thread
+void xk_trace_init(bool all);                        // trace.cpp: XK_BOOT_TRACE
+ULONG xk_trace_thunk(ULONG ordinal, ULONG target);   // a thunk's traced address
 
 // ---- Exports used internally ----------------------------------------------
 extern "C" volatile ULONG KeTickCount;

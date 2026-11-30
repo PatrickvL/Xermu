@@ -70,6 +70,7 @@ set(XK_SOURCES
     src/selftest.cpp
     src/smbus.cpp
     src/thread.cpp
+    src/trace.cpp
     src/vm.cpp
     src/wait.cpp
     src/xc.cpp
@@ -82,6 +83,7 @@ set(XK_ASM_SOURCES
     src/isr.S
     src/seh.S
     src/swap.S
+    src/trace.S
 )
 
 # Exports: the .def file and the stubs, from the table and the sources' marks.
@@ -131,6 +133,6 @@ set_source_files_properties(src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp s
 target_link_options(xboxkrnl PRIVATE
     /machine:x86 /base:0x80010000 /fixed /dynamicbase:no /subsystem:native
     /entry:KernelEntry /nodefaultlib /safeseh:no /noimplib /Brepro /opt:ref
-    /def:${XK_DEF})
+    /def:${XK_DEF} /map:${CMAKE_CURRENT_BINARY_DIR}/xboxkrnl.map)   # the map: kernel addresses in logs to functions
 
 install(TARGETS xboxkrnl RUNTIME DESTINATION .)

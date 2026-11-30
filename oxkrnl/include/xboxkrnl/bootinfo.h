@@ -20,6 +20,8 @@
 // XkBootInfo.flags
 #define XK_BOOT_HAVE_KEYS 0x1u        // eeprom_key/cert_key are valid
 #define XK_BOOT_SELFTEST  0x2u        // run the kernel self-test instead of the XBE
+#define XK_BOOT_TRACE     0x4u        // log the title's kernel calls (the first ones of each export)
+#define XK_BOOT_TRACE_ALL 0x8u        // with XK_BOOT_TRACE: log every call
 
 typedef struct XkBootInfo {
     uint32_t magic;          // XK_BOOT_MAGIC

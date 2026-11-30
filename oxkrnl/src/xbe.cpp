@@ -23,6 +23,9 @@ namespace {
 // XeImageFileName's buffer.
 char g_image_name[256];
 
+// The loader's XkBootInfo.flags (XK_BOOT_TRACE).
+ULONG g_boot_flags;
+
 bool in_image(ULONG va, const XbeImageHeader* h) {
     return va >= h->base_address && va < h->base_address + h->size_of_image;
 }
@@ -104,6 +107,7 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch);
 }  // namespace
 
 bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
+    g_boot_flags = bi ? bi->flags : 0;
     if (bi && bi->xbe_pa && bi->xbe_size >= sizeof(XbeImageHeader)) {
         XbeSource src;
         src.memory = xk_pa_ptr<const UCHAR>(bi->xbe_pa);
@@ -162,12 +166,14 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
     if (!in_image(entry, h) || !in_image(thunks, h)) xk_panic("XBE entry point or thunk table outside the image");
 
     ULONG resolved = 0, missing = 0;
+    const bool trace = g_boot_flags & XK_BOOT_TRACE;
+    if (trace) xk_trace_init(g_boot_flags & XK_BOOT_TRACE_ALL);
     for (auto* t = reinterpret_cast<ULONG*>(thunks); *t; ++t) {
         if (!(*t & 0x80000000u)) continue;   // already an address
         ULONG ordinal = *t & 0x7FFFFFFFu;
         ULONG addr = xk_export_address(ordinal);
         if (addr) {
-            *t = addr;
+            *t = trace ? xk_trace_thunk(ordinal, addr) : addr;
             ++resolved;
         } else {
             xk_printf("[xe] thunk for unknown ordinal %u\n", ordinal);
