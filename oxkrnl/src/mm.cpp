@@ -23,8 +23,12 @@ constexpr ULONG POOL_SIZE = 2u << 20;
 ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
 ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
-USHORT g_run[MAX_PAGES];             // allocation length in pages, at its first page
-USHORT g_protect[MAX_PAGES];         // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
+// In pages of their own (xk_mm_init), not in the image, which has to end
+// below physical 0x61000: Halo was seen asking for contiguous memory
+// from there up (lowest address 0x61000) and failing when the kernel's
+// image covered it.
+USHORT* g_run;                       // allocation length in pages, at its first page
+USHORT* g_protect;                   // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
 ULONG g_page_dir_pa;
 
 bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
@@ -79,6 +83,8 @@ void xk_mm_init(const XkBootInfo* bi) {
     // the kernel image, the boot information and the XBE it points to.
     reserve(0, 0x10000);
     reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
+    if (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + kernel_image_size() > 0x61000)
+        xk_printf("[mm] warning: the kernel image reaches past physical 0x61000\n");
     // The NV2A instance memory and the page above it, at the top of the
     // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
     // at the top of RAM too, as on a development kit.
@@ -88,6 +94,26 @@ void xk_mm_init(const XkBootInfo* bi) {
         ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
         reserve(bi_pa, sizeof(XkBootInfo));
         if (bi->xbe_pa && bi->xbe_size) reserve(bi->xbe_pa, bi->xbe_size);
+    }
+
+    // The per-page tables, top down from the highest free pages (the
+    // allocator records runs in one of them, so it cannot place them).
+    {
+        const ULONG bytes = 2 * g_pages * sizeof(USHORT);
+        const ULONG count = (bytes + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
+        ULONG start = g_pages - count;
+        for (;; --start) {
+            ULONG n = 0;
+            while (n < count && !page_used(start + n)) ++n;
+            if (n == count) break;
+            if (!start) xk_panic("no memory for the page tables");
+        }
+        for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
+        auto* tables = xk_pa_ptr<USHORT>(start * XK_PAGE_SIZE);
+        memset(tables, 0, count * XK_PAGE_SIZE);
+        g_run = tables;
+        g_protect = tables + g_pages;
+        g_run[start] = (USHORT)count;
     }
 
     // Our page directory: RAM at 0x80000000, devices identity mapped.
