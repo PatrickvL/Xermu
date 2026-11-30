@@ -490,7 +490,7 @@ Items 8-10 are in for the hard disk and the DVD drive:
   while a volume is mounted (no remount on STATUS_VERIFY_REQUIRED), DVD
   authentication itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 80 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 81 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
 XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, seven check
 AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
@@ -590,9 +590,14 @@ Focus at 0x6A, Xcalibur at 0x70), gets Cromwell's register sets
 (`conexant.c`, `focus.c`) for the mode, computed in integers: SD timing,
 PLL, burst, subcarrier and WSS clock per TV standard; the HDTV and VGA
 sets.  The Xcalibur is detected, not programmed (no reference set-up but
-a register dump, which is not used).  Not yet: the NV2A's interlaced
-scan-out for 1080i, widescreen signalling, and 576-line PAL frame buffers
-(the height follows the width).  Xermu's SMBus models the three encoders
+a register dump, which is not used).  The Conexant inserts widescreen
+signalling on SD outputs for the _16x9 Modes and AV_OPTION_WIDESCREEN
+(registers from its datasheet, Conexant 100381B; payload per ETS 300 294
+and IEC 61880).  A 576-line PAL-I Mode (six TV-mode index values, facts of
+the interface) gets a 576-line frame buffer; otherwise the height follows
+the width.  Not yet: the NV2A's interlaced scan-out for 1080i (Xermu shows
+whole frames, so it would only change field timing), WSS on the Focus and
+Xcalibur.  Xermu's SMBus models the three encoders
 as register files, one present (`XboxOptions::video_encoder`).
 AvSendTVEncoderOption (`av_options.cpp`) is ported from nboxkrnl's
 `xermu` branch: the capability query (AV pack, factory standard and
