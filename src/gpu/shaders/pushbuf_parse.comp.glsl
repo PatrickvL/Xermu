@@ -684,7 +684,7 @@ void clear_surface(uint flags) {
     gpu.data[CTL_CLEAR + 12u] = flags;
     bool swz = ((format >> 8) & 0xFu) == 2u;   // (swizzled: the whole surface)
     if ((flags & 0xF0u) != 0u) {
-        uint bpp = fmt <= 3u ? 2u : 4u;
+        uint bpp = surface_color_bpp(fmt);
         if (swz) mark_dirty(fb_offset, surface_bytes(format, sr, pitch, bpp));
         else     mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * bpp);
     }
@@ -1200,7 +1200,7 @@ void main() {
     gpu.data[CTL_BATCH_SURFACE + 5u] = sr.z - sr.x;
     gpu.data[CTL_BATCH_SURFACE + 6u] = sr.w - sr.y;
     uint fmt = format & 0xFu;
-    bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 8u;
+    bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 0xAu;
     gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 1u] = drawable ? (h + 7u) / 8u : 0u;
     gpu.data[CTL_DISPATCH + 2u] = 1u;
@@ -1214,7 +1214,7 @@ void main() {
     gpu.data[CTL_BATCH_ZETA + 3u] = zeta ? 1u : 0u;
     if (zeta) mark_dirty(zoff, surface_bytes(format, sr, zpitch, zk == 1u ? 2u : 4u));
     if (drawable) {
-        uint bpp = fmt <= 3u ? 2u : 4u;
+        uint bpp = surface_color_bpp(fmt);
         gpu.data[CTL_STAT_BATCHES] += 1u;
         mark_dirty(color, surface_bytes(format, sr, pitch, bpp));
     } else {

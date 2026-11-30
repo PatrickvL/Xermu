@@ -183,6 +183,15 @@ static constexpr uint32_t CRX = 0x3D4;   // CRTC index (byte)
 static constexpr uint32_t CR  = 0x3D5;   // CRTC data of the indexed register (byte)
 } // namespace pcrtc
 
+// PRMDIO (0x681000): the VGA DAC palette through byte ports.  The NV2A
+// passes every scanned-out colour channel through it (the gamma ramp,
+// Direct3D's SetGammaRamp; xemu 69ceec4, Terminator 3 #2955).
+namespace prmdio {
+static constexpr uint32_t READ_MODE_ADDRESS  = 0x3C7;   // palette index to read (byte)
+static constexpr uint32_t WRITE_MODE_ADDRESS = 0x3C8;   // palette index to write (byte)
+static constexpr uint32_t PALETTE_DATA       = 0x3C9;   // R, G, B of the index, auto-increment
+} // namespace prmdio
+
 namespace pramdac {
 static constexpr uint32_t NVPLL     = 0x500;   // core PLL
 static constexpr uint32_t MPLL      = 0x504;   // memory PLL
@@ -364,6 +373,12 @@ struct Nv2aState {
     // PRMCIO: the VGA CRTC registers (CR00-CRFF) and the index selecting one.
     uint8_t crtc_index = 0;
     uint8_t crtc_cr[256] = {};
+
+    // PRMDIO: the DAC palette (256 × R, G, B) and its byte cursors; scanout
+    // applies it once the guest has written it (until then: identity).
+    uint8_t dac_palette[256 * 3] = {};
+    uint16_t dac_write_pos = 0, dac_read_pos = 0;
+    bool dac_palette_written = false;
 
     // PCRTC vblank
     uint32_t vblank_counter = 0;
@@ -1123,6 +1138,21 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         }
         return v;
     }
+    // --- PRMDIO (0x681000): byte lanes; the DAC palette ports ---
+    if (off >= 0x681000 && off < 0x682000) {
+        uint32_t v = 0;
+        for (unsigned i = 0; i < size && i < 4; ++i) {
+            const uint32_t r = off - 0x681000 + i;
+            uint8_t b = 0;
+            if (r == prmdio::WRITE_MODE_ADDRESS) b = uint8_t(nv->dac_write_pos / 3);
+            else if (r == prmdio::PALETTE_DATA) {
+                b = nv->dac_palette[nv->dac_read_pos];
+                nv->dac_read_pos = uint16_t((nv->dac_read_pos + 1) % (256 * 3));
+            }
+            v |= uint32_t(b) << (8 * i);
+        }
+        return v;
+    }
     // --- PRAMDAC (0x680000) ---
     if (off >= 0x680000 && off < 0x681000) {
         uint32_t r = off - 0x680000;
@@ -1368,6 +1398,21 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             const uint8_t b = uint8_t(val >> (8 * i));
             if (r == prmcio::CRX) nv->crtc_index = b;
             else if (r == prmcio::CR) nv->crtc_cr[nv->crtc_index] = b;
+        }
+        return;
+    }
+    // --- PRMDIO (0x681000): byte lanes; the DAC palette ports ---
+    if (off >= 0x681000 && off < 0x682000) {
+        for (unsigned i = 0; i < size && i < 4; ++i) {
+            const uint32_t r = off - 0x681000 + i;
+            const uint8_t b = uint8_t(val >> (8 * i));
+            if (r == prmdio::WRITE_MODE_ADDRESS) nv->dac_write_pos = uint16_t(b * 3);
+            else if (r == prmdio::READ_MODE_ADDRESS) nv->dac_read_pos = uint16_t(b * 3);
+            else if (r == prmdio::PALETTE_DATA) {
+                nv->dac_palette[nv->dac_write_pos] = b;
+                nv->dac_write_pos = uint16_t((nv->dac_write_pos + 1) % (256 * 3));
+                nv->dac_palette_written = true;
+            }
         }
         return;
     }

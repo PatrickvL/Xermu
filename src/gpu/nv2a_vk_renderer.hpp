@@ -203,6 +203,10 @@ struct PfifoControlBlock {
     // draws with SET_ZPASS_PIXEL_COUNT_ENABLE, since CLEAR_REPORT_VALUE
     // (fragment shader atomics; GET_REPORT writes it to the report).
     uint32_t zpass_count;               // 2537
+    // The DAC palette (gamma ramp) scanout applies: enable (nonzero once
+    // the guest wrote it), then 256 entries 0x00RRGGBB (CPU -> GPU).
+    uint32_t gamma_enable;              // 2538
+    uint32_t gamma[256];                // 2539..2794
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -212,6 +216,7 @@ static_assert(offsetof(PfifoControlBlock, cache1) == 2140 * 4, "mirrored in the 
 static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, zpass_count) == 2537 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, gamma) == 2539 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -460,6 +465,10 @@ struct Nv2aVkRenderer {
         uint32_t key = 0;               // COLOR_KEY (R8G8B8)
     };
     void set_overlay(const Overlay& o);
+
+    // The DAC palette (PRMDIO, 256 × R, G, B) scanout passes the
+    // framebuffer through, or none (identity) until the guest writes it.
+    void set_gamma(const uint8_t* palette, bool enabled);
 
     // Copy mode only: refresh the RAM mirror from guest RAM (no-op when
     // imported).  Call before scanout() when the guest may have drawn with

@@ -54,6 +54,12 @@ void ram_write16_masked(uint addr, uint v, uint m) {
     atomicOr(ram.d[word >> 2], (v & m) << shift);
 }
 
+void ram_write8_masked(uint addr, uint v) {
+    uint word = addr & ~3u & ram_mask(), shift = (addr & 3u) * 8u;
+    atomicAnd(ram.d[word >> 2], ~(0xFFu << shift));
+    atomicOr(ram.d[word >> 2], (v & 0xFFu) << shift);
+}
+
 void clear_zeta_pixel(uint x, uint y, uint flags) {
     uint format = gpu.data[CTL_CLEAR + 6u];
     uint zpitch = gpu.data[CTL_CLEAR + 14u] & 0xFFFFu, kind = gpu.data[CTL_CLEAR + 14u] >> 16;
@@ -82,7 +88,7 @@ void clear_pixel() {
     uint fmt = format & 0xFu;
     uint value = gpu.data[CTL_CLEAR + 11u];
     uint flags = gpu.data[CTL_CLEAR + 12u];
-    uint bpp = fmt <= 3u ? 2u : 4u;
+    uint bpp = surface_color_bpp(fmt);
     uint addr = pixel_address(gpu.data[CTL_CLEAR + 4u], gpu.data[CTL_CLEAR + 5u], format, x, y, bpp);
     // CLEAR_SURFACE bits 4..7 = R, G, B, A.
     uint mask = 0u;
@@ -107,8 +113,14 @@ void clear_pixel() {
     // sets it), except that X1R5G5B5 forces its X bit to 0 (Z) or 1 (O).
     // Per-channel masks on 5 / 6 bits.  (Golden: Clear SCF_R5G6B5,
     // SCF_X1R5G5B5_O1R5G5B5, SFC_X1R5G5B5_Z1R5G5B5.)
+    if (fmt == 9u) {                                   // B8: the value's low byte
+        if ((mask & 0xFFu) != 0u) ram_write8_masked(addr, value);
+        return;
+    }
     uint v = value & 0xFFFFu, m = 0u;
-    if (fmt == 3u) {
+    if (fmt == 0xAu) {                                 // G8B8: the value's low 16 bits
+        m = ((mask & 0x0000FF00u) != 0u ? 0xFF00u : 0u) | ((mask & 0x000000FFu) != 0u ? 0x00FFu : 0u);
+    } else if (fmt == 3u) {
         if ((mask & 0x00FF0000u) != 0u) m |= 0xF800u;
         if ((mask & 0x0000FF00u) != 0u) m |= 0x07E0u;
         if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
@@ -126,8 +138,10 @@ void clear_pixel() {
 // RGBA): what the load writes, and what the store skips when no draw has
 // changed it.
 uvec4 load_color(uint addr, uint fmt, uint bpp) {
+    if (bpp == 1u) return uvec4(0u, 0u, ram_read8(addr), 255u);             // B8
     if (bpp == 2u) {
         uint v = ram_read16(addr);
+        if (fmt == 0xAu) return uvec4(0u, v >> 8, v & 0xFFu, 255u);      // G8B8
         if (fmt == 3u) return uvec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u);
         return uvec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u);
     }
@@ -181,7 +195,7 @@ void main() {
     // SET_SURFACE_FORMAT colour: 1/2 = X1R5G5B5 (Z/O), 3 = R5G6B5,
     // 4/5 = X8R8G8B8 (Z/O), 6/7 = X1A7R8G8B8 (Z/O), 8 = A8R8G8B8.
     uint fmt = format & 0xFu;
-    uint bpp = fmt <= 3u ? 2u : 4u;
+    uint bpp = surface_color_bpp(fmt);
     uint addr = pixel_address(color, pitch, format, x, y, bpp);
     ivec2 p = ivec2(x * s, y * s);
 
@@ -201,8 +215,11 @@ void main() {
     // conversion forces bits (the X of X1R5G5B5 / X8 / X1A7 formats) that
     // only the pixels the NV2A writes get.  (Golden: Surface format.)
     if (c == load_color(addr, fmt, bpp)) return;
-    if (bpp == 2u) {
-        uint v = fmt == 3u
+    if (bpp == 1u) {                                 // B8: blue
+        ram_write8_masked(addr, c.b);
+    } else if (bpp == 2u) {
+        uint v = fmt == 0xAu ? (c.g << 8) | c.b      // G8B8: green high, blue low
+               : fmt == 3u
             ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
             : ((fmt == 2u ? 1u : 0u) << 15) | ((c.r >> 3) << 10) | ((c.g >> 3) << 5) | (c.b >> 3);
         uint word = addr & ~3u, shift = (addr & 2u) * 8u;

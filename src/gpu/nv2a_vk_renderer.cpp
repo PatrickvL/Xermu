@@ -751,6 +751,16 @@ void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height
     c->display_format = uint32_t(format);
 }
 
+void Nv2aVkRenderer::set_gamma(const uint8_t* palette, bool enabled) {
+    if (!state_ptr) return;
+    PfifoControlBlock* c = ctl();
+    c->gamma_enable = enabled ? 1u : 0u;
+    if (!enabled) return;
+    for (int i = 0; i < 256; ++i)
+        c->gamma[i] = (uint32_t(palette[i * 3]) << 16) | (uint32_t(palette[i * 3 + 1]) << 8) |
+                      uint32_t(palette[i * 3 + 2]);
+}
+
 void Nv2aVkRenderer::set_overlay(const Overlay& o) {
     if (!state_ptr) return;
     uint32_t* v = ctl()->overlay;

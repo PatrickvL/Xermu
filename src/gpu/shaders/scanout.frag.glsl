@@ -39,16 +39,26 @@ float overlay_scale(uint din_dout, uint out_size) {
 }
 
 // The overlay over framebuffer pixel (px, py) of colour `c`.
+// The DAC palette (gamma ramp): each channel indexes its own column.
+uvec3 dac_palette(uvec3 c) {
+    if (gpu.data[CTL_GAMMA_ENABLE] == 0u) return c;
+    return uvec3((gpu.data[CTL_GAMMA + c.r] >> 16) & 0xFFu, (gpu.data[CTL_GAMMA + c.g] >> 8) & 0xFFu,
+                 gpu.data[CTL_GAMMA + c.b] & 0xFFu);
+}
+
+// The framebuffer colour `c` through the DAC palette, or the overlay where
+// it shows (the colour key compares the framebuffer's own value).
 uvec3 composite_overlay(uint px, uint py, uvec3 c) {
     uint flags = gpu.data[CTL_OVERLAY];
-    if ((flags & 1u) == 0u) return c;
+    uvec3 fb = dac_palette(c);
+    if ((flags & 1u) == 0u) return fb;
     uint pos = gpu.data[CTL_OVERLAY + 5u], size = gpu.data[CTL_OVERLAY + 6u];
     uvec2 out_pos = uvec2(pos & 0xFFFFu, pos >> 16), out_size = uvec2(size & 0xFFFFu, size >> 16);
     if (px < out_pos.x || py < out_pos.y || px >= out_pos.x + out_size.x || py >= out_pos.y + out_size.y)
-        return c;
+        return fb;
     if ((flags & 2u) != 0u) {
         uint key = gpu.data[CTL_OVERLAY + 9u];
-        if (c != uvec3((key >> 16) & 0xFFu, (key >> 8) & 0xFFu, key & 0xFFu)) return c;
+        if (c != uvec3((key >> 16) & 0xFFu, (key >> 8) & 0xFFu, key & 0xFFu)) return fb;
     }
     uint base = gpu.data[CTL_OVERLAY + 1u], pitch = gpu.data[CTL_OVERLAY + 2u];
     uint in_size = gpu.data[CTL_OVERLAY + 3u], point_in = gpu.data[CTL_OVERLAY + 4u];
@@ -56,7 +66,7 @@ uvec3 composite_overlay(uint px, uint py, uvec3 c) {
                       overlay_scale(gpu.data[CTL_OVERLAY + 8u], out_size.y));
     // An input larger than the output is cut to it (not scaled).
     vec2 in_dim = min(vec2(in_size & 0xFFFFu, in_size >> 16), floor(vec2(out_size) * scale + 0.5));
-    if (in_dim.x < 1.0 || in_dim.y < 1.0 || pitch == 0u) return c;
+    if (in_dim.x < 1.0 || in_dim.y < 1.0 || pitch == 0u) return fb;
     vec2 in_pos = vec2(float(point_in & 0x7FFFu) / 16.0, float(point_in >> 17) / 8.0);
     // Bilinear between the input pixel centres.
     vec2 src = in_pos + (vec2(px, py) + 0.5 - vec2(out_pos)) * scale - 0.5;

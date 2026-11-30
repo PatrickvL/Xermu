@@ -88,6 +88,8 @@ const uint CACHE1_DEPTH       = 128u;
 const uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
 const uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_attr_mask
 const uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
+const uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_enable
+const uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
 const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
@@ -185,6 +187,12 @@ const uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
 uint zeta_kind(uint surface_format) {
     uint z = (surface_format >> 4) & 0xFu;
     return z == 1u || z == 2u ? z : 0u;
+}
+
+// Bytes per pixel of a colour surface format (SET_SURFACE_FORMAT [3:0]):
+// X1R5G5B5 (1, 2) and R5G6B5 (3) 2, B8 (9) 1, G8B8 (0xA) 2, the rest 4.
+uint surface_color_bpp(uint fmt) {
+    return fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
 }
 
 // Anti-aliasing (SET_SURFACE_FORMAT [15:12]: 0 = CENTER_1, 1 =

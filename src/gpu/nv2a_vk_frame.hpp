@@ -245,6 +245,7 @@ inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     DisplayMode m = display_mode(nv);
     r.set_display(m.start, m.width, m.height, m.pitch, m.format);
     r.set_overlay(overlay_state(nv));
+    r.set_gamma(nv.dac_palette, nv.dac_palette_written);
 }
 
 } // namespace xbox
