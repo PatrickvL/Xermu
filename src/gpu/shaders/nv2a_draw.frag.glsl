@@ -515,6 +515,21 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     bool dfloat = g_tex.cf == 0x2Bu || g_tex.cf == 0x2Fu || g_tex.cf == 0x2Du || g_tex.cf == 0x31u;
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
     g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dmax) : 0.0;
+    // The reference is compared at the depth format's precision: truncated
+    // to an integer, or for the float formats to the stored encoding (as
+    // the zeta write, zeta_float_encode()).  (Golden: Texture shadow
+    // comparator 3P* / 3F* EQ / NE pages.)
+    if (mode == 2u) {
+        float r = g_tex.shadow_r;
+        if (!dfloat) r = floor(r);
+        else if (dfmt == 2u) {          // Z16 float: e4m12, bias 7
+            uint b = floatBitsToUint(r);
+            r = r < 0.0078125 ? 0.0 : uintBitsToFloat((((b - 0x3C000000u) >> 11) << 11) + 0x3C000000u);
+        } else {                        // Z24 float: fp32 >> 7
+            r = uintBitsToFloat((floatBitsToUint(r) >> 7) << 7);
+        }
+        g_tex.shadow_r = r;
+    }
     if (mode == 1u) uvw.z = 0.0;   // a volume in a 2D stage: its first layer (r = 0)
     if (g_tex.lin) {
         uint rect = ds(g_draw, DS_TEX_IMAGE_RECT + t);
