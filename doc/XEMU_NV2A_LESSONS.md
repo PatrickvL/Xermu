@@ -173,6 +173,7 @@ it.
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
 | Alpha test on the rounded value | f701573d44 | `round(a × 255)` compared with the 8-bit reference | a | alpha_func (likely) |
+| Vertex colour precision | — (golden images) | A vertex program's colour outputs (oD0 / oD1 / oB0 / oB1) reach the rasteriser rounded to 8 bits: Alpha_func's 0.495 → 0.505 alpha ramp passes EQUAL 0x7F exactly where 126 → 129 interpolates to [126.5, 127.5) | a: the vertex shader rounds a program's colours. Alpha_func 12 → 14 / 16 (Equal / NotEqual keep a 1–2 pixel boundary offset). Rounding the fixed function's lit colours too moved Shade_model Fixed_*_Smooth gradients away from golden (while the Specular pages came closer), so it is left out (see "Needs hardware") | alpha_func_tests.cpp |
 | Unknown blend factor / equation / front face | 21718399f2, 5622af4981, dcad9d62b3 | The method is discarded and the old state stays | c: unknown values map to defaults | — |
 | Surface formats B8 (9), G8B8 (0xA) | — | 1 and 2 bytes per pixel: B8 holds blue, G8B8 green (high) and blue (low) | a | Surface format Fmt_B8 match, Fmt_G8B8 close (mean 5.3 / 9.9 → 0) |
 | X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1, but only in the pixels drawn: pixels no draw touched keep their memory | a (0ded88a; drawn mask): formats without stored alpha (X1R5G5B5, R5G6B5, X8R8G8B8, B8, G8B8) mark drawn pixels in the render target's alpha, which the blender reads as one; the store writes exactly those. X1A7 keeps a real alpha, so there the store skips unchanged pixels | Surface format (3 → 5 match; X1R5G5B5_O mean 30.7 → 1.2) |
@@ -373,6 +374,17 @@ render. The list is meant to become new tests for abaire's repository.
   program, perspective on; a single-colour texture per corner (or a 4 × 4
   checker in s, t) shows where the far corner lands and how attributes
   run towards it.
+
+- **Fixed-function colour precision.** *Question:* at what precision do
+  the fixed function's lit colours enter the rasteriser? *Why open:*
+  rounding them to 8 bits (as a program's outputs evidently are) brings the
+  Specular / Lighting pages' 1-LSB residue closer to golden but moves
+  Shade_model Fixed_*_Smooth further away; both are sub-threshold
+  gradients with several other 1-LSB sources (interpolator, combiner).
+  *Test:* fixed function, lighting on with one infinite light, scene
+  ambient k / 1024 for k = 0..8 per page (so the lit colour runs between
+  8-bit steps), a 640-pixel wide quad with constant colour, read back:
+  rounding, truncation or more bits give different step positions.
 
 ### Vertex and fog side
 

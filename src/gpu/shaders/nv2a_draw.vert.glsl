@@ -694,6 +694,12 @@ void specular_outputs(bool program) {
     if ((lc & 0x20000u) == 0u) o_regs[4].a = o_regs[8].a = 1.0;
 }
 
+// Colour outputs: NaN -> 1, clamped; a program's rounded to 8 bits.
+vec4 vertex_colour(vec4 c, bool program) {
+    c = clamp(nan_to_one(c), 0.0, 1.0);
+    return program ? round(c * 255.0) / 255.0 : c;
+}
+
 void main() {
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
@@ -874,10 +880,16 @@ void main() {
         o_regs[3] = flat_regs[0]; o_regs[4] = flat_regs[1];
         o_regs[7] = flat_regs[2]; o_regs[8] = flat_regs[3];
     }
-    v_color0 = clamp(nan_to_one(o_regs[3]), 0.0, 1.0);
-    v_color1 = clamp(nan_to_one(o_regs[4]), 0.0, 1.0);
-    v_bcolor0 = clamp(nan_to_one(o_regs[7]), 0.0, 1.0);
-    v_bcolor1 = clamp(nan_to_one(o_regs[8]), 0.0, 1.0);
+    // A vertex program's colour outputs reach the rasteriser as 8-bit
+    // values, rounded (Alpha_func: the 0.495 .. 0.505 alpha ramp passes
+    // EQUAL 0x7F exactly where 126 .. 129 interpolates to 127, i.e. rounds
+    // to it).  The fixed function's lit colours keep more precision
+    // (Shade_model Fixed_*_Smooth gradients are farther from golden when
+    // rounded).
+    v_color0 = vertex_colour(o_regs[3], program);
+    v_color1 = vertex_colour(o_regs[4], program);
+    v_bcolor0 = vertex_colour(o_regs[7], program);
+    v_bcolor1 = vertex_colour(o_regs[8], program);
     if (fill_line || fill_point) {
         // The fragment shader picks a pair by its own (the quad's) facing.
         bool two_side = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u;
