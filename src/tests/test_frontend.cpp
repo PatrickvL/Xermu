@@ -286,6 +286,27 @@ static void test_host_env() {
     CHECK(!start_fullscreen(-1, deck_desktop));
 }
 
+// The controller menu's Back + Start hold.
+static void test_menu_hold() {
+    const uint32_t back = 1u << kPadButtonBack, start = 1u << kPadButtonStart;
+    CHECK(menu_combo_held(back | start) && menu_combo_held(back | start | 1u));
+    CHECK(!menu_combo_held(back) && !menu_combo_held(start) && !menu_combo_held(0));
+
+    HoldTrigger h;
+    CHECK(h.hold_ms == kMenuHoldMs && kMenuHoldMs == 1000);
+    CHECK(!h.update(true, 5000));                // the hold starts
+    CHECK(!h.update(true, 5999));                // not yet
+    CHECK(h.update(true, 6000));                 // a second: fires
+    CHECK(!h.update(true, 6016) && !h.update(true, 9000));   // once per hold
+    CHECK(!h.update(false, 9016));               // released
+    CHECK(!h.update(true, 10000));               // a new hold starts over
+    CHECK(!h.update(true, 10500));
+    CHECK(!h.update(false, 10600));              // released early: nothing
+    CHECK(!h.update(true, 10700));
+    CHECK(!h.update(true, 11600));               // timed from 10700, not 10000
+    CHECK(h.update(true, 11700));
+}
+
 // The controller file browser's listing.
 static void test_file_browser(const std::filesystem::path& dir) {
     namespace fs = std::filesystem;
@@ -512,6 +533,7 @@ int main() {
     test_network(dir);
     test_log_config();
     test_host_env();
+    test_menu_hold();
     test_file_browser(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }

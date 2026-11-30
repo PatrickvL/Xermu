@@ -143,4 +143,32 @@ struct PortRoute {
 PortRoute route_port(std::string_view setting, int port, int pads_present);
 inline constexpr const char* kPortSettings[] = {"auto", "keyboard", "gamepad1", "gamepad2", "gamepad3", "gamepad4", "none"};
 
+// The controller menu's button combination: Back + Start held together on
+// one gamepad for kMenuHoldMs.  While the hold builds up the buttons still
+// reach the guest (a title's own Back + Start combinations keep working);
+// releasing early does nothing.
+inline constexpr int kPadButtonBack = 4, kPadButtonStart = 6;   // SDL_GAMEPAD_BUTTON_BACK / _START
+inline constexpr uint64_t kMenuHoldMs = 1000;
+inline constexpr bool menu_combo_held(uint32_t buttons) {
+    constexpr uint32_t both = (1u << kPadButtonBack) | (1u << kPadButtonStart);
+    return (buttons & both) == both;
+}
+
+// A hold that fires once after `hold_ms`, then not again until released.
+struct HoldTrigger {
+    uint64_t hold_ms = kMenuHoldMs;
+    uint64_t since_ms = 0;
+    bool     holding = false;
+    bool     fired = false;
+    // Call every frame with whether the combination is held now; true on
+    // the frame the hold completes.
+    bool update(bool held, uint64_t now_ms) {
+        if (!held) { holding = fired = false; return false; }
+        if (!holding) { holding = true; since_ms = now_ms; }
+        if (fired || now_ms - since_ms < hold_ms) return false;
+        fired = true;
+        return true;
+    }
+};
+
 } // namespace frontend

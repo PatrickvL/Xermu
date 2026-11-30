@@ -579,7 +579,7 @@ void draw_library(UiState& ui) {
         }
     }
     if (ui.gamepad_mode)
-        ImGui::TextColored(kDim, "%zu titles  |  D-pad select, A launches  |  Back + Start or Guide: menu  |",
+        ImGui::TextColored(kDim, "%zu titles  |  D-pad select, A launches  |  hold Back + Start or press Guide: menu  |",
                            ui.library->size());
     else
         ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",

@@ -22,8 +22,9 @@
 //                            title, focus or not (with --screenshot-ui)
 //   --fullscreen, --windowed start so (default: fullscreen on a Steam Deck
 //                            or in Steam's Gaming Mode, frontend/host_env.hpp)
-// A gamepad drives the UI too: Guide, or Back + Start, opens the controller
-// menu (pausing the title); the library and the settings take the D-pad.
+// A gamepad drives the UI too: Guide, or Back + Start held for a second,
+// opens the controller menu (pausing the title); the library and the
+// settings take the D-pad.
 // ---------------------------------------------------------------------------
 
 #include "xermu_version.h"
@@ -570,6 +571,9 @@ static std::string find_data_root(const char* argv0, const std::vector<std::stri
     return "data";
 }
 
+static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
+              SDL_GAMEPAD_BUTTON_START == frontend::kPadButtonStart, "frontend/input_map.hpp's button indices");
+
 // SDL file dialogs answer through a callback, possibly on another thread.
 enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD };
 struct DialogResult {
@@ -685,7 +689,9 @@ struct App {
     // closed, binding captured), the guest and ImGui's nav wait until every
     // button is up, so the press does not carry over.
     bool                   pads_wait_release = false;
-    bool                   menu_paused = false;      // the controller menu paused the title
+    bool                   menu_paused = false;      // the controller menu or the settings paused the title
+    bool                   ui_over_title = false;    // last frame: the menu, settings or browser were open
+    frontend::HoldTrigger  menu_hold;                // Back + Start held: the controller menu
     std::string            home;                     // $HOME (file browser, suggestions)
 
     void log(const char* msg) {
@@ -1060,7 +1066,17 @@ struct App {
                 if (hp[i].axes[a] > 0.3f) any_down = true;
         }
         if (!any_down) pads_wait_release = false;
+        // Back + Start held on one gamepad: the controller menu.  Until the
+        // hold completes the buttons go to the guest as usual.
+        bool combo = false;
+        for (int i = 0; i < npads; ++i)
+            if (frontend::menu_combo_held(hp[i].buttons)) combo = true;
+        if (menu_hold.update(focused && !ui.rebind.active && combo, SDL_GetTicks())) toggle_quick_menu();
         const bool pads_allowed = focused && !ui.rebind.active && !ui.show_quick_menu && !pads_wait_release;
+        // The UI has the pad while the menu, the settings or the browser
+        // are over the title (which is paused then): the mappers still run
+        // for the Input tab's preview, the guest gets nothing.
+        const bool ui_has_pad = ui.show_quick_menu || ui.show_settings || ui.browser.open;
         const bool live = state == AppState::Running && sys.hw;
         const uint64_t now = SDL_GetTicks();
         for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
@@ -1070,7 +1086,7 @@ struct App {
             const frontend::HostPad* g = r.pad >= 0 && pads_allowed ? &hp[r.pad] : nullptr;
             mappers[p].update(settings.bindings, settings.tuning, k, g, dt, pad_out[p]);
             ui.pad_preview[p] = pad_out[p];
-            if (!live) continue;
+            if (!live || ui_has_pad) continue;
             if (r.connected != port_connected[p]) {
                 port_connected[p] = r.connected;
                 const bool c = r.connected;
@@ -1284,9 +1300,15 @@ struct App {
         if (ui.show_quick_menu) {
             ui.browser.open = false;
             capture_mouse(false);
-            if (state == AppState::Running && !paused) { set_paused(true); menu_paused = true; }
+            pause_for_ui();
         }
-        pads_wait_release = true;
+        pads_wait_release = true;   // the combination's release stays out of the guest
+    }
+
+    // The menu, the settings or the browser came over the running title:
+    // pause it (resumed when they are all closed, unless the user paused it).
+    void pause_for_ui() {
+        if (state == AppState::Running && !paused) { set_paused(true); menu_paused = true; }
     }
 };
 
@@ -1601,17 +1623,10 @@ int main(int argc, char** argv) {
                 break;
             }
             if (app.ui.rebind.active && app.rebind_event(event)) continue;
-            // The controller menu: Guide, or Back + Start together.
-            if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
-                const int b = event.gbutton.button;
-                SDL_Gamepad* g = SDL_GetGamepadFromID(event.gbutton.which);
-                const bool chord =
-                    g && ((b == SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_START)) ||
-                          (b == SDL_GAMEPAD_BUTTON_START && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_BACK)));
-                if (b == SDL_GAMEPAD_BUTTON_GUIDE || chord) {
-                    app.toggle_quick_menu();
-                    continue;
-                }
+            // The controller menu: Guide at once (Back + Start held: update_input).
+            if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+                app.toggle_quick_menu();
+                continue;
             }
             switch (event.type) {
             case SDL_EVENT_KEY_DOWN: {
@@ -1719,7 +1734,12 @@ int main(int argc, char** argv) {
         // A gamepad drives ImGui's nav while the UI is in front: the
         // library, the controller menu, the settings, the browser, an error.
         // Not while a binding is captured or a press the UI acted on is held.
+        // Over a running title the UI pauses it and has the pad
+        // (update_input), however it was opened (pad, F2, the menu bar).
         {
+            const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open;
+            if (over && !app.ui_over_title) app.pause_for_ui();
+            app.ui_over_title = over;
             if (app.ui.rebind.active) app.pads_wait_release = true;
             const frontend::UiState& u = app.ui;
             const bool ui_front = app.state == AppState::Menu || u.show_quick_menu || u.show_settings ||

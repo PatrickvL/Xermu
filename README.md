@@ -177,11 +177,15 @@ The default controller mapping is:
 Everything can be rebound, and SDL gamepads work too.
 
 A gamepad also drives the UI. In the library the D-pad picks a title and A
-launches it; **Back + Start** together (or the Guide button) opens the
-controller menu, which pauses the title and offers resume, restart,
+launches it. **Holding Back + Start for a second** (or pressing the Guide
+button) opens the controller menu; until the hold completes the buttons
+reach the title as usual, so its own Back + Start combinations still work.
+The menu pauses the title and offers resume, restart,
 screenshot, back to the library, settings, fullscreen, the FPS overlay and
 quit, and in the library opening a title or disc image and adding a library
-folder. B closes the menu, the settings and the file browser. While a
+folder. B closes the menu, the settings and the file browser. The settings
+pause a running title too (however they are opened), and while the menu, the
+settings or the browser are open the gamepad drives them, not the title. While a
 gamepad is in use, the files are picked in Xermu's own browser instead of
 the desktop's dialog, and the bar over a running title stays hidden until
 the mouse moves. `--fullscreen` and `--windowed` choose how Xermu starts;
@@ -324,8 +328,8 @@ glibc from SteamOS).
    folder from the controller menu → **Add a library folder…**.
 
 In **Gaming Mode** Xermu starts in fullscreen with a 150 % UI scale and
-controller-first: the library takes the D-pad, Back + Start (View + Menu on
-the Deck) opens the controller menu, and **Quit Xermu** in that menu
+controller-first: the library takes the D-pad, holding Back + Start (View +
+Menu on the Deck) for a second opens the controller menu, and **Quit Xermu** in that menu
 closes it (as does Steam → Exit game). The Steam and ··· buttons stay
 Steam's. Steam's default *Gamepad* controller layout is the right one; the
 Deck's controls reach Xermu as an Xbox-style gamepad. Use Steam's on-screen
