@@ -529,7 +529,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         uint smode = 0u;
         float lum = 1.0;
         switch (mode) {
-        case 0u: break;
+        case 0u: r = vec4(0.0, 0.0, 0.0, 1.0); break;   // NONE (so r0.a starts at 1.0)
         case 1u: case 2u: case 3u:
             if (en) smode = mode;
             break;
@@ -846,7 +846,7 @@ void main() {
     regs[9]  = tex[1];
     regs[10] = tex[2];
     regs[11] = tex[3];
-    regs[12].a = regs[8].a;   // r0.a starts as t0.a
+    regs[12].a = regs[8].a;   // r0.a starts as t0.a (1.0 when stage 0 is NONE)
 
     [[dont_unroll]] for (uint s = 0u; s < stages; s++) {
         regs[1] = unpack_color(ds(g_draw, DS_FACTOR0 + (factor0_per_stage ? s : 0u)));
