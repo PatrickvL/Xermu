@@ -22,6 +22,8 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     vec4 x;
     if (mux == 1u)      x = r_regs[min(r, 12u)];
     else if (mux == 2u) x = v_regs[v];
+    // A0 from an infinite, NaN or huge ARL operand reads zero (see ARL).
+    else if (rel && abs(a0) > 0x10000) x = vec4(0.0);
     else                x = vsh_const(uint(max(int(c) + (rel ? a0 : 0), 0)));
     x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
     return neg != 0u ? -x : x;
@@ -73,7 +75,13 @@ void run_program(uint start) {
         case 10u: m = max(A, B); break;                             // MAX
         case 11u: m = vec4(lessThan(A, B)); break;                  // SLT
         case 12u: m = vec4(greaterThanEqual(A, B)); break;          // SGE
-        case 13u: a0 = int(floor(A.x + 0.001)); break;              // ARL
+        case 13u:                                                   // ARL
+            // Infinite, NaN and huge operands make A0-relative constant
+            // reads return zero (Vertex_shader_exceptional_ILU ARL page:
+            // inf, NaN, ±MAX); int() of them is undefined in GLSL.
+            a0 = (floatBitsToUint(A.x) & 0x7FFFFFFFu) >= 0x4B000000u ? 0x40000000
+               : int(floor(A.x + 0.001));
+            break;
         default: break;
         }
         vec4 il = vec4(0.0);

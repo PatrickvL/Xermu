@@ -105,6 +105,8 @@ it.
 | oFog not forced to 1 | 6f878ede01 | oFog keeps its value until written | **b** (see carryover) | fog_tests.cpp |
 | Register carryover | aa54c34cae, #2642 #2198 #1852 #1602 (FIFA, Sensible Soccer, shadows) | An output the program doesn't write keeps the **previous vertex's** value; tested for oFog | **b**: `o_regs` reset per vertex | fog_carryover_tests.cpp |
 | NaN outputs | c720af00bb | NaN in oD*/oB*/oFog becomes 1.0 | a (2c76792) for oD*/oB*; oFog's NaN gives the per-mode fog constant (aee6a8e) | — |
+| ARL of exceptional values | — (golden images) | An infinite, NaN or huge (±MAX) ARL operand makes A0-relative constant reads return zero; denormals and ±0 give A0 = 0 | a: Vertex_shader_exceptional_ILU ARL matches | vertex_shader_exceptional_value_tests.cpp |
+| Vertex-program float rounding (xqemu #78) | — | The NV2A adder truncates the smaller addend to a 2^-28 window and rounds differently from IEEE | c: the Vertex_shader_rounding OpRounding_* pages draw nothing on llvmpipe's portable path (depth-encoded results), so not yet comparable; no ARL or attribute-conversion page exists there | vertex_shader_rounding_tests.cpp |
 | LAUNCH_TRANSFORM_PROGRAM | 9d2d8691b5 | State shaders write constants | a | — |
 | Specular enable for programs | 672e9cd553; vsh.c | With `SPECULAR_ENABLE` off, D1/B1 = (0,0,0,1) for programs too; without ALPHA_FROM_MATERIAL_SPECULAR, D1.a = 1 | a (2c76792), also fixed function without SEPARATE_SPECULAR (D0 += lit specular, D1 = vertex specular); golden check pending | specular_tests.cpp |
 
