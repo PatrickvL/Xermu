@@ -204,7 +204,9 @@ const uint NV097_SET_EYE_POSITION         = 0x0A50;
 const uint LIGHT_LOCAL_RANGE = 0x24u;
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              out vec4 d0, out vec4 d1) {
-    uint cm = vs_read(NV097_SET_COLOR_MATERIAL);
+    // The back side's sources are SET_COLOR_MATERIAL [15:8] (from the
+    // front vertex colours; Lighting_Two_Sided BackMaterialSource*).
+    uint cm = vs_read(NV097_SET_COLOR_MATERIAL) >> (back ? 8u : 0u);
     uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
     uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
     vec3 scene = pg_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR : NV097_SET_SCENE_AMBIENT_COLOR);
@@ -551,6 +553,12 @@ vec4 nan_to_one(vec4 v) {
 // colours.  Without ALPHA_FROM_MATERIAL_SPECULAR (bit 17) the alpha is 1.
 void specular_outputs(bool program) {
     if (vs_read(NV097_SET_SPECULAR_ENABLE) == 0u) {
+        // Fixed function: the lit specular still goes to the diffuse, as
+        // without SEPARATE_SPECULAR (Lighting_control FF_*NoSpec).
+        if (!program && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            o_regs[3].rgb += o_regs[4].rgb;
+            o_regs[7].rgb += o_regs[8].rgb;
+        }
         o_regs[4] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }

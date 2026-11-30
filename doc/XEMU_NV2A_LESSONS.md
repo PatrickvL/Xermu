@@ -25,6 +25,10 @@ and `src/gpu/nv2a_vk_frame.hpp`. Status:
 - **b**: Xermu has the same bug, or lacks the feature.
 - **c**: can't tell without a test.
 
+**Golden checks (2026-11-30, Intel, full path).** "n/m" counts pages whose
+pixels off by more than 8 are only raster edges (no 3 × 3 block of them);
+the rest are named.
+
 The *test* column names the `nxdk_pgraph_tests` source (`src/tests/*.cpp`) or
 golden-results page cited by the xemu commit. "(likely)" marks a suite I
 believe exists but that no xemu commit cites; check the name before relying on
@@ -60,7 +64,7 @@ it.
 | Cube q ignored | 02659dd3cc | The cube map lookup ignores the 4th coordinate | a: uses `tc.xyz` | — |
 | Shadow compare in PROJECT2D | 7c5d8b6546 | Compares the texel against 0 | a: same as xemu | texture_shadow_comparator (likely) |
 | Z16 float shadow compare | 8a97cec99f | Float depth textures compare as floats (Y16 float: 4-bit exponent, bias 7, 12-bit mantissa, 0..511.9375; X8_Y24 float: fp32 >> 7) | a: decoded and compared as floats | Texture shadow comparator, Texture format DepthFmt_*_FLOAT (mean 19–21 → 0.01–0.17) |
-| Point sprite coordinates | 41fa73d44c, #3093; psh.c | Only **texture coordinate 3** gets the sprite coordinate (s, t, 1, 1). Sprites need POINT_SMOOTH, and points or point fill mode, and not a line primitive | a (03b8d57): coordinate 3 only, (s, t, 1, 1); golden check pending. The fill-mode case waits for the fill modes | point_sprite_tests.cpp |
+| Point sprite coordinates | 41fa73d44c, #3093; psh.c | Only **texture coordinate 3** gets the sprite coordinate (s, t, 1, 1). Sprites need POINT_SMOOTH, and points or point fill mode, and not a line primitive | a (03b8d57): coordinate 3 only, (s, t, 1, 1). Point_sprite 3/5 before the fill modes landed (PolygonMode_Point needed them; AlphaTest differs inside the sprites, open) | point_sprite_tests.cpp |
 | Linear texture for point sprites | 6f797b9c88, #3169 | Allowed | a | point_sprite_tests.cpp |
 | Texture colour key | 348b03d6ce | Per stage: `CONTROL0` [1:0] colour-key mode (1 kill alpha, 2 kill colour and alpha, 3 discard) against `COLOR_KEY_COLOR[i]` as A8R8G8B8. X8 formats mask out alpha. Applies to every sampled stage, used by the combiners or not | a: per texel, before filtering (xemu keys the filtered texel; the same for point sampling) | Color key (programmable pages: mean 5–7 → < 0.1, XAlphaFormat matches; the fixed-function pages keep vertex-precision edges) |
 | Alpha kill | — | Kills the fragment on texel alpha = 0 | a | — |
@@ -111,29 +115,29 @@ it.
 | ARL of exceptional values | — (golden images) | An infinite, NaN or huge (±MAX) ARL operand makes A0-relative constant reads return zero; denormals and ±0 give A0 = 0 | a: Vertex_shader_exceptional_ILU ARL matches | vertex_shader_exceptional_value_tests.cpp |
 | Vertex-program float rounding (xqemu #78) | — | The NV2A adder truncates the smaller addend to a 2^-28 window and rounds differently from IEEE | a: MUL / ADD / MAD / DP3 / DPH / DP4 truncate the exact product to 24 bits, align the terms of a sum to the largest one in a 2^-28 window (no sticky bit), add exactly and truncate; infinities, NaNs and denormals take the IEEE path. OpRounding_* 11/11 on Intel (0/11 before); no other page of the suite changed. The fixed-function transform still rounds to nearest | vertex_shader_rounding_tests.cpp |
 | LAUNCH_TRANSFORM_PROGRAM | 9d2d8691b5 | State shaders write constants | a | — |
-| Specular enable for programs | 672e9cd553; vsh.c | With `SPECULAR_ENABLE` off, D1/B1 = (0,0,0,1) for programs too; without ALPHA_FROM_MATERIAL_SPECULAR, D1.a = 1 | a (2c76792), also fixed function without SEPARATE_SPECULAR (D0 += lit specular, D1 = vertex specular); golden check pending | specular_tests.cpp |
+| Specular enable for programs | 672e9cd553; vsh.c | With `SPECULAR_ENABLE` off, D1/B1 = (0,0,0,1) for programs too; without ALPHA_FROM_MATERIAL_SPECULAR, D1.a = 1 | a (2c76792), also fixed function without SEPARATE_SPECULAR (D0 += lit specular, D1 = vertex specular). With SPECULAR_ENABLE off the fixed function still adds the lit specular to D0 (Lighting_control FF_*NoSpec now equal to their SPECULAR_ENABLE pages). Still wrong: Specular / Specular_back ControlFlags_* (whole quads: the alpha / colour of the specular-off and lighting-off rows), the SpecParams_FF_Pow* highlights (a few hundred to 3500 pixels); Specular 10/22, Specular_back 2/17 | specular_tests.cpp |
 
 ### Fixed-function T&L
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792); golden check pending | specular_tests.cpp |
-| Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792); golden check pending | lighting_spotlight (likely) |
-| Light range | 34ed0f75de | Local lights contribute only for d ≤ `LOCAL_RANGE` | a (2c76792); golden check pending | lighting_range (likely) |
-| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); golden check pending | — |
-| Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours | a (2c76792); golden check pending | material_color_source (likely) |
-| Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1); golden check pending | texgen_tests.cpp |
+| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792); Intel: SpecParams_FF_* 6 of 13 pages within edges; Pow0_1 / Pow1_0 / Pow2_0 / InvMechAssault highlights differ (open) | specular_tests.cpp |
+| Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792); Lighting_spotlight 17/24: At / FoFixed with a zero falloff (0, 0, 0) light the whole quad differently, FoFixed (0, 1, 0) and the four near-(−1, −3, 3) falloffs differ in the falloff ring (open) | lighting_spotlight_tests.cpp |
+| Light range | 34ed0f75de | Local lights contribute only for d ≤ `LOCAL_RANGE` | a (2c76792); Lighting_range 1/3: Point and Spot differ in 600–800 interior pixels (open) | lighting_range_tests.cpp |
+| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); Lighting_control 16/32: the 16 FF_* pages differ, in 60–80 interior pixels with SEPARATE_SPECULAR and 1000–3000 without (the NoSpec pages as their SPECULAR_ENABLE pages); open | lighting_control_tests.cpp |
+| Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours. The back side takes its sources from `SET_COLOR_MATERIAL` [15:8], from the front vertex colours | a (2c76792): Material_color_source 28/28, Lighting_normals 28/28. Back sources [15:8], and the back light colours, back scene ambient / material and SET_SPECULAR_PARAMS_BACK are versioned per draw (they were read live, the batch's last value): Lighting_Two_Sided 1 → 3/4 (TwoSidedLighting: ~970 pixels, open). Lighting_accumulation 7/10 (Point-2/4/5: whole quads, open) | material_color_source_tests.cpp, lighting_two_sided_tests.cpp |
+| Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
 | Skinning modes | f3b7fefde4, c331854c55 | 1 = 2G, 2 = 2, ... ; G modes generate the last weight | a | — |
-| Invalid w | f54b207812, 854a001063, 63cb75ce84 | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport | a (aee6a8e): ±[2^-64, 2^64] for fixed function and programs; golden check pending | w_param (likely) |
+| Invalid w | f54b207812, 854a001063, 63cb75ce84 | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport | a (aee6a8e): ±[2^-64, 2^64] for fixed function and programs. W_param 40/110 on Intel, unchanged from main: the ff_w_zero / ff_w_zero_inf / prog_w_zero_inf / rcc_w_zero_inf pages are wrong (e.g. a quad whose w is 2^-64 lands at the origin instead of the screen centre: the hardware's clamped w must scale x / y as well); open | w_param_tests.cpp |
 | Fog: curves and ABS modes | vsh.c; golden images | Golden fit (Fog_param, Fog_exceptional_value): EXP 2^(16(t + b − 1.5)), EXP_ABS 2^(−16\|t + b − 1.5\|), EXP2 / EXP2_ABS 2^(−32(t + b − 1.5)²), LINEAR b + t − 1, LINEAR_ABS b + \|d\|·scale − 1, with t = d·scale. xemu instead adds the bias outside the exponential and takes abs of the factor | a (aee6a8e), verified on Intel: Fog_param 54/54. The factor is clamped to [0, 1] before the NaN / infinity constant is mixed in (an infinite EXP factor made it NaN) | fog_tests.cpp, fog_param_tests.cpp |
 | Fog: clamping | 634577c753, db8d27b9f4, #2474 #2412 #2200 #632 | The [0, 1] clamp is **per pixel**, and so is the curve: hardware evaluates it on the interpolated distance (interpolating the factor, as xemu, leaves ~0.05 too little fog inside large EXP triangles; Fog_vsh). Infinite t and a NaN factor give mode-dependent constants | a (aee6a8e): Fog_vsh and Fog_inf_coord 6/6 up to edge pixels. Fog_exceptional_value 96/96 on Intel: a NaN distance stays NaN times a multiplier of 0, an infinite one times 0 is 0 for the EXP modes but NaN for LINEAR / LINEAR_ABS. With multiplier 0, x = b − 1.5 holds: b = 1 gives 2^-8, which the hardware shows as no fog at all (Xermu: 1 LSB off) | fog_tests.cpp, fog_exceptional_value_tests.cpp |
 | Fog off | vsh.c | With fog off, the FOG register alpha is still oFog.x | c: Xermu forces 1.0 | fog_tests.cpp |
 | Fog generator with programs | — (golden images) | A vertex program uses oFog.x, but with the RADIAL generator the distance is huge: fully fogged in every mode | a: FLT_MAX for RADIAL; Fog_gen 58/60 on Intel. Still wrong: fixed-function SPEC_ALPHA with LINEAR / LINEAR_ABS (b 0, multiplier 2) is about 0.05 more fogged on hardware, slope unchanged | fog_gen_tests.cpp |
 | Fog distance and eye w | — (golden images) | Planar / radial fog use the eye position after its w divide: scaling the model view (eye w = k) or the vertex w leaves the fog unchanged. xemu ignores the eye w | a (aee6a8e); Intel: Fog_eye_space_W 34/36. The divide is a multiply by 1/w with 0 · x = 0 (eye (0, 0, 0, 0): distance 0); RADIAL is r² · rsq(r²), 0 when r² is infinite (eye w 0). Still wrong: ABS_PLANAR with eye w −1e-6 (hardware: unfogged, as if the sign of w survived the abs, while MVScale k = −1 keeps \|d\|) | fog_eye_space_w_tests.cpp |
-| Point params | febb54bd4d, #2378 (Stolen) | Size clamped to [min(p7, 63.875), min(p3 + min, 63.875)] | a (03b8d57); golden check pending | point_sprite_tests.cpp |
-| SET_POINT_SIZE | aa496f863f, #1913 | Without point params, programs also use SET_POINT_SIZE (not oPts); values > 0x1FF are ignored | a (03b8d57); golden check pending | point_size (likely) |
-| SET_POINT_SIZE inside BEGIN/END | e0f44c1cb9, #3173 | Ignored | a (03b8d57); golden check pending | point_size (likely) |
+| Point params | febb54bd4d, #2378 (Stolen) | Size clamped to [min(p7, 63.875), min(p3 + min, 63.875)] | a (03b8d57); Point_params 22/25: Detailed_FF (~450 interior pixels) and PointParamsOn_SmoothOn_*_FF (72) differ (open) | point_params_tests.cpp |
+| SET_POINT_SIZE | aa496f863f, #1913 | Without point params, programs also use SET_POINT_SIZE (not oPts); values > 0x1FF are ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
+| SET_POINT_SIZE inside BEGIN/END | e0f44c1cb9, #3173 | Ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
 
 ### Rasterisation, clipping, primitives
 
@@ -209,8 +213,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    the slope from `dFdx` / `dFdy` of the depth (w mode: of 1/w, times w²).
    Test: Depth Clamp depth_equal_*.
 3. **Point sprites.** Done in 03b8d57 (coordinate 3 only, SET_POINT_SIZE
-   rules, point-params clamp); golden check pending. Polygons in POINT fill
-   mode draw sprites too. Tests: `point_sprite_tests.cpp` and the
+   rules, point-params clamp); Point_size 22/22, Point_params 22/25,
+   Point_sprite 3/5. Polygons in POINT fill mode draw sprites too. Tests: `point_sprite_tests.cpp` and the
    Point_size suite.
 4. **Default stage output and r0.a.** *(Done: 298c3c0.)* A stage in mode NONE should give
    (0,0,0,1), and r0.a should start at 1.0 when stage 0 is NONE. This affects
@@ -226,13 +230,14 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    (or with `XERMU_VK_DISABLE=depthclamp`) Vulkan clips as before. Tests:
    ZMinMaxControl, Depth Clamp.
 6. **SPECULAR_ENABLE / ALPHA_FROM_MATERIAL_SPECULAR for vertex programs**,
-   and NaN colour outputs turning into 1.0. Done in 2c76792; golden check
-   pending (`specular_tests.cpp`).
+   and NaN colour outputs turning into 1.0. Done in 2c76792; the Specular /
+   Specular_back ControlFlags_* pages are still wrong (see the row).
 7. **Fixed-function lighting model.** Done in 2c76792 after xemu's `vsh-ff.c`:
    SPECULAR_PARAMS power, spot falloff, LOCAL_RANGE, light ambient times the
    vertex colour source, LOCALEYE with SET_EYE_POSITION, texgen
-   INFINITE_VIEWER. Golden check pending (`specular_tests.cpp`,
-   `texgen_tests.cpp`, the lighting / material-colour-source suites).
+   INFINITE_VIEWER. Golden results in the rows above: Material_color_source,
+   Lighting_normals and Texgen match; spotlight, range, control,
+   accumulation and two-sided pages remain.
 8. **Texture borders.** *(Done.)* Address mode 4 samples the border
    colour; BORDER_SOURCE texture levels are stored padded with their 4-texel
    border. Test: Texture border (3D pages match).
