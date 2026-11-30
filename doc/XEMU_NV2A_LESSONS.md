@@ -174,7 +174,8 @@ it.
 | Unknown blend factor / equation / front face | 21718399f2, 5622af4981, dcad9d62b3 | The method is discarded and the old state stays | c: unknown values map to defaults | — |
 | Surface formats B8 (9), G8B8 (0xA) | — | 1 and 2 bytes per pixel: B8 holds blue, G8B8 green (high) and blue (low) | a | Surface format Fmt_B8 match, Fmt_G8B8 close (mean 5.3 / 9.9 → 0) |
 | X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1, but only in the pixels drawn: pixels no draw touched keep their memory | a (0ded88a): the store skips unchanged pixels | Surface format (3 → 5 match; X1R5G5B5_O mean 30.7 → 1.2) |
-| Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | c: Xermu rounds; xemu relies on GL_DITHER | — |
+| 16-bit surface quantisation | — (golden images) | With `DITHER_ENABLE` off, R5G6B5 / X1R5G5B5 keep the top bits of the 8-bit colour (truncation, not rounding). When blending, the blender sees the source colour with the bits below the surface depth cleared (`c & 0xF8`, green `& 0xFC` in R5G6B5), blends in 8 bits with rounding, then truncates. 32-bit surfaces blend the full colour, round(c·a / 255) | a | Surface format: R5G6B5 mean 0.97 → 0, X1R5G5B5_Z 0.86 → 0 (match), X1R5G5B5_O 1.22 → 0.002 (6 pixels of zero colour keep the X bit unset: the store skips unchanged pixels) |
+| Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | c: Xermu truncates, as with dithering off; no golden page enables it; xemu relies on GL_DITHER | — |
 | Logic op | — | `SET_LOGIC_OP_ENABLE` | c: neither emulator implements it | — |
 | Gamma ramp | 69ceec4446, #2955 (Terminator 3) | The PRMDIO / PUSERDAC palette applies at scanout | a: PRMDIO 0x3C7–0x3C9 ports; scanout passes the framebuffer (not the overlay, whose colour key compares the raw value) through it once the guest wrote it | — (scanout, not in the test images) |
 
@@ -270,8 +271,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     CD target one register, or blue-to-alpha meets an alpha-portion write
     (Xermu and xemu disagree; no golden page tells them apart, so Xermu's
     order stays). The FOG register when fog is off. Anisotropy. Dithering
-    and rounding of 16-bit surfaces (Surface format R5G6B5 / X1R5G5B5 keep
-    mean ~1: the 5-bit red and blue of a steep gradient sit half a step off).
+    of 16-bit surfaces (their rounding is done: truncation, see the
+    quantisation row).
 
 The best follow-up for all of these is the golden-image comparison: every
 item marked with a test above should show as a diff in that suite before and

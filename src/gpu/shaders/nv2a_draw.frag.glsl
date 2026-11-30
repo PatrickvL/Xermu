@@ -824,18 +824,30 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 
 // The value the colour surface holds for `c` (its channel depth), kept
 // expanded to 8 bits in the render target so that later reads (blending)
-// see what the hardware would.
+// see what the hardware would.  The 16-bit formats keep the top bits of
+// the 8-bit colour: truncation, not rounding (Surface format R5G6B5 /
+// X1R5G5B5 golden pages, DITHER_ENABLE off).
 vec4 surface_quantize(vec4 c, uint fmt) {
     c = clamp(c, 0.0, 1.0);
-    if (fmt == 3u) {                                    // R5G6B5
-        uvec3 q = uvec3(round(c.rgb * vec3(31.0, 63.0, 31.0)));
-        return vec4(expand5(q.r), expand6(q.g), expand5(q.b), 255u) / 255.0;
-    }
-    if (fmt <= 2u) {                                    // X1R5G5B5
-        uvec3 q = uvec3(round(c.rgb * 31.0));
-        return vec4(expand5(q.r), expand5(q.g), expand5(q.b), 255u) / 255.0;
-    }
-    return c;
+    if (fmt > 3u) return c;
+    uvec3 c8 = uvec3(round(c.rgb * 255.0));
+    if (fmt == 3u)                                      // R5G6B5
+        return vec4(expand5(c8.r >> 3), expand6(c8.g >> 2), expand5(c8.b >> 3), 255u) / 255.0;
+    // X1R5G5B5
+    return vec4(expand5(c8.r >> 3), expand5(c8.g >> 3), expand5(c8.b >> 3), 255u) / 255.0;
+}
+
+// The source colour the blender sees on a 16-bit surface: the 8-bit
+// colour with the bits below the surface's channel depth cleared (not
+// replicated).  The blend is then rounded to 8 bits and truncated by
+// surface_quantize().  Fits every pixel of the blended Surface format
+// X1R5G5B5 quads (source x alpha over 0); 32-bit surfaces blend the full
+// 8-bit colour.
+vec4 blend_source(vec4 c, uint fmt) {
+    if (fmt > 3u) return c;
+    uvec3 c8 = uvec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
+    c8 &= fmt == 3u ? uvec3(0xF8u, 0xFCu, 0xF8u) : uvec3(0xF8u);
+    return vec4(vec3(c8) / 255.0, c.a);
 }
 
 // Float zeta (CONTROL0 Z_FORMAT [12]): Z16 holds an unsigned float with a
@@ -913,13 +925,15 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
                          (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
         if (any(wm)) {
             vec4 dst = imageLoad(rt, p);
+            uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
             vec4 src = color;
             if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
+                color = blend_source(color, sfmt);
                 vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
                 src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
                             dst, blend_factor(ds(g_draw, 14u), color, dst, k));
             }
-            src = surface_quantize(src, ds(g_draw, DS_SURFACE_FORMAT) & 0xFu);
+            src = surface_quantize(src, sfmt);
             imageStore(rt, p, mix(dst, src, vec4(wm)));
         }
     }
