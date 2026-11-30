@@ -206,9 +206,14 @@ bool Nv2aVkRenderer::create_state_buffer() {
     vk_check(vkBindBufferMemory(device, state_buffer, state_memory, 0), "bind state");
     vk_check(vkMapMemory(device, state_memory, 0, VK_WHOLE_SIZE, 0, &state_ptr), "map state");
     if (!state_ptr) return false;
+    reset_state();
+    return true;
+}
+
+void Nv2aVkRenderer::reset_state() {
+    if (!state_ptr) return;
     memset(state_ptr, 0, GpuBufferLayout::TOTAL_SIZE);
     ctl()->pending_kind = ~0u;
-    return true;
 }
 
 void Nv2aVkRenderer::destroy_ram_buffer() {
@@ -230,7 +235,15 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
 }
 
 bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd) {
-    destroy_ram_buffer();
+    destroy_ram_buffer();   // (waits for the device to be idle)
+    // Another machine: nothing of the previous one's pusher and PGRAPH state
+    // may reach it.  A title stopped while its pusher waited in a flip stall
+    // left the FLIP_STALL in CACHE1: the next title's pusher ran it first and
+    // never got past it (its flip counters said "still displayed"), GET
+    // stayed where it was and the title waited for it forever, each poll of
+    // DMA_GET a GPU submission.  The same goes for a pending draw, a
+    // subroutine return address, object bindings and surface addresses.
+    reset_state();
     if (!ram || size == 0 || (size & (size - 1)) != 0) return false;
     const VkDeviceSize ram_size = size;
     // All of guest RAM is one storage buffer binding.  Vulkan guarantees

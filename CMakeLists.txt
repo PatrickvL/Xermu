@@ -562,6 +562,20 @@ if(UNIX)
     target_link_libraries(xermu_capture PRIVATE m dl pthread)
 endif()
 
+# Two titles in a row on one renderer, as picking another title from the
+# frontend's library: -DXERMU_TEST_GPU_SAMPLES=<XDK>/Samples/Compiled (a
+# directory per sample, <Name>/<Name>.xbe) adds the ctest gpu_title_switch
+# (tools/gpu_title_switch_test.py).  It renders on the GPU (label gpu).
+set(XERMU_TEST_GPU_SAMPLES "" CACHE PATH "Compiled XDK samples for the gpu_title_switch test (empty: off)")
+if(XERMU_BUILD_TESTS AND XERMU_TEST_GPU_SAMPLES)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME gpu_title_switch
+             COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/gpu_title_switch_test.py
+                     $<TARGET_FILE:xermu_capture> ${XERMU_TEST_GPU_SAMPLES}
+             WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(gpu_title_switch PROPERTIES LABELS gpu SKIP_RETURN_CODE 77 TIMEOUT 600 RUN_SERIAL TRUE)
+endif()
+
 endif() # XERMU_BUILD_FRONTEND
 
 if(XERMU_BUILD_TESTS)

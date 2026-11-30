@@ -21,6 +21,13 @@
 //     --ramfb              also write step_N_ramfb.png from guest RAM
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
+//     --first XBE[:N]      run XBE for N steps (default 100) first, then drop
+//                          that machine and boot the title in the same
+//                          process and renderer, as the frontend does when
+//                          another title is picked from the library
+//     --first-xkernel IMG  boot the first title under kernel image IMG
+//                          (as --xkernel; its machine has the hardware's
+//                          PRAMIN layout, the title after it the HLE's)
 //     --xkernel FILE       boot this kernel image (the open kernel, oxkrnl/)
 //                          instead of HLE; the XBE is then optional (the
 //                          kernel starts the disc's default.xbe)
@@ -63,7 +70,8 @@
 namespace {
 
 struct Options {
-    std::string xbe, out = ".", device, kernel, dvd;
+    std::string xbe, out = ".", device, kernel, dvd, first, first_kernel;
+    uint32_t first_steps = 100;   // --first XBE:N
     std::set<uint32_t> capture_at;
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     double time_limit = 0;
@@ -116,6 +124,17 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--first-xkernel" && (v = next())) o.first_kernel = v;
+        else if (a == "--first" && (v = next())) {
+            o.first = v;
+            // (a trailing :N; a drive colon is followed by a path)
+            const size_t c = o.first.rfind(':');
+            if (c != std::string::npos && c + 1 < o.first.size() &&
+                o.first.find_first_not_of("0123456789", c + 1) == std::string::npos) {
+                o.first_steps = uint32_t(strtoul(o.first.c_str() + c + 1, nullptr, 10));
+                o.first.resize(c);
+            }
+        }
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
@@ -437,7 +456,8 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr,
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
-            "                     [--device TEXT] [--scale S] [--press S:B[:N]]... <default.xbe>\n");
+            "                     [--device TEXT] [--scale S] [--press S:B[:N]]...\n"
+            "                     [--first XBE[:N]] [--first-xkernel IMAGE] <default.xbe>\n");
         return 2;
     }
     // XERMU_LOG=error|warning|info|debug raises the core's log verbosity
@@ -459,6 +479,59 @@ int capture_main(int argc, char** argv) {
         !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.caps)) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
+    }
+
+    if (!opt.first.empty()) {
+        // Another title first, on the same renderer: what it leaves behind
+        // (pusher state, PGRAPH registers, surfaces) must not reach the next.
+        xbox::XboxSystem first;
+        xbox::BootConfig fc;
+        fc.xbe_path = opt.first;
+        fc.kernel_path = opt.first_kernel;
+        fc.options.ram_size = opt.ram_mb << 20;
+        const bool first_xkernel = !opt.first_kernel.empty();
+        if (!(first_xkernel ? xbox::boot_xkernel(first, fc) : xbox::boot_hle(first, fc))) {
+            printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
+            return 2;
+        }
+        std::vector<uint8_t> first_disk;
+        if (first_xkernel) {
+            first_disk = xbox::xkernel_title_disk();
+            first.hw->ide.primary.image_data = first_disk.data();
+            first.hw->ide.primary.image_size = first_disk.size();
+        }
+        first.hw->nv2a.gpu_pusher = true;
+#ifdef _WIN32
+        const int first_fd = -1;
+#else
+        const int first_fd = first.exec->fastmem_window.memfd;
+#endif
+        if (!renderer.attach_guest_ram(first.exec->phys, first.hw->ram_size, first_fd)) {
+            printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
+            return 3;
+        }
+        xbox::PusherSync sync;
+        sync.install(renderer, first.hw->nv2a);
+        sync.end_slice_user = first.exec.get();
+        sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
+        uint32_t n = 0;
+        while (n < opt.first_steps) {
+            if (first_xkernel) {
+                first.exec->ctx.halted = false;
+                first.exec->run(first.exec->ctx.eip, opt.step_size);
+                if (first.exec->ctx.halted && !first.exec->ctx.virtual_if) break;
+            } else if (!xbox::run_step(first, opt.step_size)) {
+                break;
+            }
+            ++n;
+            xbox::run_gpu_pusher(renderer, first.hw->nv2a);
+        }
+        const auto* fcb = renderer.ctl();
+        fprintf(stderr, "[capture] first title: %u steps, methods=%u draws=%u clears=%u errors=%u\n", n,
+                fcb->stat_methods, fcb->stat_draws, fcb->stat_clears, fcb->error);
+        vkDeviceWaitIdle(vk.device);
+        renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
+        first.shutdown();
     }
 
     xbox::XboxSystem sys;

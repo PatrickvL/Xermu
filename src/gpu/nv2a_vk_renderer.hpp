@@ -444,9 +444,15 @@ struct Nv2aVkRenderer {
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     void destroy();
+    // The GPU-side machine state (pusher control block, PGRAPH method
+    // registers, vertex program and constants, draw records) as at power-on.
+    // The device must be idle.
+    void reset_state();
 
     // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128
-    // or 256 MB): imported when the driver allows, else mirrored.  Call again after re-creating the emulator.
+    // or 256 MB): imported when the driver allows, else mirrored.  Call again
+    // after re-creating the emulator (null detaches): each call starts from
+    // the power-on GPU state (reset_state()).
     // `backing_fd` (POSIX, optional) is the shared-memory object behind
     // `ram` (the fastmem memfd, RAM at offset 0): the renderer then imports
     // its own read-write view of it, zero copy.  The emulator's view of
