@@ -116,6 +116,7 @@ static_assert(__builtin_offsetof(KTIMER, Period) == xboxkrnl::ktimer::PERIOD);
 // ---- Memory layout ---------------------------------------------------------
 constexpr ULONG XK_PAGE_SIZE      = 0x1000;
 constexpr ULONG XK_CONTIGUOUS_VA  = 0x80000000u;  // RAM mirrored here (the 2BL's layout)
+constexpr ULONG XK_WRITE_COMBINED_VA = 0xF0000000u;  // RAM again, write-combined (the NV2A aperture on the console)
 constexpr ULONG XK_KERNEL_BASE    = 0x80010000u;  // our image base (as xboxkrnl.exe)
 
 using PVOID_32 = ULONG;   // a guest pointer handed out as a number

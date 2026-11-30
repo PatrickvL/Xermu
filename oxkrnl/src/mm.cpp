@@ -7,6 +7,7 @@
 //   0x00010000 ...           title image and allocations, 4 KB pages
 //   0x80000000 + PA          all of RAM, 4 MB pages (contiguous memory)
 //   0xC0000000               the page tables (self-map)
+//   0xF0000000 + PA          all of RAM again, write-through (the write-combined view)
 //   0xFD000000-0xFFFFFFFF    devices and flash, identity mapped, uncached
 #include "kernel.h"
 
@@ -95,6 +96,14 @@ void xk_mm_init(const XkBootInfo* bi) {
     memset(pd, 0, XK_PAGE_SIZE);
     for (ULONG pa = 0; pa < g_ram_size; pa += 0x400000)
         pd[(XK_CONTIGUOUS_VA + pa) >> 22] = pa | PTE_PRESENT | PTE_WRITE | PTE_LARGE;
+    // The write-combined view: titles (D3D, DirectSound) turn contiguous
+    // addresses into 0xF0000000 | PA for the CPU's writes the GPU and APU
+    // read.  On the console this window is the NV2A's frame buffer aperture
+    // (BAR1 at physical 0xF0000000, write-combined by an MTRR), which shows
+    // RAM; here it maps RAM itself, write-through so that the devices see
+    // every write.
+    for (ULONG pa = 0; pa < g_ram_size; pa += 0x400000)
+        pd[(XK_WRITE_COMBINED_VA + pa) >> 22] = pa | PTE_PRESENT | PTE_WRITE | PTE_LARGE | PTE_PWT;
     for (ULONG va = 0xFD000000u; va != 0; va += 0x400000)
         pd[va >> 22] = va | PTE_PRESENT | PTE_WRITE | PTE_LARGE | PTE_PCD | PTE_PWT;
     pd[0xC0000000u >> 22] = g_page_dir_pa | PTE_PRESENT | PTE_WRITE;   // self-map
