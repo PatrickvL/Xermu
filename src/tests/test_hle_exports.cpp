@@ -70,9 +70,10 @@ struct Kernel {
 
 // ---- the export table ----
 struct Export { uint32_t ord; const char* name; int conv; uint32_t bytes; bool data; };
-enum { STD, FAST, CDECL };
+// Prefixed and token-pasted: <windows.h> defines CDECL as a macro.
+enum { CONV_STD, CONV_FAST, CONV_CDECL };
 static const Export kExports[] = {
-#define XK_FUNC(o, n, c, b, r) {o, #n, c, b, false},
+#define XK_FUNC(o, n, c, b, r) {o, #n, CONV_##c, b, false},
 #define XK_DATA(o, n) {o, #n, 0, 0, true},
 #include "xboxkrnl/exports.inc"
 #undef XK_FUNC
@@ -98,7 +99,7 @@ static void test_table() {
         // Calls that went elsewhere (a raised exception, a driver routine)
         // or retry (a wait) have not returned: nothing to check yet.
         if (k.exec.ctx.eip != CALL_EIP) continue;
-        const uint32_t want = e.conv == CDECL ? 0 : e.bytes / 4;
+        const uint32_t want = e.conv == CONV_CDECL ? 0 : e.bytes / 4;
         if (k.pops != want || k.rd32(k.exec.ctx.gp[GP_ESP]) != RET_ADDR) {
             printf("  %u %s: popped %u dwords, the table says %u\n", e.ord, e.name, k.pops, want);
             ++g_failures;
