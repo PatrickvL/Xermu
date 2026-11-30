@@ -1,9 +1,9 @@
 // ---------------------------------------------------------------------------
 // fault_handler.cpp — host fault handling for JIT code.
 //
-// fault::handle() is platform-neutral; the Windows VEH and Linux sigaction
-// front ends at the bottom of this file translate the OS register context
-// to and from fault::HostRegs.
+// fault::handle() is platform-neutral; the Windows VEH and the Linux and
+// FreeBSD sigaction front ends at the bottom of this file translate the OS
+// register context to and from fault::HostRegs.
 //
 // Handles:
 //   1. #DE (divide-by-zero) from native DIV/IDIV in JIT code
@@ -31,10 +31,13 @@
 #    define NOMINMAX
 #  endif
 #  include <windows.h>
-#elif defined(__linux__) && defined(__x86_64__)
+#elif (defined(__linux__) || defined(__FreeBSD__)) && defined(__x86_64__)
 #  include <csignal>
 #  include <ucontext.h>
 #  include <unistd.h>
+#  ifdef __FreeBSD__
+#    include <machine/trap.h>   // T_PAGEFLT
+#  endif
 #endif
 
 namespace fault {
@@ -1049,7 +1052,7 @@ static void uninstall() {
     }
 }
 
-#elif defined(__linux__) && defined(__x86_64__)
+#elif (defined(__linux__) || defined(__FreeBSD__)) && defined(__x86_64__)
 
 namespace {
 
@@ -1058,11 +1061,36 @@ constexpr int k_signal_count = sizeof(k_signals) / sizeof(k_signals[0]);
 struct sigaction g_previous[k_signal_count];
 bool g_installed = false;
 
-// ucontext_t gregs index for each x86-64 register number.
+// The signal context's registers.  Linux keeps them in the gregs array,
+// FreeBSD in named mcontext_t fields (a copy of the trap frame).
+#ifdef __linux__
+using reg_t = greg_t;
 constexpr int k_greg_index[16] = {
     REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI,
     REG_R8,  REG_R9,  REG_R10, REG_R11, REG_R12, REG_R13, REG_R14, REG_R15,
 };
+inline reg_t& gpr(ucontext_t* uc, int i) { return uc->uc_mcontext.gregs[k_greg_index[i]]; }
+inline reg_t& rip(ucontext_t* uc)        { return uc->uc_mcontext.gregs[REG_RIP]; }
+inline reg_t& rflags(ucontext_t* uc)     { return uc->uc_mcontext.gregs[REG_EFL]; }
+// Page-fault error code (only meaningful for a page fault).
+inline bool fault_is_write(const ucontext_t* uc) { return (uc->uc_mcontext.gregs[REG_ERR] & 2) != 0; }
+#else  // __FreeBSD__
+using reg_t = __register_t;
+constexpr reg_t mcontext_t::* k_greg_field[16] = {
+    &mcontext_t::mc_rax, &mcontext_t::mc_rcx, &mcontext_t::mc_rdx, &mcontext_t::mc_rbx,
+    &mcontext_t::mc_rsp, &mcontext_t::mc_rbp, &mcontext_t::mc_rsi, &mcontext_t::mc_rdi,
+    &mcontext_t::mc_r8,  &mcontext_t::mc_r9,  &mcontext_t::mc_r10, &mcontext_t::mc_r11,
+    &mcontext_t::mc_r12, &mcontext_t::mc_r13, &mcontext_t::mc_r14, &mcontext_t::mc_r15,
+};
+inline reg_t& gpr(ucontext_t* uc, int i) { return uc->uc_mcontext.*k_greg_field[i]; }
+inline reg_t& rip(ucontext_t* uc)        { return uc->uc_mcontext.mc_rip; }
+inline reg_t& rflags(ucontext_t* uc)     { return uc->uc_mcontext.mc_rflags; }
+// mc_err is the trap's error code; its W bit is only meaningful for a page
+// fault (a #GP from a non-canonical address carries a selector code).
+inline bool fault_is_write(const ucontext_t* uc) {
+    return uc->uc_mcontext.mc_trapno == T_PAGEFLT && (uc->uc_mcontext.mc_err & 2) != 0;
+}
+#endif
 
 // Pass a signal we don't own to whatever handler was installed before us.
 void forward(int sig, siginfo_t* si, void* uc) {
@@ -1087,7 +1115,6 @@ void forward(int sig, siginfo_t* si, void* uc) {
 
 void on_signal(int sig, siginfo_t* si, void* ucv) {
     auto* uc = static_cast<ucontext_t*>(ucv);
-    greg_t* g = uc->uc_mcontext.gregs;
 
     Info info{Kind::access_violation};
     switch (sig) {
@@ -1106,25 +1133,28 @@ void on_signal(int sig, siginfo_t* si, void* ucv) {
     case SIGTRAP:
         info.kind = Kind::single_step;
         break;
-    default:  // SIGSEGV, SIGBUS
+    default:  // SIGSEGV, SIGBUS (FreeBSD reports some protection faults as SIGBUS)
         info.address  = (uintptr_t)si->si_addr;
-        info.is_write = (g[REG_ERR] & 2) != 0;  // page-fault error code W bit
+        info.is_write = fault_is_write(uc);  // page-fault error code W bit
         break;
     }
 
-    Executor* exec = find_owner(info, (uint64_t)g[REG_RIP]);
+    Executor* exec = find_owner(info, (uint64_t)rip(uc));
     if (!exec) { forward(sig, si, ucv); return; }
 
     HostRegs regs;
-    for (int i = 0; i < 16; ++i) regs.gpr[i] = (uint64_t)g[k_greg_index[i]];
-    regs.rip    = (uint64_t)g[REG_RIP];
-    regs.rflags = (uint64_t)g[REG_EFL];
+    for (int i = 0; i < 16; ++i) regs.gpr[i] = (uint64_t)gpr(uc, i);
+    regs.rip    = (uint64_t)rip(uc);
+    regs.rflags = (uint64_t)rflags(uc);
 
     switch (handle(*exec, info, regs)) {
     case Result::resume:
-        for (int i = 0; i < 16; ++i) g[k_greg_index[i]] = (greg_t)regs.gpr[i];
-        g[REG_RIP] = (greg_t)regs.rip;
-        g[REG_EFL] = (greg_t)regs.rflags;
+        // FreeBSD's sigreturn rejects a context whose RFLAGS differ in bits
+        // user mode cannot change; handle() only touches the status flags
+        // and TF.
+        for (int i = 0; i < 16; ++i) gpr(uc, i) = (reg_t)regs.gpr[i];
+        rip(uc)    = (reg_t)regs.rip;
+        rflags(uc) = (reg_t)regs.rflags;
         return;
     case Result::fatal:
         _exit(99);

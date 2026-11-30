@@ -124,6 +124,38 @@ jobs:
           WINEDEBUG: -all
         run: ctest --output-on-failure --timeout 300 -LE known-failure
 
+  # Native FreeBSD (base clang, libc++): the SIGSEGV/SIGBUS fault handler's
+  # mcontext_t front end and the SHM_ANON fastmem window.  The frontend is
+  # built too; no GPU in the VM, and no test needs one.
+  freebsd:
+    name: FreeBSD 14 (clang)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test (FreeBSD VM)
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: "14"   # the newest 14.x
+          usesh: true
+          mem: 8192
+          cpu: 4
+          copyback: false
+          # llvm19: lld-link for the guest kernel (oxkrnl/).
+          prepare: >
+            pkg install -y cmake ninja pkgconf git nasm llvm19 vulkan-loader
+            libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver
+            libxkbcommon wayland wayland-protocols evdev-proto
+          run: |
+            set -e
+            cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DXERMU_BUILD_FRONTEND=ON -DXERMU_WARNINGS_AS_ERRORS=ON \
+              -DXERMU_VERSION_OVERRIDE=ci
+            cmake --build build --parallel 4
+            cd build
+            ctest --output-on-failure --timeout 300 -LE known-failure
+            XERMU_DEVICE_THREADS=0 ctest --output-on-failure --timeout 300 -LE known-failure
+
   sanitizers:
     name: Linux (clang, ASan + UBSan)
     runs-on: ubuntu-24.04

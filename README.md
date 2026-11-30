@@ -67,7 +67,7 @@ history is in [doc/PROGRESS.md](doc/PROGRESS.md).
 ## Building
 
 Requires CMake ≥ 3.21 and a C++20 compiler: GCC, Clang or MSVC, on x86-64
-Linux or Windows. Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
+Linux, FreeBSD or Windows. Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
 are fetched by CMake. NASM is needed only for the assembly tests.
 
 Running the frontend needs a Vulkan 1.2 GPU or driver with
@@ -86,6 +86,11 @@ ctest --test-dir build -j4 -LE known-failure --output-on-failure
 
 On Windows, use the Visual Studio generator (`cmake -B build -A x64`) and
 `--config Release`.
+
+On FreeBSD 14 (amd64), base clang builds it after
+`pkg install cmake ninja pkgconf git nasm vulkan-loader libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver libxkbcommon wayland wayland-protocols evdev-proto`
+(add `llvm19` for `lld-link`, which builds the guest kernel in `oxkrnl/`).
+The frontend also needs a Vulkan driver at run time.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -341,8 +346,8 @@ core: put `include/lib86cpu-compat` on the include path and link it. See
 | `src/frontend/`, `src/main.cpp` | library, settings, input mapping, window |
 | `src/tests/`, `tools/` | unit tests, NASM test suites, fuzzer, benchmarks, capture scripts |
 
-CI builds and tests every push with GCC, Clang (ASan/UBSan), MSVC, and a
-MinGW build run under Wine.
+CI builds and tests every push with GCC, Clang (ASan/UBSan), MSVC, a
+MinGW build run under Wine, and on FreeBSD.
 
 ## License
 

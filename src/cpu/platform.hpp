@@ -92,7 +92,7 @@ inline void free_ram(void* p, size_t size) {
 //   older Windows     fixed-address MapViewOfFileEx/VirtualAlloc in a range
 //                     found by reserve-and-release (also used when the
 //                     placeholder calls fail, e.g. under Wine)
-//   POSIX             memfd/shm + mmap(MAP_FIXED)
+//   POSIX             memfd/shm + mmap(MAP_FIXED) (FreeBSD: shm_open(SHM_ANON))
 // ---------------------------------------------------------------------------
 
 static constexpr uint64_t WINDOW_SIZE = 0x100000000ULL;  // 4 GB
@@ -335,6 +335,10 @@ inline AliasedWindow alloc_window(size_t backing_size, const WindowRange* ranges
 #else
 #  ifdef __linux__
     w.memfd = (int)syscall(SYS_memfd_create, "xermu-ram", 0);
+#  elif defined(__FreeBSD__)
+    // An anonymous shared memory object (memfd_create() is a wrapper of the
+    // same since FreeBSD 13): no name to race on or unlink.
+    w.memfd = shm_open(SHM_ANON, O_RDWR, 0600);
 #  else
     char name[64];
     snprintf(name, sizeof(name), "/xermu_ram_%d", (int)getpid());
