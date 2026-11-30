@@ -7,9 +7,10 @@
 // register access on 0x1F0-0x1F7 and the control port 0x3F6, as the console's
 // southbridge presents them.  Reference: xemu hw/ide and Cromwell's IDE driver.
 //
-// The transfer is poll-based: each sector is read/written as its own LBA28
-// command, so it does not depend on the drive's multi-sector sequencing.  An
-// IRQ-driven path (IRQ 14) can replace the polling later.
+// The transfer is poll-based: one LBA28 READ/WRITE SECTORS command moves up
+// to 256 sectors, the drive raising DRQ for each 512-byte block in turn (ATA
+// PIO data-in / data-out).  An IRQ-driven or DMA path (IRQ 14, bus master at
+// 0xFF60) can replace the polling later.
 #include "ata.hpp"
 
 namespace {
@@ -38,7 +39,8 @@ constexpr UCHAR CMD_READ_SECTORS  = 0x20;
 constexpr UCHAR CMD_WRITE_SECTORS = 0x30;
 constexpr UCHAR CMD_FLUSH_CACHE   = 0xE7;
 
-constexpr ULONG ATA_SPIN_LIMIT = 10'000'000;   // bound polling so a missing drive fails
+constexpr ULONG ATA_SPIN_LIMIT = 10'000'000;
+constexpr ULONG ATA_MAX_SECTORS = 256;   // per command (a sector count of 0)   // bound polling so a missing drive fails
 
 // Wait until BSY clears.  Returns FALSE on timeout (no drive).
 bool WaitNotBusy()
@@ -77,8 +79,9 @@ bool WaitDataRequest()
 	return false;
 }
 
-// Program the task file for a one-sector LBA28 transfer and issue `command`.
-bool IssueOneSector(ULONG lba, UCHAR command)
+// Program the task file for an LBA28 transfer of `count` sectors (1-256;
+// 256 is written as 0) and issue `command`.
+bool IssueCommand(ULONG lba, ULONG count, UCHAR command)
 {
 	if (!WaitNotBusy()) {
 		return false;
@@ -86,7 +89,7 @@ bool IssueOneSector(ULONG lba, UCHAR command)
 	outb(REG_DEVICE, (UCHAR)(0xE0 | ((lba >> 24) & 0x0F)));   // LBA, master
 	outb(ATA_CTL_PORT, CTL_NIEN);   // polled: keep IRQ 14, which nothing acknowledges, quiet
 	outb(REG_FEATURES, 0);
-	outb(REG_SECTCOUNT, 1);
+	outb(REG_SECTCOUNT, (UCHAR)(count & 0xFF));
 	outb(REG_LBA_LOW, (UCHAR)(lba & 0xFF));
 	outb(REG_LBA_MID, (UCHAR)((lba >> 8) & 0xFF));
 	outb(REG_LBA_HIGH, (UCHAR)((lba >> 16) & 0xFF));
@@ -98,34 +101,51 @@ bool IssueOneSector(ULONG lba, UCHAR command)
 
 bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
 {
+	// One READ SECTORS per 256 sectors; the drive raises DRQ once per sector.
 	USHORT* out = (USHORT*)buffer;
-	for (ULONG s = 0; s < count; ++s) {
-		if (!IssueOneSector(lba + s, CMD_READ_SECTORS)) {
+	while (count) {
+		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		if (!IssueCommand(lba, n, CMD_READ_SECTORS)) {
 			return false;
 		}
-		if (!WaitDataRequest()) {
-			return false;
+		for (ULONG s = 0; s < n; ++s) {
+			if (!WaitDataRequest()) {
+				return false;
+			}
+			for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
+				*out++ = inw(REG_DATA);
+			}
 		}
-		for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
-			*out++ = inw(REG_DATA);
-		}
+		lba += n;
+		count -= n;
 	}
 	return true;
 }
 
 bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 {
+	// One WRITE SECTORS per 256 sectors: a DRQ block per sector, then the
+	// drive takes it (BSY) and asks for the next.
 	const USHORT* in = (const USHORT*)buffer;
-	for (ULONG s = 0; s < count; ++s) {
-		if (!IssueOneSector(lba + s, CMD_WRITE_SECTORS)) {
+	while (count) {
+		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		if (!IssueCommand(lba, n, CMD_WRITE_SECTORS)) {
 			return false;
 		}
-		if (!WaitDataRequest()) {
+		for (ULONG s = 0; s < n; ++s) {
+			if (!WaitDataRequest()) {
+				return false;
+			}
+			for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
+				outw(REG_DATA, *in++);
+			}
+		}
+		// The last sector written: wait for the drive to finish and check it.
+		if (!WaitNotBusy() || (inb(REG_STATUS) & (STATUS_ERR | STATUS_DF))) {
 			return false;
 		}
-		for (ULONG w = 0; w < ATA_SECTOR_SIZE / 2; ++w) {
-			outw(REG_DATA, *in++);
-		}
+		lba += n;
+		count -= n;
 	}
 	// Flush the drive's write cache; ignore the result (model is synchronous).
 	if (WaitNotBusy()) {

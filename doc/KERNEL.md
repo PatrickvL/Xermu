@@ -371,10 +371,10 @@ Items 8-10 are in for the hard disk and the DVD drive:
   NtSetInformationFile (position on synchronous handles in the I/O
   manager; rename opens its target directory with IO_OPEN_TARGET_DIRECTORY)
   and NtDeleteFile.
-- **ATA** (`io/ata.cpp`): LBA28 PIO on the primary channel, polled, one
-  sector per command (Xermu's IDE model now does multi-sector, DMA and
-  IRQ 14, so this can move on).  `io/hdd.cpp`, `io/raw.cpp`: partitions and
-  raw volumes.
+- **ATA** (`io/ata.cpp`): LBA28 PIO on the primary channel, polled, up to
+  256 sectors per READ/WRITE SECTORS command with a DRQ block per sector
+  (IRQ 14 and bus-master DMA are next).  `io/hdd.cpp`, `io/raw.cpp`:
+  partitions and raw volumes.
 - **FATX** (`io/fatx.cpp`, own): mount, open and create, read and write
   (gaps zero-filled), FCBs shared by a file's handles with real share
   checks, timestamps (RtlTimeFieldsToTime/RtlTimeToTimeFields ported to
