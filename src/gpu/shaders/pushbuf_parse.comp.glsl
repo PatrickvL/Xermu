@@ -286,6 +286,19 @@ uint surface_bytes(uint format, uvec4 r, uint pitch, uint bpp) {
 // vertex shader maps each list vertex back to its stream vertex; points
 // and line segments become quads of six).
 uint list_vertex_count(uint prim, uint n) {
+    // Polygons in LINE / POINT fill mode (SET_FRONT_POLYGON_MODE): a line
+    // (edge) or point quad per corner of each polygon.
+    uint fill = prim >= 5u ? pg_read(0x038Cu) : 0x1B02u;
+    if (fill == 0x1B00u || fill == 0x1B01u) {
+        switch (prim) {
+        case 5u:  return (n / 3u) * 18u;                          // TRIANGLES
+        case 6u: case 7u: return n >= 3u ? (n - 2u) * 18u : 0u;   // STRIP / FAN
+        case 8u:  return (n / 4u) * 24u;                          // QUADS
+        case 9u:  return n >= 4u ? ((n - 2u) / 2u) * 24u : 0u;    // QUAD_STRIP
+        case 10u: return n >= 3u ? n * 6u : 0u;                   // POLYGON
+        default:  return 0u;
+        }
+    }
     switch (prim) {
     case 1u:  return n * 6u;                           // POINTS
     case 2u:  return (n / 2u) * 6u;                    // LINES
@@ -690,6 +703,18 @@ void clear_surface(uint flags) {
 // ===================== Kelvin methods ======================================
 
 void kelvin_method(uint method, uint d, uint addr) {
+    // A depth function outside NEVER..ALWAYS (0x200..0x207) is ignored:
+    // the old one stays.
+    if (method == NV097_SET_DEPTH_FUNC && (d < 0x0200u || d > 0x0207u)) return;
+    // Window clip rectangles: writing rectangle i sets rectangles i..7.
+    if (method >= 0x02C0u && method < 0x0300u) {
+        uint first = method & ~0x1Fu;
+        for (uint m = method; m < first + 32u; m += 4u) {
+            if (pg_read(m) != d) vstate_regs_dirty = true;
+            pg_write(m, d);
+        }
+        return;
+    }
     // Vertex program / constant upload windows.
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
         if (vs_program_write_pos < 136u * 4u)

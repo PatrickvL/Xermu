@@ -55,12 +55,13 @@ layout(location = 7) flat in uint v_draw_idx;
 layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
+layout(location = 11) noperspective in float v_zn;   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
     uint rt_width;
     uint rt_height;
     uint scale;
-    uint pc_pad0;
+    uint depth_unclipped;   // no Vulkan clipping at the depth range (depthClamp)
 };
 
 uint g_draw;
@@ -837,13 +838,32 @@ vec4 surface_quantize(vec4 c, uint fmt) {
     return c;
 }
 
-// The fragment's depth in zeta units: Z16 0..0xFFFF, Z24 0..0xFFFFFF.
-// The vertex shader maps the clip range [CLIP_MIN, CLIP_MAX] to [0, 1];
-// with Z_PERSPECTIVE (w-buffering) the value is the interpolated w.
+// Float zeta (CONTROL0 Z_FORMAT [12]): Z16 holds an unsigned float with a
+// 4-bit exponent (bias 7) and a 12-bit mantissa, 0 or 2^-7 .. 511.9375;
+// Z24 the upper 24 bits of a positive fp32 (8-bit exponent, 16-bit
+// mantissa).  Both order as their bits.  Values are truncated (xemu's
+// convert_f16_to_float / convert_f24_to_float inverted).
+uint zeta_float_encode(float z, uint kind) {
+    uint b = floatBitsToUint(max(z, 0.0));
+    if (kind == 1u) return z < 0.0078125 ? 0u : min((b - 0x3C000000u) >> 11, 0xFFFFu);
+    return min(b >> 7, 0xFFFFFFu);
+}
+
+// The fragment's depth in zeta units: Z16 0..0xFFFF, Z24 0..0xFFFFFF, or
+// the float encodings.  The vertex shader maps the clip range [CLIP_MIN,
+// CLIP_MAX] to [0, 1]; with Z_PERSPECTIVE (w-buffering) the value is the
+// interpolated w.  Polygon offset (see polygon_offset()) is added in zeta
+// units.
+float g_zoffset = 0.0;
+bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
+float g_zclamp_value = 0.0;
 uint fragment_depth(uint kind, uint control0) {
     float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
     float z = (control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
+    z = g_zclamped ? g_zclamp_value : z + g_zoffset;
+    if ((control0 & 0x1000u) != 0u)
+        return zeta_float_encode(min(z, kind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), kind);
     float limit = kind == 1u ? 65535.0 : 16777215.0;
     return uint(clamp(z, 0.0, limit));
 }
@@ -857,8 +877,10 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
         uint word = imageLoad(zt, p).r;
         uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
         uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
-        uint z = g_depth_replace ? uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0))
-                                 : fragment_depth(zkind, control0);
+        uint z = !g_depth_replace ? fragment_depth(zkind, control0)
+               : (control0 & 0x1000u) != 0u
+                   ? zeta_float_encode(g_depth_value * (zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
+                   : uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0));
         bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
         uint snew = sbuf;
         if (stencil_test) {
@@ -903,6 +925,56 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
     }
 }
 
+// Polygon offset: SET_POLYGON_OFFSET_BIAS + _SCALE_FACTOR × the depth slope
+// (the larger of |dz/dx| and |dz/dy|, zeta units per surface pixel), for
+// polygons whose fill mode has its SET_POLY_OFFSET_*_ENABLE set.  With
+// w-buffering the slope is that of 1/w, scaled by w² (as xemu).  Points and
+// lines take no offset.  Called in uniform control flow (derivatives).
+float polygon_offset(uint prim, uint control0) {
+    bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
+    uint pmode = vs_read(front ? 0x038Cu : 0x0390u);        // SET_FRONT / BACK_POLYGON_MODE
+    uint en = vs_read(pmode == 0x1B00u ? 0x0330u : pmode == 0x1B01u ? 0x0334u : 0x0338u);
+    bool wbuf = (control0 & 0x10000u) != 0u;
+    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
+    float v = wbuf ? gl_FragCoord.w : gl_FragCoord.z * (zmax - zmin);
+    float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
+    if (wbuf) slope /= gl_FragCoord.w * gl_FragCoord.w;
+    if (prim <= 4u || en == 0u) return 0.0;
+    return uintBitsToFloat(vs_read(0x0388u)) + uintBitsToFloat(vs_read(0x0384u)) * slope;
+}
+
+// The clip range test (without Vulkan clipping at the depth range, see
+// depth_unclipped): a depth (w with w-buffering, polygon offset included)
+// outside [CLIP_MIN, CLIP_MAX] culls the fragment, or with
+// ZMIN_MAX_CONTROL ZCLAMP_EN CLAMP [7:4] is clamped to the range.  Returns
+// whether the fragment survives.
+bool depth_range_test(uint control0) {
+    if (depth_unclipped == 0u || g_depth_replace) return true;
+    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
+    float z = ((control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    if (z >= zmin && z <= zmax) return true;
+    if (((vs_read(0x1D78u) >> 4) & 0xFu) != 1u) return false;   // ZCLAMP_EN CULL
+    g_zclamped = true;
+    g_zclamp_value = clamp(z, zmin, zmax);
+    return true;
+}
+
+// Window clip: SET_WINDOW_CLIP_HORIZONTAL / _VERTICAL [i] hold rectangle
+// i's inclusive minimum [11:0] and maximum [27:16] in surface pixels.
+// SET_WINDOW_CLIP_TYPE 0 (inclusive) draws inside any rectangle, 1
+// (exclusive) only outside all of them.
+bool window_clip_pass(ivec2 p) {
+    uvec2 f = aa_factor(ds(g_draw, DS_SURFACE_FORMAT)) * max(scale, 1u);
+    uvec2 q = uvec2(p) / f;
+    bool inside = false;
+    for (uint i = 0u; i < 8u; i++) {
+        uint h = vs_read(0x02C0u + i * 4u), v = vs_read(0x02E0u + i * 4u);
+        inside = inside || (q.x >= (h & 0xFFFu) && q.x <= ((h >> 16) & 0xFFFu) &&
+                            q.y >= (v & 0xFFFu) && q.y <= ((v >> 16) & 0xFFFu));
+    }
+    return (vs_read(0x02B4u) & 1u) != 0u ? !inside : inside;
+}
+
 void main() {
     g_draw = v_draw_idx;
     select_vstate(g_draw);
@@ -927,10 +999,13 @@ void main() {
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
     // Point sprites (SET_POINT_SMOOTH_ENABLE, points): only texture
     // coordinate 3 becomes the position within the point, (s, t, 1, 1), as
-    // xemu's psh.c.  (Polygons in POINT fill mode are sprites too on the
-    // NV2A; the fill modes are not drawn yet.)
+    // xemu's psh.c; so are polygons in POINT fill mode.
     uint prim = ds(g_draw, DS_PRIMITIVE);
-    bool sprite = prim == 1u && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
+    // Polygons in LINE / POINT fill mode are drawn as lines / points (the
+    // vertex shader culls them and picks their colours by their facing).
+    uint fill = prim >= 5u ? vs_read(0x038Cu) : 0x1B02u;
+    bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
+    bool sprite = (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
     vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, 1.0, 1.0) : v_tex3);
     vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     texture_stages(tc, tex);
@@ -1005,7 +1080,7 @@ void main() {
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;
     bool live = !g_clip_kill;
-    if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u) {   // (points and lines: never)
+    if (gpu.data[x + EXT_CULL_ENABLE] != 0u && prim > 4u && !fill_mode) {   // (points and lines: never)
         // gl_FrontFacing: counter-clockwise as seen on screen (the
         // pipeline's front face is VK_FRONT_FACE_COUNTER_CLOCKWISE, whose
         // area sign accounts for y pointing down); NV2A FRONT_FACE CW =
@@ -1021,10 +1096,13 @@ void main() {
         live = false;
 
     ivec2 p = ivec2(gl_FragCoord.xy);
+    if (!window_clip_pass(p)) live = false;
     uint zkind = gpu.data[x + EXT_ZETA_KIND];
     bool depth_test = ds(g_draw, 16u) != 0u && zkind != 0u;
     bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
     uint control0 = gpu.data[x + EXT_CONTROL0];
+    g_zoffset = polygon_offset(prim, control0);
+    if (!depth_range_test(control0)) live = false;
 
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();

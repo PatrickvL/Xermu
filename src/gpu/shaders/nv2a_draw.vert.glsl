@@ -23,7 +23,7 @@ layout(push_constant) uniform PushConstants {
     uint rt_width;
     uint rt_height;
     uint scale;
-    uint pc_pad0;
+    uint depth_unclipped;   // no Vulkan clipping at the depth range (depthClamp)
 };
 
 layout(location = 0) out vec4 v_color0;   // oD0 (diffuse)
@@ -37,6 +37,7 @@ layout(location = 7) flat out uint v_draw_idx;
 layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
+layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
@@ -56,12 +57,51 @@ uint stream_vertex(uint prim, uint lv) {
         uint o = r < 3u ? r : (r == 3u ? 0u : r - 2u);
         return q * 4u + o;
     }
-    case 9u: {                                           // QUAD_STRIP: 0 1 3, 0 3 2
-        uint q = lv / 6u, r = lv % 6u;
-        uint o = r == 0u ? 0u : r == 1u ? 1u : r == 2u ? 3u : r == 3u ? 0u : r == 4u ? 3u : 2u;
+    case 9u: {                                           // QUAD_STRIP: 0 1 2, 2 1 3 (diagonal 1-2,
+        uint q = lv / 6u, r = lv % 6u;                   // golden: Shade model QuadStrip)
+        uint o = r < 3u ? r : r == 3u ? 2u : r == 4u ? 1u : 3u;
         return q * 2u + o;
     }
     default:  return lv;                                 // TRIANGLES
+    }
+}
+
+// Flat shading (SET_SHADE_MODE FLAT): the stream vertex whose colours the
+// primitive of list vertex `lv` takes, per SET_PROVOKING_VERTEX (0 = last,
+// 1 = first).  Fans: the hub is never the provoking vertex; polygons: their
+// first vertex, quads and quad strips their last, either way (golden
+// images of shade_model_tests).
+bool g_fill_back = false;   // fill modes: the polygon faces back
+
+uint provoking_vertex(uint prim, uint lv, bool first) {
+    uint t = lv / 3u;
+    switch (prim) {
+    case 6u:  return first ? t : t + 2u;                    // TRIANGLE_STRIP
+    case 7u:  return first ? t + 1u : t + 2u;               // TRIANGLE_FAN
+    case 10u: return 0u;                                    // POLYGON: its first vertex
+    case 8u:  return (lv / 6u) * 4u + 3u;                   // QUADS
+    case 9u:  return (lv / 6u) * 2u + 3u;                   // QUAD_STRIP
+    default:  return first ? t * 3u : t * 3u + 2u;          // TRIANGLES
+    }
+}
+
+// Polygon fill modes (SET_FRONT_POLYGON_MODE LINE / POINT): the parser
+// emits six list vertices (a line or point quad) per corner of each
+// polygon (see list_vertex_count).  Corner k of the polygon of element e,
+// as a stream vertex; `m` is the polygon's corner count.
+uint fill_corner(uint draw, uint prim, uint e, uint k, out uint m, out bool odd) {
+    uint n = ds(draw, DS_STREAM_COUNT);
+    m = prim == 8u || prim == 9u ? 4u : prim == 10u ? max(n, 1u) : 3u;
+    uint p = e / m;
+    k = (e % m + k) % m;
+    odd = prim == 6u && (p & 1u) != 0u;   // strips: odd triangles wind the other way
+    switch (prim) {
+    case 6u:  return p + k;                                  // TRIANGLE_STRIP
+    case 7u:  return k == 0u ? 0u : p + k;                   // TRIANGLE_FAN
+    case 8u:  return p * 4u + k;                             // QUADS
+    case 9u:  return p * 2u + (k == 2u ? 3u : k == 3u ? 2u : k);   // QUAD_STRIP: 0 1 3 2
+    case 10u: return k;                                      // POLYGON
+    default:  return p * 3u + k;                             // TRIANGLES
     }
 }
 
@@ -161,6 +201,9 @@ const uint NV097_SET_NORMALIZATION_ENABLE       = 0x03A4;
 const uint NV097_SET_MATERIAL_EMISSION          = 0x03A8;
 const uint NV097_SET_MATERIAL_ALPHA             = 0x03B4;
 const uint NV097_SET_SPECULAR_ENABLE            = 0x03B8;
+const uint NV097_SET_SHADE_MODE                 = 0x037C;
+const uint NV097_SET_FRONT_POLYGON_MODE         = 0x038C;
+const uint NV097_SET_PROVOKING_VERTEX           = 0x09FC;
 const uint NV097_SET_LIGHT_ENABLE_MASK          = 0x03BC;
 const uint NV097_SET_SCENE_AMBIENT_COLOR        = 0x0A10;
 const uint NV097_SET_LIGHT                      = 0x1000;
@@ -601,26 +644,88 @@ void main() {
     // the vertex program interpreter and the fixed function are large).
     // Lines transform the segment's other end first; the vertex's own
     // outputs are those of the last one.
-    bool line = prim >= 2u && prim <= 4u;
+    // Polygons in LINE / POINT fill mode are drawn as their edges / corners
+    // (lines / points of the polygon's vertices).
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
+    bool fill_line = fill == 0x1B01u, fill_point = fill == 0x1B00u;
+    bool line = (prim >= 2u && prim <= 4u) || fill_line;
+    bool point = prim == 1u || fill_point;
     vec2 corner = quad_corner(lv % 6u);
+    // Flat shading: the colours of the provoking vertex, transformed first
+    // (lines: whichever end it is).
+    bool flat_shade = !point && vs_read(NV097_SET_SHADE_MODE) == 0x1D00u;
+    bool provoking_first = (vs_read(NV097_SET_PROVOKING_VERTEX) & 1u) != 0u;
+    uint provoking = 0xFFFFFFFFu;
     uint first, last;
+    // Fill modes: the polygon's next corner(s) (a b c in its winding, for
+    // its facing: culling and two-sided colours are the polygon's), are
+    // transformed first; the vertex's own outputs are the last's.
+    uint pre = 0xFFFFFFFFu, pre2 = 0xFFFFFFFFu;
+    bool odd = false;
     if (prim == 1u) {
         first = last = lv / 6u;
+    } else if (fill_point) {
+        uint m;
+        first = last = fill_corner(draw, prim, lv / 6u, 0u, m, odd);
+        pre = fill_corner(draw, prim, lv / 6u, 1u, m, odd);
+        pre2 = fill_corner(draw, prim, lv / 6u, 2u, m, odd);
     } else if (line) {
-        uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
-        uint a = prim == 2u ? seg * 2u : seg;
-        uint b = prim == 2u ? a + 1u : prim == 3u ? (seg + 1u) % max(n, 1u) : seg + 1u;
+        uint a, b;
+        if (fill_line) {
+            uint m;
+            a = fill_corner(draw, prim, lv / 6u, 0u, m, odd);
+            b = fill_corner(draw, prim, lv / 6u, 1u, m, odd);
+            pre = fill_corner(draw, prim, lv / 6u, 2u, m, odd);
+        } else {
+            uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
+            a = prim == 2u ? seg * 2u : seg;
+            b = prim == 2u ? a + 1u : prim == 3u ? (seg + 1u) % max(n, 1u) : seg + 1u;
+        }
         first = corner.x == 0.0 ? b : a;
         last  = corner.x == 0.0 ? a : b;
+        if (flat_shade) provoking = provoking_first ? a : b;
     } else {
         first = last = stream_vertex(prim, lv);
+        if (flat_shade) first = provoking = provoking_vertex(prim, lv, provoking_first);
     }
-    vec4 other = vec4(0.0), screen = vec4(0.0);
-    [[dont_unroll]] for (uint i = 0u; i < (line ? 2u : 1u); i++) {
+    uint iters = fill_point ? 3u : fill_line ? 3u : line || flat_shade ? 2u : 1u;
+    vec4 other = vec4(0.0), screen = vec4(0.0), corner2 = vec4(0.0);
+    vec4 flat_regs[4];
+    [[dont_unroll]] for (uint i = 0u; i < iters; i++) {
+        uint sv = fill_point ? (i == 0u ? pre : i == 1u ? pre2 : last)
+                : fill_line ? (i == 0u ? pre : i == 1u ? first : last)
+                : i == 0u && iters == 2u ? first : last;
+        corner2 = other;
         other = screen;
-        screen = transform_vertex(draw, i == 0u ? first : last);
+        screen = transform_vertex(draw, sv);
+        if (sv == provoking) {
+            vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
+            specular_outputs(program);
+            flat_regs = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
+            o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
+        }
     }
-    if (prim == 1u) {
+    // Fill modes: the polygon's facing from three consecutive corners (a b c
+    // in its winding); culled polygons draw nothing, and both colour pairs
+    // take the facing's (the fragment shader's facing is the quad's).
+    bool fill_cull = false;
+    if (fill_line || fill_point) {
+        vec2 pa, pb, pc;
+        if (fill_point) { pa = screen.xy; pb = corner2.xy; pc = other.xy; }   // own, pre, pre2
+        else {
+            vec2 ea = corner.x == 0.0 ? screen.xy : other.xy;   // a
+            vec2 eb = corner.x == 0.0 ? other.xy : screen.xy;   // b
+            pa = ea; pb = eb; pc = corner2.xy;                  // pre (transformed first)
+        }
+        float area = (pb.x - pa.x) * (pc.y - pa.y) - (pc.x - pa.x) * (pb.y - pa.y);
+        bool ccw = (area < 0.0) != odd;   // counter-clockwise on screen (y down)
+        bool front = (dext(draw, EXT_FRONT_FACE) == 0x901u) == ccw;
+        uint cf = dext(draw, EXT_CULL_FACE);
+        fill_cull = dext(draw, EXT_CULL_ENABLE) != 0u &&
+                    (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front));
+        g_fill_back = !front;
+    }
+    if (point) {
         // POINTS: a screen-aligned square of the point size (in pixels,
         // whatever the anti-aliasing), the corner as sprite coordinate.
         screen.xy += (corner - 0.5) * point_size(program) / aa;
@@ -638,9 +743,10 @@ void main() {
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
     float w = clamp_away_zero_inf(screen.w);
-    // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1] (geometry
-    // outside it is clipped, as the NV2A does); the fragment shader turns
-    // it back into zeta units.
+    // Depth: the clip range [CLIP_MIN, CLIP_MAX] maps to [0, 1]; the
+    // fragment shader turns it back into zeta units.  Geometry outside it
+    // is culled or clamped per pixel there (depth_unclipped), else Vulkan
+    // clips it.
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN));
     float zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float zn = zmax > zmin ? (screen.z - zmin) / (zmax - zmin) : 0.5;
@@ -649,13 +755,24 @@ void main() {
     vec3 ndc = vec3(2.0 * screen.x * sc.x / float(rt_width) - 1.0,
                     2.0 * screen.y * sc.y / float(rt_height) - 1.0,
                     zn);
-    gl_Position = vec4(ndc * w, w);
+    gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * w, w);   // (culled: off screen)
+    v_zn = zn;
 
     specular_outputs(program);
+    if (flat_shade) {
+        o_regs[3] = flat_regs[0]; o_regs[4] = flat_regs[1];
+        o_regs[7] = flat_regs[2]; o_regs[8] = flat_regs[3];
+    }
     v_color0 = clamp(nan_to_one(o_regs[3]), 0.0, 1.0);
     v_color1 = clamp(nan_to_one(o_regs[4]), 0.0, 1.0);
     v_bcolor0 = clamp(nan_to_one(o_regs[7]), 0.0, 1.0);
     v_bcolor1 = clamp(nan_to_one(o_regs[8]), 0.0, 1.0);
+    if (fill_line || fill_point) {
+        // The fragment shader picks a pair by its own (the quad's) facing.
+        bool two_side = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u;
+        if (two_side && g_fill_back) { v_color0 = v_bcolor0; v_color1 = v_bcolor1; }
+        v_bcolor0 = v_color0; v_bcolor1 = v_color1;
+    }
     v_fog    = fog_output(o_regs[5].x);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];

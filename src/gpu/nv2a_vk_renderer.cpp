@@ -68,7 +68,8 @@ uint32_t Nv2aVkRenderer::find_memory_type(uint32_t type_bits, VkMemoryPropertyFl
 namespace {
 // XERMU_VK_DISABLE: comma-separated optional features to leave off (testing
 // the fallbacks on a device that has them): interlock, dic
-// (drawIndirectCount), mdi (multiDrawIndirect), import (host memory), all.
+// (drawIndirectCount), mdi (multiDrawIndirect), import (host memory),
+// depthclamp, all.
 bool vk_feature_disabled(const char* name) {
     const char* e = getenv("XERMU_VK_DISABLE");
     if (!e || !*e) return false;
@@ -138,6 +139,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     c.draw_indirect_count = v12.drawIndirectCount && enough_draws && !vk_feature_disabled("dic");
     c.multi_draw_indirect = f2.features.multiDrawIndirect && enough_draws &&
                             !vk_feature_disabled("mdi");
+    c.depth_clamp = f2.features.depthClamp && !vk_feature_disabled("depthclamp");
 
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
     if (c.interlock) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
@@ -153,18 +155,20 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.features.pNext = &setup.vk12;
     setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
     setup.features.features.multiDrawIndirect = c.multi_draw_indirect;
+    setup.features.features.depthClamp = c.depth_clamp;
 
     fprintf(stderr, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
             VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
             VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
-    fprintf(stderr, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s\n",
+    fprintf(stderr, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s\n",
             c.interlock ? "in an ordered pixel interlock"
                         : "under a per-pixel spinlock (portable shader)",
             !c.interlock ? "one call per slot with a barrier after each, unused slots culled"
             : c.draw_indirect_count ? "by indirect count"
             : c.multi_draw_indirect ? "fixed max count, unused slots culled"
                                     : "one call per slot, unused slots culled",
-            c.host_memory ? "import when possible" : "mirrored (copy mode)");
+            c.host_memory ? "import when possible" : "mirrored (copy mode)",
+            c.depth_clamp ? "culled / clamped per pixel" : "clipped by Vulkan");
     // Profiling only: draw-pass vertex / primitive / fragment counts.
     bool stats = Nv2aVkProfiler::requested() && f2.features.pipelineStatisticsQuery;
     setup.features.features.pipelineStatisticsQuery = stats;
@@ -543,6 +547,9 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     VkPipelineRasterizationStateCreateInfo rs = {};
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
+    // No clipping at the depth range where the device can clamp instead:
+    // the fragment shader culls or clamps per ZMIN_MAX_CONTROL.
+    rs.depthClampEnable = caps.depth_clamp ? VK_TRUE : VK_FALSE;
     rs.cullMode = VK_CULL_MODE_NONE;
     rs.frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
@@ -817,8 +824,8 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
-    // Render target size and internal render scale.
-    PushConstants dpc = { rt_width, rt_height, render_scale, 0 };
+    // Render target size, internal render scale, depth unclipped.
+    PushConstants dpc = { rt_width, rt_height, render_scale, caps.depth_clamp ? 1u : 0u };
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof dpc, &dpc);
     VkViewport viewport = { 0, 0, float(rt_width), float(rt_height), 0, 1 };
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };

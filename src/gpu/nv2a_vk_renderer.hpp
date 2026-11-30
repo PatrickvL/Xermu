@@ -363,6 +363,11 @@ struct Nv2aVkRenderer {
         // multiDrawIndirect with maxDrawIndirectCount >= MAX_DRAWS: the
         // fixed-count fallback is one call (else one call per slot).
         bool multi_draw_indirect = false;
+        // depthClamp: the draws are not clipped at the depth range; the
+        // fragment shader culls or clamps at ZMIN_MAX_CONTROL's clip range
+        // in zeta units (also in w-buffer mode).  Else Vulkan clips at the
+        // range (the z one, also in w-buffer mode).
+        bool depth_clamp = false;
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
