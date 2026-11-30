@@ -686,6 +686,11 @@ xermu_warnings(test_unpaged_aliases)
 target_include_directories(test_unpaged_aliases PRIVATE src/cpu)
 target_link_libraries(test_unpaged_aliases PRIVATE xermu_cpu)
 
+add_executable(test_xlog src/tests/test_xlog.cpp)
+target_include_directories(test_xlog PRIVATE src/cpu)
+target_link_libraries(test_xlog PRIVATE xermu_cpu)
+xermu_warnings(test_xlog)
+
 add_test(NAME hle_guest_access
          COMMAND ${CMAKE_COMMAND} -DHLE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/xbox/hle
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/check_hle_guest_access.cmake)
@@ -724,7 +729,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc
-          ide_ata ide_atapi pic8259 boot_clock)
+          ide_ata ide_atapi pic8259 boot_clock xlog)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

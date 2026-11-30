@@ -12,7 +12,8 @@ namespace xermu {
 static_assert(int(LogLevel::error)   == int(xlog::Level::error) &&
               int(LogLevel::warning) == int(xlog::Level::warning) &&
               int(LogLevel::info)    == int(xlog::Level::info) &&
-              int(LogLevel::debug)   == int(xlog::Level::debug));
+              int(LogLevel::debug)   == int(xlog::Level::debug) &&
+              int(LogLevel::trace)   == int(xlog::Level::trace));
 
 namespace {
 struct ApiLogHandler {

@@ -42,7 +42,9 @@ using Tick = void (*)(void* opaque);
 
 // Log output of the core, process-wide.  The handler receives complete lines
 // (without the trailing newline); the default handler writes to stderr.
-enum class LogLevel { error, warning, info, debug };
+// trace lines are diagnostic traces switched on by their own environment
+// variable; the level threshold does not filter them.
+enum class LogLevel { error, warning, info, debug, trace };
 using LogHandler = void (*)(LogLevel level, const char* line, void* opaque);
 
 // nullptr restores the default handler.
