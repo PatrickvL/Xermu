@@ -461,6 +461,11 @@ with it).  `-DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled` adds a
 ctest `xkernel_<sample>` for each of them (`tools/xkernel_title_test.py`
 builds the disc).  A frame is a write of PCRTC_START: Gamepad presents by
 copying, to the same scan-out address every vblank.
+With the GPU pusher (xermu_capture --xkernel, step 600) Vertices,
+Matrices, Lights and Textures render as under HLE (50 frames against 55,
+same images up to animation phase); a Gamepad capture under the kernel ran
+for 28 minutes without finishing 600 steps (open: find where its GPU
+pusher time goes; headless it presents normally).
 AvSetDisplayMode programs the scan-out the title asks for: the RAMDAC's
 pixel format (GENERAL_CONTROL), the CRTC's pixel depth, pitch and display
 size (through PRMCIO, extended registers unlocked) and PCRTC_START; Xermu
