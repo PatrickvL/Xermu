@@ -1077,20 +1077,19 @@ __attribute__((noinline)) void test_display_mode() {
               height() == 720 && reg32(0x600800) == 0x00300000);
 }
 
-// MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end
-// of the instance memory with its padding, the unclaimed pages freed (in
-// both copies with 128 MB), nothing more on the second call.
+// MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the
+// start of the claimed top of the instance memory, the same both times; its
+// pages stay reserved.
 __attribute__((noinline)) void test_gpu_instance_memory() {
-    const ULONG copies = xk_ram_size() > (64u << 20) ? 2 : 1;
     const ULONG before = xk_free_page_count();
-    ULONG padding = 0;
-    const ULONG end = MmClaimGpuInstanceMemory(0x4800, &padding);
-    const ULONG after = xk_free_page_count();
-    ULONG padding2 = 0;
-    const ULONG end2 = MmClaimGpuInstanceMemory(0x4800, &padding2);
-    check("MmClaimGpuInstanceMemory keeps the top of the instance memory",
-          end == xk_pa_to_va(xk_ram_size() - 0x10000) && padding == 0x10000 && after - before == 11 * copies &&
-              end2 == end && padding2 == padding && xk_free_page_count() == after);
+    ULONG padding = 1;
+    const ULONG start = MmClaimGpuInstanceMemory(0x4800, &padding);
+    ULONG padding2 = 1;
+    const ULONG start2 = MmClaimGpuInstanceMemory(0x4800, &padding2);
+    check("MmClaimGpuInstanceMemory returns the claimed top of the instance memory",
+          start == xk_pa_to_va(0x03FF0000 - 0x5000) && padding == 0 && start2 == start && padding2 == 0 &&
+              MmClaimGpuInstanceMemory(0xFFFFFFFF, nullptr) == xk_pa_to_va(0x03FE0000) &&
+              xk_free_page_count() == before);
 }
 
 __attribute__((noinline)) void test_xdvdfs() {

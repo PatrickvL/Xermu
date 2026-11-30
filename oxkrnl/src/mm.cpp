@@ -144,15 +144,6 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
     return 0;
 }
 
-void xk_release_reserved_pages(ULONG pa, ULONG size) {
-    ULONG flags = xk_save_flags_cli();
-    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size) / XK_PAGE_SIZE && p < g_pages; ++p) {
-        set_used(p, false);
-        g_run[p] = 0;
-    }
-    xk_restore_flags(flags);
-}
-
 void xk_free_pages(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
     if (pfn >= g_pages) return;

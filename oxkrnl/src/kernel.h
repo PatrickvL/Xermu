@@ -106,7 +106,6 @@ void xk_mm_init(const XkBootInfo* bi);
 ULONG xk_ram_size();
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages);
 void xk_free_pages(ULONG pa);
-void xk_release_reserved_pages(ULONG pa, ULONG size);   // pages reserved at boot back to the allocator
 bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
 void xk_unmap_user_range(ULONG va, ULONG size); // frees the pages
 bool xk_user_page_present(ULONG va);

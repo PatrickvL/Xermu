@@ -338,8 +338,12 @@ implemented, 175 stubs):
   a handle table, NtClose and the Nt sync objects (unnamed).
 - **Mm** (`vm.cpp`): VADs in the user range, commit by page, the Mm
   queries, the NV2A instance memory at 0x03FE0000 reserved at boot (and its
-  copy at the top of 128 MB); MmClaimGpuInstanceMemory frees what D3D does
-  not keep and returns the end of it with 64 KB of padding, as the original.
+  copy at the top of 128 MB); MmClaimGpuInstanceMemory returns the start of
+  the claimed top of it with no padding and frees nothing (the original
+  returns the end with 64 KB of padding and frees the rest, but D3D derives
+  its CPU view of the instance memory from the result, and with Xermu's
+  PRAMIN mapping, from 0x03FE0000 up, titles that draw then stall under the
+  GPU pusher).
 - **Hal/Ex/Rtl/Xc/Io/Av/Xe**: SMBus with the EEPROM read at boot and
   ExQueryNonVolatileSetting, read/write locks (ported from nboxkrnl),
   critical sections, strings, SHA-1/HMAC, symbolic links, the CRTC start,
