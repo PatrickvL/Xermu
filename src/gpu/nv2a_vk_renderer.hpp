@@ -47,7 +47,7 @@
 //                         method commands stays one draw
 //   [0x600000..0x7C0000)  Vertex state versions: copies of the vertex
 //                         state (transform / lighting / fog registers and
-//                         current attributes: 256 × 864 dwords; vertex
+//                         current attributes: 256 × 872 dwords; vertex
 //                         program constants: 256 × 768 dwords) that the
 //                         batch's draws reference, so that state changes
 //                         between draws need not end the batch
@@ -90,7 +90,7 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
     static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
-    static constexpr uint32_t VSTATE_SIZE          = 256 * (864 + 768) * 4;
+    static constexpr uint32_t VSTATE_SIZE          = 256 * (872 + 768) * 4;
 
     static constexpr uint32_t TOTAL_SIZE           = VSTATE_OFFSET + VSTATE_SIZE;
 

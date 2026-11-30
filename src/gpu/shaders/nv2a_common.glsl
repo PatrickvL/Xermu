@@ -95,12 +95,15 @@ const uint MAX_SCRATCH        = 1u << 20;
 const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 
 // Vertex state versions.  A register version holds the method registers
-// 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256) and the
-// current attributes (64); a constant version the 192 vertex program
+// 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256), the
+// current attributes (64) and a few raster registers kept with them
+// (VSTATE_EXTRA: the texture border colours, ZMIN_MAX_CONTROL and
+// ANTI_ALIASING_CONTROL); a constant version the 192 vertex program
 // constants.  Each draw names the versions it uses (EXT_VSTATE).
 const uint VSTATE_DW          = 0x600000 / 4;
+const uint VSTATE_EXTRA       = 864u;   // [6]: see vstate_index()
 const uint MAX_VSTATE         = 256;
-const uint VSTATE_REG_DWORDS  = 864;
+const uint VSTATE_REG_DWORDS  = 872;
 const uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
 const uint VSTATE_CONST_DWORDS = 768;
 
@@ -108,6 +111,10 @@ const uint VSTATE_CONST_DWORDS = 768;
 uint vstate_index(uint method) {
     if (method >= 0x0280u && method < 0x0B00u) return (method - 0x0280u) / 4u;
     if (method >= 0x1000u && method < 0x1400u) return 544u + (method - 0x1000u) / 4u;
+    if (method >= 0x1B24u && method < 0x1C24u && (method & 0x3Fu) == 0x24u)   // BORDER_COLOR[4]
+        return VSTATE_EXTRA + (method - 0x1B24u) / 64u;
+    if (method == 0x1D78u || method == 0x1D7Cu)                                // ZMIN_MAX / AA_CONTROL
+        return VSTATE_EXTRA + 4u + (method - 0x1D78u) / 4u;
     return 0xFFFFFFFFu;
 }
 const uint VSTATE_CUR_ATTR    = 800u;

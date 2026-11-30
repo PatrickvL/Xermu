@@ -314,6 +314,10 @@ uint snapshot_vstate() {
         copy4(dst, PGRAPH_DW + 0x0280u / 4u, 544u / 4u);
         copy4(dst + 544u, PGRAPH_DW + 0x1000u / 4u, 256u / 4u);
         copy4(dst + VSTATE_CUR_ATTR, CUR_ATTR_DW, 64u / 4u);
+        for (uint t = 0u; t < 4u; t++)
+            gpu.data[dst + VSTATE_EXTRA + t] = pg_read(0x1B24u + t * 64u);   // BORDER_COLOR
+        gpu.data[dst + VSTATE_EXTRA + 4u] = pg_read(0x1D78u);              // ZMIN_MAX_CONTROL
+        gpu.data[dst + VSTATE_EXTRA + 5u] = pg_read(0x1D7Cu);              // ANTI_ALIASING_CONTROL
         nr++;
         vstate_regs_dirty = false;
     }
