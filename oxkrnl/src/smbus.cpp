@@ -150,7 +150,7 @@ extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, 
     // XC index -> offset in the user section (names and dates are 4 bytes).
     static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
                                          0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
-    UCHAR data[0x60] = {};
+    UCHAR data[256] = {};
     ULONG size = 4, t = REG_DWORD;
     if (index < 0x13) {
         memcpy(data, user + user_off[index], 4);
@@ -177,6 +177,14 @@ extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, 
         memcpy(data, &v, 4);
     } else if (index == 0x104) {   // game region (security section)
         memcpy(data, &g_game_region, 4);
+    } else if (index == 0xFFFE || index == 0x1FF || index == 0xFFFF) {
+        // The security section as stored (0x30 bytes, encrypted), the
+        // factory section (0x30 bytes from 0x30) or the whole EEPROM
+        // (XOnline hashes it): the bytes the chip holds.
+        const ULONG start = index == 0x1FF ? 0x30 : 0;
+        size = index == 0xFFFF ? 256 : 0x30;
+        if (g_eeprom_valid) memcpy(data, g_eeprom + start, size);
+        t = REG_BINARY;
     } else {
         return X_STATUS_INVALID_PARAMETER;
     }
