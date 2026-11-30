@@ -178,7 +178,7 @@ VOID ObpParseName(POBJECT_STRING Name, POBJECT_STRING FirstName, POBJECT_STRING 
 	*/
 
 	ULONG FirstDelimiterIdx = -1, StartIdx = 0;
-	if (Name->Buffer[0] == OB_PATH_DELIMITER) {
+	if (Name->Length && (Name->Buffer[0] == OB_PATH_DELIMITER)) {   // (an empty name may have no buffer)
 		StartIdx = 1;
 	}
 
