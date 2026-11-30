@@ -91,6 +91,13 @@ void clear_pixel() {
     if ((flags & 0x40u) != 0u) mask |= 0x000000FFu;
     if ((flags & 0x80u) != 0u) mask |= 0xFF000000u;
     if (bpp == 4u) {
+        // The X bits of X8R8G8B8 (alpha byte) and X1A7R8G8B8 (bit 31) are
+        // forced to 0 (Z) or 1 (O) as the colour is written (xemu
+        // 5c6c5501c7; golden: Clear SCF_X8R8G8B8_* / SCF_X1A7R8G8B8_*).
+        if (mask != 0u) {
+            if (fmt == 4u || fmt == 5u) { mask |= 0xFF000000u; value = fmt == 5u ? value | 0xFF000000u : value & 0x00FFFFFFu; }
+            if (fmt == 6u || fmt == 7u) { mask |= 0x80000000u; value = fmt == 7u ? value | 0x80000000u : value & 0x7FFFFFFFu; }
+        }
         uint old = ram_read32(addr);
         ram_write32(addr, (old & ~mask) | (value & mask));
         return;
@@ -113,6 +120,22 @@ void clear_pixel() {
         if (m != 0u) m |= 0x8000u;
     }
     ram_write16_masked(addr, v, m);
+}
+
+// The colour surface pixel at `addr` as the render target holds it (8-bit
+// RGBA): what the load writes, and what the store skips when no draw has
+// changed it.
+uvec4 load_color(uint addr, uint fmt, uint bpp) {
+    if (bpp == 2u) {
+        uint v = ram_read16(addr);
+        if (fmt == 3u) return uvec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u);
+        return uvec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u);
+    }
+    uint v = ram_read32(addr);
+    uint a = v >> 24;
+    if (fmt == 4u || fmt == 5u) a = 255u;                    // X8: reads as one
+    else if (fmt == 6u || fmt == 7u) a = ((a & 0x7Fu) << 1) | ((a >> 6) & 1u); // A7
+    return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
 }
 
 // Zeta surface pixel (x, y) ↔ the zeta target's s × s block at p.
@@ -163,19 +186,7 @@ void main() {
     ivec2 p = ivec2(x * s, y * s);
 
     if (mode == 0u) {
-        uvec4 c;   // 8-bit RGBA
-        if (bpp == 2u) {
-            uint v = ram_read16(addr);
-            if (fmt == 3u) c = uvec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u);
-            else           c = uvec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u);
-        } else {
-            uint v = ram_read32(addr);
-            uint a = v >> 24;
-            if (fmt == 4u || fmt == 5u) a = 255u;                    // X8: reads as one
-            else if (fmt == 6u || fmt == 7u) a = ((a & 0x7Fu) << 1) | ((a >> 6) & 1u); // A7
-            c = uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
-        }
-        vec4 f = vec4(c) / 255.0;
+        vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
         for (uint j = 0u; j < s; j++)
             for (uint i = 0u; i < s; i++)
                 imageStore(rt, p + ivec2(i, j), f);
@@ -186,6 +197,10 @@ void main() {
     if (x < clip_x || y < clip_y) return;
     zeta_pixel(false, format, x, y, p, s);
     uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
+    // A pixel no draw changed keeps its RAM as it was: the store's format
+    // conversion forces bits (the X of X1R5G5B5 / X8 / X1A7 formats) that
+    // only the pixels the NV2A writes get.  (Golden: Surface format.)
+    if (c == load_color(addr, fmt, bpp)) return;
     if (bpp == 2u) {
         uint v = fmt == 3u
             ? ((c.r >> 3) << 11) | ((c.g >> 2) << 5) | (c.b >> 3)
