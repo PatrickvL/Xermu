@@ -36,8 +36,8 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | a (6447b95) | Combiner UnboundTex |
-| r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | a (6447b95): r0.a = t0.a, which is 1.0 for a NONE stage | as above |
+| Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | a (298c3c0) | Combiner UnboundTex |
+| r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | a (298c3c0): r0.a = t0.a, which is 1.0 for a NONE stage | as above |
 | Colour/alpha portions of one stage independent | 7d6da227ba | Both portions read their inputs before either writes | a: all inputs are read before the writes | — |
 | AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a, with a different write order. xemu writes AB, CD, SUM (CD wins over AB on the same register) and the alpha portion after RGB's blue-to-alpha. Xermu writes CD, AB, SUM, then blue-to-alpha last | **c**: combiner tests |
 | Output clamping | f21c2d7ddb | Results clamp to [-1, 1] (NV_register_combiners) | a: `q9` | — |
@@ -135,7 +135,7 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Subpixel precision | 11dcae01b9, a316d74872 | Screen x, y snap to 4 fractional bits by **truncation** | **b**: Vulkan's own subpixel precision | three_d_primitive_tests.cpp (ProjAdjacentGeometry) |
+| Subpixel precision | 11dcae01b9, a316d74872 | Screen x, y snap to 4 fractional bits by **truncation** | **b**: Vulkan's own subpixel precision. Tried (2026-11-30): truncating in the vertex shader changed no golden image in Combiner, Texture format, Alpha func, Texture render target; not committed. The one-row offsets in Combiner (Independence, Mux, ...; rows 15, 30, ... of the unprojected checkerboard) are edges near y = n + 0.5 that the hardware puts just past n + 0.5 (larger y) and Xermu at or before it; most likely the fixed-function transform's precision (vertex side, VS rounding), not the rasterizer. Coverage at integer pixel coordinates was ruled out (it breaks Texture format's edges) | three_d_primitive_tests.cpp (ProjAdjacentGeometry) |
 | Top-left fill rule | 11dcae01b9 | Top-left | a: Vulkan with y down is top-left | — |
 | ZMIN_MAX_CONTROL | 875c0659d6, b3fc80b3a8, 191f927517 | `ZCLAMP_EN`: CULL discards outside [CLIP_MIN, CLIP_MAX], CLAMP clamps to it | **b**: always clips. Vulkan clips the normalised z, and in w-buffer mode it clips z, not w | z_min_max_control (likely) |
 | Polygon fill mode | b2ded13f6b, 594f787343 | LINE / POINT fill; strip and fan inner edges are drawn twice | **b**: fill only | — |
@@ -156,7 +156,7 @@ it.
 | Float zeta | 0cdcdde70c, 1c6e75885c, #322, #60 | `CONTROL0` Z_FORMAT float for Z16 / Z24S8 | **b**: always fixed point | depth_format (likely) |
 | Invalid depth function | 9732026aca | Values outside 0x200..0x207 are ignored (the old one stays) | **b**: `func & 7` takes the new value | — |
 | Clear ignores masks | 440f4c53ec | CLEAR_SURFACE ignores the colour and depth masks | a: uses the clear flags only | clear (likely) |
-| Clear of X1A7 / X8 formats | 5c6c5501c7, #2426 #2427 | 32-bit formats: the clear value is written as it is (no X bits forced). 16-bit formats: the value's low 16 bits, already in the surface format; X1R5G5B5 forces its X bit to 0 / 1 | a (be89eeb) | Clear SCF_* / SFC_* (all match) |
+| Clear of X1A7 / X8 formats | 5c6c5501c7, #2426 #2427 | The clear forces the X bits (X8: the alpha byte, X1A7: bit 31, X1R5G5B5: bit 15) to 0 (Z) or 1 (O). 16-bit formats take the value's low 16 bits as they are (already in the surface format) | a (196ce29; 32-bit X bits 0ded88a) | Clear SCF_* / SFC_* (32/32) |
 
 ### Blending, surfaces, colour output
 
@@ -165,7 +165,7 @@ it.
 | Alpha test on the rounded value | f701573d44 | `round(a × 255)` compared with the 8-bit reference | a | alpha_func (likely) |
 | Unknown blend factor / equation / front face | 21718399f2, 5622af4981, dcad9d62b3 | The method is discarded and the old state stays | c: unknown values map to defaults | — |
 | Surface formats B8 (9), G8B8 (0xA) | — | 1 and 2 bytes per pixel | **b**: `fmt <= 8` drawable check, 4 bytes per pixel | surface_format (likely) |
-| X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1 | a: `surface.comp` | — |
+| X8 / X1A7 alpha on store | 6e2446e91b, 5c6c5501c7 | Z / O variants write 0 / 1, but only in the pixels drawn: pixels no draw touched keep their memory | a (0ded88a): the store skips unchanged pixels | Surface format (3 → 5 match; X1R5G5B5_O mean 30.7 → 1.2) |
 | Dithering | — | `DITHER_ENABLE` on 16-bit surfaces | c: Xermu rounds; xemu relies on GL_DITHER | — |
 | Logic op | — | `SET_LOGIC_OP_ENABLE` | c: neither emulator implements it | — |
 | Gamma ramp | 69ceec4446, #2955 (Terminator 3) | The PRMDIO / PUSERDAC palette applies at scanout | **b**: scanout ignores it | — |
@@ -186,9 +186,9 @@ it.
 | PVIDEO SIZE_IN > SIZE_OUT, ds_dx / dt_dy, STOP | a675666051, f29c2ff42c, ea0a906707 | Crop, scale, stop value | a | pvideo_tests.cpp |
 | Surface as vertex array (CPU-visible writeback) | 25e1ee2fd5 | Rendered data read back as vertices | c: needs a test of the dirty / writeback path | surface_as_vertex_array_tests.cpp |
 | Swizzled texture / linear surface aliasing | f7ec4e668b, #2036 | Render to a linear surface, then sample it as swizzled | a: textures are read from RAM, and RenderTextureClearLoop(_UnchangedRegs) match | texture_render_target_tests.cpp |
-| Render target through its DMA object | — | The surface address is the colour / zeta DMA object's base + the offset; render to texture switches both, one method at a time | a (be89eeb): SET_CONTEXT_DMA_COLOR / _ZETA end the batch like the surface offsets | Clear SCF_* |
-| Sampling the surface being drawn | — | A draw may sample what earlier draws rendered to the same surface (render to a texture, then read it back without a surface change) | a (be89eeb): such a draw ends the batch, so the surface is in RAM | Texture render update in place |
-| Swizzled surface with a stale clip | — | Direct3D and pbkit leave the clip at the framebuffer's size when they switch to a swizzled surface; its rectangle is the clip limited to the swizzled size | a (4136a03) | Texture render target (mean 33 → 0.3) |
+| Render target through its DMA object | — | The surface address is the colour / zeta DMA object's base + the offset; render to texture switches both, one method at a time | a (196ce29): SET_CONTEXT_DMA_COLOR / _ZETA end the batch like the surface offsets | Clear SCF_* |
+| Sampling the surface being drawn | — | A draw may sample what earlier draws rendered to the same surface (render to a texture, then read it back without a surface change) | a (196ce29): such a draw ends the batch, so the surface is in RAM | Texture render update in place |
+| Swizzled surface with a stale clip | — | Direct3D and pbkit leave the clip at the framebuffer's size when they switch to a swizzled surface; its rectangle is the clip limited to the swizzled size | a (1c958d4) | Texture render target (mean 33 → 0.3) |
 
 ## Likely-wrong items in Xermu, ranked
 
@@ -209,7 +209,7 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    rules, point-params clamp); golden check pending. The POINT fill-mode
    case waits for the fill modes. Tests: `point_sprite_tests.cpp` and the
    Point_size suite.
-4. **Default stage output and r0.a.** *(Done: 6447b95.)* A stage in mode NONE should give
+4. **Default stage output and r0.a.** *(Done: 298c3c0.)* A stage in mode NONE should give
    (0,0,0,1), and r0.a should start at 1.0 when stage 0 is NONE. This affects
    every combiner setup that reads an unused texture's alpha or r0.a.
    One-line fix in `texture_stages()` / `main()`. Test: the pixel-shader and
