@@ -252,6 +252,34 @@ uint zeta_surface_addr() {
             pg_read(NV097_SET_SURFACE_ZETA_OFFSET)) & ram_mask();
 }
 
+// The surface rectangle in pixels, [x0, x1) × [y0, y1): the clip
+// (anti-aliased surfaces hold 2 × 1 / 2 × 2 samples per clip unit), and on a
+// swizzled surface no more than its size (SET_SURFACE_FORMAT WIDTH / HEIGHT,
+// log2).  Direct3D and pbkit leave the clip as it was when they switch to a
+// swizzled surface, often the 640 × 480 framebuffer's: beyond the swizzled
+// size the pixel addresses wrap, and storing that part would overwrite the
+// surface.  (Golden: Texture render target.)
+uvec4 surface_rect(uint format) {
+    uint clip_h = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
+    uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
+    uvec2 aa = aa_factor(format);
+    uvec4 r = uvec4((clip_h & 0xFFFFu) * aa.x, (clip_v & 0xFFFFu) * aa.y,
+                    min(((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x, 4096u),
+                    min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u));
+    if (((format >> 8) & 0xFu) == 2u) {
+        r.z = min(r.z, 1u << min((format >> 16) & 0xFu, 12u));
+        r.w = min(r.w, 1u << min((format >> 24) & 0xFu, 12u));
+        r.xy = min(r.xy, r.zw);
+    }
+    return r;
+}
+
+// Bytes a surface of `r` (from surface_rect) covers from its base address.
+uint surface_bytes(uint format, uvec4 r, uint pitch, uint bpp) {
+    if (((format >> 8) & 0xFu) == 2u) return r.z * r.w * bpp;   // (powers of two)
+    return r.w == 0u ? 0u : (r.w - 1u) * pitch + r.z * bpp;
+}
+
 // ===================== Draws ===============================================
 
 // Triangle-list vertices for an NV2A primitive of `n` stream vertices (the
@@ -310,13 +338,11 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[CTL_STAT_DRAWS] += 1u;
     if (!batch_has_draws) {
         uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
-        uvec2 aa = aa_factor(fmt);
-        uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
-        uint h = min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u);
+        uvec4 r = surface_rect(fmt);
         uint pitch = pg_read(NV097_SET_SURFACE_PITCH);
         uint c = color_surface_addr(), z = zeta_surface_addr();
-        batch_color_range = uvec2(c, c + h * (pitch & 0xFFFFu));
-        batch_zeta_range = uvec2(z, z + h * (pitch >> 16));
+        batch_color_range = uvec2(c, c + surface_bytes(fmt, r, pitch & 0xFFFFu, 4u));
+        batch_zeta_range = uvec2(z, z + surface_bytes(fmt, r, pitch >> 16, 4u));
     }
     batch_has_draws = true;
 
@@ -612,13 +638,11 @@ void clear_surface(uint flags) {
     uint fb_offset  = color_surface_addr();
     uint pitch      = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
     uint format     = pg_read(NV097_SET_SURFACE_FORMAT);
-    uint clip_h     = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
-    uint clip_v     = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
     uint rect_h     = pg_read(NV097_SET_CLEAR_RECT_HORIZONTAL);
     uint rect_v     = pg_read(NV097_SET_CLEAR_RECT_VERTICAL);
     uvec2 aa = aa_factor(format);
-    uint surf_w = ((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x;
-    uint surf_h = ((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y;
+    uvec4 sr = surface_rect(format);
+    uint surf_w = sr.z, surf_h = sr.w;
     // Clear rectangle: inclusive x1..x2 / y1..y2 (in pixels: scaled by the
     // anti-aliasing factors), clipped to the surface.
     uint x0 = (rect_h & 0xFFFFu) * aa.x, x1 = min(((rect_h >> 16) + 1u) * aa.x, surf_w);
@@ -641,15 +665,21 @@ void clear_surface(uint flags) {
     gpu.data[CTL_CLEAR + 10u] = y1;
     gpu.data[CTL_CLEAR + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
     gpu.data[CTL_CLEAR + 12u] = flags;
-    if ((flags & 0xF0u) != 0u)
-        mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * (fmt <= 3u ? 2u : 4u));
+    bool swz = ((format >> 8) & 0xFu) == 2u;   // (swizzled: the whole surface)
+    if ((flags & 0xF0u) != 0u) {
+        uint bpp = fmt <= 3u ? 2u : 4u;
+        if (swz) mark_dirty(fb_offset, surface_bytes(format, sr, pitch, bpp));
+        else     mark_dirty(fb_offset + y0 * pitch, (y1 - y0 - 1u) * pitch + x1 * bpp);
+    }
     if ((flags & 3u) != 0u) {
         uint zoff = zeta_surface_addr();
         uint zpitch = pg_read(NV097_SET_SURFACE_PITCH) >> 16;
         gpu.data[CTL_CLEAR + 13u] = zoff;
         gpu.data[CTL_CLEAR + 14u] = zpitch | (zk << 16);
         gpu.data[CTL_CLEAR + 15u] = pg_read(NV097_SET_ZSTENCIL_CLEAR_VALUE);
-        mark_dirty(zoff + y0 * zpitch, (y1 - y0 - 1u) * zpitch + x1 * (zk == 1u ? 2u : 4u));
+        uint zbpp = zk == 1u ? 2u : 4u;
+        if (swz) mark_dirty(zoff, surface_bytes(format, sr, zpitch, zbpp));
+        else     mark_dirty(zoff + y0 * zpitch, (y1 - y0 - 1u) * zpitch + x1 * zbpp);
     }
 }
 
@@ -1128,23 +1158,18 @@ void main() {
     gpu.data[CTL_BATCH_HAS_DRAWS] = batch_has_draws ? 1u : 0u;
 
     // Surface passes for the batch: the colour surface its draws render to.
-    uint clip_h = pg_read(NV097_SET_SURFACE_CLIP_HORIZONTAL);
-    uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
-    // (In surface pixels: anti-aliased surfaces hold 2 × 1 / 2 × 2 samples
-    // per clip unit.)
     uint format = pg_read(NV097_SET_SURFACE_FORMAT);
-    uvec2 aa = aa_factor(format);
-    uint w = min(((clip_h & 0xFFFFu) + (clip_h >> 16)) * aa.x, 4096u);
-    uint h = min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u);
+    uvec4 sr = surface_rect(format);
+    uint w = sr.z, h = sr.w;
     uint color  = color_surface_addr();
     uint pitch  = pg_read(NV097_SET_SURFACE_PITCH) & 0xFFFFu;
     gpu.data[CTL_BATCH_SURFACE + 0u] = color;
     gpu.data[CTL_BATCH_SURFACE + 1u] = pitch;
     gpu.data[CTL_BATCH_SURFACE + 2u] = format;
-    gpu.data[CTL_BATCH_SURFACE + 3u] = (clip_h & 0xFFFFu) * aa.x;
-    gpu.data[CTL_BATCH_SURFACE + 4u] = (clip_v & 0xFFFFu) * aa.y;
-    gpu.data[CTL_BATCH_SURFACE + 5u] = (clip_h >> 16) * aa.x;
-    gpu.data[CTL_BATCH_SURFACE + 6u] = (clip_v >> 16) * aa.y;
+    gpu.data[CTL_BATCH_SURFACE + 3u] = sr.x;
+    gpu.data[CTL_BATCH_SURFACE + 4u] = sr.y;
+    gpu.data[CTL_BATCH_SURFACE + 5u] = sr.z - sr.x;
+    gpu.data[CTL_BATCH_SURFACE + 6u] = sr.w - sr.y;
     uint fmt = format & 0xFu;
     bool drawable = batch_has_draws && w != 0u && h != 0u && pitch != 0u && fmt >= 1u && fmt <= 8u;
     gpu.data[CTL_DISPATCH + 0u] = drawable ? (w + 7u) / 8u : 0u;
@@ -1158,11 +1183,11 @@ void main() {
     gpu.data[CTL_BATCH_ZETA + 1u] = zpitch;
     gpu.data[CTL_BATCH_ZETA + 2u] = zk;
     gpu.data[CTL_BATCH_ZETA + 3u] = zeta ? 1u : 0u;
-    if (zeta) mark_dirty(zoff, (h - 1u) * zpitch + w * (zk == 1u ? 2u : 4u));
+    if (zeta) mark_dirty(zoff, surface_bytes(format, sr, zpitch, zk == 1u ? 2u : 4u));
     if (drawable) {
         uint bpp = fmt <= 3u ? 2u : 4u;
         gpu.data[CTL_STAT_BATCHES] += 1u;
-        mark_dirty(color, (h - 1u) * pitch + w * bpp);
+        mark_dirty(color, surface_bytes(format, sr, pitch, bpp));
     } else {
         gpu.data[CTL_DRAW_COUNT] = 0u;   // nothing to render onto
     }
