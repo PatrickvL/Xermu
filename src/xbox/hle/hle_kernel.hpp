@@ -11,6 +11,7 @@
 #include "cpu/log.hpp"
 #include "hle_fs.hpp"
 #include "xbox/nvnet.hpp"
+#include "xbox/smbus.hpp"
 #include "xbox/sha1.hpp"
 #include "xbox/eeprom.hpp"
 #include <cstdint>
@@ -555,6 +556,7 @@ struct XbeHeap {
     uint32_t gpu_instance_base = 0;
     uint32_t gpu_instance_size = 0;
     void*    nv2a_ptr = nullptr;  // pointer to Nv2aState, set during boot
+    xbox::SmbusState* smbus_ptr = nullptr;   // the SMBus devices (HalRead/WriteSMBusValue)
     xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
     // The device clock (XboxHardware::device_time, ticking at
@@ -2304,6 +2306,33 @@ inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, u
     return false;
 }
 
+// One HalReadSMBusValue/HalWriteSMBusValue transaction on the SMBus device
+// model, made through its host controller registers as the kernel's HAL
+// makes it: address (8-bit, read bit set or clear by the call), command,
+// data, a byte or word cycle, then the status.  0 or STATUS_IO_DEVICE_ERROR
+// (no acknowledge: a device not on this board).  The HLE takes no SMBus
+// interrupt, so the model's IRQ 11 stays off for the transaction.
+inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t command, bool word, bool write,
+                                   uint32_t* value) {
+    constexpr uint32_t STATUS_IO_DEVICE_ERROR = 0xC0000185u;
+    if (!s) return STATUS_IO_DEVICE_ERROR;
+    namespace sm = xbox::smbus;
+    xbox::PicPair* pic = s->pic;
+    s->pic = nullptr;
+    xbox::smbus_io_write(sm::STATUS, 0xFF, 1, s);
+    xbox::smbus_io_write(sm::ADDRESS, (uint8_t)((address & 0xFE) | (write ? 0 : 1)), 1, s);
+    xbox::smbus_io_write(sm::COMMAND, command, 1, s);
+    xbox::smbus_io_write(sm::DATA, write ? *value & 0xFFFF : 0, 2, s);
+    xbox::smbus_io_write(sm::CONTROL, (word ? sm::GE_RW_WORD : sm::GE_RW_BYTE) | sm::GE_HOST_STC, 1, s);
+    const uint32_t st = xbox::smbus_io_read(sm::STATUS, 1, s);
+    uint32_t status = 0;
+    if (!(st & sm::STAT_DONE) || (st & sm::STAT_PRERR)) status = STATUS_IO_DEVICE_ERROR;
+    else if (!write) *value = xbox::smbus_io_read(sm::DATA, word ? 2 : 1, s);
+    xbox::smbus_io_write(sm::STATUS, st, 1, s);
+    s->pic = pic;
+    return status;
+}
+
 // A CPU exception the guest took (Executor::hle_exception: there is no IDT
 // in HLE): dispatched to the thread's exception handlers.
 inline bool hle_exception_handler(Executor& exec, uint8_t vector, uint32_t eip, uint32_t error, void* user) {
@@ -2591,21 +2620,26 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_HalReadSMBusValue: {
         // NTSTATUS HalReadSMBusValue(UCHAR Addr, UCHAR Cmd, BOOLEAN WordFlag, ULONG *DataValue)
-        uint32_t data_ptr = stack_arg(exec, 3);
-        if (data_ptr + 4 <= exec.ram_size) {
-            uint32_t val = 0;
-            memcpy(gptr(exec, data_ptr), &val, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
+        // Addr is the 8-bit address (read bit set): the SMC, the EEPROM,
+        // the video encoder or the temperature sensor of the device model.
+        uint32_t val = 0;
+        const uint32_t status = hle_smbus_transact(heap->smbus_ptr, (uint8_t)stack_arg(exec, 0),
+                                                   (uint8_t)stack_arg(exec, 1), stack_arg(exec, 2) & 0xFF, false, &val);
+        const uint32_t data_ptr = stack_arg(exec, 3);
+        if (status == 0 && data_ptr) guest_mem(exec).wr32(data_ptr, val);
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 4);
         return true;
     }
 
-    case ORD_HalWriteSMBusValue:
+    case ORD_HalWriteSMBusValue: {
         // NTSTATUS HalWriteSMBusValue(UCHAR Addr, UCHAR Cmd, BOOLEAN WordFlag, ULONG DataValue)
-        exec.ctx.gp[GP_EAX] = 0;
+        uint32_t val = stack_arg(exec, 3);
+        exec.ctx.gp[GP_EAX] = hle_smbus_transact(heap->smbus_ptr, (uint8_t)stack_arg(exec, 0),
+                                                 (uint8_t)stack_arg(exec, 1), stack_arg(exec, 2) & 0xFF, true, &val);
         stdcall_cleanup(exec, 4);
         return true;
+    }
 
     case ORD_HalRegisterShutdownNotification:
         // void HalRegisterShutdownNotification(PHAL_SHUTDOWN_REGISTRATION, BOOLEAN Register)
