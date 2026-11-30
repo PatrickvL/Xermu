@@ -36,8 +36,8 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | **b**: `tex[t] = vec4(0)` | pixel_shader (likely) |
-| r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | **b**: always `regs[8].a`, which is 0 when the stage is NONE | as above |
+| Default value of unbound stages | 89185e6937 | A stage in mode NONE gives t = (0,0,0,**1**), not 0 | a (6447b95) | Combiner UnboundTex |
+| r0.a initial value | psh.c (current) | r0.a = t0.a if stage 0 is active, else **1.0** | a (6447b95): r0.a = t0.a, which is 1.0 for a NONE stage | as above |
 | Colour/alpha portions of one stage independent | 7d6da227ba | Both portions read their inputs before either writes | a: all inputs are read before the writes | — |
 | AB/CD/SUM assignment independent | 4c8342725e | Outputs are computed first, then assigned | a, with a different write order. xemu writes AB, CD, SUM (CD wins over AB on the same register) and the alpha portion after RGB's blue-to-alpha. Xermu writes CD, AB, SUM, then blue-to-alpha last | **c**: combiner tests |
 | Output clamping | f21c2d7ddb | Results clamp to [-1, 1] (NV_register_combiners) | a: `q9` | — |
@@ -156,7 +156,7 @@ it.
 | Float zeta | 0cdcdde70c, 1c6e75885c, #322, #60 | `CONTROL0` Z_FORMAT float for Z16 / Z24S8 | **b**: always fixed point | depth_format (likely) |
 | Invalid depth function | 9732026aca | Values outside 0x200..0x207 are ignored (the old one stays) | **b**: `func & 7` takes the new value | — |
 | Clear ignores masks | 440f4c53ec | CLEAR_SURFACE ignores the colour and depth masks | a: uses the clear flags only | clear (likely) |
-| Clear of X1A7 / X8 formats | 5c6c5501c7, #2426 #2427 | X bits forced on clear | c | — |
+| Clear of X1A7 / X8 formats | 5c6c5501c7, #2426 #2427 | 32-bit formats: the clear value is written as it is (no X bits forced). 16-bit formats: the value's low 16 bits, already in the surface format; X1R5G5B5 forces its X bit to 0 / 1 | a (be89eeb) | Clear SCF_* / SFC_* (all match) |
 
 ### Blending, surfaces, colour output
 
@@ -185,7 +185,10 @@ it.
 | PVIDEO POINT_IN fixed point | c700b2a647, #2432 | s 12.4 [14:0], t 12.3 [31:17] | a | pvideo_tests.cpp |
 | PVIDEO SIZE_IN > SIZE_OUT, ds_dx / dt_dy, STOP | a675666051, f29c2ff42c, ea0a906707 | Crop, scale, stop value | a | pvideo_tests.cpp |
 | Surface as vertex array (CPU-visible writeback) | 25e1ee2fd5 | Rendered data read back as vertices | c: needs a test of the dirty / writeback path | surface_as_vertex_array_tests.cpp |
-| Swizzled texture / linear surface aliasing | f7ec4e668b, #2036 | Render to a linear surface, then sample it as swizzled | c | texture_render_target_tests.cpp |
+| Swizzled texture / linear surface aliasing | f7ec4e668b, #2036 | Render to a linear surface, then sample it as swizzled | a: textures are read from RAM, and RenderTextureClearLoop(_UnchangedRegs) match | texture_render_target_tests.cpp |
+| Render target through its DMA object | — | The surface address is the colour / zeta DMA object's base + the offset; render to texture switches both, one method at a time | a (be89eeb): SET_CONTEXT_DMA_COLOR / _ZETA end the batch like the surface offsets | Clear SCF_* |
+| Sampling the surface being drawn | — | A draw may sample what earlier draws rendered to the same surface (render to a texture, then read it back without a surface change) | a (be89eeb): such a draw ends the batch, so the surface is in RAM | Texture render update in place |
+| Swizzled surface with a stale clip | — | Direct3D and pbkit leave the clip at the framebuffer's size when they switch to a swizzled surface; its rectangle is the clip limited to the swizzled size | a (4136a03) | Texture render target (mean 33 → 0.3) |
 
 ## Likely-wrong items in Xermu, ranked
 
@@ -206,7 +209,7 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    rules, point-params clamp); golden check pending. The POINT fill-mode
    case waits for the fill modes. Tests: `point_sprite_tests.cpp` and the
    Point_size suite.
-4. **Default stage output and r0.a.** A stage in mode NONE should give
+4. **Default stage output and r0.a.** *(Done: 6447b95.)* A stage in mode NONE should give
    (0,0,0,1), and r0.a should start at 1.0 when stage 0 is NONE. This affects
    every combiner setup that reads an unused texture's alpha or r0.a.
    One-line fix in `texture_stages()` / `main()`. Test: the pixel-shader and
