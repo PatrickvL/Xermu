@@ -21,7 +21,8 @@
 
 // Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b): RtlFreeAnsiString
 // from src/rtl/strings.cpp, RtlUnicodeStringToAnsiString and RtlUpcaseUnicodeChar
-// from src/rtl/string_conversion.cpp; see oxkrnl/NOTICE.
+// from src/rtl/string_conversion.cpp; RtlAnsiStringToUnicodeString from nboxkrnl
+// upstream src/rtl/string_conversion.cpp @ b624049; see oxkrnl/NOTICE.
 
 #include "ex.h"
 #include "rtl.h"
@@ -84,6 +85,46 @@ NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
 	return STATUS_SUCCESS;
 }
 XK_EXPORT(RtlUnicodeStringToAnsiString);
+
+NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString
+(
+	PUNICODE_STRING DestinationString,
+	PSTRING SourceString,
+	BOOLEAN AllocateDestinationString
+)
+{
+	ULONG Total = (SourceString->Length + sizeof(ANSI_NULL)) * sizeof(WCHAR);
+
+	if (Total > 0xFFFF) {
+		return STATUS_INVALID_PARAMETER_2;
+	}
+
+	DestinationString->Length = (USHORT)(Total - sizeof(WCHAR));
+	if (AllocateDestinationString) {
+		DestinationString->MaximumLength = (USHORT)Total;
+		DestinationString->Buffer = (PWCHAR)ExAllocatePoolWithTag(Total, 'grtS');
+		if (!DestinationString->Buffer) {
+			return STATUS_NO_MEMORY;
+		}
+	}
+	else {
+		if (Total > DestinationString->MaximumLength) {
+			return STATUS_BUFFER_OVERFLOW;
+		}
+	}
+
+	// The Xbox code page is Latin-1: each CHAR widens to a WCHAR (upstream
+	// calls RtlMultiByteToUnicodeN, which does the same).
+	const UCHAR* src = (const UCHAR*)SourceString->Buffer;
+	PWCHAR dst = DestinationString->Buffer;
+	for (ULONG i = 0; i < SourceString->Length; i++) {
+		dst[i] = (WCHAR)src[i];
+	}
+	dst[DestinationString->Length / sizeof(WCHAR)] = 0;
+
+	return STATUS_SUCCESS;
+}
+XK_EXPORT(RtlAnsiStringToUnicodeString);
 
 WCHAR XBOXAPI RtlUpcaseUnicodeChar
 (

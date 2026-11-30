@@ -329,7 +329,9 @@ NTSTATUS XBOXAPI ObOpenObjectByPointer
 {
 	*ReturnedHandle = NULL_HANDLE;
 
-	if (NTSTATUS Status = NT_SUCCESS(ObReferenceObjectByPointer(Object, ObjectType))) {
+	// (Upstream tests NT_SUCCESS() of the status into the status, so a failed
+	// reference returned STATUS_SUCCESS without a handle.)
+	if (NTSTATUS Status = ObReferenceObjectByPointer(Object, ObjectType); NT_SUCCESS(Status)) {
 		KIRQL OldIrql = ObLock();
 		HANDLE Handle = ObpCreateHandleForObject(Object);
 		ObUnlock(OldIrql);

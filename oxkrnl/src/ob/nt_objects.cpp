@@ -61,6 +61,37 @@ NTSTATUS XBOXAPI NtClose
 }
 XK_EXPORT(NtClose);
 
+// Port: oxkrnl's own (nboxkrnl lacks it), with Cxbx-Reloaded's semantics: a
+// second handle to the source's object (NtCurrentThread() gives the calling
+// thread), the source closed first with DUPLICATE_CLOSE_SOURCE.  The Xbox has
+// no access masks per handle, so there is nothing else to copy.
+NTSTATUS XBOXAPI NtDuplicateObject
+(
+	HANDLE SourceHandle,
+	PHANDLE TargetHandle,
+	ULONG Options
+)
+{
+	constexpr ULONG DUPLICATE_CLOSE_SOURCE = 1;
+	*TargetHandle = NULL_HANDLE;
+
+	PVOID Object;
+	NTSTATUS Status = ObReferenceObjectByHandle(SourceHandle, nullptr, &Object);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+
+	if (Options & DUPLICATE_CLOSE_SOURCE) {
+		NtClose(SourceHandle);
+	}
+
+	Status = ObOpenObjectByPointer(Object, GetObjHeader(Object)->Type, TargetHandle);
+	ObfDereferenceObject(Object);
+
+	return Status;
+}
+XK_EXPORT(NtDuplicateObject);
+
 NTSTATUS XBOXAPI NtCreateDirectoryObject
 (
 	PHANDLE DirectoryHandle,

@@ -55,7 +55,11 @@ src/ob/nt_objects.cpp
     Changes: includes point at this kernel's headers (see above) and
     src/ob.h; line endings; the __try/__except around KeWaitForSingleObject
     in NtWaitForSingleObjectEx is removed (no compiler SEH runtime here); ObpDeleteSymbolicLink, left
-    unimplemented there, releases the link's target object.
+    unimplemented there, releases the link's target object; the handle
+    table's free list ends at -1 and marks closed handles free, and growing
+    its root table copies all of it; ObOpenObjectByPointer returns the
+    status of a failed reference; ObpParseName takes an empty name without
+    a buffer; NtDuplicateObject is oxkrnl's own (nboxkrnl lacks it).
 
 src/io/io.hpp, src/io/iop.hpp, src/io/io.cpp, src/io/iop.cpp
                    <- nboxkrnl src/io/ (io.hpp, iop.hpp, io.cpp, iop.cpp) @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
@@ -192,6 +196,18 @@ src/clock.cpp sets the clock and the RTC), IoStartPacket/IoStartNextPacket
 timers, Nt events and semaphores, Io synchronous requests, TLS, the Hal
 shutdown functions and ExSaveNonVolatileSetting.  "Relocate kernel base to
 0x80400000" is nxbx-specific and not taken.
+
+Ported from nboxkrnl upstream master b624049 (https://github.com/ergo720/nboxkrnl,
+GPL-2.0-or-later):
+
+src/rtl_walk.cpp   <- src/rtl/rtl.cpp: RtlWalkFrameChain (ergo720, Fisherman166,
+                      PatrickvL; from Cxbx-Reloaded and ReactOS; its SPDX header kept).
+    Changes: no __try/__except around the walk (no compiler SEH here; the
+    walk stays inside the thread's stack); EBP read with GNU inline asm.
+src/rtl_strings.cpp gains RtlAnsiStringToUnicodeString from src/rtl/string_conversion.cpp
+                   (PatrickvL, from Cxbx-Reloaded).
+    Changes: the characters widen in place of RtlMultiByteToUnicodeN (the
+    Xbox code page is Latin-1).
 
 Behaviour aligned with nboxkrnl upstream master b624049 (ergo720, GPL-2.0-or-later),
 written here (no code taken): the system-memory protection check of

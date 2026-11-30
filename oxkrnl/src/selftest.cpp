@@ -1487,6 +1487,56 @@ extern "C" VOID XBOXAPI MmFreeContiguousMemory(ULONG);
 extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG);
 extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG, ULONG, ULONG);
 
+// ---- Exports the corpus imports that were stubs ---------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtDuplicateObject(void*, void**, ULONG);
+extern "C" NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString(UNICODE_STRING*, ANSI_STRING*, BOOLEAN);
+extern "C" ULONG XBOXAPI RtlWalkFrameChain(void**, ULONG, ULONG);
+extern "C" VOID XBOXAPI ExFreePool(void*);
+
+__attribute__((noinline)) void test_corpus_exports() {
+    // NtDuplicateObject: a second handle to the same event; with
+    // DUPLICATE_CLOSE_SOURCE the source goes; the current thread's pseudo
+    // handle gives a real one.
+    ULONG ev = 0;
+    void* dup = nullptr;
+    void* moved = nullptr;
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    bool ok = NT_SUCCESS(NtCreateEvent(&ev, nullptr, 0, 0)) && NT_SUCCESS(NtDuplicateObject((void*)ev, &dup, 0)) &&
+              dup && dup != (void*)ev;
+    if (ok) {
+        NtSetEvent((ULONG)dup, nullptr);
+        ok = NtWaitForSingleObject((HANDLE)ev, 0, &zero) == X_STATUS_SUCCESS &&
+             NT_SUCCESS(NtDuplicateObject(dup, &moved, 1 /* DUPLICATE_CLOSE_SOURCE */)) && moved &&
+             NtWaitForSingleObject(moved, 0, &zero) == X_STATUS_SUCCESS;   // (moved may reuse the closed slot)
+    }
+    if (moved) NtClose(moved);
+    if (ev) NtClose((HANDLE)ev);
+    void* self = nullptr;
+    ok = ok && NT_SUCCESS(NtDuplicateObject((void*)-2, &self, 0)) && self &&
+         NtWaitForSingleObject(self, 0, &zero) == X_STATUS_TIMEOUT;   // a running thread is not signalled
+    if (self) NtClose(self);
+    check("NtDuplicateObject", ok);
+
+    // RtlAnsiStringToUnicodeString widens, terminates, allocates.
+    char text[] = "Ab\xE9";
+    ANSI_STRING as = {3, 4, text};
+    UNICODE_STRING us = {};
+    ok = NT_SUCCESS(RtlAnsiStringToUnicodeString(&us, &as, TRUE)) && us.Length == 6 && us.MaximumLength == 8 &&
+         us.Buffer && us.Buffer[0] == 'A' && us.Buffer[2] == 0xE9 && us.Buffer[3] == 0;
+    if (us.Buffer) ExFreePool(us.Buffer);
+    WCHAR small[2];
+    UNICODE_STRING tiny = {0, sizeof small, small};
+    ok = ok && RtlAnsiStringToUnicodeString(&tiny, &as, FALSE) == STATUS_BUFFER_OVERFLOW;
+    check("RtlAnsiStringToUnicodeString", ok);
+
+    // RtlWalkFrameChain finds this function's caller.
+    void* callers[4] = {};
+    ULONG n = RtlWalkFrameChain(callers, 4, 0);
+    check("RtlWalkFrameChain walks the frames", n >= 1 && (ULONG)callers[0] >= XK_KERNEL_BASE);
+}
+
 __attribute__((noinline)) void test_contiguous_protect() {
     constexpr ULONG RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // The allocation's protection is what the query returns, page by page.
@@ -1540,6 +1590,7 @@ void XBOXAPI selftest_main(void*) {
     test_tv_encoder_options();
     test_gpu_instance_memory();
     test_xermu_branch_exports();
+    test_corpus_exports();
     test_contiguous_protect();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);

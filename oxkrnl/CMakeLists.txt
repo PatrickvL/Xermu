@@ -66,6 +66,7 @@ set(XK_SOURCES
     src/rtl.cpp
     src/rtl_strings.cpp
     src/rtl_time.cpp
+    src/rtl_walk.cpp
     src/seh.cpp
     src/selftest.cpp
     src/smbus.cpp
