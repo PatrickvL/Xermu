@@ -111,7 +111,9 @@ Release packages are built by the `Release` GitHub Actions workflow
 (`.github/workflows/release.yml`):
 
 - **Linux:** `xermu-<version>-linux-x86_64.tar.gz` and an AppImage. Needs
-  glibc as new as the build image's (Ubuntu 24.04).
+  glibc as new as the build image's (Ubuntu 24.04), which current SteamOS
+  has; everything else that comes from the system (Vulkan driver, display,
+  audio) is loaded at run time. See [Steam Deck / SteamOS](#steam-deck--steamos).
 - **Windows:** `xermu-<version>-windows-x86_64.zip`. `xermu.exe` needs no other
   files or the Visual C++ redistributable.
 
@@ -173,6 +175,18 @@ The default controller mapping is:
 | 1–4, mouse wheel | D-pad |
 
 Everything can be rebound, and SDL gamepads work too.
+
+A gamepad also drives the UI. In the library the D-pad picks a title and A
+launches it; **Back + Start** together (or the Guide button) opens the
+controller menu, which pauses the title and offers resume, restart,
+screenshot, back to the library, settings, fullscreen, the FPS overlay and
+quit, and in the library opening a title or disc image and adding a library
+folder. B closes the menu, the settings and the file browser. While a
+gamepad is in use, the files are picked in Xermu's own browser instead of
+the desktop's dialog, and the bar over a running title stays hidden until
+the mouse moves. `--fullscreen` and `--windowed` choose how Xermu starts;
+**Settings → General → UI scale** sets the size of the menus (Auto follows
+the display).
 
 Other boot modes:
 
@@ -292,6 +306,45 @@ console.
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
+
+### Steam Deck / SteamOS
+
+Use the AppImage from the releases: it needs no installation and runs on
+SteamOS's read-only system (it takes the Vulkan driver, audio, display and
+glibc from SteamOS).
+
+1. In **Desktop Mode**, download `xermu-<version>-linux-x86_64.AppImage`,
+   e.g. to `~/Applications`, and make it executable (Properties →
+   Permissions → *Is executable*, or `chmod +x`).
+2. In Steam, **Games → Add a Non-Steam Game to My Library… → Browse**, pick
+   the AppImage (set the file type to *All files*). Leave **Compatibility**
+   off: Xermu is a native Linux program, not one for Proton.
+3. Optional: put your titles in a folder such as `~/Games/Xbox` (found on
+   first start) or on the microSD card (under `/run/media/`), and add the
+   folder from the controller menu → **Add a library folder…**.
+
+In **Gaming Mode** Xermu starts in fullscreen with a 150 % UI scale and
+controller-first: the library takes the D-pad, Back + Start (View + Menu on
+the Deck) opens the controller menu, and **Quit Xermu** in that menu
+closes it (as does Steam → Exit game). The Steam and ··· buttons stay
+Steam's. Steam's default *Gamepad* controller layout is the right one; the
+Deck's controls reach Xermu as an Xbox-style gamepad. Use Steam's on-screen
+keyboard (Steam + X) to type, e.g. in the library's search box.
+
+In **Desktop Mode**, start Xermu through Steam as well, so that the Deck's
+controls act as a gamepad (without Steam they act as mouse and keyboard).
+On a Deck (`SteamDeck=1`) Xermu also starts in fullscreen and at 150 %;
+`--windowed` (in the shortcut's launch options) and **UI scale** override
+that.
+
+Where things live (the same on any Linux):
+
+| What | Where |
+|---|---|
+| Settings (`xermu.ini`), log (`xermu.log`, when enabled) | `~/.local/share/Xermu/Xermu/` |
+| Screenshots | `~/.local/share/Xermu/Xermu/screenshots/` |
+| Virtual hard disk (saves) | `~/.local/share/xermu/hdd/` (or `$XERMU_HDD_DIR`) |
+| `data` folder (kernels, BIOS, dashboard for the other boot modes) | `data/` next to the AppImage, or `~/.local/share/Xermu/Xermu/data/` |
 
 ## Using the CPU core as a library
 

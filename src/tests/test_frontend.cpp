@@ -7,6 +7,8 @@
 #include "frontend/paths.hpp"
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
+#include "frontend/host_env.hpp"
+#include "frontend/file_browser.hpp"
 #include "xbox/eeprom.hpp"
 
 #include <chrono>
@@ -242,6 +244,79 @@ static void test_settings(const std::filesystem::path& dir) {
     auto sug = suggested_library_dirs(path_to_utf8(dir / "home"));
     CHECK(sug.size() == 1 && sug[0].find("GamesExtracted") != std::string::npos);
     CHECK(suggested_library_dirs("").empty());
+
+    // UI scale: 0 = auto, otherwise percent clamped to 100..300.
+    Settings w;
+    CHECK(w.ui_scale == 0);
+    CHECK(settings_from_text("[ui]\nui_scale = 150\n", w) && w.ui_scale == 150);
+    CHECK(settings_from_text("[ui]\nui_scale = 900\n", w) && w.ui_scale == 300);
+    Settings w2;
+    CHECK(settings_from_text(settings_to_text(w), w2) && w2.ui_scale == 300);
+}
+
+// Steam Deck / Gaming Mode detection, UI scale, start in fullscreen.
+static void test_host_env() {
+    auto env_of = [](std::vector<std::pair<const char*, const char*>> vars) {
+        return detect_host_env([vars](const char* name) -> const char* {
+            for (auto& [k, v] : vars)
+                if (!strcmp(k, name)) return v;
+            return nullptr;
+        });
+    };
+    const HostEnv desk = env_of({{"XDG_CURRENT_DESKTOP", "KDE"}});
+    CHECK(!desk.steam_deck && !desk.gaming_mode);
+    const HostEnv deck_desktop = env_of({{"SteamDeck", "1"}, {"XDG_CURRENT_DESKTOP", "KDE"}});
+    CHECK(deck_desktop.steam_deck && !deck_desktop.gaming_mode);
+    CHECK(env_of({{"SteamGamepadUI", "1"}}).gaming_mode);
+    CHECK(env_of({{"XDG_CURRENT_DESKTOP", "gamescope"}}).gaming_mode);
+    CHECK(!env_of({{"SteamDeck", "0"}, {"SteamGamepadUI", "0"}}).gaming_mode);
+
+    CHECK(ui_scale_for(0, 1.0f, desk) == 1.0f);
+    CHECK(ui_scale_for(0, 2.0f, desk) == 2.0f);
+    CHECK(ui_scale_for(0, 1.1f, desk) == 1.0f);              // steps of 0.25
+    CHECK(ui_scale_for(0, 0.0f, desk) == 1.0f);              // unknown display scale
+    CHECK(ui_scale_for(0, 1.0f, deck_desktop) == 1.5f);
+    CHECK(ui_scale_for(0, 2.0f, deck_desktop) == 2.0f);
+    CHECK(ui_scale_for(125, 1.0f, deck_desktop) == 1.25f);   // the setting wins
+    CHECK(ui_scale_for(500, 1.0f, desk) == 3.0f);
+
+    CHECK(!start_fullscreen(0, desk));
+    CHECK(start_fullscreen(0, deck_desktop));
+    CHECK(start_fullscreen(1, desk));
+    CHECK(!start_fullscreen(-1, deck_desktop));
+}
+
+// The controller file browser's listing.
+static void test_file_browser(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    const fs::path root = dir / "browse";
+    fs::create_directories(root / "b games");
+    fs::create_directories(root / "A folder");
+    fs::create_directories(root / ".hidden");
+    for (const char* f : {"default.XBE", "disc.iso", "notes.txt", "Zeta.xiso", ".dot.xbe"})
+        std::ofstream(root / f) << "x";
+    const std::string r = path_to_utf8(root);
+    auto names = [](const std::vector<BrowserEntry>& v) {
+        std::string s;
+        for (const auto& e : v) s += (e.dir ? "[" + e.name + "]" : e.name) + ";";
+        return s;
+    };
+    CHECK(names(list_dir(r, {"xbe", "iso", "xiso"}, false)) == "[A folder];[b games];default.XBE;disc.iso;Zeta.xiso;");
+    CHECK(names(list_dir(r, {}, false)) == "[A folder];[b games];default.XBE;disc.iso;notes.txt;Zeta.xiso;");
+    CHECK(names(list_dir(r, {"xbe"}, true)) == "[A folder];[b games];");
+    CHECK(list_dir(path_to_utf8(root / "missing"), {}, false).empty());
+    const auto v = list_dir(r, {"xbe"}, false);
+    CHECK(v.size() == 3 && path_from_utf8(v[2].path) == root / "default.XBE");
+
+    CHECK(path_from_utf8(parent_dir(path_to_utf8(root / "b games"))) == root);
+    CHECK(path_from_utf8(parent_dir(path_to_utf8(root / "b games") + "/")) == root);
+#ifndef _WIN32
+    CHECK(parent_dir("/") == "");
+    CHECK(parent_dir("/run") == "/");
+#endif
+    const auto places = browser_places(path_to_utf8(root));
+    CHECK(!places.empty() && places[0].first == "Home");
+    CHECK(browser_places(path_to_utf8(root / "missing")).empty() || browser_places(path_to_utf8(root / "missing"))[0].first != "Home");
 }
 
 // A minimal XBE: image header + certificate with a title and title ID.
@@ -436,6 +511,8 @@ int main() {
     test_library(dir);
     test_network(dir);
     test_log_config();
+    test_host_env();
+    test_file_browser(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

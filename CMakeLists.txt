@@ -314,6 +314,8 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/log_config.cpp
         src/frontend/library.cpp
         src/frontend/network.cpp
+        src/frontend/host_env.cpp
+        src/frontend/file_browser.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
     target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu)

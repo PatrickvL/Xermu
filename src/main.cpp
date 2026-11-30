@@ -20,6 +20,10 @@
 //   --settings-tab general|input|hotkeys   open the settings panel there
 //   --hold-keys K1,K2,...    test: hold these keys (scancode names) for the
 //                            title, focus or not (with --screenshot-ui)
+//   --fullscreen, --windowed start so (default: fullscreen on a Steam Deck
+//                            or in Steam's Gaming Mode, frontend/host_env.hpp)
+// A gamepad drives the UI too: Guide, or Back + Start, opens the controller
+// menu (pausing the title); the library and the settings take the D-pad.
 // ---------------------------------------------------------------------------
 
 #include "xermu_version.h"
@@ -32,6 +36,7 @@
 #include "audio_sdl.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
+#include "frontend/host_env.hpp"
 #include "frontend/input_map.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
@@ -517,9 +522,10 @@ static std::string screenshot_path(const std::string& pref_dir, const std::strin
 // ---------------------------------------------------------------------------
 // find_data_root — locate the project data/ directory (BIOS, kernels,
 // dashboard for the other boot modes).  Walks up from the executable's
-// directory until a "data" subfolder is found; falls back to "data".
+// directory until a "data" subfolder is found, then tries `extra` (the
+// AppImage's folder, the per-user data folder); falls back to "data".
 // ---------------------------------------------------------------------------
-static std::string find_data_root(const char* argv0) {
+static std::string find_data_root(const char* argv0, const std::vector<std::string>& extra) {
     std::string exe_dir;
     if (argv0) {
         exe_dir = argv0;
@@ -555,6 +561,11 @@ static std::string find_data_root(const char* argv0) {
         size_t sep = dir.find_last_of("/\\");
         if (sep == std::string::npos) break;
         dir = dir.substr(0, sep);
+    }
+    for (const std::string& candidate : extra) {
+        std::error_code ec;
+        if (!candidate.empty() && std::filesystem::is_directory(candidate, ec) && is_valid_data_dir(candidate))
+            return candidate;
     }
     return "data";
 }
@@ -670,6 +681,12 @@ struct App {
     int                    port_pad[xbox::XBOX_PAD_PORTS] = {-1, -1, -1, -1};
     uint16_t               rumble_sent[xbox::XBOX_PAD_PORTS][2] = {};
     uint64_t               rumble_ms[xbox::XBOX_PAD_PORTS] = {};
+    // Gamepads in the UI: after a press the UI acted on (launch, menu
+    // closed, binding captured), the guest and ImGui's nav wait until every
+    // button is up, so the press does not carry over.
+    bool                   pads_wait_release = false;
+    bool                   menu_paused = false;      // the controller menu paused the title
+    std::string            home;                     // $HOME (file browser, suggestions)
 
     void log(const char* msg) {
         log_lines.emplace_back(msg);
@@ -724,6 +741,8 @@ struct App {
     // Stop the title and drop the emulated machine (back to the library).
     void stop_title() {
         capture_mouse(false);
+        menu_paused = false;
+        pads_wait_release = true;   // the press that got here stays out of the next title
         emu_thread.stop();
         if (sys.hw || sys.exec->ram) {
             vkDeviceWaitIdle(device);
@@ -972,12 +991,9 @@ struct App {
             l.cfg.xbe_path = detected.xbe_path;
             boot(l);
             break;
-        case EXTRA_XISO: {
-            SDL_DialogFileFilter filters[] = {{ "XISO images", "iso;xiso" }, { "All files", "*" }};
-            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_XISO)), window,
-                                   filters, 2, nullptr, false);
+        case EXTRA_XISO:
+            request_pick(DIALOG_XISO);
             break;
-        }
         case EXTRA_BIOS:
             l.kind = Launch::Kind::Lle;
             l.cfg.bios_path = detected.bios_path;
@@ -1037,7 +1053,14 @@ struct App {
             for (int a = 0; a < frontend::kPadAxes; ++a)
                 hp[i].axes[a] = std::max(-1.0f, float(SDL_GetGamepadAxis(g, SDL_GamepadAxis(a))) / 32767.0f);
         }
-        const bool pads_allowed = focused && !ui.rebind.active;
+        bool any_down = false;
+        for (int i = 0; i < npads; ++i) {
+            if (hp[i].buttons) any_down = true;
+            for (int a : {frontend::AXIS_LTRIGGER, frontend::AXIS_RTRIGGER})
+                if (hp[i].axes[a] > 0.3f) any_down = true;
+        }
+        if (!any_down) pads_wait_release = false;
+        const bool pads_allowed = focused && !ui.rebind.active && !ui.show_quick_menu && !pads_wait_release;
         const bool live = state == AppState::Running && sys.hw;
         const uint64_t now = SDL_GetTicks();
         for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
@@ -1186,6 +1209,85 @@ struct App {
             ui.notify("Not an Xbox title: " + frontend::path_to_utf8(p.filename()));
         }
     }
+
+    // ----- File pickers -----
+
+    // The desktop's file dialog, or with a controller / in Gaming Mode
+    // (where a portal dialog may not show, or not take a gamepad) the
+    // built-in browser.  The answer comes back through picked().
+    void request_pick(int kind) {
+        struct Spec { const char* title; const char* filter_name; const char* pattern; std::vector<std::string> exts; };
+        Spec sp;
+        switch (kind) {
+        case DIALOG_XBE:    sp = {"Open a title (.xbe) or disc image (.iso)", "Xbox titles", "xbe;iso;xiso", {"xbe", "iso", "xiso"}}; break;
+        case DIALOG_XISO:   sp = {"Open a disc image", "XISO images", "iso;xiso", {"iso", "xiso"}}; break;
+        case DIALOG_DVD:    sp = {"Disc image for the DVD drive", "Disc images", "iso;xiso", {"iso", "xiso"}}; break;
+        case DIALOG_EEPROM: sp = {"EEPROM image", "Binary files", "bin", {"bin"}}; break;
+        case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
+        case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
+        default: return;
+        }
+        void* tag = reinterpret_cast<void*>(intptr_t(kind));
+        if (!ui.gamepad_mode && !ui.gaming_mode) {
+            if (kind == DIALOG_FOLDER) {
+                SDL_ShowOpenFolderDialog(dialog_callback, tag, window, nullptr, false);
+            } else {
+                SDL_DialogFileFilter filters[] = {{sp.filter_name, sp.pattern}, {"All files", "*"}};
+                SDL_ShowOpenFileDialog(dialog_callback, tag, window, filters, 2, nullptr, false);
+            }
+            return;
+        }
+        // Start next to the last title, else in the first library folder.
+        std::string start;
+        if (!settings.recent.empty()) start = frontend::path_to_utf8(frontend::path_from_utf8(settings.recent[0]).parent_path().parent_path());
+        else if (!settings.library_dirs.empty()) start = settings.library_dirs[0];
+        ui.open_browser(kind, sp.title, sp.exts, kind == DIALOG_FOLDER, start, home);
+    }
+
+    void picked(int kind, const std::string& path) {
+        switch (kind) {
+        case DIALOG_XBE:
+            dropped(path);   // an XBE starts, a disc image boots through the dashboard
+            break;
+        case DIALOG_XISO: {
+            Launch l;
+            l.kind = Launch::Kind::Hle;
+            l.cfg.xbe_path = detected.xbe_path;   // the dashboard hosts the disc
+            l.cfg.xiso_path = path;
+            boot(l);
+            break;
+        }
+        case DIALOG_EEPROM:
+        case DIALOG_EEPROM_KEY:
+            set_eeprom(path, kind == DIALOG_EEPROM_KEY);
+            break;
+        case DIALOG_DVD:
+            settings.dvd_path = path;
+            save_settings();
+            break;
+        case DIALOG_FOLDER:
+            if (std::find(settings.library_dirs.begin(), settings.library_dirs.end(), path) == settings.library_dirs.end())
+                settings.library_dirs.push_back(path);
+            save_settings();
+            rescan_library();
+            break;
+        default:
+            break;
+        }
+    }
+
+    // ----- Controller menu -----
+
+    void toggle_quick_menu() {
+        if (ui.rebind.active || !ui.error_title.empty()) return;
+        ui.show_quick_menu = !ui.show_quick_menu;
+        if (ui.show_quick_menu) {
+            ui.browser.open = false;
+            capture_mouse(false);
+            if (state == AppState::Running && !paused) { set_paused(true); menu_paused = true; }
+        }
+        pads_wait_release = true;
+    }
 };
 
 // ---------------------------------------------------------------------------
@@ -1212,9 +1314,6 @@ int main(int argc, char** argv) {
             return capture_main(argc, argv);
     }
 
-    // Locate project data/ directory (works from any CWD)
-    std::string data_root = find_data_root(argv[0]);
-
     // Command line:
     //   xermu [<game.xbe>]                           library, or auto-detect a boot
     //                                                 mode for the XBE: nboxkrnl → BIOS → HLE
@@ -1231,6 +1330,7 @@ int main(int argc, char** argv) {
     //   --debug, --log-console                       log to the console as well
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab, cli_dvd;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
+    int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
     UiScreenshot shot;
     std::vector<std::string> app_held_keys;
     frontend::LogCli log_cli;
@@ -1254,6 +1354,8 @@ int main(int argc, char** argv) {
         else if (flag == "--screenshot-ui" && i + 1 < argc) shot.path = value();
         else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
         else if (flag == "--settings-tab" && i + 1 < argc) cli_tab = value();
+        else if (flag == "--fullscreen") cli_fullscreen = +1;
+        else if (flag == "--windowed") cli_fullscreen = -1;
         else if (flag == "--hold-keys" && i + 1 < argc) {
             const std::string list = value();
             size_t p = 0;
@@ -1288,11 +1390,26 @@ int main(int argc, char** argv) {
     app.settings_path = cli_config;
     if (app.settings_path.empty() && !app.pref_dir.empty()) app.settings_path = app.pref_dir + "xermu.ini";
     const bool first_run = !frontend::settings_load(app.settings_path, app.settings);
-    if (first_run) {
+    {
         const char* home = SDL_getenv("HOME");
         if (!home) home = SDL_getenv("USERPROFILE");
-        app.settings.library_dirs = frontend::suggested_library_dirs(home ? home : "");
+        if (home) app.home = home;
     }
+    if (first_run) app.settings.library_dirs = frontend::suggested_library_dirs(app.home);
+
+    // The data/ folder (other boot modes): up from the executable, next to
+    // an AppImage, or in the per-user data folder.
+    std::vector<std::string> data_dirs;
+    if (const char* appimage = SDL_getenv("APPIMAGE"))
+        data_dirs.push_back(frontend::path_to_utf8(frontend::path_from_utf8(appimage).parent_path() / "data"));
+    if (!app.pref_dir.empty()) data_dirs.push_back(app.pref_dir + "data");
+    const std::string data_root = find_data_root(argv[0], data_dirs);
+
+    // A Steam Deck or Steam's Gaming Mode: controller first, fullscreen, larger UI.
+    const frontend::HostEnv host_env = frontend::detect_host_env([](const char* n) { return SDL_getenv(n); });
+    app.ui.gaming_mode = host_env.gaming_mode;
+    app.ui.gamepad_mode = host_env.steam_deck || host_env.gaming_mode;
+    if (app.ui.gamepad_mode) { app.ui.focus_search = false; app.ui.focus_library = true; }
     auto apply_log_settings = [&] {
         const frontend::LogConfig lc = frontend::resolve_log_config(app.settings.log_level, app.settings.log_file,
                                                                     log_cli, app.pref_dir);
@@ -1317,7 +1434,9 @@ int main(int argc, char** argv) {
         app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : cli_tab == "network" ? 3 : 0;
     }
 
-    SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
+    SDL_WindowFlags window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    if (frontend::start_fullscreen(cli_fullscreen, host_env)) window_flags |= SDL_WINDOW_FULLSCREEN;
+    SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, window_flags);
     if (!window) {
         xlog::print(xlog::Level::error, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
@@ -1347,12 +1466,27 @@ int main(int argc, char** argv) {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;   // the gamepad's: per frame, below
     io.IniFilename = nullptr;   // layout is fixed; settings live in xermu.ini
     ImGui::StyleColorsDark();
     ImGui::GetStyle().FrameRounding = 3.0f;
+    // UI scale: the font rasterised at the size (sharp, unlike a scaled
+    // atlas) and the style's sizes with it.
+#if defined(__APPLE__)
+    const float display_scale = 1.0f;   // the window is in points: macOS scales it
+#else
+    const float display_scale = SDL_GetWindowDisplayScale(window);
+#endif
+    app.ui.ui_scale = frontend::ui_scale_for(app.settings.ui_scale, display_scale, host_env);
+    {
+        ImFontConfig font;
+        font.SizePixels = std::floor(13.0f * app.ui.ui_scale);
+        io.Fonts->AddFontDefault(&font);
+        ImGui::GetStyle().ScaleAllSizes(app.ui.ui_scale);
+    }
 
     ImGui_ImplSDL3_InitForVulkan(window);
+    ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);   // any controller drives the UI
 
     ImGui_ImplVulkan_InitInfo init_info = {};
     init_info.Instance = vk.instance;
@@ -1444,10 +1578,41 @@ int main(int argc, char** argv) {
             case SDL_EVENT_DROP_FILE:
                 if (event.drop.data) app.dropped(event.drop.data);
                 break;
+            // The last input decides how the UI presents itself (frontend/ui.hpp).
+            case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+                if (!app.ui.gamepad_mode) { app.ui.gamepad_mode = true; app.ui.focus_library = true; }
+                break;
+            case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+                if (!app.ui.gamepad_mode && std::abs(int(event.gaxis.value)) > 16000) {
+                    app.ui.gamepad_mode = true;
+                    app.ui.focus_library = true;
+                }
+                break;
+            case SDL_EVENT_KEY_DOWN:
+            case SDL_EVENT_MOUSE_BUTTON_DOWN:
+            case SDL_EVENT_MOUSE_WHEEL:
+                app.ui.gamepad_mode = false;
+                break;
+            case SDL_EVENT_MOUSE_MOTION:
+                if (!app.mouse_captured && std::abs(event.motion.xrel) + std::abs(event.motion.yrel) > 4)
+                    app.ui.gamepad_mode = false;
+                break;
             default:
                 break;
             }
             if (app.ui.rebind.active && app.rebind_event(event)) continue;
+            // The controller menu: Guide, or Back + Start together.
+            if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+                const int b = event.gbutton.button;
+                SDL_Gamepad* g = SDL_GetGamepadFromID(event.gbutton.which);
+                const bool chord =
+                    g && ((b == SDL_GAMEPAD_BUTTON_BACK && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_START)) ||
+                          (b == SDL_GAMEPAD_BUTTON_START && SDL_GetGamepadButton(g, SDL_GAMEPAD_BUTTON_BACK)));
+                if (b == SDL_GAMEPAD_BUTTON_GUIDE || chord) {
+                    app.toggle_quick_menu();
+                    continue;
+                }
+            }
             switch (event.type) {
             case SDL_EVENT_KEY_DOWN: {
                 const std::string key = SDL_GetScancodeName(event.key.scancode);
@@ -1496,25 +1661,7 @@ int main(int argc, char** argv) {
                 std::swap(kind, g_dialog.kind);
                 path.swap(g_dialog.path);
             }
-            if (kind == DIALOG_XBE) app.launch_xbe(path);
-            else if (kind == DIALOG_XISO) {
-                Launch l;
-                l.kind = Launch::Kind::Hle;
-                l.cfg.xbe_path = app.detected.xbe_path;   // the dashboard hosts the disc
-                l.cfg.xiso_path = path;
-                app.boot(l);
-            } else if (kind == DIALOG_EEPROM || kind == DIALOG_EEPROM_KEY) {
-                app.set_eeprom(path, kind == DIALOG_EEPROM_KEY);
-            } else if (kind == DIALOG_DVD) {
-                app.settings.dvd_path = path;
-                app.save_settings();
-            } else if (kind == DIALOG_FOLDER) {
-                if (std::find(app.settings.library_dirs.begin(), app.settings.library_dirs.end(), path) ==
-                    app.settings.library_dirs.end())
-                    app.settings.library_dirs.push_back(path);
-                app.save_settings();
-                app.rescan_library();
-            }
+            if (kind) app.picked(kind, path);
         }
 
         // A title rebooting into another image (XLaunchNewImage): boot it,
@@ -1568,6 +1715,20 @@ int main(int argc, char** argv) {
         const float dt = std::clamp(float(double(ticks - last_ticks) * 1e-9), 1e-4f, 0.1f);
         last_ticks = ticks;
         app.update_input(dt, focused);
+
+        // A gamepad drives ImGui's nav while the UI is in front: the
+        // library, the controller menu, the settings, the browser, an error.
+        // Not while a binding is captured or a press the UI acted on is held.
+        {
+            if (app.ui.rebind.active) app.pads_wait_release = true;
+            const frontend::UiState& u = app.ui;
+            const bool ui_front = app.state == AppState::Menu || u.show_quick_menu || u.show_settings ||
+                                  u.browser.open || !u.error_title.empty();
+            if (ui_front && !u.rebind.active && !app.pads_wait_release)
+                io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+            else
+                io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        }
 
         // UI
         ImGui_ImplVulkan_NewFrame();
@@ -1629,6 +1790,8 @@ int main(int argc, char** argv) {
         frontend::draw_settings(ui);
         frontend::draw_log_window(ui);
         frontend::draw_overlay(ui);
+        frontend::draw_quick_menu(ui);
+        frontend::draw_file_browser(ui);
         frontend::draw_toasts(ui);
         frontend::draw_error(ui);
         ImGui::Render();
@@ -1642,25 +1805,13 @@ int main(int argc, char** argv) {
         if (act.audio_changed) audio_settings_changed(app.settings);
         if (act.log_changed) apply_log_settings();
         if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
-        if (act.open_xbe) {
-            SDL_DialogFileFilter filters[] = {{ "XBE files", "xbe" }, { "All files", "*" }};
-            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_XBE)), window,
-                                   filters, 2, nullptr, false);
-        }
-        if (act.browse_eeprom || act.browse_eeprom_key) {
-            SDL_DialogFileFilter filters[] = {{ "Binary files", "bin" }, { "All files", "*" }};
-            SDL_ShowOpenFileDialog(dialog_callback,
-                                   reinterpret_cast<void*>(intptr_t(act.browse_eeprom ? DIALOG_EEPROM : DIALOG_EEPROM_KEY)),
-                                   window, filters, 2, nullptr, false);
-        }
-        if (act.browse_dvd) {
-            SDL_DialogFileFilter filters[] = {{ "Disc images", "iso;xiso" }, { "All files", "*" }};
-            SDL_ShowOpenFileDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_DVD)), window,
-                                   filters, 2, nullptr, false);
-        }
-        if (act.browse_folder)
-            SDL_ShowOpenFolderDialog(dialog_callback, reinterpret_cast<void*>(intptr_t(DIALOG_FOLDER)), window,
-                                     nullptr, false);
+        if (act.open_xbe) app.request_pick(DIALOG_XBE);
+        if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
+        if (act.browse_eeprom_key) app.request_pick(DIALOG_EEPROM_KEY);
+        if (act.browse_dvd) app.request_pick(DIALOG_DVD);
+        if (act.browse_folder) app.request_pick(DIALOG_FOLDER);
+        if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
+        if (act.quit) quit = true;
         if (act.fullscreen) want_fullscreen = true;
         if (act.pause) app.set_paused(!app.paused);
         if (act.screenshot) app.screenshot_requested = true;
@@ -1671,6 +1822,13 @@ int main(int argc, char** argv) {
         if (want_fullscreen) {
             const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
             SDL_SetWindowFullscreen(window, !fs);
+        }
+        // The controller menu paused the title: resume once the menu and
+        // what it opened (settings, browser) are closed.
+        if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open) {
+            app.menu_paused = false;
+            app.set_paused(false);
+            app.pads_wait_release = true;
         }
         if (app.settings_dirty && SDL_GetTicks() - app.settings_dirty_ms > 500) app.save_settings();
 

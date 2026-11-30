@@ -5,4 +5,5 @@ Comment=Original Xbox emulator
 Exec=xermu %f
 Icon=xermu
 Categories=Game;Emulator;
+Keywords=Xbox;emulator;
 Terminal=false

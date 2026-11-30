@@ -3,12 +3,14 @@
 #include "frontend/ui.hpp"
 #include "frontend/network.hpp"
 #include "frontend/log_config.hpp"
+#include "frontend/paths.hpp"
 
 #include "imgui.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <iterator>
 
 namespace frontend {
@@ -18,6 +20,9 @@ namespace {
 const ImVec4 kDim(0.55f, 0.55f, 0.6f, 1.0f);
 const ImVec4 kAccent(0.45f, 0.85f, 0.45f, 1.0f);
 const ImVec4 kWarn(1.0f, 0.6f, 0.2f, 1.0f);
+
+// Layout pixels at the UI scale (the font is loaded at 13 px x scale).
+float px(float v) { return v * ImGui::GetFontSize() / 13.0f; }
 
 // The list the library shows: section headers and titles.
 struct Row {
@@ -113,7 +118,7 @@ void tab_general(UiState& ui) {
         s.library_dirs.erase(s.library_dirs.begin() + remove);
         ui.act.settings_changed = ui.act.library_changed = true;
     }
-    ImGui::SetNextItemWidth(-160);
+    ImGui::SetNextItemWidth(-px(160));
     const bool enter = ImGui::InputTextWithHint("##folder", "Folder path", ui.folder_input, sizeof ui.folder_input,
                                                 ImGuiInputTextFlags_EnterReturnsTrue);
     ImGui::SameLine();
@@ -140,7 +145,7 @@ void tab_general(UiState& ui) {
     help_marker("64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as an upgraded "
                 "unit (titles flagged for 64 MB still see 64 MB).  Applies when a title starts.");
 
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(px(160));
     const char* scales[] = {"1x (native)", "2x", "3x", "4x"};
     int scale = std::clamp(s.render_scale, 1, kMaxRenderScale) - 1;
     if (ImGui::Combo("Render scale", &scale, scales, kMaxRenderScale)) {
@@ -158,7 +163,7 @@ void tab_general(UiState& ui) {
 
     char dvd[1024];
     snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
-    ImGui::SetNextItemWidth(-170);
+    ImGui::SetNextItemWidth(-px(170));
     if (ImGui::InputTextWithHint("##dvd", "DVD drive: disc image (.iso), BIOS / kernel boots", dvd, sizeof dvd)) {
         s.dvd_path = dvd;
         ui.act.settings_changed = true;
@@ -176,20 +181,39 @@ void tab_general(UiState& ui) {
                 "when a title starts; --dvd on the command line overrides it.");
 
     ImGui::SeparatorText("Audio");
-    ImGui::SetNextItemWidth(240);
+    ImGui::SetNextItemWidth(px(240));
     char dev[128];
     snprintf(dev, sizeof dev, "%s", s.audio_device.c_str());
     if (ImGui::InputTextWithHint("Output device", "System default", dev, sizeof dev)) {
         s.audio_device = dev;
         ui.act.settings_changed = ui.act.audio_changed = true;
     }
-    ImGui::SetNextItemWidth(240);
+    ImGui::SetNextItemWidth(px(240));
     if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
 
+    ImGui::SeparatorText("Interface");
+    {
+        static const int kScales[] = {0, 100, 125, 150, 175, 200, 250, 300};
+        const char* names[] = {"Auto", "100%", "125%", "150%", "175%", "200%", "250%", "300%"};
+        static_assert(std::size(names) == std::size(kScales));
+        int cur = 0;
+        for (int i = 0; i < int(std::size(kScales)); ++i)
+            if (s.ui_scale == kScales[i]) cur = i;
+        ImGui::SetNextItemWidth(px(160));
+        if (ImGui::Combo("UI scale", &cur, names, int(std::size(names)))) {
+            s.ui_scale = kScales[cur];
+            ui.act.settings_changed = true;
+        }
+        char tip[200];
+        snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%).  Auto follows the display, at least "
+                 "150%% on a Steam Deck or in Steam's Gaming Mode.  Applies when Xermu starts.", ui.ui_scale * 100.0f);
+        help_marker(tip);
+    }
+
     ImGui::SeparatorText("Logging");
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(px(160));
     const char* levels[] = {"Default", "Off", "Error", "Warning", "Info", "Debug"};
     static_assert(std::size(levels) == std::size(kLogLevelNames));
     int level = 0;
@@ -251,7 +275,7 @@ void tab_network(UiState& ui) {
     auto path_field = [&](const char* label, const char* hint, std::string& value, bool& browse) {
         char buf[512];
         snprintf(buf, sizeof buf, "%s", value.c_str());
-        ImGui::SetNextItemWidth(-170);
+        ImGui::SetNextItemWidth(-px(170));
         if (ImGui::InputTextWithHint(label, hint, buf, sizeof buf)) {
             value = buf;
             ui.act.settings_changed = true;
@@ -342,16 +366,16 @@ void tab_input(UiState& ui) {
         ImGui::Text("Gamepad %d: %s", int(i) + 1, ui.gamepads[i].c_str());
 
     ImGui::SeparatorText("Tuning");
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(px(160));
     if (ImGui::SliderFloat("Mouse sensitivity", &s.tuning.mouse_sensitivity, 0.1f, 5.0f, "%.2f")) ui.act.settings_changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Invert mouse Y", &s.tuning.mouse_invert_y)) ui.act.settings_changed = true;
-    ImGui::SetNextItemWidth(160);
+    ImGui::SetNextItemWidth(px(160));
     if (ImGui::SliderFloat("Key smoothing", &s.tuning.stick_smoothing, 0.0f, 0.5f, s.tuning.stick_smoothing > 0 ? "%.2f s" : "off"))
         ui.act.settings_changed = true;
     help_marker("Time for keys and the mouse to sweep a stick from centre to full; off = instant.");
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(120);
+    ImGui::SetNextItemWidth(px(120));
     if (ImGui::SliderFloat("Pad deadzone", &s.tuning.pad_deadzone, 0.0f, 0.5f, "%.2f")) ui.act.settings_changed = true;
 
     const xbox::XboxPadInput& p = ui.pad_preview[0];
@@ -405,7 +429,7 @@ void tab_hotkeys(UiState& ui) {
             ImGui::TableSetColumnIndex(1);
             ImGui::PushID(i);
             InputSource src = key->empty() ? InputSource{} : InputSource::make_key(*key);
-            if (binding_button(ui, src, true, i, 0, 160)) {
+            if (binding_button(ui, src, true, i, 0, px(160))) {
                 *key = src.key;
                 ui.act.settings_changed = true;
             }
@@ -455,10 +479,13 @@ void draw_library(UiState& ui) {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", XERMU_VERSION);
     ImGui::SameLine();
-    const float buttons_w = 300;
+    const float buttons_w = px(300);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons_w);
     // Typing goes to the search box unless another widget is in use.
-    if (ui.focus_search || (!ui.show_settings && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)))
+    // With a gamepad the nav focus stays in the list.
+    const bool overlay_open = ui.show_settings || ui.show_quick_menu || ui.browser.open;
+    if (ui.focus_search ||
+        (!ui.gamepad_mode && !overlay_open && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup)))
         ImGui::SetKeyboardFocusHere();
     ui.focus_search = false;
     const bool enter = ImGui::InputTextWithHint(
@@ -467,7 +494,8 @@ void draw_library(UiState& ui) {
             ImGuiInputTextFlags_EscapeClearsAll,
         search_callback, &ui);
     ImGui::SameLine();
-    if (ImGui::Button("Open XBE...")) ui.act.open_xbe = true;
+    if (ImGui::Button("Open...")) ui.act.open_xbe = true;
+    ImGui::SetItemTooltip("Start an XBE, or a disc image (.iso) through the dashboard");
     ImGui::SameLine();
     if (ImGui::Button("Rescan")) ui.act.rescan = true;
     ImGui::SameLine();
@@ -491,7 +519,7 @@ void draw_library(UiState& ui) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Title", ImGuiTableColumnFlags_WidthStretch, 2.5f);
         ImGui::TableSetupColumn("Folder", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("Title ID", ImGuiTableColumnFlags_WidthFixed, 80.0f);
+        ImGui::TableSetupColumn("Title ID", ImGuiTableColumnFlags_WidthFixed, px(80));
         ImGui::TableHeadersRow();
         int sel_index = 0;
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -506,9 +534,17 @@ void draw_library(UiState& ui) {
             const bool sel = sel_index == ui.selected;
             ImGui::PushID(int(i));
             if (!e.valid) ImGui::PushStyleColor(ImGuiCol_Text, kDim);
+            if (sel && ui.focus_library && ui.gamepad_mode && !overlay_open) {
+                ImGui::SetKeyboardFocusHere();   // the gamepad's nav starts at the selection
+                ui.focus_library = false;
+            }
             if (ImGui::Selectable(e.title.c_str(), sel, ImGuiSelectableFlags_SpanAllColumns)) {
                 ui.selected = sel_index;
                 ui.act.launch = e.path;
+            }
+            if (ui.gamepad_mode && ImGui::IsItemFocused() && ui.selected != sel_index) {
+                ui.selected = sel_index;
+                ImGui::SetScrollHereY();
             }
             if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", e.path.c_str());
             if (sel && ImGui::IsWindowAppearing()) ImGui::SetScrollHereY();
@@ -542,8 +578,12 @@ void draw_library(UiState& ui) {
             if (ImGui::SmallButton(ui.extra_boots[i].c_str())) ui.act.extra_boot = int(i);
         }
     }
-    ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
-                       ui.library->size(), s.hotkeys.library.c_str(), s.hotkeys.settings.c_str());
+    if (ui.gamepad_mode)
+        ImGui::TextColored(kDim, "%zu titles  |  D-pad select, A launches  |  Back + Start or Guide: menu  |",
+                           ui.library->size());
+    else
+        ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
+                           ui.library->size(), s.hotkeys.library.c_str(), s.hotkeys.settings.c_str());
     ImGui::SameLine();
     ImGui::TextUnformatted(ui.status.c_str());
     const float log_w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Log").x;
@@ -554,7 +594,9 @@ void draw_library(UiState& ui) {
 }
 
 void draw_running_bar(UiState& ui) {
-    if (ui.mouse_captured) return;
+    // Playing with a gamepad: the picture stays clear (the controller menu
+    // has these); the mouse or a key brings the bar back.
+    if (ui.mouse_captured || ui.gamepad_mode || ui.show_quick_menu) return;
     const Hotkeys& h = ui.settings->hotkeys;
     if (!ImGui::BeginMainMenuBar()) return;
     if (ImGui::MenuItem("Library", h.library.c_str())) ui.act.library = true;
@@ -591,7 +633,7 @@ void draw_settings(UiState& ui) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(720.0f, vp->WorkSize.x - 20), std::min(600.0f, vp->WorkSize.y - 20)),
+    ImGui::SetNextWindowSize(ImVec2(std::min(px(720), vp->WorkSize.x - 20), std::min(px(600), vp->WorkSize.y - 20)),
                              ImGuiCond_Appearing);
     ImGui::SetNextWindowBgAlpha(1.0f);
     if (!ImGui::Begin("Settings", &ui.show_settings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
@@ -607,6 +649,11 @@ void draw_settings(UiState& ui) {
         ui.settings_tab = -1;
         ImGui::EndTabBar();
     }
+    // B (the gamepad's cancel) closes it: the title bar's X is out of nav's reach.
+    if (ui.gamepad_mode && !ui.rebind.active && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+        !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) &&
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        ui.show_settings = false;
     ImGui::End();
     if (!ui.show_settings) ui.rebind.active = false;
 }
@@ -614,8 +661,8 @@ void draw_settings(UiState& ui) {
 void draw_log_window(UiState& ui) {
     if (!ui.settings->show_log || !ui.log) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - 230), ImGuiCond_FirstUseEver);
-    ImGui::SetNextWindowSize(ImVec2(std::min(760.0f, vp->WorkSize.x - 20), 220), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - px(230)), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(std::min(px(760), vp->WorkSize.x - 20), px(220)), ImGuiCond_FirstUseEver);
     bool open = true;
     if (ImGui::Begin("Log", &open)) {
         for (const std::string& line : *ui.log) ImGui::TextUnformatted(line.c_str());
@@ -689,16 +736,16 @@ void draw_error(UiState& ui) {
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
                             ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSizeConstraints(ImVec2(360, 0), ImVec2(std::min(640.0f, vp->WorkSize.x - 20), vp->WorkSize.y - 20));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(px(360), vp->WorkSize.x - 20), 0), ImVec2(std::min(px(640), vp->WorkSize.x - 20), vp->WorkSize.y - 20));
     if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
         ImGui::TextColored(kWarn, "%s", ui.error_title.c_str());
         ImGui::Separator();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 600);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + px(600));
         ImGui::TextUnformatted(ui.error_text.c_str());
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
         bool close = false;
-        if (ImGui::Button("OK", ImVec2(90, 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+        if (ImGui::Button("OK", ImVec2(px(90), 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
             ImGui::IsKeyPressed(ImGuiKey_Escape))
             close = true;
         ImGui::SameLine();
@@ -714,6 +761,140 @@ void draw_error(UiState& ui) {
         }
         ImGui::EndPopup();
     }
+}
+
+
+namespace {
+// A centred window that takes the focus when it appears.
+bool begin_centered(const char* name, ImVec2 size, bool* open, ImGuiWindowFlags extra = 0) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    if (size.x > 0) ImGui::SetNextWindowSize(size, ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(0.95f);
+    return ImGui::Begin(name, open, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                        ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize | extra);
+}
+
+// B or Escape in the focused window, nothing being edited.
+bool cancel_pressed() {
+    return ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && !ImGui::IsAnyItemActive() &&
+           (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false));
+}
+}  // namespace
+
+void draw_quick_menu(UiState& ui) {
+    static bool shown = false;   // last frame: take the focus when it appears
+    if (!ui.show_quick_menu) { shown = false; return; }
+    if (!shown) ImGui::SetNextWindowFocus();
+    shown = true;
+    const float w = px(300);
+    bool open = true;
+    if (begin_centered("Xermu", ImVec2(0, 0), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (!ui.title.empty() && ui.running) ImGui::TextColored(kAccent, "%s", ui.title.c_str());
+        // The first button has the nav focus when the menu appears.
+        auto item = [&](const char* label) {
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            return ImGui::Button(label, ImVec2(w, 0));
+        };
+        bool close = false;
+        if (ui.running) {
+            if (item("Resume")) close = true;
+            if (ImGui::Button("Restart", ImVec2(w, 0))) { ui.act.restart = true; close = true; }
+            if (ImGui::Button("Screenshot", ImVec2(w, 0))) { ui.act.screenshot = true; close = true; }
+            if (ImGui::Button("Back to the library", ImVec2(w, 0))) { ui.act.library = true; close = true; }
+        } else {
+            if (item("Open a title or disc image...")) { ui.act.open_xbe = true; close = true; }
+            if (ImGui::Button("Add a library folder...", ImVec2(w, 0))) { ui.act.browse_folder = true; close = true; }
+            if (ImGui::Button("Rescan the library", ImVec2(w, 0))) { ui.act.rescan = true; close = true; }
+        }
+        if (ImGui::Button("Settings", ImVec2(w, 0))) { ui.show_settings = true; close = true; }
+        if (ImGui::Button("Fullscreen on / off", ImVec2(w, 0))) ui.act.fullscreen = true;
+        if (ImGui::Button(ui.settings->show_overlay ? "Hide FPS" : "Show FPS", ImVec2(w, 0))) {
+            ui.settings->show_overlay = !ui.settings->show_overlay;
+            ui.act.settings_changed = true;
+        }
+        ImGui::Separator();
+        if (ImGui::Button("Quit Xermu", ImVec2(w, 0))) ui.act.quit = true;
+        ImGui::TextColored(kDim, "B closes this menu");
+        if (cancel_pressed()) close = true;
+        if (close) open = false;
+    }
+    ImGui::End();
+    if (!open) { ui.show_quick_menu = false; ui.focus_library = true; }
+}
+
+void UiState::open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,
+                           std::string start_dir, std::string home) {
+    browser.open = true;
+    browser.kind = kind;
+    browser.title = std::move(title_);
+    browser.exts = std::move(exts);
+    browser.folders_only = folders_only;
+    browser.places = browser_places(home);
+    // Start where asked if that is a folder, else at home.
+    std::error_code ec;
+    if (start_dir.empty() || !std::filesystem::is_directory(path_from_utf8(start_dir), ec))
+        start_dir = home.empty() ? std::string("/") : home;
+    browser.dir = start_dir;
+    browser.entries = list_dir(browser.dir, browser.exts, browser.folders_only);
+    browser.refocus = true;
+}
+
+void draw_file_browser(UiState& ui) {
+    UiState::Browser& b = ui.browser;
+    if (!b.open) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    bool open = true;
+    std::string go;   // a folder to change to
+    if (b.refocus) ImGui::SetNextWindowFocus();
+    if (begin_centered("##browser", ImVec2(std::min(px(820), vp->WorkSize.x - 20), std::min(px(600), vp->WorkSize.y - 20)),
+                       &open, ImGuiWindowFlags_NoTitleBar)) {
+        ImGui::TextColored(kAccent, "%s", b.title.c_str());
+        ImGui::TextWrapped("%s", b.dir.c_str());
+        const std::string up = parent_dir(b.dir);
+        ImGui::BeginDisabled(up.empty());
+        if (ImGui::Button("Up")) go = up;
+        ImGui::EndDisabled();
+        for (const auto& [label, path] : b.places) {
+            ImGui::SameLine();
+            if (ImGui::Button(label.c_str())) go = path;
+        }
+        if (b.folders_only) {
+            ImGui::SameLine();
+            if (ImGui::Button("Use this folder")) { ui.act.picked_kind = b.kind; ui.act.picked_path = b.dir; open = false; }
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) open = false;
+
+        const float footer = ImGui::GetTextLineHeightWithSpacing() + 4;
+        if (ImGui::BeginChild("entries", ImVec2(0, ImGui::GetContentRegionAvail().y - footer), ImGuiChildFlags_Borders)) {
+            if (b.entries.empty()) ImGui::TextColored(kDim, b.folders_only ? "No folders here." : "Nothing to open here.");
+            for (size_t i = 0; i < b.entries.size(); ++i) {
+                const BrowserEntry& e = b.entries[i];
+                if (i == 0 && b.refocus) { ImGui::SetKeyboardFocusHere(); ImGui::SetScrollHereY(0.0f); }
+                const std::string label = (e.dir ? "[" + e.name + "]" : e.name) + "##" + std::to_string(i);
+                if (ImGui::Selectable(label.c_str())) {
+                    if (e.dir) go = e.path;
+                    else { ui.act.picked_kind = b.kind; ui.act.picked_path = e.path; open = false; }
+                }
+            }
+        }
+        ImGui::EndChild();
+        b.refocus = false;
+        ImGui::TextColored(kDim, "A opens  |  B or Cancel closes  |  Y goes up");
+        if (cancel_pressed()) open = false;
+        if (!up.empty() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false))
+            go = up;
+    }
+    ImGui::End();
+    if (!go.empty() && open) {
+        b.dir = go;
+        b.entries = list_dir(b.dir, b.exts, b.folders_only);
+        b.refocus = true;
+    }
+    if (!open) { b.open = false; ui.focus_library = true; }
 }
 
 } // namespace frontend

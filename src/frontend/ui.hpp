@@ -6,6 +6,7 @@
 // owns the emulator, SDL and Vulkan and acts on it.
 // ---------------------------------------------------------------------------
 
+#include "frontend/file_browser.hpp"
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
 #include "frontend/settings.hpp"
@@ -53,6 +54,9 @@ struct UiState {
     std::vector<std::string> extra_boots;              // other boot options (labels)
     float       host_fps = 0;                          // overlay: frames presented per second
     float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)
+    bool        gamepad_mode = false;                  // the last input came from a gamepad
+    bool        gaming_mode = false;                   // Steam Gaming Mode (frontend/host_env.hpp)
+    float       ui_scale = 1.0f;                       // in effect (Settings::ui_scale applies at start)
 
     // ---- UI state ----
     char  search[128] = {};
@@ -69,6 +73,26 @@ struct UiState {
     std::vector<Toast> toasts;
     // A modal error (boot failed, title halted) until dismissed.
     std::string error_title, error_text;
+    // The controller menu (Guide, or Back + Start): the running bar's and
+    // the library's actions in big buttons, reachable with a gamepad.
+    bool  show_quick_menu = false;
+    bool  focus_library = false;                       // give the selected title the nav focus once
+    // The built-in file browser (controller / Gaming Mode, instead of the
+    // desktop's dialog).  `kind` is handed back with the pick (main.cpp's
+    // DialogKind).
+    struct Browser {
+        bool open = false;
+        bool folders_only = false;
+        bool refocus = false;                          // the listing changed: focus its first row
+        int  kind = 0;
+        std::string title;
+        std::string dir;
+        std::vector<std::string> exts;                 // lower case, no dot; empty: all files
+        std::vector<BrowserEntry> entries;
+        std::vector<std::pair<std::string, std::string>> places;
+    } browser;
+    void open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,
+                      std::string start_dir, std::string home);
 
     // ---- Requests from this frame (cleared by begin_frame) ----
     struct Actions {
@@ -89,6 +113,9 @@ struct UiState {
         bool library_changed = false; // folders changed: rescan
         bool audio_changed = false;
         bool log_changed = false;     // [log] level: apply the log configuration
+        bool quit = false;            // close Xermu
+        int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
+        std::string picked_path;
     } act;
 
     void begin_frame() { act = Actions{}; }
@@ -106,5 +133,7 @@ void draw_log_window(UiState& ui);
 void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner
 void draw_toasts(UiState& ui);
 void draw_error(UiState& ui);     // modal while error_title is set
+void draw_quick_menu(UiState& ui);
+void draw_file_browser(UiState& ui);
 
 } // namespace frontend
