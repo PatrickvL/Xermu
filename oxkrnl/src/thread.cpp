@@ -303,7 +303,14 @@ extern "C" ULONG XBOXAPI KeSuspendThread(XkThread* t) {
     ULONG was = (ULONG)t->SuspendCount;
     if (t->ApcState.ApcQueueable && was < 127) {
         ++t->SuspendCount;
-        if (was == 0 && !t->SuspendApc.Inserted) KeInsertQueueApc(&t->SuspendApc, nullptr, nullptr, 0);
+        // The suspend APC still queued from an earlier suspend has a resume's
+        // count waiting for it in the semaphore: take that back instead (as
+        // NT does), or suspend/resume cycles before the thread runs overrun
+        // the semaphore's limit (Kabuki Warriors, Gunvalkyrie).
+        if (was == 0) {
+            if (!t->SuspendApc.Inserted) KeInsertQueueApc(&t->SuspendApc, nullptr, nullptr, 0);
+            else if (t->SuspendSemaphore.Header.SignalState > 0) --t->SuspendSemaphore.Header.SignalState;
+        }
     }
     xk_lower_irql(old);
     return was;

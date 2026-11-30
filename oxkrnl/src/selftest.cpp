@@ -32,6 +32,7 @@ extern "C" VOID XBOXAPI RtlRaiseException(void*);
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR, UCHAR, BOOLEAN, ULONG*);
 extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
 extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
+extern "C" NTSTATUS XBOXAPI NtSuspendThread(ULONG, ULONG*);
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
 extern "C" ULONG XBOXAPI AvSetDisplayMode(void*, ULONG, ULONG, ULONG, ULONG, ULONG);
 extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG, ULONG*);
@@ -280,6 +281,20 @@ void test_suspend() {
     if (h) NtWaitForSingleObject((HANDLE)h, 0, nullptr);
     if (h) NtClose((HANDLE)h);
     check("a thread created suspended runs after resume", ok && prev == 1 && flag == 1);
+
+    // Suspend/resume cycles before the thread gets to run its suspend APC:
+    // no semaphore limit exceeded, and it runs once resumed.
+    flag = 0;
+    h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag, true);
+    ULONG was = 0;
+    for (int i = 0; i < 5 && h; ++i) {
+        NtResumeThread(h, &was);
+        NtSuspendThread(h, &was);
+    }
+    if (h) NtResumeThread(h, &was);
+    if (h) NtWaitForSingleObject((HANDLE)h, 0, nullptr);
+    if (h) NtClose((HANDLE)h);
+    check("suspend/resume cycles before the thread runs", h && was == 1 && flag == 1);
 }
 
 // ---- Critical sections ------------------------------------------------------------------------
