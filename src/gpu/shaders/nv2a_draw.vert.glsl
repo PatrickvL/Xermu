@@ -186,11 +186,6 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
     return src == 1u ? diffuse : src == 2u ? specular : material;
 }
 
-// The NV2A light model as D3D programs it: the light colours arrive
-// premultiplied by the material, SCENE_AMBIENT_COLOR is the global
-// ambient·material ambient + emission (as xemu).  Specular uses the
-// half-vector power approximation pow(N·H, power) with the power D3D's
-// SPECULAR_PARAMS encode not yet decoded: a fixed exponent.
 // Eye space position and normal (by the inverse transpose): model-view 0,
 // or with SET_SKIN_MODE the weighted sum over model-view 0..3 (weights in
 // attribute 1; the *G modes generate the last weight as 1 − the others).
@@ -225,9 +220,16 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
 vec4 eye_position(vec4 position) { return g_eye_pos; }
 vec3 eye_normal(vec3 normal) { return g_eye_normal; }
 
-// back: the back-side colours of two-sided lighting (the normal negated;
-// SET_BACK_SCENE_AMBIENT_COLOR, SET_BACK_MATERIAL_*, the lights' back
-// colours at 0x0C00 + i·64).
+// The NV2A light model, as xemu's vsh-ff.c (D3D premultiplies the light
+// colours by the material; SCENE_AMBIENT_COLOR is the global ambient ·
+// material ambient + emission).  back: the back-side colours of two-sided
+// lighting (the normal negated; SET_BACK_SCENE_AMBIENT_COLOR,
+// SET_BACK_MATERIAL_*, SET_SPECULAR_PARAMS_BACK, the lights' back colours
+// at 0x0C00 + i·64).
+const uint NV097_SET_SPECULAR_PARAMS      = 0x09E0;
+const uint NV097_SET_SPECULAR_PARAMS_BACK = 0x1E28;
+const uint NV097_SET_EYE_POSITION         = 0x0A50;
+const uint LIGHT_LOCAL_RANGE = 0x24u;
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              out vec4 d0, out vec4 d1) {
     uint cm = vs_read(NV097_SET_COLOR_MATERIAL);
@@ -237,19 +239,33 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     vec3 emission = pg_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION : NV097_SET_MATERIAL_EMISSION);
     float alpha = diffuse_src == 0u ? pg_float(back ? NV097_SET_BACK_MATERIAL_ALPHA : NV097_SET_MATERIAL_ALPHA)
                 : diffuse_src == 2u ? specular.a : diffuse.a;
+    // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
+    vec3 sp = pg_vec3(back ? NV097_SET_SPECULAR_PARAMS_BACK : NV097_SET_SPECULAR_PARAMS);
 
-    // Eye space position and normal (the normal by the inverse transpose).
     vec4 ep = eye_position(position);
-    vec3 p = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
+    vec3 p = ep.xyz / ep.w;
     vec3 n = back ? -eye_normal(normal) : eye_normal(normal);
     bool local_eye = (vs_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
+    vec3 vp_eye = vec3(0.0);
+    if (local_eye) {
+        vec4 eye = pg_vec4(NV097_SET_EYE_POSITION);
+        vp_eye = normalize(eye.xyz / eye.w - p);
+    }
 
-    vec3 c0 = ambient_src == 0u ? scene : material_source(ambient_src, vec4(0.0), diffuse, specular).rgb;
-    if (ambient_src != 0u) {
-        c0 *= emission;
-        c0 += emission_src == 0u ? scene : material_source(emission_src, vec4(0.0), diffuse, specular).rgb;
+    // Emission and ambient: from the scene ambient colour unless both come
+    // from vertex colours; then it is rebuilt from them.
+    vec3 emission_col = material_source(emission_src, vec4(0.0), diffuse, specular).rgb;
+    vec3 ambient_col = material_source(ambient_src, vec4(0.0), diffuse, specular).rgb;
+    vec3 c0;
+    if (emission_src == 0u || ambient_src == 0u) {
+        c0 = scene;
+        if (emission_src != 0u) c0 += emission_col * emission;
+        else if (ambient_src != 0u) c0 += ambient_col * emission;
+    } else {
+        c0 = emission_col + ambient_col * emission;
     }
     vec3 c1 = vec3(0.0);
+    vec3 amat = ambient_src == 0u ? vec3(1.0) : ambient_col;
     vec3 dmat = diffuse_src == 0u ? vec3(1.0) : material_source(diffuse_src, vec4(1.0), diffuse, specular).rgb;
     vec3 smat = specular_src == 0u ? vec3(1.0) : material_source(specular_src, vec4(1.0), diffuse, specular).rgb;
     uint mask = vs_read(NV097_SET_LIGHT_ENABLE_MASK);
@@ -258,35 +274,49 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         if (kind == 0u) continue;
         uint l = NV097_SET_LIGHT + i * 0x80u;
         uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
-        float att = 1.0, spot = 1.0, ndl, ndh;
+        float att = 1.0, ndl, ndh;
         if (kind == 1u) {
-            ndl = dot(n, pg_vec3(l + LIGHT_DIRECTION));
-            ndh = dot(n, pg_vec3(l + LIGHT_HALF_VECTOR));
+            vec3 dir = normalize(pg_vec3(l + LIGHT_DIRECTION));
+            ndl = max(dot(n, dir), 0.0);
+            ndh = max(dot(n, local_eye ? normalize(dir + vp_eye) : pg_vec3(l + LIGHT_HALF_VECTOR)), 0.0);
         } else {
             vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
-            vp = d > 0.0 ? vp / d : vp;
+            if (!(d <= pg_float(l + LIGHT_LOCAL_RANGE))) continue;   // LOCAL_RANGE
+            vp = normalize(vp);
             vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
-            att = 1.0 / max(a.x + a.y * d + a.z * d * d, 1e-30);
-            vec3 eye = local_eye ? -normalize(p) : vec3(0.0, 0.0, 1.0);
-            ndl = dot(n, vp);
-            ndh = dot(n, normalize(vp + eye));
+            att = 1.0 / (a.x + a.y * d + a.z * d * d);
+            ndl = max(dot(n, vp), 0.0);
+            ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
             if (kind == 3u) {
-                // Spot: falloff (a, b, c) and direction (xyz scaled, w).
+                // Spot: s = spotDir·VP + w, factor (s + L) / (M·s + N) for
+                // 0 < s < 1, with falloff (L, M, N).
                 vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
                 vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
-                float rho = dot(sd.xyz, vp) + sd.w;
-                spot = rho > 0.0 ? clamp(sf.x + rho * (sf.y + rho * sf.z), 0.0, 1.0) : 0.0;
+                float sv = dot(sd.xyz, vp) + sd.w;
+                if (sv <= 0.0) {
+                    att = 0.0;
+                } else if (sv < 1.0) {
+                    float f = 0.0;
+                    if (sv > -sf.x) {
+                        float den = sf.y * sv + sf.z;
+                        f = den == 0.0 ? 1.0 : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
+                    }
+                    att *= f;
+                }
             }
         }
-        ndl = max(ndl, 0.0);
-        float pf = ndl > 0.0 && ndh > 0.0 ? pow(ndh, 16.0) : 0.0;
-        c0 += pg_vec3(lc + LIGHT_AMBIENT) * att * spot;
-        c0 += pg_vec3(lc + LIGHT_DIFFUSE) * dmat * (ndl * att * spot);
-        c1 += pg_vec3(lc + LIGHT_SPECULAR) * smat * (pf * att * spot);
+        float pf = 0.0;
+        if (ndl > 0.0 && ndh > -sp.x) {
+            float den = sp.y * ndh + sp.z;
+            pf = den == 0.0 ? 10000.0 : den > 0.0 ? clamp((ndh + sp.x) / den, 0.0, 10000.0) : 0.0;
+        }
+        c0 += pg_vec3(lc + LIGHT_AMBIENT) * amat * att;
+        c0 += pg_vec3(lc + LIGHT_DIFFUSE) * dmat * (ndl * att);
+        c1 += pg_vec3(lc + LIGHT_SPECULAR) * smat * (pf * att);
     }
     d0 = vec4(c0, alpha);
-    d1 = vs_read(NV097_SET_SPECULAR_ENABLE) != 0u ? vec4(c1, specular.a) : vec4(0.0, 0.0, 0.0, specular.a);
+    d1 = vec4(c1, specular.a);   // (SPECULAR_ENABLE: see specular_outputs())
 }
 
 // ===================== Texture coordinates =================================
@@ -297,6 +327,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
 // SET_TEXTURE_MATRIX_ENABLE[t].
 
 const uint NV097_SET_TEXGEN_S              = 0x03C0;
+const uint NV097_SET_TEXGEN_VIEW_MODEL     = 0x09CC;
 const uint NV097_SET_TEXTURE_MATRIX_ENABLE = 0x0420;
 const uint NV097_SET_TEXTURE_MATRIX0       = 0x06C0;
 const uint NV097_SET_TEXGEN_PLANE_S        = 0x0840;
@@ -311,8 +342,11 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     if (any_gen) {
         vec4 ep = eye_position(position);
         vec3 n = eye_normal(normal);
+        // SET_TEXGEN_VIEW_MODEL INFINITE_VIEWER: the eye vector is (0, 0, 1)
+        // (as xemu); the local viewer the normalised eye space position.
         vec3 u = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
-        u = dot(u, u) > 0.0 ? normalize(u) : u;
+        u = vs_read(NV097_SET_TEXGEN_VIEW_MODEL) != 0u ? vec3(0.0, 0.0, 1.0)
+          : dot(u, u) > 0.0 ? normalize(u) : u;
         vec3 r = reflect(u, n);
         float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
         vec2 sphere = m > 0.0 ? r.xy / m + 0.5 : vec2(0.5);
@@ -526,6 +560,34 @@ float point_size(bool program) {
     return size;
 }
 
+// NaN colour outputs become 1.0 (xemu c720af00bb; clamp() of a NaN is
+// undefined in GLSL).
+vec4 nan_to_one(vec4 v) {
+    return mix(v, vec4(1.0), bvec4(bits_isnan(v.x), bits_isnan(v.y), bits_isnan(v.z), bits_isnan(v.w)));
+}
+
+// The specular outputs D1 / B1 per SET_SPECULAR_ENABLE and SET_LIGHT_CONTROL
+// (as xemu's vsh.c / vsh-ff.c), for vertex programs too: specular off gives
+// (0, 0, 0, 1).  Fixed function without SEPARATE_SPECULAR (bit 0): the lit
+// specular is added to the diffuse and D1 / B1 are the vertex's specular
+// colours.  Without ALPHA_FROM_MATERIAL_SPECULAR (bit 17) the alpha is 1.
+void specular_outputs(bool program) {
+    if (vs_read(NV097_SET_SPECULAR_ENABLE) == 0u) {
+        o_regs[4] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    uint lc = vs_read(NV097_SET_LIGHT_CONTROL);
+    if (!program && (lc & 1u) == 0u) {
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            o_regs[3].rgb += o_regs[4].rgb;
+            o_regs[7].rgb += o_regs[8].rgb;
+        }
+        o_regs[4] = v_regs[4];
+        o_regs[8] = v_regs[8];
+    }
+    if ((lc & 0x20000u) == 0u) o_regs[4].a = o_regs[8].a = 1.0;
+}
+
 void main() {
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
@@ -589,10 +651,11 @@ void main() {
                     zn);
     gl_Position = vec4(ndc * w, w);
 
-    v_color0 = clamp(o_regs[3], 0.0, 1.0);
-    v_color1 = clamp(o_regs[4], 0.0, 1.0);
-    v_bcolor0 = clamp(o_regs[7], 0.0, 1.0);
-    v_bcolor1 = clamp(o_regs[8], 0.0, 1.0);
+    specular_outputs(program);
+    v_color0 = clamp(nan_to_one(o_regs[3]), 0.0, 1.0);
+    v_color1 = clamp(nan_to_one(o_regs[4]), 0.0, 1.0);
+    v_bcolor0 = clamp(nan_to_one(o_regs[7]), 0.0, 1.0);
+    v_bcolor1 = clamp(nan_to_one(o_regs[8]), 0.0, 1.0);
     v_fog    = fog_output(o_regs[5].x);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
