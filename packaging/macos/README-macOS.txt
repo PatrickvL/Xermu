@@ -2,7 +2,9 @@ Xermu for macOS
 ===============
 
 Drag Xermu.app to Applications.  It needs macOS 12 (Monterey) or newer and
-runs on Intel Macs and on Apple silicon.  On Apple silicon, Xermu runs
+runs on Intel Macs and on Apple silicon.  Older Macs running a newer macOS
+through a patcher are not supported: their graphics drivers may lack Metal
+features that MoltenVK needs, and Xermu then stops at start-up.  On Apple silicon, Xermu runs
 under Rosetta 2, because its CPU emulator generates x86-64 code; macOS
 offers to install Rosetta on the first start if it is missing.
 

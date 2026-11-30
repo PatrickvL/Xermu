@@ -9,7 +9,8 @@ name: macOS package
 #     silicon runner (Rosetta 2) and runs packaging/macos/check-app.sh:
 #     system libraries only, x86-64, the bundled MoltenVK, a valid
 #     signature, and the app starts (--version, --vulkan-info).
-# Hosted runners have no GPU that MoltenVK can use, so no frame is drawn.
+# The Apple silicon runner has a paravirtual Metal GPU, which MoltenVK lists;
+# no frame is drawn.
 
 on:
   workflow_call:
@@ -71,10 +72,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # The Intel runner is a 2012 Mac mini (HD 4000) on a patched
+          # macOS 15: its Metal driver aborts in MoltenVK's device set-up
+          # (newIndirectArgumentEncoderWithLayout), so there only the
+          # loading of MoltenVK is checked.  Macs that macOS 12+ supports
+          # have argument buffers.
           - name: Intel
             os: macos-15-intel
+            check: --no-vulkan-instance
           - name: Apple silicon (Rosetta 2)
             os: macos-15
+            check: ""
     steps:
       - uses: actions/checkout@v5     # check-app.sh
 
@@ -93,5 +101,5 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dmg/*.dmg
           ls -la "$mnt"
           test -f "$mnt/README.txt" && test -f "$mnt/LICENSE.txt" && test -L "$mnt/Applications"
-          packaging/macos/check-app.sh "$mnt/Xermu.app"
+          packaging/macos/check-app.sh "$mnt/Xermu.app" ${{ matrix.check }}
           hdiutil detach "$mnt"

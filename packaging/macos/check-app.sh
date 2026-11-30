@@ -1,5 +1,5 @@
 #!/bin/sh
-# check-app.sh XERMU_APP
+# check-app.sh XERMU_APP [--no-vulkan-instance]
 #
 # Checks that a built Xermu.app can start on another Mac: CI runs it on the
 # app inside the disk image.
@@ -10,8 +10,14 @@
 #   - it starts: --version, and --vulkan-info loads the bundled MoltenVK and
 #     creates a Vulkan instance (devices are listed if the machine has a
 #     Metal GPU; CI runners may have none)
+# --no-vulkan-instance: only check that the bundled MoltenVK loads, for a
+# machine whose Metal driver aborts in MoltenVK's device set-up (the Intel
+# CI runner: a 2012 Mac mini on a patched macOS, which macOS 12+ does not
+# support).
 set -eu
 app=$1
+instance=1
+[ "${2:-}" = --no-vulkan-instance ] && instance=0
 contents="$app/Contents"
 exe="$contents/MacOS/Xermu"
 mvk="$contents/Frameworks/libMoltenVK.dylib"
@@ -70,7 +76,12 @@ set +e
 info=$("$exe" --vulkan-info)
 status=$?
 set -e
-[ "$status" -eq 0 ] || { echo "$info"; diagnose "$status"; fail "--vulkan-info failed"; }
+if [ "$instance" = 0 ]; then
+    echo "$info"
+    echo "(--no-vulkan-instance: exit status $status not checked)"
+elif [ "$status" -ne 0 ]; then
+    echo "$info"; diagnose "$status"; fail "--vulkan-info failed"
+fi
 echo "$info"
 echo "$info" | grep -q 'Vulkan library: @executable_path/../Frameworks/libMoltenVK.dylib' ||
     fail "--vulkan-info did not use the bundled MoltenVK"
