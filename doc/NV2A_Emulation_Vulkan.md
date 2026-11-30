@@ -453,7 +453,57 @@ Push buffer parsing on the GPU removes the NV097 method decode loop from the CPU
 
 ---
 
+## GPU Requirements and Fallbacks
+
+This is what the renderer as implemented (`src/gpu/`) needs. The design
+sections above and the extension table below list more than the
+implementation uses.
+
+**Required:** a Vulkan 1.2 device (the shaders are SPIR-V 1.5) with
+`fragmentStoresAndAtomics`: the raster operations are storage-image writes in
+the fragment shader. Every desktop driver, lavapipe/llvmpipe and MoltenVK have
+both. The renderer also needs one storage-buffer binding as large as guest RAM.
+Vulkan guarantees 128 MB of `maxStorageBufferRange`, which covers retail
+(64 MB) and debug (128 MB) RAM. A 256 MB machine needs a driver that allows
+more; lavapipe allows exactly 128 MB.
+
+Everything else is optional. `Nv2aVkRenderer::prepare_device()` picks the paths
+when the device is created, and logs them on the `[nv2a_vk] path:` line.
+`XERMU_VK_DISABLE=interlock,dic,mdi,import` (or `all`) forces the fallbacks on
+a device that has the features, for testing.
+
+| Optional feature | Without it | Cost |
+|---|---|---|
+| `VK_EXT_fragment_shader_interlock` (ordered pixel) | The portable build of the draw fragment shader. A per-pixel spinlock (one lock bit per pixel, R32UI image atomics) guards the raster operations instead; helper invocations skip it. Each draw slot is a separate call, with a fragment-to-fragment barrier after it. | Depth/stencil/blend updates stay atomic, and draws stay in primitive order. Overlapping primitives *within one draw* are applied in an order the hardware chooses. That is exact for opaque geometry, depth-tested geometry with distinct depths, and commutative operations. Blended self-overlap (text glyphs, particles) can differ in a few pixels. On the Intel Xe with interlock forced off, 0.003–0.03 % of the pixels differed. lavapipe shades in primitive order, so it showed no such differences. The runtime cost is small: NoSortAlphaBlend took 79 s instead of 74 s on ANV. |
+| `drawIndirectCount` (with `maxDrawIndirectCount` ≥ 1024) | A compute pass (`surface.comp` mode 3) zeroes the instance count of the slots past the parser's draw count, then all 1024 slots are drawn. | Exact. The GPU walks 1024 commands per batch instead of the used ones. |
+| `multiDrawIndirect` | The fixed-count fallback issues one `vkCmdDrawIndirect` per slot. | Exact. CPU recording time. |
+| `VK_EXT_external_memory_host` | Guest RAM is mirrored into a host-visible buffer and synced around each render (also `XERMU_VK_IMPORT=0`). | Exact. A RAM copy per render (about twice the runtime on ANV with every fallback forced). |
+| `pipelineStatisticsQuery`, timestamps | Profiling (`XERMU_GPU_PROFILE`) reports less. | None. |
+
+Shader variants: only the draw fragment shader is built twice (full and
+portable), because the interlock execution mode makes the module fail to load
+on devices without the extension. Both are compiled to SPIR-V at build time.
+The renderer creates a pipeline for one of them only. The other fallbacks use
+the same modules.
+
+The renderer does not use timeline semaphores, subgroup operations,
+descriptor indexing, buffer device address, 8/16-bit storage, 64-bit types,
+float controls, `vertexPipelineStoresAndAtomics` (the vertex shader reads its
+buffers read-only), formatless storage images, or extended dynamic state. Its
+storage-image formats (R8G8B8A8_UNORM, and R32_UINT with atomics) are ones
+every Vulkan device supports. Its limits (2048² images, 16 bytes of push
+constants, 64-invocation workgroups, 3 storage images and 2 storage buffers
+per stage) are within the Vulkan minimums.
+
+Not covered: a device without `fragmentStoresAndAtomics` (only some old
+mobile GPUs) would need a compute rasterizer (binning plus per-tile in-order
+raster operations in compute). That would be exact, but it is not
+implemented.
+
 ## Extension Requirements
+
+The design's extension list. The current implementation uses none of these
+(see above).
 
 | Extension | Status | Purpose |
 |---|---|---|

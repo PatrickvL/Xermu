@@ -65,8 +65,15 @@ history is in [doc/PROGRESS.md](doc/PROGRESS.md).
 
 Requires CMake ≥ 3.21 and a C++20 compiler: GCC, Clang or MSVC, on x86-64
 Linux or Windows. Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
-are fetched by CMake. NASM is needed only for the assembly tests. Running the
-frontend needs a Vulkan 1.2 GPU with fragment-shader interlock.
+are fetched by CMake. NASM is needed only for the assembly tests.
+
+Running the frontend needs a Vulkan 1.2 GPU or driver with
+`fragmentStoresAndAtomics`. That includes every desktop driver, lavapipe and
+MoltenVK. Fragment-shader interlock, `drawIndirectCount`, `multiDrawIndirect`
+and host-memory import are used when the driver has them. Without them the
+renderer falls back to slower paths: without interlock, overlapping blended
+primitives of one draw may differ in a few pixels. See
+[GPU requirements and fallbacks](doc/NV2A_Emulation_Vulkan.md#gpu-requirements-and-fallbacks).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -245,6 +252,7 @@ Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
 | `XERMU_AUDIO=0` | no host audio |
 | `XERMU_AUDIO_WAV=file` | write the audio output to a WAV file |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
+| `XERMU_VK_DISABLE=interlock,dic,mdi,import\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
