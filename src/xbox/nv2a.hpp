@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 
 namespace xbox {
 
@@ -950,7 +951,31 @@ struct Nv2aState {
 
 // ========================== MMIO Handlers ==================================
 
+// XERMU_NV2A_MMIO=1: every guest access to the NV2A's registers on stderr,
+// "NV W <offset> <value>" and "NV R <offset> <value>" (a read repeated with
+// the same value is counted, "NV   (xN)", not printed again), to diff the
+// GPU set-up of two boots (HLE against a kernel of its own, say).
+inline bool nv2a_mmio_trace() {
+    static const bool on = getenv("XERMU_NV2A_MMIO") != nullptr;
+    return on;
+}
+inline void nv2a_mmio_trace_read(uint32_t off, uint32_t v) {
+    static uint32_t last_off = ~0u, last_v = 0, repeats = 0;
+    if (off == last_off && v == last_v) { ++repeats; return; }
+    if (repeats) fprintf(stderr, "NV   (x%u)\n", repeats);
+    repeats = 0;
+    last_off = off;
+    last_v = v;
+    fprintf(stderr, "NV R %06X %08X\n", off, v);
+}
+
+inline uint32_t nv2a_read_impl(uint32_t pa, void* user);
 inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
+    const uint32_t v = nv2a_read_impl(pa, user);
+    if (nv2a_mmio_trace()) nv2a_mmio_trace_read(pa - NV2A_BASE, v);
+    return v;
+}
+inline uint32_t nv2a_read_impl(uint32_t pa, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 
@@ -1081,7 +1106,12 @@ inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
     return 0;
 }
 
+inline void nv2a_write_impl(uint32_t pa, uint32_t val, void* user);
 inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
+    if (nv2a_mmio_trace()) fprintf(stderr, "NV W %06X %08X\n", pa - NV2A_BASE, val);
+    nv2a_write_impl(pa, val, user);
+}
+inline void nv2a_write_impl(uint32_t pa, uint32_t val, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 
