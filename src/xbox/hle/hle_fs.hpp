@@ -124,6 +124,8 @@ public:
         if (const char* e = getenv("XERMU_HDD_DIR"); e && *e) return e;
 #ifdef _WIN32
         if (const char* e = getenv("LOCALAPPDATA"); e && *e) return std::string(e) + "\\xermu\\hdd";
+#elif defined(__APPLE__)
+        if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/Library/Application Support/xermu/hdd";
 #else
         if (const char* e = getenv("XDG_DATA_HOME"); e && *e) return std::string(e) + "/xermu/hdd";
         if (const char* e = getenv("HOME"); e && *e) return std::string(e) + "/.local/share/xermu/hdd";

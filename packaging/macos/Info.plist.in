@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleExecutable</key>
+	<string>Xermu</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.patrickvl.xermu</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>Xermu</string>
+	<key>CFBundleDisplayName</key>
+	<string>Xermu</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleIconFile</key>
+	<string>xermu</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@XERMU_BUNDLE_VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@XERMU_BUNDLE_VERSION@</string>
+	<key>XermuVersion</key>
+	<string>@XERMU_PACKAGE_VERSION@</string>
+	<!-- MoltenVK 1.4 needs macOS 12.  The executable is x86-64 only (the JIT
+	     emits x86-64 code): on Apple silicon macOS runs it under Rosetta 2
+	     and offers to install Rosetta when it is missing. -->
+	<key>LSMinimumSystemVersion</key>
+	<string>@CMAKE_OSX_DEPLOYMENT_TARGET@</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.games</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<!-- Run on the integrated GPU too: MoltenVK picks the device. -->
+	<key>NSSupportsAutomaticGraphicsSwitching</key>
+	<true/>
+	<!-- Privacy prompts: the title library scans folders such as
+	     ~/Downloads/Xbox, and system link play talks to the local network. -->
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Xermu looks for Xbox titles in the folders you add to its library.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Xermu looks for Xbox titles in the folders you add to its library.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Xermu looks for Xbox titles in the folders you add to its library.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Xermu looks for Xbox titles in the folders you add to its library.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Xermu connects emulated Xboxes for system link play.</string>
+</dict>
+</plist>

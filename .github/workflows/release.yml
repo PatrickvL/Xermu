@@ -1,15 +1,17 @@
 name: Release
 
-# Release packages: a Linux .tar.gz and AppImage, and a Windows .zip.
+# Release packages: a Linux .tar.gz and AppImage, a Windows .zip and a macOS
+# .dmg (Xermu.app, x86-64; built and checked by macos-package.yml).
 #   - Pushing a tag v* builds them and attaches them to a DRAFT GitHub
 #     Release for that tag (review it and publish it by hand).
 #   - "Run workflow" (manual dispatch) builds them as workflow artifacts only.
-# The packages hold the xermu executable, README, LICENSE and an empty data
-# folder: no kernels, BIOS images or keys.
+# The packages hold the xermu executable (Xermu.app with MoltenVK on macOS),
+# README and LICENSE, and (Linux, Windows) an empty data folder: no kernels,
+# BIOS images or keys.
 
 on:
   push:
-    tags: ['v*']
+    tags: ['v*']             # SemVer: vMAJOR.MINOR.PATCH[-pre-release]
   workflow_dispatch:
 
 permissions:
@@ -110,10 +112,14 @@ jobs:
           name: xermu-windows
           path: build/xermu-*-windows-x86_64.zip
 
+  macos:
+    name: macOS package
+    uses: ./.github/workflows/macos-package.yml
+
   release:
     name: Draft GitHub Release
     if: github.ref_type == 'tag'
-    needs: [linux, windows]
+    needs: [linux, windows, macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

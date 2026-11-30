@@ -1,0 +1,97 @@
+name: macOS package
+
+# Reusable (CI on every push, and Release): builds Xermu.app into a disk
+# image, then checks that the same image starts on both kinds of Mac.
+#   - build: on an Apple silicon runner, as an x86-64 program (the JIT emits
+#     x86-64 code), with the pinned MoltenVK in the bundle, signed ad hoc
+#     with the hardened runtime (packaging/macos/make-dmg.sh).
+#   - check: mounts the image on an Intel runner (native) and an Apple
+#     silicon runner (Rosetta 2) and runs packaging/macos/check-app.sh:
+#     system libraries only, x86-64, the bundled MoltenVK, a valid
+#     signature, and the app starts (--version, --vulkan-info).
+# Hosted runners have no GPU that MoltenVK can use, so no frame is drawn.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build disk image
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0          # git describe needs the history and tags
+
+      - name: Version
+        id: version
+        run: |
+          if [ "${{ github.ref_type }}" = tag ]; then v="${{ github.ref_name }}"; else v="$(git describe --tags --always)"; fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+
+      # The build runs glslangValidator, an x86-64 program here.
+      - name: Install Ninja and Rosetta 2
+        run: |
+          brew install ninja
+          arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+
+      - name: MoltenVK
+        run: packaging/macos/fetch-moltenvk.sh "$RUNNER_TEMP/moltenvk"
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DXERMU_BUILD_TESTS=OFF
+          -DXERMU_MOLTENVK=$RUNNER_TEMP/moltenvk/libMoltenVK.dylib
+          -DXERMU_VERSION_OVERRIDE=${{ steps.version.outputs.version }}
+          -DXERMU_PACKAGE_VERSION=${{ steps.version.outputs.version }}
+
+      - name: Build
+        run: cmake --build build --target xermu --parallel
+
+      - name: Package (.dmg)
+        run: >
+          packaging/macos/make-dmg.sh build/Xermu.app
+          "build/xermu-${{ steps.version.outputs.version }}-macos-x86_64.dmg"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xermu-macos
+          path: build/xermu-*-macos-x86_64.dmg
+
+  check:
+    name: Start on ${{ matrix.name }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Intel
+            os: macos-15-intel
+          - name: Apple silicon (Rosetta 2)
+            os: macos-15
+    steps:
+      - uses: actions/checkout@v5     # check-app.sh
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: xermu-macos
+          path: dmg
+
+      - name: Install Rosetta 2
+        if: runner.arch == 'ARM64'
+        run: arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+
+      - name: Mount and check
+        run: |
+          mnt="$RUNNER_TEMP/xermu-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" dmg/*.dmg
+          ls -la "$mnt"
+          test -f "$mnt/README.txt" && test -f "$mnt/LICENSE.txt" && test -L "$mnt/Applications"
+          packaging/macos/check-app.sh "$mnt/Xermu.app"
+          hdiutil detach "$mnt"

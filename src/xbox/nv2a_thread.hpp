@@ -16,6 +16,7 @@
 
 #include "nv2a.hpp"
 #include <thread>
+#include "host_thread.hpp"
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
@@ -32,7 +33,7 @@ struct Nv2aThread {
         ram      = r;
         ram_size = rs;
         stop_flag.store(false, std::memory_order_relaxed);
-        worker = std::thread([this] { run(); });
+        worker = platform::HostThread([this] { run(); });
     }
 
     // Signal the thread that PFIFO registers have been updated.
@@ -49,7 +50,7 @@ struct Nv2aThread {
     ~Nv2aThread() { stop(); }
 
 private:
-    std::thread             worker;
+    platform::HostThread    worker;   // 8 MB stack (macOS: 512 KB otherwise)
     std::mutex              mtx;
     std::condition_variable cv;
     std::atomic<bool>       stop_flag{false};

@@ -46,6 +46,7 @@
 #include "xbox/xkernel_boot.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
+#include "gpu/vk_loader.hpp"
 #include "tools/png_write.hpp"
 #include "cpu/log.hpp"
 
@@ -167,7 +168,7 @@ uint32_t memory_type(VkPhysicalDevice phys, uint32_t bits, VkMemoryPropertyFlags
 }
 
 bool init_vulkan(Vk& vk, const std::string& want) {
-    if (volkInitialize() != VK_SUCCESS) { fprintf(stderr, "[capture] no Vulkan loader\n"); return false; }
+    if (!xvk::load_library()) { fprintf(stderr, "[capture] no Vulkan loader\n"); return false; }
     VkApplicationInfo app = {};
     app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
     app.pApplicationName = "xermu_capture";
@@ -175,6 +176,9 @@ bool init_vulkan(Vk& vk, const std::string& want) {
     VkInstanceCreateInfo ici = {};
     ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     ici.pApplicationInfo = &app;
+    const std::vector<const char*> exts = xvk::instance_extensions(nullptr, 0, ici.flags);
+    ici.enabledExtensionCount = uint32_t(exts.size());
+    ici.ppEnabledExtensionNames = exts.data();
     if (vkCreateInstance(&ici, nullptr, &vk.instance) != VK_SUCCESS) return false;
     volkLoadInstance(vk.instance);
 

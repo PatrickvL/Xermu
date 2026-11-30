@@ -40,6 +40,7 @@
 #include <iterator>
 #include <mutex>
 #include <thread>
+#include "host_thread.hpp"
 
 namespace xbox {
 
@@ -231,7 +232,7 @@ public:
         stop();
         if (!threaded) return;
         stop_ = false;
-        thread_ = std::thread([this] { loop(); });
+        thread_ = platform::HostThread([this] { loop(); });
     }
     // Finish the pending jobs and end the thread (back to inline jobs).
     void stop() {
@@ -319,7 +320,7 @@ private:
     }
 
     const char*                       name_;
-    std::thread                       thread_;
+    platform::HostThread              thread_;   // 8 MB stack (macOS: 512 KB otherwise)
     std::mutex                        m_;
     std::condition_variable           cv_;
     std::condition_variable           idle_cv_;

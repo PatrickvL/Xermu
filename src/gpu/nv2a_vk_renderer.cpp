@@ -106,8 +106,11 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
     VkExtensionProperties* exts = new VkExtensionProperties[n ? n : 1];
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, exts);
-    bool interlock_ext = false, host_memory_ext = false;
+    bool interlock_ext = false, host_memory_ext = false, portability_subset = false;
     for (uint32_t i = 0; i < n; ++i) {
+        // MoltenVK (macOS): a portability implementation, which must be
+        // enabled as such when it says so.
+        if (strcmp(exts[i].extensionName, "VK_KHR_portability_subset") == 0) portability_subset = true;
         if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_HOST_MEMORY) == 0) host_memory_ext = true;
         if (strcmp(exts[i].extensionName, DEVICE_EXTENSION_INTERLOCK) == 0) interlock_ext = true;
     }
@@ -142,6 +145,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
                             !vk_feature_disabled("mdi");
     c.depth_clamp = f2.features.depthClamp && !vk_feature_disabled("depthclamp");
 
+    if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
     if (c.interlock) setup.add_extension(DEVICE_EXTENSION_INTERLOCK);
     setup.interlock = {};

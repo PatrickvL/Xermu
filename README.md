@@ -67,7 +67,8 @@ history is in [doc/PROGRESS.md](doc/PROGRESS.md).
 ## Building
 
 Requires CMake ≥ 3.21 and a C++20 compiler: GCC, Clang or MSVC, on x86-64
-Linux, FreeBSD or Windows. Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
+Linux, FreeBSD or Windows, or Apple Clang on macOS 12 or newer (Intel or Apple
+silicon; see [macOS](#macos)). Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
 are fetched by CMake. NASM is needed only for the assembly tests.
 
 Running the frontend needs a Vulkan 1.2 GPU or driver with
@@ -91,6 +92,28 @@ On FreeBSD 14 (amd64), base clang builds it after
 `pkg install cmake ninja pkgconf git nasm vulkan-loader libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver libxkbcommon wayland wayland-protocols evdev-proto`
 (add `llvm19` for `lld-link`, which builds the guest kernel in `oxkrnl/`).
 The frontend also needs a Vulkan driver at run time.
+
+### macOS
+
+The JIT generates x86-64 code, so Xermu is an x86-64 program on every Mac:
+CMake builds `x86_64` by default, and on Apple silicon the build and the app
+run under Rosetta 2 (`softwareupdate --install-rosetta`). The frontend is
+`build/Xermu.app`. macOS has no system Vulkan: the app loads MoltenVK from
+its `Contents/Frameworks`, or else a Vulkan SDK's loader. Homebrew's
+`molten-vk` is arm64 only on Apple silicon and cannot be loaded by an x86-64
+process; use the pinned universal release instead:
+
+```bash
+brew install ninja nasm
+packaging/macos/fetch-moltenvk.sh "$PWD/moltenvk"
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_MOLTENVK="$PWD/moltenvk/libMoltenVK.dylib"
+cmake --build build -j4
+build/Xermu.app/Contents/MacOS/Xermu --vulkan-info   # the Vulkan library and devices it finds
+```
+
+On macOS, settings, logs and the data folder are in
+`~/Library/Application Support/Xermu/Xermu/`, and the emulated hard disk in
+`~/Library/Application Support/xermu/hdd`.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -116,11 +139,18 @@ Release packages are built by the `Release` GitHub Actions workflow
   audio) is loaded at run time. See [Steam Deck / SteamOS](#steam-deck--steamos).
 - **Windows:** `xermu-<version>-windows-x86_64.zip`. `xermu.exe` needs no other
   files or the Visual C++ redistributable.
+- **macOS:** `xermu-<version>-macos-x86_64.dmg` with `Xermu.app` (macOS 12 or
+  newer; Apple silicon runs it under Rosetta 2), MoltenVK included. It is
+  signed ad hoc, not notarised: the first start needs **Open Anyway** in
+  System Settings → Privacy & Security (the image's README says how). CI
+  starts the image on an Intel and an Apple silicon runner
+  (`.github/workflows/macos-package.yml`).
 
 Pushing a tag `v*` attaches the packages to a draft GitHub Release for review;
 running the workflow by hand produces them as workflow artifacts. A package
-holds `xermu`, this README, the licence and an empty `data` folder: no kernels,
-BIOS images or keys, which must come from your own console. To build one
+holds `xermu`, this README, the licence and an empty `data` folder (on macOS
+the data folder is the per-user one above): no kernels, BIOS images or keys,
+which must come from your own console. To build one
 locally:
 
 ```bash
@@ -129,7 +159,12 @@ cmake --build build --target xermu
 cd build && cpack          # .tar.gz on Linux, .zip on Windows
 ```
 
-`xermu --version` prints the version (`git describe`).
+On macOS, `packaging/macos/make-dmg.sh build/Xermu.app xermu.dmg` signs the app
+and makes the disk image, and `packaging/macos/check-app.sh` checks it.
+
+`xermu --version` prints the version (`git describe`); `xermu --vulkan-info`
+lists the Vulkan library and devices it finds, and whether each can run the
+NV2A renderer.
 
 ## Running
 

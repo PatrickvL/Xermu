@@ -6,7 +6,8 @@
 // snapshot of the faulting thread's registers (HostRegs).  Thin front ends
 // translate the OS's view into that snapshot and back:
 //   Windows: a vectored exception handler (EXCEPTION_POINTERS / CONTEXT)
-//   Linux:   sigaction handlers for SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP
+//   POSIX:   sigaction handlers for SIGSEGV/SIGBUS/SIGFPE/SIGILL/SIGTRAP
+//            (Linux and macOS x86-64, including Rosetta 2)
 // ---------------------------------------------------------------------------
 
 #include <cstdint>

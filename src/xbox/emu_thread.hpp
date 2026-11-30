@@ -10,6 +10,7 @@
 
 #include "hle/bootstrap.hpp"
 #include <thread>
+#include "host_thread.hpp"
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
@@ -39,7 +40,7 @@ struct EmuThread {
             std::lock_guard<std::mutex> lock(post_mtx);
             posted.clear();
         }
-        worker = std::thread([this] { run(); });
+        worker = platform::HostThread([this] { run(); });
     }
 
     void stop() {
@@ -87,7 +88,7 @@ struct EmuThread {
     uint32_t halt_eax() const { return halt_eax_.load(std::memory_order_relaxed); }
 
 private:
-    std::thread             worker;
+    platform::HostThread    worker;   // 8 MB stack (macOS: 512 KB otherwise)
     std::mutex              mtx;
     std::condition_variable cv;
     std::atomic<bool>       stop_flag{false};

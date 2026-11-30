@@ -13,6 +13,7 @@
 //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
 //   xermu --headless ... <xbe>                   off-screen capture (capture.cpp)
 //   xermu --input-test <script> <xbe>            scripted input test (input_test.cpp)
+//   xermu --vulkan-info                          Vulkan library and devices, then quit
 // Frontend options:
 //   --config FILE            settings file (default: the platform config dir)
 //   --screenshot-ui PNG      write the window to PNG after N frames and quit
@@ -38,6 +39,7 @@
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/host_env.hpp"
+#include "gpu/vk_loader.hpp"
 #include "frontend/input_map.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
@@ -113,8 +115,8 @@ static void check_vk(VkResult r, const char* msg) {
 }
 
 static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
-    // Initialize volk (dynamically loads vulkan-1.dll)
-    if (volkInitialize() != VK_SUCCESS) {
+    // The Vulkan library (vulkan-1.dll, libvulkan.so.1, or MoltenVK on macOS).
+    if (!xvk::load_library()) {
         xlog::print(xlog::Level::error, "[vulkan] volkInitialize failed — no Vulkan driver?\n");
         return false;
     }
@@ -134,8 +136,10 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     VkInstanceCreateInfo inst_info = {};
     inst_info.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
     inst_info.pApplicationInfo = &app_info;
-    inst_info.enabledExtensionCount = sdl_ext_count;
-    inst_info.ppEnabledExtensionNames = sdl_exts;
+    const std::vector<const char*> inst_exts =
+        xvk::instance_extensions(sdl_exts, sdl_ext_count, inst_info.flags);
+    inst_info.enabledExtensionCount = uint32_t(inst_exts.size());
+    inst_info.ppEnabledExtensionNames = inst_exts.data();
 
     check_vk(vkCreateInstance(&inst_info, nullptr, &vk.instance), "vkCreateInstance");
     if (!vk.instance) return false;
@@ -521,6 +525,53 @@ static std::string screenshot_path(const std::string& pref_dir, const std::strin
 }
 
 // ---------------------------------------------------------------------------
+// xermu --vulkan-info: the Vulkan library and devices Xermu would use, and
+// whether each has what the NV2A renderer needs.  Exit status 0 once an
+// instance is created (with or without devices), 1 without one: release CI
+// runs it on the packaged app to check that the bundled MoltenVK loads.
+// ---------------------------------------------------------------------------
+static int vulkan_info() {
+    if (!xvk::load_library()) {
+        xlog::console("Vulkan: no Vulkan library found\n");
+        return 1;
+    }
+    xlog::console("Vulkan library: %s\n", xvk::bundled_library() ? xvk::bundled_library() : "system loader");
+    VkApplicationInfo app = {};
+    app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+    app.pApplicationName = "Xermu";
+    app.apiVersion = VK_API_VERSION_1_2;
+    VkInstanceCreateInfo ici = {};
+    ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+    ici.pApplicationInfo = &app;
+    const std::vector<const char*> exts = xvk::instance_extensions(nullptr, 0, ici.flags);
+    ici.enabledExtensionCount = uint32_t(exts.size());
+    ici.ppEnabledExtensionNames = exts.data();
+    VkInstance instance = VK_NULL_HANDLE;
+    const VkResult r = vkCreateInstance(&ici, nullptr, &instance);
+    if (r != VK_SUCCESS) {
+        xlog::console("Vulkan: vkCreateInstance failed (%d)\n", (int)r);
+        return 1;
+    }
+    volkLoadInstance(instance);
+    uint32_t n = 0;
+    vkEnumeratePhysicalDevices(instance, &n, nullptr);
+    std::vector<VkPhysicalDevice> devs(n);
+    vkEnumeratePhysicalDevices(instance, &n, devs.data());
+    xlog::console("Vulkan devices: %u\n", n);
+    for (VkPhysicalDevice d : devs) {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(d, &props);
+        xbox::Nv2aVkRenderer::DeviceSetup setup;
+        const bool ok = xbox::Nv2aVkRenderer::prepare_device(d, setup);
+        xlog::console("  %s (Vulkan %u.%u.%u): %s\n", props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+                      VK_API_VERSION_MINOR(props.apiVersion), VK_API_VERSION_PATCH(props.apiVersion),
+                      ok ? "supported" : "lacks what the NV2A renderer requires");
+    }
+    vkDestroyInstance(instance, nullptr);
+    return 0;
+}
+
+// ---------------------------------------------------------------------------
 // find_data_root — locate the project data/ directory (BIOS, kernels,
 // dashboard for the other boot modes).  Walks up from the executable's
 // directory until a "data" subfolder is found, then tries `extra` (the
@@ -568,6 +619,18 @@ static std::string find_data_root(const char* argv0, const std::vector<std::stri
         if (!candidate.empty() && std::filesystem::is_directory(candidate, ec) && is_valid_data_dir(candidate))
             return candidate;
     }
+#ifdef __APPLE__
+    // Xermu.app is read-only (signed, and possibly run from a translocated
+    // copy), and a Finder launch starts in /: the data folder is the
+    // per-user one, ~/Library/Application Support/Xermu/Xermu/data.
+    if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
+        std::string data = std::string(pref) + "data";
+        SDL_free(pref);
+        std::error_code ec;
+        std::filesystem::create_directories(data, ec);
+        return data;
+    }
+#endif
     return "data";
 }
 
@@ -1320,11 +1383,14 @@ int capture_main(int argc, char** argv);      // src/tools/capture.cpp
 int input_test_main(int argc, char** argv);   // src/frontend/input_test.cpp
 
 int main(int argc, char** argv) {
-    for (int i = 1; i < argc; ++i)
+    for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
             xlog::console("xermu %s\n", XERMU_VERSION);
             return 0;
         }
+        if (!strcmp(argv[i], "--vulkan-info"))
+            return vulkan_info();
+    }
     // Headless (no window): only on request — --headless, or any of the
     // capture options.  Same renderer and GPU pusher as the window.
     for (int i = 1; i < argc; ++i) {
@@ -1456,6 +1522,10 @@ int main(int argc, char** argv) {
         app.ui.settings_tab = cli_tab == "input" ? 1 : cli_tab == "hotkeys" ? 2 : cli_tab == "network" ? 3 : 0;
     }
 
+    // SDL loads the Vulkan library for the window's surface: the same one as
+    // the renderer (the bundled MoltenVK on macOS).
+    if (xvk::load_library() && xvk::bundled_library())
+        SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, xvk::bundled_library());
     SDL_WindowFlags window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
     if (frontend::start_fullscreen(cli_fullscreen, host_env)) window_flags |= SDL_WINDOW_FULLSCREEN;
     SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, window_flags);

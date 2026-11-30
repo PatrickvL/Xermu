@@ -1,14 +1,33 @@
 cmake_minimum_required(VERSION 3.21)
+
+# macOS: the JIT emits x86-64 code, so Xermu is an x86-64 program on every
+# Mac (Apple silicon runs it under Rosetta 2), also when built on an arm64
+# Mac.  macOS 12 is what the bundled MoltenVK needs.  Set before project();
+# a parent project's choice (Xermu as a subdirectory) is left alone.
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin" OR CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+    if(NOT DEFINED CMAKE_OSX_ARCHITECTURES)
+        set(CMAKE_OSX_ARCHITECTURES x86_64 CACHE STRING "macOS architectures (Xermu: x86_64 only)")
+    endif()
+    if(NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET 12.0 CACHE STRING "Minimum macOS version")
+    endif()
+endif()
+
 project(xermu CXX)
+
+if(APPLE AND NOT CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64" AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+    message(FATAL_ERROR "Xermu's JIT generates x86-64 code: build with -DCMAKE_OSX_ARCHITECTURES=x86_64 "
+                        "(on Apple silicon it runs under Rosetta 2)")
+endif()
 
 # Release packages: the C++ runtime linked in.  Windows: the MSVC runtime,
 # so that xermu.exe runs without the Visual C++ redistributable; Linux:
-# libstdc++ and libgcc, so that only glibc must be new enough.  Set before
-# any target.
+# libstdc++ and libgcc, so that only glibc must be new enough; macOS: no
+# change (libc++ is part of the system).  Set before any target.
 option(XERMU_STATIC_RUNTIME "Link the C++ runtime statically (release packages)" OFF)
 if(XERMU_STATIC_RUNTIME)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    if(NOT MSVC)
+    if(NOT MSVC AND NOT APPLE)
         add_link_options(-static-libstdc++ -static-libgcc)
     endif()
 endif()
@@ -518,6 +537,10 @@ if(XERMU_BUILD_FRONTEND)
 # only changes with the version.  XERMU_VERSION_OVERRIDE sets it (CI, or a
 # source tree without git).
 set(XERMU_VERSION_OVERRIDE "" CACHE STRING "Version string instead of git describe")
+# XERMU_PACKAGE_VERSION: the name the package carries (CI passes the tag);
+# also the macOS bundle version (its MAJOR.MINOR.PATCH: tags are SemVer,
+# vMAJOR.MINOR.PATCH[-pre-release]).
+set(XERMU_PACKAGE_VERSION "dev" CACHE STRING "Version in the package file name")
 set(XERMU_VERSION_HEADER ${CMAKE_CURRENT_BINARY_DIR}/generated/xermu_version.h)
 add_custom_target(xermu_version
     COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT=${XERMU_VERSION_HEADER}
@@ -543,6 +566,51 @@ else()
     target_compile_options(xermu PRIVATE -Wall -Wextra -O2)
     if(UNIX)
         target_link_libraries(xermu PRIVATE m ${CMAKE_DL_LIBS} pthread)
+    endif()
+endif()
+
+# macOS: Xermu.app.  Contents/MacOS/Xermu, Info.plist (packaging/macos), the
+# icon, and MoltenVK in Contents/Frameworks (with its licence in Resources),
+# which the frontend loads first (src/gpu/vk_loader.hpp): macOS has no
+# system Vulkan.  XERMU_MOLTENVK: a libMoltenVK.dylib with an x86-64 slice,
+# e.g. from packaging/macos/fetch-moltenvk.sh.  Without it the app needs a
+# Vulkan SDK installed.  packaging/macos/make-dmg.sh signs and packs it.
+if(APPLE)
+    set(XERMU_MOLTENVK "" CACHE FILEPATH "libMoltenVK.dylib to bundle in Xermu.app (x86_64 or universal)")
+    string(REGEX MATCH "^v?([0-9]+(\\.[0-9]+)?(\\.[0-9]+)?)" _bv "${XERMU_PACKAGE_VERSION}")
+    set(XERMU_BUNDLE_VERSION "${CMAKE_MATCH_1}")
+    if(NOT XERMU_BUNDLE_VERSION)
+        set(XERMU_BUNDLE_VERSION "0.0.0")
+    endif()
+    configure_file(packaging/macos/Info.plist.in ${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist @ONLY)
+    set(_icon ${CMAKE_CURRENT_SOURCE_DIR}/packaging/macos/xermu.icns)
+    target_sources(xermu PRIVATE ${_icon})
+    set_source_files_properties(${_icon} PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+    set_target_properties(xermu PROPERTIES
+        MACOSX_BUNDLE TRUE
+        OUTPUT_NAME Xermu
+        MACOSX_BUNDLE_INFO_PLIST ${CMAKE_CURRENT_BINARY_DIR}/generated/Info.plist)
+    if(XERMU_MOLTENVK)
+        execute_process(COMMAND lipo -archs ${XERMU_MOLTENVK} OUTPUT_VARIABLE _mvk_archs
+                        OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+        if(NOT _mvk_archs MATCHES "x86_64")
+            message(FATAL_ERROR "XERMU_MOLTENVK (${XERMU_MOLTENVK}) has no x86_64 slice (${_mvk_archs}); "
+                                "use packaging/macos/fetch-moltenvk.sh (Homebrew's is arm64 only on Apple silicon)")
+        endif()
+        get_filename_component(_mvk_dir ${XERMU_MOLTENVK} DIRECTORY)
+        set(_mvk_license ${_mvk_dir}/MoltenVK-LICENSE.txt)
+        add_custom_command(TARGET xermu POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_BUNDLE_CONTENT_DIR:xermu>/Frameworks
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XERMU_MOLTENVK}
+                    $<TARGET_BUNDLE_CONTENT_DIR:xermu>/Frameworks/libMoltenVK.dylib
+            COMMENT "Bundling MoltenVK")
+        if(EXISTS ${_mvk_license})
+            add_custom_command(TARGET xermu POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_mvk_license}
+                        $<TARGET_BUNDLE_CONTENT_DIR:xermu>/Resources/MoltenVK-LICENSE.txt)
+        endif()
+    else()
+        message(WARNING "XERMU_MOLTENVK not set: Xermu.app will need a Vulkan SDK (MoltenVK) installed")
     endif()
 endif()
 
@@ -1048,7 +1116,7 @@ endif() # XERMU_BUILD_TESTS
 if(XERMU_BUILD_FRONTEND)
     # Component "xermu": only these go into the package (dependencies such
     # as Zydis install their own files, which do not belong in it).
-    install(TARGETS xermu RUNTIME DESTINATION . COMPONENT xermu)
+    install(TARGETS xermu RUNTIME DESTINATION . BUNDLE DESTINATION . COMPONENT xermu)
     install(FILES README.md LICENSE DESTINATION . COMPONENT xermu)
     install(FILES packaging/data-README.txt DESTINATION data RENAME README.txt COMPONENT xermu)
 
@@ -1059,12 +1127,15 @@ if(XERMU_BUILD_FRONTEND)
     if(WIN32)
         set(CPACK_GENERATOR "ZIP")
         set(_platform "windows-x86_64")
+    elseif(APPLE)
+        # The release package is the disk image from packaging/macos/make-dmg.sh;
+        # this .tar.gz holds the same (unsigned) Xermu.app.
+        set(CPACK_GENERATOR "TGZ")
+        set(_platform "macos-x86_64")
     else()
         set(CPACK_GENERATOR "TGZ")
         set(_platform "linux-x86_64")
     endif()
-    # XERMU_PACKAGE_VERSION: the name the package carries (CI passes the tag).
-    set(XERMU_PACKAGE_VERSION "dev" CACHE STRING "Version in the package file name")
     set(CPACK_PACKAGE_FILE_NAME "xermu-${XERMU_PACKAGE_VERSION}-${_platform}")
     set(CPACK_ARCHIVE_COMPONENT_INSTALL ON)
     set(CPACK_COMPONENTS_ALL xermu)

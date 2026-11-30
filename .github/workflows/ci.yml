@@ -20,6 +20,17 @@ jobs:
             os: windows-2022
             generator: Visual Studio 17 2022
             config: Release
+          # The JIT emits x86-64 code: an Intel Mac runs the tests
+          # natively, Apple silicon runs the same x86-64 build under
+          # Rosetta 2 (CMake builds x86_64 on every Mac).
+          - name: macOS (Apple clang, Intel)
+            os: macos-15-intel
+            generator: Ninja
+            config: Release
+          - name: macOS (Apple silicon, Rosetta 2)
+            os: macos-15
+            generator: Ninja
+            config: Release
 
     steps:
       - uses: actions/checkout@v5
@@ -28,6 +39,14 @@ jobs:
         if: runner.os == 'Linux'
         # clang and lld build the guest kernel (oxkrnl/) for the xkernel_boot test.
         run: (sudo apt-get update || true) && sudo apt-get install -y ninja-build nasm clang lld llvm
+
+      - name: Install build tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja nasm
+          if [ "$(uname -m)" = arm64 ]; then
+            arch -x86_64 /usr/bin/true 2>/dev/null || sudo softwareupdate --install-rosetta --agree-to-license
+          fi
 
       - name: Install NASM (Windows)
         if: runner.os == 'Windows'
@@ -184,3 +203,8 @@ jobs:
           ASAN_OPTIONS: handle_segv=0:handle_sigbus=0:allow_user_segv_handler=1:detect_leaks=0
           UBSAN_OPTIONS: print_stacktrace=1
         run: ctest --output-on-failure --timeout 300 -LE known-failure
+
+  # Xermu.app in a disk image, started on an Intel and an Apple silicon Mac.
+  macos-package:
+    name: macOS package
+    uses: ./.github/workflows/macos-package.yml
