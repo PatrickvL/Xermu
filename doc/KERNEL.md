@@ -82,9 +82,8 @@ Xermu side (small, separate commits): `src/xbox/uart.hpp` (COM1),
 
   `XK_EXPORT` checks at compile time that the convention and argument size
   match the table.  At build time `gen_exports.cmake` scans the sources for
-  these marks (and nboxkrnl's `EXPORTNUM(n)` in ported files) and writes
-  the `.def` file.  It names each stdcall export by its exact decorated
-  symbol, `_Name@bytes`, so a definition that lost its `extern "C"` (and
+  these marks and writes the `.def` file.  It names each stdcall export
+  by its exact decorated symbol, `_Name@bytes`, so a definition that lost its `extern "C"` (and
   got C++-mangled) or has another argument size fails to link instead of
   being matched loosely by lld-link.  Every unmarked ordinal gets an
   assembly stub that logs `xboxkrnl: unimplemented <ord> <name> (called
@@ -250,13 +249,38 @@ POST codes instead).
   upstream commit, and is listed in `oxkrnl/NOTICE`.  Changes to it are
   made under its own licence (all are compatible with Xermu's GPL-3.0),
   which keeps fixes upstreamable to nboxkrnl.
-- **`src/nbox.hpp`** maps the names ported files use verbatim (nboxkrnl's
-  type and status aliases, macros, list helpers) onto the kernel's and
-  holds nothing else, so ported files stay diffable against upstream.  The
-  kernel's own definitions live in `ke.h`, `ex.h`, `rtl.h`, `nt.h`,
-  `kernel.h` and `include/xboxkrnl/`, which oxkrnl's own code includes
-  directly.  Ported code sits in files named by subsystem (as upstream
-  names them where possible), not in nbox-named files.
+- **Ported files are the kernel's own now.**  They include only oxkrnl's
+  headers (`kernel.h`, `ke.h`, `ex.h`, `rtl.h`, `nt.h`, `ob.h`, `io/`,
+  `include/xboxkrnl/`); there is no compatibility header.  They keep the
+  NT vocabulary nboxkrnl writes in (`PVOID`, `TRUE`, `NT_SUCCESS`,
+  `STATUS_*`, `InitializeListHead`, `KernelMode`, ...), which `kernel.h`
+  and `ke.h` define as the kernel's NT names, so most upstream lines still
+  apply unchanged.  Ported code sits in files named by subsystem (as
+  upstream names them where possible).  To check a later nboxkrnl commit
+  against oxkrnl, translate with this table:
+
+  | nboxkrnl | oxkrnl |
+  | --- | --- |
+  | `types.hpp`, `ke.hpp`, `ex.hpp`, `rtl.hpp`, `nt.hpp`, `ps.hpp` | `kernel.h` (types, `STATUS_*`), `ke.h`, `ex.h`, `rtl.h`, `nt.h` |
+  | `ob/ob.hpp`, `ob/obp.hpp` | `ob/ob.hpp`, `ob/obp.hpp`, via `ob.h` |
+  | `io/io.hpp`, `io/iop.hpp`, `nt/file.cpp`, `nt/objects.cpp` | `io/io.hpp`, `io/iop.hpp`, `io/file.cpp`, `ob/nt_objects.cpp` |
+  | `io/hdd/`, `io/raw/`, `io/cdrom/` | `io/hdd.*`, `io/raw.*`, `io/cdrom.*`, `io/xdvdfs.*` (real ATA/ATAPI below: `io/ata.*`, `io/atapi.*`) |
+  | `io/hdd/fatx.cpp` | `io/fatx.cpp` (oxkrnl's own FATX, only the timestamp helpers come from upstream) |
+  | `rtl/rtl.cpp` (time conversions), `ex/rwlock.cpp` | `rtl_time.cpp`, `ex_rwlock.cpp` |
+  | `EXPORTNUM(n) DLLEXPORT` on a declaration or definition | nothing on declarations; `XK_EXPORT(Name);` / `XK_EXPORT_DATA(Name);` after the definition |
+  | `ke/thunk.cpp` table | `include/xboxkrnl/exports.inc` + `cmake/gen_exports.cmake` |
+  | `RIP_API_MSG(m)`, `RIP_API_FMT(f, ...)`, `RIP_UNIMPLEMENTED()` | `xk_panic("RIP %s: m", __func__)`, `xk_panic("RIP %s: f", __func__, ...)`, `xk_panic("unimplemented: %s", __func__)` |
+  | `KeBugCheckLogEip(code)` | `xk_panic(...)` |
+  | `PRIORITY_BOOST_IO` | `IO_NO_INCREMENT` (`io/iop.hpp`) |
+  | `bit_scan_forward(&i, m)` | `i = __builtin_ctz(m)` |
+  | `INITIALIZE_GLOBAL_KEVENT(e, t, s)` | the initialiser written out (`ObpDefaultObject` in `ob/obp.hpp`) |
+  | `ETHREAD` / `KTHREAD`, `&Thread->Tcb` | `XkThread` (one structure; `PETHREAD` = `XkThread*`), `Thread` |
+  | `KeInitializeApc(..., PKKERNEL_ROUTINE, ...)` | routine arguments as `void*` |
+  | `LARGE_INTEGER::LowPart/HighPart` | `.u.LowPart`/`.u.HighPart` (`QuadPart` unchanged) |
+  | `InterlockedIncrement` (MSVC intrinsic) in rwlock | `__atomic_add_fetch` |
+  | MSVC `i64` literals, `__try`/`__except` | `ULL` literals; no compiler SEH (the guarded code runs unguarded) |
+  | host-hypercall I/O (`SubmitIoRequestToHost`) | real drivers: `io/ata.cpp`, `io/atapi.cpp`, FATX/XDVDFS parsing here |
+
 - **Sources taken so far:** nboxkrnl at 9c81dbf (the first ports), and
   the exports the PatrickvL fork's branch `xermu` (@ 34e7e7b) adds that
   oxkrnl lacked: XcRC4Key/XcRC4Crypt (which now decrypt the EEPROM's

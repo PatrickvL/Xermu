@@ -36,6 +36,14 @@ Cxbx-Reloaded.
 Ported code
 -----------
 
+The files below were ported from nboxkrnl and are now adapted to this
+kernel. They keep their SPDX and copyright headers and a "Ported from
+nboxkrnl @ <commit>" line. They use the kernel's own headers (ke.h, ex.h,
+rtl.h, nt.h, ob.h, io/, include/xboxkrnl/) and names; doc/KERNEL.md
+("Porting from nboxkrnl") maps nboxkrnl's names onto oxkrnl's for
+comparing them with upstream. nboxkrnl's EXPORTNUM(n) marks became
+XK_EXPORT(Name) after each definition, and its RIP macros became xk_panic.
+
 src/ex_rwlock.cpp  <- nboxkrnl src/ex/rwlock.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720, PatrickvL, Fisherman166; from Cxbx-Reloaded)
 src/ob/ob.hpp, src/ob/obp.hpp, src/ob/ob.cpp, src/ob/obp.cpp
@@ -44,10 +52,9 @@ src/ob/ob.hpp, src/ob/obp.hpp, src/ob/ob.cpp, src/ob/obp.cpp
 src/ob/nt_objects.cpp
                    <- nboxkrnl src/nt/objects.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720)
-    Changes: includes point at src/nbox.hpp (nboxkrnl's type and service
-    names mapped onto this kernel's) and src/ob.h; line endings; the
-    __try/__except around KeWaitForSingleObject in NtWaitForSingleObjectEx
-    is removed (no compiler SEH runtime here); ObpDeleteSymbolicLink, left
+    Changes: includes point at this kernel's headers (see above) and
+    src/ob.h; line endings; the __try/__except around KeWaitForSingleObject
+    in NtWaitForSingleObjectEx is removed (no compiler SEH runtime here); ObpDeleteSymbolicLink, left
     unimplemented there, releases the link's target object.
 
 src/io/io.hpp, src/io/iop.hpp, src/io/io.cpp, src/io/iop.cpp
@@ -55,7 +62,7 @@ src/io/io.hpp, src/io/iop.hpp, src/io/io.cpp, src/io/iop.cpp
                       GPL-2.0-or-later (ergo720)
 src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720)
-    Changes to the I/O manager: includes point at src/nbox.hpp and src/ob.h;
+    Changes to the I/O manager: includes point at this kernel's headers and src/ob.h;
     the host-hypercall drivers are replaced by real ones (IoInitSystem no
     longer re-reads the EEPROM, the kernel caches it at boot); KeInitializeApc
     takes this kernel's KTHREAD directly (no ETHREAD.Tcb) and void* routine
