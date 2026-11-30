@@ -593,11 +593,13 @@ sets.  The Xcalibur is detected, not programmed (no reference set-up but
 a register dump, which is not used).  The Conexant inserts widescreen
 signalling on SD outputs for the _16x9 Modes and AV_OPTION_WIDESCREEN
 (registers from its datasheet, Conexant 100381B; payload per ETS 300 294
-and IEC 61880).  A 576-line PAL-I Mode (six TV-mode index values, facts of
+and IEC 61880), and so does the Focus (the FS453/4 hardware reference's
+register map, with the bits of the FS450 datasheet at the same offsets;
+Cromwell's 4:3 data match that layout).  A 576-line PAL-I Mode (six TV-mode index values, facts of
 the interface) gets a 576-line frame buffer; otherwise the height follows
-the width.  Not yet: the NV2A's interlaced scan-out for 1080i (Xermu shows
-whole frames, so it would only change field timing), WSS on the Focus and
-Xcalibur.  Xermu's SMBus models the three encoders
+the width.  Not done: the NV2A's interlaced scan-out for 1080i (dropped: Xermu
+shows whole frames, so it would only change field timing) and WSS on the
+Xcalibur (no public datasheet).  Xermu's SMBus models the three encoders
 as register files, one present (`XboxOptions::video_encoder`).
 AvSendTVEncoderOption (`av_options.cpp`) is ported from nboxkrnl's
 `xermu` branch: the capability query (AV pack, factory standard and
@@ -610,10 +612,15 @@ The thirteen corpus titles boot from discs built of their extracted
 directories (`tools/mkxiso.py out.iso default.xbe=<xbe> <dir>=<path> ...`)
 with `test_xkernel_boot --dvd out.iso --expect-frames N --steps N`, traced
 with `XERMU_XKERNEL_TRACE=1` and compared with an HLE run of the same XBE
-(`test_runner`, `XERMU_HLE_TRACE`).  282 of the 378 exports are implemented;
-of the exports the corpus and the XDK samples import, only the data export
-IdexChannelObject is still a placeholder (64 zero bytes; nothing seen
-fails on it).  Status at 1.5 G guest instructions (about two guest
+(`test_runner`, `XERMU_HLE_TRACE`).  283 of the 378 exports are implemented,
+every one the corpus and the XDK samples import.  IdexChannelObject is the
+IDE channel object (`io/idex.cpp`, Cxbx-Reloaded's IDE_CHANNEL_OBJECT
+layout): every ATA and ATAPI command starts through its
+StartPacketRoutine and ends through its StartNextPacketRoutine, one at a
+time on the channel, so XAPI can hold the channel before a reboot as it
+does on a console (it swaps both routines and waits while CurrentIrp is
+set).  Hard disk commands had no lock before; two threads could
+interleave on the task file.  Status at 1.5 G guest instructions (about two guest
 seconds), the gaps each title found first, all fixed:
 
 | Title | Frames | Kernel gaps it found |
