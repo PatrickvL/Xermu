@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About the author — Xermu</title>
+<meta name="description" content="Who writes Xermu: eighteen years of original Xbox emulation work, from Dxbx in 2008 through Cxbx-Reloaded to today.">
+<!-- Private preview: remove this line when the site goes public. -->
+<meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="dark light">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script>
+  try { var t = localStorage.getItem("xermu-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top">
+  <div class="wrap top-in">
+    <a class="mark" href="index.html" aria-label="Xermu, home">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path class="mk-g" d="M3 4 L10.5 12 L3 20"/><path class="mk-h" d="M21 4 L13.5 12 L21 20"/></svg>
+      <span>Xermu</span>
+    </a>
+    <nav class="nav" aria-label="Sections">
+      <a href="index.html">Home</a>
+      <a href="#history">History</a>
+      <a href="#carried">What carried over</a>
+      <a href="#ai">AI assistance</a>
+      <a href="#verify">Sources</a>
+    </nav>
+    <div class="top-act">
+      <button class="icon-btn" id="theme" type="button" aria-label="Switch colour theme" title="Switch colour theme">
+        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg>
+      </button>
+      <a class="btn btn-ghost" href="https://github.com/PatrickvL">GitHub</a>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+
+<section class="wrap about-hero">
+  <p class="eyebrow">About the author</p>
+  <h1 class="h1-s">Eighteen years of Xbox emulation, <em>before the first line of Xermu.</em></h1>
+  <p class="lede wide">
+    Xermu is written by Patrick van Logchem, <b>PatrickvL</b> on GitHub. He has worked on
+    original Xbox emulators since 2008: first Dxbx, then Cxbx-Reloaded, where GitHub lists him
+    as the contributor with the most commits. Xermu is where the ideas that did not fit in
+    those codebases went.
+  </p>
+  <p class="lede wide">
+    This page exists for one reason. Xermu moves fast and is built with AI assistance, and a
+    reader is right to ask whether anyone involved knows what a correct Xbox looks like. The
+    history below is the answer, and every number in it can be checked.
+  </p>
+</section>
+
+<section class="wrap facts" aria-label="In numbers">
+  <div class="fact"><b>2008</b><span>first Xbox emulation commit, to Dxbx</span></div>
+  <div class="fact"><b>940</b><span>commits to Dxbx, over half of its history</span></div>
+  <div class="fact"><b>1,991</b><span>commits to Cxbx-Reloaded, the most of any contributor</span></div>
+  <div class="fact"><b>258</b><span>pull requests merged into Cxbx-Reloaded</span></div>
+</section>
+
+<!-- ───────────── History ───────────── -->
+<section class="wrap sec" id="history">
+  <p class="eyebrow">History</p>
+  <h2>Three emulators, one console.</h2>
+
+  <ol class="tl">
+    <li>
+      <div class="when">2008 – 2012</div>
+      <div class="what">
+        <h3>Dxbx <span class="role">co-developer</span></h3>
+        <p>Dxbx began in March 2008 as shadow_tj's Delphi port of Cxbx, the first Xbox
+           emulator to run commercial games. Patrick joined that May and wrote more than half
+           of its 1,669 commits. It stopped being a translation fairly quickly.</p>
+        <ul class="pts">
+          <li><b>Symbol detection.</b> A rewritten engine for finding the XDK library
+              functions linked into each game, faster and more accurate than the pattern
+              tables it replaced.</li>
+          <li><b>Pixel shaders.</b> A converter from NV2A register combiners to Direct3D
+              pixel shaders, with the places where the two disagree written down.</li>
+          <li><b>Vertex shaders and declarations.</b> Conversion of Xbox vertex programs and
+              their stream declarations to the host's.</li>
+          <li><b>Push buffer.</b> Decoding of the GPU command stream against a model of the
+              NV2A's registers, and a first OpenGL back end for it.</li>
+          <li><b>Kernel.</b> Hundreds of commits on the kernel API surface, the file system
+              and threading.</li>
+          <li><b>XBE Explorer</b>, a viewer for Xbox executables.</li>
+        </ul>
+        <p class="note">Releases 0.3 to 0.5 came out in 2010, the year with over 1,000 commits.</p>
+        <p class="note">The work was reported as it happened on the NGEmu forums, where Dxbx had its own board:
+           <a href="https://www.ngemu.com/threads/dxbx-0-4-released.139365/">the 0.4 release</a>,
+           <a href="https://www.ngemu.com/threads/dxbx-symbol-detection.139472/">symbol detection</a>,
+           <a href="https://www.ngemu.com/threads/theres-something-cooking.140789/">push-buffer emulation</a>,
+           <a href="https://www.ngemu.com/threads/opengl-port-help-needed.141595/">the OpenGL port</a>.</p>
+      </div>
+    </li>
+
+    <li>
+      <div class="when">2016 – 2022</div>
+      <div class="what">
+        <h3>Cxbx-Reloaded <span class="role">core developer</span></h3>
+        <p>Patrick's first pull request arrived in October 2016, in the project's first
+           months, and brought much of Dxbx with it. Over 1,370 of his commits are on the
+           main branch. The work touched nearly every part of the emulator.</p>
+        <ul class="pts">
+          <li><b>Kernel.</b> The largest share by far: Ke, Nt, Rtl, Ob, Xc and Hal functions,
+              wait blocks, interrupts, the EEPROM and SMBus, and fixes found by the kernel
+              test suite.</li>
+          <li><b>HLE detection.</b> Refactoring and documenting the function-pattern
+              database, and deriving cross-references from it.</li>
+          <li><b>x86 emulation.</b> Decoding and emulating the instructions that touch
+              hardware registers, from a vectored exception handler.</li>
+          <li><b>NV2A, low level.</b> Registering the GPU as a device, splitting it into
+              its engines, and porting XQEMU's PGRAPH work.</li>
+          <li><b>Direct3D 8 to 9.</b> Much of the port of the renderer in 2018, with the
+              texture format conversions and vertex buffer handling it needed.</li>
+          <li><b>HLSL shaders.</b> Xbox vertex programs moved to HLSL in 2019, pixel shaders
+              in 2020 and 2021, including the texture-stage extensions only the Xbox has.</li>
+          <li><b>Memory layout.</b> The loader that gives the emulator near-absolute control
+              over the address ranges a title expects.</li>
+        </ul>
+      </div>
+    </li>
+
+    <li>
+      <div class="when">2019 – 2026</div>
+      <div class="what">
+        <h3>Interpreter shaders and Direct3D 11 <span class="role">in his Cxbx-Reloaded fork</span></h3>
+        <p>In 2019 Patrick started writing the NV2A's register combiners as an
+           <em>interpreter</em> in HLSL: one shader that reads the combiner state as data and
+           does what the hardware would, with no shader generated or compiled per material.
+           A vertex-program interpreter followed. In spring 2026 he ported the renderer from
+           Direct3D 9 to Direct3D 11 around them, in some 1,400 commits.</p>
+        <p>Those interpreters are the direct ancestors of Xermu's übershaders. The HLSL is
+           kept in Xermu's repository as reference.</p>
+      </div>
+    </li>
+
+    <li>
+      <div class="when">2026</div>
+      <div class="what">
+        <h3>Xermu <span class="role">author</span></h3>
+        <p>Started in April 2026. Alongside it: tests for the full kernel API in the Xbox
+           kernel test suite, kernel header corrections proposed to nxdk, and fixes sent to
+           ergo720's nboxkrnl that came out of writing Xermu's own open kernel.</p>
+      </div>
+    </li>
+  </ol>
+</section>
+
+<!-- ───────────── Carried over ───────────── -->
+<section class="wrap sec" id="carried">
+  <p class="eyebrow">What carried over</p>
+  <h2>Each part of Xermu answers something learned the slow way.</h2>
+  <ul class="grid3">
+    <li><h3>Shaders as interpreters</h3>
+        <p>Converting combiners to host shaders, in Dxbx and again in Cxbx-Reloaded, meant
+           chasing every corner where the host's model differs. Interpreting the state does
+           not have those corners.</p></li>
+    <li><h3>The GPU reads the push buffer</h3>
+        <p>Three push-buffer decoders on the CPU, across two emulators, each ending in a
+           translation to draw calls. Xermu's is a compute shader.</p></li>
+    <li><h3>A real CPU core</h3>
+        <p>Cxbx-style emulators run game code directly and patch what they can find.
+           Years of symbol detection show where that ends. Xermu keeps the near-native speed
+           and emulates the machine underneath.</p></li>
+    <li><h3>Kernels, plural</h3>
+        <p>Having implemented the kernel API twice at high level, the third time includes a
+           guest-side kernel that drives real hardware registers.</p></li>
+    <li><h3>Hardware is the reference</h3>
+        <p>The habit of writing down each known difference from the NV2A dates from the
+           Dxbx pixel shader code. Xermu turns those notes into tests.</p></li>
+    <li><h3>Working in the open</h3>
+        <p>Fixes go back to the projects they came from: Cxbx-Reloaded, the symbol database,
+           nboxkrnl, nxdk.</p></li>
+  </ul>
+</section>
+
+<!-- ───────────── AI ───────────── -->
+<section class="wrap sec" id="ai">
+  <p class="eyebrow">AI assistance</p>
+  <h2>Yes, and here is how.</h2>
+  <div class="prose">
+    <p>Much of Xermu's code is typed by an AI coding assistant. That is why a project of this
+       scope has 700 commits in seven months from one person.</p>
+    <p>What the assistant does not supply is the judgement of what the Xbox does. The
+       architecture, the choice of what to build and in which order, and the decision whether
+       an output is right come from the history on this page, and from the tests: golden
+       images captured on real consoles, differential fuzzing against the host CPU,
+       determinism checks, and titles compared between kernels.</p>
+    <p>Where Xermu claims accuracy, the claim rests on those tests, not on who or what wrote
+       the code.</p>
+  </div>
+</section>
+
+<!-- ───────────── Verify ───────────── -->
+<section class="wrap sec" id="verify">
+  <p class="eyebrow">Sources</p>
+  <h2>Check it yourself.</h2>
+  <div class="status">
+    <p>The figures were counted from the public repositories on 30 November 2026. Commit
+       counts for Cxbx-Reloaded are GitHub's contributor totals; the main-branch figure
+       excludes merges.</p>
+    <ul class="docs">
+      <li><a href="https://github.com/PatrickvL/Dxbx"><b>Dxbx</b><i>2008 – 2012</i></a></li>
+      <li><a href="https://www.ngemu.com/forums/dxbx.122/"><b>Dxbx board on NGEmu</b><i>2008 – 2011</i></a></li>
+      <li><a href="https://github.com/Cxbx-Reloaded/Cxbx-Reloaded-legacy/graphs/contributors"><b>Cxbx-Reloaded contributors</b><i>2016 – 2026</i></a></li>
+      <li><a href="https://github.com/Cxbx-Reloaded/Cxbx-Reloaded-legacy/pulls?q=is%3Apr+author%3APatrickvL"><b>Pull requests to Cxbx-Reloaded</b><i>267</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Cxbx-Reloaded/tree/dx11"><b>Direct3D 11 and interpreter shaders</b><i>dx11 branch</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/commits/main"><b>Xermu</b><i>2026</i></a></li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="foot">
+  <div class="wrap foot-in">
+    <p><b>Xermu</b> is free software under the GNU General Public License v3.0 or later.</p>
+    <p>Dxbx and Cxbx-Reloaded are the work of many people; this page describes one
+       contributor's part in them.</p>
+    <p><a href="index.html">Home</a> ·
+       <a href="https://github.com/PatrickvL/Xermu">Source</a> ·
+       <a href="https://github.com/PatrickvL/Xermu/blob/main/LICENSE">Licence</a></p>
+  </div>
+</footer>
+
+<script src="site.js" defer></script>
+</body>
+</html>
