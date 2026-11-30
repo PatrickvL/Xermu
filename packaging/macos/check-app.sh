@@ -48,6 +48,13 @@ diagnose() {
     echo "--- exit status $1"
     echo "--- MoltenVK debug log"
     MVK_CONFIG_LOG_LEVEL=4 MVK_CONFIG_DEBUG=1 "$exe" --vulkan-info || echo "(exit $?)"
+    echo "--- backtrace (lldb)"
+    lldb --batch -o run -k "thread backtrace all" -k quit -- "$exe" --vulkan-info 2>&1 | tail -n 120 || true
+    # ReportCrash writes the report a little after the process ends.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        ls "$HOME"/Library/Logs/DiagnosticReports/Xermu* >/dev/null 2>&1 && break
+        sleep 1
+    done
     for r in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/Xermu* 2>/dev/null | head -n 1); do
         echo "--- crash report $r"
         head -c 20000 "$r"
