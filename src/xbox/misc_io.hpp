@@ -2,7 +2,8 @@
 // Miscellaneous I/O ports — System Port B (0x61), debug console (0xE9),
 // and manufacturing test port (0x80).
 #include <cstdint>
-#include <cstdio>
+#include <string>
+#include "cpu/log.hpp"
 
 namespace xbox {
 
@@ -43,9 +44,16 @@ inline uint32_t debug_console_read(uint16_t, unsigned, void*) {
     return 0xE9;  // Magic signature: port 0xE9 is present
 }
 
+// What the guest writes goes to the log (xlog info), a line at a time.
 inline void debug_console_write(uint16_t, uint32_t val, unsigned, void*) {
-    putchar(val & 0xFF);
-    fflush(stdout);
+    static thread_local std::string line;
+    const char c = char(val & 0xFF);
+    if (c == '\n') {
+        xlog::print(xlog::Level::info, "[e9] %s\n", line.c_str());
+        line.clear();
+    } else if (c != '\r' && line.size() < 4096) {
+        line += c;
+    }
 }
 
 // =========================== POST Code (0x80) ==============================

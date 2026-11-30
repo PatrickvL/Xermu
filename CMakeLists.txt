@@ -394,6 +394,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_hle_fs src/tests/test_hle_fs.cpp)
 target_include_directories(test_hle_fs PRIVATE src src/cpu)
+target_link_libraries(test_hle_fs PRIVATE xermu_cpu)  # xlog
 xermu_warnings(test_hle_fs)
 
 add_executable(test_hle_kernel_image src/tests/test_hle_kernel_image.cpp)
@@ -694,6 +695,11 @@ xermu_warnings(test_xlog)
 add_test(NAME hle_guest_access
          COMMAND ${CMAKE_COMMAND} -DHLE_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src/xbox/hle
                  -P ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/check_hle_guest_access.cmake)
+# Diagnostics go through xlog: no raw printf / std::cout outside src/tests
+# and src/tools.
+add_test(NAME no_raw_prints
+         COMMAND ${CMAKE_COMMAND} -DSRC_DIR=${CMAKE_CURRENT_SOURCE_DIR}/src
+                 -P ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/check_no_raw_prints.cmake)
 
 add_executable(test_identity_remap src/tests/test_identity_remap.cpp)
 xermu_warnings(test_identity_remap)

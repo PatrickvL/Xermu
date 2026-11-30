@@ -101,14 +101,14 @@ struct VulkanContext {
 
 static void check_vk(VkResult r, const char* msg) {
     if (r != VK_SUCCESS) {
-        fprintf(stderr, "[vulkan] %s failed: %d\n", msg, (int)r);
+        xlog::print(xlog::Level::error, "[vulkan] %s failed: %d\n", msg, (int)r);
     }
 }
 
 static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     // Initialize volk (dynamically loads vulkan-1.dll)
     if (volkInitialize() != VK_SUCCESS) {
-        fprintf(stderr, "[vulkan] volkInitialize failed — no Vulkan driver?\n");
+        xlog::print(xlog::Level::error, "[vulkan] volkInitialize failed — no Vulkan driver?\n");
         return false;
     }
 
@@ -136,14 +136,14 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
 
     // Surface
     if (!SDL_Vulkan_CreateSurface(window, vk.instance, nullptr, &vk.surface)) {
-        fprintf(stderr, "[vulkan] SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
+        xlog::print(xlog::Level::error, "[vulkan] SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
         return false;
     }
 
     // Physical device — pick first discrete GPU, or first available
     uint32_t gpu_count = 0;
     vkEnumeratePhysicalDevices(vk.instance, &gpu_count, nullptr);
-    if (gpu_count == 0) { fprintf(stderr, "[vulkan] No GPUs found\n"); return false; }
+    if (gpu_count == 0) { xlog::print(xlog::Level::error, "[vulkan] No GPUs found\n"); return false; }
 
     std::vector<VkPhysicalDevice> gpus(gpu_count);
     vkEnumeratePhysicalDevices(vk.instance, &gpu_count, gpus.data());
@@ -173,7 +173,7 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
         }
     }
     if (vk.queue_family == UINT32_MAX) {
-        fprintf(stderr, "[vulkan] No suitable queue family\n");
+        xlog::print(xlog::Level::error, "[vulkan] No suitable queue family\n");
         return false;
     }
 
@@ -1189,7 +1189,7 @@ int input_test_main(int argc, char** argv);   // src/frontend/input_test.cpp
 int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i)
         if (!strcmp(argv[i], "--version") || !strcmp(argv[i], "-V")) {
-            printf("xermu %s\n", XERMU_VERSION);
+            xlog::console("xermu %s\n", XERMU_VERSION);
             return 0;
         }
     // Headless (no window): only on request — --headless, or any of the
@@ -1256,7 +1256,7 @@ int main(int argc, char** argv) {
 
     // Init SDL
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
-        fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+        xlog::print(xlog::Level::error, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
 
@@ -1293,7 +1293,7 @@ int main(int argc, char** argv) {
 
     SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE);
     if (!window) {
-        fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        xlog::print(xlog::Level::error, "SDL_CreateWindow failed: %s\n", SDL_GetError());
         SDL_Quit();
         return 1;
     }
@@ -1302,14 +1302,14 @@ int main(int argc, char** argv) {
     // Init Vulkan
     VulkanContext vk;
     if (!init_vulkan(vk, window) || !create_render_pass(vk) || !create_frame_resources(vk)) {
-        fprintf(stderr, "Vulkan init failed\n");
+        xlog::print(xlog::Level::error, "Vulkan init failed\n");
         cleanup_vulkan(vk);
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
     if (!create_swapchain(vk, window)) {
-        fprintf(stderr, "Swapchain creation failed\n");
+        xlog::print(xlog::Level::error, "Swapchain creation failed\n");
         cleanup_vulkan(vk);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -1351,10 +1351,10 @@ int main(int argc, char** argv) {
     // NV2A renderer (render scale applies from here on).
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
     if (!vk.caps.supported) {
-        fprintf(stderr, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
+        xlog::print(xlog::Level::error, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
     } else if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,
                                        vk.render_pass, vk.caps)) {
-        fprintf(stderr, "[nv2a_vk] Renderer init failed (non-fatal)\n");
+        xlog::print(xlog::Level::warning, "[nv2a_vk] Renderer init failed (non-fatal)\n");
     }
 
     // Command-line boot.
@@ -1713,7 +1713,7 @@ int main(int argc, char** argv) {
         ++frame_number;
         const bool take_shot = !shot.path.empty() && frame_number >= shot.frames && !shot.recorded;
         if (take_shot && !(vk.swapchain_readable && record_screenshot(vk, shot, cmd, img_idx))) {
-            fprintf(stderr, "[ui] screenshot not possible on this swapchain\n");
+            xlog::print(xlog::Level::error, "[ui] screenshot not possible on this swapchain\n");
             quit = true;
         }
         if (user_shot_now) {
@@ -1751,9 +1751,9 @@ int main(int argc, char** argv) {
 
         if (shot.recorded && shot.buffer) {
             const bool ok = write_screenshot(vk, shot);
-            printf("[ui] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED", shot.path.c_str(),
-                   vk.swapchain_extent.width, vk.swapchain_extent.height);
-            fflush(stdout);
+            // --screenshot-ui: the result is the output asked for.
+            xlog::console("[ui] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED", shot.path.c_str(),
+                          vk.swapchain_extent.width, vk.swapchain_extent.height);
             quit = true;
         }
         if (user_shot.recorded && user_shot.buffer) {

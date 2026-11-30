@@ -300,7 +300,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         xlog::print(xlog::Level::error, "[fault]   R12=%p R13=%p R14=0x%llX - aborting\n",
                 (void*)(uintptr_t)regs.gpr[12], (void*)(uintptr_t)regs.gpr[13],
                 (unsigned long long)regs.gpr[14]);
-        fflush(stderr);
+        xlog::flush();
         return Result::fatal;
     }
 
@@ -374,7 +374,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
                     gctx->gp[6], gctx->gp[7], gctx->cr3);
             xlog::print(xlog::Level::error, "[fault]   R14D(EA)=0x%08X\n", (uint32_t)regs.gpr[14]);
         }
-        fflush(stderr);
+        xlog::flush();
         return Result::not_handled;
     }
 

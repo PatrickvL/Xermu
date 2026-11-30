@@ -24,6 +24,7 @@
 // STATUS_DISK_FULL — and their host files are left as they are.
 // ---------------------------------------------------------------------------
 #include "xbox/hle/title_updates.hpp"
+#include "cpu/log.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -463,8 +464,7 @@ public:
         clearerr(f);
         static std::atomic<bool> logged{false};
         if (logged.exchange(true)) return;
-        // (stderr: this header stays free of the core's logging.)
-        std::fprintf(stderr,
+        xlog::print(xlog::Level::error,
                     "[hle] file read into guest memory at %p failed after %zu of %zu bytes: %s "
                     "(a code page without prepare_host_write?)\n", buf, got, want, std::strerror(err));
     }
@@ -720,8 +720,9 @@ private:
     void note_title_update_block(const std::string& name, uint32_t disposition) {
         const uint32_t n = title_update_blocks_.fetch_add(1, std::memory_order_relaxed);
         if (n < 8)
-            fprintf(stderr, "[hle-fs] title update blocked: %s %s (XERMU_TITLE_UPDATES=allow lets it through)\n",
-                    disposition == 1 || disposition == 4 ? "hid" : "refused to create", name.c_str());
+            xlog::print(xlog::Level::warning,
+                        "[hle-fs] title update blocked: %s %s (XERMU_TITLE_UPDATES=allow lets it through)\n",
+                        disposition == 1 || disposition == 4 ? "hid" : "refused to create", name.c_str());
     }
 
     uint32_t add_handle(Handle&& h) {

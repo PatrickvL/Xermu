@@ -11,6 +11,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <string>
+#include "cpu/log.hpp"
 
 namespace xbox {
 
@@ -50,40 +52,45 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     // =2 also dumps the main Kelvin state after each render.
     static const int trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9' ? *e - '0' : 0; }();
     if (trace) {
-        fprintf(stderr, "[gpu-pusher] get=0x%08X put=0x%08X base=0x%08X:", p.dma_get, p.dma_put, p.dma_base);
+        // The line is built first and logged once.
+        char word[64];
+        snprintf(word, sizeof word, "[gpu-pusher] get=0x%08X put=0x%08X base=0x%08X:", p.dma_get, p.dma_put,
+                 p.dma_base);
+        std::string line = word;
         // =3 dumps up to 256 dwords, =4 up to 4096.
         uint32_t n = trace >= 3 ? std::min<uint32_t>((p.dma_put - p.dma_get) / 4, trace >= 4 ? 4096 : 256) : 8;
         for (uint32_t i = 0; i < n && nv.pramin_ram; ++i) {
             uint32_t v;
             memcpy(&v, nv.pramin_ram + ((p.dma_base + p.dma_get + i * 4) & (r.ram_bytes - 1)), 4);
-            fprintf(stderr, " %08X", v);
+            snprintf(word, sizeof word, " %08X", v);
+            line += word;
         }
-        fprintf(stderr, "\n");
+        xlog::print(xlog::Level::trace, "%s\n", line.c_str());
     }
     r.render(p);
     if (trace) {
         auto* c = r.ctl();
-        fprintf(stderr, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
-                p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error);
+        xlog::print(xlog::Level::trace, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
+                    p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error);
         if (trace >= 2) {
             const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
             auto f = [&](uint32_t m) { float v; memcpy(&v, &pg[m / 4], 4); return v; };
-            fprintf(stderr, "[gpu-pusher]   surf fmt=%08X pitch=%08X color=%08X zeta=%08X clip=%08X/%08X"
-                            " clear=%08X zclear=%08X\n",
-                    pg[0x208 / 4], pg[0x20C / 4], pg[0x210 / 4], pg[0x214 / 4], pg[0x200 / 4], pg[0x204 / 4],
-                    pg[0x1D90 / 4], pg[0x1D8C / 4]);
-            fprintf(stderr, "[gpu-pusher]   depth en=%u func=%X mask=%u stencil en=%u blend en=%u %X/%X eq=%X"
-                            " alphatest en=%u func=%X ref=%u cull en=%u face=%X front=%X light=%u spec=%u"
-                            " fog en=%u xform=%X shaderstages=%08X vp scale %g %g %g off %g %g %g zclip %g..%g\n",
-                    pg[0x30C / 4], pg[0x354 / 4], pg[0x35C / 4], pg[0x32C / 4], pg[0x304 / 4], pg[0x344 / 4],
-                    pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
-                    pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
-                    pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
+            xlog::print(xlog::Level::trace, "[gpu-pusher]   surf fmt=%08X pitch=%08X color=%08X zeta=%08X clip=%08X/%08X"
+                                            " clear=%08X zclear=%08X\n",
+                        pg[0x208 / 4], pg[0x20C / 4], pg[0x210 / 4], pg[0x214 / 4], pg[0x200 / 4], pg[0x204 / 4],
+                        pg[0x1D90 / 4], pg[0x1D8C / 4]);
+            xlog::print(xlog::Level::trace, "[gpu-pusher]   depth en=%u func=%X mask=%u stencil en=%u blend en=%u %X/%X eq=%X"
+                                            " alphatest en=%u func=%X ref=%u cull en=%u face=%X front=%X light=%u spec=%u"
+                                            " fog en=%u xform=%X shaderstages=%08X vp scale %g %g %g off %g %g %g zclip %g..%g\n",
+                        pg[0x30C / 4], pg[0x354 / 4], pg[0x35C / 4], pg[0x32C / 4], pg[0x304 / 4], pg[0x344 / 4],
+                        pg[0x348 / 4], pg[0x350 / 4], pg[0x300 / 4], pg[0x33C / 4], pg[0x340 / 4], pg[0x308 / 4],
+                        pg[0x39C / 4], pg[0x3A0 / 4], pg[0x314 / 4], pg[0x3B8 / 4], pg[0x2A4 / 4], pg[0x1E94 / 4],
+                        pg[0x1E70 / 4], f(0xAF0), f(0xAF4), f(0xAF8), f(0xA20), f(0xA24), f(0xA28), f(0x394), f(0x398));
             // Texture stages: offset, format, CONTROL0, filter (methods 0x1B00 + 64 · t).
             for (uint32_t t = 0; t < 4; ++t)
-                fprintf(stderr, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
-                        pg[(0x1B00 + t * 64) / 4], pg[(0x1B04 + t * 64) / 4], pg[(0x1B0C + t * 64) / 4],
-                        pg[(0x1B14 + t * 64) / 4]);
+                xlog::print(xlog::Level::trace, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
+                            pg[(0x1B00 + t * 64) / 4], pg[(0x1B04 + t * 64) / 4], pg[(0x1B0C + t * 64) / 4],
+                            pg[(0x1B14 + t * 64) / 4]);
         }
         if (trace >= 4) {
             // =4 also dumps the vertex program (from its start slot to the
@@ -94,13 +101,13 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             uint32_t start = std::min<uint32_t>(pg[0x1EA0 / 4], 135);
             for (uint32_t s = start; s < 136; ++s) {
                 const uint32_t* w = prog + s * 4;
-                fprintf(stderr, "[gpu-pusher]   vp[%3u] %08X %08X %08X %08X\n", s, w[0], w[1], w[2], w[3]);
+                xlog::print(xlog::Level::trace, "[gpu-pusher]   vp[%3u] %08X %08X %08X %08X\n", s, w[0], w[1], w[2], w[3]);
                 if (w[3] & 1) break;
             }
             for (uint32_t c = 0; c < 192; ++c) {
                 const float* v = cst + c * 4;
                 if (v[0] != 0 || v[1] != 0 || v[2] != 0 || v[3] != 0)
-                    fprintf(stderr, "[gpu-pusher]   c[%4d] %g %g %g %g\n", int(c) - 96, v[0], v[1], v[2], v[3]);
+                    xlog::print(xlog::Level::trace, "[gpu-pusher]   c[%4d] %g %g %g %g\n", int(c) - 96, v[0], v[1], v[2], v[3]);
             }
         }
     }

@@ -4,12 +4,14 @@
 // kernel or BIOS uses it for debug output; a retail console without one
 // reads 0xFF from these ports.
 //
-// Transmit only: what the guest writes to THR goes to `sink` (stdout when
-// unset), and the transmitter is always empty.  Nothing is ever received.
+// Transmit only: what the guest writes to THR goes to `sink` (when unset,
+// to the log, xlog info, a line at a time), and the transmitter is always
+// empty.  Nothing is ever received.
 // The divisor latch, line/modem control and scratch registers read back
 // what was written, which is how software detects the chip.
 #include <cstdint>
-#include <cstdio>
+#include <string>
+#include "cpu/log.hpp"
 
 namespace xbox {
 
@@ -25,6 +27,7 @@ struct UartState {
     uint8_t dll = 0x0C, dlm = 0;   // 9600 baud after reset
     void (*sink)(char c, void* user) = nullptr;
     void* sink_user = nullptr;
+    std::string line;              // unsent output without a sink
 
     uint8_t read(uint8_t reg) const {
         switch (reg) {
@@ -44,7 +47,8 @@ struct UartState {
         case THR:
             if (lcr & LCR_DLAB) dll = v;
             else if (sink) sink((char)v, sink_user);
-            else if (v != '\r') { putchar(v); fflush(stdout); }
+            else if (v == '\n') { xlog::print(xlog::Level::info, "[uart] %s\n", line.c_str()); line.clear(); }
+            else if (v != '\r' && line.size() < 4096) line += char(v);
             break;
         case IER: if (lcr & LCR_DLAB) dlm = v; else ier = v & 0x0F; break;
         case IIR_FCR: fcr = v; break;

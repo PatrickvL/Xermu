@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include "cpu/log.hpp"
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -18,7 +19,7 @@ namespace {
 
 void vk_check(VkResult r, const char* msg) {
     if (r != VK_SUCCESS)
-        fprintf(stderr, "[nv2a_vk] %s failed: %d\n", msg, (int)r);
+        xlog::print(xlog::Level::error, "[nv2a_vk] %s failed: %d\n", msg, (int)r);
 }
 
 VkShaderModule create_shader(VkDevice dev, const uint32_t* code, size_t words) {
@@ -93,9 +94,9 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.extension_count = 0;
     if (props.apiVersion < VK_API_VERSION_1_2) {
         // (The shaders are SPIR-V 1.5, the feature query is Vulkan 1.2's.)
-        fprintf(stderr, "[nv2a_vk] %s: Vulkan %u.%u; the NV2A renderer needs Vulkan 1.2\n",
-                props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
-                VK_API_VERSION_MINOR(props.apiVersion));
+        xlog::print(xlog::Level::warning, "[nv2a_vk] %s: Vulkan %u.%u; the NV2A renderer needs Vulkan 1.2\n",
+                    props.deviceName, VK_API_VERSION_MAJOR(props.apiVersion),
+                    VK_API_VERSION_MINOR(props.apiVersion));
         setup.features = {};
         setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         return false;
@@ -127,8 +128,8 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     // occlusion count an atomic) in the fragment shader.
     bool ok = f2.features.fragmentStoresAndAtomics;
     if (!ok)
-        fprintf(stderr, "[nv2a_vk] %s lacks fragmentStoresAndAtomics, which the NV2A renderer "
-                        "requires\n", props.deviceName);
+        xlog::print(xlog::Level::warning, "[nv2a_vk] %s lacks fragmentStoresAndAtomics, which the NV2A renderer "
+                                          "requires\n", props.deviceName);
 
     const bool enough_draws = props.limits.maxDrawIndirectCount >= GpuBufferLayout::MAX_DRAWS;
     Capabilities& c = setup.caps;
@@ -157,18 +158,18 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.features.features.multiDrawIndirect = c.multi_draw_indirect;
     setup.features.features.depthClamp = c.depth_clamp;
 
-    fprintf(stderr, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
-            VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
-            VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
-    fprintf(stderr, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s\n",
-            c.interlock ? "in an ordered pixel interlock"
-                        : "under a per-pixel spinlock (portable shader)",
-            !c.interlock ? "one call per slot with a barrier after each, unused slots culled"
-            : c.draw_indirect_count ? "by indirect count"
-            : c.multi_draw_indirect ? "fixed max count, unused slots culled"
-                                    : "one call per slot, unused slots culled",
-            c.host_memory ? "import when possible" : "mirrored (copy mode)",
-            c.depth_clamp ? "culled / clamped per pixel" : "clipped by Vulkan");
+    xlog::print(xlog::Level::info, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
+                VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+                VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
+    xlog::print(xlog::Level::info, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s; depth range %s\n",
+                c.interlock ? "in an ordered pixel interlock"
+                            : "under a per-pixel spinlock (portable shader)",
+                !c.interlock ? "one call per slot with a barrier after each, unused slots culled"
+                : c.draw_indirect_count ? "by indirect count"
+                : c.multi_draw_indirect ? "fixed max count, unused slots culled"
+                                        : "one call per slot, unused slots culled",
+                c.host_memory ? "import when possible" : "mirrored (copy mode)",
+                c.depth_clamp ? "culled / clamped per pixel" : "clipped by Vulkan");
     // Profiling only: draw-pass vertex / primitive / fragment counts.
     bool stats = Nv2aVkProfiler::requested() && f2.features.pipelineStatisticsQuery;
     setup.features.features.pipelineStatisticsQuery = stats;
@@ -238,8 +239,8 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
     if (ram_size > props.limits.maxStorageBufferRange) {
-        fprintf(stderr, "[nv2a_vk] guest RAM (%u MB) exceeds the device's maxStorageBufferRange "
-                        "(%u MB)\n", size >> 20, props.limits.maxStorageBufferRange >> 20);
+        xlog::print(xlog::Level::error, "[nv2a_vk] guest RAM (%u MB) exceeds the device's maxStorageBufferRange "
+                                        "(%u MB)\n", size >> 20, props.limits.maxStorageBufferRange >> 20);
         return false;
     }
 
@@ -344,8 +345,8 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     wr.pBufferInfo = &bi;
     vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
 
-    fprintf(stderr, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
-            ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
+    xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
+                ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
     return true;
 }
 
@@ -497,11 +498,11 @@ bool Nv2aVkRenderer::create_render_target() {
         drop(rt_lock, rt_lock_mem, rt_lock_view);
         if (size <= RT_SURFACE_SAMPLES) return false;
         size = std::max(size / 2, RT_SURFACE_SAMPLES);
-        fprintf(stderr, "[nv2a_vk] render target: retrying at %u x %u\n", size, size);
+        xlog::print(xlog::Level::warning, "[nv2a_vk] render target: retrying at %u x %u\n", size, size);
     }
     if (rt_width < RT_SURFACE_SAMPLES * std::max(render_scale, 1u))
-        fprintf(stderr, "[nv2a_vk] render target %u x %u: surfaces wider than %u samples are cut at scale %u\n",
-                rt_width, rt_height, rt_width / std::max(render_scale, 1u), render_scale);
+        xlog::print(xlog::Level::warning, "[nv2a_vk] render target %u x %u: surfaces wider than %u samples are cut at scale %u\n",
+                    rt_width, rt_height, rt_width / std::max(render_scale, 1u), render_scale);
 
     // A render pass without attachments (the images stay in GENERAL).
     VkSubpassDescription sub = {};
@@ -640,8 +641,8 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     auto t0 = std::chrono::steady_clock::now();
     auto lap = [&](const char* what) {
         auto t1 = std::chrono::steady_clock::now();
-        fprintf(stderr, "[nv2a_vk] %s pipeline: %.1f s\n", what,
-                std::chrono::duration<double>(t1 - t0).count());
+        xlog::print(xlog::Level::debug, "[nv2a_vk] %s pipeline: %.1f s\n", what,
+                    std::chrono::duration<double>(t1 - t0).count());
         t0 = t1;
     };
     pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size);
@@ -703,7 +704,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         parser_loop_budget = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 20000u : 0u;
         if (const char* e = getenv("XERMU_VK_LOOP_BUDGET")) parser_loop_budget = uint32_t(strtoul(e, nullptr, 0));
         if (parser_loop_budget)
-            fprintf(stderr, "[nv2a_vk] parser dispatches capped at %u loop iterations\n", parser_loop_budget);
+            xlog::print(xlog::Level::info, "[nv2a_vk] parser dispatches capped at %u loop iterations\n", parser_loop_budget);
     }
 
     if (!create_state_buffer()) return false;
@@ -1006,9 +1007,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
         profiler.end_submit();
         if (trace)
-            fprintf(stderr, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
-                    submit, c->dma_get, c->partial_method, c->partial_count, c->status,
-                    c->stat_draws, c->stat_methods, c->stat_batches);
+            xlog::print(xlog::Level::trace, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
+                        submit, c->dma_get, c->partial_method, c->partial_count, c->status,
+                        c->stat_draws, c->stat_methods, c->stat_batches);
     }
 
     auto t_wb = profiler.now();

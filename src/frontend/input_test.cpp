@@ -117,26 +117,26 @@ int input_test_main(int argc, char** argv) {
         else if (!a.empty() && a[0] != '-') xbe = a;
     }
     if (script_arg.empty() || xbe.empty()) {
-        fprintf(stderr, "usage: xermu --input-test default|<script> [--config FILE] [--step-size N] <xbe>\n");
+        xlog::print(xlog::Level::error, "usage: xermu --input-test default|<script> [--config FILE] [--step-size N] <xbe>\n");
         return 2;
     }
     std::string script = kDefaultScript;
     if (script_arg != "default") {
         std::ifstream f(script_arg, std::ios::binary);
-        if (!f) { fprintf(stderr, "[input-test] cannot read %s\n", script_arg.c_str()); return 2; }
+        if (!f) { xlog::print(xlog::Level::error, "[input-test] cannot read %s\n", script_arg.c_str()); return 2; }
         std::stringstream ss;
         ss << f.rdbuf();
         script = ss.str();
     }
     frontend::Settings settings;   // default bindings unless --config
     if (!config.empty() && !frontend::settings_load(config, settings))
-        fprintf(stderr, "[input-test] no settings at %s, using defaults\n", config.c_str());
+        xlog::print(xlog::Level::warning, "[input-test] no settings at %s, using defaults\n", config.c_str());
 
     xbox::XboxSystem sys;
     xbox::BootConfig cfg;
     cfg.xbe_path = xbe;
     if (!xbox::boot_hle(sys, cfg)) {
-        printf("[input-test] RESULT fail (boot failed)\n");
+        xlog::console("[input-test] RESULT fail (boot failed)\n");
         return 1;
     }
 
@@ -145,7 +145,7 @@ int input_test_main(int argc, char** argv) {
     xbox::XboxPadInput& pad = sys.hw->pads[0];
     const frontend::PortRoute route = frontend::route_port(settings.ports[0], 0, 0);
     if (!route.connected || !route.kbm) {
-        printf("[input-test] RESULT fail (port 1 is not routed to the keyboard: %s)\n", settings.ports[0].c_str());
+        xlog::console("[input-test] RESULT fail (port 1 is not routed to the keyboard: %s)\n", settings.ports[0].c_str());
         return 1;
     }
     constexpr float kDt = 1.0f / 60.0f;
@@ -173,7 +173,7 @@ int input_test_main(int argc, char** argv) {
         std::string cmd;
         if (!(ls >> cmd)) continue;
         auto fail = [&](const char* what) {
-            printf("[input-test] FAIL line %d (%s): %s\n", line_no, line.c_str(), what);
+            xlog::console("[input-test] FAIL line %d (%s): %s\n", line_no, line.c_str(), what);
             ++failures;
         };
         if (cmd == "run") {
@@ -217,7 +217,7 @@ int input_test_main(int argc, char** argv) {
                 snprintf(msg, sizeof msg, "%s = %ld, expected %ld", field.c_str(), got, want);
                 fail(msg);
             } else {
-                printf("[input-test] ok   %s = %ld\n", field.c_str(), got);
+                xlog::console("[input-test] ok   %s = %ld\n", field.c_str(), got);
             }
         } else if (cmd == "wait-guest") {
             uint32_t max_steps = 0;
@@ -242,8 +242,8 @@ int input_test_main(int argc, char** argv) {
             if (count >= min_count) {
                 std::string where;
                 count_in_ram(sys.exec->phys, sys.exec->ram_size, img, sizeof img, &where);
-                printf("[input-test] ok   guest has the pad state %d times after %u steps (step %u): %s at %s\n",
-                       count, waited, step, hex, where.c_str());
+                xlog::console("[input-test] ok   guest has the pad state %d times after %u steps (step %u): %s at %s\n",
+                              count, waited, step, hex, where.c_str());
             }
             else {
                 char msg[160];
@@ -255,9 +255,8 @@ int input_test_main(int argc, char** argv) {
             fail("unknown command");
         }
     }
-    printf("[input-test] RESULT %s steps=%u eip=0x%08X failures=%d\n", failures ? "fail" : "pass", step,
-           sys.exec->ctx.eip, failures);
-    fflush(stdout);
+    xlog::console("[input-test] RESULT %s steps=%u eip=0x%08X failures=%d\n", failures ? "fail" : "pass", step,
+                  sys.exec->ctx.eip, failures);
     sys.shutdown();
     return failures ? 1 : 0;
 }

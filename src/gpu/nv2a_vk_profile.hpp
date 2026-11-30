@@ -7,7 +7,7 @@
 // wrapped in a pipeline-statistics query (vertex invocations, clipped
 // primitives, fragment invocations) when the device supports them.  The
 // CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
-// is timed too.  One summary line goes to stderr per window, and a total
+// is timed too.  One summary line is logged (xlog trace) per window, and a total
 // at shutdown.  Off (the default), every hook is a single test of a null
 // handle.
 // ---------------------------------------------------------------------------
@@ -18,6 +18,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <string>
+#include "cpu/log.hpp"
 
 namespace xbox {
 
@@ -65,7 +67,7 @@ struct Nv2aVkProfiler {
         vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
         uint32_t valid_bits = family < nq ? qf[family].timestampValidBits : 0;
         if (!valid_bits || !props.limits.timestampComputeAndGraphics) {
-            fprintf(stderr, "[gpu-profile] no timestamp support on this queue; profiling off\n");
+            xlog::print(xlog::Level::warning, "[gpu-profile] no timestamp support on this queue; profiling off\n");
             return false;
         }
         ns_per_tick = props.limits.timestampPeriod;
@@ -88,9 +90,9 @@ struct Nv2aVkProfiler {
             if (vkCreateQueryPool(device, &qi, nullptr, &stats_pool) != VK_SUCCESS)
                 stats_pool = VK_NULL_HANDLE;
         }
-        fprintf(stderr, "[gpu-profile] on: %s, timestamp %.2f ns/tick, %u bits, pipeline stats %s, "
-                        "window %.1f s\n", props.deviceName, ns_per_tick, valid_bits,
-                stats_pool ? "on" : "off", requested_interval());
+        xlog::print(xlog::Level::trace, "[gpu-profile] on: %s, timestamp %.2f ns/tick, %u bits, pipeline stats %s, "
+                                        "window %.1f s\n", props.deviceName, ns_per_tick, valid_bits,
+                    stats_pool ? "on" : "off", requested_interval());
         window_start = start = clock::now();
         return true;
     }
@@ -188,17 +190,24 @@ private:
     void report(const char* what, const Totals& t, double secs) {
         double gpu = 0;
         for (double v : t.gpu_ns) gpu += v;
-        fprintf(stderr, "[gpu-profile] %s %.2fs: %llu renders %llu submits %llu iters | GPU ms",
-                what, secs, (unsigned long long)t.renders, (unsigned long long)t.submits,
-                (unsigned long long)t.iterations);
-        for (uint32_t p = 0; p < PHASES; ++p) fprintf(stderr, " %s %.2f", phase_name(p), t.gpu_ns[p] * 1e-6);
-        fprintf(stderr, " = %.2f (%.0f%% busy)", gpu * 1e-6, secs > 0 ? gpu * 1e-7 / secs : 0.0);
+        // One line, built first and logged once.
+        std::string line;
+        char part[160];
+        auto add = [&](const char* fmt, auto... args) {
+            snprintf(part, sizeof part, fmt, args...);
+            line += part;
+        };
+        add("[gpu-profile] %s %.2fs: %llu renders %llu submits %llu iters | GPU ms",
+            what, secs, (unsigned long long)t.renders, (unsigned long long)t.submits,
+            (unsigned long long)t.iterations);
+        for (uint32_t p = 0; p < PHASES; ++p) add(" %s %.2f", phase_name(p), t.gpu_ns[p] * 1e-6);
+        add(" = %.2f (%.0f%% busy)", gpu * 1e-6, secs > 0 ? gpu * 1e-7 / secs : 0.0);
         if (stats_pool)
-            fprintf(stderr, " | vs %.3fM prims %.3fM fs %.3fM (draw %.2f ns/frag)",
-                    t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);
-        fprintf(stderr, " | CPU ms");
-        for (uint32_t p = 0; p < CPU_PHASES; ++p) fprintf(stderr, " %s %.2f", cpu_name(p), t.cpu_ns[p] * 1e-6);
-        fprintf(stderr, "\n");
+            add(" | vs %.3fM prims %.3fM fs %.3fM (draw %.2f ns/frag)",
+                t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);
+        line += " | CPU ms";
+        for (uint32_t p = 0; p < CPU_PHASES; ++p) add(" %s %.2f", cpu_name(p), t.cpu_ns[p] * 1e-6);
+        xlog::print(xlog::Level::trace, "%s\n", line.c_str());
     }
 
     VkDevice    device     = VK_NULL_HANDLE;
