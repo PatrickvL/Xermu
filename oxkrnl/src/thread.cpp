@@ -130,14 +130,19 @@ void xk_init_thread(XkThread* t, ULONG stack_limit, ULONG stack_base, ULONG tls_
     list_init(&t->Timer.Header.WaitListHead);
     list_init(&t->Timer.TimerListEntry);
 
-    // Top of the stack: the FXSAVE area, below it the TLS data.
+    // Top of the stack: the FXSAVE area, right below it the TLS data, as the
+    // Xbox kernel lays them out.  KPCR.NtTib.StackBase (the FXSAVE area's
+    // start) is then just above TlsData: compiled TLS accesses read
+    // [StackBase + index * 4] with the negative index XAPI computes from the
+    // TLS size, so no padding may sit in between.
     ULONG npx = stack_base - XK_NPX_AREA;
     t->NpxArea = reinterpret_cast<void*>((npx + 15) & ~15u);
     memcpy(t->NpxArea, g_npx_template, 512);
     ULONG sp = npx;
     if (tls_size) {
-        sp -= (tls_size + 15) & ~15u;
+        sp -= (tls_size + 3) & ~3u;
         t->TlsData = reinterpret_cast<void*>(sp);
+        sp &= ~15u;
     }
 
     // The frame xk_swap_context pops: FS:[0], EDI, ESI, EBX, EBP, return.

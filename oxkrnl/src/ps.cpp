@@ -56,7 +56,7 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
     // TLS: [pointer to the data][the image's TLS data][zeros].
     if (tls_size >= 4) {
         auto* area = static_cast<UCHAR*>(t->TlsData);
-        memset(area, 0, tls);
+        memset(area, 0, (tls_size + 3) & ~3u);
         *reinterpret_cast<ULONG*>(area) = (ULONG)(area + 4);
         ULONG raw = g_tls.raw_size < tls_size - 4 ? g_tls.raw_size : tls_size - 4;
         if (raw) memcpy(area + 4, reinterpret_cast<const void*>(g_tls.raw_start), raw);
