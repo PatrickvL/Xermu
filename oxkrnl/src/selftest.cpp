@@ -30,6 +30,7 @@ extern "C" VOID XBOXAPI RtlRaiseException(void*);
 extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
 extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
+extern "C" ULONG XBOXAPI AvSetDisplayMode(void*, ULONG, ULONG, ULONG, ULONG, ULONG);
 
 namespace {
 
@@ -1054,6 +1055,27 @@ bool st_bytes_are(const char* got, const char* expect, ULONG n) {
 }
 }  // namespace
 
+// ---- Av ---------------------------------------------------------------------------
+
+// The CRTC registers AvSetDisplayMode leaves, read back through PRMCIO:
+// depth, pitch and display size, then the RAMDAC format and PCRTC_START.
+__attribute__((noinline)) void test_display_mode() {
+    volatile UCHAR* nv = reinterpret_cast<volatile UCHAR*>(0xFD000000u);
+    auto cr = [&](UCHAR i) -> ULONG { nv[0x6013D4] = i; return nv[0x6013D5]; };
+    auto reg32 = [&](ULONG off) { return *reinterpret_cast<volatile ULONG*>(nv + off); };
+    auto pitch = [&] { return (cr(0x13) | ((cr(0x19) & 0xE0) << 3) | ((cr(0x25) & 0x20) << 6)) * 8; };
+    auto width = [&] { return (cr(0x01) + 1) * 8; };
+    auto height = [&] { return (cr(0x12) | ((cr(0x07) & 0x02) << 7) | ((cr(0x07) & 0x40) << 3) | ((cr(0x25) & 0x02) << 9)) + 1; };
+
+    AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);   // LIN_X8R8G8B8
+    check("AvSetDisplayMode: 640x480, 32 bpp", (cr(0x28) & 3) == 3 && pitch() == 2560 && width() == 640 &&
+                                                   height() == 480 && reg32(0x600800) == 0x00200000);
+    AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x0A030303, 0x11, 1280 * 2, 0x00300000);  // LIN_R5G6B5
+    check("AvSetDisplayMode: 1280x720, 16 bpp 5:6:5",
+          (cr(0x28) & 3) == 2 && (reg32(0x680600) & 0x1000) && pitch() == 2560 && width() == 1280 &&
+              height() == 720 && reg32(0x600800) == 0x00300000);
+}
+
 __attribute__((noinline)) void test_xdvdfs() {
     // A file in the root, by name in any case.
     HANDLE h = nullptr;
@@ -1183,6 +1205,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_rename();
     test_cdrom();
     test_xdvdfs();
+    test_display_mode();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

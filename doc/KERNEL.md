@@ -406,9 +406,10 @@ Items 8-10 are in for the hard disk and the DVD drive:
   mounted (no remount on STATUS_VERIFY_REQUIRED), DVD authentication
   itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 52 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 54 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
-XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive.
+XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, two check
+AvSetDisplayMode's CRTC set-up.
 `test_xkernel_boot --dvd <iso>` (no `--xbe`) boots the kernel with a disc
 and lets it start the disc's `default.xbe`; for such title boots it
 attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with
@@ -438,9 +439,13 @@ addresses of contiguous memory (128 MB vs 64 MB of RAM).  Checks:
     xermu_capture --xkernel build/oxkrnl/xboxkrnl.exe --dvd cd.iso --capture-at 1000
 
 and the ctest `xkernel_title` with `-DXERMU_TEST_KERNEL_XBE=<CreateDevice.xbe>`.
-Av is still minimal: AvSetDisplayMode only sets PCRTC_START (no CRTC
-timings, RAMDAC format or encoder programming), so the frontend shows the
-default 640x480 32-bit scan-out whatever mode the title asks for.
+AvSetDisplayMode programs the scan-out the title asks for: the RAMDAC's
+pixel format (GENERAL_CONTROL), the CRTC's pixel depth, pitch and display
+size (through PRMCIO, extended registers unlocked) and PCRTC_START; Xermu
+shows the mode from those registers when no HLE kernel reported one.  The
+size follows the pitch (the height is the standard one for the width, as
+the HLE assumes).  Not yet: the CRTC timings and the video encoder per AV
+mode (SMBus), which a real console needs, and PAL heights.
 
 ## Port plan (phase 2 on)
 
