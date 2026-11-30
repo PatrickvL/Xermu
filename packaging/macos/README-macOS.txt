@@ -1,14 +1,23 @@
 Xermu for macOS
 ===============
 
-Drag Xermu.app to Applications.  It needs macOS 12 (Monterey) or newer and
-runs on Intel Macs and on Apple silicon.  Older Macs running a newer macOS
-through a patcher are not supported: their graphics drivers may lack Metal
-features that MoltenVK needs, and Xermu then stops at start-up.  On Apple silicon, Xermu runs
-under Rosetta 2, because its CPU emulator generates x86-64 code; macOS
-offers to install Rosetta on the first start if it is missing.
+Drag Xermu.app to Applications.  It is built for macOS 12 (Monterey) and
+newer, on Intel Macs and on Apple silicon.  On Apple silicon it runs under
+Rosetta 2, because its CPU emulator generates x86-64 code; macOS offers to
+install Rosetta when an x86-64 app starts without it.  Graphics use Vulkan
+through MoltenVK (Metal), which is included in the app.
 
-Graphics use Vulkan through MoltenVK (Metal), which is included in the app.
+What has been tested
+--------------------
+Only in CI, on macOS 15 virtual machines:
+  - the CPU and device tests pass on an Intel Mac and under Rosetta 2 on
+    Apple silicon;
+  - this disk image mounts, and the app starts on both; on Apple silicon it
+    finds the Metal GPU and reports it as able to run the renderer.
+Not yet tested: macOS 12 to 14, running a title, drawing frames, sound and
+game controllers on a Mac.  On the Intel CI machine, an old Mac mini with a
+patched macOS, MoltenVK stops while setting up its graphics device; Macs
+that macOS 12 does not support may do the same.
 
 First start
 -----------

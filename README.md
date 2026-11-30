@@ -67,8 +67,8 @@ history is in [doc/PROGRESS.md](doc/PROGRESS.md).
 ## Building
 
 Requires CMake ≥ 3.21 and a C++20 compiler: GCC, Clang or MSVC, on x86-64
-Linux, FreeBSD or Windows, or Apple Clang on macOS 12 or newer (Intel or Apple
-silicon; see [macOS](#macos)). Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
+Linux, FreeBSD or Windows, or Apple Clang on macOS (CI builds on macOS 15,
+Intel and Apple silicon; see [macOS](#macos)). Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
 are fetched by CMake. NASM is needed only for the assembly tests.
 
 Running the frontend needs a Vulkan 1.2 GPU or driver with
@@ -111,6 +111,11 @@ cmake --build build -j4
 build/Xermu.app/Contents/MacOS/Xermu --vulkan-info   # the Vulkan library and devices it finds
 ```
 
+Tested so far, in CI on macOS 15: the CPU and device tests pass on Intel and
+under Rosetta 2, and the packaged app starts and finds its GPU on Apple
+silicon. No title has been run on a Mac yet, and macOS 12 to 14 are the
+deployment target but untested.
+
 On macOS, settings, logs and the data folder are in
 `~/Library/Application Support/Xermu/Xermu/`, and the emulated hard disk in
 `~/Library/Application Support/xermu/hdd`.
@@ -139,12 +144,14 @@ Release packages are built by the `Release` GitHub Actions workflow
   audio) is loaded at run time. See [Steam Deck / SteamOS](#steam-deck--steamos).
 - **Windows:** `xermu-<version>-windows-x86_64.zip`. `xermu.exe` needs no other
   files or the Visual C++ redistributable.
-- **macOS:** `xermu-<version>-macos-x86_64.dmg` with `Xermu.app` (macOS 12 or
-  newer; Apple silicon runs it under Rosetta 2), MoltenVK included. It is
+- **macOS:** `xermu-<version>-macos-x86_64.dmg` with `Xermu.app` (built for
+  macOS 12 or newer; Apple silicon runs it under Rosetta 2), MoltenVK
+  included; see [macOS](#macos) for what has been tested. It is
   signed ad hoc, not notarised: the first start needs **Open Anyway** in
   System Settings → Privacy & Security (the image's README says how). CI
   starts the image on an Intel and an Apple silicon runner
-  (`.github/workflows/macos-package.yml`).
+  (`.github/workflows/macos-package.yml`); on the Intel runner only up to
+  loading MoltenVK, whose device set-up aborts on that machine's old GPU.
 
 Pushing a tag `v*` attaches the packages to a draft GitHub Release for review;
 running the workflow by hand produces them as workflow artifacts. A package
