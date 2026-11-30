@@ -449,6 +449,13 @@ struct Nv2aVkRenderer {
     // registers, vertex program and constants, draw records) as at power-on.
     // The device must be idle.
     void reset_state();
+    // The power-on contents of a state buffer (GpuBufferLayout::TOTAL_SIZE
+    // bytes at `state`): what reset_state() writes.
+    static void power_on_state(void* state) {
+        memset(state, 0, GpuBufferLayout::TOTAL_SIZE);
+        reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state) + GpuBufferLayout::CTL_OFFSET)
+            ->pending_kind = ~0u;
+    }
 
     // Bind the emulator's guest RAM (`size` bytes, a power of two: 64, 128
     // or 256 MB): imported when the driver allows, else mirrored.  Call again

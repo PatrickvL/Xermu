@@ -103,6 +103,11 @@ struct XboxHardware {
     // (0 = none), and the system time at boot (100 ns units since 1601).
     uint32_t    ke_interrupt_time_addr = 0, ke_system_time_addr = 0;
     uint64_t    ke_boot_system_time = 0;
+    // The fastmem PFIFO poll (hw_tick_callback): the CACHE1_PUSH0 / PUSH1
+    // and DMA_INSTANCE values last acted on.  The machine's own: function
+    // statics kept the last title's, and the next title's channel set-up
+    // (the same values) was then never loaded.
+    struct { uint32_t push0 = 0, push1 = 0, inst = 0; } fastmem_pfifo_seen;
 
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
@@ -217,7 +222,8 @@ inline void hw_tick_callback(void* user) {
         uint32_t push0_mem, push1_mem;
         memcpy(&push0_mem, nv2a_mem + 0x002000 + pfifo::CACHE1_PUSH0, 4);
         memcpy(&push1_mem, nv2a_mem + 0x002000 + pfifo::CACHE1_PUSH1, 4);
-        static uint32_t last_push0 = 0, last_push1 = 0;
+        uint32_t& last_push0 = hw->fastmem_pfifo_seen.push0;
+        uint32_t& last_push1 = hw->fastmem_pfifo_seen.push1;
         if (push1_mem != last_push1) {
             last_push1 = push1_mem;
             // Trigger RAMFC load (nv2a_write stores reg AND loads context)
@@ -240,7 +246,7 @@ inline void hw_tick_callback(void* user) {
         // Mirror the NV2A PRAMIN window to the instance memory pages when the
         // DMA_INSTANCE register changes (indicates a new DMA context was set up).
         if (hw->nv2a.pramin_ram) {
-            static uint32_t last_inst = 0;
+            uint32_t& last_inst = hw->fastmem_pfifo_seen.inst;
             if (inst_mem != 0 && inst_mem != last_inst) {
                 last_inst = inst_mem;
                 uint32_t pramin_size = hw->nv2a.pramin_ram_size;
@@ -503,6 +509,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->ac97.ram_size     = exec.ram_size;
     hw->ac97.irq_callback = ac97_irq_callback;
     hw->ac97.irq_user     = &hw->pic;
+    // The host's audio sink outlives machines: nothing the last one queued
+    // plays on this one.
+    audio_sink_default()->reset();
     hw->mmio.add(ACI_BASE, ACI_SIZE,
                  ac97_read, ac97_write, &hw->ac97);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.

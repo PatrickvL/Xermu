@@ -10,7 +10,8 @@
 //
 // The process-wide default sink is what the frontend registers
 // (audio_sink_set_default); without one, XERMU_AUDIO_WAV=<path> writes a WAV
-// file (for headless verification), else the audio is dropped.
+// file (for headless verification), else the audio is dropped.  It outlives
+// the machines: each machine's power-on resets it (AudioSink::reset).
 // ---------------------------------------------------------------------------
 #include "cpu/log.hpp"
 #include <atomic>
@@ -29,6 +30,10 @@ public:
     // `frames` sample frames of `channels` interleaved signed 16-bit
     // samples at `rate` Hz.  Must not block.
     virtual void push(const int16_t* samples, uint32_t frames, uint32_t rate, uint32_t channels) = 0;
+    // A new machine powers on (xbox_setup): drop whatever is still queued
+    // for playback and any state adapted to the last machine's stream, so
+    // nothing of the previous title is heard.  Called with no push running.
+    virtual void reset() {}
 };
 
 // Drops everything.

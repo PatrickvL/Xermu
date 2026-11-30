@@ -33,6 +33,8 @@ struct EmuThread {
         stop_flag.store(false, std::memory_order_relaxed);
         paused_flag.store(false, std::memory_order_relaxed);
         halted_flag.store(false, std::memory_order_relaxed);
+        halt_eip_.store(0, std::memory_order_relaxed);   // (another machine's)
+        halt_eax_.store(0, std::memory_order_relaxed);
         {
             std::lock_guard<std::mutex> lock(post_mtx);
             posted.clear();

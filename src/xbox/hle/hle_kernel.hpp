@@ -738,6 +738,7 @@ struct XbeHeap {
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
+    uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
 
     // Structured exception handling in progress, per thread (FS base).
     std::unordered_map<uint32_t, SehFrames> seh;
@@ -1009,6 +1010,7 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
+        cs_spin_count = 0;
         xbe_directory.clear();
         xbe_path.clear();
         relaunch = RelaunchRequest{};
@@ -2411,7 +2413,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // Detect spin-wait: rapid repeated Enter/Leave CS pattern.
     // After enough spins, yield to let DPCs/timers fire.
-    static uint32_t spin_count = 0;  // counts rapid Enter/Leave CS pairs
+    // (The count is the machine's: a process-wide one carried the last
+    // title's count into the next.)
+    uint32_t& spin_count = heap->cs_spin_count;  // counts rapid Enter/Leave CS pairs
     if (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection) {
         spin_count++;
         if (spin_count > 200) {

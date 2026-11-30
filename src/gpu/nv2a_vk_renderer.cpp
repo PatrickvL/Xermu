@@ -211,9 +211,7 @@ bool Nv2aVkRenderer::create_state_buffer() {
 }
 
 void Nv2aVkRenderer::reset_state() {
-    if (!state_ptr) return;
-    memset(state_ptr, 0, GpuBufferLayout::TOTAL_SIZE);
-    ctl()->pending_kind = ~0u;
+    if (state_ptr) power_on_state(state_ptr);
 }
 
 void Nv2aVkRenderer::destroy_ram_buffer() {

@@ -78,6 +78,30 @@ public:
     // Host-side gain (volume, mute): not seen by the guest.
     void set_gain(float gain) { if (stream_) SDL_SetAudioStreamGain(stream_, gain); }
 
+    // A new machine: what the last one queued is dropped (ring and SDL's
+    // stream), the drift controller and the input format start over.
+    // Never concurrent with push (the machine's CPU thread is not running);
+    // the stream's lock keeps SDL's pull out meanwhile.
+    void reset() override {
+        rate_ = xbox_rate;
+        channels_ = 2;
+        drift_.reset();
+        if (!stream_) {
+            head_.store(0, std::memory_order_relaxed);
+            tail_.store(0, std::memory_order_relaxed);
+            return;
+        }
+        SDL_LockAudioStream(stream_);
+        head_.store(0, std::memory_order_relaxed);
+        tail_.store(0, std::memory_order_relaxed);
+        const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels_, (int)rate_};
+        SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
+        SDL_ClearAudioStream(stream_);
+        ratio_set_ = 1.0;
+        SDL_SetAudioStreamFrequencyRatio(stream_, 1.0f);
+        SDL_UnlockAudioStream(stream_);
+    }
+
     // The playback device named `name` ("" or not found: the default).
     static SDL_AudioDeviceID find_device(const std::string& name) {
         SDL_AudioDeviceID found = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;

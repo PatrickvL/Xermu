@@ -638,6 +638,22 @@ target_include_directories(test_apu_dsp_jit PRIVATE src src/cpu)
 target_link_libraries(test_apu_dsp_jit PRIVATE xermu_cpu)
 xermu_warnings(test_apu_dsp_jit)
 
+# Nothing of one machine reaches the next: devices at power-on after a
+# dirtied machine, the host audio sink reset, the renderer's power-on state
+# buffer (with volk: the header only, no GPU)
+add_executable(test_machine_reset src/tests/test_machine_reset.cpp)
+target_include_directories(test_machine_reset PRIVATE src src/cpu)
+target_link_libraries(test_machine_reset PRIVATE xermu_cpu)
+xermu_warnings(test_machine_reset)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_machine_reset PRIVATE Threads::Threads)
+endif()
+if(TARGET volk)
+    target_link_libraries(test_machine_reset PRIVATE volk Vulkan::Headers)
+    target_compile_definitions(test_machine_reset PRIVATE XERMU_TEST_RENDERER_RESET)
+endif()
+
 # ---------------------------------------------------------------------------
 # Device event queue, device workers and the run loop's commit point
 # ---------------------------------------------------------------------------
@@ -741,7 +757,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc hle_smbus
-          ide_ata ide_atapi pic8259 boot_clock xlog)
+          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
