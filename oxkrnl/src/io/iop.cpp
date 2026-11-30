@@ -390,7 +390,9 @@ VOID XBOXAPI IopCompleteRequest(PKAPC Apc, PKNORMAL_ROUTINE *NormalRoutine, PVOI
 		// If the original IO request supplied an event, signal it now. Also signal the FileObject's event too since the IO is completed now
 		if (Irp->UserEvent) {
 			KeSetEvent(Irp->UserEvent, 0, FALSE);
-			ObfDereferenceObject(Irp->UserEvent);
+			if (FileObject && !(Irp->Flags & IRP_SYNCHRONOUS_API)) {   // a referenced Nt event, not a kernel caller's KEVENT
+				ObfDereferenceObject(Irp->UserEvent);
+			}
 			if (FileObject) {
 				FileObject->FinalStatus = Irp->IoStatus.Status;
 			}
@@ -431,7 +433,7 @@ VOID XBOXAPI IopCompleteRequest(PKAPC Apc, PKNORMAL_ROUTINE *NormalRoutine, PVOI
 	}
 	else {
 		// If the IO failed, don't signal the event but only dereference it and then destroy the irp
-		if (Irp->UserEvent) {
+		if (Irp->UserEvent && FileObject && !(Irp->Flags & IRP_SYNCHRONOUS_API)) {
 			ObfDereferenceObject(Irp->UserEvent);
 		}
 

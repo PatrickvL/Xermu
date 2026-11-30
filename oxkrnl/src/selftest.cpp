@@ -1493,6 +1493,11 @@ extern "C" NTSTATUS XBOXAPI NtDuplicateObject(void*, void**, ULONG);
 extern "C" NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString(UNICODE_STRING*, ANSI_STRING*, BOOLEAN);
 extern "C" ULONG XBOXAPI RtlWalkFrameChain(void**, ULONG, ULONG);
 extern "C" VOID XBOXAPI ExFreePool(void*);
+extern "C" OBJECT_TYPE IoDeviceObjectType;
+extern "C" NTSTATUS XBOXAPI ObReferenceObjectByName(ANSI_STRING*, ULONG, OBJECT_TYPE*, void*, void**);
+extern "C" VOID FASTCALL ObfDereferenceObject(void*);
+extern "C" NTSTATUS XBOXAPI IoSynchronousFsdRequest(ULONG, void*, void*, ULONG, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI IoSynchronousDeviceIoControlRequest(ULONG, void*, void*, ULONG, void*, ULONG, ULONG*, BOOLEAN);
 
 __attribute__((noinline)) void test_corpus_exports() {
     // NtDuplicateObject: a second handle to the same event; with
@@ -1535,6 +1540,26 @@ __attribute__((noinline)) void test_corpus_exports() {
     void* callers[4] = {};
     ULONG n = RtlWalkFrameChain(callers, 4, 0);
     check("RtlWalkFrameChain walks the frames", n >= 1 && (ULONG)callers[0] >= XK_KERNEL_BASE);
+
+    // The synchronous requests a kernel-mode caller sends a device object:
+    // the first sector of partition 1 (the FATX superblock) and the drive
+    // geometry.
+    char dev_name[] = "\\Device\\Harddisk0\\Partition1";
+    ANSI_STRING dn = {sizeof dev_name - 1, sizeof dev_name, dev_name};
+    void* dev = nullptr;
+    ok = NT_SUCCESS(ObReferenceObjectByName(&dn, OBJ_CASE_INSENSITIVE, &IoDeviceObjectType, nullptr, &dev)) && dev;
+    static UCHAR sector[512];
+    LARGE_INTEGER at;
+    at.QuadPart = 0;
+    ok = ok && NT_SUCCESS(IoSynchronousFsdRequest(0x02 /* IRP_MJ_READ (the Xbox numbering) */, dev, sector, 512, &at)) &&
+         memcmp(sector, "FATX", 4) == 0;
+    UCHAR geometry[24] = {};
+    ULONG returned = 0;
+    ok = ok && NT_SUCCESS(IoSynchronousDeviceIoControlRequest(0x00070000 /* IOCTL_DISK_GET_DRIVE_GEOMETRY */, dev,
+                                                              nullptr, 0, geometry, sizeof geometry, &returned, FALSE)) &&
+         returned == sizeof geometry && *reinterpret_cast<ULONG*>(geometry + 20) == 512;   // BytesPerSector
+    if (dev) ObfDereferenceObject(dev);
+    check("IoSynchronousFsdRequest and IoSynchronousDeviceIoControlRequest", ok);
 }
 
 __attribute__((noinline)) void test_contiguous_protect() {

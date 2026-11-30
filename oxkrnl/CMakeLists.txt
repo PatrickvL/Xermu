@@ -39,6 +39,7 @@ set(XK_SOURCES
     src/hal.cpp
     src/interrupt.cpp
     src/io/ata.cpp
+    src/io/build_request.cpp
     src/io/atapi.cpp
     src/io/cdrom.cpp
     src/io/device_queue.cpp
