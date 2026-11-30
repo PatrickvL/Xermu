@@ -1970,7 +1970,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (n.status || n.key.second.empty()) return finish(n.status ? n.status : 0xC0000033u, 4);
         auto it = heap->named_objects.find(n.key);
         if (it == heap->named_objects.end()) return finish(0xC0000034u, 4);  // NAME_NOT_FOUND
-        const uint32_t type = arg(1);
+        const uint32_t type = hle_ram_addr(arg(1));
         if (type) {
             const uint8_t kind = type == KDATA_BASE + KDATA_OFF_ExEventObjectType     ? EVENT_NOTIFICATION
                                : type == KDATA_BASE + KDATA_OFF_ExMutantObjectType    ? MUTANT
@@ -2665,8 +2665,11 @@ inline void hle_civil_from_days(int64_t z, int& y, int& m, int& d) {
 
 // Whether `obj` is of the object type `type` points to (one of the kernel's
 // object type exports; null: any type).
+// `type` is an object type export as the guest holds it (a kernel address
+// when there is a kernel image): compare its RAM address.
 inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
     if (!type) return true;
+    type = hle_ram_addr(type);
     if (heap.file_objects.count(obj)) return type == KDATA_BASE + KDATA_OFF_IoFileObjectType;
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(obj, 1)) return false;
@@ -3549,7 +3552,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             obj = it->second;
             if (!ob_type_matches(exec, *heap, obj, type)) status = 0xC0000024u;   // TYPE_MISMATCH
         } else if (heap->fs.is_file_handle(handle)) {
-            if (type && type != KDATA_BASE + KDATA_OFF_IoFileObjectType) status = 0xC0000024u;
+            if (type && hle_ram_addr(type) != KDATA_BASE + KDATA_OFF_IoFileObjectType) status = 0xC0000024u;
             else if (auto f = heap->file_object_of.find(handle); f != heap->file_object_of.end()) obj = f->second;
             else if ((obj = dummy())) {
                 heap->file_objects[obj] = heap->fs.duplicate(handle);

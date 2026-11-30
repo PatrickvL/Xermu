@@ -446,6 +446,26 @@ static void test_query_name_classes(Kernel& k) {
     CHECK(k.call(ORD_NtClose, {XbeHeap::CURRENT_THREAD}) == X_STATUS_INVALID_HANDLE);
 }
 
+// With a kernel image, titles hold the object type exports at their kernel
+// addresses (0x8001xxxx): ObReferenceObjectByHandle and ObOpenObjectByName
+// take those as well as the RAM addresses.
+static void test_kernel_image_types(Kernel& k) {
+    printf("=== object types at kernel image addresses ===\n");
+    const uint32_t out = SCRATCH + 0x500;
+    const uint32_t saved = KIMAGE_PA;
+    KIMAGE_PA = KDATA_BASE - KIMAGE_OFF_DATA;      // KDATA where the image's .data is
+    const uint32_t ev_type = hle_guest_addr(KDATA_BASE + KDATA_OFF_ExEventObjectType);
+    const uint32_t mu_type = hle_guest_addr(KDATA_BASE + KDATA_OFF_ExMutantObjectType);
+    CHECK(ev_type >= KIMAGE_VA && hle_ram_addr(ev_type) == KDATA_BASE + KDATA_OFF_ExEventObjectType);
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out), obj = k.heap.objects[ev];
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {ev, ev_type, out}) == X_STATUS_SUCCESS && k.rd32(out) == obj);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {ev, mu_type, out}) == 0xC0000024u);
+    k.fastcall(ORD_ObfDereferenceObject, obj);
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS);
+    KIMAGE_PA = saved;
+}
+
 static void test_reference_counts(Kernel& k) {
     printf("=== object reference counts ===\n");
     const uint32_t out = SCRATCH + 0x500, prev = SCRATCH + 0x504;
@@ -669,6 +689,7 @@ int main() {
         test_pulse_event(k);
         test_named_objects(k);
         test_reference_counts(k);
+        test_kernel_image_types(k);
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
         test_thread_priorities(k);

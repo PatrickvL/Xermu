@@ -184,6 +184,13 @@ inline uint32_t hle_guest_addr(uint32_t pa) {
     if (KIMAGE_PA && pa - KIMAGE_PA < KIMAGE_SIZE) return pa - KIMAGE_PA + KIMAGE_VA;
     return pa;
 }
+// The other way: the RAM address of an HLE kernel address guest code holds
+// (an import such as PsThreadObjectType: in the kernel range when there is
+// a kernel image), for comparing with KDATA_BASE + offset.
+inline uint32_t hle_ram_addr(uint32_t va) {
+    if (KIMAGE_PA && va - KIMAGE_VA < KIMAGE_SIZE) return va - KIMAGE_VA + KIMAGE_PA;
+    return va;
+}
 
 // Kernel data area layout (offsets from KDATA_BASE)
 // The area is 0x1000 bytes (4KB page) to hold all data exports.
