@@ -573,7 +573,9 @@ struct XbeHeap {
     // Kernel timers set with KeSetTimer(Ex), by KTIMER address: when they
     // expire (interrupt time, 100 ns), their period (100 ns, 0 = one-shot)
     // and DPC (0 = none).  See hle_fire_timers.
-    struct Timer { uint64_t due = 0, period = 0; uint32_t dpc = 0; };
+    // NtSetTimerEx's APC routine runs in the setting thread (FS base) when
+    // the timer expires, as TimerApcRoutine(Context, TimeLow, TimeHigh).
+    struct Timer { uint64_t due = 0, period = 0; uint32_t dpc = 0, apc = 0, apc_context = 0, apc_fs = 0; };
     std::map<uint32_t, Timer> timers;
     // Interrupt time (100 ns since boot) from the device clock.
     uint64_t interrupt_time() const;
@@ -627,6 +629,8 @@ struct XbeHeap {
             it = it->second == obj ? thread_objects.erase(it) : std::next(it);
         for (auto it = pulsed.begin(); it != pulsed.end(); )
             it = it->second == obj ? pulsed.erase(it) : std::next(it);
+        io_completion_packets.erase(obj);
+        timers.erase(obj);
         free(obj);
     }
     // Thread objects by the thread's own handle (the one the scheduler
@@ -744,6 +748,22 @@ struct XbeHeap {
     // carries them, boot_hle puts them back at the same addresses).
     std::set<uint32_t> persisted_pages;
     uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
+    uint32_t fsc_cache_pages = 16;   // FscSetCacheSize / FscGetCacheSize (64 KB by default)
+    uint32_t smc_scratch = 0;        // HalWriteSMCScratchRegister
+    uint32_t process_priority = 8;   // KeSetPriorityProcess
+    uint32_t thread_notify = 0;      // PsSetCreateThreadNotifyRoutine (recorded, not called)
+    // KeSetPriorityThread's priorities by KTHREAD physical address.
+    std::unordered_map<uint32_t, uint32_t> thread_abs_priority;
+    // Threads (FS base) alerted by KeAlertThread / KeAlertResumeThread: their
+    // next alertable wait returns STATUS_ALERTED.
+    std::unordered_set<uint32_t> alerted;
+    // I/O completion objects (NtCreateIoCompletion): the queued packets by
+    // object (physical address); the object's SignalState is their count.
+    struct IoCompletionPacket { uint32_t key, apc_context, status, information; };
+    std::unordered_map<uint32_t, std::deque<IoCompletionPacket>> io_completion_packets;
+    // XcUpdateCrypto: the title's replacements of XcSHAInit (335) ..
+    // XcCryptService (350), 0 = the kernel's own.
+    uint32_t crypto_override[16] = {};
 
     // Structured exception handling in progress, per thread (FS base).
     std::unordered_map<uint32_t, SehFrames> seh;
@@ -1017,6 +1037,14 @@ struct XbeHeap {
         av_saved_data = 0;
         persisted_pages.clear();
         cs_spin_count = 0;
+        fsc_cache_pages = 16;
+        smc_scratch = 0;
+        process_priority = 8;
+        thread_notify = 0;
+        thread_abs_priority.clear();
+        alerted.clear();
+        io_completion_packets.clear();
+        std::fill(std::begin(crypto_override), std::end(crypto_override), 0u);
         xbe_directory.clear();
         xbe_path.clear();
         relaunch = RelaunchRequest{};
@@ -1168,6 +1196,33 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         }
         else              status = fs.write(handle, gptr(exec, buf), len, off, done);
         complete_io(iosb, status, done);
+        return finish(status, 8);
+    }
+
+    case 220:   // NtReadFileScatter / NtWriteFileGather(HANDLE, HANDLE Event, PIO_APC_ROUTINE,
+    case 237: { //     PVOID ApcContext, PIO_STATUS_BLOCK, PFILE_SEGMENT_ELEMENT SegmentArray,
+                //     ULONG Length, PLARGE_INTEGER ByteOffset): one page per segment
+                //     (FILE_SEGMENT_ELEMENT: a 64-bit buffer address)
+        const bool is_read = ordinal == 220;
+        const uint32_t handle = arg(0), iosb = arg(4), segs = arg(5), len = arg(6);
+        int64_t off = byte_offset(arg(7));
+        uint32_t total = 0, status = SUCCESS;
+        for (uint32_t i = 0; total < len; ++i) {
+            const uint32_t page = mem.rd32(segs + 8 * i), chunk = std::min<uint32_t>(len - total, 0x1000u);
+            if (!mem.ok(page, chunk)) { status = INVALID_PARAMETER; break; }
+            uint32_t done = 0;
+            if (is_read) {
+                exec.prepare_host_write(unpaged_alias(exec.ctx, page), chunk);
+                status = fs.read(handle, gptr(exec, page), chunk, off, done);
+            } else {
+                status = fs.write(handle, gptr(exec, page), chunk, off, done);
+            }
+            total += done;
+            if (off >= 0) off += done;
+            if (status != SUCCESS || done < chunk) break;
+        }
+        if (total && status == xboxkrnl::status::X_STATUS_END_OF_FILE) status = SUCCESS;
+        complete_io(iosb, status, total);
         return finish(status, 8);
     }
 
@@ -1536,6 +1591,8 @@ using xboxkrnl::status::X_STATUS_TIMEOUT;
 using xboxkrnl::status::X_STATUS_INVALID_HANDLE;
 using xboxkrnl::status::X_STATUS_SEMAPHORE_LIMIT_EXCEEDED;
 using xboxkrnl::status::X_STATUS_MUTANT_NOT_OWNED;
+// Directory objects (NtCreateDirectoryObject): no dispatcher type.
+constexpr uint8_t OB_DIRECTORY = 0x7F;
 }
 
 // KeInitialize*'s common part: a dispatcher header (type, size in dwords,
@@ -1559,6 +1616,73 @@ inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size) {
     if (obj) memset(gptr(exec, obj), 0, size);
     heap.track_object(obj);
     return obj;
+}
+
+// KeInitializeTimerEx's work: an unset, unsignaled notification (0) or
+// synchronization (1) timer.  KTIMER: Header (Type, Absolute, Size,
+// Inserted; SignalState; WaitListHead), DueTime (0x10), TimerListEntry
+// (0x18), Dpc (0x20), Period (0x24).
+inline void ke_initialize_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, uint32_t type) {
+    const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
+    heap.timers.erase(timer);
+    if (!timer || timer + xboxkrnl::ktimer::BYTES > exec.ram_size) return;
+    memset(pptr(exec, timer), 0, xboxkrnl::ktimer::BYTES);
+    (*pptr(exec, timer)) = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
+    (*pptr(exec, timer + 2)) = xboxkrnl::ktimer::BYTES / 4;
+    const uint32_t wl = timer_va + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD,
+                   le = timer_va + xboxkrnl::ktimer::TIMER_LIST_ENTRY;
+    memcpy(pptr(exec, timer) + 8, &wl, 4);  memcpy(pptr(exec, timer) + 12, &wl, 4);
+    memcpy(pptr(exec, timer) + 0x18, &le, 4); memcpy(pptr(exec, timer) + 0x1C, &le, 4);
+}
+
+// KeSetTimerEx's work: DueTime < 0 is relative (100 ns), else an absolute
+// system time; Period in ms (0 = one-shot).  The timer is unsignaled until
+// it expires (hle_fire_timers).  Returns whether it was already set.
+inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64_t due_in, uint32_t period_ms,
+                         uint32_t dpc, uint32_t apc = 0, uint32_t apc_context = 0) {
+    const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
+    const uint64_t now = heap.interrupt_time();
+    uint64_t due;
+    if (due_in < 0) due = now + (uint64_t)(-due_in);
+    else due = (uint64_t)due_in > heap.boot_system_time ? (uint64_t)due_in - heap.boot_system_time : 0;
+    const bool was = heap.timers.erase(timer) > 0;
+    heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
+                                        apc ? exec.ctx.fs_base : 0};
+    if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
+        const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
+        (*pptr(exec, timer + 3)) = 1;                            // Inserted
+        memcpy(pptr(exec, timer) + 4, &zero, 4);                 // SignalState
+        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME, &lo, 4);
+        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME + 4, &hi, 4);
+        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DPC, &dpc, 4);
+        memcpy(pptr(exec, timer) + xboxkrnl::ktimer::PERIOD, &period_ms, 4);
+    }
+    return was;
+}
+
+// KeCancelTimer's work: whether the timer was set.
+inline bool ke_cancel_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va) {
+    const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
+    const bool was = heap.timers.erase(timer) > 0;
+    if (timer && timer + 4 <= exec.ram_size) (*pptr(exec, timer + 3)) = 0;   // Inserted
+    return was;
+}
+
+// KQUEUE {Header; LIST_ENTRY EntryListHead (0x10); ULONG CurrentCount;
+// ULONG MaximumCount; LIST_ENTRY ThreadListHead (0x20)}: the header's
+// SignalState counts the entries.
+namespace kqueue {
+constexpr uint32_t ENTRY_LIST = 0x10, CURRENT_COUNT = 0x18, MAXIMUM_COUNT = 0x1C, THREAD_LIST = 0x20, BYTES = 0x28;
+}
+inline void ke_initialize_queue(Executor& exec, uint32_t q, uint32_t count) {
+    ke_initialize_dispatcher_header(exec, q, xboxkrnl::object_type::QUEUE, kqueue::BYTES / 4, 0);
+    GuestMem mem = guest_mem(exec);
+    mem.wr32(q + kqueue::ENTRY_LIST, q + kqueue::ENTRY_LIST);
+    mem.wr32(q + kqueue::ENTRY_LIST + 4, q + kqueue::ENTRY_LIST);
+    mem.wr32(q + kqueue::CURRENT_COUNT, 0);
+    mem.wr32(q + kqueue::MAXIMUM_COUNT, count ? count : 1);
+    mem.wr32(q + kqueue::THREAD_LIST, q + kqueue::THREAD_LIST);
+    mem.wr32(q + kqueue::THREAD_LIST + 4, q + kqueue::THREAD_LIST);
 }
 
 inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
@@ -1622,7 +1746,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // The kind of object, for name lookups: events of either type are one.
     auto kind_of = [&](uint32_t obj) {
         const uint8_t t = type_of(obj);
-        return t == EVENT_SYNCHRONIZATION ? EVENT_NOTIFICATION : t;
+        return t == EVENT_SYNCHRONIZATION ? EVENT_NOTIFICATION : t == TIMER_SYNCHRONIZATION ? TIMER_NOTIFICATION : t;
     };
     // Create a dispatcher object with `make(obj)`, or open the object of
     // that name: STATUS_OBJECT_NAME_EXISTS with OBJ_OPENIF (0x80),
@@ -1697,6 +1821,10 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             for (size_t i = 0; i < objs.size(); ++i)
                 if (objs[i] && obj_key(objs[i]) == pulse) { heap->wait_deadline.erase(fs); return finish((uint32_t)i, nargs); }
         if (alertable && deliver_apc(nargs)) return true;
+        if (alertable && heap->alerted.erase(fs)) {          // KeAlertThread
+            heap->wait_deadline.erase(fs);
+            return finish(xboxkrnl::status::X_STATUS_ALERTED, nargs);
+        }
         bool all = true;
         for (size_t i = 0; i < objs.size(); ++i) {
             if (!objs[i]) return finish(X_STATUS_INVALID_HANDLE, nargs);
@@ -1988,6 +2116,224 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         release_if_done(retry_eip);
         return true;
     }
+    // ---- kernel queues (KQUEUE in guest memory) ----
+    case 116:   // LONG KeInsertHeadQueue(PRKQUEUE, PLIST_ENTRY)
+    case 117: { // LONG KeInsertQueue(PRKQUEUE, PLIST_ENTRY): the previous count
+        const uint32_t q = arg(0), entry = arg(1), head = q + kqueue::ENTRY_LIST;
+        const int32_t prev = signal(q);
+        const uint32_t before = ordinal == 116 ? mem.rd32(head) : head;
+        const uint32_t after = mem.rd32(before + 4);
+        mem.wr32(entry, before); mem.wr32(entry + 4, after);
+        mem.wr32(after, entry);  mem.wr32(before + 4, entry);
+        set_sig(q, prev + 1);
+        heap->sync_progress = true;
+        return finish((uint32_t)prev, 2);
+    }
+    case 136: { // PLIST_ENTRY KeRemoveQueue(PRKQUEUE, KPROCESSOR_MODE, PLARGE_INTEGER Timeout):
+                // the first entry, or STATUS_TIMEOUT / STATUS_USER_APC as the pointer
+        const uint32_t q = arg(0), head = q + kqueue::ENTRY_LIST;
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        wait({q}, false, arg(2), 3, false);
+        if (exec.ctx.eip == retry_eip || exec.ctx.gp[GP_EAX] != 0) return true;
+        const uint32_t first = mem.rd32(head);
+        if (!first || first == head) { exec.ctx.gp[GP_EAX] = X_STATUS_TIMEOUT; return true; }
+        const uint32_t next = mem.rd32(first);
+        mem.wr32(head, next); mem.wr32(next + 4, head);
+        set_sig(q, std::max(0, signal(q) - 1));
+        exec.ctx.gp[GP_EAX] = first;
+        return true;
+    }
+    case 141: { // PLIST_ENTRY KeRundownQueue(PRKQUEUE): the entries, unlinked from the head (NULL: none)
+        const uint32_t q = arg(0), head = q + kqueue::ENTRY_LIST;
+        const uint32_t first = mem.rd32(head), last = mem.rd32(head + 4);
+        uint32_t ret = 0;
+        if (first && first != head) {
+            mem.wr32(last, first); mem.wr32(first + 4, last);   // a ring of the entries alone
+            ret = first;
+        }
+        mem.wr32(head, head); mem.wr32(head + 4, head);
+        set_sig(q, 0);
+        return finish(ret, 1);
+    }
+
+    // ---- Nt timers ----
+    case 194: { // NTSTATUS NtCreateTimer(PHANDLE, POBJECT_ATTRIBUTES, TIMER_TYPE)
+        const uint32_t type = arg(2);
+        if (type > 1) return finish(xboxkrnl::status::X_STATUS_INVALID_PARAMETER, 3);
+        return create_object(arg(0), arg(1), xboxkrnl::ktimer::BYTES, TIMER_NOTIFICATION, 3,
+                             [&](uint32_t obj) { ke_initialize_timer(exec, *heap, obj, type); });
+    }
+    case 229: { // NTSTATUS NtSetTimerEx(HANDLE, PLARGE_INTEGER DueTime, PTIMER_APC_ROUTINE, KPROCESSOR_MODE,
+                //     PVOID TimerContext, BOOLEAN ResumeTimer, LONG Period, PBOOLEAN PreviousState)
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || kind_of(obj) != TIMER_NOTIFICATION) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 8);
+        if (!mem.ok(arg(1), 8) || (int32_t)arg(6) < 0) return finish(xboxkrnl::status::X_STATUS_INVALID_PARAMETER, 8);
+        const int32_t prev = signal(obj);
+        const int64_t due = (int64_t)(((uint64_t)mem.rd32(arg(1) + 4) << 32) | mem.rd32(arg(1)));
+        ke_set_timer(exec, *heap, obj, due, arg(6), 0, arg(2), arg(4));
+        if (mem.ok(arg(7), 1)) mem.ptr(arg(7))[0] = prev > 0;
+        return finish(0, 8);
+    }
+    case 185: { // NTSTATUS NtCancelTimer(HANDLE, PBOOLEAN CurrentState)
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || kind_of(obj) != TIMER_NOTIFICATION) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        ke_cancel_timer(exec, *heap, obj);
+        if (mem.ok(arg(1), 1)) mem.ptr(arg(1))[0] = signal(obj) > 0;
+        return finish(0, 2);
+    }
+    case 216: { // NTSTATUS NtQueryTimer(HANDLE, PTIMER_BASIC_INFORMATION {LARGE_INTEGER RemainingTime; BOOLEAN TimerState})
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || kind_of(obj) != TIMER_NOTIFICATION) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        uint64_t remaining = 0;
+        if (auto it = heap->timers.find(hle_ram_pa(exec.ctx, obj)); it != heap->timers.end()) {
+            const uint64_t now = heap->interrupt_time();
+            remaining = it->second.due > now ? it->second.due - now : 0;
+        }
+        mem.wr64(arg(1), remaining);
+        if (mem.ok(arg(1) + 8, 1)) mem.ptr(arg(1) + 8)[0] = signal(obj) > 0;
+        return finish(0, 2);
+    }
+
+    // ---- object queries ----
+    case 209: { // NTSTATUS NtQueryEvent(HANDLE, PEVENT_BASIC_INFORMATION {EVENT_TYPE EventType; LONG EventState})
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || kind_of(obj) != EVENT_NOTIFICATION) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        mem.wr32(arg(1), type_of(obj) == EVENT_SYNCHRONIZATION ? 1 : 0);
+        mem.wr32(arg(1) + 4, (uint32_t)signal(obj));
+        return finish(0, 2);
+    }
+    case 213: { // NTSTATUS NtQueryMutant(HANDLE, PMUTANT_BASIC_INFORMATION {LONG CurrentCount;
+                //     BOOLEAN OwnedByCaller; BOOLEAN AbandonedState})
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || type_of(obj) != MUTANT) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        mem.wr32(arg(1), (uint32_t)signal(obj));
+        if (mem.ok(arg(1) + 4, 2)) {
+            mem.ptr(arg(1) + 4)[0] = signal(obj) <= 0 && mem.rd32(obj + xboxkrnl::kmutant::OWNER_THREAD) == current_kthread();
+            mem.ptr(arg(1) + 4)[1] = mem.ok(obj + xboxkrnl::kmutant::ABANDONED, 1) ? mem.ptr(obj + xboxkrnl::kmutant::ABANDONED)[0] : 0;
+        }
+        return finish(0, 2);
+    }
+    case 214: { // NTSTATUS NtQuerySemaphore(HANDLE, PSEMAPHORE_BASIC_INFORMATION {LONG CurrentCount; LONG MaximumCount})
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || type_of(obj) != SEMAPHORE) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        mem.wr32(arg(1), (uint32_t)signal(obj));
+        mem.wr32(arg(1) + 4, mem.rd32(obj + 16));
+        return finish(0, 2);
+    }
+
+    // ---- I/O completion objects (a KQUEUE header; the packets kept by the kernel) ----
+    case 191: { // NTSTATUS NtCreateIoCompletion(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG Count)
+        const uint32_t count = arg(3);
+        return create_object(arg(0), arg(2), kqueue::BYTES, QUEUE, 4,
+                             [&](uint32_t obj) { ke_initialize_queue(exec, obj, count); });
+    }
+    case 227:   // NTSTATUS NtSetIoCompletion(HANDLE, PVOID KeyContext, PVOID ApcContext, NTSTATUS, ULONG_PTR Information)
+    case 79: {  // NTSTATUS IoSetIoCompletion(PVOID IoCompletion, PVOID KeyContext, PVOID ApcContext, NTSTATUS, ULONG_PTR)
+        const uint32_t obj = ordinal == 79 ? arg(0) : object_of(arg(0));
+        if (!obj || type_of(obj) != QUEUE) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 5);
+        heap->io_completion_packets[obj_key(obj)].push_back({arg(1), arg(2), arg(3), arg(4)});
+        set_sig(obj, signal(obj) + 1);
+        heap->sync_progress = true;
+        return finish(0, 5);
+    }
+    case 212: { // NTSTATUS NtQueryIoCompletion(HANDLE, PIO_COMPLETION_BASIC_INFORMATION {LONG Depth})
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || type_of(obj) != QUEUE) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 2);
+        mem.wr32(arg(1), (uint32_t)signal(obj));
+        return finish(0, 2);
+    }
+    case 223: { // NTSTATUS NtRemoveIoCompletion(HANDLE, PVOID* KeyContext, PVOID* ApcContext,
+                //     PIO_STATUS_BLOCK, PLARGE_INTEGER Timeout)
+        const uint32_t fs = exec.ctx.fs_base;
+        uint32_t obj = object_of(arg(0));
+        if (heap->wait_objects.count(fs)) obj = heap->wait_objects[fs][0];   // retrying: held
+        if (!obj || type_of(obj) != QUEUE) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 5);
+        const uint32_t key_out = arg(1), ctx_out = arg(2), iosb = arg(3);
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        wait(held_objects({obj}), false, arg(4), 5, false);
+        const bool done = exec.ctx.eip != retry_eip;
+        if (done && exec.ctx.gp[GP_EAX] == 0) {
+            auto& packets = heap->io_completion_packets[obj_key(obj)];
+            if (!packets.empty()) {
+                const XbeHeap::IoCompletionPacket pk = packets.front();
+                packets.pop_front();
+                set_sig(obj, std::max(0, signal(obj) - 1));
+                mem.wr32(key_out, pk.key);
+                mem.wr32(ctx_out, pk.apc_context);
+                mem.wr32(iosb, pk.status);
+                mem.wr32(iosb + 4, pk.information);
+            } else {
+                exec.ctx.gp[GP_EAX] = X_STATUS_TIMEOUT;
+            }
+        }
+        release_if_done(retry_eip);
+        return true;
+    }
+
+    // ---- directory objects ----
+    case 188: { // NTSTATUS NtCreateDirectoryObject(PHANDLE, POBJECT_ATTRIBUTES)
+        return create_object(arg(0), arg(1), 16, OB_DIRECTORY, 2,
+                             [&](uint32_t obj) { mem.wr32(obj, OB_DIRECTORY); });
+    }
+    case 201: { // NTSTATUS NtOpenDirectoryObject(PHANDLE, POBJECT_ATTRIBUTES)
+        mem.wr32(arg(0), 0);
+        const ObjName n = object_name(arg(1));
+        if (n.status || n.key.second.empty()) return finish(n.status ? n.status : 0xC0000033u, 2);
+        auto it = heap->named_objects.find(n.key);
+        if (it == heap->named_objects.end()) {
+            // The kernel's own directories exist from boot.
+            static const char* const builtin[] = {"\\", "\\??", "\\device", "\\win32namedobjects"};
+            if (n.key.first || std::none_of(std::begin(builtin), std::end(builtin),
+                                            [&](const char* b) { return n.key.second == b; }))
+                return finish(0xC0000034u, 2);                  // NAME_NOT_FOUND
+            const uint32_t obj = new_object(16);
+            if (!obj) return finish(0xC0000017u, 2);
+            mem.wr32(obj, OB_DIRECTORY);
+            heap->ref_object(obj);                              // permanent
+            it = heap->named_objects.emplace(n.key, obj).first;
+        }
+        if (kind_of(it->second) != OB_DIRECTORY) return finish(0xC0000024u, 2);
+        add_handle(arg(0), it->second);
+        return finish(0, 2);
+    }
+    case 208: { // NTSTATUS NtQueryDirectoryObject(HANDLE, PVOID Buffer, ULONG Length, BOOLEAN RestartScan,
+                //     PULONG Context, PULONG ReturnLength): the entries are not enumerated here
+        const uint32_t obj = object_of(arg(0));
+        if (!obj || kind_of(obj) != OB_DIRECTORY) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 6);
+        if (arg(5)) mem.wr32(arg(5), 0);
+        return finish(xboxkrnl::status::X_STATUS_NO_MORE_ENTRIES, 6);
+    }
+
+    // ---- the object manager ----
+    case 239: { // NTSTATUS ObCreateObject(POBJECT_TYPE, POBJECT_ATTRIBUTES, ULONG ObjectBodySize, PVOID* Object)
+        const uint32_t obj = new_object(std::max<uint32_t>(arg(2), 4));
+        mem.wr32(arg(3), obj);
+        return finish(obj ? 0 : 0xC0000017u, 4);
+    }
+    case 241: { // NTSTATUS ObInsertObject(PVOID Object, POBJECT_ATTRIBUTES, ULONG ObjectPointerBias, PHANDLE)
+        const uint32_t obj = arg(0);
+        const ObjName n = object_name(arg(1));
+        if (n.status) return finish(n.status, 4);
+        if (!n.key.second.empty()) {
+            if (heap->named_objects.count(n.key)) return finish(0xC0000035u, 4);   // NAME_COLLISION
+            heap->named_objects[n.key] = obj;
+        }
+        for (uint32_t i = 0; i < arg(2); ++i) heap->ref_object(obj);
+        if (arg(3)) add_handle(arg(3), obj);
+        return finish(0, 4);
+    }
+    case 242: { // VOID ObMakeTemporaryObject(PVOID Object): its name goes
+        const uint32_t obj = arg(0);
+        for (auto it = heap->named_objects.begin(); it != heap->named_objects.end(); )
+            it = it->second == obj ? heap->named_objects.erase(it) : std::next(it);
+        return finish(0, 1);
+    }
+    case 146: { // VOID KeSetEventBoostPriority(PRKEVENT, PRKTHREAD* Thread)
+        set_sig(arg(0), 1);
+        heap->sync_progress = true;
+        return finish(0, 2);
+    }
+
     case ORD_NtWaitForMultipleObjectsEx: { // (Count, HANDLE*, WAIT_TYPE, WaitMode, Alertable, PLARGE_INTEGER)
         std::vector<uint32_t> objs;
         for (uint32_t i = 0; i < std::min<uint32_t>(arg(0), 64); ++i) objs.push_back(object_of(mem.rd32(arg(1) + 4 * i)));
@@ -2021,6 +2367,10 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
         const int32_t one = 1;
         if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
         heap.sync_progress = true;
+        if (t.apc) {
+            const uint64_t st = boot_system_time + now;
+            heap.apcs[t.apc_fs].push_back({t.apc, t.apc_context, (uint32_t)st, (uint32_t)(st >> 32)});
+        }
         const uint32_t dpc = hle_ram_pa(ctx, t.dpc);
         if (t.dpc && dpc + xboxkrnl::kdpc::BYTES <= ram_size) {
             uint32_t routine = 0, context = 0;
@@ -2223,12 +2573,13 @@ inline uint32_t xe_unload_section(Executor& exec, uint32_t sec) {
 // printf-style formatting of a guest format string and its cdecl arguments
 // (stack argument `first` onwards), for DbgPrint: %d %i %u %x %X %o %p %c
 // %s %%, with flags, width, precision and the l / h / ll / I64 sizes.
-inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
+// The arguments are the dwords at `args_va` (the stack, or a va_list).
+inline std::string hle_format_at(Executor& exec, uint32_t fmt_va, uint32_t args_va) {
     GuestMem mem = guest_mem(exec);
     std::string out;
-    int argi = first;
-    auto next = [&] { return stack_arg(exec, argi++); };
-    for (uint32_t p = fmt_va; mem.ok(p, 1) && out.size() < 1024; ++p) {
+    uint32_t argp = args_va;
+    auto next = [&] { const uint32_t v = mem.rd32(argp); argp += 4; return v; };
+    for (uint32_t p = fmt_va; mem.ok(p, 1) && out.size() < 4096; ++p) {
         char c = (char)*mem.ptr(p);
         if (!c) break;
         if (c != '%') { out += c; continue; }
@@ -2239,8 +2590,9 @@ inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
             if (!strchr("-+ #0123456789.", c)) break;
             spec += c;
         }
-        bool wide = false;
-        while (mem.ok(p, 1) && strchr("lhIL6", (char)*mem.ptr(p))) {     // sizes
+        bool wide = false, spec_wide = false;
+        while (mem.ok(p, 1) && strchr("lhILw6", (char)*mem.ptr(p))) {    // sizes
+            if (*mem.ptr(p) == 'w' || *mem.ptr(p) == 'l') spec_wide = true;
             if (*mem.ptr(p) == 'l' && mem.ok(p + 1, 1) && *mem.ptr(p + 1) == 'l') wide = true;
             if (*mem.ptr(p) == 'I' && mem.ok(p + 2, 2) && *mem.ptr(p + 1) == '6') { wide = true; p += 2; }
             ++p;
@@ -2261,10 +2613,18 @@ inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
         }
         case 'p': snprintf(buf, sizeof buf, "%08X", next()); out += buf; break;
         case 'c': out += (char)next(); break;
-        case 's': {
+        case 's': case 'S': {
+            // %s: ANSI (%ls / %ws / %S: UTF-16, narrowed)
+            const bool wstr = c == 'S' || spec_wide;
             uint32_t sp = next();
             std::string str = "(null)";
-            if (sp) { str.clear(); for (uint32_t q = sp; mem.ok(q, 1) && *mem.ptr(q) && str.size() < 512; ++q) str += (char)*mem.ptr(q); }
+            if (sp && wstr) {
+                str.clear();
+                for (uint32_t q = sp; mem.ok(q, 2) && mem.rd16(q) && str.size() < 512; q += 2) {
+                    const uint16_t w = mem.rd16(q);
+                    str += w < 0x100 ? (char)w : '?';
+                }
+            } else if (sp) { str.clear(); for (uint32_t q = sp; mem.ok(q, 1) && *mem.ptr(q) && str.size() < 512; ++q) str += (char)*mem.ptr(q); }
             snprintf(buf, sizeof buf, (spec + "s").c_str(), str.c_str());
             out += buf;
             break;
@@ -2274,6 +2634,11 @@ inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
         }
     }
     return out;
+}
+
+// The arguments from stack argument `first` on (cdecl variadic calls).
+inline std::string hle_format(Executor& exec, uint32_t fmt_va, int first) {
+    return hle_format_at(exec, fmt_va, exec.ctx.gp[GP_ESP] + 4 + 4 * (uint32_t)first);
 }
 
 // Days since 1970-01-01 of a proleptic Gregorian date, and back (Howard
@@ -2348,6 +2713,10 @@ inline bool hle_exception_handler(Executor& exec, uint8_t vector, uint32_t eip, 
     return seh_cpu_exception(exec, heap->seh[exec.ctx.fs_base], vector, eip, error);
 }
 
+} // namespace xbe
+#include "hle_ext.hpp"
+namespace xbe {
+
 inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
 
@@ -2416,6 +2785,13 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
     if (hle_sync_ordinal(exec, heap, ordinal)) return true;
+    // A crypto function the title replaced (XcUpdateCrypto): its own code
+    // runs, with the caller's arguments and return address as they are.
+    if (ordinal >= ORD_XcSHAInit && ordinal < ORD_XcSHAInit + 16 && heap->crypto_override[ordinal - ORD_XcSHAInit]) {
+        exec.ctx.eip = heap->crypto_override[ordinal - ORD_XcSHAInit];
+        return true;
+    }
+    if (hle_ext_ordinal(exec, heap, ordinal)) return true;
 
     // Detect spin-wait: rapid repeated Enter/Leave CS pattern.
     // After enough spins, yield to let DPCs/timers fire.
@@ -2848,10 +3224,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_KeCancelTimer: {
         // BOOLEAN KeCancelTimer(PKTIMER Timer): whether it was set.
-        const uint32_t timer = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
-        const bool was = heap->timers.erase(timer) > 0;
-        if (timer && timer + 4 <= exec.ram_size) (*pptr(exec, timer + 3)) = 0;   // Inserted
-        exec.ctx.gp[GP_EAX] = was ? 1 : 0;
+        exec.ctx.gp[GP_EAX] = ke_cancel_timer(exec, *heap, stack_arg(exec, 0)) ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
     }
@@ -2988,29 +3361,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_KeSetTimerEx: {
         // BOOLEAN KeSetTimer(PKTIMER, LARGE_INTEGER DueTime, PKDPC)
         // BOOLEAN KeSetTimerEx(PKTIMER, LARGE_INTEGER DueTime, LONG Period (ms), PKDPC)
-        // DueTime < 0: relative (100 ns); otherwise absolute system time.
-        // Returns whether the timer was already set.  The timer is
-        // unsignaled until it expires (hle_fire_timers).
+        // Returns whether the timer was already set (ke_set_timer).
         const bool ex = ordinal == ORD_KeSetTimerEx;
-        const uint32_t timer = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
         const int64_t due_in = (int64_t)(((uint64_t)stack_arg(exec, 2) << 32) | stack_arg(exec, 1));
-        const uint32_t period_ms = ex ? stack_arg(exec, 3) : 0;
-        const uint32_t dpc = stack_arg(exec, ex ? 4 : 3);
-        const uint64_t now = heap->interrupt_time();
-        uint64_t due;
-        if (due_in < 0) due = now + (uint64_t)(-due_in);
-        else due = (uint64_t)due_in > heap->boot_system_time ? (uint64_t)due_in - heap->boot_system_time : 0;
-        const bool was = heap->timers.erase(timer) > 0;
-        heap->timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc};
-        if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
-            const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
-            (*pptr(exec, timer + 3)) = 1;                            // Inserted
-            memcpy(pptr(exec, timer) + 4, &zero, 4);             // SignalState
-            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME, &lo, 4);
-            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DUE_TIME + 4, &hi, 4);
-            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::DPC, &dpc, 4);
-            memcpy(pptr(exec, timer) + xboxkrnl::ktimer::PERIOD, &period_ms, 4);
-        }
+        const bool was = ke_set_timer(exec, *heap, stack_arg(exec, 0), due_in, ex ? stack_arg(exec, 3) : 0,
+                                      stack_arg(exec, ex ? 4 : 3));
         exec.ctx.gp[GP_EAX] = was ? 1 : 0;
         stdcall_cleanup(exec, ex ? 5 : 4);
         return true;
@@ -3165,25 +3520,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     // ---- Synchronisation primitives (single-threaded stubs) ----
 
-    case ORD_KeInitializeTimerEx: {
-        // void KeInitializeTimerEx(PKTIMER, TIMER_TYPE): an unset,
-        // unsignaled notification (0) or synchronization (1) timer.
-        // KTIMER: Header (Type, Absolute, Size, Inserted; SignalState;
-        // WaitListHead), DueTime (0x10), TimerListEntry (0x18), Dpc (0x20),
-        // Period (0x24).
-        const uint32_t timer = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
-        heap->timers.erase(timer);
-        if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
-            memset(pptr(exec, timer), 0, 0x28);
-            (*pptr(exec, timer)) = (uint8_t)(8 + (stack_arg(exec, 1) & 1));   // TimerNotification/SynchronizationObject
-            (*pptr(exec, timer + 2)) = 0x28 / 4;
-            const uint32_t wl = timer + xboxkrnl::dispatcher_header::WAIT_LIST_HEAD, le = timer + xboxkrnl::ktimer::TIMER_LIST_ENTRY;
-            memcpy(pptr(exec, timer) + 8, &wl, 4);  memcpy(pptr(exec, timer) + 12, &wl, 4);
-            memcpy(pptr(exec, timer) + 0x18, &le, 4); memcpy(pptr(exec, timer) + 0x1C, &le, 4);
-        }
+    case ORD_KeInitializeTimerEx:
+        // void KeInitializeTimerEx(PKTIMER, TIMER_TYPE)
+        ke_initialize_timer(exec, *heap, stack_arg(exec, 0), stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
-    }
 
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)
@@ -3424,9 +3765,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(&len2, gptr(exec, s2_ptr), 2);
             memcpy(&buf2, gptr(exec, s2_ptr) + 4, 4);
         }
+        const bool ci = (stack_arg(exec, 2) & 0xFF) != 0;
         bool eq = (len1 == len2);
-        if (eq && len1 > 0 && buf1 + len1 <= exec.ram_size && buf2 + len2 <= exec.ram_size)
-            eq = (memcmp(gptr(exec, buf1), gptr(exec, buf2), len1) == 0);
+        if (eq && len1 > 0 && buf1 + len1 <= exec.ram_size && buf2 + len2 <= exec.ram_size) {
+            for (uint32_t i = 0; eq && i < len1; ++i) {
+                uint8_t a = *gptr(exec, buf1 + i), b = *gptr(exec, buf2 + i);
+                if (ci) { a = hle_upper_char(a); b = hle_upper_char(b); }
+                eq = a == b;
+            }
+        }
         exec.ctx.gp[GP_EAX] = eq ? 1u : 0u;
         stdcall_cleanup(exec, 3);
         return true;
@@ -3515,8 +3862,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_KeBugCheck:
-        xlog::print(xlog::Level::error, "[hle] KeBugCheck(0x%08X)\n", exec.ctx.gp[GP_EAX]);
+        // VOID KeBugCheck(ULONG BugCheckCode)
+        xlog::print(xlog::Level::error, "[hle] KeBugCheck(0x%08X)\n", stack_arg(exec, 0));
         exec.ctx.halted = true;
+        stdcall_cleanup(exec, 1);
         return true;
 
     case ORD_KeBugCheckEx:
@@ -3556,6 +3905,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_FscSetCacheSize:
         // NTSTATUS FscSetCacheSize(ULONG NumberOfPages)
+        heap->fsc_cache_pages = stack_arg(exec, 0);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 1);
         return true;
@@ -3765,14 +4115,19 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_RtlFreeAnsiString:
-        // void RtlFreeAnsiString(PANSI_STRING)
+    case ORD_RtlFreeUnicodeString: {
+        // void RtlFree{Ansi,Unicode}String(PSTRING): the buffer an
+        // Allocate conversion gave it goes back to the pool.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t str = stack_arg(exec, 0), buf = mem.rd32(str + 4);
+        if (buf) {
+            heap->free(buf);
+            mem.wr32(str, 0);
+            mem.wr32(str + 4, 0);
+        }
         stdcall_cleanup(exec, 1);
         return true;
-
-    case ORD_RtlFreeUnicodeString:
-        // void RtlFreeUnicodeString(PUNICODE_STRING)
-        stdcall_cleanup(exec, 1);
-        return true;
+    }
 
     case ORD_RtlTryEnterCriticalSection: {
         // BOOLEAN RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION)
@@ -3795,7 +4150,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
 
     case ORD_KeInitializeQueue:
-        // void KeInitializeQueue(PKQUEUE, ULONG)
+        // void KeInitializeQueue(PKQUEUE, ULONG Count)
+        ke_initialize_queue(exec, stack_arg(exec, 0), stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
 
@@ -4346,9 +4702,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     case ORD_RtlUpcaseUnicodeChar: {
         // WCHAR RtlUpcaseUnicodeChar(WCHAR SourceChar)
-        uint32_t ch = stack_arg(exec, 0);
-        if (ch >= 'a' && ch <= 'z') ch -= 32;
-        exec.ctx.gp[GP_EAX] = ch;
+        exec.ctx.gp[GP_EAX] = hle_upcase_wchar((uint16_t)stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
     }
@@ -4359,19 +4713,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 1; // TRUE -- pretend signature is valid
         stdcall_cleanup(exec, 3);
         return true;
-    case ORD_XcModExp:
-        // ULONG XcModExp(PULONG Result, PULONG Base, PULONG Exp, PULONG Mod, ULONG Len)
-        // Stub: set result to 0
-        {
-            uint32_t result_ptr = stack_arg(exec, 0);
-            uint32_t len = stack_arg(exec, 4);
-            if (result_ptr + len <= exec.ram_size && len > 0)
-                memset(gptr(exec, result_ptr), 0, len);
-        }
-        exec.ctx.gp[GP_EAX] = 0;
-        stdcall_cleanup(exec, 5);
-        return true;
-
     case ORD_XcDESKeyParity: {
         // VOID XcDESKeyParity(PUCHAR Key, ULONG KeyLen)
         // Sets odd parity on each byte of a DES key
