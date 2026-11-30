@@ -131,6 +131,51 @@ std::vector<uint8_t> make_fatx_disk() {
     return disk;
 }
 
+// A small XDVDFS disc for the self-test (48 sectors of 2048 bytes): the
+// volume descriptor at sector 32, the root directory at 33 with
+//   media\        directory at sector 34, holding readme.txt (sector 40, 7 bytes)
+//   big.bin       5000 bytes at sector 41, byte i = (i * 7 + 3) & 0xFF
+//   test.txt      "Hello, XDVDFS!\n" at sector 44
+// Directories are binary trees: "MEDIA" is the root node, "BIG.BIN" its left
+// child, "TEST.TXT" its right one (entries compare upper-cased).
+std::vector<uint8_t> make_xdvdfs_disc() {
+    constexpr uint32_t SECTOR = 2048, SECTORS = 48;
+    std::vector<uint8_t> disc((size_t)SECTORS * SECTOR, 0);
+    auto put16 = [&](size_t off, uint16_t v) { memcpy(&disc[off], &v, 2); };
+    const char* magic = "MICROSOFT*XBOX*MEDIA";
+    const size_t vd = 32 * SECTOR;
+    memcpy(&disc[vd], magic, 20);
+    put32(disc, vd + 20, 33);              // root directory sector
+    put32(disc, vd + 24, SECTOR);          // root directory size
+    put32(disc, vd + 28, 0x2A3B4C5Du);     // timestamp (FILETIME), low
+    put32(disc, vd + 32, 0x01C0FFEEu);     // high
+    memcpy(&disc[vd + 0x7EC], magic, 20);
+    // One directory entry at `off`; returns the offset after it (4-aligned).
+    auto dirent = [&](size_t off, uint16_t left, uint16_t right, uint32_t sector, uint32_t size, uint8_t attr,
+                      const char* name) {
+        const size_t n = strlen(name);
+        put16(off, left);
+        put16(off + 2, right);
+        put32(disc, off + 4, sector);
+        put32(disc, off + 8, size);
+        disc[off + 12] = attr;
+        disc[off + 13] = (uint8_t)n;
+        memcpy(&disc[off + 14], name, n);
+        return (off + 14 + n + 3) & ~(size_t)3;
+    };
+    const size_t root = 33 * SECTOR, media = 34 * SECTOR;
+    memset(&disc[root], 0xFF, SECTOR);
+    memset(&disc[media], 0xFF, SECTOR);
+    dirent(root + 0, 20 / 4, 44 / 4, 34, SECTOR, 0x10, "media");   // 20 bytes
+    dirent(root + 20, 0, 0, 41, 5000, 0x20, "big.bin");            // 24 bytes
+    dirent(root + 44, 0, 0, 44, 15, 0x20, "test.txt");
+    dirent(media + 0, 0, 0, 40, 7, 0x01, "readme.txt");
+    memcpy(&disc[40 * SECTOR], "Readme\n", 7);
+    for (uint32_t i = 0; i < 5000; ++i) disc[41 * SECTOR + i] = (uint8_t)((i * 7 + 3) & 0xFF);
+    memcpy(&disc[44 * SECTOR], "Hello, XDVDFS!\n", 15);
+    return disc;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -172,7 +217,7 @@ int main(int argc, char** argv) {
     cfg.xbe_path = xbe;
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
-    std::vector<uint8_t> fatx_disk;
+    std::vector<uint8_t> fatx_disk, dvd_disc;
     if (selftest) {   // XkBootInfo.flags, at EBX
         uint32_t info = sys.exec->ctx.gp[GP_EBX], flags;
         memcpy(&flags, sys.exec->ram + info + 12, 4);
@@ -183,6 +228,9 @@ int main(int argc, char** argv) {
         fatx_disk = make_fatx_disk();
         sys.hw->ide.primary.image_data = fatx_disk.data();
         sys.hw->ide.primary.image_size = fatx_disk.size();
+        // And an XDVDFS disc in the DVD drive for the CD-ROM self-test.
+        dvd_disc = make_xdvdfs_disc();
+        sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
     }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.

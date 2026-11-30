@@ -102,6 +102,21 @@ LBA28 PIO driver for the primary IDE channel, written from the register model
 in xemu (hw/ide) and Cromwell's IDE driver, not ported from nboxkrnl (which has
 no real disk driver).
 
+src/io/cdrom.hpp, src/io/cdrom.cpp
+                   <- nboxkrnl src/io/cdrom/cdrom.hpp, src/io/cdrom/cdrom.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+    Changes: nboxkrnl's driver leaves its requests to the host; here the
+    device, its \??\CdRom0: link and the SCSI/DVDX2 structures are kept and
+    the requests are served by a real ATAPI driver: IRP_MJ_READ, the CD-ROM
+    IOCTLs (drive geometry from READ CAPACITY, check verify with TEST UNIT
+    READY, SCSI pass-through, eject/load) and a sector helper for XDVDFS.
+    The fixed DVD-9 sector count is gone.
+
+src/io/atapi.hpp, src/io/atapi.cpp are oxkrnl's own (GPL-2.0-or-later): the
+ATAPI PACKET driver for the DVD drive on the secondary IDE channel (PIO,
+polled, REQUEST SENSE on CHECK CONDITION), written from the register model in
+xemu (hw/ide) and Cromwell's ATAPI code.
+
 src/io/fatx.hpp, src/io/fatx.cpp are oxkrnl's own (GPL-2.0-or-later): the FATX
 file system reading the volume on the real disk through the HDD/ATA block layer.
 The on-disk format (superblock, FAT16/FAT32, 64-byte directory entries, cluster

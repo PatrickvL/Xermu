@@ -35,6 +35,8 @@ set(XK_SOURCES
     src/hal.cpp
     src/interrupt.cpp
     src/io/ata.cpp
+    src/io/atapi.cpp
+    src/io/cdrom.cpp
     src/io/device_queue.cpp
     src/io/drivers_stub.cpp
     src/io/fatx.cpp

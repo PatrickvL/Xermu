@@ -984,6 +984,39 @@ __attribute__((noinline)) void test_fatx_rename() {
     check("FATX: rename over an existing file", cok);
 }
 
+// ---- CD-ROM (ATAPI) -----------------------------------------------------------------
+// The harness puts a 48-sector XDVDFS disc in the DVD drive (secondary master).
+
+}  // namespace
+
+NTSTATUS AtapiTestUnitReady();
+NTSTATUS CdromGetSectorCount(ULONG* SectorCount);
+NTSTATUS CdromReadSectors(ULONG Lba, ULONG Count, PVOID Buffer);
+
+namespace {
+__attribute__((noinline)) void test_cdrom() {
+    NTSTATUS t = AtapiTestUnitReady();
+    check("CD-ROM: TEST UNIT READY with a disc", NT_SUCCESS(t));
+    ULONG sectors = 0;
+    NTSTATUS s = CdromGetSectorCount(&sectors);
+    check("CD-ROM: READ CAPACITY", NT_SUCCESS(s) && sectors == 48);
+
+    // Sectors 32-33 in one READ(10): the volume descriptor and the root directory.
+    auto* buf = static_cast<UCHAR*>(ExAllocatePoolWithTag(2 * 2048, 'tsCS'));
+    bool ok = buf && NT_SUCCESS(CdromReadSectors(32, 2, buf));
+    const char* magic = "MICROSOFT*XBOX*MEDIA";
+    for (int i = 0; ok && i < 20; ++i) ok = buf[i] == (UCHAR)magic[i] && buf[0x7EC + i] == (UCHAR)magic[i];
+    ok = ok && buf[2048 + 13] == 5 && buf[2048 + 14] == 'm';   // root directory: "media"
+    check("CD-ROM: READ(10) of the volume descriptor", ok);
+
+    // Past the end of the disc: CHECK CONDITION, LBA out of range.
+    s = buf ? CdromReadSectors(48, 1, buf) : STATUS_UNSUCCESSFUL;
+    check("CD-ROM: a read past the disc fails with its sense", s == STATUS_NONEXISTENT_SECTOR);
+    if (buf) ExFreePool(buf);
+}
+}  // namespace
+
+namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -1007,6 +1040,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_set_information();
     test_fatx_delete();
     test_fatx_rename();
+    test_cdrom();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }
