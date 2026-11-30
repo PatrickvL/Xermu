@@ -40,6 +40,7 @@
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/host_env.hpp"
 #include "gpu/vk_loader.hpp"
+#include "frontend/app_icon.hpp"
 #include "frontend/input_map.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
@@ -1535,6 +1536,17 @@ int main(int argc, char** argv) {
         return 1;
     }
     app.window = window;
+#ifndef __APPLE__
+    // The title bar and switcher icon (X11; Windows before the exe's icon
+    // resource is used).  macOS shows the bundle's icon in the Dock.
+    if (SDL_Surface* icon = SDL_CreateSurfaceFrom(frontend::APP_ICON_SIZE, frontend::APP_ICON_SIZE,
+                                                  SDL_PIXELFORMAT_RGBA32,
+                                                  const_cast<uint8_t*>(frontend::APP_ICON_RGBA),
+                                                  frontend::APP_ICON_SIZE * 4)) {
+        SDL_SetWindowIcon(window, icon);
+        SDL_DestroySurface(icon);
+    }
+#endif
 
     // Init Vulkan
     VulkanContext vk;

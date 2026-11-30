@@ -569,6 +569,11 @@ else()
     endif()
 endif()
 
+# Windows: the application icon in xermu.exe.
+if(WIN32)
+    target_sources(xermu PRIVATE packaging/windows/xermu.rc)
+endif()
+
 # macOS: Xermu.app.  Contents/MacOS/Xermu, Info.plist (packaging/macos), the
 # icon, and MoltenVK in Contents/Frameworks (with its licence in Resources),
 # which the frontend loads first (src/gpu/vk_loader.hpp): macOS has no
