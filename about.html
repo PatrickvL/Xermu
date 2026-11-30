@@ -117,7 +117,7 @@
               hardware registers, from a vectored exception handler.</li>
           <li><b>NV2A, low level.</b> Registering the GPU as a device, splitting it into
               its engines, and porting XQEMU's PGRAPH work.</li>
-          <li><b>Direct3D 8 to 9.</b> Much of the port of the renderer in 2018, with the
+          <li><b>Direct3D 8 to 9.</b> Part of the renderer's port in 2018, with the
               texture format conversions and vertex buffer handling it needed.</li>
           <li><b>HLSL shaders.</b> Xbox vertex programs moved to HLSL in 2019, pixel shaders
               in 2020 and 2021, including the texture-stage extensions only the Xbox has.</li>
@@ -163,14 +163,14 @@
            chasing every corner where the host's model differs. Interpreting the state does
            not have those corners.</p></li>
     <li><h3>The GPU reads the push buffer</h3>
-        <p>Three push-buffer decoders on the CPU, across two emulators, each ending in a
-           translation to draw calls. Xermu's is a compute shader.</p></li>
+        <p>Push-buffer decoders on the CPU, in two emulators, each ended in a translation to
+           draw calls. Xermu's is a compute shader.</p></li>
     <li><h3>A real CPU core</h3>
         <p>Cxbx-style emulators run game code directly and patch what they can find.
            Years of symbol detection show where that ends. Xermu keeps the near-native speed
            and emulates the machine underneath.</p></li>
     <li><h3>Kernels, plural</h3>
-        <p>Having implemented the kernel API twice at high level, the third time includes a
+        <p>Having worked on the kernel API at high level in two emulators, the third time includes a
            guest-side kernel that drives real hardware registers.</p></li>
     <li><h3>Hardware is the reference</h3>
         <p>The habit of writing down each known difference from the NV2A dates from the
