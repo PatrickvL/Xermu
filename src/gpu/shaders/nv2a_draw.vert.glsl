@@ -202,6 +202,9 @@ const uint NV097_SET_SPECULAR_PARAMS      = 0x09E0;
 const uint NV097_SET_SPECULAR_PARAMS_BACK = 0x1E28;
 const uint NV097_SET_EYE_POSITION         = 0x0A50;
 const uint LIGHT_LOCAL_RANGE = 0x24u;
+// The light unit's multiply: 0 times anything (Inf included) is 0.
+float zmul1(float a, float b) { return a == 0.0 || b == 0.0 ? 0.0 : a * b; }
+vec3 zmul(vec3 a, float b) { return vec3(zmul1(a.x, b), zmul1(a.y, b), zmul1(a.z, b)); }
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              out vec4 d0, out vec4 d1) {
     // The back side's sources are SET_COLOR_MATERIAL [15:8] (from the
@@ -250,9 +253,12 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
         float att = 1.0, ndl, ndh;
         if (kind == 1u) {
-            vec3 dir = normalize(pg_vec3(l + LIGHT_DIRECTION));
+            // The direction is used as given, not normalised (Specular
+            // ControlFlags_FF: D3D-style (1, 0, 1) lights the quads
+            // sqrt(2) times brighter than the unit direction).
+            vec3 dir = pg_vec3(l + LIGHT_DIRECTION);
             ndl = max(dot(n, dir), 0.0);
-            ndh = max(dot(n, local_eye ? normalize(dir + vp_eye) : pg_vec3(l + LIGHT_HALF_VECTOR)), 0.0);
+            ndh = max(dot(n, local_eye ? normalize(normalize(dir) + vp_eye) : pg_vec3(l + LIGHT_HALF_VECTOR)), 0.0);
         } else {
             vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
@@ -273,8 +279,12 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                 } else if (sv < 1.0) {
                     float f = 0.0;
                     if (sv > -sf.x) {
+                        // A zero denominator gives an infinite factor
+                        // (FoFixed_0_0_0: the colours saturate where the
+                        // light's colour is not 0, like AtFixed_0_0_0).
                         float den = sf.y * sv + sf.z;
-                        f = den == 0.0 ? 1.0 : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
+                        f = den == 0.0 ? uintBitsToFloat(0x7F800000u)
+                          : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
                     }
                     att *= f;
                 }
@@ -285,9 +295,11 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             float den = sp.y * ndh + sp.z;
             pf = den == 0.0 ? 10000.0 : den > 0.0 ? clamp((ndh + sp.x) / den, 0.0, 10000.0) : 0.0;
         }
-        c0 += pg_vec3(lc + LIGHT_AMBIENT) * amat * att;
-        c0 += pg_vec3(lc + LIGHT_DIFFUSE) * dmat * (ndl * att);
-        c1 += pg_vec3(lc + LIGHT_SPECULAR) * smat * (pf * att);
+        // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
+        // colour component stays 0, the others saturate).
+        c0 += zmul(pg_vec3(lc + LIGHT_AMBIENT) * amat, att);
+        c0 += zmul(pg_vec3(lc + LIGHT_DIFFUSE) * dmat, zmul1(ndl, att));
+        c1 += zmul(pg_vec3(lc + LIGHT_SPECULAR) * smat, zmul1(pf, att));
     }
     d0 = vec4(c0, alpha);
     d1 = vec4(c1, specular.a);   // (SPECULAR_ENABLE: see specular_outputs())
@@ -496,8 +508,9 @@ vec4 transform_vertex(uint draw, uint s) {
         } else {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
-            o_regs[7] = v_regs[7];   // back diffuse / specular
-            o_regs[8] = v_regs[8];
+            // The back colours are not passed through: (0, 0, 0, 1)
+            // (Specular_back ControlFlagsLightDisable_FF).
+            o_regs[7] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
         }
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
         [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
@@ -585,8 +598,11 @@ void specular_outputs(bool program) {
             o_regs[3].rgb += o_regs[4].rgb;
             o_regs[7].rgb += o_regs[8].rgb;
         }
+        // Both sides pass the *front* vertex specular through
+        // (Specular_back ControlFlagsNoLight_FF); unlit back colours stay
+        // (0, 0, 0, 1) (ControlFlagsLightDisable_FF).
         o_regs[4] = v_regs[4];
-        o_regs[8] = v_regs[8];
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) o_regs[8] = v_regs[4];
     }
     if ((lc & 0x20000u) == 0u) o_regs[4].a = o_regs[8].a = 1.0;
 }
