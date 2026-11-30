@@ -499,24 +499,31 @@ const uint NV097_SET_LINE_WIDTH          = 0x0380;
 const uint NV097_SET_POINT_PARAMS        = 0x0A30;
 const uint NV097_SET_POINT_SIZE          = 0x043C;
 
-// Point size in pixels: a vertex program's oPts.x; fixed function
-// SET_POINT_SIZE (6.3) or, with SET_POINT_PARAMS_ENABLE, the distance
-// attenuation of SET_POINT_PARAMS (a, b, c, scale, -, -, bias, bias2), as
-// xemu.
+// Point size in pixels, as xemu.  Without SET_POINT_PARAMS_ENABLE it is
+// SET_POINT_SIZE (6.3) for vertex programs too (oPts is ignored; the parser
+// drops values above 0x1FF and those sent inside BEGIN/END).  With it, a
+// vertex program's oPts.x, or the fixed function's distance attenuation of
+// SET_POINT_PARAMS (a, b, c, size range, -, -, scale bias, min size)
+// clamped to [min(p7, 63.875), min(p3 + min, 63.875)].
 float point_size(bool program) {
     float size;
-    if (program) {
-        size = o_regs[6].x;
-    } else if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) != 0u) {
-        float d = length(g_eye_pos.xyz);
+    if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
+        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0;
+        size = program ? (size <= 0.0 ? 1.0 : size) : max(size, 1.0);
+    } else if (program) {
+        size = clamp(o_regs[6].x, 1.0, 64.0);
+    } else {
+        float d = length(g_eye_pos);
         float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS + 4u);
         float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
-        size = inversesqrt(max(a + b * d + c * d * d, 1e-30)) + pg_float(NV097_SET_POINT_PARAMS + 24u);
-        size = size * pg_float(NV097_SET_POINT_PARAMS + 12u) + pg_float(NV097_SET_POINT_PARAMS + 28u);
-    } else {
-        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0;
+        float range = pg_float(NV097_SET_POINT_PARAMS + 12u);
+        float min_size = pg_float(NV097_SET_POINT_PARAMS + 28u);
+        float lo = min(min_size, 63.875), hi = min(range + lo, 63.875);
+        size = inversesqrt(a + b * d + c * d * d) + pg_float(NV097_SET_POINT_PARAMS + 24u);
+        size = size * range + min_size;
+        size = bits_isnan(size) ? lo : clamp(size, lo, hi);
     }
-    return clamp(size, 1.0, 64.0);
+    return size;
 }
 
 void main() {

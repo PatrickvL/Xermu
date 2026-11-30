@@ -94,6 +94,7 @@ const uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT   = 0x1760;
 const uint NV097_SET_TWO_SIDE_LIGHT_EN          = 0x17C4;
 const uint NV097_SET_SHADER_CLIP_PLANE_MODE     = 0x17F8;
 const uint NV097_SET_BEGIN_END                  = 0x17FC;
+const uint NV097_SET_POINT_SIZE                 = 0x043C;
 const uint NV097_ARRAY_ELEMENT16                = 0x1800;
 const uint NV097_ARRAY_ELEMENT32                = 0x1808;
 const uint NV097_DRAW_ARRAYS                    = 0x1810;
@@ -678,6 +679,11 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
 
     switch (method) {
+    case NV097_SET_POINT_SIZE:
+        // Ignored inside BEGIN/END, and values above 0x1FF are dropped, not
+        // masked (xemu e0f44c1cb9, aa496f863f; point_size_tests).
+        if (pg_read(NV097_SET_BEGIN_END) != 0u || d > 0x1FFu) return;
+        break;
     case NV097_SET_TRANSFORM_PROGRAM_LOAD:
         vs_program_write_pos = d * 4u;
         break;

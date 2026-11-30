@@ -832,13 +832,13 @@ void main() {
     bool back_colors = (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u && !front_facing;
     regs[4] = q8(back_colors ? v_bcolor0 : v_color0);
     regs[5] = q8(back_colors ? v_bcolor1 : v_color1);
-    // Point sprites (SET_POINT_SMOOTH_ENABLE): the texture coordinates are
-    // the position within the point.
+    // Point sprites (SET_POINT_SMOOTH_ENABLE, points): only texture
+    // coordinate 3 becomes the position within the point, (s, t, 1, 1), as
+    // xemu's psh.c.  (Polygons in POINT fill mode are sprites too on the
+    // NV2A; the fill modes are not drawn yet.)
     uint prim = ds(g_draw, DS_PRIMITIVE);
     bool sprite = prim == 1u && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
-    vec4 sprite_tc = vec4(v_point, 0.0, 1.0);
-    vec4 tc[4] = vec4[4](sprite ? sprite_tc : v_tex0, sprite ? sprite_tc : v_tex1,
-                         sprite ? sprite_tc : v_tex2, sprite ? sprite_tc : v_tex3);
+    vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, 1.0, 1.0) : v_tex3);
     vec4 tex[4] = vec4[4](vec4(0.0), vec4(0.0), vec4(0.0), vec4(0.0));
     texture_stages(tc, tex);
     for (uint t = 0u; t < 4u; t++) tex[t] = q9(tex[t]);   // (signed texels: n / 127)
