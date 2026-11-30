@@ -77,8 +77,10 @@ void xk_mm_init(const XkBootInfo* bi) {
     reserve(0, 0x10000);
     reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
     // The NV2A instance memory and the page above it, at the top of the
-    // first 64 MB (MmClaimGpuInstanceMemory).
+    // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
+    // at the top of RAM too, as on a development kit.
     reserve(0x03FE0000, 0x20000);
+    if (g_ram_size > (64u << 20)) reserve(g_ram_size - 0x20000, 0x20000);
     if (bi) {
         ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
         reserve(bi_pa, sizeof(XkBootInfo));
@@ -140,6 +142,15 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
     }
     xk_restore_flags(flags);
     return 0;
+}
+
+void xk_release_reserved_pages(ULONG pa, ULONG size) {
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size) / XK_PAGE_SIZE && p < g_pages; ++p) {
+        set_used(p, false);
+        g_run[p] = 0;
+    }
+    xk_restore_flags(flags);
 }
 
 void xk_free_pages(ULONG pa) {

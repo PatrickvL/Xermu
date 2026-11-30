@@ -337,7 +337,9 @@ implemented, 175 stubs):
 - **Ps/Ob/Nt**: PsCreateSystemThread(Ex) with the image's TLS template,
   a handle table, NtClose and the Nt sync objects (unnamed).
 - **Mm** (`vm.cpp`): VADs in the user range, commit by page, the Mm
-  queries, the NV2A instance memory at 0x03FE0000 reserved at boot.
+  queries, the NV2A instance memory at 0x03FE0000 reserved at boot (and its
+  copy at the top of 128 MB); MmClaimGpuInstanceMemory frees what D3D does
+  not keep and returns the end of it with 64 KB of padding, as the original.
 - **Hal/Ex/Rtl/Xc/Io/Av/Xe**: SMBus with the EEPROM read at boot and
   ExQueryNonVolatileSetting, read/write locks (ported from nboxkrnl),
   critical sections, strings, SHA-1/HMAC, symbolic links, the CRTC start,
@@ -406,10 +408,10 @@ Items 8-10 are in for the hard disk and the DVD drive:
   mounted (no remount on STATUS_VERIFY_REQUIRED), DVD authentication
   itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 54 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 55 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
 XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, two check
-AvSetDisplayMode's CRTC set-up.
+AvSetDisplayMode's CRTC set-up and one MmClaimGpuInstanceMemory.
 `test_xkernel_boot --dvd <iso>` (no `--xbe`) boots the kernel with a disc
 and lets it start the disc's `default.xbe`; for such title boots it
 attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with

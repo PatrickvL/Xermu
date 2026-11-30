@@ -218,13 +218,29 @@ XK_EXPORT(NtProtectVirtualMemory);
 extern "C" VOID XBOXAPI MmPersistContiguousMemory(ULONG, ULONG, BOOLEAN) {}
 XK_EXPORT(MmPersistContiguousMemory);
 
-// The NV2A's instance memory: the 64 KB at physical 0x03FE0000, below the
-// top of the first 64 MB (reserved at boot).  D3D takes its top part.
+// The NV2A's instance memory: the 64 KB at physical 0x03FE0000, 64 KB below
+// the top of the first 64 MB (reserved at boot, with its copy at the top of
+// a 128 MB RAM).  The caller keeps the top `bytes` of it (rounded up to
+// pages; MAXULONG keeps it all) and the rest goes back to the allocator.
+// Returns where the instance memory ends, as the original kernel does: the
+// top of RAM less the padding (the 64 KB between its end and the top).
 extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG bytes, ULONG* padding) {
-    constexpr ULONG INSTANCE_END = 0x03FF0000;
-    if (padding) *padding = 0;
-    if (bytes > 0x10000) return 0;
-    return xk_pa_to_va(INSTANCE_END - bytes);
+    constexpr ULONG INSTANCE_BASE = 0x03FE0000, INSTANCE_SIZE = 0x10000, PADDING = 0x10000;
+    static ULONG kept = INSTANCE_SIZE;
+    if (padding) *padding = PADDING;
+    if (bytes != 0xFFFFFFFFu) {
+        bytes = round_up(bytes, XK_PAGE_SIZE);
+        KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+        if (bytes < kept) {   // release what is no longer kept, below the part that stays
+            const ULONG from = INSTANCE_SIZE - kept, size = kept - bytes;
+            xk_release_reserved_pages(INSTANCE_BASE + from, size);
+            if (xk_ram_size() > (64u << 20))
+                xk_release_reserved_pages(xk_ram_size() - INSTANCE_SIZE - PADDING + from, size);
+            kept = bytes;
+        }
+        xk_lower_irql(old);
+    }
+    return xk_pa_to_va(xk_ram_size() - PADDING);
 }
 XK_EXPORT(MmClaimGpuInstanceMemory);
 

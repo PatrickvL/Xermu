@@ -31,6 +31,7 @@ extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
 extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
 extern "C" ULONG XBOXAPI AvSetDisplayMode(void*, ULONG, ULONG, ULONG, ULONG, ULONG);
+extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG, ULONG*);
 
 namespace {
 
@@ -1076,6 +1077,22 @@ __attribute__((noinline)) void test_display_mode() {
               height() == 720 && reg32(0x600800) == 0x00300000);
 }
 
+// MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end
+// of the instance memory with its padding, the unclaimed pages freed (in
+// both copies with 128 MB), nothing more on the second call.
+__attribute__((noinline)) void test_gpu_instance_memory() {
+    const ULONG copies = xk_ram_size() > (64u << 20) ? 2 : 1;
+    const ULONG before = xk_free_page_count();
+    ULONG padding = 0;
+    const ULONG end = MmClaimGpuInstanceMemory(0x4800, &padding);
+    const ULONG after = xk_free_page_count();
+    ULONG padding2 = 0;
+    const ULONG end2 = MmClaimGpuInstanceMemory(0x4800, &padding2);
+    check("MmClaimGpuInstanceMemory keeps the top of the instance memory",
+          end == xk_pa_to_va(xk_ram_size() - 0x10000) && padding == 0x10000 && after - before == 11 * copies &&
+              end2 == end && padding2 == padding && xk_free_page_count() == after);
+}
+
 __attribute__((noinline)) void test_xdvdfs() {
     // A file in the root, by name in any case.
     HANDLE h = nullptr;
@@ -1206,6 +1223,7 @@ void XBOXAPI selftest_main(void*) {
     test_cdrom();
     test_xdvdfs();
     test_display_mode();
+    test_gpu_instance_memory();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }
