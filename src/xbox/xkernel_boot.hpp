@@ -63,7 +63,9 @@ inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
 // each) and freshly formatted FATX with 16 KiB clusters, as retail disks
 // have (XAPI checks the cluster size), and empty roots.  `cache5_mb` makes
 // partition 5, the utility drive titles copy their data to (Halo's maps,
-// Galleon's resources), larger: up to 256 MiB, which the image holds in RAM.
+// Galleon's resources), larger: up to
+// a retail disk's 750 MiB.  The image is held in RAM, zero pages mapped
+// lazily, so only what the title writes takes memory.
 // XERMU_XKERNEL_CACHE_MB: partition 5's size for the tools (opt-in; 16 MiB
 // without it).
 inline uint32_t xkernel_cache5_mb_from_env() {
@@ -71,15 +73,39 @@ inline uint32_t xkernel_cache5_mb_from_env() {
     return e && *e ? (uint32_t)strtoul(e, nullptr, 10) : 16;
 }
 
-inline std::vector<uint8_t> xkernel_title_disk(uint32_t cache5_mb = 16) {
+// A zero-filled disk image whose pages the host maps when first written
+// (calloc of a large block maps zero pages), unlike a std::vector, which
+// writes every byte.
+class XkernelDisk {
+public:
+    XkernelDisk() = default;
+    explicit XkernelDisk(size_t bytes) : ptr_(static_cast<uint8_t*>(std::calloc(bytes, 1))), size_(ptr_ ? bytes : 0) {}
+    XkernelDisk(XkernelDisk&& o) noexcept : ptr_(o.ptr_), size_(o.size_) { o.ptr_ = nullptr; o.size_ = 0; }
+    XkernelDisk& operator=(XkernelDisk&& o) noexcept {
+        if (this != &o) { std::free(ptr_); ptr_ = o.ptr_; size_ = o.size_; o.ptr_ = nullptr; o.size_ = 0; }
+        return *this;
+    }
+    XkernelDisk(const XkernelDisk&) = delete;
+    XkernelDisk& operator=(const XkernelDisk&) = delete;
+    ~XkernelDisk() { std::free(ptr_); }
+    uint8_t* data() { return ptr_; }
+    size_t size() const { return size_; }
+    uint8_t& operator[](size_t i) { return ptr_[i]; }
+private:
+    uint8_t* ptr_ = nullptr;
+    size_t size_ = 0;
+};
+
+inline XkernelDisk xkernel_title_disk(uint32_t cache5_mb = 16) {
     constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768;
     if (cache5_mb < 16) cache5_mb = 16;
-    if (cache5_mb > 256) cache5_mb = 256;
+    if (cache5_mb > 750) cache5_mb = 750;
     uint32_t sectors[PARTS] = {SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, cache5_mb * 2048};
-    auto put32 = [](std::vector<uint8_t>& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
+    auto put32 = [](XkernelDisk& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
     uint64_t total = FIRST_LBA;
     for (uint32_t s : sectors) total += s;
-    std::vector<uint8_t> disk(total * 512, 0);
+    XkernelDisk disk(total * 512);
+    if (!disk.data()) return disk;
     memcpy(&disk[0], "****PARTINFO****", 16);
     const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
                                 "XBOX GAME SWAP 3"};

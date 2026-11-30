@@ -283,6 +283,7 @@ int main(int argc, char** argv) {
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
     std::vector<uint8_t> fatx_disk, dvd_disc;
+    xbox::XkernelDisk title_disk;
     if (selftest) {   // XkBootInfo at EBX
         XkBootInfo bi;
         const uint32_t info = sys.exec->ctx.gp[GP_EBX];
@@ -312,9 +313,9 @@ int main(int argc, char** argv) {
         sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
-        fatx_disk = xbox::xkernel_title_disk(xbox::xkernel_cache5_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
-        sys.hw->ide.primary.image_data = fatx_disk.data();
-        sys.hw->ide.primary.image_size = fatx_disk.size();
+        title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache5_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+        sys.hw->ide.primary.image_data = title_disk.data();
+        sys.hw->ide.primary.image_size = title_disk.size();
     }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.

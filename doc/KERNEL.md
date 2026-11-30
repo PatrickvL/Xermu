@@ -644,7 +644,7 @@ seconds), the gaps each title found first, all fixed:
 | Turok Evolution | 60 | none (its probes for loose text files fail as they should; the text is in its archives) |
 
 The test disk's partitions are 16 MiB each (`xbox::xkernel_title_disk`);
-`XERMU_XKERNEL_CACHE_MB` (up to 256, held in RAM) enlarges partition 5, the
+`XERMU_XKERNEL_CACHE_MB` (up to a retail disk's 750, held in RAM with zero pages mapped as written) enlarges partition 5, the
 utility drive, in `test_xkernel_boot` and `xermu_capture`.
 
 **Page protection**: committed user pages carry their protection in the

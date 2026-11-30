@@ -476,7 +476,7 @@ int capture_main(int argc, char** argv) {
         printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
         return 2;
     }
-    std::vector<uint8_t> title_disk;
+    xbox::XkernelDisk title_disk;
     if (xkernel) {   // a formatted hard disk for the title's drives (E:, caches)
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache5_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         sys.hw->ide.primary.image_data = title_disk.data();
