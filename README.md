@@ -16,6 +16,21 @@ Xermu's CPU core is also usable on its own, as a library: through its own
 **Website:** <https://patrickvl.github.io/Xermu/>, an overview of how Xermu works, and
 [about the author](https://patrickvl.github.io/Xermu/about.html).
 
+## Supported platforms
+
+Xermu runs on x86-64 hosts only: its JIT generates x86-64 code. What has been
+shown on each:
+
+| Host | Status |
+|---|---|
+| Linux x86-64 | The development platform, where titles are run and tested. CI builds on Ubuntu 24.04 (glibc 2.39). |
+| SteamOS / Steam Deck | The AppImage's dependency check has been tested. Gaming Mode support (fullscreen, a controller UI) is written but not yet tried on a Deck; see [Steam Deck / SteamOS](#steam-deck--steamos). |
+| Windows x64 | CI builds with MSVC and runs the tests on Windows Server 2022, and runs the tests of a MinGW build under Wine. |
+| FreeBSD 14 amd64 | CI builds it, frontend included, and runs the tests. The frontend is untested on real hardware. |
+| macOS (Intel, or Apple silicon through Rosetta 2) | CI on macOS 15 runs the tests and starts the packaged app with MoltenVK. Built for macOS 12 and newer; no title has been run on a Mac yet. See [macOS](#macos). |
+
+A native ARM64 host is planned, not started: [doc/ARM64_HOST.md](doc/ARM64_HOST.md).
+
 ![Halo: Combat Evolved's opening cutscene, the Pillar of Autumn, rendered by Xermu in HLE mode](doc/images/halo-pillar-of-autumn.png)
 
 *Halo: Combat Evolved, the opening cutscene (HLE mode).*
@@ -354,6 +369,9 @@ console.
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 
 ### Steam Deck / SteamOS
+
+Not yet tried on a Steam Deck: the steps and the behaviour below are how
+Xermu is written to work there.
 
 Use the AppImage from the releases: it needs no installation and runs on
 SteamOS's read-only system (it takes the Vulkan driver, audio, display and
