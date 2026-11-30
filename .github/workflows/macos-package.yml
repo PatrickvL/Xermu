@@ -102,4 +102,6 @@ jobs:
           ls -la "$mnt"
           test -f "$mnt/README.txt" && test -f "$mnt/LICENSE.txt" && test -L "$mnt/Applications"
           packaging/macos/check-app.sh "$mnt/Xermu.app" ${{ matrix.check }}
-          hdiutil detach "$mnt"
+          # -force: after the expected abort on the Intel runner, the crash
+          # reporter may still hold the image open.
+          hdiutil detach -force "$mnt"
