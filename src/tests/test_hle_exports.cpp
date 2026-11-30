@@ -393,7 +393,22 @@ static void test_crypto() {
     CHECK(k.exec.ctx.eip == 0x00031000u && k.pops == 0);
 }
 
+static void test_dos_errors() {
+    printf("=== RtlNtStatusToDosError ===\n");
+    auto kp = std::make_unique<Kernel>();
+    Kernel& k = *kp;
+    CHECK(k.call(301, {0}) == 0 && k.pops == 1);
+    CHECK(k.call(301, {0x80000006u}) == 18);    // NO_MORE_FILES -> ERROR_NO_MORE_FILES
+    CHECK(k.call(301, {0xC0000011u}) == 38);    // END_OF_FILE -> ERROR_HANDLE_EOF
+    CHECK(k.call(301, {0xC000007Fu}) == 112);   // DISK_FULL
+    CHECK(k.call(301, {0xC0000103u}) == 267);   // NOT_A_DIRECTORY -> ERROR_DIRECTORY
+    CHECK(k.call(301, {0x00000103u}) == 997);   // PENDING -> ERROR_IO_PENDING
+    CHECK(k.call(301, {0xC0070057u}) == 0x57);  // FACILITY_WIN32
+    CHECK(k.call(301, {0xC0001234u}) == 317);   // unknown
+}
+
 int main() {
+    test_dos_errors();
     test_table();
     test_strings();
     test_integers();

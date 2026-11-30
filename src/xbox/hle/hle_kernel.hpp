@@ -174,6 +174,71 @@ inline uint64_t xbox_boot_system_time_from_host() {
     return t < XBOX_MIN_SYSTEM_TIME ? XBOX_MIN_SYSTEM_TIME : t;
 }
 
+// RtlNtStatusToDosError: the Win32 error XAPI's GetLastError gives for an
+// NTSTATUS (the codes the kernel's file system, object and memory calls
+// return).  An NTSTATUS of the Win32 facility (0xC007xxxx) carries its error
+// in the low word; other unknown codes give ERROR_MR_MID_NOT_FOUND (317).
+inline uint32_t hle_nt_status_to_dos_error(uint32_t status) {
+    struct Map { uint32_t status, error; };
+    static constexpr Map kMap[] = {
+        {0x00000000u, 0},    // SUCCESS
+        {0x00000102u, 258},  // TIMEOUT -> WAIT_TIMEOUT
+        {0x00000103u, 997},  // PENDING -> ERROR_IO_PENDING
+        {0x40000000u, 183},  // OBJECT_NAME_EXISTS -> ERROR_ALREADY_EXISTS
+        {0x80000005u, 234},  // BUFFER_OVERFLOW -> ERROR_MORE_DATA
+        {0x80000006u, 18},   // NO_MORE_FILES -> ERROR_NO_MORE_FILES
+        {0x8000001Au, 259},  // NO_MORE_ENTRIES -> ERROR_NO_MORE_ITEMS
+        {0x80000016u, 1784}, // VERIFY_REQUIRED -> ERROR_INVALID_USER_BUFFER
+        {0xC0000001u, 31},   // UNSUCCESSFUL -> ERROR_GEN_FAILURE
+        {0xC0000002u, 1},    // NOT_IMPLEMENTED -> ERROR_INVALID_FUNCTION
+        {0xC0000003u, 87},   // INVALID_INFO_CLASS -> ERROR_INVALID_PARAMETER
+        {0xC0000004u, 24},   // INFO_LENGTH_MISMATCH -> ERROR_BAD_LENGTH
+        {0xC0000005u, 998},  // ACCESS_VIOLATION -> ERROR_NOACCESS
+        {0xC0000008u, 6},    // INVALID_HANDLE
+        {0xC000000Du, 87},   // INVALID_PARAMETER
+        {0xC000000Eu, 2},    // NO_SUCH_DEVICE -> ERROR_FILE_NOT_FOUND
+        {0xC000000Fu, 2},    // NO_SUCH_FILE -> ERROR_FILE_NOT_FOUND
+        {0xC0000010u, 1},    // INVALID_DEVICE_REQUEST -> ERROR_INVALID_FUNCTION
+        {0xC0000011u, 38},   // END_OF_FILE -> ERROR_HANDLE_EOF
+        {0xC0000013u, 21},   // NO_MEDIA_IN_DEVICE -> ERROR_NOT_READY
+        {0xC0000014u, 1785}, // UNRECOGNIZED_MEDIA -> ERROR_UNRECOGNIZED_MEDIA
+        {0xC0000015u, 27},   // NONEXISTENT_SECTOR -> ERROR_SECTOR_NOT_FOUND
+        {0xC0000017u, 8},    // NO_MEMORY -> ERROR_NOT_ENOUGH_MEMORY
+        {0xC0000018u, 487},  // CONFLICTING_ADDRESSES -> ERROR_INVALID_ADDRESS
+        {0xC0000022u, 5},    // ACCESS_DENIED
+        {0xC0000023u, 122},  // BUFFER_TOO_SMALL -> ERROR_INSUFFICIENT_BUFFER
+        {0xC0000024u, 6},    // OBJECT_TYPE_MISMATCH -> ERROR_INVALID_HANDLE
+        {0xC0000032u, 1393}, // DISK_CORRUPT_ERROR -> ERROR_DISK_CORRUPT
+        {0xC0000033u, 123},  // OBJECT_NAME_INVALID -> ERROR_INVALID_NAME
+        {0xC0000034u, 2},    // OBJECT_NAME_NOT_FOUND -> ERROR_FILE_NOT_FOUND
+        {0xC0000035u, 183},  // OBJECT_NAME_COLLISION -> ERROR_ALREADY_EXISTS
+        {0xC000003Au, 3},    // OBJECT_PATH_NOT_FOUND -> ERROR_PATH_NOT_FOUND
+        {0xC0000043u, 32},   // SHARING_VIOLATION
+        {0xC0000046u, 288},  // MUTANT_NOT_OWNED -> ERROR_NOT_OWNER
+        {0xC0000047u, 298},  // SEMAPHORE_LIMIT_EXCEEDED -> ERROR_TOO_MANY_POSTS
+        {0xC0000056u, 5},    // DELETE_PENDING -> ERROR_ACCESS_DENIED
+        {0xC000007Fu, 112},  // DISK_FULL
+        {0xC000009Au, 1450}, // INSUFFICIENT_RESOURCES -> ERROR_NO_SYSTEM_RESOURCES
+        {0xC000009Cu, 23},   // DEVICE_DATA_ERROR -> ERROR_CRC
+        {0xC000009Fu, 487},  // FREE_VM_NOT_AT_BASE -> ERROR_INVALID_ADDRESS
+        {0xC00000A2u, 19},   // MEDIA_WRITE_PROTECTED -> ERROR_WRITE_PROTECT
+        {0xC00000A3u, 21},   // DEVICE_NOT_READY -> ERROR_NOT_READY
+        {0xC00000BAu, 5},    // FILE_IS_A_DIRECTORY -> ERROR_ACCESS_DENIED
+        {0xC00000BBu, 50},   // NOT_SUPPORTED
+        {0xC00000D4u, 17},   // NOT_SAME_DEVICE
+        {0xC0000101u, 145},  // DIRECTORY_NOT_EMPTY -> ERROR_DIR_NOT_EMPTY
+        {0xC0000103u, 267},  // NOT_A_DIRECTORY -> ERROR_DIRECTORY
+        {0xC0000121u, 5},    // CANNOT_DELETE -> ERROR_ACCESS_DENIED
+        {0xC0000128u, 6},    // FILE_CLOSED -> ERROR_INVALID_HANDLE
+        {0xC000014Fu, 1005}, // UNRECOGNIZED_VOLUME
+        {0xC0000185u, 1117}, // IO_DEVICE_ERROR
+        {0xC000026Eu, 21},   // VOLUME_DISMOUNTED -> ERROR_NOT_READY
+    };
+    for (const Map& m : kMap) if (m.status == status) return m.error;
+    if ((status & 0xFFFF0000u) == 0xC0070000u) return status & 0xFFFFu;   // FACILITY_WIN32
+    return 317;                                                          // ERROR_MR_MID_NOT_FOUND
+}
+
 // Named kernel ordinals used in the handler below
 // Reference: https://xboxdevwiki.net/Kernel#Kernel_exports
 enum KernelOrdinal : uint32_t {
@@ -2034,7 +2099,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // the OVERLAPPED starts with the IO_STATUS_BLOCK.
         uint32_t routine = arg(0), iosb = arg(1);
         uint32_t status = mem.rd32(iosb), bytes = mem.rd32(iosb + 4);
-        uint32_t error = status == 0 ? 0u : status == 0xC0000011u ? 38u /*ERROR_HANDLE_EOF*/ : 31u;
+        uint32_t error = hle_nt_status_to_dos_error(status);
         stdcall_cleanup(exec, 3);
         uint32_t ret = mem.rd32(exec.ctx.gp[GP_ESP]);
         exec.ctx.gp[GP_ESP] += 4;
@@ -3141,26 +3206,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_RtlNtStatusToDosError: {
+    case ORD_RtlNtStatusToDosError:
         // ULONG RtlNtStatusToDosError(NTSTATUS Status)
-        uint32_t status = stack_arg(exec, 0);
-        uint32_t dos_error;
-        switch (status) {
-        case 0x00000000u: dos_error = 0; break;                     // STATUS_SUCCESS
-        case 0xC0000034u: dos_error = 2; break;                     // STATUS_OBJECT_NAME_NOT_FOUND → ERROR_FILE_NOT_FOUND
-        case 0xC000003Au: dos_error = 3; break;                     // STATUS_OBJECT_PATH_NOT_FOUND → ERROR_PATH_NOT_FOUND
-        case 0xC0000035u: dos_error = 183; break;                   // STATUS_OBJECT_NAME_COLLISION → ERROR_ALREADY_EXISTS
-        case 0xC0000022u: dos_error = 5; break;                     // STATUS_ACCESS_DENIED → ERROR_ACCESS_DENIED
-        case 0xC0000008u: dos_error = 6; break;                     // STATUS_INVALID_HANDLE → ERROR_INVALID_HANDLE
-        case 0xC000000Du: dos_error = 87; break;                    // STATUS_INVALID_PARAMETER → ERROR_INVALID_PARAMETER
-        case 0xC0000017u: dos_error = 8; break;                     // STATUS_NO_MEMORY → ERROR_NOT_ENOUGH_MEMORY
-        case 0xC0000002u: dos_error = 1; break;                     // STATUS_NOT_IMPLEMENTED → ERROR_INVALID_FUNCTION
-        default:          dos_error = (status >> 30) ? 317u : 0; break; // fallback
-        }
-        exec.ctx.gp[GP_EAX] = dos_error;
+        exec.ctx.gp[GP_EAX] = hle_nt_status_to_dos_error(stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
-    }
 
     case ORD_HalReturnToFirmware: {
         // HalReturnToFirmware(FIRMWARE_REENTRY: 0=Halt, 1=Reboot, 2=QuickReboot, 3=KdReboot, 4=Fatal)
