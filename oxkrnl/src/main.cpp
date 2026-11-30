@@ -75,6 +75,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_pci_log_devices();
     fill_hardware_info();
     xk_smbus_init();
+    xk_av_init();
     xk_io_init();
 
     xk_clock_init();

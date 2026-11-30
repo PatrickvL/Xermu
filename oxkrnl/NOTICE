@@ -190,6 +190,30 @@ MmAllocateContiguousMemoryEx and MmSetAddressProtect (src/mm.cpp,
 xk_valid_system_protect, after nboxkrnl's MiConvertPageToSystemPtePermissions),
 and MmQueryAddressProtect's answer for contiguous memory (src/vm.cpp).
 
+Taken from Cromwell (XboxDev, https://github.com/XboxDev/cromwell @ 86f5473,
+master as of 2026-11-30):
+
+src/av_encoder.cpp <- drivers/video/conexant.c (Oliver Schwartz) and
+                      drivers/video/focus.c (David Pye): the Conexant CX25871
+                      and Focus FS454 default register tables, the HDTV and
+                      VGA register values, the register layout of each
+                      field, the TV standards' timing constants (vidstda),
+                      the load sequences and the PLL, burst, subcarrier,
+                      WSS and blanking formulas.  Those files name the GNU
+                      GPL without a version number, so any version may be
+                      chosen (GPL-2.0 section 9); taken as GPL-2.0-or-later.
+    Changes: integer arithmetic instead of floating point; the encoder's
+    input timing is the NV2A raster src/av.cpp programs instead of the
+    result of Cromwell's overscan search; the Focus PLL computes M from N
+    instead of searching it.
+src/av.cpp         follows the register order of SetGPURegister in
+                      drivers/video/VideoInitialization.c (Oliver Schwartz,
+                      GPL-2.0-or-later) for the PRAMDAC flat-panel timing
+                      and the CRTC; the values are the raster's (standard
+                      BT.601 / SMPTE 296M / 274M timing), not Cromwell's.
+Not used: drivers/video/xcalibur-regs.h (a register dump) and xcalibur.c;
+the Xcalibur is detected but not programmed.
+
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
 the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and

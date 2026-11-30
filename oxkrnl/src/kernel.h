@@ -180,6 +180,7 @@ void xk_pic_eoi(ULONG irq);
 ULONG xk_pci_read32(ULONG bus, ULONG dev, ULONG fn, ULONG reg);
 void xk_pci_log_devices();
 void xk_smbus_init();   // smbus.cpp: reads the EEPROM
+void xk_av_init();      // av.cpp: the AV pack and the video encoder (after the SMBus)
 void xk_io_init();      // io.cpp: the kernel's symbolic links
 
 // ---- Ke: clock, timers (clock.cpp) -----------------------------------------

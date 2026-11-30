@@ -942,8 +942,9 @@ if(_xk_enable)
     set_tests_properties(xkernel_boot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
     add_test(NAME xkernel_selftest COMMAND test_xkernel_boot --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
-    # The same with a development kit's 128 MB (the second instance memory copy).
-    add_test(NAME xkernel_selftest_128mb COMMAND test_xkernel_boot --selftest --ram 128
+    # The same with a development kit's 128 MB (the second instance memory copy)
+    # and a Focus video encoder (the Av set-up of the other common board).
+    add_test(NAME xkernel_selftest_128mb COMMAND test_xkernel_boot --selftest --ram 128 --encoder focus
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(xkernel_selftest_128mb PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
     # A Direct3D title under the open kernel, until it presents frames, e.g.

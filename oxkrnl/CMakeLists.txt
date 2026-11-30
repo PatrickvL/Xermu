@@ -28,6 +28,8 @@ endforeach()
 
 set(XK_SOURCES
     src/apc.cpp
+    src/av.cpp
+    src/av_encoder.cpp
     src/clock.cpp
     src/debug.cpp
     src/dispatch.cpp

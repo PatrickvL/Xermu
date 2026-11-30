@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//
+// Av: the display modes (av.cpp) and the video encoders (av_encoder.cpp).
+#pragma once
+
+#include "kernel.h"
+
+// The video encoder on the SMBus, probed at boot.
+enum class AvEncoder : UCHAR { None, Conexant, Focus, Xcalibur };
+constexpr UCHAR AV_CONEXANT_ADDRESS = 0x8A, AV_FOCUS_ADDRESS = 0xD4, AV_XCALIBUR_ADDRESS = 0xE0;   // 8-bit, write
+
+// AV packs (the kernel's AV_PACK_* values, as AvSendTVEncoderOption reports them).
+constexpr ULONG AV_PACK_NONE = 0, AV_PACK_STANDARD = 1, AV_PACK_RFU = 2, AV_PACK_SCART = 3, AV_PACK_HDTV = 4,
+                AV_PACK_VGA = 5, AV_PACK_SVIDEO = 6;
+
+// The scan-out the encoder is fed: an NV2A raster of pixels and lines.
+enum class AvKind : UCHAR { I480, I576, P480, P720, I1080 };
+// The TV standard of an SD mode (the encoder's colour and line timing).
+enum class AvTv : UCHAR { NTSC_M, NTSC_J, PAL_I, PAL_M, PAL_60 };
+
+struct AvRaster {
+    ULONG clock_khz;                       // pixel clock
+    ULONG hactive, hfront, hsync, hback;   // pixels
+    ULONG vactive, vfront, vsync, vback;   // lines
+    ULONG htotal() const { return hactive + hfront + hsync + hback; }
+    ULONG vtotal() const { return vactive + vfront + vsync + vback; }
+};
+
+struct AvMode {
+    AvKind kind;
+    AvTv tv;
+    ULONG pack;      // AV_PACK_*
+    AvRaster r;      // the frame buffer's size is r.hactive x r.vactive
+};
+
+AvEncoder xk_av_encoder();
+// Programs the encoder for `mode` (nothing for the Xcalibur or none).
+void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode);

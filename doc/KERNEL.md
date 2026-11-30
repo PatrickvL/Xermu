@@ -470,8 +470,9 @@ Items 8-10 are in for the hard disk and the DVD drive:
 
 `xkernel_selftest` has 55 checks; the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
-XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, two check
-AvSetDisplayMode's CRTC set-up and one MmClaimGpuInstanceMemory.
+XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, seven check
+AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
+`xkernel_selftest_128mb`) and one MmClaimGpuInstanceMemory.
 `test_xkernel_boot --dvd <iso>` (no `--xbe`) boots the kernel with a disc
 and lets it start the disc's `default.xbe`; for such title boots it
 attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with
@@ -549,8 +550,28 @@ pixel format (GENERAL_CONTROL), the CRTC's pixel depth, pitch and display
 size (through PRMCIO, extended registers unlocked) and PCRTC_START; Xermu
 shows the mode from those registers when no HLE kernel reported one.  The
 size follows the pitch (the height is the standard one for the width, as
-the HLE assumes).  Not yet: the CRTC timings and the video encoder per AV
-mode (SMBus), which a real console needs, and PAL heights.
+the HLE assumes).
+
+**Av** (`av.cpp`, `av_encoder.cpp`): when the mode changes,
+AvSetDisplayMode also programs what a real console needs.  The mode comes
+from the frame buffer's width, the SMC's AV pack, the EEPROM's video
+standard and the user's AV_FLAGS: 1920 wide is 1080i, 1280 wide 720p,
+narrower 480p (HDTV pack with AV_FLAGS_HDTV_480p, or VGA), 576i (PAL-B/G/I
+at 50 Hz) or 480i.  Its raster is the standard timing (480i/480p 858 x 525
+at 27 MHz, SD modes as progressive frames at the field rate for the
+encoder's flicker filter; 576i 864 x 625; 720p 1650 x 750 and 1080i
+2200 x 1125 at 74.25 MHz), a smaller frame buffer centred in it.  The NV2A
+gets it in the PRAMDAC's flat-panel timing registers (0x680800-0x680838)
+and the CRTC (CR00-07, 09, 10-19, 1A, 25, 28, 2D), in the order of
+Cromwell's SetGPURegister.  The encoder, probed at boot (Conexant at 0x45,
+Focus at 0x6A, Xcalibur at 0x70), gets Cromwell's register sets
+(`conexant.c`, `focus.c`) for the mode, computed in integers: SD timing,
+PLL, burst, subcarrier and WSS clock per TV standard; the HDTV and VGA
+sets.  The Xcalibur is detected, not programmed (no reference set-up but
+a register dump, which is not used).  Not yet: the NV2A's interlaced
+scan-out for 1080i, widescreen signalling, and 576-line PAL frame buffers
+(the height follows the width).  Xermu's SMBus models the three encoders
+as register files, one present (`XboxOptions::video_encoder`).
 
 ## Port plan (phase 2 on)
 

@@ -8,6 +8,7 @@
 #include "ob.h"
 #include "ps.h"
 #include "rtl.h"
+#include "av.h"
 
 extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(void*, BOOLEAN, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG*, ULONG, ULONG, ULONG, ULONG*, void*, void*, BOOLEAN,
@@ -28,6 +29,7 @@ extern "C" VOID XBOXAPI RtlInitializeCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlEnterCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlLeaveCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlRaiseException(void*);
+extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR, UCHAR, BOOLEAN, ULONG*);
 extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
 extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
@@ -1094,13 +1096,62 @@ __attribute__((noinline)) void test_display_mode() {
     auto width = [&] { return (cr(0x01) + 1) * 8; };
     auto height = [&] { return (cr(0x12) | ((cr(0x07) & 0x02) << 7) | ((cr(0x07) & 0x40) << 3) | ((cr(0x25) & 0x02) << 9)) + 1; };
 
+    auto vtotal = [&] { return (cr(0x06) | ((cr(0x07) & 0x01) << 8) | ((cr(0x07) & 0x20) << 4) | ((cr(0x25) & 0x01) << 10)) + 2; };
+    auto htotal = [&] { return ((cr(0x00) | ((cr(0x2D) & 0x01) << 8)) + 5) * 8; };   // in pixels, rounded down to 8
+    const AvEncoder enc = xk_av_encoder();
+    auto enc_rd = [&](UCHAR reg) -> ULONG {
+        ULONG v = 0xFFFF;
+        const UCHAR a = enc == AvEncoder::Focus ? AV_FOCUS_ADDRESS : AV_CONEXANT_ADDRESS;
+        HalReadSMBusValue((UCHAR)(a | 1), reg, FALSE, &v);
+        return v;
+    };
+
     AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);   // LIN_X8R8G8B8
     check("AvSetDisplayMode: 640x480, 32 bpp", (cr(0x28) & 3) == 3 && pitch() == 2560 && width() == 640 &&
                                                    height() == 480 && reg32(0x600800) == 0x00200000);
+    // 480i (the default AV settings: NTSC-M, no HDTV flags): 858 x 525 at
+    // 27 MHz, 640 pixels centred in the 720 of BT.601.
+    check("AvSetDisplayMode: 480i timing in the PRAMDAC and the CRTC",
+          reg32(0x680824) == 857 && reg32(0x680820) == 639 && reg32(0x68082C) == 699 && reg32(0x680830) == 761 &&
+              reg32(0x680804) == 524 && reg32(0x680800) == 479 && reg32(0x68080C) == 488 && reg32(0x680810) == 494 &&
+              reg32(0x680838) == 639 && reg32(0x680818) == 479 && htotal() == 856 && vtotal() == 525 &&
+              cr(0x04) == 699 / 8 && cr(0x10) == 487 - 256);
+    if (enc == AvEncoder::Conexant) {
+        // H_CLKI 858, V_LINESI 525, H_CLKO 1716, H_ACTIVE 640 + 5, V_ACTIVEI
+        // 480, H_BLANKI 159, NTSC-M mode, the subcarrier 0x21F07BDB,
+        // PLL 12.0, outputs on after the timing reset.
+        check("AvSetDisplayMode: Conexant 480i registers",
+              enc_rd(0x8A) == 0x5A && enc_rd(0x90) == 0x0D && enc_rd(0x76) == 0xB4 && enc_rd(0x78) == 0x85 &&
+                  enc_rd(0x94) == 0xE0 && enc_rd(0x8C) == 0x9F && enc_rd(0xA2) == 0x0A && enc_rd(0xAE) == 0xDB &&
+                  enc_rd(0xB0) == 0x7B && enc_rd(0xB2) == 0xF0 && enc_rd(0xB4) == 0x21 &&
+                  (enc_rd(0xA0) & 0x3F) == 12 && (enc_rd(0xC4) & 1) && (enc_rd(0x6C) & 0x80));
+    } else if (enc == AvEncoder::Focus) {
+        // 640 + 64 input pixels, scaled up to 710 (128 x 70 / 640), no
+        // vertical scaling, PLL 6.75 MHz / 8 x 128 / 4 = 27 MHz.
+        check("AvSetDisplayMode: Focus 480i registers",
+              enc_rd(0x04) == 0xC0 && enc_rd(0x05) == 0x02 && enc_rd(0x08) == 0 && enc_rd(0x09) == 14 &&
+                  enc_rd(0x06) == 0 && enc_rd(0x07) == 0 && enc_rd(0x18) == 128 - 17 && enc_rd(0x1A) == 7 &&
+                  enc_rd(0x1C) == 3 && enc_rd(0x40) == 0x21 && (enc_rd(0x0C) & 1) == 0);
+    }
     AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x0A030303, 0x11, 1280 * 2, 0x00300000);  // LIN_R5G6B5
     check("AvSetDisplayMode: 1280x720, 16 bpp 5:6:5",
           (cr(0x28) & 3) == 2 && (reg32(0x680600) & 0x1000) && pitch() == 2560 && width() == 1280 &&
               height() == 720 && reg32(0x600800) == 0x00300000);
+    check("AvSetDisplayMode: 720p timing (1650 x 750)",
+          reg32(0x680824) == 1649 && reg32(0x680804) == 749 && reg32(0x68082C) == 1390 && reg32(0x68080C) == 725 &&
+              htotal() == 1648 && vtotal() == 750);
+    if (enc == AvEncoder::Conexant)
+        check("AvSetDisplayMode: Conexant 720p registers",
+              enc_rd(0x2E) == 0xEA && enc_rd(0x32) == 0x49 && enc_rd(0xA0) == 33 && enc_rd(0xD6) == 0x0C);
+    else if (enc == AvEncoder::Focus)
+        check("AvSetDisplayMode: Focus 720p registers",
+              enc_rd(0x92) == 0x1A && enc_rd(0x18) == 0x3B && enc_rd(0x94) == 0x28 && (enc_rd(0x93) & 1));
+    // 1080i: the horizontal total needs bit 8 (CR2D).
+    AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x0E030303, 0x1E, 1920 * 4, 0x00400000);
+    check("AvSetDisplayMode: 1080i timing (2200 x 1125)",
+          width() == 1920 && height() == 1080 && reg32(0x680824) == 2199 && reg32(0x680804) == 1124 &&
+              htotal() == 2200 && vtotal() == 1125 && pitch() == 7680);
+    AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);
 }
 
 // MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end
