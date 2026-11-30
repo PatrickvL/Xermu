@@ -129,6 +129,12 @@ void XBOXAPI count_dpc(KDPC*, void* context, void*, void*) {
     g_dpc_ran += (LONG)(ULONG)context;
 }
 
+KDPC g_chained_dpc;
+void XBOXAPI chain_dpc(KDPC*, void*, void*, void*) {
+    g_dpc_ran += 100;
+    KeInsertQueueDpc(&g_chained_dpc, nullptr, nullptr);
+}
+
 void test_timer_dpc() {
     KTIMER timer;
     KDPC dpc;
@@ -146,6 +152,25 @@ void test_timer_dpc() {
     KeInitializeDpc(&direct, reinterpret_cast<void*>(count_dpc), (void*)10);
     KeInsertQueueDpc(&direct, nullptr, nullptr);
     check("a DPC queued at PASSIVE_LEVEL runs at once", g_dpc_ran == 11);
+
+    // Queued at a device IRQL (as an ISR does): it waits for the IRQL to
+    // drop below DISPATCH_LEVEL, through DISPATCH_LEVEL, and runs once.  A
+    // second insert while queued is refused; one from inside a DPC (the
+    // dispatch interrupt is running) is kept and runs in the same drain.
+    KIRQL old = xk_raise_irql(26 - 3);
+    bool ok = KeInsertQueueDpc(&direct, nullptr, nullptr) && !KeInsertQueueDpc(&direct, nullptr, nullptr);
+    xk_lower_irql(DISPATCH_LEVEL);
+    ok = ok && g_dpc_ran == 11;
+    xk_lower_irql(old);
+    check("a DPC queued at a device IRQL runs once when the IRQL drops", ok && g_dpc_ran == 21);
+
+    KDPC first;
+    KeInitializeDpc(&first, reinterpret_cast<void*>(chain_dpc), nullptr);
+    KeInitializeDpc(&g_chained_dpc, reinterpret_cast<void*>(count_dpc), (void*)1000);
+    old = xk_raise_irql(DISPATCH_LEVEL);
+    KeInsertQueueDpc(&first, nullptr, nullptr);
+    xk_lower_irql(old);
+    check("a DPC queued by a DPC runs in the same drain", g_dpc_ran == 1121);
 }
 
 // ---- Semaphores, mutants, wait-all ----------------------------------------------------------
