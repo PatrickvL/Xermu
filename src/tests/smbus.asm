@@ -14,6 +14,9 @@
 ;  10. EEPROM video standard (offset 0x58)
 ;  11. EEPROM DVD region (offset 0x54) = 0x01
 ;  12. EEPROM time zone (offset 0xEC) = 0x00
+;  13. SMC AV pack = 0x01 (HDTV)
+;  14. Conexant encoder (0x45) registers read back
+;  15. Focus (0x6A) and Xcalibur (0x70) absent: protocol error, no done
 ;
 ; SMBus I/O protocol:
 ;   Port+0x04 (ADDRESS): device address byte (7-bit addr << 1 | R/W bit)
@@ -124,5 +127,41 @@ ORG 0x1000
 ; === 12. EEPROM time zone (offset 0xEC) = 0 ===
     SMBUS_READ 0x54, 0xEC
     ASSERT_EQ eax, 0x00
+
+; === 13. SMC AV pack (device 0x10, cmd 0x04) = 0x01 (HDTV) ===
+    SMBUS_READ 0x10, 0x04
+    ASSERT_EQ eax, 0x01
+
+; === 14. Conexant (0x45): registers read back, zero until written ===
+    SMBUS_READ 0x45, 0xA2
+    ASSERT_EQ eax, 0x00
+    SMBUS_WRITE 0x45, 0xA2, 0x5A
+    SMBUS_WRITE 0x45, 0xA4, 0xE5
+    SMBUS_READ 0x45, 0xA2
+    ASSERT_EQ eax, 0x5A
+    SMBUS_READ 0x45, 0xA4
+    ASSERT_EQ eax, 0xE5
+    mov dx, SMBUS
+    in  al, dx
+    movzx ecx, al
+    ASSERT_EQ ecx, 0x10         ; done, acknowledged
+    mov al, 0xFF
+    out dx, al
+
+; === 15. Focus (0x6A) and Xcalibur (0x70) are absent: no acknowledge ===
+    SMBUS_READ 0x6A, 0x00
+    mov dx, SMBUS
+    in  al, dx
+    movzx ecx, al
+    ASSERT_EQ ecx, 0x04         ; protocol error, not done
+    mov al, 0xFF
+    out dx, al
+    SMBUS_WRITE 0x70, 0x00, 0x12
+    mov dx, SMBUS
+    in  al, dx
+    movzx ecx, al
+    ASSERT_EQ ecx, 0x04
+    mov al, 0xFF
+    out dx, al
 
     PASS

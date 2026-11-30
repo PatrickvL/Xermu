@@ -1061,8 +1061,13 @@ SMBus transaction (auto-complete with status bit 4 set).
   (NTSC-M), language (English), DVD region.  Byte read and byte write.
 - **SMC (PIC16LC)** at address 0x10: system management controller stub.
   Reports version (0xD0 = v1.0 retail), tray state (closed), CPU/MB
-  temperatures, AV pack type (composite).  Write commands silently accepted.
-- **Video encoder** stubs: Conexant CX25871 (0x45), Focus FS454 (0x6A).
+  temperatures, AV pack (HDTV, 0x01 as in xemu).  Write commands silently accepted.
+- **Video encoder**: one of Conexant CX25871 (0x45, the default), Focus
+  FS454 (0x6A) or Xcalibur (0x70), chosen by `XboxOptions::video_encoder`
+  (the frontend's `video_encoder = conexant|focus|xcalibur`).  The one
+  present is a 256-byte register file as in xemu (byte, word, send/receive
+  and block-read protocols); the absent two do not acknowledge: status bit
+  2 (protocol error) instead of the done bit.
 - **Protocol**: address + command + data registers, control write triggers
   transaction, status W1C with done bit.
 

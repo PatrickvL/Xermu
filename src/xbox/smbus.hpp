@@ -4,6 +4,14 @@
 // Flat register array indexed by (port & 0xF), matching the PGRAPH/APU
 // pattern.  Named constants in the smbus:: namespace mirror Xbox SMBus
 // I/O port register layout.
+//
+// The video encoder is one of three chips, as on the boards: a Conexant
+// CX25871 at 0x45 (the default), a Focus FS454 at 0x6A or the Xcalibur at
+// 0x70 (1.6 boards).  The one present is a 256-byte register file, as in
+// xemu (smbus_cx25871.c, smbus_fs454.c, smbus_xcalibur.c): writes store
+// at the command byte and up, reads return from it.  The absent two do not
+// acknowledge: their transactions end with a protocol error (status bit 2)
+// instead of the done bit, as xemu's controller reports a NACK.
 #include "pic.hpp"
 #include <cstdint>
 #include <cstring>
@@ -22,9 +30,11 @@ static constexpr uint32_t COMMAND = 0x08;   // SMBus command byte
 static constexpr uint32_t FIFO    = 0x09;   // block transfer FIFO
 
 // STATUS register bits
+static constexpr uint8_t  STAT_PRERR = 0x04; // protocol error: no acknowledge (W1C)
 static constexpr uint8_t  STAT_DONE = 0x10; // transaction complete (W1C)
 
 // CONTROL register bits
+static constexpr uint8_t  GE_SEND_RECV = 1;  // send / receive byte (no command)
 static constexpr uint8_t  GE_RW_BYTE  = 2;   // byte protocol
 static constexpr uint8_t  GE_RW_WORD  = 3;   // word protocol
 static constexpr uint8_t  GE_RW_BLOCK = 5;   // block protocol
@@ -38,9 +48,10 @@ static constexpr int      IRQ = 11;
 // Well-known SMBus device addresses (7-bit)
 static constexpr uint8_t  DEV_SMC       = 0x10;  // PIC16LC system management controller
 static constexpr uint8_t  DEV_EEPROM    = 0x54;  // 256-byte configuration EEPROM
-static constexpr uint8_t  DEV_VIDENC_TV = 0x45;  // TV encoder (Conexant/Focus)
+static constexpr uint8_t  DEV_CONEXANT  = 0x45;  // Conexant CX25871 video encoder
 static constexpr uint8_t  DEV_TEMP_SENS = 0x4C;  // ADM1032 temperature sensor
-static constexpr uint8_t  DEV_VIDENC_XC = 0x6A;  // Xcalibur video encoder (1.6)
+static constexpr uint8_t  DEV_FOCUS     = 0x6A;  // Focus FS454 video encoder
+static constexpr uint8_t  DEV_XCALIBUR  = 0x70;  // Xcalibur video encoder (1.6)
 } // namespace smbus
 
 // ======================== SMC Command Bytes ================================
@@ -62,7 +73,14 @@ static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch regist
 // SMC response values
 static constexpr uint8_t FW_VERSION_1_0   = 0xD0;  // v1.0 retail firmware
 static constexpr uint8_t TRAY_CLOSED      = 0x60;  // tray closed, no media
-static constexpr uint8_t AVPACK_HDTV      = 0x07;  // HDTV A/V pack
+// AV pack (AV_PACK reads; xemu's SMC_REG_AVPACK_*)
+static constexpr uint8_t AVPACK_SCART     = 0x00;
+static constexpr uint8_t AVPACK_HDTV      = 0x01;  // HDTV A/V pack (component)
+static constexpr uint8_t AVPACK_VGA       = 0x02;
+static constexpr uint8_t AVPACK_RFU       = 0x03;
+static constexpr uint8_t AVPACK_SVIDEO    = 0x04;
+static constexpr uint8_t AVPACK_COMPOSITE = 0x06;  // standard A/V cable
+static constexpr uint8_t AVPACK_NONE      = 0x07;
 static constexpr uint8_t AVTYPE_COMPOSITE = 0x05;  // composite video output
 
 static constexpr uint8_t CHALLENGE_0      = 0x1C;  // read: boot challenge byte 0
@@ -76,6 +94,14 @@ static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
 } // namespace smc
 
 // =========================== SMBus State ==================================
+
+// The video encoder on the board (XboxOptions::video_encoder).
+enum class VideoEncoder : uint8_t { Conexant, Focus, Xcalibur };
+
+inline uint8_t video_encoder_address(VideoEncoder e) {
+    return e == VideoEncoder::Focus ? smbus::DEV_FOCUS : e == VideoEncoder::Xcalibur ? smbus::DEV_XCALIBUR
+                                                                                     : smbus::DEV_CONEXANT;
+}
 
 struct SmbusState {
     static constexpr uint32_t REG_COUNT = 16;
@@ -97,6 +123,12 @@ struct SmbusState {
     uint8_t smc_led_states  = 0x01; // default: green
     uint8_t smc_scratch     = 0;
     uint8_t smc_reset_eject = 0;
+
+    // The video encoder present and its registers (zero at power-on, as
+    // xemu's); `encoder_ptr` is the register a receive-byte reads next.
+    VideoEncoder video_encoder = VideoEncoder::Conexant;
+    uint8_t encoder_regs[256] = {};
+    uint8_t encoder_ptr = 0;
 
     SmbusState() {
         init_eeprom();
@@ -149,7 +181,7 @@ struct SmbusState {
 
 // ========================== I/O Handlers ==================================
 
-inline uint32_t smbus_io_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t smbus_io_read(uint16_t port, unsigned size, void* user) {
     auto* s = static_cast<SmbusState*>(user);
     uint32_t r = port & 0xF;
     if (r == smbus::FIFO) {
@@ -157,11 +189,12 @@ inline uint32_t smbus_io_read(uint16_t port, unsigned /*size*/, void* user) {
             return s->fifo[s->fifo_pos++];
         return 0;
     }
+    if (r == smbus::DATA && size == 2) return s->regs[r] | uint32_t(s->regs[r + 1]) << 8;   // word data
     if (r < SmbusState::REG_COUNT) return s->regs[r];
     return 0;
 }
 
-inline void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* s = static_cast<SmbusState*>(user);
     uint32_t r = port & 0xF;
     if (r >= SmbusState::REG_COUNT) return;
@@ -175,13 +208,42 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void*
         return;
     case smbus::CONTROL: {
         s->regs[r] = (uint8_t)val;
-        s->regs[smbus::STATUS] |= smbus::STAT_DONE;
         uint8_t dev_addr = s->regs[smbus::ADDRESS] >> 1;
         bool is_read = (s->regs[smbus::ADDRESS] & 1) != 0;
         uint8_t cmd = s->regs[smbus::COMMAND];
         uint8_t proto = val & smbus::PROTO_MASK;
+        const bool encoder = dev_addr == smbus::DEV_CONEXANT || dev_addr == smbus::DEV_FOCUS ||
+                             dev_addr == smbus::DEV_XCALIBUR;
+        const bool nack = encoder && dev_addr != video_encoder_address(s->video_encoder);
+        s->regs[smbus::STATUS] |= nack ? smbus::STAT_PRERR : smbus::STAT_DONE;
 
-        if (dev_addr == smbus::DEV_EEPROM) {
+        if (nack) {
+            // An encoder that is not on this board: no acknowledge.
+        } else if (encoder) {
+            uint8_t* e = s->encoder_regs;
+            uint8_t& lo = s->regs[smbus::DATA];
+            uint8_t& hi = s->regs[smbus::DATA + 1];
+            if (proto == smbus::GE_SEND_RECV) {             // receive: the next register; send: set it
+                if (is_read) lo = e[s->encoder_ptr++];
+                else s->encoder_ptr = cmd;
+            } else if (proto == smbus::GE_RW_WORD) {        // two registers, low byte first
+                if (is_read) { lo = e[cmd]; hi = e[(uint8_t)(cmd + 1)]; }
+                else { e[cmd] = lo; if (cmd < 255) e[cmd + 1] = hi; }   // writes stop at the last register
+                s->encoder_ptr = (uint8_t)(cmd + 2);
+            } else if (proto == smbus::GE_RW_BLOCK) {
+                if (is_read) {
+                    int block_len = s->regs[smbus::DATA];
+                    if (block_len > 32) block_len = 32;
+                    s->fifo_pos = 0;
+                    s->fifo_len = block_len;
+                    for (int i = 0; i < block_len; ++i) s->fifo[i] = e[(uint8_t)(cmd + i)];
+                }
+            } else if (proto == smbus::GE_RW_BYTE) {        // byte data
+                if (is_read) lo = e[cmd];
+                else e[cmd] = lo;
+                s->encoder_ptr = (uint8_t)(cmd + 1);
+            }
+        } else if (dev_addr == smbus::DEV_EEPROM) {
             if (proto == smbus::GE_RW_BLOCK) {
                 // Block read/write: DATA register holds block length.
                 int block_len = s->regs[smbus::DATA];
@@ -234,10 +296,6 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void*
                 default: break;
                 }
             }
-        } else if (dev_addr == smbus::DEV_VIDENC_TV) {
-            if (is_read) s->regs[smbus::DATA] = 0;
-        } else if (dev_addr == smbus::DEV_VIDENC_XC) {
-            if (is_read) s->regs[smbus::DATA] = 0;
         }
         // Raise SMBus IRQ so the nboxkrnl ISR/DPC can signal completion.
         if (s->pic) s->pic->raise_irq(smbus::IRQ);
@@ -245,6 +303,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void*
     }
     default:
         s->regs[r] = (uint8_t)val;
+        if (r == smbus::DATA && size == 2) s->regs[r + 1] = (uint8_t)(val >> 8);   // word data
         return;
     }
 }

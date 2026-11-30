@@ -2,7 +2,7 @@
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest]
-//                     [--steps N] [--ram MB] [--expect text]... [--expect-frames N]
+//                     [--steps N] [--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
@@ -195,6 +195,7 @@ int main(int argc, char** argv) {
     bool selftest = false;
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0;
+    xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
@@ -204,9 +205,15 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--encoder") && i + 1 < argc) {
+            const char* e = argv[++i];
+            if (!strcmp(e, "focus")) encoder = xbox::VideoEncoder::Focus;
+            else if (!strcmp(e, "xcalibur")) encoder = xbox::VideoEncoder::Xcalibur;
+            else encoder = xbox::VideoEncoder::Conexant;
+        }
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
-                            "[--ram MB] [--expect text]... [--expect-frames N]\n",
+                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]\n",
                     argv[0]);
             return 2;
         }
@@ -232,6 +239,7 @@ int main(int argc, char** argv) {
     cfg.kernel_path = kernel;
     cfg.xbe_path = xbe;
     cfg.dvd_path = dvd;
+    cfg.options.video_encoder = encoder;
     cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;

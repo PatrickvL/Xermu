@@ -40,6 +40,7 @@ struct Settings {
     int  ram_mb = 128;
     int  render_scale = 1;                  // 1 = native
     bool device_threads = true;
+    std::string video_encoder = "conexant"; // the board's: conexant, focus or xcalibur
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

@@ -755,6 +755,9 @@ struct App {
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
+        cfg.options.video_encoder = settings.video_encoder == "focus"      ? xbox::VideoEncoder::Focus
+                                    : settings.video_encoder == "xcalibur" ? xbox::VideoEncoder::Xcalibur
+                                                                           : xbox::VideoEncoder::Conexant;
     }
 
     void start_emu() {

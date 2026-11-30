@@ -77,6 +77,7 @@ std::string settings_to_text(const Settings& s) {
     o << "ram_mb = " << s.ram_mb << "\n";
     o << "render_scale = " << s.render_scale << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
+    o << "video_encoder = " << s.video_encoder << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
@@ -155,6 +156,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 s.render_scale = std::clamp(s.render_scale, 1, kMaxRenderScale);
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
+            else if (key == "video_encoder") {
+                if (v == "conexant" || v == "focus" || v == "xcalibur") s.video_encoder = std::string(v);
+                else good = false;
+            }
             else if (key == "dvd") s.dvd_path = std::string(v);
         } else if (section == "network") {
             if (key == "mode") {

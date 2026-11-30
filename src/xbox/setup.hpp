@@ -40,6 +40,9 @@ struct XboxOptions {
     // Host networking for the NIC: off (no cable) or the user-mode NAT.
     // XERMU_NET=nat in the environment makes NAT the default.
     NetworkMode network = network_mode_from_env();
+    // The video encoder on the SMBus (smbus.hpp): Conexant at 0x45, as most
+    // boards, Focus at 0x6A or Xcalibur at 0x70.
+    VideoEncoder video_encoder = VideoEncoder::Conexant;
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -579,6 +582,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     for (uint16_t p = 0xC000; p <= 0xC00F; p++)
         exec.register_io(p, smbus_io_read, smbus_io_write, &hw->smbus);
     hw->smbus.pic = &hw->pic;
+    hw->smbus.video_encoder = opts.video_encoder;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)
         exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);

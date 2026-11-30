@@ -4,7 +4,7 @@
 ; Tests SMC device (address 0x10) read/write commands:
 ;   1. SMC version = 0xD0 (v1.0 retail)
 ;   2. Tray state = 0x60 (closed)
-;   3. AV pack type = 0x07 (HDTV)
+;   3. AV pack type = 0x01 (HDTV)
 ;   4. CPU temperature = 40 C
 ;   5. MB temperature = 35 C
 ;   6. Fan speed read (default ~20)
@@ -72,7 +72,7 @@ SMB_COMMAND equ 0xC008
 ; === 3. AV pack ===
     SMC_READ 0x04
     movzx eax, al
-    ASSERT_EQ eax, 0x07
+    ASSERT_EQ eax, 0x01
 
 ; === 4. CPU temp ===
     SMC_READ 0x09
