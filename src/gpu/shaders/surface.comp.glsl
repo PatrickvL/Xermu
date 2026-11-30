@@ -95,18 +95,22 @@ void clear_pixel() {
         ram_write32(addr, (old & ~mask) | (value & mask));
         return;
     }
-    // 16 bpp: the clear value is X8R8G8B8; per-channel masks on 5/6 bits.
-    uint v, m = 0u;
+    // 16 bpp: the clear value is already in the surface format (its low 16
+    // bits are written as they are; Direct3D converts the colour before it
+    // sets it), except that X1R5G5B5 forces its X bit to 0 (Z) or 1 (O).
+    // Per-channel masks on 5 / 6 bits.  (Golden: Clear SCF_R5G6B5,
+    // SCF_X1R5G5B5_O1R5G5B5, SFC_X1R5G5B5_Z1R5G5B5.)
+    uint v = value & 0xFFFFu, m = 0u;
     if (fmt == 3u) {
-        v = (((value >> 19) & 0x1Fu) << 11) | (((value >> 10) & 0x3Fu) << 5) | ((value >> 3) & 0x1Fu);
         if ((mask & 0x00FF0000u) != 0u) m |= 0xF800u;
         if ((mask & 0x0000FF00u) != 0u) m |= 0x07E0u;
         if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
     } else {
-        v = (((value >> 19) & 0x1Fu) << 10) | (((value >> 11) & 0x1Fu) << 5) | ((value >> 3) & 0x1Fu);
+        v = fmt == 1u ? v & 0x7FFFu : v | 0x8000u;
         if ((mask & 0x00FF0000u) != 0u) m |= 0x7C00u;
         if ((mask & 0x0000FF00u) != 0u) m |= 0x03E0u;
         if ((mask & 0x000000FFu) != 0u) m |= 0x001Fu;
+        if (m != 0u) m |= 0x8000u;
     }
     ram_write16_masked(addr, v, m);
 }

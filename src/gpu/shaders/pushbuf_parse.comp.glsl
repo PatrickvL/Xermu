@@ -137,6 +137,10 @@ uint vs_program_write_pos;
 uint vs_const_write_pos;
 bool batch_has_draws;
 bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
+// RAM the batch's surfaces cover, [lo, hi) (from its first draw; a surface
+// change ends the batch): the draws render into the render targets, which
+// reach RAM only when the batch ends.
+uvec2 batch_color_range, batch_zeta_range;
 // The live vertex state differs from the batch's latest version.
 bool vstate_regs_dirty, vstate_consts_dirty;
 
@@ -295,6 +299,16 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     if (draw_idx >= MAX_DRAWS) { gpu.data[CTL_ERROR] += 1u; return; }
     gpu.data[CTL_DRAW_COUNT] = draw_idx + 1u;
     gpu.data[CTL_STAT_DRAWS] += 1u;
+    if (!batch_has_draws) {
+        uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
+        uvec2 aa = aa_factor(fmt);
+        uint clip_v = pg_read(NV097_SET_SURFACE_CLIP_VERTICAL);
+        uint h = min(((clip_v & 0xFFFFu) + (clip_v >> 16)) * aa.y, 4096u);
+        uint pitch = pg_read(NV097_SET_SURFACE_PITCH);
+        uint c = color_surface_addr(), z = zeta_surface_addr();
+        batch_color_range = uvec2(c, c + h * (pitch & 0xFFFFu));
+        batch_zeta_range = uvec2(z, z + h * (pitch >> 16));
+    }
     batch_has_draws = true;
 
     uint cmd = DRAW_CMD_DW + draw_idx * 4u;
@@ -860,13 +874,44 @@ bool flip_stalled() {
     return (s & 7u) == ((s >> 4) & 7u);
 }
 
+// Does a texture stage of the next draw read RAM that the batch has drawn
+// to (render to texture, then sample it without changing the surface)?
+// Then the batch ends first, so that its surfaces are in RAM.  The texture's
+// extent is level 0 at 4 bytes per texel (an over-estimate only splits a
+// batch needlessly).
+bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
+bool samples_batch_surface() {
+    uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
+    for (uint t = 0u; t < 4u; t++) {
+        uint stage = t * 64u;
+        if (((modes >> (t * 5u)) & 0x1Fu) == 0u ||
+            (pg_read(NV097_SET_TEXTURE_CONTROL0 + stage) & 0x40000000u) == 0u)
+            continue;
+        uint lo = pg_read(NV097_SET_TEXTURE_OFFSET + stage) & ram_mask();
+        uint fmt = pg_read(NV097_SET_TEXTURE_FORMAT + stage);
+        uint rect = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage);
+        uint pitch = pg_read(NV097_SET_TEXTURE_CONTROL1 + stage) >> 16;
+        // Swizzled size (log2 U, V, P), or the linear one (pitch × height).
+        uint bytes = 4u << min(((fmt >> 20) & 0xFu) + ((fmt >> 24) & 0xFu) + ((fmt >> 28) & 0xFu), 24u);
+        bytes = max(bytes, pitch * (rect & 0xFFFFu));
+        if (overlaps(batch_color_range, lo, lo + bytes) ||
+            (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
+            return true;
+    }
+    return false;
+}
+
 bool ends_batch(uint subch, uint method, uint d) {
     uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
     if (cls != 0u && cls != 0x97u) return false;
     // One clear per iteration (the clear pass runs before the draws).
     if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
     if (!batch_has_draws) return false;
-    if (method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET)
+    // The surfaces: their offsets are relative to the colour / zeta DMA
+    // objects, so a new object moves the surface as much as a new offset
+    // (render to texture switches both, one method at a time).
+    if ((method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET) ||
+        method == NV097_SET_CONTEXT_DMA_COLOR || method == NV097_SET_CONTEXT_DMA_ZETA)
         return pg_read(method) != d;
     if (method == NV097_CLEAR_SURFACE) return true;
     // The occlusion count is the draws': they are drawn before it is read
@@ -879,7 +924,8 @@ bool ends_batch(uint subch, uint method, uint d) {
     uint n = gpu.data[CTL_VSTATE_COUNT];
     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return true;
     if (method == NV097_SET_BEGIN_END && d != 0u)
-        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
+        return samples_batch_surface() ||
+               gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
                gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
                gpu.data[CTL_SCRATCH_COUNT] >= MAX_SCRATCH / 2u;
     return false;
@@ -898,6 +944,8 @@ void main() {
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
     batch_uses_zeta = false;
+    batch_color_range = uvec2(0u);
+    batch_zeta_range = uvec2(0u);
     gpu.data[CTL_DRAW_COUNT] = 0u;
     gpu.data[CTL_IMM_COUNT] = 0u;
     gpu.data[CTL_SCRATCH_COUNT] = 0u;
