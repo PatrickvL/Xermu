@@ -138,7 +138,10 @@ void run_program(uint start) {
         case 2u: il = vec4(1.0 / C.x); break;                       // RCP
         case 3u: {                                                  // RCC
             float v = 1.0 / C.x;
-            float av = clamp(abs(v), 5.42101e-20, 1.884467e+19);
+            // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
+            // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
+            // put 1/(2^-65) at exactly 2^64).
+            float av = clamp(abs(v), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));
             il = vec4(v < 0.0 ? -av : av);
             break;
         }

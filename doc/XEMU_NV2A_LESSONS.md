@@ -65,7 +65,7 @@ it.
 | Shadow compare in PROJECT2D | 7c5d8b6546 | Compares the texel against 0 | a: same as xemu | texture_shadow_comparator (likely) |
 | Shadow reference precision | — (golden images) | PROJECT3D compares the texel with r / q at the depth format's precision: truncated to an integer (Z16 / Z24 fixed), or to the stored float encoding (as a float zeta write). EQUAL / NOTEQUAL pass only on exact values | a | Texture shadow comparator: 32 pages better, none worse; 3P*16 EQ / NE mean 0.59 → 0 (match), 3P16f 1.59 → 0.001. 3F* (fixed-function texgen) keep the equal row one row off: r / q interpolation precision (vertex side) |
 | Z16 float shadow compare | 8a97cec99f | Float depth textures compare as floats (Y16 float: 4-bit exponent, bias 7, 12-bit mantissa, 0..511.9375; X8_Y24 float: fp32 >> 7) | a: decoded and compared as floats | Texture shadow comparator, Texture format DepthFmt_*_FLOAT (mean 19–21 → 0.01–0.17) |
-| Point sprite coordinates | 41fa73d44c, #3093; psh.c | Only **texture coordinate 3** gets the sprite coordinate (s, t, 1, 1). Sprites need POINT_SMOOTH, and points or point fill mode, and not a line primitive | a (03b8d57): coordinate 3 only, (s, t, 1, 1). Point_sprite 3/5 before the fill modes landed (PolygonMode_Point needed them; AlphaTest differs inside the sprites, open) | point_sprite_tests.cpp |
+| Point sprite coordinates | 41fa73d44c, #3093; psh.c | Only **texture coordinate 3** gets the sprite coordinate (s, t, 1, 1). Sprites need POINT_SMOOTH, and points or point fill mode, and not a line primitive | a (03b8d57): coordinate 3 only, (s, t, 1, 1). Point_sprite 5/5 (AlphaTest's sprites were one pixel off: the pixel centre, see the subpixel row) | point_sprite_tests.cpp |
 | Linear texture for point sprites | 6f797b9c88, #3169 | Allowed | a | point_sprite_tests.cpp |
 | Texture colour key | 348b03d6ce | Per stage: `CONTROL0` [1:0] colour-key mode (1 kill alpha, 2 kill colour and alpha, 3 discard) against `COLOR_KEY_COLOR[i]` as A8R8G8B8. X8 formats mask out alpha. Applies to every sampled stage, used by the combiners or not | a: per texel, before filtering (xemu keys the filtered texel; the same for point sampling) | Color key (programmable pages: mean 5–7 → < 0.1, XAlphaFormat matches; the fixed-function pages keep vertex-precision edges) |
 | Alpha kill | — | Kills the fragment on texel alpha = 0 | a | — |
@@ -105,7 +105,7 @@ it.
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
 | 0 × anything = 0 | 9723b435fb, #1008 (America's Army) | MUL/MAD/DP*/DST return 0 for 0 × Inf/NaN | a: `hw_mul` | americasarmyshader.cpp (nxdk_vsh_tests) |
-| RCC clamp and −0.0 | 63cb75ce84, 3eb22b6b81 | Clamps \|1/x\| to [5.42101e-20, 1.884467e19]; −0 counts as negative | a, except RCC(−Inf) | — |
+| RCC clamp and −0.0 | 63cb75ce84, 3eb22b6b81 | Clamps \|1/x\| to [2^-64, 2^64] = [5.421011e-20, 1.8446744e19]; −0 counts as negative. xemu's upper bound 1.884467e19 is a typo of 2^64 | a, except RCC(−Inf). The 2^64 bound is golden-verified: W_param rcc_w_zero_inf_z±2 / ±4 / inf put 1/2^-65 at exactly 2^64 (the quad's corner lands on its pixel; with xemu's bound it is 2 % off) | w_param_tests.cpp |
 | EXP / LOG | c01c27d968 | NV_vertex_program semantics | a | — |
 | MAC/ILU pairing, R12 read while writing oPos | 6dbd51fbe1, 0103939ba4 | Paired ops read their inputs before either writes; the ILU's temp destination is r1 | a | vertex_shader_independence_tests.cpp |
 | oFog write mask | 176b574403, f245e08560 | oFog.x takes the **most significant written component** (mask x > y > z > w) | a: Fog_coord_vec4 41/41 up to edge pixels on Intel (CoordNotSet through the carryover). Like xemu, any write mask writes `val.x` to oFog.x | fog_tests.cpp (Fog_coord_vec4) |
@@ -130,13 +130,13 @@ it.
 | Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
 | Skinning modes | f3b7fefde4, c331854c55 | 1 = 2G, 2 = 2, ... ; G modes generate the last weight | a | — |
-| Invalid w | f54b207812, 854a001063, 63cb75ce84 | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport | a (aee6a8e): ±[2^-64, 2^64] for fixed function and programs. W_param 40/110 on Intel, unchanged from main: the ff_w_zero / ff_w_zero_inf / prog_w_zero_inf / rcc_w_zero_inf pages are wrong A quad whose w is 2^-64 lands at the origin instead of the screen centre. These pages set viewport scale 0 and offset (320, 240) with identity matrices, so the fixed function adds SET_VIEWPORT_OFFSET after the divide, as xemu's vsh-ff.c does. Tried: adding it raises W_param to 77/110, but shifts every fixed-function draw that has D3D's sub-pixel offset by about half a pixel (Combiner 5.5k → 27k bad pixels per page; Textures and Halo frames change). The NV2A's pixel-centre convention has to change together with it, which is raster work; open | w_param_tests.cpp |
+| Invalid w and viewport offset | f54b207812, 854a001063, 63cb75ce84; vsh-ff.c | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport. The fixed function adds SET_VIEWPORT_OFFSET after the w divide (the composite matrix carries the viewport scale only), as xemu's vsh-ff.c | a (aee6a8e; the offset with the 1/16 truncation of the subpixel row): ±[2^-64, 2^64] for fixed function and programs. W_param 44 → 78 of 110 on Intel (by cmp3, core ≤ 20). The ff_w_zero / ff_w_zero_inf pages with w = 0 or ±Inf corners and the w_gaps / w_*_strip pages remain: whole quads differ in ways a clamp does not explain (the hardware draws an ff_w_zero_inf quad with a 2^-64 corner as a band towards the bottom right). Adding the offset alone (without the truncation) shifted every D3D fixed-function draw by its 0.53125 | w_param_tests.cpp |
 | Fog: curves and ABS modes | vsh.c; golden images | Golden fit (Fog_param, Fog_exceptional_value): EXP 2^(16(t + b − 1.5)), EXP_ABS 2^(−16\|t + b − 1.5\|), EXP2 / EXP2_ABS 2^(−32(t + b − 1.5)²), LINEAR b + t − 1, LINEAR_ABS b + \|d\|·scale − 1, with t = d·scale. xemu instead adds the bias outside the exponential and takes abs of the factor | a (aee6a8e), verified on Intel: Fog_param 54/54. The factor is clamped to [0, 1] before the NaN / infinity constant is mixed in (an infinite EXP factor made it NaN) | fog_tests.cpp, fog_param_tests.cpp |
 | Fog: clamping | 634577c753, db8d27b9f4, #2474 #2412 #2200 #632 | The [0, 1] clamp is **per pixel**, and so is the curve: hardware evaluates it on the interpolated distance (interpolating the factor, as xemu, leaves ~0.05 too little fog inside large EXP triangles; Fog_vsh). Infinite t and a NaN factor give mode-dependent constants | a (aee6a8e): Fog_vsh and Fog_inf_coord 6/6 up to edge pixels. Fog_exceptional_value 96/96 on Intel: a NaN distance stays NaN times a multiplier of 0, an infinite one times 0 is 0 for the EXP modes but NaN for LINEAR / LINEAR_ABS. With multiplier 0, x = b − 1.5 holds: b = 1 gives 2^-8, which the hardware shows as no fog at all (Xermu: 1 LSB off) | fog_tests.cpp, fog_exceptional_value_tests.cpp |
 | Fog off | vsh.c | With fog off, the FOG register alpha is still oFog.x | c: Xermu forces 1.0 | fog_tests.cpp |
-| Fog generator with programs | — (golden images) | A vertex program uses oFog.x, but with the RADIAL generator the distance is huge: fully fogged in every mode | a: FLT_MAX for RADIAL; Fog_gen 58/60 on Intel. Still wrong: fixed-function SPEC_ALPHA with LINEAR / LINEAR_ABS (b 0, multiplier 2) is about 0.05 more fogged on hardware, slope unchanged | fog_gen_tests.cpp |
+| Fog generator with programs | — (golden images) | A vertex program uses oFog.x, but with the RADIAL generator the distance is huge: fully fogged in every mode | a: FLT_MAX for RADIAL; Fog_gen 60/60 on Intel. The fixed-function SPEC_ALPHA LINEAR / LINEAR_ABS pages ("0.05 more fogged") were a half-pixel shift of the gradient: they match with the viewport offset and pixel centre (subpixel row) | fog_gen_tests.cpp |
 | Fog distance and eye w | — (golden images) | Planar / radial fog use the eye position after its w divide: scaling the model view (eye w = k) or the vertex w leaves the fog unchanged. xemu ignores the eye w | a (aee6a8e); Intel: Fog_eye_space_W 34/36. The divide is a multiply by 1/w with 0 · x = 0 (eye (0, 0, 0, 0): distance 0); RADIAL is r² · rsq(r²), 0 when r² is infinite (eye w 0). Still wrong: ABS_PLANAR with eye w −1e-6 (hardware: unfogged, as if the sign of w survived the abs, while MVScale k = −1 keeps \|d\|) | fog_eye_space_w_tests.cpp |
-| Point params | febb54bd4d, #2378 (Stolen) | Size clamped to [min(p7, 63.875), min(p3 + min, 63.875)] | a (03b8d57); Point_params 22/25: Detailed_FF (~450 interior pixels) and PointParamsOn_SmoothOn_*_FF (72) differ (open) | point_params_tests.cpp |
+| Point params | febb54bd4d, #2378 (Stolen) | Size clamped to [min(p7, 63.875), min(p3 + min, 63.875)] | a (03b8d57); Point_params 24/25 with the pixel centre (the SmoothOn pages were edges); Detailed_FF still differs in ~450 interior pixels (open) | point_params_tests.cpp |
 | SET_POINT_SIZE | aa496f863f, #1913 | Without point params, programs also use SET_POINT_SIZE (not oPts); values > 0x1FF are ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
 | SET_POINT_SIZE inside BEGIN/END | e0f44c1cb9, #3173 | Ignored | a (03b8d57); Point_size 22/22 | point_size_tests.cpp |
 
@@ -144,7 +144,7 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Subpixel precision | 11dcae01b9, a316d74872 | Screen x, y snap to 4 fractional bits by **truncation** | **b**: Vulkan's own subpixel precision. Tried (2026-11-30): truncating in the vertex shader changed no golden image in Combiner, Texture format, Alpha func, Texture render target; not committed. The one-row offsets in Combiner (Independence, Mux, ...; rows 15, 30, ... of the unprojected checkerboard) are edges near y = n + 0.5 that the hardware puts just past n + 0.5 (larger y) and Xermu at or before it; most likely the fixed-function transform's precision (vertex side, VS rounding), not the rasterizer. Coverage at integer pixel coordinates was ruled out (it breaks Texture format's edges) | three_d_primitive_tests.cpp (ProjAdjacentGeometry) |
+| Subpixel precision and pixel centre | 11dcae01b9, a316d74872 | Screen x, y snap to 4 fractional bits by **truncation**, after the fixed function's SET_VIEWPORT_OFFSET (see the invalid-w row). Pixel centres are at n + 0.5 (Vulkan's), so D3D's sub-pixel offset 0.53125 truncates to 0.5 and puts its integer-aligned edges exactly on pixel centres, decided by the top-left rule | a: the vertex shader truncates x, y to 1/16 for programs and the fixed function. Golden (Intel), against main: Combiner Independence / Mux / ColorAlphaIndependence 564 / 1534 / 745 → 0 bad pixels, the checkerboard pages at or below main (TextureDestination 7354 → 5818); Depth Clamp 8 → 40 of 40, Material alpha 2 → 24 of 24, Point sprite 4 → 5 of 5, Point params 22 → 24 of 25, Lighting spotlight 17 → 22, Lighting control 16 → 20, Specular 10 → 14, Specular back 2 → 4, Lighting range 1 → 3, Fog gen 58 → 60, Texture render target 40 → 42; Texture format unchanged (52 identical). **Tie rule:** where an attribute's value at a pixel centre falls exactly on a texel boundary (D3D's unprojected checkerboards, texel n at pixel n), the hardware picks one side per triangle in y (not modelled) and the larger texel in x. Xermu shifts fixed-function vertices up by 1/128 pixel, which moves no edge off the 1/16 grid's pixel-centre ties but makes those y ties take the larger texel (the main result on these pages); see "Needs hardware" | three_d_primitive_tests.cpp (ProjAdjacentGeometry) |
 | Top-left fill rule | 11dcae01b9 | Top-left | a: Vulkan with y down is top-left | — |
 | ZMIN_MAX_CONTROL | 875c0659d6, b3fc80b3a8, 191f927517 | `ZCLAMP_EN` [7:4]: CULL discards outside [CLIP_MIN, CLIP_MAX], CLAMP clamps to it, per pixel, in zeta units (w with w-buffering). `CULL_NEAR_FAR_EN` [0]: a primitive whose vertices all lie before CLIP_MIN or all beyond it (screen z, also with w-buffering) is culled whole. `CULL_IGNORE_W` [8] changes no golden page | a where the device has `depthClamp` (else Vulkan clips the normalised z, as before): no Vulkan depth clipping; the fragment shader culls or clamps, the vertex shader culls near / far primitives | ZMinMaxControl 1 match / 4 close / 28 mismatch → 1 / 16 / 16 (all Ctrl_* close; CtrlFixed_* keep fixed-function edge pixels); W buffering (59-page subset) 16 / 6 / 96 → 24 / 20 / 74; Depth Clamp depth_equal_WBuf mean 39.8 → 0.13 |
 | Polygon fill mode | b2ded13f6b, 594f787343 | LINE / POINT fill; strip and fan inner edges are drawn twice | a: each polygon's edges / corners as line / point quads; facing (culling, two-sided colours) from the polygon; POINT fill draws sprites | Shade model ProgLM_* (mean 11–38 → < 1) |
@@ -215,8 +215,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    the slope from `dFdx` / `dFdy` of the depth (w mode: of 1/w, times w²).
    Test: Depth Clamp depth_equal_*.
 3. **Point sprites.** Done in 03b8d57 (coordinate 3 only, SET_POINT_SIZE
-   rules, point-params clamp); Point_size 22/22, Point_params 22/25,
-   Point_sprite 3/5. Polygons in POINT fill mode draw sprites too. Tests: `point_sprite_tests.cpp` and the
+   rules, point-params clamp); Point_size 22/22, Point_params 24/25,
+   Point_sprite 5/5. Polygons in POINT fill mode draw sprites too. Tests: `point_sprite_tests.cpp` and the
    Point_size suite.
 4. **Default stage output and r0.a.** *(Done: 298c3c0.)* A stage in mode NONE should give
    (0,0,0,1), and r0.a should start at 1.0 when stage 0 is NONE. This affects
@@ -255,7 +255,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     oFog.x takes the most significant written component. Tests:
     `fog_carryover_tests.cpp`, `fog_tests.cpp` (Fog_coord_vec4).
 13. **Raster precision.**
-    - Positions should snap to 1/16 pixel by truncation.
+    - Positions snap to 1/16 pixel by truncation, after the fixed
+      function's viewport offset (done: see the subpixel row).
     - Depth should be interpolated in zeta units, not as `gl_FragCoord.z` ×
       range, which loses about 1 LSB at 24 bits and varies by vendor.
     - The fixed-function w should be clamped away from 0 and Inf with its sign
@@ -370,15 +371,24 @@ render. The list is meant to become new tests for abaire's repository.
   fog factor per strip. That gives d's sign and magnitude for each
   sign / size combination of z and w.
 
-### Fixed-function SPEC_ALPHA fog with LINEAR
-- **Question.** What distance does FOG_GEN SPEC_ALPHA give in LINEAR mode?
-  On hardware, FogGen_FF-linear-spec_alpha (bias 0, multiplier 2) is about
-  0.05 more fogged than b + 2a − 1 with the interpolated specular alpha,
-  with the same slope.
-- **Why no page settles it.** The FogGen page varies the specular alpha
-  per vertex under perspective, so a constant offset, a different
-  interpolation and a scaled alpha all fit roughly.
-- **New test.** Screen-aligned quads (w = 1) with a constant specular alpha
-  a ∈ {0, 0.25, 0.5, 0.75, 1} per quad, LINEAR with bias 1 and multiplier
-  {0.5, 1}. Read the factor per quad. It gives the exact mapping from a
-  to d.
+### Attribute value exactly on a texel boundary (pixel-centre ties)
+- **Question.** When a pixel centre lies exactly where an interpolated
+  texture coordinate crosses a texel boundary, which texel does the NV2A
+  sample, and what decides it?
+- **Why no page settles it.** D3D's sub-pixel offset (0.53125, truncated to
+  0.5) puts a texture mapped 1:1 to integer screen positions exactly on
+  such ties. The unprojected checkerboards behind the Combiner, Specular
+  and Lighting pages show the hardware taking the larger texel in x
+  everywhere, but in y the lower-left triangle of each quad takes the
+  larger texel and the upper-right one the smaller (the boundary rows 15,
+  30, ... change at the quad diagonals). The pages only show the outcome
+  for one gradient direction and one vertex order, so the rule (interpolator
+  rounding relative to which vertex, or a fixed-point bias) can't be
+  derived. Xermu moves fixed-function vertices up by 1/128 pixel, so y ties
+  take the larger texel.
+- **New test.** A 32 × 32 checkerboard texture with point sampling, drawn
+  1:1 as quads at integer screen positions plus 0.5 (through a program, so
+  no viewport offset is involved) as (a) two triangles with each diagonal,
+  (b) the four vertex rotations of the same quad, and (c) mirrored texture
+  coordinates (t decreasing downwards, s decreasing to the right). Read back
+  which texel each boundary row and column shows per triangle.

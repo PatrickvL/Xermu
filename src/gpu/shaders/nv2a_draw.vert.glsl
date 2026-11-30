@@ -478,6 +478,11 @@ vec4 transform_vertex(uint draw, uint s) {
         }
         float w = clamp_away_zero_inf(h.w);
         screen = vec4(h.xyz / w, w);
+        // SET_VIEWPORT_OFFSET is added after the divide (as xemu's
+        // vsh-ff.c); the composite matrix holds only the viewport scale
+        // part D3D folds in.  (Golden: W_param ff_w_zero*: scale 0, offset
+        // (320, 240), identity matrices draw at the screen centre.)
+        screen.xy += vec2(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u)));
         if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
             // Front, and with two-sided lighting back colours (one call
             // site: the lighting is large).
@@ -498,6 +503,18 @@ vec4 transform_vertex(uint draw, uint s) {
         [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
     }
+    // Screen x, y snap to 1/16 pixel by truncation (xemu's
+    // roundScreenCoords); pixel centres are at n + 0.5.  With D3D's
+    // sub-pixel viewport offset (0.53125) integer-aligned edges land
+    // exactly on pixel centres (the top-left rule decides).  Where a
+    // texture coordinate then falls exactly on a texel boundary, the
+    // hardware takes the larger texel in x, and in y one side per triangle
+    // (doc/XEMU_NV2A_LESSONS.md, "Needs hardware"); fixed-function
+    // vertices move up by 1/128 pixel, which keeps every edge's coverage
+    // (positions are on the 1/16 grid) but makes those y ties take the
+    // larger texel too (Combiner's checkerboards).
+    screen.xy = trunc(screen.xy * 16.0) / 16.0;
+    if (!program) screen.y -= 1.0 / 128.0;
 
     return screen;
 }
