@@ -161,6 +161,10 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             memset(key, 0, sizeof key);
         }
     }
+    // XERMU_XKERNEL_TRACE=1 asks the kernel to log the title's kernel calls
+    // (the first ones of each export), =all every call.
+    if (const char* t = getenv("XERMU_XKERNEL_TRACE"); t && *t && strcmp(t, "0") != 0)
+        info.flags |= XK_BOOT_TRACE | (strcmp(t, "all") == 0 ? XK_BOOT_TRACE_ALL : 0u);
     memcpy(exec.ram + info_pa, &info, sizeof info);
 
     xkernel_setup_2bl_state(exec);
