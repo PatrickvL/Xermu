@@ -449,6 +449,14 @@ step number is about the same point in a title, not exactly (CreateDevice:
 84 frames at step 1000 under the kernel, 93 under HLE).
 
 and the ctest `xkernel_title` with `-DXERMU_TEST_KERNEL_XBE=<CreateDevice.xbe>`.
+The next XDK samples present frames too, booted from a disc with their
+media (`tools/mkxiso.py` takes directories): Vertices, Matrices, Lights,
+Textures and Gamepad (which needed MmLockUnlockBufferPages for XAPI's USB
+driver, now a no-op as pages never move; MmCreate/DeleteKernelStack came
+with it).  `-DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled` adds a
+ctest `xkernel_<sample>` for each of them (`tools/xkernel_title_test.py`
+builds the disc).  A frame is a write of PCRTC_START: Gamepad presents by
+copying, to the same scan-out address every vblank.
 AvSetDisplayMode programs the scan-out the title asks for: the RAMDAC's
 pixel format (GENERAL_CONTROL), the CRTC's pixel depth, pitch and display
 size (through PRMCIO, extended registers unlocked) and PCRTC_START; Xermu

@@ -13,9 +13,10 @@
 // kernel loads the disc's default.xbe itself.  --selftest runs the
 // kernel's own tests (threads, waits, timers, DPCs, APCs, exceptions, the
 // file systems) and passes when all of them do.  --expect-frames N also
-// requires the title to present N frames: N changes of the NV2A's scan-out
-// address (PCRTC_START, which D3D's vblank handler flips), and stops once
-// it has.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
+// requires the title to present N frames: N writes of the NV2A's scan-out
+// address (PCRTC_START, which D3D's vblank handler sets on every present,
+// to the same buffer when the title copies instead of flipping; the
+// display mode set counts as one), and stops once it has.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
 // console's).
 
 #include "xbox/xkernel_boot.hpp"
@@ -254,18 +255,14 @@ int main(int argc, char** argv) {
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.
     uint64_t done = 0;
     constexpr uint64_t SLICE = 2'000'000;   // well below a frame (about 24M instructions)
-    uint32_t frames = 0, scanout = sys.hw->nv2a.pcrtc_regs[xbox::pcrtc::START / 4];
+    uint32_t frames = 0;
     while (done < steps) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
         if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
-        const uint32_t start = sys.hw->nv2a.pcrtc_regs[xbox::pcrtc::START / 4];
-        if (start != scanout) {
-            scanout = start;
-            ++frames;
-        }
+        frames = sys.hw->nv2a.diag_scanouts;
         if (expect_frames && frames >= expect_frames) break;
     }
     printf("\n[test] stopped at EIP=%08X after <= %llu steps, %u frames presented\n", sys.exec->ctx.eip,

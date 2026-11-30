@@ -946,6 +946,21 @@ if(_xk_enable)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(xkernel_title PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
+    # The XDK's compiled samples under the open kernel, each booted from a disc
+    # image with its media until it presents frames:
+    # -DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled (a directory per
+    # sample, <Name>/<Name>.xbe and media).  Headless, no GPU.
+    set(XERMU_TEST_KERNEL_SAMPLES "" CACHE PATH "Compiled XDK samples for the xkernel_<sample> tests (empty: off)")
+    if(XERMU_TEST_KERNEL_SAMPLES)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        foreach(sample CreateDevice Vertices Matrices Lights Textures Gamepad)
+            add_test(NAME xkernel_${sample}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_title_test.py
+                             $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} 8
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+            set_tests_properties(xkernel_${sample} PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+        endforeach()
+    endif()
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host

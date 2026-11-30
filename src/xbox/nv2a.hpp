@@ -365,6 +365,7 @@ struct Nv2aState {
     uint32_t diag_dwords   = 0;
     uint32_t diag_jumps    = 0;
     uint32_t diag_calls    = 0;
+    uint32_t diag_scanouts = 0;   // PCRTC_START writes: presented frames (and mode sets)
 
     // The DMA pusher's GET position (tick_fifo's, or the GPU parser's).
     uint32_t fifo_get      = 0;
@@ -1321,6 +1322,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (r == pcrtc::INTR) { nv->pcrtc_regs[r / 4] &= ~val; nv->update_irq(); return; }
         if (r / 4 < Nv2aState::PCRTC_COUNT) nv->pcrtc_regs[r / 4] = val;
         if (r == pcrtc::START) {
+            ++nv->diag_scanouts;
             static int pcrtc_diag = 0;
             if (pcrtc_diag++ < 3)
                 xlog::print(xlog::Level::debug, "[diag] PCRTC_START write: 0x%X\n", val);
