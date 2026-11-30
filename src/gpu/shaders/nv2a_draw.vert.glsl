@@ -202,6 +202,8 @@ const uint NV097_SET_MATERIAL_EMISSION          = 0x03A8;
 const uint NV097_SET_MATERIAL_ALPHA             = 0x03B4;
 const uint NV097_SET_SPECULAR_ENABLE            = 0x03B8;
 const uint NV097_SET_SHADE_MODE                 = 0x037C;
+const uint NV097_SET_ZMIN_MAX_CONTROL           = 0x1D78;
+const uint NV097_SET_CONTROL0                   = 0x0290;
 const uint NV097_SET_FRONT_POLYGON_MODE         = 0x038C;
 const uint NV097_SET_PROVOKING_VERTEX           = 0x09FC;
 const uint NV097_SET_LIGHT_ENABLE_MASK          = 0x03BC;
@@ -689,12 +691,33 @@ void main() {
         if (flat_shade) first = provoking = provoking_vertex(prim, lv, provoking_first);
     }
     uint iters = fill_point ? 3u : fill_line ? 3u : line || flat_shade ? 2u : 1u;
+    // ZMIN_MAX_CONTROL CULL_NEAR_FAR_EN [0]: a primitive whose vertices all
+    // lie before CLIP_MIN or all beyond CLIP_MAX (screen z, also with
+    // w-buffering) is culled whole.  Only needed where the per-pixel test
+    // (fragment shader) does not already cull it: ZCLAMP_EN CLAMP, or
+    // w-buffering (which culls w).  Triangles transform their other two
+    // vertices first.  (Golden: ZMinMaxControl *_NEARFAR_*.)
+    uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
+    bool near_far = (zmm & 1u) != 0u && depth_unclipped != 0u &&
+                    (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u);
+    uint tri0 = 0u, tri1 = 0u, extra = 0u;
+    if (near_far && prim >= 5u && !fill_line && !fill_point) {
+        uint lt = (lv / 3u) * 3u, k = lv % 3u;
+        tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
+        tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
+        extra = 2u;
+    }
+    vec2 tri_z = vec2(0.0);
     vec4 other = vec4(0.0), screen = vec4(0.0), corner2 = vec4(0.0);
     vec4 flat_regs[4];
-    [[dont_unroll]] for (uint i = 0u; i < iters; i++) {
-        uint sv = fill_point ? (i == 0u ? pre : i == 1u ? pre2 : last)
+    [[dont_unroll]] for (uint ii = 0u; ii < iters + extra; ii++) {
+        uint i = ii - min(ii, extra);
+        uint sv = ii < extra ? (ii == 0u ? tri0 : tri1)
+                : fill_point ? (i == 0u ? pre : i == 1u ? pre2 : last)
                 : fill_line ? (i == 0u ? pre : i == 1u ? first : last)
                 : i == 0u && iters == 2u ? first : last;
+        if (ii == 1u && extra != 0u) tri_z.x = screen.z;   // (tri0's)
+        if (ii == 2u && extra != 0u) tri_z.y = screen.z;   // (tri1's)
         corner2 = other;
         other = screen;
         screen = transform_vertex(draw, sv);
@@ -709,6 +732,11 @@ void main() {
     // in its winding); culled polygons draw nothing, and both colour pairs
     // take the facing's (the fragment shader's facing is the quad's).
     bool fill_cull = false;
+    if (near_far) {
+        float zlo = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zhi = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
+        vec3 zs = extra != 0u ? vec3(tri_z, screen.z) : line ? vec3(other.z, screen.z, screen.z) : vec3(screen.z);
+        if (all(lessThan(zs, vec3(zlo))) || all(greaterThan(zs, vec3(zhi)))) fill_cull = true;
+    }
     if (fill_line || fill_point) {
         vec2 pa, pb, pc;
         if (fill_point) { pa = screen.xy; pb = corner2.xy; pc = other.xy; }   // own, pre, pre2
@@ -721,8 +749,8 @@ void main() {
         bool ccw = (area < 0.0) != odd;   // counter-clockwise on screen (y down)
         bool front = (dext(draw, EXT_FRONT_FACE) == 0x901u) == ccw;
         uint cf = dext(draw, EXT_CULL_FACE);
-        fill_cull = dext(draw, EXT_CULL_ENABLE) != 0u &&
-                    (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front));
+        fill_cull = fill_cull || (dext(draw, EXT_CULL_ENABLE) != 0u &&
+                    (cf == 0x408u || (cf == 0x404u && front) || (cf == 0x405u && !front)));
         g_fill_back = !front;
     }
     if (point) {
