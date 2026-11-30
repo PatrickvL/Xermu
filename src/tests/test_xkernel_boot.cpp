@@ -236,11 +236,25 @@ int main(int argc, char** argv) {
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
     std::vector<uint8_t> fatx_disk, dvd_disc;
-    if (selftest) {   // XkBootInfo.flags, at EBX
-        uint32_t info = sys.exec->ctx.gp[GP_EBX], flags;
-        memcpy(&flags, sys.exec->ram + info + 12, 4);
-        flags |= XK_BOOT_SELFTEST;
-        memcpy(sys.exec->ram + info + 12, &flags, 4);
+    if (selftest) {   // XkBootInfo at EBX
+        XkBootInfo bi;
+        const uint32_t info = sys.exec->ctx.gp[GP_EBX];
+        memcpy(&bi, sys.exec->ram + info, sizeof bi);
+        bi.flags |= XK_BOOT_SELFTEST;
+        // A test EEPROM key, and the EEPROM's security section encrypted with
+        // it (HDD key A0..AF, game region Japan): the kernel must decrypt it.
+        static const uint8_t test_key[16] = {0x5E, 0x11, 0xF7, 0x3A, 0x90, 0x2C, 0x4B, 0xD8,
+                                             0x61, 0x07, 0xAE, 0x35, 0xC9, 0x8D, 0x12, 0x7F};
+        memcpy(bi.eeprom_key, test_key, sizeof test_key);
+        bi.flags |= XK_BOOT_HAVE_KEYS;
+        memcpy(sys.exec->ram + info, &bi, sizeof bi);
+        uint8_t* ee = sys.hw->smbus.eeprom;
+        for (int i = 0; i < 8; ++i) ee[xbox::XboxEeprom::CONFOUNDER + i] = (uint8_t)(0x31 * i + 7);
+        for (int i = 0; i < 16; ++i) ee[xbox::XboxEeprom::HDD_KEY + i] = (uint8_t)(0xA0 + i);
+        const uint32_t japan = 2;
+        memcpy(ee + xbox::XboxEeprom::GAME_REGION, &japan, 4);
+        xbox::XboxEeprom::encrypt_security(ee, test_key);
+        expect.push_back("[hal] EEPROM security section decrypted: game region 00000002");
 
         // Attach a FATX disk for the file-system self-test.
         fatx_disk = make_fatx_disk();
