@@ -234,8 +234,11 @@ struct IoSystem {
     // Per-device handle maps: device → (handle → FileInfo).
     std::map<uint32_t, std::unique_ptr<FileInfo>> handle_map[NUM_OF_DEVS];
 
-    // Worker thread and queues.
-    std::jthread worker_thread;
+    // Worker thread and queues.  std::thread and a flag rather than
+    // std::jthread, which libc++ before 20 (FreeBSD 14, macOS) only offers
+    // with -fexperimental-library.
+    std::thread worker_thread;
+    std::atomic<bool> stop_requested{false};
     std::deque<std::unique_ptr<HostRequest>> work_queue;
     std::vector<std::unique_ptr<HostRequest>> pending_vec; // retry buffer
     std::unordered_map<uint32_t, std::unique_ptr<HostRequest>> completed_map;
@@ -262,12 +265,14 @@ struct IoSystem {
             fs::create_directories(dir);
         }
 
-        worker_thread = std::jthread([this](std::stop_token stok) { worker(stok); });
+        stop();
+        stop_requested.store(false);
+        worker_thread = std::thread([this] { worker(); });
     }
 
     void stop() {
         if (worker_thread.joinable()) {
-            worker_thread.request_stop();
+            stop_requested.store(true);
             queue_mtx.lock();
             pending_flag.test_and_set();
             pending_flag.notify_one();
@@ -533,11 +538,11 @@ private:
     // Worker thread — processes I/O requests.
     // -----------------------------------------------------------------------
 
-    void worker(std::stop_token stok) {
+    void worker() {
         while (true) {
             pending_flag.wait(false);
 
-            if (stok.stop_requested()) {
+            if (stop_requested.load()) {
                 // Clean up.
                 has_pending_packets = false;
                 work_queue.clear();
