@@ -29,15 +29,61 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     return neg != 0u ? -x : x;
 }
 
-// The NV2A's multiplier: anything times zero is zero, also infinity and
-// NaN (D3D vertex programs rely on it, e.g. 0 · inf lighting terms).
-vec4 hw_mul(vec4 a, vec4 b) {
-    vec4 p = a * b;
-    return mix(p, vec4(0.0), bvec4(a.x == 0.0 || b.x == 0.0, a.y == 0.0 || b.y == 0.0,
-                                   a.z == 0.0 || b.z == 0.0, a.w == 0.0 || b.w == 0.0));
+// The NV2A's MAC unit rounds toward zero (xqemu #78,
+// vertex_shader_rounding_tests OpRounding_*): a product is the exact
+// product truncated to 24 bits; a sum aligns its terms to the largest one,
+// truncating each to a multiple of 2^-28 of the largest one's leading bit
+// (no sticky bit), adds them exactly and truncates the result.  DP3 / DP4 /
+// DPH add their (truncated) products that way in one step; MAD truncates
+// the product, then the sum.  Infinities, NaNs and denormals take the
+// IEEE path.  Anything times zero is zero, also infinity and NaN (D3D
+// vertex programs rely on it, e.g. 0 · inf lighting terms).
+float hw_mul1(float a, float b) {
+    if (a == 0.0 || b == 0.0) return 0.0;
+    uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
+    uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
+    if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu) return a * b;
+    uint hi, lo;
+    umulExtended((ua & 0x7FFFFFu) | 0x800000u, (ub & 0x7FFFFFu) | 0x800000u, hi, lo);
+    // The 48-bit product's top 24 bits (bit 47 is hi bit 15).
+    bool top = (hi & 0x8000u) != 0u;
+    uint m = top ? (hi << 8) | (lo >> 24) : (hi << 9) | (lo >> 23);
+    int e = int(ea + eb) - 127 + (top ? 1 : 0);
+    if (e <= 0 || e >= 255) return a * b;
+    return uintBitsToFloat(((ua ^ ub) & 0x80000000u) | (uint(e) << 23) | (m & 0x7FFFFFu));
 }
-float hw_dot3(vec3 a, vec3 b) { vec4 p = hw_mul(vec4(a, 0.0), vec4(b, 0.0)); return p.x + p.y + p.z; }
-float hw_dot4(vec4 a, vec4 b) { vec4 p = hw_mul(a, b); return p.x + p.y + p.z + p.w; }
+vec4 hw_mul(vec4 a, vec4 b) {
+    return vec4(hw_mul1(a.x, b.x), hw_mul1(a.y, b.y), hw_mul1(a.z, b.z), hw_mul1(a.w, b.w));
+}
+// Sum of the terms t (unused ones 0).
+float hw_sum(vec4 t) {
+    uvec4 u = floatBitsToUint(t);
+    uvec4 e = (u >> 23) & 0xFFu;
+    if (any(equal(e, uvec4(0xFFu)))) return t.x + t.y + t.z + t.w;
+    // (denormals count as zero)
+    uint emax = max(max(e.x, e.y), max(e.z, e.w));
+    if (emax == 0u) return 0.0;
+    int s = 0;
+    for (uint i = 0u; i < 4u; i++) {
+        uint d = emax - e[i];
+        if (e[i] == 0u || d > 28u) continue;
+        // In units of 2^-28 of the largest term's leading bit: < 2^29 each.
+        int m = int((((u[i] & 0x7FFFFFu) | 0x800000u) << 5) >> d);
+        s += (u[i] >> 31) != 0u ? -m : m;
+    }
+    if (s == 0) return 0.0;
+    uint a = uint(abs(s));
+    int msb = findMSB(a);
+    if (msb > 23) a &= ~((1u << uint(msb - 23)) - 1u);   // truncate to 24 bits
+    float r = ldexp(float(a), int(emax) - 155);
+    return s < 0 ? -r : r;
+}
+float hw_add1(float a, float b) { return hw_sum(vec4(a, b, 0.0, 0.0)); }
+vec4 hw_add(vec4 a, vec4 b) {
+    return vec4(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z), hw_add1(a.w, b.w));
+}
+float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(hw_mul(vec4(a, 0.0), vec4(b, 0.0)).xyz, 0.0)); }
+float hw_dot4(vec4 a, vec4 b) { return hw_sum(hw_mul(a, b)); }
 
 void write_masked(inout vec4 dst, vec4 v, uint mask) {
     if ((mask & 8u) != 0u) dst.x = v.x;
@@ -65,10 +111,12 @@ void run_program(uint start) {
         switch (mac) {
         case 1u:  m = A; break;                                     // MOV
         case 2u:  m = hw_mul(A, B); break;                          // MUL
-        case 3u:  m = A + C; break;                                 // ADD
-        case 4u:  m = hw_mul(A, B) + C; break;                      // MAD
+        case 3u:  m = hw_add(A, C); break;                          // ADD
+        case 4u:  m = hw_add(hw_mul(A, B), C); break;               // MAD
         case 5u:  m = vec4(hw_dot3(A.xyz, B.xyz)); break;           // DP3
-        case 6u:  m = vec4(hw_dot3(A.xyz, B.xyz) + B.w); break;     // DPH
+        case 6u:                                                    // DPH
+            m = vec4(hw_sum(vec4(hw_mul(vec4(A.xyz, 1.0), B).xyz, B.w)));
+            break;
         case 7u:  m = vec4(hw_dot4(A, B)); break;                   // DP4
         case 8u:  m = vec4(1.0, hw_mul(A.yyyy, B.yyyy).y, A.z, B.w); break; // DST
         case 9u:  m = min(A, B); break;                             // MIN
