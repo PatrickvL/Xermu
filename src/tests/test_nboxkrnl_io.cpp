@@ -30,9 +30,24 @@ static MmioMap make_mmio() {
     return mmio;
 }
 
-// Helper: sleep a bit to let the I/O worker process requests.
-static void wait_io() {
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+// Query a request's completion the way nboxkrnl does: poll until the info
+// block comes back ready.  The worker thread completes requests whenever the
+// host schedules it, so no fixed sleep is long enough on a loaded machine
+// (the test used to sleep 50 ms and query once).  Each round also hands over
+// requests that enqueue() parked because the worker held the queue lock, and
+// retries a query that lost the completion lock to the worker (both are
+// try_lock paths, as on the emulator's CPU thread).  The deadline only
+// bounds a real hang.
+static void query_io(nboxkrnl::IoSystem& io, Executor& exec, uint32_t info_pa) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    for (;;) {
+        io.flush_pending_packets();
+        io.query_io_packet(info_pa);
+        nboxkrnl::InfoBlock block;
+        memcpy(&block, exec.ram + info_pa, sizeof(block));
+        if (block.ready || std::chrono::steady_clock::now() > deadline) return;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -100,7 +115,6 @@ static bool test_open_file() {
     io.submit_io_packet(0x10000);
 
     // Wait for worker to process.
-    wait_io();
 
     // Build an info block query at PA 0x12000.
     nboxkrnl::InfoBlockOc info;
@@ -109,7 +123,7 @@ static bool test_open_file() {
     memcpy(exec->ram + 0x12000, &info, sizeof(info));
 
     // Query.
-    io.query_io_packet(0x12000);
+    query_io(io, *exec, 0x12000);
 
     // Read back the info block from guest RAM.
     memcpy(&info, exec->ram + 0x12000, sizeof(info));
@@ -159,14 +173,13 @@ static bool test_read_file() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     // Query open completion.
     nboxkrnl::InfoBlockOc info;
     memset(&info, 0, sizeof(info));
     info.header.id = 10;
     memcpy(exec->ram + 0x12000, &info, sizeof(info));
-    io.query_io_packet(0x12000);
+    query_io(io, *exec, 0x12000);
     memcpy(&info, exec->ram + 0x12000, sizeof(info));
 
     if (info.header.status != nboxkrnl::STATUS_SUCCESS) {
@@ -189,14 +202,13 @@ static bool test_read_file() {
     memset(exec->ram + 0x13000, 0, 256);
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     // Query read completion.
     nboxkrnl::InfoBlock rinfo;
     memset(&rinfo, 0, sizeof(rinfo));
     rinfo.id = 11;
     memcpy(exec->ram + 0x14000, &rinfo, sizeof(rinfo));
-    io.query_io_packet(0x14000);
+    query_io(io, *exec, 0x14000);
     memcpy(&rinfo, exec->ram + 0x14000, sizeof(rinfo));
 
     // Data should now be at guest PA 0x13000.
@@ -247,13 +259,12 @@ static bool test_create_write_read() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     nboxkrnl::InfoBlockOc info;
     memset(&info, 0, sizeof(info));
     info.header.id = 20;
     memcpy(exec->ram + 0x12000, &info, sizeof(info));
-    io.query_io_packet(0x12000);
+    query_io(io, *exec, 0x12000);
     memcpy(&info, exec->ram + 0x12000, sizeof(info));
 
     if (info.header.status != nboxkrnl::STATUS_SUCCESS) {
@@ -277,13 +288,12 @@ static bool test_create_write_read() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     nboxkrnl::InfoBlock winfo;
     memset(&winfo, 0, sizeof(winfo));
     winfo.id = 21;
     memcpy(exec->ram + 0x14000, &winfo, sizeof(winfo));
-    io.query_io_packet(0x14000);
+    query_io(io, *exec, 0x14000);
     memcpy(&winfo, exec->ram + 0x14000, sizeof(winfo));
 
     if (winfo.status != nboxkrnl::STATUS_SUCCESS) {
@@ -299,13 +309,12 @@ static bool test_create_write_read() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     nboxkrnl::InfoBlock cinfo;
     memset(&cinfo, 0, sizeof(cinfo));
     cinfo.id = 22;
     memcpy(exec->ram + 0x15000, &cinfo, sizeof(cinfo));
-    io.query_io_packet(0x15000);
+    query_io(io, *exec, 0x15000);
 
     // Step 4: Reopen and read back.
     memcpy(exec->ram + 0x11000, xbox_path, path_len);
@@ -320,12 +329,11 @@ static bool test_create_write_read() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     memset(&info, 0, sizeof(info));
     info.header.id = 23;
     memcpy(exec->ram + 0x12000, &info, sizeof(info));
-    io.query_io_packet(0x12000);
+    query_io(io, *exec, 0x12000);
     memcpy(&info, exec->ram + 0x12000, sizeof(info));
 
     if (info.header.status != nboxkrnl::STATUS_SUCCESS) {
@@ -346,13 +354,12 @@ static bool test_create_write_read() {
     memset(exec->ram + 0x16000, 0, 256);
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     nboxkrnl::InfoBlock rinfo;
     memset(&rinfo, 0, sizeof(rinfo));
     rinfo.id = 24;
     memcpy(exec->ram + 0x17000, &rinfo, sizeof(rinfo));
-    io.query_io_packet(0x17000);
+    query_io(io, *exec, 0x17000);
     memcpy(&rinfo, exec->ram + 0x17000, sizeof(rinfo));
 
     char readback[32] = {};
@@ -399,13 +406,12 @@ static bool test_open_nonexistent() {
     memcpy(exec->ram + 0x10000, &pkt, sizeof(pkt));
 
     io.submit_io_packet(0x10000);
-    wait_io();
 
     nboxkrnl::InfoBlockOc info;
     memset(&info, 0, sizeof(info));
     info.header.id = 30;
     memcpy(exec->ram + 0x12000, &info, sizeof(info));
-    io.query_io_packet(0x12000);
+    query_io(io, *exec, 0x12000);
     memcpy(&info, exec->ram + 0x12000, sizeof(info));
 
     bool pass = (info.header.ready == 1 &&
