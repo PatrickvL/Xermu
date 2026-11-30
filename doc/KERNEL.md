@@ -338,12 +338,14 @@ implemented, 175 stubs):
   a handle table, NtClose and the Nt sync objects (unnamed).
 - **Mm** (`vm.cpp`): VADs in the user range, commit by page, the Mm
   queries, the NV2A instance memory at 0x03FE0000 reserved at boot (and its
-  copy at the top of 128 MB); MmClaimGpuInstanceMemory returns the start of
-  the claimed top of it with no padding and frees nothing (the original
-  returns the end with 64 KB of padding and frees the rest, but D3D derives
-  its CPU view of the instance memory from the result, and with Xermu's
-  PRAMIN mapping, from 0x03FE0000 up, titles that draw then stall under the
-  GPU pusher).
+  copy at the top of 128 MB); MmClaimGpuInstanceMemory frees what D3D does
+  not keep and returns the end of it with 64 KB of padding, as the original.
+  This needs PRAMIN mapped as on the hardware, which Xermu does for kernel
+  boots: the last MB of RAM, addressed from the top down in 64-byte blocks
+  (offset X at top - (X & ~63) - 64 + (X & 63); nxbx's model, measured on a
+  retail console), so D3D's offsets padding .. padding + size are the kept
+  part.  (With Xermu's old linear PRAMIN at 0x03FE0000 these semantics made
+  titles that draw stall under the GPU pusher.)
 - **Hal/Ex/Rtl/Xc/Io/Av/Xe**: SMBus with the EEPROM read at boot and
   ExQueryNonVolatileSetting, read/write locks (ported from nboxkrnl),
   critical sections, strings, SHA-1/HMAC, symbolic links, the CRTC start,
@@ -461,6 +463,14 @@ with it).  `-DXERMU_TEST_KERNEL_SAMPLES=<XDK>/Samples/Compiled` adds a
 ctest `xkernel_<sample>` for each of them (`tools/xkernel_title_test.py`
 builds the disc).  A frame is a write of PCRTC_START: Gamepad presents by
 copying, to the same scan-out address every vblank.
+With `--expect-frames` the test also checks that the GPU pusher's view of
+instance memory (guest RAM as its shader reads it) matches the PRAMIN
+window's over the whole MB: the headless runs use the CPU pusher, which
+alone could not see a title stall on the GPU pusher.  The full GPU check
+stays a capture under the GPU lock:
+
+    python3 tools/gpu_lock.py -- build/xermu_capture --xkernel build/oxkrnl/xboxkrnl.exe \
+        --dvd Vertices.iso --capture-at 300     # Univers' gpu_lock; about 26 draws
 With the GPU pusher (xermu_capture --xkernel, step 600) Vertices,
 Matrices, Lights and Textures render as under HLE (50 frames against 55,
 same images up to animation phase); a Gamepad capture under the kernel ran

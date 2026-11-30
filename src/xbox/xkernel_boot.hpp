@@ -105,6 +105,10 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     }
     sys.hw = xbox_setup(*sys.exec, options);
     Executor& exec = *sys.exec;
+    // PRAMIN as the hardware maps it: the kernel tells D3D where instance
+    // memory is (MmClaimGpuInstanceMemory's padding from the RAM top).
+    sys.hw->nv2a.pramin_reversed = true;
+    sys.hw->nv2a.pramin_top = exec.ram_size;
     load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
     if (!attach_dvd_image(sys, cfg, say)) return false;
 
