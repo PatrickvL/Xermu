@@ -443,6 +443,30 @@ struct FILE_NETWORK_OPEN_INFORMATION {
 };
 using PFILE_NETWORK_OPEN_INFORMATION = FILE_NETWORK_OPEN_INFORMATION *;
 
+// Set-information records (oxkrnl addition), the Xbox's: the rename target is
+// an OBJECT_STRING.
+struct FILE_RENAME_INFORMATION {
+	BOOLEAN ReplaceIfExists;
+	HANDLE RootDirectory;
+	OBJECT_STRING FileName;
+};
+using PFILE_RENAME_INFORMATION = FILE_RENAME_INFORMATION *;
+
+struct FILE_DISPOSITION_INFORMATION {
+	BOOLEAN DeleteFile;
+};
+using PFILE_DISPOSITION_INFORMATION = FILE_DISPOSITION_INFORMATION *;
+
+struct FILE_END_OF_FILE_INFORMATION {
+	LARGE_INTEGER EndOfFile;
+};
+using PFILE_END_OF_FILE_INFORMATION = FILE_END_OF_FILE_INFORMATION *;
+
+struct FILE_ALLOCATION_INFORMATION {
+	LARGE_INTEGER AllocationSize;
+};
+using PFILE_ALLOCATION_INFORMATION = FILE_ALLOCATION_INFORMATION *;
+
 // Directory enumeration records (oxkrnl addition).  The Xbox's are NT's with
 // 8-bit names: FileName (and the short name) are CHARs, FileNameLength counts
 // bytes.  Each record type extends the previous one up to its name.

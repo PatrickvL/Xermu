@@ -96,7 +96,9 @@ std::vector<uint8_t> make_fatx_disk() {
     constexpr uint32_t PART_LBA = 8, PART_SECTORS = 2048;
     constexpr uint64_t PART_OFF = (uint64_t)PART_LBA * 512;   // 0x1000
     constexpr uint32_t CLUSTER_BYTES = 512, DATA_OFF = 0x2000;
-    std::vector<uint8_t> disk(0x1000 + 0x4000, 0);   // table + volume prefix; the rest reads back as zeros
+    // The whole partition: the self-test writes all over it (writes past the end
+    // of the image would be lost).
+    std::vector<uint8_t> disk(PART_OFF + (uint64_t)PART_SECTORS * 512, 0);
 
     memcpy(&disk[0], "****PARTINFO****", 16);
     size_t e = 48;                                    // Magic[16] + Res0[32]

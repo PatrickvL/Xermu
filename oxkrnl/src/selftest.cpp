@@ -500,6 +500,8 @@ extern "C" NTSTATUS XBOXAPI NtCreateFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES
 extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtSetInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtQueryVolumeInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtQueryDirectoryFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, ULONG,
                                                  ANSI_STRING*, BOOLEAN);
 
@@ -768,6 +770,81 @@ __attribute__((noinline)) void test_fatx_sharing() {
     check("FATX: handles share one file: sharing checks and size", ok);
 }
 
+// Free clusters on partition 1, through a handle on it.
+ULONG st_free_clusters(HANDLE h) {
+    struct { LARGE_INTEGER Total, Available; ULONG SectorsPerUnit, BytesPerSector; } fs = {};
+    SELFTEST_IOSB iosb = {};
+    if (!NT_SUCCESS(NtQueryVolumeInformationFile(h, &iosb, &fs, sizeof fs, 3 /* FileFsSizeInformation */))) return ~0u;
+    return fs.Available.u.LowPart;
+}
+
+// SetEndOfFile shrinks (freeing clusters) and grows (zero-filled), SetFilePointer
+// moves the position a read without offset uses, an overwriting open empties
+// the file, and SetFileTime/SetFileAttributes reach the directory entry.
+__attribute__((noinline)) void test_fatx_set_information() {
+    char data[1500];
+    for (int i = 0; i < 1500; ++i) data[i] = (char)('A' + i % 26);
+    HANDLE h;
+    NTSTATUS s = st_create(&h, "trunc.bin", ST_GENERIC_READ | ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s);
+    ULONG free0 = ok ? st_free_clusters(h) : 0;
+    ok = ok && st_write(h, data, 1500, 0) == 1500 && st_free_clusters(h) == free0 - 3;   // three 512-byte clusters
+    SELFTEST_IOSB iosb = {};
+    LARGE_INTEGER eof; eof.QuadPart = 100;
+    ok = ok && NT_SUCCESS(NtSetInformationFile(h, &iosb, &eof, sizeof eof, 20 /* FileEndOfFileInformation */));
+    ok = ok && st_free_clusters(h) == free0 - 1;
+    char back[700];
+    LARGE_INTEGER off; off.QuadPart = 100;
+    SELFTEST_IOSB r = {};
+    ok = ok && NtReadFile(h, nullptr, nullptr, nullptr, &r, back, 10, &off) == STATUS_END_OF_FILE;
+    eof.QuadPart = 700;
+    ok = ok && NT_SUCCESS(NtSetInformationFile(h, &iosb, &eof, sizeof eof, 20));
+    off.QuadPart = 0;
+    ok = ok && NT_SUCCESS(NtReadFile(h, nullptr, nullptr, nullptr, &r, back, sizeof back, &off)) && r.Information == 700;
+    for (int i = 0; ok && i < 700; ++i) ok = back[i] == (i < 100 ? data[i] : 0);
+    check("FATX: set end of file shrinks and zero-fills", ok);
+
+    // SetFilePointer, then a read at the current position.
+    LARGE_INTEGER pos; pos.QuadPart = 50;
+    bool pok = NT_SUCCESS(NtSetInformationFile(h, &iosb, &pos, sizeof pos, 14 /* FilePositionInformation */));
+    char four[4] = {};
+    pok = pok && NT_SUCCESS(NtReadFile(h, nullptr, nullptr, nullptr, &r, four, 4, nullptr)) && r.Information == 4 &&
+          four[0] == data[50] && four[3] == data[53];
+    check("FATX: the file position set and used", pok);
+    if (h) NtClose(h);
+
+    // FILE_OVERWRITE_IF on the existing file: FILE_OVERWRITTEN, empty, clusters back.
+    SELFTEST_IOSB ciosb = {};
+    StPath p("trunc.bin");
+    h = nullptr;
+    s = NtCreateFile(&h, ST_GENERIC_READ | ST_GENERIC_WRITE | ST_SYNCHRONIZE, &p.attr, &ciosb, nullptr, 0,
+                     ST_FILE_SHARE_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE | ST_FILE_SYNCHRONOUS_IO_NONALERT);
+    StNetOpen ni = {};
+    bool ook = NT_SUCCESS(s) && ciosb.Information == 3 /* FILE_OVERWRITTEN */ &&
+               NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
+               ni.EndOfFile.QuadPart == 0 && st_free_clusters(h) == free0;
+    if (h) NtClose(h);
+    check("FATX: an overwriting open truncates", ook);
+
+    // SetFileTime / SetFileAttributes: read-only then refuses an overwrite.
+    struct { LARGE_INTEGER Creation, LastAccess, LastWrite, Change; ULONG Attributes; } bi = {};
+    TIME_FIELDS tf = {2010, 5, 5, 10, 0, 0, 0, 0};
+    RtlTimeFieldsToTime(&tf, &bi.LastWrite);
+    bi.Attributes = 0x01 | 0x20;   // READONLY | ARCHIVE
+    s = st_create(&h, "attr.txt", ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+    bool aok = NT_SUCCESS(s) && NT_SUCCESS(NtSetInformationFile(h, &iosb, &bi, sizeof bi, 4 /* FileBasicInformation */));
+    if (h) NtClose(h);
+    s = st_create(&h, "attr.txt", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_NON_DIRECTORY_FILE);
+    ni = {};
+    aok = aok && NT_SUCCESS(s) && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
+          ni.LastWrite.QuadPart == bi.LastWrite.QuadPart && ni.Attributes == 0x21;
+    if (h) NtClose(h);
+    s = st_create(&h, "attr.txt", ST_GENERIC_WRITE, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
+    aok = aok && s == STATUS_ACCESS_DENIED;
+    if (h) NtClose(h);
+    check("FATX: set times and attributes; read-only refuses overwrite", aok);
+}
+
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
     test_thread_runs();
@@ -788,6 +865,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_times();
     test_fatx_dirs();
     test_fatx_sharing();
+    test_fatx_set_information();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

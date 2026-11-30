@@ -2,7 +2,8 @@
 //
 // oxkrnl - the open Xbox kernel.
 //
-// The Nt file services nboxkrnl does not have: NtQueryDirectoryFile.  They
+// The Nt file services nboxkrnl does not have: NtQueryDirectoryFile and
+// NtSetInformationFile.  They
 // follow NT semantics (Cxbx-Reloaded's EmuKrnlNt.cpp and ReactOS as
 // references) and build their IRPs the way the ported file.cpp does
 // (NtReadFile/NtQueryInformationFile): synchronous file objects only, the
@@ -22,6 +23,22 @@ ULONG NtpDirectoryRecordSize(FILE_INFORMATION_CLASS FileInformationClass)
 	case FileBothDirectoryInformation: return offsetof(FILE_BOTH_DIR_INFORMATION, FileName);
 	case FileNamesInformation:         return offsetof(FILE_NAMES_INFORMATION, FileName);
 	default:                           return 0;
+	}
+}
+
+// NtSetInformationFile: the record size and the access each class needs, 0 for
+// classes the Xbox does not set.
+struct NtpSetClass { ULONG Length; ULONG Access; };
+NtpSetClass NtpSetInformationClass(FILE_INFORMATION_CLASS FileInformationClass)
+{
+	switch (FileInformationClass) {
+	case FileBasicInformation:       return { sizeof(FILE_BASIC_INFORMATION), 0 };   // FILE_WRITE_ATTRIBUTES (not tracked)
+	case FileRenameInformation:      return { sizeof(FILE_RENAME_INFORMATION), DELETE };
+	case FileDispositionInformation: return { sizeof(FILE_DISPOSITION_INFORMATION), DELETE };
+	case FilePositionInformation:    return { sizeof(FILE_POSITION_INFORMATION), 0 };
+	case FileAllocationInformation:  return { sizeof(FILE_ALLOCATION_INFORMATION), FILE_WRITE_DATA };
+	case FileEndOfFileInformation:   return { sizeof(FILE_END_OF_FILE_INFORMATION), FILE_WRITE_DATA };
+	default:                         return { 0, 0 };
 	}
 }
 
@@ -114,5 +131,86 @@ NTSTATUS XBOXAPI NtQueryDirectoryFile
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
 XK_EXPORT(NtQueryDirectoryFile);
+
+// The I/O manager serves FilePositionInformation on synchronous handles itself
+// (SetFilePointer); every other class goes to the file system.
+NTSTATUS XBOXAPI NtSetInformationFile
+(
+	HANDLE FileHandle,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	PVOID FileInformation,
+	ULONG Length,
+	FILE_INFORMATION_CLASS FileInformationClass
+)
+{
+	NtpSetClass Class = NtpSetInformationClass(FileInformationClass);
+	if (Class.Length == 0) {
+		return STATUS_INVALID_INFO_CLASS;
+	}
+	if (Length < Class.Length) {
+		return STATUS_INFO_LENGTH_MISMATCH;
+	}
+
+	PFILE_OBJECT FileObject;
+	NTSTATUS Status = ObReferenceObjectByHandle(FileHandle, &IoFileObjectType, (PVOID *)&FileObject);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+	if (((Class.Access & FILE_WRITE_DATA) && !FileObject->WriteAccess) ||
+		((Class.Access & DELETE) && !FileObject->DeleteAccess)) {
+		ObfDereferenceObject(FileObject);
+		return STATUS_ACCESS_DENIED;
+	}
+
+	BOOLEAN IsSynchronousIo;
+	if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
+		IopAcquireSynchronousFileLock(FileObject);
+		IsSynchronousIo = TRUE;
+
+		if (FileInformationClass == FilePositionInformation) {
+			LARGE_INTEGER Position = PFILE_POSITION_INFORMATION(FileInformation)->CurrentByteOffset;
+			if (Position.QuadPart < 0) {
+				Status = STATUS_INVALID_PARAMETER;
+			}
+			else {
+				FileObject->CurrentByteOffset = Position;
+				IoStatusBlock->Information = 0;
+				IoStatusBlock->Status = Status = STATUS_SUCCESS;
+			}
+			IopReleaseSynchronousFileLock(FileObject);
+			ObfDereferenceObject(FileObject);
+			return Status;
+		}
+	}
+	else {
+		IsSynchronousIo = FALSE;
+		RIP_API_MSG("Asynchronous IO is not supported");
+	}
+
+	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
+	PIRP Irp = IoAllocateIrp(DeviceObject->StackSize);
+	if (!Irp) {
+		return IopCleanupFailedIrpAllocation(FileObject, nullptr);
+	}
+	Irp->Tail.Overlay.OriginalFileObject = FileObject;
+	Irp->Tail.Overlay.Thread = (PETHREAD)KeGetCurrentThread();
+	Irp->UserBuffer = FileInformation;
+	if (IsSynchronousIo) {
+		Irp->UserIosb = IoStatusBlock;
+	}
+	Irp->Flags |= IRP_DEFER_IO_COMPLETION;
+
+	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
+	IrpStackPointer->MajorFunction = IRP_MJ_SET_INFORMATION;
+	IrpStackPointer->FileObject = FileObject;
+	IrpStackPointer->Parameters.SetFile.Length = Length;
+	IrpStackPointer->Parameters.SetFile.FileInformationClass = FileInformationClass;
+	IrpStackPointer->Parameters.SetFile.FileObject = nullptr;
+
+	FileObject->Event.Header.SignalState = 0;
+
+	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
+}
+XK_EXPORT(NtSetInformationFile);
 
 }  // extern "C"

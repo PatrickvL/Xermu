@@ -10,9 +10,10 @@
 //
 // Implemented: mount, open (volume / root / existing path), create a new file or
 // directory, read and write (extending the cluster chain and the directory),
-// query information / query volume information, directory enumeration
-// (IRP_MJ_DIRECTORY_CONTROL), close.  Set-information (rename/delete/truncate)
-// and delete-on-close are completed with STATUS_NOT_IMPLEMENTED for now.
+// overwrite/supersede, query information / query volume information, directory
+// enumeration (IRP_MJ_DIRECTORY_CONTROL), set information (times, attributes,
+// end of file, allocation, position), close.  Delete and rename are completed
+// with STATUS_NOT_IMPLEMENTED for now.
 #include "fatx.hpp"
 #include "hdd.hpp"
 #include <string.h>
@@ -61,6 +62,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 static DRIVER_OBJECT FatxDriverObject = {
@@ -73,7 +75,7 @@ static DRIVER_OBJECT FatxDriverObject = {
 		FatxIrpRead,                    // IRP_MJ_READ
 		FatxIrpWrite,                   // IRP_MJ_WRITE
 		FatxIrpQueryInformation,        // IRP_MJ_QUERY_INFORMATION
-		FatxIrpNotImplemented,          // IRP_MJ_SET_INFORMATION
+		FatxIrpSetInformation,          // IRP_MJ_SET_INFORMATION
 		FatxIrpNotImplemented,          // IRP_MJ_FLUSH_BUFFERS
 		FatxIrpQueryVolumeInformation,  // IRP_MJ_QUERY_VOLUME_INFORMATION
 		FatxIrpDirectoryControl,        // IRP_MJ_DIRECTORY_CONTROL
@@ -294,6 +296,163 @@ static NTSTATUS FatxUpdateDirent(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File)
 	ULONG tail[5] = { File->FirstCluster, File->FileSize, File->CreationTime, File->LastWriteTime, File->LastAccessTime };
 	static_assert(offsetof(FATX_DIRENT, FirstCluster) == 0x2C && sizeof(tail) == FATX_DIRENT_SIZE - 0x2C, "dirent tail");
 	return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + offsetof(FATX_DIRENT, FirstCluster), sizeof(tail), tail);
+}
+
+// Write Length bytes at Offset of a file, from Src or zeros (Src = nullptr),
+// allocating its first cluster and extending its chain as needed.  Does not
+// touch FileSize or the directory entry.  *Written gets the bytes written; a
+// full disk stops the write early (STATUS_DISK_FULL if nothing was written).
+static NTSTATUS FatxWriteData(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File, ULONG Offset, ULONG Length,
+	const UCHAR* Src, ULONG* Written)
+{
+	static const UCHAR zeros[512] = {};
+	*Written = 0;
+	if (Length == 0) {
+		return STATUS_SUCCESS;
+	}
+	if (File->FirstCluster == 0) {
+		ULONG c = FatxAllocCluster(Vol);
+		if (!c) {
+			return STATUS_DISK_FULL;
+		}
+		File->FirstCluster = c;
+	}
+
+	// Walk to the starting cluster, extending the chain if the write begins past
+	// the currently allocated range.
+	ULONG clusterIndex = Offset / Vol->BytesPerCluster;
+	ULONG within = Offset % Vol->BytesPerCluster;
+	ULONG cluster = File->FirstCluster;
+	for (ULONG k = 0; k < clusterIndex; ++k) {
+		ULONG next;
+		NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+		if (!NT_SUCCESS(s)) return s;
+		if (next == 0 || FatxClusterIsEoc(Vol, next)) {
+			ULONG nc = FatxAllocCluster(Vol);
+			if (!nc) return STATUS_DISK_FULL;
+			if (!NT_SUCCESS(FatxSetEntry(Vol, cluster, nc))) return STATUS_IO_DEVICE_ERROR;
+			next = nc;
+		}
+		cluster = next;
+	}
+
+	ULONG remaining = Length;
+	while (remaining) {
+		ULONG avail = Vol->BytesPerCluster - within;
+		ULONG chunk = avail < remaining ? avail : remaining;
+		ULONGLONG at = FatxClusterOffset(Vol, cluster) + within;
+		if (Src) {
+			NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, at, chunk, Src);
+			if (!NT_SUCCESS(s)) return s;
+			Src += chunk;
+		}
+		else {
+			for (ULONG done = 0; done < chunk;) {
+				ULONG n = chunk - done < sizeof(zeros) ? chunk - done : sizeof(zeros);
+				NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, at + done, n, zeros);
+				if (!NT_SUCCESS(s)) return s;
+				done += n;
+			}
+		}
+		remaining -= chunk;
+		*Written += chunk;
+		within = 0;
+		if (remaining) {
+			ULONG next;
+			NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+			if (!NT_SUCCESS(s)) return s;
+			if (next == 0 || FatxClusterIsEoc(Vol, next)) {
+				ULONG nc = FatxAllocCluster(Vol);
+				if (!nc) return STATUS_SUCCESS;   // out of space: keep the bytes written so far
+				if (!NT_SUCCESS(FatxSetEntry(Vol, cluster, nc))) return STATUS_IO_DEVICE_ERROR;
+				next = nc;
+			}
+			cluster = next;
+		}
+	}
+	return STATUS_SUCCESS;
+}
+
+// Free the cluster chain starting at Cluster (to its end-of-chain mark).
+static NTSTATUS FatxFreeChain(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster)
+{
+	ULONG guard = 0;
+	while (Cluster != 0 && !FatxClusterIsEoc(Vol, Cluster) && Cluster < Vol->NumberOfClusters) {
+		ULONG next;
+		NTSTATUS s = FatxNextCluster(Vol, Cluster, &next);
+		if (!NT_SUCCESS(s)) return s;
+		s = FatxSetEntry(Vol, Cluster, FATX_CLUSTER_FREE);
+		if (!NT_SUCCESS(s)) return s;
+		++Vol->NumberOfClustersAvailable;
+		Cluster = next;
+		if (++guard > Vol->NumberOfClusters) {
+			return STATUS_IO_DEVICE_ERROR;   // cycle guard
+		}
+	}
+	return STATUS_SUCCESS;
+}
+
+// Set a file's size: a smaller size frees the clusters past the new end (all
+// of them for 0), a larger one allocates clusters and zero-fills up to it.
+// Updates the directory entry and the write time.
+static NTSTATUS FatxSetFileSize(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File, ULONGLONG NewSize64)
+{
+	if (NewSize64 > 0xFFFFFFFFull) {
+		return STATUS_DISK_FULL;   // FATX sizes are 32 bits
+	}
+	ULONG NewSize = (ULONG)NewSize64;
+	if (NewSize > File->FileSize) {
+		ULONG grow = NewSize - File->FileSize, written;
+		NTSTATUS s = FatxWriteData(Vol, File, File->FileSize, grow, nullptr, &written);
+		if (NT_SUCCESS(s) && written != grow) {
+			s = STATUS_DISK_FULL;
+		}
+		if (!NT_SUCCESS(s)) {
+			return s;
+		}
+	}
+	else {
+		// Keep ceil(NewSize / cluster) clusters, free the rest.
+		ULONG keep = NewSize / Vol->BytesPerCluster + ((NewSize % Vol->BytesPerCluster) != 0);
+		if (keep == 0) {
+			NTSTATUS s = FatxFreeChain(Vol, File->FirstCluster);
+			if (!NT_SUCCESS(s)) return s;
+			File->FirstCluster = 0;
+		}
+		else if (File->FirstCluster) {
+			ULONG cluster = File->FirstCluster;
+			for (ULONG k = 1; k < keep; ++k) {
+				ULONG next;
+				NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
+				if (!NT_SUCCESS(s)) return s;
+				if (next == 0 || FatxClusterIsEoc(Vol, next)) {
+					break;   // the chain is already this short
+				}
+				cluster = next;
+			}
+			ULONG tail;
+			NTSTATUS s = FatxNextCluster(Vol, cluster, &tail);
+			if (!NT_SUCCESS(s)) return s;
+			if (tail != 0 && !FatxClusterIsEoc(Vol, tail)) {
+				s = FatxSetEntry(Vol, cluster, Vol->IsFat16 ? FATX_FAT16_EOC : FATX_FAT32_EOC);
+				if (!NT_SUCCESS(s)) return s;
+				s = FatxFreeChain(Vol, tail);
+				if (!NT_SUCCESS(s)) return s;
+			}
+		}
+	}
+	File->FileSize = NewSize;
+	File->LastWriteTime = File->LastAccessTime = FatxCurrentTimestamp();
+	return FatxUpdateDirent(Vol, File);
+}
+
+// Write a file's attribute byte to its directory entry.
+static NTSTATUS FatxWriteAttributes(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File)
+{
+	if (!File->DirentOffset) {
+		return STATUS_SUCCESS;
+	}
+	return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + offsetof(FATX_DIRENT, Attributes), 1, &File->Attributes);
 }
 
 // Case-insensitive compare of a FATX dirent name against `Name`.
@@ -586,6 +745,31 @@ static VOID FatxDetachFile(PFATX_VOLUME_EXTENSION Vol, PFILE_OBJECT FileObject)
 	InterlockedDecrement(&Vol->OpenFileCount);
 }
 
+// Undo a successful attach and share-access update for an open that fails
+// afterwards; frees the FCB if this open was its only user.
+static VOID FatxAbortOpen(PFATX_VOLUME_EXTENSION Vol, PFILE_OBJECT FileObject)
+{
+	PFATX_FCB fcb = (PFATX_FCB)FileObject->FsContext;
+	IoRemoveShareAccess(FileObject, &fcb->ShareAccess);
+	FatxDetachFile(Vol, FileObject);
+	if (fcb->ReferenceCount == 0) {
+		FatxUnlinkFcb(Vol, fcb);
+		ExFreePool(fcb);
+	}
+}
+
+// FILE_OVERWRITE(_IF) / FILE_SUPERSEDE on an existing file: drop its data and
+// give it the attributes of the create (plus ARCHIVE).
+static NTSTATUS FatxOverwriteFile(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB Fcb, UCHAR Attributes)
+{
+	NTSTATUS s = FatxSetFileSize(Vol, Fcb, 0);
+	if (!NT_SUCCESS(s)) {
+		return s;
+	}
+	Fcb->Attributes = (UCHAR)(Attributes | FILE_ATTRIBUTE_ARCHIVE);
+	return FatxWriteAttributes(Vol, Fcb);
+}
+
 // ---- IRP handlers -----------------------------------------------------------------
 
 static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
@@ -601,6 +785,8 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	USHORT ShareAccess = isp->Parameters.Create.ShareAccess;
 	ULONG Disposition = (isp->Parameters.Create.Options >> 24) & 0xFF;
 	ULONG CreateOptions = isp->Parameters.Create.Options & 0xFFFFFF;
+	UCHAR CreateAttributes = (UCHAR)(isp->Parameters.Create.FileAttributes &
+		(FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE));
 
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
@@ -681,10 +867,24 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (haveTarget && (Disposition == FILE_CREATE)) {
 		return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_COLLISION, Vol);
 	}
+	// Overwriting an existing entry: only files that are not read-only.
+	bool overwrite = haveTarget &&
+		((Disposition == FILE_OVERWRITE) || (Disposition == FILE_OVERWRITE_IF) || (Disposition == FILE_SUPERSEDE));
+	ULONG openedInformation = FILE_OPENED;
+	if (overwrite) {
+		if (target.Attributes & FILE_ATTRIBUTE_DIRECTORY) {
+			return FatxCompleteRequest(Irp, STATUS_OBJECT_NAME_COLLISION, Vol);
+		}
+		if (target.Attributes & FILE_ATTRIBUTE_READONLY) {
+			return FatxCompleteRequest(Irp, STATUS_ACCESS_DENIED, Vol);
+		}
+		openedInformation = (Disposition == FILE_SUPERSEDE) ? FILE_SUPERSEDED : FILE_OVERWRITTEN;
+	}
 
 	// Create a new file or directory for a missing last component.
 	if (doCreate) {
 		UCHAR attr = (CreateOptions & FILE_DIRECTORY_FILE) ? FILE_ATTRIBUTE_DIRECTORY : FILE_ATTRIBUTE_ARCHIVE;
+		attr |= CreateAttributes;
 		PFATX_FCB nf = FatxAllocFcb();
 		if (!nf) {
 			return FatxCompleteRequest(Irp, STATUS_INSUFFICIENT_RESOURCES, Vol);
@@ -749,7 +949,14 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 				FatxDetachFile(Vol, FileObject);
 				return FatxCompleteRequest(Irp, ss, Vol);
 			}
-			Irp->IoStatus.Information = FILE_OPENED;
+			if (overwrite) {
+				NTSTATUS os = FatxOverwriteFile(Vol, open, CreateAttributes);
+				if (!NT_SUCCESS(os)) {
+					FatxAbortOpen(Vol, FileObject);
+					return FatxCompleteRequest(Irp, os, Vol);
+				}
+			}
+			Irp->IoStatus.Information = openedInformation;
 			return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 		}
 	}
@@ -787,7 +994,14 @@ static NTSTATUS XBOXAPI FatxIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (file->DirentOffset) {
 		FatxLinkFcb(Vol, file);   // volume and directory-by-handle opens stay private
 	}
-	Irp->IoStatus.Information = FILE_OPENED;
+	if (overwrite) {
+		NTSTATUS os = FatxOverwriteFile(Vol, file, CreateAttributes);
+		if (!NT_SUCCESS(os)) {
+			FatxAbortOpen(Vol, FileObject);
+			return FatxCompleteRequest(Irp, os, Vol);
+		}
+	}
+	Irp->IoStatus.Information = openedInformation;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
 
@@ -864,7 +1078,7 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	ULONG bytesRead = Length - remaining;
 	if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
-		FileObject->CurrentByteOffset.QuadPart += bytesRead;
+		FileObject->CurrentByteOffset.QuadPart = (ULONGLONG)startOffset + bytesRead;
 	}
 	Irp->IoStatus.Information = bytesRead;
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
@@ -910,72 +1124,30 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		return FatxCompleteRequest(Irp, STATUS_DISK_FULL, Vol);
 	}
 
-	// Ensure the file has a first cluster.
-	if (file->FirstCluster == 0) {
-		ULONG c = FatxAllocCluster(Vol);
-		if (!c) {
-			return FatxCompleteRequest(Irp, STATUS_DISK_FULL, Vol);
-		}
-		file->FirstCluster = c;
-	}
-
-	// Walk to the starting cluster, extending the chain if the write begins past
-	// the currently allocated range.
-	ULONG clusterIndex = offset / Vol->BytesPerCluster;
-	ULONG within = offset % Vol->BytesPerCluster;
-	ULONG cluster = file->FirstCluster;
-	for (ULONG k = 0; k < clusterIndex; ++k) {
-		ULONG next;
-		NTSTATUS s = FatxNextCluster(Vol, cluster, &next);
-		if (!NT_SUCCESS(s)) return FatxCompleteRequest(Irp, s, Vol);
-		if (next == 0 || FatxClusterIsEoc(Vol, next)) {
-			ULONG nc = FatxAllocCluster(Vol);
-			if (!nc) return FatxCompleteRequest(Irp, STATUS_DISK_FULL, Vol);
-			if (!NT_SUCCESS(FatxSetEntry(Vol, cluster, nc))) {
-				return FatxCompleteRequest(Irp, STATUS_IO_DEVICE_ERROR, Vol);
-			}
-			next = nc;
-		}
-		cluster = next;
-	}
-
-	ULONG remaining = Length;
-	while (remaining) {
-		ULONG avail = Vol->BytesPerCluster - within;
-		ULONG chunk = avail < remaining ? avail : remaining;
-		NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, FatxClusterOffset(Vol, cluster) + within, chunk, src);
-		if (!NT_SUCCESS(s)) return FatxCompleteRequest(Irp, s, Vol);
-		src += chunk;
-		remaining -= chunk;
-		within = 0;
-		if (remaining) {
-			ULONG next;
-			s = FatxNextCluster(Vol, cluster, &next);
-			if (!NT_SUCCESS(s)) return FatxCompleteRequest(Irp, s, Vol);
-			if (next == 0 || FatxClusterIsEoc(Vol, next)) {
-				ULONG nc = FatxAllocCluster(Vol);
-				if (!nc) break;   // out of space: keep the bytes written so far
-				if (!NT_SUCCESS(FatxSetEntry(Vol, cluster, nc))) {
-					return FatxCompleteRequest(Irp, STATUS_IO_DEVICE_ERROR, Vol);
-				}
-				next = nc;
-			}
-			cluster = next;
+	// Bytes between the end of file and a write beyond it read back as zeros.
+	ULONG written = 0;
+	NTSTATUS s;
+	if (offset > file->FileSize) {
+		s = FatxSetFileSize(Vol, file, offset);
+		if (!NT_SUCCESS(s)) {
+			return FatxCompleteRequest(Irp, s, Vol);   // the write's offset is out of reach
 		}
 	}
-
-	ULONG written = Length - remaining;
+	s = FatxWriteData(Vol, file, offset, Length, src, &written);
+	if (!NT_SUCCESS(s) && written == 0) {
+		return FatxCompleteRequest(Irp, s, Vol);
+	}
 	ULONG newEnd = offset + written;
 	if (newEnd > file->FileSize) {
 		file->FileSize = newEnd;
 	}
 	file->LastWriteTime = file->LastAccessTime = FatxCurrentTimestamp();
-	NTSTATUS s = FatxUpdateDirent(Vol, file);
+	s = FatxUpdateDirent(Vol, file);
 	if (!NT_SUCCESS(s)) {
 		return FatxCompleteRequest(Irp, s, Vol);
 	}
 	if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
-		FileObject->CurrentByteOffset.QuadPart += written;
+		FileObject->CurrentByteOffset.QuadPart = (ULONGLONG)offset + written;
 	}
 	Irp->IoStatus.Information = written;
 	return FatxCompleteRequest(Irp, (written == 0) ? STATUS_DISK_FULL : STATUS_SUCCESS, Vol);
@@ -1306,6 +1478,107 @@ static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIR
 	}
 	memcpy(Buffer + fixed, dirent.Name, copy);
 	Irp->IoStatus.Information = fixed + copy;
+	return FatxCompleteRequest(Irp, Status, Vol);
+}
+
+// ---- Set information ---------------------------------------------------------------
+
+// IRP_MJ_SET_INFORMATION: times and attributes, end of file and allocation
+// (truncate or extend), the file position.
+static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	PFATX_FCB file = (PFATX_FCB)FileObject->FsContext;
+	PVOID Buffer = Irp->UserBuffer;
+
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
+		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
+	}
+	if (!file || file->IsVolume) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
+	}
+	bool isDir = (file->Attributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+
+	NTSTATUS Status = STATUS_SUCCESS;
+	switch (isp->Parameters.SetFile.FileInformationClass) {
+	case FileBasicInformation: {
+		// Zero (or -1) leaves a time or the attributes as they are.
+		PFILE_BASIC_INFORMATION bi = (PFILE_BASIC_INFORMATION)Buffer;
+		if (file->IsRoot) {
+			break;   // the root has no directory entry to keep them in
+		}
+		LARGE_INTEGER* times[3] = { &bi->CreationTime, &bi->LastAccessTime, &bi->LastWriteTime };
+		ULONG* fields[3] = { &file->CreationTime, &file->LastAccessTime, &file->LastWriteTime };
+		for (int i = 0; i < 3; ++i) {
+			if (times[i]->QuadPart != 0 && times[i]->QuadPart != -1) {
+				ULONG ts;
+				if (!FatxPackTimestamp(times[i], &ts)) {
+					Status = STATUS_INVALID_PARAMETER;   // outside FATX's 2000-2127
+					break;
+				}
+				*fields[i] = ts;
+			}
+		}
+		if (!NT_SUCCESS(Status)) {
+			break;
+		}
+		if (bi->FileAttributes) {
+			UCHAR attr = (UCHAR)(bi->FileAttributes & (FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN |
+				FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_ARCHIVE));
+			file->Attributes = (UCHAR)((file->Attributes & FILE_ATTRIBUTE_DIRECTORY) | attr);
+			Status = FatxWriteAttributes(Vol, file);
+		}
+		if (NT_SUCCESS(Status)) {
+			Status = FatxUpdateDirent(Vol, file);
+		}
+		break;
+	}
+	case FileEndOfFileInformation:
+		if (isDir) {
+			Status = STATUS_INVALID_PARAMETER;
+			break;
+		}
+		Status = FatxSetFileSize(Vol, file, ((PFILE_END_OF_FILE_INFORMATION)Buffer)->EndOfFile.QuadPart);
+		break;
+	case FileAllocationInformation: {
+		// Clusters are allocated as data is written, so only a shrink acts.
+		LONGLONG size = ((PFILE_ALLOCATION_INFORMATION)Buffer)->AllocationSize.QuadPart;
+		if (isDir) {
+			Status = STATUS_INVALID_PARAMETER;
+		}
+		else if (size >= 0 && (ULONGLONG)size < file->FileSize) {
+			Status = FatxSetFileSize(Vol, file, (ULONGLONG)size);
+		}
+		break;
+	}
+	case FilePositionInformation: {
+		// Synchronous handles are served by NtSetInformationFile; others land here.
+		LARGE_INTEGER pos = ((PFILE_POSITION_INFORMATION)Buffer)->CurrentByteOffset;
+		if (pos.QuadPart < 0) {
+			Status = STATUS_INVALID_PARAMETER;
+		}
+		else {
+			FileObject->CurrentByteOffset = pos;
+		}
+		break;
+	}
+	case FileDispositionInformation:
+	case FileRenameInformation:
+		Status = STATUS_NOT_IMPLEMENTED;
+		break;
+	default:
+		Status = STATUS_INVALID_PARAMETER;
+		break;
+	}
+
+	Irp->IoStatus.Information = 0;
 	return FatxCompleteRequest(Irp, Status, Vol);
 }
 

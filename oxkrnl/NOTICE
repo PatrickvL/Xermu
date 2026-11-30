@@ -68,7 +68,7 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     FILE_*_DIR*_INFORMATION records), which nboxkrnl does not have.
 
 src/io/nt_file.cpp is oxkrnl's own (GPL-2.0-or-later): the Nt file services
-nboxkrnl lacks (NtQueryDirectoryFile), written to NT semantics with
+nboxkrnl lacks (NtQueryDirectoryFile, NtSetInformationFile), written to NT semantics with
 Cxbx-Reloaded and ReactOS as references, building their IRPs like file.cpp.
 
 src/rtl_time.cpp   <- nboxkrnl src/rtl/rtl.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
