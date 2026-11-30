@@ -1562,6 +1562,49 @@ __attribute__((noinline)) void test_corpus_exports() {
     check("IoSynchronousFsdRequest and IoSynchronousDeviceIoControlRequest", ok);
 }
 
+// ---- Page protection -----------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG*, ULONG, ULONG*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG*, ULONG*, ULONG, ULONG*);
+extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG*, ULONG*, ULONG);
+
+// A write (movl %eax, (%ecx)) or read (movl (%ecx), %eax) of one word under
+// skip_handler: the exception code, 0 if none.
+__attribute__((noinline)) LONG probe(ULONG va, bool write) {
+    Registration reg = {seh_head(), reinterpret_cast<void*>(skip_handler)};
+    seh_set_head(&reg);
+    g_seh_code = 0;
+    if (write) __asm__ volatile(".byte 0x89, 0x01" ::"a"(0x5A5A5A5A), "c"(va) : "memory");
+    else __asm__ volatile(".byte 0x8B, 0x01" ::"c"(va) : "eax", "memory");
+    seh_set_head(reg.next);
+    return g_seh_code;
+}
+
+__attribute__((noinline)) void test_page_protection() {
+    constexpr ULONG MEM_COMMIT_ = 0x1000, MEM_RELEASE_ = 0x8000, RO = 0x02, RW = 0x04, NOACCESS = 0x01;
+    constexpr LONG AV = (LONG)0xC0000005;
+    ULONG base = 0, size = 0x2000, old = 0;
+    bool ok = NT_SUCCESS(NtAllocateVirtualMemory(&base, 0, &size, MEM_COMMIT_, RW)) && base;
+    ok = ok && probe(base, true) == 0 && probe(base + 0x1000, true) == 0;
+    ULONG pb = base + 0x1000, ps = 0x1000;
+    ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, RO, &old)) && old == RW;
+    ok = ok && probe(base + 0x1000, true) == AV && probe(base + 0x1000, false) == 0 && probe(base, true) == 0;
+    pb = base + 0x1000; ps = 0x1000;
+    ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, NOACCESS, &old)) && probe(base + 0x1000, false) == AV;
+    pb = base + 0x1000; ps = 0x1000;
+    ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, RW, &old)) && probe(base + 0x1000, true) == 0 &&
+         *reinterpret_cast<volatile ULONG*>(base + 0x1000) == 0x5A5A5A5A;   // the page kept its contents
+    // Read-only at allocation.
+    ULONG rbase = 0, rsize = 0x1000;
+    ok = ok && NT_SUCCESS(NtAllocateVirtualMemory(&rbase, 0, &rsize, MEM_COMMIT_, RO)) && probe(rbase, true) == AV &&
+         probe(rbase, false) == 0;
+    ULONG zero = 0;
+    if (base) NtFreeVirtualMemory(&base, &zero, MEM_RELEASE_);
+    zero = 0;
+    if (rbase) NtFreeVirtualMemory(&rbase, &zero, MEM_RELEASE_);
+    check("page protection: read-only and no-access pages fault, read/write again", ok);
+}
+
 __attribute__((noinline)) void test_contiguous_protect() {
     constexpr ULONG RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // The allocation's protection is what the query returns, page by page.
@@ -1616,6 +1659,7 @@ void XBOXAPI selftest_main(void*) {
     test_gpu_instance_memory();
     test_xermu_branch_exports();
     test_corpus_exports();
+    test_page_protection();
     test_contiguous_protect();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);

@@ -108,10 +108,12 @@ void xk_ki_init(ULONG boot_stack_limit, ULONG boot_stack_base) {
 
     // FPU and SSE on for titles: CR0.MP|NE, no EM/TS; CR4.OSFXSR|OSXMMEXCPT
     // (FXSAVE in context switches).  x87 defaults, all exceptions masked.
+    // CR0.WP too, so that read-only pages (NtProtectVirtualMemory) hold in
+    // ring 0, where titles run.
     __asm__ volatile(
         "movl %%cr0, %%eax\n\t"
         "andl $0xFFFFFFF3, %%eax\n\t"
-        "orl $0x22, %%eax\n\t"
+        "orl $0x10022, %%eax\n\t"
         "movl %%eax, %%cr0\n\t"
         "movl %%cr4, %%eax\n\t"
         "orl $0x600, %%eax\n\t"

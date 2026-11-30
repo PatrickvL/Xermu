@@ -123,6 +123,7 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
         for (ULONG p = base; p < base + size; p += XK_PAGE_SIZE)
             if (!xk_user_page_present(p)) ++missing;
         if (missing > xk_free_page_count() || !xk_map_user_range(base, size)) status = X_STATUS_NO_MEMORY;
+        else xk_protect_user_range(base, size, protect);
         if (!XK_NT_SUCCESS(status) && inserted) {
             xk_unmap_user_range(base, size);
             erase(inserted);
@@ -142,7 +143,7 @@ extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG* base_address, ULONG* regi
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     Vad* v = find(*base_address);
     NTSTATUS status = X_STATUS_SUCCESS;
-    if (!v || v->type == MEM_IMAGE) {
+    if (!v) {
         status = 0xC000009F;   // STATUS_FREE_VM_NOT_AT_BASE / not a region
     } else if (type == MEM_RELEASE) {
         if (*base_address != v->base || (*region_size && *region_size != v->size)) {
@@ -226,12 +227,26 @@ extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG bytes, ULONG prote
 XK_EXPORT(MmSetAddressProtect);
 
 extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG* base, ULONG* size, ULONG protect, ULONG* old_protect) {
+    // The pages of one region, committed ones only; the protection goes into
+    // their PTEs (xk_protect_user_range) and the region keeps the latest one.
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     Vad* v = find(*base);
-    if (!v) return X_STATUS_CONFLICTING_ADDRESSES;
-    if (old_protect) *old_protect = v->protect;
-    v->protect = protect;
-    (void)size;
-    return X_STATUS_SUCCESS;
+    NTSTATUS status = X_STATUS_SUCCESS;
+    const ULONG start = *base & ~(XK_PAGE_SIZE - 1);
+    const ULONG end = round_up(*base + (*size ? *size : 1), XK_PAGE_SIZE);
+    if (!v) {
+        status = X_STATUS_CONFLICTING_ADDRESSES;
+    } else if (end > v->base + v->size) {
+        status = X_STATUS_CONFLICTING_ADDRESSES;
+    } else {
+        if (old_protect) *old_protect = v->protect;
+        v->protect = protect;
+        xk_protect_user_range(start, end - start, protect);
+        *base = start;
+        *size = end - start;
+    }
+    xk_lower_irql(old);
+    return status;
 }
 XK_EXPORT(NtProtectVirtualMemory);
 

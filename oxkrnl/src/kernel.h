@@ -200,6 +200,7 @@ void xk_release_reserved_pages(ULONG pa, ULONG size);   // pages reserved at boo
 bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
 void xk_unmap_user_range(ULONG va, ULONG size); // frees the pages
 bool xk_user_page_present(ULONG va);
+void xk_protect_user_range(ULONG va, ULONG size, ULONG protect);   // the PTEs of committed pages
 ULONG xk_contiguous_allocation_size(ULONG pa);
 ULONG xk_free_page_count();
 bool xk_vm_reserve_image(ULONG base, ULONG size);   // vm.cpp

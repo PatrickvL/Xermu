@@ -16,7 +16,8 @@ namespace {
 constexpr ULONG MAX_RAM = 128u << 20;
 constexpr ULONG MAX_PAGES = MAX_RAM / XK_PAGE_SIZE;
 constexpr ULONG PTE_PRESENT = 0x001, PTE_WRITE = 0x002, PTE_USER = 0x004, PTE_PWT = 0x008, PTE_PCD = 0x010,
-                PTE_LARGE = 0x080;
+                PTE_LARGE = 0x080,
+                PTE_NOACCESS = 0x200;   // software bit: a committed page made PAGE_NOACCESS (not present, PFN kept)
 constexpr ULONG POOL_SIZE = 2u << 20;
 
 ULONG g_ram_size = 64u << 20;
@@ -182,7 +183,7 @@ bool xk_map_user_range(ULONG va, ULONG size) {
         ULONG* pt = page_table(v);
         if (!pt) return false;
         ULONG& pte = pt[(v >> 12) & 0x3FF];
-        if (pte & PTE_PRESENT) continue;
+        if (pte & (PTE_PRESENT | PTE_NOACCESS)) continue;   // committed already
         ULONG pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
         if (!pa) return false;
         memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
@@ -198,7 +199,7 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
         ULONG pde = page_dir()[v >> 22];
         if (!(pde & PTE_PRESENT) || (pde & PTE_LARGE)) continue;
         ULONG& pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(v >> 12) & 0x3FF];
-        if (!(pte & PTE_PRESENT)) continue;
+        if (!(pte & (PTE_PRESENT | PTE_NOACCESS))) continue;
         ULONG pfn = pte >> 12;
         pte = 0;
         invlpg(v);
@@ -213,7 +214,38 @@ bool xk_user_page_present(ULONG va) {
     ULONG pde = page_dir()[va >> 22];
     if (!(pde & PTE_PRESENT)) return false;
     if (pde & PTE_LARGE) return true;
-    return xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF] & PTE_PRESENT;
+    return xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF] & (PTE_PRESENT | PTE_NOACCESS);   // committed
+}
+
+// Page protection of committed user pages, enforced in their PTEs (CR0.WP
+// makes ring 0, where titles run, honour read-only pages): PAGE_NOACCESS
+// takes the page out of the map (the PFN stays, marked PTE_NOACCESS); the
+// read-only protections (PAGE_READONLY, PAGE_EXECUTE, PAGE_EXECUTE_READ)
+// clear the write bit; PAGE_NOCACHE and PAGE_WRITECOMBINE set PCD and PWT.
+// PAGE_GUARD is not enforced (the page stays as its base protection says).
+void xk_protect_user_range(ULONG va, ULONG size, ULONG protect) {
+    constexpr ULONG NOACCESS = 0x01, READWRITE = 0x04, WRITECOPY = 0x08, EXECUTE_READWRITE = 0x40,
+                    EXECUTE_WRITECOPY = 0x80, NOCACHE = 0x200, WRITECOMBINE = 0x400;
+    const ULONG base = protect & 0xFF;
+    const bool writable = base == READWRITE || base == WRITECOPY || base == EXECUTE_READWRITE || base == EXECUTE_WRITECOPY;
+    ULONG end = (va + size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
+    for (ULONG v = va & ~(XK_PAGE_SIZE - 1); v < end; v += XK_PAGE_SIZE) {
+        ULONG pde = page_dir()[v >> 22];
+        if (!(pde & PTE_PRESENT) || (pde & PTE_LARGE)) continue;
+        ULONG& pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(v >> 12) & 0x3FF];
+        if (!(pte & (PTE_PRESENT | PTE_NOACCESS))) continue;   // not committed
+        ULONG n = (pte & ~0xFFFu) | PTE_USER;
+        if (base == NOACCESS) {
+            n |= PTE_NOACCESS;
+        } else {
+            n |= PTE_PRESENT;
+            if (writable) n |= PTE_WRITE;
+            if (protect & NOCACHE) n |= PTE_PCD;
+            if (protect & WRITECOMBINE) n |= PTE_PWT;
+        }
+        pte = n;
+        invlpg(v);
+    }
 }
 
 ULONG xk_contiguous_allocation_size(ULONG pa) {
