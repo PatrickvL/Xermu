@@ -25,7 +25,8 @@
 // AvpSetFlickerFilter, AvpSetLumaFilter and AvSendTVEncoderOption; see
 // oxkrnl/NOTICE.  The display modes are oxkrnl's own (av.cpp).
 
-#include "nbox.hpp"
+#include "kernel.h"
+#include "ke.h"
 #include "av.h"
 
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
@@ -183,7 +184,7 @@ static VOID AvpSetLumaFilter(ULONG Param)
 	HalWriteSMBusValue(CONEXANT_WRITE_ADDR, 0x96, FALSE, Value);
 }
 
-EXPORTNUM(2) extern "C" VOID XBOXAPI AvSendTVEncoderOption
+extern "C" VOID XBOXAPI AvSendTVEncoderOption
 (
 	PVOID RegisterBase,
 	ULONG Option,
@@ -228,4 +229,5 @@ EXPORTNUM(2) extern "C" VOID XBOXAPI AvSendTVEncoderOption
 		break;
 	}
 }
+XK_EXPORT(AvSendTVEncoderOption);
 XK_EXPORT(AvSendTVEncoderOption);
