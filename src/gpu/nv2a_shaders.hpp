@@ -15,3 +15,4 @@
 #include "scanout.frag.glsl.h"
 #include "nv2a_draw.vert.glsl.h"
 #include "nv2a_draw.frag.glsl.h"
+#include "nv2a_draw.frag.portable.h"     // without the pixel interlock

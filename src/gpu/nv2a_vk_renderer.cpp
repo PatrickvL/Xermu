@@ -128,12 +128,6 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     if (!ok)
         fprintf(stderr, "[nv2a_vk] %s lacks fragmentStoresAndAtomics, which the NV2A renderer "
                         "requires\n", props.deviceName);
-    // ... inside an ordered pixel interlock.
-    if (!(interlock_ext && il.fragmentShaderPixelInterlock) || vk_feature_disabled("interlock")) {
-        fprintf(stderr, "[nv2a_vk] %s lacks the ordered pixel interlock (%s), which the NV2A "
-                        "renderer requires\n", props.deviceName, DEVICE_EXTENSION_INTERLOCK);
-        ok = false;
-    }
 
     const bool enough_draws = props.limits.maxDrawIndirectCount >= GpuBufferLayout::MAX_DRAWS;
     Capabilities& c = setup.caps;
@@ -164,8 +158,10 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
             VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
             VK_API_VERSION_PATCH(props.apiVersion), props.driverVersion);
     fprintf(stderr, "[nv2a_vk] path: raster ops %s; draws %s; guest RAM %s\n",
-            "in an ordered pixel interlock",
-            c.draw_indirect_count ? "by indirect count"
+            c.interlock ? "in an ordered pixel interlock"
+                        : "under a per-pixel spinlock (portable shader)",
+            !c.interlock ? "one call per slot with a barrier after each, unused slots culled"
+            : c.draw_indirect_count ? "by indirect count"
             : c.multi_draw_indirect ? "fixed max count, unused slots culled"
                                     : "one call per slot, unused slots culled",
             c.host_memory ? "import when possible" : "mirrored (copy mode)");
@@ -354,14 +350,14 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_descriptors() {
-    VkDescriptorSetLayoutBinding b[4] = {};
+    VkDescriptorSetLayoutBinding b[5] = {};
     for (uint32_t i = 0; i < 2; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_ALL;
     }
-    for (uint32_t i = 2; i < 4; ++i) {
+    for (uint32_t i = 2; i < 5; ++i) {   // 4: pixel locks (portable path only)
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         b[i].descriptorCount = 1;
@@ -370,7 +366,7 @@ bool Nv2aVkRenderer::create_descriptors() {
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 4;
+    dci.bindingCount = 5;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -385,7 +381,7 @@ bool Nv2aVkRenderer::create_descriptors() {
 
     VkDescriptorPoolSize sizes[2] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 2 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
@@ -420,20 +416,21 @@ bool Nv2aVkRenderer::create_render_target() {
     // format) and the zeta target (R32UI, the raw depth/stencil word).  The
     // draws rasterize without attachments: the fragment shader performs the
     // NV2A raster operations (alpha test, depth/stencil, blending, colour
-    // mask) on them inside an ordered pixel interlock, so that every draw
-    // of a batch can carry its own state.
+    // mask) on them inside an ordered pixel interlock (portable path: a
+    // per-pixel spinlock), so that every draw of a batch can carry its own
+    // state.
     auto make_image = [&](VkFormat fmt, VkImage& img, VkDeviceMemory& mem, VkImageView& view,
-                          uint32_t binding) {
+                          uint32_t binding, uint32_t width, VkImageUsageFlags extra_usage) {
         VkImageCreateInfo ici = {};
         ici.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
         ici.imageType = VK_IMAGE_TYPE_2D;
         ici.format = fmt;
-        ici.extent = { rt_width, rt_height, 1 };
+        ici.extent = { width, rt_height, 1 };
         ici.mipLevels = 1;
         ici.arrayLayers = 1;
         ici.samples = VK_SAMPLE_COUNT_1_BIT;
         ici.tiling = VK_IMAGE_TILING_OPTIMAL;
-        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT;
+        ici.usage = VK_IMAGE_USAGE_STORAGE_BIT | extra_usage;
         vk_check(vkCreateImage(device, &ici, nullptr, &img), "render target");
         if (!img) return false;
         VkMemoryRequirements req;
@@ -464,13 +461,21 @@ bool Nv2aVkRenderer::create_render_target() {
         vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
         return true;
     };
-    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2)) return false;
-    if (!make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3)) return false;
+    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2, rt_width, 0))
+        return false;
+    if (!make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0))
+        return false;
+    // Portable path: the pixel lock bits (cleared once, at first use; every
+    // holder releases its bit).  R32_UINT storage atomics are guaranteed.
+    if (!caps.interlock &&
+        !make_image(VK_FORMAT_R32_UINT, rt_lock, rt_lock_mem, rt_lock_view, 4, (rt_width + 31) / 32,
+                    VK_IMAGE_USAGE_TRANSFER_DST_BIT))
+        return false;
 
     // A render pass without attachments (the images stay in GENERAL).
     VkSubpassDescription sub = {};
     sub.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
-    VkSubpassDependency deps[2] = {};
+    VkSubpassDependency deps[3] = {};
     deps[0].srcSubpass = VK_SUBPASS_EXTERNAL;
     deps[0].dstSubpass = 0;
     deps[0].srcStageMask = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -487,7 +492,17 @@ bool Nv2aVkRenderer::create_render_target() {
     rpi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO;
     rpi.subpassCount = 1;
     rpi.pSubpasses = &sub;
-    rpi.dependencyCount = 2;
+    // Portable path: a self-dependency, for the barrier between draws (the
+    // raster operations of one draw complete before the next draw's;
+    // by region: they only touch the fragment's own pixel).
+    deps[2].srcSubpass = 0;
+    deps[2].dstSubpass = 0;
+    deps[2].srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[2].dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    deps[2].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    deps[2].dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    deps[2].dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+    rpi.dependencyCount = caps.interlock ? 2 : 3;
     rpi.pDependencies = deps;
     vk_check(vkCreateRenderPass(device, &rpi, nullptr, &rt_render_pass), "render target pass");
 
@@ -607,10 +622,14 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     surface_clear_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     if (!caps.full())
         draw_cull_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
-    draw_pipeline = create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
-                                             spv_nv2a_draw_frag, spv_nv2a_draw_frag_size,
-                                             rt_render_pass, 0);
-    lap("draw");
+    // One of the two draw fragment shaders: only its pipeline is compiled.
+    draw_pipeline = caps.interlock
+        ? create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
+                                   spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
+        : create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
+                                   spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
+                                   rt_render_pass, 0);
+    lap(caps.interlock ? "draw" : "draw (portable)");
     if (present_pass)
         scanout_pipeline = create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
                                                     spv_scanout_frag, spv_scanout_frag_size,
@@ -673,6 +692,9 @@ void Nv2aVkRenderer::destroy() {
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
     if (rt_color_view)    vkDestroyImageView(device, rt_color_view, nullptr);
     if (rt_zeta_view)     vkDestroyImageView(device, rt_zeta_view, nullptr);
+    if (rt_lock_view)     vkDestroyImageView(device, rt_lock_view, nullptr);
+    if (rt_lock)          vkDestroyImage(device, rt_lock, nullptr);
+    if (rt_lock_mem)      vkFreeMemory(device, rt_lock_mem, nullptr);
     if (rt_zeta)          vkDestroyImage(device, rt_zeta, nullptr);
     if (rt_zeta_mem)      vkFreeMemory(device, rt_zeta_mem, nullptr);
     if (rt_color)         vkDestroyImage(device, rt_color, nullptr);
@@ -786,14 +808,29 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
         vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
                                state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
                                GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
-    } else if (caps.multi_draw_indirect) {
+    } else if (caps.interlock && caps.multi_draw_indirect) {
         vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
                           GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     } else {
-        for (uint32_t i = 0; i < GpuBufferLayout::MAX_DRAWS; ++i)
+        // One call per slot.  Without the interlock, a barrier after each:
+        // draw i's raster operations are complete before draw i + 1 reads
+        // the targets (primitive order between draws; the pixel spinlock
+        // keeps the overlapping fragments of one draw atomic).  Barriers
+        // after the culled, empty slots cost next to nothing (measured on
+        // ANV and lavapipe).
+        VkMemoryBarrier mb = {};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        for (uint32_t i = 0; i < GpuBufferLayout::MAX_DRAWS; ++i) {
             vkCmdDrawIndirect(cmd, state_buffer,
                               GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand), 1,
                               sizeof(GpuDrawCommand));
+            if (!caps.interlock && i + 1 < GpuBufferLayout::MAX_DRAWS)
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_DEPENDENCY_BY_REGION_BIT, 1, &mb, 0, nullptr, 0, nullptr);
+        }
     }
     vkCmdEndRenderPass(cmd);
     profiler.end_draw_stats(cmd, iteration);
@@ -873,11 +910,19 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        VkImageMemoryBarrier ibs[2] = { ib, ib };
+        VkImageMemoryBarrier ibs[3] = { ib, ib, ib };
         ibs[0].image = rt_color;
         ibs[1].image = rt_zeta;
+        ibs[2].image = rt_lock;
         vkCmdPipelineBarrier(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 2, ibs);
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr,
+                             rt_lock ? 3 : 2, ibs);
+        if (rt_lock) {   // all pixel locks free
+            VkClearColorValue zero = {};
+            vkCmdClearColorImage(cmd_render, rt_lock, VK_IMAGE_LAYOUT_GENERAL, &zero, 1,
+                                 &ib.subresourceRange);
+            barrier_all(cmd_render);
+        }
         vkEndCommandBuffer(cmd_render);
         submit_and_wait();
         rt_initialized = true;

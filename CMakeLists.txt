@@ -182,6 +182,34 @@ foreach(I RANGE 0 ${SHADER_LAST})
     list(APPEND SPIRV_HEADERS ${HDR_PATH})
 endforeach()
 
+# The one shader built twice: the draw fragment shader without the ordered
+# pixel interlock (NV2A_PORTABLE), for devices that lack
+# VK_EXT_fragment_shader_interlock.  The renderer creates a pipeline for
+# one of the two only.
+set(GLSL_PATH ${SHADER_DIR}/nv2a_draw.frag.glsl)
+set(SPV_PATH ${SHADER_OUT_DIR}/nv2a_draw.frag.portable.spv)
+set(HDR_PATH ${SHADER_OUT_DIR}/nv2a_draw.frag.portable.h)
+add_custom_command(
+    OUTPUT  ${SPV_PATH}
+    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DNV2A_PORTABLE
+            -S frag ${GLSL_PATH} -o ${SPV_PATH}
+    DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl glslang-standalone
+    COMMENT "GLSL→SPIR-V: nv2a_draw.frag.glsl (portable)"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT  ${HDR_PATH}
+    COMMAND ${CMAKE_COMMAND}
+            -DSPV_FILE=${SPV_PATH}
+            -DHEADER_FILE=${HDR_PATH}
+            -DARRAY_NAME=spv_nv2a_draw_frag_portable
+            -P ${SPIRV_HEADER_SCRIPT}
+    DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
+    COMMENT "SPIR-V→header: nv2a_draw.frag.portable.h"
+    VERBATIM
+)
+list(APPEND SPIRV_HEADERS ${HDR_PATH})
+
 add_custom_target(shader_spirv ALL DEPENDS ${SPIRV_HEADERS})
 
 # Build ImGui as a static library with SDL3 + Vulkan backends

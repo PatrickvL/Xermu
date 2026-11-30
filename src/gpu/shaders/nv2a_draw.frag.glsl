@@ -13,14 +13,32 @@
 // into the colour render target.  Both are storage images updated inside an
 // ordered pixel interlock (primitive order, as the hardware's ROP), so each
 // draw of a batch carries its own state and the arithmetic is exact.
+//
+// Two builds of this file (the only shader with two): the full one above,
+// and NV2A_PORTABLE for devices without VK_EXT_fragment_shader_interlock
+// (its execution mode makes the module unloadable there).  The portable one
+// guards the raster operations with a per-pixel spinlock (a lock bit per
+// render-target pixel, image atomics) instead; the renderer then also puts
+// a barrier between the draws, so only overlapping primitives of one draw
+// are applied in an unspecified (but atomic) order.
 // ---------------------------------------------------------------------------
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
+#ifndef NV2A_PORTABLE
 #extension GL_ARB_fragment_shader_interlock : require
+#endif
 #include "nv2a_common.glsl"
 
+#ifndef NV2A_PORTABLE
 layout(pixel_interlock_ordered) in;
+#else
+// One lock bit per render-target pixel: bit x % 32 of word (x / 32, y).
+layout(set = 0, binding = 4, r32ui) uniform coherent uimage2D lk;
+// Spins before giving up on the lock (and applying the fragment unguarded)
+// rather than hanging the GPU should a driver never schedule the holder.
+const uint SPIN_LIMIT = 65536u;
+#endif
 // The state buffer, writable, for the occlusion query count only.
 layout(set = 0, binding = 0) buffer StateBufferCounters { uint data[]; } gpu_rw;
 layout(set = 0, binding = 2, rgba8) uniform coherent image2D rt;
@@ -737,6 +755,61 @@ uint fragment_depth(uint kind, uint control0) {
     return uint(clamp(z, 0.0, limit));
 }
 
+// The raster operations proper: depth / stencil, the occlusion count,
+// blending and the colour mask, on the zeta and colour targets.  Called
+// inside the pixel interlock (portable build: the pixel's spinlock).
+void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_test,
+                bool stencil_test, uint control0) {
+    if (live && (depth_test || stencil_test)) {
+        uint word = imageLoad(zt, p).r;
+        uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
+        uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
+        uint z = g_depth_replace ? uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0))
+                                 : fragment_depth(zkind, control0);
+        bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
+        uint snew = sbuf;
+        if (stencil_test) {
+            uint ref = gpu.data[x + EXT_STENCIL_FUNC + 1u] & 0xFFu;
+            uint fmask = gpu.data[x + EXT_STENCIL_FUNC + 2u] & 0xFFu;
+            bool spass = compare(gpu.data[x + EXT_STENCIL_FUNC], ref & fmask, sbuf & fmask);
+            uint op = !spass ? gpu.data[x + EXT_STENCIL_FUNC + 3u]
+                    : !zpass ? gpu.data[x + EXT_STENCIL_FUNC + 4u]
+                             : gpu.data[x + EXT_STENCIL_FUNC + 5u];
+            if ((control0 & 1u) != 0u) {            // STENCIL_WRITE_ENABLE
+                uint wmask = gpu.data[x + EXT_STENCIL_MASK] & 0xFFu;
+                snew = (sbuf & ~wmask) | (stencil_op(op, sbuf, ref) & wmask);
+            }
+            if (!spass) zpass = false;
+        }
+        uint znew = zpass && depth_test && ds(g_draw, 18u) != 0u ? z : zbuf;
+        uint nword = zkind == 1u ? (word & 0xFFFF0000u) | znew : (znew << 8) | snew;
+        if (nword != word) imageStore(zt, p, uvec4(nword));
+        live = zpass;
+    }
+    // Occlusion query: a sample that passed the depth / stencil tests (the
+    // render target's pixel of it at the top left of its scale × scale
+    // block, so that it counts once whatever the render scale).
+    if (live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
+        p.x % int(max(scale, 1u)) == 0 && p.y % int(max(scale, 1u)) == 0)
+        atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
+    if (live) {
+        uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
+        bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,
+                         (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
+        if (any(wm)) {
+            vec4 dst = imageLoad(rt, p);
+            vec4 src = color;
+            if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
+                vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
+                src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
+                            dst, blend_factor(ds(g_draw, 14u), color, dst, k));
+            }
+            src = surface_quantize(src, ds(g_draw, DS_SURFACE_FORMAT) & 0xFu);
+            imageStore(rt, p, mix(dst, src, vec4(wm)));
+        }
+    }
+}
+
 void main() {
     g_draw = v_draw_idx;
     select_vstate(g_draw);
@@ -857,54 +930,29 @@ void main() {
     bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
     uint control0 = gpu.data[x + EXT_CONTROL0];
 
+#ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
-    if (live && (depth_test || stencil_test)) {
-        uint word = imageLoad(zt, p).r;
-        uint zbuf = zkind == 1u ? word & 0xFFFFu : word >> 8;
-        uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
-        uint z = g_depth_replace ? uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0))
-                                 : fragment_depth(zkind, control0);
-        bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
-        uint snew = sbuf;
-        if (stencil_test) {
-            uint ref = gpu.data[x + EXT_STENCIL_FUNC + 1u] & 0xFFu;
-            uint fmask = gpu.data[x + EXT_STENCIL_FUNC + 2u] & 0xFFu;
-            bool spass = compare(gpu.data[x + EXT_STENCIL_FUNC], ref & fmask, sbuf & fmask);
-            uint op = !spass ? gpu.data[x + EXT_STENCIL_FUNC + 3u]
-                    : !zpass ? gpu.data[x + EXT_STENCIL_FUNC + 4u]
-                             : gpu.data[x + EXT_STENCIL_FUNC + 5u];
-            if ((control0 & 1u) != 0u) {            // STENCIL_WRITE_ENABLE
-                uint wmask = gpu.data[x + EXT_STENCIL_MASK] & 0xFFu;
-                snew = (sbuf & ~wmask) | (stencil_op(op, sbuf, ref) & wmask);
-            }
-            if (!spass) zpass = false;
-        }
-        uint znew = zpass && depth_test && ds(g_draw, 18u) != 0u ? z : zbuf;
-        uint nword = zkind == 1u ? (word & 0xFFFF0000u) | znew : (znew << 8) | snew;
-        if (nword != word) imageStore(zt, p, uvec4(nword));
-        live = zpass;
-    }
-    // Occlusion query: a sample that passed the depth / stencil tests (the
-    // render target's pixel of it at the top left of its scale × scale
-    // block, so that it counts once whatever the render scale).
-    if (live && (dext(g_draw, EXT_TWO_SIDE_LIGHT) & 2u) != 0u &&
-        p.x % int(max(scale, 1u)) == 0 && p.y % int(max(scale, 1u)) == 0)
-        atomicAdd(gpu_rw.data[CTL_ZPASS_COUNT], 1u);
-    if (live) {
-        uint mask = ds(g_draw, 19u);   // SET_COLOR_MASK: A [24], R [16], G [8], B [0]
-        bvec4 wm = bvec4((mask & 0x10000u) != 0u, (mask & 0x100u) != 0u,
-                         (mask & 1u) != 0u, (mask & 0x1000000u) != 0u);
-        if (any(wm)) {
-            vec4 dst = imageLoad(rt, p);
-            vec4 src = color;
-            if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
-                vec4 k = unpack_color(gpu.data[x + EXT_BLEND_COLOR]);
-                src = blend(ds(g_draw, 15u), color, blend_factor(ds(g_draw, 13u), color, dst, k),
-                            dst, blend_factor(ds(g_draw, 14u), color, dst, k));
-            }
-            src = surface_quantize(src, ds(g_draw, DS_SURFACE_FORMAT) & 0xFu);
-            imageStore(rt, p, mix(dst, src, vec4(wm)));
-        }
-    }
+    raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
     endInvocationInterlockARB();
+#else
+    // Only fragments still alive touch the targets, and no helper
+    // invocations (their atomics are not performed and return undefined
+    // values: they could spin).  The holder does its work inside the
+    // iteration that took the lock (no lane waits on a lane parked at a
+    // reconvergence point).
+    if (live && !gl_HelperInvocation) {
+        ivec2 lp = ivec2(p.x >> 5, p.y);
+        uint bit = 1u << (uint(p.x) & 31u);
+        for (uint spin = 0u; ; ++spin) {
+            bool got = (imageAtomicOr(lk, lp, bit) & bit) == 0u;
+            if (got || spin >= SPIN_LIMIT) {
+                memoryBarrierImage();
+                raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
+                memoryBarrierImage();
+                if (got) imageAtomicAnd(lk, lp, ~bit);
+                break;
+            }
+        }
+    }
+#endif
 }

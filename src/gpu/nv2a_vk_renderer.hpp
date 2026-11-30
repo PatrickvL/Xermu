@@ -286,7 +286,8 @@ struct Nv2aVkRenderer {
     bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
 
     // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = colour
-    //     render target, 3 = zeta render target) ---
+    //     render target, 3 = zeta render target, 4 = pixel locks, portable
+    //     raster path only) ---
     VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
     VkDescriptorSet  desc_set       = VK_NULL_HANDLE;
@@ -308,6 +309,11 @@ struct Nv2aVkRenderer {
     VkImage          rt_zeta          = VK_NULL_HANDLE;
     VkDeviceMemory   rt_zeta_mem      = VK_NULL_HANDLE;
     VkImageView      rt_zeta_view     = VK_NULL_HANDLE;
+    // Portable raster path: one lock bit per render-target pixel (R32UI,
+    // rt_width / 32 × rt_height).
+    VkImage          rt_lock          = VK_NULL_HANDLE;
+    VkDeviceMemory   rt_lock_mem      = VK_NULL_HANDLE;
+    VkImageView      rt_lock_view     = VK_NULL_HANDLE;
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
     uint32_t         rt_width         = 2048;
@@ -335,16 +341,17 @@ struct Nv2aVkRenderer {
 
     // The optional device features the renderer adapts to, chosen at device
     // creation by prepare_device() and handed to init().  Each has a
-    // fallback; XERMU_VK_DISABLE=dic,mdi,import (or "all") turns them off
-    // for testing.
+    // fallback; XERMU_VK_DISABLE=interlock,dic,mdi,import (or "all") turns
+    // them off for testing.
     struct Capabilities {
         // The device has what the renderer requires (prepare_device's result).
         bool supported = false;
         // VK_EXT_external_memory_host: guest RAM imported zero copy (else a
         // mirror, synced around each render).
         bool host_memory = false;
-        // Ordered pixel interlock (VK_EXT_fragment_shader_interlock), for
-        // the raster operations in the draw fragment shader (required).
+        // Ordered pixel interlock (VK_EXT_fragment_shader_interlock): the
+        // full draw fragment shader.  Else the portable one (per-pixel
+        // spinlock) and a barrier after each draw slot.
         bool interlock = false;
         // drawIndirectCount (Vulkan 1.2) with maxDrawIndirectCount >=
         // MAX_DRAWS: the parser's draw count drives one indirect draw.
@@ -358,8 +365,8 @@ struct Nv2aVkRenderer {
     };
 
     // What the renderer needs from the logical device: extensions and a
-    // feature chain (fragment stores and atomics and the ordered pixel
-    // interlock required; drawIndirectCount, multiDrawIndirect when present).  Fill
+    // feature chain (fragment stores and atomics required; drawIndirectCount,
+    // multiDrawIndirect and the ordered pixel interlock when present).  Fill
     // it with prepare_device(), add the caller's own extensions, and chain
     // `features` into VkDeviceCreateInfo::pNext.  Not copyable (the chain
     // points into it).
@@ -379,8 +386,7 @@ struct Nv2aVkRenderer {
         }
     };
     // False when the device lacks something the renderer requires (Vulkan
-    // 1.2, fragmentStoresAndAtomics, ordered pixel interlock).  Logs the
-    // chosen paths.
+    // 1.2, fragmentStoresAndAtomics).  Logs the chosen paths.
     static bool prepare_device(VkPhysicalDevice phys, DeviceSetup& setup);
 
     // ----- Lifecycle -----
