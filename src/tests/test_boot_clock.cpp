@@ -19,7 +19,7 @@ static int g_failures = 0;
 
 static void set_env(const char* name, const char* value) {
 #ifdef _WIN32
-    _putenv_s(name, value);
+    _putenv_s(name, value ? value : "");   // an empty value removes it; nullptr is an invalid parameter
 #else
     if (value) setenv(name, value, 1);
     else unsetenv(name);
