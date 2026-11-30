@@ -32,6 +32,7 @@ static NTSTATUS XBOXAPI RawIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI RawIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI RawIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI RawIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI RawIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI RawIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 static DRIVER_OBJECT RawDriverObject = {
@@ -48,7 +49,7 @@ static DRIVER_OBJECT RawDriverObject = {
 		IopUnimplementedDeviceRequest,  // IRP_MJ_FLUSH_BUFFERS
 		IopUnimplementedDeviceRequest,  // IRP_MJ_QUERY_VOLUME_INFORMATION
 		IoInvalidDeviceRequest,         // IRP_MJ_DIRECTORY_CONTROL
-		IopUnimplementedDeviceRequest,  // IRP_MJ_FILE_SYSTEM_CONTROL
+		RawIrpFileSystemControl,        // IRP_MJ_FILE_SYSTEM_CONTROL
 		RawIrpDeviceControl,            // IRP_MJ_DEVICE_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_INTERNAL_DEVICE_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_SHUTDOWN
@@ -96,13 +97,40 @@ static VOID RawDeleteVolume(PDEVICE_OBJECT DeviceObject)
 	// Set DeletePending flag so that new open requests in IoParseDevice will now fail
 	IoDeleteDevice(DeviceObject);
 
+	// (A dismount already left the partition, which may have a new volume now.)
 	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
-	TargetDeviceObject->MountedOrSelfDevice = nullptr;
+	if (TargetDeviceObject->MountedOrSelfDevice == DeviceObject) {
+		TargetDeviceObject->MountedOrSelfDevice = nullptr;
+	}
 	KfLowerIrql(OldIrql);
 
 	if (!DeviceObjectHasName) {
 		ObfDereferenceObject(DeviceObject);
 	}
+}
+
+// FSCTL_DISMOUNT_VOLUME (XAPI, after it formats a partition through this
+// volume): refuse further requests and leave the partition, so the next
+// open mounts the new file system.  The device goes when its last handle
+// closes (RawIrpClose).
+static NTSTATUS XBOXAPI RawIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PRAW_VOLUME_EXTENSION VolumeExtension = (PRAW_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	RawVolumeLockExclusive(VolumeExtension);
+	PIO_STACK_LOCATION IrpStackPointer = IoGetCurrentIrpStackLocation(Irp);
+	if (IrpStackPointer->Parameters.FileSystemControl.FsControlCode != FSCTL_DISMOUNT_VOLUME) {
+		return RawCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, VolumeExtension);
+	}
+	if (VolumeExtension->Dismounted) {
+		return RawCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
+	}
+	VolumeExtension->Dismounted = TRUE;
+	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
+	if (VolumeExtension->TargetDeviceObject->MountedOrSelfDevice == DeviceObject) {
+		VolumeExtension->TargetDeviceObject->MountedOrSelfDevice = nullptr;
+	}
+	KfLowerIrql(OldIrql);
+	return RawCompleteRequest(Irp, STATUS_SUCCESS, VolumeExtension);
 }
 
 NTSTATUS RawCreateVolume(PDEVICE_OBJECT DeviceObject)

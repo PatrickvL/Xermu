@@ -64,7 +64,9 @@ static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp);
-static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS FatxVolumeIo(PFATX_VOLUME_EXTENSION Vol, PIRP Irp, BOOLEAN Write);
 
 static DRIVER_OBJECT FatxDriverObject = {
 	nullptr,                               // DriverStartIo
@@ -80,8 +82,8 @@ static DRIVER_OBJECT FatxDriverObject = {
 		FatxIrpFlushBuffers,            // IRP_MJ_FLUSH_BUFFERS
 		FatxIrpQueryVolumeInformation,  // IRP_MJ_QUERY_VOLUME_INFORMATION
 		FatxIrpDirectoryControl,        // IRP_MJ_DIRECTORY_CONTROL
-		FatxIrpNotImplemented,          // IRP_MJ_FILE_SYSTEM_CONTROL
-		FatxIrpNotImplemented,          // IRP_MJ_DEVICE_CONTROL
+		FatxIrpFileSystemControl,       // IRP_MJ_FILE_SYSTEM_CONTROL
+		FatxIrpDeviceControl,           // IRP_MJ_DEVICE_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_INTERNAL_DEVICE_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_SHUTDOWN
 		FatxIrpCleanup,                 // IRP_MJ_CLEANUP
@@ -1120,7 +1122,10 @@ static NTSTATUS XBOXAPI FatxIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
 		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
 	}
-	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY) || file->IsVolume) {
+	if (file && file->IsVolume) {
+		return FatxVolumeIo(Vol, Irp, FALSE);
+	}
+	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
 	}
 	if (Length == 0) {
@@ -1199,7 +1204,10 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {
 		return FatxCompleteRequest(Irp, STATUS_FILE_CLOSED, Vol);
 	}
-	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY) || file->IsVolume) {
+	if (file && file->IsVolume) {
+		return FatxVolumeIo(Vol, Irp, TRUE);
+	}
+	if (!file || (file->Attributes & FILE_ATTRIBUTE_DIRECTORY)) {
 		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
 	}
 	if (Length == 0) {
@@ -1838,9 +1846,67 @@ static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Ir
 	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
 
-static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+// Disk IOCTLs on a volume handle (XAPI asks the utility partition's
+// geometry before formatting it) are the partition device's: pass the
+// request down (it completes synchronously), then release our lock.
+static NTSTATUS XBOXAPI FatxIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
 	FatxVolumeLockShared(Vol);
-	return FatxCompleteRequest(Irp, STATUS_NOT_IMPLEMENTED, Vol);
+	IoCopyCurrentIrpStackLocationToNext(Irp);
+	NTSTATUS Status = IofCallDriver(Vol->TargetDeviceObject, Irp);
+	FatxVolumeUnlock(Vol);
+	return Status;
+}
+
+// FSCTL_DISMOUNT_VOLUME (XAPI, after it formats a partition through the
+// volume handle): the volume refuses further requests and leaves the
+// partition, so the next open mounts what is on the disk now.  The device
+// goes away with its last file.
+static NTSTATUS XBOXAPI FatxIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	if (isp->Parameters.FileSystemControl.FsControlCode != FSCTL_DISMOUNT_VOLUME) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, Vol);
+	}
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
+	}
+	Vol->Flags |= FATX_VOLUME_DISMOUNTED;
+	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
+	if (Vol->TargetDeviceObject->MountedOrSelfDevice == DeviceObject) {
+		Vol->TargetDeviceObject->MountedOrSelfDevice = nullptr;
+	}
+	KfLowerIrql(OldIrql);
+	NTSTATUS Status = FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	IoDeleteDevice(DeviceObject);
+	return Status;
+}
+
+// Reads and writes on a volume handle reach the partition's sectors.
+static NTSTATUS FatxVolumeIo(PFATX_VOLUME_EXTENSION Vol, PIRP Irp, BOOLEAN Write)
+{
+	PIO_STACK_LOCATION isp = IoGetCurrentIrpStackLocation(Irp);
+	PFILE_OBJECT FileObject = isp->FileObject;
+	ULONG Length = Write ? isp->Parameters.Write.Length : isp->Parameters.Read.Length;
+	LARGE_INTEGER FileOffset = Write ? isp->Parameters.Write.ByteOffset : isp->Parameters.Read.ByteOffset;
+	if (FileOffset.QuadPart < 0 || ((FileOffset.u.LowPart | Length) & (Vol->SectorSize - 1))) {
+		return FatxCompleteRequest(Irp, STATUS_INVALID_PARAMETER, Vol);
+	}
+	ULONGLONG Offset = (ULONGLONG)FileOffset.QuadPart;
+	if (Offset >= Vol->PartitionLength || Length > Vol->PartitionLength - Offset) {
+		return FatxCompleteRequest(Irp, Write ? STATUS_DISK_FULL : STATUS_END_OF_FILE, Vol);
+	}
+	NTSTATUS Status = STATUS_SUCCESS;
+	if (Length) {
+		Status = Write ? HddWritePartition(Vol->TargetDeviceObject, Offset, Length, Irp->UserBuffer)
+		               : HddReadPartition(Vol->TargetDeviceObject, Offset, Length, Irp->UserBuffer);
+	}
+	if (NT_SUCCESS(Status) && (FileObject->Flags & FO_SYNCHRONOUS_IO)) {
+		FileObject->CurrentByteOffset.QuadPart = Offset + Length;
+	}
+	Irp->IoStatus.Information = NT_SUCCESS(Status) ? Length : 0;
+	return FatxCompleteRequest(Irp, Status, Vol);
 }

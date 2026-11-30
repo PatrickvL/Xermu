@@ -177,6 +177,11 @@ NTSTATUS IopMountDevice(PDEVICE_OBJECT DeviceObject, BOOLEAN AllowRawAccess)
 			default:
 				Status = STATUS_UNRECOGNIZED_VOLUME;
 			}
+			// A volume open of a partition no file system recognises (XAPI
+			// formatting the utility partition) gets the raw volume.
+			if ((Status == STATUS_UNRECOGNIZED_VOLUME) && AllowRawAccess && (DeviceObject->DeviceType == FILE_DEVICE_DISK)) {
+				Status = RawCreateVolume(DeviceObject);
+			}
 		}
 	}
 
