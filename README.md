@@ -265,10 +265,6 @@ console.
   renderer offscreen and writes native-resolution PNGs:
   `xermu_capture --out dir --capture-at 200,1000 game.xbe`.
   `XERMU_LOG=error|warning|info|debug` sets its log level (default warning).
-  `--first other.xbe:100` runs another title first in the same process, as
-  picking a second title from the library does; the ctest `gpu_title_switch`
-  (`-DXERMU_TEST_GPU_SAMPLES=<XDK>/Samples/Compiled`, on the GPU) checks
-  that the title then runs and renders as it does alone.
 
 ### Environment variables
 
