@@ -188,6 +188,19 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
         m.pitch = nv.av_pitch;
         m.width = nv.av_pitch / m.bpp();
         m.height = m.width >= 1920 ? 1080 : m.width >= 1280 ? 720 : 480;
+    } else if (const uint8_t* cr = nv.crtc_cr; cr[0x28] & 3) {
+        // No HLE display mode: the mode a kernel programmed into the CRTC
+        // (pixel depth, pitch, display end) and the RAMDAC (16-bit format).
+        if ((cr[0x28] & 3) == 2)
+            m.format = nv.pramdac_regs[pramdac::GENERAL_CTRL / 4] & pramdac::GENERAL_CTRL_ALT_MODE_SEL
+                           ? Nv2aVkRenderer::DisplayFormat::R5G6B5
+                           : Nv2aVkRenderer::DisplayFormat::X1R5G5B5;
+        const uint32_t offset = cr[0x13] | (uint32_t(cr[0x19] & 0xE0) << 3) | (uint32_t(cr[0x25] & 0x20) << 6);
+        m.pitch = offset ? offset * 8 : m.width * m.bpp();
+        m.width = cr[0x01] ? (cr[0x01] + 1u) * 8 : m.pitch / m.bpp();
+        const uint32_t vde = cr[0x12] | (uint32_t(cr[0x07] & 0x02) << 7) | (uint32_t(cr[0x07] & 0x40) << 3) |
+                             (uint32_t(cr[0x25] & 0x02) << 9);
+        m.height = vde ? vde + 1 : m.width >= 1920 ? 1080 : m.width >= 1280 ? 720 : 480;
     } else {
         m.pitch = m.width * m.bpp();
     }

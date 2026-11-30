@@ -172,6 +172,15 @@ static constexpr uint32_t CONFIG   = 0x804;    // display config (bpp, width)
 static constexpr uint32_t RASTER   = 0x808;    // current raster line (read-only)
 
 static constexpr uint32_t NTSC_TOTAL_LINES = 525;  // NTSC total scanlines/frame
+}
+// PRMCIO (0x601000): the VGA CRTC registers through an index/data byte
+// pair (colour addresses).  A kernel sets the scan-out mode there: the
+// pixel depth (CR28), the pitch (CR13, CR19, CR25) and the display size
+// (horizontal and vertical display end, CR01 and CR12 with overflow bits
+// in CR07 and CR25), the extended ones after unlocking them (CR1F).
+namespace prmcio {
+static constexpr uint32_t CRX = 0x3D4;   // CRTC index (byte)
+static constexpr uint32_t CR  = 0x3D5;   // CRTC data of the indexed register (byte)
 } // namespace pcrtc
 
 namespace pramdac {
@@ -179,8 +188,8 @@ static constexpr uint32_t NVPLL     = 0x500;   // core PLL
 static constexpr uint32_t MPLL      = 0x504;   // memory PLL
 static constexpr uint32_t VPLL      = 0x508;   // video PLL
 static constexpr uint32_t PLL_TEST  = 0x514;   // PLL test register
-static constexpr uint32_t FP_DEBUG0 = 0x600;   // flat-panel debug 0
-static constexpr uint32_t GENERAL_CTRL = 0x600; // general control
+static constexpr uint32_t GENERAL_CTRL = 0x600; // general control (reads 0x101 until written)
+static constexpr uint32_t GENERAL_CTRL_ALT_MODE_SEL = 1u << 12;   // 16 bpp: R5G6B5, not X1R5G5B5
 static constexpr uint32_t FP_TMDS   = 0x8C0;   // TMDS control
 static constexpr uint32_t TV_SETUP  = 0x700;   // TV encoder setup
 static constexpr uint32_t TV_VTOTAL = 0x720;   // TV vertical total lines
@@ -315,6 +324,10 @@ struct Nv2aState {
     // programs the CRTC/RAMDAC registers instead, which are not modelled.
     uint32_t av_mode = 0, av_format = 0, av_pitch = 0;
 
+    // PRMCIO: the VGA CRTC registers (CR00-CRFF) and the index selecting one.
+    uint8_t crtc_index = 0;
+    uint8_t crtc_cr[256] = {};
+
     // PCRTC vblank
     uint32_t vblank_counter = 0;
     // Ticks between vblanks without a device clock (unit tests).
@@ -404,6 +417,7 @@ struct Nv2aState {
         pramdac_regs[pramdac::NVPLL / 4]       = 0x00011C01;
         pramdac_regs[pramdac::MPLL / 4]        = 0x00011801;
         pramdac_regs[pramdac::VPLL / 4]        = 0x00031801;
+        pramdac_regs[pramdac::GENERAL_CTRL / 4] = 0x00000101;
 
         // PBUS PCI config space mirror — mirrors NV2A's own PCI config.
         // NV2A = bus 0, dev 2, fn 0:
@@ -969,13 +983,13 @@ inline void nv2a_mmio_trace_read(uint32_t off, uint32_t v) {
     fprintf(stderr, "NV R %06X %08X\n", off, v);
 }
 
-inline uint32_t nv2a_read_impl(uint32_t pa, void* user);
-inline uint32_t nv2a_read(uint32_t pa, unsigned /*size*/, void* user) {
-    const uint32_t v = nv2a_read_impl(pa, user);
+inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user);
+inline uint32_t nv2a_read(uint32_t pa, unsigned size, void* user) {
+    const uint32_t v = nv2a_read_impl(pa, size, user);
     if (nv2a_mmio_trace()) nv2a_mmio_trace_read(pa - NV2A_BASE, v);
     return v;
 }
-inline uint32_t nv2a_read_impl(uint32_t pa, void* user) {
+inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 
@@ -1062,10 +1076,21 @@ inline uint32_t nv2a_read_impl(uint32_t pa, void* user) {
         if (r / 4 < Nv2aState::PCRTC_COUNT) return nv->pcrtc_regs[r / 4];
         return 0;
     }
+    // --- PRMCIO (0x601000): byte lanes; the CRTC index/data pair ---
+    if (off >= 0x601000 && off < 0x602000) {
+        uint32_t v = 0;
+        for (unsigned i = 0; i < size && i < 4; ++i) {
+            const uint32_t r = off - 0x601000 + i;
+            uint8_t b = 0;
+            if (r == prmcio::CRX) b = nv->crtc_index;
+            else if (r == prmcio::CR) b = nv->crtc_cr[nv->crtc_index];
+            v |= uint32_t(b) << (8 * i);
+        }
+        return v;
+    }
     // --- PRAMDAC (0x680000) ---
     if (off >= 0x680000 && off < 0x681000) {
         uint32_t r = off - 0x680000;
-        if (r == pramdac::FP_DEBUG0) return 0x00000101;  // hardwired
         if (r / 4 < Nv2aState::PRAMDAC_COUNT) return nv->pramdac_regs[r / 4];
         return 0;
     }
@@ -1106,12 +1131,12 @@ inline uint32_t nv2a_read_impl(uint32_t pa, void* user) {
     return 0;
 }
 
-inline void nv2a_write_impl(uint32_t pa, uint32_t val, void* user);
-inline void nv2a_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) {
+inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user);
+inline void nv2a_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
     if (nv2a_mmio_trace()) fprintf(stderr, "NV W %06X %08X\n", pa - NV2A_BASE, val);
-    nv2a_write_impl(pa, val, user);
+    nv2a_write_impl(pa, val, size, user);
 }
-inline void nv2a_write_impl(uint32_t pa, uint32_t val, void* user) {
+inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user) {
     auto* nv = static_cast<Nv2aState*>(user);
     uint32_t off = pa - NV2A_BASE;
 
@@ -1301,6 +1326,16 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, void* user) {
                 xlog::print(xlog::Level::debug, "[diag] PCRTC_START write: 0x%X\n", val);
         }
         if (r == pcrtc::INTR_EN) nv->update_irq();
+        return;
+    }
+    // --- PRMCIO (0x601000): byte lanes; the CRTC index/data pair ---
+    if (off >= 0x601000 && off < 0x602000) {
+        for (unsigned i = 0; i < size && i < 4; ++i) {
+            const uint32_t r = off - 0x601000 + i;
+            const uint8_t b = uint8_t(val >> (8 * i));
+            if (r == prmcio::CRX) nv->crtc_index = b;
+            else if (r == prmcio::CR) nv->crtc_cr[nv->crtc_index] = b;
+        }
         return;
     }
     // --- PRAMDAC (0x680000) ---
