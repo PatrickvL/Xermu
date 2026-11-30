@@ -381,7 +381,22 @@ void focus_hd(const AvMode& m) {
 //    bits 15-20 a CRC the chip leaves to the caller: G(x) = x^6 + x + 1,
 //    preset to all ones, over bits 1-14.
 // WSDAT[n] holds payload bit n (b(n-1) for 625 lines), the first sent in
-// WSDAT[1].  The Focus and Xcalibur get no WSS (no published register set).
+// WSDAT[1].
+//
+// The Focus has the same 20-bit payload in WSS_DATAF1 (0x83-0x85) and
+// WSS_DATAF0 (0x86-0x88): the FS453/4 hardware reference (Focus
+// Enhancements, version 3.0, January 2005, table 5) lists WSS_CONFIG,
+// WSS_CLK, the two data fields, the line numbers and the level at
+// 0x80-0x8B, the offsets of the FS450's registers whose bits its datasheet
+// describes (FS450/FS451 preliminary product description, version 1.2,
+// June 2000, sections 6.2.37-39): data bits 19-12 in the first register,
+// 11-4 in the second, 3-0 in the low nibble of the third; WSS_CONFIG bit 6
+// enables field 1, bit 5 field 0, bit 4 selects ITU-R BT.1119 (625 lines)
+// over CPR-1204.  Cromwell's sets (focus.c) already enable it with clock,
+// lines and level for the standard, and their data are this payload for
+// 4:3 (0x00008 for 625 lines, 0x18000 for 525), which confirms the bit
+// order; only the data change with the aspect.  The Xcalibur gets no WSS
+// (no published register set).
 
 namespace {
 
@@ -403,6 +418,16 @@ ULONG wss_payload(bool lines525, bool wide) {
     return bits;
 }
 
+void focus_wss() {
+    if (!g_wss_sd) return;
+    const ULONG data = wss_payload(g_wss_lines525, g_wss_wide);
+    for (UCHAR reg = 0x83; reg <= 0x86; reg += 3) {   // fields 1 and 0
+        enc_write(AV_FOCUS_ADDRESS, reg, (UCHAR)(data >> 12));
+        enc_write(AV_FOCUS_ADDRESS, (UCHAR)(reg + 1), (UCHAR)(data >> 4));
+        enc_write(AV_FOCUS_ADDRESS, (UCHAR)(reg + 2), (UCHAR)(data & 0x0F));
+    }
+}
+
 void conexant_wss() {
     const bool on = g_wss_sd && g_wss_wide;
     const ULONG data = on ? wss_payload(g_wss_lines525, true) : 0;
@@ -419,6 +444,7 @@ void conexant_wss() {
 void xk_av_encoder_set_widescreen(AvEncoder encoder, bool wide) {
     g_wss_wide = wide;
     if (encoder == AvEncoder::Conexant) conexant_wss();
+    else if (encoder == AvEncoder::Focus) focus_wss();
 }
 
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode) {
@@ -435,6 +461,7 @@ void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode) {
         if (mode.pack == AV_PACK_VGA) break;   // no VGA set-up for the Focus (none in Cromwell either)
         if (sd) focus_sd(mode);
         else focus_hd(mode);
+        focus_wss();
         break;
     default:
         break;   // Xcalibur: not programmed (no reference set-up)
