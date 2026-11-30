@@ -1281,6 +1281,20 @@ __attribute__((noinline)) void test_tv_encoder_options() {
     AvSendTVEncoderOption(nullptr, 14, 0, nullptr);
     ok = ok && rd(0x96) == low;
     check("AvSendTVEncoderOption: Conexant flicker and luma filters", ok);
+
+    // Widescreen signalling on 480i (NTSC-M): EWSSF1|EWSSF2 and WSDAT[1]
+    // (16:9) with AV_OPTION_WIDESCREEN or a _16x9 Mode, nothing without.
+    const ULONG start = 0x00200000;   // as the display-mode test
+    AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, start);   // 640x480 NTSC-M, X8R8G8B8
+    ok = (rd(0x60) & 0xC0) == 0;
+    AvSendTVEncoderOption(nullptr, 19, 1, nullptr);   // AV_OPTION_WIDESCREEN
+    ok = ok && (rd(0x60) & 0xC1) == 0xC1 && rd(0x64) != 0;   // the CRC reaches WSDAT[20:15]
+    AvSendTVEncoderOption(nullptr, 19, 0, nullptr);
+    ok = ok && (rd(0x60) & 0xCF) == 0 && rd(0x62) == 0 && rd(0x64) == 0;
+    AvSetDisplayMode(nullptr, 0, 0x14010101, 0x1E, 640 * 4, start);   // the _16x9 mode
+    ok = ok && (rd(0x60) & 0xC1) == 0xC1;
+    AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, start);
+    check("WSS: widescreen signalling on the Conexant", ok && (rd(0x60) & 0xC0) == 0);
 }
 
 // MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end

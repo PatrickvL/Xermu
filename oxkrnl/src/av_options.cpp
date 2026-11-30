@@ -218,12 +218,17 @@ extern "C" VOID XBOXAPI AvSendTVEncoderOption
 		*Result = 1;
 		break;
 
+	case AV_OPTION_WIDESCREEN:
+		// D3D passes the user's widescreen setting (AV_FLAGS_WIDESCREEN):
+		// widescreen signalling on SD outputs (av_encoder.cpp)
+		xk_av_encoder_set_widescreen(xk_av_encoder(), Param != 0);
+		break;
+
 	case AV_OPTION_MACROVISION_MODE:
 	case AV_OPTION_BLANK_SCREEN:
 	case AV_OPTION_ZERO_MODE:
 	case AV_OPTION_GUESS_FIELD:
 	case AV_OPTION_CGMS:
-	case AV_OPTION_WIDESCREEN:
 	default:
 		// Not done: these leave the encoder as it is
 		break;

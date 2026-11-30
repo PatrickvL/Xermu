@@ -218,9 +218,10 @@ struct ModeKey {
     ULONG pack, width, height, pitch;
     UCHAR depth;
     AvEncoder encoder;
+    bool wide;   // Mode bit 0x10000000: widescreen signalling (the _16x9 modes)
     bool operator==(const ModeKey& o) const {
         return kind == o.kind && tv == o.tv && pack == o.pack && width == o.width && height == o.height && pitch == o.pitch &&
-               depth == o.depth && encoder == o.encoder;
+               depth == o.depth && encoder == o.encoder && wide == o.wide;
     }
 };
 ModeKey g_mode;
@@ -254,10 +255,11 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
         nv.r32(NV_PRAMDAC_GENERAL_CONTROL) = control;
         nv.cr(0x1F, 0x57);                            // unlock the extended CRTC registers
         const AvMode m = build_mode(pitch / bytes, mode);
-        const ModeKey key{m.kind, m.tv, m.pack, m.r.hactive, m.r.vactive, pitch, depth, g_encoder};
+        const ModeKey key{m.kind, m.tv, m.pack, m.r.hactive, m.r.vactive, pitch, depth, g_encoder, (mode & 0x10000000u) != 0};
         if (!g_mode_set || !(key == g_mode)) {
             set_timing(nv, m.r, pitch, depth);
             xk_av_encoder_set_mode(g_encoder, m);
+            xk_av_encoder_set_widescreen(g_encoder, key.wide);
             g_mode = key;
             g_mode_set = true;
         }

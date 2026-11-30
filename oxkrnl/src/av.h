@@ -40,3 +40,4 @@ ULONG AvpSMCVideoModeToAVPack(ULONG VideoMode);
 ULONG AvpQueryAvCapabilities();
 // Programs the encoder for `mode` (nothing for the Xcalibur or none).
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode);
+void xk_av_encoder_set_widescreen(AvEncoder encoder, bool wide);   // WSS 16:9 on SD outputs (Conexant)

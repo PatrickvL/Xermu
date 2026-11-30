@@ -366,12 +366,70 @@ void focus_hd(const AvMode& m) {
 
 }  // namespace
 
+// ---- Widescreen signalling --------------------------------------------------------
+// The Conexant inserts WSS data (CX25870/871 datasheet, Conexant 100381B,
+// section 1.3.35 and the register map): WSDAT[20:1] in registers 0x60
+// bits 3:0, 0x62 and 0x64; EWSSF1 (0x60 bit 6) enables it on line 20
+// (525 lines) or 23 (625), EWSSF2 (bit 7) on line 283 (525 only).  The
+// WSS clock (WSSINC, 0x66-0x6A) is set with the mode.  The payload:
+//  - 625 lines (ETS 300 294 / ITU-R BT.1119): 14 bits, b0 first; the aspect
+//    group b0-b3 with its odd parity bit is 0001 for 4:3 full format and
+//    1110 for 16:9 anamorphic; the other groups 0.  The chip ignores
+//    WSDAT[20:15] there.
+//  - 525 lines (EIAJ CPR-1204 / IEC 61880): 20 bits, bit 1 first; bit 1 is
+//    the aspect (1 = 16:9 anamorphic), bit 2 letterbox (0), bits 3-14 0, and
+//    bits 15-20 a CRC the chip leaves to the caller: G(x) = x^6 + x + 1,
+//    preset to all ones, over bits 1-14.
+// WSDAT[n] holds payload bit n (b(n-1) for 625 lines), the first sent in
+// WSDAT[1].  The Focus and Xcalibur get no WSS (no published register set).
+
+namespace {
+
+bool g_wss_lines525 = true;   // the current SD mode's lines (WSS is SD only)
+bool g_wss_sd = false;
+bool g_wss_wide = false;
+
+ULONG wss_payload(bool lines525, bool wide) {
+    if (!lines525) return wide ? 0x7 : 0x8;   // b0..b2 or b3
+    ULONG bits = wide ? 0x1 : 0x0;            // bit 1 (LSB) = 16:9
+    ULONG crc = 0x3F;
+    for (ULONG i = 0; i < 14; ++i) {
+        const ULONG feedback = ((crc >> 5) ^ (bits >> i)) & 1;
+        crc = (crc << 1) & 0x3F;
+        if (feedback) crc ^= 0x03;            // x + 1
+    }
+    for (ULONG i = 0; i < 6; ++i)             // the CRC, its high bit first, in bits 15-20
+        if (crc & (0x20 >> i)) bits |= 1u << (14 + i);
+    return bits;
+}
+
+void conexant_wss() {
+    const bool on = g_wss_sd && g_wss_wide;
+    const ULONG data = on ? wss_payload(g_wss_lines525, true) : 0;
+    UCHAR r60 = (UCHAR)(enc_read(AV_CONEXANT_ADDRESS, 0x60) & 0x30);   // keep the reserved bits
+    if (on) r60 |= (UCHAR)(0x40 | (g_wss_lines525 ? 0x80 : 0));      // EWSSF1, EWSSF2 for 525 lines
+    r60 |= (UCHAR)(data & 0x0F);
+    enc_write(AV_CONEXANT_ADDRESS, 0x62, (UCHAR)(data >> 4));
+    enc_write(AV_CONEXANT_ADDRESS, 0x64, (UCHAR)(data >> 12));
+    enc_write(AV_CONEXANT_ADDRESS, 0x60, r60);
+}
+
+}  // namespace
+
+void xk_av_encoder_set_widescreen(AvEncoder encoder, bool wide) {
+    g_wss_wide = wide;
+    if (encoder == AvEncoder::Conexant) conexant_wss();
+}
+
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode) {
     const bool sd = mode.kind == AvKind::I480 || mode.kind == AvKind::I576;
+    g_wss_sd = sd && mode.pack != AV_PACK_VGA;
+    g_wss_lines525 = mode.tv != AvTv::PAL_I;
     switch (encoder) {
     case AvEncoder::Conexant:
         if (sd && mode.pack != AV_PACK_VGA) conexant_sd(mode);
         else conexant_hd(mode);
+        conexant_wss();   // the mode set cleared it
         break;
     case AvEncoder::Focus:
         if (mode.pack == AV_PACK_VGA) break;   // no VGA set-up for the Focus (none in Cromwell either)
