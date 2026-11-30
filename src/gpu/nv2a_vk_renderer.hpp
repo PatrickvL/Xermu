@@ -353,12 +353,15 @@ struct Nv2aVkRenderer {
     VkImageView      rt_lock_view     = VK_NULL_HANDLE;
     VkRenderPass     rt_render_pass   = VK_NULL_HANDLE;
     VkFramebuffer    rt_framebuffer   = VK_NULL_HANDLE;
-    uint32_t         rt_width         = 2048;
-    uint32_t         rt_height        = 2048;
+    // Render target size: RT_SURFACE_SAMPLES × render_scale (see
+    // create_render_target()).
+    static constexpr uint32_t RT_SURFACE_SAMPLES = 2048;
+    uint32_t         rt_width         = RT_SURFACE_SAMPLES;
+    uint32_t         rt_height        = RT_SURFACE_SAMPLES;
     bool             rt_initialized   = false;
     // Internal render scale: render-target pixels per surface pixel.  1 =
-    // native (exact); larger values are for future upscaling (surfaces up
-    // to rt_width / render_scale wide).  Set before the first render().
+    // native (exact); larger values upscale (the render target grows with
+    // it, see create_render_target()).  Set before init().
     uint32_t         render_scale     = 1;
 
     // --- Submission ---

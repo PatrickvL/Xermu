@@ -465,16 +465,43 @@ bool Nv2aVkRenderer::create_render_target() {
         vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
         return true;
     };
-    if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2, rt_width, 0))
-        return false;
-    if (!make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0))
-        return false;
-    // Portable path: the pixel lock bits (cleared once, at first use; every
-    // holder releases its bit).  R32_UINT storage atomics are guaranteed.
-    if (!caps.interlock &&
-        !make_image(VK_FORMAT_R32_UINT, rt_lock, rt_lock_mem, rt_lock_view, 4, (rt_width + 31) / 32,
-                    VK_IMAGE_USAGE_TRANSFER_DST_BIT))
-        return false;
+    auto drop = [&](VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
+        if (view) vkDestroyImageView(device, view, nullptr);
+        if (img)  vkDestroyImage(device, img, nullptr);
+        if (mem)  vkFreeMemory(device, mem, nullptr);
+        view = VK_NULL_HANDLE; img = VK_NULL_HANDLE; mem = VK_NULL_HANDLE;
+    };
+    // The targets hold RT_SURFACE_SAMPLES² surface samples (surface pixels
+    // times the anti-aliasing factor) at the render scale, so their size
+    // grows with render_scale (a 640 × 480 2 × 2 multisampled surface is
+    // 1280 samples wide: 2560 render-target pixels at scale 2).  Within the
+    // device's image limit; if the memory isn't there, smaller (down to the
+    // native size), and surfaces past the edge are then cut.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physical, &props);
+    uint32_t size = std::min(RT_SURFACE_SAMPLES * std::max(render_scale, 1u),
+                             props.limits.maxImageDimension2D);
+    for (;;) {
+        rt_width = rt_height = size;
+        // Portable path: the pixel lock bits (cleared once, at first use;
+        // every holder releases its bit).  R32_UINT storage atomics are
+        // guaranteed.
+        if (make_image(VK_FORMAT_R8G8B8A8_UNORM, rt_color, rt_color_mem, rt_color_view, 2, rt_width, 0) &&
+            make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0) &&
+            (caps.interlock ||
+             make_image(VK_FORMAT_R32_UINT, rt_lock, rt_lock_mem, rt_lock_view, 4, (rt_width + 31) / 32,
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
+            break;
+        drop(rt_color, rt_color_mem, rt_color_view);
+        drop(rt_zeta, rt_zeta_mem, rt_zeta_view);
+        drop(rt_lock, rt_lock_mem, rt_lock_view);
+        if (size <= RT_SURFACE_SAMPLES) return false;
+        size = std::max(size / 2, RT_SURFACE_SAMPLES);
+        fprintf(stderr, "[nv2a_vk] render target: retrying at %u x %u\n", size, size);
+    }
+    if (rt_width < RT_SURFACE_SAMPLES * std::max(render_scale, 1u))
+        fprintf(stderr, "[nv2a_vk] render target %u x %u: surfaces wider than %u samples are cut at scale %u\n",
+                rt_width, rt_height, rt_width / std::max(render_scale, 1u), render_scale);
 
     // A render pass without attachments (the images stay in GENERAL).
     VkSubpassDescription sub = {};
