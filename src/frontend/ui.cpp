@@ -2,12 +2,14 @@
 #include "xermu_version.h"
 #include "frontend/ui.hpp"
 #include "frontend/network.hpp"
+#include "frontend/log_config.hpp"
 
 #include "imgui.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 
 namespace frontend {
 
@@ -185,6 +187,23 @@ void tab_general(UiState& ui) {
     if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
+
+    ImGui::SeparatorText("Logging");
+    ImGui::SetNextItemWidth(160);
+    const char* levels[] = {"Default", "Off", "Error", "Warning", "Info", "Debug"};
+    static_assert(std::size(levels) == std::size(kLogLevelNames));
+    int level = 0;
+    for (int i = 0; i < int(std::size(kLogLevelNames)); ++i)
+        if (s.log_level == kLogLevelNames[i]) level = i;
+    if (ImGui::Combo("Log level", &level, levels, int(std::size(levels)))) {
+        s.log_level = kLogLevelNames[level];
+        ui.act.settings_changed = ui.act.log_changed = true;
+    }
+    help_marker(kProductionLogging
+                    ? "Default is off.  When on, the log goes to xermu.log next to xermu.ini ([log] file "
+                      "in xermu.ini picks another); --debug also shows it on the console."
+                    : "Default is debug, on the console.  [log] file in xermu.ini (or --log-file) also "
+                      "writes it to a file.");
 }
 
 // Network: one toggle for the common case, then what going online needs.

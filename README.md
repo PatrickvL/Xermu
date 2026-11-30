@@ -231,6 +231,31 @@ updates: Allow** (or `XERMU_TITLE_UPDATES=allow`) to let titles update as
 on a console; Insignia may refuse sign-in to titles that need an update.
 Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
 
+### Logging
+
+For now the log goes to the console at debug level, as during development.
+`[log]` in `xermu.ini`, the command line and **Settings → General → Logging**
+change that:
+
+```bash
+./build/xermu --log-level info game.xbe          # off, error, warning, info, debug
+./build/xermu --log-file xermu.log game.xbe      # also write the log to a file
+./build/xermu --debug game.xbe                   # the console, whatever the settings
+```
+
+```ini
+[log]
+level = default        # default, off, error, warning, info, debug
+file =                 # empty: xermu.log next to xermu.ini
+```
+
+Production builds will default to no logging, and to the log file (8 MB, the
+previous one kept as `xermu.log.1`) when it is turned on, with `--debug` for
+the console.  That is a one-line switch, `kProductionLogging` in
+`src/frontend/log_config.hpp`; see the logging section (2.12) of
+[doc/DESIGN.md](doc/DESIGN.md).  The headless tools below always log to the
+console.
+
 ### Headless tools
 
 - `test_runner` runs assembly test binaries or XBEs without a window, using
@@ -239,6 +264,7 @@ Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
 - `xermu_capture` (also `xermu --headless`) runs a title with the Vulkan
   renderer offscreen and writes native-resolution PNGs:
   `xermu_capture --out dir --capture-at 200,1000 game.xbe`.
+  `XERMU_LOG=error|warning|info|debug` sets its log level (default warning).
 
 ### Environment variables
 

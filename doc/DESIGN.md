@@ -301,6 +301,35 @@ request an exit, and write guest RAM (see §2.6).  The x87 state is switched
 once per `run()`, MXCSR and XMM0–7 per dispatch.  Several executors can run
 in one process, each with its own code cache and window.
 
+### 2.12 Logging
+
+All diagnostic output goes through `xlog` (`src/cpu/log.hpp`): complete lines
+at a level (error, warning, info, debug, trace) go to a handler set by an
+embedder (`xermu::set_log_handler`, lib86cpu's `register_log_func`) or else to
+the built-in sinks, a bit mask of the console (stderr) and a log file
+(`xlog::open_file`: appended, moved to `<file>.1` past a size cap).  Lines
+above the level threshold are dropped; `trace` is for diagnostics behind
+their own environment switch (`XERMU_GPU_PUSHER_TRACE`, `XERMU_NV2A_MMIO`,
+`XERMU_GPU_PROFILE`, ...) and is not filtered by the threshold.  Output the
+user asked for on the command line (`--version`, the `--input-test` report)
+goes through `xlog::console()` to stdout.  Outside `src/tests` and
+`src/tools` there are no raw `printf` / `std::cout` calls; the
+`no_raw_prints` ctest (`src/tests/check_no_raw_prints.cmake`) enforces it.
+
+The frontend picks the sinks in `src/frontend/log_config.hpp` from `[log]
+level` / `[log] file` in `xermu.ini`, the command line (`--log-level`,
+`--log-file`, `--debug` / `--log-console`) and one build default,
+`frontend::kProductionLogging`:
+
+| `kProductionLogging` | default | a level set | `--debug` |
+|---|---|---|---|
+| `false` (now: development) | console, debug | console (+ file if one is named) | console |
+| `true` (production) | off | `xermu.log` next to `xermu.ini`, 8 MB, one rotation | adds the console |
+
+Switching Xermu to its production logging is that one line.  The headless
+tools (`xermu_capture`, `xermu --headless`, `--input-test`, `test_runner`) and
+the tests keep logging to the console.
+
 ---
 
 ## 3. File Map

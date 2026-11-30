@@ -1,7 +1,8 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
 // pad mapper, port routing, the settings file, the title library and the
-// Network tab's helpers.
+// Network tab's helpers, the log configuration.
 #include "frontend/input_map.hpp"
+#include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/library.hpp"
@@ -361,6 +362,65 @@ static void test_network(const std::filesystem::path& dir) {
     CHECK(u.network_nat && u.title_updates_allow && u.eeprom_path == s.eeprom_path);
 }
 
+// [log] in the settings file, and where the log goes from it, the command
+// line and the build's default.
+static void test_log_config() {
+    Settings s;
+    CHECK(s.log_level == "default" && s.log_file.empty());
+    s.log_level = "info";
+    s.log_file = "/var/log/my xermu.log";
+    Settings t;
+    CHECK(settings_from_text(settings_to_text(s), t));
+    CHECK(t.log_level == "info" && t.log_file == "/var/log/my xermu.log");
+    Settings u;
+    CHECK(!settings_from_text("[log]\nlevel = loud\n", u) && u.log_level == "default");
+    CHECK(settings_from_text("[log]\nlevel = off\n", u) && u.log_level == "off");
+
+    const std::string pref = "/pref/";
+    const LogCli none;
+    // The build's default.
+    LogConfig c = resolve_log_config("default", "", none, pref);
+    if constexpr (kProductionLogging) {
+        CHECK(c.sinks == xlog::SINK_NONE);
+    } else {
+        CHECK(c.sinks == xlog::SINK_CONSOLE && c.level == xlog::Level::debug && c.file.empty());
+    }
+    // Off, whatever the build.
+    c = resolve_log_config("off", "", none, pref);
+    CHECK(c.sinks == xlog::SINK_NONE);
+    // A level turns logging on: to the file in production, the console in
+    // development.
+    c = resolve_log_config("warning", "", none, pref);
+    CHECK(c.level == xlog::Level::warning);
+    if constexpr (kProductionLogging) {
+        CHECK(c.sinks == xlog::SINK_FILE && c.file == "/pref/xermu.log");
+    } else {
+        CHECK(c.sinks == xlog::SINK_CONSOLE && c.file.empty());
+    }
+    // A named file is always written; the command line wins over the settings.
+    LogCli cli;
+    cli.level = "error";
+    cli.file = "/tmp/x.log";
+    c = resolve_log_config("debug", "/settings.log", cli, pref);
+    CHECK(c.level == xlog::Level::error && (c.sinks & xlog::SINK_FILE) && c.file == "/tmp/x.log");
+    c = resolve_log_config("info", "/settings.log", none, pref);
+    CHECK((c.sinks & xlog::SINK_FILE) && c.file == "/settings.log");
+    // --debug: the console, at debug when logging was off.
+    LogCli dbg;
+    dbg.console = true;
+    c = resolve_log_config("off", "", dbg, pref);
+    CHECK((c.sinks & xlog::SINK_CONSOLE) && c.level == xlog::Level::debug);
+    c = resolve_log_config("info", "", dbg, pref);
+    CHECK((c.sinks & xlog::SINK_CONSOLE) && c.level == xlog::Level::info);
+    // --log-level beats [log] level.
+    LogCli quiet;
+    quiet.level = "off";
+    CHECK(resolve_log_config("debug", "", quiet, pref).sinks == xlog::SINK_NONE);
+    // No settings directory and no file named: no file sink.
+    c = resolve_log_config("info", "", none, "");
+    CHECK(!(c.sinks & xlog::SINK_FILE) && c.file.empty());
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -375,6 +435,7 @@ int main() {
     test_settings(dir);
     test_library(dir);
     test_network(dir);
+    test_log_config();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

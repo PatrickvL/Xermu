@@ -34,6 +34,7 @@
 #include "gpu/nv2a_vk_frame.hpp"
 #include "frontend/input_map.hpp"
 #include "frontend/library.hpp"
+#include "frontend/log_config.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/ui.hpp"
@@ -1203,7 +1204,6 @@ int main(int argc, char** argv) {
             return capture_main(argc, argv);
     }
 
-    xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     // Locate project data/ directory (works from any CWD)
     std::string data_root = find_data_root(argv[0]);
 
@@ -1218,10 +1218,14 @@ int main(int argc, char** argv) {
     //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
     //   --dvd <image.iso>                            disc image in the DVD drive
     //                                                 (BIOS and kernel boots)
+    //   --log-level off|error|warning|info|debug     overrides [log] level
+    //   --log-file <path>                            overrides [log] file
+    //   --debug, --log-console                       log to the console as well
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab, cli_dvd;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     UiScreenshot shot;
     std::vector<std::string> app_held_keys;
+    frontend::LogCli log_cli;
     for (int i = 1; i < argc; ++i) {
         std::string flag = argv[i];
         auto value = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
@@ -1236,6 +1240,9 @@ int main(int argc, char** argv) {
         else if (flag == "--mcpx" && i + 1 < argc) cli_mcpx = value();
         else if (flag == "--dvd" && i + 1 < argc) cli_dvd = value();
         else if (flag == "--config" && i + 1 < argc) cli_config = value();
+        else if (flag == "--log-level" && i + 1 < argc) log_cli.level = value();
+        else if (flag == "--log-file" && i + 1 < argc) log_cli.file = value();
+        else if (flag == "--debug" || flag == "--log-console") log_cli.console = true;
         else if (flag == "--screenshot-ui" && i + 1 < argc) shot.path = value();
         else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
         else if (flag == "--settings-tab" && i + 1 < argc) cli_tab = value();
@@ -1253,6 +1260,10 @@ int main(int argc, char** argv) {
                 cli_xbe = flag;
         }
     }
+
+    // Logging (frontend/log_config.hpp): the build's default and the command
+    // line until the settings are read.
+    frontend::apply_log_config(frontend::resolve_log_config("default", "", log_cli, ""));
 
     // Init SDL
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) {
@@ -1274,6 +1285,13 @@ int main(int argc, char** argv) {
         if (!home) home = SDL_getenv("USERPROFILE");
         app.settings.library_dirs = frontend::suggested_library_dirs(home ? home : "");
     }
+    auto apply_log_settings = [&] {
+        const frontend::LogConfig lc = frontend::resolve_log_config(app.settings.log_level, app.settings.log_file,
+                                                                    log_cli, app.pref_dir);
+        if (!frontend::apply_log_config(lc))
+            xlog::print(xlog::Level::warning, "[log] cannot open the log file %s\n", lc.file.c_str());
+    };
+    apply_log_settings();
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
     app.network_env = SDL_getenv("XERMU_NET") != nullptr;
     app.title_updates_env = SDL_getenv("XERMU_TITLE_UPDATES") != nullptr;
@@ -1614,6 +1632,7 @@ int main(int argc, char** argv) {
         const auto& act = ui.act;
         if (act.settings_changed) app.mark_settings();
         if (act.audio_changed) audio_settings_changed(app.settings);
+        if (act.log_changed) apply_log_settings();
         if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
         if (act.open_xbe) {
             SDL_DialogFileFilter filters[] = {{ "XBE files", "xbe" }, { "All files", "*" }};

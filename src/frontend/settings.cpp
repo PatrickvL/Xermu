@@ -1,5 +1,6 @@
 // settings.cpp — settings file (see settings.hpp).
 #include "frontend/settings.hpp"
+#include "frontend/log_config.hpp"
 #include "frontend/paths.hpp"
 
 #include <algorithm>
@@ -118,6 +119,10 @@ std::string settings_to_text(const Settings& s) {
     o << "\n[ui]\n";
     o << "show_log = " << fmt_bool(s.show_log) << "\n";
     o << "show_overlay = " << fmt_bool(s.show_overlay) << "\n";
+    o << "\n[log]\n";
+    o << "# level: default, off, error, warning, info, debug; file: empty for xermu.log next to this file\n";
+    o << "level = " << s.log_level << "\n";
+    o << "file = " << s.log_file << "\n";
     return o.str();
 }
 
@@ -206,6 +211,14 @@ bool settings_from_text(std::string_view text, Settings& s) {
         } else if (section == "ui") {
             if (key == "show_log") good = parse_bool(v, s.show_log);
             else if (key == "show_overlay") good = parse_bool(v, s.show_overlay);
+        } else if (section == "log") {
+            if (key == "level") {
+                good = false;
+                for (const char* name : kLogLevelNames)
+                    if (v == name) { s.log_level = name; good = true; }
+            } else if (key == "file") {
+                s.log_file = std::string(v);
+            }
         }
         if (!good) ok = false;
     }

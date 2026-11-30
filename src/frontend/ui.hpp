@@ -88,6 +88,7 @@ struct UiState {
         bool settings_changed = false;
         bool library_changed = false; // folders changed: rescan
         bool audio_changed = false;
+        bool log_changed = false;     // [log] level: apply the log configuration
     } act;
 
     void begin_frame() { act = Actions{}; }

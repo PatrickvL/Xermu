@@ -311,6 +311,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
     add_library(xermu_frontend_core STATIC
         src/frontend/input_map.cpp
         src/frontend/settings.cpp
+        src/frontend/log_config.cpp
         src/frontend/library.cpp
         src/frontend/network.cpp
     )

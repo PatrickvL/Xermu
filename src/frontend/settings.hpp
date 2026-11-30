@@ -71,6 +71,11 @@ struct Settings {
     // UI
     bool show_log = false;
     bool show_overlay = false;   // FPS / emulation speed in a corner
+
+    // Logging (frontend/log_config.hpp): default, off, error, warning, info
+    // or debug; the file "" is xermu.log next to this settings file.
+    std::string log_level = "default";
+    std::string log_file;
 };
 
 // RAM sizes offered: 64 MB (retail), 128 MB (development kit), 256 MB
