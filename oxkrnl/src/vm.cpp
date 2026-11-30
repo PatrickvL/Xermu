@@ -85,6 +85,9 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     NTSTATUS status = X_STATUS_SUCCESS;
     Vad* v = base ? find(base) : nullptr;
+    Vad* inserted = nullptr;   // a region this call reserved
+    // A commit without a base reserves the region too (as NT does).
+    if (!base) type |= MEM_RESERVE;
     if (type & MEM_RESERVE || !v) {
         if (!(type & MEM_RESERVE)) {
             status = X_STATUS_CONFLICTING_ADDRESSES;   // commit in nothing reserved
@@ -103,6 +106,7 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
             if (XK_NT_SUCCESS(status)) {
                 base = start;
                 if (!*base_address) size = round_up(*region_size, XK_PAGE_SIZE);
+                inserted = v;
             }
         }
     } else {
@@ -112,7 +116,17 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
         if (base + size > v->base + v->size) status = X_STATUS_CONFLICTING_ADDRESSES;
     }
     if (XK_NT_SUCCESS(status) && (type & MEM_COMMIT)) {
-        if (!xk_map_user_range(base, size)) status = X_STATUS_NO_MEMORY;
+        // Commit all of it or nothing: count the pages first, so that a
+        // request larger than the free memory (titles probe with those)
+        // fails without taking the pages others need.
+        ULONG missing = 0;
+        for (ULONG p = base; p < base + size; p += XK_PAGE_SIZE)
+            if (!xk_user_page_present(p)) ++missing;
+        if (missing > xk_free_page_count() || !xk_map_user_range(base, size)) status = X_STATUS_NO_MEMORY;
+        if (!XK_NT_SUCCESS(status) && inserted) {
+            xk_unmap_user_range(base, size);
+            erase(inserted);
+        }
     }
     xk_lower_irql(old);
     if (XK_NT_SUCCESS(status)) {
