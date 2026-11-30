@@ -123,7 +123,7 @@ it.
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
 | Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792). An infinite light's direction is used as given, **not normalised** (xemu normalises): Specular ControlFlags_FF's (1, 0, 1) light is √2 brighter on hardware, 65k bad pixels → 227. **Two triplets:** SET_SPECULAR_PARAMS holds six values; the second triplet approximates half the first's power. A half vector the light unit builds per vertex (local lights) is evaluated as (N·H)² / (H·H) with the second triplet, i.e. cos² at half the power, as if H were never normalised; infinite lights use the first triplet on N·(LIGHT_HALF_VECTOR). The factor is **not clamped at 0**: a negative denominator (N·H past the pole, e.g. unnormalised normals) gives a negative factor that takes light off the sum; only N·H ≤ −L and N·L ≤ 0 give 0 (xemu zeroes a negative denominator). Intel: SpecParams_FF_* 13/13 (Specular), Specular_back 12/13 (Pow2_0 keeps ~40 core pixels), Lighting_accumulation 10/10, Lighting_control 32/32 | specular_tests.cpp |
-| Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792). A zero denominator gives an **infinite** factor (xemu: 1), and the light unit's products follow 0 · Inf = 0: FoFixed (0, 0, 0) and AtFixed (0, 0, 0) (attenuation 1/0) saturate exactly the light colour components that are not 0 (78k core pixels → 9k / 16k). Lighting_spotlight 22/24 (the falloff-ring pages were the pixel centre); the two zero pages still differ in a ring at the cone's edge, where hardware leaves a partly lit band and Xermu saturates (open) | lighting_spotlight_tests.cpp |
+| Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792). A zero denominator gives an **infinite** factor (xemu: 1), and the light unit's products follow 0 · Inf = 0: FoFixed (0, 0, 0) and AtFixed (0, 0, 0) (attenuation 1/0) saturate exactly the light colour components that are not 0 (78k core pixels → 9k / 16k). A zero denominator saturates inside the inner cone (s ≥ 1) too (FoFixed (0, 0, 0)); otherwise s ≥ 1 gives 1 (the steep D3D falloffs turn their denominator negative just past s = 1). Lighting_spotlight 23/24 (the falloff-ring pages were the pixel centre); AtFixed (0, 0, 0) still lights a wider disc than hardware (see "Needs hardware") | lighting_spotlight_tests.cpp |
 | Light range | 34ed0f75de | Local lights contribute only for d ≤ `LOCAL_RANGE` | a (2c76792); Lighting_range 3/3 with the pixel centre (the 600–800 pixels were the range boundary half a pixel off) | lighting_range_tests.cpp |
 | Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); Lighting_control 32/32: the twelve pages without SEPARATE_SPECULAR (and the NoSpec ones) were the negative specular factor added to the diffuse (see the specular power row) | lighting_control_tests.cpp |
 | Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours. The back side takes its sources from `SET_COLOR_MATERIAL` [15:8], from the front vertex colours | a (2c76792): Material_color_source 28/28, Lighting_normals 28/28. Back sources [15:8], and the back light colours, back scene ambient / material and SET_SPECULAR_PARAMS_BACK are versioned per draw (they were read live, the batch's last value): Lighting_Two_Sided 1 → 4/4 (TwoSidedLighting's ~970 pixels were the pixel centre: pixel-identical now). Lighting_accumulation 10/10: Point-2/4/5's off-axis point-light specular was the second specular triplet (see the specular power row) | material_color_source_tests.cpp, lighting_two_sided_tests.cpp |
@@ -342,6 +342,20 @@ render. The list is meant to become new tests for abaire's repository.
   4 × 4 tile, in x and in y separately, plus the same with the window clip
   edge stepped through a tile instead of the vertex; read back the Z of
   one pixel per triangle.
+
+- **Infinite attenuation times a small spot factor.** *Question:* with
+  LOCAL_ATTENUATION (0, 0, 0) (attenuation 1 / 0), which vertices of a
+  spotlight's cone does the NV2A light? *Why open:* Lighting_spotlight
+  AtFixed_0_0_0 (falloff "2.0": L = −0.170208) shows the saturated disc
+  about 6 % smaller in radius than "infinite × any positive spot factor":
+  vertices with a spot factor up to roughly 0.08 stay unlit. That fits a
+  large but finite attenuation, a quantised spot factor or a gate on s,
+  and one page with one falloff can't tell them apart. *Test:* a finely
+  tessellated quad under a spotlight with attenuation (0, 0, 0), the light
+  colour 1/256 in one channel and 1 in another, for falloffs whose
+  factor rises slowly (L = 0, M = 1, N = 0 and D3D falloffs 0.5, 1, 2);
+  then the same with attenuation (2^-20, 0, 0) and (2^-60, 0, 0). The
+  lit radius per channel separates the cases.
 
 ### Vertex and fog side
 

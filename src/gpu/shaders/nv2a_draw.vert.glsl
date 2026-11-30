@@ -285,13 +285,17 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             half_built = true;
             if (kind == 3u) {
                 // Spot: s = spotDir·VP + w, factor (s + L) / (M·s + N) for
-                // 0 < s < 1, with falloff (L, M, N).
+                // 0 < s < 1, with falloff (L, M, N), clamped to [0, 1].  A
+                // zero denominator saturates inside the inner cone (s >= 1)
+                // as well (FoFixed_0_0_0), while the steep D3D falloffs,
+                // whose denominator turns negative just past s = 1, still
+                // give 1 there (FoFixed falloff 10..1000, PTFixed).
                 vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
                 vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
                 float sv = dot(sd.xyz, vp) + sd.w;
                 if (sv <= 0.0) {
                     att = 0.0;
-                } else if (sv < 1.0) {
+                } else if (sv < 1.0 || sf.y * sv + sf.z == 0.0) {
                     float f = 0.0;
                     if (sv > -sf.x) {
                         // A zero denominator gives an infinite factor
