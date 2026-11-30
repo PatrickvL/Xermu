@@ -122,11 +122,11 @@ it.
 
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
-| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792). An infinite light's direction is used as given, **not normalised** (xemu normalises): Specular ControlFlags_FF's (1, 0, 1) light is √2 brighter on hardware, 65k bad pixels → 227. Intel: SpecParams_FF_* 9 of 13 pages; Pow0_1 / Pow1_0 / Pow2_0 / InvMechAssault highlights differ (open) | specular_tests.cpp |
+| Specular power | 5c516ff05f, #3075 | pf = (N·H + L) / (M·N·H + N) from `SET_SPECULAR_PARAMS` (patent US6417851) | a (2c76792). An infinite light's direction is used as given, **not normalised** (xemu normalises): Specular ControlFlags_FF's (1, 0, 1) light is √2 brighter on hardware, 65k bad pixels → 227. **Two triplets:** SET_SPECULAR_PARAMS holds six values; the second triplet approximates half the first's power. A half vector the light unit builds per vertex (local lights) is evaluated as (N·H)² / (H·H) with the second triplet, i.e. cos² at half the power, as if H were never normalised; infinite lights use the first triplet on N·(LIGHT_HALF_VECTOR). The factor is **not clamped at 0**: a negative denominator (N·H past the pole, e.g. unnormalised normals) gives a negative factor that takes light off the sum; only N·H ≤ −L and N·L ≤ 0 give 0 (xemu zeroes a negative denominator). Intel: SpecParams_FF_* 13/13 (Specular), Specular_back 12/13 (Pow2_0 keeps ~40 core pixels), Lighting_accumulation 10/10, Lighting_control 32/32 | specular_tests.cpp |
 | Spot falloff | 136fa4fac9, #3077 | s = spotDir·VP + w; factor = clamp((s + L) / (M·s + N), 0, 1) for s > −L | a (2c76792). A zero denominator gives an **infinite** factor (xemu: 1), and the light unit's products follow 0 · Inf = 0: FoFixed (0, 0, 0) and AtFixed (0, 0, 0) (attenuation 1/0) saturate exactly the light colour components that are not 0 (78k core pixels → 9k / 16k). Lighting_spotlight 22/24 (the falloff-ring pages were the pixel centre); the two zero pages still differ in a ring at the cone's edge, where hardware leaves a partly lit band and Xermu saturates (open) | lighting_spotlight_tests.cpp |
 | Light range | 34ed0f75de | Local lights contribute only for d ≤ `LOCAL_RANGE` | a (2c76792); Lighting_range 3/3 with the pixel centre (the 600–800 pixels were the range boundary half a pixel off) | lighting_range_tests.cpp |
-| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); Lighting_control 20/32 with the pixel centre: the four FF_*1 (SEPARATE_SPECULAR) pages match; the twelve others differ in 1000–3000 interior pixels without SEPARATE_SPECULAR (the NoSpec pages as their SPECULAR_ENABLE pages); open | lighting_control_tests.cpp |
-| Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours. The back side takes its sources from `SET_COLOR_MATERIAL` [15:8], from the front vertex colours | a (2c76792): Material_color_source 28/28, Lighting_normals 28/28. Back sources [15:8], and the back light colours, back scene ambient / material and SET_SPECULAR_PARAMS_BACK are versioned per draw (they were read live, the batch's last value): Lighting_Two_Sided 1 → 4/4 (TwoSidedLighting's ~970 pixels were the pixel centre: pixel-identical now). Lighting_accumulation 7/10: Point-2/4/5 have each point light's specular too bright away from the centre (the diffuse matches); fitted per light, the hardware's N·H is about 0.75 where N·L is 0.81, as if the half vector leaned away from the normal. Neither a (0, 0, ±1) infinite viewer nor xemu's H = VP explains it (open) | material_color_source_tests.cpp, lighting_two_sided_tests.cpp |
+| Local eye | 679f6d06bd | `LIGHT_CONTROL` LOCALEYE: VP_eye from `SET_EYE_POSITION`, also for the half vector of infinite lights | a (2c76792); Lighting_control 32/32: the twelve pages without SEPARATE_SPECULAR (and the NoSpec ones) were the negative specular factor added to the diffuse (see the specular power row) | lighting_control_tests.cpp |
+| Material colour sources | 04f12b57d0, fcd3764cce | Light ambient is scaled by the vertex colour when the ambient source is a vertex colour; scene ambient is rebuilt when both ambient and emission come from vertex colours. The back side takes its sources from `SET_COLOR_MATERIAL` [15:8], from the front vertex colours | a (2c76792): Material_color_source 28/28, Lighting_normals 28/28. Back sources [15:8], and the back light colours, back scene ambient / material and SET_SPECULAR_PARAMS_BACK are versioned per draw (they were read live, the batch's last value): Lighting_Two_Sided 1 → 4/4 (TwoSidedLighting's ~970 pixels were the pixel centre: pixel-identical now). Lighting_accumulation 10/10: Point-2/4/5's off-axis point-light specular was the second specular triplet (see the specular power row) | material_color_source_tests.cpp, lighting_two_sided_tests.cpp |
 | Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
 | Skinning modes | f3b7fefde4, c331854c55 | 1 = 2G, 2 = 2, ... ; G modes generate the last weight | a | — |
@@ -232,14 +232,16 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
    (or with `XERMU_VK_DISABLE=depthclamp`) Vulkan clips as before. Tests:
    ZMinMaxControl, Depth Clamp.
 6. **SPECULAR_ENABLE / ALPHA_FROM_MATERIAL_SPECULAR for vertex programs**,
-   and NaN colour outputs turning into 1.0. Done in 2c76792; the Specular /
-   Specular_back ControlFlags_* pages are still wrong (see the row).
+   and NaN colour outputs turning into 1.0. Done in 2c76792; only the
+   Specular / Specular_back ControlFlags*_VS pages remain (see "Needs
+   hardware").
 7. **Fixed-function lighting model.** Done in 2c76792 after xemu's `vsh-ff.c`:
    SPECULAR_PARAMS power, spot falloff, LOCAL_RANGE, light ambient times the
    vertex colour source, LOCALEYE with SET_EYE_POSITION, texgen
-   INFINITE_VIEWER. Golden results in the rows above: Material_color_source,
-   Lighting_normals and Texgen match; spotlight, range, control,
-   accumulation and two-sided pages remain.
+   INFINITE_VIEWER, and the two SET_SPECULAR_PARAMS triplets. Golden
+   results in the rows above: Material_color_source, Lighting_normals,
+   Texgen, range, control, accumulation and two-sided pages match; the
+   spotlight (0, 0, 0) pages remain.
 8. **Texture borders.** *(Done.)* Address mode 4 samples the border
    colour; BORDER_SOURCE texture levels are stored padded with their 4-texel
    border. Test: Texture border (3D pages match).
@@ -413,20 +415,3 @@ render. The list is meant to become new tests for abaire's repository.
   LIGHT_CONTROL value, plus one page with SET_TRANSFORM_EXECUTION_MODE read
   back. Constant colours prove whether the program's outputs reach the
   combiners.
-
-### Point light specular away from the light axis
-- **Question.** How does the NV2A build the half vector (or N·H) for local
-  lights without LOCALEYE?
-- **Why no page settles it.** Lighting_accumulation Point-2/4/5 (light at eye
-  (0, 0, 5), a flat mesh facing the camera, SPECULAR_PARAMS for power 2) show
-  per light a specular that falls off faster than N·H = N·L (xemu's H = VP):
-  the fitted N·H is about 0.75 where N·L is 0.81. A (0, 0, −1) or (0, 0, 1)
-  infinite viewer is far worse, and the Spot and Directional pages match.
-  One geometry gives one curve; it can't tell a different eye vector from a
-  different power evaluation.
-- **New test.** A flat quad facing the camera, one point light on the view
-  axis at distances 1, 2 and 4, diffuse colour 0, specular colour white,
-  SPECULAR_PARAMS for powers 1 and 2 (and 0, i.e. L = M = 0, N = 1, so
-  pf = 1 wherever it is gated on). Read the specular channel along a row:
-  the power-0 page shows the gating, the others the N·H curve against the
-  known geometry.

@@ -217,7 +217,19 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     float alpha = diffuse_src == 0u ? pg_float(back ? NV097_SET_BACK_MATERIAL_ALPHA : NV097_SET_MATERIAL_ALPHA)
                 : diffuse_src == 2u ? specular.a : diffuse.a;
     // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
-    vec3 sp = pg_vec3(back ? NV097_SET_SPECULAR_PARAMS_BACK : NV097_SET_SPECULAR_PARAMS);
+    // SET_SPECULAR_PARAMS holds two triplets: the second approximates half
+    // the power of the first (D3D: "the second triplet of power 2p is the
+    // first of power p").  A half vector the light unit builds per vertex
+    // (local lights) is not normalised: it evaluates the second triplet on
+    // (N·H)² / (H·H), i.e. cos² at half the power (Lighting_accumulation
+    // Point-*, SpecParams_FF at low powers).  The factor is not clamped
+    // at 0: a negative denominator gives a negative factor, which takes
+    // light off the sum (InvMechAssault; Lighting_control: the meshes'
+    // unnormalised normals push N·H past MechAssault's pole, and without
+    // SEPARATE_SPECULAR the negative specular darkens the diffuse it is
+    // added to).  Only x <= -L and the unlit side give 0.
+    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK : NV097_SET_SPECULAR_PARAMS;
+    vec3 sp = pg_vec3(spm), sp2 = pg_vec3(spm + 12u);
 
     vec4 ep = eye_position(position);
     vec3 p = ep.xyz / ep.w;
@@ -252,6 +264,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         uint l = NV097_SET_LIGHT + i * 0x80u;
         uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
         float att = 1.0, ndl, ndh;
+        bool half_built = false;   // the half vector comes from the light unit
         if (kind == 1u) {
             // The direction is used as given, not normalised (Specular
             // ControlFlags_FF: D3D-style (1, 0, 1) lights the quads
@@ -268,6 +281,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             att = 1.0 / (a.x + a.y * d + a.z * d * d);
             ndl = max(dot(n, vp), 0.0);
             ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
+            half_built = true;
             if (kind == 3u) {
                 // Spot: s = spotDir·VP + w, factor (s + L) / (M·s + N) for
                 // 0 < s < 1, with falloff (L, M, N).
@@ -291,9 +305,11 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             }
         }
         float pf = 0.0;
-        if (ndl > 0.0 && ndh > -sp.x) {
-            float den = sp.y * ndh + sp.z;
-            pf = den == 0.0 ? 10000.0 : den > 0.0 ? clamp((ndh + sp.x) / den, 0.0, 10000.0) : 0.0;
+        vec3 k = half_built ? sp2 : sp;
+        float x = half_built ? ndh * ndh : ndh;
+        if (ndl > 0.0 && x > -k.x) {
+            float den = k.y * x + k.z;
+            pf = den == 0.0 ? 10000.0 : clamp((x + k.x) / den, -10000.0, 10000.0);
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
