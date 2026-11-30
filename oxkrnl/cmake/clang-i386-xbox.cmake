@@ -11,6 +11,9 @@
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSTEM_PROCESSOR i386)
 set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
+# CMake's internal test projects re-read this file without the cache: pass
+# the chosen tools on, or they are searched for again (and maybe not found).
+set(CMAKE_TRY_COMPILE_PLATFORM_VARIABLES XK_CLANG XK_LLD_LINK XK_AR)
 
 set(_xk_hints "$ENV{ProgramFiles}/LLVM/bin" "C:/Program Files/LLVM/bin")
 set(_xk_versions 21 20 19 18 17 16 15 14)
@@ -21,6 +24,7 @@ foreach(v ${_xk_versions})
     list(APPEND _xk_clang_names clang-${v})
     list(APPEND _xk_lld_names lld-link-${v})
     list(APPEND _xk_ar_names llvm-ar-${v})
+    list(APPEND _xk_hints "/usr/local/llvm${v}/bin")   # FreeBSD llvmNN packages
 endforeach()
 
 find_program(XK_CLANG NAMES ${_xk_clang_names} HINTS ${_xk_hints})
