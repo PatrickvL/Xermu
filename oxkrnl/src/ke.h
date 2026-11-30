@@ -324,6 +324,8 @@ extern "C" VOID XBOXAPI KeInitializeApc(KAPC* apc, XkThread* thread, void* kerne
 extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC* apc, void* arg1, void* arg2, KPRIORITY increment);
 extern "C" LONG XBOXAPI KeSetEvent(KEVENT* event, KPRIORITY increment, BOOLEAN wait);
 extern "C" VOID XBOXAPI KeInitializeEvent(KEVENT* event, ULONG type, BOOLEAN state);
+extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE* semaphore, LONG count, LONG limit);
+extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE* semaphore, KPRIORITY increment, LONG adjustment, BOOLEAN wait);
 extern "C" VOID XBOXAPI KeQuerySystemTime(LARGE_INTEGER* time);
 extern "C" VOID XBOXAPI ExRaiseStatus(NTSTATUS status);
 extern "C" ULONG XBOXAPI KeResumeThread(XkThread* t);

@@ -23,14 +23,15 @@
 // from src/rtl/strings.cpp, RtlUnicodeStringToAnsiString and RtlUpcaseUnicodeChar
 // from src/rtl/string_conversion.cpp; see oxkrnl/NOTICE.
 
-#include "nbox.hpp"
+#include "ex.h"
+#include "rtl.h"
 
 #define STATUS_INVALID_PARAMETER_2 ((NTSTATUS)0xC00000F0L)
 #define ANSI_NULL ((CHAR)0)
 
 extern "C" {
 
-EXPORTNUM(286) VOID XBOXAPI RtlFreeAnsiString
+VOID XBOXAPI RtlFreeAnsiString
 (
 	PSTRING AnsiString
 )
@@ -44,7 +45,7 @@ EXPORTNUM(286) VOID XBOXAPI RtlFreeAnsiString
 }
 XK_EXPORT(RtlFreeAnsiString);
 
-EXPORTNUM(308) NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
+NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
 (
 	PSTRING DestinationString,
 	PUNICODE_STRING SourceString,
@@ -84,7 +85,7 @@ EXPORTNUM(308) NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
 }
 XK_EXPORT(RtlUnicodeStringToAnsiString);
 
-EXPORTNUM(313) WCHAR XBOXAPI RtlUpcaseUnicodeChar
+WCHAR XBOXAPI RtlUpcaseUnicodeChar
 (
 	WCHAR SourceCharacter
 )

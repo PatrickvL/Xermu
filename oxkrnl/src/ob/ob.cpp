@@ -22,12 +22,11 @@
 
 #include "ob.hpp"
 #include "obp.hpp"
-#include "../nbox.hpp"
 #include "../ob.h"
 #include <string.h>
 
 
-EXPORTNUM(240) OBJECT_TYPE ObDirectoryObjectType = {
+OBJECT_TYPE ObDirectoryObjectType = {
 	ExAllocatePoolWithTag,
 	ExFreePool,
 	nullptr,
@@ -36,8 +35,9 @@ EXPORTNUM(240) OBJECT_TYPE ObDirectoryObjectType = {
 	&ObpDefaultObject,
 	'eriD'
 };
+XK_EXPORT_DATA(ObDirectoryObjectType);
 
-EXPORTNUM(249) OBJECT_TYPE ObSymbolicLinkObjectType = {
+OBJECT_TYPE ObSymbolicLinkObjectType = {
 	ExAllocatePoolWithTag,
 	ExFreePool,
 	nullptr,
@@ -46,6 +46,7 @@ EXPORTNUM(249) OBJECT_TYPE ObSymbolicLinkObjectType = {
 	&ObpDefaultObject,
 	'bmyS'
 };
+XK_EXPORT_DATA(ObSymbolicLinkObjectType);
 
 BOOLEAN ObInitSystem()
 {
@@ -74,7 +75,7 @@ BOOLEAN ObInitSystem()
 	return TRUE;
 }
 
-EXPORTNUM(239) NTSTATUS XBOXAPI ObCreateObject
+NTSTATUS XBOXAPI ObCreateObject
 (
 	POBJECT_TYPE ObjectType,
 	POBJECT_ATTRIBUTES ObjectAttributes,
@@ -141,8 +142,9 @@ EXPORTNUM(239) NTSTATUS XBOXAPI ObCreateObject
 
 	return STATUS_SUCCESS;
 }
+XK_EXPORT(ObCreateObject);
 
-EXPORTNUM(241) NTSTATUS XBOXAPI ObInsertObject
+NTSTATUS XBOXAPI ObInsertObject
 (
 	PVOID Object,
 	POBJECT_ATTRIBUTES ObjectAttributes,
@@ -267,8 +269,9 @@ EXPORTNUM(241) NTSTATUS XBOXAPI ObInsertObject
 
 	return (Object == ObjectToInsert) ? STATUS_SUCCESS : STATUS_OBJECT_NAME_EXISTS;
 }
+XK_EXPORT(ObInsertObject);
 
-EXPORTNUM(242) VOID XBOXAPI ObMakeTemporaryObject
+VOID XBOXAPI ObMakeTemporaryObject
 (
 	PVOID Object
 )
@@ -285,8 +288,9 @@ EXPORTNUM(242) VOID XBOXAPI ObMakeTemporaryObject
 		ObUnlock(OldIrql);
 	}
 }
+XK_EXPORT(ObMakeTemporaryObject);
 
-EXPORTNUM(243) NTSTATUS XBOXAPI ObOpenObjectByName
+NTSTATUS XBOXAPI ObOpenObjectByName
 (
 	POBJECT_ATTRIBUTES ObjectAttributes,
 	POBJECT_TYPE ObjectType,
@@ -314,8 +318,9 @@ EXPORTNUM(243) NTSTATUS XBOXAPI ObOpenObjectByName
 
 	return Status;
 }
+XK_EXPORT(ObOpenObjectByName);
 
-EXPORTNUM(244) NTSTATUS XBOXAPI ObOpenObjectByPointer
+NTSTATUS XBOXAPI ObOpenObjectByPointer
 (
 	PVOID Object,
 	POBJECT_TYPE ObjectType,
@@ -342,8 +347,9 @@ EXPORTNUM(244) NTSTATUS XBOXAPI ObOpenObjectByPointer
 
 	return STATUS_SUCCESS;
 }
+XK_EXPORT(ObOpenObjectByPointer);
 
-EXPORTNUM(246) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByHandle
+NTSTATUS XBOXAPI ObReferenceObjectByHandle
 (
 	HANDLE Handle,
 	POBJECT_TYPE ObjectType,
@@ -384,8 +390,9 @@ EXPORTNUM(246) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByHandle
 		return STATUS_INVALID_HANDLE;
 	}
 }
+XK_EXPORT(ObReferenceObjectByHandle);
 
-EXPORTNUM(247) NTSTATUS XBOXAPI ObReferenceObjectByName
+NTSTATUS XBOXAPI ObReferenceObjectByName
 (
 	POBJECT_STRING ObjectName,
 	ULONG Attributes,
@@ -398,8 +405,9 @@ EXPORTNUM(247) NTSTATUS XBOXAPI ObReferenceObjectByName
 	InitializeObjectAttributes(&ObjectAttributes, ObjectName, Attributes, nullptr);
 	return ObpReferenceObjectByName(&ObjectAttributes, ObjectType, ParseContext, Object);
 }
+XK_EXPORT(ObReferenceObjectByName);
 
-EXPORTNUM(248) NTSTATUS XBOXAPI ObReferenceObjectByPointer
+NTSTATUS XBOXAPI ObReferenceObjectByPointer
 (
 	PVOID Object,
 	POBJECT_TYPE ObjectType
@@ -412,8 +420,9 @@ EXPORTNUM(248) NTSTATUS XBOXAPI ObReferenceObjectByPointer
 
 	return STATUS_OBJECT_TYPE_MISMATCH;
 }
+XK_EXPORT(ObReferenceObjectByPointer);
 
-EXPORTNUM(250) VOID FASTCALL ObfDereferenceObject
+VOID FASTCALL ObfDereferenceObject
 (
 	PVOID Object
 )
@@ -433,11 +442,13 @@ EXPORTNUM(250) VOID FASTCALL ObfDereferenceObject
 		}
 	}
 }
+XK_EXPORT(ObfDereferenceObject);
 
-EXPORTNUM(251) VOID FASTCALL ObfReferenceObject
+VOID FASTCALL ObfReferenceObject
 (
 	PVOID Object
 )
 {
 	InterlockedIncrement(&GetObjHeader(Object)->PointerCount);
 }
+XK_EXPORT(ObfReferenceObject);

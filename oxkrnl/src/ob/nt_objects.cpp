@@ -25,7 +25,7 @@
 #include <string.h>
 
 
-EXPORTNUM(187) NTSTATUS XBOXAPI NtClose
+NTSTATUS XBOXAPI NtClose
 (
 	HANDLE Handle
 )
@@ -59,8 +59,9 @@ EXPORTNUM(187) NTSTATUS XBOXAPI NtClose
 
 	return STATUS_INVALID_HANDLE;
 }
+XK_EXPORT(NtClose);
 
-EXPORTNUM(188) NTSTATUS XBOXAPI NtCreateDirectoryObject
+NTSTATUS XBOXAPI NtCreateDirectoryObject
 (
 	PHANDLE DirectoryHandle,
 	POBJECT_ATTRIBUTES ObjectAttributes
@@ -77,8 +78,9 @@ EXPORTNUM(188) NTSTATUS XBOXAPI NtCreateDirectoryObject
 
 	return Status;
 }
+XK_EXPORT(NtCreateDirectoryObject);
 
-EXPORTNUM(203) NTSTATUS XBOXAPI NtOpenSymbolicLinkObject
+NTSTATUS XBOXAPI NtOpenSymbolicLinkObject
 (
 	PHANDLE LinkHandle,
 	POBJECT_ATTRIBUTES ObjectAttributes
@@ -86,8 +88,9 @@ EXPORTNUM(203) NTSTATUS XBOXAPI NtOpenSymbolicLinkObject
 {
 	return ObOpenObjectByName(ObjectAttributes, &ObSymbolicLinkObjectType, nullptr, LinkHandle);
 }
+XK_EXPORT(NtOpenSymbolicLinkObject);
 
-EXPORTNUM(215) NTSTATUS XBOXAPI NtQuerySymbolicLinkObject
+NTSTATUS XBOXAPI NtQuerySymbolicLinkObject
 (
 	HANDLE LinkHandle,
 	PSTRING LinkTarget,
@@ -120,8 +123,9 @@ EXPORTNUM(215) NTSTATUS XBOXAPI NtQuerySymbolicLinkObject
 
 	return Status;
 }
+XK_EXPORT(NtQuerySymbolicLinkObject);
 
-EXPORTNUM(233) NTSTATUS XBOXAPI NtWaitForSingleObject
+NTSTATUS XBOXAPI NtWaitForSingleObject
 (
 	HANDLE Handle,
 	BOOLEAN Alertable,
@@ -130,8 +134,9 @@ EXPORTNUM(233) NTSTATUS XBOXAPI NtWaitForSingleObject
 {
 	return NtWaitForSingleObjectEx(Handle, KernelMode, Alertable, Timeout);
 }
+XK_EXPORT(NtWaitForSingleObject);
 
-EXPORTNUM(234) NTSTATUS XBOXAPI NtWaitForSingleObjectEx
+NTSTATUS XBOXAPI NtWaitForSingleObjectEx
 (
 	HANDLE Handle,
 	KPROCESSOR_MODE WaitMode,
@@ -164,3 +169,4 @@ EXPORTNUM(234) NTSTATUS XBOXAPI NtWaitForSingleObjectEx
 
 	return Status;
 }
+XK_EXPORT(NtWaitForSingleObjectEx);

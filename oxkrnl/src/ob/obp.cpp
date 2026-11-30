@@ -21,11 +21,11 @@
 // Ported from nboxkrnl src/ob/obp.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
 
 #include "obp.hpp"
-#include "../nbox.hpp"
 #include <string.h>
 
 
-EXPORTNUM(245) OBJECT_HANDLE_TABLE ObpObjectHandleTable;
+OBJECT_HANDLE_TABLE ObpObjectHandleTable;
+XK_EXPORT_DATA(ObpObjectHandleTable);
 
 ULONG ObpGetObjectHashIndex(POBJECT_STRING Name)
 {
@@ -404,7 +404,7 @@ NTSTATUS ObpReferenceObjectByName(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_T
 		OriName = RemainingName;
 	}
 
-	KeBugCheckLogEip(UNREACHABLE_CODE_REACHED);
+	xk_panic("unreachable code reached in %s", __func__);
 }
 
 VOID XBOXAPI ObpDeleteSymbolicLink(PVOID Object)

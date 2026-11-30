@@ -22,11 +22,11 @@
 // Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b) src/ex/ex.cpp:
 // ExReadWriteRefurbInfo only; see oxkrnl/NOTICE.
 
-#include "nbox.hpp"
+#include "ex.h"
 
 extern "C" {
 
-EXPORTNUM(25) NTSTATUS XBOXAPI ExReadWriteRefurbInfo
+NTSTATUS XBOXAPI ExReadWriteRefurbInfo
 (
 	PVOID Buffer,
 	ULONG Length,

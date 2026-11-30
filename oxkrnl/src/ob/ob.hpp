@@ -22,7 +22,10 @@
 
 #pragma once
 
-#include "../nbox.hpp"
+#include "../ke.h"
+#include "../ex.h"
+#include "../nt.h"
+#include "../rtl.h"
 
 
 #define OB_HANDLES_PER_TABLE_SHIFT   6
@@ -148,7 +151,7 @@ using POBJECT_HEADER_NAME_INFO = OBJECT_HEADER_NAME_INFO *;
 extern "C" {
 #endif
 
-EXPORTNUM(239) DLLEXPORT NTSTATUS XBOXAPI ObCreateObject
+NTSTATUS XBOXAPI ObCreateObject
 (
 	POBJECT_TYPE ObjectType,
 	POBJECT_ATTRIBUTES ObjectAttributes,
@@ -156,9 +159,9 @@ EXPORTNUM(239) DLLEXPORT NTSTATUS XBOXAPI ObCreateObject
 	PVOID *Object
 );
 
-EXPORTNUM(240) DLLEXPORT extern OBJECT_TYPE ObDirectoryObjectType;
+extern OBJECT_TYPE ObDirectoryObjectType;
 
-EXPORTNUM(241) DLLEXPORT NTSTATUS XBOXAPI ObInsertObject
+NTSTATUS XBOXAPI ObInsertObject
 (
 	PVOID Object,
 	POBJECT_ATTRIBUTES ObjectAttributes,
@@ -166,12 +169,12 @@ EXPORTNUM(241) DLLEXPORT NTSTATUS XBOXAPI ObInsertObject
 	PHANDLE ReturnedHandle
 );
 
-EXPORTNUM(242) DLLEXPORT VOID XBOXAPI ObMakeTemporaryObject
+VOID XBOXAPI ObMakeTemporaryObject
 (
 	PVOID Object
 );
 
-EXPORTNUM(243) DLLEXPORT NTSTATUS XBOXAPI ObOpenObjectByName
+NTSTATUS XBOXAPI ObOpenObjectByName
 (
 	POBJECT_ATTRIBUTES ObjectAttributes,
 	POBJECT_TYPE ObjectType,
@@ -179,23 +182,23 @@ EXPORTNUM(243) DLLEXPORT NTSTATUS XBOXAPI ObOpenObjectByName
 	PHANDLE Handle
 );
 
-EXPORTNUM(244) DLLEXPORT NTSTATUS XBOXAPI ObOpenObjectByPointer
+NTSTATUS XBOXAPI ObOpenObjectByPointer
 (
 	PVOID Object,
 	POBJECT_TYPE ObjectType,
 	PHANDLE ReturnedHandle
 );
 
-EXPORTNUM(245) DLLEXPORT extern OBJECT_HANDLE_TABLE ObpObjectHandleTable;
+extern OBJECT_HANDLE_TABLE ObpObjectHandleTable;
 
-EXPORTNUM(246) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByHandle
+NTSTATUS XBOXAPI ObReferenceObjectByHandle
 (
 	HANDLE Handle,
 	POBJECT_TYPE ObjectType,
 	PVOID *ReturnedObject
 );
 
-EXPORTNUM(247) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByName
+NTSTATUS XBOXAPI ObReferenceObjectByName
 (
 	POBJECT_STRING ObjectName,
 	ULONG Attributes,
@@ -204,20 +207,20 @@ EXPORTNUM(247) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByName
 	PVOID *Object
 );
 
-EXPORTNUM(248) DLLEXPORT NTSTATUS XBOXAPI ObReferenceObjectByPointer
+NTSTATUS XBOXAPI ObReferenceObjectByPointer
 (
 	PVOID Object,
 	POBJECT_TYPE ObjectType
 );
 
-EXPORTNUM(249) DLLEXPORT extern OBJECT_TYPE ObSymbolicLinkObjectType;
+extern OBJECT_TYPE ObSymbolicLinkObjectType;
 
-EXPORTNUM(250) DLLEXPORT VOID FASTCALL ObfDereferenceObject
+VOID FASTCALL ObfDereferenceObject
 (
 	PVOID Object
 );
 
-EXPORTNUM(251) DLLEXPORT VOID FASTCALL ObfReferenceObject
+VOID FASTCALL ObfReferenceObject
 (
 	PVOID Object
 );

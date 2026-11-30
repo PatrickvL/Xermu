@@ -21,11 +21,11 @@
 // Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b) src/phy/phy.cpp;
 // see oxkrnl/NOTICE.  Stubs: no NVNet MII driver yet.
 
-#include "nbox.hpp"
+#include "ke.h"
 
 extern "C" {
 
-EXPORTNUM(252) ULONG XBOXAPI PhyGetLinkState
+ULONG XBOXAPI PhyGetLinkState
 (
 	BOOLEAN Param
 )
@@ -35,7 +35,7 @@ EXPORTNUM(252) ULONG XBOXAPI PhyGetLinkState
 }
 XK_EXPORT(PhyGetLinkState);
 
-EXPORTNUM(253) NTSTATUS XBOXAPI PhyInitialize
+NTSTATUS XBOXAPI PhyInitialize
 (
 	BOOLEAN Param1,
 	PVOID Param2

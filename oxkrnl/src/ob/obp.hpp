@@ -75,7 +75,8 @@ inline INITIALIZE_GLOBAL_OBJECT_STRING(ObpDosDevicesString, "\\??", inline);
 inline INITIALIZE_GLOBAL_OBJECT_STRING(ObpWin32NamedObjectsString, "\\Win32NamedObjects", inline);
 inline INITIALIZE_GLOBAL_OBJECT_STRING(ObpIoDevicesString, "\\Device", inline);
 inline PVOID ObpDosDevicesDriveLetterArray['Z' - 'A' + 1] = { 0 };
-inline INITIALIZE_GLOBAL_KEVENT(ObpDefaultObject, SynchronizationEvent, TRUE);
+inline KEVENT ObpDefaultObject = {{SynchronizationEvent, FALSE, sizeof(KEVENT) / sizeof(LONG), FALSE, TRUE,
+	{&ObpDefaultObject.Header.WaitListHead, &ObpDefaultObject.Header.WaitListHead}}};
 
 BOOLEAN ObpAllocateNewHandleTable();
 HANDLE ObpCreateHandleForObject(PVOID Object);

@@ -7,10 +7,11 @@
 // Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b) src/xc/rc4.cpp;
 // see oxkrnl/NOTICE.  XcHMAC stays oxkrnl's own (xc.cpp).
 
-#include "nbox.hpp"
+#include "ke.h"
+#include <string.h>
 
 
-EXPORTNUM(338) extern "C" VOID XBOXAPI XcRC4Key
+extern "C" VOID XBOXAPI XcRC4Key
 (
 	PUCHAR KeyState,
 	ULONG KeyLength,
@@ -38,7 +39,7 @@ EXPORTNUM(338) extern "C" VOID XBOXAPI XcRC4Key
 }
 XK_EXPORT(XcRC4Key);
 
-EXPORTNUM(339) extern "C" VOID XBOXAPI XcRC4Crypt
+extern "C" VOID XBOXAPI XcRC4Crypt
 (
 	PUCHAR KeyState,
 	ULONG DataLength,
@@ -64,7 +65,7 @@ EXPORTNUM(339) extern "C" VOID XBOXAPI XcRC4Crypt
 }
 XK_EXPORT(XcRC4Crypt);
 
-EXPORTNUM(344) extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature
+extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature
 (
 	PUCHAR Signature,
 	PUCHAR PublicKey,
@@ -76,7 +77,7 @@ EXPORTNUM(344) extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature
 }
 XK_EXPORT(XcVerifyPKCS1Signature);
 
-EXPORTNUM(345) extern "C" ULONG XBOXAPI XcModExp
+extern "C" ULONG XBOXAPI XcModExp
 (
 	PULONG Result,
 	PULONG Base,
@@ -93,7 +94,7 @@ XK_EXPORT(XcModExp);
 
 // Odd parity in every key byte (FIPS 46-3: bit 0 of each byte is its parity
 // bit).
-EXPORTNUM(346) extern "C" VOID XBOXAPI XcDESKeyParity
+extern "C" VOID XBOXAPI XcDESKeyParity
 (
 	PUCHAR pbKey,
 	ULONG dwKeyLength
@@ -110,7 +111,7 @@ EXPORTNUM(346) extern "C" VOID XBOXAPI XcDESKeyParity
 }
 XK_EXPORT(XcDESKeyParity);
 
-EXPORTNUM(347) extern "C" VOID XBOXAPI XcKeyTable
+extern "C" VOID XBOXAPI XcKeyTable
 (
 	ULONG dwCipher,
 	PUCHAR pKeyTable,
@@ -121,7 +122,7 @@ EXPORTNUM(347) extern "C" VOID XBOXAPI XcKeyTable
 }
 XK_EXPORT(XcKeyTable);
 
-EXPORTNUM(349) extern "C" VOID XBOXAPI XcBlockCryptCBC
+extern "C" VOID XBOXAPI XcBlockCryptCBC
 (
 	ULONG dwCipher,
 	ULONG dwInputLength,

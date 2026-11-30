@@ -24,20 +24,7 @@
 // (which takes it from Cxbx-Reloaded): the open kernel's types and calls,
 // otherwise unchanged.
 
-#include "ke.h"
-
-struct ERWLOCK {
-	LONG LockCount;
-	ULONG WritersWaitingCount;
-	ULONG ReadersWaitingCount;
-	ULONG ReadersEntryCount;
-	KEVENT WriterEvent;
-	KSEMAPHORE ReaderSemaphore;
-};
-using PERWLOCK = ERWLOCK *;
-
-extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE *, LONG, LONG);
-extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE *, KPRIORITY, LONG, BOOLEAN);
+#include "ex.h"
 
 static inline void disable() { xk_cli(); }
 static inline void enable() { xk_sti(); }

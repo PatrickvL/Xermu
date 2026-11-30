@@ -27,7 +27,7 @@
 // DWORD/BOOL locals use this kernel's types; the 64-bit divisions compile to
 // the _alldiv family in divide.S.
 
-#include "nbox.hpp"
+#include "rtl.h"
 
 #define LOWER_32(A) ((A) & 0xFFFFFFFF)
 #define UPPER_32(A) ((A) >> 32)
@@ -47,7 +47,7 @@
 extern "C" {
 
 // Source: Cxbx-Reloaded
-EXPORTNUM(283) LARGE_INTEGER XBOXAPI RtlExtendedMagicDivide
+LARGE_INTEGER XBOXAPI RtlExtendedMagicDivide
 (
 	LARGE_INTEGER Dividend,
 	LARGE_INTEGER MagicDivisor,
@@ -93,6 +93,7 @@ EXPORTNUM(283) LARGE_INTEGER XBOXAPI RtlExtendedMagicDivide
 
 	return Result;
 }
+XK_EXPORT(RtlExtendedMagicDivide);
 
 static const int RtlpMonthLengths[2][MONSPERYEAR] =
 {
@@ -106,7 +107,7 @@ static inline BOOL RtlpIsLeapYear(int Year)
 }
 
 // Source: Cxbx-Reloaded
-EXPORTNUM(304) BOOLEAN XBOXAPI RtlTimeFieldsToTime
+BOOLEAN XBOXAPI RtlTimeFieldsToTime
 (
 	PTIME_FIELDS TimeFields,
 	PLARGE_INTEGER Time
@@ -168,6 +169,7 @@ EXPORTNUM(304) BOOLEAN XBOXAPI RtlTimeFieldsToTime
 
 	return TRUE;
 }
+XK_EXPORT(RtlTimeFieldsToTime);
 
 static constexpr LARGE_INTEGER Magic10000 = { .QuadPart = (LONGLONG)0xd1b71758e219652cULL };
 #define SHIFT10000 13
@@ -175,7 +177,7 @@ static constexpr LARGE_INTEGER Magic86400000 = { .QuadPart = (LONGLONG)0xc6d750e
 #define SHIFT86400000 26
 
 // Source: Cxbx-Reloaded
-EXPORTNUM(305) VOID XBOXAPI RtlTimeToTimeFields
+VOID XBOXAPI RtlTimeToTimeFields
 (
 	PLARGE_INTEGER Time,
 	PTIME_FIELDS TimeFields
@@ -225,5 +227,6 @@ EXPORTNUM(305) VOID XBOXAPI RtlTimeToTimeFields
 	* 31-30-31-30-31-31 month lengths exactly for small n's */
 	TimeFields->Day = (USHORT)(Yearday - (1959 * Months) / 64);
 }
+XK_EXPORT(RtlTimeToTimeFields);
 
 }  // extern "C"
