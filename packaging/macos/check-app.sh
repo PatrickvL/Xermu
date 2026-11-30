@@ -40,7 +40,30 @@ lipo -archs "$mvk" | grep -qw x86_64 || fail "MoltenVK has no x86_64 slice: $(li
 codesign --verify --strict --deep --verbose=2 "$app"
 
 "$exe" --version
-info=$("$exe" --vulkan-info) || { echo "$info"; fail "--vulkan-info failed"; }
+
+# On failure: the exit status (128+n: signal n), MoltenVK's debug log, the
+# crash report, and the same on a copy without the hardened runtime (does
+# signing or an entitlement matter?).
+diagnose() {
+    echo "--- exit status $1"
+    echo "--- MoltenVK debug log"
+    MVK_CONFIG_LOG_LEVEL=4 MVK_CONFIG_DEBUG=1 "$exe" --vulkan-info || echo "(exit $?)"
+    for r in $(ls -t "$HOME"/Library/Logs/DiagnosticReports/Xermu* 2>/dev/null | head -n 1); do
+        echo "--- crash report $r"
+        head -c 20000 "$r"
+    done
+    copy=$(mktemp -d)/Xermu.app
+    cp -R "$app" "$copy"
+    codesign --force --sign - "$copy/Contents/Frameworks/libMoltenVK.dylib"
+    codesign --force --sign - "$copy"
+    echo "--- without the hardened runtime"
+    "$copy/Contents/MacOS/Xermu" --vulkan-info || echo "(exit $?)"
+}
+set +e
+info=$("$exe" --vulkan-info)
+status=$?
+set -e
+[ "$status" -eq 0 ] || { echo "$info"; diagnose "$status"; fail "--vulkan-info failed"; }
 echo "$info"
 echo "$info" | grep -q 'Vulkan library: @executable_path/../Frameworks/libMoltenVK.dylib' ||
     fail "--vulkan-info did not use the bundled MoltenVK"
