@@ -1187,7 +1187,7 @@ touched.  The frontend shows a toast the first time a title is refused.
 trade-off: Insignia (as Xbox Live did) may refuse sign-in to a title that
 needs a minimum update; those titles need **allow** to go online.  "Ask"
 is not offered: the start-up check runs inside the guest's file I/O,
-where the emulator cannot stop to ask.  Of the test corpus only Ultra
+where the emulator cannot stop to ask.  Of the titles tested, only Ultra
 Bust-A-Move links XONLINE (title 4D4A000C, version 1); AMF Extreme
 Bowling, Galleon and Namco Museum 50th Anniversary have XAPI's start-up
 check but no online library.
@@ -1230,9 +1230,8 @@ faster than real time is the same problem.  Rules while the network is on
 - A modified XBE on disk is warned about, not blocked: `xbe_integrity.hpp`
   checks each section against the SHA-1 digest in its header (over the
   32-bit raw size and the data).  The frontend logs and toasts it when such
-  a title starts with the network on, and the Network tab says so.  All
-  titles of the test corpus pass except Gauntlet Dark Legacy, whose `.text`
-  does not match (a patched dump).  A patcher that rewrites the digests too
+  a title starts with the network on, and the Network tab says so.  Retail
+  dumps pass, except a patched one whose `.text` does not match its digest.  A patcher that rewrites the digests too
   breaks the header's RSA signature instead, which Xermu cannot check.
 
 **Network settings (frontend)**

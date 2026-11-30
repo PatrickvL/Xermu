@@ -99,7 +99,7 @@ bool settings_save(const std::string& path, const Settings& s);
 void settings_add_recent(Settings& s, const std::string& path);
 
 // First run: library folders worth suggesting under `home`, those that
-// exist (e.g. ~/Downloads/Xbox/GamesExtracted).
+// exist (e.g. ~/Xbox/Games).
 std::vector<std::string> suggested_library_dirs(const std::string& home);
 
 } // namespace frontend

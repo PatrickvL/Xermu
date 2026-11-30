@@ -1501,7 +1501,7 @@ extern "C" VOID XBOXAPI MmFreeContiguousMemory(ULONG);
 extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG);
 extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG, ULONG, ULONG);
 
-// ---- Exports the corpus imports that were stubs ---------------------------------------
+// ---- Exports titles import that were stubs ---------------------------------------
 
 extern "C" NTSTATUS XBOXAPI NtDuplicateObject(void*, void**, ULONG);
 extern "C" NTSTATUS XBOXAPI RtlAnsiStringToUnicodeString(UNICODE_STRING*, ANSI_STRING*, BOOLEAN);
@@ -1513,7 +1513,7 @@ extern "C" VOID FASTCALL ObfDereferenceObject(void*);
 extern "C" NTSTATUS XBOXAPI IoSynchronousFsdRequest(ULONG, void*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI IoSynchronousDeviceIoControlRequest(ULONG, void*, void*, ULONG, void*, ULONG, ULONG*, BOOLEAN);
 
-__attribute__((noinline)) void test_corpus_exports() {
+__attribute__((noinline)) void test_title_exports() {
     // NtDuplicateObject: a second handle to the same event; with
     // DUPLICATE_CLOSE_SOURCE the source goes; the current thread's pseudo
     // handle gives a real one.
@@ -1672,7 +1672,7 @@ void XBOXAPI selftest_main(void*) {
     test_tv_encoder_options();
     test_gpu_instance_memory();
     test_xermu_branch_exports();
-    test_corpus_exports();
+    test_title_exports();
     test_page_protection();
     test_contiguous_protect();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);

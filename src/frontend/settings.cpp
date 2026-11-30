@@ -271,8 +271,6 @@ void settings_add_recent(Settings& s, const std::string& path) {
 std::vector<std::string> suggested_library_dirs(const std::string& home) {
     namespace fs = std::filesystem;
     static const char* const kCandidates[] = {
-        "Downloads/Xbox/GamesExtracted",
-        "Downloads/Xbox/XDK_Samples/Compiled",
         "Xbox/Games",
         "Games/Xbox",
     };

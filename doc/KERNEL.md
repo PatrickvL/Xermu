@@ -612,12 +612,12 @@ flicker and luma filters.
 
 ## Games under the kernel
 
-The thirteen corpus titles boot from discs built of their extracted
+Retail titles and XDK samples boot from discs built of their extracted
 directories (`tools/mkxiso.py out.iso default.xbe=<xbe> <dir>=<path> ...`)
 with `test_xkernel_boot --dvd out.iso --expect-frames N --steps N`, traced
 with `XERMU_XKERNEL_TRACE=1` and compared with an HLE run of the same XBE
 (`test_runner`, `XERMU_HLE_TRACE`).  283 of the 378 exports are implemented,
-every one the corpus and the XDK samples import.  IdexChannelObject is the
+every one the tested titles and the XDK samples import.  IdexChannelObject is the
 IDE channel object (`io/idex.cpp`, Cxbx-Reloaded's IDE_CHANNEL_OBJECT
 layout): every ATA and ATAPI command starts through its
 StartPacketRoutine and ends through its StartNextPacketRoutine, one at a

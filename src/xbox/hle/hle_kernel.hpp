@@ -4262,7 +4262,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         case ORD_AvSendTVEncoderOption: {
         // void AvSendTVEncoderOption(PVOID RegisterBase, ULONG Option, ULONG Param, PULONG Result)
         // AV_QUERY_AV_CAPABILITIES (6): the AV pack and the factory video
-        // standard.  D3D's device creation fails without it (Gunvalkrye then
+        // standard.  D3D's device creation fails without it (Gunvalkyrie then
         // used a NULL device).  Report a standard AV pack, NTSC-M, 60 Hz, as
         // the factory AV region (0x00400100) says.
         uint32_t option = stack_arg(exec, 1), result = stack_arg(exec, 3);

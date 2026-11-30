@@ -240,9 +240,9 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(v.library_dirs == s.library_dirs && v.recent == s.recent && v.hotkeys.library == "F3");
 
     // First-run suggestions: only folders that exist.
-    std::filesystem::create_directories(dir / "home" / "Downloads" / "Xbox" / "GamesExtracted");
+    std::filesystem::create_directories(dir / "home" / "Xbox" / "Games");
     auto sug = suggested_library_dirs(path_to_utf8(dir / "home"));
-    CHECK(sug.size() == 1 && sug[0].find("GamesExtracted") != std::string::npos);
+    CHECK(sug.size() == 1 && sug[0].find("Games") != std::string::npos);
     CHECK(suggested_library_dirs("").empty());
 
     // UI scale: 0 = auto, otherwise percent clamped to 100..300.

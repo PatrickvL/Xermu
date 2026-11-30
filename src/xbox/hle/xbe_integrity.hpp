@@ -10,8 +10,8 @@
 // signature instead, which is not checked here (no public key ships with
 // Xermu), so this finds most patched images, not all.
 //
-// All 13 retail titles of the test corpus pass except Gauntlet Dark Legacy,
-// whose .text does not match its digest.
+// Retail dumps pass, except a patched one whose .text does not match its
+// digest.
 // ---------------------------------------------------------------------------
 #include "xbox/sha1.hpp"
 
