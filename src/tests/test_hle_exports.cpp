@@ -364,9 +364,14 @@ static void test_crypto() {
     const uint32_t a = SCRATCH, b = SCRATCH + 0x10, c = SCRATCH + 0x20, d = SCRATCH + 0x30;
     k.wr32(b, 4); k.wr32(c, 13); k.wr32(d, 497);
     CHECK(k.call(345, {a, b, c, d, 1}) == 1 && k.pops == 5 && k.rd32(a) == 445);
-    // two limbs: (2^40 + 3)^65537 mod (2^61 - 1), checked against square-and-multiply in 128 bits
+    // two limbs: (2^40 + 3)^65537 mod (2^61 - 1), checked against square-and-multiply
     const uint64_t m = (1ull << 61) - 1, base = (1ull << 40) + 3;
-    auto mulmod = [&](uint64_t x, uint64_t y) { return (uint64_t)((unsigned __int128)x * y % m); };
+    // x*y mod m by shift-and-add (no __int128 on MSVC); x, y < m < 2^62, so sums don't overflow.
+    auto mulmod = [&](uint64_t x, uint64_t y) {
+        uint64_t r = 0;
+        for (; y; y >>= 1, x = (x << 1) % m) if (y & 1) r = (r + x) % m;
+        return r;
+    };
     uint64_t want = 1, bb = base;
     for (uint32_t e = 65537; e; e >>= 1) { if (e & 1) want = mulmod(want, bb); bb = mulmod(bb, bb); }
     k.wr32(b, (uint32_t)base); k.wr32(b + 4, (uint32_t)(base >> 32));
