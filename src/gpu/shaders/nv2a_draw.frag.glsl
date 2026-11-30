@@ -987,8 +987,9 @@ void main() {
     for (uint i = 0u; i < 16u; i++) regs[i] = vec4(0.0);
     // SET_FOG_COLOR is ABGR.
     // Fog: the factor of the interpolated distance (see fog_output() in the
-    // vertex shader), clamped to [0, 1] by q8().
-    float fog = mix(fog_curve(v_fog.x), v_fog.z, v_fog.y);
+    // vertex shader), clamped to [0, 1] (before the mix: an infinite
+    // factor, as EXP gives for a large t, would make it NaN).
+    float fog = mix(clamp(fog_curve(v_fog.x), 0.0, 1.0), v_fog.z, v_fog.y);
     regs[3] = q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, fog));
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).

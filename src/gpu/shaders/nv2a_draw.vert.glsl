@@ -427,25 +427,33 @@ const uint NV097_SET_FOG_ENABLE   = 0x02A4;
 const uint NV097_SET_FOG_PARAMS   = 0x09C0;
 const uint NV097_SET_FOG_PLANE    = 0x09D0;
 
+// Inf / NaN tests on the bits: they hold whatever float optimisations the
+// driver applies (a compiler may assume there are no NaNs in isnan()).
+bool bits_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }
+bool bits_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
+
 float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) {
     // The eye space position after its w divide: the distance does not
-    // change with the eye w (fog_eye_space_w_tests).
+    // change with the eye w (fog_eye_space_w_tests).  The divide is a
+    // multiply by 1 / w where 0 times anything is 0 (eye (0, 0, 0, 0) gives
+    // distance 0); RADIAL is r² · rsq(r²), 0 for an infinite r² (eye w 0)
+    // (MVZeroW pages; ABS_PLANAR with eye w -1e-6 is still unexplained).
     vec4 ep = eye_position(position);
-    vec3 e = ep.xyz / ep.w;
+    float rw = 1.0 / ep.w;
+    vec3 e = mix(ep.xyz * rw, vec3(0.0), equal(ep.xyz, vec3(0.0)));
     vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
     switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
     case 0u: return clamp(specular.a, 0.0, 1.0);
-    case 1u: return length(e);
+    case 1u: {
+        float r2 = dot(e, e);
+        return r2 == 0.0 || bits_isinf(r2) ? 0.0 : sqrt(r2);
+    }
     case 2u: return dot(plane.xyz, e) + plane.w;
     case 3u: return abs(dot(plane.xyz, e) + plane.w);
     default: return fog_coord.x;
     }
 }
 
-// Inf / NaN tests on the bits: they hold whatever float optimisations the
-// driver applies (a compiler may assume there are no NaNs in isnan()).
-bool bits_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }
-bool bits_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
 
 // The fog output: x = t, the fog distance · scale (an NV2A multiply: 0 if
 // either is 0), interpolated for fog_curve() per pixel; y = the weight of
@@ -457,7 +465,13 @@ vec4 fog_output(float d) {
     uint mode = vs_read(NV097_SET_FOG_MODE);
     float special = mode == 0x0801u || mode == 0x0802u || mode == 0x0803u ? 0.0 : 1.0;
     float scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
-    float t = d == 0.0 || scale == 0.0 ? 0.0 : d * scale;
+    // A NaN distance stays NaN, also times 0; an infinite one times 0 is 0
+    // for the exponential modes but NaN for LINEAR / LINEAR_ABS
+    // (Fog_exceptional_value INF- / NaN- pages, multiplier 0).
+    bool linear = mode == 0x2601u || mode == 0x0804u;
+    float t = bits_isnan(d) ? d
+            : d == 0.0 || scale == 0.0 ? (bits_isinf(d) && linear ? uintBitsToFloat(0x7FC00000u) : 0.0)
+            : d * scale;
     if (bits_isinf(t) || bits_isnan(t) || bits_isnan(fog_curve(t))) return vec4(0.0, 1.0, special, 0.0);
     // (Clamped well inside the float range, where every curve has
     // saturated, so that interpolation cannot overflow.)
@@ -801,7 +815,10 @@ void main() {
         if (two_side && g_fill_back) { v_color0 = v_bcolor0; v_color1 = v_bcolor1; }
         v_bcolor0 = v_color0; v_bcolor1 = v_color1;
     }
-    v_fog    = fog_output(o_regs[5].x);
+    // Vertex programs: oFog.x, except that the RADIAL fog generator gives
+    // a huge distance (FogGen_VS-*-radial: fully fogged in every mode).
+    bool radial_program = program && vs_read(NV097_SET_FOG_GEN_MODE) == 1u;
+    v_fog    = fog_output(radial_program ? uintBitsToFloat(0x7F7FFFFFu) : o_regs[5].x);
     v_tex0   = o_regs[9];
     v_tex1   = o_regs[10];
     v_tex2   = o_regs[11];
