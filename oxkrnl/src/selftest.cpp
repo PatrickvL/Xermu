@@ -1016,6 +1016,147 @@ __attribute__((noinline)) void test_cdrom() {
 }
 }  // namespace
 
+// ---- XDVDFS on the DVD ------------------------------------------------------------
+// The same disc through the I/O manager: \Device\CdRom0 mounts XDVDFS.
+
+extern "C" NTSTATUS XBOXAPI NtDeviceIoControlFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, ULONG, void*, ULONG,
+                                                  void*, ULONG);
+
+namespace {
+// Open a path on the disc ("\Device\CdRom0\" + name) for reading.
+NTSTATUS st_cd_open(HANDLE* h, const char* name, ULONG options = 0, ACCESS_MASK access = ST_GENERIC_READ) {
+    char buf[96];
+    const char* prefix = "\\Device\\CdRom0\\";
+    USHORT n = 0;
+    for (const char* p = prefix; *p; ++p) buf[n++] = *p;
+    for (const char* p = name; *p && n < sizeof buf - 1; ++p) buf[n++] = *p;
+    buf[n] = 0;
+    ANSI_STRING str = {n, (USHORT)(n + 1), buf};
+    OBJECT_ATTRIBUTES attr;
+    InitializeObjectAttributes(&attr, &str, OBJ_CASE_INSENSITIVE, nullptr);
+    SELFTEST_IOSB iosb = {};
+    *h = nullptr;
+    return NtOpenFile(h, access | ST_SYNCHRONIZE, &attr, &iosb, ST_FILE_SHARE_READ,
+                      options | ST_FILE_SYNCHRONOUS_IO_NONALERT);
+}
+
+ULONG st_read(HANDLE h, void* buf, ULONG n, LONGLONG offset, NTSTATUS* status = nullptr) {
+    LARGE_INTEGER off; off.QuadPart = offset;
+    SELFTEST_IOSB r = {};
+    NTSTATUS s = NtReadFile(h, nullptr, nullptr, nullptr, &r, buf, n, &off);
+    if (status) *status = s;
+    return NT_SUCCESS(s) ? r.Information : 0;
+}
+
+bool st_bytes_are(const char* got, const char* expect, ULONG n) {
+    for (ULONG i = 0; i < n; ++i) if (got[i] != expect[i]) return false;
+    return true;
+}
+}  // namespace
+
+__attribute__((noinline)) void test_xdvdfs() {
+    // A file in the root, by name in any case.
+    HANDLE h = nullptr;
+    char data[64] = {};
+    NTSTATUS s = st_cd_open(&h, "TEST.txt", ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && h && st_read(h, data, sizeof data, 0) == 15 && st_bytes_are(data, "Hello, XDVDFS!\n", 15);
+    if (h) NtClose(h);
+    check("XDVDFS: open and read a file", ok);
+
+    // A file in a subdirectory, and the left side of the tree.
+    s = st_cd_open(&h, "media\\readme.txt");
+    ok = NT_SUCCESS(s) && h && st_read(h, data, sizeof data, 0) == 7 && st_bytes_are(data, "Readme\n", 7);
+    if (h) NtClose(h);
+    s = st_cd_open(&h, "big.bin");
+    // Unaligned reads across sector boundaries, and the end of the file.
+    if (NT_SUCCESS(s) && h) {
+        UCHAR big[160];
+        ULONG n = st_read(h, big, 100, 2040);
+        bool match = n == 100;
+        for (ULONG i = 0; match && i < n; ++i) match = big[i] == (UCHAR)(((2040 + i) * 7 + 3) & 0xFF);
+        NTSTATUS e;
+        n = st_read(h, big, 160, 4900);
+        match = match && n == 100 && big[99] == (UCHAR)((4999 * 7 + 3) & 0xFF);
+        st_read(h, big, 16, 5000, &e);
+        ok = ok && match && e == STATUS_END_OF_FILE;
+    } else {
+        ok = false;
+    }
+    if (h) NtClose(h);
+    check("XDVDFS: subdirectories, unaligned reads, end of file", ok);
+
+    // Refusals: a missing name, a missing directory, write access, a file as a directory.
+    s = st_cd_open(&h, "nothere.txt");
+    ok = s == STATUS_OBJECT_NAME_NOT_FOUND;
+    s = st_cd_open(&h, "nodir\\x.txt");
+    ok = ok && s == STATUS_OBJECT_PATH_NOT_FOUND;
+    s = st_cd_open(&h, "test.txt", 0, ST_GENERIC_WRITE);
+    ok = ok && s == STATUS_ACCESS_DENIED;
+    s = st_cd_open(&h, "test.txt", ST_FILE_DIRECTORY_FILE);
+    ok = ok && s == STATUS_NOT_A_DIRECTORY;
+    check("XDVDFS: missing names and write access are refused", ok);
+
+    // Size and attributes.
+    s = st_cd_open(&h, "big.bin");
+    StNetOpen ni = {};
+    SELFTEST_IOSB q = {};
+    ok = NT_SUCCESS(s) && NT_SUCCESS(NtQueryInformationFile(h, &q, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
+         ni.EndOfFile.QuadPart == 5000 && (ni.Attributes & 0x01) && ni.LastWrite.QuadPart == 0x01C0FFEE2A3B4C5DLL;
+    check("XDVDFS: query file information", ok);
+
+    // Drive geometry through the file system, from the CD-ROM driver.
+    struct { LARGE_INTEGER Cylinders; ULONG MediaType, TracksPerCylinder, SectorsPerTrack, BytesPerSector; } geo = {};
+    ok = h && NT_SUCCESS(NtDeviceIoControlFile(h, nullptr, nullptr, nullptr, &q, 0x2404C /*IOCTL_CDROM_GET_DRIVE_GEOMETRY*/,
+                                               nullptr, 0, &geo, sizeof geo)) &&
+         geo.Cylinders.QuadPart == 48 && geo.BytesPerSector == 2048;
+    // The DVD authentication page with SCSI pass-through (MODE SENSE(10), page 0x3E).
+    UCHAR page[28] = {};
+    struct {
+        USHORT Length; UCHAR ScsiStatus, PathId, TargetId, Lun, CdbLength, SenseInfoLength, DataIn;
+        ULONG DataTransferLength, TimeOutValue; void* DataBuffer; ULONG SenseInfoOffset; UCHAR Cdb[16];
+    } spt = {};
+    spt.Length = sizeof spt;
+    spt.CdbLength = 10;
+    spt.DataIn = 1;
+    spt.DataTransferLength = sizeof page;
+    spt.DataBuffer = page;
+    spt.Cdb[0] = 0x5A; spt.Cdb[2] = 0x3E; spt.Cdb[8] = sizeof page;
+    ok = ok && NT_SUCCESS(NtDeviceIoControlFile(h, nullptr, nullptr, nullptr, &q, 0x4D014 /*IOCTL_SCSI_PASS_THROUGH_DIRECT*/,
+                                                &spt, sizeof spt, nullptr, 0)) &&
+         spt.ScsiStatus == 0 && page[8] == 0x3E && page[8 + 3] == 1 && page[8 + 4] == 1;
+    if (h) NtClose(h);
+    check("XDVDFS: drive geometry and SCSI pass-through through a file handle", ok);
+
+    // Enumerate the root directory, all of it and with a mask.
+    s = st_cd_open(&h, "", ST_FILE_DIRECTORY_FILE);
+    ok = NT_SUCCESS(s) && h;
+    int count = 0;
+    bool saw_media = false;
+    while (ok) {
+        StDirInfo di = {};
+        SELFTEST_IOSB d = {};
+        s = NtQueryDirectoryFile(h, nullptr, nullptr, nullptr, &d, &di, sizeof di, ST_FileDirectoryInformation, nullptr,
+                                 FALSE);
+        if (s == STATUS_NO_MORE_FILES) break;
+        if (!NT_SUCCESS(s)) { ok = false; break; }
+        ++count;
+        if (st_name_is(di.FileName, di.FileNameLength, "media")) saw_media = (di.Attributes & ST_FILE_ATTRIBUTE_DIRECTORY) != 0;
+    }
+    if (h) NtClose(h);
+    ok = ok && count == 3 && saw_media;
+    s = st_cd_open(&h, "", ST_FILE_DIRECTORY_FILE);
+    char mask_buf[] = "*.TXT";
+    ANSI_STRING mask = {5, 6, mask_buf};
+    StDirInfo di = {};
+    SELFTEST_IOSB d = {};
+    s = NtQueryDirectoryFile(h, nullptr, nullptr, nullptr, &d, &di, sizeof di, ST_FileDirectoryInformation, &mask, FALSE);
+    ok = ok && NT_SUCCESS(s) && st_name_is(di.FileName, di.FileNameLength, "test.txt") && di.EndOfFile.QuadPart == 15;
+    s = NtQueryDirectoryFile(h, nullptr, nullptr, nullptr, &d, &di, sizeof di, ST_FileDirectoryInformation, nullptr, FALSE);
+    ok = ok && s == STATUS_NO_MORE_FILES;
+    if (h) NtClose(h);
+    check("XDVDFS: enumerate a directory with wildcards", ok);
+}
+
 namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
@@ -1041,6 +1182,7 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_delete();
     test_fatx_rename();
     test_cdrom();
+    test_xdvdfs();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

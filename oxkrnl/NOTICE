@@ -70,9 +70,11 @@ src/io/file.cpp    <- nboxkrnl src/nt/file.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     IO_OPEN_TARGET_DIRECTORY, which nboxkrnl does not have.
 
 src/io/nt_file.cpp is oxkrnl's own (GPL-2.0-or-later): the Nt file services
-nboxkrnl lacks (NtDeleteFile, NtQueryDirectoryFile, NtSetInformationFile),
-written to NT semantics with Cxbx-Reloaded and ReactOS as references, building
-their IRPs like file.cpp.
+nboxkrnl lacks (NtDeleteFile, NtQueryDirectoryFile, NtSetInformationFile,
+NtFsControlFile), written to NT semantics with Cxbx-Reloaded and ReactOS as
+references, building their IRPs like file.cpp.  NtDeviceIoControlFile there is
+the same two-line wrapper over IopControlFile as nboxkrnl's src/nt/control.cpp
+@ 9c81dbfa358db6872d26652d9c6dc5988de87f58 (GPL-2.0-or-later, ergo720).
 
 src/rtl_time.cpp   <- nboxkrnl src/rtl/rtl.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
                       GPL-2.0-or-later (ergo720, Fisherman166, PatrickvL; from Cxbx-Reloaded)
@@ -111,6 +113,19 @@ src/io/cdrom.hpp, src/io/cdrom.cpp
     IOCTLs (drive geometry from READ CAPACITY, check verify with TEST UNIT
     READY, SCSI pass-through, eject/load) and a sector helper for XDVDFS.
     The fixed DVD-9 sector count is gone.
+
+src/io/xdvdfs.hpp, src/io/xdvdfs.cpp
+                   <- nboxkrnl src/io/cdrom/xdvdfs.hpp, src/io/cdrom/xdvdfs.cpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58,
+                      GPL-2.0-or-later (ergo720)
+    Changes: nboxkrnl hands opens and reads to its host, which parses the
+    disc.  Kept: the driver object, the volume lock and completion, the
+    read-only and volume-file checks of IRP_MJ_CREATE, the read checks, the
+    volume teardown and the query-information classes.  Written here: the
+    mount from the volume descriptor (sector 32), the directory-tree lookup
+    and the reads over the CD-ROM driver's sectors, directory enumeration,
+    query volume information, and device controls passed down to the
+    CD-ROM device (the authentication page now comes from the drive).  The
+    on-disc format follows the public xboxdevwiki description.
 
 src/io/atapi.hpp, src/io/atapi.cpp are oxkrnl's own (GPL-2.0-or-later): the
 ATAPI PACKET driver for the DVD drive on the secondary IDE channel (PIO,

@@ -3,7 +3,8 @@
 // oxkrnl - the open Xbox kernel.
 //
 // The Nt file services nboxkrnl does not have: NtDeleteFile,
-// NtQueryDirectoryFile and NtSetInformationFile.  They
+// NtQueryDirectoryFile, NtSetInformationFile and NtFsControlFile (with
+// NtDeviceIoControlFile, the same wrapper nboxkrnl has).  They
 // follow NT semantics (Cxbx-Reloaded's EmuKrnlNt.cpp and ReactOS as
 // references) and build their IRPs the way the ported file.cpp does
 // (NtReadFile/NtQueryInformationFile): synchronous file objects only, the
@@ -271,5 +272,46 @@ NTSTATUS XBOXAPI NtSetInformationFile
 	return Status;
 }
 XK_EXPORT(NtSetInformationFile);
+
+// NtDeviceIoControlFile and NtFsControlFile: the IRP_MJ_DEVICE_CONTROL /
+// IRP_MJ_FILE_SYSTEM_CONTROL requests, built by IopControlFile (iop.cpp), as
+// nboxkrnl's nt/control.cpp does for the first.
+NTSTATUS XBOXAPI NtDeviceIoControlFile
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	ULONG IoControlCode,
+	PVOID InputBuffer,
+	ULONG InputBufferLength,
+	PVOID OutputBuffer,
+	ULONG OutputBufferLength
+)
+{
+	return IopControlFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, IoControlCode, InputBuffer, InputBufferLength, OutputBuffer,
+		OutputBufferLength, IRP_MJ_DEVICE_CONTROL);
+}
+XK_EXPORT(NtDeviceIoControlFile);
+
+NTSTATUS XBOXAPI NtFsControlFile
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	ULONG FsControlCode,
+	PVOID InputBuffer,
+	ULONG InputBufferLength,
+	PVOID OutputBuffer,
+	ULONG OutputBufferLength
+)
+{
+	return IopControlFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, FsControlCode, InputBuffer, InputBufferLength, OutputBuffer,
+		OutputBufferLength, IRP_MJ_FILE_SYSTEM_CONTROL);
+}
+XK_EXPORT(NtFsControlFile);
 
 }  // extern "C"

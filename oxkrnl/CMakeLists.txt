@@ -38,7 +38,6 @@ set(XK_SOURCES
     src/io/atapi.cpp
     src/io/cdrom.cpp
     src/io/device_queue.cpp
-    src/io/drivers_stub.cpp
     src/io/fatx.cpp
     src/io/file.cpp
     src/io/hdd.cpp
@@ -46,6 +45,7 @@ set(XK_SOURCES
     src/io/iop.cpp
     src/io/nt_file.cpp
     src/io/raw.cpp
+    src/io/xdvdfs.cpp
     src/ki.cpp
     src/main.cpp
     src/misc.cpp
