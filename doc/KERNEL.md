@@ -179,6 +179,10 @@ kernel inside for `--bios`, which exercises the real 2BL hand-off end to end.
    and every NTSTATUS error after that; `=all` logs every call.  The build
    writes `xboxkrnl.map` to turn kernel addresses in a log into functions.
    The HLE's `XERMU_HLE_TRACE` gives the other side (ordinals only).
+   With the trace on, a processor idle for 5 s of guest time with no
+   thread run (every thread blocked) makes the idle thread report each
+   thread: state, priority, the objects it waits on and their signal
+   states, and the return addresses on its stack.
 4. **Host unit tests** for portable kernel code (Rtl strings and time,
    FATX/XDVDFS parsing, crypto): the headers compile on the host, so such
    files can be built into ordinary Xermu tests.

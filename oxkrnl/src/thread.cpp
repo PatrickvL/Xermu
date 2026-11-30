@@ -14,6 +14,7 @@ constexpr USHORT DEFAULT_MXCSR = 0x1F80;
 LIST_ENTRY g_ready[32];
 ULONG g_ready_summary;                        // bit n: g_ready[n] not empty
 LIST_ENTRY g_reaper;                          // terminated threads to free
+LIST_ENTRY g_threads;                         // every thread but the idle thread, until reaped
 XkThread g_idle;
 alignas(16) UCHAR g_idle_npx[512];
 alignas(16) UCHAR g_npx_template[512];        // FXSAVE image of a fresh FPU
@@ -79,6 +80,7 @@ XkThread* xk_thread() { return xk_pcr.PrcbData.CurrentThread; }
 void xk_sched_init() {
     for (auto& q : g_ready) list_init(&q);
     list_init(&g_reaper);
+    list_init(&g_threads);
     // A fresh FPU image for new threads.
     USHORT cw = 0x027F;
     ULONG mxcsr = DEFAULT_MXCSR;
@@ -155,6 +157,9 @@ void xk_init_thread(XkThread* t, ULONG stack_limit, ULONG stack_base, ULONG tls_
     frame[4] = (ULONG)start;                 // EBP
     frame[5] = (ULONG)xk_thread_trampoline;
     t->KernelStack = (ULONG)frame;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    list_insert_tail(&g_threads, &t->ThreadListEntry);
+    xk_lower_irql(old);
 }
 
 // First code of every new thread: we arrive at DISPATCH_LEVEL with
@@ -229,6 +234,8 @@ void xk_reap_threads() {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     while (!list_empty(&g_reaper)) {
         XkThread* t = XK_CONTAINING(list_remove_head(&g_reaper), XkThread, ReaperLink);
+        list_remove(&t->ThreadListEntry);
+        list_init(&t->ThreadListEntry);
         if (t->StackAllocation) xk_free_pages(t->StackAllocation);
         t->StackAllocation = 0;
         t->NpxArea = nullptr;
@@ -237,11 +244,94 @@ void xk_reap_threads() {
     xk_lower_irql(old);
 }
 
+// ---- Stall report ---------------------------------------------------------------
+// With the export trace on, the idle thread reports every thread once the
+// processor has idled for STALL_TICKS straight (no thread ran): each one's
+// state, what it waits on and the return addresses on its stack, so a
+// title that waits forever shows what for.
+
+namespace {
+
+constexpr ULONG STALL_TICKS = 5000;   // 5 s of guest time
+
+const char* state_name(UCHAR s) {
+    static const char* const names[] = {"init", "ready", "running", "standby", "terminated", "waiting", "transition"};
+    return s < 7 ? names[s] : "?";
+}
+
+const char* object_name(UCHAR type) {
+    switch (type) {
+    case xboxkrnl::object_type::EVENT_NOTIFICATION: return "notification event";
+    case xboxkrnl::object_type::EVENT_SYNCHRONIZATION: return "synchronization event";
+    case xboxkrnl::object_type::MUTANT: return "mutant";
+    case xboxkrnl::object_type::SEMAPHORE: return "semaphore";
+    case xboxkrnl::object_type::THREAD: return "thread";
+    case xboxkrnl::object_type::TIMER_NOTIFICATION: return "notification timer";
+    case xboxkrnl::object_type::TIMER_SYNCHRONIZATION: return "synchronization timer";
+    default: return "object";
+    }
+}
+
+bool stack_word(const XkThread* t, ULONG va, ULONG* out) {
+    if (va < t->StackLimit || va + 4 > t->StackBase || (va & 3)) return false;
+    *out = *reinterpret_cast<const ULONG*>(va);
+    return true;
+}
+
+void report_thread(const XkThread* t) {
+    xk_printf("xboxkrnl: thread %p id %u start %p: %s, priority %d, suspend %d, wait reason %u\n", t,
+              t->UniqueThread, t->StartAddress, state_name(t->State), t->Priority, t->SuspendCount, t->WaitReason);
+    if (t->State == Waiting && t->WaitBlockList) {
+        const KWAIT_BLOCK* b = t->WaitBlockList;
+        for (int n = 0; n < 8; ++n) {
+            const auto* h = static_cast<const DISPATCHER_HEADER*>(b->Object);
+            xk_printf("xboxkrnl:   waits (%s) on %s %p, signal state %d\n", b->WaitType == WaitAny ? "any" : "all",
+                      object_name(h->Type), h, h->SignalState);
+            b = b->NextWaitBlock;
+            if (!b || b == t->WaitBlockList) break;
+        }
+    }
+    // Saved frame: FS:[0], EDI, ESI, EBX, EBP, return; then the EBP chain.
+    ULONG ebp = 0, ret = 0;
+    if (!stack_word(t, t->KernelStack + 16, &ebp) || !stack_word(t, t->KernelStack + 20, &ret)) return;
+    xk_printf("xboxkrnl:   stack: %p", (void*)ret);
+    for (int n = 0; n < 12; ++n) {
+        ULONG next = 0;
+        if (!stack_word(t, ebp + 4, &ret) || !stack_word(t, ebp, &next)) break;
+        xk_printf(" %p", (void*)ret);
+        if (next <= ebp) break;
+        ebp = next;
+    }
+    xk_printf("\n");
+}
+
+void report_threads(ULONG idle_ms) {
+    xk_printf("xboxkrnl: idle for %u ms with every thread blocked:\n", idle_ms);
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    for (LIST_ENTRY* e = g_threads.Flink; e != &g_threads; e = e->Flink)
+        report_thread(XK_CONTAINING(e, XkThread, ThreadListEntry));
+    xk_lower_irql(old);
+}
+
+}  // namespace
+
 void xk_idle_loop() {
     xk_lower_irql(PASSIVE_LEVEL);
+    ULONG switches = g_idle.ContextSwitches, since = KeTickCount;
+    bool reported = false;
     for (;;) {
         xk_reap_threads();
         __asm__ volatile("sti; hlt" ::: "memory");
+        if (!xk_trace_enabled()) continue;
+        if (g_idle.ContextSwitches != switches) {   // a thread ran since
+            switches = g_idle.ContextSwitches;
+            since = KeTickCount;
+            reported = false;
+        }
+        else if (!reported && KeTickCount - since >= STALL_TICKS) {
+            report_threads(KeTickCount - since);
+            reported = true;
+        }
     }
 }
 

@@ -34,6 +34,7 @@ Info g_info[XK_EXPORT_COUNT + 1];
 constexpr ULONG TRACE_FIRST = 24;
 constexpr ULONG FAIL_LIMIT = 64;
 bool g_all;
+bool g_enabled;
 USHORT g_calls[XK_EXPORT_COUNT + 1];
 USHORT g_fails[XK_EXPORT_COUNT + 1];
 
@@ -206,6 +207,7 @@ extern "C" ULONG XKCDECL xk_trace_ret(ULONG eax, ULONG edx, ULONG esp) {
 
 void xk_trace_init(bool all) {
     g_all = all;
+    g_enabled = true;
 #define XK_FUNC(ord, name, conv, bytes, ret) g_info[ord] = {xk_abi::conv, R_##ret, bytes};
 #define XK_DATA(ord, name) g_info[ord] = {0, R_DATA, 0};
 #include <xboxkrnl/exports.inc>
@@ -225,3 +227,5 @@ ULONG xk_trace_thunk(ULONG ordinal, ULONG target) {
     memcpy(c + 6, &rel, 4);
     return (ULONG)c;
 }
+
+bool xk_trace_enabled() { return g_enabled; }
