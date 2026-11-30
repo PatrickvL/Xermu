@@ -330,6 +330,55 @@ Switching Xermu to its production logging is that one line.  The headless
 tools (`xermu_capture`, `xermu --headless`, `--input-test`, `test_runner`) and
 the tests keep logging to the console.
 
+### 2.13 Machine Lifetime
+
+**No state carries over from one emulated machine to the next**: not when the
+user picks another title, not when a title reboots into another XBE
+(XLaunchNewImage), not when it returns to the library.  Each boot is a
+power-on.
+
+* **Per-machine ownership.**  Everything the guest can see or influence lives
+  in the machine and is created and destroyed with it: `XboxSystem` (the
+  `Executor` with its code cache, SMC tracking and fastmem window; the HLE
+  heap with the kernel objects, file system and HDD/DVD handles; the
+  scheduler's threads) and `XboxHardware` (every device: NV2A, PGRAPH, the
+  APU with its GP/EP DSPs, voices and mixer, AC'97, IDE, USB and the
+  controllers, NVNet and its NAT backend, the online-session hold, SMBus,
+  PIC/PIT/CMOS, the device threads and event queue).  The frontend replaces
+  the whole `XboxSystem` (and `NboxkrnlState`) in `stop_title()`.  State a
+  device needs goes in its struct, never in a function `static` or a global:
+  those outlive the machine (the fastmem PFIFO poll once kept the last
+  title's channel set-up in statics, and the next title's identical set-up
+  was never loaded).  Statics are for constants, host capabilities and log
+  limits only.
+* **Host-lifetime objects reset on attach.**  A few things outlive machines
+  because they belong to the host: the Vulkan renderer (`Nv2aVkRenderer`:
+  device, pipelines, render targets), the host audio sink, the emulation
+  thread object, the window and input devices.  Each starts from power-on
+  when a machine is attached: `attach_guest_ram()` (attach and detach) resets
+  the renderer's GPU-side state buffer (`reset_state()`: pusher control block,
+  CACHE1, PGRAPH registers, vertex program, draw records), since a FLIP_STALL
+  left in CACHE1 stalled the next title's pusher for good; `xbox_setup()`
+  resets the default audio sink (`AudioSink::reset()`: queued samples, drift
+  control), and the frontend also resets it when a title stops;
+  `EmuThread::start()` clears what the last run posted or reported.  Caches
+  keyed purely by content (pipelines, compiled shaders) may stay; anything
+  holding guest addresses or guest state may not.
+* **The persistence exception.**  Real hardware keeps a little across a quick
+  reboot, and only that may cross: the launch data page (`XLaunchNewImage`,
+  `BootConfig::launch_data_page`, restored at the next boot) and the
+  contiguous pages a title asks to persist (`MmPersistContiguousMemory`, the
+  frame buffer `AvSetSavedDataAddress` names for the next title's loading
+  screen).  The launch data page is implemented; persisted contiguous memory
+  and the saved frame buffer are not yet (`MmPersistContiguousMemory` is a
+  no-op and `AvGetSavedDataAddress` returns NULL after a reboot).  When they
+  are, they are handed over explicitly in the `BootConfig`, as the launch
+  data is, never left behind in a host-lifetime object.
+
+`test_machine_reset` (no GPU, no XBE) checks it: a machine dirtied as a title
+would leave it, then a new one at power-on, the audio sink reset, and the
+renderer's power-on state buffer.
+
 ---
 
 ## 3. File Map
