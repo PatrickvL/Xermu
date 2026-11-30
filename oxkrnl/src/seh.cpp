@@ -240,7 +240,7 @@ XK_EXPORT(ExRaiseStatus);
 // caller with `return_value` in EAX.  Callers pass the address right after
 // the call as `target_ip`, so returning is resuming there.
 extern "C" ULONG XBOXAPI RtlUnwind(REGISTRATION* target, void* /*target_ip*/, EXCEPTION_RECORD* record,
-                                   ULONG return_value) {
+                                   PVOID return_value) {
     EXCEPTION_RECORD local = {ST_UNWIND, 0, nullptr, (ULONG)__builtin_return_address(0), 0, {}};
     if (!record) record = &local;
     record->ExceptionFlags |= UNWINDING;
@@ -248,7 +248,7 @@ extern "C" ULONG XBOXAPI RtlUnwind(REGISTRATION* target, void* /*target_ip*/, EX
     CONTEXT c;
     memset(&c, 0, sizeof c);
     c.ContextFlags = CONTEXT_FULL;
-    c.Eax = return_value;
+    c.Eax = reinterpret_cast<ULONG_PTR>(return_value);
     c.Eip = (ULONG)__builtin_return_address(0);
     REGISTRATION* reg = reinterpret_cast<REGISTRATION*>(xk_pcr.NtTib.ExceptionList);
     while ((ULONG)reg != CHAIN_END && reg != target) {
@@ -266,6 +266,6 @@ extern "C" ULONG XBOXAPI RtlUnwind(REGISTRATION* target, void* /*target_ip*/, EX
         reg = reg->Next;
         xk_pcr.NtTib.ExceptionList = (ULONG)reg;
     }
-    return return_value;
+    return reinterpret_cast<ULONG_PTR>(return_value);
 }
 XK_EXPORT(RtlUnwind);

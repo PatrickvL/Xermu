@@ -147,7 +147,7 @@ extern "C" ULONG XKCDECL DbgPrint(const char* format, ...) {
 }
 XK_EXPORT(DbgPrint);
 
-extern "C" VOID XBOXAPI KeBugCheckEx(ULONG code, ULONG p1, ULONG p2, ULONG p3, ULONG p4) {
+extern "C" VOID XBOXAPI KeBugCheckEx(ULONG code, ULONG_PTR p1, ULONG_PTR p2, ULONG_PTR p3, ULONG_PTR p4) {
     xk_panic("KeBugCheckEx(0x%08x, 0x%08x, 0x%08x, 0x%08x, 0x%08x)", code, p1, p2, p3, p4);
 }
 XK_EXPORT(KeBugCheckEx);

@@ -11,7 +11,7 @@
 #include "av.h"
 
 extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(void*, BOOLEAN, LARGE_INTEGER*);
-extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG*, ULONG, ULONG, ULONG, ULONG*, void*, void*, BOOLEAN,
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE, ULONG, ULONG, ULONG, PHANDLE, void*, void*, BOOLEAN,
                                                    BOOLEAN, void*);
 extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR, BOOLEAN, LARGE_INTEGER*);
 extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
@@ -30,12 +30,12 @@ extern "C" VOID XBOXAPI RtlEnterCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlLeaveCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlRaiseException(void*);
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR, UCHAR, BOOLEAN, ULONG*);
-extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, ULONG);
-extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG, ULONG*);
-extern "C" NTSTATUS XBOXAPI NtSuspendThread(ULONG, ULONG*);
+extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, PVOID);
+extern "C" NTSTATUS XBOXAPI NtResumeThread(HANDLE, PULONG);
+extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE, PULONG);
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
 extern "C" ULONG XBOXAPI AvSetDisplayMode(void*, ULONG, ULONG, ULONG, ULONG, ULONG);
-extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG, ULONG*);
+extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T, PSIZE_T);
 
 namespace {
 
@@ -52,10 +52,10 @@ LARGE_INTEGER ms(LONG n) {
     return t;
 }
 
-ULONG spawn(void* routine, void* context, bool suspended = false) {
-    ULONG h = 0;
+HANDLE spawn(void* routine, void* context, bool suspended = false) {
+    HANDLE h = nullptr;
     if (!XK_NT_SUCCESS(PsCreateSystemThreadEx(&h, 0, 0x4000, 0, nullptr, routine, context, suspended, 0, nullptr)))
-        return 0;
+        return nullptr;
     return h;
 }
 
@@ -65,7 +65,7 @@ void XBOXAPI set_flag(void* p) { *static_cast<volatile LONG*>(p) = 1; }
 
 void test_thread_runs() {
     volatile LONG flag = 0;
-    ULONG h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag);
+    HANDLE h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag);
     NTSTATUS s = h ? NtWaitForSingleObject((HANDLE)h, 0, nullptr) : -1;
     check("a thread runs and its handle signals on exit", h && s == X_STATUS_SUCCESS && flag == 1);
     if (h) NtClose((HANDLE)h);
@@ -92,7 +92,7 @@ void test_events() {
     KeInitializeEvent(&pp.ping, 1, 0);
     KeInitializeEvent(&pp.pong, 1, 0);
     pp.count = 0;
-    ULONG h = spawn(reinterpret_cast<void*>(ponger), &pp);
+    HANDLE h = spawn(reinterpret_cast<void*>(ponger), &pp);
     bool ok = h != 0;
     for (int i = 0; i < 50 && ok; ++i) {
         KeSetEvent(&pp.ping, 0, 0);
@@ -226,8 +226,8 @@ void XBOXAPI spinner(void* p) {
 void test_round_robin() {
     volatile LONG stop = 0;
     Spin a = {&stop, 0}, b = {&stop, 0};
-    ULONG ha = spawn(reinterpret_cast<void*>(spinner), &a);
-    ULONG hb = spawn(reinterpret_cast<void*>(spinner), &b);
+    HANDLE ha = spawn(reinterpret_cast<void*>(spinner), &a);
+    HANDLE hb = spawn(reinterpret_cast<void*>(spinner), &b);
     // Same priority as us: we only run again when our quantum comes round;
     // a delay lets them share the processor meanwhile.
     LARGE_INTEGER t = ms(100);
@@ -258,7 +258,7 @@ void test_preemption() {
     KeInitializeEvent(&pp.go, 0, 0);
     pp.order = 0;
     pp.high_saw = -1;
-    ULONG h = spawn(reinterpret_cast<void*>(high_thread), &pp);
+    HANDLE h = spawn(reinterpret_cast<void*>(high_thread), &pp);
     LARGE_INTEGER t = ms(5);
     KeDelayExecutionThread(0, 0, &t);   // let it reach its wait
     KeSetEvent(&pp.go, 0, 0);           // it preempts us here
@@ -272,7 +272,7 @@ void test_preemption() {
 
 void test_suspend() {
     volatile LONG flag = 0;
-    ULONG h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag, true);
+    HANDLE h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag, true);
     LARGE_INTEGER t = ms(10);
     KeDelayExecutionThread(0, 0, &t);
     bool ok = h && flag == 0;
@@ -321,8 +321,8 @@ void XBOXAPI cs_worker(void* p) {
 void test_critical_section() {
     CsTest c = {};
     RtlInitializeCriticalSection(c.cs);
-    ULONG h1 = spawn(reinterpret_cast<void*>(cs_worker), &c);
-    ULONG h2 = spawn(reinterpret_cast<void*>(cs_worker), &c);
+    HANDLE h1 = spawn(reinterpret_cast<void*>(cs_worker), &c);
+    HANDLE h2 = spawn(reinterpret_cast<void*>(cs_worker), &c);
     if (h1) NtWaitForSingleObject((HANDLE)h1, 0, nullptr);
     if (h2) NtWaitForSingleObject((HANDLE)h2, 0, nullptr);
     if (h1) NtClose((HANDLE)h1);
@@ -436,7 +436,7 @@ void test_exceptions() {
     Registration inner = {&outer, reinterpret_cast<void*>(raise_handler)};
     seh_set_head(&inner);
     g_seh_unwinds = 0;
-    ULONG r = RtlUnwind(&outer, nullptr, nullptr, 0x55);
+    ULONG r = RtlUnwind(&outer, nullptr, nullptr, reinterpret_cast<PVOID>(0x55));
     bool ok = r == 0x55 && g_seh_unwinds == 1 && seh_head() == &outer;
     seh_set_head(outer.next);
     check("RtlUnwind unwinds to its target", ok);
@@ -444,8 +444,8 @@ void test_exceptions() {
 
 // ---- Object manager --------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG*, OBJECT_ATTRIBUTES*, ULONG, BOOLEAN);
-extern "C" NTSTATUS XBOXAPI NtSetEvent(ULONG, LONG*);
+extern "C" NTSTATUS XBOXAPI NtCreateEvent(PHANDLE, OBJECT_ATTRIBUTES*, ULONG, BOOLEAN);
+extern "C" NTSTATUS XBOXAPI NtSetEvent(HANDLE, PLONG);
 extern "C" NTSTATUS XBOXAPI IoCreateSymbolicLink(ANSI_STRING*, ANSI_STRING*);
 extern "C" NTSTATUS XBOXAPI IoDeleteSymbolicLink(ANSI_STRING*);
 
@@ -454,7 +454,7 @@ void test_named_objects() {
     ANSI_STRING name = {sizeof name_buffer - 1, sizeof name_buffer, name_buffer};
     OBJECT_ATTRIBUTES attributes;
     InitializeObjectAttributes(&attributes, &name, OBJ_OPENIF, ObWin32NamedObjectsDirectory());
-    ULONG h1 = 0, h2 = 0;
+    HANDLE h1 = nullptr, h2 = nullptr;
     NTSTATUS s1 = NtCreateEvent(&h1, &attributes, 0, 0);
     NTSTATUS s2 = NtCreateEvent(&h2, &attributes, 0, 0);
     bool ok = NT_SUCCESS(s1) && s2 == STATUS_OBJECT_NAME_EXISTS && h1 && h2 && h1 != h2;
@@ -469,7 +469,7 @@ void test_named_objects() {
     check("named objects: OBJ_OPENIF opens the existing one", ok);
 
     // Handles are reused after closing.
-    ULONG first = 0, again = 0;
+    HANDLE first = nullptr, again = nullptr;
     NtCreateEvent(&first, nullptr, 0, 0);
     NtClose((HANDLE)first);
     NtCreateEvent(&again, nullptr, 0, 0);
@@ -479,10 +479,10 @@ void test_named_objects() {
     // Past the first handle table (64 handles) and the first segment of the
     // root table (512): every handle names its own object; closed ones are
     // refused.
-    static ULONG many[600];
+    static HANDLE many[600];
     bool mok = true;
     for (ULONG i = 0; i < 600; ++i) {
-        many[i] = 0;
+        many[i] = nullptr;
         mok = mok && NT_SUCCESS(NtCreateEvent(&many[i], nullptr, 0, 0)) && many[i];
     }
     LARGE_INTEGER zero;
@@ -1303,11 +1303,11 @@ __attribute__((noinline)) void test_tv_encoder_options() {
 __attribute__((noinline)) void test_gpu_instance_memory() {
     const ULONG copies = xk_ram_size() > (64u << 20) ? 2 : 1;
     const ULONG before = xk_free_page_count();
-    ULONG padding = 0;
-    const ULONG end = MmClaimGpuInstanceMemory(0x4800, &padding);
+    SIZE_T padding = 0;
+    const ULONG end = reinterpret_cast<ULONG_PTR>(MmClaimGpuInstanceMemory(0x4800, &padding));
     const ULONG after = xk_free_page_count();
-    ULONG padding2 = 0;
-    const ULONG end2 = MmClaimGpuInstanceMemory(0x4800, &padding2);
+    SIZE_T padding2 = 0;
+    const ULONG end2 = reinterpret_cast<ULONG_PTR>(MmClaimGpuInstanceMemory(0x4800, &padding2));
     check("MmClaimGpuInstanceMemory keeps the top of the instance memory",
           end == xk_pa_to_va(xk_ram_size() - 0x10000) && padding == 0x10000 && after - before == 11 * copies &&
               end2 == end && padding2 == padding && xk_free_page_count() == after);
@@ -1496,10 +1496,10 @@ __attribute__((noinline)) void test_xermu_branch_exports() {
 
 // ---- Mm protection of contiguous memory (nboxkrnl upstream b624049) -----------------
 
-extern "C" ULONG XBOXAPI MmAllocateContiguousMemoryEx(ULONG, ULONG, ULONG, ULONG, ULONG);
-extern "C" VOID XBOXAPI MmFreeContiguousMemory(ULONG);
-extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG);
-extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG, ULONG, ULONG);
+extern "C" PVOID XBOXAPI MmAllocateContiguousMemoryEx(SIZE_T, ULONG_PTR, ULONG_PTR, ULONG_PTR, ULONG);
+extern "C" VOID XBOXAPI MmFreeContiguousMemory(PVOID);
+extern "C" ULONG XBOXAPI MmQueryAddressProtect(PVOID);
+extern "C" VOID XBOXAPI MmSetAddressProtect(PVOID, ULONG, ULONG);
 
 // ---- Exports titles import that were stubs ---------------------------------------
 
@@ -1517,7 +1517,7 @@ __attribute__((noinline)) void test_title_exports() {
     // NtDuplicateObject: a second handle to the same event; with
     // DUPLICATE_CLOSE_SOURCE the source goes; the current thread's pseudo
     // handle gives a real one.
-    ULONG ev = 0;
+    HANDLE ev = nullptr;
     void* dup = nullptr;
     void* moved = nullptr;
     LARGE_INTEGER zero;
@@ -1525,7 +1525,7 @@ __attribute__((noinline)) void test_title_exports() {
     bool ok = NT_SUCCESS(NtCreateEvent(&ev, nullptr, 0, 0)) && NT_SUCCESS(NtDuplicateObject((void*)ev, &dup, 0)) &&
               dup && dup != (void*)ev;
     if (ok) {
-        NtSetEvent((ULONG)dup, nullptr);
+        NtSetEvent(dup, nullptr);
         ok = NtWaitForSingleObject((HANDLE)ev, 0, &zero) == X_STATUS_SUCCESS &&
              NT_SUCCESS(NtDuplicateObject(dup, &moved, 1 /* DUPLICATE_CLOSE_SOURCE */)) && moved &&
              NtWaitForSingleObject(moved, 0, &zero) == X_STATUS_SUCCESS;   // (moved may reuse the closed slot)
@@ -1578,9 +1578,9 @@ __attribute__((noinline)) void test_title_exports() {
 
 // ---- Page protection -----------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG*, ULONG, ULONG*, ULONG, ULONG);
-extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG*, ULONG*, ULONG, ULONG*);
-extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG*, ULONG*, ULONG);
+extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(PVOID*, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(PVOID*, PSIZE_T, ULONG, PULONG);
+extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(PVOID*, PSIZE_T, ULONG);
 
 // A write (movl %eax, (%ecx)) or read (movl (%ecx), %eax) of one word under
 // skip_handler: the exception code, 0 if none.
@@ -1597,23 +1597,28 @@ __attribute__((noinline)) LONG probe(ULONG va, bool write) {
 __attribute__((noinline)) void test_page_protection() {
     constexpr ULONG MEM_COMMIT_ = 0x1000, MEM_RELEASE_ = 0x8000, RO = 0x02, RW = 0x04, NOACCESS = 0x01;
     constexpr LONG AV = (LONG)0xC0000005;
-    ULONG base = 0, size = 0x2000, old = 0;
-    bool ok = NT_SUCCESS(NtAllocateVirtualMemory(&base, 0, &size, MEM_COMMIT_, RW)) && base;
+    PVOID base_va = nullptr;
+    SIZE_T size = 0x2000;
+    ULONG old = 0;
+    bool ok = NT_SUCCESS(NtAllocateVirtualMemory(&base_va, 0, &size, MEM_COMMIT_, RW)) && base_va;
+    const ULONG base = reinterpret_cast<ULONG_PTR>(base_va);
     ok = ok && probe(base, true) == 0 && probe(base + 0x1000, true) == 0;
-    ULONG pb = base + 0x1000, ps = 0x1000;
+    PVOID pb = reinterpret_cast<PVOID>(base + 0x1000);
+    SIZE_T ps = 0x1000;
     ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, RO, &old)) && old == RW;
     ok = ok && probe(base + 0x1000, true) == AV && probe(base + 0x1000, false) == 0 && probe(base, true) == 0;
-    pb = base + 0x1000; ps = 0x1000;
+    pb = reinterpret_cast<PVOID>(base + 0x1000); ps = 0x1000;
     ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, NOACCESS, &old)) && probe(base + 0x1000, false) == AV;
-    pb = base + 0x1000; ps = 0x1000;
+    pb = reinterpret_cast<PVOID>(base + 0x1000); ps = 0x1000;
     ok = ok && NT_SUCCESS(NtProtectVirtualMemory(&pb, &ps, RW, &old)) && probe(base + 0x1000, true) == 0 &&
          *reinterpret_cast<volatile ULONG*>(base + 0x1000) == 0x5A5A5A5A;   // the page kept its contents
     // Read-only at allocation.
-    ULONG rbase = 0, rsize = 0x1000;
-    ok = ok && NT_SUCCESS(NtAllocateVirtualMemory(&rbase, 0, &rsize, MEM_COMMIT_, RO)) && probe(rbase, true) == AV &&
-         probe(rbase, false) == 0;
-    ULONG zero = 0;
-    if (base) NtFreeVirtualMemory(&base, &zero, MEM_RELEASE_);
+    PVOID rbase = nullptr;
+    SIZE_T rsize = 0x1000;
+    ok = ok && NT_SUCCESS(NtAllocateVirtualMemory(&rbase, 0, &rsize, MEM_COMMIT_, RO)) &&
+         probe(reinterpret_cast<ULONG_PTR>(rbase), true) == AV && probe(reinterpret_cast<ULONG_PTR>(rbase), false) == 0;
+    SIZE_T zero = 0;
+    if (base_va) NtFreeVirtualMemory(&base_va, &zero, MEM_RELEASE_);
     zero = 0;
     if (rbase) NtFreeVirtualMemory(&rbase, &zero, MEM_RELEASE_);
     check("page protection: read-only and no-access pages fault, read/write again", ok);
@@ -1622,7 +1627,7 @@ __attribute__((noinline)) void test_page_protection() {
 __attribute__((noinline)) void test_contiguous_protect() {
     constexpr ULONG RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // The allocation's protection is what the query returns, page by page.
-    ULONG a = MmAllocateContiguousMemoryEx(3 * 4096, 0, 0xFFFFFFFF, 0, RW | WC);
+    auto* a = static_cast<UCHAR*>(MmAllocateContiguousMemoryEx(3 * 4096, 0, 0xFFFFFFFF, 0, RW | WC));
     bool ok = a && MmQueryAddressProtect(a) == (RW | WC) && MmQueryAddressProtect(a + 2 * 4096 + 5) == (RW | WC);
     // MmSetAddressProtect changes the pages it covers; invalid protections
     // and zero sizes change nothing.
@@ -1634,8 +1639,8 @@ __attribute__((noinline)) void test_contiguous_protect() {
     MmSetAddressProtect(a, 0, RO);
     ok = ok && MmQueryAddressProtect(a) == (RW | WC);
     // Allocations with an invalid protection fail; freed pages forget theirs.
-    ok = ok && MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, 0x40 /* PAGE_EXECUTE_READWRITE */) == 0 &&
-         MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, RO | RW) == 0;
+    ok = ok && !MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, 0x40 /* PAGE_EXECUTE_READWRITE */) &&
+         !MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, RO | RW);
     MmFreeContiguousMemory(a);
     ok = ok && MmQueryAddressProtect(a + 4096) == RW;
     check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);

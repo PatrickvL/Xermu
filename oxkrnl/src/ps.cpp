@@ -84,16 +84,22 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
 
 // ---- Exports ------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(ULONG* handle, ULONG extension_size, ULONG stack_size,
-                                                   ULONG tls_size, ULONG* thread_id, void* start_routine,
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE handle, ULONG extension_size, ULONG stack_size,
+                                                   ULONG tls_size, PHANDLE thread_id, void* start_routine,
                                                    void* start_context, BOOLEAN suspended, BOOLEAN /*debugger*/,
                                                    void* system_routine) {
-    return xk_create_thread(handle, extension_size, stack_size, tls_size, thread_id, start_routine, start_context,
-                            suspended, system_routine, nullptr);
+    ULONG h = 0, id = 0;
+    NTSTATUS s = xk_create_thread(handle ? &h : nullptr, extension_size, stack_size, tls_size, thread_id ? &id : nullptr,
+                                  start_routine, start_context, suspended, system_routine, nullptr);
+    if (XK_NT_SUCCESS(s)) {
+        if (handle) *handle = reinterpret_cast<HANDLE>(h);
+        if (thread_id) *thread_id = reinterpret_cast<HANDLE>(id);
+    }
+    return s;
 }
 XK_EXPORT(PsCreateSystemThreadEx);
 
-extern "C" NTSTATUS XBOXAPI PsCreateSystemThread(ULONG* handle, ULONG* thread_id, void* start_routine,
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThread(PHANDLE handle, PHANDLE thread_id, void* start_routine,
                                                  void* start_context, BOOLEAN debugger) {
     return PsCreateSystemThreadEx(handle, 0, 0x3000, 0, thread_id, start_routine, start_context, 0, debugger,
                                   nullptr);
@@ -115,9 +121,9 @@ extern "C" NTSTATUS XBOXAPI PsQueryStatistics(PS_STATISTICS* stats) {
 }
 XK_EXPORT(PsQueryStatistics);
 
-extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG handle, ULONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtResumeThread(HANDLE handle, PULONG previous) {
     void* t;
-    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
     ULONG was = KeResumeThread(static_cast<XkThread*>(t));
     if (previous) *previous = was;
@@ -126,9 +132,9 @@ extern "C" NTSTATUS XBOXAPI NtResumeThread(ULONG handle, ULONG* previous) {
 }
 XK_EXPORT(NtResumeThread);
 
-extern "C" NTSTATUS XBOXAPI NtSuspendThread(ULONG handle, ULONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE handle, PULONG previous) {
     void* t;
-    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
     ULONG was = KeSuspendThread(static_cast<XkThread*>(t));
     if (previous) *previous = was;

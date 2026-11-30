@@ -32,6 +32,7 @@ using PLONG = LONG*;
 using ULONG_PTR = ULONG;
 using LONG_PTR = LONG;
 using SIZE_T = ULONG;
+using PSIZE_T = SIZE_T*;
 using QUAD = ULONGLONG;
 using BOOL = int;
 using PACCESS_MASK = ACCESS_MASK*;

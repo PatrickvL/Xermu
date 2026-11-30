@@ -229,10 +229,10 @@ bool g_mode_set;
 
 }  // namespace
 
-extern "C" ULONG XBOXAPI AvGetSavedDataAddress() { return g_av_saved_data; }
+extern "C" PVOID XBOXAPI AvGetSavedDataAddress() { return reinterpret_cast<PVOID>(g_av_saved_data); }
 XK_EXPORT(AvGetSavedDataAddress);
 
-extern "C" VOID XBOXAPI AvSetSavedDataAddress(ULONG address) { g_av_saved_data = address; }
+extern "C" VOID XBOXAPI AvSetSavedDataAddress(PVOID address) { g_av_saved_data = reinterpret_cast<ULONG_PTR>(address); }
 XK_EXPORT(AvSetSavedDataAddress);
 
 

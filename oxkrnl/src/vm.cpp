@@ -75,12 +75,13 @@ bool xk_vm_reserve_image(ULONG base, ULONG size) {
 
 // ---- Exports ------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG zero_bits, ULONG* region_size,
+extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(PVOID* base_address, ULONG_PTR zero_bits, PSIZE_T region_size,
                                                     ULONG type, ULONG protect) {
     if (!(type & (MEM_COMMIT | MEM_RESERVE)) || (type & ~(MEM_COMMIT | MEM_RESERVE | MEM_TOP_DOWN | MEM_NOZERO)) ||
         !*region_size || zero_bits > 21)
         return X_STATUS_INVALID_PARAMETER;
-    ULONG base = *base_address;
+    const ULONG_PTR requested = reinterpret_cast<ULONG_PTR>(*base_address);
+    ULONG base = requested;
     ULONG size = *region_size;
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     NTSTATUS status = X_STATUS_SUCCESS;
@@ -105,7 +106,7 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
             if (XK_NT_SUCCESS(status) && !(v = insert(start, size, protect, MEM_PRIVATE))) status = X_STATUS_NO_MEMORY;
             if (XK_NT_SUCCESS(status)) {
                 base = start;
-                if (!*base_address) size = round_up(*region_size, XK_PAGE_SIZE);
+                if (!requested) size = round_up(*region_size, XK_PAGE_SIZE);
                 inserted = v;
             }
         }
@@ -131,22 +132,23 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(ULONG* base_address, ULONG z
     }
     xk_lower_irql(old);
     if (XK_NT_SUCCESS(status)) {
-        *base_address = base;
+        *base_address = reinterpret_cast<PVOID>(base);
         *region_size = size;
     }
     return status;
 }
 XK_EXPORT(NtAllocateVirtualMemory);
 
-extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG* base_address, ULONG* region_size, ULONG type) {
+extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(PVOID* base_address, PSIZE_T region_size, ULONG type) {
     if (type != MEM_DECOMMIT && type != MEM_RELEASE) return X_STATUS_INVALID_PARAMETER;
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(*base_address);
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    Vad* v = find(*base_address);
+    Vad* v = find(base);
     NTSTATUS status = X_STATUS_SUCCESS;
     if (!v) {
         status = 0xC000009F;   // STATUS_FREE_VM_NOT_AT_BASE / not a region
     } else if (type == MEM_RELEASE) {
-        if (*base_address != v->base || (*region_size && *region_size != v->size)) {
+        if (base != v->base || (*region_size && *region_size != v->size)) {
             status = 0xC000009F;
         } else {
             xk_unmap_user_range(v->base, v->size);
@@ -154,11 +156,11 @@ extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(ULONG* base_address, ULONG* regi
             erase(v);
         }
     } else {
-        ULONG start = *base_address & ~(XK_PAGE_SIZE - 1);
-        ULONG size = *region_size ? round_up(*base_address + *region_size, XK_PAGE_SIZE) - start
+        ULONG start = base & ~(XK_PAGE_SIZE - 1);
+        ULONG size = *region_size ? round_up(base + *region_size, XK_PAGE_SIZE) - start
                                   : v->base + v->size - start;
         xk_unmap_user_range(start, size);
-        *base_address = start;
+        *base_address = reinterpret_cast<PVOID>(start);
         *region_size = size;
     }
     xk_lower_irql(old);
@@ -170,7 +172,8 @@ struct MEMORY_BASIC_INFORMATION {
     ULONG BaseAddress, AllocationBase, AllocationProtect, RegionSize, State, Protect, Type;
 };
 
-extern "C" NTSTATUS XBOXAPI NtQueryVirtualMemory(ULONG address, MEMORY_BASIC_INFORMATION* info) {
+extern "C" NTSTATUS XBOXAPI NtQueryVirtualMemory(PVOID base_address, MEMORY_BASIC_INFORMATION* info) {
+    const ULONG_PTR address = reinterpret_cast<ULONG_PTR>(base_address);
     if (address >= USER_HIGH) return X_STATUS_INVALID_PARAMETER;
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     ULONG page = address & ~(XK_PAGE_SIZE - 1);
@@ -196,7 +199,8 @@ extern "C" NTSTATUS XBOXAPI NtQueryVirtualMemory(ULONG address, MEMORY_BASIC_INF
 }
 XK_EXPORT(NtQueryVirtualMemory);
 
-extern "C" ULONG XBOXAPI MmQueryAllocationSize(ULONG base) {
+extern "C" ULONG XBOXAPI MmQueryAllocationSize(PVOID base_address) {
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size())
         return xk_contiguous_allocation_size(base - XK_CONTIGUOUS_VA);
     Vad* v = find(base);
@@ -204,7 +208,8 @@ extern "C" ULONG XBOXAPI MmQueryAllocationSize(ULONG base) {
 }
 XK_EXPORT(MmQueryAllocationSize);
 
-extern "C" ULONG XBOXAPI MmQueryAddressProtect(ULONG va) {
+extern "C" ULONG XBOXAPI MmQueryAddressProtect(PVOID address) {
+    const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
     if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_protect(va - XK_CONTIGUOUS_VA);
     if (va >= 0xFD000000u) return PAGE_READWRITE | 0x200;   // PAGE_NOCACHE
     Vad* v = find(va);
@@ -217,7 +222,8 @@ XK_EXPORT(MmQueryAddressProtect);
 // changes nothing, as in nboxkrnl (upstream b624049).  Protection is
 // recorded (see xk_set_contiguous_protect); pages stay read/write.  A user
 // address, which the original does not take, updates its VAD's record.
-extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG bytes, ULONG protect) {
+extern "C" VOID XBOXAPI MmSetAddressProtect(PVOID base_address, ULONG bytes, ULONG protect) {
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size()) {
         if (bytes && xk_valid_system_protect(protect)) xk_set_contiguous_protect(base - XK_CONTIGUOUS_VA, bytes, protect);
     } else if (Vad* v = find(base)) {
@@ -226,14 +232,16 @@ extern "C" VOID XBOXAPI MmSetAddressProtect(ULONG base, ULONG bytes, ULONG prote
 }
 XK_EXPORT(MmSetAddressProtect);
 
-extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG* base, ULONG* size, ULONG protect, ULONG* old_protect) {
+extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(PVOID* base_address, PSIZE_T size, ULONG protect,
+                                                   PULONG old_protect) {
     // The pages of one region, committed ones only; the protection goes into
     // their PTEs (xk_protect_user_range) and the region keeps the latest one.
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(*base_address);
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    Vad* v = find(*base);
+    Vad* v = find(base);
     NTSTATUS status = X_STATUS_SUCCESS;
-    const ULONG start = *base & ~(XK_PAGE_SIZE - 1);
-    const ULONG end = round_up(*base + (*size ? *size : 1), XK_PAGE_SIZE);
+    const ULONG start = base & ~(XK_PAGE_SIZE - 1);
+    const ULONG end = round_up(base + (*size ? *size : 1), XK_PAGE_SIZE);
     if (!v) {
         status = X_STATUS_CONFLICTING_ADDRESSES;
     } else if (end > v->base + v->size) {
@@ -242,7 +250,7 @@ extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(ULONG* base, ULONG* size, ULO
         if (old_protect) *old_protect = v->protect;
         v->protect = protect;
         xk_protect_user_range(start, end - start, protect);
-        *base = start;
+        *base_address = reinterpret_cast<PVOID>(start);
         *size = end - start;
     }
     xk_lower_irql(old);
@@ -253,7 +261,7 @@ XK_EXPORT(NtProtectVirtualMemory);
 // Contiguous memory that survives a quick reboot: nothing to do until
 // relaunching keeps memory.  (nboxkrnl, upstream 98b7adf, marks the PTEs
 // persistent; nothing reads the mark there either yet.)
-extern "C" VOID XBOXAPI MmPersistContiguousMemory(ULONG, ULONG, BOOLEAN) {}
+extern "C" VOID XBOXAPI MmPersistContiguousMemory(PVOID, ULONG, BOOLEAN) {}
 XK_EXPORT(MmPersistContiguousMemory);
 
 // The NV2A's instance memory: the 64 KB at physical 0x03FE0000, 64 KB below
@@ -265,7 +273,7 @@ XK_EXPORT(MmPersistContiguousMemory);
 // NV2A addresses PRAMIN from the RAM top down, so D3D finds its objects at
 // PRAMIN offsets padding to padding + bytes: the kept top part (with 128 MB
 // the copy at the top of RAM).
-extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG bytes, ULONG* padding) {
+extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T bytes, PSIZE_T padding) {
     constexpr ULONG INSTANCE_BASE = 0x03FE0000, INSTANCE_SIZE = 0x10000, PADDING = 0x10000;
     static ULONG kept = INSTANCE_SIZE;
     if (padding) *padding = PADDING;
@@ -281,11 +289,12 @@ extern "C" ULONG XBOXAPI MmClaimGpuInstanceMemory(ULONG bytes, ULONG* padding) {
         }
         xk_lower_irql(old);
     }
-    return xk_pa_to_va(xk_ram_size() - PADDING);
+    return reinterpret_cast<PVOID>(xk_pa_to_va(xk_ram_size() - PADDING));
 }
 XK_EXPORT(MmClaimGpuInstanceMemory);
 
-extern "C" BOOLEAN XBOXAPI MmIsAddressValid(ULONG va) {
+extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID address) {
+    const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
     if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return 1;
     if (va >= 0xFD000000u) return 1;
     return xk_user_page_present(va & ~(XK_PAGE_SIZE - 1));
@@ -293,15 +302,16 @@ extern "C" BOOLEAN XBOXAPI MmIsAddressValid(ULONG va) {
 XK_EXPORT(MmIsAddressValid);
 
 // System memory (kernel stacks, drivers): page-granular contiguous memory.
-extern "C" ULONG XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG /*protect*/) {
+extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG /*protect*/) {
     ULONG pa = xk_alloc_pages(round_up(bytes, XK_PAGE_SIZE) / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
-    if (!pa) return 0;
+    if (!pa) return nullptr;
     memset(xk_pa_ptr<void>(pa), 0, round_up(bytes, XK_PAGE_SIZE));
-    return xk_pa_to_va(pa);
+    return xk_pa_ptr<void>(pa);
 }
 XK_EXPORT(MmAllocateSystemMemory);
 
-extern "C" ULONG XBOXAPI MmFreeSystemMemory(ULONG base, ULONG /*bytes*/) {
+extern "C" ULONG XBOXAPI MmFreeSystemMemory(PVOID base_address, ULONG /*bytes*/) {
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA) xk_free_pages(base - XK_CONTIGUOUS_VA);
     return 0;
 }
@@ -309,14 +319,14 @@ XK_EXPORT(MmFreeSystemMemory);
 
 // Kernel stacks: zeroed contiguous pages, returned by their top (the stack
 // grows down from it); MmDeleteKernelStack frees them by their limit.
-extern "C" ULONG XBOXAPI MmCreateKernelStack(ULONG bytes, BOOLEAN /*debugger_thread*/) {
+extern "C" PVOID XBOXAPI MmCreateKernelStack(ULONG bytes, BOOLEAN /*debugger_thread*/) {
     bytes = round_up(bytes ? bytes : 0x3000, XK_PAGE_SIZE);
-    ULONG base = MmAllocateSystemMemory(bytes, PAGE_READWRITE);
-    return base ? base + bytes : 0;
+    auto* base = static_cast<UCHAR*>(MmAllocateSystemMemory(bytes, PAGE_READWRITE));
+    return base ? base + bytes : nullptr;
 }
 XK_EXPORT(MmCreateKernelStack);
 
-extern "C" VOID XBOXAPI MmDeleteKernelStack(ULONG /*stack_base*/, ULONG stack_limit) {
+extern "C" VOID XBOXAPI MmDeleteKernelStack(PVOID /*stack_base*/, PVOID stack_limit) {
     MmFreeSystemMemory(stack_limit, 0);
 }
 XK_EXPORT(MmDeleteKernelStack);
@@ -324,10 +334,10 @@ XK_EXPORT(MmDeleteKernelStack);
 // Pages never move or get paged out here (contiguous memory stays where it
 // was allocated, nothing is swapped), so locking them for DMA, as XAPI's
 // USB and the title's drivers do, has nothing to do (as in nboxkrnl).
-extern "C" VOID XBOXAPI MmLockUnlockBufferPages(ULONG, ULONG, BOOLEAN) {}
+extern "C" VOID XBOXAPI MmLockUnlockBufferPages(PVOID, SIZE_T, BOOLEAN) {}
 XK_EXPORT(MmLockUnlockBufferPages);
 
-extern "C" VOID XBOXAPI MmLockUnlockPhysicalPage(ULONG, BOOLEAN) {}
+extern "C" VOID XBOXAPI MmLockUnlockPhysicalPage(ULONG_PTR, BOOLEAN) {}
 XK_EXPORT(MmLockUnlockPhysicalPage);
 
 struct MM_STATISTICS {

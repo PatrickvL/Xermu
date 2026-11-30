@@ -32,17 +32,17 @@ NTSTATUS create(OBJECT_ATTRIBUTES* attributes, OBJECT_TYPE* type, T** out) {
 
 // Insert, by name if there is one; OBJ_OPENIF may hand out an existing
 // object of the name (STATUS_OBJECT_NAME_EXISTS) and drop the new one.
-NTSTATUS insert(void* object, OBJECT_ATTRIBUTES* attributes, ULONG* handle) {
+NTSTATUS insert(void* object, OBJECT_ATTRIBUTES* attributes, PHANDLE handle) {
     HANDLE h = nullptr;
     NTSTATUS s = ObInsertObject(object, attributes, 0, &h);
-    *handle = (ULONG)h;
+    *handle = h;
     return s;
 }
 
 template <class T>
-NTSTATUS reference(ULONG handle, OBJECT_TYPE* type, T** out) {
+NTSTATUS reference(HANDLE handle, OBJECT_TYPE* type, T** out) {
     void* o;
-    NTSTATUS s = xk_ob_reference_handle(handle, type, &o);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), type, &o);
     if (XK_NT_SUCCESS(s)) *out = static_cast<T*>(o);
     return s;
 }
@@ -67,7 +67,7 @@ void XBOXAPI timer_dpc(KDPC*, void* context, void* due_lo, void* due_hi) {
 
 // ---- Events ------------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG* handle, OBJECT_ATTRIBUTES* attributes, ULONG type, BOOLEAN state) {
+extern "C" NTSTATUS XBOXAPI NtCreateEvent(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, ULONG type, BOOLEAN state) {
     if (type > 1) return X_STATUS_INVALID_PARAMETER;
     KEVENT* e;
     NTSTATUS s = create(attributes, &ExEventObjectType, &e);
@@ -77,7 +77,7 @@ extern "C" NTSTATUS XBOXAPI NtCreateEvent(ULONG* handle, OBJECT_ATTRIBUTES* attr
 }
 XK_EXPORT(NtCreateEvent);
 
-extern "C" NTSTATUS XBOXAPI NtSetEvent(ULONG handle, LONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtSetEvent(HANDLE handle, LONG* previous) {
     KEVENT* e;
     NTSTATUS s = reference(handle, &ExEventObjectType, &e);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -88,7 +88,7 @@ extern "C" NTSTATUS XBOXAPI NtSetEvent(ULONG handle, LONG* previous) {
 }
 XK_EXPORT(NtSetEvent);
 
-extern "C" NTSTATUS XBOXAPI NtClearEvent(ULONG handle) {
+extern "C" NTSTATUS XBOXAPI NtClearEvent(HANDLE handle) {
     KEVENT* e;
     NTSTATUS s = reference(handle, &ExEventObjectType, &e);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -98,7 +98,7 @@ extern "C" NTSTATUS XBOXAPI NtClearEvent(ULONG handle) {
 }
 XK_EXPORT(NtClearEvent);
 
-extern "C" NTSTATUS XBOXAPI NtPulseEvent(ULONG handle, LONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtPulseEvent(HANDLE handle, LONG* previous) {
     KEVENT* e;
     NTSTATUS s = reference(handle, &ExEventObjectType, &e);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -111,7 +111,7 @@ XK_EXPORT(NtPulseEvent);
 
 // ---- Semaphores and mutants ------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(ULONG* handle, OBJECT_ATTRIBUTES* attributes, LONG initial, LONG maximum) {
+extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, LONG initial, LONG maximum) {
     if (maximum <= 0 || initial < 0 || initial > maximum) return X_STATUS_INVALID_PARAMETER;
     KSEMAPHORE* sem;
     NTSTATUS s = create(attributes, &ExSemaphoreObjectType, &sem);
@@ -121,7 +121,7 @@ extern "C" NTSTATUS XBOXAPI NtCreateSemaphore(ULONG* handle, OBJECT_ATTRIBUTES* 
 }
 XK_EXPORT(NtCreateSemaphore);
 
-extern "C" NTSTATUS XBOXAPI NtReleaseSemaphore(ULONG handle, LONG count, LONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtReleaseSemaphore(HANDLE handle, LONG count, LONG* previous) {
     KSEMAPHORE* sem;
     NTSTATUS s = reference(handle, &ExSemaphoreObjectType, &sem);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -136,18 +136,28 @@ extern "C" NTSTATUS XBOXAPI NtReleaseSemaphore(ULONG handle, LONG count, LONG* p
 }
 XK_EXPORT(NtReleaseSemaphore);
 
-extern "C" NTSTATUS XBOXAPI NtQuerySemaphore(ULONG handle, LONG* info) {   // {CurrentCount, MaximumCount}
+struct SEMAPHORE_BASIC_INFORMATION {
+    LONG CurrentCount;
+    LONG MaximumCount;
+};
+struct MUTANT_BASIC_INFORMATION {
+    LONG CurrentCount;
+    BOOLEAN OwnedByCaller;
+    BOOLEAN AbandonedState;
+};
+
+extern "C" NTSTATUS XBOXAPI NtQuerySemaphore(HANDLE handle, SEMAPHORE_BASIC_INFORMATION* info) {
     KSEMAPHORE* sem;
     NTSTATUS s = reference(handle, &ExSemaphoreObjectType, &sem);
     if (!XK_NT_SUCCESS(s)) return s;
-    info[0] = sem->Header.SignalState;
-    info[1] = sem->Limit;
+    info->CurrentCount = sem->Header.SignalState;
+    info->MaximumCount = sem->Limit;
     xk_ob_dereference(sem);
     return X_STATUS_SUCCESS;
 }
 XK_EXPORT(NtQuerySemaphore);
 
-extern "C" NTSTATUS XBOXAPI NtCreateMutant(ULONG* handle, OBJECT_ATTRIBUTES* attributes, BOOLEAN initial_owner) {
+extern "C" NTSTATUS XBOXAPI NtCreateMutant(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, BOOLEAN initial_owner) {
     KMUTANT* m;
     NTSTATUS s = create(attributes, &ExMutantObjectType, &m);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -156,7 +166,7 @@ extern "C" NTSTATUS XBOXAPI NtCreateMutant(ULONG* handle, OBJECT_ATTRIBUTES* att
 }
 XK_EXPORT(NtCreateMutant);
 
-extern "C" NTSTATUS XBOXAPI NtReleaseMutant(ULONG handle, LONG* previous) {
+extern "C" NTSTATUS XBOXAPI NtReleaseMutant(HANDLE handle, LONG* previous) {
     KMUTANT* m;
     NTSTATUS s = reference(handle, &ExMutantObjectType, &m);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -171,13 +181,13 @@ extern "C" NTSTATUS XBOXAPI NtReleaseMutant(ULONG handle, LONG* previous) {
 }
 XK_EXPORT(NtReleaseMutant);
 
-extern "C" NTSTATUS XBOXAPI NtQueryMutant(ULONG handle, LONG* info) {   // {CurrentCount, OwnedByCaller, AbandonedState}
+extern "C" NTSTATUS XBOXAPI NtQueryMutant(HANDLE handle, MUTANT_BASIC_INFORMATION* info) {
     KMUTANT* m;
     NTSTATUS s = reference(handle, &ExMutantObjectType, &m);
     if (!XK_NT_SUCCESS(s)) return s;
-    info[0] = m->Header.SignalState;
-    reinterpret_cast<BOOLEAN*>(info)[4] = m->OwnerThread == xk_thread();
-    reinterpret_cast<BOOLEAN*>(info)[5] = m->Abandoned;
+    info->CurrentCount = m->Header.SignalState;
+    info->OwnedByCaller = m->OwnerThread == xk_thread();
+    info->AbandonedState = m->Abandoned;
     xk_ob_dereference(m);
     return X_STATUS_SUCCESS;
 }
@@ -185,7 +195,7 @@ XK_EXPORT(NtQueryMutant);
 
 // ---- Timers ------------------------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI NtCreateTimer(ULONG* handle, OBJECT_ATTRIBUTES* attributes, ULONG type) {
+extern "C" NTSTATUS XBOXAPI NtCreateTimer(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, ULONG type) {
     if (type > 1) return X_STATUS_INVALID_PARAMETER;
     ETIMER* t;
     NTSTATUS s = create(attributes, &ExTimerObjectType, &t);
@@ -197,7 +207,7 @@ extern "C" NTSTATUS XBOXAPI NtCreateTimer(ULONG* handle, OBJECT_ATTRIBUTES* attr
 XK_EXPORT(NtCreateTimer);
 
 // NtSetTimerEx(Handle, DueTime*, ApcRoutine, ApcMode, ApcContext, Resume, Period, PreviousState*)
-extern "C" NTSTATUS XBOXAPI NtSetTimerEx(ULONG handle, LARGE_INTEGER* due, void* apc_routine, CHAR apc_mode,
+extern "C" NTSTATUS XBOXAPI NtSetTimerEx(HANDLE handle, LARGE_INTEGER* due, void* apc_routine, KPROCESSOR_MODE apc_mode,
                                          void* apc_context, BOOLEAN, LONG period, BOOLEAN* previous) {
     if (period < 0) return X_STATUS_INVALID_PARAMETER;
     ETIMER* t;
@@ -219,7 +229,7 @@ extern "C" NTSTATUS XBOXAPI NtSetTimerEx(ULONG handle, LARGE_INTEGER* due, void*
 }
 XK_EXPORT(NtSetTimerEx);
 
-extern "C" NTSTATUS XBOXAPI NtCancelTimer(ULONG handle, BOOLEAN* current_state) {
+extern "C" NTSTATUS XBOXAPI NtCancelTimer(HANDLE handle, BOOLEAN* current_state) {
     ETIMER* t;
     NTSTATUS s = reference(handle, &ExTimerObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -242,7 +252,7 @@ void XBOXAPI user_apc_kernel(KAPC* apc, void**, void**, void**, void**) { xk_poo
 
 // NtQueueApcThread(Thread, ApcRoutine, ApcContext, IoStatusBlock, Reserved):
 // a user APC calling ApcRoutine(ApcContext, IoStatusBlock, Reserved).
-extern "C" NTSTATUS XBOXAPI NtQueueApcThread(ULONG handle, void* routine, void* context, void* arg1, void* arg2) {
+extern "C" NTSTATUS XBOXAPI NtQueueApcThread(HANDLE handle, void* routine, void* context, void* arg1, void* arg2) {
     XkThread* t;
     NTSTATUS s = reference(handle, &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
@@ -261,13 +271,13 @@ extern "C" NTSTATUS XBOXAPI NtQueueApcThread(ULONG handle, void* routine, void* 
 }
 XK_EXPORT(NtQueueApcThread);
 
-extern "C" NTSTATUS XBOXAPI NtSignalAndWaitForSingleObjectEx(ULONG signal_handle, ULONG wait_handle, CHAR mode,
+extern "C" NTSTATUS XBOXAPI NtSignalAndWaitForSingleObjectEx(HANDLE signal_handle, HANDLE wait_handle, KPROCESSOR_MODE mode,
                                                              BOOLEAN alertable, LARGE_INTEGER* timeout) {
     void* sig;
     void* wait;
-    NTSTATUS s = xk_ob_reference_handle(signal_handle, nullptr, &sig);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(signal_handle), nullptr, &sig);
     if (!XK_NT_SUCCESS(s)) return s;
-    s = xk_ob_reference_handle(wait_handle, nullptr, &wait);
+    s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(wait_handle), nullptr, &wait);
     if (!XK_NT_SUCCESS(s)) {
         xk_ob_dereference(sig);
         return s;

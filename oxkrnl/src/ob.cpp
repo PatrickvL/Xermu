@@ -77,7 +77,7 @@ static void* wait_object(void* object) {
 extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG, void**, ULONG, ULONG, CHAR, BOOLEAN, LARGE_INTEGER*,
                                                      KWAIT_BLOCK*);
 
-extern "C" NTSTATUS XBOXAPI NtWaitForMultipleObjectsEx(ULONG count, ULONG* handles, ULONG wait_type, CHAR mode,
+extern "C" NTSTATUS XBOXAPI NtWaitForMultipleObjectsEx(ULONG count, HANDLE* handles, ULONG wait_type, KPROCESSOR_MODE mode,
                                                        BOOLEAN alertable, LARGE_INTEGER* timeout) {
     constexpr ULONG MAX_WAIT = 64;   // MAXIMUM_WAIT_OBJECTS
     if (count == 0 || count > MAX_WAIT) return X_STATUS_INVALID_PARAMETER;
@@ -87,7 +87,7 @@ extern "C" NTSTATUS XBOXAPI NtWaitForMultipleObjectsEx(ULONG count, ULONG* handl
     ULONG n = 0;
     NTSTATUS s = X_STATUS_SUCCESS;
     for (; n < count; ++n) {
-        s = xk_ob_reference_handle(handles[n], nullptr, &objects[n]);
+        s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handles[n]), nullptr, &objects[n]);
         if (!XK_NT_SUCCESS(s)) break;
         waits[n] = wait_object(objects[n]);
     }

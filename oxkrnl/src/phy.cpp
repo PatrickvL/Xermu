@@ -27,7 +27,7 @@ extern "C" {
 
 ULONG XBOXAPI PhyGetLinkState
 (
-	BOOLEAN Param
+	ULONG Param
 )
 {
 	// Return 0 = link down (no network cable connected)
@@ -37,7 +37,7 @@ XK_EXPORT(PhyGetLinkState);
 
 NTSTATUS XBOXAPI PhyInitialize
 (
-	BOOLEAN Param1,
+	ULONG Param1,
 	PVOID Param2
 )
 {

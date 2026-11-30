@@ -327,28 +327,30 @@ ULONG xk_contiguous_protect(ULONG pa) {
     return pfn < g_pages && g_protect[pfn] ? g_protect[pfn] : 0x04;   // PAGE_READWRITE
 }
 
-extern "C" PVOID_32 XBOXAPI MmAllocateContiguousMemoryEx(ULONG bytes, ULONG lowest, ULONG highest, ULONG alignment,
-                                                          ULONG protect) {
-    if (!bytes || !xk_valid_system_protect(protect)) return 0;
+extern "C" PVOID XBOXAPI MmAllocateContiguousMemoryEx(SIZE_T bytes, ULONG_PTR lowest, ULONG_PTR highest,
+                                                       ULONG_PTR alignment, ULONG protect) {
+    if (!bytes || !xk_valid_system_protect(protect)) return nullptr;
     ULONG pages = (bytes + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
     ULONG align = alignment > XK_PAGE_SIZE ? alignment / XK_PAGE_SIZE : 1;
     ULONG pa = xk_alloc_pages(pages, lowest, highest, align);
     if (pa) xk_set_contiguous_protect(pa, pages * XK_PAGE_SIZE, protect);
-    return pa ? (PVOID_32)xk_pa_to_va(pa) : 0;
+    return pa ? xk_pa_ptr<void>(pa) : nullptr;
 }
 XK_EXPORT(MmAllocateContiguousMemoryEx);
 
-extern "C" PVOID_32 XBOXAPI MmAllocateContiguousMemory(ULONG bytes) {
+extern "C" PVOID XBOXAPI MmAllocateContiguousMemory(SIZE_T bytes) {
     return MmAllocateContiguousMemoryEx(bytes, 0, 0xFFFFFFFF, 0, 0x04 /* PAGE_READWRITE */);
 }
 XK_EXPORT(MmAllocateContiguousMemory);
 
-extern "C" VOID XBOXAPI MmFreeContiguousMemory(PVOID_32 base) {
+extern "C" VOID XBOXAPI MmFreeContiguousMemory(PVOID base_address) {
+    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + g_ram_size) xk_free_pages(base - XK_CONTIGUOUS_VA);
 }
 XK_EXPORT(MmFreeContiguousMemory);
 
-extern "C" ULONG XBOXAPI MmGetPhysicalAddress(PVOID_32 va) {
+extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address) {
+    const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(base_address);
     if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + g_ram_size) return va - XK_CONTIGUOUS_VA;
     ULONG pde = page_dir()[va >> 22];
     if (!(pde & PTE_PRESENT)) return 0;
@@ -359,28 +361,28 @@ extern "C" ULONG XBOXAPI MmGetPhysicalAddress(PVOID_32 va) {
 XK_EXPORT(MmGetPhysicalAddress);
 
 // Devices are identity mapped and RAM is at 0x80000000.
-extern "C" PVOID_32 XBOXAPI MmMapIoSpace(ULONG pa, ULONG /*bytes*/, ULONG /*protect*/) {
-    if (pa >= 0xFD000000u) return pa;
-    if (pa < g_ram_size) return xk_pa_to_va(pa);
-    return 0;
+extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR pa, SIZE_T /*bytes*/, ULONG /*protect*/) {
+    if (pa >= 0xFD000000u) return reinterpret_cast<PVOID>(pa);
+    if (pa < g_ram_size) return xk_pa_ptr<void>(pa);
+    return nullptr;
 }
 XK_EXPORT(MmMapIoSpace);
 
-extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID_32, ULONG) {}
+extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID, SIZE_T) {}
 XK_EXPORT(MmUnmapIoSpace);
 
-extern "C" PVOID_32 XBOXAPI ExAllocatePoolWithTag(ULONG bytes, ULONG tag) {
-    return (PVOID_32)xk_pool_alloc(bytes, tag);
+extern "C" PVOID XBOXAPI ExAllocatePoolWithTag(SIZE_T bytes, ULONG tag) {
+    return xk_pool_alloc(bytes, tag);
 }
 XK_EXPORT(ExAllocatePoolWithTag);
 
-extern "C" PVOID_32 XBOXAPI ExAllocatePool(ULONG bytes) { return ExAllocatePoolWithTag(bytes, 0x656E6F4E /* "None" */); }
+extern "C" PVOID XBOXAPI ExAllocatePool(SIZE_T bytes) { return ExAllocatePoolWithTag(bytes, 0x656E6F4E /* "None" */); }
 XK_EXPORT(ExAllocatePool);
 
-extern "C" VOID XBOXAPI ExFreePool(PVOID_32 p) { xk_pool_free((void*)p); }
+extern "C" VOID XBOXAPI ExFreePool(PVOID p) { xk_pool_free(p); }
 XK_EXPORT(ExFreePool);
 
-extern "C" ULONG XBOXAPI ExQueryPoolBlockSize(PVOID_32 p) {
+extern "C" ULONG XBOXAPI ExQueryPoolBlockSize(PVOID p) {
     return p ? (reinterpret_cast<PoolBlock*>(p) - 1)->size - sizeof(PoolBlock) : 0;
 }
 XK_EXPORT(ExQueryPoolBlockSize);

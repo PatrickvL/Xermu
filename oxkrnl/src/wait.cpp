@@ -413,9 +413,10 @@ static BOOLEAN alert(XkThread* t, CHAR mode) {
     return was;
 }
 
-extern "C" NTSTATUS XBOXAPI KeAlertThread(ULONG handle) {
+// Ordinals 92 and 93 take a thread handle (NtAlertThread's semantics).
+extern "C" NTSTATUS XBOXAPI KeAlertThread(HANDLE handle) {
     void* t;
-    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
     alert(static_cast<XkThread*>(t), 1);
     xk_ob_dereference(t);
@@ -423,9 +424,9 @@ extern "C" NTSTATUS XBOXAPI KeAlertThread(ULONG handle) {
 }
 XK_EXPORT(KeAlertThread);
 
-extern "C" NTSTATUS XBOXAPI KeAlertResumeThread(ULONG handle, ULONG* previous) {
+extern "C" NTSTATUS XBOXAPI KeAlertResumeThread(HANDLE handle, PULONG previous) {
     void* t;
-    NTSTATUS s = xk_ob_reference_handle(handle, &PsThreadObjectType, &t);
+    NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
     alert(static_cast<XkThread*>(t), 1);
     ULONG was = KeResumeThread(static_cast<XkThread*>(t));
