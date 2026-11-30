@@ -129,7 +129,7 @@ it.
 | Texgen view model | 5c59ae22e4, #3086 | INFINITE_VIEWER: sphere map / reflection use a constant eye vector (xemu: (0, 0, 1)) | a (2c76792), xemu's (0, 0, 1). Texgen 10/10 (the two NormalMap pages are not produced by this suite build); Texgen_normal_map 15/27: MatrixOff / Shift*Minus sample outside [0, 1], i.e. the border colour (texture side, see the border rows) | texgen_tests.cpp, texgen_normal_map_tests.cpp |
 | Texgen R / Q plane order | 4cff9c27f3 | A transform-context slot swap | a: reads the method registers in S, T, R, Q order | texgen_tests.cpp |
 | Skinning modes | f3b7fefde4, c331854c55 | 1 = 2G, 2 = 2, ... ; G modes generate the last weight | a | — |
-| Invalid w | f54b207812, 854a001063, 63cb75ce84 | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport | a (aee6a8e): ±[2^-64, 2^64] for fixed function and programs. W_param 40/110 on Intel, unchanged from main: the ff_w_zero / ff_w_zero_inf / prog_w_zero_inf / rcc_w_zero_inf pages are wrong (e.g. a quad whose w is 2^-64 lands at the origin instead of the screen centre: the hardware's clamped w must scale x / y as well); open | w_param_tests.cpp |
+| Invalid w | f54b207812, 854a001063, 63cb75ce84 | w is clamped away from 0 and Inf, keeping its sign, **before** the viewport | a (aee6a8e): ±[2^-64, 2^64] for fixed function and programs. W_param 40/110 on Intel, unchanged from main: the ff_w_zero / ff_w_zero_inf / prog_w_zero_inf / rcc_w_zero_inf pages are wrong A quad whose w is 2^-64 lands at the origin instead of the screen centre. These pages set viewport scale 0 and offset (320, 240) with identity matrices, so the fixed function adds SET_VIEWPORT_OFFSET after the divide, as xemu's vsh-ff.c does. Tried: adding it raises W_param to 77/110, but shifts every fixed-function draw that has D3D's sub-pixel offset by about half a pixel (Combiner 5.5k → 27k bad pixels per page; Textures and Halo frames change). The NV2A's pixel-centre convention has to change together with it, which is raster work; open | w_param_tests.cpp |
 | Fog: curves and ABS modes | vsh.c; golden images | Golden fit (Fog_param, Fog_exceptional_value): EXP 2^(16(t + b − 1.5)), EXP_ABS 2^(−16\|t + b − 1.5\|), EXP2 / EXP2_ABS 2^(−32(t + b − 1.5)²), LINEAR b + t − 1, LINEAR_ABS b + \|d\|·scale − 1, with t = d·scale. xemu instead adds the bias outside the exponential and takes abs of the factor | a (aee6a8e), verified on Intel: Fog_param 54/54. The factor is clamped to [0, 1] before the NaN / infinity constant is mixed in (an infinite EXP factor made it NaN) | fog_tests.cpp, fog_param_tests.cpp |
 | Fog: clamping | 634577c753, db8d27b9f4, #2474 #2412 #2200 #632 | The [0, 1] clamp is **per pixel**, and so is the curve: hardware evaluates it on the interpolated distance (interpolating the factor, as xemu, leaves ~0.05 too little fog inside large EXP triangles; Fog_vsh). Infinite t and a NaN factor give mode-dependent constants | a (aee6a8e): Fog_vsh and Fog_inf_coord 6/6 up to edge pixels. Fog_exceptional_value 96/96 on Intel: a NaN distance stays NaN times a multiplier of 0, an infinite one times 0 is 0 for the EXP modes but NaN for LINEAR / LINEAR_ABS. With multiplier 0, x = b − 1.5 holds: b = 1 gives 2^-8, which the hardware shows as no fog at all (Xermu: 1 LSB off) | fog_tests.cpp, fog_exceptional_value_tests.cpp |
 | Fog off | vsh.c | With fog off, the FOG register alpha is still oFog.x | c: Xermu forces 1.0 | fog_tests.cpp |
@@ -320,3 +320,64 @@ render. The list is meant to become new tests for abaire's repository.
   *Test:* clear a 16-bit surface to a mid grey (e.g. 0x7BEF), then blend a
   quad with ONE / ONE (source 0) or ZERO / ONE and with DST_COLOR factors,
   reading the raw words back.
+
+### Vertex and fog side
+
+### Fog factor quantisation: truncate or round?
+- **Question.** Is the per-pixel fog factor (the FOG register alpha)
+  truncated or rounded to 8 bits before the final combiner uses it?
+- **Why no page settles it.** The only exact data point is
+  INF-FogExc-*-fog_x with multiplier 0 and bias 1 (x = b − 1.5 = −0.5): EXP
+  gives 2^-8, and the hardware shows pure fog colour. Truncation gives
+  0 there, rounding 1/255. A single 1-LSB pixel value can come from other
+  places too (combiner precision, the curve itself), and every other fog
+  page has smooth gradients where the two differ by 1 LSB in scattered
+  pixels.
+- **New test.** Fixed function, fog on, FOG_GEN FOG_X, LINEAR mode,
+  multiplier 0, so the factor is the constant b − 1. Draw a row of
+  full-screen-height strips with b − 1 = k/255 + 0.25/255,
+  k/255 + 0.5/255 and k/255 + 0.75/255 for a few k (say 0, 1, 127, 254).
+  Use fog colour 0x000000 and diffuse 0xFFFFFF with the final combiner
+  A = fog alpha, B = diffuse, C = 0 (the output is the factor × 255).
+  Read back each strip's value: truncation gives k for all three offsets;
+  rounding gives k, k + 1, k + 1.
+
+### Fog with an infinite distance times a zero multiplier
+- **Question.** Does the EXP family really compute t = inf · 0 = 0
+  (x = b − 1.5), while LINEAR takes it as NaN? Or are both NaN, with the
+  EXP NaN constant depending on the bias?
+- **Why no page settles it.** INF-FogExc has only four biases (−1, 1, 1.5,
+  1000). They fit x = b − 1.5 for EXP / EXP_ABS / EXP2 / EXP2_ABS. But the
+  b = 1 case is within 1 LSB of full fog (see above), so it does not
+  separate "2^-8" from "0".
+- **New test.** oFog = +inf from a vertex program, multiplier 0, EXP
+  mode. Use biases chosen so that 2^(16 (b − 1.5)) spans the range: b =
+  1.5 − n/16 for n = 0, 1, 2, 4, 8 (factors 1, 0.5, 0.25, 1/16, 1/256).
+  Read the factor as above. x = b − 1.5 gives those values; a NaN rule
+  gives one constant for all of them.
+
+### ABS_PLANAR fog with a negative eye w
+- **Question.** In ABS_PLANAR, is the abs applied before or after the
+  eye-space w divide, and how does a tiny negative w behave?
+- **Why no page settles it.** Two pages disagree with every single
+  formula tried. Fog_eye_space_W MVZeroW w = −1e-6 acts like a large
+  negative distance (unfogged). MVScale k = −1 (xyz and w negated) keeps
+  the reference distance.
+- **New test.** ABS_PLANAR, LINEAR, plane (0, 0, 1, 0). Draw strips with
+  eye position (0, 0, z, w) for z ∈ {+10, −10} × w ∈ {1, −1, 1e-6, −1e-6,
+  0.5, −0.5}, by putting the w into the model view's last column. Read the
+  fog factor per strip. That gives d's sign and magnitude for each
+  sign / size combination of z and w.
+
+### Fixed-function SPEC_ALPHA fog with LINEAR
+- **Question.** What distance does FOG_GEN SPEC_ALPHA give in LINEAR mode?
+  On hardware, FogGen_FF-linear-spec_alpha (bias 0, multiplier 2) is about
+  0.05 more fogged than b + 2a − 1 with the interpolated specular alpha,
+  with the same slope.
+- **Why no page settles it.** The FogGen page varies the specular alpha
+  per vertex under perspective, so a constant offset, a different
+  interpolation and a scaled alpha all fit roughly.
+- **New test.** Screen-aligned quads (w = 1) with a constant specular alpha
+  a ∈ {0, 0.25, 0.5, 0.75, 1} per quad, LINEAR with bias 1 and multiplier
+  {0.5, 1}. Read the factor per quad. It gives the exact mapping from a
+  to d.
