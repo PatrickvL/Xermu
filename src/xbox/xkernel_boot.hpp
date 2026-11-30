@@ -61,23 +61,37 @@ inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
 // A hard disk for titles booted from a disc: the five partitions of a
 // retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), small (16 MiB
 // each) and freshly formatted FATX with 16 KiB clusters, as retail disks
-// have (XAPI checks the cluster size), and empty roots.
-inline std::vector<uint8_t> xkernel_title_disk() {
-    constexpr uint32_t PARTS = 5, PART_SECTORS = 32768, FIRST_LBA = 8, CLUSTER = 16384;
-    constexpr uint32_t CLUSTERS = (PART_SECTORS * 512 - 0x1000) / CLUSTER;
-    constexpr uint32_t FAT_BYTES = (CLUSTERS * 2 + 0xFFF) & ~0xFFFu;   // FAT16, padded to 4 KiB
+// have (XAPI checks the cluster size), and empty roots.  `cache5_mb` makes
+// partition 5, the utility drive titles copy their data to (Halo's maps,
+// Galleon's resources), larger: up to 256 MiB, which the image holds in RAM.
+// XERMU_XKERNEL_CACHE_MB: partition 5's size for the tools (opt-in; 16 MiB
+// without it).
+inline uint32_t xkernel_cache5_mb_from_env() {
+    const char* e = getenv("XERMU_XKERNEL_CACHE_MB");
+    return e && *e ? (uint32_t)strtoul(e, nullptr, 10) : 16;
+}
+
+inline std::vector<uint8_t> xkernel_title_disk(uint32_t cache5_mb = 16) {
+    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768;
+    if (cache5_mb < 16) cache5_mb = 16;
+    if (cache5_mb > 256) cache5_mb = 256;
+    uint32_t sectors[PARTS] = {SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, cache5_mb * 2048};
     auto put32 = [](std::vector<uint8_t>& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
-    std::vector<uint8_t> disk((uint64_t)(FIRST_LBA + PARTS * PART_SECTORS) * 512, 0);
+    uint64_t total = FIRST_LBA;
+    for (uint32_t s : sectors) total += s;
+    std::vector<uint8_t> disk(total * 512, 0);
     memcpy(&disk[0], "****PARTINFO****", 16);
     const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
                                 "XBOX GAME SWAP 3"};
+    uint32_t lba = FIRST_LBA;
     for (uint32_t p = 0; p < PARTS; ++p) {
-        const uint32_t lba = FIRST_LBA + p * PART_SECTORS;
+        const uint32_t clusters = (sectors[p] * 512 - 0x1000) / CLUSTER;
+        const uint32_t fat_bytes = (clusters * 2 + 0xFFF) & ~0xFFFu;   // FAT16 (under 65525 clusters), padded to 4 KiB
         const size_t e = 48 + p * 32;
         memcpy(&disk[e], names[p], 16);
         put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
         put32(disk, e + 20, lba);
-        put32(disk, e + 24, PART_SECTORS);
+        put32(disk, e + 24, sectors[p]);
         const size_t off = (size_t)lba * 512;
         put32(disk, off + 0, 0x58544146u);   // 'FATX'
         put32(disk, off + 4, 0x10000000u + p);
@@ -85,7 +99,8 @@ inline std::vector<uint8_t> xkernel_title_disk() {
         put32(disk, off + 12, 1);            // root directory at cluster 1
         const uint16_t fat[2] = {0xFFF8, 0xFFFF};
         memcpy(&disk[off + 0x1000], fat, sizeof fat);
-        memset(&disk[off + 0x1000 + FAT_BYTES], 0xFF, CLUSTER);   // empty root directory
+        memset(&disk[off + 0x1000 + fat_bytes], 0xFF, CLUSTER);   // empty root directory
+        lba += sectors[p];
     }
     return disk;
 }
