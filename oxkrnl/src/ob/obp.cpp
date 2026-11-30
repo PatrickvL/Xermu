@@ -86,7 +86,7 @@ BOOLEAN ObpAllocateNewHandleTable()
 			return FALSE;
 		}
 
-		memcpy(NewRootTable, ObpObjectHandleTable.RootTable, OldTableSize);
+		memcpy(NewRootTable, ObpObjectHandleTable.RootTable, sizeof(HANDLE) * OB_TABLES_PER_SEGMENT * OldTableSize);
 		ExFreePool(ObpObjectHandleTable.RootTable);
 		ObpObjectHandleTable.RootTable = (PVOID **)NewRootTable;
 	}
@@ -115,7 +115,8 @@ HANDLE ObpCreateHandleForObject(PVOID Object)
 	// table element, and writes the object address to it, so that successive references to the handle can recover the object
 	HANDLE Handle = UlongToHandle(ObpObjectHandleTable.FirstFreeTableEntry);
 	PVOID *HandlePtr = GetHandleContentsPointer(Handle);
-	ObpObjectHandleTable.FirstFreeTableEntry = DecodeFreeHandle(*HandlePtr);
+	// (-1 ends the free list: it decodes to itself, not to -2.)
+	ObpObjectHandleTable.FirstFreeTableEntry = (*HandlePtr == (PVOID)-1) ? -1 : (LONG_PTR)DecodeFreeHandle(*HandlePtr);
 	*HandlePtr = Object;
 	++ObpObjectHandleTable.HandleCount;
 	++GetObjHeader(Object)->HandleCount;
@@ -130,7 +131,7 @@ PVOID ObpDestroyObjectHandle(HANDLE Handle)
 		PVOID Object = *HandlePtr;
 
 		if (Object && !IsFreeHandle(Object)) {
-			*HandlePtr = (PVOID)ObpObjectHandleTable.FirstFreeTableEntry;
+			*HandlePtr = UlongToHandle(EncodeFreeHandle(ObpObjectHandleTable.FirstFreeTableEntry));   // marked free (-1 stays -1)
 			ObpObjectHandleTable.FirstFreeTableEntry = HandleToUlong(Handle);
 			--ObpObjectHandleTable.HandleCount;
 

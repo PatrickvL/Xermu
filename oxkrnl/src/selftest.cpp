@@ -460,6 +460,28 @@ void test_named_objects() {
     NtCreateEvent(&again, nullptr, 0, 0);
     NtClose((HANDLE)again);
     check("closed handles are reused", first && first == again);
+
+    // Past the first handle table (64 handles) and the first segment of the
+    // root table (512): every handle names its own object; closed ones are
+    // refused.
+    static ULONG many[600];
+    bool mok = true;
+    for (ULONG i = 0; i < 600; ++i) {
+        many[i] = 0;
+        mok = mok && NT_SUCCESS(NtCreateEvent(&many[i], nullptr, 0, 0)) && many[i];
+    }
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    if (mok) {
+        NtSetEvent(many[599], nullptr);
+        mok = NtWaitForSingleObject((HANDLE)many[599], 0, &zero) == X_STATUS_SUCCESS &&
+              NtWaitForSingleObject((HANDLE)many[0], 0, &zero) == X_STATUS_TIMEOUT &&
+              NtWaitForSingleObject((HANDLE)many[70], 0, &zero) == X_STATUS_TIMEOUT;
+    }
+    for (ULONG i = 0; i < 600; ++i)
+        if (many[i]) NtClose((HANDLE)many[i]);
+    mok = mok && !NT_SUCCESS(NtWaitForSingleObject((HANDLE)many[70], 0, &zero));
+    check("600 handles: past the first table and segment, closed ones refused", mok);
 }
 
 void test_symbolic_links() {
