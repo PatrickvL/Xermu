@@ -38,7 +38,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     p.dma_base    = nv.resolve_dma_base();
     p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
     p.ramht       = regs[pfifo::RAMHT / 4];
-    p.pramin_base = nv.pramin_ram_base;
+    p.pramin_base = nv.pramin_gpu_base();
     p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
     {
         // NV_DMA limit: instance + 4.

@@ -190,7 +190,13 @@ void mark_dirty(uint start, uint size) {
 
 // ===================== Instance memory (RAMHT, DMA objects) ================
 
-uint pramin_read(uint off) { return ram_read32(gpu.data[CTL_PRAMIN_BASE] + off); }
+// Instance memory: at a base, or (bit 0 set) the hardware's layout, counted
+// down from the RAM top (the base) in 64-byte blocks (Nv2aState::pramin_ptr).
+uint pramin_read(uint off) {
+    uint base = gpu.data[CTL_PRAMIN_BASE];
+    if ((base & 1u) != 0u) return ram_read32((base & ~1u) - (off & ~63u) - 64u + (off & 60u));
+    return ram_read32(base + off);
+}
 
 // Object handle → instance offset (RAMHT scan; ~0 when absent).  Each entry
 // is { handle, context }; context bit 31 = valid, [15:0] = instance / 16.

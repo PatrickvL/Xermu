@@ -16,7 +16,11 @@
 // requires the title to present N frames: N writes of the NV2A's scan-out
 // address (PCRTC_START, which D3D's vblank handler sets on every present,
 // to the same buffer when the title copies instead of flipping; the
-// display mode set counts as one), and stops once it has.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
+// display mode set counts as one), and stops once it has; it then also
+// checks that the GPU pusher's view of instance memory (from guest RAM, as
+// its shader reads it) agrees with the PRAMIN window's, over the whole MB:
+// a title that runs here on the CPU pusher can otherwise stall on the GPU
+// pusher, whose RAMHT and DMA objects would not be where D3D wrote them.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
 // console's).
 
 #include "xbox/xkernel_boot.hpp"
@@ -265,6 +269,14 @@ int main(int argc, char** argv) {
         frames = sys.hw->nv2a.diag_scanouts;
         if (expect_frames && frames >= expect_frames) break;
     }
+    uint32_t pramin_mismatch = 0, pramin_first = 0;
+    if (expect_frames) {
+        auto& nv = sys.hw->nv2a;
+        for (uint32_t off = 0; off < xbox::Nv2aState::PRAMIN_SIZE; off += 4) {
+            const uint32_t window = xbox::nv2a_read(xbox::NV2A_BASE + 0x700000 + off, 4, &nv);
+            if (window != nv.pramin_gpu_read32(off) && !pramin_mismatch++) pramin_first = off;
+        }
+    }
     printf("\n[test] stopped at EIP=%08X after <= %llu steps, %u frames presented\n", sys.exec->ctx.eip,
            (unsigned long long)done, frames);
     sys.shutdown();
@@ -287,6 +299,11 @@ int main(int argc, char** argv) {
     if (!selftest && !contains("[xe] calling XBE entry point")) { printf("[test] missing: the XBE entry point\n"); ++failed; }
     for (const std::string& m : expect)
         if (!contains(m.c_str())) { printf("[test] missing: %s\n", m.c_str()); ++failed; }
+    if (pramin_mismatch) {
+        printf("[test] the GPU pusher sees other instance memory than the PRAMIN window: %u dwords differ, first at "
+               "offset 0x%X\n", pramin_mismatch, pramin_first);
+        ++failed;
+    }
     if (frames < expect_frames) { printf("[test] %u frames presented, expected %u\n", frames, expect_frames); ++failed; }
     if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {
         printf("[test] the self-test did not pass\n");

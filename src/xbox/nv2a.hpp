@@ -237,6 +237,43 @@ struct Nv2aState {
     uint32_t pramin_ram_base = 0;         // guest PA of GPU instance memory
     uint32_t pramin_ram_size = 0;         // size of GPU instance memory
 
+    // The hardware's layout instead (kernel boots, whose D3D asks the
+    // kernel where instance memory is): PRAMIN is the last MB of RAM,
+    // addressed from the top down in 64-byte blocks, the bytes in a block in
+    // order: offset X is at RAM top - (X & ~63) - 64 + (X & 63).  So D3D's
+    // instance memory, PRAMIN offsets padding .. padding + size, is the top
+    // `size` bytes below RAM top - padding, which MmClaimGpuInstanceMemory
+    // reports (nxbx's model, measured on a retail console by ergo720).
+    uint32_t ram_bytes       = 0;         // guest RAM size (a power of two), set by the machine
+    bool     pramin_reversed = false;
+    uint32_t pramin_top      = 0;         // RAM size: where PRAMIN offset 0 counts down from
+    static constexpr uint32_t PRAMIN_BLOCK = 64;
+
+    // RAM behind the dword at PRAMIN offset `off`, or nullptr (the internal
+    // pramin[] array holds it).
+    uint8_t* pramin_ptr(uint32_t off) const {
+        off &= ~3u;
+        if (pramin_reversed) {
+            if (!pramin_ram || off >= PRAMIN_SIZE || off + PRAMIN_BLOCK > pramin_top) return nullptr;
+            return pramin_ram + (pramin_top - (off & ~(PRAMIN_BLOCK - 1)) - PRAMIN_BLOCK + (off & (PRAMIN_BLOCK - 1)));
+        }
+        if (pramin_ram && off + 4 <= pramin_ram_size) return pramin_ram + pramin_ram_base + off;
+        return nullptr;
+    }
+    // Where the GPU pusher finds instance memory: the base it adds offsets
+    // to, or for the hardware layout the RAM top with bit 0 set.
+    uint32_t pramin_gpu_base() const { return pramin_reversed ? (pramin_top | 1u) : pramin_ram_base; }
+    // A dword of instance memory as the GPU pusher reads it from guest RAM
+    // (pramin_read in pushbuf_parse.comp.glsl: keep the two in step), for
+    // tests that check the GPU's view against the PRAMIN window's.
+    uint32_t pramin_gpu_read32(uint32_t off) const {
+        const uint32_t base = pramin_gpu_base();
+        const uint32_t pa = (base & 1u) ? (base & ~1u) - (off & ~63u) - 64u + (off & 60u) : base + (off & ~3u);
+        uint32_t v = 0;
+        if (pramin_ram && ram_bytes) memcpy(&v, pramin_ram + (pa & (ram_bytes - 1)), 4);   // as ram_read32
+        return v;
+    }
+
     // PTIMER: free-running nanosecond counter, plus an offset set by guest
     // writes to TIME_0/TIME_1.  It follows the device clock (device_clock
     // ticks at device_clock_hz, set by the Xbox setup), so guest-visible time
@@ -531,9 +568,8 @@ struct Nv2aState {
     // configured pramin_ram).
     uint32_t pramin_read32(uint32_t off) const {
         uint32_t v = 0;
-        if (pramin_ram && off + 4 <= pramin_ram_size)
-            memcpy(&v, pramin_ram + pramin_ram_base + off, 4);
-        if (v == 0 && off + 4 <= PRAMIN_SIZE)
+        if (const uint8_t* p = pramin_ptr(off)) memcpy(&v, p, 4);
+        if (v == 0 && !pramin_reversed && off + 4 <= PRAMIN_SIZE)
             memcpy(&v, pramin + off, 4);
         return v;
     }
@@ -955,9 +991,7 @@ struct Nv2aState {
             uint32_t ramfc_base = ((ramfc_reg >> 12) & 0x1FFF) << 4;
             uint32_t channel = pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
             uint32_t ctx_off = ramfc_base + channel * 64;
-            uint32_t ram_addr = pramin_ram_base + ctx_off + 4; // +4 = GET offset in RAMFC entry
-            if (ram_addr + 4 <= pramin_ram_base + pramin_ram_size)
-                memcpy(pramin_ram + ram_addr, &get, 4);
+            if (uint8_t* p = pramin_ptr(ctx_off + 4)) memcpy(p, &get, 4);   // +4 = GET in the RAMFC entry
         }
         pfifo_regs[pfifo::CACHE1_STATUS / 4] =
             get == pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] ? pfifo::STATUS_IDLE : 0u;
@@ -1099,9 +1133,9 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     if (off >= 0x700000 && off < 0x800000) {
         uint32_t r = off - 0x700000;
         // If guest RAM backing is set, redirect to GPU instance memory in RAM.
-        if (nv->pramin_ram && r + 4 <= nv->pramin_ram_size) {
+        if (const uint8_t* p = nv->pramin_ptr(r)) {
             uint32_t v;
-            memcpy(&v, nv->pramin_ram + nv->pramin_ram_base + r, 4);
+            memcpy(&v, p, 4);
             return v;
         }
         if (r + 3 < Nv2aState::PRAMIN_SIZE) {
@@ -1219,13 +1253,10 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             // Try reading from pramin_ram first, then internal pramin[].
             uint32_t put = 0, get = 0;
             if (nv->pramin_ram) {
-                uint32_t ram_addr = nv->pramin_ram_base + ctx_off;
-                if (ram_addr + 64 <= nv->pramin_ram_base + nv->pramin_ram_size) {
-                    memcpy(&put, nv->pramin_ram + ram_addr + 0, 4);
-                    memcpy(&get, nv->pramin_ram + ram_addr + 4, 4);
-                }
-                xlog::print(xlog::Level::debug, "[diag] RAMFC load: base=0x%X ctx_off=0x%X ram_addr=0x%X -> PUT=0x%X GET=0x%X\n",
-                    nv->pramin_ram_base, ctx_off, ram_addr, put, get);
+                if (const uint8_t* p = nv->pramin_ptr(ctx_off)) memcpy(&put, p, 4);
+                if (const uint8_t* p = nv->pramin_ptr(ctx_off + 4)) memcpy(&get, p, 4);
+                xlog::print(xlog::Level::debug, "[diag] RAMFC load: base=0x%X ctx_off=0x%X -> PUT=0x%X GET=0x%X\n",
+                    nv->pramin_ram_base, ctx_off, put, get);
             } else {
                 xlog::print(xlog::Level::debug, "[diag] RAMFC load: pramin_ram=NULL, using internal pramin[]\n");
             }
@@ -1349,8 +1380,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
     // --- PRAMIN (0x700000) ---
     if (off >= 0x700000 && off < 0x800000) {
         uint32_t r = off - 0x700000;
-        if (nv->pramin_ram && r + 4 <= nv->pramin_ram_size) {
-            memcpy(nv->pramin_ram + nv->pramin_ram_base + r, &val, 4);
+        if (uint8_t* p = nv->pramin_ptr(r)) {
+            memcpy(p, &val, 4);
             return;
         }
         if (r + 3 < Nv2aState::PRAMIN_SIZE)

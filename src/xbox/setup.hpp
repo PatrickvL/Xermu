@@ -477,6 +477,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->nv2a.pramin_ram      = exec.phys;
     hw->nv2a.pramin_ram_base = 0x03FE0000;
     hw->nv2a.pramin_ram_size = 16 * 4096;  // 64 KB
+    hw->nv2a.ram_bytes       = exec.ram_size;
 
     // If the 4GB fastmem window committed NV2A pages, wire the pointer so
     // update_irq() can sync computed registers to fastmem for direct reads.
