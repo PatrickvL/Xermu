@@ -59,6 +59,7 @@ void set_gate(ULONG vector, void (*handler)()) {
 extern "C" void (*const xk_isr_exceptions[32])();
 extern "C" void (*const xk_isr_irqs[16])();
 extern "C" void xk_isr_unexpected();
+extern "C" void xk_isr_debug_service();
 
 void xk_ki_init(ULONG boot_stack_limit, ULONG boot_stack_base) {
     xk_pcr.NtTib.ExceptionList = 0xFFFFFFFF;
@@ -101,6 +102,7 @@ void xk_ki_init(ULONG boot_stack_limit, ULONG boot_stack_base) {
     for (ULONG v = 0; v < 256; ++v) set_gate(v, xk_isr_unexpected);
     for (ULONG v = 0; v < 32; ++v) set_gate(v, xk_isr_exceptions[v]);
     for (ULONG i = 0; i < 16; ++i) set_gate(XK_IRQ_VECTOR_BASE + i, xk_isr_irqs[i]);
+    set_gate(0x2D, xk_isr_debug_service);
     DescriptorPtr idtr = {sizeof(g_idt) - 1, (ULONG)g_idt};
     __asm__ volatile("lidt %0" ::"m"(idtr) : "memory");
 
@@ -127,6 +129,26 @@ extern "C" void XKCDECL xk_trap(XkTrapFrame* f) {
     }
     if (f->vector < 32) {
         xk_dispatch_trap(f);   // to the thread's exception handlers; returns only to resume
+        return;
+    }
+    if (f->vector == 0x2D) {
+        // The debug service, as titles reach it without a debugger:
+        // EAX = 1 (BREAKPOINT_PRINT) prints the STRING at ECX; a prompt
+        // (2) reads nothing; symbol loads (3, 4) are ignored.  The INT 3
+        // that follows each INT 2D, for a debugger, is skipped.
+        if (f->eax == 1 && f->ecx >= 0x10000) {
+            const auto* s = reinterpret_cast<const ANSI_STRING*>(f->ecx);
+            if ((ULONG)s->Buffer >= 0x10000) {
+                char line[256];
+                ULONG n = s->Length < sizeof line - 1 ? s->Length : sizeof line - 1;
+                memcpy(line, s->Buffer, n);
+                line[n] = 0;
+                xk_puts(line);
+            }
+        } else if (f->eax == 2) {
+            f->eax = 0;   // nothing typed
+        }
+        if (*reinterpret_cast<const UCHAR*>(f->eip) == 0xCC) ++f->eip;
         return;
     }
     xk_printf("xboxkrnl: unexpected interrupt at %08x\n", f->eip);

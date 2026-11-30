@@ -86,6 +86,14 @@ _xk_isr_unexpected:
     pushl $0xFFFFFFFF
     jmp xk_trap_common
 
+// INT 2D, the debug service (DbgPrint and friends without a debugger).
+    .globl _xk_isr_debug_service
+    .p2align 4
+_xk_isr_debug_service:
+    pushl $0
+    pushl $0x2D
+    jmp xk_trap_common
+
     .p2align 4
 xk_trap_common:
     pushal
