@@ -56,7 +56,8 @@ layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
 layout(location = 11) noperspective in float v_zn;
-layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope (vertex shader)   // z in the clip range, 0..1 (unclamped)
+layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope (vertex shader)
+layout(location = 13) noperspective in float v_rw;   // 1 / w, for TEXTURE_PERSPECTIVE_ENABLE off   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
     uint rt_width;
@@ -883,11 +884,17 @@ uint zeta_float_encode(float z, uint kind) {
 // interpolated w.  Polygon offset (see polygon_offset()) is added in zeta
 // units.
 float g_zoffset = 0.0;
+// The fragment's 1 / w: gl_FragCoord.w, unless CONTROL0
+// TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
+// w = 1 and passes 1 / w linearly).
+float frag_rw() {
+    return (vs_read(0x0290u) & 0x100000u) != 0u ? gl_FragCoord.w : v_rw;
+}
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
 uint fragment_depth(uint kind, uint control0) {
     float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
-    float z = (control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w
+    float z = (control0 & 0x10000u) != 0u ? 1.0 / frag_rw()
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
     z = g_zclamped ? g_zclamp_value : z + g_zoffset;
     if ((control0 & 0x1000u) != 0u)
@@ -972,9 +979,9 @@ float polygon_offset(uint prim, uint control0) {
     uint en = vs_read(pmode == 0x1B00u ? 0x0330u : pmode == 0x1B01u ? 0x0334u : 0x0338u);
     bool wbuf = (control0 & 0x10000u) != 0u;
     float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
-    float v = wbuf ? gl_FragCoord.w : gl_FragCoord.z * (zmax - zmin);
+    float v = wbuf ? frag_rw() : gl_FragCoord.z * (zmax - zmin);
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
-    if (wbuf) slope /= gl_FragCoord.w * gl_FragCoord.w;
+    if (wbuf) slope /= frag_rw() * frag_rw();
     if (prim <= 4u || en == 0u) return 0.0;
     if (wbuf && pmode == 0x1B02u) slope = v_wslope;
     return uintBitsToFloat(vs_read(0x0388u)) + uintBitsToFloat(vs_read(0x0384u)) * slope;
@@ -988,7 +995,7 @@ float polygon_offset(uint prim, uint control0) {
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
     float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
-    float z = ((control0 & 0x10000u) != 0u ? 1.0 / gl_FragCoord.w : zmin + v_zn * (zmax - zmin)) + g_zoffset;
+    float z = ((control0 & 0x10000u) != 0u ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
     if (z >= zmin && z <= zmax) return true;
     if (((vs_read(0x1D78u) >> 4) & 0xFu) != 1u) return false;   // ZCLAMP_EN CULL
     g_zclamped = true;

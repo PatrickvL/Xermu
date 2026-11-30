@@ -39,6 +39,7 @@ layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
 layout(location = 12) flat out float v_wslope;   // w-buffer polygon offset slope (see w_offset_slope)
+layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE_PERSPECTIVE_ENABLE off)
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
@@ -848,7 +849,14 @@ void main() {
     vec3 ndc = vec3(2.0 * screen.x * sc.x / float(rt_width) - 1.0,
                     2.0 * screen.y * sc.y / float(rt_height) - 1.0,
                     zn);
-    gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * w, w);   // (culled: off screen)
+    // CONTROL0 TEXTURE_PERSPECTIVE_ENABLE [20] off: every attribute, the
+    // colours too, is interpolated linearly in screen space (W_param
+    // w_pos_strip / w_gaps: smooth gradients across w = 0 / Inf corners);
+    // the fragment shader takes 1 / w from v_rw for the w-buffer.
+    bool persp = (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u;
+    gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0)   // (culled: off screen)
+                : persp ? vec4(ndc * w, w) : vec4(ndc, 1.0);
+    v_rw = 1.0 / w;
     v_zn = zn;
     v_wslope = 0.0;
     if (wslope) {
