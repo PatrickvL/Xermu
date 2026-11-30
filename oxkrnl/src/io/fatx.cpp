@@ -209,21 +209,31 @@ static bool FatxClusterIsEoc(PFATX_VOLUME_EXTENSION Vol, ULONG Entry)
 }
 
 // Read the FAT entry for Cluster, returning the next cluster (or an EOC/bad
-// value >= the reserved range).
+// value >= the reserved range).  Walking a chain reads the same FAT sector
+// for 128 or 256 clusters in a row, so the sectors read last are kept.
 static NTSTATUS FatxNextCluster(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG* Next)
 {
-	if (Vol->IsFat16) {
-		USHORT v = 0;
-		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 2, 2, &v);
-		if (!NT_SUCCESS(s)) return s;
-		*Next = v;
+	const ULONG width = Vol->IsFat16 ? 2 : 4;
+	const ULONGLONG offset = FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * width;
+	const ULONG sector = (ULONG)(offset / 512), within = (ULONG)(offset % 512);
+	const ULONG slot = sector % FATX_FAT_CACHE_SECTORS;
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	bool hit = Vol->FatCacheSector[slot] == sector + 1;
+	if (hit) {
+		*Next = Vol->IsFat16 ? *(USHORT*)&Vol->FatCache[slot][within] : *(ULONG*)&Vol->FatCache[slot][within];
 	}
-	else {
-		ULONG v = 0;
-		NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 4, 4, &v);
-		if (!NT_SUCCESS(s)) return s;
-		*Next = v;
+	KfLowerIrql(old);
+	if (hit) {
+		return STATUS_SUCCESS;
 	}
+	UCHAR data[512];
+	NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, (ULONGLONG)sector * 512, 512, data);
+	if (!NT_SUCCESS(s)) return s;
+	*Next = Vol->IsFat16 ? *(USHORT*)&data[within] : *(ULONG*)&data[within];
+	old = KfRaiseIrql(DISPATCH_LEVEL);
+	memcpy(Vol->FatCache[slot], data, 512);
+	Vol->FatCacheSector[slot] = sector + 1;
+	KfLowerIrql(old);
 	return STATUS_SUCCESS;
 }
 
@@ -256,22 +266,43 @@ static NTSTATUS FatxWriteRaw(PDEVICE_OBJECT Hdd, ULONGLONG ByteOffset, ULONG Len
 	return STATUS_SUCCESS;
 }
 
-// Write the FAT entry for Cluster.
+// Write the FAT entry for Cluster, through the FAT cache.
 static NTSTATUS FatxSetEntry(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG Value)
 {
+	const ULONG width = Vol->IsFat16 ? 2 : 4;
+	const ULONGLONG offset = FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * width;
+	NTSTATUS s;
 	if (Vol->IsFat16) {
 		USHORT v = (USHORT)Value;
-		return FatxWriteRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 2, 2, &v);
+		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 2, &v);
 	}
-	ULONG v = Value;
-	return FatxWriteRaw(Vol->TargetDeviceObject, FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * 4, 4, &v);
+	else {
+		ULONG v = Value;
+		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 4, &v);
+	}
+	const ULONG sector = (ULONG)(offset / 512), within = (ULONG)(offset % 512);
+	const ULONG slot = sector % FATX_FAT_CACHE_SECTORS;
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	if (Vol->FatCacheSector[slot] == sector + 1) {
+		if (!NT_SUCCESS(s)) Vol->FatCacheSector[slot] = 0;   // the disk may hold either value
+		else if (Vol->IsFat16) *(USHORT*)&Vol->FatCache[slot][within] = (USHORT)Value;
+		else *(ULONG*)&Vol->FatCache[slot][within] = Value;
+	}
+	KfLowerIrql(old);
+	if (NT_SUCCESS(s) && Value == FATX_CLUSTER_FREE && Cluster < Vol->AllocHint) {
+		Vol->AllocHint = Cluster;
+	}
+	return s;
 }
 
 // Allocate a free cluster, mark it end-of-chain, and return it (0 = disk full).
 static ULONG FatxAllocCluster(PFATX_VOLUME_EXTENSION Vol)
 {
 	ULONG eoc = Vol->IsFat16 ? FATX_FAT16_EOC : FATX_FAT32_EOC;
-	for (ULONG c = 1; c < Vol->NumberOfClusters; ++c) {
+	// From the hint (the lowest cluster that may be free) on: clusters are
+	// handed out lowest first, as a scan from cluster 1 would.
+	for (ULONG c = Vol->AllocHint > 1 ? Vol->AllocHint : 1; c < Vol->NumberOfClusters; ++c) {
+		Vol->AllocHint = c;
 		ULONG e;
 		if (!NT_SUCCESS(FatxNextCluster(Vol, c, &e))) {
 			return 0;
@@ -405,6 +436,14 @@ static NTSTATUS FatxSetFileSize(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File, ULON
 	}
 	ULONG NewSize = (ULONG)NewSize64;
 	if (NewSize > File->FileSize) {
+		// Fail at once when the clusters are not there, rather than after
+		// zero-filling what there is.
+		const ULONG bpc = Vol->BytesPerCluster;
+		const ULONG have = File->FirstCluster ? (File->FileSize + bpc - 1) / bpc : 0;
+		const ULONG need = (ULONG)(((ULONGLONG)NewSize + bpc - 1) / bpc);
+		if (need > have && need - have > Vol->NumberOfClustersAvailable) {
+			return STATUS_DISK_FULL;
+		}
 		ULONG grow = NewSize - File->FileSize, written;
 		NTSTATUS s = FatxWriteData(Vol, File, File->FileSize, grow, nullptr, &written);
 		if (NT_SUCCESS(s) && written != grow) {
