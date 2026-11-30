@@ -169,10 +169,10 @@ NTSTATUS IopMountDevice(PDEVICE_OBJECT DeviceObject, BOOLEAN AllowRawAccess)
 				break;
 
 			case FILE_DEVICE_MEMORY_UNIT:
-				RIP_API_MSG("Mounting MUs is not supported");
+				xk_panic("RIP %s: Mounting MUs is not supported", __func__);
 
 			case FILE_DEVICE_MEDIA_BOARD:
-				RIP_API_MSG("Mounting the media board is not supported");
+				xk_panic("RIP %s: Mounting the media board is not supported", __func__);
 
 			default:
 				Status = STATUS_UNRECOGNIZED_VOLUME;
@@ -544,7 +544,7 @@ NTSTATUS XBOXAPI IopControlFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -679,21 +679,21 @@ VOID XBOXAPI IopUnimplementedDriverStartIo(DEVICE_OBJECT *DeviceObject, IRP *Irp
 	PCHAR DriverName, IrpType;
 	IopLogDeviceType(DeviceObject, DriverName);
 	IopLogIrpType(Irp, IrpType);
-	RIP_API_FMT("Unimplemented driver start io routine of type \"%s\" from \"%s\" driver", IrpType, DriverName);
+	xk_panic("RIP %s: Unimplemented driver start io routine of type \"%s\" from \"%s\" driver", __func__, IrpType, DriverName);
 }
 
 VOID XBOXAPI IopUnimplementedDriverDeleteDevice(DEVICE_OBJECT *DeviceObject)
 {
 	PCHAR DriverName;
 	IopLogDeviceType(DeviceObject, DriverName);
-	RIP_API_FMT("Unimplemented driver delete device routine from \"%s\" driver", DriverName);
+	xk_panic("RIP %s: Unimplemented driver delete device routine from \"%s\" driver", __func__, DriverName);
 }
 
 NTSTATUS XBOXAPI IopUnimplementedDriverDismountVolume(DEVICE_OBJECT *DeviceObject)
 {
 	PCHAR DriverName;
 	IopLogDeviceType(DeviceObject, DriverName);
-	RIP_API_FMT("Unimplemented driver dismount volume routine from \"%s\" driver", DriverName);
+	xk_panic("RIP %s: Unimplemented driver dismount volume routine from \"%s\" driver", __func__, DriverName);
 }
 
 NTSTATUS XBOXAPI IopUnimplementedDeviceRequest(DEVICE_OBJECT *DeviceObject, IRP *Irp)
@@ -701,5 +701,5 @@ NTSTATUS XBOXAPI IopUnimplementedDeviceRequest(DEVICE_OBJECT *DeviceObject, IRP 
 	PCHAR DriverName, IrpType;
 	IopLogDeviceType(DeviceObject, DriverName);
 	IopLogIrpType(Irp, IrpType);
-	RIP_API_FMT("Unimplemented device request \"%s\" from \"%s\" driver", IrpType, DriverName);
+	xk_panic("RIP %s: Unimplemented device request \"%s\" from \"%s\" driver", __func__, IrpType, DriverName);
 }

@@ -117,7 +117,7 @@ NTSTATUS XBOXAPI NtQueryDirectoryFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -203,7 +203,7 @@ NTSTATUS XBOXAPI NtSetInformationFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	// A rename with a path: open the directory that is to hold the new name

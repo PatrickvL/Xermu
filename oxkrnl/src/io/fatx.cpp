@@ -112,7 +112,7 @@ static NTSTATUS FatxCompleteRequest(PIRP Irp, NTSTATUS Status, PFATX_VOLUME_EXTE
 {
 	FatxVolumeUnlock(VolumeExtension);
 	Irp->IoStatus.Status = Status;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;
 }
 
@@ -605,8 +605,7 @@ static NTSTATUS FatxSetupVolumeExtension(PFATX_VOLUME_EXTENSION Vol, PPARTITION_
 
 	Vol->SectorSize = (ULONG)HDD_SECTOR_SIZE;
 	Vol->PartitionLength = (ULONGLONG)PartitionInformation->PartitionLength.QuadPart;
-	ULONG sectorShift;
-	bit_scan_forward(&sectorShift, Vol->SectorSize);
+	ULONG sectorShift = (ULONG)__builtin_ctz(Vol->SectorSize);   // a power of two
 	Vol->BytesPerCluster = sb->ClusterSize << sectorShift;
 	Vol->RootDirCluster = sb->RootDirCluster ? sb->RootDirCluster : 1;
 	Vol->VolumeID = sb->VolumeID;
@@ -614,8 +613,7 @@ static NTSTATUS FatxSetupVolumeExtension(PFATX_VOLUME_EXTENSION Vol, PPARTITION_
 	// Number of clusters (as nboxkrnl computes it: over the partition minus the
 	// superblock).  FAT width follows the cluster count.  BytesPerCluster is a
 	// power of two, so divide by a shift (the kernel has no 64-bit divide helper).
-	ULONG clusterShift;
-	bit_scan_forward(&clusterShift, Vol->BytesPerCluster);
+	ULONG clusterShift = (ULONG)__builtin_ctz(Vol->BytesPerCluster);
 	Vol->NumberOfClusters = (ULONG)((Vol->PartitionLength - FATX_SUPERBLOCK_SIZE) >> clusterShift);
 	Vol->IsFat16 = Vol->NumberOfClusters < 0xFFF4;
 	ULONG entrySize = Vol->IsFat16 ? 2 : 4;
@@ -1827,7 +1825,7 @@ static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	FatxVolumeUnlock(Vol);
 	Irp->IoStatus.Status = STATUS_SUCCESS;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return STATUS_SUCCESS;
 }
 

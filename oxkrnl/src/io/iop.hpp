@@ -19,11 +19,15 @@
 */
 
 // Ported from nboxkrnl src/io/iop.hpp @ 9c81dbfa358db6872d26652d9c6dc5988de87f58; see oxkrnl/NOTICE.
-// Adapted: nboxkrnl's ke.hpp/ob.hpp includes become this kernel's nbox.hpp and ob.h.
+// Adapted: nboxkrnl's ke.hpp/ob.hpp includes become this kernel's ke.h, ex.h, nt.h,
+// rtl.h and ob.h.
 
 #pragma once
 
-#include "../nbox.hpp"
+#include "../ke.h"
+#include "../ex.h"
+#include "../nt.h"
+#include "../rtl.h"
 #include "../ob.h"
 
 
@@ -36,6 +40,9 @@
 #define FO_CLEANUP_COMPLETE              0x00000010
 #define FO_HANDLE_CREATED                0x00000020
 #define FO_APPEND_ONLY                   0x00000080
+
+// Priority increment of a completed request (IofCompleteRequest): none
+#define IO_NO_INCREMENT                  0
 
 #define IO_TYPE_ADAPTER                  0x00000001
 #define IO_TYPE_CONTROLLER               0x00000002

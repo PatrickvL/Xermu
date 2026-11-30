@@ -87,7 +87,7 @@ static NTSTATUS XdvdfsCompleteRequest(PIRP Irp, NTSTATUS Status, PXISO_VOLUME_EX
 {
 	XdvdfsVolumeUnlock(VolumeExtension);
 	Irp->IoStatus.Status = Status;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;
 }
 
@@ -493,7 +493,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	}
 
 	Irp->IoStatus.Status = STATUS_SUCCESS;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 
 	return STATUS_SUCCESS;
 }
@@ -504,7 +504,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	IoGetCurrentIrpStackLocation(Irp)->FileObject->Flags |= FO_CLEANUP_COMPLETE;
 	Irp->IoStatus.Status = STATUS_SUCCESS;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return STATUS_SUCCESS;
 }
 

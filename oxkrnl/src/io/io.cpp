@@ -51,7 +51,7 @@ extern "C" VOID XBOXAPI RtlMapGenericMask(PACCESS_MASK AccessMask, PGENERIC_MAPP
 }
 XK_EXPORT(RtlMapGenericMask);
 
-EXPORTNUM(70) OBJECT_TYPE IoDeviceObjectType = {
+OBJECT_TYPE IoDeviceObjectType = {
 	ExAllocatePoolWithTag,
 	ExFreePool,
 	nullptr,
@@ -60,8 +60,9 @@ EXPORTNUM(70) OBJECT_TYPE IoDeviceObjectType = {
 	&ObpDefaultObject,
 	'iveD'
 };
+XK_EXPORT_DATA(IoDeviceObjectType);
 
-EXPORTNUM(71) OBJECT_TYPE IoFileObjectType = {
+OBJECT_TYPE IoFileObjectType = {
 	ExAllocatePoolWithTag,
 	ExFreePool,
 	IopCloseFile,
@@ -70,6 +71,7 @@ EXPORTNUM(71) OBJECT_TYPE IoFileObjectType = {
 	(PVOID)offsetof(FILE_OBJECT, Event.Header),
 	'eliF'
 };
+XK_EXPORT_DATA(IoFileObjectType);
 
 BOOLEAN IoInitSystem()
 {
@@ -94,7 +96,7 @@ void xk_io_init()
 	}
 }
 
-EXPORTNUM(59) PIRP XBOXAPI IoAllocateIrp
+PIRP XBOXAPI IoAllocateIrp
 (
 	CCHAR StackSize
 )
@@ -109,8 +111,9 @@ EXPORTNUM(59) PIRP XBOXAPI IoAllocateIrp
 
 	return Irp;
 }
+XK_EXPORT(IoAllocateIrp);
 
-EXPORTNUM(63) NTSTATUS XBOXAPI IoCheckShareAccess
+NTSTATUS XBOXAPI IoCheckShareAccess
 (
 	ACCESS_MASK DesiredAccess,
 	ULONG DesiredShareAccess,
@@ -153,8 +156,9 @@ EXPORTNUM(63) NTSTATUS XBOXAPI IoCheckShareAccess
 
 	return STATUS_SUCCESS;
 }
+XK_EXPORT(IoCheckShareAccess);
 
-EXPORTNUM(65) NTSTATUS XBOXAPI IoCreateDevice
+NTSTATUS XBOXAPI IoCreateDevice
 (
 	PDRIVER_OBJECT DriverObject,
 	ULONG DeviceExtensionSize,
@@ -219,8 +223,9 @@ EXPORTNUM(65) NTSTATUS XBOXAPI IoCreateDevice
 
 	return Status;
 }
+XK_EXPORT(IoCreateDevice);
 
-EXPORTNUM(66) NTSTATUS XBOXAPI IoCreateFile
+NTSTATUS XBOXAPI IoCreateFile
 (
 	PHANDLE FileHandle,
 	ACCESS_MASK DesiredAccess,
@@ -352,8 +357,9 @@ EXPORTNUM(66) NTSTATUS XBOXAPI IoCreateFile
 
 	return Status;
 }
+XK_EXPORT(IoCreateFile);
 
-EXPORTNUM(67) NTSTATUS XBOXAPI IoCreateSymbolicLink
+NTSTATUS XBOXAPI IoCreateSymbolicLink
 (
 	PSTRING SymbolicLinkName,
 	PSTRING DeviceName
@@ -468,8 +474,9 @@ EXPORTNUM(67) NTSTATUS XBOXAPI IoCreateSymbolicLink
 
 	return Status;
 }
+XK_EXPORT(IoCreateSymbolicLink);
 
-EXPORTNUM(68) VOID XBOXAPI IoDeleteDevice
+VOID XBOXAPI IoDeleteDevice
 (
 	PDEVICE_OBJECT DeviceObject
 )
@@ -497,9 +504,10 @@ EXPORTNUM(68) VOID XBOXAPI IoDeleteDevice
 		IoUnlock(OldIrql);
 	}
 }
+XK_EXPORT(IoDeleteDevice);
 
 // This kernel's own IoDeleteSymbolicLink (nboxkrnl leaves it unimplemented).
-EXPORTNUM(69) NTSTATUS XBOXAPI IoDeleteSymbolicLink
+NTSTATUS XBOXAPI IoDeleteSymbolicLink
 (
 	PSTRING SymbolicLinkName
 )
@@ -520,16 +528,18 @@ EXPORTNUM(69) NTSTATUS XBOXAPI IoDeleteSymbolicLink
 	NtClose(Handle);
 	return Status;
 }
+XK_EXPORT(IoDeleteSymbolicLink);
 
-EXPORTNUM(72) VOID XBOXAPI IoFreeIrp
+VOID XBOXAPI IoFreeIrp
 (
 	PIRP Irp
 )
 {
 	ExFreePool(Irp);
 }
+XK_EXPORT(IoFreeIrp);
 
-EXPORTNUM(73) VOID XBOXAPI IoInitializeIrp
+VOID XBOXAPI IoInitializeIrp
 (
 	PIRP Irp,
 	USHORT PacketSize,
@@ -544,19 +554,21 @@ EXPORTNUM(73) VOID XBOXAPI IoInitializeIrp
 	InitializeListHead(&Irp->ThreadListEntry);
 	Irp->Tail.Overlay.CurrentStackLocation = (PIO_STACK_LOCATION)((UCHAR *)Irp + sizeof(IRP) + (StackSize * sizeof(IO_STACK_LOCATION)));
 }
+XK_EXPORT(IoInitializeIrp);
 
-EXPORTNUM(74) NTSTATUS XBOXAPI IoInvalidDeviceRequest
+NTSTATUS XBOXAPI IoInvalidDeviceRequest
 (
 	PDEVICE_OBJECT DeviceObject,
 	PIRP Irp
 )
 {
 	Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return STATUS_INVALID_DEVICE_REQUEST;
 }
+XK_EXPORT(IoInvalidDeviceRequest);
 
-EXPORTNUM(78) VOID XBOXAPI IoRemoveShareAccess
+VOID XBOXAPI IoRemoveShareAccess
 (
 	PFILE_OBJECT FileObject,
 	PSHARE_ACCESS ShareAccess
@@ -590,8 +602,9 @@ EXPORTNUM(78) VOID XBOXAPI IoRemoveShareAccess
 		}
 	}
 }
+XK_EXPORT(IoRemoveShareAccess);
 
-EXPORTNUM(80) VOID XBOXAPI IoSetShareAccess
+VOID XBOXAPI IoSetShareAccess
 (
 	ULONG DesiredAccess,
 	ULONG DesiredShareAccess,
@@ -628,8 +641,9 @@ EXPORTNUM(80) VOID XBOXAPI IoSetShareAccess
 		ShareAccess->SharedDelete = 0;
 	}
 }
+XK_EXPORT(IoSetShareAccess);
 
-EXPORTNUM(86) NTSTATUS FASTCALL IofCallDriver
+NTSTATUS FASTCALL IofCallDriver
 (
 	PDEVICE_OBJECT DeviceObject,
 	PIRP Irp
@@ -644,8 +658,9 @@ EXPORTNUM(86) NTSTATUS FASTCALL IofCallDriver
 
 	return DeviceObject->DriverObject->MajorFunction[IrpStackPointer->MajorFunction](DeviceObject, Irp);
 }
+XK_EXPORT(IofCallDriver);
 
-EXPORTNUM(87) VOID FASTCALL IofCompleteRequest
+VOID FASTCALL IofCompleteRequest
 (
 	PIRP Irp,
 	CCHAR PriorityBoost
@@ -664,7 +679,7 @@ EXPORTNUM(87) VOID FASTCALL IofCompleteRequest
 		++IrpStackPointer, ++Irp->CurrentLocation, ++Irp->Tail.Overlay.CurrentStackLocation) {
 
 		if (IrpStackPointer->Control & SL_MUST_COMPLETE) {
-			RIP_API_MSG("SL_MUST_COMPLETE not implemented");
+			xk_panic("RIP %s: SL_MUST_COMPLETE not implemented", __func__);
 		}
 
 		Irp->PendingReturned = (BOOLEAN)(IrpStackPointer->Control & SL_PENDING_RETURNED);
@@ -692,7 +707,7 @@ EXPORTNUM(87) VOID FASTCALL IofCompleteRequest
 	}
 
 	if (Irp->Flags & (IRP_MOUNT_COMPLETION)) {
-		RIP_API_MSG("SL_MUST_COMPLETE not implemented");
+		xk_panic("RIP %s: SL_MUST_COMPLETE not implemented", __func__);
 	}
 
 	if (Irp->Flags & IRP_CLOSE_OPERATION) {
@@ -703,10 +718,10 @@ EXPORTNUM(87) VOID FASTCALL IofCompleteRequest
 	}
 
 	if (Irp->Flags & IRP_UNLOCK_USER_BUFFER) {
-		RIP_API_MSG("IRP_UNLOCK_USER_BUFFER not implemented");
+		xk_panic("RIP %s: IRP_UNLOCK_USER_BUFFER not implemented", __func__);
 	}
 	else if (Irp->SegmentArray) {
-		RIP_API_MSG("Irp->SegmentArray not implemented");
+		xk_panic("RIP %s: Irp->SegmentArray not implemented", __func__);
 	}
 
 	if (Irp->Flags & IRP_DEFER_IO_COMPLETION && !Irp->PendingReturned) {
@@ -758,6 +773,7 @@ EXPORTNUM(87) VOID FASTCALL IofCompleteRequest
 		}
 	}
 }
+XK_EXPORT(IofCompleteRequest);
 
 NTSTATUS XBOXAPI IoParseDevice(PVOID ParseObject, POBJECT_TYPE ObjectType, ULONG Attributes, POBJECT_STRING Name, POBJECT_STRING RemainingName,
 	PVOID Context, PVOID *Object)
@@ -886,7 +902,7 @@ NTSTATUS XBOXAPI IoParseDevice(PVOID ParseObject, POBJECT_TYPE ObjectType, ULONG
 		}
 	}
 	else {
-		RIP_API_MSG("QueryOnly and DeleteOnly flags in OpenPacket are not implemented");
+		xk_panic("RIP %s: QueryOnly and DeleteOnly flags in OpenPacket are not implemented", __func__);
 	}
 
 	FileObject->Type = IO_TYPE_FILE;
@@ -944,7 +960,7 @@ NTSTATUS XBOXAPI IoParseDevice(PVOID ParseObject, POBJECT_TYPE ObjectType, ULONG
 		return OpenPacket->FinalStatus = IoStatus.Status;
 	}
 	else {
-		RIP_API_MSG("QueryOnly and DeleteOnly flags in OpenPacket are not implemented");
+		xk_panic("RIP %s: QueryOnly and DeleteOnly flags in OpenPacket are not implemented", __func__);
 	}
 }
 
@@ -965,7 +981,7 @@ PIRP IoAllocateIrpNoFail(CCHAR StackSize)
 // fork, branch xermu @ 34e7e7b) src/io/io.cpp.
 extern "C" {
 
-EXPORTNUM(91) NTSTATUS XBOXAPI IoDismountVolumeByName
+NTSTATUS XBOXAPI IoDismountVolumeByName
 (
 	PSTRING VolumeName
 )
@@ -976,7 +992,7 @@ EXPORTNUM(91) NTSTATUS XBOXAPI IoDismountVolumeByName
 }
 XK_EXPORT(IoDismountVolumeByName);
 
-EXPORTNUM(359) BOOLEAN XBOXAPI IoMarkIrpMustComplete
+BOOLEAN XBOXAPI IoMarkIrpMustComplete
 (
 	PIRP Irp
 )

@@ -79,7 +79,7 @@ static NTSTATUS RawCompleteRequest(PIRP Irp, NTSTATUS Status, PRAW_VOLUME_EXTENS
 {
 	RawVolumeUnlock(VolumeExtension);
 	Irp->IoStatus.Status = Status;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;
 }
 
@@ -113,7 +113,7 @@ NTSTATUS RawCreateVolume(PDEVICE_OBJECT DeviceObject)
 	{
 	default:
 	case FILE_DEVICE_MEDIA_BOARD: // TODO
-		RIP_API_FMT("Unimplemented DeviceType %u", DeviceObject->DeviceType);
+		xk_panic("RIP %s: Unimplemented DeviceType %u", __func__, DeviceObject->DeviceType);
 
 	case FILE_DEVICE_DISK:
 		break;
@@ -217,7 +217,7 @@ static NTSTATUS XBOXAPI RawIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	}
 
 	Irp->IoStatus.Status = STATUS_SUCCESS;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 
 	return STATUS_SUCCESS;
 }
@@ -235,7 +235,7 @@ static NTSTATUS XBOXAPI RawIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	PDEVICE_OBJECT TargetDeviceObject = VolumeExtension->TargetDeviceObject;
 
 	if (TargetDeviceObject->DeviceType != FILE_DEVICE_DISK) {
-		RIP_API_FMT("Unimplemented DeviceType %u", TargetDeviceObject->DeviceType);
+		xk_panic("RIP %s: Unimplemented DeviceType %u", __func__, TargetDeviceObject->DeviceType);
 	}
 
 	if (VolumeExtension->Dismounted) {
@@ -284,7 +284,7 @@ static NTSTATUS XBOXAPI RawIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	PDEVICE_OBJECT TargetDeviceObject = VolumeExtension->TargetDeviceObject;
 
 	if (TargetDeviceObject->DeviceType != FILE_DEVICE_DISK) {
-		RIP_API_FMT("Unimplemented DeviceType %u", TargetDeviceObject->DeviceType);
+		xk_panic("RIP %s: Unimplemented DeviceType %u", __func__, TargetDeviceObject->DeviceType);
 	}
 
 	if (VolumeExtension->Dismounted) {
@@ -336,7 +336,7 @@ NTSTATUS XBOXAPI RawIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	PDEVICE_OBJECT TargetDeviceObject = VolumeExtension->TargetDeviceObject;
 
 	if (TargetDeviceObject->DeviceType == FILE_DEVICE_MEDIA_BOARD) { // TODO
-		RIP_API_FMT("Unimplemented DeviceType %u", TargetDeviceObject->DeviceType);
+		xk_panic("RIP %s: Unimplemented DeviceType %u", __func__, TargetDeviceObject->DeviceType);
 	}
 
 	// Pass the control request down to the HDD device (it completes synchronously),

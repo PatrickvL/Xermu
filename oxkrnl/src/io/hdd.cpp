@@ -307,7 +307,7 @@ static NTSTATUS XBOXAPI HddIrpReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	Irp->IoStatus.Information = NT_SUCCESS(Status) ? Length : 0;
 	Irp->IoStatus.Status = Status;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;
 }
 
@@ -400,7 +400,7 @@ static NTSTATUS XBOXAPI HddIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Ir
 
 	if (Status != STATUS_PENDING) {
 		Irp->IoStatus.Status = Status;
-		IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+		IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	}
 
 	return Status;

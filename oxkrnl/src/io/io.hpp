@@ -136,12 +136,12 @@ inline GENERIC_MAPPING IoFileMapping = {
 extern "C" {
 #endif
 
-EXPORTNUM(59) DLLEXPORT PIRP XBOXAPI IoAllocateIrp
+PIRP XBOXAPI IoAllocateIrp
 (
 	CCHAR StackSize
 );
 
-EXPORTNUM(63) DLLEXPORT NTSTATUS XBOXAPI IoCheckShareAccess
+NTSTATUS XBOXAPI IoCheckShareAccess
 (
 	ACCESS_MASK DesiredAccess,
 	ULONG DesiredShareAccess,
@@ -150,7 +150,7 @@ EXPORTNUM(63) DLLEXPORT NTSTATUS XBOXAPI IoCheckShareAccess
 	BOOLEAN Update
 );
 
-EXPORTNUM(65) DLLEXPORT NTSTATUS XBOXAPI IoCreateDevice
+NTSTATUS XBOXAPI IoCreateDevice
 (
 	PDRIVER_OBJECT DriverObject,
 	ULONG DeviceExtensionSize,
@@ -160,7 +160,7 @@ EXPORTNUM(65) DLLEXPORT NTSTATUS XBOXAPI IoCreateDevice
 	PDEVICE_OBJECT *DeviceObject
 );
 
-EXPORTNUM(66) DLLEXPORT NTSTATUS XBOXAPI IoCreateFile
+NTSTATUS XBOXAPI IoCreateFile
 (
 	PHANDLE FileHandle,
 	ACCESS_MASK DesiredAccess,
@@ -174,51 +174,51 @@ EXPORTNUM(66) DLLEXPORT NTSTATUS XBOXAPI IoCreateFile
 	ULONG Options
 );
 
-EXPORTNUM(67) DLLEXPORT NTSTATUS XBOXAPI IoCreateSymbolicLink
+NTSTATUS XBOXAPI IoCreateSymbolicLink
 (
 	PSTRING SymbolicLinkName,
 	PSTRING DeviceName
 );
 
-EXPORTNUM(68) DLLEXPORT VOID XBOXAPI IoDeleteDevice
+VOID XBOXAPI IoDeleteDevice
 (
 	PDEVICE_OBJECT DeviceObject
 );
 
-EXPORTNUM(69) DLLEXPORT NTSTATUS XBOXAPI IoDeleteSymbolicLink
+NTSTATUS XBOXAPI IoDeleteSymbolicLink
 (
 	PSTRING SymbolicLinkName
 );
 
-EXPORTNUM(70) DLLEXPORT extern OBJECT_TYPE IoDeviceObjectType;
+extern OBJECT_TYPE IoDeviceObjectType;
 
-EXPORTNUM(71) DLLEXPORT extern OBJECT_TYPE IoFileObjectType;
+extern OBJECT_TYPE IoFileObjectType;
 
-EXPORTNUM(72) DLLEXPORT VOID XBOXAPI IoFreeIrp
+VOID XBOXAPI IoFreeIrp
 (
 	PIRP Irp
 );
 
-EXPORTNUM(73) DLLEXPORT VOID XBOXAPI IoInitializeIrp
+VOID XBOXAPI IoInitializeIrp
 (
 	PIRP Irp,
 	USHORT PacketSize,
 	CCHAR StackSize
 );
 
-EXPORTNUM(74) DLLEXPORT NTSTATUS XBOXAPI IoInvalidDeviceRequest
+NTSTATUS XBOXAPI IoInvalidDeviceRequest
 (
 	PDEVICE_OBJECT DeviceObject,
 	PIRP Irp
 );
 
-EXPORTNUM(78) DLLEXPORT VOID XBOXAPI IoRemoveShareAccess
+VOID XBOXAPI IoRemoveShareAccess
 (
 	PFILE_OBJECT FileObject,
 	PSHARE_ACCESS ShareAccess
 );
 
-EXPORTNUM(80) DLLEXPORT VOID XBOXAPI IoSetShareAccess
+VOID XBOXAPI IoSetShareAccess
 (
 	ULONG DesiredAccess,
 	ULONG DesiredShareAccess,
@@ -226,13 +226,13 @@ EXPORTNUM(80) DLLEXPORT VOID XBOXAPI IoSetShareAccess
 	PSHARE_ACCESS ShareAccess
 );
 
-EXPORTNUM(86) DLLEXPORT NTSTATUS FASTCALL IofCallDriver
+NTSTATUS FASTCALL IofCallDriver
 (
 	PDEVICE_OBJECT DeviceObject,
 	PIRP Irp
 );
 
-EXPORTNUM(87) DLLEXPORT VOID FASTCALL IofCompleteRequest
+VOID FASTCALL IofCompleteRequest
 (
 	PIRP Irp,
 	CCHAR PriorityBoost
@@ -249,8 +249,8 @@ PIRP IoAllocateIrpNoFail(CCHAR StackSize);
 
 // The Nt file APIs (file.cpp), declared here for the I/O manager's own use.
 extern "C" {
-EXPORTNUM(190) NTSTATUS XBOXAPI NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes,
+NTSTATUS XBOXAPI NtCreateFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes,
 	PIO_STATUS_BLOCK IoStatusBlock, PLARGE_INTEGER AllocationSize, ULONG FileAttributes, ULONG ShareAccess, ULONG CreateDisposition, ULONG CreateOptions);
-EXPORTNUM(202) NTSTATUS XBOXAPI NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes,
+NTSTATUS XBOXAPI NtOpenFile(PHANDLE FileHandle, ACCESS_MASK DesiredAccess, POBJECT_ATTRIBUTES ObjectAttributes,
 	PIO_STATUS_BLOCK IoStatusBlock, ULONG ShareAccess, ULONG OpenOptions);
 }

@@ -21,21 +21,14 @@ foreach(v TABLE SOURCE_LIST DEF STUBS)
     endif()
 endforeach()
 
-# Names the sources implement: XK_EXPORT(Name) / XK_EXPORT_DATA(Name), or
-# nboxkrnl's EXPORTNUM(ordinal) in front of a definition (ported files).
+# Names the sources implement: XK_EXPORT(Name) / XK_EXPORT_DATA(Name).
 file(STRINGS "${SOURCE_LIST}" sources)
 set(implemented "")
-set(implemented_ordinals "")
 foreach(src ${sources})
     file(STRINGS "${src}" marks REGEX "^[ \t]*XK_EXPORT(_DATA)?\\([A-Za-z0-9_]+\\)")
     foreach(m ${marks})
         string(REGEX REPLACE "^[ \t]*XK_EXPORT(_DATA)?\\(([A-Za-z0-9_]+)\\).*" "\\2" name "${m}")
         list(APPEND implemented ${name})
-    endforeach()
-    file(STRINGS "${src}" marks REGEX "^[ \t]*EXPORTNUM\\([0-9]+\\)")
-    foreach(m ${marks})
-        string(REGEX REPLACE "^[ \t]*EXPORTNUM\\(([0-9]+)\\).*" "\\1" ord "${m}")
-        list(APPEND implemented_ordinals ${ord})
     endforeach()
 endforeach()
 
@@ -55,7 +48,7 @@ foreach(line ${lines})
         set(conv ${CMAKE_MATCH_3})
         set(bytes ${CMAKE_MATCH_4})
         set(ret ${CMAKE_MATCH_5})
-        if(name IN_LIST implemented OR ord IN_LIST implemented_ordinals)
+        if(name IN_LIST implemented)
             # stdcall exports name their exact decorated symbol, _Name@bytes.
             # An undecorated name would let lld-link fall back to a fuzzy
             # match, which also accepts a C++-mangled definition (a missing
@@ -83,7 +76,7 @@ foreach(line ${lines})
     elseif(line MATCHES "^XK_DATA\\( *([0-9]+), *([A-Za-z0-9_]+)\\)")
         set(ord ${CMAKE_MATCH_1})
         set(name ${CMAKE_MATCH_2})
-        if(name IN_LIST implemented OR ord IN_LIST implemented_ordinals)
+        if(name IN_LIST implemented)
             string(APPEND def "    ${name} @${ord} NONAME DATA\n")
             math(EXPR n_impl "${n_impl} + 1")
         else()

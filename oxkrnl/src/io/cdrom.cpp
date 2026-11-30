@@ -107,7 +107,7 @@ NTSTATUS CdromGetSectorCount(ULONG* SectorCount)
 static NTSTATUS CdromCompleteRequest(PIRP Irp, NTSTATUS Status)
 {
 	Irp->IoStatus.Status = Status;
-	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;
 }
 

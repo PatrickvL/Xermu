@@ -29,7 +29,7 @@
 // names), like the rest of xboxkrnl.exe.
 extern "C" {
 
-EXPORTNUM(190) NTSTATUS XBOXAPI NtCreateFile
+NTSTATUS XBOXAPI NtCreateFile
 (
 	PHANDLE FileHandle,
 	ACCESS_MASK DesiredAccess,
@@ -44,8 +44,9 @@ EXPORTNUM(190) NTSTATUS XBOXAPI NtCreateFile
 {
 	return IoCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, AllocationSize, FileAttributes, ShareAccess, CreateDisposition, CreateOptions, 0);
 }
+XK_EXPORT(NtCreateFile);
 
-EXPORTNUM(202) NTSTATUS XBOXAPI NtOpenFile
+NTSTATUS XBOXAPI NtOpenFile
 (
 	PHANDLE FileHandle,
 	ACCESS_MASK DesiredAccess,
@@ -57,8 +58,9 @@ EXPORTNUM(202) NTSTATUS XBOXAPI NtOpenFile
 {
 	return IoCreateFile(FileHandle, DesiredAccess, ObjectAttributes, IoStatusBlock, nullptr, 0, ShareAccess, FILE_OPEN, OpenOptions, 0);
 }
+XK_EXPORT(NtOpenFile);
 
-EXPORTNUM(211) NTSTATUS XBOXAPI NtQueryInformationFile
+NTSTATUS XBOXAPI NtQueryInformationFile
 (
 	HANDLE FileHandle,
 	PIO_STATUS_BLOCK IoStatusBlock,
@@ -102,7 +104,7 @@ EXPORTNUM(211) NTSTATUS XBOXAPI NtQueryInformationFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -152,8 +154,9 @@ EXPORTNUM(211) NTSTATUS XBOXAPI NtQueryInformationFile
 
 	return Status;
 }
+XK_EXPORT(NtQueryInformationFile);
 
-EXPORTNUM(218) NTSTATUS XBOXAPI NtQueryVolumeInformationFile
+NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 (
 	HANDLE FileHandle,
 	PIO_STATUS_BLOCK IoStatusBlock,
@@ -188,7 +191,7 @@ EXPORTNUM(218) NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -215,8 +218,9 @@ EXPORTNUM(218) NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+XK_EXPORT(NtQueryVolumeInformationFile);
 
-EXPORTNUM(219) DLLEXPORT NTSTATUS XBOXAPI NtReadFile
+NTSTATUS XBOXAPI NtReadFile
 (
 	HANDLE FileHandle,
 	HANDLE Event,
@@ -271,7 +275,7 @@ EXPORTNUM(219) DLLEXPORT NTSTATUS XBOXAPI NtReadFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -300,18 +304,20 @@ EXPORTNUM(219) DLLEXPORT NTSTATUS XBOXAPI NtReadFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+XK_EXPORT(NtReadFile);
 
-EXPORTNUM(232) DLLEXPORT VOID XBOXAPI NtUserIoApcDispatcher
+VOID XBOXAPI NtUserIoApcDispatcher
 (
 	PVOID ApcContext,
 	PIO_STATUS_BLOCK IoStatusBlock,
 	ULONG Reserved
 )
 {
-	RIP_UNIMPLEMENTED();
+	xk_panic("unimplemented: %s", __func__);
 }
+XK_EXPORT(NtUserIoApcDispatcher);
 
-EXPORTNUM(236) NTSTATUS XBOXAPI NtWriteFile
+NTSTATUS XBOXAPI NtWriteFile
 (
 	HANDLE FileHandle,
 	HANDLE Event,
@@ -369,7 +375,7 @@ EXPORTNUM(236) NTSTATUS XBOXAPI NtWriteFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -398,12 +404,13 @@ EXPORTNUM(236) NTSTATUS XBOXAPI NtWriteFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+XK_EXPORT(NtWriteFile);
 
 
 // NtFlushBuffersFile and NtQueryFullAttributesFile: from nboxkrnl (PatrickvL
 // fork, branch xermu @ 34e7e7b) src/nt/file.cpp.
 
-EXPORTNUM(198) NTSTATUS XBOXAPI NtFlushBuffersFile
+NTSTATUS XBOXAPI NtFlushBuffersFile
 (
 	HANDLE FileHandle,
 	PIO_STATUS_BLOCK IoStatusBlock
@@ -422,7 +429,7 @@ EXPORTNUM(198) NTSTATUS XBOXAPI NtFlushBuffersFile
 	}
 	else {
 		IsSynchronousIo = FALSE;
-		RIP_API_MSG("Asynchronous IO is not supported");
+		xk_panic("RIP %s: Asynchronous IO is not supported", __func__);
 	}
 
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
@@ -448,7 +455,7 @@ EXPORTNUM(198) NTSTATUS XBOXAPI NtFlushBuffersFile
 }
 XK_EXPORT(NtFlushBuffersFile);
 
-EXPORTNUM(210) NTSTATUS XBOXAPI NtQueryFullAttributesFile
+NTSTATUS XBOXAPI NtQueryFullAttributesFile
 (
 	POBJECT_ATTRIBUTES ObjectAttributes,
 	PFILE_NETWORK_OPEN_INFORMATION FileInformation
