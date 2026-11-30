@@ -40,6 +40,20 @@ struct Kernel {
         heap.device_clock = &clock;
     }
     ~Kernel() { exec.ram = exec.phys = nullptr; }
+    // Back to a fresh kernel for the next case: the low RAM the cases use
+    // (stack, scratch, KPCR) zeroed and the kernel state reset.  Building a
+    // new Kernel per case (32 MB of RAM, an Executor) made the table test take
+    // a minute.
+    void reset() {
+        memset(ram.data(), 0, 0x00100000u);
+        heap.reset(0x00100000u);
+        heap.set_ram(RAM_SIZE, 0);
+        heap.device_clock = &clock;
+        clock = 0;
+        exec.ctx.stop_reason = StopReason{};
+        exec.ctx.halted = false;
+        exec.ctx.fs_base = FS_BASE;
+    }
 
     uint32_t rd32(uint32_t a) const { uint32_t v; memcpy(&v, ram.data() + a, 4); return v; }
     uint16_t rd16(uint32_t a) const { uint16_t v; memcpy(&v, ram.data() + a, 2); return v; }
@@ -83,6 +97,8 @@ static const Export kExports[] = {
 static void test_table() {
     printf("=== every export against the table ===\n");
     uint32_t funcs = 0, data = 0;
+    auto kp = std::make_unique<Kernel>();               // one kernel, reset per export
+    Kernel& k = *kp;                                     // (Executor is too large for the stack)
     for (const Export& e : kExports) {
         if (e.data) {
             ++data;
@@ -90,8 +106,7 @@ static void test_table() {
             continue;
         }
         ++funcs;
-        auto kp = std::make_unique<Kernel>();           // fresh state, all arguments zero
-        Kernel& k = *kp;                                 // (Executor is too large for the stack)
+        k.reset();                                       // fresh state, all arguments zero
         k.call(e.ord, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0});
         const bool unhandled = k.exec.ctx.stop_reason == StopReason::invalid_opcode &&
                                k.exec.ctx.gp[GP_EAX] == 0xC0000002u && k.exec.ctx.halted;
