@@ -1,13 +1,15 @@
 // ---------------------------------------------------------------------------
 // capture.cpp — xermu_capture: headless frame capture.
 //
-// Boots an XBE in HLE mode, runs it on the calling thread with the Vulkan
-// NV2A renderer off-screen (the GPU pusher consumes the push buffer), and
-// writes the displayed image — the scanout at the native display size — to
-// PNG at chosen scheduler steps.  Optionally also the framebuffer at
-// PCRTC_START converted on the CPU straight from guest RAM, as a cross-check.
+// Boots an XBE in HLE mode (or a kernel image, --xkernel), runs it on the
+// calling thread with the Vulkan NV2A renderer off-screen (the GPU pusher
+// consumes the push buffer), and writes the displayed image — the scanout
+// at the native display size — to PNG at chosen scheduler steps.
+// Optionally also the framebuffer at PCRTC_START converted on the CPU
+// straight from guest RAM, as a cross-check.
 //
 //   xermu_capture [options] <default.xbe>
+//   xermu_capture [options] --xkernel <xboxkrnl.exe> [--dvd <disc.iso>] [<default.xbe>]
 //   xermu --headless [options] <default.xbe>   (same code; the capture
 //                                              options imply --headless)
 //     --out DIR            output directory (default: .)
@@ -19,6 +21,10 @@
 //     --ramfb              also write step_N_ramfb.png from guest RAM
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
+//     --xkernel FILE       boot this kernel image (the open kernel, oxkrnl/)
+//                          instead of HLE; the XBE is then optional (the
+//                          kernel starts the disc's default.xbe)
+//     --dvd FILE           disc image in the DVD drive
 //     --press S:B[:N]      hold controller 1's button B from step S for N
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
@@ -31,6 +37,7 @@
 
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/hle/relaunch.hpp"
+#include "xbox/xkernel_boot.hpp"
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "tools/png_write.hpp"
@@ -50,7 +57,7 @@
 namespace {
 
 struct Options {
-    std::string xbe, out = ".", device;
+    std::string xbe, out = ".", device, kernel, dvd;
     std::set<uint32_t> capture_at;
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1;
     double time_limit = 0;
@@ -103,6 +110,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--xkernel" && (v = next())) o.kernel = v;
+        else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
             if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
@@ -112,7 +121,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
     }
-    if (o.xbe.empty()) return false;
+    if (o.xbe.empty() && o.kernel.empty()) return false;
     if (o.steps == 0)
         o.steps = o.capture_at.empty() ? 2000 : *o.capture_at.rbegin();
     return true;
@@ -448,9 +457,18 @@ int capture_main(int argc, char** argv) {
     xbox::XboxSystem sys;
     xbox::BootConfig cfg;
     cfg.xbe_path = opt.xbe;
-    if (!xbox::boot_hle(sys, cfg)) {
+    cfg.dvd_path = opt.dvd;
+    cfg.kernel_path = opt.kernel;
+    const bool xkernel = !opt.kernel.empty();
+    if (!(xkernel ? xbox::boot_xkernel(sys, cfg) : xbox::boot_hle(sys, cfg))) {
         printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
         return 2;
+    }
+    std::vector<uint8_t> title_disk;
+    if (xkernel) {   // a formatted hard disk for the title's drives (E:, caches)
+        title_disk = xbox::xkernel_title_disk();
+        sys.hw->ide.primary.image_data = title_disk.data();
+        sys.hw->ide.primary.image_size = title_disk.size();
     }
     auto& nv = sys.hw->nv2a;
     nv.gpu_pusher = true;   // the GPU pusher is the only consumer from here on
@@ -551,7 +569,14 @@ int capture_main(int argc, char** argv) {
                 else pad.buttons |= p.buttons;
             }
         }
-        bool alive = xbox::run_step(sys, opt.step_size);
+        bool alive;
+        if (xkernel) {   // a kernel of its own: plain execution, real interrupts
+            sys.exec->ctx.halted = false;
+            sys.exec->run(sys.exec->ctx.eip, opt.step_size);
+            alive = !(sys.exec->ctx.halted && !sys.exec->ctx.virtual_if);   // halted with interrupts off
+        } else {
+            alive = xbox::run_step(sys, opt.step_size);
+        }
         ++step;
         if (tracing) { end = "trace-done"; break; }
         xbox::run_gpu_pusher(renderer, nv);

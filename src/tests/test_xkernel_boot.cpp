@@ -133,37 +133,6 @@ std::vector<uint8_t> make_fatx_disk() {
     return disk;
 }
 
-// A hard disk for titles booted from a disc: the five partitions of a
-// retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), small (16 MiB
-// each) and freshly formatted FATX with 16 KiB clusters, as retail disks
-// have (XAPI checks the cluster size), and empty roots.
-std::vector<uint8_t> make_title_disk() {
-    constexpr uint32_t PARTS = 5, PART_SECTORS = 32768, FIRST_LBA = 8, CLUSTER = 16384;
-    constexpr uint32_t CLUSTERS = (PART_SECTORS * 512 - 0x1000) / CLUSTER;
-    constexpr uint32_t FAT_BYTES = (CLUSTERS * 2 + 0xFFF) & ~0xFFFu;   // FAT16, padded to 4 KiB
-    std::vector<uint8_t> disk((uint64_t)(FIRST_LBA + PARTS * PART_SECTORS) * 512, 0);
-    memcpy(&disk[0], "****PARTINFO****", 16);
-    const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
-                                "XBOX GAME SWAP 3"};
-    for (uint32_t p = 0; p < PARTS; ++p) {
-        const uint32_t lba = FIRST_LBA + p * PART_SECTORS;
-        const size_t e = 48 + p * 32;
-        memcpy(&disk[e], names[p], 16);
-        put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
-        put32(disk, e + 20, lba);
-        put32(disk, e + 24, PART_SECTORS);
-        const size_t off = (size_t)lba * 512;
-        put32(disk, off + 0, 0x58544146u);   // 'FATX'
-        put32(disk, off + 4, 0x10000000u + p);
-        put32(disk, off + 8, CLUSTER / 512);
-        put32(disk, off + 12, 1);            // root directory at cluster 1
-        const uint16_t fat[2] = {0xFFF8, 0xFFFF};
-        memcpy(&disk[off + 0x1000], fat, sizeof fat);
-        memset(&disk[off + 0x1000 + FAT_BYTES], 0xFF, CLUSTER);   // empty root directory
-    }
-    return disk;
-}
-
 // A small XDVDFS disc for the self-test (48 sectors of 2048 bytes): the
 // volume descriptor at sector 32, the root directory at 33 with
 //   media\        directory at sector 34, holding readme.txt (sector 40, 7 bytes)
@@ -269,7 +238,7 @@ int main(int argc, char** argv) {
         sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
-        fatx_disk = make_title_disk();
+        fatx_disk = xbox::xkernel_title_disk();
         sys.hw->ide.primary.image_data = fatx_disk.data();
         sys.hw->ide.primary.image_size = fatx_disk.size();
     }

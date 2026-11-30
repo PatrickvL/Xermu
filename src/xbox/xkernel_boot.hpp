@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <string>
+#include <vector>
 
 namespace xbox {
 
@@ -55,6 +56,38 @@ inline void xkernel_setup_2bl_state(Executor& exec) {
 inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
     size_t sep = host_path.find_last_of("/\\");
     return "\\Device\\CdRom0\\" + (sep == std::string::npos ? host_path : host_path.substr(sep + 1));
+}
+
+// A hard disk for titles booted from a disc: the five partitions of a
+// retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), small (16 MiB
+// each) and freshly formatted FATX with 16 KiB clusters, as retail disks
+// have (XAPI checks the cluster size), and empty roots.
+inline std::vector<uint8_t> xkernel_title_disk() {
+    constexpr uint32_t PARTS = 5, PART_SECTORS = 32768, FIRST_LBA = 8, CLUSTER = 16384;
+    constexpr uint32_t CLUSTERS = (PART_SECTORS * 512 - 0x1000) / CLUSTER;
+    constexpr uint32_t FAT_BYTES = (CLUSTERS * 2 + 0xFFF) & ~0xFFFu;   // FAT16, padded to 4 KiB
+    auto put32 = [](std::vector<uint8_t>& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
+    std::vector<uint8_t> disk((uint64_t)(FIRST_LBA + PARTS * PART_SECTORS) * 512, 0);
+    memcpy(&disk[0], "****PARTINFO****", 16);
+    const char* names[PARTS] = {"XBOX DATA       ", "XBOX SHELL      ", "XBOX GAME SWAP 1", "XBOX GAME SWAP 2",
+                                "XBOX GAME SWAP 3"};
+    for (uint32_t p = 0; p < PARTS; ++p) {
+        const uint32_t lba = FIRST_LBA + p * PART_SECTORS;
+        const size_t e = 48 + p * 32;
+        memcpy(&disk[e], names[p], 16);
+        put32(disk, e + 16, 0x80000000u);   // PE_PARTFLAGS_IN_USE
+        put32(disk, e + 20, lba);
+        put32(disk, e + 24, PART_SECTORS);
+        const size_t off = (size_t)lba * 512;
+        put32(disk, off + 0, 0x58544146u);   // 'FATX'
+        put32(disk, off + 4, 0x10000000u + p);
+        put32(disk, off + 8, CLUSTER / 512);
+        put32(disk, off + 12, 1);            // root directory at cluster 1
+        const uint16_t fat[2] = {0xFFF8, 0xFFFF};
+        memcpy(&disk[off + 0x1000], fat, sizeof fat);
+        memset(&disk[off + 0x1000 + FAT_BYTES], 0xFF, CLUSTER);   // empty root directory
+    }
+    return disk;
 }
 
 // Load cfg.kernel_path and cfg.xbe_path and leave the CPU at KernelEntry.
