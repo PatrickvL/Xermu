@@ -563,7 +563,8 @@ static constexpr uint32_t NOTIFIER_SSLB_DONE = 1;
 // them inactive (writing their notifier), and each frame the setup engine
 // reports the first inactive voice still in a list (SE2FE_IDLE_VOICE), which
 // traps the front end and interrupts so that DirectSound unlinks it
-// (xemu: hw/xbox/mcpx/apu/vp/vp.c).  No samples are mixed.
+// (xemu: hw/xbox/mcpx/apu/vp/vp.c).  The samples are made by the voice
+// processor below.
 
 namespace apu_detail {
 inline constexpr uint32_t voice_list_regs[3][3] = {

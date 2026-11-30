@@ -2,8 +2,9 @@
 // MCPX APU DSPs: a Motorola DSP56300-family core and the MCPX glue around it.
 //
 // The MCPX APU holds two DSP56300 cores: the Global Processor (GP), which
-// DirectSound programs for effects and to which it talks through scratch
-// memory, and the Encode Processor (EP, AC-3 encoding; not run yet).
+// DirectSound programs for effects and the final mix and to which it talks
+// through scratch memory, and the Encode Processor (EP), whose program
+// (as observed) turns the GP's output into the PCM blocks the AC'97 plays.
 //
 //  * dsp56k::Core — registers, X/Y/P memories, the address generation units
 //    (linear, modulo, multiple-wrap modulo and reverse-carry), the 16-entry
@@ -22,8 +23,9 @@
 // hw/xbox/mcpx/apu/dsp (dsp.c, dsp_dma.c, gp_ep.c), whose core in turn is
 // derived from Hatari's DSP56001 emulation; the core here is an original
 // implementation from the instruction encodings and semantics of the
-// Motorola DSP56300 Family Manual.  No sample output: the GP runs for the
-// guest-visible state it produces (scratch memory, FIFO pointers, flags).
+// Motorola DSP56300 Family Manual.  What the DSPs produce reaches guest
+// memory through their DMA (scratch memory, FIFOs), where the AC'97 plays
+// it (see doc/APU.md).
 #include "cpu/log.hpp"
 #include <algorithm>
 #include <array>

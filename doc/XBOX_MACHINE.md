@@ -27,7 +27,7 @@ Implemented in `src/xbox/` component files with `xbox_setup()` in `src/xbox/setu
 - **BIOS shadow** at 0xFF000000: maps to Flash ROM.
 - **NV2A GPU stub**: register reads return realistic defaults (PMC_BOOT_0 chip
   ID, PFB_CFG0 memory config, PTIMER, PCRTC, PVIDEO). Writes update state.
-- **APU stub**: all-zero reads, writes silently dropped.
+- **APU**: voice processor, GP/EP DSPs and mixbins (5.17, [APU.md](APU.md)).
 - **AC'97 controller (ACI)**: codec mixer registers (AC'97 defaults, vendor ID
   of an ALC650; a write to the reset register resets them) and the bus master
   block: channel registers whose reset bit clears itself, Global Status
@@ -697,158 +697,16 @@ and Intel Arc.
 | `CxbxNV2APixelShaderConstants.hlsli`     | PS_REGISTER/PS_CHANNEL/PS_INPUTMAPPING/PS_TEXTUREMODES constants (C++/HLSL shared) |
 | `CxbxNV2AMathHelpers.hlsli`             | NV2A-accurate mul (0×anything=0), dot3, dot4 |
 
-#### 5.17 APU (Audio Processing Unit) ✅ DONE (stub)
+#### 5.17 APU (Audio Processing Unit) ✅ DONE
 
-MCPX APU register stub at `0xFE800000` (4 MB).  The Xbox audio processor
-has three sub-units: Voice Processor (VP), Global Processor (GP), and
-Encode Processor (EP), plus a front-end and setup engine.
-
-**Architecture:** flat `uint32_t regs[5120]` register array indexed by
-MMIO offset / 4, with named constants in the `papu::` namespace.  Same
-pattern as PGRAPH and NV2A.  MMIO handlers are trivial: reads return
-`regs[off/4]`, writes store `regs[off/4] = val`.  Special cases:
-W1C for `ISTS`/`GPISTS`/`EPISTS`, and `FETFORCE1` read always ORs in
-`SE2FE_IDLE_VOICE` (bit 7) so games don't hang waiting for the voice
-processor.
-
-**Register blocks implemented:**
-
-| Register              | Offset     | Behaviour                        |
-|-----------------------|-----------|----------------------------------|
-| `NV_PAPU_ISTS`       | 0x1000    | Interrupt status (W1C)           |
-| `NV_PAPU_IEN`        | 0x1004    | Interrupt enable mask            |
-| `NV_PAPU_FECTL`      | 0x1100    | Front-end control (method mode)  |
-| `NV_PAPU_FECV`       | 0x1110    | Front-end current voice (read)   |
-| `NV_PAPU_FESTATE`    | 0x1108    | Front-end state (0 = idle)       |
-| `NV_PAPU_FESTATUS`   | 0x110C    | Front-end status (0 = not busy)  |
-| `NV_PAPU_FETFORCE1`  | 0x1504    | FE test force 1 (bit 7 = idle)   |
-| `NV_PAPU_SECTL`      | 0x2000    | Setup engine control (XCNTMODE)  |
-| `NV_PAPU_XGSCNT`     | 0x200C    | Global sample counter            |
-| `NV_PAPU_VPVADDR`    | 0x202C    | VP voice list base address       |
-| `NV_PAPU_VPSGEADDR`  | 0x2030    | VP scatter-gather base           |
-| `NV_PAPU_VPSSLADDR`  | 0x2034    | VP sample start list             |
-| `NV_PAPU_GPSADDR`    | 0x2040    | GP scratch address               |
-| `NV_PAPU_GPFADDR`    | 0x2044    | GP frame address                 |
-| `NV_PAPU_EPSADDR`    | 0x2048    | EP scratch address               |
-| `NV_PAPU_EPFADDR`    | 0x204C    | EP frame address                 |
-| `TVL2D..NVLMP`       | 0x2054–74 | Voice list descriptors (2D/3D/MP)|
-| `GPSMAXSGE..EPFMAXSGE`| 0x20D4–E0| SGE limits (GP/EP scratch/frame) |
-| `NV_PAPU_GPRST`      | 0x3000    | GP reset control                 |
-| `NV_PAPU_GPISTS`     | 0x3004    | GP interrupt status (W1C)        |
-| `GPOFBASE0..GPOFCUR3` | 0x3024–5C| GP output FIFO (4 channels)      |
-| `GPIFBASE0..GPIFCUR1` | 0x3064–7C| GP input FIFO (2 channels)       |
-| `NV_PAPU_EPRST`      | 0x4000    | EP reset control                 |
-| `NV_PAPU_EPISTS`     | 0x4004    | EP interrupt status (W1C)        |
-| `EPOFBASE0..EPOFCUR0` | 0x4024–2C| EP output FIFO (1 channel)       |
-| `EPIFBASE0..EPIFCUR0` | 0x4064–6C| EP input FIFO (1 channel)        |
-
-All registers read sane defaults (0 = idle/no interrupts).  Writes are
-accepted silently.  `ISTS` uses write-1-to-clear semantics.  This is
-sufficient for games that probe audio hardware during init and don't hang
-waiting for DSP status transitions.
+The MCPX APU at `0xFE800000`: the voice processor's front end and voice
+lists, sample generation into the 32 mixbins, the GP and EP DSP56300 cores
+running DirectSound's microcode (interpreter plus JIT), their DMA, and the
+APU thread.  The AC'97 controller at `0xFEC00000` plays the result to the
+host audio sink (SDL3 in the frontend, a WAV file with `XERMU_AUDIO_WAV`).
+Status, signal path, costs and open items: [APU.md](APU.md).
 
 **PCI identity:** Bus 0, Device 3, Function 0 — Vendor 0x10DE, Device 0x01B0.
-
-**APU thread** (`src/xbox/device_events.hpp`, `apu.hpp`): each frame's work
-(the setup engine's voice-list scan and the GP DSP run) is a job on the APU
-thread, started by the CPU thread at the frame's device time with a copy of
-the registers it uses.  Its guest-visible results (XGSCNT, voice-list and
-FIFO pointers, idle voices and so FE traps, ISTS and the interrupt) are
-committed on the CPU thread `APU_COMMIT_LAG_TICKS` (one frame) later, through
-the device event queue; the CPU waits there if the frame is not done.  The
-register file stays the CPU thread's; CPU accesses to the GP window wait for
-the frame job.  `XERMU_DEVICE_THREADS=0` (or `XboxOptions::device_threads =
-false`) runs the jobs inline on the CPU thread, deterministically: the same
-results at the same device times.
-
-**Test:** `tests/apu.asm` — 20 assertions covering init defaults, R/W, W1C,
-FETFORCE1 idle-voice, VP addresses, voice lists, SGE limits, GP/EP FIFOs.
-
-**Audio backend — Cubeb (cross-platform):**
-
-Host audio output uses [Cubeb](https://github.com/mozilla/cubeb) (Mozilla's
-cross-platform audio library, used by Firefox).  Cubeb provides a single C
-callback API that wraps native backends:
-
-| Platform | Cubeb backend |
-|---|---|
-| Windows | WASAPI |
-| Linux | PulseAudio / ALSA |
-| macOS | CoreAudio |
-| Android | AAudio / OpenSLES |
-
-Integration via CMake `FetchContent` (same pattern as Zydis).
-
-The Cubeb stream model maps to the MCPX APU pipeline:
-
-| MCPX sub-unit | Cubeb equivalent | Role |
-|---|---|---|
-| VP (Voice Processor) | Software mixer input (up to 256 voices) | Per-voice ADPCM decode, pitch shift, volume envelope |
-| GP (Global Processor) | Mix buffer + DSP callback | Global mix, reverb/chorus DSP effects |
-| EP (Encode Processor) | Output stream → host device | Final stereo/5.1 output |
-
-**Mixbin architecture:**
-
-The Xbox APU does **not** mix voices directly to speaker channels.  Instead,
-each voice routes its output to one or more of 32 **mixbins** — numbered
-intermediate accumulation buffers.  The GP DSP program then reads mixbins
-as inputs and writes processed audio to the EP output channels.
-
-Standard mixbin assignments (set by `DirectSound::SetMixBinVolumes`):
-
-| Mixbin | Channel / Purpose |
-|---|---|
-| 0 | Front Left |
-| 1 | Front Right |
-| 2 | Center (5.1 only) |
-| 3 | LFE / Subwoofer (5.1 only) |
-| 4 | Rear Left (surround) |
-| 5 | Rear Right (surround) |
-| 6–19 | Xbox DSP effect sends (reverb, chorus, etc.) |
-| 20–31 | Custom / game-defined |
-
-Each voice descriptor contains a `MixBinVolumes[8]` array specifying
-which mixbins receive output and at what volume (0x0000–0xFFFF linear).
-A typical stereo voice writes to mixbins 0+1; a 3D-positioned voice
-writes to mixbins 0–5 with computed panning coefficients.
-
-**Implementation with Cubeb:**
-
-The Cubeb output stream must be **multi-channel** (not just stereo) to
-preserve the mixbin routing:
-
-1. Query host channel layout via `cubeb_get_preferred_channel_layout()`.
-2. Create output stream with matching channel count (stereo, 5.1, or 7.1).
-3. In the software mixer:
-   - Accumulate each active voice into its target mixbin buffers.
-   - Apply per-voice `MixBinVolumes[]` coefficients during accumulation.
-   - Run a minimal GP stub: sum mixbins 0–5 into the 6-channel output.
-     Mixbins 6–19 (DSP sends) are processed by a software reverb/chorus
-     if enabled, otherwise silently dropped.
-4. Downmix to the host channel count if needed (e.g. 5.1→stereo).
-
-This preserves spatial audio information through the pipeline rather than
-premixing everything to stereo at the VP stage.
-
-Implementation plan:
-1. `cubeb_init()` on xbox_setup(), create a multi-channel output stream
-   (48 kHz float32, channel count matching host, ~10 ms latency target).
-2. VP voice activation: when guest writes a voice descriptor with
-   `NV_PAPU_VOICE_ON`, add the voice to an internal active-voice list.
-   Each voice tracks format (PCM8/PCM16/ADPCM), pitch, volume,
-   buffer pointer into guest RAM, and mixbin routing (8 destinations +
-   volumes from the voice descriptor).
-3. GP mixing: the Cubeb data callback (fired from audio thread) iterates
-   active voices, decodes/resamples, and accumulates into 32 mixbin
-   buffers weighted by `MixBinVolumes[]`.  Mixbins 0–5 map to output
-   channels; mixbins 6+ feed a software reverb/chorus if present.
-   Single lock-free ring buffer for voice-list thread safety.
-4. EP output: Cubeb writes the final mixed/downmixed buffer to the host
-   audio device.  Downmix matrix applied if host has fewer channels
-   than the active mixbin set (e.g. 5.1→stereo fold-down).
-5. Tick integration: VP voice list scanned each frame (~60 Hz) to
-   start/stop voices matching guest state changes.  No per-sample
-   emulation of the DSP — software mixing in the Cubeb callback.
 
 **Input backend — SDL2/SDL3:**
 
