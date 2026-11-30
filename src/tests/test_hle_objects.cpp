@@ -5,8 +5,8 @@
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
 // symbolic link objects, the file and volume queries, pulsed events, named
-// objects, NtClose of handles not in the table, object reference counts and
-// XBE sections.
+// objects, NtClose of handles not in the table, object reference counts,
+// XBE sections and the recorded page protection of contiguous memory.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -608,6 +608,43 @@ static void test_time_fields(Kernel& k) {
     CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1);
 }
 
+static void test_address_protect(Kernel& k) {
+    printf("=== MmAllocateContiguousMemoryEx / MmSetAddressProtect / MmQueryAddressProtect ===\n");
+    constexpr uint32_t RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
+    // The allocation's protection is what the query returns, page by page.
+    const uint32_t a = k.call(ORD_MmAllocateContiguousMemoryEx, {3 * 4096, 0, 0xFFFFFFFFu, 0, RW | WC});
+    CHECK(a && k.pops == 5);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a}) == (RW | WC) && k.pops == 1);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a + 2 * 4096 + 5}) == (RW | WC));
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a + 3 * 4096}) == RW);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a & 0x7FFFFFFFu}) == (RW | WC));   // the physical address
+    // MmSetAddressProtect changes the pages it covers.
+    k.call(ORD_MmSetAddressProtect, {a + 4096, 4096, RO | NOCACHE});
+    CHECK(k.pops == 3);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a}) == (RW | WC));
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a + 4096}) == (RO | NOCACHE));
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a + 2 * 4096}) == (RW | WC));
+    // Invalid protections and zero sizes change nothing.
+    k.call(ORD_MmSetAddressProtect, {a, 4096, RO | RW});
+    k.call(ORD_MmSetAddressProtect, {a, 4096, RW | NOCACHE | WC});
+    k.call(ORD_MmSetAddressProtect, {a, 4096, 0x40 /* PAGE_EXECUTE_READWRITE */});
+    k.call(ORD_MmSetAddressProtect, {a, 0, RO});
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a}) == (RW | WC));
+    // An allocation with zero bytes or an invalid protection fails.
+    CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {4096, 0, 0xFFFFFFFFu, 0, 0x40}) == 0 && k.pops == 5);
+    CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {4096, 0, 0xFFFFFFFFu, 0, RO | RW}) == 0);
+    CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {4096, 0, 0xFFFFFFFFu, 0, RW | NOCACHE | WC}) == 0);
+    CHECK(k.call(ORD_MmAllocateContiguousMemoryEx, {0, 0, 0xFFFFFFFFu, 0, RW}) == 0);
+    // Freed pages forget their protection; MmAllocateContiguousMemory is read/write.
+    k.call(ORD_MmFreeContiguousMemory, {a});
+    CHECK(k.call(ORD_MmQueryAddressProtect, {a + 4096}) == RW);
+    const uint32_t b = k.call(ORD_MmAllocateContiguousMemory, {4096});
+    CHECK(b && k.call(ORD_MmQueryAddressProtect, {b}) == RW);
+    k.call(ORD_MmFreeContiguousMemory, {b});
+    // Device memory is uncached.
+    CHECK(k.call(ORD_MmQueryAddressProtect, {0xFD000000u}) == (RW | NOCACHE));
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -637,6 +674,7 @@ int main() {
         test_thread_priorities(k);
         test_saved_data_dbgprint_stacks(k);
         test_time_fields(k);
+        test_address_protect(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

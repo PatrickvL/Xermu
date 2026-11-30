@@ -878,6 +878,41 @@ struct XbeHeap {
         return 0;
     }
 
+    // ---- Page protection of system memory (MmQueryAddressProtect) ----
+    // PAGE_READONLY or PAGE_READWRITE with at most one of PAGE_NOCACHE and
+    // PAGE_WRITECOMBINE; anything else is refused, as by nboxkrnl's
+    // MiConvertPageToSystemPtePermissions (upstream b624049).
+    static constexpr uint32_t X_PAGE_READONLY = 0x02, X_PAGE_READWRITE = 0x04,
+                              X_PAGE_NOCACHE = 0x200, X_PAGE_WRITECOMBINE = 0x400;
+    static bool valid_system_protect(uint32_t protect) {
+        if (protect & ~(X_PAGE_NOCACHE | X_PAGE_WRITECOMBINE | X_PAGE_READWRITE | X_PAGE_READONLY)) return false;
+        const uint32_t access = protect & (X_PAGE_READONLY | X_PAGE_READWRITE);
+        const uint32_t cache = protect & (X_PAGE_NOCACHE | X_PAGE_WRITECOMBINE);
+        return (access == X_PAGE_READONLY || access == X_PAGE_READWRITE) && cache != (X_PAGE_NOCACHE | X_PAGE_WRITECOMBINE);
+    }
+    // The protection given to MmAllocateContiguousMemoryEx or
+    // MmSetAddressProtect, per physical page; pages not listed are
+    // PAGE_READWRITE.  Recorded, not enforced: the HLE runs unpaged.
+    std::unordered_map<uint32_t, uint32_t> page_protect;   // page number -> protection
+    static uint32_t ram_alias_pa(uint32_t va) {
+        if (va >= 0xF0000000u && va < 0xFD000000u) return va - 0xF0000000u;
+        if (va >= 0x80000000u && va < 0xF0000000u) return va - 0x80000000u;
+        return va;
+    }
+    void set_page_protect(uint32_t pa, uint32_t size, uint32_t protect) {
+        if (!size) return;
+        const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
+        for (uint32_t p = first; p <= last; ++p) {
+            if (protect == X_PAGE_READWRITE) page_protect.erase(p);
+            else page_protect[p] = protect;
+        }
+    }
+    uint32_t query_page_protect(uint32_t va) const {
+        if (va >= 0xFD000000u) return X_PAGE_READWRITE | X_PAGE_NOCACHE;   // devices
+        auto it = page_protect.find(ram_alias_pa(va) >> 12);
+        return it != page_protect.end() ? it->second : X_PAGE_READWRITE;
+    }
+
     // Hand a free range to the allocator.
     void add_free(uint32_t begin, uint32_t end) {
         begin = (begin + 15u) & ~15u;
@@ -893,6 +928,10 @@ struct XbeHeap {
         auto it = block_sizes.find(addr);
         if (it == block_sizes.end()) return 0;
         uint32_t a = addr, size = it->second, freed = size;
+        // Freed pages forget their protection (the pages that start inside
+        // the block: a pool block never resets its page neighbour's).
+        if (!page_protect.empty())
+            for (uint32_t p = (a + 0xFFFu) >> 12; (p << 12) < a + size; ++p) page_protect.erase(p);
         block_sizes.erase(it);
         alloc_sizes.erase(addr);
         auto next = free_blocks.find(a + size);
@@ -977,6 +1016,7 @@ struct XbeHeap {
         alloc_sizes.clear();
         block_sizes.clear();
         free_blocks.clear();
+        page_protect.clear();
         if (heap_base < RETAIL_RAM_SIZE) free_blocks[heap_base] = RETAIL_RAM_SIZE - heap_base;   // until set_ram()
         next_handle = 0x100;
     }
@@ -2408,6 +2448,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         const bool contiguous = ordinal == ORD_MmAllocateContiguousMemory;
         uint32_t addr = heap->alloc(size, 0x1000, contiguous, 0xFFFFFFFFu, 0, contiguous);
         if (addr) memset(pptr(exec, addr), 0, size);
+        if (addr && contiguous) heap->set_page_protect(addr, size, XbeHeap::X_PAGE_READWRITE);
         exec.ctx.gp[GP_EAX] = contiguous ? heap->contiguous_va(addr, size) : addr;
         stdcall_cleanup(exec, 1);
         return true;
@@ -2419,7 +2460,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t lowest = stack_arg(exec, 1);
         uint32_t highest = stack_arg(exec, 2);
         uint32_t align = stack_arg(exec, 3);
+        const uint32_t protect = stack_arg(exec, 4);
         if (align < 0x1000) align = 0x1000;
+        // Zero bytes or an invalid protection fail, as in the kernel; the
+        // protection is recorded for MmQueryAddressProtect.
+        if (!size || !XbeHeap::valid_system_protect(protect)) {
+            xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X protect=%08X refused\n", size, protect);
+            exec.ctx.gp[GP_EAX] = 0;
+            stdcall_cleanup(exec, 5);
+            return true;
+        }
         // [LowestAcceptable, HighestAcceptable] physical, highest first as
         // the kernel does.  Titles claim fixed regions this way (Halo:
         // 0x345000 bytes at 0x61000 and its map data's 0x1600000 at
@@ -2428,10 +2478,13 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t addr = heap->alloc(size, align, true,
                                     highest == 0xFFFFFFFFu ? highest : highest + 1, lowest, true);
         if (!addr) addr = heap->alloc(size, align, true, 0xFFFFFFFFu, 0, true);
-        if (addr) memset(pptr(exec, addr), 0, size);
+        if (addr) {
+            memset(pptr(exec, addr), 0, size);
+            heap->set_page_protect(addr, size, protect);
+        }
         const uint32_t va = heap->contiguous_va(addr, size);
-        xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X range=%08X-%08X align=%08X -> addr=%08X\n",
-                size, lowest, highest, align, va);
+        xlog::print(xlog::Level::info, "[hle] MmAllocateContiguousMemoryEx: size=%08X range=%08X-%08X align=%08X protect=%08X -> addr=%08X\n",
+                size, lowest, highest, align, protect, va);
         exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 5);
         return true;
@@ -3541,10 +3594,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_MmSetAddressProtect:
-        // void MmSetAddressProtect(PVOID, ULONG, ULONG)
+    case ORD_MmSetAddressProtect: {
+        // VOID MmSetAddressProtect(PVOID BaseAddress, ULONG NumberOfBytes, ULONG NewProtect)
+        // Changes the recorded protection of the pages covered; zero bytes
+        // or an invalid protection change nothing (nboxkrnl b624049).
+        const uint32_t base = stack_arg(exec, 0), bytes = stack_arg(exec, 1), protect = stack_arg(exec, 2);
+        if (bytes && base < 0xFD000000u && XbeHeap::valid_system_protect(protect))
+            heap->set_page_protect(XbeHeap::ram_alias_pa(base), bytes, protect);
         stdcall_cleanup(exec, 3);
         return true;
+    }
 
 
 
@@ -4003,7 +4062,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 2);
         return true;
     case ORD_MmQueryAddressProtect:
-        exec.ctx.gp[GP_EAX] = 0x04; // PAGE_READWRITE
+        // ULONG MmQueryAddressProtect(PVOID VirtualAddress): what was
+        // recorded for the page, PAGE_READWRITE otherwise.
+        exec.ctx.gp[GP_EAX] = heap->query_page_protect(stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
     case ORD_MmQueryAllocationSize: {
