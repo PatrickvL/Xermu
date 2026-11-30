@@ -435,10 +435,18 @@ clear colour as under HLE (at the same frame, about 10% fewer frames per
 guest second: the kernel's own work).  The GET-pointer poll at 0x1EED7 is
 D3D waiting for the next vblank, where a run's step budget usually ends;
 the NV2A MMIO trace of both boots (XERMU_NV2A_MMIO=1) differs only in the
-addresses of contiguous memory (128 MB vs 64 MB of RAM).  Checks:
+addresses of contiguous memory (the boot then had 128 MB).  Checks:
 
     test_xkernel_boot --dvd cd.iso --expect-frames 4     # headless, no GPU
     xermu_capture --xkernel build/oxkrnl/xboxkrnl.exe --dvd cd.iso --capture-at 1000
+
+Kernel boots get a retail console's 64 MB unless the configuration asks
+for 128 MB (`--ram 128` in both tools, the frontend's RAM setting); the
+self-test runs with both.  Under `--xkernel` a capture step is that many
+guest instructions run straight through, idle loop and ISRs included,
+while an HLE step is a scheduler step of the host-side kernel: the same
+step number is about the same point in a title, not exactly (CreateDevice:
+84 frames at step 1000 under the kernel, 93 under HLE).
 
 and the ctest `xkernel_title` with `-DXERMU_TEST_KERNEL_XBE=<CreateDevice.xbe>`.
 AvSetDisplayMode programs the scan-out the title asks for: the RAMDAC's

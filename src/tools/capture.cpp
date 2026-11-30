@@ -25,6 +25,12 @@
 //                          instead of HLE; the XBE is then optional (the
 //                          kernel starts the disc's default.xbe)
 //     --dvd FILE           disc image in the DVD drive
+//     --ram MB             guest RAM, 64 or 128 (default: 64 under --xkernel)
+//   Under --xkernel a step is --step-size guest instructions run straight
+//   through (the kernel's idle loop and ISRs included); under HLE it is a
+//   scheduler step of the host-side kernel.  The same step number is about,
+//   not exactly, the same point in a title (CreateDevice: 84 frames under
+//   the kernel at step 1000, 93 under HLE).
 //     --press S:B[:N]      hold controller 1's button B from step S for N
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
@@ -59,7 +65,7 @@ namespace {
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd;
     std::set<uint32_t> capture_at;
-    uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1;
+    uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     double time_limit = 0;
     bool ramfb = false;
     struct Press { uint32_t step, len; int analog; uint16_t buttons; };
@@ -112,6 +118,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--ramfb") o.ramfb = true;
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
+        else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
             if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
@@ -459,6 +466,7 @@ int capture_main(int argc, char** argv) {
     cfg.xbe_path = opt.xbe;
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
+    cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
     const bool xkernel = !opt.kernel.empty();
     if (!(xkernel ? xbox::boot_xkernel(sys, cfg) : xbox::boot_hle(sys, cfg))) {
         printf("[capture] RESULT end=boot-failed steps=0 images=0\n");

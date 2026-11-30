@@ -95,11 +95,15 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
                          std::function<void(const char*)> log = nullptr) {
     auto say = [&](const char* msg) { if (log) log(msg); else xlog::print(xlog::Level::info, "%s\n", msg); };
     char msg[320];
-    if (!apply_ram_size(*sys.exec, cfg.options)) {
+    // A retail console's 64 MB unless the configuration asks for more (a
+    // development kit's 128 MB).
+    XboxOptions options = cfg.options;
+    if (!options.ram_size) options.ram_size = 64u << 20;
+    if (!apply_ram_size(*sys.exec, options)) {
         say("[xkernel] unsupported RAM size");
         return false;
     }
-    sys.hw = xbox_setup(*sys.exec, cfg.options);
+    sys.hw = xbox_setup(*sys.exec, options);
     Executor& exec = *sys.exec;
     load_eeprom(sys, cfg, say);   // the SMBus EEPROM the kernel reads
     if (!attach_dvd_image(sys, cfg, say)) return false;

@@ -2,7 +2,7 @@
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest]
-//                     [--steps N] [--expect text]... [--expect-frames N]
+//                     [--steps N] [--ram MB] [--expect text]... [--expect-frames N]
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
@@ -15,7 +15,8 @@
 // file systems) and passes when all of them do.  --expect-frames N also
 // requires the title to present N frames: N changes of the NV2A's scan-out
 // address (PCRTC_START, which D3D's vblank handler flips), and stops once
-// it has.
+// it has.  --ram sets the RAM size (64 or 128 MB; default 64, a retail
+// console's).
 
 #include "xbox/xkernel_boot.hpp"
 #include "../../oxkrnl/include/xboxkrnl/xbe.h"
@@ -188,7 +189,7 @@ int main(int argc, char** argv) {
     uint64_t steps = 400'000'000;
     bool selftest = false;
     std::vector<std::string> expect;
-    uint32_t expect_frames = 0;
+    uint32_t expect_frames = 0, ram_mb = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--kernel") && i + 1 < argc) kernel = argv[++i];
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
@@ -197,9 +198,10 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
-                            "[--expect text]... [--expect-frames N]\n",
+                            "[--ram MB] [--expect text]... [--expect-frames N]\n",
                     argv[0]);
             return 2;
         }
@@ -224,7 +226,8 @@ int main(int argc, char** argv) {
     xbox::BootConfig cfg;
     cfg.kernel_path = kernel;
     cfg.xbe_path = xbe;
-    cfg.dvd_path = dvd;   // without --xbe the kernel starts the disc's default.xbe
+    cfg.dvd_path = dvd;
+    cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
     std::vector<uint8_t> fatx_disk, dvd_disc;
