@@ -24,6 +24,7 @@ constexpr uint32_t X_STATUS_ALERTED         = 0x00000101u;
 constexpr uint32_t X_STATUS_TIMEOUT         = 0x00000102u;
 constexpr uint32_t X_STATUS_PENDING         = 0x00000103u;
 constexpr uint32_t X_STATUS_USER_APC        = 0x000000C0u;
+constexpr uint32_t X_STATUS_OBJECT_NAME_EXISTS = 0x40000000u;
 constexpr uint32_t X_STATUS_BUFFER_OVERFLOW = 0x80000005u;
 constexpr uint32_t X_STATUS_NO_MORE_FILES   = 0x80000006u;
 constexpr uint32_t X_STATUS_NO_MORE_ENTRIES = 0x8000001Au;

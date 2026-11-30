@@ -215,6 +215,37 @@ inline LIST_ENTRY* list_remove_head(LIST_ENTRY* h) {
 #define XK_CONTAINING(ptr, type, field) \
     reinterpret_cast<type*>(reinterpret_cast<char*>(ptr) - __builtin_offsetof(type, field))
 
+// The NT names of the list primitives, for the object and I/O managers.
+using PLIST_ENTRY = LIST_ENTRY*;
+inline VOID InitializeListHead(PLIST_ENTRY Head) { list_init(Head); }
+inline BOOLEAN IsListEmpty(const LIST_ENTRY* Head) { return list_empty(Head); }
+inline VOID InsertTailList(PLIST_ENTRY Head, PLIST_ENTRY Entry) { list_insert_tail(Head, Entry); }
+inline VOID InsertHeadList(PLIST_ENTRY Head, PLIST_ENTRY Entry) { list_insert_head(Head, Entry); }
+inline BOOLEAN RemoveEntryList(PLIST_ENTRY Entry) {   // TRUE if the list is now empty
+    BOOLEAN empty = (Entry->Flink == Entry->Blink);
+    list_remove(Entry);
+    return empty;
+}
+inline PLIST_ENTRY RemoveHeadList(PLIST_ENTRY Head) { return list_remove_head(Head); }
+
+// ---- NT names of Ke types and values ----------------------------------------------
+using PKDPC = KDPC*;
+using PKAPC = KAPC*;
+using PKEVENT = KEVENT*;
+using PKSEMAPHORE = KSEMAPHORE*;
+using PETHREAD = XkThread*;   // KTHREAD and ETHREAD are one structure here
+using KPROCESSOR_MODE = CHAR;
+enum { KernelMode = 0, UserMode = 1 };
+enum { NotificationEvent = 0, SynchronizationEvent = 1 };        // EVENT_TYPE
+enum { Executive = 0, UserRequest = 6, WrExecutive = 7 };        // KWAIT_REASON
+constexpr ULONG MULTIPLE_IRP_COMPLETE_REQUESTS = 0x44;           // bug check code
+
+// APC routine pointer types (KAPC itself stores them as void*).
+using PKNORMAL_ROUTINE = VOID(XBOXAPI*)(PVOID NormalContext, PVOID SystemArgument1, PVOID SystemArgument2);
+using PKKERNEL_ROUTINE = VOID(XBOXAPI*)(PKAPC Apc, PKNORMAL_ROUTINE* NormalRoutine, PVOID* NormalContext,
+                                        PVOID* SystemArgument1, PVOID* SystemArgument2);
+using PKRUNDOWN_ROUTINE = VOID(XBOXAPI*)(PKAPC Apc);
+
 // ---- IRQL and software interrupts (dispatch.cpp) ----------------------------------
 KIRQL xk_irql();
 KIRQL xk_raise_irql(KIRQL irql);
