@@ -7,9 +7,20 @@
 //
 // ExQueryNonVolatileSetting reads the EEPROM copy taken at boot: the user
 // section (0x60-0xBF) and the factory section (0x30-0x5F).  The game
-// region lives in the encrypted section, which needs the EEPROM key and
-// the Xc crypto routines: North America until then.
+// region and the hard disk key live in the security section (0x00-0x2F),
+// decrypted at boot with the EEPROM key the 2BL passed (XboxEEPROMKey):
+// the RC4 key is HMAC-SHA1(EEPROM key, stored hash), and the stored hash
+// is HMAC-SHA1(EEPROM key, decrypted confounder, HDD key and region).
+// Without the key, or when the hash does not verify, the game region is
+// North America and XboxHDKey stays zero.
 #include "ke.h"
+
+extern "C" UCHAR XboxEEPROMKey[16];
+extern "C" UCHAR XboxHDKey[16];
+extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
+                               const UCHAR* data2, ULONG length2, UCHAR* digest);
+extern "C" VOID XBOXAPI XcRC4Key(UCHAR* key_state, ULONG key_length, UCHAR* key);
+extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR* key_state, ULONG length, UCHAR* data);
 
 namespace {
 
@@ -21,6 +32,7 @@ constexpr UCHAR EEPROM_ADDRESS = 0x54;
 
 UCHAR g_eeprom[256];
 bool g_eeprom_valid;
+ULONG g_game_region = 1;   // North America unless the security section says otherwise
 
 NTSTATUS transact(UCHAR address, UCHAR command, bool word, bool write, ULONG* value) {
     ULONG flags = xk_save_flags_cli();
@@ -48,6 +60,30 @@ ULONG rd32(ULONG off) {
     return v;
 }
 
+// The security section: hash [20], then RC4: confounder [8], HDD key [16],
+// game region [4].
+bool decrypt_security() {
+    bool have_key = false;
+    for (ULONG i = 0; i < 16; ++i) have_key |= XboxEEPROMKey[i] != 0;
+    if (!have_key) return false;
+    UCHAR seed[20], secure[0x1C], check[20];
+    XcHMAC(XboxEEPROMKey, 16, g_eeprom, 20, nullptr, 0, seed);
+    memcpy(secure, g_eeprom + 0x14, sizeof secure);
+    UCHAR rc4[258];
+    XcRC4Key(rc4, sizeof seed, seed);
+    XcRC4Crypt(rc4, sizeof secure, secure);
+    XcHMAC(XboxEEPROMKey, 16, secure, sizeof secure, nullptr, 0, check);
+    bool ok = memcmp(check, g_eeprom, 20) == 0;
+    if (ok) {
+        memcpy(XboxHDKey, secure + 8, 16);
+        memcpy(&g_game_region, secure + 24, 4);
+    }
+    memset(seed, 0, sizeof seed);
+    memset(secure, 0, sizeof secure);
+    memset(rc4, 0, sizeof rc4);
+    return ok;
+}
+
 }  // namespace
 
 void xk_smbus_init() {
@@ -64,6 +100,10 @@ void xk_smbus_init() {
         char serial[13] = {};
         memcpy(serial, g_eeprom + 0x34, 12);
         xk_printf("[hal] EEPROM read: serial %s, video standard %08x, language %u\n", serial, rd32(0x58), rd32(0x90));
+        if (decrypt_security())
+            xk_printf("[hal] EEPROM security section decrypted: game region %08x\n", g_game_region);
+        else
+            xk_printf("[hal] EEPROM security section not decrypted (no or another EEPROM key): game region North America\n");
     }
     else
         xk_printf("[hal] EEPROM not readable; defaults\n");
@@ -135,9 +175,8 @@ extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, 
     } else if (index == 0x103) {   // AV region
         ULONG v = g_eeprom_valid ? rd32(0x58) : 0x00400100;   // NTSC-M
         memcpy(data, &v, 4);
-    } else if (index == 0x104) {   // game region (encrypted section)
-        ULONG v = 1;
-        memcpy(data, &v, 4);
+    } else if (index == 0x104) {   // game region (security section)
+        memcpy(data, &g_game_region, 4);
     } else {
         return X_STATUS_INVALID_PARAMETER;
     }

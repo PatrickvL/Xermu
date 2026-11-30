@@ -142,6 +142,38 @@ are written here.  FatxPackTimestamp/FatxUnpackTimestamp and the FATX_TIMESTAMP_
 layout are taken from nboxkrnl src/io/hdd/fatx.cpp @
 9c81dbfa358db6872d26652d9c6dc5988de87f58 (GPL-2.0-or-later, ergo720).
 
+Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b), GPL-2.0-or-later
+(https://github.com/PatrickvL/nboxkrnl, branch xermu; PatrickvL, on top of ergo720's
+files):
+
+src/xc_rc4.cpp     <- src/xc/rc4.cpp: XcRC4Key, XcRC4Crypt and the stubs of
+                      XcVerifyPKCS1Signature, XcModExp, XcKeyTable, XcBlockCryptCBC.
+    Changes: XcHMAC stays oxkrnl's own (src/xc.cpp); XcDESKeyParity sets the
+    odd parity bits (a stub there); XcModExp's stub zeroes ModulusLength
+    32-bit digits instead of bytes; memset/memmove for RtlZero/MoveMemory.
+src/nbox_xermu.cpp <- src/phy/phy.cpp (PhyGetLinkState, PhyInitialize: stubs),
+                      src/ex/ex.cpp (ExReadWriteRefurbInfo: stub),
+                      src/rtl/strings.cpp (RtlFreeAnsiString),
+                      src/rtl/string_conversion.cpp (RtlUnicodeStringToAnsiString,
+                      RtlUpcaseUnicodeChar).
+    Changes: PhyInitialize returns STATUS_SUCCESS (an NTSTATUS, as the export
+    table has it) instead of TRUE.
+src/io/nbox_xermu_io.cpp
+                   <- src/nt/file.cpp (NtFlushBuffersFile, NtQueryFullAttributesFile),
+                      src/io/io.cpp (IoDismountVolumeByName, IoMarkIrpMustComplete: stubs).
+    Changes: NtQueryFullAttributesFile opens a synchronous handle (the query
+    needs one here).
+
+Not taken from that branch, as oxkrnl's own versions are more complete:
+XcHMAC, the XboxHDKey/XboxLANKey/XePublicKeyData and HalDiskModelNumber/
+SerialNumber variables (oxkrnl's are the same zero keys, and ANSI_STRING
+pointers for the disk strings), NtSetSystemTime (a stub there; oxkrnl's in
+src/clock.cpp sets the clock and the RTC), IoStartPacket/IoStartNextPacket
+(stubs there; oxkrnl's own in src/io/start_packet.cpp), Av, Ke waits and
+timers, Nt events and semaphores, Io synchronous requests, TLS, the Hal
+shutdown functions and ExSaveNonVolatileSetting.  "Relocate kernel base to
+0x80400000" is nxbx-specific and not taken.
+
 Written after (semantics, not code): src/seh.cpp follows the dispatch and
 unwind order of nboxkrnl's rtl/exp_sup.cpp and Xermu's HLE (hle_seh.hpp);
 the Xbox CONTEXT, KTHREAD/ETHREAD, KAPC, KWAIT_BLOCK, KINTERRUPT and

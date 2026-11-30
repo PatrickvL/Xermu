@@ -1221,6 +1221,84 @@ __attribute__((noinline)) void test_xdvdfs() {
     check("XDVDFS: enumerate a directory with wildcards", ok);
 }
 
+// ---- Exports from nboxkrnl's xermu branch and their neighbours ---------------------
+
+extern "C" VOID XBOXAPI XcRC4Key(UCHAR*, ULONG, UCHAR*);
+extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR*, ULONG, UCHAR*);
+extern "C" VOID XBOXAPI XcDESKeyParity(UCHAR*, ULONG);
+extern "C" NTSTATUS XBOXAPI NtSetSystemTime(LARGE_INTEGER*, LARGE_INTEGER*);
+extern "C" VOID XBOXAPI KeQuerySystemTime(LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString(ANSI_STRING*, UNICODE_STRING*, BOOLEAN);
+extern "C" VOID XBOXAPI RtlFreeAnsiString(ANSI_STRING*);
+extern "C" WCHAR XBOXAPI RtlUpcaseUnicodeChar(WCHAR);
+extern "C" NTSTATUS XBOXAPI NtFlushBuffersFile(HANDLE, SELFTEST_IOSB*);
+extern "C" NTSTATUS XBOXAPI NtQueryFullAttributesFile(OBJECT_ATTRIBUTES*, void*);
+extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG, ULONG*, void*, ULONG, ULONG*);
+
+__attribute__((noinline)) void test_xermu_branch_exports() {
+    // RC4: the well-known "Key" / "Plaintext" vector, in two pieces (the
+    // state carries over between calls).
+    UCHAR state[258], key[] = {'K', 'e', 'y'};
+    UCHAR data[] = {'P', 'l', 'a', 'i', 'n', 't', 'e', 'x', 't'};
+    static const UCHAR cipher[9] = {0xBB, 0xF3, 0x16, 0xE8, 0xD9, 0x40, 0xAF, 0x0A, 0xD3};
+    XcRC4Key(state, sizeof key, key);
+    XcRC4Crypt(state, 4, data);
+    XcRC4Crypt(state, 5, data + 4);
+    UCHAR des[4] = {0x00, 0x03, 0xFE, 0x10};
+    XcDESKeyParity(des, sizeof des);
+    check("XcRC4Key/XcRC4Crypt and XcDESKeyParity",
+          memcmp(data, cipher, 9) == 0 && des[0] == 0x01 && des[1] == 0x02 && des[2] == 0xFE && des[3] == 0x10);
+
+    // The game region from the EEPROM's security section (North America
+    // without the EEPROM key).
+    ULONG type = 0, region = 0, size = 0;
+    NTSTATUS s = ExQueryNonVolatileSetting(0x104, &type, &region, sizeof region, &size);
+    check("ExQueryNonVolatileSetting: the game region",
+          NT_SUCCESS(s) && type == 4 && size == 4 && (region & 0x80000007) != 0);
+
+    // NtSetSystemTime: the system clock and the RTC take the new time;
+    // then the old one is put back.
+    TIME_FIELDS tf = {2001, 9, 9, 1, 46, 40, 0, 0};
+    LARGE_INTEGER t = {}, previous = {}, now = {};
+    bool ok = RtlTimeFieldsToTime(&tf, &t) && NT_SUCCESS(NtSetSystemTime(&t, &previous));
+    KeQuerySystemTime(&now);
+    ok = ok && previous.QuadPart > 0 && now.QuadPart >= t.QuadPart && now.QuadPart < t.QuadPart + 10000000;
+    outb(0x70, 0x0B);
+    const bool binary = inb(0x71) & 0x04;
+    outb(0x70, 0x09);
+    const UCHAR year = inb(0x71);
+    outb(0x70, 0x08);
+    const UCHAR month = inb(0x71);
+    ok = ok && year == 0x01 && month == (binary ? 9 : 0x09);
+    LARGE_INTEGER back;
+    back.QuadPart = previous.QuadPart + (now.QuadPart - t.QuadPart);
+    ok = ok && NT_SUCCESS(NtSetSystemTime(&back, nullptr));
+    check("NtSetSystemTime sets the system time and the RTC", ok);
+
+    // Rtl strings.
+    WCHAR wide[] = {'A', 'b', 'c'};
+    UNICODE_STRING us = {sizeof wide, sizeof wide, wide};
+    ANSI_STRING as = {};
+    ok = NT_SUCCESS(RtlUnicodeStringToAnsiString(&as, &us, TRUE)) && as.Length == 3 && as.Buffer &&
+         memcmp(as.Buffer, "Abc", 4) == 0;
+    RtlFreeAnsiString(&as);
+    ok = ok && !as.Buffer && as.Length == 0 && RtlUpcaseUnicodeChar('q') == 'Q' && RtlUpcaseUnicodeChar('7') == '7';
+    check("RtlUnicodeStringToAnsiString, RtlFreeAnsiString, RtlUpcaseUnicodeChar", ok);
+
+    // NtFlushBuffersFile and NtQueryFullAttributesFile on FATX.
+    HANDLE h = nullptr;
+    s = st_create(&h, "flush.bin", ST_GENERIC_WRITE | ST_DELETE, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
+    ok = NT_SUCCESS(s) && st_write(h, "0123456789", 10, 0) == 10;
+    SELFTEST_IOSB f = {};
+    ok = ok && NT_SUCCESS(NtFlushBuffersFile(h, &f)) && NT_SUCCESS(f.Status);
+    if (h) NtClose(h);
+    StPath p("flush.bin");
+    StNetOpen ni = {};
+    ok = ok && NT_SUCCESS(NtQueryFullAttributesFile(&p.attr, &ni)) && ni.EndOfFile.QuadPart == 10;
+    ok = ok && NT_SUCCESS(NtDeleteFile(&p.attr));
+    check("NtFlushBuffersFile and NtQueryFullAttributesFile", ok);
+}
+
 namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
@@ -1249,6 +1327,7 @@ void XBOXAPI selftest_main(void*) {
     test_xdvdfs();
     test_display_mode();
     test_gpu_instance_memory();
+    test_xermu_branch_exports();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

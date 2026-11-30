@@ -5,7 +5,7 @@
 // and queues the timer DPC when a kernel timer is due.  The timer DPC (at
 // DISPATCH_LEVEL) signals the due timers, wakes their waiters and queues
 // their DPCs.  The performance counter is the ACPI PM timer.
-#include "ke.h"
+#include "nbox.hpp"   // RtlTimeToTimeFields
 
 namespace {
 
@@ -74,6 +74,38 @@ UCHAR cmos(UCHAR reg) {
 }
 
 ULONG bcd(UCHAR v, bool binary) { return binary ? v : (v & 0xF) + (v >> 4) * 10; }
+
+void cmos_write(UCHAR reg, UCHAR value) {
+    outb(0x70, reg);
+    outb(0x71, value);
+}
+
+UCHAR to_rtc(ULONG v, bool binary) { return (UCHAR)(binary ? v : (v / 10) << 4 | (v % 10)); }
+
+// Set the CMOS RTC to a time in 100 ns units since 1601, in the RTC's own
+// format (register B: binary or BCD, 24 or 12 hours), the century at 0x7F.
+// Updates are held (B.SET) while the fields change.
+void rtc_set(ULONGLONG time) {
+    LARGE_INTEGER t;
+    t.QuadPart = (LONGLONG)time;
+    TIME_FIELDS f;
+    RtlTimeToTimeFields(&t, &f);
+    const UCHAR b = cmos(0x0B);
+    const bool binary = b & 0x04, h24 = b & 0x02;
+    ULONG hour = (ULONG)f.Hour;
+    UCHAR hour_reg = to_rtc(hour, binary);
+    if (!h24) hour_reg = (UCHAR)(to_rtc(hour % 12 ? hour % 12 : 12, binary) | (hour >= 12 ? 0x80 : 0));
+    cmos_write(0x0B, (UCHAR)(b | 0x80));
+    cmos_write(0x7F, to_rtc((ULONG)f.Year / 100, binary));
+    cmos_write(0x00, to_rtc((ULONG)f.Second, binary));
+    cmos_write(0x02, to_rtc((ULONG)f.Minute, binary));
+    cmos_write(0x04, hour_reg);
+    cmos_write(0x06, to_rtc((ULONG)f.Weekday + 1, binary));
+    cmos_write(0x07, to_rtc((ULONG)f.Day, binary));
+    cmos_write(0x08, to_rtc((ULONG)f.Month, binary));
+    cmos_write(0x09, to_rtc((ULONG)f.Year % 100, binary));
+    cmos_write(0x0B, b & 0x7F);
+}
 
 // Wall-clock time from the CMOS RTC, as 100 ns units since 1601.
 ULONGLONG rtc_now() {
@@ -197,6 +229,27 @@ XK_EXPORT(KeQueryInterruptTime);
 
 extern "C" VOID XBOXAPI KeQuerySystemTime(LARGE_INTEGER* time) { time->QuadPart = (LONGLONG)read(KeSystemTime); }
 XK_EXPORT(KeQuerySystemTime);
+
+// NtSetSystemTime(SystemTime, PreviousTime): the new time goes to the system
+// clock and the CMOS RTC.  A null SystemTime only returns the current time.
+// Timers already set keep their interrupt-time due times (absolute timers
+// are not moved).  (nboxkrnl's fork has a stub that only reads the time.)
+extern "C" NTSTATUS XBOXAPI NtSetSystemTime(LARGE_INTEGER* system_time, LARGE_INTEGER* previous_time) {
+    if (system_time && system_time->QuadPart < 0) return X_STATUS_INVALID_PARAMETER;
+    ULONG flags = xk_save_flags_cli();
+    const ULONGLONG previous = read(KeSystemTime);
+    if (system_time) {
+        const ULONGLONG now = (ULONGLONG)system_time->QuadPart;
+        KeSystemTime.High2Time = (LONG)(now >> 32);
+        KeSystemTime.LowTime = (ULONG)now;
+        KeSystemTime.High1Time = (LONG)(now >> 32);
+    }
+    xk_restore_flags(flags);
+    if (system_time) rtc_set((ULONGLONG)system_time->QuadPart);
+    if (previous_time) previous_time->QuadPart = (LONGLONG)previous;
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtSetSystemTime);
 
 extern "C" VOID XBOXAPI KeStallExecutionProcessor(ULONG microseconds) {
     // 3.375 ticks per microsecond = 27 / 8.

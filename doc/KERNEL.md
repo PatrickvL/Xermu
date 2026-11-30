@@ -250,6 +250,17 @@ POST codes instead).
   upstream commit, and is listed in `oxkrnl/NOTICE`.  Changes to it are
   made under its own licence (all are compatible with Xermu's GPL-3.0),
   which keeps fixes upstreamable to nboxkrnl.
+- **Sources taken so far:** nboxkrnl at 9c81dbf (the first ports), and
+  the exports the PatrickvL fork's branch `xermu` (@ 34e7e7b) adds that
+  oxkrnl lacked: XcRC4Key/XcRC4Crypt (which now decrypt the EEPROM's
+  security section: game region and XboxHDKey from XboxEEPROMKey), the Xc
+  RSA/DES stubs, PhyGetLinkState/PhyInitialize (stubs),
+  ExReadWriteRefurbInfo, RtlFreeAnsiString, RtlUnicodeStringToAnsiString,
+  RtlUpcaseUnicodeChar, NtFlushBuffersFile, NtQueryFullAttributesFile,
+  IoDismountVolumeByName and IoMarkIrpMustComplete.  Where that branch
+  only stubs what oxkrnl needs, oxkrnl has its own: NtSetSystemTime (the
+  clock and the CMOS RTC), IoStartPacket/IoStartNextPacket(ByKey), and
+  FATX's IRP_MJ_FLUSH_BUFFERS.
 - **Licence of new files:** GPL-2.0-or-later (decided), so nboxkrnl,
   Cxbx-Reloaded and other GPL-2.0-or-later projects can take code back.
   Xermu around the kernel stays GPL-3.0-or-later.

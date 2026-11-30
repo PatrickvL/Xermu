@@ -63,6 +63,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObjec
 static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpSetInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 static DRIVER_OBJECT FatxDriverObject = {
@@ -76,7 +77,7 @@ static DRIVER_OBJECT FatxDriverObject = {
 		FatxIrpWrite,                   // IRP_MJ_WRITE
 		FatxIrpQueryInformation,        // IRP_MJ_QUERY_INFORMATION
 		FatxIrpSetInformation,          // IRP_MJ_SET_INFORMATION
-		FatxIrpNotImplemented,          // IRP_MJ_FLUSH_BUFFERS
+		FatxIrpFlushBuffers,            // IRP_MJ_FLUSH_BUFFERS
 		FatxIrpQueryVolumeInformation,  // IRP_MJ_QUERY_VOLUME_INFORMATION
 		FatxIrpDirectoryControl,        // IRP_MJ_DIRECTORY_CONTROL
 		FatxIrpNotImplemented,          // IRP_MJ_FILE_SYSTEM_CONTROL
@@ -1828,6 +1829,15 @@ static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	Irp->IoStatus.Status = STATUS_SUCCESS;
 	IofCompleteRequest(Irp, PRIORITY_BOOST_IO);
 	return STATUS_SUCCESS;
+}
+
+// IRP_MJ_FLUSH_BUFFERS (NtFlushBuffersFile): nothing to do, as every write
+// goes to the disk before it completes (no cache yet).
+static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockShared(Vol);
+	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
 }
 
 static NTSTATUS XBOXAPI FatxIrpNotImplemented(PDEVICE_OBJECT DeviceObject, PIRP Irp)
