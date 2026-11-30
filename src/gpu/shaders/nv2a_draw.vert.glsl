@@ -106,86 +106,13 @@ uint fill_corner(uint draw, uint prim, uint e, uint k, out uint m, out bool odd)
 }
 
 // ===================== Vertex attribute decode =============================
-// The one place vertex data is decoded.  NV097_SET_VERTEX_DATA_ARRAY_FORMAT:
-// [3:0] type (0 = UB_D3D, 1 = S1, 2 = F, 4 = UB_OGL, 5 = S32K, 6 = CMP),
-// [7:4] components, [31:8] stride.  Absent attributes take the current
-// value (SET_VERTEX_DATA*).
-
-uint attr_bytes(uint fmt) {
-    uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
-    if (type == 0u || type == 4u || type == 6u) return 4u;
-    if (type == 1u || type == 5u) return comps * 2u;
-    return comps * 4u;
-}
-
-// Vertex data source: guest RAM (byte address) or, for inline vertices,
-// the vertex scratch (byte offset into it).
-bool g_from_scratch;
-uint src_read32_aligned(uint addr) {
-    return g_from_scratch ? gpu.data[SCRATCH_DW + ((addr >> 2) & (MAX_SCRATCH - 1u))] : ram_read32(addr);
-}
-// Vertex arrays need not be dword aligned (a stride of 18 with a float
-// attribute at offset 6, as MatrixPaletteSkinning's blend weights): an
-// unaligned dword is put together from the two it straddles.
-uint src_read32(uint addr) {
-    uint sh = (addr & 3u) * 8u;
-    uint lo = src_read32_aligned(addr & ~3u);
-    return sh == 0u ? lo : (lo >> sh) | (src_read32_aligned((addr & ~3u) + 4u) << (32u - sh));
-}
-uint src_read16(uint addr) {
-    return (src_read32_aligned(addr & ~3u) >> ((addr & 2u) * 8u)) & 0xFFFFu;
-}
-
-vec4 decode_attribute(uint fmt, uint addr) {
-    uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
-    vec4 r = vec4(0.0, 0.0, 0.0, 1.0);
-    if (type == 2u) {
-        for (uint c = 0u; c < min(comps, 4u); c++)
-            r[c] = uintBitsToFloat(src_read32(addr + c * 4u));
-    } else if (type == 0u || type == 4u) {
-        uint d = src_read32(addr);
-        vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0;
-        r = type == 0u ? b.zyxw : b;   // D3DCOLOR is BGRA in memory
-    } else if (type == 1u || type == 5u) {
-        for (uint c = 0u; c < min(comps, 4u); c++) {
-            int v = int(src_read16(addr + c * 2u) << 16) >> 16;
-            r[c] = type == 1u ? max(float(v) / 32767.0, -1.0) : float(v);
-        }
-    } else if (type == 6u) {
-        // CMP: 11:11:10 signed normalized.
-        uint d = src_read32(addr);
-        r.x = float(int(d << 21) >> 21) / 1023.0;
-        r.y = float(int(d << 10) >> 21) / 1023.0;
-        r.z = float(int(d) >> 22) / 511.0;
-    }
-    return r;
-}
+// Attributes the draw has no array for take the current value of the
+// draw's vertex state (the fetch itself: nv2a_fetch.glsl).
 
 vec4 current_attribute(uint i) {
     uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-}
-
-vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr) {
-    uint fmt = ds(draw, DS_ATTR_FORMAT + i);
-    if (((fmt >> 4) & 0xFu) == 0u) return current_attribute(i);
-    if (kind == 2u) {
-        // Inline: enabled attributes packed in order, dword aligned.
-        uint stride = 0u, offset = 0u;
-        [[dont_unroll]] for (uint j = 0u; j < 16u; j++) {
-            uint f = ds(draw, DS_ATTR_FORMAT + j);
-            if (((f >> 4) & 0xFu) == 0u) continue;
-            uint bytes = (attr_bytes(f) + 3u) & ~3u;
-            if (j < i) offset += bytes;
-            stride += bytes;
-        }
-        g_from_scratch = true;
-        return decode_attribute(fmt, inline_addr * 4u + vertex * stride + offset);
-    }
-    uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
-    g_from_scratch = false;
-    return decode_attribute(fmt, base + vertex * (fmt >> 8));
 }
 
 // ===================== Fixed-function lighting =============================
@@ -501,34 +428,13 @@ vec4 vsh_const(uint i) {
 void vsh_const_write(uint i, vec4 v, uint mask) {}
 
 #include "nv2a_vsh.glsl"
+#include "nv2a_fetch.glsl"
 
 // Fetches stream vertex `s` and runs the vertex program or the fixed
 // function on it: o_regs hold its outputs; returns its screen position
 // (xyz screen space, w = clip w).
 vec4 transform_vertex(uint draw, uint s) {
-    uint kind = ds(draw, DS_DRAW_KIND);
-    uint first = ds(draw, DS_FIRST);
-    uint vertex = s;
-    if (kind == 0u) {
-        vertex = first + s;
-    } else if (kind == 1u) {
-        vertex = gpu.data[SCRATCH_DW + first + s];   // the index
-    }
-    if (kind == 3u) {
-        // Immediate mode: the attributes as SET_VERTEX_DATA* left them.
-        // The record holds those written inside BEGIN/END; the others are
-        // the current values of the draw's vertex state.
-        uint held = ds(draw, DS_IMM_ATTR_MASK);
-        for (uint i = 0u; i < 16u; i++) {
-            uint b = IMMEDIATE_DW + (first + s) * 64u + i * 4u;
-            v_regs[i] = (held & (1u << i)) == 0u ? current_attribute(i)
-                      : vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
-                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-        }
-    } else {
-        [[dont_unroll]] for (uint i = 0u; i < 16u; i++)
-            v_regs[i] = fetch_attribute(draw, i, vertex, kind, first);
-    }
+    fetch_vertex(draw, s);
 
     for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
     for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);
@@ -536,6 +442,19 @@ vec4 transform_vertex(uint draw, uint s) {
     a0 = 0;
 
     bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    // Outputs the program does not write carry over from the vertex six
+    // before (the parser's carry_* functions): slot [2:0], value buffer
+    // [3], the outputs to take [31:16].
+    uint carry = gpu.data[DRAW_CARRY_DW + draw];
+    if (program && (carry >> 16) != 0u) {
+        uint b = CTL_CARRY_VALUES + (((carry >> 3) & 1u) * 6u + ((carry & 7u) + s) % 6u) * 64u;
+        [[dont_unroll]] for (uint o = 5u; o < 13u; o++) {
+            if ((carry & (0x10000u << o)) == 0u) continue;
+            uint v = b + o * 4u;
+            o_regs[o] = vec4(uintBitsToFloat(gpu.data[v]), uintBitsToFloat(gpu.data[v + 1u]),
+                             uintBitsToFloat(gpu.data[v + 2u]), uintBitsToFloat(gpu.data[v + 3u]));
+        }
+    }
     vec4 screen;
     if (program) {
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));

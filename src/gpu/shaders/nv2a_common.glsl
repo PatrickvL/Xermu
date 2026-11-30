@@ -24,6 +24,9 @@ const uint DRAW_STATE_DW  = 0x20000 / 4;
 const uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
 const uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
 const uint MAX_DRAWS      = 1024;
+// Per draw, after the draw commands: carryover slot [2:0], value buffer
+// [3], outputs initialised from the carried values [31:16].
+const uint DRAW_CARRY_DW  = DRAW_CMD_DW + MAX_DRAWS * 4;
 const uint DRAW_STATE_DWORDS = 128;
 
 // Current vertex attribute values (SET_VERTEX_DATA*), 16 × vec4, kept by
@@ -90,6 +93,19 @@ const uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_att
 const uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
 const uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_enable
 const uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
+// Vertex output carryover (see PfifoControlBlock::carry_slot and the
+// parser's carry_* functions).
+const uint CTL_CARRY_SLOT     = CTL_DW + 2800;
+const uint CTL_CARRY_PARITY   = CTL_DW + 2801;
+const uint CTL_CARRY_FLAGS    = CTL_DW + 2802;
+const uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its written outputs
+const uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
+const uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
+const uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
+const uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
+// Outputs that carry over: oFog (texture coordinates do not:
+// texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
+const uint CARRY_OUTPUTS      = 1u << 5;
 const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
 const uint MAX_IMMEDIATE      = 4096;
 const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data

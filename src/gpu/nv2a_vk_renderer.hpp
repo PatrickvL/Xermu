@@ -72,7 +72,8 @@ struct GpuBufferLayout {
     static constexpr uint32_t CTL_SIZE             = 32 * 1024;
 
     static constexpr uint32_t DRAW_CMD_OFFSET      = CTL_OFFSET + CTL_SIZE;
-    static constexpr uint32_t DRAW_CMD_SIZE        = 64 * 1024;    // 1024 × 16 B
+    static constexpr uint32_t DRAW_CMD_SIZE        = 64 * 1024;    // 1024 × 16 B, then the
+                                                                   // per-draw carry dwords
 
     static constexpr uint32_t DRAW_STATE_OFFSET    = DRAW_CMD_OFFSET + DRAW_CMD_SIZE;
     static constexpr uint32_t DRAW_STATE_SIZE      = 512 * 1024;   // 1024 × 512 B
@@ -207,6 +208,30 @@ struct PfifoControlBlock {
     // the guest wrote it), then 256 entries 0x00RRGGBB (CPU -> GPU).
     uint32_t gamma_enable;              // 2538
     uint32_t gamma[256];                // 2539..2794
+    // Vertex output carryover: an output a vertex program does not write
+    // keeps the value of the vertex processed six vertices before it
+    // (round robin over six output buffers, fog_carryover_tests
+    // CarryoverVertexSlots; only oFog carries).  slot:
+    // the next vertex's buffer; parity: which carry_values the batch's
+    // draws read (the other one receives the batch's last vertices);
+    // flags: 1 = a draw read carried values, 2 = flip parity, 4 =
+    // initialised, 8 = the pusher ran idle (slot restarts at 0); prog:
+    // cached program start and the outputs it writes;
+    // owner: the batch's last vertex per buffer (draw | stream vertex << 10).
+    uint32_t carry_pad[5];              // 2795..2799
+    uint32_t carry_slot;                // 2800
+    uint32_t carry_parity;              // 2801
+    uint32_t carry_flags;               // 2802
+    uint32_t carry_prog[2];             // 2803..2804
+    uint32_t carry_owner[6];            // 2805..2810
+    // Attribute carryover: after an array draw, the current value of each
+    // attribute it fetched from an array is that of its last vertex
+    // (attribute_carryover_tests).  mask: attributes whose current value is
+    // still to be read from that vertex (draw | stream vertex << 10).
+    uint32_t attr_carry_mask;           // 2811
+    uint32_t carry_reserved[4];         // 2812..2815
+    float    carry_values[2][6][16][4]; // 2816..3583
+    uint32_t attr_carry[16];            // 3584..3599
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -217,6 +242,10 @@ static_assert(offsetof(PfifoControlBlock, overlay) == 2524 * 4, "mirrored in the
 static_assert(offsetof(PfifoControlBlock, imm_attr_mask) == 2536 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, zpass_count) == 2537 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, gamma) == 2539 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, carry_slot) == 2800 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, carry_values) == 2816 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, attr_carry_mask) == 2811 * 4 &&
+              offsetof(PfifoControlBlock, attr_carry) == 3584 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================

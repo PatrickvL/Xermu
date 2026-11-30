@@ -157,13 +157,17 @@ void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = valu
 // SET_TRANSFORM_DATA as v0; what it writes to constant memory stays (D3D's
 // RunVertexStateShader).
 
+// Constant memory: the live copy, or a draw's version (carry_resolve()).
+uint g_vsh_const_base = VS_CONST_DW;
+bool g_vsh_draw = false;   // running a draw's program: no constant writes
+
 vec4 vsh_const(uint i) {
-    uint b = VS_CONST_DW + min(i, 191u) * 4u;
+    uint b = g_vsh_const_base + min(i, 191u) * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
 void vsh_const_write(uint i, vec4 v, uint mask) {
-    if (i >= 192u) return;
+    if (i >= 192u || g_vsh_draw) return;
     uint b = VS_CONST_DW + i * 4u;
     if ((mask & 8u) != 0u) gpu.data[b]      = floatBitsToUint(v.x);
     if ((mask & 4u) != 0u) gpu.data[b + 1u] = floatBitsToUint(v.y);
@@ -173,6 +177,15 @@ void vsh_const_write(uint i, vec4 v, uint mask) {
 }
 
 #include "nv2a_vsh.glsl"
+
+// Vertex fetch for carry_resolve(): a draw's vertex state version.
+uint g_vstate_regs = VSTATE_DW;
+vec4 current_attribute(uint i) {
+    uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
+    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+}
+#include "nv2a_fetch.glsl"
 
 void launch_transform_program(uint start) {
     g_work += 4096u;
@@ -344,6 +357,191 @@ uint snapshot_vstate() {
     return (nr - 1u) | ((nc - 1u) << 16);
 }
 
+// ===================== Vertex output carryover ===========================
+// An output a vertex program does not write keeps the value of the vertex
+// the NV2A processed six vertices earlier: six output buffers used round
+// robin across draws, starting at (0, 0, 0, 1) (fog_carryover_tests
+// CarryoverVertexSlots: after a marker vertex, vertices 5 and 11 of the
+// next draw inherit it, whatever came before).  Only oFog carries
+// (CARRY_OUTPUTS; texture coordinates do not, texcoord_carryover_tests).
+//
+// The parser counts vertices into the buffers (CTL_CARRY_SLOT) and notes
+// the batch's last vertex per buffer (CTL_CARRY_OWNER).  At the end of the
+// dispatch carry_resolve() runs the vertex program on those (at most six)
+// vertices, into the value buffer of the next batch; a draw's vertex shader
+// reads the buffer of its batch (CTL_CARRY_PARITY).  A draw that reads
+// carried values after a draw of its own batch starts a new batch.
+const uint CARRY_NONE = 0xFFFFFFFFu;
+const uint CARRY_READ = 1u, CARRY_FLIP = 2u, CARRY_INIT = 4u, CARRY_IDLE = 8u;
+const uint NV097_SET_FOG_ENABLE_P   = 0x02A4;
+const uint NV097_SET_FOG_GEN_MODE_P = 0x02A0;
+bool g_end_upload = false;   // the batch ends at a program upload
+
+// The outputs the program at `start` writes (bit per output register),
+// cached per start until the next upload.
+uint carry_written(uint start) {
+    if (gpu.data[CTL_CARRY_PROG] == start) return gpu.data[CTL_CARRY_PROG + 1u];
+    uint mask = 0u;
+    [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
+        uint b = VS_PROGRAM_DW + slot * 4u;
+        uint w3 = gpu.data[b + 3u];
+        g_work++;
+        if (((w3 >> 12) & 0xFu) != 0u && ((w3 >> 11) & 1u) != 0u) mask |= 1u << ((w3 >> 3) & 0xFu);
+        // (temporary r12 is oPos)
+        if ((w3 & 1u) != 0u) break;
+    }
+    gpu.data[CTL_CARRY_PROG] = start;
+    gpu.data[CTL_CARRY_PROG + 1u] = mask;
+    return mask;
+}
+
+bool carry_program() { return (pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE) & 3u) == 2u; }
+
+// The carried outputs the current state reads from a program that does not
+// write them: oFog with fog on.
+uint carry_reads() {
+    if (!carry_program() || pg_read(NV097_SET_FOG_ENABLE_P) == 0u) return 0u;
+    return CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u));
+}
+
+bool carry_pending() {
+    for (uint k = 0u; k < 6u; k++)
+        if (gpu.data[CTL_CARRY_OWNER + k] != CARRY_NONE) return true;
+    return false;
+}
+
+void carry_begin_dispatch() {
+    uint f = gpu.data[CTL_CARRY_FLAGS];
+    if ((f & CARRY_INIT) == 0u) {
+        for (uint i = 0u; i < 2u * 6u * 16u; i++)
+            for (uint c = 0u; c < 4u; c++)
+                gpu.data[CTL_CARRY_VALUES + i * 4u + c] = floatBitsToUint(c == 3u ? 1.0 : 0.0);
+        gpu.data[CTL_CARRY_SLOT] = 0u;
+        gpu.data[CTL_CARRY_PARITY] = 0u;
+        gpu.data[CTL_CARRY_PROG] = CARRY_NONE;
+        f = CARRY_INIT;
+    }
+    if ((f & CARRY_FLIP) != 0u) gpu.data[CTL_CARRY_PARITY] ^= 1u;
+    // The round robin starts over after the pusher ran idle (CarryoverNopDraw:
+    // with idle waits around a draw, the next draw inherits from it alone).
+    if ((f & CARRY_IDLE) != 0u) gpu.data[CTL_CARRY_SLOT] = 0u;
+    gpu.data[CTL_CARRY_FLAGS] = f & ~(CARRY_FLIP | CARRY_IDLE);
+    for (uint k = 0u; k < 6u; k++) gpu.data[CTL_CARRY_OWNER + k] = CARRY_NONE;
+}
+
+// At each draw: its first buffer, the batch's value buffer and the outputs
+// its program leaves unwritten.  If it writes oFog, its last six vertices
+// own their buffers (a vertex that does not write it leaves its buffer as
+// it was; the fixed function writes it, but is only modelled for the
+// SPEC_ALPHA / FOG_X generators).
+void carry_note_draw(uint draw_idx, uint stream_count) {
+    bool program = carry_program();
+    uint unwritten = program ? CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u)) : 0u;
+    if (carry_reads() != 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
+    uint base = gpu.data[CTL_CARRY_SLOT];
+    gpu.data[DRAW_CARRY_DW + draw_idx] = base | (gpu.data[CTL_CARRY_PARITY] << 3) | (unwritten << 16);
+    uint n = stream_count;
+    uint gen = pg_read(NV097_SET_FOG_GEN_MODE_P);
+    if (program ? unwritten == 0u : gen == 0u || gen > 3u)
+        for (uint i = n > 6u ? n - 6u : 0u; i < n; i++)
+            gpu.data[CTL_CARRY_OWNER + (base + i) % 6u] = draw_idx | (min(i, 0x3FFFFFu) << 10);
+    gpu.data[CTL_CARRY_SLOT] = (base + n) % 6u;
+}
+
+// Runs stream vertex `s` of draw `draw` (its program, or for the fixed
+// function its fog coordinate / specular alpha) on the carried values at
+// `dst`, writing them back.
+void carry_resolve_vertex(uint draw, uint s, uint dst) {
+    uint v = dext(draw, EXT_VSTATE);
+    g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
+    fetch_vertex(draw, s);
+    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
+    for (uint o = 0u; o < 16u; o++) {
+        uint b = dst + o * 4u;
+        o_regs[o] = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                         uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+    }
+    a0 = 0;
+    if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u) {
+        g_vsh_const_base = VSTATE_CONST_DW + (v >> 16) * VSTATE_CONST_DWORDS;
+        g_vsh_draw = true;
+        g_work += 1024u;
+        run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        g_vsh_draw = false;
+        g_vsh_const_base = VS_CONST_DW;
+    } else {
+        uint gen = gpu.data[g_vstate_regs + vstate_index(NV097_SET_FOG_GEN_MODE_P)];
+        o_regs[5].x = gen == 0u ? clamp(v_regs[4].w, 0.0, 1.0) : v_regs[5].x;
+    }
+    for (uint o = 0u; o < 16u; o++) {
+        if ((CARRY_OUTPUTS & (1u << o)) == 0u) continue;
+        for (uint c = 0u; c < 4u; c++) gpu.data[dst + o * 4u + c] = floatBitsToUint(o_regs[o][c]);
+    }
+}
+
+// End of the dispatch: the next batch's carried values.  Only while some
+// draw reads them (or the batch ends at a program upload, as before a draw
+// with a program that leaves outputs unwritten): at most six program runs.
+void carry_resolve() {
+    if (!carry_pending()) return;
+    if ((gpu.data[CTL_CARRY_FLAGS] & CARRY_READ) == 0u && !g_end_upload) return;
+    uint p = gpu.data[CTL_CARRY_PARITY];
+    for (uint k = 0u; k < 6u; k++) {
+        uint src = CTL_CARRY_VALUES + (p * 6u + k) * 64u;
+        uint dst = CTL_CARRY_VALUES + ((p ^ 1u) * 6u + k) * 64u;
+        for (uint i = 0u; i < 64u; i++) gpu.data[dst + i] = gpu.data[src + i];
+        uint own = gpu.data[CTL_CARRY_OWNER + k];
+        if (own != CARRY_NONE) carry_resolve_vertex(own & 0x3FFu, own >> 10, dst);
+    }
+    gpu.data[CTL_CARRY_FLAGS] |= CARRY_FLIP;
+}
+
+// ===================== Attribute carryover ================================
+// After an array draw (arrays, indices or inline vertices), an attribute it
+// fetched from an array keeps the value of the draw's last vertex as its
+// current value, in the order the program sees it (D3DCOLOR as BGRA;
+// attribute_carryover_tests, also SquashedDrawArrays: the last vertex sent,
+// not the highest index).  Read from the vertex only when needed: before the
+// attribute is set or a draw takes the current value, and at the end of the
+// dispatch (the draw records are per batch).
+void attr_carry_resolve(uint mask) {
+    uint pending = gpu.data[CTL_ATTR_CARRY_MASK];
+    mask &= pending;
+    if (mask == 0u) return;
+    gpu.data[CTL_ATTR_CARRY_MASK] = pending & ~mask;
+    vstate_regs_dirty = true;
+    [[dont_unroll]] for (uint i = 0u; i < 16u; i++) {
+        if ((mask & (1u << i)) == 0u) continue;
+        uint src = gpu.data[CTL_ATTR_CARRY + i];
+        uint draw = src & 0x3FFu, s = src >> 10;
+        uint kind = ds(draw, DS_DRAW_KIND), first = ds(draw, DS_FIRST);
+        uint vertex = kind == 0u ? first + s : kind == 1u ? gpu.data[SCRATCH_DW + first + s] : s;
+        g_work += 16u;
+        vec4 v = fetch_attribute(draw, i, vertex, kind, first);
+        for (uint c = 0u; c < 4u; c++) gpu.data[CUR_ATTR_DW + i * 4u + c] = floatBitsToUint(v[c]);
+    }
+}
+
+// A draw's attributes without an array take the current values.
+void attr_carry_begin() {
+    uint none = 0u;
+    for (uint i = 0u; i < 16u; i++)
+        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) none |= 1u << i;
+    attr_carry_resolve(none);
+}
+
+void attr_carry_note_draw(uint draw_idx, uint kind, uint stream_count) {
+    if (kind > 2u || stream_count == 0u) return;
+    uint mask = gpu.data[CTL_ATTR_CARRY_MASK];
+    uint src = draw_idx | (min(stream_count - 1u, 0x3FFFFFu) << 10);
+    for (uint i = 0u; i < 16u; i++) {
+        if (((ds(draw_idx, DS_ATTR_FORMAT + i) >> 4) & 0xFu) == 0u) continue;
+        gpu.data[CTL_ATTR_CARRY + i] = src;
+        mask |= 1u << i;
+    }
+    gpu.data[CTL_ATTR_CARRY_MASK] = mask;
+}
+
 void emit_draw(uint kind, uint first, uint stream_count) {
     uint prim = pg_read(NV097_SET_BEGIN_END);
     uint list_count = list_vertex_count(prim, stream_count);
@@ -450,6 +648,8 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[e + EXT_SHADOW_FUNC]          = pg_read(NV097_SET_SHADOW_DEPTH_FUNC);
     for (uint i = 0u; i < 3u; i++)
         gpu.data[e + EXT_EYE_VECTOR + i]   = pg_read(NV097_SET_EYE_VECTOR + i * 4u);
+    carry_note_draw(draw_idx, stream_count);
+    attr_carry_note_draw(draw_idx, kind, stream_count);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
                      pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
         batch_uses_zeta = true;
@@ -560,6 +760,7 @@ const uvec4 NAMED_ATTRIBUTE[29] = uvec4[](
 // write adds it to the immediate-vertex attribute mask; the vertices of
 // the pending immediate draw recorded before get its value until now.
 void imm_attr_touch(uint a) {
+    attr_carry_resolve(1u << a);
     uint mask = gpu.data[CTL_IMM_ATTR_MASK];
     if ((mask & (1u << a)) != 0u || pg_read(NV097_SET_BEGIN_END) == 0u) return;
     gpu.data[CTL_IMM_ATTR_MASK] = mask | (1u << a);
@@ -719,6 +920,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
         if (vs_program_write_pos < 136u * 4u)
             gpu.data[VS_PROGRAM_DW + vs_program_write_pos] = d;
+        gpu.data[CTL_CARRY_PROG] = CARRY_NONE;
         vs_program_write_pos++;
         return;
     }
@@ -782,6 +984,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         break;
     case NV097_SET_BEGIN_END:   // (the pending draw was flushed before)
         gpu.data[CTL_IMM_ATTR_MASK] = 0u;
+        if (d != 0u) attr_carry_begin();
         break;
     case NV097_LAUNCH_TRANSFORM_PROGRAM:
         launch_transform_program(d);
@@ -991,9 +1194,18 @@ bool ends_batch(uint subch, uint method, uint d) {
     // The vertex program is read from the global copy: an upload ends the
     // batch.  Vertex state (registers, constants) is versioned per draw;
     // the batch ends when the versions run out.
-    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) return true;
+    if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
+        g_end_upload = true;
+        return true;
+    }
     uint n = gpu.data[CTL_VSTATE_COUNT];
     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return true;
+    if (method == NV097_SET_BEGIN_END && d != 0u && carry_pending() && carry_reads() != 0u) {
+        // A draw reading carried outputs after a draw of the batch: see
+        // carry_resolve().
+        gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
+        return true;
+    }
     if (method == NV097_SET_BEGIN_END && d != 0u)
         return samples_batch_surface() ||
                gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
@@ -1027,6 +1239,7 @@ void main() {
     }
     gpu.data[CTL_VSTATE_COUNT] = 0u;
     vstate_regs_dirty = true;
+    carry_begin_dispatch();
     vstate_consts_dirty = true;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
@@ -1176,6 +1389,8 @@ void main() {
     // far would cut a list mid-primitive and restart a strip, and where the
     // dispatch ends depends on when the CPU kicked the pusher.
     if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) == 0u) flush_pending();
+    carry_resolve();
+    attr_carry_resolve(0xFFFFu);
 
     gpu.data[CTL_DMA_GET]        = get;
     gpu.data[CTL_SUBROUTINE]     = subr;
@@ -1184,6 +1399,7 @@ void main() {
     gpu.data[CTL_VS_PROGRAM_POS] = vs_program_write_pos;
     gpu.data[CTL_VS_CONST_POS]   = vs_const_write_pos;
     gpu.data[CTL_STATUS]         = stall != 0u ? stall : (pc == 0u && get == put && qcount == 0u) ? 0u : 1u;
+    if (gpu.data[CTL_STATUS] == 0u) gpu.data[CTL_CARRY_FLAGS] |= CARRY_IDLE;
     gpu.data[CTL_BATCH_HAS_DRAWS] = batch_has_draws ? 1u : 0u;
 
     // Surface passes for the batch: the colour surface its draws render to.

@@ -103,9 +103,10 @@ it.
 | RCC clamp and −0.0 | 63cb75ce84, 3eb22b6b81 | Clamps \|1/x\| to [5.42101e-20, 1.884467e19]; −0 counts as negative | a, except RCC(−Inf) | — |
 | EXP / LOG | c01c27d968 | NV_vertex_program semantics | a | — |
 | MAC/ILU pairing, R12 read while writing oPos | 6dbd51fbe1, 0103939ba4 | Paired ops read their inputs before either writes; the ILU's temp destination is r1 | a | vertex_shader_independence_tests.cpp |
-| oFog write mask | 176b574403, f245e08560 | oFog.x takes the **most significant written component** (mask x > y > z > w) | a: Fog_coord_vec4 matches the golden pages up to edge pixels (40/41; CoordNotSet needs carryover). Like xemu, any write mask writes `val.x` to oFog.x | fog_tests.cpp (Fog_coord_vec4) |
-| oFog not forced to 1 | 6f878ede01 | oFog keeps its value until written | **b** (see carryover) | fog_tests.cpp |
-| Register carryover | aa54c34cae, #2642 #2198 #1852 #1602 (FIFA, Sensible Soccer, shadows) | An output the program doesn't write keeps the **previous vertex's** value; tested for oFog | **b**: `o_regs` reset per vertex | fog_carryover_tests.cpp |
+| oFog write mask | 176b574403, f245e08560 | oFog.x takes the **most significant written component** (mask x > y > z > w) | a: Fog_coord_vec4 41/41 up to edge pixels on Intel (CoordNotSet through the carryover). Like xemu, any write mask writes `val.x` to oFog.x | fog_tests.cpp (Fog_coord_vec4) |
+| oFog not forced to 1 | 6f878ede01 | oFog keeps its value until written | a (see carryover) | fog_tests.cpp |
+| Register carryover | aa54c34cae, #2642 #2198 #1852 #1602 (FIFA, Sensible Soccer, shadows) | An unwritten oFog keeps the value of the vertex processed **six vertices earlier**: six output buffers, round robin across draws, starting at (0, 0, 0, 1) (CarryoverVertexSlots); the round robin starts over when the pusher runs idle (CarryoverNopDraw). Texture coordinates do **not** carry (an unwritten oT0 / oT3 is (0, 0, 0, 1), Texcoord_carryover) | a: the parser counts vertices into the six buffers, runs the program on the batch's last six vertices at the end of a dispatch (only while some draw reads carried values, or the batch ends at a program upload) and the vertex shader reads the buffer of its batch; a draw reading carried values after a draw of its own batch starts a new batch. Intel: Fog_carryover 12/14 (the two left are line-strip joins, raster), Texcoord_carryover 6/6. The fixed function carries oFog only for the SPEC_ALPHA / FOG_X generators | fog_carryover_tests.cpp, texcoord_carryover_tests.cpp |
+| Attribute carryover | — (golden images) | After an array draw (arrays, indices or inline vertices), an attribute it fetched from an array keeps the **last vertex sent**'s value as its current value, as the program sees it (D3DCOLOR as BGRA; stride 0: element 0) | a: read from that vertex when the attribute is set or a draw takes the current value, and at the end of a dispatch. Attrib_carryover 22 → 99/99 on Intel | attribute_carryover_tests.cpp |
 | NaN outputs | c720af00bb | NaN in oD*/oB*/oFog becomes 1.0 | a (2c76792) for oD*/oB*; oFog's NaN gives the per-mode fog constant (aee6a8e) | — |
 | ARL of exceptional values | — (golden images) | An infinite, NaN or huge (±MAX) ARL operand makes A0-relative constant reads return zero; denormals and ±0 give A0 = 0 | a: Vertex_shader_exceptional_ILU ARL matches | vertex_shader_exceptional_value_tests.cpp |
 | Vertex-program float rounding (xqemu #78) | — | The NV2A adder truncates the smaller addend to a 2^-28 window and rounds differently from IEEE | a: MUL / ADD / MAD / DP3 / DPH / DP4 truncate the exact product to 24 bits, align the terms of a sum to the largest one in a 2^-28 window (no sticky bit), add exactly and truncate; infinities, NaNs and denormals take the IEEE path. OpRounding_* 11/11 on Intel (0/11 before); no other page of the suite changed. The fixed-function transform still rounds to nearest | vertex_shader_rounding_tests.cpp |
@@ -241,11 +242,11 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     Tests: Texture 2D as cubemap, Texture 3D as 2D.
 11. **Float zeta formats and float depth texture compares.** *(Done.)*
     Test: Texture format DepthFmt_*_FLOAT, Texture shadow comparator.
-12. **Vertex program output carryover and the oFog write mask.** Unwritten
-    outputs keep the previous vertex's value (seen for oFog in FIFA, Sensible
-    Soccer, American Chopper 2), and oFog.x takes the most significant written
-    component. Tests: `fog_carryover_tests.cpp`, `fog_tests.cpp`
-    (Fog_coord_vec4).
+12. **Vertex program output carryover and the oFog write mask.** *(Done:
+    see the carryover rows.)* An unwritten oFog keeps the value of the vertex
+    six before it (seen in FIFA, Sensible Soccer, American Chopper 2), and
+    oFog.x takes the most significant written component. Tests:
+    `fog_carryover_tests.cpp`, `fog_tests.cpp` (Fog_coord_vec4).
 13. **Raster precision.**
     - Positions should snap to 1/16 pixel by truncation.
     - Depth should be interpolated in zeta units, not as `gl_FragCoord.z` ×
