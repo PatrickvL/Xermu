@@ -173,13 +173,22 @@ src/io/file.cpp    gains NtFlushBuffersFile and NtQueryFullAttributesFile from t
     needs one here).
 src/io/io.cpp      gains IoDismountVolumeByName and IoMarkIrpMustComplete (stubs)
                    from the branch's src/io/io.cpp.
+src/av_options.cpp <- src/av/av.cpp (ergo720, LukeUsher, PatrickvL; its SPDX
+                      header kept): the AV_* constants, AvpSMCVideoModeToAVPack,
+                      AvpQueryAvCapabilities, AvpSetFlickerFilter, AvpSetLumaFilter
+                      and AvSendTVEncoderOption.
+    Changes: no Chihiro case (oxkrnl runs on retail and debug consoles);
+    the filters are set only when the encoder is a Conexant; the encoder
+    type and mode table version queries answer (0 and 1, as oxkrnl did);
+    other options are ignored instead of stopping the kernel (RIP);
+    AvSetDisplayMode and the saved data address stay oxkrnl's (src/av.cpp).
 
 Not taken from that branch, as oxkrnl's own versions are more complete:
 XcHMAC, the XboxHDKey/XboxLANKey/XePublicKeyData and HalDiskModelNumber/
 SerialNumber variables (oxkrnl's are the same zero keys, and ANSI_STRING
 pointers for the disk strings), NtSetSystemTime (a stub there; oxkrnl's in
 src/clock.cpp sets the clock and the RTC), IoStartPacket/IoStartNextPacket
-(stubs there; oxkrnl's own in src/io/start_packet.cpp), Av, Ke waits and
+(stubs there; oxkrnl's own in src/io/start_packet.cpp), AvSetDisplayMode, Ke waits and
 timers, Nt events and semaphores, Io synchronous requests, TLS, the Hal
 shutdown functions and ExSaveNonVolatileSetting.  "Relocate kernel base to
 0x80400000" is nxbx-specific and not taken.

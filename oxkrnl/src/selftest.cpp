@@ -1154,6 +1154,31 @@ __attribute__((noinline)) void test_display_mode() {
     AvSetDisplayMode(reinterpret_cast<void*>(0xFD000000u), 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);
 }
 
+// AvSendTVEncoderOption (ported from nboxkrnl's xermu branch): the AV
+// capabilities, and the Conexant's flicker and luma filters.
+extern "C" VOID XBOXAPI AvSendTVEncoderOption(void*, ULONG, ULONG, ULONG*);
+__attribute__((noinline)) void test_tv_encoder_options() {
+    ULONG caps = 0;
+    AvSendTVEncoderOption(nullptr, 6, 0, &caps);   // AV_QUERY_AV_CAPABILITIES
+    // Xermu's SMC: HDTV pack; its EEPROM: NTSC-M, 60 Hz; no user flags.
+    check("AvSendTVEncoderOption: AV capabilities", caps == (0x00400100 | 4));
+    if (xk_av_encoder() != AvEncoder::Conexant) return;
+    auto rd = [](UCHAR reg) { ULONG v = 0; HalReadSMBusValue(0x8B, reg, FALSE, &v); return v; };
+    const ULONG ylpf = rd(0xC8) & 0x80;
+    AvSendTVEncoderOption(nullptr, 11, 3, nullptr);   // AV_OPTION_FLICKER_FILTER, level 4
+    bool ok = rd(0xC8) == (ylpf | 0x1B) && rd(0x34) == 0x00;
+    AvSendTVEncoderOption(nullptr, 11, 5, nullptr);   // level 5 and the adaptive filter
+    ok = ok && rd(0xC8) == ylpf && rd(0x34) == 0x80;
+    AvSendTVEncoderOption(nullptr, 11, 0, nullptr);   // off
+    ok = ok && (rd(0xC8) & 0x40);
+    const ULONG low = rd(0x96) & 0x0F;
+    AvSendTVEncoderOption(nullptr, 14, 1, nullptr);   // AV_OPTION_ENABLE_LUMA_FILTER
+    ok = ok && rd(0x96) == (low | 0x10);
+    AvSendTVEncoderOption(nullptr, 14, 0, nullptr);
+    ok = ok && rd(0x96) == low;
+    check("AvSendTVEncoderOption: Conexant flicker and luma filters", ok);
+}
+
 // MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end
 // of the instance memory with its padding, the unclaimed pages freed (in
 // both copies with 128 MB), nothing more on the second call.
@@ -1407,6 +1432,7 @@ void XBOXAPI selftest_main(void*) {
     test_cdrom();
     test_xdvdfs();
     test_display_mode();
+    test_tv_encoder_options();
     test_gpu_instance_memory();
     test_xermu_branch_exports();
     test_contiguous_protect();

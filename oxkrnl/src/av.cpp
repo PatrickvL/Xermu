@@ -33,49 +33,20 @@
 #include "av.h"
 
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
-extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
-                                                      ULONG* result_length);
 extern "C" ULONG HalBootSMCVideoMode;
 
 namespace {
 
-// AV standards, flags and the masks of AvSendTVEncoderOption's capabilities.
-constexpr ULONG AV_STANDARD_NTSC_M = 0x100, AV_STANDARD_NTSC_J = 0x200, AV_STANDARD_PAL_I = 0x300,
-                AV_STANDARD_PAL_M = 0x400, AV_STANDARD_MASK = 0xF00;
+// AV standards and flags in the capabilities (AvpQueryAvCapabilities, av_options.cpp).
+constexpr ULONG AV_STANDARD_NTSC_J = 0x200, AV_STANDARD_PAL_I = 0x300, AV_STANDARD_PAL_M = 0x400,
+                AV_STANDARD_MASK = 0xF00;
 constexpr ULONG AV_PACK_MASK = 0xFF;
-constexpr ULONG AV_FLAGS_WIDESCREEN = 0x10000, AV_FLAGS_HDTV_720p = 0x20000, AV_FLAGS_HDTV_1080i = 0x40000,
-                AV_FLAGS_HDTV_480p = 0x80000, AV_FLAGS_60Hz = 0x400000, AV_FLAGS_50Hz = 0x800000,
-                AV_REFRESH_MASK = AV_FLAGS_60Hz | AV_FLAGS_50Hz;
-constexpr ULONG XC_VIDEO = 8, XC_FACTORY_AV_REGION = 0x103;
+constexpr ULONG AV_FLAGS_HDTV_480p = 0x80000, AV_FLAGS_60Hz = 0x400000;
 
 ULONG g_av_saved_data;
 AvEncoder g_encoder = AvEncoder::None;
 
-// The AV pack from the SMC's register 0x04 (HalBootSMCVideoMode).
-ULONG av_pack_from_smc(ULONG smc) {
-    switch (smc) {
-    case 0: return AV_PACK_SCART;
-    case 1: return AV_PACK_HDTV;
-    case 2: return AV_PACK_VGA;
-    case 3: return AV_PACK_RFU;
-    case 4: return AV_PACK_SVIDEO;
-    case 6: return AV_PACK_STANDARD;
-    default: return AV_PACK_NONE;
-    }
-}
-
 }  // namespace
-
-// The AV pack, standard, refresh and the user's flags, as
-// AV_QUERY_AV_CAPABILITIES reports them.
-ULONG xk_av_capabilities() {
-    ULONG type = 0, size = 0, region = 0, user = 0;
-    if (!XK_NT_SUCCESS(ExQueryNonVolatileSetting(XC_FACTORY_AV_REGION, &type, &region, 4, &size)) || size != 4)
-        region = AV_STANDARD_NTSC_M | AV_FLAGS_60Hz;
-    if (!XK_NT_SUCCESS(ExQueryNonVolatileSetting(XC_VIDEO, &type, &user, 4, &size)) || size != 4) user = 0;
-    return av_pack_from_smc(HalBootSMCVideoMode) | (region & (AV_STANDARD_MASK | AV_REFRESH_MASK)) |
-           (user & ~(AV_STANDARD_MASK | AV_PACK_MASK));
-}
 
 AvEncoder xk_av_encoder() { return g_encoder; }
 
@@ -88,7 +59,7 @@ void xk_av_init() {
     else if (XK_NT_SUCCESS(HalReadSMBusValue(AV_XCALIBUR_ADDRESS | 1, 0x00, false, &v))) g_encoder = AvEncoder::Xcalibur;
     static const char* const names[] = {"none", "Conexant", "Focus", "Xcalibur (not programmed)"};
     xk_printf("[av] video encoder: %s; AV pack %u (SMC %u)\n", names[(int)g_encoder],
-              av_pack_from_smc(HalBootSMCVideoMode), HalBootSMCVideoMode);
+              AvpSMCVideoModeToAVPack(HalBootSMCVideoMode), HalBootSMCVideoMode);
 }
 
 namespace {
@@ -107,7 +78,7 @@ const AvRaster& standard_raster(AvKind kind) {
 }
 
 AvMode build_mode(ULONG width) {
-    const ULONG caps = xk_av_capabilities();
+    const ULONG caps = AvpQueryAvCapabilities();
     const ULONG pack = caps & AV_PACK_MASK, standard = caps & AV_STANDARD_MASK;
     AvMode m;
     m.pack = pack;
@@ -122,7 +93,6 @@ AvMode build_mode(ULONG width) {
     else if (pack == AV_PACK_VGA || (pack == AV_PACK_HDTV && (caps & AV_FLAGS_HDTV_480p))) m.kind = AvKind::P480;
     else if (m.tv == AvTv::PAL_I) m.kind = AvKind::I576;
     else m.kind = AvKind::I480;
-    (void)AV_FLAGS_WIDESCREEN; (void)AV_FLAGS_HDTV_720p; (void)AV_FLAGS_HDTV_1080i; (void)AV_FLAGS_50Hz;
 
     // The frame buffer centred in the raster.
     m.r = standard_raster(m.kind);
@@ -252,20 +222,6 @@ XK_EXPORT(AvGetSavedDataAddress);
 extern "C" VOID XBOXAPI AvSetSavedDataAddress(ULONG address) { g_av_saved_data = address; }
 XK_EXPORT(AvSetSavedDataAddress);
 
-// AvSendTVEncoderOption(RegisterBase, Option, Param, Result*).  The queries
-// D3D makes: the AV capabilities (pack, standard, user flags), encoder
-// type, mode table version.
-extern "C" VOID XBOXAPI AvSendTVEncoderOption(void*, ULONG option, ULONG, ULONG* result) {
-    ULONG value;
-    switch (option) {
-    case 6: value = xk_av_capabilities(); break;   // AV_QUERY_AV_CAPABILITIES
-    case 16: value = 0; break;                     // AV_QUERY_ENCODER_TYPE: Conexant
-    case 17: value = 1; break;                     // AV_QUERY_MODE_TABLE_VERSION
-    default: return;
-    }
-    if (result) *result = value;
-}
-XK_EXPORT(AvSendTVEncoderOption);
 
 // AvSetDisplayMode(RegisterBase, Step, Mode, Format, Pitch, FrameBuffer).
 // AV_MODE_OFF (0) keeps the scan-out as it is; the frame buffer moves.

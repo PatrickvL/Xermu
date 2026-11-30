@@ -572,6 +572,10 @@ a register dump, which is not used).  Not yet: the NV2A's interlaced
 scan-out for 1080i, widescreen signalling, and 576-line PAL frame buffers
 (the height follows the width).  Xermu's SMBus models the three encoders
 as register files, one present (`XboxOptions::video_encoder`).
+AvSendTVEncoderOption (`av_options.cpp`) is ported from nboxkrnl's
+`xermu` branch: the capability query (AV pack, factory standard and
+refresh, the user's flags), which the mode also uses, and the Conexant's
+flicker and luma filters.
 
 ## Port plan (phase 2 on)
 

@@ -34,5 +34,9 @@ struct AvMode {
 };
 
 AvEncoder xk_av_encoder();
+// av_options.cpp (from nboxkrnl): the AV pack of an SMC video mode, and
+// AV_QUERY_AV_CAPABILITIES (pack, standard, refresh, the user's AV_FLAGS).
+ULONG AvpSMCVideoModeToAVPack(ULONG VideoMode);
+ULONG AvpQueryAvCapabilities();
 // Programs the encoder for `mode` (nothing for the Xcalibur or none).
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode);
