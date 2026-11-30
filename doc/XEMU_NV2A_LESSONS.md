@@ -277,3 +277,46 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
 The best follow-up for all of these is the golden-image comparison: every
 item marked with a test above should show as a diff in that suite before and
 after the fix.
+
+## Needs hardware
+
+Cases the existing golden images can't settle. Each entry gives the question,
+why no `nxdk_pgraph_tests` page answers it, and what a new test would have to
+render. The list is meant to become new tests for abaire's repository.
+
+- **Combiner: AB and CD output to the same register.** *Question:* when a
+  general combiner stage sends its AB and CD products to one register, which
+  write wins? xemu writes AB, then CD (CD wins); Xermu writes CD, then AB.
+  *Why open:* no golden page sends AB and CD to one register. *Test:* one
+  stage with AB = (1, 0, 0) and CD = (0, 1, 0), both written to r0, SUM
+  discarded, final combiner outputting r0. The result is red or green.
+- **Combiner: blue-to-alpha vs the alpha portion's write.** *Question:* when
+  the RGB portion's AB_BLUE_TO_ALPHA (or CD_) is set and the alpha portion
+  writes the same register's alpha, which alpha survives? *Why open:*
+  Combiner AlphaFromBlue discards the alpha portion's outputs. *Test:* RGB
+  portion AB = (0, 0, 1) with blue-to-alpha into r0; alpha portion writes 0.25
+  to r0.a; the final combiner outputs r0.a as grey. The result is 1.0 or
+  0.25.
+- **ANTI_ALIASING_CONTROL (0x1D7C).** *Question:* what do its enable,
+  alpha-to-coverage, alpha-to-one and sample-mask fields do on 1x and on
+  multisampled (2x1, 2x2) surfaces? *Why open:* no golden page isolates
+  its fields (Xermu keeps the value but ignores it). *Test:* per field, a quad with an
+  alpha gradient on a 2x2 surface, then the surface sampled 1:1 into the
+  framebuffer (so the samples show), for sample masks 0x1, 0x3, 0xF and
+  alpha-to-coverage on and off.
+- **16-bit dithering.** *Question:* with SET_DITHER_ENABLE on, how does the
+  NV2A dither R5G6B5 / X1R5G5B5 writes (matrix size, pattern, whether the
+  blender input or only the store is dithered)? With it off, the store
+  truncates and the blender sees the source with its low bits cleared
+  (Surface format pages). *Why open:* nxdk_pgraph_tests never enables
+  dithering (pbkit writes 0). *Test:* the Surface format R5G6B5 and X1R5G5B5
+  pages with dithering on: a horizontal 0..255 ramp per channel into the
+  16-bit surface, read back raw as in the existing pages (a 4x4 or 2x2
+  pattern shows directly in the stored words), once opaque and once blended.
+- **Destination expansion of 16-bit surfaces when blending.** *Question:*
+  when blending onto R5G6B5 / X1R5G5B5, is the stored 5 / 6-bit destination
+  expanded by bit replication (Xermu) or with zero low bits (as the source)?
+  *Why open:* the blended Surface format quads draw over a zeroed surface.
+  *Test:* clear a 16-bit surface to a mid grey (e.g. 0x7BEF), then blend a
+  quad with ONE / ONE (source 0) or ZERO / ONE and with DST_COLOR factors,
+  reading the raw words back.
