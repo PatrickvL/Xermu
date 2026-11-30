@@ -373,8 +373,9 @@ struct Nv2aVkRenderer {
 
     // Pusher iterations (parse → load → draw → store) per submission, and
     // submissions per render() before giving up for this call.
+    // (the first submissions of a render are shorter, see render())
     static constexpr uint32_t ITERATIONS_PER_SUBMIT = 8;
-    static constexpr uint32_t MAX_SUBMITS           = 32;
+    static constexpr uint32_t MAX_SUBMITS           = 35;
 
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
     static constexpr const char* DEVICE_EXTENSION_INTERLOCK   = "VK_EXT_fragment_shader_interlock";

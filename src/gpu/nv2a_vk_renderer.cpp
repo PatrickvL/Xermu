@@ -1007,13 +1007,19 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         rt_initialized = true;
     }
 
+    // Iterations per submission: 1, 2, 4, then ITERATIONS_PER_SUBMIT.  Most
+    // renders need one (a title polling DMA_GET while the pusher waits in a
+    // flip stall, or with a few methods pending), and an iteration with
+    // nothing to do still costs its passes (about 1.5 ms on an Intel Xe).
+    uint32_t iterations = 1;
     for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
-        profiler.begin_submit(cmd_render);
+        profiler.begin_submit(cmd_render, iterations);
         barrier_all(cmd_render);   // host writes → GPU
-        for (uint32_t i = 0; i < ITERATIONS_PER_SUBMIT; ++i)
+        for (uint32_t i = 0; i < iterations; ++i)
             record_iteration(cmd_render, i);
+        iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
         submit_and_wait();

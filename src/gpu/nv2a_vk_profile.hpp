@@ -110,8 +110,10 @@ struct Nv2aVkProfiler {
     bool on() const { return ts_pool != VK_NULL_HANDLE; }
 
     // --- Recording (cmd is outside a render pass for all of these) ---
-    void begin_submit(VkCommandBuffer cmd) {
+    // (`n` iterations in this submission, at most those given to init())
+    void begin_submit(VkCommandBuffer cmd, uint32_t n) {
         if (!on()) return;
+        submit_iters = n < iters ? n : iters;
         vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1));
         if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
     }
@@ -131,6 +133,7 @@ struct Nv2aVkProfiler {
     // --- After the submission's fence: fold its queries in ---
     void end_submit() {
         if (!on()) return;
+        const uint32_t iters = submit_iters;   // the queries written
         uint32_t n = iters * (PHASES + 1);
         uint64_t ts[256];
         if (n > 256) return;
@@ -214,6 +217,7 @@ private:
     VkQueryPool ts_pool    = VK_NULL_HANDLE;
     VkQueryPool stats_pool = VK_NULL_HANDLE;
     uint32_t    iters      = 0;
+    uint32_t    submit_iters = 0;
     float       ns_per_tick = 1.0f;
     uint64_t    tick_mask  = ~0ull;
     Totals      window, total;
