@@ -440,6 +440,10 @@ add_executable(test_nvnet src/tests/test_nvnet.cpp)
 target_include_directories(test_nvnet PRIVATE src src/cpu)
 xermu_warnings(test_nvnet)
 
+add_executable(test_pic8259 src/tests/test_pic8259.cpp)
+target_include_directories(test_pic8259 PRIVATE src src/cpu)
+xermu_warnings(test_pic8259)
+
 add_executable(test_eeprom src/tests/test_eeprom.cpp)
 target_include_directories(test_eeprom PRIVATE src src/cpu)
 xermu_warnings(test_eeprom)
@@ -715,7 +719,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_smc
-          ide_ata ide_atapi)
+          ide_ata ide_atapi pic8259)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)

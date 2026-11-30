@@ -6,7 +6,6 @@
 //   - Register select (port 0x70 write)
 //   - Register read/write (port 0x71)
 //   - Periodic interrupt (register B bit 6) → IRQ 8 via PIC
-//   - ELCR ports 0x4D0/0x4D1 (edge/level control)
 // ---------------------------------------------------------------------------
 
 #include "pic.hpp"
@@ -25,9 +24,6 @@ struct CmosState {
     // after 'period_ticks' ticks.
     uint32_t period_ticks  = 0;   // 0 = disabled
     uint32_t tick_counter  = 0;
-
-    // ELCR (edge/level control registers).
-    uint8_t  elcr[2] = { 0, 0 };  // [0]=master 0x4D0, [1]=slave 0x4D1
 
     void init() {
         memset(regs, 0, sizeof(regs));
@@ -109,18 +105,6 @@ inline void cmos_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* 
             cmos->update_period();
         }
     }
-}
-
-// ELCR ports 0x4D0 (master) / 0x4D1 (slave).
-
-inline uint32_t elcr_io_read(uint16_t port, unsigned /*size*/, void* user) {
-    auto* cmos = static_cast<CmosState*>(user);
-    return cmos->elcr[port - 0x4D0];
-}
-
-inline void elcr_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
-    auto* cmos = static_cast<CmosState*>(user);
-    cmos->elcr[port - 0x4D0] = (uint8_t)(val & 0xFF);
 }
 
 } // namespace xbox

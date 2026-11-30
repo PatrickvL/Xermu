@@ -895,10 +895,25 @@ initialization and operation:
 - **IRR/ISR/IMR registers**: interrupt request, in-service, and mask registers
   with proper read-back via OCW3.
 - **OCW2 EOI**: non-specific and specific end-of-interrupt commands.
-- **Cascade**: slave on master IRQ 2; slave provides vector on cascade ack.
+- **Priorities**: fully nested; a request interrupts only above every line
+  in service.  INTA with nothing pending gives IR7's vector (spurious).
+- **Cascade**: slave on master IRQ 2, which follows the slave's INT output;
+  slave provides vector on cascade ack (IR7's on the slave if spurious).
+- **Edge/level (ELCR 0x4D0/0x4D1)**: read/write, masked as xemu's (PIIX)
+  ELCRs: IRQ 0-2, 8 and 13 are edge only.  An edge line latches IRR when
+  raised (Xermu devices raise again for each event) and INTA consumes it.  A
+  level line (ELCR bit, or LTIM in ICW1) requests while it is held: INTA
+  leaves IRR set, so a line still asserted at the EOI interrupts again, and
+  ICW1 keeps the held level lines' requests (it clears only edge latches).
+  Lowering a line withdraws its request in both modes.  oxkrnl and
+  nboxkrnl set the bits of LevelSensitive interrupts (D3D's NV2A IRQ 3);
+  nboxkrnl's CMOS IRQ 8 stays edge (masked).  The HLE does not use the
+  PIC: it calls ISRs from device state (`line_pending`, bootstrap.hpp).
 - **Integration**: `PicPair` struct in `src/xbox/pic.hpp`, wired to executor via
   `irq_check`/`irq_ack` function pointers.  Devices call `pic.raise_irq(N)`
-  to assert lines.  Test-only I/O port 0xEB triggers IRQs for testing.
+  and `pic.lower_irq(N)` to drive lines.  Test-only I/O port 0xEB triggers
+  IRQs for testing; `test_pic8259` covers edge against level, a line held
+  across INTA, ICW1 re-initialisation, priorities and the cascade.
 
 Remaining devices:
 

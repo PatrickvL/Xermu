@@ -559,8 +559,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->cmos.init();
     exec.register_io(0x70, cmos_io_read, cmos_io_write, &hw->cmos);
     exec.register_io(0x71, cmos_io_read, cmos_io_write, &hw->cmos);
-    exec.register_io(0x4D0, elcr_io_read, elcr_io_write, &hw->cmos);
-    exec.register_io(0x4D1, elcr_io_read, elcr_io_write, &hw->cmos);
+    exec.register_io(0x4D0, elcr_io_read, elcr_io_write, &hw->pic);
+    exec.register_io(0x4D1, elcr_io_read, elcr_io_write, &hw->pic);
 
     exec.tick_fn       = hw_tick_callback;
     exec.tick_fn_burst = hw_tick_burst_callback;
