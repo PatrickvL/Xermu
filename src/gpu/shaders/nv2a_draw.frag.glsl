@@ -55,7 +55,8 @@ layout(location = 7) flat in uint v_draw_idx;
 layout(location = 8) in  vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) in  vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) in vec2 v_point;    // point sprite coordinate
-layout(location = 11) noperspective in float v_zn;   // z in the clip range, 0..1 (unclamped)
+layout(location = 11) noperspective in float v_zn;
+layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope (vertex shader)   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
     uint rt_width;
@@ -961,8 +962,10 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
 // Polygon offset: SET_POLYGON_OFFSET_BIAS + _SCALE_FACTOR × the depth slope
 // (the larger of |dz/dx| and |dz/dy|, zeta units per surface pixel), for
 // polygons whose fill mode has its SET_POLY_OFFSET_*_ENABLE set.  With
-// w-buffering the slope is that of 1/w, scaled by w² (as xemu).  Points and
-// lines take no offset.  Called in uniform control flow (derivatives).
+// w-buffering the slope is constant per triangle (v_wslope, see
+// w_offset_slope() in the vertex shader; fill modes: that of 1/w scaled
+// by w², as xemu).  Points and lines take no offset.  Called in uniform
+// control flow (derivatives).
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
     uint pmode = vs_read(front ? 0x038Cu : 0x0390u);        // SET_FRONT / BACK_POLYGON_MODE
@@ -973,6 +976,7 @@ float polygon_offset(uint prim, uint control0) {
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
     if (wbuf) slope /= gl_FragCoord.w * gl_FragCoord.w;
     if (prim <= 4u || en == 0u) return 0.0;
+    if (wbuf && pmode == 0x1B02u) slope = v_wslope;
     return uintBitsToFloat(vs_read(0x0388u)) + uintBitsToFloat(vs_read(0x0384u)) * slope;
 }
 

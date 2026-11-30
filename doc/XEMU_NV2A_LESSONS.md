@@ -160,7 +160,7 @@ it.
 | Fix | xemu commit / issue | Hardware behaviour | Xermu | Test |
 |---|---|---|---|---|
 | Depth interpolation precision | d6cb7536a2, #2041 (Riddick), #2191 (Battlefront II) | z interpolated precisely in zeta units, then **floored** | partly: `uint()` floors, but z comes from the driver-interpolated, normalised `gl_FragCoord.z` × range (fp32, ±1 LSB at 24 bits, vendor-dependent) | — |
-| Polygon offset | d6cb7536a2 | `POLY_OFFSET_{POINT,LINE,FILL}_ENABLE` per the polygon's fill mode, `POLYGON_OFFSET_SCALE_FACTOR / BIAS`; slope term; in w mode scaled by w² | a: bias + factor × max(\|dz/dx\|, \|dz/dy\|) from the derivatives, polygons only (as xemu). **b in w mode**: the W buffering golden pages (ZSlope 65536) show a slope term that is constant across each triangle of a quad (Z16: about 6466 on one triangle, 44.2k on the other, while w itself runs 0x3A..0xEE), not xemu's w²-scaled slope of 1/w, which grows with w (Xermu reaches 0xFFFF). Likely the slope of the affine plane through the triangle's three vertex w values, computed at setup | Depth Clamp depth_equal_*; W buffering *_ZS1 (the Z values printed on the page) |
+| Polygon offset | d6cb7536a2 | `POLY_OFFSET_{POINT,LINE,FILL}_ENABLE` per the polygon's fill mode, `POLYGON_OFFSET_SCALE_FACTOR / BIAS`; slope term; in w mode scaled by w² | a: bias + factor × max(\|dz/dx\|, \|dz/dy\|) from the derivatives, polygons only (as xemu). **W mode:** the slope is constant per triangle: w(R)² · max(\|d(1/w)/dx\|, \|d(1/w)/dy\|), the w gradient at one reference point R (not the plane through the vertex w values, which gives the same slope for both triangles of the W buffering quads). R is the lower right corner of the triangle's first pixel: its first row of pixel centres inside the window clip, at the end of that row nearer the top vertex. The vertex shader transforms the triangle's other two vertices for it (only for w-buffered draws with POLY_OFFSET_FILL and a non-zero factor) and passes the slope flat. Golden W buffering *_ZS1 (Z = w + 65536 · slope printed on the page): RoofQuad / WallQuad / FloorQuad / LargeZ within 1–5 units of offsets of 2^12..2^18 (16D, 16F, 24D checked; Xermu printed 0xFFFF / 0xFFFFFF before). Clip* and TriH / TriV still differ: their R lies on a 4-pixel grid (see "Needs hardware") | Depth Clamp depth_equal_*; W buffering *_ZS1 (the Z values printed on the page) |
 | W-buffer depth | 798ad30819 | Perspective-correct w stored in zeta units | a: `1 / gl_FragCoord.w` | — |
 | Float zeta | 0cdcdde70c, 1c6e75885c, #322, #60 | `CONTROL0` Z_FORMAT [12] float for Z16 (e4m12, bias 7, max 511.9375) / Z24S8 (fp32 >> 7) | a: depths are encoded (truncated) and compared as their bits | Texture format DepthFmt_*_FLOAT, Texture shadow comparator *F16f* |
 | Invalid depth function | 9732026aca | Values outside 0x200..0x207 are ignored (the old one stays) | a: the parser drops the method | — |
@@ -324,6 +324,24 @@ render. The list is meant to become new tests for abaire's repository.
   *Test:* clear a 16-bit surface to a mid grey (e.g. 0x7BEF), then blend a
   quad with ONE / ONE (source 0) or ZERO / ONE and with DST_COLOR factors,
   reading the raw words back.
+
+- **W-buffer polygon offset: the slope's reference point.** *Question:*
+  where exactly does the NV2A evaluate the w gradient that scales the
+  w-buffer polygon offset? *Why open:* the W buffering *_ZS1 pages fit
+  w(R)² · |∇(1/w)| with R found from the printed Z: (x, 1) and (151, y)
+  for the unclipped quads' first triangles, (·, 367) and (637, ·) for the
+  second (the lower right corner of the first pixel, at the end of the
+  first row nearer the top vertex, which Xermu models). But TriH gives
+  R.y = 3.0 for top vertices on rows 0, 1, 2 and 3 alike (the next
+  triangles repeat it 4 rows lower), TriV R.x = 165.0 for top vertices in
+  columns 160..163, ClipF-150-032 / -224 R.y = 35 / 227 and ClipW-261
+  R.x = 261: a 4 × 4 tile grid whose offset in x and y no single rule
+  fits with the quads. *Test:* the w-buffer ZS1 setup (factor 65536,
+  bias 0, w from 58 at one edge to 325 at the other) with one small
+  triangle per page whose top vertex steps through the 16 positions of a
+  4 × 4 tile, in x and in y separately, plus the same with the window clip
+  edge stepped through a tile instead of the vertex; read back the Z of
+  one pixel per triangle.
 
 ### Vertex and fog side
 

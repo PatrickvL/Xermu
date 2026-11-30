@@ -38,6 +38,7 @@ layout(location = 8) out vec4 v_bcolor0;  // oB0 (back diffuse)
 layout(location = 9) out vec4 v_bcolor1;  // oB1 (back specular)
 layout(location = 10) out vec2 v_point;   // point sprite coordinate
 layout(location = 11) noperspective out float v_zn;   // z in the clip range, 0..1 (unclamped)
+layout(location = 12) flat out float v_wslope;   // w-buffer polygon offset slope (see w_offset_slope)
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
@@ -444,6 +445,71 @@ float clamp_away_zero_inf(float t) {
                            : clamp(t, uintBitsToFloat(0xDF800000u), uintBitsToFloat(0x9F800000u));
 }
 
+// The polygon offset slope with w-buffering, constant per triangle: the
+// w gradient at a reference point near where the rasteriser starts the
+// triangle, w(R)^2 * max(|d(1/w)/dx|, |d(1/w)/dy|) (1/w is linear in
+// screen space).  R is the lower right corner of the triangle's first
+// pixel: the first row of pixel centres it covers inside window clip
+// rectangle 0, at the end of that row nearer the top vertex.  (Golden:
+// W buffering *_ZS1 print Z = w + 65536 * slope; RoofQuad / WallQuad's two
+// triangles give 6466 and 44202 / 199543, i.e. w at R = (151, 367) and
+// (637, 1), to a few units in 2^16.)  p: screen positions, w: their w.
+// The differences of 1/w are taken as (w0 - wi) / (w0 wi), which keeps
+// them for large, nearly equal w (LargeZ: w 16777046 and 16777047).
+float w_offset_slope(vec2 p[3], vec3 w) {
+    vec3 q = vec3(0.0, (w.x - w.y) / (w.x * w.y), (w.x - w.z) / (w.x * w.z));   // 1/w - 1/w0
+    vec2 e1 = p[1] - p[0], e2 = p[2] - p[0];
+    float det = e1.x * e2.y - e2.x * e1.y;
+    if (det == 0.0) return 0.0;
+    vec2 g = vec2((q.y - q.x) * e2.y - (q.z - q.x) * e1.y,
+                  (q.z - q.x) * e1.x - (q.y - q.x) * e2.x) / det;
+    // The triangle clipped to the window rectangle (pixels lo..hi inclusive).
+    uint h = vs_read(0x02C0u), v = vs_read(0x02E0u);
+    vec2 lo = vec2(float(h & 0xFFFu), float(v & 0xFFFu));
+    vec2 hi = vec2(float((h >> 16) & 0xFFFu), float((v >> 16) & 0xFFFu)) + 1.0;
+    if ((vs_read(0x02B4u) & 1u) != 0u || any(greaterThanEqual(lo, hi))) { lo = vec2(0.0); hi = vec2(4096.0); }
+    vec2 poly[9], next[9];
+    uint n = 3u;
+    poly[0] = p[0]; poly[1] = p[1]; poly[2] = p[2];
+    for (uint e = 0u; e < 4u; e++) {
+        uint axis = e & 1u;
+        float bound = e < 2u ? lo[axis] : hi[axis];
+        float sgn = e < 2u ? 1.0 : -1.0;
+        uint m = 0u;
+        for (uint i = 0u; i < n; i++) {
+            vec2 a = poly[i], b = poly[(i + 1u) % n];
+            float da = (a[axis] - bound) * sgn, db = (b[axis] - bound) * sgn;
+            if (da >= 0.0 && m < 9u) next[m++] = a;
+            if ((da >= 0.0) != (db >= 0.0) && m < 9u) next[m++] = mix(a, b, da / (da - db));
+        }
+        n = m;
+        for (uint i = 0u; i < n; i++) poly[i] = next[i];
+        if (n == 0u) return 0.0;
+    }
+    float ymin = poly[0].y;
+    for (uint i = 1u; i < n; i++) ymin = min(ymin, poly[i].y);
+    float row = ceil(ymin - 0.5), yc = row + 0.5;
+    // The span of that row of centres.
+    float xl = 1e30, xr = -1e30;
+    for (uint i = 0u; i < n; i++) {
+        vec2 a = poly[i], b = poly[(i + 1u) % n];
+        if ((a.y <= yc) != (b.y <= yc)) {
+            float x = mix(a.x, b.x, (yc - a.y) / (b.y - a.y));
+            xl = min(xl, x); xr = max(xr, x);
+        }
+    }
+    if (xl > xr) {
+        for (uint i = 0u; i < n; i++) if (poly[i].y == ymin) { xl = poly[i].x; xr = xl; }
+    }
+    float pl = ceil(xl - 0.5), pr = max(ceil(xr - 0.5) - 1.0, pl);
+    uint t = p[1].y < p[0].y || (p[1].y == p[0].y && p[1].x < p[0].x) ? 1u : 0u;
+    if (p[2].y < p[t].y || (p[2].y == p[t].y && p[2].x < p[t].x)) t = 2u;
+    float px = abs(p[t].x - (pl + 0.5)) <= abs(p[t].x - (pr + 0.5)) ? pl : pr;
+    float wr = 1.0 / (1.0 / w.x + dot(g, vec2(px + 1.0, row + 1.0) - p[0]));
+    float slope = wr * wr * max(abs(g.x), abs(g.y));
+    return isnan(slope) ? 0.0 : slope;
+}
+
 // ===================== Vertex program interpreter ==========================
 
 uint g_draw;
@@ -690,14 +756,19 @@ void main() {
     uint zmm = vs_read(NV097_SET_ZMIN_MAX_CONTROL);
     bool near_far = (zmm & 1u) != 0u && depth_unclipped != 0u &&
                     (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u);
+    // W-buffer polygon offset: the triangle's slope needs all three vertices.
+    bool wslope = prim >= 5u && !fill_line && !fill_point &&
+                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(0x0338u) != 0u &&
+                  vs_read(0x0384u) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
-    if (near_far && prim >= 5u && !fill_line && !fill_point) {
+    if ((near_far || wslope) && prim >= 5u && !fill_line && !fill_point) {
         uint lt = (lv / 3u) * 3u, k = lv % 3u;
         tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
         tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
         extra = 2u;
     }
     vec2 tri_z = vec2(0.0);
+    vec4 tri_s0 = vec4(0.0), tri_s1 = vec4(0.0);
     vec4 other = vec4(0.0), screen = vec4(0.0), corner2 = vec4(0.0);
     vec4 flat_regs[4];
     [[dont_unroll]] for (uint ii = 0u; ii < iters + extra; ii++) {
@@ -706,8 +777,8 @@ void main() {
                 : fill_point ? (i == 0u ? pre : i == 1u ? pre2 : last)
                 : fill_line ? (i == 0u ? pre : i == 1u ? first : last)
                 : i == 0u && iters == 2u ? first : last;
-        if (ii == 1u && extra != 0u) tri_z.x = screen.z;   // (tri0's)
-        if (ii == 2u && extra != 0u) tri_z.y = screen.z;   // (tri1's)
+        if (ii == 1u && extra != 0u) { tri_z.x = screen.z; tri_s0 = screen; }   // (tri0's)
+        if (ii == 2u && extra != 0u) { tri_z.y = screen.z; tri_s1 = screen; }   // (tri1's)
         corner2 = other;
         other = screen;
         screen = transform_vertex(draw, sv);
@@ -775,6 +846,11 @@ void main() {
                     zn);
     gl_Position = fill_cull ? vec4(2.0, 2.0, 2.0, 1.0) : vec4(ndc * w, w);   // (culled: off screen)
     v_zn = zn;
+    v_wslope = 0.0;
+    if (wslope) {
+        vec2 tp[3] = vec2[3](screen.xy * aa, tri_s0.xy * aa, tri_s1.xy * aa);
+        v_wslope = w_offset_slope(tp, vec3(w, clamp_away_zero_inf(tri_s0.w), clamp_away_zero_inf(tri_s1.w)));
+    }
 
     specular_outputs(program);
     if (flat_shade) {
