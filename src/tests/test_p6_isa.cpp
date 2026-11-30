@@ -36,20 +36,23 @@ std::unique_ptr<Executor> make(MemoryMode mode) {
     return e;
 }
 
-// Runs `code` ; mov ecx, 0x77 ; hlt with base registers pointing nowhere.
-bool runs_as_nop(MemoryMode mode, const std::vector<uint8_t>& form) {
-    auto e = make(mode);
-    if (!e) return false;
+// Runs `form` ; mov ecx, 0x77 ; hlt at `at` with base registers pointing
+// nowhere.  One executor runs every form, each on a page of its own (so
+// each is translated afresh): an executor per form made the test take
+// minutes under Rosetta 2.
+constexpr uint32_t FORM_BASE = 0x10000, FORM_STRIDE = 0x1000;
+
+bool runs_as_nop(Executor& e, uint32_t at, const std::vector<uint8_t>& form) {
     std::vector<uint8_t> c = form;
     for (uint8_t b : { 0xB9, 0x77, 0x00, 0x00, 0x00, 0xF4 }) c.push_back(b);
-    e->load_guest(CODE, c.data(), c.size());
-    for (int r : { GP_EAX, GP_EBX, GP_EDX, GP_ESI, GP_EDI }) e->ctx.gp[r] = 0xFFFFF000u;  // unmapped
-    const RunExit why = e->run(CODE, 100);
-    const bool ok = why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode &&
-                    e->ctx.gp[GP_ECX] == 0x77 && e->ctx.eip == CODE + c.size() &&
-                    e->ctx.gp[GP_EAX] == 0xFFFFF000u && e->ctx.gp[GP_ESP] == 0x8000;
-    e->destroy();
-    return ok;
+    e.load_guest(at, c.data(), c.size());
+    for (int r : { GP_EAX, GP_EBX, GP_EDX, GP_ESI, GP_EDI }) e.ctx.gp[r] = 0xFFFFF000u;  // unmapped
+    e.ctx.gp[GP_ECX] = 0;
+    e.ctx.gp[GP_ESP] = 0x8000;
+    const RunExit why = e.run(at, 100);
+    return why == RunExit::halted && e.ctx.stop_reason != StopReason::invalid_opcode &&
+           e.ctx.gp[GP_ECX] == 0x77 && e.ctx.eip == at + c.size() &&
+           e.ctx.gp[GP_EAX] == 0xFFFFF000u && e.ctx.gp[GP_ESP] == 0x8000;
 }
 
 void test_nops(MemoryMode mode) {
@@ -71,6 +74,8 @@ void test_nops(MemoryMode mode) {
         {}, { 0x66 }, { 0x2E }, { 0x66, 0x2E }, { 0x66, 0x66, 0x2E }, { 0x66, 0x66, 0x66, 0x2E },
         { 0x3E }, { 0x26 }, { 0x36 }, { 0x64 }, { 0x65 },
     };
+    auto forms = make(mode);
+    if (!forms) { check(false, "executor init"); return; }
     int n = 0;
     for (const auto& p : prefixes)
         for (const auto& b : base) {
@@ -79,7 +84,7 @@ void test_nops(MemoryMode mode) {
             char what[96];
             int at = std::snprintf(what, sizeof what, "NOP form");
             for (uint8_t x : f) at += std::snprintf(what + at, sizeof what - at, " %02X", x);
-            check(runs_as_nop(mode, f), what);
+            check(runs_as_nop(*forms, FORM_BASE + n * FORM_STRIDE, f), what);
             ++n;
         }
     // One-byte and two-byte NOPs; the 0F 19..1E hint space (NOP Ev on a P6).
@@ -87,9 +92,10 @@ void test_nops(MemoryMode mode) {
              { 0x90 }, { 0x66, 0x90 }, { 0x0F, 0x19, 0x00 }, { 0x0F, 0x1A, 0x40, 0x00 },
              { 0x0F, 0x1B, 0x04, 0x24 }, { 0x0F, 0x1C, 0x00 }, { 0x0F, 0x1D, 0xC0 }, { 0x0F, 0x1E, 0xC8 },
              { 0x2E, 0x0F, 0x19, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 } }) {
-        check(runs_as_nop(mode, f), "NOP / hint-space form");
+        check(runs_as_nop(*forms, FORM_BASE + n * FORM_STRIDE, f), "NOP / hint-space form");
         ++n;
     }
+    forms->destroy();
     // A loop padded the way clang aligns loop heads, run many times.
     {
         auto e = make(mode);
