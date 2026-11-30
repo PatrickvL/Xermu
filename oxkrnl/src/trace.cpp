@@ -9,7 +9,7 @@
 //     [trace]     NtCreateFile -> c0000034
 //
 // The first TRACE_FIRST calls of each export are logged (all of them with
-// XK_BOOT_TRACE_ALL) and every failure (an NTSTATUS with the error bit).
+// XK_BOOT_TRACE_ALL) and every failure (an NTSTATUS error).
 // A debugging aid for comparing title boots with the HLE's
 // XERMU_HLE_TRACE; it costs nothing when off.
 #include "kernel.h"
@@ -197,7 +197,7 @@ extern "C" ULONG XKCDECL xk_trace_ret(ULONG eax, ULONG edx, ULONG esp) {
     xk_restore_flags(flags);
     if (!found) xk_panic("trace: no pending call returns to ESP %08x", esp);
     const Info& in = g_info[p.ordinal];
-    const bool failed = in.ret == R_NTSTATUS && (eax & 0x80000000u);
+    const bool failed = in.ret == R_NTSTATUS && (eax >> 30) == 3;   // an error, not a warning (STATUS_NO_MORE_FILES)
     if ((g_all || g_calls[p.ordinal] <= TRACE_FIRST) || (failed && g_fails[p.ordinal]++ < FAIL_LIMIT))
         xk_printf("[trace] %p     %s -> %08x%s\n", thread, xk_export_name(p.ordinal), eax,
                   failed && !(g_all || g_calls[p.ordinal] <= TRACE_FIRST) ? " (failed)" : "");
