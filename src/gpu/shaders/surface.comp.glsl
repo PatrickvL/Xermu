@@ -201,6 +201,7 @@ void main() {
 
     if (mode == 0u) {
         vec4 f = vec4(load_color(addr, fmt, bpp)) / 255.0;
+        if (surface_drawn_flag(fmt)) f.a = 0.0;          // not drawn yet
         for (uint j = 0u; j < s; j++)
             for (uint i = 0u; i < s; i++)
                 imageStore(rt, p + ivec2(i, j), f);
@@ -211,10 +212,12 @@ void main() {
     if (x < clip_x || y < clip_y) return;
     zeta_pixel(false, format, x, y, p, s);
     uvec4 c = uvec4(round(clamp(imageLoad(rt, p), 0.0, 1.0) * 255.0));
-    // A pixel no draw changed keeps its RAM as it was: the store's format
+    // A pixel no draw wrote keeps its RAM as it was: the store's format
     // conversion forces bits (the X of X1R5G5B5 / X8 / X1A7 formats) that
     // only the pixels the NV2A writes get.  (Golden: Surface format.)
-    if (c == load_color(addr, fmt, bpp)) return;
+    // Formats without alpha mark the drawn pixels (surface_drawn_flag());
+    // X1A7 keeps a real alpha, so there a pixel no draw changed is skipped.
+    if (surface_drawn_flag(fmt) ? c.a == 0u : c == load_color(addr, fmt, bpp)) return;
     if (bpp == 1u) {                                 // B8: blue
         ram_write8_masked(addr, c.b);
     } else if (bpp == 2u) {

@@ -217,6 +217,16 @@ uint surface_color_bpp(uint fmt) {
     return fmt <= 3u || fmt == 0xAu ? 2u : fmt == 9u ? 1u : 4u;
 }
 
+// Colour surface formats without a stored alpha (X1R5G5B5, R5G6B5,
+// X8R8G8B8, B8, G8B8): the blender reads their alpha as one, so the render
+// target's alpha is free and marks the pixels a draw wrote (0 as loaded, 1
+// once drawn).  The store writes exactly those pixels, which then get the
+// format's X bits, whatever their colour.  (Golden: Surface format
+// X1R5G5B5_O, pixels drawn with colour 0.)
+bool surface_drawn_flag(uint fmt) {
+    return (fmt >= 1u && fmt <= 5u) || fmt == 9u || fmt == 0xAu;
+}
+
 // Anti-aliasing (SET_SURFACE_FORMAT [15:12]: 0 = CENTER_1, 1 =
 // CENTER_CORNER_2, 2 = SQUARE_OFFSET_4): the surface holds 2 × 1 or 2 × 2
 // samples per pixel; the clip / clear rectangles and the rasterized

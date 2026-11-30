@@ -926,6 +926,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
         if (any(wm)) {
             vec4 dst = imageLoad(rt, p);
             uint sfmt = ds(g_draw, DS_SURFACE_FORMAT) & 0xFu;
+            bool no_alpha = surface_drawn_flag(sfmt);
+            if (no_alpha) dst.a = 1.0;              // (the target's alpha: the drawn mark)
             vec4 src = color;
             if (ds(g_draw, 12u) != 0u) {            // SET_BLEND_ENABLE
                 color = blend_source(color, sfmt);
@@ -934,7 +936,9 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
                             dst, blend_factor(ds(g_draw, 14u), color, dst, k));
             }
             src = surface_quantize(src, sfmt);
-            imageStore(rt, p, mix(dst, src, vec4(wm)));
+            vec4 o = mix(dst, src, vec4(wm));
+            if (no_alpha) o.a = 1.0;                // drawn
+            imageStore(rt, p, o);
         }
     }
 }
