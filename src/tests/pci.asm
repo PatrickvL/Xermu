@@ -6,9 +6,9 @@
 ;   2. LPC Bridge: vendor 0x10DE, device 0x01B2
 ;   3. SMBus: vendor 0x10DE, device 0x01B4
 ;   4. SMBus BAR1 = 0xC001 (I/O)
-;   5. NV2A GPU: vendor 0x10DE, device 0x02A0
-;   6. NV2A BAR0 = 0xFD000000
-;   7. APU: vendor 0x10DE, device 0x01B0
+;   5. NV2A GPU (1:0): vendor 0x10DE, device 0x02A0
+;   6. NV2A BAR1 = 0xF0000008 (aperture, prefetchable)
+;   7. APU (0:5): vendor 0x10DE, device 0x01B0
 ;   8. APU BAR0 = 0xFE800000
 ;   9. USB0 BAR0 = 0xFED00000
 ;  10. USB1 BAR0 = 0xFED08000
@@ -53,33 +53,36 @@ ORG 0x1000
     and eax, 0xFFFF
     ASSERT_EQ eax, 0xC001
 
-; === 5. NV2A GPU: vendor/device ===
-    PCI_READ 0x80001000       ; bus 0, dev 2, fn 0, reg 0
+; === 5. NV2A GPU (behind the AGP bridge): vendor/device ===
+    PCI_READ 0x80010000       ; bus 1, dev 0, fn 0, reg 0
     mov ecx, eax
     and eax, 0xFFFF
     ASSERT_EQ eax, 0x10DE
     shr ecx, 16
     ASSERT_EQ ecx, 0x02A0
 
-; === 6. NV2A BAR0 ===
-    PCI_READ 0x80001010       ; bus 0, dev 2, fn 0, offset 0x10
-    ASSERT_EQ eax, 0xFD000000
+; === 6. NV2A BAR1 (RAM aperture, prefetchable) ===
+    PCI_READ 0x80010014       ; bus 1, dev 0, fn 0, offset 0x14
+    ASSERT_EQ eax, 0xF0000008
 
 ; === 7. APU: vendor/device ===
-    PCI_READ 0x80001800       ; bus 0, dev 3, fn 0, reg 0
+    PCI_READ 0x80002800       ; bus 0, dev 5, fn 0, reg 0
+    mov ecx, eax
     and eax, 0xFFFF
     ASSERT_EQ eax, 0x10DE
+    shr ecx, 16
+    ASSERT_EQ ecx, 0x01B0
 
 ; === 8. APU BAR0 ===
-    PCI_READ 0x80001810       ; bus 0, dev 3, fn 0, offset 0x10
+    PCI_READ 0x80002810       ; bus 0, dev 5, fn 0, offset 0x10
     ASSERT_EQ eax, 0xFE800000
 
 ; === 9. USB0 BAR0 ===
-    PCI_READ 0x80002010       ; bus 0, dev 4, fn 0, offset 0x10
+    PCI_READ 0x80001010       ; bus 0, dev 2, fn 0, offset 0x10
     ASSERT_EQ eax, 0xFED00000
 
 ; === 10. USB1 BAR0 ===
-    PCI_READ 0x80002810       ; bus 0, dev 5, fn 0, offset 0x10
+    PCI_READ 0x80001810       ; bus 0, dev 3, fn 0, offset 0x10
     ASSERT_EQ eax, 0xFED08000
 
 ; === 11. IDE: vendor/device ===

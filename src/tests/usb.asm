@@ -70,11 +70,11 @@ ORG 0x1000
     ASSERT_EQ eax, 0x00000035           ; 0x3F & ~0x0A = 0x35
 
 ; === 10. PCI config: USB0 vendor ID ===
-    ; PCI config address for Bus 0, Dev 4, Fn 0, offset 0
+    ; PCI config address for Bus 0, Dev 2, Fn 0, offset 0
     ;   bit 31 = enable, bits 23:16 = bus, bits 15:11 = dev, bits 10:8 = fn, bits 7:0 = off
-    ;   Dev 4 = 4 << 11 = 0x2000
+    ;   Dev 2 = 2 << 11 = 0x1000
     mov dx, 0xCF8
-    mov eax, 0x80002000
+    mov eax, 0x80001000
     out dx, eax
     mov dx, 0xCFC
     in eax, dx
@@ -83,7 +83,7 @@ ORG 0x1000
 
 ; === 11. PCI config: USB0 device ID ===
     mov dx, 0xCF8
-    mov eax, 0x80002000
+    mov eax, 0x80001000
     out dx, eax
     mov dx, 0xCFC
     in eax, dx
@@ -92,9 +92,19 @@ ORG 0x1000
 
 ; === 12. PCI config: USB0 BAR0 ===
     mov dx, 0xCF8
-    mov eax, 0x80002010                 ; offset 0x10 = BAR0
+    mov eax, 0x80001010                 ; offset 0x10 = BAR0
     out dx, eax
     mov dx, 0xCFC
+    in eax, dx
+    ASSERT_EQ eax, 0xFED00000
+
+; === 13. PCI config: USB0 BAR0 sizing (all ones -> 4 KB mask), restore ===
+    mov eax, 0xFFFFFFFF
+    out dx, eax
+    in eax, dx
+    ASSERT_EQ eax, 0xFFFFF000
+    mov eax, 0xFED00000
+    out dx, eax
     in eax, dx
     ASSERT_EQ eax, 0xFED00000
 

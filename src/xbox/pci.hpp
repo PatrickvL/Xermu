@@ -2,11 +2,13 @@
 // ---------------------------------------------------------------------------
 // pci.hpp — PCI configuration space via I/O ports 0xCF8/0xCFC.
 //
-// Two PCI buses (0 and 1).  Xbox device table with correct vendor/device
-// IDs, class codes, BARs, interrupt lines, and header types.
+// Two PCI buses (0 and 1): the Xbox device layout (see init_xbox_devices),
+// read-only IDs and class codes, and BARs that report their size.
 // ---------------------------------------------------------------------------
 #include <cstdint>
 #include <cstring>
+
+#include "address_map.hpp"
 
 namespace xbox {
 
@@ -45,6 +47,10 @@ struct PciState {
     uint8_t reset_control = 0;
     static constexpr int MAX_DEVS = 32;
     uint8_t config[2][MAX_DEVS][8][256] = {};
+    // Per BAR: the address bits a write can set (0 = no BAR there).  A BAR
+    // reads back (written value & mask) | its type bits, so writing all
+    // ones reads the size mask (PCI 2.2, 6.2.5.1).
+    uint32_t bar_mask[2][MAX_DEVS][8][6] = {};
 
     void set_id(int bus, int dev, int fn, uint16_t vendor, uint16_t device,
                 uint8_t cls, uint8_t subcls, uint8_t progif, uint8_t rev) {
@@ -61,6 +67,16 @@ struct PciState {
         memcpy(config[bus][dev][fn] + bar_offset, &value, 4);
     }
 
+    // A BAR of 'size' bytes (a power of two) at 'value' (address | type
+    // bits: bit 0 I/O; memory bit 3 prefetchable).  I/O BARs decode 16
+    // address bits (x86 I/O space).
+    void define_bar(int bus, int dev, int fn, int index, uint32_t value, uint32_t size) {
+        const bool io = value & 1;
+        uint32_t mask = ~(size - 1) & (io ? 0x0000FFFCu : 0xFFFFFFF0u);
+        bar_mask[bus][dev][fn][index] = mask;
+        set_bar(bus, dev, fn, uint8_t(pci_cfg::BAR0 + 4 * index), value);
+    }
+
     void set_irq(int bus, int dev, int fn, uint8_t line, uint8_t pin) {
         config[bus][dev][fn][pci_cfg::INTERRUPT_LINE] = line;
         config[bus][dev][fn][pci_cfg::INTERRUPT_PIN]  = pin;
@@ -71,67 +87,111 @@ struct PciState {
         memcpy(config[bus][dev][fn] + pci_cfg::SUBSYSTEM_ID, &sid, 2);
     }
 
+    // The Xbox's PCI topology: device numbers, IDs and class codes as in
+    // console lspci dumps and the Xbox kernel test suite's
+    // HalReadWritePCISpace test; BAR sizes from xemu's device models
+    // (APU 512 KB, NVNet 1 KB + 8 ports, ACI 4 KB MMIO, ACPI 256 ports);
+    // interrupt lines from the MCPX routing register 0x0E065491 (USB0 1,
+    // USB1 9, NIC 4, APU 5, ACI 6, IDE 14) and the AGP PIRQ routing (GPU 3).
+    // The addresses are the ones the Xbox kernel uses (fixed; relocating a
+    // BAR is not modelled yet: writes change only what config reads see).
     void init_xbox_devices() {
-        // --- Bus 0, Dev 0: MCPX Host Bridge ---
+        // --- 0:0.0: host bridge ---
         set_id(0, 0, 0, 0x10DE, 0x02A5, 0x06, 0x00, 0x00, 0xB1);
 
-        // --- Bus 0, Dev 1, Fn 0: ISA/LPC Bridge ---
+        // --- 0:1.0: ISA/LPC bridge (multi-function: SMBus at 1.1) ---
         set_id(0, 1, 0, 0x10DE, 0x01B2, 0x06, 0x01, 0x00, 0xB1);
+        config[0][1][0][pci_cfg::HEADER_TYPE] = 0x80;
+        define_bar(0, 1, 0, 0, 0x8001, 0x100);           // ACPI block, I/O 0x8000
 
-        // --- Bus 0, Dev 1, Fn 1: SMBus Controller ---
+        // --- 0:1.1: SMBus controller ---
         set_id(0, 1, 1, 0x10DE, 0x01B4, 0x0C, 0x05, 0x00, 0xB1);
-        set_bar(0, 1, 1, pci_cfg::BAR1, 0xC001);   // I/O BAR at 0xC000 (bit 0 = I/O)
-        set_irq(0, 1, 1, 11, 1);  // IRQ 11, INTA#
+        define_bar(0, 1, 1, 1, 0xC001, 0x10);            // SMBus host, I/O 0xC000
+        define_bar(0, 1, 1, 2, 0xC201, 0x20);            // second host (X-codes: 0xC201)
+        set_irq(0, 1, 1, 11, 1);
 
-        // --- Bus 0, Dev 2: NV2A GPU (AGP) ---
-        set_id(0, 2, 0, 0x10DE, 0x02A0, 0x03, 0x00, 0x00, 0xA1);
-        set_bar(0, 2, 0, pci_cfg::BAR0, 0xFD000000); // NV2A MMIO (memory BAR)
-        set_irq(0, 2, 0, 3, 1);   // IRQ 3, INTA#
+        // --- 0:2.0 / 0:3.0: USB OHCI #0 / #1 ---
+        set_id(0, 2, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
+        define_bar(0, 2, 0, 0, USB0_BASE, USB0_SIZE);
+        set_irq(0, 2, 0, 1, 1);
+        set_id(0, 3, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
+        define_bar(0, 3, 0, 0, USB1_BASE, USB1_SIZE);
+        set_irq(0, 3, 0, 9, 1);
 
-        // --- Bus 0, Dev 3: MCPX APU ---
-        set_id(0, 3, 0, 0x10DE, 0x01B0, 0x04, 0x01, 0x00, 0xB1);
-        set_bar(0, 3, 0, pci_cfg::BAR0, 0xFE800000); // APU MMIO
-        set_irq(0, 3, 0, 5, 1);   // IRQ 5, INTA#
+        // --- 0:4.0: NVNet Ethernet ---
+        set_id(0, 4, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xB1);
+        define_bar(0, 4, 0, 0, 0xFEF00000u, 0x400);      // MMIO (1 KB)
+        define_bar(0, 4, 0, 1, 0xE001, 0x8);             // I/O 0xE000 (8 ports)
+        set_irq(0, 4, 0, 4, 1);
 
-        // --- Bus 0, Dev 4: USB OHCI #0 ---
-        set_id(0, 4, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
-        set_bar(0, 4, 0, pci_cfg::BAR0, 0xFED00000); // USB0 MMIO
-        set_irq(0, 4, 0, 1, 1);   // IRQ 1, INTA#
+        // --- 0:5.0: MCPX APU ---
+        set_id(0, 5, 0, 0x10DE, 0x01B0, 0x04, 0x01, 0x00, 0xB1);
+        define_bar(0, 5, 0, 0, APU_BASE, 0x80000);
+        set_irq(0, 5, 0, 5, 1);
 
-        // --- Bus 0, Dev 5: USB OHCI #1 ---
-        set_id(0, 5, 0, 0x10DE, 0x01C2, 0x0C, 0x03, 0x10, 0xB1);
-        set_bar(0, 5, 0, pci_cfg::BAR0, 0xFED08000); // USB1 MMIO
-        set_irq(0, 5, 0, 9, 1);   // IRQ 9, INTA#
-
-        // --- Bus 0, Dev 6: MCPX AC'97 audio codec interface (ACI) ---
-        // (xemu: mcpx-aci at 6.0, 10DE:01B1 rev B1, multimedia audio, the
-        // 4 KB MMIO window in BAR2)
+        // --- 0:6.0: AC'97 controller interface (ACI); MMIO in BAR2 ---
         set_id(0, 6, 0, 0x10DE, 0x01B1, 0x04, 0x01, 0x00, 0xB1);
-        set_bar(0, 6, 0, pci_cfg::BAR2, 0xFEC00000); // ACI MMIO
-        set_irq(0, 6, 0, 6, 1);   // IRQ 6, INTA#
+        define_bar(0, 6, 0, 2, ACI_BASE, ACI_SIZE);
+        set_irq(0, 6, 0, 6, 1);
 
-        // --- Bus 0, Dev 7: NVNet Ethernet (MCPX; xemu has it at 0:4.0, which
-        // is USB0 here; drivers find it by its fixed MMIO and IRQ) ---
-        set_id(0, 7, 0, 0x10DE, 0x01C3, 0x02, 0x00, 0x00, 0xB1);
-        set_bar(0, 7, 0, pci_cfg::BAR0, 0xFEF00000); // NVNet MMIO (1 KB)
-        set_bar(0, 7, 0, pci_cfg::BAR1, 0xE001);     // I/O BAR at 0xE000 (8 ports)
-        set_irq(0, 7, 0, 4, 1);   // IRQ 4, INTA#
-
-        // --- Bus 0, Dev 9: IDE Controller ---
+        // --- 0:9.0: IDE controller (legacy mode; bus master I/O in BAR4) ---
         set_id(0, 9, 0, 0x10DE, 0x01BC, 0x01, 0x01, 0x8A, 0xB1);
-        set_bar(0, 9, 0, pci_cfg::BAR4, 0xFF61);    // Bus master I/O (bit 0 = I/O)
-        set_irq(0, 9, 0, 14, 1);  // IRQ 14, INTA#
+        define_bar(0, 9, 0, 4, 0xFF61, 0x10);
+        set_irq(0, 9, 0, 14, 1);
 
-        // --- Bus 0, Dev 30: AGP Bridge (Type 1 header) ---
+        // --- 0:1e.0: AGP bridge (type 1 header) to bus 1 ---
         set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xB1);
-        config[0][30][0][pci_cfg::HEADER_TYPE] = 0x01;  // PCI-PCI bridge
-        config[0][30][0][pci_cfg::PRIMARY_BUS] = 0;
-        config[0][30][0][pci_cfg::SECONDARY_BUS] = 1;
-        config[0][30][0][pci_cfg::SUBORDINATE_BUS] = 1;
+        uint8_t* agp = config[0][30][0];
+        agp[pci_cfg::HEADER_TYPE] = 0x01;
+        agp[pci_cfg::PRIMARY_BUS] = 0;
+        agp[pci_cfg::SECONDARY_BUS] = 1;
+        agp[pci_cfg::SUBORDINATE_BUS] = 1;
+        // Forwarding windows around the GPU's BARs (I/O window closed).
+        // Derived from the BARs below, not read from a console.
+        agp[0x1C] = 0xF0; agp[0x1D] = 0x00;                          // I/O base > limit
+        const uint16_t mem_base = 0xFD00, mem_limit = 0xFDF0;        // 0xFD000000-0xFDFFFFFF
+        const uint16_t pf_base  = 0xF000, pf_limit  = 0xF7F0;        // 0xF0000000-0xF7FFFFFF
+        memcpy(agp + 0x20, &mem_base, 2); memcpy(agp + 0x22, &mem_limit, 2);
+        memcpy(agp + 0x24, &pf_base, 2);  memcpy(agp + 0x26, &pf_limit, 2);
 
-        // --- Bus 1, Dev 0: NV2A GPU (secondary bus view) ---
+        // --- 1:0.0: NV2A GPU ---
         set_id(1, 0, 0, 0x10DE, 0x02A0, 0x03, 0x00, 0x00, 0xA1);
-        set_bar(1, 0, 0, pci_cfg::BAR0, 0xFD000000);
+        define_bar(1, 0, 0, 0, NV2A_BASE, NV2A_SIZE);                   // registers
+        define_bar(1, 0, 0, 1, NV2A_APERTURE_BASE | 8, NV2A_APERTURE_SIZE); // RAM aperture, prefetchable
+        set_irq(1, 0, 0, 3, 1);
+    }
+
+    // Whether a config write may change byte 'off' (the rest is read-only:
+    // IDs, class, header type, pin, BAR type bits; status is write-1-to-
+    // clear and reads 0 here, so writes to it are dropped).
+    bool byte_writable(int bus, int dev, int fn, int off) const {
+        if (off >= 0x40) return true;              // device-specific registers
+        if (off == 0x04 || off == 0x05 || off == 0x0C || off == 0x0D || off == 0x3C) return true;
+        const bool bridge = (config[bus][dev][fn][pci_cfg::HEADER_TYPE] & 0x7F) == 1;
+        if (bridge)   // bus numbers, latency, I/O + memory windows, upper I/O, bridge control
+            return (off >= 0x18 && off <= 0x1D) || (off >= 0x20 && off <= 0x33) || off == 0x3E || off == 0x3F;
+        return false;
+    }
+
+    void write(int bus, int dev, int fn, int off, uint32_t val, unsigned size) {
+        uint8_t* c = config[bus][dev][fn];
+        for (unsigned i = 0; i < size; ++i) {
+            const int o = off + int(i);
+            const uint8_t b = uint8_t(val >> (8 * i));
+            const bool bridge = (c[pci_cfg::HEADER_TYPE] & 0x7F) == 1;
+            if (!bridge && o >= pci_cfg::BAR0 && o < pci_cfg::BAR0 + 24) {
+                const int idx = (o - pci_cfg::BAR0) >> 2, sh = 8 * (o & 3);
+                const uint32_t mask = bar_mask[bus][dev][fn][idx];
+                uint32_t cur;
+                memcpy(&cur, c + pci_cfg::BAR0 + 4 * idx, 4);
+                const uint32_t v = (cur & ~(0xFFu << sh)) | (uint32_t(b) << sh);
+                const uint32_t type_bits = (cur & 1) ? 0x3u : 0xFu;
+                const uint32_t bar = (v & mask) | (cur & type_bits);
+                memcpy(c + pci_cfg::BAR0 + 4 * idx, &bar, 4);
+            } else if (byte_writable(bus, dev, fn, o)) {
+                c[o] = b;
+            }
+        }
     }
 };
 
@@ -179,7 +239,10 @@ inline void pci_io_write_cfc(uint16_t port, uint32_t val, unsigned size, void* u
     int fn  = (addr >>  8) & 0x07;
     int off = (addr & 0xFC) + (port - 0xCFC);
     if (bus > 1 || dev >= PciState::MAX_DEVS || off + (int)size > 256) return;
-    memcpy(pci->config[bus][dev][fn] + off, &val, size);
+    uint16_t vendor = 0;
+    memcpy(&vendor, pci->config[bus][dev][fn] + pci_cfg::VENDOR_ID, 2);
+    if (vendor == 0) return;   // no device: the write ends in a master abort
+    pci->write(bus, dev, fn, off, val, size);
 }
 
 } // namespace xbox

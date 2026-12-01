@@ -2,13 +2,15 @@
 // devices (acknowledge or NACK by address, the ADM1032 temperature sensor,
 // IRQ 11 only with the interrupt enable bit, the empty second controller),
 // the 8237 DMA controllers, the PCI configuration ports' byte accesses
-// (0xCF9, 0xCFD-0xCFF) and the ACPI block's unmodelled registers.
+// (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, and the ACPI
+// block's unmodelled registers.
 #include "xbox/acpi.hpp"
 #include "xbox/misc_io.hpp"
 #include "xbox/pci.hpp"
 #include "xbox/smbus.hpp"
 
 #include <cstdio>
+#include <memory>
 
 using namespace xbox;
 
@@ -127,6 +129,80 @@ void test_pci_ports() {
     CHECK(pci_io_read_cf8(0xCF8, 4, &p) == 0x80000000u);
 }
 
+static uint32_t cfg_rd(PciState& p, int bus, int dev, int fn, int reg) {
+    pci_io_write_cf8(0xCF8, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | reg, 4, &p);
+    return pci_io_read_cfc(0xCFC, 4, &p);
+}
+static void cfg_wr(PciState& p, int bus, int dev, int fn, int reg, uint32_t v) {
+    pci_io_write_cf8(0xCF8, 0x80000000u | (bus << 16) | (dev << 11) | (fn << 8) | reg, 4, &p);
+    pci_io_write_cfc(0xCFC, v, 4, &p);
+}
+
+void test_pci_layout() {
+    printf("PCI: Xbox device layout, read-only IDs, BAR sizing\n");
+    auto p = std::make_unique<PciState>();
+    p->init_xbox_devices();
+    // The kernel test suite's HalReadWritePCISpace table.
+    struct { int bus, dev, fn; uint32_t id, cls; } devs[] = {
+        {0, 0, 0, 0x02A510DE, 0x0600}, {0, 1, 0, 0x01B210DE, 0x0601}, {0, 1, 1, 0x01B410DE, 0x0C05},
+        {0, 2, 0, 0x01C210DE, 0x0C03}, {0, 3, 0, 0x01C210DE, 0x0C03}, {0, 4, 0, 0x01C310DE, 0x0200},
+        {0, 5, 0, 0x01B010DE, 0x0401}, {0, 6, 0, 0x01B110DE, 0x0401}, {0, 9, 0, 0x01BC10DE, 0x0101},
+        {0, 30, 0, 0x01B710DE, 0x0604}, {1, 0, 0, 0x02A010DE, 0x0300},
+    };
+    for (auto& d : devs) {
+        CHECK(cfg_rd(*p, d.bus, d.dev, d.fn, 0) == d.id);
+        CHECK(cfg_rd(*p, d.bus, d.dev, d.fn, 8) >> 16 == d.cls);
+    }
+    for (int dev : {7, 8, 10, 31}) CHECK(cfg_rd(*p, 0, dev, 0, 0) == 0xFFFFFFFFu);
+    CHECK(cfg_rd(*p, 1, 1, 0, 0) == 0xFFFFFFFFu);
+    CHECK((cfg_rd(*p, 0, 1, 0, 0x0C) >> 16 & 0xFF) == 0x80);  // LPC: multi-function
+    CHECK((cfg_rd(*p, 0, 30, 0, 0x0C) >> 16 & 0xFF) == 0x01); // AGP: bridge header
+    // Interrupt lines (MCPX routing / AGP PIRQ).
+    struct { int bus, dev; uint8_t irq; } irqs[] = {{0, 2, 1}, {0, 3, 9}, {0, 4, 4}, {0, 5, 5},
+                                                    {0, 6, 6}, {0, 9, 14}, {1, 0, 3}};
+    for (auto& q : irqs) CHECK((cfg_rd(*p, q.bus, q.dev, 0, 0x3C) & 0xFF) == q.irq);
+    // IDs are read-only.
+    cfg_wr(*p, 0, 4, 0, 0, 0x12345678u);
+    CHECK(cfg_rd(*p, 0, 4, 0, 0) == 0x01C310DEu);
+    // BAR sizing: all ones reads the size mask with the type bits, then the
+    // address is restored.
+    struct { int bus, dev, fn, reg; uint32_t addr, mask; } bars[] = {
+        {0, 1, 0, 0x10, 0x00008001u, 0x0000FF01u},   // ACPI, 256 ports
+        {0, 1, 1, 0x14, 0x0000C001u, 0x0000FFF1u},   // SMBus, 16 ports
+        {0, 2, 0, 0x10, 0xFED00000u, 0xFFFFF000u},   // USB0, 4 KB
+        {0, 4, 0, 0x10, 0xFEF00000u, 0xFFFFFC00u},   // NIC MMIO, 1 KB
+        {0, 4, 0, 0x14, 0x0000E001u, 0x0000FFF9u},   // NIC I/O, 8 ports
+        {0, 5, 0, 0x10, 0xFE800000u, 0xFFF80000u},   // APU, 512 KB
+        {0, 6, 0, 0x18, 0xFEC00000u, 0xFFFFF000u},   // ACI, 4 KB
+        {0, 9, 0, 0x20, 0x0000FF61u, 0x0000FFF1u},   // IDE bus master, 16 ports
+        {1, 0, 0, 0x10, 0xFD000000u, 0xFF000000u},   // NV2A registers, 16 MB
+        {1, 0, 0, 0x14, 0xF0000008u, 0xF8000008u},   // NV2A aperture, 128 MB prefetchable
+    };
+    for (auto& b : bars) {
+        CHECK(cfg_rd(*p, b.bus, b.dev, b.fn, b.reg) == b.addr);
+        cfg_wr(*p, b.bus, b.dev, b.fn, b.reg, 0xFFFFFFFFu);
+        CHECK(cfg_rd(*p, b.bus, b.dev, b.fn, b.reg) == b.mask);
+        cfg_wr(*p, b.bus, b.dev, b.fn, b.reg, b.addr);
+        CHECK(cfg_rd(*p, b.bus, b.dev, b.fn, b.reg) == b.addr);
+    }
+    // Unimplemented BARs and the expansion ROM stay 0.
+    cfg_wr(*p, 0, 2, 0, 0x14, 0xFFFFFFFFu);
+    CHECK(cfg_rd(*p, 0, 2, 0, 0x14) == 0);
+    cfg_wr(*p, 0, 2, 0, 0x30, 0xFFFFFFFFu);
+    CHECK(cfg_rd(*p, 0, 2, 0, 0x30) == 0);
+    // Byte writes into a BAR (the X-codes' style) keep the type bits.
+    pci_io_write_cf8(0xCF8, 0x80000000u | (1 << 8) | (1 << 11) | 0x18, 4, p.get());
+    pci_io_write_cfc(0xCFC, 0x00, 1, p.get());
+    CHECK(cfg_rd(*p, 0, 1, 1, 0x18) == 0xC201u);
+    // The AGP bridge's windows cover the GPU's BARs and are writable.
+    CHECK(cfg_rd(*p, 0, 30, 0, 0x20) == 0xFDF0FD00u);
+    CHECK(cfg_rd(*p, 0, 30, 0, 0x24) == 0xF7F0F000u);
+    CHECK((cfg_rd(*p, 0, 30, 0, 0x18) & 0xFFFFFF) == 0x010100);
+    // Device-specific registers keep what is written (LPC 0x80: ROM hide).
+    cfg_wr(*p, 0, 1, 0, 0x80, 0x2);
+    CHECK(cfg_rd(*p, 0, 1, 0, 0x80) == 0x2);
+}
+
 void test_acpi_other() {
     printf("ACPI block: unmodelled registers keep their values\n");
     AcpiState a;
@@ -148,6 +224,7 @@ int main() {
     test_smbus();
     test_dma8237();
     test_pci_ports();
+    test_pci_layout();
     test_acpi_other();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");

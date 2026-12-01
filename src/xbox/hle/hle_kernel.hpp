@@ -4756,37 +4756,17 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t length   = stack_arg(exec, 4);
         uint32_t is_write = stack_arg(exec, 5);
 
-        // Build PCI config address: enable bit (31) | bus | dev | fn=0 | reg
-        uint32_t cfg_addr = 0x80000000u | ((bus & 0xFF) << 16)
-                          | ((slot & 0x1F) << 11) | (reg & 0xFC);
-        exec.io_write(0x0CF8, cfg_addr, 4);
-
-        if (is_write) {
-            // Write from guest buffer to PCI config space
-            if (buf_ptr + length <= exec.ram_size) {
-                for (uint32_t off = 0; off < length; off += 4) {
-                    uint32_t val = 0;
-                    uint32_t chunk = (length - off >= 4) ? 4 : (length - off);
-                    memcpy(&val, gptr(exec, buf_ptr) + off, chunk);
-                    exec.io_write(0x0CFC + (reg & 3), val, chunk);
-                    if (off + 4 < length) {
-                        cfg_addr += 4;
-                        exec.io_write(0x0CF8, cfg_addr, 4);
-                    }
-                }
-            }
-        } else {
-            // Read from PCI config space to guest buffer
-            if (buf_ptr + length <= exec.ram_size) {
-                for (uint32_t off = 0; off < length; off += 4) {
-                    uint32_t chunk = (length - off >= 4) ? 4 : (length - off);
-                    uint32_t val = exec.io_read(0x0CFC + (reg & 3), chunk);
-                    memcpy(gptr(exec, buf_ptr) + off, &val, chunk);
-                    if (off + 4 < length) {
-                        cfg_addr += 4;
-                        exec.io_write(0x0CF8, cfg_addr, 4);
-                    }
-                }
+        // Slot: device in bits 0-4, function in bits 5-7.  Byte by byte
+        // through 0xCF8/0xCFC like the kernel, so any offset and length
+        // reach the same registers as on a console.
+        const uint32_t dev = slot & 0x1F, fn = (slot >> 5) & 7;
+        if (buf_ptr <= exec.ram_size && length <= exec.ram_size - buf_ptr) {
+            uint8_t* buf = gptr(exec, buf_ptr);
+            for (uint32_t i = 0; i < length; ++i) {
+                const uint32_t r = (reg + i) & 0xFF;
+                exec.io_write(0x0CF8, 0x80000000u | ((bus & 0xFF) << 16) | (dev << 11) | (fn << 8) | (r & 0xFC), 4);
+                if (is_write & 0xFF) exec.io_write(uint16_t(0x0CFC + (r & 3)), buf[i], 1);
+                else buf[i] = uint8_t(exec.io_read(uint16_t(0x0CFC + (r & 3)), 1));
             }
         }
         stdcall_cleanup(exec, 6);

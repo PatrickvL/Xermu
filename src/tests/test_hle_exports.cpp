@@ -5,7 +5,7 @@
 // hle_ext.hpp and the queue / timer / I/O completion / directory objects:
 // strings and integers, interlocked lists and SLists, formatted output,
 // kernel queues, Nt timers, I/O completion, device queues, share access,
-// XcModExp / XcPKEncPublic and XcUpdateCrypto.
+// XcModExp / XcPKEncPublic and XcUpdateCrypto, HalReadWritePCISpace.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -422,7 +422,36 @@ static void test_dos_errors() {
     CHECK(k.call(301, {0xC0001234u}) == 317);   // unknown
 }
 
+// HalReadWritePCISpace (46): slot = device | function << 5, any offset and
+// length, through the PCI ports like on a console.
+static void test_pci_space() {
+    auto kp = std::make_unique<Kernel>();
+    Kernel& k = *kp;
+    auto pci = std::make_unique<xbox::PciState>();
+    pci->init_xbox_devices();
+    k.exec.register_io_range(0xCF8, 4, xbox::pci_io_read_cf8, xbox::pci_io_write_cf8, pci.get());
+    k.exec.register_io_range(0xCFC, 4, xbox::pci_io_read_cfc, xbox::pci_io_write_cfc, pci.get());
+    const uint32_t b = SCRATCH;
+    k.wr32(b, 0);
+    k.call(46, {0, 1 | (1 << 5), 2, b, 2, 0});               // SMBus 0:1.1 device ID
+    CHECK(k.rd16(b) == 0x01B4 && k.pops == 6);
+    k.call(46, {0, 1 | (1 << 5), 0x14, b, 4, 0});            // its BAR1
+    CHECK(k.rd32(b) == 0xC001);
+    k.call(46, {1, 0, 0x0A, b, 2, 0});                       // NV2A class 0300
+    CHECK(k.rd16(b) == 0x0300);
+    k.call(46, {0, 9, 0x3B, b, 3, 0});                       // unaligned, across dwords:
+    CHECK(k.ram[b] == 0 && k.ram[b + 1] == 14 && k.ram[b + 2] == 1);   // 0x3B, IRQ line, pin
+    k.wr32(b, 0xFFFFFFFFu);
+    k.call(46, {0, 9, 0x20, b, 4, 1});                       // IDE BAR4 sizing
+    k.call(46, {0, 9, 0x20, b, 4, 0});
+    CHECK(k.rd32(b) == 0xFFF1);
+    k.wr16(b, 0);
+    k.call(46, {0, 31, 0, b, 2, 0});                         // no device
+    CHECK(k.rd16(b) == 0xFFFF);
+}
+
 int main() {
+    test_pci_space();
     test_dos_errors();
     test_table();
     test_strings();
