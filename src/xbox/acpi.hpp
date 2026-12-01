@@ -1,15 +1,20 @@
 #pragma once
-// Xbox ACPI — PM Timer, PM1a status/control, GPE0 registers.
+// Xbox ACPI block of the MCPX (I/O base 0x8000): PM1a event and control
+// registers, the PM timer, GPE0 and the GPIO registers.
 //
-// The Xbox MCPX southbridge exposes standard ACPI registers at I/O base 0x8000.
-// Key ports:
-//   0x8000-0x8001  PM1a_STS / PM1a_EN (event status/enable)
-//   0x8004-0x8005  PM1a_CNT (control)
-//   0x8008-0x800B  PM_TMR (32-bit 3.375 MHz counter)
-//   0x80C0         GPE0_STS (general-purpose event status, W1C)
-//   0x80C1         GPE0_EN  (general-purpose event enable)
-//
-// Reference: xemu hw/xbox/acpi_xbox.c, ACPI spec (PM Timer).
+//   0x8000-0x8001  PM1a_STS (W1C; bit 0 TMR_STS)
+//   0x8002-0x8003  PM1a_EN
+//   0x8004-0x8005  PM1a_CNT
+//   0x8008-0x800B  PM_TMR (32-bit, 3.375 MHz)
+//   0x8020-0x8021  GPE0_STS (W1C; the guest kernel acknowledges EXTSMI,
+//                  bit 1, here: nboxkrnl HalpSciIsr)
+//   0x8022-0x8023  GPE0_EN
+//   0x80C0-0x80D9  GPIO registers (stored; 0x80D6 is the aspect-ratio
+//                  output in xemu)
+// Layout: the ACPI specification's PM1 event block (status, then enable at
+// half its length) and xemu's hw/xbox/acpi_xbox.c (GPE at 0x20, GPIO at
+// 0xC0).  No SCI is raised yet: nothing here sets an enabled status bit
+// except TMR_STS, and the timer's interrupt is not wired.
 #include "device_events.hpp"
 
 #include <cstdint>
@@ -22,52 +27,90 @@ struct AcpiState {
     // KeQueryPerformanceFrequency returns 3,375,000 and counts this timer
     // (xemu: PM_TIMER_FREQUENCY under XBOX).
     static constexpr uint64_t PM_TIMER_HZ = 3'375'000;
-    uint32_t pmtmr       = 0;
+    static constexpr uint16_t TMR_STS = 0x0001;
 
-    // PM1a event registers (16-bit each)
-    uint16_t pm1a_sts    = 0;   // PM1a_STS: event status (W1C)
-    uint16_t pm1a_en     = 0;   // PM1a_EN: event enable
-    uint16_t pm1a_cnt    = 0;   // PM1a_CNT: control (SCI_EN, etc.)
+    const DeviceTime* clock = nullptr;   // the device clock (read lazily)
+    DeviceTime last_time = 0;            // set_time() without a clock pointer
 
-    // GPE0 registers (8-bit each)
-    uint8_t  gpe0_sts    = 0;   // GPE0_STS: W1C status
-    uint8_t  gpe0_en     = 0;   // GPE0_EN: enable
+    uint16_t pm1a_sts    = 0;   // PM1a_STS (W1C)
+    uint16_t pm1a_en     = 0;
+    uint16_t pm1a_cnt    = 0;
+    uint16_t gpe0_sts    = 0;   // GPE0_STS (W1C)
+    uint16_t gpe0_en     = 0;
+    uint8_t  gpio[26]    = {};
+    uint32_t tmr_msb_seen = 0;  // the timer's bit 31 when TMR_STS was last brought up to date
 
-    // The PM timer at device time `t` (the device clock drives it, so it is
-    // deterministic and keeps time with the PIT, KeTickCount and the rest).
-    void set_time(DeviceTime t) { pmtmr = uint32_t(device_time_cycles(t, PM_TIMER_HZ)); }
+    DeviceTime now() const { return clock ? *clock : last_time; }
+    uint32_t pm_timer() const { return uint32_t(device_time_cycles(now(), PM_TIMER_HZ)); }
+
+    // Kept for callers that push the time (tests): the timer follows it.
+    void set_time(DeviceTime t) { last_time = t; }
+
+    // TMR_STS: set when the timer's most significant bit (bit 31 with the
+    // 32-bit timer) changes.
+    void update_tmr_sts() {
+        const uint32_t msb = pm_timer() >> 31;
+        if (msb != tmr_msb_seen) { tmr_msb_seen = msb; pm1a_sts |= TMR_STS; }
+    }
 };
+
+// Byte-wise access into a little-endian 16-bit register.
+inline uint32_t acpi_reg16_read(uint16_t reg, uint16_t port, unsigned size) {
+    const uint32_t v = (port & 1) ? uint32_t(reg >> 8) : reg;
+    return size == 1 ? (v & 0xFF) : v;
+}
+inline void acpi_reg16_w1c(uint16_t& reg, uint16_t port, uint32_t val, unsigned size) {
+    uint16_t mask = (port & 1) ? uint16_t((val & 0xFF) << 8) : uint16_t(size == 1 ? (val & 0xFF) : val);
+    reg = uint16_t(reg & ~mask);
+}
+inline void acpi_reg16_write(uint16_t& reg, uint16_t port, uint32_t val, unsigned size) {
+    if (port & 1)       reg = uint16_t((reg & 0x00FF) | ((val & 0xFF) << 8));
+    else if (size == 1) reg = uint16_t((reg & 0xFF00) | (val & 0xFF));
+    else                reg = uint16_t(val);
+}
 
 // I/O port callbacks — user pointer is AcpiState*.
 
-inline uint32_t acpi_pm1a_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t acpi_pm1a_read(uint16_t port, unsigned size, void* user) {
     auto* s = static_cast<AcpiState*>(user);
-    switch (port) {
-    case 0x8000: return s->pm1a_sts;
-    case 0x8001: return s->pm1a_en;
+    switch (port & ~1) {
+    case 0x8000: s->update_tmr_sts(); return acpi_reg16_read(s->pm1a_sts, port, size);
+    case 0x8002: return acpi_reg16_read(s->pm1a_en, port, size);
+    case 0x8004: return acpi_reg16_read(s->pm1a_cnt, port, size);
     default:     return 0;
     }
 }
-inline void acpi_pm1a_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void acpi_pm1a_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* s = static_cast<AcpiState*>(user);
-    switch (port) {
-    case 0x8000: s->pm1a_sts &= ~(uint16_t)val; break;  // W1C
-    case 0x8001: s->pm1a_en = (uint16_t)val;     break;
+    switch (port & ~1) {
+    case 0x8000: s->update_tmr_sts(); acpi_reg16_w1c(s->pm1a_sts, port, val, size); break;
+    case 0x8002: acpi_reg16_write(s->pm1a_en, port, val, size); break;
+    case 0x8004: acpi_reg16_write(s->pm1a_cnt, port, val, size); break;
     }
 }
 
-inline uint32_t acpi_pmtmr_read(uint16_t, unsigned /*size*/, void* user) {
-    return static_cast<AcpiState*>(user)->pmtmr;
+inline uint32_t acpi_pmtmr_read(uint16_t port, unsigned size, void* user) {
+    const uint32_t v = static_cast<AcpiState*>(user)->pm_timer() >> ((port & 3) * 8);
+    return size >= 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
 }
 
-inline uint32_t acpi_gpe0_read(uint16_t port, unsigned /*size*/, void* user) {
+inline uint32_t acpi_gpe0_read(uint16_t port, unsigned size, void* user) {
     auto* s = static_cast<AcpiState*>(user);
-    return (port == 0x80C0) ? s->gpe0_sts : s->gpe0_en;
+    return acpi_reg16_read((port & ~1) == 0x8020 ? s->gpe0_sts : s->gpe0_en, port, size);
 }
-inline void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+inline void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* s = static_cast<AcpiState*>(user);
-    if (port == 0x80C0) s->gpe0_sts &= ~(uint8_t)val;  // W1C
-    else                s->gpe0_en   = (uint8_t)val;
+    if ((port & ~1) == 0x8020) acpi_reg16_w1c(s->gpe0_sts, port, val, size);
+    else                       acpi_reg16_write(s->gpe0_en, port, val, size);
+}
+
+inline uint32_t acpi_gpio_read(uint16_t port, unsigned /*size*/, void* user) {
+    const unsigned i = port - 0x80C0u;
+    return i < 26 ? static_cast<AcpiState*>(user)->gpio[i] : 0;
+}
+inline void acpi_gpio_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
+    const unsigned i = port - 0x80C0u;
+    if (i < 26) static_cast<AcpiState*>(user)->gpio[i] = uint8_t(val);
 }
 
 } // namespace xbox

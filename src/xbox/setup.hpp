@@ -338,8 +338,6 @@ inline void hw_tick_callback(void* user) {
 
     hw_tick_kernel_time(hw);
 
-    hw->acpi.set_time(hw->device_time);
-
     // Results due at once (devices with no commit lag).
     hw->commit_device_events();
 }
@@ -366,7 +364,6 @@ inline void hw_tick_burst_callback(void* user) {
         hw->pic.raise_irq(8);
     }
     hw_tick_kernel_time(hw);
-    hw->acpi.set_time(hw->device_time);
     hw->commit_device_events();
 }
 
@@ -625,14 +622,13 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     for (uint16_t p = 0xFF60; p <= 0xFF6F; p++)
         exec.register_io(p, ide_bm_read, ide_bm_write, &hw->ide);
 
-    // ACPI PM1a event registers (0x8000-0x8001)
-    exec.register_io(0x8000, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
-    exec.register_io(0x8001, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
-    // ACPI PM Timer (0x8008, 32-bit 3.579545 MHz counter)
-    exec.register_io(0x8008, acpi_pmtmr_read, nullptr, &hw->acpi);
-    // ACPI GPE0 block (0x80C0-0x80C1): status/enable registers
-    exec.register_io(0x80C0, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
-    exec.register_io(0x80C1, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
+    // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
+    // clock), GPE0, GPIO.
+    hw->acpi.clock = &hw->device_time;
+    exec.register_io_range(0x8000, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
+    exec.register_io_range(0x8008, 4, acpi_pmtmr_read, nullptr, &hw->acpi);
+    exec.register_io_range(0x8020, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
+    exec.register_io_range(0x80C0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi);
 
     // NV2A PFIFO: The GPU compute shader is the sole method dispatcher.
     // The NV2A thread is disabled — it would race with the compute shader

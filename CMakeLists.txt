@@ -875,6 +875,11 @@ add_executable(test_ide_seq src/tests/test_ide_seq.cpp)
 target_include_directories(test_ide_seq PRIVATE src src/cpu)
 xermu_warnings(test_ide_seq)
 add_test(NAME ide_seq COMMAND test_ide_seq)
+add_executable(test_acpi_pm src/tests/test_acpi_pm.cpp)
+target_include_directories(test_acpi_pm PRIVATE src src/cpu)
+target_link_libraries(test_acpi_pm PRIVATE xermu_cpu)
+xermu_warnings(test_acpi_pm)
+add_test(NAME acpi_pm COMMAND test_acpi_pm)
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.
