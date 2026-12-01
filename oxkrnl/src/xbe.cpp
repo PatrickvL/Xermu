@@ -6,7 +6,9 @@
 //
 // The XBE comes from the loader (XkBootInfo) or, without one, from the disc
 // in the DVD drive: \Device\CdRom0\default.xbe through the I/O manager
-// (ATAPI + XDVDFS).  All sections are loaded, not only the preload ones.
+// (ATAPI + XDVDFS).  The preload sections are loaded with it; the others
+// when the title calls XeLoadSection, from the same source (the image's
+// pages are reserved, a section's pages committed while it is loaded).
 #include <xboxkrnl/xbe.h>
 
 #include "kernel.h"
@@ -99,14 +101,96 @@ HANDLE open_xbe_file(const char* path, ULONG* size) {
 
 bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch);
 
+// Where XeLoadSection reads sections from: the loader's copy (reserved for
+// good), else the image's file (XeImageFileName), opened per load.
+const UCHAR* g_xbe_memory;
+ULONG g_xbe_memory_size;
+KEVENT g_section_lock;   // synchronization event, signaled = free
+
+ULONG page_of(ULONG va) { return va & ~(XK_PAGE_SIZE - 1); }
+
+void add_page_refs(const XbeSectionHeader& s, int delta) {
+    if (!s.head_shared_refcount_addr || !s.tail_shared_refcount_addr) return;
+    *reinterpret_cast<USHORT*>(s.head_shared_refcount_addr) += (USHORT)delta;
+    *reinterpret_cast<USHORT*>(s.tail_shared_refcount_addr) += (USHORT)delta;   // twice when they are one counter
+}
+
+// Commits a section's pages (those it shares with a loaded neighbour are
+// there already), counts them and reads its data; the rest of it is zero.
+bool map_section(const XbeSectionHeader& s, const XbeSource& src) {
+    if (s.virtual_size) {
+        const ULONG head = page_of(s.virtual_address), tail = page_of(s.virtual_address + s.virtual_size - 1);
+        if (!xk_map_user_range(head, tail + XK_PAGE_SIZE - head)) return false;
+    }
+    add_page_refs(s, 1);
+    ULONG n = s.raw_size < s.virtual_size ? s.raw_size : s.virtual_size;
+    if (s.raw_address + n > src.size) n = s.raw_address < src.size ? src.size - s.raw_address : 0;
+    if (n && !src.read(s.raw_address, n, reinterpret_cast<void*>(s.virtual_address))) n = 0;
+    memset(reinterpret_cast<void*>(s.virtual_address + n), 0, s.virtual_size - n);
+    return true;
+}
+
+// Takes the section's pages back, except a head or tail page a loaded
+// neighbour still counts.
+void unmap_section(const XbeSectionHeader& s) {
+    add_page_refs(s, -1);
+    if (!s.virtual_size) return;
+    const ULONG head = page_of(s.virtual_address), tail = page_of(s.virtual_address + s.virtual_size - 1);
+    const bool counted = s.head_shared_refcount_addr && s.tail_shared_refcount_addr;
+    for (ULONG p = head; p <= tail; p += XK_PAGE_SIZE) {
+        if (counted && p == head && *reinterpret_cast<USHORT*>(s.head_shared_refcount_addr)) continue;
+        if (counted && p == tail && *reinterpret_cast<USHORT*>(s.tail_shared_refcount_addr)) continue;
+        xk_unmap_user_range(p, XK_PAGE_SIZE);
+    }
+}
+
 }  // namespace
+
+// The first load commits and reads the section; later ones count.
+extern "C" NTSTATUS XBOXAPI XeLoadSection(XbeSectionHeader* section) {
+    KeWaitForSingleObject(&g_section_lock, 0, 0, 0, nullptr);
+    NTSTATUS s = X_STATUS_SUCCESS;
+    if (section->section_name_refcount == 0) {
+        XbeSource src;
+        if (g_xbe_memory) {
+            src.memory = g_xbe_memory;
+            src.size = g_xbe_memory_size;
+        } else {
+            src.file = open_xbe_file(g_image_name, &src.size);
+        }
+        if ((src.memory || src.file) && map_section(*section, src)) ++section->section_name_refcount;
+        else s = X_STATUS_NO_MEMORY;
+        if (src.file) NtClose(src.file);
+    } else {
+        ++section->section_name_refcount;
+    }
+    KeSetEvent(&g_section_lock, 0, 0);
+    return s;
+}
+XK_EXPORT(XeLoadSection);
+
+// The last unload takes the pages back; an unloaded section is
+// STATUS_INVALID_PARAMETER (both as a console does, Xbox kernel test suite).
+extern "C" NTSTATUS XBOXAPI XeUnloadSection(XbeSectionHeader* section) {
+    KeWaitForSingleObject(&g_section_lock, 0, 0, 0, nullptr);
+    NTSTATUS s = X_STATUS_SUCCESS;
+    if (section->section_name_refcount == 0) s = X_STATUS_INVALID_PARAMETER;
+    else if (--section->section_name_refcount == 0) unmap_section(*section);
+    KeSetEvent(&g_section_lock, 0, 0);
+    return s;
+}
+XK_EXPORT(XeUnloadSection);
 
 bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
     g_boot_flags = bi ? bi->flags : 0;
+    KeInitializeEvent(&g_section_lock, 1, 1);
+    g_xbe_memory = nullptr;
     if (bi && bi->xbe_pa && bi->xbe_size >= sizeof(XbeImageHeader)) {
         XbeSource src;
         src.memory = xk_pa_ptr<const UCHAR>(bi->xbe_pa);
         src.size = bi->xbe_size;
+        g_xbe_memory = src.memory;
+        g_xbe_memory_size = src.size;
         return load_xbe(src, bi->xbe_path, launch);
     }
     // No image handed over: the one named (after a quick reboot, the launch
@@ -132,7 +216,7 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
     const ULONG base = fh.base_address;
     xk_printf("[xe] loading %s: base %08x, image %08x bytes, %u sections\n", path, base, fh.size_of_image,
               fh.num_sections);
-    if (!xk_vm_reserve_image(base, fh.size_of_image) || !xk_map_user_range(base, fh.size_of_image))
+    if (!xk_vm_reserve_image(base, fh.size_of_image) || !xk_map_user_range(base, fh.size_of_headers))
         xk_panic("cannot map the XBE");
 
     // Headers, then the sections, read straight to their addresses.
@@ -145,10 +229,9 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
             xk_printf("[xe] section %u outside the image, skipped\n", i);
             continue;
         }
-        ULONG n = s.raw_size < s.virtual_size ? s.raw_size : s.virtual_size;
-        if (s.raw_address + n > src.size) n = s.raw_address < src.size ? src.size - s.raw_address : 0;
-        if (n && !src.read(s.raw_address, n, reinterpret_cast<void*>(s.virtual_address)))
-            xk_panic("cannot read XBE section %u", i);
+        if (!(s.flags & XBE_SECTION_PRELOAD)) continue;   // XeLoadSection's
+        if (!map_section(s, src)) xk_panic("cannot load XBE section %u", i);
+        const_cast<XbeSectionHeader&>(s).section_name_refcount = 1;
     }
 
     // Entry point and thunk table: retail or debug XOR keys.

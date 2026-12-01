@@ -33,27 +33,6 @@ XK_EXPORT_DATA(HalDiskModelNumber);
 extern "C" ANSI_STRING* HalDiskSerialNumber = &g_serial_string;
 XK_EXPORT_DATA(HalDiskSerialNumber);
 
-// ---- Xe ---------------------------------------------------------------------------
-// All sections are loaded with the image; these only count references.
-
-extern "C" NTSTATUS XBOXAPI XeLoadSection(XbeSectionHeader* section) {
-    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    ++section->section_name_refcount;
-    xk_lower_irql(old);
-    return X_STATUS_SUCCESS;
-}
-XK_EXPORT(XeLoadSection);
-
-extern "C" NTSTATUS XBOXAPI XeUnloadSection(XbeSectionHeader* section) {
-    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    NTSTATUS s = X_STATUS_SUCCESS;
-    if (section->section_name_refcount == 0) s = X_STATUS_INVALID_PARAMETER;
-    else --section->section_name_refcount;
-    xk_lower_irql(old);
-    return s;
-}
-XK_EXPORT(XeUnloadSection);
-
 // ---- HAL shutdown -------------------------------------------------------------------
 
 
