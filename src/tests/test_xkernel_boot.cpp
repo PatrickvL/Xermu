@@ -403,6 +403,11 @@ int main(int argc, char** argv) {
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+        if (!cfg.xbe_path.empty() &&
+            !xbox::xkernel_disk_put_launch_files(title_disk, cfg.xbe_path, [](const char* m) { printf("%s\n", m); })) {
+            printf("[test] FAIL: the hard disk files could not be placed\n");
+            return 1;
+        }
         sys.hw->ide.primary.image_data = title_disk.data();
         sys.hw->ide.primary.image_size = title_disk.size();
     }

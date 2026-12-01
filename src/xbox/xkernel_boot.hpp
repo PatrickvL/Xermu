@@ -139,6 +139,84 @@ inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
     return disk;
 }
 
+// Puts a file in the root directory of partition `part` (1-5) of a disk
+// from xkernel_title_disk: contiguous clusters after the last used one, a
+// FAT16 chain and a directory entry (name up to 42 characters, archive
+// attribute, zero timestamps).  False if it does not fit.
+inline bool xkernel_disk_put_file(XkernelDisk& disk, uint32_t part, const std::string& name,
+                                  const std::vector<uint8_t>& data) {
+    constexpr uint32_t CLUSTER = 16384;
+    if (!disk.data() || part < 1 || part > 5 || name.empty() || name.size() > 42) return false;
+    uint32_t lba, sectors;
+    memcpy(&lba, &disk[48 + (part - 1) * 32 + 20], 4);
+    memcpy(&sectors, &disk[48 + (part - 1) * 32 + 24], 4);
+    const size_t off = (size_t)lba * 512;
+    const uint32_t clusters = (sectors * 512 - 0x1000) / CLUSTER;
+    const uint32_t fat_bytes = (clusters * 2 + 0xFFF) & ~0xFFFu;
+    auto* fat = reinterpret_cast<uint16_t*>(&disk[off + 0x1000]);
+    const size_t data_off = off + 0x1000 + fat_bytes;   // cluster 1 (the root) and up
+    uint8_t* root = &disk[data_off];
+    size_t slot = 0;
+    while (slot < CLUSTER && root[slot] != 0xFF && root[slot] != 0x00) slot += 64;
+    uint32_t first = 2;
+    for (uint32_t c = 2; c <= clusters; ++c)
+        if (fat[c]) first = c + 1;
+    const uint32_t count = (uint32_t)((data.size() + CLUSTER - 1) / CLUSTER);
+    if (slot >= CLUSTER || first + count > clusters + 1) return false;
+    for (uint32_t i = 0; i < count; ++i) fat[first + i] = i + 1 < count ? (uint16_t)(first + i + 1) : 0xFFFF;
+    if (!data.empty()) memcpy(&disk[data_off + (size_t)(first - 1) * CLUSTER], data.data(), data.size());
+    uint8_t* e = root + slot;
+    memset(e, 0, 64);
+    e[0] = (uint8_t)name.size();
+    e[1] = 0x20;   // archive
+    memset(e + 2, 0xFF, 42);
+    memcpy(e + 2, name.data(), name.size());
+    const uint32_t start = count ? first : 0, size = (uint32_t)data.size();
+    memcpy(e + 44, &start, 4);
+    memcpy(e + 48, &size, 4);
+    return true;
+}
+
+// For an XBE booted as if from the hard disk (XERMU_XKERNEL_LAUNCH_PATH =
+// \Device\Harddisk0\Partition<N>\<name>, in a partition's root): the XBE
+// itself goes there, with the files XERMU_XKERNEL_HDD_FILES names
+// ("name=host path;..."), so that the title finds its own file and any
+// configuration next to it.  Returns false on a file that cannot be read or
+// placed.
+inline bool xkernel_disk_put_launch_files(XkernelDisk& disk, const std::string& xbe_host_path,
+                                          std::function<void(const char*)> log = nullptr) {
+    const char* launch = getenv("XERMU_XKERNEL_LAUNCH_PATH");
+    static const char prefix[] = "\\Device\\Harddisk0\\Partition";
+    if (!launch || strncmp(launch, prefix, sizeof prefix - 1) != 0) return true;
+    const char* rest = launch + sizeof prefix - 1;
+    if (rest[0] < '1' || rest[0] > '5' || rest[1] != '\\' || strchr(rest + 2, '\\')) return true;
+    const uint32_t part = (uint32_t)(rest[0] - '0');
+    auto put = [&](const std::string& name, const std::string& host) {
+        std::vector<uint8_t> bytes = read_file_to_vec(host);
+        const bool ok = !bytes.empty() && xkernel_disk_put_file(disk, part, name, bytes);
+        if (log) {
+            char msg[600];
+            snprintf(msg, sizeof msg, "[xkernel] %s %s as Partition%u\\%s", ok ? "placed" : "cannot place",
+                     host.c_str(), part, name.c_str());
+            log(msg);
+        }
+        return ok;
+    };
+    bool ok = put(rest + 2, xbe_host_path);
+    if (const char* files = getenv("XERMU_XKERNEL_HDD_FILES")) {
+        std::string list = files;
+        for (size_t at = 0; at < list.size();) {
+            size_t end = list.find(';', at);
+            if (end == std::string::npos) end = list.size();
+            const std::string item = list.substr(at, end - at);
+            const size_t eq = item.find('=');
+            if (eq != std::string::npos) ok = put(item.substr(0, eq), item.substr(eq + 1)) && ok;
+            at = end + 1;
+        }
+    }
+    return ok;
+}
+
 // Load cfg.kernel_path and cfg.xbe_path and leave the CPU at KernelEntry.
 inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
                          std::function<void(const char*)> log = nullptr) {

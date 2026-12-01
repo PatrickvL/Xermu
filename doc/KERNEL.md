@@ -576,6 +576,15 @@ fast-forwarding device time), so `xkernel_Gamepad` requires 1000 frames.
 when it stops (PMC/PGRAPH/PCRTC interrupts, the flip counters, CACHE1
 GET/PUT, the PIC), and with `XERMU_XKERNEL_PROGRESS=1` the frames and
 device time every 10M instructions.
+An XBE can be booted as if it sat on the hard disk:
+`XERMU_XKERNEL_LAUNCH_PATH=\Device\Harddisk0\Partition1\default.xbe`
+names it so, and `test_xkernel_boot` then writes the XBE into that
+partition's root on the fresh FATX disk, with the files
+`XERMU_XKERNEL_HDD_FILES` lists (`name=host path;...`).  The optional
+`xkernel_test_suite` ctest (cache variable `XERMU_TEST_KERNEL_SUITE_XBE`,
+the Xbox kernel test suite's default.xbe) boots the suite that way with a
+config.txt that turns off its video output, its per-check lines and its
+timings; the whole suite then runs in about 35M instructions.
 With `--expect-frames` the test also checks that the GPU pusher's view of
 instance memory (guest RAM as its shader reads it) matches the PRAMIN
 window's over the whole MB: the headless runs use the CPU pusher, which
