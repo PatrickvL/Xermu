@@ -15,6 +15,14 @@
 #include <memory>
 #include <vector>
 
+// The skip is only built where poll_loop.cpp can interpret an iteration
+// (x86-64 with GCC/Clang); elsewhere it never skips, which is also correct.
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER)
+static constexpr bool kPollSkipBuilt = true;
+#else
+static constexpr bool kPollSkipBuilt = false;
+#endif
+
 namespace {
 
 int g_failures = 0;
@@ -116,9 +124,12 @@ int main() {
             skipped = on.skipped;
         }
         check(all_same, "  same state after every step count as without the skip");
-        if (c.skips) {
+        if (c.skips && kPollSkipBuilt) {
             check(skipped > 0, "  iterations skipped");
             std::printf("    (%llu iterations skipped in the longest run)\n", (unsigned long long)skipped);
+        } else if (c.skips) {
+            std::printf("    (the skip is not built on this host)\n");
+            check(skipped == 0, "  nothing skipped");
         } else {
             check(skipped == 0, "  nothing skipped");
         }
