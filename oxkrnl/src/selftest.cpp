@@ -176,6 +176,20 @@ void test_timer_dpc() {
     ok = ok && g_dpc_ran == 1131;
     xk_restore_flags(flags);
     check("HalRequestSoftwareInterrupt at PASSIVE_LEVEL waits for the next IRQL drop", ok);
+
+    // A pending timer initialized again leaves the timer queue: setting it
+    // again, others firing and cancelling all still work (PR 112 KeSetTimer).
+    KTIMER pending, other;
+    KeInitializeTimerEx(&pending, 0);
+    KeInitializeTimerEx(&other, 0);
+    KeSetTimer(&pending, ms(1000), nullptr);
+    KeInitializeTimerEx(&pending, 0);
+    ok = !pending.Header.Inserted && !KeSetTimer(&pending, ms(1000), nullptr) && pending.Header.Inserted;
+    KeSetTimer(&other, ms(2), nullptr);
+    LARGE_INTEGER w = ms(500);
+    ok = ok && KeWaitForSingleObject(&other, 0, 0, 0, &w) == X_STATUS_SUCCESS && KeCancelTimer(&pending) &&
+         !pending.Header.Inserted;
+    check("a pending timer initialized again leaves the timer queue", ok);
 }
 
 // ---- Semaphores, mutants, wait-all ----------------------------------------------------------

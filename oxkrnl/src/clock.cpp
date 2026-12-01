@@ -259,6 +259,23 @@ extern "C" VOID XBOXAPI KeStallExecutionProcessor(ULONG microseconds) {
 XK_EXPORT(KeStallExecutionProcessor);
 
 extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type) {
+    // A timer initialized again while it is queued leaves the queue first:
+    // otherwise the queue keeps pointing at an entry that no longer points
+    // back, and the next insertion walks it for ever.  (The original kernel
+    // does not unlink it; the Xbox kernel test suite's KeSetTimer test, PR
+    // 112, re-initializes a pending timer and passes on a console.)  Only an
+    // entry found in the queue is unlinked: the memory may be anything.
+    {
+        ULONG flags = xk_save_flags_cli();
+        for (LIST_ENTRY* e = g_timer_list.Flink; e != &g_timer_list; e = e->Flink) {
+            if (e == &timer->TimerListEntry) {
+                list_remove(e);
+                update_next_due();
+                break;
+            }
+        }
+        xk_restore_flags(flags);
+    }
     timer->Header.Type = (UCHAR)(xboxkrnl::object_type::TIMER_NOTIFICATION + type);
     timer->Header.Inserted = 0;
     timer->Header.Size = sizeof(KTIMER) / 4;
