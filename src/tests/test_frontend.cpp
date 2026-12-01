@@ -1,7 +1,8 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
 // pad mapper, port routing, the settings file, the title library and the
 // Network tab's helpers, the log configuration, the black-screen notices
-// (title_watch.hpp) with the HLE file system's misses on D:.
+// (title_watch.hpp) with the HLE file system's misses on D:, the
+// lost-device latch (gpu/gpu_fault.hpp).
 #include "frontend/input_map.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
@@ -12,6 +13,7 @@
 #include "frontend/file_browser.hpp"
 #include "frontend/title_watch.hpp"
 #include "xbox/hle/hle_fs.hpp"
+#include "gpu/gpu_fault.hpp"
 #include "xbox/eeprom.hpp"
 
 #include <chrono>
@@ -602,6 +604,29 @@ static void test_title_watch(const std::filesystem::path& dir) {
     CHECK(w.check(later * 2, 0, 4) == Notice::None);
 }
 
+// A lost Vulkan device (gpu/gpu_fault.hpp): latched once, the first call
+// named, one notice; fence overruns logged once.  No GPU needed.
+static void test_gpu_fault() {
+    namespace gf = xbox::gpu_fault;
+    gf::reset_for_test();
+    CHECK(!gf::device_lost() && !gf::take_notice());
+    gf::set_gpu_description("Test GPU, driver test 1.0 (version 0x00000001), Vulkan 1.3.0");
+    CHECK(gf::report_fence_timeout("presenter fence", 2.0));
+    CHECK(!gf::report_fence_timeout("presenter fence", 4.0));
+    CHECK(gf::state().timeouts.load() == 2 && !gf::device_lost());
+    CHECK(gf::report_device_lost("the NV2A renderer's vkQueueSubmit"));
+    CHECK(gf::device_lost());
+    CHECK(!gf::report_device_lost("vkQueuePresentKHR"));      // later reports: no new log, first call kept
+    CHECK(gf::lost_where() == "the NV2A renderer's vkQueueSubmit");
+    CHECK(gf::take_notice());
+    CHECK(!gf::take_notice());                                // the notice once
+    const std::string t = gf::notice_text();
+    CHECK(t.find("Vulkan device lost in the NV2A renderer's vkQueueSubmit") != std::string::npos);
+    CHECK(t.find("Test GPU, driver test 1.0") != std::string::npos);
+    gf::reset_for_test();
+    CHECK(!gf::device_lost() && gf::lost_where().empty());
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -621,6 +646,7 @@ int main() {
     test_menu_hold();
     test_file_browser(dir);
     test_title_watch(dir);
+    test_gpu_fault();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

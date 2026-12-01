@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "cpu/log.hpp"
+#include "gpu/gpu_fault.hpp"
 #ifndef _WIN32
 #include <sys/mman.h>
 #endif
@@ -1010,7 +1011,7 @@ void Nv2aVkRenderer::write_back_dirty() {
 }
 
 void Nv2aVkRenderer::render(PusherRegs& regs) {
-    if (!device || !guest_ram) return;
+    if (!device || !guest_ram || gpu_fault::device_lost()) return;
     PfifoControlBlock* c = ctl();
     c->dma_put     = regs.dma_put;
     c->dma_get     = regs.dma_get;
@@ -1035,14 +1036,28 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     ++frame_id;
     static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9'; }();
 
+    // A lost device (gpu_fault.hpp) ends all submits; the fence wait runs
+    // in 2 s slices, logging the first overrun, until the work finishes or
+    // the device is lost.
     auto submit_and_wait = [&]() {
+        if (gpu_fault::device_lost()) return;
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_render;
         vkResetFences(device, 1, &frame_fence);
-        vk_check(vkQueueSubmit(queue, 1, &si, frame_fence), "submit");
-        vkWaitForFences(device, 1, &frame_fence, VK_TRUE, UINT64_MAX);
+        const VkResult sr = vkQueueSubmit(queue, 1, &si, frame_fence);
+        if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return; }
+        vk_check(sr, "submit");
+        if (sr != VK_SUCCESS) return;
+        constexpr uint64_t kSliceNs = 2'000'000'000ull;
+        for (uint32_t slice = 1;; ++slice) {
+            const VkResult wr = vkWaitForFences(device, 1, &frame_fence, VK_TRUE, kSliceNs);
+            if (wr == VK_TIMEOUT) { gpu_fault::report_fence_timeout("NV2A renderer fence", 2.0 * slice); continue; }
+            if (wr == VK_ERROR_DEVICE_LOST) gpu_fault::report_device_lost("the NV2A renderer's vkWaitForFences");
+            else vk_check(wr, "fence wait");
+            break;
+        }
     };
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;

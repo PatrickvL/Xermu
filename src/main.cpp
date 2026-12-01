@@ -47,6 +47,7 @@
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/title_watch.hpp"
+#include "gpu/gpu_fault.hpp"
 #include "frontend/ui.hpp"
 #include "tools/png_write.hpp"
 
@@ -168,6 +169,29 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
             vk.physical = g;
             break;
         }
+    }
+
+    // The GPU and driver, for a lost device's messages (gpu/gpu_fault.hpp).
+    {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(vk.physical, &props);
+        VkPhysicalDeviceDriverProperties drv = {};
+        drv.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES;
+        if (props.apiVersion >= VK_API_VERSION_1_2) {   // core in 1.2
+            VkPhysicalDeviceProperties2 p2 = {};
+            p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p2.pNext = &drv;
+            vkGetPhysicalDeviceProperties2(vk.physical, &p2);
+        }
+        char ver[96];
+        snprintf(ver, sizeof ver, " (version 0x%08X), Vulkan %u.%u.%u", props.driverVersion,
+                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
+                 VK_API_VERSION_PATCH(props.apiVersion));
+        std::string desc = std::string(props.deviceName) + ", driver " + (drv.driverName[0] ? drv.driverName : "?");
+        if (drv.driverInfo[0]) desc += std::string(" ") + drv.driverInfo;
+        desc += ver;
+        xlog::print(xlog::Level::info, "[vulkan] GPU: %s\n", desc.c_str());
+        xbox::gpu_fault::set_gpu_description(std::move(desc));
     }
 
     // Queue family — graphics + present
@@ -2078,12 +2102,31 @@ int main(int argc, char** argv) {
             if (!create_swapchain(vk, window)) { SDL_Delay(16); continue; }   // minimized
             swapchain_stale = false;
         }
+        // A lost device (gpu/gpu_fault.hpp): nothing can be drawn any more.
+        // Say so once in a desktop message box (ImGui needs the GPU), then
+        // only keep the window responsive until it is closed.
+        if (xbox::gpu_fault::take_notice()) {
+            app.set_paused(true);
+            const std::string text = xbox::gpu_fault::notice_text();
+            app.log("[ui] Vulkan device lost (see the log)");
+            ui.error("The GPU driver reset the device", text);
+            SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Xermu: GPU device lost", text.c_str(), window);
+        }
+        if (xbox::gpu_fault::device_lost()) { SDL_Delay(16); continue; }
         uint32_t fi = vk.current_frame;
-        vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE, UINT64_MAX);
+        // Bounded waits (2 s slices): a lost device ends them.
+        {
+            VkResult wr;
+            for (uint32_t slice = 1; (wr = vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE,
+                                                           2'000'000'000ull)) == VK_TIMEOUT; ++slice)
+                xbox::gpu_fault::report_fence_timeout("presenter fence", 2.0 * slice);
+            if (wr == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
+        }
 
         uint32_t img_idx;
         VkResult acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
                                               vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
+        if (acq == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkAcquireNextImageKHR"); continue; }
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
             swapchain_stale = true;
             continue;
@@ -2164,7 +2207,11 @@ int main(int argc, char** argv) {
         submit.signalSemaphoreCount = 1;
         submit.pSignalSemaphores = &vk.render_finished[img_idx];
         std::unique_lock<std::mutex> queue_lock(app.gpu_lock);
-        vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]);
+        if (vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]) == VK_ERROR_DEVICE_LOST) {
+            queue_lock.unlock();
+            xbox::gpu_fault::report_device_lost("the presenter's vkQueueSubmit");
+            continue;
+        }
 
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
@@ -2175,6 +2222,7 @@ int main(int argc, char** argv) {
         present.pImageIndices = &img_idx;
         VkResult pres = vkQueuePresentKHR(vk.queue, &present);
         queue_lock.unlock();
+        if (pres == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkQueuePresentKHR"); continue; }
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
 
         if (shot.recorded && shot.buffer) {
