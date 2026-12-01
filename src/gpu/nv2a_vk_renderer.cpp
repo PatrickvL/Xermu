@@ -720,6 +720,18 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         if (const char* e = getenv("XERMU_VK_LOOP_BUDGET")) parser_loop_budget = uint32_t(strtoul(e, nullptr, 0));
         if (parser_loop_budget)
             xlog::print(xlog::Level::info, "[nv2a_vk] parser dispatches capped at %u loop iterations\n", parser_loop_budget);
+        // ANV (Mesa 22.3) emits every one of maxDrawCount slots of
+        // vkCmdDrawIndirectCount as a predicated draw: about 1.2 ms per
+        // iteration for MAX_DRAWS slots on an Intel Xe, also with no draws.
+        // There every iteration's raster passes go into the next submission
+        // with the CPU-known count (an extra fence wait per iteration
+        // instead).  Drivers that process the count in the command
+        // processor keep the batched submissions.
+        // XERMU_VK_PIPELINED_RASTER=0/1 overrides it.
+        pipelined_raster = p12.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA;
+        if (const char* e = getenv("XERMU_VK_PIPELINED_RASTER")) pipelined_raster = *e == '1';
+        if (pipelined_raster)
+            xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
     }
 
     if (!create_state_buffer()) return false;
@@ -1050,49 +1062,81 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         rt_initialized = true;
     }
 
-    // Iterations per submission: 1, 2, 4, then ITERATIONS_PER_SUBMIT.  Most
-    // renders need one (a title polling DMA_GET while the pusher waits in a
-    // flip stall, or with a few methods pending), and an iteration with
-    // nothing to do still costs its passes (about 1.5 ms on an Intel Xe).
-    //
-    // The first submission parses only.  The CPU then reads what the batch
-    // needs (a clear, surface passes, its draw count) and records the
-    // raster passes in a second submission only if there is anything to do,
-    // with the draw count it read.  A render with nothing to draw (a title
-    // polling the GPU, fences) then costs one parse pass.
-    uint32_t iterations = 1;
-    for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
-        const bool split = submit == 0;
+    // One submission: record(cmd) between the profiler's marks, then wait.
+    auto submission = [&](uint32_t slots, auto&& record) {
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
-        profiler.begin_submit(cmd_render, iterations);
+        profiler.begin_submit(cmd_render, slots);
         barrier_all(cmd_render);   // host writes → GPU
-        for (uint32_t i = 0; i < iterations; ++i)
-            record_iteration(cmd_render, i, true, !split);
-        iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
+        record();
         profiler.end_commands(cmd_render);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
         submit_and_wait();
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
         profiler.end_submit();
-        if (split && raster && (c->clear[0] != 0 || (c->dispatch[0] && c->dispatch[1]) || c->draw_count != 0)) {
-            vkResetCommandBuffer(cmd_render, 0);
-            vkBeginCommandBuffer(cmd_render, &bi);
-            profiler.begin_submit(cmd_render, 1);
-            barrier_all(cmd_render);
-            record_iteration(cmd_render, 0, false, true, std::min(c->draw_count, GpuBufferLayout::MAX_DRAWS));
-            profiler.end_commands(cmd_render);
-            vkEndCommandBuffer(cmd_render);
-            t_submit = profiler.now();
-            submit_and_wait();
-            profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
-            profiler.end_submit();
-        }
+    };
+    // After a parse: the batch's draw count if its raster passes have
+    // anything to do (a clear, surface passes, draws), else ~0u.
+    auto raster_work = [&]() -> uint32_t {
+        if (!raster || (c->clear[0] == 0 && !(c->dispatch[0] && c->dispatch[1]) && c->draw_count == 0))
+            return ~0u;
+        return std::min(c->draw_count, GpuBufferLayout::MAX_DRAWS);
+    };
+    auto trace_submit = [&](uint32_t submit) {
         if (trace)
             xlog::print(xlog::Level::trace, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
                         submit, c->dma_get, c->partial_method, c->partial_count, c->status,
                         c->stat_draws, c->stat_methods, c->stat_batches);
+    };
+
+    if (pipelined_raster && raster) {
+        // Every iteration with the CPU-known draw count (see
+        // pipelined_raster): submission k records the raster passes of the
+        // batch parsed by submission k-1, with the draw count read back
+        // after its fence, then the next parse.  The GPU runs the passes in
+        // the same order as below; a render ends with a raster-only
+        // submission when its last batch has anything to draw.  As many
+        // parses per render as the batched path below.
+        uint32_t pending = ~0u, parses = 0, submit = 0;
+        while ((c->status == 1 && parses < MAX_ITERATIONS) || pending != ~0u) {
+            const bool parse = c->status == 1 && parses < MAX_ITERATIONS;
+            const uint32_t draws = pending;
+            submission((draws != ~0u) + parse, [&] {
+                uint32_t slot = 0;
+                if (draws != ~0u) record_iteration(cmd_render, slot++, false, true, draws);
+                if (parse) record_iteration(cmd_render, slot, true, false);
+            });
+            parses += parse;
+            pending = parse ? raster_work() : ~0u;
+            trace_submit(submit++);
+        }
+    } else {
+        // Iterations per submission: 1, 2, 4, then ITERATIONS_PER_SUBMIT.
+        // Most renders need one (a title polling DMA_GET while the pusher
+        // waits in a flip stall, or with a few methods pending), and an
+        // iteration with nothing to do still costs its passes (about 1.5 ms
+        // on an Intel Xe).
+        //
+        // The first submission parses only.  The CPU then reads what the
+        // batch needs and records the raster passes in a second submission
+        // only if there is anything to do, with the draw count it read.  A
+        // render with nothing to draw (a title polling the GPU, fences) then
+        // costs one parse pass.
+        uint32_t iterations = 1;
+        for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
+            const bool split = submit == 0;
+            const uint32_t n = iterations;
+            submission(n, [&] {
+                for (uint32_t i = 0; i < n; ++i)
+                    record_iteration(cmd_render, i, true, !split);
+            });
+            iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
+            if (split)
+                if (const uint32_t draws = raster_work(); draws != ~0u)
+                    submission(1, [&] { record_iteration(cmd_render, 0, false, true, draws); });
+            trace_submit(submit);
+        }
     }
 
     auto t_wb = profiler.now();

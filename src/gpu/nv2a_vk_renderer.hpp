@@ -376,6 +376,9 @@ struct Nv2aVkRenderer {
     // (the first submissions of a render are shorter, see render())
     static constexpr uint32_t ITERATIONS_PER_SUBMIT = 8;
     static constexpr uint32_t MAX_SUBMITS           = 35;
+    // Parses per render() of the batched submissions (1 + 2 + 4 + 8 × 32),
+    // also the limit of the pipelined ones (see pipelined_raster).
+    static constexpr uint32_t MAX_ITERATIONS = 1 + 2 + 4 + ITERATIONS_PER_SUBMIT * (MAX_SUBMITS - 3);
 
     static constexpr const char* DEVICE_EXTENSION_HOST_MEMORY = "VK_EXT_external_memory_host";
     static constexpr const char* DEVICE_EXTENSION_INTERLOCK   = "VK_EXT_fragment_shader_interlock";
@@ -444,6 +447,7 @@ struct Nv2aVkRenderer {
               VkRenderPass present_pass, const Capabilities& caps);
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
+    bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Diagnostic fast-forward (xermu_capture --raster-from): false runs the
     // push buffer parser only, without the surface clear, load, draw and
     // store passes.  The pusher state stays exact, but guest surfaces are
