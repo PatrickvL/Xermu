@@ -79,6 +79,20 @@ the manual).  Measured per GP frame (HLE, frame 6000): Ultra
 Bust-A-Move 19 070 -> 22 253 cycles, Halo 12 376 -> 13 294, Galleon
 3 798 -> 4 280; output unchanged (the budget is 106 700).
 
+The interlocks' size was estimated from interpreter traces (HLE, GP
+frames 6000-6199 and EP runs 750-949, the rules of the manual's 3.5 and
+A.2.3-A.2.4 applied offline to the executed instructions with a local
+tool; an estimate, not a hardware measurement).  GP: Ultra Bust-A-Move
++1 490 cycles per frame (+6.7 %), Halo +1 119 (+8.4 %), Galleon +146
+(+3.4 %); almost all are arithmetic stalls in DirectSound's mixing loops
+(`add x0,a` followed by `move a,x:(r1)+`, once per sample).  EP: +350 to
++356 cycles per run (+3.3-4.4 %), mostly an address-generation interlock
+at the top of a 256-iteration loop.  That is at most 1.4 % of the GP's
+frame budget; the titles measured use under a quarter of it, so no frame
+overruns, and the GP's progress within a frame is not visible to the CPU
+(its results are committed a frame later).  Left unmodelled for that
+reason.
+
 Measured 2026-11-30 on three DirectSound titles (Zapper, Halo and Ultra Bust-A-Move; AC power, host lightly
 loaded, per frame of 32 samples; real time allows 667 µs per frame for
 everything): VP 13-21 µs, GP 73-105 µs (12 000-28 000 of the 106 700 cycles
