@@ -39,6 +39,10 @@ static constexpr uint8_t SUBORDINATE_BUS = 0x1A;
 
 struct PciState {
     uint32_t config_address = 0;
+    // 0xCF9: byte accesses inside the CONFIG_ADDRESS dword.  On PC chipsets
+    // the reset control register; whether the MCPX resets on it is not
+    // known, so the value is only kept (Cromwell writes it at start-up).
+    uint8_t reset_control = 0;
     static constexpr int MAX_DEVS = 32;
     uint8_t config[2][MAX_DEVS][8][256] = {};
 
@@ -131,11 +135,20 @@ struct PciState {
     }
 };
 
-inline void pci_io_write_cf8(uint16_t /*port*/, uint32_t val, unsigned /*size*/, void* user) {
-    static_cast<PciState*>(user)->config_address = val;
+// 0xCF8-0xCFB: configuration mechanism #1 takes only dword accesses at
+// 0xCF8 as CONFIG_ADDRESS (bit 31 enable, bits 30:24 reserved, bits 1:0
+// read 0); other sizes pass to the bus: 0xCF9 is the reset control byte,
+// the rest is open bus.
+inline void pci_io_write_cf8(uint16_t port, uint32_t val, unsigned size, void* user) {
+    auto* pci = static_cast<PciState*>(user);
+    if (port == 0xCF8 && size == 4) pci->config_address = val & 0x80FFFFFCu;
+    else if (port == 0xCF9 && size == 1) pci->reset_control = uint8_t(val);
 }
-inline uint32_t pci_io_read_cf8(uint16_t /*port*/, unsigned /*size*/, void* user) {
-    return static_cast<PciState*>(user)->config_address;
+inline uint32_t pci_io_read_cf8(uint16_t port, unsigned size, void* user) {
+    auto* pci = static_cast<PciState*>(user);
+    if (port == 0xCF8 && size == 4) return pci->config_address;
+    if (port == 0xCF9 && size == 1) return pci->reset_control;
+    return size == 2 ? 0xFFFFu : 0xFFu;
 }
 
 inline uint32_t pci_io_read_cfc(uint16_t port, unsigned size, void* user) {

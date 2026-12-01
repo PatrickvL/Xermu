@@ -11,6 +11,10 @@
 //   0x8022-0x8023  GPE0_EN
 //   0x80C0-0x80D9  GPIO registers (stored; 0x80D6 is the aspect-ratio
 //                  output in xemu)
+//   the rest of 0x8000-0x80FF: kept and read back (little endian, any
+//                  size), no function modelled.  The X-codes write 0x8049
+//                  (0x08) and 0x8026 (0x01); Cromwell also writes 0x8028
+//                  and 0x80B4.  What these registers do is not known.
 // Layout: the ACPI specification's PM1 event block (status, then enable at
 // half its length) and xemu's hw/xbox/acpi_xbox.c (GPE at 0x20, GPIO at
 // 0xC0).  No SCI is raised yet: nothing here sets an enabled status bit
@@ -38,6 +42,7 @@ struct AcpiState {
     uint16_t gpe0_sts    = 0;   // GPE0_STS (W1C)
     uint16_t gpe0_en     = 0;
     uint8_t  gpio[26]    = {};
+    uint8_t  other[256]  = {};  // the unmodelled registers, by offset
     uint32_t tmr_msb_seen = 0;  // the timer's bit 31 when TMR_STS was last brought up to date
 
     DeviceTime now() const { return clock ? *clock : last_time; }
@@ -111,6 +116,18 @@ inline uint32_t acpi_gpio_read(uint16_t port, unsigned /*size*/, void* user) {
 inline void acpi_gpio_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     const unsigned i = port - 0x80C0u;
     if (i < 26) static_cast<AcpiState*>(user)->gpio[i] = uint8_t(val);
+}
+
+// The unmodelled registers of the block (see the layout above).
+inline uint32_t acpi_other_read(uint16_t port, unsigned size, void* user) {
+    auto* s = static_cast<AcpiState*>(user);
+    uint32_t v = 0;
+    for (unsigned i = 0; i < size && i < 4; ++i) v |= uint32_t(s->other[(port + i) & 0xFF]) << (8 * i);
+    return v;
+}
+inline void acpi_other_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+    auto* s = static_cast<AcpiState*>(user);
+    for (unsigned i = 0; i < size && i < 4; ++i) s->other[(port + i) & 0xFF] = uint8_t(val >> (8 * i));
 }
 
 } // namespace xbox

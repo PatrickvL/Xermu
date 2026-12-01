@@ -9,9 +9,19 @@
 // CX25871 at 0x45 (the default), a Focus FS454 at 0x6A or the Xcalibur at
 // 0x70 (1.6 boards).  The one present is a 256-byte register file, as in
 // xemu (smbus_cx25871.c, smbus_fs454.c, smbus_xcalibur.c): writes store
-// at the command byte and up, reads return from it.  The absent two do not
-// acknowledge: their transactions end with a protocol error (status bit 2)
-// instead of the done bit, as xemu's controller reports a NACK.
+// at the command byte and up, reads return from it.
+//
+// The devices on the bus: the SMC (0x10), the EEPROM (0x54), the ADM1032
+// temperature sensor (0x4C) and the board's video encoder.  Any other
+// address (the two absent encoders included) does not acknowledge: the
+// transaction ends with a protocol error (status bit 2) instead of the done
+// bit, as xemu's controller reports a NACK.  The second host controller
+// (I/O BAR2 of the SMBus function, 0xC200; the X-codes enable it) has no
+// devices: every transaction there ends in a protocol error.
+//
+// IRQ 11 is raised at the end of a transaction only with the interrupt
+// enable bit (GE_HCYC_EN) set in the control register: nboxkrnl's HAL sets
+// it and waits for the interrupt, oxkrnl polls the status without it.
 #include "pic.hpp"
 #include <cstdint>
 #include <cstring>
@@ -53,6 +63,27 @@ static constexpr uint8_t  DEV_TEMP_SENS = 0x4C;  // ADM1032 temperature sensor
 static constexpr uint8_t  DEV_FOCUS     = 0x6A;  // Focus FS454 video encoder
 static constexpr uint8_t  DEV_XCALIBUR  = 0x70;  // Xcalibur video encoder (1.6)
 } // namespace smbus
+
+// ADM1032 temperature sensor (Analog Devices data sheet register map).
+// Reads at the command byte; the limit/configuration registers are written
+// through their own write addresses.
+namespace adm1032 {
+static constexpr uint8_t LOCAL_TEMP   = 0x00;  // board (sensor die) temperature, degrees C
+static constexpr uint8_t REMOTE_TEMP  = 0x01;  // remote diode: the CPU
+static constexpr uint8_t STATUS_REG   = 0x02;
+static constexpr uint8_t CONFIG_R     = 0x03, CONFIG_W     = 0x09;
+static constexpr uint8_t CONVRATE_R   = 0x04, CONVRATE_W   = 0x0A;
+static constexpr uint8_t LOCAL_HIGH_R = 0x05, LOCAL_HIGH_W = 0x0B;
+static constexpr uint8_t LOCAL_LOW_R  = 0x06, LOCAL_LOW_W  = 0x0C;
+static constexpr uint8_t REMOTE_HIGH_R = 0x07, REMOTE_HIGH_W = 0x0D;
+static constexpr uint8_t REMOTE_LOW_R = 0x08, REMOTE_LOW_W = 0x0E;
+static constexpr uint8_t ONE_SHOT     = 0x0F;
+static constexpr uint8_t REMOTE_FRAC  = 0x10;  // remote temperature, fraction (bits 7:5)
+static constexpr uint8_t MFR_ID       = 0xFE;  // 0x41: Analog Devices
+// Readings: the SMC's CPU / board temperature registers report the same.
+static constexpr uint8_t CPU_C   = 40;
+static constexpr uint8_t BOARD_C = 35;
+} // namespace adm1032
 
 // ======================== SMC Command Bytes ================================
 // The SMC (PIC16LC microcontroller) at address 0x10 handles system management.
@@ -115,6 +146,10 @@ struct SmbusState {
 
     // PIC for raising IRQ 11 after SMBus transactions.
     PicPair* pic = nullptr;
+    // A host controller with no devices behind it (the second one, 0xC200).
+    bool empty_bus = false;
+    // ADM1032 registers, indexed by the read address.
+    uint8_t adm_regs[256] = {};
 
     // SMC state (PIC16LC at address 0x10)
     uint8_t smc_fan_mode    = 0;
@@ -129,9 +164,43 @@ struct SmbusState {
     VideoEncoder video_encoder = VideoEncoder::Conexant;
     uint8_t encoder_regs[256] = {};
     uint8_t encoder_ptr = 0;
+    uint8_t adm_ptr = 0;           // ADM1032 address pointer (receive byte)
 
     SmbusState() {
         init_eeprom();
+        init_adm1032();
+    }
+
+    // Power-on values (data sheet): limits 85 C high / 0 C low, 8 conversions
+    // per second (code 8), THERM limits 85 C, hysteresis 10 C.
+    void init_adm1032() {
+        namespace a = adm1032;
+        memset(adm_regs, 0, sizeof adm_regs);
+        adm_regs[a::LOCAL_TEMP]   = a::BOARD_C;
+        adm_regs[a::REMOTE_TEMP]  = a::CPU_C;
+        adm_regs[a::CONVRATE_R]   = 0x08;
+        adm_regs[a::LOCAL_HIGH_R] = 85;
+        adm_regs[a::REMOTE_HIGH_R] = 85;
+        adm_regs[0x19] = 85;          // remote THERM limit
+        adm_regs[0x20] = 85;          // local THERM limit
+        adm_regs[0x21] = 10;          // THERM hysteresis
+        adm_regs[0x22] = 0x01;        // consecutive ALERT
+        adm_regs[a::MFR_ID] = 0x41;
+    }
+
+    // An ADM1032 write: the write addresses alias the read registers.
+    void adm1032_write(uint8_t cmd, uint8_t v) {
+        namespace a = adm1032;
+        switch (cmd) {
+        case a::CONFIG_W:      adm_regs[a::CONFIG_R] = v; break;
+        case a::CONVRATE_W:    adm_regs[a::CONVRATE_R] = v; break;
+        case a::LOCAL_HIGH_W:  adm_regs[a::LOCAL_HIGH_R] = v; break;
+        case a::LOCAL_LOW_W:   adm_regs[a::LOCAL_LOW_R] = v; break;
+        case a::REMOTE_HIGH_W: adm_regs[a::REMOTE_HIGH_R] = v; break;
+        case a::REMOTE_LOW_W:  adm_regs[a::REMOTE_LOW_R] = v; break;
+        case 0x19: case 0x20: case 0x21: case 0x22: adm_regs[cmd] = v; break;
+        default: break;        // one-shot and read-only registers
+        }
     }
 
     void init_eeprom() {
@@ -212,13 +281,28 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
         bool is_read = (s->regs[smbus::ADDRESS] & 1) != 0;
         uint8_t cmd = s->regs[smbus::COMMAND];
         uint8_t proto = val & smbus::PROTO_MASK;
-        const bool encoder = dev_addr == smbus::DEV_CONEXANT || dev_addr == smbus::DEV_FOCUS ||
-                             dev_addr == smbus::DEV_XCALIBUR;
-        const bool nack = encoder && dev_addr != video_encoder_address(s->video_encoder);
-        s->regs[smbus::STATUS] |= nack ? smbus::STAT_PRERR : smbus::STAT_DONE;
+        const bool encoder = dev_addr == video_encoder_address(s->video_encoder);
+        const bool present = !s->empty_bus &&
+            (encoder || dev_addr == smbus::DEV_SMC || dev_addr == smbus::DEV_EEPROM ||
+             dev_addr == smbus::DEV_TEMP_SENS);
+        s->regs[smbus::STATUS] |= present ? smbus::STAT_DONE : smbus::STAT_PRERR;
 
-        if (nack) {
-            // An encoder that is not on this board: no acknowledge.
+        if (!present) {
+            // No device answers at this address: no acknowledge.
+        } else if (dev_addr == smbus::DEV_TEMP_SENS) {
+            uint8_t& lo = s->regs[smbus::DATA];
+            if (proto == smbus::GE_SEND_RECV) {            // receive: the register last addressed
+                if (is_read) lo = s->adm_regs[s->adm_ptr];
+                else s->adm_ptr = cmd;
+            } else if (proto == smbus::GE_RW_BYTE || proto == smbus::GE_RW_WORD) {
+                s->adm_ptr = cmd;
+                if (is_read) {
+                    lo = s->adm_regs[cmd];
+                    s->regs[smbus::DATA + 1] = 0;
+                } else {
+                    s->adm1032_write(cmd, lo);
+                }
+            }
         } else if (encoder) {
             uint8_t* e = s->encoder_regs;
             uint8_t& lo = s->regs[smbus::DATA];
@@ -297,8 +381,8 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 }
             }
         }
-        // Raise SMBus IRQ so the nboxkrnl ISR/DPC can signal completion.
-        if (s->pic) s->pic->raise_irq(smbus::IRQ);
+        // The end-of-transaction interrupt, when enabled.
+        if (s->pic && (val & smbus::GE_HCYC_EN)) s->pic->raise_irq(smbus::IRQ);
         return;
     }
     default:

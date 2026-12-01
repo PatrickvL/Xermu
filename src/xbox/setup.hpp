@@ -97,10 +97,13 @@ struct XboxHardware {
     RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
     SmbusState  smbus;
+    SmbusState  smbus2;     // the second host controller (0xC200): no devices
     PicPair     pic;
     PitState    pit;
     CmosState   cmos;
     MiscIoState misc;
+    DmaState    dma;        // the legacy 8237 DMA controllers (never transfer)
+    uint8_t     port92 = 0; // System Control Port A
     UartState   uart;     // COM1: the LPC SuperIO serial port (debug output)
     AcpiState   acpi;
     uint8_t*    ram = nullptr;
@@ -613,11 +616,18 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x80, post_code_read, post_code_write, &hw->misc);
     exec.register_io(0xE9, debug_console_read, debug_console_write);
     exec.register_io_range(UartState::COM1, 8, uart_io_read, uart_io_write, &hw->uart);
-    exec.register_io(0xCF8, pci_io_read_cf8, pci_io_write_cf8, &hw->pci);
-    exec.register_io(0xCFC, pci_io_read_cfc, pci_io_write_cfc, &hw->pci);
+    exec.register_io_range(0xCF8, 4, pci_io_read_cf8, pci_io_write_cf8, &hw->pci);
+    exec.register_io_range(0xCFC, 4, pci_io_read_cfc, pci_io_write_cfc, &hw->pci);
+    exec.register_io_range(0x00, 16, dma1_read, dma1_write, &hw->dma);
+    exec.register_io_range(0xC0, 32, dma2_read, dma2_write, &hw->dma);
+    exec.register_io_range(0x81, 15, dma_page_read, dma_page_write, &hw->dma);
+    exec.register_io(0x92, port92_read, port92_write, &hw->port92);
+    exec.register_io_range(0x2E, 2, open_bus_read, open_bus_write);   // SuperIO (debug kits only)
 
     for (uint16_t p = 0xC000; p <= 0xC00F; p++)
         exec.register_io(p, smbus_io_read, smbus_io_write, &hw->smbus);
+    hw->smbus2.empty_bus = true;
+    exec.register_io_range(0xC200, 16, smbus_io_read, smbus_io_write, &hw->smbus2);
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
 
@@ -644,6 +654,10 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     if (const char* ff = std::getenv("XERMU_POLL_FF")) exec.poll_fast_forward = std::atoi(ff) != 0;
     exec.register_io_range(0x8020, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
     exec.register_io_range(0x80C0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi);
+    exec.register_io_range(0x8006, 2, acpi_other_read, acpi_other_write, &hw->acpi);
+    exec.register_io_range(0x800C, 0x14, acpi_other_read, acpi_other_write, &hw->acpi);
+    exec.register_io_range(0x8024, 0x9C, acpi_other_read, acpi_other_write, &hw->acpi);
+    exec.register_io_range(0x80DA, 0x26, acpi_other_read, acpi_other_write, &hw->acpi);
 
     // NV2A PFIFO: The GPU compute shader is the sole method dispatcher.
     // The NV2A thread is disabled — it would race with the compute shader
