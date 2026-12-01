@@ -24,11 +24,13 @@ constexpr uint8_t DEVBIT = 0x10, LBABIT = 0x40;
 constexpr uint8_t BM_START = 0x01, BM_WRITE = 0x08, BM_ACTIVE = 0x01, BM_INTR = 0x04;
 constexpr uint32_t PRDT_EOT = 0x80000000u, PRDT_AT = 0x80000;
 
-struct Port {   // one channel's task file, control and bus-master ports
+struct Port {   // a device: its channel's task file, control and bus-master ports, its DEV bit
     uint16_t base, ctl, bm;
+    uint8_t dev;
 };
-constexpr Port PRI = {0x1F0, 0x3F6, 0xFF60};
-constexpr Port SEC = {0x170, 0x376, 0xFF68};
+constexpr Port PRI = {0x1F0, 0x3F6, 0xFF60, 0};        // hard disk: primary master
+constexpr Port DVD = {0x1F0, 0x3F6, 0xFF60, DEVBIT};   // DVD drive: primary slave
+constexpr Port SEC = {0x170, 0x376, 0xFF68, 0};        // secondary channel: no devices
 
 struct Rig {
     IdeState ide;
@@ -39,9 +41,9 @@ struct Rig {
 
     Rig() {
         for (size_t i = 0; i < disc.size(); ++i) disc[i] = uint8_t(i / 2048 * 31 + i * 7);
-        ide.primary.image_data = disk.data();
-        ide.primary.image_size = disk.size();
-        ide.secondary.attach_disc(disc.data(), disc.size());
+        ide.hdd.image_data = disk.data();
+        ide.hdd.image_size = disk.size();
+        ide.dvd.attach_disc(disc.data(), disc.size());
         ide.set_ram(ram.data(), uint32_t(ram.size()));
         ide.set_irq([](void* u, int n, bool level) {
             auto* r = static_cast<Rig*>(u);
@@ -65,7 +67,7 @@ struct Rig {
     uint8_t dma(const Port& p, uint8_t cmd, uint32_t sector, unsigned nb, bool abort_after_start = false,
                 const uint16_t* packet = nullptr) {
         const bool from_dev = cmd == 0xC8 || cmd == 0xA0;
-        out8(p, 6, LBABIT);
+        out8(p, 6, uint8_t(LBABIT | p.dev));
         bm_out8(p, 0, 0);
         bm_out8(p, 2, BM_INTR);
         bm_out32(p, 4, PRDT_AT);
@@ -184,7 +186,7 @@ void diagnostic() {
     CHECK(r.in8(PRI, 6) & DEVBIT);
     r.out8(PRI, 7, 0x90);
     CHECK((r.in8(PRI, 6) & DEVBIT) == 0);
-    CHECK(r.in8(PRI, 1) == 0x01);                 // device 0 passed, no device 1
+    CHECK(r.in8(PRI, 1) == 0x01);                 // device 0 passed, device 1 passed
     CHECK(r.irq[0]);
     const uint8_t s = r.in8(PRI, 7);
     CHECK((s & DRDY) && !(s & (BSY | DRQ | ERR)));
@@ -196,14 +198,14 @@ void flush() {
     r.out8(PRI, 7, 0xE7);
     const uint8_t s = r.in8(PRI, 7);
     CHECK((s & DRDY) && !(s & (BSY | DRQ | ERR)));
-    // No device 1 on the channel: the command goes nowhere, no hang.
-    r.out8(PRI, 6, DEVBIT);
-    r.out8(PRI, 7, 0xE7);
-    CHECK(!(r.in8(PRI, 7) & (BSY | DRQ)));
-    // The DVD drive (a PACKET device) aborts it.
+    // No device on the secondary channel: the command goes nowhere, no hang.
     r.out8(SEC, 6, 0);
     r.out8(SEC, 7, 0xE7);
-    const uint8_t d = r.in8(SEC, 7);
+    CHECK(!(r.in8(SEC, 7) & (BSY | DRQ)));
+    // The DVD drive (a PACKET device) aborts it.
+    r.out8(DVD, 6, DVD.dev);
+    r.out8(DVD, 7, 0xE7);
+    const uint8_t d = r.in8(DVD, 7);
     CHECK(!(d & (BSY | DRQ)));
 }
 
@@ -218,36 +220,36 @@ void read10_packet(uint16_t (&pkt)[6], uint32_t lba, uint16_t nblocks) {
 void cdrom_pio(unsigned nblocks) {
     Rig r;
     const uint16_t limit = 5120;
-    r.out8(SEC, 6, 0);
-    r.out8(SEC, 4, limit & 0xFF);
-    r.out8(SEC, 5, limit >> 8);
-    r.out8(SEC, 7, 0xA0);
-    uint8_t s = r.in8(SEC, 7);
+    r.out8(DVD, 6, DVD.dev);
+    r.out8(DVD, 4, limit & 0xFF);
+    r.out8(DVD, 5, limit >> 8);
+    r.out8(DVD, 7, 0xA0);
+    uint8_t s = r.in8(DVD, 7);
     CHECK((s & (DRQ | DRDY)) == (DRQ | DRDY) && !(s & (ERR | DF | BSY)));
     uint16_t pkt[6];
     read10_packet(pkt, 0, uint16_t(nblocks));
-    for (uint16_t w : pkt) r.out16(SEC, w);
+    for (uint16_t w : pkt) r.out16(DVD, w);
     const size_t rxsize = size_t(2048) * nblocks;
     std::vector<uint8_t> rx(rxsize);
     size_t got = 0;
     int blocks = 0;
     while (got < rxsize && blocks < 1000) {
-        CHECK(r.irq[1]);
-        s = r.in8(SEC, 7);
+        CHECK(r.irq[0]);
+        s = r.in8(DVD, 7);
         CHECK((s & (DRQ | DRDY)) == (DRQ | DRDY) && !(s & (ERR | DF | BSY)));
-        const uint16_t bc = uint16_t(r.in8(SEC, 4) | r.in8(SEC, 5) << 8);
+        const uint16_t bc = uint16_t(r.in8(DVD, 4) | r.in8(DVD, 5) << 8);
         const size_t want = rxsize - got < limit ? rxsize - got : limit;
         CHECK(bc == want);
         for (size_t j = 0; j < want / 2; ++j) {
-            const uint16_t v = r.in16(SEC);
+            const uint16_t v = r.in16(DVD);
             rx[got + 2 * j] = uint8_t(v);
             rx[got + 2 * j + 1] = uint8_t(v >> 8);
         }
         got += want;
         ++blocks;
     }
-    CHECK(r.irq[1]);                              // completion
-    s = r.in8(SEC, 7);
+    CHECK(r.irq[0]);                              // completion
+    s = r.in8(DVD, 7);
     CHECK((s & DRDY) && !(s & (DRQ | ERR | DF | BSY)));
     CHECK(memcmp(rx.data(), r.disc.data(), rxsize) == 0);
 }
@@ -257,7 +259,7 @@ void cdrom_dma() {
     r.prd(0, 0x2000, 2048 | PRDT_EOT);
     uint16_t pkt[6];
     read10_packet(pkt, 0, 1);
-    CHECK(r.dma(SEC, 0xA0, 0, 1, false, pkt) == BM_INTR);
+    CHECK(r.dma(DVD, 0xA0, 0, 1, false, pkt) == BM_INTR);
     CHECK(memcmp(&r.ram[0x2000], r.disc.data(), 2048) == 0);
 }
 

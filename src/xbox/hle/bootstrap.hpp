@@ -854,12 +854,12 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 // boot_lle — load BIOS (+ optional MCPX) and enter via reset vector.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
-// Put cfg.dvd_path in the DVD drive (secondary IDE channel).  False if it
+// Put cfg.dvd_path in the DVD drive (primary IDE slave).  False if it
 // cannot be opened.
 template <typename Say>
 inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     if (cfg.dvd_path.empty()) return true;
-    IdeChannel& dvd = sys.hw->ide.secondary;
+    IdeDevice& dvd = sys.hw->ide.dvd;
     char msg[512];
     if (!dvd.open_disc(cfg.dvd_path.c_str())) {
         snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s", cfg.dvd_path.c_str());

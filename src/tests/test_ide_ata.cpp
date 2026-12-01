@@ -29,8 +29,8 @@ struct Rig {
 
     Rig() {
         for (size_t i = 0; i < disk.size(); ++i) disk[i] = (uint8_t)(i / 512 * 7 + i);
-        ide.primary.image_data = disk.data();
-        ide.primary.image_size = disk.size();
+        ide.hdd.image_data = disk.data();
+        ide.hdd.image_size = disk.size();
         ide.set_ram(ram.data(), (uint32_t)ram.size());
         ide.set_irq([](void* u, int irq_num, bool level) {
             auto* r = static_cast<Rig*>(u);
@@ -100,8 +100,8 @@ void test_read_256() {
     Rig r;
     r.disk.assign(300 * 512, 0);
     for (size_t i = 0; i < r.disk.size(); i += 512) r.disk[i] = (uint8_t)(i / 512);
-    r.ide.primary.image_data = r.disk.data();
-    r.ide.primary.image_size = r.disk.size();
+    r.ide.hdd.image_data = r.disk.data();
+    r.ide.hdd.image_size = r.disk.size();
     r.task(10, 0);
     r.out8(CMD, ata_cmd::READ_SECTORS);
     int sectors = 0;
@@ -215,7 +215,7 @@ void test_multiple() {
 void test_idnf() {
     printf("IDNF past the capacity\n");
     Rig r;
-    r.ide.primary.capacity = 64;
+    r.ide.hdd.capacity = 64;
     r.task(64, 1);
     r.out8(CMD, ata_cmd::READ_SECTORS);
     CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_ERR);
@@ -259,10 +259,11 @@ void test_control() {
     CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
     CHECK(r.in16(DATA) == 0);
 
-    // Device 1: no device; status reads 0 and commands are ignored.
+    // Device 1 is the DVD drive: a command there leaves the disk alone.
     r.out8(DEV, 0xF0);
-    CHECK(r.in8(STATUS) == 0 && r.in8(CTL) == 0);
-    r.out8(CMD, ata_cmd::IDENTIFY_DEVICE);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    r.out8(CMD, ata_cmd::IDENTIFY_DEVICE);              // aborted by the drive
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_ERR);
     r.out8(DEV, 0xE0);
     CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
 }
@@ -338,7 +339,7 @@ void test_misc() {
     memcpy(w, id, 512);
     CHECK(w[0] == 0x0040);
     CHECK((w[49] & 0x0300) == 0x0300);                  // LBA, DMA
-    CHECK((w[60] | (uint32_t)w[61] << 16) == IdeChannel::DEFAULT_CAPACITY);
+    CHECK((w[60] | (uint32_t)w[61] << 16) == IdeDevice::DEFAULT_CAPACITY);
     CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
 
     r.task(3, 4);
@@ -360,12 +361,14 @@ void test_misc() {
     memcpy(w, id, 512);
     CHECK(w[88] == 0x043F);
 
-    // The DVD drive aborts IDENTIFY DEVICE and shows the PACKET signature.
-    CHECK((uint8_t)ide_io_read(0x177, 1, &r.ide) == ata_status::DRDY_DSC);
-    ide_io_write(0x177, ata_cmd::IDENTIFY_DEVICE, 1, &r.ide);
-    CHECK((uint8_t)ide_io_read(0x177, 1, &r.ide) == ata_status::DRDY_DSC_ERR);
-    CHECK((uint8_t)ide_io_read(0x174, 1, &r.ide) == atapi::SIGNATURE_MID);
-    CHECK((uint8_t)ide_io_read(0x175, 1, &r.ide) == atapi::SIGNATURE_HIGH);
+    // The DVD drive (primary slave) aborts IDENTIFY DEVICE and shows the
+    // PACKET signature.
+    r.out8(DEV, 0xB0);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    r.out8(CMD, ata_cmd::IDENTIFY_DEVICE);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_ERR);
+    CHECK(r.in8(LBA1) == atapi::SIGNATURE_MID);
+    CHECK(r.in8(LBA2) == atapi::SIGNATURE_HIGH);
 }
 
 } // namespace

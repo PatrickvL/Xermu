@@ -473,7 +473,7 @@ Items 8-10 are in for the hard disk and the DVD drive:
   overwrite/supersede, delete (disposition, FILE_DELETE_ON_CLOSE, on the
   last handle) and rename/move.
 - **CD-ROM** (`io/atapi.cpp`, own; `io/cdrom.cpp`, ported from nboxkrnl):
-  `\Device\CdRom0` and `\??\CdRom0:` on the secondary channel.  ATAPI
+  `\Device\CdRom0` and `\??\CdRom0:` on the primary channel (slave, beside the disk).  ATAPI
   PACKET commands, PIO with byte-count-limited DRQ blocks (sector reads by
   bus-master DMA, as for the disk), polled, REQUEST
   SENSE on a CHECK CONDITION mapped to NTSTATUS (no disc, not ready, LBA

@@ -395,11 +395,11 @@ int main(int argc, char** argv) {
 
         // Attach a FATX disk for the file-system self-test.
         fatx_disk = make_fatx_disk();
-        sys.hw->ide.primary.image_data = fatx_disk.data();
-        sys.hw->ide.primary.image_size = fatx_disk.size();
+        sys.hw->ide.hdd.image_data = fatx_disk.data();
+        sys.hw->ide.hdd.image_size = fatx_disk.size();
         // And an XDVDFS disc in the DVD drive for the CD-ROM self-test.
         dvd_disc = make_xdvdfs_disc();
-        sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
+        sys.hw->ide.dvd.attach_disc(dvd_disc.data(), dvd_disc.size());
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
@@ -408,8 +408,8 @@ int main(int argc, char** argv) {
             printf("[test] FAIL: the hard disk files could not be placed\n");
             return 1;
         }
-        sys.hw->ide.primary.image_data = title_disk.data();
-        sys.hw->ide.primary.image_size = title_disk.size();
+        sys.hw->ide.hdd.image_data = title_disk.data();
+        sys.hw->ide.hdd.image_size = title_disk.size();
     }
 
     // Run until the kernel stops (HLT with interrupts off) or the budget ends.

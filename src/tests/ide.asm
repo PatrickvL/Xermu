@@ -2,11 +2,11 @@
 ; ide.asm — IDE (ATA) controller tests (--xbox mode).
 ;
 ; Tests the dual-channel ATA controller:
-;   Primary (0x1F0–0x1F7, 0x3F6): HDD on master
-;   Secondary (0x170–0x177, 0x376): DVD on master
+;   Primary (0x1F0–0x1F7, 0x3F6): HDD on master, DVD on slave
+;   Secondary (0x170–0x177, 0x376): no devices
 ;
 ;   1. Primary status = 0x50 (DRDY|DSC) on init
-;   2. Secondary status = 0x50 on init
+;   2. Secondary status = 0 (no devices); DVD (slave) status = 0x50
 ;   3. Primary error = 0x01 on init (no error)
 ;   4. Primary sector count write/read
 ;   5. Primary LBA low write/read
@@ -16,12 +16,12 @@
 ;   9. IDENTIFY DEVICE sets DRQ (status = 0x58)
 ;  10. IDENTIFY data port returns identify[0] (word 0 = 0x0040)
 ;  11. IDENTIFY drains 256 words, status clears DRQ
-;  12. Secondary IDENTIFY PACKET DEVICE sets DRQ
+;  12. DVD IDENTIFY PACKET DEVICE sets DRQ
 ;  13. SET FEATURES succeeds (status = 0x50)
 ;  14. Unknown command → error (status bit 0 set)
 ;  15. Alternate status (0x3F6) matches status (0x1F7)
 ;  16. Software reset via control register
-;  17. Secondary ATAPI signature (LBA_MID=0x14, LBA_HI=0xEB)
+;  17. DVD ATAPI signature (LBA_MID=0x14, LBA_HI=0xEB)
 ;  18. ATAPI PACKET command → DRQ for packet data
 ;  19. INQUIRY packet → CD-ROM device type (0x05)
 ; ===========================================================================
@@ -44,14 +44,24 @@ PRI_COMMAND   equ 0x1F7
 PRI_CONTROL   equ 0x3F6
 PRI_ALT_STAT  equ 0x3F6
 
-; Secondary channel (DVD)
-SEC_DATA      equ 0x170
-SEC_SECT_CNT  equ 0x172
-SEC_LBA_MI    equ 0x174
-SEC_LBA_HI    equ 0x175
+; Secondary channel (no devices)
 SEC_STATUS    equ 0x177
-SEC_COMMAND   equ 0x177
-SEC_ALT_STAT  equ 0x376
+
+; DVD drive: the primary slave
+SEC_DATA      equ 0x1F0
+SEC_LBA_MI    equ 0x1F4
+SEC_LBA_HI    equ 0x1F5
+SEC_COMMAND   equ 0x1F7
+SEC_DEVICE    equ 0x1F6
+SEL_DVD       equ 0xB0
+SEL_HDD       equ 0xA0
+DVD_STATUS    equ 0x1F7
+
+%macro SELECT 1
+    mov dx, SEC_DEVICE
+    mov al, %1
+    out dx, al
+%endmacro
 
 ; === 1. Primary status = 0x50 (DRDY|DSC) on init ===
     mov dx, PRI_STATUS
@@ -59,11 +69,17 @@ SEC_ALT_STAT  equ 0x376
     movzx eax, al
     ASSERT_EQ eax, 0x50
 
-; === 2. Secondary status = 0x50 on init ===
+; === 2. Secondary status = 0 (no devices); DVD status = 0x50 ===
     mov dx, SEC_STATUS
     in  al, dx
     movzx eax, al
+    ASSERT_EQ eax, 0x00
+    SELECT SEL_DVD
+    mov dx, DVD_STATUS
+    in  al, dx
+    movzx eax, al
     ASSERT_EQ eax, 0x50
+    SELECT SEL_HDD
 
 ; === 3. Primary error = 0x01 on init ===
     mov dx, PRI_ERROR
@@ -138,14 +154,16 @@ SEC_ALT_STAT  equ 0x376
     movzx eax, al
     ASSERT_EQ eax, 0x50     ; DRDY | DSC (no DRQ — transfer complete)
 
-; === 12. Secondary IDENTIFY PACKET DEVICE (0xA1) sets DRQ ===
+; === 12. DVD IDENTIFY PACKET DEVICE (0xA1) sets DRQ ===
+    SELECT SEL_DVD
     mov dx, SEC_COMMAND
     mov al, 0xA1
     out dx, al
-    mov dx, SEC_STATUS
+    mov dx, DVD_STATUS
     in  al, dx
     movzx eax, al
     ASSERT_EQ eax, 0x58     ; DRDY | DSC | DRQ
+    SELECT SEL_HDD
 
 ; === 13. SET FEATURES (0xEF) succeeds ===
     mov dx, PRI_COMMAND
@@ -183,7 +201,8 @@ SEC_ALT_STAT  equ 0x376
     movzx eax, al
     ASSERT_EQ eax, 0x50     ; back to DRDY|DSC after reset
 
-; === 17. Secondary ATAPI signature (LBA_MID=0x14, LBA_HI=0xEB) ===
+; === 17. DVD ATAPI signature (LBA_MID=0x14, LBA_HI=0xEB) ===
+    SELECT SEL_DVD          ; the reset selected the hard disk
     mov dx, SEC_LBA_MI
     in  al, dx
     movzx eax, al
@@ -205,7 +224,7 @@ SEC_ALT_STAT  equ 0x376
     mov dx, SEC_COMMAND
     mov al, 0xA0            ; PACKET command
     out dx, al
-    mov dx, SEC_STATUS
+    mov dx, DVD_STATUS
     in  al, dx
     movzx eax, al
     ASSERT_EQ eax, 0x58     ; DRQ — ready for 12-byte packet
@@ -227,7 +246,7 @@ SEC_ALT_STAT  equ 0x376
     out dx, ax
 
     ; After sending full packet, drive should have data ready
-    mov dx, SEC_STATUS
+    mov dx, DVD_STATUS
     in  al, dx
     movzx eax, al
     ASSERT_EQ eax, 0x58     ; DRQ — data ready

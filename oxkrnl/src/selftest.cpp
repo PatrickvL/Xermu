@@ -1670,7 +1670,7 @@ __attribute__((noinline)) void test_fatx_rename() {
 }
 
 // ---- CD-ROM (ATAPI) -----------------------------------------------------------------
-// The harness puts a 48-sector XDVDFS disc in the DVD drive (secondary master).
+// The harness puts a 48-sector XDVDFS disc in the DVD drive (primary slave).
 
 }  // namespace
 

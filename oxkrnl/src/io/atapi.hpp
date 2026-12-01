@@ -2,8 +2,8 @@
 //
 // oxkrnl - the open Xbox kernel.
 //
-// ATAPI packet commands for the Xbox DVD drive (secondary IDE channel,
-// master): 12-byte SCSI command packets, PIO data phases limited by the byte
+// ATAPI packet commands for the Xbox DVD drive (primary IDE channel,
+// slave): 12-byte SCSI command packets, PIO data phases limited by the byte
 // count the host offers, polled.  The register protocol follows the ATA/ATAPI
 // PACKET command as xemu's hw/ide models it and Cromwell drives it.
 #pragma once

@@ -509,8 +509,8 @@ int capture_main(int argc, char** argv) {
     xbox::XkernelDisk title_disk;
     if (xkernel && !lle) {   // a formatted hard disk for the title's drives (E:, caches)
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
-        sys.hw->ide.primary.image_data = title_disk.data();
-        sys.hw->ide.primary.image_size = title_disk.size();
+        sys.hw->ide.hdd.image_data = title_disk.data();
+        sys.hw->ide.hdd.image_size = title_disk.size();
     }
     auto& nv = sys.hw->nv2a;
     nv.gpu_pusher = true;   // the GPU pusher is the only consumer from here on

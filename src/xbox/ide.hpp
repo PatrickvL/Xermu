@@ -1,15 +1,21 @@
 #pragma once
 // ---------------------------------------------------------------------------
 // ide.hpp — the MCPX IDE controller: two ATA channels, the hard disk as the
-// primary master and the DVD drive (ATAPI) as the secondary master, with PIO
-// and bus-master DMA data transfer.
+// primary master (device 0) and the DVD drive (ATAPI) as the primary slave
+// (device 1), as on the console's single IDE cable (xemu attaches them the
+// same way); the secondary channel has no devices.  PIO and bus-master DMA
+// data transfer.
 //
-// Per channel: the task-file registers (0x1F0-0x1F7 / 0x170-0x177), the
-// device control / alternate status port (0x3F6 / 0x376) and the bus-master
-// registers (BAR4, 0xFF60: primary +0, secondary +8).  Only device 0 exists
-// on each channel: with device 1 selected, status reads 0 and commands are
-// ignored.  Commands complete synchronously; BSY is only seen during a
-// software reset.
+// Per channel (IdeBus): the task-file registers (0x1F0-0x1F7 / 0x170-0x177),
+// the device control / alternate status port (0x3F6 / 0x376) and the
+// bus-master registers (BAR4, 0xFF60: primary +0, secondary +8).  As on the
+// ATA cable, writes to the task-file registers and the device control
+// register reach both devices; the DEV bit of the device register selects
+// the one whose registers read back and that executes commands.  EXECUTE
+// DEVICE DIAGNOSTIC and a software reset run on both devices.  With an
+// absent device selected, device 0 answers (status 0); a channel without
+// devices reads 0 (as QEMU).  Commands complete synchronously; BSY is only
+// seen during a software reset.
 //
 // ATA commands (hard disk, LBA28 addressing):
 //   READ/WRITE SECTORS (0x20/0x21, 0x30/0x31): PIO, one sector per DRQ block
@@ -24,11 +30,11 @@
 // down and the LBA registers hold the sector in the buffer, so at the end
 // the count is 0 and the LBA is the last sector transferred.
 //
-// INTRQ (IRQ 14 / 15 through irq_fn) is asserted while an interrupt is
-// pending, nIEN is clear and device 0 is selected; reading the status
-// register (not the alternate status) clears it.
+// INTRQ (IRQ 14 / 15 through irq_fn) follows the selected device: asserted
+// while that device has an interrupt pending and its nIEN is clear; reading
+// the status register (not the alternate status) clears it.
 //
-// Disk backing: set IdeChannel::image_data / image_size to a raw sector
+// Disk backing: set IdeDevice::image_data / image_size to a raw sector
 // image (512 bytes per sector).  No image, or a sector past its end, reads
 // as zeros; writes past it are discarded.  IDENTIFY reports `capacity`
 // sectors, the limit for IDNF.
@@ -54,7 +60,7 @@ namespace xbox {
 
 // ===================== ATA Task-File Register Offsets ======================
 // Port-relative offsets (0-8).  Port 1 reads ERROR and writes FEATURES
-// (IdeChannel::features); port 7 reads STATUS and writes COMMAND.
+// (IdeDevice::features); port 7 reads STATUS and writes COMMAND.
 
 namespace ide_tf {
 static constexpr uint32_t DATA       = 0;   // 16-bit PIO data port
@@ -209,9 +215,42 @@ static constexpr uint8_t  STAT_DMA1_CAP = 0x40; // drive 1 DMA capable
 static constexpr uint32_t PRD_EOT    = 0x80000000u;
 } // namespace ide_bm
 
-// =========================== IDE Channel ===================================
+// =========================== IDE Bus =======================================
+// What the two devices of a channel share: the selected device (the DEV bit
+// every device latches from the device register), INTRQ, and the bus master.
 
-struct IdeChannel {
+struct IdeDevice;
+
+struct IdeBus {
+    IdeDevice* dev[2] = {nullptr, nullptr};
+    uint8_t  sel = 0;              // selected device (device register DEV bit)
+
+    // Guest RAM, for bus-master DMA.
+    uint8_t* ram      = nullptr;
+    uint32_t ram_size = 0;
+
+    // INTRQ: irq_fn(irq_user, irq_num, level) on every change of the line.
+    void   (*irq_fn)(void* user, int irq, bool level) = nullptr;
+    void*    irq_user = nullptr;
+    int      irq_num  = 0;
+    bool     irq_level = false;
+
+    // Bus Master DMA state
+    uint8_t  bm_cmd     = 0;     // command register
+    uint8_t  bm_status  = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
+    uint32_t bm_prdt    = 0;     // PRDT base address
+
+    IdeBus() = default;
+    IdeBus(const IdeBus&) = delete;
+    IdeBus& operator=(const IdeBus&) = delete;
+
+    inline bool any_present() const;
+    inline void update_irq();      // INTRQ from the selected device
+};
+
+// =========================== IDE Device ====================================
+
+struct IdeDevice {
     // Task-file register array (indexed by port offset 0-8).
     static constexpr uint32_t REG_COUNT = 9;
     static constexpr uint32_t SECTOR_SIZE = 512;
@@ -232,6 +271,8 @@ struct IdeChannel {
         0x00,   // CONTROL
     };
     uint8_t  features   = 0;      // features register (write side of port 1)
+    IdeBus*  bus        = nullptr;
+    uint8_t  index      = 0;      // 0: master, 1: slave
     bool     present    = false;
     bool     is_atapi   = false;
     alignas(2) uint8_t identify[512] = {};  // accessed as 16-bit ATA words
@@ -250,16 +291,7 @@ struct IdeChannel {
     uint64_t   image_offset = 0;
     bool       xbox_disc    = false;
 
-    // Guest RAM, for bus-master DMA.
-    uint8_t* ram      = nullptr;
-    uint32_t ram_size = 0;
-
-    // INTRQ: irq_fn(irq_user, irq_num, level) on every change of the line.
-    void   (*irq_fn)(void* user, int irq, bool level) = nullptr;
-    void*    irq_user = nullptr;
-    int      irq_num  = 0;
-    bool     irq_pending = false;
-    bool     irq_level   = false;
+    bool     irq_pending = false;  // this device's interrupt (drives INTRQ when selected)
 
     // ---- Command / data transfer state ----
     enum class Xfer : uint8_t {
@@ -292,13 +324,8 @@ struct IdeChannel {
     uint32_t disc_sectors_left = 0;
     uint8_t  sense_key = 0, sense_asc = 0, sense_ascq = 0;   // REQUEST SENSE
 
-    // Bus Master DMA state
-    uint8_t  bm_cmd     = 0;     // command register
-    uint8_t  bm_status  = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
-    uint32_t bm_prdt    = 0;     // PRDT base address
-
     // ---- Helpers ----
-    bool slave_selected() const { return (regs[ide_tf::DEVICE] & ata_dev::DEV) != 0; }
+    bool selected() const { return bus->sel == index; }
 
     uint32_t lba28() const {
         return (uint32_t)regs[ide_tf::LBA_LOW] |
@@ -323,25 +350,20 @@ struct IdeChannel {
         regs[ide_tf::LBA_LOW]    = 0x01;
         regs[ide_tf::LBA_MID]    = is_atapi ? atapi::SIGNATURE_MID : 0x00;
         regs[ide_tf::LBA_HIGH]   = is_atapi ? atapi::SIGNATURE_HIGH : 0x00;
-        regs[ide_tf::DEVICE]     = 0x00;
+        regs[ide_tf::DEVICE]    &= ata_dev::DEV;    // the selection stays
     }
 
     // ---- Interrupts ----
-    void update_irq() {
-        const bool level = irq_pending && !(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN) && !slave_selected();
-        if (level == irq_level) return;
-        irq_level = level;
-        if (irq_fn) irq_fn(irq_user, irq_num, level);
-    }
+    bool drives_irq() const { return present && irq_pending && !(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN); }
     void raise_irq() {
         irq_pending = true;
-        if (!(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN) && !slave_selected())
-            bm_status |= ide_bm::STAT_IRQ;
-        update_irq();
+        if (selected() && !(regs[ide_tf::ALT_CTL] & ata_ctl::NIEN))
+            bus->bm_status |= ide_bm::STAT_IRQ;
+        bus->update_irq();
     }
     void clear_irq() {
         irq_pending = false;
-        update_irq();
+        bus->update_irq();
     }
 
     // ---- Command completion ----
@@ -648,13 +670,16 @@ struct IdeChannel {
 
     // ---- Bus-master DMA ----
     void try_dma() {
-        if (dma && xfer != Xfer::None && (bm_cmd & ide_bm::CMD_START)) run_dma();
+        if (dma && xfer != Xfer::None && (bus->bm_cmd & ide_bm::CMD_START)) run_dma();
     }
 
     void run_dma() {
         const bool in = xfer_in();
+        uint8_t* const ram = bus->ram;
+        const uint32_t ram_size = bus->ram_size;
+        uint8_t& bm_status = bus->bm_status;
         bm_status |= ide_bm::STAT_ACTIVE;
-        uint32_t prd = bm_prdt;
+        uint32_t prd = bus->bm_prdt;
         bool eot = false, fault = false;
         uint32_t cnt = 0;                  // bytes left in the current region
         while (!eot && xfer != Xfer::None && total_left) {
@@ -956,11 +981,9 @@ struct IdeChannel {
     }
 
     // ---- Command register ----
+    // A command for this (selected) device; EXECUTE DEVICE DIAGNOSTIC is
+    // IdeBus-wide (ide_diagnostic).
     void command(uint8_t cmd) {
-        // EXECUTE DEVICE DIAGNOSTIC goes to both devices whichever is
-        // selected; device 0 answers for the channel (and selects itself).
-        if (cmd == ata_cmd::EXEC_DIAGNOSTIC) regs[ide_tf::DEVICE] &= uint8_t(~ata_dev::DEV);
-        if (slave_selected()) return;      // no device 1
         clear_irq();
         if (is_atapi) { atapi_command(cmd); return; }
         using namespace ata_cmd;
@@ -1024,13 +1047,6 @@ struct IdeChannel {
             regs[ide_tf::SECT_COUNT] = 0xFF;   // active or idle
             complete_nodata();
             break;
-        case EXEC_DIAGNOSTIC:
-            end_transfer();
-            set_signature();
-            regs[ide_tf::ERR_FEAT] = 0x01;     // device 0 passed, no device 1
-            set_status(ata_status::DRDY_DSC);
-            raise_irq();
-            break;
         case RECALIBRATE: case INIT_DEV_PARAMS: case FLUSH_CACHE:
         case STANDBY_IMMEDIATE: case IDLE_IMMEDIATE: case STANDBY_CMD: case IDLE_CMD: case SLEEP_CMD:
             complete_nodata();
@@ -1056,13 +1072,6 @@ struct IdeChannel {
             regs[ide_tf::ERR_FEAT] = 0x01;
             set_status(ata_status::DRDY_DSC);  // no INTRQ
             break;
-        case EXEC_DIAGNOSTIC:
-            end_transfer();
-            set_signature();
-            regs[ide_tf::ERR_FEAT] = 0x01;
-            set_status(ata_status::DRDY_DSC);
-            raise_irq();
-            break;
         case SET_FEATURES: case CHECK_POWER_MODE: case IDLE_IMMEDIATE: case STANDBY_IMMEDIATE: case SLEEP_CMD:
             if (cmd == CHECK_POWER_MODE) regs[ide_tf::SECT_COUNT] = 0xFF;
             complete_nodata();
@@ -1076,7 +1085,18 @@ struct IdeChannel {
         }
     }
 
-    // ---- Device control ----
+    // EXECUTE DEVICE DIAGNOSTIC / the end of a reset: the signature, the
+    // diagnostic code (01h: passed; device 0 also reports device 1, which
+    // passes when present) and device 0 selected.
+    void diagnostic_done() {
+        end_transfer();
+        set_signature();
+        regs[ide_tf::DEVICE] &= uint8_t(~ata_dev::DEV);
+        regs[ide_tf::ERR_FEAT] = 0x01;
+        set_status(ata_status::DRDY_DSC);
+    }
+
+    // ---- Device control (both devices latch it) ----
     void control(uint8_t v) {
         const uint8_t old = regs[ide_tf::ALT_CTL];
         regs[ide_tf::ALT_CTL] = v;
@@ -1086,11 +1106,81 @@ struct IdeChannel {
             set_status(ata_status::BSY);
             irq_pending = false;
         } else if (!(v & ata_ctl::SRST) && (old & ata_ctl::SRST)) {
-            set_signature();
-            regs[ide_tf::ERR_FEAT] = 0x01;     // diagnostic passed
-            set_status(ata_status::DRDY_DSC);
+            diagnostic_done();
         }
-        update_irq();
+    }
+};
+
+inline bool IdeBus::any_present() const {
+    return (dev[0] && dev[0]->present) || (dev[1] && dev[1]->present);
+}
+
+inline void IdeBus::update_irq() {
+    const IdeDevice* d = dev[sel];
+    const bool level = d && d->drives_irq();
+    if (level == irq_level) return;
+    irq_level = level;
+    if (irq_fn) irq_fn(irq_user, irq_num, level);
+}
+
+// A channel: the bus and its master and slave positions.
+struct IdeChannel {
+    IdeBus    bus;
+    IdeDevice dev[2];
+
+    IdeChannel() {
+        for (uint8_t i = 0; i < 2; i++) {
+            dev[i].bus = &bus;
+            dev[i].index = i;
+            bus.dev[i] = &dev[i];
+        }
+    }
+    IdeChannel(const IdeChannel&) = delete;
+    IdeChannel& operator=(const IdeChannel&) = delete;
+
+    // The device that answers register reads: the selected one, or device 0
+    // for an absent device 1.  Null: no device on the channel.
+    IdeDevice* responder() {
+        if (dev[bus.sel].present) return &dev[bus.sel];
+        return dev[0].present ? &dev[0] : nullptr;
+    }
+
+    // Device register write: every device latches it; DEV selects.
+    void select(uint8_t v) {
+        for (auto& d : dev) d.regs[ide_tf::DEVICE] = v;
+        bus.sel = (v & ata_dev::DEV) ? 1 : 0;
+        bus.update_irq();                  // INTRQ follows the selected device
+    }
+
+    // EXECUTE DEVICE DIAGNOSTIC: both devices run it, device 0 ends
+    // selected and asserts INTRQ.
+    void diagnostic() {
+        for (auto& d : dev) {
+            d.irq_pending = false;
+            if (d.present) d.diagnostic_done();
+        }
+        bus.sel = 0;
+        if (dev[0].present) dev[0].raise_irq();
+        else bus.update_irq();
+    }
+
+    void command(uint8_t cmd) {
+        if (cmd == ata_cmd::EXEC_DIAGNOSTIC) { diagnostic(); return; }
+        IdeDevice& d = dev[bus.sel];
+        if (d.present) d.command(cmd);     // absent device: ignored
+    }
+
+    void control(uint8_t v) {
+        const bool release = !(v & ata_ctl::SRST) && (dev[0].regs[ide_tf::ALT_CTL] & ata_ctl::SRST);
+        for (auto& d : dev) d.control(v);
+        if (release) bus.sel = 0;
+        bus.update_irq();
+    }
+
+    // Bus master started: the device with a DMA command waiting.
+    void try_dma() {
+        dev[bus.sel].try_dma();
+        dev[bus.sel ^ 1].try_dma();
     }
 };
 
@@ -1099,6 +1189,8 @@ struct IdeChannel {
 struct IdeState {
     IdeChannel primary;
     IdeChannel secondary;
+    IdeDevice& hdd = primary.dev[0];   // primary master
+    IdeDevice& dvd = primary.dev[1];   // primary slave
 
     static constexpr int PRIMARY_IRQ   = 14;
     static constexpr int SECONDARY_IRQ = 15;
@@ -1106,35 +1198,32 @@ struct IdeState {
     IdeState(const IdeState&) = delete;
     IdeState& operator=(const IdeState&) = delete;
     ~IdeState() {
-        primary.close_disc();
-        secondary.close_disc();
+        dvd.close_disc();
     }
 
     IdeState() {
-        primary.present   = true;
-        primary.irq_num   = PRIMARY_IRQ;
-        init_hdd_identify(primary);
-        secondary.present  = true;
-        secondary.is_atapi = true;
-        secondary.irq_num  = SECONDARY_IRQ;
-        init_dvd_identify(secondary);
-        // Set ATAPI signature on secondary channel
-        secondary.regs[ide_tf::LBA_MID]    = atapi::SIGNATURE_MID;
-        secondary.regs[ide_tf::LBA_HIGH]   = atapi::SIGNATURE_HIGH;
+        primary.bus.irq_num   = PRIMARY_IRQ;
+        secondary.bus.irq_num = SECONDARY_IRQ;
+        hdd.present = true;
+        init_hdd_identify(hdd);
+        dvd.present  = true;
+        dvd.is_atapi = true;
+        init_dvd_identify(dvd);
+        dvd.set_signature();
     }
 
     // INTRQ of both channels (IRQ 14 and 15).
     void set_irq(void (*fn)(void*, int, bool), void* user) {
-        primary.irq_fn = secondary.irq_fn = fn;
-        primary.irq_user = secondary.irq_user = user;
+        primary.bus.irq_fn = secondary.bus.irq_fn = fn;
+        primary.bus.irq_user = secondary.bus.irq_user = user;
     }
     // Guest RAM for bus-master DMA.
     void set_ram(uint8_t* ram, uint32_t size) {
-        primary.ram = secondary.ram = ram;
-        primary.ram_size = secondary.ram_size = size;
+        primary.bus.ram = secondary.bus.ram = ram;
+        primary.bus.ram_size = secondary.bus.ram_size = size;
     }
 
-    static void init_hdd_identify(IdeChannel& ch) {
+    static void init_hdd_identify(IdeDevice& ch) {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
         w[0]  = 0x0040;
@@ -1144,7 +1233,7 @@ struct IdeState {
         set_ata_string(w + 27, "XBOX HDD", 40);
         set_ata_string(w + 10, "0123456789", 20);
         set_ata_string(w + 23, "1.00", 8);
-        w[47] = 0x8000 | IdeChannel::MAX_MULTIPLE;
+        w[47] = 0x8000 | IdeDevice::MAX_MULTIPLE;
         w[49] = 0x0300;   // LBA, DMA
         w[53] = 0x0007;   // words 54-58, 64-70 and 88 valid
         w[54] = 16383;
@@ -1159,7 +1248,7 @@ struct IdeState {
         ch.refresh_identify();
     }
 
-    static void init_dvd_identify(IdeChannel& ch) {
+    static void init_dvd_identify(IdeDevice& ch) {
         memset(ch.identify, 0, 512);
         auto* w = reinterpret_cast<uint16_t*>(ch.identify);
         w[0]  = 0x8580;   // ATAPI, CD/DVD, removable, 12-byte packets
@@ -1198,45 +1287,49 @@ inline uint32_t ide_io_read(uint16_t port, unsigned size, void* user) {
     int reg = 0;
     IdeChannel* ch = ide_decode_port(static_cast<IdeState*>(user), port, reg);
     if (!ch) return 0xFF;
-    if (!ch->present) return 0x00;
+    IdeDevice* d = ch->responder();
+    if (!d) return 0x00;                   // no device on the channel
+    const bool absent = !ch->dev[ch->bus.sel].present;   // device 0 answers for it
     switch (reg) {
     case 0:
+        if (absent) return 0;
         if (size >= 4) {
-            const uint32_t lo = ch->data_read16();
-            return lo | ((uint32_t)ch->data_read16() << 16);
+            const uint32_t lo = d->data_read16();
+            return lo | ((uint32_t)d->data_read16() << 16);
         }
-        return ch->data_read16();
+        return d->data_read16();
     case 7:
-        if (ch->slave_selected()) return 0x00;
-        ch->clear_irq();                   // reading STATUS acknowledges INTRQ
-        return ch->regs[ide_tf::STAT_CMD];
+        if (absent) return 0x00;
+        d->clear_irq();                    // reading STATUS acknowledges INTRQ
+        return d->regs[ide_tf::STAT_CMD];
     case 8:
-        if (ch->slave_selected()) return 0x00;
-        return ch->regs[ide_tf::STAT_CMD];
+        if (absent) return 0x00;
+        return d->regs[ide_tf::STAT_CMD];
     default:
-        return ch->regs[reg];
+        return d->regs[reg];
     }
 }
 
 inline void ide_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     int reg = 0;
     IdeChannel* ch = ide_decode_port(static_cast<IdeState*>(user), port, reg);
-    if (!ch || !ch->present) return;
+    if (!ch || !ch->bus.any_present()) return;
     const uint8_t v = (uint8_t)val;
+    IdeDevice& d = ch->dev[ch->bus.sel];
     switch (reg) {
     case 0:
-        ch->data_write16((uint16_t)(val & 0xFFFF));
-        if (size >= 4) ch->data_write16((uint16_t)(val >> 16));
+        if (!d.present) break;
+        d.data_write16((uint16_t)(val & 0xFFFF));
+        if (size >= 4) d.data_write16((uint16_t)(val >> 16));
         break;
     case 1:
-        ch->features = v;
+        for (auto& x : ch->dev) x.features = v;
         break;
     case 6:
-        ch->regs[reg] = v;
-        ch->update_irq();                  // INTRQ follows the selected device
+        ch->select(v);
         break;
     case 2: case 3: case 4: case 5:
-        ch->regs[reg] = v;
+        for (auto& x : ch->dev) x.regs[reg] = v;
         break;
     case 7:
         ch->command(v);
@@ -1248,21 +1341,21 @@ inline void ide_io_write(uint16_t port, uint32_t val, unsigned size, void* user)
 }
 
 // ========================= Bus Master DMA I/O ==============================
-// BAR4 base is typically 0xFF60 on Xbox.
+// BAR4 base is 0xFF60 on Xbox.
 // Primary channel: offsets 0x00-0x07, Secondary: 0x08-0x0F.
 
 inline uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     uint32_t off = port & 0x0F;
-    IdeChannel* ch = (off < 8) ? &ide->primary : &ide->secondary;
+    IdeBus& bm = ((off < 8) ? ide->primary : ide->secondary).bus;
     uint32_t reg = off & 0x07;
 
     switch (reg) {
-    case ide_bm::CMD:    return ch->bm_cmd;
-    case ide_bm::STATUS: return ch->bm_status;
+    case ide_bm::CMD:    return bm.bm_cmd;
+    case ide_bm::STATUS: return bm.bm_status;
     case ide_bm::PRDT_ADDR:
-        if (size >= 4) return ch->bm_prdt;
-        return (uint8_t)(ch->bm_prdt >> ((off & 3) * 8));
+        if (size >= 4) return bm.bm_prdt;
+        return (uint8_t)(bm.bm_prdt >> ((off & 3) * 8));
     default: return 0;
     }
 }
@@ -1270,31 +1363,31 @@ inline uint32_t ide_bm_read(uint16_t port, unsigned size, void* user) {
 inline void ide_bm_write(uint16_t port, uint32_t val, unsigned size, void* user) {
     auto* ide = static_cast<IdeState*>(user);
     uint32_t off = port & 0x0F;
-    IdeChannel* ch = (off < 8) ? &ide->primary : &ide->secondary;
+    IdeChannel& ch = (off < 8) ? ide->primary : ide->secondary;
+    IdeBus& bm = ch.bus;
     uint32_t reg = off & 0x07;
 
     switch (reg) {
     case ide_bm::CMD: {
-        const uint8_t old = ch->bm_cmd;
-        ch->bm_cmd = (uint8_t)(val & 0x09);  // only bits 0,3 writable
+        const uint8_t old = bm.bm_cmd;
+        bm.bm_cmd = (uint8_t)(val & 0x09);  // only bits 0,3 writable
         if (!(val & ide_bm::CMD_START))
-            ch->bm_status &= ~ide_bm::STAT_ACTIVE;  // stop clears active
+            bm.bm_status &= ~ide_bm::STAT_ACTIVE;  // stop clears active
         else if (!(old & ide_bm::CMD_START))
-            ch->try_dma();                   // a DMA command may be waiting
+            ch.try_dma();                    // a DMA command may be waiting
         break;
     }
     case ide_bm::STATUS: {
         // Bits 1,2 are W1C; bits 5,6 are writable (DMA capable); bit 0 read-only.
         uint8_t w1c = (uint8_t)(val & (ide_bm::STAT_ERROR | ide_bm::STAT_IRQ));
-        ch->bm_status &= ~w1c;
-        // Bits 5,6 writable
+        bm.bm_status &= ~w1c;
         constexpr uint8_t dma_cap = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
-        ch->bm_status = (ch->bm_status & ~dma_cap) | (uint8_t)(val & dma_cap);
+        bm.bm_status = (bm.bm_status & ~dma_cap) | (uint8_t)(val & dma_cap);
         break;
     }
     case ide_bm::PRDT_ADDR:
         if (size >= 4) {
-            ch->bm_prdt = val & 0xFFFFFFFC;  // must be dword-aligned
+            bm.bm_prdt = val & 0xFFFFFFFC;  // must be dword-aligned
         }
         break;
     }

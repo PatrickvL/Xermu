@@ -383,7 +383,8 @@ inline void ac97_irq_callback(void* user, bool level) {
     else       pic->lower_irq(6);
 }
 
-// IDE INTRQ: the primary channel on PIC IRQ 14, the secondary on IRQ 15.
+// IDE INTRQ: the primary channel (hard disk, DVD drive) on PIC IRQ 14, the
+// secondary (no devices) on IRQ 15.
 inline void ide_irq_callback(void* user, int irq, bool level) {
     auto* pic = static_cast<PicPair*>(user);
     if (level) pic->raise_irq(irq);

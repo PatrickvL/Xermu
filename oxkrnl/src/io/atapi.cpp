@@ -2,11 +2,13 @@
 //
 // oxkrnl - the open Xbox kernel.
 //
-// ATAPI packet-command driver for the Xbox DVD drive on the secondary IDE
-// channel (0x170-0x177, control 0x376).  Each command is the ATA PACKET
-// protocol, polled with nIEN set:
+// ATAPI packet-command driver for the Xbox DVD drive, the slave on the
+// primary IDE channel (0x1F0-0x1F7, control 0x3F6) that it shares with the
+// hard disk (the console's single IDE cable).  Each command is the ATA
+// PACKET protocol, polled with nIEN set, with the channel held
+// (IdexChannelObject) so it never overlaps a hard disk command:
 //
-//   select the master, offer a byte count limit in the cylinder registers,
+//   select the slave, offer a byte count limit in the cylinder registers,
 //   write PACKET (0xA0), wait for DRQ with CoD set, write the 12-byte CDB,
 //   then per DRQ block read (or write) the byte count the drive puts in the
 //   cylinder registers, until the drive drops DRQ; ERR in the status means
@@ -26,8 +28,8 @@
 
 namespace {
 
-constexpr USHORT ATAPI_IO_BASE  = 0x170;   // secondary channel task file
-constexpr USHORT ATAPI_CTL_PORT = 0x376;   // secondary device control / alternate status
+constexpr USHORT ATAPI_IO_BASE  = 0x1F0;   // primary channel task file
+constexpr USHORT ATAPI_CTL_PORT = 0x3F6;   // primary device control / alternate status
 
 constexpr USHORT REG_DATA       = ATAPI_IO_BASE + 0;
 constexpr USHORT REG_FEATURES   = ATAPI_IO_BASE + 1;   // write; error on read
@@ -40,10 +42,10 @@ constexpr USHORT REG_COMMAND    = ATAPI_IO_BASE + 7;
 
 constexpr UCHAR CTL_NIEN = 0x02;   // no INTRQ: the driver polls
 
-// Bus master registers of the secondary channel (BAR4 0xFF60 + 8).
-constexpr USHORT BM_COMMAND = 0xFF68;
-constexpr USHORT BM_STATUS  = 0xFF6A;
-constexpr USHORT BM_PRDT    = 0xFF6C;
+// Bus master registers of the primary channel (BAR4 0xFF60 + 0).
+constexpr USHORT BM_COMMAND = 0xFF60;
+constexpr USHORT BM_STATUS  = 0xFF62;
+constexpr USHORT BM_PRDT    = 0xFF64;
 constexpr UCHAR BM_CMD_START   = 0x01;
 constexpr UCHAR BM_CMD_TO_RAM  = 0x08;   // the bus master writes memory
 constexpr UCHAR BM_STAT_ACTIVE = 0x01;
@@ -58,7 +60,7 @@ constexpr UCHAR IR_COD = 0x01;   // interrupt reason: command packet / status
 constexpr UCHAR IR_IO  = 0x02;   // interrupt reason: to the host
 
 constexpr UCHAR ATA_PACKET = 0xA0;
-constexpr UCHAR DEVICE_MASTER = 0xA0;
+constexpr UCHAR DEVICE_SLAVE = 0xB0;   // DEV bit: device 1
 
 // Largest DRQ block the driver offers: 31 whole sectors, even as ATAPI wants.
 constexpr USHORT ATAPI_BYTE_LIMIT = 0xF800;
@@ -141,7 +143,7 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 	if (WaitNotBusy() == 0xFF) {
 		return X_STATUS_IO_DEVICE_ERROR;
 	}
-	outb(REG_DEVICE, DEVICE_MASTER);
+	outb(REG_DEVICE, DEVICE_SLAVE);
 	SelectDelay();
 	outb(ATAPI_CTL_PORT, CTL_NIEN);
 	if (WaitNotBusy() == 0xFF) {

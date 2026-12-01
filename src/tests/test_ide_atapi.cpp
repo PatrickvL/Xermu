@@ -1,4 +1,4 @@
-// test_ide_atapi.cpp — the DVD drive on the secondary IDE channel
+// test_ide_atapi.cpp — the DVD drive, the primary IDE slave
 // (src/xbox/ide.hpp): the ATAPI PACKET protocol, the command set a kernel
 // uses to read a disc (TEST UNIT READY, REQUEST SENSE, INQUIRY, READ
 // CAPACITY, READ(10)/(12), MODE SENSE/SELECT), PIO data phases limited by the
@@ -18,9 +18,9 @@ static int g_failures = 0;
 
 namespace {
 
-constexpr uint16_t DATA = 0x170, ERR = 0x171, FEAT = 0x171, IREASON = 0x172, BC_LO = 0x174, BC_HI = 0x175,
-                   DEV = 0x176, STATUS = 0x177, CMD = 0x177, CTL = 0x376;
-constexpr uint16_t BM_CMD = 0xFF68, BM_STATUS = 0xFF6A, BM_PRDT = 0xFF6C;
+constexpr uint16_t DATA = 0x1F0, ERR = 0x1F1, FEAT = 0x1F1, IREASON = 0x1F2, BC_LO = 0x1F4, BC_HI = 0x1F5,
+                   DEV = 0x1F6, STATUS = 0x1F7, CMD = 0x1F7, CTL = 0x3F6;
+constexpr uint16_t BM_CMD = 0xFF60, BM_STATUS = 0xFF62, BM_PRDT = 0xFF64;
 constexpr uint32_t DVD_SECTOR = 2048;
 
 void put32(uint8_t* p, uint32_t v) { memcpy(p, &v, 4); }
@@ -56,14 +56,15 @@ struct Rig {
     int  irq_edges = 0;
 
     explicit Rig(bool media = true) {
-        if (media) ide.secondary.attach_disc(disc.data(), disc.size());
+        if (media) ide.dvd.attach_disc(disc.data(), disc.size());
         ide.set_ram(ram.data(), (uint32_t)ram.size());
         ide.set_irq([](void* u, int irq_num, bool level) {
             auto* r = static_cast<Rig*>(u);
-            if (irq_num != IdeState::SECONDARY_IRQ) return;
+            if (irq_num != IdeState::PRIMARY_IRQ) return;
             if (level && !r->irq) ++r->irq_edges;
             r->irq = level;
         }, this);
+        out8(DEV, 0xB0);                 // the DVD drive: device 1
     }
     uint8_t  in8(uint16_t p)  { return (uint8_t)ide_io_read(p, 1, &ide); }
     uint16_t in16(uint16_t p) { return (uint16_t)ide_io_read(p, 2, &ide); }
@@ -76,7 +77,7 @@ struct Rig {
 
     // Issue PACKET and send the 12-byte packet.
     void packet(const uint8_t (&cdb)[12], uint16_t limit = 0xFFFE, bool use_dma = false) {
-        out8(DEV, 0xA0);
+        out8(DEV, 0xB0);
         out8(FEAT, use_dma ? atapi::FEAT_DMA : 0);
         out8(BC_LO, (uint8_t)limit);
         out8(BC_HI, (uint8_t)(limit >> 8));
@@ -161,6 +162,84 @@ void test_identify_and_signature() {
     r.out8(CMD, ata_cmd::DEVICE_RESET);
     CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
     CHECK(!(r.in8(STATUS) & (ata_status::BSY | ata_status::DRQ | ata_status::ERR)));
+}
+
+// The hard disk (device 0) and the DVD drive (device 1) share the primary
+// channel: register reads, commands and INTRQ follow the DEV bit; the
+// diagnostic and a software reset run on both, then device 0 is selected.
+void test_shared_channel() {
+    printf("primary channel: hard disk master, DVD drive slave\n");
+    Rig r;
+    r.out8(DEV, 0xA0);                                     // hard disk
+    CHECK(r.in8(BC_LO) == 0x00 && r.in8(BC_HI) == 0x00);   // ATA signature
+    r.out8(DEV, 0xB0);                                     // DVD drive
+    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+    // The secondary channel has no devices: everything reads 0.
+    for (uint16_t p = 0x171; p <= 0x177; ++p) CHECK(r.in8(p) == 0x00);
+    CHECK(r.in8(0x376) == 0x00);
+
+    // IDENTIFY DEVICE on the hard disk, IDENTIFY PACKET DEVICE on the drive.
+    r.out8(DEV, 0xA0);
+    r.out8(CMD, ata_cmd::IDENTIFY_DEVICE);
+    CHECK(r.irq);
+    r.out8(DEV, 0xB0);                                     // INTRQ follows the selection
+    CHECK(!r.irq);
+    CHECK(r.in8(CTL) == ata_status::DRDY_DSC);             // the drive's status
+    r.out8(DEV, 0xA0);
+    CHECK(r.irq);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK(!r.irq);
+    CHECK(r.in16(DATA) == 0x0040);                         // hard disk word 0
+    for (int i = 1; i < 256; ++i) r.in16(DATA);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    r.out8(DEV, 0xB0);
+    r.out8(CMD, ata_cmd::IDENTIFY_PACKET);
+    CHECK(r.irq);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC_DRQ);
+    CHECK((r.in16(DATA) & 0xC000) == 0x8000);              // ATAPI word 0
+    for (int i = 1; i < 256; ++i) r.in16(DATA);
+
+    // Task-file writes reach both devices.
+    r.out8(0x1F3, 0x5A);
+    r.out8(DEV, 0xA0);
+    CHECK(r.in8(0x1F3) == 0x5A);
+
+    // EXECUTE DEVICE DIAGNOSTIC: both signatures, device 0 selected and
+    // reporting "device 0 passed, device 1 passed".
+    r.out8(DEV, 0xB0);
+    r.out8(CMD, ata_cmd::EXEC_DIAGNOSTIC);
+    CHECK(r.irq);
+    CHECK((r.in8(DEV) & 0x10) == 0);
+    CHECK(r.in8(ERR) == 0x01);
+    CHECK(r.in8(BC_LO) == 0x00 && r.in8(BC_HI) == 0x00);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(!r.irq);
+    r.out8(DEV, 0xB0);
+    CHECK(!r.irq);                                         // the drive raised none
+    CHECK(r.in8(ERR) == 0x01);
+    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+
+    // Software reset: both busy, then both signatures with device 0 selected.
+    r.out8(CTL, ata_ctl::SRST);
+    CHECK(r.in8(CTL) & ata_status::BSY);
+    r.out8(CTL, 0);
+    CHECK((r.in8(DEV) & 0x10) == 0);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    r.out8(DEV, 0xB0);
+    CHECK(r.in8(STATUS) == ata_status::DRDY_DSC);
+    CHECK(r.in8(BC_LO) == atapi::SIGNATURE_MID && r.in8(BC_HI) == atapi::SIGNATURE_HIGH);
+
+    // A drive command with the hard disk selected afterwards: the drive's
+    // pending INTRQ shows again once it is selected.
+    const uint8_t inq[12] = {scsi::INQUIRY, 0, 0, 0, 36};
+    r.packet(inq);
+    CHECK(r.irq);
+    r.out8(DEV, 0xA0);
+    CHECK(!r.irq);
+    r.out8(DEV, 0xB0);
+    CHECK(r.irq);
+    auto d = r.data_in(0xFFFE);
+    CHECK(d.size() == 36 && d[0] == scsi::INQ_TYPE_CDROM);
 }
 
 void test_no_media() {
@@ -302,7 +381,7 @@ void test_mode_pages() {
 
     // A disc without XDVDFS (not an Xbox game disc): no CDF.
     std::vector<uint8_t> plain(16 * DVD_SECTOR, 0);
-    r.ide.secondary.attach_disc(plain.data(), plain.size());
+    r.ide.dvd.attach_disc(plain.data(), plain.size());
     r.packet(sec);
     d = r.data_in(0xFFFE);
     CHECK(d.size() == 28 && d[11] == 0 && d[12] == 0);
@@ -345,15 +424,15 @@ void test_file_disc() {
     fwrite(img.data(), 1, img.size(), f);
     fclose(f);
     Rig r(false);
-    CHECK(r.ide.secondary.open_disc(path.c_str()));
-    CHECK(r.ide.secondary.xbox_disc);
+    CHECK(r.ide.dvd.open_disc(path.c_str()));
+    CHECK(r.ide.dvd.xbox_disc);
     uint8_t c[12];
     cdb_read10(c, 34, 1);
     r.packet(c);
     std::vector<uint8_t> d = r.data_in(0xFFFE);
     CHECK(d.size() == DVD_SECTOR && memcmp(d.data(), &img[34 * DVD_SECTOR], DVD_SECTOR) == 0);
-    r.ide.secondary.close_disc();
-    CHECK(!r.ide.secondary.open_disc("does-not-exist.iso"));
+    r.ide.dvd.close_disc();
+    CHECK(!r.ide.dvd.open_disc("does-not-exist.iso"));
     remove(path.c_str());
 }
 
@@ -361,6 +440,7 @@ void test_file_disc() {
 
 int main() {
     test_identify_and_signature();
+    test_shared_channel();
     test_no_media();
     test_inquiry_capacity();
     test_read_xdvdfs();
