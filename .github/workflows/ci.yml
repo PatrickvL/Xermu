@@ -175,6 +175,40 @@ jobs:
             ctest --output-on-failure --timeout 300 -LE known-failure
             XERMU_DEVICE_THREADS=0 ctest --output-on-failure --timeout 300 -LE known-failure
 
+  # Groundwork for a native ARM64 host (doc/ARM64_HOST.md, M1): the JIT emits
+  # x86-64 code, so there is no CPU backend here.  Everything else builds
+  # natively with gcc, and the tests that need no guest code run; the others
+  # carry the needs-cpu-backend label on this host.
+  linux-arm64:
+    name: Linux ARM64 (gcc, no CPU backend)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v5
+
+      # clang and lld build the guest kernel (oxkrnl/), as in the Linux job.
+      - name: Install build tools
+        run: (sudo apt-get update || true) && sudo apt-get install -y ninja-build nasm clang lld llvm
+
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja
+          -DCMAKE_BUILD_TYPE=Release
+          -DXERMU_BUILD_FRONTEND=OFF
+          -DXERMU_WARNINGS_AS_ERRORS=ON
+
+      - name: Build
+        run: cmake --build build --parallel
+
+      - name: Test
+        working-directory: build
+        run: ctest --output-on-failure --timeout 120 -LE "known-failure|needs-cpu-backend"
+
+      - name: Test (deterministic devices)
+        working-directory: build
+        env:
+          XERMU_DEVICE_THREADS: 0
+        run: ctest --output-on-failure --timeout 120 -LE "known-failure|needs-cpu-backend"
+
   sanitizers:
     name: Linux (clang, ASan + UBSan)
     runs-on: ubuntu-24.04
