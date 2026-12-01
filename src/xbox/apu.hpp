@@ -245,6 +245,10 @@ static constexpr uint32_t APU_FRAME_TICKS = DEVICE_TICKS_PER_SECOND / APU_FRAMES
 // (APU_FRAME_TICKS), so that one frame at a time is in flight.
 static constexpr uint32_t APU_COMMIT_LAG_TICKS = APU_FRAME_TICKS;
 static constexpr uint32_t APU_MAX_VOICES = 256;
+// Frames a stopped front end may hold back and have run when it resumes
+// (see ApuState::frames_owed): 8 frames, one EP block (5.3 ms), the stall
+// xemu's frame pacing still catches up on.
+static constexpr uint32_t APU_MAX_OWED_FRAMES = 8;
 static constexpr uint32_t APU_VOICE_LISTS = 3;   // 2D, 3D, multipass
 static constexpr uint32_t APU_GP_FIFOS = papu::GP_OUTPUT_FIFOS + papu::GP_INPUT_FIFOS;
 static constexpr uint32_t APU_EP_FIFOS = papu::EP_OUTPUT_FIFOS + papu::EP_INPUT_FIFOS;
@@ -399,6 +403,15 @@ struct ApuState {
     // Device ticks from a frame's start to its results (at most one frame).
     uint32_t  commit_lag_ticks = APU_COMMIT_LAG_TICKS;
     uint32_t  gp_starts = 0;     // GP (re)starts, for limiting the log
+    // Frames due while the front end was trapped or halted (at most
+    // APU_MAX_OWED_FRAMES), run late when the CPU resumes it.  A modelling
+    // choice: whether the hardware SE runs such frames late or skips them
+    // is not documented.  xemu's frame thread waits while the front end is
+    // stopped and then runs the frames it fell behind by without pacing,
+    // up to one EP block; a skipped frame here moves the EP's blocks 32
+    // samples behind the free-running AC'97 (seams) and slows the sample
+    // counter (XGSCNT).  The cap bounds the burst a long stall can cause.
+    uint32_t  frames_owed = 0;
 
     // Idle voices the setup engine has reported and the front end has not
     // trapped on yet (the SE -> FE message queue); one trap at a time.
@@ -1223,7 +1236,8 @@ inline void apu_fe_next_idle(ApuState& apu) {
 // (SE2FE_IDLE_VOICE, once per frame for as long as it stays linked, as the
 // SE does), run the GP, give the frame to the mixing hook, and hand the idle
 // voices to the front end one trap at a time.  The SE stalls while the FE
-// is trapped or halted, as in xemu.
+// is trapped or halted, as in xemu, and runs the frames it missed (up to
+// APU_MAX_OWED_FRAMES) when the FE resumes (ApuState::frames_owed).
 //
 // In three parts: apu_frame_start (CPU thread, at the frame's device time)
 // copies the inputs, apu_frame_run (the APU thread, or inline) does the
@@ -1748,6 +1762,11 @@ inline void apu_frame_commit_event(void* user, uint64_t seq) {
 // or `synchronous`, it runs and is committed at once.
 inline void apu_frame_start(ApuState& apu, DeviceTime now, bool synchronous) {
     if ((apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE) == 0 || apu_fe_stopped(apu)) {
+        // The front end trapped or halted (DirectSound halts it while it
+        // takes a trap): the frame is owed (apu_frames_catch_up).
+        // A stopped sample counter owes nothing.
+        if (!(apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE)) apu.frames_owed = 0;
+        else if (apu.frames_owed < APU_MAX_OWED_FRAMES) ++apu.frames_owed;
         apu.update_irq();
         return;
     }
@@ -1809,8 +1828,24 @@ inline void apu_frame(ApuState& apu) {
     apu_frame_start(apu, 0, /*synchronous=*/true);
 }
 
+// The frames owed while the front end was stopped (CPU thread, at the
+// first device tick after the CPU resumed it): they run now, one after the
+// other and synchronously, until they are done or one stops it again.
+// Not within the FECTL write itself: DirectSound reads FECTL back right
+// after a resume and writes it again, and an owed frame trapping in
+// between would make that write-back keep the trap mode (see
+// apu_write, FECTL).
+inline void apu_frames_catch_up(ApuState& apu) {
+    if (!(apu.reg(papu::SECTL) & papu::SECTL_XCNTMODE)) apu.frames_owed = 0;
+    while (apu.frames_owed && !apu_fe_stopped(apu)) {
+        --apu.frames_owed;
+        apu_frame_start(apu, 0, /*synchronous=*/true);
+    }
+}
+
 // Device tick at device time `now`: frames at APU_FRAMES_PER_SECOND.
 inline void apu_device_tick(ApuState& apu, DeviceTime now) {
+    if (apu.frames_owed && !apu_fe_stopped(apu)) apu_frames_catch_up(apu);
     apu.frame_accum += APU_FRAMES_PER_SECOND;
     if (apu.frame_accum >= DEVICE_TICKS_PER_SECOND) {
         apu.frame_accum -= DEVICE_TICKS_PER_SECOND;
@@ -1919,7 +1954,9 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         apu->update_irq();
         return;
     case papu::FECTL:
-        // Resuming the front end lets it take the next queued idle voice.
+        // Resuming the front end lets it take the next queued idle voice;
+        // the frames the SE owes run at the next device tick
+        // (apu_frames_catch_up).
         // Halting it drops the queued reports: DirectSound halts and resumes
         // it when it sets the APU up again and then writes FECTL back as it
         // read it, so a stale report trapping within the resume kept the

@@ -140,7 +140,10 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   often ran 8 or more frames after the trap (about half of the traps,
   some 32 or more).  With both changed, in one headless run of 150 s:
   every trap resumed within a frame, and 1.0-2.1 % of the frames were lost
-  per 10 s window (seams there not re-measured).
+  per 10 s window, and the seams remained (metric 1.3 at the block
+  phases).  Since frames due while the front end is stopped run late
+  (next item), no seams were measured in that title under HLE (77 s);
+  under oxkrnl not re-measured yet.
   Gauntlet Dark Legacy, captured under oxkrnl with scripted input: 20 jumps
   above 0.25 from 7.3 s of a 12 s WAV, seams at the block phases (7/8,
   30/31), and the GP's output per frame (XERMU_APU_GP_DUMP) about 8
@@ -148,19 +151,32 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   output only between 256-sample block edges, and none of the jumps was
   in it.  The same title's jumps under HLE (three in 8000 steps) were in
   the GP output: a stream voice ran out of queued data mid-sound and fell
-  silent at a frame edge (15 times in that run).
-- **SE frames lost while the front end is stopped.**  The SE stalls while
-  the front end is trapped or halted (as in xemu), so frames due meanwhile
-  are lost and the sample counter (XGSCNT, DirectSound's clock) falls
-  behind.  Measured in Ultra Bust-A-Move: under HLE the CPU took 8 or
-  more frames to resume the front end after nearly half of the traps,
-  before and after the HLE change that ends a step on a new device
-  interrupt; under oxkrnl no trap took 8 frames, but about 1 % of the
-  frames were still lost.  How fast hardware takes the trap, and whether
-  its SE stalls at all while the front end is halted, are not known.
-  Tried and not committed: owing the missed frames and running them when
-  the front end resumes; it keeps the clock right but runs frames in
-  bursts.
+  silent at a frame edge (15 times in that run).  After the HLE timing
+  changes above, a headless HLE run of 67 s had no jumps above 0.25 and
+  no seams (stream cuts not traced separately).
+- **SE frames due while the front end is stopped (run late, a modelling
+  choice).**  The SE stalls while the front end is trapped or halted (as
+  in xemu).  Frames due meanwhile are now owed, up to 8 (one EP block,
+  5.3 ms; beyond that they are lost), and run one after the other at the
+  first device tick after the CPU resumes the front end (not within the
+  FECTL write: DirectSound reads FECTL back after a resume and writes it
+  again, and a trap in between would stick).  Whether the hardware SE runs such
+  frames late or skips them is not documented, nor how fast hardware takes
+  the trap.  The choice follows xemu, whose frame thread waits while the
+  front end is stopped and afterwards runs the frames it fell behind by
+  without pacing, as long as it is less than one EP block behind.  A
+  skipped frame moves the EP's blocks 32 samples behind the free-running
+  AC'97 (the seams above) and slows the sample counter (XGSCNT,
+  DirectSound's clock).  Owing up to 32 frames was tried earlier, when
+  traps under HLE often took 8-31 frames: the frames ran in bursts and
+  the seams got worse.  Measured in Ultra Bust-A-Move (HLE, headless,
+  77 s): before the change 1.2-2.1 % of the frames were lost per 10 s
+  window, every trap resumed within a frame, seam metric 1.3 at the block
+  phases and 221 jumps above 0.25; with the frames owed, 1 frame was
+  lost, no seams were measured and 1 jump remained (WAV identical with
+  XERMU_DEVICE_THREADS=0 and 1).  Halo (36 s) lost 2 frames before and
+  none after; Gauntlet Dark Legacy (67 s) and Rayman Arena (41 s) lost
+  none either way.
 - **Not verified yet:** reverb and other GP effects against expected
   output, WMA/streaming paths, 3D audio against a reference.  Under oxkrnl
   Ultra Bust-A-Move was run: it plays music.  Checked so far (HLE,

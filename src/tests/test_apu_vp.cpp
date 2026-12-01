@@ -768,6 +768,54 @@ static void test_fe_memory_fence() {
     CHECK(r.ram[r.ram.size() - 2] == 0 && r.ram[r.ram.size() - 1] == 0, "FEMEMADDR past the end of RAM: ignored");
 }
 
+// ---- Frames owed while the front end is stopped --------------------------------
+
+// Frames due while the front end is trapped or halted (DirectSound halts it
+// while it takes a trap) are owed and run when the CPU resumes it, up to
+// APU_MAX_OWED_FRAMES, so that the sample counter (and the output) keeps up
+// with device time; a stopped sample counter owes nothing.
+static void test_owed_frames() {
+    VpRig r;
+    auto w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, r.apu.get()); };
+    auto trapped = [&] { return (r.apu->reg(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED; };
+    w(papu::FETFORCE1, papu::FETFORCE1_SE2FE_IDLE_VOICE);
+    // An inactive voice in the 2D list: the SE reports it every frame.
+    memset(r.ram.data() + VpRig::kVoices + 64 * pavs::VOICE_SIZE, 0, pavs::VOICE_SIZE);
+    uint32_t link = pavs::NULL_HANDLE;
+    memcpy(r.ram.data() + VpRig::kVoices + 64 * pavs::VOICE_SIZE + pavs::TAR_PITCH_LINK, &link, 4);
+    r.apu->reg(papu::TVL2D) = 64;
+    apu_frame(*r.apu);
+    CHECK(trapped() && r.apu->reg(papu::XGSCNT) == 32 && (r.apu->reg(papu::FEDECPARAM) & 0xFFFF) == 64,
+          "idle voice traps the front end (XGSCNT %u)", r.apu->reg(papu::XGSCNT));
+    for (int i = 0; i < 2; ++i) apu_frame(*r.apu);
+    w(papu::FECTL, papu::FECTL_FEMETHMODE_HALTED);       // the CPU takes the trap
+    apu_frame(*r.apu);
+    CHECK(r.apu->reg(papu::XGSCNT) == 32 && r.apu->frames_owed == 3, "trapped, then halted: 3 frames owed, %u",
+          r.apu->frames_owed);
+    w(papu::FECTL, 0);                   // resumed with the voice still linked
+    CHECK(!trapped() && r.apu->frames_owed == 3, "nothing runs within the resume write");
+    apu_frames_catch_up(*r.apu);         // the next device tick
+    CHECK(trapped() && r.apu->reg(papu::XGSCNT) == 64 && r.apu->frames_owed == 2,
+          "the first owed frame runs and traps again: XGSCNT %u, owed %u", r.apu->reg(papu::XGSCNT),
+          r.apu->frames_owed);
+    r.apu->reg(papu::TVL2D) = pavs::NULL_HANDLE;   // the CPU unlinks it
+    w(papu::FECTL, 0);
+    apu_frames_catch_up(*r.apu);
+    CHECK(!trapped() && r.apu->reg(papu::XGSCNT) == 128 && r.apu->frames_owed == 0,
+          "resumed: the owed frames run, XGSCNT %u", r.apu->reg(papu::XGSCNT));
+    // Owed frames are bounded; a stopped sample counter drops them.
+    r.apu->reg(papu::TVL2D) = 64;
+    apu_frame(*r.apu);
+    for (uint32_t i = 0; i < APU_MAX_OWED_FRAMES + 10; ++i) apu_frame(*r.apu);
+    CHECK(r.apu->frames_owed == APU_MAX_OWED_FRAMES, "owed frames capped: %u", r.apu->frames_owed);
+    const uint32_t cnt = r.apu->reg(papu::XGSCNT);
+    r.apu->reg(papu::SECTL) = 0;
+    r.apu->reg(papu::TVL2D) = pavs::NULL_HANDLE;
+    w(papu::FECTL, 0);
+    apu_frames_catch_up(*r.apu);
+    CHECK(r.apu->frames_owed == 0 && r.apu->reg(papu::XGSCNT) == cnt, "sample counter off: nothing owed");
+}
+
 // ---- VOICE_LOCK ----------------------------------------------------------------
 
 // A frame that starts while the CPU has a voice locked (in the middle of an
@@ -910,6 +958,7 @@ int main() {
     test_resampler();
     test_best_guesses();
     test_voice_lock();
+    test_owed_frames();
     test_fe_memory_fence();
     test_float_to_s24();
     test_outbuf();
