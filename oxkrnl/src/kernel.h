@@ -212,6 +212,14 @@ void xk_protect_user_range(ULONG va, ULONG size, ULONG protect);   // the PTEs o
 ULONG xk_contiguous_allocation_size(ULONG pa);
 ULONG xk_free_page_count();
 bool xk_vm_reserve_image(ULONG base, ULONG size);   // vm.cpp
+// Persisted contiguous memory (MmPersistContiguousMemory) and what a quick
+// reboot keeps of it: runs of pages, split where allocations start.
+struct XkKeptRange {
+    ULONG pa, pages;
+};
+void xk_persist_pages(ULONG pa, ULONG size, bool persist);
+ULONG xk_allocation_start(ULONG pa);   // the first page of the allocation holding pa; ~0 if free
+ULONG xk_collect_persisted(XkKeptRange* out, ULONG max);   // persisted pages still allocated
 void* xk_pool_alloc(ULONG size, ULONG tag);
 void xk_pool_free(void* p);
 
@@ -226,7 +234,19 @@ void xk_trace_init(bool all);                        // trace.cpp: XK_BOOT_TRACE
 bool xk_trace_enabled();
 ULONG xk_trace_thunk(ULONG ordinal, ULONG target);   // a thunk's traced address
 
+// ---- Quick reboot (reboot.cpp) ---------------------------------------------
+[[noreturn]] void xk_quick_reboot();                  // HalReturnToFirmware(2)
+bool xk_quick_reboot_pending();                       // this boot follows a quick reboot
+const XkBootInfo* xk_quick_reboot_boot_info();        // its boot information, or none
+ULONG xk_kept_ranges(const XkKeptRange** ranges);     // the memory it keeps (for xk_mm_init)
+void xk_quick_reboot_finish();                        // LaunchDataPage and the saved frame buffer
+const XkBootInfo* xk_loader_boot_info();              // main.cpp: this boot's boot information
+void xk_run_shutdown_notifications();                 // misc.cpp: HalRegisterShutdownNotification's list
+
 // ---- Exports used internally ----------------------------------------------
+extern "C" void* LaunchDataPage;
+extern "C" PVOID XBOXAPI AvGetSavedDataAddress();
+extern "C" VOID XBOXAPI AvSetSavedDataAddress(PVOID address);
 extern "C" volatile ULONG KeTickCount;
 extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter();
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine);
@@ -239,4 +259,5 @@ extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* 
 extern "C" VOID XBOXAPI XcRC4Key(UCHAR* key_state, ULONG key_length, UCHAR* key);
 extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR* key_state, ULONG length, UCHAR* data);
 extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address);
+extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T bytes, PSIZE_T padding);
 

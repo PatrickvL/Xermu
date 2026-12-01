@@ -84,11 +84,17 @@ XK_EXPORT(HalRegisterShutdownNotification);
 extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending() { return 0; }
 XK_EXPORT(HalIsResetOrShutdownPending);
 
-extern "C" NTSTATUS XBOXAPI HalInitiateShutdown() {
+// Each registered routine once, highest priority first (before a shutdown
+// or a quick reboot).
+void xk_run_shutdown_notifications() {
     while (!list_empty(&g_shutdown_list)) {
         auto* r = XK_CONTAINING(list_remove_head(&g_shutdown_list), HAL_SHUTDOWN_REGISTRATION, ListEntry);
         reinterpret_cast<void(XBOXAPI*)(HAL_SHUTDOWN_REGISTRATION*)>(r->NotificationRoutine)(r);
     }
+}
+
+extern "C" NTSTATUS XBOXAPI HalInitiateShutdown() {
+    xk_run_shutdown_notifications();
     HalReturnToFirmware(0);
     return X_STATUS_SUCCESS;
 }

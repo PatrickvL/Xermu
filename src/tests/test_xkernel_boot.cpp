@@ -1,7 +1,7 @@
 // test_xkernel_boot.cpp — boot the open Xbox kernel (oxkrnl/, doc/KERNEL.md)
 // under the emulator and check its debug output (COM1) for milestones.
 //
-//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest]
+//   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot]
 //                     [--steps N] [--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
@@ -12,7 +12,11 @@
 // appeared.  --dvd puts a disc image in the DVD drive; without --xbe the
 // kernel loads the disc's default.xbe itself.  --selftest runs the
 // kernel's own tests (threads, waits, timers, DPCs, APCs, exceptions, the
-// file systems) and passes when all of them do.  --expect-frames N also
+// file systems) and passes when all of them do.  --quick-reboot boots a
+// disc whose XBE persists a launch data page naming itself and a saved
+// frame buffer, then quick-reboots (HalReturnToFirmware(2)); it passes when
+// the kernel starts again, loads the XBE from the disc and the page and the
+// frame buffer kept their addresses and contents.  --expect-frames N also
 // requires the title to present N frames: N writes of the NV2A's scan-out
 // address (PCRTC_START, which D3D's vblank handler sets on every present,
 // to the same buffer when the title copies instead of flipping; the
@@ -130,7 +134,80 @@ std::vector<uint8_t> make_test_xbe() {
     return f;
 }
 
+// The quick reboot test's XBE (same layout).  Without a launch data page it
+// allocates one naming the disc's default.xbe (itself), with a mark in its
+// data, persists it, saves a frame buffer with a mark (AvSetSavedDataAddress)
+// and quick-reboots; started again with a launch data page, it prints the
+// page, its mark, the saved frame buffer and its mark, and halts.
+std::vector<uint8_t> make_reboot_test_xbe() {
+    std::vector<uint8_t> f = make_test_xbe();
+    constexpr uint32_t THUNKS = 0x11800, PATH = 0x11900, STR1 = 0x11940, STR2 = 0x11980, STR3 = 0x119C0;
+    // DbgPrint, HalReturnToFirmware, MmAllocateContiguousMemory, LaunchDataPage,
+    // MmPersistContiguousMemory, AvSetSavedDataAddress, AvGetSavedDataAddress.
+    const uint32_t ords[] = {8, 49, 165, 164, 178, 4, 1, 0};
+    for (int i = 0; i < 8; ++i) put32(f, 0x1800 + 4 * i, ords[i] ? (0x80000000u | ords[i]) : 0);
+    memset(&f[0x1900], 0, 0x700);
+    const char* strs[] = {"\\Device\\CdRom0;default.xbe", "xbe: launch data page %08x, frame buffer %08x\n",
+                          "xbe: relaunched, launch data page %08x data %08x\n",
+                          "xbe: saved frame buffer %08x holds %08x\n"};
+    const uint32_t at[] = {PATH, STR1, STR2, STR3};
+    for (int i = 0; i < 4; ++i) memcpy(&f[at[i] - 0x10000], strs[i], strlen(strs[i]) + 1);
+
+    std::vector<uint8_t> code;
+    auto b = [&](std::initializer_list<uint8_t> bytes) { code.insert(code.end(), bytes); };
+    auto d = [&](uint32_t x) { for (int i = 0; i < 4; ++i) code.push_back((uint8_t)(x >> (8 * i))); };
+    auto call_thunk = [&](int i) { b({0xFF, 0x15}); d(THUNKS + 4 * i); };
+    b({0xA1}); d(THUNKS + 12); b({0x8B, 0x00});            // mov eax, [&LaunchDataPage]; mov eax, [eax]
+    b({0x85, 0xC0, 0x0F, 0x85}); const size_t jnz = code.size(); d(0);   // test eax, eax; jnz relaunched
+    b({0x68}); d(0x1000); call_thunk(2); b({0x89, 0xC3});   // ebx = MmAllocateContiguousMemory(0x1000)
+    b({0x8B, 0x0D}); d(THUNKS + 12); b({0x89, 0x19});        // LaunchDataPage = ebx
+    b({0xC7, 0x83}); d(0x400); d(0xC0FFEE01);                // [ebx + 0x400] = mark (LaunchData)
+    b({0xFC, 0x8D, 0x7B, 0x08, 0xBE}); d(PATH);              // cld; edi = ebx + 8 (szLaunchPath); esi = path
+    b({0xB9}); d((uint32_t)strlen(strs[0]) + 1); b({0xF3, 0xA4});   // rep movsb
+    b({0x6A, 0x01, 0x68}); d(0x1000); b({0x53}); call_thunk(4);     // MmPersistContiguousMemory(ebx, 0x1000, TRUE)
+    b({0x68}); d(0x2000); call_thunk(2); b({0x89, 0xC6});   // esi = MmAllocateContiguousMemory(0x2000)
+    b({0xC7, 0x06}); d(0xFB0000FB);                          // [esi] = mark
+    b({0x56}); call_thunk(5);                                // AvSetSavedDataAddress(esi)
+    b({0x56, 0x53, 0x68}); d(STR1); call_thunk(0); b({0x83, 0xC4, 0x0C});   // DbgPrint(STR1, ebx, esi)
+    b({0x6A, 0x02}); call_thunk(1); b({0xEB, 0xFE});         // HalReturnToFirmware(2)
+    const uint32_t rel = (uint32_t)(code.size() - (jnz + 4));
+    memcpy(&code[jnz], &rel, 4);
+    b({0x89, 0xC3, 0xFF, 0xB3}); d(0x400); b({0x53, 0x68}); d(STR2); call_thunk(0); b({0x83, 0xC4, 0x0C});
+    call_thunk(6); b({0xFF, 0x30, 0x50, 0x68}); d(STR3); call_thunk(0); b({0x83, 0xC4, 0x0C});
+    b({0x6A, 0x00}); call_thunk(1); b({0xEB, 0xFE});         // HalReturnToFirmware(0)
+    memset(&f[0x1000], 0, 0x800);
+    memcpy(&f[0x1000], code.data(), code.size());
+    return f;
+}
+
+// An XDVDFS disc holding one file, default.xbe.
+std::vector<uint8_t> make_xbe_disc(const std::vector<uint8_t>& xbe) {
+    constexpr uint32_t SECTOR = 2048, FILE_SECTOR = 34;
+    std::vector<uint8_t> disc(FILE_SECTOR * SECTOR + ((xbe.size() + SECTOR - 1) / SECTOR) * SECTOR, 0);
+    const char* magic = "MICROSOFT*XBOX*MEDIA";
+    const size_t vd = 32 * SECTOR, root = 33 * SECTOR;
+    memcpy(&disc[vd], magic, 20);
+    put32(disc, vd + 20, 33);
+    put32(disc, vd + 24, SECTOR);
+    memcpy(&disc[vd + 0x7EC], magic, 20);
+    memset(&disc[root], 0xFF, SECTOR);
+    const char* name = "default.xbe";
+    memset(&disc[root], 0, 4);   // no left or right subtree
+    put32(disc, root + 4, FILE_SECTOR);
+    put32(disc, root + 8, (uint32_t)xbe.size());
+    disc[root + 12] = 0x20;
+    disc[root + 13] = (uint8_t)strlen(name);
+    memcpy(&disc[root + 14], name, strlen(name));
+    memcpy(&disc[FILE_SECTOR * SECTOR], xbe.data(), xbe.size());
+    return disc;
+}
+
 bool contains(const char* s) { return g_out.find(s) != std::string::npos; }
+size_t count(const char* s) {
+    size_t n = 0;
+    for (size_t p = g_out.find(s); p != std::string::npos; p = g_out.find(s, p + 1)) ++n;
+    return n;
+}
 
 // A small FATX disk for the self-test: sector 0 holds a ****PARTINFO**** table
 // and partition 1 (at LBA 8, 1 MiB) is a FATX volume with 512-byte clusters
@@ -225,7 +302,7 @@ std::vector<uint8_t> make_xdvdfs_disc() {
 int main(int argc, char** argv) {
     std::string kernel = XERMU_KERNEL_IMAGE, xbe, dvd;
     uint64_t steps = 400'000'000;
-    bool selftest = false;
+    bool selftest = false, quick_reboot = false;
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0;
     xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
@@ -236,6 +313,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--dvd") && i + 1 < argc) dvd = argv[++i];
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
+        else if (!strcmp(argv[i], "--quick-reboot")) quick_reboot = true;
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
@@ -251,7 +329,7 @@ int main(int argc, char** argv) {
             else encoder = xbox::VideoEncoder::Conexant;
         }
         else {
-            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest] [--steps N] "
+            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] "
                             "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]...\n",
                     argv[0]);
             return 2;
@@ -260,6 +338,17 @@ int main(int argc, char** argv) {
     if (kernel.empty()) {
         printf("no kernel image (configure with the kernel build on)\n");
         return 77;
+    }
+    std::string tmp_dvd;
+    if (quick_reboot) {   // the reboot test's XBE as default.xbe of a disc
+        tmp_dvd = "test_xkernel_quick_reboot.iso";
+        const std::vector<uint8_t> disc = make_xbe_disc(make_reboot_test_xbe());
+        FILE* fp = fopen(tmp_dvd.c_str(), "wb");
+        if (!fp || fwrite(disc.data(), 1, disc.size(), fp) != disc.size()) { printf("cannot write %s\n", tmp_dvd.c_str()); return 1; }
+        fclose(fp);
+        dvd = tmp_dvd;
+        xbe.clear();
+        selftest = false;
     }
     const bool synthetic = xbe.empty() && dvd.empty() && !selftest;
     std::string tmp_xbe;
@@ -338,7 +427,8 @@ int main(int argc, char** argv) {
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
-        if (contains("HalReturnToFirmware") || contains("panic") || contains("[selftest] done")) break;
+        // (A quick reboot does not stop the kernel: it starts the next image.)
+        if (contains("): halting") || contains("panic") || contains("[selftest] done")) break;
         frames = sys.hw->nv2a.diag_scanouts;
         if (progress && done % 10'000'000 == 0)
             printf("[test] %llu M steps: %u frames, %u overlay frames, device time %llu, EIP %08X\n",
@@ -385,6 +475,7 @@ int main(int argc, char** argv) {
     }
     sys.shutdown();
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
+    if (!tmp_dvd.empty()) remove(tmp_dvd.c_str());
 
     const char* milestones_title[] = {
         "xboxkrnl: open Xbox kernel", "debug output on COM1", "[ki] GDT, IDT and TSS loaded", " MB RAM, ",
@@ -407,6 +498,31 @@ int main(int argc, char** argv) {
         printf("[test] the GPU pusher sees other instance memory than the PRAMIN window: %u dwords differ, first at "
                "offset 0x%X\n", pramin_mismatch, pramin_first);
         ++failed;
+    }
+    if (quick_reboot) {
+        // The kernel booted twice, the second time from the launch path, and
+        // the persisted page and the saved frame buffer kept their place and
+        // their contents.
+        unsigned ldp1 = 0, fb1 = 0, ldp2 = 0, mark = 0, fb2 = 0, fbmark = 0;
+        size_t p1 = g_out.find("xbe: launch data page "), p2 = g_out.find("xbe: relaunched, launch data page "),
+               p3 = g_out.find("xbe: saved frame buffer ");
+        const bool parsed =
+            p1 != std::string::npos && p2 != std::string::npos && p3 != std::string::npos &&
+            sscanf(g_out.c_str() + p1, "xbe: launch data page %x, frame buffer %x", &ldp1, &fb1) == 2 &&
+            sscanf(g_out.c_str() + p2, "xbe: relaunched, launch data page %x data %x", &ldp2, &mark) == 2 &&
+            sscanf(g_out.c_str() + p3, "xbe: saved frame buffer %x holds %x", &fb2, &fbmark) == 2;
+        if (!parsed) { printf("[test] the reboot test's lines are missing\n"); ++failed; }
+        else if (ldp1 != ldp2 || mark != 0xC0FFEE01u || fb1 != fb2 || fbmark != 0xFB0000FBu) {
+            printf("[test] quick reboot lost memory: page %08X -> %08X (mark %08X), frame buffer %08X -> %08X (mark %08X)\n",
+                   ldp1, ldp2, mark, fb1, fb2, fbmark);
+            ++failed;
+        }
+        if (count("[ki] GDT, IDT and TSS loaded") != 2) { printf("[test] the kernel did not start twice\n"); ++failed; }
+        if (!contains("[hal] HalReturnToFirmware(2): quick reboot into \\Device\\CdRom0\\default.xbe") ||
+            !contains("[hal] quick reboot 1: ") || !contains("[hal] HalReturnToFirmware(0): halting")) {
+            printf("[test] the quick reboot's kernel lines are missing\n");
+            ++failed;
+        }
     }
     if (frames < expect_frames) { printf("[test] %u frames presented, expected %u\n", frames, expect_frames); ++failed; }
     if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {

@@ -102,9 +102,11 @@ extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, v
 XK_EXPORT(HalReadWritePCISpace);
 
 // HalReturnToFirmware(Routine): 0 halt, 1 reboot, 2 quick reboot, 3 hard
-// reboot, 4 fatal error.  Phase 1 reports and stops; resetting through the
-// SMC (SMBus) comes with the SMBus driver.
+// reboot, 4 fatal error.  A quick reboot restarts the kernel in place
+// (reboot.cpp); the others report and stop (resetting through the SMC is
+// not done).
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine) {
+    if (routine == 2) xk_quick_reboot();
     xk_printf("[hal] HalReturnToFirmware(%u): halting\n", routine);
     xk_halt_forever();
 }

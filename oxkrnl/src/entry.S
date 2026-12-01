@@ -17,11 +17,32 @@ _KernelEntry:
     xorl %ebp, %ebp
     pushl %ebx              // boot info (physical), if EAX holds the magic
     pushl %eax              // boot magic
+    call _xk_image_snapshot // the first time: the writable sections' initial data (reboot.cpp)
     call _xk_main           // never returns
 1:
     cli
     hlt
     jmp 1b
+
+// xk_restart_kernel(boot_info_pa, page_dir_pa): the quick reboot's last
+// step (reboot.cpp).  Interrupts are off.  Switches to the page directory
+// and stack in .xkkeep, puts the writable sections back and enters the
+// kernel again with the boot information.
+    .globl _xk_restart_kernel
+    .p2align 4
+_xk_restart_kernel:
+    cli
+    movl 4(%esp), %ebx
+    movl 8(%esp), %eax
+    movl %eax, %cr3
+    movl $(_xk_reboot_stack + 0x1000), %esp
+    clts
+    fninit
+    pushl %ebx
+    call _xk_image_restore
+    popl %ebx
+    movl $0x49424B58, %eax  // XK_BOOT_MAGIC
+    jmp _KernelEntry
 
     .bss
     .p2align 4

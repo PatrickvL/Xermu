@@ -164,6 +164,12 @@ kernel inside for `--bios`, which exercises the real 2BL hand-off end to end.
    PCI enumeration, the clock ticking, XBE load, thunks, entry, the stub's
    log, the return to firmware).  Runs in both `XERMU_DEVICE_THREADS`
    modes like every test.
+   **Quick reboot (ctest `xkernel_quick_reboot`):** a generated XBE on a
+   generated disc persists a launch data page naming itself and a saved
+   frame buffer, then calls HalReturnToFirmware(2); the test passes when
+   the kernel starts a second time, loads the XBE from the disc and the
+   XBE finds the page and the frame buffer at their old addresses with
+   their contents.
 2. **XDK samples, simplest first** (CreateDevice, then Tri, Vertices,
    Gamepad, ...): `test_xkernel_boot --xbe <sample.xbe>` prints the
    kernel's log.  Each phase is done when the next sample reaches its
@@ -306,7 +312,8 @@ POST codes instead).
 - **Aligned with nboxkrnl upstream master b624049** (2026-11-30): its three
   commits after 9c81dbf were checked against oxkrnl.  6c85da3
   (MmFreeContiguousMemory) and 98b7adf (MmLockUnlockPhysicalPage, a
-  no-op in both; MmPersistContiguousMemory, a PTE mark nothing reads yet)
+  no-op in both; MmPersistContiguousMemory, a PTE mark nothing reads yet;
+  oxkrnl now keeps such pages across a quick reboot)
   match what oxkrnl does.  b624049 (MmQueryAddressProtect,
   MmSetAddressProtect) showed oxkrnl wrong for system memory: it now
   validates a system protection as nboxkrnl does (read-only or read/write,
@@ -617,6 +624,39 @@ AvSendTVEncoderOption (`av_options.cpp`) is ported from nboxkrnl's
 `xermu` branch: the capability query (AV pack, factory standard and
 refresh, the user's flags), which the mode also uses, and the Conexant's
 flicker and luma filters.
+
+## Quick reboot
+
+HalReturnToFirmware(2) (`src/reboot.cpp`), what XLaunchNewImage ends
+with, restarts the kernel in place, without the host:
+
+- At the first entry, before anything writes them, KernelEntry copies the
+  initialised part of the image's writable sections into a stash.  The
+  stash, the hand-over block, a page directory and a stack for the restart
+  are in a section of their own, `.xkkeep`, which is never put back.
+- The reboot runs the routines registered with
+  HalRegisterShutdownNotification, then, with interrupts off, stops what
+  titles drive themselves: NV2A interrupts and the pusher (the display
+  keeps scanning out), the APU's interrupts, sample counter and DSPs, the
+  AC'97 bus masters, both OHCI controllers, the network controller and the
+  IDE bus masters.  Their drivers set them up again in the next image.
+- The hand-over block records what stays: the launch data page, the pages
+  marked with MmPersistContiguousMemory that are still allocated, and the
+  allocation of the AvSetSavedDataAddress frame buffer, as runs split where
+  allocations start (each can still be freed).  It also holds the boot
+  information for the next boot, with the launch path (`dir;file` becomes
+  `dir\file`) as the XBE to load from the media.
+- On the reboot's page directory and stack it puts the writable sections
+  back (zero past their initialised part) and enters KernelEntry again.
+  The memory manager reserves the kept runs before anything else and keeps
+  them persisted; LaunchDataPage and AvGetSavedDataAddress return them in
+  the next image.  Everything else starts fresh.
+- Without a launch path the console would start the dashboard; there is
+  none, so the kernel halts.  Other routines still halt.
+
+Tested by `xkernel_quick_reboot` (above).  The host needs nothing for it;
+test_xkernel_boot stops on the kernel's "halting" line, no longer on any
+HalReturnToFirmware.  Not yet seen on a retail title.
 
 ## Games under the kernel
 

@@ -273,12 +273,6 @@ extern "C" NTSTATUS XBOXAPI NtProtectVirtualMemory(PVOID* base_address, PSIZE_T 
 }
 XK_EXPORT(NtProtectVirtualMemory);
 
-// Contiguous memory that survives a quick reboot: nothing to do until
-// relaunching keeps memory.  (nboxkrnl, upstream 98b7adf, marks the PTEs
-// persistent; nothing reads the mark there either yet.)
-extern "C" VOID XBOXAPI MmPersistContiguousMemory(PVOID, ULONG, BOOLEAN) {}
-XK_EXPORT(MmPersistContiguousMemory);
-
 // The NV2A's instance memory: the 64 KB at physical 0x03FE0000, 64 KB below
 // the top of the first 64 MB (reserved at boot, with its copy at the top of
 // a 128 MB RAM).  The caller keeps the top `bytes` of it (rounded up to

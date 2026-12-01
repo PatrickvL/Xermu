@@ -26,6 +26,8 @@ void xk_start_selftest();
 
 namespace {
 
+const XkBootInfo* g_boot_info;   // the loader's, or the quick reboot's
+
 void fill_hardware_info() {
     // GPU revision: NV2A PMC_BOOT_0's low byte; MCP revision: the LPC
     // bridge's PCI revision ID.
@@ -49,6 +51,8 @@ void XBOXAPI launch_main(void* boot_info) {
 
 }  // namespace
 
+const XkBootInfo* xk_loader_boot_info() { return g_boot_info; }
+
 extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_debug_init();
     const XkBootInfo* bi = nullptr;
@@ -56,8 +60,12 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
         bi = xk_pa_ptr<const XkBootInfo>(boot_info_pa);
         if (bi->magic != XK_BOOT_MAGIC || bi->version != XK_BOOT_VERSION) bi = nullptr;
     }
+    if (xk_quick_reboot_pending()) bi = xk_quick_reboot_boot_info();
+    g_boot_info = bi;
     xk_printf("\nxboxkrnl: open Xbox kernel %s, debug output on %s\n", XK_VERSION_STRING, xk_debug_channel());
-    xk_printf("[boot] boot info: %s\n", bi ? "from the loader" : "none (defaults)");
+    xk_printf("[boot] boot info: %s\n", xk_quick_reboot_pending() ? "from the quick reboot"
+                                         : bi                       ? "from the loader"
+                                                                    : "none (defaults)");
     if (bi && (bi->flags & XK_BOOT_HAVE_KEYS)) {
         memcpy(XboxEEPROMKey, bi->eeprom_key, 16);
         memcpy(XboxCERTKey, bi->cert_key, 16);
@@ -68,6 +76,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[ki] GDT, IDT and TSS loaded\n");
 
     xk_mm_init(bi);
+    xk_quick_reboot_finish();
     if (!ObInitSystem()) xk_panic("object manager initialisation failed");
 
     xk_hal_init();

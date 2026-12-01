@@ -64,6 +64,7 @@ set(XK_SOURCES
     src/ob.cpp
     src/phy.cpp
     src/ps.cpp
+    src/reboot.cpp
     src/rt.cpp
     src/rtl.cpp
     src/rtl_strings.cpp

@@ -25,6 +25,7 @@ constexpr ULONG POOL_MAX_REGIONS = 128;
 ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
 ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
+ULONG g_persist[MAX_PAGES / 32];     // set = kept by a quick reboot (MmPersistContiguousMemory)
 // In pages of their own (xk_mm_init), not in the image, which has to end
 // below physical 0x61000: Halo was seen asking for contiguous memory
 // from there up (lowest address 0x61000) and failing when the kernel's
@@ -38,6 +39,11 @@ void set_used(ULONG pfn, bool used) {
     if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
     else g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
 }
+void set_persist(ULONG pfn, bool persist) {
+    if (persist) g_persist[pfn >> 5] |= 1u << (pfn & 31);
+    else g_persist[pfn >> 5] &= ~(1u << (pfn & 31));
+}
+bool persisted(ULONG pfn) { return g_persist[pfn >> 5] & (1u << (pfn & 31)); }
 void reserve(ULONG pa, ULONG size) {
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
         set_used(p, true);
@@ -117,6 +123,12 @@ void xk_mm_init(const XkBootInfo* bi) {
         reserve(bi_pa, sizeof(XkBootInfo));
         if (bi->xbe_pa && bi->xbe_size) reserve(bi->xbe_pa, bi->xbe_size);
     }
+    // After a quick reboot: the memory the last image persisted, where it was.
+    const XkKeptRange* kept;
+    const ULONG kept_count = xk_kept_ranges(&kept);
+    for (ULONG i = 0; i < kept_count; ++i)
+        if (kept[i].pa < g_ram_size && kept[i].pages <= (g_ram_size - kept[i].pa) / XK_PAGE_SIZE)
+            reserve(kept[i].pa, kept[i].pages * XK_PAGE_SIZE);
 
     // The per-page tables, top down from the highest free pages (the
     // allocator records runs in one of them, so it cannot place them).
@@ -136,6 +148,14 @@ void xk_mm_init(const XkBootInfo* bi) {
         g_run = tables;
         g_protect = tables + g_pages;
         g_run[start] = (USHORT)count;
+    }
+    // The kept ranges stay allocations of their own (each can be freed) and
+    // stay persisted.
+    for (ULONG i = 0; i < kept_count; ++i) {
+        const ULONG pfn = kept[i].pa / XK_PAGE_SIZE;
+        if (kept[i].pa >= g_ram_size || kept[i].pages > g_pages - pfn || !kept[i].pages) continue;
+        g_run[pfn] = (USHORT)kept[i].pages;
+        for (ULONG p = 0; p < kept[i].pages; ++p) set_persist(pfn + p, true);
     }
 
     // Our page directory: RAM at 0x80000000, devices identity mapped.
@@ -204,6 +224,7 @@ void xk_release_reserved_pages(ULONG pa, ULONG size) {
     ULONG flags = xk_save_flags_cli();
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size) / XK_PAGE_SIZE && p < g_pages; ++p) {
         set_used(p, false);
+        set_persist(p, false);
         g_run[p] = 0;
         g_protect[p] = 0;
     }
@@ -216,6 +237,7 @@ void xk_free_pages(ULONG pa) {
     ULONG flags = xk_save_flags_cli();
     for (ULONG i = 0; i < g_run[pfn]; ++i) {
         set_used(pfn + i, false);
+        set_persist(pfn + i, false);
         g_protect[pfn + i] = 0;
     }
     g_run[pfn] = 0;
@@ -250,6 +272,7 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
         invlpg(v);
         if (pfn < g_pages) {
             set_used(pfn, false);
+            set_persist(pfn, false);
             g_run[pfn] = 0;
         }
     }
@@ -296,6 +319,44 @@ void xk_protect_user_range(ULONG va, ULONG size, ULONG protect) {
 ULONG xk_contiguous_allocation_size(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
     return pfn < g_pages ? (ULONG)g_run[pfn] * XK_PAGE_SIZE : 0;
+}
+
+void xk_persist_pages(ULONG pa, ULONG size, bool persist) {
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
+        set_persist(p, persist);
+    xk_restore_flags(flags);
+}
+
+ULONG xk_allocation_start(ULONG pa) {
+    ULONG pfn = pa / XK_PAGE_SIZE;
+    if (pfn >= g_pages || !page_used(pfn)) return ~0u;
+    for (ULONG p = pfn + 1; p-- > 0;)
+        if (g_run[p]) return p + g_run[p] > pfn ? p * XK_PAGE_SIZE : ~0u;
+    return ~0u;
+}
+
+// The persisted pages still in use, as runs that start anew where an
+// allocation starts (so each can still be freed on its own after the
+// reboot).  Runs past `max` are dropped, with a line.
+ULONG xk_collect_persisted(XkKeptRange* out, ULONG max) {
+    ULONG n = 0, dropped = 0;
+    bool open = false;
+    for (ULONG p = 0; p < g_pages; ++p) {
+        if (!persisted(p) || !page_used(p)) {
+            open = false;
+            continue;
+        }
+        if (open && !g_run[p]) {
+            ++out[n - 1].pages;
+            continue;
+        }
+        open = n < max;
+        if (open) out[n++] = {p * XK_PAGE_SIZE, 1};
+        else ++dropped;
+    }
+    if (dropped) xk_printf("[mm] quick reboot: %u persisted pages not kept (too many ranges)\n", dropped);
+    return n;
 }
 
 ULONG xk_free_page_count() {
