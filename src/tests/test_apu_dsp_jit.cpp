@@ -27,8 +27,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
-#include <random>
 #include <vector>
+#if defined(__APPLE__)
+#include <sys/sysctl.h>
+#endif
 
 using namespace xbox;
 using namespace xbox::dsp56k;
@@ -55,9 +57,18 @@ void periph_write(void* user, uint32_t addr, uint32_t val) {
 
 constexpr uint32_t kVba = 0x800;     // exception vectors: NOPs, so exceptions are fast interrupts
 
+// splitmix64: seeding is free (a std::mt19937_64 fills 312 words per case)
+// and each number costs a few instructions; the case setup fills all of X
+// and Y memory with it.
 struct Rng {
-    std::mt19937_64 g;
-    explicit Rng(uint64_t seed) : g(seed) {}
+    uint64_t state;
+    explicit Rng(uint64_t seed) : state(seed) {}
+    uint64_t g() {
+        uint64_t z = (state += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
     uint32_t u32() { return (uint32_t)g(); }
     uint32_t below(uint32_t n) { return (uint32_t)(g() % n); }
     bool chance(uint32_t pct) { return below(100) < pct; }
@@ -391,8 +402,21 @@ int sweep_budgets() {
            sweep_budgets(rts_prog, 1, "RTS");
 }
 
+// Under Rosetta 2 (an x86-64 build on Apple silicon) each compiled block is
+// translated again, which makes a case several times dearer: fewer cases
+// by default there.
+static bool under_rosetta() {
+#if defined(__APPLE__)
+    int translated = 0;
+    size_t size = sizeof(translated);
+    return sysctlbyname("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated == 1;
+#else
+    return false;
+#endif
+}
+
 int main(int argc, char** argv) {
-    const int cases = argc > 1 ? atoi(argv[1]) : 10000;
+    const int cases = argc > 1 ? atoi(argv[1]) : under_rosetta() ? 2500 : 10000;
     const uint64_t seed = argc > 2 ? strtoull(argv[2], nullptr, 0) : 1;
     const int only = argc > 3 ? atoi(argv[3]) : -1;
     xlog::set_level(only >= 0 ? xlog::Level::info : xlog::Level::error);
