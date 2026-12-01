@@ -77,19 +77,24 @@ inline uint32_t xkernel_cache_mb_from_env() {
 
 // A zero-filled disk image whose pages the host maps when first written
 // (calloc of a large block maps zero pages), unlike a std::vector, which
-// writes every byte.
+// writes every byte.  On Windows, where calloc would commit the whole
+// block, it is reserved and committed in chunks as touched
+// (xkernel_disk.cpp).
+uint8_t* xkernel_disk_alloc(size_t bytes);
+void xkernel_disk_free(uint8_t* p, size_t bytes);
+
 class XkernelDisk {
 public:
     XkernelDisk() = default;
-    explicit XkernelDisk(size_t bytes) : ptr_(static_cast<uint8_t*>(std::calloc(bytes, 1))), size_(ptr_ ? bytes : 0) {}
+    explicit XkernelDisk(size_t bytes) : ptr_(xkernel_disk_alloc(bytes)), size_(ptr_ ? bytes : 0) {}
     XkernelDisk(XkernelDisk&& o) noexcept : ptr_(o.ptr_), size_(o.size_) { o.ptr_ = nullptr; o.size_ = 0; }
     XkernelDisk& operator=(XkernelDisk&& o) noexcept {
-        if (this != &o) { std::free(ptr_); ptr_ = o.ptr_; size_ = o.size_; o.ptr_ = nullptr; o.size_ = 0; }
+        if (this != &o) { xkernel_disk_free(ptr_, size_); ptr_ = o.ptr_; size_ = o.size_; o.ptr_ = nullptr; o.size_ = 0; }
         return *this;
     }
     XkernelDisk(const XkernelDisk&) = delete;
     XkernelDisk& operator=(const XkernelDisk&) = delete;
-    ~XkernelDisk() { std::free(ptr_); }
+    ~XkernelDisk() { xkernel_disk_free(ptr_, size_); }
     uint8_t* data() { return ptr_; }
     size_t size() const { return size_; }
     uint8_t& operator[](size_t i) { return ptr_[i]; }

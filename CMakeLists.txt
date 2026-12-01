@@ -279,6 +279,8 @@ add_library(xermu_cpu STATIC ${COMMON_SOURCES} src/api/cpu.cpp)
 # The MCPX APU DSP's JIT: the Xbox device code is header-only, compiled into
 # each executable, all of which link this library.
 target_sources(xermu_cpu PRIVATE src/xbox/apu_dsp_jit.cpp)
+# The guest-kernel tools' title disk backing (lazy commit on Windows).
+target_sources(xermu_cpu PRIVATE src/xbox/xkernel_disk.cpp)
 # The NIC's user-mode NAT (src/xbox/net_nat.hpp): host sockets, a poll thread.
 target_sources(xermu_cpu PRIVATE src/xbox/net_nat.cpp)
 if(WIN32)
