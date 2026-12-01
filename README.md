@@ -295,9 +295,10 @@ run its logic faster (a 60 or 120 FPS unlock, a tick-rate or physics patch)
 moves in steps that the unmodified games of other players, on consoles or
 emulators, cannot follow: its players seem to teleport. The same happens
 between players using different patches, and with a machine that runs
-faster than real time. So while the network is on, Xermu holds the guest's
-clocks to the wall clock (the 733 MHz CPU clock, 59.94 Hz vblank and kernel
-time never run ahead), and any future patch, cheat, frame-rate unlock or
+faster than real time. So Xermu holds the guest's clocks to the wall clock
+(the 733 MHz CPU clock, 59.94 Hz vblank and kernel time never run ahead): in
+the frontend always, in the headless capture tool while the network is on.
+Any future patch, cheat, frame-rate unlock or
 fast-forward feature must pass the online-safe gate
 (`xbox::online_safe_allows()`, `src/xbox/online_session.hpp`) and is refused
 while online. Presentation-only enhancements, such as the render scale, stay
