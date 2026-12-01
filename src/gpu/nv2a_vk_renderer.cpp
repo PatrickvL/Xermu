@@ -830,20 +830,23 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 // One pusher iteration, all GPU-driven: parse until the end of a batch,
 // then load the batch's surface, draw, store the surface.  When the parser
 // found nothing to draw it zeroes the dispatch and draw counts.
-void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
+void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse, bool raster_passes,
+                                      uint32_t known_draws) {
     const VkDeviceSize ctl_off = GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
 
     profiler.mark(cmd, iteration, 0);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-    vkCmdDispatch(cmd, 1, 1, 1);   // serial: one invocation walks the push buffer
-    barrier_all(cmd);
+    if (parse) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+        vkCmdDispatch(cmd, 1, 1, 1);   // serial: one invocation walks the push buffer
+        barrier_all(cmd);
+    }
     profiler.mark(cmd, iteration, P::PARSE + 1);
 
-    if (!raster) {
+    if (!raster || !raster_passes) {
         // Parser only (see `raster`).  The profiler's queries are still
         // written: the remaining phases time as zero.
         for (uint32_t p = P::CLEAR; p < P::PHASES; ++p) {
@@ -856,7 +859,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
         return;
     }
 
-    if (!caps.full()) {
+    if (!caps.full() && known_draws == ~0u) {
         // A fixed MAX_DRAWS slots are drawn: zero the unused ones' instance
         // count (the parser writes whole commands for the slots it uses).
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, draw_cull_pipeline);
@@ -897,7 +900,30 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    if (caps.full()) {
+    if (known_draws != ~0u) {
+        // The CPU knows the count: exactly those slots, without the
+        // indirect count (drivers may emit every one of maxDrawCount draws,
+        // predicated).  Without the interlock a barrier between the draws,
+        // as below.
+        if ((caps.interlock || known_draws <= 1) && caps.multi_draw_indirect) {
+            if (known_draws)
+                vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET, known_draws,
+                                  sizeof(GpuDrawCommand));
+        } else {
+            VkMemoryBarrier mb = {};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+            for (uint32_t i = 0; i < known_draws; ++i) {
+                vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand),
+                                  1, sizeof(GpuDrawCommand));
+                if (!caps.interlock && i + 1 < known_draws)
+                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                         VK_DEPENDENCY_BY_REGION_BIT, 1, &mb, 0, nullptr, 0, nullptr);
+            }
+        }
+    } else if (caps.full()) {
         vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
                                state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
                                GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
@@ -1028,14 +1054,21 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // renders need one (a title polling DMA_GET while the pusher waits in a
     // flip stall, or with a few methods pending), and an iteration with
     // nothing to do still costs its passes (about 1.5 ms on an Intel Xe).
+    //
+    // The first submission parses only.  The CPU then reads what the batch
+    // needs (a clear, surface passes, its draw count) and records the
+    // raster passes in a second submission only if there is anything to do,
+    // with the draw count it read.  A render with nothing to draw (a title
+    // polling the GPU, fences) then costs one parse pass.
     uint32_t iterations = 1;
     for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
+        const bool split = submit == 0;
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
         profiler.begin_submit(cmd_render, iterations);
         barrier_all(cmd_render);   // host writes → GPU
         for (uint32_t i = 0; i < iterations; ++i)
-            record_iteration(cmd_render, i);
+            record_iteration(cmd_render, i, true, !split);
         iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
         profiler.end_commands(cmd_render);
         vkEndCommandBuffer(cmd_render);
@@ -1043,6 +1076,19 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         submit_and_wait();
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
         profiler.end_submit();
+        if (split && raster && (c->clear[0] != 0 || (c->dispatch[0] && c->dispatch[1]) || c->draw_count != 0)) {
+            vkResetCommandBuffer(cmd_render, 0);
+            vkBeginCommandBuffer(cmd_render, &bi);
+            profiler.begin_submit(cmd_render, 1);
+            barrier_all(cmd_render);
+            record_iteration(cmd_render, 0, false, true, std::min(c->draw_count, GpuBufferLayout::MAX_DRAWS));
+            profiler.end_commands(cmd_render);
+            vkEndCommandBuffer(cmd_render);
+            t_submit = profiler.now();
+            submit_and_wait();
+            profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
+            profiler.end_submit();
+        }
         if (trace)
             xlog::print(xlog::Level::trace, "[nv2a_vk]   submit %u: get=0x%08X partial=%08X/%u status=%u draws=%u methods=%u batch=%u\n",
                         submit, c->dma_get, c->partial_method, c->partial_count, c->status,

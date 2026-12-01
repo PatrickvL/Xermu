@@ -544,7 +544,12 @@ private:
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments);
-    void record_iteration(VkCommandBuffer cmd, uint32_t iteration);
+    // One pusher iteration: the parse pass and/or the raster passes (clear,
+    // load, draw, store).  known_draws: the batch's draw count when the CPU
+    // has read it back (raster passes recorded after a parse-only
+    // submission), else ~0u (the GPU's count, up to MAX_DRAWS slots).
+    void record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse = true, bool raster_passes = true,
+                          uint32_t known_draws = ~0u);
     void write_back_dirty();
     void destroy_ram_buffer();
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);
