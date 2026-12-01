@@ -17,6 +17,19 @@ uint fld(uvec4 w, uint word, uint bit, uint len) {
     return (w[word] >> bit) & ((1u << len) - 1u);
 }
 
+// A NaN result is the canonical 0x7FFFFFFF, whatever the operands' NaN
+// (Vertex_shader_exceptional_*: qNaN · 1.5, 1.5 + sNaN, inf - inf, RCP of
+// any NaN all give 0x7FFFFFFF).
+float canon_nan(float v) { return (floatBitsToUint(v) & 0x7FFFFFFFu) > 0x7F800000u ? uintBitsToFloat(0x7FFFFFFFu) : v; }
+vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v.z), canon_nan(v.w)); }
+
+// A float's bits as a signed integer in sign-magnitude order (negative
+// values flipped below zero, -0 just below +0).
+ivec4 order_key(vec4 v) {
+    ivec4 b = floatBitsToInt(v);
+    return mix(b, b ^ ivec4(0x7FFFFFFF), lessThan(b, ivec4(0)));
+}
+
 // Operand: mux 1 = temp, 2 = input, 3 = constant.
 vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     vec4 x;
@@ -42,15 +55,21 @@ float hw_mul1(float a, float b) {
     if (a == 0.0 || b == 0.0) return 0.0;
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
-    if (ea == 0u || eb == 0u || ea == 0xFFu || eb == 0xFFu) return a * b;
+    // Denormal operands count as zero (MAD den·inf + 1.5 = 1.5).
+    if (ea == 0u || eb == 0u) return 0.0;
+    if (ea == 0xFFu || eb == 0xFFu) return canon_nan(a * b);
     uint hi, lo;
     umulExtended((ua & 0x7FFFFFu) | 0x800000u, (ub & 0x7FFFFFu) | 0x800000u, hi, lo);
     // The 48-bit product's top 24 bits (bit 47 is hi bit 15).
     bool top = (hi & 0x8000u) != 0u;
     uint m = top ? (hi << 8) | (lo >> 24) : (hi << 9) | (lo >> 23);
     int e = int(ea + eb) - 127 + (top ? 1 : 0);
-    if (e <= 0 || e >= 255) return a * b;
-    return uintBitsToFloat(((ua ^ ub) & 0x80000000u) | (uint(e) << 23) | (m & 0x7FFFFFu));
+    uint sign = (ua ^ ub) & 0x80000000u;
+    // No infinity or denormal from finite operands: overflow saturates at
+    // ±MAX, underflow gives a signed zero (MUL MAX·2 = MAX, -2^-126·0.5 = -0).
+    if (e >= 255) return uintBitsToFloat(sign | 0x7F7FFFFFu);
+    if (e <= 0) return uintBitsToFloat(sign);
+    return uintBitsToFloat(sign | (uint(e) << 23) | (m & 0x7FFFFFu));
 }
 vec4 hw_mul(vec4 a, vec4 b) {
     return vec4(hw_mul1(a.x, b.x), hw_mul1(a.y, b.y), hw_mul1(a.z, b.z), hw_mul1(a.w, b.w));
@@ -59,7 +78,7 @@ vec4 hw_mul(vec4 a, vec4 b) {
 float hw_sum(vec4 t) {
     uvec4 u = floatBitsToUint(t);
     uvec4 e = (u >> 23) & 0xFFu;
-    if (any(equal(e, uvec4(0xFFu)))) return t.x + t.y + t.z + t.w;
+    if (any(equal(e, uvec4(0xFFu)))) return canon_nan(t.x + t.y + t.z + t.w);
     // (denormals count as zero)
     uint emax = max(max(e.x, e.y), max(e.z, e.w));
     if (emax == 0u) return 0.0;
@@ -75,6 +94,11 @@ float hw_sum(vec4 t) {
     uint a = uint(abs(s));
     int msb = findMSB(a);
     if (msb > 23) a &= ~((1u << uint(msb - 23)) - 1u);   // truncate to 24 bits
+    // The result's exponent: overflow saturates at ±MAX (ADD MAX + MAX),
+    // a denormal result flushes to zero (1.5·2^-126 - 2^-126).
+    int re = int(emax) - 155 + msb + 127;
+    if (re >= 255) return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
+    if (re <= 0) return 0.0;
     float r = ldexp(float(a), int(emax) - 155);
     return s < 0 ? -r : r;
 }
@@ -119,10 +143,16 @@ void run_program(uint start) {
             break;
         case 7u:  m = vec4(hw_dot4(A, B)); break;                   // DP4
         case 8u:  m = vec4(1.0, hw_mul(A.yyyy, B.yyyy).y, A.z, B.w); break; // DST
-        case 9u:  m = min(A, B); break;                             // MIN
-        case 10u: m = max(A, B); break;                             // MAX
-        case 11u: m = vec4(lessThan(A, B)); break;                  // SLT
-        case 12u: m = vec4(greaterThanEqual(A, B)); break;          // SGE
+        // MIN / MAX select an operand in the same sign-magnitude order
+        // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
+        case 9u:  m = mix(A, B, lessThan(order_key(B), order_key(A))); break;   // MIN
+        case 10u: m = mix(A, B, greaterThan(order_key(B), order_key(A))); break; // MAX
+        // SLT / SGE compare the operands' bits in sign-magnitude order, a
+        // total order: -0 < +0 < denormals, and a NaN equals the same NaN
+        // (Vertex_shader_exceptional_* comparator rows: SGE(NaN, NaN) = 1,
+        // SGE(-0, +0) = 0, SGE(+0, denormal) = 0).
+        case 11u: m = vec4(lessThan(order_key(A), order_key(B))); break;          // SLT
+        case 12u: m = vec4(greaterThanEqual(order_key(A), order_key(B))); break;  // SGE
         case 13u:                                                   // ARL
             // Infinite, NaN and huge operands make A0-relative constant
             // reads return zero (Vertex_shader_exceptional_ILU ARL page:
@@ -142,7 +172,8 @@ void run_program(uint start) {
             // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
             // put 1/(2^-65) at exactly 2^64).
             float av = clamp(abs(v), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));
-            il = vec4(v < 0.0 ? -av : av);
+            il = vec4((floatBitsToUint(v) >> 31) != 0u ? -av : av);   // (1/-inf = -0: -2^-64)
+            if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
             break;
         }
         case 4u: il = vec4(inversesqrt(abs(C.x))); break;           // RSQ
@@ -169,6 +200,7 @@ void run_program(uint start) {
         }
         default: break;
         }
+        if (ilu >= 2u) il = canon_nan(il);
 
         uint mac_mask = fld(w, 3u, 24u, 4u), ilu_mask = fld(w, 3u, 16u, 4u);
         uint out_r = fld(w, 3u, 20u, 4u);
