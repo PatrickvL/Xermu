@@ -1043,6 +1043,21 @@ inline bool apu_gp_running(const ApuState& apu) {
     return (apu.gp_rst() & run) == run;
 }
 
+// A DSP released from reset runs its program at once, not at the next
+// frame: for up to `budget` cycles, until it idles to wait for the frame
+// signal.  On the CPU thread (no frame job runs), so its DMA goes straight
+// to guest memory.  The EP's first output block depends on it: DirectSound
+// starts the EP and the AC'97 together, with the EP's output FIFO 384
+// samples ahead of the AC'97, and its EP program (as observed) initialises
+// on its first run, arms itself on the second and writes a block from the
+// third.  Started only at the first frame, each EP block landed 256
+// samples later, behind the AC'97's position, and the AC'97 played the
+// samples of that block before its position one ring lap stale.
+inline void apu_dsp_run_from_reset(McpxDsp& d, uint64_t budget) {
+    d.core.idle = false;
+    d.frame_cycles = mcpx_dsp_run(d, budget);
+}
+
 // GPRST: the DSP is held in reset unless both GPRST and GPDSPRST are set;
 // setting them starts it after the boot ROM copies the program image from
 // scratch memory into P memory.  (CPU thread, frame job finished.)
@@ -1054,6 +1069,7 @@ inline void apu_gp_reset_write(ApuState& apu, uint32_t val) {
     } else if (!was_running) {
         apu_gp_dma_load(apu, apu.job.dma);
         mcpx_dsp_bootstrap(apu.gp);
+        apu_dsp_run_from_reset(apu.gp, apu.gp_cycles_per_frame);
         // Some titles restart the GP very often: log the first few only.
         if (++apu.gp_starts <= 8)
             xlog::print(xlog::Level::info, "[APU] GP started (GPRST=%X, P:0=%06X)%s\n",
@@ -1109,6 +1125,7 @@ inline void apu_ep_reset_write(ApuState& apu, uint32_t val) {
     } else if (!was_running) {
         apu_ep_dma_load(apu, apu.job.ep_dma);
         mcpx_dsp_bootstrap(apu.ep);
+        apu_dsp_run_from_reset(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
         if (++apu.ep_starts <= 8)
             xlog::print(xlog::Level::info, "[APU] EP started (EPRST=%X, P:0=%06X)%s\n",
                         val, apu.ep.core.pmem[0], apu.ep_starts == 8 ? " (further starts not logged)" : "");

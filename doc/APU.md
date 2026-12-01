@@ -98,39 +98,40 @@ second, and the WAV's length against the device time run (frames / 1500).
 
 ## Open items
 
-- **Block seams in the analog output.**  The EP writes each 256-sample
-  block into the AC'97 ring while the AC'97 is already some way into that
-  block: the samples before the AC'97 position are one ring lap (43 ms)
-  old, the rest are new, so the output has a seam at the AC'97's position
-  and one at the block end, once per block (visible as excess
-  second-difference energy at two fixed phases of the 32-sample frame
-  grid).  The VP's mixbins and the GP's output rings are seamless; the
-  seams come in between the EP and the AC'97.  The AC'97's offset into the
-  block follows the AC'97's own position, not the EP's frame phase (moving
-  the AC'97 start by 200 samples moves the seam by as much; by 256
-  samples, not at all).  Hypothesis, untested: DirectSound chooses the
-  block from a position it read earlier, from the AC'97 or the sample
-  counter.  The
-  seams are there under both kernels (so the HLE interrupt latency below
-  is not their cause), and running the SE frames strictly on time (owing
-  the frames a stopped front end misses) makes them worse.  How the
-  hardware keeps the EP's blocks ahead of the AC'97 is open; candidates
-  (untested): the AC'97 start position, an AC'97 read-ahead, the EP's
-  frame phase.  Tested: running the EP one frame earlier or later than now
-  makes the seams worse.
-- **APU interrupt latency under the HLE kernel.**  The HLE delivers device
-  interrupts only at the start of a scheduler step, and a step can run for
-  many frames of device time.  With frequent idle-voice traps (DirectMusic
-  ends notes all the time), the CPU took 8-31 frames to take nearly half of
-  the traps measured.  The SE stalls while the front end is trapped or
-  halted (as in xemu), so those frames are lost: the sample counter
-  (XGSCNT, DirectSound's clock) ran 13 % slow in Ultra Bust-A-Move.  How fast
-  hardware takes the trap is not measured.  Proposed, untested: deliver
-  the interrupt when the line rises (at the next trace boundary).  Tried
-  and not committed: owing the missed frames and running them when the
-  front end resumes; it kept the clock right but made the block seams
-  worse.
+- **Block seams in the analog output (fixed in part).**  DirectSound
+  starts the EP and the AC'97 together, with the EP's output FIFO pointer
+  384 samples ahead of the AC'97.  Its EP program (as observed) initialises
+  on its first run, arms itself on the second and writes a 256-sample block
+  from the third.  When the DSPs ran only at frames, the first run was at
+  the first frame, each block landed behind the AC'97's position, and the
+  AC'97 played the part of every block before its position one ring lap
+  (43 ms) stale: a seam at the AC'97's position and one at the block end.
+  A DSP released from reset now runs at once, until it idles; the EP's
+  blocks then land about 87 samples ahead of the AC'97.  Measured after
+  the change: no seams in Halo and Galleon under HLE (Halo had them
+  before).  What remains: each SE frame lost while the front end is
+  stopped (next item) moves the EP 32 samples further behind the AC'97,
+  and three lost frames use up the margin.  In Ultra Bust-A-Move (DirectMusic), which
+  traps the front end constantly, seams remain under both kernels: under
+  HLE 5-7 % of the frames were lost in two runs, under oxkrnl about 1 %.
+- **SE frames lost while the front end is stopped.**  The SE stalls while
+  the front end is trapped or halted (as in xemu), so frames due meanwhile
+  are lost and the sample counter (XGSCNT, DirectSound's clock) falls
+  behind.  Measured in Ultra Bust-A-Move: under HLE the CPU took 8 or
+  more frames to resume the front end after nearly half of the traps,
+  before and after the HLE change that ends a step on a new device
+  interrupt; under oxkrnl no trap took 8 frames, but about 1 % of the
+  frames were still lost.  How fast hardware takes the trap, and whether
+  its SE stalls at all while the front end is halted, are not known.
+  Tried and not committed: owing the missed frames and running them when
+  the front end resumes; it keeps the clock right but runs frames in
+  bursts.
 - **Not verified yet:** reverb and other GP effects against expected
   output, WMA/streaming paths, 3D audio against a reference.  Under oxkrnl
-  Ultra Bust-A-Move was run: it plays music, with the same block
-  seams; its frame loss was not measured.
+  Ultra Bust-A-Move was run: it plays music.
+- **The Simpsons: Road Rage's GP effect setup goes wrong.**  After its effect image is
+  loaded, its GP program rebuilds a circular-scratch DMA list with
+  zero parameters; the list's transfers then overwrite GP X memory from
+  $000, the list itself included, and the GP runs into garbage
+  descriptors (logged as "DMA format 4 not handled" and a DMA to
+  $F0F0F0).  Same with the JIT off.  Cause not found yet.

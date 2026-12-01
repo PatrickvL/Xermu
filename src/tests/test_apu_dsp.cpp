@@ -762,6 +762,42 @@ static void test_voice_positions() {
           notified(2, pavs::NOTIFIER_SSLA_DONE), notified(2, pavs::NOTIFIER_SSLB_DONE));
 }
 
+// A DSP released from reset runs its program at once, until it idles: the
+// program's initialisation is done before the first frame, which then runs
+// its frame work.
+static void test_run_from_reset() {
+    std::vector<uint8_t> ram(kRamSize);
+    auto apu = std::make_unique<ApuState>();
+    apu->ram = ram.data();
+    apu->ram_size = kRamSize;
+    auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
+    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+    for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
+    reg_w(papu::GPSADDR, kGpsTable);
+    reg_w(papu::GPSMAXSGE, 3);
+    // Init: X:$20 = 1, idle; then per frame: ack, X:$21 += 1, idle.
+    Prog p;
+    p.alu(kClrA)                        // 0: clr a
+     .op(0x000008)                      // 1: inc a
+     .movem_aa(A0, kSpaceX, 0x20, 0)    // 2: move a0,x:$20
+     .op(0x0A8420)                      // 3: bset #0,x:$ffffc4 (idle)
+     .op(0x0A8581, 4)                   // 4: jclr #1,x:$ffffc5,4 (frame start)
+     .op(0x0A8521)                      // 6: bset #1,x:$ffffc5 (ack)
+     .alu(kClrA)                        // 7: clr a
+     .movem_aa(A0, kSpaceX, 0x21, 1)    // 8: move x:$21,a0
+     .op(0x000008)                      // 9: inc a
+     .movem_aa(A0, kSpaceX, 0x21, 0)    // 10: move a0,x:$21
+     .op(0x0A8420)                      // 11: bset #0,x:$ffffc4 (idle)
+     .jmp(4);
+    for (uint32_t i = 0; i < p.here(); ++i) w32(kGpsPages + i * 4, p.w[i]);
+    reg_w(papu::GP_BASE + papu::GPRST, papu::GPRST_GPRST | papu::GPRST_GPDSPRST);
+    CHECK(apu->gp.core.xmem[0x20] == 1 && apu->gp.core.xmem[0x21] == 0 && apu->gp.core.idle,
+          "GP ran its initialisation at reset: X:20=%X X:21=%X", apu->gp.core.xmem[0x20], apu->gp.core.xmem[0x21]);
+    reg_w(papu::SECTL, papu::SECTL_XCNTMODE);
+    apu_frame(*apu);
+    CHECK(apu->gp.core.xmem[0x21] == 1, "the first frame runs the frame work: X:21=%X", apu->gp.core.xmem[0x21]);
+}
+
 int main() {
     test_alu();
     test_mac();
@@ -770,6 +806,7 @@ int main() {
     test_stack();
     test_addressing();
     test_glue();
+    test_run_from_reset();
     test_threads();
     test_fifo_moved_in_flight();
     test_voice_positions();
