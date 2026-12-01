@@ -15,7 +15,8 @@
 //  * keeps guest time at hardware speed: the guest's clocks (733 MHz TSC,
 //    59.94 Hz vblank, kernel time) follow the device clock as always, and
 //    the device clock is held to the wall clock (RealtimePacer) instead of
-//    running ahead on a fast host; there is no fast-forward;
+//    running ahead on a fast host (the frontend's emulation thread does that
+//    offline too; xermu_capture only online); there is no fast-forward;
 //  * still allows presentation-only enhancements (render scale, texture or
 //    mesh replacement) that change neither guest code nor guest timing.
 //

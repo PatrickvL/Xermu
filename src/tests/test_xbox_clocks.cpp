@@ -8,6 +8,8 @@
 // The ticks are driven by hand (hw_tick_callback), as the run loop does.
 #include "xbox/setup.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -96,12 +98,51 @@ void test_pm_timer_against_pit() {
     check(periods == 100, what);
 }
 
+// Real-time pacing (XboxHardware::realtime, as the emulation thread sets
+// it): the tick callbacks hold the device clock to the wall clock, within a
+// few milliseconds at every point, through instruction ticks and burst ticks
+// alike.  Without a pacer the device clock runs as fast as the host ticks.
+void test_realtime_pacing() {
+    using clock = std::chrono::steady_clock;
+    std::printf("Real-time pacing\n");
+    Machine m;
+    xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);
+    m.hw->realtime = &pacer;
+    const uint64_t t0 = m.hw->device_time;
+    const auto w0 = clock::now();
+    constexpr uint64_t kTicks = xbox::DEVICE_TICKS_PER_SECOND / 5;   // 200 ms of device time
+    double max_lead_ms = -1e9;
+    for (uint64_t i = 0; i < kTicks; ++i) {
+        if (i % 2) xbox::hw_tick_callback(m.hw.get());
+        else xbox::hw_tick_burst_callback(m.hw.get());
+        if (i % 256 == 0) {
+            const double guest_ms = double(m.hw->device_time - t0) * 1e3 / xbox::DEVICE_TICKS_PER_SECOND;
+            const double wall_ms = std::chrono::duration<double, std::milli>(clock::now() - w0).count();
+            max_lead_ms = std::max(max_lead_ms, guest_ms - wall_ms);
+        }
+    }
+    const double wall_ms = std::chrono::duration<double, std::milli>(clock::now() - w0).count();
+    char what[96];
+    std::snprintf(what, sizeof what, "200 ms of device time took %.1f ms (>= 195)", wall_ms);
+    check(wall_ms >= 195.0, what);
+    std::snprintf(what, sizeof what, "device clock at most %.2f ms ahead of the wall clock (<= 3)", max_lead_ms);
+    check(max_lead_ms <= 3.0, what);
+
+    m.hw->realtime = nullptr;   // unpaced (xermu_capture offline)
+    const auto w1 = clock::now();
+    m.ticks(kTicks);
+    const double free_ms = std::chrono::duration<double, std::milli>(clock::now() - w1).count();
+    std::snprintf(what, sizeof what, "unpaced: 200 ms of device time took %.1f ms (< 195)", free_ms);
+    check(free_ms < 195.0, what);
+}
+
 } // namespace
 
 int main() {
     test_pm_timer_rate();
     test_pit_rate();
     test_pm_timer_against_pit();
+    test_realtime_pacing();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }

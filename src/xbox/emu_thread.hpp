@@ -114,9 +114,18 @@ private:
         // Steps per iteration.  Large enough for meaningful progress,
         // small enough that pause/stop respond promptly.
         constexpr uint32_t STEPS_PER_ITER = 4'000'000;
-        // Online the device clock is held to the wall clock: a fast host
-        // must not run the guest ahead of the other players.
+        // The device clock is held to the wall clock (hw_pace): the guest
+        // runs at hardware speed, as on the console, and online never ahead
+        // of the other players.  Unpaced, a fast host runs it ahead of real
+        // time (the device clock counts executed instructions and skips
+        // through idle and spin loops), and the title's timing and audio
+        // with it: the host audio sink then drops what does not fit.
         RealtimePacer pacer(DEVICE_TICKS_PER_SECOND);
+        XboxHardware* paced = nullptr;
+        struct Unpace {   // the pacer lives here: no machine keeps it after run()
+            XboxHardware*& hw;
+            ~Unpace() { if (hw) hw->realtime = nullptr; }
+        } unpace{paced};
 
         while (!stop_flag.load(std::memory_order_acquire)) {
             // Handle pause.
@@ -136,7 +145,11 @@ private:
                 continue;
             }
 
-            if (sys->hw && sys->hw->online.active()) pacer.pace(sys->hw->device_time);
+            if (sys->hw != paced) {
+                if (paced) paced->realtime = nullptr;
+                paced = sys->hw;
+                if (paced) paced->realtime = &pacer;
+            }
             if (boot_mode == BootMode::Nboxkrnl || boot_mode == BootMode::LleKernel) {
                 // A kernel of its own (nboxkrnl, or an xboxkrnl.exe booted
                 // from its entry point): plain execution, real interrupts.

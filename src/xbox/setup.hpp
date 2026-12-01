@@ -81,6 +81,11 @@ struct XboxHardware {
     // Held while the network is connected: online_session_active() (the
     // online-safe gate) and real-time pacing of the device clock.
     OnlineSession online;
+    // While set, the device clock is held to the wall clock (hw_pace): the
+    // emulation thread sets it, so the guest runs at hardware speed and not
+    // ahead of real time on a fast host.  Null (xermu_capture offline): the
+    // device clock runs as fast as the host executes.
+    RealtimePacer* realtime = nullptr;
     // Controller ports 1-4: the frontend's input per port, and the
     // controller (hub + XID gamepad) plugged into USB0 while connected.
     XboxPadInput pads[XBOX_PAD_PORTS];
@@ -173,10 +178,23 @@ inline void hw_tick_kernel_time(XboxHardware* hw) {
 
 }
 
+// Real-time pacing (XboxHardware::realtime), from the tick callbacks: every
+// device tick passes through them (instruction ticks, HLT and spin bursts,
+// HLE waits), so checking every HW_PACE_TICKS ticks (about 1.4 ms of device
+// time) keeps the guest within a couple of milliseconds of the wall clock.
+// Finer than once per emulation slice: the device time in a slice varies
+// widely (each HLT fast-forward adds up to 1024 ticks), and the guest's
+// audio, vblanks and timers would come in bursts of a slice.
+static constexpr uint64_t HW_PACE_TICKS = 1024;
+inline void hw_pace(XboxHardware* hw) {
+    if (hw->realtime && hw->device_time % HW_PACE_TICKS == 0) hw->realtime->pace(hw->device_time);
+}
+
 inline void hw_tick_callback(void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     // Advance the device clock; what is now due becomes visible first.
     ++hw->device_time;
+    hw_pace(hw);
     hw->commit_device_events();
     hw->pit.advance_to(device_time_cycles(hw->device_time, PitState::PIT_HZ));
     hw->nv2a.tick_timer();
@@ -335,6 +353,7 @@ inline void hw_tick_burst_callback(void* user) {
     // device events due by then, APU frames and kernel time advance as in
     // hw_tick_callback.  Only VBLANKs are not re-asserted.
     ++hw->device_time;
+    hw_pace(hw);
     hw->commit_device_events();
     hw->pit.advance_to(device_time_cycles(hw->device_time, PitState::PIT_HZ));
     // Skip nv2a.tick_timer() — don't fire VBLANKs during burst

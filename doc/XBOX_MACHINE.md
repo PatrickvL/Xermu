@@ -1077,12 +1077,15 @@ faster than real time is the same problem.  Rules while the network is on
   time (`XERMU_BOOT_TIME` overrides it for reproducible runs), never from the
   Xbox's launch date: XNet's DHCP stack rejects a lease when the system time
   is before 2002-01-01, which hangs titles such as XCAT at "Initializing
-  networking...".  Online the emulation
-  thread (and `xermu_capture`) hold the device clock to the wall clock with
-  `RealtimePacer` (sleeping while ahead, resynchronising after a stall
-  instead of catching up at speed).  Offline the device clock runs free, as
-  before.  The executor's spin-loop fast-forwarding only skips guest delay
-  loops in device time and does not change this.
+  networking...".  The emulation thread (the frontend, online or not)
+  holds the device clock to the wall clock with `RealtimePacer` (sleeping
+  while ahead, resynchronising after a stall instead of catching up at
+  speed): `XboxHardware::realtime`, checked from the device tick callbacks
+  every 1024 ticks (about 1.4 ms of device time), so spin and HLT bursts are
+  paced as well.  `xermu_capture` paces only online; offline its device
+  clock runs as fast as the host executes.  The executor's spin-loop
+  fast-forwarding only skips guest delay loops in device time and does not
+  change this.
 - Presentation-only enhancements (render scale; texture or mesh replacement
   later) are allowed: they change neither guest code nor guest timing.
 - A modified XBE on disk is warned about, not blocked: `xbe_integrity.hpp`
