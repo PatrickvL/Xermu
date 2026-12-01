@@ -238,6 +238,69 @@ __attribute__((noinline)) void test_base_priority() {
     check("KeSetBasePriorityThread / KeQueryBasePriorityThread: increments and saturation", ok);
 }
 
+// NT's unwait boost: a waiter below 16 wakes at base + increment (at most
+// 15) unless its boosts are disabled; a real-time one keeps its priority; a
+// boosted thread falls back one step per spent quantum.
+struct Boost {
+    KEVENT go;
+    LONG realtime, disable;
+    volatile LONG woke_priority;
+    volatile ULONG drop1, drop2;   // ticks after waking at which the priority fell to base + 1, base
+    LONG spin;
+};
+
+void XBOXAPI boost_thread(void* p) {
+    auto* b = static_cast<Boost*>(p);
+    XkThread* t = xk_thread();
+    if (b->realtime) KeSetPriorityThread(t, 16);
+    if (b->disable) KeSetDisableBoostThread(t, 1);
+    KeWaitForSingleObject(&b->go, 0, 0, 0, nullptr);
+    b->woke_priority = t->Priority;
+    if (!b->spin) return;
+    const ULONG start = KeTickCount;
+    volatile CHAR* priority = &t->Priority;   // the clock interrupt changes it
+    while (KeTickCount - start < 100 && *priority > t->BasePriority) {
+        if (!b->drop1 && *priority == t->BasePriority + 1) b->drop1 = KeTickCount - start;
+    }
+    b->drop2 = KeTickCount - start;
+}
+
+__attribute__((noinline)) LONG boost_case(LONG increment, LONG realtime, LONG disable, Boost* out) {
+    Boost& b = *out;
+    KeInitializeEvent(&b.go, 0, 0);
+    b.realtime = realtime;
+    b.disable = disable;
+    b.woke_priority = -1;
+    b.drop1 = b.drop2 = 0;
+    HANDLE h = spawn(reinterpret_cast<void*>(boost_thread), &b);
+    LARGE_INTEGER t = ms(5);
+    KeDelayExecutionThread(0, 0, &t);   // let it reach its wait
+    KeSetEvent(&b.go, increment, 0);
+    if (h) {
+        NtWaitForSingleObject((HANDLE)h, 0, nullptr);
+        NtClose((HANDLE)h);
+    }
+    return b.woke_priority;
+}
+
+__attribute__((noinline)) void test_priority_boost() {
+    Boost b = {};
+    b.spin = 0;
+    bool ok = boost_case(2, 0, 0, &b) == 10;
+    ok = ok && boost_case(9, 0, 0, &b) == 15;
+    ok = ok && boost_case(0, 0, 0, &b) == 8;
+    check("unwait boost: base + increment, at most 15", ok);
+    ok = boost_case(4, 0, 1, &b) == 8 && boost_case(4, 1, 0, &b) == 16;
+    check("unwait boost: none with boosts disabled or at a real-time priority", ok);
+    // Woken at 10 with 17 ticks of quantum left (20 less the wait's 3): 9
+    // after those, 8 one full quantum (20) later.
+    b.spin = 1;
+    ok = boost_case(2, 0, 0, &b) == 10;
+    ok = ok && b.drop1 >= 15 && b.drop1 <= 19 && b.drop2 - b.drop1 >= 18 && b.drop2 - b.drop1 <= 22;
+    xk_printf("[selftest] boost decay: base + 1 after %u ticks, base after %u\n", b.drop1, b.drop2);
+    check("unwait boost decays one step per quantum", ok);
+}
+
 struct Preempt {
     KEVENT go;
     volatile LONG order;
@@ -1774,6 +1837,7 @@ void XBOXAPI selftest_main(void*) {
     test_semaphore_mutant();
     test_round_robin();
     test_base_priority();
+    test_priority_boost();
     test_preemption();
     test_suspend();
     test_critical_section();

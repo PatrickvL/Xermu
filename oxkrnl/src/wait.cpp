@@ -61,7 +61,7 @@ ULONGLONG interrupt_time() { return xk_interrupt_time(); }
 
 }  // namespace
 
-void xk_unwait_thread(XkThread* t, LONG status, KPRIORITY) {
+void xk_unwait_thread(XkThread* t, LONG status, KPRIORITY increment) {
     if (KWAIT_BLOCK* b = t->WaitBlockList) {
         do {
             list_remove(&b->WaitListEntry);
@@ -71,6 +71,7 @@ void xk_unwait_thread(XkThread* t, LONG status, KPRIORITY) {
     t->WaitBlockList = nullptr;
     if (t->Timer.Header.Inserted) xk_remove_timer(&t->Timer);
     t->WaitStatus = status;
+    xk_unwait_priority(t, increment);
     xk_ready_thread(t);
 }
 
@@ -127,6 +128,7 @@ LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOL
     }
 
     LONG status;
+    bool waited = false;
     for (;;) {
         // A kernel APC first, if the old IRQL lets it in.
         if (t->ApcState.KernelApcPending && old < APC_LEVEL && !t->KernelApcDisable &&
@@ -214,12 +216,14 @@ LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOL
         t->WaitStatus = 0;
         t->State = Waiting;
         xk_swap_thread();
+        waited = true;
 
         status = t->WaitStatus;
         if (status == STATUS_KERNEL_APC) continue;   // deliver it (loop top), then wait again
         if (status == X_STATUS_USER_APC) t->ApcState.UserApcPending = 1;
         break;
     }
+    if (!waited) xk_adjust_quantum();
     xk_lower_irql(old);
     if (status == X_STATUS_USER_APC) xk_deliver_apcs(1);
     return status;

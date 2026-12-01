@@ -9,9 +9,13 @@
 namespace {
 
 constexpr LONG QUANTUM_TICKS = 20;            // clock ticks per time slice
+constexpr LONG WAIT_QUANTUM_TICKS = 3;        // what a wait charges, as NT does (3 ms)
+constexpr CHAR LOW_REALTIME_PRIORITY = 16;
+constexpr CHAR TIME_CRITICAL_BASE_PRIORITY = 14;
 constexpr USHORT DEFAULT_MXCSR = 0x1F80;
 
 LIST_ENTRY g_ready[32];
+bool g_quantum_ended;                         // the running thread goes behind its priority's ready threads
 ULONG g_ready_summary;                        // bit n: g_ready[n] not empty
 LIST_ENTRY g_reaper;                          // terminated threads to free
 LIST_ENTRY g_threads;                         // every thread but the idle thread, until reaped
@@ -182,24 +186,69 @@ void xk_swap_thread() {
 
 void xk_reschedule() {
     XkThread* cur = xk_pcr.PrcbData.CurrentThread;
+    const bool quantum_end = g_quantum_ended;
+    g_quantum_ended = false;
     int best = highest_ready();
     if (best < 0) return;
-    bool quantum_end = cur->Quantum <= 0;
     if (cur != &g_idle && cur->State == Running && best < cur->Priority) return;
     if (cur != &g_idle && cur->State == Running && best == cur->Priority && !quantum_end) return;
     XkThread* next = remove_highest();
-    if (cur != &g_idle && cur->State == Running) {
-        if (quantum_end) cur->Quantum = QUANTUM_TICKS;
-        insert_ready(cur, !quantum_end);
-    }
+    if (cur != &g_idle && cur->State == Running) insert_ready(cur, !quantum_end);
     switch_to(next);
+}
+
+// End of the running thread's quantum, as NT's KiQuantumEnd: a fresh
+// quantum, a boosted priority one step back towards the base, and another
+// thread of at least that priority gets the processor.
+static void quantum_end(XkThread* cur) {
+    cur->Quantum = QUANTUM_TICKS;
+    if (cur->Priority < LOW_REALTIME_PRIORITY && cur->Priority > cur->BasePriority) --cur->Priority;
+    if (highest_ready() >= cur->Priority) {
+        g_quantum_ended = true;
+        xk_request_dispatch();
+    }
 }
 
 void xk_quantum_tick() {
     XkThread* cur = xk_pcr.PrcbData.CurrentThread;
     ++cur->KernelTime;
     if (cur == &g_idle) return;
-    if (--cur->Quantum <= 0 && highest_ready() >= cur->Priority) xk_request_dispatch();
+    if (--cur->Quantum <= 0) quantum_end(cur);
+}
+
+// A wait that did not block charges the waiter as NT's KiAdjustQuantumThread
+// does (below the real-time priorities, unless time critical).
+void xk_adjust_quantum() {
+    XkThread* cur = xk_pcr.PrcbData.CurrentThread;
+    if (cur == &g_idle || cur->Priority >= LOW_REALTIME_PRIORITY || cur->BasePriority >= TIME_CRITICAL_BASE_PRIORITY)
+        return;
+    cur->Quantum -= WAIT_QUANTUM_TICKS;
+    if (cur->Quantum <= 0) quantum_end(cur);
+}
+
+// A thread whose wait is satisfied, as NT's KiUnwaitThread treats it below
+// the real-time priorities: boosted to base + increment (up to 15) unless
+// boosts are disabled, charged for the wait, and on a spent quantum given a
+// fresh one and one step of the boost back.  Real-time threads get a fresh
+// quantum.
+void xk_unwait_priority(XkThread* t, KPRIORITY increment) {
+    if (t->Priority >= LOW_REALTIME_PRIORITY) {
+        t->Quantum = QUANTUM_TICKS;
+        return;
+    }
+    if (!t->DisableBoost) {
+        LONG boosted = t->BasePriority + increment;
+        if (boosted > t->Priority) t->Priority = (CHAR)(boosted >= LOW_REALTIME_PRIORITY ? LOW_REALTIME_PRIORITY - 1 : boosted);
+    }
+    if (t->BasePriority >= TIME_CRITICAL_BASE_PRIORITY) {
+        t->Quantum = QUANTUM_TICKS;
+        return;
+    }
+    t->Quantum -= WAIT_QUANTUM_TICKS;
+    if (t->Quantum <= 0) {
+        t->Quantum = QUANTUM_TICKS;
+        if (t->Priority > t->BasePriority) --t->Priority;
+    }
 }
 
 void xk_terminate_current_thread(NTSTATUS status) {
@@ -463,7 +512,8 @@ extern "C" NTSTATUS XBOXAPI NtYieldExecution() {
     XkThread* t = xk_thread();
     NTSTATUS status = 0x40000024;   // STATUS_NO_YIELD_PERFORMED
     if (highest_ready() >= t->Priority) {
-        t->Quantum = 0;
+        t->Quantum = QUANTUM_TICKS;
+        g_quantum_ended = true;
         xk_request_dispatch();
         status = X_STATUS_SUCCESS;
     }

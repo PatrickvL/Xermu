@@ -396,6 +396,10 @@ implemented, 175 stubs):
   `clock.cpp`, `interrupt.cpp`, `swap.S`): 32 priorities, round robin
   with a 20-tick quantum, preemption by higher priorities, FXSAVE per
   thread on every switch, the boot thread as idle thread and a reaper.
+  As in NT (and nboxkrnl), a woken thread below priority 16 is boosted to
+  base + the waker's increment (at most 15) unless boosts are disabled,
+  each wait charges 3 ticks of quantum, and a spent quantum takes a boost
+  one step back towards the base.
   IRQLs drive two software interrupts: below DISPATCH_LEVEL the DPC queue
   then rescheduling, below APC_LEVEL kernel APCs.  Dispatcher state is
   only touched at DISPATCH_LEVEL (the dispatcher lock), never in a

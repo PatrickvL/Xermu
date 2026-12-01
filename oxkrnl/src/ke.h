@@ -267,6 +267,8 @@ void xk_ready_thread(XkThread* t);       // at DISPATCH_LEVEL
 void xk_swap_thread();                   // block the current thread (state set), run the next; DISPATCH_LEVEL
 void xk_reschedule();                    // preempt the current thread if one should run instead; interrupts off
 void xk_quantum_tick();                  // clock ISR
+void xk_adjust_quantum();                // a wait that did not block, at DISPATCH_LEVEL
+void xk_unwait_priority(XkThread* t, KPRIORITY increment);   // boost and wait charge, DISPATCH_LEVEL
 [[noreturn]] void xk_terminate_current_thread(NTSTATUS status);
 [[noreturn]] void xk_idle_loop();
 void xk_start_thread_reports();   // with the trace on: every thread, every 10 s of guest time
@@ -345,5 +347,7 @@ extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT* mutant, KPRIORITY increment, BO
 extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
 extern "C" BOOLEAN XBOXAPI KeSetTimer(KTIMER* timer, LARGE_INTEGER due_time, KDPC* dpc);
 extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment);
+extern "C" KPRIORITY XBOXAPI KeSetPriorityThread(XkThread* t, KPRIORITY priority);
+extern "C" BOOLEAN XBOXAPI KeSetDisableBoostThread(XkThread* t, BOOLEAN disable);
 extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER* timer, LARGE_INTEGER due_time, LONG period, KDPC* dpc);
 extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER* timer);
