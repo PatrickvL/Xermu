@@ -36,8 +36,9 @@
 	<!-- Run on the integrated GPU too: MoltenVK picks the device. -->
 	<key>NSSupportsAutomaticGraphicsSwitching</key>
 	<true/>
-	<!-- Privacy prompts: the title library scans folders such as
-	     ~/Downloads/Xbox, and system link play talks to the local network. -->
+	<!-- Privacy prompts: the title library scans the folders the user adds
+	     (e.g. under Downloads or Documents), and system link play talks to
+	     the local network. -->
 	<key>NSDownloadsFolderUsageDescription</key>
 	<string>Xermu looks for Xbox titles in the folders you add to its library.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
