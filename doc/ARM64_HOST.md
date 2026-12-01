@@ -1,7 +1,50 @@
 # Xermu on AArch64 Hosts — Plan
 
-Status: **plan only**; nothing here is implemented.  Targets: Apple Silicon
+Status: **plan, groundwork started.**  The CPU core (both JITs) has no
+AArch64 backend.  What exists: the tree cross-compiles for aarch64 Linux
+(`cmake/toolchains/zig-linux-aarch64.cmake`, M1 below), with the x86-64
+trampoline, FPU switch and RDTSC behind host guards.  Targets: Apple Silicon
 (native, not Rosetta), Windows on ARM, Linux ARM64, later Android.
+
+## 0. Why the timeline matters: Rosetta 2 ends
+
+Xermu ships for macOS as an x86-64 program; on Apple silicon it depends on
+Rosetta 2.
+
+**Confirmed by Apple** (developer news "Upcoming changes to Rosetta support
+for Intel-based macOS apps", 1 Sep 2026, developer.apple.com/news/?id=w5ngl9k2,
+following the WWDC 2025 announcement):
+
+* macOS 26.4 and later may notify users when they launch an app that relies
+  on Rosetta.
+* "macOS 27: Final release to support Rosetta — Intel-only apps will no
+  longer run on Mac computers with Apple silicon after this update."
+* "Rosetta functionality for older, unmaintained gaming titles that rely on
+  Intel-based frameworks will continue to be supported."  Apple does not
+  define this subset; Xermu (maintained, not a game title) should not count
+  on it.
+
+So the x86-64 Mac build keeps working on macOS 27 and is expected to stop
+working on the release after it (macOS 28, expected autumn 2027 on Apple's
+yearly cycle — the year is our inference, not an Apple statement).  A native
+arm64 macOS build is needed before then for Xermu to stay on the Mac.
+
+**FEX** (github.com/FEX-Emu/FEX), the x86/x86-64 → AArch64 translator:
+
+* Confirmed: upstream FEX supports Linux on ARMv8.0+ hosts (README); the
+  latest release at the time of writing is FEX-2611.1 (11 Nov 2026).  The
+  upstream README names no macOS host.
+* Reported (CodeWeavers blog, 31 Jul 2026, "CrossOver Preview: The Right To
+  Bear ARM64 On Mac", via press coverage; the page itself refused our
+  fetch): CodeWeavers made a custom version of FEX work on macOS and ships
+  it in CrossOver Preview arm64 builds, described as not yet useful beyond
+  testing, for running Windows x86 programs through Wine once Rosetta is
+  gone.  We have not found a macOS port merged upstream.
+* Reported (feedback to the project from an emulation developer): "macOS
+  forks in development" of FEX, and CrossOver planning to adopt FEX when
+  Rosetta support ends — consistent with the CodeWeavers post.
+
+What that means for Xermu is option D below.
 
 ## 1. Where we start
 
@@ -38,8 +81,24 @@ C++ with a handful of guarded intrinsics (`apu_vp.hpp` SSE2 with a scalar
 fallback, MSVC `<intrin.h>` includes).
 
 **Available today without any of this:** the x86-64 builds under Rosetta 2
-and Prism.  Untested here; worth one manual run each, since it sets the bar
-a native port has to beat.
+and Prism.  CI on macOS 15 (Apple silicon) runs the CPU and device tests
+under Rosetta 2 and they pass; no title has been run that way, and its speed
+has not been measured.  Prism (Windows on ARM) and FEX are untested.  One
+measured title run under Rosetta 2 would set the bar a native port has to
+beat.
+
+**Host-specific code outside the two JIT emit layers** (audit, Dec 2026):
+`dispatch_trace` (inline asm / `.asm`), `Executor::FpuScope` and
+`save/load_fpu_state` (FXSAVE/FXRSTOR/LDMXCSR), `Executor::read_tsc`
+(RDTSC), the x86-64 signal/VEH front ends of `fault_handler.cpp` (already
+guarded: `install()` returns false elsewhere and the executor falls back to
+`handlers` memory mode), `apu_vp.hpp` (SSE2 with a scalar fallback), and the
+DSP JIT (already guarded).  The first three are now guarded too: on other
+hosts `dispatch_trace` aborts with a message, there is no host FPU switch
+(`guest_fpu` holds the whole state), and `read_tsc` falls back to a
+monotonic nanosecond clock.  `oxkrnl/` is guest code (i386) and does not
+count.  The emitter, trace builder and helpers are plain C++ that compiles
+for AArch64; they only produce x86-64 bytes.
 
 ## 2. Options
 
@@ -224,6 +283,43 @@ interpreter's semantics library.
 * C2: a small IR for the DSP with two backends.  More uniform, but rewrites
   a working x86-64 JIT for no gain there.  Not recommended.
 
+### D. The x86-64 build under FEX (interim, no port)
+
+Run the unchanged x86-64 Xermu under FEX: guest i386 code → our JIT's
+x86-64 code → FEX's AArch64 code.  Nothing below has been tried yet.
+
+* **Linux ARM64: available now in principle.**  Upstream FEX runs x86-64
+  Linux programs.  It has to handle everything Xermu does to itself:
+  runtime-generated code (our code cache is self-modifying code from FEX's
+  point of view, and link/unlink and MMIO-site patching rewrite it in place
+  while running), SIGSEGV from fastmem accesses with an x86-64 `ucontext`
+  that our handler reads and edits (RIP, GPRs, trap-flag single step), host
+  x87 use for guest x87, FXSAVE/FXRSTOR, `MAP_FIXED` windows over a 4 GB
+  guest range.  FEX is designed to support these for Wine/Proton, but each
+  is a slow path there (code invalidation per patch, signal frame
+  reconstruction, soft x87).  Expect it to work before it is fast.
+* **macOS: not available.**  No upstream macOS host.  The CodeWeavers port
+  (reported) serves Wine, i.e. Windows x86 code inside CrossOver; whether it
+  can run a native macOS x86-64 Mach-O program at all is unknown to us.  The
+  one plausible path is the Windows x86-64 build of Xermu inside CrossOver
+  arm64 — three layers (Wine, FEX, our JIT), with our Windows fault handler
+  under Wine's exception emulation.  Worth a try once CrossOver's arm64
+  builds leave preview, as a stopgap for users, not as the plan.
+* **Cost:** zero code to try on Linux.  A CI job on an `ubuntu-24.04-arm`
+  runner that installs FEX and an x86-64 rootfs, then runs the x86-64
+  `test_runner` NASM suites, answers "does it work" for little effort;
+  speed needs a real title on real ARM hardware.
+* **Limits:** double translation on the hottest path.  Rosetta 2 is in the
+  same position today (it translates our generated code too), so a measured
+  Rosetta run vs. a FEX run on similar hardware is the comparison to make.
+  It does not help Windows on ARM (Prism already covers x86-64 there) or
+  macOS after Rosetta, which is the case that matters.
+
+**Conclusion:** FEX is a useful interim for Linux ARM64 and a cheap test
+oracle, not a substitute for options A–C on macOS.  The macOS deadline
+(Rosetta gone, expected autumn 2027) is the reason to start the native work
+now rather than wait for a FEX macOS host.
+
 ## 3. Recommendation
 
 **Interpreter first, as the semantics library of the AArch64 JIT; DSP JIT
@@ -243,7 +339,7 @@ call" and inlining by profile.
 
 | # | Milestone | Done when | Size |
 |---|---|---|---|
-| M1 | **Portable tree.**  CMake detects the host ISA; x86-64-only sources (`src/cpu` emit layer, trampoline, `test_x64`, `test_fuzz`'s native half) are excluded with a clear configure message; unguarded x86 code made portable (`read_tsc`, `FpuScope`, MSVC intrinsics includes); `xermu_cpu` splits into core + devices so device/HLE tests link without a CPU engine | All non-CPU tests pass on aarch64 Linux (cross-build, qemu-user, then an `ubuntu-24.04-arm` CI job); x86-64 unchanged | ~0.5k lines, mostly CMake |
+| M1 | **Portable tree.**  *Started (Dec 2026):* CMake detects the host ISA (`XERMU_HOST_X86_64`) with a configure message; `dispatch_trace`, `FpuScope`, `read_tsc` and the MSVC intrinsics/MASM inclusion are host-guarded; the whole tree, `xermu_cpu` included, builds for aarch64 Linux with zig (`cmake/toolchains/zig-linux-aarch64.cmake`); tests that run guest code (213) carry the `needs-cpu-backend` label there; of the other 39, 38 pass under qemu-aarch64 user mode and `apu_dsp_silicon` skips, as it does on x86-64.  *Open:* the CI job (`ubuntu-24.04-arm`, native gcc — not yet tried), a Windows ARM64 (MSVC) and macOS arm64 configure, and dropping the macOS `x86_64`-only check once a backend exists.  Splitting `xermu_cpu` turned out unnecessary: the emit layer is plain C++ and links everywhere | All non-CPU tests pass on aarch64 Linux (cross-build + qemu-user: done; CI job: open); x86-64 unchanged | ~0.1k lines so far |
 | M2 | **Golden vectors.**  `test_fuzz --record` on x86-64 writes cases + expected final state; `--replay` checks any engine against the file.  Soft SMC detection behind a build option, proven on x86-64 with the `smc*.asm` suites | Replay passes on x86-64 against the JIT; both SMC modes green | ~0.8k |
 | M3 | **Interpreter, integer + system.**  `src/cpu/interp/`, `handlers` memory mode, selectable at run time on x86-64 (`XERMU_CPU=interp`) | Integer/system NASM suites and golden vectors pass interpreted, on x86-64 and aarch64 (CI) | ~5k |
 | M4 | **Interpreter, x87/MMX/SSE.**  SoftFloat for x87, portable SSE1/MMX | Full ctest passes interpreted on aarch64; an XDK sample and the dashboard boot natively on Apple Silicon / Windows on ARM / Linux ARM64 (frontend + MoltenVK builds included) | ~4k + SoftFloat |
@@ -257,6 +353,66 @@ call" and inlining by profile.
 M1–M2 are independent of the A-versus-B choice and mergeable on their own.
 M5 can run in parallel with M3/M4 (different files, different owner).  The
 order within M7 follows the profile of real titles, not the opcode map.
+
+### Order against the Rosetta deadline
+
+Decision (Dec 2026): the AArch64 JITs are **not being implemented yet**.
+What is under way is M1 (portable tree) and a proposed aarch64 CI job; the
+rest of this list is the planned order for when the work starts.
+
+1. **M1 now** (started, see the status line) and an aarch64 CI job.
+2. **Two cheap measurements** that decide how much the interim matters:
+   one title run under Rosetta 2 on an Apple-silicon Mac (speed, with AC
+   state recorded), and the x86-64 Linux build's NASM suites under FEX on an
+   `ubuntu-24.04-arm` runner (option D: does it work at all).
+3. **M2–M4** (golden vectors, soft SMC, interpreter) with **M5** (DSP JIT on
+   AArch64) in parallel.  M4's milestone — the dashboard booting natively on
+   an Apple-silicon Mac — is the first point where a native macOS build
+   exists, slow but independent of Rosetta.
+4. **M6–M8**, aiming to have M7 (integer inline + fastmem) done well before
+   macOS 28 is expected (autumn 2027), so that the native build is the
+   shipping Mac build by then; **M9** packages it (universal or arm64-only
+   bundle, `allow-jit` entitlement, arm64 MoltenVK).
+
+Rough effort, an estimate rather than a measurement: M2–M4 one to two
+months of focused work, M5 two to three weeks, M6–M8 three to five months.
+
+### Android as a target (planned, not started)
+
+When the a64 backend is built, Android may be a bigger audience than macOS
+(more ARM devices, and no x86 compatibility layer to fall back on at all),
+so its constraints should shape the backend from the start rather than be
+retrofitted in M10:
+
+* **Memory and fastmem.**  Assume no more than Android allows: 16 KB pages
+  on newer devices (Android 15 supports 16 KB-page devices; soft SMC from
+  M2), a 4 GB guest window reserved with `mmap` that may fail or be
+  fragmented on low-RAM devices (keep `handlers` mode as a working fallback,
+  not only a debugging aid), no `memfd`-less RWX assumptions (dual-mapped
+  code cache), SIGSEGV/SIGBUS handlers coexisting with the runtime's own
+  (ART, crash reporters) via chaining.
+* **Vulkan drivers.**  Adreno, Mali, PowerVR and Xclipse drivers differ
+  widely in extensions and bugs; the existing rule (detect every optional
+  feature at run time, with a fallback) applies with more force, e.g.
+  `VK_EXT_fragment_shader_interlock` is often missing (the `NV2A_PORTABLE`
+  shader variant exists for that), and compute-heavy paths need testing on
+  tile-based GPUs.  Optional custom driver loading (as other Android
+  emulators do) is a later question.
+* **Packaging.**  An APK/AAB with the NDK build of the core, an SDL3
+  Android activity for the frontend, ABI `arm64-v8a`; Play's target-API and
+  16 KB-alignment requirements for native libraries.
+* **Input.**  Touch overlay for the controller, Bluetooth/USB gamepads
+  through SDL3, back-button and lifecycle handling (pause/resume, surface
+  loss and recreation).
+* **Storage.**  Scoped storage: titles, HDD images and BIOS/EEPROM files
+  chosen through the Storage Access Framework (content URIs, file
+  descriptors rather than paths), app-private storage for the emulated hard
+  disk, no assumption of a writable working directory.
+* **Power and thermals.**  Sustained clocks are lower than peak; frame
+  pacing and the per-title perf record need device-specific numbers.
+
+None of this is implemented or tested; it is a checklist for the a64
+backend design and for M10.
 
 ### Risks
 
