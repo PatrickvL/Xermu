@@ -127,6 +127,25 @@ seconds, two runs each): GP 57-59 -> 47-53 µs, VP 14.4-14.8 ->
 11.1-12.1 µs.  Output identical (WAV md5, Ultra Bust-A-Move, Galleon,
 Halo, both thread modes).
 
+GP JIT blocks span conditional branches forward inside them (BRCLR,
+BRSET, Bcc, Jcc to a later instruction of the block): each path through
+the block gets its own code for the instructions after the branch target,
+so the flags an exit needs and the cycles and instructions before it stay
+constants of the path.  The hot loops of DirectSound's GP program have such
+a branch in their body (P:$0189-$0190, P:$0229-$0230 and P:$073B-$0760 in
+Ultra Bust-A-Move: two to three block transitions per iteration before).
+A block that iterates the current DO loop checks the loop state once and
+then only the budget and LC per iteration.  Measured on 32 recorded GP
+frames per title, replayed offline (end state checked against the
+recording): host instructions in compiled code -26 % (Ultra Bust-A-Move),
+-12 % (Halo), -27 % (Galleon); time per frame -19 %, -8 %, -21 % (three
+interleaved runs, AC power, host loaded).  In whole runs (Ultra Bust-A-Move,
+29.4 guest seconds, `XERMU_DEVICE_THREADS=1`, three interleaved pairs, host
+loaded): GP 34.4 / 46.8 / 74.6 -> 31.4 / 36.5 / 67.3 µs per frame.  Output
+identical: WAV md5 with the JIT on and off, Ultra Bust-A-Move, Galleon,
+Halo, both thread modes.  Keeping A and B in host registers across a block
+was tried and measured slower (Ultra Bust-A-Move +3-5 %): not kept.
+
 ## Verifying sound headlessly
 
     XERMU_AUDIO_WAV=out.wav XERMU_HDD_DIR=<scratch> test_runner --run-steps N game.xbe

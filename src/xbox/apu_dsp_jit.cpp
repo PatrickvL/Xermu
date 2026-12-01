@@ -186,6 +186,9 @@ enum { kProdNone, kProdArith, kProdLogic, kProdEager };
 // cycle budget at +32, a 16-byte slot per instruction for deferred flags.
 constexpr int32_t kSlotBase = 48;
 constexpr int32_t kFrame = kSlotBase + 16 * 64 + 8;     // 16-byte aligned after 8 pushes
+// (+40: REP's counter.)  +44: set once a block's end found it iterates the
+// current DO loop (cleared at each block entry).
+const x64::Mem kLoopMark = x64::mem(x64::RSP, 44);
 
 // Leave the block: PC, the cycles and instructions done, the exit code.
 // `pc_reg`: the PC from a register instead of `pc` (when not RSP).
@@ -278,6 +281,9 @@ struct InsInfo {
     uint32_t ins;         // instructions it counts (REP #n + its instruction: 1 + n)
     uint32_t tail;        // cycles of its last interpreter step (the budget check before it)
     bool inner;           // a REP pair: an instruction boundary at pc + 1 too
+    uint32_t ibr;         // a conditional branch to this pc inside the block (0: none)
+    int32_t taken_delta;  // (its taken cycles minus `cycles`)
+    bool terminal;
 };
 
 struct Gen {
@@ -306,6 +312,12 @@ struct Gen {
     int  prod_kind = kProdNone;        // how its flags are computed (analysis)
     bool prod_has_v = false;
     int side_exit = -1;
+    // Conditional branches forward inside the block (BRCLR/BRSET/Bcc/Jcc to a
+    // later instruction of it): the analysis pass allows them below
+    // `ibr_limit` and notes the target; the code pass jumps to `internal`.
+    bool allow_ibr = false;
+    uint32_t ibr_limit = 0, ibr_target = 0;
+    int internal = -1;
     // block position (code pass): for the exits of a taken branch
     uint32_t blk_cycles = 0, blk_ins = 0;
     int epilogue = -1;
@@ -334,6 +346,7 @@ struct Gen {
         ins_count = 1;
         tail_cycles = 0;
         rep_inner = false;
+        ibr_target = 0;
         stash_need = 0;
         prod_kind = kProdNone;
         prod_has_v = false;
@@ -1600,7 +1613,24 @@ struct Gen {
 
     // Taken: to `target` (a constant, or the register `treg`), after JSR's
     // push when `sub`.  Not taken: on to the block's end.
+    // A conditional branch forward inside the block: the analysis pass notes
+    // the target; the code pass jumps there when the branch is taken.
+    bool inside(bool conditional, bool sub, uint32_t target, Gpr treg) {
+        if (!conditional || sub || treg.reg != x64::Reg::rsp) return false;
+        if (internal >= 0) return true;
+        target &= kM24;
+        if (!allow_ibr || target <= pc || target >= ibr_limit) return false;
+        ibr_target = target;
+        return true;
+    }
+
     void transfer(bool conditional, uint32_t cc, bool sub, uint32_t target, Gpr treg = x64::ESP) {
+        if (inside(conditional, sub, target, treg)) {
+            cycles++;                                         // not taken: +1 (manual A.2.6.3)
+            taken_delta = -1;
+            cond_skip(cc ^ 8, internal);                      // (the analysis pass: label -1, no code)
+            return;
+        }
         terminal = true;
         fr |= kCCR;
         const int not_taken = a.label();
@@ -1707,10 +1737,15 @@ struct Gen {
         if (!bit_operand(br)) return false;
         const uint32_t ext = pword(pc + 1);
         // Condition: bit (op & 31) of kT[2] == (op & 0x20 ? 1 : 0).
-        terminal = true;
-        fr |= kCCR;
         cycles++;                                             // not taken: +1 (manual A.2.6.3)
         taken_delta = -1;
+        if (inside(true, sub, br ? pc + ext : ext, x64::ESP)) {
+            enc::bt(a, kT[2], uint8_t(op & 0x1F));
+            a.jcc((op & 0x20) ? Cond::b : Cond::ae, internal);
+            return true;
+        }
+        terminal = true;
+        fr |= kCCR;
         const int not_taken = a.label();
         enc::bt(a, kT[2], uint8_t(op & 0x1F));
         a.jcc((op & 0x20) ? Cond::ae : Cond::b, not_taken);
@@ -1751,7 +1786,10 @@ struct Gen {
         cycles = timing(body);
         live = kCCR;
         stash_need = 0;
-        const bool ok = gen();
+        const bool allow = allow_ibr;
+        allow_ibr = false;
+        const bool ok = gen() && !ibr_target;
+        allow_ibr = allow;
         const uint32_t body_cycles = cycles;
         const bool fit = ok && words == 1 && !terminal && !exit_capable;
         live = live_out;
@@ -1909,17 +1947,96 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     a.reset(true);
     Gen g(a, c);
     g.generic_m = j.fails[start] >= 2;   // (Mn changed under this start before: no exact Mn)
+    g.allow_ibr = true;
+    g.ibr_limit = limit;
     InsInfo ins[kMaxWords];
     uint32_t n = 0;
     for (uint32_t pc = start; pc < limit && n < kMaxWords;) {
         g.begin(pc);
         if (!g.gen() || pc + g.words > limit) break;
         ins[n++] = {pc, g.words, g.cycles, g.fw, g.fr, g.exit_capable, g.prod_kind, g.prod_has_v,
-                    g.ins_count, g.tail_cycles ? g.tail_cycles : g.cycles, g.rep_inner};
+                    g.ins_count, g.tail_cycles ? g.tail_cycles : g.cycles, g.rep_inner,
+                    g.ibr_target, g.taken_delta, g.terminal};
         pc += g.words;
         if (g.terminal) break;
     }
     if (n == 0) return;
+
+    // The paths through the block: a tree of nodes (an instruction on one
+    // path from the start; a branch inside the block has two successors, so
+    // the instructions after its target get a node, and code, per path).
+    // Each node knows the path to it: the flags each exit wants come from
+    // the producers on that path, the cycles and instructions before it are
+    // constants.  A branch whose target is not an instruction of the block
+    // (or past the node limit) ends the block there, as an exit.
+    constexpr uint32_t kMaxNodes = 64;                       // (one stack slot each)
+    struct Node { uint32_t i; int parent, fall, taken; bool via_taken; };
+    Node nodes[kMaxNodes];
+    uint32_t nn = 0;
+    auto index_of = [&](uint32_t pc) -> int {
+        for (uint32_t k = 0; k < n; ++k) if (ins[k].pc == pc) return int(k);
+        return -1;
+    };
+    auto end_at = [&](uint32_t k) {                          // the branch at k exits instead
+        n = k + 1;
+        ins[k].ibr = 0;
+        ins[k].terminal = true;
+        ins[k].fr |= kCCR;
+    };
+    for (bool again = true; again;) {
+        again = false;
+        for (uint32_t k = 0; k < n; ++k)
+            if (ins[k].ibr && index_of(ins[k].ibr) <= int(k)) { end_at(k); again = true; break; }
+        if (again) continue;
+        // Pre-order, the fall-through successor next: code in node order.
+        nn = 0;
+        bool full = false;
+        struct Todo { uint32_t i; int parent; bool taken; };
+        Todo stack[kMaxNodes * 2];
+        uint32_t sp = 0;
+        stack[sp++] = {0, -1, false};
+        while (sp && !full) {
+            const Todo t = stack[--sp];
+            for (uint32_t i = t.i, first = 1; ; ++i, first = 0) {
+                if (nn == kMaxNodes) { full = true; break; }
+                const int k = int(nn++);
+                const int parent = first ? t.parent : k - 1;
+                nodes[k] = {i, parent, -1, -1, first && t.taken};
+                if (parent >= 0) { if (nodes[k].via_taken) nodes[parent].taken = k; else nodes[parent].fall = k; }
+                if (i + 1 >= n || ins[i].terminal) break;
+                if (ins[i].ibr) {
+                    if (sp == kMaxNodes * 2) { full = true; break; }
+                    stack[sp++] = {uint32_t(index_of(ins[i].ibr)), k, true};
+                }
+            }
+        }
+        if (full) {                                          // too many: the last branch exits
+            for (uint32_t k = n; k-- > 0;) if (ins[k].ibr) { end_at(k); break; }
+            again = true;
+        }
+    }
+    auto leaf = [&](uint32_t k) { return nodes[k].fall < 0; };
+
+    // Per node: cycles and instructions before it on its path.
+    uint32_t cyc_before[kMaxNodes], ins_before[kMaxNodes], written_before[kMaxNodes];
+    uint64_t cbl_max = 0;                                    // most cycles before a path's last interpreter step
+    for (uint32_t k = 0; k < nn; ++k) {
+        const int p = nodes[k].parent;
+        if (p < 0) { cyc_before[k] = 0; ins_before[k] = 0; written_before[k] = 0; }
+        else {
+            const InsInfo& pi = ins[nodes[p].i];
+            cyc_before[k] = cyc_before[p] + uint32_t(int32_t(pi.cycles) + (nodes[k].via_taken ? pi.taken_delta : 0));
+            ins_before[k] = ins_before[p] + pi.ins;
+            written_before[k] = written_before[p] | pi.fw;
+        }
+        if (leaf(k)) {
+            const InsInfo& li = ins[nodes[k].i];
+            const uint64_t total = uint64_t(cyc_before[k]) + li.cycles;
+            if (total > 0x3FFFFFFF) return;
+            cbl_max = std::max<uint64_t>(cbl_max, total - li.tail);
+        }
+    }
+    const uint32_t cycles_before_last = (uint32_t)cbl_max;
 
     // Liveness of the flags in the main path: what later instructions read,
     // and at the end what the block reads before writing (an in-block DO
@@ -1927,54 +2044,47 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // without a deferred form are computed in the main path.
     // (Flags an exit wants before their producer in the block: live at the
     // end too, for the next iteration's exits.)
-    uint32_t live_after[kMaxWords];
-    uint32_t exposed = 0, written = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        if (ins[i].exit_capable) exposed |= kCCR & ~written;
-        written |= ins[i].fw;
-    }
+    uint32_t live_after[kMaxNodes] = {}, live_before[kMaxNodes] = {};
+    uint32_t exposed = 0;
+    for (uint32_t k = 0; k < nn; ++k)
+        if (ins[nodes[k].i].exit_capable) exposed |= kCCR & ~written_before[k];
     uint32_t live_in = 0;
     for (int pass = 0; pass < 2; ++pass) {
-        uint32_t live = live_in | exposed;
-        for (uint32_t i = n; i-- > 0;) {
-            if (ins[i].prod_kind != kProdArith && ins[i].prod_kind != kProdLogic) live |= ins[i].fw;
-            live_after[i] = live;
-            live = (live & ~ins[i].fw) | ins[i].fr;
+        for (uint32_t k = nn; k-- > 0;) {
+            const InsInfo& in = ins[nodes[k].i];
+            uint32_t live = leaf(k) ? live_in | exposed
+                                    : live_before[nodes[k].fall] | (nodes[k].taken >= 0 ? live_before[nodes[k].taken] : 0u);
+            if (in.prod_kind != kProdArith && in.prod_kind != kProdLogic) live |= in.fw;
+            live_after[k] = live;
+            live_before[k] = (live & ~in.fw) | in.fr;
         }
-        live_in = live;
+        live_in = live_before[0];
     }
-    // Per exit (before each exit-capable instruction, and the end), the
-    // flags whose last producer did not compute them.
-    uint32_t stash_need[kMaxWords] = {};
+    // Per exit (before each exit-capable instruction, and the ends), the
+    // flags whose last producer on the path did not compute them.  `last`:
+    // the node run last before the exit (-1: none).
+    uint32_t stash_need[kMaxNodes] = {};
     struct Defer { uint32_t prod, flags; };
-    auto deferred = [&](uint32_t at, Defer* out) {       // exit before instruction `at` (n: the end)
+    auto deferred = [&](int last, Defer* out) {
         uint32_t k = 0, left = kCCR;
-        for (uint32_t p = at; p-- > 0 && left;) {
-            const uint32_t w = ins[p].fw & left;
+        for (int p = last; p >= 0 && left; p = nodes[p].parent) {
+            const uint32_t w = ins[nodes[p].i].fw & left;
             if (!w) continue;
             left &= ~w;
             const uint32_t miss = w & ~live_after[p];
-            if (miss) out[k++] = {p, miss};
+            if (miss) out[k++] = {uint32_t(p), miss};
         }
         return k;
     };
-    for (uint32_t i = 0; i <= n; ++i) {
-        if (i < n && !ins[i].exit_capable) continue;
+    for (uint32_t k = 0; k < nn; ++k) {
+        int last = -2;
+        if (ins[nodes[k].i].exit_capable) last = nodes[k].parent;
         Defer d[8];
-        const uint32_t k = deferred(i, d);
-        for (uint32_t q = 0; q < k; ++q) stash_need[d[q].prod] |= d[q].flags;
+        if (last != -2)
+            for (uint32_t q = 0, m = deferred(last, d); q < m; ++q) stash_need[d[q].prod] |= d[q].flags;
+        if (leaf(k))
+            for (uint32_t q = 0, m = deferred(int(k), d); q < m; ++q) stash_need[d[q].prod] |= d[q].flags;
     }
-
-    // Instructions before each entry (a REP pair counts 1 + n), and the
-    // cycles before the last interpreter step of the block.
-    uint32_t ins_before[kMaxWords + 1];
-    uint64_t total_cycles = 0;
-    ins_before[0] = 0;
-    for (uint32_t i = 0; i < n; ++i) { ins_before[i + 1] = ins_before[i] + ins[i].ins; total_cycles += ins[i].cycles; }
-    const uint32_t ntotal = ins_before[n];
-    const uint64_t cbl = total_cycles - ins[n - 1].tail;
-    if (total_cycles > 0x3FFFFFFF) return;
-    const uint32_t cycles_before_last = (uint32_t)cbl;
 
     // Pass 2: code.
     const uint8_t agu_used = g.agu_used;
@@ -1983,12 +2093,12 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     a.reset(false);
     Gen e(a, c);
     e.generic_m = g.generic_m;
-    // The flags deferred at the exit before instruction `at` (n: the end).
-    auto materialize = [&](uint32_t at) {
+    // The flags deferred at an exit after node `last`.
+    auto materialize = [&](int last) {
         Defer d[8];
-        const uint32_t k = deferred(at, d);
+        const uint32_t k = deferred(last, d);
         for (uint32_t q = 0; q < k; ++q) {
-            const InsInfo& pi = ins[d[q].prod];
+            const InsInfo& pi = ins[nodes[d[q].prod].i];
             e.slot = d[q].prod;
             if (pi.prod_kind == kProdArith) {
                 x64::mov(a, x64::RAX, e.stash(0));
@@ -2012,6 +2122,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // block: not over the end of the DO loop, the budget; then the guards.
     const int chain_entry = a.label(), stop = a.label();
     a.bind(chain_entry);
+    x64::mov_imm32(a, kLoopMark, 0);
     uint64_t bounds = 0;
     for (uint32_t i = 0; i < n; ++i) {
         if (i) bounds |= 1ull << (ins[i].pc - start);
@@ -2063,70 +2174,78 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     const int body = a.label();
     a.bind(body);
 
-    struct Side { int label; uint32_t pc, cycles, ins, idx; };
-    Side sides[kMaxWords];
+    struct Side { int label; uint32_t pc, cycles, ins; int last; };
+    Side sides[kMaxNodes];
     uint32_t nsides = 0;
-    uint32_t cycles = 0;
-    for (uint32_t i = 0; i < n; ++i) {
-        e.begin(ins[i].pc);
-        e.live = live_after[i];
-        e.stash_need = stash_need[i];
-        e.slot = i;
-        e.blk_cycles = cycles;
-        e.blk_ins = ins_before[i];
-        e.epilogue = epilogue;
-        e.chain = j.chain;
-        if (ins[i].exit_capable) {
-            sides[nsides] = {a.label(), ins[i].pc, cycles, ins_before[i], i};
-            e.side_exit = sides[nsides++].label;
-        }
-        e.gen();
-        cycles += ins[i].cycles;
-    }
     const uint32_t end = ins[n - 1].pc + ins[n - 1].words;
+    int node_label[kMaxNodes];
+    for (uint32_t k = 0; k < nn; ++k) node_label[k] = a.label();
 
-    // The end of the current DO loop (LF, LA + 1 here): step_tail's work in
-    // the block.  Another iteration jumps back to the loop start (within this
-    // block when it starts there and the next iteration fits the budget,
-    // else through the chain table); after the last, the loop's stack entry
-    // is popped (when the stack holds it: else the interpreter's turn).
-    const uint32_t last = ins[n - 1].tail;           // (the last interpreter step's cycles)
-    // Another iteration of this block itself: the main-path flags suffice.
-    if (2ull * cycles - last < 0x7FFFFFFF) {
-        const int no = a.label(), fv = a.label();
-        x64::mov(a, x64::EAX, kSr);
-        x64::and_(a, x64::EAX, int32_t(kSrLF));
-        a.jcc(Cond::e, no);
-        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));
-        x64::alu(a, Alu::add, x64::EAX, 1);
-        x64::and_(a, x64::EAX, int32_t(kMask24));
-        x64::cmp(a, x64::EAX, int32_t(end));
-        a.jcc(Cond::ne, no);
-        x64::mov(a, x64::EDX, Gen::core(DSP_OFF(sp)));
-        x64::and_(a, x64::EDX, 0xF);
-        x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh)));
-        x64::cmp(a, x64::EAX, int32_t(start));
-        a.jcc(Cond::ne, no);
-        x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));        // left > K + (K - last)
-        x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
-        a.jcc(Cond::be, no);
-        enc::bt(a, kSr, 16);                                  // FV: no count
-        a.jcc(Cond::b, fv);
-        x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
-        x64::alu(a, Alu::sub, x64::ECX, 1);
-        x64::and_(a, x64::ECX, int32_t(kMask24));
-        a.jcc(Cond::e, no);                                   // the last iteration
-        x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
-        a.bind(fv);
-        x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
-        x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
-        enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
-        enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ntotal));
-        a.jmp(body);
-        a.bind(no);
-    }
-    materialize(n);
-    {
+    // The end of the current DO loop (LF, LA + 1 here) after a path's last
+    // node: step_tail's work in the block.  Another iteration jumps back to
+    // the loop start (within this block when it starts there and the next
+    // iteration, by any path, fits the budget, else through the chain
+    // table); after the last, the loop's stack entry is popped (when the
+    // stack holds it: else the interpreter's turn).
+    auto emit_end = [&](uint32_t lf) {
+        const InsInfo& li = ins[nodes[lf].i];
+        const uint32_t cycles = cyc_before[lf] + li.cycles;      // this path's
+        const uint32_t ntotal = ins_before[lf] + li.ins;
+        const uint64_t next = uint64_t(cycles) + cbl_max;        // left > this + the next's before its last
+        // Another iteration of this block itself: the main-path flags suffice.
+        // The loop state the first check finds (LF, LA, the loop start on the
+        // stack, FV) holds for the whole block run: no compiled instruction
+        // changes it, and control flow that does leaves the block.  So after a
+        // first full check (kLoopMark set), further iterations check only the
+        // budget and count LC.
+        if (next < 0x7FFFFFFF) {
+            const int no = a.label(), fv = a.label(), full = a.label(), again = a.label();
+            x64::alu_dword(a, Alu::cmp, kLoopMark, 0);
+            a.jcc(Cond::e, full);
+            x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
+            x64::cmp(a, x64::RAX, int32_t(next));
+            a.jcc(Cond::be, no);
+            x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
+            x64::alu(a, Alu::sub, x64::ECX, 1);
+            x64::and_(a, x64::ECX, int32_t(kMask24));
+            a.jcc(Cond::e, no);                                   // the last iteration
+            x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
+            a.jmp(again);
+            a.bind(full);
+            x64::mov(a, x64::EAX, kSr);
+            x64::and_(a, x64::EAX, int32_t(kSrLF));
+            a.jcc(Cond::e, no);
+            x64::mov(a, x64::EAX, Gen::core(DSP_OFF(la)));
+            x64::alu(a, Alu::add, x64::EAX, 1);
+            x64::and_(a, x64::EAX, int32_t(kMask24));
+            x64::cmp(a, x64::EAX, int32_t(end));
+            a.jcc(Cond::ne, no);
+            x64::mov(a, x64::EDX, Gen::core(DSP_OFF(sp)));
+            x64::and_(a, x64::EDX, 0xF);
+            x64::mov(a, x64::EAX, x64::mem(x64::RBX, x64::RDX, 4, DSP_OFF(ssh)));
+            x64::cmp(a, x64::EAX, int32_t(start));
+            a.jcc(Cond::ne, no);
+            x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
+            x64::cmp(a, x64::RAX, int32_t(next));
+            a.jcc(Cond::be, no);
+            enc::bt(a, kSr, 16);                                  // FV: no count
+            a.jcc(Cond::b, fv);
+            x64::mov(a, x64::ECX, Gen::core(DSP_OFF(lc)));
+            x64::alu(a, Alu::sub, x64::ECX, 1);
+            x64::and_(a, x64::ECX, int32_t(kMask24));
+            a.jcc(Cond::e, no);                                   // the last iteration
+            x64::mov(a, Gen::core(DSP_OFF(lc)), x64::ECX);
+            x64::mov_imm32(a, kLoopMark, 1);                      // (FV clear: LC counts each time)
+            a.bind(again);
+            a.bind(fv);
+            x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
+            x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
+            enc::add_m64(a, Gen::core(DSP_OFF(cycles)), int32_t(cycles));
+            enc::add_m64(a, Gen::core(DSP_OFF(instructions)), int32_t(ntotal));
+            a.jmp(body);
+            a.bind(no);
+        }
+        materialize(int(lf));
         const int plain = a.label(), back = a.label(), to_cpp = a.label(), other = a.label();
         x64::mov(a, x64::EAX, kSr);
         x64::and_(a, x64::EAX, int32_t(kSrLF));
@@ -2150,9 +2269,9 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         a.bind(back);
         x64::cmp(a, kT[0], int32_t(start));                   // this block again?
         a.jcc(Cond::ne, other);
-        if (2ull * cycles - last < 0x7FFFFFFF) {
-            x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));    // left > K + (K - last)
-            x64::cmp(a, x64::RAX, int32_t(2 * cycles - last));
+        if (next < 0x7FFFFFFF) {
+            x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
+            x64::cmp(a, x64::RAX, int32_t(next));
             a.jcc(Cond::be, other);
             x64::alu(a, Alu::sub, x64::RAX, int32_t(cycles));
             x64::mov(a, x64::mem(x64::RSP, 32), x64::RAX);
@@ -2190,13 +2309,33 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         a.bind(to_cpp);
         exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue);
         a.bind(plain);
+        exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue, x64::ESP, j.chain);
+    };
+
+    for (uint32_t k = 0; k < nn; ++k) {
+        const InsInfo& in = ins[nodes[k].i];
+        a.bind(node_label[k]);
+        e.begin(in.pc);
+        e.live = live_after[k];
+        e.stash_need = stash_need[k];
+        e.slot = k;
+        e.blk_cycles = cyc_before[k];
+        e.blk_ins = ins_before[k];
+        e.epilogue = epilogue;
+        e.chain = j.chain;
+        e.internal = nodes[k].taken >= 0 ? node_label[nodes[k].taken] : -1;
+        if (in.exit_capable) {
+            sides[nsides] = {a.label(), in.pc, cyc_before[k], ins_before[k], nodes[k].parent};
+            e.side_exit = sides[nsides++].label;
+        }
+        e.gen();
+        if (leaf(k)) emit_end(k);
     }
-    exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue, x64::ESP, j.chain);
 
     a.cur = 1;
     for (uint32_t k = 0; k < nsides; ++k) {
         a.bind(sides[k].label);
-        materialize(sides[k].idx);
+        materialize(sides[k].last);
         exit_seq(a, sides[k].pc, sides[k].cycles, sides[k].ins, kExitSide, epilogue);
     }
     a.bind(stop);                                             // the interpreter goes on here
