@@ -129,9 +129,14 @@ second, and the WAV's length against the device time run (frames / 1500).
 - **Not verified yet:** reverb and other GP effects against expected
   output, WMA/streaming paths, 3D audio against a reference.  Under oxkrnl
   Ultra Bust-A-Move was run: it plays music.
-- **The Simpsons: Road Rage's GP effect setup goes wrong.**  After its effect image is
-  loaded, its GP program rebuilds a circular-scratch DMA list with
-  zero parameters; the list's transfers then overwrite GP X memory from
-  $000, the list itself included, and the GP runs into garbage
-  descriptors (logged as "DMA format 4 not handled" and a DMA to
-  $F0F0F0).  Same with the JIT off.  Cause not found yet.
+- **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
+  image was loaded, its GP program rebuilt a circular-scratch DMA
+  list with zero parameters; the list's transfers overwrote GP X memory
+  from $000 and the GP ran into garbage descriptors (logged as "DMA format
+  4 not handled" and a DMA to $F0F0F0).  Cause: its effect code calls a
+  subroutine (BSR) as the last instruction of a DO loop, and the core did
+  not end the loop's pass on the return to LA + 1, so the RTS after the
+  loop popped the loop's stack entry and the program restarted at P:0,
+  clearing X memory.  RTS now counts as sequential flow for the loop end
+  (xemu does the same).  Measured after the fix: no GP DMA errors, and
+  the title plays sound from 28 s into a 96 s run (HLE; -27 dBFS).

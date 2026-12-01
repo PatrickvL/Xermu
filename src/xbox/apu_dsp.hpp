@@ -1398,10 +1398,15 @@ inline void op_branch(Core& c, uint32_t op) {
     if (sub) call(c, c.pc + disp); else jump(c, c.pc + disp);
 }
 
+// RTS is not a taken branch for the DO loop: a return to LA + 1 ends the
+// loop's pass, as when a JSR/BSR is the loop's last instruction (as in
+// xemu).  DirectSound effect code was seen to call a subroutine from a DO
+// loop's last instruction and to rely on the loop going on after it.
 inline void op_rts(Core& c, uint32_t) {
     uint32_t hi, lo;
     pop(c, hi, lo);
-    jump(c, hi);
+    c.npc = hi & kMask24;
+    c.cycles += 2;
 }
 
 inline void op_rti(Core& c, uint32_t) {

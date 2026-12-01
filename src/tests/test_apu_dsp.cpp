@@ -324,6 +324,38 @@ static void test_loops() {
     run(*c, s);
     CHECK(acc0(c->acc[0]) == 3, "brkcc: a0=%u", acc0(c->acc[0]));
     CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "brkcc unwound: sr=%06X sp=%X", c->sr, c->sp);
+
+    // A subroutine call as the loop's last instruction: the return to LA + 1
+    // ends the pass (DirectSound effect code was seen to need it).  JSR xxx at LA,
+    // then BSR >xxxx with its extension word at LA.
+    Prog t;
+    t.alu(kClrA).alu(kClrB)         // 0-1
+     .do_imm(4, 5)                  // 2-3
+     .op(0x000009)                  // 4: inc b
+     .jsr(7)                        // 5: jsr sub
+     .jmp(9)                        // 6
+     .op(0x000008)                  // 7: sub: inc a
+     .rts();                        // 8
+    c = load(t);
+    run(*c, t);
+    CHECK(acc0(c->acc[0]) == 4 && acc0(c->acc[1]) == 4, "jsr at la: a0=%u b0=%u",
+          acc0(c->acc[0]), acc0(c->acc[1]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "jsr at la unwound: sr=%06X sp=%X", c->sr, c->sp);
+
+    Prog u;
+    u.alu(kClrA).alu(kClrB)         // 0-1
+     .do_imm(3, 6)                  // 2-3
+     .op(0x000009)                  // 4: inc b
+     .op(0x0D1080, 9 - 5)           // 5-6: bsr sub (pc-relative)
+     .jmp(11)                       // 7
+     .nop()                         // 8
+     .op(0x000008)                  // 9: sub: inc a
+     .rts();                        // 10
+    c = load(u);
+    run(*c, u);
+    CHECK(acc0(c->acc[0]) == 3 && acc0(c->acc[1]) == 3, "bsr at la: a0=%u b0=%u",
+          acc0(c->acc[0]), acc0(c->acc[1]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "bsr at la unwound: sr=%06X sp=%X", c->sr, c->sp);
 }
 
 static void test_stack() {

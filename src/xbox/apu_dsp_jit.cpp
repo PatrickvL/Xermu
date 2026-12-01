@@ -215,7 +215,8 @@ void exit_seq(Asm& a, uint32_t pc, uint32_t cycles, uint32_t ins, uint32_t code,
             x64::mov(a, x64::EAX, core(offsetof(Core, la)));
             x64::alu(a, Alu::add, x64::EAX, 1);
             x64::and_(a, x64::EAX, int32_t(kMask24));
-            x64::cmp(a, x64::EAX, int32_t(pc));
+            if (by_reg) x64::alu(a, Alu::cmp, x64::EAX, pc_reg);
+            else x64::cmp(a, x64::EAX, int32_t(pc));
             a.jcc(Cond::e, out);
             a.bind(no_loop);
         }
@@ -1551,19 +1552,20 @@ struct Gen {
 
     // A taken branch's exit, chained.  After JSR's push or RTS's pop
     // (`stacked`): a stack error pending is step_tail's turn (no chaining).
-    void branch_exit(uint32_t target, Gpr treg, bool stacked) {
+    // RTS exits as kExitEnd: a return to LA + 1 ends the DO loop's pass.
+    void branch_exit(uint32_t target, Gpr treg, bool stacked, uint32_t code = kExitBranch) {
         const uint32_t cyc = blk_cycles + cycles + 2;
         if (stacked) {
             const int fault = a.label();
             x64::mov(a, x64::EAX, core(DSP_OFF(exc_pending)));
             x64::test(a, x64::EAX, x64::EAX);
             a.jcc(Cond::ne, fault);
-            exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg, chain);
+            exit_seq(a, target, cyc, blk_ins + 1, code, epilogue, treg, chain);
             a.bind(fault);
-            exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg);
+            exit_seq(a, target, cyc, blk_ins + 1, code, epilogue, treg);
             return;
         }
-        exit_seq(a, target, cyc, blk_ins + 1, kExitBranch, epilogue, treg, chain);
+        exit_seq(a, target, cyc, blk_ins + 1, code, epilogue, treg, chain);
     }
 
     // Taken: to `target` (a constant, or the register `treg`), after JSR's
@@ -1629,7 +1631,7 @@ struct Gen {
         call(reinterpret_cast<const void*>(&h_pop));
         x64::mov(a, kT[0], x64::EAX);
         x64::and_(a, kT[0], int32_t(kM24));
-        branch_exit(0, kT[0], true);
+        branch_exit(0, kT[0], true, kExitEnd);
         return true;
     }
 
