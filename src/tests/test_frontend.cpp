@@ -1,6 +1,7 @@
 // test_frontend.cpp — the frontend's SDL-free parts: input bindings and the
 // pad mapper, port routing, the settings file, the title library and the
-// Network tab's helpers, the log configuration.
+// Network tab's helpers, the log configuration, the black-screen notices
+// (title_watch.hpp) with the HLE file system's misses on D:.
 #include "frontend/input_map.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
@@ -9,6 +10,8 @@
 #include "frontend/network.hpp"
 #include "frontend/host_env.hpp"
 #include "frontend/file_browser.hpp"
+#include "frontend/title_watch.hpp"
+#include "xbox/hle/hle_fs.hpp"
 #include "xbox/eeprom.hpp"
 
 #include <chrono>
@@ -517,6 +520,78 @@ static void test_log_config() {
     CHECK(!(c.sinks & xlog::SINK_FILE) && c.file.empty());
 }
 
+// A lone XBE away from its game folder: the HLE file system counts the
+// files the title cannot find on D:, and TitleWatch decides what to say.
+static void test_title_watch(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    using Notice = TitleWatch::Notice;
+    std::error_code ec;
+
+    // folder_has_only_xbes: only .xbe files (any case), not empty, no subfolders.
+    const fs::path lone = dir / "lone", full = dir / "full", hdd = dir / "watch_hdd";
+    fs::create_directories(lone);
+    fs::create_directories(full / "media");
+    std::ofstream(lone / "default.xbe") << "x";
+    std::ofstream(lone / "Other.XBE") << "x";
+    std::ofstream(full / "default.xbe") << "x";
+    std::ofstream(full / "media" / "logo.xpr") << "data";
+    CHECK(folder_has_only_xbes(lone));
+    CHECK(!folder_has_only_xbes(full));
+    CHECK(!folder_has_only_xbes(dir / "missing"));
+    fs::create_directories(dir / "empty");
+    CHECK(!folder_has_only_xbes(dir / "empty"));
+
+    // The file system: a missing file on D: is counted and named; one that
+    // is there, a missing file on E: and a create on D: are not.
+    xbe::HleFs hfs;
+    hfs.configure(full.string(), hdd.string());
+    hfs.create_link("\\??\\D:", "\\Device\\CdRom0");
+    hfs.create_link("\\??\\E:", "\\Device\\Harddisk0\\Partition1");
+    constexpr uint32_t kRead = 0x80000000u, kOpen = 1, kOpenIf = 3;
+    uint32_t h = 0;
+    CHECK(hfs.create("\\??\\D:\\media\\logo.xpr", 0, kRead, kOpen, 0, h).status == xbe::fs_status::SUCCESS);
+    CHECK(hfs.dvd_misses() == 0);
+    CHECK(hfs.create("\\??\\E:\\nothing.dat", 0, kRead, kOpen, 0, h).status != xbe::fs_status::SUCCESS);
+    CHECK(hfs.create("\\??\\D:\\new.dat", 0, kRead, kOpenIf, 0, h).status != xbe::fs_status::SUCCESS);
+    CHECK(hfs.dvd_misses() == 0 && hfs.first_dvd_miss().empty());
+    CHECK(hfs.create("\\??\\D:\\media\\x.xpr", 0, kRead, kOpen, 0, h).status != xbe::fs_status::SUCCESS);
+    CHECK(hfs.create("\\??\\D:\\Sounds\\a.wav", 0, kRead, kOpen, 0, h).status != xbe::fs_status::SUCCESS);
+    CHECK(hfs.dvd_misses() == 2);
+    CHECK(hfs.first_dvd_miss() == "D:\\media\\x.xpr");
+    hfs.configure(full.string(), hdd.string());   // a new boot starts over
+    CHECK(hfs.dvd_misses() == 0 && hfs.first_dvd_miss().empty());
+    const std::string hint = missing_data_hint("D:\\media\\x.xpr", 2);
+    CHECK(hint.find("D:\\media\\x.xpr") != std::string::npos && hint.find("1 more missing file)") != std::string::npos);
+    CHECK(missing_data_hint("", 1).find("a file on D:") != std::string::npos);
+
+    const double later = TitleWatch::kNoPictureSeconds + 1;
+    // A lone XBE: told at the first miss, once.
+    TitleWatch w;
+    w.reset(true, true);
+    CHECK(w.check(0.5, 0, 0) == Notice::None);
+    CHECK(w.check(1.0, 0, 1) == Notice::MissingData);
+    CHECK(w.check(later, 0, 5) == Notice::None);
+    // A full folder: a miss alone says nothing (titles probe for optional
+    // files), nor does a picture; no picture after a while with misses does.
+    w.reset(true, false);
+    CHECK(w.check(1.0, 0, 3) == Notice::None);
+    CHECK(w.check(later, 5, 3) == Notice::None);
+    w.reset(true, false);
+    CHECK(w.check(later, 1, 3) == Notice::MissingData);   // one frame: the mode set alone
+    CHECK(w.check(later * 2, 1, 3) == Notice::None);
+    // No misses, no picture: the plain notice, once.
+    w.reset(true, false);
+    CHECK(w.check(TitleWatch::kNoPictureSeconds - 1, 0, 0) == Notice::None);
+    CHECK(w.check(later, 0, 0) == Notice::NoPicture);
+    CHECK(w.check(later * 2, 0, 0) == Notice::None);
+    CHECK(w.check(later * 2, 0, 2) == Notice::MissingData);  // the misses still get their notice
+    // An XISO (or another boot mode) as D:: never the folder hint.
+    w.reset(false, false);
+    CHECK(w.check(1.0, 0, 4) == Notice::None);
+    CHECK(w.check(later, 0, 4) == Notice::NoPicture);
+    CHECK(w.check(later * 2, 0, 4) == Notice::None);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -535,6 +610,7 @@ int main() {
     test_host_env();
     test_menu_hold();
     test_file_browser(dir);
+    test_title_watch(dir);
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

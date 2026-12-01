@@ -40,6 +40,7 @@
 #include <chrono>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -149,6 +150,8 @@ public:
             fallback_handle_ = o.fallback_handle_;
             title_updates_ = o.title_updates_;
             title_update_blocks_.store(o.title_update_blocks_.load());
+            dvd_misses_.store(o.dvd_misses_.load());
+            first_dvd_miss_ = o.first_dvd_miss();
             guest_now = std::move(o.guest_now);
             guest_times_ = std::move(o.guest_times_);
             o.handles_.clear();
@@ -165,6 +168,11 @@ public:
         links_.clear();
         raw_sectors_.clear();
         hdd_dir_ = hdd_dir;
+        dvd_misses_.store(0, std::memory_order_relaxed);
+        {
+            std::lock_guard<std::mutex> lock(dvd_miss_m_);
+            first_dvd_miss_.clear();
+        }
         if (hdd_dir.empty()) return;
         devices_.push_back({ "\\device\\cdrom0", dvd_dir, -1, true });
         std::error_code ec;
@@ -193,6 +201,17 @@ public:
     // Guest accesses to an update directory refused so far (any thread may
     // read it: the frontend tells the user once it moves).
     uint32_t title_update_blocks() const { return title_update_blocks_.load(std::memory_order_relaxed); }
+
+    // Files the title asked to open on the title media (D:, \Device\CdRom0)
+    // that are not there, and the first of them as "D:\media\x.xpr".  A
+    // lone .xbe copied away from its game folder finds none of its data:
+    // the frontend says so (frontend/title_watch.hpp).  Any thread may read
+    // them.  configure() resets them.
+    uint32_t dvd_misses() const { return dvd_misses_.load(std::memory_order_relaxed); }
+    std::string first_dvd_miss() const {
+        std::lock_guard<std::mutex> lock(dvd_miss_m_);
+        return first_dvd_miss_;
+    }
 
     // Sectors per cluster of a partition's FATX volume: from the boot
     // sector last written to it (titles format their utility drive with
@@ -373,7 +392,10 @@ public:
         uint32_t info = OPENED;
         switch (disposition) {
         case 1: // FILE_OPEN
-            if (!exists) return { parent_ok ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+            if (!exists) {
+                if (dev.partition < 0) note_dvd_miss(dev, r.host);
+                return { parent_ok ? OBJECT_NAME_NOT_FOUND : OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
+            }
             break;
         case 2: // FILE_CREATE
             if (exists) return { OBJECT_NAME_COLLISION, 4 /*FILE_EXISTS*/ };
@@ -792,6 +814,21 @@ private:
                         disposition == 1 || disposition == 4 ? "hid" : "refused to create", name.c_str());
     }
 
+    void note_dvd_miss(const Device& dev, const std::string& host) {
+        std::string rel = host.size() > dev.host.size() ? host.substr(dev.host.size()) : std::string();
+        for (char& c : rel) if (c == '/') c = '\\';
+        while (!rel.empty() && rel[0] == '\\') rel.erase(0, 1);
+        const std::string shown = "D:\\" + rel;
+        const uint32_t n = dvd_misses_.fetch_add(1, std::memory_order_relaxed);
+        if (n == 0) {
+            std::lock_guard<std::mutex> lock(dvd_miss_m_);
+            first_dvd_miss_ = shown;
+        }
+        if (n < 8)
+            xlog::print(xlog::Level::warning, "[hle-fs] title media: %s not found (in %s)\n", shown.c_str(),
+                        dev.host.c_str());
+    }
+
     uint32_t add_handle(Handle&& h) {
         uint32_t id = fallback_handle_;
         fallback_handle_ += 4;
@@ -871,6 +908,9 @@ private:
     std::map<int, uint32_t> cluster_sectors_;
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
     std::atomic<uint32_t> title_update_blocks_{0};
+    std::atomic<uint32_t> dvd_misses_{0};
+    mutable std::mutex dvd_miss_m_;
+    std::string first_dvd_miss_;
 };
 
 } // namespace xbe

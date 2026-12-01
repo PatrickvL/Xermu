@@ -46,6 +46,7 @@
 #include "frontend/log_config.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
+#include "frontend/title_watch.hpp"
 #include "frontend/ui.hpp"
 #include "tools/png_write.hpp"
 
@@ -788,6 +789,9 @@ struct App {
     bool                   network_env = false;       // XERMU_NET set: it decides
     bool                   title_updates_env = false; // XERMU_TITLE_UPDATES set: it decides
     uint32_t               title_update_blocks_seen = 0;   // HleFs refusals told about
+    frontend::TitleWatch   title_watch;               // a title that shows nothing (watch_title)
+    uint64_t               watch_dev_base = 0;        // device clock at the first watch after a boot
+    bool                   watch_dev_based = false;
     int                    blocked_relaunches = 0;    // in a row, this session
 
     // Input
@@ -1025,7 +1029,52 @@ struct App {
         SDL_SetWindowTitle(window, caption.c_str());
         log(("[ui] Started " + title).c_str());
         ui.show_settings = false;
+        // Under HLE the XBE's folder (or media_dir) is D: unless an XISO is.
+        {
+            const bool folder_is_d = boot_mode == xbox::BootMode::Hle && cfg.xiso_path.empty() && !cfg.xbe_path.empty();
+            const std::filesystem::path d = !cfg.media_dir.empty() ? frontend::path_from_utf8(cfg.media_dir)
+                                                                   : frontend::path_from_utf8(cfg.xbe_path).parent_path();
+            title_watch.reset(folder_is_d, folder_is_d && frontend::folder_has_only_xbes(d));
+            watch_dev_based = false;
+        }
         return true;
+    }
+
+    // A running title that shows nothing, or can't find its data on D:
+    // (frontend/title_watch.hpp): tell the user once a boot.  A few relaxed
+    // loads a frame on the UI thread; nothing on the emulation side.
+    void watch_title() {
+        if (!sys.hw || paused) return;
+        xbox::XboxHardware& hw = *sys.hw;
+        const uint64_t dev = std::atomic_ref<uint64_t>(hw.device_time).load(std::memory_order_relaxed);
+        if (!watch_dev_based || dev < watch_dev_base) { watch_dev_base = dev; watch_dev_based = true; }
+        const double secs = double(dev - watch_dev_base) / double(xbox::DEVICE_TICKS_PER_SECOND);
+        const uint32_t frames = std::atomic_ref<uint32_t>(hw.nv2a.diag_scanouts).load(std::memory_order_relaxed) +
+                                std::atomic_ref<uint32_t>(hw.nv2a.diag_overlay_frames).load(std::memory_order_relaxed);
+        const uint32_t misses = boot_mode == xbox::BootMode::Hle ? sys.hle_heap.fs.dvd_misses() : 0;
+        switch (title_watch.check(secs, frames, misses)) {
+        case frontend::TitleWatch::Notice::None: break;
+        case frontend::TitleWatch::Notice::MissingData: {
+            const std::string first = sys.hle_heap.fs.first_dvd_miss();
+            xlog::print(xlog::Level::warning, "[ui] %s can't find its data: %s and %u other file(s) missing on D:%s\n",
+                        title.empty() ? "The title" : title.c_str(), first.c_str(), misses - 1,
+                        title_watch.lone_xbe ? " (its folder holds only .xbe files)" : "");
+            log(("[ui] Missing on D: " + first).c_str());
+            if (ui.error_title.empty()) ui.error("The title can't find its data", frontend::missing_data_hint(first, misses));
+            else ui.notify("The title can't find " + first + ": load its complete folder or its XISO");
+            break;
+        }
+        case frontend::TitleWatch::Notice::NoPicture: {
+            char msg[160];
+            snprintf(msg, sizeof msg, "No picture after %.0f s of emulated time: the log may say why",
+                     frontend::TitleWatch::kNoPictureSeconds);
+            xlog::print(xlog::Level::warning, "[ui] %s: %s (%u scanout/overlay frames)\n",
+                        title.empty() ? "The title" : title.c_str(), msg, frames);
+            log((std::string("[ui] ") + msg).c_str());
+            ui.notify(msg);
+            break;
+        }
+        }
     }
 
     // The halted title asked for another image (HalReturnToFirmware with a
@@ -1842,6 +1891,8 @@ int main(int argc, char** argv) {
             }
         }
 
+        if (app.state == AppState::Running && !app.emu_thread.halted()) app.watch_title();
+
         // Check if emulation thread reported a halt
         if (app.state == AppState::Running && app.emu_thread.halted()) {
             app.state = AppState::Halted;
@@ -1856,7 +1907,18 @@ int main(int argc, char** argv) {
                      "The log may say why. Restart the title or go back to the library.",
                      app.title.empty() ? "The title" : app.title.c_str(),
                      app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
-            app.ui.error("The title halted", detail);
+            std::string text = detail;
+            // Missing data on D: is the likeliest reason (frontend/title_watch.hpp).
+            if (app.title_watch.folder_is_d && app.boot_mode == xbox::BootMode::Hle) {
+                if (const uint32_t misses = app.sys.hle_heap.fs.dvd_misses()) {
+                    const std::string first = app.sys.hle_heap.fs.first_dvd_miss();
+                    xlog::print(xlog::Level::warning, "[ui] halted after %u missing file(s) on D:, first %s\n",
+                                misses, first.c_str());
+                    text += "\n\n" + frontend::missing_data_hint(first, misses);
+                    app.title_watch.told_missing = app.title_watch.told_no_picture = true;
+                }
+            }
+            app.ui.error("The title halted", text);
         }
 
         // Update window title when runtime XBE metadata arrives (I/O read interception).
