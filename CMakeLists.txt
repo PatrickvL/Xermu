@@ -626,8 +626,14 @@ endif()
 set(XERMU_TEST_INPUT_XBE "" CACHE FILEPATH "XBE for the input_title test (empty: test off)")
 if(XERMU_BUILD_TESTS AND XERMU_TEST_INPUT_XBE)
     add_test(NAME input_title COMMAND xermu --input-test default ${XERMU_TEST_INPUT_XBE})
+    # The frontend keeps its hard disk between runs: start from an empty one
+    # each time, so the test does not depend on what an earlier run left.
+    add_test(NAME input_title_hdd_reset
+             COMMAND ${CMAKE_COMMAND} -E remove_directory ${CMAKE_CURRENT_BINARY_DIR}/input_title_hdd)
+    set_tests_properties(input_title_hdd_reset PROPERTIES FIXTURES_SETUP input_title_hdd)
     set_tests_properties(input_title PROPERTIES
-        ENVIRONMENT "XERMU_HDD_DIR=${CMAKE_CURRENT_BINARY_DIR}/input_title_hdd" TIMEOUT 900)
+        ENVIRONMENT "XERMU_HDD_DIR=${CMAKE_CURRENT_BINARY_DIR}/input_title_hdd" TIMEOUT 900
+        FIXTURES_REQUIRED input_title_hdd)
 endif()
 
 # ---------------------------------------------------------------------------

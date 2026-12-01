@@ -71,6 +71,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include "temp_hdd.hpp"
 
 namespace {
 
@@ -465,7 +466,10 @@ int capture_main(int argc, char** argv) {
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]...\n"
             "                     [--raster-from N] <default.xbe> | --bios <flash.bin>\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
-            "  parses only (surfaces not rendered, occlusion reports 0)\n");
+            "  parses only (surfaces not rendered, occlusion reports 0)\n"
+            "  xermu_capture gives each run a fresh, temporary emulated hard disk\n"
+            "  (removed at exit), so runs are reproducible; set XERMU_HDD_DIR to use a\n"
+            "  persistent one.  (xermu --headless uses the console's persistent disk.)\n");
         return 2;
     }
     // XERMU_LOG=error|warning|info|debug|trace sets the core's log verbosity
@@ -668,5 +672,9 @@ int capture_main(int argc, char** argv) {
 }
 
 #ifdef XERMU_CAPTURE_STANDALONE
-int main(int argc, char** argv) { return capture_main(argc, argv); }
+int main(int argc, char** argv) {
+    // A fresh hard disk for this run unless XERMU_HDD_DIR is set (temp_hdd.hpp).
+    static xermu_tools::TempHddDir temp_hdd;
+    return capture_main(argc, argv);
+}
 #endif

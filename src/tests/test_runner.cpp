@@ -26,6 +26,7 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include "tools/temp_hdd.hpp"
 
 // ---------------------------------------------------------------------------
 // Stub MMIO
@@ -118,13 +119,18 @@ static bool guest_time_up(const xbox::XboxSystem& sys) {
 // ---------------------------------------------------------------------------
 
 int main(int argc, char** argv) {
+    // A fresh hard disk for this run unless XERMU_HDD_DIR is set (runs are
+    // reproducible; tools/temp_hdd.hpp).  Static: removed at exit() too.
+    static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
         fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
-                        "       test_runner --nboxkrnl <nboxkrnl.exe> <game.xbe>\n");
+                        "       test_runner --nboxkrnl <nboxkrnl.exe> <game.xbe>\n"
+                        "  Each run gets a fresh, temporary emulated hard disk (removed at exit),\n"
+                        "  so runs are reproducible; set XERMU_HDD_DIR to use a persistent one.\n");
         return 2;
     }
 
