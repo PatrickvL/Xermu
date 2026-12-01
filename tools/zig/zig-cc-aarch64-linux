@@ -1,0 +1,3 @@
+#!/bin/sh
+# CMake needs a compiler executable; forward to zig for aarch64 Linux (glibc).
+exec "${ZIG:-zig}" cc -target aarch64-linux-gnu "$@"

@@ -267,7 +267,18 @@ set(COMMON_SOURCES
     src/cpu/log.cpp
 )
 
-if(MSVC)
+# The JIT emits x86-64 code.  On other hosts (doc/ARM64_HOST.md) the core
+# still builds, for the devices, HLE and their tests, but cannot run guest
+# code: dispatch_trace aborts with a message.
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
+    set(XERMU_HOST_X86_64 ON)
+else()
+    set(XERMU_HOST_X86_64 OFF)
+    message(STATUS "Host ${CMAKE_SYSTEM_PROCESSOR}: no CPU backend (the JIT emits x86-64 code); "
+                   "devices, HLE and their tests only")
+endif()
+
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
     enable_language(ASM_MASM)
     list(APPEND COMMON_SOURCES src/cpu/dispatch_trace.asm)
 endif()
@@ -1197,6 +1208,28 @@ foreach(t ${XERMU_KNOWN_FAILING_TESTS})
         set_tests_properties(${t} PROPERTIES LABELS known-failure)
     endif()
 endforeach()
+
+# Hosts without a CPU backend (XERMU_HOST_X86_64 OFF): every test that runs
+# guest code aborts in dispatch_trace.  Label those needs-cpu-backend, so that
+# `ctest -LE "known-failure|needs-cpu-backend"` runs the host-independent
+# ones (devices, HLE structures, APU, frontend core).  The list below is
+# what passes on aarch64 Linux (zig cross build under qemu-aarch64).
+if(XERMU_BUILD_TESTS AND NOT XERMU_HOST_X86_64)
+    set(XERMU_PORTABLE_TESTS
+        no_raw_prints hle_guest_access x64 xbox_clocks pe_loader pgraph apu_dsp
+        apu_dsp_silicon apu_vp apu_dsp_jit audio_host block_rw nboxkrnl_io
+        nboxkrnl_paths nboxkrnl_keys hle_fs hle_timers title_updates
+        online_session usb_xid nvnet net_nat eeprom frontend hle_objects
+        hle_exports hle_smbus ide_ata ide_atapi pic8259 boot_clock xlog
+        machine_reset pit8254 rtc_cmos ide_seq acpi_pm oxkrnl_vad_tree
+        oxkrnl_vad_tree_oom)
+    get_property(_all_tests DIRECTORY PROPERTY TESTS)
+    foreach(t ${_all_tests})
+        if(NOT t IN_LIST XERMU_PORTABLE_TESTS)
+            set_property(TEST ${t} APPEND PROPERTY LABELS needs-cpu-backend)
+        endif()
+    endforeach()
+endif()
 
 if(NOT NASM_EXECUTABLE)
     message(WARNING "NASM not found — NASM test binaries will not be assembled. "

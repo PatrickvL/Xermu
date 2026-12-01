@@ -9,7 +9,7 @@
 #include <cstring>
 #include <algorithm>
 #include <cassert>
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>
 #include <immintrin.h>
 #endif
@@ -36,7 +36,7 @@
 //   (they are callee-saved on Windows but not on SysV).
 // ---------------------------------------------------------------------------
 
-#if defined(__GNUC__) || defined(__clang__)
+#if (defined(__GNUC__) || defined(__clang__)) && defined(__x86_64__)
 __attribute__((naked))
 void dispatch_trace([[maybe_unused]] GuestContext* ctx,
                     [[maybe_unused]] void*         host_code) {
@@ -152,7 +152,16 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         ::: // no C-level inputs/outputs; all state is through memory (ctx)
     );
 }
-#endif // GCC/Clang — MSVC uses dispatch_trace.asm
+#elif !defined(_M_X64)
+// Hosts other than x86-64 (doc/ARM64_HOST.md): the JIT emits x86-64 code,
+// so there is nothing to dispatch into.  The library still builds and links
+// there for the devices, HLE and their tests; running guest code stops here.
+extern "C" void dispatch_trace(GuestContext*, void*) {
+    xlog::print(xlog::Level::error, "[cpu] no CPU backend for this host architecture "
+                                    "(the JIT emits x86-64 code)\n");
+    std::abort();
+}
+#endif // GCC/Clang x86-64 — MSVC x64 uses dispatch_trace.asm
 
 // ---------------------------------------------------------------------------
 // Executor
@@ -858,6 +867,8 @@ static MemoryUse code_memory_use(const uint8_t* code, uint32_t len) {
 // there) and the host state is restored.  Between traces the run loop and
 // device callbacks therefore see the guest's x87 registers: compiled x86-64
 // code does not use x87 (no long double here).
+#if defined(__x86_64__) || defined(_M_X64)
+#define XERMU_HOST_FPU_SWITCH 1
 struct FpuScope {
     Executor& x;
     bool outer;
@@ -901,21 +912,32 @@ struct FpuScope {
     }
 };
 
+#else
+// No x86 host FPU to switch (see dispatch_trace above): guest_fpu holds the
+// whole guest state at all times.
+struct FpuScope {
+    explicit FpuScope(Executor&) {}
+};
+#endif
+
 // Marks the calling thread as this executor's CPU thread for run().
 // Inside run() the x87 registers live in the host FPU (MXCSR and XMM0-7 are
 // in guest_fpu between traces); outside, guest_fpu holds everything.
 void Executor::save_fpu_state(uint8_t* image) {
+#ifdef XERMU_HOST_FPU_SWITCH
     if (fpu_depth_ > 0) {
         alignas(16) uint8_t now[512];
         FpuScope::fx_save(now);
         std::memcpy(ctx.guest_fpu, now, 24);              // FCW..FDS
         std::memcpy(ctx.guest_fpu + 32, now + 32, 128);   // ST0-ST7
     }
+#endif
     std::memcpy(image, ctx.guest_fpu, 512);
 }
 
 void Executor::load_fpu_state(const uint8_t* image) {
     std::memcpy(ctx.guest_fpu, image, 512);
+#ifdef XERMU_HOST_FPU_SWITCH
     if (fpu_depth_ > 0) {
         // Load only the x87 part: keep the host's MXCSR and XMM registers.
         alignas(16) uint8_t now[512];
@@ -924,6 +946,7 @@ void Executor::load_fpu_state(const uint8_t* image) {
         std::memcpy(now + 32, image + 32, 128);
         FpuScope::fx_restore(now);
     }
+#endif
 }
 
 struct CpuThreadScope {

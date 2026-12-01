@@ -12,11 +12,12 @@
 #include "log.hpp"
 #include "insn_dispatch.hpp"
 #include <Zydis/Zydis.h>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <string>
-#ifdef _MSC_VER
+#if defined(_MSC_VER) && defined(_M_X64)
 #include <intrin.h>
 #endif
 
@@ -84,12 +85,16 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 // (guest_tsc: deterministic, e.g. the Xbox device clock), else the host's.
 uint64_t Executor::read_tsc() {
     if (guest_tsc) return guest_tsc(guest_tsc_user);
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && defined(_M_X64)
     return __rdtsc();
-#else
+#elif defined(__x86_64__)
     uint32_t lo, hi;
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return ((uint64_t)hi << 32) | lo;
+#else
+    // Other hosts: nanoseconds of a monotonic clock stand in for the TSC.
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
 #endif
 }
 

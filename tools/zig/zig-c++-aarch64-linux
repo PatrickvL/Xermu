@@ -1,0 +1,3 @@
+#!/bin/sh
+# libc++ in zig needs -fexperimental-library for std::jthread.
+exec "${ZIG:-zig}" c++ -target aarch64-linux-gnu -fexperimental-library "$@"
