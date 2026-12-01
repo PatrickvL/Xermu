@@ -211,6 +211,11 @@ bool xk_user_page_present(ULONG va);
 ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags);   // VA in 0xD0000000-0xEFFFFFFF, guard page below; 0 if none
 ULONG xk_free_system_pages(ULONG va);                        // returns the pages freed
 bool xk_is_system_va(ULONG va);
+// Shutdown and must-complete requests (misc.cpp, io/io.cpp).
+void xk_begin_shutdown();
+extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending();
+LONG xk_must_complete_irps();
+LONG xk_wait_must_complete_irps(ULONG ms);
 ULONG xk_system_page_protect(ULONG va);
 void xk_protect_user_range(ULONG va, ULONG size, ULONG protect);   // the PTEs of committed pages
 ULONG xk_contiguous_allocation_size(ULONG pa);

@@ -217,6 +217,13 @@ VOID IopQueueThreadIrp(PIRP Irp)
 	KfLowerIrql(OldIrql);
 }
 
+// The export: the IRP joins its thread's list (Tail.Overlay.Thread).
+extern "C" VOID XBOXAPI IoQueueThreadIrp(PIRP Irp)
+{
+	IopQueueThreadIrp(Irp);
+}
+XK_EXPORT(IoQueueThreadIrp);
+
 VOID IopDequeueThreadIrp(PIRP Irp)
 {
 	RemoveEntryList(&Irp->ThreadListEntry);

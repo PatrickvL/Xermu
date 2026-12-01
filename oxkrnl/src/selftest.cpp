@@ -2280,6 +2280,76 @@ __attribute__((noinline)) void test_system_memory() {
 extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR, SIZE_T, ULONG);
 extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID, SIZE_T);
 
+extern "C" LARGE_INTEGER XBOXAPI ExInterlockedAddLargeInteger(LARGE_INTEGER*, LARGE_INTEGER, void*);
+extern "C" VOID FASTCALL ExInterlockedAddLargeStatistic(LARGE_INTEGER*, ULONG);
+extern "C" LONGLONG FASTCALL ExInterlockedCompareExchange64(LONGLONG*, LONGLONG*, LONGLONG*);
+extern "C" LIST_ENTRY* FASTCALL ExfInterlockedInsertHeadList(LIST_ENTRY*, LIST_ENTRY*);
+extern "C" LIST_ENTRY* FASTCALL ExfInterlockedInsertTailList(LIST_ENTRY*, LIST_ENTRY*);
+extern "C" LIST_ENTRY* FASTCALL ExfInterlockedRemoveHeadList(LIST_ENTRY*);
+extern "C" NTSTATUS XBOXAPI FscSetCacheSize(ULONG);
+extern "C" ULONG XBOXAPI FscGetCacheSize();
+extern "C" NTSTATUS XBOXAPI NtQueryEvent(HANDLE, void*);
+extern "C" NTSTATUS XBOXAPI NtCreateTimer(PHANDLE, OBJECT_ATTRIBUTES*, ULONG);
+extern "C" NTSTATUS XBOXAPI NtSetTimerEx(HANDLE, LARGE_INTEGER*, void*, KPROCESSOR_MODE, void*, BOOLEAN, LONG, BOOLEAN*);
+extern "C" NTSTATUS XBOXAPI NtQueryTimer(HANDLE, void*);
+extern "C" NTSTATUS XBOXAPI KeBoostPriorityThread(XkThread*, KPRIORITY);
+extern "C" ULONG XBOXAPI DbgPrompt(const char*, char*, ULONG);
+extern "C" VOID XBOXAPI READ_PORT_BUFFER_UCHAR(PUCHAR, PUCHAR, ULONG);
+extern "C" VOID XBOXAPI WRITE_PORT_BUFFER_UCHAR(PUCHAR, PUCHAR, ULONG);
+
+// Small exports the HLE kernel had and this one stubbed: interlocked
+// helpers, the file cache size, NtQueryEvent/NtQueryTimer, the priority
+// boost, port string I/O and DbgPrompt.
+bool xk_selftest_must_complete();   // io/io.cpp
+
+__attribute__((noinline)) void test_small_exports() {
+    LARGE_INTEGER v, inc;
+    v.QuadPart = 0xFFFFFFFFLL;
+    inc.QuadPart = 1;
+    bool ok = ExInterlockedAddLargeInteger(&v, inc, nullptr).QuadPart == 0xFFFFFFFFLL && v.QuadPart == 0x100000000LL;
+    ExInterlockedAddLargeStatistic(&v, 0xFFFFFFFFu);
+    ok = ok && v.QuadPart == 0x1FFFFFFFFLL;
+    LONGLONG d = 0x123456789ALL, x = 7, c = 0x123456789ALL, wrong = 1;
+    ok = ok && ExInterlockedCompareExchange64(&d, &x, &wrong) == 0x123456789ALL && d == 0x123456789ALL;
+    ok = ok && ExInterlockedCompareExchange64(&d, &x, &c) == 0x123456789ALL && d == 7;
+    LIST_ENTRY head, a, b;
+    list_init(&head);
+    ok = ok && !ExfInterlockedInsertHeadList(&head, &a) && ExfInterlockedInsertTailList(&head, &b) == &a;
+    ok = ok && ExfInterlockedRemoveHeadList(&head) == &a && ExfInterlockedRemoveHeadList(&head) == &b &&
+         !ExfInterlockedRemoveHeadList(&head);
+    check("ExInterlocked*/ExfInterlocked*: 64-bit add and compare-exchange, list results", ok);
+
+    const ULONG pages = FscGetCacheSize();
+    ok = pages == 16 && NT_SUCCESS(FscSetCacheSize(64)) && FscGetCacheSize() == 64 && NT_SUCCESS(FscSetCacheSize(pages));
+    struct { ULONG type; LONG state; } ei = {9, 9};
+    HANDLE ev = nullptr;
+    ok = ok && NT_SUCCESS(NtCreateEvent(&ev, nullptr, 1, 0)) && NT_SUCCESS(NtQueryEvent(ev, &ei)) && ei.type == 1 &&
+         ei.state == 0 && NT_SUCCESS(NtSetEvent(ev, nullptr)) && NT_SUCCESS(NtQueryEvent(ev, &ei)) && ei.state == 1;
+    if (ev) NtClose(ev);
+    struct { LARGE_INTEGER remaining; BOOLEAN state; } ti = {};
+    HANDLE tm = nullptr;
+    LARGE_INTEGER due = ms(50);
+    ok = ok && NT_SUCCESS(NtCreateTimer(&tm, nullptr, 0)) &&
+         NT_SUCCESS(NtSetTimerEx(tm, &due, nullptr, 0, nullptr, 0, 0, nullptr)) && NT_SUCCESS(NtQueryTimer(tm, &ti)) &&
+         ti.remaining.QuadPart > 0 && ti.remaining.QuadPart <= 50 * 10000 && !ti.state;
+    if (tm) NtClose(tm);
+    check("FscSetCacheSize/FscGetCacheSize, NtQueryEvent, NtQueryTimer", ok);
+
+    XkThread* self = xk_thread();
+    const KPRIORITY before = self->Priority;
+    KeBoostPriorityThread(self, 2);
+    ok = self->Priority == self->BasePriority + 2 && self->Quantum > 0;
+    KeSetPriorityThread(self, before);
+    char reply[4] = {'x', 'x', 0, 0};
+    ok = ok && DbgPrompt("?", reply, sizeof reply) == 0 && reply[0] == 0;
+    UCHAR out = 0x6B, in[3] = {};
+    WRITE_PORT_BUFFER_UCHAR((PUCHAR)0x3FF, &out, 1);   // COM1's scratch register
+    READ_PORT_BUFFER_UCHAR((PUCHAR)0x3FF, in, 3);
+    ok = ok && in[0] == 0x6B && in[2] == 0x6B;
+    check("KeBoostPriorityThread, DbgPrompt, READ/WRITE_PORT_BUFFER_UCHAR", ok);
+    check("IoMarkIrpMustComplete: marked and counted until the request completes", xk_selftest_must_complete());
+}
+
 __attribute__((noinline)) void test_map_io_space() {
     constexpr ULONG RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // Device registers and the NV2A aperture come back at their own
@@ -2347,6 +2417,7 @@ void XBOXAPI selftest_main(void*) {
     test_contiguous_protect();
     test_map_io_space();
     test_system_memory();
+    test_small_exports();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

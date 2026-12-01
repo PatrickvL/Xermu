@@ -197,7 +197,33 @@ extern "C" NTSTATUS XBOXAPI NtQueryMutant(HANDLE handle, MUTANT_BASIC_INFORMATIO
 }
 XK_EXPORT(NtQueryMutant);
 
+// EVENT_BASIC_INFORMATION: the type (notification 0, synchronization 1) and state.
+struct EVENT_BASIC_INFORMATION {
+    ULONG EventType;
+    LONG EventState;
+};
+
+extern "C" NTSTATUS XBOXAPI NtQueryEvent(HANDLE handle, EVENT_BASIC_INFORMATION* info) {
+    KEVENT* e;
+    NTSTATUS s = reference(handle, &ExEventObjectType, &e);
+    if (!XK_NT_SUCCESS(s)) return s;
+    info->EventType = e->Header.Type;
+    info->EventState = e->Header.SignalState;
+    xk_ob_dereference(e);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtQueryEvent);
+
 // ---- Timers ------------------------------------------------------------------------------
+
+// TIMER_BASIC_INFORMATION: the time to the due time (100 ns, 0 when not
+// set or past) and whether the timer is signaled.
+struct TIMER_BASIC_INFORMATION {
+    LARGE_INTEGER RemainingTime;
+    BOOLEAN TimerState;
+};
+
+extern "C" NTSTATUS XBOXAPI NtQueryTimer(HANDLE handle, TIMER_BASIC_INFORMATION* info);
 
 extern "C" NTSTATUS XBOXAPI NtCreateTimer(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, ULONG type) {
     if (type > 1) return X_STATUS_INVALID_PARAMETER;
@@ -316,3 +342,18 @@ XK_EXPORT(KeSaveFloatingPointState);
 
 extern "C" NTSTATUS XBOXAPI KeRestoreFloatingPointState(void*) { return X_STATUS_SUCCESS; }
 XK_EXPORT(KeRestoreFloatingPointState);
+
+extern "C" NTSTATUS XBOXAPI NtQueryTimer(HANDLE handle, TIMER_BASIC_INFORMATION* info) {
+    ETIMER* t;
+    NTSTATUS s = reference(handle, &ExTimerObjectType, &t);
+    if (!XK_NT_SUCCESS(s)) return s;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    const ULONGLONG now = xk_interrupt_time();
+    const ULONGLONG due = (ULONGLONG)t->KeTimer.DueTime.QuadPart;
+    info->RemainingTime.QuadPart = t->KeTimer.Header.Inserted && due > now ? (LONGLONG)(due - now) : 0;
+    info->TimerState = t->KeTimer.Header.SignalState != 0;
+    xk_lower_irql(old);
+    xk_ob_dereference(t);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(NtQueryTimer);

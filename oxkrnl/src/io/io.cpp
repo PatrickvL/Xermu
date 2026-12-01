@@ -28,6 +28,23 @@
 #include "io.hpp"
 #include "idex.hpp"
 #include "iop.hpp"
+
+// Requests marked with IoMarkIrpMustComplete and not yet completed.
+static volatile LONG g_must_complete_pending;
+
+LONG xk_must_complete_irps() { return g_must_complete_pending; }
+
+// Before a shutdown or quick reboot: lets marked requests finish (up to
+// `ms` milliseconds of waiting); returns how many are still pending.
+LONG xk_wait_must_complete_irps(ULONG ms)
+{
+	for (ULONG waited = 0; g_must_complete_pending > 0 && waited < ms; ++waited) {
+		LARGE_INTEGER t;
+		t.QuadPart = -10000;
+		KeDelayExecutionThread(0, 0, &t);
+	}
+	return g_must_complete_pending;
+}
 #include <string.h>
 
 
@@ -681,7 +698,8 @@ VOID FASTCALL IofCompleteRequest
 		++IrpStackPointer, ++Irp->CurrentLocation, ++Irp->Tail.Overlay.CurrentStackLocation) {
 
 		if (IrpStackPointer->Control & SL_MUST_COMPLETE) {
-			xk_panic("RIP %s: SL_MUST_COMPLETE not implemented", __func__);
+			IrpStackPointer->Control &= ~SL_MUST_COMPLETE;
+			__atomic_fetch_sub(&g_must_complete_pending, 1, __ATOMIC_SEQ_CST);
 		}
 
 		Irp->PendingReturned = (BOOLEAN)(IrpStackPointer->Control & SL_PENDING_RETURNED);
@@ -994,14 +1012,44 @@ NTSTATUS XBOXAPI IoDismountVolumeByName
 }
 XK_EXPORT(IoDismountVolumeByName);
 
+// The request has to complete before a shutdown or quick reboot goes ahead:
+// its stack location is marked and counted until IofCompleteRequest passes
+// it (xk_wait_must_complete_irps).  FALSE once a shutdown has begun.
 BOOLEAN XBOXAPI IoMarkIrpMustComplete
 (
 	PIRP Irp
 )
 {
-	// Stub
+	if (HalIsResetOrShutdownPending()) {
+		return FALSE;
+	}
+	IoGetCurrentIrpStackLocation(Irp)->Control |= SL_MUST_COMPLETE;
+	__atomic_fetch_add(&g_must_complete_pending, 1, __ATOMIC_SEQ_CST);
 	return TRUE;
 }
 XK_EXPORT(IoMarkIrpMustComplete);
 
 }  // extern "C"
+
+// Self-test (selftest.cpp): a request a driver holds is marked, counted, and
+// uncounted when it completes.
+bool xk_selftest_must_complete()
+{
+	PIRP Irp = IoAllocateIrp(1);
+	if (!Irp) {
+		return false;
+	}
+	--Irp->CurrentLocation;   // as IoCallDriver hands it to the driver
+	--Irp->Tail.Overlay.CurrentStackLocation;
+	const LONG before = g_must_complete_pending;
+	bool ok = IoMarkIrpMustComplete(Irp) && g_must_complete_pending == before + 1 &&
+		(IoGetCurrentIrpStackLocation(Irp)->Control & SL_MUST_COMPLETE);
+	IO_STATUS_BLOCK Iosb = {};
+	Irp->UserIosb = &Iosb;
+	Irp->Flags |= IRP_CLOSE_OPERATION;   // completion stops after the status (no thread or file)
+	Irp->IoStatus.Status = STATUS_SUCCESS;
+	IofCompleteRequest(Irp, 0);
+	ok = ok && g_must_complete_pending == before && xk_wait_must_complete_irps(10) == before;
+	IoFreeIrp(Irp);
+	return ok;
+}

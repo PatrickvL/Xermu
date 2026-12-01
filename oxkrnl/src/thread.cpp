@@ -433,6 +433,38 @@ extern "C" KPRIORITY XBOXAPI KeSetPriorityThread(XkThread* t, KPRIORITY priority
 }
 XK_EXPORT(KeSetPriorityThread);
 
+// NT's KeBoostPriorityThread: a thread below the real-time priorities rises
+// to its base + increment (at most 15) with a fresh quantum, if that is
+// higher than where it is.
+extern "C" NTSTATUS XBOXAPI KeBoostPriorityThread(XkThread* t, KPRIORITY increment) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    if (t->Priority < LOW_REALTIME_PRIORITY) {
+        LONG boosted = t->BasePriority + increment;
+        if (boosted >= LOW_REALTIME_PRIORITY) boosted = LOW_REALTIME_PRIORITY - 1;
+        if (boosted > t->Priority) {
+            t->Quantum = QUANTUM_TICKS;
+            set_priority(t, boosted);
+        }
+    }
+    xk_lower_irql(old);
+    return X_STATUS_SUCCESS;
+}
+XK_EXPORT(KeBoostPriorityThread);
+
+// KPROCESS.BasePriority (offset 0x18): the old value back, the new one
+// recorded.  Threads keep their priorities (this kernel's base for
+// KeSetBasePriorityThread stays 8).
+extern "C" KPRIORITY XBOXAPI KeSetPriorityProcess(void* process, KPRIORITY priority) {
+    if (!process) return 8;
+    auto* base = static_cast<CHAR*>(process) + 0x18;
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    const KPRIORITY was = *base;
+    *base = (CHAR)priority;
+    xk_lower_irql(old);
+    return was;
+}
+XK_EXPORT(KeSetPriorityProcess);
+
 // Base priority increments are relative to the process's base priority (8,
 // the normal priority), as NT keeps them: an increment of 16 or more
 // (XAPI's THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16) saturates the

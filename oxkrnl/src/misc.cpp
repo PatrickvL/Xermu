@@ -60,7 +60,11 @@ extern "C" VOID XBOXAPI HalRegisterShutdownNotification(HAL_SHUTDOWN_REGISTRATIO
 }
 XK_EXPORT(HalRegisterShutdownNotification);
 
-extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending() { return 0; }
+// Set once a quick reboot or shutdown has begun (IoMarkIrpMustComplete then
+// refuses new requests).
+static volatile BOOLEAN g_shutdown_pending;
+void xk_begin_shutdown() { g_shutdown_pending = 1; }
+extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending() { return g_shutdown_pending; }
 XK_EXPORT(HalIsResetOrShutdownPending);
 
 // Each registered routine once, highest priority first (before a shutdown

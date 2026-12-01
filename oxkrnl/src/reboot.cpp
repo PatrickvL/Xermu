@@ -242,7 +242,11 @@ void xk_quick_reboot() {
         xk_halt_forever();
     }
     xk_printf("[hal] HalReturnToFirmware(2): quick reboot into %s\n", path);
+    xk_begin_shutdown();
     xk_run_shutdown_notifications();
+    // Requests marked must-complete (IoMarkIrpMustComplete) finish first.
+    if (LONG left = xk_wait_must_complete_irps(5000))
+        xk_printf("[hal] %d must-complete requests still pending\n", left);
 
     xk_cli();
     stop_devices();
