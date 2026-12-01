@@ -444,13 +444,12 @@ int capture_main(int argc, char** argv) {
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... <default.xbe>\n");
         return 2;
     }
-    // XERMU_LOG=error|warning|info|debug raises the core's log verbosity
-    // (default: warning).  info surfaces the title's DbgPrint output.
+    // XERMU_LOG=error|warning|info|debug|trace sets the core's log verbosity
+    // (default: warning).  info surfaces the title's DbgPrint output; trace
+    // what the XERMU_*_TRACE switches log (XERMU_GPU_PUSHER_TRACE, ...).
     if (const char* lv = getenv("XERMU_LOG")) {
-        if (!strcmp(lv, "error"))        xlog::set_level(xlog::Level::error);
-        else if (!strcmp(lv, "warning")) xlog::set_level(xlog::Level::warning);
-        else if (!strcmp(lv, "info"))    xlog::set_level(xlog::Level::info);
-        else if (!strcmp(lv, "debug"))   xlog::set_level(xlog::Level::debug);
+        xlog::Level level;
+        if (xlog::parse_level(lv, level)) xlog::set_level(level);
     }
     std::error_code ec;
     std::filesystem::create_directories(opt.out, ec);

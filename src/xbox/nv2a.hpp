@@ -423,6 +423,9 @@ struct Nv2aState {
     // The DMA pusher's GET position (tick_fifo's, or the GPU parser's).
     uint32_t fifo_get      = 0;
     bool     fifo_get_valid = false;
+    // The guest wrote CACHE1_DMA_PUT or CACHE1_DMA_GET since the last RAMFC
+    // context load: enabling PUSH0 then keeps those pointers, zero or not.
+    bool     cache1_pointers_written = false;
 
     // True while a GPU renderer's compute parser consumes the push buffer
     // (the GPU-driven renderer, see nv2a_vk_renderer.hpp): tick_fifo then
@@ -1270,9 +1273,17 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         // from the channel's RAMFC context in PRAMIN.  Enabling PUSH0 loads
         // it too, but only while CACHE1 holds no pointers: hardware does not
         // reload the context there, and pointers written directly to
-        // CACHE1_DMA_PUT/GET must survive.
+        // CACHE1_DMA_PUT/GET must survive, zero ones included.  Halo's
+        // second device set-up was seen to write GET = PUT = 0 after the
+        // channel select, then PUT; a load at PUSH0 brought back the GET of
+        // the first device's push buffer from RAMFC, and the GPU pusher
+        // looped through that buffer, never meeting the new PUT (the CPU
+        // pusher, which follows its own fifo_get, went on from 0).
+        if (r == pfifo::CACHE1_DMA_PUT || r == pfifo::CACHE1_DMA_GET) nv->cache1_pointers_written = true;
         const bool cache1_empty = nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == 0 &&
-                                  nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0;
+                                  nv->pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 &&
+                                  !nv->cache1_pointers_written;
+        if (r == pfifo::CACHE1_PUSH1) nv->cache1_pointers_written = false;
         if (r == pfifo::CACHE1_PUSH1 || (r == pfifo::CACHE1_PUSH0 && (val & 1) && cache1_empty)) {
             // Read RAMFC base from NV_PFIFO_RAMFC register.
             // bits[24:12] = PRAMIN base address >> 4 (in 16-byte units on NV2A)

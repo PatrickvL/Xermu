@@ -435,6 +435,40 @@ int main() {
         CHECK(bad == 0, "PTIMER clock stepped per tick equals the direct value");
     }
 
+    // CACHE1 pointers written by the guest survive enabling PUSH0, zero ones
+    // included.  A second device set-up on channel 0: RAMFC still holds the
+    // first push buffer's GET; the guest writes DMA_PUT = DMA_GET = 0 and
+    // enables PUSH0.  Reloading the context there brought back the stale
+    // GET, and the GPU pusher looped through the old buffer, never meeting
+    // the new PUT.  A channel select (PUSH1) still loads the context, and
+    // PUSH0 with no pointers written since loads it too.
+    {
+        auto nv_owner = std::make_unique<Nv2aState>();
+        Nv2aState& nv = *nv_owner;
+        const uint32_t ramfc_reg = 0x00890110, ctx = 0x8900;   // channel 0's RAMFC entry
+        const uint32_t stale_put = 0x037EC7C8, stale_get = 0x037EC000;
+        memcpy(nv.pramin + ctx + 0, &stale_put, 4);
+        memcpy(nv.pramin + ctx + 4, &stale_get, 4);
+        auto wr = [&](uint32_t off, uint32_t v) { nv2a_write(NV2A_BASE + 0x2000 + off, v, 4, &nv); };
+        auto get = [&] { return nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4]; };
+        auto put = [&] { return nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]; };
+        wr(0x0214, ramfc_reg);
+        wr(pfifo::CACHE1_PUSH1, 0);   // channel select: the context loads
+        CHECK(get() == stale_get && put() == stale_put, "PUSH1: CACHE1 pointers from RAMFC");
+        wr(pfifo::CACHE1_PUSH0, 0);
+        wr(pfifo::CACHE1_DMA_PUT, 0);
+        wr(pfifo::CACHE1_DMA_GET, 0);
+        wr(pfifo::CACHE1_PUSH0, 1);
+        CHECK(get() == 0 && put() == 0, "PUSH0 after DMA_PUT = DMA_GET = 0: the written pointers stay");
+        CHECK(nv.fifo_get == 0, "the pusher's position is the written GET");
+        wr(pfifo::CACHE1_PUSH1, 0);   // a channel select loads again
+        CHECK(get() == stale_get, "PUSH1 again: the context loads");
+        nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] = 0;   // emptied without a guest write
+        nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = 0;
+        wr(pfifo::CACHE1_PUSH0, 1);
+        CHECK(get() == stale_get, "PUSH0 with no pointers written: the context loads");
+    }
+
     printf("PGRAPH state test: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail > 0 ? 1 : 0;
 }
