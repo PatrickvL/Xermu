@@ -130,9 +130,9 @@ extern "C" ULONG XKCDECL xk_trace_call(ULONG* frame, ULONG edx, ULONG ecx) {
     const ULONG calls = g_calls[ordinal] < 0xFFFF ? ++g_calls[ordinal] : 0xFFFF;
     void* thread = KeGetCurrentThread();
     if (g_all || calls <= TRACE_FIRST) {
-        ULONG args[6], n = 0;
+        ULONG args[8], n = 0;
         if (in.conv == xk_abi::FAST) { args[n++] = ecx; args[n++] = edx; }
-        for (ULONG i = 0; i < in.bytes / 4u && n < 6; ++i) args[n++] = frame[2 + i];
+        for (ULONG i = 0; i < in.bytes / 4u && n < 8; ++i) args[n++] = frame[2 + i];
         if (in.conv == xk_abi::CDECL && n == 0)
             for (ULONG i = 0; i < 3; ++i) args[n++] = frame[2 + i];   // varargs: the first few
         char line[256];
@@ -151,6 +151,17 @@ extern "C" ULONG XKCDECL xk_trace_call(ULONG* frame, ULONG edx, ULONG ecx) {
             at = (int)strlen(line);
             xk_snprintf(line + at, sizeof line - at, " [*base %08x *size %08x]", *reinterpret_cast<ULONG*>(args[0]),
                         *reinterpret_cast<ULONG*>(args[size_arg]));
+        }
+        // A file position being set (FilePositionInformation, low part).
+        if (!__builtin_strcmp(name, "NtSetInformationFile") && n > 4 && args[4] == 14 && readable(args[2])) {
+            at = (int)strlen(line);
+            xk_snprintf(line + at, sizeof line - at, " [pos %08x]", *reinterpret_cast<ULONG*>(args[2]));
+        }
+        // The file offset of a read or write (LARGE_INTEGER*, low part).
+        if ((!__builtin_strcmp(name, "NtReadFile") || !__builtin_strcmp(name, "NtWriteFile")) && n > 7 &&
+            readable(args[7])) {
+            at = (int)strlen(line);
+            xk_snprintf(line + at, sizeof line - at, " [@%08x]", *reinterpret_cast<ULONG*>(args[7]));
         }
         at = (int)strlen(line);
         xk_snprintf(line + at, sizeof line - at, " <- %08x\n", frame[1]);
