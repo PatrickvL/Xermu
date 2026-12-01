@@ -16,12 +16,41 @@ MMIO   equ 0x08000000
 RAM    equ 0x9000
 STATUS equ 0x8D5
 
+; The RAM run's results, on the data page of RAM: kept off the code pages,
+; whose stores would put the last forms on a code page written as data
+; (write faults, self-checking traces, single-step traps), which is not
+; what this test is about.  (The Rosetta 2 CI job failed the flags check
+; of the last forms now and then, with the results stored after the code.)
+res_eax   equ RAM + 0x100
+res_ecx   equ RAM + 0x104
+res_edx   equ RAM + 0x108
+res_mem   equ RAM + 0x10C
+res_flags equ RAM + 0x110
+
+; CHECK reg, expected: as ASSERT_EQ (EAX = the assertion's number on a
+; mismatch), and print the form, the assertion and both values to the debug
+; console first.
+%assign __form 0
+%macro CHECK 2
+    %assign __test_num __test_num + 1
+    cmp %1, %2
+    je %%ok
+    push dword %2
+    push %1
+    push dword __test_num
+    push dword __form
+    call report
+    hlt
+%%ok:
+%endmacro
+
 ; FORM name, instruction with OPND as the memory operand
 ; Runs `insn` on [RAM] and [MMIO] (both preset to 0x8D5A3C96, EBX/ECX/EDX
 ; preset), then compares EAX, ECX, EDX, the memory dword and the flags.
 ; Run on a generic machine (--generic): with the Xbox memory map,
 ; 0x08000000 is not MMIO.
 %macro FORM 1+
+    %assign __form __form + 1
     %define OPND dword [RAM]
     %define OPNDW word [RAM]
     %define OPNDB byte [RAM]
@@ -59,15 +88,15 @@ STATUS equ 0x8D5
     %1
     pushfd
     pop edi
-    ASSERT_EQ eax, [res_eax]
-    ASSERT_EQ ecx, [res_ecx]
-    ASSERT_EQ edx, [res_edx]
+    CHECK eax, [res_eax]
+    CHECK ecx, [res_ecx]
+    CHECK edx, [res_edx]
     mov esi, [MMIO]
-    ASSERT_EQ esi, [res_mem]
+    CHECK esi, [res_mem]
     and edi, STATUS
     mov esi, [res_flags]
     and esi, STATUS
-    ASSERT_EQ edi, esi
+    CHECK edi, esi
     %undef OPND
     %undef OPNDW
     %undef OPNDB
@@ -152,9 +181,50 @@ STATUS equ 0x8D5
 
     PASS
 
-align 4
-res_eax:   dd 0
-res_ecx:   dd 0
-res_edx:   dd 0
-res_mem:   dd 0
-res_flags: dd 0
+; report(form, assertion, got, want): "mmio_forms: form F check C got G
+; want W" on the debug console; returns EAX = the assertion's number.
+report:
+    PUTS msg_form
+    mov eax, [esp + 4]
+    call put_hex
+    PUTS msg_check
+    mov eax, [esp + 8]
+    call put_hex
+    PUTS msg_got
+    mov eax, [esp + 12]
+    call put_hex
+    PUTS msg_want
+    mov eax, [esp + 16]
+    call put_hex
+    PUTC 10
+    mov eax, [esp + 8]
+    ret
+
+; EAX as 8 hex digits.  Clobbers EAX.
+put_hex:
+    push ecx
+    push edx
+    push ebx
+    mov ecx, 8
+.digit:
+    rol eax, 4
+    mov ebx, eax
+    and ebx, 0xF
+    mov bl, [hex_digits + ebx]
+    push eax
+    mov al, bl
+    mov dx, 0xE9
+    out dx, al
+    pop eax
+    dec ecx
+    jnz .digit
+    pop ebx
+    pop edx
+    pop ecx
+    ret
+
+hex_digits: db "0123456789ABCDEF"
+msg_form:   db "mmio_forms: form ", 0
+msg_check:  db " check ", 0
+msg_got:    db " got ", 0
+msg_want:   db " want ", 0
