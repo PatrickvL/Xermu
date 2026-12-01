@@ -244,7 +244,9 @@ NV2A renderer.
 On first start the library suggests folders to scan for `.xbe` files; add your
 own under **Settings (F2) → General**. Enter or a click launches a title.
 Dropping an `.xbe`, a title folder (with a `default.xbe`) or an XISO on the
-window starts it; dropping another folder adds it to the library.
+window starts it; dropping another folder adds it to the library. A title
+needs its whole game folder (or its XISO), not just the `.xbe`: see
+[Getting a title running](#getting-a-title-running).
 
 | Key | Action |
 |---|---|
@@ -293,7 +295,7 @@ gamepad is in use, the files are picked in Xermu's own browser instead of
 the desktop's dialog, and the bar over a running title stays hidden until
 the mouse moves. `--fullscreen` and `--windowed` choose how Xermu starts;
 **Settings → General → UI scale** sets the size of the menus (Auto follows
-the display).
+the display; builds from 2026-12-01 on).
 
 Other boot modes:
 
@@ -307,9 +309,33 @@ Other boot modes:
 With `--bios`, `--kernel` and `--xkernel`, `--dvd game.iso` puts a disc image (an
 XISO, a full disc dump or another ISO) in the emulated DVD drive, read by the
 guest kernel; **Settings → General → DVD drive** keeps one there.  HLE mode
-reads the title's folder as D: instead.
+reads the title's folder as D: instead (see
+[Getting a title running](#getting-a-title-running)).
 
 ROMs, kernels and games are not included.
+
+### Getting a title running
+
+- **Use the whole game folder.** In the default (HLE) mode the folder that
+  holds the XBE is the title's D: drive (its DVD). Load `default.xbe` from
+  inside the complete, extracted game folder, with all the game's files and
+  folders next to it as on the disc. A lone `.xbe` copied somewhere else
+  starts, but cannot find its data and may show only a black screen. Xermu
+  then shows a notice naming the first file the title could not find on D:,
+  or says so when nothing has appeared after 15 seconds of emulated time.
+- **Or load the XISO.** A disc image (`.iso`, `.xiso`) opened or dropped
+  on the window boots through an Xbox dashboard, which you supply as
+  `xboxdash.xbe` in the `data` folder.
+- **No BIOS or kernel files needed.** HLE mode emulates the kernel itself;
+  BIOS images, kernels and keys are only for the other boot modes above.
+- **Settings are behind F2.** Newer settings, such as **Settings → General →
+  UI scale**, need a build from 2026-12-01 or later. There are no published
+  releases yet, so build from `main` (see [Building](#building)).
+
+To report a problem, include your OS, GPU (and driver), the Xermu commit
+(`xermu --version`), the title, and a log of the run (see
+[Logging](#logging)), for example
+`xermu --log-level info --log-file xermu.log path/to/default.xbe`.
 
 ### Network and Insignia
 
