@@ -18,7 +18,9 @@ constexpr ULONG MAX_PAGES = MAX_RAM / XK_PAGE_SIZE;
 constexpr ULONG PTE_PRESENT = 0x001, PTE_WRITE = 0x002, PTE_USER = 0x004, PTE_PWT = 0x008, PTE_PCD = 0x010,
                 PTE_LARGE = 0x080,
                 PTE_NOACCESS = 0x200;   // software bit: a committed page made PAGE_NOACCESS (not present, PFN kept)
-constexpr ULONG POOL_SIZE = 2u << 20;
+constexpr ULONG POOL_INITIAL = 256u << 10;   // the first region, allocated at boot
+constexpr ULONG POOL_GROW = 64u << 10;       // later regions: at least this much
+constexpr ULONG POOL_MAX_REGIONS = 128;
 
 ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
@@ -57,12 +59,32 @@ ULONG* page_table(ULONG va) {
 
 void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
 
-// Pool: first-fit list of blocks, each with a header.
+// Pool: regions of contiguous pages, each a first-fit list of blocks with a
+// header.  It starts with one region and takes more pages when an
+// allocation does not fit, rather than holding memory titles may need.
 struct PoolBlock {
     ULONG size;   // bytes including this header; low bit set = free
     ULONG tag;
 };
-UCHAR* g_pool;
+struct PoolRegion {
+    UCHAR* base;
+    ULONG size;
+};
+PoolRegion g_pool[POOL_MAX_REGIONS];
+ULONG g_pool_regions;
+ULONG g_pool_bytes;
+
+bool pool_add_region(ULONG bytes) {
+    if (g_pool_regions == POOL_MAX_REGIONS) return false;
+    bytes = (bytes + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
+    ULONG pa = xk_alloc_pages(bytes / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+    if (!pa) return false;
+    UCHAR* base = xk_pa_ptr<UCHAR>(pa);
+    reinterpret_cast<PoolBlock*>(base)->size = bytes | 1;
+    g_pool[g_pool_regions++] = {base, bytes};
+    g_pool_bytes += bytes;
+    return true;
+}
 
 // Size of the image we are running (from our own PE header).
 ULONG kernel_image_size() {
@@ -146,15 +168,12 @@ void xk_mm_init(const XkBootInfo* bi) {
         : "r"(g_page_dir_pa)
         : "eax", "memory");
 
-    ULONG pool_pa = xk_alloc_pages(POOL_SIZE / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
-    if (!pool_pa) xk_panic("no memory for the pool");
-    g_pool = xk_pa_ptr<UCHAR>(pool_pa);
-    reinterpret_cast<PoolBlock*>(g_pool)->size = POOL_SIZE | 1;
+    if (!pool_add_region(POOL_INITIAL)) xk_panic("no memory for the pool");
 
     ULONG free_pages = 0;
     for (ULONG p = 0; p < g_pages; ++p) free_pages += !page_used(p);
     xk_printf("[mm] %u MB RAM, %u pages free, page directory at %08x, pool %u KB\n", g_ram_size >> 20, free_pages,
-              g_page_dir_pa, POOL_SIZE >> 10);
+              g_page_dir_pa, POOL_INITIAL >> 10);
 }
 
 // Highest free run first, as the original kernel hands out contiguous memory.
@@ -285,40 +304,57 @@ ULONG xk_free_page_count() {
     return n;
 }
 
-void* xk_pool_alloc(ULONG size, ULONG tag) {
-    ULONG need = (size + sizeof(PoolBlock) + 15) & ~15u;
-    ULONG flags = xk_save_flags_cli();
-    for (ULONG off = 0; off < POOL_SIZE;) {
-        auto* b = reinterpret_cast<PoolBlock*>(g_pool + off);
+namespace {
+
+void* pool_alloc_in(PoolRegion& r, ULONG need, ULONG tag) {
+    for (ULONG off = 0; off < r.size;) {
+        auto* b = reinterpret_cast<PoolBlock*>(r.base + off);
         ULONG bsize = b->size & ~1u;
         if ((b->size & 1) && bsize >= need) {
             if (bsize - need >= 32) {
-                reinterpret_cast<PoolBlock*>(g_pool + off + need)->size = (bsize - need) | 1;
+                reinterpret_cast<PoolBlock*>(r.base + off + need)->size = (bsize - need) | 1;
                 bsize = need;
             }
             b->size = bsize;
             b->tag = tag;
-            xk_restore_flags(flags);
             return b + 1;
         }
         off += bsize;
     }
-    xk_restore_flags(flags);
     return nullptr;
+}
+
+}  // namespace
+
+void* xk_pool_alloc(ULONG size, ULONG tag) {
+    if (size > 0x7FFF0000u) return nullptr;
+    ULONG need = (size + sizeof(PoolBlock) + 15) & ~15u;
+    ULONG flags = xk_save_flags_cli();
+    void* p = nullptr;
+    for (ULONG i = 0; i < g_pool_regions && !p; ++i) p = pool_alloc_in(g_pool[i], need, tag);
+    if (!p && pool_add_region(need > POOL_GROW ? need : POOL_GROW))
+        p = pool_alloc_in(g_pool[g_pool_regions - 1], need, tag);
+    xk_restore_flags(flags);
+    return p;
 }
 
 void xk_pool_free(void* p) {
     if (!p) return;
     ULONG flags = xk_save_flags_cli();
     auto* b = static_cast<PoolBlock*>(p) - 1;
-    b->size |= 1;
-    // Merge with the following free blocks.
-    for (;;) {
-        ULONG next = (ULONG)((UCHAR*)b - g_pool) + (b->size & ~1u);
-        if (next >= POOL_SIZE) break;
-        auto* n = reinterpret_cast<PoolBlock*>(g_pool + next);
-        if (!(n->size & 1)) break;
-        b->size += n->size & ~1u;
+    for (ULONG i = 0; i < g_pool_regions; ++i) {
+        PoolRegion& r = g_pool[i];
+        if ((UCHAR*)b < r.base || (UCHAR*)b >= r.base + r.size) continue;
+        b->size |= 1;
+        // Merge with the following free blocks.
+        for (;;) {
+            ULONG next = (ULONG)((UCHAR*)b - r.base) + (b->size & ~1u);
+            if (next >= r.size) break;
+            auto* n = reinterpret_cast<PoolBlock*>(r.base + next);
+            if (!(n->size & 1)) break;
+            b->size += n->size & ~1u;
+        }
+        break;
     }
     xk_restore_flags(flags);
 }
