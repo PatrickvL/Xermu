@@ -27,7 +27,7 @@ constexpr ULONG CONTINUE_EXECUTION = 0, CONTINUE_SEARCH = 1;
 constexpr ULONG ST_ACCESS_VIOLATION = 0xC0000005, ST_ILLEGAL_INSTRUCTION = 0xC000001D,
                 ST_NONCONTINUABLE = 0xC0000025, ST_INVALID_DISPOSITION = 0xC0000026, ST_UNWIND = 0xC0000027,
                 ST_ARRAY_BOUNDS = 0xC000008C, ST_FLOAT_INVALID = 0xC0000090, ST_DIVIDE_BY_ZERO = 0xC0000094,
-                ST_INTEGER_OVERFLOW = 0xC0000095, ST_PRIVILEGED = 0xC0000096, ST_BREAKPOINT = 0x80000003,
+                ST_INTEGER_OVERFLOW = 0xC0000095, ST_PRIVILEGED = 0xC0000096,
                 ST_SINGLE_STEP = 0x80000004, ST_FLOAT_MULTIPLE = 0xC00002B5;
 
 }  // namespace
@@ -147,6 +147,16 @@ bool xk_dispatch_exception(EXCEPTION_RECORD* r, CONTEXT* c) {
 
 // CPU exceptions (ki.cpp).
 void xk_dispatch_trap(XkTrapFrame* f) {
+    if (f->vector == 3) {
+        // No kernel debugger: as NT's debugger stub does when none is
+        // attached, a breakpoint is handled before any frame sees it and
+        // execution continues after the INT 3 (Blowout was seen
+        // with an INT 3 left in its code; DbgBreakPoint is one too).
+        if (xk_trace_enabled())
+            xk_printf("[ki] INT 3 at %08x (thread %u): no debugger, continued\n", f->eip - 1,
+                      xk_thread()->UniqueThread);
+        return;
+    }
     EXCEPTION_RECORD r = {};
     CONTEXT c;
     memset(&c, 0, sizeof c);
@@ -169,11 +179,6 @@ void xk_dispatch_trap(XkTrapFrame* f) {
     switch (f->vector) {
     case 0: r.ExceptionCode = ST_DIVIDE_BY_ZERO; break;
     case 1: r.ExceptionCode = ST_SINGLE_STEP; break;
-    case 3:
-        r.ExceptionCode = ST_BREAKPOINT;
-        r.ExceptionAddress = --c.Eip;   // at the INT 3
-        r.NumberParameters = 1;
-        break;
     case 4: r.ExceptionCode = ST_INTEGER_OVERFLOW; break;
     case 5: r.ExceptionCode = ST_ARRAY_BOUNDS; break;
     case 6: r.ExceptionCode = ST_ILLEGAL_INSTRUCTION; break;

@@ -412,6 +412,18 @@ ULONG XKCDECL raise_handler(ULONG* record, void*, UCHAR*, void*) {
     return 0;   // continue after RtlRaiseException
 }
 
+// INT 3 without a debugger: continued after it, no handler called.
+void test_breakpoint() {
+    Registration reg = {seh_head(), reinterpret_cast<void*>(raise_handler)};
+    seh_set_head(&reg);
+    g_seh_code = 0;
+    volatile LONG after = 0;
+    __asm__ volatile("int3" ::: "memory");
+    after = 1;
+    seh_set_head(reg.next);
+    check("INT 3 without a debugger continues, unseen by handlers", after == 1 && g_seh_code == 0);
+}
+
 void test_exceptions() {
     Registration reg = {seh_head(), reinterpret_cast<void*>(skip_handler)};
     seh_set_head(&reg);
@@ -1686,6 +1698,7 @@ void XBOXAPI selftest_main(void*) {
     test_critical_section();
     test_apcs();
     test_exceptions();
+    test_breakpoint();
     test_named_objects();
     test_symbolic_links();
     test_rtl_time();
