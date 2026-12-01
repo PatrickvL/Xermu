@@ -448,6 +448,9 @@ int main(int argc, char** argv) {
                 if (run_iters >= max_run_iters)
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
+                printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods\n",
+                       double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
+                       sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods);
                 uint32_t result = sys.exec->ctx.gp[GP_EAX];
                 printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
                        result == 0 ? "PASS" : "FAIL", result, sys.exec->ctx.eip);
@@ -502,6 +505,12 @@ int main(int argc, char** argv) {
         if (run_iters >= max_run_iters)
             fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                     run_iters, sys.exec->ctx.eip);
+        // Progress of an XBE run, for comparing builds headless: guest time,
+        // scheduler steps, frames presented (PCRTC start writes), overlay
+        // frames and push-buffer methods the pusher took.
+        printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods\n",
+               double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
+               sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods);
 
         uint32_t result = sys.exec->ctx.gp[GP_EAX];
         printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
