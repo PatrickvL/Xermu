@@ -12,9 +12,9 @@ org 0x1000
     ASSERT_EQ eax, 0xFFFFFFFF
 
     ; ------------------------------------------------------------------
-    ; 2. Read from Flash base (0xF0000000) — same content, aliased
+    ; 2. Read from the flash's top 1 MB mirror (0xFFF00000) — same content
     ; ------------------------------------------------------------------
-    mov eax, [0xF0000000]
+    mov eax, [0xFFF00000]
     ASSERT_EQ eax, 0xFFFFFFFF
 
     ; ------------------------------------------------------------------
@@ -26,7 +26,7 @@ org 0x1000
     ; ------------------------------------------------------------------
     ; 4. 16-bit read from flash area
     ; ------------------------------------------------------------------
-    movzx eax, word [0xF0000020]
+    movzx eax, word [0xFFF00020]
     ASSERT_EQ eax, 0xFFFF
 
     PASS

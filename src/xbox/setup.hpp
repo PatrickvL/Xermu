@@ -92,6 +92,7 @@ struct XboxHardware {
     std::unique_ptr<XboxController> controllers[XBOX_PAD_PORTS];
     Ac97State   ac97;
     FlashState  flash;
+    RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
     SmbusState  smbus;
     PicPair     pic;
@@ -470,8 +471,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         mirror_lo < RAM_MIRROR_BASE + RAM_MIRROR_SIZE)
         hw->mmio.add(mirror_lo, RAM_MIRROR_BASE + RAM_MIRROR_SIZE - mirror_lo,
                      ram_mirror_read, ram_mirror_write, exec.phys);
-    hw->mmio.add(FLASH_BASE, FLASH_SIZE,
-                 flash_read, flash_write, &hw->flash);
+    hw->aperture.ram  = exec.phys;
+    hw->aperture.size = std::min(exec.ram_size, NV2A_APERTURE_SIZE);
+    hw->mmio.add(NV2A_APERTURE_BASE, NV2A_APERTURE_SIZE, ram_aperture_read, ram_aperture_write, &hw->aperture);
     hw->mmio.add(NV2A_BASE, NV2A_SIZE,
                  nv2a_read, nv2a_write, &hw->nv2a);
 

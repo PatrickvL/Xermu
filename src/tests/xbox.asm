@@ -55,9 +55,13 @@ ORG 0x1000
     mov eax, [0xFD000000]
     ASSERT_EQ eax, 0x02A000A1
 
-; === 7. Flash ROM: read from 0xF0000000 (should be 0xFF empty) ===
-    mov eax, [0xF0000000]
+; === 7. Flash ROM: read from its top mirror (should be 0xFF empty); the
+;        NV2A aperture at 0xF0000000 shows RAM ===
+    mov eax, [0xFFF00000]
     ASSERT_EQ eax, 0xFFFFFFFF
+    mov dword [0x7F00], 0x5AA5C33C
+    mov eax, [0xF0007F00]
+    ASSERT_EQ eax, 0x5AA5C33C
 
 ; === 8. AC'97 controller: write global control (0x12C), read it back ===
     mov dword [0xFEC0012C], 0x01

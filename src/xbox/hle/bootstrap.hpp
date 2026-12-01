@@ -1011,8 +1011,8 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
             say("[boot] Could not find 2BL code entry in pre-decrypted BIOS");
             return false;
         }
-        // Flash maps at both FLASH_BASE and BIOS_BASE; use FLASH_BASE for simplicity.
-        uint32_t entry_addr = FLASH_BASE + entry_off;
+        // The flash's top 1 MB mirror (BIOS_BASE mirrors it over 16 MB).
+        uint32_t entry_addr = 0xFFF00000u + entry_off;
         sys.entry_eip = entry_addr;
         // Set up stack in low RAM (the 2BL will set up its own eventually)
         sys.exec->ctx.gp[GP_ESP] = 0x00090000;
