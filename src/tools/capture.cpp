@@ -75,7 +75,7 @@
 namespace {
 
 struct Options {
-    std::string xbe, out = ".", device, kernel, dvd;
+    std::string xbe, out = ".", device, kernel, dvd, bios;
     std::set<uint32_t> capture_at;
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
@@ -139,6 +139,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--raster-from" && (v = next())) o.raster_from = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
+        else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
@@ -149,7 +150,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (!a.empty() && a[0] != '-') o.xbe = a;
         else { fprintf(stderr, "unknown or incomplete option: %s\n", a.c_str()); return false; }
     }
-    if (o.xbe.empty() && o.kernel.empty()) return false;
+    if (o.xbe.empty() && o.kernel.empty() && o.bios.empty()) return false;
     if (o.steps == 0)
         o.steps = o.capture_at.empty() ? 2000 : *o.capture_at.rbegin();
     return true;
@@ -462,7 +463,7 @@ int capture_main(int argc, char** argv) {
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]...\n"
-            "                     [--raster-from N] <default.xbe>\n"
+            "                     [--raster-from N] <default.xbe> | --bios <flash.bin>\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n");
         return 2;
@@ -493,13 +494,16 @@ int capture_main(int argc, char** argv) {
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
-    const bool xkernel = !opt.kernel.empty();
-    if (!(xkernel ? xbox::boot_xkernel(sys, cfg) : xbox::boot_hle(sys, cfg))) {
+    cfg.bios_path = opt.bios;
+    const bool lle = !opt.bios.empty();
+    const bool xkernel = !opt.kernel.empty() || lle;   // plain execution from here on
+    if (!(lle ? xbox::boot_lle(sys, cfg) : !opt.kernel.empty() ? xbox::boot_xkernel(sys, cfg) : xbox::boot_hle(sys, cfg))) {
         printf("[capture] RESULT end=boot-failed steps=0 images=0\n");
         return 2;
     }
+    if (lle) sys.exec->ctx.eip = sys.entry_eip;
     xbox::XkernelDisk title_disk;
-    if (xkernel) {   // a formatted hard disk for the title's drives (E:, caches)
+    if (xkernel && !lle) {   // a formatted hard disk for the title's drives (E:, caches)
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         sys.hw->ide.primary.image_data = title_disk.data();
         sys.hw->ide.primary.image_size = title_disk.size();
