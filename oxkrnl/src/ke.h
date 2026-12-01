@@ -263,6 +263,7 @@ void xk_sched_init();                    // the boot thread becomes the idle thr
 // `start(arg1, arg2, arg3)` at PASSIVE_LEVEL with interrupts on.
 void xk_init_thread(XkThread* t, ULONG stack_limit, ULONG stack_base, ULONG tls_size, KPRIORITY priority,
                     void (*start)(void*, void*, void*), void* arg1, void* arg2, void* arg3);
+NTSTATUS xk_suspend_thread(XkThread* t, ULONG* previous);   // STATUS_SUSPEND_COUNT_EXCEEDED at 127
 void xk_ready_thread(XkThread* t);       // at DISPATCH_LEVEL
 void xk_swap_thread();                   // block the current thread (state set), run the next; DISPATCH_LEVEL
 void xk_reschedule();                    // preempt the current thread if one should run instead; interrupts off
@@ -285,6 +286,7 @@ bool xk_insert_timer(KTIMER* t, LARGE_INTEGER due, LONG period);   // DISPATCH_L
 void xk_remove_timer(KTIMER* t);
 
 // ---- APCs (apc.cpp) --------------------------------------------------------------------
+BOOLEAN xk_remove_queued_apc(KAPC* apc);   // any IRQL up to DISPATCH_LEVEL
 void xk_deliver_apcs(CHAR mode);          // APC_LEVEL (kernel) or PASSIVE_LEVEL (user)
 
 // ---- Device queues (io/device_queue.cpp) ------------------------------------------------
@@ -313,6 +315,7 @@ extern "C" KDEVICE_QUEUE_ENTRY* XBOXAPI KeRemoveByKeyDeviceQueue(KDEVICE_QUEUE* 
 
 // ---- DPCs (dispatch.cpp) ---------------------------------------------------------------
 extern "C" BOOLEAN XBOXAPI KeInsertQueueDpc(KDPC* dpc, void* arg1, void* arg2);
+extern "C" BOOLEAN XBOXAPI KeRemoveQueueDpc(KDPC* dpc);
 
 // ---- Exports used across files --------------------------------------------------------
 extern "C" XkThread* XBOXAPI KeGetCurrentThread();

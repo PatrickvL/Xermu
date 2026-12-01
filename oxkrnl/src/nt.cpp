@@ -54,6 +54,21 @@ void XBOXAPI timer_dpc(KDPC*, void* context, void* due_lo, void* due_hi) {
 
 }  // namespace
 
+// Delete procedures (the last reference is gone).  A mutant still owned is
+// released as abandoned, so its owner's mutant list no longer holds it; a
+// timer is cancelled, and its DPC and APC are taken off their queues, so
+// none of them points into freed memory.
+extern "C" VOID XBOXAPI xk_delete_mutant(PVOID object) {
+    KeReleaseMutant(static_cast<KMUTANT*>(object), 1, 1, 0);
+}
+
+extern "C" VOID XBOXAPI xk_delete_timer(PVOID object) {
+    auto* t = static_cast<ETIMER*>(object);
+    KeCancelTimer(&t->KeTimer);
+    KeRemoveQueueDpc(&t->TimerDpc);
+    if (t->ApcAssociated) xk_remove_queued_apc(&t->TimerApc);
+}
+
 // ---- Events ------------------------------------------------------------------------
 
 extern "C" NTSTATUS XBOXAPI NtCreateEvent(PHANDLE handle, OBJECT_ATTRIBUTES* attributes, ULONG type, BOOLEAN state) {

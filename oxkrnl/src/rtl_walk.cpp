@@ -38,8 +38,9 @@ extern "C" ULONG XBOXAPI RtlWalkFrameChain
 
 	// Note that this works even if there is a KTRAP_FRAME in the stack. This, because the exception handler sets ebp to the frame itself,
 	// and its first two members are DbgEbp and DbgEip, the old values of ebp and eip of the caller
-	ULONG Stack;
-	__asm__ volatile("movl %%ebp, %0" : "=r"(Stack));
+	// This function's own frame (the file is built with frame pointers;
+	// without its frame the walk started one frame too high)
+	ULONG Stack = (ULONG)__builtin_frame_address(0);
 
 	/* Get the actual stack limits */
 	XkThread *Thread = KeGetCurrentThread();

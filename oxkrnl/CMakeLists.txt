@@ -67,6 +67,7 @@ set(XK_SOURCES
     src/reboot.cpp
     src/rt.cpp
     src/rtl.cpp
+    src/rtl_convert.cpp
     src/rtl_strings.cpp
     src/rtl_time.cpp
     src/rtl_walk.cpp
@@ -129,6 +130,8 @@ target_compile_options(xboxkrnl PRIVATE
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-Wall -Wextra -Wno-unused-parameter>
     $<$<NOT:$<COMPILE_LANGUAGE:ASM>>:-O2>)
 set_source_files_properties(src/rt.cpp PROPERTIES COMPILE_OPTIONS -fno-builtin)
+# The call-stack exports walk EBP frames: their own functions need them.
+set_source_files_properties(src/rtl_convert.cpp src/rtl_walk.cpp PROPERTIES COMPILE_OPTIONS -fno-omit-frame-pointer)
 # Ported nboxkrnl sources keep their code as it is.
 set_source_files_properties(src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp src/ex_rwlock.cpp
                             src/io/io.cpp src/io/iop.cpp src/io/file.cpp src/io/hdd.cpp src/io/raw.cpp

@@ -59,7 +59,7 @@ NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
 		return STATUS_INVALID_PARAMETER_2;
 	}
 
-	DestinationString->Length = (USHORT)(AnsiLength - sizeof(ANSI_NULL));
+	NTSTATUS Status = STATUS_SUCCESS;
 	if (AllocateDestinationString) {
 		DestinationString->MaximumLength = (USHORT)AnsiLength;
 		DestinationString->Buffer = (PCHAR)ExAllocatePoolWithTag(AnsiLength, 'grtS');
@@ -67,22 +67,26 @@ NTSTATUS XBOXAPI RtlUnicodeStringToAnsiString
 			return STATUS_NO_MEMORY;
 		}
 	}
-	else {
-		if (AnsiLength > DestinationString->MaximumLength) {
+	else if (AnsiLength > DestinationString->MaximumLength) {
+		// Converts what fits, as an NTSC console does (Xbox kernel test suite)
+		if (!DestinationString->MaximumLength) {
 			return STATUS_BUFFER_OVERFLOW;
 		}
+		Status = STATUS_BUFFER_OVERFLOW;
+		AnsiLength = DestinationString->MaximumLength;
 	}
+	DestinationString->Length = (USHORT)(AnsiLength - sizeof(ANSI_NULL));
 
-	// Simple Unicode to ANSI: truncate each WCHAR to CHAR
+	// Latin-1: a WCHAR above 0xFF has no ANSI character and becomes '?'
 	ULONG numChars = DestinationString->Length;
 	PWCHAR src = SourceString->Buffer;
 	PCHAR dst = DestinationString->Buffer;
 	for (ULONG i = 0; i < numChars; i++) {
-		dst[i] = (CHAR)src[i];
+		dst[i] = src[i] <= 0xFF ? (CHAR)src[i] : '?';
 	}
 	dst[numChars] = '\0';
 
-	return STATUS_SUCCESS;
+	return Status;
 }
 XK_EXPORT(RtlUnicodeStringToAnsiString);
 
@@ -133,6 +137,12 @@ WCHAR XBOXAPI RtlUpcaseUnicodeChar
 {
 	if (SourceCharacter >= L'a' && SourceCharacter <= L'z') {
 		return SourceCharacter - (L'a' - L'A');
+	}
+	if (SourceCharacter >= 0xE0 && SourceCharacter <= 0xFE && SourceCharacter != 0xF7) {
+		return SourceCharacter - 0x20;   // Latin-1
+	}
+	if (SourceCharacter == 0xFF) {
+		return 0x178;
 	}
 	return SourceCharacter;
 }

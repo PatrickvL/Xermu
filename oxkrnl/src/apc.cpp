@@ -62,6 +62,19 @@ extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC* apc, void* arg1, void* arg2, K
 }
 XK_EXPORT(KeInsertQueueApc);
 
+// Takes a queued APC off its thread's queue (an object that holds it is
+// being deleted).  Returns whether it was queued.
+BOOLEAN xk_remove_queued_apc(KAPC* apc) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    const BOOLEAN was = apc->Inserted;
+    if (was) {
+        list_remove(&apc->ApcListEntry);
+        apc->Inserted = 0;
+    }
+    xk_lower_irql(old);
+    return was;
+}
+
 // Kernel APCs at APC_LEVEL (mode 0) or user APCs at PASSIVE_LEVEL (mode 1),
 // for the current thread.
 void xk_deliver_apcs(CHAR mode) {

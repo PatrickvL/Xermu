@@ -11,7 +11,10 @@
 
 namespace {
 
-volatile bool g_dispatch_pending;   // a reschedule was requested
+// The DISPATCH_LEVEL software interrupt is requested: drain the DPC queue,
+// then reschedule.  A queued DPC alone does not run until it is requested
+// (KeInsertQueueDpc requests it unless a DPC routine is active).
+volatile bool g_dispatch_pending;
 
 void run_dpcs() {
     // Interrupts are off on entry and exit; each DPC runs with them on.
@@ -36,8 +39,7 @@ void run_dpcs() {
 // Interrupts are off.
 void process_pending(KIRQL target) {
     for (;;) {
-        if (target < DISPATCH_LEVEL &&
-            (g_dispatch_pending || !list_empty(&xk_pcr.PrcbData.DpcListHead))) {
+        if (target < DISPATCH_LEVEL && g_dispatch_pending) {
             xk_pcr.Irql = DISPATCH_LEVEL;
             run_dpcs();
             if (g_dispatch_pending) {
@@ -126,8 +128,15 @@ extern "C" BOOLEAN XBOXAPI KeInsertQueueDpc(KDPC* dpc, void* arg1, void* arg2) {
     dpc->SystemArgument1 = arg1;
     dpc->SystemArgument2 = arg2;
     list_insert_tail(&xk_pcr.PrcbData.DpcListHead, &dpc->DpcListEntry);
-    // Below DISPATCH_LEVEL it runs now; otherwise when the IRQL drops.
-    if (xk_pcr.Irql < DISPATCH_LEVEL) process_pending(xk_pcr.Irql);
+    // Requests the DISPATCH_LEVEL interrupt unless a DPC routine is active
+    // (whose loop takes the new one); below DISPATCH_LEVEL it runs now,
+    // otherwise when the IRQL drops.  An NTSC console behaves so in the
+    // Xbox kernel test suite (with DpcRoutineActive set, the DPC stays
+    // queued until a requested software interrupt is taken).
+    if (!xk_pcr.PrcbData.DpcRoutineActive) {
+        g_dispatch_pending = true;
+        if (xk_pcr.Irql < DISPATCH_LEVEL) process_pending(xk_pcr.Irql);
+    }
     xk_restore_flags(flags);
     return 1;
 }
@@ -145,6 +154,11 @@ extern "C" BOOLEAN XBOXAPI KeRemoveQueueDpc(KDPC* dpc) {
 }
 XK_EXPORT(KeRemoveQueueDpc);
 
+// Taken at once below DISPATCH_LEVEL.  (An NTSC console does not run a
+// queued DPC when this is requested at PASSIVE_LEVEL: Xbox kernel test
+// suite, KeInsertQueueDpc case 3c.  Deferring it here until the next IRQL
+// drop made that case pass but hung the suite later with a register
+// clobbered in a busy loop, cause not found; so not done.)
 extern "C" VOID FASTCALL HalRequestSoftwareInterrupt(KIRQL irql) {
     if (irql == DISPATCH_LEVEL) {
         g_dispatch_pending = true;

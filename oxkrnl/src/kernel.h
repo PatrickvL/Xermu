@@ -200,7 +200,7 @@ ULONGLONG xk_interrupt_time();
 void xk_mm_init(const XkBootInfo* bi);
 ULONG xk_ram_size();
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages);
-void xk_free_pages(ULONG pa);
+ULONG xk_free_pages(ULONG pa);   // returns the pages freed
 bool xk_valid_system_protect(ULONG protect);
 void xk_set_contiguous_protect(ULONG pa, ULONG size, ULONG protect);
 ULONG xk_contiguous_protect(ULONG pa);
@@ -264,6 +264,9 @@ extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG cipher, ULONG input_length, PUCHAR
                                         ULONG op, PUCHAR feedback);
 extern "C" ULONG XBOXAPI XcModExp(PULONG result, PULONG base, PULONG exponent, PULONG modulus, ULONG modulus_length);
 extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR signature, PUCHAR public_key, PUCHAR digest);
+extern "C" ULONG XBOXAPI XcPKEncPublic(PUCHAR public_key, PUCHAR input, PUCHAR output);
+extern "C" ULONG XBOXAPI XcPKDecPrivate(PUCHAR private_key, PUCHAR input, PUCHAR output);
+extern "C" ULONG XBOXAPI XcPKGetKeyLen(PUCHAR public_key);
 extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address);
 extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T bytes, PSIZE_T padding);
 

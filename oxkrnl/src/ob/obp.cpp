@@ -293,7 +293,8 @@ NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_D
 		}
 	}
 	else {
-		if (!ObjectAttributes->ObjectName->Length || (ObjectAttributes->ObjectName->Buffer[0] != OB_PATH_DELIMITER)) {
+		// (No name at all, as IoDeleteSymbolicLink(NULL) passes, is invalid too.)
+		if (!ObjectAttributes->ObjectName || !ObjectAttributes->ObjectName->Length || (ObjectAttributes->ObjectName->Buffer[0] != OB_PATH_DELIMITER)) {
 			// If the name doesn't start with a delimiter, then it's a relative path
 			return STATUS_OBJECT_NAME_INVALID;
 		}

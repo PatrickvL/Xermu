@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 //
-// Crypto (Xc): DES and two-key triple DES (XcKeyTable, XcBlockCrypt,
+// Crypto (Xc): DES and triple DES (XcKeyTable, XcBlockCrypt,
 // XcBlockCryptCBC), which the network stack uses for console-to-console
 // traffic, and XcModExp, the modular exponentiation behind its key exchange.
 // DES per FIPS 46-3, written from the standard; CBC per FIPS 81.
@@ -77,9 +77,19 @@ void init_sp() {
     g_sp_ready = true;
 }
 
-// A key table: the 16 round keys of one DES key, each as eight 6-bit groups
-// in bytes (128 bytes); triple DES holds three of them (384 bytes).
+// A key table: the 16 round keys of one DES key, 8 bytes each (128 bytes);
+// triple DES holds three of them (384 bytes).  The bytes are laid out as
+// the console's XcKeyTable leaves them, which the Xbox kernel test suite
+// checks by hash: kRoundBit[p] is the round key bit (0 = FIPS bit 1, the
+// first bit of S-box 1's group) that bit p of the round's 8 bytes holds
+// (bit p % 8 of byte p / 8), or -1 for a zero bit.  (The layout was found
+// by matching those hashes; it equals Eric Young's DES key schedule.)
 constexpr ULONG DES_TABLE = 128;
+constexpr signed char kRoundBit[64] = {
+    -1, -1, 0,  1,  2,  3,  4,  5,  -1, -1, 12, 13, 14, 15, 16, 17,
+    -1, -1, 24, 25, 26, 27, 28, 29, -1, -1, 36, 37, 38, 39, 40, 41,
+    44, 45, 46, 47, -1, -1, 6,  7,  8,  9,  10, 11, -1, -1, 18, 19,
+    20, 21, 22, 23, -1, -1, 30, 31, 32, 33, 34, 35, -1, -1, 42, 43};
 
 void des_key_schedule(UCHAR* table, const UCHAR* key) {
     ULONGLONG k = 0;
@@ -92,7 +102,19 @@ void des_key_schedule(UCHAR* table, const UCHAR* key) {
             d = ((d << 1) | (d >> 27)) & 0x0FFFFFFF;
         }
         const ULONGLONG sub = permute(((ULONGLONG)c << 28) | d, PC2, 48, 56);
-        for (int g = 0; g < 8; ++g) table[r * 8 + g] = (UCHAR)((sub >> (42 - 6 * g)) & 0x3F);
+        UCHAR* round = table + r * 8;
+        memset(round, 0, 8);
+        for (int p = 0; p < 64; ++p)
+            if (kRoundBit[p] >= 0 && ((sub >> (47 - kRoundBit[p])) & 1)) round[p / 8] |= (UCHAR)(1 << (p % 8));
+    }
+}
+
+// A round key from the table as eight 6-bit S-box groups.
+void round_groups(UCHAR groups[8], const UCHAR* round) {
+    memset(groups, 0, 8);
+    for (int p = 0; p < 64; ++p) {
+        const int b = kRoundBit[p];
+        if (b >= 0 && ((round[p / 8] >> (p % 8)) & 1)) groups[b / 6] |= (UCHAR)(1 << (5 - b % 6));
     }
 }
 
@@ -116,7 +138,8 @@ void des_block(UCHAR* out, const UCHAR* in, const UCHAR* table, bool encrypt) {
     b = permute(b, IP, 64, 64);
     ULONG l = (ULONG)(b >> 32), r = (ULONG)b;
     for (int round = 0; round < 16; ++round) {
-        const UCHAR* sub = table + 8 * (encrypt ? round : 15 - round);
+        UCHAR sub[8];
+        round_groups(sub, table + 8 * (encrypt ? round : 15 - round));
         const ULONG t = l ^ feistel(r, sub);
         l = r;
         r = t;
@@ -125,15 +148,18 @@ void des_block(UCHAR* out, const UCHAR* in, const UCHAR* table, bool encrypt) {
     for (int i = 7; i >= 0; --i) { out[i] = (UCHAR)b; b >>= 8; }
 }
 
-// dwCipher 0: DES; otherwise two-key triple DES (EDE, K3 = K1).  dwOp 1
-// encrypts, 0 decrypts.
+// dwCipher 0: DES; otherwise three-key triple DES (EDE: encrypt with the
+// first table, decrypt with the second, encrypt with the third).  DES
+// encrypts for any nonzero dwOp; triple DES only for 1 and decrypts
+// otherwise (what a console gives for dwOp 0xFFFFFFFF in the Xbox kernel
+// test suite).
 void cipher_block(ULONG cipher, UCHAR* out, const UCHAR* in, const UCHAR* table, ULONG op) {
     if (!cipher) {
         des_block(out, in, table, op != 0);
         return;
     }
     UCHAR t[8];
-    if (op) {
+    if (op == 1) {
         des_block(t, in, table, true);
         des_block(t, t, table + DES_TABLE, false);
         des_block(out, t, table + 2 * DES_TABLE, true);
@@ -176,6 +202,25 @@ void double_mod(ULONG* a, const ULONG* m, ULONG n) {
     if (carry || compare(a, m, n) >= 0) subtract(a, m, n);
 }
 
+// out = a * b mod m for a, b < m and any m, by doubling and adding (slow:
+// for even moduli only).
+void mul_mod_slow(ULONG* out, const ULONG* a, const ULONG* b, const ULONG* m, ULONG n) {
+    ULONG r[MAX_DIGITS] = {};
+    for (ULONG i = n * 32; i-- > 0;) {
+        double_mod(r, m, n);
+        if ((b[i / 32] >> (i % 32)) & 1) {
+            ULONG carry = 0;
+            for (ULONG j = 0; j < n; ++j) {
+                const ULONGLONG s = (ULONGLONG)r[j] + a[j] + carry;
+                r[j] = (ULONG)s;
+                carry = (ULONG)(s >> 32);
+            }
+            if (carry || compare(r, m, n) >= 0) subtract(r, m, n);
+        }
+    }
+    memcpy(out, r, n * sizeof(ULONG));
+}
+
 // -m[0]^-1 mod 2^32 (m odd), by Newton's iteration.
 ULONG neg_inverse(ULONG m0) {
     ULONG x = m0;   // correct to 3 bits for odd m0
@@ -215,9 +260,9 @@ void mont_mul(ULONG* out, const ULONG* a, const ULONG* b, const ULONG* m, ULONG 
 
 extern "C" VOID XBOXAPI XcKeyTable(ULONG dwCipher, PUCHAR pbKeyTable, PUCHAR pbKey) {
     des_key_schedule(pbKeyTable, pbKey);
-    if (dwCipher) {   // two-key triple DES: K1, K2, K1
+    if (dwCipher) {   // triple DES: three keys of 8 bytes
         des_key_schedule(pbKeyTable + DES_TABLE, pbKey + 8);
-        memcpy(pbKeyTable + 2 * DES_TABLE, pbKeyTable, DES_TABLE);
+        des_key_schedule(pbKeyTable + 2 * DES_TABLE, pbKey + 16);
     }
 }
 XK_EXPORT(XcKeyTable);
@@ -227,13 +272,15 @@ extern "C" VOID XBOXAPI XcBlockCrypt(ULONG dwCipher, PUCHAR pbOutput, PUCHAR pbI
 }
 XK_EXPORT(XcBlockCrypt);
 
-// CBC over whole 8-byte blocks; pbFeedback holds the IV and is left holding
-// the last ciphertext block, so a stream can continue.
+// CBC over 8-byte blocks, a partial last block taken whole ((length + 7) /
+// 8 blocks, as a console does in the Xbox kernel test suite); pbFeedback
+// holds the IV and is left holding the last ciphertext block, so a stream
+// can continue.
 extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUCHAR pbOutput, PUCHAR pbInput,
                                         PUCHAR pbKeyTable, ULONG dwOp, PUCHAR pbFeedback) {
-    for (ULONG off = 0; off + 8 <= dwInputLength; off += 8) {
+    for (ULONG off = 0; off < dwInputLength; off += 8) {
         UCHAR block[8];
-        if (dwOp) {
+        if (dwOp == 1) {   // any other value decrypts (a console does so, Xbox kernel test suite)
             for (int i = 0; i < 8; ++i) block[i] = pbInput[off + i] ^ pbFeedback[i];
             cipher_block(dwCipher, pbOutput + off, block, pbKeyTable, 1);
             memcpy(pbFeedback, pbOutput + off, 8);
@@ -250,21 +297,16 @@ XK_EXPORT(XcBlockCryptCBC);
 
 // Result = Base ^ Exponent mod Modulus: Base, Modulus and Result have
 // ModulusLength 32-bit digits, Exponent ExponentLength.  Returns 1, or 0
-// for a modulus this cannot handle (even, zero or too long).
+// for a modulus this cannot handle (zero or too long).
 static ULONG mod_exp(PULONG Result, const ULONG* Base, const ULONG* Exponent, ULONG ExponentLength,
                      const ULONG* Modulus, ULONG ModulusLength) {
     ULONG n = ModulusLength;
     while (n && !Modulus[n - 1]) --n;   // the modulus's significant digits
-    if (!n || n > MAX_DIGITS || !(Modulus[0] & 1)) {
+    if (!n || n > MAX_DIGITS) {
         memset(Result, 0, ModulusLength * sizeof(ULONG));
         return 0;
     }
-    const ULONG minv = neg_inverse(Modulus[0]);
-    // R^2 mod m, R = 2^(32n): 1 doubled 64n times.
     ULONG r2[MAX_DIGITS] = {}, x[MAX_DIGITS] = {}, acc[MAX_DIGITS] = {}, base[MAX_DIGITS] = {};
-    r2[0] = 1;
-    if (n == 1 && Modulus[0] == 1) r2[0] = 0;
-    for (ULONG i = 0; i < 64 * n; ++i) double_mod(r2, Modulus, n);
     // The base reduced below 2^(32n) first: digits past n fold in through R^2.
     for (ULONG i = ModulusLength; i-- > 0;) {
         // base = base * 2^32 + digit, mod m: shift by one digit with 32 doublings.
@@ -279,6 +321,24 @@ static ULONG mod_exp(PULONG Result, const ULONG* Base, const ULONG* Exponent, UL
         }
         if (carry || compare(base, Modulus, n) >= 0) subtract(base, Modulus, n);
     }
+    if (!(Modulus[0] & 1)) {
+        // An even modulus (no Montgomery form): plain square and multiply.
+        // The console takes these too (Xbox kernel test suite: 16^32 mod 48
+        // = 16).
+        acc[0] = (n == 1 && Modulus[0] == 1) ? 0 : 1;
+        for (ULONG i = ExponentLength * 32; i-- > 0;) {
+            mul_mod_slow(acc, acc, acc, Modulus, n);
+            if ((Exponent[i / 32] >> (i % 32)) & 1) mul_mod_slow(acc, acc, base, Modulus, n);
+        }
+        memset(Result, 0, ModulusLength * sizeof(ULONG));
+        memcpy(Result, acc, n * sizeof(ULONG));
+        return 1;
+    }
+    const ULONG minv = neg_inverse(Modulus[0]);
+    // R^2 mod m, R = 2^(32n): 1 doubled 64n times.
+    r2[0] = 1;
+    if (n == 1 && Modulus[0] == 1) r2[0] = 0;
+    for (ULONG i = 0; i < 64 * n; ++i) double_mod(r2, Modulus, n);
     mont_mul(x, base, r2, Modulus, n, minv);   // base in Montgomery form
     ULONG one[MAX_DIGITS] = {};
     one[0] = 1;
@@ -342,3 +402,56 @@ extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR Signature, PUCHAR Publi
     return TRUE;
 }
 XK_EXPORT(XcVerifyPKCS1Signature);
+
+// The key blobs' length field (offset 4), as it is: the Xbox kernel test
+// suite reads back even a bogus value on a console.
+extern "C" ULONG XBOXAPI XcPKGetKeyLen(PUCHAR PublicKey) {
+    ULONG blob;
+    memcpy(&blob, PublicKey + 4, 4);
+    return blob;
+}
+XK_EXPORT(XcPKGetKeyLen);
+
+// Output = Input ^ exponent mod modulus over the key's bit length, all
+// little-endian; 0 (output untouched) unless the blob is an "RSA1" public
+// key.  The data length field is not used.  Matches a console's result
+// for a 2048-bit key in the Xbox kernel test suite; with the bit length
+// changed to 1024 in a 2048-bit blob the console gives a different result
+// (not reproduced; untested which rule it follows).
+extern "C" ULONG XBOXAPI XcPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output) {
+    ULONG bits, exponent;
+    memcpy(&bits, PublicKey + 8, 4);
+    memcpy(&exponent, PublicKey + 16, 4);
+    if (memcmp(PublicKey, "RSA1", 4) != 0 || !bits || bits % 32 || bits / 32 > MAX_DIGITS) return 0;
+    const ULONG n = bits / 32;
+    ULONG in[MAX_DIGITS], mod[MAX_DIGITS], out[MAX_DIGITS];
+    memcpy(in, Input, n * 4);
+    memcpy(mod, PublicKey + 20, n * 4);
+    if (!mod_exp(out, in, &exponent, 1, mod, n)) return 0;
+    memcpy(Output, out, n * 4);
+    return 1;
+}
+XK_EXPORT(XcPKEncPublic);
+
+// Output = Input ^ d mod modulus for an "RSA2" private key blob laid out as
+// CryptoAPI's: the public part, then the modulus (blob length bytes), the
+// two primes, the two CRT exponents and the coefficient (half that each),
+// then d (blob length bytes).  0 (output untouched) for another magic.
+// The console accepts the test suite's key, which has d right after the
+// modulus, without giving the plain text back, which suggests it reads the
+// CRT fields there; untested which arithmetic it uses.
+extern "C" ULONG XBOXAPI XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output) {
+    ULONG blob, bits;
+    memcpy(&blob, PrivateKey + 4, 4);
+    memcpy(&bits, PrivateKey + 8, 4);
+    if (memcmp(PrivateKey, "RSA2", 4) != 0 || !bits || bits % 32 || bits / 32 > MAX_DIGITS || blob < bits / 8) return 0;
+    const ULONG n = bits / 32;
+    ULONG in[MAX_DIGITS], mod[MAX_DIGITS], d[MAX_DIGITS], out[MAX_DIGITS];
+    memcpy(in, Input, n * 4);
+    memcpy(mod, PrivateKey + 20, n * 4);
+    memcpy(d, PrivateKey + 20 + blob + 5 * (blob / 2), n * 4);
+    if (!mod_exp(out, in, d, n, mod, n)) return 0;
+    memcpy(Output, out, n * 4);
+    return 1;
+}
+XK_EXPORT(XcPKDecPrivate);

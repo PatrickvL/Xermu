@@ -136,9 +136,10 @@ extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE handle, PULONG previous) {
     void* t;
     NTSTATUS s = xk_ob_reference_handle(reinterpret_cast<ULONG_PTR>(handle), &PsThreadObjectType, &t);
     if (!XK_NT_SUCCESS(s)) return s;
-    ULONG was = KeSuspendThread(static_cast<XkThread*>(t));
-    if (previous) *previous = was;
+    ULONG was;
+    s = xk_suspend_thread(static_cast<XkThread*>(t), &was);
+    if (XK_NT_SUCCESS(s) && previous) *previous = was;
     xk_ob_dereference(t);
-    return X_STATUS_SUCCESS;
+    return s;
 }
 XK_EXPORT(NtSuspendThread);

@@ -24,6 +24,7 @@ struct GENERIC_MAPPING;
 extern "C" {
 BOOLEAN XBOXAPI RtlEqualString(const ANSI_STRING* a, const ANSI_STRING* b, BOOLEAN case_insensitive);
 ULONG XBOXAPI RtlNtStatusToDosError(NTSTATUS status);
+CHAR XBOXAPI RtlUpperChar(CHAR c);
 VOID XBOXAPI RtlMapGenericMask(ACCESS_MASK* access_mask, GENERIC_MAPPING* generic_mapping);
 VOID XBOXAPI RtlTimeToTimeFields(LARGE_INTEGER* time, TIME_FIELDS* time_fields);
 BOOLEAN XBOXAPI RtlTimeFieldsToTime(TIME_FIELDS* time_fields, LARGE_INTEGER* time);

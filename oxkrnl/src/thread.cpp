@@ -11,6 +11,7 @@ namespace {
 constexpr LONG QUANTUM_TICKS = 20;            // clock ticks per time slice
 constexpr LONG WAIT_QUANTUM_TICKS = 3;        // what a wait charges, as NT does (3 ms)
 constexpr CHAR LOW_REALTIME_PRIORITY = 16;
+constexpr ULONG MAXIMUM_SUSPEND_COUNT = 127;
 constexpr CHAR TIME_CRITICAL_BASE_PRIORITY = 14;
 constexpr USHORT DEFAULT_MXCSR = 0x1F80;
 
@@ -486,10 +487,16 @@ extern "C" BOOLEAN XBOXAPI KeSetDisableBoostThread(XkThread* t, BOOLEAN disable)
 }
 XK_EXPORT(KeSetDisableBoostThread);
 
-extern "C" ULONG XBOXAPI KeSuspendThread(XkThread* t) {
+// Suspends `t` once more; false (count unchanged) at the limit of 127.
+static bool suspend_thread(XkThread* t, ULONG* previous) {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     ULONG was = (ULONG)t->SuspendCount;
-    if (t->ApcState.ApcQueueable && was < 127) {
+    *previous = was;
+    if (was == MAXIMUM_SUSPEND_COUNT) {
+        xk_lower_irql(old);
+        return false;
+    }
+    if (t->ApcState.ApcQueueable) {
         ++t->SuspendCount;
         // The suspend APC still queued from an earlier suspend has a resume's
         // count waiting for it in the semaphore: take that back instead (as
@@ -501,7 +508,19 @@ extern "C" ULONG XBOXAPI KeSuspendThread(XkThread* t) {
         }
     }
     xk_lower_irql(old);
+    return true;
+}
+
+// At the limit it raises STATUS_SUSPEND_COUNT_EXCEEDED, as NT does and an
+// NTSC console does in the Xbox kernel test suite (127 suspends succeed).
+extern "C" ULONG XBOXAPI KeSuspendThread(XkThread* t) {
+    ULONG was;
+    if (!suspend_thread(t, &was)) ExRaiseStatus(X_STATUS_SUSPEND_COUNT_EXCEEDED);
     return was;
+}
+
+NTSTATUS xk_suspend_thread(XkThread* t, ULONG* previous) {
+    return suspend_thread(t, previous) ? X_STATUS_SUCCESS : X_STATUS_SUSPEND_COUNT_EXCEEDED;
 }
 XK_EXPORT(KeSuspendThread);
 

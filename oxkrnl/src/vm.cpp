@@ -311,7 +311,12 @@ extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID address) {
 XK_EXPORT(MmIsAddressValid);
 
 // System memory (kernel stacks, drivers): page-granular contiguous memory.
-extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG /*protect*/) {
+// The protection must be one a system page can have (PAGE_READWRITE |
+// PAGE_READONLY, PAGE_EXECUTE or both cache modifiers fail, as on a
+// console in the Xbox kernel test suite).  (A console returns addresses in
+// the system range 0xD0000000-0xEFFFFFFF; these are in the contiguous map.)
+extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG protect) {
+    if (!xk_valid_system_protect(protect)) return nullptr;
     ULONG pa = xk_alloc_pages(round_up(bytes, XK_PAGE_SIZE) / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
     if (!pa) return nullptr;
     memset(xk_pa_ptr<void>(pa), 0, round_up(bytes, XK_PAGE_SIZE));
@@ -319,10 +324,10 @@ extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG /*protect*/) 
 }
 XK_EXPORT(MmAllocateSystemMemory);
 
+// Returns the number of pages freed.
 extern "C" ULONG XBOXAPI MmFreeSystemMemory(PVOID base_address, ULONG /*bytes*/) {
     const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
-    if (base >= XK_CONTIGUOUS_VA) xk_free_pages(base - XK_CONTIGUOUS_VA);
-    return 0;
+    return base >= XK_CONTIGUOUS_VA ? xk_free_pages(base - XK_CONTIGUOUS_VA) : 0;
 }
 XK_EXPORT(MmFreeSystemMemory);
 

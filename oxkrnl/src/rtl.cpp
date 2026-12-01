@@ -149,9 +149,14 @@ extern "C" VOID XBOXAPI RtlEnterCriticalSectionAndRegion(RTL_CRITICAL_SECTION* c
 }
 XK_EXPORT(RtlEnterCriticalSectionAndRegion);
 
+// Leaves the critical region only when the section is released: entered
+// twice and left once, KernelApcDisable stays 2 below where it was, and the
+// final leave raises it by one only (an NTSC console's result, recorded by
+// the Xbox kernel test suite; the caller then leaves the remaining region).
 extern "C" VOID XBOXAPI RtlLeaveCriticalSectionAndRegion(RTL_CRITICAL_SECTION* cs) {
+    const bool releases = cs->RecursionCount == 1;
     RtlLeaveCriticalSection(cs);
-    KeLeaveCriticalRegion();
+    if (releases) KeLeaveCriticalRegion();
 }
 XK_EXPORT(RtlLeaveCriticalSectionAndRegion);
 
@@ -220,7 +225,16 @@ extern "C" VOID XBOXAPI RtlInitUnicodeString(UNICODE_STRING* s, const WCHAR* sou
 }
 XK_EXPORT(RtlInitUnicodeString);
 
-static CHAR upper(CHAR c) { return (c >= 'a' && c <= 'z') ? (CHAR)(c - 32) : c; }
+// Latin-1 (the Xbox's ANSI code page), as an NTSC console's RtlUpperChar
+// gives for all 256 inputs (recorded by the Xbox kernel test suite): a-z and
+// U+00E0-U+00FE less U+00F7 move down by 32; U+00FF, whose capital is not in
+// Latin-1, becomes '?'.
+static CHAR upper(CHAR ch) {
+    const UCHAR c = (UCHAR)ch;
+    if ((c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7)) return (CHAR)(c - 32);
+    if (c == 0xFF) return '?';
+    return ch;
+}
 
 extern "C" BOOLEAN XBOXAPI RtlEqualString(const ANSI_STRING* a, const ANSI_STRING* b, BOOLEAN case_insensitive) {
     if (a->Length != b->Length) return 0;

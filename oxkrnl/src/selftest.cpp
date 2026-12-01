@@ -1651,7 +1651,8 @@ __attribute__((noinline)) void test_crypto() {
     XcBlockCrypt(0, back, out, table, 0);
     check("XcBlockCrypt: DES encrypts and decrypts a block", same(out, cipher1, 8) && same(back, plain1, 8));
 
-    UCHAR key[16] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10};
+    UCHAR key[24] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10,
+                     0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};   // K3 = K1: the two-key vectors
     UCHAR plain[24];
     const char* text = "Now is the time for all ";
     for (int i = 0; i < 24; ++i) plain[i] = (UCHAR)text[i];
@@ -1673,6 +1674,23 @@ __attribute__((noinline)) void test_crypto() {
         ok = ok && same(back, plain, 24);
     }
     check("XcBlockCryptCBC: DES and triple DES, both ways", ok);
+
+    // The key table's layout (the console's: Eric Young's schedule) for
+    // key1's first two rounds, and three-key triple DES, both from OpenSSL.
+    XcKeyTable(0, table, key1);
+    const UCHAR rounds01[16] = {0x60, 0xD0, 0xFC, 0x80, 0xC4, 0x40, 0x0F, 0xCE,
+                                0x78, 0xDC, 0x6C, 0xE4, 0x8A, 0x85, 0xC9, 0x43};
+    ok = same(table, rounds01, 16);
+    UCHAR key3[24], test[8] = {'T', 'e', 's', 't'};
+    for (int i = 0; i < 24; ++i) key3[i] = (UCHAR)(0x10 + (i / 8) * 0x10 + i % 8);
+    XcDESKeyParity(key3, 24);
+    XcKeyTable(1, table, key3);
+    XcBlockCrypt(1, out, test, table, 1);
+    const UCHAR ede[8] = {0x2B, 0x6E, 0xEA, 0xB5, 0xB7, 0xC1, 0x1E, 0x1E};
+    ok = ok && same(out, ede, 8);
+    XcBlockCrypt(1, back, out, table, 0);
+    ok = ok && same(back, test, 8);
+    check("XcKeyTable layout; three-key triple DES", ok);
 
     // 3^(2^64 - 1) mod (2^64 - 59) and a 96-bit case.
     ULONG r[3], b1[2] = {3, 0}, e1[2] = {0xFFFFFFFF, 0xFFFFFFFF}, m1[2] = {0xFFFFFFC5, 0xFFFFFFFF};
@@ -1728,6 +1746,22 @@ __attribute__((noinline)) void test_pkcs1_verify() {
     key[0] = 'X';
     ok = ok && XcVerifyPKCS1Signature(sig, key, digest) == FALSE;
     check("XcVerifyPKCS1Signature: a good signature passes, altered ones fail", ok);
+    // XcPKEncPublic raises the signature to the public exponent: the PKCS
+    // block, whose low 20 bytes are the digest reversed.  XcPKGetKeyLen is
+    // the blob length.
+    key[0] = 'R';
+    UCHAR block[sizeof(kPkcsSig)] = {};
+    ok = XcPKEncPublic(key, sig, block) == 1 && block[sizeof(block) - 1] == 0 && block[sizeof(block) - 2] == 1;
+    for (int i = 0; i < 20; ++i) ok = ok && block[i] == digest[19 - i];
+    ok = ok && XcPKGetKeyLen(key) == sizeof(kPkcsSig) + 8;
+    key[0] = 'X';
+    block[0] = 0x5A;
+    ok = ok && XcPKEncPublic(key, sig, block) == 0 && block[0] == 0x5A;
+    check("XcPKEncPublic / XcPKGetKeyLen", ok);
+    // An even modulus: 16^32 mod 48 = 16 (the console's result in the Xbox
+    // kernel test suite).
+    ULONG r = 0, a = 0x10, b = 0x20, c = 0x30;
+    check("XcModExp with an even modulus", XcModExp(&r, &a, &b, &c, 1) == 1 && r == 0x10);
 }
 
 __attribute__((noinline)) void test_title_exports() {

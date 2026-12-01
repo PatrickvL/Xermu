@@ -231,17 +231,19 @@ void xk_release_reserved_pages(ULONG pa, ULONG size) {
     xk_restore_flags(flags);
 }
 
-void xk_free_pages(ULONG pa) {
+ULONG xk_free_pages(ULONG pa) {
     ULONG pfn = pa / XK_PAGE_SIZE;
-    if (pfn >= g_pages) return;
+    if (pfn >= g_pages) return 0;
     ULONG flags = xk_save_flags_cli();
-    for (ULONG i = 0; i < g_run[pfn]; ++i) {
+    const ULONG pages = g_run[pfn];
+    for (ULONG i = 0; i < pages; ++i) {
         set_used(pfn + i, false);
         set_persist(pfn + i, false);
         g_protect[pfn + i] = 0;
     }
     g_run[pfn] = 0;
     xk_restore_flags(flags);
+    return pages;
 }
 
 bool xk_map_user_range(ULONG va, ULONG size) {

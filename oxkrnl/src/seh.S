@@ -51,3 +51,32 @@ _xk_continue_context:
     popl %edi
     popl %esi
     iretl
+
+// RtlCaptureContext(PCONTEXT): the caller's integer and control registers
+// as they are at the call (EIP the return address, ESP as after the
+// return).  ContextFlags and the FPU area stay as they are, and CS and SS
+// are stored as words, as the Xbox kernel test suite notes of the console.
+    .globl _RtlCaptureContext@4
+    .p2align 4
+_RtlCaptureContext@4:
+    pushfl                          // the caller's flags, before anything changes them
+    pushl %ebx
+    movl 12(%esp), %ebx             // CONTEXT*
+    movl %eax, 0x21C(%ebx)
+    movl %ecx, 0x218(%ebx)
+    movl %edx, 0x214(%ebx)
+    movl %esi, 0x20C(%ebx)
+    movl %edi, 0x208(%ebx)
+    movl %ebp, 0x220(%ebx)
+    popl %eax                       // the caller's EBX
+    movl %eax, 0x210(%ebx)
+    popl %eax                       // the caller's EFLAGS
+    movl %eax, 0x22C(%ebx)
+    movl (%esp), %eax               // return address
+    movl %eax, 0x224(%ebx)
+    leal 8(%esp), %eax              // ESP after `ret 4`
+    movl %eax, 0x230(%ebx)
+    movw %cs, 0x228(%ebx)
+    movw %ss, 0x234(%ebx)
+    movl 0x210(%ebx), %ebx
+    ret $4

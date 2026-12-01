@@ -5,24 +5,25 @@
 // (ob/), and NtWaitForMultipleObjectsEx.
 #include "ob.h"
 
-namespace {
-
-void* XBOXAPI default_allocate(ULONG size, ULONG tag) { return xk_pool_alloc(size, tag); }
-void XBOXAPI default_free(void* p) { xk_pool_free(p); }
-
-}  // namespace
+// The types allocate and free through the exported pool functions: the
+// Xbox kernel test suite checks AllocateProcedure / FreeProcedure against
+// the ExAllocatePoolWithTag and ExFreePool exports on a console.  Mutants
+// and timers have delete procedures (nt.cpp), as the suite finds there.
+extern "C" VOID XBOXAPI xk_delete_mutant(PVOID object);
+extern "C" VOID XBOXAPI xk_delete_timer(PVOID object);
 
 // Waitable objects keep their DISPATCHER_HEADER at offset 0: DefaultObject 0.
-#define XK_OBJECT_TYPE(name, tag) \
-    extern "C" OBJECT_TYPE name = {default_allocate, default_free, nullptr, nullptr, nullptr, nullptr, tag};
+#define XK_OBJECT_TYPE_DELETE(name, tag, del) \
+    extern "C" OBJECT_TYPE name = {ExAllocatePoolWithTag, ExFreePool, nullptr, del, nullptr, nullptr, tag};
+#define XK_OBJECT_TYPE(name, tag) XK_OBJECT_TYPE_DELETE(name, tag, nullptr)
 
 XK_OBJECT_TYPE(ExEventObjectType, 0x76657645)       // "Eve"
 XK_EXPORT_DATA(ExEventObjectType);
-XK_OBJECT_TYPE(ExMutantObjectType, 0x6174754D)      // "Muta"
+XK_OBJECT_TYPE_DELETE(ExMutantObjectType, 0x6174754D, xk_delete_mutant)      // "Muta"
 XK_EXPORT_DATA(ExMutantObjectType);
 XK_OBJECT_TYPE(ExSemaphoreObjectType, 0x616D6553)   // "Sema"
 XK_EXPORT_DATA(ExSemaphoreObjectType);
-XK_OBJECT_TYPE(ExTimerObjectType, 0x656D6954)       // "Time"
+XK_OBJECT_TYPE_DELETE(ExTimerObjectType, 0x656D6954, xk_delete_timer)       // "Time"
 XK_EXPORT_DATA(ExTimerObjectType);
 XK_OBJECT_TYPE(PsThreadObjectType, 0x65726854)      // "Thre"
 XK_EXPORT_DATA(PsThreadObjectType);

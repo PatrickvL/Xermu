@@ -62,6 +62,8 @@ struct REGISTRATION {
 
 extern "C" [[noreturn]] void xk_continue_context(CONTEXT* c);
 extern "C" VOID XBOXAPI RtlRaiseException(EXCEPTION_RECORD* record);   // seh.S
+extern "C" VOID XBOXAPI RtlCaptureContext(CONTEXT* context);         // seh.S
+XK_EXPORT(RtlCaptureContext);
 
 namespace {
 
