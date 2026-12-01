@@ -880,6 +880,11 @@ target_include_directories(test_acpi_pm PRIVATE src src/cpu)
 target_link_libraries(test_acpi_pm PRIVATE xermu_cpu)
 xermu_warnings(test_acpi_pm)
 add_test(NAME acpi_pm COMMAND test_acpi_pm)
+add_executable(test_mcpx_boot src/tests/test_mcpx_boot.cpp)
+target_include_directories(test_mcpx_boot PRIVATE src src/cpu)
+target_link_libraries(test_mcpx_boot PRIVATE xermu_cpu)
+xermu_warnings(test_mcpx_boot)
+add_test(NAME mcpx_boot COMMAND test_mcpx_boot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.

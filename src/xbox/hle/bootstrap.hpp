@@ -14,6 +14,7 @@
 #include "xbox/pe_loader.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 #include "xbox/eeprom.hpp"
+#include "xbox/mcpx_boot.hpp"
 #include "xbox/hle/kernel_image.hpp"
 #include "xbox/nboxkrnl_boot.hpp"
 #include "xbox/nboxkrnl_host.hpp"
@@ -977,6 +978,22 @@ inline bool boot_lle(XboxSystem& sys, const BootConfig& cfg,
             say("[boot] No RC4 key — 2BL is still encrypted.");
             say("[boot] Provide --rc4-key <key.bin> or --mcpx <mcpx.bin> for full LLE boot.");
         }
+    }
+
+    // An open BIOS (no 2BL key, not pre-decrypted, e.g. Cromwell): the
+    // MCPX runs the flash's X-codes, then its ROM-hide exit (mcpx_boot.hpp).
+    if (!have_key && !pre_decrypted) {
+        uint32_t entry = 0;
+        const XcodeResult xr = mcpx_boot_open_bios(*sys.exec, *sys.hw, &entry);
+        char xmsg[160];
+        snprintf(xmsg, sizeof xmsg, "[boot] X-codes: %u executed, %s at 0x%08X", xr.steps,
+                 xr.ended ? "ended" : "did not end", xr.pc);
+        say(xmsg);
+        if (!xr.ended) return false;
+        say("[boot] MCPX ROM hidden; continuing at 0x00000000");
+        sys.entry_eip = entry;
+        sys.running = true;
+        return true;
     }
 
     // Real-mode prologue → protected mode
