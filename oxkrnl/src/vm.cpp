@@ -227,6 +227,7 @@ extern "C" ULONG XBOXAPI MmQueryAddressProtect(PVOID address) {
     const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
     if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_protect(va - XK_CONTIGUOUS_VA);
     if (va >= 0xFD000000u) return PAGE_READWRITE | 0x200;   // PAGE_NOCACHE
+    if (xk_is_system_va(va)) return xk_system_page_protect(va);
     Vad* v = find(va);
     return v && xk_user_page_present(va & ~(XK_PAGE_SIZE - 1)) ? v->m_Vad.m_Protect : 0;
 }
@@ -310,29 +311,28 @@ extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID address) {
 }
 XK_EXPORT(MmIsAddressValid);
 
-// System memory (kernel stacks, drivers): page-granular contiguous memory.
-// The protection must be one a system page can have (PAGE_READWRITE |
-// PAGE_READONLY, PAGE_EXECUTE or both cache modifiers fail, as on a
-// console in the Xbox kernel test suite).  (A console returns addresses in
-// the system range 0xD0000000-0xEFFFFFFF; these are in the contiguous map.)
+// System memory (kernel stacks, drivers): zeroed pages in the system range
+// 0xD0000000-0xEFFFFFFF, where a console returns them (Xbox kernel test
+// suite), each allocation above an unmapped guard page.  The protection
+// must be one a system page can have (PAGE_READWRITE | PAGE_READONLY,
+// PAGE_EXECUTE or both cache modifiers fail, as on a console in the suite);
+// PAGE_NOCACHE / PAGE_WRITECOMBINE set PCD / PWT, read-only is not enforced.
 extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG protect) {
     if (!xk_valid_system_protect(protect)) return nullptr;
-    ULONG pa = xk_alloc_pages(round_up(bytes, XK_PAGE_SIZE) / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
-    if (!pa) return nullptr;
-    memset(xk_pa_ptr<void>(pa), 0, round_up(bytes, XK_PAGE_SIZE));
-    return xk_pa_ptr<void>(pa);
+    const ULONG pte_flags = (protect & 0x200) ? 0x010 : (protect & 0x400) ? 0x008 : 0;
+    return reinterpret_cast<PVOID>(xk_alloc_system_pages(round_up(bytes ? bytes : 1, XK_PAGE_SIZE) / XK_PAGE_SIZE,
+                                                         pte_flags));
 }
 XK_EXPORT(MmAllocateSystemMemory);
 
 // Returns the number of pages freed.
 extern "C" ULONG XBOXAPI MmFreeSystemMemory(PVOID base_address, ULONG /*bytes*/) {
-    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
-    return base >= XK_CONTIGUOUS_VA ? xk_free_pages(base - XK_CONTIGUOUS_VA) : 0;
+    return xk_free_system_pages(reinterpret_cast<ULONG_PTR>(base_address));
 }
 XK_EXPORT(MmFreeSystemMemory);
 
-// Kernel stacks: zeroed contiguous pages, returned by their top (the stack
-// grows down from it); MmDeleteKernelStack frees them by their limit.
+// Kernel stacks: system memory returned by its top (the stack grows down
+// from it, towards the guard page); MmDeleteKernelStack frees it by its limit.
 extern "C" PVOID XBOXAPI MmCreateKernelStack(ULONG bytes, BOOLEAN /*debugger_thread*/) {
     bytes = round_up(bytes ? bytes : 0x3000, XK_PAGE_SIZE);
     auto* base = static_cast<UCHAR*>(MmAllocateSystemMemory(bytes, PAGE_READWRITE));

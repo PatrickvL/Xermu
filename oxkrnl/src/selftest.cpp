@@ -2241,6 +2241,42 @@ __attribute__((noinline)) void test_contiguous_protect() {
     check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);
 }
 
+extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG, ULONG);
+extern "C" ULONG XBOXAPI MmFreeSystemMemory(PVOID, ULONG);
+extern "C" PVOID XBOXAPI MmCreateKernelStack(ULONG, BOOLEAN);
+extern "C" VOID XBOXAPI MmDeleteKernelStack(PVOID, PVOID);
+extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID);
+extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID);
+
+// System memory and kernel stacks in 0xD0000000-0xEFFFFFFF (where a console
+// returns them, Xbox kernel test suite), zeroed, page aligned, above an
+// unmapped guard page; freeing returns the page count, and the pages need
+// not be physically contiguous.
+__attribute__((noinline)) void test_system_memory() {
+    constexpr ULONG RW = 0x04, NOCACHE = 0x200;
+    auto in_range = [](const void* p) { return (ULONG)p - 0xD0000000u < 0x20000000u; };
+    auto* a = static_cast<UCHAR*>(MmAllocateSystemMemory(100, RW | NOCACHE));
+    auto* b = static_cast<UCHAR*>(MmAllocateSystemMemory(3 * 4096 + 1, RW));
+    bool ok = a && b && in_range(a) && in_range(b) && !((ULONG)a & 0xFFF) && !((ULONG)b & 0xFFF);
+    ok = ok && MmIsAddressValid(a) && !MmIsAddressValid(a - 1) && MmIsAddressValid(b + 4 * 4096 - 1) &&
+         !MmIsAddressValid(b - 1) && a[0] == 0 && b[4 * 4096 - 1] == 0;
+    ok = ok && MmQueryAddressProtect(a) == (RW | NOCACHE) && MmQueryAddressProtect(b + 4096) == RW;
+    if (ok) {
+        b[0] = 1;
+        b[4 * 4096 - 1] = 2;
+        ok = MmGetPhysicalAddress(b + 4096) != 0 && MmGetPhysicalAddress(b - 1) == 0;
+    }
+    ok = ok && !MmAllocateSystemMemory(4096, RW | 0x10 /* PAGE_EXECUTE */);
+    ok = ok && MmFreeSystemMemory(a, 100) == 1 && MmFreeSystemMemory(b, 0) == 4 && !MmIsAddressValid(b) &&
+         MmFreeSystemMemory(b, 0) == 0;
+    auto* top = static_cast<UCHAR*>(MmCreateKernelStack(0x3000, 0));
+    ok = ok && top && in_range(top) && MmIsAddressValid(top - 1) && !MmIsAddressValid(top - 0x3000 - 1);
+    if (top) MmDeleteKernelStack(top, top - 0x3000);
+    XkThread* self = xk_thread();
+    ok = ok && in_range((void*)self->StackLimit) && !MmIsAddressValid((void*)(self->StackLimit - 1));
+    check("system memory and kernel stacks: 0xD0000000 range, guard page, page counts", ok);
+}
+
 extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR, SIZE_T, ULONG);
 extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID, SIZE_T);
 
@@ -2310,6 +2346,7 @@ void XBOXAPI selftest_main(void*) {
     test_page_protection();
     test_contiguous_protect();
     test_map_io_space();
+    test_system_memory();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

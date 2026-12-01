@@ -282,7 +282,7 @@ void xk_reap_threads() {
         XkThread* t = XK_CONTAINING(list_remove_head(&g_reaper), XkThread, ReaperLink);
         list_remove(&t->ThreadListEntry);
         list_init(&t->ThreadListEntry);
-        if (t->StackAllocation) xk_free_pages(t->StackAllocation);
+        if (t->StackAllocation) xk_free_system_pages(t->StackAllocation);
         t->StackAllocation = 0;
         t->NpxArea = nullptr;
         xk_ob_dereference(t);   // the reference the running thread held

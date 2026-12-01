@@ -7,6 +7,7 @@
 //   0x00010000 ...           title image and allocations, 4 KB pages
 //   0x80000000 + PA          all of RAM, 4 MB pages (contiguous memory)
 //   0xC0000000               the page tables (self-map)
+//   0xD0000000-0xEFFFFFFF    system memory: kernel stacks, MmAllocateSystemMemory (4 KB pages)
 //   0xF0000000 + PA          all of RAM again, write-through (the write-combined view)
 //   0xFD000000-0xFFFFFFFF    devices and flash, identity mapped, uncached
 #include "kernel.h"
@@ -44,6 +45,19 @@ void set_persist(ULONG pfn, bool persist) {
     else g_persist[pfn >> 5] &= ~(1u << (pfn & 31));
 }
 bool persisted(ULONG pfn) { return g_persist[pfn >> 5] & (1u << (pfn & 31)); }
+
+// System memory VA: a bitmap of the range's pages (set = taken), in pages of
+// its own.  Each allocation has an unmapped guard page below it whose PTE
+// records the allocation's size.
+constexpr ULONG SYSTEM_VA = 0xD0000000u, SYSTEM_PAGES = 0x20000000u / 4096;
+constexpr ULONG PTE_SYSTEM_GUARD = 0x400;   // software bit: a guard page; the PTE's top 20 bits hold the size in pages
+ULONG* g_system_bitmap;
+ULONG g_system_next;                 // where the next search starts
+bool system_used(ULONG i) { return g_system_bitmap[i >> 5] & (1u << (i & 31)); }
+void set_system_used(ULONG i, bool used) {
+    if (used) g_system_bitmap[i >> 5] |= 1u << (i & 31);
+    else g_system_bitmap[i >> 5] &= ~(1u << (i & 31));
+}
 void reserve(ULONG pa, ULONG size) {
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
         set_used(p, true);
@@ -189,6 +203,10 @@ void xk_mm_init(const XkBootInfo* bi) {
         : "eax", "memory");
 
     if (!pool_add_region(POOL_INITIAL)) xk_panic("no memory for the pool");
+    const ULONG bitmap_pa = xk_alloc_pages(SYSTEM_PAGES / 8 / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
+    if (!bitmap_pa) xk_panic("no memory for the system memory map");
+    g_system_bitmap = xk_pa_ptr<ULONG>(bitmap_pa);
+    memset(g_system_bitmap, 0, SYSTEM_PAGES / 8);
 
     ULONG free_pages = 0;
     for (ULONG p = 0; p < g_pages; ++p) free_pages += !page_used(p);
@@ -278,6 +296,109 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
             g_run[pfn] = 0;
         }
     }
+}
+
+// System memory: `pages` zeroed pages (not physically contiguous) at a VA in
+// 0xD0000000-0xEFFFFFFF, with an unmapped guard page below.  `pte_flags`
+// add PCD/PWT.  Returns the VA, 0 when out of memory or address space.
+ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags) {
+    if (!pages || pages >= SYSTEM_PAGES || pages > 0xFFFFF) return 0;
+    const ULONG total = pages + 1;
+    ULONG flags = xk_save_flags_cli();
+    ULONG start = ~0u;
+    for (ULONG tries = 0, i = g_system_next; tries < 2 && start == ~0u;) {
+        if (i + total > SYSTEM_PAGES) {   // wrap once
+            i = 0;
+            ++tries;
+            continue;
+        }
+        ULONG n = 0;
+        while (n < total && !system_used(i + n)) ++n;
+        if (n == total) start = i;
+        else i += n + 1;
+        if (tries == 1 && i >= g_system_next) break;
+    }
+    if (start == ~0u) {
+        xk_restore_flags(flags);
+        return 0;
+    }
+    for (ULONG n = 0; n < total; ++n) set_system_used(start + n, true);
+    g_system_next = start + total;
+    const ULONG guard = SYSTEM_VA + start * XK_PAGE_SIZE;
+    bool ok = true;
+    ULONG mapped = 0;
+    for (; mapped < pages; ++mapped) {
+        const ULONG va = guard + (mapped + 1) * XK_PAGE_SIZE;
+        ULONG* pt = page_table(va);
+        ULONG pa = pt ? xk_alloc_pages(1, 0, 0xFFFFFFFF, 1) : 0;
+        if (!pa) {
+            ok = false;
+            break;
+        }
+        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
+        pt[(va >> 12) & 0x3FF] = pa | PTE_PRESENT | PTE_WRITE | (pte_flags & (PTE_PCD | PTE_PWT));
+    }
+    ULONG* gpt = ok ? page_table(guard) : nullptr;
+    if (!gpt) {   // undo
+        for (ULONG k = 0; k < mapped; ++k) {
+            const ULONG va = guard + (k + 1) * XK_PAGE_SIZE;
+            ULONG& pte = page_table(va)[(va >> 12) & 0x3FF];
+            const ULONG pfn = pte >> 12;
+            pte = 0;
+            invlpg(va);
+            set_used(pfn, false);
+            g_run[pfn] = 0;
+        }
+        for (ULONG n = 0; n < total; ++n) set_system_used(start + n, false);
+        xk_restore_flags(flags);
+        return 0;
+    }
+    gpt[(guard >> 12) & 0x3FF] = (pages << 12) | PTE_SYSTEM_GUARD;
+    xk_restore_flags(flags);
+    return guard + XK_PAGE_SIZE;
+}
+
+bool xk_is_system_va(ULONG va) { return va >= SYSTEM_VA && va - SYSTEM_VA < SYSTEM_PAGES * XK_PAGE_SIZE; }
+
+// A system page's protection from its PTE (0 when not mapped).
+ULONG xk_system_page_protect(ULONG va) {
+    const ULONG pde = page_dir()[va >> 22];
+    if (!(pde & PTE_PRESENT)) return 0;
+    const ULONG pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF];
+    if (!(pte & PTE_PRESENT)) return 0;
+    return 0x04 | ((pte & PTE_PCD) ? 0x200 : (pte & PTE_PWT) ? 0x400 : 0);   // PAGE_READWRITE (| NOCACHE / WRITECOMBINE)
+}
+
+// Frees an allocation of xk_alloc_system_pages by its VA; returns its pages
+// (0 for an address that is not the start of one).
+ULONG xk_free_system_pages(ULONG va) {
+    if (!xk_is_system_va(va) || (va & (XK_PAGE_SIZE - 1)) || va == SYSTEM_VA) return 0;
+    const ULONG guard = va - XK_PAGE_SIZE;
+    ULONG flags = xk_save_flags_cli();
+    ULONG pde = page_dir()[guard >> 22];
+    ULONG* gpte = (pde & PTE_PRESENT) ? &xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(guard >> 12) & 0x3FF] : nullptr;
+    if (!gpte || (*gpte & (PTE_PRESENT | PTE_SYSTEM_GUARD)) != PTE_SYSTEM_GUARD) {
+        xk_restore_flags(flags);
+        return 0;
+    }
+    const ULONG pages = *gpte >> 12;
+    *gpte = 0;
+    for (ULONG k = 0; k < pages; ++k) {
+        const ULONG v = va + k * XK_PAGE_SIZE;
+        ULONG& pte = xk_pa_ptr<ULONG>(page_dir()[v >> 22] & ~0xFFFu)[(v >> 12) & 0x3FF];
+        const ULONG pfn = pte >> 12;
+        pte = 0;
+        invlpg(v);
+        if (pfn < g_pages) {
+            set_used(pfn, false);
+            set_persist(pfn, false);
+            g_run[pfn] = 0;
+        }
+    }
+    const ULONG first = (guard - SYSTEM_VA) / XK_PAGE_SIZE;
+    for (ULONG n = 0; n <= pages; ++n) set_system_used(first + n, false);
+    xk_restore_flags(flags);
+    return pages;
 }
 
 bool xk_user_page_present(ULONG va) {

@@ -37,19 +37,22 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
     auto* t = static_cast<XkThread*>(xk_ob_create(&PsThreadObjectType, ETHREAD_SIZE + extension_size));
     if (!t) return X_STATUS_INSUFFICIENT_RESOURCES;
 
-    // Stack pages: the stack, then the TLS data and the FXSAVE area on top.
+    // Stack pages: the stack, then the TLS data and the FXSAVE area on top, in
+    // system memory (0xD0000000 up, where a console's kernel stacks are) above
+    // an unmapped guard page, so that an overflow faults instead of writing
+    // over other memory.
     stack_size = (stack_size < MIN_STACK ? MIN_STACK : stack_size + 0xFFF) & ~0xFFFu;
     ULONG tls = (tls_size + 15) & ~15u;
     ULONG total = (stack_size + tls + XK_NPX_AREA + 0xFFF) & ~0xFFFu;
-    ULONG pa = xk_alloc_pages(total / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1);
-    if (!pa) {
+    ULONG limit = xk_alloc_system_pages(total / XK_PAGE_SIZE, 0);
+    if (!limit) {
         xk_ob_dereference(t);
         return X_STATUS_NO_MEMORY;
     }
-    ULONG base = xk_pa_to_va(pa) + total;
+    ULONG base = limit + total;
     xk_init_thread(t, base - total, base, tls_size, NORMAL_PRIORITY, ps_thread_start, start_routine, start_context,
                    system_routine);
-    t->StackAllocation = pa;
+    t->StackAllocation = limit;
     t->StartAddress = start_routine;
     KeQuerySystemTime(&t->CreateTime);
 

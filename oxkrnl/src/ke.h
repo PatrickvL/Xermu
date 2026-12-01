@@ -118,7 +118,7 @@ struct XkThread {
     KAPC SuspendApc;              // 0xC8
     KSEMAPHORE SuspendSemaphore;  // 0xF0
     LIST_ENTRY ThreadListEntry;   // 0x104
-    ULONG StackAllocation;        // 0x10C (padding on the Xbox) physical address of the stack pages
+    ULONG StackAllocation;        // 0x10C (padding on the Xbox) the stack's system memory (its limit)
     // ETHREAD
     LARGE_INTEGER CreateTime;     // 0x110
     LARGE_INTEGER ExitTime;       // 0x118
