@@ -845,14 +845,29 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     k.wr32(active, 0);
     k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, dpc); k.wr32(STACK + 8, 5); k.wr32(STACK + 12, 6);
     k.exec.ctx.gp[GP_ESP] = STACK;
+    k.exec.ctx.halted = false;
     default_hle_handler(k.exec, ORD_KeInsertQueueDpc, &k.heap);
     const uint32_t esp = k.exec.ctx.gp[GP_ESP];
+    // It runs at DISPATCH_LEVEL; the caller's IRQL is kept below the frame.
     CHECK(k.exec.ctx.eip == 0x00012000u && k.rd32(active) == 1 && k.heap.pending_dpcs.empty() && k.ram[dpc + 2] == 0);
     CHECK(k.rd32(esp) == hle_stub_addr(HLE_DPC_RETURN) && k.rd32(esp + 4) == dpc && k.rd32(esp + 8) == 0x77 &&
-          k.rd32(esp + 12) == 5 && k.rd32(esp + 16) == 6 && k.rd32(esp + 20) == RET_ADDR);
+          k.rd32(esp + 12) == 5 && k.rd32(esp + 16) == 6 && k.rd32(esp + 20) == 0 && k.rd32(esp + 24) == RET_ADDR);
+    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 2);
     k.exec.ctx.gp[GP_ESP] = esp + 20;                    // the routine returned (stdcall, 4 arguments)
     default_hle_handler(k.exec, HLE_DPC_RETURN, &k.heap);
     CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.rd32(active) == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
+    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 0);
+    CHECK(!k.exec.ctx.halted);
+    // At DISPATCH_LEVEL it is queued and the DISPATCH interrupt requested;
+    // lowering the IRQL below it ends the thread's run (run_step runs it).
+    k.ram[FS_BASE + KPCR_IRQL] = 2;
+    CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 7, 8}) == 1 && k.heap.pending_dpcs.size() == 1 && k.ram[dpc + 2] == 1);
+    CHECK(hle_irql_pending(k.exec) == 4u);
+    k.fastcall(ORD_KfLowerIrql, 1);
+    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 1 && k.exec.ctx.halted && k.heap.irql_exit && hle_irql_pending(k.exec) == 0);
+    k.exec.ctx.halted = false; k.heap.irql_exit = false;
+    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1);
+    k.ram[FS_BASE + KPCR_IRQL] = 0;
     // KeDisconnectInterrupt: the ISR is no longer connected.
     const uint32_t intr = SCRATCH + 0x740;
     k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 0x33);   // routine, context, vector
@@ -870,6 +885,53 @@ static void test_interrupt_vector(Kernel& k) {
     CHECK(k.call(ORD_HalGetInterruptVector, {14, irql_out}) == 0x3E && k.pops == 2 && k.rd32(irql_out) == 0xAAAAAA0Cu);
     CHECK(k.call(ORD_HalGetInterruptVector, {3, irql_out}) == 0x33 && k.rd32(irql_out) == 0xAAAAAA17u);
     CHECK(k.call(ORD_HalGetInterruptVector, {27, irql_out}) == 0 && k.pops == 2 && k.rd32(irql_out) == 0xAAAAAA17u);
+}
+
+static void test_irql(Kernel& k) {
+    printf("=== IRQL: raise/lower, software interrupts, interrupt vectors, KeSynchronizeExecution ===\n");
+    // The IRQL is the KPCR's Irql byte; raising returns the old one.
+    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    CHECK(k.call(ORD_KeGetCurrentIrql, {}) == 0);
+    k.exec.ctx.gp[GP_ECX] = 2;
+    CHECK(k.call(ORD_KfRaiseIrql, {}) == 0 && k.ram[FS_BASE + KPCR_IRQL] == 2);
+    CHECK(k.call(ORD_KeRaiseIrqlToDpcLevel, {}) == 2 && k.call(130, {}) == 2 && k.ram[FS_BASE + KPCR_IRQL] == 28);
+    // A software interrupt requested while masked stays pending until the
+    // IRQL goes below it; one cleared before is not taken.
+    k.fastcall(48, 1);
+    k.fastcall(48, 2);
+    CHECK(hle_irql_pending(k.exec) == 6u);
+    k.fastcall(38, 2);
+    CHECK(hle_irql_pending(k.exec) == 2u);
+    k.fastcall(ORD_KfLowerIrql, 2);
+    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 2 && hle_irql_pending(k.exec) == 2u && !k.exec.ctx.halted);
+    k.fastcall(ORD_KiUnlockDispatcherDatabase, 0);       // the APC interrupt is dismissed (no run exit)
+    CHECK(k.ram[FS_BASE + KPCR_IRQL] == 0 && hle_irql_pending(k.exec) == 0 && !k.exec.ctx.halted);
+    // A device interrupt held at its IRQL ends the run when unmasked.
+    k.ram[FS_BASE + KPCR_IRQL] = 20;
+    hle_set_irql_pending(k.exec, 1u << 12);
+    k.fastcall(ORD_KfLowerIrql, 12);
+    CHECK(!k.exec.ctx.halted && hle_irql_pending(k.exec) == 1u << 12);
+    k.fastcall(ORD_KfLowerIrql, 11);
+    CHECK(k.exec.ctx.halted && k.heap.irql_exit && hle_irql_pending(k.exec) == 0);
+    k.exec.ctx.halted = false; k.heap.irql_exit = false;
+    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    // KeSynchronizeExecution: the routine runs at the interrupt's IRQL with
+    // its context and returns to HLE_SYNC_RETURN, which gives its result
+    // back with the caller's IRQL.
+    const uint32_t intr = SCRATCH + 0x7C0;
+    memset(k.ram.data() + intr, 0, 0x20);
+    k.ram[intr + 0x0C] = 12;
+    k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, intr); k.wr32(STACK + 8, 0x00014000u); k.wr32(STACK + 12, 0x55);
+    k.exec.ctx.gp[GP_ESP] = STACK;
+    default_hle_handler(k.exec, ORD_KeSynchronizeExecution, &k.heap);
+    CHECK(k.exec.ctx.eip == 0x00014000u && k.exec.ctx.gp[GP_ESP] == STACK && k.ram[FS_BASE + KPCR_IRQL] == 12);
+    CHECK(k.rd32(STACK) == hle_stub_addr(HLE_SYNC_RETURN) && k.rd32(STACK + 4) == 0x55 && k.rd32(STACK + 8) == 0 &&
+          k.rd32(STACK + 12) == RET_ADDR);
+    k.wr32(STACK + 4, 1);                                // the routine returned TRUE (RET 4); the stub pushed EAX
+    k.exec.ctx.gp[GP_ESP] = STACK + 4;
+    default_hle_handler(k.exec, HLE_SYNC_RETURN, &k.heap);
+    CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.exec.ctx.eip == RET_ADDR && k.exec.ctx.gp[GP_ESP] == STACK + 16 &&
+          k.ram[FS_BASE + KPCR_IRQL] == 0);
 }
 
 static void test_thread_priorities(Kernel& k) {
@@ -1019,6 +1081,7 @@ int main() {
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
         test_interrupt_vector(k);
+        test_irql(k);
         test_thread_priorities(k);
         test_saved_data_dbgprint_stacks(k);
         test_time_fields(k);

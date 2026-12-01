@@ -246,6 +246,7 @@ struct XboxSystem {
     uint64_t                  signal_gen = 0;
     int                       last_ran = -1;        // the thread of the last step
     bool                      last_ran_keeps = false;   // it may run on (GPU wait)
+    bool                      last_ran_raised = false;  // it is at DISPATCH_LEVEL or above: it runs on
 
     XboxSystem() : exec(std::make_unique<Executor>()) {}
 
@@ -1147,14 +1148,35 @@ inline bool hle_irq_check(void* user) {
     // thread's run.  run_step fires it at the start of the next step; the
     // thread keeps the processor unless that readies one of higher priority
     // (the clock interrupt preempts no thread of its own priority).
+    // At DISPATCH_LEVEL or above the timer's DPC waits until the thread
+    // lowers its IRQL (the DISPATCH interrupt pending: KfLowerIrql then
+    // ends the run), and a device interrupt at or below the thread's IRQL
+    // until it lowers it below the interrupt's.
+    Executor& exec = *sys.exec;
+    const uint8_t irql = xbe::hle_irql(exec, exec.ctx.fs_base);
     if (sys.hle_heap.timer_due(sys.hle_heap.interrupt_time())) {
-        sys.timer_exit = true;
-        sys.exec->request_exit();
-        return false;
+        if (irql >= 2) {
+            xbe::hle_set_irql_pending(exec, xbe::hle_irql_pending(exec) | 4u);
+        } else {
+            sys.timer_exit = true;
+            exec.request_exit();
+            return false;
+        }
     }
     if (sys.hle_heap.isrs.empty()) return false;
     const uint32_t lines = hle_pending_lines(sys);
-    if (lines & ~sys.irq_lines_seen) sys.exec->request_exit();
+    if (const uint32_t rose = lines & ~sys.irq_lines_seen) {
+        uint32_t held = 0;
+        bool take = false;
+        for (const auto& [level, isr] : sys.hle_heap.isrs) {
+            if (level >= 32 || !(rose & (1u << level))) continue;
+            const uint8_t isr_irql = xbe::hle_isr_irql(exec, isr.object, level);
+            if (isr_irql > irql) take = true;
+            else held |= 1u << isr_irql;
+        }
+        if (held) xbe::hle_set_irql_pending(exec, xbe::hle_irql_pending(exec) | held);
+        if (take) exec.request_exit();
+    }
     sys.irq_lines_seen = lines;
     return false;
 }
@@ -1232,6 +1254,9 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
 inline int hle_choose_thread(XboxSystem& sys) {
     const int n = (int)sys.threads.size();
     if (n <= 1) return sys.current_thread;
+    // A thread at DISPATCH_LEVEL or above is not preempted.
+    if (sys.last_ran_raised && sys.last_ran >= 0 && sys.last_ran < n && sys.runnable(sys.last_ran))
+        return sys.last_ran;
     constexpr uint64_t STARVED_TICKS = 4 * 716'000, RETRY_TICKS = 50 * 716;
     const uint64_t now = sys.hw->device_time;
     int starved = -1;
@@ -1311,9 +1336,24 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // software method trap, the pusher reaches the next one, and the DPC
     // re-enables the NV2A interrupt; the main thread then reuses push
     // buffer memory right behind that trap.)
+    // The ISRs run at their interrupt object's IRQL, the DPCs at
+    // DISPATCH_LEVEL.  An interrupt at or below the interrupted thread's
+    // IRQL is held (pending: KfLowerIrql takes it when the thread lowers its
+    // IRQL below it); a thread that waits is not running, so nothing is held
+    // for it.
+    Executor& ex = *sys.exec;
+    const uint32_t irql_fs = ex.ctx.fs_base;
+    const uint8_t thread_irql = xbe::hle_irql(ex, irql_fs);
+    const uint8_t irql = sys.waiting.count(irql_fs) ? 0 : thread_irql;
     auto call_isr = [&](uint32_t level) {
         auto it = sys.hle_heap.isrs.find(level);
-        if (it == sys.hle_heap.isrs.end()) return;
+        if (it == sys.hle_heap.isrs.end()) return false;
+        const uint8_t isr_irql = xbe::hle_isr_irql(ex, it->second.object, level);
+        if (isr_irql <= irql) {
+            xbe::hle_set_irql_pending(ex, xbe::hle_irql_pending(ex) | (1u << isr_irql));
+            return false;
+        }
+        xbe::hle_set_irql(ex, irql_fs, isr_irql);
         uint32_t esp = sys.exec->ctx.gp[GP_ESP];
         auto push = [&](uint32_t v) {
             esp -= 4;
@@ -1326,6 +1366,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.exec->ctx.halted = false;
         sys.exec->ctx.stop_reason = StopReason::none;
         sys.exec->run(it->second.routine, max_steps);
+        xbe::hle_set_irql(ex, irql_fs, thread_irql);
+        return true;
     };
     auto line_pending = [&](uint32_t level) { return hle_line_pending(sys, level); };
     // The first delivery takes every pending line; later ones only a line
@@ -1338,9 +1380,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         for (Line& l : lines) {
             if (!line_pending(l.level)) { l.after_isr = false; continue; }
             if (!first && l.after_isr) continue;
-            call_isr(l.level);
-            l.after_isr = line_pending(l.level);
-            any = true;
+            const bool called = call_isr(l.level);
+            l.after_isr = !called || line_pending(l.level);
+            any |= called;
         }
         return any;
     };
@@ -1370,13 +1412,20 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.hle_heap.in_dispatch = true;   // KeInsertQueueDpc queues
     deliver(true);
 
-    // --- Kernel timers that are due: signaled, their DPCs queued ---
-    xbe::hle_fire_timers(sys.hle_heap, sys.exec->phys, sys.exec->ram_size, sys.hle_heap.boot_system_time, sys.exec->ctx);
+    // --- Kernel timers that are due: signaled, their DPCs queued (by the
+    // DISPATCH interrupt: held at DISPATCH_LEVEL and above) ---
+    const bool dispatch = irql < 2;
+    if (dispatch) {
+        xbe::hle_fire_timers(sys.hle_heap, sys.exec->phys, sys.exec->ram_size, sys.hle_heap.boot_system_time, sys.exec->ctx);
+        xbe::hle_set_irql_pending(ex, xbe::hle_irql_pending(ex) & ~4u);
+    } else if (!sys.hle_heap.pending_dpcs.empty() || sys.hle_heap.timer_due(sys.hle_heap.interrupt_time())) {
+        xbe::hle_set_irql_pending(ex, xbe::hle_irql_pending(ex) | 4u);
+    }
 
     // --- Fire pending DPCs (run on current thread's stack), then the
     // interrupts they raised or unmasked, and so on (bounded) ---
     for (int round = 0; round < 8; ++round) {
-        while (!sys.hle_heap.pending_dpcs.empty()) {
+        while (dispatch && !sys.hle_heap.pending_dpcs.empty()) {
             xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
             sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
             // Off the queue (Inserted clear) and running (DpcRoutineActive set:
@@ -1399,11 +1448,15 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
             sys.exec->ctx.halted = false;
             sys.exec->ctx.stop_reason = StopReason::none;
+            xbe::hle_set_irql(ex, irql_fs, 2);
             sys.exec->run(dpc.routine, max_steps);
+            xbe::hle_set_irql(ex, irql_fs, thread_irql);
             if (mark) { const uint32_t zero = 0; memcpy(sys.exec->phys + active_pa, &zero, 4); }
         }
         if (!deliver(false)) break;
     }
+    if (!dispatch && !sys.hle_heap.pending_dpcs.empty())
+        xbe::hle_set_irql_pending(ex, xbe::hle_irql_pending(ex) | 4u);
 
     // The lines as the ISRs left them: only a line that rises from here on
     // ends the thread's run early (hle_irq_check).
@@ -1449,6 +1502,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.exec->ctx.stop_reason = StopReason::none;
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.yield_step = false;
+    sys.hle_heap.irql_exit = false;
     const uint64_t step_start_time = sys.hw->device_time;
     const RunExit ran_to = sys.exec->run(sys.exec->ctx.eip, max_steps);
     // A thread that yielded in a kernel call (a zero sleep, NtYieldExecution)
@@ -1537,8 +1591,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.threads[cur].blocked_gen = sys.hle_heap.wait_retry ? sys.signal_gen : ~0ull;
     sys.threads[cur].last_run = sys.hw->device_time;
     sys.last_ran = cur;
-    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit;
+    // A thread at DISPATCH_LEVEL or above runs on (no thread preempts it),
+    // unless it waits.
+    sys.last_ran_raised = !sys.hle_heap.wait_retry && xbe::hle_irql(*sys.exec, sys.exec->ctx.fs_base) >= 2;
+    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit || sys.last_ran_raised;
     sys.timer_exit = false;
+    sys.hle_heap.irql_exit = false;
 
     // Save back
     sys.save_thread(cur);

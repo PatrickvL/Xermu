@@ -411,8 +411,16 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(0, 0);
 
     // ---- HAL interrupts (delivered between scheduler steps here) ----
-    case 38:    // VOID FASTCALL HalClearSoftwareInterrupt(KIRQL (CL))
-    case 48:    // VOID FASTCALL HalRequestSoftwareInterrupt(KIRQL (CL))
+    case 38:    // VOID FASTCALL HalClearSoftwareInterrupt(KIRQL (CL)): the request is withdrawn
+        hle_set_irql_pending(exec, hle_irql_pending(exec) & ~(1u << (exec.ctx.gp[GP_ECX] & 31)));
+        return true;
+    case 48:    // VOID FASTCALL HalRequestSoftwareInterrupt(KIRQL (CL)): APC_LEVEL or
+        // DISPATCH_LEVEL pending, taken when the IRQL next goes below it
+        // (KfLowerIrql) or at the next interrupt, not within the call: a
+        // console does not run a queued DPC in the call at PASSIVE_LEVEL
+        // (Xbox kernel test suite, KeInsertQueueDpc 3c).
+        if ((exec.ctx.gp[GP_ECX] & 0xFF) == 1 || (exec.ctx.gp[GP_ECX] & 0xFF) == 2)
+            hle_set_irql_pending(exec, hle_irql_pending(exec) | (1u << (exec.ctx.gp[GP_ECX] & 0xFF)));
         return true;
     case 39:    // VOID HalDisableSystemInterrupt(ULONG BusInterruptLevel)
         return finish(0, 1);
@@ -553,8 +561,11 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(0, 2);
     case 121:   // BOOLEAN KeIsExecutingDpc(): the KPRCB's DpcRoutineActive (KPCR + 0x58)
         return finish(exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE) : 0, 0);
-    case 130:   // KIRQL KeRaiseIrqlToSynchLevel(): one IRQL here, PASSIVE_LEVEL returned
-        return finish(0, 0);
+    case 130: { // KIRQL KeRaiseIrqlToSynchLevel(): to 28, the old IRQL returned (native code)
+        const uint8_t old = hle_irql(exec, exec.ctx.fs_base);
+        hle_set_irql(exec, exec.ctx.fs_base, 28);
+        return finish(old, 0);
+    }
     case 147: { // KPRIORITY KeSetPriorityProcess(PKPROCESS, KPRIORITY)
         const uint32_t old = heap->process_priority;
         heap->process_priority = arg(1);

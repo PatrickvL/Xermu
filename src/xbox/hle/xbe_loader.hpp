@@ -137,16 +137,29 @@ static constexpr uint32_t HLE_IO_SYNC_RETURN       = MAX_KERNEL_ORDINALS + 6;
 static constexpr uint32_t HLE_IO_SYNC_WAIT         = MAX_KERNEL_ORDINALS + 7;
 // A DPC that KeInsertQueueDpc ran at once returned (hle_kernel.hpp).
 static constexpr uint32_t HLE_DPC_RETURN           = MAX_KERNEL_ORDINALS + 8;
-static constexpr uint32_t HLE_LAST_STUB            = HLE_DPC_RETURN;
+// KfLowerIrql (native code) lowered the IRQL below a pending interrupt
+// (KDATA HleIrqlPending), and a KeSynchronizeExecution routine returned
+// (a stub that keeps EAX): hle_kernel.hpp.
+static constexpr uint32_t HLE_IRQL_LOWERED         = MAX_KERNEL_ORDINALS + 9;
+static constexpr uint32_t HLE_SYNC_RETURN          = MAX_KERNEL_ORDINALS + 10;
+static constexpr uint32_t HLE_LAST_STUB            = HLE_SYNC_RETURN;
 // Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
 inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
     return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN ||
+           ord == HLE_SYNC_RETURN ||
            ord == 265;   // RtlCaptureContext captures the caller's EAX
 }
 static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 
 // Each HLE stub is 8 bytes:   MOV EAX, ordinal (5 bytes) + INT 0x20 (2 bytes) + RET (1 byte)
 static constexpr uint32_t HLE_STUB_SIZE  = 8;
+// After the stubs: the x86 routines of the native exports (the IRQL
+// functions, write_hle_stubs), whose stubs jump there.
+static constexpr uint32_t HLE_NATIVE_OFF   = ((HLE_LAST_STUB + 1) * HLE_STUB_SIZE + 15u) & ~15u;
+static constexpr uint32_t HLE_NATIVE_SIZE  = 0x100;
+static constexpr uint32_t HLE_STUBS_BYTES  = HLE_NATIVE_OFF + HLE_NATIVE_SIZE;
+// The KPCR's Irql byte (fs:[0x24]): this kernel keeps the current IRQL there.
+static constexpr uint32_t KPCR_IRQL = 0x24;
 
 // RAM (physical) addresses of the HLE stubs and kernel data exports.
 // load_xbe() places them in the HLE kernel image (below), or else above the
@@ -238,6 +251,10 @@ static constexpr uint32_t KDATA_OFF_XePublicKeyData          = 0x428; // 284 byt
 // Not an export: the event the object types without a dispatcher header
 // name as their DefaultObject (ObpDefaultObject).
 static constexpr uint32_t KDATA_OFF_ObpDefaultObject         = 0x548; // 16 bytes
+// Not an export: the interrupts pending at an IRQL that masked them, one bit
+// per IRQL (the HAL's software IRR: APC 1, DISPATCH 2, a device interrupt
+// at its IRQL).  KfLowerIrql traps to HLE_IRQL_LOWERED when it unmasks one.
+static constexpr uint32_t KDATA_OFF_HleIrqlPending           = 0x558; // DWORD
 
 // Convenience accessors (use current KDATA_BASE)
 inline uint32_t KDATA_KeTickCount()              { return KDATA_BASE + KDATA_OFF_KeTickCount; }
@@ -278,6 +295,7 @@ inline uint32_t KDATA_XboxLANKey()               { return KDATA_BASE + KDATA_OFF
 inline uint32_t KDATA_XboxAltSigKeys()           { return KDATA_BASE + KDATA_OFF_XboxAltSigKeys; }
 inline uint32_t KDATA_XePublicKeyData()          { return KDATA_BASE + KDATA_OFF_XePublicKeyData; }
 inline uint32_t KDATA_ObpDefaultObject()         { return KDATA_BASE + KDATA_OFF_ObpDefaultObject; }
+inline uint32_t KDATA_HleIrqlPending()           { return KDATA_BASE + KDATA_OFF_HleIrqlPending; }
 
 // Forward declarations (defined after KernelOrdinal enum below)
 inline uint32_t kernel_data_addr(uint32_t ordinal);
@@ -302,27 +320,52 @@ inline void write_hle_stubs(uint8_t* ram) {
         stub[6] = HLE_INT_VECTOR;          // 0x20
         stub[7] = 0xC3;                    // RET
     }
-    // The IRQL functions do nothing here but return PASSIVE_LEVEL (there
-    // is one IRQL, and interrupts are delivered between traces), yet titles
-    // call them in pairs around every lock, thousands of times a frame
-    // (XInputGetState polled in a loop).  Their stubs are that x86 code,
-    // which runs inside the caller's trace instead of leaving the JIT for
-    // the HLE handler.  (default_hle_handler keeps their cases.)
-    static constexpr uint8_t RETURN_PASSIVE[] = {0x31, 0xC0, 0xC3};   // XOR EAX, EAX; RET
-    static constexpr uint8_t RETURN_VOID[]    = {0xC3};               // RET
-    struct Native { uint32_t ord; const uint8_t* code; uint32_t len; };
-    static constexpr Native natives[] = {
-        {103, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KeGetCurrentIrql()
-        {129, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KeRaiseIrqlToDpcLevel()
-        {160, RETURN_PASSIVE, sizeof RETURN_PASSIVE},   // KfRaiseIrql(CL), fastcall
-        {161, RETURN_VOID,    sizeof RETURN_VOID},      // KfLowerIrql(CL), fastcall
-    };
-    for (const Native& n : natives) {
-        uint8_t* stub = ram + HLE_STUB_BASE + n.ord * HLE_STUB_SIZE;
-        memset(stub, 0xCC, HLE_STUB_SIZE);   // INT3 after the code
-        memcpy(stub, n.code, n.len);
+    // The IRQL functions are x86 code, as on a console: titles call them
+    // in pairs around every lock, thousands of times a frame (XInputGetState
+    // polled in a loop), and they run inside the caller's trace instead of
+    // leaving the JIT for the HLE handler.  The current IRQL is the KPCR's
+    // Irql byte (fs:[0x24]; each thread has a KPCR of its own here, so it
+    // is kept per thread, as a thread switch keeps it on a console).
+    // KfLowerIrql traps to HLE_IRQL_LOWERED only when the new IRQL unmasks a
+    // pending interrupt (KDATA HleIrqlPending, one bit per IRQL).  Their
+    // stubs jump to the routines after the stubs.  SYNCH_LEVEL is 28, as
+    // nboxkrnl and Cxbx-Reloaded have it (the exact level is not measured).
+    // (default_hle_handler keeps their cases.)
+    const uint32_t pending = hle_guest_addr(KDATA_BASE + KDATA_OFF_HleIrqlPending);
+    std::vector<uint8_t> code;
+    auto emit = [&](std::initializer_list<uint8_t> b) { code.insert(code.end(), b); };
+    auto emit32 = [&](uint32_t v) { for (int k = 0; k < 4; ++k) code.push_back((uint8_t)(v >> (8 * k))); };
+    auto get_irql = [&] { emit({0x64, 0x0F, 0xB6, 0x05, KPCR_IRQL, 0, 0, 0}); };      // MOVZX EAX, BYTE FS:[24h]
+    auto set_irql = [&](uint8_t v) { emit({0x64, 0xC6, 0x05, KPCR_IRQL, 0, 0, 0, v}); };  // MOV BYTE FS:[24h], v
+    struct Entry { uint32_t ord, off; };
+    std::vector<Entry> entries;
+    auto start = [&](uint32_t ord) { entries.push_back({ord, (uint32_t)code.size()}); };
+    emit({0xC3});                                                          // a RET first (hle_native_ret_addr)
+    start(103); get_irql(); emit({0xC3});                                  // KeGetCurrentIrql()
+    start(129); get_irql(); set_irql(2); emit({0xC3});                     // KeRaiseIrqlToDpcLevel()
+    start(130); get_irql(); set_irql(28); emit({0xC3});                    // KeRaiseIrqlToSynchLevel()
+    start(160); get_irql(); emit({0x64, 0x88, 0x0D, KPCR_IRQL, 0, 0, 0, 0xC3});   // KfRaiseIrql(CL): MOV FS:[24h], CL
+    // KfLowerIrql(CL), and KiUnlockDispatcherDatabase(CL) (one CPU: it
+    // only lowers the IRQL): MOV FS:[24h], CL; MOV EAX, [pending];
+    // SHR EAX, CL; SHR EAX, 1; JNZ trap; RET; trap: MOV EAX, HLE_IRQL_LOWERED; INT 20h; RET
+    start(161); emit({0x64, 0x88, 0x0D, KPCR_IRQL, 0, 0, 0, 0xA1}); emit32(pending);
+    emit({0xD3, 0xE8, 0xD1, 0xE8, 0x75, 0x01, 0xC3, 0xB8}); emit32(HLE_IRQL_LOWERED);
+    emit({0xCD, HLE_INT_VECTOR, 0xC3});
+    entries.push_back({163, entries.back().off});
+    uint8_t* native = ram + HLE_STUB_BASE + HLE_NATIVE_OFF;
+    memset(native, 0xCC, HLE_NATIVE_SIZE);
+    memcpy(native, code.data(), code.size());
+    for (const Entry& e : entries) {
+        uint8_t* stub = ram + HLE_STUB_BASE + e.ord * HLE_STUB_SIZE;
+        const uint32_t rel = (HLE_NATIVE_OFF + e.off) - (e.ord * HLE_STUB_SIZE + 5);
+        memset(stub, 0xCC, HLE_STUB_SIZE);   // INT3 after the jump
+        stub[0] = 0xE9;                      // JMP rel32
+        memcpy(stub + 1, &rel, 4);
     }
 }
+
+// Guest address of a RET in the kernel image (the first native byte).
+inline uint32_t hle_native_ret_addr() { return hle_guest_addr(HLE_STUB_BASE + HLE_NATIVE_OFF); }
 
 // Guest address of the stub for `ordinal` (what EIP is in it).
 inline uint32_t hle_stub_addr(uint32_t ordinal) {
@@ -340,11 +383,11 @@ inline uint32_t kernel_export_addr(uint32_t ordinal) {
 // kernel image at RAM `kernel_image_pa` (whose headers write_kernel_image()
 // adds), or with 0 for none, above the XBE image ending at `image_end`.
 inline void install_hle_kernel(uint8_t* ram, uint32_t ram_size, uint32_t kernel_image_pa, uint32_t image_end) {
-    static_assert((HLE_LAST_STUB + 1) * HLE_STUB_SIZE <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
+    static_assert(HLE_STUBS_BYTES <= KIMAGE_OFF_EDATA - KIMAGE_OFF_TEXT,
                   "the HLE stubs fit the kernel image's .text");
     static_assert(KDATA_SIZE <= KIMAGE_USED - KIMAGE_OFF_DATA, "KDATA fits the kernel image's .data");
     KIMAGE_PA = kernel_image_pa;
-    uint32_t stubs_needed = (HLE_LAST_STUB + 1) * HLE_STUB_SIZE; // ~3 KB
+    uint32_t stubs_needed = HLE_STUBS_BYTES;                     // ~3 KB
     uint32_t hle_base = (image_end + 0xFFFu) & ~0xFFFu;         // page-align
     if (KIMAGE_PA) {
         HLE_STUB_BASE = KIMAGE_PA + KIMAGE_OFF_TEXT;

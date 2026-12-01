@@ -1227,7 +1227,7 @@ if(_xk_enable)
     if(Python3_Interpreter_FOUND)
         add_test(NAME hle_kernel_test_suite
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/hle_suite_test.py
-                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_XBE}" 74
+                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_XBE}" 77
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(hle_kernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
         # The expanded suite (tests for all exports; an external build of
@@ -1236,7 +1236,7 @@ if(_xk_enable)
         set(XERMU_TEST_KERNEL_SUITE_FULL_XBE "" CACHE FILEPATH "Expanded Xbox kernel test suite default.xbe for hle_kernel_test_suite_full (empty: off)")
         add_test(NAME hle_kernel_test_suite_full
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/hle_suite_test.py
-                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_FULL_XBE}" 266
+                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_FULL_XBE}" 277
                          XERMU_TEST_KERNEL_SUITE_FULL_XBE disable-video=1 disable-verbose=1 disable-timing=1
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(hle_kernel_test_suite_full PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)

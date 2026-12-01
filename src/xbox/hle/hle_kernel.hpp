@@ -515,6 +515,41 @@ inline void write_guest_ansi_string(uint8_t* ram, uint32_t str_va,
     memcpy(ram + buf_va, text, len + 1);
 }
 
+// The current IRQL: the KPCR's Irql byte (fs:[0x24]) of the thread `fs_base`
+// (each thread has a KPCR here), and the interrupts pending at an IRQL that
+// masked them (KDATA HleIrqlPending, one bit per IRQL; see write_hle_stubs).
+inline uint8_t hle_irql(const Executor& exec, uint32_t fs_base) {
+    if (!fs_base) return 0;
+    const uint32_t pa = hle_ram_pa(exec.ctx, fs_base + KPCR_IRQL);
+    return pa < exec.ram_size ? exec.phys[pa] : 0;
+}
+inline void hle_set_irql(Executor& exec, uint32_t fs_base, uint8_t irql) {
+    if (!fs_base) return;
+    const uint32_t pa = hle_ram_pa(exec.ctx, fs_base + KPCR_IRQL);
+    if (pa < exec.ram_size) exec.phys[pa] = irql;
+}
+inline uint32_t hle_irql_pending(const Executor& exec) {
+    uint32_t v = 0;
+    const uint32_t pa = KDATA_HleIrqlPending();
+    if (pa + 4 <= exec.ram_size) memcpy(&v, exec.phys + pa, 4);
+    return v;
+}
+inline void hle_set_irql_pending(Executor& exec, uint32_t v) {
+    const uint32_t pa = KDATA_HleIrqlPending();
+    if (pa + 4 <= exec.ram_size) memcpy(exec.phys + pa, &v, 4);
+}
+// The pending interrupts the IRQL `irql` does not mask (those above it).
+inline uint32_t hle_irql_unmasked(uint32_t pending, uint8_t irql) {
+    return irql >= 31 ? 0 : pending & ~((2u << irql) - 1u);
+}
+// The IRQL of a connected interrupt object (KINTERRUPT.Irql, offset 0x0C),
+// else what HalGetInterruptVector gives its bus level (26 - level).
+inline uint8_t hle_isr_irql(const Executor& exec, uint32_t object, uint32_t level) {
+    const uint32_t pa = hle_ram_pa(exec.ctx, object + 0x0C);
+    const uint8_t irql = object && pa < exec.ram_size ? exec.phys[pa] : 0;
+    return irql ? irql : (uint8_t)(level < 26 ? 26 - level : 1);
+}
+
 // The KPRCB's DpcRoutineActive (KPCR + 0x58): set while a DPC routine runs
 // (KeIsExecutingDpc; the Xbox kernel test suite reads and writes it).
 constexpr uint32_t KPCR_DPC_ROUTINE_ACTIVE = 0x58;
@@ -540,7 +575,7 @@ constexpr uint32_t HEADER = 0x10, HDR_POINTER_COUNT = 0x00, HDR_HANDLE_COUNT = 0
 // valid addresses (MmIsAddressValid).
 inline void init_object_types(uint8_t* ram) {
     auto wr = [&](uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); };
-    const uint32_t ret = hle_stub_addr(161);                   // KfLowerIrql's native stub: RET
+    const uint32_t ret = hle_native_ret_addr();               // a RET in the kernel image
     const uint32_t def = hle_guest_addr(KDATA_ObpDefaultObject());
     struct T { uint32_t off, tag; bool close, del, parse; uint32_t default_object; };
     const T types[] = {
@@ -987,6 +1022,9 @@ struct XbeHeap {
     // run_step is calling ISRs and DPCs (XboxSystem::in_isr_phase): a DPC
     // inserted now is queued, not run at once.
     bool in_dispatch = false;
+    // The thread lowered its IRQL below a pending interrupt (HLE_IRQL_LOWERED):
+    // its run ended so that run_step takes the interrupt; it keeps the processor.
+    bool irql_exit = false;
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
@@ -1244,7 +1282,7 @@ struct XbeHeap {
         wait_objects.clear();
         refs.clear();
         file_object_of.clear();
-        wait_retry = yield_step = sync_progress = in_dispatch = false;
+        wait_retry = yield_step = sync_progress = in_dispatch = irql_exit = false;
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
@@ -3192,6 +3230,24 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
     return status;
 }
 
+// The thread's IRQL went down (KfLowerIrql, the end of a DPC or of a
+// KeSynchronizeExecution routine): an interrupt pending at an IRQL it now
+// unmasks is taken.  A DISPATCH interrupt (queued DPCs, due timers) or a
+// device interrupt ends the thread's run, so that run_step's interrupt phase
+// runs them before the thread goes on, and the thread keeps the processor
+// (irql_exit) unless they ready one of higher priority.  The APC interrupt
+// is dismissed: kernel APCs are delivered by the waits here.
+inline void hle_irql_lowered(Executor& exec, XbeHeap& heap) {
+    const uint32_t pending = hle_irql_pending(exec);
+    const uint32_t unmasked = hle_irql_unmasked(pending, hle_irql(exec, exec.ctx.fs_base));
+    if (!unmasked) return;
+    hle_set_irql_pending(exec, pending & ~unmasked);
+    if (unmasked & ~2u) {
+        heap.irql_exit = true;
+        exec.ctx.halted = true;
+    }
+}
+
 // A CPU exception the guest took (Executor::hle_exception: there is no IDT
 // in HLE): dispatched to the thread's exception handlers.
 inline bool hle_exception_handler(Executor& exec, uint8_t vector, uint32_t eip, uint32_t error, void* user) {
@@ -3217,10 +3273,35 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_IO_COMPLETION_RETURN: io_completion_returned(exec, *heap); return true;   // hle_io.hpp
     case HLE_IO_SYNC_RETURN:       io_sync_returned(exec, *heap); return true;
     case HLE_IO_SYNC_WAIT:         io_sync_wait(exec, *heap); return true;
-    case HLE_DPC_RETURN:                    // a DPC KeInsertQueueDpc ran at once returned: TRUE
-        if (exec.ctx.fs_base) guest_mem(exec).wr32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE, 0);
+    case HLE_DPC_RETURN: {                  // a DPC KeInsertQueueDpc ran at once returned: TRUE
+        // [ESP] = the caller's IRQL, then its return address.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t esp = exec.ctx.gp[GP_ESP];
+        const uint8_t old_irql = (uint8_t)mem.rd32(esp);
+        exec.ctx.gp[GP_ESP] = esp + 4;
+        if (exec.ctx.fs_base) mem.wr32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE, 0);
         exec.ctx.gp[GP_EAX] = 1;
+        // DPCs it queued (DpcRoutineActive set) run before the caller goes
+        // on, as the console's DPC loop drains the queue.
+        if (old_irql < 2 && !heap->pending_dpcs.empty()) hle_set_irql_pending(exec, hle_irql_pending(exec) | 4u);
+        hle_set_irql(exec, exec.ctx.fs_base, old_irql);
+        hle_irql_lowered(exec, *heap);
         return true;
+    }
+    case HLE_IRQL_LOWERED:                  // KfLowerIrql unmasked a pending interrupt
+        hle_irql_lowered(exec, *heap);
+        return true;
+    case HLE_SYNC_RETURN: {                 // a KeSynchronizeExecution routine returned
+        // [ESP] = its result (the stub pushed EAX), the caller's IRQL, its return address.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t esp = exec.ctx.gp[GP_ESP];
+        exec.ctx.gp[GP_EAX] = mem.rd32(esp);
+        hle_set_irql(exec, exec.ctx.fs_base, (uint8_t)mem.rd32(esp + 4));
+        exec.ctx.eip = mem.rd32(esp + 8);
+        exec.ctx.gp[GP_ESP] = esp + 12;
+        hle_irql_lowered(exec, *heap);
+        return true;
+    }
     case 265:                      rtl_capture_context(exec); return true;   // RtlCaptureContext (hle_seh.hpp)
     case HLE_THREAD_PARKED:                 // stopped for good: run the stub again
         exec.ctx.eip -= 7;
@@ -4242,8 +4323,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_KeGetCurrentIrql:
-        // KIRQL KeGetCurrentIrql(void)
-        exec.ctx.gp[GP_EAX] = 0; // PASSIVE_LEVEL
+        // KIRQL KeGetCurrentIrql(void) (its stub is native code: write_hle_stubs)
+        exec.ctx.gp[GP_EAX] = hle_irql(exec, exec.ctx.fs_base);
         return true; // no args to clean
 
 
@@ -4327,12 +4408,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_KeRaiseIrqlToDpcLevel:
-        // KIRQL KeRaiseIrqlToDpcLevel(void)
-        exec.ctx.gp[GP_EAX] = 0; // return old IRQL (PASSIVE_LEVEL)
+        // KIRQL KeRaiseIrqlToDpcLevel(void): the old IRQL (native code: write_hle_stubs)
+        exec.ctx.gp[GP_EAX] = hle_irql(exec, exec.ctx.fs_base);
+        hle_set_irql(exec, exec.ctx.fs_base, 2);
         return true;
 
     case ORD_KfLowerIrql:
-        // void KfLowerIrql(KIRQL NewIrql) â€” fastcall, arg in CL
+    case ORD_KiUnlockDispatcherDatabase:
+        // void FASTCALL KfLowerIrql(KIRQL NewIrql (CL)), and
+        // KiUnlockDispatcherDatabase(KIRQL (CL)), which only lowers the IRQL
+        // on one processor (native code: write_hle_stubs).
+        hle_set_irql(exec, exec.ctx.fs_base, (uint8_t)exec.ctx.gp[GP_ECX]);
+        hle_irql_lowered(exec, *heap);
         return true;
 
     case ORD_MmLockUnlockBufferPages:
@@ -4819,23 +4906,29 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             stdcall_cleanup(exec, 3);
             return true;
         }
-        if (heap->in_dispatch || active || !fs) {
+        const uint8_t irql = hle_irql(exec, fs);
+        if (heap->in_dispatch || active || !fs || irql >= 2) {
             *pptr(exec, dpc_pa + 2) = 1;                          // Inserted
             heap->pending_dpcs.push_back({routine, context, dpc_va, arg1, arg2});
+            // A thread at DISPATCH_LEVEL or above: the DISPATCH interrupt
+            // is requested, and taken when it lowers the IRQL (KfLowerIrql).
+            if (!heap->in_dispatch && !active && fs) hle_set_irql_pending(exec, hle_irql_pending(exec) | 4u);
             exec.ctx.gp[GP_EAX] = 1;
             stdcall_cleanup(exec, 3);
             return true;
         }
-        // Run it now: Routine(Dpc, Context, Arg1, Arg2) returns to
-        // HLE_DPC_RETURN, which returns TRUE to the caller.
+        // Run it now, at DISPATCH_LEVEL: Routine(Dpc, Context, Arg1, Arg2)
+        // returns to HLE_DPC_RETURN, which lowers the IRQL back to the
+        // caller's (below the frame) and returns TRUE to the caller.
         stdcall_cleanup(exec, 3);                                 // [ESP] = the caller's return address
         uint32_t esp = exec.ctx.gp[GP_ESP];
-        for (const uint32_t v : {arg2, arg1, context, dpc_va, hle_stub_addr(HLE_DPC_RETURN)}) {
+        for (const uint32_t v : {(uint32_t)irql, arg2, arg1, context, dpc_va, hle_stub_addr(HLE_DPC_RETURN)}) {
             esp -= 4;
             mem.wr32(esp, v);
         }
         exec.ctx.gp[GP_ESP] = esp;
         mem.wr32(fs + KPCR_DPC_ROUTINE_ACTIVE, 1);
+        hle_set_irql(exec, fs, 2);
         exec.ctx.eip = routine;
         return true;
     }
@@ -4861,12 +4954,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_KfRaiseIrql:
-        // KIRQL KfRaiseIrql(KIRQL) - fastcall, arg in CL
-        exec.ctx.gp[GP_EAX] = 0; // old IRQL = PASSIVE_LEVEL
-        return true;
-
-    case ORD_KiUnlockDispatcherDatabase:
-        // void KiUnlockDispatcherDatabase(KIRQL) - fastcall
+        // KIRQL FASTCALL KfRaiseIrql(KIRQL NewIrql (CL)): the old IRQL (native code)
+        exec.ctx.gp[GP_EAX] = hle_irql(exec, exec.ctx.fs_base);
+        hle_set_irql(exec, exec.ctx.fs_base, (uint8_t)exec.ctx.gp[GP_ECX]);
         return true;
 
     case ORD_IoBuildSynchronousFsdRequest:          io_build_synchronous_fsd_request(exec, *heap); return true;
@@ -4925,24 +5015,30 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_KeSynchronizeExecution: {
         // BOOLEAN KeSynchronizeExecution(PKINTERRUPT, PKSYNC_ROUTINE Routine,
         //                                PVOID Context)
-        // Runs Routine(Context) (stdcall, BOOLEAN) synchronised with the
-        // interrupt's ISR and returns its result.  An ISR never runs in the
-        // middle of guest code here, so a tail call is enough: drop the
-        // first two arguments and enter the routine, which returns to our
-        // caller.  DirectSound's DPC takes the interrupt status its ISR
-        // collected this way; without the call it never saw a voice
+        // Runs Routine(Context) (stdcall, BOOLEAN) at the interrupt object's
+        // IRQL (KINTERRUPT.Irql; its ISR is masked meanwhile), and returns
+        // its result with the caller's IRQL back.  The frame is rewritten in
+        // place: [ESP] = HLE_SYNC_RETURN, Context, the caller's IRQL, its
+        // return address.  DirectSound's DPC takes the interrupt status its
+        // ISR collected this way; without the call it never saw a voice
         // notification.
+        GuestMem mem = guest_mem(exec);
         const uint32_t esp = exec.ctx.gp[GP_ESP];
-        const uint32_t routine = stack_arg(exec, 1);
+        const uint32_t intr = stack_arg(exec, 0), routine = stack_arg(exec, 1), context = stack_arg(exec, 2);
         if (esp + 16 > exec.ram_size || !routine) {   // nothing to run: FALSE
             exec.ctx.gp[GP_EAX] = 0;
             stdcall_cleanup(exec, 3);
             return true;
         }
-        uint32_t ret;
-        memcpy(&ret, gptr(exec, esp), 4);
-        exec.ctx.gp[GP_ESP] = esp + 8;             // [ESP] = ret, [ESP+4] = Context
-        memcpy(gptr(exec, esp) + 8, &ret, 4);
+        const uint8_t old_irql = hle_irql(exec, exec.ctx.fs_base);
+        const uint32_t ipa = hle_ram_pa(exec.ctx, intr + 0x0C);
+        const uint8_t irql = std::max<uint8_t>(old_irql, intr && ipa < exec.ram_size ? exec.phys[ipa] : old_irql);
+        const uint32_t ret = mem.rd32(esp);
+        mem.wr32(esp, hle_stub_addr(HLE_SYNC_RETURN));
+        mem.wr32(esp + 4, context);
+        mem.wr32(esp + 8, old_irql);
+        mem.wr32(esp + 12, ret);
+        hle_set_irql(exec, exec.ctx.fs_base, irql);
         exec.ctx.eip = routine;
         return true;
     }
