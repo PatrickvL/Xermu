@@ -95,6 +95,16 @@ src/rtl_time.cpp   <- nboxkrnl src/rtl/rtl.cpp @ 9c81dbfa358db6872d26652d9c6dc59
     kernel's types.  Its 64-bit divisions use the _alldiv family, which is
     oxkrnl's own (src/divide.S and xk_divmod64 in src/rt.cpp).
 
+src/vad_tree.cpp, src/vad_tree.hpp
+                   <- nboxkrnl src/mm/vad_tree.cpp, vad_tree.hpp @ 223093b651d831f2d1c8289cf1943d5c585c9edf,
+                      GPL-2.0-or-later (ergo720, PatrickvL)
+    Changes: includes point at this kernel's headers (or, for the host-side
+    test, a stub header named by VAD_TREE_HOST_HEADER); a failed node
+    allocation ends the insertion and InsertVADNode returns FALSE, instead
+    of ExRaiseStatus caught by __try/__except; the pool tag is passed to
+    ExAllocatePoolWithTag; PAGE_NOACCESS is VAD_PAGE_NOACCESS.  The VAD
+    functions of src/vm.cpp are oxkrnl's own, built on the tree.
+
 src/io/device_queue.cpp is oxkrnl's own (GPL-2.0-or-later): the Ke device-queue
 routines, following the NT/Cxbx-Reloaded semantics (KeInitializeDeviceQueue
 in nboxkrnl's ke/device_queue.cpp is credited to Luca1991/Cxbx-Reloaded).

@@ -74,6 +74,7 @@ set(XK_SOURCES
     src/smbus.cpp
     src/thread.cpp
     src/trace.cpp
+    src/vad_tree.cpp
     src/vm.cpp
     src/wait.cpp
     src/xc.cpp

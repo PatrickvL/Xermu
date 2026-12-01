@@ -401,8 +401,12 @@ implemented, 175 stubs):
   handler calls (nested exceptions, collided unwinds).
 - **Ps/Ob/Nt**: PsCreateSystemThread(Ex) with the image's TLS template,
   a handle table, NtClose and the Nt sync objects (unnamed).
-- **Mm** (`vm.cpp`): VADs in the user range, commit by page, the Mm
-  queries, the NV2A instance memory at 0x03FE0000 reserved at boot (and its
+- **Mm** (`vm.cpp`): VADs in the user range (nboxkrnl's AVL VAD tree,
+  `vad_tree.cpp`, which tiles the range with free and reserved VADs; the
+  host-side ctests `oxkrnl_vad_tree(_oom)` check it against a model),
+  commit by page, the Mm queries, a pool that grows by 64 KB regions of
+  pages (256 KB at boot), the page allocator's tables in pages of their
+  own so that the image ends below physical 0x61000, the NV2A instance memory at 0x03FE0000 reserved at boot (and its
   copy at the top of 128 MB); MmClaimGpuInstanceMemory frees what D3D does
   not keep and returns the end of it with 64 KB of padding, as the original.
   This needs PRAMIN mapped as on the hardware, which Xermu does for kernel

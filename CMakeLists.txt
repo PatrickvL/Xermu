@@ -842,6 +842,15 @@ foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
 
+# oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
+# a model-based property test, with and without failed pool allocations.
+add_executable(test_oxkrnl_vad_tree src/tests/test_oxkrnl_vad_tree.cpp oxkrnl/src/vad_tree.cpp)
+target_include_directories(test_oxkrnl_vad_tree PRIVATE src/tests)
+target_compile_definitions(test_oxkrnl_vad_tree PRIVATE VAD_TREE_HOST_HEADER=\"oxkrnl_vad_host.hpp\")
+xermu_warnings(test_oxkrnl_vad_tree)
+add_test(NAME oxkrnl_vad_tree COMMAND test_oxkrnl_vad_tree 1 20000)
+add_test(NAME oxkrnl_vad_tree_oom COMMAND test_oxkrnl_vad_tree 2 20000 oom)
+
 # ---------------------------------------------------------------------------
 # NASM test binary assembly (optional — only if NASM is installed)
 # ---------------------------------------------------------------------------
