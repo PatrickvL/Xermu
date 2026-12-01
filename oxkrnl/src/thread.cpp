@@ -436,8 +436,9 @@ XK_EXPORT(KeSetPriorityThread);
 // (XAPI's THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16) saturates the
 // thread, which then reports +-16 as its increment, and in a process of
 // the variable class (below 16) the base stays within 1-15.  Returns the
-// old increment.  This follows NT's documented rule; real hardware has
-// not been compared.
+// old increment.  The current priority keeps its distance from the base
+// (an unwait boost survives a base change), as NT's does.  This follows
+// NT's documented rule; real hardware has not been compared.
 constexpr LONG PROCESS_BASE_PRIORITY = 8;
 constexpr LONG SATURATION_INCREMENT = 16;   // (HIGH_PRIORITY + 1) / 2
 
@@ -461,10 +462,18 @@ extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment) {
     if (increment >= SATURATION_INCREMENT) t->Saturation = 1;
     else if (increment <= -SATURATION_INCREMENT) t->Saturation = -1;
     LONG base = PROCESS_BASE_PRIORITY + increment;
-    if (base >= 16) base = 15;
+    if (base >= LOW_REALTIME_PRIORITY) base = LOW_REALTIME_PRIORITY - 1;
     else if (base <= 0) base = 1;
+    // The priority moves with the base, so a boost above the old base stays
+    // above the new one; a saturated thread runs at its base (15 or 1); the
+    // result stays in the variable class (1-15).  A new priority gets a
+    // fresh quantum.
+    LONG priority = t->Saturation ? base : t->Priority + (base - t->BasePriority);
+    if (priority >= LOW_REALTIME_PRIORITY) priority = LOW_REALTIME_PRIORITY - 1;
+    else if (priority < 1) priority = 1;
     t->BasePriority = (CHAR)base;
-    set_priority(t, base);
+    if (priority != t->Priority) t->Quantum = QUANTUM_TICKS;
+    set_priority(t, priority);
     xk_lower_irql(old);
     return was;
 }

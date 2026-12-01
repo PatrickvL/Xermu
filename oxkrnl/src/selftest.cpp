@@ -247,6 +247,8 @@ struct Boost {
     volatile LONG woke_priority;
     volatile ULONG drop1, drop2;   // ticks after waking at which the priority fell to base + 1, base
     LONG spin;
+    LONG rebase;                   // after waking: base +2, back to 0, +16, back to 0
+    volatile LONG rebased[4];      // the priority after each
 };
 
 void XBOXAPI boost_thread(void* p) {
@@ -256,6 +258,13 @@ void XBOXAPI boost_thread(void* p) {
     if (b->disable) KeSetDisableBoostThread(t, 1);
     KeWaitForSingleObject(&b->go, 0, 0, 0, nullptr);
     b->woke_priority = t->Priority;
+    if (b->rebase) {
+        static const LONG kIncrements[4] = {2, 0, 16, 0};
+        for (int i = 0; i < 4; ++i) {
+            KeSetBasePriorityThread(t, kIncrements[i]);
+            b->rebased[i] = t->Priority;
+        }
+    }
     if (!b->spin) return;
     const ULONG start = KeTickCount;
     volatile CHAR* priority = &t->Priority;   // the clock interrupt changes it
@@ -299,6 +308,13 @@ __attribute__((noinline)) void test_priority_boost() {
     ok = ok && b.drop1 >= 15 && b.drop1 <= 19 && b.drop2 - b.drop1 >= 18 && b.drop2 - b.drop1 <= 22;
     xk_printf("[selftest] boost decay: base + 1 after %u ticks, base after %u\n", b.drop1, b.drop2);
     check("unwait boost decays one step per quantum", ok);
+    // A base change moves the boosted priority with it (10 -> 12 -> 10); a
+    // saturated thread runs at 15 and returns to its base 8.
+    b.spin = 0;
+    b.rebase = 1;
+    ok = boost_case(2, 0, 0, &b) == 10;
+    ok = ok && b.rebased[0] == 12 && b.rebased[1] == 10 && b.rebased[2] == 15 && b.rebased[3] == 8;
+    check("KeSetBasePriorityThread keeps a boost relative to the base", ok);
 }
 
 struct Preempt {
