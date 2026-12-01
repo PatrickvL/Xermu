@@ -1,4 +1,5 @@
 #pragma once
+#include "xbox/bios_pubkey.hpp"
 #include <algorithm>
 // ---------------------------------------------------------------------------
 // bootstrap.hpp — Xbox system bootstrap (shared between GUI and test runner).
@@ -66,6 +67,11 @@ struct BootConfig {
     // XERMU_EEPROM_KEY, else no EEPROM (built-in defaults).
     std::string eeprom_path;
     std::string eeprom_key_path;
+    // The user's own BIOS image to take the XBE signing public key from
+    // (bios_pubkey.hpp) for kernels that boot without it (the open kernel;
+    // the HLE).  Empty: XERMU_KEY_BIOS, else bios_path.  The RC4 keys tried
+    // on it: rc4_key_path, inner_key_path, the MCPX ROM's, the image's own.
+    std::string key_bios_path;
     // The console's audio setting the title reads (the EEPROM's AudioFlags):
     // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
     // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
@@ -723,6 +729,32 @@ static constexpr uint32_t BL2_LOAD_ADDR = 0x00090000u;  // RAM address where MCP
 static constexpr uint32_t BL2_SIZE      = 0x6000u;       // MCPX 1.0 decrypts 24 KB
 static constexpr uint32_t MCPX_KEY_OFF  = 0x1A5u;        // RC4 key offset in MCPX 1.0 ROM
 static constexpr uint32_t MCPX_KEY_LEN  = 16u;           // RC4 key length
+
+// The XBE signing public key from the user's own BIOS (cfg.key_bios_path,
+// else XERMU_KEY_BIOS, else cfg.bios_path), for a kernel to export as
+// XePublicKeyData.  Tries the RC4 keys the user supplied (rc4_key_path,
+// inner_key_path, the key in their MCPX ROM) and the image's own inner
+// key.  False with no BIOS or no key found; `how` says which.
+inline bool load_user_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, std::string& how) {
+    const char* env = getenv("XERMU_KEY_BIOS");
+    const std::string bios = !cfg.key_bios_path.empty() ? cfg.key_bios_path
+                             : env && *env           ? std::string(env)
+                                                     : cfg.bios_path;
+    if (bios.empty()) {
+        how = "no BIOS image given";
+        return false;
+    }
+    std::vector<bios_pubkey::Rc4Key> keys;
+    if (!cfg.mcpx_path.empty()) {
+        const std::vector<uint8_t> mcpx = read_file_to_vec(cfg.mcpx_path);
+        if (mcpx.size() >= MCPX_KEY_OFF + MCPX_KEY_LEN) {
+            bios_pubkey::Rc4Key k;
+            memcpy(k.data(), mcpx.data() + MCPX_KEY_OFF, MCPX_KEY_LEN);
+            keys.push_back(k);
+        }
+    }
+    return bios_pubkey::load_from_bios(bios, {cfg.rc4_key_path, cfg.inner_key_path}, out, how, keys);
+}
 
 // ---------------------------------------------------------------------------
 // find_2bl_code_entry — scan flash for the 2BL executable code entry point.
