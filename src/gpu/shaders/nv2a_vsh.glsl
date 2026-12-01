@@ -39,7 +39,10 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     else if (rel && abs(a0) > 0x10000) x = vec4(0.0);
     else                x = vsh_const(uint(max(int(c) + (rel ? a0 : 0), 0)));
     x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
-    return neg != 0u ? -x : x;
+    // Negation flips the sign bit only: denormals and NaN payloads survive
+    // (Vertex_shader_exceptional_MOV MOV_neg_*: -den = 0x80400000,
+    // -0x7F800001 = 0xFF800001); a float negate may flush them.
+    return neg != 0u ? uintBitsToFloat(floatBitsToUint(x) ^ uvec4(0x80000000u)) : x;
 }
 
 // The NV2A's MAC unit rounds toward zero (xqemu #78,
@@ -170,37 +173,103 @@ void run_program(uint start) {
             float v = 1.0 / C.x;
             // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
             // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
-            // put 1/(2^-65) at exactly 2^64).
+            // put 1/(2^-65) at exactly 2^64).  The sign is the operand's
+            // (1/-inf = -2^-64; a GPU's 1/-inf may lose the -0).
             float av = clamp(abs(v), uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u));
-            il = vec4((floatBitsToUint(v) >> 31) != 0u ? -av : av);   // (1/-inf = -0: -2^-64)
+            il = vec4((floatBitsToUint(C.x) >> 31) != 0u ? -av : av);
             if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
             break;
         }
         case 4u: il = vec4(inversesqrt(abs(C.x))); break;           // RSQ
+        // EXP / LOG / LIT follow the hardware log of
+        // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
+        // through unchanged where noted, zero and denormal operands count as
+        // zero, results below 2^-126 flush to zero.  The z approximations
+        // (EXP 2^f, LOG log2 m, LIT's power) are reduced-precision tables on
+        // the hardware (relative error up to ~1.1e-4); their exact values are
+        // not known yet, so the full-precision function stands in.
         case 5u: {                                                  // EXP
-            float f = floor(C.x);
-            il = vec4(exp2(f), C.x - f, exp2(C.x), 1.0);
+            uint cb = floatBitsToUint(C.x), ex = (cb >> 23) & 0xFFu;
+            float inf = uintBitsToFloat(0x7F800000u);
+            if ((cb & 0x7FFFFFFFu) > 0x7F800000u) {
+                // NaN: x = +inf, y = the operand's NaN, z = canonical NaN.
+                il = vec4(inf, C.x, uintBitsToFloat(0x7FFFFFFFu), 1.0);
+            } else if (ex == 0xFFu) {
+                il = (cb >> 31) != 0u ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(inf, 0.0, inf, 1.0);
+            } else if (ex == 0u) {
+                il = vec4(1.0, 0.0, 1.0, 1.0);
+            } else {
+                int fl; float fr, ft;
+                if ((cb >> 31) == 0u) {
+                    float fv = floor(C.x);
+                    fl = int(min(fv, 128.0));
+                    fr = C.x - fv;   // exact: 2^-24 gives y = 2^-24
+                    ft = fr;
+                } else {
+                    // A negative operand goes through fixed point with 23
+                    // fractional bits, its magnitude rounded up (-0.50000006
+                    // gives y = 0.5 - 2^-23); magnitudes below 2^-23 are
+                    // dropped, which leaves x = 1, y = 1, z = 1 (-2^-24).
+                    int e = int(ex) - 127;
+                    uint M = (cb & 0x7FFFFFu) | 0x800000u, ip, fb;
+                    if (e >= 0) {
+                        ip = e > 23 ? 0x40000000u : M >> uint(23 - e);
+                        fb = e > 23 ? 0u : (M << uint(e)) & 0x7FFFFFu;
+                    } else if (e <= -24) {
+                        ip = 0u; fb = 0u;
+                    } else {
+                        uint mag = (M >> uint(-e)) + ((M & ((1u << uint(-e)) - 1u)) != 0u ? 1u : 0u);
+                        ip = mag >> 23; fb = mag & 0x7FFFFFu;
+                    }
+                    fl = -int(min(ip, 0x40000000u)) - (fb != 0u ? 1 : 0);
+                    uint fu = 0x800000u - fb;   // 1.0 when fb is 0
+                    fr = float(fu) * (1.0 / 8388608.0);
+                    ft = float(fu & 0x7FFFFFu) * (1.0 / 8388608.0);
+                }
+                float x = fl < -126 ? 0.0 : exp2(float(fl));
+                il = vec4(x, fr, fl < -126 ? 0.0 : x * exp2(ft), 1.0);
+            }
             break;
         }
         case 6u: {                                                  // LOG
-            float a = abs(C.x);
-            float ninf = uintBitsToFloat(0xFF800000u);
-            float e = a != 0.0 ? floor(log2(a)) : ninf;
-            il = vec4(e, a != 0.0 ? a / exp2(e) : 1.0, a != 0.0 ? log2(a) : ninf, 1.0);
+            uint cb = floatBitsToUint(C.x), a = cb & 0x7FFFFFFFu;
+            float inf = uintBitsToFloat(0x7F800000u);
+            if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0);     // NaN passes through
+            else if (a == 0x7F800000u) il = vec4(inf, 1.0, inf, 1.0);
+            else if ((a >> 23) == 0u) il = vec4(-inf, 1.0, -inf, 1.0); // zero, denormal
+            else {
+                float e = float(int(a >> 23) - 127);
+                float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
+                il = vec4(e, m, e + log2(m), 1.0);
+            }
             break;
         }
         case 7u: {                                                  // LIT
-            // (power 0 gives 1, also for a zero base)
-            float d = max(C.x, 0.0);
-            float p = clamp(C.w, -127.9961, 127.9961);
-            float y = max(C.y, 0.0);
-            float s = C.x > 0.0 ? (p == 0.0 ? 1.0 : exp2(p * log2(y))) : 0.0;
+            uint xb = floatBitsToUint(C.x), yb = floatBitsToUint(C.y), wb = floatBitsToUint(C.w);
+            float inf = uintBitsToFloat(0x7F800000u), cnan = uintBitsToFloat(0x7FFFFFFFu);
+            // y: the operand's x when its sign is clear (+NaN and denormals
+            // too), else 0.
+            float d = (xb >> 31) != 0u ? 0.0 : C.x;
+            float s;
+            if ((xb >> 31) != 0u || ((xb >> 23) & 0xFFu) == 0u) s = 0.0;   // x <= 0
+            else if (((wb >> 23) & 0xFFu) == 0u) s = 1.0;                   // power 0
+            else if ((wb & 0x7FFFFFFFu) > 0x7F800000u || (yb & 0x7FFFFFFFu) > 0x7F800000u) s = cnan;
+            else if ((yb >> 31) != 0u || ((yb >> 23) & 0xFFu) == 0u) s = (wb >> 31) != 0u ? inf : 0.0;
+            else if (yb == 0x7F800000u) s = (wb >> 31) != 0u ? 0.0 : inf;
+            else {
+                // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
+                // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
+                float p = log2(C.y) * clamp(C.w, -128.0, uintBitsToFloat(0x42FFFFFFu));
+                s = p >= 128.0 ? inf : (p < -126.0 ? 0.0 : exp2(p));
+            }
             il = vec4(1.0, d, s, 1.0);
             break;
         }
         default: break;
         }
-        if (ilu >= 2u) il = canon_nan(il);
+        // RCP / RCC / RSQ results are canonical NaNs; EXP / LOG / LIT keep
+        // their operands' NaNs where the hardware does.
+        if (ilu >= 2u && ilu <= 4u) il = canon_nan(il);
 
         uint mac_mask = fld(w, 3u, 24u, 4u), ilu_mask = fld(w, 3u, 16u, 4u);
         uint out_r = fld(w, 3u, 20u, 4u);
