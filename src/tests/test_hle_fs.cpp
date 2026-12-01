@@ -212,6 +212,11 @@ static void test_guest_file_times(HleFs& fs, const fsys::path& dvd) {
     uint32_t h = 0;
     CHECK(fs.create("Z:\\times.bin", 0, GENERIC_READ | GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
     CHECK(fs.stat_handle(*fs.get(h)).mtime == now);
+    // What the host records for the file does not matter (Windows reports
+    // an open file's time late, from its directory entry).
+    std::error_code ec;
+    fsys::last_write_time(fs.get(h)->host, fsys::file_time_type::clock::now() - std::chrono::hours(48), ec);
+    CHECK(!ec && fs.stat_handle(*fs.get(h)).mtime == now);
     now += 12'345'678;                         // 1.23 s later
     uint32_t done = 0;
     CHECK(fs.write(h, (const uint8_t*)"x", 1, -1, done) == SUCCESS && done == 1);

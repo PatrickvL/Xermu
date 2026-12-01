@@ -150,6 +150,7 @@ public:
             title_updates_ = o.title_updates_;
             title_update_blocks_.store(o.title_update_blocks_.load());
             guest_now = std::move(o.guest_now);
+            guest_times_ = std::move(o.guest_times_);
             o.handles_.clear();
         }
         return *this;
@@ -455,6 +456,7 @@ public:
         if (h.delete_on_close && !h.volume) {
             std::error_code ec;
             std::filesystem::remove(h.host, ec);
+            move_guest_times(h.host, {});
         }
         return true;
     }
@@ -545,6 +547,7 @@ public:
         if (std::filesystem::exists(r.host, ec)) {
             if (!replace) return fs_status::OBJECT_NAME_COLLISION;
             std::filesystem::remove(r.host, ec);
+            move_guest_times(r.host, {});
         }
         // Windows cannot rename a file that is open: close it around the
         // rename and reopen it (positions are kept in Handle::pos).
@@ -552,7 +555,7 @@ public:
         if (was_open) { fclose(h.fp); h.fp = nullptr; }
         std::filesystem::rename(h.host, r.host, ec);
         const bool ok = !ec;
-        if (ok) h.host = r.host;
+        if (ok) { move_guest_times(h.host, r.host); h.host = r.host; }
         if (was_open) {
             h.fp = fopen(h.host.c_str(), h.writable ? "r+b" : "rb");
             if (!h.fp) return fs_status::ACCESS_DENIED;
@@ -570,6 +573,7 @@ public:
         if (std::filesystem::is_directory(r.host, ec) && !std::filesystem::is_empty(r.host, ec))
             return fs_status::DIRECTORY_NOT_EMPTY;
         std::filesystem::remove(r.host, ec);
+        if (!ec) move_guest_times(r.host, {});
         return ec ? fs_status::ACCESS_DENIED : fs_status::SUCCESS;
     }
 
@@ -597,9 +601,31 @@ public:
         return off;
     }
     static constexpr int64_t FILETIME_UNIX_EPOCH = 116444736000000000LL;   // 1601 -> 1970, 100 ns
-    void stamp(const std::string& host) const {
+    // The guest times of the files stamped in this session, by host path:
+    // what the guest reads back.  The host's own record of a file's time is
+    // not reliable for that: Windows reports the time of an open file from
+    // its directory entry, which it updates late (and a write through a
+    // buffered handle reaches the file, and sets its time, only when the
+    // buffer is flushed).  The host time is set as well, for later sessions.
+    std::unordered_map<std::string, uint64_t> guest_times_;
+    // A file or directory went (`to` empty) or moved: so do the guest times
+    // of it and of everything under it.
+    void move_guest_times(const std::string& from, const std::string& to) {
+        for (auto it = guest_times_.begin(); it != guest_times_.end(); ) {
+            const std::string& k = it->first;
+            const bool under = k.size() > from.size() && k.compare(0, from.size(), from) == 0 &&
+                               (k[from.size()] == '/' || k[from.size()] == '\\');
+            if (k != from && !under) { ++it; continue; }
+            const uint64_t t = it->second;
+            const std::string moved = to.empty() ? std::string() : to + k.substr(from.size());
+            it = guest_times_.erase(it);
+            if (!moved.empty()) guest_times_[moved] = t;
+        }
+    }
+    void stamp(const std::string& host) {
         if (!guest_now || host.empty()) return;
-        const int64_t unix_100ns = (int64_t)guest_now() - FILETIME_UNIX_EPOCH;
+        guest_times_[host] = guest_now();
+        const int64_t unix_100ns = (int64_t)guest_times_[host] - FILETIME_UNIX_EPOCH;
         const auto ft = std::filesystem::file_time_type(std::chrono::duration_cast<std::filesystem::file_time_type::duration>(
             std::chrono::nanoseconds((unix_100ns + file_clock_offset_100ns()) * 100)));
         std::error_code ec;
@@ -622,7 +648,9 @@ public:
         s.dir = std::filesystem::is_directory(st);
         if (!s.dir) s.size = std::filesystem::file_size(host, ec);
         auto t = std::filesystem::last_write_time(host, ec);
-        if (!ec) {
+        if (auto g = guest_times_.find(host); g != guest_times_.end()) {
+            s.mtime = g->second;
+        } else if (!ec) {
             const int64_t f_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count() / 100;
             s.mtime = (uint64_t)(f_100ns - file_clock_offset_100ns() + FILETIME_UNIX_EPOCH);
         }
@@ -811,6 +839,7 @@ private:
             std::error_code ec;
             for (const auto& e : std::filesystem::directory_iterator(devices_[device].host, ec))
                 std::filesystem::remove_all(e.path(), ec);
+            move_guest_times(devices_[device].host, {});
             raw_sectors_[part].clear();
             note_boot_sector(part, buf);
             if (FILE* f = fopen(boot_sector_path(part).c_str(), "wb")) {
