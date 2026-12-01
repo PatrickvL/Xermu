@@ -6,9 +6,10 @@
 //   0x8002-0x8003  PM1a_EN
 //   0x8004-0x8005  PM1a_CNT
 //   0x8008-0x800B  PM_TMR (32-bit, 3.375 MHz)
-//   0x8020-0x8021  GPE0_STS (W1C; the guest kernel acknowledges EXTSMI,
-//                  bit 1, here: nboxkrnl HalpSciIsr)
-//   0x8022-0x8023  GPE0_EN
+//   0x8020-0x8021  GPE0_STS (W1C; bit 1 EXTSMI: the SMC's interrupt line;
+//                  the guest kernel acknowledges it here: nboxkrnl
+//                  HalpSciIsr, Xbox Linux xbox-extsmi.c)
+//   0x8022-0x8023  GPE0_EN (bit 1 enables EXTSMI)
 //   0x80C0-0x80D9  GPIO registers (stored; 0x80D6 is the aspect-ratio
 //                  output in xemu)
 //   the rest of 0x8000-0x80FF: kept and read back (little endian, any
@@ -17,9 +18,19 @@
 //                  and 0x80B4.  What these registers do is not known.
 // Layout: the ACPI specification's PM1 event block (status, then enable at
 // half its length) and xemu's hw/xbox/acpi_xbox.c (GPE at 0x20, GPIO at
-// 0xC0).  No SCI is raised yet: nothing here sets an enabled status bit
-// except TMR_STS, and the timer's interrupt is not wired.
+// 0xC0).
+//
+// SCI: IRQ 12, level, while GPE0_STS & GPE0_EN is non-zero (the EXTSMI
+// path: SMC event -> GPE0_STS bit 1 -> IRQ 12 until the kernel writes the
+// bit back).  Not gated by PM1a_CNT.SCI_EN: Xbox Linux sets it, but the
+// Xbox kernel (as nboxkrnl reconstructs it) never does and still takes
+// the interrupt.  GPE0_EN starts with EXTSMI enabled for the same reason:
+// that kernel never writes GPE0_EN and neither do the MCPX X-codes, so the
+// enable is taken to be the power-on state (inferred; not measured on a
+// console).  PM1 events (TMR_STS with TMR_EN) do not raise the SCI: the
+// timer's overflow is only latched lazily.
 #include "device_events.hpp"
+#include "pic.hpp"
 
 #include <cstdint>
 
@@ -39,8 +50,13 @@ struct AcpiState {
     uint16_t pm1a_sts    = 0;   // PM1a_STS (W1C)
     uint16_t pm1a_en     = 0;
     uint16_t pm1a_cnt    = 0;
+    static constexpr uint16_t GPE0_EXTSMI = 0x0002;
+    static constexpr int      SCI_IRQ     = 12;
+
     uint16_t gpe0_sts    = 0;   // GPE0_STS (W1C)
-    uint16_t gpe0_en     = 0;
+    uint16_t gpe0_en     = GPE0_EXTSMI;
+    PicPair* pic         = nullptr;   // the SCI's interrupt controller
+    bool     sci_level   = false;
     uint8_t  gpio[26]    = {};
     uint8_t  other[256]  = {};  // the unmodelled registers, by offset
     uint32_t tmr_msb_seen = 0;  // the timer's bit 31 when TMR_STS was last brought up to date
@@ -50,6 +66,18 @@ struct AcpiState {
 
     // Kept for callers that push the time (tests): the timer follows it.
     void set_time(DeviceTime t) { last_time = t; }
+
+    // The SCI line follows the enabled GPE0 status bits.
+    void update_sci() {
+        const bool level = (gpe0_sts & gpe0_en) != 0;
+        if (level == sci_level) return;
+        sci_level = level;
+        if (!pic) return;
+        if (level) pic->raise_irq(SCI_IRQ);
+        else       pic->lower_irq(SCI_IRQ);
+    }
+    // The SMC's EXTSMI# pulse: latched in GPE0_STS.
+    void extsmi() { gpe0_sts |= GPE0_EXTSMI; update_sci(); }
 
     // TMR_STS: set when the timer's most significant bit (bit 31 with the
     // 32-bit timer) changes.
@@ -107,6 +135,7 @@ inline void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned size, void* us
     auto* s = static_cast<AcpiState*>(user);
     if ((port & ~1) == 0x8020) acpi_reg16_w1c(s->gpe0_sts, port, val, size);
     else                       acpi_reg16_write(s->gpe0_en, port, val, size);
+    s->update_sci();
 }
 
 inline uint32_t acpi_gpio_read(uint16_t port, unsigned /*size*/, void* user) {

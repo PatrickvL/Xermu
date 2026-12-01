@@ -646,6 +646,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
     // clock), GPE0, GPIO.
     hw->acpi.clock = &hw->device_time;
+    hw->acpi.pic = &hw->pic;
+    hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
+    hw->smbus.extsmi_user = &hw->acpi;
     exec.register_io_range(0x8000, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
     exec.register_io_range(0x8008, 4, acpi_pmtmr_read, nullptr, &hw->acpi);
     // The PM timer only follows the device clock: polling loops on it may

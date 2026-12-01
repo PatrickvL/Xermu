@@ -119,7 +119,16 @@ static constexpr uint8_t CHALLENGE_1      = 0x1D;  // read: boot challenge byte 
 static constexpr uint8_t CHALLENGE_2      = 0x1E;  // read: boot challenge byte 2
 static constexpr uint8_t CHALLENGE_3      = 0x1F;  // read: boot challenge byte 3
 static constexpr uint8_t RESET_ON_EJECT   = 0x19;  // write: reset-on-eject flag
-static constexpr uint8_t INTERRUPT_REASON = 0x11;  // read: interrupt reason
+static constexpr uint8_t INTERRUPT_REASON = 0x11;  // read: interrupt reason (clears it)
+static constexpr uint8_t INTERRUPT_ENABLE = 0x1A;  // write: report events (nboxkrnl writes 1)
+// INTERRUPT_REASON bits (nboxkrnl hw_io.hpp)
+static constexpr uint8_t REASON_SHUTDOWN     = 0x01;  // power button
+static constexpr uint8_t REASON_TRAY_DETECTED = 0x02;
+static constexpr uint8_t REASON_TRAY_OPENED  = 0x04;
+static constexpr uint8_t REASON_NEW_AV_PACK  = 0x08;
+static constexpr uint8_t REASON_NO_AV_PACK   = 0x10;
+static constexpr uint8_t REASON_TRAY_EJECT   = 0x20;  // eject button
+static constexpr uint8_t REASON_TRAY_CLOSED  = 0x40;
 static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset
 static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
 } // namespace smc
@@ -158,6 +167,19 @@ struct SmbusState {
     uint8_t smc_led_states  = 0x01; // default: green
     uint8_t smc_scratch     = 0;
     uint8_t smc_reset_eject = 0;
+    // SMC events: reported (reason latched, EXTSMI# pulsed) once the guest
+    // has enabled them; INTERRUPT_REASON reads and clears the latch.
+    bool    smc_irq_enabled = false;
+    uint8_t smc_irq_reason  = 0;
+    void  (*extsmi)(void*)  = nullptr;   // the EXTSMI# line (ACPI GPE0)
+    void*   extsmi_user     = nullptr;
+
+    // An SMC event (smc::REASON_* bits), e.g. the eject or power button.
+    void smc_event(uint8_t reason) {
+        if (!smc_irq_enabled) return;
+        smc_irq_reason |= reason;
+        if (extsmi) extsmi(extsmi_user);
+    }
 
     // The video encoder present and its registers (zero at power-on, as
     // xemu's); `encoder_ptr` is the register a receive-byte reads next.
@@ -359,7 +381,10 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 case smc::MB_TEMP:          s->regs[smbus::DATA] = 35;   break;  // 35°C
                 case smc::SCRATCH:          s->regs[smbus::DATA] = s->smc_scratch; break;
                 case smc::AV_TYPE:          s->regs[smbus::DATA] = smc::AVTYPE_COMPOSITE; break;
-                case smc::INTERRUPT_REASON: s->regs[smbus::DATA] = 0x00; break;  // no pending
+                case smc::INTERRUPT_REASON:
+                    s->regs[smbus::DATA] = s->smc_irq_reason;
+                    s->smc_irq_reason = 0;
+                    break;
                 case smc::CHALLENGE_0:      s->regs[smbus::DATA] = 0x00; break;
                 case smc::CHALLENGE_1:      s->regs[smbus::DATA] = 0x00; break;
                 case smc::CHALLENGE_2:      s->regs[smbus::DATA] = 0x00; break;
@@ -375,6 +400,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 case smc::LED_STATES:     s->smc_led_states  = s->regs[smbus::DATA]; break;
                 case smc::SCRATCH:        s->smc_scratch     = s->regs[smbus::DATA]; break;
                 case smc::RESET_ON_EJECT: s->smc_reset_eject = s->regs[smbus::DATA]; break;
+                case smc::INTERRUPT_ENABLE: s->smc_irq_enabled = s->regs[smbus::DATA] != 0; break;
                 case smc::TRAY_EJECT:     break;  // silently accept
                 case smc::POWER_OFF:      break;  // silently accept
                 default: break;

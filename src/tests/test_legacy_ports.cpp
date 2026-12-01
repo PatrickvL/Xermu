@@ -2,8 +2,8 @@
 // devices (acknowledge or NACK by address, the ADM1032 temperature sensor,
 // IRQ 11 only with the interrupt enable bit, the empty second controller),
 // the 8237 DMA controllers, the PCI configuration ports' byte accesses
-// (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, and the ACPI
-// block's unmodelled registers.
+// (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, the ACPI
+// block's unmodelled registers and the SMC's EXTSMI path to the SCI.
 #include "xbox/acpi.hpp"
 #include "xbox/misc_io.hpp"
 #include "xbox/pci.hpp"
@@ -83,6 +83,60 @@ void test_smbus() {
     s2.empty_bus = true;
     CHECK(smb_read(s2, smbus::DEV_EEPROM, 0, &v) == smbus::STAT_PRERR);
     CHECK(smb_read(s2, smbus::DEV_SMC, 1, &v) == smbus::STAT_PRERR);
+}
+
+void test_extsmi_sci() {
+    printf("SMC event -> EXTSMI -> GPE0_STS bit 1 -> SCI (IRQ 12, level) -> acknowledge\n");
+    auto s = std::make_unique<SmbusState>();
+    auto a = std::make_unique<AcpiState>();
+    PicPair pic;
+    a->pic = &pic;
+    s->extsmi = [](void* u) { static_cast<AcpiState*>(u)->extsmi(); };
+    s->extsmi_user = a.get();
+    auto line12 = [&] { return (pic.slave.level & 0x10) != 0; };
+    uint8_t v = 0xFF;
+
+    // Before the guest enables SMC interrupts: no report.
+    CHECK(acpi_gpe0_read(0x8022, 2, a.get()) == AcpiState::GPE0_EXTSMI);   // enabled at power-on
+    s->smc_event(smc::REASON_TRAY_EJECT);
+    CHECK(acpi_gpe0_read(0x8020, 2, a.get()) == 0 && !line12());
+    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    CHECK(v == 0);
+
+    // Enabled (nboxkrnl: SMC command 0x1A, 1): the eject button.
+    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 1);
+    s->smc_event(smc::REASON_TRAY_EJECT);
+    CHECK(acpi_gpe0_read(0x8020, 2, a.get()) == AcpiState::GPE0_EXTSMI);
+    CHECK(line12() && (pic.slave.irr & 0x10));
+    // The reason reads once.
+    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    CHECK(v == smc::REASON_TRAY_EJECT);
+    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    CHECK(v == 0);
+    // The line stays up until GPE0_STS bit 1 is written back (byte write,
+    // as nboxkrnl's HalpSciIsr and Xbox Linux's handler do).
+    CHECK(line12());
+    acpi_gpe0_write(0x8020, 0x01, 1, a.get());          // another bit: no effect
+    CHECK(line12());
+    acpi_gpe0_write(0x8020, AcpiState::GPE0_EXTSMI, 1, a.get());
+    CHECK(!line12() && acpi_gpe0_read(0x8020, 2, a.get()) == 0);
+
+    // GPE0_EN gates the line, the status still latches; enabling it later
+    // raises the SCI for the pending status (Xbox Linux writes 0x8022 = 2).
+    acpi_gpe0_write(0x8022, 0, 2, a.get());
+    s->smc_event(smc::REASON_SHUTDOWN | smc::REASON_TRAY_OPENED);
+    CHECK(acpi_gpe0_read(0x8020, 2, a.get()) == AcpiState::GPE0_EXTSMI && !line12());
+    acpi_gpe0_write(0x8022, AcpiState::GPE0_EXTSMI, 2, a.get());
+    CHECK(line12());
+    smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &v);
+    CHECK(v == (smc::REASON_SHUTDOWN | smc::REASON_TRAY_OPENED));
+    acpi_gpe0_write(0x8020, 0xFFFF, 2, a.get());
+    CHECK(!line12());
+
+    // SMC command 0x1A, 0: events are no longer reported.
+    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 0);
+    s->smc_event(smc::REASON_TRAY_EJECT);
+    CHECK(acpi_gpe0_read(0x8020, 2, a.get()) == 0 && !line12());
 }
 
 void test_dma8237() {
@@ -222,6 +276,7 @@ void test_acpi_other() {
 
 int main() {
     test_smbus();
+    test_extsmi_sci();
     test_dma8237();
     test_pci_ports();
     test_pci_layout();
