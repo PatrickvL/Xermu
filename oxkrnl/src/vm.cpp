@@ -155,27 +155,36 @@ extern "C" NTSTATUS XBOXAPI NtAllocateVirtualMemory(PVOID* base_address, ULONG_P
 }
 XK_EXPORT(NtAllocateVirtualMemory);
 
+// As nboxkrnl's (ergo720, from console tests): unlike NT, MEM_RELEASE takes
+// a nonzero size and a base inside the region, and frees just that range
+// (the rest stays reserved); a size of 0 releases the whole region and then
+// needs its base.  The range must lie in one region.  Releasing decommits
+// too.  Returns the page-aligned base and size.
 extern "C" NTSTATUS XBOXAPI NtFreeVirtualMemory(PVOID* base_address, PSIZE_T region_size, ULONG type) {
-    if (type != MEM_DECOMMIT && type != MEM_RELEASE) return X_STATUS_INVALID_PARAMETER;
-    const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(*base_address);
+    const ULONG base = reinterpret_cast<ULONG_PTR>(*base_address);
+    const ULONG bytes = *region_size;
+    if ((type & ~(MEM_DECOMMIT | MEM_RELEASE)) || (type != MEM_DECOMMIT && type != MEM_RELEASE))
+        return X_STATUS_INVALID_PARAMETER;
+    if (base >= USER_HIGH || USER_HIGH - 1 - base < bytes) return X_STATUS_INVALID_PARAMETER;
+    ULONG start = base & ~(XK_PAGE_SIZE - 1);
+    ULONG size = bytes ? round_up(base + bytes, XK_PAGE_SIZE) - start : 0;
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    Vad* v = find(base);
     NTSTATUS status = X_STATUS_SUCCESS;
+    BOOLEAN overflow = FALSE;
+    Vad* v = tree_ready() ? CheckConflictingVAD(start, size, &overflow) : nullptr;
     if (!v) {
-        status = 0xC000009F;   // STATUS_FREE_VM_NOT_AT_BASE / not a region
-    } else if (type == MEM_RELEASE) {
-        if (base != v->m_Start || (*region_size && *region_size != v->m_Vad.m_Size)) {
-            status = 0xC000009F;
-        } else {
-            xk_unmap_user_range(v->m_Start, v->m_Vad.m_Size);
-            *region_size = v->m_Vad.m_Size;
-            erase(v);
-        }
+        status = 0xC00000A0;   // STATUS_MEMORY_NOT_ALLOCATED
+    } else if (overflow) {
+        status = 0xC000001A;   // STATUS_UNABLE_TO_FREE_VM
+    } else if (type == MEM_RELEASE && !size && start != v->m_Start) {
+        status = 0xC000009F;   // STATUS_FREE_VM_NOT_AT_BASE
     } else {
-        ULONG start = base & ~(XK_PAGE_SIZE - 1);
-        ULONG size = *region_size ? round_up(base + *region_size, XK_PAGE_SIZE) - start
-                                  : vad_end(v) - start;
-        xk_unmap_user_range(start, size);
+        if (!size && start == v->m_Start) size = v->m_Vad.m_Size;   // the whole region
+        if (size) xk_unmap_user_range(start, size);
+        if (type == MEM_RELEASE) {
+            if (start == g_image_base && size == g_image_size) g_image_size = 0;
+            DestructVAD(start, size);
+        }
         *base_address = reinterpret_cast<PVOID>(start);
         *region_size = size;
     }

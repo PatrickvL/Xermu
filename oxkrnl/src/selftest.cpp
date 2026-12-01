@@ -2307,6 +2307,34 @@ __attribute__((noinline)) void test_page_protection() {
     check("page protection: read-only and no-access pages fault, read/write again", ok);
 }
 
+// NtFreeVirtualMemory as on the console: MEM_RELEASE of a range inside a
+// region frees just that range; size 0 needs the region's base.
+__attribute__((noinline)) void test_partial_release() {
+    constexpr ULONG MEM_COMMIT_ = 0x1000, MEM_DECOMMIT_ = 0x4000, MEM_RELEASE_ = 0x8000, RW = 0x04;
+    PVOID b = nullptr;
+    SIZE_T size = 0x4000;
+    bool ok = NT_SUCCESS(NtAllocateVirtualMemory(&b, 0, &size, MEM_COMMIT_, RW)) && b;
+    const ULONG base = reinterpret_cast<ULONG_PTR>(b);
+    PVOID p = reinterpret_cast<PVOID>(base + 0x1000);
+    SIZE_T s = 0;
+    ok = ok && NtFreeVirtualMemory(&p, &s, MEM_RELEASE_) == (NTSTATUS)0xC000009F;   // not at base
+    p = reinterpret_cast<PVOID>(base + 0x1234); s = 0x10;
+    ok = ok && NT_SUCCESS(NtFreeVirtualMemory(&p, &s, MEM_RELEASE_)) &&
+         reinterpret_cast<ULONG_PTR>(p) == base + 0x1000 && s == 0x1000;
+    p = reinterpret_cast<PVOID>(base + 0x1000); s = 0x1000;
+    ok = ok && NtFreeVirtualMemory(&p, &s, MEM_DECOMMIT_) == (NTSTATUS)0xC00000A0;   // released
+    p = reinterpret_cast<PVOID>(base + 0x2000); s = 0x3000;
+    ok = ok && NtFreeVirtualMemory(&p, &s, MEM_DECOMMIT_) == (NTSTATUS)0xC000001A;   // past the region
+    ok = ok && probe(base, true) == 0 && probe(base + 0x2000, true) == 0;
+    p = reinterpret_cast<PVOID>(base + 0x2000); s = 0;
+    ok = ok && NtFreeVirtualMemory(&p, &s, 0x10000) == (NTSTATUS)0xC000000D;
+    p = b; s = 0;
+    ok = ok && NT_SUCCESS(NtFreeVirtualMemory(&p, &s, MEM_RELEASE_)) && s == 0x1000;
+    p = reinterpret_cast<PVOID>(base + 0x2000); s = 0;
+    ok = ok && NT_SUCCESS(NtFreeVirtualMemory(&p, &s, MEM_RELEASE_)) && s == 0x2000;
+    check("NtFreeVirtualMemory releases part of a region", ok);
+}
+
 __attribute__((noinline)) void test_contiguous_protect() {
     constexpr ULONG RO = 0x02, RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // The allocation's protection is what the query returns, page by page.
@@ -2729,6 +2757,7 @@ void XBOXAPI selftest_main(void*) {
     test_crypto();
     test_pkcs1_verify();
     test_page_protection();
+    test_partial_release();
     test_contiguous_protect();
     test_map_io_space();
     test_system_memory();
