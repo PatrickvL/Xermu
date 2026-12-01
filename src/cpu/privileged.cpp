@@ -809,15 +809,30 @@ void Executor::handle_privileged() {
 
         // A page fault restarts the instruction with the elements done so
         // far counted off ECX, so translate before reading the port.
+        // An element that straddles a page boundary (an odd buffer) has its
+        // bytes on two pages, which need not be physically adjacent.
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t ea = ctx.gp[GP_EDI];
             uint32_t pa = ea;
+            const uint32_t first = 0x1000u - (ea & 0xFFFu);   // bytes on ea's page
+            uint32_t pa2 = ea + first;
             if (paging_enabled()) {
                 pa = translate_va(ea, true);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
+                if (first < sz) {
+                    pa2 = translate_va(ea + first, true);
+                    if (pa2 == ~0u) { deliver_interrupt(14, ctx.eip, true, 2); return; }
+                }
             }
             uint32_t val = io_read(port, sz);
-            if (pa < ram_size) memcpy(ram + pa, &val, sz);
+            if (first < sz) {
+                const uint8_t* b = reinterpret_cast<const uint8_t*>(&val);
+                for (unsigned k = 0; k < sz; ++k) {
+                    const uint32_t a = k < first ? pa + k : pa2 + (k - first);
+                    if (a < ram_size) ram[a] = b[k];
+                    else if (ctx.mmio) ctx.mmio->write(a, b[k], 1);
+                }
+            } else if (pa < ram_size) memcpy(ram + pa, &val, sz);
             else if (ctx.mmio) ctx.mmio->write(pa, val, sz);
             ctx.gp[GP_EDI] += step;
             if (has_rep) --ctx.gp[GP_ECX];
@@ -841,12 +856,25 @@ void Executor::handle_privileged() {
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t ea = ctx.gp[GP_ESI];
             uint32_t pa = ea;
+            const uint32_t first = 0x1000u - (ea & 0xFFFu);   // bytes on ea's page
+            uint32_t pa2 = ea + first;
             if (paging_enabled()) {
                 pa = translate_va(ea, false);
                 if (pa == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
+                if (first < sz) {
+                    pa2 = translate_va(ea + first, false);
+                    if (pa2 == ~0u) { deliver_interrupt(14, ctx.eip, true, 0); return; }
+                }
             }
             uint32_t val = 0;
-            if (pa < ram_size) memcpy(&val, ram + pa, sz);
+            if (first < sz) {
+                uint8_t* b = reinterpret_cast<uint8_t*>(&val);
+                for (unsigned k = 0; k < sz; ++k) {
+                    const uint32_t a = k < first ? pa + k : pa2 + (k - first);
+                    if (a < ram_size) b[k] = ram[a];
+                    else if (ctx.mmio) b[k] = uint8_t(ctx.mmio->read(a, 1));
+                }
+            } else if (pa < ram_size) memcpy(&val, ram + pa, sz);
             else if (ctx.mmio) val = ctx.mmio->read(pa, sz);
             io_write(port, val, sz);
             ctx.gp[GP_ESI] += step;

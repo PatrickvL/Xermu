@@ -87,7 +87,35 @@ STATUS equ 0x8D5
     mov eax, [0x300C]
     ASSERT_EQ eax, 0x0F0E0D0C
 
-    ; 6. #PF on the second page: the handler sees CR2 = start of that
+    ; 6. String I/O whose element straddles the boundary (an odd buffer):
+    ;    the bytes past FFF go to PA 0x700000, not to the decoy page.
+    mov dx, 0xCF8
+    mov eax, 0x80000000                   ; PCI 0:0.0, vendor/device ID
+    out dx, eax
+    mov dx, 0xCFC
+    in eax, dx
+    mov ebx, eax                          ; the ID read directly
+    mov dword [0x601000], 0xDEADDEAD
+    mov edi, VA + 0xFFE
+    mov ecx, 1
+    cld
+    rep insd
+    mov eax, [VA + 0xFFE]
+    ASSERT_EQ eax, ebx
+    mov eax, [0x601000]
+    ASSERT_EQ eax, 0xDEADDEAD            ; decoy untouched
+    mov dx, 0xCF8
+    mov eax, 0x80000008                   ; another register first
+    out dx, eax
+    mov dword [VA + 0xFFE], 0x80000000
+    mov esi, VA + 0xFFE
+    mov ecx, 1
+    rep outsd                             ; CF8 = 0x80000000 again
+    mov dx, 0xCFC
+    in eax, dx
+    ASSERT_EQ eax, ebx
+
+    ; 7. #PF on the second page: the handler sees CR2 = start of that
     ;    page, maps it, and the retried access completes.
     mov dword [0x3000 + 14*8], pf_handler
     mov word  [0x3000 + 14*8 + 2], 0x0008
