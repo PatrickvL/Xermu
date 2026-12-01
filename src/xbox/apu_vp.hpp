@@ -200,7 +200,8 @@ static constexpr uint32_t RES_LOOKAHEAD = RES_HALF * RES_MAX_SCALE + 1;
 
 static constexpr uint32_t RES_TABLE_PER = 512;   // kernel table points per unit
 
-inline float res_kernel(float t) {
+// The kernel at 0, 1/PER, 2/PER .. RES_HALF (and one point past it).
+inline const float* res_table() {
     constexpr uint32_t PER = RES_TABLE_PER;
     struct Table {
         float k[RES_HALF * PER + 2];
@@ -222,11 +223,17 @@ inline float res_kernel(float t) {
         }
     };
     static const Table tab;
+    return tab.k;
+}
+
+inline float res_kernel(float t) {
+    constexpr uint32_t PER = RES_TABLE_PER;
+    const float* k = res_table();
     const float a = std::fabs(t) * PER;
     if (a >= (float)(RES_HALF * PER)) return 0.0f;
     const uint32_t i = (uint32_t)a;
     const float f = a - (float)i;
-    return tab.k[i] + (tab.k[i + 1] - tab.k[i]) * f;
+    return k[i] + (k[i + 1] - k[i]) * f;
 }
 
 // Both channels at position `idx` + `frac` of `b0` / `b1` (which hold
@@ -247,6 +254,69 @@ inline void res_sample(const float* b0, const float* b1, uint32_t idx, float fra
     }
     o0 = a0 / wsum;
     o1 = a1 / wsum;
+}
+
+// A frame of `n` output samples (n a multiple of 4) for both channels,
+// the first at position `idx0` + `phase` / 65536 of `b0` / `b1`, each
+// next one `step` / 65536 further on: res_sample for each, with the same
+// results bit for bit.  `mono`: b1 holds the same samples as b0 (o1 is
+// then o0).  On x86-64 four output samples at a time, each lane summing
+// its taps in res_sample's order (the compiler contracts nothing into
+// FMA there, so the scalar code rounds the same way).
+inline void res_frame(const float* b0, const float* b1, bool mono, uint32_t idx0, uint64_t phase, uint32_t step,
+                      float scale, uint32_t n, float* o0, float* o1) {
+#if defined(__x86_64__) || defined(_M_X64)
+    const float* k = res_table();
+    const float inv = 1.0f / scale;
+    const int32_t reach = (int32_t)std::ceil(RES_HALF * scale);
+    const __m128 vinv = _mm_set1_ps(inv), vper = _mm_set1_ps((float)RES_TABLE_PER);
+    const __m128 vlim = _mm_set1_ps((float)(RES_HALF * RES_TABLE_PER));
+    const __m128 vabs = _mm_castsi128_ps(_mm_set1_epi32(0x7FFFFFFF));
+    const __m128i vimax = _mm_set1_epi32((int32_t)(RES_HALF * RES_TABLE_PER));
+    for (uint32_t i = 0; i < n; i += 4) {
+        alignas(16) float frac[4];
+        uint32_t idx[4];
+        for (uint32_t l = 0; l < 4; ++l, phase += step) {
+            idx[l] = idx0 + (uint32_t)(phase >> 16);
+            frac[l] = (float)(phase & 0xFFFF) * (1.0f / 65536.0f);
+        }
+        const __m128 vfrac = _mm_load_ps(frac);
+        __m128 a0 = _mm_setzero_ps(), a1 = _mm_setzero_ps(), ws = _mm_setzero_ps();
+        for (int32_t t = -reach + 1; t <= reach; ++t) {
+            const __m128 x = _mm_mul_ps(_mm_sub_ps(_mm_set1_ps((float)t), vfrac), vinv);
+            const __m128 a = _mm_mul_ps(_mm_and_ps(x, vabs), vper);
+            const __m128 inside = _mm_cmplt_ps(a, vlim);
+            __m128i ii = _mm_cvttps_epi32(a);
+            // (lanes outside the kernel: any index in the table, zeroed below)
+            ii = _mm_or_si128(_mm_and_si128(_mm_castps_si128(inside), ii), _mm_andnot_si128(_mm_castps_si128(inside), vimax));
+            alignas(16) int32_t ix[4];
+            _mm_store_si128(reinterpret_cast<__m128i*>(ix), ii);
+            const __m128 k0 = _mm_setr_ps(k[ix[0]], k[ix[1]], k[ix[2]], k[ix[3]]);
+            const __m128 k1 = _mm_setr_ps(k[ix[0] + 1], k[ix[1] + 1], k[ix[2] + 1], k[ix[3] + 1]);
+            const __m128 f = _mm_sub_ps(a, _mm_cvtepi32_ps(ii));
+            const __m128 w = _mm_and_ps(inside, _mm_add_ps(k0, _mm_mul_ps(_mm_sub_ps(k1, k0), f)));
+            const __m128 s0 = _mm_setr_ps(b0[idx[0] + t], b0[idx[1] + t], b0[idx[2] + t], b0[idx[3] + t]);
+            a0 = _mm_add_ps(a0, _mm_mul_ps(w, s0));
+            if (!mono) {
+                const __m128 s1 = _mm_setr_ps(b1[idx[0] + t], b1[idx[1] + t], b1[idx[2] + t], b1[idx[3] + t]);
+                a1 = _mm_add_ps(a1, _mm_mul_ps(w, s1));
+            }
+            ws = _mm_add_ps(ws, w);
+        }
+        alignas(16) float r0[4], r1[4];
+        _mm_store_ps(r0, _mm_div_ps(a0, ws));
+        _mm_store_ps(r1, _mm_div_ps(a1, ws));
+        for (uint32_t l = 0; l < 4; ++l) {
+            if (frac[l] == 0.0f && scale == 1.0f) { o0[i + l] = b0[idx[l]]; o1[i + l] = mono ? b0[idx[l]] : b1[idx[l]]; }
+            else { o0[i + l] = r0[l]; o1[i + l] = mono ? r0[l] : r1[l]; }
+        }
+    }
+#else
+    (void)mono;
+    for (uint32_t i = 0; i < n; ++i, phase += step)
+        res_sample(b0, b1, idx0 + (uint32_t)(phase >> 16), (float)(phase & 0xFFFF) * (1.0f / 65536.0f), scale,
+                   o0[i], o1[i]);
+#endif
 }
 
 // ---- Best guesses: LFOs, the EF cutoff scale, ParaEQ ---------------------------

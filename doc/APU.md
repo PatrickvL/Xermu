@@ -73,6 +73,17 @@ a frame allows), EP 7-10 µs.  The APU thread was therefore busy for a fifth
 of real time or less, and none of the titles measured was held below real
 time by the APU.
 
+Measured 2026-12-01 in Ultra Bust-A-Move (HLE, headless, 77 s of guest
+time run in about 15-17 s, so 4-5 times real time; thread CPU time per
+frame, three interleaved runs each): it plays 27 voices per frame on
+average, 85 % of them pitched down.  The VP's resampler dominated:
+VP 57-59 µs, GP 33 µs, EP 3 µs per frame, and at 92 % of the commits
+the CPU thread found the frame not yet done, so headless runs of this
+title waited on the APU thread.  The resampler now computes four output
+samples at a time on x86-64 (same results bit for bit; a mono voice's
+second channel is not computed twice): VP 41-42 µs, the run 10 % shorter
+(16.6-16.9 s to 14.9-15.1 s).
+
 ## Verifying sound headlessly
 
     XERMU_AUDIO_WAV=out.wav XERMU_HDD_DIR=<scratch> test_runner --run-steps N game.xbe

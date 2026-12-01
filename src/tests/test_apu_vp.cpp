@@ -586,6 +586,41 @@ ResRun res_run(double freq, int32_t pitch, uint32_t n, uint32_t skip, uint32_t f
 }
 } // namespace
 
+// res_frame (four output samples at a time) gives res_sample's results bit
+// for bit: pitch down, unity, up to past the widest kernel, odd phases, a
+// mono voice's channels, silence and full-scale input.
+static void test_res_frame() {
+    using namespace apu_vp;
+    constexpr uint32_t N = 32, LEN = RES_HIST + N * RES_MAX_SCALE * 2 + RES_LOOKAHEAD + 8;
+    std::vector<float> b0(LEN), b1(LEN);
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    auto rnd = [&] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
+    const uint32_t steps[] = {65536, 65535, 32768, 12345, 1, 65537, 70000, 98304, 131072, 200000, 262144, 300000, 400000};
+    uint32_t bad = 0, cases = 0;
+    for (int round = 0; round < 40; ++round) {
+        for (uint32_t i = 0; i < LEN; ++i) {
+            const uint64_t r = rnd();
+            b0[i] = round == 0 ? 0.0f : round == 1 ? (i & 1 ? 1.0f : -1.0f) : (float)((int32_t)(r & 0xFFFFFF) - 0x800000) / 8388608.0f;
+            b1[i] = round & 2 ? b0[i] : (float)((int32_t)((r >> 24) & 0xFFFFFF) - 0x800000) / 8388608.0f;
+        }
+        for (uint32_t step : steps) {
+            const uint64_t phase = round < 4 ? (round & 1) * 0x8000 : rnd() & 0xFFFF;
+            float scale = (float)step / 65536.0f;
+            scale = scale < 1.0f ? 1.0f : scale > (float)RES_MAX_SCALE ? (float)RES_MAX_SCALE : scale;
+            const bool mono = (round & 2) != 0;
+            float f0[N], f1[N], r0[N], r1[N];
+            res_frame(b0.data(), b1.data(), mono, RES_HIST, phase, step, scale, N, f0, f1);
+            uint64_t p = phase;
+            for (uint32_t i = 0; i < N; ++i, p += step)
+                res_sample(b0.data(), b1.data(), RES_HIST + (uint32_t)(p >> 16), (float)(p & 0xFFFF) * (1.0f / 65536.0f),
+                           scale, r0[i], r1[i]);
+            ++cases;
+            if (memcmp(f0, r0, sizeof(f0)) != 0 || memcmp(f1, r1, sizeof(f1)) != 0) ++bad;
+        }
+    }
+    CHECK(bad == 0, "res_frame equals res_sample bit for bit: %u of %u frames differ", bad, cases);
+}
+
 static void test_resampler() {
     using namespace apu_vp;
     // The kernel: 1 at 0, 0 at the other integers, symmetric.
@@ -956,6 +991,7 @@ int main() {
     test_vp_frames();
     test_hrtf();
     test_resampler();
+    test_res_frame();
     test_best_guesses();
     test_voice_lock();
     test_owed_frames();

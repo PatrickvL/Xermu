@@ -1547,10 +1547,11 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
             if (k + 1 == consumed) save();
         }
         r.frac = (uint32_t)(total & 0xFFFF);
-        uint64_t phase = in.frac;
-        for (uint32_t i = 0; i < FRAME; ++i, phase += step)
-            res_sample(b0, b1, RES_HIST + (uint32_t)(phase >> 16), (float)(phase & 0xFFFF) * (1.0f / 65536.0f),
-                       scale, out[0][i], out[1][i]);
+        // A mono voice's second channel repeats its first (ApuVoiceSource::
+        // fetch), and so does its history unless the voice was stereo
+        // before: then the resampler's work for it is skipped.
+        const bool mono = channels == 1 && memcmp(b0, b1, RES_HIST * sizeof(float)) == 0;
+        res_frame(b0, b1, mono, RES_HIST, in.frac, step, scale, FRAME, out[0], out[1]);
         // History for the next frame: the samples before the new position.
         memcpy(h.src_hist[0], b0 + consumed, sizeof(h.src_hist[0]));
         memcpy(h.src_hist[1], b1 + consumed, sizeof(h.src_hist[1]));
