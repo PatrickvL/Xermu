@@ -36,7 +36,8 @@
 //     --press S:B[:N]      hold controller 1's button B from step S for N
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
-//                          right start back lthumb rthumb
+//                          right start back lthumb rthumb, or a thumbstick
+//                          fully deflected: lx+ lx- ly+ ly- rx+ rx- ry+ ry-
 //     --raster-from N      diagnostic fast-forward: before step N the GPU
 //                          pusher only parses the push buffer (no surface
 //                          clears, loads, draws or stores), from step N on
@@ -95,6 +96,9 @@ bool parse_press(const std::string& v, Options::Press& p) {
         {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
         {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
         {"lthumb", -1, xbox::XPAD_LEFT_THUMB}, {"rthumb", -1, xbox::XPAD_RIGHT_THUMB},
+        // Thumbsticks: analog 8 + 2 · axis (+1 for the negative direction).
+        {"lx+", 8, 0}, {"lx-", 9, 0}, {"ly+", 10, 0}, {"ly-", 11, 0},
+        {"rx+", 12, 0}, {"rx-", 13, 0}, {"ry+", 14, 0}, {"ry-", 15, 0},
     };
     const size_t c1 = v.find(':');
     if (c1 == std::string::npos) return false;
@@ -594,9 +598,11 @@ int capture_main(int argc, char** argv) {
             xbox::XboxPadInput& pad = sys.hw->pads[0];
             pad.buttons = 0;
             std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
+            std::fill(std::begin(pad.thumb), std::end(pad.thumb), int16_t(0));
             for (const auto& p : opt.presses) {
                 if (step < p.step || step >= p.step + p.len) continue;
-                if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
+                if (p.analog >= 8) pad.thumb[(p.analog - 8) / 2] = (p.analog & 1) ? int16_t(-32768) : int16_t(32767);
+                else if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
                 else pad.buttons |= p.buttons;
             }
         }

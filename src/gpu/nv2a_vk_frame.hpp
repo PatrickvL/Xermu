@@ -70,8 +70,9 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     r.render(p);
     if (trace) {
         auto* c = r.ctl();
-        xlog::print(xlog::Level::trace, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u\n",
-                    p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error);
+        xlog::print(xlog::Level::trace, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u"
+                                        " zpass=%u\n",
+                    p.dma_get, c->status, c->stat_methods, c->stat_draws, c->stat_clears, c->error, c->zpass_count);
         if (trace >= 2) {
             const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
             auto f = [&](uint32_t m) { float v; memcpy(&v, &pg[m / 4], 4); return v; };
