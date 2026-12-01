@@ -7,10 +7,14 @@
 // register access on 0x1F0-0x1F7 and the control port 0x3F6, as the console's
 // southbridge presents them.  Reference: xemu hw/ide and Cromwell's IDE driver.
 //
-// The transfer is poll-based: one LBA28 READ/WRITE SECTORS command moves up
-// to 256 sectors, the drive raising DRQ for each 512-byte block in turn (ATA
-// PIO data-in / data-out).  An IRQ-driven or DMA path (IRQ 14, bus master at
-// 0xFF60) can replace the polling later.
+// One LBA28 command moves up to 256 sectors.  Transfers go through the IDE
+// bus master (BAR4 at 0xFF60, primary channel at +0) with READ DMA / WRITE
+// DMA: a physical region descriptor table built from the buffer's pages,
+// then the command, then the bus master started.  Completion is polled (BSY
+// clear), not taken from IRQ 14.  A buffer that is not word aligned or has
+// a page without a physical address falls back to PIO (READ/WRITE SECTORS,
+// a DRQ block per 512-byte sector).  The transfer mode is not programmed
+// (SET FEATURES); only the emulated drive has run this so far.
 #include "ata.hpp"
 #include "idex.hpp"
 
@@ -39,6 +43,17 @@ constexpr UCHAR X_STATUS_BSY = 0x80;
 constexpr UCHAR CMD_READ_SECTORS  = 0x20;
 constexpr UCHAR CMD_WRITE_SECTORS = 0x30;
 constexpr UCHAR CMD_FLUSH_CACHE   = 0xE7;
+constexpr UCHAR CMD_READ_DMA      = 0xC8;
+constexpr UCHAR CMD_WRITE_DMA     = 0xCA;
+
+// Bus master registers of the primary channel.
+constexpr USHORT BM_COMMAND = 0xFF60;
+constexpr USHORT BM_STATUS  = 0xFF62;
+constexpr USHORT BM_PRDT    = 0xFF64;
+constexpr UCHAR BM_CMD_START   = 0x01;
+constexpr UCHAR BM_CMD_TO_RAM  = 0x08;   // the bus master writes memory (a disk read)
+constexpr UCHAR BM_STAT_ERROR  = 0x02;
+constexpr UCHAR BM_STAT_IRQ    = 0x04;
 
 constexpr ULONG ATA_SPIN_LIMIT = 10'000'000;
 constexpr ULONG ATA_MAX_SECTORS = 256;   // per command (a sector count of 0)   // bound polling so a missing drive fails
@@ -98,12 +113,47 @@ bool IssueCommand(ULONG lba, ULONG count, UCHAR command)
 	return true;
 }
 
+// One READ DMA or WRITE DMA of `count` sectors (1-256).  Returns 1 on
+// success, 0 on a device error, -1 when the buffer cannot be described (the
+// caller uses PIO then).
+int DmaTransfer(ULONG lba, ULONG count, const void* buffer, bool write)
+{
+	const ULONG prdt = IdexBuildPrdt(buffer, count * ATA_SECTOR_SIZE);
+	if (!prdt) {
+		return -1;
+	}
+	const UCHAR dir = write ? 0 : BM_CMD_TO_RAM;
+	outb(BM_COMMAND, dir);   // stopped
+	outl(BM_PRDT, prdt);
+	outb(BM_STATUS, inb(BM_STATUS) | BM_STAT_ERROR | BM_STAT_IRQ);   // clear both, keep the capability bits
+	if (!IssueCommand(lba, count, write ? CMD_WRITE_DMA : CMD_READ_DMA)) {
+		return 0;
+	}
+	outb(BM_COMMAND, dir | BM_CMD_START);
+	bool ok = WaitNotBusy();
+	const UCHAR status = inb(REG_STATUS);
+	const UCHAR bm = inb(BM_STATUS);
+	outb(BM_COMMAND, dir);
+	return ok && !(status & (X_STATUS_ERR | X_STATUS_DF | X_STATUS_DRQ)) && !(bm & BM_STAT_ERROR) ? 1 : 0;
+}
+
 bool ReadSectors(ULONG lba, ULONG count, void* buffer)
 {
-	// One READ SECTORS per 256 sectors; the drive raises DRQ once per sector.
+	// One command per 256 sectors: READ DMA, or READ SECTORS (the drive
+	// raises DRQ once per sector) when the buffer cannot be used for DMA.
 	USHORT* out = (USHORT*)buffer;
 	while (count) {
 		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		int dma = DmaTransfer(lba, n, out, false);
+		if (dma == 0) {
+			return false;
+		}
+		if (dma > 0) {
+			out += n * (ATA_SECTOR_SIZE / 2);
+			lba += n;
+			count -= n;
+			continue;
+		}
 		if (!IssueCommand(lba, n, CMD_READ_SECTORS)) {
 			return false;
 		}
@@ -122,11 +172,21 @@ bool ReadSectors(ULONG lba, ULONG count, void* buffer)
 
 bool WriteSectors(ULONG lba, ULONG count, const void* buffer)
 {
-	// One WRITE SECTORS per 256 sectors: a DRQ block per sector, then the
-	// drive takes it (BSY) and asks for the next.
+	// One command per 256 sectors: WRITE DMA, or WRITE SECTORS (a DRQ block
+	// per sector, then the drive takes it (BSY) and asks for the next).
 	const USHORT* in = (const USHORT*)buffer;
 	while (count) {
 		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		int dma = DmaTransfer(lba, n, in, true);
+		if (dma == 0) {
+			return false;
+		}
+		if (dma > 0) {
+			in += n * (ATA_SECTOR_SIZE / 2);
+			lba += n;
+			count -= n;
+			continue;
+		}
 		if (!IssueCommand(lba, n, CMD_WRITE_SECTORS)) {
 			return false;
 		}

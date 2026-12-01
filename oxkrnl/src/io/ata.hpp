@@ -2,8 +2,8 @@
 //
 // oxkrnl - the open Xbox kernel.
 //
-// ATA (IDE) programmed-I/O on the primary channel, master drive (the Xbox
-// fixed disk).  LBA28, 512-byte sectors, multi-sector PIO, polled (no IRQ) for now.  The
+// ATA (IDE) transfers on the primary channel, master drive (the Xbox
+// fixed disk).  LBA28, 512-byte sectors, bus-master DMA (PIO as the fallback), polled.  The
 // register model follows xemu / Xermu's IDE device.
 #pragma once
 

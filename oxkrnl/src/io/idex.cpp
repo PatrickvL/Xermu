@@ -18,13 +18,69 @@
 // through the object as titles may have changed them.  The commands carry
 // no IRP down to the channel; CurrentIrp holds a marker while one runs.
 // The interrupt, DPC and timer members are initialised but unused (no
-// IRQ 14, no bus-master DMA yet).
+// IRQ 14).  The drivers' bus-master transfers share one descriptor table
+// here, used with the channel held.
 #include "idex.hpp"
 #include "iop.hpp"
+
+extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID BaseAddress);
 
 extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
 
 namespace {
+
+// A physical region descriptor: a run of up to 64 KB that does not cross a
+// 64 KB boundary (a byte count of 0 means 64 KB); bit 31 of the second word
+// ends the table.  A 128 KB transfer spans at most 33 pages, so 34 entries;
+// the table itself must not cross a 64 KB boundary, which the alignment
+// guarantees.
+struct Prd {
+	ULONG Address;
+	ULONG Control;
+};
+constexpr ULONG PRD_EOT = 0x80000000u;
+constexpr ULONG PRDT_ENTRIES = IDEX_MAX_DMA_BYTES / 4096 + 2;
+alignas(512) Prd g_prdt[PRDT_ENTRIES];   // used with the channel held
+
+// Describe [buffer, buffer + bytes) in g_prdt.  False if a page has no
+// physical address or the buffer is not word aligned.
+bool BuildPrdt(const void* buffer, ULONG bytes)
+{
+	ULONG va = (ULONG)buffer;
+	if ((va | bytes) & 1) {
+		return false;
+	}
+	ULONG n = 0, run = 0;   // run: bytes in entry n - 1
+	while (bytes) {
+		ULONG pa = MmGetPhysicalAddress((PVOID)va);
+		if (!pa) {
+			return false;
+		}
+		ULONG len = 4096 - (va & 4095);
+		if (len > bytes) len = bytes;
+		// A run continues while it stays physically contiguous within one
+		// 64 KB block.
+		if (n && g_prdt[n - 1].Address + run == pa && ((pa + len - 1) >> 16) == (g_prdt[n - 1].Address >> 16)) {
+			run += len;
+		}
+		else {
+			if (n) g_prdt[n - 1].Control = run & 0xFFFF;
+			if (n == PRDT_ENTRIES) {
+				return false;
+			}
+			g_prdt[n++].Address = pa;
+			run = len;
+		}
+		va += len;
+		bytes -= len;
+	}
+	if (!n) {
+		return false;
+	}
+	g_prdt[n - 1].Control = (run & 0xFFFF) | PRD_EOT;
+	return true;
+}
+
 
 using IdeInterruptRoutine = VOID(XBOXAPI*)();
 using IdeFinishIoRoutine = VOID(XBOXAPI*)();
@@ -126,4 +182,12 @@ void IdexReleaseChannel()
 	IdexChannelObject.StartNextPacketRoutine();
 	xk_lower_irql(old);
 	KeSetEvent(&g_channel_lock, 0, false);
+}
+
+ULONG IdexBuildPrdt(const void* Buffer, ULONG Length)
+{
+	if (Length > IDEX_MAX_DMA_BYTES || !BuildPrdt(Buffer, Length)) {
+		return 0;
+	}
+	return MmGetPhysicalAddress(g_prdt);
 }

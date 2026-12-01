@@ -12,6 +12,11 @@
 //   cylinder registers, until the drive drops DRQ; ERR in the status means
 //   CHECK CONDITION, and REQUEST SENSE says why.
 //
+// Sector reads (AtapiReadSectors) take the data phase through the bus
+// master instead (Features bit 0, then the bus master started after the
+// packet), still polled; a buffer the bus master cannot use falls back to
+// PIO.  Only the emulated drive has run the DMA path so far.
+//
 // References: xemu hw/ide (the register model), Cromwell's ATAPI code (the
 // real-hardware sequence).  nboxkrnl's CD-ROM driver forwards to its host,
 // so nothing here comes from it.
@@ -34,6 +39,16 @@ constexpr USHORT REG_STATUS     = ATAPI_IO_BASE + 7;
 constexpr USHORT REG_COMMAND    = ATAPI_IO_BASE + 7;
 
 constexpr UCHAR CTL_NIEN = 0x02;   // no INTRQ: the driver polls
+
+// Bus master registers of the secondary channel (BAR4 0xFF60 + 8).
+constexpr USHORT BM_COMMAND = 0xFF68;
+constexpr USHORT BM_STATUS  = 0xFF6A;
+constexpr USHORT BM_PRDT    = 0xFF6C;
+constexpr UCHAR BM_CMD_START   = 0x01;
+constexpr UCHAR BM_CMD_TO_RAM  = 0x08;   // the bus master writes memory
+constexpr UCHAR BM_STAT_ACTIVE = 0x01;
+constexpr UCHAR BM_STAT_ERROR  = 0x02;
+constexpr UCHAR BM_STAT_IRQ    = 0x04;
 
 constexpr UCHAR X_STATUS_ERR = 0x01;
 constexpr UCHAR X_STATUS_DRQ = 0x08;
@@ -73,12 +88,54 @@ VOID SelectDelay()
 	}
 }
 
+// The data-in phase of a packet command through the bus master, the
+// descriptor table at physical Prdt describing Length bytes.  The drive is
+// selected and idle.  Same results as AtapiPacket.
+NTSTATUS AtapiPacketDma(const UCHAR Cdb[ATAPI_PACKET_SIZE], ULONG Prdt, ULONG Length, ULONG* Transferred)
+{
+	outb(BM_COMMAND, BM_CMD_TO_RAM);   // stopped
+	outl(BM_PRDT, Prdt);
+	outb(BM_STATUS, inb(BM_STATUS) | BM_STAT_ERROR | BM_STAT_IRQ);   // clear both, keep the capability bits
+	outb(REG_FEATURES, 1);   // DMA data phase
+	outb(REG_INT_REASON, 0);
+	outb(REG_BYTES_LOW, 0);
+	outb(REG_BYTES_HIGH, 0);
+	outb(REG_COMMAND, ATA_PACKET);
+	UCHAR status = WaitNotBusy();
+	if (status == 0xFF || (status & X_STATUS_ERR) || !(status & X_STATUS_DRQ)) {
+		return X_STATUS_IO_DEVICE_ERROR;
+	}
+	const USHORT* words = (const USHORT*)Cdb;
+	for (ULONG i = 0; i < ATAPI_PACKET_SIZE / 2; ++i) {
+		outw(REG_DATA, words[i]);
+	}
+	outb(BM_COMMAND, BM_CMD_TO_RAM | BM_CMD_START);
+	status = WaitNotBusy();
+	const UCHAR bm = inb(BM_STATUS);
+	outb(BM_COMMAND, BM_CMD_TO_RAM);
+	if (status == 0xFF) {
+		return X_STATUS_IO_DEVICE_ERROR;
+	}
+	if (status & X_STATUS_ERR) {
+		return X_STATUS_VERIFY_REQUIRED;   // CHECK CONDITION
+	}
+	// Still active: the drive sent less than the table describes.
+	if ((status & X_STATUS_DRQ) || (bm & (BM_STAT_ERROR | BM_STAT_ACTIVE))) {
+		return X_STATUS_IO_DEVICE_ERROR;
+	}
+	*Transferred = Length;
+	return X_STATUS_SUCCESS;
+}
+
 // One packet command, without the lock and without fetching sense.  Returns
 // X_STATUS_SUCCESS, X_STATUS_IO_DEVICE_ERROR for a protocol failure or missing
 // drive, or X_STATUS_VERIFY_REQUIRED as the marker of a CHECK CONDITION (the
 // caller fetches the sense data).
+//
+// With Dma, a data-in command whose buffer the bus master can use moves its
+// data by DMA (Features bit 0); it must transfer exactly Length bytes.
 NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
-	ULONG* Transferred)
+	ULONG* Transferred, bool Dma = false)
 {
 	*Transferred = 0;
 	if (WaitNotBusy() == 0xFF) {
@@ -89,6 +146,10 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 	outb(ATAPI_CTL_PORT, CTL_NIEN);
 	if (WaitNotBusy() == 0xFF) {
 		return X_STATUS_IO_DEVICE_ERROR;
+	}
+	const ULONG prdt = Dma && Direction == AtapiDirection::In && Length ? IdexBuildPrdt(Buffer, Length) : 0;
+	if (prdt) {
+		return AtapiPacketDma(Cdb, prdt, Length, Transferred);
 	}
 	outb(REG_FEATURES, 0);   // PIO data phase
 	outb(REG_INT_REASON, 0);
@@ -200,15 +261,24 @@ NTSTATUS AtapiSenseToStatus(const ATAPI_SENSE& Sense)
 	}
 }
 
+static NTSTATUS AtapiExecuteMode(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer,
+	ULONG Length, ULONG* Transferred, ATAPI_SENSE* Sense, bool Dma);
+
 NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred, ATAPI_SENSE* Sense)
+{
+	return AtapiExecuteMode(Cdb, Direction, Buffer, Length, Transferred, Sense, false);
+}
+
+static NTSTATUS AtapiExecuteMode(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer,
+	ULONG Length, ULONG* Transferred, ATAPI_SENSE* Sense, bool Dma)
 {
 	ULONG moved = 0;
 	ATAPI_SENSE sense = {};
 	if (!IdexAcquireChannel()) {
 		return X_STATUS_DEVICE_NOT_READY;
 	}
-	NTSTATUS Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved);
+	NTSTATUS Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved, Dma);
 	if (Status == (NTSTATUS)X_STATUS_VERIFY_REQUIRED) {
 		// CHECK CONDITION: ask the drive why.
 		UCHAR rs[ATAPI_PACKET_SIZE] = { SCSIOP_REQUEST_SENSE, 0, 0, 0, 18 };
@@ -275,7 +345,7 @@ NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, void* Buffer)
 			0, (UCHAR)(n >> 8), (UCHAR)n,
 		};
 		ULONG moved = 0;
-		NTSTATUS Status = AtapiExecute(cdb, AtapiDirection::In, out, n * ATAPI_SECTOR_SIZE, &moved, nullptr);
+		NTSTATUS Status = AtapiExecuteMode(cdb, AtapiDirection::In, out, n * ATAPI_SECTOR_SIZE, &moved, nullptr, true);
 		if (!XK_NT_SUCCESS(Status)) {
 			return Status;
 		}

@@ -19,3 +19,12 @@ bool IdexAcquireChannel();
 void IdexReleaseChannel();
 
 void IdexInitializeChannel();   // once, before the first command
+
+// The most one bus-master transfer moves (256 ATA sectors).
+constexpr ULONG IDEX_MAX_DMA_BYTES = 128u << 10;
+
+// Describes [Buffer, Buffer + Length) for the IDE bus master in the
+// channel's descriptor table (call with the channel held) and returns the
+// table's physical address; 0 if the buffer cannot be used: longer than
+// IDEX_MAX_DMA_BYTES, not word aligned, or a page without a physical address.
+ULONG IdexBuildPrdt(const void* Buffer, ULONG Length);
