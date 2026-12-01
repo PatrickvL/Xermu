@@ -102,6 +102,20 @@ bool frame_on_stack(REGISTRATION* reg) {
                                             r->ExceptionInformation[1]);
     xk_printf("    eax=%08x ebx=%08x ecx=%08x edx=%08x\n", c->Eax, c->Ebx, c->Ecx, c->Edx);
     xk_printf("    esi=%08x edi=%08x ebp=%08x esp=%08x eflags=%08x\n", c->Esi, c->Edi, c->Ebp, c->Esp, c->EFlags);
+    // The top of the stack and the EBP chain's return addresses, within the
+    // thread's stack.
+    const ULONG lo = xk_pcr.NtTib.StackLimit, hi = xk_pcr.NtTib.StackBase;
+    auto on_stack = [&](ULONG a) { return !(a & 3) && a >= lo && a + 4 <= hi; };
+    xk_printf("    stack:");
+    for (ULONG i = 0, a = c->Esp; i < 24 && on_stack(a); ++i, a += 4) xk_printf(" %08x", *reinterpret_cast<ULONG*>(a));
+    xk_printf("\n    frames:");
+    for (ULONG i = 0, f = c->Ebp; i < 12 && on_stack(f) && on_stack(f + 4); ++i) {
+        xk_printf(" %08x", reinterpret_cast<ULONG*>(f)[1]);
+        const ULONG next = reinterpret_cast<ULONG*>(f)[0];
+        if (next <= f) break;
+        f = next;
+    }
+    xk_printf("\n    %u pages free\n", xk_free_page_count());
     xk_panic("KMODE_EXCEPTION_NOT_HANDLED");
 }
 
