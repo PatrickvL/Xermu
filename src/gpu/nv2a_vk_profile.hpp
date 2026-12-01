@@ -151,14 +151,20 @@ struct Nv2aVkProfiler {
         for (uint32_t i = 0; i < iters; ++i)
             for (uint32_t p = 0; p < PHASES; ++p) {
                 uint64_t a = ts[i * (PHASES + 1) + p], b = ts[i * (PHASES + 1) + p + 1];
-                window.gpu_ns[p] += double((b - a) & tick_mask) * ns_per_tick;
+                const double ns = double((b - a) & tick_mask) * ns_per_tick;
+                window.gpu_ns[p] += ns;
+                if (p == PARSE && ns > window.max_parse_ns) window.max_parse_ns = ns;
             }
         window.iterations += iters;
         window.submits += 1;
         uint64_t span[2];
         if (vkGetQueryPoolResults(device, ts_pool, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
-            window.span_ns += double((span[1] - span[0]) & tick_mask) * ns_per_tick;
+        {
+            const double ns = double((span[1] - span[0]) & tick_mask) * ns_per_tick;
+            window.span_ns += ns;
+            if (ns > window.max_span_ns) window.max_span_ns = ns;
+        }
         if (stats_pool) {
             uint64_t st[64 * 3];
             if (iters <= 64 &&
@@ -209,6 +215,7 @@ private:
         double gpu_ns[PHASES] = {};
         double cpu_ns[CPU_PHASES] = {};
         double span_ns = 0;
+        double max_span_ns = 0, max_parse_ns = 0;   // the longest submission / parser dispatch
         double small_gpu_ns[PHASES] = {}, small_span_ns = 0, small_cpu_ns = 0;
         uint64_t small_renders = 0, small_submits = 0;
         uint64_t renders = 0, submits = 0, iterations = 0, vs = 0, prims = 0, fs = 0;
@@ -216,6 +223,8 @@ private:
             for (uint32_t p = 0; p < PHASES; ++p) gpu_ns[p] += o.gpu_ns[p];
             for (uint32_t p = 0; p < CPU_PHASES; ++p) cpu_ns[p] += o.cpu_ns[p];
             span_ns += o.span_ns;
+            if (o.max_span_ns > max_span_ns) max_span_ns = o.max_span_ns;
+            if (o.max_parse_ns > max_parse_ns) max_parse_ns = o.max_parse_ns;
             for (uint32_t p = 0; p < PHASES; ++p) small_gpu_ns[p] += o.small_gpu_ns[p];
             small_span_ns += o.small_span_ns; small_cpu_ns += o.small_cpu_ns;
             small_renders += o.small_renders; small_submits += o.small_submits;
@@ -243,6 +252,9 @@ private:
         // rest of the fence waits: submission latency, or another process's
         // GPU work (then the phase times above include some of it too).
         add(" | submissions %.2f, other %.2f", t.span_ns * 1e-6, (t.cpu_ns[SUBMIT_WAIT] - t.span_ns) * 1e-6);
+        // The longest submission and parser dispatch (drivers reset the GPU
+        // when one submission runs too long: Windows' TDR, ~2 s).
+        add(" | longest submission %.2f, parse %.2f", t.max_span_ns * 1e-6, t.max_parse_ns * 1e-6);
         if (stats_pool)
             add(" | vs %.3fM prims %.3fM fs %.3fM (draw %.2f ns/frag)",
                 t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);

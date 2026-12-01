@@ -737,15 +737,15 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
                                                              p2.properties.limits.maxComputeWorkGroupInvocations));
-        // ANV (Mesa 22.3) emits every one of maxDrawCount slots of
+        // Every iteration's raster passes go into the next submission with
+        // the CPU-known draw count (an extra fence wait per iteration), on
+        // every driver: only then are all submissions bounded in time (see
+        // submit_target_ns; the batched submissions draw the GPU's counts).
+        // (ANV, Mesa 22.3, also emits every one of maxDrawCount slots of
         // vkCmdDrawIndirectCount as a predicated draw: about 1.2 ms per
-        // iteration for MAX_DRAWS slots on an Intel Xe, also with no draws.
-        // There every iteration's raster passes go into the next submission
-        // with the CPU-known count (an extra fence wait per iteration
-        // instead).  Drivers that process the count in the command
-        // processor keep the batched submissions.
-        // XERMU_VK_PIPELINED_RASTER=0/1 overrides it.
-        pipelined_raster = p12.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA;
+        // iteration for MAX_DRAWS slots on an Intel Xe, also with no draws.)
+        // XERMU_VK_PIPELINED_RASTER=0 keeps the batched submissions.
+        pipelined_raster = true;
         if (const char* e = getenv("XERMU_VK_PIPELINED_RASTER")) pipelined_raster = *e == '1';
         if (pipelined_raster)
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
@@ -771,12 +771,40 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     vk_check(vkCreateFence(device, &fci, nullptr, &frame_fence), "fence");
     profiler.init(device, physical, queue_family, ITERATIONS_PER_SUBMIT);
+
+    // Timestamps for the submission time budget (submit_target_ns); without
+    // them the work per submission stays at its starting limits.
+    {
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(physical, &props);
+        uint32_t nq = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &nq, nullptr);
+        VkQueueFamilyProperties qf[16];
+        nq = std::min(nq, 16u);
+        vkGetPhysicalDeviceQueueFamilyProperties(physical, &nq, qf);
+        const uint32_t bits = queue_family < nq ? qf[queue_family].timestampValidBits : 0;
+        if (bits && props.limits.timestampPeriod > 0) {
+            VkQueryPoolCreateInfo qi = {};
+            qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
+            qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
+            qi.queryCount = 3;
+            if (vkCreateQueryPool(device, &qi, nullptr, &submit_ts_pool) != VK_SUCCESS) submit_ts_pool = VK_NULL_HANDLE;
+            submit_ns_per_tick = props.limits.timestampPeriod;
+            submit_ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
+        }
+        if (!submit_ts_pool)
+            xlog::print(xlog::Level::info, "[nv2a_vk] no timestamps: submissions not timed (fixed limits)\n");
+        if (const char* e = getenv("XERMU_VK_SUBMIT_MS")) submit_target_ns = std::max(1.0, atof(e)) * 1e6;
+        raster_ns_per_vertex = submit_target_ns / RASTER_CHUNK_START;
+    }
     return cmd_render && frame_fence;
 }
 
 void Nv2aVkRenderer::destroy() {
     if (!device) return;
     profiler.destroy();
+    if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
+    submit_ts_pool = VK_NULL_HANDLE;
     destroy_ram_buffer();
     if (frame_fence)      vkDestroyFence(device, frame_fence, nullptr);
     if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);
@@ -860,7 +888,7 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 // then load the batch's surface, draw, store the surface.  When the parser
 // found nothing to draw it zeroes the dispatch and draw counts.
 void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse, bool raster_passes,
-                                      uint32_t known_draws) {
+                                      const DrawRange* range, bool surface_load, bool surface_store) {
     const VkDeviceSize ctl_off = GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
@@ -888,7 +916,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         return;
     }
 
-    if (!caps.full() && known_draws == ~0u) {
+    if (!caps.full() && !range) {
         // A fixed MAX_DRAWS slots are drawn: zero the unused ones' instance
         // count (the parser writes whole commands for the slots it uses).
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, draw_cull_pipeline);
@@ -899,18 +927,23 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     }
 
     // Surface passes: a = mode, b = internal render scale (1 = native).
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
-    pc = { SURFACE_CLEAR, render_scale, 0, 0 };
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
-    barrier_all(cmd);
+    // (A later part of a batch's draws continues on the render targets.)
+    if (surface_load) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_clear_pipeline);
+        pc = { SURFACE_CLEAR, render_scale, 0, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
+        barrier_all(cmd);
+    }
     profiler.mark(cmd, iteration, P::CLEAR + 1);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
-    pc = { SURFACE_LOAD, render_scale, 0, 0 };
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
-    barrier_all(cmd);
+    if (surface_load) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_pipeline);
+        pc = { SURFACE_LOAD, render_scale, 0, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        barrier_all(cmd);
+    }
     profiler.mark(cmd, iteration, P::LOAD + 1);
 
     VkRenderPassBeginInfo rp = {};
@@ -929,28 +962,41 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
-    if (known_draws != ~0u) {
-        // The CPU knows the count: exactly those slots, without the
-        // indirect count (drivers may emit every one of maxDrawCount draws,
-        // predicated).  Without the interlock a barrier between the draws,
-        // as below.
-        if ((caps.interlock || known_draws <= 1) && caps.multi_draw_indirect) {
-            if (known_draws)
-                vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET, known_draws,
-                                  sizeof(GpuDrawCommand));
-        } else {
-            VkMemoryBarrier mb = {};
-            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-            for (uint32_t i = 0; i < known_draws; ++i) {
-                vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand),
-                                  1, sizeof(GpuDrawCommand));
-                if (!caps.interlock && i + 1 < known_draws)
-                    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                         VK_DEPENDENCY_BY_REGION_BIT, 1, &mb, 0, nullptr, 0, nullptr);
+    if (range) {
+        // The CPU knows the draws: exactly those, without the indirect
+        // count (drivers may emit every one of maxDrawCount draws,
+        // predicated).  A draw drawn in part is a direct draw of its list
+        // vertices [head, tail_end) (gl_VertexIndex as in the whole draw).
+        // Without the interlock a barrier between the draws, as below.
+        const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(
+            static_cast<const uint8_t*>(state_ptr) + GpuBufferLayout::DRAW_CMD_OFFSET);
+        VkMemoryBarrier mb = {};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+        const uint32_t end = range->first + range->count;
+        const bool tail_part = range->tail_end != ~0u;
+        for (uint32_t i = range->first; i < end;) {
+            if (i != range->first && !caps.interlock)
+                vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                                     VK_DEPENDENCY_BY_REGION_BIT, 1, &mb, 0, nullptr, 0, nullptr);
+            const GpuDrawCommand& d = cmds[i];
+            const uint32_t from = i == range->first ? range->head : 0;
+            const uint32_t to = i + 1 == end && tail_part ? range->tail_end : d.vertex_count;
+            if (from != 0 || to != d.vertex_count) {
+                if (to > from) vkCmdDraw(cmd, to - from, d.instance_count, d.first_vertex + from, d.first_instance);
+                ++i;
+                continue;
             }
+            // Whole draws: as many as one call may take.
+            uint32_t n = 1;
+            if (caps.interlock && caps.multi_draw_indirect)
+                while (i + n < end && !(i + n + 1 == end && tail_part)) ++n;
+            vkCmdDrawIndirect(cmd, state_buffer,
+                              GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
+                              sizeof(GpuDrawCommand));
+            i += n;
         }
     } else if (caps.full()) {
         vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
@@ -985,12 +1031,14 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     barrier_all(cmd);
     profiler.mark(cmd, iteration, P::DRAW + 1);
 
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
-    pc = { SURFACE_STORE, render_scale, 0, 0 };
-    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-    vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
-    barrier_all(cmd);
+    if (surface_store) {
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surface_store_pipeline);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &desc_set, 0, nullptr);
+        pc = { SURFACE_STORE, render_scale, 0, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+        vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
+        barrier_all(cmd);
+    }
     profiler.mark(cmd, iteration, P::STORE + 1);
 }
 
@@ -1023,7 +1071,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->dirty_count = 0;
     c->pgraph_surface = regs.pgraph_surface;
     c->dma_limit   = regs.dma_limit;
-    c->loop_budget = parser_loop_budget;
+    // The parser's loop budget: the time-adapted one, and no more than a
+    // driver's own limit (llvmpipe).
+    auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
+    c->loop_budget = loop_budget();
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
@@ -1094,18 +1145,115 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     }
 
     // One submission: record(cmd) between the profiler's marks, then wait.
+    // With timestamps (see submit_target_ns): 0 at the start, 1 between
+    // its raster part and its parse (raster_done()), 2 at the end; after
+    // the wait, the GPU time of each part (< 0: not measured).
+    double raster_ns = -1, parse_ns = -1, total_ns = -1;
+    bool raster_marked = false;
+    auto raster_done = [&] {
+        if (!submit_ts_pool) return;
+        vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, 1);
+        raster_marked = true;
+    };
     auto submission = [&](uint32_t slots, auto&& record) {
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
+        if (submit_ts_pool) {
+            vkCmdResetQueryPool(cmd_render, submit_ts_pool, 0, 3);
+            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, 0);
+        }
+        raster_marked = false;
+        c->loop_budget = loop_budget();
         profiler.begin_submit(cmd_render, slots);
         barrier_all(cmd_render);   // host writes → GPU
         record();
         profiler.end_commands(cmd_render);
+        const bool split = raster_marked;
+        if (submit_ts_pool)
+            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, 2);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
         submit_and_wait();
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
         profiler.end_submit();
+        raster_ns = parse_ns = total_ns = -1;
+        uint64_t ts[3];
+        // (No WAIT_BIT: after the fence the results are there; after a
+        // failed submit they never come, and the read returns VK_NOT_READY.)
+        const VkQueryResultFlags qf = VK_QUERY_RESULT_64_BIT;
+        if (submit_ts_pool &&
+            vkGetQueryPoolResults(device, submit_ts_pool, 0, 1, 8, &ts[0], 8, qf) == VK_SUCCESS &&
+            vkGetQueryPoolResults(device, submit_ts_pool, 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
+            total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
+            parse_ns = total_ns;   // (without a raster part: all of it)
+            if (split && vkGetQueryPoolResults(device, submit_ts_pool, 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
+                raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
+                parse_ns  = double((ts[2] - ts[1]) & submit_ts_mask) * submit_ns_per_tick;
+            }
+        }
+    };
+    // After a submission whose parse took parse_ns: the next dispatches'
+    // loop budget (halved while a dispatch runs over the target, doubled
+    // again up to the maximum while they stay well under it).
+    auto adapt_parse = [&] {
+        if (parse_ns < 0) return;
+        if (parse_ns > submit_target_ns) parse_budget = std::max(parse_budget / 2, PARSE_BUDGET_MIN);
+        else if (parse_ns < submit_target_ns / 4) parse_budget = std::min(parse_budget * 2, PARSE_BUDGET_MAX);
+    };
+    // The raster passes of the batch just parsed (`draws` draws, CPU-known),
+    // in submissions of about raster_chunk list vertices, adapted to the
+    // measured time per vertex; a draw of more than RASTER_SPLIT times that
+    // is drawn in parts of a multiple of six list vertices (whole
+    // triangles, line and point quads).  `last(slot)` records more into the last submission (the next
+    // parse, when pipelined) and returns its slot count (slot ~0u: only the
+    // count).
+    auto raster_parts = [&](uint32_t draws, auto&& last) {
+        const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(
+            static_cast<const uint8_t*>(state_ptr) + GpuBufferLayout::DRAW_CMD_OFFSET);
+        uint32_t d = 0, v = 0;   // where the next part starts: draw, list vertex
+        do {
+            DrawRange r;
+            r.first = d;
+            r.head = v;
+            uint32_t left = raster_chunk, taken = 0;
+            while (d < draws) {
+                const uint32_t rest = cmds[d].vertex_count - std::min(v, cmds[d].vertex_count);
+                if (rest <= left) { left -= rest; taken += rest; ++d; v = 0; if (!left) break; continue; }
+                // A draw that does not fit starts the next part, and is
+                // drawn in parts only when it would take more than
+                // RASTER_SPLIT times the target: on an Intel Xe each raster
+                // part costs extra GPU time (Halo - Combat Evolved with every
+                // long draw split: 36 -> 46 ns per fragment).
+                if (taken) break;
+                if (rest <= raster_chunk * RASTER_SPLIT) { taken = rest; ++d; v = 0; break; }
+                const uint32_t take = std::max(6u, raster_chunk / 6 * 6);
+                taken = take;
+                v += take;
+                r.tail_end = v;
+                break;
+            }
+            r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
+            const bool load = r.first == 0 && r.head == 0, store = d >= draws;
+            submission(store ? 1 + last(~0u) : 1, [&] {
+                record_iteration(cmd_render, 0, false, true, &r, load, store);
+                raster_done();
+                if (store) last(1u);
+            });
+            if (trace && raster_ns > 2 * submit_target_ns)
+                xlog::print(xlog::Level::trace, "[nv2a_vk]   raster part %.1f ms: draws %u+%u, list vertices %u (from %u, to %d), surface %ux%u\n",
+                            raster_ns * 1e-6, r.first, r.count, taken, r.head, int(r.tail_end),
+                            c->batch_surface[5], c->batch_surface[6]);
+            // The time per list vertex: the highest seen, decaying slowly
+            // (titles mix cheap batches with a few that cover the screen
+            // many times over: Halo - Combat Evolved's first 5000 steps
+            // have parts of ~60 list vertices that take 100 ms on an Intel
+            // Xe).
+            if (raster_ns >= 0 && taken > 0) {
+                raster_ns_per_vertex = std::max(raster_ns / taken, raster_ns_per_vertex * RASTER_COST_DECAY);
+                raster_chunk = uint32_t(std::clamp(submit_target_ns / raster_ns_per_vertex, 6.0, double(RASTER_CHUNK_MAX)));
+            }
+            if (store && last(~0u)) adapt_parse();   // (when it parsed)
+        } while (d < draws && !gpu_fault::device_lost());
     };
     // After a parse: the batch's draw count if its raster passes have
     // anything to do (a clear, surface passes, draws), else ~0u.
@@ -1130,42 +1278,59 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // submission when its last batch has anything to draw.  As many
         // parses per render as the batched path below.
         uint32_t pending = ~0u, parses = 0, submit = 0;
-        while ((c->status == 1 && parses < MAX_ITERATIONS) || pending != ~0u) {
+        while (((c->status == 1 && parses < MAX_ITERATIONS) || pending != ~0u) && !gpu_fault::device_lost()) {
             const bool parse = c->status == 1 && parses < MAX_ITERATIONS;
             const uint32_t draws = pending;
-            submission((draws != ~0u) + parse, [&] {
-                uint32_t slot = 0;
-                if (draws != ~0u) record_iteration(cmd_render, slot++, false, true, draws);
-                if (parse) record_iteration(cmd_render, slot, true, false);
-            });
+            // The next parse goes into the submission of the last part.
+            auto next_parse = [&](uint32_t slot) -> uint32_t {
+                if (parse && slot != ~0u) record_iteration(cmd_render, slot, true, false);
+                return parse ? 1u : 0u;
+            };
+            if (draws != ~0u) {
+                raster_parts(draws, next_parse);
+            } else {
+                submission(1, [&] { next_parse(0); });
+                adapt_parse();
+            }
             parses += parse;
             pending = parse ? raster_work() : ~0u;
             trace_submit(submit++);
         }
     } else {
-        // Iterations per submission: 1, 2, 4, then ITERATIONS_PER_SUBMIT.
-        // Most renders need one (a title polling DMA_GET while the pusher
+        // Iterations per submission: 1, 2, 4, then ITERATIONS_PER_SUBMIT,
+        // while the submissions stay well within the time budget.  Most
+        // renders need one (a title polling DMA_GET while the pusher
         // waits in a flip stall, or with a few methods pending), and an
         // iteration with nothing to do still costs its passes (about 1.5 ms
         // on an Intel Xe).
         //
-        // The first submission parses only.  The CPU then reads what the
-        // batch needs and records the raster passes in a second submission
-        // only if there is anything to do, with the draw count it read.  A
-        // render with nothing to draw (a title polling the GPU, fences) then
-        // costs one parse pass.
-        uint32_t iterations = 1;
-        for (uint32_t submit = 0; submit < MAX_SUBMITS && c->status == 1; ++submit) {
-            const bool split = submit == 0;
-            const uint32_t n = iterations;
+        // A single iteration parses only.  The CPU then reads what the
+        // batch needs and records the raster passes in further submissions
+        // only if there is anything to do, with the draw count it read
+        // (split over submissions, see raster_parts).  A render with
+        // nothing to draw (a title polling the GPU, fences) then costs one
+        // parse pass.  Several iterations in one submission draw the GPU's
+        // counts: those are not split, so a submission over the target
+        // goes back to one iteration.
+        uint32_t iterations = 1, parses = 0;
+        for (uint32_t submit = 0; parses < MAX_ITERATIONS && c->status == 1 && !gpu_fault::device_lost(); ++submit) {
+            const bool split = iterations == 1;
+            const uint32_t n = std::min(iterations, MAX_ITERATIONS - parses);
             submission(n, [&] {
                 for (uint32_t i = 0; i < n; ++i)
                     record_iteration(cmd_render, i, true, !split);
             });
-            iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
-            if (split)
-                if (const uint32_t draws = raster_work(); draws != ~0u)
-                    submission(1, [&] { record_iteration(cmd_render, 0, false, true, draws); });
+            parses += n;
+            double longest = total_ns;
+            if (split) {
+                adapt_parse();
+                if (const uint32_t draws = raster_work(); draws != ~0u) {
+                    raster_parts(draws, [](uint32_t) { return 0u; });
+                    longest = std::max(longest, total_ns);
+                }
+            }
+            if (longest > submit_target_ns) iterations = 1;
+            else if (longest < submit_target_ns / 2) iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
             trace_submit(submit);
         }
     }

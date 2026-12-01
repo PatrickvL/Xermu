@@ -157,8 +157,10 @@ struct PfifoControlBlock {
                                  //    [15:0], constants [31:16]
     uint32_t display_format;     // 61 0 = X8R8G8B8, 1 = R5G6B5, 2 = X1R5G5B5 (CPU → GPU)
     uint32_t loop_budget;        // 62 loop iterations per parser dispatch (CPU -> GPU; 0 = no
-                                 //    limit): drivers that cap a shader invocation's loop
-                                 //    iterations (llvmpipe: 65535 in all) get a smaller one
+                                 //    limit): bounds a dispatch's GPU time (see
+                                 //    submit_target_ns), and drivers that cap a shader
+                                 //    invocation's loop iterations (llvmpipe: 65535 in all)
+                                 //    get a smaller one
     uint32_t reserved[1];        // 63
     // RAM written by the GPU in this render: { offset, size } pairs, for the
     // copy-back when RAM is a mirror.
@@ -449,6 +451,32 @@ struct Nv2aVkRenderer {
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
+    // Submission time budget.  A driver resets the GPU when one submission
+    // runs too long (Windows' TDR: ~2 s by default), and a batch's raster
+    // passes or a long parser dispatch can take far more than a frame
+    // (Gauntlet Dark Legacy in-game: 0.3-0.4 s submissions on an Intel Xe).
+    // Each submission's GPU time is measured (timestamps around its raster
+    // part and its parse), and the work per submission adapted to stay
+    // near submit_target_ns on this GPU: the draws of one batch's raster
+    // passes go into several submissions (raster_chunk list vertices each,
+    // from the highest time per vertex seen, decaying; a draw with more is
+    // drawn in parts, at primitive boundaries, when much longer), the
+    // parser's dispatches get a loop budget (parse_budget, see
+    // PfifoControlBlock::loop_budget), and the batched submissions go back
+    // to one iteration.  Neither changes what is rendered.
+    double submit_target_ns = 50e6;   // (init(); XERMU_VK_SUBMIT_MS overrides it)
+    static constexpr uint32_t RASTER_CHUNK_START = 96;        // list vertices (before any measurement)
+    static constexpr uint32_t RASTER_CHUNK_MAX   = 1u << 16;
+    static constexpr uint32_t PARSE_BUDGET_MAX   = 1u << 17;
+    static constexpr uint32_t PARSE_BUDGET_MIN   = 1u << 12;
+    VkQueryPool submit_ts_pool     = VK_NULL_HANDLE;   // 3 timestamps (none: no timing, fixed limits)
+    double      submit_ns_per_tick = 0;
+    uint64_t    submit_ts_mask     = 0;
+    uint32_t    raster_chunk       = RASTER_CHUNK_START;
+    static constexpr double RASTER_COST_DECAY = 0.9;           // per measured part
+    static constexpr uint32_t RASTER_SPLIT = 4;
+    double      raster_ns_per_vertex = 50e6 / RASTER_CHUNK_START;
+    uint32_t    parse_budget       = PARSE_BUDGET_MAX;
     // Diagnostic fast-forward (xermu_capture --raster-from): false runs the
     // push buffer parser only, without the surface clear, load, draw and
     // store passes.  The pusher state stays exact, but guest surfaces are
@@ -550,11 +578,17 @@ private:
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments);
     // One pusher iteration: the parse pass and/or the raster passes (clear,
-    // load, draw, store).  known_draws: the batch's draw count when the CPU
-    // has read it back (raster passes recorded after a parse-only
-    // submission), else ~0u (the GPU's count, up to MAX_DRAWS slots).
+    // load, draw, store).
+    // A part of a batch's draws (CPU-known): `count` draws from `first`,
+    // the first from its list vertex `head`, the last up to list vertex
+    // `tail_end` (~0u: all of it).
+    struct DrawRange { uint32_t first = 0, count = 0, head = 0, tail_end = ~0u; };
+    // range: the draws to record (nullptr: the GPU's count, up to MAX_DRAWS
+    // slots); surface_load / surface_store: whether the raster passes begin
+    // with the clear and load passes and end with the store (a later part
+    // of a batch's draws continues on the render targets).
     void record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse = true, bool raster_passes = true,
-                          uint32_t known_draws = ~0u);
+                          const DrawRange* range = nullptr, bool surface_load = true, bool surface_store = true);
     void write_back_dirty();
     void destroy_ram_buffer();
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);
