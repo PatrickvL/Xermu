@@ -856,18 +856,17 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
     emit_ccall_arg1_pa(e);              // arg1 = R14D (captured EFLAGS)
     emit_ccall_arg2_imm(e, elem_size);
     emit_ccall_arg3_imm(e, rep_mode);
-    emit_call_abs(e, helper);
+    emit_call_abs_flags_dead(e, helper);   // the flags are set from R14 below
 
     // All helpers return EFLAGS in EAX; save before load_all_gp clobbers EAX
     x64::mov(e, x64::R14d, x64::EAX);
 
-    // Load updated GP (ESI/EDI/ECX/EAX modified by helper)
+    // Load updated GP (ESI/EDI/ECX/EAX modified by helper), then the guest
+    // flags (original or new comparison result), before the fault check
+    // may leave the trace.
     emit_load_all_gp(e);
+    emit_set_flags_from_r14(e);
     emit_helper_fault_check(e);  // REP: the iterations done so far stay done
-
-    // Set host EFLAGS from R14 (original or new comparison result)
-    x64::push(e, x64::R14);
-    x64::popfq(e);
 
     if (skip) emit_patch_rel32(e, skip);
     return true;

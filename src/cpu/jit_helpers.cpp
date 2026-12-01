@@ -486,7 +486,9 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
         bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (dst & (GUEST_PAGE_SIZE - 1)));
         if (has_src) bytes = std::min<uint64_t>(bytes, GUEST_PAGE_SIZE - (src & (GUEST_PAGE_SIZE - 1)));
     }
-    const uint32_t n = uint32_t(bytes / size);
+    // size is 1, 2 or 4: a shift, not a 64-bit division (this runs for
+    // every REP MOVS/STOS run).
+    const uint32_t n = uint32_t(bytes >> (size >> 1));
     if (n == 0) return 0;
     if (paging) {
         if (has_src) {

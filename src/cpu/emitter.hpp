@@ -715,6 +715,48 @@ inline void emit_call_abs(Emitter& e, const void* target) {
     emit_restore_flags(e);
 }
 
+// emit_call_abs for a call site that sets the guest flags itself afterwards
+// (emit_set_flags_from_r14): no RFLAGS save/restore around the call (POPFQ
+// is slow), DF cleared for C.  RSP stays 16-byte aligned as there.
+inline void emit_call_abs_flags_dead(Emitter& e, const void* target) {
+    x64::lea(e, x64::RSP, x64::mem(x64::RSP, -16));
+    x64::cld(e);
+#ifdef _WIN32
+    x64::alu(e, x64::Alu::sub, x64::RSP, 0x20);  // shadow space
+#endif
+    emit_spill_xmm(e);
+    x64::movabs(e, x64::RAX, (uint64_t)(uintptr_t)target);
+    x64::mov(e, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_call_rsp)), x64::RSP);
+    x64::call(e, x64::RAX);
+    emit_clear_jit_call_rsp(e);
+    emit_reload_xmm(e);
+#ifdef _WIN32
+    x64::alu(e, x64::Alu::add, x64::RSP, 0x20);
+#endif
+    x64::lea(e, x64::RSP, x64::mem(x64::RSP, 16));
+}
+
+// Host RFLAGS (the guest's EFLAGS) := R14D for the bits a trace keeps there,
+// DF and the status flags, without POPFQ: STD if DF is set (after CLD from
+// emit_call_abs_flags_dead), then SAHF for SF ZF AF PF CF and ADD AL,7F for
+// OF, as emit_unpark_flags.  Guest RAX is parked in R15 meanwhile; R9 is
+// clobbered.  The guest registers must be loaded.
+inline void emit_set_flags_from_r14(Emitter& e) {
+    e.emit8(0x41); e.emit8(0x0F); e.emit8(0xBA); e.emit8(0xE6); e.emit8(10);   // bt r14d, 10
+    e.emit8(0x73); e.emit8(0x01);                                              // jnc +1
+    e.emit8(0xFD);                                                             // std
+    x64::xchg(e, x64::RAX, x64::R15);                                          // park guest RAX
+    e.emit8(0x44); e.emit8(0x89); e.emit8(0xF0);                               // mov eax, r14d
+    e.emit8(0x45); e.emit8(0x89); e.emit8(0xF1);                               // mov r9d, r14d
+    e.emit8(0x41); e.emit8(0xC1); e.emit8(0xE9); e.emit8(11);                  // shr r9d, 11
+    e.emit8(0x88); e.emit8(0xC4);                                              // mov ah, al
+    e.emit8(0x44); e.emit8(0x88); e.emit8(0xC8);                               // mov al, r9b
+    e.emit8(0x24); e.emit8(0x01);                                              // and al, 1
+    x64::add_al(e, 0x7F);                                                      // OF = AL
+    x64::sahf(e);                                                              // SF ZF AF PF CF = AH
+    x64::xchg(e, x64::RAX, x64::R15);
+}
+
 // ---------------------------------------------------------------------------
 // Guest ESP adjustment.  Real PUSH/POP/CALL/RET leave the flags alone, and
 // the guest flags live in host RFLAGS, so this uses MOV/LEA rather than
