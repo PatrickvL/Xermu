@@ -18,6 +18,8 @@
 //     --steps N            steps to run (default: last capture step, or 2000)
 //     --step-size N        instructions per scheduler step (default 1000000)
 //     --time-limit SEC     stop after SEC seconds of wall time
+//     --guest-seconds SEC  stop after SEC seconds of emulated device time
+//     --progress N         every N steps print the step, device and wall seconds
 //     --ramfb              also write step_N_ramfb.png from guest RAM
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
@@ -45,7 +47,7 @@
 //                          stale surfaces.
 //
 // The last step is always captured.  The last line printed is a summary:
-//   [capture] RESULT end=<halted|relaunch|steps|time-limit|boot-failed|vulkan-failed> ...
+//   [capture] RESULT end=<halted|relaunch|steps|time-limit|guest-seconds|boot-failed|vulkan-failed> ...
 // Uses the GPU: run it under the machine's GPU lock.
 // ---------------------------------------------------------------------------
 
@@ -77,6 +79,8 @@ struct Options {
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
+    double guest_seconds = 0;     // --guest-seconds: device-time budget
+    uint32_t progress = 0;        // --progress N
     bool ramfb = false;
     struct Press { uint32_t step, len; int analog; uint16_t buttons; };
     std::vector<Press> presses;   // scripted controller 1 input (--press)
@@ -123,6 +127,8 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--steps" && (v = next())) o.steps = uint32_t(atoi(v));
         else if (a == "--step-size" && (v = next())) o.step_size = uint32_t(atoi(v));
         else if (a == "--time-limit" && (v = next())) o.time_limit = atof(v);
+        else if (a == "--guest-seconds" && (v = next())) o.guest_seconds = atof(v);
+        else if (a == "--progress" && (v = next())) o.progress = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
@@ -622,15 +628,20 @@ int capture_main(int argc, char** argv) {
             break;
         }
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        const double guest = double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND;
+        if (opt.progress && step % opt.progress == 0)
+            printf("[capture] progress step=%u guest=%.3f seconds=%.2f\n", step, guest, secs);
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
+        if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
     if (!captured_last) capture("_last");
 
     auto* c = renderer.ctl();
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f methods=%u draws=%u "
+    printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s\n",
-           end, step, images, sys.exec->ctx.eip, secs, c->stat_methods, c->stat_draws, c->stat_clears,
+           end, step, images, sys.exec->ctx.eip, secs, double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND,
+           c->stat_methods, c->stat_draws, c->stat_clears,
            c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored");
     fflush(stdout);
 
