@@ -319,15 +319,18 @@ inline void flags_arith(Core& c, int64_t r, uint32_t carry, uint32_t ovf, bool s
 }
 
 // An arithmetic result written to an accumulator: under SR.SM (arithmetic
-// saturation) a value outside 48 bits (bits 55:47 not all equal) clamps to
+// saturation) the logic checks three bits of the 56-bit result, EXT[7],
+// EXT[0] and MSP[23] (bits 55, 48, 47; DSP56300 manual 3.2.3, Table 3-1):
+// unless all three are equal the result clamps by bit 55 to
 // $00:7FFFFF:FFFFFF / $FF:800000:000000 ($00:7FFFFF:000000 for the rounding
-// instructions) and sets V (and L); N/Z/E/U come from the clamped value.
-// MCPX silicon, dsp56300 difftest bank b9; the unsigned multiplies do not clamp.
+// instructions) and sets V (and L); N/Z/E/U come from the clamped value
+// (MCPX silicon, dsp56300 difftest bank b9).  The unsigned multiplies do not clamp.
 inline void sat_arith(Core& c, int64_t& D, uint32_t carry, uint32_t ovf, bool set_c = true, bool rnd = false) {
     if (c.sr & kSrSM) {
-        const int64_t top = D >> 47;
-        if (top != 0 && top != -1) {
-            D = D < 0 ? -((int64_t)1 << 47) : rnd ? (int64_t)0x7FFFFF000000 : (int64_t)0x7FFFFFFFFFFF;
+        const uint64_t u = (uint64_t)D;
+        const uint32_t b55 = (uint32_t)(u >> 55) & 1, b48 = (uint32_t)(u >> 48) & 1, b47 = (uint32_t)(u >> 47) & 1;
+        if ((b55 ^ b48) | (b48 ^ b47)) {
+            D = b55 ? -((int64_t)1 << 47) : rnd ? (int64_t)0x7FFFFF000000 : (int64_t)0x7FFFFFFFFFFF;
             ovf = 1;
         }
     }
@@ -1630,10 +1633,14 @@ inline void op_brkcc(Core& c, uint32_t op) {
 
 // ---- Moves ---------------------------------------------------------------
 
+// The displacement modes (Rn+xxx) / (Rn+xxxx) use the modifier Mn like
+// (Rn+Nn) (DSP56300 manual Table 4-1, "Uses Mn Modifier: Yes"); Rn is not
+// updated.
 // MOVE X:/Y:(Rn+xxxx) <-> R: 0000101?01110RRR 1WDDDDDD.
 inline void op_move_long_disp(Core& c, uint32_t op) {
     const uint32_t space = (op >> 16) & 1;
-    const uint32_t addr = (c.r[(op >> 8) & 7] + fetch_ext(c)) & kMask24;
+    const uint32_t i = (op >> 8) & 7;
+    const uint32_t addr = agu_add(c, i, c.r[i], (int32_t)(fetch_ext(c) << 8) >> 8);
     const uint32_t reg = op & 0x3F;
     if (op & 0x40) reg_write(c, reg, mem_read(c, space, addr));
     else mem_write(c, space, addr, reg_read(c, reg));
@@ -1644,7 +1651,8 @@ inline void op_move_short_disp(Core& c, uint32_t op) {
     const uint32_t raw = (((op >> 11) & 0x3F) << 1) | ((op >> 6) & 1);
     const int32_t off = (int32_t)(raw << 25) >> 25;
     const uint32_t space = (op >> 5) & 1;
-    const uint32_t addr = (c.r[(op >> 8) & 7] + (uint32_t)off) & kMask24;
+    const uint32_t i = (op >> 8) & 7;
+    const uint32_t addr = agu_add(c, i, c.r[i], off);
     const uint32_t reg = op & 0xF;
     if (op & 0x10) reg_write(c, reg, mem_read(c, space, addr));
     else mem_write(c, space, addr, reg_read(c, reg));

@@ -1356,7 +1356,7 @@ struct Gen {
             space = (op >> 16) & 1;
             reg = op & 0x3F;
             w = op & 0x40;
-            off = int32_t(pword(pc + 1));
+            off = int32_t(pword(pc + 1) << 8) >> 8;
             words++;
             cycles++;
         } else {
@@ -1369,9 +1369,8 @@ struct Gen {
         if (!reg_ok(reg)) return false;
         EaR r;
         r.ta = kT[0];
-        x64::mov(a, kT[0], rreg(i));                          // (Rn + off) & $FFFFFF, no modifier
-        x64::lea(a, kT[0], x64::mem(w64(kT[0]), off));
-        x64::and_(a, kT[0], int32_t(kM24));
+        x64::mov(a, kT[0], rreg(i));                          // Rn + off under Mn (Table 4-1)
+        agu(kT[0], kT[0], i, 4, off);
         if (w) {
             mem_read(space, r, kT[2]);
             reg_write(reg, kT[2]);

@@ -242,6 +242,36 @@ static void test_silicon_agu() {
     CHECK(c->r[5] == 0x001232 && c->r[6] == 0x001235, "multi-wrap: %06X %06X", c->r[5], c->r[6]);
 }
 
+// Rules from the DSP56300 manual where the silicon goldens have no case
+// (found by lockstep fuzzing against another DSP56300 emulator).
+static void test_manual_rules() {
+    // SM checks three result bits, 55 / 48 / 47 (manual 3.2.3, Table 3-1):
+    // $81:800000:000000 (all three set) is kept; $01:000000:000000 clamps.
+    Prog p;
+    movec_long(p, 0x19 /* sr */, 0xD00300);       // SM on
+    p.movei(X0, 0).alu(kClrA).movei(A2, 0x81).movei(A1, 0x800000).alu(kAddX0A)
+     .op(0x20001B)                                 // clr b
+     .movei(B2, 0x01).op(0x200048);                // add x0,b
+    movec_long(p, 0x19, 0xC00300);                // SM off
+    auto c = load(p);
+    run(*c, p);
+    CHECK((c->acc[0] & kMask56) == 0x81800000000000ull, "sm 3-bit keep: a=%014llX", (unsigned long long)(c->acc[0] & kMask56));
+    CHECK(c->acc[1] == 0x7FFFFFFFFFFF, "sm 3-bit clamp: b=%014llX", (unsigned long long)(c->acc[1] & kMask56));
+
+    // (Rn+xxx) and (Rn+xxxx) use Mn (manual Table 4-1): M2 = 7, buffer $300-$307.
+    Prog q;
+    q.movec_imm(0x02 /* m2 */, 7).movei(R0 + 2, 0x000306)
+     .op(0x020AD4)                                 // move x:(r2+3),x0
+     .movei(R0 + 2, 0x000301)
+     .op(0x0A72C5, 0xFFFFFE);                      // move x:(r2-2),x1
+    c = load(q);
+    c->xmem[0x301] = 0x111111; c->xmem[0x309] = 0x999999;
+    c->xmem[0x307] = 0x777777; c->xmem[0x2FF] = 0x222222;
+    run(*c, q);
+    CHECK(c->xy[0] == 0x111111, "short disp modulo: x0=%06X", c->xy[0]);
+    CHECK(c->xy[1] == 0x777777 && c->r[2] == 0x301, "long disp modulo: x1=%06X r2=%06X", c->xy[1], c->r[2]);
+}
+
 static void test_silicon_loops() {
     // REP #0: the next instruction is not executed at all; LC and CCR kept.
     Prog p;
@@ -1090,6 +1120,7 @@ int main() {
     test_alu();
     test_cmpu();
     test_silicon_agu();
+    test_manual_rules();
     test_silicon_loops();
     test_silicon_alu();
     test_bitfield();
