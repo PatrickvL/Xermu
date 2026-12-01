@@ -294,6 +294,21 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             memset(key, 0, sizeof key);
         }
     }
+    // The XBE signing public key, from the user's own BIOS when one is
+    // given (the 2BL would hand over a kernel that has it built in).
+    {
+        bios_pubkey::Blob key;
+        std::string how;
+        if (load_user_public_key(cfg, key, how)) {
+            memcpy(info.public_key, key.data(), sizeof info.public_key);
+            info.flags |= XK_BOOT_HAVE_PUBKEY;
+            snprintf(msg, sizeof msg, "[xkernel] XBE public key: %s", how.c_str());
+            say(msg);
+        } else if (how != "no BIOS image given") {
+            snprintf(msg, sizeof msg, "[xkernel] XBE public key: %s", how.c_str());
+            say(msg);
+        }
+    }
     // XERMU_XKERNEL_TRACE=1 asks the kernel to log the title's kernel calls
     // (the first ones of each export), =all every call.
     if (const char* t = getenv("XERMU_XKERNEL_TRACE"); t && *t && strcmp(t, "0") != 0)

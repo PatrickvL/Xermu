@@ -17,7 +17,8 @@ extern "C" UCHAR XboxAlternateSignatureKeys[16][16] = {};
 XK_EXPORT_DATA(XboxAlternateSignatureKeys);
 // The XBE signing key blob: the 20-byte header every known key has ("RSA1",
 // blob size 0x108, 2048 bits, max data length 255, exponent 65537), then the
-// 256-byte modulus.  oxkrnl carries no key, so the modulus stays zero.
+// 256-byte modulus.  oxkrnl carries no key: the modulus stays zero unless
+// the loader passes the key (XK_BOOT_HAVE_PUBKEY, from the user's BIOS).
 extern "C" UCHAR XePublicKeyData[284] = {
     'R', 'S', 'A', '1', 0x08, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
     0xFF, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,

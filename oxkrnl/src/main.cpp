@@ -18,6 +18,7 @@ XK_EXPORT_DATA(XboxEEPROMKey);
 // The 2BL also patches the certificate key into the kernel image; titles
 // never import it, so it has no ordinal.
 UCHAR XboxCERTKey[16] = {};
+extern "C" UCHAR XePublicKeyData[284];   // misc.cpp
 
 // ---- Start-up ---------------------------------------------------------------------
 
@@ -69,6 +70,10 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     if (bi && (bi->flags & XK_BOOT_HAVE_KEYS)) {
         memcpy(XboxEEPROMKey, bi->eeprom_key, 16);
         memcpy(XboxCERTKey, bi->cert_key, 16);
+    }
+    if (bi && (bi->flags & XK_BOOT_HAVE_PUBKEY) && bi->size >= __builtin_offsetof(XkBootInfo, public_key) + sizeof bi->public_key) {
+        memcpy(XePublicKeyData, bi->public_key, sizeof bi->public_key);
+        xk_printf("[boot] XePublicKeyData from the loader\n");
     }
 
     xk_ki_init((ULONG)xk_boot_stack, (ULONG)xk_boot_stack + 0x8000 - XK_NPX_AREA);

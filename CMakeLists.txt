@@ -1209,18 +1209,28 @@ if(_xk_enable)
     # a default.xbe built with the expanded tests of its pull request 126,
     # 378 tests, kept outside the repository) under the open kernel: it must
     # reach its end with at least as many passing tests as the kernel passed
-    # when the minimum was last raised (329 of 378: the rest need the retail
-    # public key, other device models, or are unexplained, RtlWalkFrameChain).
+    # when the minimum was last raised (332 of 378; RtlWalkFrameChain is
+    # unexplained, and two tests need the retail public key from the user's
+    # BIOS, see below).
     # A build of the older 87-test suite needs XERMU_TEST_KERNEL_SUITE_MIN=84.
     set(XERMU_TEST_KERNEL_SUITE_XBE "" CACHE FILEPATH "Xbox kernel test suite default.xbe for xkernel_test_suite (empty: off)")
     if(NOT DEFINED XERMU_TEST_KERNEL_SUITE_MIN)   # not cached, so that a raised minimum takes effect
         set(XERMU_TEST_KERNEL_SUITE_MIN 332)
     endif()
+    # The user's own retail BIOS (optional): the boot takes the XBE public
+    # key from it, and the two suite tests that need it must then pass too
+    # (without it they are reported as skipped, needing user data).
+    set(XERMU_TEST_KERNEL_SUITE_BIOS "" CACHE FILEPATH "The user's retail BIOS image for the suite's public-key tests (empty: they are skipped)")
     if(XERMU_TEST_KERNEL_SUITE_XBE)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        set(_suite_key_args "")
+        if(XERMU_TEST_KERNEL_SUITE_BIOS)
+            set(_suite_key_args --key-bios ${XERMU_TEST_KERNEL_SUITE_BIOS})
+        endif()
         add_test(NAME xkernel_test_suite
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_suite_test.py
                          $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} ${XERMU_TEST_KERNEL_SUITE_MIN}
+                         ${_suite_key_args}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()

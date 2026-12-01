@@ -22,6 +22,7 @@
 #define XK_BOOT_SELFTEST  0x2u        // run the kernel self-test instead of the XBE
 #define XK_BOOT_TRACE     0x4u        // log the title's kernel calls (the first ones of each export)
 #define XK_BOOT_TRACE_ALL 0x8u        // with XK_BOOT_TRACE: log every call
+#define XK_BOOT_HAVE_PUBKEY 0x10u     // public_key is valid (from the user's own BIOS)
 
 typedef struct XkBootInfo {
     uint32_t magic;          // XK_BOOT_MAGIC
@@ -35,10 +36,15 @@ typedef struct XkBootInfo {
     uint8_t  eeprom_key[16]; // what the 2BL passes on a real boot
     uint8_t  cert_key[16];
     char     xbe_path[256];  // NT path of the XBE, e.g. \Device\CdRom0\default.xbe
+    // The XBE signing public key for XePublicKeyData (284-byte RSAPUBKEY
+    // blob), when the loader has one; a loader that passes a smaller
+    // `size` has none.
+    uint8_t  public_key[284];
+    uint8_t  reserved2[4];
 } XkBootInfo;
 
 #ifdef __cplusplus
-static_assert(sizeof(XkBootInfo) == 0x140, "XkBootInfo layout");
+static_assert(sizeof(XkBootInfo) == 0x260, "XkBootInfo layout");
 #else
-_Static_assert(sizeof(XkBootInfo) == 0x140, "XkBootInfo layout");
+_Static_assert(sizeof(XkBootInfo) == 0x260, "XkBootInfo layout");
 #endif

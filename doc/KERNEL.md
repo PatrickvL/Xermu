@@ -586,12 +586,18 @@ the Xbox kernel test suite's default.xbe built with the expanded tests of
 its pull request 126) boots the suite that way with a config.txt that
 turns off its video output, its per-check lines and its timings; the
 whole suite (378 tests) then runs in about 104M instructions, and at
-least `XERMU_TEST_KERNEL_SUITE_MIN` (332) of its tests must pass.  The
-ones that do not: XcVerifyPKCS1Signature and XePublicKeyData need the
-retail public key, which oxkrnl does not carry (its XePublicKeyData has
-the key header and a zero modulus); and RtlWalkFrameChain, which walks
-11 frames where a console was seen walking 8 (with an older build of the
-suite, so the expected count may not hold for this build).
+least `XERMU_TEST_KERNEL_SUITE_MIN` (332) of its tests must pass.
+RtlWalkFrameChain does not: it walks 11 frames where a console was seen
+walking 8 (with an older build of the suite, so the expected count may
+not hold for this build).  XcVerifyPKCS1Signature and XePublicKeyData
+need the retail XBE public key, which Xermu does not ship: oxkrnl's
+XePublicKeyData has the key header and a zero modulus unless the loader
+hands it the key (`XK_BOOT_HAVE_PUBKEY`).  `boot_xkernel` takes it from
+the user's own BIOS image (`BootConfig::key_bios_path`, else
+`XERMU_KEY_BIOS`, else the BIOS path; `src/xbox/bios_pubkey.hpp` finds
+the blob by its structure, in plain view or under the user's RC4 keys).
+Without one the suite run reports those two as skipped (needs user
+data); with `XERMU_TEST_KERNEL_SUITE_BIOS` set they must pass as well.
 With `--expect-frames` the test also checks that the GPU pusher's view of
 instance memory (guest RAM as its shader reads it) matches the PRAMIN
 window's over the whole MB: the headless runs use the CPU pusher, which
