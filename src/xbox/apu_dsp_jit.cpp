@@ -172,7 +172,6 @@ void h_push(Core* c, uint32_t ret) { push(*c, ret, c->sr); }                 // 
 void h_do(Core* c, uint32_t count, uint32_t last, uint32_t npc) {           // DO/DOR (SR stored)
     c->npc = npc;
     start_loop(*c, count, last, false);
-    c->cycles -= 4;                                                          // counted by the block
 }
 uint32_t h_pop(Core* c) { uint32_t hi, lo; pop(*c, hi, lo); return hi; }     // RTS
 
@@ -291,6 +290,7 @@ struct Gen {
     // per instruction
     uint32_t pc = 0, op = 0;
     uint32_t words = 1, cycles = 1;
+    int32_t taken_delta = 0;           // a taken branch's cycles minus `cycles` (the not-taken cost)
     uint32_t fw = 0, fr = 0;           // CCR flags written / read
     uint32_t live = kCCR;              // flags live after the instruction
     bool exit_capable = false;
@@ -322,7 +322,8 @@ struct Gen {
     void begin(uint32_t at) {
         pc = at;
         op = pword(at);
-        words = 1; cycles = 1;
+        words = 1; cycles = timing(op);                       // Table A-1, as the interpreter
+        taken_delta = 0;
         fw = fr = 0;
         exit_capable = false;
         side_exit = -1;
@@ -1104,20 +1105,17 @@ struct Gen {
         case 5:                                               // (Rn+Nn)
             x64::mov(a, ta, rreg(i));
             agu(ta, ta, i, 1);
-            cycles++;
             break;
         case 6:                                               // absolute / immediate
             r.kind = i == 4 ? kEaImm : kEaAbs;
             r.value = pword(pc + 1);
             words++;
-            cycles++;
             break;
         default:                                              // -(Rn)
             x64::mov(a, ta, rreg(i));
             agu(ta, ta, i, 2);
             r.upd = true;
             r.tn = ta;
-            cycles++;
             break;
         }
     }
@@ -1358,7 +1356,6 @@ struct Gen {
             w = op & 0x40;
             off = int32_t(pword(pc + 1) << 8) >> 8;
             words++;
-            cycles++;
         } else {
             const uint32_t raw = (((op >> 11) & 0x3F) << 1) | ((op >> 6) & 1);
             off = int32_t(raw << 25) >> 25;
@@ -1386,7 +1383,7 @@ struct Gen {
     bool alu_imm() {
         const bool lng = (op & 0xFFFFF0) == 0x0140C0;
         const uint32_t imm = lng ? pword(pc + 1) : (op >> 8) & 0x3F;
-        if (lng) { words++; cycles++; }
+        if (lng) words++;
         const uint32_t d = (op >> 3) & 1;
         switch (op & 7) {
         case 0: case 4: case 5: {
@@ -1428,7 +1425,6 @@ struct Gen {
         }
         if ((op >> 14) == 0x11) reg_write(op & 0x1F, kT[0]);  // any register code ddddd
         else x64::mov(a, core(((op & 8) ? DSP_OFF(n) : DSP_OFF(r)) + int32_t(4 * dst)), kT[0]);
-        cycles++;
         return true;
     }
 
@@ -1556,7 +1552,7 @@ struct Gen {
     // (`stacked`): a stack error pending is step_tail's turn (no chaining).
     // RTS exits as kExitEnd: a return to LA + 1 ends the DO loop's pass.
     void branch_exit(uint32_t target, Gpr treg, bool stacked, uint32_t code = kExitBranch) {
-        const uint32_t cyc = blk_cycles + cycles + 2;
+        const uint32_t cyc = blk_cycles + uint32_t(int32_t(cycles) + taken_delta);
         if (stacked) {
             const int fault = a.label();
             x64::mov(a, x64::EAX, core(DSP_OFF(exc_pending)));
@@ -1576,7 +1572,11 @@ struct Gen {
         terminal = true;
         fr |= kCCR;
         const int not_taken = a.label();
-        if (conditional) cond_skip(cc, not_taken);
+        if (conditional) {                                    // not taken: +1 (manual A.2.6.3)
+            cycles++;
+            taken_delta = -1;
+            cond_skip(cc, not_taken);
+        }
         if (sub) {
             x64::mov(a, core(DSP_OFF(sr)), kSr);
             x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
@@ -1619,7 +1619,6 @@ struct Gen {
         } else {
             const uint32_t disp = pword(pc + 1);
             words++;
-            cycles++;
             transfer(!(k & 8), op & 0xF, !(k & 4), pc + disp);
         }
         return true;
@@ -1663,7 +1662,6 @@ struct Gen {
         }
         if (is_reg && !reg_ok(reg)) return false;
         words++;                                              // the target / displacement
-        cycles++;
         if (is_reg) reg_read(reg, kT[2]);
         else mem_read(space, r, kT[2]);
         return true;
@@ -1679,6 +1677,8 @@ struct Gen {
         // Condition: bit (op & 31) of kT[2] == (op & 0x20 ? 1 : 0).
         terminal = true;
         fr |= kCCR;
+        cycles++;                                             // not taken: +1 (manual A.2.6.3)
+        taken_delta = -1;
         const int not_taken = a.label();
         enc::bt(a, kT[2], uint8_t(op & 0x1F));
         a.jcc((op & 0x20) ? Cond::ae : Cond::b, not_taken);
@@ -1704,7 +1704,7 @@ struct Gen {
         const uint32_t count = ((op & 0xF) << 8) | ((op >> 8) & 0xFF);
         if (!count) return false;                             // REP 0 (skips): interpreted
         const uint32_t n = count;
-        const uint32_t rep_pc = pc, body = pword(pc + 1);
+        const uint32_t rep_pc = pc, body = pword(pc + 1), rep_op = op;
         if ((body >> 16) == 0x06 || decode(body) == op_loop) return false;   // (no REP of a loop)
         const x64::Mem counter = x64::mem(x64::RSP, 40);
         x64::mov(a, x64::EAX, core(DSP_OFF(lc)));              // the interpreter's rep_saved_lc
@@ -1716,7 +1716,7 @@ struct Gen {
         pc = rep_pc + 1;
         op = body;
         words = 1;
-        cycles = 1;
+        cycles = timing(body);
         live = kCCR;
         stash_need = 0;
         const bool ok = gen();
@@ -1729,7 +1729,7 @@ struct Gen {
         x64::alu_dword(a, Alu::sub, counter, 1);
         a.jcc(Cond::ne, top);
         words = 2;
-        cycles = 2 + n * body_cycles;                         // REP: 1 + 1; then n x the instruction
+        cycles = timing(rep_op) + n * body_cycles;            // REP (Table A-1); then n x the instruction
         tail_cycles = n * body_cycles;
         ins_count = 1 + n;
         rep_inner = true;
@@ -1750,7 +1750,6 @@ struct Gen {
         fr |= kCCR;
         const uint32_t ext = pword(pc + 1);
         words++;
-        cycles += 1 + 4;
         if (by_imm && !(((op & 0xF) << 8) | ((op >> 8) & 0xFF))) return false;   // DO #0: interpreted
         if (by_imm) x64::mov(a, kT[0], ((op & 0xF) << 8) | ((op >> 8) & 0xFF));
         else reg_read(reg, kT[0]);

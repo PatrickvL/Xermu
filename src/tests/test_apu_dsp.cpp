@@ -272,6 +272,65 @@ static void test_manual_rules() {
     CHECK(c->xy[1] == 0x777777 && c->r[2] == 0x301, "long disp modulo: x1=%06X r2=%06X", c->xy[1], c->r[2]);
 }
 
+// Cycle counts: the DSP56300 manual's Table A-1 (T, +pru for (Rn+Nn) and
+// -(Rn), +lab for a long absolute address, +lim for a long immediate) and
+// the A.2.6 sequence delays modelled: a conditional change of flow not
+// taken +1, an annulled REP +1 / DO +3, a one-instruction DO loop +1.
+// Each program runs to its end (taken branches target the end), with the
+// interpreter and with compiled blocks.
+static void test_timing() {
+    struct Case { const char* name; std::vector<uint32_t> w; uint64_t cycles; uint32_t x0; };
+    const Case cases[] = {
+        {"nop", {0x000000}, 1, 0},
+        {"move x:(r0)+,x0", {0x44D800}, 1, 0},
+        {"move x:(r0+n0),x0 (+pru)", {0x44E800}, 2, 0},
+        {"move x:-(r0),x0 (+pru)", {0x44F800}, 2, 0},
+        {"move x:$000100,x0 (+lab)", {0x44F000, 0x000100}, 2, 0},
+        {"move #$123456,x0 (+lim)", {0x44F400, 0x123456}, 2, 0},
+        {"move x:$10,x0", {0x449000}, 1, 0},
+        {"add #$12,a", {0x015280}, 1, 0},
+        {"add #$123456,a", {0x0140C0, 0x123456}, 2, 0},
+        {"andi #$fe,ccr", {0x00FEB9}, 3, 0},
+        {"move x:(r2+3),x0", {0x020AD4}, 2, 0},
+        {"move x:(r2-2),x1", {0x0A72C5, 0xFFFFFE}, 3, 0},
+        {"jmp $1", {0x0C0001}, 3, 0},
+        {"jmp (r0) [r0=1]", {0x60F400, 0x000003, 0x0AE080}, 2 + 3, 0},
+        {"jmp $2 (long, +lab)", {0x0AF080, 0x000002}, 4, 0},
+        {"jcc $1 taken", {0x0E0001}, 4, 0},
+        {"jcs $1 not taken", {0x0E8001}, 5, 0},
+        {"bra +1", {0x050C01}, 4, 0},
+        {"bcc +2 (long) taken", {0x0D1040, 0x000002}, 5, 0},
+        {"bcs +2 (long) not taken", {0x0D1048, 0x000002}, 6, 0},
+        {"jclr #0,x0,$2 taken", {0x0AC400, 0x000002}, 4, 0},
+        {"jset #0,x0,$2 not taken", {0x0AC420, 0x000002}, 5, 0},
+        {"brclr #0,x0,+2 taken", {0x0CC480, 0x000002}, 5, 0},
+        {"brset #0,x0,+2 not taken", {0x0CC4A0, 0x000002}, 6, 0},
+        {"lua (r0)+,r1", {0x045811}, 3, 0},
+        {"bset #0,x:(r0)", {0x0A6020}, 2, 0},
+        {"bset #0,x:(r0+n0) (+pru)", {0x0A6820}, 3, 0},
+        {"norm r0,a", {0x01D815}, 5, 0},
+        {"movem p:(r0),x0", {0x07E084}, 6, 0},
+        {"rep #3; nop", {0x0603A0, 0x000000}, 5 + 3, 0},
+        {"rep #0; nop (annulled)", {0x0600A0, 0x000000}, 5 + 1, 0},
+        {"do #2 over two nops", {0x060280, 0x000003, 0x000000, 0x000000}, 5 + 2 * 2, 0},
+        {"do #2 over one nop (+1)", {0x060280, 0x000002, 0x000000}, 5 + 1 + 2, 0},
+        {"do x0 with x0=0 (annulled, +3)", {0x06C400, 0x000002, 0x000000}, 5 + 3, 0},
+    };
+    for (const Case& k : cases) {
+        for (int jit = 0; jit < 2; ++jit) {
+            if (jit && !jit_enabled()) continue;
+            Prog p;
+            for (uint32_t w : k.w) p.op(w);
+            auto c = load(p);
+            c->xy[0] = k.x0;
+            JitShared* j = jit ? jit_attach(*c) : nullptr;
+            for (int i = 0; i < 1000 && c->pc < p.here() && !c->halted; ++i) jit_step(*c, j);
+            CHECK(c->pc == p.here() && c->cycles == k.cycles, "timing %s (%s): %llu cycles, want %llu (pc %X)", k.name,
+                  jit ? "jit" : "interp", (unsigned long long)c->cycles, (unsigned long long)k.cycles, c->pc);
+        }
+    }
+}
+
 static void test_silicon_loops() {
     // REP #0: the next instruction is not executed at all; LC and CCR kept.
     Prog p;
@@ -1121,6 +1180,7 @@ int main() {
     test_cmpu();
     test_silicon_agu();
     test_manual_rules();
+    test_timing();
     test_silicon_loops();
     test_silicon_alu();
     test_bitfield();

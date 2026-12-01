@@ -66,6 +66,19 @@ core has its own code cache, invalidated per P-memory word written.
 Compiled blocks stop at peripheral accesses (DMA control, interrupt
 register), which the interpreter runs.
 
+DSP cycle counts follow the DSP56300 manual's Table A-1 (T, plus one
+cycle each for pre-update ea modes, a long absolute address and a long
+immediate where the table says so) and the sequence delays of A.2.6 that
+are stated exactly: +1 for a conditional change of flow not taken, +1 /
++3 for an annulled REP / DO, +1 for a one-instruction DO loop.  REP
+counts its instruction's cycles once per iteration.  Not modelled: the
+data ALU and address-generation interlocks (A.2.3, A.2.4), stack
+extension delays (A.2.5), JMP/RTI to LA (A.2.6.1-2) and interrupt abort.
+A DMA block also adds one cycle per word moved (our own model, not from
+the manual).  Measured per GP frame (HLE, frame 6000): Ultra
+Bust-A-Move 19 070 -> 22 253 cycles, Halo 12 376 -> 13 294, Galleon
+3 798 -> 4 280; output unchanged (the budget is 106 700).
+
 Measured 2026-11-30 on three DirectSound titles (Zapper, Halo and Ultra Bust-A-Move; AC power, host lightly
 loaded, per frame of 32 samples; real time allows 667 µs per frame for
 everything): VP 13-21 µs, GP 73-105 µs (12 000-28 000 of the 106 700 cycles

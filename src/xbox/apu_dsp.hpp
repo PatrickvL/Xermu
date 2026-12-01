@@ -126,6 +126,7 @@ struct Core {
     uint32_t ymem[kMaxY] = {};
     uint32_t pmem[kMaxP] = {};
     Handler  decoded[kMaxP] = {};   // per P word; null = decode at next fetch
+    uint8_t  dcycles[kMaxP] = {};   // timing() of the word, valid with decoded[]
 
     uint32_t pc = 0;
     uint32_t npc = 0;               // next PC, set up by the executing handler
@@ -266,7 +267,6 @@ inline void mem_write(Core& c, uint32_t space, uint32_t a, uint32_t v) {
 // Next word of the instruction stream (extension words).
 inline uint32_t fetch_ext(Core& c) {
     const uint32_t a = c.npc++;
-    c.cycles++;
     return a < c.psize ? c.pmem[a] : 0;
 }
 
@@ -548,12 +548,12 @@ inline uint32_t calc_ea(Core& c, uint32_t mode, bool& imm) {
     case 2: c.r[i] = agu_add(c, i, a, -1); break;              // (Rn)-
     case 3: c.r[i] = agu_add(c, i, a, 1); break;               // (Rn)+
     case 4: break;                                             // (Rn)
-    case 5: a = agu_add(c, i, a, sx24(c.n[i])); c.cycles++; break;  // (Rn+Nn)
+    case 5: a = agu_add(c, i, a, sx24(c.n[i])); break;              // (Rn+Nn)
     case 6:                                                    // absolute / immediate
         a = fetch_ext(c);
         imm = (i == 4);
         break;
-    case 7: c.r[i] = a = agu_add(c, i, a, -1); c.cycles++; break;   // -(Rn)
+    case 7: c.r[i] = a = agu_add(c, i, a, -1); break;               // -(Rn)
     }
     return a;
 }
@@ -600,7 +600,6 @@ inline bool cond(const Core& c, uint32_t cc) {
 inline void jump(Core& c, uint32_t target) {
     c.npc = target & kMask24;
     c.branched = true;
-    c.cycles += 2;
 }
 
 inline void call(Core& c, uint32_t target) {
@@ -1218,14 +1217,12 @@ inline uint32_t insert_source(Core& c, uint32_t q) {
 inline void op_extract(Core& c, uint32_t op) {   // 0000110000011010x00sSSSD / ...11000x00s000D + #CO
     const bool imm = !(op & 0x200);
     const uint32_t ctl = imm ? fetch_ext(c) : shift_count(c, (op >> 1) & 7);
-    if (imm) c.cycles++;
     bf_extract(c, ctl, (op >> 4) & 1, op & 1, (op & 0x80) != 0);
 }
 
 inline void op_insert(Core& c, uint32_t op) {    // 00001100000110x10qqqSSSD (+ #CO)
     const bool imm = !(op & 0x200);
     const uint32_t ctl = imm ? fetch_ext(c) : shift_count(c, (op >> 1) & 7);
-    if (imm) c.cycles++;
     bf_insert(c, ctl, insert_source(c, (op >> 4) & 7), op & 1);
 }
 
@@ -1451,7 +1448,6 @@ inline void op_bit(Core& c, uint32_t op) {
     else return;                                              // BTST
     if (l.is_reg) reg_write(c, l.reg, nv);
     else mem_write(c, l.space, l.addr, nv);
-    c.cycles++;
 }
 
 // JCLR / JSET / JSCLR / JSSET.
@@ -1475,6 +1471,8 @@ inline void op_jbit(Core& c, uint32_t op) {
     const bool set = (bit_read(c, l) >> (op & 0x1F)) & 1;
     if (set == ((op & 0x20) != 0)) {
         if (sub) call(c, target); else jump(c, target);
+    } else {
+        c.cycles++;                                   // not taken (manual A.2.6.3)
     }
 }
 
@@ -1487,6 +1485,8 @@ inline void op_brbit(Core& c, uint32_t op) {
     const bool set = (bit_read(c, l) >> (op & 0x1F)) & 1;
     if (set == ((op & 0x20) != 0)) {
         if (sub) call(c, c.pc + disp); else jump(c, c.pc + disp);
+    } else {
+        c.cycles++;                                   // not taken (manual A.2.6.3)
     }
 }
 
@@ -1510,7 +1510,7 @@ inline void op_jmp(Core& c, uint32_t op) {
         cc = (op >> 12) & 0xF;
         target = op & 0xFFF;
     }
-    if (conditional && !cond(c, cc)) return;
+    if (conditional && !cond(c, cc)) { c.cycles++; return; }   // not taken (manual A.2.6.3)
     if (sub) call(c, target); else jump(c, target);
 }
 
@@ -1537,7 +1537,7 @@ inline void op_branch(Core& c, uint32_t op) {
         conditional = !(k & 8);
         cc = op & 0xF;
     }
-    if (conditional && !cond(c, cc)) return;
+    if (conditional && !cond(c, cc)) { c.cycles++; return; }   // not taken (manual A.2.6.3)
     if (sub) call(c, c.pc + disp); else jump(c, c.pc + disp);
 }
 
@@ -1549,7 +1549,6 @@ inline void op_rts(Core& c, uint32_t) {
     uint32_t hi, lo;
     pop(c, hi, lo);
     c.npc = hi & kMask24;
-    c.cycles += 2;
 }
 
 inline void op_rti(Core& c, uint32_t) {
@@ -1572,7 +1571,7 @@ inline void start_loop(Core& c, uint32_t count, uint32_t last, bool forever) {
         if (s1) { c.ssh[s1] = c.la & kMask24; c.ssl[s1] = c.lc & kMask24; }
         if (s2) { c.ssh[s2] = c.npc & kMask24; c.ssl[s2] = c.sr & kMask24; }
         c.npc = (last + 1) & kMask24;
-        c.cycles += 4;
+        c.cycles += 3;                     // annulled DO (manual A.2.6.6)
         return;
     }
     push(c, c.la, c.lc);
@@ -1581,7 +1580,7 @@ inline void start_loop(Core& c, uint32_t count, uint32_t last, bool forever) {
     push(c, c.npc, c.sr);
     c.sr |= kSrLF;
     if (forever) c.sr |= kSrFV; else c.sr &= ~kSrFV;
-    c.cycles += 4;
+    if ((last & kMask24) == (c.npc & kMask24)) c.cycles++;   // one-instruction loop (manual A.2.6.5)
 }
 
 inline void end_loop(Core& c) {
@@ -1604,13 +1603,12 @@ inline void op_loop(Core& c, uint32_t op) {
     if (kind == 2) {
         if (!(count & kMask24)) {                             // REP 0: the next instruction
             c.rep_count = kRepSkip;                           // is not executed at all, LC kept
-            c.cycles++;                                       // (MCPX silicon; not the manual's 65536)
+            c.cycles++;                                       // annulled REP (A.2.6.6); MCPX silicon: no 65536
             return;
         }
         c.rep_saved_lc = c.lc;
         c.rep_count = count & kMask24;
         c.lc = c.rep_count;
-        c.cycles++;
         return;
     }
     const uint32_t ext = fetch_ext(c);
@@ -1625,7 +1623,7 @@ inline void op_do_forever(Core& c, uint32_t op) {
 inline void op_enddo(Core& c, uint32_t) { end_loop(c); }
 
 inline void op_brkcc(Core& c, uint32_t op) {
-    if (!cond(c, op & 0xF)) return;
+    if (!cond(c, op & 0xF)) { c.cycles++; return; }          // not taken (manual A.2.6.3)
     const uint32_t target = c.la + 1;
     end_loop(c);
     jump(c, target);
@@ -1686,7 +1684,6 @@ inline void op_movem(Core& c, uint32_t op) {
     const uint32_t reg = op & 0x3F;
     if (op & 0x8000) reg_write(c, reg, mem_read(c, kSpaceP, addr));
     else mem_write(c, kSpaceP, addr, reg_read(c, reg));
-    c.cycles += 2;
 }
 
 // MOVEP: peripheral (pp / qq) <-> X:/Y:ea, P:ea or register.
@@ -1725,7 +1722,6 @@ inline void op_movep(Core& c, uint32_t op) {
         if (w) mem_write(c, pspace, paddr, imm ? addr : mem_read(c, space, addr));
         else mem_write(c, space, addr, mem_read(c, pspace, paddr));
     }
-    c.cycles++;
 }
 
 // LUA ea,D / LUA (Rn+aa),D / LRA.
@@ -1746,7 +1742,6 @@ inline void op_lua(Core& c, uint32_t op) {
     // LUA (Rn+aa),D has dddd = Rn (0nnn) / Nn (1nnn).
     if ((op >> 14) == 0x11) reg_write(c, op & 0x1F, v);
     else if (op & 8) c.n[op & 7] = v; else c.r[op & 7] = v;
-    c.cycles++;
 }
 
 inline void op_lra(Core& c, uint32_t op) {
@@ -1759,203 +1754,210 @@ inline void op_lra(Core& c, uint32_t op) {
 
 enum class Ea : uint8_t { none, rn, rn_abs, all };
 
+// Instruction timing (DSP56300 manual Appendix A, Table A-1): T clock
+// cycles, plus one for the ea modes a column marks: +pru (pre-update:
+// (Rn+Nn), -(Rn)), +lab (long absolute address), +lim (long immediate).
+inline constexpr uint8_t kTimePru = 1, kTimeLab = 2, kTimeLim = 4;
+
 struct Pattern {
     const char* bits;   // 24 chars, MSB first; '0'/'1' fixed, others variable
     Handler     fn;
     Ea          ea;     // validity of the MMMRRR field at bits 13:8
+    uint8_t     t;      // Table A-1 T
+    uint8_t     add;    // kTime* columns that apply to the ea at bits 13:8
 };
 
 inline constexpr Pattern kPatterns[] = {
     // Arithmetic / logic with immediates
-    {"0000000101iiiiii1000d000", op_alu_imm, Ea::none},
-    {"0000000101iiiiii1000d100", op_alu_imm, Ea::none},
-    {"0000000101iiiiii1000d101", op_alu_imm, Ea::none},
-    {"0000000101iiiiii1000d110", op_alu_imm, Ea::none},
-    {"0000000101iiiiii1000d010", op_alu_imm, Ea::none},
-    {"0000000101iiiiii1000d011", op_alu_imm, Ea::none},
-    {"00000001010000001100d000", op_alu_imm, Ea::none},
-    {"00000001010000001100d100", op_alu_imm, Ea::none},
-    {"00000001010000001100d101", op_alu_imm, Ea::none},
-    {"00000001010000001100d110", op_alu_imm, Ea::none},
-    {"00000001010000001100d010", op_alu_imm, Ea::none},
-    {"00000001010000001100d011", op_alu_imm, Ea::none},
-    {"00000000iiiiiiii101110EE", op_andi_ori, Ea::none},
-    {"00000000iiiiiiii111110EE", op_andi_ori, Ea::none},
-    {"0000110000011101SiiiiiiD", op_asl_asr_imm, Ea::none},
-    {"0000110000011100SiiiiiiD", op_asl_asr_imm, Ea::none},
-    {"0000110000011110010SsssD", op_asl_asr_reg, Ea::none},
-    {"0000110000011110011SsssD", op_asl_asr_reg, Ea::none},
-    {"000011000001111010iiiiiD", op_lsl_lsr_imm, Ea::none},
-    {"000011000001111011iiiiiD", op_lsl_lsr_imm, Ea::none},
-    {"00001100000111100001sssD", op_lsl_lsr_reg, Ea::none},
-    {"00001100000111100011sssD", op_lsl_lsr_reg, Ea::none},
-    {"00000000000000000000101d", op_inc_dec, Ea::none},
-    {"00000000000000000000100d", op_inc_dec, Ea::none},
-    {"000000011000000001JJd000", op_div, Ea::none},
-    {"0000000111011RRR0001d101", op_norm, Ea::none},
-    {"00001100000111111111gggd", op_cmpu, Ea::none},
-    {"00000001000sssss11QQdkoo", op_mul_shift, Ea::none},
-    {"000000010100000111qqdkoo", op_mul_imm, Ea::none},
-    {"00000001001001111sdkQQQQ", op_mul_su, Ea::none},
-    {"00000001001001101sdkQQQQ", op_mul_su, Ea::none},
-    {"000000010010010s1sdkQQQQ", op_dmac, Ea::none},
-    {"00000010CCCC00000JJJd000", op_tcc, Ea::none},
-    {"00000011CCCC0ttt0JJJdTTT", op_tcc, Ea::none},
-    {"00000010CCCC1ttt00000TTT", op_tcc, Ea::none},
+    {"0000000101iiiiii1000d000", op_alu_imm, Ea::none, 1, 0},
+    {"0000000101iiiiii1000d100", op_alu_imm, Ea::none, 1, 0},
+    {"0000000101iiiiii1000d101", op_alu_imm, Ea::none, 1, 0},
+    {"0000000101iiiiii1000d110", op_alu_imm, Ea::none, 1, 0},
+    {"0000000101iiiiii1000d010", op_alu_imm, Ea::none, 1, 0},
+    {"0000000101iiiiii1000d011", op_alu_imm, Ea::none, 1, 0},
+    {"00000001010000001100d000", op_alu_imm, Ea::none, 2, 0},
+    {"00000001010000001100d100", op_alu_imm, Ea::none, 2, 0},
+    {"00000001010000001100d101", op_alu_imm, Ea::none, 2, 0},
+    {"00000001010000001100d110", op_alu_imm, Ea::none, 2, 0},
+    {"00000001010000001100d010", op_alu_imm, Ea::none, 2, 0},
+    {"00000001010000001100d011", op_alu_imm, Ea::none, 2, 0},
+    {"00000000iiiiiiii101110EE", op_andi_ori, Ea::none, 3, 0},
+    {"00000000iiiiiiii111110EE", op_andi_ori, Ea::none, 3, 0},
+    {"0000110000011101SiiiiiiD", op_asl_asr_imm, Ea::none, 1, 0},
+    {"0000110000011100SiiiiiiD", op_asl_asr_imm, Ea::none, 1, 0},
+    {"0000110000011110010SsssD", op_asl_asr_reg, Ea::none, 1, 0},
+    {"0000110000011110011SsssD", op_asl_asr_reg, Ea::none, 1, 0},
+    {"000011000001111010iiiiiD", op_lsl_lsr_imm, Ea::none, 1, 0},
+    {"000011000001111011iiiiiD", op_lsl_lsr_imm, Ea::none, 1, 0},
+    {"00001100000111100001sssD", op_lsl_lsr_reg, Ea::none, 1, 0},
+    {"00001100000111100011sssD", op_lsl_lsr_reg, Ea::none, 1, 0},
+    {"00000000000000000000101d", op_inc_dec, Ea::none, 1, 0},
+    {"00000000000000000000100d", op_inc_dec, Ea::none, 1, 0},
+    {"000000011000000001JJd000", op_div, Ea::none, 1, 0},
+    {"0000000111011RRR0001d101", op_norm, Ea::none, 5, 0},
+    {"00001100000111111111gggd", op_cmpu, Ea::none, 1, 0},
+    {"00000001000sssss11QQdkoo", op_mul_shift, Ea::none, 1, 0},
+    {"000000010100000111qqdkoo", op_mul_imm, Ea::none, 2, 0},
+    {"00000001001001111sdkQQQQ", op_mul_su, Ea::none, 1, 0},
+    {"00000001001001101sdkQQQQ", op_mul_su, Ea::none, 1, 0},
+    {"000000010010010s1sdkQQQQ", op_dmac, Ea::none, 1, 0},
+    {"00000010CCCC00000JJJd000", op_tcc, Ea::none, 1, 0},
+    {"00000011CCCC0ttt0JJJdTTT", op_tcc, Ea::none, 1, 0},
+    {"00000010CCCC1ttt00000TTT", op_tcc, Ea::none, 1, 0},
     // Bit manipulation
-    {"0000101001MMMRRR0S0bbbbb", op_bit, Ea::rn_abs},
-    {"0000101000aaaaaa0S0bbbbb", op_bit, Ea::none},
-    {"0000101010pppppp0S0bbbbb", op_bit, Ea::none},
-    {"0000000100qqqqqq0S0bbbbb", op_bit, Ea::none},
-    {"0000101011DDDDDD010bbbbb", op_bit, Ea::none},
-    {"0000101001MMMRRR0S1bbbbb", op_bit, Ea::rn_abs},
-    {"0000101000aaaaaa0S1bbbbb", op_bit, Ea::none},
-    {"0000101010pppppp0S1bbbbb", op_bit, Ea::none},
-    {"0000000100qqqqqq0S1bbbbb", op_bit, Ea::none},
-    {"0000101011DDDDDD011bbbbb", op_bit, Ea::none},
-    {"0000101101MMMRRR0S0bbbbb", op_bit, Ea::rn_abs},
-    {"0000101100aaaaaa0S0bbbbb", op_bit, Ea::none},
-    {"0000101110pppppp0S0bbbbb", op_bit, Ea::none},
-    {"0000000101qqqqqq0S0bbbbb", op_bit, Ea::none},
-    {"0000101111DDDDDD010bbbbb", op_bit, Ea::none},
-    {"0000101101MMMRRR0S1bbbbb", op_bit, Ea::rn_abs},
-    {"0000101100aaaaaa0S1bbbbb", op_bit, Ea::none},
-    {"0000101110pppppp0S1bbbbb", op_bit, Ea::none},
-    {"0000000101qqqqqq0S1bbbbb", op_bit, Ea::none},
-    {"0000101111DDDDDD011bbbbb", op_bit, Ea::none},
+    {"0000101001MMMRRR0S0bbbbb", op_bit, Ea::rn_abs, 2, kTimePru | kTimeLab},
+    {"0000101000aaaaaa0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101010pppppp0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000000100qqqqqq0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101011DDDDDD010bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101001MMMRRR0S1bbbbb", op_bit, Ea::rn_abs, 2, kTimePru | kTimeLab},
+    {"0000101000aaaaaa0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101010pppppp0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000000100qqqqqq0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101011DDDDDD011bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101101MMMRRR0S0bbbbb", op_bit, Ea::rn_abs, 2, kTimePru | kTimeLab},
+    {"0000101100aaaaaa0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101110pppppp0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000000101qqqqqq0S0bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101111DDDDDD010bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101101MMMRRR0S1bbbbb", op_bit, Ea::rn_abs, 2, kTimePru | kTimeLab},
+    {"0000101100aaaaaa0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101110pppppp0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000000101qqqqqq0S1bbbbb", op_bit, Ea::none, 2, 0},
+    {"0000101111DDDDDD011bbbbb", op_bit, Ea::none, 2, 0},
     // Jumps on bit
-    {"0000101001MMMRRR1S0bbbbb", op_jbit, Ea::rn},
-    {"0000101000aaaaaa1S0bbbbb", op_jbit, Ea::none},
-    {"0000101010pppppp1S0bbbbb", op_jbit, Ea::none},
-    {"0000000110qqqqqq1S0bbbbb", op_jbit, Ea::none},
-    {"0000101011DDDDDD000bbbbb", op_jbit, Ea::none},
-    {"0000101001MMMRRR1S1bbbbb", op_jbit, Ea::rn},
-    {"0000101000aaaaaa1S1bbbbb", op_jbit, Ea::none},
-    {"0000101010pppppp1S1bbbbb", op_jbit, Ea::none},
-    {"0000000110qqqqqq1S1bbbbb", op_jbit, Ea::none},
-    {"0000101011DDDDDD001bbbbb", op_jbit, Ea::none},
-    {"0000101101MMMRRR1S0bbbbb", op_jbit, Ea::rn},
-    {"0000101100aaaaaa1S0bbbbb", op_jbit, Ea::none},
-    {"0000101110pppppp1S0bbbbb", op_jbit, Ea::none},
-    {"0000000111qqqqqq1S0bbbbb", op_jbit, Ea::none},
-    {"0000101111DDDDDD000bbbbb", op_jbit, Ea::none},
-    {"0000101101MMMRRR1S1bbbbb", op_jbit, Ea::rn},
-    {"0000101100aaaaaa1S1bbbbb", op_jbit, Ea::none},
-    {"0000101110pppppp1S1bbbbb", op_jbit, Ea::none},
-    {"0000000111qqqqqq1S1bbbbb", op_jbit, Ea::none},
-    {"0000101111DDDDDD001bbbbb", op_jbit, Ea::none},
+    {"0000101001MMMRRR1S0bbbbb", op_jbit, Ea::rn, 4, kTimePru},
+    {"0000101000aaaaaa1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101010pppppp1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000000110qqqqqq1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101011DDDDDD000bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101001MMMRRR1S1bbbbb", op_jbit, Ea::rn, 4, kTimePru},
+    {"0000101000aaaaaa1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101010pppppp1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000000110qqqqqq1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101011DDDDDD001bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101101MMMRRR1S0bbbbb", op_jbit, Ea::rn, 4, kTimePru},
+    {"0000101100aaaaaa1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101110pppppp1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000000111qqqqqq1S0bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101111DDDDDD000bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101101MMMRRR1S1bbbbb", op_jbit, Ea::rn, 4, kTimePru},
+    {"0000101100aaaaaa1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101110pppppp1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000000111qqqqqq1S1bbbbb", op_jbit, Ea::none, 4, 0},
+    {"0000101111DDDDDD001bbbbb", op_jbit, Ea::none, 4, 0},
     // Branches on bit
-    {"0000110010MMMRRR0S0bbbbb", op_brbit, Ea::rn},
-    {"0000110010aaaaaa1S0bbbbb", op_brbit, Ea::none},
-    {"0000110011pppppp0S0bbbbb", op_brbit, Ea::none},
-    {"0000010010qqqqqq0S0bbbbb", op_brbit, Ea::none},
-    {"0000110011DDDDDD100bbbbb", op_brbit, Ea::none},
-    {"0000110010MMMRRR0S1bbbbb", op_brbit, Ea::rn},
-    {"0000110010aaaaaa1S1bbbbb", op_brbit, Ea::none},
-    {"0000110011pppppp0S1bbbbb", op_brbit, Ea::none},
-    {"0000010010qqqqqq0S1bbbbb", op_brbit, Ea::none},
-    {"0000110011DDDDDD101bbbbb", op_brbit, Ea::none},
-    {"0000110110MMMRRR0S0bbbbb", op_brbit, Ea::rn},
-    {"0000110110aaaaaa1S0bbbbb", op_brbit, Ea::none},
-    {"0000110111pppppp0S0bbbbb", op_brbit, Ea::none},
-    {"0000010010qqqqqq1S0bbbbb", op_brbit, Ea::none},
-    {"0000110111DDDDDD100bbbbb", op_brbit, Ea::none},
-    {"0000110110MMMRRR0S1bbbbb", op_brbit, Ea::rn},
-    {"0000110110aaaaaa1S1bbbbb", op_brbit, Ea::none},
-    {"0000110111pppppp0S1bbbbb", op_brbit, Ea::none},
-    {"0000010010qqqqqq1S1bbbbb", op_brbit, Ea::none},
-    {"0000110111DDDDDD101bbbbb", op_brbit, Ea::none},
+    {"0000110010MMMRRR0S0bbbbb", op_brbit, Ea::rn, 5, kTimePru},
+    {"0000110010aaaaaa1S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110011pppppp0S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000010010qqqqqq0S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110011DDDDDD100bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110010MMMRRR0S1bbbbb", op_brbit, Ea::rn, 5, kTimePru},
+    {"0000110010aaaaaa1S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110011pppppp0S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000010010qqqqqq0S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110011DDDDDD101bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110110MMMRRR0S0bbbbb", op_brbit, Ea::rn, 5, kTimePru},
+    {"0000110110aaaaaa1S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110111pppppp0S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000010010qqqqqq1S0bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110111DDDDDD100bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110110MMMRRR0S1bbbbb", op_brbit, Ea::rn, 5, kTimePru},
+    {"0000110110aaaaaa1S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110111pppppp0S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000010010qqqqqq1S1bbbbb", op_brbit, Ea::none, 5, 0},
+    {"0000110111DDDDDD101bbbbb", op_brbit, Ea::none, 5, 0},
     // Jumps, branches, returns
-    {"0000101011MMMRRR10000000", op_jmp, Ea::rn_abs},
-    {"0000101011MMMRRR1010CCCC", op_jmp, Ea::rn_abs},
-    {"0000101111MMMRRR10000000", op_jmp, Ea::rn_abs},
-    {"0000101111MMMRRR1010CCCC", op_jmp, Ea::rn_abs},
-    {"000011000000aaaaaaaaaaaa", op_jmp, Ea::none},
-    {"00001110CCCCaaaaaaaaaaaa", op_jmp, Ea::none},
-    {"000011010000aaaaaaaaaaaa", op_jmp, Ea::none},
-    {"00001111CCCCaaaaaaaaaaaa", op_jmp, Ea::none},
-    {"00001101000100000100CCCC", op_branch, Ea::none},
-    {"00001101000100000000CCCC", op_branch, Ea::none},
-    {"000011010001000011000000", op_branch, Ea::none},
-    {"000011010001000010000000", op_branch, Ea::none},
-    {"0000110100011RRR0100CCCC", op_branch, Ea::none},
-    {"0000110100011RRR0000CCCC", op_branch, Ea::none},
-    {"0000110100011RRR11000000", op_branch, Ea::none},
-    {"0000110100011RRR10000000", op_branch, Ea::none},
-    {"00000101CCCC01aaaa0aaaaa", op_branch, Ea::none},
-    {"00000101CCCC00aaaa0aaaaa", op_branch, Ea::none},
-    {"00000101000011aaaa0aaaaa", op_branch, Ea::none},
-    {"00000101000010aaaa0aaaaa", op_branch, Ea::none},
-    {"000000000000000000001100", op_rts, Ea::none},
-    {"000000000000000000000100", op_rti, Ea::none},
+    {"0000101011MMMRRR10000000", op_jmp, Ea::rn_abs, 3, kTimePru | kTimeLab},
+    {"0000101011MMMRRR1010CCCC", op_jmp, Ea::rn_abs, 4, 0},
+    {"0000101111MMMRRR10000000", op_jmp, Ea::rn_abs, 3, kTimePru | kTimeLab},
+    {"0000101111MMMRRR1010CCCC", op_jmp, Ea::rn_abs, 4, 0},
+    {"000011000000aaaaaaaaaaaa", op_jmp, Ea::none, 3, 0},
+    {"00001110CCCCaaaaaaaaaaaa", op_jmp, Ea::none, 4, 0},
+    {"000011010000aaaaaaaaaaaa", op_jmp, Ea::none, 3, 0},
+    {"00001111CCCCaaaaaaaaaaaa", op_jmp, Ea::none, 4, 0},
+    {"00001101000100000100CCCC", op_branch, Ea::none, 5, 0},
+    {"00001101000100000000CCCC", op_branch, Ea::none, 5, 0},
+    {"000011010001000011000000", op_branch, Ea::none, 4, 0},
+    {"000011010001000010000000", op_branch, Ea::none, 5, 0},
+    {"0000110100011RRR0100CCCC", op_branch, Ea::none, 4, 0},
+    {"0000110100011RRR0000CCCC", op_branch, Ea::none, 4, 0},
+    {"0000110100011RRR11000000", op_branch, Ea::none, 4, 0},
+    {"0000110100011RRR10000000", op_branch, Ea::none, 4, 0},
+    {"00000101CCCC01aaaa0aaaaa", op_branch, Ea::none, 4, 0},
+    {"00000101CCCC00aaaa0aaaaa", op_branch, Ea::none, 4, 0},
+    {"00000101000011aaaa0aaaaa", op_branch, Ea::none, 4, 0},
+    {"00000101000010aaaa0aaaaa", op_branch, Ea::none, 4, 0},
+    {"000000000000000000001100", op_rts, Ea::none, 3, 0},
+    {"000000000000000000000100", op_rti, Ea::none, 3, 0},
     // Loops
-    {"0000011001MMMRRR0S000000", op_loop, Ea::rn},
-    {"0000011000aaaaaa0S000000", op_loop, Ea::none},
-    {"00000110iiiiiiii1000hhhh", op_loop, Ea::none},
-    {"0000011011DDDDDD00000000", op_loop, Ea::none},
-    {"0000011001MMMRRR0S010000", op_loop, Ea::rn},
-    {"0000011000aaaaaa0S010000", op_loop, Ea::none},
-    {"00000110iiiiiiii1001hhhh", op_loop, Ea::none},
-    {"0000011011DDDDDD00010000", op_loop, Ea::none},
-    {"0000011001MMMRRR0S100000", op_loop, Ea::rn},
-    {"0000011000aaaaaa0S100000", op_loop, Ea::none},
-    {"00000110iiiiiiii1010hhhh", op_loop, Ea::none},
-    {"0000011011dddddd00100000", op_loop, Ea::none},
-    {"000000000000001000000011", op_do_forever, Ea::none},
-    {"000000000000001000000010", op_do_forever, Ea::none},
-    {"000000000000000010001100", op_enddo, Ea::none},
-    {"00000000000000100001CCCC", op_brkcc, Ea::none},
+    {"0000011001MMMRRR0S000000", op_loop, Ea::rn, 5, kTimePru},
+    {"0000011000aaaaaa0S000000", op_loop, Ea::none, 5, 0},
+    {"00000110iiiiiiii1000hhhh", op_loop, Ea::none, 5, 0},
+    {"0000011011DDDDDD00000000", op_loop, Ea::none, 5, 0},
+    {"0000011001MMMRRR0S010000", op_loop, Ea::rn, 5, kTimePru},
+    {"0000011000aaaaaa0S010000", op_loop, Ea::none, 5, 0},
+    {"00000110iiiiiiii1001hhhh", op_loop, Ea::none, 5, 0},
+    {"0000011011DDDDDD00010000", op_loop, Ea::none, 5, 0},
+    {"0000011001MMMRRR0S100000", op_loop, Ea::rn, 5, kTimePru},
+    {"0000011000aaaaaa0S100000", op_loop, Ea::none, 5, 0},
+    {"00000110iiiiiiii1010hhhh", op_loop, Ea::none, 5, 0},
+    {"0000011011dddddd00100000", op_loop, Ea::none, 5, 0},
+    {"000000000000001000000011", op_do_forever, Ea::none, 4, 0},
+    {"000000000000001000000010", op_do_forever, Ea::none, 4, 0},
+    {"000000000000000010001100", op_enddo, Ea::none, 1, 0},
+    {"00000000000000100001CCCC", op_brkcc, Ea::none, 5, 0},
     // Moves
-    {"0000101001110RRR1WDDDDDD", op_move_long_disp, Ea::none},
-    {"0000101101110RRR1WDDDDDD", op_move_long_disp, Ea::none},
-    {"0000001aaaaaaRRR1a0WDDDD", op_move_short_disp, Ea::none},
-    {"0000001aaaaaaRRR1a1WDDDD", op_move_short_disp, Ea::none},
-    {"00000101W1MMMRRR0s1ddddd", op_movec, Ea::all},
-    {"00000101W0aaaaaa0s1ddddd", op_movec, Ea::none},
-    {"00000100W1eeeeee101ddddd", op_movec, Ea::none},
-    {"00000101iiiiiiii101ddddd", op_movec, Ea::none},
-    {"00000111W1MMMRRR10dddddd", op_movem, Ea::rn_abs},
-    {"00000111W0aaaaaa00dddddd", op_movem, Ea::none},
-    {"0000100sW1MMMRRR1Spppppp", op_movep, Ea::all},
-    {"00000111W1MMMRRR0Sqqqqqq", op_movep, Ea::all},
-    {"00000111W0MMMRRR1Sqqqqqq", op_movep, Ea::all},
-    {"0000100sW1MMMRRR01pppppp", op_movep, Ea::rn_abs},
-    {"000000001WMMMRRR0Sqqqqqq", op_movep, Ea::rn_abs},
-    {"0000100sW1dddddd00pppppp", op_movep, Ea::none},
-    {"00000100W1dddddd1q0qqqqq", op_movep, Ea::none},
-    {"00000100W1dddddd0q1qqqqq", op_movep, Ea::none},
-    {"00000100010MMRRR000ddddd", op_lua, Ea::none},
-    {"0000010000aaaRRRaaaadddd", op_lua, Ea::none},
-    {"0000010011000RRR000ddddd", op_lra, Ea::none},
-    {"0000010001000000010ddddd", op_lra, Ea::none},
+    {"0000101001110RRR1WDDDDDD", op_move_long_disp, Ea::none, 3, 0},
+    {"0000101101110RRR1WDDDDDD", op_move_long_disp, Ea::none, 3, 0},
+    {"0000001aaaaaaRRR1a0WDDDD", op_move_short_disp, Ea::none, 2, 0},
+    {"0000001aaaaaaRRR1a1WDDDD", op_move_short_disp, Ea::none, 2, 0},
+    {"00000101W1MMMRRR0s1ddddd", op_movec, Ea::all, 1, kTimePru | kTimeLab | kTimeLim},
+    {"00000101W0aaaaaa0s1ddddd", op_movec, Ea::none, 1, 0},
+    {"00000100W1eeeeee101ddddd", op_movec, Ea::none, 1, 0},
+    {"00000101iiiiiiii101ddddd", op_movec, Ea::none, 1, 0},
+    {"00000111W1MMMRRR10dddddd", op_movem, Ea::rn_abs, 6, kTimePru | kTimeLab},
+    {"00000111W0aaaaaa00dddddd", op_movem, Ea::none, 6, 0},
+    {"0000100sW1MMMRRR1Spppppp", op_movep, Ea::all, 2, kTimePru | kTimeLab},
+    {"00000111W1MMMRRR0Sqqqqqq", op_movep, Ea::all, 2, kTimePru | kTimeLab},
+    {"00000111W0MMMRRR1Sqqqqqq", op_movep, Ea::all, 2, kTimePru | kTimeLab},
+    {"0000100sW1MMMRRR01pppppp", op_movep, Ea::rn_abs, 6, kTimePru | kTimeLab},
+    {"000000001WMMMRRR0Sqqqqqq", op_movep, Ea::rn_abs, 6, kTimePru | kTimeLab},
+    {"0000100sW1dddddd00pppppp", op_movep, Ea::none, 1, 0},
+    {"00000100W1dddddd1q0qqqqq", op_movep, Ea::none, 1, 0},
+    {"00000100W1dddddd0q1qqqqq", op_movep, Ea::none, 1, 0},
+    {"00000100010MMRRR000ddddd", op_lua, Ea::none, 3, 0},
+    {"0000010000aaaRRRaaaadddd", op_lua, Ea::none, 3, 0},
+    {"0000010011000RRR000ddddd", op_lra, Ea::none, 3, 0},
+    {"0000010001000000010ddddd", op_lra, Ea::none, 3, 0},
     // Control
-    {"000000000000000000000000", op_nop, Ea::none},
-    {"000000000000000000000101", op_illegal, Ea::none},
-    {"000000000000000000000110", op_trap, Ea::none},
-    {"00000000000000000001CCCC", op_trap, Ea::none},
-    {"000000000000000010000110", op_wait, Ea::none},
-    {"000000000000000010000111", op_wait, Ea::none},
-    {"000000000000000010000100", op_nop, Ea::none},        // RESET (peripherals)
-    {"000000000000001000000000", op_nop, Ea::none},        // DEBUG
-    {"00000000000000110000CCCC", op_nop, Ea::none},        // DEBUGcc
-    {"000000000000000000000011", op_nop, Ea::none},        // PFLUSH
-    {"000000000000000000000001", op_nop, Ea::none},        // PFLUSHUN
-    {"000000000000000000000010", op_nop, Ea::none},        // PFREE
-    {"0000101111MMMRRR10000001", op_nop_ea, Ea::rn_abs},   // PLOCK
-    {"0000101011MMMRRR10000001", op_nop_ea, Ea::rn_abs},   // PUNLOCK
-    {"000000000000000000001111", op_nop_ext, Ea::none},    // PLOCKR
-    {"000000000000000000001110", op_nop_ext, Ea::none},    // PUNLOCKR
+    {"000000000000000000000000", op_nop, Ea::none, 1, 0},
+    {"000000000000000000000101", op_illegal, Ea::none, 5, 0},
+    {"000000000000000000000110", op_trap, Ea::none, 9, 0},
+    {"00000000000000000001CCCC", op_trap, Ea::none, 9, 0},
+    {"000000000000000010000110", op_wait, Ea::none, 10, 0},
+    {"000000000000000010000111", op_wait, Ea::none, 10, 0},
+    {"000000000000000010000100", op_nop, Ea::none, 7, 0},        // RESET (peripherals)
+    {"000000000000001000000000", op_nop, Ea::none, 1, 0},        // DEBUG
+    {"00000000000000110000CCCC", op_nop, Ea::none, 5, 0},        // DEBUGcc
+    {"000000000000000000000011", op_nop, Ea::none, 1, 0},        // PFLUSH
+    {"000000000000000000000001", op_nop, Ea::none, 1, 0},        // PFLUSHUN
+    {"000000000000000000000010", op_nop, Ea::none, 1, 0},        // PFREE
+    {"0000101111MMMRRR10000001", op_nop_ea, Ea::rn_abs, 2, kTimePru | kTimeLab},   // PLOCK
+    {"0000101011MMMRRR10000001", op_nop_ea, Ea::rn_abs, 2, kTimePru | kTimeLab},   // PUNLOCK
+    {"000000000000000000001111", op_nop_ext, Ea::none, 4, 0},    // PLOCKR
+    {"000000000000000000001110", op_nop_ext, Ea::none, 4, 0},    // PUNLOCKR
     // Recognised but not emulated (DirectSound's code does not use them)
-    {"0000110000011110000000SD", op_clb, Ea::none},             // CLB
-    {"0000110000011010000sSSSD", op_extract, Ea::none},         // EXTRACT
-    {"0000110000011000000s000D", op_extract, Ea::none},         // EXTRACT #
-    {"0000110000011010100sSSSD", op_extract, Ea::none},         // EXTRACTU
-    {"0000110000011000100s000D", op_extract, Ea::none},         // EXTRACTU #
-    {"00001100000110110qqqSSSD", op_insert, Ea::none},          // INSERT
-    {"00001100000110010qqq000D", op_insert, Ea::none},          // INSERT #
-    {"00001100000110111000sssD", op_merge, Ea::none},           // MERGE
-    {"00001100000111100010sssD", op_normf, Ea::none},           // NORMF
-    {"0000101S11MMMRRR110i0000", op_vsl, Ea::rn_abs},           // VSL
+    {"0000110000011110000000SD", op_clb, Ea::none, 1, 0},             // CLB
+    {"0000110000011010000sSSSD", op_extract, Ea::none, 1, 0},         // EXTRACT
+    {"0000110000011000000s000D", op_extract, Ea::none, 2, 0},         // EXTRACT #
+    {"0000110000011010100sSSSD", op_extract, Ea::none, 1, 0},         // EXTRACTU
+    {"0000110000011000100s000D", op_extract, Ea::none, 2, 0},         // EXTRACTU #
+    {"00001100000110110qqqSSSD", op_insert, Ea::none, 1, 0},          // INSERT
+    {"00001100000110010qqq000D", op_insert, Ea::none, 2, 0},          // INSERT #
+    {"00001100000110111000sssD", op_merge, Ea::none, 1, 0},           // MERGE
+    {"00001100000111100010sssD", op_normf, Ea::none, 1, 0},           // NORMF
+    {"0000101S11MMMRRR110i0000", op_vsl, Ea::rn_abs, 1, kTimePru | kTimeLab},           // VSL
 };
 
 inline constexpr size_t kPatternCount = sizeof(kPatterns) / sizeof(kPatterns[0]);
@@ -1965,13 +1967,14 @@ struct CompiledPattern {
     uint32_t fixed;      // number of fixed bits (more specific patterns first)
     Handler  fn;
     Ea       ea;
+    uint8_t  t, add;
 };
 
 struct PatternTable {
     CompiledPattern p[kPatternCount];
     PatternTable() : p{} {
         for (size_t i = 0; i < kPatternCount; ++i) {
-            CompiledPattern cp{0, 0, 0, kPatterns[i].fn, kPatterns[i].ea};
+            CompiledPattern cp{0, 0, 0, kPatterns[i].fn, kPatterns[i].ea, kPatterns[i].t, kPatterns[i].add};
             for (int b = 0; b < 24; ++b) {
                 const char ch = kPatterns[i].bits[b];
                 if (ch == '0' || ch == '1') {
@@ -1996,6 +1999,39 @@ inline bool ea_valid(Ea ea, uint32_t op) {
     case Ea::all:    return mmm != 6 || rrr == 0 || rrr == 4;
     default:         return true;
     }
+}
+
+// The +pru / +lab / +lim cycle of the ea MMMRRR, where `add` marks the column.
+constexpr uint32_t ea_time(uint32_t mode, uint32_t add) {
+    const uint32_t mmm = (mode >> 3) & 7, rrr = mode & 7;
+    if (mmm == 5 || mmm == 7) return (add & kTimePru) ? 1 : 0;
+    if (mmm == 6) return (add & (rrr == 4 ? kTimeLim : kTimeLab)) ? 1 : 0;
+    return 0;
+}
+
+// Clock cycles of the instruction word `op` (Table A-1: T + pru/lab/lim).
+// The sequence delays of A.2 that depend on what runs (a conditional
+// change of flow not taken, annulled and one-instruction loops) are added
+// where they happen; REP multiplies its instruction's cycles.
+inline uint32_t timing(uint32_t op) {
+    op &= kMask24;
+    if (op >= 0x100000) {                                     // ALU op with parallel move: T = 1
+        constexpr uint32_t kAll = kTimePru | kTimeLab | kTimeLim;
+        if (op & 0x800000) return 1;                          // X: and Y: (XY move)
+        if (op & 0x400000) {
+            if (((op >> 20) & 3) == 0 && !(op & 0x40000))     // L: (ea or aa)
+                return 1 + ((op & 0x4000) ? ea_time(op >> 8, kTimePru | kTimeLab) : 0);
+            return 1 + ((op & 0x4000) ? ea_time(op >> 8, kAll) : 0);   // X: or Y: (ea or aa)
+        }
+        if (op & 0x200000) return 1;                          // #xx, R, U, IFcc, none
+        return 1 + ea_time(op >> 8, kAll);                    // X:R / R:Y
+    }
+    if ((op & 0xFE4000) == 0x080000) return 1 + ea_time(op >> 8, kTimePru);   // A,X:ea X0,A ...
+    static const PatternTable table;
+    for (const CompiledPattern& p : table.p)
+        if ((op & p.mask) == p.match && ea_valid(p.ea, op))
+            return p.t + (p.ea != Ea::none ? ea_time(op >> 8, p.add) : 0);
+    return 5;                                                 // illegal
 }
 
 inline Handler decode(uint32_t op) {
@@ -2113,9 +2149,8 @@ inline void step(Core& c) {
     }
     const uint32_t op = c.pmem[pc];
     Handler h = c.decoded[pc];
-    if (!h) h = c.decoded[pc] = decode(op);
+    if (!h) { h = c.decoded[pc] = decode(op); c.dcycles[pc] = (uint8_t)timing(op); }
     c.branched = false;
-    c.cycles++;
     c.instructions++;
     if (c.rep_count == kRepSkip) {           // REP 0: skip it (a REP target is one word)
         c.rep_count = 0;
@@ -2123,7 +2158,7 @@ inline void step(Core& c) {
     } else if (c.rep_count) {                // REP: repeat this instruction
         uint32_t n = c.rep_count;
         c.rep_count = 0;
-        c.cycles += n - 1;
+        c.cycles += (uint64_t)n * c.dcycles[pc];
         c.instructions += n - 1;
         while (n--) {
             c.npc = pc + 1;
@@ -2132,6 +2167,7 @@ inline void step(Core& c) {
         }
         c.lc = c.rep_saved_lc;
     } else {
+        c.cycles += c.dcycles[pc];
         c.npc = pc + 1;
         h(c, op);
     }
