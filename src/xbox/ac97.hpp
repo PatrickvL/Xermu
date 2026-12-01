@@ -34,6 +34,7 @@
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
 #include "audio_sink.hpp"
+#include "surround_tap.hpp"
 #include "device_events.hpp"
 #include "cpu/log.hpp"
 #include <cmath>
@@ -126,12 +127,17 @@ struct Ac97State {
     void*       irq_user = nullptr;
     bool        irq_level = false;
     AudioSink*  sink = nullptr;
+    // Host 5.1 (surround_tap.hpp): while active, PCM out's frames go to the
+    // host as the tap's six channels.  Null: none.
+    SurroundTap* surround = nullptr;
+    int16_t     out6[ac97::SINK_BLOCK_FRAMES * 6] = {};
 
     Ac97Channel ch[ac97::CHANNELS];
     uint32_t    sample_accum = 0;     // device ticks -> sample frames at RATE
     // PCM out frames waiting for the sink (interleaved, up to 6 channels).
     int16_t     out[ac97::SINK_BLOCK_FRAMES * 6] = {};
     uint32_t    out_frames = 0, out_channels = 2, out_rate = ac97::RATE;
+    bool        out_from_po = true;   // `out` holds PCM out's frames (else S/PDIF's)
     bool        logged_start[ac97::CHANNELS] = {};
     // S/PDIF: IEC 61937 burst preambles seen (AC3), and when the last one was.
     uint64_t    spdif_bursts = 0, spdif_frames = 0, spdif_last_burst = 0;
@@ -259,6 +265,14 @@ struct Ac97State {
     void flush_out() {
         if (out_frames == 0) return;
         AudioSink* to = sink ? sink : audio_sink_default();   // not kept: the default may change
+        if (surround && surround->active() && out_from_po && out_channels == 2) {
+            // The same frames, the tap's channels, PCM out's codec volume.
+            surround->take(out6, out_frames);
+            for (uint32_t i = 0; i < out_frames * 6; ++i) out6[i] = codec_volume(out6[i], i & 1);
+            to->push(out6, out_frames, out_rate, 6);
+            out_frames = 0;
+            return;
+        }
         to->push(out, out_frames, out_rate, out_channels);
         out_frames = 0;
     }
@@ -298,10 +312,11 @@ struct Ac97State {
         if (picb(c) == 0) return;
         if (c == ac97::CH_PO || spdif_out) {
             const uint32_t rate = c == ac97::CH_PO ? po_rate() : ac97::RATE;
-            if (rate != out_rate || nch != out_channels) {
+            if (rate != out_rate || nch != out_channels || (c == ac97::CH_PO) != out_from_po) {
                 flush_out();
                 out_rate = rate;
                 out_channels = nch;
+                out_from_po = c == ac97::CH_PO;
             }
         }
         for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) {

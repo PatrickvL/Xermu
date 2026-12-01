@@ -663,14 +663,17 @@ static void SDLCALL dialog_callback(void* userdata, const char* const* filelist,
 static std::unique_ptr<SdlAudioSink> g_audio_sink;
 static std::vector<std::unique_ptr<SdlAudioSink>> g_audio_retired;   // freed once emulation stops
 static std::string g_audio_device;
+static bool g_audio_51 = false;
 static void audio_settings_changed(const frontend::Settings& settings) {
+    xbox::audio_set_surround(settings.audio_output_51);   // (machines made from now on)
     const char* off = std::getenv("XERMU_AUDIO");
     if (std::getenv("XERMU_AUDIO_WAV") || (off && !strcmp(off, "0"))) return;
-    if (!g_audio_sink || settings.audio_device != g_audio_device) {
+    if (!g_audio_sink || settings.audio_device != g_audio_device || settings.audio_output_51 != g_audio_51) {
         // The emulator may be pushing to the old sink right now: it is
         // retired (muted), not freed, until audio_shutdown.
         g_audio_device = settings.audio_device;
-        auto sink = std::make_unique<SdlAudioSink>(SdlAudioSink::find_device(g_audio_device));
+        g_audio_51 = settings.audio_output_51;
+        auto sink = std::make_unique<SdlAudioSink>(SdlAudioSink::find_device(g_audio_device), 120, g_audio_51);
         xbox::audio_sink_set_default(sink->ok() ? sink.get() : nullptr);
         if (g_audio_sink) {
             g_audio_sink->set_gain(0.0f);
@@ -847,6 +850,7 @@ struct App {
                                                              : xbe::TitleUpdatePolicy::Block;
         cfg.eeprom_path = settings.eeprom_path;
         cfg.eeprom_key_path = settings.eeprom_key_path;
+        cfg.audio_mode = settings.audio_mode;
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;

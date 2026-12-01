@@ -192,6 +192,22 @@ void tab_general(UiState& ui) {
     if (ImGui::SliderInt("Volume", &s.audio_volume, 0, 100, "%d%%")) ui.act.settings_changed = ui.act.audio_changed = true;
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
+    {
+        const char* outs[] = {"Stereo", "5.1"};
+        int cur = s.audio_output_51 ? 1 : 0;
+        ImGui::SetNextItemWidth(px(160));
+        if (ImGui::Combo("Speakers", &cur, outs, 2)) {
+            s.audio_output_51 = cur == 1;
+            ui.act.settings_changed = ui.act.audio_changed = true;
+        }
+        help_marker("5.1: the six channels of the title's mix, when it has them, to a 5.1 device (a stereo "
+                    "device gets a downmix).  Applies when a title starts.");
+        const char* modes[] = {"Stereo", "Surround", "Dolby Digital"};
+        ImGui::SetNextItemWidth(px(160));
+        if (ImGui::Combo("Console audio mode", &s.audio_mode, modes, 3)) ui.act.settings_changed = true;
+        help_marker("The emulated console's audio setting, which titles read.  Stereo leaves the EEPROM's "
+                    "own setting.  Applies when a title starts.");
+    }
 
     ImGui::SeparatorText("Interface");
     {

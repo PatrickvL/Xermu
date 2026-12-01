@@ -66,6 +66,10 @@ struct BootConfig {
     // XERMU_EEPROM_KEY, else no EEPROM (built-in defaults).
     std::string eeprom_path;
     std::string eeprom_key_path;
+    // The console's audio setting the title reads (the EEPROM's AudioFlags):
+    // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
+    // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
+    int audio_mode = 0;
     XboxOptions options;           // machine options (RAM size, device threads)
     // Title updates (title_updates.hpp); XERMU_TITLE_UPDATES makes the default.
     xbe::TitleUpdatePolicy title_updates = xbe::title_update_policy_from_env();
@@ -356,7 +360,7 @@ inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::stri
 // The user's EEPROM, if configured: its values back ExQueryNonVolatileSetting,
 // the SMBus EEPROM and, when its security section decrypts, XboxHDKey.
 template <typename Say>
-inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+inline void load_eeprom_file(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     auto env = [](const char* name) { const char* e = getenv(name); return std::string(e ? e : ""); };
     std::string path = cfg.eeprom_path.empty() ? env("XERMU_EEPROM") : cfg.eeprom_path;
     std::string key_path = cfg.eeprom_key_path.empty() ? env("XERMU_EEPROM_KEY") : cfg.eeprom_key_path;
@@ -385,6 +389,36 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     if (sys.eeprom.security_valid)
         memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxHDKey()), sys.eeprom.hdd_key, 16);
     sys.hle_heap.eeprom = &sys.eeprom;
+}
+
+// The EEPROM AudioFlags of an audio mode (BootConfig::audio_mode): XDK
+// values surround 0x2, AC-3 enabled 0x10000.
+inline uint32_t audio_mode_flags(int mode) { return mode == 2 ? 0x00010002u : mode == 1 ? 0x2u : 0u; }
+
+template <typename Say>
+inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+    load_eeprom_file(sys, cfg, say);
+    int mode = cfg.audio_mode;
+    if (mode == 0)
+        if (const char* e = getenv("XERMU_AUDIO_MODE"))
+            mode = !strcmp(e, "dolby_digital") ? 2 : !strcmp(e, "surround") ? 1 : 0;
+    if (mode == 0) return;                                  // the EEPROM's own setting
+    const uint32_t flags = audio_mode_flags(mode);
+    // The user section's AudioFlags (offset 0x38) and its checksum: in the
+    // imported EEPROM (HLE reads it), the SMBus EEPROM (a guest kernel reads
+    // it) and the HLE defaults without an EEPROM.
+    auto patch = [&](uint8_t* raw) {
+        memcpy(raw + XboxEeprom::USER + 0x38, &flags, 4);
+        const uint32_t sum = XboxEeprom::checksum(raw + XboxEeprom::USER + 4, 0x5C);
+        memcpy(raw + XboxEeprom::USER, &sum, 4);
+    };
+    if (sys.eeprom.imported) patch(sys.eeprom.raw);
+    patch(sys.hw->smbus.eeprom);
+    sys.hle_heap.audio_flags = flags;
+    char msg[160];
+    snprintf(msg, sizeof msg, "[boot] console audio mode: %s (AudioFlags %08X)",
+             mode == 2 ? "Dolby Digital" : "surround", flags);
+    say(msg);
 }
 
 // The persisted ranges of `cfg` a machine with `ram_size` bytes of RAM can

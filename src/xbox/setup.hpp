@@ -91,6 +91,7 @@ struct XboxHardware {
     XboxPadInput pads[XBOX_PAD_PORTS];
     std::unique_ptr<XboxController> controllers[XBOX_PAD_PORTS];
     Ac97State   ac97;
+    SurroundTap surround;   // host 5.1 output from the GP's rings (presentation only)
     FlashState  flash;
     RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
@@ -527,6 +528,10 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->ac97.ram_size     = exec.ram_size;
     hw->ac97.irq_callback = ac97_irq_callback;
     hw->ac97.irq_user     = &hw->pic;
+    // Host 5.1: the GP's six output rings instead of PCM out's stereo.
+    hw->surround.enabled  = audio_surround_wanted();
+    apu_set_surround(hw->apu, &hw->surround);
+    hw->ac97.surround     = &hw->surround;
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
     audio_sink_default()->reset();

@@ -61,6 +61,13 @@ struct Settings {
     std::string audio_device;               // "" = system default
     int  audio_volume = 100;                // percent
     bool audio_muted = false;
+    // Host output: 5.1 from the GP's six channels when the title's audio
+    // has them (else stereo as always); presentation only.
+    bool audio_output_51 = false;
+    // The emulated console's audio setting (EEPROM AudioFlags), applied when
+    // a title starts: 0 stereo (the EEPROM's own setting, unchanged), 1
+    // surround, 2 Dolby Digital (surround + AC-3).
+    int  audio_mode = 0;
 
     // Input
     std::array<std::string, xbox::XBOX_PAD_PORTS> ports = {"auto", "auto", "auto", "auto"};

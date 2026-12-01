@@ -628,6 +628,7 @@ struct XbeHeap {
     xbox::SmbusState* smbus_ptr = nullptr;   // the SMBus devices (HalRead/WriteSMBusValue)
     xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
+    uint32_t audio_flags = 0;                   // AudioFlags without an EEPROM (BootConfig::audio_mode)
     // The device clock (XboxHardware::device_time, ticking at
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
     // runs do not depend on the host's clock.
@@ -3293,7 +3294,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
         put32(0x30, 1);            // Language: English
         put32(0x34, 0);            // VideoFlags: XDK defaults
-        put32(0x38, 0);            // AudioFlags: stereo
+        put32(0x38, heap->audio_flags);   // AudioFlags: stereo unless the audio mode says otherwise
         put32(0x5C, 1);            // DvdRegion 1
         const xbox::XboxEeprom* ee = heap->eeprom && heap->eeprom->imported ? heap->eeprom : nullptr;
         if (ee) memcpy(user, ee->user(), sizeof(user));

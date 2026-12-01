@@ -128,4 +128,18 @@ inline AudioSink* audio_sink_default() {
     return fallback.get();
 }
 
+// Host 5.1 output (surround_tap.hpp): the frontend's setting, else
+// XERMU_AUDIO_SURROUND=1.  Read when a machine is made; presentation only.
+inline std::atomic<int>& audio_surround_setting() {
+    static std::atomic<int> v{-1};                    // -1: not set (the environment decides)
+    return v;
+}
+inline void audio_set_surround(bool on) { audio_surround_setting().store(on ? 1 : 0); }
+inline bool audio_surround_wanted() {
+    const int v = audio_surround_setting().load();
+    if (v >= 0) return v != 0;
+    const char* e = std::getenv("XERMU_AUDIO_SURROUND");
+    return e && e[0] == '1';
+}
+
 } // namespace xbox

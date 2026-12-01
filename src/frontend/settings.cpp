@@ -89,6 +89,8 @@ std::string settings_to_text(const Settings& s) {
     o << "device = " << s.audio_device << "\n";
     o << "volume = " << s.audio_volume << "\n";
     o << "muted = " << fmt_bool(s.audio_muted) << "\n";
+    o << "output = " << (s.audio_output_51 ? "5.1" : "stereo") << "\n";
+    o << "mode = " << (s.audio_mode == 2 ? "dolby_digital" : s.audio_mode == 1 ? "surround" : "stereo") << "\n";
     o << "\n[input]\n";
     for (size_t p = 0; p < s.ports.size(); ++p) o << "port" << (p + 1) << " = " << s.ports[p] << "\n";
     o << "mouse_sensitivity = " << fmt_float(s.tuning.mouse_sensitivity) << "\n";
@@ -185,6 +187,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
             if (key == "device") s.audio_device = std::string(v);
             else if (key == "volume") { good = parse_int(v, s.audio_volume); s.audio_volume = std::clamp(s.audio_volume, 0, 100); }
             else if (key == "muted") good = parse_bool(v, s.audio_muted);
+            else if (key == "output") { good = v == "5.1" || v == "stereo"; s.audio_output_51 = v == "5.1"; }
+            else if (key == "mode") {
+                good = v == "stereo" || v == "surround" || v == "dolby_digital";
+                s.audio_mode = v == "dolby_digital" ? 2 : v == "surround" ? 1 : 0;
+            }
         } else if (section == "input") {
             if (key.size() == 5 && key.substr(0, 4) == "port" && key[4] >= '1' && key[4] <= '4')
                 s.ports[size_t(key[4] - '1')] = v.empty() ? "auto" : std::string(v);

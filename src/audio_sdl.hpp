@@ -17,9 +17,15 @@
 // so the ring is kept around half full by playing up to 0.5% faster or
 // slower (AudioDriftControl, through SDL's stream frequency ratio): a host
 // rate adjustment only, never seen by the guest.
+//
+// Host 5.1 (`surround`): the device is opened asking for six channels; 5.1
+// pushes go to it as they are when it gives six or more, else they are
+// downmixed to stereo here (ITU-R BS.775, surround_tap.hpp), the same every
+// time rather than whatever the platform's mixer does.
 // ---------------------------------------------------------------------------
 #include "audio_drift.hpp"
 #include "xbox/audio_sink.hpp"
+#include "xbox/surround_tap.hpp"
 #include <SDL3/SDL.h>
 #include <atomic>
 #include <cmath>
@@ -30,7 +36,8 @@
 class SdlAudioSink final : public xbox::AudioSink {
 public:
     // `ring_ms`: how much audio the ring holds (the most latency it adds).
-    explicit SdlAudioSink(SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, uint32_t ring_ms = 120)
+    explicit SdlAudioSink(SDL_AudioDeviceID device = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, uint32_t ring_ms = 120,
+                          bool surround = false)
         : ring_ms_(ring_ms) {
         if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) {
             xlog::print(xlog::Level::warning, "[audio] SDL audio unavailable: %s\n", SDL_GetError());
@@ -39,8 +46,10 @@ public:
         subsystem_ = true;
         const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels_, (int)rate_};
         resize_ring();
-        // The device at 48 kHz if it can; the stream converts to what it runs at.
-        device_ = SDL_OpenAudioDevice(device, &spec);
+        // The device at 48 kHz if it can (six channels for 5.1); the stream
+        // converts to what it runs at.
+        const SDL_AudioSpec ask{SDL_AUDIO_S16LE, surround ? 6 : (int)channels_, (int)rate_};
+        device_ = SDL_OpenAudioDevice(device, &ask);
         if (!device_) {
             xlog::print(xlog::Level::warning, "[audio] cannot open the audio device: %s\n", SDL_GetError());
             return;
@@ -50,6 +59,10 @@ public:
         if (SDL_GetAudioDeviceFormat(device_, &have, &frames) && have.freq != (int)xbox_rate)
             xlog::print(xlog::Level::warning, "[audio] the device runs at %d Hz, not %u: SDL resamples\n",
                         have.freq, xbox_rate);
+        device_channels_ = have.channels > 0 ? (uint32_t)have.channels : 2;
+        if (surround && device_channels_ < 6)
+            xlog::print(xlog::Level::info, "[audio] the device has %u channels: 5.1 is downmixed to stereo\n",
+                        device_channels_);
         stream_ = SDL_CreateAudioStream(&spec, have.freq > 0 ? &have : &spec);
         if (!stream_ || !SDL_SetAudioStreamGetCallback(stream_, &SdlAudioSink::pull, this) ||
             !SDL_BindAudioStream(device_, stream_)) {
@@ -121,6 +134,16 @@ public:
     // CPU thread.
     void push(const int16_t* samples, uint32_t frames, uint32_t rate, uint32_t channels) override {
         if (!stream_ || frames == 0) return;
+        if (channels == 6 && device_channels_ < 6) {          // 5.1 on a stereo device: our downmix
+            int16_t two[256 * 2];
+            for (uint32_t done = 0; done < frames;) {
+                const uint32_t n = frames - done < 256 ? frames - done : 256;
+                xbox::surround::downmix(samples + done * 6, two, n);
+                push(two, n, rate, 2);
+                done += n;
+            }
+            return;
+        }
         if (rate != rate_ || channels != channels_) {
             // A new input format (rare): SDL converts from it from now on;
             // what is still in the ring plays in the new format.
@@ -189,6 +212,7 @@ private:
     double           ratio_set_ = 1.0;
     uint32_t         ring_ms_;
     uint32_t         rate_ = 48000, channels_ = 2;   // the current input format (CPU thread)
+    uint32_t         device_channels_ = 2;
     std::vector<int16_t> ring_;
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<uint64_t> dropped_{0}, underruns_{0};
