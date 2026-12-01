@@ -83,6 +83,22 @@ listens: RMS per second, peak, sample-to-sample jumps above 0.25 (clicks),
 repeated non-silent blocks (a stuck buffer), the spectrum of the loudest
 second, and the WAV's length against the device time run (frames / 1500).
 
+The GP's output per frame, for comparisons that lost SE frames must not
+shift (they shift the AC'97 stream by 32 samples each):
+
+    XERMU_APU_GP_DUMP=gp.dump [XERMU_APU_GP_DUMP_RING=0x800] test_runner ...
+    tools/apu_gp_dump.py gp.dump                  # the streams
+    tools/apu_gp_dump.py gp.dump 0x8000 ring.raw  # one ring, float32
+
+records every GP DMA to guest memory with its GP frame, buffer, DSP
+address, scratch base, offset and ring size (format in `ApuState::gp_dump`,
+`src/xbox/apu.hpp`); `XERMU_APU_GP_DUMP_RING` keeps only circular-scratch
+transfers into rings of that many bytes.  Off unless the variable is set.
+Seen with DirectSound's GP microcode: mixbins 0-5 (X:$1400, 32 words per
+bin) go to six 0x800-byte rings at scratch 0x8000-0xAFFF after the
+frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
+0xB000.
+
 ## Unit tests
 
 - `test_apu_dsp`: DSP56300 instruction semantics against known results
@@ -135,7 +151,16 @@ second, and the WAV's length against the device time run (frames / 1500).
   samples later (residual -55 to -78 dB); in Galleon, the output tracked
   the centre bin at -3 dB in both channels.  Lost SE frames shift the
   output against the frames by 32 samples each, so a wet/dry comparison
-  needs output taken per frame, not from the AC'97 stream.
+  needs output taken per frame (XERMU_APU_GP_DUMP, above).  With it:
+  Galleon loads no effect image, its GP passes bins 0-5 to the output
+  rings unchanged, and what it sends to bins 6/7 reaches no ring (whether
+  hardware drops it too is untested).  In The Simpsons: Road Rage (temporary
+  test hook, not committed), an impulse put into bin 0 came out of the
+  front-left ring unchanged; impulses into bins 6-13 reached no output
+  ring; one into bin 11 reached the effect code's input ring at 0.32 of
+  its level, but every reverb delay line stayed zero, so its reverb
+  produced nothing.  Whether that is the title's reverb setting (never
+  set, or off) or an emulation fault is not known yet.
 - **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
   image was loaded, its GP program rebuilt a circular-scratch DMA
   list with zero parameters; the list's transfers overwrote GP X memory

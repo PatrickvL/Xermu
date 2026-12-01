@@ -719,6 +719,38 @@ static void test_fe_halt_drops_idle_queue() {
     CHECK(trapped(), "idle voices reported again by a later scan");
 }
 
+// XERMU_APU_GP_DUMP's records: the rig's GP DMAs X:$10 to scratch $810 and
+// X:$10..$13 to output FIFO 0 every frame.
+static void test_gp_dump() {
+    ApuRig rig(false);
+    rig.apu->gp_dump.file = std::tmpfile();
+    CHECK(rig.apu->gp_dump.file != nullptr, "tmpfile");
+    if (!rig.apu->gp_dump.file) return;
+    rig.apu->gp.dma_trace = apu_gp_dma_trace;
+    for (int t = 0; t < 20000; ++t) rig.tick();
+    apu_wait_frame_job(*rig.apu);
+    FILE* f = rig.apu->gp_dump.file;
+    std::rewind(f);
+    uint32_t head[8], recs = 0, scratch = 0, fifo = 0, last_frame = 0, count = 0;
+    bool frames_ok = true;
+    while (std::fread(head, sizeof(head), 1, f) == 1) {
+        std::vector<int32_t> w(head[7]);
+        if (head[7] && std::fread(w.data(), 4, head[7], f) != head[7]) break;
+        ++recs;
+        if (head[0] < last_frame) frames_ok = false;
+        last_frame = head[0];
+        if (head[1] == 0xF && head[2] == 0x10 && head[4] == 0x810 && head[6] == 4 && head[7] == 1) {
+            if (scratch && (uint32_t)w[0] != count + 1) frames_ok = false;   // the GP's count, +1 a frame
+            count = (uint32_t)w[0];
+            ++scratch;
+        }
+        if (head[1] == 0 && head[2] == 0x10 && head[7] == 4) ++fifo;
+    }
+    CHECK(recs > 10 && recs == scratch + fifo && scratch == fifo,
+          "dump records: %u (scratch %u, FIFO %u)", recs, scratch, fifo);
+    CHECK(frames_ok, "records in frame order, the count rising by one");
+}
+
 // A FIFO the CPU repositions while a frame is in flight: the frame's output
 // goes where the FIFO is at the commit (not at the stale position, where it
 // would be played and then overwritten) and the pointer advances from there.
@@ -869,6 +901,7 @@ int main() {
     test_run_from_reset();
     test_threads();
     test_fe_halt_drops_idle_queue();
+    test_gp_dump();
     test_fifo_moved_in_flight();
     test_voice_positions();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);

@@ -28,6 +28,7 @@
 #include "device_events.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <cmath>
@@ -402,6 +403,24 @@ struct ApuState {
     // Idle voices the setup engine has reported and the front end has not
     // trapped on yet (the SE -> FE message queue); one trap at a time.
     std::deque<uint16_t> idle_queue;
+
+    // Diagnostic, off by default: XERMU_APU_GP_DUMP=<file> records every
+    // GP DMA to guest memory, tagged with the GP frame, so its output can
+    // be compared with the mixbins frame by frame (lost SE frames shift
+    // the AC'97 stream, not this).  XERMU_APU_GP_DUMP_RING=<bytes> keeps
+    // only circular-scratch transfers into rings of that size.  Record:
+    // 8 little-endian uint32 (frame, buffer, DSP address, scratch base,
+    // scratch offset, ring size, item size, word count), then the words as
+    // int32 (24-bit items sign-extended, 16-bit ones shifted up 8).  Read
+    // by tools/apu_gp_dump.py.  APU thread while frames run.
+    struct GpDump {
+        FILE*    file = nullptr;
+        uint32_t ring = 0;               // 0: all transfers
+        GpDump() = default;
+        GpDump(const GpDump&) = delete;
+        GpDump& operator=(const GpDump&) = delete;
+        ~GpDump() { if (file) std::fclose(file); }
+    } gp_dump;
 
     // Voice play positions (see ApuVoicePos) and the SSL page that
     // SET_SSL_SEGMENT_OFFSET/LENGTH write to.
@@ -977,6 +996,35 @@ inline void apu_ep_dma_load(const ApuState& apu, ApuEpDma& d) {
             d.fifo[k][i] = apu.reg(apu_ep_fifo_reg(k) + 4 * i) & papu::FIFO_VALUE;
 }
 
+// XERMU_APU_GP_DUMP (see ApuState::gp_dump): one record per GP DMA to guest.
+inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uint32_t base, uint32_t off,
+                             uint32_t size, uint32_t item_size, const uint8_t* buf, uint32_t len) {
+    ApuState& apu = *static_cast<ApuGpDma*>(host)->apu;
+    ApuState::GpDump& g = apu.gp_dump;
+    if (!g.file || (g.ring && (buf_id != 0xE || size != g.ring))) return;
+    const uint32_t n = len / item_size;
+    const uint32_t head[8] = {(uint32_t)apu.gp.frames, buf_id, dsp_addr, base, off, size, item_size, n};
+    std::fwrite(head, sizeof(head), 1, g.file);
+    for (uint32_t i = 0; i < n; ++i) {
+        int32_t v;
+        if (item_size == 2) { int16_t h; memcpy(&h, buf + i * 2, 2); v = (int32_t)h * 256; }
+        else { uint32_t u; memcpy(&u, buf + i * 4, 4); v = (int32_t)(u << 8) >> 8; }
+        std::fwrite(&v, sizeof(v), 1, g.file);
+    }
+}
+
+inline void apu_gp_dump_open(ApuState& apu) {
+    const char* path = std::getenv("XERMU_APU_GP_DUMP");
+    if (!path || !*path) return;
+    if (const char* r = std::getenv("XERMU_APU_GP_DUMP_RING")) apu.gp_dump.ring = (uint32_t)std::strtoul(r, nullptr, 0);
+    apu.gp_dump.file = std::fopen(path, "wb");
+    if (!apu.gp_dump.file) {
+        xlog::print(xlog::Level::warning, "[APU] XERMU_APU_GP_DUMP: cannot open %s\n", path);
+        return;
+    }
+    apu.gp.dma_trace = apu_gp_dma_trace;
+}
+
 inline void apu_ep_scratch_rw(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) {
     auto& d = *static_cast<ApuEpDma*>(host);
     apu_sge_rw(*d.apu, d.apu->ep.core, d.epsaddr, d.epsmaxsge, buf, addr, len, to_guest);
@@ -1025,6 +1073,7 @@ inline ApuState::ApuState() {
     gp.host = &job.dma;
     gp.scratch_rw = apu_gp_scratch_rw;
     gp.fifo_rw = apu_gp_fifo_rw;
+    apu_gp_dump_open(*this);
     mcpx_dsp_init(ep, "EP", papu::EP_XMEM_WORDS, papu::EP_YMEM_WORDS, papu::EP_PMEM_WORDS);
     job.ep_dma.apu = this;
     ep.host = &job.ep_dma;

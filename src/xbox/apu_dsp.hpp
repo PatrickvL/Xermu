@@ -2060,6 +2060,12 @@ struct McpxDsp {
     void* host = nullptr;
     void (*scratch_rw)(void* host, uint8_t* buf, uint32_t addr, uint32_t len, bool to_guest) = nullptr;
     void (*fifo_rw)(void* host, uint8_t* buf, uint32_t index, uint32_t len, bool to_guest) = nullptr;
+    // Diagnostic (null unless asked for): each DMA to guest memory, before
+    // it is written: buffer (0-3 FIFO, $E circular scratch, $F scratch),
+    // DSP address, scratch base and offset, item size (2 or 4) and the
+    // staged bytes.
+    void (*dma_trace)(void* host, uint32_t buf_id, uint32_t dsp_addr, uint32_t base, uint32_t off,
+                      uint32_t size, uint32_t item_size, const uint8_t* buf, uint32_t len) = nullptr;
 
     uint64_t frames = 0;              // frames run
     uint64_t frame_cycles = 0;        // cycles of the last frame
@@ -2209,6 +2215,8 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
                     put(i, dsp56k::mem_read(c, mspace, src));
                 }
             }
+            if (d.dma_trace)
+                d.dma_trace(d.host, buf_id, dsp_addr, scratch_base, scratch_off, scratch_size, item_size, buf, len);
             transfer(true);
         } else {
             transfer(false);
