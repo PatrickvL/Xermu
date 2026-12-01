@@ -59,12 +59,14 @@ inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
 }
 
 // A hard disk for titles booted from a disc: the five partitions of a
-// retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), small (16 MiB
-// each) and freshly formatted FATX with 16 KiB clusters, as retail disks
-// have (XAPI checks the cluster size), and empty roots.  `cache5_mb` makes
-// partition 5, the utility drive titles copy their data to (Halo's maps,
-// Galleon's resources), larger: up to
-// a retail disk's 750 MiB.  The image is held in RAM, zero pages mapped
+// retail disk (1 data E:, 2 shell C:, 3-5 cache X: Y: Z:), freshly
+// formatted FATX with 16 KiB clusters, as retail disks have (XAPI checks
+// the cluster size), and empty roots.  The data partition has 512 MiB
+// (32 K blocks; titles refuse to save, or ask to free blocks, when it has
+// fewer than they need: Halo asks for 2600), the others 16 MiB each.
+// `cache5_mb` makes partition 5, the utility drive titles copy their data
+// to (Halo's maps, Galleon's resources), larger: up to a retail disk's
+// 750 MiB.  The image is held in RAM, zero pages mapped
 // lazily, so only what the title writes takes memory.
 // XERMU_XKERNEL_CACHE_MB: partition 5's size for the tools (opt-in; 16 MiB
 // without it).
@@ -97,10 +99,10 @@ private:
 };
 
 inline XkernelDisk xkernel_title_disk(uint32_t cache5_mb = 16) {
-    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768;
+    constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768, DATA_SECTORS = 512 * 2048;
     if (cache5_mb < 16) cache5_mb = 16;
     if (cache5_mb > 750) cache5_mb = 750;
-    uint32_t sectors[PARTS] = {SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, cache5_mb * 2048};
+    uint32_t sectors[PARTS] = {DATA_SECTORS, SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, cache5_mb * 2048};
     auto put32 = [](XkernelDisk& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
     uint64_t total = FIRST_LBA;
     for (uint32_t s : sectors) total += s;
