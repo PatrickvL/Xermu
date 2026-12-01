@@ -14,6 +14,7 @@
 // the machines: each machine's power-on resets it (AudioSink::reset).
 // ---------------------------------------------------------------------------
 #include "cpu/log.hpp"
+#include "surround_tap.hpp"
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -36,6 +37,21 @@ public:
     virtual void reset() {}
 };
 
+// The host's speaker layout is 5.1: the frontend's (serviceable) setting,
+// else XERMU_AUDIO_SURROUND=1.  The WAV sink reads it once, at its first
+// push; the SDL sink takes its own from the device it opened.
+inline std::atomic<int>& audio_surround_setting() {
+    static std::atomic<int> v{-1};                    // -1: not set (the environment decides)
+    return v;
+}
+inline void audio_set_surround(bool on) { audio_surround_setting().store(on ? 1 : 0); }
+inline bool audio_surround_wanted() {
+    const int v = audio_surround_setting().load();
+    if (v >= 0) return v != 0;
+    const char* e = std::getenv("XERMU_AUDIO_SURROUND");
+    return e && e[0] == '1';
+}
+
 // Drops everything.
 class NullAudioSink final : public AudioSink {
 public:
@@ -43,8 +59,10 @@ public:
 };
 
 // Writes a 16-bit PCM WAV file; the header follows each push, so the file
-// is valid even if the process ends abruptly.  The format is the first
-// push's (later pushes in another format are dropped, with a warning).
+// is valid even if the process ends abruptly.  Channels are the host's
+// layout (stereo, or 5.1 with audio_surround_wanted), converted to; the rate
+// is the first push's (later pushes at another rate are dropped, with a
+// warning).
 class WavAudioSink final : public AudioSink {
 public:
     explicit WavAudioSink(const char* path) {
@@ -58,6 +76,17 @@ public:
 
     void push(const int16_t* samples, uint32_t frames, uint32_t rate, uint32_t channels) override {
         if (!f_ || frames == 0) return;
+        if (rate_ == 0) host_channels_ = audio_surround_wanted() ? 6 : 2;
+        if (channels != host_channels_) {          // to the host's layout (surround_tap.hpp)
+            int16_t conv[256 * 6];
+            for (uint32_t done = 0; done < frames;) {
+                const uint32_t n = frames - done < 256 ? frames - done : 256;
+                to_host_layout(samples + done * channels, channels, conv, host_channels_, n);
+                push(conv, n, rate, host_channels_);
+                done += n;
+            }
+            return;
+        }
         if (rate_ == 0) {
             rate_ = rate;
             channels_ = channels;
@@ -98,6 +127,7 @@ private:
     }
     std::FILE* f_ = nullptr;
     uint32_t   rate_ = 0, channels_ = 0, bytes_ = 0;
+    uint32_t   host_channels_ = 2;              // the host's layout: 2, or 6 (5.1)
     bool       warned_ = false;
 };
 
@@ -126,20 +156,6 @@ inline AudioSink* audio_sink_default() {
         else fallback = std::make_unique<NullAudioSink>();
     });
     return fallback.get();
-}
-
-// Host 5.1 output (surround_tap.hpp): the frontend's setting, else
-// XERMU_AUDIO_SURROUND=1.  Read when a machine is made; presentation only.
-inline std::atomic<int>& audio_surround_setting() {
-    static std::atomic<int> v{-1};                    // -1: not set (the environment decides)
-    return v;
-}
-inline void audio_set_surround(bool on) { audio_surround_setting().store(on ? 1 : 0); }
-inline bool audio_surround_wanted() {
-    const int v = audio_surround_setting().load();
-    if (v >= 0) return v != 0;
-    const char* e = std::getenv("XERMU_AUDIO_SURROUND");
-    return e && e[0] == '1';
 }
 
 } // namespace xbox

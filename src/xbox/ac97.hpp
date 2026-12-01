@@ -127,8 +127,8 @@ struct Ac97State {
     void*       irq_user = nullptr;
     bool        irq_level = false;
     AudioSink*  sink = nullptr;
-    // Host 5.1 (surround_tap.hpp): while active, PCM out's frames go to the
-    // host as the tap's six channels.  Null: none.
+    // The GP's six rings (surround_tap.hpp): while the tap is in use, the
+    // stream's frames go to the host as its six channels.  Null: none.
     SurroundTap* surround = nullptr;
     int16_t     out6[ac97::SINK_BLOCK_FRAMES * 6] = {};
 
@@ -138,6 +138,11 @@ struct Ac97State {
     int16_t     out[ac97::SINK_BLOCK_FRAMES * 6] = {};
     uint32_t    out_frames = 0, out_channels = 2, out_rate = ac97::RATE;
     bool        out_from_po = true;   // `out` holds PCM out's frames (else S/PDIF's)
+    // `out` holds silent frames clocked here for the tap (neither PCM out
+    // nor S/PDIF PCM reaches the host, and the tap is in use).
+    bool        out_from_tap = false;
+    bool        out_heard = false;    // `out` has a guest sample above the noise floor
+    bool        out_made = false;     // this sample period put a frame in `out`
     bool        logged_start[ac97::CHANNELS] = {};
     // S/PDIF: IEC 61937 burst preambles seen (AC3), and when the last one was.
     uint64_t    spdif_bursts = 0, spdif_frames = 0, spdif_last_burst = 0;
@@ -265,16 +270,50 @@ struct Ac97State {
     void flush_out() {
         if (out_frames == 0) return;
         AudioSink* to = sink ? sink : audio_sink_default();   // not kept: the default may change
-        if (surround && surround->active() && out_from_po && out_channels == 2) {
-            // The same frames, the tap's channels, PCM out's codec volume.
-            surround->take(out6, out_frames);
-            for (uint32_t i = 0; i < out_frames * 6; ++i) out6[i] = codec_volume(out6[i], i & 1);
-            to->push(out6, out_frames, out_rate, 6);
-            out_frames = 0;
-            return;
+        const bool heard = out_heard;
+        out_heard = false;
+        if (surround) {
+            if (heard && !out_from_tap) surround->heard();
+            const bool use = out_channels == 2 && surround->use();
+            report_tap_events();
+            if (use) {
+                // The same frames, the tap's channels, the codec's volume.
+                surround->take(out6, out_frames);
+                for (uint32_t i = 0; i < out_frames * 6; ++i) out6[i] = codec_volume(out6[i], i & 1);
+                to->push(out6, out_frames, out_rate, 6);
+                out_frames = 0;
+                return;
+            }
+            if (!out_from_tap) surround->skip(out_frames);
         }
-        to->push(out, out_frames, out_rate, out_channels);
+        if (out_from_tap) out_from_tap = false;               // the tap is out of use: its clock stops
+        else to->push(out, out_frames, out_rate, out_channels);
         out_frames = 0;
+    }
+    // The tap's events: logged once, and a notice for the frontend.
+    void report_tap_events() {
+        const uint32_t ev = surround->events;
+        if (!ev) return;
+        surround->events = 0;
+        const uint32_t flags = surround->audio_flags();
+        const char* mode = (flags & 0x10000) ? "Dolby Digital" : (flags & 0x20000) ? "DTS"
+                         : (flags & 0xFFFF) == 2 ? "surround" : (flags & 0xFFFF) == 1 ? "mono" : "stereo";
+        if (ev & SurroundTap::kEvSilent)
+            xlog::print(xlog::Level::info, "[ACI] console audio mode %s (AudioFlags %08X): the console's output "
+                        "has been silent for 1 s while the GP's six output rings carry sound (PCM out %s, "
+                        "S/PDIF %s)\n", mode, flags,
+                        ch[ac97::CH_PO].samples ? "running" : "never started",
+                        spdif_bursts ? "AC-3 bursts" : ch[ac97::CH_SP].samples ? "PCM" : "not started");
+        if (ev & SurroundTap::kEvUseMode) {
+            xlog::print(xlog::Level::info, "[ACI] console audio mode %s: its EP program needs EP ROM data Xermu "
+                        "does not have; the host plays the GP's six rings instead\n", mode);
+            audio_notice::post((flags & 0x30000) ? audio_notice::kTapDolby : audio_notice::kTapSurround);
+        }
+        if (ev & SurroundTap::kEvUseSilent) {
+            xlog::print(xlog::Level::info, "[ACI] the console's output is silent: the host plays the GP's six "
+                        "rings instead\n");
+            audio_notice::post(audio_notice::kTapSilent);
+        }
     }
     // The codec's volume on a PCM-out sample: master and PCM out (each 6
     // bits of attenuation in 1.5 dB steps per side, bit 15 mute; the PCM
@@ -312,11 +351,12 @@ struct Ac97State {
         if (picb(c) == 0) return;
         if (c == ac97::CH_PO || spdif_out) {
             const uint32_t rate = c == ac97::CH_PO ? po_rate() : ac97::RATE;
-            if (rate != out_rate || nch != out_channels || (c == ac97::CH_PO) != out_from_po) {
+            if (rate != out_rate || nch != out_channels || (c == ac97::CH_PO) != out_from_po || out_from_tap) {
                 flush_out();
                 out_rate = rate;
                 out_channels = nch;
                 out_from_po = c == ac97::CH_PO;
+                out_from_tap = false;
             }
         }
         for (uint32_t k = 0; k < nch && picb(c) > 0; ++k) {
@@ -334,6 +374,7 @@ struct Ac97State {
             static constexpr uint8_t kIch6[6] = {0, 1, 4, 5, 2, 3};
             if (c == ac97::CH_PO) out[out_frames * nch + (nch == 6 ? kIch6[k] : k)] = codec_volume(s, k & 1);
             else if (spdif_out) out[out_frames * nch + k] = s;          // digital: no codec volume
+            if ((c == ac97::CH_PO || spdif_out) && (s > 4 || s < -4)) out_heard = true;
             if (c == ac97::CH_SP) spdif_word(k, s);
         }
         if (c == ac97::CH_SP) ++spdif_frames;
@@ -341,7 +382,10 @@ struct Ac97State {
             spdif_logged_pcm = true;
             xlog::print(xlog::Level::info, "[ACI] S/PDIF PCM to the host (PCM out not running)\n");
         }
-        if ((c == ac97::CH_PO || spdif_out) && ++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
+        if (c == ac97::CH_PO || spdif_out) {
+            out_made = true;
+            if (++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
+        }
         if (picb(c) == 0) buffer_done(c);
     }
 
@@ -355,8 +399,9 @@ struct Ac97State {
         spdif_last_burst = spdif_frames;
         if (!spdif_logged_ac3) {
             spdif_logged_ac3 = true;
-            xlog::print(xlog::Level::info, "[ACI] S/PDIF carries IEC 61937 bursts (AC3): not played, "
-                                           "the analog PCM out has the mix\n");
+            xlog::print(xlog::Level::info, "[ACI] S/PDIF carries IEC 61937 bursts (AC3): not decoded; "
+                                           "the host plays PCM out, else the GP's six rings\n");
+            audio_notice::post(audio_notice::kSpdifAc3);
         }
     }
 
@@ -385,7 +430,24 @@ struct Ac97State {
             transfer_frame(ac97::CH_PO);
             transfer_frame(ac97::CH_MC);
             transfer_frame(ac97::CH_SP);
+            if (!out_made && surround) tap_clock();
+            out_made = false;
         }
+    }
+
+    // No guest stream reached the host this sample period (PCM out stopped,
+    // S/PDIF stopped or AC-3): while the tap is in use, a frame for it.
+    void tap_clock() {
+        if (!out_from_tap) {
+            if (!surround->use()) return;
+            flush_out();
+            out_rate = ac97::RATE;
+            out_channels = 2;
+            out_from_po = false;
+            out_from_tap = true;
+        }
+        out[out_frames * 2] = out[out_frames * 2 + 1] = 0;
+        if (++out_frames >= ac97::SINK_BLOCK_FRAMES) flush_out();
     }
 
     // Host side: hand what is buffered to the sink (end of the run).

@@ -656,23 +656,40 @@ static void SDLCALL dialog_callback(void* userdata, const char* const* filelist,
 }
 
 // Host audio (the AudioSink): apply Settings::audio_device / audio_volume /
-// audio_muted.  Called at startup and whenever they change.  The sink is an
-// SDL audio stream on the chosen device (reopened when it changes); volume
-// and mute are host gain only.  XERMU_AUDIO_WAV=<path> writes a file
-// instead, XERMU_AUDIO=0 turns host audio off.
+// audio_muted / audio_output_51.  Called at startup, whenever they change
+// and when the platform's devices change (`devices_changed`).  The sink is
+// an SDL audio stream on the chosen device (reopened when it or the layout
+// changes); volume and mute are host gain only.  The speaker layout is only
+// what the device can service: 5.1 needs a device reporting six channels
+// (probe) and opening with them, else stereo, and a missing device is the
+// system default.  Returns a notice for the user when the settings could not
+// be followed ("" otherwise, and for the same notice again).
+// XERMU_AUDIO_WAV=<path> writes a file instead, XERMU_AUDIO=0 turns host
+// audio off.
 static std::unique_ptr<SdlAudioSink> g_audio_sink;
 static std::vector<std::unique_ptr<SdlAudioSink>> g_audio_retired;   // freed once emulation stops
 static std::string g_audio_device;
 static bool g_audio_51 = false;
-static void audio_settings_changed(const frontend::Settings& settings) {
-    xbox::audio_set_surround(settings.audio_output_51);   // (machines made from now on)
+static SdlAudioSink::Probe g_audio_probe;
+static std::string g_audio_notice;                                   // the last notice given
+static std::string audio_settings_changed(const frontend::Settings& settings, frontend::UiState& ui,
+                                          bool devices_changed = false) {
     const char* off = std::getenv("XERMU_AUDIO");
-    if (std::getenv("XERMU_AUDIO_WAV") || (off && !strcmp(off, "0"))) return;
-    if (!g_audio_sink || settings.audio_device != g_audio_device || settings.audio_output_51 != g_audio_51) {
+    if (std::getenv("XERMU_AUDIO_WAV") || (off && !strcmp(off, "0"))) {
+        xbox::audio_set_surround(settings.audio_output_51);          // a file can take either layout
+        ui.audio_device_channels = settings.audio_output_51 ? 6 : 2;
+        return "";
+    }
+    const bool was_found = g_audio_probe.found;
+    if (!g_audio_sink || settings.audio_device != g_audio_device || devices_changed)
+        g_audio_probe = SdlAudioSink::probe(settings.audio_device);
+    const bool want51 = settings.audio_output_51 && g_audio_probe.channels >= 6;
+    if (!g_audio_sink || settings.audio_device != g_audio_device || want51 != g_audio_51 ||
+        (devices_changed && (!g_audio_sink->ok() || g_audio_probe.found != was_found))) {
         // The emulator may be pushing to the old sink right now: it is
         // retired (muted), not freed, until audio_shutdown.
         g_audio_device = settings.audio_device;
-        g_audio_51 = settings.audio_output_51;
+        g_audio_51 = want51;
         auto sink = std::make_unique<SdlAudioSink>(SdlAudioSink::find_device(g_audio_device), 120, g_audio_51);
         xbox::audio_sink_set_default(sink->ok() ? sink.get() : nullptr);
         if (g_audio_sink) {
@@ -682,6 +699,39 @@ static void audio_settings_changed(const frontend::Settings& settings) {
         g_audio_sink = std::move(sink);
     }
     g_audio_sink->set_gain(settings.audio_muted ? 0.0f : settings.audio_volume / 100.0f);
+    const bool is51 = g_audio_sink->ok() && g_audio_sink->host_channels() == 6;
+    xbox::audio_set_surround(is51);
+    int channels = g_audio_sink->ok() ? int(std::max<uint32_t>(g_audio_probe.channels, 2)) : 0;
+    if (want51 && !is51) channels = std::min(channels, 2);           // reported six, would not open with them
+    ui.audio_device_channels = channels;
+    std::string notice;
+    if (!g_audio_sink->ok()) notice = "No audio output: the audio device cannot be opened";
+    else if (!g_audio_probe.found)
+        notice = "Audio output device \"" + settings.audio_device + "\" not found: playing on the system default";
+    if (settings.audio_output_51 && !is51 && g_audio_sink->ok())
+        notice += std::string(notice.empty() ? "" : ". ") +
+                  "Speakers: this output device has no 5.1 (" + std::to_string(g_audio_probe.channels) +
+                  " channels): playing stereo";
+    if (notice == g_audio_notice) return "";
+    g_audio_notice = notice;
+    return notice;
+}
+// The machine's audio notices (surround_tap.hpp): what Xermu does when the
+// title's own output cannot be heard.  Polled by the frontend's loop.
+static void audio_machine_notices(frontend::UiState& ui) {
+    const uint32_t bits = xbox::audio_notice::take();
+    if (!bits) return;
+    const bool six = g_audio_sink ? g_audio_sink->ok() && g_audio_sink->host_channels() == 6
+                                  : xbox::audio_surround_wanted();
+    const char* how = six ? "playing the title's 5.1 mix instead" : "playing the title's 5.1 mix, downmixed to stereo";
+    using namespace xbox::audio_notice;
+    if (bits & (kTapSurround | kTapDolby))
+        ui.notify(std::string("Console audio mode ") + ((bits & kTapDolby) ? "Dolby Digital" : "Surround") +
+                  ": the title's encoder needs console data Xermu doesn't have; " + how);
+    if (bits & kTapSilent) ui.notify(std::string("The title's audio output stays silent; ") + how);
+    if (bits & kSpdifAc3)
+        ui.notify("The title sends Dolby Digital over S/PDIF, which Xermu doesn't decode; "
+                  "its mix plays instead when available");
 }
 static void audio_shutdown() {   // after emulation has stopped
     xbox::audio_sink_set_default(nullptr);
@@ -1613,7 +1663,7 @@ int main(int argc, char** argv) {
     xbox::scan_boot_files(app.detected, data_root);
     app.build_extra_boots();
     app.rescan_library();
-    audio_settings_changed(app.settings);
+    if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
     if (first_run) app.save_settings();
 
     // NV2A renderer (render scale applies from here on).
@@ -1679,6 +1729,15 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_GAMEPAD_ADDED:
                 app.gamepad_added(event.gdevice.which);
+                break;
+            // Audio devices came, went or changed format: what the chosen
+            // device can service again (the sink is reopened if that changed).
+            case SDL_EVENT_AUDIO_DEVICE_ADDED:
+            case SDL_EVENT_AUDIO_DEVICE_REMOVED:
+            case SDL_EVENT_AUDIO_DEVICE_FORMAT_CHANGED:
+                if (!event.adevice.recording)
+                    if (std::string m = audio_settings_changed(app.settings, app.ui, true); !m.empty())
+                        app.ui.notify(m);
                 break;
             case SDL_EVENT_GAMEPAD_REMOVED:
                 app.gamepad_removed(event.gdevice.which);
@@ -1908,7 +1967,9 @@ int main(int argc, char** argv) {
         // Requests from the UI.
         const auto& act = ui.act;
         if (act.settings_changed) app.mark_settings();
-        if (act.audio_changed) audio_settings_changed(app.settings);
+        audio_machine_notices(ui);
+        if (act.audio_changed)
+            if (std::string m = audio_settings_changed(app.settings, ui); !m.empty()) ui.notify(m);
         if (act.log_changed) apply_log_settings();
         if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
         if (act.open_xbe) app.request_pick(DIALOG_XBE);

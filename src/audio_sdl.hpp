@@ -18,10 +18,12 @@
 // slower (AudioDriftControl, through SDL's stream frequency ratio): a host
 // rate adjustment only, never seen by the guest.
 //
-// Host 5.1 (`surround`): the device is opened asking for six channels; 5.1
-// pushes go to it as they are when it gives six or more, else they are
-// downmixed to stereo here (ITU-R BS.775, surround_tap.hpp), the same every
-// time rather than whatever the platform's mixer does.
+// Host layout: stereo, or 5.1 (`surround`) when the device opens with six
+// or more channels (the frontend asks for it only when probe() says the
+// device has them).  Every push is converted here to that layout
+// (surround_tap.hpp's to_host_layout: stereo to the front pair of 5.1, 5.1
+// to stereo by the ITU-R BS.775 downmix), the same every time rather than
+// whatever SDL or the platform's mixer would do.
 // ---------------------------------------------------------------------------
 #include "audio_drift.hpp"
 #include "xbox/audio_sink.hpp"
@@ -59,10 +61,11 @@ public:
         if (SDL_GetAudioDeviceFormat(device_, &have, &frames) && have.freq != (int)xbox_rate)
             xlog::print(xlog::Level::warning, "[audio] the device runs at %d Hz, not %u: SDL resamples\n",
                         have.freq, xbox_rate);
-        device_channels_ = have.channels > 0 ? (uint32_t)have.channels : 2;
-        if (surround && device_channels_ < 6)
-            xlog::print(xlog::Level::info, "[audio] the device has %u channels: 5.1 is downmixed to stereo\n",
-                        device_channels_);
+        const uint32_t device_channels = have.channels > 0 ? (uint32_t)have.channels : 2;
+        host_channels_ = surround && device_channels >= 6 ? 6 : 2;
+        if (surround && device_channels < 6)
+            xlog::print(xlog::Level::info, "[audio] the device opened with %u channels: stereo, 5.1 is downmixed\n",
+                        device_channels);
         stream_ = SDL_CreateAudioStream(&spec, have.freq > 0 ? &have : &spec);
         if (!stream_ || !SDL_SetAudioStreamGetCallback(stream_, &SdlAudioSink::pull, this) ||
             !SDL_BindAudioStream(device_, stream_)) {
@@ -87,6 +90,31 @@ public:
     SdlAudioSink& operator=(const SdlAudioSink&) = delete;
 
     bool ok() const { return stream_ != nullptr; }
+    // The host layout every push is converted to: 2 or 6.
+    uint32_t host_channels() const { return host_channels_; }
+
+    // What the playback device named `name` ("" : the default) offers:
+    // whether it was found (else the default stands in) and its channel
+    // count as the platform reports it, without opening it (0: no device).
+    struct Probe { bool found = true; uint32_t channels = 0; };
+    static Probe probe(const std::string& name) {
+        Probe p;
+        if (!SDL_InitSubSystem(SDL_INIT_AUDIO)) return p;
+        SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK;
+        if (!name.empty()) {
+            p.found = false;
+            int n = 0;
+            if (SDL_AudioDeviceID* ids = SDL_GetAudioPlaybackDevices(&n)) {
+                for (int i = 0; i < n; ++i)
+                    if (const char* d = SDL_GetAudioDeviceName(ids[i]); d && name == d) { id = ids[i]; p.found = true; }
+                SDL_free(ids);
+            }
+        }
+        SDL_AudioSpec spec{};
+        if (SDL_GetAudioDeviceFormat(id, &spec, nullptr) && spec.channels > 0) p.channels = (uint32_t)spec.channels;
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return p;
+    }
 
     // Host-side gain (volume, mute): not seen by the guest.
     void set_gain(float gain) { if (stream_) SDL_SetAudioStreamGain(stream_, gain); }
@@ -134,12 +162,12 @@ public:
     // CPU thread.
     void push(const int16_t* samples, uint32_t frames, uint32_t rate, uint32_t channels) override {
         if (!stream_ || frames == 0) return;
-        if (channels == 6 && device_channels_ < 6) {          // 5.1 on a stereo device: our downmix
-            int16_t two[256 * 2];
+        if (channels != host_channels_) {                     // to the host's layout
+            int16_t conv[256 * 6];
             for (uint32_t done = 0; done < frames;) {
                 const uint32_t n = frames - done < 256 ? frames - done : 256;
-                xbox::surround::downmix(samples + done * 6, two, n);
-                push(two, n, rate, 2);
+                xbox::to_host_layout(samples + done * channels, channels, conv, host_channels_, n);
+                push(conv, n, rate, host_channels_);
                 done += n;
             }
             return;
@@ -212,7 +240,7 @@ private:
     double           ratio_set_ = 1.0;
     uint32_t         ring_ms_;
     uint32_t         rate_ = 48000, channels_ = 2;   // the current input format (CPU thread)
-    uint32_t         device_channels_ = 2;
+    uint32_t         host_channels_ = 2;            // the layout pushes are converted to
     std::vector<int16_t> ring_;
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<uint64_t> dropped_{0}, underruns_{0};

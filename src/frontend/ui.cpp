@@ -193,20 +193,37 @@ void tab_general(UiState& ui) {
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
     {
-        const char* outs[] = {"Stereo", "5.1"};
-        int cur = s.audio_output_51 ? 1 : 0;
+        // Only what the device can service: 5.1 needs six channels.
+        const bool can51 = ui.audio_device_channels >= 6;
+        const bool is51 = s.audio_output_51 && can51;
         ImGui::SetNextItemWidth(px(160));
-        if (ImGui::Combo("Speakers", &cur, outs, 2)) {
-            s.audio_output_51 = cur == 1;
-            ui.act.settings_changed = ui.act.audio_changed = true;
+        if (ImGui::BeginCombo("Speakers", is51 ? "5.1" : "Stereo")) {
+            if (ImGui::Selectable("Stereo", !is51) && s.audio_output_51) {
+                s.audio_output_51 = false;
+                ui.act.settings_changed = ui.act.audio_changed = true;
+            }
+            if (ImGui::Selectable("5.1", is51, can51 ? 0 : ImGuiSelectableFlags_Disabled) && !s.audio_output_51) {
+                s.audio_output_51 = true;
+                ui.act.settings_changed = ui.act.audio_changed = true;
+            }
+            if (!can51 && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                ImGui::SetTooltip("This output device offers %d channels; 5.1 needs six.",
+                                  ui.audio_device_channels);
+            ImGui::EndCombo();
         }
-        help_marker("5.1: the six channels of the title's mix, when it has them, to a 5.1 device (a stereo "
-                    "device gets a downmix).  Applies when a title starts.");
+        char tip[400];
+        snprintf(tip, sizeof tip, "%s%s",
+                 "Stereo or 5.1 speakers on the output device; 5.1 is offered only when the device has six "
+                 "channels.  Whatever the console audio mode, the title is heard: stereo titles on the front "
+                 "pair, 5.1 mixes downmixed for stereo speakers.",
+                 s.audio_output_51 && !can51 ? "  (5.1 is kept for when a 5.1 device is back: stereo now.)" : "");
+        help_marker(tip);
         const char* modes[] = {"Stereo", "Surround", "Dolby Digital"};
         ImGui::SetNextItemWidth(px(160));
         if (ImGui::Combo("Console audio mode", &s.audio_mode, modes, 3)) ui.act.settings_changed = true;
         help_marker("The emulated console's audio setting, which titles read.  Stereo leaves the EEPROM's "
-                    "own setting.  Applies when a title starts.");
+                    "own setting.  Surround and Dolby Digital: the console's encoder program needs data Xermu "
+                    "doesn't have, so Xermu plays the title's own 5.1 mix instead (DirectSound titles).  Applies when a title starts.");
     }
 
     ImGui::SeparatorText("Interface");

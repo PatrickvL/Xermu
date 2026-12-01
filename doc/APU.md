@@ -146,24 +146,14 @@ identical: WAV md5 with the JIT on and off, Ultra Bust-A-Move, Galleon,
 Halo, both thread modes.  Keeping A and B in host registers across a block
 was tried and measured slower (Ultra Bust-A-Move +3-5 %): not kept.
 
-## Host 5.1 output
+## Host output: speakers, console audio mode, the six-ring tap
 
 DirectSound's GP program writes its final mix every frame as six blocks of
 32 samples, one per speaker mixbin (front left, front right, center, LFE,
 back left, back right: X:$1400 + 32 * bin), to rings in its circular
 scratch, where the EP reads them to downmix (stereo modes) or encode
 (Dolby Digital).  Seen in Ultra Bust-A-Move, Halo and Galleon in the
-stereo, surround and Dolby Digital console modes.  With host 5.1 on
-(frontend Settings > Audio > Speakers: 5.1; headless
-`XERMU_AUDIO_SURROUND=1`) and that pattern seen, the host gets these six
-channels (`src/xbox/surround_tap.hpp`) instead of PCM out's stereo: the
-same frame count at the same device time, PCM out's codec volume applied.
-Presentation only, nothing goes back to the guest, and deterministic: the
-blocks are taken at the frame's commit.  Without the pattern for more than
-8 GP frames, the stereo stream goes out as before.  A device that does not
-open with six channels gets an ITU-R BS.775 downmix (L = FL + 0.7071 (FC +
-BL), R likewise, no LFE, saturated) done here, not by the platform mixer.
-Off by default: then output is unchanged (WAV md5).
+stereo, surround and Dolby Digital console modes.
 
 The console's audio setting, which titles read from the EEPROM's
 AudioFlags, is a frontend setting (Settings > Audio > Console audio mode;
@@ -171,11 +161,41 @@ headless `XERMU_AUDIO_MODE=surround|dolby_digital`): Stereo leaves the
 EEPROM's own value; Surround sets 0x2, Dolby Digital 0x10002 (surround and
 AC-3).  In the surround and Dolby Digital modes DirectSound loads an EP
 program that reads tables at EP Y:$800-$FFF, which nothing writes (ROM on
-the console, not emulated), and the EP then makes no output: the analog
-stream is silent.  Host 5.1 does not depend on the EP.  Measured with host
-5.1 in Dolby Digital mode (HLE, 8000 steps, ~7.5 guest seconds): Ultra
-Bust-A-Move FL -21.4 / FR -22.3 dBFS, other channels silent; Galleon FC
--39.9 dBFS only; Halo FL/FR -23.5, BL/BR -29.5, FC/LFE -78.8 dBFS.
+the console, not emulated), and the EP then makes no output: PCM out stays
+silent and S/PDIF carries no AC-3.
+
+What the host plays (`src/xbox/surround_tap.hpp`, `src/xbox/ac97.hpp`):
+
+| Console mode (EEPROM) | Host stereo | Host 5.1 |
+|---|---|---|
+| Stereo (or mono) | PCM out, unchanged | PCM out on the front pair, the rest silent (no upmix) |
+| Surround, Dolby Digital | the six rings, ITU downmix | the six rings |
+
+- The six rings replace the guest's stream (PCM out, else S/PDIF PCM) at
+  the same frame count and device time, with the codec's volume; when
+  neither stream runs, the AC'97 clocks the rings itself.  Without the
+  six-ring pattern for more than 8 GP frames, the guest's stream goes out.
+- Incompatibility detection, any mode: when the guest's stream has carried
+  no sample above 4 LSB for 1500 GP frames (1 s) in which the rings carried
+  sound, the guest's output counts as silent and the rings play, until the
+  guest's stream carries sound again.  An S/PDIF stream with IEC 61937
+  (AC-3) bursts is not decoded.  Each case is logged once (`[ACI]`, info)
+  and shown as a frontend notice.  It only reads device state: nothing
+  guest-visible changes.
+- The host's layout is the sink's: stereo, or 5.1 when the device has six
+  channels.  The frontend offers 5.1 under Speakers only when the output
+  device reports six or more channels (SDL's device format, checked again
+  when it opens, and on every audio device change); a stored 5.1 setting is
+  kept but played as stereo, with a notice, while the device cannot.
+  Headless: `XERMU_AUDIO_SURROUND=1` makes the WAV 5.1, else stereo.
+  Conversions are ours (the ITU-R BS.775 downmix L = FL + 0.7071 (FC + BL),
+  R likewise, no LFE, saturated), not SDL's or the platform's.
+
+Measured with the six rings in Dolby Digital mode (HLE, 8000 steps, ~7.5
+guest seconds): Ultra Bust-A-Move FL -21.4 / FR -22.3 dBFS, other channels
+silent; Galleon FC -39.9 dBFS only; Halo FL/FR -23.5, BL/BR -29.5, FC/LFE
+-78.8 dBFS.  No real 5.1 device has been tried: 5.1 output is verified only
+in WAV files.
 
 ## Verifying sound headlessly
 

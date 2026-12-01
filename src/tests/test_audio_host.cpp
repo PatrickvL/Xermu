@@ -77,10 +77,9 @@ static void test_surround() {
     CHECK(f.s[0][0] == 0x10000 && f.s[3][0] == 0x40000 && f.s[5][31] == 0x60000 + 31 * 256,
           "bin samples kept by bin");
     SurroundTap tap;
-    tap.enabled = true;
-    CHECK(!tap.active(), "not active before the pattern");
+    CHECK(!tap.detected, "not detected before the pattern");
     tap.frame(f);
-    CHECK(tap.active() && tap.count == FRAME, "active after a frame with six bins (%u frames)", tap.count);
+    CHECK(tap.detected && tap.count == FRAME, "detected after a frame with six bins (%u frames)", tap.count);
     int16_t out[40 * CHANNELS];
     tap.take(out, 40);
     bool order_ok = true;
@@ -103,13 +102,9 @@ static void test_surround() {
     // Frames without the pattern: still active for a few, then not (and emptied).
     SurroundFrame none;
     for (uint32_t k = 0; k < SurroundTap::kMissLimit; ++k) tap.frame(none);
-    CHECK(tap.active(), "a few frames without the pattern keep it");
+    CHECK(tap.detected, "a few frames without the pattern keep it");
     tap.frame(none);
-    CHECK(!tap.active() && tap.count == 0, "then stereo again");
-    // Not wanted by the host: never active.
-    SurroundTap off;
-    off.frame(f);
-    CHECK(!off.active(), "host setting off: not active");
+    CHECK(!tap.detected && tap.count == 0, "then the pattern is lost");
 
     // Downmix: L = FL + 0.7071 (FC + BL), R = FR + 0.7071 (FC + BR), no LFE, saturated.
     const int16_t in[3 * 6] = {
@@ -124,10 +119,93 @@ static void test_surround() {
     CHECK(two[4] == 32767 && two[5] == 32767, "saturates: %d %d", two[4], two[5]);
 }
 
+// When the tap replaces the guest's stream: the console mode from the
+// EEPROM, the silence detection, and the events reported once.
+static void test_tap_use() {
+    using namespace surround;
+    uint8_t ee[256] = {};
+    SurroundFrame loud, quiet;
+    for (uint32_t b = 0; b < CHANNELS; ++b) {
+        block(loud, MIXBUF_X + 32 * b, 0x10000);
+        block(quiet, MIXBUF_X + 32 * b, 0);
+    }
+    for (uint32_t i = 0; i < FRAME; ++i)
+        for (uint32_t b = 0; b < CHANNELS; ++b) quiet.s[b][i] = 0;
+    // Stereo console, the guest heard: never.
+    SurroundTap t;
+    t.eeprom = ee;
+    for (uint32_t k = 0; k < 3000; ++k) {
+        t.frame(loud);
+        if (k % 8 == 0) t.heard();
+        t.skip(FRAME);
+    }
+    CHECK(!t.use() && !t.silent_out && t.events == 0, "stereo, guest heard: the guest's stream");
+    // Silent rings never count as unheard.
+    t.heard();
+    for (uint32_t k = 0; k < 3000; ++k) t.frame(quiet);
+    CHECK(!t.use(), "stereo, all silent: the guest's stream");
+    // Rings with sound, guest silent for a second: the tap, one event each.
+    for (uint32_t k = 0; k < SurroundTap::kUnheardLimit - 1; ++k) t.frame(loud);
+    CHECK(!t.use(), "not before 1 s");
+    t.frame(loud);
+    CHECK(t.silent_out && t.use() && t.events == (SurroundTap::kEvSilent | SurroundTap::kEvUseSilent),
+          "silent guest for 1 s: the tap (events %X)", t.events);
+    t.events = 0;
+    t.heard();
+    CHECK(!t.use() && !t.silent_out, "the guest heard again: its stream");
+    for (uint32_t k = 0; k < SurroundTap::kUnheardLimit; ++k) t.frame(loud);
+    CHECK(t.use() && t.events == 0, "again silent: the tap, no second report");
+    // Surround and Dolby Digital consoles: the tap as soon as the pattern is there.
+    for (uint32_t flags : {0x2u, 0x10002u, 0x10000u}) {
+        SurroundTap m;
+        memcpy(ee + 0x98, &flags, 4);
+        m.eeprom = ee;
+        CHECK(!m.use(), "%X: not before the pattern", flags);
+        m.frame(quiet);
+        m.heard();
+        CHECK(m.use() && m.events == SurroundTap::kEvUseMode, "%X: the tap at once", flags);
+    }
+    const uint32_t mono = 1;
+    memcpy(ee + 0x98, &mono, 4);
+    SurroundTap m;
+    m.eeprom = ee;
+    m.frame(loud);
+    CHECK(!m.use(), "mono console: the guest's stream");
+    // skip keeps the tap aligned with the guest's stream.
+    SurroundTap a;
+    a.frame(loud);
+    a.frame(loud);
+    a.skip(40);
+    CHECK(a.count == 24, "skip: %u left", a.count);
+    a.skip(100);
+    CHECK(a.count == 0, "skip past the end: empty");
+}
+
+// Host layouts: copies, stereo to the front pair, 4 channels and 5.1 down.
+static void test_layout() {
+    const int16_t st[2] = {1000, -2000};
+    int16_t six[6], two[2];
+    to_host_layout(st, 2, six, 6, 1);
+    CHECK(six[0] == 1000 && six[1] == -2000 && six[2] == 0 && six[3] == 0 && six[4] == 0 && six[5] == 0,
+          "stereo to 5.1: the front pair only");
+    to_host_layout(st, 2, two, 2, 1);
+    CHECK(two[0] == 1000 && two[1] == -2000, "stereo to stereo: copied");
+    const int16_t quad[4] = {0, 0, 4000, -4000};
+    to_host_layout(quad, 4, two, 2, 1);
+    CHECK(two[0] == 2828 && two[1] == -2828, "quad to stereo: backs at 0.7071 (%d %d)", two[0], two[1]);
+    to_host_layout(quad, 4, six, 6, 1);
+    CHECK(six[4] == 4000 && six[5] == -4000 && six[0] == 0, "quad to 5.1: backs");
+    const int16_t s51[6] = {0, 0, 10000, 30000, 4000, -4000};
+    to_host_layout(s51, 6, two, 2, 1);
+    CHECK(two[0] == 9899 && two[1] == 4243, "5.1 to stereo: the downmix (%d %d)", two[0], two[1]);
+}
+
 } // namespace
 
 int main() {
     test_surround();
+    test_tap_use();
+    test_layout();
     for (double d : {0.001, -0.001, 0.003, -0.003, 0.0045}) {
         Sim s;
         s.run(120, d);

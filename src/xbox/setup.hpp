@@ -529,8 +529,10 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->ac97.ram_size     = exec.ram_size;
     hw->ac97.irq_callback = ac97_irq_callback;
     hw->ac97.irq_user     = &hw->pic;
-    // Host 5.1: the GP's six output rings instead of PCM out's stereo.
-    hw->surround.enabled  = audio_surround_wanted();
+    // The GP's six output rings for the host when the guest's own output
+    // cannot be heard (surround_tap.hpp); the console mode from the EEPROM.
+    hw->surround.eeprom   = hw->smbus.eeprom;
+    audio_notice::take();                     // the last machine's notices
     apu_set_surround(hw->apu, &hw->surround);
     hw->ac97.surround     = &hw->surround;
     // The host's audio sink outlives machines: nothing the last one queued

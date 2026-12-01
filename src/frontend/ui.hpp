@@ -71,6 +71,9 @@ struct UiState {
     // Short notices in a corner (controller plugged in, screenshot saved).
     struct Toast { std::string text; double shown_at = -1; };
     std::vector<Toast> toasts;
+    // Channels the host audio device can be used with (main.cpp sets it:
+    // 0 no device, 2 stereo, 6 or more 5.1 possible).
+    int   audio_device_channels = 2;
     // A modal error (boot failed, title halted) until dismissed.
     std::string error_title, error_text;
     // The controller menu (Guide, or Back + Start): the running bar's and

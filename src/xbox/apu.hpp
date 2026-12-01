@@ -376,7 +376,7 @@ struct ApuFrameJob {
     uint32_t   cvl[APU_VOICE_LISTS] = {}, nvl[APU_VOICE_LISTS] = {};
     uint32_t   idle_count = 0;
     uint16_t   idle[APU_VOICE_LISTS * APU_MAX_VOICES] = {};
-    SurroundFrame surround;     // the GP's six output rings this frame (host 5.1)
+    SurroundFrame surround;     // the GP's six output rings this frame (surround_tap.hpp)
 };
 
 struct ApuState {
@@ -436,8 +436,8 @@ struct ApuState {
         GpDump& operator=(const GpDump&) = delete;
         ~GpDump() { if (file) std::fclose(file); }
     } gp_dump;
-    // Host 5.1 output (surround_tap.hpp), when the machine has one: the
-    // frame job collects the GP's six ring blocks, the commit hands them on.
+    // The GP's six rings for the host (surround_tap.hpp), when the machine
+    // has a tap: the frame job collects the GP's six ring blocks, the commit hands them on.
     SurroundTap* surround = nullptr;
 
     // Voice play positions (see ApuVoicePos) and the SSL page that
@@ -1018,7 +1018,7 @@ inline void apu_ep_dma_load(const ApuState& apu, ApuEpDma& d) {
 inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uint32_t base, uint32_t off,
                              uint32_t size, uint32_t item_size, const uint8_t* buf, uint32_t len) {
     ApuState& apu = *static_cast<ApuGpDma*>(host)->apu;
-    if (apu.surround && apu.surround->enabled) apu.job.surround.dma(buf_id, dsp_addr, item_size, buf, len);
+    if (apu.surround) apu.job.surround.dma(buf_id, dsp_addr, item_size, buf, len);
     ApuState::GpDump& g = apu.gp_dump;
     if (!g.file || (g.ring && (buf_id != 0xE || size != g.ring))) return;
     const uint32_t n = len / item_size;
@@ -1032,10 +1032,10 @@ inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uin
     }
 }
 
-// Host 5.1: the tap the GP's ring blocks go to (setup, before frames run).
+// The tap the GP's ring blocks go to (setup, before frames run).
 inline void apu_set_surround(ApuState& apu, SurroundTap* tap) {
     apu.surround = tap;
-    if (tap && tap->enabled) apu.gp.dma_trace = apu_gp_dma_trace;
+    if (tap) apu.gp.dma_trace = apu_gp_dma_trace;
 }
 
 inline void apu_gp_dump_open(ApuState& apu) {
@@ -1856,7 +1856,7 @@ inline void apu_frame_commit(ApuState& apu) {
     }
     for (uint32_t i = 0; i < j.idle_count; ++i) apu.idle_queue.push_back(j.idle[i]);
     apu_fe_next_idle(apu);
-    if (j.gp && apu.surround && apu.surround->enabled) apu.surround->frame(j.surround);
+    if (j.gp && apu.surround) apu.surround->frame(j.surround);
 }
 
 // The queued commit of frame `seq` (a frame committed early is not again).
