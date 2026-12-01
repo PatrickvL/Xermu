@@ -76,10 +76,22 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 
 // --time in the XBE modes: run time, translations, and stores by host code
 // (HLE, devices) into write-protected code pages.
-static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::time_point t0) {
-    printf("[test_runner] time %.3f ms, traces built %llu, phys write faults %llu\n",
-           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(),
+// The guest time is the device time the run reached, and its ratio to the
+// host time the emulated speed (1 = real time).
+static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::time_point t0,
+                            uint64_t device_time) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    const double guest = double(device_time) / xbox::DEVICE_TICKS_PER_SECOND;
+    printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), traces built %llu, "
+           "phys write faults %llu\n", ms, guest, ms > 0 ? guest * 1000.0 / ms : 0.0,
            (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load());
+}
+
+// --guest-seconds: stop once the device time reaches the budget.
+static double guest_seconds = 0;
+static bool guest_time_up(const xbox::XboxSystem& sys) {
+    return guest_seconds > 0 && sys.hw &&
+           double(sys.hw->device_time) >= guest_seconds * xbox::DEVICE_TICKS_PER_SECOND;
 }
 
 // ---------------------------------------------------------------------------
@@ -89,7 +101,7 @@ static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::tim
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -131,6 +143,9 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
+            argi += 2;
+        } else if (strcmp(argv[argi], "--guest-seconds") == 0 && argi + 1 < argc) {
+            guest_seconds = strtod(argv[argi + 1], nullptr);  // XBE mode: device-time budget
             argi += 2;
         } else if (strcmp(argv[argi], "--time") == 0) {
             report_time = true;   // print the run time (benchmarks)
@@ -395,10 +410,10 @@ int main(int argc, char** argv) {
                 sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
                 const auto t0 = std::chrono::steady_clock::now();
                 int run_iters = 0;
-                while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
+                while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
                     ++run_iters;
                 }
-                if (report_time) print_hle_stats(*sys.exec, t0);
+                if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time);
                 if (run_iters >= max_run_iters)
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
@@ -448,10 +463,10 @@ int main(int argc, char** argv) {
         // Run to completion (handles threads + DPCs via run_step)
         const auto t0 = std::chrono::steady_clock::now();
         int run_iters = 0;
-        while (run_iters < max_run_iters && xbox::run_step(sys, 1'000'000)) {
+        while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
             ++run_iters;
         }
-        if (report_time) print_hle_stats(*sys.exec, t0);
+        if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time);
         if (run_iters >= max_run_iters)
             fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                     run_iters, sys.exec->ctx.eip);

@@ -1258,6 +1258,28 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         }
         return any;
     };
+    // Device time passes in ticks; an advance ends early at an interrupt,
+    // as an idle CPU wakes for one: a line with a connected ISR that rises
+    // ends it, so the next step calls the ISR within a device tick.  (Run
+    // to its end, the blocked-step advance below delayed the APU's front-end
+    // traps, which DirectSound's ISR resumes, by up to 1.5 audio frames
+    // each; the SE skips a frame while the front end is trapped.)
+    // (`busy`: lines that do not end it.)
+    auto advance = [&](uint64_t ticks, uint32_t busy = 0) {
+        if (!sys.exec->tick_fn) return;
+        uint32_t seen = sys.irq_lines_seen;
+        for (uint64_t t = 0; t < ticks; ++t) {
+            sys.exec->tick_fn(sys.exec->tick_user);
+            if (sys.hle_heap.isrs.empty()) continue;
+            const uint32_t lines = hle_pending_lines(sys);
+            if (lines & ~seen & ~busy) break;
+            seen = lines;
+        }
+        sys.irq_lines_seen = seen;
+    };
+    auto& nv = sys.hw->nv2a;
+    const uint32_t gpu_get_before = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+
     sys.in_isr_phase = true;   // ISRs and DPCs run to their end (hle_irq_check)
     deliver(true);
 
@@ -1291,6 +1313,22 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // ends the thread's run early (hle_irq_check).
     sys.irq_lines_seen = hle_pending_lines(sys);
     sys.in_isr_phase = false;
+    // GPU time (a stand-in, not a GPU timing model): the pusher takes no
+    // device time, so when the ISRs and DPCs released it (D3D acknowledging
+    // a software method trap) it ran to the next trap at once, and that
+    // interrupt ended the thread's run a tick or two later.  A title that
+    // renders through traps then saw almost no time pass per frame
+    // (ZSprite's animation, driven by the performance counter, stood still:
+    // 2800 steps, 12 ms of device time).  On hardware the GPU works through
+    // those commands first, so a release that let the pusher go on costs
+    // GPU_TRAP_TICKS of device time (about 1.4 ms, as much as the HLT-style
+    // fast-forward after every ISR and DPC used to add, now only where the
+    // GPU had work), during which the GPU's own interrupt does not end the
+    // advance (the other lines do).  Chosen to keep the trap/ISR loop from
+    // starving device time; the pusher charging the time its work takes
+    // would replace it.
+    constexpr uint64_t GPU_TRAP_TICKS = 1024;
+    if (nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != gpu_get_before) advance(GPU_TRAP_TICKS, 1u << 3);
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;   // see hle_choose_thread
 
     // --- Wire PRAMIN if needed ---
@@ -1340,35 +1378,25 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // spinning thread goes on in the next step, without the blocked-step
     // time advance, up to GPU_WAIT_RUN_TICKS of device time (about 10 ms,
     // a choice, not a hardware quantum) before the next thread's turn.
+    // Each such round costs GPU_ROUND_TICKS of device time (about 0.1 ms;
+    // a stand-in for the GPU's work, as GPU_TRAP_TICKS above, not a GPU
+    // timing model): the spin's own few ticks alone let no time pass while
+    // the GPU rendered, and the GPU_WAIT_RUN_TICKS limit, which counts
+    // device time, never gave the other threads their turn.
     bool gpu_progress = false;
     if (why == RunExit::yielded && !sys.hle_heap.wait_retry) {
-        auto& nv = sys.hw->nv2a;
         const uint32_t get = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (get != nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]) {
             nv.resume_fifo();
             gpu_progress = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != get;
         }
     }
-    constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160;
+    constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160, GPU_ROUND_TICKS = 72;
+    if (gpu_progress) advance(GPU_ROUND_TICKS, 1u << 3);
     const uint64_t ran = sys.hw->device_time - step_start_time;
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
-    // The advance ends early at an interrupt, as an idle CPU wakes for one:
-    // a line with a connected ISR that rises ends it, so the next step calls
-    // the ISR within a device tick.  (Run to its end, it delayed the APU's
-    // front-end traps, which DirectSound's ISR resumes, by up to 1.5 audio
-    // frames each; the SE skips a frame while the front end is trapped.)
-    if ((sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) && sys.exec->tick_fn) {
-        uint32_t seen = sys.irq_lines_seen;
-        for (int t = 0; t < 716; ++t) {
-            sys.exec->tick_fn(sys.exec->tick_user);
-            if (sys.hle_heap.isrs.empty()) continue;
-            const uint32_t lines = hle_pending_lines(sys);
-            if (lines & ~seen) break;
-            seen = lines;
-        }
-        sys.irq_lines_seen = seen;
-    }
+    if (sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) advance(716);
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
     if (sys.hle_heap.sync_progress) {

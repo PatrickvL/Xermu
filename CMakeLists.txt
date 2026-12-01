@@ -737,6 +737,15 @@ endif()
 # ---------------------------------------------------------------------------
 # Device event queue, device workers and the run loop's commit point
 # ---------------------------------------------------------------------------
+add_executable(test_hle_gpu_time src/tests/test_hle_gpu_time.cpp)
+target_include_directories(test_hle_gpu_time PRIVATE src src/cpu)
+target_link_libraries(test_hle_gpu_time PRIVATE xermu_cpu)
+xermu_warnings(test_hle_gpu_time)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_hle_gpu_time PRIVATE Threads::Threads)
+endif()
+
 add_executable(test_device_events src/tests/test_device_events.cpp)
 target_include_directories(test_device_events PRIVATE src src/cpu)
 target_link_libraries(test_device_events PRIVATE xermu_cpu)
@@ -837,7 +846,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_exports hle_smc hle_smbus
-          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset)
+          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
@@ -1100,6 +1109,20 @@ if(_xk_enable)
                              $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} ${frames}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
             set_tests_properties(xkernel_${sample} PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+        endforeach()
+        # The same samples under the HLE kernel: device time must advance
+        # per scheduler step (ZSprite renders through software method traps
+        # that its DPC releases; see run_step's GPU_TRAP_TICKS).
+        foreach(entry ZSprite:2800:0.5)
+            string(REPLACE ":" ";" entry "${entry}")
+            list(GET entry 0 sample)
+            list(GET entry 1 steps)
+            list(GET entry 2 min_seconds)
+            add_test(NAME hle_time_${sample}
+                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/hle_guest_time_test.py
+                             $<TARGET_FILE:test_runner> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} ${steps} ${min_seconds}
+                     WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+            set_tests_properties(hle_time_${sample} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
         endforeach()
     endif()
 endif()
