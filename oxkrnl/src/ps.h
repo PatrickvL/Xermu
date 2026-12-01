@@ -10,3 +10,10 @@ void xk_ps_set_tls_template(ULONG raw_start, ULONG raw_size);
 NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size, ULONG tls_size, ULONG* thread_id,
                           void* start_routine, void* start_context, bool suspended, void* system_routine,
                           XkThread** out);
+
+extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE handle, ULONG extension_size, ULONG stack_size,
+                                                   ULONG tls_size, PHANDLE thread_id, void* start_routine,
+                                                   void* start_context, BOOLEAN suspended, BOOLEAN debugger,
+                                                   void* system_routine);
+extern "C" NTSTATUS XBOXAPI NtResumeThread(HANDLE handle, PULONG previous);
+extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE handle, PULONG previous);

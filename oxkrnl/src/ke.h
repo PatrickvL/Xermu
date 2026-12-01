@@ -343,5 +343,7 @@ extern "C" LONG XBOXAPI KePulseEvent(KEVENT* event, KPRIORITY increment, BOOLEAN
 extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT* mutant, BOOLEAN initial_owner);
 extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT* mutant, KPRIORITY increment, BOOLEAN abandoned, BOOLEAN wait);
 extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
+extern "C" BOOLEAN XBOXAPI KeSetTimer(KTIMER* timer, LARGE_INTEGER due_time, KDPC* dpc);
+extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment);
 extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER* timer, LARGE_INTEGER due_time, LONG period, KDPC* dpc);
 extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER* timer);

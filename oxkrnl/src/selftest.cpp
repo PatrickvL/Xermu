@@ -10,32 +10,13 @@
 #include "rtl.h"
 #include "av.h"
 
-extern "C" NTSTATUS XBOXAPI NtWaitForSingleObject(void*, BOOLEAN, LARGE_INTEGER*);
-extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE, ULONG, ULONG, ULONG, PHANDLE, void*, void*, BOOLEAN,
-                                                   BOOLEAN, void*);
-extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR, BOOLEAN, LARGE_INTEGER*);
-extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
-extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE*, KPRIORITY, LONG, BOOLEAN);
-extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT*, BOOLEAN);
-extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT*, KPRIORITY, BOOLEAN, BOOLEAN);
-extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER*, ULONG);
-extern "C" BOOLEAN XBOXAPI KeSetTimer(KTIMER*, LARGE_INTEGER, KDPC*);
-extern "C" VOID XBOXAPI KeInitializeApc(KAPC*, XkThread*, void*, void*, void*, CHAR, void*);
-extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC*, void*, void*, KPRIORITY);
-extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread*, LONG);
-extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG, void**, ULONG, ULONG, CHAR, BOOLEAN, LARGE_INTEGER*,
-                                                     KWAIT_BLOCK*);
+// The critical section and exception exports with their arguments as a
+// title passes them (raw layouts the tests build themselves).
 extern "C" VOID XBOXAPI RtlInitializeCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlEnterCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlLeaveCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlRaiseException(void*);
-extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR, UCHAR, BOOLEAN, ULONG*);
 extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, PVOID);
-extern "C" NTSTATUS XBOXAPI NtResumeThread(HANDLE, PULONG);
-extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE, PULONG);
-extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
-extern "C" ULONG XBOXAPI AvSetDisplayMode(void*, ULONG, ULONG, ULONG, ULONG, ULONG);
-extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T, PSIZE_T);
 
 namespace {
 

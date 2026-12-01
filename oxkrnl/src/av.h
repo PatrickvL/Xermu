@@ -41,3 +41,6 @@ ULONG AvpQueryAvCapabilities();
 // Programs the encoder for `mode` (nothing for the Xcalibur or none).
 void xk_av_encoder_set_mode(AvEncoder encoder, const AvMode& mode);
 void xk_av_encoder_set_widescreen(AvEncoder encoder, bool wide);   // WSS 16:9 on SD outputs (Conexant)
+
+extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG step, ULONG mode, ULONG format, ULONG pitch,
+                                          ULONG frame_buffer);
