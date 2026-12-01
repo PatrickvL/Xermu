@@ -300,15 +300,40 @@ void report_thread(const XkThread* t) {
     xk_printf("\n");
 }
 
-void report_threads(ULONG idle_ms) {
-    xk_printf("xboxkrnl: idle for %u ms with every thread blocked:\n", idle_ms);
+void report_all_threads() {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     for (LIST_ENTRY* e = g_threads.Flink; e != &g_threads; e = e->Flink)
         report_thread(XK_CONTAINING(e, XkThread, ThreadListEntry));
     xk_lower_irql(old);
 }
 
+void report_threads(ULONG idle_ms) {
+    xk_printf("xboxkrnl: idle for %u ms with every thread blocked:\n", idle_ms);
+    report_all_threads();
+}
+
+// A thread that polls with Sleep(0) or spins keeps the idle thread from
+// ever running, so with the trace on a timer also reports every thread
+// every REPORT_PERIOD_MS of guest time (the running thread's stack is
+// where it last switched out).
+constexpr LONG REPORT_PERIOD_MS = 10000;
+KTIMER g_report_timer;
+KDPC g_report_dpc;
+
+void XBOXAPI report_dpc(KDPC*, void*, void*, void*) {
+    xk_printf("xboxkrnl: threads at tick %u:\n", KeTickCount);
+    report_all_threads();
+}
+
 }  // namespace
+
+void xk_start_thread_reports() {
+    KeInitializeTimerEx(&g_report_timer, 0 /*NotificationTimer*/);
+    KeInitializeDpc(&g_report_dpc, reinterpret_cast<void*>(report_dpc), nullptr);
+    LARGE_INTEGER due;
+    due.QuadPart = -(LONGLONG)REPORT_PERIOD_MS * 10000;   // relative, 100 ns units
+    KeSetTimerEx(&g_report_timer, due, REPORT_PERIOD_MS, &g_report_dpc);
+}
 
 void xk_idle_loop() {
     xk_lower_irql(PASSIVE_LEVEL);
@@ -332,8 +357,6 @@ void xk_idle_loop() {
 
 // ---- Exports ------------------------------------------------------------------
 
-extern "C" LONG XBOXAPI KeQueryBasePriorityThread(XkThread* t) { return t->BasePriority; }
-XK_EXPORT(KeQueryBasePriorityThread);
 
 static void set_priority(XkThread* t, KPRIORITY p) {
     if (p < 0) p = 0;
@@ -359,16 +382,38 @@ extern "C" KPRIORITY XBOXAPI KeSetPriorityThread(XkThread* t, KPRIORITY priority
 }
 XK_EXPORT(KeSetPriorityThread);
 
-// Base priority increments are relative to the normal priority (8), as
-// the title-side thread priorities are.  Returns the old increment.
+// Base priority increments are relative to the process's base priority (8,
+// the normal priority), as NT keeps them: an increment of 16 or more
+// (XAPI's THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16) saturates the
+// thread, which then reports +-16 as its increment, and in a process of
+// the variable class (below 16) the base stays within 1-15.  Returns the
+// old increment.  This follows NT's documented rule; real hardware has
+// not been compared.
+constexpr LONG PROCESS_BASE_PRIORITY = 8;
+constexpr LONG SATURATION_INCREMENT = 16;   // (HIGH_PRIORITY + 1) / 2
+
+static LONG base_increment(const XkThread* t) {
+    if (t->Saturation) return SATURATION_INCREMENT * t->Saturation;
+    return t->BasePriority - PROCESS_BASE_PRIORITY;
+}
+
+extern "C" LONG XBOXAPI KeQueryBasePriorityThread(XkThread* t) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    LONG increment = base_increment(t);
+    xk_lower_irql(old);
+    return increment;
+}
+XK_EXPORT(KeQueryBasePriorityThread);
+
 extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment) {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    LONG was = t->BasePriority - 8;
-    LONG base = 8 + increment;
-    if (increment >= 16) base = 31;        // "time critical"
-    if (increment <= -16) base = 1;        // "idle"
-    if (base < 1) base = 1;
-    if (base > 31) base = 31;
+    LONG was = base_increment(t);
+    t->Saturation = 0;
+    if (increment >= SATURATION_INCREMENT) t->Saturation = 1;
+    else if (increment <= -SATURATION_INCREMENT) t->Saturation = -1;
+    LONG base = PROCESS_BASE_PRIORITY + increment;
+    if (base >= 16) base = 15;
+    else if (base <= 0) base = 1;
     t->BasePriority = (CHAR)base;
     set_priority(t, base);
     xk_lower_irql(old);

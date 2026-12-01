@@ -240,6 +240,23 @@ void test_round_robin() {
     check("equal-priority busy threads share the processor", a.counter > 0 && b.counter > 0);
 }
 
+extern "C" LONG XBOXAPI KeQueryBasePriorityThread(XkThread*);
+
+__attribute__((noinline)) void test_base_priority() {
+    // Increments relative to the process's 8; +-16 saturates (reported as
+    // +-16, base 15 or 1); restoring the queried increment restores the
+    // base, as XAPI's GetThreadPriority/SetThreadPriority round trip does.
+    XkThread* t = xk_thread();
+    const LONG start = KeQueryBasePriorityThread(t);
+    bool ok = start == 0;
+    ok = ok && KeSetBasePriorityThread(t, 2) == 0 && KeQueryBasePriorityThread(t) == 2 && t->BasePriority == 10;
+    ok = ok && KeSetBasePriorityThread(t, 16) == 2 && KeQueryBasePriorityThread(t) == 16 && t->BasePriority == 15;
+    ok = ok && KeSetBasePriorityThread(t, -16) == 16 && KeQueryBasePriorityThread(t) == -16 && t->BasePriority == 1;
+    ok = ok && KeSetBasePriorityThread(t, 9) == -16 && t->BasePriority == 15 && KeQueryBasePriorityThread(t) == 7;
+    ok = ok && KeSetBasePriorityThread(t, start) == 7 && t->BasePriority == 8 && t->Priority == 8;
+    check("KeSetBasePriorityThread / KeQueryBasePriorityThread: increments and saturation", ok);
+}
+
 struct Preempt {
     KEVENT go;
     volatile LONG order;
@@ -1682,6 +1699,7 @@ void XBOXAPI selftest_main(void*) {
     test_timer_dpc();
     test_semaphore_mutant();
     test_round_robin();
+    test_base_priority();
     test_preemption();
     test_suspend();
     test_critical_section();

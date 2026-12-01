@@ -269,6 +269,7 @@ void xk_reschedule();                    // preempt the current thread if one sh
 void xk_quantum_tick();                  // clock ISR
 [[noreturn]] void xk_terminate_current_thread(NTSTATUS status);
 [[noreturn]] void xk_idle_loop();
+void xk_start_thread_reports();   // with the trace on: every thread, every 10 s of guest time
 void xk_reap_threads();
 
 // ---- Dispatcher objects and waits (wait.cpp) ---------------------------------------

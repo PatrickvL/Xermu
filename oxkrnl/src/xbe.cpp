@@ -162,7 +162,10 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
 
     ULONG resolved = 0, missing = 0;
     const bool trace = g_boot_flags & XK_BOOT_TRACE;
-    if (trace) xk_trace_init(g_boot_flags & XK_BOOT_TRACE_ALL);
+    if (trace) {
+        xk_trace_init(g_boot_flags & XK_BOOT_TRACE_ALL);
+        xk_start_thread_reports();
+    }
     for (auto* t = reinterpret_cast<ULONG*>(thunks); *t; ++t) {
         if (!(*t & 0x80000000u)) continue;   // already an address
         ULONG ordinal = *t & 0x7FFFFFFFu;
