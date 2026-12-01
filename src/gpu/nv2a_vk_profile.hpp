@@ -7,9 +7,11 @@
 // wrapped in a pipeline-statistics query (vertex invocations, clipped
 // primitives, fragment invocations) when the device supports them.  The
 // CPU side of render() — guest-RAM sync, submit + wait, dirty write-back —
-// is timed too.  One summary line is logged (xlog trace) per window, and a total
-// at shutdown.  Off (the default), every hook is a single test of a null
-// handle.
+// is timed too, and each submission's GPU time from its first command to
+// its last: submit-wait beyond that is submission latency or another
+// process's GPU work (timings then are not valid).  One summary line is
+// logged (xlog trace) per window, and a total at shutdown.  Off (the
+// default), every hook is a single test of a null handle.
 // ---------------------------------------------------------------------------
 #pragma once
 
@@ -76,7 +78,7 @@ struct Nv2aVkProfiler {
         VkQueryPoolCreateInfo qi = {};
         qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qi.queryCount = iters * (PHASES + 1);
+        qi.queryCount = iters * (PHASES + 1) + 2;   // + the submission's first and last command
         if (vkCreateQueryPool(device, &qi, nullptr, &ts_pool) != VK_SUCCESS) {
             ts_pool = VK_NULL_HANDLE;
             return false;
@@ -114,8 +116,14 @@ struct Nv2aVkProfiler {
     void begin_submit(VkCommandBuffer cmd, uint32_t n) {
         if (!on()) return;
         submit_iters = n < iters ? n : iters;
-        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1));
+        vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1) + 2);
         if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1));
+    }
+    // After the submission's last command.
+    void end_commands(VkCommandBuffer cmd) {
+        if (!on()) return;
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1) + 1);
     }
     // Timestamp `point` (0 = before PARSE, p + 1 = after phase p) of
     // iteration `i`; each follows a full barrier, so it times the phase.
@@ -147,6 +155,10 @@ struct Nv2aVkProfiler {
             }
         window.iterations += iters;
         window.submits += 1;
+        uint64_t span[2];
+        if (vkGetQueryPoolResults(device, ts_pool, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
+                                  VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
+            window.span_ns += double((span[1] - span[0]) & tick_mask) * ns_per_tick;
         if (stats_pool) {
             uint64_t st[64 * 3];
             if (iters <= 64 &&
@@ -181,10 +193,12 @@ private:
     struct Totals {
         double gpu_ns[PHASES] = {};
         double cpu_ns[CPU_PHASES] = {};
+        double span_ns = 0;
         uint64_t renders = 0, submits = 0, iterations = 0, vs = 0, prims = 0, fs = 0;
         void add(const Totals& o) {
             for (uint32_t p = 0; p < PHASES; ++p) gpu_ns[p] += o.gpu_ns[p];
             for (uint32_t p = 0; p < CPU_PHASES; ++p) cpu_ns[p] += o.cpu_ns[p];
+            span_ns += o.span_ns;
             renders += o.renders; submits += o.submits; iterations += o.iterations;
             vs += o.vs; prims += o.prims; fs += o.fs;
         }
@@ -205,6 +219,10 @@ private:
             (unsigned long long)t.iterations);
         for (uint32_t p = 0; p < PHASES; ++p) add(" %s %.2f", phase_name(p), t.gpu_ns[p] * 1e-6);
         add(" = %.2f (%.0f%% busy)", gpu * 1e-6, secs > 0 ? gpu * 1e-7 / secs : 0.0);
+        // The submissions' own GPU time, first command to last, and the
+        // rest of the fence waits: submission latency, or another process's
+        // GPU work (then the phase times above include some of it too).
+        add(" | submissions %.2f, other %.2f", t.span_ns * 1e-6, (t.cpu_ns[SUBMIT_WAIT] - t.span_ns) * 1e-6);
         if (stats_pool)
             add(" | vs %.3fM prims %.3fM fs %.3fM (draw %.2f ns/frag)",
                 t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);

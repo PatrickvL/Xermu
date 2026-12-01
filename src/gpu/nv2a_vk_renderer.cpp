@@ -1022,6 +1022,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         for (uint32_t i = 0; i < iterations; ++i)
             record_iteration(cmd_render, i);
         iterations = std::min(iterations * 2, ITERATIONS_PER_SUBMIT);
+        profiler.end_commands(cmd_render);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
         submit_and_wait();
