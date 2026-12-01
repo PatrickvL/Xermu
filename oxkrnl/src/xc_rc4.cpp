@@ -65,18 +65,6 @@ extern "C" VOID XBOXAPI XcRC4Crypt
 }
 XK_EXPORT(XcRC4Crypt);
 
-extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature
-(
-	PUCHAR Signature,
-	PUCHAR PublicKey,
-	PUCHAR Digest
-)
-{
-	// Stub: signature verification always succeeds
-	return TRUE;
-}
-XK_EXPORT(XcVerifyPKCS1Signature);
-
 // Odd parity in every key byte (FIPS 46-3: bit 0 of each byte is its parity
 // bit).
 extern "C" VOID XBOXAPI XcDESKeyParity

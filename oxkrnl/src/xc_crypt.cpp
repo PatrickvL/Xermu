@@ -248,9 +248,11 @@ extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUC
 }
 XK_EXPORT(XcBlockCryptCBC);
 
-// Result = Base ^ Exponent mod Modulus, each ModulusLength 32-bit digits.
-// Returns 1, or 0 for a modulus this cannot handle (even, zero or too long).
-extern "C" ULONG XBOXAPI XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULONG Modulus, ULONG ModulusLength) {
+// Result = Base ^ Exponent mod Modulus: Base, Modulus and Result have
+// ModulusLength 32-bit digits, Exponent ExponentLength.  Returns 1, or 0
+// for a modulus this cannot handle (even, zero or too long).
+static ULONG mod_exp(PULONG Result, const ULONG* Base, const ULONG* Exponent, ULONG ExponentLength,
+                     const ULONG* Modulus, ULONG ModulusLength) {
     ULONG n = ModulusLength;
     while (n && !Modulus[n - 1]) --n;   // the modulus's significant digits
     if (!n || n > MAX_DIGITS || !(Modulus[0] & 1)) {
@@ -281,7 +283,7 @@ extern "C" ULONG XBOXAPI XcModExp(PULONG Result, PULONG Base, PULONG Exponent, P
     ULONG one[MAX_DIGITS] = {};
     one[0] = 1;
     mont_mul(acc, one, r2, Modulus, n, minv);  // 1 in Montgomery form
-    for (ULONG i = ModulusLength * 32; i-- > 0;) {
+    for (ULONG i = ExponentLength * 32; i-- > 0;) {
         mont_mul(acc, acc, acc, Modulus, n, minv);
         if ((Exponent[i / 32] >> (i % 32)) & 1) mont_mul(acc, acc, x, Modulus, n, minv);
     }
@@ -290,4 +292,53 @@ extern "C" ULONG XBOXAPI XcModExp(PULONG Result, PULONG Base, PULONG Exponent, P
     memcpy(Result, acc, n * sizeof(ULONG));
     return 1;
 }
+
+// Result = Base ^ Exponent mod Modulus, each ModulusLength 32-bit digits.
+extern "C" ULONG XBOXAPI XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULONG Modulus, ULONG ModulusLength) {
+    return mod_exp(Result, Base, Exponent, ModulusLength, Modulus, ModulusLength);
+}
 XK_EXPORT(XcModExp);
+
+// RSA signature check (PKCS #1 v1.5, block type 1) with a public key blob
+// as XBE certificates and titles carry it: "RSA1", the blob length (the
+// modulus bytes, padded), the bit length, the "data length" (bit length /
+// 8 - 1), the public exponent, then the modulus, all little-endian.  The
+// signature has the modulus's size.  Signature ^ exponent mod modulus,
+// read as little-endian bytes, must hold the digest (20 bytes, SHA-1)
+// byte-reversed, an optional DigestInfo prefix (also reversed), a 0, 0xFF
+// padding, then 1 and 0 at data length - 1 and data length.  These checks
+// follow xbedump's verify_hash (xboxlib.c, GPL-2.0-or-later), which states
+// that the console checks the same; not compared with hardware.
+extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR Signature, PUCHAR PublicKey, PUCHAR Digest) {
+    if (!Signature || !PublicKey || !Digest) return FALSE;
+    ULONG blob, bits, data_len, exponent;
+    memcpy(&blob, PublicKey + 4, 4);
+    memcpy(&bits, PublicKey + 8, 4);
+    memcpy(&data_len, PublicKey + 12, 4);
+    memcpy(&exponent, PublicKey + 16, 4);
+    if (memcmp(PublicKey, "RSA1", 4) != 0 || bits % 32 || bits / 32 > MAX_DIGITS || blob < bits / 8 ||
+        data_len < 20 + 2 || data_len >= bits / 8)
+        return FALSE;
+    const ULONG n = bits / 32;
+    ULONG sig[MAX_DIGITS], mod[MAX_DIGITS], out[MAX_DIGITS];
+    memcpy(sig, Signature, n * 4);
+    memcpy(mod, PublicKey + 20, n * 4);
+    if (!mod_exp(out, sig, &exponent, 1, mod, n)) return FALSE;
+    const UCHAR* m = reinterpret_cast<const UCHAR*>(out);
+    for (ULONG i = 0; i < 20; ++i)
+        if (m[i] != Digest[19 - i]) return FALSE;
+    // DER DigestInfo prefixes for SHA-1 (with and without the NULL
+    // parameters), each reversed: length first.
+    static const UCHAR kPrefixes[2][16] = {
+        {15, 0x14, 0x04, 0x00, 0x05, 0x1A, 0x02, 0x03, 0x0E, 0x2B, 0x05, 0x06, 0x09, 0x30, 0x21, 0x30},
+        {13, 0x14, 0x04, 0x1A, 0x02, 0x03, 0x0E, 0x2B, 0x05, 0x06, 0x07, 0x30, 0x1F, 0x30},
+    };
+    ULONG zero = 20;
+    for (const auto& p : kPrefixes)
+        if (memcmp(p + 1, m + 20, p[0]) == 0) { zero = 20 + p[0]; break; }
+    if (m[zero] != 0 || m[data_len] != 0 || m[data_len - 1] != 1) return FALSE;
+    for (ULONG i = zero + 1; i < data_len - 1; ++i)
+        if (m[i] != 0xFF) return FALSE;
+    return TRUE;
+}
+XK_EXPORT(XcVerifyPKCS1Signature);
