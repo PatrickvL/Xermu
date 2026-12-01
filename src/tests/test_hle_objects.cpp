@@ -4,7 +4,8 @@
 // Covers NtClose, NtDuplicateObject (file, dispatcher and thread handles,
 // DUPLICATE_CLOSE_SOURCE, NtCurrentThread()), ObReferenceObjectByHandle,
 // mutant ownership, NtSignalAndWaitForSingleObjectEx, IoCreateFile and
-// symbolic link objects, the file and volume queries, pulsed events, named
+// symbolic link objects, the file and volume queries, pulsed events, waits
+// satisfied when their object is signaled, named
 // objects, NtClose of handles not in the table, object reference counts,
 // XBE sections and the recorded page protection of contiguous memory.
 #include "xbox/xbox.hpp"
@@ -192,7 +193,7 @@ static void test_thread_handles(Kernel& k) {
     // Closing the thread's own handle: the thread still signals its object
     // when it exits, seen through the duplicate.
     CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS);
-    k.heap.signal_thread_object(k.ram.data(), th);
+    k.heap.signal_thread_object(k.ram.data(), (uint32_t)k.ram.size(), th);
     CHECK(k.rd32(obj + 4) == 1);
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
 }
@@ -366,6 +367,73 @@ static void test_pulse_event(Kernel& k) {
     CHECK(k.heap.pulsed.empty());
 }
 
+// Signaling satisfies the threads waiting at that moment, oldest wait first
+// (NT's KiWaitTest): what happens to the object afterwards does not undo it.
+static void test_signal_satisfies_waiters(Kernel& k) {
+    printf("=== a signal satisfies the waiting threads at once, oldest wait first ===\n");
+    constexpr uint32_t A = 0x00076000u, B = 0x00077000u, C = 0x00078000u;   // threads with no wait yet
+    const uint32_t out = SCRATCH + 0xA0, prev = SCRATCH + 0xA4;
+    uint32_t st = 0;
+    // Notification event: every waiter; the first one to run resets the
+    // event by hand (D3D's BlockUntilVerticalBlank), the other still goes.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0 /*NotificationEvent*/, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out), ev_obj = k.heap.objects[ev];
+    CHECK(!wait_as(k, A, ev, st) && !wait_as(k, B, ev, st));
+    CHECK(k.heap.waiters_of(ev_obj) == (std::vector<uint32_t>{A, B}));
+    CHECK(k.call(ORD_KeSetEvent, {ev_obj, 0, 0}) == 0 && k.rd32(ev_obj + 4) == 1);
+    CHECK(wait_as(k, A, ev, st) && st == 0);
+    k.wr32(ev_obj + 4, 0);
+    CHECK(wait_as(k, B, ev, st) && st == 0);
+    CHECK(!k.heap.wait_order.count(A) && !k.heap.wait_order.count(B) && !k.heap.pulsed.count(B));
+    // Synchronization event: the oldest waiter takes it (B waited first),
+    // the event stays reset; the next set goes to A.
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 1 /*SynchronizationEvent*/, 0}) == X_STATUS_SUCCESS);
+    const uint32_t sync = k.rd32(out), sync_obj = k.heap.objects[sync];
+    CHECK(!wait_as(k, B, sync, st) && !wait_as(k, A, sync, st));
+    CHECK(k.call(ORD_NtSetEvent, {sync, prev}) == X_STATUS_SUCCESS && k.rd32(sync_obj + 4) == 0);
+    CHECK(!wait_as(k, A, sync, st));
+    CHECK(wait_as(k, B, sync, st) && st == 0);
+    CHECK(k.call(ORD_NtSetEvent, {sync, prev}) == X_STATUS_SUCCESS && k.rd32(sync_obj + 4) == 0);
+    CHECK(wait_as(k, A, sync, st) && st == 0);
+    // Semaphore: one waiter per count released, oldest first.
+    CHECK(k.call(ORD_NtCreateSemaphore, {out, 0, 0, 10}) == X_STATUS_SUCCESS);
+    const uint32_t sem = k.rd32(out), sem_obj = k.heap.objects[sem];
+    CHECK(!wait_as(k, C, sem, st) && !wait_as(k, A, sem, st) && !wait_as(k, B, sem, st));
+    CHECK(k.call(ORD_NtReleaseSemaphore, {sem, 2, prev}) == X_STATUS_SUCCESS && k.rd32(prev) == 0);
+    CHECK(k.rd32(sem_obj + 4) == 0);
+    CHECK(!wait_as(k, B, sem, st));
+    CHECK(wait_as(k, C, sem, st) && wait_as(k, A, sem, st));
+    CHECK(k.call(ORD_NtReleaseSemaphore, {sem, 1, prev}) == X_STATUS_SUCCESS);
+    CHECK(wait_as(k, B, sem, st) && k.rd32(sem_obj + 4) == 0);
+    for (uint32_t t : {A, B, C}) CHECK(!k.heap.wait_order.count(t) && !k.heap.waiting_on.count(t) && !k.heap.pulsed.count(t));
+    for (uint32_t h : {ev, sync, sem}) CHECK(k.call(ORD_NtClose, {h}) == X_STATUS_SUCCESS);
+
+    // A synchronous I/O request waiting for its driver: the scheduler sees
+    // the event it waits on, and the completion that sets it is given to it.
+    const uint32_t block = k.heap.alloc(24, 16);
+    k.wr32(block, 0x00040001u);                        // SynchronizationEvent, not signaled
+    k.wr32(block + 16, 0x1234u);                       // the IO_STATUS_BLOCK's status
+    XbeHeap::IoSync io;
+    io.block = block; io.esp = STACK; io.nargs = 5; io.pending = true;
+    k.heap.io_syncs[A].push_back(io);
+    auto sync_wait = [&] {
+        k.exec.ctx.fs_base = A;
+        k.exec.ctx.gp[GP_ESP] = STACK;
+        k.wr32(STACK, RET_ADDR);
+        k.exec.ctx.eip = hle_stub_addr(HLE_IO_SYNC_WAIT) + 7;
+        default_hle_handler(k.exec, HLE_IO_SYNC_WAIT, &k.heap);
+        k.exec.ctx.fs_base = FS_BASE;
+        return k.exec.ctx.eip == RET_ADDR;
+    };
+    CHECK(!sync_wait());
+    CHECK(k.heap.waiting_on.count(A) && k.heap.waiting_on[A] == std::vector<uint32_t>{block});
+    k.wr32(block + 4, 1);                              // IopCompleteRequest sets the event
+    k.heap.satisfy_waiters(k.ram.data(), RAM_SIZE, block);
+    CHECK(k.rd32(block + 4) == 0 && k.heap.pulsed.count(A));
+    CHECK(sync_wait() && k.exec.ctx.gp[GP_EAX] == 0x1234u);
+    CHECK(!k.heap.waiting_on.count(A) && !k.heap.pulsed.count(A) && !k.heap.wait_order.count(A));
+}
+
 static void test_named_objects(Kernel& k) {
     printf("=== named objects: create, open, ObOpenObjectByName ===\n");
     constexpr uint32_t NAME_EXISTS = 0x40000000u, NAME_COLLISION = 0xC0000035u, TYPE_MISMATCH = 0xC0000024u,
@@ -511,7 +579,7 @@ static void test_reference_counts(Kernel& k) {
     const uint32_t th = k.rd32(out), tobj = k.heap.objects[th];
     CHECK(k.heap.refs[tobj] == 2);
     CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS && k.heap.refs[tobj] == 1);
-    k.heap.signal_thread_object(k.ram.data(), th);       // the thread exits
+    k.heap.signal_thread_object(k.ram.data(), (uint32_t)k.ram.size(), th);       // the thread exits
     CHECK(!k.heap.refs.count(tobj));
     (void)prev;
 }
@@ -687,6 +755,7 @@ int main() {
         test_thread_handles(k);
         test_mutants_and_signal_and_wait(k);
         test_pulse_event(k);
+        test_signal_satisfies_waiters(k);
         test_named_objects(k);
         test_reference_counts(k);
         test_kernel_image_types(k);

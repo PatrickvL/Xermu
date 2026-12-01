@@ -220,9 +220,10 @@ struct XboxSystem {
     // Cooperative round-robin thread slots.
     std::vector<ThreadSlot>   threads;
     int                       current_thread = -1; // index, or -1 = no threads
-    // Consecutive run_step calls that ended in a wait still to be retried,
-    // with no object signaled in between (see the deadlock breaker).
-    int                       wait_streak = 0;
+    // The device time since which every step ended in a wait still to be
+    // retried (or a yield), with no object signaled (~0: none; see the
+    // deadlock breaker in run_step).
+    uint64_t                  quiet_since = ~0ull;
     std::set<uint32_t>        waiting;     // FS bases of threads retrying a wait
     // Device interrupt lines with a connected ISR (bit = bus level), as last
     // seen pending, and the device time they were last looked at (see
@@ -1360,11 +1361,17 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // is polling, as one the spin heuristics yielded.
     const RunExit why = ran_to == RunExit::halted && sys.hle_heap.yield_step ? RunExit::yielded : ran_to;
 
-    // Deadlock breaker: when the runnable threads keep retrying waits (or
-    // spinning, like a main thread parked in `jmp $`) and nothing gets
-    // signaled, release the wait of the first waiting thread (the main
-    // thread, when it waits).  It stands in for the events only hardware
-    // signals here (vblank, GPU, audio).
+    // Deadlock breaker: when the runnable threads have kept retrying waits
+    // (or spinning, like a main thread parked in `jmp $`) for DEADLOCK_TICKS
+    // of device time (1 s) and nothing got signaled, release the wait of
+    // the first thread that waits with no timeout (the main thread, when it
+    // waits).  A safety net only: the devices signal their events (vblank,
+    // GPU, audio) through the ISRs and DPCs.  It used to release a wait after
+    // a few failed retries (2 per thread, about 1 ms each), sooner than a
+    // frame: D3D's vblank wait (Kabuki Warriors, Gauntlet Dark Legacy) and
+    // push buffer wait (Gunvalkyrie) were released before the vblank or
+    // the GPU signaled them, hundreds of times in 30 s, and Smashing Drive's
+    // 1 s sleep at boot ended after 4 ms.
     // A thread blocked in a wait runs almost no instructions, and device time
     // only advances with executed instructions: advance it by about 1 ms
     // (716 device ticks, see hw_tick_callback) per blocked step, so sleeps
@@ -1393,7 +1400,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             gpu_progress = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != get;
         }
     }
-    constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160, GPU_ROUND_TICKS = 72;
+    constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160, GPU_ROUND_TICKS = 72, DEADLOCK_TICKS = DEVICE_TICKS_PER_SECOND;
     if (gpu_progress) advance(GPU_ROUND_TICKS, 1u << 3);
     const uint64_t ran = sys.hw->device_time - step_start_time;
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
@@ -1402,22 +1409,24 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
     if (sys.hle_heap.sync_progress) {
-        sys.wait_streak = 0;
+        sys.quiet_since = ~0ull;
     } else if (sys.hle_heap.wait_retry) {
-        int runnable = 0;
-        for (int i = 0; i < (int)sys.threads.size(); ++i) runnable += sys.runnable(i);
-        if (++sys.wait_streak >= 2 * runnable + 2) {
+        if (sys.quiet_since == ~0ull) sys.quiet_since = step_start_time;
+        if (sys.hw->device_time - sys.quiet_since >= DEADLOCK_TICKS) {
             for (int i = 0; i < (int)sys.threads.size(); ++i) {
                 uint32_t fs = (i == cur) ? sys.exec->ctx.fs_base : sys.threads[i].fs_base;
-                if (sys.runnable(i) && sys.waiting.count(fs)) {
+                if (sys.runnable(i) && sys.waiting.count(fs) && !sys.hle_heap.wait_deadline.count(fs)) {
                     sys.hle_heap.wake_fs = fs;
+                    xlog::print(xlog::Level::warning, "[sched] every thread waited %.1f s with nothing signaled: "
+                                "the wait of thread fs=%08X is released\n",
+                                (double)(sys.hw->device_time - sys.quiet_since) / DEVICE_TICKS_PER_SECOND, fs);
                     break;
                 }
             }
-            sys.wait_streak = 0;
+            sys.quiet_since = ~0ull;
         }
     } else if (why != RunExit::yielded) {
-        sys.wait_streak = 0;   // a thread did real work
+        sys.quiet_since = ~0ull;   // a thread did real work
     }
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;
     sys.hle_heap.sync_progress = false;
@@ -1445,7 +1454,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (real_halt) {
         // This thread is done
         sys.threads[cur].alive = false;
-        sys.hle_heap.signal_thread_object(sys.exec->phys, sys.threads[cur].handle);
+        sys.hle_heap.signal_thread_object(sys.exec->phys, sys.exec->ram_size, sys.threads[cur].handle);
         xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 
         // Promote any threads that were queued during this execution

@@ -205,6 +205,7 @@ inline void io_finish_irp(Executor& exec, XbeHeap& heap, uint32_t irp) {
     if (event) {
         io_wr32(exec, event + 4, 1);                // KEVENT signaled
         heap.sync_progress = true;
+        heap.satisfy_waiters(exec.phys, exec.ram_size, hle_ram_pa(exec.ctx, event));
     }
     if (heap.io_irps.erase(irp)) heap.free(irp);
 }
@@ -467,11 +468,22 @@ inline void io_sync_wait(Executor& exec, XbeHeap& heap) {
         return;
     }
     const uint32_t block = list.back().block;
-    if ((int32_t)io_rd32(exec, block + 4) > 0) {   // the event: the request completed
+    const uint32_t fs = exec.ctx.fs_base, key = hle_ram_pa(exec.ctx, block);
+    heap.waiting_on.erase(fs);
+    // The event: the request completed (signaled, or given to this wait
+    // when it was set, see satisfy_waiters).
+    const auto p = heap.pulsed.find(fs);
+    const bool given = p != heap.pulsed.end() && p->second == key;
+    if (given) heap.pulsed.erase(p);
+    if (given || (int32_t)io_rd32(exec, block + 4) > 0) {
+        heap.wait_order.erase(fs);
         io_sync_finish(exec, heap, io_rd32(exec, block + 16));
         return;
     }
-    exec.ctx.eip -= 7;                             // retry later
+    // Retry later; the scheduler sees the event it waits on.
+    heap.waiting_on[fs] = {key};
+    heap.wait_order.try_emplace(fs, ++heap.wait_seq);
+    exec.ctx.eip -= 7;
     exec.ctx.halted = true;
     heap.wait_retry = true;
 }

@@ -763,13 +763,14 @@ struct XbeHeap {
     }
     // The thread exited: its object is signaled and loses the thread's
     // reference.
-    void signal_thread_object(uint8_t* ram, uint32_t handle) {
+    void signal_thread_object(uint8_t* ram, uint32_t ram_size, uint32_t handle) {
         auto it = thread_objects.find(handle);
         if (it == thread_objects.end()) return;
         const uint32_t obj = it->second;
         uint32_t one = 1;
         memcpy(ram + obj + 4, &one, 4);
         sync_progress = true;
+        satisfy_waiters(ram, ram_size, obj);
         thread_objects.erase(it);
         deref_object(obj);
     }
@@ -784,6 +785,57 @@ struct XbeHeap {
     // waiting at that moment only).
     std::unordered_map<uint32_t, std::vector<uint32_t>> waiting_on;
     std::unordered_map<uint32_t, uint32_t> pulsed;
+    // The waiting threads (FS base) in the order their waits began (NT's
+    // wait lists are first come, first served): a sequence number per wait,
+    // from its first failed pass to its completion; and the threads whose
+    // wait needs all of its objects.
+    std::unordered_map<uint32_t, uint64_t> wait_order;
+    uint64_t wait_seq = 0;
+    std::unordered_set<uint32_t> waiting_all;
+    // The threads waiting on the object at physical address `key`, oldest
+    // wait first.
+    std::vector<uint32_t> waiters_of(uint32_t key) const {
+        std::vector<std::pair<uint64_t, uint32_t>> w;
+        for (const auto& [fs, keys] : waiting_on)
+            if (std::find(keys.begin(), keys.end(), key) != keys.end()) {
+                const auto o = wait_order.find(fs);
+                w.push_back({o == wait_order.end() ? ~0ull : o->second, fs});
+            }
+        std::sort(w.begin(), w.end());
+        std::vector<uint32_t> fs;
+        for (const auto& e : w) fs.push_back(e.second);
+        return fs;
+    }
+    // An object was signaled (its SignalState raised): as NT's KiWaitTest,
+    // the threads waiting on it for any of their objects are satisfied now,
+    // oldest wait first, while the object stays signaled: all of them for a
+    // notification event or timer or a thread, one for a synchronization
+    // event or timer (which is reset), one per count of a semaphore.  Each
+    // completes its wait with this object when it next runs (`pulsed`),
+    // whatever happens to the object meanwhile: D3D's
+    // BlockUntilVerticalBlank resets the vblank event by hand before it
+    // waits, so a thread that waited on it with another lost every vblank
+    // the first one woke for (Kabuki Warriors).  Mutants, queues and waits
+    // for all objects still complete on their next pass.
+    void satisfy_waiters(uint8_t* ram, uint32_t ram_size, uint32_t key) {
+        if (waiting_on.empty() || !key || key + 8 > ram_size) return;
+        const uint8_t type = ram[key];
+        using namespace xboxkrnl::object_type;
+        if (type != EVENT_NOTIFICATION && type != EVENT_SYNCHRONIZATION && type != SEMAPHORE &&
+            type != TIMER_NOTIFICATION && type != TIMER_SYNCHRONIZATION && type != THREAD)
+            return;
+        int32_t state = 0;
+        memcpy(&state, ram + key + 4, 4);
+        for (const uint32_t fs : waiters_of(key)) {
+            if (state <= 0) break;
+            if (waiting_all.count(fs) || pulsed.count(fs)) continue;
+            pulsed[fs] = key;
+            sync_progress = true;
+            if (type == EVENT_SYNCHRONIZATION || type == TIMER_SYNCHRONIZATION) state = 0;
+            else if (type == SEMAPHORE) --state;
+        }
+        memcpy(ram + key + 4, &state, 4);
+    }
     // The objects an Nt*Wait* call holds (referenced) while it retries, by
     // thread (FS base): the wait goes on even if a handle is closed meanwhile.
     std::unordered_map<uint32_t, std::vector<uint32_t>> wait_objects;
@@ -1094,6 +1146,9 @@ struct XbeHeap {
         signal_and_wait.clear();
         waiting_on.clear();
         pulsed.clear();
+        wait_order.clear();
+        wait_seq = 0;
+        waiting_all.clear();
         wait_objects.clear();
         refs.clear();
         file_object_of.clear();
@@ -1191,8 +1246,10 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // Args 1-3 are Event, ApcRoutine, ApcContext in all of these calls.
     auto complete_io = [&](uint32_t iosb, uint32_t status, uint32_t info) {
         set_iosb(iosb, status, info);
-        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end())
+        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end()) {
             mem.wr32(it->second + 4, 1);
+            heap->satisfy_waiters(exec.phys, exec.ram_size, hle_ram_pa(exec.ctx, it->second));
+        }
         if (arg(2) && (status & 0xC0000000u) != 0xC0000000u)
             heap->apcs[exec.ctx.fs_base].push_back({arg(2), arg(3), iosb, 0});
         heap->sync_progress = true;
@@ -1875,10 +1932,13 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return true;
     };
     auto obj_key = [&](uint32_t obj) { return hle_ram_pa(exec.ctx, obj); };
-    auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
-                    bool alertable = false) {
+    // The object was signaled: its waiters are satisfied now (KiWaitTest).
+    auto wake = [&](uint32_t obj) { heap->satisfy_waiters(exec.phys, exec.ram_size, obj_key(obj)); };
+    auto wait_pass = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
+                         bool alertable) {
         const uint32_t fs = exec.ctx.fs_base;
         heap->waiting_on.erase(fs);
+        heap->waiting_all.erase(fs);
         // An event pulsed while this thread waited on it (its retry has not
         // seen it signaled): satisfied once, nothing to consume.
         uint32_t pulse = 0;
@@ -1935,9 +1995,17 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         // Retry later: back to the start of the stub (MOV EAX, ord; INT; RET).
         auto& on = heap->waiting_on[fs];
         for (uint32_t o : objs) on.push_back(obj_key(o));
+        if (wait_all) heap->waiting_all.insert(fs);
+        heap->wait_order.try_emplace(fs, ++heap->wait_seq);
         exec.ctx.eip -= 7;
         exec.ctx.halted = true;
         heap->wait_retry = true;
+        return true;
+    };
+    auto wait = [&](const std::vector<uint32_t>& objs, bool wait_all, uint32_t timeout_ptr, int nargs,
+                    bool alertable = false) {
+        wait_pass(objs, wait_all, timeout_ptr, nargs, alertable);
+        if (!heap->waiting_on.count(exec.ctx.fs_base)) heap->wait_order.erase(exec.ctx.fs_base);   // completed
         return true;
     };
     // KePulseEvent / NtPulseEvent: release the threads waiting on the event
@@ -1948,11 +2016,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (prev <= 0) {
             const uint32_t key = obj_key(obj);
             const bool one = type_of(obj) == EVENT_SYNCHRONIZATION;
-            std::vector<uint32_t> waiters;
-            for (const auto& [fs, keys] : heap->waiting_on)
-                if (std::find(keys.begin(), keys.end(), key) != keys.end()) waiters.push_back(fs);
-            std::sort(waiters.begin(), waiters.end());     // a deterministic choice of the one
-            for (uint32_t fs : waiters) {
+            for (uint32_t fs : heap->waiters_of(key)) {   // the oldest wait first
                 heap->pulsed[fs] = key;
                 heap->sync_progress = true;
                 if (one) break;
@@ -1983,6 +2047,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         int32_t prev = signal(arg(0));
         set_sig(arg(0), 1);
         heap->sync_progress = true;
+        wake(arg(0));
         return finish((uint32_t)prev, 3);
     }
     case ORD_KePulseEvent:          // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
@@ -1996,6 +2061,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         int32_t prev = signal(arg(0));
         set_sig(arg(0), prev + (int32_t)arg(2));
         heap->sync_progress = true;
+        wake(arg(0));
         return finish((uint32_t)prev, 4);
     }
     case ORD_KeReleaseMutant: {     // LONG (PRKMUTANT, KPRIORITY, BOOLEAN Abandoned, BOOLEAN Wait)
@@ -2057,6 +2123,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         mem.wr32(arg(1), (uint32_t)signal(obj));
         set_sig(obj, 1);
         heap->sync_progress = true;
+        wake(obj);
         return finish(0, 2);
     }
     case ORD_NtClearEvent: {        // (HANDLE)
@@ -2073,6 +2140,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         set_sig(obj, prev + (int32_t)arg(1));
         mem.wr32(arg(2), (uint32_t)prev);
         heap->sync_progress = true;
+        wake(obj);
         return finish(0, 3);
     }
     case ORD_NtReleaseMutant: {     // (HANDLE, PLONG PreviousCount)
@@ -2175,6 +2243,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 return finish(0xC0000024u, 5);          // STATUS_OBJECT_TYPE_MISMATCH
             }
             heap->sync_progress = true;
+            wake(sig);
             heap->signal_and_wait.insert(fs);
         }
         const uint32_t retry_eip = exec.ctx.eip - 7;
@@ -2398,6 +2467,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case 146: { // VOID KeSetEventBoostPriority(PRKEVENT, PRKTHREAD* Thread)
         set_sig(arg(0), 1);
         heap->sync_progress = true;
+        wake(arg(0));
         return finish(0, 2);
     }
 
@@ -2434,6 +2504,7 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
         const int32_t one = 1;
         if (timer + 8 <= ram_size) memcpy(ram + timer + 4, &one, 4);   // SignalState
         heap.sync_progress = true;
+        heap.satisfy_waiters(ram, ram_size, timer);
         if (t.apc) {
             const uint64_t st = boot_system_time + now;
             heap.apcs[t.apc_fs].push_back({t.apc, t.apc_context, (uint32_t)st, (uint32_t)(st >> 32)});
