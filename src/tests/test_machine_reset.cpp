@@ -19,6 +19,7 @@
 #include "xbox/setup.hpp"
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/hle/relaunch.hpp"
+#include "xbox/emu_thread.hpp"
 #ifdef XERMU_TEST_RENDERER_RESET
 #include "gpu/nv2a_vk_renderer.hpp"
 #endif
@@ -32,6 +33,7 @@
 #include <initializer_list>
 #include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -380,6 +382,46 @@ void test_quick_reboot_persistence() {
           "  and just below the kernel image otherwise");
 }
 
+// The frontend's per-frame GPU pusher run goes to the emulation thread: the
+// pusher writes back device state (PGRAPH's flip counters, DMA_GET, traps)
+// that the guest's CPU thread writes too, and from the frontend's thread a
+// guest write landing during a render was lost (a vblank ISR's flip read
+// increment: the pusher then waited in a flip stall for good).
+void test_gpu_pusher_on_emu_thread() {
+    std::printf("GPU pusher requests run on the emulation thread\n");
+    struct Hook {
+        std::atomic<int> runs{0};
+        std::atomic<bool> other_thread{false};
+        std::thread::id caller;
+    } hook;
+    hook.caller = std::this_thread::get_id();
+    xbox::XboxSystem sys;
+    xbox::XboxOptions opts;
+    opts.device_threads = false;
+    sys.hw = xbox::xbox_setup(*sys.exec, opts);
+    sys.running = false;   // no guest code: the thread only serves requests
+    xbox::Nv2aState& nv = sys.hw->nv2a;
+    nv.gpu_pusher = true;
+    nv.pusher_sync_user = &hook;
+    nv.pusher_sync = [](void* u) {
+        auto* h = static_cast<Hook*>(u);
+        if (std::this_thread::get_id() != h->caller) h->other_thread = true;
+        ++h->runs;
+    };
+    xbox::EmuThread t;
+    check(!t.request_gpu_pusher(), "not started: the caller runs the pusher itself");
+    t.start(&sys, nullptr, xbox::BootMode::Hle);
+    check(t.request_gpu_pusher(), "started: the request is queued");
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (hook.runs == 0 && std::chrono::steady_clock::now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    t.stop();
+    check(hook.runs == 1, "the pusher ran once for one request");
+    check(hook.other_thread, "on the emulation thread, not the caller's");
+    check(!t.request_gpu_pusher(), "stopped: the caller runs the pusher itself");
+    nv.pusher_sync = nullptr;
+}
+
 } // namespace
 
 int main() {
@@ -387,6 +429,7 @@ int main() {
     test_pfifo_poll_per_machine();
     test_audio_sink_reset();
     test_quick_reboot_persistence();
+    test_gpu_pusher_on_emu_thread();
 #ifdef XERMU_TEST_RENDERER_RESET
     test_renderer_power_on_state();
 #endif

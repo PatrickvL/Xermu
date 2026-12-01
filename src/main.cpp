@@ -1962,9 +1962,11 @@ int main(int argc, char** argv) {
         // NV2A: the GPU pusher consumes the pending push buffer (and draws
         // what it finds); scanout below reads the framebuffer from RAM.
         const bool has_display = app.state != AppState::Menu && app.sys.hw && app.nv2a_renderer.guest_ram;
+        // The pusher runs on the emulation thread (EmuThread::request_gpu_pusher).
         if (has_display && app.state == AppState::Running) {
+            const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
             std::lock_guard<std::mutex> g(app.gpu_lock);
-            xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+            if (!on_emu_thread) xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
             app.nv2a_renderer.sync_ram_to_gpu();
         }

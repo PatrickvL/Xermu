@@ -32,6 +32,7 @@ struct EmuThread {
         nbox      = nb;
         boot_mode = mode;
         stop_flag.store(false, std::memory_order_relaxed);
+        pusher_requested.store(false, std::memory_order_relaxed);
         paused_flag.store(false, std::memory_order_relaxed);
         halted_flag.store(false, std::memory_order_relaxed);
         halt_eip_.store(0, std::memory_order_relaxed);   // (another machine's)
@@ -72,6 +73,20 @@ struct EmuThread {
         posted.push_back(std::move(fn));
     }
 
+    /// The frontend's per-frame GPU pusher run, on this thread before its
+    /// next time slice (not while paused).  The pusher writes back device
+    /// state the guest's CPU thread also writes (PGRAPH's flip counters,
+    /// DMA_GET, trap and interrupt state): run from another thread, a guest
+    /// write that lands during a render is lost, e.g. the flip read
+    /// increment of a vblank ISR, and the pusher then waits in a flip stall
+    /// for good.  False when the thread is not running (stopped, halted):
+    /// the caller may run the pusher itself.
+    bool request_gpu_pusher() {
+        if (!worker.joinable() || halted()) return false;
+        pusher_requested.store(true, std::memory_order_release);
+        return true;
+    }
+
     /// True if the guest CPU halted (fatal or HLT with no more work).
     bool halted() const { return halted_flag.load(std::memory_order_acquire); }
 
@@ -94,6 +109,7 @@ private:
     std::atomic<bool>       stop_flag{false};
     std::atomic<bool>       paused_flag{false};
     std::atomic<bool>       halted_flag{false};
+    std::atomic<bool>       pusher_requested{false};
     std::atomic<uint32_t>   halt_eip_{0};
     std::atomic<uint32_t>   halt_eax_{0};
     std::mutex              post_mtx;
@@ -138,6 +154,17 @@ private:
             }
             if (stop_flag.load(std::memory_order_acquire)) break;
             if (sys) run_posted();
+            if (sys && sys->hw && pusher_requested.exchange(false, std::memory_order_acq_rel)) {
+                // The frontend's frame: the pusher hook it installed (its
+                // lock, the GPU pusher).  A trap it raises ends the next
+                // slice at once, so the ISR runs before more guest code.
+                Nv2aState& nv = sys->hw->nv2a;
+                if (nv.gpu_pusher && nv.pusher_sync && !nv.pusher_syncing) {
+                    nv.pusher_syncing = true;
+                    nv.pusher_sync(nv.pusher_sync_user);
+                    nv.pusher_syncing = false;
+                }
+            }
             if (!sys || !sys->running) {
                 // Nothing to do — sleep briefly and re-check.
                 std::unique_lock<std::mutex> lock(mtx);
