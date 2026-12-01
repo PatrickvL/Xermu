@@ -61,7 +61,7 @@ int main() {
     CHECK(cmos_read(cmos, 0x07) == 0x29);   // day
     CHECK(cmos_read(cmos, 0x08) == 0x02);   // month
     CHECK(cmos_read(cmos, 0x09) == 0x24);   // year
-    CHECK(cmos_read(cmos, 0x32) == 0x20);   // century
+    CHECK(cmos_read(cmos, 0x7F) == 0x20);   // century (the Xbox kernel reads 0x7F)
     CHECK(cmos.regs[0x0D] & 0x80);          // valid RAM and time
 
     clock += cmos.device_hz;                // one second later
@@ -74,7 +74,7 @@ int main() {
     cmos_write(cmos, 0x07, 0x02);
     cmos_write(cmos, 0x08, 0x01);
     cmos_write(cmos, 0x09, 0x25);
-    cmos_write(cmos, 0x32, 0x20);
+    cmos_write(cmos, 0x7F, 0x20);
     CHECK(cmos_read(cmos, 0x00) == 0x05);
     CHECK(cmos_read(cmos, 0x02) == 0x04);
     CHECK(cmos_read(cmos, 0x04) == 0x03);
