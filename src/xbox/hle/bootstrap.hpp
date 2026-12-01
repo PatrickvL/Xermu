@@ -219,6 +219,12 @@ struct XboxSystem {
     // with no object signaled in between (see the deadlock breaker).
     int                       wait_streak = 0;
     std::set<uint32_t>        waiting;     // FS bases of threads retrying a wait
+    // Device interrupt lines with a connected ISR (bit = bus level), as last
+    // seen pending, and the device time they were last looked at (see
+    // hle_irq_check).
+    uint32_t                  irq_lines_seen = 0;
+    uint64_t                  irq_checked_at = ~0ull;
+    bool                      in_isr_phase = false;   // run_step is calling ISRs and DPCs
 
     XboxSystem() : exec(std::make_unique<Executor>()) {}
 
@@ -418,6 +424,8 @@ inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
     heap.block_sizes[pa] = size;
 }
 
+inline bool hle_irq_check(void* user);   // run_step's interrupt timing (below)
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -578,6 +586,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_exception = xbe::hle_exception_handler;
     sys.exec->hle_user    = &sys.hle_heap;
+    sys.exec->irq_check   = hle_irq_check;   // device interrupts: see run_step
+    sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
@@ -993,6 +1003,49 @@ inline void materialize_thread(XboxSystem& sys, const xbe::PendingThread& t) {
             (int)sys.threads.size() - 1, t.start_routine, t.start_context, start.esp, start.fs_base);
 }
 
+// Whether the device interrupt of bus level `level` is pending: the NV2A
+// (3), the APU (5), the USB host controllers (1, 9), the AC'97 controller (6)
+// and the NIC (4).
+inline bool hle_line_pending(const XboxSystem& sys, uint32_t level) {
+    switch (level) {
+    case 3: {
+        const auto& nv = sys.hw->nv2a;
+        return nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1) != 0;
+    }
+    case 5: return sys.hw->apu.irq_pending();
+    case 1: return sys.hw->usb0.irq_pending();
+    case 9: return sys.hw->usb1.irq_pending();
+    case 6: return sys.hw->ac97.irq_pending();
+    case 4: return sys.hw->nvnet.irq_pending();
+    default: return false;
+    }
+}
+// The pending lines among those with a connected ISR.
+inline uint32_t hle_pending_lines(const XboxSystem& sys) {
+    uint32_t lines = 0;
+    for (const auto& [level, isr] : sys.hle_heap.isrs)
+        if (level < 32 && hle_line_pending(sys, level)) lines |= 1u << level;
+    return lines;
+}
+
+// Executor::irq_check under HLE (there is no IDT: run_step calls the ISRs).
+// Once per device tick, a line with a connected ISR that has newly become
+// pending ends the current run, so the next scheduler step calls the ISR
+// within a device tick (1024 instructions) of the interrupt, as hardware
+// takes it, instead of up to a whole step (a million instructions) later.
+// The lines are looked at in device time, so the runs end at the same points
+// with and without device threads.  Never delivers anything itself.
+inline bool hle_irq_check(void* user) {
+    auto& sys = *static_cast<XboxSystem*>(user);
+    const uint64_t now = sys.hw->device_time;
+    if (sys.in_isr_phase || now == sys.irq_checked_at || sys.hle_heap.isrs.empty()) return false;
+    sys.irq_checked_at = now;
+    const uint32_t lines = hle_pending_lines(sys);
+    if (lines & ~sys.irq_lines_seen) sys.exec->request_exit();
+    sys.irq_lines_seen = lines;
+    return false;
+}
+
 inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (!sys.running) return false;
 
@@ -1052,20 +1105,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.exec->ctx.stop_reason = StopReason::none;
         sys.exec->run(it->second.routine, max_steps);
     };
-    auto line_pending = [&](uint32_t level) {
-        switch (level) {
-        case 3: {
-            const auto& nv = sys.hw->nv2a;
-            return nv.pmc_regs[pmc::INTR_0 / 4] != 0 && (nv.pmc_regs[pmc::INTR_EN / 4] & 1) != 0;
-        }
-        case 5: return sys.hw->apu.irq_pending();
-        case 1: return sys.hw->usb0.irq_pending();
-        case 9: return sys.hw->usb1.irq_pending();
-        case 6: return sys.hw->ac97.irq_pending();
-        case 4: return sys.hw->nvnet.irq_pending();
-        default: return false;
-        }
-    };
+    auto line_pending = [&](uint32_t level) { return hle_line_pending(sys, level); };
     // The first delivery takes every pending line; later ones only a line
     // that was not still pending when its ISR last returned (an ISR that
     // leaves its line asserted is not called again in this step).
@@ -1082,6 +1122,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         }
         return any;
     };
+    sys.in_isr_phase = true;   // ISRs and DPCs run to their end (hle_irq_check)
     deliver(true);
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
@@ -1109,6 +1150,11 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         }
         if (!deliver(false)) break;
     }
+
+    // The lines as the ISRs left them: only a line that rises from here on
+    // ends the thread's run early (hle_irq_check).
+    sys.irq_lines_seen = hle_pending_lines(sys);
+    sys.in_isr_phase = false;
 
     // --- Wire PRAMIN if needed ---
     if (sys.hle_heap.gpu_instance_base && !sys.hw->nv2a.pramin_ram) {
