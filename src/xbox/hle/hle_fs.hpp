@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <chrono>
 #include <map>
 #include <memory>
@@ -148,6 +149,7 @@ public:
             fallback_handle_ = o.fallback_handle_;
             title_updates_ = o.title_updates_;
             title_update_blocks_.store(o.title_update_blocks_.load());
+            guest_now = std::move(o.guest_now);
             o.handles_.clear();
         }
         return *this;
@@ -394,6 +396,7 @@ public:
         h.writable = !dev.read_only && (access & WRITE_ACCESS) != 0;
         if ((exists && is_dir) || (!exists && want_dir)) {
             if (!exists && !std::filesystem::create_directory(r.host, ec)) return { ACCESS_DENIED, 0 };
+            if (!exists) stamp(r.host);
             h.dir = true;
         } else {
             const char* mode = (info == OPENED) ? (h.writable ? "r+b" : "rb") : "w+b";
@@ -403,7 +406,7 @@ public:
                 h.writable = false;
             }
             if (!h.fp) return { ACCESS_DENIED, 0 };
-            if (info != OPENED) h.writable = true;
+            if (info != OPENED) { h.writable = true; stamp(r.host); }
         }
         h.delete_on_close = (options & X_FILE_DELETE_ON_CLOSE) != 0 && !dev.read_only;
         out_handle = add_handle(std::move(h));
@@ -508,6 +511,7 @@ public:
             if (!seek(h->fp, pos)) return INVALID_PARAMETER;
             done = (uint32_t)fwrite(buf, 1, length, h->fp);
             fflush(h->fp);
+            stamp(h->host);
         }
         h->pos = pos + done;
         return SUCCESS;
@@ -527,6 +531,7 @@ public:
         fflush(h.fp);
         std::error_code ec;
         std::filesystem::resize_file(h.host, size, ec);
+        if (!ec) stamp(h.host);
         return ec ? fs_status::ACCESS_DENIED : fs_status::SUCCESS;
     }
 
@@ -568,6 +573,39 @@ public:
         return ec ? fs_status::ACCESS_DENIED : fs_status::SUCCESS;
     }
 
+    // The guest's system time (FILETIME) for the files it creates or
+    // changes: their host modification time is set to it, as the Xbox
+    // stamps a FATX entry from its clock.  The host's own clock never
+    // reaches the guest (two runs of a title that writes files and reads
+    // their times back saw different times and parted: Halo).  Unset: the
+    // host time stays.
+    std::function<uint64_t()> guest_now;
+
+    // file_time_type's epoch is implementation-defined, and C++20's
+    // clock_cast is not available everywhere: the offset to the system
+    // clock in whole seconds (the epochs differ by whole seconds; reading
+    // the two clocks one after the other adds jitter, which the rounding
+    // drops, so every run converts a time the same way).
+    static int64_t file_clock_offset_100ns() {
+        static const int64_t off = [] {
+            using namespace std::chrono;
+            const int64_t f = duration_cast<nanoseconds>(std::filesystem::file_time_type::clock::now().time_since_epoch()).count();
+            const int64_t u = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+            const int64_t d = f - u, s = 1'000'000'000;
+            return (d >= 0 ? (d + s / 2) / s : -((-d + s / 2) / s)) * (s / 100);
+        }();
+        return off;
+    }
+    static constexpr int64_t FILETIME_UNIX_EPOCH = 116444736000000000LL;   // 1601 -> 1970, 100 ns
+    void stamp(const std::string& host) const {
+        if (!guest_now || host.empty()) return;
+        const int64_t unix_100ns = (int64_t)guest_now() - FILETIME_UNIX_EPOCH;
+        const auto ft = std::filesystem::file_time_type(std::chrono::duration_cast<std::filesystem::file_time_type::duration>(
+            std::chrono::nanoseconds((unix_100ns + file_clock_offset_100ns()) * 100)));
+        std::error_code ec;
+        std::filesystem::last_write_time(host, ft, ec);
+    }
+
     // Host file metadata in guest form.
     struct Stat {
         bool     exists = false, dir = false;
@@ -585,13 +623,8 @@ public:
         if (!s.dir) s.size = std::filesystem::file_size(host, ec);
         auto t = std::filesystem::last_write_time(host, ec);
         if (!ec) {
-            // file_time_type epoch is implementation-defined: go through
-            // system_clock (C++20 clock_cast is not available everywhere).
-            auto sys = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                t - std::filesystem::file_time_type::clock::now() + std::chrono::system_clock::now());
-            int64_t unix_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                sys.time_since_epoch()).count() / 100;
-            s.mtime = (uint64_t)(unix_100ns + 116444736000000000LL);
+            const int64_t f_100ns = std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count() / 100;
+            s.mtime = (uint64_t)(f_100ns - file_clock_offset_100ns() + FILETIME_UNIX_EPOCH);
         }
         s.attributes = s.dir ? 0x10u /*DIRECTORY*/ : 0x80u /*NORMAL*/;
         if (read_only && !s.dir) s.attributes = 0x01u; // READONLY

@@ -2,6 +2,7 @@
 // (src/xbox/hle/hle_fs.hpp): name resolution, create dispositions, file I/O,
 // directory enumeration and raw partitions.
 #include "xbox/hle/hle_fs.hpp"
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -201,6 +202,38 @@ static void test_raw_partitions(HleFs& fs, const fsys::path& hdd, const fsys::pa
     CHECK(g.start == 0x5DC80000ull && g.length == 0x2EE00000ull);
 }
 
+// The files a title creates or changes carry its system time, never the
+// host's (two runs of Halo parted where it read back the times of files it
+// had written), and a time converts the same way at every read.
+static void test_guest_file_times(HleFs& fs, const fsys::path& dvd) {
+    printf("File times: the guest's clock for its files, stable conversion\n");
+    uint64_t now = 0x01C0'0000'0000'0000ull;   // a FILETIME (100 ns since 1601)
+    fs.guest_now = [&now] { return now; };
+    uint32_t h = 0;
+    CHECK(fs.create("Z:\\times.bin", 0, GENERIC_READ | GENERIC_WRITE, CREATE, 0, h).status == SUCCESS);
+    CHECK(fs.stat_handle(*fs.get(h)).mtime == now);
+    now += 12'345'678;                         // 1.23 s later
+    uint32_t done = 0;
+    CHECK(fs.write(h, (const uint8_t*)"x", 1, -1, done) == SUCCESS && done == 1);
+    CHECK(fs.stat_handle(*fs.get(h)).mtime == now);
+    now += 10'000'000;
+    CHECK(fs.set_end_of_file(*fs.get(h), 0) == SUCCESS);
+    CHECK(fs.stat_handle(*fs.get(h)).mtime == now);
+    fs.close(h);
+    CHECK(fs.create("Z:\\times_dir", 0, GENERIC_READ, CREATE, FILE_DIRECTORY_FILE, h).status == SUCCESS);
+    CHECK(fs.stat_handle(*fs.get(h)).mtime == now);
+    fs.close(h);
+    fs.guest_now = nullptr;
+    // A file the title did not write (media): the same time at every read.
+    CHECK(fs.create("D:\\media\\font.xpr", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    const uint64_t t = fs.stat_handle(*fs.get(h)).mtime;
+    bool same = true;
+    for (int i = 0; i < 1000; ++i) same &= fs.stat_handle(*fs.get(h)).mtime == t;
+    CHECK(same && t != 0);
+    fs.close(h);
+    (void)dvd;
+}
+
 int main() {
     fsys::path root = fsys::temp_directory_path() / ("xermu_hle_fs_test_" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
@@ -219,6 +252,7 @@ int main() {
         test_dispositions_and_io(fs);
         test_directory_enumeration(fs);
         test_raw_partitions(fs, hdd, dvd);
+        test_guest_file_times(fs, dvd);
     }
     std::error_code ec;
     fsys::remove_all(root, ec);
