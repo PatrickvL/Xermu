@@ -192,6 +192,11 @@ struct ThreadSlot {
     uint32_t fs_base = 0;
     uint32_t handle  = 0;     // kernel thread handle (0 = main thread)
     bool     alive   = true;  // false = finished, can be removed
+    // Scheduling (hle_choose_thread): the device time this thread's last
+    // step ended, and the signal generation its last wait failed at
+    // (~0: it is not blocked).
+    uint64_t last_run    = 0;
+    uint64_t blocked_gen = ~0ull;
     // x87/SSE state (FXSAVE image): FNINIT-like for a new thread.
     alignas(16) uint8_t fpu[512] = {};
     ThreadSlot() {
@@ -228,6 +233,12 @@ struct XboxSystem {
     // Device time the current thread has kept running past waits that the
     // GPU ended (see run_step): bounded so the other threads still run.
     uint64_t                  gpu_wait_run_ticks = 0;
+    // Counts the steps (and ISR phases) in which an object was signaled: a
+    // thread whose wait failed is blocked until it changes (or its timeout
+    // is due), see hle_choose_thread.
+    uint64_t                  signal_gen = 0;
+    int                       last_ran = -1;        // the thread of the last step
+    bool                      last_ran_keeps = false;   // it may run on (GPU wait)
 
     XboxSystem() : exec(std::make_unique<Executor>()) {}
 
@@ -1049,6 +1060,115 @@ inline bool hle_irq_check(void* user) {
     return false;
 }
 
+// The scheduling priority of thread `i`: KeSetPriorityThread's, or the
+// process's normal priority (8) plus KeSetBasePriorityThread's increment,
+// saturated to 15 / 1 at +-16 and kept within 1-15 as NT keeps a thread of
+// the variable class.  Priority boosts on wake-up are not modelled.
+inline int hle_thread_priority(const XboxSystem& sys, int i) {
+    const auto& heap = sys.hle_heap;
+    const uint32_t fs = sys.threads[i].fs_base;
+    uint32_t kthread = 0;
+    const uint32_t fs_pa = xbe::hle_ram_pa(sys.exec->ctx, fs + xboxkrnl::kpcr::CURRENT_THREAD);
+    if (fs && fs_pa + 4 <= sys.exec->ram_size) memcpy(&kthread, sys.exec->phys + fs_pa, 4);
+    // The priority calls name the thread by the object of its handle
+    // (ObReferenceObjectByHandle) or by the KPCR's current thread.
+    uint32_t keys[2] = {kthread ? xbe::hle_ram_pa(sys.exec->ctx, kthread) : 0u, 0u};
+    if (const uint32_t h = sys.threads[i].handle)
+        if (auto it = heap.objects.find(h); it != heap.objects.end()) keys[1] = xbe::hle_ram_pa(sys.exec->ctx, it->second);
+    for (const uint32_t pa : keys)
+        if (auto it = heap.thread_abs_priority.find(pa); pa && it != heap.thread_abs_priority.end())
+            return std::clamp<int>((int)it->second, 0, 31);
+    int inc = 0;
+    for (const uint32_t pa : keys)
+        if (auto it = heap.thread_priority.find(pa); pa && it != heap.thread_priority.end()) inc = it->second;
+    if (inc >= 16) return 15;
+    if (inc <= -16) return 1;
+    return std::clamp(8 + inc, 1, 15);
+}
+
+// Whether thread `i` can make progress: it is not retrying a wait, or
+// something it may wait for happened since its wait last failed (an object
+// was signaled, an event pulsed, its timeout came, an APC or an alert was
+// queued, or the deadlock breaker releases it).
+inline bool hle_thread_ready(const XboxSystem& sys, int i) {
+    if (!sys.runnable(i)) return false;
+    const ThreadSlot& t = sys.threads[i];
+    if (!sys.waiting.count(t.fs_base) || t.blocked_gen == ~0ull) return true;
+    const auto& heap = sys.hle_heap;
+    if (heap.wake_fs == t.fs_base || heap.pulsed.count(t.fs_base) || heap.alerted.count(t.fs_base)) return true;
+    if (auto it = heap.apcs.find(t.fs_base); it != heap.apcs.end() && !it->second.empty()) return true;
+    const auto dl = heap.wait_deadline.find(t.fs_base);
+    if (dl != heap.wait_deadline.end()) {
+        uint32_t now = 0;
+        const uint32_t pa = xbe::KDATA_KeTickCount();
+        if (pa + 4 <= sys.exec->ram_size) memcpy(&now, sys.exec->phys + pa, 4);
+        if ((int32_t)(now - dl->second) >= 0) return true;
+    }
+    // An object it waits on is signaled (a wait for all of them may still
+    // fail: it then retries and is blocked again).
+    const auto on = heap.waiting_on.find(t.fs_base);
+    if (on != heap.waiting_on.end() && !on->second.empty()) {
+        for (const uint32_t pa : on->second) {
+            int32_t sig = 0;
+            if (pa + 8 <= sys.exec->ram_size) memcpy(&sig, sys.exec->phys + pa + 4, 4);
+            if (sig > 0) return true;
+        }
+        return false;
+    }
+    // A wait whose objects are not known here (I/O): ready when anything
+    // was signaled since it failed, unless it only sleeps.
+    return dl == heap.wait_deadline.end() && t.blocked_gen != sys.signal_gen;
+}
+
+// The thread the next step runs, as NT schedules: the ready thread of the
+// highest priority, in turn with the others of that priority (the first
+// after the thread of the last step), so a thread an interrupt's DPC
+// released preempts at the step boundary when its priority is higher.  The
+// thread of the last step runs on when it may (a GPU wait) and is still of
+// the highest priority.  A ready thread that has not run for about 4 s of
+// device time runs next (NT's balance set manager boosts such a thread),
+// and a blocked one is let retry its wait every ~50 ms, in case it waits
+// for something that is not seen here.  When no thread is ready, the turn
+// order of the last step stands (every thread retries; time advances).
+inline int hle_choose_thread(XboxSystem& sys) {
+    const int n = (int)sys.threads.size();
+    if (n <= 1) return sys.current_thread;
+    constexpr uint64_t STARVED_TICKS = 4 * 716'000, RETRY_TICKS = 50 * 716;
+    const uint64_t now = sys.hw->device_time;
+    int starved = -1;
+    for (int i = 0; i < n; ++i) {
+        if (!sys.runnable(i)) continue;
+        const uint64_t idle = now - std::min(now, sys.threads[i].last_run);
+        const bool ready = hle_thread_ready(sys, i);
+        if (idle >= (ready ? STARVED_TICKS : RETRY_TICKS) &&
+            (starved < 0 || sys.threads[i].last_run < sys.threads[starved].last_run))
+            starved = i;
+    }
+    if (starved >= 0) return starved;
+    int top = -1;
+    for (int i = 0; i < n; ++i)
+        if (hle_thread_ready(sys, i)) top = std::max(top, hle_thread_priority(sys, i));
+    if (top < 0) return sys.current_thread;
+    const int last = sys.last_ran;
+    if (sys.last_ran_keeps && last >= 0 && last < n && hle_thread_ready(sys, last) &&
+        hle_thread_priority(sys, last) == top)
+        return last;
+    if (const uint32_t h = sys.hle_heap.resume_handle) {   // NtResumeThread's thread (see there)
+        for (int i = 0; i < n; ++i)
+            if (sys.threads[i].alive && sys.threads[i].handle == h && hle_thread_ready(sys, i) &&
+                hle_thread_priority(sys, i) == top) {
+                sys.hle_heap.resume_handle = 0;
+                return i;
+            }
+    }
+    const int from = last >= 0 ? last : 0;
+    for (int k = 1; k <= n; ++k) {
+        const int i = (from + k) % n;
+        if (hle_thread_ready(sys, i) && hle_thread_priority(sys, i) == top) return i;
+    }
+    return sys.current_thread;
+}
+
 inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (!sys.running) return false;
 
@@ -1158,6 +1278,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // ends the thread's run early (hle_irq_check).
     sys.irq_lines_seen = hle_pending_lines(sys);
     sys.in_isr_phase = false;
+    if (sys.hle_heap.sync_progress) ++sys.signal_gen;   // see hle_choose_thread
 
     // --- Wire PRAMIN if needed ---
     if (sys.hle_heap.gpu_instance_base && !sys.hw->nv2a.pramin_ram) {
@@ -1166,7 +1287,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.hw->nv2a.pramin_ram_size = sys.hle_heap.gpu_instance_size;
     }
 
-    // --- Run the current thread ---
+    // --- Run the current thread: the one the priorities choose ---
+    if (const int c = hle_choose_thread(sys); c >= 0 && c < (int)sys.threads.size()) sys.current_thread = c;
     int cur = sys.current_thread;
     if (cur < 0 || cur >= (int)sys.threads.size() || !sys.runnable(cur)) {
         cur = sys.next_alive_thread(cur >= 0 ? cur : 0);
@@ -1236,7 +1358,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     } else if (why != RunExit::yielded) {
         sys.wait_streak = 0;   // a thread did real work
     }
+    if (sys.hle_heap.sync_progress) ++sys.signal_gen;
     sys.hle_heap.sync_progress = false;
+    sys.threads[cur].blocked_gen = sys.hle_heap.wait_retry ? sys.signal_gen : ~0ull;
+    sys.threads[cur].last_run = sys.hw->device_time;
+    sys.last_ran = cur;
+    sys.last_ran_keeps = keep_running;
 
     // Save back
     sys.save_thread(cur);

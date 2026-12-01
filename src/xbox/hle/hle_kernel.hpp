@@ -4427,11 +4427,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // LONG KeSetBasePriorityThread(PKTHREAD, LONG Increment): the
         // thread's base priority increment over the process's, the previous
         // one returned; increments of 16 or more saturate (XAPI's
-        // THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16).  Kept per thread
-        // (the scheduler here does not use priorities).
+        // THREAD_PRIORITY_TIME_CRITICAL / IDLE pass +-16).  As NT keeps it:
+        // the base stays within 1-15, so an unsaturated increment is what
+        // is left of it then (+9 on the normal 8 reads back +7).  The
+        // scheduler (bootstrap.hpp, hle_thread_priority) uses it.
         const uint32_t thread = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
         int32_t inc = (int32_t)stack_arg(exec, 1);
-        inc = std::clamp(inc, -16, 16);
+        if (inc >= 16) inc = 16;
+        else if (inc <= -16) inc = -16;
+        else inc = std::clamp(8 + inc, 1, 15) - 8;
         int32_t& cur = heap->thread_priority[thread];
         exec.ctx.gp[GP_EAX] = (uint32_t)cur;
         cur = inc;
