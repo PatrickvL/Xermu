@@ -871,6 +871,10 @@ add_executable(test_rtc_cmos src/tests/test_rtc_cmos.cpp)
 target_include_directories(test_rtc_cmos PRIVATE src src/cpu)
 xermu_warnings(test_rtc_cmos)
 add_test(NAME rtc_cmos COMMAND test_rtc_cmos)
+add_executable(test_ide_seq src/tests/test_ide_seq.cpp)
+target_include_directories(test_ide_seq PRIVATE src src/cpu)
+xermu_warnings(test_ide_seq)
+add_test(NAME ide_seq COMMAND test_ide_seq)
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.

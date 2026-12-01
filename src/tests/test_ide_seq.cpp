@@ -1,0 +1,276 @@
+// test_ide_seq.cpp — IDE/ATA/ATAPI and bus-master DMA (src/xbox/ide.hpp) on the
+// register sequences of QEMU's tests/qtest/ide-test.c (used for facts only:
+// the registers written, the status and bus-master results expected, which
+// follow the ATA specification and the Bus Master IDE programming interface
+// rev. 1.0).  QEMU-drive specifics (TRIM, the write-cache IDENTIFY bit,
+// READ NATIVE MAX, blkdebug flush timing) are left out: the Xbox drives'
+// IDENTIFY data does not advertise them.
+#include "xbox/ide.hpp"
+
+#include <cstdio>
+#include <cstring>
+#include <vector>
+
+using namespace xbox;
+
+static int g_failures = 0;
+#define CHECK(cond) do { if (!(cond)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); ++g_failures; } } while (0)
+
+namespace {
+
+constexpr uint8_t BSY = 0x80, DRDY = 0x40, DF = 0x20, DRQ = 0x08, ERR = 0x01, ABRT = 0x04;
+constexpr uint8_t DEVBIT = 0x10, LBABIT = 0x40;
+constexpr uint8_t BM_START = 0x01, BM_WRITE = 0x08, BM_ACTIVE = 0x01, BM_INTR = 0x04;
+constexpr uint32_t PRDT_EOT = 0x80000000u, PRDT_AT = 0x80000;
+
+struct Port {   // one channel's task file, control and bus-master ports
+    uint16_t base, ctl, bm;
+};
+constexpr Port PRI = {0x1F0, 0x3F6, 0xFF60};
+constexpr Port SEC = {0x170, 0x376, 0xFF68};
+
+struct Rig {
+    IdeState ide;
+    std::vector<uint8_t> disk = std::vector<uint8_t>(1024 * 512);
+    std::vector<uint8_t> disc = std::vector<uint8_t>(64 * 2048);
+    std::vector<uint8_t> ram = std::vector<uint8_t>(1 << 20);
+    bool irq[2] = {};
+
+    Rig() {
+        for (size_t i = 0; i < disc.size(); ++i) disc[i] = uint8_t(i / 2048 * 31 + i * 7);
+        ide.primary.image_data = disk.data();
+        ide.primary.image_size = disk.size();
+        ide.secondary.attach_disc(disc.data(), disc.size());
+        ide.set_ram(ram.data(), uint32_t(ram.size()));
+        ide.set_irq([](void* u, int n, bool level) {
+            auto* r = static_cast<Rig*>(u);
+            if (n == IdeState::PRIMARY_IRQ) r->irq[0] = level;
+            if (n == IdeState::SECONDARY_IRQ) r->irq[1] = level;
+        }, this);
+    }
+    uint8_t in8(const Port& p, int reg) { return uint8_t(ide_io_read(uint16_t(p.base + reg), 1, &ide)); }
+    uint16_t in16(const Port& p) { return uint16_t(ide_io_read(p.base, 2, &ide)); }
+    void out8(const Port& p, int reg, uint8_t v) { ide_io_write(uint16_t(p.base + reg), v, 1, &ide); }
+    void out16(const Port& p, uint16_t v) { ide_io_write(p.base, v, 2, &ide); }
+    uint8_t bm_in8(const Port& p, int reg) { return uint8_t(ide_bm_read(uint16_t(p.bm + reg), 1, &ide)); }
+    void bm_out8(const Port& p, int reg, uint8_t v) { ide_bm_write(uint16_t(p.bm + reg), v, 1, &ide); }
+    void bm_out32(const Port& p, int reg, uint32_t v) { ide_bm_write(uint16_t(p.bm + reg), v, 4, &ide); }
+    void prd(int i, uint32_t addr, uint32_t size) {
+        memcpy(&ram[PRDT_AT + i * 8], &addr, 4);
+        memcpy(&ram[PRDT_AT + i * 8 + 4], &size, 4);
+    }
+
+    // The qtest's send_dma_request: returns the bus-master status.
+    uint8_t dma(const Port& p, uint8_t cmd, uint32_t sector, unsigned nb, bool abort_after_start = false,
+                const uint16_t* packet = nullptr) {
+        const bool from_dev = cmd == 0xC8 || cmd == 0xA0;
+        out8(p, 6, LBABIT);
+        bm_out8(p, 0, 0);
+        bm_out8(p, 2, BM_INTR);
+        bm_out32(p, 4, PRDT_AT);
+        if (cmd == 0xA0) {
+            out8(p, 1, 0x01);                     // DMA
+        } else {
+            out8(p, 2, uint8_t(nb));
+            out8(p, 3, uint8_t(sector));
+            out8(p, 4, uint8_t(sector >> 8));
+            out8(p, 5, uint8_t(sector >> 16));
+        }
+        out8(p, 7, cmd);
+        if (packet) for (int i = 0; i < 6; ++i) out16(p, packet[i]);
+        bm_out8(p, 0, uint8_t(BM_START | (from_dev ? BM_WRITE : 0)));
+        if (abort_after_start) bm_out8(p, 0, 0);
+        uint8_t st;
+        int guard = 0;
+        do { st = bm_in8(p, 2); } while ((st & (BM_ACTIVE | BM_INTR)) == BM_ACTIVE && ++guard < 1000);
+        const int ch = p.base == PRI.base ? 0 : 1;
+        CHECK(irq[ch] == !!(st & BM_INTR));
+        const uint8_t s = in8(p, 7);
+        if (st & BM_INTR) {
+            CHECK((s & DRDY) && !(s & (BSY | DRQ)));
+        } else {
+            // The table ended before the transfer (the "error condition" of
+            // the Bus Master IDE interface): the device is still in its data
+            // phase.  (QEMU ends the command instead.)  A software reset
+            // recovers it.
+            CHECK(s & (BSY | DRQ));
+            ide_io_write(p.ctl, 0x04, 1, &ide);
+            ide_io_write(p.ctl, 0x00, 1, &ide);
+            in8(p, 7);
+        }
+        CHECK(!irq[ch]);                          // reading STATUS clears INTRQ
+        if (st & BM_ACTIVE) bm_out8(p, 0, 0);
+        return st;
+    }
+};
+
+void bmdma_simple_rw() {
+    Rig r;
+    r.prd(0, 0x1000, 512 | PRDT_EOT);
+    memset(&r.ram[0x1000], 0x55, 512);
+    CHECK(r.dma(PRI, 0xCA, 0, 1) == BM_INTR);
+    CHECK(!(r.in8(PRI, 7) & (DF | ERR)));
+    memset(&r.ram[0x1000], 0xAA, 512);
+    CHECK(r.dma(PRI, 0xCA, 1, 1) == BM_INTR);
+    memset(&r.ram[0x1000], 0, 512);
+    CHECK(r.dma(PRI, 0xC8, 0, 1) == BM_INTR);
+    bool ok = true;
+    for (int i = 0; i < 512; ++i) ok = ok && r.ram[0x1000 + i] == 0x55;
+    CHECK(ok);
+    CHECK(r.dma(PRI, 0xC8, 1, 1) == BM_INTR);
+    ok = true;
+    for (int i = 0; i < 512; ++i) ok = ok && r.ram[0x1000 + i] == 0xAA && r.disk[512 + i] == 0xAA;
+    CHECK(ok);
+}
+
+// PRD smaller than the transfer: neither INTR nor ACTIVE; equal: INTR;
+// larger: INTR and ACTIVE.  Stopping right after the start keeps INTR.
+void bmdma_various_prdts() {
+    int bad = 0;
+    for (unsigned sectors = 1; sectors <= 256; sectors *= 2) {
+        Rig r;
+        for (uint32_t size = 0; size < 65536; size += 256) {
+            const uint32_t req = sectors * 512;
+            uint32_t prd_size = size & 0xFFFE;
+            if (!prd_size) prd_size = 65536;
+            uint8_t want, want_abort;
+            if (prd_size < req)       { want = 0; want_abort = 0; }
+            else if (prd_size == req) { want = BM_INTR; want_abort = BM_INTR; }
+            else                      { want = BM_ACTIVE | BM_INTR; want_abort = BM_INTR; }
+            r.prd(0, 0, size | PRDT_EOT);
+            const uint8_t got = r.dma(PRI, 0xC8, 0, sectors & 0xFF);
+            if (got != want || (r.in8(PRI, 7) & (DF | ERR))) {
+                if (++bad < 5) printf("  sectors %u prd %u: status %02X, expected %02X\n", sectors, prd_size, got, want);
+            }
+            const uint8_t got_a = r.dma(PRI, 0xC8, 0, sectors & 0xFF, true);
+            if (got_a != want_abort || (r.in8(PRI, 7) & (DF | ERR))) {
+                if (++bad < 5) printf("  sectors %u prd %u abort: status %02X, expected %02X\n", sectors, prd_size, got_a, want_abort);
+            }
+        }
+    }
+    CHECK(bad == 0);
+}
+
+void identify() {
+    Rig r;
+    r.out8(PRI, 6, 0);
+    r.out8(PRI, 7, 0xEC);
+    CHECK((r.in8(PRI, 6) & DEVBIT) == 0);
+    uint16_t w[256];
+    int bad = 0;
+    for (int i = 0; i < 256; ++i) {
+        const uint8_t s = r.in8(PRI, 7);
+        if ((s & (DRDY | DRQ)) != (DRDY | DRQ) || (s & (BSY | DF | ERR))) ++bad;
+        w[i] = r.in16(PRI);
+    }
+    CHECK(bad == 0);
+    const uint8_t s = r.in8(PRI, 7);
+    CHECK((s & DRDY) && !(s & (BSY | DF | ERR | DRQ)));
+    // Serial number (words 10-19) and firmware revision (23-26): ATA strings,
+    // two characters per word, high byte first, space padded.
+    char serial[21] = {}, fw[9] = {};
+    for (int i = 0; i < 10; ++i) { serial[2 * i] = char(w[10 + i] >> 8); serial[2 * i + 1] = char(w[10 + i]); }
+    for (int i = 0; i < 4; ++i) { fw[2 * i] = char(w[23 + i] >> 8); fw[2 * i + 1] = char(w[23 + i]); }
+    CHECK(serial[19] == ' ' && serial[0] != ' ');
+    CHECK(fw[0] != ' ');
+}
+
+// EXECUTE DEVICE DIAGNOSTIC runs on both devices whichever is selected,
+// and leaves device 0 selected (the qtest issues it with device 1 selected).
+void diagnostic() {
+    Rig r;
+    r.out8(PRI, 6, DEVBIT);
+    CHECK(r.in8(PRI, 6) & DEVBIT);
+    r.out8(PRI, 7, 0x90);
+    CHECK((r.in8(PRI, 6) & DEVBIT) == 0);
+    CHECK(r.in8(PRI, 1) == 0x01);                 // device 0 passed, no device 1
+    CHECK(r.irq[0]);
+    const uint8_t s = r.in8(PRI, 7);
+    CHECK((s & DRDY) && !(s & (BSY | DRQ | ERR)));
+}
+
+void flush() {
+    Rig r;
+    r.out8(PRI, 6, 0);
+    r.out8(PRI, 7, 0xE7);
+    const uint8_t s = r.in8(PRI, 7);
+    CHECK((s & DRDY) && !(s & (BSY | DRQ | ERR)));
+    // No device 1 on the channel: the command goes nowhere, no hang.
+    r.out8(PRI, 6, DEVBIT);
+    r.out8(PRI, 7, 0xE7);
+    CHECK(!(r.in8(PRI, 7) & (BSY | DRQ)));
+    // The DVD drive (a PACKET device) aborts it.
+    r.out8(SEC, 6, 0);
+    r.out8(SEC, 7, 0xE7);
+    const uint8_t d = r.in8(SEC, 7);
+    CHECK(!(d & (BSY | DRQ)));
+}
+
+void read10_packet(uint16_t (&pkt)[6], uint32_t lba, uint16_t nblocks) {
+    uint8_t b[12] = {0x28, 0, uint8_t(lba >> 24), uint8_t(lba >> 16), uint8_t(lba >> 8), uint8_t(lba), 0,
+                     uint8_t(nblocks >> 8), uint8_t(nblocks), 0, 0, 0};
+    for (int i = 0; i < 6; ++i) pkt[i] = uint16_t(b[2 * i] | b[2 * i + 1] << 8);
+}
+
+// ATAPI READ(10) by PIO with a byte count limit of 5120: DRQ blocks of the
+// limit, an interrupt before each, a final completion interrupt.
+void cdrom_pio(unsigned nblocks) {
+    Rig r;
+    const uint16_t limit = 5120;
+    r.out8(SEC, 6, 0);
+    r.out8(SEC, 4, limit & 0xFF);
+    r.out8(SEC, 5, limit >> 8);
+    r.out8(SEC, 7, 0xA0);
+    uint8_t s = r.in8(SEC, 7);
+    CHECK((s & (DRQ | DRDY)) == (DRQ | DRDY) && !(s & (ERR | DF | BSY)));
+    uint16_t pkt[6];
+    read10_packet(pkt, 0, uint16_t(nblocks));
+    for (uint16_t w : pkt) r.out16(SEC, w);
+    const size_t rxsize = size_t(2048) * nblocks;
+    std::vector<uint8_t> rx(rxsize);
+    size_t got = 0;
+    int blocks = 0;
+    while (got < rxsize && blocks < 1000) {
+        CHECK(r.irq[1]);
+        s = r.in8(SEC, 7);
+        CHECK((s & (DRQ | DRDY)) == (DRQ | DRDY) && !(s & (ERR | DF | BSY)));
+        const uint16_t bc = uint16_t(r.in8(SEC, 4) | r.in8(SEC, 5) << 8);
+        const size_t want = rxsize - got < limit ? rxsize - got : limit;
+        CHECK(bc == want);
+        for (size_t j = 0; j < want / 2; ++j) {
+            const uint16_t v = r.in16(SEC);
+            rx[got + 2 * j] = uint8_t(v);
+            rx[got + 2 * j + 1] = uint8_t(v >> 8);
+        }
+        got += want;
+        ++blocks;
+    }
+    CHECK(r.irq[1]);                              // completion
+    s = r.in8(SEC, 7);
+    CHECK((s & DRDY) && !(s & (DRQ | ERR | DF | BSY)));
+    CHECK(memcmp(rx.data(), r.disc.data(), rxsize) == 0);
+}
+
+void cdrom_dma() {
+    Rig r;
+    r.prd(0, 0x2000, 2048 | PRDT_EOT);
+    uint16_t pkt[6];
+    read10_packet(pkt, 0, 1);
+    CHECK(r.dma(SEC, 0xA0, 0, 1, false, pkt) == BM_INTR);
+    CHECK(memcmp(&r.ram[0x2000], r.disc.data(), 2048) == 0);
+}
+
+} // namespace
+
+int main() {
+    bmdma_simple_rw();
+    bmdma_various_prdts();
+    identify();
+    diagnostic();
+    flush();
+    cdrom_pio(1);
+    cdrom_pio(5120 * 4 / 2048);
+    cdrom_dma();
+    printf("%s\n", g_failures ? "FAIL" : "PASS");
+    return g_failures ? 1 : 0;
+}

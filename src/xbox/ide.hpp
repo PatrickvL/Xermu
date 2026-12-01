@@ -957,6 +957,9 @@ struct IdeChannel {
 
     // ---- Command register ----
     void command(uint8_t cmd) {
+        // EXECUTE DEVICE DIAGNOSTIC goes to both devices whichever is
+        // selected; device 0 answers for the channel (and selects itself).
+        if (cmd == ata_cmd::EXEC_DIAGNOSTIC) regs[ide_tf::DEVICE] &= uint8_t(~ata_dev::DEV);
         if (slave_selected()) return;      // no device 1
         clear_irq();
         if (is_atapi) { atapi_command(cmd); return; }
