@@ -173,7 +173,7 @@ void cipher_block(ULONG cipher, UCHAR* out, const UCHAR* in, const UCHAR* table,
 // ---- Modular exponentiation ---------------------------------------------------------
 // Numbers are arrays of n 32-bit digits, least significant first.
 
-constexpr ULONG MAX_DIGITS = 64;   // 2048 bits, the largest RSA key the console uses
+constexpr ULONG MAX_DIGITS = 66;   // 2048 bits, the largest RSA key the console uses, + 2 (XcPKEncPublic)
 
 int compare(const ULONG* a, const ULONG* b, ULONG n) {
     for (ULONG i = n; i-- > 0;)
@@ -406,18 +406,20 @@ extern "C" ULONG XBOXAPI XcDefaultPKGetKeyLen(PUCHAR PublicKey) {
     return blob;
 }
 
-// Output = Input ^ exponent mod modulus over the key's bit length, all
-// little-endian; 0 (output untouched) unless the blob is an "RSA1" public
-// key.  The data length field is not used.  Matches a console's result
-// for a 2048-bit key in the Xbox kernel test suite; with the bit length
-// changed to 1024 in a 2048-bit blob the console gives a different result
-// (not reproduced; untested which rule it follows).
+// Output = Input ^ exponent mod modulus, all little-endian, over the key's
+// modulus buffer: bit length / 8 + 8 bytes (the blob's padded modulus, 264
+// bytes for 2048 bits), so the 8 bytes past the bit length count as the
+// modulus's top digits and the output is that long too.  0 (output
+// untouched) unless the blob is an "RSA1" public key; the data length field
+// is not used.  This reproduces a console's results in the Xbox kernel test
+// suite for a 2048-bit key and for that key with the bit length set to
+// 1024 (the modulus then reaches 64 bits into the rest of the key).
 extern "C" ULONG XBOXAPI XcDefaultPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output) {
     ULONG bits, exponent;
     memcpy(&bits, PublicKey + 8, 4);
     memcpy(&exponent, PublicKey + 16, 4);
-    if (memcmp(PublicKey, "RSA1", 4) != 0 || !bits || bits % 32 || bits / 32 > MAX_DIGITS) return 0;
-    const ULONG n = bits / 32;
+    if (memcmp(PublicKey, "RSA1", 4) != 0 || !bits || bits % 32 || bits / 32 + 2 > MAX_DIGITS) return 0;
+    const ULONG n = bits / 32 + 2;
     ULONG in[MAX_DIGITS], mod[MAX_DIGITS], out[MAX_DIGITS];
     memcpy(in, Input, n * 4);
     memcpy(mod, PublicKey + 20, n * 4);

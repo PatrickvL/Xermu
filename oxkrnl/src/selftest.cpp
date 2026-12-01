@@ -2178,14 +2178,17 @@ __attribute__((noinline)) void test_pkcs1_verify() {
     // XcPKEncPublic raises the signature to the public exponent: the PKCS
     // block, whose low 20 bytes are the digest reversed.  XcPKGetKeyLen is
     // the blob length.
+    // Input and output span the padded modulus buffer, 8 bytes past the
+    // key's bit length.
     key[0] = 'R';
-    UCHAR block[sizeof(kPkcsSig)] = {};
-    ok = XcPKEncPublic(key, sig, block) == 1 && block[sizeof(block) - 1] == 0 && block[sizeof(block) - 2] == 1;
+    UCHAR in[sizeof(kPkcsSig) + 8] = {}, block[sizeof(kPkcsSig) + 8] = {};
+    memcpy(in, sig, sizeof(sig));
+    ok = XcPKEncPublic(key, in, block) == 1 && block[sizeof(kPkcsSig) - 1] == 0 && block[sizeof(kPkcsSig) - 2] == 1;
     for (int i = 0; i < 20; ++i) ok = ok && block[i] == digest[19 - i];
     ok = ok && XcPKGetKeyLen(key) == sizeof(kPkcsSig) + 8;
     key[0] = 'X';
     block[0] = 0x5A;
-    ok = ok && XcPKEncPublic(key, sig, block) == 0 && block[0] == 0x5A;
+    ok = ok && XcPKEncPublic(key, in, block) == 0 && block[0] == 0x5A;
     check("XcPKEncPublic / XcPKGetKeyLen", ok);
     // An even modulus: 16^32 mod 48 = 16 (the console's result in the Xbox
     // kernel test suite).

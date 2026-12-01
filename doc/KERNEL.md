@@ -586,13 +586,12 @@ the Xbox kernel test suite's default.xbe built with the expanded tests of
 its pull request 126) boots the suite that way with a config.txt that
 turns off its video output, its per-check lines and its timings; the
 whole suite (378 tests) then runs in about 104M instructions, and at
-least `XERMU_TEST_KERNEL_SUITE_MIN` (328) of its tests must pass.  The
+least `XERMU_TEST_KERNEL_SUITE_MIN` (329) of its tests must pass.  The
 ones that do not: XcVerifyPKCS1Signature and XePublicKeyData need the
 retail public key, which oxkrnl does not carry (its XePublicKeyData has
 the key header and a zero modulus); the SMBus NAK of absent addresses and
 the PCI layout are device models'; RtlWalkFrameChain walks 11 frames
-where a console was seen walking 8, for a reason not known; XcPKEncPublic
-with a key's bit length lowered to 1024 differs from a console's result.
+where a console was seen walking 8, for a reason not known.
 With `--expect-frames` the test also checks that the GPU pusher's view of
 instance memory (guest RAM as its shader reads it) matches the PRAMIN
 window's over the whole MB: the headless runs use the CPU pusher, which
