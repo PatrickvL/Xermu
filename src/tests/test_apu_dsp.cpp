@@ -163,6 +163,25 @@ static void test_alu() {
     CHECK(acc1(c->acc[1]) == 0x22, "jeq taken: b1=%06X", acc1(c->acc[1]));
 }
 
+// CMPU: unsigned compare of bits 47:0, the extension ignored (A is set
+// negative here, FF:800000:000000; MCPX silicon compares 800000 as unsigned).
+// Expected flags as measured on MCPX silicon (dsp56300 difftest golden
+// cmpu_forms): C and N on an unsigned borrow, nothing otherwise.
+static void test_cmpu() {
+    struct Case { uint32_t op; uint32_t flags; const char* what; } cases[] = {
+        {0x0C1FF1, kSrC | kSrN, "cmpu a,b"},  {0x0C1FF0, 0, "cmpu b,a"}, {0x0C1FFC, 0, "cmpu x1,a"},
+        {0x0C1FFB, kSrC | kSrN, "cmpu y0,b"}, {0x0C1FFF, 0, "cmpu y1,b"}, {0x0C1FF8, kSrZ, "cmpu x0,a (equal)"},
+    };
+    for (const Case& k : cases) {
+        Prog p;
+        p.movei(A, 0x800000).movei(B, 0x400000).movei(X0, 0x800000).movei(X1, 0x400000).movei(Y0, 0xC00000)
+         .movei(Y1, 0x000001).op(0x0000B9 /* andi #0,ccr */).op(k.op);
+        auto c = load(p);
+        run(*c, p);
+        CHECK((c->sr & (kSrC | kSrV | kSrZ | kSrN)) == k.flags, "%s: CCR %02X", k.what, c->sr & 0xFF);
+    }
+}
+
 static void test_mac() {
     Prog p;
     p.movei(X0, 0x400000).movei(Y0, 0x400000)
@@ -892,6 +911,7 @@ static void test_run_from_reset() {
 
 int main() {
     test_alu();
+    test_cmpu();
     test_mac();
     test_moves();
     test_loops();

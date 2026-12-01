@@ -117,6 +117,15 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   (DMA, bootstrap, frame handshake), threads, voice positions.
 - `test_apu_dsp_jit`: 10 000 random programs, JIT against interpreter,
   bit-exact.
+- Outside the tree: the dsp56300 project (github.com/xemu-project/dsp56300,
+  MIT) publishes test programs with results captured on MCPX silicon
+  (its `tools/difftest/goldens`).  Run on Xermu's interpreter, each case
+  starting from the silicon state after the previous one, 126 of about
+  560 cases still differ (2026-12-01): mostly instructions DirectSound's
+  GP and EP code was not seen to use (CLB, EXTRACT, INSERT, MERGE, NORMF
+  are not emulated), saturation mode, stack faults, and some LUA, REP and
+  modulo-addressing edge cases.  CMPU, which the GP's main loop uses,
+  was fixed from them.
 - `test_apu_vp`: ADPCM blocks against a reference IMA decoder, envelopes,
   VP frames (pitch, interpolation, stereo, volume/headroom, streams across
   segments), resampler, best guesses, HRTF, ACI DMA and channel order.

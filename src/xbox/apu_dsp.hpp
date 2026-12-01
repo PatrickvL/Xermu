@@ -1219,24 +1219,29 @@ inline void op_dmac(Core& c, uint32_t op) {
     flags_arith(c, r, 0, ovf, false);
 }
 
-// CMPU S1,S2: 00001100000111111111gggd.
+// CMPU S1,S2: 00001100000111111111gggd.  An unsigned compare of bits 47:0
+// (the extension ignored, a register source zero-filled below): C is the
+// borrow out of bit 47, Z a zero 48-bit difference, N bit 55 of the
+// difference, V cleared (DSP56300 manual; as MCPX silicon measured by the
+// dsp56300 project's difftest goldens: cmpm_cmpu, cmpu_forms,
+// cmpu_ext_ignored).
 inline void op_cmpu(Core& c, uint32_t op) {
     const uint32_t d = op & 1;
-    uint32_t s24;
+    constexpr uint64_t kMask48 = (1ull << 48) - 1;
+    uint64_t s48;
     switch ((op >> 1) & 7) {
-    case 0: s24 = read_acc24(c, d ^ 1); break;
-    case 4: s24 = c.xy[0]; break;
-    case 5: s24 = c.xy[2]; break;
-    case 6: s24 = c.xy[1]; break;
-    case 7: s24 = c.xy[3]; break;
+    case 0: s48 = (uint64_t)c.acc[d ^ 1] & kMask48; break;
+    case 4: s48 = (uint64_t)c.xy[0] << 24; break;
+    case 5: s48 = (uint64_t)c.xy[2] << 24; break;
+    case 6: s48 = (uint64_t)c.xy[1] << 24; break;
+    case 7: s48 = (uint64_t)c.xy[3] << 24; break;
     default: op_illegal(c, op); return;
     }
-    uint32_t borrow, ovf;
-    const int64_t r = sub56(c.acc[d], hi24(s24), 0, borrow, ovf);
+    const uint64_t r = ((uint64_t)c.acc[d] & kMask48) - s48;
     uint32_t f = c.sr & ~(kSrC | kSrV | kSrZ | kSrN);
-    if (borrow) f |= kSrC;
-    if (r == 0) f |= kSrZ;
-    if (r < 0) f |= kSrN;
+    if ((r >> 48) & 1) f |= kSrC;
+    if ((r & kMask48) == 0) f |= kSrZ;
+    if ((r >> 55) & 1) f |= kSrN;
     c.sr = f;
 }
 
