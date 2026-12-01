@@ -178,8 +178,23 @@ struct Nv2aVkProfiler {
     void add_cpu(CpuPhase p, clock::time_point since) {
         if (on()) window.cpu_ns[p] += std::chrono::duration<double, std::nano>(clock::now() - since).count();
     }
-    void end_render() {
+    // Around one render(): `methods` is the number of methods it parsed.
+    // Renders of at most SMALL_METHODS methods (a title polling the GPU,
+    // a fence or two) are also summed apart: their fixed cost.
+    static constexpr uint32_t SMALL_METHODS = 16;
+    void begin_render() {
         if (!on()) return;
+        at_render = window;
+    }
+    void end_render(uint32_t methods = SMALL_METHODS + 1) {
+        if (!on()) return;
+        if (methods <= SMALL_METHODS) {
+            window.small_renders += 1;
+            for (uint32_t p = 0; p < PHASES; ++p) window.small_gpu_ns[p] += window.gpu_ns[p] - at_render.gpu_ns[p];
+            window.small_span_ns += window.span_ns - at_render.span_ns;
+            for (uint32_t p = 0; p < CPU_PHASES; ++p) window.small_cpu_ns += window.cpu_ns[p] - at_render.cpu_ns[p];
+            window.small_submits += window.submits - at_render.submits;
+        }
         window.renders += 1;
         double secs = std::chrono::duration<double>(clock::now() - window_start).count();
         if (secs < requested_interval()) return;
@@ -194,11 +209,16 @@ private:
         double gpu_ns[PHASES] = {};
         double cpu_ns[CPU_PHASES] = {};
         double span_ns = 0;
+        double small_gpu_ns[PHASES] = {}, small_span_ns = 0, small_cpu_ns = 0;
+        uint64_t small_renders = 0, small_submits = 0;
         uint64_t renders = 0, submits = 0, iterations = 0, vs = 0, prims = 0, fs = 0;
         void add(const Totals& o) {
             for (uint32_t p = 0; p < PHASES; ++p) gpu_ns[p] += o.gpu_ns[p];
             for (uint32_t p = 0; p < CPU_PHASES; ++p) cpu_ns[p] += o.cpu_ns[p];
             span_ns += o.span_ns;
+            for (uint32_t p = 0; p < PHASES; ++p) small_gpu_ns[p] += o.small_gpu_ns[p];
+            small_span_ns += o.small_span_ns; small_cpu_ns += o.small_cpu_ns;
+            small_renders += o.small_renders; small_submits += o.small_submits;
             renders += o.renders; submits += o.submits; iterations += o.iterations;
             vs += o.vs; prims += o.prims; fs += o.fs;
         }
@@ -228,6 +248,13 @@ private:
                 t.vs * 1e-6, t.prims * 1e-6, t.fs * 1e-6, t.fs ? t.gpu_ns[DRAW] / double(t.fs) : 0.0);
         line += " | CPU ms";
         for (uint32_t p = 0; p < CPU_PHASES; ++p) add(" %s %.2f", cpu_name(p), t.cpu_ns[p] * 1e-6);
+        if (t.small_renders) {
+            const double n = double(t.small_renders);
+            add(" | small renders (<= %u methods) %llu, %llu submits, ms per render: GPU", SMALL_METHODS,
+                (unsigned long long)t.small_renders, (unsigned long long)t.small_submits);
+            for (uint32_t p = 0; p < PHASES; ++p) add(" %s %.3f", phase_name(p), t.small_gpu_ns[p] * 1e-6 / n);
+            add(", span %.3f, CPU %.3f", t.small_span_ns * 1e-6 / n, t.small_cpu_ns * 1e-6 / n);
+        }
         xlog::print(xlog::Level::trace, "%s\n", line.c_str());
     }
 
@@ -238,7 +265,7 @@ private:
     uint32_t    submit_iters = 0;
     float       ns_per_tick = 1.0f;
     uint64_t    tick_mask  = ~0ull;
-    Totals      window, total;
+    Totals      window, total, at_render;
     clock::time_point start, window_start;
 };
 

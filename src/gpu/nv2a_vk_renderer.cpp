@@ -973,6 +973,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
 
+    profiler.begin_render();
+    const uint32_t methods_before = c->stat_methods;
     auto t_sync = profiler.now();
     sync_ram_to_gpu();
     profiler.add_cpu(Nv2aVkProfiler::RAM_SYNC, t_sync);
@@ -1050,7 +1052,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     auto t_wb = profiler.now();
     write_back_dirty();
     profiler.add_cpu(Nv2aVkProfiler::WRITE_BACK, t_wb);
-    profiler.end_render();
+    profiler.end_render(c->stat_methods - methods_before);
     regs.pgraph_surface = c->pgraph_surface;
     regs.trapped    = c->trap_pending != 0;
     regs.dma_fault  = c->status == 4;
