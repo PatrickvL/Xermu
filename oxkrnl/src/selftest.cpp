@@ -863,6 +863,39 @@ __attribute__((noinline)) void test_fatx_dirs() {
     if (d) NtClose(d);
     check("FATX: enumerate a directory with wildcards", ok);
 
+    // A name relative to an open directory (OBJECT_ATTRIBUTES.RootDirectory a
+    // file handle), as XAPI's save game enumeration opens each entry
+    // (Blowout's SaveMeta.xbx).
+    s = st_create(&d, "dir\\", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+    ok = NT_SUCCESS(s) && d;
+    if (ok) {
+        char rel_buf[] = "f3.txt";
+        ANSI_STRING rel = {6, 7, rel_buf};
+        OBJECT_ATTRIBUTES ra;
+        InitializeObjectAttributes(&ra, &rel, OBJ_CASE_INSENSITIVE, d);
+        HANDLE f = nullptr;
+        SELFTEST_IOSB fiosb = {};
+        s = NtOpenFile(&f, ST_GENERIC_READ | ST_SYNCHRONIZE, &ra, &fiosb, 7,
+                       ST_FILE_NON_DIRECTORY_FILE | ST_FILE_SYNCHRONOUS_IO_NONALERT);
+        char c = 0;
+        ok = NT_SUCCESS(s) && f;
+        if (ok) {
+            LARGE_INTEGER off; off.QuadPart = 0;
+            SELFTEST_IOSB r = {};
+            s = NtReadFile(f, nullptr, nullptr, nullptr, &r, &c, 1, &off);
+            ok = NT_SUCCESS(s) && r.Information == 1 && c == 'x';
+        }
+        if (f) NtClose(f);
+        char miss_buf[] = "nofile.txt";
+        ANSI_STRING miss = {10, 11, miss_buf};
+        InitializeObjectAttributes(&ra, &miss, OBJ_CASE_INSENSITIVE, d);
+        f = nullptr;
+        s = NtOpenFile(&f, ST_GENERIC_READ | ST_SYNCHRONIZE, &ra, &fiosb, 7, ST_FILE_SYNCHRONOUS_IO_NONALERT);
+        ok = ok && s == STATUS_OBJECT_NAME_NOT_FOUND && !f;
+    }
+    if (d) NtClose(d);
+    check("FATX: open a name relative to an open directory", ok);
+
     // The root lists the original file and the new directory.
     s = st_create(&d, "", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
     ok = NT_SUCCESS(s);

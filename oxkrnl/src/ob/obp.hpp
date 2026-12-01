@@ -86,7 +86,7 @@ PVOID ObpGetObjectFromHandle(HANDLE Handle);
 NTSTATUS ObpReferenceObjectByName(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_TYPE ObjectType, PVOID ParseContext, PVOID *ReturnedObject);
 BOOLEAN ObpCreatePermanentObjects();
 VOID ObpParseName(POBJECT_STRING Name, POBJECT_STRING FirstName, POBJECT_STRING RemainingName);
-NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_DIRECTORY *Directory);
+NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_DIRECTORY *Directory, PVOID *ParseRoot = nullptr);
 PVOID ObpFindObjectInDirectory(POBJECT_DIRECTORY Directory, POBJECT_STRING Name, BOOLEAN ShouldFollowSymbolicLinks);
 ULONG ObpGetObjectHashIndex(POBJECT_STRING Name);
 VOID XBOXAPI ObpDeleteSymbolicLink(PVOID Object);

@@ -516,8 +516,9 @@ AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
 `xkernel_selftest_128mb`) and one MmClaimGpuInstanceMemory.
 `test_xkernel_boot --dvd <iso>` (no `--xbe`) boots the kernel with a disc
 and lets it start the disc's `default.xbe`; for such title boots it
-attaches a small formatted hard disk (partitions 1-5, 16 MiB of FATX with
-16 KiB clusters each: XAPI refuses a data partition with other clusters).
+attaches a formatted hard disk (partitions 1-5, FATX with 16 KiB clusters:
+XAPI refuses a data partition with other clusters; 512 MiB for the data
+partition, 16 MiB for the others).
 
 **CreateDevice from a disc** (an XISO holding it as `default.xbe`): the
 kernel mounts XDVDFS, loads the XBE from `\Device\CdRom0`, and XAPI's
@@ -691,9 +692,18 @@ seconds), the gaps each title found first, all fixed:
 | Namco Museum | 89 after 5.2 G | none: after loading its menu script it waits on time() (5 million calls, as under HLE) for about 5 G instructions, then loads the games' graphics and presents |
 | Turok Evolution | 60 | none (its probes for loose text files fail as they should; the text is in its archives) |
 
-The test disk's partitions are 16 MiB each (`xbox::xkernel_title_disk`);
+The test disk's data partition has 512 MiB and the others 16 MiB each
+(`xbox::xkernel_title_disk`; with a 16 MiB data partition Halo asks for
+2600 free blocks before it will save);
 `XERMU_XKERNEL_CACHE_MB` (up to a retail disk's 750, held in RAM with zero pages mapped as written) enlarges partition 5, the
 utility drive, in `test_xkernel_boot` and `xermu_capture`.
+
+In `xermu_capture --xkernel` runs (tested 2026-12-01): Halo, with
+`XERMU_XKERNEL_CACHE_MB=750`, reaches its main menu by step 2000, then,
+with START and A presses, saves a profile, takes the difficulty select and
+reaches its first level from about step 10000.  Blowout reaches its mission
+select by step 6500, once its save enumeration can open names relative to
+an open directory handle.  Neither has been played further.
 
 **Page protection**: committed user pages carry their protection in the
 PTEs (read-only clears the write bit, with CR0.WP so ring 0 honours it;

@@ -252,8 +252,12 @@ PVOID ObpFindObjectInDirectory(POBJECT_DIRECTORY Directory, POBJECT_STRING Name,
 	return Object;
 }
 
-NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_DIRECTORY *Directory)
+NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_DIRECTORY *Directory, PVOID *ParseRoot)
 {
+	if (ParseRoot) {
+		*ParseRoot = nullptr;
+	}
+
 	if (ObjectAttributes->RootDirectory) {
 		// If there is a RootHandle, then the search is relative to the path specified by the handle
 
@@ -275,6 +279,13 @@ NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_D
 			}
 
 			if (GetObjHeader(FoundObject)->Type != &ObDirectoryObjectType) {
+				// A root that is not a directory but parses names itself (a file object: a name relative to an
+				// open directory of a volume) takes the whole name, as in NT
+				if (ParseRoot && GetObjHeader(FoundObject)->Type->ParseProcedure) {
+					*ParseRoot = FoundObject;
+					*Directory = nullptr;
+					return STATUS_SUCCESS;
+				}
 				return STATUS_OBJECT_TYPE_MISMATCH;
 			}
 
@@ -308,15 +319,21 @@ NTSTATUS ObpReferenceObjectByName(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_T
 
 	KIRQL OldIrql = ObLock();
 	POBJECT_DIRECTORY Directory;
-	if (NTSTATUS Status = ObpResolveRootHandlePath(ObjectAttributes, &Directory); !NT_SUCCESS(Status)) {
+	PVOID ParseRoot;
+	if (NTSTATUS Status = ObpResolveRootHandlePath(ObjectAttributes, &Directory, &ParseRoot); !NT_SUCCESS(Status)) {
 		ObUnlock(OldIrql);
 		return Status;
 	}
 
-	PVOID FoundObject = Directory;
+	PVOID FoundObject = ParseRoot ? ParseRoot : Directory;
 	BOOLEAN ShouldFollowSymbolicLinks = TRUE;
 	OBJECT_STRING FirstName, RemainingName;
 	POBJECT_HEADER Obj = GetObjHeader(FoundObject);
+	if (ParseRoot) {
+		// The root's parse procedure takes the whole (relative) name
+		RemainingName = OriName;
+		goto CallParseProcedure;
+	}
 	if (OriName.Length == 0) {
 		// Special case: reference a directory with a relative path specified by the RootDirectory handle
 		goto BypassFindObject;
