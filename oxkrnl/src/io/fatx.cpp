@@ -332,6 +332,27 @@ static NTSTATUS FatxUpdateDirent(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File)
 	return FatxWriteRaw(Vol->TargetDeviceObject, File->DirentOffset + offsetof(FATX_DIRENT, FirstCluster), sizeof(tail), tail);
 }
 
+// A pool buffer of zeros for growing files, allocated on first use (the
+// kernel image has no room for it; see mm.cpp).  nullptr if the pool is out.
+constexpr ULONG FATX_ZERO_CHUNK = 16u << 10;
+static const UCHAR* FatxZeroBuffer()
+{
+	static UCHAR* volatile buffer;
+	if (UCHAR* b = buffer) {
+		return b;
+	}
+	UCHAR* b = (UCHAR*)ExAllocatePoolWithTag(FATX_ZERO_CHUNK, 'ZtaF');
+	if (!b) {
+		return nullptr;
+	}
+	memset(b, 0, FATX_ZERO_CHUNK);
+	UCHAR* expected = nullptr;
+	if (!__atomic_compare_exchange_n(&buffer, &expected, b, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
+		ExFreePool(b);   // another thread installed one first
+	}
+	return buffer;
+}
+
 // Write Length bytes at Offset of a file, from Src or zeros (Src = nullptr),
 // allocating its first cluster and extending its chain as needed.  Does not
 // touch FileSize or the directory entry.  *Written gets the bytes written; a
@@ -381,9 +402,14 @@ static NTSTATUS FatxWriteData(PFATX_VOLUME_EXTENSION Vol, PFATX_FCB File, ULONG 
 			Src += chunk;
 		}
 		else {
+			// One write command per FATX_ZERO_CHUNK rather than per sector:
+			// growing a file by hundreds of MB issued a command per 512 bytes.
+			const UCHAR* z = FatxZeroBuffer();
+			const ULONG zlen = z ? FATX_ZERO_CHUNK : sizeof(zeros);
+			if (!z) z = zeros;
 			for (ULONG done = 0; done < chunk;) {
-				ULONG n = chunk - done < sizeof(zeros) ? chunk - done : sizeof(zeros);
-				NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, at + done, n, zeros);
+				ULONG n = chunk - done < zlen ? chunk - done : zlen;
+				NTSTATUS s = FatxWriteRaw(Vol->TargetDeviceObject, at + done, n, z);
 				if (!NT_SUCCESS(s)) return s;
 				done += n;
 			}
