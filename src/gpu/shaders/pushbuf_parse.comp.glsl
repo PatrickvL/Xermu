@@ -8,7 +8,9 @@
 // (NV097) state in the PGRAPH register file and emits indirect draws with a
 // per-draw state snapshot.
 //
-// One invocation per dispatch.  It stops at the end of a batch — before a
+// One workgroup per dispatch: invocation 0 parses; the others join it for
+// the bulk copies of the per-draw state (see "Cooperative copies").  It
+// stops at the end of a batch — before a
 // method that would change what the batch's draws see (colour surface,
 // clear, vertex program/constants, transform matrices) when the batch has
 // draws, or when the draw buffer is nearly full — and leaves the indirect
@@ -19,24 +21,57 @@
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
 #define NV2A_WRITABLE
+#define NV2A_CACHED_RAM_MASK
+#define NV2A_RAM_QUALIFIER restrict
 #include "nv2a_common.glsl"
 
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+// PARSE_LANES invocations (specialization constant 0, set by the renderer:
+// 128, or 1 on llvmpipe); only the bulk copies use more than one.
+layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
+#define PARSE_LANES gl_WorkGroupSize.x
 
 // The state buffer as vec4s, for bulk copies (vertex state snapshots):
 // four dwords per access instead of one.  (Aliases binding 0; offsets are
 // dword offsets / 4, all 16-byte aligned.)
 layout(set = 0, binding = 0) buffer StateBuffer4 { uvec4 data4[]; } gpu4;
 
-// Copy `n4` × 4 dwords from dword offset `src` to `dst` (both multiples of 4).
 // Loop iterations of this dispatch, for drivers that cap a shader
 // invocation's total loop iterations (see CTL_LOOP_BUDGET; an estimate,
-// counted in the larger loops).
+// counted in the larger loops).  Invocation 0 runs every loop the others
+// run (the cooperative copies), so its count bounds theirs.
 uint g_work = 0u;
 
+// ===================== Cooperative copies ==================================
+// The parser is serial: a draw's state snapshot, copied one dword at a time,
+// was a large part of the parse time of titles with many small draws
+// (Gauntlet Dark Legacy in-game, ~4600 draws per frame: emit_draw() without
+// its copies and bookkeeping parsed in about half the time).  Invocation 0 only queues the bulk copies of a draw (its register
+// snapshot, vertex state versions); it yields after the pass of the method
+// that queued them, and all PARSE_LANES invocations do them, a dword (or
+// four) each.  Their sources (PGRAPH registers, current attributes,
+// constants) do not change between the request and the end of the pass, and
+// nothing reads the copies before (attr_carry_note_draw() reads the
+// registers).  One draw at most per pass.
+const uint MAX_COPY4 = 16u;
+shared uint s_copy_draw;            // draw | COPY_IMM, or COPY_NONE
+shared uint s_copy4_n;
+shared uvec4 s_copy4[MAX_COPY4];    // dst, src, n4 (dword offsets / 4)
+shared uint s_done;
+const uint COPY_NONE = 0xFFFFFFFFu, COPY_IMM = 0x80000000u;
+bool g_copies_pending = false;
+
+// Copy `n4` × 4 dwords from dword offset `src` to `dst` (both multiples of 4).
 void copy4(uint dst, uint src, uint n4) {
-    g_work += n4;
-    [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = gpu4.data4[src / 4u + i];
+    uint n = s_copy4_n;
+    if (n >= MAX_COPY4) {   // (not reached: 7 per draw)
+        g_work += n4;
+        [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = gpu4.data4[src / 4u + i];
+        return;
+    }
+    g_work += (n4 + PARSE_LANES - 1u) / PARSE_LANES + 1u;
+    s_copy4[n] = uvec4(dst / 4u, src / 4u, n4, 0u);
+    s_copy4_n = n + 1u;
+    g_copies_pending = true;
 }
 
 layout(push_constant) uniform PushConstants {
@@ -138,6 +173,12 @@ const uint NV097_SET_TRANSFORM_PROGRAM_START    = 0x1EA0;
 const uint NV097_SET_TRANSFORM_CONSTANT_LOAD    = 0x1EA4;
 const uint NV097_SET_TRANSFORM_DATA             = 0x1E80;  // [4]
 const uint NV097_LAUNCH_TRANSFORM_PROGRAM       = 0x1E90;
+
+// Control fields the parse loop reads per method, kept in registers:
+// subchannel classes (written back at SET_OBJECT), push buffer limit, and
+// the method count (added at the end).
+uint g_cls[8];
+uint g_dma_limit, g_stat_methods = 0u;
 
 uint vs_program_write_pos;
 uint vs_const_write_pos;
@@ -538,11 +579,110 @@ void attr_carry_note_draw(uint draw_idx, uint kind, uint stream_count) {
     uint mask = gpu.data[CTL_ATTR_CARRY_MASK];
     uint src = draw_idx | (min(stream_count - 1u, 0x3FFFFFu) << 10);
     for (uint i = 0u; i < 16u; i++) {
-        if (((ds(draw_idx, DS_ATTR_FORMAT + i) >> 4) & 0xFu) == 0u) continue;
+        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) continue;
         gpu.data[CTL_ATTR_CARRY + i] = src;
         mask |= 1u << i;
     }
     gpu.data[CTL_ATTR_CARRY_MASK] = mask;
+}
+
+// The registers a draw's state snapshot copies, as runs of {destination
+// (DRAW_COPY_EXT: in its DRAW_EXT record), source method, count, source
+// stride in bytes}.  The other fields are written by emit_draw().
+const uint DRAW_COPY_EXT = 0x100u;
+const uint DRAW_COPY_RUNS = 44u;
+const uvec4 DRAW_COPY[DRAW_COPY_RUNS] = uvec4[](
+    uvec4(DS_SURFACE_FORMAT, NV097_SET_SURFACE_FORMAT, 4u, 4u),    // format, pitch, colour, zeta offsets
+    uvec4(4u, NV097_SET_VIEWPORT_OFFSET, 4u, 4u),
+    uvec4(8u, NV097_SET_VIEWPORT_SCALE, 4u, 4u),
+    uvec4(12u, NV097_SET_BLEND_ENABLE, 1u, 4u),
+    uvec4(13u, NV097_SET_BLEND_FUNC_SFACTOR, 2u, 4u),               // S, D factors
+    uvec4(15u, NV097_SET_BLEND_EQUATION, 1u, 4u),
+    uvec4(16u, NV097_SET_DEPTH_TEST_ENABLE, 1u, 4u),
+    uvec4(17u, NV097_SET_DEPTH_FUNC, 1u, 4u),
+    uvec4(18u, NV097_SET_DEPTH_MASK, 1u, 4u),
+    uvec4(19u, NV097_SET_COLOR_MASK, 1u, 4u),
+    uvec4(DS_COMBINER_CONTROL, NV097_SET_COMBINER_CONTROL, 1u, 4u),
+    uvec4(DS_COLOR_ICW, NV097_SET_COMBINER_COLOR_ICW, 8u, 4u),
+    uvec4(DS_COLOR_OCW, NV097_SET_COMBINER_COLOR_OCW, 8u, 4u),
+    uvec4(DS_ALPHA_ICW, NV097_SET_COMBINER_ALPHA_ICW, 8u, 4u),
+    uvec4(DS_ALPHA_OCW, NV097_SET_COMBINER_ALPHA_OCW, 8u, 4u),
+    uvec4(DS_FACTOR0, NV097_SET_COMBINER_FACTOR0, 8u, 4u),
+    uvec4(DS_FACTOR1, NV097_SET_COMBINER_FACTOR1, 8u, 4u),
+    uvec4(DS_TEX_OFFSET, NV097_SET_TEXTURE_OFFSET, 4u, 64u),
+    uvec4(DS_TEX_FORMAT, NV097_SET_TEXTURE_FORMAT, 4u, 64u),
+    uvec4(DS_TEX_CONTROL0, NV097_SET_TEXTURE_CONTROL0, 4u, 64u),
+    uvec4(DS_TEX_FILTER, NV097_SET_TEXTURE_FILTER, 4u, 64u),
+    uvec4(DS_TEX_IMAGE_RECT, NV097_SET_TEXTURE_IMAGE_RECT, 4u, 64u),
+    uvec4(DS_ATTR_FORMAT, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16u, 4u),
+    uvec4(DS_ATTR_OFFSET, NV097_SET_VERTEX_DATA_ARRAY_OFFSET, 16u, 4u),
+    uvec4(DS_FOG_COLOR, NV097_SET_FOG_COLOR, 1u, 4u),
+    uvec4(DS_SPEC_FOG_CW0, NV097_SET_COMBINER_SPECULAR_FOG_CW0, 2u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_CONTROL1, NV097_SET_TEXTURE_CONTROL1, 4u, 64u),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_ADDRESS, NV097_SET_TEXTURE_ADDRESS, 4u, 64u),
+    uvec4(DRAW_COPY_EXT | EXT_TEX_PALETTE, NV097_SET_TEXTURE_PALETTE, 4u, 64u),
+    uvec4(DRAW_COPY_EXT | EXT_SHADER_STAGES, NV097_SET_SHADER_STAGE_PROGRAM, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_TRANSFORM_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_PROGRAM_START, NV097_SET_TRANSFORM_PROGRAM_START, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_ALPHA_TEST, NV097_SET_ALPHA_TEST_ENABLE, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_ALPHA_FUNC, NV097_SET_ALPHA_FUNC, 2u, 4u),         // func, ref
+    uvec4(DRAW_COPY_EXT | EXT_STENCIL_TEST, NV097_SET_STENCIL_TEST_ENABLE, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_STENCIL_MASK, NV097_SET_STENCIL_MASK, 7u, 4u),     // mask, func .. op zpass
+    uvec4(DRAW_COPY_EXT | EXT_BLEND_COLOR, NV097_SET_BLEND_COLOR, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_CULL_ENABLE, NV097_SET_CULL_FACE_ENABLE, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_CULL_FACE, NV097_SET_CULL_FACE, 2u, 4u),           // cull face, front face
+    uvec4(DRAW_COPY_EXT | EXT_CONTROL0, NV097_SET_CONTROL0, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_SPEC_FOG_FACTOR, NV097_SET_SPECULAR_FOG_FACTOR, 2u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_CLIP_PLANE_MODE, NV097_SET_SHADER_CLIP_PLANE_MODE, 1u, 4u),
+    uvec4(DRAW_COPY_EXT | EXT_BUMP_ENV, NV097_SET_TEXTURE_SET_BUMP_ENV_MAT + 64u, 18u, 4u),  // (see draw_copy_source)
+    uvec4(DRAW_COPY_EXT | EXT_DOT_MAPPING, NV097_SET_DOT_RGBMAPPING, 2u, 4u));   // dot mapping, stage input
+const uint DRAW_COPY_N = 178u;   // (the sum of the counts)
+
+// Entry `f` of the copy: {destination, source dword in the register file}.
+uvec2 draw_copy_entry(uint f) {
+    uint base = 0u;
+    uvec2 r = uvec2(0xFFFFFFFFu);
+    [[unroll]] for (uint k = 0u; k < DRAW_COPY_RUNS; k++) {
+        uvec4 g = DRAW_COPY[k];
+        if (f >= base && f < base + g.z) {
+            uint j = f - base;
+            uint src = g.y + j * g.w;
+            // Bump-env matrices: six per stage, 64 bytes apart.
+            if ((g.x & ~DRAW_COPY_EXT) == EXT_BUMP_ENV && (g.x & DRAW_COPY_EXT) != 0u)
+                src = g.y + (j / 6u) * 64u + (j % 6u) * 4u;
+            r = uvec2(g.x + j, src / 4u);
+        }
+        base += g.z;
+    }
+    return r;
+}
+// The remaining fields that are not runs.
+const uint DRAW_COPY_TAIL = 4u;
+const uvec2 DRAW_COPY_TAIL_E[DRAW_COPY_TAIL] = uvec2[](
+    uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC),
+    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR),
+    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 1u, NV097_SET_EYE_VECTOR + 4u),
+    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 2u, NV097_SET_EYE_VECTOR + 8u));
+
+// All invocations: the queued copies.
+void cooperative_copies(uint lane) {
+    uint dr = s_copy_draw;
+    if (dr != COPY_NONE) {
+        uint draw = dr & ~COPY_IMM;
+        uint s = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, e = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
+        [[dont_unroll]] for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
+            uvec2 c = f < DRAW_COPY_N ? draw_copy_entry(f)
+                                      : uvec2(DRAW_COPY_TAIL_E[f - DRAW_COPY_N].x, DRAW_COPY_TAIL_E[f - DRAW_COPY_N].y / 4u);
+            if (c.x == DS_IMM_ATTR_MASK && (dr & COPY_IMM) != 0u) continue;
+            uint dst = (c.x & DRAW_COPY_EXT) != 0u ? e + (c.x & ~DRAW_COPY_EXT) : s + c.x;
+            gpu.data[dst] = gpu.data[PGRAPH_DW + c.y];
+        }
+    }
+    uint n = s_copy4_n;
+    for (uint k = 0u; k < n; k++) {
+        uvec4 q = s_copy4[k];
+        [[dont_unroll]] for (uint i = lane; i < q.z; i += PARSE_LANES) gpu4.data4[q.x + i] = gpu4.data4[q.y + i];
+    }
 }
 
 void emit_draw(uint kind, uint first, uint stream_count) {
@@ -571,86 +711,22 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[cmd + 3u] = draw_idx;
 
     uint s = DRAW_STATE_DW + draw_idx * DRAW_STATE_DWORDS;
-    gpu.data[s + 0u] = pg_read(NV097_SET_SURFACE_FORMAT);
-    gpu.data[s + 1u] = pg_read(NV097_SET_SURFACE_PITCH);
-    gpu.data[s + 2u] = pg_read(NV097_SET_SURFACE_COLOR_OFFSET);
-    gpu.data[s + 3u] = pg_read(NV097_SET_SURFACE_ZETA_OFFSET);
-    for (uint i = 0u; i < 4u; i++) {
-        gpu.data[s + 4u + i] = pg_read(NV097_SET_VIEWPORT_OFFSET + i * 4u);
-        gpu.data[s + 8u + i] = pg_read(NV097_SET_VIEWPORT_SCALE + i * 4u);
-    }
-    gpu.data[s + 12u] = pg_read(NV097_SET_BLEND_ENABLE);
-    gpu.data[s + 13u] = pg_read(NV097_SET_BLEND_FUNC_SFACTOR);
-    gpu.data[s + 14u] = pg_read(NV097_SET_BLEND_FUNC_DFACTOR);
-    gpu.data[s + 15u] = pg_read(NV097_SET_BLEND_EQUATION);
-    gpu.data[s + 16u] = pg_read(NV097_SET_DEPTH_TEST_ENABLE);
-    gpu.data[s + 17u] = pg_read(NV097_SET_DEPTH_FUNC);
-    gpu.data[s + 18u] = pg_read(NV097_SET_DEPTH_MASK);
-    gpu.data[s + 19u] = pg_read(NV097_SET_COLOR_MASK);
-    gpu.data[s + 20u] = pg_read(NV097_SET_COMBINER_CONTROL);
-    for (uint i = 0u; i < 8u; i++) {
-        gpu.data[s + 21u + i] = pg_read(NV097_SET_COMBINER_COLOR_ICW + i * 4u);
-        gpu.data[s + 29u + i] = pg_read(NV097_SET_COMBINER_COLOR_OCW + i * 4u);
-        gpu.data[s + 37u + i] = pg_read(NV097_SET_COMBINER_ALPHA_ICW + i * 4u);
-        gpu.data[s + 45u + i] = pg_read(NV097_SET_COMBINER_ALPHA_OCW + i * 4u);
-        gpu.data[s + 91u + i] = pg_read(NV097_SET_COMBINER_FACTOR0 + i * 4u);
-        gpu.data[s + 99u + i] = pg_read(NV097_SET_COMBINER_FACTOR1 + i * 4u);
-    }
     uint e = DRAW_EXT_DW + draw_idx * DRAW_EXT_DWORDS;
     gpu.data[e + EXT_VSTATE] = snapshot_vstate();
-    for (uint t = 0u; t < 4u; t++) {
-        uint stage = t * 64u;  // texture stage stride
-        gpu.data[s + 53u + t] = pg_read(NV097_SET_TEXTURE_OFFSET + stage);
-        gpu.data[s + 57u + t] = pg_read(NV097_SET_TEXTURE_FORMAT + stage);
-        gpu.data[s + 61u + t] = pg_read(NV097_SET_TEXTURE_CONTROL0 + stage);
-        gpu.data[s + 65u + t] = pg_read(NV097_SET_TEXTURE_FILTER + stage);
-        gpu.data[s + 69u + t] = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage);
-        gpu.data[e + EXT_TEX_CONTROL1 + t] = pg_read(NV097_SET_TEXTURE_CONTROL1 + stage);
-        gpu.data[e + EXT_TEX_ADDRESS + t]  = pg_read(NV097_SET_TEXTURE_ADDRESS + stage);
-        gpu.data[e + EXT_TEX_PALETTE + t]  = pg_read(NV097_SET_TEXTURE_PALETTE + stage);
-    }
-    for (uint i = 0u; i < 16u; i++) {
-        gpu.data[s + 73u + i]  = pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u);
-        gpu.data[s + 110u + i] = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET + i * 4u);
-    }
     gpu.data[s + DS_STREAM_COUNT] = stream_count;
     gpu.data[s + DS_PRIMITIVE]    = prim;
-    gpu.data[s + 107u] = pg_read(NV097_SET_FOG_COLOR);
-    gpu.data[s + 108u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW0);
-    gpu.data[s + 109u] = pg_read(NV097_SET_COMBINER_SPECULAR_FOG_CW1);
     gpu.data[s + DS_DRAW_KIND] = kind;
     gpu.data[s + DS_FIRST]     = first;
+    // (DS_IMM_ATTR_MASK shares the slot of attribute 0's offset: the copy
+    // leaves it out for immediate draws)
     if (kind == 3u) gpu.data[s + DS_IMM_ATTR_MASK] = gpu.data[CTL_IMM_ATTR_MASK];   // KIND_IMMEDIATE
-    gpu.data[e + EXT_SHADER_STAGES]  = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
-    gpu.data[e + EXT_TRANSFORM_MODE] = pg_read(NV097_SET_TRANSFORM_EXECUTION_MODE);
-    gpu.data[e + EXT_PROGRAM_START]  = pg_read(NV097_SET_TRANSFORM_PROGRAM_START);
-    gpu.data[e + EXT_ALPHA_TEST]     = pg_read(NV097_SET_ALPHA_TEST_ENABLE);
-    gpu.data[e + EXT_ALPHA_FUNC]     = pg_read(NV097_SET_ALPHA_FUNC);
-    gpu.data[e + EXT_ALPHA_REF]      = pg_read(NV097_SET_ALPHA_REF);
-    gpu.data[e + EXT_STENCIL_TEST]   = pg_read(NV097_SET_STENCIL_TEST_ENABLE);
-    gpu.data[e + EXT_STENCIL_MASK]   = pg_read(NV097_SET_STENCIL_MASK);
-    for (uint i = 0u; i < 6u; i++)   // func, ref, func mask, op fail / zfail / zpass
-        gpu.data[e + EXT_STENCIL_FUNC + i] = pg_read(NV097_SET_STENCIL_FUNC + i * 4u);
-    gpu.data[e + EXT_BLEND_COLOR]    = pg_read(NV097_SET_BLEND_COLOR);
-    gpu.data[e + EXT_CULL_ENABLE]    = pg_read(NV097_SET_CULL_FACE_ENABLE);
-    gpu.data[e + EXT_CULL_FACE]      = pg_read(NV097_SET_CULL_FACE);
-    gpu.data[e + EXT_FRONT_FACE]     = pg_read(NV097_SET_FRONT_FACE);
-    gpu.data[e + EXT_CONTROL0]       = pg_read(NV097_SET_CONTROL0);
     uint zk = zeta_kind(pg_read(NV097_SET_SURFACE_FORMAT));
     gpu.data[e + EXT_ZETA_KIND]      = zk;
-    gpu.data[e + EXT_SPEC_FOG_FACTOR]      = pg_read(NV097_SET_SPECULAR_FOG_FACTOR);
-    gpu.data[e + EXT_SPEC_FOG_FACTOR + 1u] = pg_read(NV097_SET_SPECULAR_FOG_FACTOR + 4u);
-    gpu.data[e + EXT_TWO_SIDE_LIGHT]       = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
-                                             (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
-    gpu.data[e + EXT_CLIP_PLANE_MODE]      = pg_read(NV097_SET_SHADER_CLIP_PLANE_MODE);
-    for (uint t = 1u; t < 4u; t++)
-        for (uint i = 0u; i < 6u; i++)
-            gpu.data[e + EXT_BUMP_ENV + (t - 1u) * 6u + i] = pg_read(NV097_SET_TEXTURE_SET_BUMP_ENV_MAT + t * 64u + i * 4u);
-    gpu.data[e + EXT_DOT_MAPPING]          = pg_read(NV097_SET_DOT_RGBMAPPING);
-    gpu.data[e + EXT_STAGE_INPUT]          = pg_read(NV097_SET_SHADER_OTHER_STAGE_INPUT);
-    gpu.data[e + EXT_SHADOW_FUNC]          = pg_read(NV097_SET_SHADOW_DEPTH_FUNC);
-    for (uint i = 0u; i < 3u; i++)
-        gpu.data[e + EXT_EYE_VECTOR + i]   = pg_read(NV097_SET_EYE_VECTOR + i * 4u);
+    gpu.data[e + EXT_TWO_SIDE_LIGHT] = (pg_read(NV097_SET_TWO_SIDE_LIGHT_EN) != 0u ? 1u : 0u) |
+                                       (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u ? 2u : 0u);
+    g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES + 1u;
+    s_copy_draw = draw_idx | (kind == 3u ? COPY_IMM : 0u);
+    g_copies_pending = true;
     carry_note_draw(draw_idx, stream_count);
     attr_carry_note_draw(draw_idx, kind, stream_count);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
@@ -1085,24 +1161,40 @@ void kelvin_method(uint method, uint d, uint addr) {
     pg_write(method, d);
 }
 
+// The draw requests of a method pass: immediate-mode vertex, flush of the
+// pending draw, a new pending draw.
+void draw_requests() {
+    if (g_imm_req) { g_imm_req = false; immediate_vertex_now(); }
+    if (g_flush_req || g_start_kind != KIND_NONE) { g_flush_req = false; flush_pending(); }
+    if (g_start_kind != KIND_NONE) {
+        gpu.data[CTL_PENDING_KIND]  = g_start_kind;
+        gpu.data[CTL_PENDING_FIRST] = g_start_first;
+        gpu.data[CTL_PENDING_COUNT] = g_start_count;
+        g_start_kind = KIND_NONE;
+    }
+}
+
 // One method dword: object management and notifiers for every class, the
 // Kelvin state for NV097 (or a subchannel whose class is not known).
-void process_method(uint subch, uint method, uint d, uint addr) {
+// Returns 0 when done (object / notifier methods), 1 when done but for
+// process_method_tail(), 2 when the Kelvin pass 1 follows.
+uint process_method(uint subch, uint method, uint d, uint addr) {
     g_work += 64u;   // (the method's own small loops)
-    gpu.data[CTL_STAT_METHODS] += 1u;
+    g_stat_methods++;
     switch (method) {
     case 0x0000u: {   // SET_OBJECT: remember the bound class
         uint inst = ramht_lookup(d);
-        gpu.data[CTL_SUBCHAN_CLASS + subch] = inst != 0xFFFFFFFFu ? (pramin_read(inst) & 0xFFu) : 0u;
-        return;
+        g_cls[subch] = inst != 0xFFFFFFFFu ? (pramin_read(inst) & 0xFFu) : 0u;
+        gpu.data[CTL_SUBCHAN_CLASS + subch] = g_cls[subch];
+        return 0u;
     }
     case 0x0050u:     // SET_REFERENCE: CACHE1_REF, polled by CPU fences
         gpu.data[CTL_REF] = d;
         gpu.data[CTL_REF_SEEN] |= 1u;
-        return;
+        return 0u;
     case 0x0180u:     // SET_CONTEXT_DMA_NOTIFIES
         gpu.data[CTL_NOTIFIER + subch] = d;
-        return;
+        return 0u;
     case 0x0104u: {   // NOTIFY: mark the notifier entry completed
         uint handle = gpu.data[CTL_NOTIFIER + subch];
         if (handle != 0u) {
@@ -1110,34 +1202,32 @@ void process_method(uint subch, uint method, uint d, uint addr) {
             ram_write32(entry + 12u, 0u);   // status 0 = completed
             mark_dirty(entry + 12u, 4u);
         }
-        return;
+        return 0u;
     }
     default:
         break;
     }
-    uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+    uint cls = g_cls[subch];
     bool kelvin = (cls == 0u || cls == 0x97u) && method >= 0x0100u;
     // SET_BEGIN_END flushes the pending draw before it changes the state
     // the draw snapshots; the method's own draw requests are served after
-    // it (pass 1).
+    // it (pass 1).  The parser yields for the copies of a draw emitted in
+    // pass 0 before pass 1 (process_method_pass1()).
     g_flush_req = kelvin && method == NV097_SET_BEGIN_END;
-    [[dont_unroll]] for (uint pass = 0u; pass < 2u; pass++) {
-        if (pass == 1u) {
-            if (!kelvin) break;
-            kelvin_method(method, d, addr);
-        }
-        if (g_imm_req) { g_imm_req = false; immediate_vertex_now(); }
-        if (g_flush_req || g_start_kind != KIND_NONE) { g_flush_req = false; flush_pending(); }
-        if (g_start_kind != KIND_NONE) {
-            gpu.data[CTL_PENDING_KIND]  = g_start_kind;
-            gpu.data[CTL_PENDING_FIRST] = g_start_first;
-            gpu.data[CTL_PENDING_COUNT] = g_start_count;
-            g_start_kind = KIND_NONE;
-        }
-    }
+    draw_requests();
+    return kelvin ? 2u : 1u;
+}
+
+void process_method_pass1(uint subch, uint method, uint d, uint addr) {
+    kelvin_method(method, d, addr);
+    draw_requests();
+}
+
+// After both passes (unless process_method() returned 0).
+void process_method_tail(uint subch, uint method, uint d) {
     // NV044 (pattern) SET_MONOCHROME_COLOR0 is NV_PGRAPH_PATT_COLOR0
     // (0xB10), verbatim; D3D's fences after a software method poll it.
-    if (cls == 0x44u && method == 0x0310u) {
+    if (g_cls[subch] == 0x44u && method == 0x0310u) {
         gpu.data[CTL_PGRAPH_REF] = d;
         gpu.data[CTL_REF_SEEN] |= 2u;
     }
@@ -1179,7 +1269,7 @@ bool samples_batch_surface() {
 }
 
 bool ends_batch(uint subch, uint method, uint d) {
-    uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+    uint cls = g_cls[subch];
     if (cls != 0u && cls != 0x97u) return false;
     // One clear per iteration (the clear pass runs before the draws).
     if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
@@ -1219,13 +1309,37 @@ bool ends_batch(uint subch, uint method, uint d) {
 
 uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
 
-void main() {
-    uint get  = gpu.data[CTL_DMA_GET];
-    uint put  = gpu.data[CTL_DMA_PUT];
-    uint base = gpu.data[CTL_DMA_BASE];
-    uint subr = gpu.data[CTL_SUBROUTINE];
-    uint pm   = gpu.data[CTL_PARTIAL_METHOD];
-    uint pc   = gpu.data[CTL_PARTIAL_COUNT];
+// Parser state (invocation 0), kept across the yields.
+uint get, put, base, subr, pm, pc, stall, budget, qhead, qcount, loop_budget;
+bool prefetch;
+// A method whose pass 1 waits for the copies its pass 0 queued.
+bool r_pending = false;
+uint r_subch, r_method, r_d, r_addr;
+bool r_kelvin;
+
+// Software method: NO_OPERATION with a parameter traps to the CPU (PGRAPH
+// ERROR interrupt); PGRAPH waits until it is handled, while the pusher goes
+// on fetching into CACHE1.
+void method_done(bool tail, bool kelvin, uint subch, uint method, uint d) {
+    if (tail) process_method_tail(subch, method, d);
+    if (kelvin && method == NV097_NO_OPERATION && d != 0u) {
+        gpu.data[CTL_TRAP_PENDING] = 1u;
+        gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
+        gpu.data[CTL_TRAP_DATA] = d;
+        stall = 2u;
+        prefetch = true;
+    }
+}
+
+void parse_begin() {
+    for (uint i = 0u; i < 8u; i++) g_cls[i] = gpu.data[CTL_SUBCHAN_CLASS + i];
+    g_dma_limit = gpu.data[CTL_DMA_LIMIT];
+    get  = gpu.data[CTL_DMA_GET];
+    put  = gpu.data[CTL_DMA_PUT];
+    base = gpu.data[CTL_DMA_BASE];
+    subr = gpu.data[CTL_SUBROUTINE];
+    pm   = gpu.data[CTL_PARTIAL_METHOD];
+    pc   = gpu.data[CTL_PARTIAL_COUNT];
     vs_program_write_pos = gpu.data[CTL_VS_PROGRAM_POS];
     vs_const_write_pos   = gpu.data[CTL_VS_CONST_POS];
     batch_has_draws = false;
@@ -1249,20 +1363,31 @@ void main() {
     gpu.data[CTL_CLEAR + 2u] = 0u;
     gpu.data[CTL_CLEAR + 3u] = 1u;
 
-    uint stall = 0u;          // 2 = trapped, 3 = flip stall, 4 = DMA fault
+    stall = 0u;               // 2 = trapped, 3 = flip stall, 4 = DMA fault
     // A trap or flip stall from an earlier dispatch of this render: wait
     // for the CPU (it re-runs the pusher once it is resolved).
     if (gpu.data[CTL_TRAP_PENDING] != 0u) stall = 2u;
-    uint budget = stall != 0u ? 0u : 1u << 22;   // dwords per dispatch
+    budget = stall != 0u ? 0u : 1u << 22;   // dwords per dispatch
     // After a trap the pusher only fetches, into CACHE1 (see
     // PfifoControlBlock::cache1); before that, CACHE1 is executed first.
-    bool prefetch = false;
-    uint qhead = gpu.data[CTL_CACHE1_HEAD], qcount = gpu.data[CTL_CACHE1_COUNT];
+    prefetch = false;
+    qhead = gpu.data[CTL_CACHE1_HEAD]; qcount = gpu.data[CTL_CACHE1_COUNT];
     // CTL_LOOP_BUDGET (CPU -> GPU, 0 = none): llvmpipe ends every loop of
     // an invocation once 65535 loop iterations have run in all, wherever it
     // is; the dispatch must end cleanly, between methods, before that (a
     // reserve covers one method and the end of the dispatch).
-    uint loop_budget = gpu.data[CTL_LOOP_BUDGET];
+    loop_budget = gpu.data[CTL_LOOP_BUDGET];
+}
+
+// Parse until the end of the batch (false), or until a method pass queued
+// cooperative copies (true: call again after them).
+bool parse_run() {
+    if (r_pending) {
+        r_pending = false;
+        process_method_pass1(r_subch, r_method, r_d, r_addr);
+        method_done(true, r_kelvin, r_subch, r_method, r_d);
+        if (g_copies_pending) return true;
+    }
     while (budget > 0u && (loop_budget == 0u || g_work < loop_budget)) {
         g_work++;
         // The next method: from CACHE1, or a data dword of the push buffer.
@@ -1278,7 +1403,7 @@ void main() {
             if (prefetch && qcount == CACHE1_DEPTH) break;
             // The push buffer DMA object bounds GET (a derailed pusher faults
             // instead of walking through memory).
-            if (get > gpu.data[CTL_DMA_LIMIT]) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
+            if (get > g_dma_limit) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
             if (pc == 0u) {
                 if (get == put) break;
                 uint hdr = ram_read32(base + get);
@@ -1311,7 +1436,7 @@ void main() {
             if (!prefetch && (pm & 0x40000000u) != 0u &&
                 (method == NV097_ARRAY_ELEMENT16 || method == NV097_ARRAY_ELEMENT32 ||
                  method == NV097_INLINE_ARRAY)) {
-                uint fcls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+                uint fcls = g_cls[subch];
                 uint kind = method == NV097_INLINE_ARRAY ? KIND_INLINE : KIND_INDEXED;
                 uint per = method == NV097_ARRAY_ELEMENT16 ? 2u : 1u;
                 uint pos = gpu.data[CTL_SCRATCH_COUNT];
@@ -1320,7 +1445,7 @@ void main() {
                     uint n = min(pc, budget);
                     if (put > get) n = min(n, (put - get) / 4u);
                     n = min(n, (MAX_SCRATCH - min(pos, MAX_SCRATCH)) / per);
-                    uint lim = gpu.data[CTL_DMA_LIMIT];
+                    uint lim = g_dma_limit;
                     n = get <= lim ? min(n, (lim - get) / 4u + 1u) : 0u;
                     if (loop_budget != 0u) n = min(n, max(loop_budget - min(g_work, loop_budget), 1u));
                     if (n > 0u) {
@@ -1339,7 +1464,7 @@ void main() {
                         budget -= n;
                         gpu.data[CTL_SCRATCH_COUNT] = pos + n * per;
                         gpu.data[CTL_PENDING_COUNT] += n * per;
-                        gpu.data[CTL_STAT_METHODS] += n;
+                        g_stat_methods += n;
                         continue;
                     }
                 }
@@ -1347,7 +1472,7 @@ void main() {
             d      = ram_read32(base + get);
             addr   = (base + get) & ram_mask();
         }
-        uint cls = gpu.data[CTL_SUBCHAN_CLASS + subch];
+        uint cls = g_cls[subch];
         bool kelvin = cls == 0u || cls == 0x97u;
         if (!prefetch) {
             if (ends_batch(subch, method, d)) break;
@@ -1371,18 +1496,27 @@ void main() {
                 continue;
             }
         }
-        process_method(subch, method, d, addr);
-        // Software method: NO_OPERATION with a parameter traps to the CPU
-        // (PGRAPH ERROR interrupt); PGRAPH waits until it is handled, while
-        // the pusher goes on fetching into CACHE1.
-        if (kelvin && method == NV097_NO_OPERATION && d != 0u) {
-            gpu.data[CTL_TRAP_PENDING] = 1u;
-            gpu.data[CTL_TRAP_ADDR] = method | (subch << 16);
-            gpu.data[CTL_TRAP_DATA] = d;
-            stall = 2u;
-            prefetch = true;
+        uint r = process_method(subch, method, d, addr);
+        if (r == 2u && g_copies_pending) {
+            r_pending = true;
+            r_subch = subch; r_method = method; r_d = d; r_addr = addr; r_kelvin = kelvin;
+            return true;
         }
+        if (r == 2u) process_method_pass1(subch, method, d, addr);
+        method_done(r != 0u, kelvin, subch, method, d);
+        if (g_copies_pending) return true;
     }
+    return false;
+}
+
+// End of the dispatch, part 1: a closed primitive's pending draw.
+void parse_flush() {
+    if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) == 0u) flush_pending();
+}
+
+// End of the dispatch, part 2 (after the copies of that draw).
+void parse_end() {
+    gpu.data[CTL_STAT_METHODS] += g_stat_methods;
     gpu.data[CTL_CACHE1_HEAD]  = qhead;
     gpu.data[CTL_CACHE1_COUNT] = qcount;
 
@@ -1391,7 +1525,6 @@ void main() {
     // drawn by the dispatch that reaches its END: drawing the part seen so
     // far would cut a list mid-primitive and restart a strip, and where the
     // dispatch ends depends on when the CPU kicked the pusher.
-    if (gpu.data[CTL_PENDING_KIND] != KIND_ARRAYS && pg_read(NV097_SET_BEGIN_END) == 0u) flush_pending();
     carry_resolve();
     attr_carry_resolve(0xFFFFu);
 
@@ -1439,4 +1572,32 @@ void main() {
     } else {
         gpu.data[CTL_DRAW_COUNT] = 0u;   // nothing to render onto
     }
+}
+
+// Invocation 0 parses; at each yield all invocations do the queued copies.
+void sync_copies(uint lane) {
+    memoryBarrierShared(); memoryBarrierBuffer(); barrier();
+    cooperative_copies(lane);
+    memoryBarrierShared(); memoryBarrierBuffer(); barrier();
+    if (lane == 0u) { s_copy_draw = COPY_NONE; s_copy4_n = 0u; g_copies_pending = false; }
+}
+
+void main() {
+    uint lane = gl_LocalInvocationIndex;
+    g_ram_mask = gpu.data[CTL_RAM_SIZE] - 1u;
+    if (lane == 0u) {
+        s_copy_draw = COPY_NONE;
+        s_copy4_n = 0u;
+        parse_begin();
+    }
+    [[dont_unroll]] for (;;) {
+        if (lane == 0u) s_done = parse_run() ? 0u : 1u;
+        memoryBarrierShared(); barrier();
+        bool done = s_done != 0u;
+        sync_copies(lane);
+        if (done) break;
+    }
+    if (lane == 0u) parse_flush();
+    sync_copies(lane);
+    if (lane == 0u) parse_end();
 }

@@ -14,7 +14,10 @@
 // Binding 0: renderer state (PGRAPH registers, control block, draws, VS).
 layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu;
 // Binding 1: guest RAM (64/128/256 MB; size in the control block).
-layout(set = 0, binding = 1) NV2A_ACCESS buffer RamBuffer { uint d[]; } ram;
+#ifndef NV2A_RAM_QUALIFIER
+#define NV2A_RAM_QUALIFIER
+#endif
+layout(set = 0, binding = 1) NV2A_ACCESS NV2A_RAM_QUALIFIER buffer RamBuffer { uint d[]; } ram;
 
 // State buffer layout, in dwords.
 const uint PGRAPH_DW      = 0;
@@ -277,7 +280,12 @@ float fog_curve(float t) {
 // ===================== RAM access ==========================================
 // Addresses wrap at the RAM size (a power of two), as the NV2A's do.
 
+#ifdef NV2A_CACHED_RAM_MASK
+uint g_ram_mask = 0u;   // (set before any RAM access)
+uint ram_mask() { return g_ram_mask; }
+#else
 uint ram_mask() { return gpu.data[CTL_RAM_SIZE] - 1u; }
+#endif
 
 uint ram_read32(uint addr) {
     return ram.d[(addr & ram_mask()) >> 2];

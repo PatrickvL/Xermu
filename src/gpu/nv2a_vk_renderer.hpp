@@ -447,6 +447,7 @@ struct Nv2aVkRenderer {
               VkRenderPass present_pass, const Capabilities& caps);
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
+    uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Diagnostic fast-forward (xermu_capture --raster-from): false runs the
     // push buffer parser only, without the surface clear, load, draw and

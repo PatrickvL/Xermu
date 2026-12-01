@@ -636,7 +636,7 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
 }
 
 bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
-    auto compute = [&](const uint32_t* code, size_t words) {
+    auto compute = [&](const uint32_t* code, size_t words, const VkSpecializationInfo* spec = nullptr) {
         VkShaderModule m = create_shader(device, code, words);
         VkComputePipelineCreateInfo ci = {};
         ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -644,6 +644,7 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
         ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
         ci.stage.module = m;
         ci.stage.pName = "main";
+        ci.stage.pSpecializationInfo = spec;
         ci.layout = layout;
         VkPipeline p = VK_NULL_HANDLE;
         vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
@@ -660,7 +661,10 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
                     std::chrono::duration<double>(t1 - t0).count());
         t0 = t1;
     };
-    pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size);
+    // Specialization constant 0: the workgroup size (parser_lanes).
+    const VkSpecializationMapEntry lanes_entry = { 0, 0, sizeof(uint32_t) };
+    const VkSpecializationInfo lanes_spec = { 1, &lanes_entry, sizeof(uint32_t), &parser_lanes };
+    pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
     lap("push buffer parser");
     surface_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
     // The store gets a pipeline object of its own although the shader is
@@ -720,6 +724,18 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         if (const char* e = getenv("XERMU_VK_LOOP_BUDGET")) parser_loop_budget = uint32_t(strtoul(e, nullptr, 0));
         if (parser_loop_budget)
             xlog::print(xlog::Level::info, "[nv2a_vk] parser dispatches capped at %u loop iterations\n", parser_loop_budget);
+        // The parser's workgroup: invocation 0 parses, all of them copy each
+        // draw's state (pushbuf_parse.comp.glsl, "Cooperative copies").
+        // 128 invocations (the minimum maxComputeWorkGroupInvocations):
+        // Gauntlet Dark Legacy in-game on an Intel Xe parsed slower with
+        // 8, 16, 32 and 64, about the same with 256.  On llvmpipe one (its
+        // invocations are CPU loops; a barrier switches between all of
+        // them).
+        // XERMU_VK_PARSE_LANES overrides it.
+        parser_lanes = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 1u : 128u;
+        if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
+        parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
+                                                             p2.properties.limits.maxComputeWorkGroupInvocations));
         // ANV (Mesa 22.3) emits every one of maxDrawCount slots of
         // vkCmdDrawIndirectCount as a predicated draw: about 1.2 ms per
         // iteration for MAX_DRAWS slots on an Intel Xe, also with no draws.
@@ -853,7 +869,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     if (parse) {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pushbuf_pipeline);
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
-        vkCmdDispatch(cmd, 1, 1, 1);   // serial: one invocation walks the push buffer
+        vkCmdDispatch(cmd, 1, 1, 1);   // one workgroup: invocation 0 walks the push buffer
         barrier_all(cmd);
     }
     profiler.mark(cmd, iteration, P::PARSE + 1);
