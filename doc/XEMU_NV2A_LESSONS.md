@@ -191,7 +191,8 @@ it.
 | SET_VERTEX_DATA2S / 4S | 47452495c0, 01c2f0fa74 | Raw s16 → float (not normalised) | a | set_vertex_data (likely) |
 | 0-stride attributes | 6f507c80af | Only the first element is used | a: `vertex × 0` | zero_stride (likely) |
 | Inline array alignment | 1c6f85cdd9, #104 | Attributes padded to a dword | a | — |
-| Unaligned array data | 2f910eeacf | Allowed | a | — |
+| Unaligned array data | 2f910eeacf | Allowed, at any byte alignment | a: 16-bit components at odd addresses too (Turok Evolution's skinned menu meshes: stride 27, S32K positions and bone indices; read with the odd byte dropped, the panels exploded into huge stretched polygons) | — |
+| Fewer than 4 byte components | — | A UB_D3D / UB_OGL attribute of 1–3 components fills the rest with (0, 0, 1) (assumed: GL’s defaults, which xemu gets from glVertexAttribPointer; not checked on hardware) | a: it took the bytes that follow (the next attribute) | — |
 | DRAW_ARRAYS mixed with ARRAY_ELEMENT | 88409a92bf, baa7e914fb | Allowed within one BEGIN/END | c | — |
 | M2MF (class 0x39) | — | Memory-to-memory copy (OFFSET_IN / OUT, PITCH, LINE_LENGTH / COUNT, FORMAT, BUFFER_NOTIFY) | **b**: not implemented; neither nxdk_pgraph_tests nor pbkit uses it and no title has been seen to, so it waits for one | — |
 | Reports / occlusion | 80fda910b1, d47fef9467 | ZPASS count per sample | a | — |

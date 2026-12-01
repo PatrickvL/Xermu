@@ -33,8 +33,10 @@ uint src_read32(uint addr) {
     uint lo = src_read32_aligned(addr & ~3u);
     return sh == 0u ? lo : (lo >> sh) | (src_read32_aligned((addr & ~3u) + 4u) << (32u - sh));
 }
+// Any byte alignment: an odd stride (27 in Turok Evolution's skinned menu
+// meshes, S32K positions and bone indices) puts shorts at odd addresses.
 uint src_read16(uint addr) {
-    return (src_read32_aligned(addr & ~3u) >> ((addr & 2u) * 8u)) & 0xFFFFu;
+    return src_read32(addr) & 0xFFFFu;
 }
 
 vec4 decode_attribute(uint fmt, uint addr) {
@@ -47,6 +49,9 @@ vec4 decode_attribute(uint fmt, uint addr) {
         uint d = src_read32(addr);
         vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0;
         r = type == 0u ? b.zyxw : b;   // D3DCOLOR is BGRA in memory
+        // Fewer than 4 components: the rest are (0, 0, 1) as for the
+        // other types, not the bytes that follow (the next attribute).
+        for (uint c = comps; c < 4u; c++) r[c] = c == 3u ? 1.0 : 0.0;
     } else if (type == 1u || type == 5u) {
         for (uint c = 0u; c < min(comps, 4u); c++) {
             int v = int(src_read16(addr + c * 2u) << 16) >> 16;
