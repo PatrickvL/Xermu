@@ -833,6 +833,17 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
     if (insn.attributes & ZYDIS_ATTRIB_HAS_REPE)  rep_mode = 1;
     if (insn.attributes & ZYDIS_ATTRIB_HAS_REPNE) rep_mode = 2;
 
+    // A REP prefix with ECX = 0 runs no iteration and changes nothing
+    // (registers, flags, memory): skip the helper call.  Compilers emit
+    // such tails all the time (memcpy's REP MOVSB of the 0-3 bytes left).
+    // JECXZ is flag-neutral; guest ECX lives in host ECX.
+    uint8_t* skip = nullptr;
+    if (rep_mode != 0) {
+        e.emit8(0x67); x64::jrcxz(e, 2);   // JECXZ → the JMP rel32 to the end
+        e.emit8(0xEB); e.emit8(5);         // JMP rel8, ECX != 0: over it
+        skip = emit_jmp32(e);
+    }
+
     // Capture EFLAGS (need DF for direction)
     x64::pushfq(e);
     x64::pop(e, x64::R14);
@@ -858,6 +869,7 @@ bool emit_handler_string(Emitter& e, const ZydisDecodedInstruction& insn,
     x64::push(e, x64::R14);
     x64::popfq(e);
 
+    if (skip) emit_patch_rel32(e, skip);
     return true;
 }
 
