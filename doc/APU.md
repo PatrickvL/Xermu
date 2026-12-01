@@ -128,7 +128,14 @@ second, and the WAV's length against the device time run (frames / 1500).
   bursts.
 - **Not verified yet:** reverb and other GP effects against expected
   output, WMA/streaming paths, 3D audio against a reference.  Under oxkrnl
-  Ultra Bust-A-Move was run: it plays music.
+  Ultra Bust-A-Move was run: it plays music.  Checked so far (HLE,
+  the mixbins dumped next to the AC'97 output): in The Simpsons: Road Rage, whose GP
+  runs the reverb lists, no voice sent to the effect bins, and from 42 s
+  on the output matched the front mixbins at unity gain, about 2430
+  samples later (residual -55 to -78 dB); in Galleon, the output tracked
+  the centre bin at -3 dB in both channels.  Lost SE frames shift the
+  output against the frames by 32 samples each, so a wet/dry comparison
+  needs output taken per frame, not from the AC'97 stream.
 - **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
   image was loaded, its GP program rebuilt a circular-scratch DMA
   list with zero parameters; the list's transfers overwrote GP X memory
