@@ -217,6 +217,9 @@ void xk_derive_certificate_keys(const UCHAR* certificate);
 void xk_set_disk_identity(const USHORT* identify_words);   // misc.cpp: HalDiskModelNumber/SerialNumber   // xbe.cpp: XboxLANKey, XboxSignatureKey, alternates
 // Shutdown and must-complete requests (misc.cpp, io/io.cpp).
 void xk_begin_shutdown();
+bool xk_file_exists(const char* path);   // xbe.cpp: a file that opens for reading
+// The dashboard, started when there is no launch path and no disc to boot.
+#define XK_DASHBOARD_PATH "\\Device\\Harddisk0\\Partition2\\xboxdash.xbe"
 extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending();
 LONG xk_must_complete_irps();
 LONG xk_wait_must_complete_irps(ULONG ms);

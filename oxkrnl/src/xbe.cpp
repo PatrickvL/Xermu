@@ -15,6 +15,7 @@
 #include "ob.h"
 #include "ps.h"
 #include "io/io.hpp"
+#include <string.h>
 
 extern "C" UCHAR XboxSignatureKey[16], XboxLANKey[16], XboxAlternateSignatureKeys[16][16];
 extern UCHAR XboxCERTKey[16];
@@ -184,6 +185,13 @@ extern "C" NTSTATUS XBOXAPI XeUnloadSection(XbeSectionHeader* section) {
 }
 XK_EXPORT(XeUnloadSection);
 
+bool xk_file_exists(const char* path) {
+    ULONG size;
+    HANDLE h = open_xbe_file(path, &size);
+    if (h) NtClose(h);
+    return h != nullptr;
+}
+
 bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
     g_boot_flags = bi ? bi->flags : 0;
     KeInitializeEvent(&g_section_lock, 1, 1);
@@ -197,11 +205,18 @@ bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
         return load_xbe(src, bi->xbe_path, launch);
     }
     // No image handed over: the one named (after a quick reboot, the launch
-    // path), else the disc in the DVD drive, as a cold boot does.
+    // path), else the disc in the DVD drive, as a cold boot does; when that
+    // cannot be opened, the dashboard on the system partition (C:), as the
+    // console starts it without a disc or a launch path.
     static const char dvd_xbe[] = "\\Device\\CdRom0\\default.xbe";
     const char* path = bi && bi->xbe_path[0] ? bi->xbe_path : dvd_xbe;
     XbeSource src;
     src.file = open_xbe_file(path, &src.size);
+    if (!src.file && strcmp(path, XK_DASHBOARD_PATH) != 0) {
+        path = XK_DASHBOARD_PATH;
+        src.file = open_xbe_file(path, &src.size);
+        if (src.file) xk_printf("[xe] starting the dashboard, %s\n", path);
+    }
     if (!src.file) return false;
     bool ok = load_xbe(src, path, launch);
     NtClose(src.file);

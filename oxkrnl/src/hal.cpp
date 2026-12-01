@@ -101,13 +101,23 @@ extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, v
 }
 XK_EXPORT(HalReadWritePCISpace);
 
+extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value);
+
 // HalReturnToFirmware(Routine): 0 halt, 1 reboot, 2 quick reboot, 3 hard
 // reboot, 4 fatal error.  A quick reboot restarts the kernel in place
-// (reboot.cpp); the others report and stop (resetting through the SMC is
-// not done).
+// (reboot.cpp).  A reboot runs the shutdown notifications and asks the SMC
+// to reset the console (command 0x02, value 0x01: reset); the CPU then
+// waits for the reset.  The others report and stop.
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine) {
     if (routine == 2) xk_quick_reboot();
-    xk_printf("[hal] HalReturnToFirmware(%u): halting\n", routine);
+    if (routine == 1) {
+        xk_begin_shutdown();
+        xk_run_shutdown_notifications();
+        xk_printf("[hal] HalReturnToFirmware(1): reset through the SMC\n");
+        HalWriteSMBusValue(0x20, 0x02, 0, 0x01);
+    } else {
+        xk_printf("[hal] HalReturnToFirmware(%u): halting\n", routine);
+    }
     xk_halt_forever();
 }
 XK_EXPORT(HalReturnToFirmware);

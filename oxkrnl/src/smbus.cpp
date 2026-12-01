@@ -192,14 +192,38 @@ extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, 
 }
 XK_EXPORT(ExQueryNonVolatileSetting);
 
+// The EEPROM section checksum: the 32-bit words summed with their carries
+// folded back in, inverted (the user section's, at 0x60, covers 0x64-0xBF).
+ULONG xk_eeprom_checksum(const UCHAR* data, ULONG length) {
+    ULONGLONG sum = 0;
+    for (ULONG i = 0; i + 4 <= length; i += 4) {
+        ULONG v;
+        memcpy(&v, data + i, 4);
+        sum += v;
+    }
+    return ~((ULONG)(sum >> 32) + (ULONG)sum);
+}
+
+// A user section setting goes into the EEPROM copy, the section checksum is
+// recomputed, and the bytes that changed are written to the chip (byte
+// writes to 0x54, command = offset).
 extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG index, ULONG type, const void* value, ULONG length) {
-    // Written to the EEPROM copy only (and its user section checksum is not
-    // recomputed yet): a reboot forgets it.
     static const UCHAR user_off[0x13] = {0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
                                          0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C};
     (void)type;
     if (index >= 0x13 || length > 4) return X_STATUS_INVALID_PARAMETER;
+    UCHAR before[0x60];
+    memcpy(before, g_eeprom + 0x60, sizeof before);
     memcpy(g_eeprom + 0x60 + user_off[index], value, length);
-    return X_STATUS_SUCCESS;
+    const ULONG sum = xk_eeprom_checksum(g_eeprom + 0x64, 0x5C);
+    memcpy(g_eeprom + 0x60, &sum, 4);
+    if (!g_eeprom_valid) return X_STATUS_SUCCESS;   // no chip answered at boot: the copy only
+    NTSTATUS s = X_STATUS_SUCCESS;
+    for (ULONG i = 0; i < sizeof before && XK_NT_SUCCESS(s); ++i) {
+        if (g_eeprom[0x60 + i] == before[i]) continue;
+        ULONG v = g_eeprom[0x60 + i];
+        s = transact(EEPROM_ADDRESS, (UCHAR)(0x60 + i), false, true, &v);
+    }
+    return s;
 }
 XK_EXPORT(ExSaveNonVolatileSetting);

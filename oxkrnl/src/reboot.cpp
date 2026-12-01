@@ -237,9 +237,14 @@ void xk_quick_reboot() {
         xk_halt_forever();
     }
     if (!page || !launch_path(page, path, sizeof path)) {
-        // The console would start the dashboard; there is none here.
-        xk_printf("[hal] HalReturnToFirmware(2): no launch path (no dashboard to start): halting\n");
-        xk_halt_forever();
+        // No launch path: back to the dashboard, as on the console, when
+        // the system partition has one.
+        if (!xk_file_exists(XK_DASHBOARD_PATH)) {
+            xk_printf("[hal] HalReturnToFirmware(2): no launch path and no %s: halting\n", XK_DASHBOARD_PATH);
+            xk_halt_forever();
+        }
+        static_assert(sizeof path >= sizeof XK_DASHBOARD_PATH);
+        memcpy(path, XK_DASHBOARD_PATH, sizeof XK_DASHBOARD_PATH);
     }
     xk_printf("[hal] HalReturnToFirmware(2): quick reboot into %s\n", path);
     xk_begin_shutdown();

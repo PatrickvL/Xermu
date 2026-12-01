@@ -2551,6 +2551,9 @@ extern "C" ULONG XBOXAPI KeIsExecutingDpc();
 extern "C" NTSTATUS XBOXAPI PsSetCreateThreadNotifyRoutine(void*);
 extern "C" VOID XBOXAPI XcUpdateCrypto(void*, void*);
 extern "C" VOID XBOXAPI XcSHAInit(UCHAR*);
+extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG, ULONG, const void*, ULONG);
+extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR, UCHAR, BOOLEAN, ULONG*);
+ULONG xk_eeprom_checksum(const UCHAR* data, ULONG length);
 
 __attribute__((noinline)) void test_system_memory_protect() {
     constexpr ULONG RO = 0x02, RW = 0x04;
@@ -2642,6 +2645,45 @@ __attribute__((noinline)) void test_crypto_vector() {
     check("XcUpdateCrypto: ROM vector, replaced and restored entries", ok);
 }
 
+__attribute__((noinline)) void test_eeprom_save() {
+    // After a setting changes, the chip holds it and a user section
+    // checksum that matches; then the old value goes back.
+    auto chip = [](UCHAR* user) {
+        for (ULONG i = 0; i < 0x60; ++i) {
+            ULONG v = 0;
+            if (!XK_NT_SUCCESS(HalReadSMBusValue(0xA9, (UCHAR)(0x60 + i), 0, &v))) return false;
+            user[i] = (UCHAR)v;
+        }
+        return true;
+    };
+    UCHAR user[0x60];
+    bool ok = chip(user);
+    ULONG stored, old_value;
+    memcpy(&stored, user, 4);
+    memcpy(&old_value, user + 0x30, 4);   // index 7, the language
+    const ULONG value = old_value ^ 3;
+    ok = ok && XK_NT_SUCCESS(ExSaveNonVolatileSetting(7, 4, &value, 4)) && chip(user);
+    ULONG now;
+    memcpy(&now, user + 0x30, 4);
+    memcpy(&stored, user, 4);
+    ok = ok && now == value && stored == xk_eeprom_checksum(user + 4, 0x5C);
+    ok = ok && XK_NT_SUCCESS(ExSaveNonVolatileSetting(7, 4, &old_value, 4)) && chip(user);
+    memcpy(&now, user + 0x30, 4);
+    memcpy(&stored, user, 4);
+    ok = ok && now == old_value && stored == xk_eeprom_checksum(user + 4, 0x5C);
+    check("ExSaveNonVolatileSetting: the setting and the user section checksum reach the EEPROM", ok);
+}
+
+extern "C" NTSTATUS XBOXAPI PhyInitialize(BOOLEAN, PVOID);
+extern "C" ULONG XBOXAPI PhyGetLinkState(BOOLEAN);
+
+__attribute__((noinline)) void test_phy() {
+    // The PHY answers on the NIC's MDIO bus (PhyInitialize fails when it
+    // reads all ones); without a network backend there is no link.
+    const bool ok = XK_NT_SUCCESS(PhyInitialize(1, nullptr)) && PhyGetLinkState(1) == 0;
+    check("PhyInitialize / PhyGetLinkState through the NIC's MDIO bus (no cable)", ok);
+}
+
 namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
@@ -2694,6 +2736,8 @@ void XBOXAPI selftest_main(void*) {
     test_process_and_notify();
     test_directory_query();
     test_crypto_vector();
+    test_eeprom_save();
+    test_phy();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }
