@@ -681,6 +681,71 @@ void test_register_preservation() {
     check("registers, x87 and XMM survive interrupts, DPCs, APCs, suspension and switches", ok);
 }
 
+// ---- Queues ------------------------------------------------------------------------------------
+
+struct QueueWorker {
+    KQUEUE* q;
+    KEVENT* block;               // waited on after the first entry (null: not)
+    LIST_ENTRY* volatile got;
+};
+
+void XBOXAPI queue_worker(void* p) {
+    auto* w = static_cast<QueueWorker*>(p);
+    w->got = KeRemoveQueue(w->q, 0, nullptr);
+    if (w->block) KeWaitForSingleObject(w->block, 0, 0, 0, nullptr);
+}
+
+void test_queues() {
+    KQUEUE q;
+    KeInitializeQueue(&q, 0);
+    LIST_ENTRY a, b, c;
+    bool ok = q.Header.Type == 4 && q.Header.Size == 10 && q.MaximumCount == 1;
+    ok = ok && KeInsertQueue(&q, &a) == 0 && KeInsertQueue(&q, &b) == 1 && KeInsertHeadQueue(&q, &c) == 2;
+    LARGE_INTEGER zero;
+    zero.QuadPart = 0;
+    LIST_ENTRY* r1 = KeRemoveQueue(&q, 0, &zero);
+    ok = ok && r1 == &c && c.Flink == nullptr && q.CurrentCount == 1 && xk_thread()->Queue == &q;
+    LIST_ENTRY* r2 = KeRemoveQueue(&q, 0, &zero);
+    LIST_ENTRY* r3 = KeRemoveQueue(&q, 0, &zero);
+    LIST_ENTRY* r4 = KeRemoveQueue(&q, 0, &zero);
+    ok = ok && r2 == &a && r3 == &b && (ULONG)r4 == (ULONG)X_STATUS_TIMEOUT && q.Header.SignalState == 0;
+    ok = ok && KeRundownQueue(&q) == nullptr && xk_thread()->Queue == nullptr;
+    check("KeInsertQueue / KeInsertHeadQueue / KeRemoveQueue: order, counts and a zero timeout", ok);
+
+    // MaximumCount 1.  The last waiter takes an entry at once; while it runs a
+    // second entry stays queued; when it ends, the other waiter gets that one;
+    // a queue thread blocked elsewhere does not count, woken it counts again.
+    KQUEUE q2;
+    KeInitializeQueue(&q2, 1);
+    KEVENT go;
+    KeInitializeEvent(&go, 0, 0);
+    QueueWorker wa = {&q2, &go, nullptr}, wb = {&q2, nullptr, nullptr};
+    LARGE_INTEGER t = ms(5);
+    HANDLE ha = spawn(reinterpret_cast<void*>(queue_worker), &wa);
+    KeDelayExecutionThread(0, 0, &t);
+    HANDLE hb = spawn(reinterpret_cast<void*>(queue_worker), &wb);
+    KeDelayExecutionThread(0, 0, &t);
+    LIST_ENTRY e1, e2, e3;
+    ok = ha && hb && KeInsertQueue(&q2, &e1) == 0 && q2.CurrentCount == 1 && q2.Header.SignalState == 0;
+    ok = ok && KeInsertQueue(&q2, &e2) == 0 && q2.Header.SignalState == 1;
+    KeDelayExecutionThread(0, 0, &t);   // B ends, A takes e2 and blocks on `go`
+    ok = ok && wb.got == &e1 && wa.got == &e2 && q2.Header.SignalState == 0 && q2.CurrentCount == 0;
+    ok = ok && KeInsertQueue(&q2, &e3) == 0 && q2.Header.SignalState == 1;
+    KeSetEvent(&go, 0, 0);
+    ok = ok && q2.CurrentCount == 1;
+    if (ha) NtWaitForSingleObject(ha, 0, nullptr);
+    if (hb) NtWaitForSingleObject(hb, 0, nullptr);
+    ok = ok && q2.CurrentCount == 0;
+    LIST_ENTRY* rest = KeRundownQueue(&q2);
+    ok = ok && rest == &e3 && e3.Flink == &e3;
+    if (ha) NtClose(ha);
+    if (hb) NtClose(hb);
+    if (!ok)
+        xk_printf("[selftest]   a got %p, b got %p (e1 %p e2 %p), count %u, entries %d\n", wa.got, wb.got, &e1, &e2,
+                  q2.CurrentCount, q2.Header.SignalState);
+    check("KeRemoveQueue: hand-off to the last waiter, MaximumCount, blocked queue threads", ok);
+}
+
 // ---- Exceptions -------------------------------------------------------------------------------
 
 struct Registration {
@@ -883,6 +948,11 @@ extern "C" NTSTATUS XBOXAPI NtWriteFile(HANDLE, HANDLE, void*, void*, SELFTEST_I
 extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtDeleteFile(OBJECT_ATTRIBUTES*);
 extern "C" NTSTATUS XBOXAPI NtSetInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
+extern "C" NTSTATUS XBOXAPI NtCreateIoCompletion(HANDLE*, ULONG, void*, ULONG);
+extern "C" NTSTATUS XBOXAPI NtSetIoCompletion(HANDLE, void*, void*, NTSTATUS, ULONG);
+extern "C" NTSTATUS XBOXAPI NtRemoveIoCompletion(HANDLE, void**, void**, SELFTEST_IOSB*, LARGE_INTEGER*);
+extern "C" NTSTATUS XBOXAPI NtQueryIoCompletion(HANDLE, LONG*);
+extern "C" OBJECT_TYPE IoCompletionObjectType;
 extern "C" NTSTATUS XBOXAPI NtQueryVolumeInformationFile(HANDLE, SELFTEST_IOSB*, void*, ULONG, ULONG);
 extern "C" NTSTATUS XBOXAPI NtQueryDirectoryFile(HANDLE, HANDLE, void*, void*, SELFTEST_IOSB*, void*, ULONG, ULONG,
                                                  ANSI_STRING*, BOOLEAN);
@@ -945,6 +1015,7 @@ bool st_name_is(const char* name, ULONG len, const char* expect) {
 // FILE_NETWORK_OPEN_INFORMATION
 struct StNetOpen { LARGE_INTEGER Creation, LastAccess, LastWrite, Change, Allocation, EndOfFile; ULONG Attributes; };
 constexpr ULONG ST_FileNetworkOpenInformation = 34;
+constexpr ULONG ST_FileCompletionInformation = 30;
 }  // namespace
 
 // Kept out of line so its sizeable frame (path buffers, I/O status blocks) is
@@ -1088,6 +1159,53 @@ __attribute__((noinline)) void test_async_io() {
     check("async I/O: the APC routine runs on an alertable wait", apc_ok);
     check("async I/O: NtUserIoApcDispatcher calls the completion routine", ex_ok);
 
+    // I/O completion objects: packets queued by NtSetIoCompletion and by the
+    // completion of a read on an associated file with an APC context.
+    HANDLE port = nullptr;
+    s = NtCreateIoCompletion(&port, 0, nullptr, 0);
+    ok = NT_SUCCESS(s) && port;
+    void* obj = nullptr;
+    ok = ok && NT_SUCCESS(ObReferenceObjectByHandle(port, &IoCompletionObjectType, &obj));
+    if (obj) ObfDereferenceObject(obj);
+    ok = ok && NT_SUCCESS(NtSetIoCompletion(port, (void*)1, (void*)0x10, 0, 5)) &&
+         NT_SUCCESS(NtSetIoCompletion(port, (void*)2, (void*)0x20, (NTSTATUS)0xC0000001, 6));
+    LONG depth = -1;
+    ok = ok && NT_SUCCESS(NtQueryIoCompletion(port, &depth)) && depth == 2;
+    void *key = nullptr, *apc = nullptr;
+    SELFTEST_IOSB ci = {};
+    ok = ok && NtRemoveIoCompletion(port, &key, &apc, &ci, &zero) == X_STATUS_SUCCESS && key == (void*)1 &&
+         apc == (void*)0x10 && ci.Status == 0 && ci.Information == 5;
+    ok = ok && NtRemoveIoCompletion(port, &key, &apc, &ci, &zero) == X_STATUS_SUCCESS && key == (void*)2 &&
+         apc == (void*)0x20 && ci.Status == (NTSTATUS)0xC0000001 && ci.Information == 6;
+    ok = ok && NtRemoveIoCompletion(port, &key, &apc, &ci, &zero) == X_STATUS_TIMEOUT;
+    check("I/O completion: NtSetIoCompletion, NtQueryIoCompletion, NtRemoveIoCompletion", ok);
+
+    bool file_ok = false;
+    HANDLE fh2 = nullptr;
+    if (port && NT_SUCCESS(NtOpenFile(&fh2, ST_GENERIC_READ | ST_SYNCHRONIZE, &p.attr, &o, ST_FILE_SHARE_READ,
+                                      ST_FILE_NON_DIRECTORY_FILE))) {
+        struct { HANDLE port; void* key; } info = {port, (void*)0x77};
+        SELFTEST_IOSB si = {};
+        file_ok = NT_SUCCESS(NtSetInformationFile(fh2, &si, &info, sizeof info, ST_FileCompletionInformation));
+        file_ok = file_ok && NtSetInformationFile(fh2, &si, &info, sizeof info, ST_FileCompletionInformation) ==
+                                 STATUS_INVALID_PARAMETER;
+        SELFTEST_IOSB rd = {};
+        off.QuadPart = 0;
+        static LONG marker;
+        file_ok = file_ok && NT_SUCCESS(NtReadFile(fh2, nullptr, nullptr, &marker, &rd, data, 4, &off));
+        LARGE_INTEGER t = ms(50);
+        file_ok = file_ok && NtRemoveIoCompletion(port, &key, &apc, &ci, &t) == X_STATUS_SUCCESS &&
+                  key == (void*)0x77 && apc == &marker && ci.Status == 0 && ci.Information == 4;
+        // Without an APC context, no packet.
+        file_ok = file_ok && NT_SUCCESS(NtReadFile(fh2, nullptr, nullptr, nullptr, &rd, data, 4, &off)) &&
+                  NtRemoveIoCompletion(port, &key, &apc, &ci, &t) == X_STATUS_TIMEOUT;
+        NtClose(fh2);
+    }
+    if (port) {
+        NtSetIoCompletion(port, nullptr, nullptr, 0, 0);   // freed with the object
+        NtClose(port);
+    }
+    check("I/O completion: an associated file's completions with an APC context queue packets", file_ok);
 }
 
 // Created and written files carry the current time, to FATX's two seconds.
@@ -2166,6 +2284,7 @@ void XBOXAPI selftest_main(void*) {
     test_critical_section();
     test_apcs();
     test_register_preservation();
+    test_queues();
     test_exceptions();
     test_breakpoint();
     test_named_objects();

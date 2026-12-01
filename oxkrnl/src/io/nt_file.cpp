@@ -28,6 +28,36 @@ ULONG NtpDirectoryRecordSize(FILE_INFORMATION_CLASS FileInformationClass)
 	}
 }
 
+struct FILE_COMPLETION_INFORMATION {
+	HANDLE Port;   // an I/O completion object
+	PVOID Key;
+};
+
+// FileCompletionInformation: completions of the file's asynchronous requests
+// that carry an APC context go to the I/O completion object as packets with
+// the key.  Once per file, and not for a synchronous one (NT's rules).
+NTSTATUS NtpSetCompletionPort(PFILE_OBJECT FileObject, const FILE_COMPLETION_INFORMATION *Info)
+{
+	PVOID Port;
+	NTSTATUS Status = ObReferenceObjectByHandle(Info->Port, &IoCompletionObjectType, &Port);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+	if (FileObject->CompletionContext || (FileObject->Flags & FO_SYNCHRONOUS_IO)) {
+		ObfDereferenceObject(Port);
+		return STATUS_INVALID_PARAMETER;
+	}
+	auto Context = (PIO_COMPLETION_CONTEXT)ExAllocatePoolWithTag(sizeof(IO_COMPLETION_CONTEXT), 'cCoI');
+	if (!Context) {
+		ObfDereferenceObject(Port);
+		return STATUS_INSUFFICIENT_RESOURCES;
+	}
+	Context->Port = Port;   // the reference is dropped when the file object is
+	Context->Key = Info->Key;
+	FileObject->CompletionContext = Context;
+	return STATUS_SUCCESS;
+}
+
 // NtSetInformationFile: the record size and the access each class needs, 0 for
 // classes the Xbox does not set.
 struct NtpSetClass { ULONG Length; ULONG Access; };
@@ -40,6 +70,7 @@ NtpSetClass NtpSetInformationClass(FILE_INFORMATION_CLASS FileInformationClass)
 	case FilePositionInformation:    return { sizeof(FILE_POSITION_INFORMATION), 0 };
 	case FileAllocationInformation:  return { sizeof(FILE_ALLOCATION_INFORMATION), FILE_WRITE_DATA };
 	case FileEndOfFileInformation:   return { sizeof(FILE_END_OF_FILE_INFORMATION), FILE_WRITE_DATA };
+	case FileCompletionInformation:  return { sizeof(FILE_COMPLETION_INFORMATION), 0 };
 	default:                         return { 0, 0 };
 	}
 }
@@ -177,6 +208,15 @@ NTSTATUS XBOXAPI NtSetInformationFile
 		((Class.Access & DELETE) && !FileObject->DeleteAccess)) {
 		ObfDereferenceObject(FileObject);
 		return STATUS_ACCESS_DENIED;
+	}
+	if (FileInformationClass == FileCompletionInformation) {   // the I/O manager's own
+		Status = NtpSetCompletionPort(FileObject, (const FILE_COMPLETION_INFORMATION *)FileInformation);
+		if (NT_SUCCESS(Status)) {
+			IoStatusBlock->Information = 0;
+			IoStatusBlock->Status = Status;
+		}
+		ObfDereferenceObject(FileObject);
+		return Status;
 	}
 
 	BOOLEAN IsSynchronousIo;

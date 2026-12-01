@@ -427,6 +427,13 @@ VOID XBOXAPI IopCompleteRequest(PKAPC Apc, PKNORMAL_ROUTINE *NormalRoutine, PVOI
 
 			KeInsertQueueApc(&Irp->Tail.Apc, Irp->UserIosb, nullptr, 2);
 		}
+		else if (FileObject && FileObject->CompletionContext && Irp->Overlay.AsynchronousParameters.UserApcContext) {
+			// A file associated with an I/O completion object: a packet with
+			// the request's APC context (the OVERLAPPED of ReadFile/WriteFile).
+			IoSetIoCompletion(FileObject->CompletionContext->Port, FileObject->CompletionContext->Key,
+				Irp->Overlay.AsynchronousParameters.UserApcContext, Irp->IoStatus.Status, Irp->IoStatus.Information);
+			IoFreeIrp(Irp);
+		}
 		else {
 			IoFreeIrp(Irp);
 		}

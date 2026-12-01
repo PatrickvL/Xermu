@@ -71,6 +71,7 @@ void xk_unwait_thread(XkThread* t, LONG status, KPRIORITY increment) {
     t->WaitBlockList = nullptr;
     if (t->Timer.Header.Inserted) xk_remove_timer(&t->Timer);
     t->WaitStatus = status;
+    if (t->Queue) ++static_cast<KQUEUE*>(t->Queue)->CurrentCount;   // runs again
     xk_unwait_priority(t, increment);
     xk_ready_thread(t);
 }
@@ -102,7 +103,7 @@ restart:
 }
 
 LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOLEAN alertable,
-             const LARGE_INTEGER* timeout, KWAIT_BLOCK* blocks, bool delay) {
+             const LARGE_INTEGER* timeout, KWAIT_BLOCK* blocks, bool delay, UCHAR reason) {
     XkThread* t = xk_thread();
     KIRQL old;
     if (t->WaitNext) {   // KeSetEvent(..., Wait = TRUE) kept the dispatcher lock
@@ -214,7 +215,9 @@ LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOL
         t->WaitMode = mode;
         t->WaitIrql = old;
         t->WaitStatus = 0;
+        t->WaitReason = reason;
         t->State = Waiting;
+        if (t->Queue) xk_activate_waiter_queue(static_cast<KQUEUE*>(t->Queue));   // one fewer of its threads runs
         xk_swap_thread();
         waited = true;
 
@@ -231,27 +234,27 @@ LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOL
 
 // ---- Exports: waits --------------------------------------------------------------
 
-extern "C" NTSTATUS XBOXAPI KeWaitForSingleObject(void* object, ULONG /*reason*/, CHAR mode, BOOLEAN alertable,
+extern "C" NTSTATUS XBOXAPI KeWaitForSingleObject(void* object, ULONG reason, CHAR mode, BOOLEAN alertable,
                                                   LARGE_INTEGER* timeout) {
     KWAIT_BLOCK block;
-    return xk_wait(1, &object, WaitAny, mode, alertable, timeout, &block, false);
+    return xk_wait(1, &object, WaitAny, mode, alertable, timeout, &block, false, (UCHAR)reason);
 }
 XK_EXPORT(KeWaitForSingleObject);
 
 extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG count, void** objects, ULONG wait_type,
-                                                     ULONG /*reason*/, CHAR mode, BOOLEAN alertable,
+                                                     ULONG reason, CHAR mode, BOOLEAN alertable,
                                                      LARGE_INTEGER* timeout, KWAIT_BLOCK* blocks) {
     KWAIT_BLOCK local[4];
     if (!blocks) {
         if (count > 4) xk_panic("KeWaitForMultipleObjects: %u objects and no wait blocks", count);
         blocks = local;
     }
-    return xk_wait(count, objects, wait_type, mode, alertable, timeout, blocks, false);
+    return xk_wait(count, objects, wait_type, mode, alertable, timeout, blocks, false, (UCHAR)reason);
 }
 XK_EXPORT(KeWaitForMultipleObjects);
 
 extern "C" NTSTATUS XBOXAPI KeDelayExecutionThread(CHAR mode, BOOLEAN alertable, LARGE_INTEGER* interval) {
-    return xk_wait(0, nullptr, WaitAny, mode, alertable, interval, nullptr, true);
+    return xk_wait(0, nullptr, WaitAny, mode, alertable, interval, nullptr, true, 4 /* DelayExecution */);
 }
 XK_EXPORT(KeDelayExecutionThread);
 

@@ -194,6 +194,17 @@ extern OBJECT_TYPE IoDeviceObjectType;
 
 extern OBJECT_TYPE IoFileObjectType;
 
+extern OBJECT_TYPE IoCompletionObjectType;   // queue.cpp
+
+NTSTATUS XBOXAPI IoSetIoCompletion
+(
+	PVOID IoCompletion,
+	PVOID KeyContext,
+	PVOID ApcContext,
+	NTSTATUS IoStatus,
+	ULONG_PTR IoStatusInformation
+);
+
 VOID XBOXAPI IoFreeIrp
 (
 	PIRP Irp

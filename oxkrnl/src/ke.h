@@ -279,7 +279,24 @@ void xk_reap_threads();
 void xk_wait_test(DISPATCHER_HEADER* object, KPRIORITY increment);   // DISPATCH_LEVEL
 void xk_unwait_thread(XkThread* t, LONG status, KPRIORITY increment); // DISPATCH_LEVEL
 LONG xk_wait(ULONG count, void* const* objects, ULONG wait_type, CHAR mode, BOOLEAN alertable,
-             const LARGE_INTEGER* timeout, KWAIT_BLOCK* blocks, bool delay);
+             const LARGE_INTEGER* timeout, KWAIT_BLOCK* blocks, bool delay, UCHAR reason = 0 /* Executive */);
+
+// ---- Queues (queue.cpp) ----------------------------------------------------------------
+struct KQUEUE {
+    DISPATCHER_HEADER Header;     // 0x00 SignalState: the number of entries
+    LIST_ENTRY EntryListHead;     // 0x10
+    ULONG CurrentCount;           // 0x18 the queue's threads that run
+    ULONG MaximumCount;           // 0x1C
+    LIST_ENTRY ThreadListHead;    // 0x20
+};
+static_assert(sizeof(KQUEUE) == 0x28);
+extern "C" VOID XBOXAPI KeInitializeQueue(KQUEUE* q, ULONG count);
+extern "C" LONG XBOXAPI KeInsertQueue(KQUEUE* q, LIST_ENTRY* entry);
+extern "C" LONG XBOXAPI KeInsertHeadQueue(KQUEUE* q, LIST_ENTRY* entry);
+extern "C" LIST_ENTRY* XBOXAPI KeRemoveQueue(KQUEUE* q, CHAR mode, LARGE_INTEGER* timeout);
+extern "C" LIST_ENTRY* XBOXAPI KeRundownQueue(KQUEUE* q);
+void xk_activate_waiter_queue(KQUEUE* q);   // a thread of the queue blocks; DISPATCH_LEVEL
+void xk_queue_thread_exit(XkThread* t);     // the thread leaves its queue; DISPATCH_LEVEL
 
 // ---- Timers (clock.cpp) -------------------------------------------------------------
 bool xk_insert_timer(KTIMER* t, LARGE_INTEGER due, LONG period);   // DISPATCH_LEVEL; false if already due

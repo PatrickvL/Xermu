@@ -259,6 +259,7 @@ void xk_terminate_current_thread(NTSTATUS status) {
     t->ExitStatus = status;
     t->HasTerminated = 1;
     t->ApcState.ApcQueueable = 0;
+    xk_queue_thread_exit(t);
     // Owned mutants are abandoned.
     while (!list_empty(&t->MutantListHead)) {
         KMUTANT* m = XK_CONTAINING(list_remove_head(&t->MutantListHead), KMUTANT, MutantListEntry);
