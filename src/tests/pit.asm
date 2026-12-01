@@ -121,8 +121,8 @@ start:
 
     ; ================================================================
     ; Test 4: Latch counter and read back.
-    ;         After programming count=100, latch and read — value should
-    ;         be less than the reload value (counter is counting down).
+    ;         After programming count=100 and a short wait, latch and read:
+    ;         the value is 1..100 (counting down).
     ; ================================================================
     cli
     mov al, 0x34
@@ -132,17 +132,23 @@ start:
     mov al, 0
     out 0x40, al
 
-    ; Latch command: channel 0 (bits 7:6 = 00), access = 00 (latch).
+    ; The count reaches the counting element on the next PIT clock (until
+    ; then it reads 0, the control word having cleared it): latch and read
+    ; until it has.
+    mov ecx, 100000
+.load_wait:
     mov al, 0x00        ; 00 00 xxx x = ch0 latch
     out 0x43, al
-
-    ; Read lo then hi.
     in al, 0x40
     movzx ebx, al
     in al, 0x40
     movzx eax, al
     shl eax, 8
     or ebx, eax         ; EBX = latched counter value
+    jnz .loaded
+    dec ecx
+    jnz .load_wait
+.loaded:
 
     ; Counter should be 0 < value <= 100.
     cmp ebx, 0

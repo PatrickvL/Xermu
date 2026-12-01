@@ -862,6 +862,12 @@ set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME apu_dsp_silicon COMMAND test_apu_dsp_silicon WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(apu_dsp_silicon PROPERTIES SKIP_RETURN_CODE 77)
 
+# Device models (MMIO/PIO) clock by clock.
+add_executable(test_pit8254 src/tests/test_pit8254.cpp)
+target_include_directories(test_pit8254 PRIVATE src src/cpu)
+xermu_warnings(test_pit8254)
+add_test(NAME pit8254 COMMAND test_pit8254)
+
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.
 add_executable(test_oxkrnl_vad_tree src/tests/test_oxkrnl_vad_tree.cpp oxkrnl/src/vad_tree.cpp)

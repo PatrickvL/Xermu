@@ -585,6 +585,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x43, pit_io_read, pit_io_write, &hw->pit);
 
     hw->pit.pic  = &hw->pic;
+    hw->misc.pit = &hw->pit;   // port 0x61: channel 2 gate and OUT
 
     hw->cmos.pic = &hw->pic;
     hw->cmos.device_clock = &hw->device_time;
