@@ -18,8 +18,8 @@ Xermu's CPU core is also usable on its own, as a library: through its own
 
 ## Supported platforms
 
-Xermu runs on x86-64 hosts only: its JIT generates x86-64 code. What has been
-shown on each:
+Xermu runs titles on x86-64 hosts only: its JIT generates x86-64 code. What
+has been shown on each:
 
 | Host | Status |
 |---|---|
@@ -28,8 +28,11 @@ shown on each:
 | Windows x64 | CI builds with MSVC and runs the tests on Windows Server 2022, and runs the tests of a MinGW build under Wine. |
 | FreeBSD 14 amd64 | CI builds it, frontend included, and runs the tests. The frontend is untested on real hardware. |
 | macOS (Intel, or Apple silicon through Rosetta 2) | CI on macOS 15 runs the tests and starts the packaged app with MoltenVK. Built for macOS 12 and newer; no title has been run on a Mac yet. See [macOS](#macos). |
+| Linux ARM64 (aarch64) | No CPU backend, so no titles. CI builds the tree natively with GCC (frontend off) on Ubuntu 24.04 ARM and runs the tests that need no guest code. |
 
-A native ARM64 host is planned, not started: [doc/ARM64_HOST.md](doc/ARM64_HOST.md).
+A native ARM64 CPU backend is planned, not started: [doc/ARM64_HOST.md](doc/ARM64_HOST.md).
+Apple has named macOS 27 as the last release to support Rosetta 2, so on
+Apple silicon the x86-64 build is expected to stop working after it.
 
 ![Halo: Combat Evolved's opening cutscene, the Pillar of Autumn, rendered by Xermu in HLE mode](doc/images/halo-pillar-of-autumn.png)
 
@@ -48,30 +51,70 @@ degrees.
   - Block linking and an indirect-branch cache.
   - Deterministic when device threads are off: the guest clocks (RDTSC, PTIMER,
     kernel time) run on emulated time. A regression test checks this.
+  - Counting loops and loops that poll the ACPI timer are fast-forwarded only
+    when the result is provably the same as running them: a counting loop's
+    exit iteration is computed exactly, and repeated timer polls within one
+    device tick are skipped. This made Cromwell's start-up about 6 times
+    faster, with identical state hashes.
 - **Kernel**
   - HLE kernel with a synthesized `xboxkrnl.exe` image at its real address:
     exports, data exports, and patch detection.
   - Dispatcher objects, timers, DPCs and APCs, a file system backed by host
-    folders, and real FATX-style partitions.
+    folders, and real FATX-style partitions. The scheduler runs the
+    highest-priority ready thread; DPCs and kernel timers follow the console
+    results recorded in the kernel test suite.
+  - The open guest kernel in `oxkrnl/` ([doc/KERNEL.md](doc/KERNEL.md)). In a
+    headless capture, Halo reaches its first level under it.
+  - Measured with the [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
+    (results recorded on a console): of its 87 original tests, HLE passes 76
+    and oxkrnl 84; of the 378 tests of its expanded version (pull request
+    126), HLE passes 266 and oxkrnl 329.
   - Alternatively, boots through the [nboxkrnl](https://github.com/ergo720/nboxkrnl)
-    replacement kernel, a real `xboxkrnl.exe`, or a BIOS ROM.
+    replacement kernel, a real `xboxkrnl.exe`, or a BIOS ROM. Without an MCPX
+    ROM, an X-code interpreter does the hidden ROM's work, so the open
+    Cromwell BIOS boots to its menu.
 - **NV2A**
-  - The push buffer is parsed by a compute shader, the single consumer.
+  - The push buffer is parsed by a compute shader, the single consumer, one
+    workgroup copying each draw's state. On an Intel Xe this cut the GPU
+    parse time of 500 in-game steps of Gauntlet Dark Legacy from 8.1–8.6 s
+    to 4.5–5.1 s; on Mesa's Intel driver a pipelined submission path runs
+    29 % more steps of the BumpEarth sample in the same time.
   - Vertex programs and fixed-function transform and lighting.
   - Texture stages, including dependent reads.
   - Depth, stencil and blending in the fragment shader, with exact
     per-draw state.
   - Scanout of the guest framebuffer; software-method traps and flips as on hardware.
+  - Checked against hardware captures (`nxdk_pgraph_tests`): among recent
+    fixes, depth written by DOT_ZW pixel shaders, vertex-program NaN,
+    overflow and comparison results, and 16-bit vertex components.
 - **APU**
   - Voice processor: PCM and Xbox ADPCM voices with envelopes into the mixbins.
-  - DSP56300 emulation of the global and encode processors.
+  - DSP56300 emulation of the global and encode processors, interpreted and
+    compiled to x86-64. Compared with register and memory results captured
+    on MCPX silicon, 527 of 562 cases match (the rest are core-fault cases).
+    Instruction cycle counts follow the DSP56300 manual's Table A-1.
   - AC'97 output DMA to the host sound device.
+  - Host 5.1 output, taken from the six speaker rings the console's
+    DirectSound mix writes, and a console audio mode setting (stereo,
+    surround, Dolby Digital) that titles read from the EEPROM. The title is
+    always heard: where the guest's own output is silent (the surround and
+    Dolby Digital encoder programs need ROM data Xermu does not have), the
+    six rings play, downmixed on a stereo device. 5.1 is offered only when
+    the output device reports six or more channels. Measured headless in Ultra
+    Bust-A-Move, Halo and Galleon; not yet tried on a real 5.1 device.
 - **Devices** — USB OHCI with a hub and an Xbox controller. The controller is
   driven by the host keyboard, mouse or gamepads. The NVNet Ethernet
   controller, with an optional user-mode NAT to the internet.
+  - The console's PCI layout and BAR sizing; the DVD drive as the primary
+    IDE slave, as on the console.
+  - The 8254 PIT and MC146818 RTC modelled clock by clock from their data
+    sheets; the ADM1032 temperature sensor on the SMBus; the ACPI block,
+    8237 DMA registers and other legacy ports a BIOS touches; SMC events
+    reach the kernel as an SCI on IRQ 12.
 - **Frontend**
   - A title library that opens on start: the last title is one key press away.
-  - One settings panel, with configurable input bindings and 64/128/256 MB of RAM.
+  - One settings panel, with configurable input bindings, 64/128/256 MB of
+    RAM, and the speaker layout and console audio mode.
   - A headless capture mode for testing.
 
 Design notes are in [doc/DESIGN.md](doc/DESIGN.md) (CPU core),
@@ -83,7 +126,10 @@ history is in [doc/PROGRESS.md](doc/PROGRESS.md).
 
 Requires CMake ≥ 3.21 and a C++20 compiler: GCC, Clang or MSVC, on x86-64
 Linux, FreeBSD or Windows, or Apple Clang on macOS (CI builds on macOS 15,
-Intel and Apple silicon; see [macOS](#macos)). Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
+Intel and Apple silicon; see [macOS](#macos)). The tree also builds on
+aarch64 Linux, where CMake reports that there is no CPU backend and labels
+the tests that run guest code `needs-cpu-backend`
+(`cmake/toolchains/zig-linux-aarch64.cmake` cross-compiles with zig). Zydis, SDL3, Dear ImGui, the Vulkan headers, volk and glslang
 are fetched by CMake. NASM is needed only for the assembly tests.
 
 Running the frontend needs a Vulkan 1.2 GPU or driver with
@@ -368,6 +414,9 @@ console.
 | `XERMU_GPU_PUSHER_TRACE=1..4` | renderer/push-buffer diagnostics |
 | `XERMU_AUDIO=0` | no host audio |
 | `XERMU_AUDIO_WAV=file` | write the audio output to a WAV file |
+| `XERMU_AUDIO_SURROUND=1` | host 5.1 output (headless tools; the frontend has a setting) |
+| `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
+| `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_VK_DISABLE=interlock,dic,mdi,import\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
