@@ -154,17 +154,13 @@ extern "C" BOOLEAN XBOXAPI KeRemoveQueueDpc(KDPC* dpc) {
 }
 XK_EXPORT(KeRemoveQueueDpc);
 
-// Taken at once below DISPATCH_LEVEL.  (An NTSC console does not run a
-// queued DPC when this is requested at PASSIVE_LEVEL: Xbox kernel test
-// suite, KeInsertQueueDpc case 3c.  Deferring it here until the next IRQL
-// drop made that case pass but hung the suite later with a register
-// clobbered in a busy loop, cause not found; so not done.)
+// Marks the interrupt pending.  It is taken when the IRQL next drops below
+// its level or an interrupt returns there, not at once even at
+// PASSIVE_LEVEL: an NTSC console does not run a queued DPC then, and runs
+// it on the next KfLowerIrql from DISPATCH_LEVEL (Xbox kernel test suite,
+// KeInsertQueueDpc cases 3c-3e).
 extern "C" VOID FASTCALL HalRequestSoftwareInterrupt(KIRQL irql) {
-    if (irql == DISPATCH_LEVEL) {
-        g_dispatch_pending = true;
-        KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-        xk_lower_irql(old);
-    }
+    if (irql == DISPATCH_LEVEL) g_dispatch_pending = true;
 }
 XK_EXPORT(HalRequestSoftwareInterrupt);
 

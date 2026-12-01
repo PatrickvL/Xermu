@@ -17,6 +17,7 @@ extern "C" VOID XBOXAPI RtlEnterCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlLeaveCriticalSection(void*);
 extern "C" VOID XBOXAPI RtlRaiseException(void*);
 extern "C" ULONG XBOXAPI RtlUnwind(void*, void*, void*, PVOID);
+extern "C" VOID FASTCALL HalRequestSoftwareInterrupt(KIRQL);
 
 namespace {
 
@@ -156,6 +157,25 @@ void test_timer_dpc() {
     KeInsertQueueDpc(&first, nullptr, nullptr);
     xk_lower_irql(old);
     check("a DPC queued by a DPC runs in the same drain", g_dpc_ran == 1121);
+
+    // Queued while a DPC routine is active (no software interrupt requested),
+    // then HalRequestSoftwareInterrupt(DISPATCH_LEVEL): not taken at
+    // PASSIVE_LEVEL, nor at DISPATCH_LEVEL, but when the IRQL drops from
+    // there, as on a console (Xbox kernel test suite, KeInsertQueueDpc 3c-3e).
+    // Interrupts stay off so that no interrupt return takes it meanwhile.
+    ULONG flags = xk_save_flags_cli();
+    xk_pcr.PrcbData.DpcRoutineActive = 1;
+    KeInsertQueueDpc(&direct, nullptr, nullptr);
+    xk_pcr.PrcbData.DpcRoutineActive = 0;
+    HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+    ok = g_dpc_ran == 1121;
+    old = xk_raise_irql(DISPATCH_LEVEL);
+    HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+    ok = ok && g_dpc_ran == 1121;
+    xk_lower_irql(old);
+    ok = ok && g_dpc_ran == 1131;
+    xk_restore_flags(flags);
+    check("HalRequestSoftwareInterrupt at PASSIVE_LEVEL waits for the next IRQL drop", ok);
 }
 
 // ---- Semaphores, mutants, wait-all ----------------------------------------------------------
@@ -454,6 +474,211 @@ void test_apcs() {
     if (h) NtClose((HANDLE)h);
     check("a user APC ends an alertable wait with STATUS_USER_APC",
           queued && a.user_wait == X_STATUS_USER_APC && g_apc_normal == 105 && g_apc_kernel == 2);
+}
+
+// ---- Register state across interrupts, DPCs, APCs and switches ---------------------------------
+
+// A loop that holds a pattern in every general register, the x87 stack and
+// XMM7 and checks the general registers on each pass, while the clock,
+// periodic timer DPCs, kernel APCs queued to it, software interrupts,
+// suspension and an equal-priority rival take the processor from it.
+struct RegLoop {
+    ULONG pattern[7];   // 0x00 EAX EBX ECX EDX ESI EDI EBP (ECX counts up, EDX down)
+    ULONG pad;          // 0x1C
+    ULONG fpu[2];       // 0x20 a double (bits: no floating point in C here)
+    ULONG xmm[4];       // 0x28
+    ULONG got[7];       // 0x38 the registers at the end
+    ULONG failed;       // 0x54 a register changed under the loop
+    ULONG fpu_out[2];   // 0x58
+    ULONG xmm_out[4];   // 0x60
+};
+static_assert(__builtin_offsetof(RegLoop, got) == 0x38 && __builtin_offsetof(RegLoop, xmm_out) == 0x60);
+
+}  // namespace
+
+extern "C" {
+volatile LONG xk_st_reg_stop;
+void XKCDECL xk_st_reg_loop(RegLoop* r);
+}
+
+// The expected values live on the loop's own stack (ESP is constant in it).
+__asm__(R"(
+    .text
+    .p2align 4
+_xk_st_reg_loop:
+    pushl %ebp
+    pushl %ebx
+    pushl %esi
+    pushl %edi
+    movl 20(%esp), %eax
+    pushl %eax
+    pushl 0x18(%eax)
+    pushl 0x14(%eax)
+    pushl 0x10(%eax)
+    pushl 0x0C(%eax)
+    pushl 0x08(%eax)
+    pushl 0x04(%eax)
+    pushl 0x00(%eax)
+    fldl 0x20(%eax)
+    movups 0x28(%eax), %xmm7
+    movl 4(%esp), %ebx
+    movl 8(%esp), %ecx
+    movl 12(%esp), %edx
+    movl 16(%esp), %esi
+    movl 20(%esp), %edi
+    movl 24(%esp), %ebp
+    movl 0(%esp), %eax
+1:  cmpl 0(%esp), %eax
+    jne 9f
+    cmpl 4(%esp), %ebx
+    jne 9f
+    cmpl 8(%esp), %ecx
+    jne 9f
+    cmpl 12(%esp), %edx
+    jne 9f
+    cmpl 16(%esp), %esi
+    jne 9f
+    cmpl 20(%esp), %edi
+    jne 9f
+    cmpl 24(%esp), %ebp
+    jne 9f
+    incl %ecx
+    movl %ecx, 8(%esp)
+    decl %edx
+    movl %edx, 12(%esp)
+    cmpl $0, _xk_st_reg_stop
+    je 1b
+    pushl $0
+    jmp 8f
+9:  pushl $1
+8:  pushl %eax
+    movl 36(%esp), %eax
+    popl 0x38(%eax)
+    popl 0x54(%eax)
+    movl %ebx, 0x3C(%eax)
+    movl %ecx, 0x40(%eax)
+    movl %edx, 0x44(%eax)
+    movl %esi, 0x48(%eax)
+    movl %edi, 0x4C(%eax)
+    movl %ebp, 0x50(%eax)
+    fstpl 0x58(%eax)
+    movups %xmm7, 0x60(%eax)
+    addl $32, %esp
+    popl %edi
+    popl %esi
+    popl %ebx
+    popl %ebp
+    ret
+)");
+
+namespace {
+
+void XBOXAPI reg_loop_thread(void* p) { xk_st_reg_loop(static_cast<RegLoop*>(p)); }
+
+struct RegStress {
+    XkThread* target[2];
+    KAPC apc[2];
+    volatile LONG dpcs, apcs, apc_sum;
+};
+RegStress* g_reg_stress;
+
+// Kernel-side work that uses every register.
+__attribute__((noinline)) ULONG scramble(ULONG seed) {
+    volatile ULONG v[8];
+    for (int i = 0; i < 8; ++i) v[i] = seed * (ULONG)(i + 3) ^ 0x9E3779B9u;
+    ULONG a = v[0], b = v[1], c = v[2], d = v[3], e = v[4], f = v[5], g = v[6], h = v[7];
+    for (int i = 0; i < 64; ++i) {
+        a += b ^ (c << 3); b += c ^ (d >> 5); c += d ^ (e << 7); d += e ^ (f >> 11);
+        e += f ^ (g << 13); f += g ^ (h >> 17); g += h ^ (a << 19); h += a ^ (b >> 23);
+    }
+    return a ^ b ^ c ^ d ^ e ^ f ^ g ^ h;
+}
+
+void XBOXAPI stress_apc_kernel(KAPC*, void**, void**, void**, void**) { g_reg_stress->apc_sum += scramble(7); }
+void XBOXAPI stress_apc_normal(void*, void*, void*) {
+    g_reg_stress->apc_sum += scramble(11);
+    ++g_reg_stress->apcs;
+}
+
+void XBOXAPI stress_dpc(KDPC*, void*, void*, void*) {
+    RegStress* r = g_reg_stress;
+    const LONG n = ++r->dpcs;
+    r->apc_sum += scramble((ULONG)n);
+    KeInsertQueueApc(&r->apc[n & 1], nullptr, nullptr, 0);   // refused while still queued
+    HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+}
+
+void test_register_preservation() {
+    static RegLoop loops[2];
+    static RegStress stress;
+    static const ULONG kFpuHigh[2] = {0x3FF40000u, 0xC00C0000u};   // 1.25, -3.5
+    for (int k = 0; k < 2; ++k) {
+        RegLoop& l = loops[k];
+        memset(&l, 0, sizeof l);
+        for (int i = 0; i < 7; ++i) l.pattern[i] = 0x11111111u * (ULONG)(i + 1) ^ (k ? 0xA5A5A5A5u : 0x5A5A0000u);
+        l.fpu[0] = 0;
+        l.fpu[1] = kFpuHigh[k];
+        for (int i = 0; i < 4; ++i) l.xmm[i] = 0xC0DE0000u + (ULONG)(k * 16 + i);
+    }
+    memset(&stress, 0, sizeof stress);
+    g_reg_stress = &stress;
+    xk_st_reg_stop = 0;
+
+    XkThread* self = xk_thread();
+    const LONG old_increment = KeSetBasePriorityThread(self, 4);   // above the loops
+    HANDLE h[2] = {};
+    for (int k = 0; k < 2; ++k) {
+        ULONG handle = 0;
+        xk_create_thread(&handle, 0, 0x3000, 0, nullptr, reinterpret_cast<void*>(reg_loop_thread), &loops[k], false,
+                         nullptr, &stress.target[k]);
+        h[k] = (HANDLE)handle;
+        KeInitializeApc(&stress.apc[k], stress.target[k], reinterpret_cast<void*>(stress_apc_kernel), nullptr,
+                        reinterpret_cast<void*>(stress_apc_normal), 0, nullptr);
+    }
+    KTIMER timer;
+    KDPC dpc;
+    KeInitializeTimerEx(&timer, 1);
+    KeInitializeDpc(&dpc, reinterpret_cast<void*>(stress_dpc), nullptr);
+    KeSetTimerEx(&timer, ms(1), 1, &dpc);
+    ULONG suspends = 0;
+    for (int round = 0; round < 20 && h[0] && h[1]; ++round) {
+        LARGE_INTEGER t = ms(1);
+        KeDelayExecutionThread(0, 0, &t);
+        ULONG prev = 0;
+        HANDLE victim = h[round & 1];
+        if (XK_NT_SUCCESS(NtSuspendThread(victim, &prev))) ++suspends;
+        HalRequestSoftwareInterrupt(DISPATCH_LEVEL);
+        KeDelayExecutionThread(0, 0, &t);
+        NtResumeThread(victim, &prev);
+    }
+    KeCancelTimer(&timer);
+    xk_st_reg_stop = 1;
+    for (int k = 0; k < 2; ++k)
+        if (h[k]) {
+            NtWaitForSingleObject(h[k], 0, nullptr);
+            NtClose(h[k]);
+        }
+    KeSetBasePriorityThread(self, old_increment);
+    LARGE_INTEGER d = ms(2);
+    KeDelayExecutionThread(0, 0, &d);   // the loops' APCs, if any, are done with `stress`
+
+    bool ok = h[0] && h[1] && stress.dpcs >= 20 && stress.apcs >= 5 && suspends == 20;
+    for (int k = 0; k < 2; ++k) {
+        const RegLoop& l = loops[k];
+        const ULONG passes = l.got[2] - l.pattern[2];
+        bool same = !l.failed && passes > 1000 && l.got[3] == l.pattern[3] - passes && !memcmp(l.fpu_out, l.fpu, sizeof l.fpu) &&
+                    !memcmp(l.xmm_out, l.xmm, sizeof l.xmm);
+        static const int kFixed[] = {0, 1, 4, 5, 6};
+        for (int i : kFixed) same = same && l.got[i] == l.pattern[i];
+        if (!same)
+            xk_printf("[selftest]   loop %d: failed=%u eax=%08x ebx=%08x ecx=%08x edx=%08x esi=%08x edi=%08x ebp=%08x "
+                      "passes=%u xmm0=%08x\n",
+                      k, l.failed, l.got[0], l.got[1], l.got[2], l.got[3], l.got[4], l.got[5], l.got[6], passes,
+                      l.xmm_out[0]);
+        ok = ok && same;
+    }
+    xk_printf("[selftest]   %d DPCs, %d APCs, %u suspensions\n", stress.dpcs, stress.apcs, suspends);
+    check("registers, x87 and XMM survive interrupts, DPCs, APCs, suspension and switches", ok);
 }
 
 // ---- Exceptions -------------------------------------------------------------------------------
@@ -862,6 +1087,7 @@ __attribute__((noinline)) void test_async_io() {
     }
     check("async I/O: the APC routine runs on an alertable wait", apc_ok);
     check("async I/O: NtUserIoApcDispatcher calls the completion routine", ex_ok);
+
 }
 
 // Created and written files carry the current time, to FATX's two seconds.
@@ -1939,6 +2165,7 @@ void XBOXAPI selftest_main(void*) {
     test_suspend();
     test_critical_section();
     test_apcs();
+    test_register_preservation();
     test_exceptions();
     test_breakpoint();
     test_named_objects();

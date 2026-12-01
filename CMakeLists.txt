@@ -1151,7 +1151,7 @@ if(_xk_enable)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         add_test(NAME xkernel_test_suite
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_suite_test.py
-                         $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} 73
+                         $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} 74
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
