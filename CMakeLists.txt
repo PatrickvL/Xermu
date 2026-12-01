@@ -1210,7 +1210,7 @@ if(_xk_enable)
     # A build of the older 87-test suite needs XERMU_TEST_KERNEL_SUITE_MIN=84.
     set(XERMU_TEST_KERNEL_SUITE_XBE "" CACHE FILEPATH "Xbox kernel test suite default.xbe for xkernel_test_suite (empty: off)")
     if(NOT DEFINED XERMU_TEST_KERNEL_SUITE_MIN)   # not cached, so that a raised minimum takes effect
-        set(XERMU_TEST_KERNEL_SUITE_MIN 329)
+        set(XERMU_TEST_KERNEL_SUITE_MIN 332)
     endif()
     if(XERMU_TEST_KERNEL_SUITE_XBE)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
