@@ -91,6 +91,18 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
                 xlog::print(xlog::Level::trace, "[gpu-pusher]   tex%u offset=%08X format=%08X control0=%08X filter=%08X\n", t,
                             pg[(0x1B00 + t * 64) / 4], pg[(0x1B04 + t * 64) / 4], pg[(0x1B0C + t * 64) / 4],
                             pg[(0x1B14 + t * 64) / 4]);
+            // Vertex arrays: format (SET_VERTEX_DATA_ARRAY_FORMAT, 0x1760 + 4 · i) and offset
+            // (0x1720 + 4 · i) of each array with a non-zero size [7:4].
+            std::string va = "[gpu-pusher]   arrays";
+            for (uint32_t i = 0; i < 16; ++i) {
+                uint32_t fmt = pg[(0x1760 + i * 4) / 4];
+                if ((fmt >> 4) & 0xF) {
+                    char w[48];
+                    snprintf(w, sizeof w, " v%u=%08X@%08X", i, fmt, pg[(0x1720 + i * 4) / 4]);
+                    va += w;
+                }
+            }
+            xlog::print(xlog::Level::trace, "%s\n", va.c_str());
         }
         if (trace >= 4) {
             // =4 also dumps the vertex program (from its start slot to the
