@@ -1,0 +1,416 @@
+// poll_loop.cpp — proof that one iteration of a timer polling loop leaves
+// the guest exactly as it found it (Executor::poll_iteration_repeats).
+//
+// A delay loop that polls a timer port (Cromwell's PM-timer waits, oxkrnl's
+// KeStallExecutionProcessor) reads the same value until the next device
+// tick: every iteration within one tick does the same thing.  The run loop
+// skips such iterations and counts their steps (executor.cpp, "Polling
+// loops"), which needs a proof that an iteration changes nothing: that the
+// registers, the flags and IF come back to what they were, and that every
+// store writes the value already in memory.  The registers are checked on the
+// real iterations; the stores cannot be seen there, so this interprets one
+// iteration from the current state without changing anything: it reads
+// memory, checks each store against it, and gives up (no skip) on anything
+// it does not model.  ALU results and flags come from the host instructions
+// themselves, as in the JIT (which runs them with the guest flags in RFLAGS),
+// so undefined flags come out the same.
+
+#include "executor.hpp"
+#include "insn_dispatch.hpp"
+
+#include <Zydis/Zydis.h>
+#include <cstring>
+
+#if (defined(__x86_64__) || defined(_M_X64)) && !defined(_MSC_VER)
+#define XERMU_POLL_INTERP 1
+#endif
+
+void Executor::add_pure_io_read(uint16_t first, uint16_t count) {
+    pure_io_.push_back({ first, count });
+}
+
+bool Executor::io_read_is_pure(uint16_t port) const {
+    for (const auto& r : pure_io_)
+        if (uint16_t(port - r.first) < r.count) return true;
+    return false;
+}
+
+#ifndef XERMU_POLL_INTERP
+
+bool Executor::poll_iteration_repeats(uint32_t) { return false; }
+
+#else
+
+namespace {
+
+// Host RFLAGS around one instruction: load the guest's, run it, read back.
+// Below the red zone (the compiler may keep data there).
+#define POLL_HOST_OP(body, ...)                                              \
+    asm volatile("lea -128(%%rsp), %%rsp\n\t"                               \
+                 "pushfq\n\t"                                                \
+                 "push %[f]\n\t"                                             \
+                 "popfq\n\t"                                                 \
+                 body "\n\t"                                                 \
+                 "pushfq\n\t"                                                \
+                 "pop %[f]\n\t"                                              \
+                 "popfq\n\t"                                                 \
+                 "lea 128(%%rsp), %%rsp"                                     \
+                 __VA_ARGS__ : "cc", "memory")
+
+enum class Alu { add, adc, sub, sbb, cmp, and_, or_, xor_, test, inc, dec, neg };
+
+template <typename T>
+T host_alu(Alu op, T a, T b, uint64_t& f) {
+    switch (op) {
+    case Alu::add:  POLL_HOST_OP("add %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::adc:  POLL_HOST_OP("adc %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::sub:
+    case Alu::cmp:  POLL_HOST_OP("sub %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::sbb:  POLL_HOST_OP("sbb %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::and_:
+    case Alu::test: POLL_HOST_OP("and %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::or_:  POLL_HOST_OP("or %[b], %[a]",  : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::xor_: POLL_HOST_OP("xor %[b], %[a]", : [a] "+q"(a), [f] "+r"(f) : [b] "q"(b)); break;
+    case Alu::inc:  POLL_HOST_OP("inc %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
+    case Alu::dec:  POLL_HOST_OP("dec %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
+    case Alu::neg:  POLL_HOST_OP("neg %[a]", : [a] "+q"(a), [f] "+r"(f) :); break;
+    }
+    return a;
+}
+
+uint32_t alu_sized(Alu op, unsigned bits, uint32_t a, uint32_t b, uint64_t& f) {
+    switch (bits) {
+    case 8:  return host_alu<uint8_t>(op, uint8_t(a), uint8_t(b), f);
+    case 16: return host_alu<uint16_t>(op, uint16_t(a), uint16_t(b), f);
+    default: return host_alu<uint32_t>(op, a, b, f);
+    }
+}
+
+// What POPFD leaves in the guest flags: the JIT loads the value into host
+// RFLAGS with POPFQ and later saves RFLAGS whole.
+uint32_t host_popf(uint32_t v) {
+    uint64_t f = v;
+    POLL_HOST_OP("", : [f] "+r"(f) :);
+    return uint32_t(f);
+}
+
+bool cond_true(ZydisMnemonic m, uint32_t fl) {
+    const bool cf = fl & 0x001, pf = fl & 0x004, zf = fl & 0x040, sf = fl & 0x080, of = fl & 0x800;
+    switch (m) {
+    case ZYDIS_MNEMONIC_JO:   case ZYDIS_MNEMONIC_SETO:   case ZYDIS_MNEMONIC_CMOVO:   return of;
+    case ZYDIS_MNEMONIC_JNO:  case ZYDIS_MNEMONIC_SETNO:  case ZYDIS_MNEMONIC_CMOVNO:  return !of;
+    case ZYDIS_MNEMONIC_JB:   case ZYDIS_MNEMONIC_SETB:   case ZYDIS_MNEMONIC_CMOVB:   return cf;
+    case ZYDIS_MNEMONIC_JNB:  case ZYDIS_MNEMONIC_SETNB:  case ZYDIS_MNEMONIC_CMOVNB:  return !cf;
+    case ZYDIS_MNEMONIC_JZ:   case ZYDIS_MNEMONIC_SETZ:   case ZYDIS_MNEMONIC_CMOVZ:   return zf;
+    case ZYDIS_MNEMONIC_JNZ:  case ZYDIS_MNEMONIC_SETNZ:  case ZYDIS_MNEMONIC_CMOVNZ:  return !zf;
+    case ZYDIS_MNEMONIC_JBE:  case ZYDIS_MNEMONIC_SETBE:  case ZYDIS_MNEMONIC_CMOVBE:  return cf || zf;
+    case ZYDIS_MNEMONIC_JNBE: case ZYDIS_MNEMONIC_SETNBE: case ZYDIS_MNEMONIC_CMOVNBE: return !cf && !zf;
+    case ZYDIS_MNEMONIC_JS:   case ZYDIS_MNEMONIC_SETS:   case ZYDIS_MNEMONIC_CMOVS:   return sf;
+    case ZYDIS_MNEMONIC_JNS:  case ZYDIS_MNEMONIC_SETNS:  case ZYDIS_MNEMONIC_CMOVNS:  return !sf;
+    case ZYDIS_MNEMONIC_JP:   case ZYDIS_MNEMONIC_SETP:   case ZYDIS_MNEMONIC_CMOVP:   return pf;
+    case ZYDIS_MNEMONIC_JNP:  case ZYDIS_MNEMONIC_SETNP:  case ZYDIS_MNEMONIC_CMOVNP:  return !pf;
+    case ZYDIS_MNEMONIC_JL:   case ZYDIS_MNEMONIC_SETL:   case ZYDIS_MNEMONIC_CMOVL:   return sf != of;
+    case ZYDIS_MNEMONIC_JNL:  case ZYDIS_MNEMONIC_SETNL:  case ZYDIS_MNEMONIC_CMOVNL:  return sf == of;
+    case ZYDIS_MNEMONIC_JLE:  case ZYDIS_MNEMONIC_SETLE:  case ZYDIS_MNEMONIC_CMOVLE:  return zf || sf != of;
+    case ZYDIS_MNEMONIC_JNLE: case ZYDIS_MNEMONIC_SETNLE: case ZYDIS_MNEMONIC_CMOVNLE: return !zf && sf == of;
+    default: return false;
+    }
+}
+
+bool is_jcc(ZydisMnemonic m) {
+    switch (m) {
+    case ZYDIS_MNEMONIC_JO: case ZYDIS_MNEMONIC_JNO: case ZYDIS_MNEMONIC_JB: case ZYDIS_MNEMONIC_JNB:
+    case ZYDIS_MNEMONIC_JZ: case ZYDIS_MNEMONIC_JNZ: case ZYDIS_MNEMONIC_JBE: case ZYDIS_MNEMONIC_JNBE:
+    case ZYDIS_MNEMONIC_JS: case ZYDIS_MNEMONIC_JNS: case ZYDIS_MNEMONIC_JP: case ZYDIS_MNEMONIC_JNP:
+    case ZYDIS_MNEMONIC_JL: case ZYDIS_MNEMONIC_JNL: case ZYDIS_MNEMONIC_JLE: case ZYDIS_MNEMONIC_JNLE:
+        return true;
+    default: return false;
+    }
+}
+bool is_setcc(ZydisMnemonic m) {
+    return m >= ZYDIS_MNEMONIC_SETB && m <= ZYDIS_MNEMONIC_SETZ && m != ZYDIS_MNEMONIC_SETSSBSY;
+}
+bool is_cmovcc(ZydisMnemonic m) { return m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ; }
+
+// A general register: index into gp[], width, and whether it is AH..BH.
+struct RegRef { int idx = -1; unsigned bits = 0; bool hi8 = false; };
+RegRef reg_ref(ZydisRegister r) {
+    if (r >= ZYDIS_REGISTER_EAX && r <= ZYDIS_REGISTER_EDI) return { int(r - ZYDIS_REGISTER_EAX), 32, false };
+    if (r >= ZYDIS_REGISTER_AX && r <= ZYDIS_REGISTER_DI)   return { int(r - ZYDIS_REGISTER_AX), 16, false };
+    if (r >= ZYDIS_REGISTER_AL && r <= ZYDIS_REGISTER_BL)   return { int(r - ZYDIS_REGISTER_AL), 8, false };
+    if (r >= ZYDIS_REGISTER_AH && r <= ZYDIS_REGISTER_BH)   return { int(r - ZYDIS_REGISTER_AH), 8, true };
+    return {};
+}
+
+} // namespace
+
+// Interpret from the current state (just after the poll's IN at poll_eip)
+// until the next IN at poll_eip, run that too, and report whether the state
+// came back exactly: registers, flags, IF, EIP, and no store changed memory.
+bool Executor::poll_iteration_repeats(uint32_t poll_eip) {
+    static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
+
+    uint32_t gp[8];
+    std::memcpy(gp, ctx.gp, sizeof gp);
+    uint32_t fl  = ctx.eflags;
+    bool     vif = ctx.virtual_if;
+    uint32_t eip = ctx.eip;
+    const bool paging = paging_enabled();
+
+    // Guest VA -> PA without side effects: only translations the TLB holds
+    // (the real iteration just made them), within one page, in RAM.
+    auto map = [&](uint32_t va, unsigned size, bool write, uint32_t& pa) {
+        if (((va & 0xFFF) + size) > 0x1000) return false;
+        if (paging) {
+            const uint32_t vpn = va >> 12;
+            const SoftTlb::Entry& te = (write ? tlb.write_tlb : tlb.read_tlb)[vpn & SoftTlb::MASK];
+            if (te.tag != vpn) return false;
+            pa = te.pa_page | (va & 0xFFF);
+        } else {
+            pa = unpaged_alias(ctx, va);
+        }
+        return in_ram(pa, size);
+    };
+    auto load = [&](uint32_t va, unsigned size, uint32_t& v) {
+        uint32_t pa;
+        if (!map(va, size, false, pa)) return false;
+        v = 0;
+        std::memcpy(&v, phys + pa, size);
+        return true;
+    };
+    // A store must leave memory as it is.
+    auto store = [&](uint32_t va, unsigned size, uint32_t v) {
+        uint32_t pa;
+        if (!map(va, size, true, pa)) return false;
+        return std::memcmp(phys + pa, &v, size) == 0;
+    };
+    auto get_reg = [&](const RegRef& r) -> uint32_t {
+        const uint32_t v = gp[r.idx];
+        if (r.bits == 32) return v;
+        if (r.bits == 16) return v & 0xFFFF;
+        return r.hi8 ? (v >> 8) & 0xFF : v & 0xFF;
+    };
+    auto set_reg = [&](const RegRef& r, uint32_t v) {
+        uint32_t& d = gp[r.idx];
+        if (r.bits == 32)      d = v;
+        else if (r.bits == 16) d = (d & ~0xFFFFu) | (v & 0xFFFF);
+        else if (r.hi8)        d = (d & ~0xFF00u) | ((v & 0xFF) << 8);
+        else                   d = (d & ~0xFFu) | (v & 0xFF);
+    };
+    auto mem_addr = [&](const ZydisDecodedOperand& op, uint32_t& va) {
+        uint32_t a = uint32_t(op.mem.disp.value);
+        if (op.mem.base != ZYDIS_REGISTER_NONE) {
+            const RegRef b = reg_ref(op.mem.base);
+            if (b.bits != 32) return false;
+            a += gp[b.idx];
+        }
+        if (op.mem.index != ZYDIS_REGISTER_NONE) {
+            const RegRef x = reg_ref(op.mem.index);
+            if (x.bits != 32) return false;
+            a += gp[x.idx] * op.mem.scale;
+        }
+        switch (op.mem.segment) {
+        case ZYDIS_REGISTER_FS: a += ctx.fs_base; break;
+        case ZYDIS_REGISTER_GS: a += ctx.gs_base; break;
+        case ZYDIS_REGISTER_DS: case ZYDIS_REGISTER_SS: case ZYDIS_REGISTER_ES:
+        case ZYDIS_REGISTER_CS: case ZYDIS_REGISTER_NONE: break;
+        default: return false;
+        }
+        va = a;
+        return true;
+    };
+    auto read_op = [&](const ZydisDecodedOperand& op, uint32_t& v) {
+        switch (op.type) {
+        case ZYDIS_OPERAND_TYPE_REGISTER: {
+            const RegRef r = reg_ref(op.reg.value);
+            if (r.idx < 0) return false;
+            v = get_reg(r);
+            return true;
+        }
+        case ZYDIS_OPERAND_TYPE_IMMEDIATE:
+            v = uint32_t(op.imm.value.u);
+            if (op.size < 32) v &= (1u << op.size) - 1;
+            return true;
+        case ZYDIS_OPERAND_TYPE_MEMORY: {
+            if (op.mem.type != ZYDIS_MEMOP_TYPE_MEM) return false;
+            uint32_t va;
+            return mem_addr(op, va) && load(va, op.size / 8, v);
+        }
+        default: return false;
+        }
+    };
+    auto write_op = [&](const ZydisDecodedOperand& op, uint32_t v) {
+        if (op.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            const RegRef r = reg_ref(op.reg.value);
+            if (r.idx < 0) return false;
+            set_reg(r, v);
+            return true;
+        }
+        if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.type == ZYDIS_MEMOP_TYPE_MEM) {
+            uint32_t va;
+            return mem_addr(op, va) && store(va, op.size / 8, v);
+        }
+        return false;
+    };
+    auto push32 = [&](uint32_t v) {
+        if (!store(gp[GP_ESP] - 4, 4, v)) return false;
+        gp[GP_ESP] -= 4;
+        return true;
+    };
+    auto pop32 = [&](uint32_t& v) {
+        if (!load(gp[GP_ESP], 4, v)) return false;
+        gp[GP_ESP] += 4;
+        return true;
+    };
+    auto pure_in = [&](const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+        const uint16_t port = ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? uint16_t(ops[1].imm.value.u)
+                                                                          : uint16_t(gp[GP_EDX]);
+        if (!io_read_is_pure(port)) return false;
+        const RegRef r = reg_ref(ops[0].reg.value);
+        if (r.idx != GP_EAX || r.hi8) return false;
+        set_reg(r, io_read(port, r.bits / 8));
+        eip += insn.length;
+        return true;
+    };
+
+    for (int n = 0; n < 256; ++n) {
+        // Fetch within the page (an instruction straddling one: no skip).
+        uint32_t pa;
+        if (!map(eip, 1, false, pa)) return false;
+        const unsigned in_page = 0x1000 - (eip & 0xFFF);
+        const unsigned avail = in_page < 15 ? in_page : 15;
+        if (!in_ram(pa, avail)) return false;
+        const uint8_t* code = phys + pa;
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code, avail, &insn, ops))) return false;
+        if (insn.attributes & (ZYDIS_ATTRIB_HAS_LOCK | ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
+                               ZYDIS_ATTRIB_HAS_REPNE))
+            return false;
+        const uint32_t next = eip + insn.length;
+        const ZydisMnemonic m = insn.mnemonic;
+
+        if (eip == poll_eip) {
+            // Back at the poll: its IN ends the iteration.
+            if (m != ZYDIS_MNEMONIC_IN || !pure_in(insn, ops)) return false;
+            return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&
+                   std::memcmp(gp, ctx.gp, sizeof gp) == 0;
+        }
+
+        uint32_t a = 0, b = 0;
+        switch (m) {
+        case ZYDIS_MNEMONIC_NOP:
+            break;
+        case ZYDIS_MNEMONIC_MOV:
+            if (!read_op(ops[1], a) || !write_op(ops[0], a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_MOVZX:
+            if (!read_op(ops[1], a) || !write_op(ops[0], a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_MOVSX:
+            if (!read_op(ops[1], a)) return false;
+            a = ops[1].size == 8 ? uint32_t(int32_t(int8_t(a))) : uint32_t(int32_t(int16_t(a)));
+            if (!write_op(ops[0], a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_LEA: {
+            uint32_t va;
+            if (ops[1].mem.segment != ZYDIS_REGISTER_DS && ops[1].mem.segment != ZYDIS_REGISTER_SS &&
+                ops[1].mem.segment != ZYDIS_REGISTER_NONE)
+                return false;
+            if (!mem_addr(ops[1], va) || !write_op(ops[0], va)) return false;
+            break;
+        }
+        case ZYDIS_MNEMONIC_ADD: case ZYDIS_MNEMONIC_ADC: case ZYDIS_MNEMONIC_SUB: case ZYDIS_MNEMONIC_SBB:
+        case ZYDIS_MNEMONIC_CMP: case ZYDIS_MNEMONIC_AND: case ZYDIS_MNEMONIC_OR:  case ZYDIS_MNEMONIC_XOR:
+        case ZYDIS_MNEMONIC_TEST: {
+            const Alu op = m == ZYDIS_MNEMONIC_ADD ? Alu::add : m == ZYDIS_MNEMONIC_ADC ? Alu::adc
+                         : m == ZYDIS_MNEMONIC_SUB ? Alu::sub : m == ZYDIS_MNEMONIC_SBB ? Alu::sbb
+                         : m == ZYDIS_MNEMONIC_CMP ? Alu::cmp : m == ZYDIS_MNEMONIC_AND ? Alu::and_
+                         : m == ZYDIS_MNEMONIC_OR  ? Alu::or_ : m == ZYDIS_MNEMONIC_XOR ? Alu::xor_ : Alu::test;
+            if (!read_op(ops[0], a) || !read_op(ops[1], b)) return false;
+            // An immediate narrower than the operand is sign-extended.
+            if (ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) b = uint32_t(ops[1].imm.value.s);
+            uint64_t f = fl;
+            const uint32_t r = alu_sized(op, ops[0].size, a, b, f);
+            fl = uint32_t(f);
+            if (op != Alu::cmp && op != Alu::test && !write_op(ops[0], r)) return false;
+            break;
+        }
+        case ZYDIS_MNEMONIC_INC: case ZYDIS_MNEMONIC_DEC: case ZYDIS_MNEMONIC_NEG: {
+            if (!read_op(ops[0], a)) return false;
+            uint64_t f = fl;
+            const uint32_t r = alu_sized(m == ZYDIS_MNEMONIC_INC ? Alu::inc : m == ZYDIS_MNEMONIC_DEC ? Alu::dec
+                                                                                                     : Alu::neg,
+                                         ops[0].size, a, 0, f);
+            fl = uint32_t(f);
+            if (!write_op(ops[0], r)) return false;
+            break;
+        }
+        case ZYDIS_MNEMONIC_NOT:
+            if (!read_op(ops[0], a) || !write_op(ops[0], ~a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_PUSH:
+            if (insn.operand_width != 32 || !read_op(ops[0], a)) return false;
+            if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) a = uint32_t(ops[0].imm.value.s);
+            if (!push32(a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_POP:
+            if (insn.operand_width != 32 || ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+            if (!pop32(a) || !write_op(ops[0], a)) return false;
+            break;
+        case ZYDIS_MNEMONIC_PUSHFD:
+            if (!push32((fl & ~0x200u) | (vif ? 0x200u : 0u))) return false;
+            break;
+        case ZYDIS_MNEMONIC_POPFD:
+            if (!pop32(a)) return false;
+            vif = (a & 0x200u) != 0;
+            fl = host_popf(a & ~(0x100u | 0x40000u));
+            break;
+        case ZYDIS_MNEMONIC_CLI: vif = false; break;
+        case ZYDIS_MNEMONIC_STI: vif = true;  break;
+        case ZYDIS_MNEMONIC_IN:
+            if (!pure_in(insn, ops)) return false;
+            continue;
+        case ZYDIS_MNEMONIC_JMP:
+        case ZYDIS_MNEMONIC_CALL: {
+            uint32_t target;
+            if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ops[0].imm.is_relative)
+                target = next + uint32_t(ops[0].imm.value.s);
+            else if (!read_op(ops[0], target) || ops[0].size != 32)
+                return false;
+            if (m == ZYDIS_MNEMONIC_CALL && !push32(next)) return false;
+            eip = target;
+            continue;
+        }
+        case ZYDIS_MNEMONIC_RET: {
+            uint32_t target;
+            if (!pop32(target)) return false;
+            if (insn.operand_count_visible && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                gp[GP_ESP] += uint32_t(ops[0].imm.value.u);
+            eip = target;
+            continue;
+        }
+        default:
+            if (is_jcc(m)) {
+                if (!(ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE && ops[0].imm.is_relative)) return false;
+                eip = cond_true(m, fl) ? next + uint32_t(ops[0].imm.value.s) : next;
+                continue;
+            }
+            if (is_setcc(m)) {
+                if (!write_op(ops[0], cond_true(m, fl) ? 1 : 0)) return false;
+                break;
+            }
+            if (is_cmovcc(m)) {
+                // CMOV reads its source either way.
+                if (!read_op(ops[1], a)) return false;
+                if (cond_true(m, fl) && !write_op(ops[0], a)) return false;
+                break;
+            }
+            return false;
+        }
+        eip = next;
+    }
+    return false;
+}
+
+#endif

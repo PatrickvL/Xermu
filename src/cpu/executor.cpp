@@ -404,6 +404,7 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
 
 // An entry matches only an EIP whose low bits equal its index; these never do.
 void Executor::ibtc_clear() {
+    ++ff_epoch_;
     for (uint32_t i = 0; i < ibtc_.size(); ++i)
         ibtc_[i] = { (i + 1) & (GuestContext::IBTC_SIZE - 1) ? i + 1 : GuestContext::IBTC_SIZE, 0, nullptr };
 }
@@ -513,6 +514,7 @@ void Executor::try_link_trace(Trace* t) {
         // Patch the JMP rel32 to jump directly to the target's host_code.
         Emitter::patch_rel32(lk.jmp_rel32, target->host_code);
         lk.linked = true;
+        ++ff_epoch_;
     }
 }
 
@@ -553,6 +555,7 @@ bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
         if (is_hooked(lk.target_eip)) return false;
         Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
         lk.linked = true;
+        ++ff_epoch_;
         return true;
     }
     return false;
@@ -562,6 +565,7 @@ bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
 // into this trace's host_code.  We scan all traces in the arena — this is
 // rare (only on SMC) so the O(N) scan is acceptable.
 void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
+    ++ff_epoch_;
     link_miss_clear();
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& src = arena.pool[i];
@@ -688,6 +692,7 @@ void Executor::io_write(uint16_t port, uint32_t val, unsigned size) {
 
 void Executor::deliver_interrupt(uint8_t vector, uint32_t return_eip,
                                   bool has_error, uint32_t error_code) {
+    ++ff_epoch_;
     // HLE without an IDT: CPU exceptions go to the HLE kernel's dispatcher.
     if (hle_exception && ctx.idtr_limit == 0 && vector < 32 &&
         hle_exception(*this, vector, return_eip, has_error ? error_code : 0, hle_user))
@@ -984,6 +989,86 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
     RunExit result = RunExit::halted;
     bool yield_pending = false;  // set by the HLE spin heuristics below
+
+    // Polling loops (see poll_fast_forward): the state at the last poll of
+    // a candidate loop, and what the dispatches since then were.
+    struct PollState {
+        uint32_t gp[8], eflags, epoch;
+        bool     vif;
+        uint64_t steps;
+        uint32_t ticks;
+        uint32_t spin[7];   // the spin heuristics' state
+    };
+    struct PollWatch {
+        uint32_t  eip = 0;          // the poll's IN (0: no candidate)
+        PollState at{};
+        uint64_t  seq = 0;          // hash of the dispatches since that poll
+        uint32_t  seq_n = 0;
+        bool      have_prev = false;  // the previous iteration's shape
+        uint64_t  prev_seq = 0, prev_dsteps = 0;
+        uint32_t  prev_dticks = 0;
+    } poll;
+    const bool poll_ff = xbox && poll_fast_forward && !pure_io_.empty();
+    auto poll_mix = [&](uint64_t v) { poll.seq = (poll.seq ^ v) * 0x100000001B3ull; ++poll.seq_n; };
+    // At a privileged stop that did not halt.  A loop iteration (poll to
+    // poll at the same IN) is skipped when the last one came back to the
+    // same state (registers, flags, IF, the spin heuristics' state), nothing
+    // in it could change the next one (ff_epoch_), it had the same shape
+    // (dispatches, links, steps) as the one before, so that the executor's
+    // own state (links, IBTC) is settled too, and poll_iteration_repeats()
+    // shows that it stores nothing new.  Whole iterations are then counted
+    // as run, up to the last one that ends before the next device tick and
+    // the step limit; the rest run for real.
+    auto poll_point = [&](uint32_t pe) {
+        if (last_priv_ == PrivKind::other) {
+            ++ff_epoch_;
+            poll = PollWatch{};
+            return;
+        }
+        if (last_priv_ == PrivKind::if_flag || (poll.eip && pe != poll.eip)) {
+            if (poll.eip) poll_mix(pe ^ (uint64_t(last_priv_) << 32));
+            return;
+        }
+        PollState now;
+        std::memcpy(now.gp, ctx.gp, sizeof now.gp);
+        now.eflags = ctx.eflags;
+        now.vif    = ctx.virtual_if;
+        now.epoch  = ff_epoch_;
+        now.steps  = steps;
+        now.ticks  = tick_counter;
+        const uint32_t spin_now[7] = { spin_eip, spin_count, spin_iters, stale_eip, stale_count,
+                                       cycle_prev_eip_, cycle_count_ };
+        std::memcpy(now.spin, spin_now, sizeof now.spin);
+        if (poll.eip) {
+            const PollState& at = poll.at;
+            const uint64_t dsteps = steps - at.steps;
+            const uint32_t dticks = tick_counter - at.ticks;
+            const bool same = now.epoch == at.epoch && now.eflags == at.eflags && now.vif == at.vif &&
+                              std::memcmp(now.gp, at.gp, sizeof now.gp) == 0 &&
+                              std::memcmp(now.spin, at.spin, sizeof now.spin) == 0;
+            if (same && poll.have_prev && poll.prev_seq == poll.seq && poll.prev_dsteps == dsteps &&
+                poll.prev_dticks == dticks && dticks && tick_period && tick_counter < tick_period &&
+                !(irq_check ? irq_check(irq_user) : pending_irq != 0) && poll_iteration_repeats(pe)) {
+                uint64_t n = (tick_period - 1 - tick_counter) / dticks;
+                if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / dsteps) : 0;
+                if (n) {
+                    steps        += n * dsteps;
+                    tick_counter += uint32_t(n * dticks);
+                    poll_skipped += n;
+                    now.steps = steps;
+                    now.ticks = tick_counter;
+                }
+            }
+            poll.have_prev   = tick_counter >= at.ticks;   // no tick in between
+            poll.prev_seq    = poll.seq;
+            poll.prev_dsteps = dsteps;
+            poll.prev_dticks = dticks;
+        }
+        poll.eip   = pe;
+        poll.at    = now;
+        poll.seq   = 0;
+        poll.seq_n = 0;
+    };
     while (!ctx.halted) {
         if (yield_pending) {
             result = RunExit::yielded;
@@ -994,12 +1079,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             break;
         }
         // Code pages written by other threads, or a full thunk slab.
-        if (pending_code_writes_.load(std::memory_order_acquire) && process_pending_code_writes())
+        if (pending_code_writes_.load(std::memory_order_acquire) && process_pending_code_writes()) {
             prev_trace = nullptr;
+            ++ff_epoch_;
+        }
         // Results published by device threads.
         if (device_events_pending_.load(std::memory_order_acquire)) {
             commit_device_events();
             prev_trace = nullptr;
+            ++ff_epoch_;
         }
         // A plain load first: the locked exchange only when a request is
         // pending (this check runs on every dispatch).
@@ -1038,6 +1126,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 hook_bypass_ = ~0u;  // trampoline: run the guest code this once
             } else if (on_hook) {
                 prev_trace = nullptr;
+                ++ff_epoch_;
                 on_hook(*this, eip, hook_user);
                 ++steps;
                 continue;
@@ -1178,6 +1267,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (on_translated) on_translated(*this, eip, translated_user);
             tcache.insert(t);
             fresh = true;
+            ++ff_epoch_;
             ++traces_built;
             // Track (and write-protect) its code pages for SMC detection.
             // Another thread may have written the code since it was read,
@@ -1244,6 +1334,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         write_guest_block(slot, 4, &left);
                         steps += skip;
                         countdown_skipped += skip;
+                        ++ff_epoch_;
                         if (tick_period) {
                             uint64_t tc = tick_counter + skip;
                             for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
@@ -1289,6 +1380,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         const uint32_t linked_iterations = budget - ctx.link_budget;
         steps        += linked_iterations;
         tick_counter += linked_iterations;
+        if (poll.eip) {
+            // A dispatch that ran out of link budget would go further with
+            // more: a loop iteration counts as repeated only without that.
+            const bool ran_out = budget && !ctx.link_budget;
+            poll_mix(reinterpret_cast<uintptr_t>(t) ^ (uint64_t(linked_iterations) << 40) ^
+                     (uint64_t(ran_out) << 63) ^ (uint64_t(ctx.stop_reason) << 56));
+            poll_mix(reinterpret_cast<uintptr_t>(ctx.exit_slot));
+            if (ran_out || poll.seq_n > 128) poll = PollWatch{};
+        }
 
         // Periodic EIP sample to detect stalls (debug logging only)
         if ((steps & 0xFFFFF) == 0 && xlog::enabled(xlog::Level::debug)) {  // every ~1M steps
@@ -1323,6 +1423,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 if (spin_count == SPIN_THRESHOLD - 1)
                     std::memcpy(spin_regs, ctx.gp, sizeof spin_regs);
                 if (spin_count >= SPIN_THRESHOLD) {
+                    ++ff_epoch_;
                     // Registers changed by the last iteration.  A wait loop
                     // changes nothing (polling) or only its counter (a delay
                     // loop); a loop that changes anything else is computing
@@ -1477,6 +1578,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // Fire device ticks to advance time while CPU is stuck.
                         // Use burst mode (no VBLANK) to avoid re-asserting IRQs
                         // that the guest is actively trying to clear.
+                        ++ff_epoch_;
                         if (TickFn burst = tick_fn_burst ? tick_fn_burst : tick_fn) {
                             for (int t = 0; t < 100; ++t)
                                 burst(tick_user);
@@ -1493,13 +1595,19 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (tick_period && ++tick_counter >= tick_period) {
             tick_counter = 0;
             tick_fn(tick_user);
+            ++ff_epoch_;
         }
 
         // Privileged instruction stop: decode and handle in the run loop.
         if (ctx.stop_reason == StopReason::privileged) {
             prev_trace = nullptr; // chain broken
+            const uint32_t priv_eip = ctx.eip;
             handle_privileged();
             ++steps;  // count privileged ops toward budget
+            if (poll_ff && !ctx.halted)
+                poll_point(priv_eip);
+            else
+                ++ff_epoch_;
 
             // HLT (or an HLE handler yielding): spin-tick until an external
             // interrupt arrives.  ctx.eip already points where execution

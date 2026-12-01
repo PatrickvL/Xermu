@@ -260,6 +260,7 @@ set(COMMON_SOURCES
     src/cpu/shared_stubs.cpp
     src/cpu/executor.cpp
     src/cpu/executor_memory.cpp
+    src/cpu/poll_loop.cpp
     src/cpu/executor_realmode.cpp
     src/cpu/jit_helpers.cpp
     src/cpu/privileged.cpp
@@ -884,6 +885,12 @@ target_include_directories(test_counter_loop PRIVATE src src/cpu)
 target_link_libraries(test_counter_loop PRIVATE xermu_cpu)
 xermu_warnings(test_counter_loop)
 add_test(NAME counter_loop COMMAND test_counter_loop)
+# Polling loops on a timer port skipped up to the next device tick (poll_loop.cpp).
+add_executable(test_poll_loop src/tests/test_poll_loop.cpp)
+target_include_directories(test_poll_loop PRIVATE src src/cpu)
+target_link_libraries(test_poll_loop PRIVATE xermu_cpu)
+xermu_warnings(test_poll_loop)
+add_test(NAME poll_loop COMMAND test_poll_loop)
 
 # Device models (MMIO/PIO) clock by clock.
 add_executable(test_pit8254 src/tests/test_pit8254.cpp)

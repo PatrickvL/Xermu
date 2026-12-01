@@ -1,0 +1,128 @@
+// Polling loops on a timer port (Executor::poll_fast_forward, poll_loop.cpp):
+// iterations that repeat unchanged until the next device tick are skipped
+// and counted as run.  The state after any number of steps must be exactly
+// the state without the skip: registers, flags, IF, EIP, memory, device
+// ticks.  Loop shapes: Cromwell's PM-timer wait (call / in / ret), oxkrnl's
+// KeStallExecutionProcessor (pushfd / cli / in, the last value and a wrap
+// count stored in memory, popfd), and a loop that counts its iterations in
+// memory (never the same state twice: runs as written).
+
+#include "executor.hpp"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+void check(bool ok, const char* what) {
+    std::printf("  %-64s %s\n", what, ok ? "ok" : "FAIL");
+    if (!ok) ++g_failures;
+}
+
+uint64_t g_ticks;   // the device clock
+uint32_t timer_read(uint16_t port, unsigned size, void*) {
+    const uint32_t v = uint32_t(g_ticks * 5) >> ((port & 3) * 8);
+    return size >= 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
+}
+
+struct Result {
+    uint32_t gp[8], eflags, eip;
+    bool vif;
+    uint64_t ticks, skipped;
+    std::vector<uint8_t> mem;
+};
+
+Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff) {
+    auto e = std::make_unique<Executor>();
+    e->xbox = true;
+    if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
+    g_ticks = 0;
+    e->tick_fn = [](void*) { ++g_ticks; };
+    e->tick_period = 1024;
+    e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr);
+    e->add_pure_io_read(0x8008, 4);
+    e->poll_fast_forward = ff;
+    e->ctx.gp[GP_ESP] = 0x8000;
+    e->ctx.virtual_if = true;
+    e->load_guest(0x1000, code.data(), code.size());
+    e->run(0x1000, steps);
+    Result r;
+    std::memcpy(r.gp, e->ctx.gp, sizeof r.gp);
+    r.eflags = e->ctx.eflags;
+    r.eip = e->ctx.eip;
+    r.vif = e->ctx.virtual_if;
+    r.ticks = g_ticks;
+    r.skipped = e->poll_skipped;
+    r.mem.assign(e->ram, e->ram + 0x9000);
+    e->destroy();
+    return r;
+}
+
+bool same(const Result& a, const Result& b) {
+    return std::memcmp(a.gp, b.gp, sizeof a.gp) == 0 && a.eflags == b.eflags && a.eip == b.eip &&
+           a.vif == b.vif && a.ticks == b.ticks && a.mem == b.mem;
+}
+
+} // namespace
+
+int main() {
+    struct Case { const char* what; std::vector<uint8_t> code; bool skips; };
+    const Case cases[] = {
+        // top: call rd ; mov esi, eax
+        // l:   call rd ; sub eax, esi ; cmp eax, 20000 ; jb l ; inc ebx ; jmp top
+        // rd:  mov edx, 0x8008 ; in eax, dx ; ret
+        { "call / in / ret wait (Cromwell)",
+          { 0xE8, 0x13, 0x00, 0x00, 0x00, 0x89, 0xC6, 0xE8, 0x0C, 0x00, 0x00, 0x00, 0x29, 0xF0, 0x3D, 0x20,
+            0x4E, 0x00, 0x00, 0x72, 0xF2, 0x43, 0xEB, 0xE8, 0xBA, 0x08, 0x80, 0x00, 0x00, 0xED, 0xC3 },
+          true },
+        // top: call pm ; mov ecx, eax ; add ecx, 5000 ; mov edi, edx ; adc edi, 0
+        // l:   call pm ; cmp eax, ecx ; mov ebp, edx ; sbb ebp, edi ; jb l ; inc ebx ; jmp top
+        // pm:  pushfd ; pop esi ; cli ; mov dx, 0x8008 ; in eax, dx ; cmp [0x3000], eax
+        //      mov edx, [0x3004] ; jbe n ; inc edx ; mov [0x3004], edx
+        // n:   mov [0x3000], eax ; push esi ; popfd ; ret
+        { "pushfd / cli / in / stores / popfd (KeStallExecutionProcessor)",
+          { 0xE8, 0x1D, 0x00, 0x00, 0x00, 0x89, 0xC1, 0x81, 0xC1, 0x88, 0x13, 0x00, 0x00, 0x89, 0xD7, 0x83,
+            0xD7, 0x00, 0xE8, 0x0B, 0x00, 0x00, 0x00, 0x39, 0xC8, 0x89, 0xD5, 0x19, 0xFD, 0x72, 0xF3, 0x43,
+            0xEB, 0xDE, 0x9C, 0x5E, 0xFA, 0x66, 0xBA, 0x08, 0x80, 0xED, 0x39, 0x05, 0x00, 0x30, 0x00, 0x00,
+            0x8B, 0x15, 0x04, 0x30, 0x00, 0x00, 0x76, 0x07, 0x42, 0x89, 0x15, 0x04, 0x30, 0x00, 0x00, 0xA3,
+            0x00, 0x30, 0x00, 0x00, 0x56, 0x9D, 0xC3 },
+          true },
+        // top: mov edx, 0x8008 ; in eax, dx ; mov esi, eax
+        // l:   inc dword [0x3008] ; in eax, dx ; sub eax, esi ; cmp eax, 3000 ; jb l ; inc ebx ; jmp top
+        { "a loop that counts in memory: runs as written",
+          { 0xBA, 0x08, 0x80, 0x00, 0x00, 0xED, 0x89, 0xC6, 0xFF, 0x05, 0x08, 0x30, 0x00, 0x00, 0xED, 0x29,
+            0xF0, 0x3D, 0xB8, 0x0B, 0x00, 0x00, 0x72, 0xF0, 0x43, 0xEB, 0xE5 },
+          false },
+    };
+    const uint64_t budgets[] = { 5'000, 77'777, 1'000'003, 4'000'000 };
+    for (const Case& c : cases) {
+        std::printf("%s\n", c.what);
+        bool all_same = true;
+        uint64_t skipped = 0;
+        for (uint64_t steps : budgets) {
+            const Result off = run(c.code, steps, false);
+            const Result on = run(c.code, steps, true);
+            if (off.skipped) all_same = false;
+            if (!same(on, off)) {
+                all_same = false;
+                std::printf("    after %llu steps: eip %08X/%08X ebx %u/%u ticks %llu/%llu eflags %08X/%08X\n",
+                            (unsigned long long)steps, on.eip, off.eip, on.gp[GP_EBX], off.gp[GP_EBX],
+                            (unsigned long long)on.ticks, (unsigned long long)off.ticks, on.eflags, off.eflags);
+            }
+            skipped = on.skipped;
+        }
+        check(all_same, "  same state after every step count as without the skip");
+        if (c.skips) {
+            check(skipped > 0, "  iterations skipped");
+            std::printf("    (%llu iterations skipped in the longest run)\n", (unsigned long long)skipped);
+        } else {
+            check(skipped == 0, "  nothing skipped");
+        }
+    }
+    std::printf("%s\n", g_failures ? "FAIL" : "PASS");
+    return g_failures ? 1 : 0;
+}

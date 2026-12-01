@@ -99,6 +99,7 @@ uint64_t Executor::read_tsc() {
 }
 
 void Executor::handle_privileged() {
+    last_priv_ = PrivKind::other;
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
 
     // Fetch instruction bytes (from RAM or via MMIO for flash ROM).
@@ -171,11 +172,13 @@ void Executor::handle_privileged() {
         return;
 
     case ZYDIS_MNEMONIC_CLI:
+        last_priv_ = PrivKind::if_flag;
         ctx.virtual_if = false;
         ctx.eip += insn.length;
         return;
 
     case ZYDIS_MNEMONIC_STI:
+        last_priv_ = PrivKind::if_flag;
         ctx.virtual_if = true;
         ctx.eip += insn.length;
         return;
@@ -779,6 +782,7 @@ void Executor::handle_privileged() {
 
         unsigned size = ops[0].size / 8;
         uint32_t value = io_read(port, size);
+        if (io_read_is_pure(port)) last_priv_ = PrivKind::pure_in;
 
         if (size == 1)
             ctx.gp[GP_EAX] = (ctx.gp[GP_EAX] & ~0xFFu) | (value & 0xFF);

@@ -261,6 +261,26 @@ struct Executor {
     uint64_t countdown_skipped = 0;  // delay-loop iterations skipped (counted as run)
     uint64_t counter_loop_skipped = 0;  // counting-loop iterations fast-forwarded (counter_loop.hpp)
 
+    // Polling loops on a timer port (Xbox mode): an iteration that reads a
+    // pure port (add_pure_io_read: no side effects, a value that changes only
+    // with the device clock) and comes back to the same state is repeated,
+    // unchanged, until the next device tick; the run loop skips such
+    // iterations and counts their steps (poll_loop.cpp proves the repeat).
+    bool     poll_fast_forward = true;
+    uint64_t poll_skipped = 0;   // polling-loop iterations skipped (counted as run)
+    void add_pure_io_read(uint16_t first, uint16_t count);
+    bool io_read_is_pure(uint16_t port) const;
+    bool poll_iteration_repeats(uint32_t poll_eip);
+    struct PureIoRange { uint16_t first, count; };
+    std::vector<PureIoRange> pure_io_;
+    // Bumped by whatever can make the next loop iteration differ from the
+    // last one (interrupts, device ticks, new traces or links, the spin
+    // heuristics acting); a polling loop is skipped only across none.
+    uint32_t ff_epoch_ = 0;
+    // What the last handle_privileged() ran (for the polling-loop skip).
+    enum class PrivKind : uint8_t { other, if_flag, pure_in };
+    PrivKind last_priv_ = PrivKind::other;
+
     // An MMIO access by an instruction the fault handler does not emulate:
     // it runs once against ctx.bounce with TF set; the trap that follows
     // writes the buffer back (fault_handler.cpp).

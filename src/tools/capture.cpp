@@ -653,10 +653,11 @@ int capture_main(int argc, char** argv) {
     auto* c = renderer.ctl();
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
-           "clears=%u batches=%u errors=%u ram=%s\n",
+           "clears=%u batches=%u errors=%u ram=%s polls=%llu\n",
            end, step, images, sys.exec->ctx.eip, secs, double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND,
            c->stat_methods, c->stat_draws, c->stat_clears,
-           c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored");
+           c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored",
+           (unsigned long long)sys.exec->poll_skipped);
     fflush(stdout);
 
     vkDeviceWaitIdle(vk.device);

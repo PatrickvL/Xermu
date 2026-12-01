@@ -25,6 +25,7 @@
 #include "cpu/executor.hpp"
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 
 namespace xbox {
 
@@ -637,6 +638,10 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->acpi.clock = &hw->device_time;
     exec.register_io_range(0x8000, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
     exec.register_io_range(0x8008, 4, acpi_pmtmr_read, nullptr, &hw->acpi);
+    // The PM timer only follows the device clock: polling loops on it may
+    // be skipped up to the next device tick (Executor::poll_fast_forward).
+    exec.add_pure_io_read(0x8008, 4);
+    if (const char* ff = std::getenv("XERMU_POLL_FF")) exec.poll_fast_forward = std::atoi(ff) != 0;
     exec.register_io_range(0x8020, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
     exec.register_io_range(0x80C0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi);
 

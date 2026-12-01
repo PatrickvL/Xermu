@@ -84,10 +84,10 @@ static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::tim
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const double guest = double(device_time) / xbox::DEVICE_TICKS_PER_SECOND;
     printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), %d scheduler steps, "
-           "traces built %llu, phys write faults %llu, counting-loop iterations fast-forwarded %llu\n", ms, guest,
+           "traces built %llu, phys write faults %llu, counting-loop iterations fast-forwarded %llu, polling-loop iterations skipped %llu\n", ms, guest,
            ms > 0 ? guest * 1000.0 / ms : 0.0, steps,
            (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load(),
-           (unsigned long long)exec.counter_loop_skipped);
+           (unsigned long long)exec.counter_loop_skipped, (unsigned long long)exec.poll_skipped);
 }
 
 // --state-hash N: every N scheduler steps, the device time, the CPU's
@@ -172,7 +172,7 @@ int main(int argc, char** argv) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
             argi += 2;
         } else if (strcmp(argv[argi], "--state-hash") == 0 && argi + 1 < argc) {
-            state_hash_every = atoi(argv[argi + 1]);  // XBE mode: print a state hash every N steps
+            state_hash_every = atoi(argv[argi + 1]);  // print a state hash every N steps (slices in --bios/--kernel)
             argi += 2;
         } else if (strcmp(argv[argi], "--guest-seconds") == 0 && argi + 1 < argc) {
             guest_seconds = strtod(argv[argi + 1], nullptr);  // XBE mode: device-time budget
@@ -265,12 +265,26 @@ int main(int argc, char** argv) {
                     sys.exec->ctx.gdtr_base, sys.exec->ctx.gdtr_limit,
                     sys.exec->ctx.idtr_base, sys.exec->ctx.idtr_limit);
 
-            sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
+            if (state_hash_every > 0) {
+                // In 1M-step slices with a state hash after each (and an
+                // optional --guest-seconds budget): reproducibility checks.
+                uint32_t eip = sys.entry_eip;
+                for (int slice = 1; slice <= 2000 && !guest_time_up(sys); ++slice) {
+                    sys.exec->run(eip, 1'000'000);
+                    eip = sys.exec->ctx.eip;
+                    print_state_hash(sys, slice);
+                    if (sys.exec->ctx.halted) break;
+                }
+            } else {
+                sys.exec->run(sys.entry_eip, 2'000'000'000ULL);
+            }
 
             uint32_t sr = static_cast<uint32_t>(sys.exec->ctx.stop_reason);
             uint32_t eip = sys.exec->ctx.eip;
             fprintf(stderr, "[bios] Final: EIP=0x%08X stop=%u halted=%d EAX=0x%08X\n",
                     eip, sr, sys.exec->ctx.halted, sys.exec->ctx.gp[GP_EAX]);
+            fprintf(stderr, "[bios] polling-loop iterations skipped %llu\n",
+                    (unsigned long long)sys.exec->poll_skipped);
             fprintf(stderr, "[bios] CR0=0x%08X CR3=0x%08X ESP=0x%08X\n",
                     sys.exec->ctx.cr0, sys.exec->ctx.cr3, sys.exec->ctx.gp[GP_ESP]);
             fprintf(stderr, "[bios] GDT: base=0x%08X limit=0x%04X  IDT: base=0x%08X limit=0x%04X\n",
@@ -391,10 +405,14 @@ int main(int argc, char** argv) {
         for (int slice = 0; slice < 500; ++slice) {
             sys.exec->ctx.halted = false;
             RunExit why = sys.exec->run(sys.exec->ctx.eip, 2'000'000);
+            print_state_hash(sys, slice + 1);
             if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
+            if (guest_time_up(sys)) break;
         }
         const bool stopped = sys.exec->ctx.halted && !sys.exec->ctx.virtual_if;
         printf("\n[test_runner] kernel %s at EIP=0x%08X\n", stopped ? "stopped" : "still running", sys.exec->ctx.eip);
+        printf("[test_runner] guest %.3f s, polling-loop iterations skipped %llu\n",
+               double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, (unsigned long long)sys.exec->poll_skipped);
         return stopped ? 0 : 1;
     }
 
