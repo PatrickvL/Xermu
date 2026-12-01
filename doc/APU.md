@@ -130,6 +130,9 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   and three lost frames use up the margin.  In Ultra Bust-A-Move (DirectMusic), which
   traps the front end constantly, seams remain under both kernels: under
   HLE 5-7 % of the frames were lost in two runs, under oxkrnl about 1 %.
+  Those HLE runs were mostly loading: measured later in windows of 15000
+  frames (10 s) while its music played, 17-25 % were lost, about the same
+  before and after the HLE scheduler started to follow thread priorities.
   Gauntlet Dark Legacy, captured under oxkrnl with scripted input: 20 jumps
   above 0.25 from 7.3 s of a 12 s WAV, seams at the block phases (7/8,
   30/31), and the GP's output per frame (XERMU_APU_GP_DUMP) about 8
