@@ -805,7 +805,9 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             }
             if (ca != cb) return finish((uint32_t)(ca - cb), 3);
         }
-        return finish((uint32_t)((int32_t)la - (int32_t)lb), 3);
+        // Equal up to the shorter: the difference of the lengths in bytes
+        // (Unicode too, as the Xbox kernel test suite's console results show).
+        return finish((uint32_t)((int32_t)a.len - (int32_t)b.len), 3);
     }
     case 280: { // BOOLEAN RtlEqualUnicodeString(PCUNICODE_STRING, PCUNICODE_STRING, BOOLEAN CaseInsensitive)
         const bool ci = arg(2) & 0xFF;

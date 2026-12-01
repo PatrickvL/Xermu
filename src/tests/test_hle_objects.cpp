@@ -469,6 +469,42 @@ static void test_suspend_count_limit(Kernel& k) {
     k.heap.thread_suspend.erase(H);
 }
 
+// Xbox critical sections: {KEVENT, LockCount, RecursionCount, OwningThread};
+// a thread that finds one owned waits until the owner's last leave.
+static void test_critical_sections(Kernel& k) {
+    printf("=== critical sections: the Xbox layout, a contended enter waits ===\n");
+    constexpr uint32_t A = 0x0007A000u, B = 0x0007C000u, CS = SCRATCH + 0x100;
+    for (uint32_t t : {A, B}) k.wr32(t + xboxkrnl::kpcr::CURRENT_THREAD, t + 0x800);
+    auto call_as = [&](uint32_t fs, uint32_t ord) {
+        k.exec.ctx.fs_base = fs;
+        k.exec.ctx.eip = 0x80011100u;
+        k.call(ord, {CS});
+        k.exec.ctx.fs_base = FS_BASE;
+        return k.exec.ctx.eip != 0x80011100u - 7;          // completed (else retried)
+    };
+    k.call(ORD_RtlInitializeCriticalSection, {CS});
+    CHECK(k.rd32(CS) == 0x00040001u && (int32_t)k.rd32(CS + 0x10) == -1 && k.rd32(CS + 0x14) == 0 && k.rd32(CS + 0x18) == 0);
+    CHECK(call_as(A, ORD_RtlEnterCriticalSection) && call_as(A, ORD_RtlEnterCriticalSection));
+    CHECK(k.rd32(CS + 0x10) == 1 && k.rd32(CS + 0x14) == 2 && k.rd32(CS + 0x18) == A + 0x800);
+    CHECK(!call_as(B, ORD_RtlEnterCriticalSection) && k.rd32(CS + 0x10) == 2);
+    CHECK(!call_as(B, ORD_RtlEnterCriticalSection) && k.rd32(CS + 0x10) == 2);   // a retry does not count again
+    CHECK(call_as(A, ORD_RtlLeaveCriticalSection) && k.rd32(CS + 0x18) == A + 0x800);
+    CHECK(call_as(A, ORD_RtlLeaveCriticalSection) && k.rd32(CS + 0x18) == 0 && k.heap.pulsed.count(B));
+    CHECK(call_as(B, ORD_RtlEnterCriticalSection));
+    CHECK(k.rd32(CS + 0x10) == 0 && k.rd32(CS + 0x14) == 1 && k.rd32(CS + 0x18) == B + 0x800 && k.rd32(CS + 4) == 0);
+    k.exec.ctx.fs_base = A;
+    CHECK(k.call(ORD_RtlTryEnterCriticalSection, {CS}) == 0);
+    k.exec.ctx.fs_base = FS_BASE;
+    CHECK(call_as(B, ORD_RtlLeaveCriticalSection) && (int32_t)k.rd32(CS + 0x10) == -1);
+    // Critical regions: KTHREAD.KernelApcDisable.
+    k.exec.ctx.fs_base = A;
+    k.call(ORD_KeEnterCriticalRegion, {});
+    CHECK(k.rd32(A + 0x800 + 0x68) == 0xFFFFFFFFu);
+    k.call(ORD_KeLeaveCriticalRegion, {});
+    CHECK(k.rd32(A + 0x800 + 0x68) == 0);
+    k.exec.ctx.fs_base = FS_BASE;
+}
+
 static void test_named_objects(Kernel& k) {
     printf("=== named objects: create, open, ObOpenObjectByName ===\n");
     constexpr uint32_t NAME_EXISTS = 0x40000000u, NAME_COLLISION = 0xC0000035u, TYPE_MISMATCH = 0xC0000024u,
@@ -793,6 +829,7 @@ int main() {
         test_signal_satisfies_waiters(k);
         test_very_long_timeout(k);
         test_suspend_count_limit(k);
+        test_critical_sections(k);
         test_named_objects(k);
         test_reference_counts(k);
         test_kernel_image_types(k);

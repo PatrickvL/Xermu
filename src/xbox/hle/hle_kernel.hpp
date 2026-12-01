@@ -869,6 +869,9 @@ struct XbeHeap {
     // carries them, boot_hle puts them back at the same addresses).
     std::set<uint32_t> persisted_pages;
     uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
+    // Threads (FS base) waiting to enter a critical section (its address):
+    // their RtlEnterCriticalSection retries the wait on its event only.
+    std::unordered_map<uint32_t, uint32_t> cs_waiting;
     uint32_t fsc_cache_pages = 16;   // FscSetCacheSize / FscGetCacheSize (64 KB by default)
     uint32_t smc_scratch = 0;        // HalWriteSMCScratchRegister
     uint32_t process_priority = 8;   // KeSetPriorityProcess
@@ -1151,6 +1154,7 @@ struct XbeHeap {
         pulsed.clear();
         wait_order.clear();
         wait_seq = 0;
+        cs_waiting.clear();
         waiting_all.clear();
         wait_objects.clear();
         refs.clear();
@@ -2050,6 +2054,79 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(0, 2);
     }
 
+    // ---- critical sections and regions ----
+    // RTL_CRITICAL_SECTION on the Xbox: a synchronization KEVENT (0x00),
+    // LockCount (0x10, -1 when free), RecursionCount (0x14), OwningThread
+    // (0x18, the owner's KTHREAD).  A thread that finds it owned by another
+    // waits on the event, which the owner's last leave sets (the threads
+    // switch in kernel calls only, but one that waits while it holds a
+    // critical section lets the others run).  The critical region count is
+    // the KTHREAD's KernelApcDisable (0x68).  Xbox kernel test suite.
+    case ORD_RtlInitializeCriticalSection: {
+        const uint32_t cs = arg(0);
+        init_header(cs, EVENT_SYNCHRONIZATION, 4, 0);
+        mem.wr32(cs + 0x10, 0xFFFFFFFFu);
+        mem.wr32(cs + 0x14, 0);
+        mem.wr32(cs + 0x18, 0);
+        return finish(0, 1);
+    }
+    case ORD_RtlEnterCriticalSection:
+    case ORD_RtlEnterCriticalSectionAndRegion: {
+        const uint32_t cs = arg(0), fs = exec.ctx.fs_base, me = current_kthread();
+        const uint32_t retry_eip = exec.ctx.eip - 7;
+        auto own = [&] { mem.wr32(cs + 0x18, me); mem.wr32(cs + 0x14, 1); };
+        if (auto w = heap->cs_waiting.find(fs); w != heap->cs_waiting.end() && w->second == cs) {
+            wait({cs}, false, 0, 1);                       // still waiting for the owner to leave
+            if (exec.ctx.eip != retry_eip) { heap->cs_waiting.erase(fs); own(); }
+            return true;
+        }
+        if (ordinal == ORD_RtlEnterCriticalSectionAndRegion && me) mem.wr32(me + 0x68, mem.rd32(me + 0x68) - 1);
+        const int32_t lock = (int32_t)mem.rd32(cs + 0x10) + 1;
+        mem.wr32(cs + 0x10, (uint32_t)lock);
+        if (lock == 0) { own(); return finish(0, 1); }
+        if (mem.rd32(cs + 0x18) == me) { mem.wr32(cs + 0x14, mem.rd32(cs + 0x14) + 1); return finish(0, 1); }
+        heap->cs_waiting[fs] = cs;
+        wait({cs}, false, 0, 1);
+        if (exec.ctx.eip != retry_eip) { heap->cs_waiting.erase(fs); own(); }
+        return true;
+    }
+    case ORD_RtlTryEnterCriticalSection: {
+        const uint32_t cs = arg(0), me = current_kthread();
+        if ((int32_t)mem.rd32(cs + 0x10) == -1) {
+            mem.wr32(cs + 0x10, 0); mem.wr32(cs + 0x18, me); mem.wr32(cs + 0x14, 1);
+            return finish(1, 1);
+        }
+        if (mem.rd32(cs + 0x18) == me) {
+            mem.wr32(cs + 0x10, mem.rd32(cs + 0x10) + 1); mem.wr32(cs + 0x14, mem.rd32(cs + 0x14) + 1);
+            return finish(1, 1);
+        }
+        return finish(0, 1);
+    }
+    case ORD_RtlLeaveCriticalSection:
+    case ORD_RtlLeaveCriticalSectionAndRegion: {
+        const uint32_t cs = arg(0);
+        const int32_t rec = (int32_t)mem.rd32(cs + 0x14) - 1;
+        mem.wr32(cs + 0x14, (uint32_t)rec);
+        const int32_t lock = (int32_t)mem.rd32(cs + 0x10) - 1;
+        mem.wr32(cs + 0x10, (uint32_t)lock);
+        if (rec == 0) {
+            mem.wr32(cs + 0x18, 0);
+            if (lock >= 0) {                                 // a thread waits to enter
+                set_sig(cs, 1);
+                heap->sync_progress = true;
+                wake(cs);
+            }
+        }
+        if (ordinal == ORD_RtlLeaveCriticalSectionAndRegion && rec == 0)   // the region ends with the last leave
+            if (const uint32_t me = current_kthread()) mem.wr32(me + 0x68, mem.rd32(me + 0x68) + 1);
+        return finish(0, 1);
+    }
+    case ORD_KeEnterCriticalRegion:
+    case ORD_KeLeaveCriticalRegion:
+        if (const uint32_t me = current_kthread())
+            mem.wr32(me + 0x68, mem.rd32(me + 0x68) + (ordinal == ORD_KeEnterCriticalRegion ? 0xFFFFFFFFu : 1u));
+        return true;
+
     // ---- Ke* signalling ----
     case ORD_KeSetEvent: {          // LONG (PRKEVENT, KPRIORITY, BOOLEAN Wait)
         int32_t prev = signal(arg(0));
@@ -2933,6 +3010,14 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             xlog::print(xlog::Level::info, "[hle]   -> 0x%08X\n", exec.ctx.gp[GP_EAX]);
         return true;
     }
+    // Critical section calls in a row (see the spin-wait heuristic below).
+    if (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection) {
+        if (++heap->cs_spin_count > 200) {
+            heap->cs_spin_count = 0;
+            exec.ctx.halted = true;  // yield — run_step will fire DPCs
+            heap->yield_step = true;
+        }
+    }
     if (hle_sync_ordinal(exec, heap, ordinal)) return true;
     // A crypto function the title replaced (XcUpdateCrypto): its own code
     // runs, with the caller's arguments and return address as they are.
@@ -2946,17 +3031,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     // After enough spins, yield to let DPCs/timers fire.
     // (The count is the machine's: a process-wide one carried the last
     // title's count into the next.)
-    uint32_t& spin_count = heap->cs_spin_count;  // counts rapid Enter/Leave CS pairs
-    if (ordinal == ORD_RtlEnterCriticalSection || ordinal == ORD_RtlLeaveCriticalSection) {
-        spin_count++;
-        if (spin_count > 200) {
-            spin_count = 0;
-            exec.ctx.halted = true;  // yield — run_step will fire DPCs
-            heap->yield_step = true;
-        }
-    } else {
-        spin_count = 0;
-    }
+    // (Counted before hle_sync_ordinal, which handles them.)
+    heap->cs_spin_count = 0;
 
     switch (ordinal) {
     case ORD_AvGetSavedDataAddress:
@@ -3564,50 +3640,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0;
         return true;
 
-    case ORD_RtlEnterCriticalSection: {
-        // void RtlEnterCriticalSection(PRTL_CRITICAL_SECTION)
-        // Single-threaded stub: always succeeds immediately.
-        // RTL_CRITICAL_SECTION: {DebugInfo(0), LockCount(4), RecursionCount(8),
-        //                        OwningThread(0xC), LockSemaphore(0x10), SpinCount(0x14)}
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            int32_t lock = 0; // locked
-            memcpy(gptr(exec, cs) + 0x04, &lock, 4);
-            int32_t rec = 1;
-            memcpy(gptr(exec, cs) + 0x08, &rec, 4);
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
-    case ORD_RtlLeaveCriticalSection: {
-        // void RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION)
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            int32_t lock = -1; // unlocked
-            memcpy(gptr(exec, cs) + 0x04, &lock, 4);
-            int32_t rec = 0;
-            memcpy(gptr(exec, cs) + 0x08, &rec, 4);
-            uint32_t zero = 0;
-            memcpy(gptr(exec, cs) + 0x0C, &zero, 4); // OwningThread = 0
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
-    case ORD_RtlInitializeCriticalSection: {
-        // void RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION)
-        // Initialize all fields: DebugInfo=0, LockCount=-1, RecursionCount=0,
-        // OwningThread=0, LockSemaphore=0, SpinCount=0
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            memset(gptr(exec, cs), 0, 0x18);
-            int32_t neg1 = -1;
-            memcpy(gptr(exec, cs) + 0x04, &neg1, 4); // LockCount = -1 (unlocked)
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
     case ORD_RtlInitAnsiString: {
         // void RtlInitAnsiString(PANSI_STRING Dest, PCSTR Src)
@@ -3619,7 +3653,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             while (src + len < exec.ram_size && (*gptr(exec, src + len))) ++len;
         }
         if (dest + 8 <= exec.ram_size) {
-            uint16_t max_len = len + 1;
+            uint16_t max_len = src ? len + 1 : 0;                  // NULL: an empty string
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
             memcpy(gptr(exec, dest) + 4, &src, 4);
@@ -3826,7 +3860,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             }
         }
         if (dest + 8 <= exec.ram_size) {
-            uint16_t max_len = len + 2;
+            uint16_t max_len = src ? len + 2 : 0;                  // NULL: an empty string
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
             memcpy(gptr(exec, dest) + 4, &src, 4);
@@ -3930,9 +3964,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0; // PASSIVE_LEVEL
         return true; // no args to clean
 
-    case ORD_KeEnterCriticalRegion:
-        // void KeEnterCriticalRegion(void) â€” no args
-        return true;
 
     case ORD_HalGetInterruptVector: {
         // ULONG HalGetInterruptVector(ULONG BusInterruptLevel, OUT PKIRQL Irql)
@@ -4216,6 +4247,15 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t status = 0;
         uint32_t out_buf = 0;
         uint16_t out_max = 0;
+        // With the terminator, as the console counts (Xbox kernel test
+        // suite): over 0xFFFF bytes is STATUS_INVALID_PARAMETER_2; a
+        // destination too small fails for the Unicode result, while the ANSI
+        // result gets what fits, with STATUS_BUFFER_OVERFLOW.
+        if (out_len + out_unit > 0xFFFF) {
+            exec.ctx.gp[GP_EAX] = 0xC00000F0u;
+            stdcall_cleanup(exec, 3);
+            return true;
+        }
         if (allocate) {
             out_max = (uint16_t)(out_len + out_unit);
             out_buf = heap->alloc(out_max, 16);
@@ -4223,9 +4263,17 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         } else if (dest + 8 <= exec.ram_size) {
             memcpy(&out_max, gptr(exec, dest) + 2, 2);
             memcpy(&out_buf, gptr(exec, dest) + 4, 4);
-            if (out_len > out_max) status = 0x80000005u;   // STATUS_BUFFER_OVERFLOW
+            if (out_len + out_unit > out_max) {
+                if (to_unicode || !out_max) {
+                    exec.ctx.gp[GP_EAX] = 0x80000005u;     // STATUS_BUFFER_OVERFLOW
+                    stdcall_cleanup(exec, 3);
+                    return true;
+                }
+                status = 0x80000005u;
+                chars = out_len = out_max - 1u;
+            }
         }
-        if (status == 0 && out_buf && src_buf + src_len <= exec.ram_size &&
+        if ((status == 0 || status == 0x80000005u) && out_buf && src_buf + src_len <= exec.ram_size &&
             out_buf + std::min<uint32_t>(out_max, out_len + out_unit) <= exec.ram_size) {
             for (uint32_t i = 0; i < chars; i++) {
                 if (to_unicode) {
@@ -4265,23 +4313,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_RtlTryEnterCriticalSection: {
-        // BOOLEAN RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION)
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            int32_t lock = 0;
-            memcpy(gptr(exec, cs) + 0x04, &lock, 4);
-            int32_t rec = 1;
-            memcpy(gptr(exec, cs) + 0x08, &rec, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 1;
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
-    case ORD_KeLeaveCriticalRegion:
-        // void KeLeaveCriticalRegion(void)
-        return true;
 
 
 
@@ -4300,35 +4332,17 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 4);
         return true;
 
-    case ORD_RtlEnterCriticalSectionAndRegion: {
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            int32_t lock = 0;
-            memcpy(gptr(exec, cs) + 0x04, &lock, 4);
-            int32_t rec = 1;
-            memcpy(gptr(exec, cs) + 0x08, &rec, 4);
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
-    case ORD_RtlLeaveCriticalSectionAndRegion: {
-        uint32_t cs = stack_arg(exec, 0);
-        if (cs + 0x18 <= exec.ram_size) {
-            int32_t lock = -1;
-            memcpy(gptr(exec, cs) + 0x04, &lock, 4);
-            int32_t rec = 0;
-            memcpy(gptr(exec, cs) + 0x08, &rec, 4);
-        }
-        stdcall_cleanup(exec, 1);
-        return true;
-    }
 
     case ORD_RtlCopyUnicodeString: {
         // void RtlCopyUnicodeString(PUNICODE_STRING Dest, PCUNICODE_STRING Src)
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
-        if (src + 8 <= exec.ram_size && dest + 8 <= exec.ram_size) {
+        if (!src && dest + 8 <= exec.ram_size) {                   // no source: Dest becomes empty
+            const uint16_t zero = 0;
+            memcpy(gptr(exec, dest), &zero, 2);
+        }
+        if (src && src + 8 <= exec.ram_size && dest + 8 <= exec.ram_size) {
             uint16_t src_len = 0, dest_max = 0;
             uint32_t src_buf = 0, dest_buf = 0;
             memcpy(&src_len,  gptr(exec, src) + 0, 2);
@@ -4336,8 +4350,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(&dest_max, gptr(exec, dest) + 2, 2);
             memcpy(&dest_buf, gptr(exec, dest) + 4, 4);
             uint16_t copy_len = (src_len < dest_max) ? src_len : dest_max;
-            if (src_buf + copy_len <= exec.ram_size && dest_buf + copy_len <= exec.ram_size)
-                memcpy(gptr(exec, dest_buf), gptr(exec, src_buf), copy_len);
+            if (src_buf + copy_len <= exec.ram_size && dest_buf + copy_len + 2 <= exec.ram_size) {
+                memmove(gptr(exec, dest_buf), gptr(exec, src_buf), copy_len);
+                if (copy_len + 2u <= dest_max) memset(gptr(exec, dest_buf) + copy_len, 0, 2);   // terminated if room
+            }
             memcpy(gptr(exec, dest) + 0, &copy_len, 2);
         }
         stdcall_cleanup(exec, 2);
