@@ -570,6 +570,8 @@ struct Executor {
 
     // Raise a pending hardware IRQ line (checked at trace boundaries).
     void raise_irq(unsigned irq_line) { pending_irq |= (1u << irq_line); }
+    // A maskable IRQ waits for delivery (what the run loop checks).
+    bool irq_waiting() { return irq_check ? irq_check(irq_user) : pending_irq != 0; }
 
     // Translate guest VA → PA via page-table walk (when CR0.PG=1).
     // Returns PA on success, or ~0u on fault (sets CR2 and optionally

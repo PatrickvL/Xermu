@@ -153,6 +153,10 @@ template <class Sink> void mov_imm32(Sink& s, const Mem& dst, uint32_t imm) {  /
     detail::op_mem(s, false, 0xC7, 0, dst);
     s.emit32(imm);
 }
+template <class Sink> void mov_imm8(Sink& s, const Mem& dst, uint8_t imm) {    // C6 /0 ib (byte)
+    detail::op_mem(s, false, 0xC6, 0, dst);
+    s.emit8(imm);
+}
 template <class Sink> void lea(Sink& s, Gpr dst, const Mem& src) {  // 8D /r
     detail::op_mem(s, dst.wide, 0x8D, dst.code(), src);
 }

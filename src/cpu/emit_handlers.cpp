@@ -775,7 +775,11 @@ bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // we still wrap to protect the call sequence, but the final POPFQ sets the
 // new flag state.
 // ---------------------------------------------------------------------------
-bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+//
+// IF set (0 -> 1) with an IRQ waiting (popfd_helper sets ctx->irq_window):
+// the trace ends after the POPFD, at the next instruction, and the run loop
+// delivers the interrupt there.  Otherwise one compare and a taken branch.
+bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                         GuestContext* /*ctx*/, bool /*save_flags*/) {
     emit_save_all_gp(e);
@@ -784,6 +788,18 @@ bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     x64::mov(e, x64::R14d, x64::EAX);  // the popped EFLAGS
     emit_load_all_gp(e);               // MOVs don't touch flags
     emit_helper_fault_check(e);
+    // The host flags are scratch until the POPFQ below.
+    const int32_t window = (int32_t)offsetof(GuestContext, irq_window);
+    x64::cmp_byte(e, x64::mem(x64::R13, window), 0);
+    x64::jcc8(e, x64::Cond::e);
+    uint8_t* stay = e.cur() - 1;
+    x64::mov_imm8(e, x64::mem(x64::R13, window), 0);
+    x64::push(e, x64::R14);
+    x64::popfq(e);                      // the guest's new flags
+    emit_save_all_gp(e);                // the trace epilog (flag-neutral MOVs)
+    emit_write_next_eip_imm(e, e.fault_eip + insn.length);
+    x64::ret(e);
+    *stay = uint8_t(e.cur() - stay - 1);
     x64::push(e, x64::R14);
     x64::popfq(e);                      // sets host EFLAGS
     return true;

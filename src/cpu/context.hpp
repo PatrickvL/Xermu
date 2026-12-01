@@ -98,7 +98,9 @@ struct alignas(16) GuestContext {
     uint32_t  idtr_base; uint16_t idtr_limit; uint16_t _p2;
     bool      virtual_if;
     bool      halted;
-    uint8_t   _pad_vif[2];   // alignment padding
+    uint8_t   irq_window;    // POPFD set IF with an IRQ pending: the trace
+                             // ends after it so the run loop delivers it
+    uint8_t   _pad_vif[1];   // alignment padding
 
     // Segment base addresses (only FS/GS are typically non-zero in protected mode)
     uint32_t  fs_base;        // FS segment base (kernel KPCR)
@@ -220,6 +222,7 @@ static_assert(offsetof(GuestContext, next_eip)     == 40);
 static_assert(offsetof(GuestContext, fastmem_base) == 48);
 static_assert(offsetof(GuestContext, mmio)         == 56);
 static_assert(offsetof(GuestContext, guest_fpu)    == 112);
+static_assert(offsetof(GuestContext, irq_window) == offsetof(GuestContext, halted) + 1);
 static_assert(offsetof(GuestContext, host_fpu)     == 624);
 
 // Access descriptor passed to mem_resolve() (MemoryMode::handlers).
