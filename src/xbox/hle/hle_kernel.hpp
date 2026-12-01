@@ -4248,13 +4248,20 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
 
 
     case ORD_HalGetInterruptVector: {
-        // ULONG HalGetInterruptVector(ULONG BusInterruptLevel, OUT PKIRQL Irql)
-        uint32_t irql_ptr = stack_arg(exec, 1);
-        if (irql_ptr + 4 <= exec.ram_size) {
-            uint32_t irql = 0; // PASSIVE_LEVEL
-            memcpy(gptr(exec, irql_ptr), &irql, 4);
+        // ULONG HalGetInterruptVector(ULONG BusInterruptLevel, OUT PKIRQL Irql):
+        // vector 0x30 + level and IRQL 26 - level, as nboxkrnl and
+        // Cxbx-Reloaded map them (the console's exact numbers are not
+        // measured); 0 for a level past 26.  KIRQL is one byte: writing four
+        // clobbered the three bytes after the caller's variable (pbkit's
+        // stack local in a clang 14 build of nxdk_pgraph_tests: dlmalloc
+        // then found its heap corrupt, or the title hung, after 3 pages).
+        const uint32_t level = stack_arg(exec, 0), irql_ptr = stack_arg(exec, 1);
+        exec.ctx.gp[GP_EAX] = 0;
+        if (level <= 26) {
+            const uint32_t pa = hle_ram_pa(exec.ctx, irql_ptr);
+            if (irql_ptr && pa < exec.ram_size) exec.phys[pa] = (uint8_t)(26 - level);
+            exec.ctx.gp[GP_EAX] = level + 0x30;
         }
-        exec.ctx.gp[GP_EAX] = stack_arg(exec, 0) + 0x30; // fake vector
         stdcall_cleanup(exec, 2);
         return true;
     }

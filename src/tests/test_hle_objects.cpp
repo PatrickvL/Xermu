@@ -861,6 +861,17 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 0);
 }
 
+static void test_interrupt_vector(Kernel& k) {
+    printf("=== HalGetInterruptVector ===\n");
+    // Vector 0x30 + level, IRQL 26 - level; the IRQL is one byte (KIRQL):
+    // the bytes after it are left alone.
+    const uint32_t irql_out = SCRATCH + 0x780;
+    k.wr32(irql_out, 0xAAAAAAAAu);
+    CHECK(k.call(ORD_HalGetInterruptVector, {14, irql_out}) == 0x3E && k.pops == 2 && k.rd32(irql_out) == 0xAAAAAA0Cu);
+    CHECK(k.call(ORD_HalGetInterruptVector, {3, irql_out}) == 0x33 && k.rd32(irql_out) == 0xAAAAAA17u);
+    CHECK(k.call(ORD_HalGetInterruptVector, {27, irql_out}) == 0 && k.pops == 2 && k.rd32(irql_out) == 0xAAAAAA17u);
+}
+
 static void test_thread_priorities(Kernel& k) {
     printf("=== thread base priorities, disable boost ===\n");
     // Base priority increments and the disable-boost flag, per thread.
@@ -1007,6 +1018,7 @@ int main() {
         test_kernel_image_types(k);
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
+        test_interrupt_vector(k);
         test_thread_priorities(k);
         test_saved_data_dbgprint_stacks(k);
         test_time_fields(k);
