@@ -79,11 +79,11 @@ static void io_irq_trigger_write(uint16_t, uint32_t val, unsigned, void* user) {
 // The guest time is the device time the run reached, and its ratio to the
 // host time the emulated speed (1 = real time).
 static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::time_point t0,
-                            uint64_t device_time) {
+                            uint64_t device_time, int steps) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const double guest = double(device_time) / xbox::DEVICE_TICKS_PER_SECOND;
-    printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), traces built %llu, "
-           "phys write faults %llu\n", ms, guest, ms > 0 ? guest * 1000.0 / ms : 0.0,
+    printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), %d scheduler steps, "
+           "traces built %llu, phys write faults %llu\n", ms, guest, ms > 0 ? guest * 1000.0 / ms : 0.0, steps,
            (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load());
 }
 
@@ -413,7 +413,7 @@ int main(int argc, char** argv) {
                 while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
                     ++run_iters;
                 }
-                if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time);
+                if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time, run_iters);
                 if (run_iters >= max_run_iters)
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
@@ -466,7 +466,7 @@ int main(int argc, char** argv) {
         while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
             ++run_iters;
         }
-        if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time);
+        if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time, run_iters);
         if (run_iters >= max_run_iters)
             fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                     run_iters, sys.exec->ctx.eip);
