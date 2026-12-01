@@ -6,17 +6,6 @@
 // existing one).
 #include "ob.h"
 
-extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE*, LONG, LONG);
-extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE*, KPRIORITY, LONG, BOOLEAN);
-extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT*, BOOLEAN);
-extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT*, KPRIORITY, BOOLEAN, BOOLEAN);
-extern "C" LONG XBOXAPI KeResetEvent(KEVENT*);
-extern "C" LONG XBOXAPI KePulseEvent(KEVENT*, KPRIORITY, BOOLEAN);
-extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER*, ULONG);
-extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER*, LARGE_INTEGER, LONG, KDPC*);
-extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER*);
-extern "C" VOID XBOXAPI KeInitializeApc(KAPC*, XkThread*, void*, void*, void*, CHAR, void*);
-extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC*, void*, void*, KPRIORITY);
 
 namespace {
 

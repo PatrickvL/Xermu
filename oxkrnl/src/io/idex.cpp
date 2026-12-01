@@ -23,9 +23,7 @@
 #include "idex.hpp"
 #include "iop.hpp"
 
-extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID BaseAddress);
 
-extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
 
 namespace {
 

@@ -56,7 +56,6 @@ XK_EXPORT(XeUnloadSection);
 
 // ---- HAL shutdown -------------------------------------------------------------------
 
-extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG);
 
 struct HAL_SHUTDOWN_REGISTRATION {
     void* NotificationRoutine;   // VOID (stdcall *)(HAL_SHUTDOWN_REGISTRATION*)

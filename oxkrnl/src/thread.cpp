@@ -68,11 +68,6 @@ void XBOXAPI suspend_normal_routine(void*, void*, void*) {
 
 }  // namespace
 
-extern "C" VOID XBOXAPI KeInitializeApc(KAPC* apc, XkThread* thread, void* kernel_routine, void* rundown_routine,
-                                         void* normal_routine, CHAR mode, void* normal_context);
-extern "C" BOOLEAN XBOXAPI KeInsertQueueApc(KAPC* apc, void* arg1, void* arg2, KPRIORITY increment);
-extern "C" VOID XBOXAPI KeInitializeSemaphore(KSEMAPHORE* s, LONG count, LONG limit);
-extern "C" LONG XBOXAPI KeReleaseSemaphore(KSEMAPHORE* s, KPRIORITY increment, LONG adjustment, BOOLEAN wait);
 void xk_ob_dereference(void* object);
 
 XkThread* xk_thread() { return xk_pcr.PrcbData.CurrentThread; }

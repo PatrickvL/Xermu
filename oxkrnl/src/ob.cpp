@@ -74,8 +74,6 @@ static void* wait_object(void* object) {
     return d;
 }
 
-extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG, void**, ULONG, ULONG, CHAR, BOOLEAN, LARGE_INTEGER*,
-                                                     KWAIT_BLOCK*);
 
 extern "C" NTSTATUS XBOXAPI NtWaitForMultipleObjectsEx(ULONG count, HANDLE* handles, ULONG wait_type, KPROCESSOR_MODE mode,
                                                        BOOLEAN alertable, LARGE_INTEGER* timeout) {

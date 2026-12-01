@@ -32,7 +32,6 @@
 // programmed per frame) and the encoders' widescreen signalling.
 #include "av.h"
 
-extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
 extern "C" ULONG HalBootSMCVideoMode;
 
 namespace {

@@ -29,10 +29,6 @@
 #include "ke.h"
 #include "av.h"
 
-extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
-extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value);
-extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
-                                                      ULONG* result_length);
 extern "C" ULONG HalBootSMCVideoMode;
 
 #define CONEXANT_READ_ADDR                0x8B

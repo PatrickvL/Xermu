@@ -229,4 +229,14 @@ ULONG xk_trace_thunk(ULONG ordinal, ULONG target);   // a thunk's traced address
 // ---- Exports used internally ----------------------------------------------
 extern "C" volatile ULONG KeTickCount;
 extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter();
+extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine);
+extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
+extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value);
+extern "C" NTSTATUS XBOXAPI ExQueryNonVolatileSetting(ULONG index, ULONG* type, void* value, ULONG length,
+                                                      ULONG* result_length);
+extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
+                               const UCHAR* data2, ULONG length2, UCHAR* digest);
+extern "C" VOID XBOXAPI XcRC4Key(UCHAR* key_state, ULONG key_length, UCHAR* key);
+extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR* key_state, ULONG length, UCHAR* data);
+extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address);
 

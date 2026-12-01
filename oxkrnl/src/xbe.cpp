@@ -12,11 +12,7 @@
 #include "kernel.h"
 #include "ob.h"
 #include "ps.h"
-
-namespace { struct XBE_IOSB { NTSTATUS Status; ULONG Information; }; }
-extern "C" NTSTATUS XBOXAPI NtOpenFile(HANDLE*, ACCESS_MASK, OBJECT_ATTRIBUTES*, XBE_IOSB*, ULONG, ULONG);
-extern "C" NTSTATUS XBOXAPI NtReadFile(HANDLE, HANDLE, void*, void*, XBE_IOSB*, void*, ULONG, LARGE_INTEGER*);
-extern "C" NTSTATUS XBOXAPI NtQueryInformationFile(HANDLE, XBE_IOSB*, void*, ULONG, ULONG);
+#include "io/io.hpp"
 
 namespace {
 
@@ -70,7 +66,7 @@ struct XbeSource {
         }
         LARGE_INTEGER at;
         at.QuadPart = offset;
-        XBE_IOSB iosb = {};
+        IO_STATUS_BLOCK iosb = {};
         return XK_NT_SUCCESS(NtReadFile(file, nullptr, nullptr, nullptr, &iosb, dst, n, &at)) && iosb.Information == n;
     }
 };
@@ -81,7 +77,7 @@ HANDLE open_xbe_file(const char* path, ULONG* size) {
     OBJECT_ATTRIBUTES attr;
     InitializeObjectAttributes(&attr, &name, OBJ_CASE_INSENSITIVE, nullptr);
     HANDLE h = nullptr;
-    XBE_IOSB iosb = {};
+    IO_STATUS_BLOCK iosb = {};
     constexpr ACCESS_MASK GENERIC_READ_ = 0x80000000u, SYNCHRONIZE_ = 0x00100000u;
     constexpr ULONG FILE_SHARE_READ_ = 1, FILE_SYNCHRONOUS_IO_NONALERT_ = 0x20, FILE_NON_DIRECTORY_FILE_ = 0x40;
     NTSTATUS s = NtOpenFile(&h, GENERIC_READ_ | SYNCHRONIZE_, &attr, &iosb, FILE_SHARE_READ_,
@@ -92,8 +88,7 @@ HANDLE open_xbe_file(const char* path, ULONG* size) {
     }
     // FILE_STANDARD_INFORMATION
     struct { LARGE_INTEGER allocation, end_of_file; ULONG links; BOOLEAN delete_pending, directory; } info = {};
-    constexpr ULONG FileStandardInformation_ = 5;
-    s = NtQueryInformationFile(h, &iosb, &info, sizeof info, FileStandardInformation_);
+        s = NtQueryInformationFile(h, &iosb, &info, sizeof info, FileStandardInformation);
     if (!XK_NT_SUCCESS(s) || info.end_of_file.u.HighPart) {
         NtClose(h);
         return nullptr;

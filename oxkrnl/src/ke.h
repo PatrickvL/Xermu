@@ -334,3 +334,13 @@ extern "C" VOID XBOXAPI PsTerminateSystemThread(NTSTATUS status);
 extern "C" VOID XBOXAPI KeInitializeDpc(KDPC* dpc, void* routine, void* context);
 extern "C" NTSTATUS XBOXAPI KeWaitForSingleObject(void* object, ULONG reason, CHAR mode, BOOLEAN alertable,
                                                   LARGE_INTEGER* timeout);
+extern "C" NTSTATUS XBOXAPI KeWaitForMultipleObjects(ULONG count, void** objects, ULONG wait_type, ULONG reason,
+                                                     CHAR mode, BOOLEAN alertable, LARGE_INTEGER* timeout,
+                                                     KWAIT_BLOCK* blocks);
+extern "C" LONG XBOXAPI KeResetEvent(KEVENT* event);
+extern "C" LONG XBOXAPI KePulseEvent(KEVENT* event, KPRIORITY increment, BOOLEAN wait);
+extern "C" VOID XBOXAPI KeInitializeMutant(KMUTANT* mutant, BOOLEAN initial_owner);
+extern "C" LONG XBOXAPI KeReleaseMutant(KMUTANT* mutant, KPRIORITY increment, BOOLEAN abandoned, BOOLEAN wait);
+extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
+extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER* timer, LARGE_INTEGER due_time, LONG period, KDPC* dpc);
+extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER* timer);

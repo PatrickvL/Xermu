@@ -19,8 +19,6 @@
 // and the WSS clock follow Cromwell's formulas for the TV standard.
 #include "av.h"
 
-extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
-extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value);
 
 namespace {
 

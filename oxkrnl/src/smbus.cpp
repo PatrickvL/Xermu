@@ -17,10 +17,6 @@
 
 extern "C" UCHAR XboxEEPROMKey[16];
 extern "C" UCHAR XboxHDKey[16];
-extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
-                               const UCHAR* data2, ULONG length2, UCHAR* digest);
-extern "C" VOID XBOXAPI XcRC4Key(UCHAR* key_state, ULONG key_length, UCHAR* key);
-extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR* key_state, ULONG length, UCHAR* data);
 
 namespace {
 
