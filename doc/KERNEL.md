@@ -361,7 +361,7 @@ KeInitializeTimerEx, KeSetTimer(Ex), KeCancelTimer, KeTickCount,
 KeTimeIncrement, KeSystemTime, KeInterruptTime; KeGetCurrentThread,
 KeGetCurrentIrql, KfRaiseIrql, KfLowerIrql, KeRaiseIrqlToDpcLevel;
 MmAllocateContiguousMemory(Ex), MmFreeContiguousMemory, MmGetPhysicalAddress,
-MmMapIoSpace, MmUnmapIoSpace, ExAllocatePool(WithTag), ExFreePool;
+MmMapIoSpace (devices, the NV2A aperture and RAM), MmUnmapIoSpace, ExAllocatePool(WithTag), ExFreePool;
 HalReadWritePCISpace, HalReturnToFirmware (halts); RtlZeroMemory,
 RtlFillMemory, RtlMoveMemory, RtlCompareMemory; XboxKrnlVersion,
 XboxHardwareInfo, XboxEEPROMKey, XeImageFileName, LaunchDataPage.
@@ -448,9 +448,11 @@ Items 8-10 are in for the hard disk and the DVD drive:
   NtSetInformationFile (position on synchronous handles in the I/O
   manager; rename opens its target directory with IO_OPEN_TARGET_DIRECTORY)
   and NtDeleteFile.
-- **ATA** (`io/ata.cpp`): LBA28 PIO on the primary channel, polled, up to
-  256 sectors per READ/WRITE SECTORS command with a DRQ block per sector
-  (IRQ 14 and bus-master DMA are next).  `io/hdd.cpp`, `io/raw.cpp`:
+- **ATA** (`io/ata.cpp`): LBA28 on the primary channel, up to 256 sectors
+  per command, by bus-master DMA (READ/WRITE DMA, a descriptor table built
+  from the buffer's pages, `io/idex.cpp`), completion polled; PIO (a DRQ
+  block per sector) for buffers the bus master cannot use.  Run on the
+  emulated drive only; the transfer mode is not programmed.  `io/hdd.cpp`, `io/raw.cpp`:
   partitions and raw volumes.
 - **FATX** (`io/fatx.cpp`, own): mount, open and create, read and write
   (gaps zero-filled), FCBs shared by a file's handles with real share
@@ -461,7 +463,8 @@ Items 8-10 are in for the hard disk and the DVD drive:
   last handle) and rename/move.
 - **CD-ROM** (`io/atapi.cpp`, own; `io/cdrom.cpp`, ported from nboxkrnl):
   `\Device\CdRom0` and `\??\CdRom0:` on the secondary channel.  ATAPI
-  PACKET commands, PIO with byte-count-limited DRQ blocks, polled, REQUEST
+  PACKET commands, PIO with byte-count-limited DRQ blocks (sector reads by
+  bus-master DMA, as for the disk), polled, REQUEST
   SENSE on a CHECK CONDITION mapped to NTSTATUS (no disc, not ready, LBA
   out of range, media changed).  IRP_MJ_READ with READ(10); the IOCTLs:
   drive geometry (READ CAPACITY), check verify (TEST UNIT READY), SCSI
@@ -493,8 +496,9 @@ Items 8-10 are in for the hard disk and the DVD drive:
   IoBuildDeviceIoControlRequest, IoSynchronousFsdRequest,
   IoSynchronousDeviceIoControlRequest, IoQueryFileInformation and
   IoQueryVolumeInformation.
-- Not yet: FATX cache, deep cycle checks for directory moves, IRQ-driven
-  or DMA disk transfers (so no request is ever pending), media change
+- Not yet: a FATX data cache (only FAT sectors are kept), deep cycle
+  checks for directory moves, IRQ-driven disk
+  transfers (so no request is ever pending), media change
   while a volume is mounted (no remount on STATUS_VERIFY_REQUIRED), DVD
   authentication itself (the drive model answers as authenticated).
 
