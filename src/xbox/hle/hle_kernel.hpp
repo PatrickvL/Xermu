@@ -611,7 +611,7 @@ struct PendingDpc {
 
 // A thread's suspend count stops here (NT's MAXIMUM_SUSPEND_COUNT); one more
 // suspend fails with STATUS_SUSPEND_COUNT_EXCEEDED.
-constexpr uint32_t MAXIMUM_SUSPEND_COUNT = 0x7F, STATUS_SUSPEND_COUNT_EXCEEDED = 0xC000004Au;
+constexpr uint32_t MAXIMUM_SUSPEND_COUNT = 0x7F, ST_SUSPEND_COUNT_EXCEEDED = 0xC000004Au;
 struct XbeHeap {
     uint32_t next_alloc;  // next free PA below contiguous_limit
     uint32_t next_high;   // next free PA in [contiguous_limit, title_ram_limit)
@@ -4734,7 +4734,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t& count = heap->thread_suspend[handle];
         uint32_t prev = count;
         if (ordinal == ORD_NtSuspendThread && count >= MAXIMUM_SUSPEND_COUNT) {
-            exec.ctx.gp[GP_EAX] = STATUS_SUSPEND_COUNT_EXCEEDED;
+            exec.ctx.gp[GP_EAX] = ST_SUSPEND_COUNT_EXCEEDED;
             stdcall_cleanup(exec, 2);
             return true;
         }

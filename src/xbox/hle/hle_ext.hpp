@@ -569,7 +569,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (ordinal == 152 && count >= MAXIMUM_SUSPEND_COUNT) {
             // ExRaiseStatus(STATUS_SUSPEND_COUNT_EXCEEDED), as KeSuspendThread does.
             const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp);
-            seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, STATUS_SUSPEND_COUNT_EXCEEDED, seh::NONCONTINUABLE,
+            seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, ST_SUSPEND_COUNT_EXCEEDED, seh::NONCONTINUABLE,
                       ret, 0, nullptr, ret, esp + 4 + 4 * nargs);
             return true;
         }

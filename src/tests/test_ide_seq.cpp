@@ -18,7 +18,8 @@ static int g_failures = 0;
 
 namespace {
 
-constexpr uint8_t BSY = 0x80, DRDY = 0x40, DF = 0x20, DRQ = 0x08, ERR = 0x01, ABRT = 0x04;
+constexpr uint8_t BSY = 0x80, DRDY = 0x40, DF = 0x20, DRQ = 0x08, ERR = 0x01;
+[[maybe_unused]] constexpr uint8_t ABRT = 0x04;   // error register bit, kept for reference
 constexpr uint8_t DEVBIT = 0x10, LBABIT = 0x40;
 constexpr uint8_t BM_START = 0x01, BM_WRITE = 0x08, BM_ACTIVE = 0x01, BM_INTR = 0x04;
 constexpr uint32_t PRDT_EOT = 0x80000000u, PRDT_AT = 0x80000;
