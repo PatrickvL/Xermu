@@ -705,8 +705,10 @@ void Executor::handle_privileged() {
         if (hle_handler && vector == hle_vector) {
             uint32_t ordinal = ctx.gp[GP_EAX];
             ctx.eip += insn.length; // advance past INT
-            if (hle_handler(*this, ordinal, hle_user))
+            if (hle_handler(*this, ordinal, hle_user)) {
+                hle_halted_ = ctx.halted;
                 return;
+            }
             // Handler returned false — fall through to IDT delivery.
             ctx.eip -= insn.length; // undo advance
         }

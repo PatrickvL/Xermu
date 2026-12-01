@@ -495,6 +495,19 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         }
     }
     sys.hw = xbox_setup(*sys.exec, cfg.options);
+    // Device time under HLE is the time the guest's instructions take,
+    // plus what run_step adds for a thread that waits or polls.  A kernel
+    // call that ends a thread's turn, or an ISR or DPC returning, is not an
+    // idle CPU: it must not fast-forward to the next interrupt as an HLT
+    // does (up to 1024 ticks, ~1.4 ms, each: they took more than half of
+    // the device time of Kabuki Warriors, which switches threads often, and its
+    // movie ran at about 40 % speed).  And the ticks the executor adds for
+    // a spinning loop (its multi-trace cycle detector) are time like any
+    // other: they count toward the next vblank (the burst tick skips it;
+    // Kabuki Warriors, spinning for a vblank-driven flip counter, saw about a third
+    // of its vblanks).
+    sys.exec->hle_halt_fast_forward = false;
+    sys.exec->tick_fn_burst = nullptr;
 
     // Copy raw file into RAM at the load PA for load_xbe to parse.
     uint32_t load_pa = 0x1000;
@@ -1300,8 +1313,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = StopReason::none;
     sys.hle_heap.wait_retry = false;
+    sys.hle_heap.yield_step = false;
     const uint64_t step_start_time = sys.hw->device_time;
-    const RunExit why = sys.exec->run(sys.exec->ctx.eip, max_steps);
+    const RunExit ran_to = sys.exec->run(sys.exec->ctx.eip, max_steps);
+    // A thread that yielded in a kernel call (a zero sleep, NtYieldExecution)
+    // is polling, as one the spin heuristics yielded.
+    const RunExit why = ran_to == RunExit::halted && sys.hle_heap.yield_step ? RunExit::yielded : ran_to;
 
     // Deadlock breaker: when the runnable threads keep retrying waits (or
     // spinning, like a main thread parked in `jmp $`) and nothing gets

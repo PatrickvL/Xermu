@@ -1588,7 +1588,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // interrupt arrives.  ctx.eip already points where execution
             // resumes: past the HLT, or wherever the HLE handler left it.
             // Error stops leave it at the instruction that failed.
-            if (ctx.halted) {
+            if (ctx.halted && hle_halted_ && !hle_halt_fast_forward) {
+                hle_halted_ = false;   // an HLE handler's halt: no ticks here
+            } else if (ctx.halted) {
+                hle_halted_ = false;
                 ctx.halted = false;
                 // Fast-forward ticks (not individual steps) until an IRQ fires.
                 // This keeps the host GUI responsive by limiting spin duration.

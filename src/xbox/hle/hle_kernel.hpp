@@ -804,6 +804,7 @@ struct XbeHeap {
     struct Isr { uint32_t object, routine, context; };
     std::unordered_map<uint32_t, Isr> isrs;
     bool     wait_retry    = false;  // the last kernel call was a wait to retry
+    bool     yield_step    = false;  // the last kernel call yielded (a polling thread)
     bool     sync_progress = false;  // an object was signaled since the scheduler looked
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
@@ -1096,7 +1097,7 @@ struct XbeHeap {
         wait_objects.clear();
         refs.clear();
         file_object_of.clear();
-        wait_retry = sync_progress = false;
+        wait_retry = yield_step = sync_progress = false;
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
@@ -2117,6 +2118,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             ? (int64_t)(((uint64_t)mem.rd32(interval + 4) << 32) | mem.rd32(interval)) : 0;
         if (t >= 0) {                        // zero or absolute: yield once
             exec.ctx.halted = true;
+            heap->yield_step = true;
             return finish(0, 3);
         }
         uint32_t st = wait({}, false, interval, 3);
@@ -2871,6 +2873,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         if (spin_count > 200) {
             spin_count = 0;
             exec.ctx.halted = true;  // yield — run_step will fire DPCs
+            heap->yield_step = true;
         }
     } else {
         spin_count = 0;
@@ -4075,6 +4078,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS NtYieldExecution(void)
         exec.ctx.gp[GP_EAX] = 0;
         exec.ctx.halted = true;
+        heap->yield_step = true;
         return true;
 
     case ORD_NtDuplicateObject: {

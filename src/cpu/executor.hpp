@@ -329,6 +329,12 @@ struct Executor {
     HleHandler  hle_handler = nullptr;
     uint8_t     hle_vector  = 0x20;   // INT vector used for HLE traps
     void*       hle_user    = nullptr;
+    // Whether a halt an HLE handler asks for (a kernel call that ends the
+    // thread's turn, an ISR or DPC returning) fast-forwards device ticks
+    // until an interrupt, as an HLT instruction does.  False: run() returns
+    // at once, and the HLE scheduler accounts for the time that passes.
+    bool        hle_halt_fast_forward = true;
+    bool        hle_halted_ = false;   // the current halt is an HLE handler's
     // HLE CPU exceptions: with no IDT (idtr_limit 0), an exception vector
     // (0-31) goes to this callback (with hle_user) instead of halting; it
     // returns false if it does not take the exception.
