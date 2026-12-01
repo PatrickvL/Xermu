@@ -167,11 +167,12 @@ Ported from nboxkrnl (PatrickvL fork, branch xermu @ 34e7e7b), GPL-2.0-or-later
 (https://github.com/PatrickvL/nboxkrnl, branch xermu; PatrickvL, on top of ergo720's
 files):
 
-src/xc_rc4.cpp     <- src/xc/rc4.cpp: XcRC4Key, XcRC4Crypt and the stubs of
-                      XcVerifyPKCS1Signature, XcModExp, XcKeyTable, XcBlockCryptCBC.
+src/xc_rc4.cpp     <- src/xc/rc4.cpp: XcRC4Key, XcRC4Crypt and the stub of
+                      XcVerifyPKCS1Signature.
     Changes: XcHMAC stays oxkrnl's own (src/xc.cpp); XcDESKeyParity sets the
-    odd parity bits (a stub there); XcModExp's stub zeroes ModulusLength
-    32-bit digits instead of bytes; memset/memmove for RtlZero/MoveMemory.
+    odd parity bits (a stub there); XcModExp, XcKeyTable and XcBlockCryptCBC
+    (stubs there) are oxkrnl's own (src/xc_crypt.cpp); memset/memmove for
+    RtlZero/MoveMemory.
 src/phy.cpp        <- src/phy/phy.cpp: PhyGetLinkState, PhyInitialize (stubs).
     Changes: PhyInitialize returns STATUS_SUCCESS (an NTSTATUS, as the export
     table has it) instead of TRUE.

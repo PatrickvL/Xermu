@@ -77,21 +77,6 @@ extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature
 }
 XK_EXPORT(XcVerifyPKCS1Signature);
 
-extern "C" ULONG XBOXAPI XcModExp
-(
-	PULONG Result,
-	PULONG Base,
-	PULONG Exponent,
-	PULONG Modulus,
-	ULONG ModulusLength
-)
-{
-	// Stub: modular exponentiation (ModulusLength counts 32-bit digits)
-	memset(Result, 0, ModulusLength * sizeof(ULONG));
-	return 0;
-}
-XK_EXPORT(XcModExp);
-
 // Odd parity in every key byte (FIPS 46-3: bit 0 of each byte is its parity
 // bit).
 extern "C" VOID XBOXAPI XcDESKeyParity
@@ -111,29 +96,3 @@ extern "C" VOID XBOXAPI XcDESKeyParity
 }
 XK_EXPORT(XcDESKeyParity);
 
-extern "C" VOID XBOXAPI XcKeyTable
-(
-	ULONG dwCipher,
-	PUCHAR pKeyTable,
-	PUCHAR pbKey
-)
-{
-	// Stub: DES key table generation
-}
-XK_EXPORT(XcKeyTable);
-
-extern "C" VOID XBOXAPI XcBlockCryptCBC
-(
-	ULONG dwCipher,
-	ULONG dwInputLength,
-	PUCHAR pbOutput,
-	PUCHAR pbInput,
-	PUCHAR pKeyTable,
-	ULONG dwOp,
-	PUCHAR pbFeedback
-)
-{
-	// Stub: block cipher CBC mode
-	memmove(pbOutput, pbInput, dwInputLength);
-}
-XK_EXPORT(XcBlockCryptCBC);

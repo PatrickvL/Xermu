@@ -258,6 +258,11 @@ extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* 
                                const UCHAR* data2, ULONG length2, UCHAR* digest);
 extern "C" VOID XBOXAPI XcRC4Key(UCHAR* key_state, ULONG key_length, UCHAR* key);
 extern "C" VOID XBOXAPI XcRC4Crypt(UCHAR* key_state, ULONG length, UCHAR* data);
+extern "C" VOID XBOXAPI XcKeyTable(ULONG cipher, PUCHAR key_table, PUCHAR key);
+extern "C" VOID XBOXAPI XcBlockCrypt(ULONG cipher, PUCHAR output, PUCHAR input, PUCHAR key_table, ULONG op);
+extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG cipher, ULONG input_length, PUCHAR output, PUCHAR input, PUCHAR key_table,
+                                        ULONG op, PUCHAR feedback);
+extern "C" ULONG XBOXAPI XcModExp(PULONG result, PULONG base, PULONG exponent, PULONG modulus, ULONG modulus_length);
 extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address);
 extern "C" PVOID XBOXAPI MmClaimGpuInstanceMemory(SIZE_T bytes, PSIZE_T padding);
 

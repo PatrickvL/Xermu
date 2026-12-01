@@ -1556,6 +1556,54 @@ extern "C" VOID FASTCALL ObfDereferenceObject(void*);
 extern "C" NTSTATUS XBOXAPI IoSynchronousFsdRequest(ULONG, void*, void*, ULONG, LARGE_INTEGER*);
 extern "C" NTSTATUS XBOXAPI IoSynchronousDeviceIoControlRequest(ULONG, void*, void*, ULONG, void*, ULONG, ULONG*, BOOLEAN);
 
+// DES and two-key triple DES against FIPS 81's CBC example (and a classic
+// single-block one); XcModExp against values Python's pow() gave.
+__attribute__((noinline)) void test_crypto() {
+    auto same = [](const UCHAR* a, const UCHAR* b, ULONG n) {
+        for (ULONG i = 0; i < n; ++i) if (a[i] != b[i]) return false;
+        return true;
+    };
+    UCHAR table[384], out[24], back[24];
+    UCHAR key1[8] = {0x13, 0x34, 0x57, 0x79, 0x9B, 0xBC, 0xDF, 0xF1};
+    UCHAR plain1[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
+    const UCHAR cipher1[8] = {0x85, 0xE8, 0x13, 0x54, 0x0F, 0x0A, 0xB4, 0x05};
+    XcKeyTable(0, table, key1);
+    XcBlockCrypt(0, out, plain1, table, 1);
+    XcBlockCrypt(0, back, out, table, 0);
+    check("XcBlockCrypt: DES encrypts and decrypts a block", same(out, cipher1, 8) && same(back, plain1, 8));
+
+    UCHAR key[16] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF, 0xFE, 0xDC, 0xBA, 0x98, 0x76, 0x54, 0x32, 0x10};
+    UCHAR plain[24];
+    const char* text = "Now is the time for all ";
+    for (int i = 0; i < 24; ++i) plain[i] = (UCHAR)text[i];
+    const UCHAR iv0[8] = {0x12, 0x34, 0x56, 0x78, 0x90, 0xAB, 0xCD, 0xEF};
+    const UCHAR des_cbc[24] = {0xE5, 0xC7, 0xCD, 0xDE, 0x87, 0x2B, 0xF2, 0x7C, 0x43, 0xE9, 0x34, 0x00,
+                               0x8C, 0x38, 0x9C, 0x0F, 0x68, 0x37, 0x88, 0x49, 0x9A, 0x7C, 0x05, 0xF6};
+    const UCHAR tdes_cbc[24] = {0xF8, 0x5D, 0x4A, 0xB9, 0x20, 0x66, 0x78, 0x9E, 0x1D, 0x04, 0x30, 0x67,
+                                0x1F, 0x28, 0xAE, 0x7A, 0xB9, 0x62, 0x7D, 0x35, 0x38, 0x5D, 0x2E, 0x24};
+    UCHAR iv[8];
+    bool ok = true;
+    for (ULONG cipher = 0; cipher < 2; ++cipher) {
+        XcKeyTable(cipher, table, key);
+        for (int i = 0; i < 8; ++i) iv[i] = iv0[i];
+        XcBlockCryptCBC(cipher, 24, out, plain, table, 1, iv);
+        ok = ok && same(out, cipher ? tdes_cbc : des_cbc, 24) && same(iv, out + 16, 8);
+        for (int i = 0; i < 8; ++i) iv[i] = iv0[i];
+        for (int i = 0; i < 24; ++i) back[i] = out[i];
+        XcBlockCryptCBC(cipher, 24, back, back, table, 0, iv);   // in place
+        ok = ok && same(back, plain, 24);
+    }
+    check("XcBlockCryptCBC: DES and triple DES, both ways", ok);
+
+    // 3^(2^64 - 1) mod (2^64 - 59) and a 96-bit case.
+    ULONG r[3], b1[2] = {3, 0}, e1[2] = {0xFFFFFFFF, 0xFFFFFFFF}, m1[2] = {0xFFFFFFC5, 0xFFFFFFFF};
+    ok = XcModExp(r, b1, e1, m1, 2) == 1 && r[0] == 0x616F2807 && r[1] == 0xEFA48D5F;
+    ULONG b2[3] = {0x12345678, 0x9ABCDEF0, 0x0FEDCBA9}, e2[3] = {0x10001, 0, 0},
+          m2[3] = {0x89ABCDEF, 0x01234567, 0xF0000000};
+    ok = ok && XcModExp(r, b2, e2, m2, 3) == 1 && r[0] == 0x9788C0DD && r[1] == 0xAF3DF1AF && r[2] == 0x8DD3B62B;
+    check("XcModExp", ok);
+}
+
 __attribute__((noinline)) void test_title_exports() {
     // NtDuplicateObject: a second handle to the same event; with
     // DUPLICATE_CLOSE_SOURCE the source goes; the current thread's pseudo
@@ -1750,6 +1798,7 @@ void XBOXAPI selftest_main(void*) {
     test_gpu_instance_memory();
     test_xermu_branch_exports();
     test_title_exports();
+    test_crypto();
     test_page_protection();
     test_contiguous_protect();
     test_map_io_space();

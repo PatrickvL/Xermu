@@ -79,6 +79,7 @@ set(XK_SOURCES
     src/vm.cpp
     src/wait.cpp
     src/xc.cpp
+    src/xc_crypt.cpp
     src/xc_rc4.cpp
     src/xbe.cpp
 )
