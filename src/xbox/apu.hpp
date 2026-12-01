@@ -1871,7 +1871,13 @@ inline void apu_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user) 
         return;
     case papu::FECTL:
         // Resuming the front end lets it take the next queued idle voice.
+        // Halting it drops the queued reports: DirectSound halts and resumes
+        // it when it sets the APU up again and then writes FECTL back as it
+        // read it, so a stale report trapping within the resume kept the
+        // front end trapped for good.  Voices still idle are reported again
+        // at the next scan.
         apu->reg(off) = val;
+        if ((val & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_HALTED) apu->idle_queue.clear();
         apu_fe_next_idle(*apu);
         return;
     default:

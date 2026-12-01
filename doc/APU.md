@@ -140,3 +140,18 @@ second, and the WAV's length against the device time run (frames / 1500).
   clearing X memory.  RTS now counts as sequential flow for the loop end
   (xemu does the same).  Measured after the fix: no GP DMA errors, and
   the title plays sound from 28 s into a 96 s run (HLE; -27 dBFS).
+- **The front end stayed trapped after DirectSound set the APU up again
+  (fixed).**  The SE's idle-voice reports wait in a queue and the front
+  end traps on the next one when the CPU resumes it.  DirectSound halts
+  the front end, resumes it, then reads FECTL back and writes it again;
+  a report queued from before the halt trapped the front end within the
+  resume, the write-back kept the trap mode, and with the interrupt
+  status cleared nothing resumed it: the SE stalled for good and the title
+  went silent.  A CPU write that halts the front end now drops the queued
+  reports; voices still idle are reported again at the next scan.
+  Measured in Rayman Arena (HLE): silent from 12 s before, sound after.
+- **Movie audio repeated in Kabuki Warriors (open, not the APU as far as
+  seen).**  During an intro movie, a looping 16384-sample DirectSound
+  buffer played unchanged for 46 s under HLE while the video advanced
+  slowly; the buffer was not refilled.  The voice plays as programmed;
+  why the title's player falls behind is not yet known.

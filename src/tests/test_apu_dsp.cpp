@@ -691,6 +691,34 @@ static void test_threads() {
     CHECK(det.apu->gp.core.xmem[0x20] == thr.apu->gp.core.xmem[0x20], "GP command word from the CPU");
 }
 
+// The CPU halts the front end (as DirectSound does when it sets the APU up
+// again): the idle voices queued for traps are dropped, so the resume does
+// not trap at once on a stale report (DirectSound reads FECTL back right
+// after the resume and writes it again, which then kept the FE trapped for
+// good).  Voices still idle and linked are reported again at the next scan.
+static void test_fe_halt_drops_idle_queue() {
+    ApuRig rig(false);
+    auto trapped = [&] {
+        return (rig.reg_r(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED;
+    };
+    auto device_tick = [&] {
+        ++rig.now;
+        if (rig.events.has_due(rig.now)) rig.events.commit(rig.now);
+        apu_device_tick(*rig.apu, rig.now);
+        if (rig.events.has_due(rig.now)) rig.events.commit(rig.now);
+    };
+    for (int t = 0; t < 5000 && !trapped(); ++t) device_tick();
+    CHECK(trapped() && !rig.apu->idle_queue.empty(), "trapped with idle voices queued (%zu)",
+          rig.apu->idle_queue.size());
+    rig.reg_w(papu::ISTS, papu::ISTS_FETINTSTS);
+    rig.reg_w(papu::FECTL, papu::FECTL_FEMETHMODE_HALTED);
+    rig.reg_w(papu::FECTL, 0);
+    CHECK(!trapped() && rig.apu->idle_queue.empty(), "resume after a halt: FECTL %X, %zu queued",
+          rig.reg_r(papu::FECTL), rig.apu->idle_queue.size());
+    for (int t = 0; t < 5000 && !trapped(); ++t) device_tick();
+    CHECK(trapped(), "idle voices reported again by a later scan");
+}
+
 // A FIFO the CPU repositions while a frame is in flight: the frame's output
 // goes where the FIFO is at the commit (not at the stale position, where it
 // would be played and then overwritten) and the pointer advances from there.
@@ -840,6 +868,7 @@ int main() {
     test_glue();
     test_run_from_reset();
     test_threads();
+    test_fe_halt_drops_idle_queue();
     test_fifo_moved_in_flight();
     test_voice_positions();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
