@@ -111,6 +111,16 @@ NTSTATUS XBOXAPI NtCreateDirectoryObject
 }
 XK_EXPORT(NtCreateDirectoryObject);
 
+NTSTATUS XBOXAPI NtOpenDirectoryObject
+(
+	PHANDLE DirectoryHandle,
+	POBJECT_ATTRIBUTES ObjectAttributes
+)
+{
+	return ObOpenObjectByName(ObjectAttributes, &ObDirectoryObjectType, nullptr, DirectoryHandle);
+}
+XK_EXPORT(NtOpenDirectoryObject);
+
 NTSTATUS XBOXAPI NtOpenSymbolicLinkObject
 (
 	PHANDLE LinkHandle,

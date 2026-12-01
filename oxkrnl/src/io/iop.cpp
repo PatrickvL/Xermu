@@ -720,11 +720,14 @@ VOID XBOXAPI IopUnimplementedDriverDeleteDevice(DEVICE_OBJECT *DeviceObject)
 	xk_panic("RIP %s: Unimplemented driver delete device routine from \"%s\" driver", __func__, DriverName);
 }
 
+// A file system without a dismount routine (XDVDFS, RAW) stays mounted; the
+// caller is told it worked, as IoDismountVolumeByName always did here.
 NTSTATUS XBOXAPI IopUnimplementedDriverDismountVolume(DEVICE_OBJECT *DeviceObject)
 {
 	PCHAR DriverName;
 	IopLogDeviceType(DeviceObject, DriverName);
-	xk_panic("RIP %s: Unimplemented driver dismount volume routine from \"%s\" driver", __func__, DriverName);
+	xk_printf("xboxkrnl: %s: the \"%s\" driver has no dismount routine; left mounted\n", __func__, DriverName);
+	return STATUS_SUCCESS;
 }
 
 NTSTATUS XBOXAPI IopUnimplementedDeviceRequest(DEVICE_OBJECT *DeviceObject, IRP *Irp)

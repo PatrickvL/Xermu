@@ -261,7 +261,9 @@ NTSTATUS ObpResolveRootHandlePath(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_D
 	if (ObjectAttributes->RootDirectory) {
 		// If there is a RootHandle, then the search is relative to the path specified by the handle
 
-		if (ObjectAttributes->ObjectName->Length && (ObjectAttributes->ObjectName->Buffer[0] == OB_PATH_DELIMITER)) {
+		// No name at all (NtOpenDirectoryObject of the root itself) is the root.
+		if (ObjectAttributes->ObjectName && ObjectAttributes->ObjectName->Length &&
+			(ObjectAttributes->ObjectName->Buffer[0] == OB_PATH_DELIMITER)) {
 			// If the name starts with a delimiter, then it's an absolute path
 			return STATUS_OBJECT_NAME_INVALID;
 		}

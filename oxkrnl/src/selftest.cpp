@@ -1226,6 +1226,77 @@ __attribute__((noinline)) void test_fatx_times() {
     check("FATX: create and write set the timestamps", ok);
 }
 
+// Information classes: FileFsFullSizeInformation (GetDiskFreeSpaceEx) agrees
+// with FileFsSizeInformation; a file's allocation is whole clusters;
+// FileInternalInformation, FileEaInformation and FileModeInformation answer.
+__attribute__((noinline)) void test_fatx_info_classes() {
+    HANDLE h;
+    NTSTATUS s = st_create(&h, "info.txt", ST_GENERIC_WRITE | ST_GENERIC_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && st_write(h, "12345", 5, 0) == 5;
+    SELFTEST_IOSB iosb = {};
+    struct { LARGE_INTEGER total, avail; ULONG spc, bps; } fs = {};
+    struct { LARGE_INTEGER total, caller, actual; ULONG spc, bps; } ff = {};
+    ok = ok && NT_SUCCESS(NtQueryVolumeInformationFile(h, &iosb, &fs, sizeof fs, 3 /* FileFsSizeInformation */)) &&
+         NT_SUCCESS(NtQueryVolumeInformationFile(h, &iosb, &ff, sizeof ff, 7 /* FileFsFullSizeInformation */)) &&
+         iosb.Information == sizeof ff && ff.total.QuadPart == fs.total.QuadPart &&
+         ff.caller.QuadPart == fs.avail.QuadPart && ff.actual.QuadPart == fs.avail.QuadPart && ff.spc == fs.spc &&
+         ff.bps == fs.bps;
+    const LONGLONG cluster = (LONGLONG)fs.spc * fs.bps;
+    StNetOpen ni = {};
+    ok = ok && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ni, sizeof ni, ST_FileNetworkOpenInformation)) &&
+         ni.EndOfFile.QuadPart == 5 && ni.Allocation.QuadPart == cluster;
+    LARGE_INTEGER index = {};
+    ULONG ea = 1, mode = 0;
+    ok = ok && NT_SUCCESS(NtQueryInformationFile(h, &iosb, &index, sizeof index, 6 /* FileInternalInformation */)) &&
+         index.QuadPart != 0 &&
+         NT_SUCCESS(NtQueryInformationFile(h, &iosb, &ea, sizeof ea, 7 /* FileEaInformation */)) && ea == 0 &&
+         NT_SUCCESS(NtQueryInformationFile(h, &iosb, &mode, sizeof mode, 16 /* FileModeInformation */)) &&
+         mode == ST_FILE_SYNCHRONOUS_IO_NONALERT;
+    if (h) NtClose(h);
+    if (!ok)
+        xk_printf("[selftest]   cluster %lld, allocation %lld, index %lld, mode %x\n", cluster, ni.Allocation.QuadPart,
+                  index.QuadPart, mode);
+    check("FATX: FileFsFullSizeInformation, cluster-sized allocation, internal/EA/mode information", ok);
+}
+
+int st_read_all(const char* name, char* buf, ULONG size);
+bool st_exists(const char* name);
+extern "C" NTSTATUS XBOXAPI IoDismountVolumeByName(ANSI_STRING*);
+
+// IoDismountVolumeByName: a handle open on the volume then fails with
+// STATUS_VOLUME_DISMOUNTED, the next open mounts the partition again and
+// finds what was written; NtOpenDirectoryObject opens \Device.
+__attribute__((noinline)) void test_dismount_by_name() {
+    HANDLE h;
+    NTSTATUS s = st_create(&h, "keep.txt", ST_GENERIC_WRITE | ST_GENERIC_READ, ST_FILE_OVERWRITE_IF, ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && st_write(h, "kept", 4, 0) == 4;
+    char name[] = "\\Device\\Harddisk0\\Partition1";
+    ANSI_STRING vol = {(USHORT)(sizeof name - 1), (USHORT)sizeof name, name};
+    ok = ok && NT_SUCCESS(IoDismountVolumeByName(&vol));
+    char buf[8] = {};
+    if (h) {
+        LARGE_INTEGER off; off.QuadPart = 0;
+        SELFTEST_IOSB r = {};
+        ok = ok && NtReadFile(h, nullptr, nullptr, nullptr, &r, buf, 4, &off) == (NTSTATUS)0xC000026E;   // VOLUME_DISMOUNTED
+        NtClose(h);
+    }
+    ok = ok && st_read_all("keep.txt", buf, sizeof buf) == 4 && buf[0] == 'k' && buf[3] == 't';
+    ok = ok && NT_SUCCESS(IoDismountVolumeByName(&vol)) && st_exists("keep.txt");   // nothing open: remounts at once
+    char dev[] = "\\Device";
+    ANSI_STRING ds = {(USHORT)(sizeof dev - 1), (USHORT)sizeof dev, dev};
+    OBJECT_ATTRIBUTES da;
+    InitializeObjectAttributes(&da, &ds, OBJ_CASE_INSENSITIVE, nullptr);
+    HANDLE dh = nullptr;
+    ok = ok && NT_SUCCESS(NtOpenDirectoryObject(&dh, &da)) && dh;
+    if (dh) NtClose(dh);
+    // No name, relative to \?? (ObDosDevicesDirectory's handle): \?? itself.
+    InitializeObjectAttributes(&da, nullptr, OBJ_CASE_INSENSITIVE, (HANDLE)0xFFFFFFFD);
+    dh = nullptr;
+    ok = ok && NT_SUCCESS(NtOpenDirectoryObject(&dh, &da)) && dh;
+    if (dh) NtClose(dh);
+    check("IoDismountVolumeByName remounts on the next open; NtOpenDirectoryObject", ok);
+}
+
 // FindFirstFile/FindNextFile: wildcard enumeration of a directory that grows
 // past one cluster, restart, the BOTH record and the empty-result statuses.
 __attribute__((noinline)) void test_fatx_dirs() {
@@ -2301,6 +2372,56 @@ extern "C" VOID XBOXAPI WRITE_PORT_BUFFER_UCHAR(PUCHAR, PUCHAR, ULONG);
 // helpers, the file cache size, NtQueryEvent/NtQueryTimer, the priority
 // boost, port string I/O and DbgPrompt.
 bool xk_selftest_must_complete();   // io/io.cpp
+extern "C" NTSTATUS XBOXAPI PsQueryStatistics(void*);
+void XBOXAPI wait_on_event(void* e) { KeWaitForSingleObject(e, 0, 0, 0, nullptr); }
+extern UCHAR XboxCERTKey[16];
+extern "C" UCHAR XboxSignatureKey[16], XboxLANKey[16], XboxAlternateSignatureKeys[16][16];
+
+// The certificate's keys under XboxCERTKey: HMAC-SHA1, first 16 bytes
+// (expected values from Python's hmac with key 00..0F).
+__attribute__((noinline)) void test_certificate_keys() {
+    static UCHAR cert[0x1D0];
+    UCHAR saved[16];
+    memcpy(saved, XboxCERTKey, 16);
+    for (int i = 0; i < 16; ++i) XboxCERTKey[i] = (UCHAR)i;
+    memset(cert, 0, sizeof cert);
+    *reinterpret_cast<ULONG*>(cert) = sizeof cert;
+    for (int i = 0; i < 16; ++i) {
+        cert[0xB0 + i] = (UCHAR)(0xA0 + i);
+        cert[0xC0 + i] = (UCHAR)(0x50 + i);
+    }
+    for (int j = 0; j < 16; ++j)
+        for (int i = 0; i < 16; ++i) cert[0xD0 + 16 * j + i] = (UCHAR)(j * 16 + i);
+    xk_derive_certificate_keys(cert);
+    static const UCHAR lan[16] = {0xe0, 0x1f, 0x5e, 0x4c, 0x3e, 0xaf, 0x6d, 0xdb, 0xd6, 0xac, 0x4c, 0x6d, 0xc9, 0xe7, 0x6e, 0x84};
+    static const UCHAR sig[16] = {0x6e, 0x66, 0x8e, 0x79, 0x9c, 0x34, 0x76, 0x62, 0x1a, 0x75, 0xd7, 0x14, 0xff, 0xf4, 0xb4, 0xea};
+    static const UCHAR alt15[16] = {0x5d, 0x96, 0xc7, 0xb4, 0x0a, 0x96, 0x15, 0xe7, 0x10, 0x77, 0xc7, 0xc2, 0xa7, 0x5a, 0xe6, 0x76};
+    const bool ok = !memcmp(XboxLANKey, lan, 16) && !memcmp(XboxSignatureKey, sig, 16) &&
+                    !memcmp(XboxAlternateSignatureKeys[15], alt15, 16);
+    memcpy(XboxCERTKey, saved, 16);
+    check("certificate keys: XboxLANKey, XboxSignatureKey, alternates (HMAC-SHA1 under XboxCERTKey)", ok);
+}
+
+extern "C" ANSI_STRING* HalDiskModelNumber;
+extern "C" ANSI_STRING* HalDiskSerialNumber;
+bool AtaIdentify(USHORT* words);
+
+// HalDiskModelNumber / HalDiskSerialNumber come from IDENTIFY DEVICE: byte
+// pairs swapped, space padding dropped.
+__attribute__((noinline)) void test_disk_identity() {
+    static USHORT w[256];
+    for (auto& x : w) x = 0x2020;
+    w[10] = ('S' << 8) | 'N'; w[11] = ('4' << 8) | '2';       // "SN42"
+    w[27] = (' ' << 8) | 'M'; w[28] = ('o' << 8) | 'd'; w[29] = ('e' << 8) | 'l';   // " Model"
+    xk_set_disk_identity(w);
+    bool ok = HalDiskSerialNumber->Length == 4 && !memcmp(HalDiskSerialNumber->Buffer, "SN42", 4) &&
+              HalDiskModelNumber->Length == 5 && !memcmp(HalDiskModelNumber->Buffer, "Model", 5);
+    ok = ok && AtaIdentify(w);   // the drive's own again
+    if (ok) xk_set_disk_identity(w);
+    ok = ok && HalDiskModelNumber->Length > 0;
+    xk_printf("[selftest]   disk: model \"%s\", serial \"%s\"\n", HalDiskModelNumber->Buffer, HalDiskSerialNumber->Buffer);
+    check("HalDiskModelNumber / HalDiskSerialNumber from IDENTIFY DEVICE", ok);
+}
 
 __attribute__((noinline)) void test_small_exports() {
     LARGE_INTEGER v, inc;
@@ -2348,6 +2469,24 @@ __attribute__((noinline)) void test_small_exports() {
     ok = ok && in[0] == 0x6B && in[2] == 0x6B;
     check("KeBoostPriorityThread, DbgPrompt, READ/WRITE_PORT_BUFFER_UCHAR", ok);
     check("IoMarkIrpMustComplete: marked and counted until the request completes", xk_selftest_must_complete());
+
+    // PsQueryStatistics: live threads and open handles.
+    struct { ULONG length, threads, handles; } st0 = {12, 0, 0}, st1 = {12, 0, 0};
+    PsQueryStatistics(&st0);
+    KEVENT go;
+    KeInitializeEvent(&go, 0, 0);
+    HANDLE th = spawn(reinterpret_cast<void*>(wait_on_event), &go);
+    PsQueryStatistics(&st1);
+    ok = th && st1.threads == st0.threads + 1 && st1.handles == st0.handles + 1;
+    KeSetEvent(&go, 0, 0);
+    if (th) {
+        NtWaitForSingleObject(th, 0, nullptr);
+        NtClose(th);
+    }
+    PsQueryStatistics(&st1);
+    ok = ok && st1.threads == st0.threads && st1.handles == st0.handles;
+    if (!ok) xk_printf("[selftest]   threads %u -> %u, handles %u -> %u\n", st0.threads, st1.threads, st0.handles, st1.handles);
+    check("PsQueryStatistics: live threads and open handles", ok);
 }
 
 __attribute__((noinline)) void test_map_io_space() {
@@ -2399,6 +2538,8 @@ void XBOXAPI selftest_main(void*) {
     test_fatx();
     test_async_io();
     test_fatx_times();
+    test_fatx_info_classes();
+    test_dismount_by_name();
     test_fatx_dirs();
     test_fatx_sharing();
     test_fatx_set_information();
@@ -2418,6 +2559,8 @@ void XBOXAPI selftest_main(void*) {
     test_map_io_space();
     test_system_memory();
     test_small_exports();
+    test_certificate_keys();
+    test_disk_identity();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

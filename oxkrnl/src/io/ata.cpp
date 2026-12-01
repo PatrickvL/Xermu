@@ -44,6 +44,7 @@ constexpr UCHAR CMD_READ_SECTORS  = 0x20;
 constexpr UCHAR CMD_WRITE_SECTORS = 0x30;
 constexpr UCHAR CMD_FLUSH_CACHE   = 0xE7;
 constexpr UCHAR CMD_READ_DMA      = 0xC8;
+constexpr UCHAR CMD_IDENTIFY      = 0xEC;
 constexpr UCHAR CMD_WRITE_DMA     = 0xCA;
 
 // Bus master registers of the primary channel.
@@ -221,6 +222,20 @@ bool AtaReadSectors(ULONG lba, ULONG count, void* buffer)
 		return false;
 	}
 	bool ok = ReadSectors(lba, count, buffer);
+	IdexReleaseChannel();
+	return ok;
+}
+
+// IDENTIFY DEVICE: the drive's 256-word identification block (PIO).
+bool AtaIdentify(USHORT* words)
+{
+	if (!IdexAcquireChannel()) {
+		return false;
+	}
+	bool ok = IssueCommand(0, 0, CMD_IDENTIFY) && WaitDataRequest();
+	if (ok) {
+		insw(REG_DATA, words, 256);
+	}
 	IdexReleaseChannel();
 	return ok;
 }

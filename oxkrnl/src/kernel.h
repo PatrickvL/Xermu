@@ -211,6 +211,8 @@ bool xk_user_page_present(ULONG va);
 ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags);   // VA in 0xD0000000-0xEFFFFFFF, guard page below; 0 if none
 ULONG xk_free_system_pages(ULONG va);                        // returns the pages freed
 bool xk_is_system_va(ULONG va);
+void xk_derive_certificate_keys(const UCHAR* certificate);
+void xk_set_disk_identity(const USHORT* identify_words);   // misc.cpp: HalDiskModelNumber/SerialNumber   // xbe.cpp: XboxLANKey, XboxSignatureKey, alternates
 // Shutdown and must-complete requests (misc.cpp, io/io.cpp).
 void xk_begin_shutdown();
 extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending();

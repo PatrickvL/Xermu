@@ -88,6 +88,22 @@ NTSTATUS XBOXAPI NtQueryInformationFile
 		return STATUS_ACCESS_DENIED;
 	}
 
+	// The open mode is the I/O manager's to report (NT does the same): the
+	// FILE_* create options the file object keeps as flags.
+	if (FileInformationClass == FileModeInformation) {
+		ULONG Mode = 0;
+		if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
+			Mode |= (FileObject->Flags & FO_ALERTABLE_IO) ? FILE_SYNCHRONOUS_IO_ALERT : FILE_SYNCHRONOUS_IO_NONALERT;
+		}
+		if (FileObject->Flags & FO_SEQUENTIAL_ONLY) Mode |= FILE_SEQUENTIAL_ONLY;
+		if (FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) Mode |= FILE_NO_INTERMEDIATE_BUFFERING;
+		PFILE_MODE_INFORMATION(FileInformation)->Mode = Mode;
+		IoStatusBlock->Information = sizeof(FILE_MODE_INFORMATION);
+		IoStatusBlock->Status = STATUS_SUCCESS;
+		ObfDereferenceObject(FileObject);
+		return STATUS_SUCCESS;
+	}
+
 	BOOLEAN IsSynchronousIo;
 	if (FileObject->Flags & FO_SYNCHRONOUS_IO) {
 		IopAcquireSynchronousFileLock(FileObject);

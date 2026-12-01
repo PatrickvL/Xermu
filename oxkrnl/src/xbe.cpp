@@ -16,6 +16,9 @@
 #include "ps.h"
 #include "io/io.hpp"
 
+extern "C" UCHAR XboxSignatureKey[16], XboxLANKey[16], XboxAlternateSignatureKeys[16][16];
+extern UCHAR XboxCERTKey[16];
+
 namespace {
 
 // XeImageFileName's buffer.
@@ -207,6 +210,33 @@ bool xk_load_xbe(const XkBootInfo* bi, XkXbeLaunch* launch) {
 
 namespace {
 
+// The keys a title's certificate names are handed out per console: each is
+// HMAC-SHA1 under XboxCERTKey of the certificate's key, its first 16 bytes
+// (the LAN key, the signature key and the 16 alternate signature keys at
+// certificate offsets 0xB0, 0xC0 and 0xD0), as the original kernel derives
+// them at load (save signatures and system link use them).  With no
+// XboxCERTKey from the loader that key is zero, so they match no console.
+void derive_certificate_keys(const XbeImageHeader* h) {
+    if (!h->certificate_addr || !in_image(h->certificate_addr, h)) return;
+    xk_derive_certificate_keys(reinterpret_cast<const UCHAR*>(h->certificate_addr));
+}
+
+}  // namespace
+
+void xk_derive_certificate_keys(const UCHAR* cert) {
+    if (*reinterpret_cast<const ULONG*>(cert) < 0x1D0) return;   // no room for the alternate keys
+    UCHAR digest[20];
+    auto derive = [&](const UCHAR* key, UCHAR* out) {
+        XcHMAC(XboxCERTKey, 16, key, 16, nullptr, 0, digest);
+        memcpy(out, digest, 16);
+    };
+    derive(cert + 0xB0, XboxLANKey);
+    derive(cert + 0xC0, XboxSignatureKey);
+    for (int i = 0; i < 16; ++i) derive(cert + 0xD0 + 16 * i, XboxAlternateSignatureKeys[i]);
+}
+
+namespace {
+
 bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
     XbeImageHeader fh;
     if (!src.read(0, sizeof fh, &fh)) xk_panic("cannot read the XBE header");
@@ -233,6 +263,8 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
         if (!map_section(s, src)) xk_panic("cannot load XBE section %u", i);
         const_cast<XbeSectionHeader&>(s).section_name_refcount = 1;
     }
+
+    derive_certificate_keys(h);
 
     // Entry point and thunk table: retail or debug XOR keys.
     ULONG entry = h->entry_point ^ XBE_XOR_EP_RETAIL;

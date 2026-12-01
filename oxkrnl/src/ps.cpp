@@ -118,8 +118,8 @@ struct PS_STATISTICS {
 
 extern "C" NTSTATUS XBOXAPI PsQueryStatistics(PS_STATISTICS* stats) {
     if (stats->Length != sizeof(PS_STATISTICS)) return X_STATUS_INVALID_PARAMETER;
-    stats->ThreadCount = g_next_thread_id;   // an upper bound for now
-    stats->HandleCount = 0;
+    stats->ThreadCount = xk_live_thread_count();
+    stats->HandleCount = (ULONG)ObpObjectHandleTable.HandleCount;
     return X_STATUS_SUCCESS;
 }
 XK_EXPORT(PsQueryStatistics);

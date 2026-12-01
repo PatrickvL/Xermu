@@ -274,6 +274,7 @@ void xk_unwait_priority(XkThread* t, KPRIORITY increment);   // boost and wait c
 [[noreturn]] void xk_idle_loop();
 void xk_start_thread_reports();   // with the trace on: every thread, every 10 s of guest time
 void xk_reap_threads();
+ULONG xk_live_thread_count();
 
 // ---- Dispatcher objects and waits (wait.cpp) ---------------------------------------
 void xk_wait_test(DISPATCHER_HEADER* object, KPRIORITY increment);   // DISPATCH_LEVEL

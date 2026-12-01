@@ -23,11 +23,36 @@ extern "C" ULONG HalBootSMCVideoMode = 0;
 XK_EXPORT_DATA(HalBootSMCVideoMode);
 
 namespace {
-char g_model[] = "XBOX HDD";
-char g_serial[] = "0123456789";
-ANSI_STRING g_model_string = {sizeof g_model - 1, sizeof g_model, g_model};
-ANSI_STRING g_serial_string = {sizeof g_serial - 1, sizeof g_serial, g_serial};
+// Filled from the drive's IDENTIFY data at boot (xk_set_disk_identity);
+// these stand in when it does not answer.
+char g_model[41] = "XBOX HDD";
+char g_serial[21] = "0123456789";
+ANSI_STRING g_model_string = {8, sizeof g_model, g_model};
+ANSI_STRING g_serial_string = {10, sizeof g_serial, g_serial};
+
+// An IDENTIFY string: two characters per word, high byte first, padded with
+// spaces (dropped here, as is leading padding).
+void identify_string(const USHORT* words, ULONG count, char* out, ANSI_STRING* s) {
+    ULONG n = 0;
+    for (ULONG i = 0; i < count; ++i) {
+        out[n++] = (char)(words[i] >> 8);
+        out[n++] = (char)(words[i] & 0xFF);
+    }
+    ULONG start = 0;
+    while (start < n && out[start] == ' ') ++start;
+    while (n > start && (out[n - 1] == ' ' || out[n - 1] == 0)) --n;
+    if (start) memmove(out, out + start, n - start);
+    n -= start;
+    out[n] = 0;
+    s->Length = (USHORT)n;
+}
 }  // namespace
+
+// Words 10-19 are the serial number, 27-46 the model.
+void xk_set_disk_identity(const USHORT* words) {
+    identify_string(words + 27, 20, g_model, &g_model_string);
+    identify_string(words + 10, 10, g_serial, &g_serial_string);
+}
 extern "C" ANSI_STRING* HalDiskModelNumber = &g_model_string;
 XK_EXPORT_DATA(HalDiskModelNumber);
 extern "C" ANSI_STRING* HalDiskSerialNumber = &g_serial_string;

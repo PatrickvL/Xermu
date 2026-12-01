@@ -723,6 +723,17 @@ static NTSTATUS XBOXAPI XdvdfsIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObj
 	}
 	break;
 
+	case FileFsFullSizeInformation: {   // as FileFsSizeInformation: nothing free on a disc
+		PFILE_FS_FULL_SIZE_INFORMATION FullInformation = (PFILE_FS_FULL_SIZE_INFORMATION)Irp->UserBuffer;
+		FullInformation->TotalAllocationUnits.QuadPart = VolumeExtension->PartitionSectorCount;
+		FullInformation->CallerAvailableAllocationUnits.QuadPart = 0;
+		FullInformation->ActualAvailableAllocationUnits.QuadPart = 0;
+		FullInformation->SectorsPerAllocationUnit = 1;
+		FullInformation->BytesPerSector = CDROM_SECTOR_SIZE;
+		BytesWritten = sizeof(FILE_FS_FULL_SIZE_INFORMATION);
+	}
+	break;
+
 	case FileFsDeviceInformation: {
 		PFILE_FS_DEVICE_INFORMATION DeviceInformation = (PFILE_FS_DEVICE_INFORMATION)Irp->UserBuffer;
 		DeviceInformation->DeviceType = FILE_DEVICE_CD_ROM;

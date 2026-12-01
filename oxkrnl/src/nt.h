@@ -13,6 +13,7 @@ extern "C" {
 NTSTATUS XBOXAPI NtClose(void* handle);
 NTSTATUS XBOXAPI NtDuplicateObject(void* source_handle, void** target_handle, ULONG options);
 NTSTATUS XBOXAPI NtCreateDirectoryObject(void** handle, OBJECT_ATTRIBUTES* attributes);
+NTSTATUS XBOXAPI NtOpenDirectoryObject(void** handle, OBJECT_ATTRIBUTES* attributes);
 NTSTATUS XBOXAPI NtWaitForSingleObjectEx(void* handle, CHAR mode, BOOLEAN alertable, LARGE_INTEGER* timeout);
 NTSTATUS XBOXAPI NtWaitForSingleObject(void* handle, BOOLEAN alertable, LARGE_INTEGER* timeout);
 NTSTATUS XBOXAPI NtOpenSymbolicLinkObject(void** handle, OBJECT_ATTRIBUTES* attributes);

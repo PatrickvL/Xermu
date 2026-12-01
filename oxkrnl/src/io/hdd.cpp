@@ -148,6 +148,13 @@ BOOLEAN HddInitDriver()
 
 	NtClose(Handle);
 
+	// The drive's model and serial number for HalDiskModelNumber /
+	// HalDiskSerialNumber.
+	static USHORT Identify[256];
+	if (AtaIdentify(Identify)) {
+		xk_set_disk_identity(Identify);
+	}
+
 	XBOX_PARTITION_TABLE PartitionTable;
 	HddReadPartitionTable(&PartitionTable);
 

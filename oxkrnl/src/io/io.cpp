@@ -1001,14 +1001,38 @@ PIRP IoAllocateIrpNoFail(CCHAR StackSize)
 // fork, branch xermu @ 34e7e7b) src/io/io.cpp.
 extern "C" {
 
+// The file system's dismount routine for its volume device; FATX volumes
+// leave their partition, so the next open mounts it again.
+NTSTATUS XBOXAPI IoDismountVolume
+(
+	PDEVICE_OBJECT DeviceObject
+)
+{
+	PDRIVER_DISMOUNTVOLUME Dismount = DeviceObject->DriverObject->DriverDismountVolume;
+	return Dismount ? Dismount(DeviceObject) : STATUS_SUCCESS;
+}
+XK_EXPORT(IoDismountVolume);
+
+// The volume mounted on the named device (e.g. \Device\Harddisk0\Partition1),
+// if any, is dismounted; a device with none mounted succeeds.
 NTSTATUS XBOXAPI IoDismountVolumeByName
 (
 	PSTRING VolumeName
 )
 {
-	// Stub: the file systems keep no cached state to write back, and none
-	// implements DriverDismountVolume yet
-	return STATUS_SUCCESS;
+	PDEVICE_OBJECT Device;
+	NTSTATUS Status = ObReferenceObjectByName(VolumeName, OBJ_CASE_INSENSITIVE, &IoDeviceObjectType, nullptr, (PVOID *)&Device);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
+	PDEVICE_OBJECT Mounted = Device->MountedOrSelfDevice;
+	KfLowerIrql(OldIrql);
+	if (Mounted && Mounted != Device) {
+		Status = IoDismountVolume(Mounted);
+	}
+	ObfDereferenceObject(Device);
+	return Status;
 }
 XK_EXPORT(IoDismountVolumeByName);
 

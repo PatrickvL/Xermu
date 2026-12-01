@@ -276,6 +276,16 @@ void xk_terminate_current_thread(NTSTATUS status) {
     xk_panic("a terminated thread ran again");
 }
 
+// Threads that exist and have not terminated (the idle thread not counted).
+ULONG xk_live_thread_count() {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    ULONG n = 0;
+    for (LIST_ENTRY* e = g_threads.Flink; e != &g_threads; e = e->Flink)
+        n += XK_CONTAINING(e, XkThread, ThreadListEntry)->State != Terminated;
+    xk_lower_irql(old);
+    return n;
+}
+
 void xk_reap_threads() {
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     while (!list_empty(&g_reaper)) {

@@ -67,11 +67,13 @@ static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Ir
 static NTSTATUS XBOXAPI FatxIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI FatxIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS FatxVolumeIo(PFATX_VOLUME_EXTENSION Vol, PIRP Irp, BOOLEAN Write);
+static NTSTATUS XBOXAPI FatxDriverDismountVolume(PDEVICE_OBJECT DeviceObject);
+static VOID FatxMarkDismounted(PDEVICE_OBJECT DeviceObject, PFATX_VOLUME_EXTENSION Vol);
 
 static DRIVER_OBJECT FatxDriverObject = {
 	nullptr,                               // DriverStartIo
 	nullptr,                               // DriverDeleteDevice
-	IopUnimplementedDriverDismountVolume,  // DriverDismountVolume
+	FatxDriverDismountVolume,              // DriverDismountVolume
 	{
 		FatxIrpCreate,                  // IRP_MJ_CREATE
 		FatxIrpClose,                   // IRP_MJ_CLOSE
@@ -1335,6 +1337,13 @@ static NTSTATUS XBOXAPI FatxIrpWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	return FatxCompleteRequest(Irp, (written == 0) ? STATUS_DISK_FULL : STATUS_SUCCESS, Vol);
 }
 
+// What a file of `size` bytes occupies: whole clusters.
+static ULONGLONG FatxAllocationSize(PFATX_VOLUME_EXTENSION Vol, ULONGLONG size)
+{
+	const ULONGLONG c = Vol->BytesPerCluster;
+	return (size + c - 1) / c * c;
+}
+
 static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
@@ -1359,7 +1368,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 	switch (isp->Parameters.QueryFile.FileInformationClass) {
 	case FileStandardInformation: {
 		PFILE_STANDARD_INFORMATION si = (PFILE_STANDARD_INFORMATION)Irp->UserBuffer;
-		si->AllocationSize.QuadPart = file ? file->FileSize : 0;
+		si->AllocationSize.QuadPart = file ? FatxAllocationSize(Vol, file->FileSize) : 0;
 		si->EndOfFile.QuadPart = file ? file->FileSize : 0;
 		si->NumberOfLinks = 1;
 		si->DeletePending = file ? file->DeletePending : FALSE;
@@ -1396,7 +1405,7 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 		}
 		else {
 			ni->FileAttributes = file && file->Attributes ? file->Attributes : FILE_ATTRIBUTE_NORMAL;
-			ni->AllocationSize.QuadPart = file ? file->FileSize : 0;
+			ni->AllocationSize.QuadPart = file ? FatxAllocationSize(Vol, file->FileSize) : 0;
 			ni->EndOfFile.QuadPart = file ? file->FileSize : 0;
 		}
 		bytes = sizeof(FILE_NETWORK_OPEN_INFORMATION);
@@ -1405,6 +1414,14 @@ static NTSTATUS XBOXAPI FatxIrpQueryInformation(PDEVICE_OBJECT DeviceObject, PIR
 	case FileAlignmentInformation:
 		((PFILE_ALIGNMENT_INFORMATION)Irp->UserBuffer)->AlignmentRequirement = DeviceObject->AlignmentRequirement;
 		bytes = sizeof(FILE_ALIGNMENT_INFORMATION);
+		break;
+	case FileInternalInformation:   // a number unique on the volume: where the directory entry is
+		((PFILE_INTERNAL_INFORMATION)Irp->UserBuffer)->IndexNumber.QuadPart = file ? (LONGLONG)file->DirentOffset : 0;
+		bytes = sizeof(FILE_INTERNAL_INFORMATION);
+		break;
+	case FileEaInformation:         // FATX has no extended attributes
+		((PFILE_EA_INFORMATION)Irp->UserBuffer)->EaSize = 0;
+		bytes = sizeof(FILE_EA_INFORMATION);
 		break;
 	default:
 		Status = STATUS_INVALID_PARAMETER;
@@ -1442,6 +1459,16 @@ static NTSTATUS XBOXAPI FatxIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObjec
 		si->SectorsPerAllocationUnit = Vol->BytesPerCluster / Vol->SectorSize;
 		si->BytesPerSector = Vol->SectorSize;
 		bytes = sizeof(FILE_FS_SIZE_INFORMATION);
+		break;
+	}
+	case FileFsFullSizeInformation: {   // GetDiskFreeSpaceEx; no quotas, so caller = actual
+		PFILE_FS_FULL_SIZE_INFORMATION fi = (PFILE_FS_FULL_SIZE_INFORMATION)Irp->UserBuffer;
+		fi->TotalAllocationUnits.QuadPart = Vol->NumberOfClusters;
+		fi->CallerAvailableAllocationUnits.QuadPart = Vol->NumberOfClustersAvailable;
+		fi->ActualAvailableAllocationUnits.QuadPart = Vol->NumberOfClustersAvailable;
+		fi->SectorsPerAllocationUnit = Vol->BytesPerCluster / Vol->SectorSize;
+		fi->BytesPerSector = Vol->SectorSize;
+		bytes = sizeof(FILE_FS_FULL_SIZE_INFORMATION);
 		break;
 	}
 	case FileFsDeviceInformation: {
@@ -1951,15 +1978,37 @@ static NTSTATUS XBOXAPI FatxIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PI
 	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
 		return FatxCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, Vol);
 	}
+	FatxMarkDismounted(DeviceObject, Vol);
+	NTSTATUS Status = FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	IoDeleteDevice(DeviceObject);
+	return Status;
+}
+
+// The volume lock is held.
+static VOID FatxMarkDismounted(PDEVICE_OBJECT DeviceObject, PFATX_VOLUME_EXTENSION Vol)
+{
 	Vol->Flags |= FATX_VOLUME_DISMOUNTED;
 	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
 	if (Vol->TargetDeviceObject->MountedOrSelfDevice == DeviceObject) {
 		Vol->TargetDeviceObject->MountedOrSelfDevice = nullptr;
 	}
 	KfLowerIrql(OldIrql);
-	NTSTATUS Status = FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+}
+
+// IoDismountVolume: as FSCTL_DISMOUNT_VOLUME, without a request (writes go to
+// the disk before they complete, so nothing is left to write back).
+static NTSTATUS XBOXAPI FatxDriverDismountVolume(PDEVICE_OBJECT DeviceObject)
+{
+	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	FatxVolumeLockExclusive(Vol);
+	if (Vol->Flags & FATX_VOLUME_DISMOUNTED) {
+		FatxVolumeUnlock(Vol);
+		return STATUS_VOLUME_DISMOUNTED;
+	}
+	FatxMarkDismounted(DeviceObject, Vol);
+	FatxVolumeUnlock(Vol);
 	IoDeleteDevice(DeviceObject);
-	return Status;
+	return STATUS_SUCCESS;
 }
 
 // Reads and writes on a volume handle reach the partition's sectors.
