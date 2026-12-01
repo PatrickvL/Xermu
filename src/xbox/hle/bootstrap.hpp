@@ -1353,8 +1353,22 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     const uint64_t ran = sys.hw->device_time - step_start_time;
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
-    if ((sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) && sys.exec->tick_fn)
-        for (int t = 0; t < 716; ++t) sys.exec->tick_fn(sys.exec->tick_user);
+    // The advance ends early at an interrupt, as an idle CPU wakes for one:
+    // a line with a connected ISR that rises ends it, so the next step calls
+    // the ISR within a device tick.  (Run to its end, it delayed the APU's
+    // front-end traps, which DirectSound's ISR resumes, by up to 1.5 audio
+    // frames each; the SE skips a frame while the front end is trapped.)
+    if ((sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) && sys.exec->tick_fn) {
+        uint32_t seen = sys.irq_lines_seen;
+        for (int t = 0; t < 716; ++t) {
+            sys.exec->tick_fn(sys.exec->tick_user);
+            if (sys.hle_heap.isrs.empty()) continue;
+            const uint32_t lines = hle_pending_lines(sys);
+            if (lines & ~seen) break;
+            seen = lines;
+        }
+        sys.irq_lines_seen = seen;
+    }
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
     if (sys.hle_heap.sync_progress) {

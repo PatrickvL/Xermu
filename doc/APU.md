@@ -133,6 +133,14 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   Those HLE runs were mostly loading: measured later in windows of 15000
   frames (10 s) while its music played, 17-25 % were lost, about the same
   before and after the HLE scheduler started to follow thread priorities.
+  The cause was under HLE: a kernel call that ended a thread's turn
+  fast-forwarded device time to the next interrupt as an HLT does (up to
+  1024 ticks, two frames), and a blocked step's 716-tick advance did not
+  stop at an interrupt, so DirectSound's ISR, which resumes the front end,
+  often ran 8 or more frames after the trap (about half of the traps,
+  some 32 or more).  With both changed, in one headless run of 150 s:
+  every trap resumed within a frame, and 1.0-2.1 % of the frames were lost
+  per 10 s window (seams there not re-measured).
   Gauntlet Dark Legacy, captured under oxkrnl with scripted input: 20 jumps
   above 0.25 from 7.3 s of a 12 s WAV, seams at the block phases (7/8,
   30/31), and the GP's output per frame (XERMU_APU_GP_DUMP) about 8
