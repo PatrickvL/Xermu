@@ -10,6 +10,7 @@
 #include "xbe_loader.hpp"
 #include "cpu/log.hpp"
 #include "hle_fs.hpp"
+#include "hle_des.hpp"
 #include "xbox/nvnet.hpp"
 #include "xbox/smbus.hpp"
 #include "xbox/sha1.hpp"
@@ -514,6 +515,60 @@ inline void write_guest_ansi_string(uint8_t* ram, uint32_t str_va,
     memcpy(ram + buf_va, text, len + 1);
 }
 
+// OBJECT_TYPE {AllocateProcedure, FreeProcedure, CloseProcedure,
+// DeleteProcedure, ParseProcedure, DefaultObject, PoolTag} and the
+// OBJECT_HEADER {PointerCount, HandleCount, Type, Flags} before each object
+// body this kernel allocates (ob_create_object).
+namespace obtype {
+constexpr uint32_t ALLOCATE = 0x00, FREE = 0x04, CLOSE = 0x08, DELETE_PROC = 0x0C, PARSE = 0x10,
+                   DEFAULT_OBJECT = 0x14, POOL_TAG = 0x18;
+constexpr uint32_t HEADER = 0x10, HDR_POINTER_COUNT = 0x00, HDR_HANDLE_COUNT = 0x04, HDR_TYPE = 0x08;
+}
+
+// The object type exports as a console has them (Xbox kernel test suite):
+// they allocate and free through the ExAllocatePoolWithTag and ExFreePool
+// exports, have the pool tags and close/delete/parse procedures it finds
+// (mutants, timers, symbolic links and I/O completions a delete procedure;
+// devices a parse procedure; files all three), and dispatcher objects their
+// header at offset 0 as DefaultObject (files their Event, at 0x38; the
+// others a kernel event, ObpDefaultObject).  This kernel calls none of the
+// procedures: they point at a RET in the kernel image, only so that they are
+// valid addresses (MmIsAddressValid).
+inline void init_object_types(uint8_t* ram) {
+    auto wr = [&](uint32_t a, uint32_t v) { memcpy(ram + a, &v, 4); };
+    const uint32_t ret = hle_stub_addr(161);                   // KfLowerIrql's native stub: RET
+    const uint32_t def = hle_guest_addr(KDATA_ObpDefaultObject());
+    struct T { uint32_t off, tag; bool close, del, parse; uint32_t default_object; };
+    const T types[] = {
+        {KDATA_OFF_ExEventObjectType,        0x76657645u, false, false, false, 0},     // 'Eve'
+        {KDATA_OFF_ExMutantObjectType,       0x6174754Du, false, true,  false, 0},     // 'Muta'
+        {KDATA_OFF_ExSemaphoreObjectType,    0x616D6553u, false, false, false, 0},     // 'Sema'
+        {KDATA_OFF_ExTimerObjectType,        0x656D6954u, false, true,  false, 0},     // 'Time'
+        {KDATA_OFF_IoCompletionObjectType,   0x706D6F43u, false, true,  false, 0},     // 'Comp'
+        {KDATA_OFF_IoDeviceObjectType,       0x69766544u, false, false, true,  def},   // 'Devi'
+        {KDATA_OFF_IoFileObjectType,         0x656C6946u, true,  true,  true,  0x38},  // 'File'
+        {KDATA_OFF_ObDirectoryObjectType,    0x65726944u, false, false, false, def},   // 'Dire'
+        {KDATA_OFF_ObSymbolicLinkObjectType, 0x626D7953u, false, true,  false, def},   // 'Symb'
+        {KDATA_OFF_PsThreadObjectType,       0x65726854u, false, false, false, 0},     // 'Thre'
+    };
+    for (const T& t : types) {
+        const uint32_t a = KDATA_BASE + t.off;
+        wr(a + obtype::ALLOCATE, kernel_export_addr(15));          // ExAllocatePoolWithTag
+        wr(a + obtype::FREE, kernel_export_addr(17));              // ExFreePool
+        wr(a + obtype::CLOSE, t.close ? ret : 0);
+        wr(a + obtype::DELETE_PROC, t.del ? ret : 0);
+        wr(a + obtype::PARSE, t.parse ? ret : 0);
+        wr(a + obtype::DEFAULT_OBJECT, t.default_object);
+        wr(a + obtype::POOL_TAG, t.tag);
+    }
+    // ObpDefaultObject: a notification event, signaled.
+    const uint32_t e = KDATA_ObpDefaultObject();
+    wr(e, 0x00040000u);
+    wr(e + 4, 1);
+    wr(e + 8, hle_guest_addr(e + 8));
+    wr(e + 12, hle_guest_addr(e + 8));
+}
+
 // Initialize kernel data exports in guest RAM.
 // Sets up scalar values, time counters, ANSI_STRING data exports, and
 // hardware info.  Object type stubs are left zeroed (valid address is enough).
@@ -575,7 +630,7 @@ inline void init_kernel_data(uint8_t* ram) {
 
     // IdexChannelObject: zeroed is fine (not actively used in HLE)
     // MmGlobalData: zeroed (not actively used)
-    // Object type structures: zeroed is OK — they just need valid addresses
+    init_object_types(ram);
     // Encryption keys: all zero (no real key data in HLE mode)
 }
 
@@ -666,7 +721,8 @@ struct XbeHeap {
     // on; at zero the object is freed.  Objects the guest initialises in its
     // own memory (KeInitializeEvent, ...) are not counted.
     std::unordered_map<uint32_t, uint32_t> refs;
-    // A new object, counted from zero references.
+    // A new object (from ob_create_object: after its OBJECT_HEADER), counted
+    // from zero references.
     void track_object(uint32_t obj) { if (obj) refs[obj] = 0; }
     void ref_object(uint32_t obj) {
         if (auto it = refs.find(obj); it != refs.end()) ++it->second;
@@ -700,7 +756,7 @@ struct XbeHeap {
             it = it->second == obj ? pulsed.erase(it) : std::next(it);
         io_completion_packets.erase(obj);
         timers.erase(obj);
-        free(obj);
+        free(obj - 0x10);                           // after its OBJECT_HEADER (ob_create_object)
     }
     // Thread objects by the thread's own handle (the one the scheduler
     // knows), kept when the guest closes that handle: an exiting thread still
@@ -743,9 +799,9 @@ struct XbeHeap {
     // A named object's name goes with its last handle (ObpDetachNamedObject).
     bool close_object(uint32_t handle) {
         thread_aliases.erase(handle);
-        if (symlinks.erase(handle)) return true;
+        const bool link = symlinks.erase(handle) > 0;
         auto it = objects.find(handle);
-        if (it == objects.end()) return false;
+        if (it == objects.end()) return link;
         const uint32_t obj = it->second;
         objects.erase(it);
         if (!named_objects.empty() &&
@@ -773,6 +829,8 @@ struct XbeHeap {
         const uint32_t obj = it->second;
         uint32_t one = 1;
         memcpy(ram + obj + 4, &one, 4);
+        ram[obj + 0x2C] = 4;                        // KTHREAD State: Terminated
+        ram[obj + 0x77] = 1;                        // KTHREAD HasTerminated
         sync_progress = true;
         satisfy_waiters(ram, ram_size, obj);
         thread_objects.erase(it);
@@ -1689,12 +1747,47 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     case ORD_IoCreateSymbolicLink: {
         // (POBJECT_STRING SymbolicLinkName, POBJECT_STRING DeviceName)
-        io_create_symbolic_link(*heap, mem.object_string(arg(0)), mem.object_string(arg(1)));
+        // As a console checks the names (Xbox kernel test suite): the target
+        // must be an absolute name of an existing object (a device, a path
+        // that exists on one, a named object, a link), else
+        // STATUS_INVALID_PARAMETER, or STATUS_OBJECT_NAME_NOT_FOUND for a
+        // path inside a device that does not exist; the link's name must be
+        // absolute (STATUS_OBJECT_NAME_INVALID), in an object directory
+        // (STATUS_OBJECT_PATH_NOT_FOUND: "\Device\Harddisk0" is not one)
+        // and new (STATUS_OBJECT_NAME_COLLISION).  No name (a null pointer)
+        // makes an unnamed link: success, nothing to resolve.
+        auto lower_str = [](std::string v) { for (auto& c : v) c = (char)tolower((unsigned char)c); return v; };
+        const std::string target = arg(1) && mem.rd32(arg(1) + 4) ? mem.object_string(arg(1)) : std::string();
+        if (target.empty() || target[0] != '\\') return finish(0xC000000Du, 2);       // INVALID_PARAMETER
+        {
+            std::string t = target;
+            while (t.size() > 1 && t.back() == '\\') t.pop_back();
+            static const char* const dirs[] = {"\\", "\\??", "\\device", "\\win32namedobjects"};
+            const std::string lt = lower_str(t);
+            const bool named = heap->named_objects.count({0, lt}) > 0 ||
+                               std::any_of(std::begin(dirs), std::end(dirs), [&](const char* d) { return lt == d; });
+            if (!named) {
+                const HleFs::Resolved r = fs.resolve(target);
+                if (r.device < 0) return finish(0xC000000Du, 2);
+                std::error_code ec;
+                if (!r.volume && !r.host.empty() && !std::filesystem::exists(r.host, ec))
+                    return finish(OBJECT_NAME_NOT_FOUND, 2);
+            }
+        }
+        if (!arg(0)) return finish(SUCCESS, 2);
+        const std::string link = mem.rd32(arg(0) + 4) ? mem.object_string(arg(0)) : std::string();
+        if (link.empty() || link[0] != '\\') return finish(0xC0000033u, 2);           // OBJECT_NAME_INVALID
+        const std::string parent = lower_str(link.substr(0, link.find_last_of('\\')));
+        if (!parent.empty() && parent != "\\??" && parent != "\\device" && parent != "\\win32namedobjects")
+            return finish(0xC000003Au, 2);                                              // OBJECT_PATH_NOT_FOUND
+        if (fs.has_link(link)) return finish(0xC0000035u, 2);                          // OBJECT_NAME_COLLISION
+        io_create_symbolic_link(*heap, link, target);
         return finish(SUCCESS, 2);
     }
 
     case ORD_IoDeleteSymbolicLink: {
-        std::string link = mem.object_string(arg(0));
+        const std::string link = arg(0) && mem.rd32(arg(0) + 4) ? mem.object_string(arg(0)) : std::string();
+        if (link.empty()) return finish(0xC0000033u, 1);                               // OBJECT_NAME_INVALID
         bool found = fs.delete_link(link);
         return finish(found ? SUCCESS : OBJECT_NAME_NOT_FOUND, 1);
     }
@@ -1740,14 +1833,23 @@ inline void ke_initialize_dispatcher_header(Executor& exec, uint32_t obj, uint8_
     mem.wr32(obj + dh::WAIT_LIST_HEAD + 4, obj + dh::WAIT_LIST_HEAD);
 }
 
-// ObCreateObject: zeroed kernel memory for a new object, counted from zero
-// references (ObInsertObject's handle adds one).  0 when memory ran out.
-inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size) {
-    const uint32_t obj = heap.alloc(size, 16);
-    if (obj) memset(gptr(exec, obj), 0, size);
+// ObCreateObject: zeroed kernel memory for a new object of type `type` (an
+// object type export as the guest holds it), after its OBJECT_HEADER, which
+// names the type (the Xbox kernel test suite reads it at the body - 8);
+// counted from zero references (ObInsertObject's handle adds one; the
+// counts are kept in XbeHeap::refs, not in the header).  0 when memory ran
+// out.
+inline uint32_t ob_create_object(XbeHeap& heap, Executor& exec, uint32_t size, uint32_t type) {
+    const uint32_t block = heap.alloc(size + obtype::HEADER, 16);
+    if (!block) return 0;
+    memset(gptr(exec, block), 0, size + obtype::HEADER);
+    memcpy(gptr(exec, block + obtype::HDR_TYPE), &type, 4);
+    const uint32_t obj = block + obtype::HEADER;
     heap.track_object(obj);
     return obj;
 }
+// The guest address of the object type export at KDATA offset `off`.
+inline uint32_t ob_type_export(uint32_t off) { return hle_guest_addr(KDATA_BASE + off); }
 
 // KeInitializeTimerEx's work: an unset, unsignaled notification (0) or
 // synchronization (1) timer.  KTIMER: Header (Type, Absolute, Size,
@@ -1816,6 +1918,8 @@ inline void ke_initialize_queue(Executor& exec, uint32_t q, uint32_t count) {
     mem.wr32(q + kqueue::THREAD_LIST + 4, q + kqueue::THREAD_LIST);
 }
 
+inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type);
+
 inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     using namespace hle_sync;
     GuestMem mem = guest_mem(exec);
@@ -1832,7 +1936,18 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     auto init_header = [&](uint32_t obj, uint8_t type, uint8_t size_dw, int32_t state) {
         ke_initialize_dispatcher_header(exec, obj, type, size_dw, state);
     };
-    auto new_object = [&](uint32_t size) { return ob_create_object(*heap, exec, size); };
+    auto new_object = [&](uint32_t size, uint32_t type) { return ob_create_object(*heap, exec, size, type); };
+    // The object type export of a kind of object create_object makes.
+    auto type_of_kind = [&](uint8_t kind) {
+        switch (kind) {
+        case MUTANT:             return ob_type_export(KDATA_OFF_ExMutantObjectType);
+        case SEMAPHORE:          return ob_type_export(KDATA_OFF_ExSemaphoreObjectType);
+        case TIMER_NOTIFICATION: return ob_type_export(KDATA_OFF_ExTimerObjectType);
+        case QUEUE:              return ob_type_export(KDATA_OFF_IoCompletionObjectType);
+        case OB_DIRECTORY:       return ob_type_export(KDATA_OFF_ObDirectoryObjectType);
+        default:                 return ob_type_export(KDATA_OFF_ExEventObjectType);
+        }
+    };
     auto add_handle = [&](uint32_t handle_ptr, uint32_t obj) {
         const uint32_t h = heap->add_object_handle(obj);
         mem.wr32(handle_ptr, h);
@@ -1896,7 +2011,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 return finish(0x40000000u, nargs);                                    // NAME_EXISTS
             }
         }
-        uint32_t obj = new_object(size);
+        uint32_t obj = new_object(size, type_of_kind(kind));
         if (!obj) return finish(0xC0000017u, nargs);
         make(obj);
         if (named) heap->named_objects[n.key] = obj;
@@ -2122,6 +2237,74 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             if (const uint32_t me = current_kthread()) mem.wr32(me + 0x68, mem.rd32(me + 0x68) + 1);
         return finish(0, 1);
     }
+    // ---- read/write locks ----
+    // ERWLOCK: LockCount (0x00, -1 when free), WritersWaitingCount (0x04),
+    // ReadersWaitingCount (0x08), ReadersEntryCount (0x0C), WriterEvent
+    // (0x10, a synchronization KEVENT), ReaderSemaphore (0x20, a KSEMAPHORE).
+    // NT's algorithm: a writer that finds the lock taken waits on the event,
+    // readers wait on the semaphore while a writer holds or waits for it; the
+    // last release hands the lock to the waiting readers, else to a writer.
+    // A thread that waits retries the wait only (cs_waiting holds the object
+    // it waits on).  The counts are what the Xbox kernel test suite reads.
+    case ORD_ExInitializeReadWriteLock: {
+        const uint32_t l = arg(0);
+        mem.wr32(l, 0xFFFFFFFFu);
+        mem.wr32(l + 4, 0); mem.wr32(l + 8, 0); mem.wr32(l + 12, 0);
+        init_header(l + 0x10, EVENT_SYNCHRONIZATION, 4, 0);
+        init_header(l + 0x20, SEMAPHORE, 5, 0);
+        mem.wr32(l + 0x30, 0x7FFFFFFFu);
+        return finish(0, 1);
+    }
+    case ORD_ExAcquireReadWriteLockExclusive:
+    case ORD_ExAcquireReadWriteLockShared: {
+        const uint32_t l = arg(0), fs = exec.ctx.fs_base;
+        const bool exclusive = ordinal == ORD_ExAcquireReadWriteLockExclusive;
+        const uint32_t obj = exclusive ? l + 0x10 : l + 0x20;
+        if (auto w = heap->cs_waiting.find(fs); w != heap->cs_waiting.end() && w->second == obj) {
+            wait({obj}, false, 0, 1);                      // still waiting
+            if (!heap->waiting_on.count(fs)) heap->cs_waiting.erase(fs);
+            return true;
+        }
+        const bool must_wait = exclusive || mem.rd32(l + 12) == 0 || mem.rd32(l + 4) != 0;
+        const int32_t lock = (int32_t)mem.rd32(l) + 1;
+        mem.wr32(l, (uint32_t)lock);
+        if (lock == 0 || !must_wait) {
+            if (!exclusive) mem.wr32(l + 12, mem.rd32(l + 12) + 1);   // ReadersEntryCount
+            return finish(0, 1);
+        }
+        const uint32_t waiting = exclusive ? l + 4 : l + 8;
+        mem.wr32(waiting, mem.rd32(waiting) + 1);
+        heap->cs_waiting[fs] = obj;
+        wait({obj}, false, 0, 1);
+        if (!heap->waiting_on.count(fs)) heap->cs_waiting.erase(fs);
+        return true;
+    }
+    case ORD_ExReleaseReadWriteLock: {
+        const uint32_t l = arg(0);
+        const int32_t lock = (int32_t)mem.rd32(l) - 1;
+        mem.wr32(l, (uint32_t)lock);
+        if (lock == -1) { mem.wr32(l + 12, 0); return finish(0, 1); }
+        const uint32_t entries = mem.rd32(l + 12);
+        if (entries == 0) {
+            if (const uint32_t readers = mem.rd32(l + 8)) {   // the waiting readers enter
+                mem.wr32(l + 12, readers);
+                mem.wr32(l + 8, 0);
+                set_sig(l + 0x20, signal(l + 0x20) + (int32_t)readers);
+                heap->sync_progress = true;
+                wake(l + 0x20);
+                return finish(0, 1);
+            }
+        } else {
+            mem.wr32(l + 12, entries - 1);
+            if (entries - 1 != 0) return finish(0, 1);
+        }
+        mem.wr32(l + 4, mem.rd32(l + 4) - 1);                 // a waiting writer enters
+        set_sig(l + 0x10, 1);
+        heap->sync_progress = true;
+        wake(l + 0x10);
+        return finish(0, 1);
+    }
+
     case ORD_KeEnterCriticalRegion:
     case ORD_KeLeaveCriticalRegion:
         if (const uint32_t me = current_kthread())
@@ -2188,13 +2371,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (n.status || n.key.second.empty()) return finish(n.status ? n.status : 0xC0000033u, 4);
         auto it = heap->named_objects.find(n.key);
         if (it == heap->named_objects.end()) return finish(0xC0000034u, 4);  // NAME_NOT_FOUND
-        const uint32_t type = hle_ram_addr(arg(1));
-        if (type) {
-            const uint8_t kind = type == KDATA_BASE + KDATA_OFF_ExEventObjectType     ? EVENT_NOTIFICATION
-                               : type == KDATA_BASE + KDATA_OFF_ExMutantObjectType    ? MUTANT
-                               : type == KDATA_BASE + KDATA_OFF_ExSemaphoreObjectType ? SEMAPHORE : 0xFF;
-            if (kind_of(it->second) != kind) return finish(0xC0000024u, 4);  // TYPE_MISMATCH
-        }
+        if (!ob_type_matches(exec, *heap, it->second, arg(1))) return finish(0xC0000024u, 4);  // TYPE_MISMATCH
         add_handle(arg(3), it->second);
         return finish(0, 4);
     }
@@ -2499,7 +2676,14 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     }
     case 201: { // NTSTATUS NtOpenDirectoryObject(PHANDLE, POBJECT_ATTRIBUTES)
         mem.wr32(arg(0), 0);
-        const ObjName n = object_name(arg(1));
+        ObjName n = object_name(arg(1));
+        // No name: the root directory itself, ObDosDevicesDirectory() (-3) or
+        // ObWin32NamedObjectsDirectory() (-4) (Xbox kernel test suite).
+        if (!n.status && n.key.second.empty() && arg(1) && !mem.rd32(arg(1) + 4)) {
+            const uint32_t root = mem.rd32(arg(1));
+            if (root == 0xFFFFFFFDu) n.key = {0, "\\??"};
+            else if (root == 0xFFFFFFFCu) n.key = {0, "\\win32namedobjects"};
+        }
         if (n.status || n.key.second.empty()) return finish(n.status ? n.status : 0xC0000033u, 2);
         auto it = heap->named_objects.find(n.key);
         if (it == heap->named_objects.end()) {
@@ -2508,7 +2692,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             if (n.key.first || std::none_of(std::begin(builtin), std::end(builtin),
                                             [&](const char* b) { return n.key.second == b; }))
                 return finish(0xC0000034u, 2);                  // NAME_NOT_FOUND
-            const uint32_t obj = new_object(16);
+            const uint32_t obj = new_object(16, ob_type_export(KDATA_OFF_ObDirectoryObjectType));
             if (!obj) return finish(0xC0000017u, 2);
             mem.wr32(obj, OB_DIRECTORY);
             heap->ref_object(obj);                              // permanent
@@ -2528,7 +2712,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     // ---- the object manager ----
     case 239: { // NTSTATUS ObCreateObject(POBJECT_TYPE, POBJECT_ATTRIBUTES, ULONG ObjectBodySize, PVOID* Object)
-        const uint32_t obj = new_object(std::max<uint32_t>(arg(2), 4));
+        const uint32_t obj = new_object(std::max<uint32_t>(arg(2), 4), arg(0));
         mem.wr32(arg(3), obj);
         return finish(obj ? 0 : 0xC0000017u, 4);
     }
@@ -2624,7 +2808,9 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
 inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
     // The thread object: signaled when the thread exits; referenced by
     // its handle and by the running thread.
-    const uint32_t obj = ob_create_object(heap, exec, xboxkrnl::dispatcher_header::BYTES);
+    // ETHREAD-sized (0x140): XAPI's GetExitCodeThread reads it (HasTerminated
+    // 0x77, ExitStatus 0x120, set when the thread exits).
+    const uint32_t obj = ob_create_object(heap, exec, 0x140, ob_type_export(KDATA_OFF_PsThreadObjectType));
     if (obj) {
         ke_initialize_dispatcher_header(exec, obj, xboxkrnl::object_type::THREAD,
                                         xboxkrnl::dispatcher_header::BYTES / 4, 0);
@@ -2887,6 +3073,48 @@ inline void hle_civil_from_days(int64_t z, int& y, int& m, int& d) {
     y = (int)(yoe + era * 400 + (m <= 2));
 }
 
+// RtlExtendedMagicDivide: the high 64 bits of |a| * magic, shifted, with
+// a's sign.
+inline int64_t hle_magic_divide(int64_t a, uint64_t magic, unsigned shift) {
+    const uint64_t ua = a < 0 ? 0 - (uint64_t)a : (uint64_t)a;
+    const uint64_t ah = ua >> 32, al = ua & 0xFFFFFFFFu, bh = magic >> 32, bl = magic & 0xFFFFFFFFu;
+    const uint64_t ahbl = ah * bl, albh = al * bh;
+    uint64_t q = ah * bh + (ahbl >> 32) + (albh >> 32) +
+                 (((ahbl & 0xFFFFFFFFu) + (albh & 0xFFFFFFFFu) + ((al * bl) >> 32)) >> 32);
+    q >>= shift & 63;
+    return a < 0 ? (int64_t)(0 - q) : (int64_t)q;
+}
+
+// RtlTimeToTimeFields' arithmetic as a console does it (Xbox kernel test
+// suite): milliseconds and days by RtlExtendedMagicDivide (by 10000 and by
+// 86400000), only the days' low 32 bits kept, the hours not reduced modulo
+// 24, then the date from the day count (years counted from March).  Equal
+// to plain division for times in range; out-of-range times (negative, or
+// near the 64-bit limit) give the console's odd fields (a negative time
+// near -2^63: year 650, hour 1190).  TIME_FIELDS: Year, Month, Day, Hour,
+// Minute, Second, Milliseconds, Weekday (0 = Sunday).
+inline void hle_time_to_time_fields(int64_t t, int16_t f[8]) {
+    int64_t ms = hle_magic_divide(t, 0xD1B71758E219652CULL, 13);
+    int64_t days = (uint32_t)hle_magic_divide(ms, 0xC6D750EBFA67B90EULL, 26);
+    ms -= days * 86'400'000LL;
+    const uint32_t lo = (uint32_t)ms;
+    f[6] = (int16_t)(lo % 1000);
+    uint32_t rest = lo / 1000;
+    f[5] = (int16_t)(rest % 60);
+    rest /= 60;
+    f[4] = (int16_t)(rest % 60);
+    f[3] = (int16_t)(rest / 60);
+    f[7] = (int16_t)((1 + days) % 7);
+    const int64_t cleaps = (3 * ((4 * days + 1227) / (365 * 400 + 97)) + 3) / 4;
+    days += 28188 + cleaps;
+    const int64_t years = (20 * days - 2442) / (5 * (365 * 4 + 1));
+    const int64_t yearday = days - (years * (365 * 4 + 1)) / 4;
+    const int64_t months = (64 * yearday) / 1959;
+    f[1] = (int16_t)(months < 14 ? months - 1 : months - 13);
+    f[0] = (int16_t)(months < 14 ? years + 1524 : years + 1525);
+    f[2] = (int16_t)(yearday - (1959 * months) / 64);
+}
+
 // Whether `obj` is of the object type `type` points to (one of the kernel's
 // object type exports; null: any type).
 // `type` is an object type export as the guest holds it (a kernel address
@@ -2894,8 +3122,10 @@ inline void hle_civil_from_days(int64_t z, int& y, int& m, int& d) {
 inline bool ob_type_matches(Executor& exec, const XbeHeap& heap, uint32_t obj, uint32_t type) {
     if (!type) return true;
     type = hle_ram_addr(type);
-    if (heap.file_objects.count(obj)) return type == KDATA_BASE + KDATA_OFF_IoFileObjectType;
     GuestMem mem = guest_mem(exec);
+    if (heap.refs.count(obj) && mem.ok(obj - obtype::HEADER, obtype::HEADER))   // its OBJECT_HEADER names it
+        return hle_ram_addr(mem.rd32(obj - obtype::HEADER + obtype::HDR_TYPE)) == type;
+    if (heap.file_objects.count(obj)) return type == KDATA_BASE + KDATA_OFF_IoFileObjectType;
     if (!mem.ok(obj, 1)) return false;
     const uint8_t t = *mem.ptr(obj);              // DISPATCHER_HEADER Type
     if (type == KDATA_BASE + KDATA_OFF_ExEventObjectType)     return t == 0 || t == 1;
@@ -2958,6 +3188,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_IO_COMPLETION_RETURN: io_completion_returned(exec, *heap); return true;   // hle_io.hpp
     case HLE_IO_SYNC_RETURN:       io_sync_returned(exec, *heap); return true;
     case HLE_IO_SYNC_WAIT:         io_sync_wait(exec, *heap); return true;
+    case 265:                      rtl_capture_context(exec); return true;   // RtlCaptureContext (hle_seh.hpp)
     case HLE_THREAD_PARKED:                 // stopped for good: run the stub again
         exec.ctx.eip -= 7;
         exec.ctx.halted = true;
@@ -3449,9 +3680,13 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dpc_va  = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
         uint32_t routine = stack_arg(exec, 1);
         uint32_t context = stack_arg(exec, 2);
+        // Only Type, Inserted, the routine and its context are set: the list
+        // entry, Padding and the system arguments are left as they are, as on
+        // a console (Xbox kernel test suite).
         if (dpc_va + xboxkrnl::kdpc::BYTES <= exec.ram_size) {
-            memset(pptr(exec, dpc_va), 0, 0x1C);
-            (*pptr(exec, dpc_va)) = 19; // Type = DpcObject
+            (*pptr(exec, dpc_va)) = 19;      // Type = DpcObject (a CSHORT)
+            (*pptr(exec, dpc_va + 1)) = 0;
+            (*pptr(exec, dpc_va + 2)) = 0;   // Inserted
             memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_ROUTINE, &routine, 4);
             memcpy(pptr(exec, dpc_va) + xboxkrnl::kdpc::DEFERRED_CONTEXT, &context, 4);
         }
@@ -3517,11 +3752,18 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_RtlWalkFrameChain:
-        // ULONG RtlWalkFrameChain(PVOID *Callers, ULONG Count, ULONG Flags): no frames
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_RtlWalkFrameChain: {
+        // ULONG RtlWalkFrameChain(PVOID *Callers, ULONG Count, ULONG Flags):
+        // the return addresses on the stack, by EBP frames (hle_walk_frames)
+        uint32_t frames[64];
+        const uint32_t out = stack_arg(exec, 0);
+        const uint32_t n = hle_walk_frames(exec, frames, std::min<uint32_t>(64, stack_arg(exec, 1)));
+        GuestMem mem = guest_mem(exec);
+        for (uint32_t i = 0; i < n; ++i) mem.wr32(out + 4 * i, frames[i]);
+        exec.ctx.gp[GP_EAX] = n;
         stdcall_cleanup(exec, 3);
         return true;
+    }
 
     case ORD_KeQueryPerformanceCounter: {
         // ULONGLONG KeQueryPerformanceCounter(): the ACPI timer at 3.375 MHz
@@ -3632,16 +3874,19 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_PsTerminateSystemThread:
+    case ORD_PsTerminateSystemThread: {
         // Current thread exits. The scheduler in run_step will switch to
-        // the next alive thread.
+        // the next alive thread.  Its object's ETHREAD ExitStatus (0x120)
+        // gets the status (GetExitCodeThread).
+        const uint32_t own = heap->thread_handle(XbeHeap::CURRENT_THREAD, exec.ctx.fs_base);
+        if (auto it = heap->thread_objects.find(own); it != heap->thread_objects.end())
+            guest_mem(exec).wr32(it->second + 0x120, stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         exec.ctx.eip = 0xFFFFFFFF;
         exec.ctx.halted = true;
         exec.ctx.gp[GP_EAX] = 0;
         return true;
-
-
+    }
 
 
     case ORD_RtlInitAnsiString: {
@@ -3699,23 +3944,23 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_ObReferenceObjectByHandle: {
         // NTSTATUS ObReferenceObjectByHandle(HANDLE, POBJECT_TYPE, PVOID *ReturnedObject)
         // A referenced object for the handle, of the type asked for (null:
-        // any): dispatcher objects their header (NtCurrentThread() the
-        // calling thread's); a file handle its FILE_OBJECT stand-in (one per
-        // handle, with a file handle of its own while referenced) for the
-        // Io*Information calls; NtCurrentProcess(), or the current thread
-        // when it has no object, a zeroed dummy object.  The caller releases
-        // it with ObfDereferenceObject.
-        uint32_t handle  = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
+        // any): dispatcher objects their header; a file handle its
+        // FILE_OBJECT stand-in (one per handle, with a file handle of its own
+        // while referenced) for the Io*Information calls.  As a console
+        // (Xbox kernel test suite): NtCurrentThread() is the calling thread's
+        // KTHREAD (KeGetCurrentThread()), NtCurrentProcess() an invalid
+        // handle.  The caller releases it with ObfDereferenceObject.
+        const uint32_t given = stack_arg(exec, 0);
+        uint32_t handle  = heap->thread_handle(given, exec.ctx.fs_base);
         uint32_t type    = stack_arg(exec, 1);
         uint32_t obj_out = stack_arg(exec, 2);
         uint32_t obj = 0, status = 0;
-        auto dummy = [&] {
-            uint32_t o = heap->alloc(0x100, 16);
-            if (o) memset(gptr(exec, o), 0, 0x100);
-            heap->track_object(o);
-            return o;
-        };
-        if (auto it = heap->objects.find(handle); it != heap->objects.end()) {
+        auto dummy = [&] { return ob_create_object(*heap, exec, 0x100, ob_type_export(KDATA_OFF_IoFileObjectType)); };
+        if (given == XbeHeap::CURRENT_THREAD) {
+            obj = exec.ctx.fs_base ? guest_mem(exec).rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0;
+            if (type && hle_ram_addr(type) != KDATA_BASE + KDATA_OFF_PsThreadObjectType) status = 0xC0000024u;
+            else if (!obj) status = 0xC0000008u;
+        } else if (auto it = heap->objects.find(handle); it != heap->objects.end()) {
             obj = it->second;
             if (!ob_type_matches(exec, *heap, obj, type)) status = 0xC0000024u;   // TYPE_MISMATCH
         } else if (heap->fs.is_file_handle(handle)) {
@@ -3725,8 +3970,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
                 heap->file_objects[obj] = heap->fs.duplicate(handle);
                 heap->file_object_of[handle] = obj;
             }
-        } else if (handle == XbeHeap::CURRENT_THREAD || handle == XbeHeap::CURRENT_PROCESS) {
-            obj = dummy();
         } else {
             status = 0xC0000008u;                       // STATUS_INVALID_HANDLE
         }
@@ -3955,10 +4198,16 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         io_create_device(exec, *heap);
         return true;
 
-    case ORD_IoDeleteDevice:
-        // void IoDeleteDevice(PDEVICE_OBJECT)
+    case ORD_IoDeleteDevice: {
+        // void IoDeleteDevice(PDEVICE_OBJECT): its name goes, and the
+        // reference IoCreateDevice gave it.
+        const uint32_t dev = stack_arg(exec, 0);
+        for (auto it = heap->named_objects.begin(); it != heap->named_objects.end(); )
+            it = it->second == dev ? heap->named_objects.erase(it) : std::next(it);
+        heap->deref_object(dev);
         stdcall_cleanup(exec, 1);
         return true;
+    }
 
     case ORD_KeGetCurrentIrql:
         // KIRQL KeGetCurrentIrql(void)
@@ -4065,11 +4314,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         stdcall_cleanup(exec, 1);
         return true;
 
-    case ORD_ExInitializeReadWriteLock:
-        // void ExInitializeReadWriteLock(PERWLOCK ReadWriteLock)
-        stdcall_cleanup(exec, 1);
-        return true;
-
     case ORD_FscSetCacheSize:
         // NTSTATUS FscSetCacheSize(ULONG NumberOfPages)
         heap->fsc_cache_pages = stack_arg(exec, 0);
@@ -4135,9 +4379,12 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_MmAllocateSystemMemory: {
-        // PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect)
+        // PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect):
+        // null for a protection a system page cannot have (Xbox kernel test
+        // suite: read/write with read-only, execute, or both cache modes)
         uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = heap->alloc(size > 0 ? size : 0x1000, 0x1000, true);
+        uint32_t addr = XbeHeap::valid_system_protect(stack_arg(exec, 1))
+                            ? heap->alloc(size > 0 ? size : 0x1000, 0x1000, true) : 0;
         if (addr && size > 0) memset(pptr(exec, addr), 0, size);
         exec.ctx.gp[GP_EAX] = addr;
         stdcall_cleanup(exec, 2);
@@ -4145,14 +4392,17 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_MmFreeSystemMemory:
-        // ULONG MmFreeSystemMemory(PVOID, SIZE_T): pages freed
-        exec.ctx.gp[GP_EAX] = heap->free(stack_arg(exec, 0)) / 0x1000;
+        // ULONG MmFreeSystemMemory(PVOID, SIZE_T): pages freed (a block of
+        // 0x1001 bytes is two: Xbox kernel test suite)
+        exec.ctx.gp[GP_EAX] = (heap->free(stack_arg(exec, 0)) + 0xFFFu) / 0x1000;
         stdcall_cleanup(exec, 2);
         return true;
 
     case ORD_MmIsAddressValid:
-        // BOOLEAN MmIsAddressValid(PVOID VirtualAddress)
-        exec.ctx.gp[GP_EAX] = (stack_arg(exec, 0) < exec.ram_size) ? 1 : 0;
+        // BOOLEAN MmIsAddressValid(PVOID VirtualAddress): RAM, also through
+        // the kernel's views of it (0x80000000 and up: the contiguous map,
+        // the kernel image).
+        exec.ctx.gp[GP_EAX] = hle_ram_pa(exec.ctx, hle_ram_addr(stack_arg(exec, 0))) < exec.ram_size ? 1 : 0;
         stdcall_cleanup(exec, 1);
         return true;
 
@@ -4438,13 +4688,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         xlog::print(xlog::Level::warning, "[hle] DbgBreakPoint at EIP=0x%08X\n", exec.ctx.eip);
         return true;
 
-    case ORD_ExAcquireReadWriteLockExclusive:
-        stdcall_cleanup(exec, 1);
-        return true;
-
-    case ORD_ExAcquireReadWriteLockShared:
-        stdcall_cleanup(exec, 1);
-        return true;
 
 
     case ORD_HalReadWritePCISpace: {
@@ -4531,7 +4774,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // the base stays within 1-15, so an unsaturated increment is what
         // is left of it then (+9 on the normal 8 reads back +7).  The
         // scheduler (bootstrap.hpp, hle_thread_priority) uses it.
-        const uint32_t thread = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        const uint32_t thread = hle_thread_key(exec, *heap, stack_arg(exec, 0));
         int32_t inc = (int32_t)stack_arg(exec, 1);
         if (inc >= 16) inc = 16;
         else if (inc <= -16) inc = -16;
@@ -4578,7 +4821,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_KeQueryBasePriorityThread: {
         // LONG KeQueryBasePriorityThread(PKTHREAD): the base priority
         // increment KeSetBasePriorityThread set (0: the process's priority).
-        auto it = heap->thread_priority.find(hle_ram_pa(exec.ctx, stack_arg(exec, 0)));
+        auto it = heap->thread_priority.find(hle_thread_key(exec, *heap, stack_arg(exec, 0)));
         exec.ctx.gp[GP_EAX] = it == heap->thread_priority.end() ? 0u : (uint32_t)it->second;
         stdcall_cleanup(exec, 1);
         return true;
@@ -4659,7 +4902,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         std::string target;
         uint32_t status = 0xC0000034u;                  // STATUS_OBJECT_NAME_NOT_FOUND
         if (heap->fs.link_target(mem.object_string(mem.rd32(oa + 4)), mem.rd32(oa), target)) {
-            const uint32_t h = heap->next_handle++;
+            // The handle names a symbolic link object (ObReferenceObjectByHandle
+            // with ObSymbolicLinkObjectType: Xbox kernel test suite).
+            const uint32_t obj = ob_create_object(*heap, exec, 0x10, ob_type_export(KDATA_OFF_ObSymbolicLinkObjectType));
+            const uint32_t h = obj ? heap->add_object_handle(obj) : heap->next_handle++;
             heap->symlinks[h] = target;
             mem.wr32(handle_ptr, h);
             status = 0;
@@ -4732,6 +4978,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS Nt{Resume,Suspend}Thread(HANDLE, PULONG PreviousSuspendCount)
         uint32_t handle   = heap->thread_handle(stack_arg(exec, 0), exec.ctx.fs_base);
         uint32_t prev_ptr = stack_arg(exec, 1);
+        if (!heap->thread_objects.count(handle) && !heap->thread_fs.count(handle)) {
+            exec.ctx.gp[GP_EAX] = 0xC0000008u;      // STATUS_INVALID_HANDLE (Xbox kernel test suite)
+            stdcall_cleanup(exec, 2);
+            return true;
+        }
         uint32_t& count = heap->thread_suspend[handle];
         uint32_t prev = count;
         if (ordinal == ORD_NtSuspendThread && count >= HLE_MAX_SUSPEND_COUNT) {
@@ -4773,9 +5024,6 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS ExReadWriteRefurbInfo(PXBOX_REFURB_INFO, ULONG, BOOLEAN)
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 3);
-        return true;
-    case ORD_ExReleaseReadWriteLock:
-        stdcall_cleanup(exec, 1);
         return true;
     case ORD_HalIsResetOrShutdownPending:
         exec.ctx.gp[GP_EAX] = 0; // FALSE
@@ -4846,13 +5094,8 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         const uint32_t in = stack_arg(exec, 0), tf = stack_arg(exec, 1);
         if (mem.ok(in, 8) && mem.ok(tf, 16)) {
             const int64_t t = (int64_t)(((uint64_t)mem.rd32(in + 4) << 32) | mem.rd32(in));
-            const int64_t days = t / 864'000'000'000LL, rest = t % 864'000'000'000LL;
-            int y, m, d;
-            hle_civil_from_days(days + hle_days_from_civil(1601, 1, 1), y, m, d);
-            const int16_t f[8] = { (int16_t)y, (int16_t)m, (int16_t)d,
-                                   (int16_t)(rest / 36'000'000'000LL), (int16_t)(rest / 600'000'000 % 60),
-                                   (int16_t)(rest / 10'000'000 % 60), (int16_t)(rest / 10'000 % 1000),
-                                   (int16_t)((days + 1) % 7) };   // 0 = Sunday
+            int16_t f[8];
+            hle_time_to_time_fields(t, f);
             memcpy(mem.ptr(tf), f, 16);
         }
         stdcall_cleanup(exec, 2);
@@ -4893,39 +5136,45 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_XcKeyTable:
-        // VOID XcKeyTable(ULONG Encrypt, PUCHAR KeyTable, PUCHAR Key)
-        // DES key schedule generation -- stub: zero the 128-byte key table
-        if (stack_arg(exec, 1) + 128 <= exec.ram_size)
-            memset(gptr(exec, stack_arg(exec, 1)), 0, 128);
+    // DES and triple DES (hle_des.hpp).
+    case ORD_XcKeyTable: {
+        // VOID XcKeyTable(ULONG dwCipher, PUCHAR pbKeyTable, PUCHAR pbKey):
+        // one key table (DES), or three from three keys (triple DES)
+        GuestMem mem = guest_mem(exec);
+        const uint32_t cipher = stack_arg(exec, 0), table = stack_arg(exec, 1), key = stack_arg(exec, 2);
+        const uint32_t keys = cipher ? 3 : 1;
+        if (mem.ok(table, keys * xc_des::TABLE_BYTES) && mem.ok(key, keys * 8))
+            for (uint32_t k = 0; k < keys; ++k)
+                xc_des::key_schedule(mem.ptr(table + k * xc_des::TABLE_BYTES), mem.ptr(key + k * 8));
         stdcall_cleanup(exec, 3);
         return true;
-
-    case ORD_XcBlockCrypt:
-        // VOID XcBlockCrypt(ULONG Encrypt, PUCHAR Output, PUCHAR Input, PUCHAR KeyTable, ULONG Operation)
-        // DES single block -- stub: copy input to output
-        {
-            uint32_t out_ptr = stack_arg(exec, 1);
-            uint32_t in_ptr  = stack_arg(exec, 2);
-            if (out_ptr + 8 <= exec.ram_size && in_ptr + 8 <= exec.ram_size)
-                memcpy(gptr(exec, out_ptr), gptr(exec, in_ptr), 8);
+    }
+    case ORD_XcBlockCrypt: {
+        // VOID XcBlockCrypt(ULONG dwCipher, PUCHAR pbOutput, PUCHAR pbInput, PUCHAR pbKeyTable, ULONG dwOp)
+        GuestMem mem = guest_mem(exec);
+        const uint32_t cipher = stack_arg(exec, 0), out = stack_arg(exec, 1), in = stack_arg(exec, 2);
+        const uint32_t table = stack_arg(exec, 3);
+        if (mem.ok(out, 8) && mem.ok(in, 8) && mem.ok(table, (cipher ? 3 : 1) * xc_des::TABLE_BYTES)) {
+            uint8_t block[8];
+            xc_des::crypt_block(cipher, block, mem.ptr(in), mem.ptr(table), stack_arg(exec, 4));
+            memcpy(mem.ptr(out), block, 8);
         }
         stdcall_cleanup(exec, 5);
         return true;
-
-    case ORD_XcBlockCryptCBC:
-        // VOID XcBlockCryptCBC(ULONG Encrypt, ULONG InputLen, PUCHAR Output, PUCHAR Input,
-        //                      PUCHAR KeyTable, ULONG Operation, PUCHAR Feedback)
-        // DES CBC -- stub: copy input to output
-        {
-            uint32_t in_len  = stack_arg(exec, 1);
-            uint32_t out_ptr = stack_arg(exec, 2);
-            uint32_t in_ptr  = stack_arg(exec, 3);
-            if (out_ptr + in_len <= exec.ram_size && in_ptr + in_len <= exec.ram_size && in_len > 0)
-                memcpy(gptr(exec, out_ptr), gptr(exec, in_ptr), in_len);
-        }
+    }
+    case ORD_XcBlockCryptCBC: {
+        // VOID XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUCHAR pbOutput, PUCHAR pbInput,
+        //                      PUCHAR pbKeyTable, ULONG dwOp, PUCHAR pbFeedback)
+        GuestMem mem = guest_mem(exec);
+        const uint32_t cipher = stack_arg(exec, 0), len = stack_arg(exec, 1), out = stack_arg(exec, 2);
+        const uint32_t in = stack_arg(exec, 3), table = stack_arg(exec, 4), fb = stack_arg(exec, 6);
+        const uint32_t whole = (uint32_t)(((uint64_t)len + 7) & ~7ull);
+        if (len && whole && mem.ok(out, whole) && mem.ok(in, whole) && mem.ok(fb, 8) &&
+            mem.ok(table, (cipher ? 3 : 1) * xc_des::TABLE_BYTES))
+            xc_des::crypt_cbc(cipher, len, mem.ptr(out), mem.ptr(in), mem.ptr(table), stack_arg(exec, 5), mem.ptr(fb));
         stdcall_cleanup(exec, 7);
         return true;
+    }
 
     case ORD_PhyGetLinkState:
         // DWORD PhyGetLinkState(BOOLEAN Update): XNET_ETHERNET_LINK_* flags

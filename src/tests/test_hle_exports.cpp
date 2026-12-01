@@ -398,7 +398,7 @@ static void test_crypto() {
     k.wr32(key, 0x31415352u); k.wr32(key + 4, 16); k.wr32(key + 8, 64); k.wr32(key + 12, 7); k.wr32(key + 16, 65537);
     k.wr32(key + 20, (uint32_t)m); k.wr32(key + 24, (uint32_t)(m >> 32));
     k.wr32(in, (uint32_t)base); k.wr32(in + 4, (uint32_t)(base >> 32));
-    CHECK(k.call(343, {key}) == 8 && k.pops == 1);
+    CHECK(k.call(343, {key}) == 16 && k.pops == 1);    // the blob's length field, as a console (Xbox kernel test suite)
     CHECK(k.call(341, {key, in, out}) == 1 && ((uint64_t)k.rd32(out + 4) << 32 | k.rd32(out)) == want);
     // XcUpdateCrypto: the title's XcSHAInit replaces the kernel's; the ROM vector lists the kernel's
     const uint32_t nv = SCRATCH + 0x400, rv = SCRATCH + 0x500;

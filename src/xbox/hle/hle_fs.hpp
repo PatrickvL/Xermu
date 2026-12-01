@@ -220,6 +220,10 @@ public:
         for (auto& l : links_) if (l.first == n) { target = l.second; return true; }
         return false;
     }
+    bool has_link(const std::string& name) const {
+        std::string n = lower(normalize(name));
+        return std::any_of(links_.begin(), links_.end(), [&](auto& l) { return l.first == n; });
+    }
     bool delete_link(const std::string& name) {
         std::string n = lower(normalize(name));
         auto it = std::find_if(links_.begin(), links_.end(), [&](auto& l) { return l.first == n; });

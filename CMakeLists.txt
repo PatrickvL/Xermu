@@ -1196,6 +1196,17 @@ if(_xk_enable)
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
+    # The same suite under the HLE kernel (the XBE from the cache variable,
+    # else the XERMU_TEST_KERNEL_SUITE_XBE environment variable; skipped
+    # without one), with the HLE's minimum pass count.
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME hle_kernel_test_suite
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/hle_suite_test.py
+                         $<TARGET_FILE:test_runner> "${XERMU_TEST_KERNEL_SUITE_XBE}" 74
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(hle_kernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+    endif()
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host

@@ -235,6 +235,17 @@ inline uint32_t hle_thread_of_kthread(Executor& exec, const XbeHeap& heap, uint3
     return 0;
 }
 
+// The key of a thread's priority entries: the RAM address of the thread's
+// object (its handle's), whether the guest names the thread by that object
+// or by its KTHREAD (ObReferenceObjectByHandle(NtCurrentThread()) gives the
+// KTHREAD, the handle the object: Kabuki Warriors sets and reads its
+// threads' priorities both ways); other addresses as they are.
+inline uint32_t hle_thread_key(Executor& exec, const XbeHeap& heap, uint32_t thread) {
+    if (const uint32_t h = hle_thread_of_kthread(exec, heap, thread))
+        if (auto it = heap.thread_objects.find(h); it != heap.thread_objects.end()) return hle_ram_pa(exec.ctx, it->second);
+    return hle_ram_pa(exec.ctx, thread);
+}
+
 // FILE_OBJECT access bits (the byte after Type) for the share-access calls.
 namespace fobj {
 constexpr uint32_t ACCESS_BYTE = 0x02;
@@ -549,7 +560,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(old, 2);
     }
     case 148: { // KPRIORITY KeSetPriorityThread(PKTHREAD, KPRIORITY): the previous priority (8: normal)
-        const uint32_t t = hle_ram_pa(exec.ctx, arg(0));
+        const uint32_t t = hle_thread_key(exec, *heap, arg(0));
         auto it = heap->thread_abs_priority.find(t);
         const uint32_t old = it == heap->thread_abs_priority.end() ? 8u : it->second;
         heap->thread_abs_priority[t] = arg(1);
@@ -651,18 +662,22 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                     cstr(arg(2)).c_str());
         return finish(0, 3);
     }
-    case 265: { // VOID RtlCaptureContext(PCONTEXT): the caller's registers, at its return address
-        const uint32_t esp = exec.ctx.gp[GP_ESP];
-        const uint32_t eax = exec.ctx.gp[GP_EAX];
-        exec.ctx.gp[GP_EAX] = 0;
-        seh_capture(exec, arg(0), mem.rd32(esp), esp + 8);
-        exec.ctx.gp[GP_EAX] = eax;
-        return finish(0, 1);
+    case 266: { // USHORT RtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture,
+                //     PVOID* BackTrace, PULONG BackTraceHash): the frames RtlWalkFrameChain
+                // gives from the same caller, from FramesToSkip on; the hash is their sum
+                // (Xbox kernel test suite)
+        uint32_t frames[64];
+        const uint32_t skip = arg(0), want = arg(1);
+        const uint32_t n = skip < 64 ? hle_walk_frames(exec, frames, (uint32_t)std::min<uint64_t>(64, (uint64_t)skip + want)) : 0;
+        const uint32_t count = n > skip ? n - skip : 0;
+        uint32_t hash = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            mem.wr32(arg(2) + 4 * i, frames[skip + i]);
+            hash += frames[skip + i];
+        }
+        if (arg(3)) mem.wr32(arg(3), hash);
+        return finish(count, 4);
     }
-    case 266:   // USHORT RtlCaptureStackBackTrace(ULONG FramesToSkip, ULONG FramesToCapture,
-                //     PVOID* BackTrace, PULONG BackTraceHash): no frames
-        if (arg(3)) mem.wr32(arg(3), 0);
-        return finish(0, 4);
     case 288: { // VOID RtlGetCallersAddress(PVOID* CallersAddress, PVOID* CallersCaller), by the EBP chain
         const uint32_t ebp = exec.ctx.gp[GP_EBP];
         const uint32_t caller = mem.rd32(ebp + 4), up = mem.rd32(ebp);
@@ -906,10 +921,9 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     // ---- Xc public keys: {"RSA1", ULONG cbKey (modulus bytes + 8), ULONG Bits,
     // ULONG MaxBytes, ULONG PublicExponent, BYTE Modulus[cbKey]}, little endian ----
-    case 343: { // ULONG XcPKGetKeyLen(PUCHAR PublicKey): the modulus in bytes
-        const uint32_t k = arg(0);
-        return finish(mem.rd32(k) == 0x31415352u ? mem.rd32(k + 8) / 8 : 0, 1);
-    }
+    case 343:   // ULONG XcPKGetKeyLen(PUCHAR PublicKey): the blob's length field (offset 4) as it
+                // is, which a console reads back even when bogus (Xbox kernel test suite)
+        return finish(mem.rd32(arg(0) + 4), 1);
     case 341: { // ULONG XcPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output): Input^e mod n
         const uint32_t k = arg(0);
         const uint32_t bytes = mem.rd32(k + 8) / 8, n = bytes / 4;
@@ -924,8 +938,27 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (ok) memcpy(mem.ptr(arg(2)), out.data(), bytes);
         return finish(ok, 3);
     }
-    case 342:   // ULONG XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output): no private keys here
-        return finish(0, 3);
+    case 342: { // ULONG XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output): Input^d mod n
+        // for an "RSA2" private key blob laid out as CryptoAPI's: the public part
+        // ({magic, cbKey, Bits, MaxBytes, PublicExponent}), the modulus (cbKey bytes),
+        // the two primes, the two CRT exponents and the coefficient (cbKey / 2 each),
+        // then d (cbKey bytes); 0 (output untouched) for another magic.  A console
+        // accepts the Xbox kernel test suite's key (returns 1); which arithmetic it
+        // uses is untested.
+        const uint32_t k = arg(0);
+        const uint32_t blob = mem.rd32(k + 4), bits = mem.rd32(k + 8), bytes = bits / 8, n = bytes / 4;
+        const uint32_t d_off = 20 + blob + 5 * (blob / 2);
+        if (mem.rd32(k) != 0x32415352u || !n || bits % 32 || n > 128 || blob < bytes || !mem.ok(k + 20, bytes) ||
+            !mem.ok(k + d_off, bytes) || !mem.ok(arg(1), bytes) || !mem.ok(arg(2), bytes))
+            return finish(0, 3);
+        std::vector<uint32_t> mod(n), in(n), d(n), out(n);
+        memcpy(mod.data(), mem.ptr(k + 20), bytes);
+        memcpy(in.data(), mem.ptr(arg(1)), bytes);
+        memcpy(d.data(), mem.ptr(k + d_off), bytes);
+        const bool ok = xc_bn::modexp(out.data(), in.data(), d.data(), mod.data(), n);
+        if (ok) memcpy(mem.ptr(arg(2)), out.data(), bytes);
+        return finish(ok, 3);
+    }
     case 345: { // ULONG XcModExp(LPDWORD A, LPDWORD B, LPDWORD C, LPDWORD D, ULONG N): A = B^C mod D, N dwords
         const uint32_t n = arg(4), bytes = n * 4;
         if (!n || n > 256 || !mem.ok(arg(0), bytes) || !mem.ok(arg(1), bytes) || !mem.ok(arg(2), bytes) ||

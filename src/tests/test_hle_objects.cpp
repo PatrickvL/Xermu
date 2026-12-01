@@ -182,19 +182,38 @@ static void test_thread_handles(Kernel& k) {
     CHECK(k.call(ORD_NtResumeThread, {dup, prev}) == X_STATUS_SUCCESS && k.pops == 2);
     CHECK(k.rd32(prev) == 1 && k.heap.thread_suspend[th] == 0);
     // The thread runs on FS_BASE: NtCurrentThread() duplicates to a real
-    // handle to it, and references give its object.
+    // handle to it; a reference through it gives the thread's KTHREAD
+    // (KeGetCurrentThread(), as on a console), through a handle its object;
+    // NtCurrentProcess() is no handle (Xbox kernel test suite).
     k.heap.thread_fs[th] = FS_BASE;
+    constexpr uint32_t KTHREAD = SCRATCH + 0xC00;
+    k.wr32(FS_BASE + xboxkrnl::kpcr::CURRENT_THREAD, KTHREAD);
+    k.ram[KTHREAD] = 6;                                          // a thread's dispatcher header
     CHECK(k.call(ORD_NtDuplicateObject, {XbeHeap::CURRENT_THREAD, out, 2}) == X_STATUS_SUCCESS);
     const uint32_t cur = k.rd32(out);
     CHECK(cur != XbeHeap::CURRENT_THREAD && cur != th);
     CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_THREAD, 0, out}) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(out) == KTHREAD);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_THREAD, KDATA_PsThreadObjectType(), out}) == X_STATUS_SUCCESS);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_THREAD, KDATA_ExEventObjectType(), out}) == 0xC0000024u &&
+          k.rd32(out) == 0);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {XbeHeap::CURRENT_PROCESS, 0, out}) == X_STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {cur, KDATA_PsThreadObjectType(), out}) == X_STATUS_SUCCESS);
     const uint32_t obj = k.rd32(out);
     CHECK(obj == k.heap.objects[th] && obj == k.heap.objects[cur]);
+    // Priorities set through the KTHREAD or the object are the thread's one entry.
+    CHECK(k.call(ORD_KeSetBasePriorityThread, {KTHREAD, 2}) == 0);
+    CHECK(k.call(ORD_KeQueryBasePriorityThread, {obj}) == 2);
+    CHECK(k.call(ORD_KeSetBasePriorityThread, {obj, 0}) == 2);
+    // NtSuspendThread / NtResumeThread on no thread: an invalid handle.
+    CHECK(k.call(ORD_NtSuspendThread, {0, 0}) == X_STATUS_INVALID_HANDLE);
+    CHECK(k.call(ORD_NtResumeThread, {0xDEADBEEFu, 0}) == X_STATUS_INVALID_HANDLE);
+    k.wr32(FS_BASE + xboxkrnl::kpcr::CURRENT_THREAD, 0);
     // Closing the thread's own handle: the thread still signals its object
     // when it exits, seen through the duplicate.
     CHECK(k.call(ORD_NtClose, {th}) == X_STATUS_SUCCESS);
     k.heap.signal_thread_object(k.ram.data(), (uint32_t)k.ram.size(), th);
-    CHECK(k.rd32(obj + 4) == 1);
+    CHECK(k.rd32(obj + 4) == 1 && k.ram[obj + 0x77] == 1);      // signaled, HasTerminated
     CHECK(k.call(ORD_NtWaitForSingleObject, {dup, 0, 0}) == 0);
 }
 
@@ -461,12 +480,14 @@ static void test_very_long_timeout(Kernel& k) {
 // NtSuspendThread stops at MAXIMUM_SUSPEND_COUNT (the Xbox kernel test suite).
 static void test_suspend_count_limit(Kernel& k) {
     printf("=== NtSuspendThread: STATUS_SUSPEND_COUNT_EXCEEDED past 0x7F ===\n");
-    constexpr uint32_t H = 0x7777u;                     // a thread handle of no live thread
+    constexpr uint32_t H = 0x7777u;                     // a thread handle (of no running thread)
     const uint32_t prev = SCRATCH + 0xC0;
+    k.heap.thread_fs[H] = 0;
     for (uint32_t i = 0; i < 0x7F; ++i) CHECK(k.call(ORD_NtSuspendThread, {H, prev}) == X_STATUS_SUCCESS && k.rd32(prev) == i);
     CHECK(k.call(ORD_NtSuspendThread, {H, prev}) == 0xC000004Au && k.pops == 2);
     CHECK(k.heap.thread_suspend[H] == 0x7F);
     k.heap.thread_suspend.erase(H);
+    k.heap.thread_fs.erase(H);
 }
 
 // Xbox critical sections: {KEVENT, LockCount, RecursionCount, OwningThread};
@@ -603,6 +624,121 @@ static void test_kernel_image_types(Kernel& k) {
     k.fastcall(ORD_ObfDereferenceObject, obj);
     CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS);
     KIMAGE_PA = saved;
+}
+
+// Facts from the Xbox kernel test suite (a console's results).
+static void test_object_types_and_headers(Kernel& k) {
+    printf("=== object types: their procedures and tags; OBJECT_HEADER of each object ===\n");
+    init_kernel_data(k.ram.data());
+    const uint32_t ev_type = KDATA_ExEventObjectType(), mu_type = KDATA_ExMutantObjectType();
+    CHECK(k.rd32(ev_type + obtype::ALLOCATE) == kernel_export_addr(ORD_ExAllocatePoolWithTag));
+    CHECK(k.rd32(ev_type + obtype::FREE) == kernel_export_addr(ORD_ExFreePool));
+    CHECK(k.rd32(ev_type + obtype::POOL_TAG) == 0x76657645u && k.rd32(ev_type + obtype::DELETE_PROC) == 0);
+    CHECK(k.rd32(mu_type + obtype::DELETE_PROC) != 0 && k.rd32(mu_type + obtype::POOL_TAG) == 0x6174754Du);
+    CHECK(k.rd32(KDATA_IoFileObjectType() + obtype::DEFAULT_OBJECT) == 0x38);
+    CHECK(k.rd32(KDATA_IoDeviceObjectType() + obtype::PARSE) != 0);
+    // Every object this kernel creates has an OBJECT_HEADER naming its type.
+    const uint32_t out = SCRATCH + 0x500;
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out), obj = k.heap.objects[ev];
+    CHECK(k.rd32(obj - 0x10 + 8) == ev_type);
+    CHECK(k.call(ORD_NtCreateMutant, {out, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t mu = k.rd32(out);
+    CHECK(k.rd32(k.heap.objects[mu] - 0x10 + 8) == mu_type);
+    CHECK(k.call(ORD_ObReferenceObjectByHandle, {mu, ev_type, out}) == 0xC0000024u);
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS && k.call(ORD_NtClose, {mu}) == X_STATUS_SUCCESS);
+    // MmIsAddressValid: the kernel's views of RAM too.
+    CHECK(k.call(ORD_MmIsAddressValid, {0x80000000u + SCRATCH}) == 1 && k.call(ORD_MmIsAddressValid, {0xD0000000u}) == 0);
+}
+
+static void test_read_write_locks(Kernel& k) {
+    printf("=== read/write locks: the ERWLOCK counts, a contended acquire waits ===\n");
+    constexpr uint32_t A = 0x0007A000u, B = 0x0007C000u, L = SCRATCH + 0x600;
+    auto call_as = [&](uint32_t fs, uint32_t ord) {
+        k.exec.ctx.fs_base = fs;
+        k.exec.ctx.eip = 0x80011100u;
+        k.call(ord, {L});
+        k.exec.ctx.fs_base = FS_BASE;
+        return k.exec.ctx.eip != 0x80011100u - 7;          // completed (else retried)
+    };
+    auto counts = [&](int32_t lock, uint32_t ww, uint32_t rw, uint32_t re) {
+        return (int32_t)k.rd32(L) == lock && k.rd32(L + 4) == ww && k.rd32(L + 8) == rw && k.rd32(L + 12) == re;
+    };
+    k.call(ORD_ExInitializeReadWriteLock, {L});
+    CHECK(counts(-1, 0, 0, 0) && k.ram[L + 0x10] == 1 && k.ram[L + 0x20] == 5);
+    CHECK(call_as(A, ORD_ExAcquireReadWriteLockExclusive) && counts(0, 0, 0, 0));
+    CHECK(!call_as(B, ORD_ExAcquireReadWriteLockExclusive) && counts(1, 1, 0, 0));
+    CHECK(!call_as(B, ORD_ExAcquireReadWriteLockExclusive) && counts(1, 1, 0, 0));   // a retry counts once
+    CHECK(call_as(A, ORD_ExReleaseReadWriteLock) && counts(0, 0, 0, 0));
+    CHECK(call_as(B, ORD_ExAcquireReadWriteLockExclusive));                        // B owns it now
+    CHECK(call_as(B, ORD_ExReleaseReadWriteLock) && counts(-1, 0, 0, 0));
+    CHECK(call_as(A, ORD_ExAcquireReadWriteLockShared) && counts(0, 0, 0, 1));
+    CHECK(call_as(B, ORD_ExAcquireReadWriteLockShared) && counts(1, 0, 0, 2));      // readers share it
+    CHECK(call_as(A, ORD_ExReleaseReadWriteLock) && call_as(B, ORD_ExReleaseReadWriteLock) && counts(-1, 0, 0, 0));
+}
+
+static void test_symbolic_link_status(Kernel& k) {
+    printf("=== IoCreateSymbolicLink / IoDeleteSymbolicLink status codes ===\n");
+    const uint32_t s1 = SCRATCH + 0x700, s2 = SCRATCH + 0x708, b1 = SCRATCH + 0x710, b2 = SCRATCH + 0x760;
+    auto str = [&](uint32_t s, uint32_t b, const char* text) {
+        const uint32_t len = (uint32_t)strlen(text);
+        memcpy(k.ram.data() + b, text, len);
+        k.wr32(s, len | (len + 1) << 16); k.wr32(s + 4, b);
+        return s;
+    };
+    auto create = [&](const char* link, const char* dev) {
+        return k.call(ORD_IoCreateSymbolicLink, {link ? str(s1, b1, link) : 0, str(s2, b2, dev)});
+    };
+    CHECK(create("\\xkts", "\\Device\\Harddisk0\\Partition5") == 0);
+    CHECK(create("\\xkts", "\\Device\\Harddisk0\\Partition5") == 0xC0000035u);       // collision
+    CHECK(k.call(ORD_IoDeleteSymbolicLink, {str(s1, b1, "\\xkts")}) == 0);
+    CHECK(k.call(ORD_IoDeleteSymbolicLink, {str(s1, b1, "\\xkts")}) == 0xC0000034u);
+    CHECK(k.call(ORD_IoDeleteSymbolicLink, {0}) == 0xC0000033u);
+    CHECK(create(nullptr, "\\Device\\Harddisk0\\Partition5") == 0);
+    CHECK(create("xkts", "\\Device\\Harddisk0\\Partition5") == 0xC0000033u);
+    CHECK(create("\\xkts\\bad", "\\Device\\Harddisk0\\Partition5") == 0xC000003Au);
+    CHECK(create("\\Device\\Harddisk0\\Partition5", "\\Device\\Harddisk0\\Partition5") == 0xC000003Au);
+    CHECK(create("\\xkts", "Device\\Harddisk0\\Partition5") == 0xC000000Du);
+    CHECK(create("\\xkts", "\\Device\\Hardd:sk0\\Partition5") == 0xC000000Du);
+    CHECK(create("\\xkts", "\\Device\\Harddisk0\\Partition5\\none") == 0xC0000034u);
+    CHECK(create("\\xkts", "\\Device\\Harddisk0\\Partition5\\") == 0);
+    CHECK(k.call(ORD_IoDeleteSymbolicLink, {str(s1, b1, "\\xkts")}) == 0);
+}
+
+static void test_des(Kernel& k) {
+    printf("=== XcKeyTable / XcBlockCrypt / XcBlockCryptCBC: DES and triple DES ===\n");
+    const uint32_t key = SCRATCH + 0x800, table = SCRATCH + 0x900, in = SCRATCH + 0x880, out = SCRATCH + 0x890;
+    const uint32_t fb = SCRATCH + 0x8A0;
+    // FIPS 46-3 worked example: key 133457799BBCDFF1, 0123456789ABCDEF -> 85E813540F0AB405.
+    const uint8_t k1[8] = {0x13, 0x34, 0x57, 0x79, 0x9B, 0xBC, 0xDF, 0xF1};
+    const uint8_t p[8] = {0x01, 0x23, 0x45, 0x67, 0x89, 0xAB, 0xCD, 0xEF};
+    const uint8_t c[8] = {0x85, 0xE8, 0x13, 0x54, 0x0F, 0x0A, 0xB4, 0x05};
+    for (int i = 0; i < 3; ++i) memcpy(k.ram.data() + key + 8 * i, k1, 8);
+    memcpy(k.ram.data() + in, p, 8);
+    k.call(ORD_XcKeyTable, {0, table, key});
+    CHECK(k.pops == 3);
+    k.call(ORD_XcBlockCrypt, {0, out, in, table, 1});
+    CHECK(k.pops == 5 && memcmp(k.ram.data() + out, c, 8) == 0);
+    k.call(ORD_XcBlockCrypt, {0, out, out, table, 0});
+    CHECK(memcmp(k.ram.data() + out, p, 8) == 0);
+    // The round keys' layout (hle_des.hpp): bytes 0-3 hold six bits each at
+    // bits 2-7; bytes 4-7, as a word, six-bit groups rotated left by four.
+    for (uint32_t r = 0; r < 16; ++r) {
+        for (uint32_t i = 0; i < 4; ++i) CHECK((k.ram[table + 8 * r + i] & 0x03) == 0);
+        const uint32_t w = k.rd32(table + 8 * r + 4), unrotated = (w >> 4) | (w << 28);
+        CHECK((unrotated & 0x03030303u) == 0);
+    }
+    // Triple DES with one key three times is DES.
+    k.call(ORD_XcKeyTable, {1, table, key});
+    k.call(ORD_XcBlockCrypt, {1, out, in, table, 1});
+    CHECK(memcmp(k.ram.data() + out, c, 8) == 0);
+    // CBC: a zero IV's first block is the block cipher's; the feedback ends on it.
+    memset(k.ram.data() + fb, 0, 8);
+    k.call(ORD_XcBlockCryptCBC, {0, 8, out, in, table, 1, fb});
+    CHECK(k.pops == 7 && memcmp(k.ram.data() + out, c, 8) == 0 && memcmp(k.ram.data() + fb, c, 8) == 0);
+    memset(k.ram.data() + fb, 0, 8);
+    k.call(ORD_XcBlockCryptCBC, {0, 8, out, out, table, 0, fb});
+    CHECK(memcmp(k.ram.data() + out, p, 8) == 0);
 }
 
 static void test_reference_counts(Kernel& k) {
@@ -753,6 +889,17 @@ static void test_time_fields(Kernel& k) {
     k.wr32(tm, 0); k.wr32(tm + 4, 0);
     CHECK(k.call(ORD_RtlTimeFieldsToTime, {tf, tm}) == 1 && k.pops == 2);
     CHECK(k.rd32(tm) == (uint32_t)t && k.rd32(tm + 4) == (uint32_t)(t >> 32));
+    // A console's fields for a time near -2^63 (Xbox kernel test suite).
+    const int64_t neg = -9223372036854771616LL;
+    k.wr32(tm, (uint32_t)(uint64_t)neg); k.wr32(tm + 4, (uint32_t)((uint64_t)neg >> 32));
+    k.call(ORD_RtlTimeToTimeFields, {tm, tf});
+    memcpy(f, k.ram.data() + tf, 16);
+    CHECK(f[0] == 650 && f[1] == 5 && f[2] == 10 && f[3] == 1190 && f[4] == 14 && f[5] == 41 && f[6] == 819 && f[7] == 2);
+    const uint64_t big = 9223372036854775807ull;
+    k.wr32(tm, (uint32_t)big); k.wr32(tm + 4, (uint32_t)(big >> 32));
+    k.call(ORD_RtlTimeToTimeFields, {tm, tf});
+    memcpy(f, k.ram.data() + tf, 16);
+    CHECK(f[0] == 30828 && f[1] == 9 && f[2] == 14 && f[3] == 2 && f[4] == 48 && f[5] == 5 && f[6] == 477 && f[7] == 4);
     // The epoch is a Monday; February 29th only in leap years.
     k.wr32(tm, 0); k.wr32(tm + 4, 0);
     k.call(ORD_RtlTimeToTimeFields, {tm, tf});
@@ -829,6 +976,10 @@ int main() {
         test_signal_satisfies_waiters(k);
         test_very_long_timeout(k);
         test_suspend_count_limit(k);
+        test_object_types_and_headers(k);
+        test_read_write_locks(k);
+        test_symbolic_link_status(k);
+        test_des(k);
         test_critical_sections(k);
         test_named_objects(k);
         test_reference_counts(k);

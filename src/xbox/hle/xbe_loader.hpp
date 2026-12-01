@@ -138,7 +138,8 @@ static constexpr uint32_t HLE_IO_SYNC_WAIT         = MAX_KERNEL_ORDINALS + 7;
 static constexpr uint32_t HLE_LAST_STUB            = HLE_IO_SYNC_WAIT;
 // Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
 inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
-    return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN;
+    return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN ||
+           ord == 265;   // RtlCaptureContext captures the caller's EAX
 }
 static constexpr uint8_t  HLE_INT_VECTOR      = 0x20; // INT 20h = HLE trap
 
@@ -232,6 +233,9 @@ static constexpr uint32_t KDATA_OFF_XboxSignatureKey         = 0x308; // 16 byte
 static constexpr uint32_t KDATA_OFF_XboxLANKey               = 0x318; // 16 bytes
 static constexpr uint32_t KDATA_OFF_XboxAltSigKeys           = 0x328; // 256 bytes
 static constexpr uint32_t KDATA_OFF_XePublicKeyData          = 0x428; // 284 bytes
+// Not an export: the event the object types without a dispatcher header
+// name as their DefaultObject (ObpDefaultObject).
+static constexpr uint32_t KDATA_OFF_ObpDefaultObject         = 0x548; // 16 bytes
 
 // Convenience accessors (use current KDATA_BASE)
 inline uint32_t KDATA_KeTickCount()              { return KDATA_BASE + KDATA_OFF_KeTickCount; }
@@ -271,6 +275,7 @@ inline uint32_t KDATA_XboxSignatureKey()         { return KDATA_BASE + KDATA_OFF
 inline uint32_t KDATA_XboxLANKey()               { return KDATA_BASE + KDATA_OFF_XboxLANKey; }
 inline uint32_t KDATA_XboxAltSigKeys()           { return KDATA_BASE + KDATA_OFF_XboxAltSigKeys; }
 inline uint32_t KDATA_XePublicKeyData()          { return KDATA_BASE + KDATA_OFF_XePublicKeyData; }
+inline uint32_t KDATA_ObpDefaultObject()         { return KDATA_BASE + KDATA_OFF_ObpDefaultObject; }
 
 // Forward declarations (defined after KernelOrdinal enum below)
 inline uint32_t kernel_data_addr(uint32_t ordinal);

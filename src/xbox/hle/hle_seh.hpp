@@ -111,6 +111,59 @@ inline void seh_capture(Executor& exec, uint32_t ctx, uint32_t eip, uint32_t esp
     mem.wr32(ctx + CTX_SS, 0x10);
 }
 
+// VOID RtlCaptureContext(PCONTEXT), from its stub that pushed the caller's
+// EAX ([ESP]; the return address and the argument above it): the caller's
+// integer and control registers as they are after the call returns (EIP the
+// return address, ESP above the argument).  The context flags and the
+// floating point area are left as they are, as a console does (Xbox kernel
+// test suite); CS and SS are the selectors the CPU holds.
+inline void rtl_capture_context(Executor& exec) {
+    using namespace seh;
+    GuestMem mem = guest_mem(exec);
+    const uint32_t esp = exec.ctx.gp[GP_ESP];
+    const uint32_t eax = mem.rd32(esp), ret = mem.rd32(esp + 4), ctx = mem.rd32(esp + 8);
+    if (mem.ok(ctx, CTX_SIZE)) {
+        mem.wr32(ctx + CTX_EDI, exec.ctx.gp[GP_EDI]);
+        mem.wr32(ctx + CTX_ESI, exec.ctx.gp[GP_ESI]);
+        mem.wr32(ctx + CTX_EBX, exec.ctx.gp[GP_EBX]);
+        mem.wr32(ctx + CTX_EDX, exec.ctx.gp[GP_EDX]);
+        mem.wr32(ctx + CTX_ECX, exec.ctx.gp[GP_ECX]);
+        mem.wr32(ctx + CTX_EAX, eax);
+        mem.wr32(ctx + CTX_EBP, exec.ctx.gp[GP_EBP]);
+        mem.wr32(ctx + CTX_EIP, ret);
+        mem.wr32(ctx + CTX_CS, exec.ctx.cs_sel);
+        mem.wr32(ctx + CTX_EFLAGS, exec.ctx.eflags);
+        mem.wr32(ctx + CTX_ESP, esp + 12);
+        mem.wr32(ctx + CTX_SS, exec.ctx.ss_sel);
+    }
+    exec.ctx.gp[GP_EAX] = eax;
+    exec.ctx.gp[GP_ESP] = esp + 12;
+    exec.ctx.eip = ret;
+}
+
+// The return addresses of the calls on the stack, innermost first, from a
+// kernel call's stub: the call's own return address ([ESP]), then each EBP
+// frame's ([EBP + 4]) while the frames lie inside the thread's stack (the
+// TIB's StackLimit and StackBase at FS:8 and FS:4) and go up.  At most
+// `max` (RtlWalkFrameChain; RtlCaptureStackBackTrace takes a slice).
+inline uint32_t hle_walk_frames(Executor& exec, uint32_t* out, uint32_t max) {
+    GuestMem mem = guest_mem(exec);
+    if (!max) return 0;
+    uint32_t n = 0;
+    if (const uint32_t ret = mem.rd32(exec.ctx.gp[GP_ESP])) out[n++] = ret;
+    const uint32_t fs = exec.ctx.fs_base;
+    const uint32_t base = fs ? mem.rd32(fs + 4) : 0, limit = fs ? mem.rd32(fs + 8) : 0;
+    uint32_t ebp = exec.ctx.gp[GP_EBP];
+    while (n < max && base && ebp >= limit && ebp + 8 <= base && !(ebp & 3)) {
+        const uint32_t ret = mem.rd32(ebp + 4), next = mem.rd32(ebp);
+        if (!ret) break;
+        out[n++] = ret;
+        if (next <= ebp) break;
+        ebp = next;
+    }
+    return n;
+}
+
 // Go on where a CONTEXT says (NtContinue).
 inline void seh_continue_at(Executor& exec, uint32_t ctx) {
     using namespace seh;

@@ -521,13 +521,25 @@ inline void io_create_device(Executor& exec, XbeHeap& heap) {
     GuestMem mem = guest_mem(exec);
     mem.wr32(out, 0);
     const uint32_t size = X_DEV_SIZE + ext;
-    const uint32_t dev = heap.alloc(size, 16);
+    // After an OBJECT_HEADER naming IoDeviceObjectType (ob_create_object's
+    // layout); a named device can be opened by its name (ObOpenObjectByName:
+    // Xbox kernel test suite) and stays until IoDeleteDevice.
+    const uint32_t block = heap.alloc(size + 0x10, 16);
+    const uint32_t dev = block ? block + 0x10 : 0;
     if (!dev) {
         exec.ctx.gp[GP_EAX] = ST_INSUFFICIENT_RESOURCES;
         stdcall_cleanup(exec, 6);
         return;
     }
-    mem.zero(dev, size);
+    mem.zero(block, size + 0x10);
+    mem.wr32(block + 8, hle_guest_addr(KDATA_BASE + KDATA_OFF_IoDeviceObjectType));
+    heap.track_object(dev);
+    heap.ref_object(dev);                          // until IoDeleteDevice
+    if (name && mem.rd32(name + 4)) {
+        std::string n = mem.object_string(name);
+        for (auto& c : n) c = (char)tolower((unsigned char)c);
+        heap.named_objects[{0, n}] = dev;
+    }
     mem.wr32(dev, X_IO_TYPE_DEVICE | (std::min(size, 0xFFFFu) << 16));
     mem.wr32(dev + X_DEV_DRIVER, driver);
     io_wr8(exec, dev + X_DEV_TYPE, (uint8_t)type);
