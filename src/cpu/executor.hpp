@@ -580,7 +580,22 @@ struct Executor {
 
     // Block linking: try to patch a trace's unlinked exits to their targets.
     void try_link_trace(Trace* t);
-    void link_slot_to(uint8_t* slot, Trace* to);
+    // True when it patched the slot.
+    bool link_slot_to(uint8_t* slot, Trace* to);
+    // Exits that link_slot_to declined, with the trace they led to: a loop
+    // of traces that never link (a backward edge without a budget check)
+    // returns through the run loop on every iteration, and finding the
+    // exit's trace (a binary search of the arena) each time cost Kabuki
+    // Warriors ~10 % of its run time.  A declined link can only be made
+    // after links are undone or traces dropped (reset_translations,
+    // unlink_all, unlink_targets), which clear this.
+    struct LinkMiss { const uint8_t* slot; const Trace* to; };
+    static constexpr uint32_t LINK_MISS_SIZE = 64;
+    LinkMiss link_miss_[LINK_MISS_SIZE] = {};
+    static uint32_t link_miss_index(const uint8_t* slot) {
+        return uint32_t(reinterpret_cast<uintptr_t>(slot) >> 2) & (LINK_MISS_SIZE - 1);
+    }
+    void link_miss_clear() { for (auto& m : link_miss_) m = {}; }
     static bool stack_countdown(const uint8_t* code, uint32_t len, int8_t& disp);
     // Unlink every jump into a trace at one of these guest EIPs.
     void unlink_targets(const std::vector<uint32_t>& eips);

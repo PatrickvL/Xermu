@@ -411,6 +411,7 @@ bool Executor::remove_hook(uint32_t eip) {
 
 void Executor::reset_translations() {
     ibtc_clear();
+    link_miss_clear();
     tcache.clear();
     cc.reset();
     arena.reset();
@@ -420,6 +421,7 @@ void Executor::reset_translations() {
 
 void Executor::unlink_all() {
     ibtc_clear();
+    link_miss_clear();
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& t = arena.pool[i];
         for (int j = 0; j < t.num_links; ++j) {
@@ -529,26 +531,28 @@ bool Executor::stack_countdown(const uint8_t* c, uint32_t len, int8_t& disp) {
 // Link the exit whose slot is `slot` (the one the last dispatch left
 // through, in whichever trace) to `to`, just looked up or built at its
 // target and so known to be current, under the rules of try_link_trace.
-void Executor::link_slot_to(uint8_t* slot, Trace* to) {
-    if (to->self_check || to->countdown == 2) return;   // never linked into
+bool Executor::link_slot_to(uint8_t* slot, Trace* to) {
+    if (to->self_check || to->countdown == 2) return false;   // never linked into
     Trace* from = arena.containing(slot);
-    if (!from || !from->valid) return;
+    if (!from || !from->valid) return false;
     for (int i = 0; i < from->num_links; ++i) {
         auto& lk = from->links[i];
         if (lk.jmp_rel32 != slot) continue;
-        if (lk.linked || lk.target_eip != to->guest_eip) return;
-        if (lk.target_eip <= from->guest_eip && !lk.budgeted) return;
-        if (is_hooked(lk.target_eip)) return;
+        if (lk.linked || lk.target_eip != to->guest_eip) return false;
+        if (lk.target_eip <= from->guest_eip && !lk.budgeted) return false;
+        if (is_hooked(lk.target_eip)) return false;
         Emitter::patch_rel32(lk.jmp_rel32, to->host_code);
         lk.linked = true;
-        return;
+        return true;
     }
+    return false;
 }
 
 // Before invalidating a trace, unlink every trace that has a JMP patched
 // into this trace's host_code.  We scan all traces in the arena — this is
 // rare (only on SMC) so the O(N) scan is acceptable.
 void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
+    link_miss_clear();
     for (size_t i = 0; i < arena.used; ++i) {
         Trace& src = arena.pool[i];
         if (!src.valid) continue;
@@ -1191,8 +1195,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (insn_trace_ != InsnTrace::execute) {
             if (fresh)
                 try_link_trace(t);
-            if (prev_trace && prev_exit_slot)
-                link_slot_to(prev_exit_slot, t);
+            if (prev_trace && prev_exit_slot) {
+                LinkMiss& m = link_miss_[link_miss_index(prev_exit_slot)];
+                if ((m.slot != prev_exit_slot || m.to != t) && !link_slot_to(prev_exit_slot, t))
+                    m = { prev_exit_slot, t };
+            }
         }
 
         // Xbox: a delay loop counting a stack slot down to zero (Halo's
