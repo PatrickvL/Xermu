@@ -349,6 +349,12 @@ console.
   renderer offscreen and writes native-resolution PNGs:
   `xermu_capture --out dir --capture-at 200,1000 game.xbe`.
   `XERMU_LOG=error|warning|info|debug` sets its log level (default warning).
+  `--raster-from N` is a diagnostic fast-forward: before step N the GPU
+  pusher only parses the push buffer and draws nothing. Guest surfaces are
+  not rendered there and occlusion queries report no pixels, so a title that
+  reads them may behave differently before step N. Frames after N matched a
+  full run for the titles tried (Zapper and the XDK sample VisibilityTest) (with `XERMU_DEVICE_THREADS=0`); that
+  is not guaranteed for every title.
 
 ### Environment variables
 

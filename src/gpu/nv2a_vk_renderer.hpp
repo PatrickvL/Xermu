@@ -444,6 +444,11 @@ struct Nv2aVkRenderer {
               VkRenderPass present_pass, const Capabilities& caps);
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
+    // Diagnostic fast-forward (xermu_capture --raster-from): false runs the
+    // push buffer parser only, without the surface clear, load, draw and
+    // store passes.  The pusher state stays exact, but guest surfaces are
+    // not rendered and occlusion reports count no pixels.  Default true.
+    bool raster = true;
     void destroy();
     // The GPU-side machine state (pusher control block, PGRAPH method
     // registers, vertex program and constants, draw records) as at power-on.

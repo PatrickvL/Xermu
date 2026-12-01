@@ -843,6 +843,19 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration) {
     barrier_all(cmd);
     profiler.mark(cmd, iteration, P::PARSE + 1);
 
+    if (!raster) {
+        // Parser only (see `raster`).  The profiler's queries are still
+        // written: the remaining phases time as zero.
+        for (uint32_t p = P::CLEAR; p < P::PHASES; ++p) {
+            if (p == P::DRAW) {
+                profiler.begin_draw_stats(cmd, iteration);
+                profiler.end_draw_stats(cmd, iteration);
+            }
+            profiler.mark(cmd, iteration, p + 1);
+        }
+        return;
+    }
+
     if (!caps.full()) {
         // A fixed MAX_DRAWS slots are drawn: zero the unused ones' instance
         // count (the parser writes whole commands for the slots it uses).

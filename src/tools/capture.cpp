@@ -35,6 +35,14 @@
 //                          steps (default 10); repeatable.  B: a b x y black
 //                          white lt rt (analog, fully pressed), up down left
 //                          right start back lthumb rthumb
+//     --raster-from N      diagnostic fast-forward: before step N the GPU
+//                          pusher only parses the push buffer (no surface
+//                          clears, loads, draws or stores), from step N on
+//                          it renders as usual.  Before N, guest surfaces
+//                          are not rendered and occlusion reports count
+//                          no pixels, so a title that reads them may take
+//                          another path there; captures before N show
+//                          stale surfaces.
 //
 // The last step is always captured.  The last line printed is a summary:
 //   [capture] RESULT end=<halted|relaunch|steps|time-limit|boot-failed|vulkan-failed> ...
@@ -67,6 +75,7 @@ struct Options {
     std::string xbe, out = ".", device, kernel, dvd;
     std::set<uint32_t> capture_at;
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
+    uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
     bool ramfb = false;
     struct Press { uint32_t step, len; int analog; uint16_t buttons; };
@@ -117,6 +126,7 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--device" && (v = next())) o.device = v;
         else if (a == "--scale" && (v = next())) o.scale = uint32_t(std::max(1, atoi(v)));
         else if (a == "--ramfb") o.ramfb = true;
+        else if (a == "--raster-from" && (v = next())) o.raster_from = uint32_t(strtoul(v, nullptr, 10));
         else if (a == "--xkernel" && (v = next())) o.kernel = v;
         else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
@@ -441,7 +451,10 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr,
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
-            "                     [--device TEXT] [--scale S] [--press S:B[:N]]... <default.xbe>\n");
+            "                     [--device TEXT] [--scale S] [--press S:B[:N]]...\n"
+            "                     [--raster-from N] <default.xbe>\n"
+            "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
+            "  parses only (surfaces not rendered, occlusion reports 0)\n");
         return 2;
     }
     // XERMU_LOG=error|warning|info|debug|trace sets the core's log verbosity
@@ -540,6 +553,7 @@ int capture_main(int argc, char** argv) {
     bool tracing = false;
     xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);   // online: real time
     while (step < opt.steps) {
+        renderer.raster = step >= opt.raster_from;
         if (trace_at_step && step >= trace_at_step && !tracing) {
             // One-shot memory dump for hang diagnosis.  XERMU_DUMP_VA / _PA =
             // comma-separated hex addresses; dumps 16 dwords from each.
