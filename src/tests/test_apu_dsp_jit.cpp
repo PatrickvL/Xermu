@@ -276,7 +276,7 @@ void randomise(Rng& r, Core& c) {
         const uint32_t m = r.below(100);
         c.m[i] = m < 55 ? kMask24 : m < 75 ? r.below(64) : m < 85 ? 0 : m < 92 ? 0x8000 | ((1u << r.below(10)) - 1) : r.u32() & kMask24;
     }
-    c.sr = (r.u32() & 0xFF) | (r.below(3) << 10) | (r.chance(30) ? kSrRM : 0u) | kSrI;
+    c.sr = (r.u32() & 0xFF) | (r.below(3) << 10) | (r.chance(30) ? kSrRM : 0u) | (r.chance(30) ? kSrSM : 0u) | kSrI;
     c.omr = 0;
     c.vba = kVba;
 }

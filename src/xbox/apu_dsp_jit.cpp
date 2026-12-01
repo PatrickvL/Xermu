@@ -285,6 +285,8 @@ struct Gen {
     const Core& c;
     int msb = 47;
     bool rm = false;
+    bool sm = false;                   // SR.SM: arithmetic results saturate (sat())
+    bool sat_used = false;             // the code has a result sat() applies to (its value depends on SM)
     uint32_t xlim = 0, ylim = 0;
 
     // per instruction
@@ -315,6 +317,7 @@ struct Gen {
     Gen(Asm& as, const Core& core) : a(as), c(core) {
         msb = scale_msb(core);
         rm = (core.sr & kSrRM) != 0;
+        sm = (core.sr & kSrSM) != 0;
         xlim = std::min(core.xsize, Core::kMaxX);
         ylim = std::min(core.ysize, Core::kMaxY);
     }
@@ -507,6 +510,29 @@ struct Gen {
         x64::alu(a, op, x64::RAX, x64::RCX);
         finish_arith(d, cmp, kSrC | kSrV | kSrN | kSrZ | kSrE | kSrU);
     }
+    // sat_arith's clamp of a result written to an accumulator (RAX,
+    // sign-extended 56 bits; overflow 0/1 in R8D, which `has_v` says holds
+    // it): under SR.SM, unless bits 55, 48 and 47 are equal, the result
+    // clamps by bit 55 and V is set.  Blocks with such a result are
+    // compiled for the SM they were found with (the block guard).
+    void sat(bool rnd, bool& has_v) {
+        sat_used = true;
+        if (!sm) return;
+        if (!has_v) { x64::alu(a, Alu::xor_, x64::R8d, x64::R8d); has_v = true; }
+        const int ok = a.label();
+        x64::mov(a, x64::R10, x64::RAX);
+        enc::shr(a, x64::R10, 47);                            // bit 0: 47, bit 1: 48, bit 8: 55
+        x64::and_(a, x64::R10d, 0x103);
+        a.jcc(Cond::e, ok);
+        x64::cmp(a, x64::R10d, 0x103);
+        a.jcc(Cond::e, ok);
+        x64::mov(a, x64::R8d, 1u);
+        x64::movabs(a, x64::R11, rnd ? 0x7FFFFF000000ull : 0x7FFFFFFFFFFFull);
+        x64::movabs(a, x64::RAX, ~0ull << 47);
+        enc::bt(a, x64::R10d, 8);
+        enc::cmov(a, Cond::ae, x64::RAX, x64::R11);           // bit 55 clear: the positive limit
+        a.bind(ok);
+    }
     // Host flags of the shifted add/sub in CF/OF; RAX shifted.
     void finish_arith(uint32_t d, bool cmp, uint32_t def) {
         const bool want_c = (def & kSrC) && need(kSrC);
@@ -515,7 +541,8 @@ struct Gen {
         if (want_c) enc::movzx8(a, x64::EDX, x64::EDX);
         enc::movzx8(a, x64::R8d, x64::R8d);
         enc::sar(a, x64::RAX, 8);
-        if (!cmp) x64::mov(a, acc(d), x64::RAX);
+        bool hv = true;
+        if (!cmp) { sat(false, hv); x64::mov(a, acc(d), x64::RAX); }
         flags_arith(def, want_c, true);
     }
 
@@ -580,6 +607,7 @@ struct Gen {
             has_v = true;
         }
         enc::sar(a, x64::RAX, 8);
+        sat(b & 1, has_v);
         x64::mov(a, acc(d), x64::RAX);
         flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, has_v);
     }
@@ -668,6 +696,7 @@ struct Gen {
                 rnd_shifted();
                 x64::mov(a, x64::R8d, x64::R9d);
                 enc::sar(a, x64::RAX, 8);
+                { bool hv = true; sat(true, hv); }
                 x64::mov(a, acc(d), x64::RAX);
                 flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, true);
                 break;
@@ -685,6 +714,7 @@ struct Gen {
                 enc::movzx8(a, x64::R9d, x64::R9d);
                 x64::or_(a, x64::R8d, x64::R9d);
                 enc::sar(a, x64::RAX, 8);
+                { bool hv = true; sat(false, hv); }
                 x64::mov(a, acc(d), x64::RAX);
                 flags_arith(kAll, want_c, true);
                 break;
@@ -800,6 +830,7 @@ struct Gen {
                     x64::mov(a, x64::RAX, x64::RDX);
                 }
                 enc::sar(a, x64::RAX, 8);
+                { bool hv = true; sat(false, hv); }
                 x64::mov(a, acc(d), x64::RAX);
                 flags_arith(kSrV | kSrN | kSrZ | kSrE | kSrU, false, true);
                 break;
@@ -1516,6 +1547,7 @@ struct Gen {
             x64::and_(a, x64::EDX, 1);
             if (nn == 56) enc::sar(a, x64::RAX, 63); else enc::sar(a, x64::RAX, nn);
         }
+        if (left) sat(false, has_v);
         x64::mov(a, acc(dst), x64::RAX);
         flags_arith(kSrC | kSrV | kSrN | kSrZ | kSrE | kSrU, true, has_v);
         return true;
@@ -1947,6 +1979,7 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     // Pass 2: code.
     const uint8_t agu_used = g.agu_used;
     const bool mode_used = g.mode_used;
+    const bool sat_used = g.sat_used;
     a.reset(false);
     Gen e(a, c);
     e.generic_m = g.generic_m;
@@ -2006,10 +2039,11 @@ void compile(JitCache& j, Core& c, uint32_t start) {
     x64::mov(a, x64::RAX, x64::mem(x64::RSP, 32));
     x64::cmp(a, x64::RAX, int32_t(cycles_before_last));
     a.jcc(Cond::be, stop);
-    if (mode_used) {
+    if (mode_used || sat_used) {
+        const uint32_t mask = (mode_used ? kSrS0 | kSrS1 | kSrRM : 0u) | (sat_used ? kSrSM : 0u);
         x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sr)));
-        x64::and_(a, x64::EAX, int32_t(kSrS0 | kSrS1 | kSrRM));
-        x64::cmp(a, x64::EAX, int32_t(c.sr & (kSrS0 | kSrS1 | kSrRM)));
+        x64::and_(a, x64::EAX, int32_t(mask));
+        x64::cmp(a, x64::EAX, int32_t(c.sr & mask));
         a.jcc(Cond::ne, guard_fail);
     }
     for (uint32_t i = 0; i < 8; ++i) {
@@ -2257,9 +2291,8 @@ bool jit_run(Core& c, uint64_t cycles_left) {
     if (j.inval_lo <= j.inval_hi) apply_invalidation(j);
     const uint32_t pc = c.pc;
     if (pc >= c.psize || c.rep_count || c.exc_pending || c.fast_irq) return false;
-    // SR.SM (arithmetic saturation) is interpreted: blocks are compiled without
-    // it, and only interpreted instructions (ANDI/ORI, MOVEC, RTI) change SR's mode bits.
-    if (c.sr & kSrSM) return false;
+    // (Only interpreted instructions (ANDI/ORI, MOVEC, RTI, bit operations
+    // on SR) change SR's mode bits, so they hold for a whole block.)
     Block& b = j.blocks[pc];
     if (!b.fn) {
         compile(j, c, pc);
