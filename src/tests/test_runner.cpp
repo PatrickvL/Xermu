@@ -87,6 +87,25 @@ static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::tim
            (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load());
 }
 
+// --state-hash N: every N scheduler steps, the device time, the CPU's
+// registers and a hash of guest RAM (determinism: two runs must print the
+// same lines; the first differing one brackets where they part).
+static int state_hash_every = 0;
+static void print_state_hash(const xbox::XboxSystem& sys, int step) {
+    if (state_hash_every <= 0 || step % state_hash_every) return;
+    const Executor& e = *sys.exec;
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t* p = e.phys;
+    for (uint32_t i = 0; i + 8 <= e.ram_size; i += 8) {
+        uint64_t w; memcpy(&w, p + i, 8);
+        h = (h ^ w) * 1099511628211ull;
+    }
+    uint64_t r = 1469598103934665603ull;
+    for (uint32_t g : e.ctx.gp) r = (r ^ g) * 1099511628211ull;
+    printf("[state] step %d device_time %llu eip %08X regs %016llx ram %016llx\n", step,
+           (unsigned long long)sys.hw->device_time, e.ctx.eip, (unsigned long long)r, (unsigned long long)h);
+}
+
 // --guest-seconds: stop once the device time reaches the budget.
 static double guest_seconds = 0;
 static bool guest_time_up(const xbox::XboxSystem& sys) {
@@ -101,7 +120,7 @@ static bool guest_time_up(const xbox::XboxSystem& sys) {
 int main(int argc, char** argv) {
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -143,6 +162,9 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
+            argi += 2;
+        } else if (strcmp(argv[argi], "--state-hash") == 0 && argi + 1 < argc) {
+            state_hash_every = atoi(argv[argi + 1]);  // XBE mode: print a state hash every N steps
             argi += 2;
         } else if (strcmp(argv[argi], "--guest-seconds") == 0 && argi + 1 < argc) {
             guest_seconds = strtod(argv[argi + 1], nullptr);  // XBE mode: device-time budget
@@ -412,6 +434,7 @@ int main(int argc, char** argv) {
                 int run_iters = 0;
                 while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
                     ++run_iters;
+                    print_state_hash(sys, run_iters);
                 }
                 if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time, run_iters);
                 if (run_iters >= max_run_iters)
@@ -465,6 +488,7 @@ int main(int argc, char** argv) {
         int run_iters = 0;
         while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
             ++run_iters;
+            print_state_hash(sys, run_iters);
         }
         if (report_time) print_hle_stats(*sys.exec, t0, sys.hw->device_time, run_iters);
         if (run_iters >= max_run_iters)
