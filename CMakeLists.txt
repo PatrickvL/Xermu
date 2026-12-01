@@ -698,6 +698,13 @@ if(NOT MSVC)
     target_link_libraries(test_apu_dsp PRIVATE Threads::Threads)
 endif()
 
+# The interpreter against MCPX silicon results from a local dsp56300 clone
+# (XERMU_DSP56300_GOLDENS = its tools/difftest/goldens; skipped when unset).
+add_executable(test_apu_dsp_silicon src/tests/test_apu_dsp_silicon.cpp)
+target_include_directories(test_apu_dsp_silicon PRIVATE src src/cpu)
+target_link_libraries(test_apu_dsp_silicon PRIVATE xermu_cpu)
+xermu_warnings(test_apu_dsp_silicon)
+
 # Host audio: voice processor sample generation, AC'97 DMA and the sink.
 add_executable(test_apu_vp src/tests/test_apu_vp.cpp)
 target_include_directories(test_apu_vp PRIVATE src src/cpu)
@@ -850,6 +857,8 @@ foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
+add_test(NAME apu_dsp_silicon COMMAND test_apu_dsp_silicon WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+set_tests_properties(apu_dsp_silicon PROPERTIES SKIP_RETURN_CODE 77)
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.

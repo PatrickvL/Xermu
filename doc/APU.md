@@ -117,15 +117,28 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   (DMA, bootstrap, frame handshake), threads, voice positions.
 - `test_apu_dsp_jit`: 10 000 random programs, JIT against interpreter,
   bit-exact.
-- Outside the tree: the dsp56300 project (github.com/xemu-project/dsp56300,
-  MIT) publishes test programs with results captured on MCPX silicon
-  (its `tools/difftest/goldens`).  Run on Xermu's interpreter, each case
-  starting from the silicon state after the previous one, 126 of about
-  560 cases still differ (2026-12-01): mostly instructions DirectSound's
-  GP and EP code was not seen to use (CLB, EXTRACT, INSERT, MERGE, NORMF
-  are not emulated), saturation mode, stack faults, and some LUA, REP and
-  modulo-addressing edge cases.  CMPU, which the GP's main loop uses,
-  was fixed from them.
+- `test_apu_dsp_silicon` (optional): the dsp56300 project
+  (github.com/xemu-project/dsp56300, MIT) publishes test programs with
+  results captured on MCPX silicon (its `tools/difftest/goldens`); none of
+  it is in this tree.  With `XERMU_DSP56300_GOLDENS` pointing at a local
+  clone's goldens directory, the test runs every case on the interpreter,
+  each starting from the silicon state after the previous one, and fails
+  on any difference not in its known list; skipped otherwise.  2026-12-01:
+  527 of 562 cases match.  The known 35 are core faults (stack errors,
+  reading SSH at SP = 0, the REP/fault probes) and one stack-slot residue.
+  Fixed from the comparison: CMPU; LUA into any register; modulo
+  addressing (wrap only in the direction of travel, block steps for
+  |N| > M+1, a plain add for N = M+1), reverse carry for (Rn)- and -Nn,
+  multiple wrap-around for every M with bits 15:14 = 10; REP #0 skips its
+  instruction, DO with a count of 0 annuls the loop; SR.SM saturation
+  (interpreted; the JIT leaves blocks to the interpreter while SM is set);
+  IFcc / IFcc.U (were decoded as register moves); MAX/MAXM set C when no
+  transfer happens; multiply-with-shift counts 0 and >= 24 give 0; one
+  DO-loop end per instruction (nested loops sharing LA); SC counts pushes
+  and pops; CLB, EXTRACT(U), INSERT, MERGE, NORMF and VSL emulated.
+  `test_apu_dsp` has own programs for each of these rules.  Ultra
+  Bust-A-Move, Galleon and Halo (HLE, 8000 steps): WAV identical before
+  and after these fixes.
 - `test_apu_vp`: ADPCM blocks against a reference IMA decoder, envelopes,
   VP frames (pitch, interpolation, stereo, volume/headroom, streams across
   segments), resampler, best guesses, HRTF, ACI DMA and channel order.

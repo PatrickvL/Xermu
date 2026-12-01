@@ -69,6 +69,7 @@ inline constexpr uint32_t kSrI  = 3u << 8;     // interrupt mask I1:I0
 inline constexpr uint32_t kSrS0 = 1u << 10;    // scaling mode S1:S0
 inline constexpr uint32_t kSrS1 = 1u << 11;
 inline constexpr uint32_t kSrSC = 1u << 13;    // sixteen-bit compatibility
+inline constexpr uint32_t kRepSkip = 0xFFFFFFFFu;   // Core::rep_count: REP 0, skip the next instruction
 inline constexpr uint32_t kSrDM = 1u << 14;    // double-precision multiply
 inline constexpr uint32_t kSrLF = 1u << 15;    // loop flag
 inline constexpr uint32_t kSrFV = 1u << 16;    // DO FOREVER flag
@@ -136,7 +137,7 @@ struct Core {
     uint32_t vba = 0, sc = 0, sz = 0, ep = 0;
     uint32_t ssh[16] = {}, ssl[16] = {};
 
-    uint32_t rep_count = 0;         // REP: run the next instruction this often
+    uint32_t rep_count = 0;         // REP: run the next instruction this often (kRepSkip: not at all)
     uint32_t rep_saved_lc = 0;
     uint32_t exc_pending = 0;       // bit v: exception at vector 2v pending
     bool     fast_irq = false;      // executing a fast interrupt's two words
@@ -317,6 +318,22 @@ inline void flags_arith(Core& c, int64_t r, uint32_t carry, uint32_t ovf, bool s
     set_nzeu(c, r);
 }
 
+// An arithmetic result written to an accumulator: under SR.SM (arithmetic
+// saturation) a value outside 48 bits (bits 55:47 not all equal) clamps to
+// $00:7FFFFF:FFFFFF / $FF:800000:000000 ($00:7FFFFF:000000 for the rounding
+// instructions) and sets V (and L); N/Z/E/U come from the clamped value.
+// MCPX silicon, dsp56300 difftest bank b9; the unsigned multiplies do not clamp.
+inline void sat_arith(Core& c, int64_t& D, uint32_t carry, uint32_t ovf, bool set_c = true, bool rnd = false) {
+    if (c.sr & kSrSM) {
+        const int64_t top = D >> 47;
+        if (top != 0 && top != -1) {
+            D = D < 0 ? -((int64_t)1 << 47) : rnd ? (int64_t)0x7FFFFF000000 : (int64_t)0x7FFFFFFFFFFF;
+            ovf = 1;
+        }
+    }
+    flags_arith(c, D, carry, ovf, set_c);
+}
+
 // Logic result in A1/B1: N from bit 47, Z from the 24 bits, V cleared.
 inline void flags_logic(Core& c, uint32_t v) {
     uint32_t f = c.sr & ~(kSrN | kSrZ | kSrV);
@@ -387,6 +404,7 @@ inline void push(Core& c, uint32_t hi, uint32_t lo) {
     if (p > 0xF) stack_error(c, false);
     p &= 0xF;
     c.sp = (c.sp & ~0xFu) | p;
+    c.sc = (c.sc + 1) & 0x1F;                // SC counts every push and pop (not SP writes)
     c.ssh[p] = hi & kMask24;
     c.ssl[p] = lo & kMask24;
 }
@@ -397,6 +415,7 @@ inline void pop(Core& c, uint32_t& hi, uint32_t& lo) {
     lo = c.ssl[p];
     if (p == 0) stack_error(c, true);
     c.sp = (c.sp & ~0xFu) | ((p - 1) & 0xF);
+    c.sc = (c.sc - 1) & 0x1F;
 }
 
 // ============================== Registers ==================================
@@ -471,34 +490,46 @@ inline void reg_write(Core& c, uint32_t id, uint32_t v) {
 
 // ============================== Address generation =========================
 
-// Rn + offset under modifier Mn: the modulo / reverse-carry cases.
+// Rn + offset under modifier Mn: the modulo / reverse-carry cases.  The
+// rules follow MCPX silicon (dsp56300 difftest goldens, banks b2/b8/b11):
+// reverse carry is r' = rev(rev(r) +- rev(|off|)); standard modulo steps
+// a positive offset above M+1 down by whole block sizes first, adds, and
+// corrects only in the direction of travel (an offset of exactly M+1 is a
+// plain add); multiple wrap-around is any Mn with bits 15:14 = 10.
 inline uint32_t agu_add_mod(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
     const uint32_t mm = c.m[i] & kMask24;
-    if (mm == 0)                                        // reverse carry
-        return bitrev24((bitrev24(rv) + bitrev24((uint32_t)off & kMask24)) & kMask24);
-    if (mm <= 0x7FFF) {                                 // modulo M+1
-        const uint32_t mod = mm + 1;
-        uint32_t bs = 1;
-        while (bs < mod) bs <<= 1;
-        const uint32_t aoff = off < 0 ? (uint32_t)(-(int64_t)off) : (uint32_t)off;
-        if (aoff > mod)                                 // multiple of the block size: jump
-            return (rv + (uint32_t)off) & kMask24;
-        const uint32_t base = rv & ~(bs - 1);
-        int64_t idx = (int64_t)(rv - base) + off;
-        if (idx >= (int64_t)mod) idx -= mod;
-        else if (idx < 0) idx += mod;
-        return (base + (uint32_t)idx) & kMask24;
+    if (mm == 0) {                                      // reverse carry
+        const uint32_t rr = bitrev24(rv & kMask24);
+        const uint32_t rn = bitrev24(off < 0 ? (uint32_t)(-(int64_t)off) & kMask24 : (uint32_t)off & kMask24);
+        return bitrev24((off < 0 ? rr - rn : rr + rn) & kMask24);
     }
-    if (mm >= 0x8001 && mm <= 0xBFFF) {                 // multiple wrap-around modulo
-        const uint32_t bs = (mm & 0x7FFF) + 1;
-        return (rv & ~(bs - 1)) | ((rv + (uint32_t)off) & (bs - 1));
+    if ((mm & 0xC000) == 0x8000) {                      // multiple wrap-around modulo
+        const uint32_t bs = (mm & 0x3FFF) + 1;
+        return ((rv & ~(bs - 1)) | ((rv + (uint32_t)off) & (bs - 1))) & kMask24;
     }
-    return (rv + (uint32_t)off) & kMask24;              // reserved: treat as linear
+    if (mm > 0x7FFFFF) return rv;                       // reserved: no update (unprobed)
+    const uint32_t mod = mm + 1;
+    uint32_t bs = 1;
+    while (bs < mod) bs <<= 1;
+    const int32_t lo = (int32_t)(rv & ~(bs - 1) & kMask24);
+    const int32_t hi = (int32_t)((uint32_t)(lo + (int32_t)mod - 1) & kMask24);
+    int32_t r = (int32_t)rv, m = off;
+    if (off > (int32_t)mod && m > (int32_t)bs) {        // whole block steps first
+        const int32_t k = (m - 1) / (int32_t)bs;
+        r += k * (int32_t)bs;
+        m -= k * (int32_t)bs;
+    }
+    r += m;
+    if (off != (int32_t)mod) {
+        if (m > 0 && r > hi) r -= (int32_t)mod;
+        else if (m < 0 && r < lo) r += (int32_t)mod;
+    }
+    return (uint32_t)r & kMask24;
 }
 
 // Rn + offset under modifier Mn; the linear case (the common one) inline.
 DSP_FORCE_INLINE uint32_t agu_add(const Core& c, uint32_t i, uint32_t rv, int32_t off) {
-    if ((c.m[i] & 0xFFFF) == 0xFFFF)                   // linear ($FFFFFF; $FFFF in SC mode)
+    if ((c.m[i] & kMask24) == kMask24)                 // linear
         return (rv + (uint32_t)off) & kMask24;
     return agu_add_mod(c, i, rv, off);
 }
@@ -588,8 +619,8 @@ inline void alu_mul(Core& c, uint32_t a) {
     int64_t r = p;
     if (a & 2) r = add56(c.acc[d], p, 0, carry, ovf);    // MAC
     if (a & 1) r = rnd56(c, r, rovf);                    // ...R
+    sat_arith(c, r, 0, ovf | rovf, false, a & 1);
     c.acc[d] = r;
-    flags_arith(c, r, 0, ovf | rovf, false);
 }
 
 inline void alu(Core& c, uint32_t a) {
@@ -606,11 +637,11 @@ inline void alu(Core& c, uint32_t a) {
         const uint32_t s24 = c.xy[kSrc[jjj - 4]];
         const int64_t S = hi24(s24);
         switch (o) {
-        case 0: D = add56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
+        case 0: D = add56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
         case 1: D = S; break;                                                   // TFR
         case 2: { const uint32_t v = acc1(D) | s24; D = set_acc1(D, v); flags_logic(c, v); break; }
         case 3: { const uint32_t v = acc1(D) ^ s24; D = set_acc1(D, v); flags_logic(c, v); break; }
-        case 4: D = sub56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
+        case 4: D = sub56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
         case 5: { const int64_t r = sub56(D, S, 0, carry, ovf); flags_arith(c, r, carry, ovf); break; }
         case 6: { const uint32_t v = acc1(D) & s24; D = set_acc1(D, v); flags_logic(c, v); break; }
         default: {                                                              // CMPM
@@ -628,10 +659,10 @@ inline void alu(Core& c, uint32_t a) {
         switch (o) {
         case 0: break;                                                          // MOVE
         case 1: D = other; break;                                               // TFR
-        case 2: D = add56(D >> 1, other, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;  // ADDR
+        case 2: D = add56(D >> 1, other, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;  // ADDR
         case 3: c.sr &= ~kSrV; set_nzeu(c, D); break;                           // TST
         case 5: { const int64_t r = sub56(D, other, 0, carry, ovf); flags_arith(c, r, carry, ovf); break; }
-        case 6: D = sub56(D >> 1, other, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;  // SUBR
+        case 6: D = sub56(D >> 1, other, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;  // SUBR
         case 7: {                                                               // CMPM
             const int64_t r = sub56(D < 0 ? sx56(-D) : D, other < 0 ? sx56(-other) : other, 0, carry, ovf);
             flags_arith(c, r, carry, ovf);
@@ -645,27 +676,27 @@ inline void alu(Core& c, uint32_t a) {
         return;
     case 1:
         switch (o) {
-        case 0: D = add56(D, other, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
-        case 1: D = rnd56(c, D, ovf); flags_arith(c, D, 0, ovf, false); break;  // RND
+        case 0: D = add56(D, other, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
+        case 1: D = rnd56(c, D, ovf); sat_arith(c, D, 0, ovf, false, true); break;  // RND
         case 2: case 6: {                                                       // ADDL / SUBL
             const uint32_t sv = (uint32_t)(((D >> 55) ^ (D >> 54)) & 1);
             const int64_t sh = sx56((int64_t)((uint64_t)D << 1));
             D = (o == 2) ? add56(sh, other, 0, carry, ovf) : sub56(sh, other, 0, carry, ovf);
-            flags_arith(c, D, carry, ovf | sv);
+            sat_arith(c, D, carry, ovf | sv);
             break;
         }
         case 3:                                                                 // CLR
             D = 0;
             c.sr = (c.sr & ~(kSrE | kSrN | kSrV)) | kSrU | kSrZ;
             break;
-        case 4: D = sub56(D, other, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
+        case 4: D = sub56(D, other, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
         case 5: {                                                               // MAXM A,B / MAX A,B
             const int64_t A = c.acc[0], B = c.acc[1];
             const int64_t mb = d ? B : (B < 0 ? sx56(-B) : B);
             const int64_t ma = d ? A : (A < 0 ? sx56(-A) : A);
             const bool pass = mb - ma <= 0;
             if (pass) c.acc[1] = A;
-            c.sr = pass ? (c.sr | kSrC) : (c.sr & ~kSrC);
+            c.sr = pass ? (c.sr & ~kSrC) : (c.sr | kSrC);     // C: no transfer (silicon)
             break;
         }
         default: {                                                              // NOT
@@ -681,20 +712,20 @@ inline void alu(Core& c, uint32_t a) {
         const int64_t S = sx48(((uint64_t)hi << 24) | lo);
         const uint32_t cin = c.sr & kSrC;
         switch (o) {
-        case 0: D = add56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
-        case 1: D = add56(D, S, cin, carry, ovf); flags_arith(c, D, carry, ovf); break;   // ADC
-        case 4: D = sub56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
-        case 5: D = sub56(D, S, cin, carry, ovf); flags_arith(c, D, carry, ovf); break;   // SBC
+        case 0: D = add56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
+        case 1: D = add56(D, S, cin, carry, ovf); sat_arith(c, D, carry, ovf); break;   // ADC
+        case 4: D = sub56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
+        case 5: D = sub56(D, S, cin, carry, ovf); sat_arith(c, D, carry, ovf); break;   // SBC
         case 2:
             if (jjj == 2) {                                                     // ASR
                 carry = (uint32_t)D & 1;
                 D >>= 1;
-                flags_arith(c, D, carry, 0);
+                flags_arith(c, D, carry, 0);    // (asr: no saturation)
             } else {                                                            // ASL
                 carry = (uint32_t)(D >> 55) & 1;
                 ovf = (uint32_t)(((D >> 55) ^ (D >> 54)) & 1);
                 D = sx56((int64_t)((uint64_t)D << 1));
-                flags_arith(c, D, carry, ovf);
+                sat_arith(c, D, carry, ovf);
             }
             break;
         case 3: {                                                               // LSR / LSL
@@ -707,10 +738,10 @@ inline void alu(Core& c, uint32_t a) {
             break;
         }
         case 6:                                                                 // ABS / NEG
-            if (jjj == 2 && D >= 0) { flags_arith(c, D, 0, 0, false); break; }
+            if (jjj == 2 && D >= 0) { sat_arith(c, D, 0, 0, false); break; }
             ovf = D == -((int64_t)1 << 55);
             D = sx56(-D);
-            flags_arith(c, D, 0, ovf, false);
+            sat_arith(c, D, 0, ovf, false);
             break;
         default: {                                                              // ROR / ROL
             uint32_t v = acc1(D);
@@ -899,6 +930,14 @@ constexpr std::array<Handler, 256> par_none_table(std::integer_sequence<uint32_t
     return { &par_none_a<A>... };
 }
 inline constexpr std::array<Handler, 256> kParNone = par_none_table(std::make_integer_sequence<uint32_t, 256>{});
+// IFcc / IFcc.U (00100000 001UCCCC alu): the ALU operation only when cc
+// holds; plain IFcc leaves the CCR as it was, IFcc.U updates it.  No move.
+inline void par_ifcc(Core& c, uint32_t op) {
+    if (!cond(c, (op >> 8) & 0xF)) return;
+    const uint32_t ccr = c.sr & 0xFF;
+    alu(c, op);
+    if (!(op & 0x1000)) c.sr = (c.sr & ~0xFFu) | ccr;
+}
 inline void par_update(Core& c, uint32_t op) { par_update_body(c, op, [&] { alu(c, op); }); }
 inline void par_imm(Core& c, uint32_t op) { par_imm_body(c, op, [&] { alu(c, op); }); }
 inline void par_reg(Core& c, uint32_t op) { par_reg_body(c, op, [&] { alu(c, op); }); }
@@ -1028,8 +1067,8 @@ inline void op_alu_imm(Core& c, uint32_t op) {
     const int64_t S = lng ? hi24(imm) : (int64_t)imm << 24;
     uint32_t carry = 0, ovf = 0;
     switch (op & 7) {
-    case 0: D = add56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
-    case 4: D = sub56(D, S, 0, carry, ovf); flags_arith(c, D, carry, ovf); break;
+    case 0: D = add56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
+    case 4: D = sub56(D, S, 0, carry, ovf); sat_arith(c, D, carry, ovf); break;
     case 5: { const int64_t r = sub56(D, S, 0, carry, ovf); flags_arith(c, r, carry, ovf); break; }
     case 6: { const uint32_t v = acc1(D) & imm; D = set_acc1(D, v); flags_logic(c, v); break; }
     case 2: { const uint32_t v = acc1(D) | imm; D = set_acc1(D, v); flags_logic(c, v); break; }
@@ -1083,8 +1122,8 @@ inline void do_asl_asr(Core& c, bool left, uint32_t src, uint32_t dst, uint32_t 
             r = S >> n;
         }
     }
+    if (left) sat_arith(c, r, carry, ovf); else flags_arith(c, r, carry, ovf);
     c.acc[dst] = r;
-    flags_arith(c, r, carry, ovf);
 }
 
 inline void op_asl_asr_imm(Core& c, uint32_t op) {     // 000011000001110? SiiiiiiD
@@ -1118,7 +1157,7 @@ inline void op_inc_dec(Core& c, uint32_t op) {
     const uint32_t d = op & 1;
     uint32_t carry, ovf;
     c.acc[d] = (op & 2) ? sub56(c.acc[d], 1, 0, carry, ovf) : add56(c.acc[d], 1, 0, carry, ovf);
-    flags_arith(c, c.acc[d], carry, ovf);
+    sat_arith(c, c.acc[d], carry, ovf);
 }
 
 // DIV S,D: one non-restoring division step.
@@ -1136,6 +1175,100 @@ inline void op_div(Core& c, uint32_t op) {
     if (r >= 0) f |= kSrC;
     if (sv) f |= kSrV | kSrL;
     c.sr = f;
+}
+
+// ---- Bit-field instructions (EP code has INSERT / EXTRACTU) ----------------
+// Control word: width = bits 17:12, offset = bits 5:0.  Results are full
+// 56-bit accumulator values; V and C cleared, N/Z/E/U from the result.
+
+inline uint64_t bf_mask(uint32_t w) { return w >= 64 ? ~0ull : (1ull << w) - 1; }
+
+inline void bf_extract(Core& c, uint32_t ctl, uint32_t s, uint32_t d, bool zero_fill) {
+    const uint32_t w = (ctl >> 12) & 0x3F, off = ctl & 0x3F;
+    const uint64_t m = bf_mask(w);
+    uint64_t f = (((uint64_t)c.acc[s] & kMask56) >> off) & m;
+    if (!zero_fill && w && ((f >> (w - 1)) & 1)) f |= ~m;   // EXTRACT: sign of the field
+    const int64_t r = sx56((int64_t)(f & kMask56));
+    c.acc[d] = r;
+    c.sr &= ~(kSrV | kSrC);
+    set_nzeu(c, r);
+}
+
+inline void bf_insert(Core& c, uint32_t ctl, uint32_t src, uint32_t d) {
+    const uint32_t w = (ctl >> 12) & 0x3F, off = ctl & 0x3F;
+    const uint64_t m = bf_mask(w);
+    const uint64_t field = ((uint64_t)src & m) << off;
+    const uint64_t hole = m << off;
+    const int64_t r = sx56((int64_t)((((uint64_t)c.acc[d] & ~hole) | field) & kMask56));
+    c.acc[d] = r;
+    c.sr &= ~(kSrV | kSrC);
+    set_nzeu(c, r);
+}
+
+// INSERT's S2 (qqq): a0, b0, then x0, y0, x1, y1 as for sss.
+inline uint32_t insert_source(Core& c, uint32_t q) {
+    q &= 7;
+    if (q == 2 || q == 3) return (uint32_t)c.acc[q - 2] & kMask24;
+    return shift_count(c, q);
+}
+
+inline void op_extract(Core& c, uint32_t op) {   // 0000110000011010x00sSSSD / ...11000x00s000D + #CO
+    const bool imm = !(op & 0x200);
+    const uint32_t ctl = imm ? fetch_ext(c) : shift_count(c, (op >> 1) & 7);
+    if (imm) c.cycles++;
+    bf_extract(c, ctl, (op >> 4) & 1, op & 1, (op & 0x80) != 0);
+}
+
+inline void op_insert(Core& c, uint32_t op) {    // 00001100000110x10qqqSSSD (+ #CO)
+    const bool imm = !(op & 0x200);
+    const uint32_t ctl = imm ? fetch_ext(c) : shift_count(c, (op >> 1) & 7);
+    if (imm) c.cycles++;
+    bf_insert(c, ctl, insert_source(c, (op >> 4) & 7), op & 1);
+}
+
+// MERGE S,D: D1 = S[11:0] : D1[11:0] (the manual's operation line says S[7:0];
+// its text and example use 12 bits).
+inline void op_merge(Core& c, uint32_t op) {
+    const uint32_t d = op & 1;
+    const uint32_t v = ((shift_count(c, (op >> 1) & 7) & 0xFFF) << 12) | (acc1(c.acc[d]) & 0xFFF);
+    c.acc[d] = set_acc1(c.acc[d], v);
+    flags_logic(c, v);
+}
+
+// CLB S,D: 9 - (leading sign bits of the 56-bit S), 0 for S = 0, as an
+// integer in D1 (D0 = 0, D2 = sign).
+inline void op_clb(Core& c, uint32_t op) {
+    const int64_t S = c.acc[(op >> 1) & 1];
+    int32_t v = 0;
+    if (S != 0) {
+        const uint64_t u = ((uint64_t)(S < 0 ? ~S : S) & kMask56) << 8;
+        int n = 0;
+        while (n < 56 && !((u << n) >> 63)) ++n;
+        v = 9 - n;
+    }
+    const uint32_t r = (uint32_t)v & kMask24;
+    c.acc[op & 1] = hi24(r);
+    flags_logic(c, r);
+}
+
+// NORMF S,D: S < 0: D <<= |S| (V if bit 55 changes), else D >>= S; C kept.
+inline void do_asl_asr(Core& c, bool left, uint32_t src, uint32_t dst, uint32_t n);
+inline void op_normf(Core& c, uint32_t op) {
+    const uint32_t sv = shift_count(c, (op >> 1) & 7);
+    const bool left = (sv & 0x800000) != 0;
+    const uint32_t n = (left ? (0u - sv) : sv) & 0x3F;
+    const uint32_t keep_c = c.sr & kSrC;
+    do_asl_asr(c, left, op & 1, op & 1, n);
+    c.sr = (c.sr & ~kSrC) | keep_c;
+}
+
+// VSL S,i,L:ea: X:ea = S1, Y:ea = S0 << 1 | i.  CCR unchanged.
+inline void op_vsl(Core& c, uint32_t op) {
+    bool imm = false;
+    const uint32_t ea = calc_ea(c, (op >> 8) & 0x3F, imm);
+    const int64_t S = c.acc[(op >> 16) & 1];
+    mem_write(c, kSpaceX, ea, acc1(S));
+    mem_write(c, kSpaceY, ea, ((((uint32_t)S & kMask24) << 1) | ((op >> 4) & 1)) & kMask24);
 }
 
 // NORM Rn,D: one normalisation step.
@@ -1167,13 +1300,15 @@ inline void mul_finish(Core& c, uint32_t op, int64_t p) {
     int64_t r = p;
     if (op & 2) r = add56(c.acc[d], p, 0, carry, ovf);
     if (op & 1) r = rnd56(c, r, rovf);
+    sat_arith(c, r, 0, ovf | rovf, false, op & 1);
     c.acc[d] = r;
-    flags_arith(c, r, 0, ovf | rovf, false);
 }
 inline void op_mul_shift(Core& c, uint32_t op) {     // 00000001000sssss11QQdkoo
     static constexpr uint8_t kS[4] = {3, 0, 2, 1};   // y1, x0, y0, x1
     const uint32_t s = c.xy[kS[(op >> 4) & 3]];
-    mul_finish(c, op, hi24(s) >> ((op >> 8) & 0x1F));
+    // Counts 0 and >= 24 multiply by zero (MCPX silicon, dsp56300 goldens b11).
+    const uint32_t n = (op >> 8) & 0x1F;
+    mul_finish(c, op, n == 0 || n >= 24 ? 0 : hi24(s) >> n);
 }
 inline void op_mul_imm(Core& c, uint32_t op) {       // 000000010100000111qqdkoo + #xxxxxx
     static constexpr uint8_t kS[4] = {0, 2, 1, 3};   // x0, y0, x1, y1
@@ -1214,9 +1349,9 @@ inline void op_dmac(Core& c, uint32_t op) {
     if (op & 0x10) p = -p;
     const uint32_t d = (op >> 5) & 1;
     uint32_t carry, ovf;
-    const int64_t r = add56(c.acc[d] >> 24, p, 0, carry, ovf);
+    int64_t r = add56(c.acc[d] >> 24, p, 0, carry, ovf);
+    if (ss == 0) sat_arith(c, r, 0, ovf, false); else flags_arith(c, r, 0, ovf, false);
     c.acc[d] = r;
-    flags_arith(c, r, 0, ovf, false);
 }
 
 // CMPU S1,S2: 00001100000111111111gggd.  An unsigned compare of bits 47:0
@@ -1423,10 +1558,23 @@ inline void op_rti(Core& c, uint32_t) {
 
 // ---- Hardware loops -----------------------------------------------------
 
+// DO with a count of 0 annuls the loop: no stack frame, on at LA+1 (MCPX
+// silicon, dsp56300 difftest goldens; the manual's 65536 is REP's, and
+// silicon does not do that either, see op_loop).
 inline void start_loop(Core& c, uint32_t count, uint32_t last, bool forever) {
+    if (!forever && !(count & kMask24)) {
+        // The two frames are still written into the stack slots above SP
+        // (silicon: they read back later), SP and SC unchanged.
+        const uint32_t s1 = (c.sp + 1) & 0xF, s2 = (c.sp + 2) & 0xF;
+        if (s1) { c.ssh[s1] = c.la & kMask24; c.ssl[s1] = c.lc & kMask24; }
+        if (s2) { c.ssh[s2] = c.npc & kMask24; c.ssl[s2] = c.sr & kMask24; }
+        c.npc = (last + 1) & kMask24;
+        c.cycles += 4;
+        return;
+    }
     push(c, c.la, c.lc);
     c.la = last & kMask24;
-    c.lc = forever ? c.lc : (count & kMask24 ? count & kMask24 : 0x10000u);
+    if (!forever) c.lc = count & kMask24;
     push(c, c.npc, c.sr);
     c.sr |= kSrLF;
     if (forever) c.sr |= kSrFV; else c.sr &= ~kSrFV;
@@ -1451,8 +1599,13 @@ inline void op_loop(Core& c, uint32_t op) {
     }
     const uint32_t kind = (op >> 4) & 3;                      // 0 DO, 1 DOR, 2 REP
     if (kind == 2) {
+        if (!(count & kMask24)) {                             // REP 0: the next instruction
+            c.rep_count = kRepSkip;                           // is not executed at all, LC kept
+            c.cycles++;                                       // (MCPX silicon; not the manual's 65536)
+            return;
+        }
         c.rep_saved_lc = c.lc;
-        c.rep_count = count & kMask24 ? count & kMask24 : 0x10000u;
+        c.rep_count = count & kMask24;
         c.lc = c.rep_count;
         c.cycles++;
         return;
@@ -1580,8 +1733,11 @@ inline void op_lua(Core& c, uint32_t op) {
         const uint32_t raw = (((op >> 11) & 7) << 4) | ((op >> 4) & 0xF);
         v = agu_add(c, i, c.r[i], (int32_t)(raw << 25) >> 25);
     }
-    const uint32_t d = op & 7;
-    if (op & 8) c.n[d] = v; else c.r[d] = v;
+    // LUA ea,D takes any register code ddddd (silicon: x0/y1 and a/b
+    // destinations write those registers, a/b through the move path);
+    // LUA (Rn+aa),D has dddd = Rn (0nnn) / Nn (1nnn).
+    if ((op >> 14) == 0x11) reg_write(c, op & 0x1F, v);
+    else if (op & 8) c.n[op & 7] = v; else c.r[op & 7] = v;
     c.cycles++;
 }
 
@@ -1782,16 +1938,16 @@ inline constexpr Pattern kPatterns[] = {
     {"000000000000000000001111", op_nop_ext, Ea::none},    // PLOCKR
     {"000000000000000000001110", op_nop_ext, Ea::none},    // PUNLOCKR
     // Recognised but not emulated (DirectSound's code does not use them)
-    {"0000110000011110000000SD", op_unimplemented, Ea::none},   // CLB
-    {"0000110000011010000sSSSD", op_unimplemented, Ea::none},   // EXTRACT
-    {"0000110000011000000s000D", op_unimplemented, Ea::none},   // EXTRACT #
-    {"0000110000011010100sSSSD", op_unimplemented, Ea::none},   // EXTRACTU
-    {"0000110000011000100s000D", op_unimplemented, Ea::none},   // EXTRACTU #
-    {"00001100000110110qqqSSSD", op_unimplemented, Ea::none},   // INSERT
-    {"00001100000110010qqq000D", op_unimplemented, Ea::none},   // INSERT #
-    {"00001100000110111000sssD", op_unimplemented, Ea::none},   // MERGE
-    {"00001100000111100010sssD", op_unimplemented, Ea::none},   // NORMF
-    {"0000101S11MMMRRR110i0000", op_unimplemented, Ea::rn_abs}, // VSL
+    {"0000110000011110000000SD", op_clb, Ea::none},             // CLB
+    {"0000110000011010000sSSSD", op_extract, Ea::none},         // EXTRACT
+    {"0000110000011000000s000D", op_extract, Ea::none},         // EXTRACT #
+    {"0000110000011010100sSSSD", op_extract, Ea::none},         // EXTRACTU
+    {"0000110000011000100s000D", op_extract, Ea::none},         // EXTRACTU #
+    {"00001100000110110qqqSSSD", op_insert, Ea::none},          // INSERT
+    {"00001100000110010qqq000D", op_insert, Ea::none},          // INSERT #
+    {"00001100000110111000sssD", op_merge, Ea::none},           // MERGE
+    {"00001100000111100010sssD", op_normf, Ea::none},           // NORMF
+    {"0000101S11MMMRRR110i0000", op_vsl, Ea::rn_abs},           // VSL
 };
 
 inline constexpr size_t kPatternCount = sizeof(kPatterns) / sizeof(kPatterns[0]);
@@ -1847,6 +2003,7 @@ inline Handler decode(uint32_t op) {
             if ((op & 0x1C0000) != 0) return par_imm;
             if ((op & 0xFFFF00) == 0x200000) return kParNone[op & 0xFF];
             if ((op & 0xFFE000) == 0x204000) return par_update;
+            if ((op & 0xFFE000) == 0x202000) return par_ifcc;
             return par_reg;
         }
         return par_xr_ry;                     // 0001....
@@ -1920,12 +2077,14 @@ inline void step_tail(Core& c) {
     // The rare cases: in a DO loop, a fast interrupt, a pending exception.
     if (DSP_LIKELY(((c.sr & kSrLF) | c.exc_pending | uint32_t(c.fast_irq)) == 0)) return;
     if (c.sr & kSrLF) {
-        // End of a DO loop: the instruction at LA completed in sequence.
-        while ((c.sr & kSrLF) && !c.branched && c.pc == ((c.la + 1) & kMask24)) {
-            if (c.sr & kSrFV) { c.pc = c.ssh[c.sp & 0xF]; break; }
-            c.lc = (c.lc - 1) & kMask24;
-            if (c.lc != 0) { c.pc = c.ssh[c.sp & 0xF]; break; }
-            end_loop(c);
+        // End of a DO loop: the instruction at LA completed in sequence.  One
+        // loop per instruction: when an inner loop sharing LA with an outer one
+        // ends, the outer one goes on past LA without its end check (MCPX
+        // silicon, dsp56300 difftest bank b21).
+        if (!c.branched && c.pc == ((c.la + 1) & kMask24)) {
+            if (c.sr & kSrFV) c.pc = c.ssh[c.sp & 0xF];
+            else if ((c.lc = (c.lc - 1) & kMask24) != 0) c.pc = c.ssh[c.sp & 0xF];
+            else end_loop(c);
         }
     }
     if (c.fast_irq && c.pc == c.fast_irq_end) {
@@ -1950,7 +2109,10 @@ inline void step(Core& c) {
     c.branched = false;
     c.cycles++;
     c.instructions++;
-    if (c.rep_count) {                       // REP: repeat this instruction
+    if (c.rep_count == kRepSkip) {           // REP 0: skip it (a REP target is one word)
+        c.rep_count = 0;
+        c.npc = pc + 1;
+    } else if (c.rep_count) {                // REP: repeat this instruction
         uint32_t n = c.rep_count;
         c.rep_count = 0;
         c.cycles += n - 1;

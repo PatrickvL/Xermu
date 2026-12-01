@@ -182,6 +182,183 @@ static void test_cmpu() {
     }
 }
 
+// ---- MCPX silicon behaviours (own programs; the rules were observed on real
+// MCPX GP silicon by the dsp56300 project's difftest goldens and are checked
+// against them by test_apu_dsp_silicon when XERMU_DSP56300_GOLDENS is set) ----
+
+static Prog& lua(Prog& p, uint32_t mm, uint32_t rn, uint32_t d) { return p.op(0x044000 | (mm << 11) | (rn << 8) | d); }
+static Prog& movec_long(Prog& p, uint32_t ctl, uint32_t v) { return p.op(0x05F420 | ctl, v); }   // movec #xxxxxx,D
+
+static void test_silicon_agu() {
+    enum : uint32_t { kMinusN = 0, kPlusN = 1, kMinus = 2, kPlus = 3 };
+    // LUA ea,D writes any register code: x1, and b through the move path.
+    Prog p;
+    p.movei(R0 + 1, 0x000123).movei(R0 + 2, 0xA00000);
+    lua(p, kPlus, 1, X1);
+    lua(p, kMinus, 2, B);
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->xy[1] == 0x000124 && c->r[1] == 0x000123, "lua ->x1: x1=%06X r1=%06X", c->xy[1], c->r[1]);
+    CHECK(c->acc[1] == sx56((int64_t)0xFF9FFFFF000000ull), "lua ->b: b=%014llX", (unsigned long long)(c->acc[1] & kMask56));
+
+    // Standard modulo (M=5, buffer $300-$305): wrap only in the direction of
+    // travel, whole block steps first for N > M+1, a plain add for N = M+1.
+    Prog q;
+    q.movec_imm(0x03 /* m3 */, 5).movei(R0 + 3, 0x000306);
+    lua(q, kPlus, 3, R0 + 4);                  // outside the buffer: + wraps
+    lua(q, kMinus, 3, R0 + 5);                 // - does not
+    q.movei(R0 + 3, 0x000301).movei(N0 + 3, 21);
+    lua(q, kPlusN, 3, R0 + 6);
+    lua(q, kMinusN, 3, R0 + 7);
+    q.movec_imm(0x02 /* m2 */, 3).movei(R0 + 2, 0x000401).movei(N0 + 2, 4);
+    lua(q, kPlusN, 2, N0 + 4);
+    c = load(q);
+    run(*c, q);
+    CHECK(c->r[4] == 0x301 && c->r[5] == 0x305, "modulo outside: %06X %06X", c->r[4], c->r[5]);
+    CHECK(c->r[6] == 0x310 && c->r[7] == 0x2F2, "modulo |N| > M+1: %06X %06X", c->r[6], c->r[7]);
+    CHECK(c->n[4] == 0x405, "modulo N = M+1: %06X", c->n[4]);
+
+    // Reverse carry (M=0): r' = rev(rev(r) +- rev(|N|)), also for (Rn)- and -Nn.
+    Prog r;
+    r.movec_imm(0x00 /* m0 */, 0).movei(R0, 0x000040).movei(N0, 4);
+    lua(r, kPlus, 0, R0 + 1);
+    lua(r, kMinus, 0, R0 + 2);
+    lua(r, kMinusN, 0, R0 + 4);
+    lua(r, kPlusN, 0, R0 + 5);
+    c = load(r);
+    run(*c, r);
+    CHECK(c->r[1] == 0x41 && c->r[2] == 0x41, "rev (r)+/(r)-: %06X %06X", c->r[1], c->r[2]);
+    CHECK(c->r[4] == 0x47 && c->r[5] == 0x44, "rev -N/+N: %06X %06X", c->r[4], c->r[5]);
+
+    // Multiple wrap-around: any M with bits 15:14 = 10 ($018000: block size 1).
+    Prog m;
+    movec_long(m, 0x04 /* m4 */, 0x008007);
+    m.movei(R0 + 4, 0x001235).movei(N0 + 4, 5);
+    lua(m, kPlusN, 4, R0 + 5);
+    movec_long(m, 0x04, 0x018000);
+    lua(m, kPlusN, 4, R0 + 6);
+    c = load(m);
+    run(*c, m);
+    CHECK(c->r[5] == 0x001232 && c->r[6] == 0x001235, "multi-wrap: %06X %06X", c->r[5], c->r[6]);
+}
+
+static void test_silicon_loops() {
+    // REP #0: the next instruction is not executed at all; LC and CCR kept.
+    Prog p;
+    p.alu(kClrA).movei(X0, 1).movec_imm(0x1F /* lc */, 0x55).rep_imm(0).alu(kAddX0A);
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->acc[0] == 0 && c->lc == 0x55 && (c->sr & kSrZ), "rep #0: a=%llX lc=%X sr=%06X",
+          (unsigned long long)c->acc[0], c->lc, c->sr);
+
+    // DO #0 / DO x0 (= 0) annul the loop: on at LA+1, no frame left.
+    Prog q;
+    q.alu(kClrA).do_imm(0, 3).op(0x000008).nop()          // 0-3
+     .movei(X0, 0).op(0x06C400, 9).op(0x000008).nop();    // 4-9
+    c = load(q);
+    run(*c, q);
+    CHECK(c->acc[0] == 0 && (c->sp & 0xF) == 0 && !(c->sr & kSrLF) && c->sc == 0,
+          "do #0 / do x0=0: a=%llX sp=%X sr=%06X", (unsigned long long)c->acc[0], c->sp, c->sr);
+
+    // Nested loops sharing LA: when the inner one ends the outer one goes on
+    // past LA (one loop end per instruction); ENDDO then ends it.
+    Prog r;
+    r.alu(kClrA).do_imm(3, 6).do_imm(2, 6).nop().op(0x000008)         // 0-6: inc a at LA
+     .op(0x00008C);                                                     // 7: enddo
+    c = load(r);
+    run(*c, r);
+    CHECK(acc0(c->acc[0]) == 2 && (c->sp & 0xF) == 0 && !(c->sr & kSrLF), "shared LA: a0=%u sp=%X sr=%06X",
+          acc0(c->acc[0]), c->sp, c->sr);
+
+    // SC counts pushes and pops: an unbalanced movec x0,ssh leaves 1.
+    Prog s;
+    s.do_imm(2, 3).nop().nop().op(0x04C4BC);                         // movec x0,ssh
+    c = load(s);
+    run(*c, s);
+    CHECK(c->sc == 1 && (c->sp & 0xF) == 1, "sc: %X sp=%X", c->sc, c->sp);
+}
+
+static void test_silicon_alu() {
+    // SM: saturation at 48 bits, the rounding rail for MPYR, V and L set.
+    Prog p;
+    movec_long(p, 0x19 /* sr */, 0xD00300);       // SM on
+    p.movei(A, 0x7FFFFF).movei(X0, 0x7FFFFF).alu(kAddX0A)
+     .movei(X0, 0x800000).movei(Y0, 0x800000).alu(0xD9)   // mpyr x0,y0,b
+     .op(0x0457B9);                               // movec sr,r7
+    movec_long(p, 0x19, 0xC00300);                // SM off
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->acc[0] == 0x7FFFFFFFFFFF, "sm add: a=%014llX", (unsigned long long)(c->acc[0] & kMask56));
+    CHECK(c->acc[1] == 0x7FFFFF000000, "sm mpyr: b=%014llX", (unsigned long long)(c->acc[1] & kMask56));
+    CHECK((c->r[7] & (kSrV | kSrL | kSrSM)) == (kSrV | kSrL | kSrSM), "sm flags: sr=%06X", c->r[7]);
+
+    // IFcc: the operation only if cc holds, CCR untouched; IFcc.U updates it.
+    Prog q;
+    q.alu(kClrA).movei(X0, 1)
+     .op(0x202A40)                                 // add x0,a ifeq
+     .op(0x202240)                                 // add x0,a ifne (Z still set: skipped)
+     .op(0x203A40);                                // add x0,a ifeq.u
+    c = load(q);
+    run(*c, q);
+    CHECK(c->acc[0] == hi24(2) && !(c->sr & kSrZ), "ifcc: a=%014llX sr=%06X", (unsigned long long)c->acc[0], c->sr);
+
+    // MAX: C set when no transfer happens.
+    Prog r;
+    r.movei(A, 0x100000).movei(B, 0x200000).alu(0x1D);   // max a,b
+    c = load(r);
+    run(*c, r);
+    CHECK(c->acc[1] == hi24(0x200000) && (c->sr & kSrC), "max: b=%014llX sr=%06X", (unsigned long long)c->acc[1], c->sr);
+
+    // Multiply-with-shift by #0: a zero product (mpy) / D unchanged (mac).
+    Prog m;
+    m.movei(Y1, 0x400000).movei(A, 0x123456).movei(B, 0x111111)
+     .op(0x0100C0)                                 // mpy y1,#0,a
+     .op(0x0100CA);                                // mac y1,#0,b
+    c = load(m);
+    run(*c, m);
+    CHECK(c->acc[0] == 0 && c->acc[1] == hi24(0x111111), "mul #0: a=%014llX b=%014llX",
+          (unsigned long long)c->acc[0], (unsigned long long)c->acc[1]);
+}
+
+static void test_bitfield() {
+    Prog p;
+    p.movei(A, 0x123456).movei(A0, 0x789ABC)
+     .op(0x0C1881, 0x008008)                       // extractu #$008008,a,b: 8 bits at 8
+     .movei(X0, 0x0000CD).alu(kClrA)
+     .op(0x0C1940, 0x008008);                  // insert #$008008,x0,a: 8 bits at 8
+    auto c = load(p);
+    run(*c, p);
+    CHECK(c->acc[1] == 0x9A, "extractu: b=%014llX", (unsigned long long)c->acc[1]);
+    CHECK(c->acc[0] == 0xCD00, "insert: a=%014llX", (unsigned long long)c->acc[0]);
+
+    Prog q;
+    q.movei(A, 0x123456).movei(A0, 0x789ABC)
+     .movei(X0, 0x000ABC).movei(A, 0x123456).movei(A0, 0)
+     .op(0x0C1B88)                                 // merge x0,a
+     .movei(B, 0x000100).op(0x0C1E03);             // clb b,b
+    c = load(q);
+    run(*c, q);
+    CHECK(acc1(c->acc[0]) == 0xABC456 && (c->sr & kSrN), "merge: a1=%06X", acc1(c->acc[0]));
+    CHECK(acc1(c->acc[1]) == 0xFFFFF2 && c->acc[1] < 0, "clb: b=%014llX", (unsigned long long)(c->acc[1] & kMask56));
+
+    Prog r;
+    r.movei(A, 0x123456).movei(A0, 0x789ABC).op(0x0C1801, 0x008008);   // extract: sign of $9A
+    c = load(r);
+    run(*c, r);
+    CHECK(c->acc[1] == -0x66, "extract: b=%014llX", (unsigned long long)(c->acc[1] & kMask56));
+
+    // NORMF x0,a (x0 < 0: shift left by |x0|), C kept; VSL a,1,(r0)+.
+    Prog s;
+    s.op(0x0001F9)                                 // ori #$01,ccr
+     .movei(A, 0x000010).movei(X0, 0xFFFFFE).op(0x0C1E28)               // normf x0,a
+     .movei(B, 0x400000).movei(B0, 0x123456).movei(R0, 0x20).op(0x0BD8D0);  // vsl b,1,(r0)+
+    c = load(s);
+    run(*c, s);
+    CHECK(c->acc[0] == hi24(0x40) && (c->sr & kSrC), "normf: a=%014llX sr=%06X", (unsigned long long)c->acc[0], c->sr);
+    CHECK(c->xmem[0x20] == 0x400000 && c->ymem[0x20] == 0x2468AD && c->r[0] == 0x21, "vsl: %06X %06X r0=%06X",
+          c->xmem[0x20], c->ymem[0x20], c->r[0]);
+}
+
 static void test_mac() {
     Prog p;
     p.movei(X0, 0x400000).movei(Y0, 0x400000)
@@ -912,6 +1089,10 @@ static void test_run_from_reset() {
 int main() {
     test_alu();
     test_cmpu();
+    test_silicon_agu();
+    test_silicon_loops();
+    test_silicon_alu();
+    test_bitfield();
     test_mac();
     test_moves();
     test_loops();

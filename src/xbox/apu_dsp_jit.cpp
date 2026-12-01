@@ -341,7 +341,7 @@ struct Gen {
     bool need(uint32_t f) const { return ((live | stash_need) & f) != 0; }
     uint32_t lim(uint32_t space) const { return space == kSpaceX ? xlim : ylim; }
     static int32_t moff(uint32_t space) { return space == kSpaceX ? DSP_OFF(xmem) : DSP_OFF(ymem); }
-    bool linear(uint32_t i) const { return (c.m[i] & 0xFFFF) == 0xFFFF; }
+    bool linear(uint32_t i) const { return (c.m[i] & kM24) == kM24; }
     // Mn's value is compiled in (guarded exactly) for the modulo, multiple
     // wrap and reserved modes; reverse carry, and every non-linear Mn of a
     // start whose guards failed before (`generic_m`), call agu_add_mod.
@@ -716,7 +716,7 @@ struct Gen {
                     }
                 }
                 x64::alu(a, Alu::sub, x64::RCX, x64::RAX);    // mb - ma <= 0: B = A
-                enc::setcc(a, Cond::le, x64::EDX);
+                enc::setcc(a, Cond::g, x64::EDX);              // C: no transfer (silicon)
                 enc::cmov(a, Cond::le, x64::R9, x64::R8);
                 x64::mov(a, acc(1), x64::R9);
                 fw |= kSrC;
@@ -1026,62 +1026,63 @@ struct Gen {
             enc::sar(a, x64::EDX, 8);
             if (kind == 0) enc::neg(a, x64::EDX);
         }
-        if (mm <= 0x7FFF) {                                   // modulo mm + 1
-            const uint32_t mod = mm + 1;
-            uint32_t bs = 1;
-            while (bs < mod) bs <<= 1;
-            const int done = a.label(), lin = a.label();
-            if (kind == 4) {                                  // |off| > mod: a plain add
-                if ((uint32_t)(off < 0 ? -(int64_t)off : off) > mod) {
-                    x64::lea(a, x64::EAX, x64::mem(w64(rv), off));
-                    x64::and_(a, x64::EAX, int32_t(kM24));
-                    x64::mov(a, dst, x64::EAX);
-                    return;
-                }
-            } else {
-                x64::mov(a, x64::R8d, x64::EDX);              // |off|
-                enc::neg(a, x64::R8d);
-                enc::cmov(a, Cond::l, x64::R8d, x64::EDX);
-                x64::cmp(a, x64::R8d, int32_t(mod));
-                a.jcc(Cond::a, lin);
-            }
-            x64::mov(a, x64::EAX, rv);
-            x64::mov(a, x64::ECX, x64::EAX);
-            x64::and_(a, x64::ECX, int32_t(~(bs - 1)));       // base
-            x64::and_(a, x64::EAX, int32_t(bs - 1));          // rv - base
-            x64::alu(a, Alu::add, x64::EAX, x64::EDX);        // idx
-            x64::lea(a, x64::R9d, x64::mem(x64::RAX, -int32_t(mod)));
-            x64::cmp(a, x64::EAX, int32_t(mod));
-            enc::cmov(a, Cond::ge, x64::EAX, x64::R9d);       // idx >= mod: - mod
-            x64::lea(a, x64::R9d, x64::mem(x64::RAX, int32_t(mod)));
-            x64::test(a, x64::EAX, x64::EAX);
-            enc::cmov(a, Cond::s, x64::EAX, x64::R9d);        // idx < 0: + mod
-            x64::alu(a, Alu::add, x64::EAX, x64::ECX);
-            x64::and_(a, x64::EAX, int32_t(kM24));
-            if (kind != 4) {
-                a.jmp(done);
-                a.bind(lin);
-                x64::mov(a, x64::EAX, rv);
-                x64::alu(a, Alu::add, x64::EAX, x64::EDX);
-                x64::and_(a, x64::EAX, int32_t(kM24));
-                a.bind(done);
-            }
-            x64::mov(a, dst, x64::EAX);
-            return;
-        }
-        if (mm >= 0x8001 && mm <= 0xBFFF) {                   // multiple wrap-around (no 24-bit mask)
-            const uint32_t bs = (mm & 0x7FFF) + 1;
+        if ((mm & 0xC000) == 0x8000) {                        // multiple wrap-around
+            const uint32_t bs = (mm & 0x3FFF) + 1;
             x64::mov(a, x64::EAX, rv);
             x64::alu(a, Alu::add, x64::EAX, x64::EDX);
             x64::and_(a, x64::EAX, int32_t(bs - 1));
             x64::mov(a, x64::ECX, rv);
-            x64::and_(a, x64::ECX, int32_t(~(bs - 1)));
+            x64::and_(a, x64::ECX, int32_t(~(bs - 1) & kM24));
             x64::or_(a, x64::EAX, x64::ECX);
             x64::mov(a, dst, x64::EAX);
             return;
         }
-        x64::mov(a, x64::EAX, rv);                            // reserved: linear
-        x64::alu(a, Alu::add, x64::EAX, x64::EDX);
+        if (mm > 0x7FFFFF) {                                  // reserved: no update
+            if (dst.reg != rv.reg) x64::mov(a, dst, rv);
+            return;
+        }
+        // Standard modulo (agu_add_mod): offsets >= M+1 take the helper (block
+        // steps / the plain add at exactly M+1); smaller ones add and correct
+        // only in the direction of travel.
+        const uint32_t mod = mm + 1;
+        uint32_t bs = 1;
+        while (bs < mod) bs <<= 1;
+        const int done = a.label(), slow = a.label(), neg = a.label();
+        if (kind == 4 && off >= int32_t(mod)) {
+            x64::mov(a, w32(kArg3), x64::EDX);
+        } else if (kind != 4) {
+            x64::cmp(a, x64::EDX, int32_t(mod));
+            a.jcc(Cond::ge, slow);
+        }
+        if (!(kind == 4 && off >= int32_t(mod))) {
+            x64::mov(a, x64::EAX, rv);
+            x64::alu(a, Alu::add, x64::EAX, x64::EDX);        // r + off
+            x64::mov(a, x64::ECX, rv);
+            x64::and_(a, x64::ECX, int32_t(~(bs - 1) & kM24)); // lo
+            x64::test(a, x64::EDX, x64::EDX);
+            a.jcc(Cond::e, done);
+            a.jcc(Cond::s, neg);
+            x64::lea(a, x64::R8d, x64::mem(x64::RCX, int32_t(mod - 1)));
+            x64::and_(a, x64::R8d, int32_t(kM24));            // hi
+            x64::alu(a, Alu::cmp, x64::EAX, x64::R8d);
+            a.jcc(Cond::le, done);
+            x64::alu(a, Alu::sub, x64::EAX, int32_t(mod));
+            a.jmp(done);
+            a.bind(neg);
+            x64::alu(a, Alu::cmp, x64::EAX, x64::ECX);
+            a.jcc(Cond::ge, done);
+            x64::alu(a, Alu::add, x64::EAX, int32_t(mod));
+            if (kind != 4) a.jmp(done);
+        }
+        if (kind != 4 || off >= int32_t(mod)) {
+            a.bind(slow);
+            if (kind != 4) x64::mov(a, w32(kArg3), x64::EDX);
+            x64::mov(a, w32(kArg2), rv);
+            x64::mov(a, w32(kArg1), i);
+            x64::mov(a, kArg0, x64::RBX);
+            call(reinterpret_cast<const void*>(&h_agu));
+        }
+        a.bind(done);
         x64::and_(a, x64::EAX, int32_t(kM24));
         x64::mov(a, dst, x64::EAX);
     }
@@ -1418,6 +1419,7 @@ struct Gen {
     // LUA ea,D / LUA (Rn+aa),D.
     bool lua() {
         const uint32_t i = (op >> 8) & 7, dst = op & 7;
+        if ((op >> 14) == 0x11 && !reg_ok(op & 0x1F)) return false;
         x64::mov(a, kT[0], rreg(i));
         if ((op >> 14) == 0x11) {
             agu(kT[0], kT[0], i, int((op >> 11) & 3));
@@ -1425,7 +1427,8 @@ struct Gen {
             const uint32_t raw = (((op >> 11) & 7) << 4) | ((op >> 4) & 0xF);
             agu(kT[0], kT[0], i, 4, int32_t(raw << 25) >> 25);
         }
-        x64::mov(a, core(((op & 8) ? DSP_OFF(n) : DSP_OFF(r)) + int32_t(4 * dst)), kT[0]);
+        if ((op >> 14) == 0x11) reg_write(op & 0x1F, kT[0]);  // any register code ddddd
+        else x64::mov(a, core(((op & 8) ? DSP_OFF(n) : DSP_OFF(r)) + int32_t(4 * dst)), kT[0]);
         cycles++;
         return true;
     }
@@ -1700,7 +1703,8 @@ struct Gen {
     bool rep_loop() {
         if (!(op & 0x80) || pc + 1 >= c.psize) return false;   // the #xxx form only
         const uint32_t count = ((op & 0xF) << 8) | ((op >> 8) & 0xFF);
-        const uint32_t n = count ? count : 0x10000u;
+        if (!count) return false;                             // REP 0 (skips): interpreted
+        const uint32_t n = count;
         const uint32_t rep_pc = pc, body = pword(pc + 1);
         if ((body >> 16) == 0x06 || decode(body) == op_loop) return false;   // (no REP of a loop)
         const x64::Mem counter = x64::mem(x64::RSP, 40);
@@ -1748,8 +1752,10 @@ struct Gen {
         const uint32_t ext = pword(pc + 1);
         words++;
         cycles += 1 + 4;
+        if (by_imm && !(((op & 0xF) << 8) | ((op >> 8) & 0xFF))) return false;   // DO #0: interpreted
         if (by_imm) x64::mov(a, kT[0], ((op & 0xF) << 8) | ((op >> 8) & 0xFF));
         else reg_read(reg, kT[0]);
+        int annul = -1;
         x64::mov(a, core(DSP_OFF(sr)), kSr);
         x64::mov_imm32(a, core(DSP_OFF(pc)), pc);
         x64::mov(a, kArg0, x64::RBX);
@@ -1763,9 +1769,19 @@ struct Gen {
         x64::mov(a, x64::EAX, core(DSP_OFF(exc_pending)));
         x64::test(a, x64::EAX, x64::EAX);
         a.jcc(Cond::ne, fault);
+        if (!by_imm) {                                        // a register count of 0 annuls
+            annul = a.label();
+            x64::mov(a, x64::EAX, kT[0]);
+            x64::and_(a, x64::EAX, int32_t(kM24));
+            a.jcc(Cond::e, annul);
+        }
         exit_seq(a, (pc + 2) & kM24, blk_cycles + cycles, blk_ins + 1, kExitEnd, epilogue, x64::ESP, chain);
         a.bind(fault);
         exit_seq(a, (pc + 2) & kM24, blk_cycles + cycles, blk_ins + 1, kExitEnd, epilogue);
+        if (annul >= 0) {                                     // count 0: h_do went on at LA+1
+            a.bind(annul);
+            exit_seq(a, ((kind ? pc + ext : ext) + 1) & kM24, blk_cycles + cycles, blk_ins + 1, kExitEnd, epilogue);
+        }
         return true;
     }
 
@@ -1804,6 +1820,7 @@ struct Gen {
                 if ((op & 0x1C0000) != 0) return par_imm();
                 if ((op & 0xFFFF00) == 0x200000) { alu(op); return true; }
                 if ((op & 0xFFE000) == 0x204000) return par_update();
+                if ((op & 0xFFE000) == 0x202000) return false;        // IFcc: interpreted
                 return par_reg();
             }
             return par_xr_ry();
@@ -2006,8 +2023,8 @@ void compile(JitCache& j, Core& c, uint32_t start) {
             a.jcc(Cond::ne, guard_fail);
             continue;
         }
-        x64::and_(a, x64::EAX, 0xFFFF);
-        x64::cmp(a, x64::EAX, 0xFFFF);
+        x64::and_(a, x64::EAX, int32_t(kM24));
+        x64::cmp(a, x64::EAX, int32_t(kM24));
         a.jcc(e.linear(i) ? Cond::ne : Cond::e, guard_fail);
     }
     x64::mov(a, kSr, Gen::core(DSP_OFF(sr)));
@@ -2131,7 +2148,13 @@ void compile(JitCache& j, Core& c, uint32_t start) {
         x64::and_(a, x64::EAX, int32_t(~0xFu));
         x64::or_(a, x64::EAX, x64::EDX);
         x64::mov(a, Gen::core(DSP_OFF(sp)), x64::EAX);
-        a.jmp(plain);                                         // (an enclosing loop ending here: the chain check)
+        x64::mov(a, x64::EAX, Gen::core(DSP_OFF(sc)));         // SC: two pops
+        x64::alu(a, Alu::sub, x64::EAX, 2);
+        x64::and_(a, x64::EAX, 0x1F);
+        x64::mov(a, Gen::core(DSP_OFF(sc)), x64::EAX);
+        // An enclosing loop ending here too goes on past LA without its end
+        // check (step_tail: one loop end per instruction): leave as a branch.
+        exit_seq(a, end, cycles, ntotal, kExitBranch, epilogue, x64::ESP, j.chain);
         a.bind(to_cpp);
         exit_seq(a, end, cycles, ntotal, kExitEnd, epilogue);
         a.bind(plain);
@@ -2236,6 +2259,9 @@ bool jit_run(Core& c, uint64_t cycles_left) {
     if (j.inval_lo <= j.inval_hi) apply_invalidation(j);
     const uint32_t pc = c.pc;
     if (pc >= c.psize || c.rep_count || c.exc_pending || c.fast_irq) return false;
+    // SR.SM (arithmetic saturation) is interpreted: blocks are compiled without
+    // it, and only interpreted instructions (ANDI/ORI, MOVEC, RTI) change SR's mode bits.
+    if (c.sr & kSrSM) return false;
     Block& b = j.blocks[pc];
     if (!b.fn) {
         compile(j, c, pc);
