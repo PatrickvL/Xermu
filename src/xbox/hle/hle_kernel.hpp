@@ -609,6 +609,9 @@ struct PendingDpc {
 };
 
 
+// A thread's suspend count stops here (NT's MAXIMUM_SUSPEND_COUNT); one more
+// suspend fails with STATUS_SUSPEND_COUNT_EXCEEDED.
+constexpr uint32_t MAXIMUM_SUSPEND_COUNT = 0x7F, STATUS_SUSPEND_COUNT_EXCEEDED = 0xC000004Au;
 struct XbeHeap {
     uint32_t next_alloc;  // next free PA below contiguous_limit
     uint32_t next_high;   // next free PA in [contiguous_limit, title_ram_limit)
@@ -1973,7 +1976,12 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (timeout_ptr) {
             int64_t t = (int64_t)(((uint64_t)mem.rd32(timeout_ptr + 4) << 32) | mem.rd32(timeout_ptr));
             if (t >= 0) timed_out = true;   // zero, or an absolute time: no waiting here
-            else {
+            else if (-t / 10000 >= 0x7FFFFFFF) {
+                // Longer than KeTickCount can count to (24.8 days, e.g.
+                // INFINITE ms as a relative time, as the Xbox kernel test
+                // suite waits for its threads): no deadline.  The 32-bit
+                // deadline wrapped and the wait timed out at once.
+            } else {
                 auto it = heap->wait_deadline.find(exec.ctx.fs_base);
                 if (it == heap->wait_deadline.end())
                     heap->wait_deadline[exec.ctx.fs_base] = now + (uint32_t)std::max<int64_t>(1, -t / 10000);
@@ -4709,6 +4717,11 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t prev_ptr = stack_arg(exec, 1);
         uint32_t& count = heap->thread_suspend[handle];
         uint32_t prev = count;
+        if (ordinal == ORD_NtSuspendThread && count >= MAXIMUM_SUSPEND_COUNT) {
+            exec.ctx.gp[GP_EAX] = STATUS_SUSPEND_COUNT_EXCEEDED;
+            stdcall_cleanup(exec, 2);
+            return true;
+        }
         if (ordinal == ORD_NtResumeThread) { if (count) --count; }
         else ++count;
         // A thread released by a resume gets the CPU right away: the caller

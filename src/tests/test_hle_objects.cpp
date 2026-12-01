@@ -434,6 +434,41 @@ static void test_signal_satisfies_waiters(Kernel& k) {
     CHECK(!k.heap.waiting_on.count(A) && !k.heap.pulsed.count(A) && !k.heap.wait_order.count(A));
 }
 
+// A relative timeout longer than KeTickCount can count to (INFINITE ms, as
+// the Xbox kernel test suite waits for its threads) waits, without a
+// deadline that wrapped around to now.
+static void test_very_long_timeout(Kernel& k) {
+    printf("=== a relative timeout of INFINITE ms does not time out at once ===\n");
+    const uint32_t out = SCRATCH + 0xB0, timeout = SCRATCH + 0xB8;
+    CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t ev = k.rd32(out);
+    const int64_t t = (int64_t)0xFFFFFFFFu * -10000;
+    k.wr32(timeout, (uint32_t)t); k.wr32(timeout + 4, (uint32_t)((uint64_t)t >> 32));
+    constexpr uint32_t T = 0x00079000u;
+    k.exec.ctx.fs_base = T;
+    k.exec.ctx.eip = 0x80011100u;
+    k.call(ORD_NtWaitForSingleObject, {ev, 0, timeout});
+    CHECK(k.exec.ctx.eip == 0x80011100u - 7 && !k.heap.wait_deadline.count(T));   // to be retried
+    k.exec.ctx.fs_base = FS_BASE;
+    CHECK(k.call(ORD_NtSetEvent, {ev, 0}) == X_STATUS_SUCCESS);
+    k.exec.ctx.fs_base = T;
+    k.exec.ctx.eip = 0x80011100u;
+    CHECK(k.call(ORD_NtWaitForSingleObject, {ev, 0, timeout}) == X_STATUS_SUCCESS && k.exec.ctx.eip == 0x80011100u);
+    k.exec.ctx.fs_base = FS_BASE;
+    CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS);
+}
+
+// NtSuspendThread stops at MAXIMUM_SUSPEND_COUNT (the Xbox kernel test suite).
+static void test_suspend_count_limit(Kernel& k) {
+    printf("=== NtSuspendThread: STATUS_SUSPEND_COUNT_EXCEEDED past 0x7F ===\n");
+    constexpr uint32_t H = 0x7777u;                     // a thread handle of no live thread
+    const uint32_t prev = SCRATCH + 0xC0;
+    for (uint32_t i = 0; i < 0x7F; ++i) CHECK(k.call(ORD_NtSuspendThread, {H, prev}) == X_STATUS_SUCCESS && k.rd32(prev) == i);
+    CHECK(k.call(ORD_NtSuspendThread, {H, prev}) == 0xC000004Au && k.pops == 2);
+    CHECK(k.heap.thread_suspend[H] == 0x7F);
+    k.heap.thread_suspend.erase(H);
+}
+
 static void test_named_objects(Kernel& k) {
     printf("=== named objects: create, open, ObOpenObjectByName ===\n");
     constexpr uint32_t NAME_EXISTS = 0x40000000u, NAME_COLLISION = 0xC0000035u, TYPE_MISMATCH = 0xC0000024u,
@@ -756,6 +791,8 @@ int main() {
         test_mutants_and_signal_and_wait(k);
         test_pulse_event(k);
         test_signal_satisfies_waiters(k);
+        test_very_long_timeout(k);
+        test_suspend_count_limit(k);
         test_named_objects(k);
         test_reference_counts(k);
         test_kernel_image_types(k);

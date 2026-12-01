@@ -608,6 +608,26 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // XeImageFileName, as the kernel sets it (the dashboard keeps its own).
     if (!dashboard) {
         std::string image = cfg.image_nt_path;
+        // XERMU_XKERNEL_LAUNCH_PATH (as with oxkrnl, xkernel_boot.hpp) names
+        // the XBE as if it had been launched from there, e.g.
+        // \Device\Harddisk0\Partition1\default.xbe.  D: is then the image's
+        // directory, as for a title the kernel launches from the hard disk
+        // (the Xbox kernel test suite writes its log to D:).  A copy of the
+        // XBE is put there on the hard disk if none is, so D:\<name> opens.
+        if (const char* launch = getenv("XERMU_XKERNEL_LAUNCH_PATH"); launch && *launch && image.empty()) {
+            image = launch;
+            const xbe::HleFs::Resolved r = sys.hle_heap.fs.resolve(image);
+            std::error_code ec;
+            if (r.device >= 0 && !r.host.empty() && sys.hle_heap.fs.device_partition(r.device) >= 1 &&
+                !std::filesystem::exists(r.host, ec)) {
+                std::filesystem::create_directories(std::filesystem::path(r.host).parent_path(), ec);
+                std::filesystem::copy_file(cfg.xbe_path, r.host, ec);
+            }
+            const size_t dir = image.find_last_of('\\');
+            if (dir != std::string::npos && dir > 0)
+                xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\D:", image.substr(0, dir));
+            xlog::print(xlog::Level::info, "[boot] launch path %s (%s)\n", launch, r.host.c_str());
+        }
         if (image.empty() && cfg.xiso_path.empty())
             image = "\\Device\\CdRom0\\" + std::filesystem::path(cfg.xbe_path).filename().string();
         if (!image.empty()) xbe::set_image_file_name(*sys.exec, image);

@@ -226,6 +226,10 @@ inline uint32_t hle_thread_of_kthread(Executor& exec, const XbeHeap& heap, uint3
     if (heap.thread_fs.count(kthread)) return kthread;
     GuestMem m = guest_mem(exec);
     const uint32_t want = hle_ram_pa(exec.ctx, kthread);
+    // The thread's object (ObReferenceObjectByHandle on its handle: the Xbox
+    // kernel test suite suspends a thread created suspended through it).
+    for (const auto& [h, obj] : heap.thread_objects)
+        if (hle_ram_pa(exec.ctx, obj) == want) return h;
     for (const auto& [h, fs] : heap.thread_fs)
         if (fs && hle_ram_pa(exec.ctx, m.rd32(fs + xboxkrnl::kpcr::CURRENT_THREAD)) == want) return h;
     return 0;
@@ -551,6 +555,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         heap->thread_abs_priority[t] = arg(1);
         return finish(old, 2);
     }
+    // A thread's suspend count stops at MAXIMUM_SUSPEND_COUNT (0x7F).
     case 92:    // ULONG KeAlertResumeThread(PKTHREAD, PULONG PreviousSuspendCount)
     case 140:   // ULONG KeResumeThread(PKTHREAD)
     case 152: { // ULONG KeSuspendThread(PKTHREAD): the previous suspend count
@@ -561,6 +566,13 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (ordinal == 92) heap->alerted.insert(fs);
         uint32_t& count = heap->thread_suspend[h];
         const uint32_t prev = count;
+        if (ordinal == 152 && count >= MAXIMUM_SUSPEND_COUNT) {
+            // ExRaiseStatus(STATUS_SUSPEND_COUNT_EXCEEDED), as KeSuspendThread does.
+            const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp);
+            seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, STATUS_SUSPEND_COUNT_EXCEEDED, seh::NONCONTINUABLE,
+                      ret, 0, nullptr, ret, esp + 4 + 4 * nargs);
+            return true;
+        }
         if (ordinal == 152) ++count;
         else if (count) --count;
         if (ordinal == 92 && arg(1)) mem.wr32(arg(1), prev);
