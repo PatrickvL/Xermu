@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <vector>
 
 namespace {
 
@@ -114,6 +115,60 @@ int main() {
         check(ticks >= 1'000'000 / 1024 - 2, "countdown loop: skipped iterations tick the devices");
         e->destroy();
     }
+    // Counting loops: fast-forwarded exactly (counter_loop.hpp), so the
+    // counter and the flags end as if every iteration had run.
+    // run_to_halt: resume after yields; returns EFLAGS at the HLT.
+    auto run_to_halt = [](Executor& e, uint64_t steps) {
+        uint32_t eip = 0x1000;
+        for (int i = 0; i < 10000; ++i) {
+            const RunExit why = e.run(eip, steps);
+            eip = e.ctx.eip;
+            if (why != RunExit::yielded) break;
+        }
+    };
+    struct Case { const char* what; std::vector<uint8_t> code; unsigned reg; uint32_t want; uint32_t flags_mask, flags_want; bool ff; };
+    const Case cases[] = {
+        // xor eax,eax ; l: inc eax ; cmp eax, 100000 ; jne l ; pushfd... hlt
+        { "inc; cmp; jne: counter exact, ZF", { 0x31, 0xC0, 0x40, 0x3D, 0xA0, 0x86, 0x01, 0x00, 0x75, 0xF8, 0xF4 },
+          GP_EAX, 100000, 0x40, 0x40, true },
+        // xor eax,eax ; l: inc eax ; cmp eax, 50000 ; jb l ; hlt
+        { "inc; cmp; jb: no overshoot", { 0x31, 0xC0, 0x40, 0x3D, 0x50, 0xC3, 0x00, 0x00, 0x72, 0xF8, 0xF4 },
+          GP_EAX, 50000, 0x41, 0x40, true },
+        // xor ebx,ebx ; l: add ebx, 3 ; cmp ebx, 100000 ; jb l ; hlt
+        { "add 3; cmp; jb: first value past the limit", { 0x31, 0xDB, 0x83, 0xC3, 0x03, 0x81, 0xFB, 0xA0, 0x86, 0x01, 0x00, 0x72, 0xF5, 0xF4 },
+          GP_EBX, 100002, 0x41, 0x00, true },
+        // mov eax, -1000 ; l: inc eax ; cmp eax, 10 ; jl l ; hlt
+        { "inc; cmp; jl: signed", { 0xB8, 0x18, 0xFC, 0xFF, 0xFF, 0x40, 0x83, 0xF8, 0x0A, 0x7C, 0xFA, 0xF4 },
+          GP_EAX, 10, 0x40, 0x40, true },
+        // mov ecx, 100000 ; l: dec ecx ; cmp ecx, 5 ; jne l ; hlt
+        { "dec; cmp; jne: stops at the compare value", { 0xB9, 0xA0, 0x86, 0x01, 0x00, 0x49, 0x83, 0xF9, 0x05, 0x75, 0xFA, 0xF4 },
+          GP_ECX, 5, 0x40, 0x40, true },
+        // The mod_exp shape: the loop top `inc eax; cmp eax, 32; je out` is
+        // one trace, its body another (reached through jmp ebx) that stores.
+        // mov ebx, body ; xor eax,eax
+        // top: inc eax ; cmp eax, 32 ; je out ; jmp ebx
+        // body: mov [0x3000], eax ; jmp top
+        // out: hlt
+        { "loop top in its own trace: runs as written",
+          { 0xBB, 0x11, 0x10, 0x00, 0x00, 0x31, 0xC0,       // 1000: mov ebx, 0x1011 ; xor eax, eax
+            0x40, 0x83, 0xF8, 0x20, 0x74, 0x0B, 0xFF, 0xE3, // 1007: inc ; cmp eax, 32 ; je 1018 ; jmp ebx
+            0x00, 0x00,                                     // 100F: (not run)
+            0xA3, 0x00, 0x30, 0x00, 0x00, 0xEB, 0xEF,       // 1011: mov [0x3000], eax ; jmp 1007
+            0xF4 },                                         // 1018: hlt
+          GP_EAX, 32, 0x40, 0x40, false },
+    };
+    for (const Case& c : cases) {
+        auto e = make();
+        e->load_guest(0x1000, c.code.data(), c.code.size());
+        run_to_halt(*e, 50'000'000);
+        const bool ok = e->ctx.halted && e->ctx.gp[c.reg] == c.want && (e->ctx.eflags & c.flags_mask) == c.flags_want;
+        if (!ok) std::printf("    reg %08X eflags %08X halted %d eip %08X\n", e->ctx.gp[c.reg], e->ctx.eflags,
+                             e->ctx.halted, e->ctx.eip);
+        check(ok, c.what);
+        if (c.ff) check(e->counter_loop_skipped > 0, "  ... fast-forwarded");
+        e->destroy();
+    }
+
     std::printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

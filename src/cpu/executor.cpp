@@ -1,4 +1,5 @@
 #include "executor.hpp"
+#include "counter_loop.hpp"
 #include "log.hpp"
 #include "insn_dispatch.hpp"
 #include "disasm.hpp"
@@ -1306,16 +1307,12 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     uint32_t changed = 0;
                     for (unsigned r = 0; r < 8; ++r)
                         if (ctx.gp[r] != spin_regs[r]) changed |= 1u << r;
-                    auto only = [changed](unsigned reg) { return (changed & ~(1u << reg)) == 0; };
-                    // Heuristic: scan the code at EIP for loop-exit patterns
-                    // and fast-forward the counter register to exit the loop.
-                    // Two-pass scan: CMP patterns first (multi-byte, safe),
-                    // then DEC/INC single-byte patterns only at offset 0.
+                    // A counting loop that is this trace alone, touching one
+                    // register and the flags: the counter is set to its value
+                    // before the last iteration, which then runs for real and
+                    // leaves what the whole loop would (counter_loop.hpp).
+                    // Any other loop is left to run (or yields, below).
                     bool handled = false;
-                    // Only look inside the loop body: the trace that just
-                    // jumped back to its own start.  Patterns past its end
-                    // belong to the code after the loop.
-                    const uint32_t body_end = t->guest_len < 28 ? t->guest_len : 28;
                     // Loops that store are real work (array fills, copies):
                     // never fast-forward those.  Setting a counter register
                     // only ends a pure delay loop: one that reads memory
@@ -1333,126 +1330,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                     const MemoryUse use{ t->mem_reads, t->mem_writes };
                     const bool stores = use.writes;
                     const bool counter_only = !use.reads && !use.writes;
-                    if (!stores && in_ram(code_pa, 32)) {
-                        // Pass 1: look for CMP r32, imm or DEC [mem] patterns
-                        for (uint32_t off = 0; off < body_end && !handled; ++off) {
-                            uint8_t b = phys[code_pa + off];
-                            // CMP EAX, imm32 (opcode 3D)
-                            if (b == 0x3D && off + 5 <= body_end && counter_only && only(GP_EAX)) {
-                                uint32_t imm;
-                                memcpy(&imm, phys + code_pa + off + 1, 4);
-                                ctx.gp[GP_EAX] = imm;
+                    if (counter_only && in_ram(code_pa, t->guest_len)) {
+                        static const ZydisDecoder loop_decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
+                        counter_loop::Shape shape;
+                        if (counter_loop::match(loop_decoder, phys + code_pa, t->guest_len, eip, shape)) {
+                            const unsigned r = unsigned(shape.reg - ZYDIS_REGISTER_EAX);
+                            const uint64_t left = counter_loop::iterations_left(shape, ctx.gp[r], (ctx.eflags & 1) != 0);
+                            if (left) {
+                                ctx.gp[r] += uint32_t(left - 1) * shape.step;
+                                counter_loop_skipped += left - 1;
                                 handled = true;
-                            }
-                            // 81 F8..FF = CMP r32, imm32 (/7 = CMP in ModR/M)
-                            else if (b == 0x81 && off + 6 <= body_end && counter_only) {
-                                uint8_t modrm = phys[code_pa + off + 1];
-                                if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) { // /7 reg-direct
-                                    uint32_t imm;
-                                    memcpy(&imm, phys + code_pa + off + 2, 4);
-                                    unsigned reg = modrm & 7;
-                                    ctx.gp[reg] = imm;
-                                    handled = true;
-                                }
-                            }
-                            // 83 F8..FF = CMP r32, imm8
-                            else if (b == 0x83 && off + 3 <= body_end && counter_only) {
-                                uint8_t modrm = phys[code_pa + off + 1];
-                                if ((modrm & 0xF8) == 0xF8 && only(modrm & 7)) {
-                                    uint32_t imm = (uint32_t)(int32_t)(int8_t)phys[code_pa + off + 2];
-                                    unsigned reg = modrm & 7;
-                                    ctx.gp[reg] = imm;
-                                    handled = true;
-                                }
-                                // 83 E8..EF = SUB r32, imm8 (countdown loop)
-                                else if ((modrm & 0xF8) == 0xE8 && only(modrm & 7)) {
-                                    unsigned reg = modrm & 7;
-                                    if (ctx.gp[reg] > SPIN_THRESHOLD * 2) break;
-                                    // (counter_only: the loop does not store.)
-                                    ctx.gp[reg] = 1; // after SUB 1: 0→ZF=1, JNZ falls through
-                                    handled = true;
-                                }
-                            }
-                            // FF /1 = DEC [EBP+disp8]  (FF 4D xx)
-                            else if (b == 0xFF && off + 3 <= body_end && phys[code_pa + off + 1] == 0x4D &&
-                                     changed == 0) {
-                                int8_t disp = (int8_t)phys[code_pa + off + 2];
-                                uint32_t addr = ctx.gp[GP_EBP] + (int32_t)disp;
-                                if (in_ram(addr, 4)) {
-                                    uint32_t one = 1;
-                                    memcpy(ram + addr, &one, 4);
-                                }
-                                handled = true;
-                            }
-                        }
-                        // Pass 2: DEC r32 at offset 0 = pure delay loop (no
-                        // memory accesses at all)
-                        if (!handled && counter_only) {
-                            uint8_t b0 = ram[code_pa];
-                            if (b0 >= 0x48 && b0 <= 0x4F && only(b0 - 0x48u)) {
-                                unsigned reg = b0 - 0x48;
-                                ctx.gp[reg] = 1;
-                                handled = true;
-                            }
-                        }
-                        // Pass 3: MOV reg,[ESP+disp8]; DEC reg; MOV [ESP+disp8],reg; JNZ
-                        // OR:    MOV reg,[ESP]; DEC reg; MOV [ESP],reg; JNZ
-                        // This is a countdown delay loop. Fast-forward by
-                        // zeroing the counter register so DEC sets ZF=0 and
-                        // JNZ falls through.
-                        if (!handled && in_ram(code_pa, 12)) {
-                            uint8_t b0 = ram[code_pa];
-                            // 8B 44 24 dd = MOV EAX,[ESP+disp8]  (or other reg)
-                            if (b0 == 0x8B) {
-                                uint8_t modrm = ram[code_pa + 1];
-                                // mod=01, r/m=100 (SIB follows), with disp8
-                                if ((modrm & 0xC7) == 0x44) {
-                                    uint8_t sib = ram[code_pa + 2];
-                                    if (sib == 0x24) { // SIB = base=ESP, no index
-                                        uint8_t disp = ram[code_pa + 3];
-                                        unsigned reg = (modrm >> 3) & 7;
-                                        // Check DEC reg follows at offset 4
-                                        uint8_t b4 = ram[code_pa + 4];
-                                        if (b4 >= 0x48 && b4 <= 0x4F &&
-                                            (unsigned)(b4 - 0x48) == reg && only(reg)) {
-                                            // Set reg to 1 so after DEC: 1→0, ZF=1, JNZ falls through
-                                            if (ctx.gp[reg] > SPIN_THRESHOLD * 2) break;
-                                            ctx.gp[reg] = 1;
-                                            // Also write 1 to the stack counter so the stored
-                                            // value matches (in case code re-reads it)
-                                            uint32_t sp = ctx.gp[GP_ESP];
-                                            uint32_t addr = sp + disp;
-                                            uint32_t one = 1;
-                                            write_guest_block(addr, 4, &one);
-                                            handled = true;
-                                        }
-                                    }
-                                }
-                                // mod=00, r/m=100 (SIB follows), no displacement
-                                // 8B 04 24 = MOV reg,[ESP]
-                                else if ((modrm & 0xC7) == 0x04) {
-                                    uint8_t sib = ram[code_pa + 2];
-                                    if (sib == 0x24) { // SIB = base=ESP, no index
-                                        unsigned reg = (modrm >> 3) & 7;
-                                        // Check DEC reg follows at offset 3
-                                        uint8_t b3 = ram[code_pa + 3];
-                                        if (b3 >= 0x48 && b3 <= 0x4F &&
-                                            (unsigned)(b3 - 0x48) == reg && only(reg)) {
-                                            ctx.gp[reg] = 1;
-                                            // Write 1 to [ESP] via paging
-                                            uint32_t sp = ctx.gp[GP_ESP];
-                                            uint32_t one = 1;
-                                            bool ok = write_guest_block(sp, 4, &one);
-                                            static int diag_p3 = 0;
-                                            if (diag_p3 < 3) {
-                                                diag_p3++;
-                                                xlog::print(xlog::Level::debug, "[diag] Pass3-nodisp: EIP=0x%08X reg=%u sp=0x%08X write_ok=%d\n",
-                                                        eip, reg, sp, ok ? 1 : 0);
-                                            }
-                                            handled = true;
-                                        }
-                                    }
-                                }
                             }
                         }
                     }

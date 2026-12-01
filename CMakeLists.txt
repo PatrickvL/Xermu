@@ -867,6 +867,12 @@ endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME apu_dsp_silicon COMMAND test_apu_dsp_silicon WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(apu_dsp_silicon PROPERTIES SKIP_RETURN_CODE 77)
+# The exact fast-forward of counting loops (counter_loop.hpp) against brute force.
+add_executable(test_counter_loop src/tests/test_counter_loop.cpp)
+target_include_directories(test_counter_loop PRIVATE src src/cpu)
+target_link_libraries(test_counter_loop PRIVATE xermu_cpu)
+xermu_warnings(test_counter_loop)
+add_test(NAME counter_loop COMMAND test_counter_loop)
 
 # Device models (MMIO/PIO) clock by clock.
 add_executable(test_pit8254 src/tests/test_pit8254.cpp)

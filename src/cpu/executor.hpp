@@ -259,6 +259,7 @@ struct Executor {
     TranslatedFn on_translated   = nullptr;
     void*        translated_user = nullptr;
     uint64_t countdown_skipped = 0;  // delay-loop iterations skipped (counted as run)
+    uint64_t counter_loop_skipped = 0;  // counting-loop iterations fast-forwarded (counter_loop.hpp)
 
     // An MMIO access by an instruction the fault handler does not emulate:
     // it runs once against ctx.bounce with TF set; the trap that follows

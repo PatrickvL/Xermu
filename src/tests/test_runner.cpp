@@ -84,8 +84,10 @@ static void print_hle_stats(const Executor& exec, std::chrono::steady_clock::tim
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     const double guest = double(device_time) / xbox::DEVICE_TICKS_PER_SECOND;
     printf("[test_runner] time %.3f ms, guest %.3f s (%.3f guest s per host s), %d scheduler steps, "
-           "traces built %llu, phys write faults %llu\n", ms, guest, ms > 0 ? guest * 1000.0 / ms : 0.0, steps,
-           (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load());
+           "traces built %llu, phys write faults %llu, counting-loop iterations fast-forwarded %llu\n", ms, guest,
+           ms > 0 ? guest * 1000.0 / ms : 0.0, steps,
+           (unsigned long long)exec.traces_built, (unsigned long long)exec.phys_write_faults.load(),
+           (unsigned long long)exec.counter_loop_skipped);
 }
 
 // --state-hash N: every N scheduler steps, the device time, the CPU's
