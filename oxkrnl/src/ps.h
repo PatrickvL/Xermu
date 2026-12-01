@@ -17,3 +17,6 @@ extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE handle, ULONG extensi
                                                    void* system_routine);
 extern "C" NTSTATUS XBOXAPI NtResumeThread(HANDLE handle, PULONG previous);
 extern "C" NTSTATUS XBOXAPI NtSuspendThread(HANDLE handle, PULONG previous);
+
+// Calls the thread notify routines (PsSetCreateThreadNotifyRoutine).
+void xk_notify_thread(XkThread* t, bool create);

@@ -107,7 +107,10 @@ XK_EXPORT(KeRaiseIrqlToSynchLevel);
 extern "C" VOID FASTCALL KiUnlockDispatcherDatabase(KIRQL old_irql) { xk_lower_irql(old_irql); }
 XK_EXPORT(KiUnlockDispatcherDatabase);
 
-extern "C" BOOLEAN XBOXAPI KeIsExecutingDpc() { return xk_pcr.PrcbData.DpcRoutineActive != 0; }
+// Returns the whole 32-bit DpcRoutineActive (0 or 1), so EAX carries no stale upper
+// bits: clang-built titles take a BOOLEAN return as zero-extended (Xbox kernel
+// test suite 121 read 0x200 when only AL was set).
+extern "C" ULONG XBOXAPI KeIsExecutingDpc() { return xk_pcr.PrcbData.DpcRoutineActive; }
 XK_EXPORT(KeIsExecutingDpc);
 
 extern "C" VOID XBOXAPI KeInitializeDpc(KDPC* dpc, void* routine, void* context) {

@@ -58,6 +58,7 @@ using PSTRING = ANSI_STRING*;
 #define STATUS_OBJECT_NAME_EXISTS       ((NTSTATUS)X_STATUS_OBJECT_NAME_EXISTS)
 #define STATUS_BUFFER_OVERFLOW          ((NTSTATUS)X_STATUS_BUFFER_OVERFLOW)
 #define STATUS_NO_MORE_FILES            ((NTSTATUS)X_STATUS_NO_MORE_FILES)
+#define STATUS_NO_MORE_ENTRIES          ((NTSTATUS)X_STATUS_NO_MORE_ENTRIES)
 #define STATUS_UNSUCCESSFUL             ((NTSTATUS)X_STATUS_UNSUCCESSFUL)
 #define STATUS_NOT_IMPLEMENTED          ((NTSTATUS)X_STATUS_NOT_IMPLEMENTED)
 #define STATUS_INVALID_INFO_CLASS       ((NTSTATUS)X_STATUS_INVALID_INFO_CLASS)
@@ -207,8 +208,9 @@ ULONG xk_contiguous_protect(ULONG pa);
 void xk_release_reserved_pages(ULONG pa, ULONG size);   // pages reserved at boot back to the allocator
 bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
 void xk_unmap_user_range(ULONG va, ULONG size); // frees the pages
+ULONG xk_user_pages_committed();   // pages committed by xk_map_user_range and not unmapped
 bool xk_user_page_present(ULONG va);
-ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags);   // VA in 0xD0000000-0xEFFFFFFF, guard page below; 0 if none
+ULONG xk_alloc_system_pages(ULONG pages, ULONG protect);   // VA in 0xD0000000-0xEFFFFFFF, guard page below; 0 if none
 ULONG xk_free_system_pages(ULONG va);                        // returns the pages freed
 bool xk_is_system_va(ULONG va);
 void xk_derive_certificate_keys(const UCHAR* certificate);
@@ -219,6 +221,11 @@ extern "C" BOOLEAN XBOXAPI HalIsResetOrShutdownPending();
 LONG xk_must_complete_irps();
 LONG xk_wait_must_complete_irps(ULONG ms);
 ULONG xk_system_page_protect(ULONG va);
+void xk_set_system_protect(ULONG va, ULONG size, ULONG protect);
+ULONG xk_map_system_pages(ULONG pa, ULONG pages, ULONG protect);   // system VA mapping pa.., 0 if none
+ULONG xk_map_system_page_list(const PVOID* page_vas, ULONG pages);  // system VA mapping the pages under page_vas[]
+ULONG xk_system_allocation_size(ULONG va);   // bytes, 0 if va does not start a system allocation
+bool xk_contiguous_mapped(ULONG pa);   // the page is in use, so mapped at 0x80000000 + pa
 void xk_protect_user_range(ULONG va, ULONG size, ULONG protect);   // the PTEs of committed pages
 ULONG xk_contiguous_allocation_size(ULONG pa);
 ULONG xk_free_page_count();
@@ -274,7 +281,7 @@ extern "C" VOID XBOXAPI XcBlockCrypt(ULONG cipher, PUCHAR output, PUCHAR input, 
 extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG cipher, ULONG input_length, PUCHAR output, PUCHAR input, PUCHAR key_table,
                                         ULONG op, PUCHAR feedback);
 extern "C" ULONG XBOXAPI XcModExp(PULONG result, PULONG base, PULONG exponent, PULONG modulus, ULONG modulus_length);
-extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR signature, PUCHAR public_key, PUCHAR digest);
+extern "C" ULONG XBOXAPI XcVerifyPKCS1Signature(PUCHAR signature, PUCHAR public_key, PUCHAR digest);
 extern "C" ULONG XBOXAPI XcPKEncPublic(PUCHAR public_key, PUCHAR input, PUCHAR output);
 extern "C" ULONG XBOXAPI XcPKDecPrivate(PUCHAR private_key, PUCHAR input, PUCHAR output);
 extern "C" ULONG XBOXAPI XcPKGetKeyLen(PUCHAR public_key);

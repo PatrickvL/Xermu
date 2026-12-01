@@ -72,6 +72,20 @@ struct KAPC_STATE {
 };
 static_assert(sizeof(KAPC_STATE) == 0x18);
 
+// The Xbox KPROCESS: the kernel has two, the system process (every thread
+// but the idle thread) and the idle process.
+struct XkProcess {
+    LIST_ENTRY ReadyListHead;     // 0x00
+    LIST_ENTRY ThreadListHead;    // 0x08 the threads, linked by KTHREAD.ThreadListEntry
+    ULONG StackCount;             // 0x10
+    LONG ThreadQuantum;           // 0x14
+    CHAR BasePriority;            // 0x18
+    BOOLEAN DisableBoost;         // 0x19
+    BOOLEAN DisableQuantum;       // 0x1A
+};
+static_assert(sizeof(XkProcess) == 0x1C);
+extern XkProcess xk_system_process, xk_idle_process;
+
 // KTHREAD followed by the rest of ETHREAD.
 enum ThreadState : UCHAR { Initialized, Ready, Running, Standby, Terminated, Waiting, Transition };
 
@@ -369,6 +383,6 @@ extern "C" VOID XBOXAPI KeInitializeTimerEx(KTIMER* timer, ULONG type);
 extern "C" BOOLEAN XBOXAPI KeSetTimer(KTIMER* timer, LARGE_INTEGER due_time, KDPC* dpc);
 extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment);
 extern "C" KPRIORITY XBOXAPI KeSetPriorityThread(XkThread* t, KPRIORITY priority);
-extern "C" BOOLEAN XBOXAPI KeSetDisableBoostThread(XkThread* t, BOOLEAN disable);
+extern "C" ULONG XBOXAPI KeSetDisableBoostThread(XkThread* t, ULONG disable);
 extern "C" BOOLEAN XBOXAPI KeSetTimerEx(KTIMER* timer, LARGE_INTEGER due_time, LONG period, KDPC* dpc);
 extern "C" BOOLEAN XBOXAPI KeCancelTimer(KTIMER* timer);

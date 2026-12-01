@@ -1197,15 +1197,20 @@ if(_xk_enable)
         endforeach()
     endif()
     # The Xbox kernel test suite (github.com/Cxbx-Reloaded/xbox_kernel_test_suite,
-    # a release's default.xbe, kept outside the repository) under the open
-    # kernel: it must reach its end with at least as many passing tests as
-    # the kernel passed when the minimum was last raised.
+    # a default.xbe built with the expanded tests of its pull request 126,
+    # 378 tests, kept outside the repository) under the open kernel: it must
+    # reach its end with at least as many passing tests as the kernel passed
+    # when the minimum was last raised (328 of 378: the rest need the retail
+    # public key, other device models, or are unexplained: RtlWalkFrameChain,
+    # XcPKEncPublic with a lowered bit length).
+    # A build of the older 87-test suite needs XERMU_TEST_KERNEL_SUITE_MIN=84.
     set(XERMU_TEST_KERNEL_SUITE_XBE "" CACHE FILEPATH "Xbox kernel test suite default.xbe for xkernel_test_suite (empty: off)")
+    set(XERMU_TEST_KERNEL_SUITE_MIN 328 CACHE STRING "Tests xkernel_test_suite must see pass")
     if(XERMU_TEST_KERNEL_SUITE_XBE)
         find_package(Python3 COMPONENTS Interpreter REQUIRED)
         add_test(NAME xkernel_test_suite
                  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_suite_test.py
-                         $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} 84
+                         $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} ${XERMU_TEST_KERNEL_SUITE_MIN}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
         set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()

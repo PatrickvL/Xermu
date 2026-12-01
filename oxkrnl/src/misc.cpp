@@ -15,7 +15,13 @@ extern "C" UCHAR XboxLANKey[16] = {};
 XK_EXPORT_DATA(XboxLANKey);
 extern "C" UCHAR XboxAlternateSignatureKeys[16][16] = {};
 XK_EXPORT_DATA(XboxAlternateSignatureKeys);
-extern "C" UCHAR XePublicKeyData[284] = {};
+// The XBE signing key blob: the 20-byte header every known key has ("RSA1",
+// blob size 0x108, 2048 bits, max data length 255, exponent 65537), then the
+// 256-byte modulus.  oxkrnl carries no key, so the modulus stays zero.
+extern "C" UCHAR XePublicKeyData[284] = {
+    'R', 'S', 'A', '1', 0x08, 0x01, 0x00, 0x00, 0x00, 0x08, 0x00, 0x00,
+    0xFF, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+};
 XK_EXPORT_DATA(XePublicKeyData);
 extern "C" ULONG HalDiskCachePartitionCount = 3;   // X, Y and Z
 XK_EXPORT_DATA(HalDiskCachePartitionCount);
@@ -27,8 +33,14 @@ namespace {
 // these stand in when it does not answer.
 char g_model[41] = "XBOX HDD";
 char g_serial[21] = "0123456789";
-ANSI_STRING g_model_string = {8, sizeof g_model, g_model};
-ANSI_STRING g_serial_string = {10, sizeof g_serial, g_serial};
+}  // namespace
+// The exports are the strings themselves (the Xbox kernel test suite reads
+// Length and MaximumLength at the export's address).
+extern "C" ANSI_STRING HalDiskModelNumber = {8, sizeof g_model, g_model};
+XK_EXPORT_DATA(HalDiskModelNumber);
+extern "C" ANSI_STRING HalDiskSerialNumber = {10, sizeof g_serial, g_serial};
+XK_EXPORT_DATA(HalDiskSerialNumber);
+namespace {
 
 // An IDENTIFY string: two characters per word, high byte first, padded with
 // spaces (dropped here, as is leading padding).
@@ -50,13 +62,9 @@ void identify_string(const USHORT* words, ULONG count, char* out, ANSI_STRING* s
 
 // Words 10-19 are the serial number, 27-46 the model.
 void xk_set_disk_identity(const USHORT* words) {
-    identify_string(words + 27, 20, g_model, &g_model_string);
-    identify_string(words + 10, 10, g_serial, &g_serial_string);
+    identify_string(words + 27, 20, g_model, &HalDiskModelNumber);
+    identify_string(words + 10, 10, g_serial, &HalDiskSerialNumber);
 }
-extern "C" ANSI_STRING* HalDiskModelNumber = &g_model_string;
-XK_EXPORT_DATA(HalDiskModelNumber);
-extern "C" ANSI_STRING* HalDiskSerialNumber = &g_serial_string;
-XK_EXPORT_DATA(HalDiskSerialNumber);
 
 // ---- HAL shutdown -------------------------------------------------------------------
 

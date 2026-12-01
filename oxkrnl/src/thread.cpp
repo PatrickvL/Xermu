@@ -5,6 +5,7 @@
 // thread once start-up is done), suspension through the thread's suspend
 // APC and semaphore, and a reaper for terminated threads.
 #include "ke.h"
+#include "ps.h"
 
 namespace {
 
@@ -19,7 +20,7 @@ LIST_ENTRY g_ready[32];
 bool g_quantum_ended;                         // the running thread goes behind its priority's ready threads
 ULONG g_ready_summary;                        // bit n: g_ready[n] not empty
 LIST_ENTRY g_reaper;                          // terminated threads to free
-LIST_ENTRY g_threads;                         // every thread but the idle thread, until reaped
+LIST_ENTRY& g_threads = xk_system_process.ThreadListHead;   // every thread but the idle thread, until reaped
 XkThread g_idle;
 alignas(16) UCHAR g_idle_npx[512];
 alignas(16) UCHAR g_npx_template[512];        // FXSAVE image of a fresh FPU
@@ -75,12 +76,21 @@ void XBOXAPI suspend_normal_routine(void*, void*, void*) {
 
 void xk_ob_dereference(void* object);
 
+// The system process holds every thread but the idle thread.
+XkProcess xk_system_process, xk_idle_process;
+
 XkThread* xk_thread() { return xk_pcr.PrcbData.CurrentThread; }
 
 void xk_sched_init() {
     for (auto& q : g_ready) list_init(&q);
     list_init(&g_reaper);
-    list_init(&g_threads);
+    XkProcess* processes[] = {&xk_system_process, &xk_idle_process};
+    for (XkProcess* p : processes) {
+        list_init(&p->ReadyListHead);
+        list_init(&p->ThreadListHead);
+        p->ThreadQuantum = QUANTUM_TICKS;
+    }
+    xk_system_process.BasePriority = 8;   // NORMAL_BASE_PRIORITY
     // A fresh FPU image for new threads.
     USHORT cw = 0x027F;
     ULONG mxcsr = DEFAULT_MXCSR;
@@ -102,6 +112,7 @@ void xk_sched_init() {
     t->Priority = t->BasePriority = 0;
     t->NpxArea = g_idle_npx;
     t->UniqueThread = 0;
+    t->ApcState.Process = &xk_idle_process;
     xk_pcr.PrcbData.CurrentThread = t;
     xk_pcr.PrcbData.IdleThread = t;
 }
@@ -121,6 +132,7 @@ void xk_init_thread(XkThread* t, ULONG stack_limit, ULONG stack_base, ULONG tls_
     list_init(&t->IrpList);
     list_init(&t->TimerWaitBlock.WaitListEntry);
     t->ApcState.ApcQueueable = 1;
+    t->ApcState.Process = &xk_system_process;
     t->StackBase = stack_base;
     t->StackLimit = stack_limit;
     t->Priority = t->BasePriority = (CHAR)priority;
@@ -253,9 +265,13 @@ void xk_unwait_priority(XkThread* t, KPRIORITY increment) {
 }
 
 void xk_terminate_current_thread(NTSTATUS status) {
-    xk_raise_irql(DISPATCH_LEVEL);
     XkThread* t = xk_pcr.PrcbData.CurrentThread;
     if (t == &g_idle) xk_panic("the idle thread terminated");
+    if (t->UniqueThread) {   // the notify routines run at PASSIVE_LEVEL, as in NT's PsTerminateSystemThread
+        xk_lower_irql(PASSIVE_LEVEL);
+        xk_notify_thread(t, false);
+    }
+    xk_raise_irql(DISPATCH_LEVEL);
     t->ExitStatus = status;
     t->HasTerminated = 1;
     t->ApcState.ApcQueueable = 0;
@@ -461,15 +477,14 @@ extern "C" NTSTATUS XBOXAPI KeBoostPriorityThread(XkThread* t, KPRIORITY increme
 }
 XK_EXPORT(KeBoostPriorityThread);
 
-// KPROCESS.BasePriority (offset 0x18): the old value back, the new one
-// recorded.  Threads keep their priorities (this kernel's base for
-// KeSetBasePriorityThread stays 8).
-extern "C" KPRIORITY XBOXAPI KeSetPriorityProcess(void* process, KPRIORITY priority) {
+// KPROCESS.BasePriority: the old value back, the new one recorded.  Threads
+// keep their priorities (NT moves them with the process base; not done
+// here, untested against a console).
+extern "C" KPRIORITY XBOXAPI KeSetPriorityProcess(XkProcess* process, KPRIORITY priority) {
     if (!process) return 8;
-    auto* base = static_cast<CHAR*>(process) + 0x18;
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
-    const KPRIORITY was = *base;
-    *base = (CHAR)priority;
+    const KPRIORITY was = process->BasePriority;
+    process->BasePriority = (CHAR)priority;
     xk_lower_irql(old);
     return was;
 }
@@ -523,8 +538,10 @@ extern "C" LONG XBOXAPI KeSetBasePriorityThread(XkThread* t, LONG increment) {
 }
 XK_EXPORT(KeSetBasePriorityThread);
 
-extern "C" BOOLEAN XBOXAPI KeSetDisableBoostThread(XkThread* t, BOOLEAN disable) {
-    BOOLEAN was = t->DisableBoost;
+// Returns a LOGICAL (32-bit), the previous DisableBoost, as NT's does (Xbox
+// kernel test suite 144 saw stale upper bits with a BOOLEAN return).
+extern "C" ULONG XBOXAPI KeSetDisableBoostThread(XkThread* t, ULONG disable) {
+    ULONG was = t->DisableBoost;
     t->DisableBoost = disable;
     return was;
 }

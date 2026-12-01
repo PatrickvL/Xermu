@@ -337,8 +337,9 @@ NTSTATUS ObpReferenceObjectByName(POBJECT_ATTRIBUTES ObjectAttributes, POBJECT_T
 		RemainingName = OriName;
 		goto CallParseProcedure;
 	}
-	if (OriName.Length == 0) {
-		// Special case: reference a directory with a relative path specified by the RootDirectory handle
+	if (OriName.Length == 0 || (!ObjectAttributes->RootDirectory && OriName.Length == 1)) {
+		// Special case: reference a directory with a relative path specified by the RootDirectory handle,
+		// or the root directory itself ("\", as NT names it; the Xbox kernel test suite opens it)
 		goto BypassFindObject;
 	}
 

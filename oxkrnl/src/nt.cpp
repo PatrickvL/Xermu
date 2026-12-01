@@ -333,8 +333,6 @@ XK_EXPORT(DbgBreakPoint);
 extern "C" VOID XBOXAPI DbgBreakPointWithStatus(ULONG) { __asm__ volatile("int3"); }
 XK_EXPORT(DbgBreakPointWithStatus);
 
-extern "C" NTSTATUS XBOXAPI PsSetCreateThreadNotifyRoutine(void*) { return X_STATUS_SUCCESS; }
-XK_EXPORT(PsSetCreateThreadNotifyRoutine);
 
 // The FPU belongs to the thread already (saved on every switch).
 extern "C" NTSTATUS XBOXAPI KeSaveFloatingPointState(void*) { return X_STATUS_SUCCESS; }

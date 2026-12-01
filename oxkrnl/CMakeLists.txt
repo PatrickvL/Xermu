@@ -84,6 +84,7 @@ set(XK_SOURCES
     src/xc.cpp
     src/xc_crypt.cpp
     src/xc_rc4.cpp
+    src/xc_vector.cpp
     src/xbe.cpp
 )
 set(XK_ASM_SOURCES

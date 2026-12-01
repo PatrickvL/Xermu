@@ -121,6 +121,75 @@ NTSTATUS XBOXAPI NtOpenDirectoryObject
 }
 XK_EXPORT(NtOpenDirectoryObject);
 
+// One entry per call, the next after *Context (the entry's index in hash
+// bucket order), as an OBJECT_DIRECTORY_INFORMATION {Name, Type} with the
+// name's characters after it in the buffer; Type is the object type's pool
+// tag.  The Xbox layout follows nxdk's header; the console's entry order and
+// the type field have not been compared on hardware.
+struct OBJECT_DIRECTORY_INFORMATION {
+	OBJECT_STRING Name;
+	ULONG Type;
+};
+
+NTSTATUS XBOXAPI NtQueryDirectoryObject
+(
+	HANDLE DirectoryHandle,
+	PVOID Buffer,
+	ULONG Length,
+	BOOLEAN RestartScan,
+	PULONG Context,
+	PULONG ReturnLength
+)
+{
+	PVOID Object;
+	NTSTATUS Status = ObReferenceObjectByHandle(DirectoryHandle, &ObDirectoryObjectType, &Object);
+	if (!NT_SUCCESS(Status)) {
+		return Status;
+	}
+
+	const ULONG Wanted = RestartScan ? 0 : *Context;
+	ULONG Index = 0;
+	POBJECT_HEADER_NAME_INFO Found = nullptr;
+	KIRQL OldIrql = ObLock();
+	POBJECT_DIRECTORY Directory = (POBJECT_DIRECTORY)Object;
+	for (ULONG Bucket = 0; Bucket < OB_NUMBER_HASH_BUCKETS && !Found; ++Bucket) {
+		for (POBJECT_HEADER_NAME_INFO Entry = Directory->HashBuckets[Bucket]; Entry; Entry = Entry->ChainLink) {
+			if (Index++ == Wanted) {
+				Found = Entry;
+				break;
+			}
+		}
+	}
+
+	if (!Found) {
+		Status = STATUS_NO_MORE_ENTRIES;
+	}
+	else {
+		const ULONG Needed = sizeof(OBJECT_DIRECTORY_INFORMATION) + Found->Name.Length;
+		if (ReturnLength) {
+			*ReturnLength = Needed;
+		}
+		if (Length < Needed) {
+			Status = STATUS_BUFFER_TOO_SMALL;
+		}
+		else {
+			auto Info = (OBJECT_DIRECTORY_INFORMATION *)Buffer;
+			PCHAR Name = (PCHAR)(Info + 1);
+			memcpy(Name, Found->Name.Buffer, Found->Name.Length);
+			Info->Name.Length = Found->Name.Length;
+			Info->Name.MaximumLength = Found->Name.Length;
+			Info->Name.Buffer = Name;
+			Info->Type = GetObjHeader(GetObjectFromDirInfoHeader(Found))->Type->PoolTag;
+			*Context = Wanted + 1;
+		}
+	}
+	ObUnlock(OldIrql);
+	ObfDereferenceObject(Object);
+
+	return Status;
+}
+XK_EXPORT(NtQueryDirectoryObject);
+
 NTSTATUS XBOXAPI NtOpenSymbolicLinkObject
 (
 	PHANDLE LinkHandle,

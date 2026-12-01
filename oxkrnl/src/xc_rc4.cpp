@@ -11,7 +11,7 @@
 #include <string.h>
 
 
-extern "C" VOID XBOXAPI XcRC4Key
+extern "C" VOID XBOXAPI XcDefaultRC4Key
 (
 	PUCHAR KeyState,
 	ULONG KeyLength,
@@ -37,9 +37,8 @@ extern "C" VOID XBOXAPI XcRC4Key
 		S[j] = temp;
 	}
 }
-XK_EXPORT(XcRC4Key);
 
-extern "C" VOID XBOXAPI XcRC4Crypt
+extern "C" VOID XBOXAPI XcDefaultRC4Crypt
 (
 	PUCHAR KeyState,
 	ULONG DataLength,
@@ -63,11 +62,10 @@ extern "C" VOID XBOXAPI XcRC4Crypt
 	S[256] = i;
 	S[257] = j;
 }
-XK_EXPORT(XcRC4Crypt);
 
 // Odd parity in every key byte (FIPS 46-3: bit 0 of each byte is its parity
 // bit).
-extern "C" VOID XBOXAPI XcDESKeyParity
+extern "C" VOID XBOXAPI XcDefaultDESKeyParity
 (
 	PUCHAR pbKey,
 	ULONG dwKeyLength
@@ -82,5 +80,4 @@ extern "C" VOID XBOXAPI XcDESKeyParity
 		pbKey[i] = (UCHAR)(b | ((ones & 1) ? 0 : 1));
 	}
 }
-XK_EXPORT(XcDESKeyParity);
 

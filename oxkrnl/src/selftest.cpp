@@ -2318,11 +2318,15 @@ __attribute__((noinline)) void test_contiguous_protect() {
     MmSetAddressProtect(a, 4096, RW | NOCACHE | WC);
     MmSetAddressProtect(a, 0, RO);
     ok = ok && MmQueryAddressProtect(a) == (RW | WC);
-    // Allocations with an invalid protection fail; freed pages forget theirs.
+    // Allocations with an invalid protection fail; freed pages leave the
+    // map (no protection) and forget theirs.
     ok = ok && !MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, 0x40 /* PAGE_EXECUTE_READWRITE */) &&
          !MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, RO | RW);
     MmFreeContiguousMemory(a);
-    ok = ok && MmQueryAddressProtect(a + 4096) == RW;
+    ok = ok && MmQueryAddressProtect(a + 4096) == 0;
+    auto* b = static_cast<UCHAR*>(MmAllocateContiguousMemoryEx(3 * 4096, 0, 0xFFFFFFFF, 0, RW));
+    ok = ok && b == a && MmQueryAddressProtect(b + 4096) == RW;
+    if (b) MmFreeContiguousMemory(b);
     check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);
 }
 
@@ -2416,8 +2420,8 @@ __attribute__((noinline)) void test_certificate_keys() {
     check("certificate keys: XboxLANKey, XboxSignatureKey, alternates (HMAC-SHA1 under XboxCERTKey)", ok);
 }
 
-extern "C" ANSI_STRING* HalDiskModelNumber;
-extern "C" ANSI_STRING* HalDiskSerialNumber;
+extern "C" ANSI_STRING HalDiskModelNumber;
+extern "C" ANSI_STRING HalDiskSerialNumber;
 bool AtaIdentify(USHORT* words);
 
 // HalDiskModelNumber / HalDiskSerialNumber come from IDENTIFY DEVICE: byte
@@ -2428,12 +2432,12 @@ __attribute__((noinline)) void test_disk_identity() {
     w[10] = ('S' << 8) | 'N'; w[11] = ('4' << 8) | '2';       // "SN42"
     w[27] = (' ' << 8) | 'M'; w[28] = ('o' << 8) | 'd'; w[29] = ('e' << 8) | 'l';   // " Model"
     xk_set_disk_identity(w);
-    bool ok = HalDiskSerialNumber->Length == 4 && !memcmp(HalDiskSerialNumber->Buffer, "SN42", 4) &&
-              HalDiskModelNumber->Length == 5 && !memcmp(HalDiskModelNumber->Buffer, "Model", 5);
+    bool ok = HalDiskSerialNumber.Length == 4 && !memcmp(HalDiskSerialNumber.Buffer, "SN42", 4) &&
+              HalDiskModelNumber.Length == 5 && !memcmp(HalDiskModelNumber.Buffer, "Model", 5);
     ok = ok && AtaIdentify(w);   // the drive's own again
     if (ok) xk_set_disk_identity(w);
-    ok = ok && HalDiskModelNumber->Length > 0;
-    xk_printf("[selftest]   disk: model \"%s\", serial \"%s\"\n", HalDiskModelNumber->Buffer, HalDiskSerialNumber->Buffer);
+    ok = ok && HalDiskModelNumber.Length > 0;
+    xk_printf("[selftest]   disk: model \"%s\", serial \"%s\"\n", HalDiskModelNumber.Buffer, HalDiskSerialNumber.Buffer);
     check("HalDiskModelNumber / HalDiskSerialNumber from IDENTIFY DEVICE", ok);
 }
 
@@ -2506,11 +2510,9 @@ __attribute__((noinline)) void test_small_exports() {
 __attribute__((noinline)) void test_map_io_space() {
     constexpr ULONG RW = 0x04, NOCACHE = 0x200, WC = 0x400;
     // Device registers and the NV2A aperture come back at their own
-    // addresses, RAM through its contiguous view; empty and wrapping
-    // ranges fail.
+    // addresses; empty and wrapping ranges fail.
     bool ok = MmMapIoSpace(0xFD000000u, 0x1000, RW | NOCACHE) == (PVOID)0xFD000000u &&
               MmMapIoSpace(0xF0001000u, 0x2000, RW | WC) == (PVOID)0xF0001000u &&
-              MmMapIoSpace(0x00002004u, 16, RW) == (PVOID)(XK_CONTIGUOUS_VA + 0x2004u) &&
               !MmMapIoSpace(0xFD000000u, 0, RW | NOCACHE) &&
               !MmMapIoSpace(0xFFFFF000u, 0x2000, RW | NOCACHE);
     // The aperture's bytes are RAM's.
@@ -2523,8 +2525,121 @@ __attribute__((noinline)) void test_map_io_space() {
         MmUnmapIoSpace((PVOID)wc, 4);
     }
     else ok = false;
+    // RAM gets a new mapping in system memory (with the address's page
+    // offset), showing the same bytes; MmUnmapIoSpace removes it and leaves
+    // the page itself alone.
+    auto* map = ram ? static_cast<volatile ULONG*>(MmMapIoSpace(pa + 8, 8, RW)) : nullptr;
+    if (map) {
+        ram[2] = 0x12345678u;
+        ok = ok && xk_is_system_va((ULONG)map) && ((ULONG)map & 0xFFF) == 8 && *map == 0x12345678u &&
+             MmGetPhysicalAddress((PVOID)map) == pa + 8;
+        MmUnmapIoSpace((PVOID)map, 8);
+        ok = ok && !MmIsAddressValid((PVOID)map) && ram[2] == 0x12345678u;
+    }
+    else ok = false;
     if (ram) MmFreeContiguousMemory((PVOID)ram);
+    // A freed contiguous page leaves the contiguous view.
+    ok = ok && ram && !MmIsAddressValid((PVOID)ram);
     check("MmMapIoSpace: devices, the NV2A aperture and RAM", ok);
+}
+
+// ---- Xbox kernel test suite parity (expanded suite, PR 126) ---------------------------
+
+extern "C" ULONG XBOXAPI MmQueryAllocationSize(PVOID);
+extern "C" VOID XBOXAPI MmSetAddressProtect(PVOID, ULONG, ULONG);
+extern "C" ULONG XBOXAPI KeIsExecutingDpc();
+extern "C" NTSTATUS XBOXAPI PsSetCreateThreadNotifyRoutine(void*);
+extern "C" VOID XBOXAPI XcUpdateCrypto(void*, void*);
+extern "C" VOID XBOXAPI XcSHAInit(UCHAR*);
+
+__attribute__((noinline)) void test_system_memory_protect() {
+    constexpr ULONG RO = 0x02, RW = 0x04;
+    auto* a = static_cast<UCHAR*>(MmAllocateSystemMemory(4096, RO));
+    auto* b = static_cast<UCHAR*>(MmAllocateSystemMemory(2 * 4096, RW));
+    bool ok = a && b && MmQueryAddressProtect(a) == RO && MmQueryAllocationSize(a) == 4096 &&
+              MmQueryAllocationSize(b) == 2 * 4096 && MmQueryAllocationSize(b + 4096) == 0;
+    if (b) {
+        b[4096] = 0x5A;
+        MmSetAddressProtect(b, 2 * 4096, RO);
+        ok = ok && MmQueryAddressProtect(b) == RO && MmQueryAddressProtect(b + 4096) == RO && b[4096] == 0x5A;
+        MmSetAddressProtect(b, 2 * 4096, RW);
+        b[4096] = 0xA5;
+        ok = ok && MmQueryAddressProtect(b + 4096) == RW && b[4096] == 0xA5;
+    }
+    if (a) MmFreeSystemMemory(a, 0);
+    if (b) MmFreeSystemMemory(b, 0);
+    check("system memory: PAGE_READONLY in the PTEs, MmQueryAllocationSize", ok);
+}
+
+volatile LONG g_notify_create, g_notify_exit;
+void XBOXAPI notify_routine(XkThread*, HANDLE id, BOOLEAN create) {
+    if (id) ++*(create ? &g_notify_create : &g_notify_exit);
+}
+
+__attribute__((noinline)) void test_process_and_notify() {
+    XkThread* self = xk_thread();
+    bool ok = self->ApcState.Process == &xk_system_process && xk_system_process.BasePriority == 8 &&
+              KeIsExecutingDpc() == 0;
+    ok = ok && XK_NT_SUCCESS(PsSetCreateThreadNotifyRoutine(reinterpret_cast<void*>(notify_routine)));
+    const LONG c0 = g_notify_create, e0 = g_notify_exit;
+    volatile LONG flag = 0;
+    HANDLE h = spawn(reinterpret_cast<void*>(set_flag), (void*)&flag);
+    if (h) {
+        NtWaitForSingleObject(h, 0, nullptr);
+        NtClose(h);
+    }
+    ok = ok && h && flag == 1 && g_notify_create == c0 + 1 && g_notify_exit == e0 + 1;
+    check("KPROCESS in ApcState.Process; thread notify routines on create and exit", ok);
+}
+
+__attribute__((noinline)) void test_directory_query() {
+    STRING name = {1, 2, const_cast<char*>("\\")};
+    OBJECT_ATTRIBUTES oa = {nullptr, &name, 0x40 /* OBJ_CASE_INSENSITIVE */};
+    void* dir = nullptr;
+    bool ok = XK_NT_SUCCESS(NtOpenDirectoryObject(&dir, &oa));
+    bool device = false;
+    ULONG entries = 0;
+    if (ok) {
+        UCHAR buf[128];
+        ULONG context = 0, length = 0;
+        NTSTATUS st = NtQueryDirectoryObject(dir, buf, sizeof buf, 1, &context, &length);
+        while (XK_NT_SUCCESS(st) && st != (NTSTATUS)X_STATUS_NO_MORE_ENTRIES && entries < 64) {
+            ++entries;
+            auto* n = reinterpret_cast<STRING*>(buf);
+            device |= n->Length == 6 && !memcmp(n->Buffer, "Device", 6) && n->Buffer == (char*)buf + 12;
+            st = NtQueryDirectoryObject(dir, buf, sizeof buf, 0, &context, &length);
+        }
+        ok = st == (NTSTATUS)X_STATUS_NO_MORE_ENTRIES;
+        context = 0;
+        ok = ok && NtQueryDirectoryObject(dir, buf, 4, 1, &context, &length) == (NTSTATUS)X_STATUS_BUFFER_TOO_SMALL &&
+             context == 0 && length > 12;
+        NtClose(dir);
+    }
+    if (!ok || !device || entries < 2) xk_printf("[selftest]   open/query %d, Device entry %d, %u entries\n", ok, device, entries);
+    ok = ok && device && entries > 1 &&
+         NtQueryDirectoryObject((HANDLE)0xDEAD, nullptr, 0, 1, nullptr, nullptr) == (NTSTATUS)X_STATUS_INVALID_HANDLE;
+    check("NtQueryDirectoryObject: the root's entries, one per call, then no more", ok);
+}
+
+void XBOXAPI counting_sha_init(UCHAR*) { ++g_notify_create; }
+
+__attribute__((noinline)) void test_crypto_vector() {
+    void* none[16] = {};
+    void* rom[16] = {};
+    void* rom2[16] = {};
+    XcUpdateCrypto(none, rom);
+    bool ok = true;
+    for (void* f : rom) ok = ok && f;
+    void* mine[16] = {reinterpret_cast<void*>(counting_sha_init)};
+    XcUpdateCrypto(mine, rom2);
+    const LONG before = g_notify_create;
+    UCHAR ctx[128];
+    XcSHAInit(ctx);
+    ok = ok && g_notify_create == before + 1 && !memcmp(rom, rom2, sizeof rom);
+    XcUpdateCrypto(rom, nullptr);   // back to the kernel's own
+    XcSHAInit(ctx);
+    ok = ok && g_notify_create == before + 1;
+    check("XcUpdateCrypto: ROM vector, replaced and restored entries", ok);
 }
 
 namespace {
@@ -2575,6 +2690,10 @@ void XBOXAPI selftest_main(void*) {
     test_small_exports();
     test_certificate_keys();
     test_disk_identity();
+    test_system_memory_protect();
+    test_process_and_notify();
+    test_directory_query();
+    test_crypto_vector();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

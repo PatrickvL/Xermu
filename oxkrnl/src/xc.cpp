@@ -88,22 +88,19 @@ void sha_final(ShaContext* c, UCHAR digest[20]) {
 
 }  // namespace
 
-extern "C" VOID XBOXAPI XcSHAInit(UCHAR* context) { sha_init(reinterpret_cast<ShaContext*>(context)); }
-XK_EXPORT(XcSHAInit);
+extern "C" VOID XBOXAPI XcDefaultSHAInit(UCHAR* context) { sha_init(reinterpret_cast<ShaContext*>(context)); }
 
-extern "C" VOID XBOXAPI XcSHAUpdate(UCHAR* context, const UCHAR* input, ULONG length) {
+extern "C" VOID XBOXAPI XcDefaultSHAUpdate(UCHAR* context, const UCHAR* input, ULONG length) {
     sha_update(reinterpret_cast<ShaContext*>(context), input, length);
 }
-XK_EXPORT(XcSHAUpdate);
 
-extern "C" VOID XBOXAPI XcSHAFinal(UCHAR* context, UCHAR* digest) {
+extern "C" VOID XBOXAPI XcDefaultSHAFinal(UCHAR* context, UCHAR* digest) {
     sha_final(reinterpret_cast<ShaContext*>(context), digest);
 }
-XK_EXPORT(XcSHAFinal);
 
 // HMAC-SHA-1 of data1 || data2 (RFC 2104); keys longer than 64 bytes are
 // used up to 64 bytes, as the original kernel does.
-extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
+extern "C" VOID XBOXAPI XcDefaultHMAC(const UCHAR* key, ULONG key_length, const UCHAR* data1, ULONG length1,
                                const UCHAR* data2, ULONG length2, UCHAR* digest) {
     UCHAR k[64] = {};
     memcpy(k, key, key_length > 64 ? 64 : key_length);
@@ -122,4 +119,3 @@ extern "C" VOID XBOXAPI XcHMAC(const UCHAR* key, ULONG key_length, const UCHAR* 
     sha_update(&c, inner, 20);
     sha_final(&c, digest);
 }
-XK_EXPORT(XcHMAC);

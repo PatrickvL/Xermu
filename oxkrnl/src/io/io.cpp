@@ -554,6 +554,10 @@ VOID XBOXAPI IoFreeIrp
 	PIRP Irp
 )
 {
+	// The system mapping of a scatter/gather IRP's segments (IopReadFile/IopWriteFile).
+	if ((Irp->Flags & IRP_SCATTER_GATHER_OPERATION) && Irp->SegmentArray && xk_is_system_va((ULONG)Irp->UserBuffer)) {
+		xk_free_system_pages((ULONG)Irp->UserBuffer);
+	}
 	ExFreePool(Irp);
 }
 XK_EXPORT(IoFreeIrp);
@@ -740,9 +744,8 @@ VOID FASTCALL IofCompleteRequest
 	if (Irp->Flags & IRP_UNLOCK_USER_BUFFER) {
 		xk_panic("RIP %s: IRP_UNLOCK_USER_BUFFER not implemented", __func__);
 	}
-	else if (Irp->SegmentArray) {
-		xk_panic("RIP %s: Irp->SegmentArray not implemented", __func__);
-	}
+	// A scatter/gather IRP's segment pages need no unlocking (pages never
+	// move here); their system mapping goes with the IRP (IoFreeIrp).
 
 	if (Irp->Flags & IRP_DEFER_IO_COMPLETION && !Irp->PendingReturned) {
 		return;

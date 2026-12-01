@@ -258,25 +258,23 @@ void mont_mul(ULONG* out, const ULONG* a, const ULONG* b, const ULONG* m, ULONG 
 
 }  // namespace
 
-extern "C" VOID XBOXAPI XcKeyTable(ULONG dwCipher, PUCHAR pbKeyTable, PUCHAR pbKey) {
+extern "C" VOID XBOXAPI XcDefaultKeyTable(ULONG dwCipher, PUCHAR pbKeyTable, PUCHAR pbKey) {
     des_key_schedule(pbKeyTable, pbKey);
     if (dwCipher) {   // triple DES: three keys of 8 bytes
         des_key_schedule(pbKeyTable + DES_TABLE, pbKey + 8);
         des_key_schedule(pbKeyTable + 2 * DES_TABLE, pbKey + 16);
     }
 }
-XK_EXPORT(XcKeyTable);
 
-extern "C" VOID XBOXAPI XcBlockCrypt(ULONG dwCipher, PUCHAR pbOutput, PUCHAR pbInput, PUCHAR pbKeyTable, ULONG dwOp) {
+extern "C" VOID XBOXAPI XcDefaultBlockCrypt(ULONG dwCipher, PUCHAR pbOutput, PUCHAR pbInput, PUCHAR pbKeyTable, ULONG dwOp) {
     cipher_block(dwCipher, pbOutput, pbInput, pbKeyTable, dwOp);
 }
-XK_EXPORT(XcBlockCrypt);
 
 // CBC over 8-byte blocks, a partial last block taken whole ((length + 7) /
 // 8 blocks, as a console does in the Xbox kernel test suite); pbFeedback
 // holds the IV and is left holding the last ciphertext block, so a stream
 // can continue.
-extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUCHAR pbOutput, PUCHAR pbInput,
+extern "C" VOID XBOXAPI XcDefaultBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUCHAR pbOutput, PUCHAR pbInput,
                                         PUCHAR pbKeyTable, ULONG dwOp, PUCHAR pbFeedback) {
     for (ULONG off = 0; off < dwInputLength; off += 8) {
         UCHAR block[8];
@@ -293,7 +291,6 @@ extern "C" VOID XBOXAPI XcBlockCryptCBC(ULONG dwCipher, ULONG dwInputLength, PUC
         }
     }
 }
-XK_EXPORT(XcBlockCryptCBC);
 
 // Result = Base ^ Exponent mod Modulus: Base, Modulus and Result have
 // ModulusLength 32-bit digits, Exponent ExponentLength.  Returns 1, or 0
@@ -354,10 +351,9 @@ static ULONG mod_exp(PULONG Result, const ULONG* Base, const ULONG* Exponent, UL
 }
 
 // Result = Base ^ Exponent mod Modulus, each ModulusLength 32-bit digits.
-extern "C" ULONG XBOXAPI XcModExp(PULONG Result, PULONG Base, PULONG Exponent, PULONG Modulus, ULONG ModulusLength) {
+extern "C" ULONG XBOXAPI XcDefaultModExp(PULONG Result, PULONG Base, PULONG Exponent, PULONG Modulus, ULONG ModulusLength) {
     return mod_exp(Result, Base, Exponent, ModulusLength, Modulus, ModulusLength);
 }
-XK_EXPORT(XcModExp);
 
 // RSA signature check (PKCS #1 v1.5, block type 1) with a public key blob
 // as XBE certificates and titles carry it: "RSA1", the blob length (the
@@ -369,7 +365,7 @@ XK_EXPORT(XcModExp);
 // padding, then 1 and 0 at data length - 1 and data length.  These checks
 // follow xbedump's verify_hash (xboxlib.c, GPL-2.0-or-later), which states
 // that the console checks the same; not compared with hardware.
-extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR Signature, PUCHAR PublicKey, PUCHAR Digest) {
+extern "C" BOOLEAN XBOXAPI XcDefaultVerifyPKCS1Signature(PUCHAR Signature, PUCHAR PublicKey, PUCHAR Digest) {
     if (!Signature || !PublicKey || !Digest) return FALSE;
     ULONG blob, bits, data_len, exponent;
     memcpy(&blob, PublicKey + 4, 4);
@@ -401,16 +397,14 @@ extern "C" BOOLEAN XBOXAPI XcVerifyPKCS1Signature(PUCHAR Signature, PUCHAR Publi
         if (m[i] != 0xFF) return FALSE;
     return TRUE;
 }
-XK_EXPORT(XcVerifyPKCS1Signature);
 
 // The key blobs' length field (offset 4), as it is: the Xbox kernel test
 // suite reads back even a bogus value on a console.
-extern "C" ULONG XBOXAPI XcPKGetKeyLen(PUCHAR PublicKey) {
+extern "C" ULONG XBOXAPI XcDefaultPKGetKeyLen(PUCHAR PublicKey) {
     ULONG blob;
     memcpy(&blob, PublicKey + 4, 4);
     return blob;
 }
-XK_EXPORT(XcPKGetKeyLen);
 
 // Output = Input ^ exponent mod modulus over the key's bit length, all
 // little-endian; 0 (output untouched) unless the blob is an "RSA1" public
@@ -418,7 +412,7 @@ XK_EXPORT(XcPKGetKeyLen);
 // for a 2048-bit key in the Xbox kernel test suite; with the bit length
 // changed to 1024 in a 2048-bit blob the console gives a different result
 // (not reproduced; untested which rule it follows).
-extern "C" ULONG XBOXAPI XcPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output) {
+extern "C" ULONG XBOXAPI XcDefaultPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output) {
     ULONG bits, exponent;
     memcpy(&bits, PublicKey + 8, 4);
     memcpy(&exponent, PublicKey + 16, 4);
@@ -431,7 +425,6 @@ extern "C" ULONG XBOXAPI XcPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Ou
     memcpy(Output, out, n * 4);
     return 1;
 }
-XK_EXPORT(XcPKEncPublic);
 
 // Output = Input ^ d mod modulus for an "RSA2" private key blob laid out as
 // CryptoAPI's: the public part, then the modulus (blob length bytes), the
@@ -440,7 +433,7 @@ XK_EXPORT(XcPKEncPublic);
 // The console accepts the test suite's key, which has d right after the
 // modulus, without giving the plain text back, which suggests it reads the
 // CRT fields there; untested which arithmetic it uses.
-extern "C" ULONG XBOXAPI XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output) {
+extern "C" ULONG XBOXAPI XcDefaultPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR Output) {
     ULONG blob, bits;
     memcpy(&blob, PrivateKey + 4, 4);
     memcpy(&bits, PrivateKey + 8, 4);
@@ -454,4 +447,3 @@ extern "C" ULONG XBOXAPI XcPKDecPrivate(PUCHAR PrivateKey, PUCHAR Input, PUCHAR 
     memcpy(Output, out, n * 4);
     return 1;
 }
-XK_EXPORT(XcPKDecPrivate);

@@ -230,7 +230,8 @@ NTSTATUS XBOXAPI NtQueryVolumeInformationFile
 }
 XK_EXPORT(NtQueryVolumeInformationFile);
 
-NTSTATUS XBOXAPI NtReadFile
+// NtReadFile and, with SegmentArray, NtReadFileScatter.
+static NTSTATUS IopReadFile
 (
 	HANDLE FileHandle,
 	HANDLE Event,
@@ -238,6 +239,7 @@ NTSTATUS XBOXAPI NtReadFile
 	PVOID ApcContext,
 	PIO_STATUS_BLOCK IoStatusBlock,
 	PVOID Buffer,
+	PFILE_SEGMENT_ELEMENT SegmentArray,
 	ULONG Length,
 	PLARGE_INTEGER ByteOffset
 )
@@ -251,6 +253,12 @@ NTSTATUS XBOXAPI NtReadFile
 	if (!FileObject->ReadAccess) {
 		ObfDereferenceObject(FileObject);
 		return STATUS_ACCESS_DENIED;
+	}
+
+	// Scatter/gather I/O takes a file opened without intermediate buffering.
+	if (SegmentArray && !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING)) {
+		ObfDereferenceObject(FileObject);
+		return STATUS_INVALID_PARAMETER;
 	}
 
 	PKEVENT UserEvent = nullptr;
@@ -287,9 +295,22 @@ NTSTATUS XBOXAPI NtReadFile
 		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
+	// The segments (one page each) are mapped at consecutive system
+	// addresses for the drivers, which work on one buffer; IoFreeIrp
+	// removes the mapping.
+	if (SegmentArray) {
+		Buffer = Length ? (PVOID)xk_map_system_page_list((const PVOID *)SegmentArray, (Length + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE) : nullptr;
+		if (Length && !Buffer) {
+			return IopCleanupFailedIrpAllocation(FileObject, UserEvent);
+		}
+	}
+
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
 	PIRP Irp = IoAllocateIrp(DeviceObject->StackSize);
 	if (!Irp) {
+		if (SegmentArray && Buffer) {
+			xk_free_system_pages((ULONG)Buffer);
+		}
 		return IopCleanupFailedIrpAllocation(FileObject, UserEvent);
 	}
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
@@ -300,6 +321,10 @@ NTSTATUS XBOXAPI NtReadFile
 	Irp->UserEvent = UserEvent;
 	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= (IRP_READ_OPERATION | IRP_DEFER_IO_COMPLETION);
+	if (SegmentArray) {
+		Irp->SegmentArray = SegmentArray;
+		Irp->Flags |= IRP_SCATTER_GATHER_OPERATION;
+	}
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
 	IrpStackPointer->MajorFunction = IRP_MJ_READ;
@@ -311,7 +336,41 @@ NTSTATUS XBOXAPI NtReadFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+
+NTSTATUS XBOXAPI NtReadFile
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	PVOID Buffer,
+	ULONG Length,
+	PLARGE_INTEGER ByteOffset
+)
+{
+	return IopReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, nullptr, Length, ByteOffset);
+}
 XK_EXPORT(NtReadFile);
+
+NTSTATUS XBOXAPI NtReadFileScatter
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	PFILE_SEGMENT_ELEMENT SegmentArray,
+	ULONG Length,
+	PLARGE_INTEGER ByteOffset
+)
+{
+	if (!SegmentArray) {
+		return STATUS_INVALID_PARAMETER;
+	}
+	return IopReadFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, nullptr, SegmentArray, Length, ByteOffset);
+}
+XK_EXPORT(NtReadFileScatter);
 
 VOID XBOXAPI NtUserIoApcDispatcher
 (
@@ -335,7 +394,8 @@ VOID XBOXAPI NtUserIoApcDispatcher
 }
 XK_EXPORT(NtUserIoApcDispatcher);
 
-NTSTATUS XBOXAPI NtWriteFile
+// NtWriteFile and, with SegmentArray, NtWriteFileGather.
+static NTSTATUS IopWriteFile
 (
 	HANDLE FileHandle,
 	HANDLE Event,
@@ -343,6 +403,7 @@ NTSTATUS XBOXAPI NtWriteFile
 	PVOID ApcContext,
 	PIO_STATUS_BLOCK IoStatusBlock,
 	PVOID Buffer,
+	PFILE_SEGMENT_ELEMENT SegmentArray,
 	ULONG Length,
 	PLARGE_INTEGER ByteOffset
 )
@@ -356,6 +417,12 @@ NTSTATUS XBOXAPI NtWriteFile
 	if (!FileObject->WriteAccess) {
 		ObfDereferenceObject(FileObject);
 		return STATUS_ACCESS_DENIED;
+	}
+
+	// Scatter/gather I/O takes a file opened without intermediate buffering.
+	if (SegmentArray && !(FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING)) {
+		ObfDereferenceObject(FileObject);
+		return STATUS_INVALID_PARAMETER;
 	}
 
 	PKEVENT UserEvent = nullptr;
@@ -395,9 +462,22 @@ NTSTATUS XBOXAPI NtWriteFile
 		IsSynchronousIo = FALSE;   // asynchronous: completion through the event, the file object or an APC
 	}
 
+	// The segments (one page each) are mapped at consecutive system
+	// addresses for the drivers, which work on one buffer; IoFreeIrp
+	// removes the mapping.
+	if (SegmentArray) {
+		Buffer = Length ? (PVOID)xk_map_system_page_list((const PVOID *)SegmentArray, (Length + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE) : nullptr;
+		if (Length && !Buffer) {
+			return IopCleanupFailedIrpAllocation(FileObject, UserEvent);
+		}
+	}
+
 	PDEVICE_OBJECT DeviceObject = FileObject->DeviceObject;
 	PIRP Irp = IoAllocateIrp(DeviceObject->StackSize);
 	if (!Irp) {
+		if (SegmentArray && Buffer) {
+			xk_free_system_pages((ULONG)Buffer);
+		}
 		return IopCleanupFailedIrpAllocation(FileObject, UserEvent);
 	}
 	Irp->Tail.Overlay.OriginalFileObject = FileObject;
@@ -408,6 +488,10 @@ NTSTATUS XBOXAPI NtWriteFile
 	Irp->UserEvent = UserEvent;
 	Irp->UserIosb = IoStatusBlock;
 	Irp->Flags |= (IRP_WRITE_OPERATION | IRP_DEFER_IO_COMPLETION);
+	if (SegmentArray) {
+		Irp->SegmentArray = SegmentArray;
+		Irp->Flags |= IRP_SCATTER_GATHER_OPERATION;
+	}
 
 	PIO_STACK_LOCATION IrpStackPointer = IoGetNextIrpStackLocation(Irp);
 	IrpStackPointer->MajorFunction = IRP_MJ_WRITE;
@@ -419,7 +503,41 @@ NTSTATUS XBOXAPI NtWriteFile
 
 	return IopSynchronousService(DeviceObject, Irp, FileObject, TRUE, IsSynchronousIo);
 }
+
+NTSTATUS XBOXAPI NtWriteFile
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	PVOID Buffer,
+	ULONG Length,
+	PLARGE_INTEGER ByteOffset
+)
+{
+	return IopWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, Buffer, nullptr, Length, ByteOffset);
+}
 XK_EXPORT(NtWriteFile);
+
+NTSTATUS XBOXAPI NtWriteFileGather
+(
+	HANDLE FileHandle,
+	HANDLE Event,
+	PIO_APC_ROUTINE ApcRoutine,
+	PVOID ApcContext,
+	PIO_STATUS_BLOCK IoStatusBlock,
+	PFILE_SEGMENT_ELEMENT SegmentArray,
+	ULONG Length,
+	PLARGE_INTEGER ByteOffset
+)
+{
+	if (!SegmentArray) {
+		return STATUS_INVALID_PARAMETER;
+	}
+	return IopWriteFile(FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock, nullptr, SegmentArray, Length, ByteOffset);
+}
+XK_EXPORT(NtWriteFileGather);
 
 
 // NtFlushBuffersFile and NtQueryFullAttributesFile: from nboxkrnl (PatrickvL

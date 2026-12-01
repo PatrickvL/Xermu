@@ -44,7 +44,7 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
     stack_size = (stack_size < MIN_STACK ? MIN_STACK : stack_size + 0xFFF) & ~0xFFFu;
     ULONG tls = (tls_size + 15) & ~15u;
     ULONG total = (stack_size + tls + XK_NPX_AREA + 0xFFF) & ~0xFFFu;
-    ULONG limit = xk_alloc_system_pages(total / XK_PAGE_SIZE, 0);
+    ULONG limit = xk_alloc_system_pages(total / XK_PAGE_SIZE, 0x04 /* PAGE_READWRITE */);
     if (!limit) {
         xk_ob_dereference(t);
         return X_STATUS_NO_MEMORY;
@@ -75,6 +75,7 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
         xk_ob_dereference(t);   // nobody holds a handle
     }
     if (out) *out = t;
+    xk_notify_thread(t, true);
 
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     if (suspended) {
@@ -85,7 +86,36 @@ NTSTATUS xk_create_thread(ULONG* handle, ULONG extension_size, ULONG stack_size,
     return X_STATUS_SUCCESS;
 }
 
+// Thread notify routines: a fixed table of 8, no way to remove one (as in
+// nboxkrnl and Cxbx-Reloaded).  Called with the new thread before it runs,
+// in its creator, and with the exiting thread at PASSIVE_LEVEL in that thread.
+namespace {
+using ThreadNotifyRoutine = void(XBOXAPI*)(XkThread* thread, HANDLE thread_id, BOOLEAN create);
+constexpr ULONG MAX_THREAD_NOTIFY = 8;
+ThreadNotifyRoutine g_thread_notify[MAX_THREAD_NOTIFY];
+}  // namespace
+
+void xk_notify_thread(XkThread* t, bool create) {
+    for (ThreadNotifyRoutine r : g_thread_notify)
+        if (r) r(t, reinterpret_cast<HANDLE>(t->UniqueThread), create);
+}
+
 // ---- Exports ------------------------------------------------------------------
+
+extern "C" NTSTATUS XBOXAPI PsSetCreateThreadNotifyRoutine(ThreadNotifyRoutine routine) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    NTSTATUS s = X_STATUS_INSUFFICIENT_RESOURCES;
+    for (ThreadNotifyRoutine& r : g_thread_notify) {
+        if (!r) {
+            r = routine;
+            s = X_STATUS_SUCCESS;
+            break;
+        }
+    }
+    xk_lower_irql(old);
+    return s;
+}
+XK_EXPORT(PsSetCreateThreadNotifyRoutine);
 
 extern "C" NTSTATUS XBOXAPI PsCreateSystemThreadEx(PHANDLE handle, ULONG extension_size, ULONG stack_size,
                                                    ULONG tls_size, PHANDLE thread_id, void* start_routine,

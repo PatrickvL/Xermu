@@ -218,6 +218,7 @@ extern "C" ULONG XBOXAPI MmQueryAllocationSize(PVOID base_address) {
     const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size())
         return xk_contiguous_allocation_size(base - XK_CONTIGUOUS_VA);
+    if (xk_is_system_va(base)) return xk_system_allocation_size(base);
     Vad* v = find(base);
     return v ? v->m_Vad.m_Size : 0;
 }
@@ -225,7 +226,8 @@ XK_EXPORT(MmQueryAllocationSize);
 
 extern "C" ULONG XBOXAPI MmQueryAddressProtect(PVOID address) {
     const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
-    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_protect(va - XK_CONTIGUOUS_VA);
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size())
+        return xk_contiguous_mapped(va - XK_CONTIGUOUS_VA) ? xk_contiguous_protect(va - XK_CONTIGUOUS_VA) : 0;
     if (va >= 0xFD000000u) return PAGE_READWRITE | 0x200;   // PAGE_NOCACHE
     if (xk_is_system_va(va)) return xk_system_page_protect(va);
     Vad* v = find(va);
@@ -235,13 +237,16 @@ XK_EXPORT(MmQueryAddressProtect);
 
 // MmSetAddressProtect is for system memory (contiguous memory, as
 // XPhysicalProtect and D3D use it): an invalid protection or a zero size
-// changes nothing, as in nboxkrnl (upstream b624049).  Protection is
-// recorded (see xk_set_contiguous_protect); pages stay read/write.  A user
+// changes nothing, as in nboxkrnl (upstream b624049).  Contiguous memory's
+// protection is recorded (see xk_set_contiguous_protect), its pages stay
+// read/write; system memory's goes into its PTEs.  A user
 // address, which the original does not take, updates its VAD's record.
 extern "C" VOID XBOXAPI MmSetAddressProtect(PVOID base_address, ULONG bytes, ULONG protect) {
     const ULONG_PTR base = reinterpret_cast<ULONG_PTR>(base_address);
     if (base >= XK_CONTIGUOUS_VA && base < XK_CONTIGUOUS_VA + xk_ram_size()) {
         if (bytes && xk_valid_system_protect(protect)) xk_set_contiguous_protect(base - XK_CONTIGUOUS_VA, bytes, protect);
+    } else if (xk_is_system_va(base)) {
+        if (bytes && xk_valid_system_protect(protect)) xk_set_system_protect(base, bytes, protect);
     } else if (Vad* v = find(base)) {
         v->m_Vad.m_Protect = protect;
     }
@@ -305,7 +310,7 @@ XK_EXPORT(MmClaimGpuInstanceMemory);
 
 extern "C" BOOLEAN XBOXAPI MmIsAddressValid(PVOID address) {
     const ULONG_PTR va = reinterpret_cast<ULONG_PTR>(address);
-    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return 1;
+    if (va >= XK_CONTIGUOUS_VA && va < XK_CONTIGUOUS_VA + xk_ram_size()) return xk_contiguous_mapped(va - XK_CONTIGUOUS_VA);
     if (va >= 0xFD000000u) return 1;
     return xk_user_page_present(va & ~(XK_PAGE_SIZE - 1));
 }
@@ -316,12 +321,11 @@ XK_EXPORT(MmIsAddressValid);
 // suite), each allocation above an unmapped guard page.  The protection
 // must be one a system page can have (PAGE_READWRITE | PAGE_READONLY,
 // PAGE_EXECUTE or both cache modifiers fail, as on a console in the suite);
-// PAGE_NOCACHE / PAGE_WRITECOMBINE set PCD / PWT, read-only is not enforced.
+// PAGE_NOCACHE / PAGE_WRITECOMBINE set PCD / PWT, PAGE_READONLY clears the write bit.
 extern "C" PVOID XBOXAPI MmAllocateSystemMemory(ULONG bytes, ULONG protect) {
     if (!xk_valid_system_protect(protect)) return nullptr;
-    const ULONG pte_flags = (protect & 0x200) ? 0x010 : (protect & 0x400) ? 0x008 : 0;
     return reinterpret_cast<PVOID>(xk_alloc_system_pages(round_up(bytes ? bytes : 1, XK_PAGE_SIZE) / XK_PAGE_SIZE,
-                                                         pte_flags));
+                                                         protect));
 }
 XK_EXPORT(MmAllocateSystemMemory);
 
@@ -366,6 +370,7 @@ extern "C" NTSTATUS XBOXAPI MmQueryStatistics(MM_STATISTICS* s) {
     s->Length = length;
     s->TotalPhysicalPages = xk_ram_size() / XK_PAGE_SIZE;
     s->AvailablePages = xk_free_page_count();
+    s->VirtualMemoryBytesCommitted = xk_user_pages_committed() * XK_PAGE_SIZE;
     KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
     if (tree_ready())
         for (Vad* v = MiFirstVad; v; v = GetNextVAD(v))

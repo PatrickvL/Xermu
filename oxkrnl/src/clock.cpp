@@ -251,10 +251,20 @@ extern "C" NTSTATUS XBOXAPI NtSetSystemTime(LARGE_INTEGER* system_time, LARGE_IN
 }
 XK_EXPORT(NtSetSystemTime);
 
+// Polls the 32-bit PM timer with interrupts left as they are (the clock
+// keeps ticking through a stall, as on a console: the Xbox kernel test suite
+// sees KeTickCount advance by about 20 over a 20 ms stall).
 extern "C" VOID XBOXAPI KeStallExecutionProcessor(ULONG microseconds) {
     // 3.375 ticks per microsecond = 27 / 8.
-    ULONGLONG end = pm_timer_64() + (((ULONGLONG)microseconds * 27) >> 3) + 1;
-    while (pm_timer_64() < end) {}
+    ULONGLONG left = (((ULONGLONG)microseconds * 27) >> 3) + 1;
+    ULONG prev = inl(ACPI_PM_TIMER);
+    for (;;) {
+        const ULONG now = inl(ACPI_PM_TIMER);
+        const ULONG delta = now - prev;   // wraps with the counter
+        prev = now;
+        if (delta >= left) break;
+        left -= delta;
+    }
 }
 XK_EXPORT(KeStallExecutionProcessor);
 

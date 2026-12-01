@@ -5,7 +5,7 @@
 //
 // Address space (as the original kernel lays it out where titles can see):
 //   0x00010000 ...           title image and allocations, 4 KB pages
-//   0x80000000 + PA          all of RAM, 4 MB pages (contiguous memory)
+//   0x80000000 + PA          RAM, 4 KB pages, mapped while allocated (contiguous memory)
 //   0xC0000000               the page tables (self-map)
 //   0xD0000000-0xEFFFFFFF    system memory: kernel stacks, MmAllocateSystemMemory (4 KB pages)
 //   0xF0000000 + PA          all of RAM again, write-through (the write-combined view)
@@ -35,10 +35,28 @@ USHORT* g_run;                       // allocation length in pages, at its first
 USHORT* g_protect;                   // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
 ULONG g_page_dir_pa;
 
+// The page tables of the contiguous window (0x80000000 + PA), one PTE per
+// physical page, in consecutive physical pages.  A page is mapped there
+// while it is in use and unmapped when freed, as on a console (Xbox kernel
+// test suite: MmIsAddressValid is FALSE for freed contiguous memory).  0
+// until xk_mm_init builds them.
+ULONG g_contig_pt_pa;
+
+void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
+
 bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
 void set_used(ULONG pfn, bool used) {
     if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
     else g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
+    if (g_contig_pt_pa) {
+        ULONG& pte = xk_pa_ptr<ULONG>(g_contig_pt_pa)[pfn];
+        if (used) {
+            pte = (pfn << 12) | PTE_PRESENT | PTE_WRITE;
+        } else {
+            pte = 0;
+            invlpg(XK_CONTIGUOUS_VA + (pfn << 12));
+        }
+    }
 }
 void set_persist(ULONG pfn, bool persist) {
     if (persist) g_persist[pfn >> 5] |= 1u << (pfn & 31);
@@ -51,6 +69,7 @@ bool persisted(ULONG pfn) { return g_persist[pfn >> 5] & (1u << (pfn & 31)); }
 // records the allocation's size.
 constexpr ULONG SYSTEM_VA = 0xD0000000u, SYSTEM_PAGES = 0x20000000u / 4096;
 constexpr ULONG PTE_SYSTEM_GUARD = 0x400;   // software bit: a guard page; the PTE's top 20 bits hold the size in pages
+constexpr ULONG PTE_SYSTEM_IO = 0x800;      // software bit: a page MmMapIoSpace mapped (not owned by the mapping)
 ULONG* g_system_bitmap;
 ULONG g_system_next;                 // where the next search starts
 bool system_used(ULONG i) { return g_system_bitmap[i >> 5] & (1u << (i & 31)); }
@@ -65,6 +84,9 @@ void reserve(ULONG pa, ULONG size) {
 
 ULONG* page_dir() { return xk_pa_ptr<ULONG>(g_page_dir_pa); }
 
+// Whether the page at physical address pa is mapped in the contiguous window.
+bool contiguous_mapped(ULONG pa) { return pa < g_ram_size && page_used(pa / XK_PAGE_SIZE); }
+
 // The page table for a VA, created if needed.  0 if out of memory.
 ULONG* page_table(ULONG va) {
     ULONG& pde = page_dir()[va >> 22];
@@ -77,7 +99,6 @@ ULONG* page_table(ULONG va) {
     return xk_pa_ptr<ULONG>(pde & ~0xFFFu);
 }
 
-void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
 
 // Pool: regions of contiguous pages, each a first-fit list of blocks with a
 // header.  It starts with one region and takes more pages when an
@@ -116,6 +137,7 @@ ULONG kernel_image_size() {
 }  // namespace
 
 ULONG xk_ram_size() { return g_ram_size; }
+bool xk_contiguous_mapped(ULONG pa) { return contiguous_mapped(pa); }
 
 void xk_mm_init(const XkBootInfo* bi) {
     if (bi && (bi->ram_size == (64u << 20) || bi->ram_size == (128u << 20))) g_ram_size = bi->ram_size;
@@ -172,13 +194,21 @@ void xk_mm_init(const XkBootInfo* bi) {
         for (ULONG p = 0; p < kept[i].pages; ++p) set_persist(pfn + p, true);
     }
 
-    // Our page directory: RAM at 0x80000000, devices identity mapped.
+    // Our page directory: RAM at 0x80000000 (the pages in use), devices
+    // identity mapped.  The contiguous window's page tables are allocated
+    // first, then every page in use (those tables too) is entered.
     g_page_dir_pa = xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
     if (!g_page_dir_pa) xk_panic("no memory for the page directory");
     ULONG* pd = page_dir();
     memset(pd, 0, XK_PAGE_SIZE);
-    for (ULONG pa = 0; pa < g_ram_size; pa += 0x400000)
-        pd[(XK_CONTIGUOUS_VA + pa) >> 22] = pa | PTE_PRESENT | PTE_WRITE | PTE_LARGE;
+    const ULONG contig_pt_pages = g_pages / 1024;
+    const ULONG contig_pt_pa = xk_alloc_pages(contig_pt_pages, 0, 0xFFFFFFFF, 1);
+    if (!contig_pt_pa) xk_panic("no memory for the contiguous page tables");
+    ULONG* contig_pt = xk_pa_ptr<ULONG>(contig_pt_pa);
+    for (ULONG p = 0; p < g_pages; ++p) contig_pt[p] = page_used(p) ? (p << 12) | PTE_PRESENT | PTE_WRITE : 0;
+    g_contig_pt_pa = contig_pt_pa;
+    for (ULONG i = 0; i < contig_pt_pages; ++i)
+        pd[(XK_CONTIGUOUS_VA >> 22) + i] = (contig_pt_pa + i * XK_PAGE_SIZE) | PTE_PRESENT | PTE_WRITE;
     // The write-combined view: titles (D3D, DirectSound) turn contiguous
     // addresses into 0xF0000000 | PA for the CPU's writes the GPU and APU
     // read.  On the console this window is the NV2A's frame buffer aperture
@@ -264,6 +294,10 @@ ULONG xk_free_pages(ULONG pa) {
     return pages;
 }
 
+// Committed user pages (virtual memory and XBE image), for MmQueryStatistics.
+static ULONG g_user_pages_committed;
+ULONG xk_user_pages_committed() { return g_user_pages_committed; }
+
 bool xk_map_user_range(ULONG va, ULONG size) {
     ULONG end = (va + size + XK_PAGE_SIZE - 1) & ~(XK_PAGE_SIZE - 1);
     for (ULONG v = va & ~(XK_PAGE_SIZE - 1); v < end; v += XK_PAGE_SIZE) {
@@ -276,6 +310,7 @@ bool xk_map_user_range(ULONG va, ULONG size) {
         memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
         pte = pa | PTE_PRESENT | PTE_WRITE | PTE_USER;
         invlpg(v);
+        ++g_user_pages_committed;
     }
     return true;
 }
@@ -290,6 +325,7 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
         ULONG pfn = pte >> 12;
         pte = 0;
         invlpg(v);
+        --g_user_pages_committed;
         if (pfn < g_pages) {
             set_used(pfn, false);
             set_persist(pfn, false);
@@ -298,10 +334,24 @@ void xk_unmap_user_range(ULONG va, ULONG size) {
     }
 }
 
-// System memory: `pages` zeroed pages (not physically contiguous) at a VA in
-// 0xD0000000-0xEFFFFFFF, with an unmapped guard page below.  `pte_flags`
-// add PCD/PWT.  Returns the VA, 0 when out of memory or address space.
-ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags) {
+// The PTE bits of a system page with protection `protect` (a valid system
+// protection, see xk_valid_system_protect): PAGE_READONLY clears the write
+// bit (CR0.WP makes ring 0 honour it), PAGE_NOCACHE / PAGE_WRITECOMBINE set
+// PCD / PWT.
+static ULONG system_pte_bits(ULONG protect) {
+    return PTE_PRESENT | ((protect & 0x04) ? PTE_WRITE : 0) | ((protect & 0x200) ? PTE_PCD : 0) |
+           ((protect & 0x400) ? PTE_PWT : 0);
+}
+
+// System memory: `pages` pages at a VA in 0xD0000000-0xEFFFFFFF, with an
+// unmapped guard page below, mapped with page protection `protect`: fresh
+// zeroed pages (not physically contiguous), or with `map_pa` != ~0 the
+// physical pages from map_pa up (MmMapIoSpace), or with `page_vas` the
+// pages under those VAs (scatter/gather I/O); mapped pages carry
+// PTE_SYSTEM_IO so that freeing the VA leaves them alone.  Returns the VA, 0
+// when out of memory or address space.
+extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address);
+static ULONG system_pages(ULONG pages, ULONG protect, ULONG map_pa, const PVOID* page_vas = nullptr) {
     if (!pages || pages >= SYSTEM_PAGES || pages > 0xFFFFF) return 0;
     const ULONG total = pages + 1;
     ULONG flags = xk_save_flags_cli();
@@ -325,18 +375,23 @@ ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags) {
     for (ULONG n = 0; n < total; ++n) set_system_used(start + n, true);
     g_system_next = start + total;
     const ULONG guard = SYSTEM_VA + start * XK_PAGE_SIZE;
+    if (page_vas) map_pa = 0;
+    const ULONG bits = system_pte_bits(protect) | (map_pa != ~0u ? PTE_SYSTEM_IO : 0);
     bool ok = true;
     ULONG mapped = 0;
     for (; mapped < pages; ++mapped) {
         const ULONG va = guard + (mapped + 1) * XK_PAGE_SIZE;
         ULONG* pt = page_table(va);
-        ULONG pa = pt ? xk_alloc_pages(1, 0, 0xFFFFFFFF, 1) : 0;
-        if (!pa) {
+        ULONG pa = !pt                  ? 0
+                   : page_vas           ? MmGetPhysicalAddress(page_vas[mapped]) & ~(XK_PAGE_SIZE - 1)
+                   : map_pa != ~0u      ? map_pa + mapped * XK_PAGE_SIZE
+                                        : xk_alloc_pages(1, 0, 0xFFFFFFFF, 1);
+        if (!pt || (map_pa == ~0u && !pa) || (page_vas && !MmGetPhysicalAddress(page_vas[mapped]))) {
             ok = false;
             break;
         }
-        memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
-        pt[(va >> 12) & 0x3FF] = pa | PTE_PRESENT | PTE_WRITE | (pte_flags & (PTE_PCD | PTE_PWT));
+        if (map_pa == ~0u) memset(xk_pa_ptr<void>(pa), 0, XK_PAGE_SIZE);
+        pt[(va >> 12) & 0x3FF] = pa | bits;
     }
     ULONG* gpt = ok ? page_table(guard) : nullptr;
     if (!gpt) {   // undo
@@ -346,8 +401,10 @@ ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags) {
             const ULONG pfn = pte >> 12;
             pte = 0;
             invlpg(va);
-            set_used(pfn, false);
-            g_run[pfn] = 0;
+            if (map_pa == ~0u) {
+                set_used(pfn, false);
+                g_run[pfn] = 0;
+            }
         }
         for (ULONG n = 0; n < total; ++n) set_system_used(start + n, false);
         xk_restore_flags(flags);
@@ -358,6 +415,10 @@ ULONG xk_alloc_system_pages(ULONG pages, ULONG pte_flags) {
     return guard + XK_PAGE_SIZE;
 }
 
+ULONG xk_alloc_system_pages(ULONG pages, ULONG protect) { return system_pages(pages, protect, ~0u); }
+ULONG xk_map_system_pages(ULONG pa, ULONG pages, ULONG protect) { return system_pages(pages, protect, pa); }
+ULONG xk_map_system_page_list(const PVOID* page_vas, ULONG pages) { return system_pages(pages, 0x04, 0, page_vas); }
+
 bool xk_is_system_va(ULONG va) { return va >= SYSTEM_VA && va - SYSTEM_VA < SYSTEM_PAGES * XK_PAGE_SIZE; }
 
 // A system page's protection from its PTE (0 when not mapped).
@@ -366,7 +427,35 @@ ULONG xk_system_page_protect(ULONG va) {
     if (!(pde & PTE_PRESENT)) return 0;
     const ULONG pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(va >> 12) & 0x3FF];
     if (!(pte & PTE_PRESENT)) return 0;
-    return 0x04 | ((pte & PTE_PCD) ? 0x200 : (pte & PTE_PWT) ? 0x400 : 0);   // PAGE_READWRITE (| NOCACHE / WRITECOMBINE)
+    return ((pte & PTE_WRITE) ? 0x04 : 0x02) |   // PAGE_READWRITE / PAGE_READONLY
+           ((pte & PTE_PCD) ? 0x200 : (pte & PTE_PWT) ? 0x400 : 0);   // | PAGE_NOCACHE / PAGE_WRITECOMBINE
+}
+
+// Sets the protection of the mapped system pages in [va, va + size).
+void xk_set_system_protect(ULONG va, ULONG size, ULONG protect) {
+    const ULONG bits = system_pte_bits(protect);
+    const ULONG end = va + size;
+    ULONG flags = xk_save_flags_cli();
+    for (ULONG v = va & ~(XK_PAGE_SIZE - 1); v < end && xk_is_system_va(v); v += XK_PAGE_SIZE) {
+        const ULONG pde = page_dir()[v >> 22];
+        if (!(pde & PTE_PRESENT)) continue;
+        ULONG& pte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(v >> 12) & 0x3FF];
+        if (!(pte & PTE_PRESENT)) continue;
+        pte = (pte & ~(PTE_WRITE | PTE_PCD | PTE_PWT)) | bits;
+        invlpg(v);
+    }
+    xk_restore_flags(flags);
+}
+
+// The size in bytes of the system allocation starting at `va` (its guard
+// page below holds the page count), 0 when `va` does not start one.
+ULONG xk_system_allocation_size(ULONG va) {
+    if (!xk_is_system_va(va) || (va & (XK_PAGE_SIZE - 1)) || va == SYSTEM_VA) return 0;
+    const ULONG guard = va - XK_PAGE_SIZE;
+    const ULONG pde = page_dir()[guard >> 22];
+    if (!(pde & PTE_PRESENT)) return 0;
+    const ULONG gpte = xk_pa_ptr<ULONG>(pde & ~0xFFFu)[(guard >> 12) & 0x3FF];
+    return (gpte & (PTE_PRESENT | PTE_SYSTEM_GUARD)) == PTE_SYSTEM_GUARD ? (gpte >> 12) * XK_PAGE_SIZE : 0;
 }
 
 // Frees an allocation of xk_alloc_system_pages by its VA; returns its pages
@@ -387,9 +476,10 @@ ULONG xk_free_system_pages(ULONG va) {
         const ULONG v = va + k * XK_PAGE_SIZE;
         ULONG& pte = xk_pa_ptr<ULONG>(page_dir()[v >> 22] & ~0xFFFu)[(v >> 12) & 0x3FF];
         const ULONG pfn = pte >> 12;
+        const bool owned = !(pte & PTE_SYSTEM_IO);
         pte = 0;
         invlpg(v);
-        if (pfn < g_pages) {
+        if (owned && pfn < g_pages) {
             set_used(pfn, false);
             set_persist(pfn, false);
             g_run[pfn] = 0;
@@ -610,18 +700,28 @@ XK_EXPORT(MmGetPhysicalAddress);
 // at physical 0xF0000000 shows RAM, and this kernel maps RAM's
 // write-combined view at those same addresses (nboxkrnl d5c9121 likewise
 // returns the address itself for the aperture and the device range).
-extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR pa, SIZE_T bytes, ULONG /*protect*/) {
+extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR pa, SIZE_T bytes, ULONG protect) {
     if (!bytes) return nullptr;
     const ULONG last = pa + (bytes - 1);
     if (last < pa) return nullptr;
     if (pa >= 0xFD000000u) return reinterpret_cast<PVOID>(pa);
     if (pa >= XK_WRITE_COMBINED_VA && last < XK_WRITE_COMBINED_VA + g_ram_size) return reinterpret_cast<PVOID>(pa);
-    if (last < g_ram_size) return xk_pa_ptr<void>(pa);
+    if (last < g_ram_size) {   // RAM: a new mapping in system PTEs, as on a console (Xbox kernel test suite)
+        const ULONG first = pa & ~(XK_PAGE_SIZE - 1);
+        const ULONG va = xk_map_system_pages(first, (last - first) / XK_PAGE_SIZE + 1,
+                                             xk_valid_system_protect(protect) ? protect : 0x04);
+        return va ? reinterpret_cast<PVOID>(va + (pa - first)) : nullptr;
+    }
     return nullptr;
 }
 XK_EXPORT(MmMapIoSpace);
 
-extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID, SIZE_T) {}
+// Removes a RAM mapping of MmMapIoSpace; device addresses (returned as they
+// are) have nothing to unmap.
+extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID base_address, SIZE_T) {
+    const ULONG va = reinterpret_cast<ULONG_PTR>(base_address) & ~(XK_PAGE_SIZE - 1);
+    if (xk_is_system_va(va)) xk_free_system_pages(va);
+}
 XK_EXPORT(MmUnmapIoSpace);
 
 extern "C" PVOID XBOXAPI ExAllocatePoolWithTag(SIZE_T bytes, ULONG tag) {
