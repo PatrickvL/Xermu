@@ -109,6 +109,10 @@ void test_realtime_pacing() {
     xbox::RealtimePacer pacer(xbox::DEVICE_TICKS_PER_SECOND);
     m.hw->realtime = &pacer;
     const uint64_t t0 = m.hw->device_time;
+    // Start the pacer at the test's own baseline: left to its first pace()
+    // call, it starts about 1024 ticks (1.4 ms) later and the lead measured
+    // here includes that offset.
+    pacer.reset(t0);
     const auto w0 = clock::now();
     constexpr uint64_t kTicks = xbox::DEVICE_TICKS_PER_SECOND / 5;   // 200 ms of device time
     double max_lead_ms = -1e9;
