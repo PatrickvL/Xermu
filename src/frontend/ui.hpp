@@ -56,6 +56,8 @@ struct UiState {
     float       emu_speed = 0;                         // overlay: device clock / wall clock (1 = full speed)
     bool        gamepad_mode = false;                  // the last input came from a gamepad
     bool        gaming_mode = false;                   // Steam Gaming Mode (frontend/host_env.hpp)
+    std::string log_file_path;                         // the log file written now ("" none)
+    std::string log_file_default;                      // xermu.log next to xermu.ini ("" no settings dir)
     float       ui_scale = 1.0f;                       // in effect (Settings::ui_scale applies at start)
 
     // ---- UI state ----
@@ -116,6 +118,7 @@ struct UiState {
         bool library_changed = false; // folders changed: rescan
         bool audio_changed = false;
         bool log_changed = false;     // [log] level: apply the log configuration
+        bool open_log_folder = false; // the log file's folder in the desktop's file manager
         bool quit = false;            // close Xermu
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;

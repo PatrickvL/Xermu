@@ -259,8 +259,20 @@ void tab_general(UiState& ui) {
     help_marker(kProductionLogging
                     ? "Default is off.  When on, the log goes to xermu.log next to xermu.ini ([log] file "
                       "in xermu.ini picks another); --debug also shows it on the console."
-                    : "Default is debug, on the console.  [log] file in xermu.ini (or --log-file) also "
-                      "writes it to a file.");
+                    : "Default is debug, on the console only.  Any other choice (Debug too) also writes "
+                      "xermu.log next to xermu.ini; [log] file in xermu.ini (or --log-file) picks another file.");
+    if (!ui.log_file_path.empty()) {
+        ImGui::TextColored(kDim, "Log file:");
+        ImGui::SameLine();
+        ImGui::TextWrapped("%s", ui.log_file_path.c_str());
+        if (ImGui::Button("Open its folder")) ui.act.open_log_folder = true;
+    } else {
+        ImGui::TextColored(kDim, "No log file is written%s", ui.log_file_default.empty() ? "." : "; with a level chosen:");
+        if (!ui.log_file_default.empty()) {
+            ImGui::SameLine();
+            ImGui::TextWrapped("%s", ui.log_file_default.c_str());
+        }
+    }
 }
 
 // Network: one toggle for the common case, then what going online needs.

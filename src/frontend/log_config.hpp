@@ -11,7 +11,8 @@
 namespace frontend {
 
 // THE logging default, one line to change.  Development stage (false): the
-// log goes to the console at debug, as it always has.  Production stage
+// log goes to the console at debug, as it always has; a level chosen in
+// [log] level or with --log-level also writes the log file.  Production stage
 // (true): logging is off unless [log] level or --log-level turns it on, and
 // then it goes to the log file; --debug adds the console.
 inline constexpr bool kProductionLogging = false;

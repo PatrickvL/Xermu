@@ -334,8 +334,9 @@ ROMs, kernels and games are not included.
 
 To report a problem, include your OS, GPU (and driver), the Xermu commit
 (`xermu --version`), the title, and a log of the run (see
-[Logging](#logging)), for example
-`xermu --log-level info --log-file xermu.log path/to/default.xbe`.
+[Logging](#logging)): set **Settings → General → Logging → Log level** to
+Info or Debug (or start with `xermu --log-level info path/to/default.xbe`)
+and attach `xermu.log` from the folder shown there.
 
 ### Network and Insignia
 
@@ -391,24 +392,32 @@ Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
 
 For now the log goes to the console at debug level, as during development.
 `[log]` in `xermu.ini`, the command line and **Settings → General → Logging**
-change that:
+change that. Choosing a level there (any choice but Default, Debug
+included) or with `--log-level` also writes the log to `xermu.log` next to
+`xermu.ini` (8 MB, the previous one kept as `xermu.log.1`); the Logging
+settings show the file's path and open its folder:
+
+| OS | Log file |
+|---|---|
+| Windows | `%APPDATA%\Xermu\Xermu\xermu.log` |
+| Linux | `~/.local/share/Xermu/Xermu/xermu.log` |
+| macOS | `~/Library/Application Support/Xermu/Xermu/xermu.log` |
 
 ```bash
-./build/xermu --log-level info game.xbe          # off, error, warning, info, debug
-./build/xermu --log-file xermu.log game.xbe      # also write the log to a file
+./build/xermu --log-level info game.xbe          # error, warning, info, debug (and xermu.log); off
+./build/xermu --log-file my.log game.xbe         # write the log to this file
 ./build/xermu --debug game.xbe                   # the console, whatever the settings
 ```
 
 ```ini
 [log]
-level = default        # default, off, error, warning, info, debug
+level = default        # default (console only for now), off, error, warning, info, debug
 file =                 # empty: xermu.log next to xermu.ini
 ```
 
-Production builds will default to no logging, and to the log file (8 MB, the
-previous one kept as `xermu.log.1`) when it is turned on, with `--debug` for
-the console.  That is a one-line switch, `kProductionLogging` in
-`src/frontend/log_config.hpp`; see the logging section (2.12) of
+Production builds will default to no logging, and to the log file alone
+when it is turned on, with `--debug` for the console. That is a one-line
+switch, `kProductionLogging` in `src/frontend/log_config.hpp`; see the logging section (2.12) of
 [doc/DESIGN.md](doc/DESIGN.md).  The headless tools below always log to the
 console.
 

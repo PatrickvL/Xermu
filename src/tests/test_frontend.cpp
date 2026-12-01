@@ -487,15 +487,25 @@ static void test_log_config() {
     // Off, whatever the build.
     c = resolve_log_config("off", "", none, pref);
     CHECK(c.sinks == xlog::SINK_NONE);
-    // A level turns logging on: to the file in production, the console in
-    // development.
+    // A level turns logging on: to the file in production; in development
+    // to the console and the file in the settings directory.
     c = resolve_log_config("warning", "", none, pref);
     CHECK(c.level == xlog::Level::warning);
     if constexpr (kProductionLogging) {
         CHECK(c.sinks == xlog::SINK_FILE && c.file == "/pref/xermu.log");
     } else {
-        CHECK(c.sinks == xlog::SINK_CONSOLE && c.file.empty());
+        CHECK(c.sinks == (xlog::SINK_CONSOLE | xlog::SINK_FILE) && c.file == "/pref/xermu.log");
     }
+    // The same for --log-level, and for debug (the development default's level).
+    LogCli lvl;
+    lvl.level = "debug";
+    c = resolve_log_config("default", "", lvl, pref);
+    CHECK((c.sinks & xlog::SINK_FILE) && c.file == "/pref/xermu.log" && c.level == xlog::Level::debug);
+    c = resolve_log_config("debug", "", none, pref);
+    CHECK((c.sinks & xlog::SINK_FILE) && c.file == "/pref/xermu.log");
+    // An unknown level is the build's default.
+    c = resolve_log_config("loud", "", none, pref);
+    if constexpr (!kProductionLogging) CHECK(c.sinks == xlog::SINK_CONSOLE && c.file.empty());
     // A named file is always written; the command line wins over the settings.
     LogCli cli;
     cli.level = "error";

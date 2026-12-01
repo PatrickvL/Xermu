@@ -1605,8 +1605,10 @@ int main(int argc, char** argv) {
     auto apply_log_settings = [&] {
         const frontend::LogConfig lc = frontend::resolve_log_config(app.settings.log_level, app.settings.log_file,
                                                                     log_cli, app.pref_dir);
-        if (!frontend::apply_log_config(lc))
-            xlog::print(xlog::Level::warning, "[log] cannot open the log file %s\n", lc.file.c_str());
+        const bool ok = frontend::apply_log_config(lc);
+        if (!ok) xlog::print(xlog::Level::warning, "[log] cannot open the log file %s\n", lc.file.c_str());
+        app.ui.log_file_path = ok && (lc.sinks & xlog::SINK_FILE) ? lc.file : std::string();
+        app.ui.log_file_default = app.pref_dir.empty() ? std::string() : app.pref_dir + frontend::kLogFileName;
     };
     apply_log_settings();
     app.device_threads_env = SDL_getenv("XERMU_DEVICE_THREADS") != nullptr;
@@ -2033,6 +2035,16 @@ int main(int argc, char** argv) {
         if (act.audio_changed)
             if (std::string m = audio_settings_changed(app.settings, ui); !m.empty()) ui.notify(m);
         if (act.log_changed) apply_log_settings();
+        if (act.open_log_folder && !ui.log_file_path.empty()) {
+            // file:// URL of the folder (forward slashes, a leading / before a drive letter).
+            std::string dir = frontend::path_to_utf8(frontend::path_from_utf8(ui.log_file_path).parent_path());
+            for (char& c : dir) if (c == '\\') c = '/';
+            if (dir.empty() || dir[0] != '/') dir = "/" + dir;
+            std::string url = "file://";
+            for (char c : dir) url += c == ' ' ? std::string("%20") : c == '%' ? std::string("%25") : c == '#' ? std::string("%23") : std::string(1, c);
+            if (!SDL_OpenURL(url.c_str()))
+                xlog::print(xlog::Level::warning, "[log] cannot open %s: %s\n", dir.c_str(), SDL_GetError());
+        }
         if (act.library_changed || act.rescan) { app.save_settings(); app.rescan_library(); }
         if (act.open_xbe) app.request_pick(DIALOG_XBE);
         if (act.browse_eeprom) app.request_pick(DIALOG_EEPROM);
