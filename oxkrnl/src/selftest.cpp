@@ -1646,6 +1646,33 @@ __attribute__((noinline)) void test_contiguous_protect() {
     check("contiguous memory: MmQueryAddressProtect and MmSetAddressProtect", ok);
 }
 
+extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR, SIZE_T, ULONG);
+extern "C" VOID XBOXAPI MmUnmapIoSpace(PVOID, SIZE_T);
+
+__attribute__((noinline)) void test_map_io_space() {
+    constexpr ULONG RW = 0x04, NOCACHE = 0x200, WC = 0x400;
+    // Device registers and the NV2A aperture come back at their own
+    // addresses, RAM through its contiguous view; empty and wrapping
+    // ranges fail.
+    bool ok = MmMapIoSpace(0xFD000000u, 0x1000, RW | NOCACHE) == (PVOID)0xFD000000u &&
+              MmMapIoSpace(0xF0001000u, 0x2000, RW | WC) == (PVOID)0xF0001000u &&
+              MmMapIoSpace(0x00002004u, 16, RW) == (PVOID)(XK_CONTIGUOUS_VA + 0x2004u) &&
+              !MmMapIoSpace(0xFD000000u, 0, RW | NOCACHE) &&
+              !MmMapIoSpace(0xFFFFF000u, 0x2000, RW | NOCACHE);
+    // The aperture's bytes are RAM's.
+    auto* ram = static_cast<volatile ULONG*>(MmAllocateContiguousMemoryEx(4096, 0, 0xFFFFFFFF, 0, RW));
+    const ULONG pa = (ULONG)ram - XK_CONTIGUOUS_VA;
+    auto* wc = ram ? static_cast<volatile ULONG*>(MmMapIoSpace(0xF0000000u + pa, 4, RW | WC)) : nullptr;
+    if (wc) {
+        *wc = 0x5A5AA5A5u;
+        ok = ok && *ram == 0x5A5AA5A5u && wc == (volatile ULONG*)(0xF0000000u + pa);
+        MmUnmapIoSpace((PVOID)wc, 4);
+    }
+    else ok = false;
+    if (ram) MmFreeContiguousMemory((PVOID)ram);
+    check("MmMapIoSpace: devices, the NV2A aperture and RAM", ok);
+}
+
 namespace {
 void XBOXAPI selftest_main(void*) {
     xk_printf("[selftest] start\n");
@@ -1680,6 +1707,7 @@ void XBOXAPI selftest_main(void*) {
     test_title_exports();
     test_page_protection();
     test_contiguous_protect();
+    test_map_io_space();
     xk_printf("[selftest] done: %d passed, %d failed\n", g_passed, g_failed);
     HalReturnToFirmware(0);
 }

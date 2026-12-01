@@ -422,10 +422,17 @@ extern "C" ULONG_PTR XBOXAPI MmGetPhysicalAddress(PVOID base_address) {
 }
 XK_EXPORT(MmGetPhysicalAddress);
 
-// Devices are identity mapped and RAM is at 0x80000000.
-extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR pa, SIZE_T /*bytes*/, ULONG /*protect*/) {
+// Devices are identity mapped and RAM is at 0x80000000.  The NV2A aperture
+// at physical 0xF0000000 shows RAM, and this kernel maps RAM's
+// write-combined view at those same addresses (nboxkrnl d5c9121 likewise
+// returns the address itself for the aperture and the device range).
+extern "C" PVOID XBOXAPI MmMapIoSpace(ULONG_PTR pa, SIZE_T bytes, ULONG /*protect*/) {
+    if (!bytes) return nullptr;
+    const ULONG last = pa + (bytes - 1);
+    if (last < pa) return nullptr;
     if (pa >= 0xFD000000u) return reinterpret_cast<PVOID>(pa);
-    if (pa < g_ram_size) return xk_pa_ptr<void>(pa);
+    if (pa >= XK_WRITE_COMBINED_VA && last < XK_WRITE_COMBINED_VA + g_ram_size) return reinterpret_cast<PVOID>(pa);
+    if (last < g_ram_size) return xk_pa_ptr<void>(pa);
     return nullptr;
 }
 XK_EXPORT(MmMapIoSpace);
