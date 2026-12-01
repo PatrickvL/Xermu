@@ -271,8 +271,24 @@ static NTSTATUS FatxSetEntry(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG Va
 {
 	const ULONG width = Vol->IsFat16 ? 2 : 4;
 	const ULONGLONG offset = FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * width;
+	const ULONG sector = (ULONG)(offset / 512), within = (ULONG)(offset % 512);
+	const ULONG slot = sector % FATX_FAT_CACHE_SECTORS;
 	NTSTATUS s;
-	if (Vol->IsFat16) {
+	// A cached sector is updated and written whole: one write command
+	// instead of a read and a write.
+	UCHAR data[512];
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	const bool hit = Vol->FatCacheSector[slot] == sector + 1;
+	if (hit) {
+		if (Vol->IsFat16) *(USHORT*)&Vol->FatCache[slot][within] = (USHORT)Value;
+		else *(ULONG*)&Vol->FatCache[slot][within] = Value;
+		memcpy(data, Vol->FatCache[slot], 512);
+	}
+	KfLowerIrql(old);
+	if (hit) {
+		s = FatxWriteRaw(Vol->TargetDeviceObject, (ULONGLONG)sector * 512, 512, data);
+	}
+	else if (Vol->IsFat16) {
 		USHORT v = (USHORT)Value;
 		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 2, &v);
 	}
@@ -280,15 +296,11 @@ static NTSTATUS FatxSetEntry(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG Va
 		ULONG v = Value;
 		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 4, &v);
 	}
-	const ULONG sector = (ULONG)(offset / 512), within = (ULONG)(offset % 512);
-	const ULONG slot = sector % FATX_FAT_CACHE_SECTORS;
-	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
-	if (Vol->FatCacheSector[slot] == sector + 1) {
-		if (!NT_SUCCESS(s)) Vol->FatCacheSector[slot] = 0;   // the disk may hold either value
-		else if (Vol->IsFat16) *(USHORT*)&Vol->FatCache[slot][within] = (USHORT)Value;
-		else *(ULONG*)&Vol->FatCache[slot][within] = Value;
+	if (!NT_SUCCESS(s)) {
+		old = KfRaiseIrql(DISPATCH_LEVEL);
+		if (Vol->FatCacheSector[slot] == sector + 1) Vol->FatCacheSector[slot] = 0;   // the disk may hold either value
+		KfLowerIrql(old);
 	}
-	KfLowerIrql(old);
 	if (NT_SUCCESS(s) && Value == FATX_CLUSTER_FREE && Cluster < Vol->AllocHint) {
 		Vol->AllocHint = Cluster;
 	}
