@@ -50,6 +50,8 @@ it.
 | Pass-through clamp | e7a681cf7f, #2523 | `PASSTHRU` clamps the coordinates to [0, 1] (Crazy Taxi 3) | a | pixel_shader_tests.cpp, texgen_matrix_tests.cpp |
 | Bump env on stage 0 | 1a49f6066f | BUMPENVMAP on stage 0 is meaningless and its parameters are ignored | a | — |
 | HILO modifier | 2be220df98 | HILO dot mappings (HI, LO, 1 / hemisphere) | a: `dot_map` 4..7 | — |
+| DOT_ZW depth units | — (golden images, ZSprite XDK sample) | DOT_ZW's quotient (dot of stage 2 / dot of stage 3) is the fragment's depth **in zeta units** (0..0xFFFFFF on Z24, as the screen z), not a 0..1 fraction: ZSprite divides by 1 / D3DZ_MAX_D24S8 to get "Zfinal [0..Zmax]" | a: clamped to the zeta range. Pixel shader DotZW mean 33 → 1.3 (it printed an all-white Z before; ~4 units low in places now, not explained). ZSprite: the teapot sprite's depth was the far plane, so the green bar covered it; the bar is now hidden where the sprite is nearer. Float zeta (value in float-zeta units, assumed) and a Z16 target not checked (see "Needs hardware") | pixel_shader_tests.cpp |
+| HILO_1 on an A8R8G8B8 texel | — (ZSprite XDK sample) | The dot mapping takes the texel's 16-bit halves, HI = A:R and LO = G:B, scaled to 0..1 (ZSprite reads a D24S8 depth buffer as A8R8G8B8 and computes HI + LO / 65535) | a for A8R8G8B8 (0x06, 0x12); other 8-bit-per-channel formats still use (R, G) (not checked) | — |
 
 ### Texture stage modes and dimensionality
 
@@ -385,6 +387,14 @@ render. The list is meant to become new tests for abaire's repository.
   ambient k / 1024 for k = 0..8 per page (so the lit colour runs between
   8-bit steps), a 640-pixel wide quad with constant colour, read back:
   rounding, truncation or more bits give different step positions.
+
+- **DOT_ZW with a float or 16-bit Z-buffer, and HILO halves of other formats.** *Question:* on a float zeta
+  surface, is DOT_ZW's quotient a float-zeta value (Xermu's assumption), and on Z16 is it in 0..0xFFFF units
+  or 24-bit units shifted down? Do the HILO dot mappings take the 16-bit halves of every 32-bit texel format
+  (A8B8G8R8, X8R8G8B8 with its X byte), or only of A8R8G8B8? *Why open:* Pixel shader DotZW draws on Z24 fixed
+  with the default dot mapping only; the cube map HiLo pages use A8B8G8R8 with values that don't separate
+  the cases. *Test:* the DotZW page on Z16, Z16F and Z24F surfaces, and a HILO_1 DOT_ZW page with a texel
+  pattern whose halves differ from its (R, G) bytes, per 32-bit format.
 
 ### Vertex and fog side
 

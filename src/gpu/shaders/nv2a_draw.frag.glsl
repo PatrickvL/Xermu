@@ -599,8 +599,18 @@ float g_depth_value = 0.0;
 // 2 = -1..1 (GL, two's complement), 3 = -1..1 (two's complement / 127);
 // the HILO modes take (HI, LO) as the texture gave them (signed per its
 // filter): 4 = (HI, LO, 1), 5-7 = hemisphere, (HI, LO, sqrt(1 - HI² - LO²)).
-vec3 dot_map(uint m, vec4 c) {
-    if (m == 4u) return vec3(c.rg, 1.0);
+vec3 dot_map(uint m, vec4 c, uint stage) {
+    if (m == 4u) {
+        // HILO_1 on an A8R8G8B8 texel takes its two 16-bit halves, HI =
+        // A:R and LO = G:B, scaled to 0..1 (ZSprite XDK sample: a D24S8
+        // depth buffer read as A8R8G8B8, HI = z[23:8], LO = z[7:0]:stencil).
+        uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
+        if (f == 0x06u || f == 0x12u) {
+            uvec4 b = uvec4(round(c * 255.0));
+            return vec3(float((b.a << 8) | b.r) / 65535.0, float((b.g << 8) | b.b) / 65535.0, 1.0);
+        }
+        return vec3(c.rg, 1.0);
+    }
     if (m >= 5u) return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
     if (m == 0u) return c.rgb;
     vec3 x = round(c.rgb * 255.0);
@@ -674,18 +684,21 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         }
         case 9u: case 10u: case 11u: case 12u: case 13u: case 14u: case 17u: case 18u: {
             if (t == 0u) break;
-            dots[t] = dot(tc[t].xyz, dot_map(dmap, src));
+            dots[t] = dot(tc[t].xyz, dot_map(dmap, src, in_stage));
             if (mode == 9u && t >= 2u && en) {                // DOT_ST
                 scoord = vec4(dots[t - 1u], dots[t], 0.0, 1.0); smode = 1u;
             }
             if (mode == 10u && t >= 2u) {                     // DOT_ZW
+                // The quotient is the depth in zeta units (ZSprite XDK
+                // sample: (HI + LO / 65535) / (1 / D3DZ_MAX_D24S8), "Zfinal
+                // ranges [0..Zmax]"), not a 0..1 fraction.
                 g_depth_replace = true;
-                g_depth_value = dots[t] != 0.0 ? clamp(dots[t - 1u] / dots[t], 0.0, 1.0) : 1.0;
+                g_depth_value = dots[t] != 0.0 ? dots[t - 1u] / dots[t] : uintBitsToFloat(0x7F800000u);
             }
             if (mode == 11u && t == 2u && en) {               // DOT_RFLCT_DIFF
                 uint in3 = min((inputs >> 20) & 3u, 2u);
                 uint map3 = (dotmaps >> 8) & 0xFu;
-                scoord = vec4(dots[1], dots[2], dot(tc[3].xyz, dot_map(map3, tex[in3])), 1.0);
+                scoord = vec4(dots[1], dots[2], dot(tc[3].xyz, dot_map(map3, tex[in3], in3)), 1.0);
                 smode = 3u;
             }
             if ((mode == 12u || mode == 18u) && t == 3u && en) {   // DOT_RFLCT_SPEC(_CONST)
@@ -923,8 +936,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
         uint sbuf = zkind == 1u ? 0u : word & 0xFFu;
         uint z = !g_depth_replace ? fragment_depth(zkind, control0)
                : (control0 & 0x1000u) != 0u
-                   ? zeta_float_encode(g_depth_value * (zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
-                   : uint(g_depth_value * (zkind == 1u ? 65535.0 : 16777215.0));
+                   ? zeta_float_encode(clamp(g_depth_value, 0.0, zkind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), zkind)
+                   : uint(clamp(g_depth_value, 0.0, zkind == 1u ? 65535.0 : 16777215.0));
         bool zpass = !depth_test || compare(ds(g_draw, 17u), z, zbuf);
         uint snew = sbuf;
         if (stencil_test) {
