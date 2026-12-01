@@ -81,6 +81,7 @@ uint32_t phys_view_pa(const Executor& exec, uint64_t addr) {
     return uint32_t(addr - p);
 }
 
+[[maybe_unused]]  // only the fault front ends call it; hosts without one have none
 Executor* find_owner(const Info& info, uint64_t rip) {
     if (info.kind == Kind::single_step && tl_smc_step.exec)
         return tl_smc_step.exec;
