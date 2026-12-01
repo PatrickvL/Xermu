@@ -109,7 +109,7 @@
     <a class="map-row" role="row" href="#apu">
       <span role="cell" class="g"><b>MCPX APU</b><i>voice processor · two DSP56300 cores · AC'97</i></span>
       <span role="cell" class="arrow" aria-hidden="true"></span>
-      <span role="cell" class="h"><b>DSP JIT</b><i>bit-exact with the interpreter · host sound device</i></span>
+      <span role="cell" class="h"><b>DSP JIT</b><i>bit-exact with the interpreter · host stereo or 5.1</i></span>
     </a>
     <a class="map-row" role="row" href="#kernels">
       <span role="cell" class="g"><b>xboxkrnl.exe</b><i>378 exports at 0x80010000</i></span>
@@ -117,7 +117,7 @@
       <span role="cell" class="h"><b>Your choice</b><i>HLE · the open kernel · nboxkrnl · a retail kernel · a BIOS</i></span>
     </a>
     <a class="map-row" role="row" href="#online">
-      <span role="cell" class="g"><b>Devices</b><i>USB OHCI + hub + controller · NVNet · IDE · SMBus · EEPROM</i></span>
+      <span role="cell" class="g"><b>Devices</b><i>USB OHCI + hub + controller · NVNet · IDE · SMBus · EEPROM · PIT · RTC · ACPI</i></span>
       <span role="cell" class="arrow" aria-hidden="true"></span>
       <span role="cell" class="h"><b>Device models</b><i>keyboard, mouse, gamepads · user-mode NAT · disc images</i></span>
     </a>
@@ -300,7 +300,7 @@ cpu.run();</pre></div>
     <li><b>Mixbins</b><i>32 accumulation buses</i></li>
     <li class="j"><b>Global processor</b><i>DSP56300 · the title's effects program</i></li>
     <li class="j"><b>Encode processor</b><i>DSP56300</i></li>
-    <li><b>AC'97</b><i>output DMA to the host device</i></li>
+    <li><b>AC'97</b><i>output DMA to the host device, stereo or 5.1</i></li>
   </ol>
 
   <ul class="grid3">
@@ -313,6 +313,16 @@ cpu.run();</pre></div>
     <li><h3>Specialised, and guarded</h3>
         <p>Blocks are compiled for the current scaling and rounding modes and checked on entry.
            A write to program memory drops the blocks it touches.</p></li>
+    <li><h3>Checked against silicon</h3>
+        <p>Of 562 cases with register and memory results captured on MCPX silicon, 527 match;
+           the rest probe core faults. Cycle counts follow the DSP56300 manual's Table A-1.</p></li>
+    <li><h3>5.1, and a console audio mode</h3>
+        <p>The console's six speaker mixes can play as discrete 5.1, offered only when the
+           device reports six channels. A setting chooses the stereo, surround or Dolby Digital
+           mode that titles read from the EEPROM. Not yet tried on a real 5.1 device.</p></li>
+    <li><h3>The title is always heard</h3>
+        <p>The surround encoder programs need ROM data Xermu doesn't have. When the title's own
+           output is silent, the six speaker mixes play instead, downmixed on stereo.</p></li>
   </ul>
 </section>
 
@@ -329,7 +339,8 @@ cpu.run();</pre></div>
       <h3>Xermu's HLE kernel</h3>
       <p>A synthesized <code>xboxkrnl.exe</code> at its real address, with exports, data exports
          and patch detection. Dispatcher objects, timers, DPCs and APCs. Host folders or real
-         FATX-style partitions.</p>
+         FATX-style partitions. Passes 266 of the 378 tests of the expanded Xbox kernel test
+         suite.</p>
       <code class="cmd">xermu game.xbe</code>
     </article>
     <article class="kcard">
@@ -337,7 +348,8 @@ cpu.run();</pre></div>
       <h3>oxkrnl, the open kernel</h3>
       <p>A freestanding replacement kernel in this repository. Binary compatible with retail
          XBEs, drives real hardware registers only, and is meant to run on a modded console
-         too. 282 of 378 exports so far.</p>
+         too. Passes 329 of the 378 tests of the expanded Xbox kernel test suite; in a capture,
+         Halo reaches its first level under it.</p>
       <code class="cmd">xermu --xkernel xboxkrnl.exe [game.xbe]</code>
     </article>
     <article class="kcard">
@@ -358,7 +370,8 @@ cpu.run();</pre></div>
       <header><span class="lvl">LLE</span></header>
       <h3>BIOS, from the reset vector</h3>
       <p>The whole boot chain, optionally with the MCPX ROM, reading a disc image in the
-         emulated DVD drive.</p>
+         emulated DVD drive. Without the ROM, a model of its X-code interpreter boots the open
+         Cromwell BIOS to its menu.</p>
       <code class="cmd">xermu --bios bios.bin [--mcpx mcpx.bin]</code>
     </article>
   </div>
@@ -392,6 +405,8 @@ cpu.run();</pre></div>
       <li><h3>Assembly suites</h3><p>NASM tests for the instruction set, paging, faults, self-modifying code and every device model.</p></li>
       <li><h3>Determinism test</h3><p>The same title, twice, must take the same path.</p></li>
       <li><h3>Kernel cross-checks</h3><p>Titles booted under the open kernel are traced and compared with the HLE run of the same title.</p></li>
+      <li><h3>Kernel test suite</h3><p>The Xbox kernel test suite holds a console's results. Of its 87 original tests, HLE passes 76 and the open kernel 84.</p></li>
+      <li><h3>Device data sheets</h3><p>The 8254 timer and MC146818 clock are modelled from their data sheets, the timer checked against a per-clock 8253/8254 validation suite.</p></li>
     </ul>
   </div>
 </section>
@@ -498,9 +513,16 @@ open build/Xermu.app</pre></div>
     <p>Xermu runs real Xbox software in HLE mode. Many XDK samples render correctly.
        Commercial titles boot, load and render to varying degrees. There are no releases yet,
        and no compatibility list worth the name.</p>
+    <p>Recent measured work: the push-buffer parser takes 37 to 48&nbsp;% less GPU time in
+       Gauntlet Dark Legacy's in-game frames on an Intel Xe; counting loops and timer polls are
+       fast-forwarded only where the result is provably the same, which made Cromwell's
+       start-up about six times faster.</p>
     <p>Titles are run and tested on Linux. The Windows, FreeBSD and macOS builds pass their
        tests in CI; on macOS the packaged app starts, but no title has been run on a Mac yet.
        Steam Deck support is written but not yet tried on a Deck.</p>
+    <p>On ARM64 Linux the tree builds in CI and the tests that need no guest code pass, but
+       there is no CPU backend yet. Apple has named macOS 27 as the last release with
+       Rosetta 2; a native ARM64 backend is planned, not started.</p>
     <ul class="docs">
       <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md"><b>CPU core design</b><i>doc/DESIGN.md</i></a></li>
       <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md"><b>The Xbox machine</b><i>doc/XBOX_MACHINE.md</i></a></li>
