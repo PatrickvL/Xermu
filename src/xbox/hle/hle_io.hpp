@@ -251,6 +251,10 @@ inline void io_complete_step(Executor& exec, XbeHeap& heap) {
             io_wr8(exec, cur + X_SL_CONTROL, (uint8_t)(io_rd8(exec, cur + X_SL_CONTROL) | X_SL_PENDING_RETURNED));
         }
     }
+    // One past the last location, as NT's loop leaves it: CurrentLocation
+    // StackCount + 2 (Xbox kernel test suite), so a second completion is seen.
+    io_wr8(exec, irp + X_IRP_CURRENT_LOCATION, (uint8_t)(io_rd8(exec, irp + X_IRP_CURRENT_LOCATION) + 1));
+    io_wr32(exec, irp + X_IRP_CURRENT_STACK, io_rd32(exec, irp + X_IRP_CURRENT_STACK) + X_SL_SIZE);
     const uint32_t flags = io_rd32(exec, irp + X_IRP_FLAGS);
     if (flags & X_IRP_CLOSE_OPERATION) {
         const uint32_t iosb = io_rd32(exec, irp + X_IRP_USER_IOSB);

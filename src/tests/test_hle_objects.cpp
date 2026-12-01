@@ -760,10 +760,15 @@ static void test_reference_counts(Kernel& k) {
     CHECK(k.pops == 2 && k.heap.refs[obj] == 4);
     // Closing the handle drops its reference; the object lives on.
     CHECK(k.call(ORD_NtClose, {ev}) == X_STATUS_SUCCESS && k.heap.refs[obj] == 3);
-    // ObOpenObjectByPointer gives a handle back.
-    CHECK(k.call(ORD_ObOpenObjectByPointer, {obj, 0, out}) == X_STATUS_SUCCESS && k.pops == 3);
+    // ObOpenObjectByPointer gives a handle back; a null type is a mismatch
+    // (the Xbox kernel compares the header's type).
+    CHECK(k.call(ORD_ObOpenObjectByPointer, {obj, 0, out}) == 0xC0000024u && k.pops == 3 && k.rd32(out) == 0);
+    CHECK(k.call(ORD_ObReferenceObjectByPointer, {obj, 0}) == 0xC0000024u && k.heap.refs[obj] == 3);
+    CHECK(k.call(ORD_ObOpenObjectByPointer, {obj, KDATA_BASE + KDATA_OFF_ExEventObjectType, out}) == X_STATUS_SUCCESS);
     const uint32_t h2 = k.rd32(out);
     CHECK(k.heap.objects[h2] == obj && k.heap.refs[obj] == 4);
+    // The counts are in the OBJECT_HEADER too (PointerCount, HandleCount).
+    CHECK(k.rd32(obj - 0x10) == 4 && k.rd32(obj - 0x0C) == 1);
     CHECK(k.call(ORD_NtClose, {h2}) == X_STATUS_SUCCESS);
     for (int i = 0; i < 2; ++i) k.fastcall(ORD_ObfDereferenceObject, obj);
     CHECK(k.heap.refs[obj] == 1);
@@ -870,8 +875,11 @@ static void test_dpc_and_interrupt_removal(Kernel& k) {
     k.ram[FS_BASE + KPCR_IRQL] = 0;
     // KeDisconnectInterrupt: the ISR is no longer connected.
     const uint32_t intr = SCRATCH + 0x740;
-    k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 0x33);   // routine, context, vector
-    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 1 && k.heap.isrs.count(3));
+    memset(k.ram.data() + intr, 0, 0x20);
+    k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 3);   // routine, context, bus level
+    k.ram[intr + 0x10] = 0;                                                         // not connected
+    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 1 && k.heap.isrs.count(3) && k.ram[intr + 0x10] == 1);
+    CHECK(k.call(ORD_KeConnectInterrupt, {intr}) == 0);                             // connected already
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 1 && k.pops == 1 && !k.heap.isrs.count(3));
     CHECK(k.call(ORD_KeDisconnectInterrupt, {intr}) == 0);
 }
@@ -932,6 +940,49 @@ static void test_irql(Kernel& k) {
     default_hle_handler(k.exec, HLE_SYNC_RETURN, &k.heap);
     CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.exec.ctx.eip == RET_ADDR && k.exec.ctx.gp[GP_ESP] == STACK + 16 &&
           k.ram[FS_BASE + KPCR_IRQL] == 0);
+}
+
+static void test_kernel_apc(Kernel& k) {
+    printf("=== KeInitializeApc, KeInsertQueueApc (kernel APC delivery), KeInitializeInterrupt ===\n");
+    // KeInitializeApc: type 18, not inserted; without a normal routine a
+    // kernel-mode APC with no normal context.
+    const uint32_t apc = SCRATCH + 0x800, me = 0x00071000u;
+    k.wr32(FS_BASE + 0x28, me);                          // KPCR CurrentThread
+    memset(k.ram.data() + apc, 0xCC, 0x28);
+    CHECK(k.call(ORD_KeInitializeApc, {apc, me, 0x00015000u, 0, 0, 1, 0x1234}) == 0xDEADBEEFu && k.pops == 7);
+    CHECK((k.rd32(apc) & 0xFFFF) == 18 && k.ram[apc + 2] == 0 && k.ram[apc + 3] == 0 && k.rd32(apc + 4) == me);
+    CHECK(k.rd32(apc + 0x10) == 0x00015000u && k.rd32(apc + 0x18) == 0 && k.rd32(apc + 0x1C) == 0);
+    // Queued to the current thread at PASSIVE_LEVEL it is delivered before
+    // the call returns: KernelRoutine(Apc, &Normal, &Context, &Arg1, &Arg2)
+    // at APC_LEVEL, returning to HLE_APC_RETURN, which gives TRUE back.
+    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, apc); k.wr32(STACK + 8, 0x11); k.wr32(STACK + 12, 0x22);
+    k.wr32(STACK + 16, 0);
+    k.exec.ctx.gp[GP_ESP] = STACK;
+    default_hle_handler(k.exec, 118, &k.heap);
+    const uint32_t esp = k.exec.ctx.gp[GP_ESP];
+    CHECK(k.exec.ctx.eip == 0x00015000u && k.ram[FS_BASE + KPCR_IRQL] == 1 && k.ram[apc + 3] == 0);
+    CHECK(k.rd32(esp) == hle_stub_addr(HLE_APC_RETURN) && k.rd32(esp + 4) == apc);
+    CHECK(k.rd32(k.rd32(esp + 16)) == 0x11 && k.rd32(k.rd32(esp + 20)) == 0x22);   // &Arg1, &Arg2
+    k.exec.ctx.gp[GP_ESP] = esp + 24;                    // the kernel routine returned (RET 20)
+    k.exec.ctx.gp[GP_EAX] = 0x5555;
+    default_hle_handler(k.exec, HLE_APC_RETURN, &k.heap);
+    CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.ram[FS_BASE + KPCR_IRQL] == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
+    CHECK(k.heap.kernel_apcs.empty());
+    // At APC_LEVEL it stays queued (inserted again: FALSE) until the IRQL goes below.
+    k.ram[FS_BASE + KPCR_IRQL] = 1;
+    CHECK(k.call(118, {apc, 0, 0, 0}) == 1 && k.ram[apc + 3] == 1 && k.heap.kernel_apcs.size() == 1);
+    CHECK(k.call(118, {apc, 0, 0, 0}) == 0);
+    k.heap.kernel_apcs.clear();
+    k.ram[apc + 3] = 0;
+    hle_set_irql_pending(k.exec, 0);
+    k.ram[FS_BASE + KPCR_IRQL] = 0;
+    // KeInitializeInterrupt: BusInterruptLevel = Vector - 0x30, Irql, not connected, mode.
+    const uint32_t intr = SCRATCH + 0x840;
+    memset(k.ram.data() + intr, 0xCC, 0x20);
+    CHECK(k.call(ORD_KeInitializeInterrupt, {intr, 0x00013000u, 0x1234, 0x3E, 12, 0, 1}) == 0xDEADBEEFu && k.pops == 7);
+    CHECK(k.rd32(intr + 8) == 14 && k.rd32(intr + 12) == 12 && k.ram[intr + 0x10] == 0 && k.ram[intr + 0x11] == 1 &&
+          k.ram[intr + 0x12] == 0);
 }
 
 static void test_thread_priorities(Kernel& k) {
@@ -1081,6 +1132,7 @@ int main() {
         test_xe_sections(k, root / "default.xbe");
         test_dpc_and_interrupt_removal(k);
         test_interrupt_vector(k);
+        test_kernel_apc(k);
         test_irql(k);
         test_thread_priorities(k);
         test_saved_data_dbgprint_stacks(k);

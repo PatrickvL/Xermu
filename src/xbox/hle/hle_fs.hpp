@@ -453,6 +453,7 @@ public:
     }
 
     bool is_file_handle(uint32_t handle) const { return handles_.count(handle) != 0; }
+    size_t handle_count() const { return handles_.size(); }
     Handle* get(uint32_t handle) {
         auto it = handles_.find(handle);
         return it == handles_.end() ? nullptr : it->second.get();

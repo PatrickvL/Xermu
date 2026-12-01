@@ -1250,6 +1250,7 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
     const auto& heap = sys.hle_heap;
     if (heap.wake_fs == t.fs_base || heap.pulsed.count(t.fs_base) || heap.alerted.count(t.fs_base)) return true;
     if (auto it = heap.apcs.find(t.fs_base); it != heap.apcs.end() && !it->second.empty()) return true;
+    if (heap.kernel_apcs.count(t.fs_base)) return true;   // a kernel APC interrupts its wait
     const auto dl = heap.wait_deadline.find(t.fs_base);
     if (dl != heap.wait_deadline.end()) {
         uint32_t now = 0;
@@ -1532,6 +1533,17 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.restore_thread(cur);
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = StopReason::none;
+    // Kernel APCs queued to it by another thread: delivered first, below
+    // APC_LEVEL, as the APC interrupt takes them (it then goes on where it was).
+    if (sys.hle_heap.kernel_apcs.count(sys.exec->ctx.fs_base) && xbe::hle_irql(*sys.exec, sys.exec->ctx.fs_base) < 1) {
+        Executor& e = *sys.exec;
+        const uint32_t esp = e.ctx.gp[GP_ESP] - 4, pa = xbe::hle_ram_pa(e.ctx, esp);
+        if (pa + 4 <= e.ram_size) {
+            memcpy(e.phys + pa, &e.ctx.eip, 4);
+            e.ctx.gp[GP_ESP] = esp;
+            if (!xbe::hle_deliver_kernel_apc(e, sys.hle_heap)) e.ctx.gp[GP_ESP] = esp + 4;
+        }
+    }
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
@@ -1623,10 +1635,25 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.threads[cur].blocked_gen = sys.hle_heap.wait_retry ? sys.signal_gen : ~0ull;
     sys.threads[cur].last_run = sys.hw->device_time;
     sys.last_ran = cur;
+    // A thread a resume released preempts the resuming thread only when
+    // its priority is higher, as NT readies a thread: otherwise the caller
+    // keeps the processor (Xbox kernel test suite, KeSuspendThread and
+    // KeResumeThread; Kabuki Warriors' worker has the higher priority).
+    bool resumer_keeps = false;
+    if (const uint32_t h = sys.hle_heap.resume_handle)
+        for (int i = 0; i < (int)sys.threads.size(); ++i)
+            if (sys.threads[i].alive && sys.threads[i].handle == h) {
+                if (hle_thread_priority(sys, i) <= hle_thread_priority(sys, cur)) {
+                    sys.hle_heap.resume_handle = 0;
+                    resumer_keeps = true;
+                }
+                break;
+            }
     // A thread at DISPATCH_LEVEL or above runs on (no thread preempts it),
     // unless it waits.
     sys.last_ran_raised = !sys.hle_heap.wait_retry && xbe::hle_irql(*sys.exec, sys.exec->ctx.fs_base) >= 2;
-    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit || sys.last_ran_raised;
+    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit || sys.hle_heap.irql_exit || sys.last_ran_raised ||
+                         resumer_keeps;
     sys.timer_exit = false;
     sys.hle_heap.irql_exit = false;
 

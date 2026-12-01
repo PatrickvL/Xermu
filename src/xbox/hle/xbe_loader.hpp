@@ -142,7 +142,9 @@ static constexpr uint32_t HLE_DPC_RETURN           = MAX_KERNEL_ORDINALS + 8;
 // (a stub that keeps EAX): hle_kernel.hpp.
 static constexpr uint32_t HLE_IRQL_LOWERED         = MAX_KERNEL_ORDINALS + 9;
 static constexpr uint32_t HLE_SYNC_RETURN          = MAX_KERNEL_ORDINALS + 10;
-static constexpr uint32_t HLE_LAST_STUB            = HLE_SYNC_RETURN;
+// A kernel APC's kernel or normal routine returned (hle_kernel.hpp).
+static constexpr uint32_t HLE_APC_RETURN           = MAX_KERNEL_ORDINALS + 11;
+static constexpr uint32_t HLE_LAST_STUB            = HLE_APC_RETURN;
 // Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
 inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
     return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN ||
@@ -255,6 +257,9 @@ static constexpr uint32_t KDATA_OFF_ObpDefaultObject         = 0x548; // 16 byte
 // per IRQL (the HAL's software IRR: APC 1, DISPATCH 2, a device interrupt
 // at its IRQL).  KfLowerIrql traps to HLE_IRQL_LOWERED when it unmasks one.
 static constexpr uint32_t KDATA_OFF_HleIrqlPending           = 0x558; // DWORD
+// Not an export: the title's KPROCESS (KTHREAD ApcState.Process):
+// ReadyListHead, ThreadListHead, StackCount, ThreadQuantum, BasePriority (0x18).
+static constexpr uint32_t KDATA_OFF_KProcess                 = 0x560; // 0x20 bytes
 
 // Convenience accessors (use current KDATA_BASE)
 inline uint32_t KDATA_KeTickCount()              { return KDATA_BASE + KDATA_OFF_KeTickCount; }
@@ -296,6 +301,7 @@ inline uint32_t KDATA_XboxAltSigKeys()           { return KDATA_BASE + KDATA_OFF
 inline uint32_t KDATA_XePublicKeyData()          { return KDATA_BASE + KDATA_OFF_XePublicKeyData; }
 inline uint32_t KDATA_ObpDefaultObject()         { return KDATA_BASE + KDATA_OFF_ObpDefaultObject; }
 inline uint32_t KDATA_HleIrqlPending()           { return KDATA_BASE + KDATA_OFF_HleIrqlPending; }
+inline uint32_t KDATA_KProcess()                 { return KDATA_BASE + KDATA_OFF_KProcess; }
 
 // Forward declarations (defined after KernelOrdinal enum below)
 inline uint32_t kernel_data_addr(uint32_t ordinal);

@@ -472,8 +472,21 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         }
         return finish(irp, 9);
     }
-    case 77:    // VOID IoQueueThreadIrp(PIRP): the thread's IRP list is not kept here
+    case 77: {  // VOID IoQueueThreadIrp(PIRP): the IRP's ThreadListEntry (0x08) goes at the
+        // head of its Tail.Overlay.Thread's (0x4C) ETHREAD IrpList (0x12C); the
+        // thread is not set here (NT IopQueueThreadIrp; Xbox kernel test suite).
+        const uint32_t irp = arg(0), thread = mem.rd32(irp + io::X_IRP_THREAD);
+        const uint32_t head = thread + 0x12C, entry = irp + io::X_IRP_THREAD_LIST;
+        if (thread && mem.ok(head, 8) && mem.ok(entry, 8)) {
+            if (!mem.rd32(head)) { mem.wr32(head, head); mem.wr32(head + 4, head); }
+            const uint32_t first = mem.rd32(head);
+            mem.wr32(entry, first);
+            mem.wr32(entry + 4, head);
+            if (mem.ok(first, 8)) mem.wr32(first + 4, entry);
+            mem.wr32(head, entry);
+        }
         return finish(0, 1);
+    }
     case 82: {  // VOID IoStartNextPacketByKey(PDEVICE_OBJECT, ULONG Key)
         using namespace io;
         const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp), dev = arg(0), key = arg(1);
@@ -567,8 +580,10 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(old, 0);
     }
     case 147: { // KPRIORITY KeSetPriorityProcess(PKPROCESS, KPRIORITY)
+        // KPROCESS BasePriority (0x18) follows.
         const uint32_t old = heap->process_priority;
         heap->process_priority = arg(1);
+        if (mem.ok(arg(0) + 0x18, 1)) mem.ptr(arg(0) + 0x18)[0] = (uint8_t)arg(1);
         return finish(old, 2);
     }
     case 148: { // KPRIORITY KeSetPriorityThread(PKTHREAD, KPRIORITY): the previous priority (8: normal)
@@ -576,6 +591,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         auto it = heap->thread_abs_priority.find(t);
         const uint32_t old = it == heap->thread_abs_priority.end() ? 8u : it->second;
         heap->thread_abs_priority[t] = arg(1);
+        if (mem.ok(arg(0) + kth::PRIORITY, 1)) mem.ptr(arg(0) + kth::PRIORITY)[0] = (uint8_t)arg(1);   // KTHREAD Priority
         return finish(old, 2);
     }
     // A thread's suspend count stops at MAXIMUM_SUSPEND_COUNT (0x7F).
@@ -612,25 +628,54 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (h) { was = !heap->alerted.insert(heap->thread_fs[h]).second; heap->sync_progress = true; }
         return finish(was, 1);
     }
-    case 155:   // BOOLEAN KeTestAlertThread(KPROCESSOR_MODE): whether the caller was alerted (cleared)
-        return finish(heap->alerted.erase(exec.ctx.fs_base) ? 1 : 0, 1);
+    case 155: { // BOOLEAN KeTestAlertThread(KPROCESSOR_MODE): whether the caller was alerted
+        // (its KTHREAD Alerted[mode], 0x2D, or an alert queued here), cleared
+        const uint32_t me = exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0;
+        const uint32_t flag = me + kth::ALERTED + (arg(0) & 1);
+        bool alerted = heap->alerted.erase(exec.ctx.fs_base) > 0;
+        if (me && mem.ok(flag, 1)) { alerted |= mem.ptr(flag)[0] != 0; mem.ptr(flag)[0] = 0; }
+        return finish(alerted ? 1 : 0, 1);
+    }
     case 118: { // BOOLEAN KeInsertQueueApc(PRKAPC, PVOID SystemArgument1, PVOID SystemArgument2, KPRIORITY)
-        // KAPC {Type, Size, Reserved, Thread (0x08), ApcListEntry, KernelRoutine (0x14),
-        // RundownRoutine, NormalRoutine (0x1C), NormalContext, SystemArgument1 (0x24),
-        // SystemArgument2, ApcStateIndex, ApcMode, Inserted (0x2E)}.  The normal
-        // routine runs in the thread's next alertable wait, as user APCs do here;
-        // the kernel routine is not called.
+        // Xbox KAPC (KeInitializeApc): ApcMode (2), Inserted (3), Thread (4),
+        // KernelRoutine (0x10), NormalRoutine (0x18), NormalContext (0x1C),
+        // SystemArgument1/2 (0x20/0x24).  FALSE if it is queued already.  A
+        // kernel-mode APC is queued to its thread and delivered when the
+        // thread runs below APC_LEVEL: the current thread's at once, before
+        // the call returns, at PASSIVE_LEVEL (the APC interrupt, as NT's
+        // KeInsertQueueApc lowers the IRQL), else when it lowers it; another
+        // thread's when it next runs (run_step).  A user-mode APC's normal
+        // routine runs in the thread's next alertable wait (its kernel
+        // routine is not called).
         const uint32_t apc = arg(0);
-        mem.wr32(apc + 0x24, arg(1));
-        mem.wr32(apc + 0x28, arg(2));
-        const uint32_t h = hle_thread_of_kthread(exec, *heap, mem.rd32(apc + 0x08));
-        const uint32_t normal = mem.rd32(apc + 0x1C);
-        if (!h) return finish(0, 4);
-        if (normal) {
-            heap->apcs[heap->thread_fs[h]].push_back({normal, mem.rd32(apc + 0x20), arg(1), arg(2)});
-            heap->sync_progress = true;
+        if (!mem.ok(apc, 0x28) || mem.ptr(apc + 3)[0]) return finish(0, 4);
+        mem.wr32(apc + 0x20, arg(1));
+        mem.wr32(apc + 0x24, arg(2));
+        const uint32_t kthread = mem.rd32(apc + 0x04);
+        const uint32_t me = exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) : 0;
+        uint32_t fs = 0;
+        if (kthread && kthread == me) fs = exec.ctx.fs_base;
+        else if (const uint32_t h = hle_thread_of_kthread(exec, *heap, kthread)) {
+            auto f = heap->thread_fs.find(h);
+            fs = f == heap->thread_fs.end() ? 0 : f->second;
         }
-        return finish(1, 4);
+        if (!fs) return finish(0, 4);
+        mem.ptr(apc + 3)[0] = 1;                                     // Inserted
+        if (mem.ptr(apc + 2)[0] != 0) {                             // user mode
+            mem.ptr(apc + 3)[0] = 0;
+            if (const uint32_t normal = mem.rd32(apc + 0x18))
+                heap->apcs[fs].push_back({normal, mem.rd32(apc + 0x1C), arg(1), arg(2)});
+            heap->sync_progress = true;
+            return finish(1, 4);
+        }
+        heap->kernel_apcs[fs].push_back(apc);
+        heap->sync_progress = true;
+        finish(1, 4);
+        if (fs == exec.ctx.fs_base) {
+            if (hle_irql(exec, fs) < 1) hle_deliver_kernel_apc(exec, *heap);   // [ESP] = the caller's return
+            else hle_set_irql_pending(exec, hle_irql_pending(exec) | 2u);
+        }
+        return true;
     }
     case 257:   // NTSTATUS PsSetCreateThreadNotifyRoutine(PCREATE_THREAD_NOTIFY_ROUTINE)
         heap->thread_notify = arg(0);
