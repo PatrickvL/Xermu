@@ -194,8 +194,14 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     info.ram_size = exec.ram_size;
     info.xbe_pa = xbe.empty() ? 0 : xbe_pa;
     info.xbe_size = (uint32_t)xbe.size();
-    if (!xbe.empty())
-        snprintf(info.xbe_path, sizeof info.xbe_path, "%s", xkernel_xbe_nt_path(cfg.xbe_path).c_str());
+    // XERMU_XKERNEL_LAUNCH_PATH names the XBE elsewhere, e.g.
+    // \Device\Harddisk0\Partition1\default.xbe: nxdk programs map D: to
+    // the XBE's directory and some write their logs there.
+    if (!xbe.empty()) {
+        const char* launch = getenv("XERMU_XKERNEL_LAUNCH_PATH");
+        snprintf(info.xbe_path, sizeof info.xbe_path, "%s",
+                 launch && *launch ? launch : xkernel_xbe_nt_path(cfg.xbe_path).c_str());
+    }
     // The EEPROM key, as the 2BL passes it (the certificate key has no
     // source yet).
     const char* key_env = getenv("XERMU_EEPROM_KEY");

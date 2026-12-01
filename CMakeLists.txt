@@ -1136,6 +1136,19 @@ if(_xk_enable)
             set_tests_properties(hle_time_${sample} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
         endforeach()
     endif()
+    # The Xbox kernel test suite (github.com/Cxbx-Reloaded/xbox_kernel_test_suite,
+    # a release's default.xbe, kept outside the repository) under the open
+    # kernel: it must reach its end with at least as many passing tests as
+    # the kernel passed when the minimum was last raised.
+    set(XERMU_TEST_KERNEL_SUITE_XBE "" CACHE FILEPATH "Xbox kernel test suite default.xbe for xkernel_test_suite (empty: off)")
+    if(XERMU_TEST_KERNEL_SUITE_XBE)
+        find_package(Python3 COMPONENTS Interpreter REQUIRED)
+        add_test(NAME xkernel_test_suite
+                 COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_suite_test.py
+                         $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} 73
+                 WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+        set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
+    endif()
 endif()
 
 # Tests that currently fail on every host, for reasons unrelated to the host
