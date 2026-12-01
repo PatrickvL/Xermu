@@ -13,6 +13,7 @@
 #include "ram_mirror.hpp"
 #include "flash.hpp"
 #include "pci.hpp"
+#include "pci_bars.hpp"
 #include "smbus.hpp"
 #include "pic.hpp"
 #include "pit.hpp"
@@ -96,6 +97,7 @@ struct XboxHardware {
     FlashState  flash;
     RamAperture aperture;   // NV2A BAR1 view of RAM (0xF0000000)
     PciState    pci;
+    PciBarMap   bars;       // where the BAR devices decode (pci_bars.hpp)
     SmbusState  smbus;
     SmbusState  smbus2;     // the second host controller (0xC200): no devices
     PicPair     pic;
@@ -467,6 +469,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
 
     hw->pci.init_xbox_devices();
     exec.init(&hw->mmio);
+    hw->bars.attach(&exec, &hw->mmio, &hw->pci);
 
     hw->ram = exec.phys;   // devices: physical addresses (Executor::phys)
     hw->ram_size = exec.ram_size;
@@ -479,9 +482,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                      ram_mirror_read, ram_mirror_write, exec.phys);
     hw->aperture.ram  = exec.phys;
     hw->aperture.size = std::min(exec.ram_size, NV2A_APERTURE_SIZE);
-    hw->mmio.add(NV2A_APERTURE_BASE, NV2A_APERTURE_SIZE, ram_aperture_read, ram_aperture_write, &hw->aperture);
-    hw->mmio.add(NV2A_BASE, NV2A_SIZE,
-                 nv2a_read, nv2a_write, &hw->nv2a);
+    // The GPU's BARs: fixed (moving them is not modelled; pci_bars.hpp).
+    hw->bars.add_mmio(1, 0, 0, 1, NV2A_APERTURE_SIZE, ram_aperture_read, ram_aperture_write, &hw->aperture, true);
+    hw->bars.add_mmio(1, 0, 0, 0, NV2A_SIZE, nv2a_read, nv2a_write, &hw->nv2a, true);
 
     // Wire PFIFO → PGRAPH: push buffer methods dispatch to pgraph state shadow.
     hw->nv2a.method_handler = pgraph_method_handler;
@@ -518,8 +521,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         hw->nv2a.fastmem_nv2a = exec.ram + 0xFD000000u;
     }
 
-    hw->mmio.add(APU_BASE, APU_SIZE,
-                 apu_read, apu_write, &hw->apu);
+    hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
     hw->apu.ram          = exec.phys;
     hw->apu.ram_size     = exec.ram_size;
@@ -542,8 +544,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
     audio_sink_default()->reset();
-    hw->mmio.add(ACI_BASE, ACI_SIZE,
-                 ac97_read, ac97_write, &hw->ac97);
+    hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
     hw->ide.set_irq(ide_irq_callback, &hw->pic);
@@ -559,10 +560,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // A controller in port 1, nothing pressed, until the frontend says
     // otherwise.
     xbox_pad_set_connected(hw, 0, true);
-    hw->mmio.add(USB0_BASE, USB0_SIZE,
-                 ohci_read, ohci_write, &hw->usb0);
-    hw->mmio.add(USB1_BASE, USB1_SIZE,
-                 ohci_read, ohci_write, &hw->usb1);
+    hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, ohci_read, ohci_write, &hw->usb0);
+    hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, ohci_read, ohci_write, &hw->usb1);
     hw->nvnet.ram = exec.phys;
     hw->nvnet.ram_size = exec.ram_size;
     hw->nvnet.irq_callback = nvnet_irq_callback;
@@ -577,7 +576,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         xlog::print(xlog::Level::info, "[net] user-mode NAT %s (guest 10.0.2.15, gateway 10.0.2.2)\n",
                     hw->net ? "on" : "failed to start");
     }
-    hw->mmio.add(NVNET_BASE, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet);
+    hw->bars.add_mmio(0, 4, 0, 0, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet);
     hw->mmio.add(BIOS_BASE, BIOS_SIZE,
                  flash_read, flash_write, &hw->flash);
 
@@ -624,10 +623,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x92, port92_read, port92_write, &hw->port92);
     exec.register_io_range(0x2E, 2, open_bus_read, open_bus_write);   // SuperIO (debug kits only)
 
-    for (uint16_t p = 0xC000; p <= 0xC00F; p++)
-        exec.register_io(p, smbus_io_read, smbus_io_write, &hw->smbus);
+    hw->bars.add_io(0, 1, 1, 1, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus}});
     hw->smbus2.empty_bus = true;
-    exec.register_io_range(0xC200, 16, smbus_io_read, smbus_io_write, &hw->smbus2);
+    hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}});
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
 
@@ -639,9 +637,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
     exec.register_io(0x376, ide_io_read, ide_io_write, &hw->ide);
 
-    // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports)
-    for (uint16_t p = 0xFF60; p <= 0xFF6F; p++)
-        exec.register_io(p, ide_bm_read, ide_bm_write, &hw->ide);
+    // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
+    hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}});
 
     // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
     // clock), GPE0, GPIO.
@@ -649,18 +646,20 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->acpi.pic = &hw->pic;
     hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
     hw->smbus.extsmi_user = &hw->acpi;
-    exec.register_io_range(0x8000, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi);
-    exec.register_io_range(0x8008, 4, acpi_pmtmr_read, nullptr, &hw->acpi);
+    hw->bars.add_io(0, 1, 0, 0, {
+        {0x00, 6, acpi_pm1a_read, acpi_pm1a_write, &hw->acpi},
+        {0x08, 4, acpi_pmtmr_read, nullptr, &hw->acpi},
+        {0x20, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi},
+        {0xC0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi},
+        {0x06, 2, acpi_other_read, acpi_other_write, &hw->acpi},
+        {0x0C, 0x14, acpi_other_read, acpi_other_write, &hw->acpi},
+        {0x24, 0x9C, acpi_other_read, acpi_other_write, &hw->acpi},
+        {0xDA, 0x26, acpi_other_read, acpi_other_write, &hw->acpi},
+    });
     // The PM timer only follows the device clock: polling loops on it may
     // be skipped up to the next device tick (Executor::poll_fast_forward).
     exec.add_pure_io_read(0x8008, 4);
     if (const char* ff = std::getenv("XERMU_POLL_FF")) exec.poll_fast_forward = std::atoi(ff) != 0;
-    exec.register_io_range(0x8020, 4, acpi_gpe0_read, acpi_gpe0_write, &hw->acpi);
-    exec.register_io_range(0x80C0, 26, acpi_gpio_read, acpi_gpio_write, &hw->acpi);
-    exec.register_io_range(0x8006, 2, acpi_other_read, acpi_other_write, &hw->acpi);
-    exec.register_io_range(0x800C, 0x14, acpi_other_read, acpi_other_write, &hw->acpi);
-    exec.register_io_range(0x8024, 0x9C, acpi_other_read, acpi_other_write, &hw->acpi);
-    exec.register_io_range(0x80DA, 0x26, acpi_other_read, acpi_other_write, &hw->acpi);
 
     // NV2A PFIFO: The GPU compute shader is the sole method dispatcher.
     // The NV2A thread is disabled — it would race with the compute shader

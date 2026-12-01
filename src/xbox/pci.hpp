@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 #include <cstdint>
 #include <cstring>
+#include <utility>
 
 #include "address_map.hpp"
 
@@ -51,6 +52,30 @@ struct PciState {
     // reads back (written value & mask) | its type bits, so writing all
     // ones reads the size mask (PCI 2.2, 6.2.5.1).
     uint32_t bar_mask[2][MAX_DEVS][8][6] = {};
+    // Called after a write that changed a function's command register or
+    // one of its BARs (PciBarMap: where the devices decode).
+    void (*bars_changed)(void* user, int bus, int dev, int fn) = nullptr;
+    void* bars_user = nullptr;
+
+    uint32_t bar_raw(int bus, int dev, int fn, int idx) const {
+        uint32_t v;
+        memcpy(&v, config[bus][dev][fn] + pci_cfg::BAR0 + 4 * idx, 4);
+        return v;
+    }
+    // A BAR's address (type bits masked off), size and whether the
+    // function's command register enables its kind of decoding.
+    uint32_t bar_base(int bus, int dev, int fn, int idx) const {
+        const uint32_t v = bar_raw(bus, dev, fn, idx);
+        return v & ((v & 1) ? 0xFFFFFFFCu : 0xFFFFFFF0u);
+    }
+    uint32_t bar_size(int bus, int dev, int fn, int idx) const {
+        const uint32_t m = bar_mask[bus][dev][fn][idx];
+        return m & (~m + 1);   // the lowest address bit a write can set
+    }
+    bool decodes(int bus, int dev, int fn, int idx) const {
+        const uint8_t cmd = config[bus][dev][fn][pci_cfg::COMMAND];
+        return (bar_raw(bus, dev, fn, idx) & 1) ? (cmd & 1) : (cmd & 2);
+    }
 
     void set_id(int bus, int dev, int fn, uint16_t vendor, uint16_t device,
                 uint8_t cls, uint8_t subcls, uint8_t progif, uint8_t rev) {
@@ -159,6 +184,24 @@ struct PciState {
         define_bar(1, 0, 0, 0, NV2A_BASE, NV2A_SIZE);                   // registers
         define_bar(1, 0, 0, 1, NV2A_APERTURE_BASE | 8, NV2A_APERTURE_SIZE); // RAM aperture, prefetchable
         set_irq(1, 0, 0, 3, 1);
+
+        // Command registers as a title finds them: the MCPX, the X-codes
+        // and the kernel leave decoding enabled (HLE runs no firmware, so
+        // this is the start state).  I/O and memory decoding where the
+        // function has such BARs, bus mastering for the DMA devices.  The
+        // exact values are not read from a console.
+        for (int bus = 0; bus < 2; ++bus)
+            for (int dev = 0; dev < MAX_DEVS; ++dev)
+                for (int fn = 0; fn < 8; ++fn) {
+                    uint16_t cmd = 0;
+                    for (int i = 0; i < 6; ++i)
+                        if (bar_mask[bus][dev][fn][i]) cmd |= (bar_raw(bus, dev, fn, i) & 1) ? 0x1 : 0x2;
+                    config[bus][dev][fn][pci_cfg::COMMAND] = uint8_t(cmd);
+                }
+        for (auto [bus, dev] : {std::pair{0, 2}, {0, 3}, {0, 4}, {0, 5}, {0, 6}, {0, 9}, {1, 0}})
+            config[bus][dev][0][pci_cfg::COMMAND] |= 0x04;      // bus master
+        config[0][30][0][pci_cfg::COMMAND] = 0x07;              // AGP bridge: forwards I/O, memory, masters
+        config[0][0][0][pci_cfg::COMMAND]  = 0x06;              // host bridge: memory, master
     }
 
     // Whether a config write may change byte 'off' (the rest is read-only:
@@ -175,6 +218,8 @@ struct PciState {
 
     void write(int bus, int dev, int fn, int off, uint32_t val, unsigned size) {
         uint8_t* c = config[bus][dev][fn];
+        uint8_t before[0x28];
+        memcpy(before, c, sizeof before);
         for (unsigned i = 0; i < size; ++i) {
             const int o = off + int(i);
             const uint8_t b = uint8_t(val >> (8 * i));
@@ -192,6 +237,7 @@ struct PciState {
                 c[o] = b;
             }
         }
+        if (bars_changed && memcmp(before, c, sizeof before) != 0) bars_changed(bars_user, bus, dev, fn);
     }
 };
 
