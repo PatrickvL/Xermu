@@ -225,6 +225,9 @@ struct XboxSystem {
     uint32_t                  irq_lines_seen = 0;
     uint64_t                  irq_checked_at = ~0ull;
     bool                      in_isr_phase = false;   // run_step is calling ISRs and DPCs
+    // Device time the current thread has kept running past waits that the
+    // GPU ended (see run_step): bounded so the other threads still run.
+    uint64_t                  gpu_wait_run_ticks = 0;
 
     XboxSystem() : exec(std::make_unique<Executor>()) {}
 
@@ -1175,6 +1178,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.exec->ctx.halted = false;
     sys.exec->ctx.stop_reason = StopReason::none;
     sys.hle_heap.wait_retry = false;
+    const uint64_t step_start_time = sys.hw->device_time;
     const RunExit why = sys.exec->run(sys.exec->ctx.eip, max_steps);
 
     // Deadlock breaker: when the runnable threads keep retrying waits (or
@@ -1188,7 +1192,29 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // and timeouts end and vblanks keep coming while every thread waits.
     // The same when a spin heuristic yielded: the guest is polling for
     // something (a DSP, a timer, the GPU) that only device time brings.
-    if ((sys.hle_heap.wait_retry || why == RunExit::yielded) && sys.exec->tick_fn)
+    // A thread that spins on the GPU (D3D waiting for a push buffer
+    // semaphore or a fence) sees the GPU's progress only once the pusher
+    // has run, and the pusher otherwise runs once per scheduler step: each
+    // wait then cost a step of every thread (Smashing Drive, waiting once per
+    // draw, drew about a frame a second).  The GPU works alongside the CPU
+    // on hardware, so the pusher runs now; when it consumed push buffer the
+    // spinning thread goes on in the next step, without the blocked-step
+    // time advance, up to GPU_WAIT_RUN_TICKS of device time (about 10 ms,
+    // a choice, not a hardware quantum) before the next thread's turn.
+    bool gpu_progress = false;
+    if (why == RunExit::yielded && !sys.hle_heap.wait_retry) {
+        auto& nv = sys.hw->nv2a;
+        const uint32_t get = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (get != nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]) {
+            nv.resume_fifo();
+            gpu_progress = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != get;
+        }
+    }
+    constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160;
+    const uint64_t ran = sys.hw->device_time - step_start_time;
+    const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
+    sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
+    if ((sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) && sys.exec->tick_fn)
         for (int t = 0; t < 716; ++t) sys.exec->tick_fn(sys.exec->tick_user);
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
@@ -1250,7 +1276,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
 
     // --- Yield (spin-wait or max_steps exhausted): switch to next thread ---
-    if (sys.exec->ctx.halted || why == RunExit::yielded || sys.threads.size() > 1) {
+    if (!keep_running && (sys.exec->ctx.halted || why == RunExit::yielded || sys.threads.size() > 1)) {
         int next = sys.next_alive_thread(cur);
         // A thread NtResumeThread just released runs next (see there).
         if (const uint32_t h = sys.hle_heap.resume_handle) {
