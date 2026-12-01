@@ -1409,6 +1409,104 @@ struct ApuVoiceSource {
             else { cbo = ebo; off = stopped = true; }
         }
     }
+    // `n` samples into o0 / o1, the same as `n` calls of next(): runs of
+    // samples within one buffer page, stream segment or ADPCM block are
+    // converted straight from RAM.
+    void fill(float* o0, float* o1, uint32_t n) {
+        while (n > 0) {
+            const uint32_t k = run(o0, o1, n);
+            if (k == 0) { float s[2]; next(s); *o0++ = s[0]; *o1++ = s[1]; n--; continue; }
+            o0 += k; o1 += k; n -= k;
+        }
+    }
+
+private:
+    float conv(const uint8_t* p) const {
+        using namespace apu_vp;
+        uint32_t raw = 0;
+        memcpy(&raw, p, container);
+        switch (sample_size) {
+        case fmt::SS_U8:  return u8_to_float((uint8_t)raw);
+        case fmt::SS_S16: return s16_to_float((int16_t)raw);
+        case fmt::SS_S24: return s24_to_float(raw);
+        default:          return s32_to_float((int32_t)raw);
+        }
+    }
+    // Up to `n` samples the fast way, moving on as next() does; 0 when the
+    // next sample needs next() (a stopped voice, a segment to load, a frame
+    // across a page boundary or outside RAM).
+    uint32_t run(float* o0, float* o1, uint32_t n) {
+        using namespace apu_vp;
+        if (stopped) return 0;
+        uint32_t k;                                   // samples to the end of the buffer / segment
+        if (stream) {
+            if (!seg_loaded || cbo >= seg_len) return 0;
+            k = seg_len - cbo;
+        } else {
+            if (cbo > ebo) return 0;
+            k = ebo - cbo + 1;
+        }
+        if (k > n) k = n;
+        const uint32_t base = stream ? 0 : ba;
+        if (adpcm) {
+            const uint32_t block = cbo / ADPCM_BLOCK_SAMPLES, at = cbo % ADPCM_BLOCK_SAMPLES;
+            if (k > ADPCM_BLOCK_SAMPLES - at) k = ADPCM_BLOCK_SAMPLES - at;
+            const uint64_t key = ((uint64_t)(stream ? seg_pa : 0) << 32) | block;
+            if (key != block_key) {
+                block_key = key;
+                uint8_t raw[ADPCM_BLOCK_BYTES * 2];
+                read_bytes(base + block * block_bytes, raw, ADPCM_BLOCK_BYTES * channels);
+                adpcm_decode_block(raw, channels, dec);
+            }
+            const int16_t* d = dec + at * channels;
+            for (uint32_t i = 0; i < k; ++i, d += channels) {
+                o0[i] = s16_to_float(d[0]);
+                o1[i] = s16_to_float(d[channels - 1]);
+            }
+        } else {
+            const uint32_t linear = base + cbo * frame_bytes;
+            const uint32_t need = channels == 2 ? 2 * container : container;   // bytes read per frame
+            uint64_t pa, avail;                       // bytes readable from pa
+            if (stream) {
+                pa = (uint64_t)seg_pa + linear;
+                avail = ~0ull;
+            } else {
+                const uint32_t p = buffer_pa(linear);
+                if (p == ~0u) return 0;
+                pa = p;
+                avail = papu::SGE_PAGE - linear % papu::SGE_PAGE;
+            }
+            if (!apu.ram || pa >= apu.ram_size) return 0;
+            if (avail > apu.ram_size - pa) avail = apu.ram_size - pa;
+            if (avail < need) return 0;
+            const uint64_t fit = (avail - need) / frame_bytes + 1;
+            if (k > fit) k = (uint32_t)fit;
+            const uint8_t* s = apu.ram + pa;
+            if (sample_size == fmt::SS_S16 && container == 2) {
+                const uint32_t second = channels == 2 ? 2 : 0;
+                for (uint32_t i = 0; i < k; ++i, s += frame_bytes) {
+                    int16_t v0, v1;
+                    memcpy(&v0, s, 2);
+                    memcpy(&v1, s + second, 2);
+                    o0[i] = s16_to_float(v0);
+                    o1[i] = s16_to_float(v1);
+                }
+            } else {
+                for (uint32_t i = 0; i < k; ++i, s += frame_bytes) {
+                    o0[i] = conv(s);
+                    o1[i] = channels == 2 ? conv(s + container) : o0[i];
+                }
+            }
+        }
+        cbo += k;
+        if (stream) {
+            if (cbo >= seg_len) next_segment();
+        } else if (cbo > ebo) {
+            if (loop && lbo <= ebo) cbo = lbo;
+            else { cbo = ebo; off = stopped = true; }
+        }
+        return k;
+    }
 };
 
 // Process voice `v` for the frame: its play result in j.play, its samples
@@ -1538,14 +1636,9 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
             r.notify = src.notify;
             r.off = src.off;
         };
-        if (consumed == 0) save();
-        for (uint32_t k = 0; k < count; ++k) {
-            float smp[2];
-            src.next(smp);
-            s0[k] = smp[0];
-            s1[k] = smp[1];
-            if (k + 1 == consumed) save();
-        }
+        src.fill(s0, s1, consumed);
+        save();
+        src.fill(s0 + consumed, s1 + consumed, count - consumed);
         r.frac = (uint32_t)(total & 0xFFFF);
         // A mono voice's second channel repeats its first (ApuVoiceSource::
         // fetch), and so does its history unless the voice was stereo

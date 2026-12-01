@@ -111,6 +111,22 @@ samples at a time on x86-64 (same results bit for bit; a mono voice's
 second channel is not computed twice): VP 41-42 µs, the run 10 % shorter
 (16.6-16.9 s to 14.9-15.1 s).
 
+Measured again 2026-12-01 (Ultra Bust-A-Move, HLE, 27.6 s of guest time,
+`XERMU_DEVICE_THREADS=1`, AC power, three interleaved runs each, other
+sessions loading the host): GP 122-132 µs per frame, because the effect
+code DirectSound runs with SR.SM set (a 32-iteration loop at
+P:$0739-$0760 in this title) was left to the interpreter: 11 030 of
+about 13 200 GP instructions per frame ran in compiled blocks.  The JIT
+now compiles such blocks (13 060 per frame): GP 54-80 µs.  The VP now
+reads runs of source samples straight from RAM instead of one sample at
+a time through the page and container checks, and the resampler loads
+each kernel point as a pair (value, difference to the next): VP 43-46 ->
+25-33 µs.  The whole run went from 10.9-12.2 s to 6.9-9.4 s of wall time
+(7.9-8.8 s -> 5.0-6.8 s per 20 guest seconds).  Halo (19.4 guest
+seconds, two runs each): GP 57-59 -> 47-53 µs, VP 14.4-14.8 ->
+11.1-12.1 µs.  Output identical (WAV md5, Ultra Bust-A-Move, Galleon,
+Halo, both thread modes).
+
 ## Verifying sound headlessly
 
     XERMU_AUDIO_WAV=out.wav XERMU_HDD_DIR=<scratch> test_runner --run-steps N game.xbe
@@ -158,7 +174,7 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   |N| > M+1, a plain add for N = M+1), reverse carry for (Rn)- and -Nn,
   multiple wrap-around for every M with bits 15:14 = 10; REP #0 skips its
   instruction, DO with a count of 0 annuls the loop; SR.SM saturation
-  (interpreted; the JIT leaves blocks to the interpreter while SM is set);
+  (the JIT compiles a block for the SM it finds and guards it);
   IFcc / IFcc.U (were decoded as register moves); MAX/MAXM set C when no
   transfer happens; multiply-with-shift counts 0 and >= 24 give 0; one
   DO-loop end per instruction (nested loops sharing LA); SC counts pushes

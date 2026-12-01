@@ -985,6 +985,79 @@ static void test_hrtf() {
     }
 }
 
+// ApuVoiceSource::fill (runs straight from RAM) gives what as many next()
+// calls give, sample for sample and in the position it leaves: buffers
+// with loops and ends, pages out of order and one outside RAM, every
+// container and sample size, ADPCM, blocks wider than the channels, and
+// streams with segments to load, empty segments and ended SSLs.
+static void test_voice_fill() {
+    using namespace apu_vp;
+    std::unique_ptr<ApuState> apu = std::make_unique<ApuState>();
+    std::vector<uint8_t> ram(0x100000);
+    uint64_t rng = 0x243F6A8885A308D3ull;
+    auto rnd = [&] { rng ^= rng << 13; rng ^= rng >> 7; rng ^= rng << 17; return rng; };
+    for (auto& b : ram) b = (uint8_t)rnd();
+    apu->ram = ram.data();
+    apu->ram_size = (uint32_t)ram.size();
+    constexpr uint32_t kSge = 0x1000, kSsl = 0x2000, kPages = 0x10000;
+    for (uint32_t i = 0; i < 64; ++i) {          // pages out of order; entry 13 outside RAM
+        const uint32_t pa = i == 13 ? 0xFFFFF000u : kPages + ((i * 37) % 64) * 0x1000;
+        memcpy(ram.data() + kSge + i * 4, &pa, 4);
+    }
+    uint32_t bad = 0, cases = 0;
+    for (int round = 0; round < 400; ++round) {
+        ApuVoicePos pos;
+        const bool stream = round % 3 == 2;
+        if (stream) {
+            for (uint32_t l = 0; l < 2; ++l) {
+                pos.ssl_base[l] = l * 8;
+                pos.ssl_count[l] = (round / 3) % 7 == 0 && l == 1 ? 0 : 1 + (uint32_t)(rnd() % 4);
+            }
+            for (uint32_t e = 0; e < 16; ++e) {    // segments: address, length (some empty, one past RAM)
+                const uint32_t seg[2] = {e == 5 ? 0xFFFF0u : kPages + (uint32_t)(rnd() % 0x30000),
+                                         rnd() % 9 == 0 ? 0u : 1 + (uint32_t)(rnd() % 300)};
+                memcpy(ram.data() + kSsl + e * 8, seg, 8);
+            }
+        }
+        auto make = [&] {
+            ApuVoiceSource s(*apu, pos);
+            s.vpsgeaddr = kSge;
+            s.vpssladdr = kSsl;
+            s.stream = stream;
+            s.loop = round & 4;
+            s.persist = round & 8;
+            s.channels = 1 + (round & 1);
+            const uint32_t cs = (round / 16) % 4;
+            s.adpcm = cs == fmt::CS_ADPCM;
+            s.container = cs == fmt::CS_B8 ? 1 : cs == fmt::CS_B16 ? 2 : 4;
+            s.sample_size = (round / 64) % 4;
+            const uint32_t spb = s.channels + ((round / 256) & 1);
+            s.frame_bytes = s.container * spb;
+            s.block_bytes = ADPCM_BLOCK_BYTES * spb;
+            s.ba = (round * 1237u) % 0x8000;
+            s.ebo = 1 + (round * 7919u) % 3000;
+            s.lbo = round % 5 == 0 ? s.ebo + 1 : (round * 31u) % (s.ebo + 1);
+            s.cbo = round % 11 == 0 ? s.ebo + 3 : (round * 131u) % (s.ebo + 1);
+            return s;
+        };
+        ApuVoiceSource a = make(), b = make();
+        constexpr uint32_t N = 2000;
+        std::vector<float> a0(N), a1(N), b0(N), b1(N);
+        for (uint32_t i = 0; i < N; ++i) { float smp[2]; a.next(smp); a0[i] = smp[0]; a1[i] = smp[1]; }
+        for (uint32_t i = 0; i < N;) {
+            const uint32_t k = std::min<uint32_t>(N - i, (uint32_t)(rnd() % 100));
+            b.fill(&b0[i], &b1[i], k);
+            i += k;
+        }
+        ++cases;
+        if (memcmp(a0.data(), b0.data(), N * 4) || memcmp(a1.data(), b1.data(), N * 4) || a.cbo != b.cbo ||
+            a.ssl_index != b.ssl_index || a.ssl_seg != b.ssl_seg || a.notify != b.notify || a.off != b.off ||
+            a.stopped != b.stopped)
+            ++bad;
+    }
+    CHECK(bad == 0, "voice source: fill equals next(): %u of %u cases differ", bad, cases);
+}
+
 int main() {
     test_adpcm();
     test_envelope();
@@ -992,6 +1065,7 @@ int main() {
     test_hrtf();
     test_resampler();
     test_res_frame();
+    test_voice_fill();
     test_best_guesses();
     test_voice_lock();
     test_owed_frames();

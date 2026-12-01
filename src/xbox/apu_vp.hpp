@@ -226,6 +226,21 @@ inline const float* res_table() {
     return tab.k;
 }
 
+// The kernel as pairs {k[i], k[i + 1] - k[i]} (the interpolation's two
+// terms, the difference rounded as res_kernel rounds it).
+struct ResPair { float k, d; };
+inline const ResPair* res_pairs() {
+    struct Pairs {
+        ResPair p[RES_HALF * RES_TABLE_PER + 1];
+        Pairs() {
+            const float* k = res_table();
+            for (uint32_t i = 0; i < RES_HALF * RES_TABLE_PER + 1; ++i) p[i] = {k[i], k[i + 1] - k[i]};
+        }
+    };
+    static const Pairs tab;
+    return tab.p;
+}
+
 inline float res_kernel(float t) {
     constexpr uint32_t PER = RES_TABLE_PER;
     const float* k = res_table();
@@ -266,7 +281,7 @@ inline void res_sample(const float* b0, const float* b1, uint32_t idx, float fra
 inline void res_frame(const float* b0, const float* b1, bool mono, uint32_t idx0, uint64_t phase, uint32_t step,
                       float scale, uint32_t n, float* o0, float* o1) {
 #if defined(__x86_64__) || defined(_M_X64)
-    const float* k = res_table();
+    const ResPair* kp = res_pairs();
     const float inv = 1.0f / scale;
     const int32_t reach = (int32_t)std::ceil(RES_HALF * scale);
     const __m128 vinv = _mm_set1_ps(inv), vper = _mm_set1_ps((float)RES_TABLE_PER);
@@ -291,10 +306,15 @@ inline void res_frame(const float* b0, const float* b1, bool mono, uint32_t idx0
             ii = _mm_or_si128(_mm_and_si128(_mm_castps_si128(inside), ii), _mm_andnot_si128(_mm_castps_si128(inside), vimax));
             alignas(16) int32_t ix[4];
             _mm_store_si128(reinterpret_cast<__m128i*>(ix), ii);
-            const __m128 k0 = _mm_setr_ps(k[ix[0]], k[ix[1]], k[ix[2]], k[ix[3]]);
-            const __m128 k1 = _mm_setr_ps(k[ix[0] + 1], k[ix[1] + 1], k[ix[2] + 1], k[ix[3] + 1]);
+            // {k, d} of each lane: two pairs per register, then k0 = the four k, kd = the four d
+            const __m128 p01 = _mm_unpacklo_ps(_mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[0]))),
+                                               _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[1]))));
+            const __m128 p23 = _mm_unpacklo_ps(_mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[2]))),
+                                               _mm_castpd_ps(_mm_load_sd(reinterpret_cast<const double*>(kp + ix[3]))));
+            const __m128 k0 = _mm_movelh_ps(p01, p23);
+            const __m128 kd = _mm_movehl_ps(p23, p01);
             const __m128 f = _mm_sub_ps(a, _mm_cvtepi32_ps(ii));
-            const __m128 w = _mm_and_ps(inside, _mm_add_ps(k0, _mm_mul_ps(_mm_sub_ps(k1, k0), f)));
+            const __m128 w = _mm_and_ps(inside, _mm_add_ps(k0, _mm_mul_ps(kd, f)));
             const __m128 s0 = _mm_setr_ps(b0[idx[0] + t], b0[idx[1] + t], b0[idx[2] + t], b0[idx[3] + t]);
             a0 = _mm_add_ps(a0, _mm_mul_ps(w, s0));
             if (!mono) {
