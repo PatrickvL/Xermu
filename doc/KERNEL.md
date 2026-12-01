@@ -696,14 +696,17 @@ seconds), the gaps each title found first, all fixed:
 | Namco Museum | 89 after 5.2 G | none: after loading its menu script it waits on time() (5 million calls, as under HLE) for about 5 G instructions, then loads the games' graphics and presents |
 | Turok Evolution | 60 | none (its probes for loose text files fail as they should; the text is in its archives) |
 
-The test disk's data partition has 512 MiB and the others 16 MiB each
-(`xbox::xkernel_title_disk`; with a 16 MiB data partition Halo asks for
-2600 free blocks before it will save);
-`XERMU_XKERNEL_CACHE_MB` (up to a retail disk's 750, held in RAM with zero pages mapped as written) enlarges partition 5, the
-utility drive, in `test_xkernel_boot` and `xermu_capture`.
+The test disk's data partition has 512 MiB, the shell partition 16 MiB
+and the three cache partitions a retail disk's 750 MiB each
+(`xbox::xkernel_title_disk`; held in RAM with zero pages mapped as
+written).  With a 16 MiB data partition Halo asks for 2600 free blocks
+before it will save; with 16 MiB cache partitions Halo's map cache and
+Blowout's copy of its sound archive fail.  `XERMU_XKERNEL_CACHE_MB` (16
+to 750) makes the cache partitions smaller in `test_xkernel_boot` and
+`xermu_capture`.
 
 In `xermu_capture --xkernel` runs (tested 2026-12-01): Halo, with
-`XERMU_XKERNEL_CACHE_MB=750`, reaches its main menu by step 2000, then,
+750 MiB cache partitions, reaches its main menu by step 2000, then,
 with START and A presses, saves a profile, takes the difficulty select and
 reaches its first level from about step 10000.  Blowout reaches its mission
 select by step 6500, once its save enumeration can open names relative to

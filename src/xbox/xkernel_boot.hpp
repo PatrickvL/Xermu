@@ -63,16 +63,16 @@ inline std::string xkernel_xbe_nt_path(const std::string& host_path) {
 // formatted FATX with 16 KiB clusters, as retail disks have (XAPI checks
 // the cluster size), and empty roots.  The data partition has 512 MiB
 // (32 K blocks; titles refuse to save, or ask to free blocks, when it has
-// fewer than they need: Halo asks for 2600), the others 16 MiB each.
-// `cache5_mb` makes partition 5, the utility drive titles copy their data
-// to (Halo's maps, Galleon's resources), larger: up to a retail disk's
-// 750 MiB.  The image is held in RAM, zero pages mapped
-// lazily, so only what the title writes takes memory.
-// XERMU_XKERNEL_CACHE_MB: partition 5's size for the tools (opt-in; 16 MiB
-// without it).
-inline uint32_t xkernel_cache5_mb_from_env() {
+// fewer than they need: Halo asks for 2600), the shell partition 16 MiB,
+// and the three cache partitions a retail disk's 750 MiB each (titles
+// copy their data to the utility drive: Halo's maps, Galleon's resources,
+// Blowout's 83 MB sound archive).  The image is held in RAM, zero pages
+// mapped lazily, so only what the title writes takes memory.
+// XERMU_XKERNEL_CACHE_MB: smaller cache partitions for the tools (16 to
+// 750 MiB; 750 without it).
+inline uint32_t xkernel_cache_mb_from_env() {
     const char* e = getenv("XERMU_XKERNEL_CACHE_MB");
-    return e && *e ? (uint32_t)strtoul(e, nullptr, 10) : 16;
+    return e && *e ? (uint32_t)strtoul(e, nullptr, 10) : 750;
 }
 
 // A zero-filled disk image whose pages the host maps when first written
@@ -98,11 +98,12 @@ private:
     size_t size_ = 0;
 };
 
-inline XkernelDisk xkernel_title_disk(uint32_t cache5_mb = 16) {
+inline XkernelDisk xkernel_title_disk(uint32_t cache_mb = 750) {
     constexpr uint32_t PARTS = 5, FIRST_LBA = 8, CLUSTER = 16384, SMALL_SECTORS = 32768, DATA_SECTORS = 512 * 2048;
-    if (cache5_mb < 16) cache5_mb = 16;
-    if (cache5_mb > 750) cache5_mb = 750;
-    uint32_t sectors[PARTS] = {DATA_SECTORS, SMALL_SECTORS, SMALL_SECTORS, SMALL_SECTORS, cache5_mb * 2048};
+    if (cache_mb < 16) cache_mb = 16;
+    if (cache_mb > 750) cache_mb = 750;
+    const uint32_t cache = cache_mb * 2048;
+    uint32_t sectors[PARTS] = {DATA_SECTORS, SMALL_SECTORS, cache, cache, cache};
     auto put32 = [](XkernelDisk& v, size_t off, uint32_t x) { memcpy(&v[off], &x, 4); };
     uint64_t total = FIRST_LBA;
     for (uint32_t s : sectors) total += s;

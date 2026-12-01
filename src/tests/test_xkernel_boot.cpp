@@ -402,7 +402,7 @@ int main(int argc, char** argv) {
         sys.hw->ide.secondary.attach_disc(dvd_disc.data(), dvd_disc.size());
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
-        title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache5_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
+        title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
         sys.hw->ide.primary.image_data = title_disk.data();
         sys.hw->ide.primary.image_size = title_disk.size();
     }
