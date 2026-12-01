@@ -3,15 +3,17 @@
 """Run the Xbox kernel test suite (github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
 under the HLE kernel and count its results.
 
-usage: hle_suite_test.py <test_runner> <suite default.xbe or ""> <min passed>
+usage: hle_suite_test.py <test_runner> <suite default.xbe or ""> <min passed> [env var] [config lines...]
 
-The XBE comes from the argument, else from the XERMU_TEST_KERNEL_SUITE_XBE
-environment variable; exit 77 (skipped) without one.  The suite writes its
+The XBE comes from the argument, else from the environment variable (default
+XERMU_TEST_KERNEL_SUITE_XBE); exit 77 (skipped) without one.  Config lines
+(the expanded suite's config.txt, e.g. disable-video=1) are written to
+config.txt next to the XBE.  The suite writes its
 log to D:\\kernel_tests.log and stops at once if it cannot, so it is
 launched as if it were on the hard disk's data partition
 (XERMU_XKERNEL_LAUNCH_PATH; the HLE copies the XBE there), with a hard disk
 of its own that is deleted afterwards.  Its results are read from its debug
-output.  Fails unless the suite reaches its end within 300 guest seconds and
+output.  Fails unless the suite reaches its end within 600 guest seconds and
 at least <min passed> tests pass.
 """
 import os
@@ -27,15 +29,21 @@ def main():
         print(__doc__)
         return 2
     runner, xbe, min_passed = sys.argv[1], sys.argv[2], int(sys.argv[3])
-    xbe = xbe or os.environ.get('XERMU_TEST_KERNEL_SUITE_XBE', '')
+    var = sys.argv[4] if len(sys.argv) > 4 else 'XERMU_TEST_KERNEL_SUITE_XBE'
+    config = sys.argv[5:]
+    xbe = xbe or os.environ.get(var, '')
     if not xbe or not os.path.isfile(xbe):
-        print(f"no kernel test suite XBE ({xbe or 'XERMU_TEST_KERNEL_SUITE_XBE unset'})")
+        print(f"no kernel test suite XBE ({xbe or var + ' unset'})")
         return 77
     hdd = tempfile.mkdtemp(prefix='xermu_hle_suite_')
     try:
+        if config:
+            os.makedirs(os.path.join(hdd, 'Partition1'))
+            with open(os.path.join(hdd, 'Partition1', 'config.txt'), 'w', newline='') as f:
+                f.write(''.join(line + '\r\n' for line in config))
         env = dict(os.environ, XERMU_XKERNEL_LAUNCH_PATH='\\Device\\Harddisk0\\Partition1\\default.xbe',
                    XERMU_HDD_DIR=hdd)
-        run = subprocess.run([runner, '--guest-seconds', '300', '--run-steps', '100000000', xbe],
+        run = subprocess.run([runner, '--guest-seconds', '600', '--run-steps', '100000000', xbe],
                              env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     finally:
         shutil.rmtree(hdd, ignore_errors=True)

@@ -515,6 +515,10 @@ inline void write_guest_ansi_string(uint8_t* ram, uint32_t str_va,
     memcpy(ram + buf_va, text, len + 1);
 }
 
+// The KPRCB's DpcRoutineActive (KPCR + 0x58): set while a DPC routine runs
+// (KeIsExecutingDpc; the Xbox kernel test suite reads and writes it).
+constexpr uint32_t KPCR_DPC_ROUTINE_ACTIVE = 0x58;
+
 // OBJECT_TYPE {AllocateProcedure, FreeProcedure, CloseProcedure,
 // DeleteProcedure, ParseProcedure, DefaultObject, PoolTag} and the
 // OBJECT_HEADER {PointerCount, HandleCount, Type, Flags} before each object
@@ -701,6 +705,22 @@ struct XbeHeap {
     // the timer expires, as TimerApcRoutine(Context, TimeLow, TimeHigh).
     struct Timer { uint64_t due = 0, period = 0; uint32_t dpc = 0, apc = 0, apc_context = 0, apc_fs = 0; };
     std::map<uint32_t, Timer> timers;
+    // KeStallExecutionProcessor's busy-wait: where each stalling thread's
+    // (FS base) ends on the device clock, and the ticks up to there for
+    // run_step to let pass after the thread's run.
+    std::unordered_map<uint32_t, uint64_t> stall_until;
+    uint64_t stall_ticks = 0;
+    // Whether a timer is due at interrupt time `now` (hle_irq_check, once per
+    // device tick): the earliest due time is cached (timers_min) and looked
+    // up again only once it passed.
+    uint64_t timers_min = 0;
+    bool timer_due(uint64_t now) {
+        if (timers.empty() || now < timers_min) return false;
+        uint64_t m = UINT64_MAX;
+        for (const auto& [a, t] : timers) m = std::min(m, t.due);
+        timers_min = m;
+        return now >= m;
+    }
     // Interrupt time (100 ns since boot) from the device clock.
     uint64_t interrupt_time() const;
 
@@ -964,6 +984,9 @@ struct XbeHeap {
 
     // Pending DPCs queued by KeSetTimer/KeSetTimerEx
     std::vector<PendingDpc> pending_dpcs;
+    // run_step is calling ISRs and DPCs (XboxSystem::in_isr_phase): a DPC
+    // inserted now is queued, not run at once.
+    bool in_dispatch = false;
 
     // Host-backed file system
     std::string xbe_directory;  // host directory containing the XBE
@@ -1198,6 +1221,9 @@ struct XbeHeap {
         apcs.clear();
         pending_apcs.clear();
         timers.clear();
+        timers_min = 0;
+        stall_ticks = 0;
+        stall_until.clear();
         thread_fs.clear();
         thread_priority.clear();
         thread_disable_boost.clear();
@@ -1218,7 +1244,7 @@ struct XbeHeap {
         wait_objects.clear();
         refs.clear();
         file_object_of.clear();
-        wait_retry = yield_step = sync_progress = false;
+        wait_retry = yield_step = sync_progress = in_dispatch = false;
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
@@ -1881,6 +1907,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
     const bool was = heap.timers.erase(timer) > 0;
     heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
                                         apc ? exec.ctx.fs_base : 0};
+    heap.timers_min = std::min(heap.timers_min, due);
     if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
         const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
         (*pptr(exec, timer + 3)) = 1;                            // Inserted
@@ -2784,11 +2811,13 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
             uint32_t routine = 0, context = 0;
             memcpy(&routine, ram + dpc + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
             memcpy(&context, ram + dpc + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
-            bool queued = false;
+            bool queued = ram[dpc + 2] != 0;                         // Inserted
             for (const auto& d : heap.pending_dpcs) queued |= hle_ram_pa(ctx, d.dpc_va) == dpc;
             const uint64_t st = boot_system_time + now;
-            if (routine && !queued)
+            if (routine && !queued) {
                 heap.pending_dpcs.push_back({routine, context, t.dpc, (uint32_t)st, (uint32_t)(st >> 32)});
+                ram[dpc + 2] = 1;
+            }
         }
         if (t.period) {
             t.due += t.period;
@@ -3188,6 +3217,10 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_IO_COMPLETION_RETURN: io_completion_returned(exec, *heap); return true;   // hle_io.hpp
     case HLE_IO_SYNC_RETURN:       io_sync_returned(exec, *heap); return true;
     case HLE_IO_SYNC_WAIT:         io_sync_wait(exec, *heap); return true;
+    case HLE_DPC_RETURN:                    // a DPC KeInsertQueueDpc ran at once returned: TRUE
+        if (exec.ctx.fs_base) guest_mem(exec).wr32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE, 0);
+        exec.ctx.gp[GP_EAX] = 1;
+        return true;
     case 265:                      rtl_capture_context(exec); return true;   // RtlCaptureContext (hle_seh.hpp)
     case HLE_THREAD_PARKED:                 // stopped for good: run the stub again
         exec.ctx.eip -= 7;
@@ -3695,10 +3728,9 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_KeQueryInterruptTime: {
-        // ULONGLONG KeQueryInterruptTime(void): 100 ns units since boot (EDX:EAX)
-        uint32_t ms = 0;
-        memcpy(&ms, gptr(exec, KDATA_KeTickCount()), 4);
-        uint64_t t = (uint64_t)ms * 10000u;
+        // ULONGLONG KeQueryInterruptTime(void): 100 ns units since boot
+        // (EDX:EAX), from the device clock (was KeTickCount's whole ms)
+        const uint64_t t = heap->interrupt_time();
         exec.ctx.gp[GP_EAX] = (uint32_t)t;
         exec.ctx.gp[GP_EDX] = (uint32_t)(t >> 32);
         return true;
@@ -4258,10 +4290,34 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_KeStallExecutionProcessor:
-        // void KeStallExecutionProcessor(ULONG MicroSeconds)
-        stdcall_cleanup(exec, 1);
+    case ORD_KeStallExecutionProcessor: {
+        // void KeStallExecutionProcessor(ULONG MicroSeconds): the processor
+        // busy-waits that long, the clocks (KeTickCount, the system and
+        // interrupt times, the performance counter) moving on, as the Xbox
+        // kernel test suite checks.  The call is retried (its stub runs
+        // again) until the device clock reaches its end (rounded up to whole
+        // device ticks, about 1.4 us); run_step lets the time up to there pass
+        // after each retry (stall_ticks), ending early at an interrupt, which
+        // is taken in between, as on hardware (an interrupt that waited out
+        // the whole stall cost Ultra Bust-A-Move audio frames).
+        const uint64_t us = stack_arg(exec, 0);
+        const uint64_t now = heap->device_clock ? *heap->device_clock : 0;
+        auto it = heap->stall_until.find(exec.ctx.fs_base);
+        if (it == heap->stall_until.end()) {
+            const uint64_t ticks = (us * xbox::DEVICE_TICKS_PER_SECOND + 999'999) / 1'000'000;
+            if (!ticks || !heap->device_clock) { stdcall_cleanup(exec, 1); return true; }
+            it = heap->stall_until.emplace(exec.ctx.fs_base, now + ticks).first;
+        }
+        if (now >= it->second) {
+            heap->stall_until.erase(it);
+            stdcall_cleanup(exec, 1);
+            return true;
+        }
+        heap->stall_ticks = it->second - now;
+        exec.ctx.eip -= 7;                       // retry: back to the stub's start
+        exec.ctx.halted = true;
         return true;
+    }
 
     case ORD_KeRaiseIrqlToDpcLevel:
         // KIRQL KeRaiseIrqlToDpcLevel(void)
@@ -4745,24 +4801,55 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_KeInsertQueueDpc: {
         // BOOLEAN KeInsertQueueDpc(PKDPC Dpc, PVOID SystemArgument1, PVOID SystemArgument2)
         // The routine gets (Dpc, DeferredContext, SystemArgument1, SystemArgument2);
-        // D3D's ISR passes its interrupt status this way.  A DPC that is
-        // already queued is not queued again (FALSE).
-        uint32_t dpc_va = stack_arg(exec, 0);
+        // D3D's ISR passes its interrupt status this way.  As on a console
+        // (Xbox kernel test suite): a DPC whose Inserted flag is set is not
+        // queued again (FALSE, its arguments left alone); otherwise the
+        // arguments are stored in it.  Inserted from an ISR or a DPC (run_step's
+        // interrupt phase) or while a DPC routine is active (the KPRCB's
+        // DpcRoutineActive, KPCR + 0x58), it is queued (Inserted set) and runs
+        // in the interrupt phase; inserted by a thread otherwise (below
+        // DISPATCH_LEVEL: this kernel has no raised IRQL), it runs at once,
+        // before the call returns, with DpcRoutineActive set (KeIsExecutingDpc),
+        // as nt's KeInsertQueueDpc requests the DISPATCH interrupt, which is
+        // taken at once at PASSIVE_LEVEL.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t dpc_va = stack_arg(exec, 0), arg1 = stack_arg(exec, 1), arg2 = stack_arg(exec, 2);
         const uint32_t dpc_pa = hle_ram_pa(exec.ctx, dpc_va);
-        bool inserted = false;
-        if (dpc_pa + xboxkrnl::kdpc::BYTES <= exec.ram_size) {
-            uint32_t routine = 0, context = 0;
-            memcpy(&routine, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
-            memcpy(&context, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
-            bool queued = false;
-            for (const auto& d : heap->pending_dpcs) queued |= hle_ram_pa(exec.ctx, d.dpc_va) == dpc_pa;
-            if (routine && !queued) {
-                heap->pending_dpcs.push_back({routine, context, dpc_va, stack_arg(exec, 1), stack_arg(exec, 2)});
-                inserted = true;
-            }
+        if (dpc_pa + xboxkrnl::kdpc::BYTES > exec.ram_size || *pptr(exec, dpc_pa + 2)) {
+            exec.ctx.gp[GP_EAX] = 0;
+            stdcall_cleanup(exec, 3);
+            return true;
         }
-        exec.ctx.gp[GP_EAX] = inserted ? 1 : 0;
-        stdcall_cleanup(exec, 3);
+        uint32_t routine = 0, context = 0;
+        memcpy(&routine, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_ROUTINE, 4);
+        memcpy(&context, pptr(exec, dpc_pa) + xboxkrnl::kdpc::DEFERRED_CONTEXT, 4);
+        memcpy(pptr(exec, dpc_pa) + xboxkrnl::kdpc::SYSTEM_ARGUMENT1, &arg1, 4);
+        memcpy(pptr(exec, dpc_pa) + xboxkrnl::kdpc::SYSTEM_ARGUMENT1 + 4, &arg2, 4);
+        const uint32_t fs = exec.ctx.fs_base;
+        const bool active = fs && mem.rd32(fs + KPCR_DPC_ROUTINE_ACTIVE);
+        if (!routine) {
+            exec.ctx.gp[GP_EAX] = 0;
+            stdcall_cleanup(exec, 3);
+            return true;
+        }
+        if (heap->in_dispatch || active || !fs) {
+            *pptr(exec, dpc_pa + 2) = 1;                          // Inserted
+            heap->pending_dpcs.push_back({routine, context, dpc_va, arg1, arg2});
+            exec.ctx.gp[GP_EAX] = 1;
+            stdcall_cleanup(exec, 3);
+            return true;
+        }
+        // Run it now: Routine(Dpc, Context, Arg1, Arg2) returns to
+        // HLE_DPC_RETURN, which returns TRUE to the caller.
+        stdcall_cleanup(exec, 3);                                 // [ESP] = the caller's return address
+        uint32_t esp = exec.ctx.gp[GP_ESP];
+        for (const uint32_t v : {arg2, arg1, context, dpc_va, hle_stub_addr(HLE_DPC_RETURN)}) {
+            esp -= 4;
+            mem.wr32(esp, v);
+        }
+        exec.ctx.gp[GP_ESP] = esp;
+        mem.wr32(fs + KPCR_DPC_ROUTINE_ACTIVE, 1);
+        exec.ctx.eip = routine;
         return true;
     }
 
@@ -4830,6 +4917,7 @@ inline bool default_hle_handler(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
         // queue (it will not run); FALSE if it was not queued.
         const uint32_t dpc = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
+        if (dpc + xboxkrnl::kdpc::BYTES <= exec.ram_size) *pptr(exec, dpc + 2) = 0;   // Inserted
         auto& q = heap->pending_dpcs;
         const size_t before = q.size();
         q.erase(std::remove_if(q.begin(), q.end(),

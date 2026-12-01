@@ -135,7 +135,9 @@ static constexpr uint32_t HLE_THREAD_PARKED     = MAX_KERNEL_ORDINALS + 4;
 static constexpr uint32_t HLE_IO_COMPLETION_RETURN = MAX_KERNEL_ORDINALS + 5;
 static constexpr uint32_t HLE_IO_SYNC_RETURN       = MAX_KERNEL_ORDINALS + 6;
 static constexpr uint32_t HLE_IO_SYNC_WAIT         = MAX_KERNEL_ORDINALS + 7;
-static constexpr uint32_t HLE_LAST_STUB            = HLE_IO_SYNC_WAIT;
+// A DPC that KeInsertQueueDpc ran at once returned (hle_kernel.hpp).
+static constexpr uint32_t HLE_DPC_RETURN           = MAX_KERNEL_ORDINALS + 8;
+static constexpr uint32_t HLE_LAST_STUB            = HLE_DPC_RETURN;
 // Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
 inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
     return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN ||

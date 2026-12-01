@@ -825,13 +825,34 @@ static void test_xe_sections(Kernel& k, const fsys::path& xbe) {
 }
 
 static void test_dpc_and_interrupt_removal(Kernel& k) {
-    printf("=== KeRemoveQueueDpc, KeDisconnectInterrupt ===\n");
-    // KeRemoveQueueDpc takes a queued DPC off the queue.
-    const uint32_t dpc = SCRATCH + 0x700;
+    printf("=== KeInsertQueueDpc, KeRemoveQueueDpc, KeIsExecutingDpc, KeDisconnectInterrupt ===\n");
+    // While a DPC routine is active (KPCR + 0x58) a DPC is queued (Inserted
+    // set, its arguments stored); inserted again: FALSE.  KeRemoveQueueDpc
+    // takes it off the queue.  (Xbox kernel test suite.)
+    const uint32_t dpc = SCRATCH + 0x700, active = FS_BASE + KPCR_DPC_ROUTINE_ACTIVE;
+    memset(k.ram.data() + dpc, 0, 0x20);                 // a fresh KDPC (KeInitializeDpc)
     k.wr32(dpc + 0x0C, 0x00012000u);                     // DeferredRoutine
+    k.wr32(dpc + 0x10, 0x00000077u);                     // DeferredContext
+    k.wr32(active, 1);
+    CHECK(k.call(121, {}) == 1);
     CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 1, 2}) == 1 && k.heap.pending_dpcs.size() == 1);
-    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty());
+    CHECK(k.ram[dpc + 2] == 1 && k.rd32(dpc + 0x14) == 1 && k.rd32(dpc + 0x18) == 2);
+    CHECK(k.call(ORD_KeInsertQueueDpc, {dpc, 3, 4}) == 0 && k.rd32(dpc + 0x14) == 1 && k.heap.pending_dpcs.size() == 1);
+    CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 1 && k.pops == 1 && k.heap.pending_dpcs.empty() && k.ram[dpc + 2] == 0);
     CHECK(k.call(ORD_KeRemoveQueueDpc, {dpc}) == 0);
+    // From a thread with no DPC active, it runs at once: Routine(Dpc,
+    // Context, Arg1, Arg2) returning to HLE_DPC_RETURN, which returns TRUE.
+    k.wr32(active, 0);
+    k.wr32(STACK, RET_ADDR); k.wr32(STACK + 4, dpc); k.wr32(STACK + 8, 5); k.wr32(STACK + 12, 6);
+    k.exec.ctx.gp[GP_ESP] = STACK;
+    default_hle_handler(k.exec, ORD_KeInsertQueueDpc, &k.heap);
+    const uint32_t esp = k.exec.ctx.gp[GP_ESP];
+    CHECK(k.exec.ctx.eip == 0x00012000u && k.rd32(active) == 1 && k.heap.pending_dpcs.empty() && k.ram[dpc + 2] == 0);
+    CHECK(k.rd32(esp) == hle_stub_addr(HLE_DPC_RETURN) && k.rd32(esp + 4) == dpc && k.rd32(esp + 8) == 0x77 &&
+          k.rd32(esp + 12) == 5 && k.rd32(esp + 16) == 6 && k.rd32(esp + 20) == RET_ADDR);
+    k.exec.ctx.gp[GP_ESP] = esp + 20;                    // the routine returned (stdcall, 4 arguments)
+    default_hle_handler(k.exec, HLE_DPC_RETURN, &k.heap);
+    CHECK(k.exec.ctx.gp[GP_EAX] == 1 && k.rd32(active) == 0 && k.rd32(k.exec.ctx.gp[GP_ESP]) == RET_ADDR);
     // KeDisconnectInterrupt: the ISR is no longer connected.
     const uint32_t intr = SCRATCH + 0x740;
     k.wr32(intr, 0x00013000u); k.wr32(intr + 4, 0x1234); k.wr32(intr + 8, 0x33);   // routine, context, vector

@@ -236,6 +236,7 @@ struct XboxSystem {
     uint32_t                  irq_lines_seen = 0;
     uint64_t                  irq_checked_at = ~0ull;
     bool                      in_isr_phase = false;   // run_step is calling ISRs and DPCs
+    bool                      timer_exit = false;     // the run ended for a kernel timer (hle_irq_check)
     // Device time the current thread has kept running past waits that the
     // GPU ended (see run_step): bounded so the other threads still run.
     uint64_t                  gpu_wait_run_ticks = 0;
@@ -1139,8 +1140,19 @@ inline uint32_t hle_pending_lines(const XboxSystem& sys) {
 inline bool hle_irq_check(void* user) {
     auto& sys = *static_cast<XboxSystem*>(user);
     const uint64_t now = sys.hw->device_time;
-    if (sys.in_isr_phase || now == sys.irq_checked_at || sys.hle_heap.isrs.empty()) return false;
+    if (sys.in_isr_phase || now == sys.irq_checked_at) return false;
     sys.irq_checked_at = now;
+    // A kernel timer that came due: the clock interrupt (each millisecond on
+    // hardware) expires it and runs its DPC now, not at the end of the
+    // thread's run.  run_step fires it at the start of the next step; the
+    // thread keeps the processor unless that readies one of higher priority
+    // (the clock interrupt preempts no thread of its own priority).
+    if (sys.hle_heap.timer_due(sys.hle_heap.interrupt_time())) {
+        sys.timer_exit = true;
+        sys.exec->request_exit();
+        return false;
+    }
+    if (sys.hle_heap.isrs.empty()) return false;
     const uint32_t lines = hle_pending_lines(sys);
     if (lines & ~sys.irq_lines_seen) sys.exec->request_exit();
     sys.irq_lines_seen = lines;
@@ -1355,6 +1367,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     const uint32_t gpu_get_before = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
 
     sys.in_isr_phase = true;   // ISRs and DPCs run to their end (hle_irq_check)
+    sys.hle_heap.in_dispatch = true;   // KeInsertQueueDpc queues
     deliver(true);
 
     // --- Kernel timers that are due: signaled, their DPCs queued ---
@@ -1366,6 +1379,14 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         while (!sys.hle_heap.pending_dpcs.empty()) {
             xbe::PendingDpc dpc = sys.hle_heap.pending_dpcs.front();
             sys.hle_heap.pending_dpcs.erase(sys.hle_heap.pending_dpcs.begin());
+            // Off the queue (Inserted clear) and running (DpcRoutineActive set:
+            // KeIsExecutingDpc, and a DPC it inserts is queued).
+            const uint32_t dpc_pa = xbe::hle_ram_pa(sys.exec->ctx, dpc.dpc_va);
+            if (dpc_pa + 3 <= sys.exec->ram_size) sys.exec->phys[dpc_pa + 2] = 0;
+            const uint32_t fs = sys.exec->ctx.fs_base;
+            const uint32_t active_pa = xbe::hle_ram_pa(sys.exec->ctx, fs + xbe::KPCR_DPC_ROUTINE_ACTIVE);
+            const bool mark = fs && active_pa + 4 <= sys.exec->ram_size;
+            if (mark) { const uint32_t one = 1; memcpy(sys.exec->phys + active_pa, &one, 4); }
 
             uint32_t esp = sys.exec->ctx.gp[GP_ESP];
             esp -= 4; if (esp + 4 <= sys.exec->ram_size) memcpy(gptr(*sys.exec, esp), &dpc.arg2, 4);
@@ -1379,6 +1400,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             sys.exec->ctx.halted = false;
             sys.exec->ctx.stop_reason = StopReason::none;
             sys.exec->run(dpc.routine, max_steps);
+            if (mark) { const uint32_t zero = 0; memcpy(sys.exec->phys + active_pa, &zero, 4); }
         }
         if (!deliver(false)) break;
     }
@@ -1387,6 +1409,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // ends the thread's run early (hle_irq_check).
     sys.irq_lines_seen = hle_pending_lines(sys);
     sys.in_isr_phase = false;
+    sys.hle_heap.in_dispatch = false;
     // GPU time (a stand-in, not a GPU timing model): the pusher takes no
     // device time, so when the ISRs and DPCs released it (D3D acknowledging
     // a software method trap) it ran to the next trap at once, and that
@@ -1477,6 +1500,16 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
     if (sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) advance(716);
+    // KeStallExecutionProcessor: the thread busy-waits; the time up to its
+    // end passes now, or up to an interrupt (taken in the next step's
+    // interrupt phase, then the stall goes on), and the thread keeps the
+    // processor.
+    const bool stalled = sys.hle_heap.stall_ticks != 0;
+    if (stalled) {
+        const uint64_t ticks = sys.hle_heap.stall_ticks;
+        sys.hle_heap.stall_ticks = 0;
+        advance(ticks);
+    }
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
     if (sys.hle_heap.sync_progress) {
@@ -1504,7 +1537,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     sys.threads[cur].blocked_gen = sys.hle_heap.wait_retry ? sys.signal_gen : ~0ull;
     sys.threads[cur].last_run = sys.hw->device_time;
     sys.last_ran = cur;
-    sys.last_ran_keeps = keep_running;
+    sys.last_ran_keeps = keep_running || stalled || sys.timer_exit;
+    sys.timer_exit = false;
 
     // Save back
     sys.save_thread(cur);

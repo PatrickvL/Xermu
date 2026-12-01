@@ -551,7 +551,8 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // ---- threads ----
     case 94:    // VOID KeBoostPriorityThread(PKTHREAD, KPRIORITY Increment)
         return finish(0, 2);
-    case 121:   // BOOLEAN KeIsExecutingDpc(): DPCs run as their own calls here
+    case 121:   // BOOLEAN KeIsExecutingDpc(): the KPRCB's DpcRoutineActive (KPCR + 0x58)
+        return finish(exec.ctx.fs_base ? mem.rd32(exec.ctx.fs_base + KPCR_DPC_ROUTINE_ACTIVE) : 0, 0);
     case 130:   // KIRQL KeRaiseIrqlToSynchLevel(): one IRQL here, PASSIVE_LEVEL returned
         return finish(0, 0);
     case 147: { // KPRIORITY KeSetPriorityProcess(PKPROCESS, KPRIORITY)
