@@ -28,9 +28,10 @@ ULONG g_pages;
 ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
 ULONG g_persist[MAX_PAGES / 32];     // set = kept by a quick reboot (MmPersistContiguousMemory)
 // In pages of their own (xk_mm_init), not in the image, which has to end
-// below physical 0x61000: Halo was seen asking for contiguous memory
-// from there up (lowest address 0x61000) and failing when the kernel's
-// image covered it.
+// by physical 0x60000: Halo asks for contiguous memory from 0x61000 up
+// (and failed when the kernel's image covered that), and crashes at about
+// 100M instructions when the image covers the page at 0x60000 as well
+// (measured with an image one page larger; why is not known).
 USHORT* g_run;                       // allocation length in pages, at its first page
 USHORT* g_protect;                   // contiguous memory: the page protection titles set, 0 = PAGE_READWRITE
 ULONG g_page_dir_pa;
@@ -147,8 +148,8 @@ void xk_mm_init(const XkBootInfo* bi) {
     // the kernel image, the boot information and the XBE it points to.
     reserve(0, 0x10000);
     reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
-    if (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + kernel_image_size() > 0x61000)
-        xk_printf("[mm] warning: the kernel image reaches past physical 0x61000\n");
+    if (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + kernel_image_size() > 0x60000)
+        xk_printf("[mm] warning: the kernel image reaches past physical 0x60000\n");
     // The NV2A instance memory and the page above it, at the top of the
     // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
     // at the top of RAM too, as on a development kit.
