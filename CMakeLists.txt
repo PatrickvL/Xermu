@@ -1054,6 +1054,7 @@ set(TEST_ASM_FILES
     src/tests/ide_pio_timing.asm
     src/tests/mmio_cost.asm
     src/tests/ide_dma_timing.asm
+    src/tests/ide_dma_instant.asm
 )
 
 if(NASM_EXECUTABLE)
@@ -1103,6 +1104,9 @@ if(NASM_EXECUTABLE)
             set(runner_args --xbox)
         else()
             set(runner_args)
+        endif()
+        if(test_name STREQUAL "ide_dma_instant")
+            set(runner_args --xbox --ide-timing instant)
         endif()
         # Each program runs in both memory modes.
         add_test(NAME ${test_name}

@@ -31,6 +31,28 @@
 
 namespace xbox {
 
+// IDE bus timing.  Accurate (default): a DMA transfer completes after its
+// bus time at the drive's transfer mode, and PIO accesses take the bus
+// cycles of the controller's timing registers (io_timing.hpp).  Instant:
+// DMA completes at once and PIO accesses cost only their PCI transaction;
+// not hardware timing (titles load faster), for quick test runs and as a
+// user setting.  Never in effect while the network is on (online_session.hpp).
+enum class IdeTiming : uint8_t { Accurate, Instant };
+
+inline const char* ide_timing_name(IdeTiming t) { return t == IdeTiming::Instant ? "instant" : "accurate"; }
+inline bool ide_timing_from_name(const char* s, IdeTiming& out) {
+    if (!s) return false;
+    if (!std::strcmp(s, "accurate")) { out = IdeTiming::Accurate; return true; }
+    if (!std::strcmp(s, "instant"))  { out = IdeTiming::Instant;  return true; }
+    return false;
+}
+// XERMU_IDE_TIMING=accurate|instant (default accurate).
+inline IdeTiming ide_timing_from_env() {
+    IdeTiming t = IdeTiming::Accurate;
+    ide_timing_from_name(std::getenv("XERMU_IDE_TIMING"), t);
+    return t;
+}
+
 struct XboxOptions {
     // Device emulation on device threads (device_events.hpp); false keeps it
     // on the CPU thread, deterministically.  XERMU_DEVICE_THREADS=0 in the
@@ -49,6 +71,9 @@ struct XboxOptions {
     // The AV pack in the AV connector (SMC AV_PACK, smc::AVPACK_*): HDTV
     // component, as xemu's default.
     uint8_t av_pack = smc::AVPACK_HDTV;
+    // IDE bus timing (IdeTiming); XERMU_IDE_TIMING in the environment sets
+    // the default.
+    IdeTiming ide_timing = ide_timing_from_env();
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -88,6 +113,9 @@ struct XboxHardware {
     // Held while the network is connected: online_session_active() (the
     // online-safe gate) and real-time pacing of the device clock.
     OnlineSession online;
+    // The IDE timing in effect (XboxOptions::ide_timing; accurate while
+    // the network is on).
+    IdeTiming ide_timing = IdeTiming::Accurate;
     // While set, the device clock is held to the wall clock (hw_pace): the
     // emulation thread sets it, so the guest runs at hardware speed and not
     // ahead of real time on a fast host.  Null (xermu_capture offline): the
@@ -456,6 +484,7 @@ inline void nv2a_irq_callback(void* user, bool level) {
 inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
     auto* hw = static_cast<XboxHardware*>(user);
     const bool primary = (port >= 0x1F0 && port <= 0x1F7) || port == 0x3F6;
+    if (hw->ide_timing == IdeTiming::Instant) return IDE_PCI_STEPS;
     const IdeChannel& ch = primary ? hw->ide.primary : hw->ide.secondary;
     const bool data = port == 0x1F0 || port == 0x170;
     return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
@@ -579,9 +608,6 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
     hw->ide.set_irq(ide_irq_callback, &hw->pic);
-    // DMA transfers take their bus time (the channel tagged in bit 0).
-    hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
-                           reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {
@@ -691,6 +717,19 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
                         uint16_t(0x171), uint16_t(0x172), uint16_t(0x173), uint16_t(0x174), uint16_t(0x175),
                         uint16_t(0x176), uint16_t(0x177), uint16_t(0x376) })
         exec.set_io_cost_fn(p, hw_ide_pio_cost, hw);
+    // IDE timing (after the network is set up: online, always accurate).
+    hw->ide_timing = opts.ide_timing;
+    if (hw->ide_timing == IdeTiming::Instant && !online_safe_allows("Instant IDE timing")) {
+        hw->ide_timing = IdeTiming::Accurate;
+        xlog::print(xlog::Level::info, "[ide] instant timing ignored: the network is on (accurate timing)\n");
+    } else if (hw->ide_timing == IdeTiming::Instant) {
+        xlog::print(xlog::Level::info, "[ide] instant timing: DMA and PIO take no bus time (not hardware timing)\n");
+    }
+    // Accurate: DMA transfers take their bus time (the channel tagged in
+    // bit 0).  Instant: no clock, a transfer completes when it starts.
+    if (hw->ide_timing == IdeTiming::Accurate)
+        hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
+                               reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
     hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}}, IO_COST_PCI);

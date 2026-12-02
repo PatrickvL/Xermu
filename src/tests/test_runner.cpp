@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
     static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -191,6 +191,7 @@ int main(int argc, char** argv) {
     uint64_t max_steps = 10'000'000;
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
     uint32_t ram_mb = 0;       // Xbox modes: guest RAM (64/128/256 MB; 0 = default)
+    xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing / XERMU_IDE_TIMING
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -208,6 +209,12 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
+            argi += 2;
+        } else if (strcmp(argv[argi], "--ide-timing") == 0 && argi + 1 < argc) {
+            if (!xbox::ide_timing_from_name(argv[argi + 1], ide_timing)) {
+                fprintf(stderr, "bad --ide-timing %s (accurate or instant)\n", argv[argi + 1]);
+                return 1;
+            }
             argi += 2;
         } else if (strcmp(argv[argi], "--state-hash") == 0 && argi + 1 < argc) {
             state_hash_every = atoi(argv[argi + 1]);  // print a state hash every N steps (slices in --bios/--kernel)
@@ -284,6 +291,7 @@ int main(int argc, char** argv) {
     if (bios_mode) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
+        cfg.options.ide_timing = ide_timing;
         cfg.bios_path = bios_path;
         if (mcpx_path) cfg.mcpx_path = mcpx_path;
         if (rc4_key_path) cfg.rc4_key_path = rc4_key_path;
@@ -384,6 +392,7 @@ int main(int argc, char** argv) {
     if (nboxkrnl_mode && argi < argc) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
+        cfg.options.ide_timing = ide_timing;
         cfg.kernel_path = nboxkrnl_path;
         cfg.xbe_path = argv[argi];
 
@@ -434,6 +443,7 @@ int main(int argc, char** argv) {
     if (kernel_path && argi < argc) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
+        cfg.options.ide_timing = ide_timing;
         cfg.kernel_path = kernel_path;
         cfg.xbe_path = argv[argi];
 
@@ -468,6 +478,7 @@ int main(int argc, char** argv) {
         if (looks_xbe || looks_xiso) {
             xbox::BootConfig cfg;
             cfg.options.ram_size = ram_mb << 20;
+            cfg.options.ide_timing = ide_timing;
             // Scan data/ for nboxkrnl, BIOS, keys, etc.
             xbox::scan_boot_files(cfg, "data");
             // Keep the explicit XBE (or XISO) from command line
@@ -510,9 +521,10 @@ int main(int argc, char** argv) {
                 if (run_iters >= max_run_iters)
                     fprintf(stderr, "[test_runner] max run iterations (%d) reached at EIP=%08X\n",
                             run_iters, sys.exec->ctx.eip);
-                printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods\n",
+                printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods, ide timing %s\n",
                        double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
-                       sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods);
+                       sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods,
+                       xbox::ide_timing_name(sys.hw->ide_timing));
                 uint32_t result = sys.exec->ctx.gp[GP_EAX];
                 printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
                        result == 0 ? "PASS" : "FAIL", result, sys.exec->ctx.eip);
@@ -549,6 +561,7 @@ int main(int argc, char** argv) {
     if (is_xbe && xbox_mode) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
+        cfg.options.ide_timing = ide_timing;
         (is_xiso ? cfg.xiso_path : cfg.xbe_path) = bin_path;
 
         xbox::XboxSystem sys;
@@ -573,9 +586,10 @@ int main(int argc, char** argv) {
         // Progress of an XBE run, for comparing builds headless: guest time,
         // scheduler steps, frames presented (PCRTC start writes), overlay
         // frames and push-buffer methods the pusher took.
-        printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods\n",
+        printf("[test_runner] summary: guest %.3f s, %d steps, %u frames, %u overlay frames, %u methods, ide timing %s\n",
                double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND, run_iters,
-               sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods);
+               sys.hw->nv2a.diag_scanouts, sys.hw->nv2a.diag_overlay_frames, sys.hw->nv2a.diag_methods,
+                       xbox::ide_timing_name(sys.hw->ide_timing));
 
         uint32_t result = sys.exec->ctx.gp[GP_EAX];
         printf("[test_runner] %s (EAX=%u, EIP=0x%08X)\n",
@@ -591,7 +605,9 @@ int main(int argc, char** argv) {
     MmioMap stub_mmio;
 
     if (xbox_mode) {
-        hw = xbox::xbox_setup(*exec);
+        xbox::XboxOptions xopts;
+        xopts.ide_timing = ide_timing;
+        hw = xbox::xbox_setup(*exec, xopts);
     } else {
         memset(test_mmio_regs, 0, sizeof(test_mmio_regs));
         stub_mmio.add(TEST_MMIO_BASE, TEST_MMIO_SIZE,

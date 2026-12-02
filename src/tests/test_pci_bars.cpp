@@ -12,6 +12,8 @@
 //   - the GPU's BARs stay fixed;
 //   - the ACI's I/O BARs (mixer, bus master) are views of its MMIO
 //     registers (what Linux's snd-intel8x0 uses on nForce parts).
+// Also the machine-level IDE timing option (XboxOptions::ide_timing):
+// accurate by default, instant when asked, accurate while online.
 #include "xbox/setup.hpp"
 
 #include <cstdio>
@@ -25,9 +27,10 @@ int g_failures = 0;
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();
     std::unique_ptr<xbox::XboxHardware> hw;
-    Machine() {
+    explicit Machine(xbox::IdeTiming ide = xbox::IdeTiming::Accurate) {
         xbox::XboxOptions opts;
         opts.device_threads = false;
+        opts.ide_timing = ide;
         hw.reset(xbox::xbox_setup(*exec, opts));
     }
     ~Machine() {
@@ -195,6 +198,24 @@ void test_aci_io() {
 
 } // namespace
 
+void test_ide_timing() {
+    std::printf("IDE timing option: accurate by default, instant on request, accurate while online\n");
+    CHECK(xbox::XboxOptions{}.ide_timing == xbox::IdeTiming::Accurate || std::getenv("XERMU_IDE_TIMING"));
+    { Machine m; CHECK(m.hw->ide_timing == xbox::IdeTiming::Accurate); CHECK(m.hw->ide.primary.bus.clock); }
+    { Machine m(xbox::IdeTiming::Instant); CHECK(m.hw->ide_timing == xbox::IdeTiming::Instant); CHECK(!m.hw->ide.primary.bus.clock); }
+    {
+        xbox::OnlineSession online;   // as a networked machine holds it
+        online.begin();
+        Machine m(xbox::IdeTiming::Instant);
+        CHECK(m.hw->ide_timing == xbox::IdeTiming::Accurate);
+        CHECK(m.hw->ide.primary.bus.clock);
+    }
+    xbox::IdeTiming t{};
+    CHECK(xbox::ide_timing_from_name("instant", t) && t == xbox::IdeTiming::Instant);
+    CHECK(xbox::ide_timing_from_name("accurate", t) && t == xbox::IdeTiming::Accurate);
+    CHECK(!xbox::ide_timing_from_name("fast", t));
+}
+
 int main() {
     test_start_state();
     test_io_moves();
@@ -202,6 +223,7 @@ int main() {
     test_decode_enable();
     test_refused();
     test_aci_io();
+    test_ide_timing();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("all passed\n");
     return 0;
