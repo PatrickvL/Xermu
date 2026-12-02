@@ -1228,13 +1228,18 @@ void main() {
 
         // Writes (register 0 = discard).  AB/CD "blue to alpha" flags.
         uint cd_dst = cocw & 0xFu, ab_dst = (cocw >> 4) & 0xFu, sum_dst = (cocw >> 8) & 0xFu;
-        if (cd_dst != 0u)  regs[cd_dst].rgb = cd;
-        if (ab_dst != 0u)  regs[ab_dst].rgb = ab;
+        // Outputs naming the same register: CD wins, also over AB + SUM
+        // with CD discarded (Combiner SameDestination, hardware: every
+        // quad shows CD).
         if (sum_dst != 0u) regs[sum_dst].rgb = sum;
+        if (ab_dst != 0u)  regs[ab_dst].rgb = ab;
+        if (cd_dst != 0u)  regs[cd_dst].rgb = cd;
+        if (ab_dst != 0u && ab_dst == sum_dst) regs[ab_dst].rgb = cd;
         uint acd_dst = aocw & 0xFu, aab_dst = (aocw >> 4) & 0xFu, asum_dst = (aocw >> 8) & 0xFu;
-        if (acd_dst != 0u)  regs[acd_dst].a = acd;
-        if (aab_dst != 0u)  regs[aab_dst].a = aab;
         if (asum_dst != 0u) regs[asum_dst].a = asum;
+        if (aab_dst != 0u)  regs[aab_dst].a = aab;
+        if (acd_dst != 0u)  regs[acd_dst].a = acd;
+        if (aab_dst != 0u && aab_dst == asum_dst) regs[aab_dst].a = acd;
         if ((cocw & 0x80000u) != 0u && ab_dst != 0u) regs[ab_dst].a = ab.b;
         if ((cocw & 0x40000u) != 0u && cd_dst != 0u) regs[cd_dst].a = cd.b;
     }
