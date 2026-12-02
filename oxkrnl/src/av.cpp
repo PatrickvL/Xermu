@@ -12,7 +12,11 @@
 //    narrower is 480p on an HDTV pack with AV_FLAGS_HDTV_480p and on VGA,
 //    else 576i for PAL-B/G/I at 50 Hz and 480i otherwise.  720p and 1080i
 //    need the HDTV (component) or VGA pack: on the SD packs (composite,
-//    S-video, RF, SCART) AvSetDisplayMode refuses them.  The height is
+//    S-video, RF, SCART) AvSetDisplayMode refuses them: the scan-out
+//    stays as it was, and it returns 0 all the same (the return value is
+//    the next step: D3D calls again, after a vblank, while it is non-zero,
+//    so a status there would loop it forever).  What the retail kernel does
+//    then is not known.  The height is
 //    the standard one for the width (480 for SD), or 576 when the Mode
 //    names a 576-line PAL-I mode.
 //  - The raster: the standard timing of the mode (BT.601 / SMPTE 296M /
@@ -239,6 +243,9 @@ XK_EXPORT(AvSetSavedDataAddress);
 
 // AvSetDisplayMode(RegisterBase, Step, Mode, Format, Pitch, FrameBuffer).
 // AV_MODE_OFF (0) keeps the scan-out as it is; the frame buffer moves.
+// Returns the next step, 0 when the mode is set: D3D loops `step =
+// AvSetDisplayMode(..., step, ...)` (after a vblank wait) until it gets 0
+// (the D3D code of the XDK samples, e.g. Vertices at 0x196B8-0x196D9).
 extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode, ULONG format, ULONG pitch,
                                           ULONG frame_buffer) {
     Nv nv{static_cast<volatile UCHAR*>(register_base ? register_base : reinterpret_cast<void*>(0xFD000000u))};
@@ -256,10 +263,11 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
         const AvMode m = build_mode(pitch / bytes, mode);
         if ((m.kind == AvKind::P720 || m.kind == AvKind::I1080) && m.pack != AV_PACK_HDTV && m.pack != AV_PACK_VGA) {
             // 720p and 1080i need the component (HDTV) or VGA outputs: the SD
-            // packs carry 480i/576i only.  The scan-out stays as it is.
+            // packs carry 480i/576i only.  The scan-out stays as it is; the
+            // return is the next step (0: done), not a status.
             xk_printf("[av] AvSetDisplayMode: %u wide needs an HDTV or VGA pack (pack %u): refused\n", pitch / bytes,
                       m.pack);
-            return X_STATUS_INVALID_PARAMETER;
+            return 0;
         }
         nv.r32(NV_PRAMDAC_GENERAL_CONTROL) = control;
         nv.cr(0x1F, 0x57);                            // unlock the extended CRTC registers
@@ -273,6 +281,6 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
         }
     }
     nv.r32(NV_PCRTC_START_OFF) = frame_buffer;
-    return X_STATUS_SUCCESS;
+    return 0;
 }
 XK_EXPORT(AvSetDisplayMode);

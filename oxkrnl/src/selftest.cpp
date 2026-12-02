@@ -1859,7 +1859,8 @@ __attribute__((noinline)) void test_tv_encoder_options() {
 
 // The A/V pack changed while running (test_xkernel_boot plugs in the pack
 // each "[selftest] av pack: NAME" line names): AV_QUERY_AV_CAPABILITIES
-// follows it, 720p is refused on an SD pack, and the Conexant's outputs
+// follows it, 720p is refused on an SD pack (scan-out kept, returns 0, the
+// last step), and the Conexant's outputs
 // follow the pack: CVBS and Y/C (composite, S-video), RGB (SCART), Y/Pb/Pr
 // (HDTV).  These check the kernel's own choices, not a console's.
 namespace {
@@ -1884,7 +1885,7 @@ __attribute__((noinline)) void test_av_pack_modes() {
     ok = ok && AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
     if (cx) ok = ok && rd(0xD6) == 0x00 && (rd(0x6C) & 0x7F) == 0x46 && rd(0xBA) == 0x24 && rd(0xCE) == 0x19;
     const ULONG hd = AvSetDisplayMode(nullptr, 0, 0x0A030303, 0x1E, 1280 * 4, 0x00300000);
-    ok = ok && hd == X_STATUS_INVALID_PARAMETER && *start == 0x00200000;
+    ok = ok && hd == 0 && *start == 0x00200000;   // refused: done (0, no loop), scan-out kept
     const bool composite = ok;
     ok = st_plug_av_pack("svideo", AV_PACK_SVIDEO) &&
          AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
@@ -1893,7 +1894,7 @@ __attribute__((noinline)) void test_av_pack_modes() {
     ok = st_plug_av_pack("scart", AV_PACK_SCART) &&
          AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
     if (cx) ok = ok && rd(0xD6) == 0x0C && (rd(0x6C) & 0x7F) == 0x4E && rd(0xBA) == 0x20 && !(rd(0x2E) & 0x40);
-    ok = ok && AvSetDisplayMode(nullptr, 0, 0x0E030303, 0x1E, 1920 * 4, 0x00400000) == X_STATUS_INVALID_PARAMETER;
+    ok = ok && AvSetDisplayMode(nullptr, 0, 0x0E030303, 0x1E, 1920 * 4, 0x00400000) == 0 && *start == 0x00200000;
     const bool scart = ok;
     ok = st_plug_av_pack("vga", AV_PACK_VGA) &&
          AvSetDisplayMode(nullptr, 0, 0x0A030303, 0x1E, 1280 * 4, 0x00300000) == X_STATUS_SUCCESS;
