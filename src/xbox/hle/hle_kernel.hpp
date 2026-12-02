@@ -3905,8 +3905,19 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_ExFreePool:
     case ORD_MmFreeContiguousMemory:
+        // Contiguous memory is what the GPU reads (vertex buffers, textures,
+        // surfaces).  The hardware pusher runs while the CPU goes on, so the
+        // methods queued before a free have read the memory by then, and
+        // the next allocation reuses it: run the GPU pusher's pending
+        // methods first (nxdk_pgraph_tests Stencil: a reallocated vertex
+        // buffer per draw).
+        if (heap->nv2a_ptr) static_cast<xbox::Nv2aState*>(heap->nv2a_ptr)->sync_for_idle_poll();
+        heap->free(stack_arg(exec, 0));
+        stdcall_cleanup(exec, 1);
+        return true;
+
+    case ORD_ExFreePool:
         heap->free(stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;
