@@ -339,7 +339,7 @@ cpu.run();</pre></div>
       <h3>Xermu's HLE kernel</h3>
       <p>A synthesized <code>xboxkrnl.exe</code> at its real address, with exports, data exports
          and patch detection. Dispatcher objects, timers, DPCs and APCs. Host folders or real
-         FATX-style partitions. Passes 266 of the 378 tests of the expanded Xbox kernel test
+         FATX-style partitions. Passes 331 of the 378 tests of the expanded Xbox kernel test
          suite.</p>
       <code class="cmd">xermu game.xbe</code>
     </article>
@@ -348,8 +348,9 @@ cpu.run();</pre></div>
       <h3>oxkrnl, the open kernel</h3>
       <p>A freestanding replacement kernel in this repository. Binary compatible with retail
          XBEs, drives real hardware registers only, and is meant to run on a modded console
-         too. Passes 329 of the 378 tests of the expanded Xbox kernel test suite; in a capture,
-         Halo reaches its first level under it.</p>
+         too. Passes 332 of the 378 tests of the expanded Xbox kernel test suite; in captures,
+         Halo and Blowout reach their first level under it. It answers the console's eject and
+         power buttons and re-reads a swapped disc.</p>
       <code class="cmd">xermu --xkernel xboxkrnl.exe [game.xbe]</code>
     </article>
     <article class="kcard">
@@ -396,16 +397,21 @@ cpu.run();</pre></div>
         <li><span>Fog exceptional values</span><meter min="0" max="96" value="96">96 of 96</meter><b>96/96</b></li>
         <li><span>Fog generation</span><meter min="0" max="60" value="60">60 of 60</meter><b>60/60</b></li>
         <li><span>Fog, eye-space w</span><meter min="0" max="36" value="34">34 of 36</meter><b>34/36</b></li>
-        <li><span>Specular, back faces</span><meter min="0" max="17" value="7">7 of 17</meter><b>7/17</b></li>
+        <li><span>Specular, back faces</span><meter min="0" max="17" value="14">14 of 17</meter><b>14/17</b></li>
+        <li><span>Line width</span><meter min="0" max="61" value="61">61 of 61</meter><b>61/61</b></li>
+        <li><span>Bump map</span><meter min="0" max="41" value="32">32 of 41</meter><b>32/41</b></li>
+        <li><span>Bump map, luminance</span><meter min="0" max="42" value="36">36 of 42</meter><b>36/42</b></li>
       </ul>
-      <p class="note">A sample from 30 November 2026, misses included. The work is tracked in the open.</p>
+      <p class="note">A sample from 2 December 2026, misses included. In the last full sweep,
+         3,520 of 3,861 compared pages matched; the bump fixes came after it. The work is
+         tracked in the open.</p>
     </div>
     <ul class="checks">
       <li><h3>Differential fuzzing</h3><p>Random instruction sequences run on the JIT and on the host CPU, and must agree.</p></li>
       <li><h3>Assembly suites</h3><p>NASM tests for the instruction set, paging, faults, self-modifying code and every device model.</p></li>
       <li><h3>Determinism test</h3><p>The same title, twice, must take the same path.</p></li>
       <li><h3>Kernel cross-checks</h3><p>Titles booted under the open kernel are traced and compared with the HLE run of the same title.</p></li>
-      <li><h3>Kernel test suite</h3><p>The Xbox kernel test suite holds a console's results. Of its 87 original tests, HLE passes 76 and the open kernel 84.</p></li>
+      <li><h3>Kernel test suite</h3><p>The Xbox kernel test suite holds a console's results. Of its 87 original tests, HLE passes 85 and the open kernel 84.</p></li>
       <li><h3>Device data sheets</h3><p>The 8254 timer and MC146818 clock are modelled from their data sheets, the timer checked against a per-clock 8253/8254 validation suite.</p></li>
     </ul>
   </div>
@@ -513,10 +519,15 @@ open build/Xermu.app</pre></div>
     <p>Xermu runs real Xbox software in HLE mode. Many XDK samples render correctly.
        Commercial titles boot, load and render to varying degrees. There are no releases yet,
        and no compatibility list worth the name.</p>
-    <p>Recent measured work: the push-buffer parser takes 37 to 48&nbsp;% less GPU time in
-       Gauntlet Dark Legacy's in-game frames on an Intel Xe; counting loops and timer polls are
-       fast-forwarded only where the result is provably the same, which made Cromwell's
-       start-up about six times faster.</p>
+    <p>In headless captures with scripted controller input, seven commercial titles reach
+       gameplay in HLE mode, with graphics and sound: Rayman Arena, Gunvalkyrie, Galleon,
+       Gauntlet Dark Legacy, Blowout, Turok: Evolution and Halo: Combat Evolved. Gauntlet Dark
+       Legacy still runs far below real time in-game, and Halo's opening cutscene is slow.</p>
+    <p>Recent measured work: fast paths in the push-buffer parser cut its GPU time in an
+       in-game window of Gauntlet Dark Legacy from 9.0 to 3.85&nbsp;s on an Intel Xe. The
+       console's eject, disc swap and power buttons, the AV pack, HDTV modes and the video
+       standard (NTSC and PAL) are emulated, with the controls in the frontend. Disc, port and
+       register accesses now take bus time.</p>
     <p>Titles are run and tested on Linux. The Windows, FreeBSD and macOS builds pass their
        tests in CI; on macOS the packaged app starts, but no title has been run on a Mac yet.
        Steam Deck support is written but not yet tried on a Deck.</p>
