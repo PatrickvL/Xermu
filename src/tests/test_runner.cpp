@@ -26,11 +26,49 @@
 #include <cstring>
 #include <memory>
 #include <string>
+#include <vector>
+#include <algorithm>
+#include <iterator>
 #include "tools/temp_hdd.hpp"
 
 // ---------------------------------------------------------------------------
 // Stub MMIO
 // ---------------------------------------------------------------------------
+
+// --press S:B[:N] (as xermu_capture's): button B of controller 1 held from
+// scheduler step S for N steps (default 10), XBE mode, for headless triage
+// of titles that wait for input.  Buttons: a b x y black white lt rt (the
+// analog ones), up down left right start back.
+struct ScriptedPress { int step, len, analog; uint16_t buttons; };
+static std::vector<ScriptedPress> g_presses;
+static bool parse_scripted_press(const char* v) {
+    static const struct { const char* name; int analog; uint16_t buttons; } kButtons[] = {
+        {"a", 0, 0}, {"b", 1, 0}, {"x", 2, 0}, {"y", 3, 0}, {"black", 4, 0}, {"white", 5, 0},
+        {"lt", 6, 0}, {"rt", 7, 0},
+        {"up", -1, xbox::XPAD_DPAD_UP}, {"down", -1, xbox::XPAD_DPAD_DOWN},
+        {"left", -1, xbox::XPAD_DPAD_LEFT}, {"right", -1, xbox::XPAD_DPAD_RIGHT},
+        {"start", -1, xbox::XPAD_START}, {"back", -1, xbox::XPAD_BACK},
+    };
+    const std::string s = v;
+    const size_t c1 = s.find(':');
+    if (c1 == std::string::npos) return false;
+    const size_t c2 = s.find(':', c1 + 1);
+    const std::string name = s.substr(c1 + 1, c2 == std::string::npos ? std::string::npos : c2 - c1 - 1);
+    ScriptedPress p{atoi(s.substr(0, c1).c_str()), c2 == std::string::npos ? 10 : atoi(s.substr(c2 + 1).c_str()), 0, 0};
+    for (const auto& b : kButtons)
+        if (name == b.name) { p.analog = b.analog; p.buttons = b.buttons; g_presses.push_back(p); return true; }
+    return false;
+}
+static void apply_scripted_presses(xbox::XboxPadInput& pad, int step) {
+    if (g_presses.empty()) return;
+    pad.buttons = 0;
+    std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
+    for (const auto& p : g_presses) {
+        if (step < p.step || step >= p.step + p.len) continue;
+        if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
+        else pad.buttons |= p.buttons;
+    }
+}
 
 static uint32_t stub_mmio_read(uint32_t pa, unsigned, void*) {
     fprintf(stderr, "[mmio] unexpected read  PA=%08X\n", pa);
@@ -126,7 +164,7 @@ int main(int argc, char** argv) {
     static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -176,6 +214,9 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--guest-seconds") == 0 && argi + 1 < argc) {
             guest_seconds = strtod(argv[argi + 1], nullptr);  // XBE mode: device-time budget
+            argi += 2;
+        } else if (strcmp(argv[argi], "--press") == 0 && argi + 1 < argc) {
+            if (!parse_scripted_press(argv[argi + 1])) { fprintf(stderr, "bad --press %s\n", argv[argi + 1]); return 2; }
             argi += 2;
         } else if (strcmp(argv[argi], "--time") == 0) {
             report_time = true;   // print the run time (benchmarks)
@@ -459,7 +500,9 @@ int main(int argc, char** argv) {
                 sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);
                 const auto t0 = std::chrono::steady_clock::now();
                 int run_iters = 0;
-                while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
+                while (run_iters < max_run_iters && !guest_time_up(sys)) {
+                    apply_scripted_presses(sys.hw->pads[0], run_iters);
+                    if (!xbox::run_step(sys, 1'000'000)) break;
                     ++run_iters;
                     print_state_hash(sys, run_iters);
                 }
@@ -517,7 +560,9 @@ int main(int argc, char** argv) {
         // Run to completion (handles threads + DPCs via run_step)
         const auto t0 = std::chrono::steady_clock::now();
         int run_iters = 0;
-        while (run_iters < max_run_iters && !guest_time_up(sys) && xbox::run_step(sys, 1'000'000)) {
+        while (run_iters < max_run_iters && !guest_time_up(sys)) {
+            apply_scripted_presses(sys.hw->pads[0], run_iters);
+            if (!xbox::run_step(sys, 1'000'000)) break;
             ++run_iters;
             print_state_hash(sys, run_iters);
         }
