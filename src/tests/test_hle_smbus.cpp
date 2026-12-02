@@ -108,6 +108,14 @@ int main() {
         memcpy(&vf, t.eeprom + xbox::XboxEeprom::USER + 0x34, 4);
         memcpy(&sum, t.eeprom + xbox::XboxEeprom::USER, 4);
         CHECK(vf == 0x0002FFFFu && sum == xbox::XboxEeprom::checksum(t.eeprom + xbox::XboxEeprom::USER + 4, 0x5C));
+        // AvSetDisplayMode: 720p / 1080i only on the HDTV or VGA pack
+        // (pitch / bytes per pixel >= 1280), as oxkrnl.
+        CHECK(!hle_av_mode_refused(heap, 1, 0x12, 1280 * 4));                 // HDTV pack, 720p 32-bit
+        CHECK(!hle_av_mode_refused(heap, 2, 0x12, 1920 * 4));                 // VGA, 1080i
+        CHECK(hle_av_mode_refused(heap, 6, 0x12, 1280 * 4));                  // composite: refused
+        CHECK(hle_av_mode_refused(heap, 0, 0x11, 1920 * 2));                  // SCART, 16-bit 1080i
+        CHECK(!hle_av_mode_refused(heap, 6, 0x12, 640 * 4));                  // composite, 480i
+        CHECK(!hle_av_mode_refused(heap, 6, 0x11, 1280 * 2 / 2));             // 640 wide at 2 bytes
         uint8_t user[0x60];
         hle_user_settings(heap, user);
         memcpy(&vf, user + 0x34, 4);

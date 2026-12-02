@@ -3735,6 +3735,24 @@ inline uint32_t hle_av_capabilities(const XbeHeap& heap, uint32_t smc_video_mode
     return pack | (region & (AV_STANDARD_MASK | AV_REFRESH_MASK)) | (video_flags & ~(AV_STANDARD_MASK | AV_PACK_MASK));
 }
 
+// AvSetDisplayMode refuses 720p and 1080i (a front buffer 1280 or 1920
+// pixels wide) unless the AV pack (hle_av_capabilities) is HDTV or VGA: the
+// SD packs carry 480i/576i only.  As oxkrnl's AvSetDisplayMode (both
+// kernels the same); what a console's kernel does is not measured.
+// `format`: the front buffer's D3D format (16-bit 1:5:5:5 and 5:6:5 are 2
+// bytes a pixel, the rest 4).
+inline bool hle_av_mode_refused(const XbeHeap& heap, uint32_t smc_video_mode, uint32_t format, uint32_t pitch) {
+    uint32_t bytes = 4;
+    switch (format) {
+    case 0x02: case 0x03: case 0x10: case 0x1C:   // (LIN_)A1R5G5B5, (LIN_)X1R5G5B5
+    case 0x05: case 0x11:                         // (LIN_)R5G6B5
+        bytes = 2; break;
+    default: break;
+    }
+    const uint32_t pack = hle_av_capabilities(heap, smc_video_mode) & 0xFF;
+    return pitch / bytes >= 1280 && pack != 4 /*AV_PACK_HDTV*/ && pack != 5 /*AV_PACK_VGA*/;
+}
+
 // The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
 // (0x03) masked to its state bits (0x70); a state other than "closed, no
 // media" (0x40) or "closed, media detected" (0x60) reads as open (0x10), as
@@ -4073,13 +4091,20 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = heap->av_saved_data;
         return true;
 
-    case ORD_AvSetDisplayMode:
+    case ORD_AvSetDisplayMode: {
         // void AvSetDisplayMode(PVOID RegisterBase, ULONG Step, ULONG Mode,
         //                       ULONG Format, ULONG Pitch, ULONG FrameBuffer)
         // Returns STATUS_SUCCESS: D3D repeats the call while it returns
         // non-zero.  Points the CRTC at the new framebuffer, as the real
-        // kernel does (NV_PCRTC_START).
-        if (heap->nv2a_ptr) {
+        // kernel does (NV_PCRTC_START).  720p / 1080i on an SD pack: refused,
+        // the scan-out stays (hle_av_mode_refused; still STATUS_SUCCESS, as
+        // oxkrnl, so D3D does not repeat the call).
+        uint32_t smc_mode = 0;
+        memcpy(&smc_mode, pptr(exec, KDATA_HalBootSMCVideoMode()), 4);
+        if (hle_av_mode_refused(*heap, smc_mode, stack_arg(exec, 3), stack_arg(exec, 4))) {
+            xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: pitch %u (format %X) needs an HDTV or VGA pack: refused\n",
+                        stack_arg(exec, 4), stack_arg(exec, 3));
+        } else if (heap->nv2a_ptr) {
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             const uint32_t fb = stack_arg(exec, 5);
             nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
@@ -4097,6 +4122,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 6);
         return true;
+    }
 
     case ORD_AvSetSavedDataAddress:
         // void AvSetSavedDataAddress(PVOID)
