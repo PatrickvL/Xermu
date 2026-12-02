@@ -140,6 +140,19 @@ set_source_files_properties(src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp s
                             src/io/io.cpp src/io/iop.cpp src/io/file.cpp src/io/hdd.cpp src/io/raw.cpp
                             PROPERTIES COMPILE_OPTIONS "-Wno-sign-compare;-Wno-unused-variable")
 
+# Cold code (set-up, self-test, crypto set-up, device options, object and
+# file-system paths dominated by device time): size-optimised.
+set_property(SOURCE
+    src/av.cpp src/av_encoder.cpp src/av_options.cpp src/debug.cpp src/ex_misc.cpp src/hal.cpp
+    src/io/build_request.cpp src/io/cdrom.cpp src/io/device_queue.cpp src/io/fatx.cpp src/io/file.cpp src/io/hdd.cpp
+    src/io/io.cpp src/io/iop.cpp src/io/nt_file.cpp src/io/raw.cpp src/io/start_packet.cpp src/io/xdvdfs.cpp
+    src/io/ata.cpp src/io/atapi.cpp src/io/idex.cpp
+    src/main.cpp src/misc.cpp src/nt.cpp src/ob/nt_objects.cpp src/ob/ob.cpp src/ob/obp.cpp src/ob.cpp src/phy.cpp
+    src/reboot.cpp src/rtl_convert.cpp src/rtl_strings.cpp src/rtl_time.cpp src/rtl_walk.cpp src/seh.cpp
+    src/selftest.cpp src/smbus.cpp src/trace.cpp src/vad_tree.cpp src/xc.cpp src/xc_crypt.cpp src/xc_rc4.cpp
+    src/xc_vector.cpp src/xbe.cpp
+    APPEND PROPERTY COMPILE_OPTIONS -Os)
+
 # The image: base 0x80010000, no relocations, native subsystem, exports by
 # ordinal only, reproducible.
 target_link_options(xboxkrnl PRIVATE
