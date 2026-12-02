@@ -100,6 +100,45 @@ inline bool modexp(uint32_t* r, const uint32_t* b, const uint32_t* e, const uint
 }
 } // namespace xc_bn
 
+// XcVerifyPKCS1Signature: Signature ^ e mod n over the key's bit length,
+// read as little-endian bytes, must hold the SHA-1 digest byte-reversed, an
+// optional DigestInfo prefix (also reversed), a 0, 0xFF padding, then 1 and
+// 0 at data length - 1 and data length.  As oxkrnl's (xc_crypt.cpp), which
+// follows xbedump's verify_hash; not compared with hardware.
+// `zero_modulus_ok`: a key whose modulus is all zero (no key known) accepts.
+inline bool xc_verify_pkcs1(const GuestMem& mem, uint32_t sig_p, uint32_t key_p, uint32_t digest_p, bool zero_modulus_ok) {
+    if (!mem.ok(key_p, 20) || !mem.ok(digest_p, 20)) return false;
+    const uint32_t blob = mem.rd32(key_p + 4), bits = mem.rd32(key_p + 8), data_len = mem.rd32(key_p + 12);
+    const uint32_t n = bits / 32;
+    if (mem.rd32(key_p) != 0x31415352u || bits % 32 || !n || n > 128 || blob < bits / 8 || data_len < 20 + 2 ||
+        data_len >= bits / 8 || !mem.ok(key_p + 20, n * 4))
+        return false;
+    std::vector<uint32_t> mod(n), sig(n), e(n, 0), out(n);
+    memcpy(mod.data(), mem.ptr(key_p + 20), n * 4);
+    if (zero_modulus_ok && std::all_of(mod.begin(), mod.end(), [](uint32_t v) { return v == 0; })) return true;
+    if (!mem.ok(sig_p, n * 4)) return false;
+    memcpy(sig.data(), mem.ptr(sig_p), n * 4);
+    e[0] = mem.rd32(key_p + 16);
+    if (!xc_bn::modexp(out.data(), sig.data(), e.data(), mod.data(), n)) return false;
+    const uint8_t* m = reinterpret_cast<const uint8_t*>(out.data());
+    const uint8_t* digest = mem.ptr(digest_p);
+    for (uint32_t i = 0; i < 20; ++i)
+        if (m[i] != digest[19 - i]) return false;
+    // DER DigestInfo prefixes for SHA-1 (with and without the NULL
+    // parameters), each reversed: length first.
+    static const uint8_t kPrefixes[2][16] = {
+        {15, 0x14, 0x04, 0x00, 0x05, 0x1A, 0x02, 0x03, 0x0E, 0x2B, 0x05, 0x06, 0x09, 0x30, 0x21, 0x30},
+        {13, 0x14, 0x04, 0x1A, 0x02, 0x03, 0x0E, 0x2B, 0x05, 0x06, 0x07, 0x30, 0x1F, 0x30},
+    };
+    uint32_t zero = 20;
+    for (const auto& p : kPrefixes)
+        if (memcmp(p + 1, m + 20, p[0]) == 0) { zero = 20 + p[0]; break; }
+    if (m[zero] != 0 || m[data_len] != 0 || m[data_len - 1] != 1) return false;
+    for (uint32_t i = zero + 1; i < data_len - 1; ++i)
+        if (m[i] != 0xFF) return false;
+    return true;
+}
+
 // ---- Counted strings: {USHORT Length; USHORT MaximumLength; PVOID Buffer} --
 struct HleStr { uint32_t at = 0; uint16_t len = 0, max = 0; uint32_t buf = 0; };
 inline HleStr hle_read_str(const GuestMem& m, uint32_t p) {
@@ -982,9 +1021,13 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 // is, which a console reads back even when bogus (Xbox kernel test suite)
         return finish(mem.rd32(arg(0) + 4), 1);
     case 341: { // ULONG XcPKEncPublic(PUCHAR PublicKey, PUCHAR Input, PUCHAR Output): Input^e mod n
+        // over the key's modulus buffer, bit length / 8 + 8 bytes (264 for
+        // 2048 bits): the 8 bytes past the bit length are the modulus's top
+        // digits and the output is that long too.  This reproduces a
+        // console's results in the Xbox kernel test suite (as oxkrnl's).
         const uint32_t k = arg(0);
-        const uint32_t bytes = mem.rd32(k + 8) / 8, n = bytes / 4;
-        if (mem.rd32(k) != 0x31415352u || !n || n > 128 || !mem.ok(k + 20, bytes) ||
+        const uint32_t bits = mem.rd32(k + 8), n = bits / 32 + 2, bytes = n * 4;
+        if (mem.rd32(k) != 0x31415352u || !bits || bits % 32 || n > 130 || !mem.ok(k + 20, bytes) ||
             !mem.ok(arg(1), bytes) || !mem.ok(arg(2), bytes))
             return finish(0, 3);
         std::vector<uint32_t> mod(n), in(n), e(n, 0), out(n);

@@ -484,6 +484,27 @@ inline void claim_physical(xbe::XbeHeap& heap, uint32_t pa, uint32_t size) {
 
 inline bool hle_irq_check(void* user);   // run_step's interrupt timing (below)
 
+inline bool load_user_public_key(const BootConfig& cfg, bios_pubkey::Blob& out, std::string& how);
+
+// XePublicKeyData: the XBE signing public key from the user's own BIOS when
+// one is given (load_user_public_key), else the key blob header with a zero
+// modulus (Xermu ships no Microsoft key; XcVerifyPKCS1Signature accepts
+// signatures for a zero modulus, as the HLE always did).
+template <typename Say>
+inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
+    uint8_t* kd = xbe::pptr(*sys.exec, xbe::KDATA_XePublicKeyData());
+    memset(kd, 0, bios_pubkey::BLOB_SIZE);
+    memcpy(kd, bios_pubkey::expected_header(), bios_pubkey::HEADER_SIZE);
+    bios_pubkey::Blob key;
+    std::string how;
+    if (load_user_public_key(cfg, key, how)) {
+        memcpy(kd, key.data(), key.size());
+        say(("[boot] XePublicKeyData from the user's BIOS: " + how).c_str());
+    } else if (how != "no BIOS image given") {
+        say(("[boot] XBE public key not found: " + how).c_str());
+    }
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -685,6 +706,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
     load_eeprom(sys, cfg, say);
+    load_public_key(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     // After a relaunch: the launch data page the last image wrote (the
     // kernel keeps it across the quick reboot), in contiguous memory.

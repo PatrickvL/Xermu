@@ -5705,11 +5705,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     // ---- Crypto stubs ----
-    case ORD_XcVerifyPKCS1Signature:
-        // BOOLEAN XcVerifyPKCS1Signature(PUCHAR Hash, PUCHAR PubKey, PUCHAR Sig)
-        exec.ctx.gp[GP_EAX] = 1; // TRUE -- pretend signature is valid
+    case ORD_XcVerifyPKCS1Signature: {
+        // BOOLEAN XcVerifyPKCS1Signature(PUCHAR Signature, PUCHAR PublicKey, PUCHAR Digest)
+        // (xc_verify_pkcs1).  A key with a zero modulus — XePublicKeyData
+        // without the user's BIOS — cannot check anything: TRUE, as the HLE
+        // always answered.  A whole-register 0 or 1.
+        GuestMem mem = guest_mem(exec);
+        exec.ctx.gp[GP_EAX] = xc_verify_pkcs1(mem, stack_arg(exec, 0), stack_arg(exec, 1), stack_arg(exec, 2), true) ? 1 : 0;
         stdcall_cleanup(exec, 3);
         return true;
+    }
     case ORD_XcDESKeyParity: {
         // VOID XcDESKeyParity(PUCHAR Key, ULONG KeyLen)
         // Sets odd parity on each byte of a DES key
