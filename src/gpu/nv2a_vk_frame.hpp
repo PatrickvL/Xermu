@@ -42,6 +42,10 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     p.ramht       = regs[pfifo::RAMHT / 4];
     p.pramin_base = nv.pramin_gpu_base();
     p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
+    for (int i = 0; i < 8; ++i) {   // NV_PFB_TILE(i) base / limit: 0x100240 + i * 16
+        p.tiles[i * 2]     = nv.pfb_regs[(0x240 + i * 16) / 4];
+        p.tiles[i * 2 + 1] = nv.pfb_regs[(0x244 + i * 16) / 4];
+    }
     {
         // NV_DMA limit: instance + 4.
         uint32_t limit = nv.pramin_read32(((regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4) + 4);
@@ -148,6 +152,11 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     if (p.ref_valid) regs[pfifo::CACHE1_REF / 4] = p.ref;
     if (p.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = p.pgraph_ref;
     nv.set_dma_get(p.dma_get);
+    // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
+    // trap's handler) keep CACHE1 from reading empty, as on hardware:
+    // pbkit's pb_assign_tile waits for that before it changes the tile
+    // registers the queued blits clip to (Image_blit BlitBeyondWidth).
+    if (r.ctl()->cache1_count != 0) regs[pfifo::CACHE1_STATUS / 4] = 0;
     return p.trapped;
 }
 

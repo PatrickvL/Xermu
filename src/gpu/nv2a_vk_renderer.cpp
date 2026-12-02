@@ -1070,6 +1070,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->ram_size    = ram_bytes;
     c->dirty_count = 0;
     c->pgraph_surface = regs.pgraph_surface;
+    for (int i = 0; i < 16; ++i) c->pfb_tiles[i] = regs.tiles[i];
     c->dma_limit   = regs.dma_limit;
     // The parser's loop budget: the time-adapted one, and no more than a
     // driver's own limit (llvmpipe).

@@ -234,6 +234,12 @@ struct PfifoControlBlock {
     uint32_t carry_reserved[4];         // 2812..2815
     float    carry_values[2][6][16][4]; // 2816..3583
     uint32_t attr_carry[16];            // 3584..3599
+    // The 2D objects' state (surfaces 2D, image blit, clip rectangle, beta,
+    // solid line, memory to memory format): kept by the parser, see
+    // pushbuf_parse.comp.glsl "2D objects"; then NV_PFB_TILE[8] { base |
+    // valid, limit } (CPU -> GPU, PusherRegs::tiles).
+    uint32_t two_d[32];                 // 3600..3631
+    uint32_t pfb_tiles[16];             // 3632..3647
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -248,6 +254,8 @@ static_assert(offsetof(PfifoControlBlock, carry_slot) == 2800 * 4, "mirrored in 
 static_assert(offsetof(PfifoControlBlock, carry_values) == 2816 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, attr_carry_mask) == 2811 * 4 &&
               offsetof(PfifoControlBlock, attr_carry) == 3584 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, two_d) == 3600 * 4 &&
+              offsetof(PfifoControlBlock, pfb_tiles) == 3632 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -514,6 +522,9 @@ struct Nv2aVkRenderer {
         uint32_t ramht = 0, pramin_base = 0;
         uint32_t dma_limit = 0xFFFFFFFF;    // push buffer DMA object limit
         uint32_t pgraph_surface = 0;        // NV_PGRAPH_SURFACE (in/out)
+        // NV_PFB_TILE[8]: { base | valid (bit 0), limit } (2D operations stop
+        // at a tile's end).
+        uint32_t tiles[16] = {};
         // Out:
         uint32_t ref = 0, pgraph_ref = 0;
         bool     ref_valid = false;         // the parser has seen SET_REFERENCE

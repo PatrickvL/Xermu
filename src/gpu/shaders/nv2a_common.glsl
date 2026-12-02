@@ -106,6 +106,8 @@ const uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
 const uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
 const uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
 const uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
+const uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
+const uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 const uint CARRY_OUTPUTS      = 1u << 5;

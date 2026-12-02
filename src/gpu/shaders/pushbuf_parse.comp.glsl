@@ -664,6 +664,304 @@ const uvec2 DRAW_COPY_TAIL_E[DRAW_COPY_TAIL] = uvec2[](
     uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 1u, NV097_SET_EYE_VECTOR + 4u),
     uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 2u, NV097_SET_EYE_VECTOR + 8u));
 
+// ===================== 2D objects ==========================================
+// The NV04-style 2D classes beside Kelvin: surfaces 2D (0x42 / 0x62: the
+// source / destination DMA objects, offsets, pitches and colour format),
+// image blit (0x9F), clip rectangle (0x19), beta (0x12), beta4 (0x72),
+// solid line (0x5C) and memory to memory format (0x39).  One state for
+// each (CTL_2D, written by their methods whichever object is bound).  The
+// operations work on guest RAM, between batches: a method that starts one
+// ends the batch first when the batch has draws, a pending draw or a clear
+// (ends_batch()), so the surfaces the operation reads or writes are in RAM.
+// Image blits and memory copies run on every invocation (queued like the
+// cooperative copies), lines on invocation 0.
+const uint S2D_SRC_DMA = 0u, S2D_DST_DMA = 1u, S2D_FORMAT = 2u, S2D_PITCH = 3u,
+           S2D_OFF_SRC = 4u, S2D_OFF_DST = 5u,
+           BLT_OP = 6u, BLT_IN = 7u, BLT_OUT = 8u, BLT_CLIP = 9u, CLIP_POINT = 10u, CLIP_SIZE = 11u,
+           BETA1 = 12u, BETA4 = 13u, BLT_BETA = 14u,
+           LIN_OP = 16u, LIN_FORMAT = 17u, LIN_COLOR = 18u, LIN_START = 19u, LIN_CLIP = 20u,
+           M2M_IN_DMA = 21u, M2M_OUT_DMA = 22u, M2M_OFF_IN = 23u, M2M_OFF_OUT = 24u,
+           M2M_PITCH_IN = 25u, M2M_PITCH_OUT = 26u, M2M_LEN = 27u, M2M_COUNT = 28u, M2M_FORMAT = 29u,
+           LIN32_X0 = 15u, LIN32_Y0 = 30u, LIN32_X1 = 31u;
+uint s2d(uint f) { return gpu.data[CTL_2D + f]; }
+void s2d_set(uint f, uint v) { gpu.data[CTL_2D + f] = v; }
+
+bool two_d_class(uint cls) {
+    return cls == 0x42u || cls == 0x62u || cls == 0x9Fu || cls == 0x19u || cls == 0x12u ||
+           cls == 0x72u || cls == 0x5Cu || cls == 0x39u;
+}
+// Methods that read or write RAM: image blit SIZE, solid line END (LIN)
+// and the last coordinate of LIN32, M2MF BUFFER_NOTIFY.
+bool two_d_operation(uint cls, uint method) {
+    return (cls == 0x9Fu && method == 0x0308u) ||
+           (cls == 0x5Cu && method >= 0x0400u && method < 0x0480u && (method & 4u) != 0u) ||
+           (cls == 0x5Cu && method >= 0x0480u && method < 0x0500u && (method & 0xCu) == 0xCu) ||
+           (cls == 0x39u && method == 0x0328u);
+}
+
+// Bytes per pixel of a surfaces 2D colour format (Y8 1; X1R5G5B5, R5G6B5,
+// Y16 2; the 32-bit ones 4).
+uint s2d_bpp(uint fmt) { return fmt == 1u ? 1u : fmt <= 5u ? 2u : 4u; }
+
+// Does the object `handle` names exist with class `cls`?  (The null object,
+// class 0x30, unbinds a clip rectangle or a beta.)
+bool object_is(uint handle, uint cls) {
+    uint inst = ramht_lookup(handle);
+    return inst != 0xFFFFFFFFu && (pramin_read(inst) & 0xFFu) == cls;
+}
+
+// A pixel of 1, 2 or 4 bytes.  Narrow writes are two atomics on disjoint
+// bits of the dword, so neighbouring invocations do not lose each other's.
+uint ram_read_px(uint addr, uint bpp) {
+    return bpp == 4u ? ram_read32(addr) : bpp == 2u ? ram_read16(addr) : ram_read8(addr);
+}
+void ram_write_px(uint addr, uint v, uint bpp) {
+    if (bpp == 4u) { ram_write32(addr, v); return; }
+    uint a = addr & ram_mask(), sh = (a & 3u) * 8u;
+    uint m = (bpp == 2u ? 0xFFFFu : 0xFFu) << sh;
+    atomicAnd(ram.d[a >> 2], ~m);
+    atomicOr(ram.d[a >> 2], (v << sh) & m);
+}
+
+// The queued operation: kind, then { source, destination, source pitch,
+// destination pitch }, { width (pixels, or bytes for a copy), height,
+// bytes per pixel, operation | format << 8 }, { beta, serial, 0, 0 }.
+const uint OP2D_NONE = 0u, OP2D_BLIT = 1u, OP2D_COPY = 2u;
+shared uint s_op2d;
+shared uvec4 s_op2d_a, s_op2d_b, s_op2d_c;
+shared uint s_op2d_limit;   // last destination byte written (a tile's limit)
+
+// One blit pixel: SRCCOPY, or BLEND_AND (colour = source × beta +
+// destination × (1 − beta), rounded: (s·b + d·(255 − b) + 127) / 255 with
+// the 8-bit beta; golden Image_blit ImgBlt_BLENDAND_* match all pixels).
+// The X8R8G8B8 formats write alpha 0 (Z8) or 255 (O8: X8R8G8B8_X8R8G8B8)
+// (ImgBlt_*_ZRGB / _XRGB).
+uint blit_pixel(uint s, uint daddr, uint op, uint fmt, uint bpp, uint beta) {
+    uint v = s;
+    if (op == 2u && bpp == 4u) {
+        uint d = ram_read32(daddr);
+        v = d & 0xFF000000u;
+        for (uint c = 0u; c < 24u; c += 8u) {
+            uint sc = (s >> c) & 0xFFu, dc = (d >> c) & 0xFFu;
+            v |= ((sc * beta + dc * (255u - beta) + 127u) / 255u) << c;
+        }
+    }
+    if (fmt == 6u) v &= 0x00FFFFFFu;
+    if (fmt == 7u) v |= 0xFF000000u;
+    return v;
+}
+
+void two_d_run(uint lane) {
+    uint kind = s_op2d;
+    if (kind == OP2D_NONE) return;
+    uvec4 a = s_op2d_a, b = s_op2d_b, c = s_op2d_c;
+    uint w = b.x, h = b.y, bpp = b.z, op = b.w & 0xFFu, fmt = b.w >> 8;
+    uint n = w * h + c.z;   // (c.z: pixels of a cut last row, see image_blit())
+    // Overlapping source and destination: one invocation, in the order that
+    // reads every source pixel before it is overwritten (as memmove).
+    bool serial = c.y != 0u;
+    if (serial && lane != 0u) return;
+    bool back = serial && a.y > a.x;
+    uint step = serial ? 1u : PARSE_LANES;
+    [[dont_unroll]] for (uint k = serial ? 0u : lane; k < n; k += step) {
+        uint i = back ? n - 1u - k : k;
+        uint x = i % w, y = i / w;
+        uint sa = a.x + y * a.z + x * bpp, da = a.y + y * a.w + x * bpp;
+        if (da + bpp - 1u > s_op2d_limit) continue;
+        uint s = ram_read_px(sa, bpp);
+        ram_write_px(da, kind == OP2D_BLIT ? blit_pixel(s, da, op, fmt, bpp, c.x) : s, bpp);
+    }
+}
+
+// Queue an operation over w × h units of bpp bytes (invocation 0).
+// `tail`: pixels of row h after the h whole rows.
+void queue_op2d(uint kind, uint src, uint dst, uint sp, uint dp, uint w, uint h, uint tail, uint bpp,
+                uint opfmt, uint beta) {
+    if (w == 0u || (h == 0u && tail == 0u)) return;
+    uint rows = h + (tail != 0u ? 1u : 0u);
+    uint slo = src, shi = src + (rows - 1u) * sp + w * bpp;
+    uint dlo = dst, dhi = dst + (rows - 1u) * dp + w * bpp;
+    s_op2d = kind;
+    s_op2d_a = uvec4(src, dst, sp, dp);
+    s_op2d_b = uvec4(w, h, bpp, opfmt);
+    s_op2d_c = uvec4(beta, (slo < dhi && dlo < shi) ? 1u : 0u, tail, 0u);
+    g_work += (w * h + tail + PARSE_LANES - 1u) / PARSE_LANES + 1u;
+    g_copies_pending = true;
+    mark_dirty(dlo & ram_mask(), dhi - dlo);
+}
+
+// Image blit SIZE: the rectangle from POINT_IN on the source surface to
+// POINT_OUT on the destination, within the clip rectangle when one is
+// bound (golden ImgBlt_Clip_*: [x, x + w) × [y, y + h); size 0 draws
+// nothing).
+void image_blit(uint size) {
+    uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt);
+    uint pitch = s2d(S2D_PITCH), sp = pitch & 0xFFFFu, dp = pitch >> 16;
+    uint pin = s2d(BLT_IN), pout = s2d(BLT_OUT);
+    int sx = int(pin & 0xFFFFu), sy = int(pin >> 16);
+    int dx0 = int(pout & 0xFFFFu), dy0 = int(pout >> 16);
+    int dx1 = dx0 + int(size & 0xFFFFu), dy1 = dy0 + int(size >> 16);
+    if (object_is(s2d(BLT_CLIP), 0x19u)) {
+        uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
+        int cx = int(cp & 0xFFFFu), cy = int(cp >> 16);
+        int nx0 = max(dx0, cx), ny0 = max(dy0, cy);
+        sx += nx0 - dx0; sy += ny0 - dy0;
+        dx0 = nx0; dy0 = ny0;
+        dx1 = min(dx1, cx + int(cs & 0xFFFFu));
+        dy1 = min(dy1, cy + int(cs >> 16));
+    }
+    if (dx1 <= dx0 || dy1 <= dy0) return;
+    uint op = s2d(BLT_OP);
+    if (op != 3u && op != 2u) { gpu.data[CTL_ERROR] += 1u; return; }   // (only SRCCOPY / BLEND_AND)
+    uint beta = s2d(BETA1);
+    beta = (beta & 0x80000000u) != 0u ? 0u : (beta >> 23) & 0xFFu;
+    uint src = (dma_handle_base(s2d(S2D_SRC_DMA)) + s2d(S2D_OFF_SRC)) + uint(sy) * sp + uint(sx) * bpp;
+    uint dst = ((dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST)) + uint(dy0) * dp + uint(dx0) * bpp) & ram_mask();
+    uint w = uint(dx1 - dx0), h = uint(dy1 - dy0), tail = 0u;
+    // A destination that starts in a tile (NV_PFB_TILE) and runs past its
+    // end writes nothing beyond the tile's limit (Image_blit
+    // BlitBeyondWidth: the guard after the tile keeps 0xCCCCCCCC; rows
+    // wider than the pitch overlap).
+    uint len = (h - 1u) * dp + w * bpp;
+    s_op2d_limit = 0xFFFFFFFFu;
+    for (uint t = 0u; t < 8u; t++) {
+        uint tb = gpu.data[CTL_PFB_TILES + t * 2u], tl = gpu.data[CTL_PFB_TILES + t * 2u + 1u];
+        if ((tb & 1u) != 0u && dst >= (tb & ~0x3FFFu) && dst <= tl && dst + len > tl + 1u) { s_op2d_limit = tl; break; }
+    }
+    queue_op2d(OP2D_BLIT, src & ram_mask(), dst, sp, dp, w, h, tail, bpp, op | (fmt << 8), beta);
+}
+
+// Memory to memory format BUFFER_NOTIFY: LINE_COUNT lines of
+// LINE_LENGTH_IN bytes, then the notifier (entry 1: pbkit's gpu_m2m polls
+// its status at notifier + 0x10 + 12).  Only the byte format (0x101).
+void m2m_copy(uint subch) {
+    if (s2d(M2M_FORMAT) != 0x101u) { gpu.data[CTL_ERROR] += 1u; }
+    else {
+        uint src = (dma_handle_base(s2d(M2M_IN_DMA)) + s2d(M2M_OFF_IN)) & ram_mask();
+        uint dst = (dma_handle_base(s2d(M2M_OUT_DMA)) + s2d(M2M_OFF_OUT)) & ram_mask();
+        uint len = s2d(M2M_LEN), count = s2d(M2M_COUNT);
+        uint sp = s2d(M2M_PITCH_IN), dp = s2d(M2M_PITCH_OUT);
+        // Whole dwords when everything is aligned.
+        bool words = ((src | dst | sp | dp | len) & 3u) == 0u;
+        s_op2d_limit = 0xFFFFFFFFu;
+        queue_op2d(OP2D_COPY, src, dst, sp, dp, words ? len / 4u : len, count, 0u, words ? 4u : 1u, 0u, 0u);
+    }
+    uint handle = gpu.data[CTL_NOTIFIER + subch];
+    if (handle != 0u) {
+        uint entry = (dma_handle_base(handle) + 16u) & ram_mask();
+        ram_write32(entry + 12u, 0u);   // status 0 = completed
+        mark_dirty(entry + 12u, 4u);
+    }
+}
+
+// A colour in the solid line's COLOR_FORMAT (1 X16R5G6B5, 2 X17R5G5B5,
+// 3 X8R8G8B8) as A8R8G8B8: 5 / 6-bit channels by bit replication, alpha
+// 255 (golden 2D_Lines: 0x3E0 / 0x7E0 draw 0, 255, 0; 0x0000FF00 has
+// alpha 255).
+uint line_color_argb() {
+    uint c = s2d(LIN_COLOR), f = s2d(LIN_FORMAT);
+    if (f == 1u) return 0xFF000000u | (expand5((c >> 11) & 31u) << 16) | (expand6((c >> 5) & 63u) << 8) | expand5(c & 31u);
+    if (f == 2u) return 0xFF000000u | (expand5((c >> 10) & 31u) << 16) | (expand5((c >> 5) & 31u) << 8) | expand5(c & 31u);
+    return 0xFF000000u | (c & 0x00FFFFFFu);
+}
+// A8R8G8B8 in a surfaces 2D colour format (untested for the 16-bit ones:
+// truncated).
+uint pack_s2d(uint argb, uint fmt) {
+    if (fmt == 4u) return ((argb >> 8) & 0xF800u) | ((argb >> 5) & 0x07E0u) | ((argb >> 3) & 0x001Fu);
+    if (fmt == 2u || fmt == 3u) return (fmt == 3u ? 0x8000u : 0u) | ((argb >> 9) & 0x7C00u) | ((argb >> 6) & 0x03E0u) | ((argb >> 3) & 0x001Fu);
+    if (fmt == 1u) return argb & 0xFFu;
+    if (fmt == 6u) return argb & 0x00FFFFFFu;
+    return argb;
+}
+
+// One solid line, start to end, the end pixel excluded: along the major
+// axis, the minor coordinate rounded from the exact slope (golden 2D_Lines:
+// 0,0 - 639,479 and back, vertical lines, one-pixel lines, a zero-length
+// line drawing nothing all match).  Within the clip rectangle when one is
+// bound; SRCCOPY only.
+void solid_line(int x0, int y0, int x1, int y1) {
+    int dx = x1 - x0, dy = y1 - y0;
+    int adx = abs(dx), ady = abs(dy), n = max(adx, ady);
+    if (n == 0) return;
+    uint fmt = s2d(S2D_FORMAT), bpp = s2d_bpp(fmt), dp = s2d(S2D_PITCH) >> 16;
+    uint base = dma_handle_base(s2d(S2D_DST_DMA)) + s2d(S2D_OFF_DST);
+    uint v = pack_s2d(line_color_argb(), fmt);
+    bool clip = object_is(s2d(LIN_CLIP), 0x19u);
+    uint cp = s2d(CLIP_POINT), cs = s2d(CLIP_SIZE);
+    int cx0 = int(cp & 0xFFFFu), cy0 = int(cp >> 16);
+    int cx1 = cx0 + int(cs & 0xFFFFu), cy1 = cy0 + int(cs >> 16);
+    bool xmajor = adx >= ady;
+    int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    uint lo = 0xFFFFFFFFu, hi = 0u;
+    g_work += uint(n);
+    [[dont_unroll]] for (int k = 0; k < n; k++) {
+        int m = (2 * k * (xmajor ? ady : adx) + n) / (2 * n);
+        int x = xmajor ? x0 + sx * k : x0 + sx * m;
+        int y = xmajor ? y0 + sy * m : y0 + sy * k;
+        if (x < 0 || y < 0) continue;
+        if (clip && (x < cx0 || x >= cx1 || y < cy0 || y >= cy1)) continue;
+        uint a = (base + uint(y) * dp + uint(x) * bpp) & ram_mask();
+        ram_write_px(a, v, bpp);
+        lo = min(lo, a); hi = max(hi, a + bpp);
+    }
+    if (hi > lo) mark_dirty(lo, hi - lo);
+}
+
+// A method of a 2D class (from process_method_tail()).
+void two_d_method(uint subch, uint cls, uint method, uint d) {
+    if (cls == 0x42u || cls == 0x62u) {
+        if (method == 0x0184u) s2d_set(S2D_SRC_DMA, d);
+        else if (method == 0x0188u) s2d_set(S2D_DST_DMA, d);
+        else if (method == 0x0300u) s2d_set(S2D_FORMAT, d & 0xFFu);
+        else if (method == 0x0304u) s2d_set(S2D_PITCH, d);
+        else if (method == 0x0308u) s2d_set(S2D_OFF_SRC, d);
+        else if (method == 0x030Cu) s2d_set(S2D_OFF_DST, d);
+    } else if (cls == 0x9Fu) {
+        if (method == 0x0188u) s2d_set(BLT_CLIP, d);
+        else if (method == 0x0194u) s2d_set(BLT_BETA, d);
+        else if (method == 0x02FCu) s2d_set(BLT_OP, d);
+        else if (method == 0x0300u) s2d_set(BLT_IN, d);
+        else if (method == 0x0304u) s2d_set(BLT_OUT, d);
+        else if (method == 0x0308u) image_blit(d);
+    } else if (cls == 0x19u) {
+        if (method == 0x0300u) s2d_set(CLIP_POINT, d);
+        else if (method == 0x0304u) s2d_set(CLIP_SIZE, d);
+    } else if (cls == 0x12u) {
+        if (method == 0x0300u) s2d_set(BETA1, d);
+    } else if (cls == 0x72u) {
+        if (method == 0x0300u) s2d_set(BETA4, d);
+    } else if (cls == 0x5Cu) {
+        if (method == 0x0184u) s2d_set(LIN_CLIP, d);
+        else if (method == 0x02FCu) s2d_set(LIN_OP, d);
+        else if (method == 0x0300u) s2d_set(LIN_FORMAT, d);
+        else if (method == 0x0304u) s2d_set(LIN_COLOR, d);
+        else if (method >= 0x0400u && method < 0x0480u) {        // LIN[16]: start, end (16-bit x, y)
+            if ((method & 4u) == 0u) s2d_set(LIN_START, d);
+            else {
+                uint s = s2d(LIN_START);
+                solid_line(int(s << 16) >> 16, int(s) >> 16, int(d << 16) >> 16, int(d) >> 16);
+            }
+        } else if (method >= 0x0480u && method < 0x0500u) {      // LIN32[16]: x0, y0, x1, y1
+            uint f = (method >> 2) & 3u;
+            if (f == 0u) s2d_set(LIN32_X0, d);
+            else if (f == 1u) s2d_set(LIN32_Y0, d);
+            else if (f == 2u) s2d_set(LIN32_X1, d);
+            else solid_line(int(s2d(LIN32_X0)), int(s2d(LIN32_Y0)), int(s2d(LIN32_X1)), int(d));
+        }
+    } else if (cls == 0x39u) {
+        if (method == 0x0184u) s2d_set(M2M_IN_DMA, d);
+        else if (method == 0x0188u) s2d_set(M2M_OUT_DMA, d);
+        else if (method == 0x030Cu) s2d_set(M2M_OFF_IN, d);
+        else if (method == 0x0310u) s2d_set(M2M_OFF_OUT, d);
+        else if (method == 0x0314u) s2d_set(M2M_PITCH_IN, d);
+        else if (method == 0x0318u) s2d_set(M2M_PITCH_OUT, d);
+        else if (method == 0x031Cu) s2d_set(M2M_LEN, d);
+        else if (method == 0x0320u) s2d_set(M2M_COUNT, d);
+        else if (method == 0x0324u) s2d_set(M2M_FORMAT, d);
+        else if (method == 0x0328u) m2m_copy(subch);
+    }
+}
+
 // All invocations: the queued copies.
 void cooperative_copies(uint lane) {
     uint dr = s_copy_draw;
@@ -683,6 +981,7 @@ void cooperative_copies(uint lane) {
         uvec4 q = s_copy4[k];
         [[dont_unroll]] for (uint i = lane; i < q.z; i += PARSE_LANES) gpu4.data4[q.x + i] = gpu4.data4[q.y + i];
     }
+    two_d_run(lane);
 }
 
 void emit_draw(uint kind, uint first, uint stream_count) {
@@ -1225,6 +1524,7 @@ void process_method_pass1(uint subch, uint method, uint d, uint addr) {
 
 // After both passes (unless process_method() returned 0).
 void process_method_tail(uint subch, uint method, uint d) {
+    if (two_d_class(g_cls[subch])) two_d_method(subch, g_cls[subch], method, d);
     // NV044 (pattern) SET_MONOCHROME_COLOR0 is NV_PGRAPH_PATT_COLOR0
     // (0xB10), verbatim; D3D's fences after a software method poll it.
     if (g_cls[subch] == 0x44u && method == 0x0310u) {
@@ -1270,6 +1570,11 @@ bool samples_batch_surface() {
 
 bool ends_batch(uint subch, uint method, uint d) {
     uint cls = g_cls[subch];
+    // A 2D operation works on RAM: the batch's surfaces (and a clear, and a
+    // closed primitive's pending draw) reach it first.
+    if (two_d_operation(cls, method))
+        return batch_has_draws || gpu.data[CTL_CLEAR] != 0u ||
+               (gpu.data[CTL_PENDING_KIND] != KIND_NONE && pg_read(NV097_SET_BEGIN_END) == 0u);
     if (cls != 0u && cls != 0x97u) return false;
     // One clear per iteration (the clear pass runs before the draws).
     if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
@@ -1579,7 +1884,7 @@ void sync_copies(uint lane) {
     memoryBarrierShared(); memoryBarrierBuffer(); barrier();
     cooperative_copies(lane);
     memoryBarrierShared(); memoryBarrierBuffer(); barrier();
-    if (lane == 0u) { s_copy_draw = COPY_NONE; s_copy4_n = 0u; g_copies_pending = false; }
+    if (lane == 0u) { s_copy_draw = COPY_NONE; s_copy4_n = 0u; s_op2d = OP2D_NONE; g_copies_pending = false; }
 }
 
 void main() {
@@ -1588,6 +1893,7 @@ void main() {
     if (lane == 0u) {
         s_copy_draw = COPY_NONE;
         s_copy4_n = 0u;
+        s_op2d = OP2D_NONE;
         parse_begin();
     }
     [[dont_unroll]] for (;;) {

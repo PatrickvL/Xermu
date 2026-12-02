@@ -986,6 +986,27 @@ struct Nv2aState {
     // Both pushers read GET through here: the hook runs whichever pusher
     // the frontend owns (the GPU pusher installs it; the CPU pusher may).
     // Before the CPU pusher has started, USER DMA_GET reads as PUT (idle).
+    // The CPU polls the FIFO / PGRAPH idle state (CACHE1_STATUS,
+    // RUNOUT_STATUS, CACHE1_DMA_PUSH, PGRAPH STATUS) before it changes state
+    // the queued methods use, e.g. pbkit's pb_assign_tile (the tile
+    // registers clip 2D blits: Image_blit BlitBeyondWidth): with the GPU
+    // pusher, run it first when the push buffer has unread methods, so the
+    // registers read idle only once they are consumed.  Once per
+    // (PUT, GET) pair: a pusher stalled at a flip or trap is not re-run for
+    // every poll.
+    uint32_t idle_sync_put = 0xFFFFFFFFu, idle_sync_get = 0xFFFFFFFFu;
+    void sync_for_idle_poll() {
+        const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
+        const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (!gpu_pusher || !pusher_sync || pusher_syncing || put == get) return;
+        if (put == idle_sync_put && get == idle_sync_get) return;
+        pusher_syncing = true;
+        pusher_sync(pusher_sync_user);
+        pusher_syncing = false;
+        idle_sync_put = put;
+        idle_sync_get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+    }
+
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
@@ -1082,6 +1103,8 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F08) return nv->diag_jumps;
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
+        if (r == pfifo::CACHE1_STATUS || r == pfifo::RUNOUT_STATUS || r == pfifo::CACHE1_DMA_PUSH)
+            nv->sync_for_idle_poll();
         if (r / 4 < Nv2aState::PFIFO_COUNT) return nv->pfifo_regs[r / 4];
         return 0;
     }
@@ -1115,6 +1138,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PGRAPH control (0x400000) ---
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
+        if (r == 0x700) nv->sync_for_idle_poll();   // NV_PGRAPH_STATUS
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
