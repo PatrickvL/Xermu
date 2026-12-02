@@ -446,6 +446,16 @@ inline void nv2a_irq_callback(void* user, bool level) {
 }
 
 
+// An IDE task file or control port access: the PCI transaction and the IDE
+// bus cycle the controller's timing registers give for the selected drive.
+inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
+    auto* hw = static_cast<XboxHardware*>(user);
+    const bool primary = (port >= 0x1F0 && port <= 0x1F7) || port == 0x3F6;
+    const IdeChannel& ch = primary ? hw->ide.primary : hw->ide.secondary;
+    const bool data = port == 0x1F0 || port == 0x170;
+    return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
+}
+
 // The Xbox CPU's time-stamp counter: a Pentium III at 733 MHz counting
 // device time (deterministic, like PTIMER), to the step: the device ticks
 // and the CPU's steps into the next one (about a cycle each).  Within a
@@ -640,12 +650,18 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->smbus.video_encoder = opts.video_encoder;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)
-        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
-    exec.register_io(0x3F6, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
+        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
+    exec.register_io(0x3F6, ide_io_read, ide_io_write, &hw->ide);
 
     for (uint16_t p = 0x170; p <= 0x177; p++)
-        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
-    exec.register_io(0x376, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
+        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
+    exec.register_io(0x376, ide_io_read, ide_io_write, &hw->ide);
+    // Their bus cycles follow the controller's timing registers.
+    for (uint16_t p : { uint16_t(0x1F0), uint16_t(0x1F1), uint16_t(0x1F2), uint16_t(0x1F3), uint16_t(0x1F4),
+                        uint16_t(0x1F5), uint16_t(0x1F6), uint16_t(0x1F7), uint16_t(0x3F6), uint16_t(0x170),
+                        uint16_t(0x171), uint16_t(0x172), uint16_t(0x173), uint16_t(0x174), uint16_t(0x175),
+                        uint16_t(0x176), uint16_t(0x177), uint16_t(0x376) })
+        exec.set_io_cost_fn(p, hw_ide_pio_cost, hw);
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
     hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}}, IO_COST_PCI);

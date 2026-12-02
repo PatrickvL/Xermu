@@ -24,6 +24,7 @@
 //   transaction of about 8 clocks (address, decode, turnaround, data) with
 //   the host link around it.  The IDE data port in PIO mode is at least as
 //   fast as this (ATA PIO mode 4 cycle: 120 ns), so it takes the same.
+//   Except the IDE task file and control ports: ide_pio_cost below.
 // - Emulator ports (Bochs debug console 0xE9, nboxkrnl host calls): 0.
 // ---------------------------------------------------------------------------
 #include <cstdint>
@@ -34,5 +35,30 @@ static constexpr uint32_t IO_STEPS_PER_US = 733;        // 1024 * 716000 / 1e6 =
 static constexpr uint32_t IO_COST_LPC  = IO_STEPS_PER_US;          // 1 us
 static constexpr uint32_t IO_COST_PCI  = IO_STEPS_PER_US / 4;      // 0.25 us
 static constexpr uint32_t IO_COST_HOST = 0;                        // emulator-only ports
+
+// IDE (0:9) PIO: an access to a drive's task file or control port runs an
+// IDE bus cycle as the controller's timing registers say, in 33 MHz PCI
+// clocks, after the PCI transaction that carries it (IDE_PCI_STEPS: about
+// 4 clocks, an estimate).  The register block is the AMD-756's at config
+// 0x50 for nVidia parts (Linux amd74xx / pata_amd: offset 0x50):
+//   0x58 + (3 - dn)  drive timing for the 16-bit data port:
+//                    (active - 1) << 4 | (recovery - 1)
+//   0x5C             address setup, 2 bits (setup - 1) at (3 - dn) * 2
+//   0x5E + (1 - ch)  8-bit timing (the other registers), as drive timing
+// dn = channel * 2 + device.  Power-up values as the VIA VT82C586B / AMD-756
+// data sheets give for this block (0xA8 drive timing, 0xFF address setup
+// and 8-bit timing: 720 ns and 1.08 us cycles, slower than ATA PIO mode 0);
+// not checked on an MCPX.  A 32-bit data access is two 16-bit cycles.
+static constexpr uint32_t IDE_TIMING     = 0x50;
+static constexpr uint32_t IDE_PCI_STEPS  = 88;    // ~120 ns
+static constexpr uint32_t PCI_CLOCK_STEPS = 22;   // 30 ns (33.3 MHz) = 21.99 steps
+inline uint32_t ide_pio_cost(const uint8_t* cfg, int channel, int device, bool data, unsigned size) {
+    const int dn = channel * 2 + device;
+    const uint8_t t = data ? cfg[IDE_TIMING + 0x08 + (3 - dn)] : cfg[IDE_TIMING + 0x0E + (1 - channel)];
+    const uint32_t setup = ((cfg[IDE_TIMING + 0x0C] >> ((3 - dn) * 2)) & 3) + 1;
+    const uint32_t clocks = setup + (t >> 4) + 1 + (t & 15) + 1;
+    const uint32_t cycles = data && size == 4 ? 2 : 1;
+    return IDE_PCI_STEPS + cycles * clocks * PCI_CLOCK_STEPS;
+}
 
 } // namespace xbox

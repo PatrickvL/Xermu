@@ -596,11 +596,23 @@ bool Executor::register_io_range(uint16_t first, uint32_t count, IoReadFn read,
     return true;
 }
 
-uint32_t Executor::io_cost(uint16_t port) const {
+uint32_t Executor::io_cost(uint16_t port, unsigned size) const {
     for (const IoPortEntry& e : io_ports)
-        if (uint32_t(port - e.first) < e.count && (e.read || e.write))
+        if (uint32_t(port - e.first) < e.count && (e.read || e.write)) {
+            if (e.cost_fn) return e.cost_fn(port, size, e.cost_user);
             return e.cost == IO_COST_DEFAULT ? io_cost_default : e.cost;
+        }
     return io_cost_default;
+}
+
+bool Executor::set_io_cost_fn(uint16_t first, IoCostFn fn, void* user) {
+    for (IoPortEntry& e : io_ports)
+        if (e.first == first) {
+            e.cost_fn = fn;
+            e.cost_user = user;
+            return true;
+        }
+    return false;
 }
 
 bool Executor::unregister_io(uint16_t first) {

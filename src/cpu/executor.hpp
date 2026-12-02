@@ -119,6 +119,9 @@ using IoWriteFn = void(*)(uint16_t port, uint32_t value, unsigned size, void* us
 // (on the Xbox 1024 steps per 1/716000 s tick, about one 733 MHz CPU cycle
 // each).  IO_COST_DEFAULT: Executor::io_cost_default, looked up at access.
 static constexpr uint32_t IO_COST_DEFAULT = ~0u;
+// A cost that depends on the device's state (an IDE drive's programmed
+// timing): steps for one access of `size` bytes.
+using IoCostFn = uint32_t(*)(uint16_t port, unsigned size, void* user);
 
 struct IoPortEntry {
     uint16_t   first;   // ports [first, first + count)
@@ -127,6 +130,8 @@ struct IoPortEntry {
     IoWriteFn  write;
     void*      user;
     uint32_t   cost = IO_COST_DEFAULT;   // device clock steps per access
+    IoCostFn   cost_fn = nullptr;        // else this decides (set_io_cost_fn)
+    void*      cost_user = nullptr;
 };
 
 // How JIT code reaches guest memory.
@@ -625,6 +630,8 @@ struct Executor {
                            uint32_t cost = IO_COST_DEFAULT);
     // Remove the entry registered with this first port; false if none.
     bool unregister_io(uint16_t first);
+    // The entry registered with this first port takes its cost from `fn`.
+    bool set_io_cost_fn(uint16_t first, IoCostFn fn, void* user);
     // Device accesses (no guest time passes: host callers such as the HLE
     // kernel use these too).  The IN/OUT instructions add io_cost().
     uint32_t io_read(uint16_t port, unsigned size);
@@ -632,7 +639,7 @@ struct Executor {
     // Guest time of one access to `port` by an instruction, in device clock
     // steps: the entry's cost, else io_cost_default (also for ports no
     // device claims: the cycle still runs on the bus and times out).
-    uint32_t io_cost(uint16_t port) const;
+    uint32_t io_cost(uint16_t port, unsigned size) const;
     uint32_t io_cost_default = 0;
     // Steps the last handle_privileged() spent on port I/O; the run loop
     // moves the device clock by them (charge_io_time).
