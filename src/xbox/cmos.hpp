@@ -8,8 +8,9 @@
 //     convert them, the next update counts on in the current format;
 //   - one update cycle per second while the divider runs (register A DV =
 //     010) and register B SET is clear; leaving divider reset starts the
-//     first update half a second later; UIP reads 1 during the 244 us
-//     before an update;
+//     first update cycle half a second later; UIP reads 1 from 244 us
+//     before an update cycle (t_BUC) to its end, 1984 us later (t_UC at
+//     32.768 kHz); the time registers and UF change at the end;
 //   - update-ended (UF), alarm (AF, 0xC0-0xFF = don't care) and periodic
 //     (PF) flags; IRQF and the IRQ 8 line follow (PF&PIE)|(AF&AIE)|(UF&UIE)
 //     and reading register C clears them;
@@ -89,7 +90,10 @@ struct CmosState {
     uint64_t now() const { return device_clock ? *device_clock : 0; }
     bool running() const { return device_hz && (regs[R_A] & 0x70) == 0x20; }   // DV = 010
     bool updating() const { return running() && !(regs[R_B] & B_SET); }
-    uint64_t uip_ticks() const { return (device_hz * 244 + 999'999) / 1'000'000; }   // 244 us
+    // UIP: t_BUC (244 us) before the update cycle and through it (t_UC,
+    // 1984 us); next_update is the cycle's end, where the registers change.
+    uint64_t uc_ticks() const { return (device_hz * 1984 + 999'999) / 1'000'000; }           // 1984 us
+    uint64_t uip_ticks() const { return (device_hz * (244 + 1984) + 999'999) / 1'000'000; }  // 2228 us
 
     // ---- register formats -------------------------------------------------
     bool binary() const { return regs[R_B] & B_DM; }
@@ -270,7 +274,9 @@ struct CmosState {
         const uint64_t frac = boot_time % 10'000'000ull;
         const uint64_t t = now();
         next_update = t + ((10'000'000ull - frac) * device_hz + 9'999'999ull) / 10'000'000ull;
-        div_phase = (next_update + device_hz / 2) % device_hz;
+        // The divider's second boundary: half a second before an update
+        // cycle starts (as after divider reset, below).
+        div_phase = (next_update + device_hz + device_hz / 2 - uc_ticks()) % device_hz;
         if (const uint64_t p = periodic_cycles()) pf_index = rtc_cycles(t) / p;
         schedule();
     }
@@ -337,7 +343,7 @@ struct CmosState {
             regs[R_A] = uint8_t((val & 0x7F) | (regs[R_A] & A_UIP));
             if (running() && !was_running) {         // out of divider reset
                 div_phase = t % (device_hz ? device_hz : 1);
-                next_update = t + device_hz / 2;     // first update half a second later
+                next_update = t + device_hz / 2 + uc_ticks();   // the first update cycle starts half a second later
             }
             if (running() && (!was_running || (val & 0x0F) != old_rs)) {
                 if (const uint64_t p = periodic_cycles()) pf_index = rtc_cycles(t) / p;

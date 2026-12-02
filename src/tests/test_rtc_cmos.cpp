@@ -223,13 +223,13 @@ static void set_year() {
     r.wr(RA, 0x76);
     r.set_datetime_bcd(0x23, 0x59, 0x59, 0x31, 0x12, 0x2099);
     r.wr(RA, 0x26);
-    r.ticks(HZ / 2);
+    r.ticks(HZ / 2 + r.c.uc_ticks());       // the end of the first update cycle
     EXPECT_DT(r, 0x00, 0x00, 0x00, 0x01, 0x01, 0x2100);
     // 29 February in a leap year.
     r.wr(RA, 0x76);
     r.set_datetime_bcd(0x23, 0x59, 0x59, 0x28, 0x02, 0x2024);
     r.wr(RA, 0x26);
-    r.ticks(HZ / 2);
+    r.ticks(HZ / 2 + r.c.uc_ticks());
     EXPECT_DT(r, 0x00, 0x00, 0x00, 0x29, 0x02, 0x2024);
 }
 
@@ -251,21 +251,27 @@ static void set_flag_holds_time() {
 
 static void divider_reset_and_uip() {
     Rtc r;
-    const uint64_t uip = r.c.uip_ticks();     // 244 us
-    CHECK_EQ(uip, 175);
+    const uint64_t uip = r.c.uip_ticks();     // 244 us before the update cycle + its 1984 us
+    const uint64_t uc = r.c.uc_ticks();       // the update cycle: 1984 us
+    CHECK_EQ(uip, 1596);
+    CHECK_EQ(uc, 1421);
     r.wr(RB, B_24H);
     r.wr(RA, 0x76);
     r.set_datetime_bcd(0x02, 0x04, 0x58, 0x02, 0x02, 0x2011);
     r.seconds(1);
     EXPECT_DT(r, 0x02, 0x04, 0x58, 0x02, 0x02, 0x2011);
-    r.wr(RA, 0x26);                           // the first update ends 500 ms later
-    r.ticks(HZ / 2 - uip - 1);
+    r.wr(RA, 0x26);                           // the first update cycle starts 500 ms later
+    r.ticks(HZ / 2 + uc - uip - 1);
     CHECK((r.rd(RA) & 0x80) == 0);
     EXPECT_DT(r, 0x02, 0x04, 0x58, 0x02, 0x02, 0x2011);
     r.ticks(1);
-    CHECK(r.rd(RA) & 0x80);
-    r.ticks(uip);
-    CHECK((r.rd(RA) & 0x80) == 0);
+    CHECK(r.rd(RA) & 0x80);                   // 244 us before the cycle
+    r.ticks(uip - uc);
+    CHECK(r.rd(RA) & 0x80);                   // in the cycle: still the old time
+    EXPECT_DT(r, 0x02, 0x04, 0x58, 0x02, 0x02, 0x2011);
+    CHECK((r.rd(RC) & C_UF) == 0);
+    r.ticks(uc);
+    CHECK((r.rd(RA) & 0x80) == 0);            // the cycle ended: counted, UF
     EXPECT_DT(r, 0x02, 0x04, 0x59, 0x02, 0x02, 0x2011);
     CHECK(r.rd(RC) & C_UF);
     // UIP before the next update, and it does not stick when an alarm moves.
