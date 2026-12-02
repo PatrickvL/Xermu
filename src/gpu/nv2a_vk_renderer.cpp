@@ -733,6 +733,8 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         // invocations are CPU loops; a barrier switches between all of
         // them).
         // XERMU_VK_PARSE_LANES overrides it.
+        if (const char* e = getenv("XERMU_PUSHER")) cpu_pusher = strcmp(e, "cpu") == 0;
+        if (cpu_pusher) xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser on the CPU (XERMU_PUSHER=cpu)\n");
         parser_lanes = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 1u : 128u;
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
@@ -1270,7 +1272,29 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                         c->stat_draws, c->stat_methods, c->stat_batches);
     };
 
-    if (pipelined_raster && raster) {
+    if (cpu_pusher && !ram_imported) {
+        static bool warned = false;
+        if (!warned) xlog::print(xlog::Level::warning, "[nv2a_vk] XERMU_PUSHER=cpu needs imported guest RAM: GPU parser\n");
+        warned = true;
+        cpu_pusher = false;
+    }
+    if (cpu_pusher) {
+        // The CPU parses one batch (one dispatch's worth: the loop budget
+        // is off), then the GPU runs its raster passes, if any, and the
+        // CPU waits for them before it parses on (the passes read the
+        // state buffer areas the next parse writes).
+        uint32_t parses = 0;
+        while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
+            c->loop_budget = 0;
+            auto t_parse = profiler.now();
+            cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
+            profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
+            ++parses;
+            if (const uint32_t draws = raster_work(); draws != ~0u)
+                raster_parts(draws, [](uint32_t) { return 0u; });
+            trace_submit(parses - 1);
+        }
+    } else if (pipelined_raster && raster) {
         // Every iteration with the CPU-known draw count (see
         // pipelined_raster): submission k records the raster passes of the
         // batch parsed by submission k-1, with the draw count read back

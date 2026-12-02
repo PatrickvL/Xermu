@@ -29,14 +29,14 @@ struct Nv2aVkProfiler {
     // GPU phases of one pusher iteration, in recording order.
     enum Phase : uint32_t { PARSE, CLEAR, LOAD, DRAW, STORE, PHASES };
     // CPU phases of render().
-    enum CpuPhase : uint32_t { RAM_SYNC, SUBMIT_WAIT, WRITE_BACK, CPU_PHASES };
+    enum CpuPhase : uint32_t { RAM_SYNC, SUBMIT_WAIT, WRITE_BACK, CPU_PARSE, CPU_PHASES };
 
     static const char* phase_name(uint32_t p) {
         static const char* n[PHASES] = { "parse", "clear", "load", "draw", "store" };
         return n[p];
     }
     static const char* cpu_name(uint32_t p) {
-        static const char* n[CPU_PHASES] = { "ram-sync", "submit-wait", "write-back" };
+        static const char* n[CPU_PHASES] = { "ram-sync", "submit-wait", "write-back", "cpu-parse" };
         return n[p];
     }
 
