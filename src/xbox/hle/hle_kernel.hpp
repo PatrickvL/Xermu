@@ -3753,6 +3753,31 @@ inline bool hle_av_mode_refused(const XbeHeap& heap, uint32_t smc_video_mode, ui
     return pitch / bytes >= 1280 && pack != 4 /*AV_PACK_HDTV*/ && pack != 5 /*AV_PACK_VGA*/;
 }
 
+// AvSendTVEncoderOption's flicker and luma filters on the Conexant encoder
+// (SMBus 0x8A), as nboxkrnl's AvpSetFlickerFilter / AvpSetLumaFilter (and
+// oxkrnl's): AV_OPTION_FLICKER_FILTER (11) Param 0 disables the standard
+// filter (reg 0xC8 |= 0x40); 1-5 select its level for luma and chroma
+// (0xC8 = (0xC8 & 0x80) | L | L << 3, L = 1, 2, 3, 0, 0) and Param 5 also
+// enables the adaptive filter (0x34 = 0x80, else 0).  AV_OPTION_ENABLE_
+// LUMA_FILTER (14): reg 0x96 LPF1 (0x10) on or off, the chroma filter
+// bypassed.  Other encoders (Focus, Xcalibur): nothing written.
+inline void hle_av_encoder_option(xbox::SmbusState* s, uint32_t option, uint32_t param) {
+    if (!s || s->video_encoder != xbox::VideoEncoder::Conexant) return;
+    auto rd = [&](uint8_t reg) { uint32_t v = 0; hle_smbus_transact(s, 0x8B, reg, false, false, &v); return v & 0xFF; };
+    auto wr = [&](uint8_t reg, uint32_t v) { hle_smbus_transact(s, 0x8A, reg, false, true, &v); };
+    if (option == 11) {
+        if (param == 0) {
+            wr(0xC8, rd(0xC8) | 0x40);
+        } else {
+            const uint32_t level = param == 1 ? 1 : param == 2 ? 2 : param == 3 ? 3 : 0;
+            wr(0xC8, (rd(0xC8) & 0x80) | level | (level << 3));
+            wr(0x34, param == 5 ? 0x80 : 0x00);
+        }
+    } else if (option == 14) {
+        wr(0x96, (rd(0x96) & 0x0F) | (param ? 0x10 : 0x00));
+    }
+}
+
 // The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
 // (0x03) masked to its state bits (0x70); a state other than "closed, no
 // media" (0x40) or "closed, media detected" (0x60) reads as open (0x10), as
@@ -5711,6 +5736,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t option = stack_arg(exec, 1), result = stack_arg(exec, 3);
         uint32_t value = 0;
         bool answer = true;
+        hle_av_encoder_option(heap->smbus_ptr, option, stack_arg(exec, 2));   // filters (11, 14)
         switch (option) {
         case 6: {
             uint32_t smc_mode = 0;

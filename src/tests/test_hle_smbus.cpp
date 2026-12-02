@@ -56,6 +56,36 @@ int main() {
     // The controller is idle afterwards (status cleared).
     CHECK(s.regs[xbox::smbus::STATUS] == 0);
 
+    // AvSendTVEncoderOption's flicker / luma filters on the Conexant
+    // (hle_av_encoder_option), as nboxkrnl's AvpSetFlickerFilter /
+    // AvpSetLumaFilter.
+    {
+        xbox::SmbusState e;
+        e.video_encoder = xbox::VideoEncoder::Conexant;
+        e.encoder_regs[0xC8] = 0x80 | 0x3F;                                    // DIS_YLPF + old levels
+        hle_av_encoder_option(&e, 11, 0);
+        CHECK(e.encoder_regs[0xC8] == 0xFF);                                  // DIS_FFILT set, rest kept
+        e.encoder_regs[0x34] = 0x11;
+        hle_av_encoder_option(&e, 11, 2);
+        CHECK(e.encoder_regs[0xC8] == (0x80 | 2 | (2 << 3)) && e.encoder_regs[0x34] == 0x00);
+        hle_av_encoder_option(&e, 11, 4);
+        CHECK(e.encoder_regs[0xC8] == 0x80 && e.encoder_regs[0x34] == 0x00);   // level 0 (lv 5)
+        hle_av_encoder_option(&e, 11, 5);
+        CHECK(e.encoder_regs[0xC8] == 0x80 && e.encoder_regs[0x34] == 0x80);   // adaptive on
+        hle_av_encoder_option(&e, 11, 1);
+        CHECK(e.encoder_regs[0xC8] == (0x80 | 1 | (1 << 3)) && e.encoder_regs[0x34] == 0x00);
+        e.encoder_regs[0x96] = 0xEA;
+        hle_av_encoder_option(&e, 14, 1);
+        CHECK(e.encoder_regs[0x96] == 0x1A);                                  // chroma bypass, LPF1
+        hle_av_encoder_option(&e, 14, 0);
+        CHECK(e.encoder_regs[0x96] == 0x0A);
+        xbox::SmbusState f;                                                   // Focus: nothing written
+        f.video_encoder = xbox::VideoEncoder::Focus;
+        f.encoder_regs[0xC8] = 0x12;
+        hle_av_encoder_option(&f, 11, 0);
+        CHECK(f.encoder_regs[0xC8] == 0x12);
+    }
+
     // The DVD tray (HalReadSMCTrayState's hle_smc_tray_state): open 0x10,
     // closed without a disc 0x40, closed with one 0x60.
     {
