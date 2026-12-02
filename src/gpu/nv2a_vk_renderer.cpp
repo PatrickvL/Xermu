@@ -981,6 +981,23 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof dpc, &dpc);
     VkViewport viewport = { 0, 0, float(rt_width), float(rt_height), 0, 1 };
     VkRect2D scissor = { {0, 0}, { rt_width, rt_height } };
+    // The batch's surface clip rectangle (surface samples, CPU-known on the
+    // range paths) bounds rasterisation: the store writes nothing outside
+    // it, and geometry beyond the screen would otherwise be shaded over the
+    // whole render target (Gauntlet Dark Legacy in-game: 90 % of all
+    // fragments).  The GPU parser's batched iterations, without a CPU-known
+    // range, keep the whole target.  XERMU_CLIP_SCISSOR=0 turns it off
+    // (debugging).
+    static const bool clip_scissor = [] { const char* e = getenv("XERMU_CLIP_SCISSOR"); return !(e && e[0] == '0'); }();
+    if (range && clip_scissor) {
+        const PfifoControlBlock* cb = ctl();
+        const uint32_t s = std::max(render_scale, 1u);
+        const uint32_t x0 = std::min(cb->batch_surface[3] * s, rt_width);
+        const uint32_t y0 = std::min(cb->batch_surface[4] * s, rt_height);
+        const uint32_t x1 = std::min((cb->batch_surface[3] + cb->batch_surface[5]) * s, rt_width);
+        const uint32_t y1 = std::min((cb->batch_surface[4] + cb->batch_surface[6]) * s, rt_height);
+        scissor = { { int32_t(x0), int32_t(y0) }, { std::max(x1, x0) - x0, std::max(y1, y0) - y0 } };
+    }
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     if (range) {
