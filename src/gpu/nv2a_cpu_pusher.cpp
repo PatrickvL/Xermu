@@ -34,7 +34,15 @@
 // ---------------------------------------------------------------------------
 #include "nv2a_cpu_pusher.hpp"
 
+#include <chrono>
 #include <cmath>
+#include <cstdio>
+#include "cpu/log.hpp"
+#if defined(_MSC_VER)
+#include <intrin.h>
+#elif defined(__x86_64__) || defined(__i386__)
+#include <x86intrin.h>
+#endif
 #include <cstdlib>
 #include <cstring>
 #if defined(_MSC_VER)
@@ -588,6 +596,74 @@ const ConstTables& const_tables() {
     return t;
 }
 
+// ===================== Profile (XERMU_PUSHER_PROFILE=1) ====================
+// Where the CPU pusher's time goes, by category (exclusive: a nested zone's
+// time is its own), and the dwords it reads by kind.  TSC cycles, converted
+// with the dispatches' steady-clock time.  Off: one predictable branch per
+// zone.
+enum ProfCat : int { PC_WALK, PC_DECODE, PC_SIDE, PC_PAYLOAD, PC_SNAPSHOT, PC_CARRY, PC_2D, PC_SETUP, PC_ATTR, PC_N };
+enum ProfDw : int { PD_HEADER, PD_STATE, PD_PAYLOAD, PD_SIDE, PD_N };
+struct Prof {
+    bool on = [] { const char* e = std::getenv("XERMU_PUSHER_PROFILE"); return e && *e == '1'; }();
+    uint64_t cyc[PC_N] = {}, dw[PD_N] = {}, draws = 0, dispatches = 0, prog_runs = 0, carry_resolves = 0;
+    double ns = 0;
+    int cur = PC_SETUP;
+    uint64_t t0 = 0;
+    std::chrono::steady_clock::time_point last_print = std::chrono::steady_clock::now();
+};
+Prof g_prof;
+inline uint64_t prof_tsc() {
+#if defined(_MSC_VER) || defined(__x86_64__) || defined(__i386__)
+    return __rdtsc();
+#else
+    return uint64_t(std::chrono::steady_clock::now().time_since_epoch().count());
+#endif
+}
+struct Zone {
+    int prev = -1;
+    explicit Zone(int cat) {
+        if (!g_prof.on) return;
+        uint64_t t = prof_tsc();
+        g_prof.cyc[g_prof.cur] += t - g_prof.t0;
+        prev = g_prof.cur; g_prof.cur = cat; g_prof.t0 = t;
+    }
+    ~Zone() {
+        if (prev < 0) return;
+        uint64_t t = prof_tsc();
+        g_prof.cyc[g_prof.cur] += t - g_prof.t0;
+        g_prof.cur = prev; g_prof.t0 = t;
+    }
+};
+void prof_print() {
+    static const char* cn[PC_N] = { "walk", "decode", "side", "payload", "snapshot", "carry", "2d", "setup", "attr-carry" };
+    static const char* dn[PD_N] = { "header", "state", "payload", "side" };
+    uint64_t tot = 0;
+    for (uint64_t c : g_prof.cyc) tot += c;
+    if (!tot) return;
+    char line[640];
+    int n = std::snprintf(line, sizeof line, "[cpu-pusher-profile] %.1f ms in %llu dispatches, %llu draws:", g_prof.ns * 1e-6,
+                          (unsigned long long)g_prof.dispatches, (unsigned long long)g_prof.draws);
+    for (int i = 0; i < PC_N && n < int(sizeof line); ++i)
+        n += std::snprintf(line + n, sizeof line - n, " %s %.1f", cn[i], g_prof.ns * 1e-6 * double(g_prof.cyc[i]) / double(tot));
+    n += std::snprintf(line + n, sizeof line - n, " | program runs %llu in %llu carry resolves | dwords",
+                       (unsigned long long)g_prof.prog_runs, (unsigned long long)g_prof.carry_resolves);
+    for (int i = 0; i < PD_N && n < int(sizeof line); ++i)
+        n += std::snprintf(line + n, sizeof line - n, " %s %llu", dn[i], (unsigned long long)g_prof.dw[i]);
+    xlog::print(xlog::Level::info, "%s\n", line);
+}
+
+// The profile category of a general-path method: side effects the guest
+// waits on, bulk payload (vertex data, program / constant uploads), or state.
+inline int prof_kind(bool kelvin, uint m) {
+    if (m == 0x0050u || m == 0x0104u) return PC_SIDE;   // SET_REFERENCE, NOTIFY
+    if (!kelvin) return PC_DECODE;
+    if (m == NV097_GET_REPORT || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE || m == NV097_FLIP_STALL) return PC_SIDE;
+    if ((m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
+        (m >= 0x1500u && m < 0x16A0u) || (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET))
+        return PC_PAYLOAD;
+    return PC_DECODE;
+}
+
 // ===================== The invocation ======================================
 
 struct Parser {
@@ -822,7 +898,7 @@ struct Parser {
         if ((mask & 1u) != 0u) dst[3] = v[3];
     }
 
-    void run_program(uint start) {
+    void run_program(uint start) { if (g_prof.on) g_prof.prog_runs++;
         for (uint slot = start; slot < 136u; slot++) {
             uint b = VS_PROGRAM_DW + slot * 4u;
             const uint w[4] = {gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]};
@@ -1087,7 +1163,7 @@ struct Parser {
     }
 
     // ----- pushbuf_parse.comp.glsl, continued ------------------------------
-    void launch_transform_program(uint start) {
+    void launch_transform_program(uint start) { Zone zone_(PC_CARRY);
         g_work += 4096u;
         for (uint i = 0u; i < 16u; i++) v_regs[i] = vec4(0.0f);
         for (uint c = 0u; c < 4u; c++)
@@ -1298,7 +1374,7 @@ struct Parser {
         }
     }
 
-    void carry_resolve() {
+    void carry_resolve() { Zone zone_(PC_CARRY); if (g_prof.on) g_prof.carry_resolves++;
         if (!carry_pending()) return;
         if ((gpu.data[CTL_CARRY_FLAGS] & CARRY_READ) == 0u && !g_end_upload) return;
         uint p = gpu.data[CTL_CARRY_PARITY];
@@ -1313,7 +1389,7 @@ struct Parser {
     }
 
     // ----- Attribute carryover ---------------------------------------------
-    void attr_carry_resolve(uint mask) {
+    void attr_carry_resolve(uint mask) { Zone zone_(PC_ATTR);
         uint pending = gpu.data[CTL_ATTR_CARRY_MASK];
         mask &= pending;
         if (mask == 0u) return;
@@ -1386,7 +1462,7 @@ struct Parser {
         return v;
     }
 
-    void two_d_run(uint lane) {
+    void two_d_run(uint lane) { Zone zone_(PC_2D);
         uint kind = s_op2d;
         if (kind == OP2D_NONE) return;
         uvec4 a = s_op2d_a, b = s_op2d_b, c = s_op2d_c;
@@ -1519,7 +1595,7 @@ struct Parser {
         pb_ram_written();
     }
 
-    void two_d_method(uint subch, uint cls, uint method, uint d) {
+    void two_d_method(uint subch, uint cls, uint method, uint d) { Zone zone_(PC_2D);
         if (cls == 0x42u || cls == 0x62u) {
             if (method == 0x0184u) s2d_set(S2D_SRC_DMA, d);
             else if (method == 0x0188u) s2d_set(S2D_DST_DMA, d);
@@ -1580,7 +1656,7 @@ struct Parser {
         g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES;
     }
 
-    void cooperative_copies(uint lane) {
+    void cooperative_copies(uint lane) { Zone zone_(PC_SNAPSHOT);
         uint dr = s_copy_draw;
         if (dr != COPY_NONE) {
             uint draw = dr & ~COPY_IMM;
@@ -1600,7 +1676,7 @@ struct Parser {
         two_d_run(lane);
     }
 
-    void emit_draw(uint kind, uint first, uint stream_count) {
+    void emit_draw(uint kind, uint first, uint stream_count) { Zone zone_(PC_SNAPSHOT); if (g_prof.on) g_prof.draws++;
         uint prim = pg_read(NV097_SET_BEGIN_END);
         uint list_count = list_vertex_count(prim, stream_count);
         if (list_count == 0u) return;
@@ -2193,7 +2269,7 @@ struct Parser {
         if (loop_budget != 0u) loop_budget += g_work;
     }
 
-    bool parse_run() {
+    bool parse_run() { Zone zone_(PC_WALK);
         if (r_pending) {
             r_pending = false;
             if (r_kelvin && r_method == NV097_SET_BEGIN_END) begin_end_pass1(r_d);
@@ -2218,6 +2294,7 @@ struct Parser {
                     if (get == put) break;
                     uint hdr = pb_read(get);
                     get += 4u;
+                    if (g_prof.on) g_prof.dw[PD_HEADER]++;
                     budget--;
                     if (hdr == 0u) continue;                                    // NOP
                     if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; } // OLD_JUMP
@@ -2255,6 +2332,8 @@ struct Parser {
                         n = get <= lim ? umin(n, (lim - get) / 4u + 1u) : 0u;
                         if (loop_budget != 0u) n = umin(n, umax(loop_budget - umin(g_work, loop_budget), 1u));
                         if (n > 0u) {
+                            Zone zone_(PC_PAYLOAD);
+                            if (g_prof.on) g_prof.dw[PD_PAYLOAD] += n;
                             g_work += n;
                             for (uint i = 0u; i < n; i++) {
                                 uint v = ram_read32(base + get + i * 4u);
@@ -2289,6 +2368,8 @@ struct Parser {
                     mc = MC_GENERAL;
             }
             if (mc != MC_GENERAL) {
+                Zone zone_(PC_DECODE);
+                if (g_prof.on) g_prof.dw[PD_STATE]++;
                 if (batch_has_draws) {
                     uint n = g_vstate_count;
                     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) break;
@@ -2341,6 +2422,8 @@ struct Parser {
                 }
             }
             if (kelvin && method == NV097_SET_BEGIN_END) {
+                Zone zone_(PC_DECODE);
+                if (g_prof.on) g_prof.dw[PD_STATE]++;
                 g_work += 64u;
                 g_stat_methods++;
                 flush_pending();
@@ -2352,6 +2435,9 @@ struct Parser {
                 begin_end_pass1(d);
                 continue;
             }
+            const int pk = prof_kind(kelvin, method);
+            if (g_prof.on) g_prof.dw[pk == PC_SIDE ? PD_SIDE : pk == PC_PAYLOAD ? PD_PAYLOAD : PD_STATE]++;
+            Zone zone_(pk);
             uint r = process_method(subch, method, d, addr);
             if (r == 2u && g_copies_pending) {
                 r_pending = true;
@@ -2461,8 +2547,20 @@ struct Parser {
 
 void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id) {
     (void)frame_id;   // (declared by the shader, not read)
-    Parser p(state, ram, ram_bytes);
-    p.main();
+    const bool prof = g_prof.on;
+    std::chrono::steady_clock::time_point t_start;
+    if (prof) { t_start = std::chrono::steady_clock::now(); g_prof.cur = PC_SETUP; g_prof.t0 = prof_tsc(); }
+    {
+        Parser p(state, ram, ram_bytes);
+        p.main();
+    }
+    if (prof) {
+        g_prof.cyc[g_prof.cur] += prof_tsc() - g_prof.t0;
+        auto t_end = std::chrono::steady_clock::now();
+        g_prof.ns += std::chrono::duration<double, std::nano>(t_end - t_start).count();
+        g_prof.dispatches++;
+        if (t_end - g_prof.last_print > std::chrono::seconds(2)) { prof_print(); g_prof.last_print = t_end; }
+    }
 }
 
 } // namespace xbox
