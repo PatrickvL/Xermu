@@ -1626,13 +1626,14 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case 220:   // NtReadFileScatter / NtWriteFileGather(HANDLE, HANDLE Event, PIO_APC_ROUTINE,
     case 237: { //     PVOID ApcContext, PIO_STATUS_BLOCK, PFILE_SEGMENT_ELEMENT SegmentArray,
                 //     ULONG Length, PLARGE_INTEGER ByteOffset): one page per segment
-                //     (FILE_SEGMENT_ELEMENT: a 64-bit buffer address)
+                //     (FILE_SEGMENT_ELEMENT on the Xbox: a 32-bit buffer address, as
+                //     nxdk declares it; the Xbox kernel test suite passes those)
         const bool is_read = ordinal == 220;
         const uint32_t handle = arg(0), iosb = arg(4), segs = arg(5), len = arg(6);
         int64_t off = byte_offset(arg(7));
         uint32_t total = 0, status = SUCCESS;
         for (uint32_t i = 0; total < len; ++i) {
-            const uint32_t page = mem.rd32(segs + 8 * i), chunk = std::min<uint32_t>(len - total, 0x1000u);
+            const uint32_t page = mem.rd32(segs + 4 * i), chunk = std::min<uint32_t>(len - total, 0x1000u);
             if (!mem.ok(page, chunk)) { status = INVALID_PARAMETER; break; }
             uint32_t done = 0;
             if (is_read) {
@@ -3055,11 +3056,49 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish(0, 2);
     }
     case 208: { // NTSTATUS NtQueryDirectoryObject(HANDLE, PVOID Buffer, ULONG Length, BOOLEAN RestartScan,
-                //     PULONG Context, PULONG ReturnLength): the entries are not enumerated here
+                //     PULONG Context, PULONG ReturnLength): one entry per call, the
+                //     Context-th of the directory's named objects (its built-in
+                //     subdirectories first, then by name): OBJECT_DIRECTORY_INFORMATION
+                //     {OBJECT_STRING Name, ULONG Type (the type's pool tag)} and
+                //     the name after it; STATUS_NO_MORE_ENTRIES past the last.
         const uint32_t obj = object_of(arg(0));
         if (!obj || kind_of(obj) != OB_DIRECTORY) return finish(obj ? 0xC0000024u : X_STATUS_INVALID_HANDLE, 6);
+        std::string dir;
+        for (const auto& [key, o] : heap->named_objects)
+            if (o == obj && !key.first) { dir = key.second; break; }
+        // The entries: names directly in the directory.
+        std::vector<std::pair<std::string, uint32_t>> entries;   // leaf name, object (0: built-in directory)
+        if (dir == "\\")
+            for (const char* b : {"??", "Device", "Win32NamedObjects"}) entries.push_back({b, 0});
+        const std::string prefix = dir == "\\" ? dir : dir + "\\";
+        for (const auto& [key, o] : heap->named_objects) {
+            if (key.first || key.second.size() <= prefix.size() || key.second.compare(0, prefix.size(), prefix) != 0) continue;
+            const std::string leaf = key.second.substr(prefix.size());
+            if (leaf.find('\\') != std::string::npos) continue;
+            if (std::any_of(entries.begin(), entries.end(), [&](const auto& e) {
+                    std::string l = e.first; for (auto& c : l) c = (char)tolower((unsigned char)c); return l == leaf; }))
+                continue;
+            entries.push_back({leaf, o});
+        }
+        const uint32_t ctx_ptr = arg(4), len = arg(2), buf = arg(1);
+        uint32_t index = (arg(3) & 0xFF) ? 0 : (mem.ok(ctx_ptr, 4) ? mem.rd32(ctx_ptr) : 0);
         if (arg(5)) mem.wr32(arg(5), 0);
-        return finish(xboxkrnl::status::X_STATUS_NO_MORE_ENTRIES, 6);
+        if (index >= entries.size()) return finish(xboxkrnl::status::X_STATUS_NO_MORE_ENTRIES, 6);
+        const auto& [leaf, o] = entries[index];
+        const uint32_t need = 12 + uint32_t(leaf.size()) + 1;
+        if (len < need || !mem.ok(buf, need)) return finish(0xC0000023u, 6);   // STATUS_BUFFER_TOO_SMALL
+        uint32_t tag = 0x65726944u;                                     // 'Dire'
+        if (o && mem.ok(o - obtype::HEADER + obtype::HDR_TYPE, 4)) {
+            const uint32_t type = mem.rd32(o - obtype::HEADER + obtype::HDR_TYPE);
+            if (mem.ok(type + obtype::POOL_TAG, 4)) tag = mem.rd32(type + obtype::POOL_TAG);
+        }
+        mem.wr32(buf, uint32_t(leaf.size()) | uint32_t(leaf.size() + 1) << 16);
+        mem.wr32(buf + 4, buf + 12);
+        mem.wr32(buf + 8, tag);
+        memcpy(mem.ptr(buf + 12), leaf.c_str(), leaf.size() + 1);
+        if (mem.ok(ctx_ptr, 4)) mem.wr32(ctx_ptr, index + 1);
+        if (arg(5)) mem.wr32(arg(5), need);
+        return finish(0, 6);
     }
 
     // ---- the object manager ----
