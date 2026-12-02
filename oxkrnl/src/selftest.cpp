@@ -10,6 +10,15 @@
 #include "rtl.h"
 #include "av.h"
 
+// The self-test's code and data in sections of their own (.xkt_*):
+// xk_mm_init gives their pages back to the allocator unless the self-test
+// runs.  (Its string literals stay in .rdata.)  Only this file's own
+// definitions follow, so no shared inline code lands there.
+#pragma code_seg(".xkt_t")
+#pragma data_seg(".xkt_d")
+#pragma bss_seg(".xkt_b")
+#pragma const_seg(".xkt_r")
+
 // The critical section and exception exports with their arguments as a
 // title passes them (raw layouts the tests build themselves).
 extern "C" VOID XBOXAPI RtlInitializeCriticalSection(void*);

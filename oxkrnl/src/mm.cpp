@@ -148,8 +148,26 @@ void xk_mm_init(const XkBootInfo* bi) {
     // the kernel image, the boot information and the XBE it points to.
     reserve(0, 0x10000);
     reserve(XK_KERNEL_BASE - XK_CONTIGUOUS_VA, kernel_image_size());
-    if (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + kernel_image_size() > 0x60000)
-        xk_printf("[mm] warning: the kernel image reaches past physical 0x60000\n");
+    // The self-test's sections (.xkt_*) go back unless it runs.
+    if (!(bi && (bi->flags & XK_BOOT_SELFTEST))) {
+        auto* base = reinterpret_cast<const UCHAR*>(XK_KERNEL_BASE);
+        const ULONG pe = *reinterpret_cast<const ULONG*>(base + 0x3C);
+        const ULONG count = *reinterpret_cast<const USHORT*>(base + pe + 6);
+        const UCHAR* sec = base + pe + 24 + *reinterpret_cast<const USHORT*>(base + pe + 20);
+        for (ULONG i = 0; i < count; ++i, sec += 40) {
+            if (memcmp(sec, ".xkt_", 5) != 0) continue;
+            const ULONG va = *reinterpret_cast<const ULONG*>(sec + 12), size = *reinterpret_cast<const ULONG*>(sec + 8);
+            const ULONG first = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va) / XK_PAGE_SIZE;
+            const ULONG last = (XK_KERNEL_BASE - XK_CONTIGUOUS_VA + va + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
+            for (ULONG p = first; p < last; ++p) set_used(p, false);
+        }
+    }
+    // Halo takes all of [0x61000, 0x19A6000) at fixed addresses, then wants
+    // one more page below 16 MB: the kernel has to leave pages free below
+    // 0x61000 (the retail kernel does).
+    ULONG low_free = 0;
+    for (ULONG p = 0x10000 / XK_PAGE_SIZE; p < 0x61000 / XK_PAGE_SIZE; ++p) low_free += !page_used(p);
+    if (low_free < 4) xk_printf("[mm] warning: only %u pages free below physical 0x61000\n", low_free);
     // The NV2A instance memory and the page above it, at the top of the
     // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
     // at the top of RAM too, as on a development kit.

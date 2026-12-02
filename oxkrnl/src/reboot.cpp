@@ -77,6 +77,7 @@ const SectionHeader* sections(ULONG* count) {
 // A writable section other than .xkkeep.
 bool restorable(const SectionHeader& s) {
     if (!(s.characteristics & SCN_MEM_WRITE)) return false;
+    if (!memcmp(s.name, ".xkt_", 5)) return false;   // the self-test's: freed after boot (xk_mm_init)
     const ULONG keep = reinterpret_cast<ULONG>(&g_keep) - XK_KERNEL_BASE;
     return !(keep >= s.virtual_address && keep < s.virtual_address + s.virtual_size);
 }
