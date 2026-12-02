@@ -217,6 +217,12 @@ bool Nv2aVkRenderer::create_state_buffer() {
 
 void Nv2aVkRenderer::reset_state() {
     if (state_ptr) power_on_state(state_ptr);
+    // The CPU pusher's host copy: the whole state buffer, the control block
+    // refreshed per dispatch (see Nv2aCpuPusher).
+    cpu_parser.state_dwords  = GpuBufferLayout::TOTAL_SIZE / 4;
+    cpu_parser.refresh_first = GpuBufferLayout::CTL_OFFSET / 4;
+    cpu_parser.refresh_count = uint32_t(sizeof(PfifoControlBlock) / 4);
+    cpu_parser.invalidate();
 }
 
 void Nv2aVkRenderer::destroy_ram_buffer() {

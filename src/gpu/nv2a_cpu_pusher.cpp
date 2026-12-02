@@ -667,17 +667,34 @@ inline int prof_kind(bool kelvin, uint m) {
 // ===================== The invocation ======================================
 
 struct Parser {
-    // gpu.data[] and s_reg[] as in the shader.
-    struct Gpu { uint* data; } gpu;
+    // gpu.data[] and s_reg[] as in the shader.  Reads come from the host
+    // copy of the state buffer (Nv2aCpuPusher::shadow), writes go to the
+    // copy and to the state buffer (`delta` dwords further on).
+    struct Ref {
+        uint* s; ptrdiff_t delta;
+        operator uint() const { return *s; }
+        Ref& operator=(uint v) { *s = v; s[delta] = v; return *this; }
+        Ref& operator=(const Ref& o) { return *this = uint(o); }
+        Ref& operator+=(uint v) { return *this = *s + v; }
+        Ref& operator-=(uint v) { return *this = *s - v; }
+        Ref& operator|=(uint v) { return *this = *s | v; }
+        Ref& operator&=(uint v) { return *this = *s & v; }
+        Ref& operator^=(uint v) { return *this = *s ^ v; }
+    };
+    struct Data {
+        uint* s; ptrdiff_t delta;
+        Ref operator[](uint i) const { return Ref{s + i, delta}; }
+    };
+    struct Gpu { Data data; } gpu;
     struct SReg {
-        uint* data;
-        uint& operator[](uint i) const { return i < S_CONST ? data[PGRAPH_DW + i] : data[VS_CONST_DW + (i - S_CONST)]; }
+        Data d;
+        Ref operator[](uint i) const { return d[i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (i - S_CONST)]; }
     } s_reg;
     uint8_t* ram_bytes_ptr;
     uint ram_size_mask;   // (the RAM buffer's size - 1: an out-of-range read stays inside it)
 
-    Parser(uint* state, uint8_t* ram, uint ram_bytes)
-        : gpu{state}, s_reg{state}, ram_bytes_ptr(ram), ram_size_mask(ram_bytes - 1u) {
+    Parser(uint* shadow, uint* state, uint8_t* ram, uint ram_bytes)
+        : gpu{{shadow, state - shadow}}, s_reg{{shadow, state - shadow}}, ram_bytes_ptr(ram), ram_size_mask(ram_bytes - 1u) {
         const ConstTables& t = const_tables();
         s_draw_copy = t.draw_copy;
         s_mclass = t.mclass;
@@ -722,7 +739,9 @@ struct Parser {
     // dword dst4 * 4 (a run never crosses S_CONST: both are multiples of 4).
     void copy_s_reg4(uint dst4, uint src4, uint n4) {
         if (n4 == 0u) return;
-        std::memcpy(&gpu.data[dst4 * 4u], &s_reg[src4 * 4u], size_t(n4) * 16u);
+        uint* dst = gpu.data[dst4 * 4u].s;
+        std::memcpy(dst, s_reg[src4 * 4u].s, size_t(n4) * 16u);
+        std::memcpy(dst + gpu.data.delta, dst, size_t(n4) * 16u);
     }
 
     void copy4(uint dst, uint src, uint n4) {
@@ -2550,8 +2569,14 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
     const bool prof = g_prof.on;
     std::chrono::steady_clock::time_point t_start;
     if (prof) { t_start = std::chrono::steady_clock::now(); g_prof.cur = PC_SETUP; g_prof.t0 = prof_tsc(); }
+    if (!shadow_valid || shadow.size() != state_dwords) {
+        shadow.assign(state, state + state_dwords);
+        shadow_valid = true;
+    } else if (refresh_count) {
+        std::memcpy(shadow.data() + refresh_first, state + refresh_first, size_t(refresh_count) * 4u);
+    }
     {
-        Parser p(state, ram, ram_bytes);
+        Parser p(shadow.data(), state, ram, ram_bytes);
         p.main();
     }
     if (prof) {
