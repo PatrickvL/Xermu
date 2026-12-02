@@ -436,6 +436,14 @@ inline uint32_t apply_video_flags(uint32_t video_flags, int choice) {
 template <typename Say>
 inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     load_eeprom_file(sys, cfg, say);
+    // The video standard in effect (xbox_apply_video_standard, never Auto):
+    // the factory AV region the HLE reports, and without an imported EEPROM
+    // the PAL-60 bit of its default VideoFlags, only while PAL-60 is in
+    // effect on PAL-I (an NTSC or plain PAL-I machine leaves it clear: a
+    // PAL-I title then runs at 50 Hz).
+    sys.hle_heap.av_region = video_standard_eeprom_value(sys.hw->video_standard);
+    if (!sys.eeprom.imported && sys.hw->pal60 && sys.hw->video_standard == VideoStandard::PalI)
+        sys.hle_heap.video_flags |= EEPROM_VIDEO_FLAG_PAL60;
     // Each setting goes to every copy: the imported EEPROM (HLE reads it),
     // the SMBus EEPROM (a guest kernel reads it) and the HLE defaults
     // without an EEPROM.
@@ -807,6 +815,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
+    sys.hle_heap.set_refresh = [](void* u, uint64_t num, uint64_t den) {
+        xbox_set_refresh(static_cast<XboxHardware*>(u), num, den);
+    };
+    sys.hle_heap.set_refresh_user = sys.hw;
     {
         // As the kernel's HAL start-up (nboxkrnl HalpInitSMCstate /
         // HalInitSystem): HalBootSMCVideoMode is the SMC's AV pack at boot,

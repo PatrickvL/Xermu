@@ -191,11 +191,66 @@ void test_video_flags() {
     fs::remove_all(dir, ec);
 }
 
+// The video standard (XboxOptions::video_standard / pal60) as the HLE
+// reports it: the factory AV region, the AV capabilities, the PAL-60 bit,
+// and the refresh rate AvSetDisplayMode's mode gets (hle_av_mode_refresh).
+void test_video_standard() {
+    std::printf("Video standard under the HLE (NTSC default, PAL-I 50 Hz, PAL-60)\n");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_hle_video_std_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    const std::vector<uint8_t> xbe = spin_xbe();
+    std::ofstream(dir / "default.xbe", std::ios::binary)
+        .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+    struct Case { const char* what; xbox::VideoStandard std; bool pal60; uint32_t region; bool flag60; uint64_t num, den; };
+    const Case cases[] = {
+        {"NTSC-M default: 0x00400100, 59.94 Hz", xbox::VideoStandard::Auto, false, 0x00400100u, false, 60000, 1001},
+        {"PAL-I: 0x00800300, SD modes at 50 Hz", xbox::VideoStandard::PalI, false, 0x00800300u, false, 50, 1},
+        {"PAL-I + PAL-60: the 60 Hz flag, 59.94 Hz", xbox::VideoStandard::PalI, true, 0x00800300u, true, 60000, 1001},
+        {"NTSC-J: 0x00400200, 59.94 Hz", xbox::VideoStandard::NtscJ, false, 0x00400200u, false, 60000, 1001},
+        {"NTSC-M with pal60 asked: no 60 Hz flag", xbox::VideoStandard::NtscM, true, 0x00400100u, false, 60000, 1001},
+    };
+    for (const Case& c : cases) {
+        xbox::BootConfig cfg;
+        cfg.xbe_path = (dir / "default.xbe").string();
+        cfg.hdd_dir = (dir / "hdd").string();
+        cfg.options.video_standard = c.std;
+        cfg.options.pal60 = c.pal60;
+        xbox::XboxSystem sys;
+        if (!xbox::boot_hle(sys, cfg)) { check(false, c.what); continue; }
+        xbe::XbeHeap& heap = sys.hle_heap;
+        uint8_t user[0x60];
+        xbe::hle_user_settings(heap, user);
+        uint32_t vf = 0;
+        memcpy(&vf, user + 0x34, 4);
+        uint32_t mode = 0;
+        memcpy(&mode, xbe::pptr(*sys.exec, xbe::KDATA_HalBootSMCVideoMode()), 4);
+        const uint32_t caps = xbe::hle_av_capabilities(heap, mode);
+        sys.hw->nv2a.refresh_num = sys.hw->nv2a.refresh_den = 0;
+        xbe::hle_av_mode_refresh(heap, mode, 0x12, 640 * 4);                  // a 640-wide 32-bit SD front buffer
+        const bool ok = heap.av_region == c.region && (caps & 0x00C00F00u) == ((c.region & 0x00C00F00u) | (c.flag60 ? 0x00400000u : 0)) &&
+                        ((vf & 0x00400000u) != 0) == c.flag60 &&
+                        sys.hw->nv2a.refresh_num == c.num && sys.hw->nv2a.refresh_den == c.den;
+        std::printf("    region %08X caps %08X VideoFlags %08X refresh %llu/%llu\n", heap.av_region, caps, vf,
+                    (unsigned long long)sys.hw->nv2a.refresh_num, (unsigned long long)sys.hw->nv2a.refresh_den);
+        check(ok, c.what);
+        if (c.std == xbox::VideoStandard::PalI && !c.pal60) {
+            xbe::hle_av_mode_refresh(heap, mode, 0x12, 1280 * 4);              // HD is 59.94 Hz
+            check(sys.hw->nv2a.refresh_num == 60000, "  ... a 1280-wide mode at 59.94 Hz");
+        }
+        sys.shutdown();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_front_panel();
     test_video_flags();
+    test_video_standard();
     std::printf("test_hle_media: %s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

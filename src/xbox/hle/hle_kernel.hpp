@@ -748,6 +748,15 @@ struct XbeHeap {
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
     uint32_t audio_flags = 0;                   // AudioFlags without an EEPROM (BootConfig::audio_mode)
     uint32_t video_flags = 0;                   // VideoFlags without an EEPROM (BootConfig::video_flags)
+    // The factory AV region (EEPROM 0x58) in effect: the video standard the
+    // machine was set up with (XboxHardware::video_standard), or the
+    // imported EEPROM's.  NTSC-M by default.
+    uint32_t av_region = 0x00400100;
+    // The NV2A's refresh rate (xbox_set_refresh, set during boot): the HLE
+    // kernel sets it for the mode AvSetDisplayMode sets, as it does not
+    // program the encoder.
+    void (*set_refresh)(void* user, uint64_t num, uint64_t den) = nullptr;
+    void* set_refresh_user = nullptr;
     // The device clock (XboxHardware::device_time, ticking at
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
     // runs do not depend on the host's clock.
@@ -1484,6 +1493,7 @@ struct XbeHeap {
         tray_changes = 0;
         shutdown_requested = shutdown_started = powered_off = false;
         video_flags = 0;
+        av_region = 0x00400100;
         saved_settings.clear();
         persisted_pages.clear();
         sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
@@ -3727,7 +3737,7 @@ inline uint32_t hle_av_capabilities(const XbeHeap& heap, uint32_t smc_video_mode
     case 6: pack = AV_PACK_STANDARD; break;
     default: break;
     }
-    const uint32_t region = heap.eeprom && heap.eeprom->imported ? heap.eeprom->video_standard() : 0x00400100u;
+    const uint32_t region = heap.av_region;
     uint8_t user[0x60];
     hle_user_settings(heap, user);
     uint32_t video_flags = 0;
@@ -3776,6 +3786,23 @@ inline void hle_av_encoder_option(xbox::SmbusState* s, uint32_t option, uint32_t
     } else if (option == 14) {
         wr(0x96, (rd(0x96) & 0x0F) | (param ? 0x10 : 0x00));
     }
+}
+
+// The refresh rate of the mode AvSetDisplayMode sets (the HLE programs no
+// encoder, whose timing would give it): 720p / 1080i (1280 or more wide)
+// 59.94 Hz; SD modes 50 Hz on PAL-I unless PAL-60 (the user's 60 Hz flag,
+// 0x00400000) is set, else 59.94 Hz.  As oxkrnl's mode choice.
+inline void hle_av_mode_refresh(const XbeHeap& heap, uint32_t smc_video_mode, uint32_t format, uint32_t pitch) {
+    if (!heap.set_refresh) return;
+    uint32_t bytes = 4;
+    switch (format) {
+    case 0x02: case 0x03: case 0x10: case 0x1C: case 0x05: case 0x11: bytes = 2; break;
+    default: break;
+    }
+    const uint32_t caps = hle_av_capabilities(heap, smc_video_mode);
+    const bool pal50 = pitch / bytes < 1280 && (caps & 0xF00) == 0x300 /*PAL-I*/ && !(caps & 0x00400000);
+    if (pal50) heap.set_refresh(heap.set_refresh_user, 50, 1);
+    else heap.set_refresh(heap.set_refresh_user, 60000, 1001);
 }
 
 // The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
@@ -4130,6 +4157,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: pitch %u (format %X) needs an HDTV or VGA pack: refused\n",
                         stack_arg(exec, 4), stack_arg(exec, 3));
         } else if (heap->nv2a_ptr) {
+            hle_av_mode_refresh(*heap, smc_mode, stack_arg(exec, 3), stack_arg(exec, 4));
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             const uint32_t fb = stack_arg(exec, 5);
             nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
@@ -4453,8 +4481,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else if (value_index == 0x102) {          // online key
             if (ee) memcpy(data, ee->online_key(), 16);
             size = 16; type = X_REG_BINARY;
-        } else if (value_index == 0x103) {          // AV region: NTSC-M
-            uint32_t v = ee ? ee->video_standard() : 0x00400100; memcpy(data, &v, 4);
+        } else if (value_index == 0x103) {          // AV region: the video standard in effect
+            uint32_t v = heap->av_region; memcpy(data, &v, 4);
         } else if (value_index == 0x104) {          // game region: North America
             uint32_t v = ee ? ee->game_region : 1; memcpy(data, &v, 4);
         } else if (value_index == 0xFFFF) {          // XC_MAX_ALL: the whole 256-byte EEPROM
@@ -4473,7 +4501,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 memcpy(data + xbox::XboxEeprom::SERIAL, "000000000000", 12);
                 const uint8_t mac[6] = {0x00, 0x50, 0xF2, 0x00, 0x00, 0x01};
                 memcpy(data + xbox::XboxEeprom::MAC, mac, 6);
-                uint32_t vstd = 0x00400100;          // AV region NTSC-M
+                uint32_t vstd = heap->av_region;     // AV region
                 memcpy(data + xbox::XboxEeprom::VIDEO_STANDARD, &vstd, 4);
                 uint32_t region = 1;                 // game region North America
                 memcpy(data + xbox::XboxEeprom::GAME_REGION, &region, 4);
