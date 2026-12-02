@@ -648,6 +648,10 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
+    // The SMC's DVD tray is the drive's (primary slave).
+    hw->smbus.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
+    hw->smbus.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
+    hw->smbus.tray_user    = &hw->ide;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)
         exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);

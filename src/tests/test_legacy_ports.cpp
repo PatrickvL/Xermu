@@ -5,6 +5,7 @@
 // (0xCF9, 0xCFD-0xCFF), the PCI device layout and BAR sizing, the ACPI
 // block's unmodelled registers and the SMC's EXTSMI path to the SCI.
 #include "xbox/acpi.hpp"
+#include "xbox/ide.hpp"
 #include "xbox/misc_io.hpp"
 #include "xbox/pci.hpp"
 #include "xbox/smbus.hpp"
@@ -164,6 +165,64 @@ void test_extsmi_sci() {
     CHECK(acpi_gpe0_read(0x8020, 2, a.get()) == 0 && !line12());
 }
 
+void test_smc_tray() {
+    printf("SMC DVD tray: state, eject button, TRAY_EJECT open / load, the drive's view; power, AV pack\n");
+    auto s = std::make_unique<SmbusState>();
+    auto ide = std::make_unique<IdeState>();
+    s->disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
+    s->tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
+    s->tray_user    = ide.get();
+    IdeDevice& dvd = ide->dvd;
+    uint8_t v = 0xFF;
+    auto reason = [&] { uint8_t r = 0xFF; smb_read(*s, smbus::DEV_SMC, smc::INTERRUPT_REASON, &r); return r; };
+
+    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
+    CHECK(v == smc::TRAY_NO_MEDIA);
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_NOT_READY &&
+          dvd.sense_asc == scsi::ASC_MEDIUM_NOT_PRESENT && dvd.sense_ascq == 0x01);   // tray closed
+    static uint8_t disc[2048 * 64] = {};
+    dvd.attach_disc(disc, sizeof disc);
+    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
+    CHECK(v == smc::TRAY_MEDIA);
+    CHECK(dvd.atapi_need_media());
+
+    smb_write(*s, smbus::DEV_SMC, smc::INTERRUPT_ENABLE, 1);
+    // The eject button only reports; the tray stays closed.
+    s->press_eject();
+    CHECK(reason() == smc::REASON_TRAY_EJECT);
+    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
+    CHECK(v == smc::TRAY_MEDIA);
+    // The kernel's answer: TRAY_EJECT 0 opens it.
+    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_OPEN);
+    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
+    CHECK(v == smc::TRAY_OPEN);
+    CHECK(reason() == smc::REASON_TRAY_OPENED);
+    CHECK(!dvd.media_present());
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_NOT_READY && dvd.sense_ascq == 0x02);
+    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_OPEN);   // already open: no event
+    CHECK(reason() == 0);
+    // TRAY_EJECT 1 closes it: the disc is detected, the drive reports the
+    // change once.
+    smb_write(*s, smbus::DEV_SMC, smc::TRAY_EJECT, smc::EJECT_LOAD);
+    smb_read(*s, smbus::DEV_SMC, smc::TRAY_STATE, &v);
+    CHECK(v == smc::TRAY_MEDIA);
+    CHECK(reason() == smc::REASON_TRAY_DETECTED);
+    CHECK(!dvd.atapi_need_media() && dvd.sense_key == scsi::X_SENSE_UNIT_ATTENTION &&
+          dvd.sense_asc == scsi::ASC_MEDIUM_CHANGED);
+    CHECK(dvd.atapi_need_media());
+
+    s->press_power();
+    CHECK(reason() == smc::REASON_SHUTDOWN);
+    smb_read(*s, smbus::DEV_SMC, smc::AV_PACK, &v);
+    CHECK(v == smc::AVPACK_HDTV);
+    s->set_av_pack(smc::AVPACK_NONE);
+    CHECK(reason() == smc::REASON_NO_AV_PACK);
+    smb_read(*s, smbus::DEV_SMC, smc::AV_PACK, &v);
+    CHECK(v == smc::AVPACK_NONE);
+    s->set_av_pack(smc::AVPACK_COMPOSITE);
+    CHECK(reason() == smc::REASON_NEW_AV_PACK);
+}
+
 void test_dma8237() {
     printf("8237 DMA: flip-flop, master clear, masks, status\n");
     DmaState d;
@@ -302,6 +361,7 @@ void test_acpi_other() {
 int main() {
     test_smbus();
     test_extsmi_sci();
+    test_smc_tray();
     test_dma8237();
     test_pci_ports();
     test_pci_layout();

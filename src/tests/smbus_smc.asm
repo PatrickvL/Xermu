@@ -3,7 +3,7 @@
 ;
 ; Tests SMC device (address 0x10) read/write commands:
 ;   1. SMC version string "P01" (v1.0 retail PIC), index reset by a write
-;   2. Tray state = 0x60 (closed)
+;   2. Tray state = 0x40 (closed, no disc: test_runner attaches none)
 ;   3. AV pack type = 0x01 (HDTV)
 ;   4. CPU temperature = 40 C
 ;   5. MB temperature = 35 C
@@ -78,7 +78,7 @@ SMB_COMMAND equ 0xC008
 ; === 2. Tray state ===
     SMC_READ 0x03
     movzx eax, al
-    ASSERT_EQ eax, 0x60
+    ASSERT_EQ eax, 0x40
 
 ; === 3. AV pack ===
     SMC_READ 0x04

@@ -177,12 +177,14 @@ static constexpr uint8_t INQ_REMOVABLE   = 0x80;
 static constexpr uint8_t X_SENSE_NONE            = 0x00;
 static constexpr uint8_t X_SENSE_NOT_READY       = 0x02;
 static constexpr uint8_t X_SENSE_ILLEGAL_REQUEST = 0x05;
+static constexpr uint8_t X_SENSE_UNIT_ATTENTION  = 0x06;
 // Additional sense codes.
 static constexpr uint8_t ASC_INVALID_OPCODE       = 0x20;
 static constexpr uint8_t ASC_LBA_OUT_OF_RANGE     = 0x21;
 static constexpr uint8_t ASC_INVALID_FIELD        = 0x24;   // in the command packet
 static constexpr uint8_t ASC_SAVING_NOT_SUPPORTED = 0x39;
 static constexpr uint8_t ASC_MEDIUM_NOT_PRESENT   = 0x3A;
+static constexpr uint8_t ASC_MEDIUM_CHANGED       = 0x28;   // not ready to ready change, medium may have changed
 // Mode pages.
 static constexpr uint8_t PAGE_ERROR_RECOVERY = 0x01;
 static constexpr uint8_t PAGE_CAPABILITIES   = 0x2A;
@@ -419,7 +421,19 @@ struct IdeDevice {
     }
 
     // ---- ATAPI disc ----
-    bool media_present() const { return image_data || image_file; }
+    // A disc the drive can read: one inserted and the tray closed.
+    bool disc_inserted() const { return image_data || image_file; }
+    bool media_present() const { return disc_inserted() && !tray_open; }
+    // The tray (the SMC moves it): open, no medium; closed again with a
+    // disc, the next command that needs the medium reports the change
+    // once (UNIT ATTENTION, medium may have changed).
+    bool tray_open = false;
+    bool medium_changed = false;
+    void set_tray(bool open) {
+        if (open == tray_open) return;
+        tray_open = open;
+        if (!open && disc_inserted()) medium_changed = true;
+    }
     uint32_t disc_sectors() const {
         if (!media_present() || image_size <= image_offset) return 0;
         const uint64_t n = (image_size - image_offset) / DVD_SECTOR_SIZE;
@@ -801,9 +815,17 @@ struct IdeDevice {
     }
 
     bool atapi_need_media() {
-        if (media_present()) return true;
-        atapi_check_condition(scsi::X_SENSE_NOT_READY, scsi::ASC_MEDIUM_NOT_PRESENT);
-        return false;
+        if (!media_present()) {
+            // Tray open: ASCQ 2 (MMC "medium not present - tray open").
+            atapi_check_condition(scsi::X_SENSE_NOT_READY, scsi::ASC_MEDIUM_NOT_PRESENT, tray_open ? 0x02 : 0x01);
+            return false;
+        }
+        if (medium_changed) {
+            medium_changed = false;
+            atapi_check_condition(scsi::X_SENSE_UNIT_ATTENTION, scsi::ASC_MEDIUM_CHANGED);
+            return false;
+        }
+        return true;
     }
 
     void atapi_read(uint32_t lba, uint32_t count) {

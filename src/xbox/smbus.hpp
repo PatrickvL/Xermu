@@ -106,7 +106,13 @@ static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch regist
 // the register sets the index (xemu's SMC, xboxdevwiki "PIC version
 // string").  "P01": the v1.0 retail PIC.
 static constexpr char    PIC_VERSION[4]   = "P01";
-static constexpr uint8_t TRAY_CLOSED      = 0x60;  // tray closed, no media
+// TRAY_STATE values (xemu's SMC_REG_TRAYSTATE_*)
+static constexpr uint8_t TRAY_OPEN        = 0x10;
+static constexpr uint8_t TRAY_NO_MEDIA    = 0x40;  // closed, no disc
+static constexpr uint8_t TRAY_MEDIA       = 0x60;  // closed, a disc detected
+// TRAY_EJECT writes
+static constexpr uint8_t EJECT_OPEN       = 0x00;
+static constexpr uint8_t EJECT_LOAD       = 0x01;
 // AV pack (AV_PACK reads; xemu's SMC_REG_AVPACK_*)
 static constexpr uint8_t AVPACK_SCART     = 0x00;
 static constexpr uint8_t AVPACK_HDTV      = 0x01;  // HDTV A/V pack (component)
@@ -124,14 +130,14 @@ static constexpr uint8_t CHALLENGE_3      = 0x1F;  // read: boot challenge byte 
 static constexpr uint8_t RESET_ON_EJECT   = 0x19;  // write: reset-on-eject flag
 static constexpr uint8_t INTERRUPT_REASON = 0x11;  // read: interrupt reason (clears it)
 static constexpr uint8_t INTERRUPT_ENABLE = 0x1A;  // write: report events (nboxkrnl writes 1)
-// INTERRUPT_REASON bits (nboxkrnl hw_io.hpp)
+// INTERRUPT_REASON bits (nboxkrnl hw_io.hpp names; xemu's meanings)
 static constexpr uint8_t REASON_SHUTDOWN     = 0x01;  // power button
-static constexpr uint8_t REASON_TRAY_DETECTED = 0x02;
-static constexpr uint8_t REASON_TRAY_OPENED  = 0x04;
-static constexpr uint8_t REASON_NEW_AV_PACK  = 0x08;
-static constexpr uint8_t REASON_NO_AV_PACK   = 0x10;
+static constexpr uint8_t REASON_TRAY_DETECTED = 0x02; // tray closed
+static constexpr uint8_t REASON_TRAY_OPENED  = 0x04;  // tray opening
+static constexpr uint8_t REASON_NEW_AV_PACK  = 0x08;  // AV pack plugged in
+static constexpr uint8_t REASON_NO_AV_PACK   = 0x10;  // AV pack unplugged
 static constexpr uint8_t REASON_TRAY_EJECT   = 0x20;  // eject button
-static constexpr uint8_t REASON_TRAY_CLOSED  = 0x40;
+static constexpr uint8_t REASON_TRAY_CLOSED  = 0x40;  // tray closing
 static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset
 static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
 } // namespace smc
@@ -183,6 +189,37 @@ struct SmbusState {
         if (!smc_irq_enabled) return;
         smc_irq_reason |= reason;
         if (extsmi) extsmi(extsmi_user);
+    }
+
+    // The DVD tray (TRAY_STATE): moved by the guest's TRAY_EJECT writes (the
+    // eject button only reports; the kernel answers it with an eject), and
+    // what the drive sees of it (tray_moved: open, closed).  Instant: the
+    // mechanism's travel time is not modelled.
+    bool  smc_tray_open = false;
+    bool (*disc_present)(void*) = nullptr;   // the drive has a disc
+    void  (*tray_moved)(void*, bool open) = nullptr;
+    void*   tray_user = nullptr;
+    uint8_t smc_av_pack = smc::AVPACK_HDTV;
+    uint8_t tray_state() const {
+        if (smc_tray_open) return smc::TRAY_OPEN;
+        return disc_present && disc_present(tray_user) ? smc::TRAY_MEDIA : smc::TRAY_NO_MEDIA;
+    }
+    void move_tray(bool open) {
+        if (open == smc_tray_open) return;
+        smc_tray_open = open;
+        if (tray_moved) tray_moved(tray_user, open);
+        smc_event(open ? smc::REASON_TRAY_OPENED : smc::REASON_TRAY_DETECTED);
+    }
+    // Front panel and connectors (host side).
+    void press_eject() { smc_event(smc::REASON_TRAY_EJECT); }
+    void press_power() { smc_event(smc::REASON_SHUTDOWN); }
+    void set_av_pack(uint8_t pack) {
+        if (pack == smc_av_pack) return;
+        const bool was_none = smc_av_pack == smc::AVPACK_NONE;
+        smc_av_pack = pack;
+        if (pack == smc::AVPACK_NONE) smc_event(smc::REASON_NO_AV_PACK);
+        else if (was_none) smc_event(smc::REASON_NEW_AV_PACK);
+        else smc_event(smc::REASON_NO_AV_PACK | smc::REASON_NEW_AV_PACK);   // swapped
     }
 
     // The video encoder present and its registers (zero at power-on, as
@@ -385,8 +422,8 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                     s->regs[smbus::DATA] = uint8_t(smc::PIC_VERSION[s->smc_ver_index % 3]);
                     s->smc_ver_index = uint8_t((s->smc_ver_index + 1) % 3);
                     break;
-                case smc::TRAY_STATE:       s->regs[smbus::DATA] = smc::TRAY_CLOSED; break;
-                case smc::AV_PACK:          s->regs[smbus::DATA] = smc::AVPACK_HDTV; break;
+                case smc::TRAY_STATE:       s->regs[smbus::DATA] = s->tray_state(); break;
+                case smc::AV_PACK:          s->regs[smbus::DATA] = s->smc_av_pack; break;
                 case smc::FAN_SPEED:        s->regs[smbus::DATA] = s->smc_fan_speed; break;
                 case smc::CPU_TEMP:         s->regs[smbus::DATA] = 40;   break;  // 40°C
                 case smc::MB_TEMP:          s->regs[smbus::DATA] = 35;   break;  // 35°C
@@ -413,7 +450,10 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 case smc::SMC_VERSION:    s->smc_ver_index   = uint8_t(s->regs[smbus::DATA] % 3); break;
                 case smc::RESET_ON_EJECT: s->smc_reset_eject = s->regs[smbus::DATA]; break;
                 case smc::INTERRUPT_ENABLE: s->smc_irq_enabled = s->regs[smbus::DATA] != 0; break;
-                case smc::TRAY_EJECT:     break;  // silently accept
+                case smc::TRAY_EJECT:
+                    if (s->regs[smbus::DATA] == smc::EJECT_OPEN) s->move_tray(true);
+                    else if (s->regs[smbus::DATA] == smc::EJECT_LOAD) s->move_tray(false);
+                    break;
                 case smc::POWER_OFF:      break;  // silently accept
                 default: break;
                 }
