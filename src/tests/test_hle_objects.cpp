@@ -1015,11 +1015,18 @@ static void test_saved_data_dbgprint_stacks(Kernel& k) {
     k.exec.ctx.gp[GP_ESP] = STACK;
     CHECK(hle_format(k.exec, fmt, 1) == "x=-5 y=00AB s=ok %\n");
     CHECK(k.call(ORD_DbgPrint, {fmt, (uint32_t)-5, 0xAB, str}) == 0 && k.pops == 0);
-    // MmDeleteKernelStack frees what MmCreateKernelStack allocated.
+    // MmDeleteKernelStack frees what MmCreateKernelStack allocated: the
+    // stack and the guard page below it, which MmIsAddressValid refuses,
+    // as it does freed pages and the first 64 KB.
     const uint32_t top = k.call(ORD_MmCreateKernelStack, {0x4000, 0});
-    CHECK(top && k.heap.allocation_size(top - 0x4000) == 0x4000);
+    CHECK(top && k.heap.allocation_size(top - 0x5000) == 0x5000);
+    CHECK(k.call(ORD_MmIsAddressValid, {top - 4}) == 1 && k.call(ORD_MmIsAddressValid, {top - 0x4000}) == 1);
+    CHECK(k.call(ORD_MmIsAddressValid, {top - 0x4004}) == 0);
     k.call(ORD_MmDeleteKernelStack, {top, top - 0x4000});
-    CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x4000) == 0);
+    CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x5000) == 0);
+    CHECK(k.call(ORD_MmIsAddressValid, {top - 4}) == 0 && k.call(ORD_MmIsAddressValid, {top - 0x4004}) == 0);
+    CHECK(k.call(ORD_MmIsAddressValid, {0}) == 0 && k.call(ORD_MmIsAddressValid, {0xFFFF}) == 0);
+    CHECK(k.call(ORD_MmIsAddressValid, {0xFD000000u}) == 1);
 }
 
 static void test_time_fields(Kernel& k) {

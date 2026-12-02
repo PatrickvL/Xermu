@@ -1042,6 +1042,20 @@ struct XbeHeap {
     // reboot keeps, with their contents, for the next image (relaunch.hpp
     // carries them, boot_hle puts them back at the same addresses).
     std::set<uint32_t> persisted_pages;
+    // Guard pages below kernel stacks (MmCreateKernelStack): allocated, not
+    // backed on the console, so MmIsAddressValid says no.  Page numbers.
+    std::set<uint32_t> guard_pages;
+    // MmIsAddressValid: RAM the kernel would have mapped.  Not the first
+    // 64 KB (never mapped), not a page that lies wholly in the allocator's
+    // free memory (freed pages are unmapped), not a guard page.
+    bool page_mapped(uint32_t pa) const {
+        const uint32_t page = pa & ~0xFFFu;
+        if (guard_pages.count(page >> 12)) return false;
+        auto it = free_blocks.upper_bound(page);
+        if (it == free_blocks.begin()) return true;
+        --it;
+        return !(it->first <= page && uint64_t(it->first) + it->second >= uint64_t(page) + 0x1000);
+    }
     uint32_t cs_spin_count = 0;      // back-to-back critical section calls (yield after 200)
     // Threads (FS base) waiting to enter a critical section (its address):
     // their RtlEnterCriticalSection retries the wait on its event only.
@@ -1386,6 +1400,7 @@ struct XbeHeap {
         resume_handle = 0;
         av_saved_data = 0;
         persisted_pages.clear();
+        guard_pages.clear();
         cs_spin_count = 0;
         fsc_cache_pages = 16;
         smc_scratch = 0;
@@ -4898,18 +4913,28 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_MmCreateKernelStack: {
         // PVOID MmCreateKernelStack(SIZE_T NumberOfBytes, BOOLEAN DebuggerThread)
-        uint32_t size = stack_arg(exec, 0);
+        // The stack, page-rounded, with a guard page below it.
+        uint32_t size = (stack_arg(exec, 0) + 0xFFFu) & ~0xFFFu;
         if (size == 0) size = 0x10000;
-        uint32_t base = heap->alloc(size, 0x1000, true);
-        exec.ctx.gp[GP_EAX] = base ? (base + size) : 0;
+        uint32_t base = heap->alloc(size + 0x1000, 0x1000, true);
+        if (base) {
+            heap->guard_pages.insert(base >> 12);
+            memset(pptr(exec, base + 0x1000), 0, size);
+        }
+        exec.ctx.gp[GP_EAX] = base ? (base + 0x1000 + size) : 0;
         stdcall_cleanup(exec, 2);
         return true;
     }
 
     case ORD_MmDeleteKernelStack:
         // void MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit): frees
-        // what MmCreateKernelStack allocated (StackLimit is its bottom).
-        heap->free(stack_arg(exec, 1));
+        // what MmCreateKernelStack allocated (StackLimit is its bottom, the
+        // guard page below it).
+        if (const uint32_t guard = XbeHeap::ram_alias_pa(stack_arg(exec, 1)) - 0x1000u;
+            heap->guard_pages.erase(guard >> 12))
+            heap->free(guard);
+        else
+            heap->free(stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
 
@@ -4936,8 +4961,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_MmIsAddressValid:
         // BOOLEAN MmIsAddressValid(PVOID VirtualAddress): RAM, also through
         // the kernel's views of it (0x80000000 and up: the contiguous map,
-        // the kernel image).
-        exec.ctx.gp[GP_EAX] = hle_ram_pa(exec.ctx, hle_ram_addr(stack_arg(exec, 0))) < exec.ram_size ? 1 : 0;
+        // the kernel image), that is mapped (XbeHeap::page_mapped; nothing
+        // below 64 KB), and the devices (0xFD000000 up, mapped 1:1).
+        {
+            const uint32_t va = stack_arg(exec, 0);
+            const uint32_t pa = hle_ram_pa(exec.ctx, hle_ram_addr(va));
+            exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? 1u
+                                  : va < 0x10000u   ? 0u
+                                  : pa < exec.ram_size && heap->page_mapped(pa) ? 1u : 0u;
+        }
         stdcall_cleanup(exec, 1);
         return true;
 
