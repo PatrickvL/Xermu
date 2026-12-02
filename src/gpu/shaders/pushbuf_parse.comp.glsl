@@ -1240,9 +1240,11 @@ void clear_surface(uint flags) {
     uvec4 sr = surface_rect(format);
     uint surf_w = sr.z, surf_h = sr.w;
     // Clear rectangle: inclusive x1..x2 / y1..y2 (in pixels: scaled by the
-    // anti-aliasing factors), clipped to the surface.
-    uint x0 = (rect_h & 0xFFFFu) * aa.x, x1 = min(((rect_h >> 16) + 1u) * aa.x, surf_w);
-    uint y0 = (rect_v & 0xFFFFu) * aa.y, y1 = min(((rect_v >> 16) + 1u) * aa.y, surf_h);
+    // anti-aliasing factors), clipped to the surface clip rectangle, its
+    // origin too (Surface_clip rt_x320y240_w320h240: a full-screen clear
+    // keeps the texture memory outside the clip).
+    uint x0 = max((rect_h & 0xFFFFu) * aa.x, sr.x), x1 = min(((rect_h >> 16) + 1u) * aa.x, surf_w);
+    uint y0 = max((rect_v & 0xFFFFu) * aa.y, sr.y), y1 = min(((rect_v >> 16) + 1u) * aa.y, surf_h);
     uint fmt = format & 0xFu;
     if (x1 > 4096u || y1 > 4096u || x0 >= x1 || y0 >= y1) return;
     if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~0xF0u;
