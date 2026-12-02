@@ -243,7 +243,9 @@ uvec2 aa_factor(uint surface_format) {
 
 uint ds(uint draw, uint field) { return gpu.data[DRAW_STATE_DW + draw * DRAW_STATE_DWORDS + field]; }
 uint dext(uint draw, uint field) { return gpu.data[DRAW_EXT_DW + draw * DRAW_EXT_DWORDS + field]; }
+#ifndef NV2A_PG_READ_DEFINED   // (the parser reads its copy in shared memory)
 uint pg_read(uint method) { return gpu.data[PGRAPH_DW + method / 4]; }
+#endif
 
 #ifndef NV2A_WRITABLE
 // Draw shaders: the vertex state version of the draw being shaded.

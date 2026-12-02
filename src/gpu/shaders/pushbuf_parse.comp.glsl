@@ -23,12 +23,33 @@
 #define NV2A_WRITABLE
 #define NV2A_CACHED_RAM_MASK
 #define NV2A_RAM_QUALIFIER restrict
+#define NV2A_PG_READ_DEFINED
 #include "nv2a_common.glsl"
 
 // PARSE_LANES invocations (specialization constant 0, set by the renderer:
 // 128, or 1 on llvmpipe); only the bulk copies use more than one.
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 #define PARSE_LANES gl_WorkGroupSize.x
+
+// ===================== Registers in shared memory ==========================
+// The PGRAPH method registers, the current attributes and the vertex
+// program constants, which the parser reads and writes all the time and the
+// per-draw copies read: in shared memory for the dispatch (loaded at its
+// start, stored back at its end).  The walk is latency bound, and the
+// copies then need no global memory barrier after the parser's register
+// writes.  (11.25 KB: Vulkan guarantees 16 KB of shared memory.)
+const uint S_ATTR = 2048u;            // CUR_ATTR_DW - PGRAPH_DW
+const uint S_CONST = 2048u + 64u;     // VS_CONST_DW: 192 vec4
+const uint S_REGS = S_CONST + 768u;
+shared uint s_reg[S_REGS];
+uint pg_read(uint method) { return s_reg[method / 4u]; }
+uint s_reg_source(uint i) { return i < S_CONST ? PGRAPH_DW + i : VS_CONST_DW + (i - S_CONST); }
+// Register writes go to both: llvmpipe's loop limiter (see CTL_LOOP_BUDGET)
+// can end every loop after the parse early, so the state buffer must not
+// depend on a store loop at the end of the dispatch.  (Without this,
+// BumpEarth on llvmpipe lost all register writes: half the draws, none
+// drawn.)  The stores need no wait, so the walk stays as fast.
+void s_set(uint i, uint v) { s_reg[i] = v; gpu.data[s_reg_source(i)] = v; }
 
 // The state buffer as vec4s, for bulk copies (vertex state snapshots):
 // four dwords per access instead of one.  (Aliases binding 0; offsets are
@@ -60,12 +81,15 @@ shared uint s_done;
 const uint COPY_NONE = 0xFFFFFFFFu, COPY_IMM = 0x80000000u;
 bool g_copies_pending = false;
 
-// Copy `n4` × 4 dwords from dword offset `src` to `dst` (both multiples of 4).
+uvec4 s_reg4(uint i4) { return uvec4(s_reg[i4 * 4u], s_reg[i4 * 4u + 1u], s_reg[i4 * 4u + 2u], s_reg[i4 * 4u + 3u]); }
+
+// Copy `n4` × 4 dwords from s_reg[src] to state buffer dword `dst` (both
+// multiples of 4).
 void copy4(uint dst, uint src, uint n4) {
     uint n = s_copy4_n;
     if (n >= MAX_COPY4) {   // (not reached: 7 per draw)
         g_work += n4;
-        [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = gpu4.data4[src / 4u + i];
+        [[dont_unroll]] for (uint i = 0u; i < n4; i++) gpu4.data4[dst / 4u + i] = s_reg4(src / 4u + i);
         return;
     }
     g_work += (n4 + PARSE_LANES - 1u) / PARSE_LANES + 1u;
@@ -178,7 +202,9 @@ const uint NV097_LAUNCH_TRANSFORM_PROGRAM       = 0x1E90;
 // subchannel classes (written back at SET_OBJECT), push buffer limit, and
 // the method count (added at the end).
 uint g_cls[8];
+uint g_kelvin = 0u;   // bit per subchannel: its class is Kelvin (or not known)
 uint g_dma_limit, g_stat_methods = 0u;
+uint g_vstate_count = 0u;   // CTL_VSTATE_COUNT
 
 uint vs_program_write_pos;
 uint vs_const_write_pos;
@@ -191,7 +217,45 @@ uvec2 batch_color_range, batch_zeta_range;
 // The live vertex state differs from the batch's latest version.
 bool vstate_regs_dirty, vstate_consts_dirty;
 
-void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = value; }
+// The push buffer dword at GET + 4, read ahead with each dword (the walk is
+// latency bound: the read is in flight while the dword before it is
+// processed).  Dropped when the parser writes RAM.
+uint g_la_get = 0xFFFFFFFFu, g_la_val = 0u;
+uint pb_base = 0u;
+uint pb_read(uint g) {
+    uint v = g == g_la_get ? g_la_val : ram_read32(pb_base + g);
+    g_la_get = g + 4u;
+    g_la_val = ram_read32(pb_base + g + 4u);
+    return v;
+}
+void pb_ram_written() { g_la_get = 0xFFFFFFFFu; }
+
+// Derived state kept in registers, recomputed after a register it depends
+// on is written (pg_write() clears the flags): whether the batch's next
+// draw samples its surfaces (samples_batch_surface()), and the attributes
+// that have arrays.
+bool g_samples_known = false;   // samples_batch_surface() was false, and still is
+bool g_array_mask_ok = false;
+uint g_array_mask = 0u;
+
+void pg_write(uint method, uint value) {
+    s_set(method / 4u, value);
+    if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM)
+        g_samples_known = false;
+    if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u) g_array_mask_ok = false;
+}
+
+// The attributes with an array (SET_VERTEX_DATA_ARRAY_FORMAT size != 0).
+uint array_attributes() {
+    if (!g_array_mask_ok) {
+        uint m = 0u;
+        for (uint i = 0u; i < 16u; i++)
+            if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) != 0u) m |= 1u << i;
+        g_array_mask = m;
+        g_array_mask_ok = true;
+    }
+    return g_array_mask;
+}
 
 // ===================== State shaders ======================================
 // LAUNCH_TRANSFORM_PROGRAM runs the transform program once, on
@@ -199,21 +263,22 @@ void pg_write(uint method, uint value) { gpu.data[PGRAPH_DW + method / 4] = valu
 // RunVertexStateShader).
 
 // Constant memory: the live copy, or a draw's version (carry_resolve()).
-uint g_vsh_const_base = VS_CONST_DW;
+uint g_vsh_const_base = VS_CONST_DW;   // (used while g_vsh_draw)
 bool g_vsh_draw = false;   // running a draw's program: no constant writes
 
 vec4 vsh_const(uint i) {
+    if (!g_vsh_draw) return uintBitsToFloat(s_reg4(S_CONST / 4u + min(i, 191u)));
     uint b = g_vsh_const_base + min(i, 191u) * 4u;
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
 void vsh_const_write(uint i, vec4 v, uint mask) {
     if (i >= 192u || g_vsh_draw) return;
-    uint b = VS_CONST_DW + i * 4u;
-    if ((mask & 8u) != 0u) gpu.data[b]      = floatBitsToUint(v.x);
-    if ((mask & 4u) != 0u) gpu.data[b + 1u] = floatBitsToUint(v.y);
-    if ((mask & 2u) != 0u) gpu.data[b + 2u] = floatBitsToUint(v.z);
-    if ((mask & 1u) != 0u) gpu.data[b + 3u] = floatBitsToUint(v.w);
+    uint b = S_CONST + i * 4u;
+    if ((mask & 8u) != 0u) s_set(b, floatBitsToUint(v.x));
+    if ((mask & 4u) != 0u) s_set(b + 1u, floatBitsToUint(v.y));
+    if ((mask & 2u) != 0u) s_set(b + 2u, floatBitsToUint(v.z));
+    if ((mask & 1u) != 0u) s_set(b + 3u, floatBitsToUint(v.w));
     vstate_consts_dirty = true;
 }
 
@@ -371,33 +436,34 @@ uint list_vertex_count(uint prim, uint n) {
 // The versions of the vertex state for a draw: new copies of whatever
 // changed since the batch's latest ones.
 uint snapshot_vstate() {
-    uint n = gpu.data[CTL_VSTATE_COUNT];
+    uint n = g_vstate_count;
     uint nr = n & 0xFFFFu, nc = n >> 16;
     // (ends_batch keeps one version of each in reserve)
     if (nr >= MAX_VSTATE) { vstate_regs_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (nc >= MAX_VSTATE) { vstate_consts_dirty = false; gpu.data[CTL_ERROR] += 1u; }
     if (vstate_regs_dirty || nr == 0u) {
         uint dst = VSTATE_DW + nr * VSTATE_REG_DWORDS;
-        copy4(dst, PGRAPH_DW + 0x0280u / 4u, 544u / 4u);
-        copy4(dst + 544u, PGRAPH_DW + 0x1000u / 4u, 256u / 4u);
-        copy4(dst + VSTATE_CUR_ATTR, CUR_ATTR_DW, 64u / 4u);
+        copy4(dst, 0x0280u / 4u, 544u / 4u);
+        copy4(dst + 544u, 0x1000u / 4u, 256u / 4u);
+        copy4(dst + VSTATE_CUR_ATTR, S_ATTR, 64u / 4u);
         for (uint t = 0u; t < 4u; t++)
             gpu.data[dst + VSTATE_EXTRA + t] = pg_read(0x1B24u + t * 64u);   // BORDER_COLOR
         gpu.data[dst + VSTATE_EXTRA + 4u] = pg_read(0x1D78u);              // ZMIN_MAX_CONTROL
         gpu.data[dst + VSTATE_EXTRA + 5u] = pg_read(0x1D7Cu);              // ANTI_ALIASING_CONTROL
-        copy4(dst + 872u, PGRAPH_DW + 0x0C00u / 4u, 128u / 4u);
-        copy4(dst + 1000u, PGRAPH_DW + 0x17A0u / 4u, 8u / 4u);
-        copy4(dst + 1008u, PGRAPH_DW + 0x1E20u / 4u, 8u / 4u);
+        copy4(dst + 872u, 0x0C00u / 4u, 128u / 4u);
+        copy4(dst + 1000u, 0x17A0u / 4u, 8u / 4u);
+        copy4(dst + 1008u, 0x1E20u / 4u, 8u / 4u);
         nr++;
         vstate_regs_dirty = false;
     }
     if (vstate_consts_dirty || nc == 0u) {
         uint dst = VSTATE_CONST_DW + nc * VSTATE_CONST_DWORDS;
-        copy4(dst, VS_CONST_DW, VSTATE_CONST_DWORDS / 4u);
+        copy4(dst, S_CONST, VSTATE_CONST_DWORDS / 4u);
         nc++;
         vstate_consts_dirty = false;
     }
-    gpu.data[CTL_VSTATE_COUNT] = nr | (nc << 16);
+    g_vstate_count = nr | (nc << 16);
+    gpu.data[CTL_VSTATE_COUNT] = g_vstate_count;
     return (nr - 1u) | ((nc - 1u) << 16);
 }
 
@@ -448,11 +514,10 @@ uint carry_reads() {
     return CARRY_OUTPUTS & ~carry_written(min(pg_read(NV097_SET_TRANSFORM_PROGRAM_START), 135u));
 }
 
-bool carry_pending() {
-    for (uint k = 0u; k < 6u; k++)
-        if (gpu.data[CTL_CARRY_OWNER + k] != CARRY_NONE) return true;
-    return false;
-}
+// Some CTL_CARRY_OWNER entry is set (they are set by carry_note_draw() and
+// cleared at the start of each dispatch only).
+bool g_carry_pending = false;
+bool carry_pending() { return g_carry_pending; }
 
 void carry_begin_dispatch() {
     uint f = gpu.data[CTL_CARRY_FLAGS];
@@ -487,8 +552,10 @@ void carry_note_draw(uint draw_idx, uint stream_count) {
     uint n = stream_count;
     uint gen = pg_read(NV097_SET_FOG_GEN_MODE_P);
     if (program ? unwritten == 0u : gen == 0u || gen > 3u)
-        for (uint i = n > 6u ? n - 6u : 0u; i < n; i++)
+        for (uint i = n > 6u ? n - 6u : 0u; i < n; i++) {
             gpu.data[CTL_CARRY_OWNER + (base + i) % 6u] = draw_idx | (min(i, 0x3FFFFFu) << 10);
+            g_carry_pending = true;
+        }
     gpu.data[CTL_CARRY_SLOT] = (base + n) % 6u;
 }
 
@@ -562,28 +629,21 @@ void attr_carry_resolve(uint mask) {
         uint vertex = kind == 0u ? first + s : kind == 1u ? gpu.data[SCRATCH_DW + first + s] : s;
         g_work += 16u;
         vec4 v = fetch_attribute(draw, i, vertex, kind, first);
-        for (uint c = 0u; c < 4u; c++) gpu.data[CUR_ATTR_DW + i * 4u + c] = floatBitsToUint(v[c]);
+        for (uint c = 0u; c < 4u; c++) s_set(S_ATTR + i * 4u + c, floatBitsToUint(v[c]));
     }
 }
 
 // A draw's attributes without an array take the current values.
 void attr_carry_begin() {
-    uint none = 0u;
-    for (uint i = 0u; i < 16u; i++)
-        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) none |= 1u << i;
-    attr_carry_resolve(none);
+    attr_carry_resolve(~array_attributes() & 0xFFFFu);
 }
 
 void attr_carry_note_draw(uint draw_idx, uint kind, uint stream_count) {
     if (kind > 2u || stream_count == 0u) return;
-    uint mask = gpu.data[CTL_ATTR_CARRY_MASK];
+    uint arrays = array_attributes();
     uint src = draw_idx | (min(stream_count - 1u, 0x3FFFFFu) << 10);
-    for (uint i = 0u; i < 16u; i++) {
-        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) continue;
-        gpu.data[CTL_ATTR_CARRY + i] = src;
-        mask |= 1u << i;
-    }
-    gpu.data[CTL_ATTR_CARRY_MASK] = mask;
+    for (uint m = arrays; m != 0u; m &= m - 1u) gpu.data[CTL_ATTR_CARRY + uint(findLSB(m))] = src;
+    gpu.data[CTL_ATTR_CARRY_MASK] |= arrays;
 }
 
 // The registers a draw's state snapshot copies, as runs of {destination
@@ -851,6 +911,7 @@ void m2m_copy(uint subch) {
         uint entry = (dma_handle_base(handle) + 16u) & ram_mask();
         ram_write32(entry + 12u, 0u);   // status 0 = completed
         mark_dirty(entry + 12u, 4u);
+        pb_ram_written();
     }
 }
 
@@ -905,6 +966,7 @@ void solid_line(int x0, int y0, int x1, int y1) {
         lo = min(lo, a); hi = max(hi, a + bpp);
     }
     if (hi > lo) mark_dirty(lo, hi - lo);
+    pb_ram_written();
 }
 
 // A method of a 2D class (from process_method_tail()).
@@ -962,6 +1024,18 @@ void two_d_method(uint subch, uint cls, uint method, uint d) {
     }
 }
 
+// The copy's entries, {destination | source dword << 16}, built by the
+// workgroup at the start of each dispatch (draw_copy_entry() is long).
+shared uint s_draw_copy[DRAW_COPY_N + DRAW_COPY_TAIL];
+void draw_copy_init(uint lane) {
+    for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
+        uvec2 c = f < DRAW_COPY_N ? draw_copy_entry(f)
+                                  : uvec2(DRAW_COPY_TAIL_E[f - DRAW_COPY_N].x, DRAW_COPY_TAIL_E[f - DRAW_COPY_N].y / 4u);
+        s_draw_copy[f] = c.x | (c.y << 16);
+    }
+    g_work += (DRAW_COPY_N + DRAW_COPY_TAIL + PARSE_LANES - 1u) / PARSE_LANES;
+}
+
 // All invocations: the queued copies.
 void cooperative_copies(uint lane) {
     uint dr = s_copy_draw;
@@ -969,17 +1043,16 @@ void cooperative_copies(uint lane) {
         uint draw = dr & ~COPY_IMM;
         uint s = DRAW_STATE_DW + draw * DRAW_STATE_DWORDS, e = DRAW_EXT_DW + draw * DRAW_EXT_DWORDS;
         [[dont_unroll]] for (uint f = lane; f < DRAW_COPY_N + DRAW_COPY_TAIL; f += PARSE_LANES) {
-            uvec2 c = f < DRAW_COPY_N ? draw_copy_entry(f)
-                                      : uvec2(DRAW_COPY_TAIL_E[f - DRAW_COPY_N].x, DRAW_COPY_TAIL_E[f - DRAW_COPY_N].y / 4u);
-            if (c.x == DS_IMM_ATTR_MASK && (dr & COPY_IMM) != 0u) continue;
-            uint dst = (c.x & DRAW_COPY_EXT) != 0u ? e + (c.x & ~DRAW_COPY_EXT) : s + c.x;
-            gpu.data[dst] = gpu.data[PGRAPH_DW + c.y];
+            uint c = s_draw_copy[f], to = c & 0xFFFFu;
+            if (to == DS_IMM_ATTR_MASK && (dr & COPY_IMM) != 0u) continue;
+            uint dst = (to & DRAW_COPY_EXT) != 0u ? e + (to & ~DRAW_COPY_EXT) : s + to;
+            gpu.data[dst] = s_reg[c >> 16];
         }
     }
     uint n = s_copy4_n;
     for (uint k = 0u; k < n; k++) {
         uvec4 q = s_copy4[k];
-        [[dont_unroll]] for (uint i = lane; i < q.z; i += PARSE_LANES) gpu4.data4[q.x + i] = gpu4.data4[q.y + i];
+        [[dont_unroll]] for (uint i = lane; i < q.z; i += PARSE_LANES) gpu4.data4[q.x + i] = s_reg4(q.y + i);
     }
     two_d_run(lane);
 }
@@ -994,6 +1067,7 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     gpu.data[CTL_DRAW_COUNT] = draw_idx + 1u;
     gpu.data[CTL_STAT_DRAWS] += 1u;
     if (!batch_has_draws) {
+        g_samples_known = false;
         uint fmt = pg_read(NV097_SET_SURFACE_FORMAT);
         uvec4 r = surface_rect(fmt);
         uint pitch = pg_read(NV097_SET_SURFACE_PITCH);
@@ -1029,8 +1103,10 @@ void emit_draw(uint kind, uint first, uint stream_count) {
     carry_note_draw(draw_idx, stream_count);
     attr_carry_note_draw(draw_idx, kind, stream_count);
     if (zk != 0u && (pg_read(NV097_SET_DEPTH_TEST_ENABLE) != 0u ||
-                     pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u))
+                     pg_read(NV097_SET_STENCIL_TEST_ENABLE) != 0u) && !batch_uses_zeta) {
         batch_uses_zeta = true;
+        g_samples_known = false;
+    }
 }
 
 // The vertices of one BEGIN/END accumulate into a pending draw: contiguous
@@ -1108,7 +1184,7 @@ void immediate_vertex_now() {
         uint a = uint(findLSB(mask));
         mask &= mask - 1u;
         for (uint c = 0u; c < 4u; c++)
-            gpu.data[IMMEDIATE_DW + n * 64u + a * 4u + c] = gpu.data[CUR_ATTR_DW + a * 4u + c];
+            gpu.data[IMMEDIATE_DW + n * 64u + a * 4u + c] = s_reg[S_ATTR + a * 4u + c];
     }
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
@@ -1147,28 +1223,28 @@ void imm_attr_touch(uint a) {
     g_work += (end - first) * 4u;
     [[dont_unroll]] for (uint v = first; v < end; v++)
         for (uint c = 0u; c < 4u; c++)
-            gpu.data[IMMEDIATE_DW + v * 64u + a * 4u + c] = gpu.data[CUR_ATTR_DW + a * 4u + c];
+            gpu.data[IMMEDIATE_DW + v * 64u + a * 4u + c] = s_reg[S_ATTR + a * 4u + c];
 }
 
 void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
     imm_attr_touch(a);
-    uint b = CUR_ATTR_DW + a * 4u;
+    uint b = S_ATTR + a * 4u;
     uint last;
     if (kind == 0u) {
-        gpu.data[b + k] = d;
+        s_set(b + k, d);
         last = comps - 1u;
     } else if (kind == 1u) {
-        gpu.data[b + 2u * k] = floatBitsToUint(float(int(d << 16) >> 16));
-        if (2u * k + 1u < comps) gpu.data[b + 2u * k + 1u] = floatBitsToUint(float(int(d) >> 16));
+        s_set(b + 2u * k, floatBitsToUint(float(int(d << 16) >> 16)));
+        if (2u * k + 1u < comps) s_set(b + 2u * k + 1u, floatBitsToUint(float(int(d) >> 16)));
         last = (comps + 1u) / 2u - 1u;
     } else {
         for (uint c = 0u; c < 4u; c++)
-            gpu.data[b + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
+            s_set(b + c, floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0));
         last = 0u;
     }
     vstate_regs_dirty = true;
     if (k != last) return;
-    for (uint c = comps; c < 4u; c++) gpu.data[b + c] = floatBitsToUint(c == 3u ? 1.0 : 0.0);
+    for (uint c = comps; c < 4u; c++) s_set(b + c, floatBitsToUint(c == 3u ? 1.0 : 0.0));
     if (a == 0u) immediate_vertex();
 }
 
@@ -1307,7 +1383,7 @@ void kelvin_method(uint method, uint d, uint addr) {
     if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT + 128u) {
         vstate_consts_dirty = true;
         if (vs_const_write_pos < 192u * 4u)
-            gpu.data[VS_CONST_DW + vs_const_write_pos] = d;
+            s_set(S_CONST + vs_const_write_pos, d);
         vs_const_write_pos++;
         return;
     }
@@ -1318,7 +1394,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         imm_attr_touch(a);
         vstate_regs_dirty = true;
         for (uint c = 0u; c < 4u; c++)
-            gpu.data[CUR_ATTR_DW + a * 4u + c] = floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0);
+            s_set(S_ATTR + a * 4u + c, floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0));
         pg_write(method, d);
         if (a == 0u) immediate_vertex();
         return;
@@ -1327,7 +1403,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint i = (method - NV097_SET_VERTEX_DATA4F_M) / 4u;
         imm_attr_touch(i / 4u);
         vstate_regs_dirty = true;
-        gpu.data[CUR_ATTR_DW + i] = d;
+        s_set(S_ATTR + i, d);
         pg_write(method, d);
         if (i == 3u) immediate_vertex();
         return;
@@ -1336,10 +1412,10 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint a = (method - NV097_SET_VERTEX_DATA2F_M) / 8u, c = ((method - NV097_SET_VERTEX_DATA2F_M) / 4u) & 1u;
         imm_attr_touch(a);
         vstate_regs_dirty = true;
-        gpu.data[CUR_ATTR_DW + a * 4u + c] = d;
+        s_set(S_ATTR + a * 4u + c, d);
         if (c == 1u) {
-            gpu.data[CUR_ATTR_DW + a * 4u + 2u] = floatBitsToUint(0.0);
-            gpu.data[CUR_ATTR_DW + a * 4u + 3u] = floatBitsToUint(1.0);
+            s_set(S_ATTR + a * 4u + 2u, floatBitsToUint(0.0));
+            s_set(S_ATTR + a * 4u + 3u, floatBitsToUint(1.0));
             if (a == 0u) immediate_vertex();
         }
         pg_write(method, d);
@@ -1432,6 +1508,7 @@ void kelvin_method(uint method, uint d, uint addr) {
             ram_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
             ram_write32(a + 12u, 0u);
             mark_dirty(a, 16u);
+            pb_ram_written();
         }
         break;
     }
@@ -1442,6 +1519,7 @@ void kelvin_method(uint method, uint d, uint addr) {
             uint a = (dma_handle_base(ctx) + gpu.data[CTL_SEM_OFFSET]) & ram_mask() & ~3u;
             ram_write32(a, d);
             mark_dirty(a, 4u);
+            pb_ram_written();
         }
         break;
     }
@@ -1452,10 +1530,10 @@ void kelvin_method(uint method, uint d, uint addr) {
     // VPSCL / VPOFF slots 0x3A / 0x3B (c[-38] / c[-37]), which the
     // screen-space epilogue D3D appends to vertex programs reads.
     if (method >= NV097_SET_VIEWPORT_OFFSET && method < NV097_SET_VIEWPORT_OFFSET + 16u) {
-        gpu.data[VS_CONST_DW + 0x3Bu * 4u + (method - NV097_SET_VIEWPORT_OFFSET) / 4u] = d;
+        s_set(S_CONST + 0x3Bu * 4u + (method - NV097_SET_VIEWPORT_OFFSET) / 4u, d);
         vstate_consts_dirty = true;
     } else if (method >= NV097_SET_VIEWPORT_SCALE && method < NV097_SET_VIEWPORT_SCALE + 16u) {
-        gpu.data[VS_CONST_DW + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u] = d;
+        s_set(S_CONST + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u, d);
         vstate_consts_dirty = true;
     }
     if (vstate_index(method) != 0xFFFFFFFFu && pg_read(method) != d) vstate_regs_dirty = true;
@@ -1487,6 +1565,8 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
         uint inst = ramht_lookup(d);
         g_cls[subch] = inst != 0xFFFFFFFFu ? (pramin_read(inst) & 0xFFu) : 0u;
         gpu.data[CTL_SUBCHAN_CLASS + subch] = g_cls[subch];
+        if (g_cls[subch] == 0u || g_cls[subch] == 0x97u) g_kelvin |= 1u << subch;
+        else g_kelvin &= ~(1u << subch);
         return 0u;
     }
     case 0x0050u:     // SET_REFERENCE: CACHE1_REF, polled by CPU fences
@@ -1502,6 +1582,7 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
             uint entry = (dma_handle_base(handle) + d * 16u) & ram_mask();
             ram_write32(entry + 12u, 0u);   // status 0 = completed
             mark_dirty(entry + 12u, 4u);
+            pb_ram_written();
         }
         return 0u;
     }
@@ -1517,6 +1598,15 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
     g_flush_req = kelvin && method == NV097_SET_BEGIN_END;
     draw_requests();
     return kelvin ? 2u : 1u;
+}
+
+// SET_BEGIN_END's pass 1 (what kelvin_method() and draw_requests() do for
+// it): the general path is long, and titles with many small draws send two
+// per draw.
+void begin_end_pass1(uint d) {
+    gpu.data[CTL_IMM_ATTR_MASK] = 0u;
+    if (d != 0u) attr_carry_begin();
+    pg_write(NV097_SET_BEGIN_END, d);
 }
 
 void process_method_pass1(uint subch, uint method, uint d, uint addr) {
@@ -1577,7 +1667,7 @@ bool ends_batch(uint subch, uint method, uint d) {
     if (two_d_operation(cls, method))
         return batch_has_draws || gpu.data[CTL_CLEAR] != 0u ||
                (gpu.data[CTL_PENDING_KIND] != KIND_NONE && pg_read(NV097_SET_BEGIN_END) == 0u);
-    if (cls != 0u && cls != 0x97u) return false;
+    if (((g_kelvin >> subch) & 1u) == 0u) return false;
     // One clear per iteration (the clear pass runs before the draws).
     if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
     if (!batch_has_draws) return false;
@@ -1598,7 +1688,7 @@ bool ends_batch(uint subch, uint method, uint d) {
         g_end_upload = true;
         return true;
     }
-    uint n = gpu.data[CTL_VSTATE_COUNT];
+    uint n = g_vstate_count;
     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return true;
     if (method == NV097_SET_BEGIN_END && d != 0u && carry_pending() && carry_reads() != 0u) {
         // A draw reading carried outputs after a draw of the batch: see
@@ -1606,15 +1696,71 @@ bool ends_batch(uint subch, uint method, uint d) {
         gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
         return true;
     }
-    if (method == NV097_SET_BEGIN_END && d != 0u)
-        return samples_batch_surface() ||
-               gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
+    if (method == NV097_SET_BEGIN_END && d != 0u) {
+        if (!g_samples_known) {
+            if (samples_batch_surface()) return true;
+            g_samples_known = true;
+        }
+        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
                gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
                gpu.data[CTL_SCRATCH_COUNT] >= MAX_SCRATCH / 2u;
+    }
     return false;
 }
 
 uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
+
+// ===================== Fast path ===========================================
+// Most Kelvin methods of a frame only store their register (and mark the
+// vertex state dirty when it changed), or extend the pending DRAW_ARRAYS
+// range.  Going through process_method() and kelvin_method() cost such a
+// method ~10 times what it needs on an Intel Xe: the serial walk is
+// latency bound, and the general path is long branchy code with register
+// spills.  (Gauntlet Dark Legacy in-game: ~1 M methods per 1000 steps, half
+// of them plain register writes; INVALIDATE_VERTEX_CACHE_FILE, 0x1710, alone
+// is one per draw.)  A class per method, computed by the workgroup at the
+// start of each dispatch, sends those past the general path.
+const uint MC_GENERAL = 0u, MC_PLAIN = 1u, MC_VERSIONED = 2u, MC_DRAW_ARRAYS = 3u;
+shared uint s_mclass[2048u / 16u];   // 2 bits per method dword
+
+// Every Kelvin method that process_method(), kelvin_method(), ends_batch()
+// or method_done() treat as more than a register write must be MC_GENERAL
+// here.
+uint method_class_of(uint m) {
+    if (m < 0x0200u) {
+        // NO_OPERATION (software method), NOTIFY, flips, context DMAs
+        // (notifier, colour / zeta: they move the surfaces, semaphore).
+        if (m < 0x0140u || m == 0x0180u || m == 0x0194u || m == 0x0198u || m == 0x01A4u) return MC_GENERAL;
+    }
+    if (m == NV097_DRAW_ARRAYS) return MC_DRAW_ARRAYS;
+    if ((m >= NV097_SET_SURFACE_CLIP_HORIZONTAL && m <= NV097_SET_SURFACE_ZETA_OFFSET) ||
+        (m >= 0x02C0u && m < 0x0300u) ||                                      // window clip
+        m == NV097_SET_POINT_SIZE ||
+        (m >= NV097_SET_VIEWPORT_OFFSET && m < NV097_SET_VIEWPORT_OFFSET + 16u) ||
+        (m >= NV097_SET_VIEWPORT_SCALE && m < NV097_SET_VIEWPORT_SCALE + 16u) ||
+        (m >= NV097_SET_TRANSFORM_PROGRAM && m < NV097_SET_TRANSFORM_CONSTANT + 128u) ||
+        (m >= 0x1500u && m < 0x16A0u) ||                                      // named attributes
+        (m >= NV097_ARRAY_ELEMENT16 && m < NV097_SET_TEXTURE_OFFSET) ||       // vertices, attributes
+        m == NV097_SET_BEGIN_END || m == NV097_GET_REPORT || m == NV097_CLEAR_REPORT_VALUE ||
+        m == NV097_SET_SEMAPHORE_OFFSET || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE ||
+        m == NV097_CLEAR_SURFACE || m == NV097_LAUNCH_TRANSFORM_PROGRAM ||
+        m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD)
+        return MC_GENERAL;
+    return vstate_index(m) != 0xFFFFFFFFu ? MC_VERSIONED : MC_PLAIN;
+}
+
+void method_class_init(uint lane) {
+    for (uint i = lane; i < 2048u / 16u; i += PARSE_LANES) s_mclass[i] = 0u;
+    memoryBarrierShared(); barrier();
+    for (uint i = lane; i < 2048u; i += PARSE_LANES) {
+        uint c = method_class_of(i * 4u);
+        if (c != 0u) atomicOr(s_mclass[i / 16u], c << ((i % 16u) * 2u));
+    }
+    g_work += (2048u + PARSE_LANES - 1u) / PARSE_LANES;
+    memoryBarrierShared(); barrier();
+}
+
+uint method_class(uint m) { return (s_mclass[m >> 6] >> ((m >> 1) & 30u)) & 3u; }
 
 // Parser state (invocation 0), kept across the yields.
 uint get, put, base, subr, pm, pc, stall, budget, qhead, qcount, loop_budget;
@@ -1639,11 +1785,15 @@ void method_done(bool tail, bool kelvin, uint subch, uint method, uint d) {
 }
 
 void parse_begin() {
-    for (uint i = 0u; i < 8u; i++) g_cls[i] = gpu.data[CTL_SUBCHAN_CLASS + i];
+    for (uint i = 0u; i < 8u; i++) {
+        g_cls[i] = gpu.data[CTL_SUBCHAN_CLASS + i];
+        if (g_cls[i] == 0u || g_cls[i] == 0x97u) g_kelvin |= 1u << i;
+    }
     g_dma_limit = gpu.data[CTL_DMA_LIMIT];
     get  = gpu.data[CTL_DMA_GET];
     put  = gpu.data[CTL_DMA_PUT];
     base = gpu.data[CTL_DMA_BASE];
+    pb_base = base;
     subr = gpu.data[CTL_SUBROUTINE];
     pm   = gpu.data[CTL_PARTIAL_METHOD];
     pc   = gpu.data[CTL_PARTIAL_COUNT];
@@ -1662,6 +1812,7 @@ void parse_begin() {
         gpu.data[CTL_SCRATCH_COUNT] = 0u;
     }
     gpu.data[CTL_VSTATE_COUNT] = 0u;
+    g_vstate_count = 0u;
     vstate_regs_dirty = true;
     carry_begin_dispatch();
     vstate_consts_dirty = true;
@@ -1684,6 +1835,11 @@ void parse_begin() {
     // is; the dispatch must end cleanly, between methods, before that (a
     // reserve covers one method and the end of the dispatch).
     loop_budget = gpu.data[CTL_LOOP_BUDGET];
+    // The budget is for the walk: the dispatch's set-up (main(): the shared
+    // memory loads and stores, the copy and class tables; ~8 k iterations
+    // with one lane, as on llvmpipe) comes on top, or a small budget (the
+    // renderer's minimum is 4096) would never parse a method.
+    if (loop_budget != 0u) loop_budget += g_work;
 }
 
 // Parse until the end of the batch (false), or until a method pass queued
@@ -1691,7 +1847,8 @@ void parse_begin() {
 bool parse_run() {
     if (r_pending) {
         r_pending = false;
-        process_method_pass1(r_subch, r_method, r_d, r_addr);
+        if (r_kelvin && r_method == NV097_SET_BEGIN_END) begin_end_pass1(r_d);
+        else process_method_pass1(r_subch, r_method, r_d, r_addr);
         method_done(true, r_kelvin, r_subch, r_method, r_d);
         if (g_copies_pending) return true;
     }
@@ -1713,7 +1870,7 @@ bool parse_run() {
             if (get > g_dma_limit) { stall = 4u; gpu.data[CTL_ERROR] += 1u; break; }
             if (pc == 0u) {
                 if (get == put) break;
-                uint hdr = ram_read32(base + get);
+                uint hdr = pb_read(get);
                 get += 4u;
                 budget--;
                 if (hdr == 0u) continue;                                    // NOP
@@ -1776,11 +1933,54 @@ bool parse_run() {
                     }
                 }
             }
-            d      = ram_read32(base + get);
+            d      = pb_read(get);
             addr   = (base + get) & ram_mask();
         }
-        uint cls = g_cls[subch];
-        bool kelvin = cls == 0u || cls == 0x97u;
+        bool kelvin = ((g_kelvin >> subch) & 1u) != 0u;
+        uint mc = !prefetch && kelvin ? method_class(method) : MC_GENERAL;
+        bool start = false;
+        if (mc == MC_DRAW_ARRAYS) {
+            // Extends the pending range, or starts one when none is pending
+            // (else the general path flushes the pending draw first).
+            uint pk = gpu.data[CTL_PENDING_KIND];
+            start = pk == KIND_NONE;
+            if (!start && (pk != KIND_ARRAYS ||
+                           gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] != (d & 0x00FFFFFFu)))
+                mc = MC_GENERAL;
+        }
+        if (mc != MC_GENERAL) {
+            // ends_batch() for these: only when the vertex state versions
+            // run out.
+            if (batch_has_draws) {
+                uint n = g_vstate_count;
+                if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) break;
+            }
+            budget--;
+            if (queued) {
+                qhead = (qhead + 1u) % CACHE1_DEPTH;
+                qcount--;
+            } else {
+                get += 4u;
+                pc--;
+                if ((pm & 0x40000000u) == 0u) pm = (pm & ~0x1FFCu) | ((method + 4u) & 0x1FFCu);
+            }
+            g_work += 64u;
+            g_stat_methods++;
+            if (mc == MC_DRAW_ARRAYS) {
+                if (start) {
+                    gpu.data[CTL_PENDING_KIND]  = KIND_ARRAYS;
+                    gpu.data[CTL_PENDING_FIRST] = d & 0x00FFFFFFu;
+                    gpu.data[CTL_PENDING_COUNT] = (d >> 24) + 1u;
+                } else {
+                    gpu.data[CTL_PENDING_COUNT] += (d >> 24) + 1u;
+                }
+            } else if (method != NV097_SET_DEPTH_FUNC || (d >= 0x0200u && d <= 0x0207u)) {
+                // (see kelvin_method(): an invalid depth function is ignored)
+                if (mc == MC_VERSIONED && pg_read(method) != d) vstate_regs_dirty = true;
+                pg_write(method, d);
+            }
+            continue;
+        }
         if (!prefetch) {
             if (ends_batch(subch, method, d)) break;
             if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
@@ -1802,6 +2002,19 @@ bool parse_run() {
                 qcount++;
                 continue;
             }
+        }
+        if (kelvin && method == NV097_SET_BEGIN_END) {
+            // process_method() for it: the pending draw is flushed (pass 0).
+            g_work += 64u;
+            g_stat_methods++;
+            flush_pending();
+            if (g_copies_pending) {
+                r_pending = true;
+                r_subch = subch; r_method = method; r_d = d; r_addr = addr; r_kelvin = kelvin;
+                return true;
+            }
+            begin_end_pass1(d);
+            continue;   // (method_done() has nothing to do for it)
         }
         uint r = process_method(subch, method, d, addr);
         if (r == 2u && g_copies_pending) {
@@ -1882,16 +2095,28 @@ void parse_end() {
 }
 
 // Invocation 0 parses; at each yield all invocations do the queued copies.
+// (The draw copies read only shared memory: a buffer barrier before them
+// only for a 2D operation, which reads RAM the parser may have written.
+// The one after them orders their writes before the parser's later reads;
+// a 2D operation's RAM writes also drop the push buffer read-ahead.)
 void sync_copies(uint lane) {
-    memoryBarrierShared(); memoryBarrierBuffer(); barrier();
+    if (lane == 0u && s_op2d != OP2D_NONE) memoryBarrierBuffer();
+    memoryBarrierShared(); barrier();
     cooperative_copies(lane);
     memoryBarrierShared(); memoryBarrierBuffer(); barrier();
-    if (lane == 0u) { s_copy_draw = COPY_NONE; s_copy4_n = 0u; s_op2d = OP2D_NONE; g_copies_pending = false; }
+    if (lane == 0u) {
+        if (s_op2d != OP2D_NONE) pb_ram_written();
+        s_copy_draw = COPY_NONE; s_copy4_n = 0u; s_op2d = OP2D_NONE; g_copies_pending = false;
+    }
 }
 
 void main() {
     uint lane = gl_LocalInvocationIndex;
     g_ram_mask = gpu.data[CTL_RAM_SIZE] - 1u;
+    for (uint i = lane; i < S_REGS; i += PARSE_LANES) s_reg[i] = gpu.data[s_reg_source(i)];
+    g_work += (S_REGS + PARSE_LANES - 1u) / PARSE_LANES;
+    draw_copy_init(lane);
+    method_class_init(lane);   // (its barriers order the loads and the copy table)
     if (lane == 0u) {
         s_copy_draw = COPY_NONE;
         s_copy4_n = 0u;
