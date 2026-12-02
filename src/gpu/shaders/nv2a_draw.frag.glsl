@@ -733,11 +733,15 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         case 6u: case 7u: {
             // Bump env map: (du, dv) = the input's (B, G), through the
             // stage's 2×2 matrix, offset the stage's (s, t); the luminance
-            // variant scales the result by R · scale + offset.
+            // variant scales the result by R · scale + offset.  The matrix
+            // words (BUMP_ENV_MAT +0..+12 = m00, m01, m10, m11) act as
+            // s += m00·B + m11·G, t += m01·B + m10·G (Pixel_shader
+            // BumpEnvMapChannels: B 40 moves x with m00, y with m01; G 40
+            // moves y with m10, x with m11).
             if (t == 0u || !en) break;
             uint b = EXT_BUMP_ENV + (t - 1u) * 6u;
-            mat2 m = mat2(uintBitsToFloat(dext(g_draw, b + 0u)), uintBitsToFloat(dext(g_draw, b + 2u)),
-                          uintBitsToFloat(dext(g_draw, b + 1u)), uintBitsToFloat(dext(g_draw, b + 3u)));
+            mat2 m = mat2(uintBitsToFloat(dext(g_draw, b + 0u)), uintBitsToFloat(dext(g_draw, b + 1u)),
+                          uintBitsToFloat(dext(g_draw, b + 3u)), uintBitsToFloat(dext(g_draw, b + 2u)));
             vec2 d = vec2(bump_channel(in_stage, 0x80000000u, src.b), bump_channel(in_stage, 0x40000000u, src.g));
             scoord = vec4(tc[t].xy + m * d, tc[t].z, 1.0);
             smode = 1u;

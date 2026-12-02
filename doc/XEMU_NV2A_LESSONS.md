@@ -52,6 +52,7 @@ it.
 | HILO modifier | 2be220df98 | HILO dot mappings (HI, LO, 1 / hemisphere) | a: `dot_map` 4..7 | — |
 | DOT_ZW depth units | — (golden images, ZSprite XDK sample) | DOT_ZW's quotient (dot of stage 2 / dot of stage 3) is the fragment's depth **in zeta units** (0..0xFFFFFF on Z24, as the screen z), not a 0..1 fraction: ZSprite divides by 1 / D3DZ_MAX_D24S8 to get "Zfinal [0..Zmax]" | a: clamped to the zeta range. Pixel shader DotZW mean 33 → 1.3 (it printed an all-white Z before; ~4 units low in places now, not explained). ZSprite: the teapot sprite's depth was the far plane, so the green bar covered it; the bar is now hidden where the sprite is nearer. Float zeta (value in float-zeta units, assumed) and a Z16 target not checked (see "Needs hardware") | pixel_shader_tests.cpp |
 | HILO_1 on an A8R8G8B8 texel | — (ZSprite XDK sample) | The dot mapping takes the texel's 16-bit halves, HI = A:R and LO = G:B, scaled to 0..1 (ZSprite reads a D24S8 depth buffer as A8R8G8B8 and computes HI + LO / 65535) | a for A8R8G8B8 (0x06, 0x12); other 8-bit-per-channel formats still use (R, G) (not checked) | — |
+| Bump env matrix layout | — (golden images) | BUMP_ENV_MAT's four words (m00, m01, m10, m11 as pbkit passes them) act as s += m00·B + m11·G, t += m01·B + m10·G (Pixel shader BumpEnvMapChannels: B 40 moves x with m00 and y with m01, G 40 moves y with m10 and x with m11) | a: Bump_map 3 → 32 / 41, Bump_env_lum 0 → 36 / 42, Pixel shader +2, Texture signed component tests +3 (BumpEnvDecode / BumpEnvFiltered), no page worse | bump_map_tests.cpp, pixel_shader_tests.cpp |
 
 ### Texture stage modes and dimensionality
 
@@ -397,6 +398,16 @@ render. The list is meant to become new tests for abaire's repository.
   with the default dot mapping only; the cube map HiLo pages use A8B8G8R8 with values that don't separate
   the cases. *Test:* the DotZW page on Z16, Z16F and Z24F surfaces, and a HILO_1 DOT_ZW page with a texel
   pattern whose halves differ from its (R, G) bytes, per 32-bit format.
+- **DOT_ZW precision on a gradient quad.** *Question:* how precisely does the NV2A interpolate DOT_ZW's two dot
+  products and divide them? *Why open:* the Pixel shader DotZW page (Z16, its four corners with very different z
+  and w, the depth read back raw) shows the golden depth 0 to 5 units above Xermu's float32 quotient: 1 to 3 in
+  the upper-right triangle, 0 to 1 in the lower-left one, growing with the depth (about 1e-4 relative), and a
+  band of 2 to 20 pixels along the quad diagonal where the values alternate by several hundred units from pixel
+  to pixel. The DotZW_Z16 / Z24 pages draw constant z / w per quad and match exactly, so they don't show the
+  interpolation. *Test:* DOT_ZW quads on Z24 where only one dot product varies: z = s interpolated from 0 to
+  2^k across 256 pixels with w = 1, then w interpolated from 1 to 2 with z constant, per triangle of the quad,
+  reading back the stored depth of every pixel of one row and one column; and a quad whose z and w ramps run
+  across the diagonal to show the band.
 
 ### Vertex and fog side
 
