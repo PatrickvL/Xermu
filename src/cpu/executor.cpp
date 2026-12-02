@@ -322,6 +322,7 @@ bool Executor::init(MmioMap* mmio) {
     ibtc_clear();
 
     ctx = GuestContext{};
+    system_map_.clear();   // fresh machine: nothing in the system region
     ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
     ctx.indirect_exit = stubs.indirect_exit;

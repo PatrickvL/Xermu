@@ -103,7 +103,7 @@ inline GuestMem guest_mem(Executor& exec) {
 // 0xF0000000 views; XAPI's USB driver keeps its DPC in contiguous memory).
 // Without unpaged aliases (unit tests), the views are stripped.
 inline uint32_t hle_ram_pa(const GuestContext& ctx, uint32_t va) {
-    if (ctx.unpaged_aliases) return unpaged_alias(ctx, va);
+    if (ctx.unpaged_aliases || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE)) return unpaged_alias(ctx, va);
     if (va >= 0xF0000000u) return va - 0xF0000000u;
     if (va >= 0x80000000u) return va - 0x80000000u;
     return va;
@@ -1042,15 +1042,58 @@ struct XbeHeap {
     // reboot keeps, with their contents, for the next image (relaunch.hpp
     // carries them, boot_hle puts them back at the same addresses).
     std::set<uint32_t> persisted_pages;
-    // Guard pages below kernel stacks (MmCreateKernelStack): allocated, not
-    // backed on the console, so MmIsAddressValid says no.  Page numbers.
-    std::set<uint32_t> guard_pages;
+    // The system region (0xD0000000-0xEFFFFFFF, Executor::map_system_page):
+    // what the kernel maps there - system memory, kernel stacks (with an
+    // unmapped guard page below), MmMapIoSpace views of RAM.  Free VA ranges
+    // and, per mapping (by its first mapped page), its RAM and size.
+    struct SysMapping { uint32_t pa, size, guard; bool owns_ram; };
+    std::map<uint32_t, uint32_t> sys_free{{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
+    std::map<uint32_t, SysMapping> sys_maps;
+    // Map [pa, pa + size) (page-aligned) at the lowest free system VA with
+    // `guard` unmapped bytes below it; returns the VA of pa, 0 if none.
+    uint32_t sys_map(Executor& exec, uint32_t pa, uint32_t size, uint32_t guard, bool owns_ram) {
+        const uint32_t need = size + guard;
+        for (auto it = sys_free.begin(); it != sys_free.end(); ++it) {
+            if (it->second < need) continue;
+            const uint32_t at = it->first, left = it->second - need;
+            sys_free.erase(it);
+            if (left) sys_free[at + need] = left;
+            const uint32_t va = at + guard;
+            for (uint32_t off = 0; off < size; off += 0x1000) exec.map_system_page(va + off, pa + off);
+            sys_maps[va] = {pa, size, guard, owns_ram};
+            return va;
+        }
+        return 0;
+    }
+    // The mapping whose first page is `va`'s page, or null.
+    const SysMapping* sys_mapping(uint32_t va) const {
+        auto it = sys_maps.find(va & ~0xFFFu);
+        return it != sys_maps.end() ? &it->second : nullptr;
+    }
+    // Unmap the mapping at `va` (its VA range goes back, merged); false if none.
+    bool sys_unmap(Executor& exec, uint32_t va, SysMapping* out = nullptr) {
+        auto it = sys_maps.find(va & ~0xFFFu);
+        if (it == sys_maps.end()) return false;
+        const uint32_t base = it->first;
+        const SysMapping m = it->second;
+        sys_maps.erase(it);
+        for (uint32_t off = 0; off < m.size; off += 0x1000) exec.unmap_system_page(base + off);
+        uint32_t a = base - m.guard, n = m.size + m.guard;
+        auto next = sys_free.find(a + n);
+        if (next != sys_free.end()) { n += next->second; sys_free.erase(next); }
+        auto prev = sys_free.lower_bound(a);
+        if (prev != sys_free.begin() && (--prev, prev->first + prev->second == a)) {
+            a = prev->first; n += prev->second; sys_free.erase(prev);
+        }
+        sys_free[a] = n;
+        if (out) *out = m;
+        return true;
+    }
     // MmIsAddressValid: RAM the kernel would have mapped.  Not the first
     // 64 KB (never mapped), not a page that lies wholly in the allocator's
-    // free memory (freed pages are unmapped), not a guard page.
+    // free memory (freed pages are unmapped).
     bool page_mapped(uint32_t pa) const {
         const uint32_t page = pa & ~0xFFFu;
-        if (guard_pages.count(page >> 12)) return false;
         auto it = free_blocks.upper_bound(page);
         if (it == free_blocks.begin()) return true;
         --it;
@@ -1335,6 +1378,10 @@ struct XbeHeap {
     // which may be given through the 0x80000000 / 0xF0000000 RAM aliases; 0
     // if unknown.
     uint32_t allocation_size(uint32_t base) const {
+        if (base - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) {
+            auto it = sys_maps.find(base);
+            return it != sys_maps.end() ? it->second.size : 0;
+        }
         if (base >= 0xF0000000u) base -= 0xF0000000u;
         else if (base >= 0x80000000u) base -= 0x80000000u;
         if (auto it = alloc_sizes.find(base); it != alloc_sizes.end()) return it->second;
@@ -1400,7 +1447,8 @@ struct XbeHeap {
         resume_handle = 0;
         av_saved_data = 0;
         persisted_pages.clear();
-        guard_pages.clear();
+        sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
+        sys_maps.clear();
         cs_spin_count = 0;
         fsc_cache_pages = 16;
         smc_scratch = 0;
@@ -4575,17 +4623,26 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_MmMapIoSpace: {
         // PVOID MmMapIoSpace(PHYSICAL_ADDRESS PhysAddr, SIZE_T Size, ULONG CacheType)
-        // PHYSICAL_ADDRESS is a ULONG on the Xbox: 3 arguments.
-        // On Xbox, MMIO is identity-mapped. Return PhysAddr.lo as-is.
-        uint32_t phys = stack_arg(exec, 0);
-        xlog::print(xlog::Level::info, "[hle] MmMapIoSpace: phys=0x%08X → va=0x%08X\n", phys, phys);
-        exec.ctx.gp[GP_EAX] = phys;
+        // PHYSICAL_ADDRESS is a ULONG on the Xbox: 3 arguments.  Devices
+        // (from 0xFD000000) are mapped 1:1 for good: PhysAddr comes back.
+        // RAM gets a new mapping in the system region, which MmUnmapIoSpace
+        // removes (Xbox kernel test suite).
+        const uint32_t phys = stack_arg(exec, 0), size = stack_arg(exec, 1);
+        uint32_t va = phys;
+        if (phys < exec.ram_size && size) {
+            const uint32_t first = phys & ~0xFFFu;
+            const uint32_t end = uint32_t(std::min<uint64_t>((uint64_t(phys) + size + 0xFFFu) & ~0xFFFull, exec.ram_size));
+            const uint32_t at = heap->sys_map(exec, first, end - first, 0, false);
+            va = at ? at + (phys & 0xFFFu) : 0;
+        }
+        exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 3);
         return true;
     }
 
     case ORD_MmUnmapIoSpace:
         // void MmUnmapIoSpace(PVOID BaseAddress, SIZE_T Size)
+        heap->sys_unmap(exec, stack_arg(exec, 0));
         stdcall_cleanup(exec, 2);
         return true;
 
@@ -4912,41 +4969,49 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_MmCreateKernelStack: {
-        // PVOID MmCreateKernelStack(SIZE_T NumberOfBytes, BOOLEAN DebuggerThread)
-        // The stack, page-rounded, with a guard page below it.
+        // PVOID MmCreateKernelStack(SIZE_T NumberOfBytes, BOOLEAN DebuggerThread):
+        // the top of a zeroed, page-rounded stack in the system region, with
+        // an unmapped guard page below it (the RAM comes from the allocator).
         uint32_t size = (stack_arg(exec, 0) + 0xFFFu) & ~0xFFFu;
         if (size == 0) size = 0x10000;
-        uint32_t base = heap->alloc(size + 0x1000, 0x1000, true);
-        if (base) {
-            heap->guard_pages.insert(base >> 12);
-            memset(pptr(exec, base + 0x1000), 0, size);
+        const uint32_t pa = heap->alloc(size, 0x1000, true);
+        uint32_t va = 0;
+        if (pa) {
+            memset(pptr(exec, pa), 0, size);
+            va = heap->sys_map(exec, pa, size, 0x1000, true);
+            if (!va) heap->free(pa);
         }
-        exec.ctx.gp[GP_EAX] = base ? (base + 0x1000 + size) : 0;
+        exec.ctx.gp[GP_EAX] = va ? va + size : 0;
         stdcall_cleanup(exec, 2);
         return true;
     }
 
-    case ORD_MmDeleteKernelStack:
+    case ORD_MmDeleteKernelStack: {
         // void MmDeleteKernelStack(PVOID StackBase, PVOID StackLimit): frees
-        // what MmCreateKernelStack allocated (StackLimit is its bottom, the
-        // guard page below it).
-        if (const uint32_t guard = XbeHeap::ram_alias_pa(stack_arg(exec, 1)) - 0x1000u;
-            heap->guard_pages.erase(guard >> 12))
-            heap->free(guard);
-        else
-            heap->free(stack_arg(exec, 1));
+        // what MmCreateKernelStack made (StackLimit is its bottom).
+        XbeHeap::SysMapping m{};
+        if (heap->sys_unmap(exec, stack_arg(exec, 1), &m)) heap->free(m.pa);
+        else heap->free(stack_arg(exec, 1));
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     case ORD_MmAllocateSystemMemory: {
         // PVOID MmAllocateSystemMemory(SIZE_T NumberOfBytes, ULONG Protect):
         // null for a protection a system page cannot have (Xbox kernel test
         // suite: read/write with read-only, execute, or both cache modes)
-        uint32_t size = stack_arg(exec, 0);
-        uint32_t addr = XbeHeap::valid_system_protect(stack_arg(exec, 1))
-                            ? heap->alloc(size > 0 ? size : 0x1000, 0x1000, true) : 0;
-        if (addr && size > 0) memset(pptr(exec, addr), 0, size);
-        exec.ctx.gp[GP_EAX] = addr;
+        // The memory is mapped in the system region (0xD0000000 up), as
+        // the kernel's system PTEs do.
+        const uint32_t size = stack_arg(exec, 0), pages = (std::max<uint32_t>(size, 1) + 0xFFFu) & ~0xFFFu;
+        const uint32_t pa = XbeHeap::valid_system_protect(stack_arg(exec, 1)) ? heap->alloc(pages, 0x1000, true) : 0;
+        uint32_t va = 0;
+        if (pa) {
+            memset(pptr(exec, pa), 0, pages);
+            heap->set_page_protect(pa, pages, stack_arg(exec, 1));
+            va = heap->sys_map(exec, pa, pages, 0, true);
+            if (!va) heap->free(pa);
+        }
+        exec.ctx.gp[GP_EAX] = va;
         stdcall_cleanup(exec, 2);
         return true;
     }
@@ -4954,7 +5019,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_MmFreeSystemMemory:
         // ULONG MmFreeSystemMemory(PVOID, SIZE_T): pages freed (a block of
         // 0x1001 bytes is two: Xbox kernel test suite)
-        exec.ctx.gp[GP_EAX] = (heap->free(stack_arg(exec, 0)) + 0xFFFu) / 0x1000;
+        if (XbeHeap::SysMapping m{}; heap->sys_unmap(exec, stack_arg(exec, 0), &m))
+            exec.ctx.gp[GP_EAX] = (m.owns_ram ? heap->free(m.pa) : m.size) / 0x1000;
+        else
+            exec.ctx.gp[GP_EAX] = (heap->free(stack_arg(exec, 0)) + 0xFFFu) / 0x1000;
         stdcall_cleanup(exec, 2);
         return true;
 
@@ -4968,6 +5036,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             const uint32_t pa = hle_ram_pa(exec.ctx, hle_ram_addr(va));
             exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? 1u
                                   : va < 0x10000u   ? 0u
+                                  : va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE ? (exec.system_page_mapped(va) ? 1u : 0u)
                                   : pa < exec.ram_size && heap->page_mapped(pa) ? 1u : 0u;
         }
         stdcall_cleanup(exec, 1);
@@ -5007,8 +5076,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // Changes the recorded protection of the pages covered; zero bytes
         // or an invalid protection change nothing (nboxkrnl b624049).
         const uint32_t base = stack_arg(exec, 0), bytes = stack_arg(exec, 1), protect = stack_arg(exec, 2);
-        if (bytes && base < 0xFD000000u && XbeHeap::valid_system_protect(protect))
-            heap->set_page_protect(XbeHeap::ram_alias_pa(base), bytes, protect);
+        const bool sys_va = base - SYSTEM_VA_BASE < SYSTEM_VA_SIZE;     // its RAM (mapped contiguously)
+        if (bytes && base < 0xFD000000u && XbeHeap::valid_system_protect(protect) && (!sys_va || exec.system_page_mapped(base)))
+            heap->set_page_protect(sys_va ? unpaged_alias(exec.ctx, base) : XbeHeap::ram_alias_pa(base), bytes, protect);
         stdcall_cleanup(exec, 3);
         return true;
     }
@@ -5508,8 +5578,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     case ORD_MmQueryAddressProtect:
         // ULONG MmQueryAddressProtect(PVOID VirtualAddress): what was
-        // recorded for the page, PAGE_READWRITE otherwise.
-        exec.ctx.gp[GP_EAX] = heap->query_page_protect(stack_arg(exec, 0));
+        // recorded for the page, PAGE_READWRITE otherwise; in the system
+        // region its RAM page's, 0 for a page not mapped there.
+        if (const uint32_t va = stack_arg(exec, 0); va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE)
+            exec.ctx.gp[GP_EAX] = exec.system_page_mapped(va) ? heap->query_page_protect(unpaged_alias(exec.ctx, va)) : 0;
+        else
+            exec.ctx.gp[GP_EAX] = heap->query_page_protect(va);
         stdcall_cleanup(exec, 1);
         return true;
     case ORD_MmQueryAllocationSize: {

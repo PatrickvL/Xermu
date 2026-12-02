@@ -26,6 +26,10 @@ static constexpr uint32_t RAM_SIZE_GRANULE   = 0x10000u;
 // Xbox contiguous memory alias: PA 0x80000000 maps to the same physical
 // RAM as PA 0x00000000.  nboxkrnl's page tables reference this range.
 static constexpr uint32_t CONTIGUOUS_MEMORY_BASE = 0x80000000u;
+// The Xbox kernel's system memory region (system allocations, kernel
+// stacks, MmMapIoSpace mappings of RAM): Executor::map_system_page.
+static constexpr uint32_t SYSTEM_VA_BASE = 0xD0000000u;
+static constexpr uint32_t SYSTEM_VA_SIZE = 0x20000000u;
 
 // Xbox write-combined (WC) memory alias: PA 0xF0000000 maps to the same
 // physical RAM as PA 0x00000000, but with write-combine caching semantics.
@@ -59,15 +63,23 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
 // The identity range may have a part remapped onto other RAM
 // (Executor::set_identity_remap): the Xbox kernel pages the XBE image, so
 // the image's virtual addresses are not its physical ones.
+// A page mapped in the system region (Executor::map_system_page) is the RAM
+// page it maps; any other address is itself.
+inline uint32_t system_alias(const GuestContext& ctx, uint32_t va) {
+    if (va - SYSTEM_VA_BASE >= SYSTEM_VA_SIZE) return va;
+    const uint32_t e = ctx.sysmap[(va - SYSTEM_VA_BASE) >> 12];
+    return e ? (e & ~0xFFFu) | (va & 0xFFFu) : va;
+}
+
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
-    if (!ctx.unpaged_aliases) return pa;
+    if (!ctx.unpaged_aliases) return ctx.sysmap ? system_alias(ctx, pa) : pa;
     if (pa - ctx.remap_va < ctx.remap_size) return pa - ctx.remap_va + ctx.remap_ram;
     if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
     if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < write_combined_size(ctx.ram_size))
         return pa - WRITE_COMBINED_BASE;
-    return pa;
+    return ctx.sysmap ? system_alias(ctx, pa) : pa;
 }
 
 // True if [pa, pa + size) lies inside guest RAM.  Overflow-safe: guest
@@ -312,6 +324,52 @@ struct Executor {
     // / 0xF0000000 views and through phys (devices).  Call before init();
     // needs unpaged_aliases.  False if invalid.
     bool set_identity_remap(uint32_t va, uint32_t size, uint32_t ram_offset);
+
+    // Xbox HLE system memory: map the page at `va` in [SYSTEM_VA_BASE,
+    // + SYSTEM_VA_SIZE) onto the RAM page `pa`, or unmap it.  What the
+    // kernel's page tables do there; the HLE runs unpaged, so these pages
+    // are reached through unpaged_alias: C paths, the JIT's resolve thunks
+    // (an access there faults once in fastmem and its site is patched) and
+    // the HLE's MMIO region for the region (emulated sites).  Code that never
+    // touches the region pays nothing.  After init(); init() drops them.
+    // False for an address outside the region or RAM.
+    bool map_system_page(uint32_t va, uint32_t pa) {
+        if (va - SYSTEM_VA_BASE >= SYSTEM_VA_SIZE || pa >= ram_size) return false;
+        if (system_map_.empty()) system_map_.assign(SYSTEM_VA_SIZE >> 12, 0);
+        system_map_[(va - SYSTEM_VA_BASE) >> 12] = (pa & ~0xFFFu) | 1u;
+        ctx.sysmap = system_map_.data();
+        return true;
+    }
+    void unmap_system_page(uint32_t va) {
+        if (va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE && !system_map_.empty())
+            system_map_[(va - SYSTEM_VA_BASE) >> 12] = 0;
+    }
+    bool system_page_mapped(uint32_t va) const {
+        return va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE && !system_map_.empty() &&
+               system_map_[(va - SYSTEM_VA_BASE) >> 12] != 0;
+    }
+    std::vector<uint32_t> system_map_;
+    // MMIO callbacks for the region (user: the Executor), for the accesses
+    // the JIT sends down its MMIO path (fastmem sites patched to MMIO
+    // helpers, emulated sites): a mapped page reads and writes its RAM, an
+    // unmapped one floats.  Register them for [SYSTEM_VA_BASE, +SIZE).
+    static uint32_t system_region_read(uint32_t va, unsigned size, void* user) {
+        const Executor& e = *static_cast<const Executor*>(user);
+        uint32_t v = 0xFFFFFFFFu;
+        if (!e.ctx.sysmap) return v;
+        const uint32_t pa = system_alias(e.ctx, va);
+        if (pa < e.ram_size && size <= e.ram_size - pa) memcpy(&v, e.phys + pa, size);
+        return v;
+    }
+    static void system_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
+        Executor& e = *static_cast<Executor*>(user);
+        if (!e.ctx.sysmap) return;
+        const uint32_t pa = system_alias(e.ctx, va);
+        if (pa < e.ram_size && size <= e.ram_size - pa) {
+            if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
+            memcpy(e.phys + pa, &val, size);
+        }
+    }
     uint32_t identity_remap_va   = 0;
     uint32_t identity_remap_size = 0;    // 0: none
     uint32_t identity_remap_ram  = 0;

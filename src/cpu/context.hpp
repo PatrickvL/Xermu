@@ -214,6 +214,12 @@ struct alignas(16) GuestContext {
     // The Executor this context belongs to (set by init()): JIT helpers that
     // need machine hooks reach them here (rdtsc_helper: Executor::read_tsc).
     Executor* owner = nullptr;
+
+    // Xbox HLE system memory (Executor::map_system_page): one entry per
+    // page of [SYSTEM_VA_BASE, + SYSTEM_VA_SIZE), the RAM page it maps
+    // (| 1), 0 if none; nullptr until a page is mapped.  Read by
+    // unpaged_alias only, never by the JIT's RAM fast path.
+    const uint32_t* sysmap = nullptr;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

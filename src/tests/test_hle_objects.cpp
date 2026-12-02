@@ -1015,18 +1015,40 @@ static void test_saved_data_dbgprint_stacks(Kernel& k) {
     k.exec.ctx.gp[GP_ESP] = STACK;
     CHECK(hle_format(k.exec, fmt, 1) == "x=-5 y=00AB s=ok %\n");
     CHECK(k.call(ORD_DbgPrint, {fmt, (uint32_t)-5, 0xAB, str}) == 0 && k.pops == 0);
-    // MmDeleteKernelStack frees what MmCreateKernelStack allocated: the
-    // stack and the guard page below it, which MmIsAddressValid refuses,
-    // as it does freed pages and the first 64 KB.
+    // Kernel stacks, system memory and MmMapIoSpace views of RAM live in
+    // the system region (0xD0000000-0xEFFFFFFF, Executor::map_system_page);
+    // a stack has an unmapped guard page below it.  MmIsAddressValid says
+    // no to unmapped pages there, freed pages, and the first 64 KB.
+    auto valid = [&](uint32_t va) { return k.call(ORD_MmIsAddressValid, {va}); };
     const uint32_t top = k.call(ORD_MmCreateKernelStack, {0x4000, 0});
-    CHECK(top && k.heap.allocation_size(top - 0x5000) == 0x5000);
-    CHECK(k.call(ORD_MmIsAddressValid, {top - 4}) == 1 && k.call(ORD_MmIsAddressValid, {top - 0x4000}) == 1);
-    CHECK(k.call(ORD_MmIsAddressValid, {top - 0x4004}) == 0);
+    CHECK(top >= 0xD0000000u && top < 0xF0000000u && (top & 0xFFF) == 0);
+    CHECK(k.heap.allocation_size(top - 0x4000) == 0x4000);
+    CHECK(valid(top - 4) == 1 && valid(top - 0x4000) == 1 && valid(top - 0x4004) == 0);
+    k.wr32(k.heap.sys_mapping(top - 0x4000)->pa + 0x3FFC, 0x1234ABCDu);
+    CHECK(memcmp(gptr(k.exec, top - 4), "\xCD\xAB\x34\x12", 4) == 0);   // the RAM behind it
     k.call(ORD_MmDeleteKernelStack, {top, top - 0x4000});
-    CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x5000) == 0);
-    CHECK(k.call(ORD_MmIsAddressValid, {top - 4}) == 0 && k.call(ORD_MmIsAddressValid, {top - 0x4004}) == 0);
-    CHECK(k.call(ORD_MmIsAddressValid, {0}) == 0 && k.call(ORD_MmIsAddressValid, {0xFFFF}) == 0);
-    CHECK(k.call(ORD_MmIsAddressValid, {0xFD000000u}) == 1);
+    CHECK(k.pops == 2 && k.heap.allocation_size(top - 0x4000) == 0);
+    CHECK(valid(top - 4) == 0 && valid(top - 0x4000) == 0);
+    CHECK(valid(0) == 0 && valid(0xFFFF) == 0 && valid(0xFD000000u) == 1);
+    const uint32_t sys = k.call(ORD_MmAllocateSystemMemory, {0x1001, 0x04});
+    CHECK(sys >= 0xD0000000u && sys < 0xF0000000u && valid(sys) == 1 && valid(sys + 0x1FFF) == 1 && valid(sys + 0x2000) == 0);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {sys + 0x1000}) == 0x04);
+    CHECK(k.call(ORD_MmFreeSystemMemory, {sys, 0x1001}) == 2 && valid(sys) == 0);
+    CHECK(k.call(ORD_MmQueryAddressProtect, {sys}) == 0);                     // not mapped any more
+    const uint32_t ro = k.call(ORD_MmAllocateSystemMemory, {0x1000, 0x02 | 0x200});
+    CHECK(ro && k.call(ORD_MmQueryAddressProtect, {ro}) == (0x02 | 0x200u));
+    k.call(ORD_MmFreeSystemMemory, {ro, 0x1000});
+    // MmMapIoSpace: RAM gets a new view, which MmUnmapIoSpace removes; devices come back 1:1.
+    const uint32_t ram = k.call(ORD_MmAllocateContiguousMemory, {0x1000}) & 0x7FFFFFFFu;
+    k.wr32(ram + 0x10, 0x5A5AA5A5u);
+    const uint32_t view = k.call(ORD_MmMapIoSpace, {ram + 0x10, 4, 0x04});
+    CHECK(view >= 0xD0000000u && (view & 0xFFF) == 0x10 && k.pops == 3 && valid(view) == 1);
+    CHECK(memcmp(gptr(k.exec, view), "\xA5\xA5\x5A\x5A", 4) == 0);
+    CHECK(k.call(ORD_MmGetPhysicalAddress, {view}) == ram + 0x10);
+    k.call(ORD_MmUnmapIoSpace, {view, 4});
+    CHECK(k.pops == 2 && valid(view) == 0 && k.rd32(ram + 0x10) == 0x5A5AA5A5u);
+    CHECK(k.call(ORD_MmMapIoSpace, {0xFD000000u, 0x1000, 0x204}) == 0xFD000000u);
+    k.call(ORD_MmFreeContiguousMemory, {ram});
 }
 
 static void test_time_fields(Kernel& k) {
