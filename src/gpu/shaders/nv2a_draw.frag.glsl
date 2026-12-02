@@ -913,14 +913,23 @@ vec4 blend_factor(uint f, vec4 s, vec4 d, vec4 k) {
     }
 }
 
+// A colour term as an 8-bit two's complement value (0x80 .. 0xFF negative).
+vec4 signed_byte(vec4 v) {
+    vec4 b = round(clamp(v, 0.0, 1.0) * 255.0);
+    return mix(b, b - 256.0, greaterThanEqual(b, vec4(128.0))) / 255.0;
+}
 vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
     switch (eq) {
     case 0x800Au: return s * sf - d * df;             // SUBTRACT
     case 0x800Bu: return d * df - s * sf;             // REVERSE_SUBTRACT
     case 0x8007u: return min(s, d);                   // MIN
     case 0x8008u: return max(s, d);                   // MAX
-    case 0xF005u: return d * df - s * sf + 0.5;       // REVERSE_SUBTRACT_SIGNED
-    case 0xF006u: return s * sf + d * df - 0.5;       // ADD_SIGNED
+    // The signed equations take the source term as a two's complement
+    // byte, added to / subtracted from the destination term, saturating
+    // (Blend_tests SignedAdd: 0xC0 + 0xFF reads 0xBF, 0x40 + 0x80 reads
+    // 0x00; SignedReverseSubtract: 0x40 - 0x80 reads 0xC0).
+    case 0xF005u: return d * df - signed_byte(s * sf);   // REVERSE_SUBTRACT_SIGNED
+    case 0xF006u: return d * df + signed_byte(s * sf);   // ADD_SIGNED
     default:      return s * sf + d * df;             // ADD (0x8006)
     }
 }
