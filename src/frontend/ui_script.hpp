@@ -20,7 +20,7 @@
 //   expect WHAT ARGS          wait until it holds (WHAT: state, tray,
 //                             disc, notice, setting, avpack, noav, next,
 //                             picture: the title has shown frames, ide:
-//                             instant|accurate)
+//                             instant|accurate, present: <preset> [<monitor>])
 //   quit                      end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //

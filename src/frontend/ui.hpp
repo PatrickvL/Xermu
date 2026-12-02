@@ -74,6 +74,7 @@ struct UiState {
     bool        power_pending = false;                 // the power button waits for the shutdown
     bool        power_no_answer = false;               // ask: force-stop or keep waiting
     bool        no_av_pack = false;                    // AV pack "none": no picture
+    std::string video_standard_now;                    // the running machine's (resolved) standard label, "" none
     bool        network_on = false;                    // the network is or will be connected (fast disc: off)
     int         fast_disc_effect = -1;                 // the running machine's IDE timing: 1 instant, 0 accurate, -1 none
 
@@ -144,6 +145,7 @@ struct UiState {
         bool force_stop = false;      // the guest did not power off: stop it
         bool keep_waiting = false;    // the guest did not power off yet: wait again
         bool av_pack_changed = false; // Settings::av_pack changed (a cable swap while a title runs)
+        bool display_changed = false; // the Display settings changed: new presentation parameters
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;

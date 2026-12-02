@@ -50,6 +50,7 @@
 #include "frontend/log_config.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/media.hpp"
+#include "frontend/display_options.hpp"
 #include "frontend/ui_script.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
@@ -1044,6 +1045,10 @@ struct App {
         // same EEPROM).
         cfg.video_flags = frontend::video_flags_to_apply(settings.video_modes, settings.video_override);
         cfg.video_flags_override = settings.video_override;
+        // The video standard (Auto: the imported EEPROM's, else NTSC-M).
+        if (!xbox::video_standard_from_name(settings.video_standard.c_str(), cfg.options.video_standard))
+            cfg.options.video_standard = xbox::VideoStandard::Auto;
+        cfg.options.pal60 = settings.pal60;
         // Fast disc loading: instant IDE timing, never with the network on
         // (online fairness; xbox_setup forces accurate then as well).
         if (cfg.options.network != xbox::NetworkMode::Off) cfg.options.ide_timing = xbox::IdeTiming::Accurate;
@@ -1095,6 +1100,14 @@ struct App {
     }
     void end_guest_slice() {
         if (boot_mode != xbox::BootMode::Hle && boot_mode != xbox::BootMode::None && sys.exec) sys.exec->request_exit();
+    }
+
+    // The Display settings to the renderer's presentation (host-only; at
+    // once).  Authentic picks NTSC or PAL looks by the video standard
+    // (NTSC until the video standard setting exists).
+    void apply_display() {
+        const bool pal = sys.hw && sys.hw->video_standard == xbox::VideoStandard::PalI;
+        nv2a_renderer.set_present_params(xbox::present_params_for(settings.display_preset, settings.display_custom, pal));
     }
 
     void set_paused(bool on) {
@@ -1194,6 +1207,7 @@ struct App {
         discs.reset(disc_path);
         if (!discs.empty()) log(("[ui] Disc set: " + discs.label() + ", " + std::to_string(discs.discs.size()) + " discs").c_str());
         start_emu();
+        apply_display();   // Authentic's NTSC / PAL look follows the standard in effect
         title.clear();
         if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
         else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
@@ -1869,6 +1883,17 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = std::string("IDE timing ") + now;
             return arg == now;
         }
+        if (what == "standard") {   // the running machine's video standard (resolved), e.g. "ntsc-m"
+            const char* now = app.sys.hw ? xbox::video_standard_name(app.sys.hw->video_standard) : "none";
+            detail = std::string("video standard ") + now + (app.sys.hw && app.sys.hw->pal60 ? " pal60" : "");
+            return arg == now || arg == std::string(now) + (app.sys.hw && app.sys.hw->pal60 ? " pal60" : "");
+        }
+        if (what == "present") {   // the renderer's presentation preset / monitor
+            const xbox::PresentParams& p = app.nv2a_renderer.present_params();
+            const std::string now = std::string(xbox::present_preset_name(p.preset)) + " " + xbox::monitor_preset_name(p.monitor);
+            detail = "presentation " + now;
+            return now == arg || xbox::present_preset_name(p.preset) == arg;
+        }
         if (what == "picture") {   // the title has shown frames (scanouts or overlay)
             uint32_t frames = 0;
             if (app.sys.hw)
@@ -2139,6 +2164,8 @@ int main(int argc, char** argv) {
                                        vk.render_pass, vk.caps)) {
         xlog::print(xlog::Level::warning, "[nv2a_vk] Renderer init failed (non-fatal)\n");
     }
+
+    app.apply_display();
 
     // Command-line boot.
     {
@@ -2428,6 +2455,11 @@ int main(int argc, char** argv) {
         ui.power_pending = app.power.pending();
         ui.fast_disc_effect = app.state == AppState::Menu || !app.sys.hw ? -1
                               : app.sys.hw->ide_timing == xbox::IdeTiming::Instant ? 1 : 0;
+        ui.video_standard_now.clear();
+        if (app.state != AppState::Menu && app.sys.hw) {
+            const int vi = frontend::video_standard_index(xbox::video_standard_name(app.sys.hw->video_standard));
+            if (vi > 0) ui.video_standard_now = frontend::kVideoStandards[vi].label;
+        }
         ui.network_on = (app.network_env ? xbox::network_mode_from_env() != xbox::NetworkMode::Off
                                          : app.settings.network_nat) ||
                         xbox::online_session_active();
@@ -2538,6 +2570,7 @@ int main(int argc, char** argv) {
         if (act.power) app.press_power();
         if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
         if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());
+        if (act.display_changed) app.apply_display();
         if (act.av_pack_changed && app.state == AppState::Running && app.sys.hw) {
             // A cable swap: the SMC reports it; the title keeps its mode.
             const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);

@@ -3,6 +3,7 @@
 #include "frontend/ui.hpp"
 #include "frontend/network.hpp"
 #include "frontend/log_config.hpp"
+#include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
 
 #include "imgui.h"
@@ -219,6 +220,39 @@ void tab_general(UiState& ui) {
                     "480p, 720p and 1080i only with HDTV (480p also with VGA), interlaced SDTV with the others; "
                     "none shows no picture.  Applies when a title starts; changed while one runs it is a "
                     "cable swap: the title keeps its video mode until it restarts.");
+        // The video standard (the EEPROM's factory setting) and PAL 60 Hz.
+        {
+            int vs = std::max(video_standard_index(s.video_standard), 0);
+            for (int i = 0; i < kVideoStandardCount; ++i)
+                if (scripted(std::string("settings:Video standard=") + kVideoStandards[i].label) && i != vs) {
+                    s.video_standard = kVideoStandards[i].id;
+                    ui.act.settings_changed = true;
+                    vs = i;
+                }
+            // Auto shows what it resolved to in the running machine ("Auto (NTSC-M)").
+            std::string shown = kVideoStandards[vs].label;
+            if (vs == 0 && !ui.video_standard_now.empty()) shown += " (" + ui.video_standard_now + ")";
+            ImGui::SetNextItemWidth(px(240));
+            if (ImGui::BeginCombo("Video standard", shown.c_str())) {
+                for (int i = 0; i < kVideoStandardCount; ++i)
+                    if (ImGui::Selectable(kVideoStandards[i].label, i == vs) && i != vs) {
+                        s.video_standard = kVideoStandards[i].id;
+                        ui.act.settings_changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            help_marker("The console's video standard, which games read (NTSC-M North America, NTSC-J Japan, PAL-I "
+                        "Europe, PAL-M Brazil).  Auto: the imported console EEPROM's, else NTSC-M.  It is not the "
+                        "game region.  Applies when a title starts.");
+            // PAL 60 Hz: only with PAL-I (chosen, or what Auto resolved to).
+            const bool pal_i = s.video_standard == "pal-i" || (vs == 0 && ui.video_standard_now == "PAL-I");
+            if (pal_i) {
+                if (scripted("settings:PAL 60 Hz")) { s.pal60 = !s.pal60; ui.act.settings_changed = true; }
+                if (ImGui::Checkbox("PAL 60 Hz", &s.pal60)) ui.act.settings_changed = true;
+                help_marker("Lets PAL games that offer it run at 60 Hz (the dashboard's PAL 60 setting).  Off with "
+                            "Auto keeps the EEPROM's own choice.  Applies when a title starts.");
+            }
+        }
         // HDTV modes: the EEPROM's VideoFlags, as the dashboard's Video settings set them.
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("Video modes");
@@ -262,6 +296,88 @@ void tab_general(UiState& ui) {
                             : "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
                               "console; timing-sensitive behaviour may differ.  Never used while the network is "
                               "connected (online and system-link play).  Applies when a title starts.");
+        }
+    }
+
+    ImGui::SeparatorText("Display");
+    {
+        // Host-side presentation (gpu/present_params.hpp): changes apply at once.
+        auto changed = [&] { ui.act.settings_changed = ui.act.display_changed = true; };
+        const auto* cur = display_choice(kPresentPresets, s.display_preset);
+        for (int i = 0; i < kPresentPresetsInUi; ++i)
+            if (scripted(std::string("settings:Display=") + kPresentPresets[i].label) && kPresentPresets[i].value != s.display_preset) {
+                s.display_preset = kPresentPresets[i].value;
+                changed();
+            }
+        ImGui::SetNextItemWidth(px(240));
+        if (ImGui::BeginCombo("Presentation", cur->label)) {
+            for (int i = 0; i < kPresentPresetsInUi; ++i)
+                if (ImGui::Selectable(kPresentPresets[i].label, kPresentPresets[i].value == s.display_preset) &&
+                    kPresentPresets[i].value != s.display_preset) {
+                    s.display_preset = kPresentPresets[i].value;
+                    changed();
+                }
+            ImGui::EndCombo();
+        }
+        help_marker("How the console's picture is shown on this screen (never seen by the game).  Faithful: the "
+                    "right display aspect and pixel shape, sharp scaling, the game's own flicker filter.  "
+                    "Authentic: Faithful plus the look of the AV pack's cable and a CRT television (approximations).  "
+                    "Custom: the settings under Advanced.");
+        if (s.display_preset == xbox::PresentPreset::Custom) {
+            ImGui::SetNextItemOpen(true, ImGuiCond_FirstUseEver);
+            if (ImGui::TreeNode("Advanced")) {
+                xbox::PresentParams& c = s.display_custom;
+                auto combo = [&](const char* label, auto& table, auto& value) {
+                    const std::string id = std::string("settings:") + label + "=";
+                    for (const auto& ch : table)
+                        if (scripted(id + ch.label)) { value = ch.value; changed(); }
+                    ImGui::SetNextItemWidth(px(240));
+                    if (ImGui::BeginCombo(label, display_choice(table, value)->label)) {
+                        for (const auto& ch : table)
+                            if (ImGui::Selectable(ch.label, ch.value == value) && ch.value != value) { value = ch.value; changed(); }
+                        ImGui::EndCombo();
+                    }
+                };
+                auto slider = [&](const char* label, float& v, float lo, float hi) {
+                    ImGui::SetNextItemWidth(px(240));
+                    if (ImGui::SliderFloat(label, &v, lo, hi, "%.2f")) changed();
+                };
+                auto check = [&](const char* label, bool& v) {
+                    if (scripted(std::string("settings:") + label)) { v = !v; changed(); }
+                    if (ImGui::Checkbox(label, &v)) changed();
+                };
+                // The monitor model sets the CRT knobs below at once.
+                xbox::MonitorPreset m = c.monitor;
+                combo("Monitor", kMonitorPresets, m);
+                if (m != c.monitor) c = xbox::apply_monitor(c, m);
+                combo("Aspect", kAspectModes, c.aspect);
+                check("Pixel aspect correction", c.par_correct);
+                slider("Overscan", c.overscan, 0.0f, 0.15f);
+                combo("Scaling", kScaleFilters, c.scaling);
+                combo("Cable", kCableLooks, c.cable);
+                check("Cable softness and bleed", c.cable_effects);
+                slider("Luma bandwidth", c.luma_bandwidth, 0.25f, 1.0f);
+                slider("Chroma bleed", c.chroma_bleed, 0.0f, 1.0f);
+                combo("Flicker filter", kFlickerModes, c.flicker);
+                if (c.flicker == xbox::FlickerMode::Forced) {
+                    int lv = c.flicker_level;
+                    ImGui::SetNextItemWidth(px(240));
+                    if (ImGui::SliderInt("Flicker level", &lv, 0, 5)) { c.flicker_level = uint8_t(lv); changed(); }
+                }
+                combo("Interlace", kInterlaceModes, c.interlace);
+                combo("Colour space", kColorSpaces, c.color_space);
+                slider("Gamma", c.gamma, 2.2f, 2.5f);
+                check("Video levels (16-235)", c.video_levels);
+                slider("Scanlines", c.scanline_strength, 0.0f, 1.0f);
+                slider("Scanline gap", c.scanline_gap, 0.0f, 1.0f);
+                combo("Mask", kMaskTypes, c.mask);
+                slider("Mask strength", c.mask_strength, 0.0f, 1.0f);
+                slider("Bloom", c.bloom, 0.0f, 1.0f);
+                slider("Curvature", c.curvature, 0.0f, 1.0f);
+                slider("Vignette", c.vignette, 0.0f, 1.0f);
+                if (ImGui::Button("Reset to Faithful")) { c = xbox::present_params_for(xbox::PresentPreset::Faithful); changed(); }
+                ImGui::TreePop();
+            }
         }
     }
 

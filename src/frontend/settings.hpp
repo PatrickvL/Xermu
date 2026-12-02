@@ -10,6 +10,7 @@
 // ---------------------------------------------------------------------------
 
 #include "frontend/input_map.hpp"
+#include "gpu/present_params.hpp"
 
 #include <array>
 #include <cstdint>
@@ -47,6 +48,18 @@ inline constexpr AvPackChoice kAvPacks[] = {
     {"vga", "VGA", 0x02},
     {"none", "None", 0x07},
 };
+// Video standards by their settings names (setup.hpp's video_standard_name()).
+struct VideoStandardChoice { const char* id; const char* label; };
+inline constexpr VideoStandardChoice kVideoStandards[] = {
+    {"auto", "Auto"}, {"ntsc-m", "NTSC-M"}, {"ntsc-j", "NTSC-J"}, {"pal-i", "PAL-I"}, {"pal-m", "PAL-M"},
+};
+inline constexpr int kVideoStandardCount = int(sizeof kVideoStandards / sizeof kVideoStandards[0]);
+inline int video_standard_index(std::string_view id) {
+    for (int i = 0; i < kVideoStandardCount; ++i)
+        if (id == kVideoStandards[i].id) return i;
+    return -1;
+}
+
 // The video modes the settings set (XDK XC_VIDEO_FLAGS_*; the EEPROM keeps
 // them in VideoFlags bits 16-19: BootConfig::video_flags, load_eeprom).
 inline constexpr int kVideoFlagWidescreen = 0x01;
@@ -90,6 +103,11 @@ struct Settings {
     // while one runs it is a cable swap: the title keeps its mode until it
     // restarts.
     std::string av_pack = "hdtv";
+    // The console's video standard (kVideoStandards id): "auto" is the
+    // imported EEPROM's, else NTSC-M.  pal60: PAL 60 Hz, with PAL-I only.
+    // Applied when a title starts (XboxOptions::video_standard / pal60).
+    std::string video_standard = "auto";
+    bool pal60 = false;
     // HDTV modes and widescreen (kVideoFlag*, the EEPROM's VideoFlags >> 16),
     // written into the EEPROM when a title starts: only when it holds no
     // saved choice (a dashboard's wins), or always with video_override.
@@ -133,6 +151,11 @@ struct Settings {
     Bindings    bindings = Bindings::defaults();
     InputTuning tuning;
     Hotkeys     hotkeys;
+
+    // Display (host-side presentation, gpu/present_params.hpp): the preset,
+    // and the knobs Custom uses.  Presentation only (online-safe).
+    xbox::PresentPreset display_preset = xbox::PresentPreset::Faithful;
+    xbox::PresentParams display_custom = xbox::present_params_for(xbox::PresentPreset::Faithful);
 
     // UI
     bool show_log = false;

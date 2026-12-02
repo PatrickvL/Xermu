@@ -1,6 +1,7 @@
 // settings.cpp — settings file (see settings.hpp).
 #include "frontend/settings.hpp"
 #include "frontend/log_config.hpp"
+#include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
 
 #include <algorithm>
@@ -81,6 +82,9 @@ std::string settings_to_text(const Settings& s) {
     o << "video_encoder = " << s.video_encoder << "\n";
     o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
     o << "av_pack = " << s.av_pack << "\n";
+    o << "# video_standard: auto (the imported EEPROM's, else NTSC-M), ntsc-m, ntsc-j, pal-i, pal-m; pal60 with pal-i\n";
+    o << "video_standard = " << s.video_standard << "\n";
+    o << "pal60 = " << fmt_bool(s.pal60) << "\n";
     o << "# video_modes: 480p, 720p, 1080i, widescreen (comma separated); video_override: also over a saved choice\n";
     o << "video_modes =";
     {
@@ -133,6 +137,34 @@ std::string settings_to_text(const Settings& s) {
     o << "eject = " << s.hotkeys.eject << "\n";
     o << "next_disc = " << s.hotkeys.next_disc << "\n";
     o << "power = " << s.hotkeys.power << "\n";
+    o << "\n[display]\n";
+    o << "# preset: faithful, authentic, custom (or raw); the rest is what custom uses\n";
+    o << "preset = " << display_choice(kPresentPresets, s.display_preset)->id << "\n";
+    {
+        const xbox::PresentParams& c = s.display_custom;
+        o << "monitor = " << display_choice(kMonitorPresets, c.monitor)->id << "\n";
+        o << "aspect = " << display_choice(kAspectModes, c.aspect)->id << "\n";
+        o << "par_correct = " << fmt_bool(c.par_correct) << "\n";
+        o << "overscan = " << fmt_float(c.overscan) << "\n";
+        o << "scaling = " << display_choice(kScaleFilters, c.scaling)->id << "\n";
+        o << "cable = " << display_choice(kCableLooks, c.cable)->id << "\n";
+        o << "cable_effects = " << fmt_bool(c.cable_effects) << "\n";
+        o << "luma_bandwidth = " << fmt_float(c.luma_bandwidth) << "\n";
+        o << "chroma_bleed = " << fmt_float(c.chroma_bleed) << "\n";
+        o << "flicker = " << display_choice(kFlickerModes, c.flicker)->id << "\n";
+        o << "flicker_level = " << int(c.flicker_level) << "\n";
+        o << "interlace = " << display_choice(kInterlaceModes, c.interlace)->id << "\n";
+        o << "color_space = " << display_choice(kColorSpaces, c.color_space)->id << "\n";
+        o << "gamma = " << fmt_float(c.gamma) << "\n";
+        o << "video_levels = " << fmt_bool(c.video_levels) << "\n";
+        o << "scanline_strength = " << fmt_float(c.scanline_strength) << "\n";
+        o << "scanline_gap = " << fmt_float(c.scanline_gap) << "\n";
+        o << "mask = " << display_choice(kMaskTypes, c.mask)->id << "\n";
+        o << "mask_strength = " << fmt_float(c.mask_strength) << "\n";
+        o << "bloom = " << fmt_float(c.bloom) << "\n";
+        o << "curvature = " << fmt_float(c.curvature) << "\n";
+        o << "vignette = " << fmt_float(c.vignette) << "\n";
+    }
     o << "\n[ui]\n";
     o << "show_log = " << fmt_bool(s.show_log) << "\n";
     o << "show_overlay = " << fmt_bool(s.show_overlay) << "\n";
@@ -198,6 +230,11 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
             else if (key == "video_override") good = parse_bool(v, s.video_override);
             else if (key == "fast_disc") good = parse_bool(v, s.fast_disc);
+            else if (key == "video_standard") {
+                if (video_standard_index(v) >= 0) s.video_standard = std::string(v);
+                else good = false;
+            }
+            else if (key == "pal60") good = parse_bool(v, s.pal60);
             else if (key == "av_pack") {
                 if (av_pack_index(v) >= 0) s.av_pack = std::string(v);
                 else good = false;
@@ -252,6 +289,39 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "eject") s.hotkeys.eject = std::string(v);
             else if (key == "next_disc") s.hotkeys.next_disc = std::string(v);
             else if (key == "power") s.hotkeys.power = std::string(v);
+        } else if (section == "display") {
+            xbox::PresentParams& c = s.display_custom;
+            auto unit = [&](float& f, float lo, float hi) {
+                good = parse_float(v, f);
+                f = std::clamp(f, lo, hi);
+            };
+            if (key == "preset") good = display_choice_from_id(kPresentPresets, v, s.display_preset);
+            else if (key == "monitor") good = display_choice_from_id(kMonitorPresets, v, c.monitor);
+            else if (key == "aspect") good = display_choice_from_id(kAspectModes, v, c.aspect);
+            else if (key == "par_correct") good = parse_bool(v, c.par_correct);
+            else if (key == "overscan") unit(c.overscan, 0.0f, 0.15f);
+            else if (key == "scaling") good = display_choice_from_id(kScaleFilters, v, c.scaling);
+            else if (key == "cable") good = display_choice_from_id(kCableLooks, v, c.cable);
+            else if (key == "cable_effects") good = parse_bool(v, c.cable_effects);
+            else if (key == "luma_bandwidth") unit(c.luma_bandwidth, 0.25f, 1.0f);
+            else if (key == "chroma_bleed") unit(c.chroma_bleed, 0.0f, 1.0f);
+            else if (key == "flicker") good = display_choice_from_id(kFlickerModes, v, c.flicker);
+            else if (key == "flicker_level") {
+                int lv = 0;
+                good = parse_int(v, lv);
+                c.flicker_level = uint8_t(std::clamp(lv, 0, 5));
+            }
+            else if (key == "interlace") good = display_choice_from_id(kInterlaceModes, v, c.interlace);
+            else if (key == "color_space") good = display_choice_from_id(kColorSpaces, v, c.color_space);
+            else if (key == "gamma") unit(c.gamma, 2.2f, 2.5f);
+            else if (key == "video_levels") good = parse_bool(v, c.video_levels);
+            else if (key == "scanline_strength") unit(c.scanline_strength, 0.0f, 1.0f);
+            else if (key == "scanline_gap") unit(c.scanline_gap, 0.0f, 1.0f);
+            else if (key == "mask") good = display_choice_from_id(kMaskTypes, v, c.mask);
+            else if (key == "mask_strength") unit(c.mask_strength, 0.0f, 1.0f);
+            else if (key == "bloom") unit(c.bloom, 0.0f, 1.0f);
+            else if (key == "curvature") unit(c.curvature, 0.0f, 1.0f);
+            else if (key == "vignette") unit(c.vignette, 0.0f, 1.0f);
         } else if (section == "ui") {
             if (key == "show_log") good = parse_bool(v, s.show_log);
             else if (key == "show_overlay") good = parse_bool(v, s.show_overlay);

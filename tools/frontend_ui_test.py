@@ -35,6 +35,7 @@ def script(other, xkernel):
         'expect next Disc 2 of 2',
         'expect avpack 01',
         'expect ide accurate',
+        'expect standard ntsc-m',   # Auto without an imported EEPROM
         'wait 3',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',
@@ -60,6 +61,15 @@ def script(other, xkernel):
         'expect setting video_modes 480p, widescreen',
         'click settings:Override EEPROM', 'expect setting video_override true',
         'click settings:Fast disc loading (inaccurate)', 'expect setting fast_disc true',
+        # Display presets and an Advanced knob (host-side, at once).
+        'expect present faithful', 'click settings:Display=Authentic', 'expect present authentic consumer-crt-ntsc',
+        'click settings:Display=Custom', 'expect present custom flat-panel',
+        'click settings:Monitor=Professional monitor', 'expect present custom professional-monitor',
+        'expect setting preset custom', 'expect setting monitor professional-monitor',
+        'click settings:Display=Faithful', 'expect present faithful', 'expect setting preset faithful',
+        # Video standard: PAL-I offers PAL 60 Hz.
+        'click settings:Video standard=PAL-I', 'expect setting video_standard pal-i',
+        'click settings:PAL 60 Hz', 'expect setting pal60 true',
         'settings', 'expect avpack 06 within 10',
         'settings', 'click settings:AV pack=None', 'expect setting av_pack none', 'settings',
         'expect avpack 07 within 10', 'expect noav yes',
@@ -70,7 +80,7 @@ def script(other, xkernel):
         # Restart boots the disc in the drive (the lone disc now), with fast
         # disc loading in effect.
         lines += ['key F5', f'expect state running within {boot}', 'expect disc Other', 'expect ide instant',
-                  'wait 3']
+                  'expect standard pal-i pal60', 'wait 3']
     lines += [
         # The power button: the kernel shuts down, back to the library.
         'key F9', 'expect state menu within 60', 'expect notice Powered off',

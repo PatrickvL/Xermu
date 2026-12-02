@@ -252,6 +252,28 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_to_text(vm).find("video_modes = 480p, 1080i, widescreen") != std::string::npos);
     CHECK(settings_from_text("[system]\nvideo_modes =\n", vm2) && vm2.video_modes == 0);
     CHECK(!settings_from_text("[system]\nvideo_modes = 720p, 4k\n", vm2) && vm2.video_modes == kVideoFlag720p);
+    // Display: Faithful by default; preset and Custom knobs saved.
+    CHECK(Settings{}.display_preset == xbox::PresentPreset::Faithful);
+    Settings dp;
+    dp.display_preset = xbox::PresentPreset::Custom;
+    dp.display_custom = xbox::apply_monitor(dp.display_custom, xbox::MonitorPreset::ApertureGrilleTv);
+    dp.display_custom.aspect = xbox::AspectMode::Force16x9;
+    dp.display_custom.overscan = 0.05f;
+    dp.display_custom.flicker = xbox::FlickerMode::Forced;
+    dp.display_custom.flicker_level = 3;
+    Settings dp2;
+    CHECK(settings_from_text(settings_to_text(dp), dp2) && dp2.display_preset == xbox::PresentPreset::Custom);
+    CHECK(dp2.display_custom == dp.display_custom);
+    CHECK(!settings_from_text("[display]\npreset = crt\noverscan = 0.9\n", dp2) && dp2.display_custom.overscan == 0.15f);
+    // Video standard: Auto by default; saved; unknown names refused.
+    CHECK(Settings{}.video_standard == "auto" && !Settings{}.pal60);
+    Settings vs;
+    vs.video_standard = "pal-i";
+    vs.pal60 = true;
+    Settings vs2;
+    CHECK(settings_from_text(settings_to_text(vs), vs2) && vs2.video_standard == "pal-i" && vs2.pal60);
+    CHECK(!settings_from_text("[system]\nvideo_standard = secam\n", vs2) && vs2.video_standard == "pal-i");
+    CHECK(video_standard_index("ntsc-j") == 2 && video_standard_index("x") < 0);
     // Fast disc loading: off by default, saved.
     CHECK(!Settings{}.fast_disc);
     Settings fd;
