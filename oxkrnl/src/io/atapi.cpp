@@ -149,9 +149,21 @@ NTSTATUS AtapiPacket(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Directio
 	if (WaitNotBusy() == 0xFF) {
 		return X_STATUS_IO_DEVICE_ERROR;
 	}
-	const ULONG prdt = Dma && Direction == AtapiDirection::In && Length ? IdexBuildPrdt(Buffer, Length) : 0;
+	const bool dma_in = Dma && Direction == AtapiDirection::In && Length;
+	const ULONG prdt = dma_in ? IdexBuildPrdt(Buffer, Length) : 0;
 	if (prdt) {
 		return AtapiPacketDma(Cdb, prdt, Length, Transferred);
+	}
+	UCHAR* bounce = dma_in && Length <= IDEX_BOUNCE_BYTES ? IdexBounceBuffer() : nullptr;
+	if (bounce) {
+		// An odd buffer: DMA through the channel's bounce buffer, then copy.
+		if (const ULONG bprdt = IdexBuildPrdt(bounce, Length)) {
+			const NTSTATUS Status = AtapiPacketDma(Cdb, bprdt, Length, Transferred);
+			if (XK_NT_SUCCESS(Status)) {
+				memcpy(Buffer, bounce, *Transferred);
+			}
+			return Status;
+		}
 	}
 	outb(REG_FEATURES, 0);   // PIO data phase
 	outb(REG_INT_REASON, 0);
@@ -337,7 +349,8 @@ NTSTATUS AtapiReadCapacity(ULONG* SectorCount)
 NTSTATUS AtapiReadSectors(ULONG Lba, ULONG Count, void* Buffer)
 {
 	// READ(10) takes a 16-bit count; 32 sectors (64 KiB) per command.
-	constexpr ULONG MAX_SECTORS = 32;
+	// An odd buffer goes through the channel's bounce page, a page at a time.
+	const ULONG MAX_SECTORS = ((ULONG)Buffer & 1) ? IDEX_BOUNCE_BYTES / ATAPI_SECTOR_SIZE : 32;
 	UCHAR* out = (UCHAR*)Buffer;
 	while (Count) {
 		ULONG n = Count < MAX_SECTORS ? Count : MAX_SECTORS;

@@ -28,3 +28,11 @@ constexpr ULONG IDEX_MAX_DMA_BYTES = 128u << 10;
 // table's physical address; 0 if the buffer cannot be used: longer than
 // IDEX_MAX_DMA_BYTES, not word aligned, or a page without a physical address.
 ULONG IdexBuildPrdt(const void* Buffer, ULONG Length);
+
+// A page-aligned buffer of IDEX_BOUNCE_BYTES the bus master can use, for
+// transfers whose own buffer it cannot (an odd address): the drivers move
+// those by DMA through it in pieces of that size and copy.  Allocated on
+// first use with the channel held, freed when the channel is released;
+// null if no page is free (PIO then).
+constexpr ULONG IDEX_BOUNCE_BYTES = 4096;
+UCHAR* IdexBounceBuffer();

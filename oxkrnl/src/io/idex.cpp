@@ -23,6 +23,9 @@
 #include "idex.hpp"
 #include "iop.hpp"
 
+extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, void* buffer, ULONG length,
+                                              BOOLEAN write);
+
 
 
 namespace {
@@ -39,6 +42,7 @@ struct Prd {
 constexpr ULONG PRD_EOT = 0x80000000u;
 constexpr ULONG PRDT_ENTRIES = IDEX_MAX_DMA_BYTES / 4096 + 2;
 alignas(512) Prd g_prdt[PRDT_ENTRIES];   // used with the channel held
+UCHAR* g_bounce;   // IDEX_BOUNCE_BYTES while a command needs it; likewise
 
 // Describe [buffer, buffer + bytes) in g_prdt.  False if a page has no
 // physical address or the buffer is not word aligned.
@@ -159,6 +163,19 @@ void IdexInitializeChannel()
 	KeInitializeDpc(&channel.FinishDpc, (void*)IdexUnusedDpc, &channel);
 	KeInitializeTimerEx(&channel.Timer, 0 /*NotificationTimer*/);
 	KeInitializeEvent(&g_channel_lock, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, true);
+	// PIO mode 4 timing for both drives in the IDE controller (PCI 0:9.0,
+	// the AMD-756-style timing block at 0x50), as Linux's pata_amd programs
+	// it: data port active 3 / recovery 1 clocks (0x20) in 0x5B (master)
+	// and 0x5A (slave), address setup 1 clock (field 0) in 0x5C.  At power
+	// up the registers give the slowest timing, which every remaining PIO
+	// word (command blocks, ATAPI packets, IDENTIFY) would pay.
+	UCHAR data_timing = 0x20;
+	HalReadWritePCISpace(0, 9, 0x5B, &data_timing, 1, true);
+	HalReadWritePCISpace(0, 9, 0x5A, &data_timing, 1, true);
+	UCHAR setup = 0;
+	HalReadWritePCISpace(0, 9, 0x5C, &setup, 1, false);
+	setup &= (UCHAR)~0xF0;   // primary master bits 7:6, slave 5:4
+	HalReadWritePCISpace(0, 9, 0x5C, &setup, 1, true);
 }
 
 bool IdexAcquireChannel()
@@ -176,10 +193,28 @@ bool IdexAcquireChannel()
 
 void IdexReleaseChannel()
 {
+	if (g_bounce) {
+		xk_free_pages((ULONG)g_bounce - XK_CONTIGUOUS_VA);
+		g_bounce = nullptr;
+	}
 	KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
 	IdexChannelObject.StartNextPacketRoutine();
 	xk_lower_irql(old);
 	KeSetEvent(&g_channel_lock, 0, false);
+}
+
+// The bounce page is taken only while a command uses it, not kept: not
+// in the kernel image (which must end below physical 0x61000, a title asks
+// for that page) and not from free memory for good (titles allocate RAM to
+// its last pages, D3D the top ones for instance memory).
+UCHAR* IdexBounceBuffer()
+{
+	if (!g_bounce) {
+		if (const ULONG pa = xk_alloc_pages(IDEX_BOUNCE_BYTES / XK_PAGE_SIZE, 0, 0xFFFFFFFF, 1)) {
+			g_bounce = (UCHAR*)(XK_CONTIGUOUS_VA + pa);
+		}
+	}
+	return g_bounce;
 }
 
 ULONG IdexBuildPrdt(const void* Buffer, ULONG Length)

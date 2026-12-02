@@ -119,7 +119,23 @@ bool IssueCommand(ULONG lba, ULONG count, UCHAR command)
 // caller uses PIO then).
 int DmaTransfer(ULONG lba, ULONG count, const void* buffer, bool write)
 {
-	const ULONG prdt = IdexBuildPrdt(buffer, count * ATA_SECTOR_SIZE);
+	const ULONG bytes = count * ATA_SECTOR_SIZE;
+	ULONG prdt = IdexBuildPrdt(buffer, bytes);
+	UCHAR* bounce = !prdt && bytes <= IDEX_BOUNCE_BYTES ? IdexBounceBuffer() : nullptr;
+	if (bounce) {
+		// An odd buffer: DMA through the channel's bounce buffer.
+		if (write) {
+			memcpy(bounce, buffer, bytes);
+		}
+		if (!(prdt = IdexBuildPrdt(bounce, bytes))) {
+			return -1;
+		}
+		const int r = DmaTransfer(lba, count, bounce, write);
+		if (r > 0 && !write) {
+			memcpy(const_cast<void*>(buffer), bounce, bytes);
+		}
+		return r;
+	}
 	if (!prdt) {
 		return -1;
 	}
@@ -143,8 +159,10 @@ bool ReadSectors(ULONG lba, ULONG count, void* buffer)
 	// One command per 256 sectors: READ DMA, or READ SECTORS (the drive
 	// raises DRQ once per sector) when the buffer cannot be used for DMA.
 	USHORT* out = (USHORT*)buffer;
+	// An odd buffer goes through the bounce page, a page at a time.
+	const ULONG most = ((ULONG)buffer & 1) ? IDEX_BOUNCE_BYTES / ATA_SECTOR_SIZE : ATA_MAX_SECTORS;
 	while (count) {
-		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		ULONG n = count < most ? count : most;
 		int dma = DmaTransfer(lba, n, out, false);
 		if (dma == 0) {
 			return false;
@@ -176,8 +194,9 @@ bool WriteSectors(ULONG lba, ULONG count, const void* buffer)
 	// One command per 256 sectors: WRITE DMA, or WRITE SECTORS (a DRQ block
 	// per sector, then the drive takes it (BSY) and asks for the next).
 	const USHORT* in = (const USHORT*)buffer;
+	const ULONG most = ((ULONG)buffer & 1) ? IDEX_BOUNCE_BYTES / ATA_SECTOR_SIZE : ATA_MAX_SECTORS;
 	while (count) {
-		ULONG n = count < ATA_MAX_SECTORS ? count : ATA_MAX_SECTORS;
+		ULONG n = count < most ? count : most;
 		int dma = DmaTransfer(lba, n, in, true);
 		if (dma == 0) {
 			return false;
