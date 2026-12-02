@@ -44,6 +44,15 @@ Work in progress. It runs real Xbox software in HLE mode, and many XDK
 samples render correctly; commercial titles boot, load and render to varying
 degrees.
 
+In headless captures with scripted controller input, seven commercial
+titles reach gameplay in HLE mode with graphics and sound: Rayman Arena (a
+race), Gunvalkyrie (a mission), Galleon (sailing), Gauntlet Dark Legacy (the
+Tower hub), Blowout (the first mission), Turok: Evolution (first-person
+gameplay) and Halo: Combat Evolved (the training level, past the opening
+cutscene). Known issues: Gauntlet Dark Legacy runs far below real time
+in-game (the GPU time is fragment shading), and Halo's opening cutscene is
+slow; both are being worked on.
+
 - **CPU core** — Pentium III (Coppermine) instruction set: x87, MMX and SSE.
   Later extensions raise #UD, as on the real CPU.
   - Paging with a soft TLB.
@@ -64,36 +73,53 @@ degrees.
     highest-priority ready thread; DPCs and kernel timers follow the console
     results recorded in the kernel test suite.
   - The open guest kernel in `oxkrnl/` ([doc/KERNEL.md](doc/KERNEL.md)). In a
-    headless capture, Halo reaches its first level under it.
+    headless capture, Halo reaches its first level under it, Blowout its first
+    level and Kabuki Warriors its map screen. Its resident image ends at physical
+    0x4A000 (titles such as Halo need free pages below 0x61000); it answers
+    SMC events (eject, power, AV pack), re-reads a swapped disc, selects
+    Ultra DMA modes, and programs the video encoder per video standard.
   - Measured with the [Xbox kernel test suite](https://github.com/Cxbx-Reloaded/xbox_kernel_test_suite)
-    (results recorded on a console): of its 87 original tests, HLE passes 76
+    (results recorded on a console): of its 87 original tests, HLE passes 85
     and oxkrnl 84; of the 378 tests of its expanded version (pull request
-    126), HLE passes 266 and oxkrnl 329.
+    126), HLE passes 331 and oxkrnl 332.
   - Alternatively, boots through the [nboxkrnl](https://github.com/ergo720/nboxkrnl)
     replacement kernel, a real `xboxkrnl.exe`, or a BIOS ROM. Without an MCPX
     ROM, an X-code interpreter does the hidden ROM's work, so the open
     Cromwell BIOS boots to its menu.
 - **NV2A**
   - The push buffer is parsed by a compute shader, the single consumer, one
-    workgroup copying each draw's state. On an Intel Xe this cut the GPU
-    parse time of 500 in-game steps of Gauntlet Dark Legacy from 8.1–8.6 s
-    to 4.5–5.1 s; on Mesa's Intel driver a pipelined submission path runs
-    29 % more steps of the BumpEarth sample in the same time.
+    workgroup copying each draw's state. Fast paths for plain register
+    writes and draws cut the GPU parse time of an in-game window of Gauntlet
+    Dark Legacy from 9.0 s to 3.85 s (Intel Xe, two interleaved runs); on
+    Mesa's Intel driver a pipelined submission path runs 29 % more steps of
+    the BumpEarth sample in the same time.
+  - A C++ port of the parser runs on the CPU behind `XERMU_PUSHER=cpu` (the
+    GPU parser stays the default); its frames match the GPU parser's on the
+    titles and golden suites compared.
+  - GPU waits give up after 60 seconds and report a lost device instead of
+    hanging.
   - Vertex programs and fixed-function transform and lighting.
   - Texture stages, including dependent reads.
   - Depth, stencil and blending in the fragment shader, with exact
     per-draw state.
   - Scanout of the guest framebuffer; software-method traps and flips as on hardware.
-  - Checked against hardware captures (`nxdk_pgraph_tests`): among recent
-    fixes, depth written by DOT_ZW pixel shaders, vertex-program NaN,
-    overflow and comparison results, and 16-bit vertex components.
+  - Checked against hardware captures (`nxdk_pgraph_tests`): in the last full
+    sweep 3520 of 3861 compared images matched exactly; a later fix of the
+    bump-environment matrix added 70 more (Bump_map 32 of 41, Bump_env_lum
+    36 of 42). Recent fixes include line width and smoothing (Line_width
+    61 of 61), signed texture channels and blending, multisample and
+    alpha-to-coverage control, colour-space conversion, combiner outputs
+    naming the same register, fog truncation, DOT_ZW depth, vertex-program
+    NaN and overflow results, and PTIMER reads exact to the CPU step.
 - **APU**
   - Voice processor: PCM and Xbox ADPCM voices with envelopes into the mixbins.
   - DSP56300 emulation of the global and encode processors, interpreted and
     compiled to x86-64. Compared with register and memory results captured
     on MCPX silicon, 527 of 562 cases match (the rest are core-fault cases).
     Instruction cycle counts follow the DSP56300 manual's Table A-1.
-  - AC'97 output DMA to the host sound device.
+  - AC'97 output DMA to the host sound device. When the host device runs
+    short of samples (the title running below real time), the output fades
+    out and back in instead of clicking.
   - Host 5.1 output, taken from the six speaker rings the console's
     DirectSound mix writes, and a console audio mode setting (stereo,
     surround, Dolby Digital) that titles read from the EEPROM. The title is
@@ -111,11 +137,34 @@ degrees.
     sheets; the ADM1032 temperature sensor on the SMBus; the ACPI block,
     8237 DMA registers and other legacy ports a BIOS touches; SMC events
     reach the kernel as an SCI on IRQ 12.
+  - Bus timing: port I/O and MMIO accesses to the MCPX's PCI functions take
+    bus time; IDE PIO and DMA transfers take the time their selected mode
+    implies (`XERMU_IDE_TIMING=instant` or the **Fast disc loading**
+    setting skips it, inaccurately; not while online); the CPU reads the
+    PIT, ACPI timer and TSC to the step; the RTC's update cycle follows the
+    MC146818A data sheet. The bus costs and the MCPX's RTC timing are
+    estimates or data-sheet values, not console measurements.
+  - The SMC's DVD tray, eject and power buttons and AV pack, and the video
+    standard in the EEPROM (NTSC-M, NTSC-J, PAL-I, PAL-M, PAL-60) with the
+    refresh rate it implies (50 Hz PAL is unit-tested; a 576-line title is
+    not yet tried).
 - **Frontend**
   - A title library that opens on start: the last title is one key press away.
   - One settings panel, with configurable input bindings, 64/128/256 MB of
     RAM, and the speaker layout and console audio mode.
-  - A headless capture mode for testing.
+  - Console controls: eject and close the tray, insert a disc, the next disc
+    of a multi-disc set (found from file names such as "(Disc 2 of 3)"),
+    and power off, from the quick menu, the bar over a running title and
+    hotkeys; under HLE and the open kernel.
+  - Settings for the AV pack, HDTV video modes (480p/720p/1080i/widescreen,
+    applied when the EEPROM has none saved, or always with "Override
+    EEPROM"), the video standard (Auto follows an imported EEPROM) and fast
+    disc loading.
+  - Presentation presets (Faithful, Authentic, Custom with CRT and signal
+    settings): the settings are in, the effects themselves are planned; the
+    picture is shown unprocessed for now.
+  - A headless capture mode for testing, and a scripted UI test
+    (`--ui-script`) run under both kernels.
 
 Design notes are in [doc/DESIGN.md](doc/DESIGN.md) (CPU core),
 [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Xbox devices and kernel modes) and
@@ -258,6 +307,9 @@ needs its whole game folder (or its XISO), not just the `.xbe`: see
 | F3 | FPS / emulation speed overlay |
 | F5 | restart the title |
 | F6 | pause / resume |
+| F7 | eject / close the DVD tray |
+| F8 | next disc of a multi-disc set |
+| F9 | power button |
 | F11 | fullscreen |
 | F12 | screenshot (PNG in the `screenshots` folder next to `xermu.ini`) |
 
@@ -457,6 +509,10 @@ console.
 | `XERMU_AUDIO_SURROUND=1` | host 5.1 output (headless tools; the frontend has a setting) |
 | `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
 | `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
+| `XERMU_IDE_TIMING=accurate\|instant` | IDE transfer timing (default `accurate`; `instant` is faster and inaccurate, ignored while online) |
+| `XERMU_VIDEO_STANDARD=auto\|ntsc-m\|ntsc-j\|pal-i\|pal-m` | the console's video standard (default `auto`: the imported EEPROM's, else NTSC-M) |
+| `XERMU_PAL60=1` | PAL 60 Hz (with PAL-I) |
+| `XERMU_PUSHER=gpu\|cpu` | parse the push buffer on the GPU (default) or the CPU |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_VK_DISABLE=interlock,dic,mdi,import\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |
