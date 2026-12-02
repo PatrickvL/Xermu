@@ -260,6 +260,7 @@ static constexpr uint32_t KDATA_OFF_HleIrqlPending           = 0x558; // DWORD
 // Not an export: the title's KPROCESS (KTHREAD ApcState.Process):
 // ReadyListHead, ThreadListHead, StackCount, ThreadQuantum, BasePriority (0x18).
 static constexpr uint32_t KDATA_OFF_KProcess                 = 0x560; // 0x20 bytes
+static constexpr uint32_t KDATA_OFF_HalShutdownList          = 0x580; // LIST_ENTRY (HalRegisterShutdownNotification)
 
 // Convenience accessors (use current KDATA_BASE)
 inline uint32_t KDATA_KeTickCount()              { return KDATA_BASE + KDATA_OFF_KeTickCount; }
@@ -302,6 +303,7 @@ inline uint32_t KDATA_XePublicKeyData()          { return KDATA_BASE + KDATA_OFF
 inline uint32_t KDATA_ObpDefaultObject()         { return KDATA_BASE + KDATA_OFF_ObpDefaultObject; }
 inline uint32_t KDATA_HleIrqlPending()           { return KDATA_BASE + KDATA_OFF_HleIrqlPending; }
 inline uint32_t KDATA_KProcess()                 { return KDATA_BASE + KDATA_OFF_KProcess; }
+inline uint32_t KDATA_HalShutdownList()          { return KDATA_BASE + KDATA_OFF_HalShutdownList; }
 
 // Forward declarations (defined after KernelOrdinal enum below)
 inline uint32_t kernel_data_addr(uint32_t ordinal);

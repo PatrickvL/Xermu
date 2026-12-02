@@ -683,6 +683,12 @@ inline void init_kernel_data(uint8_t* ram) {
         memcpy(ram + KDATA_KProcess() + list, &head, 4);
         memcpy(ram + KDATA_KProcess() + list + 4, &head, 4);
     }
+    // The shutdown notification list (HalRegisterShutdownNotification): empty.
+    {
+        const uint32_t head = hle_guest_addr(KDATA_HalShutdownList());
+        memcpy(ram + KDATA_HalShutdownList(), &head, 4);
+        memcpy(ram + KDATA_HalShutdownList() + 4, &head, 4);
+    }
     const uint32_t quantum = 60;
     memcpy(ram + KDATA_KProcess() + 0x14, &quantum, 4);
     ram[KDATA_KProcess() + 0x18] = 8;
@@ -4057,7 +4063,33 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_HalRegisterShutdownNotification:
-        // void HalRegisterShutdownNotification(PHAL_SHUTDOWN_REGISTRATION, BOOLEAN Register)
+        // void HalRegisterShutdownNotification(PHAL_SHUTDOWN_REGISTRATION, BOOLEAN Register):
+        // HAL_SHUTDOWN_REGISTRATION {NotificationRoutine, LONG Priority, LIST_ENTRY}
+        // linked into the kernel's list before the first entry of lower
+        // priority (as nboxkrnl), or unlinked.  The HLE never calls them
+        // (it does not shut down through the HAL).
+        {
+            GuestMem mem = guest_mem(exec);
+            const uint32_t reg = stack_arg(exec, 0), link = reg + 8;
+            const uint32_t head = hle_guest_addr(KDATA_HalShutdownList());
+            if (mem.ok(reg, 16)) {
+                if (stack_arg(exec, 1) & 0xFF) {
+                    const int32_t prio = (int32_t)mem.rd32(reg + 4);
+                    uint32_t at = mem.rd32(head);
+                    for (int n = 0; at != head && mem.ok(at - 8, 16) && n < 4096; ++n, at = mem.rd32(at))
+                        if ((int32_t)mem.rd32(at - 8 + 4) < prio) break;
+                    if (!mem.ok(at, 8)) at = head;
+                    const uint32_t before = mem.rd32(at + 4);          // insert before `at`
+                    mem.wr32(link, at); mem.wr32(link + 4, before);
+                    mem.wr32(before, link); mem.wr32(at + 4, link);
+                } else {
+                    const uint32_t f = mem.rd32(link), b = mem.rd32(link + 4);
+                    if (mem.ok(f, 8) && mem.ok(b, 8) && mem.rd32(b) == link && mem.rd32(f + 4) == link) {
+                        mem.wr32(b, f); mem.wr32(f + 4, b);
+                    }
+                }
+            }
+        }
         stdcall_cleanup(exec, 2);
         return true;
 
