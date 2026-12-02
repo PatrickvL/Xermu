@@ -1171,7 +1171,9 @@ void main() {
     // vertex shader), clamped to [0, 1] (before the mix: an infinite
     // factor, as EXP gives for a large t, would make it NaN).
     float fog = mix(clamp(fog_curve(v_fog.x), 0.0, 1.0), v_fog.z, v_fog.y);
-    regs[3] = q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, fog));
+    // The fog factor is truncated to 8 bits (fog_exceptional_value
+    // FogQuant-linear, hardware: (k + 0.75) / 255 reads k).
+    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, floor(fog * 255.0 + 0.001) / 255.0);
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
