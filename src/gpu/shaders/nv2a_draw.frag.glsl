@@ -417,6 +417,15 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     uvec3 ss = level_size(level);
     bool vol = g_tex.dims == 3u && !g_tex.shadow;
     vec3 q = linear ? p - 0.5 : p;
+    // Mode 5 (CLAMP_TO_EDGE_OGL) is GL_CLAMP: the coordinate clamps to the
+    // level's [0, size], so a filter at the edge takes half the border colour
+    // (CubemapZeroVectorAddressModes OGL column); point sampling clamps to
+    // the edge texel.
+    if (linear) {
+        bvec3 ogl = equal(modes, uvec3(5u));
+        q = mix(q, clamp(q, vec3(-0.5), vec3(s) - 0.5), ogl);
+        modes = mix(modes, uvec3(4u), ogl);
+    }
     ivec3 i0 = ivec3(floor(q));
     vec3 f = linear ? q - vec3(i0) : vec3(0.0);
     uint corners = !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
@@ -450,9 +459,10 @@ uint cube_face(vec3 r, out vec2 st) {
         face = r.z >= 0.0 ? 4u : 5u; ma = a.z;
         sc = r.z >= 0.0 ? r.x : -r.x; tc = -r.y;
     }
-    ma = max(ma, 1e-30);
-    st = vec2(sc, tc) / ma * 0.5 + 0.5;
-    return face;
+    // A zero-length direction (also -0) samples the +X face at (0, 0), the
+    // corner of texel (0, 0) (golden: Texture_cubemap CubemapZeroVector*).
+    st = ma == 0.0 ? vec2(0.0) : vec2(sc, tc) / ma * 0.5 + 0.5;
+    return ma == 0.0 ? 0u : face;
 }
 
 // Stage t's texture at coordinates `tc` for the stage mode (1 = 2D
@@ -482,11 +492,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey = vs_read(0x0AE0u + t * 4u);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = g_tex.cf == 0x03u || g_tex.cf == 0x07u || g_tex.cf == 0x1Cu || g_tex.cf == 0x1Eu
                     ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    g_tex.border_tex = (fmt & 8u) == 0u && !g_tex.lin && !g_tex.cube;
+    // (Cube maps too: each face is stored bordered, its image at texel
+    // offset 4; golden: Texture_border Cube_BorderTex_SZ_*.)
+    g_tex.border_tex = (fmt & 8u) == 0u && !g_tex.lin;
     g_tex.border_color = unpack_color(vs_read(0x1B24u + t * 64u));
 
     vec3 uvw;
     uint face = 0u;
+    bool zero_dir = false;
     uint am = dext(g_draw, EXT_TEX_ADDRESS + t);
     uvec3 modes = uvec3(am & 0xFu, (am >> 8) & 0xFu, (am >> 16) & 0xFu);
     if (mode == 1u && g_tex.cube) {
@@ -510,7 +523,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         vec2 st;
         face = cube_face(tc.xyz, st);
         uvw = vec3(st, 0.0);
-        modes = uvec3(3u);
+        // The faces keep the stage's wrap modes: at a face edge the filter
+        // footprint wraps, mirrors, clamps or takes the border colour within
+        // the face (golden: CubemapZeroVectorAddressModes).
+        zero_dir = all(equal(tc.xyz, vec3(0.0)));
     } else {
         uvw = tc.xyz;
         if (tc.w != 0.0 && tc.w != 1.0) uvw /= tc.w;
@@ -550,7 +566,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (g_tex.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
     float bias = float(int(filt << 19) >> 19) / 256.0;
-    float lod = (rho > 0.0 ? log2(rho) : -32.0) + bias;
+    // A zero cube direction has an infinite LOD (its smallest level, or the
+    // MAX_LOD_CLAMP level: CubemapZeroVectorMipmap_*).
+    float lod = zero_dir ? 1e30 : (rho > 0.0 ? log2(rho) : -32.0) + bias;
+    // CONTROL0's LOD clamps apply before the min / mag choice: MIN_LOD_CLAMP
+    // 1.0 minifies to level 1 even a magnified texture, MAX_LOD_CLAMP 0
+    // magnifies (CubemapZeroVectorMipmap_* C / T / 0 rows).
+    float max_clamp = float((c0 >> 6) & 0xFFFu) / 256.0;
+    lod = clamp(lod, min(float((c0 >> 18) & 0xFFFu) / 256.0, max_clamp), max_clamp);
     uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
     // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
     uint l0 = 0u, l1 = 0u, nlev = 1u;
@@ -559,9 +582,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (lod <= 0.0 || minf <= 2u || minf == 7u) {
         linear = lod <= 0.0 ? magf != 1u : minf != 1u;
     } else {
-        float max_lod = min(float((c0 >> 6) & 0xFFFu) / 256.0, float(g_tex.levels - 1u));
-        float min_lod = float((c0 >> 18) & 0xFFFu) / 256.0;
-        lod = clamp(lod, min(min_lod, max_lod), max_lod);
+        lod = min(lod, float(g_tex.levels - 1u));
         linear = minf == 4u || minf == 6u;
         if (minf <= 4u) {                               // *_MIPMAP_NEAREST
             l0 = uint(floor(lod + 0.5));
