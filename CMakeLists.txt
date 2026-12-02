@@ -1184,17 +1184,21 @@ if(_xk_enable)
         BUILD_BYPRODUCTS ${XERMU_KERNEL_DIR}/xboxkrnl.exe)
     add_dependencies(test_xkernel_boot xkernel)
     target_compile_definitions(test_xkernel_boot PRIVATE XERMU_KERNEL_IMAGE="${XERMU_KERNEL_DIR}/xboxkrnl.exe")
+    # Every test of the kernel first brings the image up to date, so that a
+    # ctest after a build of other targets never runs an old kernel.
+    add_test(NAME xkernel_image COMMAND ${CMAKE_COMMAND} --build ${CMAKE_BINARY_DIR} --target xkernel)
+    set_tests_properties(xkernel_image PROPERTIES LABELS kernel FIXTURES_SETUP xkernel_image)
     add_test(NAME xkernel_boot COMMAND test_xkernel_boot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(xkernel_boot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    set_tests_properties(xkernel_boot PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     add_test(NAME xkernel_selftest COMMAND test_xkernel_boot --selftest WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     add_test(NAME xkernel_quick_reboot COMMAND test_xkernel_boot --quick-reboot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(xkernel_quick_reboot PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    set_tests_properties(xkernel_quick_reboot PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     # The same with a development kit's 128 MB (the second instance memory copy)
     # and a Focus video encoder (the Av set-up of the other common board).
     add_test(NAME xkernel_selftest_128mb COMMAND test_xkernel_boot --selftest --ram 128 --encoder focus
              WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-    set_tests_properties(xkernel_selftest_128mb PROPERTIES LABELS kernel SKIP_RETURN_CODE 77)
+    set_tests_properties(xkernel_selftest_128mb PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     # A Direct3D title under the open kernel, until it presents frames, e.g.
     # the XDK CreateDevice sample: -DXERMU_TEST_KERNEL_XBE=<path>/CreateDevice.xbe.
     # No GPU (the CPU pusher consumes the push buffer).
@@ -1202,7 +1206,7 @@ if(_xk_enable)
     if(XERMU_TEST_KERNEL_XBE)
         add_test(NAME xkernel_title COMMAND test_xkernel_boot --xbe ${XERMU_TEST_KERNEL_XBE} --expect-frames 4
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-        set_tests_properties(xkernel_title PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+        set_tests_properties(xkernel_title PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77 TIMEOUT 600)
     endif()
     # The XDK's compiled samples under the open kernel, each booted from a disc
     # image with its media until it presents frames:
@@ -1222,7 +1226,7 @@ if(_xk_enable)
                      COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/xkernel_title_test.py
                              $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SAMPLES}/${sample} ${frames}
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-            set_tests_properties(xkernel_${sample} PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 600)
+            set_tests_properties(xkernel_${sample} PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77 TIMEOUT 600)
         endforeach()
         # The same samples under the HLE kernel: device time must advance
         # per scheduler step (ZSprite renders through software method traps
@@ -1266,7 +1270,7 @@ if(_xk_enable)
                          $<TARGET_FILE:test_xkernel_boot> ${XERMU_TEST_KERNEL_SUITE_XBE} ${XERMU_TEST_KERNEL_SUITE_MIN}
                          ${_suite_key_args}
                  WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
-        set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel SKIP_RETURN_CODE 77 TIMEOUT 900)
+        set_tests_properties(xkernel_test_suite PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77 TIMEOUT 900)
     endif()
     # The same suite under the HLE kernel (the XBE from the cache variable,
     # else the XERMU_TEST_KERNEL_SUITE_XBE environment variable; skipped
