@@ -800,6 +800,21 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         if (smode != 0u) {
             r = sample_stage(t, scoord, smode) * lum;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
+            // CONTROL0 COLOR_SPACE_CONVERT [31:28] CRYCB_TO_RGB (pbkit sets
+            // it while stage 0 holds a YUV texture) converts the other
+            // formats' texels too, read as R = Y, G = Cb, B = Cr (Bump_map /
+            // Bump_env_lum *_YUY2_L / *_UYVY_L: stage 1's A8R8G8B8 checker
+            // FE 00 00 / 22 21 20 shows 72 FF 12 / 00 88 00; which of G / B
+            // is Cb is not settled by these texels).  YUV formats are
+            // decoded to RGB already (fetch).
+            if ((gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CONTROL0] >> 28) == 1u &&
+                g_tex.cf != 0x24u && g_tex.cf != 0x25u) {
+                ivec3 c = ivec3(round(clamp(r.rgb, 0.0, 1.0) * 255.0));
+                int luma = c.x - 16, u = c.y - 128, v = c.z - 128;
+                r.rgb = vec3(clamp(ivec3((298 * luma + 409 * v + 128) >> 8,
+                                         (298 * luma - 100 * u - 208 * v + 128) >> 8,
+                                         (298 * luma + 516 * u + 128) >> 8), 0, 255)) / 255.0;
+            }
         }
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
         // the fragment.
