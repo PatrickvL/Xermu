@@ -298,10 +298,12 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(v & 0xFFu, v >> 8, v & 0xFFu, v >> 8) / 255.0;
     case 0x29u:                                                // R8B8: R high, B low
         return vec4(v >> 8, v & 0xFFu, v & 0xFFu, v >> 8) / 255.0;
-    case 0x33u: case 0x36u: {                                  // YB16YA16 (HILO16): HI high word, LO low
-        float hi = float(v >> 16) / 65535.0, lo = float(v & 0xFFFFu) / 65535.0;
-        return vec4(hi, lo, lo, hi);                           // (as R8B8: R, B, B, R)
-    }
+    case 0x33u: case 0x36u:                                    // YB16YA16 (HILO16)
+        // As a colour the four bytes as A8R8G8B8: R = YB low byte, G / B =
+        // YA high / low byte, A = YB high byte (Texture signed component
+        // tests Fmt_R16B16, BumpEnvLuminanceYB16YA16); dot_map() rebuilds
+        // HI / LO for the HILO dot mappings.
+        return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24) / 255.0;
     case 0x32u: case 0x35u:                                    // Y16
         return vec4(255u, v >> 8, v & 0xFFu, 255u) / 255.0;
     case 0x2Au: case 0x2Eu:                                    // depth X8_Y24 (fixed)
@@ -364,15 +366,7 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(pass ? 1.0 : 0.0);
     }
     uint sm = g_tex.signed_mask;
-    if (g_tex.cf == 0x33u || g_tex.cf == 0x36u) {
-        // HILO16: two's complement 16-bit HI (R) / LO (G) when signed.
-        uvec2 x = uvec2(round(c.rg * 65535.0));
-        vec2 sv = vec2(ivec2(x) - ivec2(greaterThanEqual(x, uvec2(32768u))) * 65536);
-        vec2 sn = max(sv / 32767.0, vec2(-1.0));
-        if ((sm & 2u) != 0u) c.r = sn.x;
-        if ((sm & 4u) != 0u) c.g = sn.y;
-        return c.rggr;
-    }
+    // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
     if (sm != 0u && g_tex.cf == 0x27u) {
         // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
         uvec3 x = uvec3(round(c.rgb * 255.0)) >> uvec3(2u, 3u, 3u);
@@ -496,6 +490,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // offset 4; golden: Texture_border Cube_BorderTex_SZ_*.)
     g_tex.border_tex = (fmt & 8u) == 0u && !g_tex.lin;
     g_tex.border_color = unpack_color(vs_read(0x1B24u + t * 64u));
+    // A signed channel reads the border colour byte excess-128, not two's
+    // complement: (b - 128) / 127 (Texture signed component tests
+    // BorderSigned: border 00 / 7F / 80 / FF read -1, -1/127, 0, 1).
+    for (uint c = 0u; c < 4u; c++) {
+        if ((g_tex.signed_mask & (1u << c)) == 0u) continue;
+        uint ch = c == 0u ? 3u : c - 1u;   // mask bits: A, R, G, B
+        g_tex.border_color[ch] = clamp((round(g_tex.border_color[ch] * 255.0) - 128.0) / 127.0, -1.0, 1.0);
+    }
 
     vec3 uvw;
     uint face = 0u;
@@ -622,17 +624,50 @@ float g_depth_value = 0.0;
 // filter): 4 = (HI, LO, 1), 5-7 = hemisphere, (HI, LO, sqrt(1 - HI² - LO²)).
 vec3 dot_map(uint m, vec4 c, uint stage) {
     if (m == 4u) {
-        // HILO_1 on an A8R8G8B8 texel takes its two 16-bit halves, HI =
-        // A:R and LO = G:B, scaled to 0..1 (ZSprite XDK sample: a D24S8
-        // depth buffer read as A8R8G8B8, HI = z[23:8], LO = z[7:0]:stencil).
+        // HILO_1 on a 32-bit texel takes the decoded channels as HI = A:R
+        // and LO = G:B, / 65536 (Pixel_shader DotZW_HILO_*: the word
+        // 0x12345678 gives z = 65535 * HI = 0x1233 as A8R8G8B8, 0xFF33 as
+        // X8R8G8B8 (alpha 1), 0x7855 as B8G8R8A8; ZSprite XDK sample: a
+        // D24S8 depth buffer read as A8R8G8B8, HI = z[23:8]).
         uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
-        if (f == 0x06u || f == 0x12u) {
+        if (f == 0x06u || f == 0x07u || f == 0x12u || f == 0x1Eu || f == 0x33u || f == 0x36u ||
+            (f >= 0x3Au && f <= 0x3Cu) || (f >= 0x3Fu && f <= 0x41u)) {
             uvec4 b = uvec4(round(c * 255.0));
-            return vec3(float((b.a << 8) | b.r) / 65535.0, float((b.g << 8) | b.b) / 65535.0, 1.0);
+            return vec3(float((b.a << 8) | b.r) / 65536.0, float((b.g << 8) | b.b) / 65536.0, 1.0);
         }
         return vec3(c.rg, 1.0);
     }
-    if (m >= 5u) return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
+    if (m >= 5u) {
+        // HILO16 textures: HI = YB (A:R), LO = YA (G:B), two's complement
+        // when the stage's R / G are signed (the bytes as the texture
+        // stored them: a signed byte channel is converted back).
+        uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
+        if (f == 0x33u || f == 0x36u) {
+            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;
+            vec4 b;
+            for (uint i = 0u; i < 4u; i++) {
+                bool sg = (sm & (i == 3u ? 1u : 2u << i)) != 0u;
+                float x = sg ? round(c[i] * 127.0) : round(c[i] * 255.0);
+                b[i] = sg && x < 0.0 ? x + 256.0 : x;
+            }
+            float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
+            bool hs = (sm & 2u) != 0u, ls = (sm & 4u) != 0u;
+            vec2 hl = vec2(hs ? (hi >= 32768.0 ? hi - 65536.0 : hi) / 32767.0 : hi / 65535.0,
+                           ls ? (lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0 : lo / 65535.0);
+            return vec3(hl, sqrt(max(1.0 - dot(hl, hl), 0.0)));
+        }
+        return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
+    }
+    // The byte mappings read the texel bytes whatever the input's sign
+    // flags (Texture signed component tests DotST: the RSIGNED rows read
+    // as the unsigned ones): undo the signed conversion (x / 127; 0x80
+    // comes back as 0x81).
+    uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+    for (uint i = 0u; i < 3u; i++) {
+        if ((sm & (2u << i)) == 0u) continue;
+        float x = round(c[i] * 127.0);
+        c[i] = (x < 0.0 ? x + 256.0 : x) / 255.0;
+    }
     if (m == 0u) return c.rgb;
     vec3 x = round(c.rgb * 255.0);
     if (m == 1u) return (x - 128.0) / 127.0;
@@ -641,15 +676,21 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
     return sx / 127.0;
 }
 
-// A channel as a signed bump offset: already signed when the input
-// texture's channel is (SET_TEXTURE_FILTER), else two's complement.
+// A channel as a signed bump offset: the byte taken as two's complement,
+// / 128, whether or not the input texture's channel is signed
+// (SET_TEXTURE_FILTER); an unsigned channel is filtered as unsigned and
+// wraps at 0x80 (Texture signed component tests BumpEnvDecode: with a
+// 0.25 matrix 0x7F, 0x80, 0x81, 0xFF move the lookup by +63.5, -64,
+// -63.5, -0.5 texels; BumpEnvFiltered).  (A signed channel arrives as
+// x / 127 clamped at -1: 0x80 reads as 0x81.)
 float bump_channel(uint input_stage, uint chan_bit, float c) {
-    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return c;
+    if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return round(c * 127.0) / 128.0;
     if (((ds(g_draw, DS_TEX_FORMAT + input_stage) >> 8) & 0xFFu) == 0x27u) {   // 5-bit V, U
         uint x = uint(round(c * 255.0)) >> 3;
         return max(float(int(x) - (x >= 16u ? 32 : 0)) / 15.0, -1.0);
     }
-    return signed8(c);
+    float x = round(c * 255.0);
+    return (x >= 128.0 ? x - 256.0 : x) / 128.0;
 }
 
 bool stage_enabled(uint t) { return (ds(g_draw, DS_TEX_CONTROL0 + t) & 0x40000000u) != 0u; }
@@ -699,8 +740,16 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             vec2 d = vec2(bump_channel(in_stage, 0x80000000u, src.b), bump_channel(in_stage, 0x40000000u, src.g));
             scoord = vec4(tc[t].xy + m * d, tc[t].z, 1.0);
             smode = 1u;
-            if (mode == 7u)
-                lum = src.r * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
+            // The luminance is R as an unsigned byte, also with RSIGNED set
+            // (BumpEnvLuminance: the U and R rows read the same).
+            if (mode == 7u) {
+                float lr = src.r;
+                if ((ds(g_draw, DS_TEX_FILTER + in_stage) & 0x20000000u) != 0u) {
+                    float x = round(lr * 127.0);
+                    lr = (x < 0.0 ? x + 256.0 : x) / 255.0;
+                }
+                lum = lr * uintBitsToFloat(dext(g_draw, b + 4u)) + uintBitsToFloat(dext(g_draw, b + 5u));
+            }
             break;
         }
         case 9u: case 10u: case 11u: case 12u: case 13u: case 14u: case 17u: case 18u: {
