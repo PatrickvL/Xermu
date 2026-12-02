@@ -209,7 +209,7 @@ inline void register_host_ports(Executor& exec, HostState& state) {
     state.boot_time = std::chrono::steady_clock::now();
 
     for (uint16_t p = PORT_FIRST; p <= PORT_LAST; ++p) {
-        exec.register_io(p, nboxkrnl_host_read, nboxkrnl_host_write, &state);
+        exec.register_io(p, nboxkrnl_host_read, nboxkrnl_host_write, &state, 0);   // emulator calls: no bus time
     }
 }
 

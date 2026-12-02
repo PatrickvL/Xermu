@@ -5,7 +5,9 @@
 // ticks.  Loop shapes: Cromwell's PM-timer wait (call / in / ret), oxkrnl's
 // KeStallExecutionProcessor (pushfd / cli / in, the last value and a wrap
 // count stored in memory, popfd), and a loop that counts its iterations in
-// memory (never the same state twice: runs as written).
+// memory (never the same state twice: runs as written).  Each with free
+// port reads and with reads that take device time (Executor::io_cost): the
+// skip counts their time too.
 
 #include "executor.hpp"
 
@@ -44,14 +46,14 @@ struct Result {
     std::vector<uint8_t> mem;
 };
 
-Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff) {
+Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t io_cost) {
     auto e = std::make_unique<Executor>();
     e->xbox = true;
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     g_ticks = 0;
     e->tick_fn = [](void*) { ++g_ticks; };
     e->tick_period = 1024;
-    e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr);
+    e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr, io_cost);
     e->add_pure_io_read(0x8008, 4);
     e->poll_fast_forward = ff;
     e->ctx.gp[GP_ESP] = 0x8000;
@@ -107,13 +109,14 @@ int main() {
           false },
     };
     const uint64_t budgets[] = { 5'000, 77'777, 1'000'003, 4'000'000 };
+    for (const uint32_t io_cost : { 0u, 90u })
     for (const Case& c : cases) {
-        std::printf("%s\n", c.what);
+        std::printf("%s (port reads: %u steps)\n", c.what, io_cost);
         bool all_same = true;
         uint64_t skipped = 0;
         for (uint64_t steps : budgets) {
-            const Result off = run(c.code, steps, false);
-            const Result on = run(c.code, steps, true);
+            const Result off = run(c.code, steps, false, io_cost);
+            const Result on = run(c.code, steps, true, io_cost);
             if (off.skipped) all_same = false;
             if (!same(on, off)) {
                 all_same = false;

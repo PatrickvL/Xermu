@@ -591,9 +591,16 @@ void Executor::unlink_targets(const std::vector<uint32_t>& eips) {
 // ---------------------------------------------------------------------------
 
 bool Executor::register_io_range(uint16_t first, uint32_t count, IoReadFn read,
-                                 IoWriteFn write, void* user) {
-    io_ports.push_back({ first, count, read, write, user });
+                                 IoWriteFn write, void* user, uint32_t cost) {
+    io_ports.push_back({ first, count, read, write, user, cost });
     return true;
+}
+
+uint32_t Executor::io_cost(uint16_t port) const {
+    for (const IoPortEntry& e : io_ports)
+        if (uint32_t(port - e.first) < e.count && (e.read || e.write))
+            return e.cost == IO_COST_DEFAULT ? io_cost_default : e.cost;
+    return io_cost_default;
 }
 
 bool Executor::unregister_io(uint16_t first) {
@@ -1605,6 +1612,22 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             const uint32_t priv_eip = ctx.eip;
             handle_privileged();
             ++steps;  // count privileged ops toward budget
+            // Port I/O takes bus time: the device clock moves on by it (the
+            // ticks it crosses fire here, after the access, before the next
+            // instruction).  steps, the instruction budget, does not.
+            if (io_steps_) {
+                const uint64_t io = io_steps_;
+                io_steps_ = 0;
+                io_steps_total += io;
+                if (tick_period) {
+                    uint64_t tc = uint64_t(tick_counter) + io;
+                    for (; tc >= tick_period; tc -= tick_period) {
+                        tick_fn(tick_user);
+                        ++ff_epoch_;
+                    }
+                    tick_counter = uint32_t(tc);
+                }
+            }
             if (poll_ff && !ctx.halted)
                 poll_point(priv_eip);
             else

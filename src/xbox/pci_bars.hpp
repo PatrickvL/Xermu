@@ -52,12 +52,15 @@ public:
     }
 
     // An I/O BAR whose device handles these port ranges (offsets from the
-    // BAR's canonical base); mapped at once if the BAR decodes.
+    // BAR's canonical base); mapped at once if the BAR decodes.  `cost`:
+    // guest time per access (Executor::register_io_range, io_timing.hpp),
+    // wherever the BAR is.
     struct IoPart { uint16_t offset, count; IoReadFn read; IoWriteFn write; void* user; };
-    void add_io(int bus, int dev, int fn, int idx, std::vector<IoPart> parts) {
+    void add_io(int bus, int dev, int fn, int idx, std::vector<IoPart> parts, uint32_t cost = IO_COST_DEFAULT) {
         auto b = new_bar(bus, dev, fn, idx, true);
         b->canonical = pci_->bar_base(bus, dev, fn, idx);
         b->io_parts = std::move(parts);
+        b->io_cost = cost;
         map_initial(*b);
         bars_.push_back(std::move(b));
     }
@@ -127,6 +130,7 @@ private:
         uint32_t canonical = 0, base = 0;
         bool mapped = false, fixed = false, logged = false;
         std::vector<IoPart> io_parts;
+        uint32_t io_cost = IO_COST_DEFAULT;
         uint32_t region_size = 0;
         MmioReadFn mread = nullptr; MmioWriteFn mwrite = nullptr; void* muser = nullptr;
         std::vector<std::unique_ptr<Tramp>> tramps;   // while moved
@@ -167,10 +171,13 @@ private:
         b.tramps.clear();
         if (b.io) {
             for (const IoPart& p : b.io_parts) {
-                if (!moved) { exec_->register_io_range(uint16_t(base + p.offset), p.count, p.read, p.write, p.user); continue; }
+                if (!moved) {
+                    exec_->register_io_range(uint16_t(base + p.offset), p.count, p.read, p.write, p.user, b.io_cost);
+                    continue;
+                }
                 b.tramps.push_back(std::make_unique<Tramp>(Tramp{p.read, p.write, nullptr, nullptr, p.user, delta}));
                 exec_->register_io_range(uint16_t(base + p.offset), p.count, p.read ? tr_io_read : nullptr,
-                                         p.write ? tr_io_write : nullptr, b.tramps.back().get());
+                                         p.write ? tr_io_write : nullptr, b.tramps.back().get(), b.io_cost);
             }
         } else if (!moved) {
             mmio_->add(base, b.region_size, b.mread, b.mwrite, b.muser);

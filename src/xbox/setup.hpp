@@ -21,6 +21,7 @@
 #include "misc_io.hpp"
 #include "uart.hpp"
 #include "acpi.hpp"
+#include "io_timing.hpp"
 #include "device_events.hpp"
 #include "online_session.hpp"
 #include "cpu/executor.hpp"
@@ -470,6 +471,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->pci.init_xbox_devices();
     exec.init(&hw->mmio);
     hw->bars.attach(&exec, &hw->mmio, &hw->pci);
+    // Port I/O takes bus time (io_timing.hpp): LPC-class unless registered
+    // with another cost (PCI functions, emulator ports).
+    exec.io_cost_default = IO_COST_LPC;
 
     hw->ram = exec.phys;   // devices: physical addresses (Executor::phys)
     hw->ram_size = exec.ram_size;
@@ -544,8 +548,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
     audio_sink_default()->reset();
-    hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, ac97_nam_io_read, ac97_nam_io_write, &hw->ac97}});
-    hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}});
+    hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, ac97_nam_io_read, ac97_nam_io_write, &hw->ac97}}, IO_COST_PCI);
+    hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}}, IO_COST_PCI);
     hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
@@ -615,32 +619,32 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
 
     exec.register_io(0x61, sysctl_read, sysctl_write, &hw->misc);
     exec.register_io(0x80, post_code_read, post_code_write, &hw->misc);
-    exec.register_io(0xE9, debug_console_read, debug_console_write);
+    exec.register_io(0xE9, debug_console_read, debug_console_write, nullptr, IO_COST_HOST);
     exec.register_io_range(UartState::COM1, 8, uart_io_read, uart_io_write, &hw->uart);
-    exec.register_io_range(0xCF8, 4, pci_io_read_cf8, pci_io_write_cf8, &hw->pci);
-    exec.register_io_range(0xCFC, 4, pci_io_read_cfc, pci_io_write_cfc, &hw->pci);
+    exec.register_io_range(0xCF8, 4, pci_io_read_cf8, pci_io_write_cf8, &hw->pci, IO_COST_PCI);
+    exec.register_io_range(0xCFC, 4, pci_io_read_cfc, pci_io_write_cfc, &hw->pci, IO_COST_PCI);
     exec.register_io_range(0x00, 16, dma1_read, dma1_write, &hw->dma);
     exec.register_io_range(0xC0, 32, dma2_read, dma2_write, &hw->dma);
     exec.register_io_range(0x81, 15, dma_page_read, dma_page_write, &hw->dma);
     exec.register_io(0x92, port92_read, port92_write, &hw->port92);
     exec.register_io_range(0x2E, 2, open_bus_read, open_bus_write);   // SuperIO (debug kits only)
 
-    hw->bars.add_io(0, 1, 1, 1, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus}});
+    hw->bars.add_io(0, 1, 1, 1, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus}}, IO_COST_PCI);
     hw->smbus2.empty_bus = true;
-    hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}});
+    hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
 
     for (uint16_t p = 0x1F0; p <= 0x1F7; p++)
-        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
-    exec.register_io(0x3F6, ide_io_read, ide_io_write, &hw->ide);
+        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
+    exec.register_io(0x3F6, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
 
     for (uint16_t p = 0x170; p <= 0x177; p++)
-        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide);
-    exec.register_io(0x376, ide_io_read, ide_io_write, &hw->ide);
+        exec.register_io(p, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
+    exec.register_io(0x376, ide_io_read, ide_io_write, &hw->ide, IO_COST_PCI);
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
-    hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}});
+    hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}}, IO_COST_PCI);
 
     // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
     // clock), GPE0, GPIO.

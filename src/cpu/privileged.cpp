@@ -767,6 +767,7 @@ void Executor::handle_privileged() {
         else if (size == 2) value &= 0xFFFF;
 
         io_write(port, value, size);
+        io_steps_ += io_cost(port);
         ctx.eip += insn.length;
         return;
     }
@@ -782,6 +783,7 @@ void Executor::handle_privileged() {
 
         unsigned size = ops[0].size / 8;
         uint32_t value = io_read(port, size);
+        io_steps_ += io_cost(port);
         if (io_read_is_pure(port)) last_priv_ = PrivKind::pure_in;
 
         if (size == 1)
@@ -806,6 +808,7 @@ void Executor::handle_privileged() {
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0; // direction flag
         int step = df ? -(int)sz : (int)sz;
+        const uint32_t cost = io_cost(port);   // per element
 
         // A page fault restarts the instruction with the elements done so
         // far counted off ECX, so translate before reading the port.
@@ -825,6 +828,7 @@ void Executor::handle_privileged() {
                 }
             }
             uint32_t val = io_read(port, sz);
+            io_steps_ += cost;
             if (first < sz) {
                 const uint8_t* b = reinterpret_cast<const uint8_t*>(&val);
                 for (unsigned k = 0; k < sz; ++k) {
@@ -852,6 +856,7 @@ void Executor::handle_privileged() {
         uint32_t count = has_rep ? ctx.gp[GP_ECX] : 1;
         bool df = (ctx.eflags & 0x400) != 0;
         int step = df ? -(int)sz : (int)sz;
+        const uint32_t cost = io_cost(port);   // per element
 
         for (uint32_t i = 0; i < count; ++i) {
             uint32_t ea = ctx.gp[GP_ESI];
@@ -877,6 +882,7 @@ void Executor::handle_privileged() {
             } else if (pa < ram_size) memcpy(&val, ram + pa, sz);
             else if (ctx.mmio) val = ctx.mmio->read(pa, sz);
             io_write(port, val, sz);
+            io_steps_ += cost;
             ctx.gp[GP_ESI] += step;
             if (has_rep) --ctx.gp[GP_ECX];
         }

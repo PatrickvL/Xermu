@@ -81,7 +81,7 @@ int main() {
     sys.hw->uart.sink_user = &serial;
 
     uint32_t eip = sys.entry_eip;
-    double guest = 0;
+    double guest = 0, kernel_at = -1;
     while (!serial.ended && guest < guest_budget) {
         // Button A for 0.1 s of every second until the kernel banner.
         XboxPadInput& pad = sys.hw->pads[0];
@@ -89,9 +89,13 @@ int main() {
         pad.buttons = 0;
         pad.analog[0] = (!serial.kernel && guest > 2.0 && phase < 0.1) ? 0xFF : 0;
         sys.exec->ctx.halted = false;
-        sys.exec->run(eip, 1'000'000);
+        // Short slices: the button windows are timed per slice, and a slice
+        // of polling port I/O covers far more guest time than its steps
+        // (each access ~1 us of bus time, Executor::io_cost).
+        sys.exec->run(eip, 100'000);
         eip = sys.exec->ctx.eip;
         guest = double(sys.hw->device_time) / DEVICE_TICKS_PER_SECOND;
+        if (serial.kernel && kernel_at < 0) kernel_at = guest;
         if (sys.exec->ctx.halted && !sys.exec->ctx.virtual_if) break;   // halted with interrupts off
     }
     if (!serial.line.empty()) serial_sink('\n', &serial);
@@ -101,8 +105,8 @@ int main() {
             fclose(f);
         }
     }
-    printf("  guest %.2f s, EIP 0x%08X, %zu serial lines%s\n", guest, eip, serial.lines.size(),
-           serial.ended ? "" : " (no END line)");
+    printf("  guest %.2f s (kernel banner at %.2f s), EIP 0x%08X, %zu serial lines%s\n", guest, kernel_at, eip,
+           serial.lines.size(), serial.ended ? "" : " (no END line)");
 
     int pass = 0, fail = 0;
     std::set<std::string> passed;

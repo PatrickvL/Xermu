@@ -114,12 +114,19 @@ static constexpr uint32_t PDE_4MB_OFF  = 0x003FFFFFu;
 using IoReadFn  = uint32_t(*)(uint16_t port, unsigned size, void* user);
 using IoWriteFn = void(*)(uint16_t port, uint32_t value, unsigned size, void* user);
 
+// What one IN/OUT access (one element of INS/OUTS) costs in guest time, in
+// device clock steps: Executor::tick_period of them make one device tick
+// (on the Xbox 1024 steps per 1/716000 s tick, about one 733 MHz CPU cycle
+// each).  IO_COST_DEFAULT: Executor::io_cost_default, looked up at access.
+static constexpr uint32_t IO_COST_DEFAULT = ~0u;
+
 struct IoPortEntry {
     uint16_t   first;   // ports [first, first + count)
     uint32_t   count;
     IoReadFn   read;
     IoWriteFn  write;
     void*      user;
+    uint32_t   cost = IO_COST_DEFAULT;   // device clock steps per access
 };
 
 // How JIT code reaches guest memory.
@@ -607,16 +614,30 @@ struct Executor {
 
     // Register an I/O handler (read and/or write callback) for one port or
     // for ports [first, first + count).  The first matching entry wins.
+    // `cost`: device clock steps an access by IN/OUT/INS/OUTS takes (the
+    // bus cycle the CPU waits for); IO_COST_DEFAULT takes io_cost_default.
     bool register_io(uint16_t port, IoReadFn read, IoWriteFn write,
-                     void* user = nullptr) {
-        return register_io_range(port, 1, read, write, user);
+                     void* user = nullptr, uint32_t cost = IO_COST_DEFAULT) {
+        return register_io_range(port, 1, read, write, user, cost);
     }
     bool register_io_range(uint16_t first, uint32_t count, IoReadFn read,
-                           IoWriteFn write, void* user = nullptr);
+                           IoWriteFn write, void* user = nullptr,
+                           uint32_t cost = IO_COST_DEFAULT);
     // Remove the entry registered with this first port; false if none.
     bool unregister_io(uint16_t first);
+    // Device accesses (no guest time passes: host callers such as the HLE
+    // kernel use these too).  The IN/OUT instructions add io_cost().
     uint32_t io_read(uint16_t port, unsigned size);
     void     io_write(uint16_t port, uint32_t val, unsigned size);
+    // Guest time of one access to `port` by an instruction, in device clock
+    // steps: the entry's cost, else io_cost_default (also for ports no
+    // device claims: the cycle still runs on the bus and times out).
+    uint32_t io_cost(uint16_t port) const;
+    uint32_t io_cost_default = 0;
+    // Steps the last handle_privileged() spent on port I/O; the run loop
+    // moves the device clock by them (charge_io_time).
+    uint64_t io_steps_ = 0;
+    uint64_t io_steps_total = 0;   // statistics (tests)
 
     // -----------------------------------------------------------------------
     // Privileged-instruction thunks (called from run loop on StopReason::privileged).

@@ -285,6 +285,17 @@ stop reason; the run loop emulates them in `handle_privileged()` and
 continues.  CR0 writes that change PE/PG drop all translations; CR3 writes and
 INVLPG flush the soft TLB and unlink affected traces.
 
+Port I/O takes bus time.  Each I/O port entry carries a cost in device clock
+steps (`register_io_range(..., cost)`, else `Executor::io_cost_default`, which
+also applies to ports nobody claims); IN/OUT add it once and INS/OUTS once per
+element.  After the instruction the run loop moves `tick_counter` on by it and
+fires the device ticks it crosses, so the device clock (timers, TSC) sees the
+time pass while `steps`, the instruction budget, does not.  The polling-loop
+skip counts that time with each skipped iteration.  The Xbox costs are in
+`src/xbox/io_timing.hpp` (LPC-class ports 1 us, PCI functions 0.25 us;
+estimates); host-side callers of `io_read`/`io_write` (the HLE kernel) spend
+no guest time.
+
 Exceptions are delivered through the guest IDT (`deliver_interrupt`): #PF from
 the TLB miss path, C helpers and instruction fetch (CR2 set, the instruction
 restarts); #DE from a host divide fault mapped back to the guest EIP; #UD for
