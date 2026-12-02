@@ -1286,6 +1286,25 @@ static void test_system_time_and_settings(Kernel& k) {
     CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 4}) == 0);
 }
 
+static void test_performance_counter(Kernel& k) {
+    printf("=== KeQueryPerformanceCounter: the PM timer to the step ===\n");
+    uint64_t clock = 716000ull * 5000;                  // 5000 s of device time: past 32 bits of 3.375 MHz
+    k.heap.device_clock = &clock;
+    auto read = [&] {
+        k.call(ORD_KeQueryPerformanceCounter, {});
+        return (uint64_t)k.exec.ctx.gp[GP_EDX] << 32 | k.exec.ctx.gp[GP_EAX];
+    };
+    k.exec.tick_counter = 0;
+    const uint64_t a = read();
+    CHECK(a == 3375000ull * 5000 && (a >> 32) != 0);    // 64 bits
+    k.exec.tick_counter = 512;                          // half a device tick (0.7 us) on
+    const uint64_t b = read();
+    CHECK(b == xbox::device_step_cycles(clock, 512, 3375000) && b - a >= 2 && b - a <= 3);
+    CHECK(read() == b + 1);                             // the same step: one count on
+    k.heap.device_clock = nullptr;
+    k.exec.tick_counter = 0;
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1332,6 +1351,7 @@ int main() {
         test_pkcs1_verify(k);
         test_queue_threads(k);
         test_system_time_and_settings(k);
+        test_performance_counter(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

@@ -13,6 +13,7 @@
 #include "hle_des.hpp"
 #include "xbox/nvnet.hpp"
 #include "xbox/smbus.hpp"
+#include "xbox/device_clock.hpp"
 #include "xbox/sha1.hpp"
 #include "xbox/eeprom.hpp"
 #include <cstdint>
@@ -4484,18 +4485,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     }
 
     case ORD_KeQueryPerformanceCounter: {
-        // ULONGLONG KeQueryPerformanceCounter(): the ACPI timer at 3.375 MHz
-        // (Cxbx-Reloaded, nboxkrnl), from the device clock.  The device
-        // clock is coarser (about 1.4 us) than the timer, so each call also
-        // moves it at least one count past the last value: back-to-back calls
-        // see time pass, and titles that divide by the difference do not
-        // divide by zero.
+        // ULONGLONG KeQueryPerformanceCounter(): the ACPI PM timer at
+        // 3.375 MHz (Cxbx-Reloaded, nboxkrnl), to the device clock step as
+        // the CPU reads it at port 0x8008 (acpi.hpp pm_timer, whose low 32
+        // bits it is), as a 64-bit count.  Two calls in the same step would
+        // read the same value, so each call also moves it at least one
+        // count past the last one: titles that divide by the difference do
+        // not divide by zero.
         uint64_t count = 0;
-        if (heap->device_clock) {
-            const uint64_t t = *heap->device_clock;
-            count = (t / xbox::DEVICE_TICKS_PER_SECOND) * XBOX_ACPI_FREQUENCY +
-                    (t % xbox::DEVICE_TICKS_PER_SECOND) * XBOX_ACPI_FREQUENCY / xbox::DEVICE_TICKS_PER_SECOND;
-        }
+        if (heap->device_clock)
+            count = xbox::device_step_cycles(*heap->device_clock, exec.tick_counter, XBOX_ACPI_FREQUENCY);
         if (count <= heap->perf_last) count = heap->perf_last + 1;
         heap->perf_last = count;
         exec.ctx.gp[GP_EAX] = (uint32_t)count;
