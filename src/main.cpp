@@ -873,6 +873,7 @@ struct App {
     xbox::XboxSystem       sys;
     std::unique_ptr<xbox::NboxkrnlState> nbox = std::make_unique<xbox::NboxkrnlState>();
     xbox::BootMode         boot_mode = xbox::BootMode::None;
+    xbox::XkernelDisk      title_disk;      // a guest kernel's hard disk (boot)
     xbox::EmuThread        emu_thread;  // dedicated emulation thread
     xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
     // The emulation thread runs the GPU pusher too (DMA_GET reads): this
@@ -1009,6 +1010,7 @@ struct App {
         pusher_sync = xbox::PusherSync();
         if (g_audio_sink) g_audio_sink->reset();
         sys = xbox::XboxSystem();
+        title_disk = xbox::XkernelDisk();   // after the machine that read it
         nbox = std::make_unique<xbox::NboxkrnlState>();
         boot_mode = xbox::BootMode::None;
         state = AppState::Menu;
@@ -1116,6 +1118,14 @@ struct App {
         case Launch::Kind::LleKernel:
             ok = xbox::boot_xkernel(sys, cfg, log_fn);
             boot_mode = xbox::BootMode::LleKernel;
+            if (ok) {
+                // A formatted hard disk for the title's drives (E:, the
+                // caches), as xermu_capture gives it; in memory, kept until
+                // the machine stops (XERMU_XKERNEL_CACHE_MB).
+                title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());
+                sys.hw->ide.hdd.image_data = title_disk.data();
+                sys.hw->ide.hdd.image_size = title_disk.size();
+            }
             break;
         case Launch::Kind::Nboxkrnl:
             cfg.kernel_path = cfg.nboxkrnl_path;   // boot_nboxkrnl_system loads kernel_path
