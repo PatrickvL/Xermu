@@ -31,6 +31,7 @@ constexpr UCHAR SCSI_SENSE_ILLEGAL_REQUEST = 0x05;
 constexpr UCHAR SCSI_SENSE_UNIT_ATTENTION  = 0x06;
 constexpr UCHAR SCSI_ADSENSE_LBA_OUT_OF_RANGE = 0x21;
 constexpr UCHAR SCSI_ADSENSE_NO_MEDIA_IN_DEVICE = 0x3A;
+constexpr UCHAR SCSI_ADSENSE_MEDIUM_CHANGED = 0x28;   // UNIT ATTENTION: not ready to ready, medium may have changed
 
 // SCSI status bytes.
 constexpr UCHAR SCSISTAT_GOOD            = 0x00;
@@ -50,9 +51,18 @@ enum class AtapiDirection { None, In, Out };
 // are dropped, missing ones left as they are).  On a CHECK CONDITION the
 // sense data is fetched with REQUEST SENSE and returned in `Sense`, and the
 // result is the status it maps to.  `Transferred` (optional) receives the
-// bytes moved.  Serialised: one command at a time on the channel.
+// bytes moved.  Serialised: one command at a time on the channel.  A
+// UNIT ATTENTION for a medium change counts a new media generation; without
+// `Sense` the command is then sent once more (the caller wants the medium,
+// not the event), with `Sense` (SCSI pass-through) the caller sees it.
 NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred, ATAPI_SENSE* Sense);
+
+// The media generation: bumped when the drive reports UNIT ATTENTION 28/00
+// (a disc was put in) and when the SMC reports the tray moving.  A mounted
+// volume compares it with the generation it was mounted at.
+ULONG AtapiMediaGeneration();
+VOID AtapiNoteMediaChange();   // any IRQL
 
 // NTSTATUS for a sense key and code (as the original CD-ROM class driver maps them).
 NTSTATUS AtapiSenseToStatus(const ATAPI_SENSE& Sense);

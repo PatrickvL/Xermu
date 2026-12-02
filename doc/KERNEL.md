@@ -487,6 +487,21 @@ Items 8-10 are in for the hard disk and the DVD drive:
   directory enumeration with wildcards; file and volume information;
   device controls passed down to the CD-ROM.  Read-only.
   NtDeviceIoControlFile and NtFsControlFile reach the drivers.
+- **Disc swap**: the ATAPI driver counts a media generation, bumped on
+  UNIT ATTENTION 28/00 (the command is sent once more, except for SCSI
+  pass-through) and when the SMC reports the tray moving.  A volume whose
+  mount generation is behind dismounts: its handles fail with
+  STATUS_VOLUME_DISMOUNTED, the next open mounts the disc now in the drive
+  (an open that meets the leaving volume is parsed again), and check
+  verify reports the change once (STATUS_VERIFY_REQUIRED).  The self-test
+  swaps discs through the eject button (the boot test answers it).
+- **SMC events** (`smbus.cpp`): EXTSMI# (GPE0 bit 1, the SCI on IRQ 12)
+  queues a DPC that reads INTERRUPT_REASON: the eject button opens or
+  closes the tray (TRAY_EJECT), tray movements count in
+  HalReadSMCTrayState, the power button runs HalInitiateShutdown (the
+  shutdown notifications, then SMC POWER_OFF 0x80), A/V pack changes
+  reach AV_QUERY_AV_CAPABILITIES.  `test_xkernel_boot --smc-events`
+  drives them from the host (`--panel S:eject|power|av=PACK`).
 - **Launch from the disc**: without an XBE in the boot information the
   kernel loads `\Device\CdRom0\default.xbe` itself, reading the headers
   and sections straight to their addresses, and names it in
@@ -509,11 +524,10 @@ Items 8-10 are in for the hard disk and the DVD drive:
   IoQueryVolumeInformation.
 - Not yet: a FATX data cache (only FAT sectors are kept), deep cycle
   checks for directory moves, IRQ-driven disk
-  transfers (so no request is ever pending), media change
-  while a volume is mounted (no remount on STATUS_VERIFY_REQUIRED), DVD
+  transfers (so no request is ever pending), DVD
   authentication itself (the drive model answers as authenticated).
 
-`xkernel_selftest` has 81 checks; the FATX ones run against a 1 MiB FATX
+`xkernel_selftest` has 122 checks (120 with the Focus encoder); the FATX ones run against a 1 MiB FATX
 partition the boot test attaches to the primary master, the CD-ROM and
 XDVDFS ones against a 48-sector XDVDFS disc in the DVD drive, seven check
 AvSetDisplayMode's CRTC, PRAMDAC and encoder set-up (Conexant, or Focus in
@@ -625,7 +639,9 @@ AvSetDisplayMode also programs what a real console needs.  The mode comes
 from the frame buffer's width, the SMC's AV pack, the EEPROM's video
 standard and the user's AV_FLAGS: 1920 wide is 1080i, 1280 wide 720p,
 narrower 480p (HDTV pack with AV_FLAGS_HDTV_480p, or VGA), 576i (PAL-B/G/I
-at 50 Hz) or 480i.  Its raster is the standard timing (480i/480p 858 x 525
+at 50 Hz) or 480i.  720p and 1080i need the HDTV or VGA pack: on composite,
+S-video, RF and SCART AvSetDisplayMode refuses them (STATUS_INVALID_PARAMETER,
+scan-out unchanged; what a console's kernel does there is not known).  Its raster is the standard timing (480i/480p 858 x 525
 at 27 MHz, SD modes as progressive frames at the field rate for the
 encoder's flicker filter; 576i 864 x 625; 720p 1650 x 750 and 1080i
 2200 x 1125 at 74.25 MHz), a smaller frame buffer centred in it.  The NV2A

@@ -70,6 +70,8 @@ struct XISO_VOLUME_EXTENSION {
 	ERWLOCK VolumeMutex;
 	ULONG CachedSector;       // sector held in SectorCache, or ~0
 	PUCHAR SectorCache;       // one sector, for directory walks
+	ULONG MediaGeneration;    // AtapiMediaGeneration() at the mount
+	PDEVICE_OBJECT VolumeDeviceObject;   // the volume's own device object
 };
 using PXISO_VOLUME_EXTENSION = XISO_VOLUME_EXTENSION *;
 

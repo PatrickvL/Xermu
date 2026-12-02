@@ -1857,6 +1857,60 @@ __attribute__((noinline)) void test_tv_encoder_options() {
     check("WSS: widescreen signalling on the Conexant", ok && (rd(0x60) & 0xC0) == 0);
 }
 
+// The A/V pack changed while running (test_xkernel_boot plugs in the pack
+// each "[selftest] av pack: NAME" line names): AV_QUERY_AV_CAPABILITIES
+// follows it, 720p is refused on an SD pack, and the Conexant's outputs
+// follow the pack: CVBS and Y/C (composite, S-video), RGB (SCART), Y/Pb/Pr
+// (HDTV).  These check the kernel's own choices, not a console's.
+namespace {
+bool st_plug_av_pack(const char* name, ULONG pack) {
+    xk_printf("[selftest] av pack: %s\n", name);
+    for (int i = 0; i < 6000; ++i) {   // up to 60 s (see st_wait_tray)
+        ULONG caps = 0;
+        AvSendTVEncoderOption(nullptr, 6, 0, &caps);
+        if ((caps & 0xFF) == pack) return true;
+        LARGE_INTEGER ms10; ms10.QuadPart = -100000;
+        KeDelayExecutionThread(0, 0, &ms10);
+    }
+    return false;
+}
+}  // namespace
+
+__attribute__((noinline)) void test_av_pack_modes() {
+    volatile ULONG* start = reinterpret_cast<volatile ULONG*>(0xFD600800u);
+    auto rd = [](UCHAR reg) { ULONG v = 0; HalReadSMBusValue(0x8B, reg, FALSE, &v); return v; };
+    const bool cx = xk_av_encoder() == AvEncoder::Conexant;
+    bool ok = st_plug_av_pack("composite", AV_PACK_STANDARD);
+    ok = ok && AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && rd(0xD6) == 0x00 && (rd(0x6C) & 0x7F) == 0x46 && rd(0xBA) == 0x24 && rd(0xCE) == 0x19;
+    const ULONG hd = AvSetDisplayMode(nullptr, 0, 0x0A030303, 0x1E, 1280 * 4, 0x00300000);
+    ok = ok && hd == X_STATUS_INVALID_PARAMETER && *start == 0x00200000;
+    const bool composite = ok;
+    ok = st_plug_av_pack("svideo", AV_PACK_SVIDEO) &&
+         AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && rd(0xD6) == 0x00 && rd(0xCE) == 0x19;
+    const bool svideo = ok;
+    ok = st_plug_av_pack("scart", AV_PACK_SCART) &&
+         AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && rd(0xD6) == 0x0C && (rd(0x6C) & 0x7F) == 0x4E && rd(0xBA) == 0x20 && !(rd(0x2E) & 0x40);
+    ok = ok && AvSetDisplayMode(nullptr, 0, 0x0E030303, 0x1E, 1920 * 4, 0x00400000) == X_STATUS_INVALID_PARAMETER;
+    const bool scart = ok;
+    ok = st_plug_av_pack("vga", AV_PACK_VGA) &&
+         AvSetDisplayMode(nullptr, 0, 0x0A030303, 0x1E, 1280 * 4, 0x00300000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && rd(0x2E) == 0xAD;   // HDTV_EN, sync on green: RGB
+    const bool vga = ok;
+    ok = st_plug_av_pack("hdtv", AV_PACK_HDTV) &&
+         AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && (rd(0x2E) & 0x40) && rd(0xD6) == 0x0C && (rd(0x6C) & 0x7F) == 0x46;
+    ok = ok && AvSetDisplayMode(nullptr, 0, 0x0A030303, 0x1E, 1280 * 4, 0x00300000) == X_STATUS_SUCCESS;
+    if (cx) ok = ok && rd(0x2E) == 0xEA;   // 720p on component
+    AvSetDisplayMode(nullptr, 0, 0x04010101, 0x1E, 640 * 4, 0x00200000);
+    if (!(composite && svideo && scart && vga && ok))
+        xk_printf("[selftest] av packs seen: composite %d svideo %d scart %d vga %d hdtv %d\n", composite, svideo, scart, vga, ok);
+    check("A/V pack changes: capabilities follow, HD refused on SD packs, encoder outputs follow the pack",
+          composite && svideo && scart && vga && ok);
+}
+
 // MmClaimGpuInstanceMemory as D3D calls it (twice, as Halo does): the end
 // of the instance memory with its padding, the unclaimed pages freed (in
 // both copies with 128 MB), nothing more on the second call.
@@ -1974,6 +2028,63 @@ __attribute__((noinline)) void test_xdvdfs() {
     ok = ok && s == STATUS_NO_MORE_FILES;
     if (h) NtClose(h);
     check("XDVDFS: enumerate a directory with wildcards", ok);
+}
+
+// ---- Disc swap ----------------------------------------------------------------------
+// The test asks for the eject button (test_xkernel_boot presses it, puts
+// another disc in the open tray, whose test.txt reads "Second disc!!!\n",
+// and presses it again).  Old handles fail, the next open mounts the new
+// disc, and CHECK_VERIFY reports the change once.
+
+extern "C" NTSTATUS XBOXAPI HalReadSMCTrayState(ULONG* state, ULONG* count);
+
+namespace {
+bool st_wait_tray(ULONG want) {
+    // Up to 60 s: idle time passes quickly in the emulator (HLT skips to the
+    // next timer), and the host acts only between its run slices.
+    for (int i = 0; i < 6000; ++i) {
+        ULONG state = 0, count = 0;
+        HalReadSMCTrayState(&state, &count);
+        if (state == want) return true;
+        LARGE_INTEGER ms10; ms10.QuadPart = -100000;
+        KeDelayExecutionThread(0, 0, &ms10);
+    }
+    return false;
+}
+}  // namespace
+
+__attribute__((noinline)) void test_disc_swap() {
+    HANDLE old = nullptr, h = nullptr;
+    char data[32] = {};
+    NTSTATUS s = st_cd_open(&old, "test.txt", ST_FILE_NON_DIRECTORY_FILE);
+    bool ok = NT_SUCCESS(s) && old && st_read(old, data, 15, 0) == 15 && st_bytes_are(data, "Hello, XDVDFS!\n", 15);
+    ULONG count0 = 0, count1 = 0, state = 0;
+    HalReadSMCTrayState(&state, &count0);
+    xk_printf("[selftest] disc swap: press eject\n");
+    const bool opened = st_wait_tray(0x10);
+    const bool closed = opened && st_wait_tray(0x60);
+    HalReadSMCTrayState(&state, &count1);
+    ok = ok && opened && closed && count1 == count0 + 2;
+    NTSTATUS e = STATUS_SUCCESS;
+    if (old) {
+        st_read(old, data, 15, 0, &e);
+        NtClose(old);
+    }
+    ok = ok && e == STATUS_VOLUME_DISMOUNTED;
+    memset(data, 0, sizeof data);
+    s = st_cd_open(&h, "test.txt", ST_FILE_NON_DIRECTORY_FILE);
+    ok = ok && NT_SUCCESS(s) && h && st_read(h, data, 15, 0) == 15 && st_bytes_are(data, "Second disc!!!\n", 15);
+    SELFTEST_IOSB q = {};
+    NTSTATUS v1 = h ? NtDeviceIoControlFile(h, nullptr, nullptr, nullptr, &q, 0x24800 /*IOCTL_CDROM_CHECK_VERIFY*/,
+                                            nullptr, 0, nullptr, 0) : STATUS_UNSUCCESSFUL;
+    NTSTATUS v2 = h ? NtDeviceIoControlFile(h, nullptr, nullptr, nullptr, &q, 0x24800, nullptr, 0, nullptr, 0)
+                    : STATUS_UNSUCCESSFUL;
+    if (h) NtClose(h);
+    if (!ok || v1 != STATUS_VERIFY_REQUIRED || v2 != STATUS_SUCCESS)
+        xk_printf("[selftest] disc swap: opened %d closed %d count %u -> %u, old handle %08x, open %08x, data %c%c%c, "
+                  "CHECK_VERIFY %08x then %08x\n", opened, closed, count0, count1, e, s, data[0], data[1], data[2], v1, v2);
+    ok = ok && v1 == STATUS_VERIFY_REQUIRED && v2 == STATUS_SUCCESS;
+    check("disc swap: old handles fail, the new disc's files open, CHECK_VERIFY reports the change once", ok);
 }
 
 // ---- Exports from nboxkrnl's xermu branch and their neighbours ---------------------
@@ -2758,8 +2869,10 @@ void XBOXAPI selftest_main(void*) {
     test_fatx_rename();
     test_cdrom();
     test_xdvdfs();
+    test_disc_swap();
     test_display_mode();
     test_tv_encoder_options();
+    test_av_pack_modes();
     test_gpu_instance_memory();
     test_xermu_branch_exports();
     test_title_exports();

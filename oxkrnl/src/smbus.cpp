@@ -18,6 +18,7 @@
 
 extern "C" ULONG HalBootSMCVideoMode;
 extern "C" NTSTATUS XBOXAPI HalInitiateShutdown();
+VOID AtapiNoteMediaChange();   // io/atapi.cpp
 
 extern "C" UCHAR XboxEEPROMKey[16];
 extern "C" UCHAR XboxHDKey[16];
@@ -172,6 +173,7 @@ VOID XBOXAPI sci_dpc(KDPC*, void*, void*, void*) {
     if (reason & (0x04 | 0x02 | 0x40)) {   // the tray moved
         ++g_tray_changes;
         g_tray_state = ~0u;
+        AtapiNoteMediaChange();   // a mounted disc volume is no longer the disc in the drive
     }
     if (reason & (0x08 | 0x10)) {   // A/V pack plugged in or unplugged
         ULONG v = 0;

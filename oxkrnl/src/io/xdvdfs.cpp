@@ -25,9 +25,12 @@
 // pass-through answer as a fallback, and the query-information classes.
 // Written here (oxkrnl): mounting from the volume descriptor, the directory
 // tree lookup and the reads over the CD-ROM driver's sectors (cdrom.cpp),
-// directory enumeration, query volume information, and passing the other
-// device controls down to the CD-ROM device.
+// directory enumeration, query volume information, passing the other
+// device controls down to the CD-ROM device, and the media change: when the
+// drive's media generation (atapi.cpp) moves on, the volume dismounts, so its
+// handles fail and the next open mounts the disc in the drive.
 
+#include "atapi.hpp"
 #include "cdrom.hpp"
 #include "xdvdfs.hpp"
 #include <string.h>
@@ -44,11 +47,13 @@ static NTSTATUS XBOXAPI XdvdfsIrpQueryInformation(PDEVICE_OBJECT DeviceObject, P
 static NTSTATUS XBOXAPI XdvdfsIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI XdvdfsIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI XdvdfsIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static VOID XBOXAPI XdvdfsDriverDeleteDevice(PDEVICE_OBJECT DeviceObject);
+static NTSTATUS XBOXAPI XdvdfsDriverDismountVolume(PDEVICE_OBJECT DeviceObject);
 
 static DRIVER_OBJECT XdvdfsDriverObject = {
 	nullptr,                               // DriverStartIo
-	nullptr,                               // DriverDeleteDevice
-	IopUnimplementedDriverDismountVolume,  // DriverDismountVolume
+	XdvdfsDriverDeleteDevice,              // DriverDeleteDevice
+	XdvdfsDriverDismountVolume,            // DriverDismountVolume
 	{
 		XdvdfsIrpCreate,                // IRP_MJ_CREATE
 		XdvdfsIrpClose,                 // IRP_MJ_CLOSE
@@ -91,6 +96,66 @@ static NTSTATUS XdvdfsCompleteRequest(PIRP Irp, NTSTATUS Status, PXISO_VOLUME_EX
 	return Status;
 }
 
+// ---- Media changes -------------------------------------------------------------------
+
+// The volume refuses further requests and leaves the drive, so the next open
+// mounts what is in it now.  The lock is held.  `Delete`: also drop the
+// device's creation reference (from a request, whose file keeps the device
+// alive until it closes); the device goes away with its last file.
+static VOID XdvdfsMarkDismounted(PXISO_VOLUME_EXTENSION Vol, BOOLEAN Delete)
+{
+	Vol->Dismounted = TRUE;
+	Vol->CachedSector = ~0u;
+	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
+	if (Vol->TargetDeviceObject->MountedOrSelfDevice == Vol->VolumeDeviceObject) {
+		Vol->TargetDeviceObject->MountedOrSelfDevice = nullptr;
+	}
+	KfLowerIrql(OldIrql);
+	if (Delete) {
+		IoDeleteDevice(Vol->VolumeDeviceObject);
+	}
+}
+
+// TRUE when the volume is no longer the disc in the drive (dismounted, or the
+// media generation moved on, which dismounts it now).  The lock is held.
+static BOOLEAN XdvdfsMediaGone(PXISO_VOLUME_EXTENSION Vol)
+{
+	if (Vol->Dismounted) {
+		return TRUE;
+	}
+	if (AtapiMediaGeneration() == Vol->MediaGeneration) {
+		return FALSE;
+	}
+	xk_printf("[xdvdfs] the disc changed: volume dismounted\n");
+	XdvdfsMarkDismounted(Vol, TRUE);
+	return TRUE;
+}
+
+static NTSTATUS XBOXAPI XdvdfsDriverDismountVolume(PDEVICE_OBJECT DeviceObject)
+{
+	PXISO_VOLUME_EXTENSION Vol = (PXISO_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	XdvdfsVolumeLockExclusive(Vol);
+	if (Vol->Dismounted) {
+		XdvdfsVolumeUnlock(Vol);
+		return STATUS_VOLUME_DISMOUNTED;
+	}
+	XdvdfsMarkDismounted(Vol, FALSE);
+	XdvdfsVolumeUnlock(Vol);
+	IoDeleteDevice(DeviceObject);
+	return STATUS_SUCCESS;
+}
+
+// The last reference is gone.
+static VOID XBOXAPI XdvdfsDriverDeleteDevice(PDEVICE_OBJECT DeviceObject)
+{
+	PXISO_VOLUME_EXTENSION Vol = (PXISO_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
+	if (Vol->SectorCache) {
+		ExFreePool(Vol->SectorCache);
+		Vol->SectorCache = nullptr;
+	}
+	ObfDereferenceObject(DeviceObject);
+}
+
 // ---- On-disc access -----------------------------------------------------------------
 
 // One sector through the volume's cache.
@@ -99,6 +164,9 @@ static NTSTATUS XdvdfsReadCachedSector(PXISO_VOLUME_EXTENSION Vol, ULONG Sector,
 	if (Vol->CachedSector != Sector) {
 		Vol->CachedSector = ~0u;
 		NTSTATUS Status = CdromReadSectors(Sector, 1, Vol->SectorCache);
+		if (XdvdfsMediaGone(Vol)) {
+			return STATUS_VOLUME_DISMOUNTED;   // read from another disc, or none
+		}
 		if (!NT_SUCCESS(Status)) {
 			return Status;
 		}
@@ -118,6 +186,9 @@ static NTSTATUS XdvdfsReadBytes(PXISO_VOLUME_EXTENSION Vol, ULONGLONG ByteOffset
 		if ((Within == 0) && (Length >= CDROM_SECTOR_SIZE)) {
 			ULONG Count = Length >> 11;
 			NTSTATUS Status = CdromReadSectors(Sector, Count, Buffer);
+			if (XdvdfsMediaGone(Vol)) {
+				return STATUS_VOLUME_DISMOUNTED;
+			}
 			if (!NT_SUCCESS(Status)) {
 				return Status;
 			}
@@ -237,33 +308,6 @@ static NTSTATUS XdvdfsLookup(PXISO_VOLUME_EXTENSION Vol, ULONG DirSector, ULONG 
 
 // ---- Mount ---------------------------------------------------------------------------
 
-static VOID XdvdfsDeleteVolume(PDEVICE_OBJECT DeviceObject)
-{
-	PXISO_VOLUME_EXTENSION VolumeExtension = (PXISO_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
-
-	// NOTE: we never delete the CdRom TargetDeviceObject
-	PDEVICE_OBJECT CdRomDeviceObject = VolumeExtension->TargetDeviceObject;
-	ULONG DeviceObjectHasName = DeviceObject->Flags & DO_DEVICE_HAS_NAME;
-
-	if (VolumeExtension->SectorCache) {
-		ExFreePool(VolumeExtension->SectorCache);
-		VolumeExtension->SectorCache = nullptr;
-	}
-
-	// Set DeletePending flag so that new open requests in IoParseDevice will now fail
-	IoDeleteDevice(DeviceObject);
-
-	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
-	CdRomDeviceObject->MountedOrSelfDevice = nullptr;
-	KfLowerIrql(OldIrql);
-
-	// Dereference DeviceObject because IoCreateDevice creates the object with a ref counter biased by one. Only do this if the device doesn't have a name, because IoDeleteDevice
-	// internally calls ObMakeTemporaryObject for named devices, which dereferences the DeviceObject already
-	if (!DeviceObjectHasName) {
-		ObfDereferenceObject(DeviceObject);
-	}
-}
-
 NTSTATUS XdvdfsCreateVolume(PDEVICE_OBJECT DeviceObject)
 {
 	// Called while holding DeviceObject->DeviceLock.
@@ -321,6 +365,10 @@ NTSTATUS XdvdfsCreateVolume(PDEVICE_OBJECT DeviceObject)
 	memcpy(&VolumeExtension->Timestamp, Cache + 28, 8);
 	VolumeExtension->CachedSector = XDVDFS_VOLUME_DESCRIPTOR_SECTOR;
 	VolumeExtension->SectorCache = Cache;
+	VolumeExtension->VolumeDeviceObject = XdvdfsDeviceObject;
+	// The generation of the disc just read: READ CAPACITY took any pending
+	// UNIT ATTENTION, so what was read is the disc in the drive now.
+	VolumeExtension->MediaGeneration = AtapiMediaGeneration();
 	ExInitializeReadWriteLock(&VolumeExtension->VolumeMutex);
 
 	XdvdfsDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
@@ -348,7 +396,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpCreate(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	ULONG Disposition = (IrpStackPointer->Parameters.Create.Options >> 24) & 0xFF;
 	ULONG CreateOptions = IrpStackPointer->Parameters.Create.Options & 0xFFFFFF;
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 
@@ -484,13 +532,8 @@ static NTSTATUS XBOXAPI XdvdfsIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		--VolumeExtension->FileObjectCount;
 	}
 
-	if ((VolumeExtension->FileObjectCount == 0) && (VolumeExtension->Dismounted)) {
-		XdvdfsVolumeUnlock(VolumeExtension);
-		XdvdfsDeleteVolume(DeviceObject);
-	}
-	else {
-		XdvdfsVolumeUnlock(VolumeExtension);
-	}
+	// (A dismounted volume's device goes away with its last reference.)
+	XdvdfsVolumeUnlock(VolumeExtension);
 
 	Irp->IoStatus.Status = STATUS_SUCCESS;
 	IofCompleteRequest(Irp, IO_NO_INCREMENT);
@@ -524,7 +567,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
 	Irp->IoStatus.Information = 0;
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 
@@ -592,7 +635,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP
 	PXISO_VOLUME_EXTENSION VolumeExtension = (PXISO_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
 	XdvdfsVolumeLockExclusive(VolumeExtension);
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 
@@ -616,7 +659,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpQueryInformation(PDEVICE_OBJECT DeviceObject, P
 	PFILE_OBJECT FileObject = IrpStackPointer->FileObject;
 	PXISO_FILE_INFO FileInfo = (PXISO_FILE_INFO)FileObject->FsContext2;
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 
@@ -695,7 +738,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpQueryVolumeInformation(PDEVICE_OBJECT DeviceObj
 	XdvdfsVolumeLockExclusive(VolumeExtension);
 	PIO_STACK_LOCATION IrpStackPointer = IoGetCurrentIrpStackLocation(Irp);
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 
@@ -810,7 +853,7 @@ static NTSTATUS XBOXAPI XdvdfsIrpDirectoryControl(PDEVICE_OBJECT DeviceObject, P
 	PFILE_OBJECT FileObject = IrpStackPointer->FileObject;
 	PXISO_FILE_INFO FileInfo = (PXISO_FILE_INFO)FileObject->FsContext2;
 
-	if (VolumeExtension->Dismounted) {
+	if (XdvdfsMediaGone(VolumeExtension)) {
 		return XdvdfsCompleteRequest(Irp, STATUS_VOLUME_DISMOUNTED, VolumeExtension);
 	}
 	if (FileObject->Flags & FO_CLEANUP_COMPLETE) {

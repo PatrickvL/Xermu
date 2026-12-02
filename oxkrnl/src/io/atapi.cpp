@@ -278,6 +278,18 @@ NTSTATUS AtapiSenseToStatus(const ATAPI_SENSE& Sense)
 static NTSTATUS AtapiExecuteMode(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer,
 	ULONG Length, ULONG* Transferred, ATAPI_SENSE* Sense, bool Dma);
 
+static volatile LONG g_media_generation;
+
+ULONG AtapiMediaGeneration()
+{
+	return (ULONG)g_media_generation;
+}
+
+VOID AtapiNoteMediaChange()
+{
+	__atomic_add_fetch(&g_media_generation, 1, __ATOMIC_SEQ_CST);
+}
+
 NTSTATUS AtapiExecute(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirection Direction, void* Buffer, ULONG Length,
 	ULONG* Transferred, ATAPI_SENSE* Sense)
 {
@@ -292,24 +304,35 @@ static NTSTATUS AtapiExecuteMode(const UCHAR Cdb[ATAPI_PACKET_SIZE], AtapiDirect
 	if (!IdexAcquireChannel()) {
 		return X_STATUS_DEVICE_NOT_READY;
 	}
-	NTSTATUS Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved, Dma);
-	if (Status == (NTSTATUS)X_STATUS_VERIFY_REQUIRED) {
-		// CHECK CONDITION: ask the drive why.
-		UCHAR rs[ATAPI_PACKET_SIZE] = { SCSIOP_REQUEST_SENSE, 0, 0, 0, 18 };
-		UCHAR data[18] = {};
-		ULONG n = 0;
-		if (XK_NT_SUCCESS(AtapiPacket(rs, AtapiDirection::In, data, sizeof(data), &n)) && n >= 14) {
-			sense.Key = data[2] & 0x0F;
-			sense.Asc = data[12];
-			sense.Ascq = data[13];
-			Status = AtapiSenseToStatus(sense);
-			if (XK_NT_SUCCESS(Status)) {
-				Status = X_STATUS_IO_DEVICE_ERROR;   // an error without a reason
+	NTSTATUS Status;
+	for (int attempt = 0;; ++attempt) {
+		sense = {};
+		Status = AtapiPacket(Cdb, Direction, Buffer, Length, &moved, Dma);
+		if (Status == (NTSTATUS)X_STATUS_VERIFY_REQUIRED) {
+			// CHECK CONDITION: ask the drive why.
+			UCHAR rs[ATAPI_PACKET_SIZE] = { SCSIOP_REQUEST_SENSE, 0, 0, 0, 18 };
+			UCHAR data[18] = {};
+			ULONG n = 0;
+			if (XK_NT_SUCCESS(AtapiPacket(rs, AtapiDirection::In, data, sizeof(data), &n)) && n >= 14) {
+				sense.Key = data[2] & 0x0F;
+				sense.Asc = data[12];
+				sense.Ascq = data[13];
+				Status = AtapiSenseToStatus(sense);
+				if (XK_NT_SUCCESS(Status)) {
+					Status = X_STATUS_IO_DEVICE_ERROR;   // an error without a reason
+				}
+			}
+			else {
+				sense.Key = SCSI_SENSE_HARDWARE_ERROR;
+				Status = X_STATUS_IO_DEVICE_ERROR;
 			}
 		}
-		else {
-			sense.Key = SCSI_SENSE_HARDWARE_ERROR;
-			Status = X_STATUS_IO_DEVICE_ERROR;
+		if (sense.Key != SCSI_SENSE_UNIT_ATTENTION || sense.Asc != SCSI_ADSENSE_MEDIUM_CHANGED) {
+			break;
+		}
+		AtapiNoteMediaChange();   // a disc was put in
+		if (Sense || attempt) {
+			break;
 		}
 	}
 	IdexReleaseChannel();

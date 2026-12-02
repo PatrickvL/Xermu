@@ -10,7 +10,9 @@
 //    EEPROM's video standard and refresh, the user's AV_FLAGS (480p, 720p,
 //    1080i, widescreen, 60 Hz).  1920 wide is 1080i, 1280 wide 720p;
 //    narrower is 480p on an HDTV pack with AV_FLAGS_HDTV_480p and on VGA,
-//    else 576i for PAL-B/G/I at 50 Hz and 480i otherwise.  The height is
+//    else 576i for PAL-B/G/I at 50 Hz and 480i otherwise.  720p and 1080i
+//    need the HDTV (component) or VGA pack: on the SD packs (composite,
+//    S-video, RF, SCART) AvSetDisplayMode refuses them.  The height is
 //    the standard one for the width (480 for SD), or 576 when the Mode
 //    names a 576-line PAL-I mode.
 //  - The raster: the standard timing of the mode (BT.601 / SMPTE 296M /
@@ -251,9 +253,16 @@ extern "C" ULONG XBOXAPI AvSetDisplayMode(void* register_base, ULONG, ULONG mode
             bytes = 2; depth = 2; control |= GENERAL_CONTROL_ALT_MODE_SEL; break;
         default: break;                               // (LIN_)A8R8G8B8, (LIN_)X8R8G8B8
         }
+        const AvMode m = build_mode(pitch / bytes, mode);
+        if ((m.kind == AvKind::P720 || m.kind == AvKind::I1080) && m.pack != AV_PACK_HDTV && m.pack != AV_PACK_VGA) {
+            // 720p and 1080i need the component (HDTV) or VGA outputs: the SD
+            // packs carry 480i/576i only.  The scan-out stays as it is.
+            xk_printf("[av] AvSetDisplayMode: %u wide needs an HDTV or VGA pack (pack %u): refused\n", pitch / bytes,
+                      m.pack);
+            return X_STATUS_INVALID_PARAMETER;
+        }
         nv.r32(NV_PRAMDAC_GENERAL_CONTROL) = control;
         nv.cr(0x1F, 0x57);                            // unlock the extended CRTC registers
-        const AvMode m = build_mode(pitch / bytes, mode);
         const ModeKey key{m.kind, m.tv, m.pack, m.r.hactive, m.r.vactive, pitch, depth, g_encoder, (mode & 0x10000000u) != 0};
         if (!g_mode_set || !(key == g_mode)) {
             set_timing(nv, m.r, pitch, depth);

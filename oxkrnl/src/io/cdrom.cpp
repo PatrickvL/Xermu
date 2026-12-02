@@ -59,6 +59,7 @@ static DRIVER_OBJECT CdromDriverObject = {
 };
 
 PDEVICE_OBJECT CdromDeviceObject;
+static ULONG CdromVerifiedGeneration;   // the media generation CHECK_VERIFY last reported
 
 
 BOOLEAN CdromInitDriver()
@@ -239,8 +240,16 @@ static NTSTATUS XBOXAPI CdromIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP 
 	case IOCTL_CDROM_CHECK_VERIFY:
 	case IOCTL_STORAGE_CHECK_VERIFY:
 		// Is there a readable disc?  TEST UNIT READY, with REQUEST SENSE on a
-		// CHECK CONDITION (no media, becoming ready, media changed).
+		// CHECK CONDITION (no media, becoming ready).  A medium change since
+		// the last check is reported once, as STATUS_VERIFY_REQUIRED.
 		Status = AtapiTestUnitReady();
+		if (NT_SUCCESS(Status)) {
+			const ULONG Generation = AtapiMediaGeneration();
+			if (Generation != CdromVerifiedGeneration) {
+				CdromVerifiedGeneration = Generation;
+				Status = STATUS_VERIFY_REQUIRED;
+			}
+		}
 		break;
 
 	case IOCTL_SCSI_PASS_THROUGH_DIRECT:

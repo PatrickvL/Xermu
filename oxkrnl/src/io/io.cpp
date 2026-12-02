@@ -972,6 +972,12 @@ NTSTATUS XBOXAPI IoParseDevice(PVOID ParseObject, POBJECT_TYPE ObjectType, ULONG
 		OpenPacket->FileObject = nullptr;
 		IopDereferenceDeviceObject(MountedDeviceObject);
 
+		// The volume left the device while the request ran (the disc in the
+		// drive changed): open again on what is mounted now.
+		if ((Status == STATUS_VOLUME_DISMOUNTED) && !OpenPacket->RelatedFileObject &&
+			(ParsedDeviceObject->MountedOrSelfDevice != MountedDeviceObject)) {
+			return IoParseDevice(ParseObject, ObjectType, Attributes, Name, RemainingName, Context, Object);
+		}
 		return OpenPacket->FinalStatus = Status;
 	}
 
