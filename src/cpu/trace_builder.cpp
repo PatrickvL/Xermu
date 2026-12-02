@@ -507,6 +507,16 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             goto advance;
         }
 
+        // ---- PREFETCHh (SSE): a hint that never faults and has no
+        //      architectural effect, so nothing touches guest memory (Linux
+        //      prefetches through NULL list pointers and would retry a #PF
+        //      forever in its prefetch-erratum check). ----
+        if (insn.mnemonic == ZYDIS_MNEMONIC_PREFETCHNTA || insn.mnemonic == ZYDIS_MNEMONIC_PREFETCHT0 ||
+            insn.mnemonic == ZYDIS_MNEMONIC_PREFETCHT1 || insn.mnemonic == ZYDIS_MNEMONIC_PREFETCHT2) {
+            e.emit8(0x90);
+            goto advance;
+        }
+
         // ---- Dispatch table handler ----
         {
             // A REP prefix on BSF/BSR is ignored by a Pentium III, but the

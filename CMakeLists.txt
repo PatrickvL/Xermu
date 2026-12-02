@@ -1018,6 +1018,7 @@ set(TEST_ASM_FILES
     src/tests/spin_reads.asm
     src/tests/determinism.asm
     src/tests/pit_pmtmr.asm
+    src/tests/prefetch_nofault.asm
 )
 
 if(NASM_EXECUTABLE)
