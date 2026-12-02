@@ -5,9 +5,10 @@
 // The emulator pushes PCM on its CPU thread (Ac97State, in device time); SDL
 // pulls on its audio thread.  Between them is a bounded single-producer /
 // single-consumer ring: a push that does not fit is dropped (emulation ahead
-// of real time), a pull that finds too little plays silence for the rest
-// (emulation behind).  Neither side waits for the other, and nothing of the
-// host's audio timing goes back to the guest.  SDL converts rate and channel
+// of real time), a pull that finds too little fades to silence and waits
+// for some sound before it fades in again (emulation behind: pull()).
+// Neither side waits for the other, and nothing of the host's audio timing
+// goes back to the guest.  SDL converts rate and channel
 // layout to the device's; the device (null: the default) and the ring's
 // length are parameters.
 //
@@ -133,6 +134,7 @@ public:
         rate_ = xbox_rate;
         channels_ = 2;
         pull_channels_.store(2, std::memory_order_relaxed);
+        pull_rate_.store(xbox_rate, std::memory_order_relaxed);
         drift_.reset();
         if (!stream_) {
             head_.store(0, std::memory_order_relaxed);
@@ -142,6 +144,8 @@ public:
         SDL_LockAudioStream(stream_);
         head_.store(0, std::memory_order_relaxed);
         tail_.store(0, std::memory_order_relaxed);
+        starved_ = true;                       // pull is kept out by the stream's lock
+        fade_in_left_ = decay_left_ = 0;
         const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels_, (int)rate_};
         SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
         SDL_ClearAudioStream(stream_);
@@ -185,6 +189,7 @@ public:
             rate_ = rate;
             channels_ = channels;
             pull_channels_.store(channels, std::memory_order_relaxed);
+            pull_rate_.store(rate, std::memory_order_relaxed);
             const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels, (int)rate};
             SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
         }
@@ -211,55 +216,79 @@ public:
     }
 
 private:
-    // SDL's audio thread: hand the stream what it asks for.
+    // SDL's audio thread: hand the stream what it asks for.  When the ring
+    // runs dry (emulation behind real time) the output does not stop dead:
+    // the last frame played decays to silence over kFadeMs; it then waits
+    // until the ring holds kResumeMs of sound (at most half of it) and comes
+    // back with a fade-in over kFadeMs.  Output side only: the guest never
+    // sees any of it.
     static void SDLCALL pull(void* user, SDL_AudioStream* stream, int additional, int /*total*/) {
         auto* self = static_cast<SdlAudioSink*>(user);
         int16_t buf[1020];               // whole frames of 1, 2 or 6 channels
         uint32_t want = (uint32_t)additional / 2;
         const uint32_t cap = (uint32_t)self->ring_.size();
         const uint32_t ch = std::clamp<uint32_t>(self->pull_channels_.load(std::memory_order_relaxed), 1, 6);
+        const uint32_t rate = std::max<uint32_t>(self->pull_rate_.load(std::memory_order_relaxed), 8000);
+        const uint32_t fade = std::max<uint32_t>(rate * kFadeMs / 1000, 1);            // frames
+        const uint32_t limit = (uint32_t)((uint64_t)rate * self->ring_ms_ / 1000);     // frames the ring holds
+        const uint32_t resume = std::max<uint32_t>(std::min<uint32_t>(rate * kResumeMs / 1000, limit / 2), 1);
         bool short_of = false;
         while (want > 0) {
             const uint32_t head = self->head_.load(std::memory_order_acquire);
             uint32_t tail = self->tail_.load(std::memory_order_relaxed);
-            const uint32_t avail = (head - tail + cap) % cap;
-            uint32_t n = want < 1020 ? want : 1020;
-            uint32_t got = n <= avail ? n : avail;
-            got -= got % ch;
-            for (uint32_t i = 0; i < got; ++i, tail = (tail + 1) % cap) buf[i] = self->ring_[tail];
-            self->tail_.store(tail, std::memory_order_release);
-            if (got < n) {               // underrun: silence for the rest
-                for (uint32_t i = got; i < n; ++i) buf[i] = 0;
-                short_of = true;
+            uint32_t avail = (head - tail + cap) % cap / ch;                              // frames
+            const uint32_t n = (want < 1020 ? want : 1020) / ch * ch;
+            if (n == 0) break;
+            for (uint32_t f = 0; f < n / ch; ++f) {
+                int16_t* out = buf + f * ch;
+                if (self->starved_ && avail >= resume) {                                  // sound again
+                    self->starved_ = false;
+                    self->fade_in_left_ = fade;
+                    ++self->resumes_;
+                    self->boundary_ = true;
+                }
+                if (!self->starved_ && avail > 0) {
+                    for (uint32_t c = 0; c < ch; ++c, tail = (tail + 1) % cap) out[c] = self->ring_[tail];
+                    --avail;
+                    if (self->fade_in_left_) {                                             // fade-in
+                        const float g = 1.0f - float(self->fade_in_left_) / float(fade);
+                        for (uint32_t c = 0; c < ch; ++c) out[c] = int16_t(out[c] * g);
+                        --self->fade_in_left_;
+                    }
+                    for (uint32_t c = 0; c < ch; ++c) self->decay_from_[c] = out[c];
+                } else {
+                    if (!self->starved_) {                                                 // out of sound
+                        self->starved_ = true;
+                        self->decay_left_ = fade;
+                        ++self->starvations_;
+                        self->boundary_ = true;
+                    }
+                    short_of = true;
+                    if (self->decay_left_) {                                               // fade-out
+                        const float g = float(--self->decay_left_) / float(fade);
+                        for (uint32_t c = 0; c < ch; ++c) out[c] = int16_t(self->decay_from_[c] * g);
+                    } else {
+                        for (uint32_t c = 0; c < ch; ++c) out[c] = 0;
+                    }
+                }
+                if (self->boundary_) {                                                     // a click left?
+                    for (uint32_t c = 0; c < ch; ++c)
+                        if (std::abs(int(out[c]) - int(self->prev_out_[c])) > kHardEdge) { ++self->hard_edges_; break; }
+                    self->boundary_ = false;
+                }
+                for (uint32_t c = 0; c < ch; ++c) self->prev_out_[c] = out[c];
             }
-            self->count_edges(buf, got, n, ch);
+            self->tail_.store(tail, std::memory_order_release);
             SDL_PutAudioStreamData(stream, buf, (int)(n * 2));
             want -= n;
         }
         if (short_of) ++self->underruns_;
     }
-    // The output's starvation edges (audio thread): a step larger than
-    // kHardEdge between the frame before and the frame after a boundary
-    // (sound -> silence, silence -> sound) on any channel is a hard edge,
-    // heard as a click.
+    // Hard edge: a step larger than this between two output frames across a
+    // sound / silence boundary, on any channel (heard as a click).
     static constexpr int kHardEdge = 2048;
-    void count_edges(const int16_t* buf, uint32_t got, uint32_t n, uint32_t ch) {
-        auto edge = [&](const int16_t* a, const int16_t* b) {
-            for (uint32_t c = 0; c < ch; ++c)
-                if (std::abs(int(a[c]) - int(b[c])) > kHardEdge) { ++hard_edges_; return; }
-        };
-        if (got > 0 && starved_) {                       // sound again
-            ++resumes_;
-            edge(prev_out_, buf);
-            starved_ = false;
-        }
-        if (got < n && !starved_) {                      // out of sound
-            ++starvations_;
-            edge(got ? buf + got - ch : prev_out_, buf + got);
-            starved_ = true;
-        }
-        if (n >= ch) for (uint32_t c = 0; c < ch; ++c) prev_out_[c] = buf[n - ch + c];
-    }
+    static constexpr uint32_t kFadeMs = 3;      // fade-out on starvation, fade-in on resume
+    static constexpr uint32_t kResumeMs = 30;   // sound buffered before playing again (at most half the ring)
     void resize_ring() {
         // Room for up to 6 channels at 48 kHz (push limits the fill).
         ring_.assign((size_t)48 * ring_ms_ * 6 + 1, 0);
@@ -278,7 +307,12 @@ private:
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<uint64_t> dropped_{0}, underruns_{0};
     std::atomic<uint32_t> pull_channels_{2};          // the ring's layout (pull's frame size)
-    bool             starved_ = true;                  // audio thread: the output is silent for want of sound
-    int16_t          prev_out_[6] = {};                // audio thread: the last frame output
+    std::atomic<uint32_t> pull_rate_{48000};          // the ring's sample rate
+    // Audio thread: starvation state, the fades, the last frame output.
+    bool             starved_ = true;                  // silent for want of sound (also at the start)
+    bool             boundary_ = false;                // the next frame follows a sound / silence change
+    uint32_t         fade_in_left_ = 0, decay_left_ = 0;
+    int16_t          decay_from_[6] = {};              // the last sound frame (the fade-out starts there)
+    int16_t          prev_out_[6] = {};
     std::atomic<uint64_t> starvations_{0}, resumes_{0}, hard_edges_{0};
 };
