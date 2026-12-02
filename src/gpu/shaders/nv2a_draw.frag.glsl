@@ -60,6 +60,7 @@ layout(location = 12) flat in float v_wslope;   // w-buffer polygon offset slope
 layout(location = 11, component = 1) noperspective in float v_zlo;   // exact depth (vertex shader)
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
+layout(location = 13, component = 1) noperspective in vec2 v_lsmooth;   // smoothed lines (vertex shader)
 layout(location = 13) noperspective in float v_rw;   // 1 / w, for TEXTURE_PERSPECTIVE_ENABLE off   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
@@ -1265,6 +1266,8 @@ void main() {
     vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
     vec4 color = q8(vec4(rgb, alpha));
+    // Smoothed lines (see the vertex shader): alpha times the coverage.
+    if (v_lsmooth.y > 0.0) color.a *= clamp(v_lsmooth.y - abs(v_lsmooth.x), 0.0, 1.0);
 
     // ---- Raster operations ----
     uint x = DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS;

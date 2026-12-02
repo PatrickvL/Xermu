@@ -46,6 +46,10 @@ layout(location = 11, component = 1) noperspective out float v_zlo;
 layout(location = 12, component = 1) flat out float v_zhi;
 layout(location = 12, component = 2) flat out float v_zok;
 layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE_PERSPECTIVE_ENABLE off)
+// Smoothed lines: the distance from the line's centre and the half width
+// plus a half, both in samples across the line ((0, 0) for everything
+// else; see main).
+layout(location = 13, component = 1) noperspective out vec2 v_lsmooth;
 
 const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
@@ -111,6 +115,26 @@ uint fill_corner(uint draw, uint prim, uint e, uint k, out uint m, out bool odd)
     case 10u: return k;                                      // POLYGON
     default:  return p * 3u + k;                             // TRIANGLES
     }
+}
+
+// FRONT_POLYGON_MODE LINE: the order in which a polygon's edges are drawn
+// (wide edges overlap at the corners, the later one on top).  Line_width
+// pages match the hardware when each polygon is taken as its triangles
+// (quads and polygons a fan from corner 0, quad strips the strip's two
+// triangles a b c / c b d) and each triangle draws its edges b-c, c-a,
+// a-b, leaving out the edges inside the polygon: element e's edge, as an
+// edge index for fill_corner (edge j runs from corner j to j + 1).
+// Triangle strips are untested (no golden page); they follow the rule
+// with the odd triangles' a b c = p + 1, p, p + 2.
+uint fill_edge(uint draw, uint prim, uint e) {
+    uint n = ds(draw, DS_STREAM_COUNT);
+    uint m = prim == 8u || prim == 9u ? 4u : prim == 10u ? max(n, 1u) : 3u;
+    uint p = e / m, r = e % m, j;
+    if (prim == 6u && (p & 1u) != 0u) j = 2u - r;            // odd strip triangles: 2 1 0
+    else if (m == 3u) j = (r + 1u) % 3u;                     // 1 2 0
+    else if (prim == 9u) j = (r + 3u) % 4u;                  // QUAD_STRIP corners 0 1 3 2: 3 0 1 2
+    else j = r == 0u ? 1u : r == 1u ? 0u : r;                // QUADS / POLYGON fan: 1 0 2 3 ...
+    return p * m + j;
 }
 
 // ===================== Vertex attribute decode =============================
@@ -720,6 +744,7 @@ void main() {
     bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
     vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
     v_point = vec2(0.0);
+    v_lsmooth = vec2(0.0);
     // The stream vertices to transform (one call site of transform_vertex:
     // the vertex program interpreter and the fixed function are large).
     // Lines transform the segment's other end first; the vertex's own
@@ -752,10 +777,10 @@ void main() {
     } else if (line) {
         uint a, b;
         if (fill_line) {
-            uint m;
-            a = fill_corner(draw, prim, lv / 6u, 0u, m, odd);
-            b = fill_corner(draw, prim, lv / 6u, 1u, m, odd);
-            pre = fill_corner(draw, prim, lv / 6u, 2u, m, odd);
+            uint m, fe = fill_edge(draw, prim, lv / 6u);
+            a = fill_corner(draw, prim, fe, 0u, m, odd);
+            b = fill_corner(draw, prim, fe, 1u, m, odd);
+            pre = fill_corner(draw, prim, fe, 2u, m, odd);
         } else {
             uint seg = lv / 6u, n = ds(draw, DS_STREAM_COUNT);
             a = prim == 2u ? seg * 2u : seg;
@@ -859,10 +884,37 @@ void main() {
     } else if (line) {
         // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
         // across the segment.
-        vec2 d = (corner.x == 0.0 ? other.xy - screen.xy : screen.xy - other.xy) * aa;
+        // The width is in pixels whatever the anti-aliasing (3D_primitive
+        // *-ps: a 1-pixel vertical line on a CENTER_CORNER_2 surface
+        // covers both samples of its pixel).
+        vec2 d = corner.x == 0.0 ? other.xy - screen.xy : screen.xy - other.xy;
         vec2 nrm = dot(d, d) > 0.0 ? normalize(vec2(-d.y, d.x)) : vec2(0.0, 1.0);
-        float width = max(float(vs_read(NV097_SET_LINE_WIDTH) & 0x1FFu) / 8.0, 1.0);
-        screen.xy += nrm * (corner.y - 0.5) * width / aa;
+        // (6.3; 64 pixels and more draw 1 pixel wide: Line_width 0064.x and
+        // FFFFFFFF are thin, 0063.7 is not.)
+        uint lw = vs_read(NV097_SET_LINE_WIDTH);
+        float width = lw >= 0x200u ? 1.0 : max(float(lw) / 8.0, 1.0);
+        // Diagonal lines are wider: the half width is (w / 2) (max + min / 2)
+        // / length of the segment's |dx|, |dy| (an approximate length over
+        // the exact one).  Line_width pages: 9.5 / 21 / 45 degree edges
+        // measure 1.07 / 1.12 / 1.08 times w, axis-aligned ones w.
+        vec2 ad = abs(d);
+        if (dot(d, d) > 0.0) width *= (max(ad.x, ad.y) + 0.5 * min(ad.x, ad.y)) / length(d);
+        // SET_LINE_SMOOTH_ENABLE with SET_SMOOTHING_CONTROL's multisample
+        // enable [3:0] clear: the coverage of a one-sample box filter
+        // across the line, in samples (k: one sample across the line in
+        // pixels), which the fragment shader multiplies into alpha.  The
+        // quad grows by k so that it reaches coverage 0.  3D_primitive
+        // Line*-ls (2 x 1 samples): a horizontal line at y + 0.75 covers
+        // its rows 0.75 / 0.25 (a tent); a vertical one covers its
+        // samples 1 / 0.76 / 0.24 (a trapezoid two samples wide).
+        bool smooth_line = !fill_line && vs_read(0x0320u) != 0u && (vs_read(0x1D7Cu) & 0xFu) == 0u;
+        float k = smooth_line ? length(nrm / aa) : 0.0;
+        screen.xy += nrm * (corner.y - 0.5) * (width + k);
+        // Ties: an edge on a pixel centre covers it on the right, not the
+        // left (Line_width 0003.0 / 0005.0: a vertical line at x = 160.0
+        // draws 159..161 / 158..162).
+        screen.x += 1.0 / 256.0;
+        if (smooth_line) v_lsmooth = vec2((corner.y - 0.5) * (width + k), 0.5 * (width + k)) / k;
     }
 
     // Screen space → clip space of the render target (surface pixel x maps
