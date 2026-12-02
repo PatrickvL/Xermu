@@ -78,6 +78,12 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     return plan;
 }
 
+// Any reboot keeps the EEPROM: the user settings the last image saved go
+// to the next boot in `cfg` (with those it was started with).
+inline void carry_saved_settings(const xbe::XbeHeap& heap, BootConfig& cfg) {
+    cfg.saved_settings.assign(heap.saved_settings.begin(), heap.saved_settings.end());
+}
+
 // A quick reboot (HalReturnToFirmware(QuickReboot)) keeps the pages the
 // image persisted (MmPersistContiguousMemory) and the saved frame buffer
 // address (AvSetSavedDataAddress): hand them to the next boot in `cfg`,

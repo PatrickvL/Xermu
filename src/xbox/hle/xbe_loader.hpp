@@ -147,7 +147,9 @@ static constexpr uint32_t HLE_APC_RETURN           = MAX_KERNEL_ORDINALS + 11;
 // The thread notify routines (PsSetCreateThreadNotifyRoutine) a thread
 // creation called returned: [ESP] = the creation's status (hle_kernel.hpp).
 static constexpr uint32_t HLE_NOTIFY_RETURN        = MAX_KERNEL_ORDINALS + 12;
-static constexpr uint32_t HLE_LAST_STUB            = HLE_NOTIFY_RETURN;
+// The shutdown notification routines (HalInitiateShutdown) returned.
+static constexpr uint32_t HLE_SHUTDOWN_RETURN      = MAX_KERNEL_ORDINALS + 13;
+static constexpr uint32_t HLE_LAST_STUB            = HLE_SHUTDOWN_RETURN;
 // Stubs that keep the routine's EAX on the stack: PUSH EAX; MOV EAX, ord; INT 0x20.
 inline constexpr bool hle_stub_keeps_eax(uint32_t ord) {
     return ord == HLE_SEH_RETURN || ord == HLE_IO_COMPLETION_RETURN || ord == HLE_IO_SYNC_RETURN ||

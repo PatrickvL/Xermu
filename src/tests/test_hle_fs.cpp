@@ -1,6 +1,6 @@
 // test_hle_fs.cpp — unit tests for the HLE kernel's host-backed file system
 // (src/xbox/hle/hle_fs.hpp): name resolution, create dispositions, file I/O,
-// directory enumeration and raw partitions.
+// directory enumeration, raw partitions and the title media's tray.
 #include "xbox/hle/hle_fs.hpp"
 #include <chrono>
 #include <cstdio>
@@ -239,12 +239,54 @@ static void test_guest_file_times(HleFs& fs, const fsys::path& dvd) {
     (void)dvd;
 }
 
+static void test_dvd_tray(HleFs& fs, const fsys::path& dvd, const fsys::path& dvd2) {
+    printf("=== the title media's tray and disc changes ===\n");
+    uint32_t h = 0, h2 = 0;
+    CHECK(fs.dvd_ready());
+    CHECK(fs.create("D:\\media\\font.xpr", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    uint8_t buf[4] = {};
+    uint32_t done = 0;
+    // Tray open: no medium for opens and reads.
+    fs.set_dvd_tray(true);
+    CHECK(!fs.dvd_ready() && fs.dvd_medium());
+    CHECK(fs.create("D:\\default.xbe", 0, GENERIC_READ, OPEN, 0, h2).status == NO_MEDIA_IN_DEVICE && h2 == 0);
+    CHECK(fs.read(h, buf, 4, 0, done) == NO_MEDIA_IN_DEVICE);
+    // The same disc back: its files read on.
+    fs.set_dvd_tray(false);
+    CHECK(fs.read(h, buf, 4, 0, done) == SUCCESS && done == 4 && memcmp(buf, "font", 4) == 0);
+    // Taken out: closed without a disc, still no medium.
+    fs.set_dvd_tray(true);
+    fs.set_dvd_none();
+    fs.set_dvd_tray(false);
+    CHECK(!fs.dvd_medium() && !fs.dvd_ready());
+    CHECK(fs.create("D:\\default.xbe", 0, GENERIC_READ, OPEN, 0, h2).status == NO_MEDIA_IN_DEVICE);
+    // Another disc: new opens see it, files of the old one are invalid.
+    fs.set_dvd_tray(true);
+    fs.set_dvd_dir(dvd2.string());
+    fs.set_dvd_tray(false);
+    CHECK(fs.dvd_ready());
+    CHECK(fs.read(h, buf, 4, 0, done) == FILE_INVALID);
+    CHECK(fs.create("D:\\default.xbe", 0, GENERIC_READ, OPEN, 0, h2).status == SUCCESS);
+    CHECK(read_all(fs, h2) == "DISC2");
+    fs.close(h2);
+    fs.close(h);
+    // set_dvd_image(nullptr) takes the disc out too; the first disc back.
+    fs.set_dvd_image(nullptr);
+    CHECK(!fs.dvd_medium());
+    fs.set_dvd_dir(dvd.string());
+    CHECK(fs.create("D:\\default.xbe", 0, GENERIC_READ, OPEN, 0, h2).status == SUCCESS);
+    CHECK(read_all(fs, h2) == "XBEH");
+    fs.close(h2);
+}
+
 int main() {
     fsys::path root = fsys::temp_directory_path() / ("xermu_hle_fs_test_" + std::to_string(
         std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::path dvd = root / "dvd", hdd = root / "hdd";
     write_host(dvd / "media" / "Font.xpr", "font-data");
     write_host(dvd / "default.xbe", "XBEH");
+    const fsys::path dvd2 = root / "dvd2";
+    write_host(dvd2 / "default.xbe", "DISC2");
 
     {
         HleFs fs;
@@ -258,6 +300,7 @@ int main() {
         test_directory_enumeration(fs);
         test_raw_partitions(fs, hdd, dvd);
         test_guest_file_times(fs, dvd);
+        test_dvd_tray(fs, dvd, dvd2);
     }
     std::error_code ec;
     fsys::remove_all(root, ec);

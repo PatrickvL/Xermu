@@ -1124,6 +1124,7 @@ struct App {
         // A quick reboot keeps the pages the title persisted and its saved
         // frame buffer (the next title's loading screen); nothing else.
         xbox::carry_persisted_memory(sys.hle_heap, *sys.exec, sys.hle_heap.relaunch.routine, plan.cfg);
+        xbox::carry_saved_settings(sys.hle_heap, plan.cfg);   // the EEPROM's user settings
         if (plan.blocked) {
             // The disc image may ask again: stop going round.
             if (++blocked_relaunches > 3) {

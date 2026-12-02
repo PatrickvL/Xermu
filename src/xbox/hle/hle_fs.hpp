@@ -69,6 +69,10 @@ constexpr uint32_t NOT_A_DIRECTORY        = xboxkrnl::status::X_STATUS_NOT_A_DIR
 constexpr uint32_t DIRECTORY_NOT_EMPTY    = xboxkrnl::status::X_STATUS_DIRECTORY_NOT_EMPTY;
 constexpr uint32_t INVALID_DEVICE_REQUEST = xboxkrnl::status::X_STATUS_INVALID_DEVICE_REQUEST;
 constexpr uint32_t NOT_IMPLEMENTED        = xboxkrnl::status::X_STATUS_NOT_IMPLEMENTED;
+// The title media's drive without a disc (tray open, or closed and empty),
+// and a file opened on a disc taken out since (set_dvd_tray, set_dvd_image).
+constexpr uint32_t NO_MEDIA_IN_DEVICE     = 0xC0000013u;
+constexpr uint32_t FILE_INVALID           = 0xC0000098u;
 } // namespace fs_status
 
 // Bounds-checked access to guest physical memory.
@@ -149,6 +153,7 @@ public:
             links_ = std::move(o.links_); handles_ = std::move(o.handles_);
             raw_sectors_ = std::move(o.raw_sectors_);
             dvd_image_ = std::move(o.dvd_image_);
+            dvd_tray_open_ = o.dvd_tray_open_; dvd_medium_ = o.dvd_medium_; dvd_gen_ = o.dvd_gen_;
             cluster_sectors_ = std::move(o.cluster_sectors_);
             fallback_handle_ = o.fallback_handle_;
             title_updates_ = o.title_updates_;
@@ -171,6 +176,9 @@ public:
         links_.clear();
         raw_sectors_.clear();
         dvd_image_.reset();
+        dvd_tray_open_ = false;
+        dvd_medium_ = !dvd_dir.empty();
+        dvd_gen_ = 0;
         hdd_dir_ = hdd_dir;
         dvd_misses_.store(0, std::memory_order_relaxed);
         {
@@ -202,12 +210,35 @@ public:
     // Serve the title media (\Device\CdRom0) from an XISO image instead of
     // a directory, until the next configure().  Its files are named by host
     // paths under XISO_ROOT, which only this class reads.
+    // A null image takes the disc out (set_dvd_none).
     static constexpr const char* XISO_ROOT = "<xiso>";
     void set_dvd_image(std::shared_ptr<XisoImage> image) {
+        if (!image) { set_dvd_none(); return; }
         dvd_image_ = std::move(image);
-        for (auto& d : devices_)
-            if (d.partition < 0) d.host = dvd_image_ ? XISO_ROOT : "";
+        set_dvd_host(XISO_ROOT, true);
     }
+    // The title media from a host directory (a disc of an extracted set).
+    void set_dvd_dir(const std::string& dir) {
+        dvd_image_.reset();
+        set_dvd_host(dir, !dir.empty());
+    }
+    // No disc in the drive.
+    void set_dvd_none() {
+        dvd_image_.reset();
+        set_dvd_host("", false);
+    }
+    // The drive's tray (the SMC moves it: boot_hle connects them).  While
+    // it is open, or closed without a disc, opens and reads on the title
+    // media fail with STATUS_NO_MEDIA_IN_DEVICE (as NT's CD-ROM class driver
+    // maps "medium not present"; not measured on a console).  A file opened
+    // before the disc changed fails its reads with STATUS_FILE_INVALID (as
+    // NT's CD file systems after a volume verify finds another disc; the
+    // Xbox kernel's own answer is not measured).  Taking the same disc out
+    // and back in keeps its files valid.
+    void set_dvd_tray(bool open) { dvd_tray_open_ = open; }
+    bool dvd_tray_open() const { return dvd_tray_open_; }
+    bool dvd_medium() const { return dvd_medium_; }        // a disc in the drive (tray open or not)
+    bool dvd_ready() const { return dvd_medium_ && !dvd_tray_open_; }
     const XisoImage* dvd_image() const { return dvd_image_.get(); }
     static bool in_image(const std::string& host) {
         return host.compare(0, 6, XISO_ROOT) == 0 && (host.size() == 6 || host[6] == '/');
@@ -358,6 +389,7 @@ public:
         size_t      next_entry = 0;
         std::string mask;
         bool        enumerated = false;
+        uint32_t    dvd_gen  = 0;     // the title media's disc it was opened on (dvd_gen_)
     };
 
     struct OpenResult { uint32_t status; uint32_t information; };
@@ -390,6 +422,7 @@ public:
             return { DISK_FULL, 0 };
         }
         const Device& dev = devices_[r.device];
+        if (dev.partition < 0 && !dvd_ready()) return { NO_MEDIA_IN_DEVICE, 0 };
         if (r.volume && (options & X_FILE_DIRECTORY_FILE) && dev.partition != 0)
             r.volume = false;  // the volume's root directory
 
@@ -397,6 +430,7 @@ public:
         h.device = r.device;
         h.host   = r.host;
         h.access = access;
+        h.dvd_gen = dvd_gen_;
         if (r.volume) {
             // Raw partition (or the title media root as a directory).
             h.volume   = dev.partition >= 0;
@@ -546,6 +580,10 @@ public:
         done = 0;
         Handle* h = get(handle);
         if (!h) return INVALID_HANDLE;
+        if (h->device >= 0 && devices_[h->device].partition < 0) {
+            if (!dvd_ready()) return NO_MEDIA_IN_DEVICE;
+            if (h->dvd_gen != dvd_gen_) return FILE_INVALID;
+        }
         if (h->dir) return INVALID_DEVICE_REQUEST;
         uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
         if (h->volume) {
@@ -967,6 +1005,15 @@ private:
     std::unordered_map<uint32_t, std::shared_ptr<Handle>> handles_;
     std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
     std::shared_ptr<XisoImage> dvd_image_;   // the title media's XISO, if any
+    bool     dvd_tray_open_ = false;
+    bool     dvd_medium_    = false;          // a disc in the title media's drive
+    uint32_t dvd_gen_       = 0;              // counts the discs put in (Handle::dvd_gen)
+    void set_dvd_host(const std::string& host, bool medium) {
+        for (auto& d : devices_)
+            if (d.partition < 0) d.host = host;
+        dvd_medium_ = medium;
+        ++dvd_gen_;
+    }
     std::map<int, uint32_t> cluster_sectors_;
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
     std::atomic<uint32_t> title_update_blocks_{0};

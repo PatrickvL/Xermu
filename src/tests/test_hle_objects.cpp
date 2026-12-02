@@ -1305,6 +1305,43 @@ static void test_performance_counter(Kernel& k) {
     k.exec.tick_counter = 0;
 }
 
+static void test_shutdown(Kernel& k) {
+    printf("=== HalInitiateShutdown: the notification routines, then power off ===\n");
+    const uint32_t head = KDATA_HalShutdownList();
+    k.wr32(head, head); k.wr32(head + 4, head);
+    // HAL_SHUTDOWN_REGISTRATION {NotificationRoutine, Priority, ListEntry}
+    const uint32_t lo = SCRATCH + 0xC00, hi = SCRATCH + 0xC20;
+    k.wr32(lo, 0x00401000u); k.wr32(lo + 4, 1);
+    k.wr32(hi, 0x00402000u); k.wr32(hi + 4, 5);
+    k.call(ORD_HalRegisterShutdownNotification, {lo, 1});
+    k.call(ORD_HalRegisterShutdownNotification, {hi, 1});
+    // The thread goes to the highest priority's routine with its frame
+    // (return into the next, the registration); the last returns into
+    // HLE_SHUTDOWN_RETURN.
+    const uint32_t esp = STACK;
+    k.wr32(esp, RET_ADDR);
+    k.exec.ctx.gp[GP_ESP] = esp;
+    default_hle_handler(k.exec, ORD_HalInitiateShutdown, &k.heap);
+    const uint32_t e = k.exec.ctx.gp[GP_ESP];
+    CHECK(k.heap.shutdown_started && !k.heap.powered_off);
+    CHECK(k.exec.ctx.eip == 0x00402000u);
+    CHECK(k.rd32(e) == 0x00401000u && k.rd32(e + 4) == hi);
+    CHECK(k.rd32(e + 8) == hle_stub_addr(HLE_SHUTDOWN_RETURN) && k.rd32(e + 12) == lo);
+    CHECK(e + 16 == esp);
+    // The routines returned: SMC POWER_OFF, the machine stops.
+    xbox::SmbusState smbus;
+    k.heap.smbus_ptr = &smbus;
+    k.exec.ctx.halted = false;
+    default_hle_handler(k.exec, HLE_SHUTDOWN_RETURN, &k.heap);
+    CHECK(k.heap.powered_off && k.exec.ctx.halted && k.exec.ctx.eip == 0xFFFFFFFFu);
+    k.heap.smbus_ptr = nullptr;
+    k.heap.shutdown_started = k.heap.powered_off = false;
+    k.exec.ctx.halted = false;
+    k.call(ORD_HalRegisterShutdownNotification, {lo, 0});
+    k.call(ORD_HalRegisterShutdownNotification, {hi, 0});
+    CHECK(k.rd32(head) == head);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1352,6 +1389,7 @@ int main() {
         test_queue_threads(k);
         test_system_time_and_settings(k);
         test_performance_counter(k);
+        test_shutdown(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

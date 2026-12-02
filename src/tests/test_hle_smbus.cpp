@@ -2,7 +2,8 @@
 // (hle_smbus_transact in src/xbox/hle/hle_kernel.hpp) reach the SMBus device
 // model: the SMC's version and scratch register, EEPROM bytes, the video
 // encoder's registers by byte and word, and no acknowledge from an encoder
-// that is not on the board.
+// that is not on the board.  The SMC's DVD tray and events as the HLE
+// kernel takes them, the AV capabilities and saved user settings.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -54,6 +55,64 @@ int main() {
     CHECK(hle_smbus_transact(nullptr, 0x21, 0x01, false, false, &v) == NO_DEVICE);
     // The controller is idle afterwards (status cleared).
     CHECK(s.regs[xbox::smbus::STATUS] == 0);
+
+    // The DVD tray (HalReadSMCTrayState's hle_smc_tray_state): open 0x10,
+    // closed without a disc 0x40, closed with one 0x60.
+    {
+        xbox::SmbusState t;
+        bool disc = true;
+        t.disc_present = [](void* u) { return *static_cast<bool*>(u); };
+        t.tray_user = &disc;
+        uint32_t st = 0;
+        CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x60);
+        disc = false;
+        CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x40);
+        t.smc_tray_open = true;
+        CHECK(hle_smc_tray_state(&t, &st) == OK && st == 0x10);
+        CHECK(hle_smc_tray_state(nullptr, &st) == NO_DEVICE);
+
+        // The kernel answers the eject button (hle_smc_event): a closed tray
+        // opens, an open one closes; each event counts as a tray change and
+        // drops the kept state.
+        t.smc_tray_open = false;
+        disc = true;
+        t.smc_irq_enabled = true;
+        XbeHeap heap;
+        heap.smbus_ptr = &t;
+        hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
+        CHECK(t.smc_tray_open);
+        CHECK(heap.tray_changes == 1 && heap.tray_state == 0x20);              // unloading
+        CHECK(t.smc_irq_reason == xbox::smc::REASON_TRAY_OPENED);              // the answer's event
+        uint32_t reason = 0;
+        CHECK(hle_smbus_transact(&t, 0x21, xbox::smc::INTERRUPT_REASON, false, false, &reason) == OK);
+        hle_smc_event(heap, reason);
+        CHECK(heap.tray_changes == 2 && heap.tray_state == XbeHeap::TRAY_UNKNOWN);
+        hle_smc_event(heap, xbox::smc::REASON_TRAY_EJECT);
+        CHECK(!t.smc_tray_open && t.smc_irq_reason == xbox::smc::REASON_TRAY_DETECTED);
+        CHECK(!heap.shutdown_requested);
+        hle_smc_event(heap, xbox::smc::REASON_SHUTDOWN);
+        CHECK(heap.shutdown_requested);
+
+        // AV_QUERY_AV_CAPABILITIES: the pack of the SMC's video mode (1 HDTV
+        // -> AV_PACK_HDTV 4, 6 standard -> 1, 7 none -> 0), the factory
+        // region (NTSC-M, 60 Hz) and the user's VideoFlags (720p here).
+        CHECK(hle_av_capabilities(heap, 1) == (4u | 0x00400100u));
+        CHECK(hle_av_capabilities(heap, 6) == (1u | 0x00400100u));
+        CHECK(hle_av_capabilities(heap, 7) == 0x00400100u);
+        CHECK(hle_av_capabilities(heap, 0) == (3u | 0x00400100u));             // SCART on a retail console
+        // ExSaveNonVolatileSetting(XC_VIDEO): kept, and in the SMBus EEPROM
+        // with the user section's checksum.
+        hle_save_user_setting(heap, 0x34, 0x00020000u | 0x0000FFFFu);          // 720p, junk in the pack/standard bits
+        CHECK(hle_av_capabilities(heap, 1) == (4u | 0x00400100u | 0x00020000u | 0xF000u));
+        uint32_t vf = 0, sum = 0;
+        memcpy(&vf, t.eeprom + xbox::XboxEeprom::USER + 0x34, 4);
+        memcpy(&sum, t.eeprom + xbox::XboxEeprom::USER, 4);
+        CHECK(vf == 0x0002FFFFu && sum == xbox::XboxEeprom::checksum(t.eeprom + xbox::XboxEeprom::USER + 4, 0x5C));
+        uint8_t user[0x60];
+        hle_user_settings(heap, user);
+        memcpy(&vf, user + 0x34, 4);
+        CHECK(vf == 0x0002FFFFu);
+    }
 
     printf("test_hle_smbus: %s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;

@@ -943,6 +943,15 @@ target_include_directories(test_linux_boot PRIVATE src src/cpu)
 target_link_libraries(test_linux_boot PRIVATE xermu_cpu)
 xermu_warnings(test_linux_boot)
 add_test(NAME linux_boot COMMAND test_linux_boot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_executable(test_hle_media src/tests/test_hle_media.cpp)
+target_include_directories(test_hle_media PRIVATE src src/cpu)
+target_link_libraries(test_hle_media PRIVATE xermu_cpu)
+xermu_warnings(test_hle_media)
+if(NOT MSVC)
+    find_package(Threads REQUIRED)
+    target_link_libraries(test_hle_media PRIVATE Threads::Threads)
+endif()
+add_test(NAME hle_media COMMAND test_hle_media WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.

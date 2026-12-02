@@ -92,6 +92,10 @@ struct BootConfig {
     // last machine reaches the next (doc/DESIGN.md, "Machine lifetime").
     std::vector<PersistedRange> persisted_memory;
     uint32_t av_saved_data = 0;
+    // Any relaunch (HLE): the EEPROM user settings the last image saved
+    // (ExSaveNonVolatileSetting; offset in the user section, value), e.g.
+    // the dashboard's video modes (VideoFlags, 0x34).  carry_saved_settings.
+    std::vector<std::pair<uint32_t, uint32_t>> saved_settings;
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -702,6 +706,13 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // Z: itself (IoCreateSymbolicLink) when the title starts.
     const bool dashboard = setup_hle_fs(sys, cfg, xbe_dir);
     if (xiso) sys.hle_heap.fs.set_dvd_image(xiso);
+    // The SMC's tray is the title media's drive: the HLE kernel reads its
+    // disc from HleFs, not through the IDE drive (the frontend swaps discs
+    // there while the tray is open).
+    sys.hw->smbus.disc_present = [](void* u) { return static_cast<xbe::HleFs*>(u)->dvd_medium(); };
+    sys.hw->smbus.tray_moved   = [](void* u, bool open) { static_cast<xbe::HleFs*>(u)->set_dvd_tray(open); };
+    sys.hw->smbus.tray_user    = &sys.hle_heap.fs;
+    sys.hle_heap.fs.set_dvd_tray(sys.hw->smbus.smc_tray_open);
     // XeImageFileName, as the kernel sets it (the dashboard keeps its own).
     if (!dashboard) {
         std::string image = cfg.image_nt_path;
@@ -744,8 +755,23 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
+    {
+        // As the kernel's HAL start-up (nboxkrnl HalpInitSMCstate /
+        // HalInitSystem): HalBootSMCVideoMode is the SMC's AV pack at boot,
+        // and the SMC reports its events (INTERRUPT_ENABLE 1; run_step
+        // services them, hle_service_smc).
+        uint32_t pack = 0;
+        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, smc::AV_PACK, false, false, &pack) == 0)
+            memcpy(xbe::pptr(*sys.exec, xbe::KDATA_HalBootSMCVideoMode()), &pack, 4);
+        uint32_t one = 1;
+        xbe::hle_smbus_transact(&sys.hw->smbus, 0x20, smc::INTERRUPT_ENABLE, false, true, &one);
+    }
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
     load_eeprom(sys, cfg, say);
+    // The user settings the last image saved (ExSaveNonVolatileSetting):
+    // the EEPROM keeps them across the reboot.
+    for (const auto& [off, v] : cfg.saved_settings)
+        if (off >= 4 && off < 0x60 && !(off & 3)) xbe::hle_save_user_setting(sys.hle_heap, off, v);
     load_public_key(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     // After a relaunch: the launch data page the last image wrote (the
@@ -1388,6 +1414,22 @@ inline int hle_choose_thread(XboxSystem& sys) {
     return sys.current_thread;
 }
 
+// The SMC's events under the HLE: its EXTSMI# latched in GPE0_STS (the
+// SCI); the kernel's SCI handler acknowledges the status bit, reads the
+// SMC's INTERRUPT_REASON (which clears it) and handles the events
+// (hle_smc_event).  An answer that raises another event (the eject
+// button's TRAY_EJECT) is taken in the same pass.
+inline void hle_service_smc(XboxSystem& sys) {
+    AcpiState& acpi = sys.hw->acpi;
+    for (int n = 0; n < 8 && (acpi.gpe0_sts & AcpiState::GPE0_EXTSMI); ++n) {
+        acpi.gpe0_sts &= uint16_t(~AcpiState::GPE0_EXTSMI);
+        acpi.update_sci();
+        uint32_t reason = 0;
+        if (xbe::hle_smbus_transact(&sys.hw->smbus, 0x21, smc::INTERRUPT_REASON, false, false, &reason) != 0) break;
+        xbe::hle_smc_event(sys.hle_heap, reason);
+    }
+}
+
 inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (!sys.running) return false;
 
@@ -1576,6 +1618,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != gpu_get_before) advance(GPU_TRAP_TICKS, 1u << 3);
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;   // see hle_choose_thread
 
+    hle_service_smc(sys);
+
     // --- Wire PRAMIN if needed ---
     if (sys.hle_heap.gpu_instance_base && !sys.hw->nv2a.pramin_ram) {
         sys.hw->nv2a.pramin_ram      = sys.exec->phys;
@@ -1606,6 +1650,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
             if (!xbe::hle_deliver_kernel_apc(e, sys.hle_heap)) e.ctx.gp[GP_ESP] = esp + 4;
         }
     }
+    // The power button: the shutdown runs in this thread (it does not come back).
+    if (sys.hle_heap.shutdown_requested && !sys.hle_heap.shutdown_started)
+        xbe::hle_begin_shutdown(*sys.exec, sys.hle_heap);
     sys.hle_heap.wait_retry = false;
     sys.hle_heap.yield_step = false;
     sys.hle_heap.irql_exit = false;
@@ -1721,6 +1768,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
 
     // Save back
     sys.save_thread(cur);
+
+    // --- The console powered off (HalInitiateShutdown, the power button) ---
+    if (sys.hle_heap.powered_off) {
+        sys.running = false;
+        return false;
+    }
 
     // --- Check for error stops ---
     const StopReason sr = sys.exec->ctx.stop_reason;

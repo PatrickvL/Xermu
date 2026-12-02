@@ -664,7 +664,8 @@ inline void init_kernel_data(uint8_t* ram) {
 
     // KiBugCheckData: 5 DWORDs, all zero (no bug check)
 
-    // HalBootSMCVideoMode: 1 = NTSC
+    // HalBootSMCVideoMode: the SMC's AV pack (boot_hle reads it); 1 = HDTV
+    // until then (the SMC model's default pack).
     uint32_t smc_mode = 1;
     memcpy(ram + KDATA_HalBootSMCVideoMode(), &smc_mode, 4);
 
@@ -1048,6 +1049,24 @@ struct XbeHeap {
     uint32_t wake_fs       = 0;      // release this thread's next wait (deadlock breaker)
     uint32_t resume_handle = 0;      // thread NtResumeThread just released: run it next
     uint32_t av_saved_data = 0;      // AvSetSavedDataAddress
+    // The DVD tray as HalReadSMCTrayState reports it (nboxkrnl's
+    // HalpTrayState / HalpTrayStateChangeCount): TRAY_UNKNOWN until read
+    // from the SMC and again after each tray event; the count goes up on
+    // each event (hle_smc_event).
+    static constexpr uint32_t TRAY_UNKNOWN = 0xFFFFFFFFu;
+    uint32_t tray_state   = TRAY_UNKNOWN;
+    uint32_t tray_changes = 0;
+    // HalInitiateShutdown, or the power button: the notification routines
+    // are running (shutdown_started), then the SMC was told to power off.
+    // The power button asks for it (shutdown_requested: run_step starts it
+    // in the running thread).
+    bool     shutdown_requested = false;
+    bool     shutdown_started   = false;
+    bool     powered_off        = false;
+    // User settings ExSaveNonVolatileSetting stored (offset in the EEPROM's
+    // user section -> 4 bytes): ExQueryNonVolatileSetting answers them, and
+    // a relaunch keeps them (BootConfig::saved_settings).
+    std::map<uint32_t, uint32_t> saved_settings;
     // MmPersistContiguousMemory: the physical pages (page numbers) a quick
     // reboot keeps, with their contents, for the next image (relaunch.hpp
     // carries them, boot_hle puts them back at the same addresses).
@@ -1460,6 +1479,10 @@ struct XbeHeap {
         wake_fs = 0;
         resume_handle = 0;
         av_saved_data = 0;
+        tray_state = TRAY_UNKNOWN;
+        tray_changes = 0;
+        shutdown_requested = shutdown_started = powered_off = false;
+        saved_settings.clear();
         persisted_pages.clear();
         sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
         sys_maps.clear();
@@ -3650,6 +3673,131 @@ inline uint32_t hle_smbus_transact(xbox::SmbusState* s, uint8_t address, uint8_t
     return status;
 }
 
+// The EEPROM user section (XBOX_USER_SETTINGS, 0x60 bytes from its
+// checksum) ExQueryNonVolatileSetting answers from: the user's imported
+// EEPROM's, else built-in defaults (English, NTSC, stereo unless the audio
+// mode says otherwise, no parental limits, DVD region 1), with the settings
+// ExSaveNonVolatileSetting stored since.  XC index -> offset (names and
+// dates are 4 bytes).
+inline constexpr uint8_t HLE_USER_SETTING_OFF[0x13] = {
+    0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
+    0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C };
+inline void hle_user_settings(const XbeHeap& heap, uint8_t user[0x60]) {
+    memset(user, 0, 0x60);
+    auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
+    put32(0x30, 1);                  // Language: English
+    put32(0x34, 0);                  // VideoFlags: XDK defaults
+    put32(0x38, heap.audio_flags);   // AudioFlags
+    put32(0x5C, 1);                  // DvdRegion 1
+    if (heap.eeprom && heap.eeprom->imported) memcpy(user, heap.eeprom->user(), 0x60);
+    for (const auto& [off, v] : heap.saved_settings) put32(off, v);
+}
+// ExSaveNonVolatileSetting of one user setting (its offset in the user
+// section): kept for the query and the next image (a relaunch carries
+// saved_settings), and written to the SMBus EEPROM with its checksum (the
+// audio output reads AudioFlags there, a guest kernel the whole EEPROM).
+inline void hle_save_user_setting(XbeHeap& heap, uint32_t off, uint32_t v) {
+    heap.saved_settings[off] = v;
+    if (!heap.smbus_ptr) return;
+    uint8_t* raw = heap.smbus_ptr->eeprom;
+    memcpy(raw + xbox::XboxEeprom::USER + off, &v, 4);
+    const uint32_t sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C);
+    memcpy(raw + xbox::XboxEeprom::USER, &sum, 4);
+}
+
+// AvSendTVEncoderOption(AV_QUERY_AV_CAPABILITIES), as nboxkrnl's
+// AvpQueryAvCapabilities: the AV pack of the SMC's video mode at boot
+// (HalBootSMCVideoMode: 0 SCART, 1 HDTV, 2 VGA, 3 RFU, 4 S-video, 6
+// standard; anything else none), the factory AV region's standard and
+// refresh bits, and the user's VideoFlags (480p / 720p / 1080i, widescreen,
+// letterbox, 60 Hz) without the standard and pack bits.
+inline uint32_t hle_av_capabilities(const XbeHeap& heap, uint32_t smc_video_mode) {
+    constexpr uint32_t AV_PACK_NONE = 0, AV_PACK_STANDARD = 1, AV_PACK_RFU = 2, AV_PACK_SCART = 3,
+                       AV_PACK_HDTV = 4, AV_PACK_VGA = 5, AV_PACK_SVIDEO = 6;
+    constexpr uint32_t AV_PACK_MASK = 0xFF, AV_STANDARD_MASK = 0xF00, AV_REFRESH_MASK = 0x00C00000;
+    uint32_t pack = AV_PACK_NONE;
+    switch (smc_video_mode) {
+    case 0: pack = AV_PACK_SCART; break;
+    case 1: pack = AV_PACK_HDTV; break;
+    case 2: pack = AV_PACK_VGA; break;
+    case 3: pack = AV_PACK_RFU; break;
+    case 4: pack = AV_PACK_SVIDEO; break;
+    case 6: pack = AV_PACK_STANDARD; break;
+    default: break;
+    }
+    const uint32_t region = heap.eeprom && heap.eeprom->imported ? heap.eeprom->video_standard() : 0x00400100u;
+    uint8_t user[0x60];
+    hle_user_settings(heap, user);
+    uint32_t video_flags = 0;
+    memcpy(&video_flags, user + 0x34, 4);
+    return pack | (region & (AV_STANDARD_MASK | AV_REFRESH_MASK)) | (video_flags & ~(AV_STANDARD_MASK | AV_PACK_MASK));
+}
+
+// The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
+// (0x03) masked to its state bits (0x70); a state other than "closed, no
+// media" (0x40) or "closed, media detected" (0x60) reads as open (0x10), as
+// nboxkrnl's HalReadSMCTrayState.
+inline uint32_t hle_smc_tray_state(xbox::SmbusState* s, uint32_t* state) {
+    uint32_t v = 0;
+    const uint32_t status = hle_smbus_transact(s, 0x21, xbox::smc::TRAY_STATE, false, false, &v);
+    if (status != 0) return status;
+    v &= 0x70;
+    *state = (v == 0x40 || v == 0x60) ? v : 0x10;
+    return 0;
+}
+
+// An SMC event (its INTERRUPT_REASON bits), as the kernel's SCI handler
+// takes it: each tray event counts as a change of the tray state and drops
+// the state HalReadSMCTrayState keeps (nboxkrnl's
+// HalpServiceNextSMBusInterruptReason: unloading after the eject button,
+// closed after "tray closing", read again after "tray opening" / "tray
+// closed").  The kernel answers the eject button: TRAY_EJECT opens a closed
+// tray and closes an open one (as Xbox Linux's xbox-extsmi).  The power
+// button asks for the shutdown (run_step starts it).  The reboot to the
+// dashboard a retail kernel does when the tray opens under a title is not
+// modelled (nboxkrnl leaves it as a TODO too).
+inline void hle_smc_event(XbeHeap& heap, uint32_t reason) {
+    namespace smc = xbox::smc;
+    if (reason & smc::REASON_TRAY_EJECT) {
+        ++heap.tray_changes;
+        heap.tray_state = 0x20;                             // unloading
+        uint32_t st = 0;
+        if (hle_smbus_transact(heap.smbus_ptr, 0x21, smc::TRAY_STATE, false, false, &st) == 0) {
+            uint32_t v = (st & 0x70) == smc::TRAY_OPEN ? smc::EJECT_LOAD : smc::EJECT_OPEN;
+            hle_smbus_transact(heap.smbus_ptr, 0x20, smc::TRAY_EJECT, false, true, &v);
+        }
+    }
+    if (reason & smc::REASON_TRAY_OPENED)   { ++heap.tray_changes; heap.tray_state = XbeHeap::TRAY_UNKNOWN; }
+    if (reason & smc::REASON_TRAY_CLOSED)   { ++heap.tray_changes; heap.tray_state = 0x00; }
+    if (reason & smc::REASON_TRAY_DETECTED) { ++heap.tray_changes; heap.tray_state = XbeHeap::TRAY_UNKNOWN; }
+    if (reason & smc::REASON_SHUTDOWN) heap.shutdown_requested = true;
+}
+
+// HalInitiateShutdown's work: the shutdown notification routines
+// (HalRegisterShutdownNotification; highest priority first, the list's
+// order) are called in turn, NotificationRoutine(Registration) each (NTAPI:
+// their frames are chained below ESP), the last returns into
+// HLE_SHUTDOWN_RETURN, which tells the SMC to power off.  The thread goes
+// to the first routine now (from HalInitiateShutdown's stub, or wherever
+// the power button found it) and never comes back.
+inline void hle_begin_shutdown(Executor& exec, XbeHeap& heap) {
+    heap.shutdown_started = true;
+    GuestMem mem = guest_mem(exec);
+    const uint32_t head = hle_guest_addr(KDATA_HalShutdownList());
+    std::vector<uint32_t> regs;
+    for (uint32_t at = mem.rd32(head); at != head && mem.ok(at - 8, 16) && regs.size() < 4096; at = mem.rd32(at))
+        if (mem.rd32(at - 8)) regs.push_back(at - 8);
+    uint32_t esp = exec.ctx.gp[GP_ESP], next = hle_stub_addr(HLE_SHUTDOWN_RETURN);
+    for (size_t i = regs.size(); i-- > 0;) {
+        esp -= 8;
+        mem.wr32(esp, next);
+        mem.wr32(esp + 4, regs[i]);
+        next = mem.rd32(regs[i]);
+    }
+    exec.ctx.eip = next;
+    exec.ctx.gp[GP_ESP] = esp;
+}
+
 // Deliver the first kernel APC queued to the current thread (below
 // APC_LEVEL; [ESP] is where the thread goes on afterwards): its KAPC comes
 // off the queue (Inserted cleared), KernelRoutine(Apc, &NormalRoutine,
@@ -3806,6 +3954,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_APC_RETURN:                    // a kernel APC routine returned
         hle_apc_returned(exec, *heap);
         return true;
+    case HLE_SHUTDOWN_RETURN: {             // the shutdown notification routines returned
+        // SMC POWER_OFF (command 0x02) 0x80: power off.  The machine stops.
+        uint32_t v = 0x80;
+        hle_smbus_transact(heap->smbus_ptr, 0x20, xbox::smc::POWER_OFF, false, true, &v);
+        heap->powered_off = true;
+        xlog::print(xlog::Level::info, "[hle] the console powered off\n");
+        exec.ctx.eip = 0xFFFFFFFF;
+        exec.ctx.halted = true;
+        return true;
+    }
     case HLE_NOTIFY_RETURN: {               // the thread notify routines returned: the status back
         const uint32_t esp = exec.ctx.gp[GP_ESP];
         exec.ctx.gp[GP_EAX] = guest_mem(exec).rd32(esp);
@@ -4220,24 +4378,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t result_ptr  = stack_arg(exec, 4);
         constexpr uint32_t X_REG_BINARY = 3, X_REG_DWORD = 4;
 
-        uint8_t user[0x60] = {};
-        auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
-        put32(0x30, 1);            // Language: English
-        put32(0x34, 0);            // VideoFlags: XDK defaults
-        put32(0x38, heap->audio_flags);   // AudioFlags: stereo unless the audio mode says otherwise
-        put32(0x5C, 1);            // DvdRegion 1
+        uint8_t user[0x60];
+        hle_user_settings(*heap, user);
         const xbox::XboxEeprom* ee = heap->eeprom && heap->eeprom->imported ? heap->eeprom : nullptr;
-        if (ee) memcpy(user, ee->user(), sizeof(user));
 
         uint8_t data[0x100] = {};
         uint32_t size = 4, type = X_REG_DWORD;
-        // XC index → offset in the user block (names and dates are 4 bytes)
-        static const uint8_t user_off[0x13] = {
-            0x04, 0x08, 0x18, 0x28, 0x0C, 0x1C, 0x2C, 0x30, 0x34, 0x38,
-            0x3C, 0x40, 0x44, 0x48, 0x4C, 0x50, 0x54, 0x58, 0x5C };
         uint32_t status = 0;
         if (value_index < 0x13) {
-            memcpy(data, user + user_off[value_index], 4);
+            memcpy(data, user + HLE_USER_SETTING_OFF[value_index], 4);
             if (value_index == 1 || value_index == 4) type = X_REG_BINARY;
         } else if (value_index == 0xFF) {
             memcpy(data, user, sizeof(user));
@@ -4258,6 +4407,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else if (value_index == 0xFFFF) {          // XC_MAX_ALL: the whole 256-byte EEPROM
             if (ee) {
                 memcpy(data, ee->raw, xbox::XboxEeprom::SIZE);
+                if (!heap->saved_settings.empty()) {            // with the settings saved since
+                    memcpy(data + xbox::XboxEeprom::USER, user, sizeof(user));
+                    const uint32_t uchk = xbox::XboxEeprom::checksum(data + xbox::XboxEeprom::USER + 4, 0x5C);
+                    memcpy(data + xbox::XboxEeprom::USER, &uchk, 4);
+                }
             } else {
                 // Synthesise a coherent image from the same defaults used above,
                 // with valid factory and user checksums (nxdk reads the whole
@@ -5089,19 +5243,21 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_HalReadSMCTrayState: {
-        // NTSTATUS HalReadSMCTrayState(PULONG TrayState, PULONG TrayStateChangeCount)
-        // TrayState: 0=no media, 1=tray open, etc.  Return "media present"
-        uint32_t state_ptr = stack_arg(exec, 0);
-        uint32_t count_ptr = stack_arg(exec, 1);
-        if (state_ptr + 4 <= exec.ram_size) {
-            uint32_t state = 0x10; // TRAY_CLOSED_MEDIA_PRESENT
-            memcpy(gptr(exec, state_ptr), &state, 4);
+        // NTSTATUS HalReadSMCTrayState(PULONG TrayState, PULONG TrayStateChangeCount),
+        // as nboxkrnl's: the state the last tray event left, else read from
+        // the SMC (hle_smc_tray_state) and kept unless an event came in
+        // meanwhile; the count of tray events (hle_smc_event).
+        uint32_t state = heap->tray_state, status = 0;
+        if (state == XbeHeap::TRAY_UNKNOWN) {
+            const uint32_t changes = heap->tray_changes;
+            status = hle_smc_tray_state(heap->smbus_ptr, &state);
+            if (status == 0 && changes == heap->tray_changes) heap->tray_state = state;
         }
-        if (count_ptr + 4 <= exec.ram_size) {
-            uint32_t count = 0;
-            memcpy(gptr(exec, count_ptr), &count, 4);
-        }
-        exec.ctx.gp[GP_EAX] = 0; // STATUS_SUCCESS
+        GuestMem mem = guest_mem(exec);
+        const uint32_t state_ptr = stack_arg(exec, 0), count_ptr = stack_arg(exec, 1);
+        if (mem.ok(state_ptr, 4)) mem.wr32(state_ptr, state);
+        if (count_ptr && mem.ok(count_ptr, 4)) mem.wr32(count_ptr, heap->tray_changes);
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 2);
         return true;
     }
@@ -5422,18 +5578,24 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
     case ORD_ExSaveNonVolatileSetting: {
         // NTSTATUS ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, PVOID Value, ULONG Length):
-        // accepted (not stored) for the settings ExQueryNonVolatileSetting
-        // knows, refused for any other index (Xbox kernel test suite; the
-        // console's exact status is not measured: STATUS_INVALID_PARAMETER,
-        // as the query answers).
-        const uint32_t index = stack_arg(exec, 0);
+        // a user setting (index < 0x13, 4 bytes) or the whole user section
+        // (XC_MAX_OS 0xFF, 0x60 bytes) goes into the EEPROM's user section
+        // (hle_save_user_setting); the factory settings the query knows are
+        // accepted, not stored; any other index is refused (Xbox kernel test
+        // suite; the console's exact status is not measured:
+        // STATUS_INVALID_PARAMETER, as the query answers).
+        const uint32_t index = stack_arg(exec, 0), value = stack_arg(exec, 2), length = stack_arg(exec, 3);
         const bool known = index < 0x13 || index == 0xFF || (index >= 0x100 && index <= 0x104);
+        GuestMem mem = guest_mem(exec);
+        if (index < 0x13 && mem.ok(value, 4) && length >= 4) {
+            hle_save_user_setting(*heap, HLE_USER_SETTING_OFF[index], mem.rd32(value));
+        } else if (index == 0xFF && mem.ok(value, 0x60) && length >= 0x60) {
+            for (uint32_t off = 4; off < 0x60; off += 4) hle_save_user_setting(*heap, off, mem.rd32(value + off));
+        }
         exec.ctx.gp[GP_EAX] = known ? 0u : 0xC000000Du;
         stdcall_cleanup(exec, 4);
         return true;
     }
-
-
 
     case ORD_RtlCopyUnicodeString: {
         // void RtlCopyUnicodeString(PUNICODE_STRING Dest, PCUNICODE_STRING Src)
@@ -5514,15 +5676,20 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
         case ORD_AvSendTVEncoderOption: {
         // void AvSendTVEncoderOption(PVOID RegisterBase, ULONG Option, ULONG Param, PULONG Result)
-        // AV_QUERY_AV_CAPABILITIES (6): the AV pack and the factory video
-        // standard.  D3D's device creation fails without it (Gunvalkyrie then
-        // used a NULL device).  Report a standard AV pack, NTSC-M, 60 Hz, as
-        // the factory AV region (0x00400100) says.
+        // AV_QUERY_AV_CAPABILITIES (6): the AV pack, the factory video
+        // standard and the user's video flags (hle_av_capabilities).  D3D's
+        // device creation fails without it (Gunvalkyrie then used a NULL
+        // device).
         uint32_t option = stack_arg(exec, 1), result = stack_arg(exec, 3);
         uint32_t value = 0;
         bool answer = true;
         switch (option) {
-        case 6:  value = 0x00000001u | 0x00400100u; break; // AV_PACK_STANDARD | NTSC-M | 60 Hz
+        case 6: {
+            uint32_t smc_mode = 0;
+            memcpy(&smc_mode, pptr(exec, KDATA_HalBootSMCVideoMode()), 4);
+            value = hle_av_capabilities(*heap, smc_mode);
+            break;
+        }
         case 16: value = 0; break;                          // AV_QUERY_ENCODER_TYPE: Conexant
         case 17: value = 1; break;                          // AV_QUERY_MODE_TABLE_VERSION
         default: answer = false; break;
@@ -5974,8 +6141,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         exec.ctx.gp[GP_EAX] = 0; // FALSE
         return true;
     case ORD_HalInitiateShutdown:
-        xlog::print(xlog::Level::info, "[hle] HalInitiateShutdown called\n");
-        exec.ctx.halted = true;
+        // void HalInitiateShutdown(void): the notification routines, then
+        // the SMC powers the console off (hle_begin_shutdown).
+        xlog::print(xlog::Level::info, "[hle] HalInitiateShutdown\n");
+        hle_begin_shutdown(exec, *heap);
         return true;
     case ORD_HalEnableSecureTrayEject:
         stdcall_cleanup(exec, 0);
