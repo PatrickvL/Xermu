@@ -3363,6 +3363,32 @@ inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
     return 0;
 }
 
+// Whether the XBE image's page holding `va` is mapped, as the kernel's
+// section loading leaves it: a page of a section is while the section is
+// loaded (XBE_SECTION_HEADER reference count), its first and last pages
+// while their shared head / tail reference counts are nonzero.  Pages in no
+// section (the headers) are; -1 for an address outside the image.
+inline int xe_image_page_mapped(Executor& exec, uint32_t va) {
+    GuestMem mem = guest_mem(exec);
+    constexpr uint32_t HDR = 0x10000u;                       // the image header, at the base
+    if (!mem.ok(HDR, 0x124) || mem.rd32(HDR) != 0x48454258u) return -1;   // "XBEH"
+    const uint32_t base = mem.rd32(HDR + 0x104), size = mem.rd32(HDR + 0x10C);
+    if (va - base >= size) return -1;
+    const uint32_t n = mem.rd32(HDR + 0x11C), hdrs = mem.rd32(HDR + 0x120), page = va & ~0xFFFu;
+    for (uint32_t i = 0; i < n && i < 1024; ++i) {
+        const uint32_t sec = hdrs + i * 0x38;
+        if (!mem.ok(sec, 0x24)) break;
+        const uint32_t sva = mem.rd32(sec + 4), vsize = mem.rd32(sec + 8);
+        if (!vsize || va - sva >= vsize) continue;
+        const uint32_t first = sva & ~0xFFFu, last = (sva + vsize - 1) & ~0xFFFu;
+        uint32_t ref = mem.rd32(sec + 0x18);
+        if (page == first && mem.ok(mem.rd32(sec + 0x1C), 2)) ref = mem.rd16(mem.rd32(sec + 0x1C));
+        else if (page == last && mem.ok(mem.rd32(sec + 0x20), 2)) ref = mem.rd16(mem.rd32(sec + 0x20));
+        return ref ? 1 : 0;
+    }
+    return 1;
+}
+
 inline uint32_t xe_unload_section(Executor& exec, uint32_t sec) {
     GuestMem mem = guest_mem(exec);
     if (!mem.ok(sec, 0x24)) return 0xC000000Du;
@@ -5110,6 +5136,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             exec.ctx.gp[GP_EAX] = va >= 0xFD000000u ? 1u
                                   : va < 0x10000u   ? 0u
                                   : va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE ? (exec.system_page_mapped(va) ? 1u : 0u)
+                                  : xe_image_page_mapped(exec, va) == 0 ? 0u
                                   : pa < exec.ram_size && heap->page_mapped(pa) ? 1u : 0u;
         }
         stdcall_cleanup(exec, 1);
