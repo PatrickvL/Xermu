@@ -96,6 +96,10 @@ struct Settings {
     // None and no override: the EEPROM's own setting.
     int  video_modes = 0;
     bool video_override = false;
+    // Fast disc loading (inaccurate): disc and hard-disk transfers take no
+    // time (XboxOptions::ide_timing).  Never with the network connected
+    // (online fairness): the frontend then keeps the accurate timing.
+    bool fast_disc = false;
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

@@ -90,6 +90,7 @@ std::string settings_to_text(const Settings& s) {
     }
     o << "\n";
     o << "video_override = " << fmt_bool(s.video_override) << "\n";
+    o << "fast_disc = " << fmt_bool(s.fast_disc) << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
@@ -196,6 +197,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
                     }
             }
             else if (key == "video_override") good = parse_bool(v, s.video_override);
+            else if (key == "fast_disc") good = parse_bool(v, s.fast_disc);
             else if (key == "av_pack") {
                 if (av_pack_index(v) >= 0) s.av_pack = std::string(v);
                 else good = false;

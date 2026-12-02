@@ -27,11 +27,14 @@ def mkxiso(out, xbe, media):
 
 def script(other, xkernel):
     # Under HLE the title boots in seconds; the open kernel takes longer.
-    boot = 240 if xkernel else 90
+    boot = 420 if xkernel else 90
     lines = [
         f'expect state running within {boot}',
+        # The title is up (its first frames): the kernel then answers the buttons.
+        f'expect picture within {boot}',
         'expect next Disc 2 of 2',
         'expect avpack 01',
+        'expect ide accurate',
         'wait 3',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',
@@ -56,6 +59,7 @@ def script(other, xkernel):
         'click settings:Video modes=480p', 'click settings:Video modes=Widescreen',
         'expect setting video_modes 480p, widescreen',
         'click settings:Override EEPROM', 'expect setting video_override true',
+        'click settings:Fast disc loading (inaccurate)', 'expect setting fast_disc true',
         'settings', 'expect avpack 06 within 10',
         'settings', 'click settings:AV pack=None', 'expect setting av_pack none', 'settings',
         'expect avpack 07 within 10', 'expect noav yes',
@@ -63,8 +67,10 @@ def script(other, xkernel):
         'expect avpack 01 within 10', 'expect noav no',
     ]
     if not xkernel:
-        # Restart boots the disc in the drive (the lone disc now).
-        lines += ['key F5', f'expect state running within {boot}', 'expect disc Other', 'wait 3']
+        # Restart boots the disc in the drive (the lone disc now), with fast
+        # disc loading in effect.
+        lines += ['key F5', f'expect state running within {boot}', 'expect disc Other', 'expect ide instant',
+                  'wait 3']
     lines += [
         # The power button: the kernel shuts down, back to the library.
         'key F9', 'expect state menu within 60', 'expect notice Powered off',

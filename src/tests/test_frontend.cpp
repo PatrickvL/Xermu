@@ -252,6 +252,12 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_to_text(vm).find("video_modes = 480p, 1080i, widescreen") != std::string::npos);
     CHECK(settings_from_text("[system]\nvideo_modes =\n", vm2) && vm2.video_modes == 0);
     CHECK(!settings_from_text("[system]\nvideo_modes = 720p, 4k\n", vm2) && vm2.video_modes == kVideoFlag720p);
+    // Fast disc loading: off by default, saved.
+    CHECK(!Settings{}.fast_disc);
+    Settings fd;
+    fd.fast_disc = true;
+    Settings fd2;
+    CHECK(settings_from_text(settings_to_text(fd), fd2) && fd2.fast_disc);
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;

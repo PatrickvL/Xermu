@@ -239,6 +239,30 @@ void tab_general(UiState& ui) {
                     "the EEPROM when a title starts.  The kernel offers the HD modes only with an HDTV AV pack "
                     "(480p also with VGA).  A choice the dashboard saved in the EEPROM wins, unless Override "
                     "EEPROM is on.  Nothing ticked and no override: the EEPROM's own setting.");
+        // Fast disc loading: off while the network is connected (online fairness).
+        {
+            ImGui::BeginDisabled(ui.network_on);
+            bool fast = s.fast_disc && !ui.network_on;
+            const char* label = "Fast disc loading (inaccurate)";
+            const bool click = scripted(std::string("settings:") + label, !ui.network_on);
+            if (click) fast = !fast;
+            if (ImGui::Checkbox(label, &fast) || click) {
+                s.fast_disc = fast;
+                ui.act.settings_changed = true;
+            }
+            ImGui::EndDisabled();
+            if (ui.fast_disc_effect >= 0) {   // what the running title has (set when it started)
+                ImGui::SameLine();
+                ImGui::TextColored(kDim, ui.fast_disc_effect ? "(running: fast)" : "(running: accurate)");
+            }
+            help_marker(ui.network_on
+                            ? "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
+                              "console; timing-sensitive behaviour may differ.  Off while the network is connected "
+                              "(online and system-link play keep the console's timing for everyone)."
+                            : "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
+                              "console; timing-sensitive behaviour may differ.  Never used while the network is "
+                              "connected (online and system-link play).  Applies when a title starts.");
+        }
     }
 
     ImGui::SeparatorText("Audio");

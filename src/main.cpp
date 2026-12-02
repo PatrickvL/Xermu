@@ -1043,6 +1043,10 @@ struct App {
         // same EEPROM).
         cfg.video_flags = frontend::video_flags_to_apply(settings.video_modes, settings.video_override);
         cfg.video_flags_override = settings.video_override;
+        // Fast disc loading: instant IDE timing, never with the network on
+        // (online fairness; xbox_setup forces accurate then as well).
+        if (cfg.options.network != xbox::NetworkMode::Off) cfg.options.ide_timing = xbox::IdeTiming::Accurate;
+        else if (settings.fast_disc) cfg.options.ide_timing = xbox::IdeTiming::Instant;
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
@@ -1847,6 +1851,19 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = "AV pack " + std::to_string(now);
             return app.sys.hw && now == want;
         }
+        if (what == "ide") {   // the running machine's IDE timing (fast disc loading)
+            const char* now = !app.sys.hw ? "none" : app.sys.hw->ide_timing == xbox::IdeTiming::Instant ? "instant" : "accurate";
+            detail = std::string("IDE timing ") + now;
+            return arg == now;
+        }
+        if (what == "picture") {   // the title has shown frames (scanouts or overlay)
+            uint32_t frames = 0;
+            if (app.sys.hw)
+                frames = std::atomic_ref<uint32_t>(app.sys.hw->nv2a.diag_scanouts).load(std::memory_order_relaxed) +
+                         std::atomic_ref<uint32_t>(app.sys.hw->nv2a.diag_overlay_frames).load(std::memory_order_relaxed);
+            detail = std::to_string(frames) + " frames";
+            return frames > 0;
+        }
         if (what == "noav") { detail = app.ui.no_av_pack ? "no AV pack" : "an AV pack"; return app.ui.no_av_pack == (arg == "yes"); }
         detail = "unknown check " + what;
         return false;
@@ -2396,6 +2413,11 @@ int main(int argc, char** argv) {
             ui.next_disc = next.label();
         }
         ui.power_pending = app.power.pending();
+        ui.fast_disc_effect = app.state == AppState::Menu || !app.sys.hw ? -1
+                              : app.sys.hw->ide_timing == xbox::IdeTiming::Instant ? 1 : 0;
+        ui.network_on = (app.network_env ? xbox::network_mode_from_env() != xbox::NetworkMode::Off
+                                         : app.settings.network_nat) ||
+                        xbox::online_session_active();
         ui.no_av_pack = app.state != AppState::Menu && app.sys.hw &&
                         app.sys.hw->smbus.smc_av_pack == xbox::smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
@@ -2442,6 +2464,11 @@ int main(int argc, char** argv) {
                 break;
             case frontend::UiScript::Status::Failed:
                 xlog::print(xlog::Level::error, "[ui-script] FAIL %s\n", app.script->message().c_str());
+                // What the frontend saw last (its log lines), for the failure.
+                xlog::print(xlog::Level::error, "[ui-script] state %s; the frontend's last log lines:\n",
+                            app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running" : "halted");
+                for (size_t i = app.log_lines.size() > 12 ? app.log_lines.size() - 12 : 0; i < app.log_lines.size(); ++i)
+                    xlog::print(xlog::Level::error, "[ui-script]   %s\n", app.log_lines[i].c_str());
                 exit_code = 1;
                 quit = true;
                 break;

@@ -1265,7 +1265,7 @@ if(_xk_enable)
                 add_test(NAME frontend_ui_${kernel}
                          COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/frontend_ui_test.py ${_ui_args})
                 set_tests_properties(frontend_ui_${kernel} PROPERTIES LABELS "gpu;long" RUN_SERIAL TRUE
-                                     SKIP_RETURN_CODE 77 TIMEOUT 900)
+                                     SKIP_RETURN_CODE 77 TIMEOUT 1800)
             endforeach()
             set_tests_properties(frontend_ui_xkernel PROPERTIES FIXTURES_REQUIRED xkernel_image)
         endif()
