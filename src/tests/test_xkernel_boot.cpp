@@ -429,8 +429,9 @@ int main(int argc, char** argv) {
         xbe.clear();
         selftest = false;
         if (panel.empty())   // eject (open), eject (close), A/V pack swaps, power
-            for (auto [at, what] : {std::pair<uint64_t, const char*>{60, "eject"}, {80, "eject"}, {100, "av=composite"},
-                                    {120, "av=none"}, {140, "av=vga"}, {160, "power"}})
+            // (The title polls from before 10M; 3M steps are ~50 ms of guest time.)
+            for (auto [at, what] : {std::pair<uint64_t, const char*>{10, "eject"}, {13, "eject"}, {16, "av=composite"},
+                                    {19, "av=none"}, {22, "av=vga"}, {25, "power"}})
                 panel.push_back({at * 1'000'000, what, false});
     }
     const bool synthetic = xbe.empty() && dvd.empty() && !selftest;
