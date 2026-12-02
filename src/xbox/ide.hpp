@@ -237,6 +237,13 @@ struct IdeBus {
     int      irq_num  = 0;
     bool     irq_level = false;
 
+    // DMA bus time: a transfer completes (status, INTRQ, bus master ACTIVE)
+    // dma_ticks() device ticks after it starts, on the device clock.  Without
+    // a clock it completes at once.
+    const uint64_t* clock = nullptr;
+    uint64_t (*dma_ticks)(void* user, int device, uint8_t xfer_mode, uint32_t bytes) = nullptr;
+    void*    dma_user = nullptr;
+
     // Bus Master DMA state
     uint8_t  bm_cmd     = 0;     // command register
     uint8_t  bm_status  = ide_bm::STAT_DMA0_CAP | ide_bm::STAT_DMA1_CAP;
@@ -563,8 +570,12 @@ struct IdeDevice {
 
     // IDENTIFY words that follow SET MULTIPLE MODE / SET FEATURES.
     void refresh_identify() {
-        if (is_atapi) return;
         auto* w = reinterpret_cast<uint16_t*>(identify);
+        if (is_atapi) {   // Ultra DMA 0-2, multiword DMA 0-2 (init_dvd_identify)
+            w[63] = (uint16_t)(0x0007 | ((xfer_mode & 0xF8) == 0x20 ? (0x0100 << (xfer_mode & 7)) : 0));
+            w[88] = (uint16_t)(0x0007 | ((xfer_mode & 0xF8) == 0x40 ? (0x0100 << (xfer_mode & 7)) : 0));
+            return;
+        }
         w[57] = (uint16_t)(capacity & 0xFFFF);
         w[58] = (uint16_t)(capacity >> 16);
         w[59] = multi_count ? (uint16_t)(0x0100 | multi_count) : 0;
@@ -683,8 +694,33 @@ struct IdeDevice {
     }
 
     // ---- Bus-master DMA ----
+    // A transfer moved its data and waits for its bus time (IdeBus::dma_ticks).
+    bool     dma_busy = false;
+    uint64_t dma_due = 0;
+    bool     dma_clear_active = false;
+
     void try_dma() {
-        if (dma && xfer != Xfer::None && (bus->bm_cmd & ide_bm::CMD_START)) run_dma();
+        if (dma && !dma_busy && xfer != Xfer::None && (bus->bm_cmd & ide_bm::CMD_START)) run_dma();
+    }
+
+    // The device clock reached `now`: a transfer whose bus time is up ends.
+    void dma_tick(uint64_t now) {
+        if (dma_busy && now >= dma_due) {
+            dma_busy = false;
+            finish_dma(dma_clear_active);
+        }
+    }
+
+    void finish_dma(bool clear_active) {
+        if (clear_active) bus->bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
+        if (xfer == Xfer::AtapiIn || xfer == Xfer::AtapiOut) {
+            atapi_complete();
+        } else {
+            end_transfer();
+            regs[ide_tf::ERR_FEAT] = 0;
+            set_status(ata_status::DRDY_DSC);
+            raise_irq();
+        }
     }
 
     void run_dma() {
@@ -696,6 +732,7 @@ struct IdeDevice {
         uint32_t prd = bus->bm_prdt;
         bool eot = false, fault = false;
         uint32_t cnt = 0;                  // bytes left in the current region
+        uint32_t moved = 0;                // bytes transferred
         while (!eot && xfer != Xfer::None && total_left) {
             if (!ram || ram_size < 8 || prd > ram_size - 8) { fault = true; break; }
             uint32_t addr, ctl;
@@ -712,7 +749,7 @@ struct IdeDevice {
                 if (addr >= ram_size || n > ram_size - addr) { fault = true; break; }
                 if (in) memcpy(ram + addr, buf + buf_pos, n);
                 else    memcpy(buf + buf_pos, ram + addr, n);
-                addr += n; cnt -= n; buf_pos += n; total_left -= n;
+                addr += n; cnt -= n; buf_pos += n; total_left -= n; moved += n;
                 if (buf_pos >= buf_len && !(in ? chunk_done_in() : chunk_done_out())) break;
             }
             if (fault) break;
@@ -731,16 +768,18 @@ struct IdeDevice {
             return;
         }
         // Done.  ACTIVE stays set when the table describes more than was
-        // transferred (Intel PIIX semantics: interrupt with active).
-        if (eot && cnt == 0) bm_status &= (uint8_t)~ide_bm::STAT_ACTIVE;
-        if (xfer == Xfer::AtapiIn || xfer == Xfer::AtapiOut) {
-            atapi_complete();
-        } else {
-            end_transfer();
-            regs[ide_tf::ERR_FEAT] = 0;
-            set_status(ata_status::DRDY_DSC);
-            raise_irq();
+        // transferred (Intel PIIX semantics: interrupt with active).  The
+        // data is in place; the drive stays busy for the bus time.
+        const bool clear_active = eot && cnt == 0;
+        if (bus->clock && bus->dma_ticks) {
+            const uint64_t t = bus->dma_ticks(bus->dma_user, index, xfer_mode, moved);
+            dma_busy = true;
+            dma_due = *bus->clock + (t ? t : 1);
+            dma_clear_active = clear_active;
+            set_status(ata_status::BSY);
+            return;
         }
+        finish_dma(clear_active);
     }
 
     // ---- ATAPI ----
@@ -1096,6 +1135,11 @@ struct IdeDevice {
             break;
         case SET_FEATURES: case CHECK_POWER_MODE: case IDLE_IMMEDIATE: case STANDBY_IMMEDIATE: case SLEEP_CMD:
             if (cmd == CHECK_POWER_MODE) regs[ide_tf::SECT_COUNT] = 0xFF;
+            // The transfer mode (as the hard disk; IDENTIFY PACKET shows it).
+            if (cmd == SET_FEATURES && features == ata_feat::SET_TRANSFER_MODE) {
+                xfer_mode = regs[ide_tf::SECT_COUNT];
+                refresh_identify();
+            }
             complete_nodata();
             break;
         default:
@@ -1124,6 +1168,7 @@ struct IdeDevice {
         regs[ide_tf::ALT_CTL] = v;
         if ((v & ata_ctl::SRST) && !(old & ata_ctl::SRST)) {
             // Reset asserted: busy until SRST is cleared.
+            dma_busy = false;
             end_transfer();
             set_status(ata_status::BSY);
             irq_pending = false;
@@ -1204,6 +1249,10 @@ struct IdeChannel {
         dev[bus.sel].try_dma();
         dev[bus.sel ^ 1].try_dma();
     }
+    void dma_tick(uint64_t now) {
+        dev[0].dma_tick(now);
+        dev[1].dma_tick(now);
+    }
 };
 
 // =========================== IDE State =====================================
@@ -1243,6 +1292,19 @@ struct IdeState {
     void set_ram(uint8_t* ram, uint32_t size) {
         primary.bus.ram = secondary.bus.ram = ram;
         primary.bus.ram_size = secondary.bus.ram_size = size;
+    }
+    // DMA bus time (IdeBus::dma_ticks): `user` is given per channel.
+    void set_dma_timing(const uint64_t* clock, uint64_t (*fn)(void*, int, uint8_t, uint32_t), void* primary_user,
+                        void* secondary_user) {
+        primary.bus.clock = secondary.bus.clock = clock;
+        primary.bus.dma_ticks = secondary.bus.dma_ticks = fn;
+        primary.bus.dma_user = primary_user;
+        secondary.bus.dma_user = secondary_user;
+    }
+    // Every device tick: transfers whose bus time is up end.
+    void tick(uint64_t now) {
+        primary.dma_tick(now);
+        secondary.dma_tick(now);
     }
 
     static void init_hdd_identify(IdeDevice& ch) {

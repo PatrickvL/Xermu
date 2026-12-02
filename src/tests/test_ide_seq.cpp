@@ -265,6 +265,53 @@ void cdrom_dma() {
 
 } // namespace
 
+// SET FEATURES transfer mode on the DVD drive: kept (the DMA bus time
+// follows it) and reported in IDENTIFY PACKET word 88.
+void dvd_set_features() {
+    Rig r;
+    r.out8(DVD, 6, DVD.dev);
+    r.out8(DVD, 1, 0x03);                     // set transfer mode
+    r.out8(DVD, 2, 0x42);                     // Ultra DMA mode 2
+    r.out8(DVD, 7, 0xEF);
+    CHECK(r.ide.dvd.xfer_mode == 0x42);
+    r.out8(DVD, 7, 0xA1);                     // IDENTIFY PACKET DEVICE
+    uint16_t w[256];
+    for (int i = 0; i < 256; ++i) w[i] = r.in16(DVD);
+    CHECK(w[88] == (0x0007 | 0x0400));
+}
+
+// With a device clock, a DMA transfer ends (INTRQ, bus master IRQ, BSY
+// clear) when its bus time is up, not when the bus master starts.
+void dma_bus_time() {
+    Rig r;
+    uint64_t clock = 0;
+    struct Seen { int device; uint8_t mode; uint32_t bytes; } seen{};
+    r.ide.set_dma_timing(&clock, [](void* u, int device, uint8_t mode, uint32_t bytes) -> uint64_t {
+        *static_cast<Seen*>(u) = { device, mode, bytes };
+        return 100;
+    }, &seen, &seen);
+    uint16_t pkt[6];
+    read10_packet(pkt, 0, 2);                 // READ(10) LBA 0, 2 blocks
+    r.prd(0, 0x1000, PRDT_EOT | 4096);
+    r.out8(DVD, 6, DVD.dev);
+    r.bm_out8(DVD, 2, BM_INTR);
+    r.bm_out32(DVD, 4, PRDT_AT);
+    r.out8(DVD, 1, 0x01);                     // DMA
+    r.out8(DVD, 4, 0x00); r.out8(DVD, 5, 0x10);
+    r.out8(DVD, 7, 0xA0);
+    for (int i = 0; i < 6; ++i) r.out16(DVD, pkt[i]);
+    r.bm_out8(DVD, 0, uint8_t(BM_START | BM_WRITE));
+    CHECK(seen.device == 1 && seen.bytes == 4096);
+    CHECK(std::memcmp(&r.ram[0x1000], &r.disc[0], 4096) == 0);      // the data is in place
+    CHECK((r.bm_in8(DVD, 2) & BM_INTR) == 0 && (r.in8(DVD, 7) & BSY));
+    clock = 99;  r.ide.tick(clock);
+    CHECK((r.bm_in8(DVD, 2) & BM_INTR) == 0 && !r.irq[0]);
+    clock = 100; r.ide.tick(clock);
+    CHECK((r.bm_in8(DVD, 2) & BM_INTR) && r.irq[0]);
+    const uint8_t st = r.in8(DVD, 7);
+    CHECK((st & DRDY) && !(st & (BSY | DRQ | ERR)));
+}
+
 int main() {
     bmdma_simple_rw();
     bmdma_various_prdts();
@@ -274,6 +321,8 @@ int main() {
     cdrom_pio(1);
     cdrom_pio(5120 * 4 / 2048);
     cdrom_dma();
+    dvd_set_features();
+    dma_bus_time();
     printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

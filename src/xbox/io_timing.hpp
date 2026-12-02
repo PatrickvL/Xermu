@@ -71,4 +71,37 @@ inline uint32_t ide_pio_cost(const uint8_t* cfg, int channel, int device, bool d
     return IDE_PCI_STEPS + cycles * clocks * PCI_CLOCK_STEPS;
 }
 
+// IDE DMA: the bus time of one 16-bit word.  Ultra DMA mode n (the drive's
+// SET FEATURES transfer mode 0x40 | n): its cycle (ATA: 120, 80, 60, 45, 30,
+// 20, 15 ns for modes 0-6, 16.7-133 MB/s), or the controller's UDMA timing
+// for the drive when that is enabled and slower.  The controller's byte is
+// at config 0x50 + 0x10 + (3 - dn) (Linux pata_amd, nVidia parts): 0x03 off
+// (the power-up value), else 0xC0 | v with v from amd_cyc2udma: 2, 1, 0, 4,
+// 5, 6, 7 for modes 0-6 (3: a cycle slower than mode 0, taken as 135 ns).
+// Otherwise multiword DMA, timed by the controller's drive timing register
+// (as PIO data, ide_pio_cost) and no faster than the drive's multiword mode
+// (0x20 | n: 480, 150, 120 ns); no DMA mode selected counts as multiword
+// mode 0.  Power-up timing: 600 ns a word (3.3 MB/s).  Not modelled: the
+// drive's own speed (seek, rotation, the DVD's media read rate) and
+// per-command overhead.
+inline uint32_t ide_dma_word_ns(const uint8_t* cfg, int channel, int device, uint8_t xfer_mode) {
+    static const uint32_t udma_ns[8]  = { 120, 80, 60, 45, 30, 20, 15, 15 };
+    static const uint32_t ctl_udma_ns[8] = { 60, 80, 120, 135, 45, 30, 20, 15 };   // by v
+    static const uint32_t mwdma_ns[3] = { 480, 150, 120 };
+    const int dn = channel * 2 + device;
+    if ((xfer_mode & 0xF8) == 0x40) {
+        const uint32_t drive_ns = udma_ns[xfer_mode & 7];
+        const uint8_t u = cfg[IDE_TIMING + 0x10 + (3 - dn)];
+        if ((u & 0xC0) == 0xC0) {
+            const uint32_t ctl_ns = ctl_udma_ns[u & 7];
+            return ctl_ns > drive_ns ? ctl_ns : drive_ns;
+        }
+        return drive_ns;
+    }
+    const uint8_t t = cfg[IDE_TIMING + 0x08 + (3 - dn)];
+    const uint32_t ctl_ns = ((t >> 4) + 1 + (t & 15) + 1) * 30;
+    const uint32_t mode = (xfer_mode & 0xF8) == 0x20 && (xfer_mode & 7) < 3 ? (xfer_mode & 7) : 0;
+    return ctl_ns > mwdma_ns[mode] ? ctl_ns : mwdma_ns[mode];
+}
+
 } // namespace xbox

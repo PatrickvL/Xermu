@@ -216,6 +216,7 @@ inline void hw_tick_callback(void* user) {
     hw->nvnet.tick();
     apu_device_tick(hw->apu, hw->device_time);
     hw->ac97.device_tick();
+    hw->ide.tick(hw->device_time);
 
     // CMOS/RTC periodic interrupt → IRQ 8 via PIC.
     if (hw->cmos.tick()) {
@@ -373,6 +374,7 @@ inline void hw_tick_burst_callback(void* user) {
     hw->nvnet.tick();
     apu_device_tick(hw->apu, hw->device_time);
     hw->ac97.device_tick();
+    hw->ide.tick(hw->device_time);
     if (hw->cmos.tick()) {
         hw->pic.raise_irq(8);
     }
@@ -457,6 +459,15 @@ inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
     const IdeChannel& ch = primary ? hw->ide.primary : hw->ide.secondary;
     const bool data = port == 0x1F0 || port == 0x170;
     return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
+}
+
+// IDE DMA bus time in device ticks (io_timing.hpp ide_dma_word_ns).
+// `user`: the XboxHardware, tagged with the channel in bit 0.
+inline uint64_t hw_ide_dma_ticks(void* user, int device, uint8_t xfer_mode, uint32_t bytes) {
+    const uintptr_t u = reinterpret_cast<uintptr_t>(user);
+    auto* hw = reinterpret_cast<XboxHardware*>(u & ~uintptr_t(1));
+    const uint64_t ns = uint64_t((bytes + 1) / 2) * ide_dma_word_ns(hw->pci.config[0][9][0], int(u & 1), device, xfer_mode);
+    return (ns * DEVICE_TICKS_PER_SECOND + 999'999'999) / 1'000'000'000;
 }
 
 // The Xbox CPU's time-stamp counter: a Pentium III at 733 MHz counting
@@ -568,6 +579,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
     hw->ide.set_irq(ide_irq_callback, &hw->pic);
+    // DMA transfers take their bus time (the channel tagged in bit 0).
+    hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
+                           reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
     hw->usb0.init(4);
     hw->usb1.init(4);
     for (OhciState* u : {&hw->usb0, &hw->usb1}) {

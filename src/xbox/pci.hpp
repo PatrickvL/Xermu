@@ -171,6 +171,8 @@ struct PciState {
         std::memset(config[0][9][0] + 0x58, 0xA8, 4);
         config[0][9][0][0x5C] = 0xFF;
         config[0][9][0][0x5E] = config[0][9][0][0x5F] = 0xFF;
+        // Ultra DMA timing per drive (io_timing.hpp ide_dma_word_ns): off.
+        std::memset(config[0][9][0] + 0x60, 0x03, 4);
 
         // --- 0:1e.0: AGP bridge (type 1 header) to bus 1 ---
         set_id(0, 30, 0, 0x10DE, 0x01B7, 0x06, 0x04, 0x00, 0xB1);
