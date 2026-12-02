@@ -1246,6 +1246,27 @@ static void test_pkcs1_verify(Kernel& k) {
     CHECK(k.call(ORD_XcVerifyPKCS1Signature, {sig, key, dig}) == 0);
 }
 
+static void test_queue_threads(Kernel& k) {
+    printf("=== KeRemoveQueue / KeRundownQueue: the thread's Queue ===\n");
+    const uint32_t q = SCRATCH + 0xA00, q2 = SCRATCH + 0xA40, e1 = SCRATCH + 0xA80, e2 = SCRATCH + 0xA88;
+    const uint32_t kthread = SCRATCH + 0xC00, timeout = SCRATCH + 0xA90;
+    memset(k.ram.data() + kthread, 0, 0x100);
+    k.wr32(FS_BASE + 0x28, kthread);                     // KPCR Prcb.CurrentThread
+    k.wr32(timeout, 0); k.wr32(timeout + 4, 0);
+    k.call(ORD_KeInitializeQueue, {q, 1});
+    k.call(ORD_KeInitializeQueue, {q2, 1});
+    k.call(117, {q, e1});
+    k.call(117, {q, e2});
+    CHECK(k.call(136, {q, 0, timeout}) == e1);
+    CHECK(k.rd32(kthread + 0x78) == q && k.rd32(q + 0x20) == kthread + 0x7C && k.rd32(kthread + 0x7C) == q + 0x20);
+    CHECK(k.call(136, {q2, 0, timeout}) == 0x00000102u);            // STATUS_TIMEOUT; now q2's
+    CHECK(k.rd32(kthread + 0x78) == q2 && k.rd32(q + 0x20) == q + 0x20 && k.rd32(q2 + 0x20) == kthread + 0x7C);
+    k.call(136, {q, 0, timeout});                                    // back to q
+    CHECK(k.call(141, {q}) == 0 && k.pops == 1);                     // nothing left after e2
+    CHECK(k.rd32(kthread + 0x78) == 0 && k.rd32(q + 0x20) == q + 0x20);
+    k.wr32(FS_BASE + 0x28, 0);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1290,6 +1311,7 @@ int main() {
         test_address_protect(k);
         test_virtual_memory(k);
         test_pkcs1_verify(k);
+        test_queue_threads(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");

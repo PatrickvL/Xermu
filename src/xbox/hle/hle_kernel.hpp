@@ -2148,6 +2148,8 @@ inline bool ke_cancel_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va) {
 namespace kqueue {
 constexpr uint32_t ENTRY_LIST = 0x10, CURRENT_COUNT = 0x18, MAXIMUM_COUNT = 0x1C, THREAD_LIST = 0x20, BYTES = 0x28;
 }
+// KTHREAD Queue (PKQUEUE) and QueueListEntry (the Xbox KTHREAD layout).
+constexpr uint32_t KTHREAD_QUEUE = 0x78, KTHREAD_QUEUE_LIST = 0x7C;
 inline void ke_initialize_queue(Executor& exec, uint32_t q, uint32_t count) {
     ke_initialize_dispatcher_header(exec, q, xboxkrnl::object_type::QUEUE, kqueue::BYTES / 4, 0);
     GuestMem mem = guest_mem(exec);
@@ -2856,8 +2858,24 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         return finish((uint32_t)prev, 2);
     }
     case 136: { // PLIST_ENTRY KeRemoveQueue(PRKQUEUE, KPROCESSOR_MODE, PLARGE_INTEGER Timeout):
-                // the first entry, or STATUS_TIMEOUT / STATUS_USER_APC as the pointer
+                // the first entry, or STATUS_TIMEOUT / STATUS_USER_APC as the pointer.
+                // The thread becomes the queue's (KTHREAD Queue, its QueueListEntry
+                // on the queue's thread list), leaving any other queue.
         const uint32_t q = arg(0), head = q + kqueue::ENTRY_LIST;
+        if (const uint32_t t = current_kthread(); t && mem.ok(t, KTHREAD_QUEUE_LIST + 8) &&
+                                                  mem.rd32(t + KTHREAD_QUEUE) != q) {
+            const uint32_t link = t + KTHREAD_QUEUE_LIST;
+            if (mem.rd32(t + KTHREAD_QUEUE)) {                          // off the old queue's list
+                const uint32_t f = mem.rd32(link), b = mem.rd32(link + 4);
+                if (mem.ok(f, 8) && mem.ok(b, 8)) { mem.wr32(b, f); mem.wr32(f + 4, b); }
+            }
+            const uint32_t tl = q + kqueue::THREAD_LIST, last = mem.rd32(tl + 4);
+            mem.wr32(t + KTHREAD_QUEUE, q);
+            if (mem.ok(last, 8)) {
+                mem.wr32(link, tl); mem.wr32(link + 4, last);
+                mem.wr32(last, link); mem.wr32(tl + 4, link);
+            }
+        }
         const uint32_t retry_eip = exec.ctx.eip - 7;
         wait({q}, false, arg(2), 3, false);
         if (exec.ctx.eip == retry_eip || exec.ctx.gp[GP_EAX] != 0) return true;
@@ -2879,6 +2897,15 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         }
         mem.wr32(head, head); mem.wr32(head + 4, head);
         set_sig(q, 0);
+        // Its threads leave it.
+        const uint32_t tl = q + kqueue::THREAD_LIST;
+        for (uint32_t e = mem.rd32(tl), n = 0; e && e != tl && mem.ok(e, 8) && n < 4096; ++n) {
+            const uint32_t next = mem.rd32(e);
+            mem.wr32(e - KTHREAD_QUEUE_LIST + KTHREAD_QUEUE, 0);
+            mem.wr32(e, 0); mem.wr32(e + 4, 0);
+            e = next;
+        }
+        mem.wr32(tl, tl); mem.wr32(tl + 4, tl);
         return finish(ret, 1);
     }
 
