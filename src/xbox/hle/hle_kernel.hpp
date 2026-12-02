@@ -753,6 +753,9 @@ struct XbeHeap {
     // default is the launch date for heap-only tests; an HLE boot uses the
     // host clock so the guest sees a plausible current date.
     uint64_t boot_system_time = XBOX_BOOT_SYSTEM_TIME;
+    // The machine's copy (XboxHardware::ke_boot_system_time, which keeps
+    // KeSystemTime), moved along by NtSetSystemTime; null in unit tests.
+    uint64_t* hw_boot_system_time = nullptr;
     uint64_t perf_last = 0;               // last KeQueryPerformanceCounter value
 
     // Kernel timers set with KeSetTimer(Ex), by KTIMER address: when they
@@ -5287,11 +5290,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
 
 
 
-    case ORD_ExSaveNonVolatileSetting:
-        // NTSTATUS ExSaveNonVolatileSetting(4 args)
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_ExSaveNonVolatileSetting: {
+        // NTSTATUS ExSaveNonVolatileSetting(ULONG ValueIndex, ULONG Type, PVOID Value, ULONG Length):
+        // accepted (not stored) for the settings ExQueryNonVolatileSetting
+        // knows, refused for any other index (Xbox kernel test suite; the
+        // console's exact status is not measured: STATUS_INVALID_PARAMETER,
+        // as the query answers).
+        const uint32_t index = stack_arg(exec, 0);
+        const bool known = index < 0x13 || index == 0xFF || (index >= 0x100 && index <= 0x104);
+        exec.ctx.gp[GP_EAX] = known ? 0u : 0xC000000Du;
         stdcall_cleanup(exec, 4);
         return true;
+    }
 
 
 
@@ -5782,10 +5792,39 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         if (ordinal == ORD_NtSuspendThread || released) exec.ctx.halted = true;
         return true;
     }
-    case ORD_NtSetSystemTime:
-        exec.ctx.gp[GP_EAX] = 0;
+    case ORD_NtSetSystemTime: {
+        // NTSTATUS NtSetSystemTime(PLARGE_INTEGER SystemTime, PLARGE_INTEGER PreviousTime):
+        // the system time from now on is SystemTime plus the time that
+        // passes (the boot time moves; interrupt time and timers do not).
+        // PreviousTime gets the time before.  Not written to the CMOS clock.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t now_ptr = stack_arg(exec, 0), prev_ptr = stack_arg(exec, 1);
+        const uint64_t elapsed = heap->interrupt_time();
+        uint32_t status = 0;
+        if (prev_ptr) {
+            if (mem.ok(prev_ptr, 8)) mem.wr64(prev_ptr, heap->boot_system_time + elapsed);
+            else status = 0xC0000005u;                              // STATUS_ACCESS_VIOLATION
+        }
+        if (status == 0 && now_ptr) {
+            if (!mem.ok(now_ptr, 8)) {
+                status = 0xC0000005u;
+            } else {
+                const uint64_t t = ((uint64_t)mem.rd32(now_ptr + 4) << 32) | mem.rd32(now_ptr);
+                if (t >= elapsed) {
+                    heap->boot_system_time = t - elapsed;
+                    if (heap->hw_boot_system_time) *heap->hw_boot_system_time = heap->boot_system_time;
+                    // KeSystemTime at once (the device clock refreshes it at its next tick)
+                    const uint32_t ks = hle_guest_addr(KDATA_KeSystemTime());
+                    if (mem.ok(ks, 12)) { mem.wr32(ks + 8, uint32_t(t >> 32)); mem.wr32(ks, uint32_t(t)); mem.wr32(ks + 4, uint32_t(t >> 32)); }
+                } else {
+                    status = 0xC000000Du;
+                }
+            }
+        }
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 2);
         return true;
+    }
 
     // ---- Object manager stubs ----
     case ORD_ObReferenceObjectByName:

@@ -622,6 +622,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw->ke_system_time_addr    = xbe::KDATA_KeSystemTime();
     sys.hw->ke_boot_system_time    = xbe::xbox_boot_system_time_from_host();
     sys.hle_heap.boot_system_time  = sys.hw->ke_boot_system_time;
+    sys.hle_heap.hw_boot_system_time = &sys.hw->ke_boot_system_time;
     sys.hw->cmos.set_boot_time(sys.hw->ke_boot_system_time);
     // Files the title creates or changes carry its system time (HleFs::stamp).
     sys.hle_heap.fs.guest_now = [heap = &sys.hle_heap] { return heap->boot_system_time + heap->interrupt_time(); };

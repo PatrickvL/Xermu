@@ -525,6 +525,18 @@ inline void io_create_device(Executor& exec, XbeHeap& heap) {
     GuestMem mem = guest_mem(exec);
     mem.wr32(out, 0);
     const uint32_t size = X_DEV_SIZE + ext;
+    // A name another object holds: STATUS_OBJECT_NAME_COLLISION (Xbox
+    // kernel test suite; free again after IoDeleteDevice).
+    std::string lname;
+    if (name && mem.rd32(name + 4)) {
+        lname = mem.object_string(name);
+        for (auto& c : lname) c = (char)tolower((unsigned char)c);
+        if (heap.named_objects.count({0, lname})) {
+            exec.ctx.gp[GP_EAX] = 0xC0000035u;
+            stdcall_cleanup(exec, 6);
+            return;
+        }
+    }
     // After an OBJECT_HEADER naming IoDeviceObjectType (ob_create_object's
     // layout); a named device can be opened by its name (ObOpenObjectByName:
     // Xbox kernel test suite) and stays until IoDeleteDevice.
@@ -539,11 +551,7 @@ inline void io_create_device(Executor& exec, XbeHeap& heap) {
     mem.wr32(block + 8, hle_guest_addr(KDATA_BASE + KDATA_OFF_IoDeviceObjectType));
     heap.track_object(dev);
     heap.ref_object(dev);                          // until IoDeleteDevice
-    if (name && mem.rd32(name + 4)) {
-        std::string n = mem.object_string(name);
-        for (auto& c : n) c = (char)tolower((unsigned char)c);
-        heap.named_objects[{0, n}] = dev;
-    }
+    if (!lname.empty()) heap.named_objects[{0, lname}] = dev;
     mem.wr32(dev, X_IO_TYPE_DEVICE | (std::min(size, 0xFFFFu) << 16));
     mem.wr32(dev + X_DEV_DRIVER, driver);
     io_wr8(exec, dev + X_DEV_TYPE, (uint8_t)type);

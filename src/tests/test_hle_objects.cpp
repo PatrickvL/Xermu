@@ -1267,6 +1267,25 @@ static void test_queue_threads(Kernel& k) {
     k.wr32(FS_BASE + 0x28, 0);
 }
 
+static void test_system_time_and_settings(Kernel& k) {
+    printf("=== NtSetSystemTime / ExSaveNonVolatileSetting ===\n");
+    const uint32_t now = SCRATCH + 0xB00, prev = SCRATCH + 0xB08, q = SCRATCH + 0xB10;
+    const uint64_t t = 0x01D0000000000000ull, saved = k.heap.boot_system_time;
+    memcpy(k.ram.data() + now, &t, 8);
+    CHECK(k.call(ORD_NtSetSystemTime, {now, prev}) == 0 && k.pops == 2);
+    uint64_t p = 0, got = 0;
+    memcpy(&p, k.ram.data() + prev, 8);
+    CHECK(p == saved);
+    k.call(ORD_KeQuerySystemTime, {q});
+    memcpy(&got, k.ram.data() + q, 8);
+    CHECK(got == t);
+    memcpy(k.ram.data() + now, &saved, 8);
+    CHECK(k.call(ORD_NtSetSystemTime, {now, 0}) == 0 && k.heap.boot_system_time == saved);
+    const uint32_t v = SCRATCH + 0xB20;
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {0xFFFF, 4, v, 4}) == 0xC000000Du && k.pops == 4);
+    CHECK(k.call(ORD_ExSaveNonVolatileSetting, {7, 4, v, 4}) == 0);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1312,6 +1331,7 @@ int main() {
         test_virtual_memory(k);
         test_pkcs1_verify(k);
         test_queue_threads(k);
+        test_system_time_and_settings(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
