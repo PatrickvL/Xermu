@@ -29,20 +29,16 @@ struct Info {
     UCHAR ret;     // Ret
     USHORT bytes;  // stack argument bytes
 };
-Info g_info[XK_EXPORT_COUNT + 1];
 
 constexpr ULONG TRACE_FIRST = 24;
 constexpr ULONG FAIL_LIMIT = 64;
 bool g_all;
 bool g_enabled;
-USHORT g_calls[XK_EXPORT_COUNT + 1];
-USHORT g_fails[XK_EXPORT_COUNT + 1];
 
 // pushl $ordinal (68 imm32); jmp rel32 (E9 rel32)
 struct alignas(16) Tramp {
     UCHAR code[16];
 };
-Tramp g_tramp[XK_EXPORT_COUNT + 1];
 
 // The return addresses a thread's traced calls replaced (innermost last).
 struct Pending {
@@ -56,7 +52,22 @@ struct Shadow {
     ULONG depth;
     Pending p[16];
 };
-Shadow g_shadow[48];
+// The trace's tables, in pages allocated when tracing starts: not in the
+// kernel image, which has to stay small (titles count on the physical
+// memory below 0x61000 the retail kernel leaves free).
+struct TraceTables {
+    Info info[XK_EXPORT_COUNT + 1];
+    Tramp tramp[XK_EXPORT_COUNT + 1];
+    Shadow shadow[48];
+    USHORT calls[XK_EXPORT_COUNT + 1];
+    USHORT fails[XK_EXPORT_COUNT + 1];
+};
+TraceTables* g_tt;
+#define g_info (g_tt->info)
+#define g_tramp (g_tt->tramp)
+#define g_shadow (g_tt->shadow)
+#define g_calls (g_tt->calls)
+#define g_fails (g_tt->fails)
 
 Shadow* shadow_for(void* thread, bool create) {
     Shadow* free_slot = nullptr;
@@ -217,6 +228,11 @@ extern "C" ULONG XKCDECL xk_trace_ret(ULONG eax, ULONG edx, ULONG esp) {
 }
 
 void xk_trace_init(bool all) {
+    const ULONG pages = (sizeof(TraceTables) + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE;
+    const ULONG pa = xk_alloc_pages(pages, 0, 0xFFFFFFFF, 1);
+    if (!pa) return;   // no trace then
+    g_tt = xk_pa_ptr<TraceTables>(pa);
+    memset(g_tt, 0, pages * XK_PAGE_SIZE);
     g_all = all;
     g_enabled = true;
 #define XK_FUNC(ord, name, conv, bytes, ret) g_info[ord] = {xk_abi::conv, R_##ret, bytes};

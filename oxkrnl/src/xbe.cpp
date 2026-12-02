@@ -303,7 +303,7 @@ bool load_xbe(const XbeSource& src, const char* path, XkXbeLaunch* launch) {
         ULONG ordinal = *t & 0x7FFFFFFFu;
         ULONG addr = xk_export_address(ordinal);
         if (addr) {
-            *t = trace ? xk_trace_thunk(ordinal, addr) : addr;
+            *t = trace && xk_trace_enabled() ? xk_trace_thunk(ordinal, addr) : addr;
             ++resolved;
         } else {
             xk_printf("[xe] thunk for unknown ordinal %u\n", ordinal);
