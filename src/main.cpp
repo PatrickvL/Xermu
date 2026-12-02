@@ -8,6 +8,7 @@
 // file (src/frontend/input_map.hpp); click the game to capture the mouse.
 //
 //   xermu [<title.xbe>]                          library, or boot the XBE
+//   xermu <game.iso>                             boot an XISO's default.xbe (HLE)
 //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   nboxkrnl mode
 //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode
 //   xermu --bios [<bios.bin>] [--mcpx <mcpx.bin>] LLE BIOS boot
@@ -1536,6 +1537,7 @@ int main(int argc, char** argv) {
     // Command line:
     //   xermu [<game.xbe>]                           library, or auto-detect a boot
     //                                                 mode for the XBE: nboxkrnl → BIOS → HLE
+    //   xermu <game.iso>                             HLE: the XISO's default.xbe, D: on the image
     //   xermu --nboxkrnl <nboxkrnl.exe> <game.xbe>   explicit nboxkrnl mode
     //   xermu --kernel <xboxkrnl.exe> <game.xbe>     LLE-kernel mode: the kernel
     //                                                 boots from its entry point
@@ -1547,7 +1549,7 @@ int main(int argc, char** argv) {
     //   --log-level off|error|warning|info|debug     overrides [log] level
     //   --log-file <path>                            overrides [log] file
     //   --debug, --log-console                       log to the console as well
-    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_config, cli_tab, cli_dvd;
+    std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
     UiScreenshot shot;
@@ -1585,8 +1587,10 @@ int main(int argc, char** argv) {
             }
         }
         else if (!flag.empty() && flag[0] != '-') {
-            if (flag.size() > 4 && (flag.substr(flag.size() - 4) == ".xbe" || flag.substr(flag.size() - 4) == ".XBE"))
-                cli_xbe = flag;
+            std::string ext = frontend::path_from_utf8(flag).extension().string();
+            for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+            if (ext == ".xbe") cli_xbe = flag;
+            else if (ext == ".iso" || ext == ".xiso") cli_xiso = flag;   // booted directly (HLE)
         }
     }
 
@@ -1774,6 +1778,10 @@ int main(int argc, char** argv) {
             }
         } else if (!cli_xbe.empty()) {
             l.kind = Launch::Kind::Auto;   // nboxkrnl → BIOS → HLE, as found in data/
+        } else if (!cli_xiso.empty()) {
+            l.kind = Launch::Kind::Hle;    // the image's default.xbe, D: on the image
+            l.cfg.xbe_path.clear();
+            l.cfg.xiso_path = cli_xiso;
         }
         if (l.kind != Launch::Kind::None) app.boot(l);
     }

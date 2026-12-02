@@ -239,6 +239,7 @@ NV2A renderer.
 ```bash
 ./build/xermu                       # title library
 ./build/xermu path/to/default.xbe   # boot one title directly (HLE)
+./build/xermu path/to/game.iso      # boot an XISO directly (HLE; not yet tried from the GUI)
 ```
 
 On first start the library suggests folders to scan for `.xbe` files; add your
