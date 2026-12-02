@@ -28,6 +28,7 @@
 //                          kernel starts the disc's default.xbe)
 //     --dvd FILE           disc image in the DVD drive
 //     --ram MB             guest RAM, 64 or 128 (default: 64 under --xkernel)
+//     --av-pack NAME       AV pack: hdtv (default), composite, svideo, rfu, scart, vga, none
 //   Under --xkernel a step is --step-size guest instructions run straight
 //   through (the kernel's idle loop and ISRs included); under HLE it is a
 //   scheduler step of the host-side kernel.  The same step number is about,
@@ -79,6 +80,7 @@ struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios;
     std::set<uint32_t> capture_at;
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
+    uint8_t av_pack = xbox::smc::AVPACK_HDTV;   // --av-pack
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
     double guest_seconds = 0;     // --guest-seconds: device-time budget
@@ -142,6 +144,9 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--dvd" && (v = next())) o.dvd = v;
         else if (a == "--bios" && (v = next())) o.bios = v;   // LLE boot of a flash image
         else if (a == "--ram" && (v = next())) o.ram_mb = uint32_t(atoi(v));
+        else if (a == "--av-pack" && (v = next())) {
+            if (!xbox::smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
+        }
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
             if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
@@ -498,6 +503,7 @@ int capture_main(int argc, char** argv) {
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
+    cfg.options.av_pack = opt.av_pack;
     cfg.bios_path = opt.bios;
     const bool lle = !opt.bios.empty();
     const bool xkernel = !opt.kernel.empty() || lle;   // plain execution from here on

@@ -23,6 +23,7 @@
 // enable bit (GE_HCYC_EN) set in the control register: nboxkrnl's HAL sets
 // it and waits for the interrupt, oxkrnl polls the status without it.
 #include "pic.hpp"
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 
@@ -138,8 +139,24 @@ static constexpr uint8_t REASON_NEW_AV_PACK  = 0x08;  // AV pack plugged in
 static constexpr uint8_t REASON_NO_AV_PACK   = 0x10;  // AV pack unplugged
 static constexpr uint8_t REASON_TRAY_EJECT   = 0x20;  // eject button
 static constexpr uint8_t REASON_TRAY_CLOSED  = 0x40;  // tray closing
-static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset
+static constexpr uint8_t POWER_OFF        = 0x02;  // write: power off / reset (POWER_*)
+// POWER writes (Xbox Linux's SMC_SUBCMD_POWER_*, xemu's SMC_REG_POWER_*)
+static constexpr uint8_t POWER_RESET      = 0x01;
+static constexpr uint8_t POWER_CYCLE      = 0x40;
+static constexpr uint8_t POWER_SHUTDOWN   = 0x80;
 static constexpr uint8_t AV_TYPE          = 0x0F;  // read: AV type indicator
+// An AV pack by name (hdtv, composite, svideo, rfu, scart, vga, none; the
+// --av-pack option, settings).
+inline bool av_pack_from_name(const char* name, uint8_t& pack) {
+    static const struct { const char* n; uint8_t v; } packs[] = {
+        { "hdtv", AVPACK_HDTV }, { "composite", AVPACK_COMPOSITE }, { "svideo", AVPACK_SVIDEO },
+        { "rfu", AVPACK_RFU },   { "scart", AVPACK_SCART },         { "vga", AVPACK_VGA },
+        { "none", AVPACK_NONE },
+    };
+    for (const auto& p : packs)
+        if (std::strcmp(name, p.n) == 0) { pack = p.v; return true; }
+    return false;
+}
 } // namespace smc
 
 // =========================== SMBus State ==================================
@@ -199,7 +216,13 @@ struct SmbusState {
     bool (*disc_present)(void*) = nullptr;   // the drive has a disc
     void  (*tray_moved)(void*, bool open) = nullptr;
     void*   tray_user = nullptr;
-    uint8_t smc_av_pack = smc::AVPACK_HDTV;
+    uint8_t smc_av_pack = smc::AVPACK_HDTV;   // XboxOptions::av_pack
+    // The last POWER write (smc::POWER_SHUTDOWN / RESET / CYCLE; 0: none),
+    // for the host to act on (the frontend polls it; any thread).  power_fn
+    // is told at once (setup: a shutdown ends the CPU's run).
+    std::atomic<uint8_t> smc_power_request{0};
+    void  (*power_fn)(void*, uint8_t) = nullptr;
+    void*   power_user = nullptr;
     uint8_t tray_state() const {
         if (smc_tray_open) return smc::TRAY_OPEN;
         return disc_present && disc_present(tray_user) ? smc::TRAY_MEDIA : smc::TRAY_NO_MEDIA;
@@ -454,7 +477,10 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                     if (s->regs[smbus::DATA] == smc::EJECT_OPEN) s->move_tray(true);
                     else if (s->regs[smbus::DATA] == smc::EJECT_LOAD) s->move_tray(false);
                     break;
-                case smc::POWER_OFF:      break;  // silently accept
+                case smc::POWER_OFF:
+                    s->smc_power_request.store(s->regs[smbus::DATA], std::memory_order_release);
+                    if (s->power_fn) s->power_fn(s->power_user, s->regs[smbus::DATA]);
+                    break;
                 default: break;
                 }
             }

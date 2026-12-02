@@ -952,6 +952,11 @@ if(NOT MSVC)
     target_link_libraries(test_hle_media PRIVATE Threads::Threads)
 endif()
 add_test(NAME hle_media COMMAND test_hle_media WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+add_executable(test_smc_host src/tests/test_smc_host.cpp)
+target_include_directories(test_smc_host PRIVATE src src/cpu)
+target_link_libraries(test_smc_host PRIVATE xermu_cpu)
+xermu_warnings(test_smc_host)
+add_test(NAME smc_host COMMAND test_smc_host)
 
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.

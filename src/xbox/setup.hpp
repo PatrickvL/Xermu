@@ -46,6 +46,9 @@ struct XboxOptions {
     // The video encoder on the SMBus (smbus.hpp): Conexant at 0x45, as most
     // boards, Focus at 0x6A or Xcalibur at 0x70.
     VideoEncoder video_encoder = VideoEncoder::Conexant;
+    // The AV pack in the AV connector (SMC AV_PACK, smc::AVPACK_*): HDTV
+    // component, as xemu's default.
+    uint8_t av_pack = smc::AVPACK_HDTV;
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -648,6 +651,13 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
+    hw->smbus.smc_av_pack   = opts.av_pack;
+    // SMC power-off: the console stops; the CPU's run ends (the host reads
+    // smc_power_request).  Reset and power cycle are left to the host.
+    hw->smbus.power_fn = [](void* e, uint8_t v) {
+        if (v & smc::POWER_SHUTDOWN) static_cast<Executor*>(e)->request_exit();
+    };
+    hw->smbus.power_user = &exec;
     // The SMC's DVD tray is the drive's (primary slave).
     hw->smbus.disc_present = [](void* u) { return static_cast<IdeState*>(u)->dvd.disc_inserted(); };
     hw->smbus.tray_moved   = [](void* u, bool open) { static_cast<IdeState*>(u)->dvd.set_tray(open); };
