@@ -1124,6 +1124,38 @@ bool window_clip_pass(ivec2 p) {
     return (vs_read(0x02B4u) & 1u) != 0u ? !inside : inside;
 }
 
+// SET_SMOOTHING_CONTROL (0x1D7C): sample write masks [31:16] (a nibble
+// per pixel of each 2x2 pixel block, aligned to the surface's pixels:
+// top left, top right, bottom left, bottom right; bit per sample: 1 for
+// one sample per pixel, left 1 / right 2 for CENTER_CORNER_2, TL 1 / TR 2 /
+// BL 4 / BR 8 for SQUARE_OFFSET_4), alpha to coverage [7:4] and alpha
+// opaque [11:8], applied whatever the multisample enable bit [3:0]
+// (Smoothing_control SampleMask*, AlphaToCoverage*, AlphaOpaque*).  Alpha
+// to coverage writes round(alpha * N / 255) of a block's N samples: pixels
+// in the order top left, bottom right, top right, bottom left, by sample
+// groups (bottom right, bottom left, top right, top left samples; right
+// then left).  Alpha opaque then makes the alpha 1 before blending.  (0,
+// as before any SET_SMOOTHING_CONTROL, is left out: pbkit and D3D set it.)
+void smoothing_control(ivec2 p, inout vec4 color, inout bool live) {
+    uint smc = vs_read(0x1D7Cu);
+    if (smc == 0u) return;
+    uvec2 aaf = aa_factor(ds(g_draw, DS_SURFACE_FORMAT));
+    uvec2 sp = uvec2(p) / max(scale, 1u);
+    uvec2 px = sp / aaf, sub = sp % aaf;
+    uint sbit = sub.x + sub.y * 2u;
+    uint bp = (px.x & 1u) + (px.y & 1u) * 2u;
+    if (((smc >> (16u + bp * 4u + sbit)) & 1u) == 0u) live = false;
+    if ((smc & 0xF0u) != 0u) {
+        uint n = aaf.x * aaf.y * 4u;
+        uint ab = uint(round(clamp(color.a, 0.0, 1.0) * 255.0));
+        uint k = (2u * ab * n + 255u) / 510u;
+        uint prank = bp == 0u ? 0u : bp == 3u ? 1u : bp == 1u ? 2u : 3u;
+        uint grank = n == 16u ? 3u - sbit : n == 8u ? 1u - sbit : 0u;
+        if (grank * 4u + prank >= k) live = false;
+    }
+    if ((smc & 0xF00u) != 0u) color.a = 1.0;
+}
+
 void main() {
     g_draw = v_draw_idx;
     select_vstate(g_draw);
@@ -1247,6 +1279,7 @@ void main() {
 
     ivec2 p = ivec2(gl_FragCoord.xy);
     if (!window_clip_pass(p)) live = false;
+    smoothing_control(p, color, live);
     uint zkind = gpu.data[x + EXT_ZETA_KIND];
     bool depth_test = ds(g_draw, 16u) != 0u && zkind != 0u;
     bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;
