@@ -9,6 +9,8 @@
 ;   2. the TSC around one IN 0x61: 733..800 cycles (per tick: 32 or 1024+).
 ;   3. PIT channel 2 (1.125 MHz), latch + LSB + MSB per read (3 us): 32
 ;      deltas, each 3..4 counts (per tick: 3 or 5 as well).
+;   4. NV2A PTIMER TIME_0 around one IN 0x61: 976..1056 ns (per tick: the
+;      32 ns read-to-read step or about 1397 ns).
 ; ===========================================================================
 
 %include "harness.inc"
@@ -102,6 +104,13 @@ start:
     jnz .l3
     ASSERT_RANGE esi, 3, 4
     ASSERT_RANGE edi, 3, 4
+
+    ; ---- 4. PTIMER TIME_0 around one port read ----
+    mov ebx, [0xFD009400]   ; NV2A PTIMER TIME_0
+    in al, 0x61
+    mov eax, [0xFD009400]
+    sub eax, ebx
+    ASSERT_RANGE eax, 976, 1056
 
     PASS
 

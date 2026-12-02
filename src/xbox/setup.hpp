@@ -618,6 +618,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->sub_tick     = &exec.tick_counter;
     hw->pit.clock    = &hw->device_time;
     hw->pit.sub_tick = &exec.tick_counter;
+    hw->nv2a.sub_tick = &exec.tick_counter;
     hw->misc.pit = &hw->pit;   // port 0x61: channel 2 gate and OUT
 
     hw->cmos.pic = &hw->pic;

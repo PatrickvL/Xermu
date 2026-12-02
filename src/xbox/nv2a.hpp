@@ -7,6 +7,7 @@
 // namespaces mirror NV2A register documentation.
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
+#include "device_clock.hpp"
 #include "cpu/log.hpp"
 #include <chrono>
 #include <cstdint>
@@ -343,6 +344,19 @@ struct Nv2aState {
         }
         const auto elapsed = std::chrono::steady_clock::now() - ptimer_epoch;
         return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(elapsed).count());
+    }
+    // Guest reads of TIME_0 / TIME_1 see the time to the CPU's step within
+    // the tick (sub_tick: Executor::tick_counter, set by the Xbox setup),
+    // as the PM timer, PIT and TSC do; device_step_cycles at step 0 is the
+    // per-tick value above, so the alarm check (tick_timer) and
+    // set_ptimer_ns keep using that.
+    const uint32_t* sub_tick = nullptr;
+    uint64_t ptimer_read_ns() const {
+        if (!(device_clock && sub_tick && device_clock_hz == DEVICE_TICKS_PER_SECOND)) return ptimer_ns();
+        uint64_t ns = device_step_cycles(*device_clock, *sub_tick, 1'000'000'000ull) + uint64_t(ptimer_offset);
+        if (ns < ptimer_last + PTIMER_STEP_NS) ns = ptimer_last + PTIMER_STEP_NS;
+        ptimer_last = ns;
+        return ns;
     }
     uint64_t ptimer_ns() const {
         uint64_t ns = ptimer_clock_ns() + uint64_t(ptimer_offset);
@@ -1118,8 +1132,8 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PTIMER (0x009000) ---
     if (off >= 0x009000 && off < 0x00A000) {
         uint32_t r = off - 0x009000;
-        if (r == ptimer::TIME_0) return (uint32_t)(nv->ptimer_ns() & 0xFFFFFFE0u);
-        if (r == ptimer::TIME_1) return (uint32_t)(nv->ptimer_ns() >> 32) & 0x1FFFFFFFu;
+        if (r == ptimer::TIME_0) return (uint32_t)(nv->ptimer_read_ns() & 0xFFFFFFE0u);
+        if (r == ptimer::TIME_1) return (uint32_t)(nv->ptimer_read_ns() >> 32) & 0x1FFFFFFFu;
         if (r / 4 < Nv2aState::PTIMER_COUNT) return nv->ptimer_regs[r / 4];
         return 0;
     }
