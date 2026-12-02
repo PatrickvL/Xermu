@@ -6,6 +6,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <string>
 
 using namespace xbox::bios_pubkey;
@@ -105,8 +106,8 @@ void from_file() {
     memcpy(image.data() + 0x30000 + 0x500, b.data(), BLOB_SIZE);
     encrypt(image, 0x30000, 0x8000, key);
     memcpy(image.data() + 0x3FF9C, key.data(), 16);
-    const char* tmp = getenv("TMPDIR");
-    const std::string dir = tmp && *tmp ? tmp : "/tmp";
+    std::error_code ec;
+    const std::string dir = std::filesystem::temp_directory_path(ec).string();   // not /tmp: Windows has none
     const std::string bios = dir + "/xermu_test_bios_pubkey.bin", keyfile = dir + "/xermu_test_bios_pubkey.key";
     auto write = [](const std::string& path, const uint8_t* d, size_t n) {
         FILE* f = fopen(path.c_str(), "wb");
