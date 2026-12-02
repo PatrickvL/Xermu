@@ -30,7 +30,9 @@
 #include "xbox/surround_tap.hpp"
 #include <SDL3/SDL.h>
 #include <atomic>
+#include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -85,6 +87,10 @@ public:
         if (dropped_ || underruns_)
             xlog::print(xlog::Level::info, "[audio] %llu sample frames dropped, %llu underruns\n",
                         (unsigned long long)dropped_.load(), (unsigned long long)underruns_.load());
+        if (starvations_ || resumes_ || hard_edges_)
+            xlog::print(xlog::Level::info, "[audio] output: %llu starvations, %llu resumes, %llu hard edges (> %d)\n",
+                        (unsigned long long)starvations_.load(), (unsigned long long)resumes_.load(),
+                        (unsigned long long)hard_edges_.load(), kHardEdge);
     }
     SdlAudioSink(const SdlAudioSink&) = delete;
     SdlAudioSink& operator=(const SdlAudioSink&) = delete;
@@ -126,6 +132,7 @@ public:
     void reset() override {
         rate_ = xbox_rate;
         channels_ = 2;
+        pull_channels_.store(2, std::memory_order_relaxed);
         drift_.reset();
         if (!stream_) {
             head_.store(0, std::memory_order_relaxed);
@@ -177,6 +184,7 @@ public:
             // what is still in the ring plays in the new format.
             rate_ = rate;
             channels_ = channels;
+            pull_channels_.store(channels, std::memory_order_relaxed);
             const SDL_AudioSpec spec{SDL_AUDIO_S16LE, (int)channels, (int)rate};
             SDL_SetAudioStreamFormat(stream_, &spec, nullptr);
         }
@@ -206,26 +214,51 @@ private:
     // SDL's audio thread: hand the stream what it asks for.
     static void SDLCALL pull(void* user, SDL_AudioStream* stream, int additional, int /*total*/) {
         auto* self = static_cast<SdlAudioSink*>(user);
-        int16_t buf[1024];
+        int16_t buf[1020];               // whole frames of 1, 2 or 6 channels
         uint32_t want = (uint32_t)additional / 2;
         const uint32_t cap = (uint32_t)self->ring_.size();
+        const uint32_t ch = std::clamp<uint32_t>(self->pull_channels_.load(std::memory_order_relaxed), 1, 6);
         bool short_of = false;
         while (want > 0) {
             const uint32_t head = self->head_.load(std::memory_order_acquire);
             uint32_t tail = self->tail_.load(std::memory_order_relaxed);
             const uint32_t avail = (head - tail + cap) % cap;
-            uint32_t n = want < 1024 ? want : 1024;
+            uint32_t n = want < 1020 ? want : 1020;
             uint32_t got = n <= avail ? n : avail;
+            got -= got % ch;
             for (uint32_t i = 0; i < got; ++i, tail = (tail + 1) % cap) buf[i] = self->ring_[tail];
             self->tail_.store(tail, std::memory_order_release);
             if (got < n) {               // underrun: silence for the rest
                 for (uint32_t i = got; i < n; ++i) buf[i] = 0;
                 short_of = true;
             }
+            self->count_edges(buf, got, n, ch);
             SDL_PutAudioStreamData(stream, buf, (int)(n * 2));
             want -= n;
         }
         if (short_of) ++self->underruns_;
+    }
+    // The output's starvation edges (audio thread): a step larger than
+    // kHardEdge between the frame before and the frame after a boundary
+    // (sound -> silence, silence -> sound) on any channel is a hard edge,
+    // heard as a click.
+    static constexpr int kHardEdge = 2048;
+    void count_edges(const int16_t* buf, uint32_t got, uint32_t n, uint32_t ch) {
+        auto edge = [&](const int16_t* a, const int16_t* b) {
+            for (uint32_t c = 0; c < ch; ++c)
+                if (std::abs(int(a[c]) - int(b[c])) > kHardEdge) { ++hard_edges_; return; }
+        };
+        if (got > 0 && starved_) {                       // sound again
+            ++resumes_;
+            edge(prev_out_, buf);
+            starved_ = false;
+        }
+        if (got < n && !starved_) {                      // out of sound
+            ++starvations_;
+            edge(got ? buf + got - ch : prev_out_, buf + got);
+            starved_ = true;
+        }
+        if (n >= ch) for (uint32_t c = 0; c < ch; ++c) prev_out_[c] = buf[n - ch + c];
     }
     void resize_ring() {
         // Room for up to 6 channels at 48 kHz (push limits the fill).
@@ -244,4 +277,8 @@ private:
     std::vector<int16_t> ring_;
     std::atomic<uint32_t> head_{0}, tail_{0};
     std::atomic<uint64_t> dropped_{0}, underruns_{0};
+    std::atomic<uint32_t> pull_channels_{2};          // the ring's layout (pull's frame size)
+    bool             starved_ = true;                  // audio thread: the output is silent for want of sound
+    int16_t          prev_out_[6] = {};                // audio thread: the last frame output
+    std::atomic<uint64_t> starvations_{0}, resumes_{0}, hard_edges_{0};
 };
