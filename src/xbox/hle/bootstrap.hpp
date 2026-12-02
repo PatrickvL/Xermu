@@ -1826,6 +1826,7 @@ inline bool boot_nboxkrnl_system(XboxSystem& sys, const BootConfig& cfg,
     // ---- Host I/O ports ----
     nbox.host.exec = sys.exec.get();
     nbox.host.io   = &nbox.io;
+    nbox.host.device_clock = &sys.hw->device_time;   // the ACPI time = the PM timer's count
     nboxkrnl::register_host_ports(*sys.exec, nbox.host);
 
     // ---- Load kernel PE ----

@@ -11,6 +11,7 @@
 #include "cpu/executor.hpp"
 #include "cpu/log.hpp"
 #include "nboxkrnl_io.hpp"
+#include "device_events.hpp"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -68,7 +69,14 @@ struct HostState {
 
     // Back-pointer to the executor (for read/write_guest_block).
     Executor* exec = nullptr;
+
+    // The machine's device clock (XboxHardware::device_time): the ACPI
+    // time is the PM timer's count on it.  Null: host time instead.
+    const xbox::DeviceTime* device_clock = nullptr;
 };
+
+// The Xbox's ACPI PM timer rate (the MCPX's, not the PC's 3.579545 MHz).
+static constexpr uint64_t XBOX_ACPI_HZ = 3'375'000;
 
 // ---------------------------------------------------------------------------
 // Clock increment calculation (matches nxbx kernel.cpp).
@@ -128,12 +136,16 @@ inline uint32_t nboxkrnl_host_read(uint16_t port, unsigned /*size*/, void* user)
         return static_cast<uint32_t>(s.xbe_path.size());
 
     case PORT_ACPI_TIME_LOW: {
-        // Compute ACPI time (3.579545 MHz counter) and cache it.
-        using namespace std::chrono;
-        auto now = steady_clock::now();
-        uint64_t us = duration_cast<microseconds>(now - s.boot_time).count();
-        // 3.579545 ticks per microsecond.
-        s.cached_acpi_time = static_cast<uint64_t>(us * 3.579545);
+        // The ACPI time (3.375 MHz) and cache it for the high half: the
+        // device PM timer's full count when the machine's clock is known,
+        // else host time since boot.
+        if (s.device_clock) {
+            s.cached_acpi_time = xbox::device_time_cycles(*s.device_clock, XBOX_ACPI_HZ);
+        } else {
+            using namespace std::chrono;
+            const uint64_t us = duration_cast<microseconds>(steady_clock::now() - s.boot_time).count();
+            s.cached_acpi_time = us * XBOX_ACPI_HZ / 1'000'000;
+        }
         return static_cast<uint32_t>(s.cached_acpi_time);
     }
 

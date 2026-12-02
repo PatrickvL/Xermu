@@ -312,6 +312,23 @@ static bool test_xbe_path_addr() {
 // main
 // ---------------------------------------------------------------------------
 
+// The ACPI time is the PM timer's count on the device clock, at the Xbox's
+// 3.375 MHz (not the PC's 3.579545 MHz).
+static bool test_acpi_time_device_clock() {
+    printf("=== Test: ACPI time from the device clock ===\n");
+    nboxkrnl::HostState state;
+    xbox::DeviceTime t = 2 * xbox::DEVICE_TICKS_PER_SECOND;   // 2 s
+    state.device_clock = &t;
+    const uint32_t lo = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_LOW, 4, &state);
+    const uint32_t hi = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_HIGH, 4, &state);
+    t = 3000ull * xbox::DEVICE_TICKS_PER_SECOND;   // 3000 s: past 2^32 ticks
+    const uint64_t big = nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_LOW, 4, &state) |
+                         uint64_t(nboxkrnl::nboxkrnl_host_read(nboxkrnl::PORT_ACPI_TIME_HIGH, 4, &state)) << 32;
+    const bool pass = lo == 6'750'000 && hi == 0 && big == 3000ull * 3'375'000;
+    printf("  2 s -> %u (hi %u), 3000 s -> %llu: %s\n", lo, hi, (unsigned long long)big, pass ? "PASS" : "FAIL");
+    return pass;
+}
+
 int main() {
     int passed = 0, failed = 0;
 
@@ -325,6 +342,7 @@ int main() {
     run(test_xbe_path_length);
     run(test_abort);
     run(test_acpi_time);
+    run(test_acpi_time_device_clock);
     run(test_xbe_path_addr);
 
     printf("\n=== nboxkrnl host port tests: %d passed, %d failed ===\n", passed, failed);
