@@ -798,7 +798,10 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             break;
         }
         if (smode != 0u) {
-            r = sample_stage(t, scoord, smode) * lum;
+            // (BUMPENVMAP_LUM scales the colour only: Bump_env_lum's
+            // checker alpha 0x7F blends 0.5 whatever the luminance.)
+            r = sample_stage(t, scoord, smode);
+            r.rgb *= lum;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
             // CONTROL0 COLOR_SPACE_CONVERT [31:28] CRYCB_TO_RGB (pbkit sets
             // it while stage 0 holds a YUV texture) converts the other
