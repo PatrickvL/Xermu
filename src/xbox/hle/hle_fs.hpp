@@ -6,7 +6,8 @@
 // through symbolic links (IoCreateSymbolicLink, as XAPI creates for T:, U:
 // and Z:) to devices, and devices to host directories:
 //
-//   \Device\CdRom0                  title media (the XBE's directory), read-only
+//   \Device\CdRom0                  title media (the XBE's directory, or an
+//                                   XISO image: set_dvd_image), read-only
 //   \Device\Harddisk0\Partition1-5  <hdd_dir>/Partition1 .. Partition5
 //   \Device\Harddisk0\Partition0    raw disk; sectors kept in <hdd_dir>/partition0.bin
 //
@@ -24,6 +25,7 @@
 // STATUS_DISK_FULL — and their host files are left as they are.
 // ---------------------------------------------------------------------------
 #include "xbox/hle/title_updates.hpp"
+#include "xbox/hle/xiso.hpp"
 #include "cpu/log.hpp"
 
 #include <algorithm>
@@ -146,6 +148,7 @@ public:
             hdd_dir_ = std::move(o.hdd_dir_); devices_ = std::move(o.devices_);
             links_ = std::move(o.links_); handles_ = std::move(o.handles_);
             raw_sectors_ = std::move(o.raw_sectors_);
+            dvd_image_ = std::move(o.dvd_image_);
             cluster_sectors_ = std::move(o.cluster_sectors_);
             fallback_handle_ = o.fallback_handle_;
             title_updates_ = o.title_updates_;
@@ -167,6 +170,7 @@ public:
         devices_.clear();
         links_.clear();
         raw_sectors_.clear();
+        dvd_image_.reset();
         hdd_dir_ = hdd_dir;
         dvd_misses_.store(0, std::memory_order_relaxed);
         {
@@ -194,6 +198,24 @@ public:
     }
 
     const std::string& hdd_dir() const { return hdd_dir_; }
+
+    // Serve the title media (\Device\CdRom0) from an XISO image instead of
+    // a directory, until the next configure().  Its files are named by host
+    // paths under XISO_ROOT, which only this class reads.
+    static constexpr const char* XISO_ROOT = "<xiso>";
+    void set_dvd_image(std::shared_ptr<XisoImage> image) {
+        dvd_image_ = std::move(image);
+        for (auto& d : devices_)
+            if (d.partition < 0) d.host = dvd_image_ ? XISO_ROOT : "";
+    }
+    const XisoImage* dvd_image() const { return dvd_image_.get(); }
+    static bool in_image(const std::string& host) {
+        return host.compare(0, 6, XISO_ROOT) == 0 && (host.size() == 6 || host[6] == '/');
+    }
+    // An image path's entry; false if there is none.
+    bool image_entry(const std::string& host, XisoImage::Entry& e) const {
+        return dvd_image_ && in_image(host) && dvd_image_->lookup(host.substr(6), e);
+    }
 
     // Title updates (see the top of the file).  Kept across configure().
     void set_title_update_policy(TitleUpdatePolicy p) { title_updates_ = p; }
@@ -323,6 +345,8 @@ public:
         int         device   = -1;
         std::string host;             // host path
         FILE*       fp       = nullptr;
+        bool        image    = false; // a file in the XISO image (img)
+        XisoImage::Entry img;
         bool        dir      = false;
         bool        volume   = false; // raw partition handle
         bool        writable = false;
@@ -383,11 +407,20 @@ public:
         }
 
         std::error_code ec;
-        auto st = std::filesystem::status(r.host, ec);
-        bool exists = std::filesystem::exists(st);
-        bool is_dir = std::filesystem::is_directory(st);
-        bool want_dir = (options & X_FILE_DIRECTORY_FILE) != 0;
-        bool parent_ok = std::filesystem::is_directory(std::filesystem::path(r.host).parent_path(), ec);
+        bool exists, is_dir, parent_ok;
+        const bool want_dir = (options & X_FILE_DIRECTORY_FILE) != 0;
+        XisoImage::Entry img;
+        if (in_image(r.host)) {
+            exists = image_entry(r.host, img);
+            is_dir = exists && img.dir;
+            XisoImage::Entry parent;
+            parent_ok = image_entry(r.host.substr(0, r.host.find_last_of('/')), parent) && parent.dir;
+        } else {
+            auto st = std::filesystem::status(r.host, ec);
+            exists = std::filesystem::exists(st);
+            is_dir = std::filesystem::is_directory(st);
+            parent_ok = std::filesystem::is_directory(std::filesystem::path(r.host).parent_path(), ec);
+        }
 
         uint32_t info = OPENED;
         switch (disposition) {
@@ -421,7 +454,11 @@ public:
         if (!exists && !parent_ok) return { OBJECT_PATH_NOT_FOUND, DOES_NOT_EXIST };
 
         h.writable = !dev.read_only && (access & WRITE_ACCESS) != 0;
-        if ((exists && is_dir) || (!exists && want_dir)) {
+        if (in_image(r.host)) {             // read-only media: opened as it is
+            h.dir = is_dir;
+            h.image = !is_dir;
+            h.img = img;
+        } else if ((exists && is_dir) || (!exists && want_dir)) {
             if (!exists && !std::filesystem::create_directory(r.host, ec)) return { ACCESS_DENIED, 0 };
             if (!exists) stamp(r.host);
             h.dir = true;
@@ -514,6 +551,9 @@ public:
         if (h->volume) {
             raw_read(h->device, pos, buf, length);
             done = length;
+        } else if (h->image) {
+            done = (uint32_t)dvd_image_->read(h->img, pos, buf, length);
+            if (done == 0 && length > 0) return END_OF_FILE;
         } else {
             if (!seek(h->fp, pos)) return END_OF_FILE;
             done = (uint32_t)fread(buf, 1, length, h->fp);
@@ -549,6 +589,7 @@ public:
     uint64_t file_size(Handle& h) const {
         if (h.volume) return partition_geometry(devices_[h.device].partition).length;
         if (h.dir) return 0;
+        if (h.image) return h.img.size;
         std::error_code ec;
         uint64_t sz = std::filesystem::file_size(h.host, ec);
         return ec ? 0 : sz;
@@ -668,6 +709,18 @@ public:
     };
     Stat stat_host(const std::string& host, bool read_only) const {
         Stat s;
+        if (in_image(host)) {
+            // The image's files carry the volume's time; attributes as on the disc.
+            XisoImage::Entry e;
+            if (!image_entry(host, e)) return s;
+            s.exists = true;
+            s.dir = e.dir;
+            s.size = e.dir ? 0 : e.size;
+            s.mtime = dvd_image_->timestamp();
+            s.attributes = e.attributes ? e.attributes : (e.dir ? 0x10u : 0x80u);
+            if (read_only && !s.dir) s.attributes |= 0x01u;   // READONLY
+            return s;
+        }
         std::error_code ec;
         auto st = std::filesystem::status(host, ec);
         if (!std::filesystem::exists(st)) return s;
@@ -697,8 +750,14 @@ public:
         if (restart || !h.enumerated) {
             h.entries.clear();
             std::error_code ec;
-            for (const auto& e : std::filesystem::directory_iterator(h.host, ec))
-                h.entries.push_back(e.path().filename().string());
+            XisoImage::Entry dir;
+            if (in_image(h.host)) {
+                if (image_entry(h.host, dir))
+                    for (const auto& e : dvd_image_->list(dir)) h.entries.push_back(e.name);
+            } else {
+                for (const auto& e : std::filesystem::directory_iterator(h.host, ec))
+                    h.entries.push_back(e.path().filename().string());
+            }
             std::sort(h.entries.begin(), h.entries.end());
             h.next_entry = 0;
             h.enumerated = true;
@@ -744,6 +803,7 @@ public:
         for (auto& c : rel) if (c == '\\') c = '/';
         while (!rel.empty() && rel[0] == '/') rel.erase(0, 1);
         if (rel.empty()) return dir;
+        if (in_image(dir)) return dir + "/" + rel;   // the image's lookup ignores case
         std::error_code ec;
         std::string exact = dir + "/" + rel;
         if (std::filesystem::exists(exact, ec)) return exact;
@@ -827,7 +887,7 @@ private:
         }
         if (n < 8)
             xlog::print(xlog::Level::warning, "[hle-fs] title media: %s not found (in %s)\n", shown.c_str(),
-                        dev.host.c_str());
+                        dvd_image_ ? dvd_image_->path().c_str() : dev.host.c_str());
     }
 
     uint32_t add_handle(Handle&& h) {
@@ -906,6 +966,7 @@ private:
     // Handles to the same file object (NtDuplicateObject) share it.
     std::unordered_map<uint32_t, std::shared_ptr<Handle>> handles_;
     std::map<int, std::map<uint64_t, std::vector<uint8_t>>> raw_sectors_;
+    std::shared_ptr<XisoImage> dvd_image_;   // the title media's XISO, if any
     std::map<int, uint32_t> cluster_sectors_;
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
     std::atomic<uint32_t> title_update_blocks_{0};

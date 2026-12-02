@@ -324,8 +324,12 @@ ROMs, kernels and games are not included.
   then shows a notice naming the first file the title could not find on D:,
   or says so when nothing has appeared after 15 seconds of emulated time.
 - **Or load the XISO.** A disc image (`.iso`, `.xiso`) opened or dropped
-  on the window boots through an Xbox dashboard, which you supply as
-  `xboxdash.xbe` in the `data` folder.
+  on the window, or picked from the library (which lists XISOs next to
+  XBEs), starts the `default.xbe` inside it, with the image as D:. No
+  dashboard is needed; with one (`xboxdash.xbe` in the `data` folder) the
+  launcher's **Open XISO...** boots the image through it instead. (Direct
+  XISO boots are tested headless; opening one from the window is not yet
+  tried.)
 - **No BIOS or kernel files needed.** HLE mode emulates the kernel itself;
   BIOS images, kernels and keys are only for the other boot modes above.
 - **Settings are behind F2.** Newer settings, such as **Settings → General →

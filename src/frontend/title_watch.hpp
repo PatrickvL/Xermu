@@ -31,7 +31,8 @@ struct TitleWatch {
 
     enum class Notice { None, MissingData, NoPicture };
 
-    bool folder_is_d = false;   // HLE, the XBE's folder serves D: (not an XISO)
+    bool folder_is_d = false;   // HLE, the XBE's folder serves D: (an XISO, which holds the
+                                // whole disc, is not watched for missing data)
     bool lone_xbe = false;      // that folder holds nothing but .xbe files
     bool told_missing = false;
     bool told_no_picture = false;
@@ -79,7 +80,7 @@ inline std::string missing_data_hint(const std::string& first_miss, uint32_t mis
     if (misses > 1) s += " (" + std::to_string(misses - 1) + " more missing file" + (misses > 2 ? "s" : "") + ")";
     s += ".\n\nThe XBE's folder is the title's D: drive: load default.xbe from inside the complete, "
          "extracted game folder (all the game's files next to it), or load the game's XISO "
-         "(that boots through an Xbox dashboard, xboxdash.xbe, in the data folder).";
+         "(its default.xbe starts with the image as D:).";
     return s;
 }
 

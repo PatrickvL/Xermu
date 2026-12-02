@@ -423,14 +423,15 @@ int main(int argc, char** argv) {
         size_t len = strlen(arg);
         bool looks_xbe = (len > 4 &&
             (strcmp(arg + len - 4, ".xbe") == 0 || strcmp(arg + len - 4, ".XBE") == 0));
-        if (looks_xbe) {
+        const bool looks_xiso = !looks_xbe && xbe::XisoImage::is_xiso(arg);   // booted directly
+        if (looks_xbe || looks_xiso) {
             xbox::BootConfig cfg;
             cfg.options.ram_size = ram_mb << 20;
-            cfg.xbe_path = arg;
             // Scan data/ for nboxkrnl, BIOS, keys, etc.
             xbox::scan_boot_files(cfg, "data");
-            // Keep the explicit XBE from command line
-            cfg.xbe_path = arg;
+            // Keep the explicit XBE (or XISO) from command line
+            cfg.xbe_path = looks_xbe ? arg : "";
+            if (looks_xiso) cfg.xiso_path = arg;
 
             xbox::XboxSystem sys;
             xbox::NboxkrnlState nbox;
@@ -488,8 +489,9 @@ int main(int argc, char** argv) {
     uint32_t load_pa = 0x1000;
     if (argi + 1 < argc) load_pa = (uint32_t)strtoul(argv[argi + 1], nullptr, 16);
 
-    // Read binary file.
-    auto buf = xbox::read_file_to_vec(bin_path);
+    // Read binary file (not a disc image: its XBE is read from it).
+    const bool is_xiso = xbe::XisoImage::is_xiso(bin_path);
+    auto buf = is_xiso ? std::vector<uint8_t>(4, 0) : xbox::read_file_to_vec(bin_path);
     if (buf.empty()) {
         fprintf(stderr, "Cannot open '%s'\n", bin_path);
         return 2;
@@ -499,12 +501,12 @@ int main(int argc, char** argv) {
     printf("[test_runner] Loading '%s' (%ld bytes) at PA 0x%08X\n",
            bin_path, file_size, load_pa);
 
-    // XBE in xbox mode → use shared bootstrap
-    bool is_xbe = (file_size >= 4 && memcmp(buf.data(), "XBEH", 4) == 0);
+    // XBE (or an XISO, booted directly) in xbox mode → use shared bootstrap
+    bool is_xbe = (file_size >= 4 && memcmp(buf.data(), "XBEH", 4) == 0) || is_xiso;
     if (is_xbe && xbox_mode) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
-        cfg.xbe_path = bin_path;
+        (is_xiso ? cfg.xiso_path : cfg.xbe_path) = bin_path;
 
         xbox::XboxSystem sys;
         if (!xbox::boot_hle(sys, cfg)) return 2;

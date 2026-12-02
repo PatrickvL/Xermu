@@ -2,6 +2,7 @@
 #include "frontend/library.hpp"
 #include "frontend/paths.hpp"
 #include "xbox/hle/ucs2.hpp"
+#include "xbox/hle/xiso.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -25,10 +26,14 @@ std::string lowered(std::string_view s) {
 }
 
 bool has_xbe_ext(const fs::path& p) { return lowered(path_to_utf8(p.extension())) == ".xbe"; }
+bool has_xiso_ext(const fs::path& p) {
+    const std::string e = lowered(path_to_utf8(p.extension()));
+    return e == ".iso" || e == ".xiso";
+}
 
 void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<fs::path>& out) {
     std::error_code ec;
-    std::vector<fs::path> xbes, subdirs;
+    std::vector<fs::path> xbes, isos, subdirs;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         const fs::directory_entry& e = *it;
@@ -37,10 +42,13 @@ void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<fs::pat
         if (name.empty() || name[0] == '.') continue;
         if (e.is_directory(ec2)) subdirs.push_back(e.path());
         else if (e.is_regular_file(ec2) && has_xbe_ext(e.path())) xbes.push_back(e.path());
+        else if (e.is_regular_file(ec2) && has_xiso_ext(e.path()) && xbe::XisoImage::is_xiso(path_to_utf8(e.path())))
+            isos.push_back(e.path());
     }
     for (const fs::path& x : xbes)
         if (lowered(path_to_utf8(x.filename())) == "default.xbe") { out.push_back(x); return; }
     out.insert(out.end(), xbes.begin(), xbes.end());
+    out.insert(out.end(), isos.begin(), isos.end());
     if (depth >= max_depth) return;
     std::sort(subdirs.begin(), subdirs.end());
     for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out);
@@ -54,25 +62,39 @@ TitleEntry make_entry(const std::string& xbe_path) {
     const fs::path p = path_from_utf8(xbe_path);
     e.folder = path_to_utf8(p.parent_path().filename());
 
+    // An XISO stands for its default.xbe, read from the image.
+    std::ifstream f;
+    xbe::XisoImage iso;
+    xbe::XisoImage::Entry iso_xbe;
+    const bool is_iso = has_xiso_ext(p);
+    if (is_iso) {
+        std::string err;
+        if (!iso.open(xbe_path, err) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
+    } else {
+        f.open(p, std::ios::binary);
+    }
+    auto read_at = [&](uint64_t off, void* buf, size_t len) {
+        if (is_iso) return iso_xbe.size && iso.read(iso_xbe, off, buf, len) == len;
+        f.clear();
+        f.seekg(std::streamoff(off));
+        return bool(f && f.read(reinterpret_cast<char*>(buf), std::streamsize(len)));
+    };
+
     // XBE image header: magic "XBEH" at 0, base address at 0x104,
     // certificate address at 0x118; certificate: title ID at 8, the
     // UCS-2 title (40 characters) at 0x0C (xbe_loader.hpp).
-    std::ifstream f(p, std::ios::binary);
     uint8_t hdr[0x11C] = {};
     auto rd32 = [](const uint8_t* b) { uint32_t v; memcpy(&v, b, 4); return v; };
-    if (f && f.read(reinterpret_cast<char*>(hdr), sizeof hdr) && rd32(hdr) == 0x48454258u) {
+    if (read_at(0, hdr, sizeof hdr) && rd32(hdr) == 0x48454258u) {
         e.valid = true;
         const uint32_t base = rd32(hdr + 0x104), cert_va = rd32(hdr + 0x118);
         uint8_t cert[0x0C + 80] = {};
-        if (cert_va > base) {
-            f.seekg(std::streamoff(cert_va - base));
-            if (f && f.read(reinterpret_cast<char*>(cert), sizeof cert)) {
-                e.title_id = rd32(cert + 8);
-                uint16_t name[40];
-                memcpy(name, cert + 0x0C, sizeof name);
-                e.title = xbe::ucs2_to_utf8(name, 40);
-                while (!e.title.empty() && e.title.back() == ' ') e.title.pop_back();
-            }
+        if (cert_va > base && read_at(cert_va - base, cert, sizeof cert)) {
+            e.title_id = rd32(cert + 8);
+            uint16_t name[40];
+            memcpy(name, cert + 0x0C, sizeof name);
+            e.title = xbe::ucs2_to_utf8(name, 40);
+            while (!e.title.empty() && e.title.back() == ' ') e.title.pop_back();
         }
     }
     if (e.title.empty()) {

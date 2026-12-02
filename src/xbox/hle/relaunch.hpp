@@ -39,7 +39,10 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     t.nt_path = xbe::launch_path_to_nt(raw);
     const xbe::HleFs::Resolved r = fs.resolve(t.nt_path);
     std::error_code ec;
-    const bool found = r.device >= 0 && !r.host.empty() && std::filesystem::is_regular_file(r.host, ec);
+    // (On an XISO's D: the host path names a file in the image, HleFs::XISO_ROOT.)
+    const bool found = r.device >= 0 && !r.host.empty() &&
+                       (xbe::HleFs::in_image(r.host) ? fs.stat_host(r.host, true).exists && !fs.stat_host(r.host, true).dir
+                                                     : std::filesystem::is_regular_file(r.host, ec));
     t.host_path = r.host;
     t.on_hard_disk = fs.device_partition(r.device) >= 1;
     if (found) t.title_id_known = xbe::xbe_file_title_id(r.host, t.title_id);
@@ -53,7 +56,8 @@ inline RelaunchPlan plan_relaunch(const xbe::RelaunchRequest& rq, const xbe::Hle
     plan.cfg.media_dir = session.xiso_path.empty() ? session_media_dir(session) : std::string();
     if (d.blocked) {
         // The disc image instead, its own path in the page.
-        const std::string name = std::filesystem::path(session.xbe_path).filename().string();
+        const std::string name = session.xbe_path.empty() ? std::string("default.xbe")   // a direct XISO boot
+                                                          : std::filesystem::path(session.xbe_path).filename().string();
         xbe::RelaunchRequest page = rq;
         page.set_launch_path("\\Device\\CdRom0;" + name);
         plan.cfg.launch_data_page.assign(page.page.begin(), page.page.end());

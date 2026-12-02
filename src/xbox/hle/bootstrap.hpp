@@ -526,11 +526,42 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         return false;
     }
 
+    // A direct XISO boot: the image alone (no XBE path, or one inside it,
+    // "<xiso>/name.xbe", after a relaunch): its default.xbe runs with D: on
+    // the image, no dashboard needed.  An XBE path outside the image (the
+    // dashboard) hosts the disc instead.
+    std::shared_ptr<xbe::XisoImage> xiso;
+    std::string xbe_path = cfg.xbe_path;
+    if (!cfg.xiso_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path))) {
+        xiso = std::make_shared<xbe::XisoImage>();
+        std::string err;
+        if (!xiso->open(cfg.xiso_path, err)) {
+            say(("[boot] cannot use the XISO " + cfg.xiso_path + ": " + err).c_str());
+            return false;
+        }
+        if (xbe_path.empty()) xbe_path = std::string(xbe::HleFs::XISO_ROOT) + "/default.xbe";
+    }
+
     // Load XBE file.
-    auto xbe_data = read_file_to_vec(cfg.xbe_path);
+    std::vector<uint8_t> xbe_data;
+    if (xiso) {
+        xbe::XisoImage::Entry e;
+        if (xiso->lookup(xbe_path.substr(std::strlen(xbe::HleFs::XISO_ROOT)), e) && !e.dir && e.size) {
+            xbe_data.resize(e.size);
+            if (xiso->read(e, 0, xbe_data.data(), e.size) != e.size) xbe_data.clear();
+        }
+    } else {
+        xbe_data = read_file_to_vec(cfg.xbe_path);
+    }
     if (xbe_data.empty()) {
-        say("[boot] Failed to read XBE file");
+        say(xiso ? "[boot] Failed to read the XBE from the XISO" : "[boot] Failed to read XBE file");
         return false;
+    }
+    if (xiso) {
+        char msg[512];
+        snprintf(msg, sizeof msg, "[boot] XISO %s: %s from the image (XDVDFS at byte 0x%llX)", cfg.xiso_path.c_str(),
+                 xbe_path.c_str() + std::strlen(xbe::HleFs::XISO_ROOT) + 1, (unsigned long long)xiso->partition_base());
+        say(msg);
     }
 
     // The kernel pages the XBE image: its virtual addresses (from 0x10000)
@@ -658,7 +689,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
 
     // Write HLE stubs and install handler.
     xbe::write_hle_stubs(sys.exec->phys);
-    sys.hle_heap.set_xbe_path(cfg.xbe_path);
+    sys.hle_heap.set_xbe_path(xbe_path);
     // DSP DMA warning (apu.hpp): the image's physical pages.
     sys.hw->apu.image_lo = image_size ? image_ram : sys.xbe_info.base_address;
     sys.hw->apu.image_hi = image_size ? image_ram + image_size : image_end;
@@ -669,6 +700,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // hard disk partitions live under cfg.hdd_dir.  XAPI links T:, U: and
     // Z: itself (IoCreateSymbolicLink) when the title starts.
     const bool dashboard = setup_hle_fs(sys, cfg, xbe_dir);
+    if (xiso) sys.hle_heap.fs.set_dvd_image(xiso);
     // XeImageFileName, as the kernel sets it (the dashboard keeps its own).
     if (!dashboard) {
         std::string image = cfg.image_nt_path;
@@ -692,8 +724,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                 xbe::io_create_symbolic_link(sys.hle_heap, "\\??\\D:", image.substr(0, dir));
             xlog::print(xlog::Level::info, "[boot] launch path %s (%s)\n", launch, r.host.c_str());
         }
-        if (image.empty() && cfg.xiso_path.empty())
-            image = "\\Device\\CdRom0\\" + std::filesystem::path(cfg.xbe_path).filename().string();
+        if (image.empty() && (cfg.xiso_path.empty() || xiso))
+            image = "\\Device\\CdRom0\\" + std::filesystem::path(xbe_path).filename().string();
         if (!image.empty()) xbe::set_image_file_name(*sys.exec, image);
     }
 
@@ -1847,8 +1879,8 @@ inline BootMode auto_boot(XboxSystem& sys, BootConfig& cfg,
         say("[auto] BIOS LLE boot failed, trying next...");
     }
 
-    // 3. HLE fallback
-    if (!cfg.xbe_path.empty()) {
+    // 3. HLE fallback (an XBE, or an XISO alone: its default.xbe)
+    if (!cfg.xbe_path.empty() || !cfg.xiso_path.empty()) {
         say("[auto] trying HLE boot...");
         if (boot_hle(sys, cfg, log))
             return BootMode::Hle;

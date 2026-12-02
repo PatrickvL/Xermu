@@ -1947,8 +1947,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             if (!named) {
                 const HleFs::Resolved r = fs.resolve(target);
                 if (r.device < 0) return finish(0xC000000Du, 2);
-                std::error_code ec;
-                if (!r.volume && !r.host.empty() && !std::filesystem::exists(r.host, ec))
+                if (!r.volume && !r.host.empty() && !fs.stat_host(r.host, false).exists)
                     return finish(OBJECT_NAME_NOT_FOUND, 2);
             }
         }
@@ -3238,10 +3237,16 @@ inline uint32_t xe_load_section(Executor& exec, XbeHeap& heap, uint32_t sec) {
         const uint32_t va = mem.rd32(sec + 4), vsize = mem.rd32(sec + 8);
         const uint32_t raw = mem.rd32(sec + 0x0C), rsize = std::min(mem.rd32(sec + 0x10), vsize);
         std::vector<uint8_t> data(vsize, 0);
-        FILE* f = heap.xbe_path.empty() ? nullptr : fopen(heap.xbe_path.c_str(), "rb");
-        if (!f) return 0xC0000034u;                         // STATUS_OBJECT_NAME_NOT_FOUND
-        const bool ok = fseek(f, (long)raw, SEEK_SET) == 0 && fread(data.data(), 1, rsize, f) == rsize;
-        fclose(f);
+        bool ok;
+        XisoImage::Entry e;
+        if (heap.fs.image_entry(heap.xbe_path, e)) {        // booted from an XISO
+            ok = e.size >= raw && e.size - raw >= rsize && heap.fs.dvd_image()->read(e, raw, data.data(), rsize) == rsize;
+        } else {
+            FILE* f = heap.xbe_path.empty() ? nullptr : fopen(heap.xbe_path.c_str(), "rb");
+            if (!f) return 0xC0000034u;                     // STATUS_OBJECT_NAME_NOT_FOUND
+            ok = fseek(f, (long)raw, SEEK_SET) == 0 && fread(data.data(), 1, rsize, f) == rsize;
+            fclose(f);
+        }
         if (!ok) return 0xC0000102u;                        // STATUS_FILE_CORRUPT_ERROR
         // Page by page: the image's pages need not be contiguous in RAM.
         for (uint32_t off = 0; off < vsize; ) {

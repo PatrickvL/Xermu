@@ -403,6 +403,34 @@ static void test_library(const std::filesystem::path& dir) {
 
     TitleEntry e = make_entry(path_to_utf8(games / "Halo" / "default.xbe"));
     CHECK(e.valid && e.title == "Halo" && e.title_id == 0x4D530004);
+
+    // An XISO is listed, named from its default.xbe; a .iso without an
+    // XDVDFS volume is not.  The image: volume descriptor at sector 32, the
+    // root directory (default.xbe alone) at 33, the XBE from 34.
+    const fs::path isos = dir / "lib" / "Isos";
+    write_xbe(isos / "x.xbe.tmp", "Disc Game", 0x58540002);
+    std::vector<uint8_t> xbe(0x1000);
+    { std::ifstream in(isos / "x.xbe.tmp", std::ios::binary); in.read(reinterpret_cast<char*>(xbe.data()), 0x1000); }
+    fs::remove(isos / "x.xbe.tmp");
+    std::vector<uint8_t> img(36 * 2048, 0);
+    auto put32 = [&](size_t off, uint32_t v) { memcpy(&img[off], &v, 4); };
+    memcpy(&img[32 * 2048], "MICROSOFT*XBOX*MEDIA", 20);
+    memcpy(&img[32 * 2048 + 0x7EC], "MICROSOFT*XBOX*MEDIA", 20);
+    put32(32 * 2048 + 0x14, 33);
+    put32(32 * 2048 + 0x18, 2048);
+    memset(&img[33 * 2048], 0xFF, 2048);
+    put32(33 * 2048, 0);                       // no subtrees
+    put32(33 * 2048 + 4, 34);
+    put32(33 * 2048 + 8, uint32_t(xbe.size()));
+    img[33 * 2048 + 12] = 0x20;
+    img[33 * 2048 + 13] = 11;
+    memcpy(&img[33 * 2048 + 14], "default.xbe", 11);
+    memcpy(&img[34 * 2048], xbe.data(), xbe.size());
+    { std::ofstream o(isos / "Game.iso", std::ios::binary); o.write(reinterpret_cast<const char*>(img.data()), std::streamsize(img.size())); }
+    { std::ofstream o(isos / "junk.iso", std::ios::binary); o << std::string(40 * 2048, 'x'); }
+    auto discs = scan_library({path_to_utf8(isos)});
+    CHECK(discs.size() == 1 && discs[0].title == "Disc Game" && discs[0].title_id == 0x58540002 && discs[0].valid &&
+          discs[0].path.find("Game.iso") != std::string::npos);
 }
 
 static void test_network(const std::filesystem::path& dir) {

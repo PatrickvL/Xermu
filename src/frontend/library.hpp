@@ -6,7 +6,9 @@
 // Scan rule, per directory (to a limited depth): a default.xbe (any case)
 // stands for the whole directory (its other XBEs and subdirectories are
 // the title's own); otherwise every *.xbe is listed and subdirectories are
-// searched.  Hidden directories are skipped.
+// searched.  XISO images (.iso / .xiso holding an XDVDFS volume) are listed
+// beside the XBEs, named from the default.xbe inside.  Hidden directories
+// are skipped.
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -17,14 +19,14 @@
 namespace frontend {
 
 struct TitleEntry {
-    std::string path;          // XBE, UTF-8
+    std::string path;          // XBE or XISO, UTF-8
     std::string title;         // certificate title, else the folder / file name
     std::string folder;        // name of the XBE's directory
     uint32_t    title_id = 0;
     bool        valid = false; // an XBE header was read
 };
 
-// One entry from an XBE file (also for paths outside the library).
+// One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
 
 // All titles under `dirs` (missing folders skipped, duplicates removed),

@@ -1,0 +1,195 @@
+// ---------------------------------------------------------------------------
+// test_hle_xiso.cpp — an XISO image as the HLE's title media.
+//
+// A synthetic XDVDFS image (built here; no Microsoft data) holds a minimal
+// generated XBE as default.xbe and a media directory.  Checks the reader
+// (xiso.hpp: case-insensitive lookup, listing, reads), the HLE file system
+// serving \Device\CdRom0 from it (opens, reads, queries, enumeration,
+// refused writes) and a direct boot: boot_hle with only the image, no
+// dashboard, runs the image's default.xbe with D: on the image.  No GPU.
+// ---------------------------------------------------------------------------
+#include "xbox/setup.hpp"
+#include "xbox/hle/bootstrap.hpp"
+#include "xbox/hle/xiso.hpp"
+
+#include <chrono>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+void check(bool ok, const char* what) {
+    std::printf("  [%s] %s\n", ok ? "ok" : "FAIL", what);
+    if (!ok) ++g_failures;
+}
+
+constexpr uint32_t SECTOR = 2048;
+constexpr uint32_t BASE = 0x10000;
+
+// A minimal XBE: one page of headers (no sections, an empty kernel thunk
+// table), a title ID and name in its certificate, code that spins.
+std::vector<uint8_t> tiny_xbe() {
+    std::vector<uint8_t> f(0x1000, 0);
+    auto put = [&](uint32_t off, uint32_t v) { memcpy(&f[off], &v, 4); };
+    memcpy(f.data(), "XBEH", 4);
+    put(0x104, BASE);
+    put(0x108, 0x1000);                          // size of headers
+    put(0x10C, 0x10000);                         // size of image
+    put(0x110, 0x178);
+    put(0x118, BASE + 0x400);                    // certificate
+    put(0x11C, 0);                               // sections: none
+    put(0x120, BASE + 0x800);
+    put(0x128, (BASE + 0x900) ^ 0xA8FC57ABu);    // entry point (retail key)
+    put(0x130, 0x10000);                         // stack
+    put(0x158, (BASE + 0xA00) ^ 0x5B6D40B6u);    // kernel thunk table (empty)
+    put(0x400, 0x1D0);                           // certificate size
+    put(0x408, 0x58540001u);                     // title ID
+    const char* name = "XISO Test";
+    for (size_t i = 0; name[i]; ++i) f[0x40C + 2 * i] = uint8_t(name[i]);   // UTF-16LE
+    const uint8_t code[] = {0xF3, 0x90, 0xEB, 0xFC};                        // spin: pause; jmp spin
+    memcpy(&f[0x900], code, sizeof(code));
+    return f;
+}
+
+// One directory entry at `off` of a table.
+void dirent(std::vector<uint8_t>& t, size_t off, uint16_t left, uint16_t right, uint32_t sector, uint32_t size,
+            uint8_t attr, const char* name) {
+    const size_t len = strlen(name);
+    memcpy(&t[off], &left, 2);
+    memcpy(&t[off + 2], &right, 2);
+    memcpy(&t[off + 4], &sector, 4);
+    memcpy(&t[off + 8], &size, 4);
+    t[off + 12] = attr;
+    t[off + 13] = uint8_t(len);
+    memcpy(&t[off + 14], name, len);
+}
+
+// Sectors: 32 volume descriptor, 33 root directory {default.xbe, media},
+// 34 media {a.txt, B.bin}, 35-36 default.xbe, 37 a.txt, 38 B.bin.
+std::vector<uint8_t> make_xiso(const std::vector<uint8_t>& xbe) {
+    std::vector<uint8_t> img(39 * SECTOR, 0);
+    uint8_t* vd = &img[32 * SECTOR];
+    memcpy(vd, "MICROSOFT*XBOX*MEDIA", 20);
+    memcpy(vd + 0x7EC, "MICROSOFT*XBOX*MEDIA", 20);
+    const uint32_t root_sector = 33, root_size = SECTOR;
+    memcpy(vd + 0x14, &root_sector, 4);
+    memcpy(vd + 0x18, &root_size, 4);
+    const uint64_t stamp = 0x01C2000000000000ull;
+    memcpy(vd + 0x1C, &stamp, 8);
+    std::vector<uint8_t> root(SECTOR, 0xFF), media(SECTOR, 0xFF);
+    // Root: "default.xbe" at 0 (the tree's root), "media" on its right at 28.
+    dirent(root, 0, 0, 28 / 4, 35, uint32_t(xbe.size()), 0x20, "default.xbe");
+    dirent(root, 28, 0, 0, 34, SECTOR, 0x10, "media");
+    // media: "B.bin" at 0, "a.txt" on its left (A < B) at 20.
+    dirent(media, 0, 20 / 4, 0, 38, 5, 0x20, "B.bin");
+    dirent(media, 20, 0, 0, 37, 11, 0x20, "a.txt");
+    memcpy(&img[33 * SECTOR], root.data(), SECTOR);
+    memcpy(&img[34 * SECTOR], media.data(), SECTOR);
+    memcpy(&img[35 * SECTOR], xbe.data(), xbe.size());
+    memcpy(&img[37 * SECTOR], "Hello, XISO", 11);
+    memcpy(&img[38 * SECTOR], "bytes", 5);
+    return img;
+}
+
+void test_reader(const std::string& path) {
+    std::printf("XisoImage: lookup, listing, reads\n");
+    xbe::XisoImage x;
+    std::string err;
+    check(x.open(path, err), "the image opens");
+    xbe::XisoImage::Entry e;
+    check(x.lookup("DEFAULT.XBE", e) && !e.dir && e.size == 0x1000 && e.sector == 35, "default.xbe, any case");
+    check(x.lookup("media\\A.TXT", e) && e.size == 11, "a file in a directory, '\\' separated");
+    check(x.lookup("Media/b.bin", e) && e.size == 5, "'/' separated");
+    check(!x.lookup("media/c.txt", e) && !x.lookup("default.xbe/x", e), "missing names");
+    char buf[16] = {};
+    check(x.lookup("media/a.txt", e) && x.read(e, 7, buf, 16) == 4 && memcmp(buf, "XISO", 4) == 0, "a read at an offset stops at the end");
+    xbe::XisoImage::Entry media;
+    x.lookup("media", media);
+    const auto list = x.list(media);
+    check(media.dir && list.size() == 2 && list[0].name == "a.txt" && list[1].name == "B.bin", "a directory lists in order");
+    check(x.list(x.root()).size() == 2, "the root lists");
+    const std::string not_xiso = path + ".not";
+    std::ofstream(not_xiso, std::ios::binary) << std::string(40 * SECTOR, '\0');
+    check(!xbe::XisoImage::is_xiso(not_xiso) && xbe::XisoImage::is_xiso(path), "only XDVDFS images are taken");
+    std::filesystem::remove(not_xiso);
+}
+
+// Direct boot: the image alone, no dashboard and no XBE path.
+void test_direct_boot(const std::string& path, const std::filesystem::path& hdd) {
+    std::printf("boot_hle from the image: default.xbe runs, D: is the image\n");
+    xbox::BootConfig cfg;
+    cfg.xiso_path = path;
+    cfg.hdd_dir = hdd.string();
+    xbox::XboxSystem sys;
+    const bool ok = xbox::boot_hle(sys, cfg);
+    check(ok, "boots");
+    if (!ok) return;
+    check(sys.entry_eip == BASE + 0x900, "at the image's entry point");
+    check(sys.xbe_info.title == "XISO Test", "with its certificate's title");
+    auto& fs = sys.hle_heap.fs;
+    check(fs.dvd_image() != nullptr, "the file system serves the image");
+    uint32_t h = 0;
+    auto r = fs.create("\\??\\D:\\MEDIA\\a.txt", 0, 0x80000000u, 1 /*FILE_OPEN*/, 0, h);
+    check(r.status == 0 && h, "D:\\MEDIA\\a.txt opens");
+    uint8_t buf[32] = {};
+    uint32_t done = 0;
+    check(fs.read(h, buf, sizeof buf, 0, done) == 0 && done == 11 && memcmp(buf, "Hello, XISO", 11) == 0, "and reads");
+    check(fs.read(h, buf, 4, -1, done) != 0 && done == 0, "end of file after it");
+    xbe::HleFs::Handle* hp = fs.get(h);
+    check(hp && fs.file_size(*hp) == 11 && fs.stat_handle(*hp).exists && fs.stat_handle(*hp).mtime == 0x01C2000000000000ull,
+          "size and the volume's time");
+    check(hp && fs.write(h, buf, 4, 0, done) == xbe::fs_status::MEDIA_WRITE_PROTECTED, "writes are refused");
+    fs.close(h);
+    r = fs.create("\\Device\\CdRom0\\media\\c.txt", 0, 0x80000000u, 1, 0, h);
+    check(r.status == xbe::fs_status::OBJECT_NAME_NOT_FOUND, "a missing file: name not found");
+    r = fs.create("\\Device\\CdRom0\\nodir\\c.txt", 0, 0x80000000u, 1, 0, h);
+    check(r.status == xbe::fs_status::OBJECT_PATH_NOT_FOUND, "a missing directory: path not found");
+    r = fs.create("D:\\new.txt", 0, 0x40000000u, 2 /*FILE_CREATE*/, 0, h);
+    check(r.status == xbe::fs_status::MEDIA_WRITE_PROTECTED, "creating is refused");
+    r = fs.create("D:\\media", 0, 0x80000000u, 1, 1 /*FILE_DIRECTORY_FILE*/, h);
+    check(r.status == 0, "a directory opens");
+    std::string name, names;
+    xbe::HleFs::Stat st;
+    if (hp = fs.get(h); hp)
+        for (bool first = true; fs.next_dir_entry(*hp, "*", first, name, st); first = false) names += name + (st.dir ? "/ " : " ");
+    check(names == "B.bin a.txt ", "it enumerates");
+    fs.close(h);
+    xbox::run_step(sys);
+    check(true, "the title runs a step");
+}
+
+} // namespace
+
+int main() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_hle_xiso_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    const std::vector<uint8_t> img = make_xiso(tiny_xbe());
+    const std::string path = (dir / "game.iso").string();
+    std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(img.data()), std::streamsize(img.size()));
+    test_reader(path);
+    test_direct_boot(path, dir / "hdd");
+    {
+        // An XBE beside the image (the dashboard route) hosts the disc: the
+        // image is not D:, the XBE's folder is.
+        std::printf("boot_hle with an XBE and the image: the XBE runs, as before\n");
+        const std::vector<uint8_t> xbe = tiny_xbe();
+        std::ofstream((dir / "host.xbe"), std::ios::binary).write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+        xbox::BootConfig cfg;
+        cfg.xbe_path = (dir / "host.xbe").string();
+        cfg.xiso_path = path;
+        cfg.hdd_dir = (dir / "hdd").string();
+        xbox::XboxSystem sys;
+        check(xbox::boot_hle(sys, cfg) && sys.hle_heap.fs.dvd_image() == nullptr, "boots, the image not served");
+    }
+    fs::remove_all(dir);
+    std::printf("test_hle_xiso: %s\n", g_failures ? "FAIL" : "PASS");
+    return g_failures ? 1 : 0;
+}

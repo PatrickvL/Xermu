@@ -1014,7 +1014,9 @@ struct App {
                                          log_lines.size() > 8 ? log_lines.size() - 8 : size_t(0));
             for (size_t i = from; i < log_lines.size(); ++i) why += log_lines[i] + "\n";
             if (why.empty()) why = "No details were logged.\n";
-            const std::string& file = !cfg.xbe_path.empty() ? cfg.xbe_path : !cfg.bios_path.empty() ? cfg.bios_path : cfg.kernel_path;
+            const std::string& file = !cfg.xbe_path.empty()  ? cfg.xbe_path
+                                      : !cfg.xiso_path.empty() ? cfg.xiso_path
+                                      : !cfg.bios_path.empty() ? cfg.bios_path : cfg.kernel_path;
             if (!file.empty()) why = "File: " + file + "\n\n" + why;
             log("[ui] Boot failed (see the log)");
             ui.error("The title could not be started", why);
@@ -1043,9 +1045,13 @@ struct App {
         title.clear();
         if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
         else if (!cfg.xbe_path.empty()) title = frontend::make_entry(cfg.xbe_path).title;
+        else if (!cfg.xiso_path.empty()) title = frontend::make_entry(cfg.xiso_path).title;
         else title = l.kind == Launch::Kind::Lle ? "BIOS" : "Xbox";
-        if (!relaunch && !l.cfg.xbe_path.empty() && l.cfg.xiso_path.empty()) {
-            frontend::settings_add_recent(settings, l.cfg.xbe_path);
+        // Recent: an XBE, or an XISO booted directly.
+        const std::string recent_path = l.cfg.xiso_path.empty() ? l.cfg.xbe_path
+                                        : l.cfg.xbe_path.empty() ? l.cfg.xiso_path : std::string();
+        if (!relaunch && !recent_path.empty()) {
+            frontend::settings_add_recent(settings, recent_path);
             resolve_recent();
             save_settings();
         }
@@ -1162,10 +1168,15 @@ struct App {
         log(("[ui] " + msg).c_str());
     }
 
+    // An XBE, or an XISO booted directly (HLE: its default.xbe with D: on
+    // the image, no dashboard).
     bool launch_xbe(const std::string& path) {
         Launch l;
         l.kind = Launch::Kind::Hle;
-        l.cfg.xbe_path = path;
+        std::string ext = frontend::path_from_utf8(path).extension().string();
+        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".iso" || ext == ".xiso") l.cfg.xiso_path = path;
+        else l.cfg.xbe_path = path;
         return boot(l);
     }
 
@@ -1380,7 +1391,8 @@ struct App {
 
     // A file or folder dropped on the window: an XBE starts, a folder with
     // a default.xbe starts it, another folder joins the library, an XISO
-    // boots through the dashboard.
+    // boots directly (its default.xbe; "Open XISO..." boots one through the
+    // dashboard).
     void dropped(const std::string& path) {
         namespace fs = std::filesystem;
         std::error_code ec;
@@ -1402,16 +1414,7 @@ struct App {
         } else if (!settings.eeprom_path.empty() && frontend::looks_like_eeprom_key(path)) {
             set_eeprom(path, true);
         } else if (ext == ".iso" || ext == ".xiso") {
-            if (detected.xbe_path.empty()) {
-                ui.error("Cannot open the disc image",
-                         "An XISO boots through the dashboard, and no dashboard was found in the data folder.");
-                return;
-            }
-            Launch l;
-            l.kind = Launch::Kind::Hle;
-            l.cfg.xbe_path = detected.xbe_path;
-            l.cfg.xiso_path = path;
-            boot(l);
+            launch_xbe(path);
         } else {
             ui.notify("Not an Xbox title: " + frontend::path_to_utf8(p.filename()));
         }
@@ -1454,7 +1457,7 @@ struct App {
     void picked(int kind, const std::string& path) {
         switch (kind) {
         case DIALOG_XBE:
-            dropped(path);   // an XBE starts, a disc image boots through the dashboard
+            dropped(path);   // an XBE starts, a disc image boots directly
             break;
         case DIALOG_XISO: {
             Launch l;
