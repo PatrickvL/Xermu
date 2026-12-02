@@ -701,8 +701,13 @@ void specular_outputs(bool program) {
 }
 
 // Colour outputs: NaN -> 1, clamped; a program's rounded to 8 bits.
+// The fixed function's lit colours land a little below an exact half step
+// (Lighting_accumulation ColorPrecision-HalfStep: ambient base + 0.5 / 255,
+// 1.5 / 255, 2.5 / 255 read 0, 1, 2, + 0.56 / 255 reads 1, where rounding
+// the exact value would give 0 or 1, 2, 3): 0.002 of a step is taken off.
 vec4 vertex_colour(vec4 c, bool program) {
     c = clamp(nan_to_one(c), 0.0, 1.0);
+    if (!program && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) c = max(c - 0.002 / 255.0, 0.0);
     return program ? round(c * 255.0) / 255.0 : c;
 }
 
