@@ -767,6 +767,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         u->ram = exec.phys;
         u->ram_size = exec.ram_size;
         u->irq_user = &hw->pic;
+        u->sub_tick = &exec.tick_counter;   // HcFmRemaining to the CPU step
     }
     hw->usb0.irq_callback = usb0_irq_callback;
     hw->usb1.irq_callback = usb1_irq_callback;

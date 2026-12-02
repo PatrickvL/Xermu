@@ -537,16 +537,36 @@ static constexpr uint32_t CC_NOERROR = 0, CC_STALL = 4, CC_DEVICENOTRESPONDING =
                           CC_DATAOVERRUN = 8, CC_DATAUNDERRUN = 9;
 } // namespace ohci
 
-// Device ticks per 1 ms USB frame (DEVICE_TICKS_PER_SECOND / 1000).
+// Device ticks per 1 ms USB frame (DEVICE_TICKS_PER_SECOND / 1000): the
+// default FrameInterval (11999, frames of 12000 bit times at 12 MHz).
 static constexpr uint32_t OHCI_FRAME_TICKS = 716;
+// The frame timer counts in units of 1/(179 * 1024) bit time: a device tick
+// (12 MHz / 716 kHz = 3000/179 bit times) is OHCI_TICK_UNITS, one of its
+// 1024 CPU steps (device_clock.hpp) OHCI_STEP_UNITS.
+static constexpr uint64_t OHCI_BIT_UNITS  = 179 * 1024;
+static constexpr uint64_t OHCI_STEP_UNITS = 3000;
+static constexpr uint64_t OHCI_TICK_UNITS = OHCI_STEP_UNITS * 1024;
 
 struct OhciState {
     static constexpr int kMaxPorts = 4;
     uint32_t regs[64] = {};
     uint32_t num_ports = 4;
     uint32_t frame_counter = 0;  // frames run
-    uint32_t frame_ticks = 0;    // device ticks into the current frame
+    // Frame timer (OHCI 1.0a 6.3.1, 7.3): the position in the current frame
+    // (OHCI_BIT_UNITS a bit time), the FrameInterval and FrameRemainingToggle
+    // loaded at its start (HcFmInterval changes take effect at the next
+    // SOF), and whether its periodic lists have run (when FrameRemaining
+    // reaches PeriodicStart).
+    uint64_t frame_pos = 0;
+    uint32_t frame_fi = 0x2EDF;
+    uint32_t frame_frt = 0;
+    bool     periodic_done = true;
+    bool     fno_pending = false;    // FrameNumber's MSb changed on entering USBOPERATIONAL
     uint32_t done_head = 0;      // retired TDs not yet written back
+    uint8_t  done_count = 7;     // Done Queue Interrupt Counter (6.4.5.1)
+    // Steps into the next device tick (Executor::tick_counter): HcFmRemaining
+    // reads are exact to the CPU step.  Null: to the tick.
+    const uint32_t* sub_tick = nullptr;
     // Guest RAM (the schedule and the transfer buffers are physical).
     uint8_t*  ram = nullptr;
     uint32_t  ram_size = 0;
@@ -562,8 +582,13 @@ struct OhciState {
         memset(regs, 0, sizeof(regs));
         num_ports = ports > kMaxPorts ? kMaxPorts : ports;
         frame_counter = 0;
-        frame_ticks = 0;
+        frame_pos = 0;
+        frame_fi = ohci::FM_INTERVAL_DEFAULT & 0x3FFF;
+        frame_frt = 0;
+        periodic_done = true;
+        fno_pending = false;
         done_head = 0;
+        done_count = 7;
         regs[ohci::REVISION >> 2]        = 0x00000110;  // OHCI 1.1
         regs[ohci::FM_INTERVAL >> 2]     = ohci::FM_INTERVAL_DEFAULT;
         regs[ohci::LS_THRESHOLD >> 2]    = 0x0628;
@@ -592,21 +617,56 @@ struct OhciState {
     bool operational() const {
         return (regs[ohci::CONTROL >> 2] & ohci::CTRL_HCFS_MASK) == ohci::CTRL_HCFS_OPER;
     }
-    // Device tick (hw tick): one frame every OHCI_FRAME_TICKS while
-    // operational; the frame timer stands still otherwise.
+    // HcControl entered USBOPERATIONAL (7.1.2, 6.4.5.1): FrameRemaining is
+    // loaded with FrameInterval, FrameNumber increments, the Done Queue
+    // Interrupt Counter is 111b.  No SOF at this load: the first comes at
+    // the next frame boundary, and the lists run from that frame on.
+    void enter_operational() {
+        frame_pos = 0;
+        frame_fi = regs[ohci::FM_INTERVAL >> 2] & 0x3FFF;
+        frame_frt = regs[ohci::FM_INTERVAL >> 2] & 0x80000000u;
+        periodic_done = true;
+        uint32_t& fn = regs[ohci::FM_NUMBER >> 2];
+        const uint32_t old_fn = fn;
+        fn = (fn + 1) & 0xFFFF;
+        if ((old_fn ^ fn) & 0x8000) fno_pending = true;
+        done_count = 7;
+    }
+
+    // Bit times into the current frame at which the periodic lists take
+    // priority: FrameRemaining (FI down to 0) reaching PeriodicStart.
+    uint64_t periodic_start_units() const {
+        const uint32_t ps = regs[ohci::PERIODIC_START >> 2] & 0x3FFF;
+        return ps >= frame_fi ? 0 : uint64_t(frame_fi - ps) * OHCI_BIT_UNITS;
+    }
+
+    // Device tick (hw tick): the frame timer runs while operational and
+    // stands still otherwise.  A frame lasts FrameInterval + 1 bit times
+    // (OHCI_FRAME_TICKS at the default 11999).
     void tick() {
-        if (!operational()) { frame_ticks = 0; return; }
-        if (++frame_ticks >= OHCI_FRAME_TICKS) {
-            frame_ticks = 0;
+        if (!operational()) return;
+        frame_pos += OHCI_TICK_UNITS;
+        for (int guard = 0; guard < 64; ++guard) {
+            if (!periodic_done && frame_pos >= periodic_start_units()) {
+                periodic_done = true;
+                run_periodic();
+            }
+            const uint64_t len = uint64_t(frame_fi + 1) * OHCI_BIT_UNITS;
+            if (frame_pos < len) break;
+            frame_pos -= len;
             frame();
         }
     }
 
+    // HcFmRemaining: FrameRemainingToggle and FrameRemaining (counting down
+    // from FrameInterval once a bit time), to the CPU step.  0 while not
+    // operational.
     uint32_t fm_remaining() const {
         if (!operational()) return 0;
-        const uint32_t fi = regs[ohci::FM_INTERVAL >> 2] & 0x3FFF;
-        const uint32_t left = fi - (uint32_t)((uint64_t)fi * frame_ticks / OHCI_FRAME_TICKS);
-        return (regs[ohci::FM_INTERVAL >> 2] & 0x80000000u) | left;   // FRT follows FIT
+        const uint32_t sub = sub_tick ? (*sub_tick < 1024 ? *sub_tick : 1023) : 0;
+        const uint64_t bits = (frame_pos + uint64_t(sub) * OHCI_STEP_UNITS) / OHCI_BIT_UNITS;
+        const uint32_t fr = bits >= frame_fi ? 0 : frame_fi - (uint32_t)bits;
+        return frame_frt | fr;
     }
 
     // ---- guest memory ----
@@ -728,6 +788,11 @@ struct OhciState {
         wr32(ed + 8, headp);
         wr32(td + 8, done_head);
         done_head = td;
+        // Done Queue Interrupt Counter (6.4.4.6): an error clears it; else
+        // a DelayInterrupt below it (111b: none wanted) loads it.
+        const uint8_t di = (tdw0 >> 21) & 7;
+        if (cc != ohci::CC_NOERROR) done_count = 0;
+        else if (di != 7 && di < done_count) done_count = di;
         return true;
     }
 
@@ -747,21 +812,58 @@ struct OhciState {
         }
     }
 
+    // The periodic lists of the current frame (6.3.2: from FrameRemaining
+    // reaching PeriodicStart): the frame's interrupt list (the isochronous
+    // list is linked behind it; isochronous TDs are not run).
+    void run_periodic() {
+        const uint32_t hcca = regs[ohci::HCCA >> 2] & ~0xFFu;
+        if (hcca && (regs[ohci::CONTROL >> 2] & ohci::CTRL_PLE))
+            run_list(rd32(hcca + 4 * (regs[ohci::FM_NUMBER >> 2] & 31)) & ~0xFu);
+        update_irq();
+    }
+
+    // A frame boundary (FrameRemaining 0 -> FrameInterval).
     void frame() {
         if (!operational()) return;
         const uint32_t hcca = regs[ohci::HCCA >> 2] & ~0xFFu;
+        uint32_t& status = regs[ohci::INTERRUPT_STATUS >> 2];
+
+        // End of the frame (6.4.5.1): with the Done Queue Interrupt Counter
+        // at 0 and WritebackDoneHead clear, HcDoneHead goes to HccaDoneHead
+        // (LSb: another enabled interrupt is pending) and the counter to
+        // 111b; otherwise the counter counts down (not from 111b or 0).
+        if (done_count == 0 && !(status & ohci::INTR_WDH)) {
+            if (done_head && hcca) {
+                const uint32_t others = status & regs[ohci::INTERRUPT_ENABLE >> 2] & ~ohci::INTR_WDH & ~ohci::INTR_MIE;
+                wr32(hcca + 0x84, done_head | (others ? 1u : 0u));
+                regs[ohci::DONE_HEAD >> 2] = 0;
+                done_head = 0;
+                status |= ohci::INTR_WDH;
+            }
+            done_count = 7;
+        } else if (done_count != 7 && done_count != 0) {
+            --done_count;
+        }
+
+        // The new frame: FrameInterval and its toggle loaded, FrameNumber
+        // incremented and written to HccaFrameNumber (HccaPad1 = 0), then
+        // StartOfFrame (and FrameNumberOverflow when bit 15 changed).
+        frame_fi = regs[ohci::FM_INTERVAL >> 2] & 0x3FFF;
+        frame_frt = regs[ohci::FM_INTERVAL >> 2] & 0x80000000u;
         uint32_t& fn = regs[ohci::FM_NUMBER >> 2];
         const uint32_t old_fn = fn;
         fn = (fn + 1) & 0xFFFF;
-        if ((old_fn ^ fn) & 0x8000) regs[ohci::INTERRUPT_STATUS >> 2] |= ohci::INTR_FNO;
-        if (hcca) wr16(hcca + 0x80, (uint16_t)fn);
-        regs[ohci::INTERRUPT_STATUS >> 2] |= ohci::INTR_SF;
+        if (hcca) { wr16(hcca + 0x80, (uint16_t)fn); wr16(hcca + 0x82, 0); }
+        if (((old_fn ^ fn) & 0x8000) || fno_pending) status |= ohci::INTR_FNO;
+        fno_pending = false;
+        status |= ohci::INTR_SF;
         ++frame_counter;
         for (uint32_t i = 0; i < num_ports; ++i)
             if (port_dev[i] && (port_status[i] & ohci::PS_PES)) port_dev[i]->frame();
 
+        // Control and bulk first, until FrameRemaining reaches
+        // PeriodicStart (tick); transfers take no bus time here.
         const uint32_t ctrl = regs[ohci::CONTROL >> 2];
-        if (hcca && (ctrl & ohci::CTRL_PLE)) run_list(rd32(hcca + 4 * (fn & 31)) & ~0xFu);
         if (ctrl & ohci::CTRL_CLE) {
             run_list(regs[ohci::CONTROL_HEAD_ED >> 2] & ~0xFu);
             regs[ohci::COMMAND_STATUS >> 2] &= ~ohci::CMD_CLF;
@@ -770,15 +872,7 @@ struct OhciState {
             run_list(regs[ohci::BULK_HEAD_ED >> 2] & ~0xFu);
             regs[ohci::COMMAND_STATUS >> 2] &= ~ohci::CMD_BLF;
         }
-
-        // Done queue: written back once the driver has taken the last one.
-        if (done_head && hcca && !(regs[ohci::INTERRUPT_STATUS >> 2] & ohci::INTR_WDH)) {
-            const uint32_t others = regs[ohci::INTERRUPT_STATUS >> 2] & regs[ohci::INTERRUPT_ENABLE >> 2] & ~ohci::INTR_WDH;
-            wr32(hcca + 0x84, done_head | (others ? 1u : 0u));
-            regs[ohci::DONE_HEAD >> 2] = 0;
-            done_head = 0;
-            regs[ohci::INTERRUPT_STATUS >> 2] |= ohci::INTR_WDH;
-        }
+        periodic_done = false;
         update_irq();
     }
 };
@@ -812,9 +906,12 @@ inline void ohci_write(uint32_t pa, uint32_t val, unsigned /*size*/, void* user)
     case ohci::DONE_HEAD:
     case ohci::PERIOD_CURRENT_ED:
         return;                                        // read-only
-    case ohci::CONTROL:
+    case ohci::CONTROL: {
+        const bool was_oper = s->operational();
         r = val & 0x7FF;
+        if (!was_oper && s->operational()) s->enter_operational();
         break;
+    }
     case ohci::COMMAND_STATUS:
         if (val & ohci::CMD_HCR) {                      // software reset: back to suspend, registers reset
             const uint32_t ports = s->num_ports;
