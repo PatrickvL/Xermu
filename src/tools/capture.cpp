@@ -39,6 +39,14 @@
 //                          white lt rt (analog, fully pressed), up down left
 //                          right start back lthumb rthumb, or a thumbstick
 //                          fully deflected: lx+ lx- ly+ ly- rx+ rx- ry+ ry-
+//     --panel S:ACTION     the console's front panel at step S; repeatable.
+//                          ACTION: eject, power (the buttons: SMC events
+//                          the kernel answers), insert=FILE (the drive's
+//                          disc becomes FILE, as the frontend's Insert disc
+//                          does with the tray open; under HLE the title
+//                          media), state (prints only).  Each prints the
+//                          SMC tray state then (before the kernel answers).
+//   An .iso / .xiso in place of the XBE boots it under HLE (its default.xbe).
 //     --raster-from N      diagnostic fast-forward: before step N the GPU
 //                          pusher only parses the push buffer (no surface
 //                          clears, loads, draws or stores), from step N on
@@ -88,6 +96,8 @@ struct Options {
     bool ramfb = false;
     struct Press { uint32_t step, len; int analog; uint16_t buttons; };
     std::vector<Press> presses;   // scripted controller 1 input (--press)
+    struct Panel { uint32_t step; std::string action; };
+    std::vector<Panel> panel;     // scripted front panel (--panel)
 };
 
 // "S:B[:N]" -> a press of button B at step S for N steps.
@@ -151,6 +161,12 @@ bool parse_args(int argc, char** argv, Options& o) {
             Options::Press p{};
             if (!parse_press(v, p)) { fprintf(stderr, "bad --press %s\n", v); return false; }
             o.presses.push_back(p);
+        }
+        else if (a == "--panel" && (v = next())) {
+            const std::string pv = v;
+            const size_t c = pv.find(':');
+            if (c == std::string::npos) { fprintf(stderr, "bad --panel %s\n", v); return false; }
+            o.panel.push_back({uint32_t(strtoul(pv.substr(0, c).c_str(), nullptr, 10)), pv.substr(c + 1)});
         }
         else if (a == "--headless") {}
         else if (!a.empty() && a[0] != '-') o.xbe = a;
@@ -500,6 +516,11 @@ int capture_main(int argc, char** argv) {
     xbox::XboxSystem sys;
     xbox::BootConfig cfg;
     cfg.xbe_path = opt.xbe;
+    {
+        std::string ext = std::filesystem::path(opt.xbe).extension().string();
+        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+        if (ext == ".iso" || ext == ".xiso") { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
+    }
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
@@ -608,6 +629,24 @@ int capture_main(int argc, char** argv) {
             tracing = true;
         }
         if (sys.hw->online.active()) pacer.pace(sys.hw->device_time);
+        for (const auto& pa : opt.panel) {      // the front panel as the script says
+            if (pa.step != step) continue;
+            xbox::SmbusState& smb = sys.hw->smbus;
+            if (pa.action == "eject") smb.press_eject();
+            else if (pa.action == "power") smb.press_power();
+            else if (pa.action.rfind("insert=", 0) == 0) {
+                const std::string file = pa.action.substr(7);
+                if (!xkernel) {   // the HLE kernel's title media
+                    auto image = std::make_shared<xbe::XisoImage>();
+                    std::string err;
+                    if (image->open(file, err)) sys.hle_heap.fs.set_dvd_image(image);
+                    else printf("[capture] panel: %s: %s\n", file.c_str(), err.c_str());
+                } else {
+                    sys.hw->ide.dvd.open_disc(file.c_str());
+                }
+            }
+            printf("[capture] panel step %u: %s; tray state %02X\n", step, pa.action.c_str(), smb.tray_state());
+        }
         if (!opt.presses.empty()) {             // controller 1 as the script says
             xbox::XboxPadInput& pad = sys.hw->pads[0];
             pad.buttons = 0;
