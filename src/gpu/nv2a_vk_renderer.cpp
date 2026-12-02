@@ -217,11 +217,24 @@ bool Nv2aVkRenderer::create_state_buffer() {
 
 void Nv2aVkRenderer::reset_state() {
     if (state_ptr) power_on_state(state_ptr);
-    // The CPU pusher's host copy: the whole state buffer, the control block
-    // refreshed per dispatch (see Nv2aCpuPusher).
-    cpu_parser.state_dwords  = GpuBufferLayout::TOTAL_SIZE / 4;
-    cpu_parser.refresh_first = GpuBufferLayout::CTL_OFFSET / 4;
-    cpu_parser.refresh_count = uint32_t(sizeof(PfifoControlBlock) / 4);
+    // The CPU pusher's host copy: the whole state buffer; refreshed per
+    // dispatch: the control fields this renderer writes that the parser
+    // reads (dwords 0..63: DMA_PUT / GET / base, RAMHT, PRAMIN, subroutine,
+    // status, dirty count, RAM size, loop budget; 2128..2132: PGRAPH
+    // surface, trap, DMA limit; NV_PFB_TILE) and the GPU's zpass count.
+    // A new control field written outside the parser goes here too.
+    {
+        const uint32_t c = GpuBufferLayout::CTL_OFFSET / 4;
+        auto dw = [](size_t byte_offset) { return uint32_t(byte_offset / 4); };
+        cpu_parser.state_dwords = GpuBufferLayout::TOTAL_SIZE / 4;
+        cpu_parser.refresh_n = 0;
+        auto add = [&](uint32_t first, uint32_t count) { cpu_parser.refresh[cpu_parser.refresh_n++] = {c + first, count}; };
+        add(0, 64);
+        add(dw(offsetof(PfifoControlBlock, pgraph_surface)), dw(offsetof(PfifoControlBlock, dma_limit)) + 1 -
+                                                             dw(offsetof(PfifoControlBlock, pgraph_surface)));
+        add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
+        add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
+    }
     cpu_parser.invalidate();
 }
 

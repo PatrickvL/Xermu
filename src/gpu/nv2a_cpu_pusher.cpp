@@ -2572,8 +2572,16 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
     if (!shadow_valid || shadow.size() != state_dwords) {
         shadow.assign(state, state + state_dwords);
         shadow_valid = true;
-    } else if (refresh_count) {
-        std::memcpy(shadow.data() + refresh_first, state + refresh_first, size_t(refresh_count) * 4u);
+    } else {
+        for (int i = 0; i < refresh_n; ++i)
+            std::memcpy(shadow.data() + refresh[i].first, state + refresh[i].first, size_t(refresh[i].count) * 4u);
+        static const bool check = [] { const char* e = std::getenv("XERMU_PUSHER_SHADOW_CHECK"); return e && *e == '1'; }();
+        if (check) {
+            uint32_t n = 0, first = 0;
+            for (uint32_t i = 0; i < state_dwords; ++i)
+                if (shadow[i] != state[i]) { if (!n++) first = i; shadow[i] = state[i]; }
+            if (n) xlog::print(xlog::Level::warning, "[cpu-pusher] shadow check: %u dwords differ, first at dword %u\n", n, first);
+        }
     }
     {
         Parser p(shadow.data(), state, ram, ram_bytes);
