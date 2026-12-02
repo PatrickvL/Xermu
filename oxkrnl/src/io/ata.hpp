@@ -16,3 +16,4 @@ constexpr ULONG ATA_SECTOR_SIZE = 512;
 bool AtaReadSectors(ULONG lba, ULONG count, void* buffer);
 bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer);
 bool AtaIdentify(USHORT* words);   // IDENTIFY DEVICE, 256 words
+void AtaSelectTransferModes();     // at init: each drive's fastest Ultra DMA mode

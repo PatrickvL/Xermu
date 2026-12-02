@@ -13,8 +13,9 @@
 // then the command, then the bus master started.  Completion is polled (BSY
 // clear), not taken from IRQ 14.  A buffer that is not word aligned or has
 // a page without a physical address falls back to PIO (READ/WRITE SECTORS,
-// a DRQ block per 512-byte sector).  The transfer mode is not programmed
-// (SET FEATURES); only the emulated drive has run this so far.
+// a DRQ block per 512-byte sector).  At init each drive on the channel gets
+// its fastest Ultra DMA mode (AtaSelectTransferModes); only the emulated
+// drives have run this so far.
 #include "ata.hpp"
 #include "idex.hpp"
 
@@ -267,4 +268,86 @@ bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 	bool ok = WriteSectors(lba, count, buffer);
 	IdexReleaseChannel();
 	return ok;
+}
+
+// ---- Transfer modes ------------------------------------------------------------------
+//
+// As Linux negotiates them (libata, pata_amd for the nForce IDE the MCPX
+// is, 10de:01bc, a UDMA/100 part): IDENTIFY (PACKET) DEVICE, the highest
+// Ultra DMA mode in word 88 (valid with word 53 bit 2) up to mode 5, SET
+// FEATURES 0x03 (transfer mode) 0x40 | n, and the controller's UDMA timing
+// byte for the drive at 0x60 + (3 - drive) in the 0x50 timing block:
+// 0xC0 (enable, UDMA clock) | the cycle code pata_amd's timing_setup
+// computes with clock 3 (UDMA cycle in 15 ns units through its
+// amd_cyc2udma table; mode 5 as one unit).  Which modes the retail kernel
+// selects is not known.
+extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, void* buffer, ULONG length,
+                                             BOOLEAN write);
+
+namespace {
+
+constexpr UCHAR CMD_IDENTIFY_PACKET = 0xA1;
+constexpr UCHAR CMD_SET_FEATURES    = 0xEF;
+constexpr UCHAR SF_TRANSFER_MODE    = 0x03;
+constexpr UCHAR UDMA_TIMING[6] = { 0xC2, 0xC1, 0xC0, 0xC4, 0xC5, 0xC6 };   // modes 0-5
+
+// Select drive `device` (0 master, 1 slave) and wait for it.
+bool SelectDrive(int device)
+{
+	if (!WaitNotBusy()) {
+		return false;
+	}
+	outb(REG_DEVICE, (UCHAR)(device ? 0xF0 : 0xE0));
+	for (int i = 0; i < 4; ++i) {
+		inb(ATA_CTL_PORT);   // 400 ns for the selection
+	}
+	outb(ATA_CTL_PORT, CTL_NIEN);
+	return WaitNotBusy();
+}
+
+// The drive's fastest Ultra DMA mode, set; -1 if none (no drive, no word 88,
+// or the drive refused).
+int SelectUdma(int device, UCHAR identify)
+{
+	USHORT w[256];
+	if (!SelectDrive(device)) {
+		return -1;
+	}
+	outb(REG_COMMAND, identify);
+	if (!WaitDataRequest()) {
+		return -1;
+	}
+	insw(REG_DATA, w, 256);
+	if (!(w[53] & 0x0004) || !(w[88] & 0x003F)) {
+		return -1;
+	}
+	int mode = 5;
+	while (!(w[88] & (1u << mode))) {
+		--mode;
+	}
+	if (!SelectDrive(device)) {
+		return -1;
+	}
+	outb(REG_FEATURES, SF_TRANSFER_MODE);
+	outb(REG_SECTCOUNT, (UCHAR)(0x40 | mode));
+	outb(REG_COMMAND, CMD_SET_FEATURES);
+	if (!WaitNotBusy() || (inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF))) {
+		return -1;
+	}
+	UCHAR timing = UDMA_TIMING[mode];
+	HalReadWritePCISpace(0, 9, 0x60 + (3 - device), &timing, 1, true);
+	return mode;
+}
+
+}  // namespace
+
+void AtaSelectTransferModes()
+{
+	if (!IdexAcquireChannel()) {
+		return;
+	}
+	const int disk = SelectUdma(0, CMD_IDENTIFY);
+	const int dvd = SelectUdma(1, CMD_IDENTIFY_PACKET);
+	IdexReleaseChannel();
+	xk_printf("[ide] Ultra DMA: hard disk mode %d, DVD mode %d (-1: none)\n", disk, dvd);
 }
