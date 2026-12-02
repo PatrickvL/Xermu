@@ -895,6 +895,14 @@ void main() {
     v_zok = zexact && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
     v_zhi = floor(zref);
     v_zlo = screen.z - v_zhi;
+    // Float zeta (CONTROL0 [12]): the screen z itself, interpolated
+    // linearly (v_zok 2).  Through the clip range's [0, 1] a float z far
+    // below CLIP_MAX (2^-33 against 3.4e38) underflows to 0 (Depth_buffer
+    // DepthFmt_z24_*_FZy: only the quads with a denormal z, read as 0, pass
+    // LESS against a cleared 0x2F).
+    if ((vs_read(NV097_SET_CONTROL0) & 0x1000u) != 0u && !isinf(screen.z) && !isnan(screen.z)) {
+        v_zok = 2.0; v_zhi = 0.0; v_zlo = screen.z;
+    }
     if (wslope) {
         vec2 tp[3] = vec2[3](screen.xy * aa, tri_s0.xy * aa, tri_s1.xy * aa);
         v_wslope = w_offset_slope(tp, vec3(w, clamp_away_zero_inf(tri_s0.w), clamp_away_zero_inf(tri_s1.w)));

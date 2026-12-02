@@ -905,14 +905,17 @@ vec4 blend_source(vec4 c, uint fmt) {
 }
 
 // Float zeta (CONTROL0 Z_FORMAT [12]): Z16 holds an unsigned float with a
-// 4-bit exponent (bias 7) and a 12-bit mantissa, 0 or 2^-7 .. 511.9375;
+// 4-bit exponent (bias 7) and a 12-bit mantissa, 0 or 2^-6 .. 511.9375;
 // Z24 the upper 24 bits of a positive fp32 (8-bit exponent, 16-bit
 // mantissa).  Both order as their bits.  Values are truncated (xemu's
-// convert_f16_to_float / convert_f24_to_float inverted).
+// convert_f16_to_float / convert_f24_to_float inverted).  A value whose
+// exponent field would be 0 (Z16 below 2^-6, Z24 an fp32 denormal) is
+// stored as 0 (Depth_buffer DepthFmt_z16_*_FZy_M00000f: the quads at
+// 2^-7 .. 2^-6 pass LESS against a cleared 0xF).
 uint zeta_float_encode(float z, uint kind) {
     uint b = floatBitsToUint(max(z, 0.0));
-    if (kind == 1u) return z < 0.0078125 ? 0u : min((b - 0x3C000000u) >> 11, 0xFFFFu);
-    return min(b >> 7, 0xFFFFFFu);
+    if (kind == 1u) return z < 0.015625 ? 0u : min((b - 0x3C000000u) >> 11, 0xFFFFu);
+    return b < 0x00800000u ? 0u : min(b >> 7, 0xFFFFFFu);
 }
 
 // The fragment's depth in zeta units: Z16 0..0xFFFF, Z24 0..0xFFFFFF, or
@@ -933,6 +936,7 @@ uint fragment_depth(uint kind, uint control0) {
     float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
     float z = (control0 & 0x10000u) != 0u ? 1.0 / frag_rw()
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
+    if (v_zok == 2.0 && (control0 & 0x10000u) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
     z = g_zclamped ? g_zclamp_value : z + g_zoffset;
     if ((control0 & 0x1000u) != 0u)
         return zeta_float_encode(min(z, kind == 1u ? ZETA_F16_MAX : ZETA_F24_MAX), kind);
