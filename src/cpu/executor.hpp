@@ -643,8 +643,10 @@ struct Executor {
     uint32_t io_cost_default = 0;
     // Steps the last handle_privileged() spent on port I/O; the run loop
     // moves the device clock by them (charge_io_time).
+    // MMIO accesses add to it too (MmioMap::tl_steps).
     uint64_t io_steps_ = 0;
     uint64_t io_steps_total = 0;   // statistics (tests)
+    void charge_io_steps();
 
     // -----------------------------------------------------------------------
     // Privileged-instruction thunks (called from run loop on StopReason::privileged).

@@ -36,6 +36,16 @@ static constexpr uint32_t IO_COST_LPC  = IO_STEPS_PER_US;          // 1 us
 static constexpr uint32_t IO_COST_PCI  = IO_STEPS_PER_US / 4;      // 0.25 us
 static constexpr uint32_t IO_COST_HOST = 0;                        // emulator-only ports
 
+// MMIO (Executor run loop, MmioMap region costs): the MCPX's PCI functions
+// (APU, ACI, USB, NIC): a read is a non-posted PCI transaction like an I/O
+// read (0.25 us); a write is posted by the host bridge, the CPU goes on after
+// the front-side bus cycle (0.06 us).  Estimates.  Not charged: the NV2A
+// registers (the north bridge decodes them itself, no PCI transaction; no
+// latency figure known yet), the flash (code fetches read it without time),
+// RAM mirrors and the AGP aperture.
+static constexpr uint32_t MMIO_COST_PCI_READ  = IO_COST_PCI;            // 0.25 us
+static constexpr uint32_t MMIO_COST_PCI_WRITE = IO_STEPS_PER_US * 6 / 100;   // 0.06 us
+
 // IDE (0:9) PIO: an access to a drive's task file or control port runs an
 // IDE bus cycle as the controller's timing registers say, in 33 MHz PCI
 // clocks, after the PCI transaction that carries it (IDE_PCI_STEPS: about

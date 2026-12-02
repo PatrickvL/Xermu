@@ -64,12 +64,14 @@ public:
     // An MMIO BAR: the device's region (canonical size; a moved BAR maps
     // the BAR's own size).
     void add_mmio(int bus, int dev, int fn, int idx, uint32_t region_size, MmioReadFn read,
-                  MmioWriteFn write, void* user, bool fixed = false) {
+                  MmioWriteFn write, void* user, bool fixed = false, uint32_t read_cost = 0,
+                  uint32_t write_cost = 0) {
         auto b = new_bar(bus, dev, fn, idx, false);
         b->canonical = pci_->bar_base(bus, dev, fn, idx);
         b->region_size = region_size;
         b->mread = read; b->mwrite = write; b->muser = user;
         b->fixed = fixed;
+        b->mread_cost = read_cost; b->mwrite_cost = write_cost;
         map_initial(*b);
         bars_.push_back(std::move(b));
     }
@@ -130,6 +132,7 @@ private:
         uint32_t io_cost = IO_COST_DEFAULT;
         uint32_t region_size = 0;
         MmioReadFn mread = nullptr; MmioWriteFn mwrite = nullptr; void* muser = nullptr;
+        uint32_t mread_cost = 0, mwrite_cost = 0;
         std::vector<std::unique_ptr<Tramp>> tramps;   // while moved
     };
 
@@ -177,11 +180,11 @@ private:
                                          p.write ? tr_io_write : nullptr, b.tramps.back().get(), b.io_cost);
             }
         } else if (!moved) {
-            mmio_->add(base, b.region_size, b.mread, b.mwrite, b.muser);
+            mmio_->add(base, b.region_size, b.mread, b.mwrite, b.muser, b.mread_cost, b.mwrite_cost);
         } else {
             b.tramps.push_back(std::make_unique<Tramp>(Tramp{nullptr, nullptr, b.mread, b.mwrite, b.muser, delta}));
             mmio_->add(base, bar_size(b), b.mread ? tr_mmio_read : nullptr, b.mwrite ? tr_mmio_write : nullptr,
-                       b.tramps.back().get());
+                       b.tramps.back().get(), b.mread_cost, b.mwrite_cost);
         }
         b.base = base;
         b.mapped = true;

@@ -605,6 +605,23 @@ uint32_t Executor::io_cost(uint16_t port, unsigned size) const {
     return io_cost_default;
 }
 
+// Port I/O and MMIO take bus time: the device clock moves on by it (the
+// ticks it crosses fire here, after the access, before the next
+// instruction).  steps, the instruction budget, does not.
+void Executor::charge_io_steps() {
+    if (!io_steps_) return;
+    const uint64_t io = io_steps_;
+    io_steps_ = 0;
+    io_steps_total += io;
+    if (!tick_period) return;
+    uint64_t tc = uint64_t(tick_counter) + io;
+    for (; tc >= tick_period; tc -= tick_period) {
+        tick_fn(tick_user);
+        ++ff_epoch_;
+    }
+    tick_counter = uint32_t(tc);
+}
+
 bool Executor::set_io_cost_fn(uint16_t first, IoCostFn fn, void* user) {
     for (IoPortEntry& e : io_ports)
         if (e.first == first) {
@@ -990,6 +1007,13 @@ struct CpuThreadScope {
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     CpuThreadScope cpu_thread(*this);
     FpuScope fpu(*this);
+    // Guest MMIO accesses on this thread cost device time (charged with the
+    // port I/O after each dispatch).
+    struct MmioSteps {
+        uint64_t* saved;
+        explicit MmioSteps(uint64_t* s) : saved(MmioMap::tl_steps) { MmioMap::tl_steps = s; }
+        ~MmioSteps() { MmioMap::tl_steps = saved; }
+    } mmio_steps(&io_steps_);
     ctx.eip    = entry_eip;
     ctx.halted = false;
 
@@ -1611,6 +1635,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
 
+        // MMIO accesses of the trace (MmioMap costs).
+        charge_io_steps();
+
         // Periodic device tick (e.g. PIT timer).
         if (tick_period && ++tick_counter >= tick_period) {
             tick_counter = 0;
@@ -1624,22 +1651,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             const uint32_t priv_eip = ctx.eip;
             handle_privileged();
             ++steps;  // count privileged ops toward budget
-            // Port I/O takes bus time: the device clock moves on by it (the
-            // ticks it crosses fire here, after the access, before the next
-            // instruction).  steps, the instruction budget, does not.
-            if (io_steps_) {
-                const uint64_t io = io_steps_;
-                io_steps_ = 0;
-                io_steps_total += io;
-                if (tick_period) {
-                    uint64_t tc = uint64_t(tick_counter) + io;
-                    for (; tc >= tick_period; tc -= tick_period) {
-                        tick_fn(tick_user);
-                        ++ff_epoch_;
-                    }
-                    tick_counter = uint32_t(tc);
-                }
-            }
+            charge_io_steps();
             if (poll_ff && !ctx.halted)
                 poll_point(priv_eip);
             else

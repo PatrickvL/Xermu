@@ -539,7 +539,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         hw->nv2a.fastmem_nv2a = exec.ram + 0xFD000000u;
     }
 
-    hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu);
+    hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.
     hw->apu.ram          = exec.phys;
     hw->apu.ram_size     = exec.ram_size;
@@ -564,7 +564,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     audio_sink_default()->reset();
     hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, ac97_nam_io_read, ac97_nam_io_write, &hw->ac97}}, IO_COST_PCI);
     hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}}, IO_COST_PCI);
-    hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97);
+    hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
     hw->ide.set_irq(ide_irq_callback, &hw->pic);
@@ -580,8 +580,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // A controller in port 1, nothing pressed, until the frontend says
     // otherwise.
     xbox_pad_set_connected(hw, 0, true);
-    hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, ohci_read, ohci_write, &hw->usb0);
-    hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, ohci_read, ohci_write, &hw->usb1);
+    hw->bars.add_mmio(0, 2, 0, 0, USB0_SIZE, ohci_read, ohci_write, &hw->usb0, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
+    hw->bars.add_mmio(0, 3, 0, 0, USB1_SIZE, ohci_read, ohci_write, &hw->usb1, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->nvnet.ram = exec.phys;
     hw->nvnet.ram_size = exec.ram_size;
     hw->nvnet.irq_callback = nvnet_irq_callback;
@@ -596,7 +596,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         xlog::print(xlog::Level::info, "[net] user-mode NAT %s (guest 10.0.2.15, gateway 10.0.2.2)\n",
                     hw->net ? "on" : "failed to start");
     }
-    hw->bars.add_mmio(0, 4, 0, 0, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet);
+    hw->bars.add_mmio(0, 4, 0, 0, NVNET_SIZE, nvnet_read, nvnet_write, &hw->nvnet, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     hw->mmio.add(BIOS_BASE, BIOS_SIZE,
                  flash_read, flash_write, &hw->flash);
 

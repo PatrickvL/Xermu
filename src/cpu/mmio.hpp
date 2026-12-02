@@ -13,6 +13,11 @@ struct MmioRegion {
     MmioReadFn  read;
     MmioWriteFn write;
     void*       user;
+    // Guest time of one access, in device clock steps (as port I/O:
+    // Executor::io_cost): a read waits for the device, a write may be
+    // posted.  Charged only while the CPU runs (MmioMap::tl_steps).
+    uint32_t    read_cost  = 0;
+    uint32_t    write_cost = 0;
 
     bool contains(uint32_t pa) const { return pa - base < size; }
 };
@@ -32,20 +37,27 @@ public:
         return *this;
     }
 
-    void add(uint32_t base, uint32_t size, MmioReadFn r, MmioWriteFn w, void* u = nullptr) {
+    void add(uint32_t base, uint32_t size, MmioReadFn r, MmioWriteFn w, void* u = nullptr,
+             uint32_t read_cost = 0, uint32_t write_cost = 0) {
         for (const MmioRegion& o : regions_)
             if (uint64_t(base) < uint64_t(o.base) + o.size && uint64_t(o.base) < uint64_t(base) + size)
                 overlapping_ = true;
-        regions_.push_back({ base, size, r, w, u });
+        regions_.push_back({ base, size, r, w, u, read_cost, write_cost });
     }
+
+    // Where the access costs go: set by Executor::run on its thread while
+    // it runs (guest accesses), null elsewhere (host code, device threads).
+    static inline thread_local uint64_t* tl_steps = nullptr;
 
     uint32_t read(uint32_t pa, unsigned size) const {
         const MmioRegion* r = find(pa);
+        if (r && tl_steps) *tl_steps += r->read_cost;
         return r && r->read ? r->read(pa, size, r->user) : BUS_FLOAT;
     }
 
     void write(uint32_t pa, uint32_t val, unsigned size) const {
         const MmioRegion* r = find(pa);
+        if (r && tl_steps) *tl_steps += r->write_cost;
         if (r && r->write) r->write(pa, val, size, r->user);
     }
 
