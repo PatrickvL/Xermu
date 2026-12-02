@@ -26,7 +26,7 @@ struct RebindRequest {
 };
 std::string* hotkey_slot(Hotkeys& h, int index);   // nullptr past the end
 const char* hotkey_label(int index);
-inline constexpr int kHotkeyCount = 8;
+inline constexpr int kHotkeyCount = 11;
 
 struct UiState {
     // ---- Model (set by main.cpp every frame) ----
@@ -59,6 +59,13 @@ struct UiState {
     std::string log_file_path;                         // the log file written now ("" none)
     std::string log_file_default;                      // xermu.log next to xermu.ini ("" no settings dir)
     float       ui_scale = 1.0f;                       // in effect (Settings::ui_scale applies at start)
+    // The console's front panel (frontend/media.hpp), while a title runs.
+    bool        tray_open = false;                     // the SMC's tray state
+    bool        tray_busy = false;                     // a button press waits for the kernel
+    std::string next_disc;                             // "Disc 2 of 3" next; "" no disc set
+    bool        power_pending = false;                 // the power button waits for the shutdown
+    bool        power_no_answer = false;               // ask: force-stop or keep waiting
+    bool        no_av_pack = false;                    // AV pack "none": no picture
 
     // ---- UI state ----
     char  search[128] = {};
@@ -120,6 +127,13 @@ struct UiState {
         bool log_changed = false;     // [log] level: apply the log configuration
         bool open_log_folder = false; // the log file's folder in the desktop's file manager
         bool quit = false;            // close Xermu
+        bool eject = false;           // the console's eject button
+        bool next_disc = false;       // swap to the next disc of the set
+        bool insert_disc = false;     // file dialog: a disc for the drive (tray open, swap, close)
+        bool power = false;           // the console's power button
+        bool force_stop = false;      // the guest did not power off: stop it
+        bool keep_waiting = false;    // the guest did not power off yet: wait again
+        bool av_pack_changed = false; // Settings::av_pack changed (a cable swap while a title runs)
         int  picked_kind = 0;         // the built-in browser picked picked_path (Browser::kind)
         std::string picked_path;
     } act;
@@ -138,7 +152,7 @@ void draw_settings(UiState& ui);
 void draw_log_window(UiState& ui);
 void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner
 void draw_toasts(UiState& ui);
-void draw_error(UiState& ui);     // modal while error_title is set
+void draw_error(UiState& ui);     // modal while error_title is set (or power_no_answer)
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
 

@@ -45,6 +45,8 @@
 #include "frontend/input_map.hpp"
 #include "frontend/library.hpp"
 #include "frontend/log_config.hpp"
+#include "frontend/disc_set.hpp"
+#include "frontend/media.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/title_watch.hpp"
@@ -665,7 +667,7 @@ static_assert(SDL_GAMEPAD_BUTTON_BACK == frontend::kPadButtonBack &&
               SDL_GAMEPAD_BUTTON_START == frontend::kPadButtonStart, "frontend/input_map.hpp's button indices");
 
 // SDL file dialogs answer through a callback, possibly on another thread.
-enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD };
+enum DialogKind { DIALOG_XBE = 1, DIALOG_XISO, DIALOG_FOLDER, DIALOG_EEPROM, DIALOG_EEPROM_KEY, DIALOG_DVD, DIALOG_INSERT };
 struct DialogResult {
     std::mutex  m;
     int         kind = 0;      // 0: nothing pending
@@ -819,6 +821,18 @@ struct App {
     bool                   watch_dev_based = false;
     int                    blocked_relaunches = 0;    // in a row, this session
 
+    // The console's front panel (frontend/media.hpp): the eject and power
+    // buttons, and the disc in the drive with its set (Next disc).
+    struct FrontPanel : frontend::MediaPort {
+        App* app = nullptr;
+        bool tray_open() const override;
+        void press_eject() override;
+        bool insert(const std::string& path, std::string& err) override;
+    } panel;
+    frontend::MediaControl media;
+    frontend::PowerWatch   power;
+    frontend::DiscSet      discs;
+
     // Input
     frontend::HostKbm      kbm;
     bool                   kbm_allowed = false;
@@ -914,6 +928,10 @@ struct App {
         for (auto& m : mappers) m.reset();
         for (bool& c : port_connected) c = false;
         paused = false;
+        media.reset();
+        power.reset();
+        discs = frontend::DiscSet{};
+        ui.power_no_answer = false;
         ui.focus_search = true;
         SDL_SetWindowTitle(window, "Xermu " XERMU_VERSION);
     }
@@ -933,6 +951,10 @@ struct App {
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
+        {   // the AV pack in the port (the kernel reads it when it starts)
+            const int pack = frontend::av_pack_index(settings.av_pack);
+            cfg.options.av_pack = frontend::kAvPacks[pack < 0 ? 0 : pack].smc;
+        }
         cfg.options.video_encoder = settings.video_encoder == "focus"      ? xbox::VideoEncoder::Focus
                                     : settings.video_encoder == "xcalibur" ? xbox::VideoEncoder::Xcalibur
                                                                            : xbox::VideoEncoder::Conexant;
@@ -1042,6 +1064,14 @@ struct App {
                 ui.notify("Modified XBE online: other players may see it misbehave");
             }
         }
+        // The disc in the drive and its set (Next disc): under HLE the XISO
+        // or the title's folder (D:), else the drive's image.
+        discs.reset(boot_mode != xbox::BootMode::Hle ? cfg.dvd_path
+                    : !cfg.xiso_path.empty()     ? cfg.xiso_path
+                    : !cfg.media_dir.empty()     ? cfg.media_dir
+                    : cfg.xbe_path.empty()       ? std::string()
+                    : frontend::path_to_utf8(frontend::path_from_utf8(cfg.xbe_path).parent_path()));
+        if (!discs.empty()) log(("[ui] Disc set: " + discs.label() + ", " + std::to_string(discs.discs.size()) + " discs").c_str());
         start_emu();
         title.clear();
         if (!sys.xbe_info.title.empty()) title = sys.xbe_info.title;
@@ -1388,7 +1418,95 @@ struct App {
             mark_settings();
             return true;
         }
+        if (key == h.eject) { eject(); return true; }
+        if (key == h.next_disc) { next_disc(); return true; }
+        if (key == h.power) { press_power(); return true; }
         return false;
+    }
+
+    // ----- Front panel -----
+
+    bool panel_live() const { return state == AppState::Running && sys.hw && !emu_thread.halted(); }
+    void eject() {
+        if (!panel_live()) return;
+        if (auto ev = media.eject(panel, SDL_GetTicks()); !ev.notice.empty()) ui.notify(ev.notice);
+        log("[ui] Eject button");
+    }
+    void insert_disc(const std::string& path) {
+        if (!panel_live()) { ui.notify("Start a title first: the disc goes into its console's drive"); return; }
+        log(("[ui] Inserting " + path).c_str());
+        media_event(media.swap(panel, path, SDL_GetTicks()));
+    }
+    void next_disc() {
+        if (discs.empty()) { if (panel_live()) ui.notify("No other disc: this disc is not one of a set"); return; }
+        insert_disc(discs.next());
+    }
+    void press_power() {
+        if (!panel_live() || power.pending()) return;
+        emu_thread.post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_power(); });
+        power.press(SDL_GetTicks());
+        log("[ui] Power button");
+    }
+    void media_event(const frontend::MediaControl::Event& ev) {
+        if (!ev.notice.empty()) { ui.notify(ev.notice); log(("[ui] " + ev.notice).c_str()); }
+        if (ev.inserted.empty()) return;
+        discs.inserted(ev.inserted);
+        // Restart boots the disc in the drive, as the console would.
+        if (boot_mode == xbox::BootMode::Hle) {
+            std::error_code ec;
+            const std::filesystem::path in = frontend::path_from_utf8(ev.inserted);
+            if (std::filesystem::is_directory(in, ec)) {          // an extracted disc: its default.xbe
+                if (last.cfg.xiso_path.empty() && last.cfg.media_dir.empty())
+                    last.cfg.xbe_path = frontend::path_to_utf8(in / "default.xbe");
+            } else if (!last.cfg.xiso_path.empty()) {
+                last.cfg.xiso_path = ev.inserted;
+            }
+        } else {
+            if (last.cfg.dvd_path == settings.dvd_path) { settings.dvd_path = ev.inserted; mark_settings(); }
+            last.cfg.dvd_path = ev.inserted;
+        }
+        const std::string name = frontend::path_to_utf8(frontend::path_from_utf8(ev.inserted).filename());
+        ui.notify(discs.empty() ? "Disc: " + name : discs.label() + ": " + name);
+    }
+    // Every frame while a title runs: the buttons' answers.
+    void tick_front_panel() {
+        const uint64_t now = SDL_GetTicks();
+        if (state != AppState::Running || !sys.hw) return;
+        media_event(media.tick(panel, now, paused));
+        // The kernel's SMC POWER write (any kernel; HLE's shutdown also sets
+        // powered_off): shut down -> the library; reset or power cycle (a
+        // guest kernel's reboot) -> the title starts again, as the console
+        // boots again.
+        const uint8_t request = sys.hw->smbus.smc_power_request.load(std::memory_order_acquire);
+        if (!(request & xbox::smc::POWER_SHUTDOWN) &&
+            (request & (xbox::smc::POWER_RESET | xbox::smc::POWER_CYCLE)) && last.kind != Launch::Kind::None) {
+            log("[ui] The console reset (SMC)");
+            boot(last);
+            return;
+        }
+        const bool off = (request & xbox::smc::POWER_SHUTDOWN) || emu_thread.halted() ||
+                         (boot_mode == xbox::BootMode::Hle &&
+                          std::atomic_ref<bool>(sys.hle_heap.powered_off).load(std::memory_order_relaxed));
+        if ((request & xbox::smc::POWER_SHUTDOWN) && !power.pending()) {
+            // The guest shut down by itself (a dashboard's power off).
+            stop_title();
+            log("[ui] Powered off");
+            ui.notify("Powered off");
+            return;
+        }
+        switch (power.tick(now, off, paused)) {
+        case frontend::PowerWatch::Result::None: break;
+        case frontend::PowerWatch::Result::PoweredOff:
+            stop_title();
+            log("[ui] Powered off");
+            ui.notify("Powered off");
+            break;
+        case frontend::PowerWatch::Result::NoAnswer:
+            log("[ui] The kernel did not answer the power button");
+            ui.power_no_answer = true;
+            capture_mouse(false);
+            break;
+        }
     }
 
     // A file or folder dropped on the window: an XBE starts, a folder with
@@ -1434,6 +1552,7 @@ struct App {
         case DIALOG_XBE:    sp = {"Open a title (.xbe) or disc image (.iso)", "Xbox titles", "xbe;iso;xiso", {"xbe", "iso", "xiso"}}; break;
         case DIALOG_XISO:   sp = {"Open a disc image", "XISO images", "iso;xiso", {"iso", "xiso"}}; break;
         case DIALOG_DVD:    sp = {"Disc image for the DVD drive", "Disc images", "iso;xiso", {"iso", "xiso"}}; break;
+        case DIALOG_INSERT: sp = {"Insert a disc", "Disc images", "iso;xiso", {"iso", "xiso"}}; break;
         case DIALOG_EEPROM: sp = {"EEPROM image", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
@@ -1477,6 +1596,9 @@ struct App {
             settings.dvd_path = path;
             save_settings();
             break;
+        case DIALOG_INSERT:
+            insert_disc(path);
+            break;
         case DIALOG_FOLDER:
             if (std::find(settings.library_dirs.begin(), settings.library_dirs.end(), path) == settings.library_dirs.end())
                 settings.library_dirs.push_back(path);
@@ -1507,6 +1629,42 @@ struct App {
         if (state == AppState::Running && !paused) { set_paused(true); menu_paused = true; }
     }
 };
+
+// The front panel over the running machine.  The SMC's tray is read as the
+// emulation thread leaves it; button presses and the disc swap run there
+// between time slices (EmuThread::post).
+bool App::FrontPanel::tray_open() const {
+    if (!app->sys.hw) return false;
+    return std::atomic_ref<bool>(app->sys.hw->smbus.smc_tray_open).load(std::memory_order_relaxed);
+}
+void App::FrontPanel::press_eject() {
+    app->emu_thread.post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_eject(); });
+}
+bool App::FrontPanel::insert(const std::string& path, std::string& err) {
+    if (!app->sys.hw) { err = "no title is running"; return false; }
+    std::error_code ec;
+    const bool folder = std::filesystem::is_directory(frontend::path_from_utf8(path), ec);
+    if (app->boot_mode == xbox::BootMode::Hle) {
+        // The HLE kernel's title media (HleFs; the SMC's disc detection
+        // reads it too): an XISO, or an extracted disc's folder.
+        if (folder) {
+            app->emu_thread.post([path](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
+            return true;
+        }
+        auto image = std::make_shared<xbe::XisoImage>();
+        if (!image->open(path, err)) return false;
+        app->emu_thread.post([image](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
+        return true;
+    }
+    if (folder) { err = "a folder can't go into this kernel's drive (disc images only)"; return false; }
+    // A guest kernel reads the drive (ATAPI): the next command after the
+    // tray closes reports the new medium.
+    std::FILE* f = std::fopen(path.c_str(), "rb");
+    if (!f) { err = "it can't be opened"; return false; }
+    std::fclose(f);
+    app->emu_thread.post([path](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.open_disc(path.c_str()); });
+    return true;
+}
 
 // ---------------------------------------------------------------------------
 // Main loop
@@ -1607,6 +1765,7 @@ int main(int argc, char** argv) {
 
     // Settings: the platform's config dir unless --config.
     App app;
+    app.panel.app = &app;
     if (char* pref = SDL_GetPrefPath("Xermu", "Xermu")) {
         app.pref_dir = pref;
         SDL_free(pref);
@@ -1930,6 +2089,7 @@ int main(int argc, char** argv) {
         }
 
         if (app.state == AppState::Running && !app.emu_thread.halted()) app.watch_title();
+        app.tick_front_panel();   // before the halt check: a power-off halts too
 
         // Check if emulation thread reported a halt
         if (app.state == AppState::Running && app.emu_thread.halted()) {
@@ -2020,6 +2180,16 @@ int main(int argc, char** argv) {
         ui.running = app.state != AppState::Menu;
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
+        ui.tray_open = app.state == AppState::Running && app.panel.tray_open();
+        ui.tray_busy = app.media.busy();
+        {
+            frontend::DiscSet next = app.discs;
+            next.current = next.empty() ? -1 : (next.current + 1) % int(next.discs.size());
+            ui.next_disc = next.label();
+        }
+        ui.power_pending = app.power.pending();
+        ui.no_av_pack = app.state != AppState::Menu && app.sys.hw &&
+                        app.sys.hw->smbus.smc_av_pack == xbox::smc::AVPACK_NONE;
         ui.mouse_captured = app.mouse_captured;
         ui.title = app.title;
         ui.status = app.status;
@@ -2095,6 +2265,19 @@ int main(int argc, char** argv) {
         if (act.library && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Back to the library"); }
         if (act.restart && app.last.kind != Launch::Kind::None) app.boot(app.last);
         if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
+        if (act.eject) app.eject();
+        if (act.next_disc) app.next_disc();
+        if (act.insert_disc) app.request_pick(DIALOG_INSERT);
+        if (act.power) app.press_power();
+        if (act.force_stop && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped (no power-off answer)"); }
+        if (act.keep_waiting) app.power.keep_waiting(SDL_GetTicks());
+        if (act.av_pack_changed && app.state == AppState::Running && app.sys.hw) {
+            // A cable swap: the SMC reports it; the title keeps its mode.
+            const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);
+            const uint8_t smc = frontend::kAvPacks[pack].smc;
+            app.emu_thread.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.set_av_pack(smc); });
+            ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
+        }
         if (!act.launch.empty()) app.launch_xbe(act.launch);
         if (want_fullscreen) {
             const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -2176,7 +2359,7 @@ int main(int argc, char** argv) {
         vkCmdBeginRenderPass(cmd, &rp_begin, VK_SUBPASS_CONTENTS_INLINE);
 
         // NV2A: scanout Xbox framebuffer to swapchain (inside render pass).
-        if (has_display)
+        if (has_display && !ui.no_av_pack)   // no cable: no picture
             app.nv2a_renderer.scanout(cmd, vk.swapchain_extent);
 
         // The screenshot hotkey captures the title's picture alone: this

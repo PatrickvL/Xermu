@@ -180,6 +180,23 @@ void tab_general(UiState& ui) {
                 "by a BIOS or guest-kernel boot.  HLE boots read the title's folder as D:.  Applies "
                 "when a title starts; --dvd on the command line overrides it.");
 
+    {
+        int pack = std::max(av_pack_index(s.av_pack), 0);
+        ImGui::SetNextItemWidth(px(240));
+        if (ImGui::BeginCombo("AV pack", kAvPacks[pack].label)) {
+            for (int i = 0; i < kAvPackCount; ++i)
+                if (ImGui::Selectable(kAvPacks[i].label, i == pack) && i != pack) {
+                    s.av_pack = kAvPacks[i].id;
+                    ui.act.settings_changed = ui.act.av_pack_changed = true;
+                }
+            ImGui::EndCombo();
+        }
+        help_marker("The cable in the console's AV port.  The kernel and the dashboard offer video modes by it: "
+                    "480p, 720p and 1080i only with HDTV (480p also with VGA), interlaced SDTV with the others; "
+                    "none shows no picture.  Applies when a title starts; changed while one runs it is a "
+                    "cable swap: the title keeps its video mode until it restarts.");
+    }
+
     ImGui::SeparatorText("Audio");
     ImGui::SetNextItemWidth(px(240));
     char dev[128];
@@ -500,6 +517,9 @@ std::string* hotkey_slot(Hotkeys& h, int index) {
     case 5: return &h.pause;
     case 6: return &h.screenshot;
     case 7: return &h.overlay;
+    case 8: return &h.eject;
+    case 9: return &h.next_disc;
+    case 10: return &h.power;
     default: return nullptr;
     }
 }
@@ -507,7 +527,8 @@ std::string* hotkey_slot(Hotkeys& h, int index) {
 const char* hotkey_label(int index) {
     static const char* kLabels[kHotkeyCount] = {"Release the mouse", "Back to the library", "Settings panel",
                                                 "Restart the title", "Fullscreen",
-                                                "Pause / resume", "Screenshot", "FPS overlay"};
+                                                "Pause / resume", "Screenshot", "FPS overlay",
+                                                "Eject / close the tray", "Next disc", "Power button"};
     return index >= 0 && index < kHotkeyCount ? kLabels[index] : "";
 }
 
@@ -649,6 +670,8 @@ void draw_running_bar(UiState& ui) {
     if (ImGui::MenuItem("Settings", h.settings.c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
     if (!ui.halted && ImGui::MenuItem(ui.paused ? "Resume" : "Pause", h.pause.c_str())) ui.act.pause = true;
     if (ImGui::MenuItem("Screenshot", h.screenshot.c_str())) ui.act.screenshot = true;
+    if (!ui.halted && ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", h.eject.c_str(), false, !ui.tray_busy))
+        ui.act.eject = true;
     if (ImGui::MenuItem("Fullscreen", h.fullscreen.c_str())) ui.act.fullscreen = true;
     if (ImGui::MenuItem("FPS", h.overlay.c_str(), ui.settings->show_overlay)) {
         ui.settings->show_overlay = !ui.settings->show_overlay;
@@ -743,6 +766,18 @@ void draw_overlay(UiState& ui) {
         }
         ImGui::End();
     }
+    if (ui.no_av_pack && !ui.paused) {
+        // No cable in the AV port: the console shows nothing.
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.0f);
+        if (ImGui::Begin("##noav", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                                ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                                                ImGuiWindowFlags_NoNav))
+            ImGui::TextColored(kDim, "No AV pack connected (Settings > General > AV pack)");
+        ImGui::End();
+    }
     if (ui.paused && !ui.halted) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
@@ -775,6 +810,32 @@ void draw_toasts(UiState& ui) {
 }
 
 void draw_error(UiState& ui) {
+    if (ui.error_title.empty() && ui.power_no_answer) {
+        // The power button was pressed and the guest has not shut down.
+        const char* id = "##power";
+        if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                                ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+        if (ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
+            ImGui::TextColored(kWarn, "The console didn't power off");
+            ImGui::Separator();
+            ImGui::TextUnformatted("Its kernel hasn't answered the power button.");
+            ImGui::Spacing();
+            bool close = false;
+            if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+            if (ImGui::Button("Force stop", ImVec2(px(120), 0))) { ui.act.force_stop = true; close = true; }
+            ImGui::SameLine();
+            if (ImGui::Button("Keep waiting", ImVec2(px(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+                ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+                ui.act.keep_waiting = true;
+                close = true;
+            }
+            if (close) { ui.power_no_answer = false; ImGui::CloseCurrentPopup(); }
+            ImGui::EndPopup();
+        }
+        return;
+    }
     if (ui.error_title.empty()) return;
     const char* id = "##error";
     if (!ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
@@ -847,6 +908,20 @@ void draw_quick_menu(UiState& ui) {
             if (item("Resume")) close = true;
             if (ImGui::Button("Restart", ImVec2(w, 0))) { ui.act.restart = true; close = true; }
             if (ImGui::Button("Screenshot", ImVec2(w, 0))) { ui.act.screenshot = true; close = true; }
+            if (!ui.halted) {
+                // The front panel: the tray, the next disc of a set, another disc, power.
+                ImGui::BeginDisabled(ui.tray_busy);
+                if (ImGui::Button(ui.tray_open ? "Close the tray" : "Eject", ImVec2(w, 0))) { ui.act.eject = true; close = true; }
+                if (!ui.next_disc.empty()) {
+                    const std::string label = "Next disc (" + ui.next_disc + ")";
+                    if (ImGui::Button(label.c_str(), ImVec2(w, 0))) { ui.act.next_disc = true; close = true; }
+                }
+                if (ImGui::Button("Insert a disc...", ImVec2(w, 0))) { ui.act.insert_disc = true; close = true; }
+                ImGui::EndDisabled();
+                ImGui::BeginDisabled(ui.power_pending);
+                if (ImGui::Button(ui.power_pending ? "Powering off..." : "Power off", ImVec2(w, 0))) { ui.act.power = true; close = true; }
+                ImGui::EndDisabled();
+            }
             if (ImGui::Button("Back to the library", ImVec2(w, 0))) { ui.act.library = true; close = true; }
         } else {
             if (item("Open a title or disc image...")) { ui.act.open_xbe = true; close = true; }

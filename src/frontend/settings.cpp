@@ -79,6 +79,8 @@ std::string settings_to_text(const Settings& s) {
     o << "render_scale = " << s.render_scale << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
     o << "video_encoder = " << s.video_encoder << "\n";
+    o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
+    o << "av_pack = " << s.av_pack << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
@@ -118,6 +120,9 @@ std::string settings_to_text(const Settings& s) {
     o << "pause = " << s.hotkeys.pause << "\n";
     o << "screenshot = " << s.hotkeys.screenshot << "\n";
     o << "overlay = " << s.hotkeys.overlay << "\n";
+    o << "eject = " << s.hotkeys.eject << "\n";
+    o << "next_disc = " << s.hotkeys.next_disc << "\n";
+    o << "power = " << s.hotkeys.power << "\n";
     o << "\n[ui]\n";
     o << "show_log = " << fmt_bool(s.show_log) << "\n";
     o << "show_overlay = " << fmt_bool(s.show_overlay) << "\n";
@@ -170,6 +175,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 else good = false;
             }
             else if (key == "dvd") s.dvd_path = std::string(v);
+            else if (key == "av_pack") {
+                if (av_pack_index(v) >= 0) s.av_pack = std::string(v);
+                else good = false;
+            }
         } else if (section == "network") {
             if (key == "mode") {
                 if (v == "nat") s.network_nat = true;
@@ -217,6 +226,9 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "pause") s.hotkeys.pause = std::string(v);
             else if (key == "screenshot") s.hotkeys.screenshot = std::string(v);
             else if (key == "overlay") s.hotkeys.overlay = std::string(v);
+            else if (key == "eject") s.hotkeys.eject = std::string(v);
+            else if (key == "next_disc") s.hotkeys.next_disc = std::string(v);
+            else if (key == "power") s.hotkeys.power = std::string(v);
         } else if (section == "ui") {
             if (key == "show_log") good = parse_bool(v, s.show_log);
             else if (key == "show_overlay") good = parse_bool(v, s.show_overlay);

@@ -12,6 +12,7 @@
 #include "frontend/input_map.hpp"
 
 #include <array>
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -28,7 +29,31 @@ struct Hotkeys {
     std::string pause         = "F6";
     std::string screenshot    = "F12";
     std::string overlay       = "F3";    // FPS / speed overlay
+    std::string eject         = "F7";    // the console's eject button (open / close the tray)
+    std::string next_disc     = "F8";    // the next disc of a multi-disc set
+    std::string power         = "F9";    // the console's power button
 };
+
+// AV packs (the cable in the console's AV port) by their settings names, in
+// the order the settings offer them; the SMC's AV_PACK values (smbus.hpp's
+// smc::AVPACK_*).
+struct AvPackChoice { const char* id; const char* label; uint8_t smc; };
+inline constexpr AvPackChoice kAvPacks[] = {
+    {"hdtv", "HDTV (component)", 0x01},
+    {"composite", "Composite (standard AV)", 0x06},
+    {"svideo", "S-Video", 0x04},
+    {"rf", "RF", 0x03},
+    {"scart", "SCART (RGB)", 0x00},
+    {"vga", "VGA", 0x02},
+    {"none", "None", 0x07},
+};
+inline constexpr int kAvPackCount = int(sizeof kAvPacks / sizeof kAvPacks[0]);
+// The entry for a settings name (-1 unknown).
+inline int av_pack_index(std::string_view id) {
+    for (int i = 0; i < kAvPackCount; ++i)
+        if (id == kAvPacks[i].id) return i;
+    return -1;
+}
 
 struct Settings {
     // Library
@@ -41,6 +66,11 @@ struct Settings {
     int  render_scale = 1;                  // 1 = native
     bool device_threads = true;
     std::string video_encoder = "conexant"; // the board's: conexant, focus or xcalibur
+    // The AV pack (kAvPacks id): the kernel offers video modes by it (HD
+    // modes only on HDTV / VGA).  Applies when a title starts; changed
+    // while one runs it is a cable swap: the title keeps its mode until it
+    // restarts.
+    std::string av_pack = "hdtv";
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

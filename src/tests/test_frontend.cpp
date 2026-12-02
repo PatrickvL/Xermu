@@ -12,6 +12,8 @@
 #include "frontend/host_env.hpp"
 #include "frontend/file_browser.hpp"
 #include "frontend/title_watch.hpp"
+#include "frontend/disc_set.hpp"
+#include "frontend/media.hpp"
 #include "xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "xbox/eeprom.hpp"
@@ -226,6 +228,17 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_from_text(settings_to_text(tu), tu2) && tu2.title_updates_allow);
     CHECK(settings_from_text("[network]\ntitle_updates = block\n", tu2) && !tu2.title_updates_allow);
     CHECK(!settings_from_text("[network]\ntitle_updates = ask\n", tu2) && !tu2.title_updates_allow);
+    // AV pack (HDTV by default, as the console's SMC reports) and the front panel's hotkeys.
+    CHECK(Settings{}.av_pack == "hdtv" && av_pack_index("hdtv") == 0 && kAvPacks[0].smc == 0x01);
+    CHECK(kAvPacks[av_pack_index("none")].smc == 0x07 && kAvPacks[av_pack_index("scart")].smc == 0x00);
+    CHECK(av_pack_index("component") < 0);
+    Settings av;
+    av.av_pack = "svideo";
+    av.hotkeys.power = "F10";
+    Settings av2;
+    CHECK(settings_from_text(settings_to_text(av), av2) && av2.av_pack == "svideo" && kAvPacks[av_pack_index(av2.av_pack)].smc == 0x04);
+    CHECK(av2.hotkeys.power == "F10" && av2.hotkeys.eject == "F7" && av2.hotkeys.next_disc == "F8");
+    CHECK(!settings_from_text("[system]\nav_pack = hdmi\n", av2) && av2.av_pack == "svideo");
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;
@@ -634,6 +647,141 @@ static void test_title_watch(const std::filesystem::path& dir) {
 
 // A lost Vulkan device (gpu/gpu_fault.hpp): latched once, the first call
 // named, one notice; fence overruns logged once.  No GPU needed.
+// Disc sets by name (cermu's rules), and the front panel's state machines.
+static void test_disc_set(const std::filesystem::path& dir) {
+    namespace fs = std::filesystem;
+    std::string base;
+    int i = 0;
+    CHECK(disc_set_name("Game (Disc 2 of 3).iso", base, i) && i == 2 && base == "game disc");
+    std::string b2;
+    int i2 = 0;
+    CHECK(disc_set_name("game [disk 1].iso", b2, i2) && i2 == 1 && b2 == base);   // disc / disk, case
+    CHECK(disc_set_name("Game (Side B) (USA).iso", base, i) && i == 2 && base == "game side (usa)");
+    CHECK(disc_set_name("Game (Part 3).xiso", base, i) && i == 3);
+    CHECK(disc_set_name("Game_2.iso", base, i) && i == 2 && base == "game");
+    CHECK(disc_set_name("Game-b.iso", base, i) && i == 2);
+    CHECK(disc_set_name("Game 10.iso", base, i) && i == 10);
+    CHECK(!disc_set_name("Halo.iso", base, i));
+    CHECK(!disc_set_name("Game (USA).iso", base, i));
+
+    const fs::path d = dir / "discs";
+    fs::create_directories(d);
+    auto touch = [&](const char* n) { std::ofstream(d / n) << "x"; return path_to_utf8(d / n); };
+    const std::string d1 = touch("Myst (Disc 1 of 3).iso");
+    const std::string d3 = touch("Myst (Disc 3 of 3).iso");
+    const std::string d2 = touch("Myst (Disc 2 of 3).iso");
+    touch("Myst (Disc 2 of 3).txt");     // another extension
+    touch("Other (Disc 1 of 2).iso");    // another set
+    const std::string lone = touch("Alone (Disc 1 of 2).iso");
+    touch("Halo.iso");
+    const std::vector<std::string> set = detect_disc_set(d2);
+    CHECK(set.size() == 3 && set[0] == d1 && set[1] == d2 && set[2] == d3);
+    CHECK(detect_disc_set(lone).empty());                 // its other disc is missing
+    CHECK(detect_disc_set(path_to_utf8(d / "Halo.iso")).empty());
+    CHECK(detect_disc_set(path_to_utf8(d / "missing (Disc 1).iso")).empty());
+
+    // Extracted discs: folders with a default.xbe.
+    for (const char* n : {"Riven (Disc 1)", "Riven (Disc 2)", "Riven (Disc 3)", "Riven (Disc 4)"}) {
+        fs::create_directories(d / n);
+        if (std::string(n) != "Riven (Disc 3)") std::ofstream(d / n / "default.xbe") << "x";   // 3: no XBE
+    }
+    const std::vector<std::string> fset = detect_disc_set(path_to_utf8(d / "Riven (Disc 2)"));
+    CHECK(fset.size() == 3 && fset[0] == path_to_utf8(d / "Riven (Disc 1)") && fset[1] == path_to_utf8(d / "Riven (Disc 2)") &&
+          fset[2] == path_to_utf8(d / "Riven (Disc 4)"));
+
+    DiscSet ds;
+    ds.reset(d1);
+    CHECK(!ds.empty() && ds.current == 0 && ds.label() == "Disc 1 of 3" && ds.next() == d2);
+    ds.inserted(d3);
+    CHECK(ds.current == 2 && ds.next() == d1);           // wraps
+    ds.inserted(path_to_utf8(d / "Halo.iso"));            // another title's disc: no set
+    CHECK(ds.empty() && ds.next().empty() && ds.label().empty());
+    ds.reset("");
+    CHECK(ds.empty());
+}
+
+namespace {
+// A console whose kernel answers the eject button (or not).
+struct FakePanel : MediaPort {
+    bool open = false, answers = true, good_image = true;
+    int presses = 0;
+    std::string disc;
+    bool tray_open() const override { return open; }
+    void press_eject() override { ++presses; if (answers) open = !open; }
+    bool insert(const std::string& path, std::string& err) override {
+        if (!good_image) { err = "not an XISO"; return false; }
+        disc = path;
+        return true;
+    }
+};
+}  // namespace
+
+static void test_media_control() {
+    // Eject, then close, with a kernel that answers.
+    {
+        FakePanel p;
+        MediaControl m;
+        CHECK(m.eject(p, 0).notice.empty() && p.open && m.busy());
+        CHECK(m.tick(p, 16, false).notice.empty() && !m.busy());
+        m.eject(p, 100);
+        m.tick(p, 116, false);
+        CHECK(!p.open && !m.busy() && p.presses == 2);
+    }
+    // Swap from a closed tray: open, insert, close.
+    {
+        FakePanel p;
+        MediaControl m;
+        m.swap(p, "disc2.iso", 0);
+        CHECK(p.open && p.disc.empty() && m.swapping());
+        MediaControl::Event ev = m.tick(p, 16, false);   // opened: the disc goes in, the button again
+        CHECK(ev.inserted == "disc2.iso" && p.disc == "disc2.iso" && !p.open && m.busy());
+        CHECK(m.tick(p, 32, false).notice.empty() && !m.busy() && p.presses == 2);
+        CHECK(m.eject(p, 40).notice.empty());
+        CHECK(m.eject(p, 41).notice == "The tray is still moving");   // busy until the kernel answers
+    }
+    // Swap with the tray already open: insert, close.
+    {
+        FakePanel p;
+        p.open = true;
+        MediaControl m;
+        CHECK(m.swap(p, "d.iso", 0).inserted == "d.iso" && !p.open && p.presses == 1);
+    }
+    // A kernel that doesn't answer: nothing is faked, the user is told after the wait.
+    {
+        FakePanel p;
+        p.answers = false;
+        MediaControl m;
+        m.swap(p, "d.iso", 0);
+        CHECK(m.tick(p, MediaControl::kAnswerMs - 1, false).notice.empty() && m.busy());
+        // Paused time doesn't count.
+        CHECK(m.tick(p, MediaControl::kAnswerMs + 5000, true).notice.empty() && m.busy());
+        const MediaControl::Event ev = m.tick(p, 2 * MediaControl::kAnswerMs + 6000, false);
+        CHECK(!ev.notice.empty() && ev.inserted.empty() && !m.busy() && !p.open && p.disc.empty());
+    }
+    // A disc image that can't be used stays out; the tray stays open.
+    {
+        FakePanel p;
+        p.good_image = false;
+        MediaControl m;
+        m.swap(p, "bad.iso", 0);
+        const MediaControl::Event ev = m.tick(p, 16, false);
+        CHECK(ev.inserted.empty() && ev.notice.find("not an XISO") != std::string::npos && p.open && !m.busy());
+    }
+}
+
+static void test_power_watch() {
+    PowerWatch w;
+    CHECK(w.tick(0, false, false) == PowerWatch::Result::None);
+    w.press(0);
+    CHECK(w.pending() && w.tick(100, false, false) == PowerWatch::Result::None);
+    CHECK(w.tick(200, true, false) == PowerWatch::Result::PoweredOff && !w.pending());
+    w.press(1000);
+    CHECK(w.tick(1000 + PowerWatch::kAnswerMs - 1, false, false) == PowerWatch::Result::None);
+    CHECK(w.tick(1000 + PowerWatch::kAnswerMs, false, false) == PowerWatch::Result::NoAnswer && !w.pending());
+    w.keep_waiting(20000);
+    CHECK(w.pending() && w.tick(20001, true, false) == PowerWatch::Result::PoweredOff);
+}
+
 static void test_gpu_fault() {
     namespace gf = xbox::gpu_fault;
     gf::reset_for_test();
@@ -675,6 +823,9 @@ int main() {
     test_file_browser(dir);
     test_title_watch(dir);
     test_gpu_fault();
+    test_disc_set(dir);
+    test_media_control();
+    test_power_watch();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");
