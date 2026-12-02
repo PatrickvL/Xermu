@@ -18,7 +18,9 @@
 //   ANAR / ANLPAR.  The link comes up an autonegotiation time after reset
 //   when a backend is attached, with a MII link-change interrupt.
 // - Interrupts: IRQ_STATUS & IRQ_MASK on PIC IRQ 4; status bits are write
-//   one to clear.
+//   one to clear.  The polling timer (POLLING_INTERVAL) sets IRQ_TIMER
+//   periodically; Linux's forcedeth relies on it on this chip ("timirq")
+//   and its ethtool interrupt self-test checks it.
 //
 // Frames go to and come from a NetBackend (user-mode NAT, a bridge, or a
 // test loopback).  Receiving is decoupled: the backend queues frames from
@@ -46,6 +48,8 @@ namespace nvnet {
 // Registers (byte offsets).
 constexpr uint32_t IRQ_STATUS          = 0x000;
 constexpr uint32_t IRQ_MASK            = 0x004;
+constexpr uint32_t SETUP_REG6          = 0x008;   // forcedeth: NvRegUnknownSetupReg6
+constexpr uint32_t POLLING_INTERVAL    = 0x00C;   // timer interrupt period (16 bits)
 constexpr uint32_t TRANSMITTER_CONTROL = 0x084;
 constexpr uint32_t TRANSMITTER_STATUS  = 0x088;
 constexpr uint32_t PACKET_FILTER       = 0x08C;
@@ -75,6 +79,7 @@ constexpr uint32_t MDIO_DATA           = 0x194;
 constexpr uint32_t IRQ_RX       = 0x02;
 constexpr uint32_t IRQ_RX_NOBUF = 0x04;   // (not raised: the driver refills on IRQ_RX)
 constexpr uint32_t IRQ_TX       = 0x10;
+constexpr uint32_t IRQ_TIMER    = 0x20;   // the polling timer (POLLING_INTERVAL)
 constexpr uint32_t IRQ_MII      = 0x40;
 // TRANSMITTER_CONTROL / RECEIVER_CONTROL.
 constexpr uint32_t START = 0x01;
@@ -167,6 +172,14 @@ struct NvNetState {
     static constexpr uint32_t POLL_TICKS    = 716;           // receive queue: every ~1 ms
     uint32_t autoneg_left = 0;
     uint32_t poll_left = 0;
+    // The NIC's timer: IRQ_TIMER every POLLING_INTERVAL units of 1/97 ms
+    // (forcedeth: "NVREG_POLL_DEFAULT=97 would result in an interval length
+    // of 1 ms"; it uses 13 and 65535).  0 = off.  Phase in units of
+    // 1/(97000 * 716000) s: each device tick adds 97000, a period is
+    // interval * 716000.  Whether SETUP_REG6 gates it is not known (not
+    // modelled).
+    static constexpr uint64_t TIMER_UNITS_PER_SECOND = 97'000;
+    uint64_t timer_phase = 0;
 
     std::vector<uint8_t> tx_frame;            // frame being gathered across descriptors
     std::mutex rx_lock;
@@ -190,6 +203,7 @@ struct NvNetState {
         }
         autoneg_left = backend ? AUTONEG_TICKS : 0;
         poll_left = POLL_TICKS;
+        timer_phase = 0;
         update_irq();
     }
 
@@ -223,6 +237,14 @@ struct NvNetState {
     // One device tick.
     void tick() {
         if (autoneg_left && --autoneg_left == 0) finish_autoneg();
+        if (const uint32_t interval = reg(nvnet::POLLING_INTERVAL) & 0xFFFF) {
+            const uint64_t period = uint64_t(interval) * 716'000;   // device ticks per second
+            timer_phase += TIMER_UNITS_PER_SECOND;
+            if (timer_phase >= period) {
+                timer_phase -= period;
+                raise(nvnet::IRQ_TIMER);
+            }
+        }
         if (--poll_left == 0) {
             poll_left = POLL_TICKS;
             receive_queued();
@@ -278,6 +300,10 @@ struct NvNetState {
         case nvnet::IRQ_MASK:
             r = val;
             update_irq();
+            break;
+        case nvnet::POLLING_INTERVAL:      // a new period starts now
+            r = val;
+            timer_phase = 0;
             break;
         case nvnet::MDIO_ADDR:
             r = val;

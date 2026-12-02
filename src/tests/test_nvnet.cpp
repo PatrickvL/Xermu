@@ -239,6 +239,41 @@ static void test_cable_pulled() {
     CHECK(net.sent.size() == sent);                          // no link: nothing goes out
 }
 
+// The polling timer: IRQ_TIMER every POLLING_INTERVAL / 97 ms (forcedeth's
+// interrupt self-test sets 13 and waits 100 ms for one).
+static void test_timer() {
+    printf("polling timer\n");
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+    set_reg(nvnet::IRQ_MASK, nvnet::IRQ_TIMER);
+    set_reg(nvnet::POLLING_INTERVAL, 0);
+    ticks(10000);
+    CHECK(!(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TIMER));         // 0: off
+    // 97 units = 1 ms = 716 device ticks.
+    set_reg(nvnet::POLLING_INTERVAL, 97);
+    ticks(715);
+    CHECK(!(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TIMER));
+    ticks(1);
+    CHECK(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TIMER);
+    CHECK(irq_level);
+    set_reg(nvnet::IRQ_STATUS, nvnet::IRQ_TIMER);                // W1C
+    CHECK(!irq_level);
+    // forcedeth's 13: 100 ms has 746 periods (13/97 ms = 134 us each).
+    set_reg(nvnet::POLLING_INTERVAL, 13);
+    int fired = 0;
+    for (int i = 0; i < 71600; ++i) {
+        nic.tick();
+        if (reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TIMER) { ++fired; set_reg(nvnet::IRQ_STATUS, nvnet::IRQ_TIMER); }
+    }
+    CHECK(fired == 746);
+    // Masked: the status bit is set, the line stays low.
+    set_reg(nvnet::IRQ_MASK, 0);
+    ticks(200);
+    CHECK(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TIMER);
+    CHECK(!irq_level);
+    set_reg(nvnet::POLLING_INTERVAL, 0);
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+}
+
 int main() {
     nic.ram = ram.data();
     nic.ram_size = uint32_t(ram.size());
@@ -250,6 +285,7 @@ int main() {
     test_transmit();
     test_receive();
     test_cable_pulled();
+    test_timer();
 
     // Byte access merges into the register.
     nvnet_write(NVNET_BASE + nvnet::MAC_ADDR_B + 1, 0x99, 1, &nic);
