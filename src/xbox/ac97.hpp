@@ -176,6 +176,19 @@ struct Ac97State {
         set_nam16(ac97::CODEC_VENDOR_ID1, 0x414C);
         set_nam16(ac97::CODEC_VENDOR_ID2, 0x4720);
     }
+    // Powerdown control/status (0x26, AC'97 2.3 5.8.11): the low nibble is
+    // read-only status (bit 0 ADC, 1 DAC, 2 analog mixer, 3 Vref ready);
+    // PR0-PR3 (bits 8-11) power the ADC, the DAC, the mixer and Vref down,
+    // PR2 and PR3 taking the mixer and Vref down together.  Bits 4-7 read 0.
+    void update_powerdown() {
+        const uint16_t ctl = nam16(ac97::CODEC_POWERDOWN) & 0xFF00;
+        uint16_t ready = 0;
+        if (!(ctl & 0x0100)) ready |= 0x1;
+        if (!(ctl & 0x0200)) ready |= 0x2;
+        if (!(ctl & 0x0C00)) ready |= 0x4;
+        if (!(ctl & 0x0800)) ready |= 0x8;
+        set_nam16(ac97::CODEC_POWERDOWN, uint16_t(ctl | ready));
+    }
     void reset_channel(uint32_t c) {
         memset(regs + base(c), 0, ac97::CH_REGS);
         set_sr(c, ac97::SR_DCH);
@@ -521,6 +534,7 @@ inline void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
         if (off == ac97::CODEC_RESET) { ac->reset_codec(); return; }
         if (off >= ac97::CODEC_VENDOR_ID1) return;
         memcpy(ac->regs + off, &val, size);
+        if (off < ac97::CODEC_POWERDOWN + 2 && off + size > ac97::CODEC_POWERDOWN) ac->update_powerdown();
         return;
     }
     // Bus master channels, a byte at a time.
@@ -535,6 +549,21 @@ inline void ac97_write(uint32_t pa, uint32_t val, unsigned size, void* user) {
         return;
     }
     memcpy(ac->regs + off, &val, size);
+}
+
+// The I/O views (BAR0: mixer at MMIO 0x000, BAR1: bus master at MMIO 0x100),
+// called with the port as if the BAR were at its canonical base.
+inline uint32_t ac97_nam_io_read(uint16_t port, unsigned size, void* user) {
+    return ac97_read(ACI_BASE + uint32_t(port - ACI_NAM_IO), size, user);
+}
+inline void ac97_nam_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+    ac97_write(ACI_BASE + uint32_t(port - ACI_NAM_IO), val, size, user);
+}
+inline uint32_t ac97_nabm_io_read(uint16_t port, unsigned size, void* user) {
+    return ac97_read(ACI_BASE + ac97::NABM + uint32_t(port - ACI_NABM_IO), size, user);
+}
+inline void ac97_nabm_io_write(uint16_t port, uint32_t val, unsigned size, void* user) {
+    ac97_write(ACI_BASE + ac97::NABM + uint32_t(port - ACI_NABM_IO), val, size, user);
 }
 
 } // namespace xbox

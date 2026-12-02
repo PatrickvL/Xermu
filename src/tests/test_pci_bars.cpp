@@ -9,7 +9,9 @@
 //     restore, decode on) leaves the device where it was;
 //   - refused moves: onto RAM / the mirror, onto another device's MMIO
 //     region or I/O ports, onto another BAR; the device stays put;
-//   - the GPU's BARs stay fixed.
+//   - the GPU's BARs stay fixed;
+//   - the ACI's I/O BARs (mixer, bus master) are views of its MMIO
+//     registers (what Linux's snd-intel8x0 uses on nForce parts).
 #include "xbox/setup.hpp"
 
 #include <cstdio>
@@ -160,6 +162,37 @@ void test_refused() {
     m.cfg_w(1, 0, 0, 0x10, xbox::NV2A_BASE);
 }
 
+void test_aci_io() {
+    std::printf("ACI: I/O BAR0 (mixer) and BAR1 (bus master) mirror MMIO BAR2\n");
+    Machine m;
+    CHECK(m.cfg(0, 6, 0, 0x10) == (xbox::ACI_NAM_IO | 1u));
+    CHECK(m.cfg(0, 6, 0, 0x14) == (xbox::ACI_NABM_IO | 1u));
+    CHECK(m.cfg(0, 6, 0, 0x18) == xbox::ACI_BASE);
+    // Sizing (decode off, as Linux does): 256 and 128 ports.
+    const uint16_t cmd = uint16_t(m.cfg(0, 6, 0, 4));
+    m.cmd_w(0, 6, 0, 0);
+    m.cfg_w(0, 6, 0, 0x10, 0xFFFFFFFFu);
+    CHECK((m.cfg(0, 6, 0, 0x10) & 0xFFFFu) == 0xFF01u);
+    m.cfg_w(0, 6, 0, 0x10, xbox::ACI_NAM_IO);
+    m.cfg_w(0, 6, 0, 0x14, 0xFFFFFFFFu);
+    CHECK((m.cfg(0, 6, 0, 0x14) & 0xFFFFu) == 0xFF81u);
+    m.cfg_w(0, 6, 0, 0x14, xbox::ACI_NABM_IO);
+    m.cmd_w(0, 6, 0, cmd);
+    CHECK((cmd & 0x3) == 0x3);                  // I/O and memory decode on
+    // Mixer: master volume (0x02) written through I/O reads back through MMIO.
+    m.exec->io_write(xbox::ACI_NAM_IO + 0x02, 0x0808, 2);
+    CHECK((m.exec->ctx.mmio->read(xbox::ACI_BASE + 0x02, 2) & 0xFFFF) == 0x0808u);
+    // Bus master: PCM out BDBAR (NABM 0x10) written through MMIO reads back through I/O.
+    m.exec->ctx.mmio->write(xbox::ACI_BASE + 0x110, 0x00123450u, 4);
+    CHECK(m.exec->io_read(xbox::ACI_NABM_IO + 0x10, 4) == 0x00123450u);
+    // Global status (NABM 0x30) answers through I/O.
+    CHECK(m.exec->io_read(xbox::ACI_NABM_IO + 0x30, 4) == m.exec->ctx.mmio->read(xbox::ACI_BASE + 0x130, 4));
+    // BAR1 moved: the bus master block answers at the new ports only.
+    m.cfg_w(0, 6, 0, 0x14, 0xD400);
+    CHECK(m.exec->io_read(0xD410, 4) == 0x00123450u);
+    CHECK(m.exec->io_read(xbox::ACI_NABM_IO + 0x10, 4) == 0xFFFFFFFFu);
+}
+
 } // namespace
 
 int main() {
@@ -168,6 +201,7 @@ int main() {
     test_mmio_moves();
     test_decode_enable();
     test_refused();
+    test_aci_io();
     if (g_failures) { std::printf("%d failure(s)\n", g_failures); return 1; }
     std::printf("all passed\n");
     return 0;

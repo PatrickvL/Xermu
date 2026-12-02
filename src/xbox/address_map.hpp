@@ -27,6 +27,15 @@ static constexpr uint32_t APU_SIZE          = 0x00400000u;  // 4 MB
 
 static constexpr uint32_t ACI_BASE          = 0xFEC00000u;  // AC'97 controller (MMIO)
 static constexpr uint32_t ACI_SIZE          = 0x00001000u;  // 4 KB
+// The ACI's I/O BARs (as on an ICH and the nForce ACI): BAR0 the mixer (NAM,
+// 256 ports) and BAR1 the bus master block (NABM, 128 ports), the same
+// registers as MMIO 0x000 and 0x100.  Linux's snd-intel8x0 takes the mixer
+// from BAR2 (MMIO) and the bus master block from BAR1 on nForce parts.
+// Base ports as listed for the Xbox by Xbox Linux (lspci); relocatable.
+static constexpr uint16_t ACI_NAM_IO        = 0xD000u;
+static constexpr uint16_t ACI_NAM_IO_SIZE   = 0x100u;
+static constexpr uint16_t ACI_NABM_IO       = 0xD200u;
+static constexpr uint16_t ACI_NABM_IO_SIZE  = 0x80u;
 
 static constexpr uint32_t USB0_BASE         = 0xFED00000u;
 static constexpr uint32_t USB0_SIZE         = 0x00001000u;  // 4 KB

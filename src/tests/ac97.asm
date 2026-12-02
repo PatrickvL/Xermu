@@ -10,6 +10,9 @@
 ;   7. PCM out channel: control register reset bit clears itself, status
 ;      reports DMA halted, buffer descriptor base is cleared
 ;   8. S/PDIF out channel (0x170) resets the same way
+;   9. Codec powerdown (0x26): the ready bits (0-3) are read-only status
+;      that follows the PR0-PR3 power-down controls (Linux's ac97_codec
+;      waits for them after its resume/reset writes)
 ; ===========================================================================
 
 %include "harness.inc"
@@ -71,5 +74,22 @@ PO_CR      equ ACI + 0x11B            ; PCM out: control
     mov byte [ACI + 0x17B], 0x02
     movzx eax, byte [ACI + 0x17B]
     ASSERT_EQ eax, 0
+
+; === 9. Codec powerdown status ===
+    mov word [ACI + 0x26], 0x0000      ; everything on: all four ready
+    movzx eax, word [ACI + 0x26]
+    ASSERT_EQ eax, 0x000F
+    mov word [ACI + 0x26], 0x0300      ; PR0 + PR1: ADC and DAC off
+    movzx eax, word [ACI + 0x26]
+    ASSERT_EQ eax, 0x030C
+    mov word [ACI + 0x26], 0x0400      ; PR2: mixer off, Vref on
+    movzx eax, word [ACI + 0x26]
+    ASSERT_EQ eax, 0x040B
+    mov word [ACI + 0x26], 0x0800      ; PR3: mixer and Vref off
+    movzx eax, word [ACI + 0x26]
+    ASSERT_EQ eax, 0x0803
+    mov byte [ACI + 0x27], 0x00        ; byte write of the control half
+    movzx eax, word [ACI + 0x26]
+    ASSERT_EQ eax, 0x000F
 
     PASS

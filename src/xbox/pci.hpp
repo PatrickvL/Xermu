@@ -154,8 +154,11 @@ struct PciState {
         define_bar(0, 5, 0, 0, APU_BASE, 0x80000);
         set_irq(0, 5, 0, 5, 1);
 
-        // --- 0:6.0: AC'97 controller interface (ACI); MMIO in BAR2 ---
+        // --- 0:6.0: AC'97 controller interface (ACI): mixer and bus master
+        //     as I/O (BAR0, BAR1) and both as MMIO (BAR2) ---
         set_id(0, 6, 0, 0x10DE, 0x01B1, 0x04, 0x01, 0x00, 0xB1);
+        define_bar(0, 6, 0, 0, ACI_NAM_IO | 1u, ACI_NAM_IO_SIZE);
+        define_bar(0, 6, 0, 1, ACI_NABM_IO | 1u, ACI_NABM_IO_SIZE);
         define_bar(0, 6, 0, 2, ACI_BASE, ACI_SIZE);
         set_irq(0, 6, 0, 6, 1);
 

@@ -544,6 +544,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // The host's audio sink outlives machines: nothing the last one queued
     // plays on this one.
     audio_sink_default()->reset();
+    hw->bars.add_io(0, 6, 0, 0, {{0, ACI_NAM_IO_SIZE, ac97_nam_io_read, ac97_nam_io_write, &hw->ac97}});
+    hw->bars.add_io(0, 6, 0, 1, {{0, ACI_NABM_IO_SIZE, ac97_nabm_io_read, ac97_nabm_io_write, &hw->ac97}});
     hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
