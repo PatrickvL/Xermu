@@ -57,6 +57,7 @@
 #include <volk.h>
 #include "nv2a_vk_profile.hpp"
 #include "nv2a_cpu_pusher.hpp"
+#include "present_params.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -323,6 +324,7 @@ struct Nv2aVkRenderer {
     // --- Buffers ---
     VkBuffer         state_buffer   = VK_NULL_HANDLE;
     VkDeviceMemory   state_memory   = VK_NULL_HANDLE;
+    PresentParams    present_params_ = present_params_for(PresentPreset::Faithful);
     void*            state_ptr      = nullptr;         // persistently mapped
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
@@ -572,6 +574,12 @@ struct Nv2aVkRenderer {
     // The DAC palette (PRMDIO, 256 × R, G, B) scanout passes the
     // framebuffer through, or none (identity) until the guest writes it.
     void set_gamma(const uint8_t* palette, bool enabled);
+
+    // Host-side presentation (present_params.hpp): takes effect at the next
+    // present.  Not yet applied by the scanout pass (it presents as
+    // PresentPreset::Raw until it is).
+    void set_present_params(const PresentParams& p) { present_params_ = p; }
+    const PresentParams& present_params() const { return present_params_; }
 
     // Copy mode only: refresh the RAM mirror from guest RAM (no-op when
     // imported).  Call before scanout() when the guest may have drawn with
