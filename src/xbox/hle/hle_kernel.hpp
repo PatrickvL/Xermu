@@ -1095,13 +1095,49 @@ struct XbeHeap {
     // image to start next (the frontend boots it: title_updates.hpp).
     RelaunchRequest relaunch;
 
-    // NtAllocateVirtualMemory reservations (identity-mapped: VA = PA).
-    struct VmRegion { uint32_t base, size; };
+    // NtAllocateVirtualMemory reservations (identity-mapped: VA = PA).  Each
+    // region is one allocator block at its base.  Pages are recorded as
+    // committed (with their protection) or only reserved; the memory stays
+    // mapped either way (the HLE runs unpaged), a decommitted page is zeroed.
+    struct VmRegion {
+        uint32_t base, size;
+        uint32_t alloc_protect;           // the protection the region was reserved with
+        std::vector<uint32_t> page;       // per page: its protection when committed, 0 when reserved
+    };
     std::vector<VmRegion> vm_regions;
     const VmRegion* vm_find(uint32_t addr) const {
         for (auto& r : vm_regions)
             if (addr >= r.base && addr - r.base < r.size) return &r;
         return nullptr;
+    }
+    VmRegion* vm_find(uint32_t addr) {
+        return const_cast<VmRegion*>(static_cast<const XbeHeap*>(this)->vm_find(addr));
+    }
+    static void vm_set_pages(VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
+        for (uint32_t a = base; a - r.base < r.size && a - base < size; a += 0x1000) r.page[(a - r.base) >> 12] = protect;
+    }
+    // Release the page-aligned [base, base + size) of region `rp` (which
+    // holds all of it): its pages go back to the allocator, and what is left
+    // on either side stays reserved as regions of their own, each with its
+    // own allocator block (as the kernel splits a VAD).
+    void vm_release(const VmRegion* rp, uint32_t base, uint32_t size) {
+        auto it = vm_regions.begin() + (rp - vm_regions.data());
+        const VmRegion r = *it;
+        vm_regions.erase(it);
+        const uint32_t end = base + size, rend = r.base + r.size;
+        block_sizes.erase(r.base);
+        alloc_sizes.erase(r.base);
+        auto keep = [&](uint32_t b, uint32_t e) {
+            if (e <= b) return;
+            block_sizes[b] = alloc_sizes[b] = e - b;
+            VmRegion part{b, e - b, r.alloc_protect, {}};
+            part.page.assign(r.page.begin() + ((b - r.base) >> 12), r.page.begin() + ((e - r.base) >> 12));
+            vm_regions.push_back(std::move(part));
+        };
+        keep(r.base, base);
+        keep(end, rend);
+        block_sizes[base] = alloc_sizes[base] = size;
+        free(base);
     }
 
     // Retail Xbox RAM.  The kernel's Mm (contiguous) allocations always
@@ -3814,6 +3850,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 2);
         uint32_t type     = stack_arg(exec, 3);
+        uint32_t protect  = stack_arg(exec, 4);
         uint32_t req_base = 0, req_size = 0;
         if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
         if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
@@ -3824,6 +3861,14 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                    heap->vm_find(req_base + req_size - 1) == heap->vm_find(req_base)) {
             base = req_base & ~0xFFFu;
             size = ((req_base + req_size + 0xFFFu) & ~0xFFFu) - base;
+            if (type & X_MEM_COMMIT) {
+                // Pages committed now come zeroed (only reserved ones: a
+                // title cannot have used them on the console).
+                XbeHeap::VmRegion& r = *heap->vm_find(base);
+                for (uint32_t a = base; a - base < size; a += 0x1000)
+                    if (!r.page[(a - r.base) >> 12]) memset(gptr(exec, a), 0, 0x1000);
+                XbeHeap::vm_set_pages(r, base, size, protect);
+            }
         } else {
             // New reservation (64 KB granularity, like the kernel).  A
             // requested address we cannot honour gets a different one.
@@ -3832,7 +3877,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
             else {
                 memset(gptr(exec, base), 0, size);
-                heap->vm_regions.push_back({base, size});
+                heap->vm_regions.push_back({base, size, protect,
+                                            std::vector<uint32_t>(size >> 12, (type & X_MEM_COMMIT) ? protect : 0u)});
             }
         }
         if (status == 0) {
@@ -3847,8 +3893,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_NtFreeVirtualMemory: {
         // NTSTATUS NtFreeVirtualMemory(IN OUT PVOID *BaseAddress,
         //          IN OUT PSIZE_T RegionSize, ULONG FreeType)
-        // MEM_RELEASE (0x8000) forgets the reservation; MEM_DECOMMIT keeps
-        // it.  The bump allocator does not reuse the memory.
+        // As the console does it (ergo720's tests, nboxkrnl 1a2b26d): unlike
+        // NT, MEM_RELEASE takes a nonzero size and a base inside a region and
+        // releases just those pages, the rest stays reserved; a size of 0
+        // releases the whole region and then needs its base.  The range must
+        // lie in one region.  Base and size come back page aligned.
+        constexpr uint32_t X_MEM_DECOMMIT = 0x4000, X_MEM_RELEASE = 0x8000, HIGHEST_USER = 0x7FFEFFFFu;
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 1);
         uint32_t type     = stack_arg(exec, 2);
@@ -3856,23 +3906,32 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
         if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
         uint32_t status = 0;
-        auto& regions = heap->vm_regions;
-        auto it = std::find_if(regions.begin(), regions.end(), [&](const XbeHeap::VmRegion& r) {
-            return req_base >= r.base && req_base - r.base < r.size; });
-        if (it == regions.end()) status = 0xC000009Fu; // STATUS_MEMORY_NOT_ALLOCATED
-        else if (type & 0x8000u) {
-            uint32_t b = it->base, sz = it->size;
-            if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &b, 4);
-            if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &sz, 4);
-            regions.erase(it);
-            heap->free(b);
-        } else if (type & 0x4000u) {
-            // MEM_DECOMMIT: the pages lose their contents.  The reservation
-            // stays; a later commit must see zeroed memory (the CRT heap and
-            // other allocators rely on this).
-            uint32_t end = it->base + it->size;
-            if (req_size && req_base + req_size < end) end = req_base + req_size;
-            if (end > req_base) memset(gptr(exec, req_base), 0, end - req_base);
+        // The pages the range touches (an unaligned base with size 0 is one page, as there).
+        const uint32_t base = req_base & ~0xFFFu;
+        uint32_t size = uint32_t(((uint64_t)(req_base & 0xFFFu) + req_size + 0xFFFu) >> 12 << 12);
+        const XbeHeap::VmRegion* r = nullptr;
+        if ((type != X_MEM_DECOMMIT && type != X_MEM_RELEASE) || req_base > HIGHEST_USER ||
+            HIGHEST_USER - req_base < req_size)
+            status = 0xC000000Du;                                   // STATUS_INVALID_PARAMETER
+        else if (!(r = heap->vm_find(req_base)))
+            status = 0xC00000A0u;                                   // STATUS_MEMORY_NOT_ALLOCATED
+        else if (size && base + size - r->base > r->size)
+            status = 0xC000001Au;                                   // STATUS_UNABLE_TO_FREE_VM
+        else if (type == X_MEM_RELEASE && !size && base != r->base)
+            status = 0xC000009Fu;                                   // STATUS_FREE_VM_NOT_AT_BASE
+        else {
+            if (!size && base == r->base) size = r->size;          // the whole region
+            if (type == X_MEM_RELEASE) {
+                heap->vm_release(r, base, size);
+            } else if (size) {
+                // The pages lose their contents and their commitment; the
+                // reservation stays and a later commit sees zeroed memory
+                // (the CRT heap and other allocators rely on this).
+                memset(gptr(exec, base), 0, size);
+                XbeHeap::vm_set_pages(*heap->vm_find(base), base, size, 0);
+            }
+            if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &base, 4);
+            if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &size, 4);
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
@@ -4119,11 +4178,30 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_NtProtectVirtualMemory: {
         // NTSTATUS NtProtectVirtualMemory(PVOID *BaseAddress, PSIZE_T RegionSize,
         //                                 ULONG NewProtect, PULONG OldProtect)
-        // Memory is not protected here: report PAGE_READWRITE as before.
-        uint32_t old_ptr = stack_arg(exec, 3);
-        uint32_t rw = 0x04;
-        if (old_ptr && old_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, old_ptr), &rw, 4);
-        exec.ctx.gp[GP_EAX] = 0;
+        // Pages of a region: the protection is recorded per page (not
+        // enforced: the HLE runs unpaged) and the old one is the first
+        // page's.  Elsewhere PAGE_READWRITE is reported, as before.
+        uint32_t base_ptr = stack_arg(exec, 0), size_ptr = stack_arg(exec, 1);
+        uint32_t protect = stack_arg(exec, 2), old_ptr = stack_arg(exec, 3);
+        uint32_t old = 0x04, status = 0;
+        uint32_t req_base = 0, req_size = 0;
+        if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
+        if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
+        if (XbeHeap::VmRegion* r = heap->vm_find(req_base)) {
+            const uint32_t base = req_base & ~0xFFFu;
+            const uint32_t size = uint32_t(((uint64_t)req_base + (req_size ? req_size : 1) + 0xFFFu) >> 12 << 12) - base;
+            if (base + size - r->base > r->size) {
+                status = 0xC0000018u;                               // STATUS_CONFLICTING_ADDRESSES
+            } else {
+                if (r->page[(base - r->base) >> 12]) old = r->page[(base - r->base) >> 12];
+                for (uint32_t a = base; a - base < size; a += 0x1000)
+                    if (r->page[(a - r->base) >> 12]) r->page[(a - r->base) >> 12] = protect;
+                if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &base, 4);
+                if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &size, 4);
+            }
+        }
+        if (status == 0 && old_ptr && old_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, old_ptr), &old, 4);
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 4);
         return true;
     }
@@ -5450,24 +5528,38 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         if (info_ptr + info_len <= exec.ram_size && info_len >= 28) {
             memset(gptr(exec, info_ptr), 0, info_len);
             // Fill in basic info: AllocationBase, RegionSize, State=MEM_COMMIT, Protect=RW
+            // In a region: the run of pages with the first one's state and
+            // protection.  In memory nothing holds (the allocator's free
+            // blocks): MEM_FREE up to the next allocation.  Other memory
+            // (the image, pool and contiguous blocks) reads as one
+            // committed read/write page, as before.
             uint32_t base = stack_arg(exec, 0) & ~0xFFF;
-            uint32_t region = 0x1000;
-            uint32_t alloc_base = base;
+            uint32_t region = 0x1000, alloc_base = base, alloc_protect = 0x04;
+            uint32_t state = 0x1000, protect = 0x04, type = 0x20000;   // MEM_COMMIT, PAGE_READWRITE, MEM_PRIVATE
             if (const auto* r = heap->vm_find(base)) {
+                const uint32_t p = r->page[(base - r->base) >> 12];
+                uint32_t end = base;
+                while (end - r->base < r->size && r->page[(end - r->base) >> 12] == p) end += 0x1000;
                 alloc_base = r->base;
-                region = r->base + r->size - base;
+                alloc_protect = r->alloc_protect;
+                region = end - base;
+                state = p ? 0x1000u : 0x2000u;                      // MEM_COMMIT / MEM_RESERVE
+                protect = p;
+            } else if (auto fb = heap->free_blocks.upper_bound(base);
+                       fb != heap->free_blocks.begin() && std::prev(fb)->first + std::prev(fb)->second >= base + 0x1000) {
+                --fb;
+                region = ((fb->first + fb->second) & ~0xFFFu) - base;
+                alloc_base = alloc_protect = type = 0;
+                state = 0x10000;                                    // MEM_FREE
+                protect = 0x01;                                     // PAGE_NOACCESS
             }
-            uint32_t state = 0x1000; // MEM_COMMIT
-            uint32_t protect = 0x04; // PAGE_READWRITE
-            memcpy(gptr(exec, info_ptr) + 0, &base, 4);    // BaseAddress
-            memcpy(gptr(exec, info_ptr) + 4, &alloc_base, 4); // AllocationBase
-            memcpy(gptr(exec, info_ptr) + 8, &protect, 4); // AllocationProtect
-            memcpy(gptr(exec, info_ptr) + 12, &region, 4); // RegionSize
-            memcpy(gptr(exec, info_ptr) + 16, &state, 4);  // State
-            memcpy(gptr(exec, info_ptr) + 20, &protect, 4);// Protect
-            // Type=MEM_PRIVATE
-            uint32_t type = 0x20000;
-            memcpy(gptr(exec, info_ptr) + 24, &type, 4);
+            memcpy(gptr(exec, info_ptr) + 0, &base, 4);           // BaseAddress
+            memcpy(gptr(exec, info_ptr) + 4, &alloc_base, 4);     // AllocationBase
+            memcpy(gptr(exec, info_ptr) + 8, &alloc_protect, 4);  // AllocationProtect
+            memcpy(gptr(exec, info_ptr) + 12, &region, 4);        // RegionSize
+            memcpy(gptr(exec, info_ptr) + 16, &state, 4);         // State
+            memcpy(gptr(exec, info_ptr) + 20, &protect, 4);       // Protect
+            memcpy(gptr(exec, info_ptr) + 24, &type, 4);          // Type
         }
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);

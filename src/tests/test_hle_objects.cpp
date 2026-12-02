@@ -7,7 +7,8 @@
 // symbolic link objects, the file and volume queries, pulsed events, waits
 // satisfied when their object is signaled, named
 // objects, NtClose of handles not in the table, object reference counts,
-// XBE sections and the recorded page protection of contiguous memory.
+// XBE sections, the recorded page protection of contiguous memory and
+// virtual memory regions (partial release, commit state, protection).
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -1096,6 +1097,67 @@ static void test_address_protect(Kernel& k) {
     CHECK(k.call(ORD_MmQueryAddressProtect, {0xFD000000u}) == (RW | NOCACHE));
 }
 
+static void test_virtual_memory(Kernel& k) {
+    printf("=== NtAllocate/Free/Query/ProtectVirtualMemory ===\n");
+    constexpr uint32_t COMMIT = 0x1000, RESERVE = 0x2000, DECOMMIT = 0x4000, RELEASE = 0x8000, RW = 0x04, RO = 0x02;
+    const uint32_t pb = SCRATCH, ps = SCRATCH + 4, old = SCRATCH + 8, mbi = SCRATCH + 0x40;
+    auto free_vm = [&](uint32_t base, uint32_t size, uint32_t type) {
+        k.wr32(pb, base); k.wr32(ps, size);
+        const uint32_t st = k.call(ORD_NtFreeVirtualMemory, {pb, ps, type});
+        CHECK(k.pops == 3);
+        return st;
+    };
+    auto query = [&](uint32_t va) {
+        CHECK(k.call(ORD_NtQueryVirtualMemory, {va, mbi}) == X_STATUS_SUCCESS && k.pops == 2);
+        return k.rd32(mbi + 16);   // State
+    };
+    // As oxkrnl's self-test (console rules, nboxkrnl 1a2b26d): a partial release.
+    k.wr32(pb, 0); k.wr32(ps, 0x4000);
+    CHECK(k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, COMMIT, RW}) == X_STATUS_SUCCESS && k.pops == 5);
+    const uint32_t base = k.rd32(pb);
+    CHECK(base && k.rd32(ps) == 0x4000);
+    CHECK(free_vm(base + 0x1000, 0, RELEASE) == 0xC000009Fu);                // size 0 needs the base
+    CHECK(free_vm(base + 0x1234, 0x10, RELEASE) == X_STATUS_SUCCESS);        // one page, inside
+    CHECK(k.rd32(pb) == base + 0x1000 && k.rd32(ps) == 0x1000);
+    CHECK(free_vm(base + 0x1000, 0x1000, DECOMMIT) == 0xC00000A0u);         // released
+    CHECK(query(base + 0x1000) == 0x10000u);                                  // MEM_FREE
+    CHECK(free_vm(base + 0x2000, 0x3000, DECOMMIT) == 0xC000001Au);         // past the region
+    CHECK(free_vm(base + 0x2000, 0, 0x10000) == 0xC000000Du);                // bad free type
+    CHECK(free_vm(base + 0x2000, 0, DECOMMIT | RELEASE) == 0xC000000Du);
+    CHECK(free_vm(0x7FFF0000u, 0, RELEASE) == 0xC000000Du);                  // not a user address
+    CHECK(free_vm(base, 0x7FFFF000u, RELEASE) == 0xC000000Du);
+    CHECK(free_vm(base, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x1000 && k.rd32(pb) == base);
+    CHECK(free_vm(base + 0x2000, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x2000);
+    CHECK(free_vm(base + 0x2000, 0, RELEASE) == 0xC00000A0u);                // gone
+    // Commit state and protection (xbox_kernel_test_suite 199, 204, 217).
+    k.wr32(pb, 0); k.wr32(ps, 0x10000);
+    CHECK(k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, RESERVE | COMMIT, RW}) == X_STATUS_SUCCESS);
+    const uint32_t v = k.rd32(pb);
+    CHECK(query(v + 0x5000) == COMMIT && k.rd32(mbi + 4) == v && k.rd32(mbi + 20) == RW && k.rd32(mbi + 24) == 0x20000u);
+    k.wr32(v, 0x12345678u);
+    CHECK(free_vm(v, 0x1000, DECOMMIT) == X_STATUS_SUCCESS && k.rd32(pb) == v && k.rd32(ps) == 0x1000);
+    CHECK(query(v) == RESERVE && k.rd32(mbi + 12) == 0x1000 && k.rd32(mbi + 20) == 0 && k.rd32(mbi + 8) == RW);
+    CHECK(query(v + 0x1000) == COMMIT && k.rd32(mbi + 12) == 0xF000);
+    CHECK(k.rd32(v) == 0);                                                    // decommitted pages are zeroed
+    k.wr32(pb, v); k.wr32(ps, 0x1000);
+    CHECK(k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, COMMIT, RW}) == X_STATUS_SUCCESS);
+    CHECK(query(v) == COMMIT && k.rd32(mbi + 12) == 0x10000);
+    k.wr32(pb, v); k.wr32(ps, 0x1000);
+    CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RO, old}) == X_STATUS_SUCCESS && k.pops == 4 && k.rd32(old) == RW);
+    k.wr32(pb, v); k.wr32(ps, 0x1000);
+    CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RW, old}) == X_STATUS_SUCCESS && k.rd32(old) == RO);
+    k.wr32(pb, v + 0xF000); k.wr32(ps, 0x2000);
+    CHECK(k.call(ORD_NtProtectVirtualMemory, {pb, ps, RW, old}) == 0xC0000018u);   // past the region
+    CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
+    CHECK(query(v) == 0x10000u && k.rd32(mbi + 4) == 0 && k.rd32(mbi + 20) == 0x01);
+    // A region reserved without a commit reads as reserved.
+    k.wr32(pb, 0); k.wr32(ps, 0x3000);
+    CHECK(k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, RESERVE, RW}) == X_STATUS_SUCCESS);
+    const uint32_t r = k.rd32(pb);
+    CHECK(query(r) == RESERVE && k.rd32(mbi + 12) == 0x3000);
+    CHECK(free_vm(r, 0x3000, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1138,6 +1200,7 @@ int main() {
         test_saved_data_dbgprint_stacks(k);
         test_time_fields(k);
         test_address_protect(k);
+        test_virtual_memory(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
