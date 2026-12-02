@@ -81,6 +81,15 @@ std::string settings_to_text(const Settings& s) {
     o << "video_encoder = " << s.video_encoder << "\n";
     o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
     o << "av_pack = " << s.av_pack << "\n";
+    o << "# video_modes: 480p, 720p, 1080i, widescreen (comma separated); video_override: also over a saved choice\n";
+    o << "video_modes =";
+    {
+        bool first = true;
+        for (const VideoModeChoice& m : kVideoModes)
+            if (s.video_modes & m.flag) { o << (first ? " " : ", ") << m.id; first = false; }
+    }
+    o << "\n";
+    o << "video_override = " << fmt_bool(s.video_override) << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
@@ -175,6 +184,18 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 else good = false;
             }
             else if (key == "dvd") s.dvd_path = std::string(v);
+            else if (key == "video_modes") {
+                s.video_modes = 0;
+                if (!v.empty())
+                    for (std::string_view part : split_commas(v)) {
+                        if (part.empty()) continue;
+                        bool known = false;
+                        for (const VideoModeChoice& m : kVideoModes)
+                            if (part == m.id) { s.video_modes |= m.flag; known = true; }
+                        if (!known) good = false;
+                    }
+            }
+            else if (key == "video_override") good = parse_bool(v, s.video_override);
             else if (key == "av_pack") {
                 if (av_pack_index(v) >= 0) s.av_pack = std::string(v);
                 else good = false;

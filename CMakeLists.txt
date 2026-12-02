@@ -1250,6 +1250,25 @@ if(_xk_enable)
                      WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
             set_tests_properties(hle_time_${sample} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
         endforeach()
+        # The frontend's scripted UI test (tools/frontend_ui_test.py): AlphaFog
+        # as a two-disc XISO set through xermu's own window (SDL's dummy video
+        # driver): eject, next disc, insert, power, the AV pack and the video
+        # modes from hotkeys, the quick menu, the running bar and the settings,
+        # under HLE and the open kernel.  Uses the GPU; about a minute each.
+        if(XERMU_BUILD_FRONTEND)
+            foreach(kernel hle xkernel)
+                set(_ui_args --xermu $<TARGET_FILE:xermu> --sample ${XERMU_TEST_KERNEL_SAMPLES}/AlphaFog
+                             --work ${CMAKE_CURRENT_BINARY_DIR}/frontend_ui_${kernel})
+                if(kernel STREQUAL "xkernel")
+                    list(APPEND _ui_args --xkernel ${XERMU_KERNEL_DIR}/xboxkrnl.exe)
+                endif()
+                add_test(NAME frontend_ui_${kernel}
+                         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tools/frontend_ui_test.py ${_ui_args})
+                set_tests_properties(frontend_ui_${kernel} PROPERTIES LABELS "gpu;long" RUN_SERIAL TRUE
+                                     SKIP_RETURN_CODE 77 TIMEOUT 900)
+            endforeach()
+            set_tests_properties(frontend_ui_xkernel PROPERTIES FIXTURES_REQUIRED xkernel_image)
+        endif()
     endif()
     # The Xbox kernel test suite (github.com/Cxbx-Reloaded/xbox_kernel_test_suite,
     # a default.xbe built with the expanded tests of its pull request 126,

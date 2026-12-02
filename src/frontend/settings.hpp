@@ -47,6 +47,25 @@ inline constexpr AvPackChoice kAvPacks[] = {
     {"vga", "VGA", 0x02},
     {"none", "None", 0x07},
 };
+// The video modes the settings set (XDK XC_VIDEO_FLAGS_*; the EEPROM keeps
+// them in VideoFlags bits 16-19: BootConfig::video_flags, load_eeprom).
+inline constexpr int kVideoFlagWidescreen = 0x01;
+inline constexpr int kVideoFlag720p       = 0x02;
+inline constexpr int kVideoFlag1080i      = 0x04;
+inline constexpr int kVideoFlag480p       = 0x08;
+struct VideoModeChoice { const char* id; const char* label; int flag; };
+inline constexpr VideoModeChoice kVideoModes[] = {
+    {"480p", "480p", kVideoFlag480p},
+    {"720p", "720p", kVideoFlag720p},
+    {"1080i", "1080i", kVideoFlag1080i},
+    {"widescreen", "Widescreen", kVideoFlagWidescreen},
+};
+// BootConfig::video_flags for a title start: -1 nothing (no
+// modes chosen, no override).
+inline int video_flags_to_apply(int modes, bool override_eeprom) {
+    return modes || override_eeprom ? (modes & 0x0F) : -1;
+}
+
 inline constexpr int kAvPackCount = int(sizeof kAvPacks / sizeof kAvPacks[0]);
 // The entry for a settings name (-1 unknown).
 inline int av_pack_index(std::string_view id) {
@@ -71,6 +90,12 @@ struct Settings {
     // while one runs it is a cable swap: the title keeps its mode until it
     // restarts.
     std::string av_pack = "hdtv";
+    // HDTV modes and widescreen (kVideoFlag*, the EEPROM's VideoFlags >> 16),
+    // written into the EEPROM when a title starts: only when it holds no
+    // saved choice (a dashboard's wins), or always with video_override.
+    // None and no override: the EEPROM's own setting.
+    int  video_modes = 0;
+    bool video_override = false;
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

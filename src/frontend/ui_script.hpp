@@ -1,0 +1,134 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// ui_script.hpp — the scripted UI test (xermu --ui-script FILE): the
+// frontend runs a script of user actions and checks, one line at a time,
+// with its real window (SDL's offscreen driver in the ctest), menus and
+// emulated machine.  The exit code says whether every check held.
+//
+//   # comment
+//   key F7                    press and release a key (SDL scancode name)
+//   click menu:Eject          click a widget when it is drawn and enabled:
+//                             menu:<quick menu button>, bar:<running bar
+//                             item>, power:<Force stop|Keep waiting>,
+//                             settings:AV pack=<label>,
+//                             settings:Video modes=<label>,
+//                             settings:Override EEPROM
+//   menu                      open / close the quick menu
+//   settings                  open / close the settings window
+//   pick PATH                 the next file dialog picks PATH
+//   wait SECONDS
+//   expect WHAT ARGS          wait until it holds (WHAT: state, tray,
+//                             disc, notice, setting, avpack, noav, next)
+//   quit                      end, passed
+// Any line may end in "within SECONDS" (default 15): its limit.
+//
+// UiScript parses and steps the script; the host (main.cpp) does the
+// actions and answers the checks.  SDL-free (test_frontend).
+// ---------------------------------------------------------------------------
+
+#include <cstdint>
+#include <cstdlib>
+#include <sstream>
+#include <string>
+#include <vector>
+
+namespace frontend {
+
+struct UiScriptLine {
+    int number = 0;
+    std::string verb;
+    std::string arg;            // the rest of the line (without "within N")
+    double within = 15.0;       // seconds
+};
+
+// What main.cpp does for the script.  run: start or continue `l`; true
+// once it is done (an action taken, a check that holds).  `detail` says
+// what was seen, for a failure.
+struct UiScriptHost {
+    virtual ~UiScriptHost() = default;
+    virtual bool run(const UiScriptLine& l, bool first, std::string& detail) = 0;
+};
+
+class UiScript {
+public:
+    enum class Status { Running, Passed, Failed };
+
+    // False with `err` on a line it doesn't know.
+    bool parse(const std::string& text, std::string& err) {
+        std::istringstream in(text);
+        std::string raw;
+        int n = 0;
+        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "wait", "expect", "quit"};
+        while (std::getline(in, raw)) {
+            ++n;
+            std::string t = trim(raw);
+            if (t.empty() || t[0] == '#') continue;
+            UiScriptLine l;
+            l.number = n;
+            const size_t sp = t.find(' ');
+            l.verb = t.substr(0, sp);
+            l.arg = sp == std::string::npos ? "" : trim(t.substr(sp + 1));
+            const size_t w = l.arg.rfind(" within ");
+            if (w != std::string::npos) {
+                char* end = nullptr;
+                const std::string num = l.arg.substr(w + 8);
+                const double v = std::strtod(num.c_str(), &end);
+                if (end && *end == '\0' && v > 0) { l.within = v; l.arg = trim(l.arg.substr(0, w)); }
+            }
+            bool known = false;
+            for (const char* v : kVerbs) known = known || l.verb == v;
+            if (!known) { err = "line " + std::to_string(n) + ": unknown command \"" + l.verb + "\""; return false; }
+            lines_.push_back(l);
+        }
+        return true;
+    }
+
+    Status status() const { return status_; }
+    const std::string& message() const { return message_; }
+    const UiScriptLine* current() const { return at_ < lines_.size() ? &lines_[at_] : nullptr; }
+    size_t size() const { return lines_.size(); }
+
+    // Every frame.  Runs the current line (and the next ones that finish at
+    // once) until one has to wait.
+    Status tick(UiScriptHost& host, uint64_t now_ms) {
+        for (int guard = 0; status_ == Status::Running && guard < 64; ++guard) {
+            if (at_ >= lines_.size()) { status_ = Status::Passed; message_ = "end of script"; break; }
+            const UiScriptLine& l = lines_[at_];
+            const bool first = !started_;
+            if (first) { started_ = true; since_ms_ = now_ms; }
+            if (l.verb == "quit") { status_ = Status::Passed; message_ = "quit at line " + std::to_string(l.number); break; }
+            bool done;
+            std::string detail;
+            if (l.verb == "wait") done = double(now_ms - since_ms_) >= std::strtod(l.arg.c_str(), nullptr) * 1000.0;
+            else done = host.run(l, first, detail);
+            if (done) { ++at_; started_ = false; continue; }
+            if (l.verb != "wait" && double(now_ms - since_ms_) > l.within * 1000.0) {
+                status_ = Status::Failed;
+                message_ = "line " + std::to_string(l.number) + ": " + l.verb + " " + l.arg + ": not within " +
+                           fmt(l.within) + " s" + (detail.empty() ? "" : " (" + detail + ")");
+            }
+            break;
+        }
+        return status_;
+    }
+
+private:
+    std::vector<UiScriptLine> lines_;
+    size_t   at_ = 0;
+    bool     started_ = false;
+    uint64_t since_ms_ = 0;
+    Status   status_ = Status::Running;
+    std::string message_;
+
+    static std::string trim(const std::string& s) {
+        size_t a = s.find_first_not_of(" \t\r"), b = s.find_last_not_of(" \t\r");
+        return a == std::string::npos ? "" : s.substr(a, b - a + 1);
+    }
+    static std::string fmt(double v) {
+        std::ostringstream o;
+        o << v;
+        return o.str();
+    }
+};
+
+} // namespace frontend

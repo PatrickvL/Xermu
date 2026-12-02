@@ -15,6 +15,25 @@
 
 namespace frontend {
 
+ScriptClick& script_click() {
+    static ScriptClick c;
+    return c;
+}
+
+namespace {
+// The scripted test's click (frontend/ui_script.hpp) on the widget `id`
+// ("menu:Eject", "bar:Eject", "power:Force stop", "settings:AV pack=None"),
+// if it is drawn and enabled now.
+bool scripted(const std::string& id, bool enabled = true) {
+    ScriptClick& c = script_click();
+    if (!enabled || c.id.empty() || c.id != id) return false;
+    c.id.clear();
+    c.done = true;
+    return true;
+}
+}  // namespace
+
+
 namespace {
 
 const ImVec4 kDim(0.55f, 0.55f, 0.6f, 1.0f);
@@ -183,6 +202,11 @@ void tab_general(UiState& ui) {
     {
         int pack = std::max(av_pack_index(s.av_pack), 0);
         ImGui::SetNextItemWidth(px(240));
+        for (int i = 0; i < kAvPackCount; ++i)
+            if (scripted(std::string("settings:AV pack=") + kAvPacks[i].label) && i != pack) {
+                s.av_pack = kAvPacks[i].id;
+                ui.act.settings_changed = ui.act.av_pack_changed = true;
+            }
         if (ImGui::BeginCombo("AV pack", kAvPacks[pack].label)) {
             for (int i = 0; i < kAvPackCount; ++i)
                 if (ImGui::Selectable(kAvPacks[i].label, i == pack) && i != pack) {
@@ -195,6 +219,26 @@ void tab_general(UiState& ui) {
                     "480p, 720p and 1080i only with HDTV (480p also with VGA), interlaced SDTV with the others; "
                     "none shows no picture.  Applies when a title starts; changed while one runs it is a "
                     "cable swap: the title keeps its video mode until it restarts.");
+        // HDTV modes: the EEPROM's VideoFlags, as the dashboard's Video settings set them.
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted("Video modes");
+        for (const VideoModeChoice& m : kVideoModes) {
+            ImGui::SameLine();
+            bool on = (s.video_modes & m.flag) != 0;
+            const bool click = scripted(std::string("settings:Video modes=") + m.label);
+            if (click) on = !on;
+            if (ImGui::Checkbox(m.label, &on) || click) {
+                s.video_modes = on ? (s.video_modes | m.flag) : (s.video_modes & ~m.flag);
+                ui.act.settings_changed = true;
+            }
+        }
+        ImGui::SameLine();
+        if (scripted("settings:Override EEPROM")) { s.video_override = !s.video_override; ui.act.settings_changed = true; }
+        if (ImGui::Checkbox("Override EEPROM", &s.video_override)) ui.act.settings_changed = true;
+        help_marker("The console's video settings (the dashboard's 480p / 720p / 1080i / widescreen), written into "
+                    "the EEPROM when a title starts.  The kernel offers the HD modes only with an HDTV AV pack "
+                    "(480p also with VGA).  A choice the dashboard saved in the EEPROM wins, unless Override "
+                    "EEPROM is on.  Nothing ticked and no override: the EEPROM's own setting.");
     }
 
     ImGui::SeparatorText("Audio");
@@ -670,7 +714,8 @@ void draw_running_bar(UiState& ui) {
     if (ImGui::MenuItem("Settings", h.settings.c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
     if (!ui.halted && ImGui::MenuItem(ui.paused ? "Resume" : "Pause", h.pause.c_str())) ui.act.pause = true;
     if (ImGui::MenuItem("Screenshot", h.screenshot.c_str())) ui.act.screenshot = true;
-    if (!ui.halted && ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", h.eject.c_str(), false, !ui.tray_busy))
+    if (!ui.halted && (ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", h.eject.c_str(), false, !ui.tray_busy) ||
+                       scripted(ui.tray_open ? "bar:Close tray" : "bar:Eject", !ui.tray_busy)))
         ui.act.eject = true;
     if (ImGui::MenuItem("Fullscreen", h.fullscreen.c_str())) ui.act.fullscreen = true;
     if (ImGui::MenuItem("FPS", h.overlay.c_str(), ui.settings->show_overlay)) {
@@ -824,9 +869,10 @@ void draw_error(UiState& ui) {
             ImGui::Spacing();
             bool close = false;
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            if (ImGui::Button("Force stop", ImVec2(px(120), 0))) { ui.act.force_stop = true; close = true; }
+            if (ImGui::Button("Force stop", ImVec2(px(120), 0)) || scripted("power:Force stop")) { ui.act.force_stop = true; close = true; }
             ImGui::SameLine();
-            if (ImGui::Button("Keep waiting", ImVec2(px(120), 0)) || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+            if (ImGui::Button("Keep waiting", ImVec2(px(120), 0)) || scripted("power:Keep waiting") ||
+                ImGui::IsKeyPressed(ImGuiKey_Escape) ||
                 ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
                 ui.act.keep_waiting = true;
                 close = true;
@@ -899,43 +945,46 @@ void draw_quick_menu(UiState& ui) {
     if (begin_centered("Xermu", ImVec2(0, 0), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         if (!ui.title.empty() && ui.running) ImGui::TextColored(kAccent, "%s", ui.title.c_str());
         // The first button has the nav focus when the menu appears.
+        auto btn = [&](const char* label, bool enabled = true) {
+            return ImGui::Button(label, ImVec2(w, 0)) || scripted(std::string("menu:") + label, enabled);
+        };
         auto item = [&](const char* label) {
             if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
-            return ImGui::Button(label, ImVec2(w, 0));
+            return btn(label);
         };
         bool close = false;
         if (ui.running) {
             if (item("Resume")) close = true;
-            if (ImGui::Button("Restart", ImVec2(w, 0))) { ui.act.restart = true; close = true; }
-            if (ImGui::Button("Screenshot", ImVec2(w, 0))) { ui.act.screenshot = true; close = true; }
+            if (btn("Restart")) { ui.act.restart = true; close = true; }
+            if (btn("Screenshot")) { ui.act.screenshot = true; close = true; }
             if (!ui.halted) {
                 // The front panel: the tray, the next disc of a set, another disc, power.
                 ImGui::BeginDisabled(ui.tray_busy);
-                if (ImGui::Button(ui.tray_open ? "Close the tray" : "Eject", ImVec2(w, 0))) { ui.act.eject = true; close = true; }
+                if (btn(ui.tray_open ? "Close the tray" : "Eject", !ui.tray_busy)) { ui.act.eject = true; close = true; }
                 if (!ui.next_disc.empty()) {
                     const std::string label = "Next disc (" + ui.next_disc + ")";
-                    if (ImGui::Button(label.c_str(), ImVec2(w, 0))) { ui.act.next_disc = true; close = true; }
+                    if (btn(label.c_str(), !ui.tray_busy)) { ui.act.next_disc = true; close = true; }
                 }
-                if (ImGui::Button("Insert a disc...", ImVec2(w, 0))) { ui.act.insert_disc = true; close = true; }
+                if (btn("Insert a disc...", !ui.tray_busy)) { ui.act.insert_disc = true; close = true; }
                 ImGui::EndDisabled();
                 ImGui::BeginDisabled(ui.power_pending);
-                if (ImGui::Button(ui.power_pending ? "Powering off..." : "Power off", ImVec2(w, 0))) { ui.act.power = true; close = true; }
+                if (btn(ui.power_pending ? "Powering off..." : "Power off", !ui.power_pending)) { ui.act.power = true; close = true; }
                 ImGui::EndDisabled();
             }
-            if (ImGui::Button("Back to the library", ImVec2(w, 0))) { ui.act.library = true; close = true; }
+            if (btn("Back to the library")) { ui.act.library = true; close = true; }
         } else {
             if (item("Open a title or disc image...")) { ui.act.open_xbe = true; close = true; }
-            if (ImGui::Button("Add a library folder...", ImVec2(w, 0))) { ui.act.browse_folder = true; close = true; }
-            if (ImGui::Button("Rescan the library", ImVec2(w, 0))) { ui.act.rescan = true; close = true; }
+            if (btn("Add a library folder...")) { ui.act.browse_folder = true; close = true; }
+            if (btn("Rescan the library")) { ui.act.rescan = true; close = true; }
         }
-        if (ImGui::Button("Settings", ImVec2(w, 0))) { ui.show_settings = true; close = true; }
-        if (ImGui::Button("Fullscreen on / off", ImVec2(w, 0))) ui.act.fullscreen = true;
-        if (ImGui::Button(ui.settings->show_overlay ? "Hide FPS" : "Show FPS", ImVec2(w, 0))) {
+        if (btn("Settings")) { ui.show_settings = true; close = true; }
+        if (btn("Fullscreen on / off")) ui.act.fullscreen = true;
+        if (btn(ui.settings->show_overlay ? "Hide FPS" : "Show FPS")) {
             ui.settings->show_overlay = !ui.settings->show_overlay;
             ui.act.settings_changed = true;
         }
         ImGui::Separator();
-        if (ImGui::Button("Quit Xermu", ImVec2(w, 0))) ui.act.quit = true;
+        if (btn("Quit Xermu")) ui.act.quit = true;
         ImGui::TextColored(kDim, "B closes this menu");
         if (cancel_pressed()) close = true;
         if (close) open = false;

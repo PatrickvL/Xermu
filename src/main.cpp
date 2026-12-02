@@ -20,6 +20,9 @@
 //   --screenshot-ui PNG      write the window to PNG after N frames and quit
 //   --screenshot-frames N    (default 10)
 //   --settings-tab general|input|hotkeys   open the settings panel there
+//   --ui-script FILE         test: run a script of UI actions and checks
+//                            (frontend/ui_script.hpp); the exit code: 0
+//                            passed, 1 a check failed, 2 a bad script
 //   --hold-keys K1,K2,...    test: hold these keys (scancode names) for the
 //                            title, focus or not (with --screenshot-ui)
 //   --fullscreen, --windowed start so (default: fullscreen on a Steam Deck
@@ -47,6 +50,7 @@
 #include "frontend/log_config.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/media.hpp"
+#include "frontend/ui_script.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
 #include "frontend/title_watch.hpp"
@@ -70,6 +74,8 @@
 #include <cctype>
 #include <cmath>
 #include <ctime>
+#include <fstream>
+#include <sstream>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,6 +109,10 @@ struct VulkanContext {
     VkExtent2D               swapchain_extent = {1280, 720};
     bool                     swapchain_readable = false;   // TRANSFER_SRC usage (screenshots)
     uint32_t                 image_count    = 0;
+    // No display (SDL's dummy / offscreen video driver, the scripted UI
+    // test): no surface or swapchain; the frames go to images of our own.
+    bool                     headless       = false;
+    std::vector<VkDeviceMemory> headless_memory;
 
     // Frames in flight.
     static constexpr uint32_t FRAMES = 2;
@@ -129,7 +139,7 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
 
     // Instance
     uint32_t sdl_ext_count = 0;
-    const char* const* sdl_exts = SDL_Vulkan_GetInstanceExtensions(&sdl_ext_count);
+    const char* const* sdl_exts = vk.headless ? nullptr : SDL_Vulkan_GetInstanceExtensions(&sdl_ext_count);
 
     VkApplicationInfo app_info = {};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
@@ -152,7 +162,7 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     volkLoadInstance(vk.instance);
 
     // Surface
-    if (!SDL_Vulkan_CreateSurface(window, vk.instance, nullptr, &vk.surface)) {
+    if (!vk.headless && !SDL_Vulkan_CreateSurface(window, vk.instance, nullptr, &vk.surface)) {
         xlog::print(xlog::Level::error, "[vulkan] SDL_Vulkan_CreateSurface failed: %s\n", SDL_GetError());
         return false;
     }
@@ -205,8 +215,8 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
 
     vk.queue_family = UINT32_MAX;
     for (uint32_t i = 0; i < qf_count; i++) {
-        VkBool32 present_support = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(vk.physical, i, vk.surface, &present_support);
+        VkBool32 present_support = vk.headless ? VK_TRUE : VK_FALSE;
+        if (!vk.headless) vkGetPhysicalDeviceSurfaceSupportKHR(vk.physical, i, vk.surface, &present_support);
         if ((qf_props[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present_support) {
             vk.queue_family = i;
             break;
@@ -331,12 +341,85 @@ static void destroy_swapchain_views(VulkanContext& vk) {
     vk.render_finished.clear();
     vk.framebuffers.clear();
     vk.swapchain_views.clear();
+    if (vk.headless)   // our own images (else the swapchain's)
+        for (auto& im : vk.swapchain_images) vkDestroyImage(vk.device, im, nullptr);
     vk.swapchain_images.clear();
+    for (VkDeviceMemory m : vk.headless_memory) vkFreeMemory(vk.device, m, nullptr);
+    vk.headless_memory.clear();
+}
+
+// Headless: the "swapchain" is two images of our own (readable, as for
+// screenshots); nothing is presented.
+static bool create_headless_images(VulkanContext& vk, SDL_Window* window) {
+    int w = 1280, h = 720;
+    SDL_GetWindowSizeInPixels(window, &w, &h);
+    if (w <= 0 || h <= 0) { w = 1280; h = 720; }
+    vk.swapchain_extent = { (uint32_t)w, (uint32_t)h };
+    vkDeviceWaitIdle(vk.device);
+    destroy_swapchain_views(vk);
+    vk.swapchain_readable = true;
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(vk.physical, &mp);
+    vk.image_count = 2;
+    for (uint32_t i = 0; i < vk.image_count; i++) {
+        VkImageCreateInfo ic = {};
+        ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ic.imageType = VK_IMAGE_TYPE_2D;
+        ic.format = vk.swapchain_format;
+        ic.extent = { vk.swapchain_extent.width, vk.swapchain_extent.height, 1 };
+        ic.mipLevels = 1;
+        ic.arrayLayers = 1;
+        ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+        ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        VkImage image = VK_NULL_HANDLE;
+        check_vk(vkCreateImage(vk.device, &ic, nullptr, &image), "vkCreateImage (headless)");
+        if (!image) return false;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(vk.device, image, &req);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        for (uint32_t t = 0; t < mp.memoryTypeCount; ++t)
+            if ((req.memoryTypeBits & (1u << t)) && (mp.memoryTypes[t].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                ai.memoryTypeIndex = t;
+                break;
+            }
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        check_vk(vkAllocateMemory(vk.device, &ai, nullptr, &mem), "vkAllocateMemory (headless)");
+        if (!mem) return false;
+        vkBindImageMemory(vk.device, image, mem, 0);
+        vk.swapchain_images.push_back(image);
+        vk.headless_memory.push_back(mem);
+    }
+    vk.swapchain_views.resize(vk.image_count);
+    vk.framebuffers.resize(vk.image_count);
+    for (uint32_t i = 0; i < vk.image_count; i++) {
+        VkImageViewCreateInfo iv = {};
+        iv.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        iv.image = vk.swapchain_images[i];
+        iv.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        iv.format = vk.swapchain_format;
+        iv.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        check_vk(vkCreateImageView(vk.device, &iv, nullptr, &vk.swapchain_views[i]), "vkCreateImageView");
+        VkFramebufferCreateInfo fb = {};
+        fb.sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO;
+        fb.renderPass = vk.render_pass;
+        fb.attachmentCount = 1;
+        fb.pAttachments = &vk.swapchain_views[i];
+        fb.width = vk.swapchain_extent.width;
+        fb.height = vk.swapchain_extent.height;
+        fb.layers = 1;
+        check_vk(vkCreateFramebuffer(vk.device, &fb, nullptr, &vk.framebuffers[i]), "vkCreateFramebuffer");
+    }
+    return true;
 }
 
 // (Re)create the swapchain for the window's current size.  False while the
 // window has no area (minimized).
 static bool create_swapchain(VulkanContext& vk, SDL_Window* window) {
+    if (vk.headless) return create_headless_images(vk, window);
     VkSurfaceCapabilitiesKHR caps;
     vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &caps);
 
@@ -832,6 +915,11 @@ struct App {
     frontend::MediaControl media;
     frontend::PowerWatch   power;
     frontend::DiscSet      discs;
+    std::string            disc_path;        // the disc in the drive ("" none known)
+
+    // The scripted UI test (--ui-script, frontend/ui_script.hpp).
+    std::unique_ptr<frontend::UiScript> script;
+    std::vector<std::string> script_picks;   // the next file dialogs' answers
 
     // Input
     frontend::HostKbm      kbm;
@@ -948,6 +1036,11 @@ struct App {
         cfg.eeprom_path = settings.eeprom_path;
         cfg.eeprom_key_path = settings.eeprom_key_path;
         cfg.audio_mode = settings.audio_mode;
+        // Video modes (EEPROM VideoFlags): a dashboard's saved choice wins
+        // unless the override is on (load_eeprom; guest kernels read the
+        // same EEPROM).
+        cfg.video_flags = frontend::video_flags_to_apply(settings.video_modes, settings.video_override);
+        cfg.video_flags_override = settings.video_override;
         if (cfg.dvd_path.empty()) cfg.dvd_path = settings.dvd_path;   // --dvd wins
         if (frontend::ram_size_supported(settings.ram_mb))
             cfg.options.ram_size = uint32_t(settings.ram_mb) << 20;
@@ -1066,11 +1159,12 @@ struct App {
         }
         // The disc in the drive and its set (Next disc): under HLE the XISO
         // or the title's folder (D:), else the drive's image.
-        discs.reset(boot_mode != xbox::BootMode::Hle ? cfg.dvd_path
+        disc_path = boot_mode != xbox::BootMode::Hle ? cfg.dvd_path
                     : !cfg.xiso_path.empty()     ? cfg.xiso_path
                     : !cfg.media_dir.empty()     ? cfg.media_dir
                     : cfg.xbe_path.empty()       ? std::string()
-                    : frontend::path_to_utf8(frontend::path_from_utf8(cfg.xbe_path).parent_path()));
+                    : frontend::path_to_utf8(frontend::path_from_utf8(cfg.xbe_path).parent_path());
+        discs.reset(disc_path);
         if (!discs.empty()) log(("[ui] Disc set: " + discs.label() + ", " + std::to_string(discs.discs.size()) + " discs").c_str());
         start_emu();
         title.clear();
@@ -1450,6 +1544,7 @@ struct App {
     void media_event(const frontend::MediaControl::Event& ev) {
         if (!ev.notice.empty()) { ui.notify(ev.notice); log(("[ui] " + ev.notice).c_str()); }
         if (ev.inserted.empty()) return;
+        disc_path = ev.inserted;
         discs.inserted(ev.inserted);
         // Restart boots the disc in the drive, as the console would.
         if (boot_mode == xbox::BootMode::Hle) {
@@ -1557,6 +1652,12 @@ struct App {
         case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
         default: return;
+        }
+        if (!script_picks.empty()) {   // the scripted test answers the dialog
+            const std::string path = script_picks.front();
+            script_picks.erase(script_picks.begin());
+            picked(kind, path);
+            return;
         }
         void* tag = reinterpret_cast<void*>(intptr_t(kind));
         if (!ui.gamepad_mode && !ui.gaming_mode) {
@@ -1666,6 +1767,82 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     return true;
 }
 
+// The scripted UI test's actions and checks over the app (ui_script.hpp).
+struct ScriptHost : frontend::UiScriptHost {
+    App& app;
+    explicit ScriptHost(App& a) : app(a) {}
+    bool run(const frontend::UiScriptLine& l, bool first, std::string& detail) override {
+        if (l.verb == "key") {
+            const SDL_Scancode sc = SDL_GetScancodeFromName(l.arg.c_str());
+            if (sc == SDL_SCANCODE_UNKNOWN) { detail = "unknown key"; return false; }
+            for (bool down : {true, false}) {
+                SDL_Event e{};
+                e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                e.key.windowID = SDL_GetWindowID(app.window);
+                e.key.scancode = sc;
+                e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
+                e.key.down = down;
+                SDL_PushEvent(&e);
+            }
+            return true;
+        }
+        if (l.verb == "click") {
+            frontend::ScriptClick& c = frontend::script_click();
+            if (first) { c.id = l.arg; c.done = false; }
+            if (c.done) { c.done = false; return true; }
+            detail = "no enabled widget " + l.arg + " drawn";
+            return false;
+        }
+        if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
+        if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
+        if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        // expect WHAT ARGS
+        const size_t sp = l.arg.find(' ');
+        const std::string what = l.arg.substr(0, sp), arg = sp == std::string::npos ? "" : l.arg.substr(sp + 1);
+        if (what == "state") {
+            const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running" : "halted";
+            detail = std::string("state ") + now;
+            return arg == now;
+        }
+        if (what == "tray") {
+            const bool open = app.state == AppState::Running && app.panel.tray_open();
+            detail = std::string("tray ") + (open ? "open" : "closed") + (app.media.busy() ? ", moving" : "");
+            return !app.media.busy() && arg == (open ? "open" : "closed");
+        }
+        if (what == "disc") { detail = "disc " + app.disc_path; return app.disc_path.find(arg) != std::string::npos; }
+        if (what == "next") {
+            detail = "next \"" + app.ui.next_disc + "\"";
+            return arg == (app.ui.next_disc.empty() ? std::string("none") : app.ui.next_disc);
+        }
+        if (what == "notice") {
+            for (const std::string& n : app.ui.notice_history)
+                if (n.find(arg) != std::string::npos) return true;
+            detail = app.ui.notice_history.empty() ? "no notices" : "last notice: " + app.ui.notice_history.back();
+            return false;
+        }
+        if (what == "setting") {   // KEY VALUE in the settings file, as saved
+            app.save_settings();
+            std::ifstream f(frontend::path_from_utf8(app.settings_path));
+            std::string line, want = arg;
+            const size_t k = want.find(' ');
+            if (k != std::string::npos) want = want.substr(0, k) + " = " + want.substr(k + 1);
+            while (std::getline(f, line))
+                if (line == want) return true;
+            detail = "no line \"" + want + "\" in " + app.settings_path;
+            return false;
+        }
+        if (what == "avpack") {
+            const unsigned want = unsigned(strtoul(arg.c_str(), nullptr, 16));
+            const unsigned now = app.sys.hw ? app.sys.hw->smbus.smc_av_pack : 0xFFu;
+            detail = "AV pack " + std::to_string(now);
+            return app.sys.hw && now == want;
+        }
+        if (what == "noav") { detail = app.ui.no_av_pack ? "no AV pack" : "an AV pack"; return app.ui.no_av_pack == (arg == "yes"); }
+        detail = "unknown check " + what;
+        return false;
+    }
+};
+
 // ---------------------------------------------------------------------------
 // Main loop
 // ---------------------------------------------------------------------------
@@ -1709,6 +1886,7 @@ int main(int argc, char** argv) {
     //   --log-file <path>                            overrides [log] file
     //   --debug, --log-console                       log to the console as well
     std::string cli_kernel, cli_nboxkrnl, cli_bios, cli_mcpx, cli_xbe, cli_xiso, cli_config, cli_tab, cli_dvd;
+    std::string cli_ui_script;
     bool explicit_mode = false, cli_bios_auto = false, cli_xkernel = false;
     int cli_fullscreen = 0;   // +1 --fullscreen, -1 --windowed
     UiScreenshot shot;
@@ -1734,6 +1912,7 @@ int main(int argc, char** argv) {
         else if (flag == "--screenshot-ui" && i + 1 < argc) shot.path = value();
         else if (flag == "--screenshot-frames" && i + 1 < argc) shot.frames = std::max(1, atoi(value().c_str()));
         else if (flag == "--settings-tab" && i + 1 < argc) cli_tab = value();
+        else if (flag == "--ui-script" && i + 1 < argc) cli_ui_script = value();
         else if (flag == "--fullscreen") cli_fullscreen = +1;
         else if (flag == "--windowed") cli_fullscreen = -1;
         else if (flag == "--hold-keys" && i + 1 < argc) {
@@ -1823,7 +2002,10 @@ int main(int argc, char** argv) {
     // the renderer (the bundled MoltenVK on macOS).
     if (xvk::load_library() && xvk::bundled_library())
         SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, xvk::bundled_library());
-    SDL_WindowFlags window_flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE;
+    // SDL's dummy or offscreen video driver: no display to present to.
+    const char* video_driver = SDL_GetCurrentVideoDriver();
+    const bool headless = video_driver && (!strcmp(video_driver, "dummy") || !strcmp(video_driver, "offscreen"));
+    SDL_WindowFlags window_flags = (headless ? 0 : SDL_WINDOW_VULKAN) | SDL_WINDOW_RESIZABLE;
     if (frontend::start_fullscreen(cli_fullscreen, host_env)) window_flags |= SDL_WINDOW_FULLSCREEN;
     SDL_Window* window = SDL_CreateWindow("Xermu " XERMU_VERSION, 1280, 720, window_flags);
     if (!window) {
@@ -1846,6 +2028,7 @@ int main(int argc, char** argv) {
 
     // Init Vulkan
     VulkanContext vk;
+    vk.headless = headless;
     if (!init_vulkan(vk, window) || !create_render_pass(vk) || !create_frame_resources(vk)) {
         xlog::print(xlog::Level::error, "Vulkan init failed\n");
         cleanup_vulkan(vk);
@@ -1944,6 +2127,21 @@ int main(int argc, char** argv) {
             l.cfg.xiso_path = cli_xiso;
         }
         if (l.kind != Launch::Kind::None) app.boot(l);
+    }
+
+    // The scripted UI test (--ui-script): its exit code is the result.
+    int exit_code = 0;
+    ScriptHost script_host(app);
+    if (!cli_ui_script.empty()) {
+        std::ifstream f(frontend::path_from_utf8(cli_ui_script));
+        std::stringstream text;
+        text << f.rdbuf();
+        std::string err;
+        app.script = std::make_unique<frontend::UiScript>();
+        if (!f || !app.script->parse(text.str(), err)) {
+            xlog::print(xlog::Level::error, "[ui-script] %s: %s\n", cli_ui_script.c_str(), f ? err.c_str() : "can't be read");
+            return 2;
+        }
     }
 
     // Main loop
@@ -2220,6 +2418,25 @@ int main(int argc, char** argv) {
             const char* n = SDL_GetGamepadName(g);
             ui.gamepads.push_back(n ? n : "Gamepad");
         }
+        if (app.script && app.script->status() == frontend::UiScript::Status::Running) {
+            const frontend::UiScriptLine* at = app.script->current();
+            const int line = at ? at->number : 0;
+            switch (app.script->tick(script_host, SDL_GetTicks())) {
+            case frontend::UiScript::Status::Running:
+                if (const frontend::UiScriptLine* now = app.script->current(); now && now->number != line)
+                    xlog::print(xlog::Level::info, "[ui-script] line %d: %s %s\n", now->number, now->verb.c_str(), now->arg.c_str());
+                break;
+            case frontend::UiScript::Status::Passed:
+                xlog::print(xlog::Level::info, "[ui-script] PASS (%s)\n", app.script->message().c_str());
+                quit = true;
+                break;
+            case frontend::UiScript::Status::Failed:
+                xlog::print(xlog::Level::error, "[ui-script] FAIL %s\n", app.script->message().c_str());
+                exit_code = 1;
+                quit = true;
+                break;
+            }
+        }
         if (app.state == AppState::Menu) frontend::draw_library(ui);
         else frontend::draw_running_bar(ui);
         frontend::draw_settings(ui);
@@ -2322,8 +2539,10 @@ int main(int argc, char** argv) {
         }
 
         uint32_t img_idx;
-        VkResult acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
-                                              vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
+        VkResult acq = VK_SUCCESS;
+        if (vk.headless) img_idx = fi % vk.image_count;
+        else acq = vkAcquireNextImageKHR(vk.device, vk.swapchain, UINT64_MAX,
+                                         vk.image_available[fi], VK_NULL_HANDLE, &img_idx);
         if (acq == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkAcquireNextImageKHR"); continue; }
         if (acq == VK_ERROR_OUT_OF_DATE_KHR) {
             swapchain_stale = true;
@@ -2397,13 +2616,13 @@ int main(int argc, char** argv) {
         VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         VkSubmitInfo submit = {};
         submit.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        submit.waitSemaphoreCount = 1;
+        submit.waitSemaphoreCount = vk.headless ? 0 : 1;
         submit.pWaitSemaphores = &vk.image_available[fi];
         submit.pWaitDstStageMask = &wait_stage;
         submit.commandBufferCount = 1;
         submit.pCommandBuffers = &cmd;
-        submit.signalSemaphoreCount = 1;
-        submit.pSignalSemaphores = &vk.render_finished[img_idx];
+        submit.signalSemaphoreCount = vk.headless ? 0 : 1;
+        submit.pSignalSemaphores = vk.headless ? nullptr : &vk.render_finished[img_idx];
         std::unique_lock<std::mutex> queue_lock(app.gpu_lock);
         if (vkQueueSubmit(vk.queue, 1, &submit, vk.in_flight[fi]) == VK_ERROR_DEVICE_LOST) {
             queue_lock.unlock();
@@ -2411,6 +2630,10 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (vk.headless) {   // nothing to present; about 60 frames a second
+            queue_lock.unlock();
+            SDL_Delay(16);
+        }
         VkPresentInfoKHR present = {};
         present.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR;
         present.waitSemaphoreCount = 1;
@@ -2418,8 +2641,8 @@ int main(int argc, char** argv) {
         present.swapchainCount = 1;
         present.pSwapchains = &vk.swapchain;
         present.pImageIndices = &img_idx;
-        VkResult pres = vkQueuePresentKHR(vk.queue, &present);
-        queue_lock.unlock();
+        VkResult pres = vk.headless ? VK_SUCCESS : vkQueuePresentKHR(vk.queue, &present);
+        if (!vk.headless) queue_lock.unlock();
         if (pres == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("vkQueuePresentKHR"); continue; }
         if (pres == VK_ERROR_OUT_OF_DATE_KHR || pres == VK_SUBOPTIMAL_KHR) swapchain_stale = true;
 
@@ -2459,5 +2682,5 @@ int main(int argc, char** argv) {
     cleanup_vulkan(vk);
     SDL_DestroyWindow(window);
     SDL_Quit();
-    return 0;
+    return exit_code;
 }

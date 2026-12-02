@@ -14,6 +14,7 @@
 #include "frontend/title_watch.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/media.hpp"
+#include "frontend/ui_script.hpp"
 #include "xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "xbox/eeprom.hpp"
@@ -239,6 +240,18 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_from_text(settings_to_text(av), av2) && av2.av_pack == "svideo" && kAvPacks[av_pack_index(av2.av_pack)].smc == 0x04);
     CHECK(av2.hotkeys.power == "F10" && av2.hotkeys.eject == "F7" && av2.hotkeys.next_disc == "F8");
     CHECK(!settings_from_text("[system]\nav_pack = hdmi\n", av2) && av2.av_pack == "svideo");
+    // Video modes (EEPROM VideoFlags): nothing by default, written only when chosen or overriding.
+    CHECK(Settings{}.video_modes == 0 && !Settings{}.video_override);
+    CHECK(video_flags_to_apply(0, false) == -1 && video_flags_to_apply(0, true) == 0);
+    CHECK(video_flags_to_apply(kVideoFlag480p | kVideoFlag720p, false) == 0x0A);
+    Settings vm;
+    vm.video_modes = kVideoFlag480p | kVideoFlag1080i | kVideoFlagWidescreen;
+    vm.video_override = true;
+    Settings vm2;
+    CHECK(settings_from_text(settings_to_text(vm), vm2) && vm2.video_modes == 0x0D && vm2.video_override);
+    CHECK(settings_to_text(vm).find("video_modes = 480p, 1080i, widescreen") != std::string::npos);
+    CHECK(settings_from_text("[system]\nvideo_modes =\n", vm2) && vm2.video_modes == 0);
+    CHECK(!settings_from_text("[system]\nvideo_modes = 720p, 4k\n", vm2) && vm2.video_modes == kVideoFlag720p);
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;
@@ -782,6 +795,46 @@ static void test_power_watch() {
     CHECK(w.pending() && w.tick(20001, true, false) == PowerWatch::Result::PoweredOff);
 }
 
+// The scripted UI test's parser and stepping (the host's side is main.cpp).
+static void test_ui_script() {
+    struct Host : UiScriptHost {
+        std::vector<std::string> ran;
+        bool tray_open = false;
+        bool run(const UiScriptLine& l, bool first, std::string& detail) override {
+            if (first) ran.push_back(l.verb + " " + l.arg);
+            if (l.verb == "expect") { detail = tray_open ? "open" : "closed"; return l.arg == (tray_open ? "tray open" : "tray closed"); }
+            if (l.verb == "key" && l.arg == "F7") tray_open = !tray_open;
+            return true;
+        }
+    };
+    {
+        UiScript s;
+        std::string err;
+        CHECK(s.parse("# test\nkey F7\nexpect tray open within 2\nwait 0.5\nkey F7\nexpect tray closed\nquit\nkey F9\n", err));
+        CHECK(s.size() == 7 && s.current()->verb == "key");
+        Host h;
+        CHECK(s.tick(h, 0) == UiScript::Status::Running);           // key, expect (holds), then the wait
+        CHECK(h.ran.size() == 2 && s.current()->verb == "wait");
+        CHECK(s.tick(h, 400) == UiScript::Status::Running);
+        CHECK(s.tick(h, 1000) == UiScript::Status::Passed && h.ran.size() == 4);   // quit before "key F9"
+    }
+    {
+        UiScript s;
+        std::string err;
+        CHECK(s.parse("expect tray open within 2\n", err));
+        Host h;
+        CHECK(s.tick(h, 0) == UiScript::Status::Running);
+        CHECK(s.tick(h, 1999) == UiScript::Status::Running);
+        CHECK(s.tick(h, 2001) == UiScript::Status::Failed);
+        CHECK(s.message().find("line 1") != std::string::npos && s.message().find("closed") != std::string::npos);
+    }
+    {
+        UiScript s;
+        std::string err;
+        CHECK(!s.parse("key F7\nfly away\n", err) && err.find("line 2") != std::string::npos);
+    }
+}
+
 static void test_gpu_fault() {
     namespace gf = xbox::gpu_fault;
     gf::reset_for_test();
@@ -833,6 +886,7 @@ int main() {
     test_disc_set(dir);
     test_media_control();
     test_power_watch();
+    test_ui_script();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

@@ -28,6 +28,14 @@ std::string* hotkey_slot(Hotkeys& h, int index);   // nullptr past the end
 const char* hotkey_label(int index);
 inline constexpr int kHotkeyCount = 11;
 
+// The scripted UI test's next click (frontend/ui_script.hpp): the widget
+// with this id consumes it when it is drawn and enabled, and sets done.
+struct ScriptClick {
+    std::string id;
+    bool done = false;
+};
+ScriptClick& script_click();
+
 struct UiState {
     // ---- Model (set by main.cpp every frame) ----
     Settings*                       settings = nullptr;
@@ -139,7 +147,10 @@ struct UiState {
     } act;
 
     void begin_frame() { act = Actions{}; }
+    std::vector<std::string> notice_history;           // every notice so far (capped), for the scripted test
     void notify(std::string text) {
+        if (notice_history.size() >= 256) notice_history.erase(notice_history.begin());
+        notice_history.push_back(text);
         if (toasts.size() >= 4) toasts.erase(toasts.begin());
         toasts.push_back({std::move(text)});
     }
