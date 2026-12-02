@@ -1115,7 +1115,11 @@ struct XbeHeap {
     uint32_t fsc_cache_pages = 16;   // FscSetCacheSize / FscGetCacheSize (64 KB by default)
     uint32_t smc_scratch = 0;        // HalWriteSMCScratchRegister
     uint32_t process_priority = 8;   // KeSetPriorityProcess
-    uint32_t thread_notify = 0;      // PsSetCreateThreadNotifyRoutine (recorded, not called)
+    // PsSetCreateThreadNotifyRoutine: the routines (at most 8, as nboxkrnl),
+    // called on thread creation and exit (hle_call_thread_notify), and the
+    // threads (fs) whose exit called them already.
+    std::vector<uint32_t> thread_notify;
+    std::set<uint32_t> exit_notified;
     // KeSetPriorityThread's priorities by KTHREAD physical address.
     std::unordered_map<uint32_t, uint32_t> thread_abs_priority;
     // Threads (FS base) alerted by KeAlertThread / KeAlertResumeThread: their
@@ -1462,7 +1466,8 @@ struct XbeHeap {
         fsc_cache_pages = 16;
         smc_scratch = 0;
         process_priority = 8;
-        thread_notify = 0;
+        thread_notify.clear();
+        exit_notified.clear();
         thread_abs_priority.clear();
         alerted.clear();
         io_completion_packets.clear();
@@ -3211,6 +3216,27 @@ constexpr uint32_t ALERTED = 0x2D, SATURATION = 0x31, PRIORITY = 0x32, APC_STATE
 }
 inline void init_kthread_fields(Executor& exec, uint32_t kthread);   // below
 
+// Run the thread notify routines (PsSetCreateThreadNotifyRoutine) with
+// (Thread, ThreadId, Create) before the kernel stub's RET goes on: their
+// frames are chained on the stack below ESP (each NTAPI routine pops its
+// arguments and returns into the next), the last returns to `last_ret`
+// with ESP where it is now.  nboxkrnl calls them in the creating thread
+// (after the thread object is inserted) and in the exiting one.
+inline void hle_call_thread_notify(Executor& exec, XbeHeap& heap, uint32_t ethread, uint32_t tid, bool create,
+                                   uint32_t last_ret) {
+    if (heap.thread_notify.empty()) return;
+    GuestMem mem = guest_mem(exec);
+    uint32_t esp = exec.ctx.gp[GP_ESP], ret = last_ret;
+    for (size_t i = heap.thread_notify.size(); i-- > 0;) {
+        esp -= 16;
+        mem.wr32(esp, ret); mem.wr32(esp + 4, ethread); mem.wr32(esp + 8, tid); mem.wr32(esp + 12, create ? 1u : 0u);
+        ret = heap.thread_notify[i];
+    }
+    esp -= 4;
+    mem.wr32(esp, ret);                                          // the stub's RET enters the first
+    exec.ctx.gp[GP_ESP] = esp;
+}
+
 inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t, bool suspended) {
     // The thread object: signaled when the thread exits; referenced by
     // its handle and by the running thread.
@@ -3779,6 +3805,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case HLE_APC_RETURN:                    // a kernel APC routine returned
         hle_apc_returned(exec, *heap);
         return true;
+    case HLE_NOTIFY_RETURN: {               // the thread notify routines returned: the status back
+        const uint32_t esp = exec.ctx.gp[GP_ESP];
+        exec.ctx.gp[GP_EAX] = guest_mem(exec).rd32(esp);
+        exec.ctx.gp[GP_ESP] = esp + 4;      // the stub's RET returns to the caller
+        return true;
+    }
     case HLE_SYNC_RETURN: {                 // a KeSynchronizeExecution routine returned
         // [ESP] = its result (the stub pushed EAX), the caller's IRQL, its return address.
         GuestMem mem = guest_mem(exec);
@@ -4527,6 +4559,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 start_routine, start_context, handle);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 5);
+        if (!heap->thread_notify.empty()) {                    // the status after the routines
+            exec.ctx.gp[GP_ESP] -= 4;
+            guest_mem(exec).wr32(exec.ctx.gp[GP_ESP], 0);
+            auto it = heap->thread_objects.find(handle);
+            hle_call_thread_notify(exec, *heap, it != heap->thread_objects.end() ? it->second : 0, handle, true,
+                                   hle_stub_addr(HLE_NOTIFY_RETURN));
+        }
         return true;
     }
 
@@ -4557,6 +4596,13 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 (stack_arg(exec, 7) & 0xFF) ? " suspended" : "", handle);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 10);
+        if (!heap->thread_notify.empty()) {                    // the status after the routines
+            exec.ctx.gp[GP_ESP] -= 4;
+            guest_mem(exec).wr32(exec.ctx.gp[GP_ESP], 0);
+            auto it = heap->thread_objects.find(handle);
+            hle_call_thread_notify(exec, *heap, it != heap->thread_objects.end() ? it->second : 0, handle, true,
+                                   hle_stub_addr(HLE_NOTIFY_RETURN));
+        }
         return true;
     }
 
@@ -4565,8 +4611,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // the next alive thread.  Its object's ETHREAD ExitStatus (0x120)
         // gets the status (GetExitCodeThread).
         const uint32_t own = heap->thread_handle(XbeHeap::CURRENT_THREAD, exec.ctx.fs_base);
-        if (auto it = heap->thread_objects.find(own); it != heap->thread_objects.end())
-            guest_mem(exec).wr32(it->second + 0x120, stack_arg(exec, 0));
+        const auto own_obj = heap->thread_objects.find(own);
+        // The notify routines first, in this thread; then this call again.
+        if (!heap->thread_notify.empty() && heap->exit_notified.insert(exec.ctx.fs_base).second) {
+            hle_call_thread_notify(exec, *heap, own_obj != heap->thread_objects.end() ? own_obj->second : 0, own, false,
+                                   hle_stub_addr(ORD_PsTerminateSystemThread));
+            return true;
+        }
+        heap->exit_notified.erase(exec.ctx.fs_base);
+        if (own_obj != heap->thread_objects.end())
+            guest_mem(exec).wr32(own_obj->second + 0x120, stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         exec.ctx.eip = 0xFFFFFFFF;
         exec.ctx.halted = true;

@@ -717,8 +717,10 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         }
         return true;
     }
-    case 257:   // NTSTATUS PsSetCreateThreadNotifyRoutine(PCREATE_THREAD_NOTIFY_ROUTINE)
-        heap->thread_notify = arg(0);
+    case 257:   // NTSTATUS PsSetCreateThreadNotifyRoutine(PCREATE_THREAD_NOTIFY_ROUTINE): a table
+                // of 8, STATUS_INSUFFICIENT_RESOURCES when full (nboxkrnl); no removal
+        if (heap->thread_notify.size() >= 8) return finish(0xC000009Au, 1);
+        heap->thread_notify.push_back(arg(0));
         return finish(0, 1);
     case 256: { // NTSTATUS PsQueryStatistics(PPS_STATISTICS {Length; ThreadCount; HandleCount})
         const uint32_t p = arg(0);
