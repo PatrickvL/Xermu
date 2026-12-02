@@ -18,6 +18,7 @@
 // checks this).  Channel 0 runs on every device tick (its OUT drives IRQ
 // 0); channels 1 and 2 only when the guest touches them.
 #include "pic.hpp"
+#include "device_clock.hpp"
 #include <cstdint>
 
 namespace xbox {
@@ -346,6 +347,10 @@ struct PitState {
     uint64_t   counted = 0;      // input clock cycles counted so far (advance_to)
     uint64_t   synced[3] = {};   // the cycle each channel has run to
     uint64_t   ch0_due   = 0;    // channel 0 must run by this cycle (OUT may change)
+    // The device clock, for CPU accesses (catch_up): the counters run to the
+    // step the access happens at, not only to the last device tick.
+    const DeviceTime* clock    = nullptr;
+    const uint32_t*   sub_tick = nullptr;   // Executor::tick_counter
 
     PitState() { ch[2].gate = false; }   // gate 2 is port 0x61 bit 0 (0 at reset)
 
@@ -375,6 +380,12 @@ struct PitState {
         if (counted < ch0_due) return;
         sync(0);
         irq0_edges();
+    }
+
+    // Before a CPU access: count up to now, to the step (1.125 MHz input
+    // clock, 1.4 us device ticks: a tick is 1.57 counts).
+    void catch_up() {
+        if (clock) advance_to(device_step_cycles(*clock, sub_tick ? *sub_tick : 0, PIT_HZ));
     }
 
     // n more input clocks (host tests).
@@ -411,11 +422,13 @@ inline uint32_t pit_io_read(uint16_t port, unsigned /*size*/, void* user) {
     auto* pit = static_cast<PitState*>(user);
     const int c = port - 0x40;
     if (c < 0 || c > 2) return 0xFF;   // the control port is write-only
+    pit->catch_up();
     return pit->read(c);
 }
 
 inline void pit_io_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     auto* pit = static_cast<PitState*>(user);
+    pit->catch_up();
     if (port == 0x43) { pit->control(uint8_t(val)); return; }
     const int c = port - 0x40;
     if (c >= 0 && c <= 2) pit->write(c, uint8_t(val));

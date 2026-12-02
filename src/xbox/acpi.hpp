@@ -45,6 +45,7 @@ struct AcpiState {
     static constexpr uint16_t TMR_STS = 0x0001;
 
     const DeviceTime* clock = nullptr;   // the device clock (read lazily)
+    const uint32_t* sub_tick = nullptr;  // steps into the next tick (Executor::tick_counter)
     DeviceTime last_time = 0;            // set_time() without a clock pointer
 
     uint16_t pm1a_sts    = 0;   // PM1a_STS (W1C)
@@ -62,7 +63,11 @@ struct AcpiState {
     uint32_t tmr_msb_seen = 0;  // the timer's bit 31 when TMR_STS was last brought up to date
 
     DeviceTime now() const { return clock ? *clock : last_time; }
-    uint32_t pm_timer() const { return uint32_t(device_time_cycles(now(), PM_TIMER_HZ)); }
+    // Read by the CPU: to the step (the timer runs at 3.375 MHz, a device
+    // tick is 1.4 us, about 5 timer counts).
+    uint32_t pm_timer() const {
+        return uint32_t(device_step_cycles(now(), clock && sub_tick ? *sub_tick : 0, PM_TIMER_HZ));
+    }
 
     // Kept for callers that push the time (tests): the timer follows it.
     void set_time(DeviceTime t) { last_time = t; }

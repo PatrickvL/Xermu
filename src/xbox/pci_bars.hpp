@@ -20,10 +20,7 @@
 //
 // No translation needs flushing on a move: every MMIO access looks its
 // region up in MmioMap (JIT helpers, fault handler, interpreter) and every
-// IN/OUT goes through Executor::io_read/io_write.  One exception: the PM
-// timer port's "pure read" mark (Executor::add_pure_io_read, the polling
-// loop skip) stays at 0x8008, so a moved ACPI block's timer reads are not
-// skipped (slower polling, same results).
+// IN/OUT goes through Executor::io_read/io_write.
 // ---------------------------------------------------------------------------
 #include "cpu/executor.hpp"
 #include "cpu/mmio.hpp"

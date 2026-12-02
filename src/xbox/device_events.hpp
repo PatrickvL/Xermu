@@ -41,20 +41,9 @@
 #include <mutex>
 #include <thread>
 #include "host_thread.hpp"
+#include "device_clock.hpp"
 
 namespace xbox {
-
-using DeviceTime = uint64_t;
-
-// Device ticks per second of device time (the clock KeTickCount follows:
-// 716 ticks per ms).
-static constexpr uint32_t DEVICE_TICKS_PER_SECOND = 716'000;
-
-// Cycles of a `hz` clock in device time `t` (exact, no drift; a clock that
-// counts from this keeps time with the device clock, whatever its rate).
-constexpr uint64_t device_time_cycles(DeviceTime t, uint64_t hz) {
-    return (t / DEVICE_TICKS_PER_SECOND) * hz + (t % DEVICE_TICKS_PER_SECOND) * hz / DEVICE_TICKS_PER_SECOND;
-}
 
 // How long the CPU thread waits for a device thread before it says so in
 // the log (it keeps waiting).

@@ -32,6 +32,7 @@ inline uint32_t sysctl_read(uint16_t, unsigned, void* user) {
     // Toggle refresh bit (bit 4) on each read, mimicking hardware behavior.
     s->sysctl ^= MiscIoState::REFRESH_TOGGLE;
     s->sysctl_reads++;
+    if (s->pit) s->pit->catch_up();
     const bool out2 = s->pit && s->pit->out(2);
     return (s->sysctl & 0x13u) | (out2 ? 0x20u : 0u);
 }
@@ -40,7 +41,7 @@ inline void sysctl_write(uint16_t, uint32_t val, unsigned, void* user) {
     auto* s = static_cast<MiscIoState*>(user);
     // Only bits 0-1 are writable (timer gate, speaker data).
     s->sysctl = (s->sysctl & 0xFC) | (uint8_t)(val & 0x03);
-    if (s->pit) s->pit->set_gate(2, val & 1);
+    if (s->pit) { s->pit->catch_up(); s->pit->set_gate(2, val & 1); }
 }
 
 // =========================== Debug Console (0xE9) ==========================

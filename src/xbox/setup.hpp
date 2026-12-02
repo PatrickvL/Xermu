@@ -69,6 +69,7 @@ struct XboxHardware {
     DeviceEventQueue events;
     DeviceTime       device_time = 0;   // hw ticks so far (the device clock)
     uint64_t         tsc_last = 0;      // last guest TSC read (xbox_guest_tsc)
+    const uint32_t*  sub_tick = nullptr; // steps into the next tick (Executor::tick_counter)
     bool             device_threads = false;
 
     MmioMap     mmio;
@@ -446,16 +447,16 @@ inline void nv2a_irq_callback(void* user, bool level) {
 
 
 // The Xbox CPU's time-stamp counter: a Pentium III at 733 MHz counting
-// device time (deterministic, like PTIMER).  Device time is coarse (about
-// 1.4 us, 1024 cycles), so each read also moves the counter at least
-// TSC_STEP cycles past the last value read: back-to-back RDTSCs see time
-// pass, as on hardware (an RDTSC takes about that long).
+// device time (deterministic, like PTIMER), to the step: the device ticks
+// and the CPU's steps into the next one (about a cycle each).  Within a
+// trace the steps do not move, so each read also moves the counter at
+// least TSC_STEP cycles past the last value read: back-to-back RDTSCs see
+// time pass, as on hardware (an RDTSC takes about that long).
 static constexpr uint64_t XBOX_CPU_HZ = 733'333'333;
 inline uint64_t xbox_guest_tsc(void* user) {
     constexpr uint64_t TSC_STEP = 32;
     auto* hw = static_cast<XboxHardware*>(user);
-    const uint64_t t = hw->device_time, hz = DEVICE_TICKS_PER_SECOND;
-    uint64_t tsc = (t / hz) * XBOX_CPU_HZ + (t % hz) * XBOX_CPU_HZ / hz;
+    uint64_t tsc = device_step_cycles(hw->device_time, hw->sub_tick ? *hw->sub_tick : 0, XBOX_CPU_HZ);
     if (tsc < hw->tsc_last + TSC_STEP) tsc = hw->tsc_last + TSC_STEP;
     hw->tsc_last = tsc;
     return tsc;
@@ -601,6 +602,9 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.register_io(0x43, pit_io_read, pit_io_write, &hw->pit);
 
     hw->pit.pic  = &hw->pic;
+    hw->sub_tick     = &exec.tick_counter;
+    hw->pit.clock    = &hw->device_time;
+    hw->pit.sub_tick = &exec.tick_counter;
     hw->misc.pit = &hw->pit;   // port 0x61: channel 2 gate and OUT
 
     hw->cmos.pic = &hw->pic;
@@ -615,7 +619,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.tick_fn       = hw_tick_callback;
     exec.tick_fn_burst = hw_tick_burst_callback;
     exec.tick_user     = hw;
-    exec.tick_period   = 1024;
+    exec.tick_period   = DEVICE_STEPS_PER_TICK;
 
     exec.register_io(0x61, sysctl_read, sysctl_write, &hw->misc);
     exec.register_io(0x80, post_code_read, post_code_write, &hw->misc);
@@ -649,6 +653,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // ACPI block (I/O 0x8000): PM1a, the PM timer (read from the device
     // clock), GPE0, GPIO.
     hw->acpi.clock = &hw->device_time;
+    hw->acpi.sub_tick = &exec.tick_counter;
     hw->acpi.pic = &hw->pic;
     hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
     hw->smbus.extsmi_user = &hw->acpi;
@@ -662,9 +667,8 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         {0x24, 0x9C, acpi_other_read, acpi_other_write, &hw->acpi},
         {0xDA, 0x26, acpi_other_read, acpi_other_write, &hw->acpi},
     });
-    // The PM timer only follows the device clock: polling loops on it may
-    // be skipped up to the next device tick (Executor::poll_fast_forward).
-    exec.add_pure_io_read(0x8008, 4);
+    // No port is a pure read (Executor::add_pure_io_read: a value that only
+    // changes with device ticks): the PM timer counts within a tick too.
     if (const char* ff = std::getenv("XERMU_POLL_FF")) exec.poll_fast_forward = std::atoi(ff) != 0;
 
     // NV2A PFIFO: The GPU compute shader is the sole method dispatcher.
