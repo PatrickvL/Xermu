@@ -14,6 +14,10 @@
 // Without the key, or when the hash does not verify, the game region is
 // North America and XboxHDKey stays zero.
 #include "ke.h"
+#include "ps.h"
+
+extern "C" ULONG HalBootSMCVideoMode;
+extern "C" NTSTATUS XBOXAPI HalInitiateShutdown();
 
 extern "C" UCHAR XboxEEPROMKey[16];
 extern "C" UCHAR XboxHDKey[16];
@@ -118,11 +122,114 @@ extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOO
 }
 XK_EXPORT(HalWriteSMBusValue);
 
-extern "C" NTSTATUS XBOXAPI HalReadSMCTrayState(ULONG* state, ULONG* count) {
+// ---- SMC events ---------------------------------------------------------------
+//
+// The SMC reports button presses, tray movements and A/V pack changes on
+// EXTSMI#: GPE0_STS bit 1 in the ACPI block, which raises the SCI on IRQ 12
+// until written back.  The ISR acknowledges it and queues a DPC; the DPC
+// reads INTERRUPT_REASON (0x11, which clears it) and acts, as nboxkrnl's
+// HalpSciIsr / HalpSciDpcRoutine and Xbox Linux's xbox-extsmi do:
+//   0x20 eject button: open the tray if it is closed, else close it (TRAY_EJECT);
+//   0x04 tray opening, 0x02 tray closed, 0x40 tray closing: count a change and
+//        read TRAY_STATE afresh next time;
+//   0x01 power button: HalInitiateShutdown (on a thread of its own, not in the DPC);
+//   0x08 / 0x10 A/V pack plugged in / unplugged: read AV_PACK again.
+namespace {
+
+constexpr UCHAR SMC = 0x10;
+constexpr UCHAR SMC_TRAY_STATE = 0x03, SMC_AV_PACK = 0x04, SMC_TRAY_EJECT = 0x0C, SMC_INTERRUPT_REASON = 0x11,
+                SMC_INTERRUPT_ENABLE = 0x1A;
+constexpr ULONG TRAY_OPEN = 0x10, TRAY_NO_MEDIA = 0x40, TRAY_MEDIA = 0x60;
+constexpr USHORT ACPI_GPE0_STS = 0x8020;
+constexpr USHORT GPE0_EXTSMI = 0x0002;
+
+KDPC g_sci_dpc;
+KEVENT g_power_event;
+ULONG g_tray_state = ~0u;   // ~0: read TRAY_STATE next time
+ULONG g_tray_changes;
+ULONG g_av_pack = ~0u;      // the SMC's AV_PACK now; ~0: not read yet
+
+ULONG read_tray() {
     ULONG v = 0;
-    NTSTATUS s = transact(0x10, 0x03, false, false, &v);
-    if (state) *state = v & 0x70;
-    if (count) *count = 0;
+    if (!XK_NT_SUCCESS(transact(SMC, SMC_TRAY_STATE, false, false, &v))) return ~0u;
+    v &= 0x70;
+    return v == TRAY_NO_MEDIA || v == TRAY_MEDIA ? v : TRAY_OPEN;
+}
+
+void sci_isr() {
+    outw(ACPI_GPE0_STS, GPE0_EXTSMI);   // dismiss
+    KeInsertQueueDpc(&g_sci_dpc, nullptr, nullptr);
+}
+
+VOID XBOXAPI sci_dpc(KDPC*, void*, void*, void*) {
+    ULONG reason = 0;
+    if (!XK_NT_SUCCESS(transact(SMC, SMC_INTERRUPT_REASON, false, false, &reason))) return;
+    if (reason & 0x20) {   // eject button
+        const ULONG tray = read_tray();
+        ULONG eject = tray == TRAY_NO_MEDIA || tray == TRAY_MEDIA ? 0 : 1;
+        transact(SMC, SMC_TRAY_EJECT, false, true, &eject);
+    }
+    if (reason & (0x04 | 0x02 | 0x40)) {   // the tray moved
+        ++g_tray_changes;
+        g_tray_state = ~0u;
+    }
+    if (reason & (0x08 | 0x10)) {   // A/V pack plugged in or unplugged
+        ULONG v = 0;
+        if (XK_NT_SUCCESS(transact(SMC, SMC_AV_PACK, false, false, &v))) g_av_pack = v & 0xFF;
+    }
+    if (reason & 0x01) KeSetEvent(&g_power_event, 0, false);   // power button
+}
+
+VOID XBOXAPI power_thread(void*, void*) {
+    KeWaitForSingleObject(&g_power_event, 0 /*Executive*/, 0 /*KernelMode*/, false, nullptr);
+    xk_printf("[hal] power button: shutting down\n");
+    HalInitiateShutdown();
+}
+
+}  // namespace
+
+// Once the scheduler runs: the SMC's events on, IRQ 12 taken.
+void xk_smc_start() {
+    KeInitializeDpc(&g_sci_dpc, (void*)sci_dpc, nullptr);
+    KeInitializeEvent(&g_power_event, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, false);
+    xk_create_thread(nullptr, 0, 0x2000, 0, nullptr, reinterpret_cast<void*>(power_thread), nullptr, false, nullptr,
+                     nullptr);
+    xk_set_irq_handler(12, sci_isr, 0);
+    ULONG one = 1;
+    transact(SMC, SMC_INTERRUPT_ENABLE, false, true, &one);
+}
+
+// The A/V pack connected now (the SMC's AV_PACK); HalBootSMCVideoMode keeps
+// the one present at boot.
+ULONG xk_current_av_pack() {
+    if (g_av_pack == ~0u) {
+        ULONG v = 0;
+        if (!XK_NT_SUCCESS(transact(SMC, SMC_AV_PACK, false, false, &v))) return HalBootSMCVideoMode;
+        g_av_pack = v & 0xFF;
+    }
+    return g_av_pack;
+}
+
+// State: TRAY_OPEN, TRAY_NO_MEDIA or TRAY_MEDIA; Count: how often the tray
+// moved since boot.
+extern "C" NTSTATUS XBOXAPI HalReadSMCTrayState(ULONG* state, ULONG* count) {
+    KIRQL old = xk_raise_irql(DISPATCH_LEVEL);
+    ULONG tray = g_tray_state, changes = g_tray_changes;
+    xk_lower_irql(old);
+    NTSTATUS s = X_STATUS_SUCCESS;
+    if (tray == ~0u) {
+        tray = read_tray();
+        if (tray == ~0u) {
+            s = (NTSTATUS)0xC0000185;   // STATUS_IO_DEVICE_ERROR
+            tray = TRAY_OPEN;
+        } else {
+            old = xk_raise_irql(DISPATCH_LEVEL);
+            if (changes == g_tray_changes) g_tray_state = tray;
+            xk_lower_irql(old);
+        }
+    }
+    if (state) *state = tray;
+    if (count) *count = changes;
     return s;
 }
 XK_EXPORT(HalReadSMCTrayState);

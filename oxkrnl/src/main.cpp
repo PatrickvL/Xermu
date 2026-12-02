@@ -100,6 +100,7 @@ extern "C" [[noreturn]] void XKCDECL xk_main(ULONG magic, ULONG boot_info_pa) {
     xk_printf("[ke] clock running: KeTickCount=%u, performance counter +%u over 10 ticks\n", KeTickCount,
               (ULONG)(pc1 - pc0));
 
+    xk_smc_start();
     if (bi && (bi->flags & XK_BOOT_SELFTEST)) {
         xk_start_selftest();
     } else {

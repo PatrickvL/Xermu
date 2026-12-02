@@ -115,6 +115,12 @@ extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine) {
         xk_run_shutdown_notifications();
         xk_printf("[hal] HalReturnToFirmware(1): reset through the SMC\n");
         HalWriteSMBusValue(0x20, 0x02, 0, 0x01);
+    } else if (routine == 0) {
+        // Halt: the notifications, then the SMC powers the console off.
+        xk_begin_shutdown();
+        xk_run_shutdown_notifications();
+        xk_printf("[hal] HalReturnToFirmware(0): power off through the SMC\n");
+        HalWriteSMBusValue(0x20, 0x02, 0, 0x80);
     } else {
         xk_printf("[hal] HalReturnToFirmware(%u): halting\n", routine);
     }

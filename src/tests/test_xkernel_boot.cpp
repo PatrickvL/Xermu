@@ -42,6 +42,8 @@
 namespace {
 
 struct Press { uint64_t from, to; int analog; uint16_t buttons; };
+// The front panel and the A/V connector at a step: eject, power, av=PACK.
+struct Panel { uint64_t at; std::string action; bool done; };
 
 // "S:B[:N]" (S and N in millions of instructions).
 bool parse_press(const std::string& v, Press& p) {
@@ -180,6 +182,59 @@ std::vector<uint8_t> make_reboot_test_xbe() {
     return f;
 }
 
+// The SMC events test's XBE (same layout).  It registers a shutdown
+// notification (which prints a line), then every 10 ms reads
+// HalReadSMCTrayState and AvSendTVEncoderOption(AV_QUERY_AV_CAPABILITIES)
+// and prints the three values whenever one of them changed.
+std::vector<uint8_t> make_smc_test_xbe() {
+    std::vector<uint8_t> f = make_test_xbe();
+    constexpr uint32_t THUNKS = 0x11800, STR_EV = 0x11900, STR_SD = 0x11940, STATE = 0x11A00, COUNT = 0x11A04,
+                       AV = 0x11A08, PREV = 0x11A0C /* 3 dwords */, INTERVAL = 0x11A18, REG = 0x11A20;
+    // DbgPrint, HalReadSMCTrayState, AvSendTVEncoderOption, KeDelayExecutionThread,
+    // HalRegisterShutdownNotification.
+    const uint32_t ords[] = {8, 9, 2, 99, 47, 0};
+    memset(&f[0x1800], 0, 0x800);
+    for (int i = 0; i < 6; ++i) put32(f, 0x1800 + 4 * i, ords[i] ? (0x80000000u | ords[i]) : 0);
+    const char* ev = "xbe: smc tray %02x count %u av %08x\n";
+    const char* sd = "xbe: shutdown notification\n";
+    memcpy(&f[STR_EV - 0x10000], ev, strlen(ev) + 1);
+    memcpy(&f[STR_SD - 0x10000], sd, strlen(sd) + 1);
+    memset(&f[PREV - 0x10000], 0xFF, 12);                    // nothing printed yet
+    put32(f, INTERVAL - 0x10000, uint32_t(-100000));         // 10 ms, relative
+    put32(f, INTERVAL - 0x10000 + 4, 0xFFFFFFFFu);
+
+    std::vector<uint8_t> code;
+    auto b = [&](std::initializer_list<uint8_t> bytes) { code.insert(code.end(), bytes); };
+    auto d = [&](uint32_t x) { for (int i = 0; i < 4; ++i) code.push_back((uint8_t)(x >> (8 * i))); };
+    auto call_thunk = [&](int i) { b({0xFF, 0x15}); d(THUNKS + 4 * i); };
+    auto jcc8 = [&](uint8_t op) { b({op, 0}); return code.size() - 1; };   // patched by `here`
+    auto here = [&](size_t at) { code[at] = (uint8_t)(code.size() - (at + 1)); };
+    const uint32_t vars[3] = {STATE, COUNT, AV};
+    b({0x6A, 0x01, 0x68}); d(REG); call_thunk(4);             // HalRegisterShutdownNotification(&reg, TRUE)
+    const size_t loop = code.size();
+    b({0x68}); d(COUNT); b({0x68}); d(STATE); call_thunk(1);  // HalReadSMCTrayState(&state, &count)
+    b({0x68}); d(AV); b({0x6A, 0x00, 0x6A, 0x06, 0x6A, 0x00}); call_thunk(2);   // AvSendTVEncoderOption(0, 6, 0, &av)
+    size_t to_print[2];
+    for (int i = 0; i < 3; ++i) {                             // any value changed?
+        b({0xA1}); d(vars[i]); b({0x3B, 0x05}); d(PREV + 4 * i);
+        if (i < 2) to_print[i] = jcc8(0x75);                  // jne print
+    }
+    const size_t to_delay = jcc8(0x74);                       // je delay
+    here(to_print[0]); here(to_print[1]);
+    b({0xFF, 0x35}); d(AV); b({0xFF, 0x35}); d(COUNT); b({0xFF, 0x35}); d(STATE);
+    b({0x68}); d(STR_EV); call_thunk(0); b({0x83, 0xC4, 0x10});   // DbgPrint(ev, state, count, av)
+    for (int i = 0; i < 3; ++i) { b({0xA1}); d(vars[i]); b({0xA3}); d(PREV + 4 * i); }
+    here(to_delay);
+    b({0x68}); d(INTERVAL); b({0x6A, 0x00, 0x6A, 0x00}); call_thunk(3);   // KeDelayExecutionThread(KernelMode, FALSE, &10 ms)
+    b({0xE9}); d((uint32_t)(loop - (code.size() + 4)));       // jmp loop
+    const uint32_t routine = 0x11000 + (uint32_t)code.size();  // the notification: DbgPrint(sd); ret 4
+    b({0x68}); d(STR_SD); call_thunk(0); b({0x83, 0xC4, 0x04, 0xC2, 0x04, 0x00});
+    put32(f, REG - 0x10000, routine);                         // HAL_SHUTDOWN_REGISTRATION: routine, priority 0
+    memset(&f[0x1000], 0, 0x800);
+    memcpy(&f[0x1000], code.data(), code.size());
+    return f;
+}
+
 // An XDVDFS disc holding one file, default.xbe.
 std::vector<uint8_t> make_xbe_disc(const std::vector<uint8_t>& xbe) {
     constexpr uint32_t SECTOR = 2048, FILE_SECTOR = 34;
@@ -259,7 +314,7 @@ std::vector<uint8_t> make_fatx_disk() {
 //   test.txt      "Hello, XDVDFS!\n" at sector 44
 // Directories are binary trees: "MEDIA" is the root node, "BIG.BIN" its left
 // child, "TEST.TXT" its right one (entries compare upper-cased).
-std::vector<uint8_t> make_xdvdfs_disc() {
+std::vector<uint8_t> make_xdvdfs_disc(const char* test_txt = "Hello, XDVDFS!\n") {
     constexpr uint32_t SECTOR = 2048, SECTORS = 48;
     std::vector<uint8_t> disc((size_t)SECTORS * SECTOR, 0);
     auto put16 = [&](size_t off, uint16_t v) { memcpy(&disc[off], &v, 2); };
@@ -293,7 +348,7 @@ std::vector<uint8_t> make_xdvdfs_disc() {
     dirent(media + 0, 0, 0, 40, 7, 0x01, "readme.txt");
     memcpy(&disc[40 * SECTOR], "Readme\n", 7);
     for (uint32_t i = 0; i < 5000; ++i) disc[41 * SECTOR + i] = (uint8_t)((i * 7 + 3) & 0xFF);
-    memcpy(&disc[44 * SECTOR], "Hello, XDVDFS!\n", 15);
+    memcpy(&disc[44 * SECTOR], test_txt, 15);
     return disc;
 }
 
@@ -302,7 +357,8 @@ std::vector<uint8_t> make_xdvdfs_disc() {
 int main(int argc, char** argv) {
     std::string kernel = XERMU_KERNEL_IMAGE, xbe, dvd;
     uint64_t steps = 400'000'000;
-    bool selftest = false, quick_reboot = false;
+    bool selftest = false, quick_reboot = false, smc_events = false;
+    std::vector<Panel> panel;
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0;
     xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
@@ -314,6 +370,19 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--quick-reboot")) quick_reboot = true;
+        else if (!strcmp(argv[i], "--smc-events")) smc_events = true;
+        else if (!strcmp(argv[i], "--panel") && i + 1 < argc) {
+            const std::string v = argv[++i];
+            const size_t c = v.find(':');
+            uint8_t pack = 0;
+            if (c == std::string::npos ||
+                !(v.substr(c + 1) == "eject" || v.substr(c + 1) == "power" ||
+                  (v.compare(c + 1, 3, "av=") == 0 && xbox::smc::av_pack_from_name(v.c_str() + c + 4, pack)))) {
+                fprintf(stderr, "bad --panel %s\n", v.c_str());
+                return 2;
+            }
+            panel.push_back({strtoull(v.substr(0, c).c_str(), nullptr, 10) * 1'000'000, v.substr(c + 1), false});
+        }
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
@@ -330,7 +399,7 @@ int main(int argc, char** argv) {
         }
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] "
-                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]...\n",
+                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]... [--smc-events] [--panel S:eject|power|av=PACK]...\n",
                     argv[0]);
             return 2;
         }
@@ -349,6 +418,20 @@ int main(int argc, char** argv) {
         dvd = tmp_dvd;
         xbe.clear();
         selftest = false;
+    }
+    if (smc_events) {   // the SMC events test's XBE as default.xbe of a disc
+        tmp_dvd = "test_xkernel_smc_events.iso";
+        const std::vector<uint8_t> disc = make_xbe_disc(make_smc_test_xbe());
+        FILE* fp = fopen(tmp_dvd.c_str(), "wb");
+        if (!fp || fwrite(disc.data(), 1, disc.size(), fp) != disc.size()) { printf("cannot write %s\n", tmp_dvd.c_str()); return 1; }
+        fclose(fp);
+        dvd = tmp_dvd;
+        xbe.clear();
+        selftest = false;
+        if (panel.empty())   // eject (open), eject (close), A/V pack swaps, power
+            for (auto [at, what] : {std::pair<uint64_t, const char*>{60, "eject"}, {80, "eject"}, {100, "av=composite"},
+                                    {120, "av=none"}, {140, "av=vga"}, {160, "power"}})
+                panel.push_back({at * 1'000'000, what, false});
     }
     const bool synthetic = xbe.empty() && dvd.empty() && !selftest;
     std::string tmp_xbe;
@@ -371,7 +454,8 @@ int main(int argc, char** argv) {
     cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
     sys.hw->uart.sink = uart_sink;
-    std::vector<uint8_t> fatx_disk, dvd_disc;
+    std::vector<uint8_t> fatx_disk, dvd_disc, second_disc;
+    int swap_step = 0;   // the self-test's disc swap: 0 waiting, 1 tray opening, 2 done
     xbox::XkernelDisk title_disk;
     if (selftest) {   // XkBootInfo at EBX
         XkBootInfo bi;
@@ -400,6 +484,7 @@ int main(int argc, char** argv) {
         // And an XDVDFS disc in the DVD drive for the CD-ROM self-test.
         dvd_disc = make_xdvdfs_disc();
         sys.hw->ide.dvd.attach_disc(dvd_disc.data(), dvd_disc.size());
+        second_disc = make_xdvdfs_disc("Second disc!!!\n");   // for the disc swap test
     } else if (!synthetic) {
         // A title: give it a formatted hard disk to mount its drives on.
         title_disk = xbox::xkernel_title_disk(xbox::xkernel_cache_mb_from_env());   // XERMU_XKERNEL_CACHE_MB
@@ -417,7 +502,43 @@ int main(int argc, char** argv) {
     constexpr uint64_t SLICE = 2'000'000;   // well below a frame (about 24M instructions)
     uint32_t frames = 0;
     const bool progress = getenv("XERMU_XKERNEL_PROGRESS") != nullptr;   // a line every 10M steps
+    bool powered_off = false;
+    uint64_t power_pressed = 0;
     while (done < steps) {
+        if (selftest && swap_step < 2) {   // eject, the other disc in the open tray, eject again
+            auto& smb = sys.hw->smbus;
+            if (swap_step == 0 && contains("[selftest] disc swap: press eject")) {
+                smb.press_eject();
+                swap_step = 1;
+            } else if (swap_step == 1 && smb.tray_state() == xbox::smc::TRAY_OPEN) {
+                sys.hw->ide.dvd.attach_disc(second_disc.data(), second_disc.size());
+                smb.press_eject();
+                swap_step = 2;
+                printf("\n[test] disc swapped at %llu M steps\n", (unsigned long long)(done / 1'000'000));
+            }
+        }
+        if (selftest) {   // the A/V pack the self-test asks for
+            static size_t av_seen = 0;
+            const char* tag = "[selftest] av pack: ";
+            for (size_t p = g_out.find(tag, av_seen); p != std::string::npos; p = g_out.find(tag, av_seen)) {
+                const size_t e = g_out.find('\n', p);
+                if (e == std::string::npos) break;
+                const std::string name = g_out.substr(p + strlen(tag), e - p - strlen(tag));
+                uint8_t pack = 0;
+                if (xbox::smc::av_pack_from_name(name.c_str(), pack)) sys.hw->smbus.set_av_pack(pack);
+                av_seen = e;
+            }
+        }
+        for (Panel& p : panel) {   // the front panel as the script says
+            if (p.done || done < p.at) continue;
+            p.done = true;
+            auto& smb = sys.hw->smbus;
+            if (p.action == "eject") smb.press_eject();
+            else if (p.action == "power") { smb.press_power(); power_pressed = done; }
+            else { uint8_t pack = 0; xbox::smc::av_pack_from_name(p.action.c_str() + 3, pack); smb.set_av_pack(pack); }
+            printf("\n[test] panel at %llu M: %s; tray state %02X\n", (unsigned long long)(done / 1'000'000),
+                   p.action.c_str(), smb.tray_state());
+        }
         if (!presses.empty()) {   // controller 1 as the script says
             xbox::XboxPadInput& pad = sys.hw->pads[0];
             pad.buttons = 0;
@@ -431,6 +552,10 @@ int main(int argc, char** argv) {
         sys.exec->ctx.halted = false;
         RunExit why = sys.exec->run(sys.exec->ctx.eip, SLICE);
         done += SLICE;
+        if (sys.hw->smbus.smc_power_request.load() & xbox::smc::POWER_SHUTDOWN) {   // the SMC powered off
+            powered_off = true;
+            break;
+        }
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
         // (A quick reboot does not stop the kernel: it starts the next image.)
         if (contains("): halting") || contains("panic") || contains("[selftest] done")) break;
@@ -478,6 +603,7 @@ int main(int argc, char** argv) {
                pic.master.irr, pic.master.isr, pic.master.imr, pic.master.elcr, pic.master.level, pic.slave.irr,
                pic.slave.isr, pic.slave.imr, pic.slave.elcr, pic.slave.level);
     }
+    const unsigned sys_power_request = sys.hw->smbus.smc_power_request.load();
     sys.shutdown();
     if (!tmp_xbe.empty()) remove(tmp_xbe.c_str());
     if (!tmp_dvd.empty()) remove(tmp_dvd.c_str());
@@ -524,10 +650,46 @@ int main(int argc, char** argv) {
         }
         if (count("[ki] GDT, IDT and TSS loaded") != 2) { printf("[test] the kernel did not start twice\n"); ++failed; }
         if (!contains("[hal] HalReturnToFirmware(2): quick reboot into \\Device\\CdRom0\\default.xbe") ||
-            !contains("[hal] quick reboot 1: ") || !contains("[hal] HalReturnToFirmware(0): halting")) {
+            !contains("[hal] quick reboot 1: ") || !contains("[hal] HalReturnToFirmware(0): power off through the SMC")) {
             printf("[test] the quick reboot's kernel lines are missing\n");
             ++failed;
         }
+    }
+    if (smc_events) {
+        // What the title saw, change by change: the tray (state, count) and the
+        // A/V pack (AV_QUERY_AV_CAPABILITIES' low byte, AV_PACK_*).
+        struct Seen { unsigned tray, count, pack; };
+        std::vector<Seen> seen;
+        for (size_t p = g_out.find("xbe: smc tray "); p != std::string::npos; p = g_out.find("xbe: smc tray ", p + 1)) {
+            unsigned t = 0, c = 0, av = 0;
+            if (sscanf(g_out.c_str() + p, "xbe: smc tray %x count %u av %x", &t, &c, &av) == 3) seen.push_back({t, c, av & 0xFF});
+        }
+        // HDTV at boot; eject: open (0x10), eject: closed with the disc (0x60);
+        // then composite (AV_PACK_STANDARD 1), none (0), VGA (5).
+        const Seen want[] = {{0x60, 0, 4}, {0x10, 1, 4}, {0x60, 2, 4}, {0x60, 2, 1}, {0x60, 2, 0}, {0x60, 2, 5}};
+        bool same = seen.size() == std::size(want);
+        for (size_t i = 0; same && i < seen.size(); ++i)
+            same = seen[i].tray == want[i].tray && seen[i].count == want[i].count && seen[i].pack == want[i].pack;
+        if (!same) {
+            printf("[test] the title saw other SMC changes than expected:");
+            for (const Seen& v : seen) printf(" (%02X %u %u)", v.tray, v.count, v.pack);
+            printf("\n");
+            ++failed;
+        }
+        const size_t notified = g_out.find("xbe: shutdown notification"),
+                     off = g_out.find("[hal] HalReturnToFirmware(0): power off through the SMC");
+        if (notified == std::string::npos || off == std::string::npos || notified > off) {
+            printf("[test] the power button did not run the shutdown notification before the power-off\n");
+            ++failed;
+        }
+        if (!powered_off || sys_power_request != xbox::smc::POWER_SHUTDOWN) {
+            printf("[test] the SMC was not told to power off (POWER_OFF %02X)\n", sys_power_request);
+            ++failed;
+        } else {
+            printf("[test] powered off %llu M steps after the power button\n",
+                   (unsigned long long)((done - power_pressed) / 1'000'000));
+        }
+        if (contains("panic")) { printf("[test] kernel panic\n"); ++failed; }
     }
     if (frames < expect_frames) { printf("[test] %u frames presented, expected %u\n", frames, expect_frames); ++failed; }
     if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {

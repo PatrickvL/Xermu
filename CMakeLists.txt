@@ -1194,6 +1194,8 @@ if(_xk_enable)
     set_tests_properties(xkernel_selftest PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     add_test(NAME xkernel_quick_reboot COMMAND test_xkernel_boot --quick-reboot WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
     set_tests_properties(xkernel_quick_reboot PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
+    add_test(NAME xkernel_smc_events COMMAND test_xkernel_boot --smc-events WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
+    set_tests_properties(xkernel_smc_events PROPERTIES LABELS kernel FIXTURES_REQUIRED xkernel_image SKIP_RETURN_CODE 77)
     # The same with a development kit's 128 MB (the second instance memory copy)
     # and a Focus video encoder (the Av set-up of the other common board).
     add_test(NAME xkernel_selftest_128mb COMMAND test_xkernel_boot --selftest --ram 128 --encoder focus

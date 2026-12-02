@@ -89,7 +89,7 @@ ULONG AvpSMCVideoModeToAVPack(ULONG VideoMode)
 // Source: Cxbx-Reloaded
 ULONG AvpQueryAvCapabilities()
 {
-	ULONG AvPack = AvpSMCVideoModeToAVPack(HalBootSMCVideoMode);
+	ULONG AvPack = AvpSMCVideoModeToAVPack(xk_current_av_pack());   // the pack connected now
 	ULONG Type, ResultSize;
 
 	// First, read the factory AV settings
