@@ -33,6 +33,9 @@
 //                          instant: IDE DMA and PIO take no bus time (not
 //                          hardware timing; accurate while the network is
 //                          on).  The RESULT line names the timing in effect.
+//     --video-standard V   auto (default: the EEPROM's own; XERMU_VIDEO_STANDARD
+//                          sets it), ntsc-m, ntsc-j, pal-i or pal-m
+//     --pal60              the EEPROM's PAL-60 bit (with pal-i)
 //   Under --xkernel a step is --step-size guest instructions run straight
 //   through (the kernel's idle loop and ISRs included); under HLE it is a
 //   scheduler step of the host-side kernel.  The same step number is about,
@@ -95,6 +98,8 @@ struct Options {
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     uint8_t av_pack = xbox::smc::AVPACK_HDTV;   // --av-pack
     xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing
+    xbox::VideoStandard video_standard = xbox::video_standard_from_env();   // --video-standard
+    bool pal60 = xbox::pal60_from_env();                                    // --pal60
     uint32_t raster_from = 0;     // --raster-from: parse-only GPU pusher before this step
     double time_limit = 0;
     double guest_seconds = 0;     // --guest-seconds: device-time budget
@@ -163,6 +168,10 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--av-pack" && (v = next())) {
             if (!xbox::smc::av_pack_from_name(v, o.av_pack)) { fprintf(stderr, "bad --av-pack %s\n", v); return false; }
         }
+        else if (a == "--video-standard" && (v = next())) {
+            if (!xbox::video_standard_from_name(v, o.video_standard)) { fprintf(stderr, "bad --video-standard %s\n", v); return false; }
+        }
+        else if (a == "--pal60") o.pal60 = true;
         else if (a == "--ide-timing" && (v = next())) {
             if (!xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
         }
@@ -547,6 +556,8 @@ int capture_main(int argc, char** argv) {
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default
     cfg.options.av_pack = opt.av_pack;
     cfg.options.ide_timing = opt.ide_timing;
+    cfg.options.video_standard = opt.video_standard;
+    cfg.options.pal60 = opt.pal60;
     cfg.bios_path = opt.bios;
     const bool lle = !opt.bios.empty();
     const bool xkernel = !opt.kernel.empty() || lle;   // plain execution from here on
@@ -729,11 +740,12 @@ int capture_main(int argc, char** argv) {
     auto* c = renderer.ctl();
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
-           "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s\n",
+           "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND,
            c->stat_methods, c->stat_draws, c->stat_clears,
            c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored",
-           (unsigned long long)sys.exec->poll_skipped, xbox::ide_timing_name(sys.hw->ide_timing));
+           (unsigned long long)sys.exec->poll_skipped, xbox::ide_timing_name(sys.hw->ide_timing),
+           xbox::video_standard_name(sys.hw->video_standard), sys.hw->pal60 ? "+pal60" : "");
     fflush(stdout);
 
     vkDeviceWaitIdle(vk.device);

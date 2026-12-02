@@ -250,6 +250,10 @@ struct SmbusState {
     VideoEncoder video_encoder = VideoEncoder::Conexant;
     uint8_t encoder_regs[256] = {};
     uint8_t encoder_ptr = 0;
+    // Called after the guest writes encoder registers (setup.hpp: the
+    // refresh rate follows the encoder's timing).
+    void (*encoder_written)(void* user) = nullptr;
+    void* encoder_written_user = nullptr;
     uint8_t adm_ptr = 0;           // ADM1032 address pointer (receive byte)
 
     SmbusState() {
@@ -404,6 +408,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 if (is_read) { lo = e[cmd]; hi = e[(uint8_t)(cmd + 1)]; }
                 else { e[cmd] = lo; if (cmd < 255) e[cmd + 1] = hi; }   // writes stop at the last register
                 s->encoder_ptr = (uint8_t)(cmd + 2);
+                if (!is_read && s->encoder_written) s->encoder_written(s->encoder_written_user);
             } else if (proto == smbus::GE_RW_BLOCK) {
                 if (is_read) {
                     int block_len = s->regs[smbus::DATA];
@@ -416,6 +421,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 if (is_read) lo = e[cmd];
                 else e[cmd] = lo;
                 s->encoder_ptr = (uint8_t)(cmd + 1);
+                if (!is_read && s->encoder_written) s->encoder_written(s->encoder_written_user);
             }
         } else if (dev_addr == smbus::DEV_EEPROM) {
             if (proto == smbus::GE_RW_BLOCK) {

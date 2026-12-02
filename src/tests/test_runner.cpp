@@ -164,7 +164,7 @@ int main(int argc, char** argv) {
     static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--video-standard auto|ntsc-m|ntsc-j|pal-i|pal-m] [--pal60] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -192,6 +192,8 @@ int main(int argc, char** argv) {
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
     uint32_t ram_mb = 0;       // Xbox modes: guest RAM (64/128/256 MB; 0 = default)
     xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing / XERMU_IDE_TIMING
+    xbox::VideoStandard video_standard = xbox::video_standard_from_env();   // --video-standard / XERMU_VIDEO_STANDARD
+    bool pal60 = xbox::pal60_from_env();                                    // --pal60 / XERMU_PAL60
     int argi = 1;
 
     while (argi < argc && argv[argi][0] == '-') {
@@ -210,6 +212,15 @@ int main(int argc, char** argv) {
         } else if (strcmp(argv[argi], "--ram") == 0 && argi + 1 < argc) {
             ram_mb = (uint32_t)atoi(argv[argi + 1]);
             argi += 2;
+        } else if (strcmp(argv[argi], "--video-standard") == 0 && argi + 1 < argc) {
+            if (!xbox::video_standard_from_name(argv[argi + 1], video_standard)) {
+                fprintf(stderr, "bad --video-standard %s (auto, ntsc-m, ntsc-j, pal-i or pal-m)\n", argv[argi + 1]);
+                return 1;
+            }
+            argi += 2;
+        } else if (strcmp(argv[argi], "--pal60") == 0) {
+            pal60 = true;
+            argi += 1;
         } else if (strcmp(argv[argi], "--ide-timing") == 0 && argi + 1 < argc) {
             if (!xbox::ide_timing_from_name(argv[argi + 1], ide_timing)) {
                 fprintf(stderr, "bad --ide-timing %s (accurate or instant)\n", argv[argi + 1]);
@@ -292,6 +303,8 @@ int main(int argc, char** argv) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
+        cfg.options.video_standard = video_standard;
+        cfg.options.pal60 = pal60;
         cfg.bios_path = bios_path;
         if (mcpx_path) cfg.mcpx_path = mcpx_path;
         if (rc4_key_path) cfg.rc4_key_path = rc4_key_path;
@@ -393,6 +406,8 @@ int main(int argc, char** argv) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
+        cfg.options.video_standard = video_standard;
+        cfg.options.pal60 = pal60;
         cfg.kernel_path = nboxkrnl_path;
         cfg.xbe_path = argv[argi];
 
@@ -444,6 +459,8 @@ int main(int argc, char** argv) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
+        cfg.options.video_standard = video_standard;
+        cfg.options.pal60 = pal60;
         cfg.kernel_path = kernel_path;
         cfg.xbe_path = argv[argi];
 
@@ -479,6 +496,8 @@ int main(int argc, char** argv) {
             xbox::BootConfig cfg;
             cfg.options.ram_size = ram_mb << 20;
             cfg.options.ide_timing = ide_timing;
+            cfg.options.video_standard = video_standard;
+            cfg.options.pal60 = pal60;
             // Scan data/ for nboxkrnl, BIOS, keys, etc.
             xbox::scan_boot_files(cfg, "data");
             // Keep the explicit XBE (or XISO) from command line
@@ -562,6 +581,8 @@ int main(int argc, char** argv) {
         xbox::BootConfig cfg;
         cfg.options.ram_size = ram_mb << 20;
         cfg.options.ide_timing = ide_timing;
+        cfg.options.video_standard = video_standard;
+        cfg.options.pal60 = pal60;
         (is_xiso ? cfg.xiso_path : cfg.xbe_path) = bin_path;
 
         xbox::XboxSystem sys;
@@ -607,6 +628,8 @@ int main(int argc, char** argv) {
     if (xbox_mode) {
         xbox::XboxOptions xopts;
         xopts.ide_timing = ide_timing;
+        xopts.video_standard = video_standard;
+        xopts.pal60 = pal60;
         hw = xbox::xbox_setup(*exec, xopts);
     } else {
         memset(test_mmio_regs, 0, sizeof(test_mmio_regs));

@@ -398,10 +398,17 @@ struct Nv2aState {
     uint32_t vblank_counter = 0;
     // Ticks between vblanks without a device clock (unit tests).
     static constexpr uint32_t VBLANK_PERIOD = 600;
-    // Ticks between vblanks: NTSC, 59.94 Hz of the device clock (VBLANK_PERIOD
-    // without one).
+    // The refresh rate, refresh_num / refresh_den Hz: 60000/1001 (59.94 Hz,
+    // 525-line timing) unless the Xbox setup sets another (setup.hpp
+    // xbox_set_refresh: the video standard, the encoder's programmed timing).
+    uint64_t refresh_num = 60000, refresh_den = 1001;
+    // Lines a frame for the RASTER register: 625 at 50 Hz, else 525
+    // (assumed from the TV standard; the CRTC's vertical total is not read).
+    uint32_t raster_lines = 525;
+    // Ticks between vblanks at the refresh rate (VBLANK_PERIOD without a
+    // device clock).
     uint32_t vblank_period() const {
-        return device_clock_hz ? uint32_t(uint64_t(device_clock_hz) * 1001 / 60000) : VBLANK_PERIOD;
+        return device_clock_hz ? uint32_t(uint64_t(device_clock_hz) * refresh_den / refresh_num) : VBLANK_PERIOD;
     }
 
     // Captured initial DMA_GET at the moment DMA push is first enabled.
@@ -1162,7 +1169,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         // RASTER: current scanline (computed from vblank_counter).
         // NTSC: 525 lines total, 480 visible. Map counter to scanline.
         if (r == pcrtc::RASTER) {
-            uint32_t line = uint32_t(uint64_t(nv->vblank_counter) * pcrtc::NTSC_TOTAL_LINES / nv->vblank_period());
+            uint32_t line = uint32_t(uint64_t(nv->vblank_counter) * nv->raster_lines / nv->vblank_period());
             return line;
         }
         if (r / 4 < Nv2aState::PCRTC_COUNT) return nv->pcrtc_regs[r / 4];

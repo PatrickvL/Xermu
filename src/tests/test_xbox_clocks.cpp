@@ -5,6 +5,9 @@
 //   - the PIT counts at 1,125,000 Hz (the Xbox's 8254 clock), so a guest
 //     that calibrates the PM timer against a 10 ms PIT period (11,250
 //     counts) finds 33,750 ticks.
+//   - the video standard: the EEPROM's 0x58 value and checksum, and the
+//     vblank rate (59.94 Hz NTSC, 50 Hz PAL-I, then what the Conexant
+//     encoder's programmed timing gives).
 // The ticks are driven by hand (hw_tick_callback), as the run loop does.
 #include "xbox/setup.hpp"
 
@@ -12,6 +15,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 
 namespace {
@@ -26,9 +30,11 @@ void check(bool ok, const char* what) {
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();
     std::unique_ptr<xbox::XboxHardware> hw;
-    Machine() {
+    explicit Machine(xbox::VideoStandard vs = xbox::VideoStandard::Auto, bool pal60 = false) {
         xbox::XboxOptions opts;
         opts.device_threads = false;   // deterministic
+        opts.video_standard = vs;
+        opts.pal60 = pal60;
         hw.reset(xbox::xbox_setup(*exec, opts));
     }
     ~Machine() {
@@ -140,6 +146,101 @@ void test_realtime_pacing() {
     check(free_ms < 195.0, what);
 }
 
+// Vblanks in one second of device time.
+uint32_t vblanks_per_second(Machine& m) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < xbox::DEVICE_TICKS_PER_SECOND; ++i) {
+        xbox::hw_tick_callback(m.hw.get());
+        n += m.hw->nv2a.vblank_counter == 0;
+    }
+    return n;
+}
+
+uint32_t ee32(Machine& m, size_t off) { uint32_t v; std::memcpy(&v, m.hw->smbus.eeprom + off, 4); return v; }
+
+// Conexant registers as oxkrnl programs them for a raster of htotal x
+// vtotal clocks at the TV line time line_ps over lines2 TV lines.
+void program_conexant(Machine& m, uint32_t htotal, uint32_t vtotal, uint64_t line_ps, uint32_t lines2) {
+    uint8_t* e = m.hw->smbus.encoder_regs;
+    const uint32_t h_clko = (2 * vtotal * htotal + lines2 / 2) / lines2;
+    const uint64_t num = 12ull * h_clko * 65536ull * 1000000ull, den = line_ps * 27;
+    const uint32_t ratio = uint32_t((num + den / 2) / den);
+    e[0x8A] = uint8_t(htotal); e[0x8E] = uint8_t(htotal >> 8 & 7);
+    e[0x90] = uint8_t(vtotal); e[0x96] = uint8_t(vtotal >> 8 & 3); e[0x38] = uint8_t((vtotal >> 9) & 2);
+    e[0x9C] = uint8_t(ratio); e[0x9E] = uint8_t(ratio >> 8); e[0xA0] = uint8_t(ratio >> 16 & 0x3F);
+    xbox::hw_encoder_written(m.hw.get());
+}
+
+void test_video_standard() {
+    std::printf("video standard\n");
+    char what[96];
+    {
+        Machine m;   // Auto, built-in EEPROM: NTSC-M, unchanged
+        check(m.hw->video_standard == xbox::VideoStandard::NtscM && !m.hw->pal60, "default (auto): NTSC-M in effect");
+        check(ee32(m, 0x58) == 0x00400100, "default: EEPROM 0x58 = 0x00400100");
+        const uint32_t n = vblanks_per_second(m);
+        std::snprintf(what, sizeof what, "default: %u vblanks a second (59.94 Hz: 59 or 60)", n);
+        check(n == 59 || n == 60, what);
+        check(m.hw->nv2a.vblank_period() == 11945, "default: vblank period 11945 ticks (716000 x 1001 / 60000)");
+    }
+    {
+        Machine m(xbox::VideoStandard::PalI);
+        xbox::XboxEeprom ee;
+        std::memcpy(ee.raw, m.hw->smbus.eeprom, 256);
+        check(m.hw->video_standard == xbox::VideoStandard::PalI, "PAL-I: in effect");
+        check(ee32(m, 0x58) == 0x00800300 && ee.factory_checksum_ok(), "PAL-I: EEPROM 0x58 = 0x00800300, factory checksum ok");
+        check(!(ee32(m, 0x94) & 0x00400000), "PAL-I without PAL-60: VideoFlags bit clear");
+        const uint32_t n = vblanks_per_second(m);
+        std::snprintf(what, sizeof what, "PAL-I: %u vblanks a second (50)", n);
+        check(n == 50, what);
+        check(m.hw->nv2a.raster_lines == 625, "PAL-I: RASTER counts 625 lines");
+        // The encoder programmed for NTSC timing (as a PAL-60 mode): 59.94 Hz.
+        program_conexant(m, 780, 525, 63555556, 525);
+        const double hz = double(m.hw->nv2a.refresh_num) / double(m.hw->nv2a.refresh_den);
+        std::snprintf(what, sizeof what, "Conexant 780 x 525 at NTSC line time: %.3f Hz (59.94)", hz);
+        check(hz > 59.93 && hz < 59.95 && m.hw->nv2a.raster_lines == 525, what);
+        program_conexant(m, 864, 625, 64000000, 625);
+        const double hz50 = double(m.hw->nv2a.refresh_num) / double(m.hw->nv2a.refresh_den);
+        std::snprintf(what, sizeof what, "Conexant 864 x 625 at PAL line time: %.3f Hz (50)", hz50);
+        check(hz50 > 49.99 && hz50 < 50.01, what);
+    }
+    {
+        Machine m(xbox::VideoStandard::PalI, true);
+        xbox::XboxEeprom ee;
+        std::memcpy(ee.raw, m.hw->smbus.eeprom, 256);
+        check(m.hw->pal60 && (ee32(m, 0x94) & 0x00400000) && ee.user_checksum_ok(),
+              "PAL-I + PAL-60: VideoFlags bit 0x00400000, user checksum ok");
+    }
+    {
+        // PAL-60 only with PAL-I: NTSC-M ignores the request.
+        Machine m(xbox::VideoStandard::NtscM, true);
+        check(!m.hw->pal60 && !(ee32(m, 0x94) & 0x00400000), "NTSC-M + PAL-60 asked: no bit, pal60 false");
+        const uint32_t n = vblanks_per_second(m);
+        std::snprintf(what, sizeof what, "NTSC-M + PAL-60 asked: %u vblanks a second (59.94 Hz: 59 or 60)", n);
+        check((n == 59 || n == 60) && m.hw->nv2a.vblank_period() == 11945, what);
+    }
+    {
+        // Auto keeps an imported EEPROM's standard; an explicit one overwrites it.
+        Machine m;
+        uint8_t img[256] = {};
+        uint32_t pal = 0x00800300, flags = 0x00400000;
+        std::memcpy(img + 0x58, &pal, 4);
+        std::memcpy(img + 0x94, &flags, 4);
+        xbox::xbox_apply_video_standard(m.hw.get(), img);
+        check(m.hw->video_standard == xbox::VideoStandard::PalI && m.hw->pal60 && ee32(m, 0x58) == 0x00800300,
+              "auto + imported PAL EEPROM: PAL-I and its PAL-60 bit kept");
+        m.hw->video_standard_requested = xbox::VideoStandard::NtscM;
+        xbox::xbox_apply_video_standard(m.hw.get(), img);
+        uint32_t v; std::memcpy(&v, img + 0x58, 4);
+        check(m.hw->video_standard == xbox::VideoStandard::NtscM && !m.hw->pal60 && v == 0x00400100 &&
+              ee32(m, 0x58) == 0x00400100, "explicit NTSC-M overwrites an imported PAL EEPROM (both copies)");
+    }
+    xbox::VideoStandard v{};
+    check(xbox::video_standard_from_name("pal-i", v) && v == xbox::VideoStandard::PalI &&
+          xbox::video_standard_from_name("auto", v) && v == xbox::VideoStandard::Auto &&
+          !xbox::video_standard_from_name("secam", v), "names: pal-i, auto; secam refused");
+}
+
 } // namespace
 
 int main() {
@@ -147,6 +248,7 @@ int main() {
     test_pit_rate();
     test_pm_timer_against_pit();
     test_realtime_pacing();
+    test_video_standard();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }

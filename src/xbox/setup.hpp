@@ -15,6 +15,7 @@
 #include "pci.hpp"
 #include "pci_bars.hpp"
 #include "smbus.hpp"
+#include "eeprom.hpp"
 #include "pic.hpp"
 #include "pit.hpp"
 #include "cmos.hpp"
@@ -53,6 +54,89 @@ inline IdeTiming ide_timing_from_env() {
     return t;
 }
 
+// The console's TV standard: the EEPROM factory section's video standard
+// (0x58, checksummed at 0x30), which kernels and titles read.  Auto keeps
+// the EEPROM's own value (an imported user EEPROM's, else the built-in
+// NTSC-M); any other value overwrites 0x58.  PAL-60 is the user section's
+// VideoFlags bit 0x00400000 (0x94), meaningful with PAL-I.
+enum class VideoStandard : uint8_t { Auto, NtscM, NtscJ, PalI, PalM };
+
+inline const char* video_standard_name(VideoStandard v) {
+    switch (v) {
+    case VideoStandard::NtscM: return "ntsc-m";
+    case VideoStandard::NtscJ: return "ntsc-j";
+    case VideoStandard::PalI:  return "pal-i";
+    case VideoStandard::PalM:  return "pal-m";
+    default:                   return "auto";
+    }
+}
+inline bool video_standard_from_name(const char* s, VideoStandard& out) {
+    if (!s) return false;
+    for (VideoStandard v : { VideoStandard::Auto, VideoStandard::NtscM, VideoStandard::NtscJ,
+                             VideoStandard::PalI, VideoStandard::PalM })
+        if (!std::strcmp(s, video_standard_name(v))) { out = v; return true; }
+    return false;
+}
+// XERMU_VIDEO_STANDARD=auto|ntsc-m|ntsc-j|pal-i|pal-m (default auto).
+inline VideoStandard video_standard_from_env() {
+    VideoStandard v = VideoStandard::Auto;
+    video_standard_from_name(std::getenv("XERMU_VIDEO_STANDARD"), v);
+    return v;
+}
+// XERMU_PAL60=1 (default off).
+inline bool pal60_from_env() {
+    const char* e = std::getenv("XERMU_PAL60");
+    return e && (!std::strcmp(e, "1") || !std::strcmp(e, "on") || !std::strcmp(e, "true"));
+}
+// The EEPROM value of a standard (Auto: NTSC-M's).
+inline uint32_t video_standard_eeprom_value(VideoStandard v) {
+    switch (v) {
+    case VideoStandard::NtscJ: return 0x00400200;
+    case VideoStandard::PalI:  return 0x00800300;
+    case VideoStandard::PalM:  return 0x00400400;
+    default:                   return 0x00400100;
+    }
+}
+// The standard of an EEPROM value, by its standard byte (bits 8-15); an
+// unknown one counts as NTSC-M.
+inline VideoStandard video_standard_of_eeprom_value(uint32_t v) {
+    switch ((v >> 8) & 0xFF) {
+    case 2:  return VideoStandard::NtscJ;
+    case 3:  return VideoStandard::PalI;
+    case 4:  return VideoStandard::PalM;
+    default: return VideoStandard::NtscM;
+    }
+}
+static constexpr uint32_t EEPROM_VIDEO_FLAGS = 0x94;            // user section VideoFlags
+static constexpr uint32_t EEPROM_VIDEO_FLAG_PAL60 = 0x00400000u;
+
+// Apply a requested standard and PAL-60 choice to a 256-byte EEPROM image.
+// Auto leaves 0x58 alone; another value writes it and the factory
+// checksum.  PAL-60 exists only with PAL-I: there pal60 sets the bit (and
+// the user checksum); with another standard the request is ignored.
+// Without pal60, Auto keeps the EEPROM's bit and an explicit standard
+// clears it.  `standard` and `pal60_out` get what is in effect (never Auto;
+// PAL-60 only with PAL-I).
+inline void eeprom_apply_video_standard(uint8_t* e, VideoStandard req, bool pal60, VideoStandard& standard,
+                                        bool& pal60_out) {
+    auto get = [&](size_t off) { uint32_t v; std::memcpy(&v, e + off, 4); return v; };
+    auto put = [&](size_t off, uint32_t v) { std::memcpy(e + off, &v, 4); };
+    if (req != VideoStandard::Auto && get(XboxEeprom::VIDEO_STANDARD) != video_standard_eeprom_value(req)) {
+        put(XboxEeprom::VIDEO_STANDARD, video_standard_eeprom_value(req));
+        put(XboxEeprom::FACTORY_CHECKSUM, XboxEeprom::checksum(e + XboxEeprom::SERIAL, 0x2C));
+    }
+    standard = video_standard_of_eeprom_value(get(XboxEeprom::VIDEO_STANDARD));
+    const uint32_t flags = get(EEPROM_VIDEO_FLAGS);
+    uint32_t want = flags;
+    if (pal60 && standard == VideoStandard::PalI) want |= EEPROM_VIDEO_FLAG_PAL60;
+    else if (!pal60 && req != VideoStandard::Auto) want &= ~EEPROM_VIDEO_FLAG_PAL60;
+    if (want != flags) {
+        put(EEPROM_VIDEO_FLAGS, want);
+        put(XboxEeprom::USER, XboxEeprom::checksum(e + XboxEeprom::USER + 4, 0x5C));
+    }
+    pal60_out = standard == VideoStandard::PalI && (want & EEPROM_VIDEO_FLAG_PAL60) != 0;
+}
+
 struct XboxOptions {
     // Device emulation on device threads (device_events.hpp); false keeps it
     // on the CPU thread, deterministically.  XERMU_DEVICE_THREADS=0 in the
@@ -74,6 +158,12 @@ struct XboxOptions {
     // IDE bus timing (IdeTiming); XERMU_IDE_TIMING in the environment sets
     // the default.
     IdeTiming ide_timing = ide_timing_from_env();
+    // The TV standard (VideoStandard; Auto: the EEPROM's own) and PAL-60
+    // (true sets the EEPROM bit; false keeps the EEPROM's bit under Auto
+    // and clears it with an explicit standard).  XERMU_VIDEO_STANDARD and
+    // XERMU_PAL60 in the environment set the defaults.
+    VideoStandard video_standard = video_standard_from_env();
+    bool pal60 = pal60_from_env();
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -116,6 +206,12 @@ struct XboxHardware {
     // The IDE timing in effect (XboxOptions::ide_timing; accurate while
     // the network is on).
     IdeTiming ide_timing = IdeTiming::Accurate;
+    // The video standard and PAL-60 as asked (XboxOptions) and as in effect
+    // in the SMBus EEPROM (xbox_apply_video_standard; never Auto).
+    VideoStandard video_standard_requested = VideoStandard::Auto;
+    bool          pal60_requested = false;
+    VideoStandard video_standard = VideoStandard::NtscM;
+    bool          pal60 = false;
     // While set, the device clock is held to the wall clock (hw_pace): the
     // emulation thread sets it, so the guest runs at hardware speed and not
     // ahead of real time on a fast host.  Null (xermu_capture offline): the
@@ -490,6 +586,63 @@ inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
     return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
 }
 
+// The refresh rate (vblank) in Hz: num / den.  Below 55 Hz the RASTER
+// register counts 625 lines a frame, else 525 (assumed from the TV
+// standards; the CRTC's vertical total is not read).
+inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den) {
+    hw->nv2a.refresh_num = num;
+    hw->nv2a.refresh_den = den;
+    hw->nv2a.raster_lines = num * 100 < den * 5500 ? 625 : 525;
+}
+
+// The guest wrote video encoder registers.  On the Conexant encoder the
+// GPU's pixel clock is the encoder's CLKO, (PLL_INT.PLL_FRAC) x 13.5 MHz / 6
+// (PLL ratio at 0x9C/0x9E/0xA0[5:0], 16.16 fixed point), and a frame of the
+// GPU's raster is H_CLKI x V_LINESI clocks (0x8A + 0x8E[2:0], 0x90 + 0x96[1:0]
+// + 0x38[1]), so the refresh rate is CLKO / (H_CLKI x V_LINESI); taken once
+// all three are set and the rate is 20-100 Hz (the registers are written
+// one at a time).  These relations are the ones oxkrnl's encoder
+// programming uses (NTSC: 59.94 Hz, PAL: 50 Hz); not measured on hardware.
+// The Focus and Xcalibur encoders are not decoded: the rate stays.
+inline void hw_encoder_written(void* user) {
+    auto* hw = static_cast<XboxHardware*>(user);
+    if (hw->smbus.video_encoder != VideoEncoder::Conexant) return;
+    const uint8_t* e = hw->smbus.encoder_regs;
+    const uint64_t h_clki = e[0x8A] | uint32_t(e[0x8E] & 0x07) << 8;
+    const uint64_t v_linesi = e[0x90] | uint32_t(e[0x96] & 0x03) << 8 | uint32_t(e[0x38] & 0x02) << 9;
+    const uint64_t pll = e[0x9C] | uint32_t(e[0x9E]) << 8 | uint32_t(e[0xA0] & 0x3F) << 16;
+    if (!h_clki || !v_linesi || !pll) return;
+    const uint64_t num = pll * 2'250'000ull, den = 65536ull * h_clki * v_linesi;
+    if (num < 20 * den || num > 100 * den) return;
+    xbox_set_refresh(hw, num, den);
+}
+
+// The video standard asked for (XboxHardware::video_standard_requested,
+// pal60_requested) into the SMBus EEPROM, and into `imported` (the user's
+// EEPROM image) too when given; XboxHardware::video_standard / pal60 get
+// what is in effect.  Until the guest programs the encoder the refresh
+// rate is the standard's field rate: 50 Hz for PAL-I, else 59.94 Hz.
+// Called by xbox_setup and again after an EEPROM import (load_eeprom).
+inline void xbox_apply_video_standard(XboxHardware* hw, uint8_t* imported = nullptr) {
+    if (imported) memcpy(hw->smbus.eeprom, imported, 256);
+    eeprom_apply_video_standard(hw->smbus.eeprom, hw->video_standard_requested, hw->pal60_requested,
+                                hw->video_standard, hw->pal60);
+    if (imported) memcpy(imported, hw->smbus.eeprom, 256);
+    if (hw->video_standard == VideoStandard::PalI) xbox_set_refresh(hw, 50, 1);
+    else xbox_set_refresh(hw, 60000, 1001);
+    if (hw->pal60_requested && hw->video_standard != VideoStandard::PalI) {
+        static bool said = false;
+        if (!said) {
+            said = true;
+            xlog::print(xlog::Level::info, "[av] PAL-60 ignored: the video standard is %s (PAL-60 exists only with PAL-I)\n",
+                        video_standard_name(hw->video_standard));
+        }
+    }
+    if (hw->video_standard_requested != VideoStandard::Auto || hw->pal60_requested)
+        xlog::print(xlog::Level::info, "[av] video standard %s%s (EEPROM %08X)\n", video_standard_name(hw->video_standard),
+                    hw->pal60 ? ", PAL-60" : "", video_standard_eeprom_value(hw->video_standard));
+}
+
 // IDE DMA bus time in device ticks (io_timing.hpp ide_dma_word_ns).
 // `user`: the XboxHardware, tagged with the channel in bit 0.
 inline uint64_t hw_ide_dma_ticks(void* user, int device, uint8_t xfer_mode, uint32_t bytes) {
@@ -692,6 +845,11 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.pic = &hw->pic;
     hw->smbus.video_encoder = opts.video_encoder;
+    hw->smbus.encoder_written = hw_encoder_written;
+    hw->smbus.encoder_written_user = hw;
+    hw->video_standard_requested = opts.video_standard;
+    hw->pal60_requested = opts.pal60;
+    xbox_apply_video_standard(hw);
     hw->smbus.smc_av_pack   = opts.av_pack;
     // SMC power-off: the console stops; the CPU's run ends (the host reads
     // smc_power_request).  Reset and power cycle are left to the host.

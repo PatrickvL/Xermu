@@ -404,7 +404,8 @@ inline void load_eeprom_file(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
              path.c_str(), sys.eeprom.factory_checksum_ok() ? "ok" : "BAD",
              sys.eeprom.user_checksum_ok() ? "ok" : "BAD", security);
     say(msg);
-    memcpy(sys.hw->smbus.eeprom, sys.eeprom.raw, XboxEeprom::SIZE);
+    // Into the SMBus EEPROM, with the video standard asked for (Auto: its own).
+    xbox_apply_video_standard(sys.hw, sys.eeprom.raw);
     if (sys.eeprom.security_valid)
         memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxHDKey()), sys.eeprom.hdd_key, 16);
     sys.hle_heap.eeprom = &sys.eeprom;
