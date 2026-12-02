@@ -4942,16 +4942,30 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
 
     case ORD_MmQueryStatistics: {
-        // NTSTATUS MmQueryStatistics(PMM_STATISTICS)
-        uint32_t ptr = stack_arg(exec, 0);
-        if (ptr + 0x24 <= exec.ram_size) {
-            memset(gptr(exec, ptr), 0, 0x24);
-            uint32_t total = exec.ram_size / 0x1000;
-            uint32_t avail = total / 2;
-            memcpy(gptr(exec, ptr) + 0x04, &total, 4);
-            memcpy(gptr(exec, ptr) + 0x0C, &avail, 4);
+        // NTSTATUS MmQueryStatistics(PMM_STATISTICS): {Length (must be
+        // 0x24, else STATUS_INVALID_PARAMETER and nothing written: Xbox
+        // kernel test suite), TotalPhysicalPages, AvailablePages,
+        // VirtualMemoryBytesCommitted, VirtualMemoryBytesReserved,
+        // CachePagesCommitted, PoolPagesCommitted, StackPagesCommitted,
+        // ImagePagesCommitted}.  Available: the allocator's free pages;
+        // virtual memory: the NtAllocateVirtualMemory regions.
+        GuestMem mem = guest_mem(exec);
+        const uint32_t ptr = stack_arg(exec, 0);
+        uint32_t status = 0xC000000Du;
+        if (mem.ok(ptr, 0x24) && mem.rd32(ptr) == 0x24) {
+            uint64_t free_bytes = 0, committed = 0, reserved = 0;
+            for (const auto& [a, n] : heap->free_blocks) free_bytes += n;
+            for (const auto& r : heap->vm_regions) {
+                reserved += r.size;
+                for (uint32_t p : r.page) if (p) committed += 0x1000;
+            }
+            const uint32_t total = exec.ram_size / 0x1000;
+            const uint32_t avail = uint32_t(std::min<uint64_t>(free_bytes / 0x1000, total));
+            const uint32_t f[8] = {total, avail, uint32_t(committed), uint32_t(reserved), 0, 0, 0, 0};
+            memcpy(mem.ptr(ptr + 4), f, sizeof f);
+            status = 0;
         }
-        exec.ctx.gp[GP_EAX] = 0;
+        exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 1);
         return true;
     }
