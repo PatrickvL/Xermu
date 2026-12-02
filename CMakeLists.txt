@@ -1267,10 +1267,7 @@ if(_xk_enable)
                 set_tests_properties(frontend_ui_${kernel} PROPERTIES LABELS "gpu;long" RUN_SERIAL TRUE
                                      SKIP_RETURN_CODE 77 TIMEOUT 1800)
             endforeach()
-            # Known failure: in the GUI under the open kernel the eject press gets no
-            # answer (xermu_capture --panel gets one on the same stack); being investigated.
-            set_tests_properties(frontend_ui_xkernel PROPERTIES FIXTURES_REQUIRED xkernel_image
-                                 LABELS "gpu;long;known-failure")
+            set_tests_properties(frontend_ui_xkernel PROPERTIES FIXTURES_REQUIRED xkernel_image)
         endif()
     endif()
     # The Xbox kernel test suite (github.com/Cxbx-Reloaded/xbox_kernel_test_suite,

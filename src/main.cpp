@@ -75,6 +75,7 @@
 #include <cmath>
 #include <ctime>
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <cstdio>
 #include <cstdlib>
@@ -1084,6 +1085,18 @@ struct App {
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
 
+    // Run `fn` on the emulation thread between time slices.  A guest
+    // kernel's slice can last long while the guest idles (HLT fast-forward
+    // advances the device clock inside it), so the slice is ended at once:
+    // a button press or a disc swap then reaches the machine without delay.
+    void post(std::function<void(xbox::XboxSystem&)> fn) {
+        emu_thread.post(std::move(fn));
+        end_guest_slice();
+    }
+    void end_guest_slice() {
+        if (boot_mode != xbox::BootMode::Hle && boot_mode != xbox::BootMode::None && sys.exec) sys.exec->request_exit();
+    }
+
     void set_paused(bool on) {
         if (state != AppState::Running || on == paused) return;
         paused = on;
@@ -1432,7 +1445,7 @@ struct App {
             if (r.connected != port_connected[p]) {
                 port_connected[p] = r.connected;
                 const bool c = r.connected;
-                emu_thread.post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
+                post([p, c](xbox::XboxSystem& s) { xbox::xbox_pad_set_connected(s.hw, p, c); });
             }
             xbox::XboxPadInput& dst = sys.hw->pads[p];
             dst.buttons = pad_out[p].buttons;
@@ -1551,7 +1564,7 @@ struct App {
     }
     void press_power() {
         if (!panel_live() || power.pending()) return;
-        emu_thread.post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_power(); });
+        post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_power(); });
         power.press(SDL_GetTicks());
         log("[ui] Power button");
     }
@@ -1753,7 +1766,7 @@ bool App::FrontPanel::tray_open() const {
     return std::atomic_ref<bool>(app->sys.hw->smbus.smc_tray_open).load(std::memory_order_relaxed);
 }
 void App::FrontPanel::press_eject() {
-    app->emu_thread.post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_eject(); });
+    app->post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_eject(); });
 }
 bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     if (!app->sys.hw) { err = "no title is running"; return false; }
@@ -1763,12 +1776,12 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
         // The HLE kernel's title media (HleFs; the SMC's disc detection
         // reads it too): an XISO, or an extracted disc's folder.
         if (folder) {
-            app->emu_thread.post([path](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
+            app->post([path](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
             return true;
         }
         auto image = std::make_shared<xbe::XisoImage>();
         if (!image->open(path, err)) return false;
-        app->emu_thread.post([image](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
+        app->post([image](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
         return true;
     }
     if (folder) { err = "a folder can't go into this kernel's drive (disc images only)"; return false; }
@@ -1777,7 +1790,7 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     std::FILE* f = std::fopen(path.c_str(), "rb");
     if (!f) { err = "it can't be opened"; return false; }
     std::fclose(f);
-    app->emu_thread.post([path](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.open_disc(path.c_str()); });
+    app->post([path](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.open_disc(path.c_str()); });
     return true;
 }
 
@@ -2529,7 +2542,7 @@ int main(int argc, char** argv) {
             // A cable swap: the SMC reports it; the title keeps its mode.
             const int pack = std::max(frontend::av_pack_index(app.settings.av_pack), 0);
             const uint8_t smc = frontend::kAvPacks[pack].smc;
-            app.emu_thread.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.set_av_pack(smc); });
+            app.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.set_av_pack(smc); });
             ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
         }
         if (!act.launch.empty()) app.launch_xbe(act.launch);
@@ -2601,6 +2614,9 @@ int main(int argc, char** argv) {
         // The pusher runs on the emulation thread (EmuThread::request_gpu_pusher).
         if (has_display && app.state == AppState::Running) {
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
+            // A guest kernel idling in a long slice waits for the pusher:
+            // end the slice so it runs this frame.
+            if (on_emu_thread) app.end_guest_slice();
             std::lock_guard<std::mutex> g(app.gpu_lock);
             if (!on_emu_thread) xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
