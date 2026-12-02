@@ -752,8 +752,13 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         // invocations are CPU loops; a barrier switches between all of
         // them).
         // XERMU_VK_PARSE_LANES overrides it.
-        if (const char* e = getenv("XERMU_PUSHER")) cpu_pusher = strcmp(e, "cpu") == 0;
-        if (cpu_pusher) xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser on the CPU (XERMU_PUSHER=cpu)\n");
+        // The push buffer parser runs on the CPU by default (the CPU pusher,
+        // reading a host copy of the state buffer); XERMU_PUSHER=gpu selects
+        // the GLSL parser.
+        cpu_pusher = true;
+        if (const char* e = getenv("XERMU_PUSHER")) cpu_pusher = strcmp(e, "gpu") != 0;
+        xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser on the %s (XERMU_PUSHER=%s)\n",
+                    cpu_pusher ? "CPU" : "GPU", cpu_pusher ? "cpu" : "gpu");
         parser_lanes = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 1u : 128u;
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
@@ -1314,7 +1319,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 
     if (cpu_pusher && !ram_imported) {
         static bool warned = false;
-        if (!warned) xlog::print(xlog::Level::warning, "[nv2a_vk] XERMU_PUSHER=cpu needs imported guest RAM: GPU parser\n");
+        if (!warned) xlog::print(xlog::Level::info, "[nv2a_vk] the CPU pusher needs imported guest RAM: GPU parser\n");
         warned = true;
         cpu_pusher = false;
     }

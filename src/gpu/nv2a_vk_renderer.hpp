@@ -461,12 +461,12 @@ struct Nv2aVkRenderer {
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
-    // XERMU_PUSHER=cpu: the push buffer parser runs on the CPU (Nv2aCpuPusher,
-    // the C++ mirror of pushbuf_parse.comp.glsl) between the submissions,
-    // writing the same state buffer; the GPU runs only the raster passes.
-    // Default gpu until the CPU pusher passes the frame and golden gate.
-    // Needs guest RAM imported (the parser's RAM writes go to guest RAM).
-    bool cpu_pusher = false;
+    // The push buffer parser runs on the CPU (Nv2aCpuPusher, the C++ mirror
+    // of pushbuf_parse.comp.glsl) between the submissions, writing the same
+    // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu
+    // selects the GLSL parser.  Needs guest RAM imported (the parser's RAM
+    // writes go to guest RAM): else the GLSL parser.
+    bool cpu_pusher = true;
     Nv2aCpuPusher cpu_parser;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Submission time budget.  A driver resets the GPU when one submission
