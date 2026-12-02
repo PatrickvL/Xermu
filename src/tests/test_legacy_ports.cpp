@@ -78,6 +78,31 @@ void test_smbus() {
     CHECK(pic.slave.irr & 0x08);
     s.pic = nullptr;
 
+    // A cycle runs only on a CONTROL write with the start bit (i2c-amd756:
+    // cycle type first, then type | start); the PIC version string ("P01")
+    // advances once per cycle, its index reset by a write.
+    {
+        SmbusState s3;
+        smb_write(s3, smbus::DEV_SMC, smc::SMC_VERSION, 0);
+        smbus_io_write(smbus::STATUS, 0xFF, 1, &s3);
+        smbus_io_write(smbus::ADDRESS, uint8_t(smbus::DEV_SMC << 1 | 1), 1, &s3);
+        smbus_io_write(smbus::COMMAND, smc::SMC_VERSION, 1, &s3);
+        smbus_io_write(smbus::CONTROL, smbus::GE_RW_BYTE, 2, &s3);             // type only
+        CHECK(smbus_io_read(smbus::STATUS, 1, &s3) == 0);                     // no cycle
+        CHECK(smbus_io_read(smbus::CONTROL, 1, &s3) == smbus::GE_RW_BYTE);
+        smbus_io_write(smbus::CONTROL, smbus_io_read(smbus::CONTROL, 2, &s3) | smbus::GE_HOST_STC, 2, &s3);
+        CHECK(smbus_io_read(smbus::STATUS, 1, &s3) == smbus::STAT_DONE);
+        CHECK(smbus_io_read(smbus::DATA, 1, &s3) == 'P');
+        CHECK(smbus_io_read(smbus::CONTROL, 1, &s3) == smbus::GE_RW_BYTE);   // start bit not kept
+        uint8_t c = 0;
+        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        CHECK(c == '0');
+        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        CHECK(c == '1');
+        smb_read(s3, smbus::DEV_SMC, smc::SMC_VERSION, &c);
+        CHECK(c == 'P');
+    }
+
     // The second controller: nothing answers, the EEPROM included.
     SmbusState s2;
     s2.empty_bus = true;

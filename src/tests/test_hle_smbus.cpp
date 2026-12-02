@@ -20,9 +20,14 @@ int main() {
     s.eeprom[0x58] = 0x42;
     uint32_t v = 0;
 
-    // SMC (0x20/0x21): firmware version, scratch register written then read.
-    CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SMC_VERSION, false, false, &v) == OK);
-    CHECK(v == xbox::smc::FW_VERSION_1_0);
+    // SMC (0x20/0x21): the PIC version string ("P01") a character per read
+    // after its index is reset, scratch register written then read.
+    v = 0;
+    CHECK(hle_smbus_transact(&s, 0x20, xbox::smc::SMC_VERSION, false, true, &v) == OK);
+    for (int i = 0; i < 4; ++i) {
+        CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SMC_VERSION, false, false, &v) == OK);
+        CHECK(v == uint32_t("P01P"[i]));
+    }
     v = 0x5A;
     CHECK(hle_smbus_transact(&s, 0x20, xbox::smc::SCRATCH, false, true, &v) == OK);
     CHECK(s.smc_scratch == 0x5A);

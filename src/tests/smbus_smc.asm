@@ -2,7 +2,7 @@
 ; smbus_smc.asm — SMBus SMC (PIC16LC) command tests (--xbox mode).
 ;
 ; Tests SMC device (address 0x10) read/write commands:
-;   1. SMC version = 0xD0 (v1.0 retail)
+;   1. SMC version string "P01" (v1.0 retail PIC), index reset by a write
 ;   2. Tray state = 0x60 (closed)
 ;   3. AV pack type = 0x01 (HDTV)
 ;   4. CPU temperature = 40 C
@@ -59,10 +59,21 @@ SMB_COMMAND equ 0xC008
     out dx, al
 %endmacro
 
-; === 1. SMC version ===
+; === 1. SMC version: "P01", a character per read, then around again ===
     SMC_READ 0x01
     movzx eax, al
-    ASSERT_EQ eax, 0xD0
+    ASSERT_EQ eax, 'P'
+    SMC_READ 0x01
+    movzx eax, al
+    ASSERT_EQ eax, '0'
+    SMC_WRITE 0x01, 0x00               ; index back to the start
+    SMC_READ 0x01
+    movzx eax, al
+    ASSERT_EQ eax, 'P'
+    SMC_READ 0x01
+    SMC_READ 0x01
+    movzx eax, al
+    ASSERT_EQ eax, '1'
 
 ; === 2. Tray state ===
     SMC_READ 0x03

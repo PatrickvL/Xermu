@@ -5,7 +5,7 @@
 ;   1. Read EEPROM game region (offset 0x2C) = 0x01 (NTSC-NA)
 ;   2. Read EEPROM serial number byte (offset 0x34) = '0' (0x30)
 ;   3. Read EEPROM language (offset 0xE8) = 0x01 (English)
-;   4. Read SMC version (device 0x10, command 0x01) = 0xD0
+;   4. Read SMC version (device 0x10, command 0x01) = 'P' ("P01")
 ;   5. Read SMC CPU temperature (device 0x10, command 0x09) = 40
 ;   6. Write EEPROM byte, read it back
 ;   7. Status register W1C (write-1-to-clear)
@@ -79,9 +79,9 @@ ORG 0x1000
     SMBUS_READ 0x54, 0xE8
     ASSERT_EQ eax, 0x01
 
-; === 4. SMC version (device 0x10, cmd 0x01) = 0xD0 ===
+; === 4. SMC version (device 0x10, cmd 0x01): first character of "P01" ===
     SMBUS_READ 0x10, 0x01
-    ASSERT_EQ eax, 0xD0
+    ASSERT_EQ eax, 'P'
 
 ; === 5. SMC CPU temperature (device 0x10, cmd 0x09) = 40 ===
     SMBUS_READ 0x10, 0x09

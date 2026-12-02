@@ -102,7 +102,10 @@ static constexpr uint8_t TRAY_EJECT       = 0x0C;  // write: eject/close tray
 static constexpr uint8_t SCRATCH          = 0x0E;  // read/write: scratch register
 
 // SMC response values
-static constexpr uint8_t FW_VERSION_1_0   = 0xD0;  // v1.0 retail firmware
+// SMC_VERSION reads the PIC version string a character at a time; writing
+// the register sets the index (xemu's SMC, xboxdevwiki "PIC version
+// string").  "P01": the v1.0 retail PIC.
+static constexpr char    PIC_VERSION[4]   = "P01";
 static constexpr uint8_t TRAY_CLOSED      = 0x60;  // tray closed, no media
 // AV pack (AV_PACK reads; xemu's SMC_REG_AVPACK_*)
 static constexpr uint8_t AVPACK_SCART     = 0x00;
@@ -166,6 +169,7 @@ struct SmbusState {
     uint8_t smc_led_mode    = 0;
     uint8_t smc_led_states  = 0x01; // default: green
     uint8_t smc_scratch     = 0;
+    uint8_t smc_ver_index   = 0;   // next PIC version string character
     uint8_t smc_reset_eject = 0;
     // SMC events: reported (reason latched, EXTSMI# pulsed) once the guest
     // has enabled them; INTERRUPT_REASON reads and clears the latch.
@@ -298,7 +302,11 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
             s->pic->lower_irq(smbus::IRQ);
         return;
     case smbus::CONTROL: {
-        s->regs[r] = (uint8_t)val;
+        // Only a write with the start bit runs a cycle (Linux's i2c-amd756
+        // writes the cycle type first, then reads it back and adds the
+        // start bit); the start bit itself does not stick.
+        s->regs[r] = (uint8_t)(val & ~smbus::GE_HOST_STC);
+        if (!(val & smbus::GE_HOST_STC)) return;
         uint8_t dev_addr = s->regs[smbus::ADDRESS] >> 1;
         bool is_read = (s->regs[smbus::ADDRESS] & 1) != 0;
         uint8_t cmd = s->regs[smbus::COMMAND];
@@ -373,7 +381,10 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
         } else if (dev_addr == smbus::DEV_SMC) {
             if (is_read) {
                 switch (cmd) {
-                case smc::SMC_VERSION:      s->regs[smbus::DATA] = smc::FW_VERSION_1_0; break;
+                case smc::SMC_VERSION:
+                    s->regs[smbus::DATA] = uint8_t(smc::PIC_VERSION[s->smc_ver_index % 3]);
+                    s->smc_ver_index = uint8_t((s->smc_ver_index + 1) % 3);
+                    break;
                 case smc::TRAY_STATE:       s->regs[smbus::DATA] = smc::TRAY_CLOSED; break;
                 case smc::AV_PACK:          s->regs[smbus::DATA] = smc::AVPACK_HDTV; break;
                 case smc::FAN_SPEED:        s->regs[smbus::DATA] = s->smc_fan_speed; break;
@@ -399,6 +410,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                 case smc::LED_OVERRIDE:   s->smc_led_mode    = s->regs[smbus::DATA]; break;
                 case smc::LED_STATES:     s->smc_led_states  = s->regs[smbus::DATA]; break;
                 case smc::SCRATCH:        s->smc_scratch     = s->regs[smbus::DATA]; break;
+                case smc::SMC_VERSION:    s->smc_ver_index   = uint8_t(s->regs[smbus::DATA] % 3); break;
                 case smc::RESET_ON_EJECT: s->smc_reset_eject = s->regs[smbus::DATA]; break;
                 case smc::INTERRUPT_ENABLE: s->smc_irq_enabled = s->regs[smbus::DATA] != 0; break;
                 case smc::TRAY_EJECT:     break;  // silently accept
