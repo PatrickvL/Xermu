@@ -11,6 +11,7 @@
 // ---------------------------------------------------------------------------
 #include "xbox/setup.hpp"
 #include "xbox/hle/bootstrap.hpp"
+#include "xbox/hle/relaunch.hpp"
 
 #include <chrono>
 #include <cstdio>
@@ -114,10 +115,87 @@ void test_front_panel() {
     fs::remove_all(dir, ec);
 }
 
+// BootConfig::video_flags (H6): the console's video modes applied at boot,
+// to the HLE's settings and the SMBus EEPROM, by override and by whether
+// the EEPROM has modes of its own (set bits, or saved by the last image).
+void test_video_flags() {
+    std::printf("BootConfig::video_flags at boot (override x saved x EEPROM)\n");
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_hle_video_flags_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    fs::create_directories(dir / "hdd");
+    const std::vector<uint8_t> xbe = spin_xbe();
+    std::ofstream(dir / "default.xbe", std::ios::binary)
+        .write(reinterpret_cast<const char*>(xbe.data()), std::streamsize(xbe.size()));
+    // A synthetic EEPROM whose user section holds `video` as VideoFlags.
+    auto eeprom_file = [&](uint32_t video) {
+        uint8_t raw[256] = {};
+        memcpy(raw + xbox::XboxEeprom::USER + 0x34, &video, 4);
+        const uint32_t sum = xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C);
+        memcpy(raw + xbox::XboxEeprom::USER, &sum, 4);
+        const fs::path p = dir / ("eeprom_" + std::to_string(video) + ".bin");
+        std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(raw), 256);
+        return p.string();
+    };
+    struct Case {
+        const char* what;
+        uint32_t eeprom;          // ~0u: no EEPROM
+        bool saved;               // the last image saved VideoFlags 720p (0x00020000)
+        bool override_;
+        int choice;
+        uint32_t want;
+    };
+    const Case cases[] = {
+        {"no EEPROM, nothing saved: applied",             ~0u,         false, false, 0x08, 0x00080000u},
+        {"no EEPROM, saved 720p: the saved choice stays",  ~0u,         true,  false, 0x08, 0x00020000u},
+        {"no EEPROM, saved 720p, override: applied",       ~0u,         true,  true,  0x08, 0x00080000u},
+        {"EEPROM with 1080i + letterbox: its own stays",   0x00140000u, false, false, 0x08, 0x00140000u},
+        {"EEPROM with letterbox only: applied, kept",      0x00100000u, false, false, 0x08, 0x00180000u},
+        {"EEPROM with 1080i + letterbox, override",        0x00140000u, false, true,  0x01, 0x00110000u},
+        {"EEPROM with letterbox, saved 720p",              0x00100000u, true,  false, 0x08, 0x00020000u},
+        {"EEPROM with letterbox, saved 720p, override",    0x00100000u, true,  true,  0x0F, 0x000F0000u},
+        {"no choice (-1): the EEPROM's own",               0x00140000u, false, true,  -1,   0x00140000u},
+    };
+    for (const Case& c : cases) {
+        xbox::BootConfig cfg;
+        cfg.xbe_path = (dir / "default.xbe").string();
+        cfg.hdd_dir = (dir / "hdd").string();
+        if (c.eeprom != ~0u) cfg.eeprom_path = eeprom_file(c.eeprom);
+        if (c.saved) cfg.saved_settings = {{0x34, 0x00020000u}};
+        cfg.video_flags = c.choice;
+        cfg.video_flags_override = c.override_;
+        xbox::XboxSystem sys;
+        if (!xbox::boot_hle(sys, cfg)) { check(false, c.what); continue; }
+        uint8_t user[0x60];
+        xbe::hle_user_settings(sys.hle_heap, user);
+        uint32_t hle = 0, smb = 0, sum = 0;
+        memcpy(&hle, user + 0x34, 4);
+        const uint8_t* raw = sys.hw->smbus.eeprom;
+        memcpy(&smb, raw + xbox::XboxEeprom::USER + 0x34, 4);
+        memcpy(&sum, raw + xbox::XboxEeprom::USER, 4);
+        const bool sum_ok = sum == xbox::XboxEeprom::checksum(raw + xbox::XboxEeprom::USER + 4, 0x5C) &&
+                            (c.eeprom == ~0u || sys.eeprom.user_checksum_ok());
+        std::printf("    HLE %08X, SMBus %08X\n", hle, smb);
+        check(hle == c.want && smb == c.want && sum_ok, c.what);
+        // A relaunch carries the settings saved so far (the overridden one too).
+        xbox::BootConfig next = cfg;
+        xbox::carry_saved_settings(sys.hle_heap, next);
+        if (c.saved) {
+            bool carried = false;
+            for (const auto& [off, v] : next.saved_settings) carried |= off == 0x34 && v == c.want;
+            check(carried, "  ... and a relaunch carries that VideoFlags");
+        }
+        sys.shutdown();
+    }
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 }  // namespace
 
 int main() {
     test_front_panel();
+    test_video_flags();
     std::printf("test_hle_media: %s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

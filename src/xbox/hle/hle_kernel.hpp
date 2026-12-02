@@ -747,6 +747,7 @@ struct XbeHeap {
     xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
     uint32_t audio_flags = 0;                   // AudioFlags without an EEPROM (BootConfig::audio_mode)
+    uint32_t video_flags = 0;                   // VideoFlags without an EEPROM (BootConfig::video_flags)
     // The device clock (XboxHardware::device_time, ticking at
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
     // runs do not depend on the host's clock.
@@ -1482,6 +1483,7 @@ struct XbeHeap {
         tray_state = TRAY_UNKNOWN;
         tray_changes = 0;
         shutdown_requested = shutdown_started = powered_off = false;
+        video_flags = 0;
         saved_settings.clear();
         persisted_pages.clear();
         sys_free = {{SYSTEM_VA_BASE, SYSTEM_VA_SIZE}};
@@ -3686,7 +3688,7 @@ inline void hle_user_settings(const XbeHeap& heap, uint8_t user[0x60]) {
     memset(user, 0, 0x60);
     auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
     put32(0x30, 1);                  // Language: English
-    put32(0x34, 0);                  // VideoFlags: XDK defaults
+    put32(0x34, heap.video_flags);   // VideoFlags: XDK defaults unless BootConfig::video_flags
     put32(0x38, heap.audio_flags);   // AudioFlags
     put32(0x5C, 1);                  // DvdRegion 1
     if (heap.eeprom && heap.eeprom->imported) memcpy(user, heap.eeprom->user(), 0x60);

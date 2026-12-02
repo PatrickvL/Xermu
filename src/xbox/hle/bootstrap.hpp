@@ -96,6 +96,13 @@ struct BootConfig {
     // (ExSaveNonVolatileSetting; offset in the user section, value), e.g.
     // the dashboard's video modes (VideoFlags, 0x34).  carry_saved_settings.
     std::vector<std::pair<uint32_t, uint32_t>> saved_settings;
+    // The console's video modes (the EEPROM's VideoFlags >> 16: widescreen
+    // 0x01, 720p 0x02, 1080i 0x04, 480p 0x08; the other VideoFlags bits
+    // stay), -1 for the EEPROM's own.  Applied at boot (load_eeprom) only
+    // while the EEPROM has no mode of its own (none of those bits set, none
+    // saved by ExSaveNonVolatileSetting), unless video_flags_override.
+    int  video_flags = -1;
+    bool video_flags_override = false;
 
     bool is_nboxkrnl()   const { return !xbe_path.empty() && !nboxkrnl_path.empty(); }
     bool is_hle()        const { return !xbe_path.empty() && kernel_path.empty() && nboxkrnl_path.empty(); }
@@ -407,30 +414,74 @@ inline void load_eeprom_file(XboxSystem& sys, const BootConfig& cfg, Say&& say) 
 // values surround 0x2, AC-3 enabled 0x10000.
 inline uint32_t audio_mode_flags(int mode) { return mode == 2 ? 0x00010002u : mode == 1 ? 0x2u : 0u; }
 
+// A user-section dword (offset in XBOX_USER_SETTINGS) and the section's
+// checksum, in an EEPROM image.
+inline void patch_user_setting(uint8_t* raw, uint32_t off, uint32_t v) {
+    memcpy(raw + XboxEeprom::USER + off, &v, 4);
+    const uint32_t sum = XboxEeprom::checksum(raw + XboxEeprom::USER + 4, 0x5C);
+    memcpy(raw + XboxEeprom::USER, &sum, 4);
+}
+
+// BootConfig::video_flags (VideoFlags >> 16: widescreen 0x01, 720p 0x02,
+// 1080i 0x04, 480p 0x08) as the EEPROM's VideoFlags bits 16-19
+// (AV_FLAGS_WIDESCREEN 0x00010000, AV_FLAGS_HDTV_720p 0x00020000,
+// AV_FLAGS_HDTV_1080i 0x00040000, AV_FLAGS_HDTV_480p 0x00080000); the other
+// bits (letterbox 0x00100000, 60 Hz 0x00400000, ...) stay.
+inline constexpr uint32_t VIDEO_FLAGS_USER_MASK = 0x000F0000u;
+inline uint32_t apply_video_flags(uint32_t video_flags, int choice) {
+    return (video_flags & ~VIDEO_FLAGS_USER_MASK) | ((uint32_t(choice) & 0x0Fu) << 16);
+}
+
 template <typename Say>
 inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     load_eeprom_file(sys, cfg, say);
+    // Each setting goes to every copy: the imported EEPROM (HLE reads it),
+    // the SMBus EEPROM (a guest kernel reads it) and the HLE defaults
+    // without an EEPROM.
+    auto patch = [&](uint32_t off, uint32_t v) {
+        if (sys.eeprom.imported) patch_user_setting(sys.eeprom.raw, off, v);
+        patch_user_setting(sys.hw->smbus.eeprom, off, v);
+    };
     int mode = cfg.audio_mode;
     if (mode == 0)
         if (const char* e = getenv("XERMU_AUDIO_MODE"))
             mode = !strcmp(e, "dolby_digital") ? 2 : !strcmp(e, "surround") ? 1 : 0;
-    if (mode == 0) return;                                  // the EEPROM's own setting
-    const uint32_t flags = audio_mode_flags(mode);
-    // The user section's AudioFlags (offset 0x38) and its checksum: in the
-    // imported EEPROM (HLE reads it), the SMBus EEPROM (a guest kernel reads
-    // it) and the HLE defaults without an EEPROM.
-    auto patch = [&](uint8_t* raw) {
-        memcpy(raw + XboxEeprom::USER + 0x38, &flags, 4);
-        const uint32_t sum = XboxEeprom::checksum(raw + XboxEeprom::USER + 4, 0x5C);
-        memcpy(raw + XboxEeprom::USER, &sum, 4);
-    };
-    if (sys.eeprom.imported) patch(sys.eeprom.raw);
-    patch(sys.hw->smbus.eeprom);
-    sys.hle_heap.audio_flags = flags;
-    char msg[160];
-    snprintf(msg, sizeof msg, "[boot] console audio mode: %s (AudioFlags %08X)",
-             mode == 2 ? "Dolby Digital" : "surround", flags);
-    say(msg);
+    if (mode != 0) {                                        // else the EEPROM's own setting
+        // The user section's AudioFlags (offset 0x38).
+        const uint32_t flags = audio_mode_flags(mode);
+        patch(0x38, flags);
+        sys.hle_heap.audio_flags = flags;
+        char msg[160];
+        snprintf(msg, sizeof msg, "[boot] console audio mode: %s (AudioFlags %08X)",
+                 mode == 2 ? "Dolby Digital" : "surround", flags);
+        say(msg);
+    }
+    // The user settings the last image saved (ExSaveNonVolatileSetting,
+    // carried by a relaunch): the EEPROM kept them across the reboot.
+    bool video_saved = false;
+    for (const auto& [off, v] : cfg.saved_settings) {
+        if (off < 4 || off >= 0x60 || (off & 3)) continue;
+        patch(off, v);
+        sys.hle_heap.saved_settings[off] = v;
+        video_saved |= off == 0x34;
+    }
+    // The video modes chosen for the console (BootConfig::video_flags): with
+    // video_flags_override always, else only while the EEPROM has none of
+    // its own (no mode or widescreen bit set, none saved since).
+    if (cfg.video_flags >= 0) {
+        uint32_t cur = sys.hle_heap.video_flags;
+        if (sys.eeprom.imported) memcpy(&cur, sys.eeprom.raw + XboxEeprom::USER + 0x34, 4);
+        if (video_saved) cur = sys.hle_heap.saved_settings[0x34];
+        if (cfg.video_flags_override || (!video_saved && !(cur & VIDEO_FLAGS_USER_MASK))) {
+            const uint32_t v = apply_video_flags(cur, cfg.video_flags);
+            patch(0x34, v);
+            sys.hle_heap.video_flags = v;
+            if (video_saved) sys.hle_heap.saved_settings[0x34] = v;
+            char msg[160];
+            snprintf(msg, sizeof msg, "[boot] console video modes: VideoFlags %08X", v);
+            say(msg);
+        }
+    }
 }
 
 // The persisted ranges of `cfg` a machine with `ram_size` bytes of RAM can
@@ -767,11 +818,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         xbe::hle_smbus_transact(&sys.hw->smbus, 0x20, smc::INTERRUPT_ENABLE, false, true, &one);
     }
     sys.hle_heap.nvnet = &sys.hw->nvnet;    // PhyInitialize / PhyGetLinkState
-    load_eeprom(sys, cfg, say);
-    // The user settings the last image saved (ExSaveNonVolatileSetting):
-    // the EEPROM keeps them across the reboot.
-    for (const auto& [off, v] : cfg.saved_settings)
-        if (off >= 4 && off < 0x60 && !(off & 3)) xbe::hle_save_user_setting(sys.hle_heap, off, v);
+    load_eeprom(sys, cfg, say);   // with the saved user settings and the video modes
     load_public_key(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
     // After a relaunch: the launch data page the last image wrote (the
