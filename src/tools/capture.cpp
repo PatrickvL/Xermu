@@ -67,6 +67,7 @@
 #include "gpu/nv2a_vk_frame.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
 #include "gpu/vk_loader.hpp"
+#include "gpu/gpu_fault.hpp"
 #include "tools/png_write.hpp"
 #include "cpu/log.hpp"
 
@@ -438,7 +439,19 @@ bool capture_scanout(Vk& vk, xbox::Nv2aVkRenderer& r, uint32_t w, uint32_t h,
     si.pCommandBuffers = &vk.cmd;
     vkResetFences(vk.device, 1, &vk.fence);
     if (vkQueueSubmit(vk.queue, 1, &si, vk.fence) != VK_SUCCESS) return false;
-    vkWaitForFences(vk.device, 1, &vk.fence, VK_TRUE, UINT64_MAX);
+    // Bounded (gpu_fault.hpp): a wait that gives up ends the capture's
+    // readback instead of blocking it.
+    for (uint32_t slice = 1;; ++slice) {
+        const VkResult wr = vkWaitForFences(vk.device, 1, &vk.fence, VK_TRUE, 2'000'000'000ull);
+        if (wr == VK_SUCCESS) break;
+        if (wr == VK_TIMEOUT) {
+            xbox::gpu_fault::report_fence_timeout("capture readback fence", 2.0 * slice);
+            if (!xbox::gpu_fault::fence_wait_gives_up("the capture's readback vkWaitForFences", 2.0 * slice)) continue;
+        } else if (wr == VK_ERROR_DEVICE_LOST) {
+            xbox::gpu_fault::report_device_lost("the capture's readback vkWaitForFences");
+        }
+        return false;
+    }
     rgba.assign(static_cast<uint8_t*>(vk.readback_ptr),
                 static_cast<uint8_t*>(vk.readback_ptr) + size_t(w) * h * 4);
     return true;

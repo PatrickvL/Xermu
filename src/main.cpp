@@ -2313,8 +2313,11 @@ int main(int argc, char** argv) {
         {
             VkResult wr;
             for (uint32_t slice = 1; (wr = vkWaitForFences(vk.device, 1, &vk.in_flight[fi], VK_TRUE,
-                                                           2'000'000'000ull)) == VK_TIMEOUT; ++slice)
+                                                           2'000'000'000ull)) == VK_TIMEOUT; ++slice) {
                 xbox::gpu_fault::report_fence_timeout("presenter fence", 2.0 * slice);
+                if (xbox::gpu_fault::fence_wait_gives_up("the presenter's vkWaitForFences", 2.0 * slice)) break;
+            }
+            if (wr == VK_TIMEOUT) continue;   // (gave up: the device counts as lost)
             if (wr == VK_ERROR_DEVICE_LOST) { xbox::gpu_fault::report_device_lost("the presenter's vkWaitForFences"); continue; }
         }
 

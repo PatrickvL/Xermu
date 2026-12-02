@@ -82,6 +82,25 @@ inline bool report_fence_timeout(const char* where, double seconds) {
     return true;
 }
 
+// A fence wait gives up after STUCK_SECONDS: the GPU work it waits for is
+// treated as lost (logged, latched like VK_ERROR_DEVICE_LOST: rendering
+// stops, the frontend tells the user) instead of blocking the emulator
+// forever.  Far beyond any submission the renderer makes (it splits its
+// work to about 50 ms; the longest measured is a 0.57 s Halo - Combat
+// Evolved draw) and beyond driver hang checks (Windows' TDR is 2 s).
+inline constexpr double STUCK_SECONDS = 60.0;
+// After `seconds` of waiting at `where`: true when the wait should give up
+// (the loss is then reported, once).
+inline bool fence_wait_gives_up(const char* where, double seconds) {
+    if (seconds < STUCK_SECONDS) return false;
+    if (!device_lost()) {
+        const std::string w = std::string(where ? where : "?") + " (GPU work not finished after " +
+                              std::to_string(int(seconds)) + " s)";
+        report_device_lost(w.c_str());
+    }
+    return true;
+}
+
 // The user-facing text.
 inline std::string notice_text() {
     const std::string gpu = gpu_description(), where = lost_where();

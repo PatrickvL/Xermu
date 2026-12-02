@@ -1107,7 +1107,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         constexpr uint64_t kSliceNs = 2'000'000'000ull;
         for (uint32_t slice = 1;; ++slice) {
             const VkResult wr = vkWaitForFences(device, 1, &frame_fence, VK_TRUE, kSliceNs);
-            if (wr == VK_TIMEOUT) { gpu_fault::report_fence_timeout("NV2A renderer fence", 2.0 * slice); continue; }
+            if (wr == VK_TIMEOUT) {
+                gpu_fault::report_fence_timeout("NV2A renderer fence", 2.0 * slice);
+                if (gpu_fault::fence_wait_gives_up("the NV2A renderer's vkWaitForFences", 2.0 * slice)) break;
+                continue;
+            }
             if (wr == VK_ERROR_DEVICE_LOST) gpu_fault::report_device_lost("the NV2A renderer's vkWaitForFences");
             else vk_check(wr, "fence wait");
             break;

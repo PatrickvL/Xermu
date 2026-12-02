@@ -790,6 +790,7 @@ static void test_gpu_fault() {
     CHECK(gf::report_fence_timeout("presenter fence", 2.0));
     CHECK(!gf::report_fence_timeout("presenter fence", 4.0));
     CHECK(gf::state().timeouts.load() == 2 && !gf::device_lost());
+    CHECK(!gf::fence_wait_gives_up("presenter fence", gf::STUCK_SECONDS - 2.0) && !gf::device_lost());
     CHECK(gf::report_device_lost("the NV2A renderer's vkQueueSubmit"));
     CHECK(gf::device_lost());
     CHECK(!gf::report_device_lost("vkQueuePresentKHR"));      // later reports: no new log, first call kept
@@ -801,6 +802,12 @@ static void test_gpu_fault() {
     CHECK(t.find("Test GPU, driver test 1.0") != std::string::npos);
     gf::reset_for_test();
     CHECK(!gf::device_lost() && gf::lost_where().empty());
+    // A wait past STUCK_SECONDS gives up and counts as a lost device.
+    CHECK(gf::fence_wait_gives_up("the NV2A renderer's vkWaitForFences", gf::STUCK_SECONDS));
+    CHECK(gf::device_lost() && gf::lost_where().find("not finished after 60 s") != std::string::npos);
+    CHECK(gf::fence_wait_gives_up("the presenter's vkWaitForFences", gf::STUCK_SECONDS + 2.0));
+    CHECK(gf::lost_where().find("NV2A renderer") != std::string::npos);   // the first report kept
+    gf::reset_for_test();
 }
 
 int main() {
