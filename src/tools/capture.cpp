@@ -57,7 +57,7 @@
 //                          stale surfaces.
 //
 // The last step is always captured.  The last line printed is a summary:
-//   [capture] RESULT end=<halted|relaunch|steps|time-limit|guest-seconds|boot-failed|vulkan-failed> ...
+//   [capture] RESULT end=<halted|powered-off|relaunch|steps|time-limit|guest-seconds|boot-failed|vulkan-failed> ...
 // Uses the GPU: run it under the machine's GPU lock.
 // ---------------------------------------------------------------------------
 
@@ -669,6 +669,13 @@ int capture_main(int argc, char** argv) {
         }
         ++step;
         if (tracing) { end = "trace-done"; break; }
+        // The kernel's SMC POWER write: shut down, the console is off.
+        if (sys.hw->smbus.smc_power_request.load(std::memory_order_acquire) & xbox::smc::POWER_SHUTDOWN) {
+            capture("");
+            captured_last = true;
+            end = "powered-off";
+            break;
+        }
         xbox::run_gpu_pusher(renderer, nv);
         captured_last = false;
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
