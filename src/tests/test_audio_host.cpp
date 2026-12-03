@@ -164,6 +164,17 @@ static void test_tap_use() {
         m.frame(quiet);
         m.heard();
         CHECK(m.use() && m.events == SurroundTap::kEvUseMode, "%X: the tap at once", flags);
+        // With the EP's data ROM given, the guest's stream is its own
+        // output in this mode too: the tap only when it is silent.
+        SurroundTap r;
+        r.eeprom = ee;
+        r.ep_rom = true;
+        r.frame(loud);
+        r.heard();
+        CHECK(!r.use() && r.events == 0, "%X with the EP ROM: the guest's stream", flags);
+        for (uint32_t k = 0; k < SurroundTap::kUnheardLimit; ++k) r.frame(loud);
+        CHECK(r.use() && r.events == (SurroundTap::kEvSilent | SurroundTap::kEvUseSilent),
+              "%X with the EP ROM, guest silent for 1 s: the tap (events %X)", flags, r.events);
     }
     const uint32_t mono = 1;
     memcpy(ee + 0x98, &mono, 4);

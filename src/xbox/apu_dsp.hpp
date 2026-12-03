@@ -149,6 +149,12 @@ struct Core {
     bool     idle = false;          // waiting for the next frame (MCPX idle / WAIT)
     bool     halted = false;        // stopped on a fatal error until reset
 
+    // A read-only region of Y space above the RAM (the EP's data ROM at
+    // Y:$800-$FFF): reads give yrom's words (0 without it), writes are
+    // dropped.  yrom_size 0: none.
+    uint32_t        yrom_base = 0, yrom_size = 0;
+    const uint32_t* yrom = nullptr;
+
     // Peripheral space X:$FFFF80..$FFFFFF.
     uint32_t (*periph_read)(void* user, uint32_t addr) = nullptr;
     void     (*periph_write)(void* user, uint32_t addr, uint32_t val) = nullptr;
@@ -234,6 +240,7 @@ inline uint32_t mem_read(Core& c, uint32_t space, uint32_t a) {
             return c.periph_read ? c.periph_read(c.periph_user, a) & kMask24 : 0;
     } else if (space == kSpaceY) {
         if (a < c.ysize && a < Core::kMaxY) return c.ymem[a];
+        if (a - c.yrom_base < c.yrom_size) return c.yrom ? c.yrom[a - c.yrom_base] & kMask24 : 0;
     } else if (a < c.psize && a < Core::kMaxP) {
         return c.pmem[a];
     }
@@ -252,6 +259,7 @@ inline void mem_write(Core& c, uint32_t space, uint32_t a, uint32_t v) {
         }
     } else if (space == kSpaceY) {
         if (a < c.ysize && a < Core::kMaxY) { c.ymem[a] = v; return; }
+        if (a - c.yrom_base < c.yrom_size) return;          // ROM
     } else if (a < c.psize && a < Core::kMaxP) {
         // An unchanged word keeps its decoded handler and compiled blocks
         // (DMA reloading the same code overlay every frame: the EP).

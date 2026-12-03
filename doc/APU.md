@@ -160,9 +160,26 @@ AudioFlags, is a frontend setting (Settings > Audio > Console audio mode;
 headless `XERMU_AUDIO_MODE=surround|dolby_digital`): Stereo leaves the
 EEPROM's own value; Surround sets 0x2, Dolby Digital 0x10002 (surround and
 AC-3).  In the surround and Dolby Digital modes DirectSound loads an EP
-program that reads tables at EP Y:$800-$FFF, which nothing writes (ROM on
-the console, not emulated), and the EP then makes no output: PCM out stays
-silent and S/PDIF carries no AC-3.
+program that reads tables at EP Y:$800-$FFF (seen: Y:$800-$FC9 in Halo),
+which nothing writes: the EP's data ROM on the console, whose contents
+Xermu does not have and does not ship.  The EP then makes no output: PCM
+out stays silent and S/PDIF carries no AC-3.  Measured (HLE, 20 000
+steps): the EP never idles in these modes, it runs its whole budget
+(853 330 of 853 600 cycles) every EP run, and its output FIFO cursor
+(EPOFCUR0) never moves (Halo and Ultra Bust-A-Move in Dolby Digital,
+Galleon in surround); in stereo it idles after 7 900-10 700 cycles and
+the cursor moves.  Halo and Ultra Bust-A-Move reached the same frame and
+method counts in both modes, so neither waited on the EP's cursor in
+that time; Halo read nothing of the EP's memory through the register
+window.
+
+EP Y:$800-$FFF is a read-only region of the EP (`EP_YROM_BASE`): reads
+give zeros, writes are dropped, and neither is reported as an access
+outside memory.  `XERMU_EP_YROM=<file>` loads a dump of the ROM at run
+time (8 KB: 2048 words, 32-bit little-endian, low 24 bits used); then the
+console mode alone no longer sends the host the GP's rings (the silent-
+output fallback below still applies).  No dump has been tried: whether
+DirectSound's EP program then produces correct output is untested.
 
 What the host plays (`src/xbox/surround_tap.hpp`, `src/xbox/ac97.hpp`):
 
@@ -228,6 +245,9 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
 - `test_apu_dsp`: DSP56300 instruction semantics against known results
   (ALU, MAC, moves, DO/REP loops, stack, addressing modes), the MCPX glue
   (DMA, bootstrap, frame handshake), threads, voice positions.
+  Also the EP's start (its program from EP scratch through the boot
+  ROM's copy, as the GP's) and its data ROM region (Y:$800-$FFF:
+  zeros or a given dump, writes dropped, interpreter and JIT).
 - `test_apu_dsp_jit`: 10 000 random programs, JIT against interpreter,
   bit-exact.
 - `test_apu_dsp_silicon` (optional): the dsp56300 project

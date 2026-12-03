@@ -150,6 +150,10 @@ struct SurroundTap {
     static constexpr uint32_t kEvUseMode = 1u << 1;   // first use for the console mode
     static constexpr uint32_t kEvUseSilent = 1u << 2; // first use for silent_out
     uint32_t events = 0, reported = 0;
+    // The EP has its data ROM (a dump given at run time, apu_ep_yrom_load):
+    // its surround and Dolby Digital output is then the guest's own, and
+    // the console mode alone no longer selects the rings.
+    bool ep_rom = false;
 
     uint32_t audio_flags() const {
         uint32_t f = 0;
@@ -161,7 +165,7 @@ struct SurroundTap {
     // Whether the host plays the tap now instead of the guest's stream.
     bool use() {
         if (!detected) return false;
-        const bool mode = mode_multichannel();
+        const bool mode = mode_multichannel() && !ep_rom;
         if (!mode && !silent_out) return false;
         raise(mode ? kEvUseMode : kEvUseSilent);
         return true;

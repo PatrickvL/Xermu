@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <unistd.h>
 #include <memory>
 #include <vector>
 
@@ -1175,6 +1176,93 @@ static void test_run_from_reset() {
     CHECK(apu->gp.core.xmem[0x21] == 1, "the first frame runs the frame work: X:21=%X", apu->gp.core.xmem[0x21]);
 }
 
+// The EP's program comes from the boot ROM's copy of EP scratch memory, as
+// the GP's does.  Seen in Halo (HLE, stereo): DirectSound writes nothing
+// into EP P memory through the register window before it starts the EP
+// (P:$000-$7FF all zero), and with the EP's bootstrap skipped the EP ran
+// zeros, its output FIFO cursor stood still and PCM out carried silence
+// (the host fell back to the GP's rings).  With it, the EP's program ran,
+// idled every run and moved the cursor.  (A lead said only the GP
+// bootstraps: rejected by that run.)
+static void test_ep_bootstrap() {
+    std::vector<uint8_t> ram(kRamSize);
+    auto apu = std::make_unique<ApuState>();
+    apu->ram = ram.data();
+    apu->ram_size = kRamSize;
+    auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
+    auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+    for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
+    reg_w(papu::EPSADDR, kGpsTable);
+    reg_w(papu::EPSMAXSGE, 3);
+    Prog p;
+    p.alu(kClrA)                        // 0: clr a
+     .op(0x000008)                      // 1: inc a
+     .movem_aa(A0, kSpaceX, 0x20, 0)    // 2: move a0,x:$20
+     .op(0x0A8420)                      // 3: bset #0,x:$ffffc4 (idle)
+     .jmp(4);                           // 4
+    for (uint32_t i = 0; i < p.here(); ++i) w32(kGpsPages + i * 4, p.w[i]);
+    reg_w(papu::EP_BASE + papu::EPRST, papu::GPRST_GPRST | papu::GPRST_GPDSPRST);
+    CHECK(apu->ep.core.pmem[0] == p.w[0] && apu->ep.core.pmem[3] == p.w[3],
+          "EP P memory loaded from EP scratch at reset: P:0=%06X", apu->ep.core.pmem[0]);
+    CHECK(apu->ep.core.xmem[0x20] == 1 && apu->ep.core.idle, "EP ran its program from reset: X:20=%X",
+          apu->ep.core.xmem[0x20]);
+}
+
+// EP Y:$800-$FFF is the EP's data ROM: DirectSound's EP program in the
+// surround and Dolby Digital modes reads tables there (seen: Y:$800-$FC9
+// in Halo, HLE) and writes none.  Reads give the ROM's words, zeros with
+// no dump given; writes are dropped; nothing is reported as an access
+// outside memory.  Interpreter and compiled code alike.
+static void test_ep_yrom() {
+    auto apu = std::make_unique<ApuState>();
+    Core& c = apu->ep.core;
+    c.warn_budget = 1;                  // an access outside memory would use it up
+    Prog p;
+    p.movei(R0, 0x800)                  // r0 = $800
+     .movei(R0 + 1, 0xFC9)              // r1 = $FC9
+     .movem_ea(X0, kSpaceY, 0x20, 1)    // move y:(r0),x0
+     .movem_ea(Y0, kSpaceY, 0x21, 1)    // move y:(r1),y0
+     .movei(X1, 0x123456)
+     .movem_ea(X1, kSpaceY, 0x20, 0)    // move x1,y:(r0) (dropped)
+     .movem_ea(Y1, kSpaceY, 0x20, 1);   // move y:(r0),y1
+    auto run_ep = [&] {
+        reset(c);
+        for (uint32_t i = 0; i < p.here(); ++i) load_p(c, i, p.w[i]);
+        load_p(c, p.here(), 0x000086);
+        run(c, p);
+    };
+    run_ep();
+    CHECK(c.xy[0] == 0 && c.xy[2] == 0 && c.xy[3] == 0, "EP data ROM without a dump reads 0: %06X %06X %06X",
+          c.xy[0], c.xy[2], c.xy[3]);
+    CHECK(c.warn_budget == 1, "EP data ROM accesses are not outside memory");
+
+    // A synthetic dump (word i = i * 3 + 7, with junk in the top byte).
+    char path[] = "/tmp/xermu_test_ep_yrom_XXXXXX";
+    const int fd = mkstemp(path);
+    FILE* f = fd >= 0 ? fdopen(fd, "wb") : nullptr;
+    CHECK(f != nullptr, "temporary file");
+    if (!f) return;
+    for (uint32_t i = 0; i < papu::EP_YROM_WORDS; ++i) {
+        const uint32_t v = 0xAB000000u | (i * 3 + 7);
+        fwrite(&v, 4, 1, f);
+    }
+    fclose(f);
+    CHECK(apu_ep_yrom_load(*apu, path), "EP data ROM loads");
+    run_ep();
+    CHECK(c.xy[0] == 7 && c.xy[2] == 0x7C9 * 3 + 7, "EP data ROM reads: Y:800=%06X Y:FC9=%06X", c.xy[0], c.xy[2]);
+    CHECK(c.xy[3] == 7, "a write to the EP data ROM is dropped: Y:800=%06X", c.xy[3]);
+    CHECK(c.warn_budget == 1, "EP data ROM accesses are not outside memory (dump loaded)");
+
+    // A file of another size is refused and the ROM kept.
+    f = fopen(path, "ab");
+    if (f) { fputc(0, f); fclose(f); }
+    CHECK(!apu_ep_yrom_load(*apu, path) && apu->ep.core.yrom && apu->ep.core.yrom[0] == 7,
+          "EP data ROM of the wrong size refused");
+    remove(path);
+    // The GP has no such ROM: its Y space ends at its RAM.
+    CHECK(apu->gp.core.yrom_size == 0, "GP has no Y data ROM");
+}
+
 int main() {
     test_alu();
     test_cmpu();
@@ -1191,6 +1279,8 @@ int main() {
     test_addressing();
     test_glue();
     test_run_from_reset();
+    test_ep_bootstrap();
+    test_ep_yrom();
     test_threads();
     test_fe_halt_drops_idle_queue();
     test_gp_dump();

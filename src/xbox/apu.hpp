@@ -153,6 +153,8 @@ static constexpr uint32_t EPRST       = 0xFFFC;
 static constexpr uint32_t EP_XMEM_WORDS = 0xC00;
 static constexpr uint32_t EP_YMEM_WORDS = 0x100;
 static constexpr uint32_t EP_PMEM_WORDS = 0x1000;
+static constexpr uint32_t EP_YROM_BASE  = 0x800;   // EP Y:$800-$FFF: data ROM
+static constexpr uint32_t EP_YROM_WORDS = 0x800;
 static constexpr uint32_t EP_OUTPUT_FIFOS = 4;
 static constexpr uint32_t EP_INPUT_FIFOS  = 2;
 static constexpr uint32_t EP_FRAME_DIV    = 8;
@@ -504,6 +506,10 @@ struct ApuState {
     uint32_t  ep_rst() const { return ep_ctl[(papu::EPRST - papu::DSP_CTL) / 4]; }
     uint32_t ep_frame_div = 0;   // frames since EPRST was written (CPU thread)
     uint32_t ep_starts = 0;      // EP (re)starts, for limiting the log
+    // The EP's data ROM, Y:$800-$FFF (EP_YROM_WORDS): mask ROM on the
+    // console, contents not in this tree.  Zeros unless a dump is given
+    // at run time (apu_ep_yrom_load, XERMU_EP_YROM).
+    std::vector<uint32_t> ep_yrom;
 
     // The XBE image's physical range [image_lo, image_hi), for a one-time
     // warning when a DSP scatter-gather entry points into it (or is 0): the
@@ -1035,7 +1041,10 @@ inline void apu_gp_dma_trace(void* host, uint32_t buf_id, uint32_t dsp_addr, uin
 // The tap the GP's ring blocks go to (setup, before frames run).
 inline void apu_set_surround(ApuState& apu, SurroundTap* tap) {
     apu.surround = tap;
-    if (tap) apu.gp.dma_trace = apu_gp_dma_trace;
+    if (tap) {
+        apu.gp.dma_trace = apu_gp_dma_trace;
+        tap->ep_rom = apu.ep.core.yrom != nullptr;
+    }
 }
 
 inline void apu_gp_dump_open(ApuState& apu) {
@@ -1092,6 +1101,31 @@ inline void apu_ep_fifo_rw(void* host, uint8_t* buf, uint32_t index, uint32_t le
     f[2] = cur;
 }
 
+// Load the EP's data ROM (Y:$800-$FFF) from a dump: EP_YROM_WORDS words
+// as 32-bit little-endian (the low 24 bits used), 8 KB.  Read-only for the
+// EP; none of its contents ship with Xermu.  False (and the ROM left as
+// it was) if the file is missing or of another size.
+inline bool apu_ep_yrom_load(ApuState& apu, const char* path) {
+    FILE* f = std::fopen(path, "rb");
+    std::vector<uint32_t> w(papu::EP_YROM_WORDS);
+    long size = -1;
+    if (f && std::fseek(f, 0, SEEK_END) == 0) size = std::ftell(f);
+    const bool ok = size == (long)(papu::EP_YROM_WORDS * 4) && std::fseek(f, 0, SEEK_SET) == 0 &&
+                    std::fread(w.data(), 4, w.size(), f) == w.size();
+    if (f) std::fclose(f);
+    if (!ok) {
+        xlog::print(xlog::Level::warning, "[APU] EP data ROM %s: %s, not used\n", path,
+                    f ? "not 8 KB (2048 32-bit words)" : "cannot open");
+        return false;
+    }
+    for (uint32_t& v : w) v &= dsp56k::kMask24;
+    apu.ep_yrom = std::move(w);
+    apu.ep.core.yrom = apu.ep_yrom.data();
+    if (apu.surround) apu.surround->ep_rom = true;
+    xlog::print(xlog::Level::info, "[APU] EP data ROM (Y:$800-$FFF) loaded from %s\n", path);
+    return true;
+}
+
 inline ApuState::ApuState() {
     mcpx_dsp_init(gp, "GP", papu::GP_X_SPACE, papu::GP_YMEM_WORDS, papu::GP_PMEM_WORDS);
     job.dma.apu = this;
@@ -1104,6 +1138,9 @@ inline ApuState::ApuState() {
     ep.host = &job.ep_dma;
     ep.scratch_rw = apu_ep_scratch_rw;
     ep.fifo_rw = apu_ep_fifo_rw;
+    ep.core.yrom_base = papu::EP_YROM_BASE;
+    ep.core.yrom_size = papu::EP_YROM_WORDS;
+    if (const char* path = std::getenv("XERMU_EP_YROM"); path && *path) apu_ep_yrom_load(*this, path);
 }
 
 // Wait for the frame job running on the APU thread, if any (CPU thread):

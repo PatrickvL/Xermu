@@ -319,7 +319,8 @@ struct Ac97State {
                         spdif_bursts ? "AC-3 bursts" : ch[ac97::CH_SP].samples ? "PCM" : "not started");
         if (ev & SurroundTap::kEvUseMode) {
             xlog::print(xlog::Level::info, "[ACI] console audio mode %s: its EP program needs EP ROM data Xermu "
-                        "does not have; the host plays the GP's six rings instead\n", mode);
+                        "does not have (XERMU_EP_YROM: a dump of it); the host plays the GP's six rings "
+                        "instead\n", mode);
             audio_notice::post((flags & 0x30000) ? audio_notice::kTapDolby : audio_notice::kTapSurround);
         }
         if (ev & SurroundTap::kEvUseSilent) {
