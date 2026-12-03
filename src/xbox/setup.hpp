@@ -893,6 +893,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
         hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
                                reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
         hw->ide.hdd.mech_model = true;   // seek, rotation and media time of reads (drive_mechanics.hpp)
+        hw->ide.dvd.mech_model = true;   // the DVD drive's too
     }
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)

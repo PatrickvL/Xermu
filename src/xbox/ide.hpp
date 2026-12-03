@@ -427,7 +427,10 @@ struct IdeDevice {
     void set_tray(bool open) {
         if (open == tray_open) return;
         tray_open = open;
-        if (!open && disc_inserted()) medium_changed = true;
+        if (!open && disc_inserted()) {
+            medium_changed = true;
+            dvd_mech.disc_changed(xbox_disc);   // it spins up before the first read
+        }
     }
     uint32_t disc_sectors() const {
         if (!media_present() || image_size <= image_offset) return 0;
@@ -446,6 +449,7 @@ struct IdeDevice {
         image_offset = 0;
         if (!has_xdvdfs(0) && has_xdvdfs(DUMP_GAME_OFFSET)) image_offset = DUMP_GAME_OFFSET;
         xbox_disc = has_xdvdfs(image_offset);
+        dvd_mech.xbox_disc = xbox_disc;
     }
     // Insert a disc image held in memory (not owned).
     void attach_disc(uint8_t* data, uint64_t size) {
@@ -515,11 +519,13 @@ struct IdeDevice {
     }
 
     // ---- Mechanics (accurate IDE timing; drive_mechanics.hpp) ----
-    // When `mech_model` is set (the hard disk) a read takes the drive's
-    // positioning and media time (HddMechanics).
+    // When `mech_model` is set a read takes the drive's positioning and
+    // media time: the hard disk's (HddMechanics) or the DVD drive's
+    // (DvdMechanics), the same models the HLE kernel's file I/O uses.
     bool     mech_model = false;
     uint64_t mech_ready_at = 0;              // device time the read's data is in
     HddMechanics hdd_mech;
+    DvdMechanics dvd_mech;
     bool     pio_pending = false;            // a PIO read's first block waits for the media
     uint64_t pio_due = 0;
 
@@ -728,8 +734,12 @@ struct IdeDevice {
         }
         if (pio_pending && now >= pio_due) {            // a PIO read's data is in
             pio_pending = false;
-            ata_begin_block();
-            raise_irq();
+            if (xfer == Xfer::AtapiIn) {
+                atapi_begin_block(true);                // raises INTRQ
+            } else {
+                ata_begin_block();
+                raise_irq();
+            }
         }
     }
 
@@ -903,6 +913,22 @@ struct IdeDevice {
         disc_sectors_left = count;
         total_left = (uint64_t)count * DVD_SECTOR_SIZE;
         atapi_load_sector();
+        if (mech_model && bus->clock) {
+            // The drive's positioning and media time (DvdMechanics): a DMA
+            // read ends no sooner (run_dma); a PIO read's first DRQ block
+            // waits for the whole read (the drive's buffer filling while
+            // the host takes blocks is not modelled).
+            mech_ready_at = dvd_mech.read(lba, count, *bus->clock);
+            if (!packet_dma) {
+                dma = false;
+                pio_due = mech_ready_at;
+                mech_ready_at = 0;
+                pio_pending = true;
+                regs[ide_tf::SECT_COUNT] = atapi::IR_IO;
+                set_status(ata_status::BSY);
+                return;
+            }
+        }
         atapi_start_data(true);
     }
 
