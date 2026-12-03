@@ -2,6 +2,7 @@
 // detection (drive_1541.cpp).
 #include "frontend/disc_set.hpp"
 #include "frontend/paths.hpp"
+#include "vfs/vfs.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -65,10 +66,45 @@ bool set_name(const std::string& stem, std::string& base, int& index) {
     }
     return false;
 }
+
+// In an archive: the siblings listed there (vfs::list).
+std::vector<std::string> detect_in_archive(const std::string& path_in) {
+    std::string path = path_in;
+    while (path.size() > 1 && path.back() == '/') path.pop_back();
+    const bool folder = vfs::is_directory(path);
+    std::string base;
+    int index = 0;
+    const std::string name = vfs::filename(path);
+    if (folder ? !set_name(name, base, index) : !disc_set_name(name, base, index)) return {};
+    const std::string ext = vfs::extension(path);
+    struct Member { int index; std::string path; };
+    std::vector<Member> found;
+    for (const vfs::Entry& e : vfs::list(vfs::parent_path(path))) {
+        if (e.name.empty() || e.name[0] == '.') continue;
+        std::string b;
+        int i = 0;
+        if (folder) {
+            if (e.type != vfs::EntryType::Directory || !vfs::exists(e.full_path + "/default.xbe")) continue;
+            if (!set_name(e.name, b, i) || b != base) continue;
+        } else {
+            if (e.type == vfs::EntryType::Directory || vfs::extension(e.name) != ext) continue;
+            if (!disc_set_name(e.name, b, i) || b != base) continue;
+        }
+        found.push_back({i, e.name == name ? path_in : e.full_path});
+    }
+    if (found.size() < 2) return {};
+    std::stable_sort(found.begin(), found.end(), [](const Member& a, const Member& b) {
+        return a.index != b.index ? a.index < b.index : a.path < b.path;
+    });
+    std::vector<std::string> out;
+    for (Member& m : found) out.push_back(std::move(m.path));
+    return out;
+}
 }  // namespace
 
 std::vector<std::string> detect_disc_set(const std::string& path) {
     namespace fs = std::filesystem;
+    if (vfs::is_archive_path(path)) return detect_in_archive(path);
     fs::path p = path_from_utf8(path);
     std::error_code ec;
     // An extracted disc: a folder with a default.xbe; its siblings likewise.

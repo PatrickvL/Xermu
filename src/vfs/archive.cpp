@@ -1,0 +1,735 @@
+// archive.cpp — archive members through libarchive (see archive.hpp,
+// vfs.hpp).  The reader setup, entry-name cleanup and case-insensitive
+// lookup follow cermu's src/core/os/os_archive.cpp.  Members here are
+// streamed instead of read whole into memory, and archives are read
+// through vfs::File, so an archive inside another one is read where it is.
+#include "vfs/archive.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdlib>
+#include <filesystem>
+#include <list>
+#include <map>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <unordered_map>
+
+#ifdef _WIN32
+#include <process.h>
+#define xermu_getpid _getpid
+#else
+#include <unistd.h>
+#define xermu_getpid getpid
+#endif
+
+namespace fs = std::filesystem;
+
+namespace vfs::detail {
+
+// ===========================================================================
+// Helpers
+// ===========================================================================
+
+uint64_t fnv1a64(std::string_view s, uint64_t h) {
+    for (unsigned char c : s) { h ^= c; h *= 0x100000001b3ull; }
+    return h;
+}
+
+bool iequals(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        unsigned char x = (unsigned char)a[i], y = (unsigned char)b[i];
+        if (x >= 'A' && x <= 'Z') x = (unsigned char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (unsigned char)(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+std::string normalize_member(std::string_view name) {
+    std::string out(name);
+    for (char& c : out) if (c == '\\') c = '/';
+    for (;;) {
+        if (out.compare(0, 2, "./") == 0) out.erase(0, 2);
+        else if (!out.empty() && out[0] == '/') out.erase(0, 1);
+        else break;
+    }
+    while (!out.empty() && out.back() == '/') out.pop_back();
+    if (out == ".") out.clear();
+    return out;
+}
+
+std::string host_identity(const std::string& host_path) {
+    std::error_code ec;
+    const fs::path p = vfs::u8path(host_path);
+    fs::path abs = fs::absolute(p, ec);
+    if (ec) abs = p;
+    const uint64_t size = fs::file_size(p, ec);
+    const auto mtime = fs::last_write_time(p, ec);
+    return u8str(abs) + '|' + std::to_string(ec ? 0 : size) + '|' +
+           std::to_string(ec ? 0 : (long long)mtime.time_since_epoch().count());
+}
+
+namespace {
+
+// ---- libarchive over a vfs::File ----
+struct Client {
+    FilePtr file;
+    uint64_t pos = 0;
+    std::vector<uint8_t> buf = std::vector<uint8_t>(1u << 16);
+};
+
+la_ssize_t cb_read(struct archive*, void* data, const void** out) {
+    Client& c = *static_cast<Client*>(data);
+    const size_t n = c.file->read(c.pos, c.buf.data(), c.buf.size());
+    c.pos += n;
+    *out = c.buf.data();
+    return (la_ssize_t)n;
+}
+la_int64_t cb_skip(struct archive*, void* data, la_int64_t request) {
+    Client& c = *static_cast<Client*>(data);
+    const uint64_t size = c.file->size();
+    const uint64_t n = c.pos >= size ? 0 : std::min<uint64_t>((uint64_t)request, size - c.pos);
+    c.pos += n;
+    return (la_int64_t)n;
+}
+la_int64_t cb_seek(struct archive*, void* data, la_int64_t offset, int whence) {
+    Client& c = *static_cast<Client*>(data);
+    const int64_t size = (int64_t)c.file->size();
+    int64_t to = whence == SEEK_SET ? offset : whence == SEEK_CUR ? (int64_t)c.pos + offset : size + offset;
+    if (to < 0) return ARCHIVE_FATAL;
+    c.pos = (uint64_t)to;
+    return to;
+}
+int cb_close(struct archive*, void*) { return ARCHIVE_OK; }
+
+// Lone compressed streams: libarchive's raw format, member named after the
+// file without the compression extension.
+bool raw_stream_name(const std::string& name, std::string& member) {
+    static const char* exts[] = {".gz", ".xz", ".lzma"};
+    for (const char* e : exts) {
+        const size_t n = std::strlen(e);
+        if (name.size() > n && iequals(std::string_view(name).substr(name.size() - n), e)) {
+            member = name.substr(0, name.size() - n);
+            return true;
+        }
+    }
+    return false;
+}
+
+// RAII reader (cermu's ArchiveReader), opened on a vfs::File.
+struct Reader {
+    struct archive* a = nullptr;
+    std::unique_ptr<Client> client;
+
+    Reader() = default;
+    Reader(const Reader&) = delete;
+    Reader& operator=(const Reader&) = delete;
+    ~Reader() { close(); }
+    void close() {
+        if (a) archive_read_free(a);
+        a = nullptr;
+        client.reset();
+    }
+    bool open(const FilePtr& file, bool raw, std::string& err) {
+        close();
+        a = archive_read_new();
+        if (!a) { err = "out of memory"; return false; }
+        archive_read_support_filter_all(a);
+        archive_read_support_format_all(a);
+        if (raw) archive_read_support_format_raw(a);
+        client = std::make_unique<Client>();
+        client->file = file;
+        archive_read_set_read_callback(a, cb_read);
+        archive_read_set_skip_callback(a, cb_skip);
+        archive_read_set_seek_callback(a, cb_seek);
+        archive_read_set_close_callback(a, cb_close);
+        archive_read_set_callback_data(a, client.get());
+        if (archive_read_open1(a) != ARCHIVE_OK) {
+            const char* e = archive_error_string(a);
+            err = e ? e : "not an archive";
+            close();
+            return false;
+        }
+        return true;
+    }
+    std::string error() const {
+        const char* e = a ? archive_error_string(a) : nullptr;
+        return e ? e : "archive read error";
+    }
+    // Advance to entry `index` (0-based); false at the end or on an error.
+    bool seek_entry(int index, std::string& err) {
+        struct archive_entry* e = nullptr;
+        for (int i = 0; i <= index; ++i) {
+            const int r = archive_read_next_header(a, &e);
+            if (r == ARCHIVE_EOF) { err = "member not found"; return false; }
+            if (r < ARCHIVE_WARN) { err = error(); return false; }
+        }
+        return true;
+    }
+};
+
+// ===========================================================================
+// The decoded-member cache (Access::Random)
+// ===========================================================================
+
+std::mutex g_cache_m;
+std::set<std::string> g_in_use;        // keys of members this process holds
+
+void touch(const fs::path& p) {
+    std::error_code ec;
+    fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
+}
+
+// Remove least recently used members (not in use) until `need` more
+// bytes fit under the limit; old partial files of crashed runs too.
+void evict(const fs::path& dir, uint64_t need) {
+    std::error_code ec;
+    struct Item { fs::file_time_type t; uint64_t size; fs::path bin, ok; };
+    std::vector<Item> done;
+    uint64_t total = 0;
+    const auto now = fs::file_time_type::clock::now();
+    std::lock_guard<std::mutex> lock(g_cache_m);
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const fs::path p = it->path();
+        const std::string fn = u8str(p.filename());
+        const std::string key = fn.substr(0, fn.find('.'));
+        const std::string ext = u8str(p.extension());
+        std::error_code e2;
+        if (ext == ".part") {
+            const uint64_t n = fs::file_size(p, e2);
+            if (!g_in_use.count(key) && now - fs::last_write_time(p, e2) > std::chrono::hours(24)) fs::remove(p, e2);
+            else total += n;
+        } else if (ext == ".ok") {
+            const fs::path bin = dir / (key + ".bin");
+            const uint64_t n = fs::file_size(bin, e2);
+            if (e2) { fs::remove(p, e2); continue; }
+            total += n;
+            if (!g_in_use.count(key)) done.push_back({fs::last_write_time(p, e2), n, bin, p});
+        }
+    }
+    const uint64_t limit = vfs::cache_limit();
+    std::sort(done.begin(), done.end(), [](const Item& a, const Item& b) { return a.t < b.t; });
+    for (const Item& i : done) {
+        if (total + need <= limit) break;
+        fs::remove(i.ok, ec);
+        fs::remove(i.bin, ec);
+        total -= std::min(total, i.size);
+    }
+}
+
+} // namespace
+
+// One member's decoded bytes in the cache.
+struct Slot {
+    std::string key;
+    fs::path bin, ok, part;
+    uint64_t size = 0;                 // UNKNOWN_SIZE until decoded, for lone streams
+    // Guarded by the extractor's mutex:
+    uint64_t done = 0;                 // bytes decoded and flushed
+    bool complete = false, failed = false;
+    std::string err;
+    // The read handle.
+    std::mutex io;
+    std::FILE* rd = nullptr;
+    fs::path rd_path;
+
+    ~Slot() {
+        if (rd) std::fclose(rd);
+        std::lock_guard<std::mutex> lock(g_cache_m);
+        g_in_use.erase(key);
+    }
+};
+
+// One background thread per archive decodes the members asked for into the
+// cache, in archive order (one pass serves them all, as solid archives
+// need).  Members of 64 MiB or less in the folders of the members asked for
+// are decoded too when passed, so a game folder's files come from a single
+// pass (and the rest of a large archive is left alone).
+class Extractor {
+public:
+    explicit Extractor(Archive& a) : a_(a) {}
+    ~Extractor() {
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            stop_ = true;
+        }
+        cv_.notify_all();
+        if (th_.joinable()) th_.join();
+    }
+
+    std::shared_ptr<Slot> slot(const Member& m, std::string& err) {
+        std::unique_lock<std::mutex> lock(m_);
+        auto it = slots_.find(m.index);
+        if (it != slots_.end()) {
+            if (it->second->failed) { err = it->second->err; return nullptr; }
+            return it->second;
+        }
+        auto s = make_slot(m, err);
+        if (!s) return nullptr;
+        slots_[m.index] = s;
+        const size_t slash = m.name.rfind('/');
+        folders_.insert(slash == std::string::npos ? std::string() : m.name.substr(0, slash + 1));
+        if (!s->complete) {
+            if (!th_.joinable()) th_ = std::thread([this] { run(); });
+            cv_.notify_all();
+        }
+        return s;
+    }
+
+    // Wait until `end` bytes of `s` are decoded (or it ends); the bytes
+    // available from 0.
+    uint64_t wait(Slot& s, uint64_t end) {
+        std::unique_lock<std::mutex> lock(m_);
+        cv_.wait(lock, [&] { return stop_ || s.complete || s.failed || s.done >= end; });
+        return s.complete ? s.size : s.done;
+    }
+    uint64_t wait_size(Slot& s) {
+        std::unique_lock<std::mutex> lock(m_);
+        cv_.wait(lock, [&] { return stop_ || s.complete || s.failed; });
+        return s.complete ? s.size : s.done;
+    }
+
+private:
+    static constexpr uint64_t PREFETCH_MAX = 64ull << 20;
+
+    // Guarded by m_.
+    std::shared_ptr<Slot> make_slot(const Member& m, std::string& err) {
+        const fs::path dir = vfs::u8path(vfs::cache_dir());
+        std::error_code ec;
+        fs::create_directories(dir, ec);
+        if (!fs::is_directory(dir, ec)) { err = "no cache folder (" + u8str(dir) + ")"; return nullptr; }
+        char key[17];
+        snprintf(key, sizeof key, "%016llx",
+                 (unsigned long long)fnv1a64(a_.ident_ + "!/" + m.name + '#' + std::to_string(m.size)));
+        auto s = std::make_shared<Slot>();
+        s->key = key;
+        s->bin = dir / (s->key + ".bin");
+        s->ok = dir / (s->key + ".ok");
+        s->part = dir / (s->key + '.' + std::to_string((long long)xermu_getpid()) + ".part");
+        s->size = m.size;
+        {
+            std::lock_guard<std::mutex> lock(g_cache_m);
+            g_in_use.insert(s->key);
+        }
+        // A member decoded before: its size is in the .ok file.
+        if (std::FILE* f = detail::fopen_utf8(u8str(s->ok), "rb")) {
+            unsigned long long n = 0;
+            const bool got = std::fscanf(f, "%llu", &n) == 1;
+            std::fclose(f);
+            if (got && (m.size == UNKNOWN_SIZE || n == m.size) && fs::file_size(s->bin, ec) == n && !ec) {
+                s->size = s->done = n;
+                s->complete = true;
+                s->rd_path = s->bin;
+                touch(s->ok);
+                return s;
+            }
+        }
+        evict(dir, m.size == UNKNOWN_SIZE ? 0 : m.size);
+        s->rd_path = s->part;
+        return s;
+    }
+
+    void run() {
+        for (;;) {
+            std::set<int> wanted;
+            {
+                std::unique_lock<std::mutex> lock(m_);
+                cv_.wait(lock, [&] {
+                    if (stop_) return true;
+                    for (auto& [i, s] : slots_) if (!s->complete && !s->failed) return true;
+                    return false;
+                });
+                if (stop_) return;
+                for (auto& [i, s] : slots_) if (!s->complete && !s->failed) wanted.insert(i);
+            }
+            Reader r;
+            std::string err;
+            if (!r.open(a_.file_, a_.raw_, err)) { fail_wanted(wanted, err); continue; }
+            struct archive_entry* e = nullptr;
+            int idx = 0;
+            int hr;
+            while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
+                if (stopping()) return;
+                std::shared_ptr<Slot> s;
+                {
+                    std::unique_lock<std::mutex> lock(m_);
+                    auto it = slots_.find(idx);
+                    if (it != slots_.end()) {
+                        if (!it->second->complete && !it->second->failed) s = it->second;
+                    } else if (idx < (int)a_.members_.size()) {
+                        const Member& m = member_at(idx);
+                        if (m.index == idx && !m.dir && !m.encrypted && m.size <= PREFETCH_MAX && in_folders(m.name)) {
+                            std::string e2;
+                            s = make_slot(m, e2);
+                            if (s) { slots_[idx] = s; if (s->complete) s.reset(); }
+                        }
+                    }
+                }
+                if (s && !extract(r, *s)) return;   // stopped
+                wanted.erase(idx);
+                ++idx;
+            }
+            // Asked for but not met in this pass: missing, or a read error.
+            fail_wanted(wanted, hr == ARCHIVE_EOF ? std::string("member not found") : r.error());
+        }
+    }
+
+    // Guarded by m_: `name` is in (or below) a folder of a member asked for.
+    bool in_folders(const std::string& name) const {
+        for (const std::string& f : folders_)
+            if (name.size() > f.size() && name.compare(0, f.size(), f) == 0) return true;
+        return false;
+    }
+    const Member& member_at(int idx) const {
+        // Members are stored in entry order, implied directories after them.
+        return a_.members_[(size_t)idx];
+    }
+    bool stopping() {
+        std::lock_guard<std::mutex> lock(m_);
+        return stop_;
+    }
+    void fail_wanted(const std::set<int>& wanted, const std::string& err) {
+        std::lock_guard<std::mutex> lock(m_);
+        for (int i : wanted) {
+            auto it = slots_.find(i);
+            if (it != slots_.end() && !it->second->complete) { it->second->failed = true; it->second->err = err; }
+        }
+        cv_.notify_all();
+    }
+
+    // Decode the current entry into `s`.  False if stopped.
+    bool extract(Reader& r, Slot& s) {
+        std::error_code ec;
+        std::FILE* w = detail::fopen_utf8(u8str(s.part), "wb");
+        if (!w) {
+            std::lock_guard<std::mutex> lock(m_);
+            s.failed = true;
+            s.err = "cannot write the cache file " + u8str(s.part);
+            cv_.notify_all();
+            return true;
+        }
+        uint64_t written = 0, flushed = 0, at = 0;
+        bool ok = true;
+        std::string err;
+        for (;;) {
+            const void* blk;
+            size_t len;
+            la_int64_t off;
+            const int rc = archive_read_data_block(r.a, &blk, &len, &off);
+            if (rc == ARCHIVE_EOF) break;
+            if (rc < ARCHIVE_WARN) { ok = false; err = r.error(); break; }
+            if ((uint64_t)off != at && !detail::fseek64(w, (uint64_t)off)) { ok = false; err = "cache write failed"; break; }
+            if (len && std::fwrite(blk, 1, len, w) != len) { ok = false; err = "cache write failed (disk full?)"; break; }
+            at = (uint64_t)off + len;
+            written = std::max(written, at);
+            if (written - flushed >= (1u << 20)) {
+                std::fflush(w);
+                flushed = written;
+                std::lock_guard<std::mutex> lock(m_);
+                if (stop_) { ok = false; break; }
+                s.done = flushed;
+                cv_.notify_all();
+            }
+        }
+        std::fflush(w);
+        std::fclose(w);
+        if (stopping()) { fs::remove(s.part, ec); return false; }
+        if (!ok || (s.size != UNKNOWN_SIZE && written != s.size)) {
+            fs::remove(s.part, ec);
+            std::lock_guard<std::mutex> lock(m_);
+            s.failed = true;
+            s.err = ok ? std::string("member size mismatch") : err;
+            cv_.notify_all();
+            return true;
+        }
+        // Done: becomes <key>.bin with its size in <key>.ok.  The read
+        // handle is reopened on the new name (Windows can't rename an open file).
+        {
+            std::lock_guard<std::mutex> io(s.io);
+            if (s.rd) { std::fclose(s.rd); s.rd = nullptr; }
+            fs::remove(s.bin, ec);
+            fs::rename(s.part, s.bin, ec);
+            s.rd_path = ec ? s.part : s.bin;
+            if (!ec) {
+                if (std::FILE* f = detail::fopen_utf8(u8str(s.ok), "wb")) {
+                    char line[32];
+                    const int n = std::snprintf(line, sizeof line, "%llu\n", (unsigned long long)written);
+                    std::fwrite(line, 1, (size_t)n, f);
+                    std::fclose(f);
+                }
+            }
+        }
+        std::lock_guard<std::mutex> lock(m_);
+        s.size = s.done = written;
+        s.complete = true;
+        cv_.notify_all();
+        return true;
+    }
+
+    Archive& a_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::thread th_;
+    bool stop_ = false;
+    std::map<int, std::shared_ptr<Slot>> slots_;
+    std::set<std::string> folders_;    // of the members asked for ("dir/", "" = the root)
+};
+
+namespace {
+
+// A member decoded into the cache (Access::Random).
+class CachedMember final : public File {
+public:
+    CachedMember(std::shared_ptr<Archive> a, std::shared_ptr<Slot> s, uint64_t size)
+        : a_(std::move(a)), s_(std::move(s)), size_(size) {}
+    uint64_t size() const override {
+        if (size_ != UNKNOWN_SIZE) return size_;
+        return a_->extractor_->wait_size(*s_);
+    }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        uint64_t end = off + len;
+        if (size_ != UNKNOWN_SIZE) end = std::min(end, size_);
+        if (end <= off) return 0;
+        const uint64_t avail = a_->extractor_->wait(*s_, end);
+        if (avail <= off) return 0;
+        len = (size_t)(std::min(end, avail) - off);
+        std::lock_guard<std::mutex> io(s_->io);
+        if (!s_->rd) s_->rd = detail::fopen_utf8(u8str(s_->rd_path), "rb");
+        if (!s_->rd || !detail::fseek64(s_->rd, off)) return 0;
+        return std::fread(buf, 1, len, s_->rd);
+    }
+
+private:
+    std::shared_ptr<Archive> a_;
+    std::shared_ptr<Slot> s_;
+    uint64_t size_;    // the member's (UNKNOWN_SIZE: a lone stream's, known once decoded)
+};
+
+// A member decoded forward on demand into a few 64 KiB chunks in memory
+// (Access::Scan); a read behind them starts the decoding over.
+class ScanMember final : public File {
+public:
+    ScanMember(std::shared_ptr<Archive> a, const Member& m) : a_(std::move(a)), m_(m), size_(m.size) {}
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        std::lock_guard<std::mutex> lock(mu_);
+        size_t got = 0;
+        while (got < len) {
+            const uint64_t pos = off + got;
+            if (pos >= size_) break;
+            const uint64_t c = pos / CHUNK;
+            const std::vector<uint8_t>* chunk = get(c);
+            if (!chunk) break;
+            const size_t in = (size_t)(pos - c * CHUNK);
+            if (in >= chunk->size()) break;
+            const size_t n = std::min(len - got, chunk->size() - in);
+            std::memcpy(static_cast<uint8_t*>(buf) + got, chunk->data() + in, n);
+            got += n;
+        }
+        return got;
+    }
+
+private:
+    static constexpr uint64_t CHUNK = 64u << 10;
+    static constexpr size_t MAX_CHUNKS = 64;
+
+    const std::vector<uint8_t>* cached(uint64_t c) const {
+        auto it = chunks_.find(c);
+        if (it == chunks_.end()) return nullptr;
+        lru_.splice(lru_.begin(), lru_, it->second.second);
+        return &it->second.first;
+    }
+    void insert(uint64_t c, std::vector<uint8_t> data) const {
+        if (chunks_.count(c)) return;
+        lru_.push_front(c);
+        chunks_.emplace(c, std::make_pair(std::move(data), lru_.begin()));
+        while (chunks_.size() > MAX_CHUNKS) { chunks_.erase(lru_.back()); lru_.pop_back(); }
+    }
+    const std::vector<uint8_t>* get(uint64_t c) const {
+        if (const auto* h = cached(c)) return h;
+        if (failed_) return nullptr;
+        if (!r_.a || cur_idx_ > c) {          // not started, or behind: start over
+            std::string err;
+            if (!r_.open(a_->file_, a_->raw_, err) || !r_.seek_entry(m_.index, err)) { failed_ = true; r_.close(); return nullptr; }
+            cur_idx_ = 0;
+            cur_.clear();
+            eof_ = false;
+        }
+        while (!eof_ && cur_idx_ <= c) pump();
+        return cached(c);
+    }
+    // Decode one block into the chunks.
+    void pump() const {
+        const void* blk;
+        size_t len;
+        la_int64_t off;
+        const int rc = archive_read_data_block(r_.a, &blk, &len, &off);
+        if (rc == ARCHIVE_EOF || rc < ARCHIVE_WARN) {
+            const uint64_t end = cur_idx_ * CHUNK + cur_.size();
+            if (!cur_.empty()) insert(cur_idx_, std::move(cur_));
+            if (rc == ARCHIVE_EOF && (size_ == UNKNOWN_SIZE || end < size_)) size_ = end;
+            cur_.clear();
+            ++cur_idx_;
+            eof_ = true;
+            r_.close();
+            return;
+        }
+        const uint8_t* p = static_cast<const uint8_t*>(blk);
+        uint64_t at = cur_idx_ * CHUNK + cur_.size();
+        // A sparse hole reads as zeros.
+        while ((uint64_t)off > at) {
+            const size_t n = (size_t)std::min<uint64_t>((uint64_t)off - at, CHUNK - cur_.size());
+            cur_.resize(cur_.size() + n, 0);
+            at += n;
+            flush_full();
+        }
+        while (len) {
+            const size_t n = std::min<size_t>(len, CHUNK - cur_.size());
+            cur_.insert(cur_.end(), p, p + n);
+            p += n;
+            len -= n;
+            flush_full();
+        }
+    }
+    void flush_full() const {
+        if (cur_.size() == CHUNK) {
+            insert(cur_idx_, std::move(cur_));
+            cur_.clear();
+            cur_.reserve(CHUNK);
+            ++cur_idx_;
+        }
+    }
+
+    std::shared_ptr<Archive> a_;
+    Member m_;
+    mutable uint64_t size_;
+    mutable std::mutex mu_;
+    mutable Reader r_;
+    mutable uint64_t cur_idx_ = 0;          // the chunk being filled
+    mutable std::vector<uint8_t> cur_;
+    mutable bool eof_ = false, failed_ = false;
+    mutable std::list<uint64_t> lru_;
+    mutable std::unordered_map<uint64_t, std::pair<std::vector<uint8_t>, std::list<uint64_t>::iterator>> chunks_;
+};
+
+std::mutex g_archives_m;
+std::map<std::string, std::weak_ptr<Archive>> g_archives;
+
+} // namespace
+
+// ===========================================================================
+// Archive
+// ===========================================================================
+
+Archive::~Archive() = default;
+
+std::shared_ptr<Archive> Archive::get(FilePtr file, const std::string& ident, const std::string& name,
+                                      Access access, std::string& err) {
+    const std::string key = ident + (access == Access::Scan ? "#scan" : "#random");
+    {
+        std::lock_guard<std::mutex> lock(g_archives_m);
+        auto it = g_archives.find(key);
+        if (it != g_archives.end())
+            if (auto a = it->second.lock()) return a;
+    }
+    auto a = std::make_shared<Archive>();
+    a->file_ = std::move(file);
+    a->ident_ = ident;
+    a->name_ = name;
+    a->access_ = access;
+    std::string raw_member;
+    a->raw_ = raw_stream_name(name, raw_member);
+
+    Reader r;
+    if (!r.open(a->file_, a->raw_, err)) return nullptr;
+    struct archive_entry* e = nullptr;
+    int hr;
+    std::set<std::string> names;
+    bool raw_fmt = false;
+    while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
+        if (a->members_.empty()) {
+            // The format is known once the first header is read.
+            raw_fmt = a->raw_ && archive_format(r.a) == ARCHIVE_FORMAT_RAW;
+            if (raw_fmt && archive_filter_count(r.a) <= 1) {
+                err = "not an archive";     // raw format, but nothing compressed it
+                return nullptr;
+            }
+        }
+        Member m;
+        const char* pn = archive_entry_pathname_utf8(e);
+        if (!pn) pn = archive_entry_pathname(e);
+        const std::string raw_name = pn ? pn : "";
+        m.name = raw_fmt ? raw_member : normalize_member(raw_name);
+        m.dir = archive_entry_filetype(e) == AE_IFDIR || (!raw_name.empty() && raw_name.back() == '/');
+        m.size = (!m.dir && archive_entry_size_is_set(e)) ? (uint64_t)archive_entry_size(e) : (m.dir ? 0 : UNKNOWN_SIZE);
+        m.encrypted = archive_entry_is_encrypted(e) != 0;
+        m.index = (int)a->members_.size();
+        names.insert(m.name);
+        a->members_.push_back(std::move(m));
+    }
+    if (hr != ARCHIVE_EOF && a->members_.empty()) { err = r.error(); return nullptr; }
+    // Folders the archive implies but does not list.
+    std::vector<Member> implied;
+    for (const Member& m : a->members_) {
+        for (size_t p = m.name.find('/'); p != std::string::npos; p = m.name.find('/', p + 1)) {
+            const std::string d = m.name.substr(0, p);
+            if (names.insert(d).second) { Member dm; dm.name = d; dm.dir = true; implied.push_back(dm); }
+        }
+    }
+    a->members_.insert(a->members_.end(), implied.begin(), implied.end());
+    if (access == Access::Random) a->extractor_ = std::make_unique<Extractor>(*a);
+
+    std::lock_guard<std::mutex> lock(g_archives_m);
+    for (auto it = g_archives.begin(); it != g_archives.end();)
+        it = it->second.expired() ? g_archives.erase(it) : std::next(it);
+    g_archives[key] = a;
+    return a;
+}
+
+const Member* Archive::find(std::string_view rel_in) const {
+    const std::string rel = normalize_member(rel_in);
+    if (rel.empty()) return nullptr;
+    const Member* ci = nullptr;
+    for (const Member& m : members_) {
+        if (m.name == rel) return &m;
+        if (!ci && iequals(m.name, rel)) ci = &m;
+    }
+    return ci;
+}
+
+std::vector<const Member*> Archive::children(std::string_view dir_in) const {
+    std::string dir = normalize_member(dir_in);
+    if (!dir.empty()) {
+        const Member* d = find(dir);
+        if (!d || !d->dir) return {};
+        dir = d->name + '/';      // its spelling in the archive
+    }
+    std::vector<const Member*> out;
+    std::set<std::string> seen;
+    for (const Member& m : members_) {
+        if (m.name.size() <= dir.size() || m.name.compare(0, dir.size(), dir) != 0) continue;
+        if (m.name.find('/', dir.size()) != std::string::npos) continue;
+        if (seen.insert(m.name).second) out.push_back(&m);
+    }
+    return out;
+}
+
+FilePtr Archive::open_member(const Member& m, std::string& err) {
+    if (m.dir) { err = "a folder"; return nullptr; }
+    if (m.encrypted) { err = "encrypted (not supported)"; return nullptr; }
+    if (m.index < 0) { err = "member not found"; return nullptr; }
+    if (m.size == 0) return std::make_shared<MemFile>(std::vector<uint8_t>{});
+    if (access_ == Access::Scan) return std::make_shared<ScanMember>(shared_from_this(), m);
+    auto s = extractor_->slot(m, err);
+    if (!s) return nullptr;
+    return std::make_shared<CachedMember>(shared_from_this(), std::move(s), m.size);
+}
+
+} // namespace vfs::detail

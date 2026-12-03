@@ -50,7 +50,7 @@ struct BootConfig {
     std::string xbe_path;          // XBE file to load (HLE or LLE-kernel mode)
     std::string bios_path;         // BIOS image for LLE boot
     std::string mcpx_path;         // optional MCPX ROM for LLE boot
-    std::string xiso_path;         // XISO image to mount as D:
+    std::string xiso_path;         // disc to mount as D: (XISO, or a disc / game folder in an archive: vfs::open_disc)
     // Disc image (XISO, full dump or ISO) in the emulated DVD drive for the
     // LLE boots (BIOS, guest kernel), read through ATAPI.  HLE ignores it
     // and keeps its host-folder D:.
@@ -347,10 +347,7 @@ inline std::vector<uint8_t> read_file_to_vec(const std::string& path) {
 // ---------------------------------------------------------------------------
 inline bool setup_hle_fs(XboxSystem& sys, const BootConfig& cfg, const std::string& xbe_dir) {
     std::string media_dir = !cfg.media_dir.empty() ? cfg.media_dir : xbe_dir;
-    if (!cfg.xiso_path.empty()) {
-        size_t sep = cfg.xiso_path.find_last_of("/\\");
-        media_dir = (sep != std::string::npos) ? cfg.xiso_path.substr(0, sep) : ".";
-    }
+    if (!cfg.xiso_path.empty()) media_dir = vfs::host_directory(cfg.xiso_path);   // (also for a disc in an archive)
     std::string hdd = cfg.hdd_dir.empty() ? xbe::HleFs::default_hdd_dir() : cfg.hdd_dir;
     auto& fs = sys.hle_heap.fs;
     fs.configure(media_dir, hdd);
@@ -594,12 +591,19 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     // "<xiso>/name.xbe", after a relaunch): its default.xbe runs with D: on
     // the image, no dashboard needed.  An XBE path outside the image (the
     // dashboard) hosts the disc instead.
+    // The disc may be in an archive, also named by an XBE in it
+    // ("a.7z!/Game/default.xbe": that XBE, D: on its folder).
     std::shared_ptr<xbe::XisoImage> xiso;
     std::string xbe_path = cfg.xbe_path;
-    if (!cfg.xiso_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path))) {
+    std::string disc_path = cfg.xiso_path;
+    if (vfs::is_archive_path(disc_path) && vfs::extension(disc_path) == ".xbe") {
+        if (xbe_path.empty()) xbe_path = std::string(xbe::HleFs::XISO_ROOT) + "/" + vfs::filename(disc_path);
+        disc_path = vfs::parent_path(disc_path);
+    }
+    if (!disc_path.empty() && (xbe_path.empty() || xbe::HleFs::in_image(xbe_path))) {
         xiso = std::make_shared<xbe::XisoImage>();
         std::string err;
-        if (!xiso->open(cfg.xiso_path, err)) {
+        if (!xiso->open(disc_path, err)) {
             say(("[boot] cannot use the XISO " + cfg.xiso_path + ": " + err).c_str());
             return false;
         }
@@ -622,8 +626,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         return false;
     }
     if (xiso) {
-        char msg[512];
-        snprintf(msg, sizeof msg, "[boot] XISO %s: %s from the image (XDVDFS at byte 0x%llX)", cfg.xiso_path.c_str(),
+        char msg[1024];
+        snprintf(msg, sizeof msg, "[boot] XISO %s%s%s: %s from the image (XDVDFS at byte 0x%llX)", cfg.xiso_path.c_str(),
+                 xiso->source() != cfg.xiso_path ? " -> " : "",
+                 xiso->source() != cfg.xiso_path ? xiso->source().c_str() : "",
                  xbe_path.c_str() + std::strlen(xbe::HleFs::XISO_ROOT) + 1, (unsigned long long)xiso->partition_base());
         say(msg);
     }
@@ -1036,20 +1042,26 @@ inline uint32_t scan_and_dump_kernel(const uint8_t* ram, uint32_t ram_size,
 // boot_lle — load BIOS (+ optional MCPX) and enter via reset vector.
 // Returns false on error; fills sys.entry_eip on success.
 // ---------------------------------------------------------------------------
-// Put cfg.dvd_path in the DVD drive (primary IDE slave).  False if it
-// cannot be opened.
+// Put cfg.dvd_path in the DVD drive (primary IDE slave): a disc image, a
+// disc in an archive, or a game folder (vfs::open_disc).  False if there
+// is none.
 template <typename Say>
 inline bool attach_dvd_image(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     if (cfg.dvd_path.empty()) return true;
     IdeDevice& dvd = sys.hw->ide.dvd;
-    char msg[512];
-    if (!dvd.open_disc(cfg.dvd_path.c_str())) {
-        snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s", cfg.dvd_path.c_str());
+    char msg[1024];
+    vfs::Disc disc;
+    std::string err;
+    if (!vfs::open_disc(cfg.dvd_path, disc, err)) {
+        snprintf(msg, sizeof msg, "[boot] cannot open the DVD image %s: %s", cfg.dvd_path.c_str(), err.c_str());
         say(msg);
         return false;
     }
-    snprintf(msg, sizeof msg, "[boot] DVD drive: %s (%s, %u sectors)", cfg.dvd_path.c_str(),
-             dvd.xbox_disc ? (dvd.image_offset ? "Xbox disc, full dump" : "Xbox disc") : "not an Xbox disc",
+    dvd.insert_disc(disc.image);
+    snprintf(msg, sizeof msg, "[boot] DVD drive: %s%s%s (%s, %u sectors)", cfg.dvd_path.c_str(),
+             disc.source != cfg.dvd_path ? " -> " : "", disc.source != cfg.dvd_path ? disc.source.c_str() : "",
+             disc.built ? "Xbox disc built from the folder"
+             : dvd.xbox_disc ? (dvd.image_offset ? "Xbox disc, full dump" : "Xbox disc") : "not an Xbox disc",
              dvd.disc_sectors());
     say(msg);
     return true;

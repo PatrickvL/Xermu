@@ -14,6 +14,10 @@
 // sorted by upper-cased name; an entry never crosses a sector and unused
 // bytes are 0xFF.  The partition starts at byte 0 of an XISO, later in a
 // full disc dump (after the video partition).
+//
+// The image is a vfs::File: a host file, a member of an archive (nested to
+// any depth, "a.7z!/b.iso"), or an image built from a game folder on the
+// host or in an archive (vfs/disc.hpp).
 // ---------------------------------------------------------------------------
 #include <algorithm>
 #include <cctype>
@@ -24,6 +28,8 @@
 #include <mutex>
 #include <string>
 #include <vector>
+
+#include "vfs/disc.hpp"
 
 namespace xbe {
 
@@ -40,43 +46,52 @@ public:
     };
 
     XisoImage() = default;
-    ~XisoImage() { if (fp_) fclose(fp_); }
     XisoImage(const XisoImage&) = delete;
     XisoImage& operator=(const XisoImage&) = delete;
 
-    // Open `path` and find its XDVDFS volume.  False (with `err`) if the
-    // file cannot be read or holds no XDVDFS volume.
-    bool open(const std::string& path, std::string& err) {
-        if (fp_) { fclose(fp_); fp_ = nullptr; }
-        fp_ = fopen(path.c_str(), "rb");
-        if (!fp_) { err = "cannot open the file"; return false; }
-        // XISO, then the game partition of full dumps (redump and others).
-        static const uint64_t bases[] = { 0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull };
-        for (uint64_t b : bases) {
-            uint8_t vd[SECTOR];
-            base_ = b;
-            if (!read_raw(32ull * SECTOR, vd, SECTOR)) continue;
-            if (memcmp(vd, MAGIC, 20) != 0 || memcmp(vd + 0x7EC, MAGIC, 20) != 0) continue;
-            memcpy(&root_.sector, vd + 0x14, 4);
-            memcpy(&root_.size, vd + 0x18, 4);
-            memcpy(&timestamp_, vd + 0x1C, 8);
-            root_.dir = true;
-            root_.attributes = ATTR_DIRECTORY;
-            path_ = path;
-            return true;
+    // Open the disc `path` names (vfs::open_disc: an image, an archive, a
+    // game folder) and find its XDVDFS volume.  False (with `err`) if it
+    // cannot be read or holds no XDVDFS volume.
+    bool open(const std::string& path, std::string& err, vfs::Access access = vfs::Access::Random) {
+        vfs::Disc d;
+        if (!vfs::open_disc(path, d, err, access)) return false;
+        const bool ok = open(d.image, path, err);
+        if (ok) source_ = d.source;
+        return ok;
+    }
+    // The XDVDFS volume in `image` (named `path`).
+    bool open(vfs::FilePtr image, const std::string& path, std::string& err) {
+        file_.reset();
+        source_ = path;
+        uint64_t b = 0;
+        if (!image || !vfs::find_xdvdfs(*image, b)) {
+            err = "no XDVDFS volume (not an Xbox disc image)";
+            return false;
         }
-        fclose(fp_);
-        fp_ = nullptr;
-        err = "no XDVDFS volume (not an Xbox disc image)";
-        return false;
+        uint8_t vd[SECTOR];
+        if (!image->read_exact(b + 32ull * SECTOR, vd, SECTOR)) { err = "cannot read the volume descriptor"; return false; }
+        file_ = std::move(image);
+        base_ = b;
+        memcpy(&root_.sector, vd + 0x14, 4);
+        memcpy(&root_.size, vd + 0x18, 4);
+        memcpy(&timestamp_, vd + 0x1C, 8);
+        root_.dir = true;
+        root_.attributes = ATTR_DIRECTORY;
+        path_ = path;
+        return true;
     }
 
-    // Quick test: does `path` hold an XDVDFS volume?
+    // Quick test: does `path` hold an XDVDFS volume?  (Archives and
+    // folders are read in scan mode: nothing decoded to the cache.)
     static bool is_xiso(const std::string& path) {
         XisoImage x;
         std::string err;
-        return x.open(path, err);
+        return x.open(path, err, vfs::Access::Scan);
     }
+
+    // The image (for the DVD drive), and the image file or folder chosen.
+    const vfs::FilePtr& file() const { return file_; }
+    const std::string& source() const { return source_; }
 
     const std::string& path() const { return path_; }
     const Entry& root() const { return root_; }
@@ -122,9 +137,8 @@ public:
     size_t read(const Entry& f, uint64_t off, void* buf, size_t len) const {
         if (off >= f.size) return 0;
         len = (size_t)std::min<uint64_t>(len, f.size - off);
-        std::lock_guard<std::mutex> lock(m_);
-        if (!seek(base_ + uint64_t(f.sector) * SECTOR + off)) return 0;
-        return fread(buf, 1, len, fp_);
+        if (!file_) return 0;
+        return file_->read(base_ + uint64_t(f.sector) * SECTOR + off, buf, len);
     }
 
 private:
@@ -139,16 +153,8 @@ private:
         return a.size() == b.size() ? 0 : a.size() < b.size() ? -1 : 1;
     }
 
-    bool seek(uint64_t pos) const {
-#ifdef _WIN32
-        return _fseeki64(fp_, (long long)pos, SEEK_SET) == 0;
-#else
-        return fseeko(fp_, (off_t)pos, SEEK_SET) == 0;
-#endif
-    }
     bool read_raw(uint64_t off, void* buf, size_t len) const {
-        std::lock_guard<std::mutex> lock(m_);
-        return seek(base_ + off) && fread(buf, 1, len, fp_) == len;
+        return file_ && file_->read_exact(base_ + off, buf, len);
     }
     bool read_table(const Entry& dir, std::vector<uint8_t>& table) const {
         if (dir.size > (64u << 20)) return false;            // no real directory is that large
@@ -196,8 +202,8 @@ private:
         if (r) walk(t, size_t(r) * 4, out, depth + 1);
     }
 
-    FILE* fp_ = nullptr;
-    mutable std::mutex m_;
+    vfs::FilePtr file_;
+    std::string source_;
     uint64_t base_ = 0;
     uint64_t timestamp_ = 0;
     Entry root_;

@@ -291,6 +291,8 @@ NV2A renderer.
 ./build/xermu                       # title library
 ./build/xermu path/to/default.xbe   # boot one title directly (HLE)
 ./build/xermu path/to/game.iso      # boot an XISO directly (HLE; not yet tried from the GUI)
+./build/xermu path/to/game.7z       # boot the disc or game folder in an archive (HLE)
+./build/xermu 'set.zip!/Disc 2.iso' # a path inside an archive: "!/" after the archive
 ```
 
 On first start the library suggests folders to scan for `.xbe` files; add your
@@ -363,7 +365,8 @@ Other boot modes:
 
 With `--bios`, `--kernel` and `--xkernel`, `--dvd game.iso` puts a disc image (an
 XISO, a full disc dump or another ISO) in the emulated DVD drive, read by the
-guest kernel; **Settings → General → DVD drive** keeps one there.  HLE mode
+guest kernel; a disc in an archive and a game folder (put in as an Xbox disc
+image built from its files) are taken too (untested with a guest kernel); **Settings → General → DVD drive** keeps one there.  HLE mode
 reads the title's folder as D: instead (see
 [Getting a title running](#getting-a-title-running)).
 
@@ -385,6 +388,24 @@ ROMs, kernels and games are not included.
   launcher's **Open XISO...** boots the image through it instead. (Direct
   XISO boots are tested headless; opening one from the window is not yet
   tried.)
+- **Or load it from an archive.** A `.zip`, `.7z`, `.rar`, `.tar` (also
+  `.tar.gz`, `.tar.xz`), `.cab`, or a lone `.gz` / `.xz` / `.lzma` file
+  holding a disc image or a game folder works in place of the image or
+  folder, also nested (an archive in an archive). A path inside an archive
+  puts `!/` after the archive's name, as in `games.7z!/Halo/default.xbe` or
+  `set.zip!/inner.7z!/Disc 2.iso`; an archive named alone stands for its
+  first disc: an Xbox disc image, then a folder with a `default.xbe`, then
+  any other disc image. The library lists the discs, game folders and other
+  XBEs it finds in archives. Members are decoded as they are read, in the
+  background, into a cache (`~/.cache/xermu/vfs` on Linux, `%LOCALAPPDATA%\Xermu\cache\vfs`
+  on Windows, `~/Library/Caches/Xermu/vfs` on macOS; `XERMU_VFS_CACHE` moves
+  it, `XERMU_VFS_CACHE_LIMIT_GB` caps it, 64 GB by default), so a title starts
+  without waiting for the whole archive and starts at once the next time.
+  (Tested headless: zip, 7z, tar.xz and lone .xz archives, nesting, and HLE
+  boots of a zipped XDK sample and of a game folder in a solid 7z, which
+  end in the same state as the extracted copies. Not yet tried: `.rar` and
+  `.cab` archives, opening archives from the window, and archives in the
+  DVD drive of the BIOS and guest-kernel boots.)
 - **No BIOS or kernel files needed.** HLE mode emulates the kernel itself;
   BIOS images, kernels and keys are only for the other boot modes above.
 - **Settings are behind F2.** Newer settings, such as **Settings → General →

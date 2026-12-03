@@ -328,6 +328,21 @@ endfunction()
 xermu_warnings(xermu_cpu)
 
 # ---------------------------------------------------------------------------
+# xermu_vfs — files inside archives (nested), disc images and game folders
+# as discs (src/vfs).  Kept out of xermu_cpu: embedders of the CPU core need
+# no archive readers.  Every executable below links it (see the end).
+# ---------------------------------------------------------------------------
+include(cmake/archive_deps.cmake)
+add_library(xermu_vfs STATIC src/vfs/vfs.cpp src/vfs/archive.cpp src/vfs/disc.cpp)
+target_include_directories(xermu_vfs PUBLIC src)
+target_link_libraries(xermu_vfs PRIVATE xermu_libarchive)
+if(NOT WIN32)
+    target_link_libraries(xermu_vfs PUBLIC Threads::Threads)
+endif()
+target_compile_features(xermu_vfs PUBLIC cxx_std_20)
+xermu_warnings(xermu_vfs)
+
+# ---------------------------------------------------------------------------
 # xermu_lib86cpu — lib86cpu-compatible interface on top of the core.  Put
 # include/lib86cpu-compat on the include path instead of lib86cpu's include/.
 # ---------------------------------------------------------------------------
@@ -352,7 +367,7 @@ if(XERMU_BUILD_FRONTEND OR XERMU_BUILD_TESTS)
         src/frontend/disc_set.cpp
     )
     target_include_directories(xermu_frontend_core PUBLIC src src/cpu)
-    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu)
+    target_link_libraries(xermu_frontend_core PUBLIC xermu_cpu xermu_vfs)
     xermu_warnings(xermu_frontend_core)
 endif()
 
@@ -877,6 +892,12 @@ add_executable(test_lib86cpu_boot src/tests/test_lib86cpu_boot.cpp)
 xermu_warnings(test_lib86cpu_boot)
 target_link_libraries(test_lib86cpu_boot PRIVATE xermu_lib86cpu)
 
+# Files inside archives, built XDVDFS images, discs in archives (src/vfs).
+add_executable(test_vfs src/tests/test_vfs.cpp)
+target_include_directories(test_vfs PRIVATE src src/cpu)
+target_link_libraries(test_vfs PRIVATE xermu_vfs xermu_libarchive xermu_frontend_core)
+xermu_warnings(test_vfs)
+
 add_executable(test_api src/tests/test_api.cpp)
 target_link_libraries(test_api PRIVATE xermu_cpu)
 xermu_warnings(test_api)
@@ -888,7 +909,7 @@ endif()
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
           nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_exports hle_smc hle_smbus
-          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_xiso)
+          ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_xiso vfs)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
@@ -1425,3 +1446,13 @@ if(XERMU_BUILD_FRONTEND)
     set(CPACK_COMPONENT_INCLUDE_TOPLEVEL_DIRECTORY ON)
     include(CPack)
 endif()
+
+# The VFS for every executable: the devices and the HLE file system
+# (header-only) open discs through it.
+get_property(_xermu_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t ${_xermu_targets})
+    get_target_property(_type ${t} TYPE)
+    if(_type STREQUAL "EXECUTABLE" AND NOT t MATCHES "^xermu_example")
+        target_link_libraries(${t} PRIVATE xermu_vfs)
+    endif()
+endforeach()

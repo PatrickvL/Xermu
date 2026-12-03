@@ -44,9 +44,11 @@
 // READY, REQUEST SENSE, INQUIRY, START STOP UNIT, PREVENT ALLOW MEDIUM
 // REMOVAL, READ CAPACITY, READ(10), READ(12), SEEK(10), MODE SENSE(10) and
 // MODE SELECT(10).  Errors are CHECK CONDITION with sense data.  The disc is
-// an image in memory (attach_disc) or a file (open_disc), read only: an XISO
-// (XDVDFS at sector 32), a full disc dump (its game partition is LBA 0), or
-// any other ISO.  For an Xbox disc the Xbox security mode page (0x3E) reads
+// an image in memory (attach_disc) or a vfs::File (insert_disc, open_disc),
+// read only: an XISO (XDVDFS at sector 32), a full disc dump (its game
+// partition is LBA 0), or any other ISO; open_disc also takes a disc in an
+// archive (nested too) and a game folder (vfs/disc.hpp builds its XDVDFS
+// image).  For an Xbox disc the Xbox security mode page (0x3E) reads
 // as a real drive reports an authenticated disc, as nboxkrnl and Cxbx-R do;
 // the challenge/response itself is not emulated (MODE SELECT is taken and
 // ignored).
@@ -55,6 +57,9 @@
 #include <cstdio>
 #include <cstring>
 #include <initializer_list>
+#include <string>
+
+#include "vfs/disc.hpp"
 
 namespace xbox {
 
@@ -291,12 +296,12 @@ struct IdeDevice {
     uint64_t image_size = 0;
     uint32_t capacity   = DEFAULT_CAPACITY;   // sectors IDENTIFY reports
 
-    // ATAPI disc: image_data / image_size, or a file (owned, read only) of
+    // ATAPI disc: image_data / image_size, or a vfs::File (read only) of
     // image_size bytes.  LBA 0 is at image_offset (a full dump's game
     // partition).  xbox_disc: XDVDFS found there.
     static constexpr uint32_t DVD_SECTOR_SIZE = 2048;
     static constexpr uint64_t DUMP_GAME_OFFSET = 0x18300000;   // full disc dumps (video partition first)
-    std::FILE* image_file   = nullptr;
+    vfs::FilePtr image_file;
     uint64_t   image_offset = 0;
     bool       xbox_disc    = false;
 
@@ -404,32 +409,13 @@ struct IdeDevice {
             memcpy(dst, image_data + off, n);
             return true;
         }
-        if (image_file && file_seek(image_file, off))
-            return std::fread(dst, 1, n, image_file) == n;
+        if (image_file) return image_file->read_exact(off, dst, n);
         return false;
-    }
-
-    static bool file_seek(std::FILE* f, uint64_t off) {
-#ifdef _WIN32
-        return _fseeki64(f, (long long)off, SEEK_SET) == 0;
-#else
-        return fseeko(f, (off_t)off, SEEK_SET) == 0;
-#endif
-    }
-    static uint64_t file_size(std::FILE* f) {
-#ifdef _WIN32
-        if (_fseeki64(f, 0, SEEK_END) != 0) return 0;
-        const long long n = _ftelli64(f);
-#else
-        if (fseeko(f, 0, SEEK_END) != 0) return 0;
-        const off_t n = ftello(f);
-#endif
-        return n > 0 ? (uint64_t)n : 0;
     }
 
     // ---- ATAPI disc ----
     // A disc the drive can read: one inserted and the tray closed.
-    bool disc_inserted() const { return image_data || image_file; }
+    bool disc_inserted() const { return image_data || image_file != nullptr; }
     bool media_present() const { return disc_inserted() && !tray_open; }
     // The tray (the SMC moves it): open, no medium; closed again with a
     // disc, the next command that needs the medium reports the change
@@ -466,20 +452,29 @@ struct IdeDevice {
         image_size = size;
         detect_disc();
     }
-    // Insert a disc image file.  False if it cannot be opened.
-    bool open_disc(const char* path) {
+    // Insert a disc image.
+    void insert_disc(vfs::FilePtr image) {
         close_disc();
-        std::FILE* f = std::fopen(path, "rb");
-        if (!f) return false;
-        image_file = f;
-        image_size = file_size(f);
+        if (!image) return;
+        image_size = image->size();
+        image_file = std::move(image);
         detect_disc();
+    }
+    // Insert the disc `path` names (vfs::open_disc: an image file, a disc in
+    // an archive, a game folder).  False with `err` if there is none.
+    bool open_disc(const std::string& path, std::string& err) {
+        vfs::Disc d;
+        if (!vfs::open_disc(path, d, err)) return false;
+        insert_disc(std::move(d.image));
         return true;
+    }
+    bool open_disc(const char* path) {
+        std::string err;
+        return open_disc(std::string(path), err);
     }
     // Eject: no disc.
     void close_disc() {
-        if (image_file) std::fclose(image_file);
-        image_file = nullptr;
+        image_file.reset();
         image_data = nullptr;
         image_size = 0;
         image_offset = 0;

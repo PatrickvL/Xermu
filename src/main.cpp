@@ -1380,12 +1380,11 @@ struct App {
 
     // An XBE, or an XISO booted directly (HLE: its default.xbe with D: on
     // the image, no dashboard).
+    // (A disc: an image, an archive, a path inside one, an XBE inside one.)
     bool launch_xbe(const std::string& path) {
         Launch l;
         l.kind = Launch::Kind::Hle;
-        std::string ext = frontend::path_from_utf8(path).extension().string();
-        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
-        if (ext == ".iso" || ext == ".xiso") l.cfg.xiso_path = path;
+        if (vfs::is_disc_path(path)) l.cfg.xiso_path = path;
         else l.cfg.xbe_path = path;
         return boot(l);
     }
@@ -1712,7 +1711,7 @@ struct App {
             set_eeprom(path, false);
         } else if (!settings.eeprom_path.empty() && frontend::looks_like_eeprom_key(path)) {
             set_eeprom(path, true);
-        } else if (ext == ".iso" || ext == ".xiso") {
+        } else if (vfs::is_disc_path(path)) {   // a disc image, an archive, a path inside one
             launch_xbe(path);
         } else {
             ui.notify("Not an Xbox title: " + frontend::path_to_utf8(p.filename()));
@@ -1727,11 +1726,15 @@ struct App {
     void request_pick(int kind) {
         struct Spec { const char* title; const char* filter_name; const char* pattern; std::vector<std::string> exts; };
         Spec sp;
+        // Discs: images, archives holding one (or a game folder).
+        static const std::string disc_pat = vfs::disc_dialog_pattern(), title_pat = "xbe;" + disc_pat;
+        std::vector<std::string> disc_exts = vfs::disc_dialog_extensions(), title_exts = disc_exts;
+        title_exts.insert(title_exts.begin(), "xbe");
         switch (kind) {
-        case DIALOG_XBE:    sp = {"Open a title (.xbe) or disc image (.iso)", "Xbox titles", "xbe;iso;xiso", {"xbe", "iso", "xiso"}}; break;
-        case DIALOG_XISO:   sp = {"Open a disc image", "XISO images", "iso;xiso", {"iso", "xiso"}}; break;
-        case DIALOG_DVD:    sp = {"Disc image for the DVD drive", "Disc images", "iso;xiso", {"iso", "xiso"}}; break;
-        case DIALOG_INSERT: sp = {"Insert a disc", "Disc images", "iso;xiso", {"iso", "xiso"}}; break;
+        case DIALOG_XBE:    sp = {"Open a title (.xbe), disc image (.iso) or archive", "Xbox titles", title_pat.c_str(), title_exts}; break;
+        case DIALOG_XISO:   sp = {"Open a disc image or archive", "Disc images and archives", disc_pat.c_str(), disc_exts}; break;
+        case DIALOG_DVD:    sp = {"Disc for the DVD drive", "Disc images and archives", disc_pat.c_str(), disc_exts}; break;
+        case DIALOG_INSERT: sp = {"Insert a disc", "Disc images and archives", disc_pat.c_str(), disc_exts}; break;
         case DIALOG_EEPROM: sp = {"EEPROM image", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_EEPROM_KEY: sp = {"EEPROM key", "Binary files", "bin", {"bin"}}; break;
         case DIALOG_FOLDER: sp = {"Add a library folder", nullptr, nullptr, {}}; break;
@@ -1828,10 +1831,11 @@ void App::FrontPanel::press_eject() {
 bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     if (!app->sys.hw) { err = "no title is running"; return false; }
     std::error_code ec;
-    const bool folder = std::filesystem::is_directory(frontend::path_from_utf8(path), ec);
+    const bool folder = !vfs::is_archive_path(path) && std::filesystem::is_directory(frontend::path_from_utf8(path), ec);
     if (app->boot_mode == xbox::BootMode::Hle) {
         // The HLE kernel's title media (HleFs; the SMC's disc detection
-        // reads it too): an XISO, or an extracted disc's folder.
+        // reads it too): an XISO, or an extracted disc's folder (a disc or
+        // game folder in an archive is read as an image).
         if (folder) {
             app->post([path](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_dir(path); });
             return true;
@@ -1841,13 +1845,13 @@ bool App::FrontPanel::insert(const std::string& path, std::string& err) {
         app->post([image](xbox::XboxSystem& s) { s.hle_heap.fs.set_dvd_image(image); });
         return true;
     }
-    if (folder) { err = "a folder can't go into this kernel's drive (disc images only)"; return false; }
     // A guest kernel reads the drive (ATAPI): the next command after the
-    // tray closes reports the new medium.
-    std::FILE* f = std::fopen(path.c_str(), "rb");
-    if (!f) { err = "it can't be opened"; return false; }
-    std::fclose(f);
-    app->post([path](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.open_disc(path.c_str()); });
+    // tray closes reports the new medium.  A folder (on the host or in an
+    // archive) goes in as an XDVDFS image built from it.
+    vfs::Disc disc;
+    if (!vfs::open_disc(path, disc, err)) return false;
+    vfs::FilePtr image = disc.image;
+    app->post([image](xbox::XboxSystem& s) { if (s.hw) s.hw->ide.dvd.insert_disc(image); });
     return true;
 }
 
@@ -2058,8 +2062,8 @@ int main(int argc, char** argv) {
         else if (!flag.empty() && flag[0] != '-') {
             std::string ext = frontend::path_from_utf8(flag).extension().string();
             for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
-            if (ext == ".xbe") cli_xbe = flag;
-            else if (ext == ".iso" || ext == ".xiso") cli_xiso = flag;   // booted directly (HLE)
+            if (vfs::is_disc_path(flag)) cli_xiso = flag;   // booted directly (HLE); also an archive, a path inside one
+            else if (ext == ".xbe") cli_xbe = flag;
         }
     }
 

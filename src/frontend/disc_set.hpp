@@ -10,6 +10,9 @@
 // are ordered by their number (letters a-d count as 1-4).  One disc alone
 // is no set.  An extracted disc (a folder with a default.xbe, "Game (Disc
 // 1)/") brings its sibling folders named likewise that hold a default.xbe.
+// Inside an archive ("set.zip!/Game (Disc 1).iso") the siblings are the
+// archive's members next to it; archives named as a set ("Game (Disc 1).7z")
+// are siblings on the host like images.
 // ---------------------------------------------------------------------------
 
 #include <string>

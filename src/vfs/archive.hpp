@@ -1,0 +1,63 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// vfs/archive.hpp — internal: one archive's members, read with libarchive
+// (archive.cpp is the only file that includes it, as in cermu's
+// os_archive.cpp).
+// ---------------------------------------------------------------------------
+#include "vfs/vfs.hpp"
+
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace vfs::detail {
+
+inline constexpr uint64_t UNKNOWN_SIZE = ~uint64_t(0);
+
+struct Member {
+    std::string name;        // '/' separated, no leading "./" or '/', no trailing '/'
+    bool        dir = false;
+    bool        encrypted = false;
+    uint64_t    size = 0;    // UNKNOWN_SIZE: a lone compressed stream without a size
+    int         index = -1;  // position in the archive's entry order (-1: an implied directory)
+};
+
+class Extractor;
+
+class Archive : public std::enable_shared_from_this<Archive> {
+public:
+    // The archive in `file`.  `ident` names its content (vfs::identity),
+    // `name` is its file name (the extension picks the lone-stream formats
+    // and names their member).  Shared per identity and access mode.
+    static std::shared_ptr<Archive> get(FilePtr file, const std::string& ident, const std::string& name,
+                                        Access access, std::string& err);
+    ~Archive();
+
+    const std::vector<Member>& members() const { return members_; }
+    // The member at `rel` (exact, else case-insensitive; "" is no member).
+    const Member* find(std::string_view rel) const;
+    // The direct children of directory `rel` ("" = the root).
+    std::vector<const Member*> children(std::string_view rel) const;
+    FilePtr open_member(const Member& m, std::string& err);
+
+    const std::string& ident() const { return ident_; }
+    Access access() const { return access_; }
+
+    // For the readers (archive.cpp).
+    FilePtr file_;
+    std::string ident_, name_;
+    Access access_ = Access::Random;
+    bool raw_ = false;            // a lone gzip / xz / lzma stream
+    std::vector<Member> members_;
+    std::unique_ptr<Extractor> extractor_;   // Access::Random, made on first use
+};
+
+// The host file's identity part: absolute path, size, modification time.
+std::string host_identity(const std::string& host_path);
+uint64_t fnv1a64(std::string_view s, uint64_t h = 0xcbf29ce484222325ull);
+// Strip ".", "./", leading and trailing '/', turn '\' into '/'.
+std::string normalize_member(std::string_view name);
+bool iequals(std::string_view a, std::string_view b);
+
+} // namespace vfs::detail

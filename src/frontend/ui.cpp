@@ -216,8 +216,9 @@ void tab_general(UiState& ui) {
     ImGui::EndDisabled();
     ImGui::PopID();
     help_marker("An Xbox disc image (XISO or full dump) or other ISO in the emulated DVD drive, read "
-                "by a BIOS or guest-kernel boot.  HLE boots read the title's folder as D:.  Applies "
-                "when a title starts; --dvd on the command line overrides it.");
+                "by a BIOS or guest-kernel boot; also a disc or game folder in an archive (zip, 7z, "
+                "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
+                "--dvd on the command line overrides it.");
 
     {
         int pack = std::max(av_pack_index(s.av_pack), 0);

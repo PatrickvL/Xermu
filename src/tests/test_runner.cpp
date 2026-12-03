@@ -501,9 +501,11 @@ int main(int argc, char** argv) {
     if (!bios_mode && !nboxkrnl_mode && !kernel_path && argi < argc) {
         const char* arg = argv[argi];
         size_t len = strlen(arg);
-        bool looks_xbe = (len > 4 &&
+        // (A path inside an archive is a disc, also one naming an XBE there.)
+        const bool in_archive = vfs::is_archive_path(arg);
+        bool looks_xbe = !in_archive && (len > 4 &&
             (strcmp(arg + len - 4, ".xbe") == 0 || strcmp(arg + len - 4, ".XBE") == 0));
-        const bool looks_xiso = !looks_xbe && xbe::XisoImage::is_xiso(arg);   // booted directly
+        const bool looks_xiso = !looks_xbe && (in_archive || xbe::XisoImage::is_xiso(arg));   // booted directly
         if (looks_xbe || looks_xiso) {
             xbox::BootConfig cfg;
             cfg.options.ram_size = ram_mb << 20;
@@ -577,7 +579,7 @@ int main(int argc, char** argv) {
     if (argi + 1 < argc) load_pa = (uint32_t)strtoul(argv[argi + 1], nullptr, 16);
 
     // Read binary file (not a disc image: its XBE is read from it).
-    const bool is_xiso = xbe::XisoImage::is_xiso(bin_path);
+    const bool is_xiso = vfs::is_archive_path(bin_path) || xbe::XisoImage::is_xiso(bin_path);
     auto buf = is_xiso ? std::vector<uint8_t>(4, 0) : xbox::read_file_to_vec(bin_path);
     if (buf.empty()) {
         fprintf(stderr, "Cannot open '%s'\n", bin_path);

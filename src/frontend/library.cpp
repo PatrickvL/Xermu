@@ -3,12 +3,14 @@
 #include "frontend/paths.hpp"
 #include "xbox/hle/ucs2.hpp"
 #include "xbox/hle/xiso.hpp"
+#include "vfs/disc.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <set>
 
 namespace frontend {
@@ -31,9 +33,78 @@ bool has_xiso_ext(const fs::path& p) {
     return e == ".iso" || e == ".xiso";
 }
 
-void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<fs::path>& out) {
+// Archive results kept between runs (vfs::cache_dir()/library.tsv), keyed
+// on the archive's identity (path, size, time): its discs, and each disc's
+// entry, so a rescan decodes nothing again.
+//   D <identity> <disc path>...      (tab separated)
+//   T <identity> <valid> <title id> <title>
+struct ArchiveCache {
+    std::map<std::string, std::vector<std::string>> discs;
+    std::map<std::string, TitleEntry> titles;
+    bool dirty = false;
+
+    static fs::path file() { return path_from_utf8(vfs::cache_dir()) / "library.tsv"; }
+    void load() {
+        std::ifstream f(file(), std::ios::binary);
+        std::string line;
+        while (std::getline(f, line)) {
+            std::vector<std::string> col;
+            for (size_t p = 0;;) {
+                const size_t t = line.find('\t', p);
+                col.push_back(line.substr(p, t == std::string::npos ? std::string::npos : t - p));
+                if (t == std::string::npos) break;
+                p = t + 1;
+            }
+            if (col.size() >= 2 && col[0] == "D") discs[col[1]].assign(col.begin() + 2, col.end());
+            else if (col.size() == 5 && col[0] == "T") {
+                TitleEntry e;
+                e.valid = col[2] == "1";
+                e.title_id = (uint32_t)std::strtoul(col[3].c_str(), nullptr, 16);
+                e.title = col[4];
+                titles[col[1]] = e;
+            }
+        }
+    }
+    void save() {
+        if (!dirty) return;
+        std::error_code ec;
+        fs::create_directories(file().parent_path(), ec);
+        std::ofstream f(file(), std::ios::binary | std::ios::trunc);
+        for (const auto& [id, list] : discs) {
+            f << "D\t" << id;
+            for (const std::string& d : list) f << '\t' << d;
+            f << '\n';
+        }
+        for (const auto& [id, e] : titles) {
+            char tid[16];
+            snprintf(tid, sizeof tid, "%08x", unsigned(e.title_id));
+            f << "T\t" << id << '\t' << (e.valid ? "1" : "0") << '\t' << tid << '\t' << e.title << '\n';
+        }
+        dirty = false;
+    }
+};
+ArchiveCache* g_archive_cache = nullptr;   // during scan_library
+
+bool has_archive_ext(const fs::path& p) { return vfs::is_archive_extension(vfs::extension(path_to_utf8(p.filename()))); }
+
+// The discs in an archive (vfs::find_mountables, scan mode), from the
+// cache when it knows the archive.
+std::vector<std::string> archive_discs(const std::string& path) {
+    const std::string id = vfs::identity(path);
+    if (g_archive_cache) {
+        auto it = g_archive_cache->discs.find(id);
+        if (it != g_archive_cache->discs.end()) return it->second;
+    }
+    std::vector<std::string> d = vfs::find_mountables(path, 4, vfs::Access::Scan, /*loose_xbes=*/true);
+    if (g_archive_cache) { g_archive_cache->discs[id] = d; g_archive_cache->dirty = true; }
+    return d;
+}
+
+// Found titles: host paths (normalized), or VFS paths into archives (kept as
+// they are: a path object would turn their "!/" into "!\\" on Windows).
+void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::string>& out) {
     std::error_code ec;
-    std::vector<fs::path> xbes, isos, subdirs;
+    std::vector<fs::path> xbes, isos, archives, subdirs;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
     for (; !ec && it != end; it.increment(ec)) {
         const fs::directory_entry& e = *it;
@@ -44,11 +115,18 @@ void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<fs::pat
         else if (e.is_regular_file(ec2) && has_xbe_ext(e.path())) xbes.push_back(e.path());
         else if (e.is_regular_file(ec2) && has_xiso_ext(e.path()) && xbe::XisoImage::is_xiso(path_to_utf8(e.path())))
             isos.push_back(e.path());
+        else if (e.is_regular_file(ec2) && has_archive_ext(e.path()))
+            archives.push_back(e.path());
     }
+    auto host = [](const fs::path& x) { return path_to_utf8(x.lexically_normal()); };
     for (const fs::path& x : xbes)
-        if (lowered(path_to_utf8(x.filename())) == "default.xbe") { out.push_back(x); return; }
-    out.insert(out.end(), xbes.begin(), xbes.end());
-    out.insert(out.end(), isos.begin(), isos.end());
+        if (lowered(path_to_utf8(x.filename())) == "default.xbe") { out.push_back(host(x)); return; }
+    for (const fs::path& x : xbes) out.push_back(host(x));
+    for (const fs::path& x : isos) out.push_back(host(x));
+    // Archives: each disc or game folder in them (nested archives too).
+    std::sort(archives.begin(), archives.end());
+    for (const fs::path& a : archives)
+        for (const std::string& d : archive_discs(host(a))) out.push_back(d);
     if (depth >= max_depth) return;
     std::sort(subdirs.begin(), subdirs.end());
     for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out);
@@ -59,25 +137,47 @@ void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<fs::pat
 TitleEntry make_entry(const std::string& xbe_path) {
     TitleEntry e;
     e.path = xbe_path;
+    const bool in_archive = vfs::is_archive_path(xbe_path);
     const fs::path p = path_from_utf8(xbe_path);
-    e.folder = path_to_utf8(p.parent_path().filename());
+    // The folder the title is in (an archive's name for its root).
+    std::string trimmed = xbe_path;
+    while (in_archive && !trimmed.empty() && trimmed.back() == '/') trimmed.pop_back();
+    if (in_archive && trimmed.size() >= 1 && trimmed.back() == '!') trimmed.pop_back();
+    const std::string parent = in_archive ? vfs::parent_path(trimmed) : std::string();
+    e.folder = in_archive ? vfs::filename(parent) : path_to_utf8(p.parent_path().filename());
 
-    // An XISO stands for its default.xbe, read from the image.
-    std::ifstream f;
+    // From an archive: what a scan found before.
+    std::string id;
+    if (in_archive || vfs::is_archive_extension(vfs::extension(xbe_path))) {
+        id = vfs::identity(xbe_path);
+        if (g_archive_cache) {
+            auto it = g_archive_cache->titles.find(id);
+            if (it != g_archive_cache->titles.end()) {
+                TitleEntry c = it->second;
+                c.path = e.path;
+                c.folder = e.folder;
+                return c;
+            }
+        }
+    }
+
+    // A disc (an XISO, an archive, a disc or game folder in one) stands for
+    // its default.xbe, read from the image; an XBE in an archive is read
+    // from there.  Scan mode: nothing is decoded to the cache.
     xbe::XisoImage iso;
     xbe::XisoImage::Entry iso_xbe;
-    const bool is_iso = has_xiso_ext(p);
+    vfs::FilePtr file;
+    const bool xbe_in_archive = in_archive && vfs::extension(xbe_path) == ".xbe";
+    const bool is_iso = !xbe_in_archive && (has_xiso_ext(p) || in_archive || vfs::is_archive_extension(vfs::extension(xbe_path)));
+    std::string err;
     if (is_iso) {
-        std::string err;
-        if (!iso.open(xbe_path, err) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
+        if (!iso.open(xbe_path, err, vfs::Access::Scan) || !iso.lookup("default.xbe", iso_xbe) || iso_xbe.dir) iso_xbe = {};
     } else {
-        f.open(p, std::ios::binary);
+        file = xbe_in_archive ? vfs::open(xbe_path, err, vfs::Access::Scan) : vfs::FilePtr(vfs::HostFile::open(xbe_path));
     }
     auto read_at = [&](uint64_t off, void* buf, size_t len) {
         if (is_iso) return iso_xbe.size && iso.read(iso_xbe, off, buf, len) == len;
-        f.clear();
-        f.seekg(std::streamoff(off));
-        return bool(f && f.read(reinterpret_cast<char*>(buf), std::streamsize(len)));
+        return file && file->read_exact(off, buf, len);
     };
 
     // XBE image header: magic "XBEH" at 0, base address at 0x104,
@@ -99,9 +199,12 @@ TitleEntry make_entry(const std::string& xbe_path) {
     }
     if (e.title.empty()) {
         // default.xbe: the folder says more; otherwise the file name.
-        const std::string stem = path_to_utf8(p.stem());
+        std::string name = in_archive ? vfs::filename(trimmed) : path_to_utf8(p.filename());
+        const size_t dot = name.rfind('.');
+        const std::string stem = dot == std::string::npos || dot == 0 ? name : name.substr(0, dot);
         e.title = lowered(stem) == "default" && !e.folder.empty() ? e.folder : stem;
     }
+    if (!id.empty() && g_archive_cache) { g_archive_cache->titles[id] = e; g_archive_cache->dirty = true; }
     return e;
 }
 
@@ -112,7 +215,11 @@ bool title_less(const TitleEntry& a, const TitleEntry& b) {
 }
 
 std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth) {
-    std::vector<fs::path> found;
+    ArchiveCache cache;
+    cache.load();
+    g_archive_cache = &cache;
+    struct Done { ArchiveCache& c; ~Done() { c.save(); g_archive_cache = nullptr; } } done{cache};
+    std::vector<std::string> found;
     for (const std::string& d : dirs) {
         std::error_code ec;
         const fs::path root = path_from_utf8(d);
@@ -121,12 +228,20 @@ std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int m
     }
     std::set<std::string> seen;
     std::vector<TitleEntry> out;
-    for (const fs::path& p : found) {
-        std::error_code ec;
-        fs::path canon = fs::weakly_canonical(p, ec);
-        const std::string key = path_to_utf8(ec ? p.lexically_normal() : canon);
+    for (const std::string& f : found) {
+        std::string key = f;
+        if (!vfs::is_archive_path(f)) {
+            std::error_code ec;
+            const fs::path canon = fs::weakly_canonical(path_from_utf8(f), ec);
+            if (!ec) key = path_to_utf8(canon);
+        } else {
+            std::error_code ec;
+            const vfs::PathParts parts = vfs::parse_path(f);
+            const fs::path canon = fs::weakly_canonical(path_from_utf8(parts.real_path), ec);
+            if (!ec) key = path_to_utf8(canon) + std::string(vfs::ARCHIVE_DELIMITER) + parts.archive_path;
+        }
         if (!seen.insert(key).second) continue;
-        out.push_back(make_entry(path_to_utf8(p.lexically_normal())));
+        out.push_back(make_entry(f));
     }
     std::sort(out.begin(), out.end(), title_less);
     return out;

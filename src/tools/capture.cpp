@@ -547,11 +547,8 @@ int capture_main(int argc, char** argv) {
     xbox::XboxSystem sys;
     xbox::BootConfig cfg;
     cfg.xbe_path = opt.xbe;
-    {
-        std::string ext = std::filesystem::path(opt.xbe).extension().string();
-        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
-        if (ext == ".iso" || ext == ".xiso") { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
-    }
+    // A disc: an image, an archive, a path inside one (vfs/disc.hpp).
+    if (vfs::is_disc_path(opt.xbe)) { cfg.xiso_path = opt.xbe; cfg.xbe_path.clear(); }
     cfg.dvd_path = opt.dvd;
     cfg.kernel_path = opt.kernel;
     cfg.options.ram_size = opt.ram_mb << 20;   // 0: the boot mode's default

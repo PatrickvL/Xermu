@@ -1,0 +1,121 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// vfs.hpp — transparent access to files inside archives, nested without a
+// limit (after cermu's src/core/vfs/vfs.hpp).
+//
+// A path inside an archive follows the archive's host path and "!/":
+//
+//     /games/Halo.7z!/Halo.iso
+//     /games/set.zip!/disc2.7z!/Game/default.xbe
+//
+// "!/" separates the host path of the archive from the path inside it.  At
+// every "!/" the file named so far is opened as an archive.  Names inside
+// an archive use '/' and match case-insensitively when no exact match exists.
+//
+// Archives are read with libarchive: zip, 7z, rar, tar (also .tar.gz and
+// .tar.xz), cab, and lone gzip / xz / lzma streams (a member named after the
+// file without its compression extension).
+//
+// Members are decoded as a stream, never whole into memory.  With
+// Access::Random a member decodes in the background into a cache file
+// (cache_dir()), and a read waits only until its bytes are decoded.  Opening
+// is immediate, and a decoded member is reused by later runs.  With
+// Access::Scan (title library scans) a member decodes forward into a small
+// window in memory and nothing is written.
+// ---------------------------------------------------------------------------
+#include "vfs/file.hpp"
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace vfs {
+
+inline constexpr std::string_view ARCHIVE_DELIMITER = "!/";
+
+// ---- Paths ----
+struct PathParts {
+    std::string real_path;      // the outermost archive's (or the file's) host path
+    std::string archive_path;   // the rest after the first "!/" (empty: no archive)
+};
+bool is_archive_path(std::string_view path);
+PathParts parse_path(std::string_view path);
+// The last component: "/a/b.zip!/c/d.iso" -> "d.iso".
+std::string filename(std::string_view path);
+// Its extension, lower case, with the dot ("" if none).  The compound
+// archive extensions (.tar.gz, .tar.xz) count as one.
+std::string extension(std::string_view path);
+// "/a/b.zip" + "c.iso" -> "/a/b.zip!/c.iso" when base is an archive (by
+// extension) or already inside one; a host join otherwise.
+std::string join_path(const std::string& base, const std::string& entry);
+// "/a/b.zip!/c/d" -> "/a/b.zip!/c"; "/a/b.zip!/c" -> "/a/b.zip"; "/a/b" -> "/a".
+std::string parent_path(std::string_view path);
+// The host directory that holds the outermost file ("/a/b.zip!/c" -> "/a").
+std::string host_directory(std::string_view path);
+
+// Archive extensions the readers take (".zip", ".7z", ...).
+const std::vector<std::string>& archive_extensions();
+bool is_archive_extension(std::string_view ext);
+// Disc image extensions (raw images, never opened as archives): .iso, .xiso.
+bool is_image_extension(std::string_view ext);
+// A path that names a disc by its name: a disc image, an archive, or a
+// path inside an archive (vfs/disc.hpp opens it).
+bool is_disc_path(std::string_view path);
+// "iso;xiso;zip;7z;..." (file dialog patterns), and the same as a list.
+std::string disc_dialog_pattern();
+std::vector<std::string> disc_dialog_extensions();
+
+// ---- Files ----
+enum class Access {
+    Random,   // seeks anywhere: archive members decode into the disk cache
+    Scan,     // a few reads near the start: decoded in memory, nothing cached
+};
+
+// The file at `path` (host, or inside archives).  Null with `err` if
+// a component is missing, a directory, or not an archive where one is
+// needed.
+FilePtr open(const std::string& path, std::string& err, Access access = Access::Random);
+
+enum class EntryType { File, Directory, Archive };
+struct Entry {
+    std::string name;        // the last component
+    std::string full_path;   // VFS path
+    EntryType   type = EntryType::File;
+    uint64_t    size = 0;
+};
+// A host directory's entries, an archive's root ("/a/b.zip" or "/a/b.zip!/"),
+// or a directory inside one ("/a/b.zip!/sub").  Files with an archive
+// extension are EntryType::Archive.  Sorted by name; empty if nothing is there.
+std::vector<Entry> list(const std::string& path);
+// A directory: on the host, or inside an archive (an archive's root too).
+bool is_directory(const std::string& path, Access access = Access::Random);
+bool exists(const std::string& path);
+
+// ---- Archive tree (for building images from folders) ----
+// Every member below `dir` (a directory inside an archive, or an archive's
+// root), path relative to it ('/' separated), directories included.
+struct TreeEntry {
+    std::string rel;
+    bool        dir = false;
+    uint64_t    size = 0;
+};
+std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Access access = Access::Random);
+
+// ---- Cache ----
+// Where Access::Random keeps decoded members.  Default: the platform's
+// cache folder (XDG_CACHE_HOME or ~/.cache, %LOCALAPPDATA%,
+// ~/Library/Caches), subfolder Xermu/vfs; XERMU_VFS_CACHE overrides it.
+void set_cache_dir(const std::string& dir);
+std::string cache_dir();
+// The cache's size limit: the least recently used decoded members (none in
+// use) are removed when a new one would pass it.  Default 64 GiB;
+// XERMU_VFS_CACHE_LIMIT_GB overrides it.
+void set_cache_limit(uint64_t bytes);
+uint64_t cache_limit();
+
+// A stable identity of `path`'s content (host path, size and modification
+// time of the outermost file, then the members), for caches keyed on it.
+std::string identity(const std::string& path);
+
+} // namespace vfs
