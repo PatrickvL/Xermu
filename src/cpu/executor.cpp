@@ -1402,11 +1402,6 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         steps += skip;
                         countdown_skipped += skip;
                         ++ff_epoch_;
-                        // Not a stuck ping-pong: the loop and its caller now
-                        // alternate in the run loop, which the multi-trace
-                        // cycle detector below would take for one and pay
-                        // with free device ticks.  (HLE keeps its behaviour.)
-                        if (!hle_handler) cycle_count_ = 0;
                         if (tick_period) {
                             uint64_t tc = tick_counter + skip;
                             for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
@@ -1641,7 +1636,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // that the single-trace detector misses (e.g. BST cycles in kernel).
             // When detected, fire extra device ticks so timer IRQs can preempt
             // the stuck code via the normal interrupt delivery mechanism.
-            {
+            // HLE only: the ticks are free device time, which a guest kernel
+            // (whose own timer interrupts preempt it) sees as time passing
+            // faster than its code runs.
+            if (hle_handler) {
                 uint32_t& prev_eip2    = cycle_prev_eip_;
                 uint32_t& cycle2_count = cycle_count_;
                 if (ctx.eip == prev_eip2 && ctx.eip != eip) {
