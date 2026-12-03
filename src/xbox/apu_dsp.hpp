@@ -2360,7 +2360,7 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
         for (uint32_t i = 0; i < 7; ++i) w[i] = dsp56k::mem_read(c, bspace, baddr + i);
         const uint32_t control = w[1], count = w[2], dsp_addr = w[3];
         uint32_t scratch_off = w[4];
-        const uint32_t scratch_base = w[5], scratch_size = w[6] + 1;
+        uint32_t scratch_base = w[5], scratch_size = w[6] + 1;
         d.dma_next = w[0];
         if (d.dma_next & kNodeEol) d.dma_eol = true;
 
@@ -2378,6 +2378,20 @@ inline void mcpx_dsp_dma_run(McpxDsp& d) {
             if (dsp56k::warn_ok(c))
                 xlog::print(xlog::Level::warning, "[%s] DMA format %u not handled\n", c.name, format);
             break;
+        }
+        // A circular scratch ring in whole items only (best guess, untested
+        // on hardware): base, offset and ring size lose their sub-item bits,
+        // so an item never splits across the wrap.  Byte-exact, a ring of
+        // 2 mod 4 bytes would shift every later item by 16 bits at each
+        // wrap; another emulator's author reports DirectSound reverb rings
+        // like that (size 0x31AC2, base 0x7A02B) and static noise until
+        // masking so.  The titles we traced use aligned rings only.
+        if (buf_id == 0xE) {
+            const uint32_t align = ~(item_size - 1);
+            scratch_base &= align;
+            scratch_off &= align;
+            scratch_size &= align;
+            if (scratch_size == 0) scratch_size = item_size;
         }
         uint32_t mspace, maddr;
         if (!map(dsp_addr, mspace, maddr)) {

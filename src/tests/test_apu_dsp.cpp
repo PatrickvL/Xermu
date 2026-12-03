@@ -835,6 +835,28 @@ static void test_glue() {
         CHECK(ok, "interleaved 16-bit DMA from %s", src < mcpx_dsp::kDmaYBase ? "X" : "P");
     }
 
+    // Circular scratch in whole items (best guess): a ring given as base
+    // $1002, 30 bytes (2 mod 4) holds 7 words at $1000; ten words written
+    // from offset 0 wrap without splitting one, the offset written back is
+    // 3 words.
+    {
+        memset(g_scratch + 0x1000, 0, 0x40);
+        for (uint32_t i = 0; i < 10; ++i) d->core.xmem[0x400 + i] = 0x010101u * (i + 1);
+        const uint32_t cdesc[7] = {mcpx_dsp::kNodeEol, 0x9D2 /* circular, 24-bit, write, write back */, 10,
+                                   0x400, 0, 0x1002, 30 - 1};
+        for (uint32_t i = 0; i < 7; ++i) d->core.xmem[0x100 + i] = cdesc[i];
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaNext, 0x100);
+        mcpx_dsp_periph_write(d.get(), mcpx_dsp::kRegDmaControl, mcpx_dsp::kDmaActionStart);
+        const uint32_t want[8] = {0x080808, 0x090909, 0x0A0A0A, 0x040404, 0x050505, 0x060606, 0x070707, 0};
+        bool ok = true;
+        for (uint32_t i = 0; i < 8; ++i) {
+            uint32_t v;
+            memcpy(&v, g_scratch + 0x1000 + i * 4, 4);
+            ok &= v == want[i];
+        }
+        CHECK(ok && d->core.xmem[0x104] == 12, "circular ring in whole words, offset %X", d->core.xmem[0x104]);
+    }
+
     // Bootstrap: a program in scratch at offset 0 runs from P:0.  It waits
     // for the start of a frame, acknowledges it, increments X:$10, goes idle,
     // and loops.

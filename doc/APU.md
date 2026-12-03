@@ -392,6 +392,15 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   0.5, 0.25, 0.125, ... every 200 samples), inline and on the APU
   thread, JIT on and off.  DirectSound's own reverb microcode is still
   untested: that needs a title or program that uses it.
+- **Circular scratch rings in whole items (best guess, untested on
+  hardware).**  A circular-scratch DMA drops the sub-item bits of its
+  base, offset and ring size, so a sample never splits across the wrap.
+  The author of another emulator reports DirectSound reverb rings of
+  2 mod 4 bytes at odd bases in WWE Raw 2 and Whiplash (size 0x31AC2,
+  base 0x7A02B), and static every ~1.06 s from the 16-bit shift at each
+  wrap until the masking.  We have not run those titles; all the rings
+  of the titles we traced were aligned, so they are unaffected
+  (unit test in `test_apu_dsp`).
 - **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
   image was loaded, its GP program rebuilt a circular-scratch DMA
   list with zero parameters; the list's transfers overwrote GP X memory
