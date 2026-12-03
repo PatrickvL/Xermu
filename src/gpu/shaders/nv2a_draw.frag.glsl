@@ -78,262 +78,13 @@ vec4 unpack_color(uint c) {
     return vec4((c >> 16) & 0xFFu, (c >> 8) & 0xFFu, c & 0xFFu, c >> 24) / 255.0;
 }
 
-// The largest float zeta values (see zeta_float_encode()).
-const float ZETA_F16_MAX = 511.9375, ZETA_F24_MAX = 1.0e30;
-
-// ===================== Texture decode ======================================
-// NV097_SET_TEXTURE_FORMAT: [1:0] DMA context, [2] cube map, [7:4]
-// dimensionality, [15:8] colour format, [19:16] mip levels, [23:20] log2 U,
-// [27:24] log2 V.  Linear (LIN_*) formats take their size from IMAGE_RECT
-// and their pitch from CONTROL1 [31:16], and are addressed in texels.
-
-// Colour-format sets.  A set of colour formats is a 128-bit mask (word
-// cf / 32, bit cf % 32; the formats run 0x00..0x41), built from FMT() bits:
-// membership is then one shift and mask per sample instead of a chain of
-// compares, which glslang and the drivers do not fold into a bit test.
-#define FMT(cf) (uvec4(equal(uvec4((cf) >> 5), uvec4(0u, 1u, 2u, 3u))) << ((cf) & 31u))
-
-bool in_fmt_set(uint cf, uvec4 set) {
-    bool valid = cf < 128u;
-    bool member = ((set[(cf >> 5) & 3u] >> (cf & 31u)) & 1u) != 0u;
-    return valid && member;
-}
-
-const uvec4 FMTS_LINEAR =                                  // LU_IMAGE_* / LC_IMAGE_*
-    FMT(0x10u) | FMT(0x11u) | FMT(0x12u) | FMT(0x13u) |   // A1R5G5B5 R5G6B5 A8R8G8B8 Y8
-    FMT(0x14u) | FMT(0x15u) | FMT(0x16u) | FMT(0x17u) |   // (0x14-0x16) G8B8
-    FMT(0x18u) | FMT(0x1Bu) | FMT(0x1Cu) | FMT(0x1Du) |   // (0x18) AY8 X1R5G5B5 A4R4G4B4
-    FMT(0x1Eu) | FMT(0x1Fu) | FMT(0x20u) |                // X8R8G8B8 A8 A8Y8
-    FMT(0x24u) | FMT(0x25u) |                             // CR8YB8CB8YA8 (YUY2) YB8CR8YA8CB8 (UYVY)
-    FMT(0x2Eu) | FMT(0x2Fu) | FMT(0x30u) | FMT(0x31u) |   // DEPTH X8_Y24 / Y16 (FIXED, FLOAT)
-    FMT(0x35u) | FMT(0x36u) | FMT(0x37u) |                // Y16 (0x36-0x37)
-    FMT(0x3Fu) | FMT(0x40u) | FMT(0x41u);                 // A8B8G8R8 B8G8R8A8 R8G8B8A8
-
-const uvec4 FMTS_1BPP =
-    FMT(0x00u) | FMT(0x01u) | FMT(0x19u) | FMT(0x0Bu) |   // SZ_ Y8 AY8 A8 I8 (P8)
-    FMT(0x13u) | FMT(0x1Bu) | FMT(0x1Fu);                 // LU_ Y8 AY8 A8
-
-const uvec4 FMTS_2BPP =
-    FMT(0x02u) | FMT(0x03u) | FMT(0x04u) | FMT(0x05u) |   // SZ_ A1R5G5B5 X1R5G5B5 A4R4G4B4 R5G6B5
-    FMT(0x1Au) | FMT(0x27u) | FMT(0x28u) | FMT(0x29u) |   // SZ_ A8Y8 R6G5B5 G8B8 R8B8
-    FMT(0x2Cu) | FMT(0x2Du) | FMT(0x32u) |                // SZ_ DEPTH_Y16 (FIXED, FLOAT) Y16
-    FMT(0x10u) | FMT(0x11u) | FMT(0x1Cu) | FMT(0x1Du) |   // LU_ A1R5G5B5 R5G6B5 X1R5G5B5 A4R4G4B4
-    FMT(0x17u) | FMT(0x20u) | FMT(0x30u) | FMT(0x31u) |   // LU_ G8B8 A8Y8 DEPTH_Y16 (FIXED, FLOAT)
-    FMT(0x35u) | FMT(0x24u) | FMT(0x25u);                 // LU_ Y16, LC_ YUY2 UYVY                                           // LU_ Y16
-
-const uvec4 FMTS_DXT = FMT(0x0Cu) | FMT(0x0Eu) | FMT(0x0Fu);   // DXT1 DXT23 DXT45
-
-bool is_linear(uint cf) { return in_fmt_set(cf, FMTS_LINEAR); }
-
-uint bytes_per_texel(uint cf) {
-    return in_fmt_set(cf, FMTS_1BPP) ? 1u : in_fmt_set(cf, FMTS_2BPP) ? 2u : 4u;
-}
-
-// Swizzled offset of texel (x, y, z): the coordinate bits interleaved
-// (x, y, z order), each axis contributing log2 of its size.
-uint swizzle_offset(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
-    uint off = 0u, bit = 0u;
-    [[dont_unroll]] for (uint i = 0u; i < 12u; i++) {
-        if (i < lw) { off |= ((x >> i) & 1u) << bit; bit++; }
-        if (i < lh) { off |= ((y >> i) & 1u) << bit; bit++; }
-        if (i < ld) { off |= ((z >> i) & 1u) << bit; bit++; }
-    }
-    return off;
-}
-
-vec4 rgb565(uint v) {
-    return vec4(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu), 255u) / 255.0;
-}
-
-// DXT block decode: texel (x, y) of the block at `addr`.
-vec4 dxt_texel(uint cf, uint addr, uint x, uint y) {
-    uint color_addr = cf == 0x0Cu ? addr : addr + 8u;
-    uint c0 = ram_read16(color_addr), c1 = ram_read16(color_addr + 2u);
-    uint bits = ram_read32(color_addr + 4u);
-    uint idx = (bits >> (2u * (y * 4u + x))) & 3u;
-    vec4 a = rgb565(c0), b = rgb565(c1);
-    vec4 c;
-    if (cf != 0x0Cu || c0 > c1) {
-        c = idx == 0u ? a : idx == 1u ? b : idx == 2u ? (2.0 * a + b) / 3.0 : (a + 2.0 * b) / 3.0;
-    } else {
-        c = idx == 0u ? a : idx == 1u ? b : idx == 2u ? (a + b) * 0.5 : vec4(0.0);
-    }
-    if (cf == 0x0Eu) {            // DXT3: explicit 4-bit alpha
-        uint ab = ram_read16(addr + (y * 4u + x) / 4u * 2u);
-        c.a = float(expand4((ab >> (4u * (x & 3u))) & 0xFu)) / 255.0;
-    } else if (cf == 0x0Fu) {     // DXT5: interpolated alpha
-        uint a0 = ram_read8(addr), a1 = ram_read8(addr + 1u);
-        uint i = y * 4u + x;
-        uint bitpos = 16u + 3u * i;
-        uint lo = ram_read32(addr), hi = ram_read32(addr + 4u);
-        uint sel = bitpos < 32u ? (lo >> bitpos) | (bitpos > 29u ? hi << (32u - bitpos) : 0u)
-                                : hi >> (bitpos - 32u);
-        sel &= 7u;
-        float fa0 = float(a0), fa1 = float(a1), av;
-        if (a0 > a1) av = sel == 0u ? fa0 : sel == 1u ? fa1 : ((8.0 - float(sel)) * fa0 + (float(sel) - 1.0) * fa1) / 7.0;
-        else av = sel == 0u ? fa0 : sel == 1u ? fa1 : sel == 6u ? 0.0 : sel == 7u ? 255.0
-                : ((6.0 - float(sel)) * fa0 + (float(sel) - 1.0) * fa1) / 5.0;
-        c.a = av / 255.0;
-    }
-    return c;
-}
-
-// Depth texture formats: 1 = 24-bit (X8_Y24), 2 = 16-bit (Y16).  (The
-// FLOAT variants are compared as their raw bits, which order the same way
-// for non-negative depths.)
-const uvec4 FMTS_DEPTH24 = FMT(0x2Au) | FMT(0x2Bu) | FMT(0x2Eu) | FMT(0x2Fu);  // SZ_, LU_
-const uvec4 FMTS_DEPTH16 = FMT(0x2Cu) | FMT(0x2Du) | FMT(0x30u) | FMT(0x31u);  // SZ_, LU_
-
-uint depth_format(uint cf) {
-    return in_fmt_set(cf, FMTS_DEPTH24) ? 1u : in_fmt_set(cf, FMTS_DEPTH16) ? 2u : 0u;
-}
+#include "nv2a_texel.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
 // in level-0 texels (set by sample_stage()).
 bool g_tex_tie = false;
 float g_tex_tie_dy = 0.0;
-// The sampled stage's texture (set by sample_stage()).
-struct TexState {
-    uint cf, bpp, base, levels, dims, pitch, palette;
-    uvec3 size;            // level 0
-    bool lin, dxt, cube;
-    uint signed_mask;      // SET_TEXTURE_FILTER [31:28]: B, G, R, A signed
-    bool shadow;           // depth format: texels are depth comparisons
-    uint shadow_func;      // SET_SHADOW_DEPTH_FUNC
-    float shadow_r;        // the reference depth (zeta units)
-    uint ckey_mode;        // CONTROL0 [1:0]: 1 kill alpha, 2 kill colour and alpha, 3 discard
-    uint ckey, ckey_mask;  // SET_COLOR_KEY_COLOR, compared as A8R8G8B8 (X formats: RGB only)
-    bool ckey_hit;         // a discard-keyed texel was sampled
-    bool wide16;           // Y16 / YB16YA16: 16-bit pairs filtered as 16-bit values
-    bool border_tex;       // TEXTURE_FORMAT [3] = 0: the image carries a 4-texel border
-    vec4 border_color;     // SET_TEXTURE_BORDER_COLOR (address mode 4)
-};
-TexState g_tex;
-
-// The stored size of a level: with a border from the texture (BORDER_SOURCE
-// TEXTURE) a level of s texels is stored as a level of the next power of
-// two of s + 8, the image at texel offset 4 (in depth, too, for 3D).
-uvec3 level_size(uint l) {
-    uvec3 s = max(g_tex.size >> l, uvec3(1u));
-    if (g_tex.border_tex) {
-        uvec3 b = uvec3(1u) << (uvec3(findMSB(s + 7u)) + 1u);
-        s = uvec3(b.xy, g_tex.dims == 3u ? b.z : s.z);
-    }
-    return s;
-}
-
-// Bytes of one level of one face.
-uint level_bytes(uint l) {
-    uvec3 s = level_size(l);
-    if (g_tex.dxt) return max(s.x / 4u, 1u) * max(s.y / 4u, 1u) * (g_tex.cf == 0x0Cu ? 8u : 16u) * s.z;
-    return s.x * s.y * s.z * g_tex.bpp;
-}
-
-// Address of a level of a face: the levels follow each other, and cube
-// faces (+X, -X, +Y, -Y, +Z, -Z) each hold a whole mipmap chain, 128-byte
-// aligned.
-uint level_base(uint face, uint level) {
-    uint off = 0u;
-    for (uint l = 0u; l < level; l++) off += level_bytes(l);
-    if (face != 0u) {
-        uint chain = 0u;
-        for (uint l = 0u; l < g_tex.levels; l++) chain += level_bytes(l);
-        off += face * ((chain + 127u) & ~127u);
-    }
-    return g_tex.base + off;
-}
-
-// The texel decode point: texel (x, y, z) of the level at `base`, of size `s`.
-vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
-    uint cf = g_tex.cf;
-    if (g_tex.dxt) {
-        uint block_bytes = cf == 0x0Cu ? 8u : 16u;
-        uint bw = max(s.x / 4u, 1u), bh = max(s.y / 4u, 1u);
-        uint addr = base + ((z * bh + y / 4u) * bw + x / 4u) * block_bytes;
-        return dxt_texel(cf, addr, x & 3u, y & 3u);
-    }
-    uint bpp = g_tex.bpp;
-    uint addr;
-    if (cf == 0x24u || cf == 0x25u) {
-        // 4:2:2 YUV (linear): a pixel pair shares Cb and Cr.  The texel is
-        // not converted on fetch: it reads raw R = Y, G = Cb, B = Cr (and is
-        // filtered so); SET_CONTROL0 COLOR_SPACE_CONVERT converts the pixel
-        // after the combiners (csc(); Color space convert YUY2_OffVsOn,
-        // UYVY_OffVsOn, YUY2_FilterPreConvert, YUV_MacropixelLuma).
-        uvec4 b = (uvec4(ram_read32(base + y * g_tex.pitch + (x & ~1u) * 2u)) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;
-        bool yuy2 = cf == 0x24u;
-        uint luma = yuy2 ? ((x & 1u) != 0u ? b.z : b.x) : ((x & 1u) != 0u ? b.w : b.y);
-        uint cb = yuy2 ? b.y : b.x, cr = yuy2 ? b.w : b.z;
-        return vec4(float(luma), float(cb), float(cr), 255.0) / 255.0;
-    }
-    if (g_tex.lin) {
-        addr = base + y * g_tex.pitch + x * bpp;
-    } else {
-        addr = base + swizzle_offset(x, y, z, uint(findMSB(s.x)), uint(findMSB(s.y)), uint(findMSB(s.z))) * bpp;
-    }
-    uint v = bpp == 4u ? ram_read32(addr) : bpp == 2u ? ram_read16(addr) : ram_read8(addr);
-    switch (cf) {
-    case 0x02u: case 0x10u:                                    // A1R5G5B5
-        return vec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu),
-                    (v & 0x8000u) != 0u ? 255u : 0u) / 255.0;
-    case 0x03u: case 0x1Cu:                                    // X1R5G5B5
-        return vec4(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u) / 255.0;
-    case 0x04u: case 0x1Du:                                    // A4R4G4B4
-        return vec4(expand4((v >> 8) & 0xFu), expand4((v >> 4) & 0xFu), expand4(v & 0xFu),
-                    expand4(v >> 12)) / 255.0;
-    case 0x05u: case 0x11u:                                    // R5G6B5
-        return rgb565(v);
-    case 0x07u: case 0x1Eu:                                    // X8R8G8B8
-        return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, 255u) / 255.0;
-    case 0x00u: case 0x13u:                                    // Y8 (luminance)
-        return vec4(vec3(float(v) / 255.0), 1.0);
-    case 0x01u: case 0x1Bu:                                    // AY8
-        return vec4(float(v) / 255.0);
-    case 0x19u: case 0x1Fu:                                    // A8: (1, 1, 1, A)
-        return vec4(1.0, 1.0, 1.0, float(v) / 255.0);
-    case 0x1Au: case 0x20u:                                    // A8Y8
-        return vec4(vec3(float(v & 0xFFu)), float(v >> 8)) / 255.0;
-    case 0x3Au: case 0x3Fu:                                    // A8B8G8R8
-        return vec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24) / 255.0;
-    case 0x3Bu: case 0x40u:                                    // B8G8R8A8
-        return vec4((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu) / 255.0;
-    case 0x3Cu: case 0x41u:                                    // R8G8B8A8
-        return vec4(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu) / 255.0;
-    case 0x27u:                                                // R6G5B5 (L6V5U5)
-        return vec4(expand6((v >> 10) & 0x3Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu), 255u) / 255.0;
-    case 0x17u: case 0x28u:                                    // G8B8 (V8U8): G high, B low
-        return vec4(v & 0xFFu, v >> 8, v & 0xFFu, v >> 8) / 255.0;
-    case 0x29u:                                                // R8B8: R high, B low
-        return vec4(v >> 8, v & 0xFFu, v & 0xFFu, v >> 8) / 255.0;
-    case 0x33u: case 0x36u:                                    // YB16YA16 (HILO16)
-        // As a colour the four bytes as A8R8G8B8: R = YB low byte, G / B =
-        // YA high / low byte, A = YB high byte (Texture signed component
-        // tests Fmt_R16B16, BumpEnvLuminanceYB16YA16); dot_map() rebuilds
-        // HI / LO for the HILO dot mappings.
-        return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24) / 255.0;
-    case 0x32u: case 0x35u:                                    // Y16
-        return vec4(255u, v >> 8, v & 0xFFu, 255u) / 255.0;
-    case 0x2Au: case 0x2Eu:                                    // depth X8_Y24 (fixed)
-        return g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
-    case 0x2Cu: case 0x30u:                                    // depth Y16 (fixed)
-        return g_tex.shadow ? vec4(float(v)) : vec4(float(v) / 65535.0, 0.0, 0.0, 0.0);
-    case 0x2Bu: case 0x2Fu: {                                  // depth X8_Y24 (float)
-        float d = (v >> 8) == 0u ? 0.0 : uintBitsToFloat((v >> 8) << 7);
-        return g_tex.shadow ? vec4(d) : vec4(d / ZETA_F24_MAX, 1.0, 0.0, 0.0);
-    }
-    case 0x2Du: case 0x31u: {                                  // depth Y16 (float)
-        float d = v == 0u ? 0.0 : uintBitsToFloat((v << 11) + 0x3C000000u);
-        return g_tex.shadow ? vec4(d) : vec4(d / ZETA_F16_MAX, 0.0, 0.0, 0.0);
-    }
-    case 0x0Bu: {                                              // P8: A8R8G8B8 palette
-        uint e = ram_read32(g_tex.palette + v * 4u);
-        return vec4((e >> 16) & 0xFFu, (e >> 8) & 0xFFu, e & 0xFFu, e >> 24) / 255.0;
-    }
-    default:                                                   // A8R8G8B8 and the rest
-        return vec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24) / 255.0;
-    }
-}
 
 // Two's complement 8-bit channel → [-1, 1].
 float signed8(float c) {
@@ -435,7 +186,7 @@ int address(int c, int size, uint mode) {
 // component tests ConvolutionDomain).
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
-    uint base = level_base(face, level);
+    uint base = g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
     ivec3 is = ivec3(s);
     uvec3 ss = level_size(level);
     bool vol = g_tex.dims == 3u && !g_tex.shadow;
@@ -533,17 +284,18 @@ vec4 wide16_bytes(vec4 r) {
 // CONTROL0's LOD clamps (MAX [17:6], MIN [29:18], 4.8).
 vec4 sample_stage(uint t, vec4 tc, uint mode) {
     uint fmt = ds(g_draw, DS_TEX_FORMAT + t);
-    g_tex.cf = (fmt >> 8) & 0xFFu;
-    g_tex.bpp = bytes_per_texel(g_tex.cf);
-    g_tex.base = ds(g_draw, DS_TEX_OFFSET + t);
-    g_tex.dims = (fmt >> 4) & 0xFu;
-    g_tex.cube = (fmt & 4u) != 0u;
-    g_tex.lin = is_linear(g_tex.cf);
-    g_tex.wide16 = g_tex.cf == 0x32u || g_tex.cf == 0x35u || g_tex.cf == 0x33u || g_tex.cf == 0x36u;
-    g_tex.dxt = in_fmt_set(g_tex.cf, FMTS_DXT);
-    g_tex.levels = g_tex.lin ? 1u : max((fmt >> 16) & 0xFu, 1u);
-    g_tex.pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
-    g_tex.palette = dext(g_draw, EXT_TEX_PALETTE + t) & ~63u;
+    tex_setup(fmt, ds(g_draw, DS_TEX_OFFSET + t), dext(g_draw, EXT_TEX_CONTROL1 + t),
+              dext(g_draw, EXT_TEX_PALETTE + t), ds(g_draw, DS_TEX_IMAGE_RECT + t));
+    // The decoded-texture cache's record for this draw's stage, if any.
+    if (tct.d[0] != 0u) {
+        uint rec = tct.d[TC_SLOT_DW + g_draw * 4u + t];
+        if (rec != TC_NONE) {
+            g_tex.crec = rec;
+            g_tex.cbase = tct.d[rec];
+            g_tex.ckind = tct.d[rec + 1u];
+            g_tex.cstride = tct.d[rec + 2u];
+        }
+    }
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
     g_tex.signed_mask = filt >> 28;
     uint dfmt = depth_format(g_tex.cf);
@@ -555,9 +307,6 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.ckey = vs_read(0x0AE0u + t * 4u);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = g_tex.cf == 0x03u || g_tex.cf == 0x07u || g_tex.cf == 0x1Cu || g_tex.cf == 0x1Eu
                     ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    // (Cube maps too: each face is stored bordered, its image at texel
-    // offset 4; golden: Texture_border Cube_BorderTex_SZ_*.)
-    g_tex.border_tex = (fmt & 8u) == 0u && !g_tex.lin;
     g_tex.border_color = unpack_color(vs_read(0x1B24u + t * 64u));
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
@@ -633,14 +382,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         g_tex.shadow_r = r;
     }
     if (mode == 1u) uvw.z = 0.0;   // a volume in a 2D stage: its first layer (r = 0)
-    if (g_tex.lin) {
-        uint rect = ds(g_draw, DS_TEX_IMAGE_RECT + t);
-        g_tex.size = uvec3(max(rect >> 16, 1u), max(rect & 0xFFFFu, 1u), 1u);
-        uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
-    } else {
-        g_tex.size = uvec3(1u << ((fmt >> 20) & 0xFu), 1u << ((fmt >> 24) & 0xFu),
-                           g_tex.dims == 3u ? 1u << (fmt >> 28) : 1u);
-    }
+    if (g_tex.lin) uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
 
     vec3 p0 = uvw * vec3(g_tex.size);
     vec3 dx = dFdx(p0), dy = dFdy(p0);

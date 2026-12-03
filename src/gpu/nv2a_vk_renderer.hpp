@@ -57,6 +57,7 @@
 #include <volk.h>
 #include "nv2a_vk_profile.hpp"
 #include "nv2a_cpu_pusher.hpp"
+#include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
 #include <atomic>
 #include <chrono>
@@ -481,6 +482,9 @@ struct Nv2aVkRenderer {
         // statistics of each compiled graphics pipeline (registers, spills,
         // SIMD width), VK_KHR_pipeline_executable_properties.
         bool pipeline_stats = false;
+        // textureCompressionBC: the texture cache may keep DXT textures as BC
+        // images where its self-test finds them exact (nv2a_vk_texcache.hpp).
+        bool bc_textures = false;
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
@@ -587,6 +591,9 @@ struct Nv2aVkRenderer {
     double gpu_parse_cost_ns = 0;        // accumulated by render() while the GPU parses (Auto)
     void choose_pusher();                // before a render: the window's bookkeeping, the decision
     Nv2aCpuPusher cpu_parser;
+    // The decoded-texture cache (nv2a_vk_texcache.hpp): descriptor bindings
+    // 5 and 6; used for batches whose draws the CPU knows (raster_parts).
+    Nv2aTexCache texcache;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Submission time budget.  A driver resets the GPU when one submission
     // runs too long (Windows' TDR: ~2 s by default), and a batch's raster

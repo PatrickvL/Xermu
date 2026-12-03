@@ -1,0 +1,760 @@
+// ---------------------------------------------------------------------------
+// nv2a_vk_texcache.cpp — the NV2A decoded-texture cache (see the header).
+// The level layout below mirrors nv2a_texel.glsl (tex_setup, level_size,
+// level_bytes, level_base).
+// ---------------------------------------------------------------------------
+#include "nv2a_vk_texcache.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include "cpu/log.hpp"
+#include "bcselftest.comp.glsl.h"
+
+namespace xbox {
+namespace {
+
+// Draw state snapshot / extension record fields (nv2a_common.glsl).
+constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
+constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 64;
+constexpr uint32_t DS_TEX_OFFSET = 53, DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_IMAGE_RECT = 69;
+constexpr uint32_t EXT_TEX_CONTROL1 = 4, EXT_TEX_PALETTE = 34;
+
+bool in_set(uint32_t cf, std::initializer_list<uint32_t> set) {
+    return std::find(set.begin(), set.end(), cf) != set.end();
+}
+bool fmt_linear(uint32_t cf) {
+    return in_set(cf, { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
+                        0x20, 0x24, 0x25, 0x2E, 0x2F, 0x30, 0x31, 0x35, 0x36, 0x37, 0x3F, 0x40, 0x41 });
+}
+uint32_t fmt_bpp(uint32_t cf) {
+    if (in_set(cf, { 0x00, 0x01, 0x19, 0x0B, 0x13, 0x1B, 0x1F })) return 1;
+    if (in_set(cf, { 0x02, 0x03, 0x04, 0x05, 0x1A, 0x27, 0x28, 0x29, 0x2C, 0x2D, 0x32, 0x10, 0x11, 0x1C,
+                     0x1D, 0x17, 0x20, 0x30, 0x31, 0x35, 0x24, 0x25 })) return 2;
+    return 4;
+}
+bool fmt_dxt(uint32_t cf) { return cf == 0x0C || cf == 0x0E || cf == 0x0F; }
+
+uint32_t find_msb(uint32_t v) { uint32_t r = 0; while (v >>= 1) ++r; return r; }
+
+// The texture's layout as nv2a_texel.glsl sees it.
+struct Layout {
+    uint32_t cf, bpp, dims, levels, pitch;
+    bool lin, dxt, cube, border;
+    uint32_t size[3];
+    void level_size(uint32_t l, uint32_t s[3]) const {
+        for (int i = 0; i < 3; ++i) s[i] = std::max(size[i] >> l, 1u);
+        if (border) {
+            for (int i = 0; i < 2; ++i) s[i] = 1u << (find_msb(s[i] + 7) + 1);
+            if (dims == 3) s[2] = 1u << (find_msb(s[2] + 7) + 1);
+        }
+    }
+    uint64_t level_bytes(uint32_t l) const {
+        uint32_t s[3];
+        level_size(l, s);
+        if (dxt) return uint64_t(std::max(s[0] / 4, 1u)) * std::max(s[1] / 4, 1u) * (cf == 0x0C ? 8 : 16) * s[2];
+        return uint64_t(s[0]) * s[1] * s[2] * bpp;
+    }
+};
+
+Layout layout_of(uint32_t fmt, uint32_t ctl1, uint32_t rect) {
+    Layout t{};
+    t.cf = (fmt >> 8) & 0xFF;
+    t.bpp = fmt_bpp(t.cf);
+    t.dims = (fmt >> 4) & 0xF;
+    t.cube = (fmt & 4) != 0;
+    t.lin = fmt_linear(t.cf);
+    t.dxt = fmt_dxt(t.cf);
+    t.levels = t.lin ? 1 : std::max((fmt >> 16) & 0xF, 1u);
+    t.pitch = ctl1 >> 16;
+    t.border = (fmt & 8) == 0 && !t.lin;
+    if (t.lin) {
+        t.size[0] = std::max(rect >> 16, 1u);
+        t.size[1] = std::max(rect & 0xFFFF, 1u);
+        t.size[2] = 1;
+    } else {
+        t.size[0] = 1u << ((fmt >> 20) & 0xF);
+        t.size[1] = 1u << ((fmt >> 24) & 0xF);
+        t.size[2] = t.dims == 3 ? 1u << (fmt >> 28) : 1;
+    }
+    return t;
+}
+
+// 64-bit content hash (four multiply-rotate lanes over 32-byte blocks).
+uint64_t rotl(uint64_t v, int r) { return (v << r) | (v >> (64 - r)); }
+uint64_t hash_bytes(const uint8_t* p, size_t n) {
+    constexpr uint64_t K1 = 0x9E3779B185EBCA87ull, K2 = 0xC2B2AE3D27D4EB4Full;
+    uint64_t h[4] = { K1 + K2, K2, 0, 0 - K1 };
+    size_t i = 0;
+    for (; i + 32 <= n; i += 32) {
+        for (int l = 0; l < 4; ++l) {
+            uint64_t v;
+            std::memcpy(&v, p + i + l * 8, 8);
+            h[l] = rotl(h[l] + v * K2, 31) * K1;
+        }
+    }
+    uint64_t r = rotl(h[0], 1) + rotl(h[1], 7) + rotl(h[2], 12) + rotl(h[3], 18) + n;
+    for (; i < n; ++i) r = rotl(r ^ (p[i] * K1), 11) * K2;
+    r ^= r >> 33; r *= K2; r ^= r >> 29; r *= K1; r ^= r >> 32;
+    return r;
+}
+
+uint32_t find_memory(VkPhysicalDevice phys, uint32_t bits, VkMemoryPropertyFlags want) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(phys, &mp);
+    for (uint32_t i = 0; i < mp.memoryTypeCount; ++i)
+        if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want) return i;
+    return UINT32_MAX;
+}
+
+bool make_buffer(VkDevice dev, VkPhysicalDevice phys, VkDeviceSize size, VkMemoryPropertyFlags props,
+                 VkBuffer& buf, VkDeviceMemory& mem) {
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size = size;
+    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(dev, &ci, nullptr, &buf) != VK_SUCCESS) { buf = VK_NULL_HANDLE; return false; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev, buf, &req);
+    uint32_t mt = find_memory(phys, req.memoryTypeBits, props);
+    if (mt == UINT32_MAX) mt = find_memory(phys, req.memoryTypeBits, 0);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    if (mt == UINT32_MAX || vkAllocateMemory(dev, &ai, nullptr, &mem) != VK_SUCCESS) {
+        vkDestroyBuffer(dev, buf, nullptr);
+        buf = VK_NULL_HANDLE;
+        mem = VK_NULL_HANDLE;
+        return false;
+    }
+    vkBindBufferMemory(dev, buf, mem, 0);
+    return true;
+}
+
+bool make_buffer_usage(VkDevice dev, VkPhysicalDevice phys, VkDeviceSize size, VkBufferUsageFlags usage,
+                       VkMemoryPropertyFlags props, VkBuffer& buf, VkDeviceMemory& mem) {
+    VkBufferCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size = size;
+    ci.usage = usage;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(dev, &ci, nullptr, &buf) != VK_SUCCESS) { buf = VK_NULL_HANDLE; return false; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(dev, buf, &req);
+    const uint32_t mt = find_memory(phys, req.memoryTypeBits, props);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    if (mt == UINT32_MAX || vkAllocateMemory(dev, &ai, nullptr, &mem) != VK_SUCCESS) {
+        vkDestroyBuffer(dev, buf, nullptr);
+        buf = VK_NULL_HANDLE;
+        mem = VK_NULL_HANDLE;
+        return false;
+    }
+    vkBindBufferMemory(dev, buf, mem, 0);
+    return true;
+}
+
+} // namespace
+
+void Nv2aTexCache::bc_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family,
+                               bool bc_feature) {
+    for (bool& b : bc_exact) b = false;
+    if (!bc_feature) {
+        xlog::print(xlog::Level::info, "[texcache] BC self-test: no textureCompressionBC: DXT stays decoded\n");
+        return;
+    }
+    const VkFormat fmts[3] = { VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC2_UNORM_BLOCK, VK_FORMAT_BC3_UNORM_BLOCK };
+    for (VkFormat f : fmts) {
+        VkFormatProperties fp;
+        vkGetPhysicalDeviceFormatProperties(phys, f, &fp);
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+            xlog::print(xlog::Level::info, "[texcache] BC self-test: BC format %d not sampleable: DXT stays decoded\n",
+                        int(f));
+            return;
+        }
+    }
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr uint32_t TEXELS = 3 * 4096;
+    VkBuffer blocks = VK_NULL_HANDLE, result = VK_NULL_HANDLE;
+    VkDeviceMemory blocks_mem = VK_NULL_HANDLE, result_mem = VK_NULL_HANDLE;
+    VkImage img[3] = {};
+    VkDeviceMemory img_mem[3] = {};
+    VkImageView view[3] = {};
+    VkSampler sampler = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkCommandPool cpool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool ok = make_buffer_usage(dev, phys, 3 * 4096, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                                host, blocks, blocks_mem) &&
+              make_buffer_usage(dev, phys, TEXELS * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host, result, result_mem);
+    // The blocks: pseudo-random, the first ones with equal / extreme endpoints.
+    if (ok) {
+        void* p = nullptr;
+        vkMapMemory(dev, blocks_mem, 0, VK_WHOLE_SIZE, 0, &p);
+        uint8_t* b = static_cast<uint8_t*>(p);
+        uint64_t x = 0x243F6A8885A308D3ull;
+        for (uint32_t i = 0; i < 3 * 4096; ++i) {
+            x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+            b[i] = uint8_t(x >> 24);
+        }
+        auto put16 = [&](uint32_t at, uint16_t v) { b[at] = uint8_t(v); b[at + 1] = uint8_t(v >> 8); };
+        const uint16_t ends[6][2] = { { 0, 0 }, { 0xFFFF, 0xFFFF }, { 0xFFFF, 0 }, { 0, 0xFFFF }, { 0x1234, 0x1234 },
+                                      { 0xF800, 0x07E0 } };
+        for (uint32_t f = 0; f < 3; ++f)
+            for (uint32_t k = 0; k < 6; ++k) {
+                const uint32_t at = f * 4096 + k * (f == 0 ? 8 : 16) + (f == 0 ? 0 : 8);
+                put16(at, ends[k][0]);
+                put16(at + 2, ends[k][1]);
+                if (f == 2) { b[f * 4096 + k * 16] = uint8_t(ends[k][0]); b[f * 4096 + k * 16 + 1] = uint8_t(ends[k][1] >> 8); }
+            }
+        vkUnmapMemory(dev, blocks_mem);
+    }
+    for (uint32_t f = 0; ok && f < 3; ++f) {
+        VkImageCreateInfo ic = {};
+        ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ic.imageType = VK_IMAGE_TYPE_2D;
+        ic.format = fmts[f];
+        ic.extent = { 64, 64, 1 };
+        ic.mipLevels = 1;
+        ic.arrayLayers = 1;
+        ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ok = vkCreateImage(dev, &ic, nullptr, &img[f]) == VK_SUCCESS;
+        if (!ok) break;
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(dev, img[f], &req);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = find_memory(phys, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = find_memory(phys, req.memoryTypeBits, 0);
+        ok = ai.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(dev, &ai, nullptr, &img_mem[f]) == VK_SUCCESS;
+        if (!ok) break;
+        vkBindImageMemory(dev, img[f], img_mem[f], 0);
+        VkImageViewCreateInfo vc = {};
+        vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vc.image = img[f];
+        vc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vc.format = fmts[f];
+        vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        ok = vkCreateImageView(dev, &vc, nullptr, &view[f]) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkSamplerCreateInfo sc = {};
+        sc.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sc.magFilter = sc.minFilter = VK_FILTER_NEAREST;
+        sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+        ok = vkCreateSampler(dev, &sc, nullptr, &sampler) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorSetLayoutBinding b[5] = {};
+        const uint32_t ids[5] = { 1, 7, 9, 10, 11 };
+        for (uint32_t i = 0; i < 5; ++i) {
+            b[i].binding = ids[i];
+            b[i].descriptorType = i < 2 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo dci = {};
+        dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dci.bindingCount = 5;
+        dci.pBindings = b;
+        ok = vkCreateDescriptorSetLayout(dev, &dci, nullptr, &dsl) == VK_SUCCESS;
+        VkPipelineLayoutCreateInfo pli = {};
+        pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &dsl;
+        ok = ok && vkCreatePipelineLayout(dev, &pli, nullptr, &pl) == VK_SUCCESS;
+        VkShaderModuleCreateInfo mi = {};
+        mi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        mi.codeSize = spv_bcselftest_comp_size * sizeof(uint32_t);
+        mi.pCode = spv_bcselftest_comp;
+        VkShaderModule m = VK_NULL_HANDLE;
+        ok = ok && vkCreateShaderModule(dev, &mi, nullptr, &m) == VK_SUCCESS;
+        if (ok) {
+            VkComputePipelineCreateInfo ci = {};
+            ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = m;
+            ci.stage.pName = "main";
+            ci.layout = pl;
+            ok = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe) == VK_SUCCESS;
+            vkDestroyShaderModule(dev, m, nullptr);
+        }
+    }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (ok) {
+        VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
+                                          { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 } };
+        VkDescriptorPoolCreateInfo pci = {};
+        pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pci.maxSets = 1;
+        pci.poolSizeCount = 2;
+        pci.pPoolSizes = sizes;
+        ok = vkCreateDescriptorPool(dev, &pci, nullptr, &pool) == VK_SUCCESS;
+        VkDescriptorSetAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &dsl;
+        ok = ok && vkAllocateDescriptorSets(dev, &ai, &set) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorBufferInfo bi[2] = { { blocks, 0, VK_WHOLE_SIZE }, { result, 0, VK_WHOLE_SIZE } };
+        VkDescriptorImageInfo ii[3];
+        VkWriteDescriptorSet w[5] = {};
+        for (uint32_t i = 0; i < 5; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = set;
+            w[i].descriptorCount = 1;
+            if (i < 2) {
+                w[i].dstBinding = i == 0 ? 1 : 7;
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[i].pBufferInfo = &bi[i];
+            } else {
+                ii[i - 2] = { sampler, view[i - 2], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                w[i].dstBinding = 9 + (i - 2);
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w[i].pImageInfo = &ii[i - 2];
+            }
+        }
+        vkUpdateDescriptorSets(dev, 5, w, 0, nullptr);
+        VkCommandPoolCreateInfo cpi = {};
+        cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        cpi.queueFamilyIndex = family;
+        ok = vkCreateCommandPool(dev, &cpi, nullptr, &cpool) == VK_SUCCESS;
+        VkFenceCreateInfo fci = {};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        ok = ok && vkCreateFence(dev, &fci, nullptr, &fence) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkCommandBufferAllocateInfo cai = {};
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = cpool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        vkAllocateCommandBuffers(dev, &cai, &cmd);
+        VkCommandBufferBeginInfo bgi = {};
+        bgi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+        bgi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        vkBeginCommandBuffer(cmd, &bgi);
+        VkImageMemoryBarrier ib[3] = {};
+        for (uint32_t f = 0; f < 3; ++f) {
+            ib[f].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            ib[f].dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ib[f].oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ib[f].newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ib[f].srcQueueFamilyIndex = ib[f].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib[f].image = img[f];
+            ib[f].subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
+        }
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                             nullptr, 3, ib);
+        for (uint32_t f = 0; f < 3; ++f) {
+            VkBufferImageCopy r = {};
+            r.bufferOffset = f * 4096;
+            r.imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            r.imageExtent = { 64, 64, 1 };
+            vkCmdCopyBufferToImage(cmd, blocks, img[f], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+            ib[f].srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ib[f].dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            ib[f].oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ib[f].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        }
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0, nullptr,
+                             0, nullptr, 3, ib);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);
+        vkCmdDispatch(cmd, TEXELS / 64, 1, 1);
+        VkMemoryBarrier mb = {};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                             nullptr, 0, nullptr);
+        vkEndCommandBuffer(cmd);
+        VkSubmitInfo si = {};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        ok = vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS &&
+             vkWaitForFences(dev, 1, &fence, VK_TRUE, 10'000'000'000ull) == VK_SUCCESS;
+    }
+    if (ok) {
+        void* p = nullptr;
+        vkMapMemory(dev, result_mem, 0, VK_WHOLE_SIZE, 0, &p);
+        std::vector<uint32_t> r(TEXELS * 8);
+        std::memcpy(r.data(), p, r.size() * 4);
+        vkUnmapMemory(dev, result_mem);
+        static const char* names[3] = { "BC1", "BC2", "BC3" };
+        for (uint32_t f = 0; f < 3; ++f) {
+            uint32_t bad = 0, first = NONE;
+            for (uint32_t t = 0; t < 4096; ++t) {
+                const uint32_t* q = &r[(f * 4096 + t) * 8];
+                if (std::memcmp(q, q + 4, 16) != 0) { if (first == NONE) first = t; ++bad; }
+            }
+            bc_exact[f] = bad == 0;
+            if (bad) {
+                const uint32_t* q = &r[(f * 4096 + first) * 8];
+                float a[8];
+                std::memcpy(a, q, 32);
+                xlog::print(xlog::Level::info,
+                            "[texcache] BC self-test %s: %u / 4096 texels differ (first: texel %u, shader %.9g %.9g "
+                            "%.9g %.9g, BC %.9g %.9g %.9g %.9g): stays decoded\n",
+                            names[f], bad, first, a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]);
+            } else {
+                xlog::print(xlog::Level::info, "[texcache] BC self-test %s: exact\n", names[f]);
+            }
+        }
+    } else {
+        xlog::print(xlog::Level::info, "[texcache] BC self-test: could not run: DXT stays decoded\n");
+    }
+    if (fence) vkDestroyFence(dev, fence, nullptr);
+    if (cpool) vkDestroyCommandPool(dev, cpool, nullptr);
+    if (pool) vkDestroyDescriptorPool(dev, pool, nullptr);
+    if (pipe) vkDestroyPipeline(dev, pipe, nullptr);
+    if (pl) vkDestroyPipelineLayout(dev, pl, nullptr);
+    if (dsl) vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    if (sampler) vkDestroySampler(dev, sampler, nullptr);
+    for (uint32_t f = 0; f < 3; ++f) {
+        if (view[f]) vkDestroyImageView(dev, view[f], nullptr);
+        if (img[f]) vkDestroyImage(dev, img[f], nullptr);
+        if (img_mem[f]) vkFreeMemory(dev, img_mem[f], nullptr);
+    }
+    if (blocks) vkDestroyBuffer(dev, blocks, nullptr);
+    if (blocks_mem) vkFreeMemory(dev, blocks_mem, nullptr);
+    if (result) vkDestroyBuffer(dev, result, nullptr);
+    if (result_mem) vkFreeMemory(dev, result_mem, nullptr);
+}
+
+bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
+    const char* e = getenv("XERMU_TEXCACHE");
+    const bool want = !(e && e[0] == '0');
+    const char* st = getenv("XERMU_TEXCACHE_STATS");
+    log_stats = st && st[0] == '1';
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(phys, &props);
+    uint64_t mb = 256;
+    if (const char* m = getenv("XERMU_TEXCACHE_MB")) mb = std::max<uint64_t>(strtoull(m, nullptr, 0), 1);
+    uint64_t bytes = std::min<uint64_t>(mb << 20, props.limits.maxStorageBufferRange);
+    if (!want) bytes = 64;
+    bytes &= ~uint64_t(63);
+    const VkDeviceSize table_bytes = want ? VkDeviceSize(TABLE_DWORDS) * 4 : 64;
+    if (!make_buffer(dev, phys, table_bytes,
+                     VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, table_buf, table_mem))
+        return false;
+    void* p = nullptr;
+    if (vkMapMemory(dev, table_mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) return false;
+    table = static_cast<uint32_t*>(p);
+    std::memset(table, 0, size_t(table_bytes));
+    if (!make_buffer(dev, phys, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem)) {
+        if (!want || !make_buffer(dev, phys, bytes = 64, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem))
+            return false;
+        xlog::print(xlog::Level::info, "[texcache] no arena memory: off\n");
+        enabled = false;
+        return true;
+    }
+    arena_dwords = uint32_t(bytes / 4);
+    enabled = want;
+    reset();
+    xlog::print(xlog::Level::info, "[texcache] %s (arena %u MB)\n", enabled ? "on" : "off (XERMU_TEXCACHE=0)",
+                uint32_t(bytes >> 20));
+    return true;
+}
+
+void Nv2aTexCache::destroy(VkDevice dev) {
+    if (table_mem) vkUnmapMemory(dev, table_mem);
+    table = nullptr;
+    if (table_buf) vkDestroyBuffer(dev, table_buf, nullptr);
+    if (table_mem) vkFreeMemory(dev, table_mem, nullptr);
+    if (arena_buf) vkDestroyBuffer(dev, arena_buf, nullptr);
+    if (arena_mem) vkFreeMemory(dev, arena_mem, nullptr);
+    table_buf = arena_buf = VK_NULL_HANDLE;
+    table_mem = arena_mem = VK_NULL_HANDLE;
+    enabled = false;
+}
+
+void Nv2aTexCache::reset() {
+    entries.assign(MAX_RECORDS, Entry{});
+    free_ids.clear();
+    for (uint32_t i = MAX_RECORDS; i-- > 0;) free_ids.push_back(i);
+    index.clear();
+    free_space.clear();
+    if (arena_dwords) free_space[0] = arena_dwords & ~15u;
+    batch_ranges.clear();
+    batch_overflow = false;
+    jobs.clear();
+    dirty_seen = 0;
+    if (table) table[0] = 0;
+}
+
+void Nv2aTexCache::begin_render() {
+    if (!enabled) return;
+    ++epoch;
+    dirty_seen = 0;
+    if (log_stats && (++stats.renders & 255) == 0) {
+        size_t live = index.size();
+        uint64_t used = 0;
+        for (const Entry& e : entries) if (e.live) used += e.arena_dws;
+        xlog::print(xlog::Level::debug,
+                    "[texcache] lookups %llu hits %llu decodes %llu (%llu texels) uncached %llu evictions %llu "
+                    "hashed %llu MB in %.1f ms; %zu entries, arena %llu / %u MB\n",
+                    (unsigned long long)stats.lookups, (unsigned long long)stats.hits,
+                    (unsigned long long)stats.decodes, (unsigned long long)stats.decoded_texels,
+                    (unsigned long long)stats.uncached, (unsigned long long)stats.evictions,
+                    (unsigned long long)(stats.hashed_bytes >> 20), stats.hash_ns * 1e-6, live,
+                    (unsigned long long)(used * 4 >> 20), arena_dwords >> 18);
+    }
+}
+
+void Nv2aTexCache::invalidate_range(uint32_t lo, uint32_t hi) {
+    for (Entry& e : entries) {
+        if (!e.live) continue;
+        if ((lo < e.src_hi && e.src_lo < hi) || (lo < e.pal_hi && e.pal_lo < hi)) {
+            e.needs_decode = true;
+            e.hash_valid = false;
+        }
+    }
+}
+
+void Nv2aTexCache::invalidate_all() {
+    for (Entry& e : entries) {
+        e.needs_decode = true;
+        e.hash_valid = false;
+    }
+}
+
+void Nv2aTexCache::consume_dirty(const uint32_t* dirty, uint32_t count, uint32_t max, bool reset_list) {
+    if (!enabled) return;
+    if (count > max) {
+        invalidate_all();
+        batch_overflow = true;
+    } else {
+        for (uint32_t i = dirty_seen; i < count; ++i) {
+            const uint32_t lo = dirty[i * 2], size = dirty[i * 2 + 1];
+            const uint32_t hi = size > ~lo ? ~0u : lo + size;
+            invalidate_range(lo, hi);
+            batch_ranges.push_back(lo);
+            batch_ranges.push_back(hi);
+        }
+    }
+    dirty_seen = reset_list ? 0 : std::min(count, max);
+}
+
+bool Nv2aTexCache::alloc(uint32_t dws, uint32_t& at) {
+    dws = (dws + 15) & ~15u;
+    for (auto it = free_space.begin(); it != free_space.end(); ++it) {
+        if (it->second < dws) continue;
+        at = it->first;
+        const uint32_t rest = it->second - dws;
+        free_space.erase(it);
+        if (rest) free_space[at + dws] = rest;
+        return true;
+    }
+    return false;
+}
+
+void Nv2aTexCache::release(uint32_t id) {
+    Entry& e = entries[id];
+    index.erase(e.key);
+    uint32_t at = e.arena_dw, n = (e.arena_dws + 15) & ~15u;
+    auto next = free_space.lower_bound(at);
+    if (next != free_space.end() && next->first == at + n) { n += next->second; next = free_space.erase(next); }
+    if (next != free_space.begin()) {
+        auto prev = std::prev(next);
+        if (prev->first + prev->second == at) { at = prev->first; n += prev->second; free_space.erase(prev); }
+    }
+    free_space[at] = n;
+    e = Entry{};
+    free_ids.push_back(id);
+}
+
+uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes) {
+    (void)ds; (void)ext;
+    ++stats.lookups;
+    if (auto it = index.find(k); it != index.end()) { ++stats.hits; return it->second; }
+    const Layout t = layout_of(k.format, k.pitch << 16, k.rect);
+    // Source bytes and stored texels.
+    uint64_t src = 0, chain_texels = 0;
+    uint32_t level_off[16] = {};
+    for (uint32_t l = 0; l < t.levels && l < 16; ++l) {
+        uint32_t s[3];
+        t.level_size(l, s);
+        level_off[l] = uint32_t(chain_texels);
+        chain_texels += uint64_t(s[0]) * s[1] * s[2];
+    }
+    if (t.lin) {
+        src = uint64_t(t.size[1] - 1) * t.pitch + uint64_t(t.size[0]) * t.bpp + 4;
+    } else {
+        uint64_t chain = 0;
+        for (uint32_t l = 0; l < t.levels; ++l) chain += t.level_bytes(l);
+        src = t.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
+    }
+    const uint32_t faces = t.cube ? 6 : 1;
+    // Kinds: 2 = DXT as four floats, 1 = YUV as RGBA8, 3 = the raw texel
+    // words at their own size (texel() decodes them as from RAM).
+    const bool yuv = t.cf == 0x24 || t.cf == 0x25;
+    const uint32_t kind = t.dxt ? 2 : yuv ? 1 : 3;
+    const uint64_t total = chain_texels * faces;
+    const uint64_t dws = kind == 2 ? total * 4 : kind == 1 ? total : (total * t.bpp + 3) / 4;
+    const uint32_t lo = k.offset & (ram_bytes - 1);
+    if (dws > arena_dwords / 2 || lo + src > ram_bytes || (t.cf == 0x0B && (k.palette & ~63u) + 1024 > ram_bytes)) {
+        ++stats.uncached;
+        return NONE;
+    }
+    // Evict least recently used entries not used by this batch until a
+    // record and the arena space are free.
+    auto evict_one = [&] {
+        uint32_t victim = NONE;
+        uint64_t oldest = batch_serial;
+        for (uint32_t i = 0; i < MAX_RECORDS; ++i)
+            if (entries[i].live && entries[i].last_use < oldest) { oldest = entries[i].last_use; victim = i; }
+        if (victim == NONE) return false;
+        release(victim);
+        ++stats.evictions;
+        return true;
+    };
+    while (free_ids.empty())
+        if (!evict_one()) { ++stats.uncached; return NONE; }
+    uint32_t at = 0;
+    while (!alloc(uint32_t(dws), at))
+        if (!evict_one()) { ++stats.uncached; return NONE; }
+    const uint32_t id = free_ids.back();
+    free_ids.pop_back();
+    Entry& e = entries[id];
+    e = Entry{};
+    e.key = k;
+    e.live = true;
+    e.kind = kind;
+    e.arena_dw = at;
+    e.arena_dws = uint32_t(dws);
+    e.total = uint32_t(total);
+    e.src_lo = lo;
+    e.src_hi = uint32_t(lo + src);
+    if (t.cf == 0x0B) { e.pal_lo = k.palette & ~63u & (ram_bytes - 1); e.pal_hi = e.pal_lo + 1024; }
+    index[k] = id;
+    uint32_t* r = table + REC_DW + id * REC_DWORDS;
+    r[0] = at;
+    r[1] = kind;
+    r[2] = uint32_t(chain_texels);
+    r[3] = std::min(t.levels, 16u);
+    for (uint32_t l = 0; l < 16; ++l) r[4 + l] = l < t.levels ? level_off[l] : uint32_t(chain_texels);
+    return id;
+}
+
+void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes) {
+    if (!enabled) return;
+    ++batch_serial;
+    jobs.clear();
+    jobs_recorded = false;
+    draws = std::min(draws, MAX_DRAWS);
+    Key last[4] = {};
+    uint32_t last_id[4] = { NONE, NONE, NONE, NONE };
+    bool last_valid[4] = {};
+    for (uint32_t d = 0; d < draws; ++d) {
+        const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
+        const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
+        for (uint32_t t = 0; t < 4; ++t) {
+            uint32_t slot = NONE;
+            if (ds[DS_TEX_CONTROL0 + t] & 0x40000000u) {
+                const uint32_t fmt = ds[DS_TEX_FORMAT + t];
+                const uint32_t cf = (fmt >> 8) & 0xFF;
+                const bool lin = fmt_linear(cf);
+                Key k{ ds[DS_TEX_OFFSET + t], fmt, lin ? ds[DS_TEX_IMAGE_RECT + t] : 0,
+                       lin ? ext[EXT_TEX_CONTROL1 + t] >> 16 : 0, cf == 0x0B ? ext[EXT_TEX_PALETTE + t] & ~63u : 0 };
+                uint32_t id;
+                if (last_valid[t] && k == last[t]) {
+                    id = last_id[t];
+                } else {
+                    id = lookup(k, ds, ext, ram_bytes);
+                    if (id != NONE) {
+                        Entry& e = entries[id];
+                        if (e.epoch != epoch) {
+                            // First use in this render: CPU writes since the last one?
+                            auto t0 = std::chrono::steady_clock::now();
+                            uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
+                            if (e.pal_hi) h ^= rotl(hash_bytes(ram + e.pal_lo, e.pal_hi - e.pal_lo), 17);
+                            stats.hash_ns += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                std::chrono::steady_clock::now() - t0).count());
+                            stats.hashed_bytes += (e.src_hi - e.src_lo) + (e.pal_hi - e.pal_lo);
+                            if (!e.hash_valid || h != e.hash) e.needs_decode = true;
+                            e.hash = h;
+                            e.hash_valid = true;
+                            e.epoch = epoch;
+                        }
+                        if (e.needs_decode && e.job_batch != batch_serial) {
+                            if (jobs.size() < MAX_JOBS) {
+                                uint32_t* j = table + JOB_DW + uint32_t(jobs.size()) * JOB_DWORDS;
+                                j[0] = fmt; j[1] = k.offset; j[2] = ext[EXT_TEX_CONTROL1 + t];
+                                j[3] = ext[EXT_TEX_PALETTE + t]; j[4] = ds[DS_TEX_IMAGE_RECT + t];
+                                j[5] = REC_DW + id * REC_DWORDS; j[6] = e.total; j[7] = 0;
+                                jobs.push_back(id);
+                                e.needs_decode = false;
+                                e.job_batch = batch_serial;
+                                ++stats.decodes;
+                                stats.decoded_texels += e.total;
+                            }
+                        }
+                        if (e.needs_decode) id = NONE;   // (no job room: direct this batch)
+                        else e.last_use = batch_serial;
+                    }
+                    last[t] = k;
+                    last_id[t] = id;
+                    last_valid[t] = true;
+                }
+                if (id != NONE) slot = REC_DW + id * REC_DWORDS;
+            }
+            table[SLOT_DW + d * 4 + t] = slot;
+        }
+    }
+    table[0] = 1;
+}
+
+void Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) {
+    if (!enabled || jobs.empty() || jobs_recorded || !decode_pipeline) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, decode_pipeline);
+    for (uint32_t i = 0; i < jobs.size(); ++i) {
+        const uint32_t pc[4] = { i, 0, 0, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, pc);
+        const Entry& e = entries[jobs[i]];
+        const uint32_t items = e.kind == 3 ? e.arena_dws : e.total;
+        const uint32_t groups = std::min<uint32_t>((items + 63) / 64, DECODE_GROUPS);
+        vkCmdDispatch(cmd, std::max(groups, 1u), 1, 1);
+    }
+    VkMemoryBarrier mb = {};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 1, &mb,
+                         0, nullptr, 0, nullptr);
+    jobs_recorded = true;
+}
+
+void Nv2aTexCache::end_batch() {
+    if (!enabled) return;
+    // Jobs never recorded (no raster passes): those entries are not decoded.
+    if (!jobs_recorded)
+        for (uint32_t id : jobs) if (entries[id].live) entries[id].needs_decode = true;
+    jobs.clear();
+    // The batch's surface / zeta stores ran after its draws.
+    if (batch_overflow) invalidate_all();
+    for (size_t i = 0; i + 1 < batch_ranges.size(); i += 2) invalidate_range(batch_ranges[i], batch_ranges[i + 1]);
+    batch_ranges.clear();
+    batch_overflow = false;
+    table[0] = 0;
+}
+
+} // namespace xbox

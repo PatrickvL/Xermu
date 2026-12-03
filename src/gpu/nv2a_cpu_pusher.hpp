@@ -46,6 +46,9 @@ struct Nv2aCpuPusher {
     int refresh_n = 0;
     uint32_t state_dwords = 0;
     void invalidate() { shadow_valid = false; }
+    // The host copy (the state buffer as the last dispatch left it), or
+    // null before the first dispatch.
+    const uint32_t* host_state() const { return shadow_valid ? shadow.data() : nullptr; }
 
 private:
     std::vector<uint32_t> shadow;

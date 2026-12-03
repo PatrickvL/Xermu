@@ -155,6 +155,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     c.multi_draw_indirect = f2.features.multiDrawIndirect && enough_draws &&
                             !vk_feature_disabled("mdi");
     c.depth_clamp = f2.features.depthClamp && !vk_feature_disabled("depthclamp");
+    c.bc_textures = f2.features.textureCompressionBC && !vk_feature_disabled("bc");
 
     if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
@@ -182,6 +183,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
         setup.exec_props.pNext = setup.vk12.pNext;
         setup.vk12.pNext = &setup.exec_props;
     }
+    setup.features.features.textureCompressionBC = c.bc_textures;
 
     xlog::print(xlog::Level::info, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
@@ -291,6 +293,7 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
     }
     cpu_parser.invalidate();
+    texcache.reset();
 }
 
 void Nv2aVkRenderer::destroy_ram_buffer() {
@@ -462,8 +465,9 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_descriptors() {
-    VkDescriptorSetLayoutBinding b[6] = {};
-    for (uint32_t i = 0; i < 2; ++i) {
+    // 6, 7: the decoded-texture cache's table and arena (nv2a_vk_texcache.hpp).
+    VkDescriptorSetLayoutBinding b[8] = {};
+    for (uint32_t i : { 0u, 1u, 6u, 7u }) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         b[i].descriptorCount = 1;
@@ -482,7 +486,7 @@ bool Nv2aVkRenderer::create_descriptors() {
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 6;
+    dci.bindingCount = 8;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -496,7 +500,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
     VkDescriptorPoolSize sizes[2] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
     };
     VkDescriptorPoolCreateInfo pci = {};
@@ -514,19 +518,20 @@ bool Nv2aVkRenderer::create_descriptors() {
     vk_check(vkAllocateDescriptorSets(device, &ai, &desc_set), "descriptor set");
     if (!desc_set) return false;
 
-    VkDescriptorBufferInfo bi = { state_buffer, 0, VK_WHOLE_SIZE };
-    VkWriteDescriptorSet wr = {};
-    wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = desc_set;
-    wr.dstBinding = 0;
-    wr.descriptorCount = 1;
-    wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    wr.pBufferInfo = &bi;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
-    VkDescriptorBufferInfo vi = { vxf_buffer, 0, VK_WHOLE_SIZE };
-    wr.dstBinding = 5;
-    wr.pBufferInfo = &vi;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+    VkDescriptorBufferInfo bi[4] = { { state_buffer, 0, VK_WHOLE_SIZE }, { vxf_buffer, 0, VK_WHOLE_SIZE },
+                                     { texcache.table_buf, 0, VK_WHOLE_SIZE },
+                                     { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet wr[4] = {};
+    const uint32_t bindings[4] = { 0, 5, 6, 7 };
+    for (uint32_t i = 0; i < 4; ++i) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[i].dstSet = desc_set;
+        wr[i].dstBinding = bindings[i];
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(device, 4, wr, 0, nullptr);
     return true;
 }
 
@@ -936,6 +941,10 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
         if (p) start_pipeline_build("surface", surface_words, p, [this] {
             return create_compute_pipeline(spv_surface_comp, spv_surface_comp_size);
         });
+    if (texcache.enabled)
+        start_pipeline_build("texture decode", spv_texdecode_comp_size, &texcache.decode_pipeline, [this] {
+            return create_compute_pipeline(spv_texdecode_comp, spv_texdecode_comp_size);
+        });
     // One of the two draw fragment shaders: only its pipeline is compiled.
     start_pipeline_build(caps.interlock ? "draw" : "draw (portable)",
                          spv_nv2a_draw_vert_size + (caps.interlock ? spv_nv2a_draw_frag_size
@@ -1040,9 +1049,11 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
 
     if (!create_state_buffer()) return false;
     if (!create_vxf_buffer()) return false;
+    if (!texcache.create(device, physical)) return false;
     if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
     if (!create_pipelines(present_pass)) return false;
+    if (texcache.enabled) texcache.bc_selftest(device, physical, queue, queue_family, caps.bc_textures);
 
     VkCommandPoolCreateInfo cpi = {};
     cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -1110,6 +1121,9 @@ void Nv2aVkRenderer::destroy() {
     if (vxf_pipeline)     vkDestroyPipeline(device, vxf_pipeline, nullptr);
     if (vxf_buffer)       vkDestroyBuffer(device, vxf_buffer, nullptr);
     if (vxf_memory)       vkFreeMemory(device, vxf_memory, nullptr);
+    if (texcache.decode_pipeline) vkDestroyPipeline(device, texcache.decode_pipeline, nullptr);
+    texcache.decode_pipeline = VK_NULL_HANDLE;
+    texcache.destroy(device);
     if (scanout_pipeline) vkDestroyPipeline(device, scanout_pipeline, nullptr);
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
@@ -1288,6 +1302,9 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, dispatch));
         barrier_all(cmd);
     }
+    // The batch's texture decodes (CPU-known draws), after the clear and
+    // load passes as the draws see RAM, before the draws.
+    if (range && surface_load) texcache.record_decodes(cmd, layout);
     profiler.mark(cmd, iteration, P::LOAD + 1);
 
     VkRenderPassBeginInfo rp = {};
@@ -1461,6 +1478,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
 
     profiler.begin_render();
+    texcache.begin_render();
     const uint32_t methods_before = c->stat_methods;
     auto t_sync = profiler.now();
     sync_ram_to_gpu();
@@ -1602,6 +1620,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(
             static_cast<const uint8_t*>(state_ptr) + GpuBufferLayout::DRAW_CMD_OFFSET);
         uint32_t d = 0, v = 0;   // where the next part starts: draw, list vertex
+        if (!cpu_pusher) texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
+        const uint32_t* host_state = cpu_pusher ? cpu_parser.host_state() : nullptr;
+        texcache.prepare_batch(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, guest_ram,
+                               ram_bytes);
         do {
             DrawRange r;
             r.first = d;
@@ -1645,6 +1667,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
+        texcache.end_batch();
     };
     // After a parse: the batch's draw count if its raster passes have
     // anything to do (a clear, surface passes, draws), else ~0u.
@@ -1680,6 +1703,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
             if (measure_cpu)
                 choice.cost_ns[0] += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count();
+            // The RAM it wrote, for the texture cache.  (Imported RAM: no
+            // copy-back needs the list, which then restarts per parse.)
+            if (texcache.enabled) {
+                texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, !ram_mirror);
+                if (!ram_mirror) c->dirty_count = 0;
+            }
             ++parses;
             if (const uint32_t draws = raster_work(); draws != ~0u)
                 raster_parts(draws, [](uint32_t) { return 0u; });

@@ -158,12 +158,14 @@ set(SHADER_SOURCES
     nv2a_draw.vert.glsl
     nv2a_draw.frag.glsl
     nv2a_vxf.comp.glsl
+    texdecode.comp.glsl
+    bcselftest.comp.glsl
 )
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
-    ${SHADER_DIR}/pushbuf_parse.glsl)
+    ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_texel.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -172,6 +174,8 @@ set(SHADER_ARRAY_NAMES
     spv_nv2a_draw_vert
     spv_nv2a_draw_frag
     spv_nv2a_vxf_comp
+    spv_texdecode_comp
+    spv_bcselftest_comp
 )
 
 set(SPIRV_HEADERS)
@@ -624,6 +628,7 @@ add_executable(xermu src/main.cpp
     src/frontend/input_test.cpp
     src/frontend/ui.cpp
     src/gpu/nv2a_vk_renderer.cpp
+    src/gpu/nv2a_vk_texcache.cpp
     src/tools/capture.cpp
     src/gpu/nv2a_cpu_pusher.cpp
 )
@@ -714,7 +719,7 @@ endif()
 # Headless capture: boots an XBE (HLE) with the Vulkan NV2A renderer
 # off-screen and writes the scanout to PNG at given scheduler steps.
 # ---------------------------------------------------------------------------
-add_executable(xermu_capture src/tools/capture.cpp src/gpu/nv2a_vk_renderer.cpp src/gpu/nv2a_cpu_pusher.cpp)
+add_executable(xermu_capture src/tools/capture.cpp src/gpu/nv2a_vk_renderer.cpp src/gpu/nv2a_vk_texcache.cpp src/gpu/nv2a_cpu_pusher.cpp)
 add_dependencies(xermu_capture shader_spirv)
 target_include_directories(xermu_capture PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 target_link_libraries(xermu_capture PRIVATE xermu_cpu volk Vulkan::Headers)
