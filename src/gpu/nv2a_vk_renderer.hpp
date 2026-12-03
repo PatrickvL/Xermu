@@ -503,8 +503,8 @@ struct Nv2aVkRenderer {
     // The push buffer parser runs on the CPU (Nv2aCpuPusher: the GLSL
     // parser's source compiled as C++) between the submissions, writing the same
     // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu
-    // selects the GLSL parser.  Needs guest RAM imported (the parser's RAM
-    // writes go to guest RAM): else the GLSL parser.
+    // selects the GLSL parser.  In copy mode it reads the mirror and writes
+    // both the mirror and guest RAM.
     bool cpu_pusher = true;
     // Starts the GLSL parser's pipeline build when the GLSL parser is used
     // (cpu_pusher off) and it has not started yet.

@@ -402,12 +402,6 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
-    // The CPU pusher writes guest RAM directly: with a mirror, the GLSL
-    // parser (whose pipeline build starts now, if not yet).
-    if (cpu_pusher && !ram_imported) {
-        xlog::print(xlog::Level::info, "[nv2a_vk] the CPU pusher needs imported guest RAM: GPU parser\n");
-        cpu_pusher = false;
-    }
     need_parser_pipeline();
     return true;
 }
@@ -1403,7 +1397,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
             c->loop_budget = 0;
             auto t_parse = profiler.now();
-            cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
+            // Copy mode: the parser reads the mirror, as the GPU passes do
+            // (it holds what they wrote this render), and its RAM writes go
+            // to the mirror and to guest RAM.
+            if (ram_mirror)
+                cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), ram_mirror, ram_bytes, frame_id, guest_ram);
+            else
+                cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
             ++parses;
             if (const uint32_t draws = raster_work(); draws != ~0u)

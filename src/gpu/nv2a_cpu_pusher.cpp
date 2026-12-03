@@ -349,10 +349,18 @@ struct Parser {
         Ref4 operator[](uint i) const { return Ref4{s + size_t(i) * 4u, delta}; }
     };
     struct Gpu4 { Data4 data4; } gpu4;
-    // Guest RAM dwords (the index wraps at the RAM's size).
+    // RAM dwords (the index wraps at the RAM's size): reads from the RAM
+    // the GPU passes see, writes also to the second image when there is
+    // one (Nv2aCpuPusher::dispatch's ram_copy).
+    struct RamRef {
+        uint* p; uint* q;
+        operator uint() const { return *p; }
+        RamRef& operator=(uint v) { *p = v; if (q) *q = v; return *this; }
+        RamRef& operator=(const RamRef& o) { return *this = uint(o); }
+    };
     struct RamData {
-        uint* d; uint mask;
-        uint& operator[](uint i) const { return d[i & mask]; }
+        uint* d; uint* copy; uint mask;
+        RamRef operator[](uint i) const { return RamRef{d + (i & mask), copy ? copy + (i & mask) : nullptr}; }
     };
     struct Ram { RamData d; } ram;
     uint frame_id = 0u;   // (the push constant)
@@ -367,10 +375,13 @@ struct Parser {
     static uint atomicOr(Ref m, uint v) { uint o = m; m = o | v; return o; }
     static uint atomicAnd(Ref m, uint v) { uint o = m; m = o & v; return o; }
     static uint atomicAdd(Ref m, uint v) { uint o = m; m = o + v; return o; }
+    static uint atomicOr(RamRef m, uint v) { uint o = m; m = o | v; return o; }
+    static uint atomicAnd(RamRef m, uint v) { uint o = m; m = o & v; return o; }
+    static uint atomicAdd(RamRef m, uint v) { uint o = m; m = o + v; return o; }
 
-    Parser(uint* shadow, uint* state, uint8_t* ram_ptr, uint ram_bytes)
+    Parser(uint* shadow, uint* state, uint8_t* ram_ptr, uint ram_bytes, uint8_t* ram_copy)
         : gpu{{shadow, state - shadow}}, gpu4{{shadow, state - shadow}},
-          ram{{reinterpret_cast<uint*>(ram_ptr), ram_bytes / 4u - 1u}} {}
+          ram{{reinterpret_cast<uint*>(ram_ptr), reinterpret_cast<uint*>(ram_copy), ram_bytes / 4u - 1u}} {}
 
     // ---- The per-dispatch tables, built once ----
     void cpp_draw_copy_init(uint lane);
@@ -426,7 +437,7 @@ void Parser::cpp_method_class_init(uint) {
 
 } // namespace
 
-void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id) {
+void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id, uint8_t* ram_copy) {
     const bool prof = g_prof.on;
     std::chrono::steady_clock::time_point t_start;
     if (prof) { t_start = std::chrono::steady_clock::now(); g_prof.cur = PC_SETUP; g_prof.t0 = prof_tsc(); }
@@ -449,7 +460,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         // start as in a dispatch (those without an initializer zeroed).
         alignas(Parser) static thread_local unsigned char storage[sizeof(Parser)];
         std::memset(storage, 0, sizeof storage);
-        Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes);
+        Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes, ram_copy);
         p->frame_id = frame_id;
         p->main();
         p->~Parser();

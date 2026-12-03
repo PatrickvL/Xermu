@@ -18,9 +18,12 @@ struct Nv2aCpuPusher {
     // One parser dispatch, as one vkCmdDispatch of pushbuf_parse.comp with
     // PARSE_LANES = 1.  `state`: the renderer's state buffer (dword-addressed
     // as gpu.data[] in the shader, GpuBufferLayout::TOTAL_SIZE bytes); `ram`:
-    // guest RAM, `ram_bytes` (a power of two) long, as CTL_RAM_SIZE says;
-    // `frame_id`: the push constant (the parser does not read it).
-    void dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id);
+    // the RAM the parser reads, `ram_bytes` (a power of two) long, as
+    // CTL_RAM_SIZE says; `ram_copy` (optional): a second RAM image of the
+    // same size that every RAM write also goes to (the renderer's copy mode:
+    // `ram` is the mirror the GPU passes read and write, `ram_copy` guest
+    // RAM); `frame_id`: the push constant (the parser does not read it).
+    void dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id, uint8_t* ram_copy = nullptr);
 
     // The parser reads only a host-memory copy of the state buffer (mapped
     // GPU memory can be uncached or write-combined for CPU reads: ~130 ns per
