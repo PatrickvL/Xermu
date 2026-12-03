@@ -1275,7 +1275,7 @@ void set_attribute_dword(uint a, uint kind, uint comps, uint k, uint d) {
         last = (comps + 1u) / 2u - 1u;
     } else {
         for (uint c = 0u; c < 4u; c++)
-            s_set(b + c, floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0f));
+            s_set(b + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
         last = 0u;
     }
     vstate_regs_dirty = true;
@@ -1437,7 +1437,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         imm_attr_touch(a);
         vstate_regs_dirty = true;
         for (uint c = 0u; c < 4u; c++)
-            s_set(S_ATTR + a * 4u + c, floatBitsToUint(float((d >> (c * 8u)) & 0xFFu) / 255.0f));
+            s_set(S_ATTR + a * 4u + c, floatBitsToUint(nv_unorm_to_float(d >> (c * 8u), 8u)));
         pg_write(method, d);
         if (a == 0u) immediate_vertex();
         return;

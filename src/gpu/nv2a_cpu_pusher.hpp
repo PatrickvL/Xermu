@@ -25,6 +25,10 @@ struct Nv2aCpuPusher {
     // RAM); `frame_id`: the push constant (the parser does not read it).
     void dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, uint32_t frame_id, uint8_t* ram_copy = nullptr);
 
+    // The shared source's nv_unorm_to_float (nv2a_common.glsl), as this
+    // C++ build of it computes it (test_nv2a_unorm).
+    static float unorm_to_float(uint32_t v, uint32_t n);
+
     // The parser reads only a host-memory copy of the state buffer (mapped
     // GPU memory can be uncached or write-combined for CPU reads: ~130 ns per
     // 64-byte line on Intel ANV vs ~6 ns from the heap) and writes every

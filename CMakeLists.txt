@@ -915,6 +915,13 @@ endforeach()
 set_tests_properties(fuzz PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME apu_dsp_silicon COMMAND test_apu_dsp_silicon WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 set_tests_properties(apu_dsp_silicon PROPERTIES SKIP_RETURN_CODE 77)
+# The push buffer parser's shared unorm conversion (nv2a_common.glsl) against
+# IEEE division, as the CPU pusher compiles it.
+add_executable(test_nv2a_unorm src/tests/test_nv2a_unorm.cpp src/gpu/nv2a_cpu_pusher.cpp)
+target_include_directories(test_nv2a_unorm PRIVATE src src/cpu)
+target_link_libraries(test_nv2a_unorm PRIVATE xermu_cpu)
+xermu_warnings(test_nv2a_unorm)
+add_test(NAME nv2a_unorm COMMAND test_nv2a_unorm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # The exact fast-forward of counting loops (counter_loop.hpp) against brute force.
 add_executable(test_counter_loop src/tests/test_counter_loop.cpp)
 target_include_directories(test_counter_loop PRIVATE src src/cpu)

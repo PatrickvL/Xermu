@@ -477,4 +477,9 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
     }
 }
 
+float Nv2aCpuPusher::unorm_to_float(uint32_t v, uint32_t n) {
+    Parser p(nullptr, nullptr, nullptr, 4u, nullptr);   // (the function reads no buffer)
+    return p.nv_unorm_to_float(v, n);
+}
+
 } // namespace xbox

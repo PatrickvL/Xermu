@@ -354,3 +354,33 @@ void ram_write32(uint addr, uint v) {
 uint expand5(uint v) { return (v << 3) | (v >> 2); }
 uint expand6(uint v) { return (v << 2) | (v >> 4); }
 uint expand4(uint v) { return (v << 4) | v; }
+
+// An n-bit unsigned normalized value as float (vertex attribute bytes).
+// Result: v / (2^n - 1) rounded to the nearest float, as IEEE division of
+// the exact operands (1 <= n <= 16; v masked to n bits): 0 -> +0, the
+// maximum -> 1.0.  Integers only, so that the GPU parser and the CPU
+// pusher (this source compiled as C++) produce the same bits: Vulkan
+// allows 2.5 ULP for a float division, and Mesa ANV lowers x / 255.0 to
+// x * (1 / 255.0), a different float for 126 of the 256 bytes (measured
+// on an Intel Xe, 2026-12-02).  test_nv2a_unorm checks it against IEEE
+// division for every n and v.
+// v / (2^n - 1) = 0.vvvv... in binary (v repeated every n bits): rotate v
+// so that its leading one comes first; 32 bits of the repeated rotation
+// hold the 24 significant bits and the rounding bit; the infinite tail
+// always holds a one bit (v != 0), so a set rounding bit rounds up and
+// ties cannot occur.
+float nv_unorm_to_float(uint v, uint n) {
+    uint mask = (1u << n) - 1u;
+    v &= mask;
+    if (v == 0u) return 0.0f;
+    if (v == mask) return 1.0f;
+    uint z = n - 1u - uint(findMSB(v));               // zero bits before the leading one
+    uint r = z == 0u ? v : (((v << z) | (v >> (n - z))) & mask);
+    uint w = 0u;
+    for (uint s = 32u; s > 0u; s -= (s < n ? s : n))  // 32 bits of r repeated, from the top
+        w |= s >= n ? r << (s - n) : r >> (n - s);
+    uint m = (w >> 8) + ((w >> 7) & 1u);              // 24 bits with the leading one, rounded
+    uint e = 126u - z;                                // biased exponent of 2^-(z + 1)
+    if (m == (1u << 24)) { m >>= 1; e += 1u; }
+    return uintBitsToFloat((e << 23) | (m & 0x7FFFFFu));
+}
