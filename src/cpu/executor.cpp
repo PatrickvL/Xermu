@@ -673,10 +673,14 @@ void Executor::log_executed_insn() {
     ZydisDecodedInstruction insn;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
     char text[160];
-    if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, bytes, len, &insn, ops)))
-        format_guest_insn(text, sizeof text, ctx.eip, bytes, insn, ops);
-    else
+    GuestBytes gb;
+    const GuestDecode gd = decode_guest(dec, bytes, len, insn, ops, &gb);
+    if (gd == GuestDecode::undecodable)
         std::snprintf(text, sizeof text, "%08X  (undecodable)", ctx.eip);
+    else
+        format_guest_insn(text, sizeof text, ctx.eip, gb.raw, insn, ops);
+    if (gd == GuestDecode::not_p3)
+        std::snprintf(text + std::strlen(text), sizeof text - std::strlen(text), "  (#UD: not on the guest CPU)");
     xlog::print(xlog::Level::info,
                 "[insn] %-72s EAX=%08X ECX=%08X EDX=%08X EBX=%08X ESP=%08X EBP=%08X ESI=%08X EDI=%08X EFL=%08X\n",
                 text, ctx.gp[GP_EAX], ctx.gp[GP_ECX], ctx.gp[GP_EDX], ctx.gp[GP_EBX],
@@ -880,16 +884,16 @@ void Executor::log_guest_state(xlog::Level level, const char* what) {
 // The spin heuristics only fast-forward loops that do not store (a loop that
 // stores is doing work), and set a counter register only in loops that do
 // not touch memory at all (a loop that reads, like strlen, exits on what it
-// reads).  Undecodable code counts as both.
+// reads).  Undecodable code, and code a Pentium III would not run (#UD),
+// counts as both.
 struct MemoryUse { bool reads = false, writes = false; };
 static MemoryUse code_memory_use(const uint8_t* code, uint32_t len) {
-    ZydisDecoder dec;
-    init_guest_decoder(dec);
+    static const ZydisDecoder dec = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
     MemoryUse use;
     for (uint32_t off = 0; off < len;) {
         ZydisDecodedInstruction insn;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + off, len - off, &insn, ops)))
+        if (decode_guest(dec, code + off, len - off, insn, ops) != GuestDecode::ok)
             return { true, true };
         for (int i = 0; i < insn.operand_count; ++i) {
             if (ops[i].type != ZYDIS_OPERAND_TYPE_MEMORY || ops[i].mem.type != ZYDIS_MEMOP_TYPE_MEM)
@@ -1651,48 +1655,52 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             const uint32_t priv_eip = ctx.eip;
             handle_privileged();
             ++steps;  // count privileged ops toward budget
-            charge_io_steps();
-            if (poll_ff && !ctx.halted)
-                poll_point(priv_eip);
-            else
-                ++ff_epoch_;
+            // decode_guest found an instruction a Pentium III lacks: raise #UD
+            // below, as for one the trace builder rejected.
+            if (ctx.stop_reason != StopReason::invalid_opcode) {
+                charge_io_steps();
+                if (poll_ff && !ctx.halted)
+                    poll_point(priv_eip);
+                else
+                    ++ff_epoch_;
 
-            // HLT (or an HLE handler yielding): spin-tick until an external
-            // interrupt arrives.  ctx.eip already points where execution
-            // resumes: past the HLT, or wherever the HLE handler left it.
-            // Error stops leave it at the instruction that failed.
-            if (ctx.halted && hle_halted_ && !hle_halt_fast_forward) {
-                hle_halted_ = false;   // an HLE handler's halt: no ticks here
-            } else if (ctx.halted) {
-                hle_halted_ = false;
-                ctx.halted = false;
-                // Fast-forward ticks (not individual steps) until an IRQ fires.
-                // This keeps the host GUI responsive by limiting spin duration.
-                // Budget: allow up to 1024 ticks (≈1 frame worth of device time).
-                uint32_t hlt_ticks = 0;
-                constexpr uint32_t HLT_MAX_TICKS = 1024;
-                // Only a deliverable interrupt ends HLT: with IF clear a
-                // pending maskable IRQ does not wake the CPU (only NMI/reset
-                // would), so execution must not fall through past the HLT.
-                auto irq_wakes = [&] {
-                    if (!ctx.virtual_if) return false;
-                    return irq_check ? irq_check(irq_user) : pending_irq != 0;
-                };
-                while (!irq_wakes()) {
-                    // Without a device tick nothing can raise an IRQ, and with
-                    // IF clear nothing can be delivered: stay halted.
-                    if (!ctx.virtual_if || !tick_fn || hlt_ticks >= HLT_MAX_TICKS) {
-                        ctx.halted = true;
-                        break;
+                // HLT (or an HLE handler yielding): spin-tick until an external
+                // interrupt arrives.  ctx.eip already points where execution
+                // resumes: past the HLT, or wherever the HLE handler left it.
+                // Error stops leave it at the instruction that failed.
+                if (ctx.halted && hle_halted_ && !hle_halt_fast_forward) {
+                    hle_halted_ = false;   // an HLE handler's halt: no ticks here
+                } else if (ctx.halted) {
+                    hle_halted_ = false;
+                    ctx.halted = false;
+                    // Fast-forward ticks (not individual steps) until an IRQ fires.
+                    // This keeps the host GUI responsive by limiting spin duration.
+                    // Budget: allow up to 1024 ticks (≈1 frame worth of device time).
+                    uint32_t hlt_ticks = 0;
+                    constexpr uint32_t HLT_MAX_TICKS = 1024;
+                    // Only a deliverable interrupt ends HLT: with IF clear a
+                    // pending maskable IRQ does not wake the CPU (only NMI/reset
+                    // would), so execution must not fall through past the HLT.
+                    auto irq_wakes = [&] {
+                        if (!ctx.virtual_if) return false;
+                        return irq_check ? irq_check(irq_user) : pending_irq != 0;
+                    };
+                    while (!irq_wakes()) {
+                        // Without a device tick nothing can raise an IRQ, and with
+                        // IF clear nothing can be delivered: stay halted.
+                        if (!ctx.virtual_if || !tick_fn || hlt_ticks >= HLT_MAX_TICKS) {
+                            ctx.halted = true;
+                            break;
+                        }
+                        tick_fn(tick_user);
+                        hlt_ticks++;
                     }
-                    tick_fn(tick_user);
-                    hlt_ticks++;
+                    // Don't charge halted time to step budget — the CPU isn't
+                    // executing real instructions, and we want the main loop to
+                    // deliver the pending IRQ on the very next iteration.
                 }
-                // Don't charge halted time to step budget — the CPU isn't
-                // executing real instructions, and we want the main loop to
-                // deliver the pending IRQ on the very next iteration.
+                continue;
             }
-            continue;
         }
 
         // Page fault during JIT memory access: deliver #PF (vector 14).

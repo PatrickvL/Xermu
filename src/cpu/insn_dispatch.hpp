@@ -85,42 +85,61 @@ inline bool guest_isa_supported(const ZydisDecodedInstruction& insn) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// decode_guest: the one way to decode a guest instruction.  Clamps `avail`
+// to 15 bytes, decodes with a decoder from init_guest_decoder, and applies
+// guest_isa_supported.  Every caller must handle each status itself:
+//   ok           `insn`/`ops` describe what a Pentium III runs;
+//   undecodable  no instruction (or cut short by `avail`);
+//   not_p3       a later extension: #UD on the guest.  `insn`/`ops` hold
+//                the decode (for logs).  A matcher must refuse such code.
 // A Pentium III has no SSE2: the operand-size prefix (66h) on an MMX
-// instruction is ignored and the MMX form runs (Dr. Muto has such code),
-// where a later CPU and Zydis read 66 0F xx as the SSE2 XMM form.  When an
-// instruction the guest CPU lacks carries 66h and the bytes with every 66h
-// turned into DS (3Eh: same length, a null prefix for flat memory and in
-// 64-bit mode) decode as a supported instruction on MMX registers, that
-// form is taken: `insn`/`ops` describe it and `raw` points at `patched`.
-// Otherwise the first decode stands and `raw` is `pc`.
-inline bool decode_guest_insn(const ZydisDecoder& d, const uint8_t* pc, ZyanUSize avail,
-                              ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops,
-                              uint8_t (&patched)[ZYDIS_MAX_INSTRUCTION_LENGTH], const uint8_t*& raw) {
-    raw = pc;
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, pc, avail, &insn, ops))) return false;
-    if (guest_isa_supported(insn)) return true;
+// instruction is ignored and the MMX form runs (reported for Dr. Muto),
+// where a later CPU and Zydis read 66 0F xx as the SSE2 XMM form.  So when
+// an instruction the guest CPU lacks carries 66h and the bytes with every
+// 66h turned into DS (3Eh: same length, a null prefix for flat memory and
+// in 64-bit mode) decode as a supported form on MMX registers, that form is
+// the result (ok), and `bytes->raw` points at those bytes; otherwise
+// `bytes->raw` is `code`.
+// ---------------------------------------------------------------------------
+enum class GuestDecode : uint8_t { ok, undecodable, not_p3 };
+
+struct GuestBytes {
+    uint8_t        patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
+    const uint8_t* raw = nullptr;   // the bytes to emit for `insn`
+};
+
+[[nodiscard]] inline GuestDecode decode_guest(const ZydisDecoder& d, const uint8_t* code, size_t avail,
+                                              ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops,
+                                              GuestBytes* bytes = nullptr) {
+    GuestBytes local;
+    GuestBytes& b = bytes ? *bytes : local;
+    b.raw = code;
+    if (avail > ZYDIS_MAX_INSTRUCTION_LENGTH) avail = ZYDIS_MAX_INSTRUCTION_LENGTH;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, code, avail, &insn, ops))) return GuestDecode::undecodable;
+    if (guest_isa_supported(insn)) return GuestDecode::ok;
     // (Zydis counts a 66h it reads as a mandatory prefix in raw.prefix_count
     // but not in ZYDIS_ATTRIB_HAS_OPERANDSIZE.)
-    std::memcpy(patched, pc, insn.length);
+    std::memcpy(b.patched, code, insn.length);
     bool any = false;
     for (uint8_t i = 0; i < insn.raw.prefix_count; ++i)
-        if (patched[i] == 0x66) { patched[i] = 0x3E; any = true; }
-    if (!any) return true;
+        if (b.patched[i] == 0x66) { b.patched[i] = 0x3E; any = true; }
+    if (!any) return GuestDecode::not_p3;
     ZydisDecodedInstruction alt;
     ZydisDecodedOperand     alt_ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, patched, insn.length, &alt, alt_ops)) ||
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, b.patched, insn.length, &alt, alt_ops)) ||
         alt.length != insn.length || !guest_isa_supported(alt))
-        return true;
+        return GuestDecode::not_p3;
     bool mmx = false;
     for (uint8_t i = 0; i < alt.operand_count; ++i)
         if (alt_ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
             ZydisRegisterGetClass(alt_ops[i].reg.value) == ZYDIS_REGCLASS_MMX)
             mmx = true;
-    if (!mmx) return true;
+    if (!mmx) return GuestDecode::not_p3;
     insn = alt;
     std::memcpy(ops, alt_ops, sizeof alt_ops);
-    raw = patched;
-    return true;
+    b.raw = b.patched;
+    return GuestDecode::ok;
 }
 
 enum InsnClassFlags : uint8_t {

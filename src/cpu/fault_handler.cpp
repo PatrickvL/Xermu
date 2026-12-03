@@ -129,17 +129,28 @@ void detach(Executor& exec) {
     }
 }
 
+// Decode one host (x86-64) instruction of the JIT's code at `rip` (reads up
+// to 15 bytes).  The decoder is set up once, at static initialisation: the
+// callers run inside the fault handler.
+static const ZydisDecoder g_host_decoder = [] {
+    ZydisDecoder d;
+    ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
+    return d;
+}();
+
+static bool decode_host(const void* rip, ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops) {
+    return ZYAN_SUCCESS(ZydisDecoderDecodeFull(&g_host_decoder, rip, ZYDIS_MAX_INSTRUCTION_LENGTH, &insn, ops));
+}
+
 // A thunk for a generic [R12+R14] instruction that accessed MMIO: resolve
 // the access like handler mode (RAM, or the bounce buffer filled from the
 // device), run a copy of the instruction, write the buffer back if it
 // wrote, and jump back after the site.  The site is then patched to jump
 // here, so later accesses do not fault.  Returns null if it cannot be built.
 static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t region_len) {
-    ZydisDecoder dec;
-    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     ZydisDecodedInstruction insn;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, site, 15, &insn, ops)) || insn.length > region_len)
+    if (!decode_host(site, insn, ops) || insn.length > region_len)
         return nullptr;
     GuestAccess a{0, false, false};
     for (int i = 0; i < insn.operand_count; ++i) {
@@ -174,11 +185,9 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
 // Clipped to the page.
 static uint32_t store_bytes(uint64_t rip, uint32_t pa) {
     uint32_t n = 64;
-    ZydisDecoder dec;
-    ZydisDecoderInit(&dec, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
     ZydisDecodedInstruction insn;
     ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-    if (ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, reinterpret_cast<const void*>(rip), 15, &insn, ops)))
+    if (decode_host(reinterpret_cast<const void*>(rip), insn, ops))
         for (int i = 0; i < insn.operand_count; ++i)
             if (ops[i].type == ZYDIS_OPERAND_TYPE_MEMORY &&
                 (ops[i].actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) && ops[i].size >= 8)
@@ -463,12 +472,9 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         auto* mmio = exec->ctx.mmio;
 
         // Decode the host instruction with a 64-bit Zydis decoder.
-        ZydisDecoder dec64;
-        ZydisDecoderInit(&dec64, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
         ZydisDecodedInstruction hinsn;
         ZydisDecodedOperand hops[ZYDIS_MAX_OPERAND_COUNT];
-        ZyanStatus zst = ZydisDecoderDecodeFull(&dec64, rip, 15, &hinsn, hops);
-        if (ZYAN_FAILED(zst))
+        if (!decode_host(rip, hinsn, hops))
             return Result::not_handled;
 
         // Map host 64-bit register to a pointer into the CONTEXT struct.

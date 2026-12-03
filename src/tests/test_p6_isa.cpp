@@ -296,6 +296,26 @@ void test_isa_filter() {
         check(ok, what);
     }
     std::printf("  %zu forms\n", forms.size());
+
+    // decode_guest: the status every guest decode site handles.
+    ZydisDecodedInstruction insn;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    GuestBytes b;
+    const uint8_t add[] = { 0x01, 0xC8, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4,
+                            0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4, 0xF4 };
+    check(decode_guest(d, add, sizeof add, insn, ops, &b) == GuestDecode::ok && insn.length == 2 &&
+          b.raw == add, "decode_guest: add eax, ecx ok (avail clamped to 15)");
+    const uint8_t popcnt[] = { 0xF3, 0x0F, 0xB8, 0xC0 };
+    check(decode_guest(d, popcnt, sizeof popcnt, insn, ops) == GuestDecode::not_p3 &&
+          insn.mnemonic == ZYDIS_MNEMONIC_POPCNT, "decode_guest: popcnt not_p3 (decode kept)");
+    const uint8_t addpd[] = { 0x66, 0x0F, 0x58, 0xC0 };
+    check(decode_guest(d, addpd, sizeof addpd, insn, ops) == GuestDecode::not_p3, "decode_guest: 66 0F 58 not_p3");
+    const uint8_t paddb[] = { 0x66, 0x0F, 0xFC, 0xC1 };
+    check(decode_guest(d, paddb, sizeof paddb, insn, ops, &b) == GuestDecode::ok &&
+          insn.mnemonic == ZYDIS_MNEMONIC_PADDB && b.raw == b.patched && b.patched[0] == 0x3E &&
+          ZydisRegisterGetClass(ops[0].reg.value) == ZYDIS_REGCLASS_MMX, "decode_guest: 66 0F FC -> paddb mm0, mm1");
+    const uint8_t cut[] = { 0x81, 0xC0, 0x01 };   // add eax, imm32 cut short
+    check(decode_guest(d, cut, sizeof cut, insn, ops) == GuestDecode::undecodable, "decode_guest: cut short undecodable");
 }
 
 } // namespace

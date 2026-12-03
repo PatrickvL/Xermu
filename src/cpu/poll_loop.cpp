@@ -283,7 +283,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip) {
         const uint8_t* code = phys + pa;
         ZydisDecodedInstruction insn;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&decoder, code, avail, &insn, ops))) return false;
+        if (decode_guest(decoder, code, avail, insn, ops) != GuestDecode::ok) return false;  // incl. #UD
         if (insn.attributes & (ZYDIS_ATTRIB_HAS_LOCK | ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
                                ZYDIS_ATTRIB_HAS_REPNE))
             return false;

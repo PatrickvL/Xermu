@@ -134,13 +134,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
             ZydisDecodedInstruction insn;
             ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
-            ZyanUSize avail = code_len - scan_off;
-            if (avail > 15) avail = 15;
+            const ZyanUSize avail = code_len - scan_off;   // decode_guest clamps to 15
 
-            uint8_t        scan_patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
-            const uint8_t* scan_raw;
-            if (!decode_guest_insn(decoder_, scan_pc, avail, insn, ops, scan_patched, scan_raw)) break;
-            if (!guest_isa_supported(insn)) break;  // #UD, see the emit phase
+            // Undecodable or #UD (not on a Pentium III): see the emit phase.
+            if (decode_guest(decoder_, scan_pc, avail, insn, ops) != GuestDecode::ok) break;
 
             uint32_t tested = 0, written = 0;
             if (insn.cpu_flags) {
@@ -275,9 +272,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         ZyanUSize avail = code_len - emit_off;
         if (avail > 15) avail = 15;
 
-        uint8_t        mmx_patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
-        const uint8_t* insn_raw;   // pc, or the bytes with 66h dropped (decode_guest_insn)
-        if (!decode_guest_insn(decoder_, pc, avail, insn, ops, mmx_patched, insn_raw)) {
+        GuestBytes        insn_bytes;   // .raw: pc, or the bytes with 66h dropped (decode_guest)
+        const GuestDecode gd = decode_guest(decoder_, pc, avail, insn, ops, &insn_bytes);
+        const uint8_t*    insn_raw = insn_bytes.raw;
+        if (gd == GuestDecode::undecodable) {
             // Decode failed. If we are near the end of the available code
             // (page boundary), just end the trace → the instruction may
             // span into the next page. The run loop will re-enter on the
@@ -299,11 +297,11 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             char text[160];
             format_guest_insn(text, sizeof text, guest_pc, pc, insn, ops);
             xlog::print(xlog::Level::info, "[insn] %s%s\n", text,
-                        guest_isa_supported(insn) ? "" : "  (#UD: not on the guest CPU)");
+                        gd == GuestDecode::not_p3 ? "  (#UD: not on the guest CPU)" : "");
         }
 
         // An extension the guest CPU lacks (SSE2 on a Pentium III...) → #UD.
-        if (!guest_isa_supported(insn)) {
+        if (gd == GuestDecode::not_p3) {
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);

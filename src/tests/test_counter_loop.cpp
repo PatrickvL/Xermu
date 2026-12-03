@@ -143,6 +143,16 @@ int main() {
         counter_loop::Shape s;
         CHECK(!counter_loop::match(dec, code, sizeof code, 0x8003B6B0, s));
     }
+    // A loop with an instruction a Pentium III lacks (#UD there): no match.
+    {
+        const uint8_t popcnt[] = { 0x49, 0xF3, 0x0F, 0xB8, 0xC0, 0x75, 0xF9 };        // dec ecx; popcnt eax, eax; jnz
+        const uint8_t sse2[]   = { 0x49, 0x66, 0x0F, 0x58, 0xC0, 0x75, 0xF9 };        // dec ecx; addpd xmm0, xmm0; jnz
+        const uint8_t plain[]  = { 0x49, 0x75, 0xFD };                                 // dec ecx; jnz
+        counter_loop::Shape s;
+        CHECK(!counter_loop::match(dec, popcnt, sizeof popcnt, 0x1000, s));
+        CHECK(!counter_loop::match(dec, sse2, sizeof sse2, 0x1000, s));
+        CHECK(counter_loop::match(dec, plain, sizeof plain, 0x1000, s));
+    }
     // Inc before the compare, the exits that overshot before.
     check_loop(dec, { 0, { {I::INC, 0}, {I::CMP, 32} }, JNZ }, 0, false);
     check_loop(dec, { 0, { {I::INC, 0}, {I::CMP, 32} }, JNZ }, 5, false);

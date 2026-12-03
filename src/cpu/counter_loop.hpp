@@ -19,6 +19,7 @@
 // (Setting r to the compared immediate, as before, overshot when the counter
 // is updated before the compare: `inc eax; cmp eax, 32; je` then never met
 // 32 again and ran ~2^32 iterations.)
+#include "insn_dispatch.hpp"
 #include <Zydis/Zydis.h>
 #include <cstdint>
 
@@ -48,7 +49,7 @@ inline bool match(const ZydisDecoder& dec, const uint8_t* code, uint32_t len, ui
     while (off < len) {
         ZydisDecodedInstruction in;
         ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&dec, code + off, len - off, &in, ops))) return false;
+        if (decode_guest(dec, code + off, len - off, in, ops) != GuestDecode::ok) return false;  // incl. #UD
         if (done) return false;                         // anything after the branch
         const uint32_t next = off + in.length;
         auto is_reg32 = [&](const ZydisDecodedOperand& o) {

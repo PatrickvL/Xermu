@@ -155,11 +155,18 @@ void Executor::handle_privileged() {
     if (!(cached.eip == ctx.eip && cached.insn.length && cached.insn.length <= avail &&
           std::memcmp(cached.bytes, pc, cached.insn.length) == 0)) {
         cached.eip = 0;
-        ZyanStatus st = ZydisDecoderDecodeFull(&decoder, pc, avail, &cached.insn, cached.ops);
-        if (!ZYAN_SUCCESS(st)) {
+        const GuestDecode gd = decode_guest(decoder, pc, avail, cached.insn, cached.ops);
+        if (gd == GuestDecode::undecodable) {
             cached.insn.length = 0;
             xlog::print(xlog::Level::error, "[exec] decode failed at privileged EIP=%08X\n", ctx.eip);
             ctx.halted = true;
+            return;
+        }
+        if (gd == GuestDecode::not_p3) {
+            // Not on a Pentium III (the code changed since the trace was
+            // built, which rejects these): #UD, as the run loop raises it.
+            cached.insn.length = 0;
+            ctx.stop_reason = StopReason::invalid_opcode;
             return;
         }
         cached.eip = ctx.eip;
