@@ -157,15 +157,13 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip) {
     uint32_t eip = ctx.eip;
     const bool paging = paging_enabled();
 
-    // Guest VA -> PA without side effects: only translations the TLB holds
-    // (the real iteration just made them), within one page, in RAM.
+    // Guest VA -> PA without side effects (a page walk, not the soft TLB,
+    // whose contents depend on its size), within one page, in RAM.
     auto map = [&](uint32_t va, unsigned size, bool write, uint32_t& pa) {
         if (((va & 0xFFF) + size) > 0x1000) return false;
         if (paging) {
-            const uint32_t vpn = va >> 12;
-            const SoftTlb::Entry& te = (write ? tlb.write_tlb : tlb.read_tlb)[vpn & SoftTlb::MASK];
-            if (te.tag != vpn) return false;
-            pa = te.pa_page | (va & 0xFFF);
+            pa = walk_va(va, write);
+            if (pa == ~0u) return false;
         } else {
             pa = unpaged_alias(ctx, va);
         }

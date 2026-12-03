@@ -606,6 +606,9 @@ struct Executor {
     void flush_translations();
     // Drop all translated code (paging mode change, full code cache).
     void reset_translations();
+    // Use only `n` soft TLB entries (a power of two; SoftTlb::set_entries).
+    // Traces bake the TLB mask in: all are dropped.
+    void set_tlb_entries(uint32_t n) { tlb.set_entries(n); reset_translations(); }
     // ctx.nm_trap / nm_wait from CR0.TS and MP (after any CR0 change; run()
     // does it on entry for CR0 set from outside).  The first TS set turns on
     // the trace builder's #NM checks and drops the code built without them.
@@ -700,6 +703,10 @@ struct Executor {
     // Returns PA on success, or ~0u on fault (sets CR2 and optionally
     // delivers #PF).  `is_write` controls W/R bit in error code.
     uint32_t translate_va(uint32_t va, bool is_write);
+    // The same walk without side effects: no TLB lookup or fill, no A/D
+    // bits, no CR2.  PA, or ~0u where translate_va would fault.  For
+    // decisions that must not depend on what the TLB holds (its size).
+    uint32_t walk_va(uint32_t va, bool is_write) const;
 
     // Is paging currently enabled?
     bool paging_enabled() const { return (ctx.cr0 & 0x80000000u) != 0; }
@@ -725,8 +732,10 @@ struct Executor {
     static bool stack_countdown(const uint8_t* code, uint32_t len, int8_t& disp);
     // Unlink every jump into a trace at one of these guest EIPs.
     void unlink_targets(const std::vector<uint32_t>& eips);
-    // Whether the code at t->guest_eip is still at t->code_pa, as far as the
-    // soft TLB knows (no page walk: false when not cached).
+    // Whether the code at t->guest_eip is still at t->code_pa, by the page
+    // tables (walk_va), never by the soft TLB: what it holds depends on its
+    // size, and linking changes how many dispatches, so device time, a run
+    // takes.
     bool mapping_current(const Trace* t) const;
 
     // Load segment base address from GDT descriptor given a selector.

@@ -10,9 +10,8 @@
 // (emit_tlb_lookup_r14), so the layout matters.
 // ---------------------------------------------------------------------------
 struct SoftTlb {
-    static constexpr int BITS = 8;
-    static constexpr int SIZE = 1 << BITS;   // 256 entries
-    static constexpr uint32_t MASK = SIZE - 1;
+    static constexpr int BITS = 12;
+    static constexpr int SIZE = 1 << BITS;   // 4096 entries
     static constexpr uint32_t INVALID_TAG = 0xFFFFFFFF;
 
     struct Entry {
@@ -22,6 +21,10 @@ struct SoftTlb {
 
     Entry read_tlb[SIZE];
     Entry write_tlb[SIZE];
+    // Index mask: SIZE - 1, or that of a smaller TLB (set_entries, for the
+    // tests that check guest time does not depend on the TLB size).  Traces
+    // bake it in: set it before any are built.
+    uint32_t mask = SIZE - 1;
 
     void flush() {
         for (auto& e : read_tlb)  e.tag = INVALID_TAG;
@@ -29,9 +32,14 @@ struct SoftTlb {
     }
     void flush_va(uint32_t va) {
         uint32_t vpn = va >> 12;
-        uint32_t idx = vpn & MASK;
+        uint32_t idx = vpn & mask;
         if (read_tlb[idx].tag == vpn)  read_tlb[idx].tag = INVALID_TAG;
         if (write_tlb[idx].tag == vpn) write_tlb[idx].tag = INVALID_TAG;
+    }
+    // Use only the first `n` entries (a power of two, 1..SIZE).
+    void set_entries(uint32_t n) {
+        mask = (n >= 1 && n <= uint32_t(SIZE) && (n & (n - 1)) == 0) ? n - 1 : SIZE - 1;
+        flush();
     }
 };
 

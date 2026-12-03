@@ -236,6 +236,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     Emitter  e(emit_buf, MAX_TRACE_BYTES - sizeof insn_map - 4);
     static_assert(MAX_TRACE_BYTES <= 0x10000, "insn_map stores 16-bit host offsets");
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
+    e.tlb_mask     = ctx->soft_tlb ? ctx->soft_tlb->mask : 0;
     e.mem_handlers = ctx->mem_handlers;
     e.link_back_edges = ctx->link_back_edges;
     // Without loop linking (Xbox spin heuristics) the budget is 0: no use.

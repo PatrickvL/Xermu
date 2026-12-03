@@ -360,7 +360,7 @@ int main(int argc, char** argv) {
     bool selftest = false, quick_reboot = false, smc_events = false;
     std::vector<Panel> panel;
     std::vector<std::string> expect;
-    uint32_t expect_frames = 0, ram_mb = 0;
+    uint32_t expect_frames = 0, ram_mb = 0, tlb_entries = 0;
     xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
     std::vector<Press> presses;
     for (int i = 1; i < argc; ++i) {
@@ -368,6 +368,7 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
         else if (!strcmp(argv[i], "--dvd") && i + 1 < argc) dvd = argv[++i];
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
+        else if (!strcmp(argv[i], "--tlb-entries") && i + 1 < argc) tlb_entries = uint32_t(strtoul(argv[++i], nullptr, 0));
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--quick-reboot")) quick_reboot = true;
         else if (!strcmp(argv[i], "--smc-events")) smc_events = true;
@@ -454,6 +455,8 @@ int main(int argc, char** argv) {
     cfg.options.video_encoder = encoder;
     cfg.options.ram_size = ram_mb << 20;   // 0: the loader's default (64 MB)   // without --xbe the kernel starts the disc's default.xbe
     if (!xbox::boot_xkernel(sys, cfg)) return 1;
+    // (A/B timing of the soft TLB size from one binary.)
+    if (tlb_entries) sys.exec->set_tlb_entries(tlb_entries);
     sys.hw->uart.sink = uart_sink;
     std::vector<uint8_t> fatx_disk, dvd_disc, second_disc;
     int swap_step = 0;   // the self-test's disc swap: 0 waiting, 1 tray opening, 2 done

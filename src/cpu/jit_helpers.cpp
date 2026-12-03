@@ -192,7 +192,7 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
 
     // Software TLB lookup.
     uint32_t vpn = va >> 12;
-    uint32_t tlb_idx = vpn & SoftTlb::MASK;
+    uint32_t tlb_idx = vpn & tlb->mask;
     auto& te = is_write ? tlb->write_tlb[tlb_idx] : tlb->read_tlb[tlb_idx];
     if (te.tag == vpn)
         return te.pa_page | (va & 0xFFF);

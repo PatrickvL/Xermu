@@ -149,6 +149,12 @@ static void print_state_hash(const xbox::XboxSystem& sys, int step) {
 
 // --guest-seconds: stop once the device time reaches the budget.
 static double guest_seconds = 0;
+// --tlb-entries: use only that many soft TLB entries (A/B timing of the TLB
+// size from one binary; guest time does not depend on it).
+static uint32_t tlb_entries = 0;
+static void apply_tlb_entries(xbox::XboxSystem& sys) {
+    if (tlb_entries && sys.exec) sys.exec->set_tlb_entries(tlb_entries);
+}
 static bool guest_time_up(const xbox::XboxSystem& sys) {
     return guest_seconds > 0 && sys.hw &&
            double(sys.hw->device_time) >= guest_seconds * xbox::DEVICE_TICKS_PER_SECOND;
@@ -164,7 +170,7 @@ int main(int argc, char** argv) {
     static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--video-standard auto|ntsc-m|ntsc-j|pal-i|pal-m] [--pal60] [--time] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--video-standard auto|ntsc-m|ntsc-j|pal-i|pal-m] [--pal60] [--time] [--tlb-entries N] [--xbox] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -235,6 +241,9 @@ int main(int argc, char** argv) {
             argi += 2;
         } else if (strcmp(argv[argi], "--press") == 0 && argi + 1 < argc) {
             if (!parse_scripted_press(argv[argi + 1])) { fprintf(stderr, "bad --press %s\n", argv[argi + 1]); return 2; }
+            argi += 2;
+        } else if (strcmp(argv[argi], "--tlb-entries") == 0 && argi + 1 < argc) {
+            tlb_entries = (uint32_t)strtoul(argv[argi + 1], nullptr, 0);
             argi += 2;
         } else if (strcmp(argv[argi], "--time") == 0) {
             report_time = true;   // print the run time (benchmarks)
@@ -313,6 +322,7 @@ int main(int argc, char** argv) {
 
         xbox::XboxSystem sys;
         if (!xbox::boot_lle(sys, cfg)) return 2;
+        apply_tlb_entries(sys);
 
         // Run 2BL to completion — it processes the init table, sets up
         // the memory controller, decrypts/decompresses the kernel into RAM,
@@ -414,6 +424,7 @@ int main(int argc, char** argv) {
         xbox::XboxSystem sys;
         xbox::NboxkrnlState nbox;
         if (!xbox::boot_nboxkrnl_system(sys, cfg, nbox)) return 2;
+        apply_tlb_entries(sys);
 
         // Run — nboxkrnl manages its own threads and scheduling.
         // We use a single large run since the kernel handles everything.
@@ -466,6 +477,7 @@ int main(int argc, char** argv) {
 
         xbox::XboxSystem sys;
         if (!xbox::boot_xkernel(sys, cfg)) return 2;
+        apply_tlb_entries(sys);
 
         // The kernel runs from its entry point until it halts with
         // interrupts off (HalReturnToFirmware, a bug check) or the budget
@@ -507,6 +519,7 @@ int main(int argc, char** argv) {
             xbox::XboxSystem sys;
             xbox::NboxkrnlState nbox;
             xbox::BootMode mode = xbox::auto_boot(sys, cfg, nbox);
+            apply_tlb_entries(sys);
 
             if (mode == xbox::BootMode::Nboxkrnl) {
                 fprintf(stderr, "[test_runner] auto-detected nboxkrnl boot\n");
@@ -587,6 +600,7 @@ int main(int argc, char** argv) {
 
         xbox::XboxSystem sys;
         if (!xbox::boot_hle(sys, cfg)) return 2;
+        apply_tlb_entries(sys);
 
         // Test-only IRQ trigger port
         sys.exec->register_io(0xEB, nullptr, io_irq_trigger_write, &sys.hw->pic);

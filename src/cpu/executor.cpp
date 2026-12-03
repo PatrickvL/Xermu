@@ -473,9 +473,8 @@ void Executor::unlink_virtual_page(uint32_t va) {
 
 bool Executor::mapping_current(const Trace* t) const {
     if (!paging_enabled()) return true;
-    const uint32_t vpn = t->guest_eip >> 12;
-    const auto& te = tlb.read_tlb[vpn & SoftTlb::MASK];
-    return te.tag == vpn && te.pa_page == (t->code_pa & GUEST_PAGE_MASK);
+    const uint32_t pa = walk_va(t->guest_eip, false);
+    return pa != ~0u && (pa & GUEST_PAGE_MASK) == (t->code_pa & GUEST_PAGE_MASK);
 }
 
 void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {

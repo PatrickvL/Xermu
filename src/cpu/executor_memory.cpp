@@ -308,10 +308,28 @@ uint32_t Executor::next_code_page(uint32_t eip, uint32_t code_pa) {
 // with an appropriate error code.
 // ---------------------------------------------------------------------------
 
+uint32_t Executor::walk_va(uint32_t va, bool is_write) const {
+    const uint32_t pde_pa = alias_pa(ctx, ctx.cr3 & GUEST_PAGE_MASK) + ((va >> 22) & 0x3FF) * 4;
+    if (!in_ram(pde_pa, 4)) return ~0u;
+    uint32_t pde;
+    memcpy(&pde, phys + pde_pa, 4);
+    if (!(pde & PTE_PRESENT)) return ~0u;
+    if (pde & PDE_PS) {
+        if (is_write && !(pde & PTE_RW)) return ~0u;
+        return alias_pa(ctx, (pde & PDE_4MB_BASE) | (va & PDE_4MB_OFF));
+    }
+    const uint32_t pt_pa = alias_pa(ctx, pde & GUEST_PAGE_MASK) + ((va >> 12) & 0x3FF) * 4;
+    if (!in_ram(pt_pa, 4)) return ~0u;
+    uint32_t pte;
+    memcpy(&pte, phys + pt_pa, 4);
+    if (!(pte & PTE_PRESENT) || (is_write && !(pte & PTE_RW))) return ~0u;
+    return alias_pa(ctx, (pte & GUEST_PAGE_MASK) | (va & 0xFFF));
+}
+
 uint32_t Executor::translate_va(uint32_t va, bool is_write) {
     // Software TLB lookup.
     uint32_t vpn = va >> 12;
-    uint32_t tlb_idx = vpn & SoftTlb::MASK;
+    uint32_t tlb_idx = vpn & tlb.mask;
     auto& te = is_write ? tlb.write_tlb[tlb_idx] : tlb.read_tlb[tlb_idx];
     if (te.tag == vpn)
         return te.pa_page | (va & 0xFFF);

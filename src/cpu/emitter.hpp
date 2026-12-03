@@ -15,6 +15,7 @@ struct Emitter {
     size_t   pos;
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
+    uint32_t tlb_mask = 0;     // SoftTlb::mask (with paging)
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
     bool     link_back_edges = false; // budget-check backward link slots
     // Guest status flags live before / after the current instruction, and
@@ -962,7 +963,7 @@ inline uint8_t* emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t straddle
     mov(e, R9d, R14d);                                                    // R9D  = VPN
     shr(e, R9d, 12);
     mov(e, R11d, R9d);                                                    // R11D = index
-    and_(e, R11d, int32_t(SoftTlb::MASK));
+    and_(e, R11d, int32_t(e.tlb_mask));
     cmp(e, R9d, mem(R10, R11, 8, int32_t(entries)));                      // tag
     uint8_t* miss = emit_jcc32(e, 0x5);  // JNE
     mov(e, R9d, mem(R10, R11, 8, int32_t(entries + 4)));                  // pa_page
