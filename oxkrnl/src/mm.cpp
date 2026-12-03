@@ -45,10 +45,17 @@ ULONG g_contig_pt_pa;
 
 void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
 
+// Every page from g_free_top up is in use (xk_alloc_pages searches below it):
+// freeing a page above raises it, an allocation ending at it lowers it.
+ULONG g_free_top = MAX_PAGES;
+
 bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
 void set_used(ULONG pfn, bool used) {
     if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
-    else g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
+    else {
+        g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
+        if (pfn >= g_free_top) g_free_top = pfn + 1;
+    }
     if (g_contig_pt_pa) {
         ULONG& pte = xk_pa_ptr<ULONG>(g_contig_pt_pa)[pfn];
         if (used) {
@@ -263,6 +270,16 @@ void xk_mm_init(const XkBootInfo* bi) {
               g_page_dir_pa, POOL_INITIAL >> 10);
 }
 
+// The lowest page of the used run that page `pfn` (in use) belongs to.
+static ULONG used_run_bottom(ULONG pfn) {
+    while (pfn) {
+        if ((pfn & 31) == 0 && g_bitmap[(pfn >> 5) - 1] == 0xFFFFFFFFu) pfn -= 32;
+        else if (page_used(pfn - 1)) --pfn;
+        else break;
+    }
+    return pfn;
+}
+
 // Highest free run first, as the original kernel hands out contiguous memory.
 ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align_pages) {
     if (!count || count > 0xFFFF) return 0;
@@ -271,17 +288,29 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
     ULONG hi = highest_pa >= g_ram_size ? g_pages : (highest_pa + 1) / XK_PAGE_SIZE;   // exclusive
     if (hi < count) return 0;
     ULONG flags = xk_save_flags_cli();
-    for (ULONG start = (hi - count) / align_pages * align_pages;; start -= align_pages) {
-        if (start < lo) break;
-        ULONG n = 0;
-        while (n < count && !page_used(start + n)) ++n;
-        if (n == count) {
-            for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
-            g_run[start] = (USHORT)count;
-            xk_restore_flags(flags);
-            return start * XK_PAGE_SIZE;
+    // The same choice as trying every aligned start from the top down, without
+    // the quadratic cost: no window fits above g_free_top, and a window that
+    // holds a used page moves to the first start below that page's used run
+    // (fully used bitmap words are skipped 32 pages at a time).
+    const ULONG top = hi < g_free_top ? hi : g_free_top;
+    if (top >= count) {
+        ULONG start = (top - count) / align_pages * align_pages;
+        while (start >= lo) {
+            ULONG n = count;   // the highest used page in the window, from the top
+            while (n && !page_used(start + n - 1)) --n;
+            if (!n) {
+                for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
+                g_run[start] = (USHORT)count;
+                if (start + count == g_free_top) g_free_top = used_run_bottom(start);
+                xk_restore_flags(flags);
+                return start * XK_PAGE_SIZE;
+            }
+            const ULONG bottom = used_run_bottom(start + n - 1);   // the window must end at or below it
+            if (bottom < count) break;
+            const ULONG next = (bottom - count) / align_pages * align_pages;
+            if (next >= start) break;   // cannot happen; guards the loop
+            start = next;
         }
-        if (start < align_pages) break;
     }
     xk_restore_flags(flags);
     return 0;
