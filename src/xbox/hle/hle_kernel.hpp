@@ -14,6 +14,7 @@
 #include "xbox/nvnet.hpp"
 #include "xbox/smbus.hpp"
 #include "xbox/device_clock.hpp"
+#include "xbox/drive_mechanics.hpp"
 #include "xbox/sha1.hpp"
 #include "xbox/eeprom.hpp"
 #include <cstdint>
@@ -1143,6 +1144,33 @@ struct XbeHeap {
     // their RtlEnterCriticalSection retries the wait on its event only.
     std::unordered_map<uint32_t, uint32_t> cs_waiting;
     uint32_t fsc_cache_pages = 16;   // FscSetCacheSize / FscGetCacheSize (64 KB by default)
+    // ---- Drive timing (accurate IDE timing; drive_mechanics.hpp) ----
+    // The DVD drive's model: the IDE device's own (one drive for both
+    // kernels); null with instant IDE timing, when reads take no time.
+    xbox::DvdMechanics* dvd_mech = nullptr;
+    // The file system cache's pages of the title media (4 KB page numbers
+    // from the XDVDFS partition's start), the most recently used last; at
+    // most fsc_cache_pages of them.
+    std::vector<uint64_t> fsc_dvd_pages;
+    // Synchronous reads of the title media whose data the drive has not
+    // read yet: per thread (FS base), the device time it is in.  The read
+    // retries until then (hle_dvd_read).
+    std::unordered_map<uint32_t, uint64_t> io_ready_at;
+    // Asynchronous reads of the title media in the drive: they complete
+    // (data, status block, event, APC) at ready_at (hle_complete_dvd_reads).
+    struct PendingRead {
+        uint64_t ready_at = 0;
+        int64_t  offset = -1;
+        uint32_t fs = 0, handle = 0, buf = 0, length = 0, iosb = 0, event = 0, apc = 0, apc_context = 0;
+    };
+    std::vector<PendingRead> pending_reads;
+    // The earliest device time a pending read waits for (~0: none).
+    uint64_t next_read_ready() const {
+        uint64_t t = ~0ull;
+        for (const auto& [fs, at] : io_ready_at) t = std::min(t, at);
+        for (const auto& r : pending_reads) t = std::min(t, r.ready_at);
+        return t;
+    }
     uint32_t smc_scratch = 0;        // HalWriteSMCScratchRegister
     uint32_t process_priority = 8;   // KeSetPriorityProcess
     // PsSetCreateThreadNotifyRoutine: the routines (at most 8, as nboxkrnl),
@@ -1474,6 +1502,9 @@ struct XbeHeap {
         io_must_complete = 0;
         signal_and_wait.clear();
         waiting_on.clear();
+        io_ready_at.clear();
+        pending_reads.clear();
+        fsc_dvd_pages.clear();
         pulsed.clear();
         wait_order.clear();
         wait_seq = 0;
@@ -1567,6 +1598,79 @@ inline bool restore_launch_data_page(XbeHeap& heap, Executor& exec, const uint8_
 #include "hle_io.hpp"
 namespace xbe {
 
+// ---- Drive timing (accurate IDE timing) ----
+// Reads of the title media take the DVD drive's time (drive_mechanics.hpp,
+// the model the IDE device uses for a guest kernel's reads).
+// ASSUMPTION (no source, not measured on a console): the retail XDVDFS
+// driver reads a buffered file through the file system cache, as nboxkrnl's
+// FATX driver does (fsc.cpp: 4 KB pages of the volume, the least recently
+// used reused first; FscSetCacheSize(16), 64 KB, at init in mm.cpp; a miss
+// reads its page from the device).  nboxkrnl's own XDVDFS reads go to the
+// host without it.  Unbuffered files (FILE_NO_INTERMEDIATE_BUFFERING) are
+// read from the drive directly.  False: every read goes to the drive.
+constexpr bool XDVDFS_READS_THROUGH_FSCACHE = true;
+
+// The device time at which a read of the title media issued at `now` has
+// its data: the cache's missing pages (adjacent ones in one command), or
+// the whole extent for an unbuffered file, read by the drive in turn.
+inline uint64_t hle_dvd_drive_ready(XbeHeap& heap, const HleFs::DvdExtent& e, uint64_t now) {
+    xbox::DvdMechanics& drive = *heap.dvd_mech;
+    constexpr uint64_t SECTOR = 2048, PAGE = 4096;
+    if (e.unbuffered || !XDVDFS_READS_THROUGH_FSCACHE) {
+        const uint64_t first = e.disc_offset / SECTOR, end = (e.disc_offset + e.length + SECTOR - 1) / SECTOR;
+        return drive.read((uint32_t)first, (uint32_t)(end - first), now);
+    }
+    auto& pages = heap.fsc_dvd_pages;
+    const size_t max_pages = std::max<uint32_t>(1, heap.fsc_cache_pages);
+    uint64_t ready = now, run = 0, run_n = 0;
+    auto flush = [&] {
+        if (!run_n) return;
+        ready = std::max(ready, drive.read((uint32_t)(run * (PAGE / SECTOR)), (uint32_t)(run_n * (PAGE / SECTOR)), now));
+        run_n = 0;
+    };
+    const uint64_t last = (e.disc_offset + e.length - 1) / PAGE;
+    for (uint64_t p = e.disc_offset / PAGE; p <= last; ++p) {
+        if (const auto it = std::find(pages.begin(), pages.end(), p); it != pages.end()) {
+            pages.erase(it);                     // a hit: now the most recently used
+            pages.push_back(p);
+            flush();
+            continue;
+        }
+        if (run_n && run + run_n == p) ++run_n;
+        else { flush(); run = p; run_n = 1; }
+        pages.push_back(p);
+        while (pages.size() > max_pages) pages.erase(pages.begin());
+    }
+    flush();
+    return ready;
+}
+
+// Asynchronous reads whose data the drive has in by `now`: the data, the
+// status block, the caller's event and APC, as complete_io does at once.
+inline void hle_complete_dvd_reads(Executor& exec, XbeHeap& heap, uint64_t now) {
+    if (heap.pending_reads.empty()) return;
+    GuestMem mem = guest_mem(exec);
+    for (size_t i = 0; i < heap.pending_reads.size();) {
+        const XbeHeap::PendingRead r = heap.pending_reads[i];
+        if (r.ready_at > now) { ++i; continue; }
+        heap.pending_reads.erase(heap.pending_reads.begin() + (ptrdiff_t)i);
+        uint32_t done = 0, status = fs_status::INVALID_PARAMETER;
+        if (mem.ok(r.buf, r.length)) {
+            exec.prepare_host_write(unpaged_alias(exec.ctx, r.buf), r.length);
+            status = heap.fs.read(r.handle, gptr(exec, r.buf), r.length, r.offset, done);
+        }
+        mem.wr32(r.iosb, status);
+        mem.wr32(r.iosb + 4, done);
+        if (r.event) {
+            mem.wr32(r.event + 4, 1);
+            heap.satisfy_waiters(exec.phys, exec.ram_size, hle_ram_pa(exec.ctx, r.event));
+        }
+        if (r.apc && (status & 0xC0000000u) != 0xC0000000u)
+            heap.apcs[r.fs].push_back({r.apc, r.apc_context, r.iosb, 0});
+        heap.sync_progress = true;
+    }
+}
+
 inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     using namespace fs_status;
     HleFs& fs = heap->fs;
@@ -1652,6 +1756,41 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
+        if (is_read && heap->dvd_mech && heap->device_clock && (!len || mem.ok(buf, len))) {
+            // Drive timing: a synchronous read of the title media waits for
+            // the drive (the call retries, as a wait does, until the data is
+            // in); an asynchronous one returns STATUS_PENDING and completes
+            // when it is (hle_complete_dvd_reads).
+            const uint32_t fsb = exec.ctx.fs_base;
+            const uint64_t now = *heap->device_clock;
+            auto pend = heap->io_ready_at.find(fsb);
+            if (pend == heap->io_ready_at.end()) {
+                HleFs::DvdExtent ext;
+                if (fs.dvd_extent(handle, off, len, ext)) {
+                    const uint64_t ready = hle_dvd_drive_ready(*heap, ext, now);
+                    if (!ext.synchronous) {
+                        uint32_t event = 0;
+                        if (auto it = heap->objects.find(arg(1)); arg(1) && it != heap->objects.end()) {
+                            event = it->second;
+                            mem.wr32(event + 4, 0);      // NtReadFile clears the caller's event
+                        }
+                        heap->pending_reads.push_back({ready, off, fsb, handle, buf, len, iosb, event, arg(2), arg(3)});
+                        set_iosb(iosb, io::ST_PENDING, 0);
+                        return finish(io::ST_PENDING, 8);
+                    }
+                    if (ready > now) pend = heap->io_ready_at.emplace(fsb, ready).first;
+                }
+            }
+            if (pend != heap->io_ready_at.end()) {
+                if (now < pend->second) {
+                    exec.ctx.eip -= 7;               // back to the start of the stub
+                    exec.ctx.halted = true;
+                    heap->wait_retry = true;
+                    return true;
+                }
+                heap->io_ready_at.erase(pend);
+            }
+        }
         if (len && !mem.ok(buf, len)) status = INVALID_PARAMETER;
         else if (is_read) {
             // fread writes the buffer with read(2), which cannot take the

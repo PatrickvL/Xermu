@@ -840,6 +840,13 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     load_eeprom(sys, cfg, say);   // with the saved user settings and the video modes
     load_public_key(sys, cfg, say);
     sys.hle_heap.device_clock = &sys.hw->device_time;   // kernel time (KeQuery*)
+    // Accurate IDE timing: the title media's reads take the DVD drive's
+    // time, on the IDE device's model of the drive (drive_mechanics.hpp).
+    sys.hle_heap.dvd_mech = nullptr;
+    if (sys.hw->ide.dvd.mech_model) {
+        sys.hw->ide.dvd.dvd_mech.xbox_disc = true;   // the title media: an Xbox disc's game partition
+        sys.hle_heap.dvd_mech = &sys.hw->ide.dvd.dvd_mech;
+    }
     // After a relaunch: the launch data page the last image wrote (the
     // kernel keeps it across the quick reboot), in contiguous memory.
     if (cfg.launch_data_page.size() == xbe::LAUNCH_DATA_PAGE_SIZE)
@@ -1408,6 +1415,9 @@ inline bool hle_thread_ready(const XboxSystem& sys, int i) {
     const ThreadSlot& t = sys.threads[i];
     if (!sys.waiting.count(t.fs_base) || t.blocked_gen == ~0ull) return true;
     const auto& heap = sys.hle_heap;
+    // A read of the title media: when the drive has its data.
+    if (const auto r = heap.io_ready_at.find(t.fs_base); r != heap.io_ready_at.end())
+        return sys.hw->device_time >= r->second;
     if (heap.wake_fs == t.fs_base || heap.pulsed.count(t.fs_base) || heap.alerted.count(t.fs_base)) return true;
     if (auto it = heap.apcs.find(t.fs_base); it != heap.apcs.end() && !it->second.empty()) return true;
     if (heap.kernel_apcs.count(t.fs_base)) return true;   // a kernel APC interrupts its wait
@@ -1531,6 +1541,9 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.current_thread = 0;
     }
     sys.started = true;
+
+    // --- Title media reads the drive has finished (drive timing) ---
+    xbe::hle_complete_dvd_reads(*sys.exec, sys.hle_heap, sys.hw->device_time);
 
     // --- Device interrupts: call the connected ISR while its device's
     // interrupt is pending: the NV2A (bus level 3; vblank, for D3D), the
@@ -1778,7 +1791,14 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     const uint64_t ran = sys.hw->device_time - step_start_time;
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;
-    if (sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) advance(716);
+    if (sys.hle_heap.wait_retry || (why == RunExit::yielded && !keep_running)) {
+        // Up to a read of the title media's device time, so that it
+        // completes on time (drive timing; none with instant IDE timing).
+        uint64_t ticks = 716;
+        if (const uint64_t at = sys.hle_heap.next_read_ready(); at != ~0ull)
+            ticks = at > sys.hw->device_time ? std::min<uint64_t>(ticks, at - sys.hw->device_time) : 1;
+        advance(ticks);
+    }
     // KeStallExecutionProcessor: the thread busy-waits; the time up to its
     // end passes now, or up to an interrupt (taken in the next step's
     // interrupt phase, then the stall goes on), and the thread keeps the
@@ -1791,8 +1811,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
-    if (sys.hle_heap.sync_progress) {
-        sys.quiet_since = ~0ull;
+    if (sys.hle_heap.sync_progress || sys.hle_heap.next_read_ready() != ~0ull) {
+        sys.quiet_since = ~0ull;   // (a read in the drive completes: not a deadlock)
     } else if (sys.hle_heap.wait_retry) {
         if (sys.quiet_since == ~0ull) sys.quiet_since = step_start_time;
         if (sys.hw->device_time - sys.quiet_since >= DEADLOCK_TICKS) {

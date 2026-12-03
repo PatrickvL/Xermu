@@ -154,6 +154,7 @@ public:
             raw_sectors_ = std::move(o.raw_sectors_);
             dvd_image_ = std::move(o.dvd_image_);
             dvd_tray_open_ = o.dvd_tray_open_; dvd_medium_ = o.dvd_medium_; dvd_gen_ = o.dvd_gen_;
+            dvd_layout_ = std::move(o.dvd_layout_); dvd_layout_gen_ = o.dvd_layout_gen_;
             cluster_sectors_ = std::move(o.cluster_sectors_);
             fallback_handle_ = o.fallback_handle_;
             title_updates_ = o.title_updates_;
@@ -179,6 +180,8 @@ public:
         dvd_tray_open_ = false;
         dvd_medium_ = !dvd_dir.empty();
         dvd_gen_ = 0;
+        dvd_layout_.reset();
+        dvd_layout_gen_ = ~0u;
         hdd_dir_ = hdd_dir;
         dvd_misses_.store(0, std::memory_order_relaxed);
         {
@@ -390,6 +393,8 @@ public:
         std::string mask;
         bool        enumerated = false;
         uint32_t    dvd_gen  = 0;     // the title media's disc it was opened on (dvd_gen_)
+        bool        unbuffered  = false;  // FILE_NO_INTERMEDIATE_BUFFERING (drive timing)
+        bool        synchronous = true;   // FILE_SYNCHRONOUS_IO_(NON)ALERT (drive timing)
     };
 
     struct OpenResult { uint32_t status; uint32_t information; };
@@ -431,6 +436,8 @@ public:
         h.host   = r.host;
         h.access = access;
         h.dvd_gen = dvd_gen_;
+        h.unbuffered  = (options & 0x00000008u) != 0;   // FILE_NO_INTERMEDIATE_BUFFERING
+        h.synchronous = (options & 0x00000030u) != 0;   // FILE_SYNCHRONOUS_IO_ALERT / _NONALERT
         if (r.volume) {
             // Raw partition (or the title media root as a directory).
             h.volume   = dev.partition >= 0;
@@ -1014,6 +1021,60 @@ private:
         dvd_medium_ = medium;
         ++dvd_gen_;
     }
+    // The title media directory as the XDVDFS image the VFS builds for a
+    // folder (vfs::build_xdvdfs_from_host, the layout the DVD drive reads a
+    // folder disc in), for the sector of each file (dvd_extent); built for
+    // the disc dvd_layout_gen_ (~0: none yet; null if it cannot be built).
+    std::shared_ptr<XisoImage> dvd_layout_;
+    uint32_t dvd_layout_gen_ = ~0u;
+    void build_dvd_layout(const std::string& root) {
+        dvd_layout_.reset();
+        dvd_layout_gen_ = dvd_gen_;
+        std::string err;
+        auto img = std::make_shared<XisoImage>();
+        if (img->open(vfs::build_xdvdfs_from_host(root, err), root, err)) dvd_layout_ = std::move(img);
+    }
+
+public:
+    // ---- Drive timing (accurate IDE timing; drive_mechanics.hpp) ----
+    // Where a read of `length` bytes at `offset` (< 0: the position) of a
+    // file on the title media lies on the disc: the byte offset from the
+    // XDVDFS partition's start and the bytes the read gets.  An image's
+    // files (XISO, or a folder or archive opened through vfs::open_disc) lie
+    // where the image has them.  A host directory's files lie where the
+    // VFS's image of it has them (build_xdvdfs_from_host: directory tables
+    // breadth-first from sector 33, then the files' data in path order),
+    // as for the same folder in an archive or in the DVD drive: an
+    // estimate, the original disc's layout is not known.  False: not a
+    // read of the title media, or nothing to read.
+    struct DvdExtent { uint64_t disc_offset = 0; uint32_t length = 0; bool unbuffered = false, synchronous = true; };
+    bool dvd_extent(uint32_t handle, int64_t offset, uint32_t length, DvdExtent& e) {
+        Handle* h = get(handle);
+        if (!h || h->device < 0 || devices_[h->device].partition >= 0 || h->dir || !length) return false;
+        if (!dvd_ready() || h->dvd_gen != dvd_gen_) return false;
+        const uint64_t pos = offset >= 0 ? (uint64_t)offset : h->pos;
+        uint64_t size, start;
+        if (h->volume) {
+            return false;                         // raw title media reads: not timed
+        } else if (h->image) {
+            size = h->img.size;
+            start = uint64_t(h->img.sector) * XisoImage::SECTOR;
+        } else {
+            if (dvd_layout_gen_ != dvd_gen_) build_dvd_layout(devices_[h->device].host);
+            const auto rel = std::filesystem::path(h->host).lexically_relative(devices_[h->device].host);
+            XisoImage::Entry f;
+            if (!dvd_layout_ || !dvd_layout_->lookup(rel.generic_string(), f) || f.dir) return false;
+            size = f.size;
+            start = uint64_t(f.sector) * XisoImage::SECTOR;
+        }
+        if (pos >= size) return false;
+        e.disc_offset = start + pos;
+        e.length = (uint32_t)std::min<uint64_t>(length, size - pos);
+        e.unbuffered = h->unbuffered;
+        e.synchronous = h->synchronous;
+        return true;
+    }
+private:
     std::map<int, uint32_t> cluster_sectors_;
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;
     std::atomic<uint32_t> title_update_blocks_{0};
