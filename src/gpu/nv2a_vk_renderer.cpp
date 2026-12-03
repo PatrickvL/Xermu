@@ -116,8 +116,9 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, nullptr);
     VkExtensionProperties* exts = new VkExtensionProperties[n ? n : 1];
     vkEnumerateDeviceExtensionProperties(phys, nullptr, &n, exts);
-    bool interlock_ext = false, host_memory_ext = false, portability_subset = false;
+    bool interlock_ext = false, host_memory_ext = false, portability_subset = false, exec_props_ext = false;
     for (uint32_t i = 0; i < n; ++i) {
+        if (strcmp(exts[i].extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0) exec_props_ext = true;
         // MoltenVK (macOS): a portability implementation, which must be
         // enabled as such when it says so.
         if (strcmp(exts[i].extensionName, "VK_KHR_portability_subset") == 0) portability_subset = true;
@@ -171,6 +172,16 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.features.features.fragmentStoresAndAtomics = f2.features.fragmentStoresAndAtomics;
     setup.features.features.multiDrawIndirect = c.multi_draw_indirect;
     setup.features.features.depthClamp = c.depth_clamp;
+    const char* ps = std::getenv("XERMU_VK_PIPELINE_STATS");
+    c.pipeline_stats = exec_props_ext && ps && *ps == '1';
+    if (c.pipeline_stats) {
+        setup.add_extension(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
+        setup.exec_props = {};
+        setup.exec_props.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR;
+        setup.exec_props.pipelineExecutableInfo = VK_TRUE;
+        setup.exec_props.pNext = setup.vk12.pNext;
+        setup.vk12.pNext = &setup.exec_props;
+    }
 
     xlog::print(xlog::Level::info, "[nv2a_vk] device: %s (Vulkan %u.%u.%u, driver 0x%08X)\n", props.deviceName,
                 VK_API_VERSION_MAJOR(props.apiVersion), VK_API_VERSION_MINOR(props.apiVersion),
@@ -609,6 +620,42 @@ bool Nv2aVkRenderer::create_render_target() {
     return rt_framebuffer != VK_NULL_HANDLE;
 }
 
+// The driver's statistics of each of a pipeline's executables (one line).
+void Nv2aVkRenderer::log_pipeline_stats(VkPipeline p) {
+    VkPipelineInfoKHR pi = {};
+    pi.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR;
+    pi.pipeline = p;
+    uint32_t n = 0;
+    vkGetPipelineExecutablePropertiesKHR(device, &pi, &n, nullptr);
+    std::vector<VkPipelineExecutablePropertiesKHR> props(n);
+    for (auto& e : props) e.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR;
+    vkGetPipelineExecutablePropertiesKHR(device, &pi, &n, props.data());
+    for (uint32_t i = 0; i < n; ++i) {
+        VkPipelineExecutableInfoKHR ei = {};
+        ei.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR;
+        ei.pipeline = p;
+        ei.executableIndex = i;
+        uint32_t m = 0;
+        vkGetPipelineExecutableStatisticsKHR(device, &ei, &m, nullptr);
+        std::vector<VkPipelineExecutableStatisticKHR> st(m);
+        for (auto& s : st) s.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR;
+        vkGetPipelineExecutableStatisticsKHR(device, &ei, &m, st.data());
+        std::string line;
+        for (const auto& s : st) {
+            char v[64];
+            switch (s.format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: std::snprintf(v, sizeof v, "%u", s.value.b32); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: std::snprintf(v, sizeof v, "%lld", (long long)s.value.i64); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: std::snprintf(v, sizeof v, "%llu", (unsigned long long)s.value.u64); break;
+            default: std::snprintf(v, sizeof v, "%g", s.value.f64); break;
+            }
+            line += std::string(" ") + s.name + "=" + v + ";";
+        }
+        xlog::print(xlog::Level::info, "[nv2a_vk] pipeline stats: %s (subgroup %u):%s\n", props[i].name,
+                    props[i].subgroupSize, line.c_str());
+    }
+}
+
 VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                                     const uint32_t* fs, size_t fs_words,
                                                     VkRenderPass pass, uint32_t color_attachments) {
@@ -673,9 +720,11 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     gp.pDynamicState = &dyn;
     gp.layout = layout;
     gp.renderPass = pass;
+    if (caps.pipeline_stats) gp.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
     vk_check(vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1, &gp, nullptr, &p),
              "graphics pipeline");
+    if (caps.pipeline_stats && p) log_pipeline_stats(p);
     vkDestroyShaderModule(device, vm, nullptr);
     vkDestroyShaderModule(device, fm, nullptr);
     return p;

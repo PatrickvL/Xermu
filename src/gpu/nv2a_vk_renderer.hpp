@@ -452,6 +452,10 @@ struct Nv2aVkRenderer {
         // in zeta units (also in w-buffer mode).  Else Vulkan clips at the
         // range (the z one, also in w-buffer mode).
         bool depth_clamp = false;
+        // XERMU_VK_PIPELINE_STATS=1 (development): log the driver's
+        // statistics of each compiled graphics pipeline (registers, spills,
+        // SIMD width), VK_KHR_pipeline_executable_properties.
+        bool pipeline_stats = false;
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
@@ -470,6 +474,7 @@ struct Nv2aVkRenderer {
         VkPhysicalDeviceFeatures2 features = {};
         VkPhysicalDeviceVulkan12Features vk12 = {};
         VkPhysicalDeviceFragmentShaderInterlockFeaturesEXT interlock = {};
+        VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR exec_props = {};
         DeviceSetup() = default;
         DeviceSetup(const DeviceSetup&) = delete;
         DeviceSetup& operator=(const DeviceSetup&) = delete;
@@ -697,6 +702,7 @@ private:
     bool create_descriptors();
     bool create_render_target();
     bool create_pipelines(VkRenderPass present_pass);
+    void log_pipeline_stats(VkPipeline p);
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
                                         VkRenderPass pass, uint32_t color_attachments);
