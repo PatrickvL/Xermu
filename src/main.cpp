@@ -858,6 +858,7 @@ static void audio_shutdown() {   // after emulation has stopped
 
 enum class AppState {
     Menu,       // title library
+    Starting,   // a title is set up and waits for the renderer's pipelines (start_emu)
     Running,    // emulation active
     Halted,     // guest halted or crashed
 };
@@ -879,6 +880,7 @@ struct App {
     xbox::EmuThread        emu_thread;  // dedicated emulation thread
     xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
     bool                   console_widescreen = false;   // the running console's (boot())
+    bool                   gpu_attached = false;   // the machine's RAM is attached to it (start_emu)
     // The emulation thread runs the GPU pusher too (DMA_GET reads): this
     // serialises it and the shared Vulkan queue with the frame loop.
     std::mutex             gpu_lock;
@@ -1006,6 +1008,7 @@ struct App {
             vkDeviceWaitIdle(device);
             nv2a_renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
         }
+        gpu_attached = false;
         sys.shutdown();
         // Nothing of this machine outlives it (doc/DESIGN.md, "Machine
         // lifetime"): the renderer was reset above; the pusher hook pointed
@@ -1066,7 +1069,37 @@ struct App {
                                                                            : xbox::VideoEncoder::Conexant;
     }
 
+    // Start the machine set up by boot(): at once when the renderer's
+    // pipelines are built, else (a cold driver shader cache) the title
+    // waits in AppState::Starting with a progress bar, and the main loop
+    // calls this again once they are (or stops the title if one failed).
     void start_emu() {
+        if (state != AppState::Starting) gpu_attached = false;
+        if (nv2a_renderer.device && sys.hw) {
+            // The RAM first: a mirror needs the GLSL parser, whose pipeline
+            // build then starts (and is waited for with the others).
+#ifdef _WIN32
+            const int ram_fd = -1;
+            void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
+#else
+            const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
+            void* const ram_section = nullptr;
+#endif
+            if (state != AppState::Starting) {
+                gpu_attached = nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section);
+                if (gpu_attached && !nv2a_renderer.pipelines_ready()) {
+                    log("[ui] Waiting for the GPU shaders to compile");
+                    state = AppState::Starting;
+                    return;
+                }
+            }
+            if (gpu_attached && !nv2a_renderer.wait_pipelines()) {
+                ui.error("The title could not be started",
+                         "The graphics driver failed to compile the GPU shaders (see the log).");
+                stop_title();
+                return;
+            }
+        }
         state = AppState::Running;
         // Controller ports as routed now (before the guest enumerates USB).
         const int npads = int(gamepads.size());
@@ -1076,15 +1109,7 @@ struct App {
             port_connected[p] = r.connected;
         }
         // The GPU renderer's pusher becomes the push buffer's only consumer.
-#ifdef _WIN32
-        const int ram_fd = -1;
-        void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
-#else
-        const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
-        void* const ram_section = nullptr;
-#endif
-        if (sys.hw && nv2a_renderer.device &&
-            nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section)) {
+        if (gpu_attached) {
             sys.hw->nv2a.gpu_pusher = true;
             pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
             pusher_sync.end_slice_user = sys.exec.get();
@@ -1856,7 +1881,8 @@ struct ScriptHost : frontend::UiScriptHost {
         const size_t sp = l.arg.find(' ');
         const std::string what = l.arg.substr(0, sp), arg = sp == std::string::npos ? "" : l.arg.substr(sp + 1);
         if (what == "state") {
-            const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running" : "halted";
+            const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running"
+                            : app.state == AppState::Starting ? "starting" : "halted";
             detail = std::string("state ") + now;
             return arg == now;
         }
@@ -2194,14 +2220,9 @@ int main(int argc, char** argv) {
     init_info.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ImGui_ImplVulkan_Init(&init_info);
 
-    // Boot files in data/ (other boot modes), the library, audio.
-    xbox::scan_boot_files(app.detected, data_root);
-    app.build_extra_boots();
-    app.rescan_library();
-    if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
-    if (first_run) app.save_settings();
-
-    // NV2A renderer (render scale applies from here on).
+    // NV2A renderer (render scale applies from here on).  First: its
+    // pipelines build on background threads from here, while the library
+    // is scanned and the user picks a title (see start_emu()).
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
     if (!vk.caps.supported) {
         xlog::print(xlog::Level::error, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
@@ -2209,6 +2230,13 @@ int main(int argc, char** argv) {
                                        vk.render_pass, vk.caps)) {
         xlog::print(xlog::Level::warning, "[nv2a_vk] Renderer init failed (non-fatal)\n");
     }
+
+    // Boot files in data/ (other boot modes), the library, audio.
+    xbox::scan_boot_files(app.detected, data_root);
+    app.build_extra_boots();
+    app.rescan_library();
+    if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
+    if (first_run) app.save_settings();
 
     app.apply_display();
 
@@ -2380,6 +2408,9 @@ int main(int argc, char** argv) {
             if (kind) app.picked(kind, path);
         }
 
+        // A title waiting for the renderer's pipelines: start it once they are.
+        if (app.state == AppState::Starting && app.nv2a_renderer.pipelines_ready()) app.start_emu();
+
         // A title rebooting into another image (XLaunchNewImage): boot it,
         // or the disc image when it is a blocked title update.
         if (app.state == AppState::Running && app.emu_thread.halted() &&
@@ -2500,6 +2531,8 @@ int main(int argc, char** argv) {
         ui.running = app.state != AppState::Menu;
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
+        ui.shader_progress = app.state == AppState::Starting ? app.nv2a_renderer.pipeline_progress() : -1.0f;
+        ui.shader_seconds = float(app.nv2a_renderer.pipeline_build_seconds());
         ui.tray_open = app.state == AppState::Running && app.panel.tray_open();
         ui.tray_busy = app.media.busy();
         {
@@ -2566,7 +2599,8 @@ int main(int argc, char** argv) {
                 xlog::print(xlog::Level::error, "[ui-script] FAIL %s\n", app.script->message().c_str());
                 // What the frontend saw last (its log lines), for the failure.
                 xlog::print(xlog::Level::error, "[ui-script] state %s; the frontend's last log lines:\n",
-                            app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running" : "halted");
+                            app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running"
+                            : app.state == AppState::Starting ? "starting" : "halted");
                 for (size_t i = app.log_lines.size() > 12 ? app.log_lines.size() - 12 : 0; i < app.log_lines.size(); ++i)
                     xlog::print(xlog::Level::error, "[ui-script]   %s\n", app.log_lines[i].c_str());
                 exit_code = 1;

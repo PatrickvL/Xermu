@@ -58,9 +58,14 @@
 #include "nv2a_vk_profile.hpp"
 #include "nv2a_cpu_pusher.hpp"
 #include "present_params.hpp"
+#include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
+#include <thread>
+#include <vector>
 
 namespace xbox {
 
@@ -351,6 +356,21 @@ struct Nv2aVkRenderer {
     VkPipeline       draw_pipeline    = VK_NULL_HANDLE;
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
+    // Pipeline builds (see pipelines_ready()): one thread per pipeline,
+    // started by init() (the GLSL parser's only when it is used, see
+    // need_parser_pipeline()).  A build writes its VkPipeline, then counts
+    // itself done (release): once pipeline_builds_pending is 0 the handles
+    // may be read.  The threads are joined by destroy().
+    std::vector<std::thread> pipeline_threads;
+    std::atomic<uint32_t> pipeline_builds_pending{0};
+    std::atomic<uint64_t> pipeline_weight_done{0};   // SPIR-V words of the finished builds
+    uint64_t              pipeline_weight_total = 0;
+    std::atomic<bool>     pipeline_build_failed{false};
+    bool                  parser_pipeline_started = false;
+    std::chrono::steady_clock::time_point pipeline_builds_start;
+    void start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out, std::function<VkPipeline()> build);
+    VkPipeline create_compute_pipeline(const uint32_t* code, size_t words, const VkSpecializationInfo* spec = nullptr);
+
     // --- Render target (2048², covers any NV2A surface) ---
     VkImage          rt_color         = VK_NULL_HANDLE;
     VkDeviceMemory   rt_color_mem     = VK_NULL_HANDLE;
@@ -457,8 +477,26 @@ struct Nv2aVkRenderer {
     // `present_pass` is the render pass scanout() is recorded in (swapchain
     // pass, or an off-screen one for headless capture).  `caps`: those of
     // the DeviceSetup the device was created with.
+    // The pipelines are compiled on background threads, started here (a cold
+    // driver shader cache takes seconds per ubershader; warm, the driver's
+    // cache makes them quick): init() returns before they are done.
     bool init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32_t family,
               VkRenderPass present_pass, const Capabilities& caps);
+    // All pipeline builds started so far are done (render() and scanout()
+    // may run; they wait or draw nothing until then).
+    bool pipelines_ready() const { return pipeline_builds_pending.load(std::memory_order_acquire) == 0; }
+    // 0..1: the finished builds' share of all started ones (by SPIR-V size,
+    // a rough measure of their compile time).
+    float pipeline_progress() const {
+        return pipeline_weight_total ? float(double(pipeline_weight_done.load(std::memory_order_acquire)) /
+                                             double(pipeline_weight_total)) : 1.0f;
+    }
+    // Seconds since the first build started.
+    double pipeline_build_seconds() const {
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - pipeline_builds_start).count();
+    }
+    // Blocks until pipelines_ready(); false when a build failed.  Any thread.
+    bool wait_pipelines();
     Capabilities caps;                       // as given to init()
     uint32_t parser_loop_budget = 0;         // PfifoControlBlock::loop_budget (init() picks it)
     uint32_t parser_lanes = 1;               // parser workgroup size (init() picks it)
@@ -468,6 +506,9 @@ struct Nv2aVkRenderer {
     // selects the GLSL parser.  Needs guest RAM imported (the parser's RAM
     // writes go to guest RAM): else the GLSL parser.
     bool cpu_pusher = true;
+    // Starts the GLSL parser's pipeline build when the GLSL parser is used
+    // (cpu_pusher off) and it has not started yet.
+    void need_parser_pipeline();
     Nv2aCpuPusher cpu_parser;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Submission time budget.  A driver resets the GPU when one submission

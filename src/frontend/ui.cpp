@@ -971,6 +971,26 @@ void draw_overlay(UiState& ui) {
             ImGui::TextColored(kDim, "No AV pack connected (Settings > General > AV pack)");
         ImGui::End();
     }
+    if (ui.shader_progress >= 0) {
+        // The title starts once the GPU shaders are compiled: say so rather
+        // than show a black screen (the driver keeps them: normally once).
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                                ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowSize(ImVec2(std::min(vp->WorkSize.x * 0.8f, 460.0f * ui.ui_scale), 0.0f));
+        ImGui::SetNextWindowBgAlpha(0.85f);
+        if (ImGui::Begin("##shaders", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoSavedSettings |
+                                                   ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav)) {
+            ImGui::TextColored(kAccent, "Preparing the GPU shaders");
+            ImGui::TextWrapped("The graphics driver compiles them on the first start (and after a driver "
+                               "update), then keeps them. The title starts when they are ready.");
+            ImGui::Spacing();
+            char label[32];
+            snprintf(label, sizeof label, "%.0f s", ui.shader_seconds);
+            ImGui::ProgressBar(ui.shader_progress, ImVec2(-1.0f, 0.0f), label);
+        }
+        ImGui::End();
+    }
     if (ui.paused && !ui.halted) {
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),

@@ -77,6 +77,11 @@ struct UiState {
     std::string video_standard_now;                    // the running machine's (resolved) standard label, "" none
     bool        network_on = false;                    // the network is or will be connected (fast disc: off)
     int         fast_disc_effect = -1;                 // the running machine's IDE timing: 1 instant, 0 accurate, -1 none
+    // A title waits for the renderer's pipeline builds (a cold driver shader
+    // cache: the first start, or after a driver update): their progress
+    // 0..1, and the seconds they have taken so far.  -1: not waiting.
+    float       shader_progress = -1;
+    float       shader_seconds = 0;
 
     // ---- UI state ----
     char  search[128] = {};
@@ -165,7 +170,7 @@ void draw_library(UiState& ui);
 void draw_running_bar(UiState& ui);
 void draw_settings(UiState& ui);
 void draw_log_window(UiState& ui);
-void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner
+void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner, shader progress
 void draw_toasts(UiState& ui);
 void draw_error(UiState& ui);     // modal while error_title is set (or power_no_answer)
 void draw_quick_menu(UiState& ui);

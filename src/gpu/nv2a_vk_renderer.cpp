@@ -402,6 +402,13 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
+    // The CPU pusher writes guest RAM directly: with a mirror, the GLSL
+    // parser (whose pipeline build starts now, if not yet).
+    if (cpu_pusher && !ram_imported) {
+        xlog::print(xlog::Level::info, "[nv2a_vk] the CPU pusher needs imported guest RAM: GPU parser\n");
+        cpu_pusher = false;
+    }
+    need_parser_pipeline();
     return true;
 }
 
@@ -675,62 +682,99 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     return p;
 }
 
-bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
-    auto compute = [&](const uint32_t* code, size_t words, const VkSpecializationInfo* spec = nullptr) {
-        VkShaderModule m = create_shader(device, code, words);
-        VkComputePipelineCreateInfo ci = {};
-        ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-        ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
-        ci.stage.module = m;
-        ci.stage.pName = "main";
-        ci.stage.pSpecializationInfo = spec;
-        ci.layout = layout;
-        VkPipeline p = VK_NULL_HANDLE;
-        vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
-                 "compute pipeline");
-        vkDestroyShaderModule(device, m, nullptr);
-        return p;
-    };
-    // Pipeline creation compiles the ubershaders (slow on a cold driver
-    // shader cache): logged with its time.
-    auto t0 = std::chrono::steady_clock::now();
-    auto lap = [&](const char* what) {
-        auto t1 = std::chrono::steady_clock::now();
-        xlog::print(xlog::Level::debug, "[nv2a_vk] %s pipeline: %.1f s\n", what,
-                    std::chrono::duration<double>(t1 - t0).count());
-        t0 = t1;
-    };
+VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t words,
+                                                   const VkSpecializationInfo* spec) {
+    VkShaderModule m = create_shader(device, code, words);
+    VkComputePipelineCreateInfo ci = {};
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = m;
+    ci.stage.pName = "main";
+    ci.stage.pSpecializationInfo = spec;
+    ci.layout = layout;
+    VkPipeline p = VK_NULL_HANDLE;
+    vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
+             "compute pipeline");
+    vkDestroyShaderModule(device, m, nullptr);
+    return p;
+}
+
+// One pipeline built on a thread of its own: pipeline creation compiles the
+// ubershaders, seconds each on a cold driver shader cache (logged with its
+// time), so they build in parallel, and the caller goes on meanwhile.
+void Nv2aVkRenderer::start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out,
+                                          std::function<VkPipeline()> build) {
+    if (pipeline_threads.empty()) pipeline_builds_start = std::chrono::steady_clock::now();
+    pipeline_weight_total += weight;
+    pipeline_builds_pending.fetch_add(1, std::memory_order_acq_rel);
+    pipeline_threads.emplace_back([this, what, weight, out, build = std::move(build)] {
+        const auto t0 = std::chrono::steady_clock::now();
+        *out = build();
+        if (!*out) pipeline_build_failed.store(true, std::memory_order_relaxed);
+        const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        xlog::print(xlog::Level::debug, "[nv2a_vk] %s pipeline: %.1f s\n", what, secs);
+        pipeline_weight_done.fetch_add(weight, std::memory_order_acq_rel);
+        if (pipeline_builds_pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
+            xlog::print(xlog::Level::info, "[nv2a_vk] pipelines ready after %.1f s\n", pipeline_build_seconds());
+            pipeline_builds_pending.notify_all();
+        }
+    });
+}
+
+bool Nv2aVkRenderer::wait_pipelines() {
+    for (uint32_t n = pipeline_builds_pending.load(std::memory_order_acquire); n != 0;
+         n = pipeline_builds_pending.load(std::memory_order_acquire))
+        pipeline_builds_pending.wait(n, std::memory_order_acquire);
+    return !pipeline_build_failed.load(std::memory_order_relaxed);
+}
+
+void Nv2aVkRenderer::need_parser_pipeline() {
+    if (cpu_pusher || parser_pipeline_started || !device) return;
+    parser_pipeline_started = true;
     // Specialization constant 0: the workgroup size (parser_lanes).
-    const VkSpecializationMapEntry lanes_entry = { 0, 0, sizeof(uint32_t) };
-    const VkSpecializationInfo lanes_spec = { 1, &lanes_entry, sizeof(uint32_t), &parser_lanes };
-    pushbuf_pipeline = compute(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
-    lap("push buffer parser");
-    surface_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    start_pipeline_build("push buffer parser", spv_pushbuf_parse_comp_size, &pushbuf_pipeline, [this] {
+        const VkSpecializationMapEntry lanes_entry = { 0, 0, sizeof(uint32_t) };
+        const VkSpecializationInfo lanes_spec = { 1, &lanes_entry, sizeof(uint32_t), &parser_lanes };
+        return create_compute_pipeline(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
+    });
+}
+
+bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
+    // The GLSL parser only when it is used (the CPU pusher parses by
+    // default): its ubershader takes the longest to compile.
+    need_parser_pipeline();
     // The store gets a pipeline object of its own although the shader is
     // the same: Mesa ANV (22.3) keeps running a stale compute pipeline when
     // the compute pipeline bound before a render pass is bound again after
     // it (the parser ran in the store's place, corrupting the pusher state
-    // and hanging the GPU).
-    surface_store_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
-    surface_clear_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
-    if (!caps.full())
-        draw_cull_pipeline = compute(spv_surface_comp, spv_surface_comp_size);
+    // and hanging the GPU).  So do the clear and the draw slot cull.
+    const uint64_t surface_words = spv_surface_comp_size;
+    VkPipeline* surfaces[] = { &surface_pipeline, &surface_store_pipeline, &surface_clear_pipeline,
+                               caps.full() ? nullptr : &draw_cull_pipeline };
+    for (VkPipeline* p : surfaces)
+        if (p) start_pipeline_build("surface", surface_words, p, [this] {
+            return create_compute_pipeline(spv_surface_comp, spv_surface_comp_size);
+        });
     // One of the two draw fragment shaders: only its pipeline is compiled.
-    draw_pipeline = caps.interlock
-        ? create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
-                                   spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
-        : create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
-                                   spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
-                                   rt_render_pass, 0);
-    lap(caps.interlock ? "draw" : "draw (portable)");
+    start_pipeline_build(caps.interlock ? "draw" : "draw (portable)",
+                         spv_nv2a_draw_vert_size + (caps.interlock ? spv_nv2a_draw_frag_size
+                                                                   : spv_nv2a_draw_frag_portable_size),
+                         &draw_pipeline, [this] {
+        return caps.interlock
+            ? create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
+                                       spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
+            : create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
+                                       spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
+                                       rt_render_pass, 0);
+    });
     if (present_pass)
-        scanout_pipeline = create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
-                                                    spv_scanout_frag, spv_scanout_frag_size,
-                                                    present_pass, 1);
-    return pushbuf_pipeline && surface_pipeline && surface_store_pipeline &&
-           surface_clear_pipeline && draw_pipeline && (caps.full() || draw_cull_pipeline) &&
-           (!present_pass || scanout_pipeline);
+        start_pipeline_build("scanout", spv_scanout_vert_size + spv_scanout_frag_size, &scanout_pipeline,
+                             [this, present_pass] {
+            return create_graphics_pipeline(spv_scanout_vert, spv_scanout_vert_size,
+                                            spv_scanout_frag, spv_scanout_frag_size, present_pass, 1);
+        });
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +891,10 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
 }
 
 void Nv2aVkRenderer::destroy() {
+    // The builds first: they use the device and write the pipeline handles.
+    for (std::thread& t : pipeline_threads)
+        if (t.joinable()) t.join();
+    pipeline_threads.clear();
     if (!device) return;
     profiler.destroy();
     if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
@@ -1123,6 +1171,15 @@ void Nv2aVkRenderer::write_back_dirty() {
 
 void Nv2aVkRenderer::render(PusherRegs& regs) {
     if (!device || !guest_ram || gpu_fault::device_lost()) return;
+    // (The frontend starts a title once the pipelines are ready; headless
+    // tools wait here.)
+    if (!pipelines_ready() && !wait_pipelines()) {
+        static bool told = false;
+        if (!told) xlog::print(xlog::Level::error, "[nv2a_vk] a pipeline failed to build: nothing is rendered\n");
+        told = true;
+        return;
+    }
+    if (pipeline_build_failed.load(std::memory_order_relaxed)) return;
     PfifoControlBlock* c = ctl();
     c->dma_put     = regs.dma_put;
     c->dma_get     = regs.dma_get;
@@ -1337,12 +1394,6 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                         c->stat_draws, c->stat_methods, c->stat_batches);
     };
 
-    if (cpu_pusher && !ram_imported) {
-        static bool warned = false;
-        if (!warned) xlog::print(xlog::Level::info, "[nv2a_vk] the CPU pusher needs imported guest RAM: GPU parser\n");
-        warned = true;
-        cpu_pusher = false;
-    }
     if (cpu_pusher) {
         // The CPU parses one batch (one dispatch's worth: the loop budget
         // is off), then the GPU runs its raster passes, if any, and the
@@ -1443,7 +1494,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 }
 
 void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
-    if (!scanout_pipeline || !guest_ram || !state_ptr) return;
+    if (!pipelines_ready() || !scanout_pipeline || !guest_ram || !state_ptr) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
     const PfifoControlBlock* c = ctl();
