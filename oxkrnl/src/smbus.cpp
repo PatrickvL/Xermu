@@ -35,6 +35,8 @@ UCHAR g_eeprom[256];
 bool g_eeprom_valid;
 ULONG g_game_region = 1;   // North America unless the security section says otherwise
 
+extern "C" VOID XBOXAPI KeStallExecutionProcessor(ULONG microseconds);
+
 NTSTATUS transact(UCHAR address, UCHAR command, bool word, bool write, ULONG* value) {
     ULONG flags = xk_save_flags_cli();
     outb(SMB_STATUS, 0xFF);   // clear
@@ -331,7 +333,21 @@ extern "C" NTSTATUS XBOXAPI ExSaveNonVolatileSetting(ULONG index, ULONG type, co
     for (ULONG i = 0; i < sizeof before && XK_NT_SUCCESS(s); ++i) {
         if (g_eeprom[0x60 + i] == before[i]) continue;
         ULONG v = g_eeprom[0x60 + i];
-        s = transact(EEPROM_ADDRESS, (UCHAR)(0x60 + i), false, true, &v);
+        // The chip does not acknowledge during the internal write cycle of
+        // the previous byte (24C02: 5 ms at most): acknowledge polling,
+        // retried every 100 us for up to 10 ms.
+        for (int t = 0; t < 100; ++t) {
+            s = transact(EEPROM_ADDRESS, (UCHAR)(0x60 + i), false, true, &v);
+            if (XK_NT_SUCCESS(s)) break;
+            KeStallExecutionProcessor(100);
+        }
+    }
+    // Return once the last write cycle is over (the chip acknowledges a
+    // read again), so readers that follow find it ready.
+    for (int t = 0; t < 100 && XK_NT_SUCCESS(s); ++t) {
+        ULONG v = 0;
+        if (XK_NT_SUCCESS(transact(EEPROM_ADDRESS, 0x60, false, false, &v))) break;
+        KeStallExecutionProcessor(100);
     }
     return s;
 }
