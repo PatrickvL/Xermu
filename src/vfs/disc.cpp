@@ -27,7 +27,7 @@ constexpr uint32_t SECTOR = 2048;
 constexpr const char* MAGIC = "MICROSOFT*XBOX*MEDIA";
 
 int cmp_ci(const std::string& a, const std::string& b) {
-    const size_t n = std::min(a.size(), b.size());
+    const size_t n = (std::min)(a.size(), b.size());
     for (size_t i = 0; i < n; ++i) {
         const int ca = toupper((unsigned char)a[i]), cb = toupper((unsigned char)b[i]);
         if (ca != cb) return ca < cb ? -1 : 1;
@@ -59,7 +59,7 @@ public:
         std::sort(entries.begin(), entries.end(), [](const BuildEntry& a, const BuildEntry& b) { return a.rel < b.rel; });
         for (const BuildEntry& e : entries) {
             if (e.rel.empty() || (!e.dir && e.size >= (1ull << 32))) continue;
-            Node* parent = ensure_dir(dirs, e.rel.substr(0, std::min(e.rel.size(), e.rel.rfind('/') == std::string::npos ? 0 : e.rel.rfind('/'))));
+            Node* parent = ensure_dir(dirs, e.rel.substr(0, (std::min)(e.rel.size(), e.rel.rfind('/') == std::string::npos ? 0 : e.rel.rfind('/'))));
             if (e.dir) { ensure_dir(dirs, e.rel); continue; }
             nodes_.push_back(std::make_unique<Node>());
             Node* n = nodes_.back().get();

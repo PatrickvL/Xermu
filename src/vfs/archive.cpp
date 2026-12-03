@@ -220,7 +220,7 @@ void evict(const fs::path& dir, uint64_t need) {
         if (total + need <= limit) break;
         fs::remove(i.ok, ec);
         fs::remove(i.bin, ec);
-        total -= std::min(total, i.size);
+        total -= (std::min)(total, i.size);
     }
 }
 
@@ -428,7 +428,7 @@ private:
             if ((uint64_t)off != at && !detail::fseek64(w, (uint64_t)off)) { ok = false; err = "cache write failed"; break; }
             if (len && std::fwrite(blk, 1, len, w) != len) { ok = false; err = "cache write failed (disk full?)"; break; }
             at = (uint64_t)off + len;
-            written = std::max(written, at);
+            written = (std::max)(written, at);
             if (written - flushed >= (1u << 20)) {
                 std::fflush(w);
                 flushed = written;
@@ -495,11 +495,11 @@ public:
     }
     size_t read(uint64_t off, void* buf, size_t len) const override {
         uint64_t end = off + len;
-        if (size_ != UNKNOWN_SIZE) end = std::min(end, size_);
+        if (size_ != UNKNOWN_SIZE) end = (std::min)(end, size_);
         if (end <= off) return 0;
         const uint64_t avail = a_->extractor_->wait(*s_, end);
         if (avail <= off) return 0;
-        len = (size_t)(std::min(end, avail) - off);
+        len = (size_t)((std::min)(end, avail) - off);
         std::lock_guard<std::mutex> io(s_->io);
         if (!s_->rd) s_->rd = detail::fopen_utf8(u8str(s_->rd_path), "rb");
         if (!s_->rd || !detail::fseek64(s_->rd, off)) return 0;
@@ -529,7 +529,7 @@ public:
             if (!chunk) break;
             const size_t in = (size_t)(pos - c * CHUNK);
             if (in >= chunk->size()) break;
-            const size_t n = std::min(len - got, chunk->size() - in);
+            const size_t n = (std::min)(len - got, chunk->size() - in);
             std::memcpy(static_cast<uint8_t*>(buf) + got, chunk->data() + in, n);
             got += n;
         }
