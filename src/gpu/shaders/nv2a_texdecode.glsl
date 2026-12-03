@@ -180,50 +180,55 @@ uint nv_texel_raw(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
 }
 
 // A colour format's texel from its raw word (not DXT, YUV or depth).
-vec4 nv_texel_value(NvTex t, uint v) {
+uvec4 nv_texel_bytes(NvTex t, uint v) {
     uint cf = t.cf;
     if (cf == 0x02u || cf == 0x10u)                                       // A1R5G5B5
-        return nv_rgba8(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu),
+        return uvec4(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu),
                         (v & 0x8000u) != 0u ? 255u : 0u);
     if (cf == 0x03u || cf == 0x1Cu)                                       // X1R5G5B5
-        return nv_rgba8(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
+        return uvec4(nv_expand5((v >> 10) & 0x1Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
     if (cf == 0x04u || cf == 0x1Du)                                       // A4R4G4B4
-        return nv_rgba8(nv_expand4((v >> 8) & 0xFu), nv_expand4((v >> 4) & 0xFu), nv_expand4(v & 0xFu),
+        return uvec4(nv_expand4((v >> 8) & 0xFu), nv_expand4((v >> 4) & 0xFu), nv_expand4(v & 0xFu),
                         nv_expand4((v >> 12) & 0xFu));
     if (cf == 0x05u || cf == 0x11u)                                       // R5G6B5
-        return nv_rgba8(nv_expand5((v >> 11) & 0x1Fu), nv_expand6((v >> 5) & 0x3Fu), nv_expand5(v & 0x1Fu), 255u);
+        return uvec4(nv_expand5((v >> 11) & 0x1Fu), nv_expand6((v >> 5) & 0x3Fu), nv_expand5(v & 0x1Fu), 255u);
     if (cf == 0x07u || cf == 0x1Eu)                                       // X8R8G8B8
-        return nv_rgba8((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
+        return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
     if (cf == 0x00u || cf == 0x13u)                                       // Y8 (luminance)
-        return nv_rgba8(v & 0xFFu, v & 0xFFu, v & 0xFFu, 255u);
+        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, 255u);
     if (cf == 0x01u || cf == 0x1Bu)                                       // AY8
-        return nv_rgba8(v & 0xFFu, v & 0xFFu, v & 0xFFu, v & 0xFFu);
+        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, v & 0xFFu);
     if (cf == 0x19u || cf == 0x1Fu)                                       // A8: (1, 1, 1, A)
-        return nv_rgba8(255u, 255u, 255u, v & 0xFFu);
+        return uvec4(255u, 255u, 255u, v & 0xFFu);
     if (cf == 0x1Au || cf == 0x20u)                                       // A8Y8
-        return nv_rgba8(v & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
+        return uvec4(v & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
     if (cf == 0x3Au || cf == 0x3Fu)                                       // A8B8G8R8
-        return nv_rgba8(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24);
+        return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24);
     if (cf == 0x3Bu || cf == 0x40u)                                       // B8G8R8A8
-        return nv_rgba8((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu);
+        return uvec4((v >> 8) & 0xFFu, (v >> 16) & 0xFFu, v >> 24, v & 0xFFu);
     if (cf == 0x3Cu || cf == 0x41u)                                       // R8G8B8A8
-        return nv_rgba8(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);
+        return uvec4(v >> 24, (v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);
     if (cf == 0x27u)                                                      // R6G5B5 (L6V5U5)
-        return nv_rgba8(nv_expand6((v >> 10) & 0x3Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
+        return uvec4(nv_expand6((v >> 10) & 0x3Fu), nv_expand5((v >> 5) & 0x1Fu), nv_expand5(v & 0x1Fu), 255u);
     if (cf == 0x17u || cf == 0x28u)                                       // G8B8 (V8U8): G high, B low
-        return nv_rgba8(v & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
+        return uvec4(v & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
     if (cf == 0x29u)                                                      // R8B8: R high, B low
-        return nv_rgba8((v >> 8) & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
+        return uvec4((v >> 8) & 0xFFu, v & 0xFFu, v & 0xFFu, (v >> 8) & 0xFFu);
     // YB16YA16 (HILO16): as a colour the four bytes as A8R8G8B8: R = YB low
     // byte, G / B = YA high / low byte, A = YB high byte (Texture signed
     // component tests Fmt_R16B16, BumpEnvLuminanceYB16YA16); the fragment
     // shader rebuilds HI / LO for the HILO dot mappings.  (The default case
     // below.)
     if (cf == 0x32u || cf == 0x35u)                                       // Y16
-        return nv_rgba8(255u, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
+        return uvec4(255u, (v >> 8) & 0xFFu, v & 0xFFu, 255u);
     if (cf == 0x0Bu)                                                      // P8: A8R8G8B8 palette
         v = ram_read32(t.palette + (v & 0xFFu) * 4u);
-    return nv_rgba8((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24);   // A8R8G8B8 and the rest
+    return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, v >> 24);   // A8R8G8B8 and the rest
+}
+
+vec4 nv_texel_value(NvTex t, uint v) {
+    uvec4 c = nv_texel_bytes(t, v);
+    return nv_rgba8(c.x, c.y, c.z, c.w);
 }
 
 // DXT1 / DXT3 / DXT5 block decode: texel (x, y) of the block at `addr`.
@@ -237,7 +242,7 @@ uint nv_dxt_mix(uint a, uint b, uint idx, bool four) {
     if (!four) return (a + b + 1u) / 2u;
     return idx == 2u ? (2u * a + b + 1u) / 3u : (a + 2u * b + 1u) / 3u;
 }
-vec4 nv_dxt_texel(uint cf, uint addr, uint x, uint y) {
+uvec4 nv_dxt_bytes(uint cf, uint addr, uint x, uint y) {
     uint color_addr = cf == 0x0Cu ? addr : addr + 8u;
     uint c0 = nv_ram16(color_addr), c1 = nv_ram16(color_addr + 2u);
     uint bits = ram_read32(color_addr + 4u);
@@ -266,30 +271,47 @@ vec4 nv_dxt_texel(uint cf, uint addr, uint x, uint y) {
         else if (sel == 7u) a = 255u;
         else a = ((6u - sel) * a0 + (sel - 1u) * a1 + 2u) / 5u;
     }
-    return nv_rgba8(r, g, b, a);
+    return uvec4(r, g, b, a);
+}
+
+vec4 nv_dxt_texel(uint cf, uint addr, uint x, uint y) {
+    uvec4 c = nv_dxt_bytes(cf, addr, x, y);
+    return nv_rgba8(c.x, c.y, c.z, c.w);
 }
 
 // 4:2:2 YUV (linear): a pixel pair shares Cb and Cr.  Not converted on
 // fetch: the texel reads raw R = Y, G = Cb, B = Cr; SET_CONTROL0
 // COLOR_SPACE_CONVERT converts the pixel after the combiners (csc(),
 // nv2a_draw.frag.glsl).
-vec4 nv_yuv_texel(NvTex t, uint base, uint x, uint y) {
+uvec4 nv_yuv_bytes(NvTex t, uint base, uint x, uint y) {
     uint w = ram_read32(base + y * t.pitch + (x & ~1u) * 2u);
     uint b0 = w & 0xFFu, b1 = (w >> 8) & 0xFFu, b2 = (w >> 16) & 0xFFu, b3 = w >> 24;
     bool yuy2 = t.cf == 0x24u;
     uint luma = yuy2 ? ((x & 1u) != 0u ? b2 : b0) : ((x & 1u) != 0u ? b3 : b1);
-    return nv_rgba8(luma, yuy2 ? b1 : b0, yuy2 ? b3 : b2, 255u);
+    return uvec4(luma, yuy2 ? b1 : b0, yuy2 ? b3 : b2, 255u);
+}
+
+vec4 nv_yuv_texel(NvTex t, uint base, uint x, uint y) {
+    uvec4 c = nv_yuv_bytes(t, base, x, y);
+    return nv_rgba8(c.x, c.y, c.z, c.w);
 }
 
 // Texel (x, y, z) of the level at `base` (nv_level_base), of stored size
 // `s` (nv_level_size), for a colour, YUV or DXT format.
-vec4 nv_texel(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
+// The DXT and YUV texels' bytes (decoded from their blocks / pixel pairs;
+// the other formats: nv_texel_bytes() of nv_texel_raw()).
+uvec4 nv_texel_packed_bytes(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
     if (t.dxt) {
         uint block_bytes = t.cf == 0x0Cu ? 8u : 16u;
         uint bw = s.x / 4u > 1u ? s.x / 4u : 1u, bh = s.y / 4u > 1u ? s.y / 4u : 1u;
-        return nv_dxt_texel(t.cf, base + ((z * bh + y / 4u) * bw + x / 4u) * block_bytes, x & 3u, y & 3u);
+        return nv_dxt_bytes(t.cf, base + ((z * bh + y / 4u) * bw + x / 4u) * block_bytes, x & 3u, y & 3u);
     }
-    if (nv_fmt_yuv(t.cf)) return nv_yuv_texel(t, base, x, y);
-    return nv_texel_value(t, nv_texel_raw(t, base, x, y, z, s));
+    return nv_yuv_bytes(t, base, x, y);
+}
+
+vec4 nv_texel(NvTex t, uint base, uint x, uint y, uint z, uvec4 s) {
+    uvec4 c = t.dxt || nv_fmt_yuv(t.cf) ? nv_texel_packed_bytes(t, base, x, y, z, s)
+                                        : nv_texel_bytes(t, nv_texel_raw(t, base, x, y, z, s));
+    return nv_rgba8(c.x, c.y, c.z, c.w);
 }
 

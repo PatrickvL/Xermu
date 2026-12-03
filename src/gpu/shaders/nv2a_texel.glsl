@@ -88,26 +88,37 @@ uint texel_raw(uint base, uint x, uint y, uint z, uvec3 s) {
 // returned for it from guest RAM.)
 vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
     uint cf = g_tex.d.cf;
-    uint v;
+    uint v = 0u;
     uint dfmt = nv_fmt_depth(cf);
+    uvec4 c = uvec4(0u);
+    bool bytes = false;                   // c: the texel's 8-bit channels
 #ifndef NV2A_TEXCACHE_DECODE
     if (g_tex.crec != TC_NONE) {
         uint i = base + (z * s.y + y) * s.x + x;
         if (g_tex.ckind == 1u) {          // RGBA8
-            uint c = tca.d[g_tex.cbase + i];
-            return nv_rgba8(c & 0xFFu, (c >> 8) & 0xFFu, (c >> 16) & 0xFFu, c >> 24);
+            c = (uvec4(tca.d[g_tex.cbase + i]) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;
+            bytes = true;
+        } else {
+            // Kind 3: the raw texel words, packed (bpp bytes each).
+            uint bpp = g_tex.d.bpp, b = i * bpp;
+            uint w = tca.d[g_tex.cbase + (b >> 2)];
+            v = bpp == 4u ? w : bpp == 2u ? (w >> ((b & 2u) * 8u)) & 0xFFFFu : (w >> ((b & 3u) * 8u)) & 0xFFu;
         }
-        // Kind 3: the raw texel words, packed (bpp bytes each).
-        uint bpp = g_tex.d.bpp, b = i * bpp;
-        uint w = tca.d[g_tex.cbase + (b >> 2)];
-        v = bpp == 4u ? w : bpp == 2u ? (w >> ((b & 2u) * 8u)) & 0xFFFFu : (w >> ((b & 3u) * 8u)) & 0xFFu;
-        if (dfmt == 0u) return nv_texel_value(g_tex.d, v);
     } else
 #endif
-    {
-        if (dfmt == 0u) return nv_texel(g_tex.d, base, x, y, z, uvec4(s, 0u));
+    if (g_tex.d.dxt || nv_fmt_yuv(cf)) {
+        c = nv_texel_packed_bytes(g_tex.d, base, x, y, z, uvec4(s, 0u));
+        bytes = true;
+    } else {
         v = texel_raw(base, x, y, z, s);
     }
+    // (One value decode and one conversion for every path: the shader holds
+    // one copy of each.)
+    if (!bytes && dfmt == 0u) {
+        c = nv_texel_bytes(g_tex.d, v);
+        bytes = true;
+    }
+    if (bytes) return nv_rgba8(c.x, c.y, c.z, c.w);
     switch (cf) {
     case 0x2Au: case 0x2Eu:                                    // depth X8_Y24 (fixed)
         return g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
