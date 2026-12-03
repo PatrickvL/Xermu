@@ -61,6 +61,8 @@
 
 #include "vfs/disc.hpp"
 
+#include "xbox/drive_mechanics.hpp"
+
 namespace xbox {
 
 // ===================== ATA Task-File Register Offsets ======================
@@ -512,74 +514,14 @@ struct IdeDevice {
         set_status(ata_status::DRDY_DSC_DRQ);
     }
 
-    // ---- Mechanics (hard disk reads; an approximation) ----
-    // When `mech_model` is set (the hard disk, accurate IDE timing) a read
-    // takes the drive's positioning and media time, from the Seagate
-    // ST310014ACE product manual (Rev. D), a drive the Xbox shipped with:
-    //   - seek: track-to-track 1.2 ms, average 12.7 ms, full stroke 36.8 ms
-    //     (reads, typical).  The distance is taken as the LBA distance over
-    //     the capacity; the curve t(d) = 1.2 + 33.4 d + 2.2 d^2 ms passes
-    //     through the full stroke at d = 1 and averages 12.7 ms over random
-    //     seeks (E[d] = 1/3, E[d^2] = 1/6).  The real curve between those
-    //     points is not published: an approximation.
-    //   - rotational latency: the average, half a revolution at 5,400 rpm
-    //     (5.56 ms); the platter's angle is not modelled.
-    //   - media: 366 Mbit/s, the manual's maximum internal rate (outer
-    //     zones) for every sector.
-    //   - a read that starts where the previous one ended continues without
-    //     positioning (read look-ahead, enabled by default).
-    //   - the drive's 2 MB cache buffer: a read whose sectors all lie in one
-    //     of the extents read or written last (up to 2 MB, 64 extents) is
-    //     served from it, with no mechanical time.  How the drive segments
-    //     and replaces its cache is not published: an approximation.
-    // Writes go to the drive's write cache (enabled by default) and take no
-    // mechanical time; the cache is never full here.  Not modelled:
-    // command overhead, zones, other drive models (Western Digital WD80EB:
-    // no datasheet found).
+    // ---- Mechanics (accurate IDE timing; drive_mechanics.hpp) ----
+    // When `mech_model` is set (the hard disk) a read takes the drive's
+    // positioning and media time (HddMechanics).
     bool     mech_model = false;
-    uint32_t mech_head_lba = 0;              // where the heads are
-    uint32_t mech_next_lba = 0xFFFFFFFFu;    // where a sequential read continues
     uint64_t mech_ready_at = 0;              // device time the read's data is in
-    struct CacheExtent { uint32_t lba, count; };
-    static constexpr uint32_t CACHE_SECTORS = 2 * 1024 * 1024 / SECTOR_SIZE, CACHE_EXTENTS = 64;
-    CacheExtent cache[CACHE_EXTENTS] = {};
-    uint32_t cache_n = 0, cache_sectors = 0;
-    bool cache_hit(uint32_t lba, uint32_t count) const {
-        for (uint32_t i = 0; i < cache_n; ++i)
-            if (lba >= cache[i].lba && uint64_t(lba) + count <= uint64_t(cache[i].lba) + cache[i].count) return true;
-        return false;
-    }
-    void cache_insert(uint32_t lba, uint32_t count) {
-        if (count > CACHE_SECTORS) { lba += count - CACHE_SECTORS; count = CACHE_SECTORS; }
-        while (cache_n && (cache_n == CACHE_EXTENTS || cache_sectors + count > CACHE_SECTORS)) {   // drop the oldest
-            cache_sectors -= cache[0].count;
-            memmove(cache, cache + 1, (cache_n - 1) * sizeof cache[0]);
-            --cache_n;
-        }
-        cache[cache_n++] = { lba, count };
-        cache_sectors += count;
-    }
+    HddMechanics hdd_mech;
     bool     pio_pending = false;            // a PIO read's first block waits for the media
     uint64_t pio_due = 0;
-    static constexpr uint64_t TICKS_PER_SECOND = 716'000;
-    // Positioning and media time of a read of `count` sectors at `lba`, in
-    // device ticks; moves the heads.
-    uint64_t mech_read_ticks(uint32_t lba, uint32_t count) {
-        if (cache_hit(lba, count)) return 0;
-        cache_insert(lba, count);
-        double ms = 0;
-        if (lba != mech_next_lba) {
-            if (lba != mech_head_lba && capacity) {
-                const double d = double(lba > mech_head_lba ? lba - mech_head_lba : mech_head_lba - lba) / double(capacity);
-                ms += 1.2 + 33.4 * d + 2.2 * d * d;
-            }
-            ms += 30000.0 / 5400.0;                              // half a revolution
-        }
-        ms += double(count) * SECTOR_SIZE * 8.0 / 366e6 * 1000.0;
-        mech_head_lba = lba + count;
-        mech_next_lba = lba + count;
-        return uint64_t(ms * double(TICKS_PER_SECOND) / 1000.0 + 0.5);
-    }
 
     void ata_start_read(uint32_t block, bool use_dma) {
         const uint32_t count = sector_count();
@@ -593,15 +535,14 @@ struct IdeDevice {
         regs[ide_tf::ERR_FEAT] = 0;
         const bool mech = mech_model && bus->clock;
         if (dma) {
-            mech_ready_at = mech ? *bus->clock + mech_read_ticks(cur_lba, count) : 0;
+            mech_ready_at = mech ? *bus->clock + hdd_mech.read_ticks(cur_lba, count, capacity) : 0;
             set_status(ata_status::DRDY_DSC_DRQ);
             try_dma();
         } else if (mech) {
             // The first block's DRQ when its sectors are in; the rest of the
             // read streams into the buffer meanwhile.
-            const uint64_t all = mech_read_ticks(cur_lba, count);
-            const uint64_t media_rest = uint64_t(double(count > block ? count - block : 0) * SECTOR_SIZE * 8.0 / 366e6 *
-                                                 double(TICKS_PER_SECOND));
+            const uint64_t all = hdd_mech.read_ticks(cur_lba, count, capacity);
+            const uint64_t media_rest = HddMechanics::media_ticks(count > block ? count - block : 0);
             pio_due = *bus->clock + (all > media_rest ? all - media_rest : 1);
             pio_pending = true;
             set_status(ata_status::BSY);
@@ -617,7 +558,7 @@ struct IdeDevice {
         if (cur_lba >= capacity) { abort_cmd(ata_err::IDNF); return; }
         xfer = Xfer::AtaWrite;
         dma = use_dma;
-        if (mech_model) cache_insert(cur_lba, count);   // into the write cache
+        if (mech_model) hdd_mech.wrote(cur_lba, count);   // into the write cache
         sectors_left = count;
         block_sectors = block;
         total_left = (uint64_t)count * SECTOR_SIZE;

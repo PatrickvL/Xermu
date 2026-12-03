@@ -892,7 +892,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     if (hw->ide_timing == IdeTiming::Accurate) {
         hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
                                reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
-        hw->ide.hdd.mech_model = true;   // seek, rotation and media time of reads (ide.hpp)
+        hw->ide.hdd.mech_model = true;   // seek, rotation and media time of reads (drive_mechanics.hpp)
     }
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
