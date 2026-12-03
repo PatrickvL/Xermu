@@ -13,6 +13,7 @@
 #ifndef NV2A_CPP
 #define CONST const
 #define INOUT(T) inout T
+#define OUT(T) out T
 #define CONST_ARRAY(T, name, n) const T name[n] = T[](
 #define CONST_ARRAY_END )
 #define XYZ(v) (v).xyz
@@ -21,6 +22,7 @@
 #define YYYY(v) (v).yyyy
 #define ZYXW(v) (v).zyxw
 #define SET_XY(v, e) (v).xy = (e)
+#define SET_XYZ(v, e) (v).xyz = (e)
 // The CPU parser's profiler (XERMU_PUSHER_PROFILE): zones and counters.
 #define PROF_ZONE(category)
 #define PROF_COUNT(expr)

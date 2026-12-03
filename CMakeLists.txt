@@ -400,6 +400,13 @@ if(NOT MSVC)
 endif()
 
 # ---------------------------------------------------------------------------
+# Test: the vertex transform (nv2a_xform.glsl) compiled as C++
+# ---------------------------------------------------------------------------
+add_executable(test_nv2a_xform src/tests/test_nv2a_xform.cpp)
+target_include_directories(test_nv2a_xform PRIVATE src)
+add_test(NAME nv2a_xform COMMAND test_nv2a_xform)
+
+# ---------------------------------------------------------------------------
 # Test: block R/W helpers (read_guest_block / write_guest_block)
 # ---------------------------------------------------------------------------
 add_executable(test_block_rw src/tests/test_block_rw.cpp)

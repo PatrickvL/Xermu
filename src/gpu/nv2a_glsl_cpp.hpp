@@ -181,5 +181,51 @@ template <typename V> inline V mix(V a, V b, bvec4 s) {
     return r;
 }
 
+// ---- Vector math of the vertex transform (nv2a_xform.glsl) ----
+struct bvec3 : gvec<bool, 3> { using gvec::gvec; constexpr bvec3(gvec<bool, 3> v) : gvec(v) {} };
+inline vec2 operator+(vec2 a, vec2 b) { return vec2(a.x + b.x, a.y + b.y); }
+inline vec2 operator-(vec2 a, vec2 b) { return vec2(a.x - b.x, a.y - b.y); }
+inline vec2 operator*(vec2 a, float s) { return vec2(a.x * s, a.y * s); }
+inline vec2 operator/(vec2 a, float s) { return vec2(a.x / s, a.y / s); }
+inline vec2 operator+(vec2 a, float s) { return vec2(a.x + s, a.y + s); }
+inline vec3 operator*(vec3 a, float s) { return vec3(gvec<float, 3>(a) * s); }
+inline vec3 operator/(vec3 a, float s) { return vec3(gvec<float, 3>(a) / s); }
+inline vec3 operator+(vec3 a, float s) { return vec3(gvec<float, 3>(a) + s); }
+inline vec3 operator-(vec3 a, float s) { return vec3(gvec<float, 3>(a) - s); }
+inline vec3 operator*(float s, vec3 a) { return a * s; }
+inline vec4 operator*(float s, vec4 a) { return a * s; }
+inline vec3 operator-(vec3 a) { return vec3(-gvec<float, 3>(a)); }
+inline vec3& operator+=(vec3& a, vec3 b) { return a = a + b; }
+inline vec3& operator-=(vec3& a, vec3 b) { return a = a - b; }
+inline vec3& operator*=(vec3& a, vec3 b) { return a = a * b; }
+inline vec3& operator*=(vec3& a, float s) { return a = a * s; }
+inline vec4& operator+=(vec4& a, vec4 b) { return a = a + b; }
+inline float dot(vec2 a, vec2 b) { return a.x * b.x + a.y * b.y; }
+inline float dot(vec3 a, vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+inline float dot(vec4 a, vec4 b) { return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w; }
+inline float length(vec2 v) { return std::sqrt(dot(v, v)); }
+inline float length(vec3 v) { return std::sqrt(dot(v, v)); }
+inline float length(vec4 v) { return std::sqrt(dot(v, v)); }
+inline vec3 normalize(vec3 v) { return v * inversesqrt(dot(v, v)); }
+inline vec2 normalize(vec2 v) { return v * inversesqrt(dot(v, v)); }
+inline vec3 reflect(vec3 i, vec3 n) { return i - 2.0f * dot(n, i) * n; }
+inline float trunc(float a) { return std::trunc(a); }
+inline vec2 trunc(vec2 v) { return vec2(std::trunc(v.x), std::trunc(v.y)); }
+inline float sqrt(float a) { return std::sqrt(a); }
+inline float pow(float a, float b) { return std::pow(a, b); }
+inline float sign(float a) { return a > 0.0f ? 1.0f : a < 0.0f ? -1.0f : 0.0f; }
+inline vec3 max(vec3 a, vec3 b) { return vec3(max(a.x, b.x), max(a.y, b.y), max(a.z, b.z)); }
+inline vec3 min(vec3 a, vec3 b) { return vec3(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z)); }
+inline vec3 clamp(vec3 v, float a, float b) { return vec3(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b)); }
+inline vec4 clamp(vec4 v, float a, float b) { return vec4(clamp(v.x, a, b), clamp(v.y, a, b), clamp(v.z, a, b), clamp(v.w, a, b)); }
+inline bvec3 equal(vec3 a, vec3 b) { return bvec3(a.x == b.x, a.y == b.y, a.z == b.z); }
+inline vec3 mix(vec3 a, vec3 b, bvec3 s) { return vec3(s.x ? b.x : a.x, s.y ? b.y : a.y, s.z ? b.z : a.z); }
+inline float mix(float a, float b, float t) { return a * (1.0f - t) + b * t; }
+inline vec3 xyz_(vec3 v) { return v; }
+inline vec2 xy_(vec4 v) { return vec2(v.x, v.y); }
+inline vec2 xy_(vec3 v) { return vec2(v.x, v.y); }
+inline void set_xy_(vec4& v, vec2 e) { v.x = e.x; v.y = e.y; }
+inline void set_xyz_(vec4& v, vec3 e) { v.x = e.x; v.y = e.y; v.z = e.z; }
+
 } // namespace glsl
 } // namespace xbox

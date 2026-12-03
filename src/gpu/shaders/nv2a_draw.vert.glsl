@@ -51,7 +51,6 @@ layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE
 // else; see main).
 layout(location = 13, component = 1) noperspective out vec2 v_lsmooth;
 
-const uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 const uint NV097_SET_CLIP_MIN         = 0x0394;
 const uint NV097_SET_CLIP_MAX         = 0x0398;
 
