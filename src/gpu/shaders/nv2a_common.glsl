@@ -5,12 +5,35 @@
 // write the buffers (compute); vertex/fragment shaders read only.
 // ---------------------------------------------------------------------------
 
+// The push buffer parser's files (this one, nv2a_vsh.glsl, nv2a_fetch.glsl,
+// pushbuf_parse.glsl) are also compiled as C++ (nv2a_cpu_pusher.cpp, with
+// NV2A_CPP defined, inside a struct): file-scope constants are CONST, and
+// what C++ cannot spell goes through the few macros below (defined for C++
+// by nv2a_cpu_pusher.cpp).
+#ifndef NV2A_CPP
+#define CONST const
+#define INOUT(T) inout T
+#define CONST_ARRAY(T, name, n) const T name[n] = T[](
+#define CONST_ARRAY_END )
+#define XYZ(v) (v).xyz
+#define XY(v) (v).xy
+#define ZW(v) (v).zw
+#define YYYY(v) (v).yyyy
+#define ZYXW(v) (v).zyxw
+#define SET_XY(v, e) (v).xy = (e)
+// The CPU parser's profiler (XERMU_PUSHER_PROFILE): zones and counters.
+#define PROF_ZONE(category)
+#define PROF_COUNT(expr)
+#define PROF_METHOD(kelvin, method)
+#endif
+
 #ifdef NV2A_WRITABLE
 #define NV2A_ACCESS
 #else
 #define NV2A_ACCESS readonly
 #endif
 
+#ifndef NV2A_CPP   // (C++: the parser's buffer adapters)
 // Binding 0: renderer state (PGRAPH registers, control block, draws, VS).
 layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu;
 // Binding 1: guest RAM (64/128/256 MB; size in the control block).
@@ -18,104 +41,105 @@ layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu
 #define NV2A_RAM_QUALIFIER
 #endif
 layout(set = 0, binding = 1) NV2A_ACCESS NV2A_RAM_QUALIFIER buffer RamBuffer { uint d[]; } ram;
+#endif
 
 // State buffer layout, in dwords.
-const uint PGRAPH_DW      = 0;
-const uint CTL_DW         = 0x08000 / 4;
-const uint DRAW_CMD_DW    = 0x10000 / 4;
-const uint DRAW_STATE_DW  = 0x20000 / 4;
-const uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
-const uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
-const uint MAX_DRAWS      = 1024;
+CONST uint PGRAPH_DW      = 0;
+CONST uint CTL_DW         = 0x08000 / 4;
+CONST uint DRAW_CMD_DW    = 0x10000 / 4;
+CONST uint DRAW_STATE_DW  = 0x20000 / 4;
+CONST uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
+CONST uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
+CONST uint MAX_DRAWS      = 1024;
 // Per draw, after the draw commands: carryover slot [2:0], value buffer
 // [3], outputs initialised from the carried values [31:16].
-const uint DRAW_CARRY_DW  = DRAW_CMD_DW + MAX_DRAWS * 4;
-const uint DRAW_STATE_DWORDS = 128;
+CONST uint DRAW_CARRY_DW  = DRAW_CMD_DW + MAX_DRAWS * 4;
+CONST uint DRAW_STATE_DWORDS = 128;
 
 // Current vertex attribute values (SET_VERTEX_DATA*), 16 × vec4, kept by
 // the parser after the method registers.
-const uint CUR_ATTR_DW    = PGRAPH_DW + 2048;
+CONST uint CUR_ATTR_DW    = PGRAPH_DW + 2048;
 
 // Control block fields (PfifoControlBlock).
-const uint CTL_DMA_PUT        = CTL_DW + 0;
-const uint CTL_DMA_GET        = CTL_DW + 1;
-const uint CTL_DMA_BASE       = CTL_DW + 2;
-const uint CTL_RAMHT          = CTL_DW + 3;
-const uint CTL_PRAMIN_BASE    = CTL_DW + 4;
-const uint CTL_PCRTC_START    = CTL_DW + 5;
-const uint CTL_DISPLAY_WIDTH  = CTL_DW + 6;
-const uint CTL_DISPLAY_HEIGHT = CTL_DW + 7;
-const uint CTL_DISPLAY_PITCH  = CTL_DW + 8;
-const uint CTL_DISPLAY_BPP    = CTL_DW + 9;
-const uint CTL_SUBROUTINE     = CTL_DW + 10;
-const uint CTL_DRAW_COUNT     = CTL_DW + 11;
-const uint CTL_REF            = CTL_DW + 12;
-const uint CTL_SEM_CTX        = CTL_DW + 13;
-const uint CTL_SEM_OFFSET     = CTL_DW + 14;
-const uint CTL_NOTIFIER       = CTL_DW + 15;   // [8]
-const uint CTL_SUBCHAN_CLASS  = CTL_DW + 23;   // [8]
-const uint CTL_VS_PROGRAM_POS = CTL_DW + 31;
-const uint CTL_VS_CONST_POS   = CTL_DW + 32;
-const uint CTL_STATUS         = CTL_DW + 33;
-const uint CTL_BATCH_HAS_DRAWS= CTL_DW + 34;
-const uint CTL_BATCH_SURFACE  = CTL_DW + 35;   // [7]
-const uint CTL_DISPATCH       = CTL_DW + 42;   // [3]
-const uint CTL_PGRAPH_REF     = CTL_DW + 45;
-const uint CTL_STAT_METHODS   = CTL_DW + 46;
-const uint CTL_STAT_DRAWS     = CTL_DW + 47;
-const uint CTL_STAT_CLEARS    = CTL_DW + 48;
-const uint CTL_STAT_BATCHES   = CTL_DW + 49;
-const uint CTL_DIRTY_COUNT    = CTL_DW + 50;
-const uint CTL_PARTIAL_METHOD = CTL_DW + 51;
-const uint CTL_PARTIAL_COUNT  = CTL_DW + 52;
-const uint CTL_PENDING_FIRST  = CTL_DW + 53;
-const uint CTL_PENDING_COUNT  = CTL_DW + 54;
-const uint CTL_ERROR          = CTL_DW + 55;
-const uint CTL_REF_SEEN       = CTL_DW + 56;
-const uint CTL_RAM_SIZE       = CTL_DW + 57;
-const uint CTL_PENDING_KIND   = CTL_DW + 58;
-const uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
-const uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
-const uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
-const uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
-const uint MAX_DIRTY          = 1024;
-const uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
-const uint CTL_PGRAPH_SURFACE = CTL_DW + 2128;
-const uint CTL_TRAP_PENDING   = CTL_DW + 2129;
-const uint CTL_TRAP_ADDR      = CTL_DW + 2130;
-const uint CTL_TRAP_DATA      = CTL_DW + 2131;
-const uint CTL_DMA_LIMIT      = CTL_DW + 2132;
-const uint CTL_IMM_COUNT      = CTL_DW + 2133;
-const uint CTL_BATCH_ZETA     = CTL_DW + 2134; // [4] offset, pitch, kind, used
-const uint CTL_CACHE1_HEAD    = CTL_DW + 2138; // see PfifoControlBlock::cache1
-const uint CTL_CACHE1_COUNT   = CTL_DW + 2139;
-const uint CTL_CACHE1         = CTL_DW + 2140; // [CACHE1_DEPTH][3]
-const uint CACHE1_DEPTH       = 128u;
-const uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
-const uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_attr_mask
-const uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
-const uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_enable
-const uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
+CONST uint CTL_DMA_PUT        = CTL_DW + 0;
+CONST uint CTL_DMA_GET        = CTL_DW + 1;
+CONST uint CTL_DMA_BASE       = CTL_DW + 2;
+CONST uint CTL_RAMHT          = CTL_DW + 3;
+CONST uint CTL_PRAMIN_BASE    = CTL_DW + 4;
+CONST uint CTL_PCRTC_START    = CTL_DW + 5;
+CONST uint CTL_DISPLAY_WIDTH  = CTL_DW + 6;
+CONST uint CTL_DISPLAY_HEIGHT = CTL_DW + 7;
+CONST uint CTL_DISPLAY_PITCH  = CTL_DW + 8;
+CONST uint CTL_DISPLAY_BPP    = CTL_DW + 9;
+CONST uint CTL_SUBROUTINE     = CTL_DW + 10;
+CONST uint CTL_DRAW_COUNT     = CTL_DW + 11;
+CONST uint CTL_REF            = CTL_DW + 12;
+CONST uint CTL_SEM_CTX        = CTL_DW + 13;
+CONST uint CTL_SEM_OFFSET     = CTL_DW + 14;
+CONST uint CTL_NOTIFIER       = CTL_DW + 15;   // [8]
+CONST uint CTL_SUBCHAN_CLASS  = CTL_DW + 23;   // [8]
+CONST uint CTL_VS_PROGRAM_POS = CTL_DW + 31;
+CONST uint CTL_VS_CONST_POS   = CTL_DW + 32;
+CONST uint CTL_STATUS         = CTL_DW + 33;
+CONST uint CTL_BATCH_HAS_DRAWS= CTL_DW + 34;
+CONST uint CTL_BATCH_SURFACE  = CTL_DW + 35;   // [7]
+CONST uint CTL_DISPATCH       = CTL_DW + 42;   // [3]
+CONST uint CTL_PGRAPH_REF     = CTL_DW + 45;
+CONST uint CTL_STAT_METHODS   = CTL_DW + 46;
+CONST uint CTL_STAT_DRAWS     = CTL_DW + 47;
+CONST uint CTL_STAT_CLEARS    = CTL_DW + 48;
+CONST uint CTL_STAT_BATCHES   = CTL_DW + 49;
+CONST uint CTL_DIRTY_COUNT    = CTL_DW + 50;
+CONST uint CTL_PARTIAL_METHOD = CTL_DW + 51;
+CONST uint CTL_PARTIAL_COUNT  = CTL_DW + 52;
+CONST uint CTL_PENDING_FIRST  = CTL_DW + 53;
+CONST uint CTL_PENDING_COUNT  = CTL_DW + 54;
+CONST uint CTL_ERROR          = CTL_DW + 55;
+CONST uint CTL_REF_SEEN       = CTL_DW + 56;
+CONST uint CTL_RAM_SIZE       = CTL_DW + 57;
+CONST uint CTL_PENDING_KIND   = CTL_DW + 58;
+CONST uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
+CONST uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
+CONST uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
+CONST uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
+CONST uint MAX_DIRTY          = 1024;
+CONST uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
+CONST uint CTL_PGRAPH_SURFACE = CTL_DW + 2128;
+CONST uint CTL_TRAP_PENDING   = CTL_DW + 2129;
+CONST uint CTL_TRAP_ADDR      = CTL_DW + 2130;
+CONST uint CTL_TRAP_DATA      = CTL_DW + 2131;
+CONST uint CTL_DMA_LIMIT      = CTL_DW + 2132;
+CONST uint CTL_IMM_COUNT      = CTL_DW + 2133;
+CONST uint CTL_BATCH_ZETA     = CTL_DW + 2134; // [4] offset, pitch, kind, used
+CONST uint CTL_CACHE1_HEAD    = CTL_DW + 2138; // see PfifoControlBlock::cache1
+CONST uint CTL_CACHE1_COUNT   = CTL_DW + 2139;
+CONST uint CTL_CACHE1         = CTL_DW + 2140; // [CACHE1_DEPTH][3]
+CONST uint CACHE1_DEPTH       = 128u;
+CONST uint CTL_OVERLAY        = CTL_DW + 2524; // [12], see Nv2aVkRenderer::set_overlay
+CONST uint CTL_IMM_ATTR_MASK  = CTL_DW + 2536; // see PfifoControlBlock::imm_attr_mask
+CONST uint CTL_ZPASS_COUNT    = CTL_DW + 2537; // see PfifoControlBlock::zpass_count
+CONST uint CTL_GAMMA_ENABLE   = CTL_DW + 2538; // see PfifoControlBlock::gamma_enable
+CONST uint CTL_GAMMA          = CTL_DW + 2539; // [256] 0x00RRGGBB
 // Vertex output carryover (see PfifoControlBlock::carry_slot and the
 // parser's carry_* functions).
-const uint CTL_CARRY_SLOT     = CTL_DW + 2800;
-const uint CTL_CARRY_PARITY   = CTL_DW + 2801;
-const uint CTL_CARRY_FLAGS    = CTL_DW + 2802;
-const uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its written outputs
-const uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
-const uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
-const uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
-const uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
-const uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
-const uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
+CONST uint CTL_CARRY_SLOT     = CTL_DW + 2800;
+CONST uint CTL_CARRY_PARITY   = CTL_DW + 2801;
+CONST uint CTL_CARRY_FLAGS    = CTL_DW + 2802;
+CONST uint CTL_CARRY_PROG     = CTL_DW + 2803; // [2] cached program start, its written outputs
+CONST uint CTL_CARRY_OWNER    = CTL_DW + 2805; // [6]
+CONST uint CTL_CARRY_VALUES   = CTL_DW + 2816; // [2][6][16] vec4
+CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
+CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
+CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
+CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
-const uint CARRY_OUTPUTS      = 1u << 5;
-const uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
-const uint MAX_IMMEDIATE      = 4096;
-const uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
-const uint MAX_SCRATCH        = 1u << 20;
-const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
+CONST uint CARRY_OUTPUTS      = 1u << 5;
+CONST uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
+CONST uint MAX_IMMEDIATE      = 4096;
+CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
+CONST uint MAX_SCRATCH        = 1u << 20;
+CONST uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [31:16]
 
 // Vertex state versions.  A register version holds the method registers
 // 0x0280..0x0B00 (544 dwords), the lights 0x1000..0x1400 (256), the
@@ -126,12 +150,12 @@ const uint CTL_VSTATE_COUNT   = CTL_DW + 60;   // registers [15:0], constants [3
 // 0x1E20..0x1E40 (8, SET_SPECULAR_PARAMS_BACK); a constant version the
 // 192 vertex program constants.  Each draw names the versions it uses
 // (EXT_VSTATE).
-const uint VSTATE_DW          = 0x600000 / 4;
-const uint VSTATE_EXTRA       = 864u;   // [6]: see vstate_index()
-const uint MAX_VSTATE         = 256;
-const uint VSTATE_REG_DWORDS  = 1016;
-const uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
-const uint VSTATE_CONST_DWORDS = 768;
+CONST uint VSTATE_DW          = 0x600000 / 4;
+CONST uint VSTATE_EXTRA       = 864u;   // [6]: see vstate_index()
+CONST uint MAX_VSTATE         = 256;
+CONST uint VSTATE_REG_DWORDS  = 1016;
+CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
+CONST uint VSTATE_CONST_DWORDS = 768;
 
 // Version-block dword of a method register (~0 when not versioned).
 uint vstate_index(uint method) {
@@ -146,69 +170,69 @@ uint vstate_index(uint method) {
     if (method >= 0x1E20u && method < 0x1E40u) return 1008u + (method - 0x1E20u) / 4u;
     return 0xFFFFFFFFu;
 }
-const uint VSTATE_CUR_ATTR    = 800u;
+CONST uint VSTATE_CUR_ATTR    = 800u;
 
 // Per-draw snapshot fields (DrawStateSnapshot), dword offsets.
-const uint DS_SURFACE_FORMAT  = 0;
-const uint DS_SURFACE_PITCH   = 1;
-const uint DS_COLOR_OFFSET    = 2;
-const uint DS_ZETA_OFFSET     = 3;
-const uint DS_COMBINER_CONTROL= 20;
-const uint DS_COLOR_ICW       = 21;
-const uint DS_COLOR_OCW       = 29;
-const uint DS_ALPHA_ICW       = 37;
-const uint DS_ALPHA_OCW       = 45;
-const uint DS_TEX_OFFSET      = 53;
-const uint DS_TEX_FORMAT      = 57;
-const uint DS_TEX_CONTROL0    = 61;
-const uint DS_TEX_FILTER      = 65;
-const uint DS_TEX_IMAGE_RECT  = 69;
-const uint DS_ATTR_FORMAT     = 73;
-const uint DS_STREAM_COUNT    = 89;
-const uint DS_PRIMITIVE       = 90;
-const uint DS_FACTOR0         = 91;
-const uint DS_FACTOR1         = 99;
-const uint DS_FOG_COLOR       = 107;
-const uint DS_SPEC_FOG_CW0    = 108;
-const uint DS_SPEC_FOG_CW1    = 109;
-const uint DS_ATTR_OFFSET     = 110;
-const uint DS_IMM_ATTR_MASK   = 110;  // immediate draws (no arrays): the attributes their records hold
-const uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
-const uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
+CONST uint DS_SURFACE_FORMAT  = 0;
+CONST uint DS_SURFACE_PITCH   = 1;
+CONST uint DS_COLOR_OFFSET    = 2;
+CONST uint DS_ZETA_OFFSET     = 3;
+CONST uint DS_COMBINER_CONTROL= 20;
+CONST uint DS_COLOR_ICW       = 21;
+CONST uint DS_COLOR_OCW       = 29;
+CONST uint DS_ALPHA_ICW       = 37;
+CONST uint DS_ALPHA_OCW       = 45;
+CONST uint DS_TEX_OFFSET      = 53;
+CONST uint DS_TEX_FORMAT      = 57;
+CONST uint DS_TEX_CONTROL0    = 61;
+CONST uint DS_TEX_FILTER      = 65;
+CONST uint DS_TEX_IMAGE_RECT  = 69;
+CONST uint DS_ATTR_FORMAT     = 73;
+CONST uint DS_STREAM_COUNT    = 89;
+CONST uint DS_PRIMITIVE       = 90;
+CONST uint DS_FACTOR0         = 91;
+CONST uint DS_FACTOR1         = 99;
+CONST uint DS_FOG_COLOR       = 107;
+CONST uint DS_SPEC_FOG_CW0    = 108;
+CONST uint DS_SPEC_FOG_CW1    = 109;
+CONST uint DS_ATTR_OFFSET     = 110;
+CONST uint DS_IMM_ATTR_MASK   = 110;  // immediate draws (no arrays): the attributes their records hold
+CONST uint DS_DRAW_KIND       = 126;  // 0 = arrays, 1 = indexed, 2 = inline, 3 = immediate
+CONST uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline: first
                                       // vertex scratch dword; immediate: first vertex
 // Per-draw extension records (64 dwords each, see EXT_*).
-const uint DRAW_EXT_DW        = 0xC0000 / 4;
-const uint DRAW_EXT_DWORDS    = 64;
-const uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
+CONST uint DRAW_EXT_DW        = 0xC0000 / 4;
+CONST uint DRAW_EXT_DWORDS    = 64;
+CONST uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
                                       // constants [31:16]
-const uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
-const uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
-const uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
-const uint EXT_TRANSFORM_MODE = 13;   // SET_TRANSFORM_EXECUTION_MODE
-const uint EXT_PROGRAM_START  = 14;   // SET_TRANSFORM_PROGRAM_START
+CONST uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
+CONST uint EXT_TEX_ADDRESS    = 8;    // [4] wrap modes
+CONST uint EXT_SHADER_STAGES  = 12;   // SET_SHADER_STAGE_PROGRAM
+CONST uint EXT_TRANSFORM_MODE = 13;   // SET_TRANSFORM_EXECUTION_MODE
+CONST uint EXT_PROGRAM_START  = 14;   // SET_TRANSFORM_PROGRAM_START
 // Raster operation state (raw method values).
-const uint EXT_ALPHA_TEST     = 15;   // SET_ALPHA_TEST_ENABLE
-const uint EXT_ALPHA_FUNC     = 16;   // SET_ALPHA_FUNC
-const uint EXT_ALPHA_REF      = 17;   // SET_ALPHA_REF
-const uint EXT_STENCIL_TEST   = 18;   // SET_STENCIL_TEST_ENABLE
-const uint EXT_STENCIL_MASK   = 19;   // SET_STENCIL_MASK (write mask)
-const uint EXT_STENCIL_FUNC   = 20;   // SET_STENCIL_FUNC .. _OP_ZPASS (6)
-const uint EXT_BLEND_COLOR    = 26;   // SET_BLEND_COLOR
-const uint EXT_CULL_ENABLE    = 27;   // SET_CULL_FACE_ENABLE
-const uint EXT_CULL_FACE      = 28;   // SET_CULL_FACE
-const uint EXT_FRONT_FACE     = 29;   // SET_FRONT_FACE
-const uint EXT_CONTROL0       = 30;   // SET_CONTROL0
-const uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
-const uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
-const uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
-const uint EXT_TWO_SIDE_LIGHT = 38;   // [0] SET_TWO_SIDE_LIGHT_EN, [1] SET_ZPASS_PIXEL_COUNT_ENABLE
-const uint EXT_CLIP_PLANE_MODE= 39;   // SET_SHADER_CLIP_PLANE_MODE
-const uint EXT_BUMP_ENV       = 40;   // [3][6] stages 1-3: SET_TEXTURE_SET_BUMP_ENV_MAT
+CONST uint EXT_ALPHA_TEST     = 15;   // SET_ALPHA_TEST_ENABLE
+CONST uint EXT_ALPHA_FUNC     = 16;   // SET_ALPHA_FUNC
+CONST uint EXT_ALPHA_REF      = 17;   // SET_ALPHA_REF
+CONST uint EXT_STENCIL_TEST   = 18;   // SET_STENCIL_TEST_ENABLE
+CONST uint EXT_STENCIL_MASK   = 19;   // SET_STENCIL_MASK (write mask)
+CONST uint EXT_STENCIL_FUNC   = 20;   // SET_STENCIL_FUNC .. _OP_ZPASS (6)
+CONST uint EXT_BLEND_COLOR    = 26;   // SET_BLEND_COLOR
+CONST uint EXT_CULL_ENABLE    = 27;   // SET_CULL_FACE_ENABLE
+CONST uint EXT_CULL_FACE      = 28;   // SET_CULL_FACE
+CONST uint EXT_FRONT_FACE     = 29;   // SET_FRONT_FACE
+CONST uint EXT_CONTROL0       = 30;   // SET_CONTROL0
+CONST uint EXT_ZETA_KIND      = 31;   // 0 = none, 1 = Z16, 2 = Z24S8
+CONST uint EXT_SPEC_FOG_FACTOR= 32;   // [2] SET_SPECULAR_FOG_FACTOR (final combiner C0 / C1)
+CONST uint EXT_TEX_PALETTE    = 34;   // [4] SET_TEXTURE_PALETTE
+CONST uint EXT_TWO_SIDE_LIGHT = 38;   // [0] SET_TWO_SIDE_LIGHT_EN, [1] SET_ZPASS_PIXEL_COUNT_ENABLE
+CONST uint EXT_CLIP_PLANE_MODE= 39;   // SET_SHADER_CLIP_PLANE_MODE
+CONST uint EXT_BUMP_ENV       = 40;   // [3][6] stages 1-3: SET_TEXTURE_SET_BUMP_ENV_MAT
                                       // (4), _SCALE, _OFFSET
-const uint EXT_DOT_MAPPING    = 58;   // SET_DOT_RGBMAPPING
-const uint EXT_STAGE_INPUT    = 59;   // SET_SHADER_OTHER_STAGE_INPUT
-const uint EXT_SHADOW_FUNC    = 60;   // SET_SHADOW_DEPTH_FUNC
-const uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
+CONST uint EXT_DOT_MAPPING    = 58;   // SET_DOT_RGBMAPPING
+CONST uint EXT_STAGE_INPUT    = 59;   // SET_SHADER_OTHER_STAGE_INPUT
+CONST uint EXT_SHADOW_FUNC    = 60;   // SET_SHADOW_DEPTH_FUNC
+CONST uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {
@@ -272,12 +296,12 @@ uint vs_read(uint method) {
 float fog_curve(float t) {
     float bias = uintBitsToFloat(vs_read(0x09C0u)), scale = uintBitsToFloat(vs_read(0x09C4u));
     uint mode = vs_read(0x029Cu);
-    float x = t + bias - 1.5;
-    if (mode == 0x0800u) return exp2(16.0 * x);                        // EXP
-    if (mode == 0x0802u) return exp2(-16.0 * abs(x));                  // EXP_ABS
-    if (mode == 0x0801u || mode == 0x0803u) return exp2(-32.0 * x * x); // EXP2(_ABS)
-    if (mode == 0x0804u) t = scale < 0.0 ? -abs(t) : abs(t);            // LINEAR_ABS
-    return bias + t - 1.0;                                              // LINEAR 0x2601
+    float x = t + bias - 1.5f;
+    if (mode == 0x0800u) return exp2(16.0f * x);                        // EXP
+    if (mode == 0x0802u) return exp2(-16.0f * abs(x));                  // EXP_ABS
+    if (mode == 0x0801u || mode == 0x0803u) return exp2(-32.0f * x * x); // EXP2(_ABS)
+    if (mode == 0x0804u) t = scale < 0.0f ? -abs(t) : abs(t);            // LINEAR_ABS
+    return bias + t - 1.0f;                                              // LINEAR 0x2601
 }
 #endif
 

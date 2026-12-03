@@ -93,9 +93,9 @@ slow; both are being worked on.
     Dark Legacy from 9.0 s to 3.85 s (Intel Xe, two interleaved runs); on
     Mesa's Intel driver a pipelined submission path runs 29 % more steps of
     the BumpEarth sample in the same time.
-  - A C++ port of the parser runs on the CPU behind `XERMU_PUSHER=cpu` (the
-    GPU parser stays the default); its frames match the GPU parser's on the
-    titles and golden suites compared.
+  - The same parser source also compiles as C++ and runs on the CPU, the
+    default (`XERMU_PUSHER=gpu` selects the compute shader); their frames
+    match on the titles and golden suites compared.
   - GPU waits give up after 60 seconds and report a lost device instead of
     hanging.
   - Vertex programs and fixed-function transform and lighting.
@@ -512,7 +512,7 @@ console.
 | `XERMU_IDE_TIMING=accurate\|instant` | IDE transfer timing (default `accurate`; `instant` is faster and inaccurate, ignored while online) |
 | `XERMU_VIDEO_STANDARD=auto\|ntsc-m\|ntsc-j\|pal-i\|pal-m` | the console's video standard (default `auto`: the imported EEPROM's, else NTSC-M) |
 | `XERMU_PAL60=1` | PAL 60 Hz (with PAL-I) |
-| `XERMU_PUSHER=gpu\|cpu` | parse the push buffer on the GPU (default) or the CPU |
+| `XERMU_PUSHER=cpu\|gpu` | parse the push buffer on the CPU (default) or the GPU |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_VK_DISABLE=interlock,dic,mdi,import\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_NET=nat` | connect the network port through the user-mode NAT |

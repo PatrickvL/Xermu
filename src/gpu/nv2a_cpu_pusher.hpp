@@ -2,12 +2,11 @@
 // ---------------------------------------------------------------------------
 // nv2a_cpu_pusher.hpp — the NV2A push buffer parser on a CPU thread.
 //
-// A 1:1 C++ translation of src/gpu/shaders/pushbuf_parse.comp.glsl (and the
-// parts of nv2a_common.glsl, nv2a_vsh.glsl and nv2a_fetch.glsl it uses): one
-// dispatch() writes exactly the state buffer and RAM dwords that one
-// vkCmdDispatch of the parser with PARSE_LANES = 1 writes.  Method logic
-// changes must go into both (the .cpp keeps the shader's function names and
-// order, so that fixes port by diff).
+// The GPU parser's source, src/gpu/shaders/pushbuf_parse.glsl (with the
+// parts of nv2a_common.glsl, nv2a_vsh.glsl and nv2a_fetch.glsl it uses),
+// compiled as C++ (see the .cpp): one dispatch() writes exactly the state
+// buffer and RAM dwords that one vkCmdDispatch of the parser with
+// PARSE_LANES = 1 writes.  Method logic changes go into that one source.
 // ---------------------------------------------------------------------------
 
 #include <cstdint>

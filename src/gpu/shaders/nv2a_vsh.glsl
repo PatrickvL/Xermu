@@ -36,7 +36,7 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
     if (mux == 1u)      x = r_regs[min(r, 12u)];
     else if (mux == 2u) x = v_regs[v];
     // A0 from an infinite, NaN or huge ARL operand reads zero (see ARL).
-    else if (rel && abs(a0) > 0x10000) x = vec4(0.0);
+    else if (rel && abs(a0) > 0x10000) x = vec4(0.0f);
     else                x = vsh_const(uint(max(int(c) + (rel ? a0 : 0), 0)));
     x = vec4(x[(swz >> 6) & 3u], x[(swz >> 4) & 3u], x[(swz >> 2) & 3u], x[swz & 3u]);
     // Negation flips the sign bit only: denormals and NaN payloads survive
@@ -55,11 +55,11 @@ vec4 operand(uint mux, uint r, uint v, uint c, bool rel, uint neg, uint swz) {
 // IEEE path.  Anything times zero is zero, also infinity and NaN (D3D
 // vertex programs rely on it, e.g. 0 · inf lighting terms).
 float hw_mul1(float a, float b) {
-    if (a == 0.0 || b == 0.0) return 0.0;
+    if (a == 0.0f || b == 0.0f) return 0.0f;
     uint ua = floatBitsToUint(a), ub = floatBitsToUint(b);
     uint ea = (ua >> 23) & 0xFFu, eb = (ub >> 23) & 0xFFu;
     // Denormal operands count as zero (MAD den·inf + 1.5 = 1.5).
-    if (ea == 0u || eb == 0u) return 0.0;
+    if (ea == 0u || eb == 0u) return 0.0f;
     if (ea == 0xFFu || eb == 0xFFu) return canon_nan(a * b);
     uint hi, lo;
     umulExtended((ua & 0x7FFFFFu) | 0x800000u, (ub & 0x7FFFFFu) | 0x800000u, hi, lo);
@@ -84,7 +84,7 @@ float hw_sum(vec4 t) {
     if (any(equal(e, uvec4(0xFFu)))) return canon_nan(t.x + t.y + t.z + t.w);
     // (denormals count as zero)
     uint emax = max(max(e.x, e.y), max(e.z, e.w));
-    if (emax == 0u) return 0.0;
+    if (emax == 0u) return 0.0f;
     int s = 0;
     for (uint i = 0u; i < 4u; i++) {
         uint d = emax - e[i];
@@ -93,7 +93,7 @@ float hw_sum(vec4 t) {
         int m = int((((u[i] & 0x7FFFFFu) | 0x800000u) << 5) >> d);
         s += (u[i] >> 31) != 0u ? -m : m;
     }
-    if (s == 0) return 0.0;
+    if (s == 0) return 0.0f;
     uint a = uint(abs(s));
     int msb = findMSB(a);
     if (msb > 23) a &= ~((1u << uint(msb - 23)) - 1u);   // truncate to 24 bits
@@ -101,25 +101,25 @@ float hw_sum(vec4 t) {
     // a denormal result flushes to zero (1.5·2^-126 - 2^-126).
     int re = int(emax) - 155 + msb + 127;
     if (re >= 255) return uintBitsToFloat((s < 0 ? 0x80000000u : 0u) | 0x7F7FFFFFu);
-    if (re <= 0) return 0.0;
+    if (re <= 0) return 0.0f;
     float r = ldexp(float(a), int(emax) - 155);
     return s < 0 ? -r : r;
 }
-float hw_add1(float a, float b) { return hw_sum(vec4(a, b, 0.0, 0.0)); }
+float hw_add1(float a, float b) { return hw_sum(vec4(a, b, 0.0f, 0.0f)); }
 vec4 hw_add(vec4 a, vec4 b) {
     return vec4(hw_add1(a.x, b.x), hw_add1(a.y, b.y), hw_add1(a.z, b.z), hw_add1(a.w, b.w));
 }
-float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(hw_mul(vec4(a, 0.0), vec4(b, 0.0)).xyz, 0.0)); }
+float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(XYZ(hw_mul(vec4(a, 0.0f), vec4(b, 0.0f))), 0.0f)); }
 float hw_dot4(vec4 a, vec4 b) { return hw_sum(hw_mul(a, b)); }
 
-void write_masked(inout vec4 dst, vec4 v, uint mask) {
+void write_masked(INOUT(vec4) dst, vec4 v, uint mask) {
     if ((mask & 8u) != 0u) dst.x = v.x;
     if ((mask & 4u) != 0u) dst.y = v.y;
     if ((mask & 2u) != 0u) dst.z = v.z;
     if ((mask & 1u) != 0u) dst.w = v.w;
 }
 
-void run_program(uint start) {
+void run_program(uint start) { PROF_COUNT(prog_runs++);
     [[dont_unroll]] for (uint slot = start; slot < 136u; slot++) {
         uint b = VS_PROGRAM_DW + slot * 4u;
         uvec4 w = uvec4(gpu.data[b], gpu.data[b + 1u], gpu.data[b + 2u], gpu.data[b + 3u]);
@@ -134,18 +134,18 @@ void run_program(uint start) {
         uint c_r = (fld(w, 2u, 0u, 2u) << 2) | fld(w, 3u, 30u, 2u);
         vec4 C = operand(fld(w, 3u, 28u, 2u), c_r, vidx, cidx, rel, fld(w, 2u, 10u, 1u), c_swz);
 
-        vec4 m = vec4(0.0);
+        vec4 m = vec4(0.0f);
         switch (mac) {
         case 1u:  m = A; break;                                     // MOV
         case 2u:  m = hw_mul(A, B); break;                          // MUL
         case 3u:  m = hw_add(A, C); break;                          // ADD
         case 4u:  m = hw_add(hw_mul(A, B), C); break;               // MAD
-        case 5u:  m = vec4(hw_dot3(A.xyz, B.xyz)); break;           // DP3
+        case 5u:  m = vec4(hw_dot3(XYZ(A), XYZ(B))); break;           // DP3
         case 6u:                                                    // DPH
-            m = vec4(hw_sum(vec4(hw_mul(vec4(A.xyz, 1.0), B).xyz, B.w)));
+            m = vec4(hw_sum(vec4(XYZ(hw_mul(vec4(XYZ(A), 1.0f), B)), B.w)));
             break;
         case 7u:  m = vec4(hw_dot4(A, B)); break;                   // DP4
-        case 8u:  m = vec4(1.0, hw_mul(A.yyyy, B.yyyy).y, A.z, B.w); break; // DST
+        case 8u:  m = vec4(1.0f, hw_mul(YYYY(A), YYYY(B)).y, A.z, B.w); break; // DST
         // MIN / MAX select an operand in the same sign-magnitude order
         // (MAX(1.5, NaN) = NaN, MIN(1.5, -qNaN) = -qNaN, MAX(-0, +0) = +0).
         case 9u:  m = mix(A, B, lessThan(order_key(B), order_key(A))); break;   // MIN
@@ -161,16 +161,16 @@ void run_program(uint start) {
             // reads return zero (Vertex_shader_exceptional_ILU ARL page:
             // inf, NaN, ±MAX); int() of them is undefined in GLSL.
             a0 = (floatBitsToUint(A.x) & 0x7FFFFFFFu) >= 0x4B000000u ? 0x40000000
-               : int(floor(A.x + 0.001));
+               : int(floor(A.x + 0.001f));
             break;
         default: break;
         }
-        vec4 il = vec4(0.0);
+        vec4 il = vec4(0.0f);
         switch (ilu) {
         case 1u: il = C; break;                                     // MOV
-        case 2u: il = vec4(1.0 / C.x); break;                       // RCP
+        case 2u: il = vec4(1.0f / C.x); break;                       // RCP
         case 3u: {                                                  // RCC
-            float v = 1.0 / C.x;
+            float v = 1.0f / C.x;
             // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
             // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
             // put 1/(2^-65) at exactly 2^64).  The sign is the operand's
@@ -193,16 +193,16 @@ void run_program(uint start) {
             float inf = uintBitsToFloat(0x7F800000u);
             if ((cb & 0x7FFFFFFFu) > 0x7F800000u) {
                 // NaN: x = +inf, y = the operand's NaN, z = canonical NaN.
-                il = vec4(inf, C.x, uintBitsToFloat(0x7FFFFFFFu), 1.0);
+                il = vec4(inf, C.x, uintBitsToFloat(0x7FFFFFFFu), 1.0f);
             } else if (ex == 0xFFu) {
-                il = (cb >> 31) != 0u ? vec4(0.0, 0.0, 0.0, 1.0) : vec4(inf, 0.0, inf, 1.0);
+                il = (cb >> 31) != 0u ? vec4(0.0f, 0.0f, 0.0f, 1.0f) : vec4(inf, 0.0f, inf, 1.0f);
             } else if (ex == 0u) {
-                il = vec4(1.0, 0.0, 1.0, 1.0);
+                il = vec4(1.0f, 0.0f, 1.0f, 1.0f);
             } else {
                 int fl; float fr, ft;
                 if ((cb >> 31) == 0u) {
                     float fv = floor(C.x);
-                    fl = int(min(fv, 128.0));
+                    fl = int(min(fv, 128.0f));
                     fr = C.x - fv;   // exact: 2^-24 gives y = 2^-24
                     ft = fr;
                 } else {
@@ -223,24 +223,24 @@ void run_program(uint start) {
                     }
                     fl = -int(min(ip, 0x40000000u)) - (fb != 0u ? 1 : 0);
                     uint fu = 0x800000u - fb;   // 1.0 when fb is 0
-                    fr = float(fu) * (1.0 / 8388608.0);
-                    ft = float(fu & 0x7FFFFFu) * (1.0 / 8388608.0);
+                    fr = float(fu) * (1.0f / 8388608.0f);
+                    ft = float(fu & 0x7FFFFFu) * (1.0f / 8388608.0f);
                 }
-                float x = fl < -126 ? 0.0 : exp2(float(fl));
-                il = vec4(x, fr, fl < -126 ? 0.0 : x * exp2(ft), 1.0);
+                float x = fl < -126 ? 0.0f : exp2(float(fl));
+                il = vec4(x, fr, fl < -126 ? 0.0f : x * exp2(ft), 1.0f);
             }
             break;
         }
         case 6u: {                                                  // LOG
             uint cb = floatBitsToUint(C.x), a = cb & 0x7FFFFFFFu;
             float inf = uintBitsToFloat(0x7F800000u);
-            if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0);     // NaN passes through
-            else if (a == 0x7F800000u) il = vec4(inf, 1.0, inf, 1.0);
-            else if ((a >> 23) == 0u) il = vec4(-inf, 1.0, -inf, 1.0); // zero, denormal
+            if (a > 0x7F800000u) il = vec4(C.x, C.x, C.x, 1.0f);     // NaN passes through
+            else if (a == 0x7F800000u) il = vec4(inf, 1.0f, inf, 1.0f);
+            else if ((a >> 23) == 0u) il = vec4(-inf, 1.0f, -inf, 1.0f); // zero, denormal
             else {
                 float e = float(int(a >> 23) - 127);
                 float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
-                il = vec4(e, m, e + log2(m), 1.0);
+                il = vec4(e, m, e + log2(m), 1.0f);
             }
             break;
         }
@@ -249,20 +249,20 @@ void run_program(uint start) {
             float inf = uintBitsToFloat(0x7F800000u), cnan = uintBitsToFloat(0x7FFFFFFFu);
             // y: the operand's x when its sign is clear (+NaN and denormals
             // too), else 0.
-            float d = (xb >> 31) != 0u ? 0.0 : C.x;
+            float d = (xb >> 31) != 0u ? 0.0f : C.x;
             float s;
-            if ((xb >> 31) != 0u || ((xb >> 23) & 0xFFu) == 0u) s = 0.0;   // x <= 0
-            else if (((wb >> 23) & 0xFFu) == 0u) s = 1.0;                   // power 0
+            if ((xb >> 31) != 0u || ((xb >> 23) & 0xFFu) == 0u) s = 0.0f;   // x <= 0
+            else if (((wb >> 23) & 0xFFu) == 0u) s = 1.0f;                   // power 0
             else if ((wb & 0x7FFFFFFFu) > 0x7F800000u || (yb & 0x7FFFFFFFu) > 0x7F800000u) s = cnan;
-            else if ((yb >> 31) != 0u || ((yb >> 23) & 0xFFu) == 0u) s = (wb >> 31) != 0u ? inf : 0.0;
-            else if (yb == 0x7F800000u) s = (wb >> 31) != 0u ? 0.0 : inf;
+            else if ((yb >> 31) != 0u || ((yb >> 23) & 0xFFu) == 0u) s = (wb >> 31) != 0u ? inf : 0.0f;
+            else if (yb == 0x7F800000u) s = (wb >> 31) != 0u ? 0.0f : inf;
             else {
                 // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
                 // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
-                float p = log2(C.y) * clamp(C.w, -128.0, uintBitsToFloat(0x42FFFFFFu));
-                s = p >= 128.0 ? inf : (p < -126.0 ? 0.0 : exp2(p));
+                float p = log2(C.y) * clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
+                s = p >= 128.0f ? inf : (p < -126.0f ? 0.0f : exp2(p));
             }
-            il = vec4(1.0, d, s, 1.0);
+            il = vec4(1.0f, d, s, 1.0f);
             break;
         }
         default: break;

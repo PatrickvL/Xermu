@@ -41,28 +41,28 @@ uint src_read16(uint addr) {
 
 vec4 decode_attribute(uint fmt, uint addr) {
     uint type = fmt & 0xFu, comps = (fmt >> 4) & 0xFu;
-    vec4 r = vec4(0.0, 0.0, 0.0, 1.0);
+    vec4 r = vec4(0.0f, 0.0f, 0.0f, 1.0f);
     if (type == 2u) {
         for (uint c = 0u; c < min(comps, 4u); c++)
             r[c] = uintBitsToFloat(src_read32(addr + c * 4u));
     } else if (type == 0u || type == 4u) {
         uint d = src_read32(addr);
-        vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0;
-        r = type == 0u ? b.zyxw : b;   // D3DCOLOR is BGRA in memory
+        vec4 b = vec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24) / 255.0f;
+        r = type == 0u ? ZYXW(b) : b;   // D3DCOLOR is BGRA in memory
         // Fewer than 4 components: the rest are (0, 0, 1) as for the
         // other types, not the bytes that follow (the next attribute).
-        for (uint c = comps; c < 4u; c++) r[c] = c == 3u ? 1.0 : 0.0;
+        for (uint c = comps; c < 4u; c++) r[c] = c == 3u ? 1.0f : 0.0f;
     } else if (type == 1u || type == 5u) {
         for (uint c = 0u; c < min(comps, 4u); c++) {
             int v = int(src_read16(addr + c * 2u) << 16) >> 16;
-            r[c] = type == 1u ? max(float(v) / 32767.0, -1.0) : float(v);
+            r[c] = type == 1u ? max(float(v) / 32767.0f, -1.0f) : float(v);
         }
     } else if (type == 6u) {
         // CMP: 11:11:10 signed normalized.
         uint d = src_read32(addr);
-        r.x = float(int(d << 21) >> 21) / 1023.0;
-        r.y = float(int(d << 10) >> 21) / 1023.0;
-        r.z = float(int(d) >> 22) / 511.0;
+        r.x = float(int(d << 21) >> 21) / 1023.0f;
+        r.y = float(int(d << 10) >> 21) / 1023.0f;
+        r.z = float(int(d) >> 22) / 511.0f;
     }
     return r;
 }
