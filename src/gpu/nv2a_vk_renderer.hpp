@@ -170,7 +170,9 @@ struct PfifoControlBlock {
                                  //    submit_target_ns), and drivers that cap a shader
                                  //    invocation's loop iterations (llvmpipe: 65535 in all)
                                  //    get a smaller one
-    uint32_t reserved[1];        // 63
+    uint32_t clear_slots;        // 63 clears a batch may hold (CPU -> GPU; 0 = 1): CLEAR_SLOTS
+                                 //    when its raster passes are recorded with CPU-known
+                                 //    counts, else 1 (see clear_list)
     // RAM written by the GPU in this render: { offset, size } pairs, for the
     // copy-back when RAM is a mirror.
     static constexpr uint32_t MAX_DIRTY = 1024;
@@ -249,6 +251,13 @@ struct PfifoControlBlock {
     // valid, limit } (CPU -> GPU, PusherRegs::tiles).
     uint32_t two_d[32];                 // 3600..3631
     uint32_t pfb_tiles[16];             // 3632..3647
+    uint32_t reserved_list[448];        // 3648..4095
+    // The batch's further clears: a run of clears without draws in between
+    // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
+    // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
+    // clear[0] counts them.  The clear pass dispatches them in order.
+    static constexpr uint32_t CLEAR_SLOTS = 256;
+    uint32_t clear_list[CLEAR_SLOTS - 1][16];   // 4096..8175
 };
 static_assert(offsetof(PfifoControlBlock, clear) == 2112 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, status) == 33 * 4, "mirrored in the shaders");
@@ -263,6 +272,8 @@ static_assert(offsetof(PfifoControlBlock, carry_slot) == 2800 * 4, "mirrored in 
 static_assert(offsetof(PfifoControlBlock, carry_values) == 2816 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, attr_carry_mask) == 2811 * 4 &&
               offsetof(PfifoControlBlock, attr_carry) == 3584 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, clear_slots) == 63 * 4 &&
+              offsetof(PfifoControlBlock, clear_list) == 4096 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, two_d) == 3600 * 4 &&
               offsetof(PfifoControlBlock, pfb_tiles) == 3632 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");

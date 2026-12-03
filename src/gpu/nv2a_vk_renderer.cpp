@@ -1165,6 +1165,16 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
         vkCmdDispatchIndirect(cmd, state_buffer, ctl_off + offsetof(PfifoControlBlock, clear) + 4);
         barrier_all(cmd);
+        // The batch's further clears (CPU-known count: the range paths, see
+        // clear_slots), in order.
+        const uint32_t clears = range ? std::min(ctl()->clear[0], PfifoControlBlock::CLEAR_SLOTS) : 1;
+        for (uint32_t n = 1; n < clears; ++n) {
+            pc = { SURFACE_CLEAR, render_scale, n, 0 };
+            vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
+            vkCmdDispatchIndirect(cmd, state_buffer,
+                                  ctl_off + offsetof(PfifoControlBlock, clear_list) + VkDeviceSize(n - 1) * 64 + 4);
+            barrier_all(cmd);
+        }
     }
     profiler.mark(cmd, iteration, P::CLEAR + 1);
 
@@ -1333,6 +1343,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // driver's own limit (llvmpipe).
     auto loop_budget = [&] { return parser_loop_budget ? std::min(parser_loop_budget, parse_budget) : parse_budget; };
     c->loop_budget = loop_budget();
+    // A run of clears is one batch where its raster passes are recorded
+    // with the CPU-known clear count (all paths but the GPU parser's
+    // batched iterations, below).
+    c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
@@ -1611,6 +1625,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         uint32_t iterations = 1, parses = 0;
         for (uint32_t submit = 0; parses < MAX_ITERATIONS && c->status == 1 && !gpu_fault::device_lost(); ++submit) {
             const bool split = iterations == 1;
+            c->clear_slots = split ? PfifoControlBlock::CLEAR_SLOTS : 1;
             const uint32_t n = std::min(iterations, MAX_ITERATIONS - parses);
             submission(n, [&] {
                 for (uint32_t i = 0; i < n; ++i)

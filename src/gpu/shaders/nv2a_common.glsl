@@ -101,6 +101,7 @@ CONST uint CTL_PENDING_KIND   = CTL_DW + 58;
 CONST uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
 CONST uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
 CONST uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
+CONST uint CTL_CLEAR_SLOTS    = CTL_DW + 63; // see PfifoControlBlock::clear_slots
 CONST uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 CONST uint MAX_DIRTY          = 1024;
 CONST uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
@@ -132,6 +133,7 @@ CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
 CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
 CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
 CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
+CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 CONST uint CARRY_OUTPUTS      = 1u << 5;

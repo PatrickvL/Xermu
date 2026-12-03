@@ -5,8 +5,8 @@
 // mode 0 (load):  RAM surface → render target, before a batch's draws.
 // mode 1 (store): render target → RAM surface, after them; only inside the
 //                 surface clip rectangle (the NV2A clips there).
-// mode 2 (clear): the pending colour / Z / stencil clear, in RAM (before
-//                 the load).
+// mode 2 (clear): one of the batch's colour / Z / stencil clears, in RAM
+//                 (before the load; see clear_slot).
 // mode 3 (cull):  zero the instance count of the draw command slots past
 //                 the batch's draw count, for devices that draw a fixed
 //                 MAX_DRAWS slots (no drawIndirectCount, or the portable
@@ -30,8 +30,12 @@ layout(set = 0, binding = 3, r32ui) uniform uimage2D zt;
 layout(push_constant) uniform PushConstants {
     uint mode;     // 0 = load, 1 = store, 2 = clear, 3 = cull
     uint scale;    // internal render scale (1 = native)
-    uint pc_pad0, pc_pad1;
+    uint clear_slot; // clear: n = the batch's clear n (0: CTL_CLEAR, else CTL_CLEAR_LIST slot n - 1)
+    uint pc_pad1;
 };
+
+// The clear's parameters (layout of PfifoControlBlock::clear).
+uint clear_base() { return clear_slot == 0u ? CTL_CLEAR : CTL_CLEAR_LIST + (clear_slot - 1u) * 16u; }
 
 // Byte address of surface pixel (x, y): pitch-linear, or swizzled (bits of
 // x and y interleaved, x first, over the log2 dimensions in the format).
@@ -60,36 +64,37 @@ void ram_write8_masked(uint addr, uint v) {
     atomicOr(ram.d[word >> 2], (v & 0xFFu) << shift);
 }
 
-void clear_zeta_pixel(uint x, uint y, uint flags) {
-    uint format = gpu.data[CTL_CLEAR + 6u];
-    uint zpitch = gpu.data[CTL_CLEAR + 14u] & 0xFFFFu, kind = gpu.data[CTL_CLEAR + 14u] >> 16;
-    uint value = gpu.data[CTL_CLEAR + 15u];
+void clear_zeta_pixel(uint cb, uint x, uint y, uint flags) {
+    uint format = gpu.data[cb + 6u];
+    uint zpitch = gpu.data[cb + 14u] & 0xFFFFu, kind = gpu.data[cb + 14u] >> 16;
+    uint value = gpu.data[cb + 15u];
     if (kind == 1u) {
         if ((flags & 1u) == 0u) return;
-        uint addr = pixel_address(gpu.data[CTL_CLEAR + 13u], zpitch, format, x, y, 2u);
+        uint addr = pixel_address(gpu.data[cb + 13u], zpitch, format, x, y, 2u);
         ram_write16_masked(addr, value, 0xFFFFu);
         return;
     }
     // Z24S8: Z [31:8], stencil [7:0].
     uint m = ((flags & 1u) != 0u ? 0xFFFFFF00u : 0u) | ((flags & 2u) != 0u ? 0xFFu : 0u);
-    uint addr = pixel_address(gpu.data[CTL_CLEAR + 13u], zpitch, format, x, y, 4u);
+    uint addr = pixel_address(gpu.data[cb + 13u], zpitch, format, x, y, 4u);
     uint old = m == 0xFFFFFFFFu ? 0u : ram_read32(addr);
     ram_write32(addr, (old & ~m) | (value & m));
 }
 
 void clear_pixel() {
-    uint x = gl_GlobalInvocationID.x + gpu.data[CTL_CLEAR + 7u];
-    uint y = gl_GlobalInvocationID.y + gpu.data[CTL_CLEAR + 8u];
-    if (x >= gpu.data[CTL_CLEAR + 9u] || y >= gpu.data[CTL_CLEAR + 10u]) return;
-    uint flags0 = gpu.data[CTL_CLEAR + 12u];
-    if ((flags0 & 3u) != 0u) clear_zeta_pixel(x, y, flags0);
+    uint cb = clear_base();
+    uint x = gl_GlobalInvocationID.x + gpu.data[cb + 7u];
+    uint y = gl_GlobalInvocationID.y + gpu.data[cb + 8u];
+    if (x >= gpu.data[cb + 9u] || y >= gpu.data[cb + 10u]) return;
+    uint flags0 = gpu.data[cb + 12u];
+    if ((flags0 & 3u) != 0u) clear_zeta_pixel(cb, x, y, flags0);
     if ((flags0 & 0xF0u) == 0u) return;
-    uint format = gpu.data[CTL_CLEAR + 6u];
+    uint format = gpu.data[cb + 6u];
     uint fmt = format & 0xFu;
-    uint value = gpu.data[CTL_CLEAR + 11u];
-    uint flags = gpu.data[CTL_CLEAR + 12u];
+    uint value = gpu.data[cb + 11u];
+    uint flags = gpu.data[cb + 12u];
     uint bpp = surface_color_bpp(fmt);
-    uint addr = pixel_address(gpu.data[CTL_CLEAR + 4u], gpu.data[CTL_CLEAR + 5u], format, x, y, bpp);
+    uint addr = pixel_address(gpu.data[cb + 4u], gpu.data[cb + 5u], format, x, y, bpp);
     // CLEAR_SURFACE bits 4..7 = R, G, B, A.
     uint mask = 0u;
     if ((flags & 0x10u) != 0u) mask |= 0x00FF0000u;

@@ -1362,19 +1362,23 @@ void clear_surface(uint flags) {
     if (pitch == 0u || fmt == 0u || fmt > 8u) flags &= ~0xF0u;
     if ((pg_read(NV097_SET_SURFACE_PITCH) >> 16) == 0u) flags &= ~3u;
     if ((flags & 0xF3u) == 0u) return;
-    gpu.data[CTL_CLEAR + 0u] = 1u;
-    gpu.data[CTL_CLEAR + 1u] = (x1 - x0 + 7u) / 8u;
-    gpu.data[CTL_CLEAR + 2u] = (y1 - y0 + 7u) / 8u;
-    gpu.data[CTL_CLEAR + 3u] = 1u;
-    gpu.data[CTL_CLEAR + 4u] = fb_offset;
-    gpu.data[CTL_CLEAR + 5u] = pitch;
-    gpu.data[CTL_CLEAR + 6u] = format;
-    gpu.data[CTL_CLEAR + 7u] = x0;
-    gpu.data[CTL_CLEAR + 8u] = y0;
-    gpu.data[CTL_CLEAR + 9u] = x1;
-    gpu.data[CTL_CLEAR + 10u] = y1;
-    gpu.data[CTL_CLEAR + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
-    gpu.data[CTL_CLEAR + 12u] = flags;
+    // The batch's next clear slot (ends_batch keeps one free): clear[]
+    // first, then the clear list; CTL_CLEAR + 0 counts them.
+    uint n = gpu.data[CTL_CLEAR];
+    uint cb = n == 0u ? CTL_CLEAR : CTL_CLEAR_LIST + (n - 1u) * 16u;
+    gpu.data[cb + 0u] = 1u;
+    gpu.data[cb + 1u] = (x1 - x0 + 7u) / 8u;
+    gpu.data[cb + 2u] = (y1 - y0 + 7u) / 8u;
+    gpu.data[cb + 3u] = 1u;
+    gpu.data[cb + 4u] = fb_offset;
+    gpu.data[cb + 5u] = pitch;
+    gpu.data[cb + 6u] = format;
+    gpu.data[cb + 7u] = x0;
+    gpu.data[cb + 8u] = y0;
+    gpu.data[cb + 9u] = x1;
+    gpu.data[cb + 10u] = y1;
+    gpu.data[cb + 11u] = pg_read(NV097_SET_COLOR_CLEAR_VALUE);
+    gpu.data[cb + 12u] = flags;
     bool swz = ((format >> 8) & 0xFu) == 2u;   // (swizzled: the whole surface)
     if ((flags & 0xF0u) != 0u) {
         uint bpp = surface_color_bpp(fmt);
@@ -1384,13 +1388,14 @@ void clear_surface(uint flags) {
     if ((flags & 3u) != 0u) {
         uint zoff = zeta_surface_addr();
         uint zpitch = pg_read(NV097_SET_SURFACE_PITCH) >> 16;
-        gpu.data[CTL_CLEAR + 13u] = zoff;
-        gpu.data[CTL_CLEAR + 14u] = zpitch | (zk << 16);
-        gpu.data[CTL_CLEAR + 15u] = pg_read(NV097_SET_ZSTENCIL_CLEAR_VALUE);
+        gpu.data[cb + 13u] = zoff;
+        gpu.data[cb + 14u] = zpitch | (zk << 16);
+        gpu.data[cb + 15u] = pg_read(NV097_SET_ZSTENCIL_CLEAR_VALUE);
         uint zbpp = zk == 1u ? 2u : 4u;
         if (swz) mark_dirty(zoff, surface_bytes(format, sr, zpitch, zbpp));
         else     mark_dirty(zoff + y0 * zpitch, (y1 - y0 - 1u) * zpitch + x1 * zbpp);
     }
+    gpu.data[CTL_CLEAR + 0u] = n + 1u;
 }
 
 // ===================== Kelvin methods ======================================
@@ -1706,8 +1711,14 @@ bool ends_batch(uint subch, uint method, uint d) {
         return batch_has_draws || gpu.data[CTL_CLEAR] != 0u ||
                (gpu.data[CTL_PENDING_KIND] != KIND_NONE && pg_read(NV097_SET_BEGIN_END) == 0u);
     if (((g_kelvin >> subch) & 1u) == 0u) return false;
-    // One clear per iteration (the clear pass runs before the draws).
-    if (method == NV097_CLEAR_SURFACE && gpu.data[CTL_CLEAR] != 0u) return true;
+    // A run of clears is one batch while its slots last (CTL_CLEAR_SLOTS;
+    // the clear pass runs before the draws: a clear after draws ends the
+    // batch, below).
+    if (method == NV097_CLEAR_SURFACE) {
+        uint slots = gpu.data[CTL_CLEAR_SLOTS];
+        uint used = gpu.data[CTL_CLEAR];
+        if (used >= max(slots, 1u)) return true;
+    }
     if (!batch_has_draws) return false;
     // The surfaces: their offsets are relative to the colour / zeta DMA
     // objects, so a new object moves the surface as much as a new offset
