@@ -402,6 +402,11 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
+    // The title's parser: the mode's, Auto starting on the CPU and measuring
+    // anew (reset_state() above invalidated the CPU parser's state copy).
+    cpu_pusher = pusher_mode != PusherMode::Gpu;
+    choice = PusherChoice{};
+    gpu_parse_cost_ns = 0;
     need_parser_pipeline();
     return true;
 }
@@ -698,16 +703,23 @@ VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t 
 // ubershaders, seconds each on a cold driver shader cache (logged with its
 // time), so they build in parallel, and the caller goes on meanwhile.
 void Nv2aVkRenderer::start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out,
-                                          std::function<VkPipeline()> build) {
+                                          std::function<VkPipeline()> build, bool required) {
     if (pipeline_threads.empty()) pipeline_builds_start = std::chrono::steady_clock::now();
-    pipeline_weight_total += weight;
-    pipeline_builds_pending.fetch_add(1, std::memory_order_acq_rel);
-    pipeline_threads.emplace_back([this, what, weight, out, build = std::move(build)] {
+    if (required) {
+        pipeline_weight_total += weight;
+        pipeline_builds_pending.fetch_add(1, std::memory_order_acq_rel);
+    }
+    pipeline_threads.emplace_back([this, what, weight, out, required, build = std::move(build)] {
         const auto t0 = std::chrono::steady_clock::now();
         *out = build();
-        if (!*out) pipeline_build_failed.store(true, std::memory_order_relaxed);
+        if (!*out && required) pipeline_build_failed.store(true, std::memory_order_relaxed);
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         xlog::print(xlog::Level::debug, "[nv2a_vk] %s pipeline: %.1f s\n", what, secs);
+        if (!required) {   // (the GLSL parser's, see parser_pipeline_done)
+            parser_pipeline_done.store(true, std::memory_order_release);
+            parser_pipeline_done.notify_all();
+            return;
+        }
         pipeline_weight_done.fetch_add(weight, std::memory_order_acq_rel);
         if (pipeline_builds_pending.fetch_sub(1, std::memory_order_acq_rel) == 1) {
             xlog::print(xlog::Level::info, "[nv2a_vk] pipelines ready after %.1f s\n", pipeline_build_seconds());
@@ -720,23 +732,103 @@ bool Nv2aVkRenderer::wait_pipelines() {
     for (uint32_t n = pipeline_builds_pending.load(std::memory_order_acquire); n != 0;
          n = pipeline_builds_pending.load(std::memory_order_acquire))
         pipeline_builds_pending.wait(n, std::memory_order_acquire);
+    if (parser_pipeline_required) {
+        while (!parser_pipeline_done.load(std::memory_order_acquire))
+            parser_pipeline_done.wait(false, std::memory_order_acquire);
+        if (!pushbuf_pipeline) return false;
+    }
     return !pipeline_build_failed.load(std::memory_order_relaxed);
 }
 
+void Nv2aVkRenderer::choose_pusher() {
+    if (pusher_mode != PusherMode::Auto || choice.phase == PusherChoice::Decided) return;
+    using clk = std::chrono::steady_clock;
+    constexpr double WARMUP_S = 1.0, CPU_S = 0.75, GPU_S = 1.0;
+    constexpr uint64_t MIN_METHODS = 2000;   // fewer in a window: too little to tell
+    const clk::time_point now = clk::now();
+    const PfifoControlBlock* c = ctl();
+    using P = PusherChoice;
+    auto next = [&](P::Phase p) {
+        choice.phase = p;
+        choice.window_start = now;
+        choice.methods_at_window = c->stat_methods;
+    };
+    if (choice.window_start == clk::time_point{}) { next(P::Warmup); return; }
+    const double secs = std::chrono::duration<double>(now - choice.window_start).count();
+    const uint64_t window_methods = uint32_t(c->stat_methods - choice.methods_at_window);
+    switch (choice.phase) {
+    case P::Warmup:
+        if (secs >= WARMUP_S) next(P::Cpu1);
+        break;
+    case P::Cpu1:
+        if (secs < CPU_S) break;
+        choice.methods[0] += window_methods;
+        next(P::WaitGpu);
+        [[fallthrough]];
+    case P::WaitGpu:
+        if (!parser_pipeline_done.load(std::memory_order_acquire)) break;
+        if (!pushbuf_pipeline) {   // (the GLSL parser's pipeline failed to build)
+            xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: CPU (no GPU parser pipeline)\n");
+            choice.phase = P::Decided;
+            break;
+        }
+        cpu_pusher = false;
+        gpu_parse_cost_ns = 0;
+        next(P::Gpu);
+        break;
+    case P::Gpu:
+        if (secs < GPU_S) break;
+        choice.cost_ns[1] = gpu_parse_cost_ns;
+        choice.methods[1] = window_methods;
+        cpu_pusher = true;
+        cpu_parser.invalidate();   // (the GPU parser wrote the state buffer)
+        next(P::Cpu2);
+        break;
+    case P::Cpu2: {
+        if (secs < CPU_S) break;
+        choice.methods[0] += window_methods;
+        choice.phase = P::Decided;
+        const double cpu = choice.methods[0] ? choice.cost_ns[0] / double(choice.methods[0]) : 0.0;
+        const double gpu = choice.methods[1] ? choice.cost_ns[1] / double(choice.methods[1]) : 0.0;
+        const bool enough = choice.methods[0] >= MIN_METHODS && choice.methods[1] >= MIN_METHODS;
+        // The GPU only when clearly cheaper: the CPU parser leaves the GPU
+        // and its queue to the raster passes.
+        cpu_pusher = !(enough && gpu < 0.8 * cpu);
+        if (enough)
+            xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: %s (measured: CPU %.1f ns per method "
+                                           "over %llu, GPU %.1f ns per method over %llu)\n",
+                        cpu_pusher ? "CPU" : "GPU", cpu, (unsigned long long)choice.methods[0], gpu,
+                        (unsigned long long)choice.methods[1]);
+        else
+            xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: CPU (too few methods to measure: %llu, %llu)\n",
+                        (unsigned long long)choice.methods[0], (unsigned long long)choice.methods[1]);
+        break;
+    }
+    case P::Decided:
+        break;
+    }
+}
+
 void Nv2aVkRenderer::need_parser_pipeline() {
-    if (cpu_pusher || parser_pipeline_started || !device) return;
+    if (pusher_mode == PusherMode::Gpu) parser_pipeline_required = true;
+    if (pusher_mode == PusherMode::Cpu || parser_pipeline_started || !device) return;
     parser_pipeline_started = true;
+    // (Counted in the progress when it is waited for.)
+    const bool counted = parser_pipeline_required;
+    if (counted) pipeline_weight_total += spv_pushbuf_parse_comp_size;
     // Specialization constant 0: the workgroup size (parser_lanes).
-    start_pipeline_build("push buffer parser", spv_pushbuf_parse_comp_size, &pushbuf_pipeline, [this] {
+    start_pipeline_build("push buffer parser", spv_pushbuf_parse_comp_size, &pushbuf_pipeline, [this, counted] {
         const VkSpecializationMapEntry lanes_entry = { 0, 0, sizeof(uint32_t) };
         const VkSpecializationInfo lanes_spec = { 1, &lanes_entry, sizeof(uint32_t), &parser_lanes };
-        return create_compute_pipeline(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
-    });
+        VkPipeline p = create_compute_pipeline(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
+        if (counted) pipeline_weight_done.fetch_add(spv_pushbuf_parse_comp_size, std::memory_order_acq_rel);
+        return p;
+    }, false);
 }
 
 bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
-    // The GLSL parser only when it is used (the CPU pusher parses by
-    // default): its ubershader takes the longest to compile.
+    // The GLSL parser when it is or may be used (Gpu, Auto): its ubershader
+    // takes the longest to compile.
     need_parser_pipeline();
     // The store gets a pipeline object of its own although the shader is
     // the same: Mesa ANV (22.3) keeps running a stale compute pipeline when
@@ -810,13 +902,15 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         // invocations are CPU loops; a barrier switches between all of
         // them).
         // XERMU_VK_PARSE_LANES overrides it.
-        // The push buffer parser runs on the CPU by default (the CPU pusher,
-        // reading a host copy of the state buffer); XERMU_PUSHER=gpu selects
-        // the GLSL parser.
-        cpu_pusher = true;
-        if (const char* e = getenv("XERMU_PUSHER")) cpu_pusher = strcmp(e, "gpu") != 0;
-        xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser on the %s (XERMU_PUSHER=%s)\n",
-                    cpu_pusher ? "CPU" : "GPU", cpu_pusher ? "cpu" : "gpu");
+        // Which push buffer parser (see pusher_mode): XERMU_PUSHER=auto|cpu|gpu
+        // overrides the caller's choice.
+        if (const char* e = getenv("XERMU_PUSHER"); e && *e) {
+            if (pusher_mode_from_name(e, pusher_mode)) pusher_mode_env = true;
+            else xlog::print(xlog::Level::warning, "[nv2a_vk] XERMU_PUSHER=%s: not auto, cpu or gpu\n", e);
+        }
+        cpu_pusher = pusher_mode != PusherMode::Gpu;
+        xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: %s%s\n", pusher_mode_name(pusher_mode),
+                    pusher_mode == PusherMode::Auto ? " (measured on the title: CPU or GPU)" : "");
         parser_lanes = p12.driverID == VK_DRIVER_ID_MESA_LLVMPIPE ? 1u : 128u;
         if (const char* e = getenv("XERMU_VK_PARSE_LANES")) parser_lanes = uint32_t(strtoul(e, nullptr, 0));
         parser_lanes = std::clamp(parser_lanes, 1u, std::min(p2.properties.limits.maxComputeWorkGroupSize[0],
@@ -1193,6 +1287,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) return;
+    choose_pusher();
+    const bool measure_cpu = cpu_pusher && (choice.phase == PusherChoice::Cpu1 || choice.phase == PusherChoice::Cpu2);
+    const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
 
     profiler.begin_render();
     const uint32_t methods_before = c->stat_methods;
@@ -1292,7 +1389,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, 2);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
+        const auto t_measure = measure_gpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         submit_and_wait();
+        const double wall_ns = measure_gpu ? std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count() : 0.0;
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
         profiler.end_submit();
         raster_ns = parse_ns = total_ns = -1;
@@ -1310,6 +1409,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 parse_ns  = double((ts[2] - ts[1]) & submit_ts_mask) * submit_ns_per_tick;
             }
         }
+        // Auto's GPU parse cost (see pusher_mode): the parse part of a
+        // submission with raster passes, a parse-only submission whole
+        // (without timestamps: the whole submission either way).
+        if (measure_gpu) gpu_parse_cost_ns += split && parse_ns >= 0 ? parse_ns : wall_ns;
     };
     // After a submission whose parse took parse_ns: the next dispatches'
     // loop budget (halved while a dispatch runs over the target, doubled
@@ -1397,6 +1500,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
             c->loop_budget = 0;
             auto t_parse = profiler.now();
+            const auto t_measure = measure_cpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
             // Copy mode: the parser reads the mirror, as the GPU passes do
             // (it holds what they wrote this render), and its RAM writes go
             // to the mirror and to guest RAM.
@@ -1405,6 +1509,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
+            if (measure_cpu)
+                choice.cost_ns[0] += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count();
             ++parses;
             if (const uint32_t draws = raster_work(); draws != ~0u)
                 raster_parts(draws, [](uint32_t) { return 0u; });

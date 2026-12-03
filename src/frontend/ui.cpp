@@ -176,6 +176,23 @@ void tab_general(UiState& ui) {
                 "yet: the picture is shown from the frame buffer in RAM, at the console's resolution.  "
                 "The picture's size in the window is the Display settings' (Presentation).");
 
+    ImGui::BeginDisabled(ui.pusher_env);
+    ImGui::SetNextItemWidth(px(160));
+    {
+        const char* modes[] = {"Auto (measured)", "CPU", "GPU"};
+        const char* names[] = {"auto", "cpu", "gpu"};
+        int m = s.pusher == "cpu" ? 1 : s.pusher == "gpu" ? 2 : 0;
+        if (ImGui::Combo("Push buffer parser", &m, modes, 3)) {
+            s.pusher = names[m];
+            ui.act.settings_changed = true;
+        }
+    }
+    ImGui::EndDisabled();
+    help_marker(ui.pusher_env ? "Set by XERMU_PUSHER in the environment."
+                              : "Where the NV2A's command stream is parsed: on the CPU, or on the GPU in a "
+                                "compute shader (the same parser either way, the same picture).  Auto measures "
+                                "both on the running title and keeps the faster.  Applies when a title starts.");
+
     ImGui::BeginDisabled(ui.device_threads_env);
     if (ImGui::Checkbox("Device threads", &s.device_threads)) ui.act.settings_changed = true;
     ImGui::EndDisabled();

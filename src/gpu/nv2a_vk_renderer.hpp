@@ -367,8 +367,15 @@ struct Nv2aVkRenderer {
     uint64_t              pipeline_weight_total = 0;
     std::atomic<bool>     pipeline_build_failed{false};
     bool                  parser_pipeline_started = false;
+    // The GLSL parser's build is not counted in pipeline_builds_pending: it
+    // sets parser_pipeline_done when it ends (release; pipeline_build_failed
+    // when it failed), and is waited for only when required (PusherMode::Gpu).
+    bool                  parser_pipeline_required = false;
+    std::atomic<bool>     parser_pipeline_done{false};
+    bool parser_pipeline_ready() const { return parser_pipeline_done.load(std::memory_order_acquire) && pushbuf_pipeline; }
     std::chrono::steady_clock::time_point pipeline_builds_start;
-    void start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out, std::function<VkPipeline()> build);
+    void start_pipeline_build(const char* what, uint64_t weight, VkPipeline* out, std::function<VkPipeline()> build,
+                              bool required = true);
     VkPipeline create_compute_pipeline(const uint32_t* code, size_t words, const VkSpecializationInfo* spec = nullptr);
 
     // --- Render target (2048², covers any NV2A surface) ---
@@ -484,7 +491,10 @@ struct Nv2aVkRenderer {
               VkRenderPass present_pass, const Capabilities& caps);
     // All pipeline builds started so far are done (render() and scanout()
     // may run; they wait or draw nothing until then).
-    bool pipelines_ready() const { return pipeline_builds_pending.load(std::memory_order_acquire) == 0; }
+    bool pipelines_ready() const {
+        return pipeline_builds_pending.load(std::memory_order_acquire) == 0 &&
+               (!parser_pipeline_required || parser_pipeline_done.load(std::memory_order_acquire));
+    }
     // 0..1: the finished builds' share of all started ones (by SPIR-V size,
     // a rough measure of their compile time).
     float pipeline_progress() const {
@@ -505,10 +515,45 @@ struct Nv2aVkRenderer {
     // state buffer; the GPU runs only the raster passes.  XERMU_PUSHER=gpu
     // selects the GLSL parser.  In copy mode it reads the mirror and writes
     // both the mirror and guest RAM.
-    bool cpu_pusher = true;
-    // Starts the GLSL parser's pipeline build when the GLSL parser is used
-    // (cpu_pusher off) and it has not started yet.
+    //
+    // Which parser runs (pusher_mode, XERMU_PUSHER=auto|cpu|gpu overrides
+    // it): Cpu or Gpu that one from the start; Auto measures both on the
+    // running title and keeps the cheaper.  Auto starts on the CPU (its
+    // GLSL pipeline builds meanwhile, not waited for), then measures the
+    // parse cost per method over windows of about a second: CPU, GPU, CPU.
+    // The CPU's cost is its dispatches' time; the GPU's the parse part of
+    // its submissions (timestamps), or a whole submission's time when it
+    // only parsed (a poll, a fence: the CPU parser needs no submission for
+    // those).  Both parsers keep the same state, so the renderer can switch
+    // between two render() calls.  One decision per title (attach_guest_ram).
+    enum class PusherMode { Auto, Cpu, Gpu };
+    PusherMode pusher_mode = PusherMode::Auto;   // set before init() / attach_guest_ram()
+    bool pusher_mode_env = false;                // XERMU_PUSHER set (init())
+    static const char* pusher_mode_name(PusherMode m) {
+        return m == PusherMode::Cpu ? "cpu" : m == PusherMode::Gpu ? "gpu" : "auto";
+    }
+    static bool pusher_mode_from_name(const char* s, PusherMode& m) {
+        if (!s) return false;
+        if (!strcmp(s, "auto")) m = PusherMode::Auto;
+        else if (!strcmp(s, "cpu")) m = PusherMode::Cpu;
+        else if (!strcmp(s, "gpu")) m = PusherMode::Gpu;
+        else return false;
+        return true;
+    }
+    bool cpu_pusher = true;                      // the parser of the next render()
+    // Starts the GLSL parser's pipeline build if not yet: waited for when
+    // the mode is Gpu, in the background for Auto.
     void need_parser_pipeline();
+    // Auto's measurement (see pusher_mode).
+    struct PusherChoice {
+        enum Phase { Warmup, Cpu1, WaitGpu, Gpu, Cpu2, Decided } phase = Warmup;
+        std::chrono::steady_clock::time_point window_start{};
+        double cost_ns[2] = {};          // CPU, GPU parse cost
+        uint64_t methods[2] = {};        // methods parsed meanwhile
+        uint32_t methods_at_window = 0;  // CTL_STAT_METHODS at the window's start
+    } choice;
+    double gpu_parse_cost_ns = 0;        // accumulated by render() while the GPU parses (Auto)
+    void choose_pusher();                // before a render: the window's bookkeeping, the decision
     Nv2aCpuPusher cpu_parser;
     bool pipelined_raster = false;           // one iteration per submission, CPU-known draw counts (init())
     // Submission time budget.  A driver resets the GPU when one submission

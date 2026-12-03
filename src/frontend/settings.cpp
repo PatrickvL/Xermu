@@ -78,6 +78,7 @@ std::string settings_to_text(const Settings& s) {
     o << "\n[system]\n";
     o << "ram_mb = " << s.ram_mb << "\n";
     o << "render_scale = " << s.render_scale << "\n";
+    o << "pusher = " << s.pusher << "\n";
     o << "device_threads = " << fmt_bool(s.device_threads) << "\n";
     o << "video_encoder = " << s.video_encoder << "\n";
     o << "# av_pack: hdtv, composite, svideo, rf, scart, vga or none\n";
@@ -210,6 +211,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "render_scale") {
                 good = parse_int(v, s.render_scale);
                 s.render_scale = std::clamp(s.render_scale, 1, kMaxRenderScale);
+            }
+            else if (key == "pusher") {
+                good = v == "auto" || v == "cpu" || v == "gpu";
+                if (good) s.pusher = v;
             }
             else if (key == "device_threads") good = parse_bool(v, s.device_threads);
             else if (key == "video_encoder") {

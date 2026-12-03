@@ -1086,6 +1086,9 @@ struct App {
             void* const ram_section = nullptr;
 #endif
             if (state != AppState::Starting) {
+                // The push buffer parser setting applies per title.
+                if (!nv2a_renderer.pusher_mode_env)
+                    xbox::Nv2aVkRenderer::pusher_mode_from_name(settings.pusher.c_str(), nv2a_renderer.pusher_mode);
                 gpu_attached = nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section);
                 if (gpu_attached && !nv2a_renderer.pipelines_ready()) {
                     log("[ui] Waiting for the GPU shaders to compile");
@@ -2119,6 +2122,7 @@ int main(int argc, char** argv) {
     app.ui.library = &app.library;
     app.ui.log = &app.log_lines;
     app.ui.device_threads_env = app.device_threads_env;
+    app.ui.pusher_env = SDL_getenv("XERMU_PUSHER") != nullptr;
     app.ui.network_env = app.network_env;
     app.ui.title_updates_env = app.title_updates_env;
     if (!cli_tab.empty()) {
@@ -2224,6 +2228,7 @@ int main(int argc, char** argv) {
     // pipelines build on background threads from here, while the library
     // is scanned and the user picks a title (see start_emu()).
     app.nv2a_renderer.render_scale = uint32_t(std::clamp(app.settings.render_scale, 1, frontend::kMaxRenderScale));
+    xbox::Nv2aVkRenderer::pusher_mode_from_name(app.settings.pusher.c_str(), app.nv2a_renderer.pusher_mode);
     if (!vk.caps.supported) {
         xlog::print(xlog::Level::error, "[nv2a_vk] the Vulkan device cannot run the NV2A renderer (see above)\n");
     } else if (!app.nv2a_renderer.init(vk.device, vk.physical, vk.queue, vk.queue_family,

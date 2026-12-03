@@ -96,6 +96,7 @@ struct Settings {
     // System (applied when a title starts, render_scale when Xermu starts)
     int  ram_mb = 128;
     int  render_scale = 1;                  // 1 = native
+    std::string pusher = "auto";            // push buffer parser: auto (measured), cpu or gpu
     bool device_threads = true;
     std::string video_encoder = "conexant"; // the board's: conexant, focus or xcalibur
     // The AV pack (kAvPacks id): the kernel offers video modes by it (HD
