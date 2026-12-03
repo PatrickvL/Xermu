@@ -245,6 +245,17 @@ struct Executor {
     IrqAckFn   irq_ack   = nullptr;
     void*      irq_user   = nullptr;
 
+    // Optional: called when an HLT starts fast-forwarding the device clock
+    // and after each fast-forwarded tick, to service work outside the CPU
+    // that would otherwise wait until the run slice ends (a guest kernel's
+    // GPU push buffer: Nv2aState::sync_for_halt).  Returning true stops the
+    // fast-forward after at least one tick and ends the slice with the CPU
+    // still halted.  Null: an
+    // HLT fast-forwards until an interrupt or HLT_MAX_TICKS, as before.
+    using HaltHookFn = bool(*)(void*);
+    HaltHookFn halt_hook      = nullptr;
+    void*      halt_hook_user = nullptr;
+
     // Optional periodic tick callback (e.g. PIT timer).
     // Called every tick_period traces; tick_period=0 disables.
     using TickFn = void(*)(void*);

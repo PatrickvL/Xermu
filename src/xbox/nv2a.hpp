@@ -1028,6 +1028,21 @@ struct Nv2aState {
         idle_sync_get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
     }
 
+    // A guest kernel's idle CPU (Executor::halt_hook, at an HLT and after
+    // each fast-forwarded tick): the GPU pusher consumes what the CPU queued
+    // before it halted, at once, as hardware does while the CPU sleeps.
+    // Otherwise it would run only when the time slice ends, while the HLT
+    // fast-forwards the device clock: a title waiting for the GPU (Galleon
+    // under oxkrnl at "Loading...") saw thousands of seconds of guest time
+    // pass per GPU round trip.  Once per (PUT, GET) pair, as for idle
+    // polls: a pusher stalled at a flip or trap is not re-run every tick
+    // (the vblank ISR or trap acknowledgement that releases it wakes the
+    // CPU and resumes the pusher itself, resume_fifo).
+    static bool sync_for_halt(void* self) {
+        static_cast<Nv2aState*>(self)->sync_for_idle_poll();
+        return false;   // fast-forward on: the GPU work took no guest time
+    }
+
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];

@@ -2646,10 +2646,9 @@ int main(int argc, char** argv) {
         const bool has_display = app.state != AppState::Menu && app.sys.hw && app.nv2a_renderer.guest_ram;
         // The pusher runs on the emulation thread (EmuThread::request_gpu_pusher).
         if (has_display && app.state == AppState::Running) {
+            // (A guest kernel idling in a long slice does not wait for it:
+            // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
-            // A guest kernel idling in a long slice waits for the pusher:
-            // end the slice so it runs this frame.
-            if (on_emu_thread) app.end_guest_slice();
             std::lock_guard<std::mutex> g(app.gpu_lock);
             if (!on_emu_thread) xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);

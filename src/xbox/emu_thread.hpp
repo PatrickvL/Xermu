@@ -180,6 +180,13 @@ private:
             if (boot_mode == BootMode::Nboxkrnl || boot_mode == BootMode::LleKernel) {
                 // A kernel of its own (nboxkrnl, or an xboxkrnl.exe booted
                 // from its entry point): plain execution, real interrupts.
+                // Its HLT runs the GPU pusher over what the CPU queued
+                // (the frontend's pusher hook, under its lock), so a guest
+                // waiting for the GPU does not wait for the slice to end.
+                if (sys->hw) {
+                    sys->exec->halt_hook = &Nv2aState::sync_for_halt;
+                    sys->exec->halt_hook_user = &sys->hw->nv2a;
+                }
                 sys->exec->ctx.halted = false;
                 sys->exec->run(sys->exec->ctx.eip, STEPS_PER_ITER);
 

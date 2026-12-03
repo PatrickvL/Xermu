@@ -1685,15 +1685,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         if (!ctx.virtual_if) return false;
                         return irq_check ? irq_check(irq_user) : pending_irq != 0;
                     };
+                    bool hook_stop = halt_hook && halt_hook(halt_hook_user);
                     while (!irq_wakes()) {
                         // Without a device tick nothing can raise an IRQ, and with
                         // IF clear nothing can be delivered: stay halted.
-                        if (!ctx.virtual_if || !tick_fn || hlt_ticks >= HLT_MAX_TICKS) {
+                        if ((hook_stop && hlt_ticks) || !ctx.virtual_if || !tick_fn || hlt_ticks >= HLT_MAX_TICKS) {
                             ctx.halted = true;
                             break;
                         }
                         tick_fn(tick_user);
                         hlt_ticks++;
+                        hook_stop = halt_hook && halt_hook(halt_hook_user);
                     }
                     // Don't charge halted time to step budget — the CPU isn't
                     // executing real instructions, and we want the main loop to
