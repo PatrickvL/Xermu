@@ -173,6 +173,17 @@ struct SmbusState {
     static constexpr uint32_t REG_COUNT = 16;
     uint8_t regs[REG_COUNT] = {};
     uint8_t eeprom[256] = {};
+    // The EEPROM's internal write cycle (24C02 parts: Microchip 24LC02B
+    // TWC and ST M24C02-R tW, 5 ms maximum each; Microchip gives 3 ms
+    // typical): after a write the chip does not acknowledge its address
+    // until the cycle ends (acknowledge polling).  Which part a console has
+    // and its actual time are not known; the model takes the 5 ms maximum.
+    // Device time (`clock`, device ticks); without a clock writes complete
+    // at once.
+    static constexpr uint64_t EEPROM_WRITE_TICKS = 716'000 * 5 / 1000;   // 5 ms
+    const uint64_t* clock = nullptr;
+    uint64_t eeprom_busy_until = 0;
+    bool eeprom_busy() const { return clock && *clock < eeprom_busy_until; }
 
     // FIFO buffer for block reads/writes.
     uint8_t fifo[32] = {};
@@ -371,7 +382,7 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
         uint8_t proto = val & smbus::PROTO_MASK;
         const bool encoder = dev_addr == video_encoder_address(s->video_encoder);
         const bool present = !s->empty_bus &&
-            (encoder || dev_addr == smbus::DEV_SMC || dev_addr == smbus::DEV_EEPROM ||
+            (encoder || dev_addr == smbus::DEV_SMC || (dev_addr == smbus::DEV_EEPROM && !s->eeprom_busy()) ||
              dev_addr == smbus::DEV_TEMP_SENS);
         s->regs[smbus::STATUS] |= present ? smbus::STAT_DONE : smbus::STAT_PRERR;
 
@@ -431,12 +442,21 @@ inline void smbus_io_write(uint16_t port, uint32_t val, unsigned size, void* use
                     // Block write — not typically used for EEPROM reads.
                 }
             } else {
-                // Byte/word protocol
+                // Byte/word protocol.  A word read is a sequential read of
+                // two bytes (the address wraps at 256); a word write is a
+                // two-byte page write (the address wraps within the 8-byte
+                // page, as the smallest 24C02 page buffer), and either write
+                // starts the internal write cycle.
                 static_assert(sizeof(s->eeprom) == 256, "an 8-bit command indexes the EEPROM");
-                if (is_read)
+                const bool word = proto == smbus::GE_RW_WORD;
+                if (is_read) {
                     s->regs[smbus::DATA] = s->eeprom[cmd];
-                else
+                    if (word) s->regs[smbus::DATA + 1] = s->eeprom[uint8_t(cmd + 1)];
+                } else {
                     s->eeprom[cmd] = s->regs[smbus::DATA];
+                    if (word) s->eeprom[(cmd & ~7) | ((cmd + 1) & 7)] = s->regs[smbus::DATA + 1];
+                    if (s->clock) s->eeprom_busy_until = *s->clock + SmbusState::EEPROM_WRITE_TICKS;
+                }
             }
         } else if (dev_addr == smbus::DEV_SMC) {
             if (is_read) {

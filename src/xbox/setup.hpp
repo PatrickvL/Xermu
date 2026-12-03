@@ -845,6 +845,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->smbus2.empty_bus = true;
     hw->bars.add_io(0, 1, 1, 2, {{0, 16, smbus_io_read, smbus_io_write, &hw->smbus2}}, IO_COST_PCI);
     hw->smbus.pic = &hw->pic;
+    hw->smbus.clock = &hw->device_time;   // the EEPROM's write cycle
     hw->smbus.video_encoder = opts.video_encoder;
     hw->smbus.encoder_written = hw_encoder_written;
     hw->smbus.encoder_written_user = hw;

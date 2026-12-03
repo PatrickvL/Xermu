@@ -35,11 +35,12 @@ int main() {
     v = 0;
     CHECK(hle_smbus_transact(&s, 0x21, xbox::smc::SCRATCH, false, false, &v) == OK && v == 0x5A);
 
-    // EEPROM (0xA8/0xA9): a byte; a word read has no stale high byte.
+    // EEPROM (0xA8/0xA9): a byte; a word read is a sequential read of the
+    // two bytes from 0x58 (0x59: the built-in NTSC-M value's 0x01).
     v = 0xFFFFFFFF;
     CHECK(hle_smbus_transact(&s, 0xA9, 0x58, false, false, &v) == OK && v == 0x42);
     v = 0xFFFFFFFF;
-    CHECK(hle_smbus_transact(&s, 0xA9, 0x58, true, false, &v) == OK && v == 0x42);
+    CHECK(hle_smbus_transact(&s, 0xA9, 0x58, true, false, &v) == OK && v == 0x0142);
 
     // Conexant (0x8A): a word written to registers 0x10/0x11 reads back.
     v = 0xBEEF;

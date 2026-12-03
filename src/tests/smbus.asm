@@ -7,7 +7,7 @@
 ;   3. Read EEPROM language (offset 0x90, user section) = 0x01 (English)
 ;   4. Read SMC version (device 0x10, command 0x01) = 'P' ("P01")
 ;   5. Read SMC CPU temperature (device 0x10, command 0x09) = 40
-;   6. Write EEPROM byte, read it back
+;   6. Write EEPROM byte: not acknowledged during the 5 ms write cycle, then read back
 ;   7. Status register W1C (write-1-to-clear)
 ;   8. EEPROM MAC address byte 0 (offset 0x40) = 0x00
 ;   9. EEPROM MAC address byte 1 (offset 0x41) = 0x50
@@ -27,6 +27,18 @@
 ; ===========================================================================
 
 %include "harness.inc"
+
+%macro ASSERT_RANGE 3
+    %assign __test_num __test_num + 1
+    cmp %1, %2
+    jb %%bad
+    cmp %1, %3
+    jbe %%ok
+%%bad:
+    mov eax, __test_num
+    hlt
+%%ok:
+%endmacro
 
 ORG 0x1000
 
@@ -88,11 +100,37 @@ ORG 0x1000
     ASSERT_EQ eax, 40
 
 ; === 6. Write EEPROM byte, read it back ===
-; Write 0x42 to EEPROM offset 0xF0 (unused, past the user section)
+; Write 0x42 to EEPROM offset 0xF0 (unused, past the user section).  The
+; chip's internal write cycle (5 ms, the 24C02 datasheets' maximum) keeps
+; it from acknowledging: the first read gets a protocol error (no done),
+; acknowledge polling gets the byte back 5 ms (16875 PM ticks) later.
     SMBUS_WRITE 0x54, 0xF0, 0x42
-; Read it back
+    mov dx, 0x8008
+    in  eax, dx
+    mov edi, eax
+    mov dx, SMBUS
+    mov al, 0xFF
+    out dx, al
     SMBUS_READ 0x54, 0xF0
-    ASSERT_EQ eax, 0x42
+    mov dx, SMBUS
+    in  al, dx
+    movzx ecx, al
+    ASSERT_EQ ecx, 0x04         ; no acknowledge
+.ack_poll:
+    mov dx, SMBUS
+    mov al, 0xFF
+    out dx, al
+    SMBUS_READ 0x54, 0xF0
+    mov ebx, eax
+    mov dx, SMBUS
+    in  al, dx
+    test al, 0x04
+    jnz .ack_poll
+    mov dx, 0x8008
+    in  eax, dx
+    sub eax, edi
+    ASSERT_RANGE eax, 16500, 17500
+    ASSERT_EQ ebx, 0x42
 
 ; === 7. Status register W1C ===
 ; After a transaction, status bit 4 (0x10) should be set (done).
