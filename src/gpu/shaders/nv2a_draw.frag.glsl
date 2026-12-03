@@ -251,15 +251,16 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
     uint bpp = g_tex.bpp;
     uint addr;
     if (cf == 0x24u || cf == 0x25u) {
-        // 4:2:2 YUV (linear): a pixel pair shares U and V; BT.601 studio
-        // range, as the overlay (scanout.frag) and xemu.
+        // 4:2:2 YUV (linear): a pixel pair shares Cb and Cr.  The texel is
+        // not converted on fetch: it reads raw R = Y, G = Cb, B = Cr (and is
+        // filtered so); SET_CONTROL0 COLOR_SPACE_CONVERT converts the pixel
+        // after the combiners (csc(); Color space convert YUY2_OffVsOn,
+        // UYVY_OffVsOn, YUY2_FilterPreConvert, YUV_MacropixelLuma).
         uvec4 b = (uvec4(ram_read32(base + y * g_tex.pitch + (x & ~1u) * 2u)) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;
         bool yuy2 = cf == 0x24u;
-        int luma = int(yuy2 ? ((x & 1u) != 0u ? b.z : b.x) : ((x & 1u) != 0u ? b.w : b.y)) - 16;
-        int u = int(yuy2 ? b.y : b.x) - 128, v = int(yuy2 ? b.w : b.z) - 128;
-        ivec3 rgb = clamp(ivec3((298 * luma + 409 * v + 128) >> 8, (298 * luma - 100 * u - 208 * v + 128) >> 8,
-                                (298 * luma + 516 * u + 128) >> 8), 0, 255);
-        return vec4(vec3(rgb) / 255.0, 1.0);
+        uint luma = yuy2 ? ((x & 1u) != 0u ? b.z : b.x) : ((x & 1u) != 0u ? b.w : b.y);
+        uint cb = yuy2 ? b.y : b.x, cr = yuy2 ? b.w : b.z;
+        return vec4(float(luma), float(cb), float(cr), 255.0) / 255.0;
     }
     if (g_tex.lin) {
         addr = base + y * g_tex.pitch + x * bpp;
@@ -885,21 +886,6 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             r = sample_stage(t, scoord, smode);
             r.rgb *= lum;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard
-            // CONTROL0 COLOR_SPACE_CONVERT [31:28] CRYCB_TO_RGB (pbkit sets
-            // it while stage 0 holds a YUV texture) converts the other
-            // formats' texels too, read as R = Y, G = Cb, B = Cr (Bump_map /
-            // Bump_env_lum *_YUY2_L / *_UYVY_L: stage 1's A8R8G8B8 checker
-            // FE 00 00 / 22 21 20 shows 72 FF 12 / 00 88 00; which of G / B
-            // is Cb is not settled by these texels).  YUV formats are
-            // decoded to RGB already (fetch).
-            if ((gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CONTROL0] >> 28) == 1u &&
-                g_tex.cf != 0x24u && g_tex.cf != 0x25u) {
-                ivec3 c = ivec3(round(clamp(r.rgb, 0.0, 1.0) * 255.0));
-                int luma = c.x - 16, u = c.y - 128, v = c.z - 128;
-                r.rgb = vec3(clamp(ivec3((298 * luma + 409 * v + 128) >> 8,
-                                         (298 * luma - 100 * u - 208 * v + 128) >> 8,
-                                         (298 * luma + 516 * u + 128) >> 8), 0, 255)) / 255.0;
-            }
         }
         // Alpha kill (CONTROL0 bit 2): a fetched texel with alpha 0 kills
         // the fragment.
@@ -908,6 +894,28 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
             g_clip_kill = true;
         tex[t] = r;
     }
+}
+
+// SET_CONTROL0 COLOR_SPACE_CONVERT [31:28]: the final combiner's colour,
+// read as R = Y, G = Cb, B = Cr, converted to RGB after fog and before the
+// framebuffer blend; alpha passes unchanged (Color space convert
+// Diffuse_OffVsOn, PipelineOrder_FogBlendAlpha, Stage1_YUV_WithStage0_RGB).
+// 1 = CRYCB_TO_RGB, BT.601 studio swing; 2 = FULL_RANGE_CRYCB_TO_RGB, full
+// range with chroma centred at 128 (FullRangeCrYCb).
+vec4 csc(vec4 c) {
+    uint mode = gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_CONTROL0] >> 28;
+    if (mode != 1u && mode != 2u) return c;
+    ivec3 k = ivec3(round(clamp(c.rgb, 0.0, 1.0) * 255.0));
+    int u = k.y - 128, v = k.z - 128;
+    ivec3 rgb;
+    if (mode == 1u) {
+        int luma = 298 * (k.x - 16);
+        rgb = ivec3((luma + 409 * v + 128) >> 8, (luma - 100 * u - 208 * v + 128) >> 8, (luma + 516 * u + 128) >> 8);
+    } else {
+        int luma = 256 * k.x;
+        rgb = ivec3((luma + 359 * v + 128) >> 8, (luma - 88 * u - 183 * v + 128) >> 8, (luma + 454 * u + 128) >> 8);
+    }
+    return vec4(vec3(clamp(rgb, 0, 255)) / 255.0, c.a);
 }
 
 // ===================== Register combiners ==================================
@@ -1365,7 +1373,7 @@ void main() {
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
     vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
-    vec4 color = q8(vec4(rgb, alpha));
+    vec4 color = csc(q8(vec4(rgb, alpha)));
     // Smoothed lines (see the vertex shader): alpha times the coverage.
     if (v_lsmooth.y > 0.0) color.a *= clamp(v_lsmooth.y - abs(v_lsmooth.x), 0.0, 1.0);
 
