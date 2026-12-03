@@ -285,6 +285,50 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   conversion, the pattern detected and lost, the stereo downmix).
 - `tests/apu.asm`, `apu_voice.asm`, `ac97.asm`: register-level guest tests.
 
+## Hardware-only unknowns
+
+Questions that only a measurement on a real console (or documentation we
+do not have) can settle.  What Xermu does for each is in brackets; none
+of it is verified on hardware.
+
+1. **Resampler.**  How the VP interpolates between source samples
+   [windowed sinc; xemu also uses a sinc and notes the hardware may be
+   linear].
+2. **Envelope curves and units.**  Attack, hold, decay and release shapes
+   and their count unit [xemu's rules: counts in frames x16, linear
+   attack, exponential decay and release].  No traced title wrote a
+   non-zero envelope, so the titles here cannot check them.
+3. **Parameter changes within a frame.**  Whether new target volumes and
+   pitch apply at the next frame or glide, and where the current values
+   live in voice memory [volumes ramp linearly across one frame, pitch
+   changes at the frame edge].
+4. **LFOs, ParaEQ, the EF cutoff scale, the I3DL2 values of 3D voices**
+   [best guesses in `apu_vp::guess`; I3DL2 not applied].
+5. **HRTF filter.**  The VP's HRIR length, interpolation and interaural
+   delay [31-tap HRIR plus a fractional delay, xemu's model].
+6. **VOICE_LOCK.**  Whether a locked voice holds the whole VP back or is
+   used as it was [used as it was].
+7. **Frames while the front end is stopped.**  Run late or skipped, and
+   how fast the hardware takes a trap [owed, up to 8, run late].
+8. **XGSCNT granularity.**  Whether the sample counter steps by 32 at
+   each frame or counts samples [32 per frame, as xemu].
+9. **Clocks.**  Whether the APU's frame clock and the AC'97 link's 48 kHz
+   come from one source or drift against each other [one clock: both
+   exact in device time].
+10. **AC'97 bus master.**  When PICB and CIV change relative to the
+    samples played (FIFO prefetch depth), and the codec's volume curve
+    [one sample frame at a time, no prefetch; 1.5 dB steps].
+11. **DSP DMA.**  Cycles a block costs, sub-item alignment of circular
+    rings, the "zero generator" DSP address range, peripherals seen in Y
+    space [one cycle per word; rings masked to whole items; the other two
+    not modelled].
+12. **DSP pipeline.**  Data ALU and address interlocks, stack extension
+    delays [not modelled].
+13. **EP data ROM** (Y:$800-$FFF) contents [none in the tree; a file the
+    user supplies, XERMU_EP_YROM].
+14. **Unread mixbins.**  What becomes of bins no GP ring reads (Galleon's
+    bins 6/7) [dropped].
+
 ## Open items
 
 - **Block seams in the analog output (fixed in part).**  DirectSound
