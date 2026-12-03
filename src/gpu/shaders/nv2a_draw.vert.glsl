@@ -550,7 +550,7 @@ float w_offset_slope(vec2 p[3], vec3 w) {
 uint g_draw;
 
 vec4 vsh_const(uint i) {
-    uint b = g_vstate_consts + min(i, 191u) * 4u;
+    uint b = vconst_dword(g_vstate_consts, min(i, 191u));
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }

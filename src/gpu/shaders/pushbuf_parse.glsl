@@ -76,7 +76,7 @@ uint g_work = 0u;
 // constants) do not change between the request and the end of the pass, and
 // nothing reads the copies before (attr_carry_note_draw() reads the
 // registers).  One draw at most per pass.
-CONST uint MAX_COPY4 = 16u;
+CONST uint MAX_COPY4 = 24u;
 shared uint s_copy_draw;            // draw | COPY_IMM, or COPY_NONE
 shared uint s_copy4_n;
 shared uvec4 s_copy4[MAX_COPY4];    // dst, src, n4 (dword offsets / 4)
@@ -221,6 +221,12 @@ bool batch_uses_zeta;   // a draw of the batch depth or stencil tests
 uvec2 batch_color_range, batch_zeta_range;
 // The live vertex state differs from the batch's latest version.
 bool vstate_regs_dirty, vstate_consts_dirty;
+// The constant pages written since the latest constant version (bit p: constants
+// 16p .. 16p + 15), and the pages of the batch's versions so far.
+uint g_vconst_dirty_pages = 0u;
+uint g_vpage_count = 0u;
+// Constant i (0..191) was written.
+void const_dirty(uint i) { vstate_consts_dirty = true; g_vconst_dirty_pages |= 1u << min(i >> 4, VCONST_PAGES - 1u); }
 
 // The push buffer dword at GET + 4, read ahead with each dword (the walk is
 // latency bound: the read is in flight while the dword before it is
@@ -268,12 +274,12 @@ uint array_attributes() {
 // RunVertexStateShader).
 
 // Constant memory: the live copy, or a draw's version (carry_resolve()).
-uint g_vsh_const_base = VS_CONST_DW;   // (used while g_vsh_draw)
+uint g_vsh_const_base = 0u;   // a draw version's page table (used while g_vsh_draw)
 bool g_vsh_draw = false;   // running a draw's program: no constant writes
 
 vec4 vsh_const(uint i) {
     if (!g_vsh_draw) return uintBitsToFloat(s_reg4(S_CONST / 4u + min(i, 191u)));
-    uint b = g_vsh_const_base + min(i, 191u) * 4u;
+    uint b = vconst_dword(g_vsh_const_base, min(i, 191u));
     return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
@@ -284,7 +290,7 @@ void vsh_const_write(uint i, vec4 v, uint mask) {
     if ((mask & 4u) != 0u) s_set(b + 1u, floatBitsToUint(v.y));
     if ((mask & 2u) != 0u) s_set(b + 2u, floatBitsToUint(v.z));
     if ((mask & 1u) != 0u) s_set(b + 3u, floatBitsToUint(v.w));
-    vstate_consts_dirty = true;
+    const_dirty(i);
 }
 
 #include "nv2a_vsh.glsl"
@@ -459,12 +465,34 @@ uint snapshot_vstate() {
         copy4(dst + 1000u, 0x17A0u / 4u, 8u / 4u);
         copy4(dst + 1008u, 0x1E20u / 4u, 8u / 4u);
         nr++;
+        PROF_COUNT(vreg_versions++);
         vstate_regs_dirty = false;
     }
     if (vstate_consts_dirty || nc == 0u) {
-        uint dst = VSTATE_CONST_DW + nc * VSTATE_CONST_DWORDS;
-        copy4(dst, S_CONST, VSTATE_CONST_DWORDS / 4u);
+        // New pages for the pages written since the previous version (all
+        // for the batch's first), the previous version's for the others;
+        // consecutive new pages are copied as one run.
+        uint tab = VSTATE_PTAB_DW + nc * VSTATE_PTAB_DWORDS;
+        uint prev = VSTATE_PTAB_DW + (nc == 0u ? 0u : nc - 1u) * VSTATE_PTAB_DWORDS;
+        uint dirty = nc == 0u ? (1u << VCONST_PAGES) - 1u : g_vconst_dirty_pages;
+        uint run = 0u, run_src = 0u, run_page = 0u;
+        for (uint p = 0u; p < VCONST_PAGES; p++) {
+            uint page;
+            if ((dirty & (1u << p)) != 0u) {
+                page = g_vpage_count++;
+                if (run == 0u) { run_src = p; run_page = page; }
+                run++;
+            } else {
+                page = gpu.data[prev + p];
+                if (run != 0u) copy4(VSTATE_CONST_DW + run_page * VCONST_PAGE_DWORDS, S_CONST + run_src * 64u, run * 16u);
+                run = 0u;
+            }
+            gpu.data[tab + p] = page;
+        }
+        if (run != 0u) copy4(VSTATE_CONST_DW + run_page * VCONST_PAGE_DWORDS, S_CONST + run_src * 64u, run * 16u);
+        g_vconst_dirty_pages = 0u;
         nc++;
+        PROF_COUNT(vconst_versions++);
         vstate_consts_dirty = false;
     }
     g_vstate_count = nr | (nc << 16);
@@ -579,12 +607,11 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
     }
     a0 = 0;
     if ((dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u) {
-        g_vsh_const_base = VSTATE_CONST_DW + (v >> 16) * VSTATE_CONST_DWORDS;
+        g_vsh_const_base = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;
         g_vsh_draw = true;
         g_work += 1024u;
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
         g_vsh_draw = false;
-        g_vsh_const_base = VS_CONST_DW;
     } else {
         uint gen = gpu.data[g_vstate_regs + vstate_index(NV097_SET_FOG_GEN_MODE_P)];
         o_regs[5].x = gen == 0u ? clamp(v_regs[4].w, 0.0f, 1.0f) : v_regs[5].x;
@@ -1391,8 +1418,10 @@ void kelvin_method(uint method, uint d, uint addr) {
     }
     if (method >= NV097_SET_TRANSFORM_CONSTANT && method < NV097_SET_TRANSFORM_CONSTANT + 128u) {
         vstate_consts_dirty = true;
-        if (vs_const_write_pos < 192u * 4u)
+        if (vs_const_write_pos < 192u * 4u) {
             s_set(S_CONST + vs_const_write_pos, d);
+            const_dirty(vs_const_write_pos / 4u);
+        }
         vs_const_write_pos++;
         return;
     }
@@ -1540,10 +1569,10 @@ void kelvin_method(uint method, uint d, uint addr) {
     // screen-space epilogue D3D appends to vertex programs reads.
     if (method >= NV097_SET_VIEWPORT_OFFSET && method < NV097_SET_VIEWPORT_OFFSET + 16u) {
         s_set(S_CONST + 0x3Bu * 4u + (method - NV097_SET_VIEWPORT_OFFSET) / 4u, d);
-        vstate_consts_dirty = true;
+        const_dirty(0x3Bu);
     } else if (method >= NV097_SET_VIEWPORT_SCALE && method < NV097_SET_VIEWPORT_SCALE + 16u) {
         s_set(S_CONST + 0x3Au * 4u + (method - NV097_SET_VIEWPORT_SCALE) / 4u, d);
-        vstate_consts_dirty = true;
+        const_dirty(0x3Au);
     }
     if (vstate_index(method) != 0xFFFFFFFFu && pg_read(method) != d) vstate_regs_dirty = true;
     pg_write(method, d);
@@ -1829,6 +1858,8 @@ void parse_begin() {
     vstate_regs_dirty = true;
     carry_begin_dispatch();
     vstate_consts_dirty = true;
+    g_vconst_dirty_pages = (1u << VCONST_PAGES) - 1u;
+    g_vpage_count = 0u;
     gpu.data[CTL_CLEAR + 0u] = 0u;   // no clear pending
     gpu.data[CTL_CLEAR + 1u] = 0u;
     gpu.data[CTL_CLEAR + 2u] = 0u;

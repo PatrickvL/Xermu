@@ -154,8 +154,22 @@ CONST uint VSTATE_DW          = 0x600000 / 4;
 CONST uint VSTATE_EXTRA       = 864u;   // [6]: see vstate_index()
 CONST uint MAX_VSTATE         = 256;
 CONST uint VSTATE_REG_DWORDS  = 1016;
+// Constant versions are paged: a version is a table of VCONST_PAGES page
+// numbers (VSTATE_PTAB_DW, VSTATE_PTAB_DWORDS each), a page 16 constants
+// (VCONST_PAGE_DWORDS) in the page pool at VSTATE_CONST_DW (room for every
+// page of MAX_VSTATE versions).  A new version copies only the pages that
+// changed since the previous one (a title updating a few constants per
+// draw copied all 192 for each).
 CONST uint VSTATE_CONST_DW    = VSTATE_DW + MAX_VSTATE * VSTATE_REG_DWORDS;
 CONST uint VSTATE_CONST_DWORDS = 768;
+CONST uint VCONST_PAGES       = 12u;
+CONST uint VCONST_PAGE_DWORDS = 64u;
+CONST uint VSTATE_PTAB_DW     = VSTATE_CONST_DW + MAX_VSTATE * VSTATE_CONST_DWORDS;
+CONST uint VSTATE_PTAB_DWORDS = 16u;
+// Dword of constant i (0..191) of the version whose page table is at `tab`.
+uint vconst_dword(uint tab, uint i) {
+    return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;
+}
 
 // Version-block dword of a method register (~0 when not versioned).
 uint vstate_index(uint method) {
@@ -277,7 +291,7 @@ uint g_vstate_regs, g_vstate_consts;
 void select_vstate(uint draw) {
     uint v = dext(draw, EXT_VSTATE);
     g_vstate_regs = VSTATE_DW + (v & 0xFFFFu) * VSTATE_REG_DWORDS;
-    g_vstate_consts = VSTATE_CONST_DW + (v >> 16) * VSTATE_CONST_DWORDS;
+    g_vstate_consts = VSTATE_PTAB_DW + (v >> 16) * VSTATE_PTAB_DWORDS;   // (its page table)
 }
 uint vs_read(uint method) {
     uint i = vstate_index(method);

@@ -98,7 +98,9 @@ struct GpuBufferLayout {
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
 
     static constexpr uint32_t VSTATE_OFFSET        = SCRATCH_OFFSET + SCRATCH_SIZE;
-    static constexpr uint32_t VSTATE_SIZE          = 256 * (1016 + 768) * 4;
+    // 256 versions: registers (1016 dwords), constant pages (768), constant
+    // page tables (16), see nv2a_common.glsl.
+    static constexpr uint32_t VSTATE_SIZE          = 256 * (1016 + 768 + 16) * 4;
 
     static constexpr uint32_t TOTAL_SIZE           = VSTATE_OFFSET + VSTATE_SIZE;
 
