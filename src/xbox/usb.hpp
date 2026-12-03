@@ -589,6 +589,9 @@ struct OhciState {
         fno_pending = false;
         done_head = 0;
         done_count = 7;
+        bus_bits = 0;
+        cb_left = 1;
+        so_pending = false;
         regs[ohci::REVISION >> 2]        = 0x00000110;  // OHCI 1.1
         regs[ohci::FM_INTERVAL >> 2]     = ohci::FM_INTERVAL_DEFAULT;
         regs[ohci::LS_THRESHOLD >> 2]    = 0x0628;
@@ -631,6 +634,7 @@ struct OhciState {
         fn = (fn + 1) & 0xFFFF;
         if ((old_fn ^ fn) & 0x8000) fno_pending = true;
         done_count = 7;
+        cb_left = uint8_t((regs[ohci::CONTROL >> 2] & ohci::CTRL_CBSR_MASK) + 1);   // control first (6.4.1.1.2)
     }
 
     // Bit times into the current frame at which the periodic lists take
@@ -725,67 +729,97 @@ struct OhciState {
     }
 
     // ---- schedule processing ----
+    //
+    // Bus time (USB 1.1 chapters 7 and 8): a transaction takes the bit
+    // times of its packets on the wire and the gaps between them, and the
+    // controller runs the lists in a frame's three sections (OHCI 6.3.2,
+    // 6.4.1): control and bulk until FrameRemaining reaches PeriodicStart,
+    // then the frame's periodic (interrupt) list to its end, then control
+    // and bulk again until the end of the frame.  Control and bulk EDs are
+    // served round robin, one transaction each visit, ControlBulkService
+    // Ratio control EDs for each bulk ED (6.4.1.1.2, 6.4.1.2), under the
+    // ControlListFilled / BulkListFilled protocol (7.2.2).  A full-speed
+    // transaction starts only when its data bits fit the Largest Data
+    // Packet Counter (FSLargestDataPacket, less 6 every 7 bit times), a
+    // low-speed one only while FrameRemaining >= LSThreshold (6.4.4.3,
+    // 6.4.4.4); a periodic list that cannot finish is a scheduling overrun
+    // (6.5.1, SchedulingOverrunCount).  Each section runs at once when it
+    // starts (at the frame boundary, at PeriodicStart); bus_bits counts the
+    // bit times it used, so TDs retire at that tick rather than at their
+    // own bit time.  Assumed (USB 1.1 gives ranges): every inter-packet gap
+    // and device response 2 bit times (7.1.18's minimum), a missing device
+    // timed out after 16 bit times (7.1.19's minimum), no cable delay.
+    static constexpr uint32_t USB_GAP = 2, USB_TIMEOUT = 16, USB_LS = 8;   // bit times; low speed: 8 full-speed bits a bit
+    static constexpr uint8_t PID_OUT = 0x1, PID_IN = 0x9, PID_SETUP = 0xD, PID_SOF = 0x5, PID_DATA0 = 0x3,
+                             PID_DATA1 = 0xB, PID_ACK = 0x2, PID_NAK = 0xA, PID_STALL = 0xE;
+    uint32_t bus_bits = 0;          // full-speed bit times used in this frame, from its start
+    uint8_t  cb_left = 1;           // control EDs to serve before the next bulk ED
+    bool     so_pending = false;    // a scheduling overrun, reported at the next frame start
 
-    // Run one general TD of the endpoint `ed`; false when it is not done
-    // (NAK: try again next frame).
-    bool run_td(uint32_t ed, uint32_t td) {
-        const uint32_t edw0 = rd32(ed);
-        uint32_t tdw0 = rd32(td);
-        const uint32_t cbp = rd32(td + 4), be = rd32(td + 12);
-        const uint8_t fa = edw0 & 0x7F, en = (edw0 >> 7) & 0xF;
-        const uint32_t mps = (edw0 >> 16) & 0x7FF;
-        uint32_t dir = (edw0 >> 11) & 3;                       // 1 OUT, 2 IN, else from the TD
-        if (dir == 0 || dir == 3) dir = (tdw0 >> 19) & 3;      // 0 SETUP, 1 OUT, 2 IN
-        const uint32_t total = buf_len(cbp, be);
-
-        UsbDevice* dev = find_device(fa);
-        uint32_t cc = ohci::CC_NOERROR, done = 0;
-        if (!dev) {
-            cc = ohci::CC_DEVICENOTRESPONDING;
-        } else if (dir == 0) {                                  // SETUP: 8 bytes
-            uint8_t pkt[8] = {};
-            for (uint32_t i = 0; i < 8 && i < total; ++i) pkt[i] = ram[buf_pa(cbp, be, i)];
-            dev->setup(pkt);
-            done = total;
-        } else if (dir == 1) {                                  // OUT, in max-packet pieces
-            uint8_t buf[0x800];
-            do {
-                const uint32_t n = total - done < mps ? total - done : mps;
-                for (uint32_t i = 0; i < n; ++i) buf[i] = ram[buf_pa(cbp, be, done + i)];
-                const UsbStatus r = dev->out(en, buf, (int)n);
-                if (r == UsbStatus::nak) { if (!done) return false; break; }
-                if (r == UsbStatus::stall) { cc = ohci::CC_STALL; break; }
-                done += n;
-            } while (done < total);
-        } else {                                                // IN, until a short packet
-            uint8_t buf[0x800];
-            do {
-                int got = 0;
-                const uint32_t want = total - done < mps ? total - done : mps;
-                const UsbStatus r = dev->in(en, buf, (int)(mps ? mps : 8), got);
-                if (r == UsbStatus::nak) { if (!done) return false; break; }
-                if (r == UsbStatus::stall) { cc = ohci::CC_STALL; break; }
-                const uint32_t n = (uint32_t)got < want ? (uint32_t)got : want;
-                for (uint32_t i = 0; i < n; ++i) ram[buf_pa(cbp, be, done + i)] = buf[i];
-                done += n;
-                if ((uint32_t)got > want) { cc = ohci::CC_DATAOVERRUN; break; }
-                if ((uint32_t)got < mps) break;                 // short packet ends the transfer
-            } while (done < total);
-            if (cc == ohci::CC_NOERROR && done < total && !(tdw0 & (1u << 18)))
-                cc = ohci::CC_DATAUNDERRUN;                      // short without bufferRounding
+    static uint8_t usb_crc5(uint32_t data) {                   // 11 bits, sent LSb first
+        uint8_t crc = 0x1F;
+        for (int i = 0; i < 11; ++i) crc = ((crc ^ (data >> i)) & 1) ? uint8_t((crc >> 1) ^ 0x14) : uint8_t(crc >> 1);
+        return uint8_t(~crc & 0x1F);
+    }
+    static uint16_t usb_crc16(const uint8_t* p, uint32_t n) {
+        uint16_t crc = 0xFFFF;
+        for (uint32_t i = 0; i < n; ++i) {
+            crc ^= p[i];
+            for (int b = 0; b < 8; ++b) crc = (crc & 1) ? uint16_t((crc >> 1) ^ 0xA001) : uint16_t(crc >> 1);
         }
+        return uint16_t(~crc);
+    }
+    // The bit times of a packet (at its own speed): SYNC, the PID and the
+    // rest of `bytes` with bit stuffing (a 0 after six 1s, from the SYNC
+    // on), and the EOP (SE0 two bit times, J one).
+    static uint32_t packet_bits(const uint8_t* bytes, uint32_t n) {
+        uint32_t ones = 1, stuffed = 0;                         // SYNC 00000001 ends with a 1
+        for (uint32_t i = 0; i < n; ++i)
+            for (int b = 0; b < 8; ++b) {
+                if ((bytes[i] >> b) & 1) { if (++ones == 6) { ++stuffed; ones = 0; } }
+                else ones = 0;
+            }
+        return 8 + 8 * n + stuffed + 3;
+    }
+    static uint8_t pid_byte(uint8_t pid) { return uint8_t(pid | ((~pid & 0xF) << 4)); }
+    static uint32_t token_bits(uint8_t pid, uint32_t addr, uint32_t ep) {
+        const uint32_t v = (addr & 0x7F) | (ep & 0xF) << 7;
+        const uint32_t w = v | uint32_t(usb_crc5(v)) << 11;
+        const uint8_t b[3] = { pid_byte(pid), uint8_t(w), uint8_t(w >> 8) };
+        return packet_bits(b, 3);
+    }
+    static uint32_t data_bits(uint8_t pid, const uint8_t* data, uint32_t n) {
+        uint8_t b[3 + 1023];
+        b[0] = pid_byte(pid);
+        if (n) memcpy(b + 1, data, n);
+        const uint16_t crc = usb_crc16(data, n);
+        b[1 + n] = uint8_t(crc); b[2 + n] = uint8_t(crc >> 8);
+        return packet_bits(b, n + 3);
+    }
+    static uint32_t handshake_bits(uint8_t pid) { const uint8_t b = pid_byte(pid); return packet_bits(&b, 1); }
+    // A packet the host sends, in full-speed bit times: to a low-speed
+    // device after a PRE packet (SYNC and PID) and the hub's 4 bit times.
+    static uint32_t host_packet(uint32_t bits, bool ls) { return ls ? 16 + 4 + bits * USB_LS : bits; }
+    static uint32_t dev_packet(uint32_t bits, bool ls) { return ls ? bits * USB_LS : bits; }
 
-        // Data toggle: from the TD when its T bit 1 is set, else the ED's carry.
-        uint32_t headp = rd32(ed + 8);
-        uint32_t toggle = (tdw0 & (2u << 24)) ? (tdw0 >> 24) & 1 : (headp >> 1) & 1;
-        if (cc == ohci::CC_NOERROR || cc == ohci::CC_DATAUNDERRUN) toggle ^= 1;
-        // Retire the TD: condition code, error count 0, toggle, CBP.
+    // Whether a transaction with `data_bytes` of data may start now.
+    bool transaction_fits(bool ls, uint32_t data_bytes) const {
+        if (bus_bits >= frame_fi) return false;
+        const uint32_t fr = frame_fi - bus_bits;
+        if (ls) return fr >= (regs[ohci::LS_THRESHOLD >> 2] & 0xFFF);
+        const int64_t ldp = int64_t((regs[ohci::FM_INTERVAL >> 2] >> 16) & 0x7FFF) - int64_t(bus_bits) * 6 / 7;
+        return int64_t(data_bytes) * 8 <= ldp;
+    }
+
+    // Retire `td` of `ed` with condition code `cc`, its current buffer
+    // pointer `cbp` (0: all transferred) and data toggle.
+    void retire_td(uint32_t ed, uint32_t td, uint32_t cc, uint32_t cbp, uint32_t toggle) {
+        uint32_t tdw0 = rd32(td);
         tdw0 = (tdw0 & ~(0xFu << 28 | 3u << 26 | 3u << 24)) | (cc << 28) | (2u << 24) | (toggle << 24);
         wr32(td, tdw0);
-        wr32(td + 4, (cc == ohci::CC_NOERROR && done >= total) || !total ? 0 : cbp + done);
+        wr32(td + 4, cbp);
         const uint32_t next = rd32(td + 8) & ~0xFu;
-        headp = (next & ~0xFu) | (toggle << 1) | (cc != ohci::CC_NOERROR ? 1u : 0u);   // halt on error
-        wr32(ed + 8, headp);
+        wr32(ed + 8, next | (toggle << 1) | (cc != ohci::CC_NOERROR ? 1u : 0u));   // halt on error
         wr32(td + 8, done_head);
         done_head = td;
         // Done Queue Interrupt Counter (6.4.4.6): an error clears it; else
@@ -793,32 +827,192 @@ struct OhciState {
         const uint8_t di = (tdw0 >> 21) & 7;
         if (cc != ohci::CC_NOERROR) done_count = 0;
         else if (di != 7 && di < done_count) done_count = di;
+    }
+
+    // One transaction attempt from the head TD of `ed` (a general TD):
+    // false when it may not start now (end of frame), else true (made,
+    // whatever its outcome), with bus_bits advanced by its bus time.
+    bool run_transaction(uint32_t ed, uint32_t td) {
+        const uint32_t edw0 = rd32(ed);
+        uint32_t tdw0 = rd32(td);
+        const uint32_t cbp = rd32(td + 4), be = rd32(td + 12);
+        const uint8_t fa = edw0 & 0x7F, en = (edw0 >> 7) & 0xF;
+        const bool ls = (edw0 >> 13) & 1;
+        uint32_t mps = (edw0 >> 16) & 0x7FF;
+        if (mps > 1023) mps = 1023;
+        uint32_t dir = (edw0 >> 11) & 3;                       // 1 OUT, 2 IN, else from the TD
+        if (dir == 0 || dir == 3) dir = (tdw0 >> 19) & 3;      // 0 SETUP, 1 OUT, 2 IN
+        const uint32_t left = buf_len(cbp, be);
+        const uint32_t n = dir == 0 ? 8 : (left < mps ? left : mps);
+        if (!transaction_fits(ls, dir == 2 ? mps : n)) return false;
+
+        const uint32_t headp = rd32(ed + 8);
+        uint32_t toggle = (tdw0 & (2u << 24)) ? (tdw0 >> 24) & 1 : (headp >> 1) & 1;
+        const uint8_t data_pid = toggle ? PID_DATA1 : PID_DATA0;
+        uint32_t bits = host_packet(token_bits(dir == 0 ? PID_SETUP : dir == 1 ? PID_OUT : PID_IN, fa, en), ls);
+        UsbDevice* dev = find_device(fa);
+        uint8_t buf[1024];
+        uint32_t cc = ohci::CC_NOERROR;
+        bool retire = false, nak = false, moved = false;
+        uint32_t got = 0;
+        if (dir != 2) {                                         // SETUP / OUT: the host's data, the device's handshake
+            for (uint32_t i = 0; i < n; ++i) buf[i] = ram[buf_pa(cbp, be, i)];
+            bits += USB_GAP * (ls ? USB_LS : 1) + host_packet(data_bits(dir == 0 ? PID_DATA0 : data_pid, buf, n), ls);
+            if (!dev) {
+                bits += USB_TIMEOUT * (ls ? USB_LS : 1);
+                cc = ohci::CC_DEVICENOTRESPONDING;
+            } else {
+                const UsbStatus r = dir == 0 ? dev->setup(buf) : dev->out(en, buf, int(n));
+                bits += USB_GAP * (ls ? USB_LS : 1) +
+                        dev_packet(handshake_bits(r == UsbStatus::ack ? PID_ACK : r == UsbStatus::nak ? PID_NAK : PID_STALL), ls);
+                if (r == UsbStatus::nak) nak = true;
+                else if (r == UsbStatus::stall) { cc = ohci::CC_STALL; retire = true; }
+                else { moved = true; got = n; retire = dir == 0 || n == left; }
+            }
+        } else {                                                // IN: the device's data or handshake, the host's ACK
+            if (!dev) {
+                bits += USB_TIMEOUT * (ls ? USB_LS : 1);
+                cc = ohci::CC_DEVICENOTRESPONDING;
+            } else {
+                int len = 0;
+                const UsbStatus r = dev->in(en, buf, int(mps ? mps : 8), len);
+                if (r == UsbStatus::nak || r == UsbStatus::stall) {
+                    bits += USB_GAP * (ls ? USB_LS : 1) + dev_packet(handshake_bits(r == UsbStatus::nak ? PID_NAK : PID_STALL), ls);
+                    if (r == UsbStatus::nak) nak = true;
+                    else { cc = ohci::CC_STALL; retire = true; }
+                } else {
+                    got = uint32_t(len < 0 ? 0 : len);
+                    bits += USB_GAP * (ls ? USB_LS : 1) + dev_packet(data_bits(data_pid, buf, got), ls) +
+                            USB_GAP * (ls ? USB_LS : 1) + host_packet(handshake_bits(PID_ACK), ls);
+                    moved = true;
+                    if (got > left) { cc = ohci::CC_DATAOVERRUN; retire = true; got = left; }
+                    for (uint32_t i = 0; i < got; ++i) ram[buf_pa(cbp, be, i)] = buf[i];
+                    if (!retire && (got < mps || got == left)) {
+                        retire = true;                          // short packet or buffer full: the TD is done
+                        if (got < left && !(tdw0 & (1u << 18))) cc = ohci::CC_DATAUNDERRUN;
+                    }
+                }
+            }
+        }
+        bus_bits += bits + USB_GAP;
+        if (nak) return true;                                   // no status writeback: try again later
+        if (moved) {
+            toggle ^= 1;
+            if (cc == ohci::CC_DATAOVERRUN) toggle ^= 1;        // the overrun packet is not acknowledged
+        }
+        const uint32_t new_cbp = (!left || got >= left) ? 0 : buf_pa(cbp, be, got);   // 0: all transferred
+        if (cc == ohci::CC_DEVICENOTRESPONDING) {               // a transmission error: up to 3 attempts (4.3.1.3.3)
+            const uint32_t ec = ((tdw0 >> 26) & 3) + 1;
+            if (ec < 3) {
+                tdw0 = (tdw0 & ~(0xFu << 28 | 3u << 26)) | (cc << 28) | (ec << 26);
+                wr32(td, tdw0);
+                return true;
+            }
+            retire_td(ed, td, cc, cbp, toggle);
+            return true;
+        }
+        if (retire) { retire_td(ed, td, cc, new_cbp, toggle); return true; }
+        // More packets to go: the TD keeps its place with the new buffer
+        // pointer and toggle, error count 0.
+        tdw0 = (tdw0 & ~(3u << 26 | 3u << 24)) | (2u << 24) | (toggle << 24);
+        wr32(td, tdw0);
+        wr32(td + 4, new_cbp);
         return true;
     }
 
-    // Run the endpoint list starting at `ed` (general TDs only).
-    void run_list(uint32_t ed) {
+    // The head TD of `ed`, if the ED is to be served (not skipped,
+    // halted, isochronous or empty); 0 otherwise.
+    uint32_t ed_head_td(uint32_t ed) const {
+        const uint32_t w0 = rd32(ed);
+        if (w0 & (3u << 14)) return 0;                          // sKip, Format (isochronous)
+        const uint32_t headp = rd32(ed + 8), tailp = rd32(ed + 4) & ~0xFu;
+        if ((headp & 1) || (headp & ~0xFu) == tailp) return 0;  // halted or empty
+        return headp & ~0xFu;
+    }
+
+    // Serve the next ED of the control (0) or bulk (1) list: 1 a
+    // transaction was made, 0 nothing to do on the list (no TD, or the
+    // list stopped: its Filled bit clear at the head), -1 the transaction
+    // does not fit before the end of the frame.
+    int serve_list(int which) {
+        const uint32_t en_bit = which ? ohci::CTRL_BLE : ohci::CTRL_CLE;
+        const uint32_t filled = which ? ohci::CMD_BLF : ohci::CMD_CLF;
+        const uint32_t head_reg = which ? ohci::BULK_HEAD_ED : ohci::CONTROL_HEAD_ED;
+        const uint32_t cur_reg = which ? ohci::BULK_CURRENT_ED : ohci::CONTROL_CURRENT_ED;
+        if (!(regs[ohci::CONTROL >> 2] & en_bit)) return 0;
+        uint32_t& cmd = regs[ohci::COMMAND_STATUS >> 2];
+        uint32_t ed = regs[cur_reg >> 2] & ~0xFu;
+        for (int heads = 0, guard = 0; guard < 512; ++guard) {
+            if (!ed) {                                          // at the head: only while Filled
+                if (!(cmd & filled) || heads++ >= 2) { regs[cur_reg >> 2] = 0; return 0; }
+                cmd &= ~filled;
+                ed = regs[head_reg >> 2] & ~0xFu;
+                if (!ed) { regs[cur_reg >> 2] = 0; return 0; }
+            }
+            const uint32_t next = rd32(ed + 12) & ~0xFu;
+            if (const uint32_t td = ed_head_td(ed)) {
+                cmd |= filled;                                  // a TD found: the list stays filled
+                if (!run_transaction(ed, td)) { regs[cur_reg >> 2] = ed; return -1; }
+                regs[cur_reg >> 2] = next;
+                return 1;
+            }
+            ed = next;
+        }
+        regs[cur_reg >> 2] = 0;
+        return 0;
+    }
+
+    // Control and bulk (sections 1 and 3) until `limit` bit times into the
+    // frame or nothing is left to do.
+    void run_nonperiodic(uint32_t limit) {
+        const uint8_t ratio = uint8_t((regs[ohci::CONTROL >> 2] & ohci::CTRL_CBSR_MASK) + 1);
+        for (int guard = 0; guard < 4096 && bus_bits < limit; ++guard) {
+            int r;
+            if (cb_left) {
+                r = serve_list(0);
+                if (r == 1) { --cb_left; continue; }
+                if (r < 0) return;
+                r = serve_list(1);                              // control has nothing: bulk meanwhile
+                if (r == 1) continue;
+                return;                                         // neither list has work (or room)
+            }
+            r = serve_list(1);
+            if (r < 0) return;
+            cb_left = ratio;                                    // a bulk ED served (or none to serve)
+            if (r == 0 && serve_list(0) != 1) return;
+            if (r == 0) --cb_left;
+        }
+    }
+
+    // The frame's periodic list (section 2): each interrupt ED once; one
+    // that does not fit before the end of the frame is a scheduling
+    // overrun.  The isochronous EDs behind it are not run.
+    void run_periodic_list() {
+        const uint32_t hcca = regs[ohci::HCCA >> 2] & ~0xFFu;
+        if (!hcca || !(regs[ohci::CONTROL >> 2] & ohci::CTRL_PLE)) return;
+        uint32_t ed = rd32(hcca + 4 * (regs[ohci::FM_NUMBER >> 2] & 31)) & ~0xFu;
         for (int guard = 0; ed && guard < 256; ++guard) {
-            const uint32_t w0 = rd32(ed);
-            const bool skip = w0 & (1u << 14), iso = w0 & (1u << 15);
-            if (!skip && !iso) {
-                for (int n = 0; n < 64; ++n) {
-                    const uint32_t headp = rd32(ed + 8), tailp = rd32(ed + 4) & ~0xFu;
-                    if ((headp & 1) || (headp & ~0xFu) == tailp) break;   // halted or empty
-                    if (!run_td(ed, headp & ~0xFu)) break;               // NAK: next frame
+            regs[ohci::PERIOD_CURRENT_ED >> 2] = ed;
+            if (const uint32_t td = ed_head_td(ed)) {
+                if (!run_transaction(ed, td)) {
+                    so_pending = true;                          // the periodic list cannot finish
+                    uint32_t& cmd = regs[ohci::COMMAND_STATUS >> 2];
+                    cmd = (cmd & ~0x30000u) | ((((cmd >> 16) & 3) + 1) & 3) << 16;   // SchedulingOverrunCount
+                    break;
                 }
             }
             ed = rd32(ed + 12) & ~0xFu;
         }
+        regs[ohci::PERIOD_CURRENT_ED >> 2] = 0;
     }
 
-    // The periodic lists of the current frame (6.3.2: from FrameRemaining
-    // reaching PeriodicStart): the frame's interrupt list (the isochronous
-    // list is linked behind it; isochronous TDs are not run).
+    // From FrameRemaining reaching PeriodicStart: the periodic list, then
+    // control and bulk to the end of the frame (sections 2 and 3).
     void run_periodic() {
-        const uint32_t hcca = regs[ohci::HCCA >> 2] & ~0xFFu;
-        if (hcca && (regs[ohci::CONTROL >> 2] & ohci::CTRL_PLE))
-            run_list(rd32(hcca + 4 * (regs[ohci::FM_NUMBER >> 2] & 31)) & ~0xFu);
+        const uint64_t ps_bits = periodic_start_units() / OHCI_BIT_UNITS;
+        if (bus_bits < ps_bits) bus_bits = uint32_t(ps_bits);
+        run_periodic_list();
+        run_nonperiodic(frame_fi);
         update_irq();
     }
 
@@ -856,22 +1050,21 @@ struct OhciState {
         if (hcca) { wr16(hcca + 0x80, (uint16_t)fn); wr16(hcca + 0x82, 0); }
         if (((old_fn ^ fn) & 0x8000) || fno_pending) status |= ohci::INTR_FNO;
         fno_pending = false;
+        if (so_pending) { status |= ohci::INTR_SO; so_pending = false; }   // after the HccaFrameNumber update (6.5.1)
         status |= ohci::INTR_SF;
         ++frame_counter;
         for (uint32_t i = 0; i < num_ports; ++i)
             if (port_dev[i] && (port_status[i] & ohci::PS_PES)) port_dev[i]->frame();
 
-        // Control and bulk first, until FrameRemaining reaches
-        // PeriodicStart (tick); transfers take no bus time here.
-        const uint32_t ctrl = regs[ohci::CONTROL >> 2];
-        if (ctrl & ohci::CTRL_CLE) {
-            run_list(regs[ohci::CONTROL_HEAD_ED >> 2] & ~0xFu);
-            regs[ohci::COMMAND_STATUS >> 2] &= ~ohci::CMD_CLF;
+        // Section 1: the SOF token, then control and bulk until
+        // FrameRemaining reaches PeriodicStart (the periodic list runs from
+        // there, tick).
+        {
+            const uint32_t v = fn & 0x7FF, w = v | uint32_t(usb_crc5(v)) << 11;
+            const uint8_t sof[3] = { pid_byte(PID_SOF), uint8_t(w), uint8_t(w >> 8) };
+            bus_bits = packet_bits(sof, 3) + USB_GAP;
         }
-        if (ctrl & ohci::CTRL_BLE) {
-            run_list(regs[ohci::BULK_HEAD_ED >> 2] & ~0xFu);
-            regs[ohci::COMMAND_STATUS >> 2] &= ~ohci::CMD_BLF;
-        }
+        run_nonperiodic(uint32_t(periodic_start_units() / OHCI_BIT_UNITS));
         periodic_done = false;
         update_irq();
     }

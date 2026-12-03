@@ -158,8 +158,8 @@ static void frame_timing() {
     // control and bulk at the frame boundary.  An interrupt TD to a device
     // that is not there retires (DeviceNotResponding) when the periodic
     // lists run, in the first tick that takes FrameRemaining to
-    // PeriodicStart; as an error it writes the done queue back at the end
-    // of that frame.
+    // PeriodicStart, after three attempts; as an error it writes the done
+    // queue back at the end of that frame.
     const uint32_t ed = 0x31000, td = 0x32000;
     for (int i = 0; i < 32; ++i) wr32(hcca + 4 * i, ed);
     make_td(td, 2, -1, 0x33000, 8, td + 0x10);
@@ -170,17 +170,28 @@ static void frame_timing() {
     w(ohci::PERIODIC_START, 0x2A3F);
     next_frame();
     w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_PLE);  // from this frame on
-    const uint32_t fn1 = r(ohci::FM_NUMBER);
     uint32_t prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
     CHECK((rd32(ed + 8) & ~0xFu) == td && prev_fr > 0x2A3F);
-    for (int i = 0; i < 716 && (rd32(ed + 8) & ~0xFu) == td; ++i) {
-        prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
-        h.tick();
+    // No device answers: a timeout, retried in the next frames (error
+    // count 1, 2), retired at the third attempt (4.3.1.3.3).
+    for (uint32_t attempt = 1; attempt <= 3; ++attempt) {
+        const uint32_t fnow = r(ohci::FM_NUMBER);
+        const uint32_t ec0 = (rd32(td) >> 26) & 3;
+        for (int i = 0; i < 716 && ((rd32(td) >> 26) & 3) == ec0 && (rd32(ed + 8) & ~0xFu) == td; ++i) {
+            prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
+            h.tick();
+        }
+        const uint32_t fr = r(ohci::FM_REMAINING) & 0x3FFF;
+        CHECK(prev_fr > 0x2A3F && fr <= 0x2A3F && r(ohci::FM_NUMBER) == fnow);   // at PeriodicStart
+        CHECK((rd32(td) >> 28) == ohci::CC_DEVICENOTRESPONDING);
+        if (attempt < 3) {
+            CHECK((rd32(ed + 8) & ~0xFu) == td && ((rd32(td) >> 26) & 3) == attempt);
+            next_frame();
+            prev_fr = r(ohci::FM_REMAINING) & 0x3FFF;
+        }
     }
-    const uint32_t fr = r(ohci::FM_REMAINING) & 0x3FFF;
-    CHECK((rd32(ed + 8) & ~0xFu) == td + 0x10);               // retired
-    CHECK(prev_fr > 0x2A3F && fr <= 0x2A3F && r(ohci::FM_NUMBER) == fn1);
-    CHECK((rd32(td) >> 28) == ohci::CC_DEVICENOTRESPONDING);
+    CHECK((rd32(ed + 8) & ~0xFu) == td + 0x10 && (rd32(ed + 8) & 1));   // retired, the ED halted
+    const uint32_t fn1 = r(ohci::FM_NUMBER);
     bool early = false;
     for (int i = 0; i < 716 && r(ohci::FM_NUMBER) == fn1; ++i) { early |= rd32(hcca + 0x84) != 0; h.tick(); }
     CHECK(!early);                                            // not before the frame ends
@@ -212,9 +223,10 @@ static void frame_timing() {
         wr32(ced + 12, 0);
         w(ohci::CONTROL_HEAD_ED, ced);
         w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_CLE);
+        w(ohci::COMMAND_STATUS, ohci::CMD_CLF);
     };
     queue_setup(2);
-    next_frame();                                             // run at the boundary: retired
+    for (int i = 0; i < 716 && (rd32(ced + 8) & ~0xFu) == ctd; ++i) h.tick();   // the next control service
     CHECK((rd32(ced + 8) & ~0xFu) == ctd + 0x10 && (rd32(ctd) >> 28) == 0);
     next_frame();  CHECK(rd32(hcca + 0x84) == 0);             // counter 2 -> 1
     next_frame();  CHECK(rd32(hcca + 0x84) == 0);             // 1 -> 0
@@ -222,10 +234,111 @@ static void frame_timing() {
     wr32(hcca + 0x84, 0);
     w(ohci::INTERRUPT_STATUS, ohci::INTR_WDH);
     queue_setup(7);
+    for (int i = 0; i < 716 && (rd32(ced + 8) & ~0xFu) == ctd; ++i) h.tick();
     for (int i = 0; i < 4; ++i) next_frame();
     CHECK((rd32(ced + 8) & ~0xFu) == ctd + 0x10);             // retired
     CHECK(rd32(hcca + 0x84) == 0 && !(r(ohci::INTERRUPT_STATUS) & ohci::INTR_WDH));
     CHECK(r(ohci::DONE_HEAD) == ctd);                         // still on the controller's queue
+}
+
+// A full-speed device with a bulk sink (OUT, endpoint 2) and source (IN,
+// endpoint 1) that always ACK: for bus time.
+struct SinkDevice : UsbDevice {
+    uint32_t out_bytes = 0, in_packets = 0;
+    int descriptor(uint8_t, uint8_t, uint8_t*, int) override { return 0; }
+    UsbStatus data_out(uint8_t, const uint8_t*, int len) override { out_bytes += uint32_t(len); return UsbStatus::ack; }
+    UsbStatus data_in(uint8_t, uint8_t* buf, int max, int& len) override {
+        memset(buf, 0, size_t(max)); len = max; ++in_packets; return UsbStatus::ack;
+    }
+};
+
+// Bus time (USB 1.1 chapters 7-8, OHCI 6.3.2 / 6.4.4): packet bit times
+// with bit stuffing, bulk throughput bounded by the frame, and a periodic
+// list that cannot finish as a scheduling overrun.
+static void bus_time() {
+    printf("bus time\n");
+    // A SETUP token to address 0, endpoint 0 (2D 00 10): SYNC 8 + 24 + EOP 3.
+    CHECK(OhciState::token_bits(OhciState::PID_SETUP, 0, 0) == 35);
+    CHECK(OhciState::handshake_bits(OhciState::PID_ACK) == 19);
+    uint8_t zeros[8] = {}, ones[8];
+    memset(ones, 0xFF, 8);
+    const uint32_t dz = OhciState::data_bits(OhciState::PID_DATA0, zeros, 8);
+    const uint32_t d1 = OhciState::data_bits(OhciState::PID_DATA0, ones, 8);
+    CHECK(dz >= 8 + 11 * 8 + 3 && d1 >= dz + 10);             // 64 ones: at least 10 stuffed bits
+    CHECK(OhciState::host_packet(35, true) == 16 + 4 + 35 * 8);   // low speed: PRE, hub setup, 8x
+
+    OhciState h;
+    h.init(4);
+    h.ram = ram.data();
+    h.ram_size = (uint32_t)ram.size();
+    auto w = [&](uint32_t off, uint32_t v) { ohci_write(USB0_PA + off, v, 4, &h); };
+    auto r = [&](uint32_t off) { return ohci_read(USB0_PA + off, 4, &h); };
+    SinkDevice sink;
+    h.attach(0, &sink);
+    w(ohci::RH_PORT_STATUS0, 0x10);
+    const uint32_t hcca = 0x40000;
+    memset(ram.data() + hcca, 0, 256);
+    w(ohci::HCCA, hcca);
+    w(ohci::FM_INTERVAL, (0x2778u << 16) | 0x2EDF);           // FSMPS 10104 bits
+    w(ohci::PERIODIC_START, 0x2A2F);
+    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_BLE);
+    auto next_frame = [&]() {
+        const uint32_t fn = r(ohci::FM_NUMBER);
+        for (int i = 0; i < 2000 && r(ohci::FM_NUMBER) == fn; ++i) h.tick();
+    };
+    next_frame();
+
+    // Bulk OUT of 8 KB (a TD's two pages) in 64-byte packets: about 18 a frame
+    // (each ~607 bit times; up to where FSLargestDataPacket stops them).
+    const uint32_t ed = 0x41000, td = 0x42000, buf = 0x50000;
+    memset(ram.data() + buf, 0, 0x2000);
+    wr32(td, (0u << 21) | (1u << 19) | (0xFu << 28) | (2u << 24));   // DI 0, OUT, DATA0
+    wr32(td + 4, buf);
+    wr32(td + 8, td + 0x10);
+    wr32(td + 12, buf + 0x2000 - 1);
+    wr32(ed, 0 | (2u << 7) | (1u << 11) | (64u << 16));       // FA 0, EP 2, OUT, MPS 64
+    wr32(ed + 4, td + 0x10);
+    wr32(ed + 8, td);
+    wr32(ed + 12, 0);
+    w(ohci::BULK_HEAD_ED, ed);
+    w(ohci::COMMAND_STATUS, ohci::CMD_BLF);
+    next_frame();
+    const uint32_t per_frame = sink.out_bytes / 64;
+    printf("  bulk OUT: %u packets in a frame\n", per_frame);
+    CHECK(per_frame >= 16 && per_frame <= 19);
+    int frames = 1;
+    while (sink.out_bytes < 0x2000 && frames < 100) { next_frame(); ++frames; }
+    printf("  bulk OUT: 8 KB in %d frames\n", frames);
+    CHECK(sink.out_bytes == 0x2000 && frames >= 6 && frames <= 8);     // 128 packets at ~18.5 a frame
+    next_frame();
+    CHECK((rd32(hcca + 0x84) & ~0xFu) == td && (rd32(td) >> 28) == 0 && rd32(td + 4) == 0);
+    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
+
+    // Periodic list from PeriodicStart at 300 bit times before the end of
+    // the frame: of 8 interrupt IN EDs of 64 bytes only the ones that fit
+    // run; the frame's list is a scheduling overrun, reported (SO, count)
+    // at the next frame start.
+    wr32(hcca + 0x84, 0);
+    w(ohci::INTERRUPT_STATUS, 0xFFFFFFFFu);
+    const uint32_t ied = 0x43000, itd = 0x44000, ibuf = 0x60000;
+    for (int i = 0; i < 8; ++i) {
+        const uint32_t e = ied + 0x10 * i, t = itd + 0x20 * i;
+        wr32(t, (7u << 21) | (2u << 19) | (0xFu << 28));
+        wr32(t + 4, ibuf + 64 * i); wr32(t + 8, t + 0x10); wr32(t + 12, ibuf + 64 * i + 63);
+        wr32(e, 0 | (1u << 7) | (2u << 11) | (64u << 16));
+        wr32(e + 4, t + 0x10); wr32(e + 8, t); wr32(e + 12, i < 7 ? e + 0x10 : 0);
+    }
+    for (int i = 0; i < 32; ++i) wr32(hcca + 4 * i, ied);
+    w(ohci::PERIODIC_START, 1100);                            // the periodic section from 10899 bit times
+    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_PLE);
+    const uint32_t before = sink.in_packets;
+    next_frame();
+    next_frame();
+    const uint32_t ran = sink.in_packets - before;
+    printf("  periodic: %u of 8 EDs in 2 frames\n", ran);
+    CHECK(ran < 8);
+    CHECK((r(ohci::INTERRUPT_STATUS) & ohci::INTR_SO) && ((r(ohci::COMMAND_STATUS) >> 16) & 3) != 0);
+    w(ohci::CONTROL, ohci::CTRL_HCFS_OPER);
 }
 
 int main() {
@@ -260,6 +373,7 @@ int main() {
     set_reg(ohci::HCCA, HCCA);
     run_frames(3);
     CHECK(reg(ohci::FM_NUMBER) == 0);
+    set_reg(ohci::PERIODIC_START, 0x2A2F);                    // 90% of the frame, as drivers set it
     set_reg(ohci::CONTROL, ohci::CTRL_HCFS_OPER | ohci::CTRL_CLE | ohci::CTRL_PLE);
     run_frames(3);
     CHECK(reg(ohci::FM_NUMBER) == 4);                         // +1 on entering USBOPERATIONAL
@@ -375,7 +489,7 @@ int main() {
     wr32(INT_ED, 2 | (1u << 7) | (2u << 11) | (32u << 16));   // FA 2, EP 1, IN, MPS 32
     wr32(INT_ED + 4, INT_TD + 0x10);
     wr32(INT_ED + 8, INT_TD);
-    run_frames(1);
+    run_frames(2);                                            // run at PeriodicStart, written back at the frame's end
     CHECK(take_done() == INT_TD);
     CHECK((rd32(INT_TD) >> 28) == 0);                         // short packet, bufferRounding set
     CHECK(rd32(INT_TD + 4) == INT_BUF + 20);                  // CBP: 20 of 32 bytes
@@ -390,7 +504,7 @@ int main() {
     make_td(INT_TD, 1, -1, INT_BUF, 6, INT_TD + 0x10);
     wr32(INT_ED, 2 | (2u << 7) | (1u << 11) | (32u << 16));   // FA 2, EP 2, OUT
     wr32(INT_ED + 8, INT_TD);
-    run_frames(1);
+    run_frames(2);
     CHECK(take_done() == INT_TD);
     CHECK(pad.rumble_left == 0x4000 && pad.rumble_right == 0xFFFF);
     wr32(INT_ED + 8, 0); wr32(INT_ED + 4, 0);
@@ -405,6 +519,7 @@ int main() {
     CHECK((reg(ohci::RH_PORT_STATUS0 + 8) & (ohci::PS_CCS | ohci::PS_PES | ohci::PS_CSC)) == ohci::PS_CSC);
 
     frame_timing();
+    bus_time();
 
     printf("test_usb_xid: %s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
