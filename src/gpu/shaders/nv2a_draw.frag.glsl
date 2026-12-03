@@ -391,16 +391,9 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
     uint sm = g_tex.signed_mask;
     if (g_tex.wide16) return wide16_values(c);
     // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
-    if (sm != 0u && g_tex.cf == 0x27u) {
-        // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
-        uvec3 x = uvec3(round(c.rgb * 255.0)) >> uvec3(2u, 3u, 3u);
-        vec3 sv = vec3(ivec3(x) - ivec3(greaterThanEqual(x, uvec3(32u, 16u, 16u))) * ivec3(64, 32, 32));
-        vec3 sn = max(sv / vec3(31.0, 15.0, 15.0), vec3(-1.0));
-        if ((sm & 2u) != 0u) c.r = sn.r;
-        if ((sm & 4u) != 0u) c.g = sn.g;
-        if ((sm & 8u) != 0u) c.b = sn.b;
-        return c;
-    }
+    // (R6G5B5 too: its channels expand to bytes like X1R5G5B5's, and a
+    // signed channel is that byte as two's complement; Bump_map R6G5B5 and
+    // Bump_env_lum R6G5B5_B match the X1R5G5B5 pages in every quadrant.)
     if (sm != 0u) {
         if ((sm & 1u) != 0u) c.a = signed8_raw(c.a);
         if ((sm & 2u) != 0u) c.r = signed8_raw(c.r);
@@ -670,7 +663,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
              sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
     }
     if (g_tex.wide16) return wide16_bytes(r);
-    if (dfmt == 0u && !(g_tex.signed_mask != 0u && g_tex.cf == 0x27u)) {
+    if (dfmt == 0u) {
         // A filtered 8-bit channel is rounded to 8 bits, an exact half up
         // (toward positive for signed channels); signed channels clamp to
         // -1 afterwards (Texture_filter FilterTie_A8R8G8B8, _Signed).
@@ -775,10 +768,6 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
 // x / 127 clamped at -1: 0x80 reads as 0x81.)
 float bump_channel(uint input_stage, uint chan_bit, float c) {
     if ((ds(g_draw, DS_TEX_FILTER + input_stage) & chan_bit) != 0u) return round(c * 127.0) / 128.0;
-    if (((ds(g_draw, DS_TEX_FORMAT + input_stage) >> 8) & 0xFFu) == 0x27u) {   // 5-bit V, U
-        uint x = uint(round(c * 255.0)) >> 3;
-        return max(float(int(x) - (x >= 16u ? 32 : 0)) / 15.0, -1.0);
-    }
     float x = round(c * 255.0);
     return (x >= 128.0 ? x - 256.0 : x) / 128.0;
 }
