@@ -1109,6 +1109,172 @@ static void test_fifo_moved_in_flight() {
     }
 }
 
+// ---- An effect send through a GP reverb ---------------------------------
+// No title run so far sent a voice to an effect bin, so this is the only
+// check of the path a GP reverb uses: a voice routed to effect bin 6 only,
+// a GP program of our own (a feedback comb filter, the building block of
+// reverbs) that reads the bin, keeps its delay line in circular scratch
+// memory with separate read and write descriptors (offsets written back,
+// the 200-sample ring wrapping inside a 32-sample transfer) and writes the
+// result to output FIFO 0: y[n] = x[n] + 0.5 y[n - 200].  Inline and on the
+// APU thread.
+
+namespace {
+
+constexpr uint32_t kRvVoices = 0x40000, kRvNotifiers = 0x48000, kRvSge = 0x50000;
+constexpr uint32_t kRvBuf = 0x60000;                 // the voice's sample page
+constexpr uint32_t kRvDelay = 200;                   // delay line, samples
+constexpr uint32_t kRvRing = 0x2000;                 // its scratch base
+constexpr uint32_t kRvBin = 6;                       // the effect bin
+constexpr uint32_t kRvFrames = 30;
+
+struct ReverbRig : ApuRig {
+    std::vector<uint32_t> bin_in, bin0;              // per frame: bin 6 and bin 0 as the GP got them
+
+    static void hook(void* u, ApuState& apu) {
+        auto* r = static_cast<ReverbRig*>(u);
+        for (uint32_t i = 0; i < 32; ++i) {
+            r->bin_in.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_X + kRvBin * 32 + i]);
+            r->bin0.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_X + i]);
+        }
+    }
+
+    explicit ReverbRig(bool threaded) : ApuRig(threaded) {
+        // ApuRig's setup, then a GP program and a voice of our own.
+        reg_w(papu::GP_BASE + papu::GPRST, 0);
+        reg_w(papu::FETFORCE1, 0);
+        apu->mix_hook = hook;
+        apu->mix_user = this;
+        reg_w(papu::GPOFEND0, 0x1000);
+        reg_w(papu::GPOFCUR0, 0);
+        for (uint32_t i = 0; i < 0x2000; i += 4) w32(kGpfPages + i, 0);
+
+        Prog p;
+        auto store = [&](uint32_t reg, uint32_t addr) { p.movem_ea(reg, kSpaceX, 0x30, 0).op(addr); };
+        p.op(0x0A8581, 0)                    // 0: jclr #1,x:$ffffc5,0 (frame start)
+         .op(0x0A8521);                      // 2: bset #1,x:$ffffc5 (ack)
+        p.movei(X0, 0x100); store(X0, mcpx_dsp::kRegDmaNext);          // delay line -> X:$200
+        p.movei(X0, mcpx_dsp::kDmaActionStart); store(X0, mcpx_dsp::kRegDmaControl);
+        p.movei(R0 + 0, papu::GP_MIXBUF_X + kRvBin * 32)                // r0: the effect bin
+         .movei(R0 + 1, 0x200)                                          // r1: delayed samples
+         .movei(R0 + 2, 0x240)                                          // r2: output
+         .movei(Y0, 0x400000);                                          // feedback 0.5
+        const uint32_t loop = p.here();
+        p.do_imm(32, 0)
+         .movem_ea(A, kSpaceX, 0x18, 1)      // move x:(r0)+,a
+         .movem_ea(X0, kSpaceX, 0x19, 1)     // move x:(r1)+,x0
+         .alu(kMacrX0Y0A)                    // macr x0,y0,a
+         .movem_ea(A, kSpaceX, 0x1A, 0);     // move a,x:(r2)+
+        p.w[loop + 1] = p.here() - 1;
+        p.movei(X0, 0x108); store(X0, mcpx_dsp::kRegDmaNext);          // output -> delay line, FIFO 0
+        p.movei(X0, mcpx_dsp::kDmaActionStart); store(X0, mcpx_dsp::kRegDmaControl);
+        p.op(0x0A8420)                       // bset #0,x:$ffffc4 (idle)
+         .jmp(0);
+        for (uint32_t i = 0; i < p.here(); ++i) w32(kGpsPages + i * 4, p.w[i]);
+        for (uint32_t i = 0; i < kRvDelay; ++i) w32(kGpsPages + kRvRing + i * 4, 0);
+
+        // Descriptors: circular scratch ($E), 24-bit in 32, offsets written
+        // back; read X:$200 <- ring, then write X:$240 -> ring, X:$240 -> FIFO 0.
+        const uint32_t ring_last = kRvDelay * 4 - 1;
+        const uint32_t rd[7] = {mcpx_dsp::kNodeEol, 0x9D0, 32, 0x200, 0, kRvRing, ring_last};
+        const uint32_t wr[7] = {0x110, 0x9D2, 32, 0x240, 0, kRvRing, ring_last};
+        const uint32_t ff[7] = {mcpx_dsp::kNodeEol, 0x802, 32, 0x240, 0, 0, 0};
+        for (uint32_t i = 0; i < 7; ++i) {
+            reg_w(papu::GP_BASE + papu::GPXMEM + (0x100 + i) * 4, rd[i]);
+            reg_w(papu::GP_BASE + papu::GPXMEM + (0x108 + i) * 4, wr[i]);
+            reg_w(papu::GP_BASE + papu::GPXMEM + (0x110 + i) * 4, ff[i]);
+        }
+        reg_w(papu::GP_BASE + papu::GPRST, papu::GPRST_GPRST | papu::GPRST_GPDSPRST);
+
+        // Voice 64: a 16-bit one-shot buffer holding one impulse of 0.5 at
+        // sample 0, output 0 at full level to bin 6, the other outputs off.
+        const int16_t imp = 16384;
+        memcpy(ram.data() + kRvBuf, &imp, 2);
+        reg_w(papu::VPVADDR, kRvVoices);
+        reg_w(papu::VPSGEADDR, kRvSge);
+        reg_w(papu::FENADDR, kRvNotifiers);
+        reg_w(papu::TVL2D, pavs::NULL_HANDLE);
+        auto m = [&](uint32_t method, uint32_t arg) { apu_fe_method(*apu, method, arg); };
+        m(nv1ba0::SET_CURRENT_INBUF_SGE, 0);
+        m(nv1ba0::SET_CURRENT_INBUF_SGE_OFFSET, kRvBuf);
+        using namespace apu_vp;
+        m(nv1ba0::SET_CURRENT_VOICE, 64);
+        m(nv1ba0::SET_VOICE_CFG_VBIN, kRvBin | (31u << 5) | (31u << 10) | (31u << 16) | (31u << 21) | (31u << 26));
+        m(nv1ba0::SET_VOICE_CFG_FMT, (fmt::CS_B16 << fmt::CONTAINER_SHIFT) | (fmt::SS_S16 << fmt::SAMPLE_SIZE_SHIFT) |
+                                         31u | (31u << 5));
+        m(nv1ba0::SET_VOICE_TAR_VOLA, (0u << 4) | (0xFFFu << 20) | 0xF000F);
+        m(nv1ba0::SET_VOICE_TAR_VOLB, 0xFFFFFFFFu);
+        m(nv1ba0::SET_VOICE_TAR_VOLC, 0xFFFFFFFFu);
+        m(nv1ba0::SET_VOICE_CFG_BUF_BASE, 0);
+        m(nv1ba0::SET_VOICE_CFG_BUF_LBO, 0);
+        m(nv1ba0::SET_VOICE_CFG_BUF_EBO, 2047);
+        m(nv1ba0::SET_VOICE_TAR_PITCH, 0);
+        m(nv1ba0::SET_ANTECEDENT_VOICE, 0x10000);
+        m(nv1ba0::VOICE_ON, 64);
+    }
+
+    void device_tick() {
+        ++now;
+        if (events.has_due(now)) events.commit(now);
+        apu_device_tick(*apu, now);
+        if (events.has_due(now)) events.commit(now);
+    }
+};
+
+int32_t s24(uint32_t w) { return (int32_t)(w << 8) >> 8; }
+
+} // namespace
+
+static void test_reverb_send() {
+    std::vector<int32_t> out[2];
+    for (int threaded = 0; threaded < 2; ++threaded) {
+        const char* mode = threaded ? "threaded" : "inline";
+        ReverbRig rig(threaded != 0);
+        for (int t = 0; t < 40000 && rig.apu->reg(papu::XGSCNT) < kRvFrames * 32; ++t) rig.device_tick();
+        apu_wait_frame_job(*rig.apu);
+        const uint32_t n = kRvFrames * 32;
+        CHECK(rig.apu->reg(papu::XGSCNT) == n, "%s: %u frames ran", mode, rig.apu->reg(papu::XGSCNT) / 32);
+        if (rig.bin_in.size() < n) { CHECK(false, "%s: %zu bin samples", mode, rig.bin_in.size()); continue; }
+
+        // The voice reached the effect bin, and only it: one impulse of 0.5.
+        uint32_t nonzero = 0, at = 0;
+        bool dry_silent = true;
+        for (uint32_t i = 0; i < n; ++i) {
+            if (rig.bin_in[i]) { ++nonzero; at = i; }
+            dry_silent &= rig.bin0[i] == 0;
+        }
+        CHECK(nonzero == 1 && rig.bin_in[at] == 0x400000, "%s: bin 6 holds one impulse (%u nonzero, %06X at %u)",
+              mode, nonzero, rig.bin_in[at], at);
+        CHECK(dry_silent, "%s: nothing in bin 0", mode);
+
+        // The FIFO output against the comb filter computed here
+        // (x + y/2, rounded half up: no ties arise from this input).
+        std::vector<int32_t> want(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            const int64_t acc = ((int64_t)s24(rig.bin_in[i]) * 2) + (i >= kRvDelay ? want[i - kRvDelay] : 0);
+            want[i] = (int32_t)((acc + 1) >> 1);
+        }
+        uint32_t bad = 0, first_bad = 0;
+        for (uint32_t i = 0; i < n; ++i) {
+            const int32_t got = s24(rig.r32(kGpfPages + i * 4));
+            out[threaded].push_back(got);
+            if (got != want[i] && !bad++) first_bad = i;
+        }
+        CHECK(bad == 0, "%s: output differs from the comb filter at %u samples (first %u: %06X, want %06X)",
+              mode, bad, first_bad, (uint32_t)out[threaded][first_bad] & 0xFFFFFF, (uint32_t)want[first_bad] & 0xFFFFFF);
+        // Echoes: 0.5, 0.25, 0.125, ... every 200 samples.
+        bool echoes = at + 4 * kRvDelay < n;
+        for (uint32_t k = 0; at + k * kRvDelay < n; ++k) echoes &= out[threaded][at + k * kRvDelay] == (0x400000 >> k);
+        CHECK(echoes, "%s: echoes halve every %u samples", mode, kRvDelay);
+        CHECK(rig.apu->reg(papu::GPOFCUR0) == n * 4, "%s: FIFO 0 advanced to %X", mode, rig.apu->reg(papu::GPOFCUR0));
+        // Both descriptors' offsets written back: 30 x 128 bytes around the 800-byte ring.
+        const uint32_t off = (kRvFrames * 128) % (kRvDelay * 4);
+        CHECK(rig.apu->gp.core.xmem[0x104] == off && rig.apu->gp.core.xmem[0x10C] == off,
+              "%s: ring offsets %X %X, want %X", mode, rig.apu->gp.core.xmem[0x104], rig.apu->gp.core.xmem[0x10C], off);
+    }
+    CHECK(out[0] == out[1], "inline and threaded output match");
+}
+
 // ---- Voice play positions -------------------------------------------------
 
 // Voices advance through their buffers and stream segment lists per frame
@@ -1384,6 +1550,7 @@ int main() {
     test_gp_dump();
     test_fifo_moved_in_flight();
     test_voice_positions();
+    test_reverb_send();
     printf("test_apu_dsp: %d passed, %d failed\n", g_pass, g_fail);
     return g_fail ? 1 : 0;
 }

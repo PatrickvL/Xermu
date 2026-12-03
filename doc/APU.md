@@ -382,6 +382,16 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   and in Halo, Turok, Rayman Arena, Gauntlet Dark Legacy, Ultra
   Bust-A-Move and Zapper (30 s each, none of which sent to the effect
   bins either).
+  The path a GP reverb takes is now unit-tested with a program of our
+  own (`test_apu_dsp`, test_reverb_send): a voice routed to effect bin 6
+  only, a feedback comb filter on the GP (y[n] = x[n] + 0.5 y[n-200])
+  whose delay line lives in circular scratch memory with separate read
+  and write descriptors (offsets written back, the 800-byte ring
+  wrapping inside a transfer), output through FIFO 0.  The output
+  matches the filter computed in the test sample for sample (echoes
+  0.5, 0.25, 0.125, ... every 200 samples), inline and on the APU
+  thread, JIT on and off.  DirectSound's own reverb microcode is still
+  untested: that needs a title or program that uses it.
 - **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
   image was loaded, its GP program rebuilt a circular-scratch DMA
   list with zero parameters; the list's transfers overwrote GP X memory
