@@ -207,6 +207,36 @@ void test_cr0_ts_keeps_traces(MemoryMode mode) {
     e->destroy();
 }
 
+// FLDCW does not end a trace (guest x87 runs on the host x87 with the guest
+// control word, so a precision-control change needs no retranslation), and
+// RDPMC runs at CPL 0 whatever CR4.PCE is (it returns 0 here: the counters
+// are not modelled).  The FastCPU XDK sample reads PMCs.
+void test_fldcw_rdpmc(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0xD9, 0x2D, 0x00, 0x30, 0x00, 0x00,             // fldcw [0x3000] (PC single)
+        0xD9, 0xE8,                                     // fld1
+        0xD9, 0x2D, 0x02, 0x30, 0x00, 0x00,             // fldcw [0x3002] (default)
+        0xDD, 0xD8,                                     // fstp st0
+        0x31, 0xC9,                                     // xor ecx, ecx
+        0x0F, 0x33,                                     // rdpmc
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const uint16_t cw[2] = { 0x007F, 0x037F };
+    e->load_guest(DATA, cw, sizeof cw);
+    e->ctx.cr4 = 0;                                     // PCE clear
+    e->ctx.gp[GP_EAX] = e->ctx.gp[GP_EDX] = 0xFFFFFFFFu;
+    const RunExit why = e->run(CODE, 100);
+    check(why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode &&
+          e->ctx.eip == CODE + c.size(), "FLDCW / RDPMC (CR4.PCE clear, CPL 0) run");
+    check(e->ctx.gp[GP_EAX] == 0 && e->ctx.gp[GP_EDX] == 0, "RDPMC returns 0 in EDX:EAX");
+    char line[96];
+    std::snprintf(line, sizeof line, "FLDCW ends no trace (%llu built)", (unsigned long long)e->traces_built);
+    check(e->traces_built <= 2, line);              // to RDPMC, then after it
+    e->destroy();
+}
+
 struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
 
 void test_isa_filter() {
@@ -277,6 +307,7 @@ int main() {
         test_segment_overrides(mode);
         test_mmx_opsize_prefix(mode);
         test_cr0_ts_keeps_traces(mode);
+        test_fldcw_rdpmc(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
