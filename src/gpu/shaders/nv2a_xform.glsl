@@ -1,0 +1,479 @@
+// ---------------------------------------------------------------------------
+// nv2a_xform.glsl -- one stream vertex through the NV2A transform: attribute
+// fetch (nv2a_fetch.glsl), the vertex program (nv2a_vsh.glsl) or the fixed
+// function, the specular outputs and the point size.  Shared by the draw
+// vertex shader and compiled as C++ (test_nv2a_xform).
+//
+// The includer defines, before including nv2a_vsh.glsl / nv2a_fetch.glsl /
+// this file: vsh_const(i), vsh_const_write(i, v, mask) (see nv2a_vsh.glsl) and
+// current_attribute(i) (see nv2a_fetch.glsl).
+// ---------------------------------------------------------------------------
+
+bool bits_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }
+bool bits_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
+
+// w is clamped away from 0 and infinity, keeping its sign, to
+// ±[2^-64, 2^64] (xemu f54b207812; -0 counts as negative).  NaN: 1.
+float clamp_away_zero_inf(float t) {
+    if (bits_isnan(t)) return 1.0;
+    uint b = floatBitsToUint(t);
+    return (b >> 31) == 0u ? clamp(t, uintBitsToFloat(0x1F800000u), uintBitsToFloat(0x5F800000u))
+                           : clamp(t, uintBitsToFloat(0xDF800000u), uintBitsToFloat(0x9F800000u));
+}
+
+// ===================== Fixed-function lighting =============================
+// PGRAPH state, read from the method registers (the parser ends a batch
+// before any of it changes).  Light i's block is at 0x1000 + i·0x80.
+
+const uint NV097_SET_MODEL_VIEW_MATRIX0         = 0x0480;
+const uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 = 0x0580;
+const uint NV097_SET_LIGHTING_ENABLE            = 0x0314;
+const uint NV097_SET_COLOR_MATERIAL             = 0x0298;
+const uint NV097_SET_LIGHT_CONTROL              = 0x0294;
+const uint NV097_SET_NORMALIZATION_ENABLE       = 0x03A4;
+const uint NV097_SET_MATERIAL_EMISSION          = 0x03A8;
+const uint NV097_SET_MATERIAL_ALPHA             = 0x03B4;
+const uint NV097_SET_SPECULAR_ENABLE            = 0x03B8;
+const uint NV097_SET_SHADE_MODE                 = 0x037C;
+const uint NV097_SET_ZMIN_MAX_CONTROL           = 0x1D78;
+const uint NV097_SET_CONTROL0                   = 0x0290;
+const uint NV097_SET_FRONT_POLYGON_MODE         = 0x038C;
+const uint NV097_SET_PROVOKING_VERTEX           = 0x09FC;
+const uint NV097_SET_LIGHT_ENABLE_MASK          = 0x03BC;
+const uint NV097_SET_SCENE_AMBIENT_COLOR        = 0x0A10;
+const uint NV097_SET_LIGHT                      = 0x1000;
+const uint NV097_SET_BACK_LIGHT                 = 0x0C00;
+const uint NV097_SET_BACK_SCENE_AMBIENT_COLOR   = 0x17A0;
+const uint NV097_SET_BACK_MATERIAL_ALPHA        = 0x17AC;
+const uint NV097_SET_BACK_MATERIAL_EMISSION     = 0x17B0;
+const uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
+           LIGHT_HALF_VECTOR = 0x28u, LIGHT_DIRECTION = 0x34u, LIGHT_SPOT_FALLOFF = 0x40u,
+           LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
+
+float pg_float(uint method) { return uintBitsToFloat(vs_read(method)); }
+vec3 pg_vec3(uint method) { return vec3(pg_float(method), pg_float(method + 4u), pg_float(method + 8u)); }
+vec4 pg_vec4(uint method) { return vec4(pg_vec3(method), pg_float(method + 12u)); }
+
+// Row j of the matrix at `method` (out[j] = dot(v, row j)).
+vec4 pg_row(uint method, uint j) { return pg_vec4(method + j * 16u); }
+
+// Material colour source (SET_COLOR_MATERIAL, 2 bits each: emission [1:0],
+// ambient [3:2], diffuse [5:4], specular [7:6]): 0 = material, 1 = vertex
+// diffuse, 2 = vertex specular.
+vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
+    return src == 1u ? diffuse : src == 2u ? specular : material;
+}
+
+// Eye space position and normal (by the inverse transpose): model-view 0,
+// or with SET_SKIN_MODE the weighted sum over model-view 0..3 (weights in
+// attribute 1; the *G modes generate the last weight as 1 − the others).
+// Computed once per vertex by eye_space().
+const uint NV097_SET_SKIN_MODE = 0x0328;
+vec4 g_eye_pos;
+vec3 g_eye_normal;
+
+void eye_space(vec4 position, vec3 normal, vec4 weights) {
+    uint skin = vs_read(NV097_SET_SKIN_MODE);
+    // 1 = 2G, 2 = 2, 3 = 3G, 4 = 3, 5 = 4G, 6 = 4 matrices.
+    uint count = skin == 0u ? 1u : skin <= 2u ? 2u : skin <= 4u ? 3u : 4u;
+    bool generated = (skin & 1u) != 0u;
+    vec4 ep = vec4(0.0);
+    vec3 n = vec3(0.0);
+    float sum = 0.0;
+    for (uint m = 0u; m < count; m++) {
+        float w = count == 1u ? 1.0 : generated && m == count - 1u ? 1.0 - sum : weights[m];
+        sum += w;
+        vec4 p;
+        vec3 q = vec3(0.0);
+        for (uint j = 0u; j < 4u; j++) p[j] = dot(position, pg_row(NV097_SET_MODEL_VIEW_MATRIX0 + m * 64u, j));
+        for (uint i = 0u; i < 3u; i++)
+            q += normal[i] * pg_row(NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 + m * 64u, i).xyz;
+        ep += w * p;
+        n += w * q;
+    }
+    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
+    g_eye_pos = ep;
+    g_eye_normal = n;
+}
+vec4 eye_position(vec4 position) { return g_eye_pos; }
+vec3 eye_normal(vec3 normal) { return g_eye_normal; }
+
+// The NV2A light model, as xemu's vsh-ff.c (D3D premultiplies the light
+// colours by the material; SCENE_AMBIENT_COLOR is the global ambient ·
+// material ambient + emission).  back: the back-side colours of two-sided
+// lighting (the normal negated; SET_BACK_SCENE_AMBIENT_COLOR,
+// SET_BACK_MATERIAL_*, SET_SPECULAR_PARAMS_BACK, the lights' back colours
+// at 0x0C00 + i·64).
+const uint NV097_SET_SPECULAR_PARAMS      = 0x09E0;
+const uint NV097_SET_SPECULAR_PARAMS_BACK = 0x1E28;
+const uint NV097_SET_EYE_POSITION         = 0x0A50;
+const uint LIGHT_LOCAL_RANGE = 0x24u;
+// The light unit's multiply: 0 times anything (Inf included) is 0.
+float zmul1(float a, float b) { return a == 0.0 || b == 0.0 ? 0.0 : a * b; }
+vec3 zmul(vec3 a, float b) { return vec3(zmul1(a.x, b), zmul1(a.y, b), zmul1(a.z, b)); }
+void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
+                             out vec4 d0, out vec4 d1) {
+    // The back side's sources are SET_COLOR_MATERIAL [15:8] (from the
+    // front vertex colours; Lighting_Two_Sided BackMaterialSource*).
+    uint cm = vs_read(NV097_SET_COLOR_MATERIAL) >> (back ? 8u : 0u);
+    uint emission_src = cm & 3u, ambient_src = (cm >> 2) & 3u;
+    uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
+    vec3 scene = pg_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR : NV097_SET_SCENE_AMBIENT_COLOR);
+    vec3 emission = pg_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION : NV097_SET_MATERIAL_EMISSION);
+    float alpha = diffuse_src == 0u ? pg_float(back ? NV097_SET_BACK_MATERIAL_ALPHA : NV097_SET_MATERIAL_ALPHA)
+                : diffuse_src == 2u ? specular.a : diffuse.a;
+    // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
+    // SET_SPECULAR_PARAMS holds two triplets: the second approximates half
+    // the power of the first (D3D: "the second triplet of power 2p is the
+    // first of power p").  A half vector the light unit builds per vertex
+    // (local lights) is not normalised: it evaluates the second triplet on
+    // (N·H)² / (H·H), i.e. cos² at half the power (Lighting_accumulation
+    // Point-*, SpecParams_FF at low powers).  The factor is not clamped
+    // at 0: a negative denominator gives a negative factor, which takes
+    // light off the sum (InvMechAssault; Lighting_control: the meshes'
+    // unnormalised normals push N·H past MechAssault's pole, and without
+    // SEPARATE_SPECULAR the negative specular darkens the diffuse it is
+    // added to).  Only x <= -L and the unlit side give 0.
+    uint spm = back ? NV097_SET_SPECULAR_PARAMS_BACK : NV097_SET_SPECULAR_PARAMS;
+    vec3 sp = pg_vec3(spm), sp2 = pg_vec3(spm + 12u);
+
+    vec4 ep = eye_position(position);
+    vec3 p = ep.xyz / ep.w;
+    vec3 n = back ? -eye_normal(normal) : eye_normal(normal);
+    bool local_eye = (vs_read(NV097_SET_LIGHT_CONTROL) & 0x10000u) != 0u;
+    vec3 vp_eye = vec3(0.0);
+    if (local_eye) {
+        vec4 eye = pg_vec4(NV097_SET_EYE_POSITION);
+        vp_eye = normalize(eye.xyz / eye.w - p);
+    }
+
+    // Emission and ambient: from the scene ambient colour unless both come
+    // from vertex colours; then it is rebuilt from them.
+    vec3 emission_col = material_source(emission_src, vec4(0.0), diffuse, specular).rgb;
+    vec3 ambient_col = material_source(ambient_src, vec4(0.0), diffuse, specular).rgb;
+    vec3 c0;
+    if (emission_src == 0u || ambient_src == 0u) {
+        c0 = scene;
+        if (emission_src != 0u) c0 += emission_col * emission;
+        else if (ambient_src != 0u) c0 += ambient_col * emission;
+    } else {
+        c0 = emission_col + ambient_col * emission;
+    }
+    vec3 c1 = vec3(0.0);
+    vec3 amat = ambient_src == 0u ? vec3(1.0) : ambient_col;
+    vec3 dmat = diffuse_src == 0u ? vec3(1.0) : material_source(diffuse_src, vec4(1.0), diffuse, specular).rgb;
+    vec3 smat = specular_src == 0u ? vec3(1.0) : material_source(specular_src, vec4(1.0), diffuse, specular).rgb;
+    uint mask = vs_read(NV097_SET_LIGHT_ENABLE_MASK);
+    [[dont_unroll]] for (uint i = 0u; i < 8u; i++) {
+        uint kind = (mask >> (i * 2u)) & 3u;    // 1 = infinite, 2 = local, 3 = spot
+        if (kind == 0u) continue;
+        uint l = NV097_SET_LIGHT + i * 0x80u;
+        uint lc = back ? NV097_SET_BACK_LIGHT + i * 0x40u : l;   // the light's colours
+        float att = 1.0, ndl, ndh;
+        bool half_built = false;   // the half vector comes from the light unit
+        if (kind == 1u) {
+            // The direction is used as given, not normalised (Specular
+            // ControlFlags_FF: D3D-style (1, 0, 1) lights the quads
+            // sqrt(2) times brighter than the unit direction).
+            vec3 dir = pg_vec3(l + LIGHT_DIRECTION);
+            ndl = max(dot(n, dir), 0.0);
+            ndh = max(dot(n, local_eye ? normalize(normalize(dir) + vp_eye) : pg_vec3(l + LIGHT_HALF_VECTOR)), 0.0);
+        } else {
+            vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
+            float d = length(vp);
+            if (!(d <= pg_float(l + LIGHT_LOCAL_RANGE))) continue;   // LOCAL_RANGE
+            vp = normalize(vp);
+            vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
+            att = 1.0 / (a.x + a.y * d + a.z * d * d);
+            ndl = max(dot(n, vp), 0.0);
+            ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
+            half_built = true;
+            if (kind == 3u) {
+                // Spot: s = spotDir·VP + w, factor (s + L) / (M·s + N) for
+                // 0 < s < 1, with falloff (L, M, N), clamped to [0, 1].  A
+                // zero denominator saturates inside the inner cone (s >= 1)
+                // as well (FoFixed_0_0_0), while the steep D3D falloffs,
+                // whose denominator turns negative just past s = 1, still
+                // give 1 there (FoFixed falloff 10..1000, PTFixed).
+                vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
+                vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
+                float sv = dot(sd.xyz, vp) + sd.w;
+                if (sv <= 0.0) {
+                    att = 0.0;
+                } else if (sv < 1.0 || sf.y * sv + sf.z == 0.0) {
+                    float f = 0.0;
+                    if (sv > -sf.x) {
+                        // A zero denominator gives an infinite factor
+                        // (FoFixed_0_0_0: the colours saturate where the
+                        // light's colour is not 0, like AtFixed_0_0_0).
+                        float den = sf.y * sv + sf.z;
+                        f = den == 0.0 ? uintBitsToFloat(0x7F800000u)
+                          : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
+                    }
+                    att *= f;
+                }
+            }
+        }
+        float pf = 0.0;
+        vec3 k = half_built ? sp2 : sp;
+        float x = half_built ? ndh * ndh : ndh;
+        if (ndl > 0.0 && x > -k.x) {
+            float den = k.y * x + k.z;
+            pf = den == 0.0 ? 10000.0 : clamp((x + k.x) / den, -10000.0, 10000.0);
+        }
+        // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
+        // colour component stays 0, the others saturate).
+        c0 += zmul(pg_vec3(lc + LIGHT_AMBIENT) * amat, att);
+        c0 += zmul(pg_vec3(lc + LIGHT_DIFFUSE) * dmat, zmul1(ndl, att));
+        c1 += zmul(pg_vec3(lc + LIGHT_SPECULAR) * smat, zmul1(pf, att));
+    }
+    d0 = vec4(c0, alpha);
+    d1 = vec4(c1, specular.a);   // (SPECULAR_ENABLE: see specular_outputs())
+}
+
+// ===================== Texture coordinates =================================
+// Per stage t: texgen per component (SET_TEXGEN_S/T/R/Q at 0x3C0 + t·16:
+// 0 = off (the vertex's coordinate), EYE_LINEAR 0x2400, OBJECT_LINEAR
+// 0x2401, SPHERE_MAP 0x2402, NORMAL_MAP 0x8511, REFLECTION_MAP 0x8512;
+// planes at 0x840 + t·64), then the texture matrix (0x6C0 + t·64) when
+// SET_TEXTURE_MATRIX_ENABLE[t].
+
+const uint NV097_SET_TEXGEN_S              = 0x03C0;
+const uint NV097_SET_TEXGEN_VIEW_MODEL     = 0x09CC;
+const uint NV097_SET_TEXTURE_MATRIX_ENABLE = 0x0420;
+const uint NV097_SET_TEXTURE_MATRIX0       = 0x06C0;
+const uint NV097_SET_TEXGEN_PLANE_S        = 0x0840;
+
+vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
+    uint gen[4];
+    bool any_gen = false;
+    for (uint c = 0u; c < 4u; c++) {
+        gen[c] = vs_read(NV097_SET_TEXGEN_S + t * 16u + c * 4u);
+        any_gen = any_gen || gen[c] != 0u;
+    }
+    if (any_gen) {
+        vec4 ep = eye_position(position);
+        vec3 n = eye_normal(normal);
+        // SET_TEXGEN_VIEW_MODEL INFINITE_VIEWER: the eye vector is (0, 0, 1)
+        // (as xemu); the local viewer the normalised eye space position.
+        vec3 u = ep.w != 0.0 ? ep.xyz / ep.w : ep.xyz;
+        u = vs_read(NV097_SET_TEXGEN_VIEW_MODEL) != 0u ? vec3(0.0, 0.0, 1.0)
+          : dot(u, u) > 0.0 ? normalize(u) : u;
+        vec3 r = reflect(u, n);
+        float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
+        vec2 sphere = m > 0.0 ? r.xy / m + 0.5 : vec2(0.5);
+        for (uint c = 0u; c < 4u; c++) {
+            vec4 plane = pg_vec4(NV097_SET_TEXGEN_PLANE_S + t * 64u + c * 16u);
+            switch (gen[c]) {
+            case 0x2400u: tc[c] = dot(ep, plane); break;
+            case 0x2401u: tc[c] = dot(position, plane); break;
+            case 0x2402u: tc[c] = c < 2u ? sphere[c] : tc[c]; break;
+            case 0x8511u: tc[c] = c < 3u ? n[c] : tc[c]; break;
+            case 0x8512u: tc[c] = c < 3u ? r[c] : tc[c]; break;
+            default: break;
+            }
+        }
+    }
+    if (vs_read(NV097_SET_TEXTURE_MATRIX_ENABLE + t * 4u) != 0u) {
+        vec4 o;
+        for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0 + t * 64u, j));
+        tc = o;
+    }
+    return tc;
+}
+
+// ===================== Fog =================================================
+// The fog distance comes from the fixed-function fog generator
+// (SET_FOG_GEN_MODE: 0 = specular alpha, 1 = radial, 2 = planar, 3 = |planar|,
+// 6 = the vertex's fog coordinate) or a vertex program's oFog.x; the fog
+// factor from SET_FOG_MODE with the SET_FOG_PARAMS bias / scale, as xemu.
+
+const uint NV097_SET_FOG_MODE     = 0x029C;
+const uint NV097_SET_FOG_GEN_MODE = 0x02A0;
+const uint NV097_SET_FOG_ENABLE   = 0x02A4;
+const uint NV097_SET_FOG_PARAMS   = 0x09C0;
+const uint NV097_SET_FOG_PLANE    = 0x09D0;
+
+// Inf / NaN tests on the bits: they hold whatever float optimisations the
+// driver applies (a compiler may assume there are no NaNs in isnan()).
+
+float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) {
+    // The eye space position after its w divide: the distance does not
+    // change with the eye w (fog_eye_space_w_tests).  The divide is a
+    // multiply by 1 / w where 0 times anything is 0 (eye (0, 0, 0, 0) gives
+    // distance 0); RADIAL is r² · rsq(r²), 0 for an infinite r² (eye w 0)
+    // (MVZeroW pages; ABS_PLANAR with eye w -1e-6 is still unexplained).
+    vec4 ep = eye_position(position);
+    float rw = 1.0 / ep.w;
+    vec3 e = mix(ep.xyz * rw, vec3(0.0), equal(ep.xyz, vec3(0.0)));
+    vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
+    switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
+    case 0u: return clamp(specular.a, 0.0, 1.0);
+    case 1u: {
+        float r2 = dot(e, e);
+        return r2 == 0.0 || bits_isinf(r2) ? 0.0 : sqrt(r2);
+    }
+    case 2u: return dot(plane.xyz, e) + plane.w;
+    case 3u: return abs(dot(plane.xyz, e) + plane.w);
+    default: return fog_coord.x;
+    }
+}
+
+
+
+// Fetches stream vertex `s` and runs the vertex program or the fixed
+// function on it: o_regs hold its outputs; returns its screen position
+// (xyz screen space, w = clip w).
+vec4 transform_vertex(uint draw, uint s) {
+    fetch_vertex(draw, s);
+
+    for (uint i = 0u; i < 13u; i++) r_regs[i] = vec4(0.0);
+    for (uint i = 0u; i < 16u; i++) o_regs[i] = vec4(0.0, 0.0, 0.0, 1.0);
+    o_regs[3] = vec4(1.0);   // oD0 default
+    a0 = 0;
+
+    bool program = (dext(draw, EXT_TRANSFORM_MODE) & 3u) == 2u;
+    // Outputs the program does not write carry over from the vertex six
+    // before (the parser's carry_* functions): slot [2:0], value buffer
+    // [3], the outputs to take [31:16].
+    uint carry = gpu.data[DRAW_CARRY_DW + draw];
+    if (program && (carry >> 16) != 0u) {
+        uint b = CTL_CARRY_VALUES + (((carry >> 3) & 1u) * 6u + ((carry & 7u) + s) % 6u) * 64u;
+        [[dont_unroll]] for (uint o = 5u; o < 13u; o++) {
+            if ((carry & (0x10000u << o)) == 0u) continue;
+            uint v = b + o * 4u;
+            o_regs[o] = vec4(uintBitsToFloat(gpu.data[v]), uintBitsToFloat(gpu.data[v + 1u]),
+                             uintBitsToFloat(gpu.data[v + 2u]), uintBitsToFloat(gpu.data[v + 3u]));
+        }
+    }
+    vec4 screen;
+    if (program) {
+        run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
+        screen = o_regs[0];
+    } else {
+        // Fixed function: composite matrix (world·view·projection·viewport),
+        // NV2A order out[j] = dot(v, M[j]).  Skinned, D3D loads the
+        // composite with projection·viewport, applied to the blended eye
+        // space position.
+        eye_space(v_regs[0], v_regs[2].xyz, v_regs[1]);
+        vec4 h;
+        bool skinned = vs_read(NV097_SET_SKIN_MODE) != 0u;
+        vec4 src = skinned ? g_eye_pos : v_regs[0];
+        for (uint j = 0u; j < 4u; j++) {
+            uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
+            vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
+                            uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
+            h[j] = dot(src, row);
+        }
+        float w = clamp_away_zero_inf(h.w);
+        screen = vec4(h.xyz / w, w);
+        // SET_VIEWPORT_OFFSET is added after the divide (as xemu's
+        // vsh-ff.c); the composite matrix holds only the viewport scale
+        // part D3D folds in.  (Golden: W_param ff_w_zero*: scale 0, offset
+        // (320, 240), identity matrices draw at the screen centre.)
+        screen.xy += vec2(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u)));
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            // Front, and with two-sided lighting back colours (one call
+            // site: the lighting is large).
+            uint sides = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u ? 2u : 1u;
+            [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
+                vec4 d, sp;
+                fixed_function_lighting(v_regs[0], v_regs[2].xyz, v_regs[3], v_regs[4], side != 0u, d, sp);
+                o_regs[side == 0u ? 3u : 7u] = d;
+                o_regs[side == 0u ? 4u : 8u] = sp;
+            }
+        } else {
+            o_regs[3] = v_regs[3];   // diffuse
+            o_regs[4] = v_regs[4];   // specular
+            // The back colours are not passed through: (0, 0, 0, 1)
+            // (Specular_back ControlFlagsLightDisable_FF).
+            o_regs[7] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
+        }
+        o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
+        [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
+            o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], v_regs[2].xyz);
+    }
+    // Screen x, y snap to 1/16 pixel by truncation (xemu's
+    // roundScreenCoords); pixel centres are at n + 0.5.  With D3D's
+    // sub-pixel viewport offset (0.53125) integer-aligned edges land
+    // exactly on pixel centres (the top-left rule decides).  Where a
+    // texture coordinate then falls exactly on a texel boundary, the
+    // hardware takes the larger texel in x, and in y one side per triangle
+    // (doc/XEMU_NV2A_LESSONS.md, "Needs hardware"); fixed-function
+    // vertices move up by 1/128 pixel, which keeps every edge's coverage
+    // (positions are on the 1/16 grid) but makes those y ties take the
+    // larger texel too (Combiner's checkerboards).
+    screen.xy = trunc(screen.xy * 16.0) / 16.0;
+    if (!program) screen.y -= 1.0 / 128.0;
+
+    return screen;
+}
+
+const uint NV097_SET_POINT_PARAMS_ENABLE = 0x0318;
+const uint NV097_SET_LINE_WIDTH          = 0x0380;
+const uint NV097_SET_POINT_PARAMS        = 0x0A30;
+const uint NV097_SET_POINT_SIZE          = 0x043C;
+
+// Point size in pixels, as xemu.  Without SET_POINT_PARAMS_ENABLE it is
+// SET_POINT_SIZE (6.3) for vertex programs too (oPts is ignored; the parser
+// drops values above 0x1FF and those sent inside BEGIN/END).  With it, a
+// vertex program's oPts.x, or the fixed function's distance attenuation of
+// SET_POINT_PARAMS (a, b, c, size range, -, -, scale bias, min size)
+// clamped to [min(p7, 63.875), min(p3 + min, 63.875)].
+float point_size(bool program) {
+    float size;
+    if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
+        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0;
+        size = program ? (size <= 0.0 ? 1.0 : size) : max(size, 1.0);
+    } else if (program) {
+        size = clamp(o_regs[6].x, 1.0, 64.0);
+    } else {
+        float d = length(g_eye_pos);
+        float a = pg_float(NV097_SET_POINT_PARAMS), b = pg_float(NV097_SET_POINT_PARAMS + 4u);
+        float c = pg_float(NV097_SET_POINT_PARAMS + 8u);
+        float range = pg_float(NV097_SET_POINT_PARAMS + 12u);
+        float min_size = pg_float(NV097_SET_POINT_PARAMS + 28u);
+        float lo = min(min_size, 63.875), hi = min(range + lo, 63.875);
+        size = inversesqrt(a + b * d + c * d * d) + pg_float(NV097_SET_POINT_PARAMS + 24u);
+        size = size * range + min_size;
+        size = bits_isnan(size) ? lo : clamp(size, lo, hi);
+    }
+    return size;
+}
+
+// NaN colour outputs become 1.0 (xemu c720af00bb; clamp() of a NaN is
+// undefined in GLSL).
+vec4 nan_to_one(vec4 v) {
+    return mix(v, vec4(1.0), bvec4(bits_isnan(v.x), bits_isnan(v.y), bits_isnan(v.z), bits_isnan(v.w)));
+}
+
+// The specular outputs D1 / B1 per SET_SPECULAR_ENABLE and SET_LIGHT_CONTROL
+// (as xemu's vsh.c / vsh-ff.c), for vertex programs too: specular off gives
+// (0, 0, 0, 1).  Fixed function without SEPARATE_SPECULAR (bit 0): the lit
+// specular is added to the diffuse and D1 / B1 are the vertex's specular
+// colours.  Without ALPHA_FROM_MATERIAL_SPECULAR (bit 17) the alpha is 1.
+void specular_outputs(bool program) {
+    if (vs_read(NV097_SET_SPECULAR_ENABLE) == 0u) {
+        // Fixed function: the lit specular still goes to the diffuse, as
+        // without SEPARATE_SPECULAR (Lighting_control FF_*NoSpec).
+        if (!program && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            o_regs[3].rgb += o_regs[4].rgb;
+            o_regs[7].rgb += o_regs[8].rgb;
+        }
+        o_regs[4] = o_regs[8] = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+    uint lc = vs_read(NV097_SET_LIGHT_CONTROL);
+    if (!program && (lc & 1u) == 0u) {
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+            o_regs[3].rgb += o_regs[4].rgb;
+            o_regs[7].rgb += o_regs[8].rgb;
+        }
+        // Both sides pass the *front* vertex specular through
+        // (Specular_back ControlFlagsNoLight_FF); unlit back colours stay
+        // (0, 0, 0, 1) (ControlFlagsLightDisable_FF).
+        o_regs[4] = v_regs[4];
+        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) o_regs[8] = v_regs[4];
+    }
+    if ((lc & 0x20000u) == 0u) o_regs[4].a = o_regs[8].a = 1.0;
+}

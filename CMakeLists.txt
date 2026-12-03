@@ -182,7 +182,7 @@ foreach(I RANGE 0 ${SHADER_LAST})
         OUTPUT  ${SPV_PATH}
         COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2
                 ${GLSL_PATH} -o ${SPV_PATH}
-        DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
+        DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
         COMMENT "GLSL→SPIR-V: ${SHADER_FILE}"
         VERBATIM
     )
@@ -212,7 +212,7 @@ add_custom_command(
     OUTPUT  ${SPV_PATH}
     COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DNV2A_PORTABLE
             -S frag ${GLSL_PATH} -o ${SPV_PATH}
-    DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
+    DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
     COMMENT "GLSL→SPIR-V: nv2a_draw.frag.glsl (portable)"
     VERBATIM
 )
