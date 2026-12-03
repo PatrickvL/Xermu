@@ -293,48 +293,42 @@ struct SmbusState {
         }
     }
 
+    // The built-in EEPROM (no user EEPROM imported): the layout of a real
+    // console's (xboxdevwiki "EEPROM"), with valid factory and user section
+    // checksums, and the defaults HLE's synthesised image has (XC_MAX_ALL):
+    // NTSC-M, game region North America, English, DVD region 1.
+    //   0x00-0x2B  security section: zero (no encryption; the game region
+    //              at 0x2C stays plain: 1 = North America)
+    //   0x30       factory checksum over 0x34-0x5F
+    //   0x34       serial [12], 0x40 MAC [6], 0x48 online key [16] (zero),
+    //   0x58       video standard (0x00400100 NTSC-M)
+    //   0x60       user checksum over 0x64-0xBF
+    //   0x90       language (1 English), 0x94 video flags, 0x98 audio flags
+    //              (0: stereo), 0x9C-0xA4 parental control (0: none),
+    //   0xBC       DVD region (1)
     void init_eeprom() {
         memset(eeprom, 0, sizeof(eeprom));
-
-        // Encrypted section (offsets 0x00-0x2B): HMAC + confounder + HDD key
-        // Left as zeros for emulation (no real encryption needed).
-
-        // Game region (offset 0x2C): 1=NTSC-NA, 2=NTSC-JP, 4=PAL
-        eeprom[0x2C] = 0x01;
-
-        // Serial number (12 ASCII chars at offset 0x34)
-        const char* serial = "000000000000";
-        memcpy(eeprom + 0x34, serial, 12);
-
-        // MAC address (6 bytes at offset 0x40)
-        eeprom[0x40] = 0x00; eeprom[0x41] = 0x50; eeprom[0x42] = 0xF2;
-        eeprom[0x43] = 0x00; eeprom[0x44] = 0x00; eeprom[0x45] = 0x01;
-
-        // Online key (16 bytes at offset 0x48) - zeros for emulation
-
-        // Video standard (offset 0x58): 0x00400100 = NTSC-M
-        eeprom[0x58] = 0x00; eeprom[0x59] = 0x01; eeprom[0x5A] = 0x40;
-        eeprom[0x5B] = 0x00;
-
-        // Audio settings (offset 0x4C-0x4F)
-        eeprom[0x4C] = 0x00; eeprom[0x4D] = 0x01;  // stereo
-        eeprom[0x4E] = 0x80; eeprom[0x4F] = 0x00;   // AC3 disabled
-
-        // Parental control (offset 0x50): 0 = no restriction
-        eeprom[0x50] = 0x00;
-
-        // DVD region (offset 0x54): 1 = region 1
-        eeprom[0x54] = 0x01;
-
-        // Language (offset 0xE8): 1 = English
-        eeprom[0xE8] = 0x01;
-
-        // Time zone (offset 0xEC-0xEF): 0 = GMT
-        eeprom[0xEC] = 0x00; eeprom[0xED] = 0x00;
-        eeprom[0xEE] = 0x00; eeprom[0xEF] = 0x00;
-
-        // Checksum placeholder (offset 0xFC)
-        eeprom[0xFC] = 0x01;
+        eeprom[0x2C] = 0x01;                                  // game region: North America
+        memcpy(eeprom + 0x34, "000000000000", 12);            // serial
+        static const uint8_t mac[6] = { 0x00, 0x50, 0xF2, 0x00, 0x00, 0x01 };
+        memcpy(eeprom + 0x40, mac, 6);
+        put_eeprom32(0x58, 0x00400100);                       // video standard: NTSC-M
+        put_eeprom32(0x90, 1);                                // language: English
+        put_eeprom32(0xBC, 1);                                // DVD region 1
+        refresh_eeprom_checksums();
+    }
+    void put_eeprom32(size_t off, uint32_t v) { memcpy(eeprom + off, &v, 4); }
+    // The section checksums (32-bit words summed with the carries folded
+    // in, inverted): factory at 0x30 over 0x34-0x5F, user at 0x60 over
+    // 0x64-0xBF.
+    static uint32_t eeprom_checksum(const uint8_t* p, size_t len) {
+        uint64_t sum = 0;
+        for (size_t i = 0; i + 4 <= len; i += 4) { uint32_t w; memcpy(&w, p + i, 4); sum += w; }
+        return ~(uint32_t(sum >> 32) + uint32_t(sum));
+    }
+    void refresh_eeprom_checksums() {
+        put_eeprom32(0x30, eeprom_checksum(eeprom + 0x34, 0x2C));
+        put_eeprom32(0x60, eeprom_checksum(eeprom + 0x64, 0x5C));
     }
 };
 

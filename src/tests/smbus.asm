@@ -4,7 +4,7 @@
 ; Tests the I/O port interface at 0xC000-0xC00F:
 ;   1. Read EEPROM game region (offset 0x2C) = 0x01 (NTSC-NA)
 ;   2. Read EEPROM serial number byte (offset 0x34) = '0' (0x30)
-;   3. Read EEPROM language (offset 0xE8) = 0x01 (English)
+;   3. Read EEPROM language (offset 0x90, user section) = 0x01 (English)
 ;   4. Read SMC version (device 0x10, command 0x01) = 'P' ("P01")
 ;   5. Read SMC CPU temperature (device 0x10, command 0x09) = 40
 ;   6. Write EEPROM byte, read it back
@@ -12,8 +12,8 @@
 ;   8. EEPROM MAC address byte 0 (offset 0x40) = 0x00
 ;   9. EEPROM MAC address byte 1 (offset 0x41) = 0x50
 ;  10. EEPROM video standard (offset 0x58)
-;  11. EEPROM DVD region (offset 0x54) = 0x01
-;  12. EEPROM time zone (offset 0xEC) = 0x00
+;  11. EEPROM DVD region (offset 0xBC, user section) = 0x01
+;  12. EEPROM time zone bias (offset 0x64) = 0x00
 ;  13. SMC AV pack = 0x01 (HDTV)
 ;  14. Conexant encoder (0x45) registers read back
 ;  15. Focus (0x6A) and Xcalibur (0x70) absent: protocol error, no done
@@ -75,8 +75,8 @@ ORG 0x1000
     SMBUS_READ 0x54, 0x34
     ASSERT_EQ eax, 0x30         ; ASCII '0'
 
-; === 3. EEPROM language (offset 0xE8) = 0x01 (English) ===
-    SMBUS_READ 0x54, 0xE8
+; === 3. EEPROM language (offset 0x90) = 0x01 (English) ===
+    SMBUS_READ 0x54, 0x90
     ASSERT_EQ eax, 0x01
 
 ; === 4. SMC version (device 0x10, cmd 0x01): first character of "P01" ===
@@ -88,7 +88,7 @@ ORG 0x1000
     ASSERT_EQ eax, 40
 
 ; === 6. Write EEPROM byte, read it back ===
-; Write 0x42 to EEPROM offset 0xF0 (audio flags — safe to modify)
+; Write 0x42 to EEPROM offset 0xF0 (unused, past the user section)
     SMBUS_WRITE 0x54, 0xF0, 0x42
 ; Read it back
     SMBUS_READ 0x54, 0xF0
@@ -120,12 +120,12 @@ ORG 0x1000
     SMBUS_READ 0x54, 0x58
     ASSERT_EQ eax, 0x00         ; NTSC-M low byte
 
-; === 11. EEPROM DVD region (offset 0x54) ===
-    SMBUS_READ 0x54, 0x54
+; === 11. EEPROM DVD region (offset 0xBC) ===
+    SMBUS_READ 0x54, 0xBC
     ASSERT_EQ eax, 0x01         ; region 1
 
-; === 12. EEPROM time zone (offset 0xEC) = 0 ===
-    SMBUS_READ 0x54, 0xEC
+; === 12. EEPROM time zone bias (offset 0x64) = 0 ===
+    SMBUS_READ 0x54, 0x64
     ASSERT_EQ eax, 0x00
 
 ; === 13. SMC AV pack (device 0x10, cmd 0x04) = 0x01 (HDTV) ===

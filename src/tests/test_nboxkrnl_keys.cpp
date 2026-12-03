@@ -9,6 +9,7 @@
 #include "xbox/nboxkrnl_keys.hpp"
 #include "xbox/nboxkrnl_boot.hpp"
 #include "xbox/smbus.hpp"
+#include "xbox/eeprom.hpp"
 #include "cpu/executor.hpp"
 #include <cstdio>
 #include <cstdint>
@@ -175,18 +176,27 @@ static bool test_eeprom_defaults() {
         ok = false;
     }
 
-    // Language (0xE8) = English
-    if (smbus.eeprom[0xE8] != 0x01) {
-        printf("  eeprom[0xE8] (language) = 0x%02X (expected 0x01)\n",
-               smbus.eeprom[0xE8]);
+    // Language (0x90, user section) = English
+    if (smbus.eeprom[0x90] != 0x01) {
+        printf("  eeprom[0x90] (language) = 0x%02X (expected 0x01)\n", smbus.eeprom[0x90]);
         ok = false;
     }
 
-    // DVD region (0x54) = region 1
-    if (smbus.eeprom[0x54] != 0x01) {
-        printf("  eeprom[0x54] (DVD region) = 0x%02X (expected 0x01)\n",
-               smbus.eeprom[0x54]);
+    // DVD region (0xBC, user section) = region 1
+    if (smbus.eeprom[0xBC] != 0x01) {
+        printf("  eeprom[0xBC] (DVD region) = 0x%02X (expected 0x01)\n", smbus.eeprom[0xBC]);
         ok = false;
+    }
+
+    // Both section checksums valid, as on a real console.
+    {
+        xbox::XboxEeprom ee;
+        memcpy(ee.raw, smbus.eeprom, 256);
+        if (!ee.factory_checksum_ok() || !ee.user_checksum_ok()) {
+            printf("  checksums: factory %s, user %s (expected both ok)\n",
+                   ee.factory_checksum_ok() ? "ok" : "BAD", ee.user_checksum_ok() ? "ok" : "BAD");
+            ok = false;
+        }
     }
 
     // Encrypted section (0x00-0x2B) should be all-zero (matching zero keys).
