@@ -8,6 +8,7 @@
 #include "xbox/ide.hpp"
 
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -312,6 +313,43 @@ void dma_bus_time() {
     CHECK((st & DRDY) && !(st & (BSY | DRQ | ERR)));
 }
 
+// Hard disk mechanics (an approximation from the Seagate ST310014ACE
+// manual): a PIO read's DRQ comes after the seek (1.2 + 33.4 d + 2.2 d^2
+// ms over the LBA distance d of the capacity), half a revolution at
+// 5,400 rpm and the sector's media time at 366 Mbit/s; a read that
+// continues the previous one takes the media time only, one in the drive's
+// cache (read before) none.
+void hdd_mechanics() {
+    Rig r;
+    uint64_t clock = 0;
+    r.ide.set_dma_timing(&clock, [](void*, int, uint8_t, uint32_t) -> uint64_t { return 1; }, nullptr, nullptr);
+    r.ide.hdd.mech_model = true;
+    auto read1 = [&](uint32_t lba) -> uint64_t {
+        r.out8(PRI, 6, uint8_t(LBABIT | ((lba >> 24) & 0x0F)));
+        r.out8(PRI, 2, 1);
+        r.out8(PRI, 3, uint8_t(lba)); r.out8(PRI, 4, uint8_t(lba >> 8)); r.out8(PRI, 5, uint8_t(lba >> 16));
+        r.out8(PRI, 7, 0x20);                     // READ SECTORS
+        const uint64_t t0 = clock;
+        if (r.ide.hdd.mech_model) CHECK(r.in8(PRI, 7) & BSY);
+        while (!(r.in8(PRI, 7) & DRQ) && clock - t0 < 100000) { ++clock; r.ide.tick(clock); }
+        for (int i = 0; i < 256; ++i) r.in16(PRI);
+        return clock - t0;
+    };
+    const double tick_ms = 1000.0 / 716000.0;
+    const double media = 512 * 8 / 366e6 * 1000, half_rev = 30000.0 / 5400.0;
+    auto near = [&](uint64_t ticks, double ms) { return std::fabs(double(ticks) * tick_ms - ms) < 2 * tick_ms; };
+    CHECK(near(read1(0), half_rev + media));                          // heads already there
+    CHECK(near(read1(1), media));                                     // sequential
+    const uint32_t far = r.ide.hdd.capacity / 2;
+    const double d = double(far - 2) / r.ide.hdd.capacity;
+    CHECK(near(read1(far), 1.2 + 33.4 * d + 2.2 * d * d + half_rev + media));
+    // A read of sectors read before is a cache hit: no mechanical time.
+    CHECK(read1(0) <= 1);
+    // Without the model the data is there at once.
+    r.ide.hdd.mech_model = false;
+    CHECK(read1(7) == 0);
+}
+
 int main() {
     bmdma_simple_rw();
     bmdma_various_prdts();
@@ -323,6 +361,7 @@ int main() {
     cdrom_dma();
     dvd_set_features();
     dma_bus_time();
+    hdd_mechanics();
     printf("%s\n", g_failures ? "FAIL" : "PASS");
     return g_failures ? 1 : 0;
 }

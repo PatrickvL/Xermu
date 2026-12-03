@@ -33,9 +33,11 @@
 namespace xbox {
 
 // IDE bus timing.  Accurate (default): a DMA transfer completes after its
-// bus time at the drive's transfer mode, and PIO accesses take the bus
-// cycles of the controller's timing registers (io_timing.hpp).  Instant:
-// DMA completes at once and PIO accesses cost only their PCI transaction;
+// bus time at the drive's transfer mode, PIO accesses take the bus cycles
+// of the controller's timing registers (io_timing.hpp), and hard disk
+// reads take the drive's seek, rotation and media time (ide.hpp, an
+// approximation).  Instant: DMA completes at once, PIO accesses cost only
+// their PCI transaction and the disk has no mechanics;
 // not hardware timing (titles load faster), for quick test runs and as a
 // user setting.  Never in effect while the network is on (online_session.hpp).
 enum class IdeTiming : uint8_t { Accurate, Instant };
@@ -887,9 +889,11 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     }
     // Accurate: DMA transfers take their bus time (the channel tagged in
     // bit 0).  Instant: no clock, a transfer completes when it starts.
-    if (hw->ide_timing == IdeTiming::Accurate)
+    if (hw->ide_timing == IdeTiming::Accurate) {
         hw->ide.set_dma_timing(&hw->device_time, hw_ide_dma_ticks, hw,
                                reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(hw) | 1));
+        hw->ide.hdd.mech_model = true;   // seek, rotation and media time of reads (ide.hpp)
+    }
 
     // IDE Bus Master DMA (BAR4 = 0xFF60, 16 ports; relocatable)
     hw->bars.add_io(0, 9, 0, 4, {{0, 16, ide_bm_read, ide_bm_write, &hw->ide}}, IO_COST_PCI);

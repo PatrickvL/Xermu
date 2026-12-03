@@ -5,7 +5,9 @@
 ;
 ; Requires --xbox mode.  READ DMA of 128 sectors (64 KB, 32768 words) from
 ; the hard disk (no image: zeros), PM timer (3.375 MHz) from the bus master
-; start to its IRQ bit:
+; start to its IRQ bit.  The reads follow each other (LBA 0, 128, 256), so
+; the drive's mechanics (ide.hpp: half a revolution before the first, the
+; media's 1.43 ms each) stay below the bus time:
 ;   1. no DMA mode selected, power-up drive timing (600 ns a word):
 ;      19.7 ms                                              65000..68000
 ;   2. after SET FEATURES Ultra DMA mode 2 (60 ns a word): 1.97 ms
@@ -42,6 +44,7 @@ start:
     mov dword [PRDT], BUF
     mov dword [PRDT + 4], 0x80000000    ; 64 KB (count 0), end of table
 
+    xor ebx, ebx
     call read_dma
     ASSERT_RANGE esi, 65000, 68000
 
@@ -63,6 +66,7 @@ start:
     test al, 0x80
     jnz .wait
 
+    mov ebx, 128
     call read_dma
     ASSERT_RANGE esi, 6400, 6900
 
@@ -72,13 +76,14 @@ start:
     mov dx, 0xCFF           ; 0x63: primary master
     mov al, 0xC2
     out dx, al
+    mov ebx, 256
     call read_dma
     ASSERT_RANGE esi, 12900, 13700
 
     PASS
 
-; READ DMA of 128 sectors at LBA 0; PM ticks from the start to the bus
-; master's IRQ bit in esi.
+; READ DMA of 128 sectors at LBA ebx (< 64K); PM ticks from the start to
+; the bus master's IRQ bit in esi.
 read_dma:
     mov dx, BM + 2
     mov al, 0x06            ; clear IRQ and error
@@ -95,12 +100,14 @@ read_dma:
     mov dx, 0x1F2
     mov al, 128
     out dx, al
-    xor al, al
+    mov al, bl
     mov dx, 0x1F3
     out dx, al
     inc dx
+    mov al, bh
     out dx, al
     inc dx
+    xor al, al
     out dx, al
     mov dx, 0x1F7
     mov al, 0xC8            ; READ DMA
