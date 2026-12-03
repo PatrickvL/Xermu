@@ -15,8 +15,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <unistd.h>
+#include <filesystem>
 #include <memory>
+#include <random>
+#include <string>
 #include <vector>
 
 using namespace xbox;
@@ -1237,9 +1239,11 @@ static void test_ep_yrom() {
     CHECK(c.warn_budget == 1, "EP data ROM accesses are not outside memory");
 
     // A synthetic dump (word i = i * 3 + 7, with junk in the top byte).
-    char path[] = "/tmp/xermu_test_ep_yrom_XXXXXX";
-    const int fd = mkstemp(path);
-    FILE* f = fd >= 0 ? fdopen(fd, "wb") : nullptr;
+    std::error_code ec;   // not /tmp or mkstemp: Windows has neither
+    const std::string path_s = (std::filesystem::temp_directory_path(ec) /
+        ("xermu_test_ep_yrom_" + std::to_string(std::random_device{}()))).string();
+    const char* path = path_s.c_str();
+    FILE* f = std::fopen(path, "wb");
     CHECK(f != nullptr, "temporary file");
     if (!f) return;
     for (uint32_t i = 0; i < papu::EP_YROM_WORDS; ++i) {
