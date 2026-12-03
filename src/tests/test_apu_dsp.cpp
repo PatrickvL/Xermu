@@ -1317,6 +1317,49 @@ static void test_ep_yrom() {
     CHECK(apu->gp.core.yrom_size == 0, "GP has no Y data ROM");
 }
 
+// Without a dump of the EP's data ROM, an EP program that reads it and
+// never idles is parked after EP_STUCK_RUNS EP runs, until EPRST is
+// written again; with a dump, or without ROM reads, it keeps running.
+static void test_ep_parking() {
+    for (int variant = 0; variant < 3; ++variant) {   // 0: ROM reads, no dump; 1: with a dump; 2: no ROM reads
+        std::vector<uint8_t> ram(kRamSize);
+        auto apu = std::make_unique<ApuState>();
+        apu->ram = ram.data();
+        apu->ram_size = kRamSize;
+        apu->ep.core.warn_budget = 0;
+        std::vector<uint32_t> rom(papu::EP_YROM_WORDS, 1);
+        if (variant == 1) { apu->ep_yrom = rom; apu->ep.core.yrom = apu->ep_yrom.data(); }
+        auto w32 = [&](uint32_t pa, uint32_t v) { memcpy(ram.data() + pa, &v, 4); };
+        auto reg_w = [&](uint32_t off, uint32_t v) { apu_write(APU_BASE + off, v, 4, apu.get()); };
+        for (uint32_t i = 0; i < 4; ++i) w32(kGpsTable + i * 8, kGpsPages + i * 0x1000);
+        reg_w(papu::EPSADDR, kGpsTable);
+        reg_w(papu::EPSMAXSGE, 3);
+        Prog p;
+        p.movei(R0, variant == 2 ? 0x10 : 0x800)   // 0-1
+         .movem_ea(X0, kSpaceY, 0x20, 1)           // 2: move y:(r0),x0
+         .jmp(2);                                  // 3: forever, never idle
+        for (uint32_t i = 0; i < p.here(); ++i) w32(kGpsPages + i * 4, p.w[i]);
+        const uint32_t run = papu::GPRST_GPRST | papu::GPRST_GPDSPRST;
+        reg_w(papu::EP_BASE + papu::EPRST, run);
+        reg_w(papu::SECTL, papu::SECTL_XCNTMODE);
+        auto frames = [&](uint32_t n) { for (uint32_t i = 0; i < n; ++i) apu_frame(*apu); };
+        frames(papu::EP_FRAME_DIV * (papu::EP_STUCK_RUNS + 2));
+        const uint64_t ran = apu->ep.frames;
+        if (variant == 0) {
+            CHECK(apu->ep_parked && ran == papu::EP_STUCK_RUNS, "stuck EP parked after %u runs: ran %llu",
+                  papu::EP_STUCK_RUNS, (unsigned long long)ran);
+            reg_w(papu::EP_BASE + papu::EPRST, 0);
+            reg_w(papu::EP_BASE + papu::EPRST, run);
+            CHECK(!apu->ep_parked, "EPRST unparks the EP");
+            frames(papu::EP_FRAME_DIV);
+            CHECK(apu->ep.frames > ran, "the EP runs again after EPRST: %llu", (unsigned long long)apu->ep.frames);
+        } else {
+            CHECK(!apu->ep_parked && ran == papu::EP_STUCK_RUNS + 2, "EP %s not parked: ran %llu",
+                  variant == 1 ? "with a dump" : "without ROM reads", (unsigned long long)ran);
+        }
+    }
+}
+
 int main() {
     test_alu();
     test_cmpu();
@@ -1335,6 +1378,7 @@ int main() {
     test_run_from_reset();
     test_ep_bootstrap();
     test_ep_yrom();
+    test_ep_parking();
     test_threads();
     test_fe_halt_drops_idle_queue();
     test_gp_dump();

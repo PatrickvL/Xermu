@@ -155,6 +155,7 @@ static constexpr uint32_t EP_YMEM_WORDS = 0x100;
 static constexpr uint32_t EP_PMEM_WORDS = 0x1000;
 static constexpr uint32_t EP_YROM_BASE  = 0x800;   // EP Y:$800-$FFF: data ROM
 static constexpr uint32_t EP_YROM_WORDS = 0x800;
+static constexpr uint32_t EP_STUCK_RUNS = 3;       // see ApuState::ep_parked
 static constexpr uint32_t EP_OUTPUT_FIFOS = 4;
 static constexpr uint32_t EP_INPUT_FIFOS  = 2;
 static constexpr uint32_t EP_FRAME_DIV    = 8;
@@ -510,6 +511,16 @@ struct ApuState {
     // console, contents not in this tree.  Zeros unless a dump is given
     // at run time (apu_ep_yrom_load, XERMU_EP_YROM).
     std::vector<uint32_t> ep_yrom;
+    // Without a dump, DirectSound's surround / Dolby Digital EP program
+    // never idles (it runs its whole budget every EP run and writes no
+    // output: measured in Halo, Ultra Bust-A-Move, Galleon).  Once its
+    // program has read the missing ROM (since EPRST), after EP_STUCK_RUNS
+    // runs in a row that do not idle, the EP is parked (not run) until
+    // EPRST is written again; never with a dump.
+    // (APU thread; reset on the CPU thread with the frame job finished.)
+    uint32_t ep_stuck_runs = 0;
+    bool     ep_parked = false;
+    bool     ep_park_logged = false;
 
     // The XBE image's physical range [image_lo, image_hi), for a one-time
     // warning when a DSP scatter-gather entry points into it (or is 0): the
@@ -1231,6 +1242,9 @@ inline void apu_ep_reset_write(ApuState& apu, uint32_t val) {
     const bool was_running = apu_ep_running(apu);
     apu.ep_rst() = val;
     apu.ep_frame_div = 0;
+    apu.ep_stuck_runs = 0;
+    apu.ep_parked = false;
+    apu.ep.core.yrom_missed = false;
     if (!apu_ep_running(apu)) {
         mcpx_dsp_reset(apu.ep);
     } else if (!was_running) {
@@ -1765,6 +1779,23 @@ inline void apu_voice_process(ApuState& apu, ApuFrameJob& j, uint32_t v) {
     h.valid = true;
 }
 
+// One EP run (EP_FRAME_DIV frames' worth of cycles), unless parked: see
+// ApuState::ep_parked.
+inline void apu_ep_frame(ApuState& apu) {
+    if (apu.ep_parked) return;
+    dsp56k::Core& c = apu.ep.core;
+    mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
+    if (c.yrom || c.idle || !c.yrom_missed) { apu.ep_stuck_runs = 0; return; }
+    if (++apu.ep_stuck_runs < papu::EP_STUCK_RUNS) return;
+    apu.ep_parked = true;
+    if (!apu.ep_park_logged) {
+        apu.ep_park_logged = true;
+        xlog::print(xlog::Level::info, "[APU] EP parked: its program reads the EP data ROM, which Xermu "
+                                       "does not have (XERMU_EP_YROM), and never idles; it runs again "
+                                       "at the next EPRST write\n");
+    }
+}
+
 // The frame's work: no access to the register file.
 inline void apu_frame_run(ApuState& apu) {
     ApuFrameJob& j = apu.job;
@@ -1805,7 +1836,7 @@ inline void apu_frame_run(ApuState& apu) {
     // DMA takes it (ac97.hpp).
     if (j.gp) mcpx_dsp_frame(apu.gp, apu.gp_cycles_per_frame);
     // The EP encodes EP_FRAME_DIV frames at a time (xemu: ep_frame_div).
-    if (j.ep) mcpx_dsp_frame(apu.ep, apu.gp_cycles_per_frame * papu::EP_FRAME_DIV);
+    if (j.ep) apu_ep_frame(apu);
     apu.dma_log = nullptr;
     if (apu.mix_hook) apu.mix_hook(apu.mix_user, apu);
 }

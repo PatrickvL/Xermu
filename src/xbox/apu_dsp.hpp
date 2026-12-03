@@ -154,6 +154,7 @@ struct Core {
     // dropped.  yrom_size 0: none.
     uint32_t        yrom_base = 0, yrom_size = 0;
     const uint32_t* yrom = nullptr;
+    bool            yrom_missed = false;   // the region was read with no yrom (sticky; cleared by the owner)
 
     // Peripheral space X:$FFFF80..$FFFFFF.
     uint32_t (*periph_read)(void* user, uint32_t addr) = nullptr;
@@ -240,7 +241,11 @@ inline uint32_t mem_read(Core& c, uint32_t space, uint32_t a) {
             return c.periph_read ? c.periph_read(c.periph_user, a) & kMask24 : 0;
     } else if (space == kSpaceY) {
         if (a < c.ysize && a < Core::kMaxY) return c.ymem[a];
-        if (a - c.yrom_base < c.yrom_size) return c.yrom ? c.yrom[a - c.yrom_base] & kMask24 : 0;
+        if (a - c.yrom_base < c.yrom_size) {
+            if (c.yrom) return c.yrom[a - c.yrom_base] & kMask24;
+            c.yrom_missed = true;
+            return 0;
+        }
     } else if (a < c.psize && a < Core::kMaxP) {
         return c.pmem[a];
     }

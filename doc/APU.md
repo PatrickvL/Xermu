@@ -171,7 +171,12 @@ Galleon in surround); in stereo it idles after 7 900-10 700 cycles and
 the cursor moves.  Halo and Ultra Bust-A-Move reached the same frame and
 method counts in both modes, so neither waited on the EP's cursor in
 that time; Halo read nothing of the EP's memory through the register
-window.
+window.  Since the EP's output is nothing in that state anyway, an EP
+whose program has read the missing ROM is parked (not run any more) after
+three EP runs in a row that do not idle, until the next EPRST write
+(logged once); never with a dump.  Measured with it (HLE, 20 000 steps):
+WAV, frame and method counts identical in Halo and Ultra Bust-A-Move
+(Dolby Digital), Galleon (surround) and Halo (stereo, never parked).
 
 EP Y:$800-$FFF is a read-only region of the EP (`EP_YROM_BASE`): reads
 give zeros, writes are dropped, and neither is reported as an access
