@@ -200,6 +200,7 @@ struct TexState {
     uint ckey_mode;        // CONTROL0 [1:0]: 1 kill alpha, 2 kill colour and alpha, 3 discard
     uint ckey, ckey_mask;  // SET_COLOR_KEY_COLOR, compared as A8R8G8B8 (X formats: RGB only)
     bool ckey_hit;         // a discard-keyed texel was sampled
+    bool wide16;           // Y16 / YB16YA16: 16-bit pairs filtered as 16-bit values
     bool border_tex;       // TEXTURE_FORMAT [3] = 0: the image carries a 4-texel border
     vec4 border_color;     // SET_TEXTURE_BORDER_COLOR (address mode 4)
 };
@@ -367,6 +368,18 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(pass ? 1.0 : 0.0);
     }
     uint sm = g_tex.signed_mask;
+    if (g_tex.wide16) {
+        // Y16 (G:B) and YB16YA16 (YA = G:B, YB = A:R) are filtered as 16-bit
+        // integers, two's complement when the high byte's channel is signed;
+        // wide16_bytes() splits the filtered value afterwards (Texture signed
+        // component tests SignedFilter_Y16 / _R16B16).
+        uvec4 b = uvec4(round(c * 255.0));
+        float ya = float((b.g << 8) | b.b), yb = float((b.a << 8) | b.r);
+        if ((sm & 4u) != 0u && ya >= 32768.0) ya -= 65536.0;
+        if ((sm & 1u) != 0u && yb >= 32768.0) yb -= 65536.0;
+        bool hilo = g_tex.cf == 0x33u || g_tex.cf == 0x36u;
+        return vec4(hilo ? 0.0 : c.r, ya, hilo ? yb : 0.0, hilo ? 0.0 : c.a);
+    }
     // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
     if (sm != 0u && g_tex.cf == 0x27u) {
         // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
@@ -405,7 +418,13 @@ int address(int c, int size, uint mode) {
 // One level, point or (bi/tri)linear: `p` in the level's texel units.
 // The filter footprint's texels go through a single fetch() call site (a
 // loop over the corners), which keeps the inlined decoder count down.
-vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
+// conv (CONVOLUTION_2D_LOD0 filters): 0 off, else the kernel (SET_TEXTURE_FILTER
+// [15:13], 2 = GAUSSIAN_3, otherwise QUINCUNX): the texel holding the sample point
+// (no fraction; an edge selects the right / lower texel) and its 3×3 neighbours,
+// GAUSSIAN_3 (1 2 1, 2 4 2, 1 2 1) / 16, QUINCUNX 1/2 at the texel and 1/8 at
+// (±1, 0) and (±1, +1) (Texture_filter Convolution2DKernel*, Texture signed
+// component tests ConvolutionDomain).
+vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
     uint base = level_base(face, level);
     ivec3 is = ivec3(s);
@@ -423,13 +442,17 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes) {
     }
     ivec3 i0 = ivec3(floor(q));
     vec3 f = linear ? q - vec3(i0) : vec3(0.0);
-    uint corners = !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
+    uint corners = conv != 0u ? 9u : !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
-        uvec3 o = uvec3(c & 1u, (c >> 1) & 1u, c >> 2);
+        ivec3 o = conv != 0u ? ivec3(int(c % 3u) - 1, int(c / 3u) - 1, 0)
+                             : ivec3(c & 1u, (c >> 1) & 1u, c >> 2);
         vec3 w3 = mix(1.0 - f, f, vec3(o));
         float w = linear ? w3.x * w3.y * (corners == 8u ? w3.z : 1.0) : 1.0;
-        ivec3 i = i0 + ivec3(o);
+        if (conv == 2u) w = float((2 - abs(o.x)) * (2 - abs(o.y))) / 16.0;
+        else if (conv != 0u) w = o == ivec3(0) ? 0.5 : o.x != 0 && o.y >= 0 ? 0.125 : 0.0;
+        if (w == 0.0) continue;
+        ivec3 i = i0 + o;
         ivec3 a = ivec3(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y),
                         vol ? address(i.z, is.z, modes.z) : 0);
         r += w * (any(lessThan(a, ivec3(0))) ? g_tex.border_color
@@ -460,6 +483,25 @@ uint cube_face(vec3 r, out vec2 st) {
     return ma == 0.0 ? 0u : face;
 }
 
+// The filtered 16-bit values of a wide16 texture back to its byte channels,
+// each read with its own sign flag (Fmt_Y16, Fmt_R16B16).
+float wide16_byte(uint x, uint flag) {
+    return (g_tex.signed_mask & flag) != 0u ? signed8(float(x) / 255.0) : float(x) / 255.0;
+}
+vec4 wide16_bytes(vec4 r) {
+    // Rounded to the nearest integer (Texture_filter Filter_Y16: 00FF|0100
+    // steps at the middle of the bar; SignedFilter_Y16 0000|FFFF switches
+    // from 0 to -1 at the middle).
+    int ya = int(floor(r.g + 0.5)), yb = int(floor(r.b + 0.5));
+    uint yah = uint(ya >> 8) & 0xFFu, yal = uint(ya) & 0xFFu;
+    if (g_tex.cf == 0x33u || g_tex.cf == 0x36u)
+        return vec4(wide16_byte(uint(yb) & 0xFFu, 2u), wide16_byte(yah, 4u), wide16_byte(yal, 8u),
+                    wide16_byte(uint(yb >> 8) & 0xFFu, 1u));
+    uint sm = g_tex.signed_mask;
+    return vec4((sm & 2u) != 0u ? signed8(r.r) : r.r, wide16_byte(yah, 4u), wide16_byte(yal, 8u),
+                (sm & 1u) != 0u ? signed8(r.a) : r.a);
+}
+
 // Stage t's texture at coordinates `tc` for the stage mode (1 = 2D
 // projective, 2 = 3D projective, 3 = cube).  Mipmap level from the screen
 // space derivatives, SET_TEXTURE_FILTER's LOD bias [12:0] (s4.8) and
@@ -472,6 +514,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     g_tex.dims = (fmt >> 4) & 0xFu;
     g_tex.cube = (fmt & 4u) != 0u;
     g_tex.lin = is_linear(g_tex.cf);
+    g_tex.wide16 = g_tex.cf == 0x32u || g_tex.cf == 0x35u || g_tex.cf == 0x33u || g_tex.cf == 0x36u;
     g_tex.dxt = in_fmt_set(g_tex.cf, FMTS_DXT);
     g_tex.levels = g_tex.lin ? 1u : max((fmt >> 16) & 0xFu, 1u);
     g_tex.pitch = dext(g_draw, EXT_TEX_CONTROL1 + t) >> 16;
@@ -578,6 +621,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     float max_clamp = float((c0 >> 6) & 0xFFFu) / 256.0;
     lod = clamp(lod, min(float((c0 >> 18) & 0xFFFu) / 256.0, max_clamp), max_clamp);
     uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    // CONVOLUTION_2D_LOD0 (MIN 7 / MAG 4): level 0 through the kernel.
+    uint conv = (lod <= 0.0 ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
     // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
     uint l0 = 0u, l1 = 0u, nlev = 1u;
     float lf = 0.0;
@@ -598,9 +643,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
-             sample_level(face, l, p0 / float(1u << l), linear, modes);
+             sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
     }
-    return r;
+    return g_tex.wide16 ? wide16_bytes(r) : r;
 }
 
 // The texture stages.  SET_SHADER_STAGE_PROGRAM selects each stage's mode
@@ -633,8 +678,17 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
         uint f = (ds(g_draw, DS_TEX_FORMAT + stage) >> 8) & 0xFFu;
         if (f == 0x06u || f == 0x07u || f == 0x12u || f == 0x1Eu || f == 0x33u || f == 0x36u ||
             (f >= 0x3Au && f <= 0x3Cu) || (f >= 0x3Fu && f <= 0x41u)) {
-            uvec4 b = uvec4(round(c * 255.0));
-            return vec3(float((b.a << 8) | b.r) / 65536.0, float((b.g << 8) | b.b) / 65536.0, 1.0);
+            // (Filtered texels keep their fractions: the byte pairs are
+            // filtered as 16-bit values, Bump_map R16B16 pages.)
+            // The bytes are read unsigned whatever the sign flags (Bump_map
+            // R16B16 Gs / As quadrants read as Gu / Au): a signed channel's
+            // x / 127 goes back to its byte.
+            uint sm = ds(g_draw, DS_TEX_FILTER + stage) >> 28;   // A, R, G, B
+            bvec4 sg = notEqual(uvec4(sm) & uvec4(2u, 4u, 8u, 1u), uvec4(0u));
+            vec4 xs = round(c * 127.0);
+            vec4 x = mix(c * 255.0, mix(xs, xs + 256.0, lessThan(xs, vec4(0.0))), sg), xr = round(x);
+            vec4 b = mix(x, xr, lessThan(abs(x - xr), vec4(1.0 / 1024.0)));
+            return vec3((b.a * 256.0 + b.r) / 65536.0, (b.g * 256.0 + b.b) / 65536.0, 1.0);
         }
         return vec3(c.rg, 1.0);
     }
