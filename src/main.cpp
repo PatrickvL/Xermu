@@ -1077,11 +1077,13 @@ struct App {
         // The GPU renderer's pusher becomes the push buffer's only consumer.
 #ifdef _WIN32
         const int ram_fd = -1;
+        void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
 #else
         const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
+        void* const ram_section = nullptr;
 #endif
         if (sys.hw && nv2a_renderer.device &&
-            nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd)) {
+            nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section)) {
             sys.hw->nv2a.gpu_pusher = true;
             pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
             pusher_sync.end_slice_user = sys.exec.get();

@@ -521,8 +521,9 @@ struct Nv2aVkRenderer {
     // `ram` (the fastmem memfd, RAM at offset 0): the renderer then imports
     // its own read-write view of it, zero copy.  The emulator's view of
     // guest RAM has read-only (SMC-tracked) code pages, which the import
-    // cannot pin.  XERMU_VK_IMPORT=0 forces copy mode.
-    bool attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd = -1);
+    // cannot pin.  `backing_section` (Windows, optional) is the same for the
+    // fastmem window's section HANDLE.  XERMU_VK_IMPORT=0 forces copy mode.
+    bool attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd = -1, void* backing_section = nullptr);
 
     // ----- Per-frame -----
 

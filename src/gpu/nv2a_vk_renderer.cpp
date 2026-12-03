@@ -10,7 +10,15 @@
 #include <cstdlib>
 #include "cpu/log.hpp"
 #include "gpu/gpu_fault.hpp"
-#ifndef _WIN32
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <sys/mman.h>
 #endif
 
@@ -244,7 +252,9 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     if (ram_mirror) vkUnmapMemory(device, ram_memory);
     if (ram_buffer) vkDestroyBuffer(device, ram_buffer, nullptr);
     if (ram_memory) vkFreeMemory(device, ram_memory, nullptr);
-#ifndef _WIN32
+#ifdef _WIN32
+    if (import_view) UnmapViewOfFile(import_view);     // after the memory that imported it
+#else
     if (import_view) munmap(import_view, ram_bytes);   // after the memory that imported it
 #endif
     import_view = nullptr;
@@ -256,7 +266,7 @@ void Nv2aVkRenderer::destroy_ram_buffer() {
     ram_bytes = 0;
 }
 
-bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd) {
+bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd, void* backing_section) {
     destroy_ram_buffer();   // (waits for the device to be idle)
     // Another machine: nothing of the previous one's pusher and PGRAPH state
     // may reach it.  A title stopped while its pusher waited in a flip stall
@@ -285,9 +295,16 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     // pages for writing, so the first GPU access to it lost the device.
     // XERMU_VK_IMPORT=0 forces copy mode.
     const char* import_env = getenv("XERMU_VK_IMPORT");
-    bool want_import = backing_fd >= 0 && !(import_env && *import_env == '0');
-#ifndef _WIN32
-    if (want_import && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT) {
+    const bool import_off = import_env && *import_env == '0';
+#ifdef _WIN32
+    // Windows: a view of the pagefile-backed section behind guest RAM (RAM
+    // at offset 0), mapped by us, outside the fastmem window.
+    (void)backing_fd;
+    if (backing_section && !import_off && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT)
+        import_view = MapViewOfFile(static_cast<HANDLE>(backing_section), FILE_MAP_ALL_ACCESS, 0, 0, size);
+#else
+    (void)backing_section;
+    if (backing_fd >= 0 && !import_off && host_memory_ext && vkGetMemoryHostPointerPropertiesEXT) {
         void* v = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, backing_fd, 0);
         if (v != MAP_FAILED) import_view = v;
     }
@@ -331,7 +348,9 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
                 ram_buffer = VK_NULL_HANDLE;
             }
         }
-#ifndef _WIN32
+#ifdef _WIN32
+        if (!ram_imported) UnmapViewOfFile(import_view);
+#else
         if (!ram_imported) munmap(import_view, size);
 #endif
         if (!ram_imported) import_view = nullptr;

@@ -578,10 +578,12 @@ int capture_main(int argc, char** argv) {
     nv.gpu_pusher = true;   // the GPU pusher is the only consumer from here on
 #ifdef _WIN32
     const int ram_fd = -1;
+    void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
 #else
     const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
+    void* const ram_section = nullptr;
 #endif
-    if (!renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd)) {
+    if (!renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section)) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
