@@ -43,6 +43,7 @@ enum class StopReason : uint32_t {
     page_fault     = 2,  // VA->PA translation failed; CR2 set, run loop delivers #PF
     divide_error   = 3,  // DIV/IDIV #DE caught by the fault handler
     invalid_opcode = 4,  // #UD: untranslatable, or rejected by the host CPU
+    device_not_available = 5,  // #NM: an x87/MMX/SSE instruction with CR0.TS set
 };
 
 // Host reserved registers during trace execution:
@@ -220,6 +221,16 @@ struct alignas(16) GuestContext {
     // (| 1), 0 if none; nullptr until a page is mapped.  Read by
     // unpaged_alias only, never by the JIT's RAM fast path.
     const uint32_t* sysmap = nullptr;
+
+    // #NM (CR0.TS), read by the check the trace builder puts before a
+    // trace's first x87/MMX/SSE instruction (and its first WAIT) once
+    // nm_checks is on.  Executor::sync_nm keeps them equal to CR0:
+    // nm_trap = TS, nm_wait = TS and MP.  nm_checks turns on the first time
+    // the guest sets TS (lazy FPU switching, nboxkrnl), so kernels that never
+    // set it (HLE, oxkrnl) run traces without the checks.
+    uint32_t  nm_trap   = 0;
+    uint32_t  nm_wait   = 0;
+    bool      nm_checks = false;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);
@@ -258,6 +269,8 @@ inline constexpr int CTX_EIP           = (int)offsetof(GuestContext, eip);
 inline constexpr int CTX_EFLAGS        = (int)offsetof(GuestContext, eflags);
 inline constexpr int CTX_NEXT_EIP      = (int)offsetof(GuestContext, next_eip);
 inline constexpr int CTX_STOP_REASON   = (int)offsetof(GuestContext, stop_reason);
+inline constexpr int CTX_NM_TRAP       = (int)offsetof(GuestContext, nm_trap);
+inline constexpr int CTX_NM_WAIT       = (int)offsetof(GuestContext, nm_wait);
 inline constexpr int CTX_FASTMEM_BASE  = (int)offsetof(GuestContext, fastmem_base);
 inline constexpr int CTX_MMIO          = (int)offsetof(GuestContext, mmio);
 inline constexpr int CTX_FS_BASE       = (int)offsetof(GuestContext, fs_base);

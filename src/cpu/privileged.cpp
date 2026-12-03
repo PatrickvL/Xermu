@@ -501,7 +501,8 @@ void Executor::handle_privileged() {
                 // changes a bit that emitted code depends on (CR0.PG is baked in
                 // at build time).  MP/EM/TS (0x0E) are not: kernels with lazy FPU
                 // switching (nboxkrnl) rewrite TS on every context switch, and a
-                // full translation reset there cost the whole code cache each time.
+                // full translation reset there cost the whole code cache each time
+                // (the #NM checks read TS at run time: sync_nm).
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR3) {
                     tlb.flush();
                     unlink_all();  // linked targets may now map other code
@@ -511,6 +512,7 @@ void Executor::handle_privileged() {
                     tlb.flush();
                     reset_translations();
                 }
+                if (ops[0].reg.value == ZYDIS_REGISTER_CR0) sync_nm();
                 ctx.eip += insn.length;
                 return;
             }
@@ -668,8 +670,9 @@ void Executor::handle_privileged() {
     }
 
     case ZYDIS_MNEMONIC_CLTS:
-        // CLTS clears CR0.TS (no #NM is raised yet, so nothing else depends on it).
+        // CLTS clears CR0.TS (lazy FPU switching: the #NM handler).
         ctx.cr0 &= ~CR0_TS;
+        sync_nm();
         ctx.eip += insn.length;
         return;
 

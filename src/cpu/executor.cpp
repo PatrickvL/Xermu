@@ -421,6 +421,17 @@ bool Executor::remove_hook(uint32_t eip) {
     return true;
 }
 
+void Executor::sync_nm() {
+    constexpr uint32_t CR0_MP = 0x2u, CR0_TS = 0x8u;
+    const bool ts = (ctx.cr0 & CR0_TS) != 0;
+    ctx.nm_trap = ts;
+    ctx.nm_wait = ts && (ctx.cr0 & CR0_MP);
+    if (ts && !ctx.nm_checks) {
+        ctx.nm_checks = true;
+        reset_translations();
+    }
+}
+
 void Executor::reset_translations() {
     ibtc_clear();
     link_miss_clear();
@@ -1020,6 +1031,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     } mmio_steps(&io_steps_);
     ctx.eip    = entry_eip;
     ctx.halted = false;
+    sync_nm();
 
     uint64_t steps = 0;
     Trace* prev_trace = nullptr;
@@ -1743,6 +1755,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 break;
             }
             deliver_interrupt(6, ctx.eip);
+            continue;
+        }
+
+        // Device not available (#NM, vector 7): an x87/MMX/SSE instruction (or
+        // WAIT with MP) while CR0.TS is set.  EIP is the instruction's: the
+        // handler (a lazy FPU switch) clears TS and returns to it.
+        if (ctx.stop_reason == StopReason::device_not_available) {
+            prev_trace = nullptr;
+            deliver_interrupt(7, ctx.eip);
+            ++steps;
             continue;
         }
 

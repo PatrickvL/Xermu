@@ -198,7 +198,9 @@ void test_cr0_ts_keeps_traces(MemoryMode mode) {
     };
     e->load_guest(CODE, c.data(), c.size());
     const uint32_t cr0 = e->ctx.cr0;
+    check(!e->ctx.nm_checks, "no #NM checks before the guest sets TS");
     const RunExit why = e->run(CODE, 1'000'000);
+    check(e->ctx.nm_checks && e->ctx.nm_trap == 0, "#NM checks on after the first TS set; TS clear now");
     char line[128];
     std::snprintf(line, sizeof line, "1000 TS set/clear: CR0 kept, %llu traces built",
                   (unsigned long long)e->traces_built);

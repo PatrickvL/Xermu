@@ -606,6 +606,10 @@ struct Executor {
     void flush_translations();
     // Drop all translated code (paging mode change, full code cache).
     void reset_translations();
+    // ctx.nm_trap / nm_wait from CR0.TS and MP (after any CR0 change; run()
+    // does it on entry for CR0 set from outside).  The first TS set turns on
+    // the trace builder's #NM checks and drops the code built without them.
+    void sync_nm();
     // Record that `t` holds guest code from physical `code_pa` (and the
     // next page when its last instruction runs into it), and protect the
     // pages for SMC detection.  `bytes` are the code bytes it was built

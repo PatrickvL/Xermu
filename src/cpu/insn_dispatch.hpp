@@ -85,6 +85,26 @@ inline bool guest_isa_supported(const ZydisDecodedInstruction& insn) {
     }
 }
 
+// Which instructions raise #NM (device not available) while CR0.TS is set
+// (SDM Vol. 3A 2.5, Table 2-2): every x87 instruction, MMX, SSE (also
+// LDMXCSR/STMXCSR, FXSAVE/FXRSTOR); WAIT/FWAIT only when CR0.MP is set too.
+// PREFETCHh and SFENCE do not.  (CR0.EM is not modelled: no Xbox kernel
+// sets it.)
+enum class NmClass : uint8_t { none, fpu, wait };
+
+inline NmClass nm_class(const ZydisDecodedInstruction& insn) {
+    if (insn.mnemonic == ZYDIS_MNEMONIC_FWAIT) return NmClass::wait;
+    switch (insn.meta.isa_set) {
+    case ZYDIS_ISA_SET_X87:    case ZYDIS_ISA_SET_FCMOV:   case ZYDIS_ISA_SET_FCOMI:
+    case ZYDIS_ISA_SET_PENTIUMMMX:
+    case ZYDIS_ISA_SET_SSE:    case ZYDIS_ISA_SET_SSEMXCSR: case ZYDIS_ISA_SET_FXSAVE:
+    case ZYDIS_ISA_SET_SSE2:   case ZYDIS_ISA_SET_SSE2MMX:
+        return insn.mnemonic == ZYDIS_MNEMONIC_SFENCE ? NmClass::none : NmClass::fpu;
+    default:
+        return NmClass::none;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // decode_guest: the one way to decode a guest instruction.  Clamps `avail`
 // to 15 bytes, decodes with a decoder from init_guest_decoder, and applies

@@ -252,6 +252,12 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     size_t         insn_idx  = 0;
     int            followed  = 0;
     uint32_t       guest_end = guest_eip;  // end of the last instruction translated
+    // #NM checks (ctx->nm_checks): one before the first x87/MMX/SSE
+    // instruction and one before the first WAIT.  CR0.TS only changes in the
+    // run loop (MOV CR0, CLTS end the trace), so one check holds for the rest
+    // of the trace; a TS-clear check also covers a later WAIT.
+    const bool nm_checks = ctx->nm_checks;
+    bool       nm_fpu_checked = false, nm_wait_checked = false;
 
     for (size_t n = 0; n < MAX_INSN_COUNT && n < max_insns && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
@@ -319,6 +325,16 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         e.flags_live_in  = !known || meta[insn_idx].flags_live_in;
         e.flags_live_out = !known || meta[insn_idx].flags_live_out;
         e.park_flags     = e.flags_live_in;
+        if (nm_checks && !nm_fpu_checked) {
+            const NmClass nc = nm_class(insn);
+            if (nc == NmClass::fpu) {
+                emit_nm_check(e, CTX_NM_TRAP, guest_pc, e.flags_live_in);
+                nm_fpu_checked = true;
+            } else if (nc == NmClass::wait && !nm_wait_checked) {
+                emit_nm_check(e, CTX_NM_WAIT, guest_pc, e.flags_live_in);
+                nm_wait_checked = true;
+            }
+        }
 
         // Look up the instruction's class via O(1) dispatch table
         InsnClassFlags icf = lookup_flags(insn.mnemonic);

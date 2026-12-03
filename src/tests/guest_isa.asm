@@ -7,6 +7,10 @@
 ; (66h on an MMX instruction is ignored: the MMX form runs):
 ; F3 0F BD / F3 0F BC are BSR / BSF (not LZCNT / TZCNT), and ENDBR32 is a
 ; hint NOP.
+;
+; #NM: with CR0.TS set, x87 / MMX / SSE instructions (and WAIT with CR0.MP)
+; raise #NM at the instruction, before it runs; PREFETCHh and SFENCE do
+; not.  A lazy FPU switch (nboxkrnl) clears TS in the handler and returns.
 ; ===========================================================================
 
 %include "harness.inc"
@@ -27,6 +31,23 @@ org 0x1000
     mov eax, [expected]
     ASSERT_EQ dword [ud_count], eax
     ASSERT_EQ dword [ud_eip], %%fault
+%endmacro
+
+; NM_CASE insn: with TS and MP set, `insn` raises #NM at its first byte
+; once (the handler clears TS and returns to it, so it then runs once).
+%macro SET_TS 1
+    mov eax, cr0
+    or eax, %1
+    mov cr0, eax
+%endmacro
+%macro NM_CASE 1+
+    SET_TS 0x0A                             ; TS | MP
+    inc dword [nm_expected]                 ; runs once: #NM leaves the trace before %1
+%%fault:
+    %1
+    mov eax, [nm_expected]
+    ASSERT_EQ dword [nm_count], eax
+    ASSERT_EQ dword [nm_eip], %%fault
 %endmacro
 
 start:
@@ -84,6 +105,73 @@ start:
     mov eax, [expected]
     ASSERT_EQ dword [ud_count], eax
 
+    ; ---- #NM (CR0.TS) ----
+    mov eax, isr_nm
+    mov word [IDT_BASE + 7*8 + 0], ax
+    mov word [IDT_BASE + 7*8 + 2], 0x0008
+    mov byte [IDT_BASE + 7*8 + 4], 0
+    mov byte [IDT_BASE + 7*8 + 5], 0x8E
+    shr eax, 16
+    mov word [IDT_BASE + 7*8 + 6], ax
+    mov dword [nm_count], 0
+    mov dword [nm_expected], 0
+    fninit
+    NM_CASE fld1
+    fstp st0
+    fnstsw ax                               ; fld1 ran once: TOP back at 0
+    and eax, 0x3800
+    ASSERT_EQ eax, 0
+    NM_CASE addps xmm0, xmm0
+    NM_CASE movq mm0, mm1
+    NM_CASE emms
+    NM_CASE stmxcsr [scratch]
+    NM_CASE fxsave [fxarea]
+    NM_CASE fnstcw [scratch]
+    NM_CASE fwait                           ; WAIT: TS and MP
+    ; PREFETCHh, SFENCE and integer code do not raise it
+    SET_TS 0x0A
+    prefetchnta [scratch]
+    sfence
+    add eax, 1
+    clts
+    mov eax, [nm_expected]
+    ASSERT_EQ dword [nm_count], eax
+    ; TS without MP: WAIT runs, the x87 instruction after it raises #NM
+    mov eax, cr0
+    and eax, ~0x0A
+    or eax, 0x08
+    mov cr0, eax
+    inc dword [nm_expected]
+    fwait
+.nm_fld:
+    fldz
+    fstp st0
+    mov eax, [nm_expected]
+    ASSERT_EQ dword [nm_count], eax
+    ASSERT_EQ dword [nm_eip], .nm_fld
+    ; the flags survive the #NM and the TS-clear check
+    SET_TS 0x0A
+    inc dword [nm_expected]
+    xor eax, eax                            ; ZF = 1
+    stc                                     ; CF = 1
+    fld1
+    fstp st0
+    setc bl
+    setz bh
+    ASSERT_EQ bx, 0x0101
+    xor eax, eax
+    stc
+    fld1                                    ; TS clear now: no #NM
+    fstp st0
+    setc bl
+    setz bh
+    ASSERT_EQ bx, 0x0101
+    mov eax, [nm_expected]
+    ASSERT_EQ dword [nm_count], eax
+    mov eax, cr0
+    and eax, 0x08
+    ASSERT_EQ eax, 0                        ; the handler's CLTS cleared TS
+
     PASS
 
 ; #UD handler: count, record the faulting EIP, resume at [resume].
@@ -97,8 +185,23 @@ isr_ud:
     pop eax
     iretd
 
+; #NM handler (a lazy FPU switch): count, record the faulting EIP, clear TS,
+; return to the instruction.
+isr_nm:
+    push eax
+    inc dword [nm_count]
+    mov eax, [esp + 4]
+    mov [nm_eip], eax
+    clts
+    pop eax
+    iretd
+
 align 16
+fxarea:      times 512 db 0
 scratch:     times 16 db 0
+nm_count:    dd 0
+nm_eip:      dd 0
+nm_expected: dd 0
 ud_count:    dd 0
 ud_eip:      dd 0
 expected:    dd 0

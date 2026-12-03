@@ -686,6 +686,37 @@ inline void emit_helper_fault_check(Emitter& e) {
     x64::mov(e, x64::RCX, x64::R9);
 }
 
+// #NM check before an instruction at guest_pc (ctx_off: CTX_NM_TRAP or
+// CTX_NM_WAIT, nonzero = raise).  Leaves the trace with
+// StopReason::device_not_available and EIP = guest_pc, before the
+// instruction ran.  With the guest's flags live it is flag-neutral:
+//     mov r9, rcx ; mov ecx, [r13+ctx_off] ; jrcxz ok ; mov rcx, r9 ; <exit>
+//   ok: mov rcx, r9
+// else:
+//     cmp dword [r13+ctx_off], 0 ; je ok ; <exit>
+//   ok:
+inline void emit_nm_check(Emitter& e, int ctx_off, uint32_t guest_pc, bool flags_live) {
+    uint8_t* ok;
+    if (flags_live) {
+        x64::mov(e, x64::R9, x64::RCX);
+        x64::mov(e, x64::ECX, x64::mem(x64::R13, ctx_off));
+        x64::jrcxz(e);
+        ok = e.cur() - 1;
+        x64::mov(e, x64::RCX, x64::R9);
+    } else {
+        x64::cmp_dword(e, x64::mem(x64::R13, ctx_off), 0);
+        x64::jcc8(e, x64::Cond::e);
+        ok = e.cur() - 1;
+    }
+    emit_save_all_gp(e);
+    emit_save_eflags(e);
+    emit_write_next_eip_imm(e, guest_pc);
+    emit_set_stop_reason(e, StopReason::device_not_available);
+    x64::ret(e);
+    *ok = uint8_t(e.cur() - ok - 1);
+    if (flags_live) x64::mov(e, x64::RCX, x64::R9);
+}
+
 // ctx->jit_call_rsp = 0 (flag-neutral).
 inline void emit_clear_jit_call_rsp(Emitter& e) {
     const int32_t off = (int32_t)offsetof(GuestContext, jit_call_rsp);
