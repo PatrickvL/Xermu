@@ -1344,7 +1344,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // skip below).  Recognised when built, before anything links to it:
         // it is entered through the run loop only, so that every entry is
         // skipped (a linked entry would run all its iterations).
-        if (xbox && hle_handler && t->countdown == 0 && t->links_to_self()) {
+        if (xbox && t->countdown == 0 && t->links_to_self()) {
             int8_t disp = 0;
             t->countdown = in_ram(code_pa, t->guest_len) &&
                            stack_countdown(phys + code_pa, t->guest_len, disp) ? 2 : 1;
@@ -1381,19 +1381,32 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // count the skipped ones as executed (steps and device ticks), so
         // device time moves exactly as if they had run; the last iteration
         // runs for real and leaves the registers, the slot and the flags.
-        if (xbox && hle_handler) {
+        // Under a guest kernel (no HLE handler), with interrupts enabled, a
+        // skip stops one iteration short of the next device tick: that
+        // iteration runs for real and ticks, and the interrupt it raises is
+        // taken before the next one, as when the loop runs.  Then the loop
+        // is entered, and skipped, again.  (HLE takes interrupts at its own
+        // run_step boundaries and keeps the unbounded skip.)
+        if (xbox) {
             if (t->countdown == 2) {
                 const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
                 uint32_t count = 0;
                 if (read_guest_block(slot, 4, &count) && count > 1) {
                     uint64_t skip = count - 1;
                     if (max_steps) skip = std::min<uint64_t>(skip, max_steps - steps - 1);
+                    if (!hle_handler && tick_period && ctx.virtual_if)
+                        skip = std::min<uint64_t>(skip, tick_period - 1 - std::min(tick_counter, tick_period - 1));
                     if (skip) {
                         const uint32_t left = count - uint32_t(skip);
                         write_guest_block(slot, 4, &left);
                         steps += skip;
                         countdown_skipped += skip;
                         ++ff_epoch_;
+                        // Not a stuck ping-pong: the loop and its caller now
+                        // alternate in the run loop, which the multi-trace
+                        // cycle detector below would take for one and pay
+                        // with free device ticks.  (HLE keeps its behaviour.)
+                        if (!hle_handler) cycle_count_ = 0;
                         if (tick_period) {
                             uint64_t tc = tick_counter + skip;
                             for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
