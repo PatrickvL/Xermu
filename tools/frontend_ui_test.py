@@ -5,8 +5,9 @@ Builds a two-disc XISO set and a lone disc from a compiled XDK sample, then
 runs xermu with SDL's dummy video driver and --ui-script: the hotkeys
 (F7 eject, F8 next disc, F5 restart, F9 power), the quick menu's and the
 running bar's items, Insert a disc... through a scripted file pick, the AV
-pack (composite, none) and the video modes in the settings, each checked in
-the machine's state, the notices and the settings file.
+pack (composite, none), the video modes, the presentation's picture size and
+the UI scale in the settings, each checked in the machine's state, the
+notices and the settings file.
 
 usage: frontend_ui_test.py --xermu XERMU --sample DIR --work DIR [--xkernel KERNEL]
   DIR: a compiled sample folder (<Name>.xbe and media/).
@@ -66,7 +67,16 @@ def script(other, xkernel):
         'click settings:Display=Custom', 'expect present custom flat-panel',
         'click settings:Monitor=Professional monitor', 'expect present custom professional-monitor',
         'expect setting preset custom', 'expect setting monitor professional-monitor',
+        # The picture's size in the 1280x720 window (640x480, a 4:3 console
+        # at boot): fitted at 4:3, stretched, the largest whole multiple.
+        'expect picture-rect 960 720',
+        'click settings:Aspect=Stretch', 'expect picture-rect 1280 720',
+        'click settings:Aspect=4:3', 'click settings:Scaling=Integer', 'expect picture-rect 640 480',
         'click settings:Display=Faithful', 'expect present faithful', 'expect setting preset faithful',
+        'expect picture-rect 960 720',
+        # The UI scale, at once (the font rebuilt at it); Auto: the display's (100 %).
+        'expect uiscale 100', 'click settings:UI scale=150%', 'expect uiscale 150', 'expect setting ui_scale 150',
+        'click settings:UI scale=Auto', 'expect uiscale 100', 'expect setting ui_scale 0',
         # Video standard: PAL-I offers PAL 60 Hz.
         'click settings:Video standard=PAL-I', 'expect setting video_standard pal-i',
         'click settings:PAL 60 Hz', 'expect setting pal60 true',
@@ -80,7 +90,9 @@ def script(other, xkernel):
         # Restart boots the disc in the drive (the lone disc now), with fast
         # disc loading in effect.
         lines += ['key F5', f'expect state running within {boot}', 'expect disc Other', 'expect ide instant',
-                  'expect standard pal-i pal60', 'wait 3']
+                  'expect standard pal-i pal60',
+                  # Widescreen (Video modes, Override EEPROM): Auto shows SD at 16:9.
+                  'expect picture-rect 1280 720', 'wait 3']
     lines += [
         # The power button: the kernel shuts down, back to the library.
         'key F9', 'expect state menu within 60', 'expect notice Powered off',

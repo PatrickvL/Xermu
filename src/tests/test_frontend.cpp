@@ -2,7 +2,8 @@
 // pad mapper, port routing, the settings file, the title library and the
 // Network tab's helpers, the log configuration, the black-screen notices
 // (title_watch.hpp) with the HLE file system's misses on D:, the
-// lost-device latch (gpu/gpu_fault.hpp).
+// lost-device latch (gpu/gpu_fault.hpp), the picture's place in the window
+// (gpu/present_params.hpp present_rect()).
 #include "frontend/input_map.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
@@ -17,6 +18,7 @@
 #include "frontend/ui_script.hpp"
 #include "xbox/hle/hle_fs.hpp"
 #include "gpu/gpu_fault.hpp"
+#include "gpu/present_params.hpp"
 #include "xbox/eeprom.hpp"
 
 #include <chrono>
@@ -891,6 +893,49 @@ static void test_gpu_fault() {
     gf::reset_for_test();
 }
 
+static void test_present_rect() {
+    using namespace xbox;
+    const PresentParams faithful = present_params_for(PresentPreset::Faithful);
+    auto rect = [](const PresentParams& p, uint32_t sw, uint32_t sh, uint32_t ww, uint32_t wh, bool wide = false) {
+        const PresentRect r = present_rect(p, sw, sh, ww, wh, wide);
+        return std::to_string(r.x) + "," + std::to_string(r.y) + " " + std::to_string(r.w) + "x" + std::to_string(r.h);
+    };
+    // Faithful: 4:3 fitted and centred (pillarbox, letterbox), whatever the pixel shape.
+    CHECK(rect(faithful, 640, 480, 1280, 720) == "160,0 960x720");
+    CHECK(rect(faithful, 720, 480, 1280, 720) == "160,0 960x720");
+    CHECK(rect(faithful, 640, 480, 800, 1000) == "0,200 800x600");
+    // Auto: 16:9 for HD modes and a widescreen console.
+    CHECK(rect(faithful, 1280, 720, 1920, 1080) == "0,0 1920x1080");
+    CHECK(rect(faithful, 720, 480, 1280, 720, true) == "0,0 1280x720");
+    // Raw (captures): the whole window, as the scanout did before.
+    CHECK(rect(present_params_for(PresentPreset::Raw), 720, 480, 1280, 720) == "0,0 1280x720");
+    CHECK(rect(present_params_for(PresentPreset::Raw), 640, 480, 640, 480) == "0,0 640x480");
+    PresentParams p = faithful;
+    p.aspect = AspectMode::Force16x9;
+    CHECK(rect(p, 640, 480, 1280, 1024) == "0,152 1280x720");
+    p.aspect = AspectMode::Stretch;
+    CHECK(rect(p, 640, 480, 1280, 1024) == "0,0 1280x1024");
+    // Square pixels without pixel aspect correction.
+    p = faithful;
+    p.par_correct = false;
+    CHECK(rect(p, 720, 480, 1440, 1080) == "0,60 1440x960");
+    // Integer: whole multiples of the lines, the fit when the window is smaller.
+    p = faithful;
+    p.scaling = ScaleFilter::Integer;
+    CHECK(rect(p, 640, 480, 1280, 720) == "320,120 640x480");
+    CHECK(rect(p, 640, 480, 1920, 1080) == "320,60 1280x960");
+    CHECK(rect(p, 640, 480, 400, 300) == "0,0 400x300");
+    // Overscan: the crop, and Integer counts the lines left.
+    p.overscan = 0.05f;
+    CHECK(present_rect(p, 640, 480, 1280, 720).crop == 0.05f);
+    CHECK(rect(p, 640, 480, 1280, 720) == "352,144 576x432");
+    p.overscan = 0.5f;
+    CHECK(present_rect(p, 640, 480, 1280, 720).crop == 0.15f);
+    // An unset mode is 640x480; an empty window, no picture.
+    CHECK(rect(faithful, 0, 0, 1280, 720) == "160,0 960x720");
+    CHECK(present_rect(faithful, 640, 480, 0, 720).w == 0);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -915,6 +960,7 @@ int main() {
     test_media_control();
     test_power_watch();
     test_ui_script();
+    test_present_rect();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

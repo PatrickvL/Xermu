@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include "cpu/log.hpp"
 #include "gpu/gpu_fault.hpp"
 #ifdef _WIN32
@@ -1442,13 +1443,33 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 }
 
 void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
-    if (!scanout_pipeline || !guest_ram) return;
+    if (!scanout_pipeline || !guest_ram || !state_ptr) return;
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
-    VkViewport viewport = { 0, 0, (float)extent.width, (float)extent.height, 0, 1 };
-    VkRect2D scissor = { {0, 0}, extent };
+    const PfifoControlBlock* c = ctl();
+    const PresentRect r = present_rect(present_params_, c->display_width, c->display_height,
+                                       extent.width, extent.height, present_widescreen_);
+    if (r.w == 0 || r.h == 0) return;
+    if (r.w != extent.width || r.h != extent.height) {   // black around the picture
+        VkClearAttachment att = {};
+        att.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        att.colorAttachment = 0;
+        att.clearValue.color = {{0.0f, 0.0f, 0.0f, 1.0f}};
+        VkClearRect all = { { {0, 0}, extent }, 0, 1 };
+        vkCmdClearAttachments(cmd, 1, &att, 1, &all);
+    }
+    VkViewport viewport = { (float)r.x, (float)r.y, (float)r.w, (float)r.h, 0, 1 };
+    VkRect2D scissor = { {r.x, r.y}, {r.w, r.h} };
     vkCmdSetViewport(cmd, 0, 1, &viewport);
     vkCmdSetScissor(cmd, 0, 1, &scissor);
+    // Push constants (scanout.frag): the filter (0 nearest, 1 sharp
+    // bilinear, 2 smooth) and the overscan crop per edge.
+    const uint32_t filter = present_params_.scaling == ScaleFilter::Integer ? 0u
+                          : present_params_.scaling == ScaleFilter::SharpBilinear ? 1u : 2u;
+    uint32_t crop_bits;
+    std::memcpy(&crop_bits, &r.crop, sizeof crop_bits);
+    PushConstants pc = { filter, crop_bits, 0, 0 };
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);   // fullscreen triangle
 }
 

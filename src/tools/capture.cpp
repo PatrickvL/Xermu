@@ -537,6 +537,7 @@ int capture_main(int argc, char** argv) {
     Vk vk;
     xbox::Nv2aVkRenderer renderer;
     renderer.render_scale = opt.scale;
+    renderer.set_present_params(xbox::present_params_for(xbox::PresentPreset::Raw));   // the frame buffer 1:1
     if (!init_vulkan(vk, opt.device) ||
         !renderer.init(vk.device, vk.physical, vk.queue, vk.family, vk.pass, vk.caps)) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");

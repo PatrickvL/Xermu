@@ -66,7 +66,7 @@ struct UiState {
     bool        gaming_mode = false;                   // Steam Gaming Mode (frontend/host_env.hpp)
     std::string log_file_path;                         // the log file written now ("" none)
     std::string log_file_default;                      // xermu.log next to xermu.ini ("" no settings dir)
-    float       ui_scale = 1.0f;                       // in effect (Settings::ui_scale applies at start)
+    float       ui_scale = 1.0f;                       // in effect (Settings::ui_scale, main.cpp set_ui_scale)
     // The console's front panel (frontend/media.hpp), while a title runs.
     bool        tray_open = false;                     // the SMC's tray state
     bool        tray_busy = false;                     // a button press waits for the kernel

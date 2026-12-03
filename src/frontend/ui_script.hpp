@@ -12,7 +12,10 @@
 //                             item>, power:<Force stop|Keep waiting>,
 //                             settings:AV pack=<label>,
 //                             settings:Video modes=<label>,
-//                             settings:Override EEPROM
+//                             settings:Override EEPROM,
+//                             settings:UI scale=<label>,
+//                             settings:Display=<preset label>,
+//                             settings:<Display Advanced combo>=<label>
 //   menu                      open / close the quick menu
 //   settings                  open / close the settings window
 //   pick PATH                 the next file dialog picks PATH
@@ -20,7 +23,9 @@
 //   expect WHAT ARGS          wait until it holds (WHAT: state, tray,
 //                             disc, notice, setting, avpack, noav, next,
 //                             picture: the title has shown frames, ide:
-//                             instant|accurate, present: <preset> [<monitor>])
+//                             instant|accurate, present: <preset> [<monitor>],
+//                             uiscale: <percent> (in effect, font built),
+//                             picture-rect: <w> <h> (the picture in the window))
 //   quit                      end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //

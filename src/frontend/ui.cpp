@@ -172,7 +172,9 @@ void tab_general(UiState& ui) {
         s.render_scale = scale + 1;
         ui.act.settings_changed = true;
     }
-    help_marker("Internal render-target pixels per Xbox pixel.  Applies when Xermu starts.");
+    help_marker("Internal render-target pixels per Xbox pixel.  Applies when Xermu starts.  Not visible "
+                "yet: the picture is shown from the frame buffer in RAM, at the console's resolution.  "
+                "The picture's size in the window is the Display settings' (Presentation).");
 
     ImGui::BeginDisabled(ui.device_threads_env);
     if (ImGui::Checkbox("Device threads", &s.device_threads)) ui.act.settings_changed = true;
@@ -435,6 +437,12 @@ void tab_general(UiState& ui) {
         int cur = 0;
         for (int i = 0; i < int(std::size(kScales)); ++i)
             if (s.ui_scale == kScales[i]) cur = i;
+        for (int i = 0; i < int(std::size(kScales)); ++i)
+            if (scripted(std::string("settings:UI scale=") + names[i]) && i != cur) {
+                cur = i;
+                s.ui_scale = kScales[cur];
+                ui.act.settings_changed = true;
+            }
         ImGui::SetNextItemWidth(px(160));
         if (ImGui::Combo("UI scale", &cur, names, int(std::size(names)))) {
             s.ui_scale = kScales[cur];
@@ -442,7 +450,7 @@ void tab_general(UiState& ui) {
         }
         char tip[200];
         snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%).  Auto follows the display, at least "
-                 "150%% on a Steam Deck or in Steam's Gaming Mode.  Applies when Xermu starts.", ui.ui_scale * 100.0f);
+                 "150%% on a Steam Deck or in Steam's Gaming Mode.  Applies at once.", ui.ui_scale * 100.0f);
         help_marker(tip);
     }
 

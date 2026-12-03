@@ -13,10 +13,13 @@
 // captures of the Xbox video encoder's filters yet); docs must say so.
 //
 // Status: the header is the contract for the frontend's Display settings.
-// The scanout side is not implemented yet: until it is, the renderer
-// accepts the parameters and presents as Raw.
+// The scanout pass applies the geometry (aspect, pixel aspect, overscan,
+// scaling: present_rect()) and the scaling filter.  The signal, interlace,
+// colour and CRT knobs are not applied yet.
 // ---------------------------------------------------------------------------
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace xbox {
@@ -145,6 +148,54 @@ inline PresentParams present_params_for(PresentPreset preset, const PresentParam
         break;
     }
     return p;
+}
+
+// The scanned-out picture's place in a window: the rectangle (pixels) and
+// the fraction cropped from each edge of the frame buffer (overscan).
+struct PresentRect {
+    int32_t x = 0, y = 0;
+    uint32_t w = 0, h = 0;
+    float crop = 0.0f;
+};
+
+// The display aspect a frame of `src_w` x `src_h` is shown at: Auto is 16:9
+// for HD modes (720 lines and more) and when the console is set to
+// widescreen, else 4:3.  Without pixel aspect correction, square pixels.
+inline float present_aspect(const PresentParams& p, uint32_t src_w, uint32_t src_h, bool widescreen) {
+    if (!p.par_correct) return float(src_w) / float(src_h);
+    switch (p.aspect) {
+    case AspectMode::Force4x3: return 4.0f / 3.0f;
+    case AspectMode::Force16x9: return 16.0f / 9.0f;
+    default: return src_h >= 720 || widescreen ? 16.0f / 9.0f : 4.0f / 3.0f;
+    }
+}
+
+// Where scanout draws a `src_w` x `src_h` frame buffer in a `win_w` x
+// `win_h` window: Stretch fills it; otherwise the largest rectangle of the
+// display aspect that fits, centred, and with Integer scaling the largest
+// whole multiple of the (cropped) frame buffer's lines that fits (the fitted
+// size when the window is smaller than the frame).
+inline PresentRect present_rect(const PresentParams& p, uint32_t src_w, uint32_t src_h,
+                                uint32_t win_w, uint32_t win_h, bool widescreen = false) {
+    PresentRect r;
+    if (src_w == 0) src_w = 640;
+    if (src_h == 0) src_h = 480;
+    r.crop = std::clamp(p.overscan, 0.0f, 0.15f);
+    if (win_w == 0 || win_h == 0) return r;
+    if (p.aspect == AspectMode::Stretch) { r.w = win_w; r.h = win_h; return r; }
+    const float aspect = present_aspect(p, src_w, src_h, widescreen);
+    float h = float(win_h), w = h * aspect;
+    if (w > float(win_w)) { w = float(win_w); h = w / aspect; }
+    if (p.scaling == ScaleFilter::Integer) {
+        const float lines = float(src_h) * (1.0f - 2.0f * r.crop);
+        const float k = std::floor(h / lines + 1e-4f);
+        if (k >= 1.0f) { h = k * lines; w = h * aspect; }
+    }
+    r.w = std::min(win_w, uint32_t(std::lround(w)));
+    r.h = std::min(win_h, uint32_t(std::lround(h)));
+    r.x = int32_t((win_w - r.w) / 2);
+    r.y = int32_t((win_h - r.h) / 2);
+    return r;
 }
 
 // Settings / log names (stable: used in the [display] config section and in capture metadata).

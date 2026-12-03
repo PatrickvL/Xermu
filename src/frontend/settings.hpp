@@ -160,7 +160,7 @@ struct Settings {
     // UI
     bool show_log = false;
     bool show_overlay = false;   // FPS / emulation speed in a corner
-    int  ui_scale = 0;           // percent, 0 = auto (frontend/host_env.hpp); applies when Xermu starts
+    int  ui_scale = 0;           // percent, 0 = auto (frontend/host_env.hpp); applies at once
 
     // Logging (frontend/log_config.hpp): default, off, error, warning, info
     // or debug; the file "" is xermu.log next to this settings file.

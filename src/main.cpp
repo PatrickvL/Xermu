@@ -878,6 +878,7 @@ struct App {
     xbox::XkernelDisk      title_disk;      // a guest kernel's hard disk (boot)
     xbox::EmuThread        emu_thread;  // dedicated emulation thread
     xbox::Nv2aVkRenderer   nv2a_renderer;  // GPU-driven NV2A renderer
+    bool                   console_widescreen = false;   // the running console's (boot())
     // The emulation thread runs the GPU pusher too (DMA_GET reads): this
     // serialises it and the shared Vulkan queue with the frame loop.
     std::mutex             gpu_lock;
@@ -1106,10 +1107,12 @@ struct App {
 
     // The Display settings to the renderer's presentation (host-only; at
     // once).  Authentic picks NTSC or PAL looks by the video standard
-    // (NTSC until the video standard setting exists).
+    // (NTSC until the video standard setting exists).  The Auto aspect of
+    // SD modes follows the console's widescreen setting (console_widescreen).
     void apply_display() {
         const bool pal = sys.hw && sys.hw->video_standard == xbox::VideoStandard::PalI;
-        nv2a_renderer.set_present_params(xbox::present_params_for(settings.display_preset, settings.display_custom, pal));
+        nv2a_renderer.set_present_params(xbox::present_params_for(settings.display_preset, settings.display_custom, pal),
+                                         console_widescreen);
     }
 
     void set_paused(bool on) {
@@ -1208,6 +1211,16 @@ struct App {
                     : frontend::path_to_utf8(frontend::path_from_utf8(cfg.xbe_path).parent_path());
         discs.reset(disc_path);
         if (!discs.empty()) log(("[ui] Disc set: " + discs.label() + ", " + std::to_string(discs.discs.size()) + " discs").c_str());
+        // The console's widescreen setting as the title starts with it (the
+        // EEPROM's VideoFlags, after the Video modes setting): the Auto
+        // display aspect of SD modes.
+        {
+            uint32_t vf = 0;
+            if (boot_mode == xbox::BootMode::Hle && !sys.eeprom.imported) vf = sys.hle_heap.video_flags;
+            else if (boot_mode == xbox::BootMode::Hle) memcpy(&vf, sys.eeprom.raw + xbox::XboxEeprom::USER + 0x34, 4);
+            else if (sys.hw) memcpy(&vf, sys.hw->smbus.eeprom + xbox::XboxEeprom::USER + 0x34, 4);
+            console_widescreen = ((vf >> 16) & uint32_t(frontend::kVideoFlagWidescreen)) != 0;
+        }
         start_emu();
         apply_display();   // Authentic's NTSC / PAL look follows the standard in effect
         title.clear();
@@ -1904,6 +1917,28 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = std::to_string(frames) + " frames";
             return frames > 0;
         }
+        if (what == "uiscale") {   // PERCENT: the UI scale in effect and the font built at it
+            const float want = float(atoi(arg.c_str())) / 100.0f;
+            const ImFontAtlas* fonts = ImGui::GetIO().Fonts;
+            const float font = fonts->Fonts.empty() ? 0.0f : fonts->Fonts[0]->FontSize;
+            char d[96];
+            snprintf(d, sizeof d, "UI scale %.0f%%, font %.0f px", app.ui.ui_scale * 100.0f, font);
+            detail = d;
+            return app.ui.ui_scale == want && font == std::floor(13.0f * want) && fonts->IsBuilt();
+        }
+        if (what == "picture-rect") {   // W H: the picture's size in the window (present_rect)
+            int ww = 0, wh = 0;
+            SDL_GetWindowSizeInPixels(app.window, &ww, &wh);
+            if (!app.nv2a_renderer.state_ptr) { detail = "no renderer"; return false; }
+            const xbox::PfifoControlBlock* c = app.nv2a_renderer.ctl();
+            const xbox::PresentRect r = xbox::present_rect(app.nv2a_renderer.present_params(), c->display_width,
+                                                           c->display_height, uint32_t(ww), uint32_t(wh),
+                                                           app.console_widescreen);
+            detail = "picture " + std::to_string(r.w) + " " + std::to_string(r.h) + " at " + std::to_string(r.x) +
+                     "," + std::to_string(r.y) + " in " + std::to_string(ww) + "x" + std::to_string(wh) + ", frame " +
+                     std::to_string(c->display_width) + "x" + std::to_string(c->display_height);
+            return arg == std::to_string(r.w) + " " + std::to_string(r.h);
+        }
         if (what == "noav") { detail = app.ui.no_av_pack ? "no AV pack" : "an AV pack"; return app.ui.no_av_pack == (arg == "yes"); }
         detail = "unknown check " + what;
         return false;
@@ -2118,22 +2153,30 @@ int main(int argc, char** argv) {
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;   // the gamepad's: per frame, below
     io.IniFilename = nullptr;   // layout is fixed; settings live in xermu.ini
-    ImGui::StyleColorsDark();
-    ImGui::GetStyle().FrameRounding = 3.0f;
     // UI scale: the font rasterised at the size (sharp, unlike a scaled
-    // atlas) and the style's sizes with it.
+    // atlas) and the style's sizes with it, from the unscaled style each
+    // time.  At start, and again (before a frame) whenever the setting or
+    // the display's scale changes: the font texture is then rebuilt.
+    auto display_scale = [&] {
 #if defined(__APPLE__)
-    const float display_scale = 1.0f;   // the window is in points: macOS scales it
+        return 1.0f;   // the window is in points: macOS scales it
 #else
-    const float display_scale = SDL_GetWindowDisplayScale(window);
+        return SDL_GetWindowDisplayScale(window);
 #endif
-    app.ui.ui_scale = frontend::ui_scale_for(app.settings.ui_scale, display_scale, host_env);
-    {
+    };
+    auto set_ui_scale = [&](float scale) {
+        app.ui.ui_scale = scale;
+        ImGuiStyle& style = ImGui::GetStyle();
+        style = ImGuiStyle();
+        ImGui::StyleColorsDark();
+        style.FrameRounding = 3.0f;
+        style.ScaleAllSizes(scale);
+        io.Fonts->Clear();
         ImFontConfig font;
-        font.SizePixels = std::floor(13.0f * app.ui.ui_scale);
+        font.SizePixels = std::floor(13.0f * scale);
         io.Fonts->AddFontDefault(&font);
-        ImGui::GetStyle().ScaleAllSizes(app.ui.ui_scale);
-    }
+    };
+    set_ui_scale(frontend::ui_scale_for(app.settings.ui_scale, display_scale(), host_env));
 
     ImGui_ImplSDL3_InitForVulkan(window);
     ImGui_ImplSDL3_SetGamepadMode(ImGui_ImplSDL3_GamepadMode_AutoAll);   // any controller drives the UI
@@ -2420,6 +2463,16 @@ int main(int argc, char** argv) {
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
             else
                 io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
+        }
+
+        // The UI scale setting or the display's scale changed: the new
+        // font texture (the backend's upload waits for the queue: under the
+        // GPU lock, as the emulation thread's submissions).
+        if (const float want = frontend::ui_scale_for(app.settings.ui_scale, display_scale(), host_env);
+            want != app.ui.ui_scale) {
+            set_ui_scale(want);
+            std::lock_guard<std::mutex> g(app.gpu_lock);
+            ImGui_ImplVulkan_CreateFontsTexture();
         }
 
         // UI

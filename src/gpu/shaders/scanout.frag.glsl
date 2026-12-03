@@ -2,8 +2,12 @@
 // scanout.frag.glsl — framebuffer scanout.
 //
 // Reads the framebuffer at PCRTC_START from guest RAM in the display mode
-// the CPU side reports, nearest-pixel: with a viewport of the display size
-// the output is 1:1, with exact 8-bit expansion of 16-bit pixels.
+// the CPU side reports, with exact 8-bit expansion of 16-bit pixels, into
+// the viewport the host's presentation gives (present_params.hpp
+// present_rect()), less the overscan crop, with its scaling filter:
+// nearest (Integer, and Raw: 1:1 with a viewport of the display size),
+// sharp bilinear (nearest inside a source pixel, blended over the output
+// pixel at its edges) or smooth (bilinear).
 //
 // The PVIDEO video overlay (YUY2 / UYVY in guest RAM, scaled into its
 // output rectangle) is composited over the framebuffer, where the
@@ -15,6 +19,12 @@
 
 layout(location = 0) in  vec2 v_uv;
 layout(location = 0) out vec4 o_color;
+
+layout(push_constant) uniform PushConstants {
+    uint filter_mode;   // 0 nearest, 1 sharp bilinear, 2 smooth
+    uint crop_bits;     // float: fraction cropped from each edge (overscan)
+    uint pc_pad0, pc_pad1;
+};
 
 // Overlay texel (x, y) as R8G8B8: 4:2:2 YCbCr, BT.601 studio range (the
 // integer conversion of xemu's convert_yuy2_to_rgb).  A dword holds two
@@ -81,34 +91,65 @@ uvec3 composite_overlay(uint px, uint py, uvec3 c) {
     return uvec3(round(mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y)));
 }
 
-void main() {
-    uint fb_start = gpu.data[CTL_PCRTC_START];
-    uint width    = gpu.data[CTL_DISPLAY_WIDTH];
-    uint height   = gpu.data[CTL_DISPLAY_HEIGHT];
-    uint pitch    = gpu.data[CTL_DISPLAY_PITCH];
-    uint bpp      = gpu.data[CTL_DISPLAY_BPP];
-    if (width  == 0u) width  = 640u;
-    if (height == 0u) height = 480u;
-    if (bpp    == 0u) bpp    = 4u;
-    if (pitch  == 0u) pitch  = width * bpp;
+struct Display { uint start, width, height, pitch, bpp; };
 
-    uint px = min(uint(v_uv.x * float(width)),  width  - 1u);
-    uint py = min(uint(v_uv.y * float(height)), height - 1u);
-    uint addr = fb_start + py * pitch + px * bpp;
-
+// Frame buffer pixel (px, py) after the DAC palette and the overlay.
+uvec3 display_pixel(Display d, uint px, uint py) {
+    uint addr = d.start + py * d.pitch + px * d.bpp;
     uvec3 c;
-    if (bpp == 4u) {                       // X8R8G8B8
+    if (d.bpp == 4u) {                     // X8R8G8B8
         uint v = ram_read32(addr);
         c = uvec3((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);
-    } else if (bpp == 2u && gpu.data[CTL_DISPLAY_FORMAT] == 2u) {  // X1R5G5B5
+    } else if (d.bpp == 2u && gpu.data[CTL_DISPLAY_FORMAT] == 2u) {  // X1R5G5B5
         uint v = ram_read16(addr);
         c = uvec3(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu));
-    } else if (bpp == 2u) {                // R5G6B5
+    } else if (d.bpp == 2u) {              // R5G6B5
         uint v = ram_read16(addr);
         c = uvec3(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu));
     } else {
-        c = uvec3(255u, 0u, 255u);         // unsupported mode: magenta
+        return uvec3(255u, 0u, 255u);      // unsupported mode: magenta
     }
-    c = composite_overlay(px, py, c);
-    o_color = vec4(vec3(c) / 255.0, 1.0);
+    return composite_overlay(px, py, c);
+}
+
+// Bilinear between the pixel centres around `p` (pixel units, centres at
+// integers), edges clamped.
+vec3 display_bilinear(Display d, vec2 p) {
+    vec2 i0 = floor(p), f = p - i0;
+    vec2 last = vec2(float(d.width - 1u), float(d.height - 1u));
+    uvec2 lo = uvec2(clamp(i0, vec2(0.0), last)), hi = uvec2(clamp(i0 + 1.0, vec2(0.0), last));
+    vec3 t00 = vec3(display_pixel(d, lo.x, lo.y)), t10 = vec3(display_pixel(d, hi.x, lo.y));
+    vec3 t01 = vec3(display_pixel(d, lo.x, hi.y)), t11 = vec3(display_pixel(d, hi.x, hi.y));
+    return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+}
+
+void main() {
+    Display d;
+    d.start  = gpu.data[CTL_PCRTC_START];
+    d.width  = gpu.data[CTL_DISPLAY_WIDTH];
+    d.height = gpu.data[CTL_DISPLAY_HEIGHT];
+    d.pitch  = gpu.data[CTL_DISPLAY_PITCH];
+    d.bpp    = gpu.data[CTL_DISPLAY_BPP];
+    if (d.width  == 0u) d.width  = 640u;
+    if (d.height == 0u) d.height = 480u;
+    if (d.bpp    == 0u) d.bpp    = 4u;
+    if (d.pitch  == 0u) d.pitch  = d.width * d.bpp;
+
+    float crop = uintBitsToFloat(crop_bits);
+    vec2 size = vec2(float(d.width), float(d.height));
+    vec2 t = (crop + v_uv * (1.0 - 2.0 * crop)) * size;   // source pixel units
+    vec3 c;
+    if (filter_mode == 0u) {
+        uvec2 p = min(uvec2(t), uvec2(d.width - 1u, d.height - 1u));
+        c = vec3(display_pixel(d, p.x, p.y));
+    } else if (filter_mode == 1u) {
+        // Output pixels per source pixel; the blend spans one output pixel.
+        vec2 s = max(1.0 / max(fwidth(t), vec2(1e-6)), vec2(1.0));
+        vec2 i = floor(t);
+        vec2 sharp = i + 0.5 + clamp((t - i - 0.5) * s, -0.5, 0.5);
+        c = round(display_bilinear(d, sharp - 0.5));
+    } else {
+        c = round(display_bilinear(d, t - 0.5));
+    }
+    o_color = vec4(c / 255.0, 1.0);
 }

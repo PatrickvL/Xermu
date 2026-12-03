@@ -325,6 +325,7 @@ struct Nv2aVkRenderer {
     VkBuffer         state_buffer   = VK_NULL_HANDLE;
     VkDeviceMemory   state_memory   = VK_NULL_HANDLE;
     PresentParams    present_params_ = present_params_for(PresentPreset::Faithful);
+    bool             present_widescreen_ = false;
     void*            state_ptr      = nullptr;         // persistently mapped
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
@@ -577,9 +578,13 @@ struct Nv2aVkRenderer {
     void set_gamma(const uint8_t* palette, bool enabled);
 
     // Host-side presentation (present_params.hpp): takes effect at the next
-    // present.  Not yet applied by the scanout pass (it presents as
-    // PresentPreset::Raw until it is).
-    void set_present_params(const PresentParams& p) { present_params_ = p; }
+    // scanout.  The scanout pass applies its geometry and scaling filter
+    // (present_rect()); `widescreen`: the console is set to widescreen (the
+    // Auto aspect of SD modes).
+    void set_present_params(const PresentParams& p, bool widescreen = false) {
+        present_params_ = p;
+        present_widescreen_ = widescreen;
+    }
     const PresentParams& present_params() const { return present_params_; }
 
     // Copy mode only: refresh the RAM mirror from guest RAM (no-op when
@@ -588,8 +593,10 @@ struct Nv2aVkRenderer {
     void sync_ram_to_gpu();
 
     // Record the scanout into `cmd`, inside the present pass given to
-    // init(): framebuffer at PCRTC_START → full viewport, nearest
-    // sampling (1:1 when the viewport is the display size).
+    // init(): framebuffer at PCRTC_START → the rectangle of `extent` that
+    // present_rect() gives (black around it), with the presentation's
+    // scaling filter.  PresentPreset::Raw fills `extent`, nearest (1:1 when
+    // `extent` is the display size: captures).
     void scanout(VkCommandBuffer cmd, VkExtent2D extent);
 
     PfifoControlBlock* ctl() {
