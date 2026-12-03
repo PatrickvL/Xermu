@@ -137,9 +137,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             ZyanUSize avail = code_len - scan_off;
             if (avail > 15) avail = 15;
 
-            ZyanStatus st = ZydisDecoderDecodeFull(&decoder_, scan_pc, avail,
-                                                   &insn, ops);
-            if (!ZYAN_SUCCESS(st)) break;
+            uint8_t        scan_patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
+            const uint8_t* scan_raw;
+            if (!decode_guest_insn(decoder_, scan_pc, avail, insn, ops, scan_patched, scan_raw)) break;
             if (!guest_isa_supported(insn)) break;  // #UD, see the emit phase
 
             uint32_t tested = 0, written = 0;
@@ -275,8 +275,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         ZyanUSize avail = code_len - emit_off;
         if (avail > 15) avail = 15;
 
-        ZyanStatus st = ZydisDecoderDecodeFull(&decoder_, pc, avail, &insn, ops);
-        if (!ZYAN_SUCCESS(st)) {
+        uint8_t        mmx_patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
+        const uint8_t* insn_raw;   // pc, or the bytes with 66h dropped (decode_guest_insn)
+        if (!decode_guest_insn(decoder_, pc, avail, insn, ops, mmx_patched, insn_raw)) {
             // Decode failed. If we are near the end of the available code
             // (page boundary), just end the trace → the instruction may
             // span into the next page. The run loop will re-enter on the
@@ -523,10 +524,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             // host reads F3 0F BC/BD as TZCNT/LZCNT.  Copy the bytes with
             // that prefix turned into DS (0x3E, a null prefix in 64-bit
             // mode), so the length and every decoded offset stay the same.
-            const uint8_t* raw = pc;
+            const uint8_t* raw = insn_raw;
             uint8_t patched[ZYDIS_MAX_INSTRUCTION_LENGTH];
             if (insn.mnemonic == ZYDIS_MNEMONIC_BSF || insn.mnemonic == ZYDIS_MNEMONIC_BSR) {
-                std::memcpy(patched, pc, insn.length);
+                std::memcpy(patched, insn_raw, insn.length);
                 for (uint8_t i = 0; i < insn.raw.prefix_count; ++i)
                     if (patched[i] == 0xF3 || patched[i] == 0xF2) patched[i] = 0x3E;
                 raw = patched;

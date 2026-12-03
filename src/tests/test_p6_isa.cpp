@@ -142,6 +142,71 @@ void test_segment_overrides(MemoryMode mode) {
     e->destroy();
 }
 
+// 66h on an MMX instruction: a Pentium III (no SSE2) ignores the prefix and
+// runs the MMX form, where a later CPU reads 66 0F FC as PADDB xmm (#UD on
+// the guest before).  Register and memory forms, and a CR0 write that only
+// flips TS keeps the trace cache.
+void test_mmx_opsize_prefix(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0x0F, 0x6F, 0x05, 0x00, 0x30, 0x00, 0x00,       // movq mm0, [0x3000]
+        0x0F, 0x6F, 0x0D, 0x08, 0x30, 0x00, 0x00,       // movq mm1, [0x3008]
+        0x66, 0x0F, 0xFC, 0xC1,                         // (66) paddb mm0, mm1
+        0x66, 0x0F, 0xFD, 0x05, 0x10, 0x30, 0x00, 0x00, // (66) paddw mm0, [0x3010]
+        0x66, 0x0F, 0x7E, 0xC0,                         // (66) movd eax, mm0
+        0x66, 0x0F, 0x6F, 0xD0,                         // (66) movq mm2, mm0
+        0x66, 0x0F, 0x7F, 0x15, 0x18, 0x30, 0x00, 0x00, // (66) movq [0x3018], mm2
+        0x0F, 0x77,                                     // emms
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const uint32_t data[8] = { 0x04030201u, 0x08070605u, 0x10101010u, 0x20202020u,
+                               0x00010001u, 0x00010001u, 0, 0 };
+    e->load_guest(DATA, data, sizeof data);
+    const RunExit why = e->run(CODE, 100);
+    uint32_t out[2];
+    std::memcpy(out, e->phys + DATA + 0x18, sizeof out);
+    check(why == RunExit::halted && e->ctx.stop_reason != StopReason::invalid_opcode &&
+          e->ctx.eip == CODE + c.size(), "66h-prefixed MMX instructions run (no #UD)");
+    check(e->ctx.gp[GP_EAX] == 0x14141212u && out[0] == 0x14141212u && out[1] == 0x28282626u,
+          "66h-prefixed MMX instructions compute the MMX result");
+    e->destroy();
+
+    // 66h on an SSE (XMM-only) form stays #UD: movapd xmm0, xmm1.
+    e = make(mode);
+    const uint8_t sse2[] = { 0x66, 0x0F, 0x28, 0xC1, 0xF4 };
+    e->load_guest(CODE, sse2, sizeof sse2);
+    e->run(CODE, 10);
+    check(e->ctx.stop_reason == StopReason::invalid_opcode, "66 0F 28 (movapd) still #UD");
+    e->destroy();
+}
+
+// A lazy-FPU kernel (nboxkrnl) sets CR0.TS on every thread switch and clears
+// it with CLTS: neither may throw away the translated code.
+void test_cr0_ts_keeps_traces(MemoryMode mode) {
+    auto e = make(mode);
+    const std::vector<uint8_t> c = {
+        0xB9, 0xE8, 0x03, 0x00, 0x00,                   // mov ecx, 1000
+        0x0F, 0x20, 0xC0,                               // l: mov eax, cr0
+        0x83, 0xC8, 0x08,                               //    or eax, 8 (TS)
+        0x0F, 0x22, 0xC0,                               //    mov cr0, eax
+        0x0F, 0x06,                                     //    clts
+        0x49,                                           //    dec ecx
+        0x75, 0xF2,                                     //    jnz l
+        0x0F, 0x20, 0xC2,                               // mov edx, cr0
+        0xF4,
+    };
+    e->load_guest(CODE, c.data(), c.size());
+    const uint32_t cr0 = e->ctx.cr0;
+    const RunExit why = e->run(CODE, 1'000'000);
+    char line[128];
+    std::snprintf(line, sizeof line, "1000 TS set/clear: CR0 kept, %llu traces built",
+                  (unsigned long long)e->traces_built);
+    check(why == RunExit::halted && e->ctx.gp[GP_ECX] == 0 && e->ctx.gp[GP_EDX] == cr0 &&
+          e->traces_built < 100, line);
+    e->destroy();
+}
+
 struct Form { const char* name; std::vector<uint8_t> bytes; bool supported; };
 
 void test_isa_filter() {
@@ -210,6 +275,8 @@ int main() {
         std::printf("%s\n", mode == MemoryMode::fastmem ? "fastmem" : "handlers");
         test_nops(mode);
         test_segment_overrides(mode);
+        test_mmx_opsize_prefix(mode);
+        test_cr0_ts_keeps_traces(mode);
     }
     test_isa_filter();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");

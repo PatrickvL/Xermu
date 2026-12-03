@@ -2,6 +2,7 @@
 #include "emitter.hpp"
 #include "context.hpp"
 #include <Zydis/Zydis.h>
+#include <cstring>
 #include <cstdint>
 #include <initializer_list>
 
@@ -82,6 +83,44 @@ inline bool guest_isa_supported(const ZydisDecodedInstruction& insn) {
     default:
         return false;
     }
+}
+
+// A Pentium III has no SSE2: the operand-size prefix (66h) on an MMX
+// instruction is ignored and the MMX form runs (Dr. Muto has such code),
+// where a later CPU and Zydis read 66 0F xx as the SSE2 XMM form.  When an
+// instruction the guest CPU lacks carries 66h and the bytes with every 66h
+// turned into DS (3Eh: same length, a null prefix for flat memory and in
+// 64-bit mode) decode as a supported instruction on MMX registers, that
+// form is taken: `insn`/`ops` describe it and `raw` points at `patched`.
+// Otherwise the first decode stands and `raw` is `pc`.
+inline bool decode_guest_insn(const ZydisDecoder& d, const uint8_t* pc, ZyanUSize avail,
+                              ZydisDecodedInstruction& insn, ZydisDecodedOperand* ops,
+                              uint8_t (&patched)[ZYDIS_MAX_INSTRUCTION_LENGTH], const uint8_t*& raw) {
+    raw = pc;
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, pc, avail, &insn, ops))) return false;
+    if (guest_isa_supported(insn)) return true;
+    // (Zydis counts a 66h it reads as a mandatory prefix in raw.prefix_count
+    // but not in ZYDIS_ATTRIB_HAS_OPERANDSIZE.)
+    std::memcpy(patched, pc, insn.length);
+    bool any = false;
+    for (uint8_t i = 0; i < insn.raw.prefix_count; ++i)
+        if (patched[i] == 0x66) { patched[i] = 0x3E; any = true; }
+    if (!any) return true;
+    ZydisDecodedInstruction alt;
+    ZydisDecodedOperand     alt_ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, patched, insn.length, &alt, alt_ops)) ||
+        alt.length != insn.length || !guest_isa_supported(alt))
+        return true;
+    bool mmx = false;
+    for (uint8_t i = 0; i < alt.operand_count; ++i)
+        if (alt_ops[i].type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            ZydisRegisterGetClass(alt_ops[i].reg.value) == ZYDIS_REGCLASS_MMX)
+            mmx = true;
+    if (!mmx) return true;
+    insn = alt;
+    std::memcpy(ops, alt_ops, sizeof alt_ops);
+    raw = patched;
+    return true;
 }
 
 enum InsnClassFlags : uint8_t {

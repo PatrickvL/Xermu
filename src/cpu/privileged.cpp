@@ -21,6 +21,9 @@
 #include <intrin.h>
 #endif
 
+static constexpr uint32_t CR0_TS       = 0x00000008u;
+static constexpr uint32_t CR0_FPU_BITS = 0x0000000Eu;  // MP | EM | TS
+
 // ---------------------------------------------------------------------------
 // Helper: compute effective address from a Zydis memory operand.
 // ---------------------------------------------------------------------------
@@ -485,14 +488,19 @@ void Executor::handle_privileged() {
             uint32_t* cr = cr_to_ptr(ops[0].reg.value);
             int gp = gp_index(ops[1].reg.value);
             if (cr && gp >= 0) {
+                const uint32_t old = *cr;
                 *cr = ctx.gp[gp];
-                // Flush TLB on CR3 write; invalidate all traces on CR0 write
-                // (paging mode change makes all emitted code stale).
+                // Flush TLB on CR3 write; invalidate all traces when a CR0 write
+                // changes a bit that emitted code depends on (CR0.PG is baked in
+                // at build time).  MP/EM/TS (0x0E) are not: kernels with lazy FPU
+                // switching (nboxkrnl) rewrite TS on every context switch, and a
+                // full translation reset there cost the whole code cache each time.
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR3) {
                     tlb.flush();
                     unlink_all();  // linked targets may now map other code
                 }
-                if (ops[0].reg.value == ZYDIS_REGISTER_CR0) {
+                if (ops[0].reg.value == ZYDIS_REGISTER_CR0 &&
+                    ((old ^ ctx.cr0) & ~CR0_FPU_BITS) != 0) {
                     tlb.flush();
                     reset_translations();
                 }
@@ -652,9 +660,14 @@ void Executor::handle_privileged() {
         return;
     }
 
+    case ZYDIS_MNEMONIC_CLTS:
+        // CLTS clears CR0.TS (no #NM is raised yet, so nothing else depends on it).
+        ctx.cr0 &= ~CR0_TS;
+        ctx.eip += insn.length;
+        return;
+
     case ZYDIS_MNEMONIC_WBINVD:
     case ZYDIS_MNEMONIC_INVD:
-    case ZYDIS_MNEMONIC_CLTS:
     case ZYDIS_MNEMONIC_LMSW:
         // Stub: ignore cache/task state instructions
         ctx.eip += insn.length;

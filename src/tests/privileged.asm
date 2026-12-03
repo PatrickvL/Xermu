@@ -233,5 +233,20 @@
     %assign __test_num __test_num + 2        ; consumed assertions 21 + 22 inline
     xor  eax, eax
 
+; ========================= CR0.TS / CLTS ===================================
+; Lazy-FPU kernels (nboxkrnl) set TS on every switch and clear it with CLTS or
+; a MOV CR0.  TS must read back, and CLTS must clear only TS.
+    mov  eax, cr0
+    mov  ebx, eax
+    or   eax, 0x00000008
+    mov  cr0, eax                            ; TS=1 (no translation reset)
+    mov  ecx, cr0
+    and  ecx, 0x00000008
+    ASSERT_EQ ecx, 0x00000008               ; 23 — TS reads back set
+    clts
+    mov  ecx, cr0
+    ASSERT_EQ ecx, ebx                      ; 24 — CLTS cleared only TS
+    xor  eax, eax
+
 ; ========================= ALL PASSED =====================================
     PASS
