@@ -104,25 +104,44 @@
       <div class="when">2016 – 2022</div>
       <div class="what">
         <h3>Cxbx-Reloaded <span class="role">core developer</span></h3>
-        <p>Patrick's first pull request arrived in October 2016, in the project's first
-           months, and brought much of Dxbx with it. Over 1,370 of his commits are on the
-           main branch. The work touched nearly every part of the emulator.</p>
+        <p>Luke Usher started Cxbx-Reloaded in April 2016. Patrick's first commits followed
+           that October: register read handlers for Luke's low-level NV2A branch. Luke had
+           already been porting kernel and file-system code from Dxbx; 44 of Patrick's
+           commits name Dxbx as their source too. Without merges he has 1,371 commits on the
+           main branch, next to Luke's 1,150 and RadWolfie's 953. None of the areas below was
+           his alone, and the counts say who else did the work.</p>
         <ul class="pts">
-          <li><b>Kernel.</b> The largest share by far: Ke, Nt, Rtl, Ob, Xc and Hal functions,
-              wait blocks, interrupts, the EEPROM and SMBus, and fixes found by the kernel
-              test suite.</li>
-          <li><b>HLE detection.</b> Refactoring and documenting the function-pattern
-              database, and deriving cross-references from it.</li>
-          <li><b>x86 emulation.</b> Decoding and emulating the instructions that touch
-              hardware registers, from a vectored exception handler.</li>
-          <li><b>NV2A, low level.</b> Registering the GPU as a device, splitting it into
-              its engines, and porting XQEMU's PGRAPH work.</li>
-          <li><b>Direct3D 8 to 9.</b> Part of the renderer's port in 2018, with the
-              texture format conversions and vertex buffer handling it needed.</li>
-          <li><b>HLSL shaders.</b> Xbox vertex programs moved to HLSL in 2019, pixel shaders
-              in 2020 and 2021, including the texture-stage extensions only the Xbox has.</li>
-          <li><b>Memory layout.</b> The loader that gives the emulator near-absolute control
-              over the address ranges a title expects.</li>
+          <li><b>Direct3D renderer.</b> The largest share of his work: 452 of the 1,105
+              commits to the main Direct3D source file, with Luke at 314, and 59 of the 98
+              to the push buffer code.</li>
+          <li><b>Kernel.</b> 283 of the 855 commits to the kernel API sources, with ergo720
+              at 202 and Luke at 170. Most of his are in the Rtl, Ob, Hal, Ex and Av
+              functions; ergo720 leads in Ke, Nt, Ps and Mm, and wrote the memory manager.
+              Also the EEPROM, SMC and SMBus devices, on Luke's bus classes.</li>
+          <li><b>HLE detection.</b> A refactoring of the function-pattern format in December
+              2016, and deriving cross-references from the patterns in 2017. The patterns
+              themselves are mostly jarupxx's work, and RadWolfie later moved them into
+              their own library.</li>
+          <li><b>x86 emulation.</b> Luke started the interpreter for instructions that
+              touch hardware registers. Patrick moved it to the distorm decoder, generalised
+              its operand and flag handling (86 of 186 commits, Luke 74), and in 2018 moved
+              the trap to a vectored exception handler.</li>
+          <li><b>NV2A, low level.</b> Luke set up low-level emulation and began porting
+              XQEMU's NV2A in October 2016. In early 2018 Patrick registered the GPU as a
+              device, split it into its engines the way OpenXbox does, and brought over the
+              PGRAPH code from XQEMU and OpenXbox.</li>
+          <li><b>Direct3D 8 to 9.</b> Groundwork in April and May 2018: the build
+              configuration, texture formats and vertex declaration conversion. Luke's
+              d3d8to9 wrapper that March and his D3D9 port that August made the switch.</li>
+          <li><b>HLSL shaders.</b> Anthony Miles began the HLSL vertex shaders in November
+              2019; the two finished them together that December (40 commits his, 35
+              Patrick's). Patrick began the HLSL pixel shaders in November 2020; they were
+              merged in June 2021 with 31 commits by Anthony, who also wrote the
+              fixed-function pixel shader, and 15 by Patrick, who added the texture-stage
+              extensions only the Xbox has.</li>
+          <li><b>Memory layout.</b> The loader that reserves the address ranges a title
+              expects, written in February 2019. RadWolfie and ergo720 connected it to the
+              emulator and the memory manager.</li>
         </ul>
       </div>
     </li>
@@ -134,8 +153,10 @@
         <p>In 2019 Patrick started writing the NV2A's register combiners as an
            <em>interpreter</em> in HLSL: one shader that reads the combiner state as data and
            does what the hardware would, with no shader generated or compiled per material.
-           A vertex-program interpreter followed. In spring 2026 he ported the renderer from
-           Direct3D 9 to Direct3D 11 around them, in some 1,400 commits.</p>
+           A vertex-program interpreter followed. The port of the renderer from Direct3D 9
+           to Direct3D 11 around them began in June 2021 and was mostly done in April and
+           May 2026. The branch is 1,380 commits ahead of upstream: 982 are his, 349 are by
+           GitHub's Copilot coding agent and 48 by medievil1.</p>
         <p>Those interpreters are the direct ancestors of Xermu's übershaders. The HLSL is
            kept in Xermu's repository as reference.</p>
       </div>
@@ -204,8 +225,10 @@
   <h2>Check it yourself.</h2>
   <div class="status">
     <p>The figures were counted from the public repositories on 30 November 2026. Commit
-       counts for Cxbx-Reloaded are GitHub's contributor totals; the main-branch figure
-       excludes merges.</p>
+       counts for Cxbx-Reloaded are GitHub's contributor totals; the 1,991 includes merge
+       commits, and the same count for Luke Usher is 1,832. The per-area counts were taken from the git history of
+       Cxbx-Reloaded's main branch on 3 December 2026, without merges, by author and by
+       source file.</p>
     <ul class="docs">
       <li><a href="https://github.com/PatrickvL/Dxbx"><b>Dxbx</b><i>2008 – 2012</i></a></li>
       <li><a href="https://www.ngemu.com/forums/dxbx.122/"><b>Dxbx board on NGEmu</b><i>2008 – 2011</i></a></li>
