@@ -136,6 +136,8 @@ bool Executor::process_pending_code_writes() {
                 if (!is_code_page(page) && !watch_armed(page)) protect_views(page, false);
             } else if (state == RAM_HOST) {
                 ram_watched_[n].store(RAM_LIFTED, std::memory_order_release);
+            } else if (state == RAM_HOST_NEW) {
+                ram_watched_[n].store(0, std::memory_order_release);
             }
         }
         ram_host_pages_.clear();
@@ -226,7 +228,7 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     for (uint32_t n = first; n <= last; ++n) {
         const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
-        if (state == RAM_HOST || state == RAM_HOST_WANT) {   // a host write in progress: protected later
+        if (state == RAM_HOST || state == RAM_HOST_WANT || state == RAM_HOST_NEW) {   // a host write in progress: protected later
             ram_watched_[n].store(RAM_HOST_WANT, std::memory_order_release);
             continue;
         }
@@ -238,10 +240,18 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
 
 void Executor::ram_host_write(uint32_t pa) {
     const uint32_t n = pa >> 12;
-    if (n >= RAM_PAGES || ram_watched_[n].load(std::memory_order_acquire) == 0) return;
+    if (n >= RAM_PAGES) return;
+    // (Under the lock even for a page nobody watches: a watch asked for on
+    // another thread before the host write lands must wait for it too.)
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
-    if (state == 0 || state == RAM_HOST || state == RAM_HOST_WANT) return;   // (already held open)
+    if (state == RAM_HOST || state == RAM_HOST_WANT || state == RAM_HOST_NEW) return;   // (already held open)
+    if (state == 0) {             // writable already: only held
+        ram_watched_[n].store(RAM_HOST_NEW, std::memory_order_release);
+        ram_host_pages_.push_back(n << 12);
+        pending_code_writes_.store(true, std::memory_order_release);
+        return;
+    }
     if (state == RAM_WATCHED) {
         ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
         ram_watch_faults.fetch_add(1, std::memory_order_relaxed);

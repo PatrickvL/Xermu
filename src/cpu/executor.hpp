@@ -633,8 +633,8 @@ struct Executor {
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary
-    // (prepare_host_write; _WANT: watched again then).
-    static constexpr uint8_t RAM_WATCHED = 1, RAM_LIFTED = 2, RAM_HOST = 3, RAM_HOST_WANT = 4;
+    // (prepare_host_write; _WANT: watched again then; _NEW: was not watched).
+    static constexpr uint8_t RAM_WATCHED = 1, RAM_LIFTED = 2, RAM_HOST = 3, RAM_HOST_WANT = 4, RAM_HOST_NEW = 5;
     void ram_host_write(uint32_t pa);   // prepare_host_write
     std::vector<uint32_t> ram_host_pages_;   // held open (under ram_watch_mutex_)
     std::atomic<uint32_t> ram_write_gen_[RAM_PAGES] = {};
