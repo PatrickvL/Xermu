@@ -1164,11 +1164,12 @@ struct XbeHeap {
         uint32_t fs = 0, handle = 0, buf = 0, length = 0, iosb = 0, event = 0, apc = 0, apc_context = 0;
     };
     std::vector<PendingRead> pending_reads;
-    // The earliest device time a pending read waits for (~0: none).
-    uint64_t next_read_ready() const {
+    // The earliest device time after `now` a pending read waits for (~0:
+    // none).  (A read that is due already: its thread is ready, or gone.)
+    uint64_t next_read_ready(uint64_t now) const {
         uint64_t t = ~0ull;
-        for (const auto& [fs, at] : io_ready_at) t = std::min(t, at);
-        for (const auto& r : pending_reads) t = std::min(t, r.ready_at);
+        for (const auto& [fs, at] : io_ready_at) if (at > now) t = std::min(t, at);
+        for (const auto& r : pending_reads) if (r.ready_at > now) t = std::min(t, r.ready_at);
         return t;
     }
     uint32_t smc_scratch = 0;        // HalWriteSMCScratchRegister
@@ -2988,8 +2989,18 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     case ORD_NtWaitForSingleObjectEx: { // (HANDLE, WaitMode, BOOLEAN Alertable, PLARGE_INTEGER)
         bool ex = ordinal == ORD_NtWaitForSingleObjectEx;
         uint32_t h = arg(0), obj = object_of(h);
-        if (!obj && !heap->wait_objects.count(exec.ctx.fs_base) && heap->fs.is_file_handle(h))
-            return finish(0, ex ? 4 : 3);           // files: always signaled
+        if (!obj && !heap->wait_objects.count(exec.ctx.fs_base) && heap->fs.is_file_handle(h)) {
+            // A file is signaled when no read of it is in the drive (NT
+            // signals the file object when a request without an event
+            // completes; drive timing, hle_complete_dvd_reads).
+            const bool busy = std::any_of(heap->pending_reads.begin(), heap->pending_reads.end(),
+                                          [&](const XbeHeap::PendingRead& r) { return r.handle == h; });
+            if (!busy) return finish(0, ex ? 4 : 3);
+            exec.ctx.eip -= 7;                       // retry once the read completed
+            exec.ctx.halted = true;
+            heap->wait_retry = true;
+            return true;
+        }
         const uint32_t retry_eip = exec.ctx.eip - 7;
         wait(held_objects({obj}), false, arg(ex ? 3 : 2), ex ? 4 : 3, (arg(ex ? 2 : 1) & 0xFF) != 0);
         release_if_done(retry_eip);

@@ -1795,8 +1795,8 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         // Up to a read of the title media's device time, so that it
         // completes on time (drive timing; none with instant IDE timing).
         uint64_t ticks = 716;
-        if (const uint64_t at = sys.hle_heap.next_read_ready(); at != ~0ull)
-            ticks = at > sys.hw->device_time ? std::min<uint64_t>(ticks, at - sys.hw->device_time) : 1;
+        if (const uint64_t at = sys.hle_heap.next_read_ready(sys.hw->device_time); at != ~0ull)
+            ticks = std::min<uint64_t>(ticks, at - sys.hw->device_time);
         advance(ticks);
     }
     // KeStallExecutionProcessor: the thread busy-waits; the time up to its
@@ -1811,7 +1811,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     if (sys.hle_heap.wait_retry) sys.waiting.insert(sys.exec->ctx.fs_base);
     else if (why != RunExit::yielded) sys.waiting.erase(sys.exec->ctx.fs_base);
-    if (sys.hle_heap.sync_progress || sys.hle_heap.next_read_ready() != ~0ull) {
+    if (sys.hle_heap.sync_progress || sys.hle_heap.next_read_ready(sys.hw->device_time) != ~0ull) {
         sys.quiet_since = ~0ull;   // (a read in the drive completes: not a deadlock)
     } else if (sys.hle_heap.wait_retry) {
         if (sys.quiet_since == ~0ull) sys.quiet_since = step_start_time;
