@@ -26,9 +26,23 @@
 // test loopback).  Receiving is decoupled: the backend queues frames from
 // any thread (deliver()), and the device tick moves them into the receive
 // ring while it has buffers.
+//
+// Wire time (IEEE 802.3 100BASE-TX, 100 Mbit/s: 80 ns a byte): a frame
+// occupies the wire for the preamble and SFD (8 bytes) and the frame with
+// its FCS (4 bytes; 64 bytes at least), and the next one starts an
+// interframe gap (12 bytes) later.  A transmitted frame goes to the backend
+// when the NIC takes it (host networking is not delayed), but its
+// descriptors are handed back (VALID cleared) and IRQ_TX raised when its
+// last byte is on the wire.  A received frame reaches the receive ring and
+// raises IRQ_RX when its last byte has arrived.  The link runs 100 Mbit/s
+// full duplex (transmit and receive independent): the PHY and its link
+// partner both advertise 10/100 half/full, and IEEE 802.3 Annex 28B's
+// priority resolution picks 100BASE-TX full duplex.  Half duplex
+// (collisions, deferral) is not modelled.
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -169,9 +183,33 @@ struct NvNetState {
 
     // Device ticks until autonegotiation completes (0 = not running).
     static constexpr uint32_t AUTONEG_TICKS = 716'000 / 4;   // 250 ms of device time
-    static constexpr uint32_t POLL_TICKS    = 716;           // receive queue: every ~1 ms
+    // Long enough for a few frames to arrive (tests wait this long).
+    static constexpr uint32_t POLL_TICKS    = 716;           // ~1 ms
     uint32_t autoneg_left = 0;
-    uint32_t poll_left = 0;
+    // Wire time, in units of 1e-6 device tick: 100 Mbit/s is 80 ns a byte,
+    // 0.05728 device ticks (716,000 a second).
+    static constexpr uint64_t WIRE_UNITS_PER_TICK = 1'000'000;
+    static constexpr uint64_t WIRE_UNITS_PER_BYTE = 57'280;
+    static constexpr uint32_t WIRE_PREAMBLE = 8, WIRE_FCS = 4, WIRE_MIN_FRAME = 64, WIRE_IFG = 12;
+    // The units from the start of a frame of `len` bytes (without its FCS)
+    // to its last byte on the wire.
+    static uint64_t wire_units(size_t len) {
+        const size_t frame = len + WIRE_FCS < WIRE_MIN_FRAME ? WIRE_MIN_FRAME : len + WIRE_FCS;
+        return uint64_t(WIRE_PREAMBLE + frame) * WIRE_UNITS_PER_BYTE;
+    }
+    uint64_t wire_now = 0;                    // device ticks so far, in wire units
+    // Transmit: the frame on the wire, its descriptors (address, length,
+    // flags) to hand back when it is done, and kicks seen meanwhile.
+    struct TxDesc { uint32_t addr; uint16_t len, flags; };
+    std::vector<TxDesc> tx_done_descs;
+    bool     tx_busy = false;
+    uint64_t tx_done_at = 0, tx_free_at = 0;
+    uint32_t tx_kicks = 0;
+    // Receive: the frame arriving, when its last byte is in, and when the
+    // wire is free for the next one.
+    std::vector<uint8_t> rx_frame;
+    bool     rx_busy = false;
+    uint64_t rx_done_at = 0, rx_free_at = 0;
     // The NIC's timer: IRQ_TIMER every POLLING_INTERVAL units of 1/97 ms
     // (forcedeth: "NVREG_POLL_DEFAULT=97 would result in an interval length
     // of 1 ms"; it uses 13 and 65535).  0 = off.  Phase in units of
@@ -184,6 +222,7 @@ struct NvNetState {
     std::vector<uint8_t> tx_frame;            // frame being gathered across descriptors
     std::mutex rx_lock;
     std::deque<std::vector<uint8_t>> rx_queue;
+    std::atomic<uint32_t> rx_queued{0};       // rx_queue.size(), read without the lock
     uint64_t stat_tx_frames = 0, stat_rx_frames = 0, stat_rx_dropped = 0;
 
     uint32_t& reg(uint32_t off) { return regs[(off & (NVNET_SIZE - 1)) >> 2]; }
@@ -200,9 +239,10 @@ struct NvNetState {
         {
             std::lock_guard<std::mutex> g(rx_lock);
             rx_queue.clear();
+            rx_queued = 0;
         }
         autoneg_left = backend ? AUTONEG_TICKS : 0;
-        poll_left = POLL_TICKS;
+        wire_reset();
         timer_phase = 0;
         update_irq();
     }
@@ -228,6 +268,7 @@ struct NvNetState {
         std::lock_guard<std::mutex> g(rx_lock);
         if (rx_queue.size() >= nvnet::RX_QUEUE_MAX) { ++stat_rx_dropped; return; }
         rx_queue.emplace_back(frame, frame + len);
+        rx_queued.fetch_add(1, std::memory_order_release);
     }
 
     bool irq_pending() const {
@@ -245,10 +286,9 @@ struct NvNetState {
                 raise(nvnet::IRQ_TIMER);
             }
         }
-        if (--poll_left == 0) {
-            poll_left = POLL_TICKS;
-            receive_queued();
-        }
+        wire_now += WIRE_UNITS_PER_TICK;
+        if (tx_busy && wire_now >= tx_done_at) finish_tx();
+        if (rx_busy || rx_queued.load(std::memory_order_acquire)) receive_step();
     }
 
     // Restart autonegotiation (PHY reset, ANRESTART, a new cable).
@@ -315,6 +355,7 @@ struct NvNetState {
                 reg(nvnet::TX_RING_CURRENT) = reg(nvnet::TX_RING_NEXT) = reg(nvnet::TX_RING_ADDR);
                 reg(nvnet::RX_RING_CURRENT) = reg(nvnet::RX_RING_NEXT) = reg(nvnet::RX_RING_ADDR);
                 tx_frame.clear();
+                wire_reset();                            // frames in flight are lost
             }
             if (val & nvnet::TXRX_KICK) transmit();
             if (val & nvnet::TXRX_CLEAR_IRQ) {
@@ -326,7 +367,7 @@ struct NvNetState {
             break;
         case nvnet::RECEIVER_CONTROL:
             r = val;
-            if (val & nvnet::START) receive_queued();
+            if (val & nvnet::START) receive_step();
             break;
         case nvnet::TRANSMITTER_STATUS:
         case nvnet::RECEIVER_STATUS:
@@ -415,10 +456,25 @@ private:
     uint32_t tx_count() { return (reg(nvnet::RING_SIZE) & 0xFFFF) + 1; }
     uint32_t rx_count() { return (reg(nvnet::RING_SIZE) >> 16) + 1; }
 
+    // Nothing on the wire (reset): the wire time starts over.
+    void wire_reset() {
+        tx_busy = false; tx_done_descs.clear(); tx_kicks = 0; tx_free_at = 0;
+        rx_busy = false; rx_frame.clear(); rx_free_at = 0;
+        reg(nvnet::TX_RX_CONTROL) |= nvnet::TXRX_IDLE;
+    }
+
+    // A kick: the next frame of the transmit ring, or after the one on the
+    // wire.
     void transmit() {
+        if (tx_busy) { ++tx_kicks; return; }
+        start_tx();
+    }
+
+    // Take the next frame from the transmit ring (descriptors up to one
+    // with LASTPACKET): to the backend now, its descriptors handed back
+    // when its wire time is up.
+    void start_tx() {
         if (!(reg(nvnet::TRANSMITTER_CONTROL) & nvnet::START) || !dma_enabled() || !link_up()) return;
-        reg(nvnet::TX_RX_CONTROL) &= ~nvnet::TXRX_IDLE;
-        bool sent = false;
         for (uint32_t i = 0, n = tx_count(); i < n; ++i) {
             uint32_t d = current_desc(nvnet::TX_RING_ADDR, nvnet::TX_RING_NEXT, nvnet::TX_RING_CURRENT, n);
             uint32_t buf; uint16_t len, flags;
@@ -427,18 +483,35 @@ private:
             if (ram_ok(buf, bytes) && tx_frame.size() + bytes <= 2 * nvnet::MAX_FRAME)
                 tx_frame.insert(tx_frame.end(), ram + buf, ram + buf + bytes);
             bool last = (flags & nvnet::TX_LASTPACKET) != 0;
-            store_desc(d, len, uint16_t(flags & ~(nvnet::TX_VALID | nvnet::TX_ERRORS)));
+            tx_done_descs.push_back({ d, len, uint16_t(flags & ~(nvnet::TX_VALID | nvnet::TX_ERRORS)) });
             advance(nvnet::TX_RING_ADDR, nvnet::TX_RING_NEXT, nvnet::TX_RING_CURRENT, n);
             if (last) {
                 if (backend && !tx_frame.empty()) backend->send(tx_frame.data(), tx_frame.size());
                 ++stat_tx_frames;
+                const uint64_t start = wire_now > tx_free_at ? wire_now : tx_free_at;
+                tx_done_at = start + wire_units(tx_frame.size());
+                tx_free_at = tx_done_at + uint64_t(WIRE_IFG) * WIRE_UNITS_PER_BYTE;
                 tx_frame.clear();
-                sent = true;
-                break;
+                tx_busy = true;
+                reg(nvnet::TX_RX_CONTROL) &= ~nvnet::TXRX_IDLE;
+                return;
             }
         }
+        // No whole frame yet: the descriptors taken so far are handed back
+        // (the frame continues at the next kick).
+        for (const TxDesc& t : tx_done_descs) store_desc(t.addr, t.len, t.flags);
+        tx_done_descs.clear();
+    }
+
+    // The frame's last byte is on the wire: its descriptors back, IRQ_TX,
+    // then the next kick's frame.
+    void finish_tx() {
+        for (const TxDesc& t : tx_done_descs) store_desc(t.addr, t.len, t.flags);
+        tx_done_descs.clear();
+        tx_busy = false;
         reg(nvnet::TX_RX_CONTROL) |= nvnet::TXRX_IDLE;
-        if (sent) raise(nvnet::IRQ_TX);
+        raise(nvnet::IRQ_TX);
+        if (tx_kicks) { --tx_kicks; start_tx(); }
     }
 
     bool accept(const std::vector<uint8_t>& f) {
@@ -464,39 +537,53 @@ private:
         return false;
     }
 
-    // Move queued frames into the receive ring while it has buffers.
-    void receive_queued() {
+    // Receiving, each device tick: a frame whose last byte has arrived goes
+    // into the receive ring (it waits there for a buffer), then the next
+    // queued frame starts arriving.
+    void receive_step() {
         if (!(reg(nvnet::RECEIVER_CONTROL) & nvnet::START) || !dma_enabled() || !link_up()) return;
-        bool received = false;
-        for (;;) {
+        if (rx_busy) {
+            if (wire_now < rx_done_at) return;
+            const int r = deposit(rx_frame);
+            if (r == 0) return;                          // no buffer yet
+            rx_busy = false;
+            rx_frame.clear();
+            if (r == 1) raise(nvnet::IRQ_RX);
+        }
+        while (rx_queued.load(std::memory_order_acquire)) {
             std::vector<uint8_t> f;
             {
                 std::lock_guard<std::mutex> g(rx_lock);
                 if (rx_queue.empty()) break;
                 f = std::move(rx_queue.front());
                 rx_queue.pop_front();
+                rx_queued.fetch_sub(1, std::memory_order_acq_rel);
             }
-            if (!accept(f)) continue;
+            if (!accept(f)) continue;                    // filtered: dropped as it arrives (not timed)
             if (f.size() < nvnet::MIN_FRAME) f.resize(nvnet::MIN_FRAME, 0);   // Ethernet padding
-            uint32_t n = rx_count();
-            uint32_t d = current_desc(nvnet::RX_RING_ADDR, nvnet::RX_RING_NEXT, nvnet::RX_RING_CURRENT, n);
-            uint32_t buf; uint16_t len, flags;
-            if (!load_desc(d, buf, len, flags) || !(flags & nvnet::RX_AVAIL)) {
-                std::lock_guard<std::mutex> g(rx_lock);          // no buffer: keep it
-                rx_queue.push_front(std::move(f));
-                break;
-            }
-            uint32_t bytes = uint32_t(f.size());
-            if (bytes > uint32_t(len) + 1 || !ram_ok(buf, bytes)) { ++stat_rx_dropped; continue; }
-            reg(nvnet::TX_RX_CONTROL) &= ~nvnet::TXRX_IDLE;
-            memcpy(ram + buf, f.data(), bytes);
-            store_desc(d, uint16_t(bytes), uint16_t(nvnet::RX_BIT4 | nvnet::RX_DESCRIPTORVALID));
-            advance(nvnet::RX_RING_ADDR, nvnet::RX_RING_NEXT, nvnet::RX_RING_CURRENT, n);
-            reg(nvnet::TX_RX_CONTROL) |= nvnet::TXRX_IDLE;
-            ++stat_rx_frames;
-            received = true;
+            const uint64_t start = wire_now > rx_free_at ? wire_now : rx_free_at;
+            rx_done_at = start + wire_units(f.size());
+            rx_free_at = rx_done_at + uint64_t(WIRE_IFG) * WIRE_UNITS_PER_BYTE;
+            rx_frame = std::move(f);
+            rx_busy = true;
+            break;
         }
-        if (received) raise(nvnet::IRQ_RX);
+    }
+
+    // A received frame into the next receive descriptor: 1 written, 0 no
+    // descriptor available (the frame waits), 2 dropped (too big for it).
+    int deposit(const std::vector<uint8_t>& f) {
+        uint32_t n = rx_count();
+        uint32_t d = current_desc(nvnet::RX_RING_ADDR, nvnet::RX_RING_NEXT, nvnet::RX_RING_CURRENT, n);
+        uint32_t buf; uint16_t len, flags;
+        if (!load_desc(d, buf, len, flags) || !(flags & nvnet::RX_AVAIL)) return 0;
+        uint32_t bytes = uint32_t(f.size());
+        if (bytes > uint32_t(len) + 1 || !ram_ok(buf, bytes)) { ++stat_rx_dropped; return 2; }
+        memcpy(ram + buf, f.data(), bytes);
+        store_desc(d, uint16_t(bytes), uint16_t(nvnet::RX_BIT4 | nvnet::RX_DESCRIPTORVALID));
+        advance(nvnet::RX_RING_ADDR, nvnet::RX_RING_NEXT, nvnet::RX_RING_CURRENT, n);
+        ++stat_rx_frames;
+        return 1;
     }
 };
 

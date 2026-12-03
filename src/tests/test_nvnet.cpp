@@ -137,8 +137,14 @@ static void test_transmit() {
     tx_desc(0, TX_BUF, 40, nvnet::TX_VALID);
     tx_desc(1, TX_BUF + 0x100, 60, nvnet::TX_VALID | nvnet::TX_LASTPACKET);
     set_reg(nvnet::TX_RX_CONTROL, nvnet::TXRX_KICK);
-    CHECK(net.sent.size() == 1);
-    CHECK(net.sent.size() == 1 && net.sent[0] == f);
+    CHECK(net.sent.size() == 1 && net.sent[0] == f);         // to the network at once
+    // Handed back after its wire time: 8 + 104 bytes at 80 ns = 6.4 ticks.
+    CHECK(rd16(TX_RING + 14) & nvnet::TX_VALID);
+    CHECK(!(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_TX));
+    CHECK(!(reg(nvnet::TX_RX_CONTROL) & nvnet::TXRX_IDLE));
+    ticks(6);
+    CHECK(rd16(TX_RING + 14) & nvnet::TX_VALID);
+    ticks(1);
     CHECK((rd16(TX_RING + 6) & nvnet::TX_VALID) == 0);
     CHECK((rd16(TX_RING + 14) & nvnet::TX_VALID) == 0);
     CHECK(reg(nvnet::TX_RING_NEXT) == TX_RING + 16);
@@ -155,6 +161,8 @@ static void test_transmit() {
     set_reg(nvnet::TX_RX_CONTROL, nvnet::TXRX_KICK);
     CHECK(net.sent.size() == 2 && net.sent[1].size() == 64);
     CHECK(reg(nvnet::TX_RING_NEXT) == TX_RING);           // wrapped
+    ticks(5);                                             // 8 + 68 bytes: 4.4 ticks
+    CHECK((rd16(TX_RING + 22) & nvnet::TX_VALID) == 0);
     set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
 
     // Stopped transmitter: the kick is ignored.
@@ -166,6 +174,54 @@ static void test_transmit() {
     set_reg(nvnet::TRANSMITTER_CONTROL, nvnet::START);
     set_reg(nvnet::TX_RX_CONTROL, nvnet::TXRX_KICK);
     CHECK(net.sent.size() == 3);
+    ticks(5);
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+}
+
+// Wire time (IEEE 802.3 at 100 Mbit/s): back-to-back frames are an
+// interframe gap apart, and a received frame reaches the ring when its
+// last byte is in.
+static void test_wire_time() {
+    printf("wire time\n");
+    const uint64_t U = NvNetState::WIRE_UNITS_PER_TICK;
+    auto ceil_ticks = [&](uint64_t units) { return uint32_t((units + U - 1) / U); };
+    CHECK(NvNetState::wire_units(1514) == 1526ull * 57280);   // preamble 8 + 1514 + FCS 4
+    CHECK(NvNetState::wire_units(42) == 72ull * 57280);       // padded to 64 with the FCS
+    // Two full-size frames, two kicks: the second waits for the first and
+    // the gap.
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+    std::vector<uint8_t> big = frame(MAC, 1514, 0x5A);
+    memcpy(ram.data() + TX_BUF, big.data(), big.size());
+    const uint32_t d0 = (reg(nvnet::TX_RING_NEXT) - TX_RING) / 8, d1 = (d0 + 1) % 3;
+    tx_desc(d0, TX_BUF, 1514, nvnet::TX_VALID | nvnet::TX_LASTPACKET);
+    tx_desc(d1, TX_BUF, 1514, nvnet::TX_VALID | nvnet::TX_LASTPACKET);
+    const size_t sent = net.sent.size();
+    set_reg(nvnet::TX_RX_CONTROL, nvnet::TXRX_KICK);
+    set_reg(nvnet::TX_RX_CONTROL, nvnet::TXRX_KICK);
+    CHECK(net.sent.size() == sent + 1);                       // the second is not taken yet
+    const uint64_t first = NvNetState::wire_units(1514);
+    const uint64_t second = first + 12 * 57280 + NvNetState::wire_units(1514);
+    uint32_t t = 0, t_first = 0, t_second = 0;
+    while (t < 1000 && !t_second) {
+        nic.tick(); ++t;
+        if (!t_first && !(rd16(TX_RING + 8 * d0 + 6) & nvnet::TX_VALID)) t_first = t;
+        if (!(rd16(TX_RING + 8 * d1 + 6) & nvnet::TX_VALID)) t_second = t;
+    }
+    CHECK(t_first == ceil_ticks(first));                      // 88 ticks (122.6 us)
+    CHECK(t_second == ceil_ticks(second));                    // 176 ticks
+    CHECK(net.sent.size() == sent + 2);
+    set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
+
+    // Receive: a 42-byte frame (72 bytes on the wire, 4.1 ticks) starts
+    // arriving at the next tick.
+    const uint32_t r = (reg(nvnet::RX_RING_NEXT) - RX_RING) / 8;
+    rx_desc(r);
+    std::vector<uint8_t> small = frame(MAC, 42, 0x66);
+    nic.deliver(small.data(), small.size());
+    t = 0;
+    while (t < 100 && !(reg(nvnet::IRQ_STATUS) & nvnet::IRQ_RX)) { nic.tick(); ++t; }
+    CHECK(t == 1 + ceil_ticks(NvNetState::wire_units(42)));
+    CHECK(rd16(RX_RING + 8 * r + 6) == (nvnet::RX_BIT4 | nvnet::RX_DESCRIPTORVALID));
     set_reg(nvnet::IRQ_STATUS, 0xFFFFFFFFu);
 }
 
@@ -284,6 +340,7 @@ int main() {
     setup_rings();
     test_transmit();
     test_receive();
+    test_wire_time();
     test_cable_pulled();
     test_timer();
 
