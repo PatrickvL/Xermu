@@ -410,7 +410,7 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     // second entry.
     const bool cpu_thread = on_cpu_thread();
     for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE) {
-        if (ram_write_watched(p)) ram_watch_written(p);
+        ram_host_write(p);
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
     }
@@ -715,6 +715,11 @@ void Executor::log_executed_insn() {
 void Executor::flush_translations() {
     for (uint32_t page = 0; page < ram_size; page += GUEST_PAGE_SIZE)
         if (is_code_page(page)) invalidate_code_page(page);
+    // RAM may have been replaced wholesale (a snapshot): every page a host
+    // cache watched counts as written.
+    for (uint32_t n = 0; n < RAM_PAGES; ++n)
+        if (ram_watched_[n].load(std::memory_order_relaxed) || ram_write_gen_[n].load(std::memory_order_relaxed))
+            ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
     tlb.flush();
     reset_translations();
 }

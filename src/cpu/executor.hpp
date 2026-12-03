@@ -623,20 +623,31 @@ struct Executor {
     }
     bool ram_write_watched(uint32_t pa) const {
         const uint32_t n = pa >> 12;
-        return n < RAM_PAGES && ram_watched_[n].load(std::memory_order_acquire) != 0;
+        return n < RAM_PAGES && ram_watched_[n].load(std::memory_order_acquire) == RAM_WATCHED;
     }
-    // Fault handler: a store hit page `pa`.  True if it is (or was) watched
-    // this way: the store may run again (the page is writable unless code
-    // or a write watch protects it).
+    // Fault handler: a store hit page `pa`.  True if this mechanism watched
+    // it (the store may run again: the page is writable now unless code or a
+    // write watch protect it, which the caller handles).
     bool ram_watch_written(uint32_t pa);
     std::atomic<uint64_t> ram_watch_faults{0};   // stores that lifted a watch
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
+    // ram_watched_ states (0: none): watched (protected), lifted by a store
+    // (writable), held open for a host write until the next trace boundary
+    // (prepare_host_write; _WANT: watched again then).
+    static constexpr uint8_t RAM_WATCHED = 1, RAM_LIFTED = 2, RAM_HOST = 3, RAM_HOST_WANT = 4;
+    void ram_host_write(uint32_t pa);   // prepare_host_write
+    std::vector<uint32_t> ram_host_pages_;   // held open (under ram_watch_mutex_)
     std::atomic<uint32_t> ram_write_gen_[RAM_PAGES] = {};
     std::atomic<uint8_t>  ram_watched_[RAM_PAGES] = {};
-    std::mutex            ram_watch_mutex_;      // protection changes of watched pages
+    // Every protection change of a RAM page (code pages, write watches,
+    // these watches) runs under this lock; after pending_mutex_ when both.
+    std::mutex            ram_watch_mutex_;
+    void protect_views(uint32_t page, bool writable);   // every view; caller holds ram_watch_mutex_
 
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).
+    // Also counts every RAM-watched page as written: call it after the new
+    // RAM contents are in place (load_guest() writes are tracked anyway).
     void flush_translations();
     // Drop all translated code (paging mode change, full code cache).
     void reset_translations();

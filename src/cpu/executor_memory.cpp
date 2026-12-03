@@ -43,10 +43,11 @@ void Executor::protect_code_page(uint32_t pa) {
     if (is_code_page(page)) return; // already protected
     if (is_self_check_page(page)) return;  // its traces check themselves
     if (stats) stats->add_shared(CpuStats::CODE_PAGE_PROTECTED);
+    // (Under ram_watch_mutex_: a RAM watch lifted on another thread must see
+    // the code page, or it would make the page writable after this.)
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     set_code_page(page);
-    for_each_view(*this, page, [](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
-    });
+    protect_views(page, false);
 }
 
 void Executor::invalidate_code_page(uint32_t pa) {
@@ -120,11 +121,31 @@ bool Executor::process_pending_code_writes() {
         pending_code_writes_.store(false, std::memory_order_relaxed);
     }
     for (uint32_t page : pages) invalidate_code_page(page);
+    // RAM watches held open for host writes (prepare_host_write): the
+    // writes are done at a trace boundary.  Asked for again meanwhile:
+    // protected now, and counted as written (a store after the cache's
+    // hash was not caught).
+    {
+        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+        for (uint32_t page : ram_host_pages_) {
+            const uint32_t n = page >> 12;
+            const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
+            if (state == RAM_HOST_WANT) {
+                ram_watched_[n].store(RAM_WATCHED, std::memory_order_release);
+                ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
+                if (!is_code_page(page) && !watch_armed(page)) protect_views(page, false);
+            } else if (state == RAM_HOST) {
+                ram_watched_[n].store(RAM_LIFTED, std::memory_order_release);
+            }
+        }
+        ram_host_pages_.clear();
+    }
     for (uint32_t page : rearm)
         for (int i = 0; i < watch_count_.load(std::memory_order_acquire); ++i)
             if (watches_[i].page == page) {
+                std::lock_guard<std::mutex> lock(ram_watch_mutex_);
                 watches_[i].armed.store(true, std::memory_order_release);
-                set_code_page_writable(page, false);
+                protect_views(page, false);
             }
     if (!translation_reset_requested_) return false;
     translation_reset_requested_ = false;
@@ -175,16 +196,23 @@ bool Executor::self_check_ok(const Trace* t) const {
            std::memcmp(phys + t->spill_pa, saved + first, rest) == 0;
 }
 
-void Executor::set_code_page_writable(uint32_t page, bool writable) {
-    // (A page watched by watch_ram_writes() stays protected.)
-    std::unique_lock<std::mutex> lock(ram_watch_mutex_, std::defer_lock);
-    if (writable) {
-        lock.lock();
-        if (ram_write_watched(page)) return;
-    }
+void Executor::protect_views(uint32_t page, bool writable) {
+    // Protected again for any reason: no longer "lifted by a RAM watch".
+    const uint32_t n = page >> 12;
+    if (!writable && n < RAM_PAGES && ram_watched_[n].load(std::memory_order_relaxed) == RAM_LIFTED)
+        ram_watched_[n].store(0, std::memory_order_release);
     for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
+}
+
+void Executor::set_code_page_writable(uint32_t page, bool writable) {
+    // Every protection change of a page runs under ram_watch_mutex_ (lock
+    // order: pending_mutex_, then this).  A page watched by
+    // watch_ram_writes() stays protected.
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    if (writable && ram_write_watched(page)) return;
+    protect_views(page, writable);
 }
 
 // ---------------------------------------------------------------------------
@@ -197,22 +225,50 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
     const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
     for (uint32_t n = first; n <= last; ++n) {
-        if (ram_watched_[n].exchange(1, std::memory_order_acq_rel)) continue;
+        const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
+        if (state == RAM_HOST || state == RAM_HOST_WANT) {   // a host write in progress: protected later
+            ram_watched_[n].store(RAM_HOST_WANT, std::memory_order_release);
+            continue;
+        }
+        if (ram_watched_[n].exchange(RAM_WATCHED, std::memory_order_acq_rel) == RAM_WATCHED) continue;
         if (is_code_page(n << 12) || watch_armed(n << 12)) continue;   // protected already
-        for_each_view(*this, n << 12, [](uint8_t* p) { platform::protect_pages(p, GUEST_PAGE_SIZE, false); });
+        protect_views(n << 12, false);
     }
+}
+
+void Executor::ram_host_write(uint32_t pa) {
+    const uint32_t n = pa >> 12;
+    if (n >= RAM_PAGES || ram_watched_[n].load(std::memory_order_acquire) == 0) return;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
+    if (state == 0 || state == RAM_HOST || state == RAM_HOST_WANT) return;   // (already held open)
+    if (state == RAM_WATCHED) {
+        ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
+        ram_watch_faults.fetch_add(1, std::memory_order_relaxed);
+    }
+    // Writable until the next trace boundary (a host syscall writing here
+    // must not meet a re-armed watch: EFAULT).
+    ram_watched_[n].store(RAM_HOST, std::memory_order_release);
+    if (!is_code_page(n << 12) && !watch_armed(n << 12)) protect_views(n << 12, true);
+    ram_host_pages_.push_back(n << 12);
+    pending_code_writes_.store(true, std::memory_order_release);
 }
 
 bool Executor::ram_watch_written(uint32_t pa) {
     const uint32_t n = pa >> 12;
-    if (n >= RAM_PAGES) return false;
+    if (n >= RAM_PAGES || ram_watched_[n].load(std::memory_order_acquire) == 0) return false;   // (no lock)
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    if (!ram_watched_[n].exchange(0, std::memory_order_acq_rel))
-        return ram_write_gen_[n].load(std::memory_order_relaxed) != 0;   // lifted by another store
+    // Lifted by another store meanwhile: that one made it writable (unless
+    // code or a write watch keep it protected, which the caller handles).
+    const uint8_t state = ram_watched_[n].load(std::memory_order_relaxed);
+    if (state != RAM_WATCHED) return state != 0;   // lifted, or held open for a host write
     ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
     ram_watch_faults.fetch_add(1, std::memory_order_relaxed);
-    if (!is_code_page(n << 12) && !watch_armed(n << 12))
-        for_each_view(*this, n << 12, [](uint8_t* p) { platform::protect_pages(p, GUEST_PAGE_SIZE, true); });
+    const bool lift = !is_code_page(n << 12) && !watch_armed(n << 12);
+    // LIFTED only while this mechanism keeps the page writable: a later
+    // fault on it for another reason is not resumed blindly.
+    ram_watched_[n].store(lift ? RAM_LIFTED : 0, std::memory_order_release);
+    if (lift) protect_views(n << 12, true);
     return true;
 }
 
@@ -227,10 +283,11 @@ bool Executor::watch_page(uint32_t pa) {
     for (int i = 0; i < n; ++i)
         if (watches_[i].page == page) return true;
     if (n == MAX_WATCHED_PAGES) return false;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);   // (see protect_code_page)
     watches_[n].page = page;
     watches_[n].armed.store(true, std::memory_order_release);
     watch_count_.store(n + 1, std::memory_order_release);
-    set_code_page_writable(page, false);
+    protect_views(page, false);
     return true;
 }
 
