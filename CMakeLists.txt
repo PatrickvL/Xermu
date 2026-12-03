@@ -960,6 +960,14 @@ target_link_libraries(test_smc_host PRIVATE xermu_cpu)
 xermu_warnings(test_smc_host)
 add_test(NAME smc_host COMMAND test_smc_host)
 
+# The guest's flicker / soft display filter: HLE's AvSendTVEncoderOption
+# options 11 and 14 write the CX25871 registers, guest_display_filter.hpp decodes them.
+add_executable(test_display_filter src/tests/test_display_filter.cpp)
+target_include_directories(test_display_filter PRIVATE src src/cpu)
+target_link_libraries(test_display_filter PRIVATE xermu_cpu)
+xermu_warnings(test_display_filter)
+add_test(NAME display_filter COMMAND test_display_filter)
+
 # oxkrnl's VAD tree (oxkrnl/src/vad_tree.cpp, from nboxkrnl) built on the host:
 # a model-based property test, with and without failed pool allocations.
 add_executable(test_oxkrnl_vad_tree src/tests/test_oxkrnl_vad_tree.cpp oxkrnl/src/vad_tree.cpp)
