@@ -441,7 +441,11 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
         modes = mix(modes, uvec3(4u), ogl);
     }
     ivec3 i0 = ivec3(floor(q));
-    vec3 f = linear ? q - vec3(i0) : vec3(0.0);
+    // The filter weights are 8-bit: the fraction truncated to k / 256
+    // (Texture_filter Filter_Y16, whose 16-bit texels show it: 0000|0100
+    // reads k itself, FF00|00FF at k = 4 reads 0xFB08 =
+    // round(0xFF00 - 0xFE01 * 4 / 256)).
+    vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
     uint corners = conv != 0u ? 9u : !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
