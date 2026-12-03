@@ -342,6 +342,20 @@ float signed8_raw(float c) {
     return (x >= 128.0 ? x - 256.0 : x) / 127.0;
 }
 
+// Y16 (G:B) and YB16YA16 (YA = G:B, YB = A:R) texels as the filter sees
+// them: 16-bit integers, two's complement when the high byte's channel is
+// signed; wide16_bytes() splits the filtered value afterwards (Texture signed
+// component tests SignedFilter_Y16 / _R16B16).  `c`: the unsigned bytes.
+vec4 wide16_values(vec4 c) {
+    uint sm = g_tex.signed_mask;
+    uvec4 b = uvec4(round(c * 255.0));
+    float ya = float((b.g << 8) | b.b), yb = float((b.a << 8) | b.r);
+    if ((sm & 4u) != 0u && ya >= 32768.0) ya -= 65536.0;
+    if ((sm & 1u) != 0u && yb >= 32768.0) yb -= 65536.0;
+    bool hilo = g_tex.cf == 0x33u || g_tex.cf == 0x36u;
+    return vec4(hilo ? 0.0 : c.r, ya, hilo ? yb : 0.0, hilo ? 0.0 : c.a);
+}
+
 // A texel as the filter sees it: signed channels (SET_TEXTURE_FILTER
 // [31:28]) converted, and for depth textures the depth comparison against
 // the reference (SET_SHADOW_DEPTH_FUNC: texel depth FUNC r), so that
@@ -375,18 +389,7 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(pass ? 1.0 : 0.0);
     }
     uint sm = g_tex.signed_mask;
-    if (g_tex.wide16) {
-        // Y16 (G:B) and YB16YA16 (YA = G:B, YB = A:R) are filtered as 16-bit
-        // integers, two's complement when the high byte's channel is signed;
-        // wide16_bytes() splits the filtered value afterwards (Texture signed
-        // component tests SignedFilter_Y16 / _R16B16).
-        uvec4 b = uvec4(round(c * 255.0));
-        float ya = float((b.g << 8) | b.b), yb = float((b.a << 8) | b.r);
-        if ((sm & 4u) != 0u && ya >= 32768.0) ya -= 65536.0;
-        if ((sm & 1u) != 0u && yb >= 32768.0) yb -= 65536.0;
-        bool hilo = g_tex.cf == 0x33u || g_tex.cf == 0x36u;
-        return vec4(hilo ? 0.0 : c.r, ya, hilo ? yb : 0.0, hilo ? 0.0 : c.a);
-    }
+    if (g_tex.wide16) return wide16_values(c);
     // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
     if (sm != 0u && g_tex.cf == 0x27u) {
         // R6G5B5 (L6V5U5): two's complement 6 / 5-bit channels.
@@ -552,6 +555,16 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         if ((g_tex.signed_mask & (1u << c)) == 0u) continue;
         uint ch = c == 0u ? 3u : c - 1u;   // mask bits: A, R, G, B
         g_tex.border_color[ch] = clamp((round(g_tex.border_color[ch] * 255.0) - 128.0) / 127.0, -1.0, 1.0);
+    }
+    if (g_tex.wide16) {
+        // Border texels are filtered with the image's texels, so they enter
+        // the filter as 16-bit values too (Texture_border_color
+        // TextureBorderColorYB16YA16).  A signed byte's excess-128 read is the
+        // two's complement read of the byte with bit 7 flipped, which keeps
+        // the border bytes reading as above once wide16_bytes() splits them.
+        uvec4 b = uvec4(round(unpack_color(vs_read(0x1B24u + t * 64u)) * 255.0));
+        uvec4 flip = uvec4(notEqual(uvec4(g_tex.signed_mask) & uvec4(2u, 4u, 8u, 1u), uvec4(0u))) * 0x80u;
+        g_tex.border_color = wide16_values(vec4(b ^ flip) / 255.0);
     }
 
     vec3 uvw;
