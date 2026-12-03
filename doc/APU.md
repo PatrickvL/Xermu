@@ -392,6 +392,13 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   0.5, 0.25, 0.125, ... every 200 samples), inline and on the APU
   thread, JIT on and off.  DirectSound's own reverb microcode is still
   untested: that needs a title or program that uses it.
+- **Quiet Turok Evolution captures (not a fault).**  A capture under the
+  guest kernel with START pressed at 13 s guest went from 15-24 % peaks
+  to 1-2 %.  The frames show the press skipping the intro movie to the
+  title screen, whose ambience is that quiet; an HLE capture with the
+  same press gives the same levels (1-2 % peak, RMS 0.2-0.4 %), and runs
+  without the press stay in the movie and stay loud (two guest-kernel
+  images and three capture builds compared, all the same).
 - **Circular scratch rings in whole items (best guess, untested on
   hardware).**  A circular-scratch DMA drops the sub-item bits of its
   base, offset and ring size, so a sample never splits across the wrap.
