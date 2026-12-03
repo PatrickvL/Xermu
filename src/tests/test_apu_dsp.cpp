@@ -1079,6 +1079,35 @@ static void test_fe_halt_drops_idle_queue() {
     CHECK(trapped(), "idle voices reported again by a later scan");
 }
 
+// A frame's idle voices are reported one trap at a time; a queued voice the
+// CPU unlinks (or turns on again) while it takes an earlier one's trap is
+// not reported afterwards: the SE walks the lists as they are in memory.
+static void test_idle_report_after_unlink() {
+    for (int relink = 0; relink < 2; ++relink) {
+        ApuRig rig(false);
+        auto trapped = [&] {
+            return (rig.reg_r(papu::FECTL) & papu::FECTL_FEMETHMODE) == papu::FECTL_FEMETHMODE_TRAPPED;
+        };
+        for (int t = 0; t < 5000 && !trapped(); ++t) {
+            ++rig.now;
+            if (rig.events.has_due(rig.now)) rig.events.commit(rig.now);
+            apu_device_tick(*rig.apu, rig.now);
+            if (rig.events.has_due(rig.now)) rig.events.commit(rig.now);
+        }
+        // Voices 0-3 linked in order, 1 and 3 inactive: 1 trapped, 3 queued.
+        CHECK(trapped() && (rig.reg_r(papu::FEDECPARAM) & 0xFFFF) == 1 && rig.apu->idle_queue.size() == 1 &&
+                  rig.apu->idle_queue.front() == 3,
+              "voice 1 trapped, voice 3 queued (param %X, %zu queued)", rig.reg_r(papu::FEDECPARAM),
+              rig.apu->idle_queue.size());
+        if (relink) rig.w32(kVoices + 3 * pavs::VOICE_SIZE + pavs::PAR_STATE, pavs::PAR_STATE_ACTIVE);
+        else rig.w32(kVoices + 2 * pavs::VOICE_SIZE + pavs::TAR_PITCH_LINK, pavs::NULL_HANDLE);   // unlink 3
+        rig.reg_w(papu::ISTS, papu::ISTS_FETINTSTS);
+        rig.reg_w(papu::FECTL, 0);
+        CHECK(!trapped() && rig.apu->idle_queue.empty(), "%s voice 3 not reported after the resume (FECTL %X)",
+              relink ? "re-activated" : "unlinked", rig.reg_r(papu::FECTL));
+    }
+}
+
 // XERMU_APU_GP_DUMP's records: the rig's GP DMAs X:$10 to scratch $810 and
 // X:$10..$13 to output FIFO 0 every frame.
 static void test_gp_dump() {
@@ -1569,6 +1598,7 @@ int main() {
     test_ep_parking();
     test_threads();
     test_fe_halt_drops_idle_queue();
+    test_idle_report_after_unlink();
     test_gp_dump();
     test_fifo_moved_in_flight();
     test_voice_positions();

@@ -1284,11 +1284,32 @@ inline void apu_ep_write(ApuState& apu, uint32_t off, uint32_t val) {
         dsp56k::load_p(c, (off - EPPMEM) / 4, val);
 }
 
-// Hand the next queued idle voice to a running front end.
+// Whether voice `v` is, in guest memory now, inactive and still in one of
+// the voice lists.
+inline bool apu_voice_idle_linked(ApuState& apu, uint32_t v) {
+    if (v >= APU_MAX_VOICES || (apu_voice_get(apu, v, pavs::PAR_STATE) & pavs::PAR_STATE_ACTIVE)) return false;
+    for (uint32_t l = 0; l < APU_VOICE_LISTS; ++l) {
+        uint32_t w = apu.reg(apu_detail::voice_list_regs[l][0]) & 0xFFFF;
+        for (uint32_t i = 0; w != pavs::NULL_HANDLE && w < APU_MAX_VOICES && i < APU_MAX_VOICES; ++i) {
+            if (w == v) return true;
+            w = apu_voice_get(apu, w, pavs::TAR_PITCH_LINK) & 0xFFFF;
+        }
+    }
+    return false;
+}
+
+// Hand the next queued idle voice to a running front end.  The queue comes
+// from the frame's snapshot of the voices, but the SE walks the lists in
+// memory as they are when it reaches each voice, and stalls while the
+// front end is trapped: a voice the CPU has unlinked or turned on again
+// since (while it took an earlier voice's trap, say) is not reported.
+// (Turok Evolution under the guest kernel faulted in its handler on a
+// report for a voice whose DirectSound object was NULL.)
 inline void apu_fe_next_idle(ApuState& apu) {
     while (!apu_fe_stopped(apu) && !apu.idle_queue.empty()) {
         const uint16_t v = apu.idle_queue.front();
         apu.idle_queue.pop_front();
+        if (!apu_voice_idle_linked(apu, v)) continue;
         apu_fe_method(apu, nv1ba0::SE2FE_IDLE_VOICE, v);
     }
     apu.update_irq();
