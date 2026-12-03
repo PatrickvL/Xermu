@@ -328,6 +328,9 @@ of it is verified on hardware.
     user supplies, XERMU_EP_YROM].
 14. **Unread mixbins.**  What becomes of bins no GP ring reads (Galleon's
     bins 6/7) [dropped].
+15. **FE methods 0x104 and 0x10C.**  What they do, and what 0x104's
+    argument (2 in DirectSound) selects [0x104 completes global notifier 0
+    and sets FENINTSTS; 0x10C is kept only; APU_VP_BEST_GUESSES.md].
 
 ## Open items
 

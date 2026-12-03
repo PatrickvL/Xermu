@@ -41,6 +41,14 @@ that build the method arguments are:
   0x300-0x37C map 1:1 onto voice words 0x00-0x7C, except the SSL methods.
 - **Device init** writes methods 0x2A0-0x2B0 once, 0xFFF each, and never
   again. Their meaning is unknown; they are kept as state.
+- **Synchronise (0x10C, 0x104)**: no source we have names these. Ultra
+  Bust-A-Move's DirectSound (0x15A7D0) writes them only while the FE and SE run.
+  It writes 0x10C = 0, sets the status of global notifier 0 (FENADDR + 15) to
+  IN_PROGRESS (0x80), writes 0x104 = 2, then polls that status for
+  DONE_SUCCESS (1), with a 1 us stall per try and a bounded count. Xermu's
+  guess: 0x104 completes global notifier 0 when the FE reaches it, and sets
+  ISTS FENINTSTS. 0x10C and the argument 2 are kept but not interpreted.
+  Without this the poll always ran to its limit.
 - **Voice updates** are bracketed by VOICE_LOCK (0x2FC: 1, then 0).
 
 **Traces.** `XERMU_APU_TRACE=1` logs every front-end method. Halo, Galleon and

@@ -803,6 +803,26 @@ static void test_fe_memory_fence() {
     CHECK(r.ram[r.ram.size() - 2] == 0 && r.ram[r.ram.size() - 1] == 0, "FEMEMADDR past the end of RAM: ignored");
 }
 
+// DSOUND's synchronise (Ultra Bust-A-Move 0x15A7D0): 0x10C = 0, global
+// notifier 0 set IN_PROGRESS, 0x104 = 2, then a poll of that status for
+// DONE_SUCCESS.  Best guess: 0x104 completes global notifier 0 (and no voice
+// notifier), through the method window like the guest writes it.
+static void test_fe_synchronize() {
+    VpRig r;
+    uint8_t* n = r.ram.data() + VpRig::kNotifiers;
+    memset(n, 0xEE, 16 * 6);
+    n[15] = 0x80;
+    r.apu->reg(papu::ISTS) = 0;
+    apu_write(APU_BASE + pavs::VP_BASE + nv1ba0::SET_UNKNOWN_10C, 0, 4, r.apu.get());
+    CHECK(n[15] == 0x80, "0x10C leaves notifier 0 alone: %02X", n[15]);
+    apu_write(APU_BASE + pavs::VP_BASE + nv1ba0::FE_SYNCHRONIZE, 2, 4, r.apu.get());
+    CHECK(n[15] == 1, "0x104 completes global notifier 0: status %02X", n[15]);
+    CHECK(r.apu->reg(papu::ISTS) & papu::ISTS_FENINTSTS, "0x104 sets ISTS FENINTSTS");
+    bool rest = n[14] == 0xEE && n[16 + 15] == 0xEE;
+    for (uint32_t i = 2; i < 6; ++i) rest = rest && n[16 * i + 15] == 0xEE;
+    CHECK(rest, "0x104 writes only notifier 0's status byte");
+}
+
 // ---- Frames owed while the front end is stopped --------------------------------
 
 // Frames due while the front end is trapped or halted (DirectSound halts it
@@ -1070,6 +1090,7 @@ int main() {
     test_voice_lock();
     test_owed_frames();
     test_fe_memory_fence();
+    test_fe_synchronize();
     test_float_to_s24();
     test_outbuf();
     test_aci_dma();

@@ -187,6 +187,15 @@ static constexpr uint32_t FEAV_LST       = 0x30000;
 
 // NV1BA0 voice processor methods (written at APU_BASE + 0x20000 + method).
 namespace nv1ba0 {
+// 0x104 and 0x10C: not named in any source we have.  Best guess from how
+// DSOUND uses them (Ultra Bust-A-Move 0x15A7D0): with the FE and SE running
+// it writes 0x10C = 0, sets global notifier 0's status to IN_PROGRESS (0x80),
+// writes 0x104 = 2 and polls that status for DONE_SUCCESS (1).  So 0x104 is
+// taken to be a synchronise/notify method that completes global notifier 0
+// once the FE reaches it, the NV class NOTIFY slot; 0x10C is accepted and
+// kept (meaning unknown).
+static constexpr uint32_t FE_SYNCHRONIZE       = 0x104;
+static constexpr uint32_t SET_UNKNOWN_10C      = 0x10C;
 static constexpr uint32_t SET_ANTECEDENT_VOICE = 0x120;
 static constexpr uint32_t VOICE_ON             = 0x124;
 static constexpr uint32_t VOICE_OFF            = 0x128;
@@ -691,6 +700,18 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
         xlog::print(xlog::Level::info, "[APU trace] v%u m%04X %08X\n", cur, method, arg);
     }
     switch (method) {
+    case FE_SYNCHRONIZE: {
+        // Every method before this one is done (FE methods run at once
+        // here), so global notifier 0 completes now: status DONE_SUCCESS at
+        // +15 (best guess, see FE_SYNCHRONIZE).  The argument (2 in DSOUND) is
+        // kept but not interpreted.
+        const uint32_t pa = apu.reg(papu::FENADDR) + 15u;
+        if (apu.ram && pa < apu.ram_size) apu.ram[pa] = 1;
+        apu.reg(papu::ISTS) |= papu::ISTS_FENINTSTS;
+        break;
+    }
+    case SET_UNKNOWN_10C:
+        break;      // kept in the method window (apu.voices) only
     case SET_ANTECEDENT_VOICE:
         apu.reg(papu::FEAV) = arg;
         break;
