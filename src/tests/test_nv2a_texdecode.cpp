@@ -1,0 +1,192 @@
+// test_nv2a_texdecode — conformance of the NV2A texel decode
+// (src/gpu/shaders/nv2a_texdecode.glsl), the one source of the draw fragment
+// shader's texel(), the texture cache's decode pass and the cache's host
+// layout.  The GLSL is compiled here as C++, the same text the shaders
+// compile (nv2a_texdecode_cpp.hpp, on the GLSL prelude nv2a_glsl_cpp.hpp),
+// and its results are checked bit for bit against reference values computed
+// here independently (double precision, rounded once):
+//   - every colour format over every 8 / 16-bit word and a sample of 32-bit
+//     ones, P8 through a palette: each channel some byte / 255, IEEE;
+//   - DXT1 / DXT3 / DXT5: every texel of corner-case and random blocks, the
+//     interpolants rounded to 8 bits;
+//   - 4:2:2 YUV: random and extreme pixel pairs, read raw (Y, Cb, Cr).
+// And the layout: swizzle, level sizes, borders, cube face strides on
+// hand-computed cases.  The conversions are integer-only (nv_u8), so the
+// shader computes the same bits; shader-side add, multiply and uint -> float
+// are correctly rounded in Vulkan.
+#include <cmath>
+#include <cstdio>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+#include "gpu/nv2a_texdecode_cpp.hpp"
+
+using namespace xbox::glsl;
+using NvTex = TexDecode::NvTex;
+
+static std::vector<uint> g_ram(1u << 16);   // 256 KB of test RAM (dwords)
+static uint ram_read32(uint a) { return g_ram[(a >> 2) & (uint(g_ram.size()) - 1u)]; }
+static TexDecode g_d;                        // the decode under test, over g_ram
+
+static long g_bad = 0, g_tests = 0;
+static void check_bits(const char* what, uint a, uint b, uint x, uint y) {
+    ++g_tests;
+    if (x != y) {
+        if (g_bad < 30) std::printf("FAIL %s (%08X, %08X): %08X vs %08X\n", what, a, b, x, y);
+        ++g_bad;
+    }
+}
+static void check4(const char* what, uint a, uint b, vec4 x, vec4 y) {
+    check_bits(what, a, b, floatBitsToUint(x.x), floatBitsToUint(y.x));
+    check_bits(what, a, b, floatBitsToUint(x.y), floatBitsToUint(y.y));
+    check_bits(what, a, b, floatBitsToUint(x.z), floatBitsToUint(y.z));
+    check_bits(what, a, b, floatBitsToUint(x.w), floatBitsToUint(y.w));
+}
+static float ref_u8(uint v) { return float(double(v) / 255.0); }
+static vec4 ref_rgba(uint r, uint g, uint b, uint a) { return vec4(ref_u8(r), ref_u8(g), ref_u8(b), ref_u8(a)); }
+
+// The DXT texels, independently: bit-replicated 8-bit endpoints, the
+// interpolants and DXT5 alphas rounded to 8 bits.
+static vec4 ref_dxt(uint cf, uint addr, uint x, uint y) {
+    auto r16 = [](uint a) { return (ram_read32(a) >> ((a & 2u) * 8u)) & 0xFFFFu; };
+    auto r8 = [](uint a) { return (ram_read32(a) >> ((a & 3u) * 8u)) & 0xFFu; };
+    uint ca = cf == 0x0Cu ? addr : addr + 8u;
+    uint c0 = r16(ca), c1 = r16(ca + 2u), idx = (ram_read32(ca + 4u) >> (2u * (y * 4u + x))) & 3u;
+    auto e5 = [](uint v) { return (v << 3) | (v >> 2); };
+    auto e6 = [](uint v) { return (v << 2) | (v >> 4); };
+    uint a[3] = {e5(c0 >> 11), e6((c0 >> 5) & 63u), e5(c0 & 31u)};
+    uint b[3] = {e5(c1 >> 11), e6((c1 >> 5) & 63u), e5(c1 & 31u)};
+    uint c[4] = {0, 0, 0, 255};
+    const bool four = cf != 0x0Cu || c0 > c1;
+    for (int i = 0; i < 3; ++i) {
+        double v = idx == 0 ? a[i] : idx == 1 ? b[i] : four ? (idx == 2 ? (2.0 * a[i] + b[i]) / 3 : (a[i] + 2.0 * b[i]) / 3)
+                                                            : idx == 2 ? (a[i] + b[i]) / 2.0 : 0.0;
+        c[i] = uint(std::floor(v + 0.5));          // round half up
+    }
+    if (!four && idx == 3) c[3] = 0;
+    if (cf == 0x0Eu) {
+        uint i = y * 4u + x;
+        c[3] = ((ram_read32(addr + (i / 8u) * 4u) >> ((i % 8u) * 4u)) & 0xFu) * 17u;
+    } else if (cf == 0x0Fu) {
+        uint a0 = r8(addr), a1 = r8(addr + 1u);
+        uint64_t bits = uint64_t(ram_read32(addr)) | (uint64_t(ram_read32(addr + 4u)) << 32);
+        uint sel = uint(bits >> (16u + 3u * (y * 4u + x))) & 7u;
+        double av = sel == 0 ? a0 : sel == 1 ? a1 : a0 > a1 ? ((8.0 - sel) * a0 + (sel - 1.0) * a1) / 7
+                  : sel == 6 ? 0 : sel == 7 ? 255 : ((6.0 - sel) * a0 + (sel - 1.0) * a1) / 5;
+        c[3] = uint(std::floor(av + 0.5));
+    }
+    return ref_rgba(c[0], c[1], c[2], c[3]);
+}
+
+int main() {
+    g_d = TexDecode(g_ram.data(), uint(g_ram.size() * 4u));
+    std::mt19937 rng(12345);
+    // ---- colour formats ----
+    const uint colour[] = {0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x0B, 0x10, 0x11, 0x12, 0x13, 0x17,
+                           0x19, 0x1A, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F, 0x20, 0x27, 0x28, 0x29, 0x32, 0x33, 0x35,
+                           0x36, 0x3A, 0x3B, 0x3C, 0x3F, 0x40, 0x41};
+    for (uint i = 0; i < 256; ++i) g_ram[i] = uint(rng());                // the P8 palette at 0
+    g_ram[0] = 0x00000000u; g_ram[255] = 0xFFFFFFFFu;
+    for (uint cf : colour) {
+        NvTex t = g_d.nv_tex_setup(cf << 8, 0, 0, 0, 0);
+        uint bpp = g_d.nv_fmt_bpp(cf);
+        uint n = bpp == 1 ? 256u : bpp == 2 ? 65536u : 1u << 20;
+        for (uint k = 0; k < n; ++k) {
+            uint v = bpp == 4 ? (k < 16 ? (k & 1 ? 0xFFFFFFFFu : 0u) ^ (k << 28) : uint(rng())) : k;
+            vec4 c = g_d.nv_texel_value(t, v);
+            // Every channel is some byte / 255, IEEE.
+            const float ch[4] = {c.x, c.y, c.z, c.w};
+            for (float f : ch) {
+                uint b = uint(std::lround(double(f) * 255.0));
+                check_bits("format n/255", cf, v, floatBitsToUint(f), floatBitsToUint(ref_u8(b < 256u ? b : 255u)));
+            }
+        }
+    }
+    // nv_u8 itself, every byte.
+    for (uint v = 0; v < 256u; ++v) check_bits("nv_u8", v, 0, floatBitsToUint(g_d.nv_u8(v)), floatBitsToUint(ref_u8(v)));
+    // Spot checks against hand-decoded texels.
+    auto val = [](uint cf, uint v) { return g_d.nv_texel_value(g_d.nv_tex_setup(cf << 8, 0, 0, 0, 0), v); };
+    check4("A1R5G5B5 7C1F", 0x02, 0x7C1F, val(0x02, 0x7C1F), ref_rgba(255, 0, 255, 0));
+    check4("R5G6B5 07E0", 0x05, 0x07E0, val(0x05, 0x07E0), ref_rgba(0, 255, 0, 255));
+    check4("R5G6B5 8410", 0x05, 0x8410, val(0x05, 0x8410), ref_rgba(132, 130, 132, 255));
+    check4("A4R4G4B4 F05A", 0x04, 0xF05A, val(0x04, 0xF05A), ref_rgba(0, 85, 170, 255));
+    check4("A8R8G8B8", 0x06, 0x80402010u, val(0x06, 0x80402010u), ref_rgba(0x40, 0x20, 0x10, 0x80));
+    check4("B8G8R8A8", 0x3B, 0x80402010u, val(0x3B, 0x80402010u), ref_rgba(0x20, 0x40, 0x80, 0x10));
+    check4("R8G8B8A8", 0x3C, 0x80402010u, val(0x3C, 0x80402010u), ref_rgba(0x80, 0x40, 0x20, 0x10));
+    check4("A8", 0x19, 0x42, val(0x19, 0x42), ref_rgba(255, 255, 255, 0x42));
+    check4("G8B8", 0x28, 0x1234, val(0x28, 0x1234), ref_rgba(0x34, 0x12, 0x34, 0x12));
+    check4("Y16", 0x32, 0x1234, val(0x32, 0x1234), ref_rgba(255, 0x12, 0x34, 255));
+    {
+        uint e = g_ram[0x42];
+        check4("P8", 0x0B, 0x42, val(0x0B, 0x42), ref_rgba((e >> 16) & 255, (e >> 8) & 255, e & 255, e >> 24));
+    }
+
+    // ---- DXT ----
+    const uint dxt[] = {0x0C, 0x0E, 0x0F};
+    for (int blk = 0; blk < 20000; ++blk) {
+        uint w[4] = {uint(rng()), uint(rng()), uint(rng()), uint(rng())};
+        switch (blk) {                                            // corner cases
+        case 0: w[0] = w[2] = 0x0000FFFFu; break;                 // c0 > c1 (white, black)
+        case 1: w[0] = w[2] = 0xFFFF0000u; break;                 // c0 < c1: 3-colour + transparent
+        case 2: w[0] = w[2] = 0x12341234u; break;                 // c0 == c1: 3-colour
+        case 3: w[0] = w[2] = 0xF81F07E0u; break;
+        case 4: w[0] = 0x000000FFu; break;                        // DXT5 a0 > a1 (255, 0)
+        case 5: w[0] = 0x0000FF00u; break;                        // DXT5 a0 < a1: 0 / 255 selectors
+        case 6: w[0] = 0x00008080u; break;                        // a0 == a1
+        default: break;
+        }
+        for (int i = 0; i < 4; ++i) g_ram[0x1000 + i] = w[i];
+        for (uint cf : dxt)
+            for (uint y = 0; y < 4; ++y)
+                for (uint x = 0; x < 4; ++x) {
+                    check4("dxt reference", cf, w[0], g_d.nv_dxt_texel(cf, 0x4000, x, y), ref_dxt(cf, 0x4000, x, y));
+                }
+    }
+
+    // ---- YUV ----
+    for (int i = 0; i < 1000000; ++i) {
+        uint w = i < 4 ? (i == 0 ? 0u : i == 1 ? 0xFFFFFFFFu : i == 2 ? 0x80108010u : 0x10EB10EBu) : uint(rng());
+        g_ram[0x2000] = w;
+        for (uint cf : {0x24u, 0x25u})
+            for (uint x = 0; x < 2; ++x) {
+                NvTex t = g_d.nv_tex_setup(cf << 8, 0x8000, 64u << 16, 0, (2u << 16) | 1u);
+                vec4 g = g_d.nv_yuv_texel(t, 0x8000, x, 0);
+                uint b[4] = {w & 255u, (w >> 8) & 255u, (w >> 16) & 255u, w >> 24};
+                bool yuy2 = cf == 0x24u;
+                uint Y = yuy2 ? b[x ? 2 : 0] : b[x ? 3 : 1], Cb = yuy2 ? b[1] : b[0], Cr = yuy2 ? b[3] : b[2];
+                check4("yuv reference", cf, w, g, ref_rgba(Y, Cb, Cr, 255));   // raw: R = Y, G = Cb, B = Cr
+            }
+    }
+
+    // ---- layout ----
+    TexDecode& d = g_d;
+    check_bits("swizzle x1", 0, 0, d.nv_swizzle_offset(1, 0, 0, 2, 2, 0), 1);
+    check_bits("swizzle y1", 0, 0, d.nv_swizzle_offset(0, 1, 0, 2, 2, 0), 2);
+    check_bits("swizzle 3,3", 0, 0, d.nv_swizzle_offset(3, 3, 0, 2, 2, 0), 15);
+    check_bits("swizzle wide", 0, 0, d.nv_swizzle_offset(4, 1, 0, 3, 1, 0), 0x0A);   // x0 y0 x1 x2: 1 << 3 | 1 << 1
+    check_bits("swizzle 3d", 0, 0, d.nv_swizzle_offset(0, 0, 1, 1, 1, 1), 4);
+    // 64 x 32 A8R8G8B8, 7 levels: level bytes 8192, 2048, 512, 128, 32, 8 (2x1), 4 (1x1).
+    uint fmt = (7u << 16) | (6u << 20) | (5u << 24) | (2u << 4) | (0x06u << 8) | 8u;
+    NvTex t = d.nv_tex_setup(fmt, 0x10000, 0, 0, 0);
+    check_bits("levels", 0, 0, t.levels, 7);
+    check_bits("level 1 base", 0, 0, d.nv_level_base(t, 0, 1), 0x10000 + 8192);
+    check_bits("level 6 base", 0, 0, d.nv_level_base(t, 0, 6), 0x10000 + 8192 + 2048 + 512 + 128 + 32 + 8);
+    check_bits("chain", 0, 0, d.nv_chain_bytes(t), 10924);
+    // Cube (DXT1 16 x 16, 1 level, 128 B a face): face stride 128-aligned.
+    NvTex cube = d.nv_tex_setup((1u << 16) | (4u << 20) | (4u << 24) | (2u << 4) | (0x0Cu << 8) | 8u | 4u, 0, 0, 0, 0);
+    check_bits("cube face 1", 0, 0, d.nv_level_base(cube, 1, 0), 128);
+    check_bits("cube face 5", 0, 0, d.nv_level_base(cube, 5, 0), 640);
+    // Bordered 4 x 4: stored as 16 x 16 (next power of two of 4 + 8).
+    NvTex bt = d.nv_tex_setup((1u << 16) | (2u << 20) | (2u << 24) | (2u << 4) | (0x06u << 8), 0, 0, 0, 0);
+    check_bits("border size", 0, 0, d.nv_level_size(bt, 0).x, 16);
+    check_bits("border bytes", 0, 0, d.nv_level_bytes(bt, 0), 16 * 16 * 4);
+    // Linear: size from IMAGE_RECT, pitch from CONTROL1.
+    NvTex lt = d.nv_tex_setup((0x12u << 8) | (2u << 4), 0x100, 256u << 16, 0, (40u << 16) | 30u);
+    check_bits("linear size", 0, 0, lt.sx * 1000 + lt.sy, 40030);
+    g_ram[(0x100 + 3 * 256 + 5 * 4) >> 2] = 0xCAFEF00Du;
+    check_bits("linear texel", 0, 0, d.nv_texel_raw(lt, 0x100, 5, 3, 0, d.nv_level_size(lt, 0)), 0xCAFEF00Du);
+
+    std::printf("%ld checks, %ld failures\n", g_tests, g_bad);
+    return g_bad == 0 ? 0 : 1;
+}

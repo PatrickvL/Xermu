@@ -109,7 +109,7 @@ vec4 wide16_values(vec4 c) {
     float ya = float((b.g << 8) | b.b), yb = float((b.a << 8) | b.r);
     if ((sm & 4u) != 0u && ya >= 32768.0) ya -= 65536.0;
     if ((sm & 1u) != 0u && yb >= 32768.0) yb -= 65536.0;
-    bool hilo = g_tex.cf == 0x33u || g_tex.cf == 0x36u;
+    bool hilo = g_tex.d.cf == 0x33u || g_tex.d.cf == 0x36u;
     return vec4(hilo ? 0.0 : c.r, ya, hilo ? yb : 0.0, hilo ? 0.0 : c.a);
 }
 
@@ -165,13 +165,13 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
 // border colour), or with the border in the texture, that border's texel:
 // the result is then in the stored level, offset by 4.
 int address(int c, int size, uint mode) {
-    int o = g_tex.border_tex ? 4 : 0;
+    int o = g_tex.d.border ? 4 : 0;
     if (mode == 1u) return ((c % size) + size) % size + o;
     if (mode == 2u) {
         int p = ((c % (2 * size)) + 2 * size) % (2 * size);
         return (p < size ? p : 2 * size - 1 - p) + o;
     }
-    if (mode == 4u) return g_tex.border_tex ? clamp(c, -4, size + 3) + 4 : c < 0 || c >= size ? -1 : c;
+    if (mode == 4u) return g_tex.d.border ? clamp(c, -4, size + 3) + 4 : c < 0 || c >= size ? -1 : c;
     return clamp(c, 0, size - 1) + o;
 }
 
@@ -189,7 +189,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     uint base = g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
     ivec3 is = ivec3(s);
     uvec3 ss = level_size(level);
-    bool vol = g_tex.dims == 3u && !g_tex.shadow;
+    bool vol = g_tex.d.dims == 3u && !g_tex.shadow;
     vec3 q = linear ? p - 0.5 : p;
     // A point-sampled interpolated coordinate exactly on a texel boundary
     // in y takes the larger texel (Point_params SmoothOn_*_FF's
@@ -270,7 +270,7 @@ vec4 wide16_bytes(vec4 r) {
     // from 0 to -1 at the middle).
     int ya = int(floor(r.g + 0.5)), yb = int(floor(r.b + 0.5));
     uint yah = uint(ya >> 8) & 0xFFu, yal = uint(ya) & 0xFFu;
-    if (g_tex.cf == 0x33u || g_tex.cf == 0x36u)
+    if (g_tex.d.cf == 0x33u || g_tex.d.cf == 0x36u)
         return vec4(wide16_byte(uint(yb) & 0xFFu, 2u), wide16_byte(yah, 4u), wide16_byte(yal, 8u),
                     wide16_byte(uint(yb >> 8) & 0xFFu, 1u));
     uint sm = g_tex.signed_mask;
@@ -298,14 +298,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     }
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
     g_tex.signed_mask = filt >> 28;
-    uint dfmt = depth_format(g_tex.cf);
+    uint dfmt = depth_format(g_tex.d.cf);
     g_tex.shadow = dfmt != 0u && (mode == 1u || mode == 2u);
     g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
     g_tex.ckey_mode = c0 & 3u;
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_read(0x0AE0u + t * 4u);          // SET_COLOR_KEY_COLOR
-    g_tex.ckey_mask = g_tex.cf == 0x03u || g_tex.cf == 0x07u || g_tex.cf == 0x1Cu || g_tex.cf == 0x1Eu
+    g_tex.ckey_mask = g_tex.d.cf == 0x03u || g_tex.d.cf == 0x07u || g_tex.d.cf == 0x1Cu || g_tex.d.cf == 0x1Eu
                     ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
     g_tex.border_color = unpack_color(vs_read(0x1B24u + t * 64u));
     // A signed channel reads the border colour byte excess-128, not two's
@@ -332,14 +332,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     bool zero_dir = false;
     uint am = dext(g_draw, EXT_TEX_ADDRESS + t);
     uvec3 modes = uvec3(am & 0xFu, (am >> 8) & 0xFu, (am >> 16) & 0xFu);
-    if (mode == 1u && g_tex.cube) {
+    if (mode == 1u && g_tex.d.cube) {
         // A cube map in a 2D stage: (s, t) / q is a direction on the +X
         // face, (1, t, -s) (xemu's remap2DToCube).
         vec2 st = tc.w != 0.0 ? tc.xy / tc.w : tc.xy;
         tc = vec4(1.0, st.y, -st.x, 1.0);
         mode = 3u;
     }
-    if (mode == 3u && !g_tex.cube) {
+    if (mode == 3u && !g_tex.d.cube) {
         // A 2D texture in a cube map mode: the face coordinates in [-1, 1]
         // of the direction's major axis address the texture (xemu's
         // remapCubeTo2D), with its own wrap modes.
@@ -363,7 +363,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     }
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
-    bool dfloat = g_tex.cf == 0x2Bu || g_tex.cf == 0x2Fu || g_tex.cf == 0x2Du || g_tex.cf == 0x31u;
+    bool dfloat = g_tex.d.cf == 0x2Bu || g_tex.d.cf == 0x2Fu || g_tex.d.cf == 0x2Du || g_tex.d.cf == 0x31u;
     float dmax = dfloat ? (dfmt == 1u ? ZETA_F24_MAX : ZETA_F16_MAX) : dfmt == 1u ? 16777215.0 : 65535.0;
     g_tex.shadow_r = mode == 2u ? clamp(uvw.z, 0.0, dmax) : 0.0;
     // The reference is compared at the depth format's precision: truncated
@@ -382,12 +382,12 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         g_tex.shadow_r = r;
     }
     if (mode == 1u) uvw.z = 0.0;   // a volume in a 2D stage: its first layer (r = 0)
-    if (g_tex.lin) uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
+    if (g_tex.d.lin) uvw.xy /= vec2(g_tex.size.xy);   // linear textures are addressed in texels
 
     vec3 p0 = uvw * vec3(g_tex.size);
     vec3 dx = dFdx(p0), dy = dFdy(p0);
     g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
-    if (g_tex.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
+    if (g_tex.d.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
     float bias = float(int(filt << 19) >> 19) / 256.0;
     // A zero cube direction has an infinite LOD (its smallest level, or the
@@ -408,12 +408,12 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (lod <= 0.0 || minf <= 2u || minf == 7u) {
         linear = lod <= 0.0 ? magf != 1u : minf != 1u;
     } else {
-        lod = min(lod, float(g_tex.levels - 1u));
+        lod = min(lod, float(g_tex.d.levels - 1u));
         linear = minf == 4u || minf == 6u;
         if (minf <= 4u) {                               // *_MIPMAP_NEAREST
             l0 = uint(floor(lod + 0.5));
         } else {
-            l0 = uint(floor(lod)); l1 = min(l0 + 1u, g_tex.levels - 1u);
+            l0 = uint(floor(lod)); l1 = min(l0 + 1u, g_tex.d.levels - 1u);
             lf = fract(lod); nlev = 2u;
         }
     }

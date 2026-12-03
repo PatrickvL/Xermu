@@ -13,9 +13,9 @@
 //
 //   - Kinds: 3 = the raw texel words at their own size, unswizzled (every
 //     format but DXT and YUV: texel() decodes them as it does from RAM, so
-//     depth formats and P8 too), 1 = RGBA8 (YUV), 2 = four floats (DXT1/3/5:
-//     their interpolated colours are not n / 255).  Anything that does not
-//     fit stays on the direct path.
+//     depth formats and P8 too), 1 = RGBA8 (DXT1/3/5 and YUV, decoded: their
+//     channels are n / 255).  Anything that does not fit stays on the direct
+//     path.
 //   - Key: RAM offset, TEXTURE_FORMAT, linear: IMAGE_RECT + pitch, P8:
 //     palette address.
 //   - Validity: an entry's source bytes (texture, P8 palette) are hashed at

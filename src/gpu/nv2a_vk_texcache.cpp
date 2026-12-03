@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
 // nv2a_vk_texcache.cpp — the NV2A decoded-texture cache (see the header).
-// The level layout below mirrors nv2a_texel.glsl (tex_setup, level_size,
-// level_bytes, level_base).
+// The level layout is the shaders' own: nv2a_texdecode.glsl (nv_tex_setup,
+// nv_level_size, nv_level_bytes).
 // ---------------------------------------------------------------------------
 #include "nv2a_vk_texcache.hpp"
 
@@ -12,6 +12,8 @@
 #include "cpu/log.hpp"
 #include "bcselftest.comp.glsl.h"
 
+#include "nv2a_texdecode_cpp.hpp"
+
 namespace xbox {
 namespace {
 
@@ -21,65 +23,9 @@ constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 64;
 constexpr uint32_t DS_TEX_OFFSET = 53, DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_IMAGE_RECT = 69;
 constexpr uint32_t EXT_TEX_CONTROL1 = 4, EXT_TEX_PALETTE = 34;
 
-bool in_set(uint32_t cf, std::initializer_list<uint32_t> set) {
-    return std::find(set.begin(), set.end(), cf) != set.end();
-}
-bool fmt_linear(uint32_t cf) {
-    return in_set(cf, { 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x1B, 0x1C, 0x1D, 0x1E, 0x1F,
-                        0x20, 0x24, 0x25, 0x2E, 0x2F, 0x30, 0x31, 0x35, 0x36, 0x37, 0x3F, 0x40, 0x41 });
-}
-uint32_t fmt_bpp(uint32_t cf) {
-    if (in_set(cf, { 0x00, 0x01, 0x19, 0x0B, 0x13, 0x1B, 0x1F })) return 1;
-    if (in_set(cf, { 0x02, 0x03, 0x04, 0x05, 0x1A, 0x27, 0x28, 0x29, 0x2C, 0x2D, 0x32, 0x10, 0x11, 0x1C,
-                     0x1D, 0x17, 0x20, 0x30, 0x31, 0x35, 0x24, 0x25 })) return 2;
-    return 4;
-}
-bool fmt_dxt(uint32_t cf) { return cf == 0x0C || cf == 0x0E || cf == 0x0F; }
-
-uint32_t find_msb(uint32_t v) { uint32_t r = 0; while (v >>= 1) ++r; return r; }
-
-// The texture's layout as nv2a_texel.glsl sees it.
-struct Layout {
-    uint32_t cf, bpp, dims, levels, pitch;
-    bool lin, dxt, cube, border;
-    uint32_t size[3];
-    void level_size(uint32_t l, uint32_t s[3]) const {
-        for (int i = 0; i < 3; ++i) s[i] = std::max(size[i] >> l, 1u);
-        if (border) {
-            for (int i = 0; i < 2; ++i) s[i] = 1u << (find_msb(s[i] + 7) + 1);
-            if (dims == 3) s[2] = 1u << (find_msb(s[2] + 7) + 1);
-        }
-    }
-    uint64_t level_bytes(uint32_t l) const {
-        uint32_t s[3];
-        level_size(l, s);
-        if (dxt) return uint64_t(std::max(s[0] / 4, 1u)) * std::max(s[1] / 4, 1u) * (cf == 0x0C ? 8 : 16) * s[2];
-        return uint64_t(s[0]) * s[1] * s[2] * bpp;
-    }
-};
-
-Layout layout_of(uint32_t fmt, uint32_t ctl1, uint32_t rect) {
-    Layout t{};
-    t.cf = (fmt >> 8) & 0xFF;
-    t.bpp = fmt_bpp(t.cf);
-    t.dims = (fmt >> 4) & 0xF;
-    t.cube = (fmt & 4) != 0;
-    t.lin = fmt_linear(t.cf);
-    t.dxt = fmt_dxt(t.cf);
-    t.levels = t.lin ? 1 : std::max((fmt >> 16) & 0xF, 1u);
-    t.pitch = ctl1 >> 16;
-    t.border = (fmt & 8) == 0 && !t.lin;
-    if (t.lin) {
-        t.size[0] = std::max(rect >> 16, 1u);
-        t.size[1] = std::max(rect & 0xFFFF, 1u);
-        t.size[2] = 1;
-    } else {
-        t.size[0] = 1u << ((fmt >> 20) & 0xF);
-        t.size[1] = 1u << ((fmt >> 24) & 0xF);
-        t.size[2] = t.dims == 3 ? 1u << (fmt >> 28) : 1;
-    }
-    return t;
-}
+using NvTex = glsl::TexDecode::NvTex;
+glsl::TexDecode g_layout;   // (layout only: no RAM)
+bool fmt_linear(uint32_t cf) { return g_layout.nv_fmt_linear(cf); }
 
 // 64-bit content hash (four multiply-rotate lanes over 32-byte blocks).
 uint64_t rotl(uint64_t v, int r) { return (v << r) | (v >> (64 - r)); }
@@ -586,30 +532,30 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     (void)ds; (void)ext;
     ++stats.lookups;
     if (auto it = index.find(k); it != index.end()) { ++stats.hits; return it->second; }
-    const Layout t = layout_of(k.format, k.pitch << 16, k.rect);
+    const NvTex t = g_layout.nv_tex_setup(k.format, k.offset, k.pitch << 16, k.palette, k.rect);
+    // (Sizes the 32-bit shader layout math cannot hold: direct path.)
+    if (uint64_t(t.sx) * t.sy * t.sz > (1u << 24)) { ++stats.uncached; return NONE; }
     // Source bytes and stored texels.
     uint64_t src = 0, chain_texels = 0;
     uint32_t level_off[16] = {};
     for (uint32_t l = 0; l < t.levels && l < 16; ++l) {
-        uint32_t s[3];
-        t.level_size(l, s);
+        const glsl::uvec4 s = g_layout.nv_level_size(t, l);
         level_off[l] = uint32_t(chain_texels);
-        chain_texels += uint64_t(s[0]) * s[1] * s[2];
+        chain_texels += uint64_t(s.x) * s.y * s.z;
     }
     if (t.lin) {
-        src = uint64_t(t.size[1] - 1) * t.pitch + uint64_t(t.size[0]) * t.bpp + 4;
+        src = uint64_t(t.sy - 1) * t.pitch + uint64_t(t.sx) * t.bpp + 4;
     } else {
-        uint64_t chain = 0;
-        for (uint32_t l = 0; l < t.levels; ++l) chain += t.level_bytes(l);
+        const uint64_t chain = g_layout.nv_chain_bytes(t);
         src = t.cube ? 5 * ((chain + 127) & ~uint64_t(127)) + chain : chain;
     }
     const uint32_t faces = t.cube ? 6 : 1;
-    // Kinds: 2 = DXT as four floats, 1 = YUV as RGBA8, 3 = the raw texel
-    // words at their own size (texel() decodes them as from RAM).
+    // Kinds: 1 = RGBA8 (DXT and YUV: decoded, every channel n / 255), 3 =
+    // the raw texel words at their own size (texel() decodes them as from RAM).
     const bool yuv = t.cf == 0x24 || t.cf == 0x25;
-    const uint32_t kind = t.dxt ? 2 : yuv ? 1 : 3;
+    const uint32_t kind = t.dxt || yuv ? 1 : 3;
     const uint64_t total = chain_texels * faces;
-    const uint64_t dws = kind == 2 ? total * 4 : kind == 1 ? total : (total * t.bpp + 3) / 4;
+    const uint64_t dws = kind == 1 ? total : (total * t.bpp + 3) / 4;
     const uint32_t lo = k.offset & (ram_bytes - 1);
     if (dws > arena_dwords / 2 || lo + src > ram_bytes || (t.cf == 0x0B && (k.palette & ~63u) + 1024 > ram_bytes)) {
         ++stats.uncached;

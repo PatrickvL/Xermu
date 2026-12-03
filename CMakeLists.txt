@@ -165,7 +165,7 @@ set(SHADER_SOURCES
 set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
-    ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_texel.glsl)
+    ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -974,6 +974,13 @@ target_include_directories(test_counter_loop PRIVATE src src/cpu)
 target_link_libraries(test_counter_loop PRIVATE xermu_cpu)
 xermu_warnings(test_counter_loop)
 add_test(NAME counter_loop COMMAND test_counter_loop)
+# The NV2A texel decode shared by the shaders and the texture cache (nv2a_texdecode.glsl, compiled as C++): bit for bit against references.
+add_executable(test_nv2a_texdecode src/tests/test_nv2a_texdecode.cpp)
+target_include_directories(test_nv2a_texdecode PRIVATE src)
+# (No FMA contraction: the shader side's `precise` sums, the reference's single roundings.)
+target_compile_options(test_nv2a_texdecode PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off -fwrapv>)
+xermu_warnings(test_nv2a_texdecode)
+add_test(NAME nv2a_texdecode COMMAND test_nv2a_texdecode)
 # Polling loops on a timer port skipped up to the next device tick (poll_loop.cpp).
 add_executable(test_poll_loop src/tests/test_poll_loop.cpp)
 target_include_directories(test_poll_loop PRIVATE src src/cpu)
