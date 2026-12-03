@@ -644,6 +644,56 @@ static void test_loops() {
     CHECK(acc0(c->acc[0]) == 3 && acc0(c->acc[1]) == 3, "bsr at la: a0=%u b0=%u",
           acc0(c->acc[0]), acc0(c->acc[1]));
     CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "bsr at la unwound: sr=%06X sp=%X", c->sr, c->sp);
+
+    // More calls at LA (the manual gives no guarantee for a change of flow
+    // at LA-2..LA; reported needed by Tomb Raider Legend): JScc taken and
+    // not taken, JSR (Rn), and a subroutine that runs a DO loop of its own.
+    for (const uint32_t cc : {kCcNE, kCcEQ}) {
+        Prog v;
+        v.alu(kClrA).alu(kClrB)         // 0-1
+         .do_imm(5, 5)                  // 2-3
+         .op(0x000009)                  // 4: inc b (b != 0)
+         .op(0x0F0000 | (cc << 12) | 7) // 5: jscc sub
+         .jmp(9)                        // 6
+         .op(0x000008)                  // 7: sub: inc a
+         .rts();                        // 8
+        c = load(v);
+        run(*c, v);
+        const uint32_t want = cc == kCcNE ? 5 : 0;
+        CHECK(acc0(c->acc[0]) == want && acc0(c->acc[1]) == 5, "jscc(%u) at la: a0=%u b0=%u", cc,
+              acc0(c->acc[0]), acc0(c->acc[1]));
+        CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "jscc(%u) at la unwound: sr=%06X sp=%X", cc, c->sr, c->sp);
+    }
+    Prog w;
+    w.alu(kClrA).alu(kClrB)             // 0-1
+     .movei(R0, 9)                      // 2-3: r0 = sub
+     .do_imm(3, 7)                      // 4-5
+     .op(0x000009)                      // 6: inc b
+     .op(0x0BE080)                      // 7: jsr (r0)
+     .jmp(11)                           // 8
+     .op(0x000008)                      // 9: sub: inc a
+     .rts();                            // 10
+    c = load(w);
+    run(*c, w);
+    CHECK(acc0(c->acc[0]) == 3 && acc0(c->acc[1]) == 3, "jsr (r0) at la: a0=%u b0=%u",
+          acc0(c->acc[0]), acc0(c->acc[1]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "jsr (r0) at la unwound: sr=%06X sp=%X", c->sr, c->sp);
+    Prog x;
+    x.alu(kClrA).alu(kClrB)             // 0-1
+     .do_imm(3, 5)                      // 2-3: outer loop
+     .op(0x000009)                      // 4: inc b
+     .jsr(7)                            // 5: jsr sub
+     .jmp(12)                           // 6
+     .do_imm(2, 10)                     // 7-8: sub: inner loop, 2 passes
+     .nop()                             // 9
+     .op(0x000008)                      // 10: inc a
+     .rts();                            // 11
+    c = load(x);
+    run(*c, x);
+    CHECK(acc0(c->acc[0]) == 6 && acc0(c->acc[1]) == 3, "loop in a sub called at la: a0=%u b0=%u",
+          acc0(c->acc[0]), acc0(c->acc[1]));
+    CHECK(!(c->sr & kSrLF) && (c->sp & 0xF) == 0, "loop in a sub called at la unwound: sr=%06X sp=%X",
+          c->sr, c->sp);
 }
 
 static void test_stack() {
