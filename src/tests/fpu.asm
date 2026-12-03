@@ -204,5 +204,25 @@
     ASSERT_EQ eax, 210                       ; 16  (sum 1..20)
     ASSERT_EQ_MEM 0x6034, 210               ; 17
 
+; ============================= Precision control ===========================
+; PC applies to arithmetic results only: with PC = single, FLD m64 still loads
+; the double exactly (xemu PR 2951: NFL Fever 2004), and FADD rounds to 24 bits.
+; 314159265.35897934: as a single it is 314159264.
+    mov    dword [0x6310], 0xA15BE612
+    mov    dword [0x6314], 0x41B2B9B0
+    mov    word  [0x6318], 0x007F            ; PC = single, RC = nearest, all masked
+    mov    word  [0x631A], 0x037F            ; the default
+    fldcw  word  [0x6318]
+    fld    qword [0x6310]
+    fistp  dword [0x6038]
+    ASSERT_EQ_MEM 0x6038, 314159265          ; 18 — FLD m64 not rounded by PC
+    fld    qword [0x6310]
+    fldz
+    faddp  st1, st0
+    fistp  dword [0x603C]
+    ASSERT_EQ_MEM 0x603C, 314159264          ; 19 — FADD rounded to single
+    fldcw  word  [0x631A]
+    xor    eax, eax
+
 ; ============================== PASS =======================================
     PASS

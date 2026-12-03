@@ -140,6 +140,25 @@ static void test_dispositions_and_io(HleFs& fs) {
     CHECK(fs.remove_path(dir, 0) == SUCCESS);
 }
 
+// Knights' Apprentice reads 3 bytes past the end of a 77-byte file: the read
+// returns the 77 bytes with SUCCESS and leaves the rest of the buffer as it
+// was; a read starting at the end gets END_OF_FILE.  (What the retail kernel
+// leaves in those bytes on a non-cached, sector-sized read is not measured.)
+static void test_read_past_eof(HleFs& fs, const fsys::path& dvd) {
+    printf("=== read past the end of a file ===\n");
+    write_host(dvd / "eof77.bin", std::string(77, 'k'));
+    uint32_t h = 0, done = 0;
+    CHECK(fs.create("D:\\eof77.bin", 0, GENERIC_READ, OPEN, 0, h).status == SUCCESS);
+    uint8_t buf[80];
+    memset(buf, 0xEE, sizeof buf);
+    CHECK(fs.read(h, buf, 80, 0, done) == SUCCESS && done == 77);
+    CHECK(buf[76] == 'k' && buf[77] == 0xEE && buf[78] == 0xEE && buf[79] == 0xEE);
+    CHECK(fs.get(h)->pos == 77);
+    CHECK(fs.read(h, buf, 3, -1, done) == END_OF_FILE && done == 0);
+    CHECK(fs.read(h, buf, 3, 76, done) == SUCCESS && done == 1);
+    fs.close(h);
+}
+
 static void test_directory_enumeration(HleFs& fs) {
     printf("=== directory enumeration ===\n");
     uint32_t h = 0;
@@ -297,6 +316,7 @@ int main() {
         test_media_read_only(fs);
         test_duplicate_handle(fs);
         test_dispositions_and_io(fs);
+        test_read_past_eof(fs, dvd);
         test_directory_enumeration(fs);
         test_raw_partitions(fs, hdd, dvd);
         test_guest_file_times(fs, dvd);
