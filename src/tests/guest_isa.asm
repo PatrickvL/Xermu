@@ -3,7 +3,8 @@
 ;
 ; Zydis decodes every later extension, and the host CPU has them, so a
 ; trace that copied them would run them.  They must raise #UD instead.
-; Encodings that later extensions reuse keep their Pentium III meaning:
+; Encodings that later extensions reuse keep their Pentium III meaning
+; (66h on an MMX instruction is ignored: the MMX form runs):
 ; F3 0F BD / F3 0F BC are BSR / BSF (not LZCNT / TZCNT), and ENDBR32 is a
 ; hint NOP.
 ; ===========================================================================
@@ -47,10 +48,18 @@ start:
     emms
     ASSERT_EQ dword [ud_count], 0
 
+    ; ---- 66h on MMX instructions: ignored, the MMX form runs ----
+    ; (no SSE2 on a Pentium III; reported for Dr. Muto)
+    db 0x66, 0x0F, 0xFC, 0xC1               ; paddb mm0, mm1
+    db 0x66, 0x0F, 0x6F, 0xC1               ; movq mm0, mm1
+    db 0x66, 0x0F, 0x6E, 0xC0               ; movd mm0, eax
+    emms
+    ASSERT_EQ dword [ud_count], 0
+
     ; ---- SSE2 and later raise #UD ----
-    UD_CASE 0x66, 0x0F, 0xFC, 0xC1          ; paddb xmm0, xmm1
-    UD_CASE 0x66, 0x0F, 0x6F, 0xC1          ; movdqa xmm0, xmm1
-    UD_CASE 0x66, 0x0F, 0x6E, 0xC0          ; movd xmm0, eax
+    UD_CASE 0x66, 0x0F, 0x28, 0xC1          ; movapd xmm0, xmm1 (no MMX form)
+    UD_CASE 0xF3, 0x0F, 0x6F, 0xC1          ; movdqu xmm0, xmm1
+    UD_CASE 0x66, 0x0F, 0xD6, 0xC1          ; movq xmm1, xmm0 (no MMX form)
     UD_CASE 0xF2, 0x0F, 0x10, 0xC1          ; movsd xmm0, xmm1
     mov esi, scratch
     UD_CASE 0x66, 0x0F, 0x58, 0x06          ; addpd xmm0, [esi]
