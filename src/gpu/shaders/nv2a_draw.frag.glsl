@@ -334,6 +334,13 @@ float signed8(float c) {
     float x = round(c * 255.0);
     return max((x >= 128.0 ? x - 256.0 : x) / 127.0, -1.0);
 }
+// A signed byte as the filter sees it: -128 stays -128 / 127 until after
+// filtering (Texture_filter FilterTie_A8R8G8B8_Signed: 7F|80 reads 01 at
+// k = -2, 127 - 255 * 126 / 256 = 1.49 rounded).
+float signed8_raw(float c) {
+    float x = round(c * 255.0);
+    return (x >= 128.0 ? x - 256.0 : x) / 127.0;
+}
 
 // A texel as the filter sees it: signed channels (SET_TEXTURE_FILTER
 // [31:28]) converted, and for depth textures the depth comparison against
@@ -392,10 +399,10 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return c;
     }
     if (sm != 0u) {
-        if ((sm & 1u) != 0u) c.a = signed8(c.a);
-        if ((sm & 2u) != 0u) c.r = signed8(c.r);
-        if ((sm & 4u) != 0u) c.g = signed8(c.g);
-        if ((sm & 8u) != 0u) c.b = signed8(c.b);
+        if ((sm & 1u) != 0u) c.a = signed8_raw(c.a);
+        if ((sm & 2u) != 0u) c.r = signed8_raw(c.r);
+        if ((sm & 4u) != 0u) c.g = signed8_raw(c.g);
+        if ((sm & 8u) != 0u) c.b = signed8_raw(c.b);
     }
     return c;
 }
@@ -649,7 +656,18 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
              sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
     }
-    return g_tex.wide16 ? wide16_bytes(r) : r;
+    if (g_tex.wide16) return wide16_bytes(r);
+    if (dfmt == 0u && !(g_tex.signed_mask != 0u && g_tex.cf == 0x27u)) {
+        // A filtered 8-bit channel is rounded to 8 bits, an exact half up
+        // (toward positive for signed channels); signed channels clamp to
+        // -1 afterwards (Texture_filter FilterTie_A8R8G8B8, _Signed).
+        uint sm = g_tex.signed_mask;
+        bvec4 sg = bvec4((sm & 2u) != 0u, (sm & 4u) != 0u, (sm & 8u) != 0u, (sm & 1u) != 0u);
+        if (linear || nlev == 2u || conv != 0u)
+            r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.0 + 0.5) / 127.0, sg);
+        r = mix(r, max(r, vec4(-1.0)), sg);
+    }
+    return r;
 }
 
 // The texture stages.  SET_SHADER_STAGE_PROGRAM selects each stage's mode
