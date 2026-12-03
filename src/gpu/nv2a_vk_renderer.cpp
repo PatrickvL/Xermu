@@ -326,6 +326,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     // DMA_GET a GPU submission.  The same goes for a pending draw, a
     // subroutine return address, object bindings and surface addresses.
     reset_state();
+    texcache.ram_watch = {};
     if (!ram || size == 0 || (size & (size - 1)) != 0) return false;
     const VkDeviceSize ram_size = size;
     // All of guest RAM is one storage buffer binding.  Vulkan guarantees

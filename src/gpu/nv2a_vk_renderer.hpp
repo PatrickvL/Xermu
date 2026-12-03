@@ -650,6 +650,9 @@ struct Nv2aVkRenderer {
     // cannot pin.  `backing_section` (Windows, optional) is the same for the
     // fastmem window's section HANDLE.  XERMU_VK_IMPORT=0 forces copy mode.
     bool attach_guest_ram(uint8_t* ram, uint32_t size, int backing_fd = -1, void* backing_section = nullptr);
+    // The attached RAM's write watch for the texture cache (after
+    // attach_guest_ram(), which drops the previous one).
+    void set_ram_watch(const Nv2aTexCache::RamWatch& w) { texcache.ram_watch = w; }
 
     // ----- Per-frame -----
 

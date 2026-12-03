@@ -56,10 +56,7 @@ void Executor::invalidate_code_page(uint32_t pa) {
     clear_code_page(page);
     // Make the page writable again, in every view (unless a write watch
     // keeps it protected).
-    const bool writable = !watch_armed(page);
-    for_each_view(*this, page, [writable](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
-    });
+    set_code_page_writable(page, !watch_armed(page));
     // Invalidate the traces with code on this physical page, whatever
     // virtual address they run at, and every jump into them.
     std::vector<uint32_t> gone;
@@ -105,10 +102,7 @@ void Executor::code_page_written(uint32_t pa) {
     }
     std::lock_guard<std::mutex> lock(pending_mutex_);
     if (!is_code_page(page)) return;
-    const bool writable = !watch_armed(page);
-    for_each_view(*this, page, [writable](uint8_t* p) {
-        platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
-    });
+    set_code_page_writable(page, !watch_armed(page));
     if (!page_pending(page)) {
         set_page_pending(page, true);
         pending_pages_.push_back(page);
@@ -182,9 +176,44 @@ bool Executor::self_check_ok(const Trace* t) const {
 }
 
 void Executor::set_code_page_writable(uint32_t page, bool writable) {
+    // (A page watched by watch_ram_writes() stays protected.)
+    std::unique_lock<std::mutex> lock(ram_watch_mutex_, std::defer_lock);
+    if (writable) {
+        lock.lock();
+        if (ram_write_watched(page)) return;
+    }
     for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
+}
+
+// ---------------------------------------------------------------------------
+// RAM write tracking for host caches (see Executor::watch_ram_writes).
+// ---------------------------------------------------------------------------
+
+void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
+    if (!size || pa >= ram_size) return;
+    if (size > ram_size - pa) size = ram_size - pa;
+    const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    for (uint32_t n = first; n <= last; ++n) {
+        if (ram_watched_[n].exchange(1, std::memory_order_acq_rel)) continue;
+        if (is_code_page(n << 12) || watch_armed(n << 12)) continue;   // protected already
+        for_each_view(*this, n << 12, [](uint8_t* p) { platform::protect_pages(p, GUEST_PAGE_SIZE, false); });
+    }
+}
+
+bool Executor::ram_watch_written(uint32_t pa) {
+    const uint32_t n = pa >> 12;
+    if (n >= RAM_PAGES) return false;
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    if (!ram_watched_[n].exchange(0, std::memory_order_acq_rel))
+        return ram_write_gen_[n].load(std::memory_order_relaxed) != 0;   // lifted by another store
+    ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
+    ram_watch_faults.fetch_add(1, std::memory_order_relaxed);
+    if (!is_code_page(n << 12) && !watch_armed(n << 12))
+        for_each_view(*this, n << 12, [](uint8_t* p) { platform::protect_pages(p, GUEST_PAGE_SIZE, true); });
+    return true;
 }
 
 // ---------------------------------------------------------------------------

@@ -18,12 +18,15 @@
 //     path.
 //   - Key: RAM offset, TEXTURE_FORMAT, linear: IMAGE_RECT + pitch, P8:
 //     palette address.
-//   - Validity: an entry's source bytes (texture, P8 palette) are hashed at
-//     its first use in each render() (CPU writes between renders: guest,
-//     HLE, DMA); inside a render, the RAM ranges the parser reports as
-//     written (PfifoControlBlock::dirty: surface stores, clears, 2D, M2MF)
-//     mark overlapping entries for a decode, before the batch's decodes and
-//     again after its raster passes (the store).
+//   - Validity: at an entry's first use in each render() (CPU writes
+//     between renders: guest, HLE, DMA): with a RAM write watch (the
+//     executor's page write protection, set_ram_watch()) its pages' write
+//     generations, unchanged: valid; otherwise (or without a watch) its
+//     source bytes (texture, P8 palette) are hashed.  Inside a render, the
+//     RAM ranges the parser reports as written (PfifoControlBlock::dirty:
+//     surface stores, clears, 2D, M2MF) mark overlapping entries for a
+//     decode, before the batch's decodes and again after its raster passes
+//     (the store).
 //   - Bindings 6 (table, host-visible) and 7 (arena).
 // XERMU_TEXCACHE=0 turns it off; XERMU_TEXCACHE_MB sets the arena size
 // (default 256, at most maxStorageBufferRange); XERMU_TEXCACHE_STATS=1
@@ -53,6 +56,25 @@ struct Nv2aTexCache {
     static constexpr uint32_t DECODE_GROUPS = 4096;   // texdecode.comp.glsl TC_DECODE_GROUPS
 
     bool enabled = false;          // XERMU_TEXCACHE != 0 and the buffers exist
+
+    // The guest RAM write watch (Executor::watch_ram_writes / ram_write_gen
+    // by guest physical address); none: hashing only.  XERMU_TEXCACHE_WATCH=0
+    // ignores it.
+    struct RamWatch {
+        void* user = nullptr;
+        void (*watch)(void* user, uint32_t pa, uint32_t size) = nullptr;
+        uint32_t (*gen)(void* user, uint32_t pa) = nullptr;
+    };
+    RamWatch ram_watch;
+    bool use_watch = true;
+    // The watch of an Executor (watch_ram_writes, ram_write_gen).
+    template <class Exec> static RamWatch ram_watch_of(Exec& exec) {
+        RamWatch w;
+        w.user = &exec;
+        w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
+        w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
+        return w;
+    }
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;
     VkDeviceMemory table_mem = VK_NULL_HANDLE, arena_mem = VK_NULL_HANDLE;
     VkPipeline decode_pipeline = VK_NULL_HANDLE;   // created by the renderer
@@ -110,6 +132,8 @@ private:
         uint32_t pal_lo = 0, pal_hi = 0;        // P8 palette bytes (empty: none)
         uint64_t hash = 0;
         bool hash_valid = false;
+        uint64_t gen_sum = 0;                   // RAM write generations of its pages at the last hash
+        bool gen_valid = false;
         bool needs_decode = true;
         uint32_t epoch = 0;                     // render of the last validation
         uint64_t last_use = 0;                  // batch serial
@@ -129,6 +153,8 @@ private:
     std::vector<uint32_t> jobs;                // record ids queued for this batch
     bool jobs_recorded = false;
 
+    bool watching() const { return use_watch && ram_watch.watch && ram_watch.gen; }
+    uint64_t gen_sum(const Entry& e) const;
     uint32_t lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes);
     bool alloc(uint32_t dws, uint32_t& at);
     void release(uint32_t id);
@@ -137,7 +163,7 @@ private:
 
     struct Stats {
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
-        uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0;
+        uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0;
     } stats;
     bool log_stats = false;
 };

@@ -391,6 +391,8 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     const bool want = !(e && e[0] == '0');
     const char* st = getenv("XERMU_TEXCACHE_STATS");
     log_stats = st && st[0] == '1';
+    const char* wt = getenv("XERMU_TEXCACHE_WATCH");
+    use_watch = !(wt && wt[0] == '0');
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(phys, &props);
     uint64_t mb = 256;
@@ -457,13 +459,22 @@ void Nv2aTexCache::begin_render() {
         for (const Entry& e : entries) if (e.live) used += e.arena_dws;
         xlog::print(xlog::Level::debug,
                     "[texcache] lookups %llu hits %llu decodes %llu (%llu texels) uncached %llu evictions %llu "
-                    "hashed %llu MB in %.1f ms; %zu entries, arena %llu / %u MB\n",
+                    "hashed %llu MB in %.1f ms, %llu unchanged by page generation; %zu entries, arena %llu / %u MB\n",
                     (unsigned long long)stats.lookups, (unsigned long long)stats.hits,
                     (unsigned long long)stats.decodes, (unsigned long long)stats.decoded_texels,
                     (unsigned long long)stats.uncached, (unsigned long long)stats.evictions,
-                    (unsigned long long)(stats.hashed_bytes >> 20), stats.hash_ns * 1e-6, live,
+                    (unsigned long long)(stats.hashed_bytes >> 20), stats.hash_ns * 1e-6,
+                    (unsigned long long)stats.gen_skips, live,
                     (unsigned long long)(used * 4 >> 20), arena_dwords >> 18);
     }
+}
+
+uint64_t Nv2aTexCache::gen_sum(const Entry& e) const {
+    uint64_t sum = 0;
+    for (uint32_t p = e.src_lo >> 12; p <= (e.src_hi - 1) >> 12; ++p) sum += ram_watch.gen(ram_watch.user, p << 12);
+    if (e.pal_hi)
+        for (uint32_t p = e.pal_lo >> 12; p <= (e.pal_hi - 1) >> 12; ++p) sum += ram_watch.gen(ram_watch.user, p << 12);
+    return sum;
 }
 
 void Nv2aTexCache::invalidate_range(uint32_t lo, uint32_t hi) {
@@ -628,8 +639,20 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                     id = lookup(k, ds, ext, ram_bytes);
                     if (id != NONE) {
                         Entry& e = entries[id];
+                        if (e.epoch != epoch && e.gen_valid && e.hash_valid && watching() && gen_sum(e) == e.gen_sum) {
+                            // First use in this render, no store to its pages since the last.
+                            e.epoch = epoch;
+                            ++stats.gen_skips;
+                        }
                         if (e.epoch != epoch) {
-                            // First use in this render: CPU writes since the last one?
+                            // First use in this render: CPU writes since the last one?  (Watched
+                            // first: a later store bumps a generation.)
+                            e.gen_valid = watching();
+                            if (e.gen_valid) {
+                                ram_watch.watch(ram_watch.user, e.src_lo, e.src_hi - e.src_lo);
+                                if (e.pal_hi) ram_watch.watch(ram_watch.user, e.pal_lo, e.pal_hi - e.pal_lo);
+                                e.gen_sum = gen_sum(e);
+                            }
                             auto t0 = std::chrono::steady_clock::now();
                             uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
                             if (e.pal_hi) h ^= rotl(hash_bytes(ram + e.pal_lo, e.pal_hi - e.pal_lo), 17);

@@ -609,6 +609,32 @@ struct Executor {
     std::atomic<int> watch_count_{0};
     std::vector<uint32_t> pending_rearm_;  // under pending_mutex_
 
+    // Write tracking for host caches of guest RAM (the NV2A texture cache).
+    // watch_ram_writes() write-protects the pages of [pa, pa + size); the
+    // first store to a watched page, from any thread and through any view
+    // (also prepare_host_write()), bumps the page's write generation and
+    // lifts the protection (code pages and armed write watches stay
+    // protected).  A cache keeps the generations of its pages and re-checks
+    // only what changed.  Thread-safe.
+    void watch_ram_writes(uint32_t pa, uint32_t size);
+    uint32_t ram_write_gen(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return n < RAM_PAGES ? ram_write_gen_[n].load(std::memory_order_acquire) : 0;
+    }
+    bool ram_write_watched(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return n < RAM_PAGES && ram_watched_[n].load(std::memory_order_acquire) != 0;
+    }
+    // Fault handler: a store hit page `pa`.  True if it is (or was) watched
+    // this way: the store may run again (the page is writable unless code
+    // or a write watch protects it).
+    bool ram_watch_written(uint32_t pa);
+    std::atomic<uint64_t> ram_watch_faults{0};   // stores that lifted a watch
+    static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
+    std::atomic<uint32_t> ram_write_gen_[RAM_PAGES] = {};
+    std::atomic<uint8_t>  ram_watched_[RAM_PAGES] = {};
+    std::mutex            ram_watch_mutex_;      // protection changes of watched pages
+
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).
     void flush_translations();

@@ -585,6 +585,7 @@ int capture_main(int argc, char** argv) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
+    renderer.set_ram_watch(xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
     xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
     pusher_sync.install(renderer, nv);
     pusher_sync.end_slice_user = sys.exec.get();
@@ -746,6 +747,8 @@ int capture_main(int argc, char** argv) {
 
     auto* c = renderer.ctl();
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    printf("[capture] texture cache RAM watch: %llu write faults\n",
+           (unsigned long long)sys.exec->ram_watch_faults.load());
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND,

@@ -409,9 +409,11 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     // A page already queued by another thread is writable and needs no
     // second entry.
     const bool cpu_thread = on_cpu_thread();
-    for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE)
+    for (uint32_t p = page_start; p != page_end; p += GUEST_PAGE_SIZE) {
+        if (ram_write_watched(p)) ram_watch_written(p);
         if (is_code_page(p) && (cpu_thread || !page_pending(p)))
             code_page_written(p);
+    }
 }
 
 // An entry matches only an EIP whose low bits equal its index; these never do.

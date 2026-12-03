@@ -345,12 +345,16 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     if (info.is_write) {
         uint32_t ram_pa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);
         if (phys_pa != ~0u) exec->phys_write_faults.fetch_add(1, std::memory_order_relaxed);
+        // A host cache's RAM watch (watch_ram_writes): note the store and
+        // lift it; then as below.
+        const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
         if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa)) {
             count(CpuStats::FAULT_WATCH);
             return Result::resume;
         }
+        if (ram_watch && !exec->is_code_page(ram_pa)) return Result::resume;
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
             // Data that shares the page with code (common in XBE sections
             // that are writable and executable): if the store misses every

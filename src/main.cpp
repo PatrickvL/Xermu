@@ -1090,6 +1090,7 @@ struct App {
                 if (!nv2a_renderer.pusher_mode_env)
                     xbox::Nv2aVkRenderer::pusher_mode_from_name(settings.pusher.c_str(), nv2a_renderer.pusher_mode);
                 gpu_attached = nv2a_renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section);
+                if (gpu_attached) nv2a_renderer.set_ram_watch(xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
                 if (gpu_attached && !nv2a_renderer.pipelines_ready()) {
                     log("[ui] Waiting for the GPU shaders to compile");
                     state = AppState::Starting;
