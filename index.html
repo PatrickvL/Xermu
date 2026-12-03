@@ -65,14 +65,30 @@
     </p>
   </div>
 
-  <figure class="shot">
+  <figure class="shot" data-cycle aria-roledescription="carousel" aria-label="Screenshots">
     <div class="shot-frame">
-      <img src="assets/halo-pillar-of-autumn.png" width="640" height="480"
+      <img class="is-on" src="assets/halo-pillar-of-autumn.png" width="640" height="480"
+           data-caption="Halo: Combat Evolved, the opening cutscene, as Xermu renders it."
            alt="Halo: Combat Evolved's opening cutscene: the Pillar of Autumn above a ringed planet, rendered by Xermu.">
+      <img src="assets/shot-turok.jpg" width="640" height="480" loading="lazy"
+           data-caption="Turok: Evolution, in a jungle level."
+           alt="Turok: Evolution, a jungle level, rendered by Xermu.">
+      <img src="assets/shot-halo.jpg" width="640" height="480" loading="lazy"
+           data-caption="Halo: Combat Evolved, the cryo room after the opening."
+           alt="Halo: Combat Evolved, the cryo room, rendered by Xermu.">
+      <img src="assets/shot-gunvalkyrie.jpg" width="640" height="480" loading="lazy"
+           data-caption="Gunvalkyrie, on a mission, with the game's HUD."
+           alt="Gunvalkyrie, a canyon mission with the game's HUD, rendered by Xermu.">
+      <img src="assets/shot-blowout.jpg" width="640" height="480" loading="lazy"
+           data-caption="Blowout, the mission card for Airlock: Port."
+           alt="Blowout, the Airlock: Port mission card, rendered by Xermu.">
       <span class="tag tl">640 × 480 · native</span>
       <span class="tag br">HLE kernel · Vulkan</span>
     </div>
-    <figcaption>Halo: Combat Evolved, the opening cutscene, as Xermu renders it.</figcaption>
+    <figcaption>
+      <span class="cycle-cap" aria-live="polite">Halo: Combat Evolved, the opening cutscene, as Xermu renders it.</span>
+      <span class="cycle-dots" hidden></span>
+    </figcaption>
   </figure>
 </section>
 
@@ -550,7 +566,7 @@ open build/Xermu.app</pre></div>
   <div class="wrap foot-in">
     <p><b>Xermu</b> is free software under the GNU General Public License v3.0 or later.</p>
     <p>Not affiliated with or endorsed by Microsoft or Nvidia. Xbox is a trademark of Microsoft.
-       Halo: Combat Evolved is the property of its owners; the screenshot shows emulator output.</p>
+       Game titles and their imagery are the property of their owners; the screenshots show emulator output.</p>
     <p><a href="about.html">About the author</a> ·
        <a href="https://github.com/PatrickvL/Xermu">Source</a> ·
        <a href="https://github.com/PatrickvL/Xermu/issues">Issues</a> ·

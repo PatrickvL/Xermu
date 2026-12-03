@@ -125,6 +125,15 @@ h1 em { font-style: normal; color: var(--guest); }
 .tag.tl { top: 16px; left: 16px; }
 .tag.br { bottom: 16px; right: 16px; }
 .shot figcaption { font-size: 13px; color: var(--muted); margin-top: 10px; }
+[data-cycle] .shot-frame img { opacity: 0; transition: opacity .7s ease; }
+[data-cycle] .shot-frame img + img { position: absolute; top: 8px; left: 8px; width: calc(100% - 16px); }
+[data-cycle] .shot-frame img.is-on { opacity: 1; }
+[data-cycle] figcaption { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+.cycle-dots { display: flex; gap: 6px; flex: none; }
+.cycle-dots button { width: 22px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
+.cycle-dots button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--muted); }
+.cycle-dots button[aria-current="true"]::before { background: var(--guest); border-color: var(--guest); }
+.cycle-dots button:focus-visible { outline: 2px solid var(--guest); outline-offset: 1px; border-radius: 4px; }
 
 /* ── Facts ── */
 .facts { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 24px; padding-top: 0; padding-bottom: 0; }

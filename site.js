@@ -73,4 +73,38 @@
       if (sec) io.observe(sec);
     });
   }
+
+  // Screenshot cycle in the hero: advances every 6 s on a timer (a dot click
+  // restarts the timer). With reduced motion the images switch without the fade.
+  document.querySelectorAll("[data-cycle]").forEach(function (fig) {
+    var imgs = Array.prototype.slice.call(fig.querySelectorAll(".shot-frame img"));
+    var cap = fig.querySelector(".cycle-cap");
+    var dotsBox = fig.querySelector(".cycle-dots");
+    if (imgs.length < 2) return;
+    var cur = 0, timer = null;
+    var dots = imgs.map(function (img, i) {
+      var b = document.createElement("button");
+      b.type = "button";
+      b.setAttribute("aria-label", "Screenshot " + (i + 1) + " of " + imgs.length);
+      b.addEventListener("click", function () { show(i); restart(); });
+      dotsBox.appendChild(b);
+      return b;
+    });
+    dotsBox.hidden = false;
+    function show(i) {
+      cur = i;
+      imgs.forEach(function (img, j) {
+        img.classList.toggle("is-on", j === i);
+        img.setAttribute("aria-hidden", j === i ? "false" : "true");
+      });
+      dots.forEach(function (d, j) { d.setAttribute("aria-current", j === i ? "true" : "false"); });
+      if (cap) cap.textContent = imgs[i].getAttribute("data-caption") || "";
+    }
+    function restart() {
+      if (timer) clearInterval(timer);
+      timer = setInterval(function () { if (!document.hidden) show((cur + 1) % imgs.length); }, 6000);
+    }
+    show(0);
+    restart();
+  });
 })();
