@@ -369,6 +369,19 @@ frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
   its level, but every reverb delay line stayed zero, so its reverb
   produced nothing.  Whether that is the title's reverb setting (never
   set, or off) or an emulation fault is not known yet.
+  Traced further (HLE, headless, 104 s with scripted controller input
+  into what looked like gameplay): the title sends nothing to the
+  effect bins (the GP's effect-send ring, bins 11-31, stayed zero in
+  every frame), so its delay lines stayed zero too.  After the effect
+  image loaded, the GP's command block never changed, and DirectSound
+  wrote nothing to GP memory through the register window: no effect
+  parameters were sent.  Its reverb output therefore says nothing about
+  the emulation; checking it needs a title or test program that sends a
+  voice to an effect bin.  Every GP scratch DMA (circular and plain) had
+  its base, offset and ring size aligned to the item size, in this title
+  and in Halo, Turok, Rayman Arena, Gauntlet Dark Legacy, Ultra
+  Bust-A-Move and Zapper (30 s each, none of which sent to the effect
+  bins either).
 - **The Simpsons: Road Rage's GP effect setup went wrong (fixed).**  After its effect
   image was loaded, its GP program rebuilt a circular-scratch DMA
   list with zero parameters; the list's transfers overwrote GP X memory
