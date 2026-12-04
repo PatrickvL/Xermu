@@ -161,13 +161,14 @@ set(SHADER_SOURCES
     texdecode.comp.glsl
     bcselftest.comp.glsl
     texbufselftest.comp.glsl
+    filterselftest.comp.glsl
 )
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl
-    ${SHADER_DIR}/nv2a_tex_key.glsl)
+    ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -179,6 +180,7 @@ set(SHADER_ARRAY_NAMES
     spv_texdecode_comp
     spv_bcselftest_comp
     spv_texbufselftest_comp
+    spv_filterselftest_comp
 )
 
 set(SPIRV_HEADERS)
@@ -997,6 +999,12 @@ add_executable(test_nv2a_tex_key src/tests/test_nv2a_tex_key.cpp src/gpu/nv2a_fs
 target_include_directories(test_nv2a_tex_key PRIVATE src)
 xermu_warnings(test_nv2a_tex_key)
 add_test(NAME nv2a_tex_key COMMAND test_nv2a_tex_key)
+# The NV2A fixed-point filter helpers (nv2a_filter.glsl, compiled as C++): exact sum recovery.
+add_executable(test_nv2a_filter src/tests/test_nv2a_filter.cpp)
+target_include_directories(test_nv2a_filter PRIVATE src)
+target_compile_options(test_nv2a_filter PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
+xermu_warnings(test_nv2a_filter)
+add_test(NAME nv2a_filter COMMAND test_nv2a_filter)
 # The texture cache's dirty-list invalidation against the parser's mark_dirty (no GPU).
 # It needs the shader headers and Vulkan's, so it is built only with the frontend.
 if(TARGET shader_spirv)

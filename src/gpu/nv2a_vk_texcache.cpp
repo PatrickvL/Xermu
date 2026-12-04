@@ -12,6 +12,7 @@
 #include "cpu/log.hpp"
 #include "bcselftest.comp.glsl.h"
 #include "texbufselftest.comp.glsl.h"
+#include "filterselftest.comp.glsl.h"
 
 #include "nv2a_texdecode_cpp.hpp"
 
@@ -385,6 +386,274 @@ void Nv2aTexCache::bc_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queu
     if (blocks_mem) vkFreeMemory(dev, blocks_mem, nullptr);
     if (result) vkDestroyBuffer(dev, result, nullptr);
     if (result_mem) vkFreeMemory(dev, result_mem, nullptr);
+}
+
+void Nv2aTexCache::filter_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family) {
+    filter_exact = false;
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(phys, &props);
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    if (props.limits.subTexelPrecisionBits < 8 ||
+        !(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT)) {
+        xlog::print(xlog::Level::info, "[texcache] filter self-test: %u sub-texel bits / no RGBA8 linear filter: off\n",
+                    props.limits.subTexelPrecisionBits);
+        return;
+    }
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    constexpr uint32_t SAMPLES = 9 * 8192, LEVELS = 3, SIZE = 64;
+    constexpr uint32_t TEXEL_BYTES = (64 * 64 + 32 * 32 + 16 * 16) * 4;
+    VkBuffer src = VK_NULL_HANDLE, out = VK_NULL_HANDLE;
+    VkDeviceMemory src_mem = VK_NULL_HANDLE, out_mem = VK_NULL_HANDLE;
+    VkImage img = VK_NULL_HANDLE;
+    VkDeviceMemory img_mem = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+    VkSampler smp[3] = {};
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkCommandPool cpool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool ok = make_buffer_usage(dev, phys, TEXEL_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, host, src, src_mem) &&
+              make_buffer_usage(dev, phys, SAMPLES * 32, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host, out, out_mem);
+    // The texels: pseudo-random bytes, every level; some 0 / 255 neighbours.
+    if (ok) {
+        void* p = nullptr;
+        ok = vkMapMemory(dev, src_mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+        if (ok) {
+            uint8_t* b = static_cast<uint8_t*>(p);
+            uint64_t x = 0x9E3779B97F4A7C15ull;
+            for (uint32_t i = 0; i < TEXEL_BYTES; ++i) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                b[i] = uint8_t(x >> 24);
+            }
+            for (uint32_t i = 0; i < TEXEL_BYTES; i += 52) b[i] = (i / 52) & 1 ? 255 : 0;
+            vkUnmapMemory(dev, src_mem);
+        }
+    }
+    if (ok) {
+        VkImageCreateInfo ic = {};
+        ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+        ic.imageType = VK_IMAGE_TYPE_2D;
+        ic.format = VK_FORMAT_R8G8B8A8_UNORM;
+        ic.extent = { SIZE, SIZE, 1 };
+        ic.mipLevels = LEVELS;
+        ic.arrayLayers = 1;
+        ic.samples = VK_SAMPLE_COUNT_1_BIT;
+        ic.tiling = VK_IMAGE_TILING_OPTIMAL;
+        ic.usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+        ic.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        ok = vkCreateImage(dev, &ic, nullptr, &img) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkMemoryRequirements req;
+        vkGetImageMemoryRequirements(dev, img, &req);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = find_memory(phys, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (ai.memoryTypeIndex == UINT32_MAX) ai.memoryTypeIndex = find_memory(phys, req.memoryTypeBits, 0);
+        ok = ai.memoryTypeIndex != UINT32_MAX && vkAllocateMemory(dev, &ai, nullptr, &img_mem) == VK_SUCCESS &&
+             vkBindImageMemory(dev, img, img_mem, 0) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkImageViewCreateInfo vc = {};
+        vc.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
+        vc.image = img;
+        vc.viewType = VK_IMAGE_VIEW_TYPE_2D;
+        vc.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vc.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, LEVELS, 0, 1 };
+        ok = vkCreateImageView(dev, &vc, nullptr, &view) == VK_SUCCESS;
+    }
+    const VkSamplerAddressMode modes[3] = { VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLER_ADDRESS_MODE_MIRRORED_REPEAT,
+                                            VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE };
+    for (uint32_t m = 0; ok && m < 3; ++m) {
+        VkSamplerCreateInfo sc = {};
+        sc.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
+        sc.magFilter = sc.minFilter = VK_FILTER_LINEAR;
+        sc.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
+        sc.addressModeU = sc.addressModeV = sc.addressModeW = modes[m];
+        sc.maxLod = float(LEVELS - 1);
+        ok = vkCreateSampler(dev, &sc, nullptr, &smp[m]) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorSetLayoutBinding b[4] = {};
+        for (uint32_t i = 0; i < 4; ++i) {
+            b[i].binding = i;
+            b[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_STORAGE_BUFFER : VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            b[i].descriptorCount = 1;
+            b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        VkDescriptorSetLayoutCreateInfo dci = {};
+        dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dci.bindingCount = 4;
+        dci.pBindings = b;
+        ok = vkCreateDescriptorSetLayout(dev, &dci, nullptr, &dsl) == VK_SUCCESS;
+        VkPipelineLayoutCreateInfo pli = {};
+        pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &dsl;
+        ok = ok && vkCreatePipelineLayout(dev, &pli, nullptr, &pl) == VK_SUCCESS;
+        VkShaderModuleCreateInfo mi = {};
+        mi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        mi.codeSize = spv_filterselftest_comp_size * sizeof(uint32_t);
+        mi.pCode = spv_filterselftest_comp;
+        VkShaderModule m = VK_NULL_HANDLE;
+        ok = ok && vkCreateShaderModule(dev, &mi, nullptr, &m) == VK_SUCCESS;
+        if (ok) {
+            VkComputePipelineCreateInfo ci = {};
+            ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = m;
+            ci.stage.pName = "main";
+            ci.layout = pl;
+            ok = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe) == VK_SUCCESS;
+            vkDestroyShaderModule(dev, m, nullptr);
+        }
+    }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (ok) {
+        VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 },
+                                          { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 3 } };
+        VkDescriptorPoolCreateInfo pci = {};
+        pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pci.maxSets = 1;
+        pci.poolSizeCount = 2;
+        pci.pPoolSizes = sizes;
+        ok = vkCreateDescriptorPool(dev, &pci, nullptr, &pool) == VK_SUCCESS;
+        VkDescriptorSetAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &dsl;
+        ok = ok && vkAllocateDescriptorSets(dev, &ai, &set) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorBufferInfo bi = { out, 0, VK_WHOLE_SIZE };
+        VkDescriptorImageInfo ii[3];
+        VkWriteDescriptorSet w[4] = {};
+        for (uint32_t i = 0; i < 4; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = set;
+            w[i].dstBinding = i;
+            w[i].descriptorCount = 1;
+            if (i == 0) {
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+                w[i].pBufferInfo = &bi;
+            } else {
+                ii[i - 1] = { smp[i - 1], view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+                w[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                w[i].pImageInfo = &ii[i - 1];
+            }
+        }
+        vkUpdateDescriptorSets(dev, 4, w, 0, nullptr);
+        VkCommandPoolCreateInfo cpi = {};
+        cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        cpi.queueFamilyIndex = family;
+        ok = vkCreateCommandPool(dev, &cpi, nullptr, &cpool) == VK_SUCCESS;
+        VkFenceCreateInfo fci = {};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        ok = ok && vkCreateFence(dev, &fci, nullptr, &fence) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkCommandBufferAllocateInfo cai = {};
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = cpool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        ok = vkAllocateCommandBuffers(dev, &cai, &cmd) == VK_SUCCESS;
+        if (ok) {
+            VkCommandBufferBeginInfo bgi = {};
+            bgi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bgi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(cmd, &bgi);
+            VkImageMemoryBarrier ib = {};
+            ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+            ib.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ib.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+            ib.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ib.srcQueueFamilyIndex = ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+            ib.image = img;
+            ib.subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, LEVELS, 0, 1 };
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr,
+                                 0, nullptr, 1, &ib);
+            VkBufferImageCopy r[LEVELS] = {};
+            for (uint32_t l = 0, at = 0; l < LEVELS; ++l) {
+                const uint32_t s = SIZE >> l;
+                r[l].bufferOffset = at;
+                r[l].imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, l, 0, 1 };
+                r[l].imageExtent = { s, s, 1 };
+                at += s * s * 4;
+            }
+            vkCmdCopyBufferToImage(cmd, src, img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, LEVELS, r);
+            ib.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+            ib.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+            ib.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            ib.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 0,
+                                 nullptr, 0, nullptr, 1, &ib);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(cmd, SAMPLES / 64, 1, 1);
+            VkMemoryBarrier mb = {};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            vkEndCommandBuffer(cmd);
+            VkSubmitInfo si = {};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cmd;
+            ok = vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS &&
+                 vkWaitForFences(dev, 1, &fence, VK_TRUE, 10'000'000'000ull) == VK_SUCCESS;
+        }
+    }
+    if (ok) {
+        void* p = nullptr;
+        ok = vkMapMemory(dev, out_mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+        if (ok) {
+            const uint32_t* r = static_cast<const uint32_t*>(p);
+            uint32_t bad = 0, first = NONE;
+            for (uint32_t i = 0; i < SAMPLES; ++i)
+                if (std::memcmp(r + i * 8, r + i * 8 + 4, 16) != 0) {
+                    if (first == NONE) first = i;
+                    ++bad;
+                }
+            filter_exact = bad == 0;
+            if (bad) {
+                const uint32_t* q = r + first * 8;
+                xlog::print(xlog::Level::info,
+                            "[texcache] filter self-test: %u / %u samples differ (first: sample %u, device S %u %u %u "
+                            "%u, NV2A S %u %u %u %u): off\n",
+                            bad, SAMPLES, first, q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7]);
+            } else {
+                xlog::print(xlog::Level::info, "[texcache] filter self-test: exact (%u samples, %u sub-texel bits)\n",
+                            SAMPLES, props.limits.subTexelPrecisionBits);
+            }
+            vkUnmapMemory(dev, out_mem);
+        }
+    }
+    if (!ok) xlog::print(xlog::Level::info, "[texcache] filter self-test: could not run: off\n");
+    if (fence) vkDestroyFence(dev, fence, nullptr);
+    if (cpool) vkDestroyCommandPool(dev, cpool, nullptr);
+    if (pool) vkDestroyDescriptorPool(dev, pool, nullptr);
+    if (pipe) vkDestroyPipeline(dev, pipe, nullptr);
+    if (pl) vkDestroyPipelineLayout(dev, pl, nullptr);
+    if (dsl) vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    for (VkSampler s : smp)
+        if (s) vkDestroySampler(dev, s, nullptr);
+    if (view) vkDestroyImageView(dev, view, nullptr);
+    if (img) vkDestroyImage(dev, img, nullptr);
+    if (img_mem) vkFreeMemory(dev, img_mem, nullptr);
+    if (src) vkDestroyBuffer(dev, src, nullptr);
+    if (src_mem) vkFreeMemory(dev, src_mem, nullptr);
+    if (out) vkDestroyBuffer(dev, out, nullptr);
+    if (out_mem) vkFreeMemory(dev, out_mem, nullptr);
 }
 
 void Nv2aTexCache::texbuf_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family) {

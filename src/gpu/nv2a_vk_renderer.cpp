@@ -1203,6 +1203,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     fs_start();
     if (texcache.enabled) texcache.bc_selftest(device, physical, queue, queue_family, caps.bc_textures);
     if (texcache.enabled) texcache.texbuf_selftest(device, physical, queue, queue_family);
+    if (texcache.enabled) texcache.filter_selftest(device, physical, queue, queue_family);
 
     VkCommandPoolCreateInfo cpi = {};
     cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;

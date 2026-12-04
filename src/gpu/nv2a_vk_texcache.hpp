@@ -105,6 +105,14 @@ struct Nv2aTexCache {
     void texbuf_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family);
     bool texbuf = false;
     uint32_t texbuf_elems = 0;     // the view's texels (dwords from the arena start)
+    // The host filter self-test (filterselftest.comp.glsl): whether this
+    // device's bilinear filter on an RGBA8 image, at the coordinate snapped to
+    // the NV2A's 8-bit weights, gives back the NV2A's integer filter sum
+    // (nv2a_filter.glsl) for wrap, mirror and clamp to edge on every level
+    // tested.  Needs subTexelPrecisionBits >= 8 and linear filtering of
+    // R8G8B8A8_UNORM.  Sets filter_exact; logs the result.
+    void filter_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family);
+    bool filter_exact = false;
 
     // A render() starts / its dirty list restarts at 0.
     void begin_render();
