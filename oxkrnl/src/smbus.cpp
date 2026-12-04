@@ -312,7 +312,10 @@ ULONG xk_eeprom_checksum(const UCHAR* data, ULONG length) {
         memcpy(&v, data + i, 4);
         sum += v;
     }
-    return ~((ULONG)(sum >> 32) + (ULONG)sum);
+    const ULONG low = (ULONG)sum;
+    ULONG s = (ULONG)(sum >> 32) + low;
+    if (s < low) ++s;   // the fold's own carry back in (add, adc 0)
+    return ~s;
 }
 
 // A user section setting goes into the EEPROM copy, the section checksum is

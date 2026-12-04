@@ -53,12 +53,15 @@ struct XboxEeprom {
     uint32_t video_standard() const   { return get32(raw + VIDEO_STANDARD); }
 
     // The EEPROM's checksum over [p, p + len): 32-bit words added with the
-    // carries folded in, inverted.
+    // carries folded in, inverted.  The fold is an end-around add (add, then
+    // adc 0): its own carry goes back in too.
     static uint32_t checksum(const uint8_t* p, size_t len) {
         uint64_t sum = 0;
         for (size_t i = 0; i + 4 <= len; i += 4) sum += get32(p + i);
-        uint32_t high = uint32_t(sum >> 32), low = uint32_t(sum);
-        return ~(high + low);
+        const uint32_t high = uint32_t(sum >> 32), low = uint32_t(sum);
+        uint32_t s = high + low;
+        if (s < low) ++s;
+        return ~s;
     }
     bool factory_checksum_ok() const { return get32(raw + FACTORY_CHECKSUM) == checksum(raw + SERIAL, 0x2C); }
     bool user_checksum_ok() const    { return get32(raw + USER) == checksum(raw + USER + 4, 0x5C); }

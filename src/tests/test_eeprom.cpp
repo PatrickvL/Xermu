@@ -3,6 +3,7 @@
 // arbitrary test key, not any real console's or BIOS's) is written, loaded,
 // checksummed and its security section decrypted.
 #include "xbox/eeprom.hpp"
+#include "xbox/smbus.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -44,6 +45,16 @@ static std::string write_file(const char* name, const void* data, size_t n) {
 }
 
 int main() {
+    // The checksum's fold is an end-around add (add eax, ebx; adc eax, 0):
+    // FFFFFFFF + FFFFFFFF + 1 = 1:FFFFFFFF, folded 1 + FFFFFFFF = 0 carry 1,
+    // so 1, inverted FFFFFFFE (dropping the fold's carry gave FFFFFFFF).
+    {
+        const uint8_t words[12] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0 };
+        CHECK(XboxEeprom::checksum(words, 12) == 0xFFFFFFFEu);
+        CHECK(xbox::SmbusState::eeprom_checksum(words, 12) == 0xFFFFFFFEu);
+        const uint8_t plain[8] = { 1, 0, 0, 0, 2, 0, 0, 0 };   // no carries: ~3
+        CHECK(XboxEeprom::checksum(plain, 8) == ~3u);
+    }
     uint8_t img[XboxEeprom::SIZE];
     build_image(img);
     CHECK(memcmp(img + XboxEeprom::HDD_KEY, HDD_KEY, 16) != 0);     // encrypted at rest

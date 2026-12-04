@@ -2824,6 +2824,10 @@ __attribute__((noinline)) void test_eeprom_save() {
     memcpy(&stored, user, 4);
     ok = ok && now == old_value && stored == xk_eeprom_checksum(user + 4, 0x5C);
     check("ExSaveNonVolatileSetting: the setting and the user section checksum reach the EEPROM", ok);
+    // The fold is an end-around add (add, adc 0): FFFFFFFF + FFFFFFFF + 1 =
+    // 1:FFFFFFFF folds to 0 carry 1, so 1, inverted FFFFFFFE.
+    const UCHAR words[12] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1, 0, 0, 0 };
+    check("EEPROM checksum: the fold's own carry goes back in", xk_eeprom_checksum(words, 12) == 0xFFFFFFFEu);
 }
 
 extern "C" NTSTATUS XBOXAPI PhyInitialize(BOOLEAN, PVOID);

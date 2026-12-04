@@ -335,7 +335,10 @@ struct SmbusState {
     static uint32_t eeprom_checksum(const uint8_t* p, size_t len) {
         uint64_t sum = 0;
         for (size_t i = 0; i + 4 <= len; i += 4) { uint32_t w; memcpy(&w, p + i, 4); sum += w; }
-        return ~(uint32_t(sum >> 32) + uint32_t(sum));
+        const uint32_t low = uint32_t(sum);
+        uint32_t s = uint32_t(sum >> 32) + low;
+        if (s < low) ++s;   // the fold's own carry back in (add, adc 0)
+        return ~s;
     }
     void refresh_eeprom_checksums() {
         put_eeprom32(0x30, eeprom_checksum(eeprom + 0x34, 0x2C));
