@@ -151,7 +151,15 @@ struct PicPair {
         else         slave.lower(irq - 8);
     }
 
+    // Per dispatch (Executor::irq_check): no unmasked request on either
+    // chip is the common case, and then the slave has nothing pending, so the
+    // cascade line drops (as sync_cascade would) and nothing interrupts.
     bool has_pending() {
+        if (!(master.irr & ~master.imr) && !(slave.irr & ~slave.imr)) {
+            master.level &= uint8_t(~0x04);
+            master.irr   &= uint8_t(~0x04);
+            return false;
+        }
         sync_cascade();
         return master.has_pending();
     }
