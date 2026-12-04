@@ -27,10 +27,12 @@
 #include <archive.h>
 #include <archive_entry.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -156,7 +158,11 @@ std::vector<uint8_t> titled_xbe(uint32_t title_id, const char* name) {
 } // namespace
 
 int main() {
-    const fs::path dir = fs::temp_directory_path() / "xermu_test_vfs";
+    // A directory of this run's own: parallel ctest runs (both thread modes,
+    // other worktrees) must not share one, nor its archive cache.
+    const fs::path dir = fs::temp_directory_path() /
+        ("xermu_test_vfs_" + std::to_string(std::random_device{}()) + "_" +
+         std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir / "cache");
