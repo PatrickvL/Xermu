@@ -11,7 +11,36 @@
 #include "disasm.hpp"
 #include "cycle_cost.hpp"
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#if defined(_MSC_VER)
+#include <intrin.h>
+#else
+#include <cpuid.h>
+#endif
+
+// BMI2 (SHRX) on the host, for the flag-free soft-TLB lookup;
+// XERMU_NO_BMI2=1 turns it off (to compare the two lookups).
+static bool host_has_bmi2() {
+    static const bool has = [] {
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+        if (const char* v = std::getenv("XERMU_NO_BMI2"); v && *v && *v != '0') return false;
+#if defined(_MSC_VER)
+        int r[4];
+        __cpuidex(r, 0, 0);
+        if (r[0] < 7) return false;
+        __cpuidex(r, 7, 0);
+        return (r[1] & (1 << 8)) != 0;
+#else
+        unsigned a, b, c, d;
+        if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return false;
+        return (b & (1u << 8)) != 0;
+#endif
+    }();
+    return has;
+}
 
 TraceBuilder::TraceBuilder() {
     init_guest_decoder(decoder_);
@@ -238,6 +267,15 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     static_assert(MAX_TRACE_BYTES <= 0x10000, "insn_map stores 16-bit host offsets");
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.tlb_mask     = ctx->soft_tlb ? ctx->soft_tlb->mask : 0;
+    if (ctx->soft_tlb) {
+        // Addressed from R13 when it fits a disp32 with the entries' reach.
+        const int64_t d = reinterpret_cast<intptr_t>(ctx->soft_tlb) - reinterpret_cast<intptr_t>(ctx);
+        e.tlb_from_ctx = d > INT32_MIN + 0x400000 && d < INT32_MAX - 0x400000;
+        e.tlb_disp     = e.tlb_from_ctx ? int32_t(d) : 0;
+    }
+    e.bmi2         = host_has_bmi2();
+    std::vector<Emitter::ColdStub> cold_stubs;
+    e.cold         = &cold_stubs;
     e.mem_handlers = ctx->mem_handlers;
     e.count_tlb_hits = ctx->stats != nullptr;
     e.link_back_edges = ctx->link_back_edges;
@@ -266,8 +304,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     for (size_t n = 0; n < MAX_INSN_COUNT && n < max_insns && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
         // per-instruction expansion with paging is ~300 bytes
-        // (emit_translate_r14 + rewrite + epilog).
-        if (e.pos + 512 > e.cap) {
+        // (emit_translate_r14 + rewrite + epilog), plus its cold stubs
+        // (emit_cold_stubs) and those of the instructions before it.
+        if (e.pos + e.cold_reserve + 512 + 2048 > e.cap) {
             emit_epilog_static(e, guest_pc);
             break;
         }
@@ -622,6 +661,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
     if (!done_flag)
         emit_epilog_static(e, guest_pc);
+    emit_cold_stubs(e);   // after the last exit: reached only by their jumps
 
     Trace* t = arena.alloc();
     if (!t) return nullptr;
@@ -633,6 +673,24 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     t->guest_len = guest_end - guest_eip;
     t->host_code = emit_buf;
     t->host_size = (uint32_t)e.pos;
+    // XERMU_JIT_DUMP=<dir>: each trace's host code as <dir>/<eip>_<n>.bin
+    // (e.g. ndisasm -b 64), for debugging the emitters.
+    static const char* const dump_dir = [] {
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+        const char* d = std::getenv("XERMU_JIT_DUMP");
+        return d && *d ? d : nullptr;
+    }();
+    if (dump_dir) {
+        static uint32_t dumped = 0;
+        char path[512];
+        std::snprintf(path, sizeof path, "%s/%08X_%u.bin", dump_dir, guest_eip, dumped++);
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+        if (FILE* f = std::fopen(path, "wb")) { std::fwrite(emit_buf, 1, e.pos, f); std::fclose(f); }
+    }
     {
         const size_t map_at = (e.pos + 3) & ~size_t(3);
         std::memcpy(emit_buf + map_at, insn_map, num_mapped * sizeof *insn_map);

@@ -187,6 +187,10 @@ template <class Sink> void cmp(Sink& s, Gpr dst, int32_t imm)  { alu(s, Alu::cmp
 template <class Sink> void cmp(Sink& s, Gpr a, const Mem& b) {
     detail::op_mem(s, a.wide, 0x3B, a.code(), b);
 }
+// ADD r32, dword [mem]  (03 /r)
+template <class Sink> void add(Sink& s, Gpr a, const Mem& b) {
+    detail::op_mem(s, a.wide, 0x03, a.code(), b);
+}
 // <op> dword [mem], imm8 sign-extended  (83 /n ib)
 template <class Sink> void alu_dword(Sink& s, Alu op, const Mem& m, int8_t imm) {
     detail::op_mem(s, false, 0x83, static_cast<uint8_t>(op), m);
@@ -212,6 +216,25 @@ template <class Sink> void shl(Sink& s, Gpr dst, uint8_t count) {        // C1 /
 }
 template <class Sink> void inc(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 0, r.code()); }  // FF /0
 template <class Sink> void inc_qword(Sink& s, const Mem& m) { detail::op_mem(s, true, 0xFF, 0, m); }  // REX.W FF /0
+// The flag-neutral forms below serve the soft-TLB lookup with live guest flags.
+// NOT r32  (F7 /2)
+template <class Sink> void not_(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xF7, 2, r.code()); }
+// MOVZX r32, r16  (0F B7 /r)
+template <class Sink> void movzx_w(Sink& s, Gpr dst, Gpr src) {
+    detail::rex(s, false, dst.code(), 0, src.code());
+    s.emit8(0x0F); s.emit8(0xB7);
+    s.emit8(uint8_t(0xC0 | (detail::low3(dst.code()) << 3) | detail::low3(src.code())));
+}
+// SHRX r32, r32, r32 (BMI2; VEX.LZ.F2.0F38.W0 F7 /r): dst = src >> (cnt & 31), flags kept.
+template <class Sink> void shrx(Sink& s, Gpr dst, Gpr src, Gpr cnt) {
+    s.emit8(0xC4);
+    s.emit8(uint8_t((detail::ext(dst.code()) ? 0 : 0x80) | 0x40 | (detail::ext(src.code()) ? 0 : 0x20) | 0x02));
+    s.emit8(uint8_t(((~cnt.code() & 0xF) << 3) | 0x03));   // W0, vvvv = ~cnt, L0, pp = F2
+    s.emit8(0xF7);
+    s.emit8(uint8_t(0xC0 | (detail::low3(dst.code()) << 3) | detail::low3(src.code())));
+}
+// JRCXZ rel8  (E3 cb)
+template <class Sink> void jrcxz8(Sink& s, int8_t rel) { s.emit8(0xE3); s.emit8(uint8_t(rel)); }
 template <class Sink> void dec(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 1, r.code()); }  // FF /1
 template <class Sink> void test(Sink& s, Gpr a, Gpr b) {                  // 85 /r
     detail::op_rr(s, a.wide, 0x85, b.code(), a.code());

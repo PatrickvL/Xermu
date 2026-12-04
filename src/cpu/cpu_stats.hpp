@@ -17,7 +17,8 @@
 //             (code next to data written often, see note_data_write_fault),
 //             and how many of those found the code changed
 //   tlb       soft-TLB hits (counted by the JIT code, so only in traces
-//             built while the stats are on), misses (page walks), #PF from
+//             built while the stats are on; "flags live" = those that had to
+//             keep the guest flags), misses (page walks), #PF from
 //             a walk, full and single-page flushes; split = accesses
 //             crossing a page boundary
 //   mmio      device register reads and writes by the guest, and the
@@ -57,7 +58,7 @@ struct CpuStats {
     // The values beside these counters that the report reads (soft TLB,
     // MMIO regions, executor statistics), as of the start of the window and
     // of the run; and the reporter's clock.
-    enum Extra : uint32_t { TLB_HIT_R, TLB_HIT_W, TLB_FLUSHES, TLB_VA_FLUSHES, MMIO_READS, MMIO_WRITES,
+    enum Extra : uint32_t { TLB_HIT_R, TLB_HIT_W, TLB_HIT_FLAGS, TLB_FLUSHES, TLB_VA_FLUSHES, MMIO_READS, MMIO_WRITES,
                             BUILT, FAST_FORWARDED, EXTRAS };
     struct Snapshot { uint64_t n[COUNT]; uint64_t x[EXTRAS]; uint64_t ns; };
     Snapshot window_start = {}, run_start = {};

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <cassert>
+#include <vector>
 #include <Zydis/Zydis.h>
 
 // ---------------------------------------------------------------------------
@@ -16,6 +17,11 @@ struct Emitter {
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
     uint32_t tlb_mask = 0;     // SoftTlb::mask (with paging)
+    // The soft TLB as a displacement from R13 (ctx->soft_tlb - ctx), when
+    // it fits a disp32 (tlb_from_ctx); else the JIT code loads the pointer.
+    bool     tlb_from_ctx = false;
+    int32_t  tlb_disp     = 0;
+    bool     bmi2         = false;  // host has SHRX: flag-free lookups
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
     bool     count_tlb_hits = false; // XERMU_CPU_STATS: soft-TLB hits counted inline
     bool     link_back_edges = false; // budget-check backward link slots
@@ -28,10 +34,28 @@ struct Emitter {
     uint32_t ram_size     = 0;     // guest RAM bytes (handler-mode RAM check)
     uint32_t remap_va     = 0;     // identity remap (GuestContext::remap_*):
     uint32_t remap_size   = 0;     //   not plain RAM for the inline check
-    // Paged store that may straddle pages: the split path's jump to its own
-    // copy of the instruction (patched by emit_guest_access_done), and where
-    // the instruction's code starts.
-    uint8_t* split_store_jump = nullptr;
+    // Cold code: the soft-TLB miss and page-straddle paths of the paged
+    // accesses, emitted after the trace's last exit (emit_cold_stubs) so that
+    // a TLB hit runs straight through.  Each stub returns into the trace.
+    struct ColdStub {
+        uint8_t* miss_rel;      // rel32 of the tag compare's JNE
+        uint8_t* resume;        // after the hit path: R14D = PA
+        uint32_t fault_eip;
+        uint32_t size;          // > 1: the access may straddle pages
+        uint32_t split_access;  // mem_access_split's access bits (size > 1)
+        bool     is_write;      // write TLB
+        bool     parked;        // guest flags parked (emit_park_flags)
+        bool     flag_free;     // flag-free lookup: guest RCX in R15, flags intact
+        bool     store;         // the straddling path runs a copy of the store
+        uint8_t* split_done;    // load: after the access setup (R14 = host pointer)
+        uint8_t* store_resume;  // store: after the store and its commit check
+        std::vector<uint8_t> store_code;  // store: the instruction's code
+    };
+    std::vector<ColdStub>* cold = nullptr;   // required with paging
+    size_t   cold_reserve = 0;               // bytes the stubs may take
+    // Paged store that may straddle pages: its stub (filled in by
+    // emit_guest_access_done), and where the instruction's code starts.
+    int      split_store_stub = -1;
     size_t   split_store_op   = 0;
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
     uint8_t* indirect_exit = nullptr;  // indirect branch cache stub, or null
@@ -985,44 +1009,92 @@ inline uint8_t* emit_jmp32(Emitter& e);
 inline void emit_patch_rel32(Emitter& e, uint8_t* rel);
 
 // Translate R14D from VA to PA with paging on.  The soft-TLB lookup is
-// inline (R9-R11 as scratch, flags parked); only a miss calls
-// translate_va_jit, which walks the page tables, sets A/D bits, fills the
-// TLB or raises #PF.  The write TLB is filled only by write walks, so a
-// hit there means the dirty bit is already set, as in the C lookup.
-// With straddle_size > 1, an access of that size crossing a page boundary
-// jumps (flags still parked) to the returned rel32, to be patched by the
-// caller; nullptr otherwise.
-inline uint8_t* emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t straddle_size = 1) {
-    const uint32_t entries = (uint32_t)offsetof(SoftTlb, write_tlb) * (is_write ? 1 : 0);
-    emit_park_flags(e);
-    uint8_t* straddle = nullptr;
-    if (straddle_size > 1) {
-        // (R14D & 0xFFF) > 4096 - size: the access crosses into the next page
-        x64::mov(e, x64::R9d, x64::R14d);
-        x64::and_(e, x64::R9d, 0xFFF);
-        x64::cmp(e, x64::R9d, int32_t(0x1000u - straddle_size));
-        straddle = emit_jcc32(e, 0x7);                                   // JA
-    }
+// inline (R9-R11 as scratch, flags parked); a hit runs straight through:
+//   mov r11d,r14d / shr r11d,12 / and r11d,mask        index (first byte)
+//   lea r9d,[r14+size-1] / shr r9d,12                   VPN of the last byte
+//   cmp r9d,[tlb+r11*8] / jne cold                      tag
+//   add r14d,[tlb+r11*8+4]                              PA = VA + pa_delta
+// The tag is compared with the page of the access's last byte, so an access
+// crossing into the next page misses too: the cold stub (emit_cold_stubs)
+// tells the two apart and either calls translate_va_jit, which walks the
+// page tables, sets A/D bits, fills the TLB or raises #PF, or takes the
+// split path.  The write TLB is filled only by write walks, so a hit there
+// means the dirty bit is already set, as in the C lookup.
+// With the guest flags live (and BMI2, the full-size TLB), the lookup keeps
+// them instead of parking them, whose LAHF/SAHF chain costs more than the
+// lookup: guest RCX moves to R15 for a JRCXZ on (last VPN - tag),
+//   mov r15,rcx / mov r10d,12 / shrx r11d,r14d,r10d / movzx r11d,r11w
+//   lea ecx,[r14+size-1] / shrx ecx,ecx,r10d / mov r9d,[tlb+r11*8]
+//   not r9d / lea ecx,[rcx+r9+1] / jrcxz hit / jmp cold
+//   hit: mov r9d,[tlb+r11*8+4] / lea r14d,[r14+r9] / mov rcx,r15
+// The cold stub of a lookup that just ended (resuming here), its miss jump's
+// rel32 at `miss`; returns its index.
+inline int emit_tlb_cold_stub(Emitter& e, uint8_t* miss, bool is_write, uint32_t size, bool flag_free) {
+    Emitter::ColdStub s{};
+    s.miss_rel  = miss;
+    s.resume    = e.cur();
+    s.fault_eip = e.fault_eip;
+    s.size      = size;
+    s.is_write  = is_write;
+    s.parked    = flag_free || e.park_flags;   // flag-free: the stub parks them
+    s.flag_free = flag_free;
+    e.cold->push_back(std::move(s));
+    e.cold_reserve += size > 1 ? 1024 : 384;
+    return int(e.cold->size() - 1);
+}
+
+// Returns the stub's index (emit_guest_access adds the split path to it).
+inline int emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t size = 1) {
     using namespace x64;
-    mov(e, R10, mem(R13, (int32_t)offsetof(GuestContext, soft_tlb)));   // R10 = SoftTlb*
-    mov(e, R9d, R14d);                                                    // R9D  = VPN
-    shr(e, R9d, 12);
-    mov(e, R11d, R9d);                                                    // R11D = index
-    and_(e, R11d, int32_t(e.tlb_mask));
-    cmp(e, R9d, mem(R10, R11, 8, int32_t(entries)));                      // tag
+    assert(e.cold && "paged JIT code needs the cold-stub sink");
+    const int32_t entries = is_write ? (int32_t)offsetof(SoftTlb, write_tlb) : 0;
+    const Gpr B = e.tlb_from_ctx ? R13 : R10;
+    const int32_t disp = e.tlb_from_ctx ? e.tlb_disp : 0;
+    const int32_t hits = disp + int32_t(offsetof(SoftTlb, hits) + (is_write ? 8 : 0) + (e.park_flags ? 16 : 0));
+    if (e.park_flags && e.bmi2 && e.tlb_from_ctx && e.tlb_mask == 0xFFFF) {
+        mov(e, R15, RCX);                                                   // park guest RCX
+        mov(e, R10d, uint32_t(12));
+        shrx(e, R11d, R14d, R10d);
+        movzx_w(e, R11d, R11d);                                             // R11D = index
+        lea(e, ECX, mem(R14, int32_t(size - 1)));
+        shrx(e, ECX, ECX, R10d);                                            // ECX = last byte's VPN
+        mov(e, R9d, mem(B, R11, 8, disp + entries));
+        not_(e, R9d);
+        lea(e, ECX, mem(RCX, R9, 1, 1));                                    // ECX = VPN - tag
+        jrcxz8(e, 5);                                                       // hit: over the JMP
+        uint8_t* miss = emit_jmp32(e);
+        if (e.count_tlb_hits) {                                             // INC would write the flags
+            mov(e, R9, mem(B, hits));
+            lea(e, R9, mem(R9, 1));
+            mov(e, mem(B, hits), R9);
+        }
+        mov(e, R9d, mem(B, R11, 8, disp + entries + 4));
+        lea(e, R14d, mem(R14, R9, 1));                                      // R14D = PA
+        mov(e, RCX, R15);
+        return emit_tlb_cold_stub(e, miss, is_write, size, true);
+    }
+    emit_park_flags(e);
+    if (!e.tlb_from_ctx)
+        mov(e, R10, mem(R13, (int32_t)offsetof(GuestContext, soft_tlb)));   // R10 = SoftTlb*
+    if (size > 1) {
+        mov(e, R11d, R14d);
+        shr(e, R11d, 12);
+        and_(e, R11d, int32_t(e.tlb_mask));                                 // R11D = index
+        lea(e, R9d, mem(R14, int32_t(size - 1)));
+        shr(e, R9d, 12);                                                    // R9D = last byte's VPN
+    } else {
+        mov(e, R9d, R14d);
+        shr(e, R9d, 12);                                                    // R9D = VPN
+        mov(e, R11d, R9d);
+        and_(e, R11d, int32_t(e.tlb_mask));                                 // R11D = index
+    }
+    cmp(e, R9d, mem(B, R11, 8, disp + entries));                            // tag
     uint8_t* miss = emit_jcc32(e, 0x5);  // JNE
     if (e.count_tlb_hits)                // the flags are parked or dead here
-        inc_qword(e, mem(R10, int32_t(offsetof(SoftTlb, hits) + (is_write ? 8 : 0))));
-    mov(e, R9d, mem(R10, R11, 8, int32_t(entries + 4)));                  // pa_page
-    and_(e, R14d, 0xFFF);                                                 // R14D = PA
-    or_(e, R14d, R9d);
+        inc_qword(e, mem(B, hits));
+    add(e, R14d, mem(B, R11, 8, disp + entries + 4));                       // R14D = PA
     emit_unpark_flags(e);
-    uint8_t* done = emit_jmp32(e);
-    emit_patch_rel32(e, miss);
-    emit_unpark_flags(e);
-    emit_translate_r14(e, is_write, e.fault_eip);
-    emit_patch_rel32(e, done);
-    return straddle;
+    return emit_tlb_cold_stub(e, miss, is_write, size, false);
 }
 
 inline void emit_paging_translate(Emitter& e, bool is_write) {
@@ -1069,7 +1141,7 @@ inline GuestAccess guest_access_of(const ZydisDecodedOperand& mem_op) {
 // Both are no-ops while e.park_flags is false (guest flags dead there).
 inline void emit_park_flags(Emitter& e) {
     if (!e.park_flags) return;
-    x64::xchg(e, x64::RAX, x64::R15);   // park guest RAX
+    x64::mov(e, x64::R15, x64::RAX);    // park guest RAX
     x64::lahf(e);                       // AH = SF ZF AF PF CF
     x64::seto_al(e);                    // AL = OF
 }
@@ -1077,7 +1149,7 @@ inline void emit_unpark_flags(Emitter& e) {
     if (!e.park_flags) return;
     x64::add_al(e, 0x7F);               // OF = AL
     x64::sahf(e);
-    x64::xchg(e, x64::RAX, x64::R15);
+    x64::mov(e, x64::RAX, x64::R15);
 }
 
 // Jcc rel32 / JMP rel32 with the rel32 patched later by emit_patch_rel32.
@@ -1172,21 +1244,18 @@ inline void emit_guest_access(Emitter& e, GuestAccess a) {
         return;
     }
     // Paging: an access that crosses a page boundary may span two
-    // non-contiguous physical pages; the TLB lookup sends it to the split
-    // path (with the flags still parked).
-    uint8_t* split = emit_tlb_lookup_r14(e, a.write, a.size);
+    // non-contiguous physical pages; the TLB lookup's cold stub sends it to
+    // the split path, which returns here (loads) or runs its own copy of
+    // the store and returns after it (stores, see emit_guest_access_done),
+    // so that the common path needs no write-back check.
+    const int stub = emit_tlb_lookup_r14(e, a.write, a.size);
     if (e.mem_handlers) emit_resolve_r14(e, a);
-    uint8_t* done = emit_jmp32(e);
-    emit_patch_rel32(e, split);
-    emit_unpark_flags(e);
-    emit_split_access_r14(e, a);
-    if (a.write) {
-        // Stores run a copy of the instruction followed by mem_commit(),
-        // emitted by emit_guest_access_done, so that the common path needs
-        // no write-back check.
-        e.split_store_jump = emit_jmp32(e);
-    }
-    emit_patch_rel32(e, done);
+    Emitter::ColdStub& s = (*e.cold)[stub];
+    s.split_access = (a.size & MEM_ACCESS_SIZE_MASK) | (a.read ? MEM_ACCESS_READ : 0) |
+                     (a.write ? MEM_ACCESS_WRITE : 0);
+    s.store      = a.write;
+    s.split_done = e.cur();
+    if (a.write) e.split_store_stub = stub;
     e.split_store_op = e.pos;
 }
 
@@ -1203,24 +1272,67 @@ inline void emit_guest_access_done(Emitter& e, GuestAccess a) {
         emit_commit_check(e);
         e.park_flags = park;
     }
-    if (uint8_t* jump = e.split_store_jump) {
-        // Out-of-line copy of the store for the page-straddling path:
+    if (e.split_store_stub >= 0) {
+        // The cold copy of the store for the page-straddling path:
         // [split_store_op, op_end) is position independent (absolute
         // calls, [R12+R14] addressing) and R14 points at the bounce buffer
         // or contiguous RAM there, so it cannot fault into MMIO/SMC handling.
-        e.split_store_jump = nullptr;
-        uint8_t* over = emit_jmp32(e);
-        emit_patch_rel32(e, jump);
-        const size_t len = op_end - e.split_store_op;
-        for (size_t i = 0; i < len; ++i) e.emit8(e.buf[e.split_store_op + i]);
+        Emitter::ColdStub& s = (*e.cold)[e.split_store_stub];
+        e.split_store_stub = -1;
+        s.store_code.assign(e.buf + e.split_store_op, e.buf + op_end);
+        s.store_resume = e.cur();
+        e.cold_reserve += s.store_code.size();
+    }
+}
+
+// The cold stubs of the trace (Emitter::cold), after its last exit.
+inline void emit_cold_stubs(Emitter& e) {
+    if (!e.cold) return;
+    const bool park = e.park_flags;
+    const uint32_t fault_eip = e.fault_eip;
+    for (Emitter::ColdStub& s : *e.cold) {
+        emit_patch_rel32(e, s.miss_rel);
+        e.park_flags = s.parked;
+        e.fault_eip  = s.fault_eip;
+        if (s.flag_free) {               // guest RCX back; then as a parked lookup
+            x64::mov(e, x64::RCX, x64::R15);
+            emit_park_flags(e);
+        }
+        uint8_t* split = nullptr;
+        if (s.size > 1) {
+            // (R14D & 0xFFF) > 4096 - size: the access crosses into the next page
+            x64::mov(e, x64::R9d, x64::R14d);
+            x64::and_(e, x64::R9d, 0xFFF);
+            x64::cmp(e, x64::R9d, int32_t(0x1000u - s.size));
+            split = emit_jcc32(e, 0x7);   // JA
+        }
+        emit_unpark_flags(e);
+        emit_translate_r14(e, s.is_write, s.fault_eip);
+        Emitter::patch_rel32(emit_jmp32(e), s.resume);
+        if (!split) continue;
+        emit_patch_rel32(e, split);
+        emit_unpark_flags(e);
+        emit_split_access_r14(e, GuestAccess{ s.split_access & MEM_ACCESS_SIZE_MASK,
+                                              (s.split_access & MEM_ACCESS_READ) != 0,
+                                              (s.split_access & MEM_ACCESS_WRITE) != 0 });
+        if (!s.store) {
+            Emitter::patch_rel32(emit_jmp32(e), s.split_done);
+            continue;
+        }
+        assert(s.store_resume && "a paged store without emit_guest_access_done");
+        e.copy(s.store_code.data(), s.store_code.size());
         emit_save_flags(e);
         emit_save_all_gp(e);
         emit_ccall_arg0_ctx(e);
         emit_call_abs(e, reinterpret_cast<void*>(mem_commit));
         emit_load_all_gp(e);
         emit_restore_flags(e);
-        emit_patch_rel32(e, over);
+        Emitter::patch_rel32(emit_jmp32(e), s.store_resume);
     }
+    e.cold->clear();
+    e.cold_reserve = 0;
+    e.park_flags = park;
+    e.fault_eip  = fault_eip;
 }
 
 // Call mem_commit() if a bounce-buffer store is outstanding.

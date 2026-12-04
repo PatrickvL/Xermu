@@ -44,8 +44,9 @@ void Executor::report_cpu_stats(bool total) {
     CpuStats& s = *stats;
     CpuStats::Snapshot now = {};
     for (uint32_t i = 0; i < CpuStats::COUNT; ++i) now.n[i] = s.get(CpuStats::Counter(i));
-    now.x[CpuStats::TLB_HIT_R]      = tlb.hits[0];
-    now.x[CpuStats::TLB_HIT_W]      = tlb.hits[1];
+    now.x[CpuStats::TLB_HIT_R]      = tlb.hits[0] + tlb.hits[2];
+    now.x[CpuStats::TLB_HIT_W]      = tlb.hits[1] + tlb.hits[3];
+    now.x[CpuStats::TLB_HIT_FLAGS]  = tlb.hits[2] + tlb.hits[3];
     now.x[CpuStats::TLB_FLUSHES]    = tlb.flushes;
     now.x[CpuStats::TLB_VA_FLUSHES] = tlb.va_flushes;
     std::vector<uint64_t> per_region;
@@ -95,7 +96,7 @@ void Executor::report_cpu_stats(bool total) {
     // At warning, the default threshold: setting XERMU_CPU_STATS asks for it.
     xlog::print(xlog::Level::warning,
         "[cpu-stats] %s %.2f s%s: dispatch %s, hle %s, ff %s | built %s, prot %s, inval %s, reset %s, "
-        "ibtc-clear %s | self-check %s (changed %s) | tlb hit %s/%s (r/w), miss %s, #pf %s, flush %s/%s "
+        "ibtc-clear %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
         "(all/page), split %s | mmio %s/%s (r/w)%s | faults: mmio-patch %s, mmio-emul %s, mmio-step %s, "
         "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%)\n",
         total ? "total over" : "window", secs, total ? "" : ", per second",
@@ -104,7 +105,8 @@ void Executor::report_cpu_stats(bool total) {
         n(CpuStats::CODE_PAGE_INVALIDATED).c_str(), n(CpuStats::TRANSLATION_RESET).c_str(),
         n(CpuStats::IBTC_CLEAR).c_str(),
         n(CpuStats::SELF_CHECK).c_str(), n(CpuStats::SELF_CHECK_CHANGED).c_str(),
-        x(CpuStats::TLB_HIT_R).c_str(), x(CpuStats::TLB_HIT_W).c_str(), n(CpuStats::TLB_MISS).c_str(),
+        x(CpuStats::TLB_HIT_R).c_str(), x(CpuStats::TLB_HIT_W).c_str(), x(CpuStats::TLB_HIT_FLAGS).c_str(),
+        n(CpuStats::TLB_MISS).c_str(),
         n(CpuStats::TLB_WALK_FAULT).c_str(), x(CpuStats::TLB_FLUSHES).c_str(), x(CpuStats::TLB_VA_FLUSHES).c_str(),
         n(CpuStats::SPLIT_ACCESS).c_str(),
         x(CpuStats::MMIO_READS).c_str(), x(CpuStats::MMIO_WRITES).c_str(), top.c_str(),

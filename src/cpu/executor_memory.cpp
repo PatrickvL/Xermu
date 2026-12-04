@@ -426,11 +426,11 @@ uint32_t Executor::walk_va(uint32_t va, bool is_write) const {
 
 uint32_t Executor::translate_va(uint32_t va, bool is_write) {
     // Software TLB lookup.
-    uint32_t vpn = va >> 12;
-    uint32_t tlb_idx = vpn & tlb.mask;
-    auto& te = is_write ? tlb.write_tlb[tlb_idx] : tlb.read_tlb[tlb_idx];
-    if (te.tag == vpn)
-        return te.pa_page | (va & 0xFFF);
+    {
+        const uint32_t tlb_idx = (va >> 12) & tlb.mask;
+        uint32_t pa;
+        if (SoftTlb::lookup(is_write ? tlb.write_tlb[tlb_idx] : tlb.read_tlb[tlb_idx], va, pa)) return pa;
+    }
 
     uint32_t pdir_pa = alias_pa(ctx, ctx.cr3 & GUEST_PAGE_MASK);
     uint32_t pdi     = (va >> 22) & 0x3FF;
@@ -453,9 +453,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
             if (is_write) pde |= PTE_DIRTY;
             memcpy(phys + pde_pa, &pde, 4);
         }
-        // TLB fill (also populate read TLB on write hits for future reads).
-        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
-        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
+        tlb.fill(va, pa, is_write);   // a write walk fills the read TLB too
         return pa;
     }
 
@@ -483,9 +481,7 @@ uint32_t Executor::translate_va(uint32_t va, bool is_write) {
             memcpy(phys + pt_pa, &pte, 4);
         }
 
-        // TLB fill.
-        te.tag = vpn;  te.pa_page = pa & GUEST_PAGE_MASK;
-        if (is_write) { tlb.read_tlb[tlb_idx].tag = vpn; tlb.read_tlb[tlb_idx].pa_page = pa & GUEST_PAGE_MASK; }
+        tlb.fill(va, pa, is_write);
         return pa;
     }
 

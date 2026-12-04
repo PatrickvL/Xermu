@@ -70,8 +70,9 @@ Since guest ISA ≈ host ISA:
 | R13      | `GuestContext*`                                                |
 | R14      | effective-address scratch; holds the guest address, then the   |
 |          | offset from R12 that an access uses                            |
-| R15      | parks guest RAX while the flags are saved with LAHF/SETO;      |
-|          | immediate for per-site write thunks                            |
+| R15      | parks guest RAX while the flags are saved with LAHF/SETO, or   |
+|          | guest RCX in the flag-free TLB lookup; immediate for per-site  |
+|          | write thunks                                                   |
 | R8       | guest ESP when an instruction names ESP as a register operand  |
 | R9–R11   | scratch for the inline TLB lookup and the link-budget check    |
 
@@ -92,14 +93,22 @@ emit_guest_access_done(...)    ; write-back where needed
 
 `emit_guest_access` depends on two per-machine settings:
 
-**Paging (CR0.PG = 1).**  The soft TLB is looked up inline (R9–R11 scratch);
-only a miss calls `translate_va_jit`, which walks the tables, sets A/D bits,
-fills the TLB or raises #PF.  Separate read and write TLBs mean a store after a
-load still walks once to set the dirty bit.  Multi-byte accesses that cross a
-page boundary go to `mem_access_split`, which translates both pages; if the
-physical pages are not contiguous the access runs against a bounce buffer
-(gathered first for reads; for stores an out-of-line copy of the instruction
-plus `mem_commit` scatters it back).
+**Paging (CR0.PG = 1).**  The soft TLB (65536 direct-mapped entries of VPN
+tag and PA − VA, addressed from R13) is looked up inline (R9–R11 scratch): a
+hit is an index, a tag compare against the VPN of the access's *last* byte
+and one ADD, with no taken branch.  Everything else is cold code after the
+trace's last exit: a miss calls `translate_va_jit`, which walks the tables,
+sets A/D bits, fills the TLB or raises #PF.  Separate read and write TLBs
+mean a store after a load still walks once to set the dirty bit.  Since the
+tag is compared with the last byte's page, a multi-byte access that crosses a
+page boundary misses too, and its cold stub sends it to `mem_access_split`,
+which translates both pages; if the physical pages are not contiguous the
+access runs against a bounce buffer (gathered first for reads; for stores a
+cold copy of the instruction plus `mem_commit` scatters it back).  Where the
+guest flags are live and the host has BMI2, the lookup does not touch them
+(SHRX, MOVZX, NOT/LEA and JRCXZ, guest RCX parked in R15): parking them with
+LAHF/SAHF chains every access to the one before and costs about twice the
+lookup.
 
 **Memory mode** (`Executor::memory_mode`, `xermu::MemoryMode`):
 

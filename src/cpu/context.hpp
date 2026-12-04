@@ -12,13 +12,17 @@ struct CpuStats;
 // (emit_tlb_lookup_r14), so the layout matters.
 // ---------------------------------------------------------------------------
 struct SoftTlb {
-    static constexpr int BITS = 12;
-    static constexpr int SIZE = 1 << BITS;   // 4096 entries
+    // 65536 entries: the JIT code's flag-free lookup takes the index with a
+    // MOVZX of 16 bits (emit_tlb_lookup_r14).  1 MB in all; a full flush
+    // (CR3 load) is rare under the Xbox kernels.
+    static constexpr int BITS = 16;
+    static constexpr int SIZE = 1 << BITS;
     static constexpr uint32_t INVALID_TAG = 0xFFFFFFFF;
 
     struct Entry {
         uint32_t tag;       // VPN (VA >> 12), INVALID_TAG = empty
-        uint32_t pa_page;   // physical page base (PA & ~0xFFF)
+        uint32_t pa_delta;  // PA - VA of the page (mod 2^32): PA = VA + pa_delta,
+                            // one ADD in the JIT code
     };
 
     Entry read_tlb[SIZE];
@@ -28,8 +32,9 @@ struct SoftTlb {
     // bake it in: set it before any are built.
     uint32_t mask = SIZE - 1;
     // Hits counted by JIT code built with XERMU_CPU_STATS on (cpu_stats.hpp):
-    // [0] reads, [1] writes.
-    uint64_t hits[2] = {};
+    // [0] reads, [1] writes; [2], [3] those with the guest flags live
+    // across the lookup (parked, or kept by the flag-free lookup).
+    uint64_t hits[4] = {};
     // Flushes (cpu_stats.hpp); counted always, they are rare.
     uint64_t flushes = 0, va_flushes = 0;
 
@@ -44,6 +49,20 @@ struct SoftTlb {
         uint32_t idx = vpn & mask;
         if (read_tlb[idx].tag == vpn)  read_tlb[idx].tag = INVALID_TAG;
         if (write_tlb[idx].tag == vpn) write_tlb[idx].tag = INVALID_TAG;
+    }
+    // The PA of `va` if `e` (its entry) maps it.
+    static bool lookup(const Entry& e, uint32_t va, uint32_t& pa) {
+        if (e.tag != (va >> 12)) return false;
+        pa = va + e.pa_delta;
+        return true;
+    }
+    // A walk's result for `va` (pa = its PA): into the write TLB too for a
+    // write walk (the dirty bit is then set), always into the read TLB.
+    void fill(uint32_t va, uint32_t pa, bool is_write) {
+        const uint32_t vpn = va >> 12, idx = vpn & mask;
+        const Entry e = { vpn, (pa & ~0xFFFu) - (va & ~0xFFFu) };
+        read_tlb[idx] = e;
+        if (is_write) write_tlb[idx] = e;
     }
     // Use only the first `n` entries (a power of two, 1..SIZE).
     void set_entries(uint32_t n) {
