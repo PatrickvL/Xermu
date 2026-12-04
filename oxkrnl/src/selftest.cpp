@@ -1380,6 +1380,27 @@ __attribute__((noinline)) void test_fatx_dirs() {
     if (d) NtClose(d);
     check("FATX: enumerate a directory with wildcards", ok);
 
+    // "~*.*" matches a name without a dot: a '.' followed only by '*' also
+    // matches the end of the name (50 Cent: Bulletproof's save "~P49E71C1B").
+    {
+        HANDLE f = nullptr;
+        s = st_create(&f, "dir\\~P49E71C1B", ST_GENERIC_WRITE, ST_FILE_CREATE, ST_FILE_NON_DIRECTORY_FILE);
+        ok = NT_SUCCESS(s);
+        if (f) NtClose(f);
+        s = st_create(&d, "dir", ST_GENERIC_READ, ST_FILE_OPEN, ST_FILE_DIRECTORY_FILE);
+        ok = ok && NT_SUCCESS(s);
+        char tilde_buf[] = "~*.*";
+        ANSI_STRING tilde = {4, 5, tilde_buf};
+        s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                                 &tilde, TRUE);
+        ok = ok && NT_SUCCESS(s) && info.FileNameLength == 10 && info.FileName[0] == '~';
+        s = NtQueryDirectoryFile(d, nullptr, nullptr, nullptr, &iosb, &info, sizeof info, ST_FileDirectoryInformation,
+                                 nullptr, FALSE);
+        ok = ok && s == STATUS_NO_MORE_FILES;
+        if (d) NtClose(d);
+        check("FATX: \"~*.*\" matches a name without a dot", ok);
+    }
+
     // A name relative to an open directory (OBJECT_ATTRIBUTES.RootDirectory a
     // file handle), as XAPI's save game enumeration opens each entry
     // (Blowout's SaveMeta.xbx).

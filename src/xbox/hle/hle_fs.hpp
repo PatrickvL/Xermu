@@ -819,7 +819,9 @@ public:
         return false;
     }
 
-    // Case-insensitive '*' / '?' match (Xbox masks; "*.*" matches all).
+    // Case-insensitive '*' / '?' match (Xbox masks; "*.*" matches all).  At
+    // the end of the name, a '.' followed only by '*' matches too: "~*.*"
+    // finds a name without a dot (50 Cent: Bulletproof's save "~P49E71C1B").
     static bool wildcard_match(const std::string& mask, const std::string& name) {
         if (mask == "*" || mask == "*.*") return true;
         size_t m = 0, n = 0, star = std::string::npos, back = 0;
@@ -834,7 +836,11 @@ public:
                 return false;
             }
         }
-        while (m < mask.size() && mask[m] == '*') ++m;
+        while (m < mask.size()) {
+            if (mask[m] == '*') ++m;
+            else if (mask[m] == '.' && mask.find_first_not_of('*', m + 1) == std::string::npos) m = mask.size();
+            else break;
+        }
         return m == mask.size();
     }
 

@@ -834,8 +834,19 @@ static bool XdvdfsMatchMask(const CHAR *Name, ULONG NameLength, const CHAR *Mask
 			return false;
 		}
 	}
+	// The end of the name: what is left of the mask must be '*'s, or a '.'
+	// followed only by '*'s ("~*.*" matches a name without a dot).
 	while (m < MaskLength && Mask[m] == '*') {
 		++m;
+	}
+	if (m < MaskLength && Mask[m] == '.') {
+		ULONG k = m + 1;
+		while (k < MaskLength && Mask[k] == '*') {
+			++k;
+		}
+		if (k == MaskLength) {
+			m = k;
+		}
 	}
 	return m == MaskLength;
 }

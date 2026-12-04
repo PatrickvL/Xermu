@@ -183,6 +183,13 @@ static void test_directory_enumeration(HleFs& fs) {
     CHECK(!HleFs::wildcard_match("cache0??.map", "cache0123.map"));
     CHECK(HleFs::wildcard_match("*save*", "my_SAVE_1"));
     CHECK(!HleFs::wildcard_match("*.xbe", "default.xbx"));
+    // A '.' followed only by '*' also matches the end of the name (50 Cent:
+    // Bulletproof finds its save "~P49E71C1B" with "~*.*").
+    CHECK(HleFs::wildcard_match("~*.*", "~P49E71C1B"));
+    CHECK(HleFs::wildcard_match("~*.*", "~a.b"));
+    CHECK(HleFs::wildcard_match("save.*", "SAVE"));
+    CHECK(!HleFs::wildcard_match("~*.*", "P49E71C1B"));
+    CHECK(!HleFs::wildcard_match("*.x*", "nodot"));
 }
 
 static void test_raw_partitions(HleFs& fs, const fsys::path& hdd, const fsys::path& dvd) {
