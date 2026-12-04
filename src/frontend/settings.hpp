@@ -23,7 +23,7 @@ namespace frontend {
 // Frontend shortcuts (SDL scancode names); never forwarded to the guest.
 struct Hotkeys {
     std::string release_mouse = "Escape";   // release the captured mouse
-    std::string library       = "F1";       // stop the title, back to the library
+    std::string library       = "F1";       // the library over the paused title, and back
     std::string settings      = "F2";       // show / hide the settings panel
     std::string restart       = "F5";       // restart the running title
     std::string fullscreen    = "F11";

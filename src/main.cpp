@@ -945,6 +945,20 @@ struct App {
     bool                   pads_wait_release = false;
     bool                   menu_paused = false;      // the controller menu or the settings paused the title
     bool                   ui_over_title = false;    // last frame: the menu, settings or browser were open
+    // The library over the running title (F1, "Library"): the title is
+    // paused behind it; F1 or Esc goes back to it, a launch replaces it.
+    bool                   library_over_title = false;
+    void show_library() {
+        if (state == AppState::Menu) return;
+        library_over_title = true;
+        capture_mouse(false);
+        ui.focus_search = true;
+        log("[ui] The library, over the title");
+    }
+    void back_to_title() {
+        library_over_title = false;
+        ui.focus_library = false;
+    }
     frontend::HoldTrigger  menu_hold;                // Back + Start held: the controller menu
     std::string            home;                     // $HOME (file browser, suggestions)
 
@@ -1045,6 +1059,7 @@ struct App {
 
     // Stop the title and drop the emulated machine (back to the library).
     void stop_title() {
+        library_over_title = false;
         capture_mouse(false);
         menu_paused = false;
         pads_wait_release = true;   // the press that got here stays out of the next title
@@ -1715,7 +1730,7 @@ struct App {
         const frontend::Hotkeys& h = settings.hotkeys;
         if (key == h.release_mouse && mouse_captured) { capture_mouse(false); return true; }
         if (key == h.library) {
-            if (state != AppState::Menu) { stop_title(); log("[ui] Back to the library"); }
+            if (state != AppState::Menu) { if (library_over_title) back_to_title(); else show_library(); }
             return true;
         }
         if (key == h.settings) {
@@ -2024,9 +2039,14 @@ struct ScriptHost : frontend::UiScriptHost {
         if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
         if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
         if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        if (l.verb == "launch") { app.launch_xbe(l.arg); return true; }
         // expect WHAT ARGS
         const size_t sp = l.arg.find(' ');
         const std::string what = l.arg.substr(0, sp), arg = sp == std::string::npos ? "" : l.arg.substr(sp + 1);
+        if (what == "library") {   // the library over the running title: over | closed
+            detail = std::string("library ") + (app.library_over_title ? "over" : "closed");
+            return arg == (app.library_over_title ? "over" : "closed");
+        }
         if (what == "state") {
             const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running"
                             : app.state == AppState::Starting ? "starting" : "halted";
@@ -2512,6 +2532,15 @@ int main(int argc, char** argv) {
             switch (event.type) {
             case SDL_EVENT_KEY_DOWN: {
                 const std::string key = SDL_GetScancodeName(event.key.scancode);
+                // The library over the title: F1 or Esc go back to it (before
+                // the search box, which has the keyboard there).
+                if (app.library_over_title && !event.key.repeat &&
+                    (key == app.settings.hotkeys.library || key == "Escape") &&
+                    !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active) {
+                    app.back_to_title();
+                    used = true;
+                    break;
+                }
                 if (!event.key.repeat && (app.mouse_captured || !io.WantTextInput) &&
                     app.hotkey(key, want_fullscreen)) {
                     used = true;
@@ -2626,6 +2655,15 @@ int main(int argc, char** argv) {
         // focus and no ImGui widget wants them; the mouse only when captured.
         const uint64_t ticks = SDL_GetTicksNS();
         const float dt = std::clamp(float(double(ticks - last_ticks) * 1e-9), 1e-4f, 0.1f);
+        // The UI thread held up (a blocking call on it): say so, it shows as
+        // a frozen window.  Not for the first frames (the window comes up).
+        if (frame_number > 2 && ticks - last_ticks > 250'000'000ull) {
+            char msg[96];
+            snprintf(msg, sizeof msg, "[ui] the window did not update for %.0f ms",
+                     double(ticks - last_ticks) * 1e-6);
+            app.log(msg);
+            xlog::print(xlog::Level::warning, "%s\n", msg);
+        }
         last_ticks = ticks;
         app.update_input(dt, focused);
 
@@ -2635,12 +2673,12 @@ int main(int argc, char** argv) {
         // Over a running title the UI pauses it and has the pad
         // (update_input), however it was opened (pad, F2, the menu bar).
         {
-            const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open;
+            const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open || app.library_over_title;
             if (over && !app.ui_over_title) app.pause_for_ui();
             app.ui_over_title = over;
             if (app.ui.rebind.active) app.pads_wait_release = true;
             const frontend::UiState& u = app.ui;
-            const bool ui_front = app.state == AppState::Menu || u.show_quick_menu || u.show_settings ||
+            const bool ui_front = app.state == AppState::Menu || app.library_over_title || u.show_quick_menu || u.show_settings ||
                                   u.browser.open || !u.error_title.empty();
             if (ui_front && !u.rebind.active && !app.pads_wait_release)
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -2681,6 +2719,7 @@ int main(int argc, char** argv) {
         frontend::UiState& ui = app.ui;
         ui.begin_frame();
         ui.running = app.state != AppState::Menu;
+        ui.library_over_title = app.library_over_title;
         app.poll_library_scan();
         app.poll_unpack();
         ui.halted = app.state == AppState::Halted;
@@ -2762,7 +2801,7 @@ int main(int argc, char** argv) {
                 break;
             }
         }
-        if (app.state == AppState::Menu) frontend::draw_library(ui);
+        if (app.state == AppState::Menu || app.library_over_title) frontend::draw_library(ui);
         else frontend::draw_running_bar(ui);
         frontend::draw_settings(ui);
         frontend::draw_log_window(ui);
@@ -2773,7 +2812,7 @@ int main(int argc, char** argv) {
         frontend::draw_error(ui);
         ImGui::Render();
 
-        app.kbm_allowed = app.state == AppState::Running && focused && !ui.rebind.active &&
+        app.kbm_allowed = app.state == AppState::Running && !app.library_over_title && focused && !ui.rebind.active &&
                           (app.mouse_captured || !io.WantCaptureKeyboard);
 
         // Requests from the UI.
@@ -2804,7 +2843,9 @@ int main(int argc, char** argv) {
         if (act.fullscreen) want_fullscreen = true;
         if (act.pause) app.set_paused(!app.paused);
         if (act.screenshot) app.screenshot_requested = true;
-        if (act.library && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Back to the library"); }
+        if (act.library && app.state != AppState::Menu) app.show_library();
+        if (act.back_to_title) app.back_to_title();
+        if (act.stop_title && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped the title"); }
         if (act.restart && app.last.kind != Launch::Kind::None) app.boot(app.last);
         if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
         if (act.eject) app.eject();
@@ -2829,7 +2870,7 @@ int main(int argc, char** argv) {
         }
         // The controller menu paused the title: resume once the menu and
         // what it opened (settings, browser) are closed.
-        if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open) {
+        if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open && !app.library_over_title) {
             app.menu_paused = false;
             app.set_paused(false);
             app.pads_wait_release = true;

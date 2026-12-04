@@ -19,9 +19,11 @@
 //   menu                      open / close the quick menu
 //   settings                  open / close the settings window
 //   pick PATH                 the next file dialog picks PATH
+//   launch PATH               start PATH as the library does (a double-click)
 //   wait SECONDS
 //   expect WHAT ARGS          wait until it holds (WHAT: state, tray,
 //                             disc, notice, setting, avpack, noav, next,
+//                             library: over|closed (the library over the title),
 //                             picture: the title has shown frames, ide:
 //                             instant|accurate, present: <preset> [<monitor>],
 //                             uiscale: <percent> (in effect, font built),
@@ -65,7 +67,7 @@ public:
         std::istringstream in(text);
         std::string raw;
         int n = 0;
-        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "wait", "expect", "quit"};
+        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit"};
         while (std::getline(in, raw)) {
             ++n;
             std::string t = trim(raw);

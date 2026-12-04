@@ -306,7 +306,7 @@ needs its whole game folder (or its XISO), not just the `.xbe`: see
 |---|---|
 | Click in the game | capture the mouse |
 | Esc | release the mouse |
-| F1 | back to the library |
+| F1 | the library over the running title (paused); F1 or Esc there goes back to it, starting a title replaces it |
 | F2 | settings |
 | F3 | FPS / emulation speed overlay |
 | F5 | restart the title |

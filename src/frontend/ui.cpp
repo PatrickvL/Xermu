@@ -735,7 +735,7 @@ std::string* hotkey_slot(Hotkeys& h, int index) {
 }
 
 const char* hotkey_label(int index) {
-    static const char* kLabels[kHotkeyCount] = {"Release the mouse", "Back to the library", "Settings panel",
+    static const char* kLabels[kHotkeyCount] = {"Release the mouse", "The library (the title waits)", "Settings panel",
                                                 "Restart the title", "Fullscreen",
                                                 "Pause / resume", "Screenshot", "FPS overlay",
                                                 "Eject / close the tray", "Next disc", "Power button"};
@@ -778,6 +778,18 @@ void draw_library(UiState& ui) {
     char settings_label[48];
     snprintf(settings_label, sizeof settings_label, "Settings (%s)", s.hotkeys.settings.c_str());
     if (ImGui::Button(settings_label)) ui.show_settings = !ui.show_settings;
+
+    if (ui.library_over_title) {
+        ImGui::TextColored(kAccent, "%s is paused.", ui.title.empty() ? "The title" : ui.title.c_str());
+        ImGui::SameLine();
+        char back[64];
+        snprintf(back, sizeof back, "Back to it (%s / Esc)", s.hotkeys.library.c_str());
+        if (ImGui::Button(back)) ui.act.back_to_title = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Stop it")) ui.act.stop_title = true;
+        ImGui::SameLine();
+        ImGui::TextColored(kDim, "Starting another title stops it.");
+    }
 
     if (ui.scan.active) {
         // The scan fills the list in as it goes (archives last: each is
@@ -1199,7 +1211,7 @@ void draw_quick_menu(UiState& ui) {
                 if (btn(ui.power_pending ? "Powering off..." : "Power off", !ui.power_pending)) { ui.act.power = true; close = true; }
                 ImGui::EndDisabled();
             }
-            if (btn("Back to the library")) { ui.act.library = true; close = true; }
+            if (btn("The library")) { ui.act.library = true; close = true; }
         } else {
             if (item("Open a title or disc image...")) { ui.act.open_xbe = true; close = true; }
             if (btn("Add a library folder...")) { ui.act.browse_folder = true; close = true; }

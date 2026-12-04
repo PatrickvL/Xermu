@@ -55,6 +55,7 @@ struct UiState {
         std::string title;
         uint64_t done = 0, total = 0;   // bytes of the archive file read
     } unpack;
+    bool library_over_title = false;   // the library shows over the (paused) running title
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;
@@ -150,6 +151,8 @@ struct UiState {
         bool browse_dvd = false;      // file dialog for the DVD drive's disc image
         bool rescan = false;
         bool cancel_unpack = false;   // stop unpacking the title from its archive
+        bool back_to_title = false;   // close the library over the running title
+        bool stop_title = false;      // stop the title (from the library over it)
         bool fullscreen = false;
         bool pause = false;           // toggle pause
         bool screenshot = false;

@@ -38,6 +38,9 @@ def script(other, xkernel):
         'expect ide accurate',
         'expect standard ntsc-m',   # Auto without an imported EEPROM
         'wait 3',
+        # F1: the library over the paused title; F1 or Esc back to it.
+        'key F1', 'expect library over', 'expect state running', 'key Escape', 'expect library closed',
+        'key F1', 'expect library over', 'key F1', 'expect library closed',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',
         'key F7', 'expect tray closed within 20',
