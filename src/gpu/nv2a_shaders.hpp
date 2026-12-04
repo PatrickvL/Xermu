@@ -16,3 +16,5 @@
 #include "nv2a_draw.vert.glsl.h"
 #include "nv2a_draw.frag.glsl.h"
 #include "nv2a_draw.frag.portable.h"     // without the pixel interlock
+#include "nv2a_draw.vert.vxf.h"          // stream vertices from the pre-transform pass
+#include "nv2a_vxf.comp.glsl.h"          // vertex pre-transform pass

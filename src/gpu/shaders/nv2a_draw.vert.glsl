@@ -136,32 +136,25 @@ uint fill_edge(uint draw, uint prim, uint e) {
     return p * m + j;
 }
 
-// ===================== Vertex program interpreter ==========================
+#include "nv2a_xform_draw.glsl"
 
-uint g_draw;
-
-vec4 vsh_const(uint i) {
-    uint b = vconst_dword(g_vstate_consts, min(i, 191u));
-    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
-                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-}
-// A draw's vertex program cannot write constant memory (only a state
-// shader, see LAUNCH_TRANSFORM_PROGRAM, can).
-void vsh_const_write(uint i, vec4 v, uint mask) {}
-
-// ===================== Vertex attribute decode =============================
-// Attributes the draw has no array for take the current value of the
-// draw's vertex state (the fetch itself: nv2a_fetch.glsl).
-
-vec4 current_attribute(uint i) {
-    uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
-    return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
-                uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-}
-
-#include "nv2a_vsh.glsl"
-#include "nv2a_fetch.glsl"
-#include "nv2a_xform.glsl"
+// NV2A_VXF variant: the stream vertices come transformed from the vertex
+// pre-transform pass (nv2a_vxf.comp.glsl): the records hold the outputs
+// after specular_outputs() and the point size, so the transform itself is
+// not run here (and is left out of the shader).
+#ifdef NV2A_VXF
+layout(set = 0, binding = 5) readonly buffer VxfBuffer { uint data[]; } vxf;
+#include "nv2a_vxf.glsl"
+float g_vxf_psize;
+vec4 vxf_transform(uint draw, uint s) { return vxf_load(vxf.data[draw] + s, g_vxf_psize); }
+#define TRANSFORM_VERTEX(draw, s) vxf_transform(draw, s)
+#define SPECULAR_OUTPUTS(program)
+#define POINT_SIZE(program) g_vxf_psize
+#else
+#define TRANSFORM_VERTEX(draw, s) transform_vertex(draw, s)
+#define SPECULAR_OUTPUTS(program) specular_outputs(program)
+#define POINT_SIZE(program) point_size(program)
+#endif
 
 // The fog output: x = t, the fog distance · scale (an NV2A multiply: 0 if
 // either is 0), interpolated for fog_curve() per pixel; y = the weight of
@@ -380,10 +373,10 @@ void main() {
         if (ii == 2u && extra == 2u) { tri_z.y = screen.z; tri_s1 = screen; }   // (tri1's)
         corner2 = other;
         other = screen;
-        screen = transform_vertex(draw, sv);
+        screen = TRANSFORM_VERTEX(draw, sv);
         if (sv == provoking) {
             vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
-            specular_outputs(program);
+            SPECULAR_OUTPUTS(program);
             flat_regs = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
             o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
         }
@@ -416,7 +409,7 @@ void main() {
     if (point) {
         // POINTS: a screen-aligned square of the point size (in pixels,
         // whatever the anti-aliasing), the corner as sprite coordinate.
-        screen.xy += (corner - 0.5) * point_size(program) / aa;
+        screen.xy += (corner - 0.5) * POINT_SIZE(program) / aa;
         v_point = corner;
     } else if (line) {
         // LINES / LINE_LOOP / LINE_STRIP: a quad SET_LINE_WIDTH (6.3) wide
@@ -502,7 +495,7 @@ void main() {
         v_wslope = w_offset_slope(tp, vec3(w, clamp_away_zero_inf(tri_s0.w), clamp_away_zero_inf(tri_s1.w)));
     }
 
-    specular_outputs(program);
+    SPECULAR_OUTPUTS(program);
     if (flat_shade) {
         o_regs[3] = flat_regs[0]; o_regs[4] = flat_regs[1];
         o_regs[7] = flat_regs[2]; o_regs[8] = flat_regs[3];

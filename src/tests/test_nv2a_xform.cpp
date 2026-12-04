@@ -72,32 +72,21 @@ struct Xform {
 
 #include "gpu/shaders/nv2a_common.glsl"
 
-    uint g_draw;
-    vec4 vsh_const(uint i) {
-        uint b = vconst_dword(g_vstate_consts, min(i, 191u));
-        return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
-                    uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-    }
-    void vsh_const_write(uint, vec4, uint) {}
-    vec4 current_attribute(uint i) {
-        uint b = g_vstate_regs + VSTATE_CUR_ATTR + i * 4u;
-        return vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
-                    uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-    }
-
-#include "gpu/shaders/nv2a_vsh.glsl"
-#include "gpu/shaders/nv2a_fetch.glsl"
-#include "gpu/shaders/nv2a_xform.glsl"
+#include "gpu/shaders/nv2a_xform_draw.glsl"
+    struct Vxf { Data data; } vxf;
+#define NV2A_VXF_WRITE
+#include "gpu/shaders/nv2a_vxf.glsl"
 };
 
 
 // ---- Test harness ----
-std::vector<uint> g_state(4u << 20), g_ram(1u << 20);   // 16 MB state, 4 MB RAM
+std::vector<uint> g_state(4u << 20), g_ram(1u << 20), g_vxf(1u << 16);   // 16 MB state, 4 MB RAM
 
 Xform make() {
     Xform x;
     x.gpu.data.s = g_state.data();
     x.ram.d = {g_ram.data(), uint(g_ram.size()) - 1u};
+    x.vxf.data.s = g_vxf.data();
     return x;
 }
 void setf(uint dw, float v) { g_state[dw] = floatBitsToUint(v); }
@@ -183,6 +172,19 @@ int main() {
         check("fixed function oB0", x.o_regs[7], vec4(0.0f, 0.0f, 0.0f, 1.0f));
         x.specular_outputs(false);   // SPECULAR_ENABLE off: oD1 (0, 0, 0, 1)
         check("specular off", x.o_regs[4], vec4(0.0f, 0.0f, 0.0f, 1.0f));
+        // 3. The record of this vertex: stored and loaded back.
+        float psize = x.point_size(false);
+        x.o_regs[9] = vec4(0.25f, 0.5f, 0.75f, 1.0f);
+        x.vxf_store(7u, screen, psize);
+        Xform y = make();
+        float psize2 = -1.0f;
+        vec4 s2 = y.vxf_load(7u, psize2);
+        check("record screen", s2, screen);
+        check("record oD0", y.o_regs[3], x.o_regs[3]);
+        check("record oD1", y.o_regs[4], x.o_regs[4]);
+        check("record oB0", y.o_regs[7], x.o_regs[7]);
+        check("record tex0", y.o_regs[9], vec4(0.25f, 0.5f, 0.75f, 1.0f));
+        check("record fog, point size", vec4(y.o_regs[5].x, psize2, 0.0f, 0.0f), vec4(x.o_regs[5].x, psize, 0.0f, 0.0f));
     }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;

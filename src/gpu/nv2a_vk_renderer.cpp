@@ -235,6 +235,41 @@ bool Nv2aVkRenderer::create_state_buffer() {
     return true;
 }
 
+// The vertex pre-transform records (see vxf_buffer).  Without them (off, or
+// no memory) a buffer of one record keeps binding 5 valid.
+bool Nv2aVkRenderer::create_vxf_buffer() {
+    static const bool on = [] { const char* e = getenv("XERMU_VXF"); return !(e && e[0] == '0'); }();
+    constexpr uint32_t RECORDS = 1u << 18;   // 40 MB
+    constexpr uint32_t RECORD_DWORDS = 40, HEADER_DWORDS = GpuBufferLayout::MAX_DRAWS;   // (nv2a_vxf.glsl)
+    auto make = [&](uint32_t records) {
+        VkBufferCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        ci.size  = VkDeviceSize(4) * (HEADER_DWORDS + VkDeviceSize(records) * RECORD_DWORDS);
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        if (vkCreateBuffer(device, &ci, nullptr, &vxf_buffer) != VK_SUCCESS) { vxf_buffer = VK_NULL_HANDLE; return false; }
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, vxf_buffer, &req);
+        uint32_t mt = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+        if (mt == UINT32_MAX) mt = find_memory_type(req.memoryTypeBits, 0);
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = mt;
+        if (mt == UINT32_MAX || vkAllocateMemory(device, &ai, nullptr, &vxf_memory) != VK_SUCCESS) {
+            vkDestroyBuffer(device, vxf_buffer, nullptr);
+            vxf_buffer = VK_NULL_HANDLE; vxf_memory = VK_NULL_HANDLE;
+            return false;
+        }
+        vk_check(vkBindBufferMemory(device, vxf_buffer, vxf_memory, 0), "bind vxf");
+        return true;
+    };
+    vxf_records = 0;
+    if (on && make(RECORDS)) { vxf_records = RECORDS; return true; }
+    if (on) xlog::print(xlog::Level::warning, "[nv2a_vk] no memory for the vertex pre-transform records: off\n");
+    return make(1);
+}
+
 void Nv2aVkRenderer::reset_state() {
     if (state_ptr) power_on_state(state_ptr);
     // The CPU pusher's host copy: the whole state buffer; refreshed per
@@ -427,7 +462,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_descriptors() {
-    VkDescriptorSetLayoutBinding b[5] = {};
+    VkDescriptorSetLayoutBinding b[6] = {};
     for (uint32_t i = 0; i < 2; ++i) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -440,10 +475,14 @@ bool Nv2aVkRenderer::create_descriptors() {
         b[i].descriptorCount = 1;
         b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
     }
+    b[5].binding = 5;   // vertex pre-transform records
+    b[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[5].descriptorCount = 1;
+    b[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 5;
+    dci.bindingCount = 6;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -457,7 +496,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
     VkDescriptorPoolSize sizes[2] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 2 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
     };
     VkDescriptorPoolCreateInfo pci = {};
@@ -483,6 +522,10 @@ bool Nv2aVkRenderer::create_descriptors() {
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wr.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+    VkDescriptorBufferInfo vi = { vxf_buffer, 0, VK_WHOLE_SIZE };
+    wr.dstBinding = 5;
+    wr.pBufferInfo = &vi;
     vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
     return true;
 }
@@ -741,10 +784,12 @@ VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t 
     ci.stage.pName = "main";
     ci.stage.pSpecializationInfo = spec;
     ci.layout = layout;
+    if (caps.pipeline_stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     VkPipeline p = VK_NULL_HANDLE;
     vk_check(vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &ci, nullptr, &p),
              "compute pipeline");
     vkDestroyShaderModule(device, m, nullptr);
+    if (caps.pipeline_stats && p) log_pipeline_stats(p);
     return p;
 }
 
@@ -903,6 +948,21 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
                                        spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
                                        rt_render_pass, 0);
     });
+    if (vxf_records) {
+        start_pipeline_build("vertex pre-transform", spv_nv2a_vxf_comp_size, &vxf_pipeline, [this] {
+            return create_compute_pipeline(spv_nv2a_vxf_comp, spv_nv2a_vxf_comp_size);
+        });
+        start_pipeline_build("draw (vxf)", spv_nv2a_draw_vert_vxf_size + (caps.interlock ? spv_nv2a_draw_frag_size
+                                                                                     : spv_nv2a_draw_frag_portable_size),
+                             &draw_vxf_pipeline, [this] {
+            return caps.interlock
+                ? create_graphics_pipeline(spv_nv2a_draw_vert_vxf, spv_nv2a_draw_vert_vxf_size,
+                                           spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
+                : create_graphics_pipeline(spv_nv2a_draw_vert_vxf, spv_nv2a_draw_vert_vxf_size,
+                                           spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
+                                           rt_render_pass, 0);
+        });
+    }
     if (present_pass)
         start_pipeline_build("scanout", spv_scanout_vert_size + spv_scanout_frag_size, &scanout_pipeline,
                              [this, present_pass] {
@@ -979,6 +1039,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     }
 
     if (!create_state_buffer()) return false;
+    if (!create_vxf_buffer()) return false;
     if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
     if (!create_pipelines(present_pass)) return false;
@@ -1045,6 +1106,10 @@ void Nv2aVkRenderer::destroy() {
     if (surface_clear_pipeline) vkDestroyPipeline(device, surface_clear_pipeline, nullptr);
     if (draw_cull_pipeline) vkDestroyPipeline(device, draw_cull_pipeline, nullptr);
     if (draw_pipeline)    vkDestroyPipeline(device, draw_pipeline, nullptr);
+    if (draw_vxf_pipeline) vkDestroyPipeline(device, draw_vxf_pipeline, nullptr);
+    if (vxf_pipeline)     vkDestroyPipeline(device, vxf_pipeline, nullptr);
+    if (vxf_buffer)       vkDestroyBuffer(device, vxf_buffer, nullptr);
+    if (vxf_memory)       vkFreeMemory(device, vxf_memory, nullptr);
     if (scanout_pipeline) vkDestroyPipeline(device, scanout_pipeline, nullptr);
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
@@ -1113,6 +1178,44 @@ void Nv2aVkRenderer::set_overlay(const Overlay& o) {
 void Nv2aVkRenderer::sync_ram_to_gpu() {
     if (ram_mirror && guest_ram)
         memcpy(ram_mirror, guest_ram, ram_bytes);
+}
+
+// The vertex pre-transform pass: each stream vertex of the range's draws
+// transformed once into a record, which the draws' vertex shader reads.
+bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
+    if (!vxf_records || !vxf_pipeline || !draw_vxf_pipeline) return false;
+    const auto* base = static_cast<const uint8_t*>(state_ptr);
+    const auto* cmds = reinterpret_cast<const GpuDrawCommand*>(base + GpuBufferLayout::DRAW_CMD_OFFSET);
+    const auto* snaps = reinterpret_cast<const DrawStateSnapshot*>(base + GpuBufferLayout::DRAW_STATE_OFFSET);
+    const uint32_t end = range.first + range.count;
+    // A long draw is drawn in several parts: its stream vertices are
+    // transformed in its first part only, and the later parts read the same
+    // records (the records stay in place for the whole batch).
+    if (range.first == 0 && range.head == 0) { vxf_used = 0; vxf_open_ok = false; }
+    const bool continued = range.head != 0;
+    if (continued && !vxf_open_ok) return false;
+    const uint32_t from = range.first + (continued ? 1u : 0u);
+    if (from >= end) return true;   // only the continued draw: its records are ready
+    uint64_t total = 0;
+    for (uint32_t i = from; i < end; ++i)
+        if (cmds[i].instance_count) total += snaps[cmds[i].first_instance].stream_vertex_count;
+    if (vxf_used + total > vxf_records) { vxf_open_ok = false; return false; }
+    // One dispatch per draw (its stream vertices), records in draw order;
+    // invocation 0 writes the draw's first record into the header.
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vxf_pipeline);
+    uint32_t first = vxf_used;
+    for (uint32_t i = from; i < end; ++i) {
+        if (!cmds[i].instance_count) continue;
+        const uint32_t draw = cmds[i].first_instance, n = snaps[draw].stream_vertex_count;
+        PushConstants vpc = { draw, first, n, 0 };
+        vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof vpc, &vpc);
+        vkCmdDispatch(cmd, std::max((n + 63) / 64, 1u), 1, 1);
+        first += n;
+    }
+    vxf_used = first;
+    vxf_open_ok = true;
+    barrier_all(cmd);
+    return true;
 }
 
 // One pusher iteration, all GPU-driven: parse until the end of a batch,
@@ -1192,9 +1295,12 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     rp.renderPass = rt_render_pass;
     rp.framebuffer = rt_framebuffer;
     rp.renderArea.extent = { rt_width, rt_height };
+    // CPU-known draws: their stream vertices transformed once, before the
+    // render pass (see record_vxf); the draws then read them.
+    const bool vxf = range && record_vxf(cmd, *range);
     profiler.begin_draw_stats(cmd, iteration);
     vkCmdBeginRenderPass(cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, draw_pipeline);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vxf ? draw_vxf_pipeline : draw_pipeline);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
     // Render target size, internal render scale, depth unclipped.
     PushConstants dpc = { rt_width, rt_height, render_scale, caps.depth_clamp ? 1u : 0u };

@@ -353,10 +353,22 @@ struct Nv2aVkRenderer {
     bool             ram_imported   = false;           // ram_buffer aliases guest_ram
     void*            import_view    = nullptr;         // our own mapping of the RAM's backing object
     bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
+    // Vertex pre-transform records (nv2a_vxf.glsl), device local: the
+    // CPU-known raster parts transform each stream vertex once
+    // (nv2a_vxf.comp.glsl) and draw with the NV2A_VXF vertex shader.
+    // XERMU_VXF=0: off (every list vertex transformed in the draw).
+    VkBuffer         vxf_buffer     = VK_NULL_HANDLE;
+    VkDeviceMemory   vxf_memory     = VK_NULL_HANDLE;
+    uint32_t         vxf_records    = 0;               // capacity (0: off)
+    // Records in use by the batch's earlier raster parts (a draw split in
+    // parts is transformed once, in its first), and whether the draw the
+    // last part ended in has its records.
+    uint32_t         vxf_used       = 0;
+    bool             vxf_open_ok    = false;
 
     // --- Pipelines (one descriptor set: 0 = state, 1 = RAM, 2 = colour
     //     render target, 3 = zeta render target, 4 = pixel locks, portable
-    //     raster path only) ---
+    //     raster path only, 5 = vertex pre-transform records) ---
     VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
     VkDescriptorSet  desc_set       = VK_NULL_HANDLE;
@@ -367,6 +379,8 @@ struct Nv2aVkRenderer {
     VkPipeline       surface_clear_pipeline = VK_NULL_HANDLE; // same shader, clear
     VkPipeline       draw_cull_pipeline = VK_NULL_HANDLE;     // same shader, draw slot cull
     VkPipeline       draw_pipeline    = VK_NULL_HANDLE;
+    VkPipeline       draw_vxf_pipeline = VK_NULL_HANDLE; // NV2A_VXF vertex shader
+    VkPipeline       vxf_pipeline     = VK_NULL_HANDLE;   // vertex pre-transform pass
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,
@@ -710,6 +724,7 @@ struct Nv2aVkRenderer {
 
 private:
     bool create_state_buffer();
+    bool create_vxf_buffer();
     bool create_descriptors();
     bool create_render_target();
     bool create_pipelines(VkRenderPass present_pass);
@@ -729,6 +744,9 @@ private:
     // of a batch's draws continues on the render targets).
     void record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse = true, bool raster_passes = true,
                           const DrawRange* range = nullptr, bool surface_load = true, bool surface_store = true);
+    // The vertex pre-transform pass for a CPU-known range's draws; returns
+    // whether it ran (else the range draws with the full vertex shader).
+    bool record_vxf(VkCommandBuffer cmd, const DrawRange& range);
     void write_back_dirty();
     void destroy_ram_buffer();
     uint32_t find_memory_type(uint32_t type_bits, VkMemoryPropertyFlags props);

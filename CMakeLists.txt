@@ -157,7 +157,13 @@ set(SHADER_SOURCES
     scanout.frag.glsl
     nv2a_draw.vert.glsl
     nv2a_draw.frag.glsl
+    nv2a_vxf.comp.glsl
 )
+# The files the shaders include (each shader is rebuilt when one changes).
+set(SHADER_INCLUDES
+    ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
+    ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
+    ${SHADER_DIR}/pushbuf_parse.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -165,6 +171,7 @@ set(SHADER_ARRAY_NAMES
     spv_scanout_frag
     spv_nv2a_draw_vert
     spv_nv2a_draw_frag
+    spv_nv2a_vxf_comp
 )
 
 set(SPIRV_HEADERS)
@@ -182,7 +189,7 @@ foreach(I RANGE 0 ${SHADER_LAST})
         OUTPUT  ${SPV_PATH}
         COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2
                 ${GLSL_PATH} -o ${SPV_PATH}
-        DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
+        DEPENDS ${GLSL_PATH} ${SHADER_INCLUDES} glslang-standalone
         COMMENT "GLSL→SPIR-V: ${SHADER_FILE}"
         VERBATIM
     )
@@ -212,7 +219,7 @@ add_custom_command(
     OUTPUT  ${SPV_PATH}
     COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DNV2A_PORTABLE
             -S frag ${GLSL_PATH} -o ${SPV_PATH}
-    DEPENDS ${GLSL_PATH} ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/pushbuf_parse.glsl glslang-standalone
+    DEPENDS ${GLSL_PATH} ${SHADER_INCLUDES} glslang-standalone
     COMMENT "GLSL→SPIR-V: nv2a_draw.frag.glsl (portable)"
     VERBATIM
 )
@@ -225,6 +232,32 @@ add_custom_command(
             -P ${SPIRV_HEADER_SCRIPT}
     DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
     COMMENT "SPIR-V→header: nv2a_draw.frag.portable.h"
+    VERBATIM
+)
+list(APPEND SPIRV_HEADERS ${HDR_PATH})
+
+# The draw vertex shader again as its NV2A_VXF variant: the stream vertices
+# read from the vertex pre-transform pass's records (nv2a_vxf.comp.glsl).
+set(GLSL_PATH ${SHADER_DIR}/nv2a_draw.vert.glsl)
+set(SPV_PATH ${SHADER_OUT_DIR}/nv2a_draw.vert.vxf.spv)
+set(HDR_PATH ${SHADER_OUT_DIR}/nv2a_draw.vert.vxf.h)
+add_custom_command(
+    OUTPUT  ${SPV_PATH}
+    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DNV2A_VXF
+            -S vert ${GLSL_PATH} -o ${SPV_PATH}
+    DEPENDS ${GLSL_PATH} ${SHADER_INCLUDES} glslang-standalone
+    COMMENT "GLSL→SPIR-V: nv2a_draw.vert.glsl (vxf)"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT  ${HDR_PATH}
+    COMMAND ${CMAKE_COMMAND}
+            -DSPV_FILE=${SPV_PATH}
+            -DHEADER_FILE=${HDR_PATH}
+            -DARRAY_NAME=spv_nv2a_draw_vert_vxf
+            -P ${SPIRV_HEADER_SCRIPT}
+    DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
+    COMMENT "SPIR-V→header: nv2a_draw.vert.vxf.h"
     VERBATIM
 )
 list(APPEND SPIRV_HEADERS ${HDR_PATH})
