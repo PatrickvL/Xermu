@@ -9,6 +9,7 @@
 //   - a folder with an Xbox game's files, on the host or in an archive: an
 //     XDVDFS image is built for it (build_xdvdfs), its files read in place.
 // ---------------------------------------------------------------------------
+#include "vfs/formats.hpp"
 #include "vfs/vfs.hpp"
 
 #include <functional>
@@ -23,6 +24,7 @@ struct Disc {
     bool        built = false;  // an XDVDFS image built from a folder
     bool        xdvdfs = false; // an XDVDFS volume at xdvdfs_base
     uint64_t    xdvdfs_base = 0;
+    const DiscLayout* layout = nullptr;   // the image's layout (formats.hpp), when found in one
 };
 
 // The disc `path` names.  False with `err` if there is none.
@@ -39,8 +41,10 @@ std::vector<std::string> find_mountables(const std::string& archive, int max_dep
                                          Access access = Access::Random, bool loose_xbes = false);
 
 // The XDVDFS volume base in `f` (0 for an XISO, the game partition of a
-// full dump), if there is one.
+// full dump), if there is one, by the disc layouts (formats.hpp).
 bool find_xdvdfs(const File& f, uint64_t& base);
+// The same, with the layout found (null: none).
+const DiscLayout* find_layout(const File& f, uint64_t& base);
 
 // ---- A built image ----
 struct BuildEntry {

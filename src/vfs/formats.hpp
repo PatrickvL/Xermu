@@ -10,14 +10,14 @@
 //   Archive  members in a container, read through libarchive (archive.cpp):
 //            zip, 7z, rar, tar (also compressed), cab, lone gzip / xz /
 //            lzma streams.  A path inside one puts "!/" after its name.
-//   Image    a disc image.  A plain one (ISO, XISO) is read as it is; an
+//   Image    a disc image (its layout: DiscLayout below).  A plain one (ISO, XISO) is read as it is; an
 //            image wrapper (CCI, CSO) recognises its header (probe) and
 //            reads the plain image it holds, a block at a time (open).
 //
 // Every question about formats goes through here: which extensions are
 // archives or images (vfs.hpp's is_archive_extension, is_image_extension,
-// the file-dialog patterns), how a disc image opens (disc.cpp), which
-// files of a split image to list.  Adding a format is a descriptor next
+// the file-dialog patterns), how a disc image opens (disc.cpp), where its
+// XDVDFS volume is (disc layouts), which files of a split image to list.  Adding a format is a descriptor next
 // to its code, one line in formats.cpp's table, and a test in test_vfs.
 // ---------------------------------------------------------------------------
 #include "vfs/file.hpp"
@@ -78,6 +78,20 @@ const Format* image_wrapper_for(const uint8_t* head, size_t n);
 // itself otherwise; `wrapped` says which).  Null with `err` when the
 // wrapper finds it damaged.
 FilePtr open_image(FilePtr file, const PartOpener& parts, std::string& err, bool* wrapped = nullptr);
+
+// ---- Disc layouts ----
+// Where the Xbox filesystem (XDVDFS) sits in a plain image: at the start
+// (an XISO) or after the video partition of a full disc dump.  Checked in
+// the table's order; an image matching none is read raw (another ISO).
+struct DiscLayout {
+    const char* name;           // "XGD1 full dump"
+    const char* description;
+    uint64_t    xdvdfs_base;    // where its XDVDFS volume starts
+    // A layout that cannot be told by a fixed base: true with `base` when
+    // `f` has it.  Null: the volume descriptor at xdvdfs_base decides.
+    bool (*locate)(const File& f, uint64_t& base) = nullptr;
+};
+const std::vector<DiscLayout>& disc_layouts();
 
 // The compound extensions (".tar.gz", ...), which vfs::extension() keeps whole.
 const std::vector<std::string>& compound_extensions();

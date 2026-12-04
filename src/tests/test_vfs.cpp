@@ -17,8 +17,8 @@
 //     holds, XDVDFS images first;
 //   - the title library: titles in archives named from their certificates,
 //     loose XBEs, and the scan cache;
-//   - the format registry: the same extension lists and dialog patterns
-//     as the hard-coded checks before it;
+//   - the format registry: the same extension lists, dialog patterns and
+//     disc layouts as the hard-coded checks before it;
 //   - CCI and CSO images (split ones too), built here to the formats'
 //     layouts, with one LZ4 block from lz4's own encoder.
 // ---------------------------------------------------------------------------
@@ -183,6 +183,26 @@ bool reads_back(const vfs::FilePtr& f, const std::vector<uint8_t>& want) {
     }
     return true;
 }
+// A large image of zeros with an XDVDFS volume descriptor (the magic at
+// both ends of sector 32 of the volume) at `base`, held sparsely.
+class SparseImage final : public vfs::File {
+public:
+    SparseImage(uint64_t base, uint64_t size) : vd_(base + 32ull * 2048), size_(size) {}
+    uint64_t size() const override { return size_; }
+    size_t read(uint64_t off, void* buf, size_t len) const override {
+        if (off >= size_) return 0;
+        len = size_t(std::min<uint64_t>(len, size_ - off));
+        std::memset(buf, 0, len);
+        static const char magic[] = "MICROSOFT*XBOX*MEDIA";
+        for (uint64_t at : {vd_, vd_ + 0x7EC})
+            for (uint64_t i = 0; i < 20; ++i)
+                if (at + i >= off && at + i < off + len) static_cast<uint8_t*>(buf)[at + i - off] = uint8_t(magic[i]);
+        return len;
+    }
+
+private:
+    uint64_t vd_, size_;
+};
 void write_file(const fs::path& p, const std::vector<uint8_t>& v) {
     std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(v.data()), std::streamsize(v.size()));
 }
@@ -556,6 +576,24 @@ int main() {
         auto mf = std::make_shared<vfs::MemFile>(plain, sizeof plain);
         check(!vfs::image_wrapper_for(plain, sizeof plain) && vfs::open_image(mf, nullptr, err, &wrapped) == mf && !wrapped,
               "a plain image opens as itself");
+    }
+
+    std::printf("disc layouts\n");
+    {
+        // The bases the hard-coded list gave before the registry, in its order.
+        std::vector<uint64_t> bases;
+        for (const vfs::DiscLayout& l : vfs::disc_layouts()) bases.push_back(l.xdvdfs_base);
+        check(bases == std::vector<uint64_t>{0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull}, "layout bases: as before, in order");
+        bool all = true;
+        for (const vfs::DiscLayout& l : vfs::disc_layouts()) {
+            uint64_t base = ~0ull;
+            const vfs::DiscLayout* found = vfs::find_layout(SparseImage(l.xdvdfs_base, l.xdvdfs_base + (40ull << 11)), base);
+            all &= found == &l && base == l.xdvdfs_base;
+        }
+        check(all, "each layout is found at its base");
+        uint64_t base = 0;
+        check(!vfs::find_layout(SparseImage(0x1000000ull, 0x2000000ull), base) &&
+              !vfs::find_xdvdfs(vfs::MemFile(std::vector<uint8_t>(4096)), base), "an image in no layout is read raw");
     }
 
     std::printf("CCI and CSO images\n");

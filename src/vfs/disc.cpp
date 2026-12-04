@@ -337,18 +337,35 @@ void find_in(const std::string& archive, int depth, Access access, bool loose, s
 
 } // namespace
 
-bool find_xdvdfs(const File& f, uint64_t& base) {
+const std::vector<DiscLayout>& disc_layouts() {
     // XISO, then the game partition of full dumps (redump and others).
-    static const uint64_t bases[] = {0, 0x18300000ull, 0x0FD90000ull, 0x02080000ull};
-    for (uint64_t b : bases) {
-        uint8_t vd[SECTOR];
-        if (!f.read_exact(b + 32ull * SECTOR, vd, SECTOR)) continue;
-        if (std::memcmp(vd, MAGIC, 20) != 0 || std::memcmp(vd + 0x7EC, MAGIC, 20) != 0) continue;
-        base = b;
-        return true;
-    }
-    return false;
+    static const std::vector<DiscLayout> layouts = {
+        {"XISO", "Xbox game partition alone", 0},
+        {"XGD1 full dump", "Full dump of an XGD1 disc (game partition after the video partition)", 0x18300000ull},
+        {"XGD2 full dump", "Full dump of an XGD2 disc", 0x0FD90000ull},
+        {"XGD3 full dump", "Full dump of an XGD3 disc", 0x02080000ull},
+    };
+    return layouts;
 }
+
+const DiscLayout* find_layout(const File& f, uint64_t& base) {
+    for (const DiscLayout& l : disc_layouts()) {
+        if (l.locate) {
+            if (l.locate(f, base)) return &l;
+            continue;
+        }
+        // The XDVDFS volume descriptor (sector 32 of the volume), its magic
+        // at both ends.
+        uint8_t vd[SECTOR];
+        if (!f.read_exact(l.xdvdfs_base + 32ull * SECTOR, vd, SECTOR)) continue;
+        if (std::memcmp(vd, MAGIC, 20) != 0 || std::memcmp(vd + 0x7EC, MAGIC, 20) != 0) continue;
+        base = l.xdvdfs_base;
+        return &l;
+    }
+    return nullptr;
+}
+
+bool find_xdvdfs(const File& f, uint64_t& base) { return find_layout(f, base) != nullptr; }
 
 FilePtr build_xdvdfs(std::vector<BuildEntry> entries, std::function<FilePtr(const std::string& rel)> open_file) {
     return std::make_shared<BuiltImage>(std::move(entries), std::move(open_file));
@@ -453,7 +470,8 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
     if (!plain) { err = filename(path) + ": " + err; return false; }
     out.image = std::move(plain);
     out.source = path;
-    out.xdvdfs = find_xdvdfs(*out.image, out.xdvdfs_base);
+    out.layout = find_layout(*out.image, out.xdvdfs_base);
+    out.xdvdfs = out.layout != nullptr;
     return true;
 }
 
