@@ -154,7 +154,7 @@ int main() {
         check("program oD1 default", x.o_regs[4], vec4(0.0f, 0.0f, 0.0f, 1.0f));
     }
     // 2. Fixed function, no lighting: composite diag(2, 3, 1, 1), viewport
-    //    offset (100, 50); x, y snap to 1/16 and y moves up by 1/128.
+    //    offset (100, 50); x, y snap to 1/16 (no sub-pixel nudge).
     {
         vec4 v[5] = {vec4(1.0f, 2.03f, 0.25f, 1.0f), vec4(0.0f), vec4(0.0f), vec4(0.1f, 0.2f, 0.3f, 0.4f), vec4(0.5f, 0.6f, 0.7f, 0.8f)};
         attributes(0, v, 5);
@@ -165,8 +165,8 @@ int main() {
         setf(dsb + 4u, 100.0f); setf(dsb + 5u, 50.0f);
         x.select_vstate(0u);
         vec4 screen = x.transform_vertex(0u, 0u);
-        // y: 3 * 2.03 = 6.09 (+ 50) -> 56.0625 on the 1/16 grid, - 1/128.
-        check("fixed function position", screen, vec4(102.0f, 56.0625f - 1.0f / 128.0f, 0.25f, 1.0f));
+        // y: 3 * 2.03 = 6.09 (+ 50) -> 56.0625 on the 1/16 grid.
+        check("fixed function position", screen, vec4(102.0f, 56.0625f, 0.25f, 1.0f));
         check("fixed function oD0", x.o_regs[3], v[3]);
         check("fixed function oD1", x.o_regs[4], v[4]);
         check("fixed function oB0", x.o_regs[7], vec4(0.0f, 0.0f, 0.0f, 1.0f));

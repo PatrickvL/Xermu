@@ -188,6 +188,11 @@ uint depth_format(uint cf) {
     return in_fmt_set(cf, FMTS_DEPTH24) ? 1u : in_fmt_set(cf, FMTS_DEPTH16) ? 2u : 0u;
 }
 
+// Whether the stage samples at its interpolated texture coordinate (the
+// y tie rule in sample_level()), and that coordinate's y change per pixel
+// in level-0 texels (set by sample_stage()).
+bool g_tex_tie = false;
+float g_tex_tie_dy = 0.0;
 // The sampled stage's texture (set by sample_stage()).
 struct TexState {
     uint cf, bpp, base, levels, dims, pitch, palette;
@@ -435,6 +440,18 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     uvec3 ss = level_size(level);
     bool vol = g_tex.dims == 3u && !g_tex.shadow;
     vec3 q = linear ? p - 0.5 : p;
+    // A point-sampled interpolated coordinate exactly on a texel boundary
+    // in y takes the larger texel (Point_params SmoothOn_*_FF's
+    // checkerboard; see doc/XEMU_NV2A_LESSONS.md "Needs hardware").  The
+    // hardware's value is exact there; Vulkan's interpolation can land just
+    // below, by a rounding error that scales with the coordinate's change
+    // per pixel.  Values within 1/2048 of that change (at most 1/2048
+    // texel: a projected coordinate's change grows without bound near
+    // q = 0, Texture_projective_2D ExplicitQ_HorizontalCross_*) below the
+    // boundary count as on it.  A coordinate constant over the primitive
+    // has no such error and no tie (Texgen_normal_map's flat faces), nor do
+    // computed coordinates (Pixel_shader BumpEnvMap).
+    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 2048.0;
     // Mode 5 (CLAMP_TO_EDGE_OGL) is GL_CLAMP: the coordinate clamps to the
     // level's [0, size], so a filter at the edge takes half the border colour
     // (CubemapZeroVectorAddressModes OGL column); point sampling clamps to
@@ -627,6 +644,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
 
     vec3 p0 = uvw * vec3(g_tex.size);
     vec3 dx = dFdx(p0), dy = dFdy(p0);
+    g_tex_tie_dy = max(abs(dx.y), abs(dy.y));
     if (g_tex.dims != 3u) { dx.z = 0.0; dy.z = 0.0; }
     float rho = max(length(dx), length(dy));
     float bias = float(int(filt << 19) >> 19) / 256.0;
@@ -883,6 +901,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         if (smode != 0u) {
             // (BUMPENVMAP_LUM scales the colour only: Bump_env_lum's
             // checker alpha 0x7F blends 0.5 whatever the luminance.)
+            g_tex_tie = mode <= 3u;
             r = sample_stage(t, scoord, smode);
             r.rgb *= lum;
             if (g_tex.ckey_hit) g_clip_kill = true;   // colour key mode 3: discard

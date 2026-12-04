@@ -398,15 +398,12 @@ vec4 transform_vertex(uint draw, uint s) {
     // Screen x, y snap to 1/16 pixel by truncation (xemu's
     // roundScreenCoords); pixel centres are at n + 0.5.  With D3D's
     // sub-pixel viewport offset (0.53125) integer-aligned edges land
-    // exactly on pixel centres (the top-left rule decides).  Where a
-    // texture coordinate then falls exactly on a texel boundary, the
-    // hardware takes the larger texel in x, and in y one side per triangle
-    // (doc/XEMU_NV2A_LESSONS.md, "Needs hardware"); fixed-function
-    // vertices move up by 1/128 pixel, which keeps every edge's coverage
-    // (positions are on the 1/16 grid) but makes those y ties take the
-    // larger texel too (Combiner's checkerboards).
+    // exactly on pixel centres (the top-left rule decides).  Attributes
+    // are evaluated exactly at the pixel centres, for fixed-function
+    // vertices too (Pixel_shader DotZW: its z / w from interpolated
+    // texture coordinates matches an exact model at the centres; a 1/128
+    // pixel nudge put the depth up to 5 units low).
     SET_XY(screen, trunc(XY(screen) * 16.0) / 16.0);
-    if (!program) screen.y -= 1.0 / 128.0;
 
     return screen;
 }
