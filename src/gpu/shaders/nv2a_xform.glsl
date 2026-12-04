@@ -204,15 +204,21 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                     att = 0.0;
                 } else if (sv < 1.0 || sf.y * sv + sf.z == 0.0) {
                     float f = 0.0;
+                    bool positive = false;
                     if (sv > -sf.x) {
                         // A zero denominator gives an infinite factor
                         // (FoFixed_0_0_0: the colours saturate where the
                         // light's colour is not 0, like AtFixed_0_0_0).
                         float den = sf.y * sv + sf.z;
+                        positive = den >= 0.0;
                         f = den == 0.0 ? uintBitsToFloat(0x7F800000u)
                           : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
                     }
-                    att *= f;
+                    // An infinite attenuation saturates wherever the factor
+                    // is positive, however small, and is 0 elsewhere
+                    // (hardware, Lighting spotlight AttenSpotEdge_C0,
+                    // AttenSpotScale_Inf with the factor / 2^122).
+                    att = bits_isinf(att) ? (positive ? att : 0.0) : att * f;
                 }
             }
         }
