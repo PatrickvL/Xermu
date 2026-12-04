@@ -112,6 +112,129 @@ vec4 hw_add(vec4 a, vec4 b) {
 float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(XYZ(hw_mul(vec4(a, 0.0f), vec4(b, 0.0f))), 0.0f)); }
 float hw_dot4(vec4 a, vec4 b) { return hw_sum(hw_mul(a, b)); }
 
+// The ILU's reduced-precision EXP / LOG / LIT z (Vertex_shader_ILU_precision,
+// hardware values; model check: ~/.local/share/xermu/nv2a-agent/ilu_model.py).
+// EXP.z's table: the 23-bit mantissa fraction of 2^(j / 32), j = 0..32
+// (hardware values, Vertex_shader_ILU_precision EXPP_Z).
+uint ilu_expp_table(uint j) {
+    switch (j) {
+    case 0u: return 0x000000u;
+    case 1u: return 0x02CE00u;
+    case 2u: return 0x05AA00u;
+    case 3u: return 0x089800u;
+    case 4u: return 0x0B9600u;
+    case 5u: return 0x0EA400u;
+    case 6u: return 0x11C400u;
+    case 7u: return 0x14F600u;
+    case 8u: return 0x183800u;
+    case 9u: return 0x1B8E00u;
+    case 10u: return 0x1EF600u;
+    case 11u: return 0x227000u;
+    case 12u: return 0x25FE00u;
+    case 13u: return 0x29A200u;
+    case 14u: return 0x2D5800u;
+    case 15u: return 0x312400u;
+    case 16u: return 0x350600u;
+    case 17u: return 0x38FC00u;
+    case 18u: return 0x3D0800u;
+    case 19u: return 0x412C00u;
+    case 20u: return 0x456800u;
+    case 21u: return 0x49BA00u;
+    case 22u: return 0x4E2400u;
+    case 23u: return 0x52A800u;
+    case 24u: return 0x574600u;
+    case 25u: return 0x5BFC00u;
+    case 26u: return 0x60CE00u;
+    case 27u: return 0x65B800u;
+    case 28u: return 0x6AC200u;
+    case 29u: return 0x6FE400u;
+    case 30u: return 0x752600u;
+    case 31u: return 0x7A8800u;
+    case 32u: return 0x7FFE00u;
+    default: return 0u;
+    }
+}
+// LOG.z's table: log2(1 + j / 32) * 2^18, j = 0..32 (hardware values,
+// Vertex_shader_ILU_precision LOGP_Z).
+uint ilu_logp_table(uint j) {
+    switch (j) {
+    case 0u: return 0x00000u;
+    case 1u: return 0x02DB6u;
+    case 2u: return 0x059BDu;
+    case 3u: return 0x08493u;
+    case 4u: return 0x0AE2Du;
+    case 5u: return 0x0D6A6u;
+    case 6u: return 0x0FE20u;
+    case 7u: return 0x12468u;
+    case 8u: return 0x149CEu;
+    case 9u: return 0x16E47u;
+    case 10u: return 0x191DFu;
+    case 11u: return 0x1B4A1u;
+    case 12u: return 0x1D696u;
+    case 13u: return 0x1F7C9u;
+    case 14u: return 0x2183Fu;
+    case 15u: return 0x23804u;
+    case 16u: return 0x2571Eu;
+    case 17u: return 0x27592u;
+    case 18u: return 0x2936Bu;
+    case 19u: return 0x2B0ABu;
+    case 20u: return 0x2CD5Au;
+    case 21u: return 0x2E97Cu;
+    case 22u: return 0x3051Au;
+    case 23u: return 0x32035u;
+    case 24u: return 0x33AD3u;
+    case 25u: return 0x354F7u;
+    case 26u: return 0x36EA9u;
+    case 27u: return 0x387E9u;
+    case 28u: return 0x3A0BDu;
+    case 29u: return 0x3B928u;
+    case 30u: return 0x3D12Bu;
+    case 31u: return 0x3E8D5u;
+    case 32u: return 0x3FFFFu;
+    default: return 0u;
+    }
+}
+// 2^f's mantissa fraction (23 bits) for f in [0, 1): f truncated to 13
+// bits, the table interpolated linearly between its 32 entries.
+uint ilu_expp_frac(float f) {
+    uint F = min(uint(f * 8192.0f), 8191u), j = F >> 8u, r = F & 255u;
+    uint a = ilu_expp_table(j), b = ilu_expp_table(j + 1u);
+    return a + (((b - a) * r) >> 8u);
+}
+// LOG.z of a normal float: e + the table's log2 of the mantissa (its
+// fraction truncated to 13 bits, interpolated), computed exactly in units
+// of 2^-26 and truncated toward zero to a float.
+float ilu_logp_z(uint a) {
+    int e = int(a >> 23u) - 127;
+    uint F = (a & 0x7FFFFFu) >> 10u, j = F >> 8u, r = F & 255u;
+    uint la = ilu_logp_table(j), lb = ilu_logp_table(j + 1u);
+    uint N = la * 256u + (lb - la) * r;                     // log2(m) * 2^26
+    if (e == 0) {
+        if (N == 0u) return 0.0f;
+        int m = findMSB(N);
+        uint top = m > 23 ? N >> uint(m - 23) : N << uint(23 - m);
+        return uintBitsToFloat(uint(m - 26 + 127) << 23u | (top & 0x7FFFFFu));
+    }
+    // |e * 2^26 + N| as hi:lo (34 bits at most).
+    uint ae = uint(e < 0 ? -e : e), hi, lo;
+    if (e > 0) { hi = ae >> 6u; lo = ((ae & 63u) << 26u) | N; }
+    else if (N == 0u) { hi = ae >> 6u; lo = (ae & 63u) << 26u; }
+    else { hi = (ae - 1u) >> 6u; lo = (((ae - 1u) & 63u) << 26u) | (0x4000000u - N); }
+    int m = hi != 0u ? 32 + findMSB(hi) : findMSB(lo);
+    uint top;   // the 24 leading bits, truncated
+    if (m >= 32 + 23) top = hi >> uint(m - 32 - 23);
+    else if (m > 23) top = (hi << uint(32 - (m - 23))) | (lo >> uint(m - 23));
+    else top = lo << uint(23 - m);
+    return uintBitsToFloat((e < 0 ? 0x80000000u : 0u) | uint(m - 26 + 127) << 23u | (top & 0x7FFFFFu));
+}
+// EXP.z's 2^p (for LIT's power too): 2^floor(p) times the table's 2^frac.
+float ilu_exp2_z(float p) {
+    float fv = floor(p);
+    if (fv < -126.0f) return 0.0f;
+    if (fv > 127.0f) return uintBitsToFloat(0x7F800000u);
+    return uintBitsToFloat(uint(int(fv) + 127) << 23u | ilu_expp_frac(p - fv));
+}
+
 void write_masked(INOUT(vec4) dst, vec4 v, uint mask) {
     if ((mask & 8u) != 0u) dst.x = v.x;
     if ((mask & 4u) != 0u) dst.y = v.y;
@@ -185,9 +308,8 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
         // through unchanged where noted, zero and denormal operands count as
         // zero, results below 2^-126 flush to zero.  The z approximations
-        // (EXP 2^f, LOG log2 m, LIT's power) are reduced-precision tables on
-        // the hardware (relative error up to ~1.1e-4); their exact values are
-        // not known yet, so the full-precision function stands in.
+        // (EXP 2^f, LOG log2 m, LIT's power) are the hardware's 33-entry
+        // tables, interpolated (ilu_expp_frac(), ilu_logp_z()).
         case 5u: {                                                  // EXP
             uint cb = floatBitsToUint(C.x), ex = (cb >> 23) & 0xFFu;
             float inf = uintBitsToFloat(0x7F800000u);
@@ -222,12 +344,18 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
                         ip = mag >> 23; fb = mag & 0x7FFFFFu;
                     }
                     fl = -int(min(ip, 0x40000000u)) - (fb != 0u ? 1 : 0);
-                    uint fu = 0x800000u - fb;   // 1.0 when fb is 0
+                    // y = 1 - the fraction: 0 for a negative integer (EXP
+                    // of -2 / -1 give y = 0, Vertex_shader_ILU_precision
+                    // Known), 1.0 for a dropped magnitude below 2^-23.
+                    uint fu = 0x800000u - fb;
+                    if (fb == 0u && e > -24) fu = 0u;
                     fr = float(fu) * (1.0f / 8388608.0f);
                     ft = float(fu & 0x7FFFFFu) * (1.0f / 8388608.0f);
                 }
                 float x = fl < -126 ? 0.0f : exp2(float(fl));
-                il = vec4(x, fr, fl < -126 ? 0.0f : x * exp2(ft), 1.0f);
+                float z = fl < -126 ? 0.0f : fl > 127 ? uintBitsToFloat(0x7F800000u)
+                        : uintBitsToFloat(uint(fl + 127) << 23u | ilu_expp_frac(ft));
+                il = vec4(x, fr, z, 1.0f);
             }
             break;
         }
@@ -240,7 +368,7 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             else {
                 float e = float(int(a >> 23) - 127);
                 float m = uintBitsToFloat((a & 0x7FFFFFu) | 0x3F800000u);
-                il = vec4(e, m, e + log2(m), 1.0f);
+                il = vec4(e, m, ilu_logp_z(a), 1.0f);
             }
             break;
         }
@@ -259,8 +387,10 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             else {
                 // The power is clamped to [-128, 128) (2^(0.5 * 200) gives
                 // the same as 2^(0.5 * 128); 0.5^-inf = inf, 2^128 does not).
-                float p = log2(C.y) * clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
-                s = p >= 128.0f ? inf : (p < -126.0f ? 0.0f : exp2(p));
+                // LIT.z = EXP.z of w times LOG.z of y (Vertex_shader_ILU_precision
+                // LIT_Z).
+                float p = ilu_logp_z(yb) * clamp(C.w, -128.0f, uintBitsToFloat(0x42FFFFFFu));
+                s = p >= 128.0f ? inf : ilu_exp2_z(p);
             }
             il = vec4(1.0f, d, s, 1.0f);
             break;
