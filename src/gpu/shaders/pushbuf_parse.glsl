@@ -753,8 +753,8 @@ CONST uint DRAW_COPY_TAIL = 4u;
 CONST_ARRAY(uvec2, DRAW_COPY_TAIL_E, DRAW_COPY_TAIL)
     uvec2(DRAW_COPY_EXT | EXT_SHADOW_FUNC, NV097_SET_SHADOW_DEPTH_FUNC),
     uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR, NV097_SET_EYE_VECTOR),
-    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 1u, NV097_SET_EYE_VECTOR + 4u),
-    uvec2(DRAW_COPY_EXT | EXT_EYE_VECTOR + 2u, NV097_SET_EYE_VECTOR + 8u) CONST_ARRAY_END;
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 1u), NV097_SET_EYE_VECTOR + 4u),
+    uvec2(DRAW_COPY_EXT | (EXT_EYE_VECTOR + 2u), NV097_SET_EYE_VECTOR + 8u) CONST_ARRAY_END;
 
 // ===================== 2D objects ==========================================
 // The NV04-style 2D classes beside Kelvin: surfaces 2D (0x42 / 0x62: the
