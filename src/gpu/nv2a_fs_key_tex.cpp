@@ -1,0 +1,29 @@
+// nv2a_fs_key_tex.cpp — the texture stages' class words (nv2a_fs_key_tex.hpp):
+// shaders/nv2a_tex_key.glsl compiled as C++ over the texel decode's format
+// sets (nv2a_texdecode.glsl).
+#include "nv2a_fs_key_tex.hpp"
+#include "nv2a_texdecode_cpp.hpp"
+
+namespace xbox {
+namespace {
+
+// Draw state snapshot / extension record fields (nv2a_common.glsl).
+constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65;
+constexpr uint32_t EXT_SHADER_STAGES = 12;
+
+struct TexKey : glsl::TexDecode {
+    using uint = glsl::uint;   // (not glibc's ::uint, which Windows lacks)
+#define CONST static constexpr
+#include "shaders/nv2a_tex_key.glsl"
+#undef CONST
+};
+
+} // namespace
+
+uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned stage) {
+    TexKey k;   // (no state: the format sets only)
+    return k.nv_tex_stage_key((ext[EXT_SHADER_STAGES] >> (stage * 5u)) & 0x1Fu, ds[DS_TEX_FORMAT + stage],
+                              ds[DS_TEX_CONTROL0 + stage], ds[DS_TEX_FILTER + stage]);
+}
+
+} // namespace xbox

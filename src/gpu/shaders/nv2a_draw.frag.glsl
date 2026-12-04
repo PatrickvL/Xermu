@@ -128,7 +128,7 @@ vec4 wide16_values(vec4 c) {
 // filtering averages the comparison results.
 vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
     vec4 c = texel(base, x, y, z, s);
-    if (g_tex.ckey_mode != 0u) {
+    if (TK_HAS_CKEY && g_tex.ckey_mode != 0u) {
         // Colour key (CONTROL0 [1:0]): the texel as A8R8G8B8 against the
         // stage's SET_COLOR_KEY_COLOR, before filtering.
         uvec4 k = uvec4(c * 255.0 + 0.5);
@@ -139,7 +139,7 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
             else g_tex.ckey_hit = true;
         }
     }
-    if (g_tex.shadow) {
+    if (TK_HAS_DEPTH && g_tex.shadow) {
         float d = c.r, r = g_tex.shadow_r;
         bool pass;
         switch (g_tex.shadow_func & 7u) {
@@ -155,12 +155,12 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
         return vec4(pass ? 1.0 : 0.0);
     }
     uint sm = g_tex.signed_mask;
-    if (g_tex.wide16) return wide16_values(c);
+    if (TK_HAS_WIDE16 && g_tex.wide16) return wide16_values(c);
     // (HILO16 textures: each byte channel signed on its own, Fmt_R16B16.)
     // (R6G5B5 too: its channels expand to bytes like X1R5G5B5's, and a
     // signed channel is that byte as two's complement; Bump_map R6G5B5 and
     // Bump_env_lum R6G5B5_B match the X1R5G5B5 pages in every quadrant.)
-    if (sm != 0u) {
+    if (TK_HAS_SIGNED && sm != 0u) {
         if ((sm & 1u) != 0u) c.a = signed8_raw(c.a);
         if ((sm & 2u) != 0u) c.r = signed8_raw(c.r);
         if ((sm & 4u) != 0u) c.g = signed8_raw(c.g);
@@ -227,7 +227,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     // reads k itself, FF00|00FF at k = 4 reads 0xFB08 =
     // round(0xFF00 - 0xFE01 * 4 / 256)).
     vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
-    uint corners = conv != 0u ? 9u : !linear ? 1u : vol && s.z > 1u ? 8u : 4u;
+    uint corners = conv != 0u ? 9u : !linear ? 1u : TK_HAS_FILT_GENERIC && vol && s.z > 1u ? 8u : 4u;
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
         ivec3 o = conv != 0u ? ivec3(int(c % 3u) - 1, int(c / 3u) - 1, 0)
@@ -308,10 +308,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     uint filt = ds(g_draw, DS_TEX_FILTER + t);
     g_tex.signed_mask = filt >> 28;
     uint dfmt = depth_format(g_tex.d.cf);
-    g_tex.shadow = dfmt != 0u && (mode == 1u || mode == 2u);
+    g_tex.shadow = TK_HAS_DEPTH && dfmt != 0u && (mode == 1u || mode == 2u);
     g_tex.shadow_func = dext(g_draw, EXT_SHADOW_FUNC);
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
-    g_tex.ckey_mode = c0 & 3u;
+    g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
     g_tex.ckey_hit = false;
     g_tex.ckey = vs_read(0x0AE0u + t * 4u);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = g_tex.d.cf == 0x03u || g_tex.d.cf == 0x07u || g_tex.d.cf == 0x1Cu || g_tex.d.cf == 0x1Eu
@@ -320,12 +320,12 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
     // BorderSigned: border 00 / 7F / 80 / FF read -1, -1/127, 0, 1).
-    for (uint c = 0u; c < 4u; c++) {
+    if (TK_HAS_SIGNED) for (uint c = 0u; c < 4u; c++) {
         if ((g_tex.signed_mask & (1u << c)) == 0u) continue;
         uint ch = c == 0u ? 3u : c - 1u;   // mask bits: A, R, G, B
         g_tex.border_color[ch] = clamp((round(g_tex.border_color[ch] * 255.0) - 128.0) / 127.0, -1.0, 1.0);
     }
-    if (g_tex.wide16) {
+    if (TK_HAS_WIDE16 && g_tex.wide16) {
         // Border texels are filtered with the image's texels, so they enter
         // the filter as 16-bit values too (Texture_border_color
         // TextureBorderColorYB16YA16).  A signed byte's excess-128 read is the
@@ -341,14 +341,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     bool zero_dir = false;
     uint am = dext(g_draw, EXT_TEX_ADDRESS + t);
     uvec3 modes = uvec3(am & 0xFu, (am >> 8) & 0xFu, (am >> 16) & 0xFu);
-    if (mode == 1u && g_tex.d.cube) {
+    if (TK_HAS_CUBE && mode == 1u && g_tex.d.cube) {
         // A cube map in a 2D stage: (s, t) / q is a direction on the +X
         // face, (1, t, -s) (xemu's remap2DToCube).
         vec2 st = tc.w != 0.0 ? tc.xy / tc.w : tc.xy;
         tc = vec4(1.0, st.y, -st.x, 1.0);
         mode = 3u;
     }
-    if (mode == 3u && !g_tex.d.cube) {
+    if (TK_HAS_MODE_GENERIC && mode == 3u && !g_tex.d.cube) {
         // A 2D texture in a cube map mode: the face coordinates in [-1, 1]
         // of the direction's major axis address the texture (xemu's
         // remapCubeTo2D), with its own wrap modes.
@@ -358,7 +358,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         else if (a.y > a.x && a.y > a.z) uv = vec2(tc.x, tc.y > 0.0 ? -tc.z : tc.z) / a.y;
         else uv = vec2(tc.z > 0.0 ? tc.x : -tc.x, tc.y) / a.z;
         uvw = vec3(uv, 0.0);
-    } else if (mode == 3u) {
+    } else if (TK_HAS_CUBE && mode == 3u) {
         vec2 st;
         face = cube_face(tc.xyz, st);
         uvw = vec3(st, 0.0);
@@ -380,7 +380,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     // to an integer, or for the float formats to the stored encoding (as
     // the zeta write, zeta_float_encode()).  (Golden: Texture shadow
     // comparator 3P* / 3F* EQ / NE pages.)
-    if (mode == 2u) {
+    if (TK_HAS_DEPTH && mode == 2u) {
         float r = g_tex.shadow_r;
         if (!dfloat) r = floor(r);
         else if (dfmt == 2u) {          // Z16 float: e4m12, bias 7
@@ -410,7 +410,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     lod = clamp(lod, min(float((c0 >> 18) & 0xFFFu) / 256.0, max_clamp), max_clamp);
     uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
     // CONVOLUTION_2D_LOD0 (MIN 7 / MAG 4): level 0 through the kernel.
-    uint conv = (lod <= 0.0 ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
+    uint conv = TK_HAS_FILT_GENERIC && (lod <= 0.0 ? magf == 4u : minf == 7u) ? max((filt >> 13) & 7u, 1u) : 0u;
     // The level(s) to sample: one, or two blended (*_MIPMAP_LINEAR).
     uint l0 = 0u, l1 = 0u, nlev = 1u;
     float lf = 0.0;
@@ -427,13 +427,14 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
             lf = fract(lod); nlev = 2u;
         }
     }
+    if (!TK_HAS_LINEAR) linear = false;   // point sampling only (filter class 1)
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
         r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
              sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
     }
-    if (g_tex.wide16) return wide16_bytes(r);
+    if (TK_HAS_WIDE16 && g_tex.wide16) return wide16_bytes(r);
     if (dfmt == 0u) {
         // A filtered 8-bit channel is rounded to 8 bits, an exact half up
         // (toward positive for signed channels); signed channels clamp to
@@ -575,7 +576,8 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         vec4 scoord = tc[t];
         uint smode = 0u;
         float lum = 1.0;
-        switch (mode) {
+        // (Without a generic mode class every stage's mode is 0-5.)
+        switch (TK_HAS_MODE_GENERIC || mode <= 5u ? mode : 0u) {
         case 0u: r = vec4(0.0, 0.0, 0.0, 1.0); break;   // NONE (so r0.a starts at 1.0)
         case 1u: case 2u: case 3u:
             if (en) smode = mode;
@@ -666,7 +668,7 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
         default:                                              // BRDF: not modelled
             break;
         }
-        if (smode != 0u) {
+        if (TK_HAS_SAMPLE && smode != 0u) {
             // (BUMPENVMAP_LUM scales the colour only: Bump_env_lum's
             // checker alpha 0x7F blends 0.5 whatever the luminance.)
             g_tex_tie = mode <= 3u;
@@ -1146,6 +1148,7 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
 }
 
 void main() {
+    tk_setup();
     g_draw = v_draw_idx;
     select_vstate(g_draw);
     uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);

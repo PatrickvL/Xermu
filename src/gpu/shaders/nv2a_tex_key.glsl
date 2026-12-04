@@ -1,0 +1,95 @@
+// ---------------------------------------------------------------------------
+// nv2a_tex_key.glsl — a texture stage's class, for the draw fragment
+// shader's specialisation (Nv2aFsKey: specialization constants 17-20, one
+// word per stage).  The classes say which parts of the sample path a draw
+// can reach; the shader compiles out the rest (nv2a_texel.glsl, TK_HAS_*).
+// 0 in a field is generic: everything compiled in.  One source: the shader
+// (the field layout) and, as C++, the key builder (nv_tex_stage_key(), from
+// the draw's state snapshot words; nv2a_fs_key_tex.hpp).  Uses
+// nv2a_texdecode.glsl's format sets.
+//
+// The word:
+//   [2:0]  mode class: 0 generic, 1 no sample (mode NONE, PASS_THROUGH,
+//          CLIP_PLANE, or a 2D / 3D / cube mode with the texture disabled),
+//          2 2D / 3D projective of a 2D / 3D texture, 3 cube map (mode
+//          CUBE_MAP, or PROJECT2D of a cube map texture).
+//   [6:3]  format class: 0 generic, 1 the colour bytes (raw texel words
+//          through nv_texel_bytes()), 2 the 16-bit pairs (Y16, YB16YA16),
+//          3 DXT, 4 P8, 5 YUV 4:2:2, 6 depth, 7 none (the stage samples no
+//          texture).  2 and 4 also use 1's path.
+//   [8:7]  filter class: 0 generic, 1 point (one texel, one level),
+//          2 one level of at most 4 texels, 3 two levels of at most 4 texels.
+//          Convolution and 3D-filtered textures are generic only.
+//   [9]    the stage's texture from a host image (hardware sampler; not
+//          used yet).
+//   [10]   colour key in use (CONTROL0 [1:0] != 0).
+//   [11]   signed channels (SET_TEXTURE_FILTER [31:28] != 0).
+// A stage of format class 0 counts as having bits 10 and 11.
+// ---------------------------------------------------------------------------
+
+CONST uint TK_MODE_GENERIC = 0u;
+CONST uint TK_MODE_OFF     = 1u;
+CONST uint TK_MODE_PROJ    = 2u;
+CONST uint TK_MODE_CUBE    = 3u;
+CONST uint TK_FMT_SHIFT    = 3u;
+CONST uint TK_FMT_GENERIC  = 0u;
+CONST uint TK_FMT_BYTES    = 1u;
+CONST uint TK_FMT_WIDE16   = 2u;
+CONST uint TK_FMT_DXT      = 3u;
+CONST uint TK_FMT_P8       = 4u;
+CONST uint TK_FMT_YUV      = 5u;
+CONST uint TK_FMT_DEPTH    = 6u;
+CONST uint TK_FMT_NONE     = 7u;
+CONST uint TK_FILT_SHIFT   = 7u;
+CONST uint TK_FILT_GENERIC = 0u;
+CONST uint TK_FILT_POINT   = 1u;
+CONST uint TK_FILT_LEVEL   = 2u;
+CONST uint TK_FILT_LEVELS2 = 3u;
+CONST uint TK_HOST_IMAGE   = 0x200u;
+CONST uint TK_CKEY         = 0x400u;
+CONST uint TK_SIGNED       = 0x800u;
+
+// The class word of a stage: its SET_SHADER_STAGE_PROGRAM mode (5 bits) and
+// its TEXTURE_FORMAT, CONTROL0 and FILTER words.  It must cover every path
+// texture_stages() and sample_stage() can take for that state (a class
+// that is too wide only keeps code in).
+uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
+    bool en = (c0 & 0x40000000u) != 0u;
+    uint cf = (fmt >> 8) & 0xFFu;
+    bool cube = (fmt & 4u) != 0u;
+    uint dims = (fmt >> 4) & 0xFu;
+    // The modes that sample their stage's texture (texture_stages()).
+    bool samples = en && (mode == 1u || mode == 2u || mode == 3u || mode == 6u || mode == 7u ||
+                          mode == 9u || (mode >= 11u && mode <= 16u) || mode == 18u);
+    uint m;
+    if (mode == 0u || mode == 4u || mode == 5u || (!en && mode <= 3u)) m = TK_MODE_OFF;
+    else if ((mode == 1u || mode == 2u) && !cube) m = TK_MODE_PROJ;
+    else if ((mode == 1u || mode == 3u) && cube) m = TK_MODE_CUBE;
+    else m = TK_MODE_GENERIC;
+    if (!samples) return m | (TK_FMT_NONE << TK_FMT_SHIFT) | (TK_FILT_POINT << TK_FILT_SHIFT);
+
+    uint f;
+    if (nv_fmt_depth(cf) != 0u) f = TK_FMT_DEPTH;
+    else if (nv_fmt_dxt(cf)) f = TK_FMT_DXT;
+    else if (nv_fmt_yuv(cf)) f = TK_FMT_YUV;
+    else if (cf == 0x0Bu) f = TK_FMT_P8;
+    else if (cf == 0x32u || cf == 0x33u || cf == 0x35u || cf == 0x36u) f = TK_FMT_WIDE16;
+    else f = TK_FMT_BYTES;
+
+    // sample_stage(): MAG at LOD <= 0, MIN above; *_MIPMAP_* with one level
+    // read level 0 only.
+    uint minf = (filt >> 16) & 0xFFu, magf = (filt >> 24) & 0xFu;
+    uint levels = nv_fmt_linear(cf) ? 1u : ((fmt >> 16) & 0xFu) > 1u ? (fmt >> 16) & 0xFu : 1u;
+    uint k;
+    if (magf != 1u && magf != 2u) k = TK_FILT_GENERIC;              // convolution, unknown
+    else if (minf < 1u || minf > 6u) k = TK_FILT_GENERIC;           // convolution, unknown
+    else if (magf == 1u && (minf == 1u || minf == 3u || (minf == 5u && levels == 1u))) k = TK_FILT_POINT;
+    else if (dims == 3u) k = TK_FILT_GENERIC;                       // 8 texels
+    else if (minf <= 4u || levels == 1u) k = TK_FILT_LEVEL;
+    else k = TK_FILT_LEVELS2;
+
+    uint w = m | (f << TK_FMT_SHIFT) | (k << TK_FILT_SHIFT);
+    if ((c0 & 3u) != 0u) w |= TK_CKEY;
+    if ((filt >> 28) != 0u) w |= TK_SIGNED;
+    return w;
+}

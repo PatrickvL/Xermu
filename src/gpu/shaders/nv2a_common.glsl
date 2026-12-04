@@ -29,6 +29,13 @@
 #define PROF_METHOD(kelvin, method)
 #endif
 
+// Specialization constants: use them directly (in run-time expressions),
+// never in constant expressions (a `const` initialised from them, which
+// glslang emits as OpSpecConstantOp): ANV (Mesa, Intel Xe) fails the
+// pipeline (VK_ERROR_UNKNOWN, -13) on those.  The driver folds the run-time
+// uses once the constants are specialised (see tk_setup(), nv2a_texel.glsl).
+// Check: glslang -H <shader> | grep -c SpecConstantOp prints 0.
+
 #ifdef NV2A_WRITABLE
 #define NV2A_ACCESS
 #else

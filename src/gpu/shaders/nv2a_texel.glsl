@@ -47,6 +47,56 @@ const float ZETA_F16_MAX = 511.9375, ZETA_F24_MAX = 1.0e30;
 // formats and the cache's arena reads.
 #include "nv2a_texdecode.glsl"
 
+// ===================== Stage classes =======================================
+// Specialization constants 17-20: each stage's class word (nv2a_tex_key.glsl;
+// 0 = generic, the default).  The TK_HAS_* flags say whether any stage can
+// reach a part of the sample path: one stage loop body, so a part is in when
+// any stage's class needs it.  (Stages of mode class 1 sample nothing: their
+// format and filter fields are 7 and 1, which need no code.)  tk_setup()
+// derives them at run time from a copy of the constants: the driver folds
+// them once the constants are specialised.  Rule: no constant expressions
+// over specialization constants (OpSpecConstantOp; nv2a_common.glsl): ANV
+// fails the pipeline with -13 on them.
+#include "nv2a_tex_key.glsl"
+#ifndef NV2A_TEXCACHE_DECODE
+layout(constant_id = 17) const uint TK_STAGE0 = 0u;
+layout(constant_id = 18) const uint TK_STAGE1 = 0u;
+layout(constant_id = 19) const uint TK_STAGE2 = 0u;
+layout(constant_id = 20) const uint TK_STAGE3 = 0u;
+#endif
+// Mode classes: generic (the dependent and dot product modes), cube map,
+// any sample.  Format classes (generic: all of them).  Filter classes:
+// generic (convolution, 3D filtering), more than one texel, two levels.
+bool TK_HAS_MODE_GENERIC = true, TK_HAS_CUBE = true, TK_HAS_SAMPLE = true;
+bool TK_HAS_FMT_GENERIC = true, TK_HAS_BYTES = true, TK_HAS_WIDE16 = true, TK_HAS_PACKED = true,
+     TK_HAS_DEPTH = true, TK_HAS_CKEY = true, TK_HAS_SIGNED = true;
+bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
+#ifndef NV2A_TEXCACHE_DECODE
+void tk_setup() {
+    uint w[4] = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
+    uint modes = 0u, fmts = 0u, filts = 0u, flags = 0u;
+    [[unroll]] for (uint t = 0u; t < 4u; t++) {
+        modes |= 1u << (w[t] & 7u);
+        fmts |= 1u << ((w[t] >> TK_FMT_SHIFT) & 15u);
+        filts |= 1u << ((w[t] >> TK_FILT_SHIFT) & 3u);
+        flags |= w[t];
+    }
+    TK_HAS_MODE_GENERIC = (modes & 1u) != 0u;
+    TK_HAS_CUBE         = (modes & 9u) != 0u;
+    TK_HAS_SAMPLE       = (modes & 13u) != 0u;
+    TK_HAS_FMT_GENERIC  = (fmts & 1u) != 0u;
+    TK_HAS_BYTES        = (fmts & 0x17u) != 0u;   // 0, 1, 2, 4
+    TK_HAS_WIDE16       = (fmts & 0x05u) != 0u;
+    TK_HAS_PACKED       = (fmts & 0x29u) != 0u;   // DXT, YUV
+    TK_HAS_DEPTH        = (fmts & 0x41u) != 0u;
+    TK_HAS_CKEY         = TK_HAS_FMT_GENERIC || (flags & TK_CKEY) != 0u;
+    TK_HAS_SIGNED       = TK_HAS_FMT_GENERIC || (flags & TK_SIGNED) != 0u;
+    TK_HAS_FILT_GENERIC = (filts & 1u) != 0u;
+    TK_HAS_LINEAR       = (filts & 13u) != 0u;
+    TK_HAS_LEVELS2      = (filts & 9u) != 0u;
+}
+#endif
+
 // The sampled stage's texture (set by sample_stage()).
 struct TexState {
     NvTex d;               // layout and format (nv_tex_setup())
@@ -117,7 +167,7 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
         }
     } else
 #endif
-    if (g_tex.d.dxt || nv_fmt_yuv(cf)) {
+    if (TK_HAS_PACKED && (g_tex.d.dxt || nv_fmt_yuv(cf))) {
         c = nv_texel_packed_bytes(g_tex.d, base, x, y, z, uvec4(s, 0u));
         bytes = true;
     } else {
@@ -125,11 +175,11 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
     }
     // (One value decode and one conversion for every path: the shader holds
     // one copy of each.)
-    if (!bytes && dfmt == 0u) {
+    if (TK_HAS_BYTES && !bytes && dfmt == 0u) {
         c = nv_texel_bytes(g_tex.d, v);
         bytes = true;
     }
-    if (bytes) return nv_rgba8(c.x, c.y, c.z, c.w);
+    if (bytes || !TK_HAS_DEPTH) return nv_rgba8(c.x, c.y, c.z, c.w);
     switch (cf) {
     case 0x2Au: case 0x2Eu:                                    // depth X8_Y24 (fixed)
         return g_tex.shadow ? vec4(float(v >> 8)) : vec4(float(v >> 8) / 16777215.0, 1.0, 0.0, 0.0);
