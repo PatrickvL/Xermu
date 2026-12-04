@@ -1452,6 +1452,9 @@ struct App {
     std::shared_ptr<UnpackJob> unpack_job;
     std::thread                unpack_thread;
     std::string                unpack_path;
+    // The last unpacked game's files, still decoding in the background
+    // (vfs::UnpackStatus::keep): held until another game is unpacked.
+    std::shared_ptr<UnpackJob> unpack_keep;
 
     static bool needs_unpack(const std::string& path) {
         if (!vfs::is_archive_path(path)) return false;
@@ -1471,6 +1474,7 @@ struct App {
         cancel_library_scan();
         cancel_unpack();
         if (unpack_thread.joinable()) unpack_thread.detach();   // a cancelled one ends at its next file
+        unpack_keep.reset();
         unpack_path = path;
         unpack_job = std::make_shared<UnpackJob>();
         ui.unpack = {};
@@ -1510,7 +1514,7 @@ struct App {
         if (unpack_thread.joinable()) unpack_thread.join();
         const bool cancelled = unpack_job->status.cancel.load();
         const std::string err = unpack_job->err;
-        unpack_job.reset();
+        std::shared_ptr<UnpackJob> job = std::move(unpack_job);
         ui.unpack.active = false;
         if (cancelled) { log("[ui] Unpacking cancelled"); return; }
         if (st == 2) {
@@ -1522,6 +1526,7 @@ struct App {
         if (vfs::is_disc_path(unpack_path)) l.cfg.xiso_path = unpack_path;
         else l.cfg.xbe_path = unpack_path;
         boot(l);
+        unpack_keep = std::move(job);   // the rest decodes on while the title runs
     }
 
     // Other boot options from data/ (dashboard, BIOS, LLE kernel, XISO).

@@ -111,17 +111,21 @@ uint64_t decode_distance(const std::string& path);
 
 // ---- Unpacking ----
 // Decode every file of a game in an archive into the cache (Access::Random)
-// in one pass, before it runs: `path` is a folder or an archive's root (all
-// files below it) or one member (a disc image).  A solid archive otherwise
-// decodes from its start again for each large member read later (a game's
-// level files), which stalls the title for as long.  Blocks until done,
-// failed, or `cancel` is set (checked between members); on return what was
-// decoded stays cached.  `ident` receives the archive's identity at once,
-// for decode_progress on another thread.  True when everything is cached.
+// in one pass: `path` is a folder or an archive's root (all files below
+// it) or one member (a disc image).  A solid archive otherwise decodes from
+// its start again for each large member read later (a game's level files),
+// which stalls the title for as long.  Blocks until the file the boot reads
+// first is decoded (the folder's default.xbe; the image itself), failed,
+// or `cancel` is set (checked between members); the other files go on
+// decoding in the background (a below-normal priority thread) for as long
+// as `keep` holds them open, and a read of one not decoded yet waits for
+// it.  `ident` receives the archive's identity at once, for
+// decode_progress on another thread.  True when the boot file is cached.
 struct UnpackStatus {
     std::atomic<bool> cancel{false};
     std::mutex        m;
     std::string       ident;   // guarded by m
+    std::vector<FilePtr> keep; // the game's files, decoding (set by unpack)
 };
 bool unpack(const std::string& path, UnpackStatus& status, std::string& err);
 // How far the decoder of the archive `ident` has read the archive file:

@@ -22,6 +22,13 @@
 
 #ifdef _WIN32
 #include <process.h>
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>   // SetThreadPriority
 #define xermu_getpid _getpid
 #else
 #include <unistd.h>
@@ -355,6 +362,11 @@ private:
     }
 
     void run() {
+        // Background work: the emulator's threads come first (a read that
+        // waits for its bytes blocks its thread, which then leaves the CPU).
+#ifdef _WIN32
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
         for (;;) {
             std::set<int> wanted;
             {
@@ -370,6 +382,7 @@ private:
             Reader r;
             std::string err;
             if (!r.open(a_.file_, a_.raw_, err)) { fail_wanted(wanted, err); continue; }
+            note_progress(a_.ident_, 0, a_.file_->size());   // a pass starts at the archive's start
             struct archive_entry* e = nullptr;
             int idx = 0;
             int hr;

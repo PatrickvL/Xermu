@@ -350,21 +350,28 @@ bool unpack(const std::string& path, UnpackStatus& status, std::string& err) {
             if (!m.dir && m.index >= 0 && m.name.compare(0, prefix.size(), prefix) == 0) members.push_back(&m);
     }
     if (members.empty()) { err = "nothing to unpack in " + path; return false; }
-    // Open them all first (the decoder then serves them in one pass), then
-    // wait for each in archive order, so that a cancel is seen between them.
+    // Open them all (the decoder then serves them in one pass, in archive
+    // order), then wait for those up to the boot file, one by one, so that
+    // a cancel is seen between them.
     std::sort(members.begin(), members.end(), [](auto* a, auto* b) { return a->index < b->index; });
+    const std::string boot = self && !self->dir ? self->name : (self ? self->name + '/' : std::string()) + "default.xbe";
+    size_t last = members.size() - 1;   // no default.xbe: all of them
+    for (size_t i = 0; i < members.size(); ++i)
+        if (detail::iequals(members[i]->name, boot)) { last = i; break; }
     std::vector<FilePtr> open;
     for (const detail::Member* m : members) {
         FilePtr f = r.archive->open_member(*m, err);
         if (!f) return false;
         open.push_back(std::move(f));
     }
-    for (const FilePtr& f : open) {
+    for (size_t i = 0; i <= last; ++i) {
         if (status.cancel.load()) { err = "cancelled"; return false; }
-        const uint64_t n = f->size();
+        const uint64_t n = open[i]->size();
         uint8_t b;
-        if (n && !f->read_exact(n - 1, &b, 1)) { err = "cannot unpack " + path; return false; }
+        if (n && !open[i]->read_exact(n - 1, &b, 1)) { err = "cannot unpack " + path; return false; }
     }
+    std::lock_guard<std::mutex> lock(status.m);
+    status.keep = std::move(open);
     return true;
 }
 

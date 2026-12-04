@@ -803,7 +803,8 @@ void draw_library(UiState& ui) {
             ImGui::CloseCurrentPopup();
         } else {
             ImGui::Text("Starting %s", ui.unpack.title.c_str());
-            ImGui::TextColored(kDim, "First start only: the game is unpacked from its archive into the disc cache.");
+            ImGui::TextColored(kDim, "Decoding the archive up to the game's default.xbe (a solid archive stores it last).");
+            ImGui::TextColored(kDim, "First start only: what is decoded stays in the disc cache; the rest follows in the background.");
             const double gb = 1024.0 * 1024.0 * 1024.0;
             char overlay[64];
             if (ui.unpack.total)
