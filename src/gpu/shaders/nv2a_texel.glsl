@@ -19,7 +19,7 @@ const uint TC_NONE        = 0xFFFFFFFFu;
 // Specialization constant 7: the cache is on (the renderer sets it).  Off,
 // the driver drops the cached paths and the shader is the one without the
 // cache.
-layout(constant_id = 7) const bool TC_ON = true;
+layout(constant_id = 16) const bool TC_ON = true;
 const uint TC_SLOT_DW     = 16u;
 const uint TC_MAX_DRAWS   = 1024u;
 const uint TC_REC_DW      = TC_SLOT_DW + TC_MAX_DRAWS * 4u;

@@ -1,0 +1,93 @@
+// nv2a_fs_key.hpp -- the specialisation key of the NV2A draw fragment shader.
+//
+// A key holds one 32-bit value per specialisation constant of
+// nv2a_draw.frag.glsl / nv2a_texel.glsl (index = constant_id); 0 means
+// "generic" (read the value from the draw's state at run time, as the uber
+// shader does).  The all-zero key (with TC_ON) is the uber pipeline; the
+// renderer builds the other keys' pipelines in the background and draws with
+// the uber pipeline until a variant is ready (nv2a_vk_renderer.cpp, FS
+// variants).
+//
+// Index ranges:
+//   0 - 15   reserved (render-perf)
+//   16       TC_ON: the texture cache's paths compiled in (texcache)
+//   17 - 20  per texture stage: the sample-path class word (texcache,
+//            nv2a_tex_stage_key)
+//   21 - 31  reserved (texcache)
+//   32 - 68  the combiner configuration (see nv2a_draw.frag.glsl SC_COMB_*)
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+// The texture stage's class word for key index TEX_STAGE + stage (texcache,
+// nv2a_fs_key_tex.hpp): nv2a_tex_stage_key(ds, ext, stage), 0 = generic.
+#if __has_include("nv2a_fs_key_tex.hpp")
+#include "nv2a_fs_key_tex.hpp"
+#define NV2A_FS_KEY_TEX 1
+#endif
+
+namespace xbox {
+#ifndef NV2A_FS_KEY_TEX
+inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned) { return 0; }
+#endif
+
+struct Nv2aFsKey {
+    static constexpr uint32_t COUNT = 69;
+    static constexpr uint32_t TC_ON = 16;
+    static constexpr uint32_t TEX_STAGE = 17;          // + stage
+    static constexpr uint32_t COMB_ON = 32, COMB_STAGES = 33, COMB_CONTROL = 34;
+    static constexpr uint32_t COMB_CICW = 35, COMB_COCW = 43, COMB_AICW = 51, COMB_AOCW = 59;   // + stage
+    static constexpr uint32_t COMB_CW0 = 67, COMB_CW1 = 68;
+
+    uint32_t sc[COUNT] = {};
+
+    bool operator==(const Nv2aFsKey& o) const { return std::memcmp(sc, o.sc, sizeof sc) == 0; }
+    bool operator!=(const Nv2aFsKey& o) const { return !(*this == o); }
+    // The uber pipeline's key (TC_ON aside, every value generic).
+    bool generic() const {
+        for (uint32_t i = 0; i < COUNT; ++i)
+            if (i != TC_ON && sc[i] != 0) return false;
+        return true;
+    }
+    size_t hash() const {
+        uint64_t h = 1469598103934665603ull;
+        for (uint32_t v : sc) { h ^= v; h *= 1099511628211ull; }
+        return size_t(h ^ (h >> 32));
+    }
+};
+struct Nv2aFsKeyHash { size_t operator()(const Nv2aFsKey& k) const { return k.hash(); } };
+
+
+// Which axes the key builder fills (XERMU_FS_VARIANTS: 0 = none, i.e. the uber
+// pipeline only; default all).
+struct Nv2aFsAxes { bool combiner = true, texture = true; };
+
+// The key of a draw: ds / ext as above; tc_on = the texture cache's paths.
+inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool tc_on, const Nv2aFsAxes& axes) {
+    Nv2aFsKey k;
+    k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
+    if (axes.texture)
+        for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t);
+    if (axes.combiner) {
+        // Snapshot dwords (nv2a_common.glsl DS_*): 20 COMBINER_CONTROL, 21 /
+        // 29 / 37 / 45 + s colour / alpha input and output words, 108 / 109
+        // the final combiner's.  Only the stages in use count.
+        const uint32_t control = ds[20];
+        uint32_t stages = control & 0xFFu;
+        stages = stages < 1 ? 1 : stages > 8 ? 8 : stages;
+        k.sc[Nv2aFsKey::COMB_ON] = 1;
+        k.sc[Nv2aFsKey::COMB_STAGES] = stages;
+        k.sc[Nv2aFsKey::COMB_CONTROL] = control;
+        for (uint32_t s = 0; s < stages; ++s) {
+            k.sc[Nv2aFsKey::COMB_CICW + s] = ds[21 + s];
+            k.sc[Nv2aFsKey::COMB_COCW + s] = ds[29 + s];
+            k.sc[Nv2aFsKey::COMB_AICW + s] = ds[37 + s];
+            k.sc[Nv2aFsKey::COMB_AOCW + s] = ds[45 + s];
+        }
+        k.sc[Nv2aFsKey::COMB_CW0] = ds[108];
+        k.sc[Nv2aFsKey::COMB_CW1] = ds[109];
+    }
+    return k;
+}
+
+} // namespace xbox

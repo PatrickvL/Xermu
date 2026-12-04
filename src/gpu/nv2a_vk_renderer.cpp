@@ -720,7 +720,8 @@ void Nv2aVkRenderer::log_pipeline_stats(VkPipeline p) {
 
 VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                                     const uint32_t* fs, size_t fs_words,
-                                                    VkRenderPass pass, uint32_t color_attachments) {
+                                                    VkRenderPass pass, uint32_t color_attachments,
+                                                    const Nv2aFsKey* key) {
     VkShaderModule vm = create_shader(device, vs, vs_words);
     VkShaderModule fm = create_shader(device, fs, fs_words);
     VkPipelineShaderStageCreateInfo stages[2] = {};
@@ -732,11 +733,16 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fm;
     stages[1].pName = "main";
-    // Constant 7: the texture cache on (nv2a_texel.glsl TC_ON); other
-    // fragment shaders do not declare it.
-    const VkBool32 tc_on = texcache.enabled ? VK_TRUE : VK_FALSE;
-    const VkSpecializationMapEntry tc_entry = { 7, 0, sizeof(VkBool32) };
-    const VkSpecializationInfo frag_spec = { 1, &tc_entry, sizeof(VkBool32), &tc_on };
+    // The fragment shader's specialisation constants (nv2a_fs_key.hpp;
+    // constant_id = key index; shaders that do not declare one ignore it):
+    // the key's, or the uber shader's (all generic but TC_ON).
+    Nv2aFsKey uber;
+    uber.sc[Nv2aFsKey::TC_ON] = texcache.enabled ? 1u : 0u;
+    const Nv2aFsKey& fk = key ? *key : uber;
+    VkSpecializationMapEntry fs_entries[Nv2aFsKey::COUNT];
+    for (uint32_t i = 0; i < Nv2aFsKey::COUNT; ++i)
+        fs_entries[i] = { i, uint32_t(i * sizeof(uint32_t)), sizeof(uint32_t) };   // (bool constants: VkBool32)
+    const VkSpecializationInfo frag_spec = { Nv2aFsKey::COUNT, fs_entries, sizeof fk.sc, fk.sc };
     stages[1].pSpecializationInfo = &frag_spec;
 
     VkPipelineVertexInputStateCreateInfo vi = {};
@@ -796,6 +802,141 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     vkDestroyShaderModule(device, vm, nullptr);
     vkDestroyShaderModule(device, fm, nullptr);
     return p;
+}
+
+// ---- Draw fragment shader variants (nv2a_fs_key.hpp) ----
+
+void Nv2aVkRenderer::fs_start() {
+    // XERMU_FS_VARIANTS=0: the uber pipeline only (as before the variants);
+    // =2: each variant built on the render thread at its first use, the
+    // draw waiting for it (correctness tests: every draw uses its variant).
+    const char* e = getenv("XERMU_FS_VARIANTS");
+    fs_on = !(e && e[0] == '0');
+    fs_sync = e && e[0] == '2';
+    if (!fs_on || fs_sync) return;
+    fs_quit = false;
+    fs_worker = std::thread([this] {
+        for (;;) {
+            FsJob job;
+            {
+                std::unique_lock<std::mutex> lk(fs_mu);
+                fs_cv.wait(lk, [this] { return fs_quit || !fs_queue.empty(); });
+                if (fs_quit) return;
+                job = fs_queue.front();
+                fs_queue.pop_front();
+            }
+            const auto t0 = std::chrono::steady_clock::now();
+            VkPipeline d = create_draw_pipeline(job.flavour == 1, &job.key);
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            job.v->pipe[job.flavour].store(d, std::memory_order_relaxed);
+            const bool ok = d != VK_NULL_HANDLE;
+            {
+                std::lock_guard<std::mutex> lk(fs_mu);
+                fs_stats.build_seconds += secs;
+                ++(ok ? fs_stats.built : fs_stats.failed);
+            }
+            job.v->state[job.flavour].store(ok ? 1 : 2, std::memory_order_release);
+        }
+    });
+}
+
+void Nv2aVkRenderer::fs_stop() {
+    if (fs_worker.joinable()) {
+        { std::lock_guard<std::mutex> lk(fs_mu); fs_quit = true; }
+        fs_cv.notify_all();
+        fs_worker.join();
+    }
+    if (fs_on && (fs_stats.keys || fs_stats.generic_draws))
+        xlog::print(xlog::Level::info,
+                    "[nv2a_vk] fs variants: %llu keys, %llu built (%.1f s), %llu failed, %llu evicted, max %llu live; "
+                    "draws: %llu variant, %llu uber while building (first use), %llu generic key\n",
+                    (unsigned long long)fs_stats.keys, (unsigned long long)fs_stats.built, fs_stats.build_seconds,
+                    (unsigned long long)fs_stats.failed, (unsigned long long)fs_stats.evicted,
+                    (unsigned long long)fs_stats.max_live, (unsigned long long)fs_stats.variant_draws,
+                    (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws);
+    fs_queue.clear();
+    if (device) {
+        for (auto& kv : fs_variants)
+            for (auto& q : kv.second->pipe)
+                if (VkPipeline p = q.load()) vkDestroyPipeline(device, p, nullptr);
+        for (VkPipeline p : fs_retired) vkDestroyPipeline(device, p, nullptr);
+    }
+    fs_variants.clear();
+    fs_retired.clear();
+}
+
+void Nv2aVkRenderer::fs_collect() {
+    for (VkPipeline p : fs_retired) vkDestroyPipeline(device, p, nullptr);
+    fs_retired.clear();
+}
+
+VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
+    VkPipeline uber = vxf ? draw_vxf_pipeline : draw_pipeline;
+    if (!fs_on) return uber;
+    const auto* base = static_cast<const uint8_t*>(state_ptr);
+    const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
+    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * 64u;
+    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes);
+    if (key.generic()) { ++fs_stats.generic_draws; return uber; }
+    ++fs_tick;
+    auto it = fs_variants.find(key);
+    if (it == fs_variants.end()) {
+        // A new key: retire the least recently used variant beyond the
+        // bound (only a finished one: the worker may hold the others).
+        if (fs_variants.size() >= FS_VARIANT_MAX) {
+            auto lru = fs_variants.end();
+            for (auto j = fs_variants.begin(); j != fs_variants.end(); ++j)
+                if (!j->second->busy() &&
+                    (lru == fs_variants.end() || j->second->last_use < lru->second->last_use)) lru = j;
+            if (lru != fs_variants.end()) {
+                for (auto& q : lru->second->pipe)
+                    if (VkPipeline p = q.load()) fs_retired.push_back(p);
+                fs_variants.erase(lru);
+                ++fs_stats.evicted;
+            }
+        }
+        it = fs_variants.emplace(key, std::make_unique<FsVariant>()).first;
+        ++fs_stats.keys;
+        fs_stats.max_live = std::max<uint64_t>(fs_stats.max_live, fs_variants.size());
+    }
+    FsVariant& v = *it->second;
+    v.last_use = fs_tick;
+    const int f = vxf ? 1 : 0;
+    const int st = v.state[f].load(std::memory_order_acquire);
+    if (st == -1 && fs_sync) {   // (XERMU_FS_VARIANTS=2) built now
+        const auto t0 = std::chrono::steady_clock::now();
+        VkPipeline p = create_draw_pipeline(vxf, &key);
+        fs_stats.build_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        v.pipe[f].store(p, std::memory_order_relaxed);
+        v.state[f].store(p ? 1 : 2, std::memory_order_release);
+        ++(p ? fs_stats.built : fs_stats.failed);
+        if (p) { ++fs_stats.variant_draws; return p; }
+        ++fs_stats.generic_draws;
+        return uber;
+    }
+    if (st == -1) {   // first use of this flavour: queue its build
+        v.state[f].store(0, std::memory_order_relaxed);
+        { std::lock_guard<std::mutex> lk(fs_mu); fs_queue.push_back({key, &v, f}); }
+        fs_cv.notify_one();
+        ++fs_stats.fallback_draws;
+        return uber;
+    }
+    if (st == 1) {
+        ++fs_stats.variant_draws;
+        return v.pipe[f].load(std::memory_order_relaxed);
+    }
+    if (st == 2) { ++fs_stats.generic_draws; return uber; }
+    ++fs_stats.fallback_draws;
+    return uber;
+}
+
+VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key) {
+    const uint32_t* vs = vxf ? spv_nv2a_draw_vert_vxf : spv_nv2a_draw_vert;
+    const size_t vs_words = vxf ? spv_nv2a_draw_vert_vxf_size : spv_nv2a_draw_vert_size;
+    return caps.interlock
+        ? create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0, key)
+        : create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
+                                   rt_render_pass, 0, key);
 }
 
 VkPipeline Nv2aVkRenderer::create_compute_pipeline(const uint32_t* code, size_t words,
@@ -969,28 +1110,14 @@ bool Nv2aVkRenderer::create_pipelines(VkRenderPass present_pass) {
     start_pipeline_build(caps.interlock ? "draw" : "draw (portable)",
                          spv_nv2a_draw_vert_size + (caps.interlock ? spv_nv2a_draw_frag_size
                                                                    : spv_nv2a_draw_frag_portable_size),
-                         &draw_pipeline, [this] {
-        return caps.interlock
-            ? create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
-                                       spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
-            : create_graphics_pipeline(spv_nv2a_draw_vert, spv_nv2a_draw_vert_size,
-                                       spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
-                                       rt_render_pass, 0);
-    });
+                         &draw_pipeline, [this] { return create_draw_pipeline(false, nullptr); });
     if (vxf_records) {
         start_pipeline_build("vertex pre-transform", spv_nv2a_vxf_comp_size, &vxf_pipeline, [this] {
             return create_compute_pipeline(spv_nv2a_vxf_comp, spv_nv2a_vxf_comp_size);
         });
         start_pipeline_build("draw (vxf)", spv_nv2a_draw_vert_vxf_size + (caps.interlock ? spv_nv2a_draw_frag_size
                                                                                      : spv_nv2a_draw_frag_portable_size),
-                             &draw_vxf_pipeline, [this] {
-            return caps.interlock
-                ? create_graphics_pipeline(spv_nv2a_draw_vert_vxf, spv_nv2a_draw_vert_vxf_size,
-                                           spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0)
-                : create_graphics_pipeline(spv_nv2a_draw_vert_vxf, spv_nv2a_draw_vert_vxf_size,
-                                           spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
-                                           rt_render_pass, 0);
-        });
+                             &draw_vxf_pipeline, [this] { return create_draw_pipeline(true, nullptr); });
     }
     if (present_pass)
         start_pipeline_build("scanout", spv_scanout_vert_size + spv_scanout_frag_size, &scanout_pipeline,
@@ -1073,6 +1200,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
     if (!create_pipelines(present_pass)) return false;
+    fs_start();
     if (texcache.enabled) texcache.bc_selftest(device, physical, queue, queue_family, caps.bc_textures);
     if (texcache.enabled) texcache.texbuf_selftest(device, physical, queue, queue_family);
 
@@ -1125,6 +1253,7 @@ void Nv2aVkRenderer::destroy() {
     for (std::thread& t : pipeline_threads)
         if (t.joinable()) t.join();
     pipeline_threads.clear();
+    fs_stop();
     if (!device) return;
     profiler.destroy();
     if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
@@ -1387,7 +1516,19 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         const uint32_t end = range->first + range->count;
         const bool tail_part = range->tail_end != ~0u;
+        // Each draw's pipeline: its fragment shader variant when ready
+        // (fs_pipeline_for), else the uber pipeline bound above.
+        fs_draw_pipes.resize(range->count);
+        for (uint32_t i = range->first; i < end; ++i)
+            fs_draw_pipes[i - range->first] = cmds[i].instance_count ? fs_pipeline_for(cmds[i].first_instance, vxf)
+                                                                     : VK_NULL_HANDLE;
+        VkPipeline bound = vxf ? draw_vxf_pipeline : draw_pipeline;
+        auto pipe_of = [&](uint32_t i) { VkPipeline q = fs_draw_pipes[i - range->first]; return q ? q : bound; };
         for (uint32_t i = range->first; i < end;) {
+            if (VkPipeline q = pipe_of(i); q != bound) {
+                vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, q);
+                bound = q;
+            }
             if (i != range->first && !caps.interlock)
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1403,7 +1544,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
             // Whole draws: as many as one call may take.
             uint32_t n = 1;
             if (caps.interlock && caps.multi_draw_indirect)
-                while (i + n < end && !(i + n + 1 == end && tail_part)) ++n;
+                while (i + n < end && !(i + n + 1 == end && tail_part) && pipe_of(i + n) == bound) ++n;
             vkCmdDrawIndirect(cmd, state_buffer,
                               GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
                               sizeof(GpuDrawCommand));
@@ -1542,6 +1683,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else vk_check(wr, "fence wait");
             break;
         }
+        fs_collect();
     };
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;

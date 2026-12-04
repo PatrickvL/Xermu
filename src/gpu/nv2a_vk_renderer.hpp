@@ -59,7 +59,13 @@
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
+#include "nv2a_fs_key.hpp"
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -397,6 +403,46 @@ struct Nv2aVkRenderer {
     VkPipeline       draw_vxf_pipeline = VK_NULL_HANDLE; // NV2A_VXF vertex shader
     VkPipeline       vxf_pipeline     = VK_NULL_HANDLE;   // vertex pre-transform pass
     VkPipeline       scanout_pipeline = VK_NULL_HANDLE;
+
+    // --- Draw fragment shader variants (nv2a_fs_key.hpp): per key, the draw
+    //     pipelines specialised to it, built in the background by one worker
+    //     thread; a draw whose variant is not ready draws with the uber
+    //     pipeline (never waits).  At most FS_VARIANT_MAX variants live; the
+    //     least recently used one is retired (destroyed after the next fence
+    //     wait, when no command buffer uses it).  Render thread only, but
+    //     the worker's queue (fs_mu) and FsVariant's atomics.
+    static constexpr size_t FS_VARIANT_MAX = 256;
+    // Per key, its two flavours (full vertex shader, NV2A_VXF), each built
+    // on first use only.
+    struct FsVariant {
+        std::atomic<VkPipeline> pipe[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+        std::atomic<int> state[2] = {-1, -1};   // -1 not requested, 0 queued / building, 1 ready, 2 failed
+        uint64_t last_use = 0;
+        bool busy() const { return state[0].load() == 0 || state[1].load() == 0; }
+    };
+    bool fs_on = false, fs_sync = false;
+    Nv2aFsAxes fs_axes;
+    std::unordered_map<Nv2aFsKey, std::unique_ptr<FsVariant>, Nv2aFsKeyHash> fs_variants;
+    std::vector<VkPipeline> fs_retired;
+    std::mutex fs_mu;
+    std::condition_variable fs_cv;
+    struct FsJob { Nv2aFsKey key; FsVariant* v; int flavour; };
+    std::deque<FsJob> fs_queue;
+    std::thread fs_worker;
+    bool fs_quit = false;
+    uint64_t fs_tick = 0;
+    struct FsStats {
+        uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
+        uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
+        double build_seconds = 0;
+    } fs_stats;
+    void fs_start();
+    void fs_stop();
+    void fs_collect();     // after a fence wait: destroys the retired pipelines
+    // The pipeline for CPU-known draw slot `draw` (its snapshot's key): the
+    // variant if ready, else the uber pipeline.
+    VkPipeline fs_pipeline_for(uint32_t draw, bool vxf);
+    std::vector<VkPipeline> fs_draw_pipes;   // (record_iteration scratch)
 
     // Pipeline builds (see pipelines_ready()): one thread per pipeline,
     // started by init() (the GLSL parser's only when it is used, see
@@ -765,9 +811,13 @@ private:
     bool create_render_target();
     bool create_pipelines(VkRenderPass present_pass);
     void log_pipeline_stats(VkPipeline p);
+    // key: the fragment shader's specialisation (nullptr: the uber shader).
     VkPipeline create_graphics_pipeline(const uint32_t* vs, size_t vs_words,
                                         const uint32_t* fs, size_t fs_words,
-                                        VkRenderPass pass, uint32_t color_attachments);
+                                        VkRenderPass pass, uint32_t color_attachments,
+                                        const Nv2aFsKey* key = nullptr);
+    // A draw pipeline (full or NV2A_VXF vertex shader) for a key.
+    VkPipeline create_draw_pipeline(bool vxf, const Nv2aFsKey* key);
     // One pusher iteration: the parse pass and/or the raster passes (clear,
     // load, draw, store).
     // A part of a batch's draws (CPU-known): `count` draws from `first`,

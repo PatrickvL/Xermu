@@ -714,6 +714,52 @@ vec4 csc(vec4 c) {
 // final combiner's result is an 8-bit unsigned colour.
 
 vec4 regs[16];
+// Specialisation constants of the draw fragment shader (Nv2aFsKey,
+// nv2a_fs_key.hpp: constant_id = key index; 0 = generic).  32 + : the
+// combiner configuration (32 on; 33 stage count; 34 COMBINER_CONTROL;
+// 35 + s colour inputs, 43 + s colour outputs, 51 + s alpha inputs,
+// 59 + s alpha outputs; 67 / 68 final combiner CW0 / CW1).
+layout(constant_id = 32) const bool SC_COMB_ON = false;
+layout(constant_id = 33) const uint SC_COMB_STAGES = 1u;
+layout(constant_id = 34) const uint SC_COMB_CONTROL = 0u;
+layout(constant_id = 35) const uint SC_CICW0 = 0u;
+layout(constant_id = 36) const uint SC_CICW1 = 0u;
+layout(constant_id = 37) const uint SC_CICW2 = 0u;
+layout(constant_id = 38) const uint SC_CICW3 = 0u;
+layout(constant_id = 39) const uint SC_CICW4 = 0u;
+layout(constant_id = 40) const uint SC_CICW5 = 0u;
+layout(constant_id = 41) const uint SC_CICW6 = 0u;
+layout(constant_id = 42) const uint SC_CICW7 = 0u;
+uint sc_cicw(uint s) { return s == 0u ? SC_CICW0 : s == 1u ? SC_CICW1 : s == 2u ? SC_CICW2 : s == 3u ? SC_CICW3 : s == 4u ? SC_CICW4 : s == 5u ? SC_CICW5 : s == 6u ? SC_CICW6 : SC_CICW7; }
+layout(constant_id = 43) const uint SC_COCW0 = 0u;
+layout(constant_id = 44) const uint SC_COCW1 = 0u;
+layout(constant_id = 45) const uint SC_COCW2 = 0u;
+layout(constant_id = 46) const uint SC_COCW3 = 0u;
+layout(constant_id = 47) const uint SC_COCW4 = 0u;
+layout(constant_id = 48) const uint SC_COCW5 = 0u;
+layout(constant_id = 49) const uint SC_COCW6 = 0u;
+layout(constant_id = 50) const uint SC_COCW7 = 0u;
+uint sc_cocw(uint s) { return s == 0u ? SC_COCW0 : s == 1u ? SC_COCW1 : s == 2u ? SC_COCW2 : s == 3u ? SC_COCW3 : s == 4u ? SC_COCW4 : s == 5u ? SC_COCW5 : s == 6u ? SC_COCW6 : SC_COCW7; }
+layout(constant_id = 51) const uint SC_AICW0 = 0u;
+layout(constant_id = 52) const uint SC_AICW1 = 0u;
+layout(constant_id = 53) const uint SC_AICW2 = 0u;
+layout(constant_id = 54) const uint SC_AICW3 = 0u;
+layout(constant_id = 55) const uint SC_AICW4 = 0u;
+layout(constant_id = 56) const uint SC_AICW5 = 0u;
+layout(constant_id = 57) const uint SC_AICW6 = 0u;
+layout(constant_id = 58) const uint SC_AICW7 = 0u;
+uint sc_aicw(uint s) { return s == 0u ? SC_AICW0 : s == 1u ? SC_AICW1 : s == 2u ? SC_AICW2 : s == 3u ? SC_AICW3 : s == 4u ? SC_AICW4 : s == 5u ? SC_AICW5 : s == 6u ? SC_AICW6 : SC_AICW7; }
+layout(constant_id = 59) const uint SC_AOCW0 = 0u;
+layout(constant_id = 60) const uint SC_AOCW1 = 0u;
+layout(constant_id = 61) const uint SC_AOCW2 = 0u;
+layout(constant_id = 62) const uint SC_AOCW3 = 0u;
+layout(constant_id = 63) const uint SC_AOCW4 = 0u;
+layout(constant_id = 64) const uint SC_AOCW5 = 0u;
+layout(constant_id = 65) const uint SC_AOCW6 = 0u;
+layout(constant_id = 66) const uint SC_AOCW7 = 0u;
+uint sc_aocw(uint s) { return s == 0u ? SC_AOCW0 : s == 1u ? SC_AOCW1 : s == 2u ? SC_AOCW2 : s == 3u ? SC_AOCW3 : s == 4u ? SC_AOCW4 : s == 5u ? SC_AOCW5 : s == 6u ? SC_AOCW6 : SC_AOCW7; }
+layout(constant_id = 67) const uint SC_CW0 = 0u;
+layout(constant_id = 68) const uint SC_CW1 = 0u;
 
 vec4  q9(vec4 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
 vec3  q9(vec3 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
@@ -1052,10 +1098,57 @@ void smoothing_control(ivec2 p, inout vec4 color, inout bool live) {
     if ((smc & 0xF00u) != 0u) color.a = 1.0;
 }
 
+// One general combiner stage on regs[]: its input / output control words
+// as arguments (the specialised variants pass constants, see SC_COMB_ON).
+void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
+                    bool factor0_per_stage, bool factor1_per_stage, bool mux_msb) {
+    regs[1] = unpack_color(ds(g_draw, DS_FACTOR0 + (factor0_per_stage ? s : 0u)));
+    regs[2] = unpack_color(ds(g_draw, DS_FACTOR1 + (factor1_per_stage ? s : 0u)));
+    bool mux_sel = mux_msb ? regs[12].a >= 0.5 : (uint(regs[12].a * 255.0 + 0.5) & 1u) != 0u;
+
+    // RGB: AB, CD, AB+CD or mux.
+    vec3 A = color_input(cicw >> 24).rgb, B = color_input((cicw >> 16) & 0xFFu).rgb;
+    vec3 C = color_input((cicw >> 8) & 0xFFu).rgb, D = color_input(cicw & 0xFFu).rgb;
+    vec3 ab = (cocw & 0x2000u) != 0u ? vec3(dot(A, B)) : A * B;
+    vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
+    vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
+    uint cmap = (cocw >> 15) & 7u;
+    ab  = q9(output_mapping(vec4(ab, 0.0), cmap).rgb);
+    cd  = q9(output_mapping(vec4(cd, 0.0), cmap).rgb);
+    sum = q9(output_mapping(vec4(sum, 0.0), cmap).rgb);
+
+    // Alpha.
+    float aA = alpha_input(aicw >> 24), aB = alpha_input((aicw >> 16) & 0xFFu);
+    float aC = alpha_input((aicw >> 8) & 0xFFu), aD = alpha_input(aicw & 0xFFu);
+    float aab = aA * aB, acd = aC * aD;
+    float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
+    uint amap = (aocw >> 15) & 7u;
+    aab  = q9(output_mapping(vec4(aab), amap).x);
+    acd  = q9(output_mapping(vec4(acd), amap).x);
+    asum = q9(output_mapping(vec4(asum), amap).x);
+
+    // Writes (register 0 = discard).  AB/CD "blue to alpha" flags.
+    uint cd_dst = cocw & 0xFu, ab_dst = (cocw >> 4) & 0xFu, sum_dst = (cocw >> 8) & 0xFu;
+    // Outputs naming the same register: CD wins, also over AB + SUM
+    // with CD discarded (Combiner SameDestination, hardware: every
+    // quad shows CD).
+    if (sum_dst != 0u) regs[sum_dst].rgb = sum;
+    if (ab_dst != 0u)  regs[ab_dst].rgb = ab;
+    if (cd_dst != 0u)  regs[cd_dst].rgb = cd;
+    if (ab_dst != 0u && ab_dst == sum_dst) regs[ab_dst].rgb = cd;
+    uint acd_dst = aocw & 0xFu, aab_dst = (aocw >> 4) & 0xFu, asum_dst = (aocw >> 8) & 0xFu;
+    if (asum_dst != 0u) regs[asum_dst].a = asum;
+    if (aab_dst != 0u)  regs[aab_dst].a = aab;
+    if (acd_dst != 0u)  regs[acd_dst].a = acd;
+    if (aab_dst != 0u && aab_dst == asum_dst) regs[aab_dst].a = acd;
+    if ((cocw & 0x80000u) != 0u && ab_dst != 0u) regs[ab_dst].a = ab.b;
+    if ((cocw & 0x40000u) != 0u && cd_dst != 0u) regs[cd_dst].a = cd.b;
+}
+
 void main() {
     g_draw = v_draw_idx;
     select_vstate(g_draw);
-    uint control = ds(g_draw, DS_COMBINER_CONTROL);
+    uint control = SC_COMB_ON ? SC_COMB_CONTROL : ds(g_draw, DS_COMBINER_CONTROL);
     uint stages = clamp(control & 0xFFu, 1u, 8u);
     bool factor0_per_stage = (control & 0x1000u) != 0u;
     bool factor1_per_stage = (control & 0x10000u) != 0u;
@@ -1096,50 +1189,18 @@ void main() {
     regs[11] = tex[3];
     regs[12].a = regs[8].a;   // r0.a starts as t0.a (1.0 when stage 0 is NONE)
 
-    [[dont_unroll]] for (uint s = 0u; s < stages; s++) {
-        regs[1] = unpack_color(ds(g_draw, DS_FACTOR0 + (factor0_per_stage ? s : 0u)));
-        regs[2] = unpack_color(ds(g_draw, DS_FACTOR1 + (factor1_per_stage ? s : 0u)));
-        uint cicw = ds(g_draw, DS_COLOR_ICW + s), cocw = ds(g_draw, DS_COLOR_OCW + s);
-        uint aicw = ds(g_draw, DS_ALPHA_ICW + s), aocw = ds(g_draw, DS_ALPHA_OCW + s);
-        bool mux_sel = mux_msb ? regs[12].a >= 0.5 : (uint(regs[12].a * 255.0 + 0.5) & 1u) != 0u;
-
-        // RGB: AB, CD, AB+CD or mux.
-        vec3 A = color_input(cicw >> 24).rgb, B = color_input((cicw >> 16) & 0xFFu).rgb;
-        vec3 C = color_input((cicw >> 8) & 0xFFu).rgb, D = color_input(cicw & 0xFFu).rgb;
-        vec3 ab = (cocw & 0x2000u) != 0u ? vec3(dot(A, B)) : A * B;
-        vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
-        vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
-        uint cmap = (cocw >> 15) & 7u;
-        ab  = q9(output_mapping(vec4(ab, 0.0), cmap).rgb);
-        cd  = q9(output_mapping(vec4(cd, 0.0), cmap).rgb);
-        sum = q9(output_mapping(vec4(sum, 0.0), cmap).rgb);
-
-        // Alpha.
-        float aA = alpha_input(aicw >> 24), aB = alpha_input((aicw >> 16) & 0xFFu);
-        float aC = alpha_input((aicw >> 8) & 0xFFu), aD = alpha_input(aicw & 0xFFu);
-        float aab = aA * aB, acd = aC * aD;
-        float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
-        uint amap = (aocw >> 15) & 7u;
-        aab  = q9(output_mapping(vec4(aab), amap).x);
-        acd  = q9(output_mapping(vec4(acd), amap).x);
-        asum = q9(output_mapping(vec4(asum), amap).x);
-
-        // Writes (register 0 = discard).  AB/CD "blue to alpha" flags.
-        uint cd_dst = cocw & 0xFu, ab_dst = (cocw >> 4) & 0xFu, sum_dst = (cocw >> 8) & 0xFu;
-        // Outputs naming the same register: CD wins, also over AB + SUM
-        // with CD discarded (Combiner SameDestination, hardware: every
-        // quad shows CD).
-        if (sum_dst != 0u) regs[sum_dst].rgb = sum;
-        if (ab_dst != 0u)  regs[ab_dst].rgb = ab;
-        if (cd_dst != 0u)  regs[cd_dst].rgb = cd;
-        if (ab_dst != 0u && ab_dst == sum_dst) regs[ab_dst].rgb = cd;
-        uint acd_dst = aocw & 0xFu, aab_dst = (aocw >> 4) & 0xFu, asum_dst = (aocw >> 8) & 0xFu;
-        if (asum_dst != 0u) regs[asum_dst].a = asum;
-        if (aab_dst != 0u)  regs[aab_dst].a = aab;
-        if (acd_dst != 0u)  regs[acd_dst].a = acd;
-        if (aab_dst != 0u && aab_dst == asum_dst) regs[aab_dst].a = acd;
-        if ((cocw & 0x80000u) != 0u && ab_dst != 0u) regs[ab_dst].a = ab.b;
-        if ((cocw & 0x40000u) != 0u && cd_dst != 0u) regs[cd_dst].a = cd.b;
+    if (SC_COMB_ON) {
+        // Specialised: the combiner configuration is constant, the stages
+        // unrolled (their register selects fold).
+        [[unroll]] for (uint s = 0u; s < 8u; s++)
+            if (s < SC_COMB_STAGES)
+                combiner_stage(s, sc_cicw(s), sc_cocw(s), sc_aicw(s), sc_aocw(s),
+                               factor0_per_stage, factor1_per_stage, mux_msb);
+    } else {
+        [[dont_unroll]] for (uint s = 0u; s < stages; s++)
+            combiner_stage(s, ds(g_draw, DS_COLOR_ICW + s), ds(g_draw, DS_COLOR_OCW + s),
+                           ds(g_draw, DS_ALPHA_ICW + s), ds(g_draw, DS_ALPHA_OCW + s),
+                           factor0_per_stage, factor1_per_stage, mux_msb);
     }
 
     // Final combiner: RGB = A·B + (1 − A)·C + D, alpha = G; E·F and
@@ -1147,7 +1208,8 @@ void main() {
     // SET_SPECULAR_FOG_FACTOR 0 / 1.
     regs[1] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR));
     regs[2] = unpack_color(dext(g_draw, EXT_SPEC_FOG_FACTOR + 1u));
-    uint cw0 = ds(g_draw, DS_SPEC_FOG_CW0), cw1 = ds(g_draw, DS_SPEC_FOG_CW1);
+    uint cw0 = SC_COMB_ON ? SC_CW0 : ds(g_draw, DS_SPEC_FOG_CW0);
+    uint cw1 = SC_COMB_ON ? SC_CW1 : ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
     regs[15] = vec4(q9(e.rgb * f.rgb), 0.0);
     // CW1 [7]: clamp V1 + R0; [6] / [5]: complement V1 / R0 (unsigned
