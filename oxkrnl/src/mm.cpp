@@ -49,8 +49,17 @@ void invlpg(ULONG va) { __asm__ volatile("invlpg (%0)" ::"r"(va) : "memory"); }
 // freeing a page above raises it, an allocation ending at it lowers it.
 ULONG g_free_top = MAX_PAGES;
 
+// Free pages below g_pages, kept by set_used once xk_free_page_count has
+// counted them (g_free_count_valid; xk_mm_init's new g_pages recounts).
+ULONG g_free_count;
+bool g_free_count_valid;
+
 bool page_used(ULONG pfn) { return g_bitmap[pfn >> 5] & (1u << (pfn & 31)); }
 void set_used(ULONG pfn, bool used) {
+    if (g_free_count_valid && pfn < g_pages && page_used(pfn) != used) {
+        if (used) --g_free_count;
+        else ++g_free_count;
+    }
     if (used) g_bitmap[pfn >> 5] |= 1u << (pfn & 31);
     else {
         g_bitmap[pfn >> 5] &= ~(1u << (pfn & 31));
@@ -150,6 +159,7 @@ bool xk_contiguous_mapped(ULONG pa) { return contiguous_mapped(pa); }
 void xk_mm_init(const XkBootInfo* bi) {
     if (bi && (bi->ram_size == (64u << 20) || bi->ram_size == (128u << 20))) g_ram_size = bi->ram_size;
     g_pages = g_ram_size / XK_PAGE_SIZE;
+    g_free_count_valid = false;
 
     // In use: the first 64 KB (real mode area, the 2BL's page directory),
     // the kernel image, the boot information and the XBE it points to.
@@ -297,7 +307,11 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
         ULONG start = (top - count) / align_pages * align_pages;
         while (start >= lo) {
             ULONG n = count;   // the highest used page in the window, from the top
-            while (n && !page_used(start + n - 1)) --n;
+            while (n) {        // free bitmap words 32 pages at a time
+                if (n >= 32 && ((start + n) & 31) == 0 && g_bitmap[(start + n - 32) >> 5] == 0) n -= 32;
+                else if (!page_used(start + n - 1)) --n;
+                else break;
+            }
             if (!n) {
                 for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
                 g_run[start] = (USHORT)count;
@@ -621,8 +635,15 @@ ULONG xk_collect_persisted(XkKeptRange* out, ULONG max) {
 }
 
 ULONG xk_free_page_count() {
-    ULONG n = 0;
-    for (ULONG p = 0; p < g_pages; ++p) n += !page_used(p);
+    ULONG flags = xk_save_flags_cli();
+    if (!g_free_count_valid) {
+        ULONG n = 0;
+        for (ULONG p = 0; p < g_pages; ++p) n += !page_used(p);
+        g_free_count = n;
+        g_free_count_valid = true;
+    }
+    const ULONG n = g_free_count;
+    xk_restore_flags(flags);
     return n;
 }
 
