@@ -28,7 +28,7 @@
 // Total ~3 KB, fits in the 4 KB helper page.
 // ---------------------------------------------------------------------------
 
-void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
+void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out, bool cycle_time) {
     Emitter e(page, page_cap);
 
     // --- shared tails (one per MMIO dispatch function) ---
@@ -164,11 +164,20 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
     //     mov eax, r11d ; add al, 0x7F ; sahf ; <load guest regs> ; jmp r10
     //   miss: mov eax, r11d ; add al, 0x7F ; sahf
     //   ret:  <load guest regs> ; ret
+    // With cycle time the exit has charged its cycles, and the stub follows
+    // the cache while cycles_left is not negative (see emit_link_slot):
+    //     mov ecx, [r13+cycles_left+4] ; lea ecx, [rcx+1] ; jrcxz ret
+    // and leaves link_budget alone.
     {
         using namespace x64;
         static_assert(sizeof(GuestContext::IbtcEntry) == 16);
         out.indirect_exit = e.cur();
-        mov(e, ECX, mem(R13, offsetof(GuestContext, link_budget)));
+        if (cycle_time) {
+            mov(e, ECX, mem(R13, int32_t(offsetof(GuestContext, cycles_left) + 4)));
+            lea(e, ECX, mem(RCX, 1));
+        } else {
+            mov(e, ECX, mem(R13, offsetof(GuestContext, link_budget)));
+        }
         jrcxz(e); uint8_t* to_ret = e.cur() - 1;                      // JRCXZ ret
         lahf(e); seto_al(e);
         mov(e, R11d, EAX);
@@ -181,8 +190,10 @@ void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out) {
         jcc8(e, Cond::ne); uint8_t* miss1 = e.cur() - 1;             // JNE miss
         cmp_dword(e, mem(R13, offsetof(GuestContext, stop_reason)), 0);
         jcc8(e, Cond::ne); uint8_t* miss2 = e.cur() - 1;             // JNE miss
-        lea(e, ECX, mem(RCX, -1));
-        mov(e, mem(R13, offsetof(GuestContext, link_budget)), ECX);
+        if (!cycle_time) {
+            lea(e, ECX, mem(RCX, -1));
+            mov(e, mem(R13, offsetof(GuestContext, link_budget)), ECX);
+        }
         mov(e, R10, mem(R10, R9, 1, 8));
         mov(e, EAX, R11d); add_al(e, 0x7F); sahf(e);
         emit_load_all_gp(e);

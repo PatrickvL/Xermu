@@ -140,4 +140,5 @@ struct SharedStubs {
 
 // Emit all shared MMIO helpers into the code-cache helper page.
 // Must be called once after CodeCache::init().
-void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out);
+void generate_shared_stubs(uint8_t* page, size_t page_cap, SharedStubs& out,
+                           bool cycle_time = false);

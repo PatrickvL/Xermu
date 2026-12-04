@@ -40,6 +40,9 @@ struct Trace {
     // 0 = not checked yet, 1 = no, 2 = yes, with its slot offset from ESP.
     uint8_t   countdown = 0;
     int8_t    countdown_disp = 0;
+    // Cycle time: the cycles an exit back to this trace's start charges
+    // (one iteration of a loop of this trace alone), 0 if none.
+    uint32_t  loop_cycles = 0;
 
     bool links_to_self() const {
         for (int i = 0; i < num_links; ++i)

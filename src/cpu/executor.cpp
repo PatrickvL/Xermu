@@ -317,11 +317,15 @@ bool Executor::init(MmioMap* mmio) {
     if (!cc.init()) return false;
 
     // Pre-generate shared MMIO slow-path helpers into the helper page.
-    generate_shared_stubs(cc.helper_page, HELPER_PAGE_BYTES, stubs);
+    // Cycle time (GuestContext::cycle_time): off unless XERMU_CYCLE_TIME=1.
+    const char* cycle_env = std::getenv("XERMU_CYCLE_TIME");
+    const bool cycle_time = cycle_env && *cycle_env == '1';
+    generate_shared_stubs(cc.helper_page, HELPER_PAGE_BYTES, stubs, cycle_time);
     ibtc_.resize(GuestContext::IBTC_SIZE);
     ibtc_clear();
 
     ctx = GuestContext{};
+    ctx.cycle_time    = cycle_time;
     system_map_.clear();   // fresh machine: nothing in the system region
     ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
@@ -1392,18 +1396,20 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 const uint32_t slot = ctx.gp[GP_ESP] + uint32_t(int32_t(t->countdown_disp));
                 uint32_t count = 0;
                 if (read_guest_block(slot, 4, &count) && count > 1) {
+                    // Steps per iteration: 1, or with cycle time its cycles.
+                    const uint64_t per = ctx.cycle_time ? std::max<uint32_t>(1, t->loop_cycles) : 1;
                     uint64_t skip = count - 1;
-                    if (max_steps) skip = std::min<uint64_t>(skip, max_steps - steps - 1);
+                    if (max_steps) skip = std::min<uint64_t>(skip, (max_steps - steps - 1) / per);
                     if (!hle_handler && tick_period && ctx.virtual_if)
-                        skip = std::min<uint64_t>(skip, tick_period - 1 - std::min(tick_counter, tick_period - 1));
+                        skip = std::min<uint64_t>(skip, (tick_period - 1 - std::min(tick_counter, tick_period - 1)) / per);
                     if (skip) {
                         const uint32_t left = count - uint32_t(skip);
                         write_guest_block(slot, 4, &left);
-                        steps += skip;
+                        steps += skip * per;
                         countdown_skipped += skip;
                         ++ff_epoch_;
                         if (tick_period) {
-                            uint64_t tc = tick_counter + skip;
+                            uint64_t tc = tick_counter + skip * per;
                             for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
                             tick_counter = uint32_t(tc);
                         }
@@ -1434,6 +1440,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 budget = 0;
         }
         ctx.link_budget = budget;
+        ctx.cycles_left = budget;   // cycle time: the same bound, in cycles
         ctx.exit_slot   = nullptr;
         ctx.eip         = eip;
         ctx.stop_reason = StopReason::none;
@@ -1442,15 +1449,31 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Advance EIP to what the trace exit stub wrote.
         ctx.eip = ctx.next_eip;
-        ++steps;
-        // Each linked loop iteration counts as a dispatched trace.
-        const uint32_t linked_iterations = budget - ctx.link_budget;
-        steps        += linked_iterations;
-        tick_counter += linked_iterations;
+        // Each linked loop iteration counts as a dispatched trace.  With
+        // cycle time the dispatch counts the cycles its exits charged (at
+        // least one: an exit for a fault charges nothing), and the device
+        // ticks they cross fire below; linked iterations are estimated from
+        // them for the spin heuristics.
+        uint32_t linked_iterations;
+        uint64_t cycles = 0;
+        bool     ran_out;
+        if (ctx.cycle_time) {
+            const int64_t used = int64_t(budget) - ctx.cycles_left;
+            cycles  = used > 0 ? uint64_t(used) : 1;
+            steps  += cycles;
+            linked_iterations = t->loop_cycles && cycles > t->loop_cycles
+                              ? uint32_t(std::min<uint64_t>(cycles / t->loop_cycles - 1, 0xFFFFFFFFu)) : 0;
+            ran_out = budget && ctx.cycles_left < 0;
+        } else {
+            ++steps;
+            linked_iterations = budget - ctx.link_budget;
+            steps        += linked_iterations;
+            tick_counter += linked_iterations;
+            ran_out = budget && !ctx.link_budget;
+        }
         if (poll.eip) {
             // A dispatch that ran out of link budget would go further with
             // more: a loop iteration counts as repeated only without that.
-            const bool ran_out = budget && !ctx.link_budget;
             poll_mix(reinterpret_cast<uintptr_t>(t) ^ (uint64_t(linked_iterations) << 40) ^
                      (uint64_t(ran_out) << 63) ^ (uint64_t(ctx.stop_reason) << 56));
             poll_mix(reinterpret_cast<uintptr_t>(ctx.exit_slot));
@@ -1665,7 +1688,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         charge_io_steps();
 
         // Periodic device tick (e.g. PIT timer).
-        if (tick_period && ++tick_counter >= tick_period) {
+        if (ctx.cycle_time) {
+            if (tick_period) {
+                uint64_t tc = uint64_t(tick_counter) + cycles;
+                for (; tc >= tick_period; tc -= tick_period) {
+                    tick_fn(tick_user);
+                    ++ff_epoch_;
+                }
+                tick_counter = uint32_t(tc);
+            }
+        } else if (tick_period && ++tick_counter >= tick_period) {
             tick_counter = 0;
             tick_fn(tick_user);
             ++ff_epoch_;
@@ -1676,7 +1708,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             prev_trace = nullptr; // chain broken
             const uint32_t priv_eip = ctx.eip;
             handle_privileged();
-            ++steps;  // count privileged ops toward budget
+            if (!ctx.cycle_time) ++steps;  // count privileged ops toward budget (in the cycles otherwise)
             // decode_guest found an instruction a Pentium III lacks: raise #UD
             // below, as for one the trace builder rejected.
             if (ctx.stop_reason != StopReason::invalid_opcode) {

@@ -140,7 +140,7 @@ void emit_counter_branch_exit(Emitter& e, ZydisMnemonic m,
         emit_write_next_eip_imm(e, eip);
         ret(e);
     };
-    auto bind = [&](uint8_t* rel8) { *rel8 = uint8_t(e.cur() - rel8 - 1); };
+    auto bind = [&](uint8_t* rel8) { assert(e.cur() - rel8 - 1 <= 127); *rel8 = uint8_t(e.cur() - rel8 - 1); };
     const bool loop = m == ZYDIS_MNEMONIC_LOOP || m == ZYDIS_MNEMONIC_LOOPE ||
                       m == ZYDIS_MNEMONIC_LOOPNE;
     if (loop) lea(e, ECX, mem(RCX, -1));

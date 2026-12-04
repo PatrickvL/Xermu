@@ -239,6 +239,17 @@ struct alignas(16) GuestContext {
     uint32_t  nm_trap   = 0;
     uint32_t  nm_wait   = 0;
     bool      nm_checks = false;
+
+    // Cycle time (XERMU_CYCLE_TIME, off by default): every trace exit, taken
+    // or linked, subtracts the estimated Pentium III cycles of the guest
+    // instructions it ran (cycle_cost.hpp) from cycles_left; budget-checked
+    // back edges and the indirect branch cache follow a link only while
+    // cycles_left is not negative.  The run loop sets cycles_left before a
+    // dispatch and counts what it went down as steps and device ticks.
+    // Without it a dispatch counts one step, plus one per linked loop
+    // iteration (link_budget).
+    bool      cycle_time  = false;
+    int64_t   cycles_left = 0;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

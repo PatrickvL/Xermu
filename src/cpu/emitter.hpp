@@ -34,6 +34,14 @@ struct Emitter {
     size_t   split_store_op   = 0;
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
     uint8_t* indirect_exit = nullptr;  // indirect branch cache stub, or null
+    // Cycle time (GuestContext::cycle_time): estimated cycles of the trace's
+    // instructions before the current one (cyc_pre) and including it
+    // (cyc_exit, what an exit after it charges), and what an exit back to
+    // the trace's start charges (Trace::loop_cycles).
+    bool     cycle_time  = false;
+    uint32_t cyc_pre     = 0;
+    uint32_t cyc_exit    = 0;
+    uint32_t loop_cycles = 0;
 
     // Pending link slots collected during trace emission.
     // Transferred to the Trace after building.
@@ -239,6 +247,24 @@ inline void emit_set_stop_reason(Emitter& e, StopReason reason) {
     x64::mov_imm32(e, x64::mem(x64::R13, CTX_STOP_REASON), static_cast<uint32_t>(reason));
 }
 
+// Cycle time: subtract `cycles` from ctx->cycles_left, leaving the flags
+// alone (R10 is scratch at every trace exit):
+//     mov r10, [r13+cycles_left] ; lea r10, [r10-cycles] ; mov [r13+cycles_left], r10
+inline void emit_charge_cycles(Emitter& e, uint32_t cycles) {
+    if (!e.cycle_time || !cycles) return;
+    const int32_t off = (int32_t)offsetof(GuestContext, cycles_left);
+    x64::mov(e, x64::R10, x64::mem(x64::R13, off));
+    x64::lea(e, x64::R10, x64::mem(x64::R10, -int32_t(cycles)));
+    x64::mov(e, x64::mem(x64::R13, off), x64::R10);
+}
+
+// A stop in the middle of a trace: the instructions before the current one
+// ran; a privileged one (emulated by the run loop) counts as run too.
+inline void emit_stop_exit(Emitter& e, StopReason reason) {
+    emit_charge_cycles(e, reason == StopReason::privileged ? e.cyc_exit : e.cyc_pre);
+    emit_set_stop_reason(e, reason);
+}
+
 // ---------------------------------------------------------------------------
 // Save host EFLAGS → ctx->eflags (offset 36).
 // Used before privileged-instruction traps so that deliver_interrupt() can
@@ -294,10 +320,24 @@ inline void emit_write_next_eip_gpreg(Emitter& e, uint8_t gp_idx) {
 //     lea ecx, [rcx-1] ; mov [r13+link_budget], ecx ; mov rcx, r9
 //     jmp rel32            ; link slot
 //   out: mov rcx, r9       ; then the fallback exit
+// With cycle time every exit first charges the trace's cycles, and the check
+// tests cycles_left instead: its high dword is 0 while it is not negative
+// (and above -2^32), all ones once it is, so ECX+1 is zero exactly then:
+//     <charge> ; mov r9, rcx ; mov ecx, [r13+cycles_left+4] ; lea ecx, [rcx+1]
+//     jrcxz out ; mov rcx, r9
 inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
     const bool budgeted = e.link_back_edges && target <= e.trace_eip;
     uint8_t* out = nullptr;
-    if (budgeted) {
+    emit_charge_cycles(e, e.cyc_exit);
+    if (target == e.trace_eip) e.loop_cycles = e.cyc_exit;
+    if (budgeted && e.cycle_time) {
+        const int32_t left_hi = (int32_t)offsetof(GuestContext, cycles_left) + 4;
+        x64::mov(e, x64::R9, x64::RCX);
+        x64::mov(e, x64::ECX, x64::mem(x64::R13, left_hi));
+        x64::lea(e, x64::ECX, x64::mem(x64::RCX, 1));
+        x64::jrcxz(e); out = e.cur() - 1;                          // JRCXZ out
+        x64::mov(e, x64::RCX, x64::R9);
+    } else if (budgeted) {
         const uint32_t budget = (uint32_t)offsetof(GuestContext, link_budget);
         x64::mov(e, x64::R9, x64::RCX);
         x64::mov(e, x64::ECX, x64::mem(x64::R13, budget));
@@ -334,6 +374,7 @@ inline uint8_t* emit_epilog_static(Emitter& e, uint32_t next_eip) {
 // and still live): through the indirect branch cache when available, which
 // jumps straight to the target's trace if it is cached, else RET.
 inline void emit_exit_dynamic(Emitter& e) {
+    emit_charge_cycles(e, e.cyc_exit);
     if (e.indirect_exit) {
         x64::jmp32(e);
         Emitter::patch_rel32(e.cur() - 4, e.indirect_exit);
@@ -712,7 +753,7 @@ inline void emit_nm_check(Emitter& e, int ctx_off, uint32_t guest_pc, bool flags
     emit_save_all_gp(e);
     emit_save_eflags(e);
     emit_write_next_eip_imm(e, guest_pc);
-    emit_set_stop_reason(e, StopReason::device_not_available);
+    emit_stop_exit(e, StopReason::device_not_available);
     x64::ret(e);
     *ok = uint8_t(e.cur() - ok - 1);
     if (flags_live) x64::mov(e, x64::RCX, x64::R9);

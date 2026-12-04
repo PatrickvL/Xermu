@@ -798,6 +798,7 @@ bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& insn,
     x64::popfq(e);                      // the guest's new flags
     emit_save_all_gp(e);                // the trace epilog (flag-neutral MOVs)
     emit_write_next_eip_imm(e, e.fault_eip + insn.length);
+    emit_charge_cycles(e, e.cyc_exit);
     x64::ret(e);
     *stay = uint8_t(e.cur() - stay - 1);
     x64::push(e, x64::R14);

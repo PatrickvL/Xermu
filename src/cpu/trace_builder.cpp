@@ -9,6 +9,7 @@
 #include "insn_dispatch.hpp"
 #include "jit_helpers.hpp"
 #include "disasm.hpp"
+#include "cycle_cost.hpp"
 #include <cstdio>
 #include <cstring>
 
@@ -245,6 +246,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.ram_size     = ctx->ram_size;
     e.remap_va     = ctx->remap_va;
     e.remap_size   = ctx->remap_size;
+    e.cycle_time   = ctx->cycle_time;
     const uint8_t* pc        = code;
     uint32_t       emit_off  = 0;  // offset into code buffer
     uint32_t       guest_pc  = guest_eip;
@@ -295,7 +297,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, StopReason::invalid_opcode);
+            emit_stop_exit(e, StopReason::invalid_opcode);
             x64::ret(e);
             break;
         }
@@ -312,13 +314,14 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, StopReason::invalid_opcode);
+            emit_stop_exit(e, StopReason::invalid_opcode);
             x64::ret(e);
             break;
         }
 
         uint32_t pc_after = guest_pc + insn.length;
         guest_end = pc_after;
+        if (e.cycle_time) e.cyc_exit = e.cyc_pre + p6_cycles(insn, ops);
         e.fault_eip = guest_pc; // for paging fault exit stubs
         insn_map[num_mapped++] = uint32_t(e.pos) | ((guest_pc - guest_eip) << 16);
         // Flag liveness from Phase 2 (conservative past its scan).
@@ -350,6 +353,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 pc       = code + emit_off;
                 guest_pc = target;
                 ++insn_idx;
+                e.cyc_pre = e.cyc_exit;
                 continue;
             }
         }
@@ -377,6 +381,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_call_abs(e, reinterpret_cast<void*>(retf_helper));
                     emit_load_all_gp(e);
                     emit_helper_fault_check(e);
+                    emit_charge_cycles(e, e.cyc_exit);
                     x64::ret(e);
                 } else {
                     emit_ret_exit(e, ctx, extra);
@@ -395,6 +400,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 x64::mov(e, x64::R14d, x64::mem(x64::R13, CTX_EFLAGS));
                 x64::push(e, x64::R14);
                 x64::popfq(e);  // set host EFLAGS
+                emit_charge_cycles(e, e.cyc_exit);
                 x64::ret(e);
                 break;
             case ZYDIS_MNEMONIC_CALL:
@@ -440,7 +446,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, StopReason::invalid_opcode);
+            emit_stop_exit(e, StopReason::invalid_opcode);
             x64::ret(e);
             done_flag = true;
             goto advance;
@@ -451,7 +457,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, StopReason::privileged);
+            emit_stop_exit(e, StopReason::privileged);
             x64::ret(e); // RET — run loop calls handle_privileged()
             done_flag = true;
             goto advance;
@@ -465,7 +471,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_save_all_gp(e);
             emit_save_eflags(e);
             emit_write_next_eip_imm(e, guest_pc);
-            emit_set_stop_reason(e, StopReason::privileged);
+            emit_stop_exit(e, StopReason::privileged);
             x64::ret(e);
             done_flag = true;
             goto advance;
@@ -486,7 +492,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_all_gp(e);
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
-                emit_set_stop_reason(e, StopReason::privileged);
+                emit_stop_exit(e, StopReason::privileged);
                 x64::ret(e);
                 done_flag = true;
                 goto advance;
@@ -505,7 +511,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                 emit_save_all_gp(e);
                 emit_save_eflags(e);
                 emit_write_next_eip_imm(e, guest_pc);
-                emit_set_stop_reason(e, StopReason::privileged);
+                emit_stop_exit(e, StopReason::privileged);
                 x64::ret(e);
                 done_flag = true;
                 goto advance;
@@ -555,7 +561,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
-                    emit_set_stop_reason(e, StopReason::invalid_opcode);
+                    emit_stop_exit(e, StopReason::invalid_opcode);
                     x64::ret(e);
                     done_flag = true;
                 }
@@ -577,7 +583,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     emit_save_all_gp(e);
                     emit_save_eflags(e);
                     emit_write_next_eip_imm(e, guest_pc);
-                    emit_set_stop_reason(e, StopReason::invalid_opcode);
+                    emit_stop_exit(e, StopReason::invalid_opcode);
                     x64::ret(e);
                     done_flag = true;
                 }
@@ -587,6 +593,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         }
 
     advance:
+        e.cyc_pre = e.cyc_exit;
         pc       += insn.length;
         emit_off += insn.length;
         guest_pc  = pc_after;
@@ -630,6 +637,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         cc.shrink_last(emit_buf, map_at + num_mapped * sizeof *insn_map);
     }
     t->valid     = true;
+    t->loop_cycles = e.loop_cycles;
 
 
     // Transfer pending link slots from the emitter to the trace.

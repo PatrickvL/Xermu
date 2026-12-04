@@ -17,6 +17,7 @@
 // ---------------------------------------------------------------------------
 
 #include "trace_builder.hpp"
+#include "cycle_cost.hpp"
 #include "executor.hpp"
 #include <algorithm>
 #include <cstring>
@@ -519,8 +520,20 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
     return n;
 }
 
+// Cycle time: a REP string instruction charges each element it ran
+// (cycle_cost.hpp), on every way out of its helper.
+struct RepCycles {
+    GuestContext* ctx;
+    const uint32_t& ecx;
+    uint32_t start, per_elem;
+    RepCycles(GuestContext* c, uint32_t rep_mode, uint32_t per)
+        : ctx(c), ecx(c->gp[GP_ECX]), start(c->gp[GP_ECX]), per_elem(rep_mode && c->cycle_time ? per : 0) {}
+    ~RepCycles() { if (per_elem) ctx->cycles_left -= int64_t(start - ecx) * per_elem; }
+};
+
 uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_MOVS_STOS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& edi = ctx->gp[GP_EDI];
@@ -559,6 +572,7 @@ uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_stos_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_MOVS_STOS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     const uint32_t eax = ctx->gp[GP_EAX];
     uint32_t& edi = ctx->gp[GP_EDI];
@@ -592,6 +606,7 @@ uint32_t string_stos_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_lods_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_LODS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& eax = ctx->gp[GP_EAX];
     uint32_t& esi = ctx->gp[GP_ESI];
@@ -614,6 +629,7 @@ uint32_t string_lods_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_CMPS_SCAS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     uint32_t& esi = ctx->gp[GP_ESI];
     uint32_t& edi = ctx->gp[GP_EDI];
@@ -640,6 +656,7 @@ uint32_t string_cmps_helper(GuestContext* ctx, uint32_t eflags,
 
 uint32_t string_scas_helper(GuestContext* ctx, uint32_t eflags,
                             uint32_t elem_size, uint32_t rep_mode) {
+    const RepCycles charge(ctx, rep_mode, p6_cost::REP_CMPS_SCAS);
     const int dir = (eflags & 0x400u) ? -(int)elem_size : (int)elem_size;
     const uint32_t eax = ctx->gp[GP_EAX];
     uint32_t& edi = ctx->gp[GP_EDI];
