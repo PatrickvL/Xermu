@@ -124,7 +124,15 @@ private:
         for (auto& fn : work) fn(*sys);
     }
 
-    void wake() { cv.notify_one(); }
+    // The flag a waiter checks (paused_flag, stop_flag) is stored before
+    // this, outside mtx: taking mtx here orders the notify after the waiter's
+    // check, which runs under mtx.  Without it a resume() landing between the
+    // check and the wait was lost, and the thread slept paused for good
+    // (posted presses never ran).
+    void wake() {
+        { std::lock_guard<std::mutex> lock(mtx); }
+        cv.notify_one();
+    }
 
     void run() {
         // Steps per iteration.  Large enough for meaningful progress,

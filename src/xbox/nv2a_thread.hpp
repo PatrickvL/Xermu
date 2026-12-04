@@ -38,10 +38,20 @@ struct Nv2aThread {
 
     // Signal the thread that PFIFO registers have been updated.
     // Called from nv2a_write on DMA_PUT / DMA_PUSH / PUSH0 / DMA_GET writes.
-    void notify() { cv.notify_one(); }
+    // The waiter checks the registers and stop_flag under mtx; they are
+    // written outside it, so taking mtx orders the notify after the check (a
+    // notify between the check and the wait was otherwise lost, and the
+    // thread slept until the next one).  Nothing to wake when the thread
+    // isn't started (the GPU pusher's default).
+    void notify() {
+        if (!worker.joinable()) return;
+        { std::lock_guard<std::mutex> lock(mtx); }
+        cv.notify_one();
+    }
 
     void stop() {
         stop_flag.store(true, std::memory_order_release);
+        { std::lock_guard<std::mutex> lock(mtx); }
         cv.notify_one();
         if (worker.joinable())
             worker.join();

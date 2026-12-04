@@ -422,6 +422,7 @@ lc86_status cpu_run_until(cpu_t *cpu, uint64_t timeout_time) {
 
 void cpu_set_timeout(cpu_t *cpu, uint64_t timeout_time) {
     cpu->timeout_us.store(timeout_time, std::memory_order_relaxed);
+    std::lock_guard<std::mutex> lock(cpu->wait_mutex);   // as cpu_exit: not lost between the check and the wait
     cpu->wait_cv.notify_all();
 }
 
