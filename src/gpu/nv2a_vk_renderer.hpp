@@ -354,6 +354,20 @@ struct Nv2aVkRenderer {
     bool             ram_imported   = false;           // ram_buffer aliases guest_ram
     void*            import_view    = nullptr;         // our own mapping of the RAM's backing object
     bool             host_memory_ext = false;          // VK_EXT_external_memory_host enabled
+    // The latched display (latch_display): DISPLAY_SLOTS slots, each a
+    // header (display mode, overlay registers, DAC palette; DISPLAY_HDR_*
+    // in scanout.frag.glsl) and copies of the framebuffer and the overlay
+    // image.  Host visible; the scanout's binding 1 (display_set).
+    static constexpr uint32_t DISPLAY_SLOTS        = 3;
+    static constexpr uint32_t DISPLAY_HEADER_BYTES = 2048;
+    VkBuffer         display_buffer = VK_NULL_HANDLE;
+    VkDeviceMemory   display_memory = VK_NULL_HANDLE;
+    uint8_t*         display_ptr    = nullptr;
+    VkDeviceSize     display_slot_bytes = 0;
+    VkDescriptorSet  display_set    = VK_NULL_HANDLE;
+    uint32_t         display_slot   = 0;               // the latest latch
+    bool             display_latched = false;
+    uint32_t         latched_width = 640, latched_height = 480;
     // Vertex pre-transform records (nv2a_vxf.glsl), device local: the
     // CPU-known raster parts transform each stream vertex once
     // (nv2a_vxf.comp.glsl) and draw with the NV2A_VXF vertex shader.
@@ -720,11 +734,22 @@ struct Nv2aVkRenderer {
     // the CPU.
     void sync_ram_to_gpu();
 
+    // Latch the picture the scanout shows: copy the framebuffer at
+    // PCRTC_START and the overlay image out of guest RAM, with the display
+    // mode, overlay and palette set above, into the next display slot.
+    // scanout() shows the latest latch.  The scanout reads RAM only when the
+    // GPU runs it, later: by then the guest may have flipped and the pusher
+    // begun the next frame in the buffer it read (a frame with geometry
+    // missing, or an older one).  Call with the pusher idle (the frontend
+    // holds its queue lock), at most once per frame in flight: a slot is
+    // reused DISPLAY_SLOTS latches later.
+    void latch_display();
+
     // Record the scanout into `cmd`, inside the present pass given to
-    // init(): framebuffer at PCRTC_START → the rectangle of `extent` that
-    // present_rect() gives (black around it), with the presentation's
-    // scaling filter.  PresentPreset::Raw fills `extent`, nearest (1:1 when
-    // `extent` is the display size: captures).
+    // init(): the latched framebuffer (latch_display) → the rectangle of
+    // `extent` that present_rect() gives (black around it), with the
+    // presentation's scaling filter.  PresentPreset::Raw fills `extent`,
+    // nearest (1:1 when `extent` is the display size: captures).
     void scanout(VkCommandBuffer cmd, VkExtent2D extent);
 
     PfifoControlBlock* ctl() {
@@ -736,6 +761,7 @@ private:
     bool create_state_buffer();
     bool create_vxf_buffer();
     bool create_descriptors();
+    bool ensure_display_buffer(VkDeviceSize slot_bytes);
     bool create_render_target();
     bool create_pipelines(VkRenderPass present_pass);
     void log_pipeline_stats(VkPipeline p);

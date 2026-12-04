@@ -506,13 +506,14 @@ bool Nv2aVkRenderer::create_descriptors() {
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
     VkDescriptorPoolSize sizes[3] = {
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
-        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1 },
+        // Two sets of the one layout: desc_set and the scanout's display_set.
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2 },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pci.maxSets = 1;
+    pci.maxSets = 2;
     pci.poolSizeCount = 3;
     pci.pPoolSizes = sizes;
     vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
@@ -1145,6 +1146,15 @@ void Nv2aVkRenderer::destroy() {
     texcache.decode_pipeline = VK_NULL_HANDLE;
     texcache.destroy(device);
     if (scanout_pipeline) vkDestroyPipeline(device, scanout_pipeline, nullptr);
+    if (display_ptr)      vkUnmapMemory(device, display_memory);
+    if (display_buffer)   vkDestroyBuffer(device, display_buffer, nullptr);
+    if (display_memory)   vkFreeMemory(device, display_memory, nullptr);
+    display_ptr = nullptr;
+    display_buffer = VK_NULL_HANDLE;
+    display_memory = VK_NULL_HANDLE;
+    display_slot_bytes = 0;
+    display_set = VK_NULL_HANDLE;   // (freed with the pool)
+    display_latched = false;
     if (rt_framebuffer)   vkDestroyFramebuffer(device, rt_framebuffer, nullptr);
     if (rt_render_pass)   vkDestroyRenderPass(device, rt_render_pass, nullptr);
     if (rt_color_view)    vkDestroyImageView(device, rt_color_view, nullptr);
@@ -1818,12 +1828,131 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
 }
 
-void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
-    if (!pipelines_ready() || !scanout_pipeline || !guest_ram || !state_ptr) return;
-    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
-    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &desc_set, 0, nullptr);
+// The display slots, at least `slot_bytes` each.  Growing waits for the
+// device: a scanout in flight may read the old buffer.
+bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
+    if (display_buffer && slot_bytes <= display_slot_bytes) return true;
+    if (!desc_pool) return false;
+    if (display_buffer) {
+        vkDeviceWaitIdle(device);
+        vkUnmapMemory(device, display_memory);
+        vkDestroyBuffer(device, display_buffer, nullptr);
+        vkFreeMemory(device, display_memory, nullptr);
+        display_ptr = nullptr;
+        display_buffer = VK_NULL_HANDLE;
+        display_memory = VK_NULL_HANDLE;
+        display_slot_bytes = 0;
+        display_latched = false;
+    }
+    const VkDeviceSize grain = 1u << 20;   // whole MB: a mode change rarely grows it again
+    const VkDeviceSize slot = (slot_bytes + grain - 1) / grain * grain;
+    VkBufferCreateInfo bci = {};
+    bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    bci.size = slot * DISPLAY_SLOTS;
+    bci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+    if (vkCreateBuffer(device, &bci, nullptr, &display_buffer) != VK_SUCCESS) return false;
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(device, display_buffer, &req);
+    const uint32_t mt = find_memory_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                                             VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+    VkMemoryAllocateInfo ai = {};
+    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize = req.size;
+    ai.memoryTypeIndex = mt;
+    void* p = nullptr;
+    if (mt == UINT32_MAX || vkAllocateMemory(device, &ai, nullptr, &display_memory) != VK_SUCCESS ||
+        vkBindBufferMemory(device, display_buffer, display_memory, 0) != VK_SUCCESS ||
+        vkMapMemory(device, display_memory, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) {
+        xlog::print(xlog::Level::error, "[nv2a_vk] display buffer (%llu MB): allocation failed\n",
+                    (unsigned long long)(bci.size >> 20));
+        vkDestroyBuffer(device, display_buffer, nullptr);
+        if (display_memory) vkFreeMemory(device, display_memory, nullptr);
+        display_buffer = VK_NULL_HANDLE;
+        display_memory = VK_NULL_HANDLE;
+        return false;
+    }
+    display_ptr = static_cast<uint8_t*>(p);
+    display_slot_bytes = slot;
+    if (!display_set) {
+        VkDescriptorSetAllocateInfo dai = {};
+        dai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        dai.descriptorPool = desc_pool;
+        dai.descriptorSetCount = 1;
+        dai.pSetLayouts = &dsl;
+        if (vkAllocateDescriptorSets(device, &dai, &display_set) != VK_SUCCESS) {
+            xlog::print(xlog::Level::error, "[nv2a_vk] the scanout's descriptor set: allocation failed\n");
+            display_set = VK_NULL_HANDLE;
+            return false;
+        }
+    }
+    // The scanout's set: binding 0 the state buffer, binding 1 (the RAM
+    // binding of the other passes) the display slots.
+    VkDescriptorBufferInfo bi[2] = { { state_buffer, 0, VK_WHOLE_SIZE }, { display_buffer, 0, VK_WHOLE_SIZE } };
+    VkWriteDescriptorSet wr[2] = {};
+    for (uint32_t i = 0; i < 2; ++i) {
+        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[i].dstSet = display_set;
+        wr[i].dstBinding = i;
+        wr[i].descriptorCount = 1;
+        wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        wr[i].pBufferInfo = &bi[i];
+    }
+    vkUpdateDescriptorSets(device, 2, wr, 0, nullptr);
+    return true;
+}
+
+void Nv2aVkRenderer::latch_display() {
+    if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
     const PfifoControlBlock* c = ctl();
-    const PresentRect r = present_rect(present_params_, c->display_width, c->display_height,
+    // The display mode with the scanout's defaults.
+    const uint32_t width  = c->display_width ? c->display_width : 640;
+    const uint32_t height = c->display_height ? c->display_height : 480;
+    const uint32_t bpp    = c->display_bpp ? c->display_bpp : 4;
+    const uint32_t pitch  = c->display_pitch ? c->display_pitch : width * bpp;
+    // Bytes the scanout reads: the framebuffer, and the overlay's input
+    // lines (scanout.frag.glsl composite_overlay).  RAM addresses wrap.
+    const uint32_t* ov = c->overlay;
+    auto bytes = [&](uint64_t n) { return uint32_t(std::min<uint64_t>((n + 3) & ~uint64_t(3), ram_bytes)); };
+    const uint32_t fb_bytes = bytes(uint64_t(pitch) * height);
+    const uint32_t ov_bytes = (ov[0] & 1u) ? bytes(uint64_t(ov[2]) * (ov[3] >> 16)) : 0;
+    if (!ensure_display_buffer(VkDeviceSize(DISPLAY_HEADER_BYTES) + fb_bytes + ov_bytes)) return;
+    display_slot = (display_slot + 1) % DISPLAY_SLOTS;
+    const uint32_t base = uint32_t(display_slot * display_slot_bytes);
+    uint8_t* slot = display_ptr + base;
+    auto copy = [&](uint8_t* dst, uint32_t addr, uint32_t n) {
+        addr &= ram_bytes - 1;
+        const uint32_t first = std::min(n, ram_bytes - addr);
+        std::memcpy(dst, guest_ram + addr, first);
+        if (first < n) std::memcpy(dst + first, guest_ram, n - first);
+    };
+    const uint32_t fb_at = base + DISPLAY_HEADER_BYTES, ov_at = fb_at + fb_bytes;
+    copy(display_ptr + fb_at, c->pcrtc_start, fb_bytes);
+    if (ov_bytes) copy(display_ptr + ov_at, ov[1], ov_bytes);
+    // The header (DISPLAY_HDR_* in scanout.frag.glsl): the overlay's
+    // address and the framebuffer's are offsets in the display buffer.
+    uint32_t h[19 + 256];
+    h[0] = fb_at;
+    h[1] = width;
+    h[2] = height;
+    h[3] = pitch;
+    h[4] = bpp;
+    h[5] = c->display_format;
+    for (int i = 0; i < 12; ++i) h[6 + i] = ov[i];
+    h[7] = ov_at;
+    h[18] = c->gamma_enable;
+    std::memcpy(h + 19, c->gamma, sizeof c->gamma);
+    static_assert(sizeof h <= DISPLAY_HEADER_BYTES, "display header");
+    std::memcpy(slot, h, sizeof h);
+    latched_width = width;
+    latched_height = height;
+    display_latched = true;
+}
+
+void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
+    if (!pipelines_ready() || !scanout_pipeline || !display_latched || !display_set) return;
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, scanout_pipeline);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &display_set, 0, nullptr);
+    const PresentRect r = present_rect(present_params_, latched_width, latched_height,
                                        extent.width, extent.height, present_widescreen_);
     if (r.w == 0 || r.h == 0) return;
     if (r.w != extent.width || r.h != extent.height) {   // black around the picture
@@ -1844,7 +1973,7 @@ void Nv2aVkRenderer::scanout(VkCommandBuffer cmd, VkExtent2D extent) {
                           : present_params_.scaling == ScaleFilter::SharpBilinear ? 1u : 2u;
     uint32_t crop_bits;
     std::memcpy(&crop_bits, &r.crop, sizeof crop_bits);
-    PushConstants pc = { filter, crop_bits, 0, 0 };
+    PushConstants pc = { filter, crop_bits, uint32_t(display_slot * display_slot_bytes), 0 };
     vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_ALL, 0, sizeof pc, &pc);
     vkCmdDraw(cmd, 3, 1, 0, 0);   // fullscreen triangle
 }

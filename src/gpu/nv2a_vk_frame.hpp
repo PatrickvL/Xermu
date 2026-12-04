@@ -270,11 +270,14 @@ inline Nv2aVkRenderer::Overlay overlay_state(const Nv2aState& nv) {
     return o;
 }
 
+// The display state of now, latched for the next scanout
+// (Nv2aVkRenderer::latch_display): with the pusher idle, once per frame.
 inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     DisplayMode m = display_mode(nv);
     r.set_display(m.start, m.width, m.height, m.pitch, m.format);
     r.set_overlay(overlay_state(nv));
     r.set_gamma(nv.dac_palette, nv.dac_palette_written);
+    r.latch_display();   // the picture of now, whatever the pusher does next
 }
 
 } // namespace xbox

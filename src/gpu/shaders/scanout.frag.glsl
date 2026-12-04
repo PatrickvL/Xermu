@@ -1,8 +1,8 @@
 // ---------------------------------------------------------------------------
 // scanout.frag.glsl — framebuffer scanout.
 //
-// Reads the framebuffer at PCRTC_START from guest RAM in the display mode
-// the CPU side reports, with exact 8-bit expansion of 16-bit pixels, into
+// Reads the latched framebuffer (Nv2aVkRenderer::latch_display: copied
+// from PCRTC_START in guest RAM) in the display mode latched with it, with exact 8-bit expansion of 16-bit pixels, into
 // the viewport the host's presentation gives (present_params.hpp
 // present_rect()), less the overscan crop, with its scaling filter:
 // nearest (Integer, and Raw: 1:1 with a viewport of the display size),
@@ -23,14 +23,31 @@ layout(location = 0) out vec4 o_color;
 layout(push_constant) uniform PushConstants {
     uint filter_mode;   // 0 nearest, 1 sharp bilinear, 2 smooth
     uint crop_bits;     // float: fraction cropped from each edge (overscan)
-    uint pc_pad0, pc_pad1;
+    uint slot_base;     // byte offset of the latched display slot
+    uint pc_pad1;
 };
+
+// Binding 1 (`ram` here) is the display buffer: per slot, a header and the
+// copies of the framebuffer and the overlay image (addresses in the header
+// are byte offsets in the buffer).
+CONST uint DISPLAY_HDR_START   = 0u;    // framebuffer
+CONST uint DISPLAY_HDR_WIDTH   = 1u;
+CONST uint DISPLAY_HDR_HEIGHT  = 2u;
+CONST uint DISPLAY_HDR_PITCH   = 3u;
+CONST uint DISPLAY_HDR_BPP     = 4u;
+CONST uint DISPLAY_HDR_FORMAT  = 5u;    // 0 X8R8G8B8, 1 R5G6B5, 2 X1R5G5B5
+CONST uint DISPLAY_HDR_OVERLAY = 6u;    // [12] as Nv2aVkRenderer::set_overlay; [1] the image
+CONST uint DISPLAY_HDR_GAMMA_ENABLE = 18u;
+CONST uint DISPLAY_HDR_GAMMA   = 19u;   // [256] 0x00RRGGBB
+uint hdr(uint i) { return ram.d[(slot_base >> 2) + i]; }
+uint display_read32(uint addr) { return ram.d[addr >> 2]; }
+uint display_read16(uint addr) { return (ram.d[addr >> 2] >> ((addr & 2u) * 8u)) & 0xFFFFu; }
 
 // Overlay texel (x, y) as R8G8B8: 4:2:2 YCbCr, BT.601 studio range (the
 // integer conversion of xemu's convert_yuy2_to_rgb).  A dword holds two
 // pixels: YUY2 bytes Y0 Cb Y1 Cr, UYVY bytes Cb Y0 Cr Y1.
 ivec3 overlay_texel(uint base, uint pitch, bool yuy2, uint x, uint y) {
-    uint d = ram_read32(base + y * pitch + (x & ~1u) * 2u);
+    uint d = display_read32(base + y * pitch + (x & ~1u) * 2u);
     uvec4 b = uvec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24);
     uint luma = yuy2 ? ((x & 1u) != 0u ? b.z : b.x) : ((x & 1u) != 0u ? b.w : b.y);
     int c = int(luma) - 16;
@@ -51,29 +68,29 @@ float overlay_scale(uint din_dout, uint out_size) {
 // The overlay over framebuffer pixel (px, py) of colour `c`.
 // The DAC palette (gamma ramp): each channel indexes its own column.
 uvec3 dac_palette(uvec3 c) {
-    if (gpu.data[CTL_GAMMA_ENABLE] == 0u) return c;
-    return uvec3((gpu.data[CTL_GAMMA + c.r] >> 16) & 0xFFu, (gpu.data[CTL_GAMMA + c.g] >> 8) & 0xFFu,
-                 gpu.data[CTL_GAMMA + c.b] & 0xFFu);
+    if (hdr(DISPLAY_HDR_GAMMA_ENABLE) == 0u) return c;
+    return uvec3((hdr(DISPLAY_HDR_GAMMA + c.r) >> 16) & 0xFFu, (hdr(DISPLAY_HDR_GAMMA + c.g) >> 8) & 0xFFu,
+                 hdr(DISPLAY_HDR_GAMMA + c.b) & 0xFFu);
 }
 
 // The framebuffer colour `c` through the DAC palette, or the overlay where
 // it shows (the colour key compares the framebuffer's own value).
 uvec3 composite_overlay(uint px, uint py, uvec3 c) {
-    uint flags = gpu.data[CTL_OVERLAY];
+    uint flags = hdr(DISPLAY_HDR_OVERLAY);
     uvec3 fb = dac_palette(c);
     if ((flags & 1u) == 0u) return fb;
-    uint pos = gpu.data[CTL_OVERLAY + 5u], size = gpu.data[CTL_OVERLAY + 6u];
+    uint pos = hdr(DISPLAY_HDR_OVERLAY + 5u), size = hdr(DISPLAY_HDR_OVERLAY + 6u);
     uvec2 out_pos = uvec2(pos & 0xFFFFu, pos >> 16), out_size = uvec2(size & 0xFFFFu, size >> 16);
     if (px < out_pos.x || py < out_pos.y || px >= out_pos.x + out_size.x || py >= out_pos.y + out_size.y)
         return fb;
     if ((flags & 2u) != 0u) {
-        uint key = gpu.data[CTL_OVERLAY + 9u];
+        uint key = hdr(DISPLAY_HDR_OVERLAY + 9u);
         if (c != uvec3((key >> 16) & 0xFFu, (key >> 8) & 0xFFu, key & 0xFFu)) return fb;
     }
-    uint base = gpu.data[CTL_OVERLAY + 1u], pitch = gpu.data[CTL_OVERLAY + 2u];
-    uint in_size = gpu.data[CTL_OVERLAY + 3u], point_in = gpu.data[CTL_OVERLAY + 4u];
-    vec2 scale = vec2(overlay_scale(gpu.data[CTL_OVERLAY + 7u], out_size.x),
-                      overlay_scale(gpu.data[CTL_OVERLAY + 8u], out_size.y));
+    uint base = hdr(DISPLAY_HDR_OVERLAY + 1u), pitch = hdr(DISPLAY_HDR_OVERLAY + 2u);
+    uint in_size = hdr(DISPLAY_HDR_OVERLAY + 3u), point_in = hdr(DISPLAY_HDR_OVERLAY + 4u);
+    vec2 scale = vec2(overlay_scale(hdr(DISPLAY_HDR_OVERLAY + 7u), out_size.x),
+                      overlay_scale(hdr(DISPLAY_HDR_OVERLAY + 8u), out_size.y));
     // An input larger than the output is cut to it (not scaled).
     vec2 in_dim = min(vec2(in_size & 0xFFFFu, in_size >> 16), floor(vec2(out_size) * scale + 0.5));
     if (in_dim.x < 1.0 || in_dim.y < 1.0 || pitch == 0u) return fb;
@@ -98,13 +115,13 @@ uvec3 display_pixel(Display d, uint px, uint py) {
     uint addr = d.start + py * d.pitch + px * d.bpp;
     uvec3 c;
     if (d.bpp == 4u) {                     // X8R8G8B8
-        uint v = ram_read32(addr);
+        uint v = display_read32(addr);
         c = uvec3((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu);
-    } else if (d.bpp == 2u && gpu.data[CTL_DISPLAY_FORMAT] == 2u) {  // X1R5G5B5
-        uint v = ram_read16(addr);
+    } else if (d.bpp == 2u && hdr(DISPLAY_HDR_FORMAT) == 2u) {  // X1R5G5B5
+        uint v = display_read16(addr);
         c = uvec3(expand5((v >> 10) & 0x1Fu), expand5((v >> 5) & 0x1Fu), expand5(v & 0x1Fu));
     } else if (d.bpp == 2u) {              // R5G6B5
-        uint v = ram_read16(addr);
+        uint v = display_read16(addr);
         c = uvec3(expand5(v >> 11), expand6((v >> 5) & 0x3Fu), expand5(v & 0x1Fu));
     } else {
         return uvec3(255u, 0u, 255u);      // unsupported mode: magenta
@@ -125,15 +142,11 @@ vec3 display_bilinear(Display d, vec2 p) {
 
 void main() {
     Display d;
-    d.start  = gpu.data[CTL_PCRTC_START];
-    d.width  = gpu.data[CTL_DISPLAY_WIDTH];
-    d.height = gpu.data[CTL_DISPLAY_HEIGHT];
-    d.pitch  = gpu.data[CTL_DISPLAY_PITCH];
-    d.bpp    = gpu.data[CTL_DISPLAY_BPP];
-    if (d.width  == 0u) d.width  = 640u;
-    if (d.height == 0u) d.height = 480u;
-    if (d.bpp    == 0u) d.bpp    = 4u;
-    if (d.pitch  == 0u) d.pitch  = d.width * d.bpp;
+    d.start  = hdr(DISPLAY_HDR_START);    // (the defaults are latch_display's)
+    d.width  = hdr(DISPLAY_HDR_WIDTH);
+    d.height = hdr(DISPLAY_HDR_HEIGHT);
+    d.pitch  = hdr(DISPLAY_HDR_PITCH);
+    d.bpp    = hdr(DISPLAY_HDR_BPP);
 
     float crop = uintBitsToFloat(crop_bits);
     vec2 size = vec2(float(d.width), float(d.height));
