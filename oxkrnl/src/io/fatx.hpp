@@ -50,10 +50,14 @@ struct FATX_VOLUME_EXTENSION {
 	ERWLOCK VolumeMutex;
 	LONG OpenFileCount;
 	struct FATX_FCB* OpenFcbs;           // shared FCBs of open files and directories
-	// FAT sectors read last, direct-mapped by sector number (written through;
-	// touched at DISPATCH_LEVEL only, shared lockers read the FAT at once).
+	// FAT sectors read last, direct-mapped by sector number (touched at
+	// DISPATCH_LEVEL only, shared lockers read the FAT at once).  Written
+	// back: an entry change marks its sector dirty, and the sector goes to
+	// the disk when a writer evicts it, at a file's cleanup, a flush, a raw
+	// volume access, a dismount and at shutdown (FatxFlushFat).
 	ULONG FatCacheSector[FATX_FAT_CACHE_SECTORS];   // FAT sector number + 1, 0 = empty
 	UCHAR FatCache[FATX_FAT_CACHE_SECTORS][512];
+	BOOLEAN FatCacheDirty[FATX_FAT_CACHE_SECTORS];
 	ULONG AllocHint;                     // where the next free-cluster search starts
 };
 using PFATX_VOLUME_EXTENSION = FATX_VOLUME_EXTENSION *;

@@ -70,6 +70,47 @@ static NTSTATUS FatxVolumeIo(PFATX_VOLUME_EXTENSION Vol, PIRP Irp, BOOLEAN Write
 static NTSTATUS XBOXAPI FatxDriverDismountVolume(PDEVICE_OBJECT DeviceObject);
 static VOID FatxMarkDismounted(PDEVICE_OBJECT DeviceObject, PFATX_VOLUME_EXTENSION Vol);
 
+// The mounted volumes, for the shutdown notification: their dirty FAT
+// sectors go to the disk before the drive's write cache does (the disk's
+// notification runs after, at a lower priority).
+constexpr ULONG FATX_MAX_VOLUMES = 16;
+static PFATX_VOLUME_EXTENSION FatxVolumes[FATX_MAX_VOLUMES];
+
+static VOID FatxRememberVolume(PFATX_VOLUME_EXTENSION Vol)
+{
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	for (ULONG i = 0; i < FATX_MAX_VOLUMES; ++i) {
+		if (!FatxVolumes[i]) { FatxVolumes[i] = Vol; break; }
+	}
+	KfLowerIrql(old);
+}
+
+static VOID FatxForgetVolume(PFATX_VOLUME_EXTENSION Vol)
+{
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	for (ULONG i = 0; i < FATX_MAX_VOLUMES; ++i) {
+		if (FatxVolumes[i] == Vol) FatxVolumes[i] = nullptr;
+	}
+	KfLowerIrql(old);
+}
+
+static NTSTATUS FatxFlushFat(PFATX_VOLUME_EXTENSION Vol);
+static VOID FatxVolumeLockExclusive(PFATX_VOLUME_EXTENSION VolumeExtension);
+static VOID FatxVolumeUnlock(PFATX_VOLUME_EXTENSION VolumeExtension);
+
+static VOID XBOXAPI FatxShutdownNotification(HAL_SHUTDOWN_REGISTRATION*)
+{
+	for (ULONG i = 0; i < FATX_MAX_VOLUMES; ++i) {
+		KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+		PFATX_VOLUME_EXTENSION Vol = FatxVolumes[i];
+		KfLowerIrql(old);
+		if (!Vol) continue;
+		FatxVolumeLockExclusive(Vol);
+		FatxFlushFat(Vol);
+		FatxVolumeUnlock(Vol);
+	}
+}
+
 static DRIVER_OBJECT FatxDriverObject = {
 	nullptr,                               // DriverStartIo
 	nullptr,                               // DriverDeleteDevice
@@ -232,11 +273,49 @@ static NTSTATUS FatxNextCluster(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG
 	NTSTATUS s = FatxReadRaw(Vol->TargetDeviceObject, (ULONGLONG)sector * 512, 512, data);
 	if (!NT_SUCCESS(s)) return s;
 	*Next = Vol->IsFat16 ? *(USHORT*)&data[within] : *(ULONG*)&data[within];
+	// A dirty slot holds another sector (this one missed), written back
+	// only by a writer (FatxSetEntry) or a flush: a reader leaves it.
 	old = KfRaiseIrql(DISPATCH_LEVEL);
-	memcpy(Vol->FatCache[slot], data, 512);
-	Vol->FatCacheSector[slot] = sector + 1;
+	if (!Vol->FatCacheDirty[slot]) {
+		memcpy(Vol->FatCache[slot], data, 512);
+		Vol->FatCacheSector[slot] = sector + 1;
+	}
 	KfLowerIrql(old);
 	return STATUS_SUCCESS;
+}
+
+// Write a dirty FAT sector of the cache back to the disk.  The slot keeps
+// the sector, so a reader that looks for it meanwhile finds it there.
+static NTSTATUS FatxWriteBackFatSlot(PFATX_VOLUME_EXTENSION Vol, ULONG slot)
+{
+	UCHAR data[512];
+	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+	const ULONG tag = Vol->FatCacheSector[slot];
+	const bool dirty = Vol->FatCacheDirty[slot] && tag;
+	if (dirty) {
+		memcpy(data, Vol->FatCache[slot], 512);
+		Vol->FatCacheDirty[slot] = FALSE;
+	}
+	KfLowerIrql(old);
+	if (!dirty) return STATUS_SUCCESS;
+	NTSTATUS s = HddWritePartition(Vol->TargetDeviceObject, (ULONGLONG)(tag - 1) * 512, 512, data);
+	if (!NT_SUCCESS(s)) {
+		old = KfRaiseIrql(DISPATCH_LEVEL);
+		if (Vol->FatCacheSector[slot] == tag) Vol->FatCacheDirty[slot] = TRUE;   // still to write
+		KfLowerIrql(old);
+	}
+	return s;
+}
+
+// Every dirty FAT sector to the disk.
+static NTSTATUS FatxFlushFat(PFATX_VOLUME_EXTENSION Vol)
+{
+	NTSTATUS first = STATUS_SUCCESS;
+	for (ULONG slot = 0; slot < FATX_FAT_CACHE_SECTORS; ++slot) {
+		NTSTATUS s = FatxWriteBackFatSlot(Vol, slot);
+		if (!NT_SUCCESS(s) && NT_SUCCESS(first)) first = s;
+	}
+	return first;
 }
 
 // Write [ByteOffset, ByteOffset+Length) of the partition, read-modifying the
@@ -275,35 +354,30 @@ static NTSTATUS FatxSetEntry(PFATX_VOLUME_EXTENSION Vol, ULONG Cluster, ULONG Va
 	const ULONGLONG offset = FATX_SUPERBLOCK_SIZE + (ULONGLONG)Cluster * width;
 	const ULONG sector = (ULONG)(offset / 512), within = (ULONG)(offset % 512);
 	const ULONG slot = sector % FATX_FAT_CACHE_SECTORS;
-	NTSTATUS s;
-	// A cached sector is updated and written whole: one write command
-	// instead of a read and a write.
-	UCHAR data[512];
+	NTSTATUS s = STATUS_SUCCESS;
+	// Writers hold the volume exclusively.  The entry's sector comes into
+	// its slot (the sector there written back first if dirty), is changed
+	// there and marked dirty: a file growing cluster by cluster changes
+	// each FAT sector 256 (FAT16) or 128 times, written once.
 	KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
-	const bool hit = Vol->FatCacheSector[slot] == sector + 1;
-	if (hit) {
-		if (Vol->IsFat16) *(USHORT*)&Vol->FatCache[slot][within] = (USHORT)Value;
-		else *(ULONG*)&Vol->FatCache[slot][within] = Value;
-		memcpy(data, Vol->FatCache[slot], 512);
-	}
+	bool hit = Vol->FatCacheSector[slot] == sector + 1;
 	KfLowerIrql(old);
-	if (hit) {
-		s = FatxWriteRaw(Vol->TargetDeviceObject, (ULONGLONG)sector * 512, 512, data);
-	}
-	else if (Vol->IsFat16) {
-		USHORT v = (USHORT)Value;
-		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 2, &v);
-	}
-	else {
-		ULONG v = Value;
-		s = FatxWriteRaw(Vol->TargetDeviceObject, offset, 4, &v);
-	}
-	if (!NT_SUCCESS(s)) {
+	if (!hit) {
+		s = FatxWriteBackFatSlot(Vol, slot);
+		UCHAR data[512];
+		if (NT_SUCCESS(s)) s = FatxReadRaw(Vol->TargetDeviceObject, (ULONGLONG)sector * 512, 512, data);
+		if (!NT_SUCCESS(s)) return s;
 		old = KfRaiseIrql(DISPATCH_LEVEL);
-		if (Vol->FatCacheSector[slot] == sector + 1) Vol->FatCacheSector[slot] = 0;   // the disk may hold either value
+		memcpy(Vol->FatCache[slot], data, 512);
+		Vol->FatCacheSector[slot] = sector + 1;
 		KfLowerIrql(old);
 	}
-	if (NT_SUCCESS(s) && Value == FATX_CLUSTER_FREE && Cluster < Vol->AllocHint) {
+	old = KfRaiseIrql(DISPATCH_LEVEL);
+	if (Vol->IsFat16) *(USHORT*)&Vol->FatCache[slot][within] = (USHORT)Value;
+	else *(ULONG*)&Vol->FatCache[slot][within] = Value;
+	Vol->FatCacheDirty[slot] = TRUE;
+	KfLowerIrql(old);
+	if (Value == FATX_CLUSTER_FREE && Cluster < Vol->AllocHint) {
 		Vol->AllocHint = Cluster;
 	}
 	return s;
@@ -754,6 +828,13 @@ NTSTATUS FatxCreateVolume(PDEVICE_OBJECT DeviceObject)
 
 	FatxDeviceObject->Flags &= ~DO_DEVICE_INITIALIZING;
 	DeviceObject->MountedOrSelfDevice = FatxDeviceObject;
+	static HAL_SHUTDOWN_REGISTRATION FatxShutdown = { (void*)FatxShutdownNotification, 1, {} };
+	static bool registered;
+	if (!registered) {
+		registered = true;
+		HalRegisterShutdownNotification(&FatxShutdown, TRUE);
+	}
+	FatxRememberVolume(Vol);
 	return STATUS_SUCCESS;
 }
 
@@ -1924,7 +2005,8 @@ static NTSTATUS XBOXAPI FatxIrpCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		}
 	}
 	FileObject->Flags |= FO_CLEANUP_COMPLETE;
-	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	// The FAT changes the handle made (allocation, truncation, deletion).
+	return FatxCompleteRequest(Irp, FatxFlushFat(Vol), Vol);
 }
 
 static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
@@ -1952,14 +2034,16 @@ static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	return STATUS_SUCCESS;
 }
 
-// IRP_MJ_FLUSH_BUFFERS (NtFlushBuffersFile): every write has gone to the
-// disk before it completed (no file system cache yet), so what is left is
-// the drive's write cache.
+// IRP_MJ_FLUSH_BUFFERS (NtFlushBuffersFile): file data has gone to the
+// disk before its write completed (no data cache yet); what is left is the
+// dirty FAT sectors, then the drive's write cache.
 static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
 	FatxVolumeLockShared(Vol);
-	return FatxCompleteRequest(Irp, HddFlush(), Vol);
+	NTSTATUS Status = FatxFlushFat(Vol);
+	NTSTATUS Drive = HddFlush();
+	return FatxCompleteRequest(Irp, NT_SUCCESS(Status) ? Drive : Status, Vol);
 }
 
 // Disk IOCTLs on a volume handle (XAPI asks the utility partition's
@@ -1999,6 +2083,8 @@ static NTSTATUS XBOXAPI FatxIrpFileSystemControl(PDEVICE_OBJECT DeviceObject, PI
 // The volume lock is held.
 static VOID FatxMarkDismounted(PDEVICE_OBJECT DeviceObject, PFATX_VOLUME_EXTENSION Vol)
 {
+	FatxFlushFat(Vol);
+	FatxForgetVolume(Vol);
 	Vol->Flags |= FATX_VOLUME_DISMOUNTED;
 	KIRQL OldIrql = KeRaiseIrqlToDpcLevel();
 	if (Vol->TargetDeviceObject->MountedOrSelfDevice == DeviceObject) {
@@ -2007,8 +2093,8 @@ static VOID FatxMarkDismounted(PDEVICE_OBJECT DeviceObject, PFATX_VOLUME_EXTENSI
 	KfLowerIrql(OldIrql);
 }
 
-// IoDismountVolume: as FSCTL_DISMOUNT_VOLUME, without a request (writes go to
-// the disk before they complete, so nothing is left to write back).
+// IoDismountVolume: as FSCTL_DISMOUNT_VOLUME, without a request (the dirty
+// FAT sectors are written back as it is marked dismounted).
 static NTSTATUS XBOXAPI FatxDriverDismountVolume(PDEVICE_OBJECT DeviceObject)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
@@ -2037,8 +2123,16 @@ static NTSTATUS FatxVolumeIo(PFATX_VOLUME_EXTENSION Vol, PIRP Irp, BOOLEAN Write
 	if (Offset >= Vol->PartitionLength || Length > Vol->PartitionLength - Offset) {
 		return FatxCompleteRequest(Irp, Write ? STATUS_DISK_FULL : STATUS_END_OF_FILE, Vol);
 	}
-	NTSTATUS Status = STATUS_SUCCESS;
-	if (Length) {
+	// The sectors as the FAT cache has them: dirty FAT sectors first; a
+	// write (exclusive lock) may replace FAT sectors, so the cache is
+	// emptied for it.
+	NTSTATUS Status = FatxFlushFat(Vol);
+	if (NT_SUCCESS(Status) && Write) {
+		KIRQL old = KfRaiseIrql(DISPATCH_LEVEL);
+		memset(Vol->FatCacheSector, 0, sizeof(Vol->FatCacheSector));
+		KfLowerIrql(old);
+	}
+	if (NT_SUCCESS(Status) && Length) {
 		Status = Write ? HddWritePartition(Vol->TargetDeviceObject, Offset, Length, Irp->UserBuffer)
 		               : HddReadPartition(Vol->TargetDeviceObject, Offset, Length, Irp->UserBuffer);
 	}
