@@ -41,6 +41,13 @@ struct UiState {
     Settings*                       settings = nullptr;
     const std::vector<TitleEntry>*  library = nullptr;
     std::vector<TitleEntry>         recent;            // resolved Settings::recent
+    // A library scan running in the background (main.cpp copies its
+    // progress here every frame): a progress bar over the list.
+    struct LibraryScanView {
+        bool active = false;
+        int  done = 0, total = 0, found = 0;
+        std::string current;
+    } scan;
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;

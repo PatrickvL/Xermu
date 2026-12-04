@@ -6,6 +6,7 @@
 #include "vfs/disc.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
@@ -44,7 +45,10 @@ struct ArchiveCache {
     bool dirty = false;
 
     static fs::path file() { return path_from_utf8(vfs::cache_dir()) / "library.tsv"; }
+    // A cancelled scan may still be in its last archive when the next starts.
+    static std::mutex& file_mutex() { static std::mutex m; return m; }
     void load() {
+        std::lock_guard<std::mutex> lock(file_mutex());
         std::ifstream f(file(), std::ios::binary);
         std::string line;
         while (std::getline(f, line)) {
@@ -67,6 +71,7 @@ struct ArchiveCache {
     }
     void save() {
         if (!dirty) return;
+        std::lock_guard<std::mutex> lock(file_mutex());
         std::error_code ec;
         fs::create_directories(file().parent_path(), ec);
         std::ofstream f(file(), std::ios::binary | std::ios::trunc);
@@ -83,7 +88,7 @@ struct ArchiveCache {
         dirty = false;
     }
 };
-ArchiveCache* g_archive_cache = nullptr;   // during scan_library
+thread_local ArchiveCache* g_archive_cache = nullptr;   // during scan_library (its thread)
 
 bool has_archive_ext(const fs::path& p) { return vfs::is_archive_extension(vfs::extension(path_to_utf8(p.filename()))); }
 
@@ -100,9 +105,12 @@ std::vector<std::string> archive_discs(const std::string& path) {
     return d;
 }
 
-// Found titles: host paths (normalized), or VFS paths into archives (kept as
-// they are: a path object would turn their "!/" into "!\\" on Windows).
-void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::string>& out) {
+// Found titles: host paths (normalized); and the archives, whose discs are
+// listed afterwards (archive_discs: VFS paths, kept as they are, since a
+// path object would turn their "!/" into "!\\" on Windows).
+void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::string>& out,
+              std::vector<std::string>& archives_out, const ScanProgress* progress) {
+    if (progress && progress->cancel.load(std::memory_order_relaxed)) return;
     std::error_code ec;
     std::vector<fs::path> xbes, isos, archives, subdirs;
     fs::directory_iterator it(dir, fs::directory_options::skip_permission_denied, ec), end;
@@ -123,13 +131,25 @@ void scan_dir(const fs::path& dir, int depth, int max_depth, std::vector<std::st
         if (lowered(path_to_utf8(x.filename())) == "default.xbe") { out.push_back(host(x)); return; }
     for (const fs::path& x : xbes) out.push_back(host(x));
     for (const fs::path& x : isos) out.push_back(host(x));
-    // Archives: each disc or game folder in them (nested archives too).
+    // Archives: each disc or game folder in them (nested archives too), later.
     std::sort(archives.begin(), archives.end());
-    for (const fs::path& a : archives)
-        for (const std::string& d : archive_discs(host(a))) out.push_back(d);
+    for (const fs::path& a : archives) archives_out.push_back(host(a));
     if (depth >= max_depth) return;
     std::sort(subdirs.begin(), subdirs.end());
-    for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out);
+    for (const fs::path& d : subdirs) scan_dir(d, depth + 1, max_depth, out, archives_out, progress);
+}
+
+// The key that finds a title listed twice (the same folder twice, or
+// through another path).
+std::string dedup_key(const std::string& f) {
+    std::error_code ec;
+    if (!vfs::is_archive_path(f)) {
+        const fs::path canon = fs::weakly_canonical(path_from_utf8(f), ec);
+        return ec ? f : path_to_utf8(canon);
+    }
+    const vfs::PathParts parts = vfs::parse_path(f);
+    const fs::path canon = fs::weakly_canonical(path_from_utf8(parts.real_path), ec);
+    return ec ? f : path_to_utf8(canon) + std::string(vfs::ARCHIVE_DELIMITER) + parts.archive_path;
 }
 
 } // namespace
@@ -214,37 +234,114 @@ bool title_less(const TitleEntry& a, const TitleEntry& b) {
     return a.path < b.path;
 }
 
-std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth) {
+std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth, ScanProgress* progress) {
     ArchiveCache cache;
     cache.load();
     g_archive_cache = &cache;
     struct Done { ArchiveCache& c; ~Done() { c.save(); g_archive_cache = nullptr; } } done{cache};
-    std::vector<std::string> found;
+    auto cancelled = [&] { return progress && progress->cancel.load(std::memory_order_relaxed); };
+    auto at = [&](const std::string& item) {
+        if (!progress) return;
+        std::lock_guard<std::mutex> lock(progress->m);
+        progress->current = item;
+    };
+
+    // The walk: titles outside archives, and the archives.
+    std::vector<std::string> found, archives;
     for (const std::string& d : dirs) {
         std::error_code ec;
         const fs::path root = path_from_utf8(d);
         if (!fs::is_directory(root, ec)) continue;
-        scan_dir(root, 0, max_depth, found);
+        at(d);
+        scan_dir(root, 0, max_depth, found, archives, progress);
     }
+    if (progress) progress->total = int(found.size() + archives.size());
+
     std::set<std::string> seen;
     std::vector<TitleEntry> out;
-    for (const std::string& f : found) {
-        std::string key = f;
-        if (!vfs::is_archive_path(f)) {
-            std::error_code ec;
-            const fs::path canon = fs::weakly_canonical(path_from_utf8(f), ec);
-            if (!ec) key = path_to_utf8(canon);
-        } else {
-            std::error_code ec;
-            const vfs::PathParts parts = vfs::parse_path(f);
-            const fs::path canon = fs::weakly_canonical(path_from_utf8(parts.real_path), ec);
-            if (!ec) key = path_to_utf8(canon) + std::string(vfs::ARCHIVE_DELIMITER) + parts.archive_path;
-        }
-        if (!seen.insert(key).second) continue;
+    auto add = [&](const std::string& f) {
+        if (!seen.insert(dedup_key(f)).second) return;
         out.push_back(make_entry(f));
+        if (progress) ++progress->found;
+    };
+    // The titles outside archives (an XBE or XISO header each: quick),
+    // shown before the archives are opened.
+    for (const std::string& f : found) {
+        if (cancelled()) break;
+        at(f);
+        add(f);
+        if (progress) ++progress->done;
+    }
+    if (progress && !cancelled()) {
+        std::vector<TitleEntry> sorted = out;
+        std::sort(sorted.begin(), sorted.end(), title_less);
+        std::lock_guard<std::mutex> lock(progress->m);
+        progress->partial = std::move(sorted);
+        ++progress->partial_version;
+    }
+    // Each archive: its discs and their titles.  The cache is written after
+    // each, so that a scan stopped (or killed) keeps what it decoded.
+    for (const std::string& a : archives) {
+        if (cancelled()) break;
+        at(a);
+        for (const std::string& d : archive_discs(a)) add(d);
+        cache.save();
+        if (progress) ++progress->done;
     }
     std::sort(out.begin(), out.end(), title_less);
     return out;
+}
+
+// ---- LibraryScan ----
+
+LibraryScan::~LibraryScan() {
+    cancel();
+    if (thread_.joinable()) {
+        if (job_ && job_->finished.load()) thread_.join();
+        else thread_.detach();   // still in an archive: it ends with the process
+    }
+}
+
+void LibraryScan::start(std::vector<std::string> dirs) {
+    cancel();
+    if (thread_.joinable()) {
+        if (job_->finished.load()) thread_.join();
+        else thread_.detach();   // ends at its next item, its result unused
+    }
+    job_ = std::make_shared<Job>();
+    thread_ = std::thread([job = job_, dirs = std::move(dirs)] {
+        job->result = scan_library(dirs, 3, &job->progress);
+        job->finished.store(true, std::memory_order_release);
+    });
+}
+
+void LibraryScan::cancel() {
+    if (job_) job_->progress.cancel = true;
+}
+
+bool LibraryScan::take_result(std::vector<TitleEntry>& out, bool& cancelled) {
+    if (!job_ || job_->taken || !job_->finished.load(std::memory_order_acquire)) return false;
+    if (thread_.joinable()) thread_.join();
+    job_->taken = true;
+    cancelled = job_->progress.cancel.load();
+    out = std::move(job_->result);
+    return true;
+}
+
+bool LibraryScan::take_partial(std::vector<TitleEntry>& out, uint32_t& version) {
+    if (!job_) return false;
+    const uint32_t v = job_->progress.partial_version.load();
+    if (v == version) return false;
+    std::lock_guard<std::mutex> lock(job_->progress.m);
+    out = job_->progress.partial;
+    version = v;
+    return true;
+}
+
+bool LibraryScan::wait(int ms) {
+    for (int t = 0; job_ && !job_->finished.load() && t < ms; t += 10)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    return !job_ || job_->finished.load();
 }
 
 bool title_matches(const TitleEntry& e, std::string_view query) {

@@ -779,6 +779,22 @@ void draw_library(UiState& ui) {
     snprintf(settings_label, sizeof settings_label, "Settings (%s)", s.hotkeys.settings.c_str());
     if (ImGui::Button(settings_label)) ui.show_settings = !ui.show_settings;
 
+    if (ui.scan.active) {
+        // The scan fills the list in as it goes (archives last: each is
+        // opened to find its disc).
+        const float frac = ui.scan.total ? float(ui.scan.done) / float(ui.scan.total) : 0.0f;
+        char overlay[64];
+        if (ui.scan.total) snprintf(overlay, sizeof overlay, "%d / %d", ui.scan.done, ui.scan.total);
+        else snprintf(overlay, sizeof overlay, "listing folders...");
+        ImGui::ProgressBar(frac, ImVec2(px(160), 0), overlay);
+        ImGui::SameLine();
+        std::string item = ui.scan.current;
+        const size_t slash = item.find_last_of("/\\");
+        if (slash != std::string::npos && slash + 1 < item.size()) item = item.substr(slash + 1);
+        ImGui::TextColored(kDim, "Scanning the library: %d titles so far  %s", ui.scan.found, item.c_str());
+        if (ImGui::IsItemHovered() && !ui.scan.current.empty()) ImGui::SetTooltip("%s", ui.scan.current.c_str());
+    }
+
     std::vector<Row> rows = build_rows(ui);
     std::vector<int> selectable;
     for (size_t i = 0; i < rows.size(); ++i)
@@ -839,6 +855,8 @@ void draw_library(UiState& ui) {
             ImGui::TableSetColumnIndex(0);
             if (s.library_dirs.empty())
                 ImGui::TextColored(kWarn, "No library folders.  Add one under Settings > General, or open an XBE.");
+            else if (ui.library->empty() && ui.scan.active)
+                ImGui::TextColored(kDim, "Looking for titles in the library folders...");
             else if (ui.library->empty())
                 ImGui::TextColored(kWarn, "No XBEs found in the library folders.");
             else

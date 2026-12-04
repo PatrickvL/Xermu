@@ -976,13 +976,58 @@ struct App {
                 ui.recent.push_back(frontend::make_entry(p));
         }
     }
-    void rescan_library() {
-        library = frontend::scan_library(settings.library_dirs);
+    // The library is scanned on a thread of its own (archives can take
+    // minutes the first time); poll_library_scan() takes its results.  A
+    // launch cancels it, and it runs again once the library shows.
+    frontend::LibraryScan library_scan;
+    uint32_t library_partial_version = 0;
+    bool     library_stale = false;   // a scan was cancelled: scan again in the library
+    void library_scanned(const char* how) {
         resolve_recent();
-        char msg[96];
-        snprintf(msg, sizeof msg, "[ui] %zu titles in %zu library folders", library.size(),
-                 settings.library_dirs.size());
+        char msg[128];
+        snprintf(msg, sizeof msg, "[ui] %zu titles in %zu library folders%s", library.size(),
+                 settings.library_dirs.size(), how);
         log(msg);
+    }
+    void rescan_library(bool wait = false) {
+        library_stale = false;
+        if (wait) {   // the scripted UI test: the library as the script starts
+            library_scan.cancel();
+            library = frontend::scan_library(settings.library_dirs);
+            library_scanned("");
+            return;
+        }
+        library_partial_version = 0;
+        library_scan.start(settings.library_dirs);
+    }
+    void cancel_library_scan() {
+        if (!library_scan.running()) return;
+        library_scan.cancel();
+        library_stale = true;
+    }
+    void poll_library_scan() {
+        // The first scan shows the titles outside archives while it opens
+        // the archives; a rescan keeps the old list until it is done.
+        std::vector<frontend::TitleEntry> got;
+        if (library.empty() && library_scan.take_partial(got, library_partial_version) && !got.empty()) {
+            library = std::move(got);
+            resolve_recent();
+        }
+        bool cancelled = false;
+        if (library_scan.take_result(got, cancelled)) {
+            if (!cancelled || got.size() >= library.size()) library = std::move(got);
+            library_scanned(cancelled ? " (scan stopped for a title)" : "");
+        }
+        frontend::ScanProgress* p = library_scan.running() ? library_scan.progress() : nullptr;
+        ui.scan.active = p != nullptr;
+        if (p) {
+            ui.scan.done  = p->done;
+            ui.scan.total = p->total;
+            ui.scan.found = p->found;
+            std::lock_guard<std::mutex> lock(p->m);
+            ui.scan.current = p->current;
+        }
+        if (library_stale && state == AppState::Menu && !library_scan.running()) rescan_library();
     }
 
     void capture_mouse(bool on) {
@@ -1155,6 +1200,7 @@ struct App {
     // `relaunch`: the title rebooted into another image (l.cfg is complete,
     // settings applied); `last` stays what the user started.
     bool boot(const Launch& l, bool relaunch = false) {
+        cancel_library_scan();   // the title's disc reads come first
         stop_title();
         const size_t first_line = log_lines.size();
         xbox::BootConfig cfg = l.cfg;
@@ -2244,7 +2290,10 @@ int main(int argc, char** argv) {
     // Boot files in data/ (other boot modes), the library, audio.
     xbox::scan_boot_files(app.detected, data_root);
     app.build_extra_boots();
-    app.rescan_library();
+    // In the background (the window and UI are up meanwhile); not at all
+    // when the command line starts a title (then once the library shows).
+    if (!cli_xbe.empty() || !cli_xiso.empty() || explicit_mode) app.library_stale = true;
+    else app.rescan_library(/*wait=*/!cli_ui_script.empty());
     if (std::string m = audio_settings_changed(app.settings, app.ui); !m.empty()) app.ui.notify(m);
     if (first_run) app.save_settings();
 
@@ -2539,6 +2588,7 @@ int main(int argc, char** argv) {
         frontend::UiState& ui = app.ui;
         ui.begin_frame();
         ui.running = app.state != AppState::Menu;
+        app.poll_library_scan();
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
         ui.shader_progress = app.state == AppState::Starting ? app.nv2a_renderer.pipeline_progress() : -1.0f;
@@ -2852,6 +2902,7 @@ int main(int argc, char** argv) {
     }
 
     // Cleanup
+    app.library_scan.cancel();   // ends at its next archive
     if (app.settings_dirty) app.save_settings();
     app.emu_thread.stop();
     audio_shutdown();
@@ -2866,5 +2917,12 @@ int main(int argc, char** argv) {
     cleanup_vulkan(vk);
     SDL_DestroyWindow(window);
     SDL_Quit();
+    // A library scan still in an archive (a solid one can take minutes):
+    // end the process now rather than wait, or run the static destructors
+    // under it.  What it scanned so far is in the cache already.
+    if (!app.library_scan.wait(500)) {
+        std::fflush(nullptr);
+        std::_Exit(exit_code);
+    }
     return exit_code;
 }

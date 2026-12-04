@@ -11,11 +11,16 @@
 // zip, 7z, rar, tar...) list each disc image and game folder in them, also
 // in nested archives (vfs::find_mountables), as VFS paths ("a.7z!/b.iso");
 // what an archive held is cached by its path, size and time
-// (vfs::cache_dir()/library.tsv).  Hidden directories are skipped.
+// (vfs::cache_dir()/library.tsv, written after each archive, so that an
+// interrupted scan keeps what it read).  Hidden directories are skipped.
 // ---------------------------------------------------------------------------
 
+#include <atomic>
 #include <cstdint>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <string_view>
 #include <vector>
 
@@ -32,9 +37,54 @@ struct TitleEntry {
 // One entry from an XBE file or an XISO (also for paths outside the library).
 TitleEntry make_entry(const std::string& xbe_path);
 
+// A scan's progress, for a scan on another thread (LibraryScan): the folders
+// are walked first (quick), then the archives are opened one by one (the
+// slow part: a solid archive decodes up to its disc's header), then the
+// titles are read.  `cancel` stops it between two items; what was found so
+// far is returned, and what the archives held stays cached.
+struct ScanProgress {
+    std::atomic<bool> cancel{false};
+    std::atomic<int>  done{0}, total{0};   // items: archives, then titles
+    std::atomic<int>  found{0};            // titles found so far
+    std::mutex        m;
+    std::string       current;             // the item being read (guarded by m)
+    // Titles outside archives, published as soon as the walk is over, so
+    // that the list fills in before the archives are opened (guarded by m).
+    std::vector<TitleEntry> partial;
+    std::atomic<uint32_t> partial_version{0};
+};
+
 // All titles under `dirs` (missing folders skipped, duplicates removed),
 // sorted by title.
-std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth = 3);
+std::vector<TitleEntry> scan_library(const std::vector<std::string>& dirs, int max_depth = 3,
+                                     ScanProgress* progress = nullptr);
+
+// scan_library on a thread of its own.
+class LibraryScan {
+public:
+    ~LibraryScan();
+    void start(std::vector<std::string> dirs);   // cancels a scan still running
+    void cancel();                               // returns at once; the thread ends at the next item
+    bool running() const { return job_ && !job_->finished.load(); }
+    // Takes the result once the scan is over (true once per scan).
+    bool take_result(std::vector<TitleEntry>& out, bool& cancelled);
+    // The titles outside archives, if newer than `version` (updates it).
+    bool take_partial(std::vector<TitleEntry>& out, uint32_t& version);
+    ScanProgress* progress() { return job_ ? &job_->progress : nullptr; }
+    // Waits up to `ms` for the thread; false if it still runs (it is then
+    // left to end with the process).
+    bool wait(int ms);
+
+private:
+    struct Job {
+        ScanProgress progress;
+        std::vector<TitleEntry> result;
+        std::atomic<bool> finished{false};
+        bool taken = false;
+    };
+    std::shared_ptr<Job> job_;
+    std::thread thread_;
+};
 
 bool title_less(const TitleEntry& a, const TitleEntry& b);
 
