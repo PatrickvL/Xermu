@@ -750,6 +750,7 @@ struct XbeHeap {
     // Report a game region the title's certificate allows when the console's
     // is not among them (BootConfig::region_follow_title; off: as a console).
     bool region_follow_title = false;
+    uint32_t language = 1;                      // Language without an EEPROM (BootConfig::language; English)
     uint32_t audio_flags = 0;                   // AudioFlags without an EEPROM (BootConfig::audio_mode)
     uint32_t video_flags = 0;                   // VideoFlags without an EEPROM (BootConfig::video_flags)
     // The factory AV region (EEPROM 0x58) in effect: the video standard the
@@ -3907,7 +3908,7 @@ inline constexpr uint8_t HLE_USER_SETTING_OFF[0x13] = {
 inline void hle_user_settings(const XbeHeap& heap, uint8_t user[0x60]) {
     memset(user, 0, 0x60);
     auto put32 = [&](uint32_t off, uint32_t v) { memcpy(user + off, &v, 4); };
-    put32(0x30, 1);                  // Language: English
+    put32(0x30, heap.language);      // Language: English unless BootConfig::language
     put32(0x34, heap.video_flags);   // VideoFlags: XDK defaults unless BootConfig::video_flags
     put32(0x38, heap.audio_flags);   // AudioFlags
     put32(0x5C, 1);                  // DvdRegion 1

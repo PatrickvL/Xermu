@@ -288,6 +288,14 @@ static void test_settings(const std::filesystem::path& dir) {
     rg.region_follow_title = true;
     Settings rg2;
     CHECK(settings_from_text(settings_to_text(rg), rg2) && rg2.region_follow_title);
+    // The console language: the EEPROM's by default, saved, unknown names refused.
+    CHECK(Settings{}.language == "auto" && kLanguages[language_index("auto")].value == 0);
+    Settings lg;
+    lg.language = "german";
+    Settings lg2;
+    CHECK(settings_from_text(settings_to_text(lg), lg2) && lg2.language == "german" &&
+          kLanguages[language_index(lg2.language)].value == 3);
+    CHECK(!settings_from_text("[system]\nlanguage = klingon\n", lg2) && lg2.language == "german");
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;

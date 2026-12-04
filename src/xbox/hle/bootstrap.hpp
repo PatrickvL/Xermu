@@ -82,6 +82,9 @@ struct BootConfig {
     // on.  Guest kernels read the region from the EEPROM themselves: not
     // switched there.
     bool region_follow_title = false;
+    // The console language (EEPROM user section Language, XDK XC_LANGUAGE_*
+    // 1-9): 0 keeps the EEPROM's own (English without one).
+    int language = 0;
     XboxOptions options;           // machine options (RAM size, device threads)
     // Title updates (title_updates.hpp); XERMU_TITLE_UPDATES makes the default.
     xbe::TitleUpdatePolicy title_updates = xbe::title_update_policy_from_env();
@@ -457,6 +460,13 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     {
         const char* r = getenv("XERMU_REGION");
         sys.hle_heap.region_follow_title = cfg.region_follow_title || (r && !strcmp(r, "title"));
+    }
+    if (cfg.language >= 1 && cfg.language <= 9) {            // else the EEPROM's own
+        patch(0x30, uint32_t(cfg.language));                  // the user section's Language
+        sys.hle_heap.language = uint32_t(cfg.language);
+        char msg[80];
+        snprintf(msg, sizeof msg, "[boot] console language: %d", cfg.language);
+        say(msg);
     }
     int mode = cfg.audio_mode;
     if (mode == 0)

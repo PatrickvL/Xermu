@@ -1107,6 +1107,7 @@ struct App {
         cfg.eeprom_key_path = settings.eeprom_key_path;
         cfg.audio_mode = settings.audio_mode;
         cfg.region_follow_title = settings.region_follow_title;
+        cfg.language = frontend::kLanguages[std::max(frontend::language_index(settings.language), 0)].value;
         // Video modes (EEPROM VideoFlags): a dashboard's saved choice wins
         // unless the override is on (load_eeprom; guest kernels read the
         // same EEPROM).

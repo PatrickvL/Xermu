@@ -60,6 +60,22 @@ inline int video_standard_index(std::string_view id) {
     return -1;
 }
 
+// The console language (the EEPROM user section's Language, XDK
+// XC_LANGUAGE_* values): "auto" keeps the EEPROM's (English without one).
+struct LanguageChoice { const char* id; const char* label; int value; };
+inline constexpr LanguageChoice kLanguages[] = {
+    {"auto", "Auto", 0},       {"english", "English", 1}, {"japanese", "Japanese", 2},
+    {"german", "German", 3},   {"french", "French", 4},   {"spanish", "Spanish", 5},
+    {"italian", "Italian", 6}, {"korean", "Korean", 7},   {"chinese", "Chinese", 8},
+    {"portuguese", "Portuguese", 9},
+};
+inline constexpr int kLanguageCount = int(sizeof kLanguages / sizeof kLanguages[0]);
+inline int language_index(std::string_view id) {
+    for (int i = 0; i < kLanguageCount; ++i)
+        if (id == kLanguages[i].id) return i;
+    return -1;
+}
+
 // The video modes the settings set (XDK XC_VIDEO_FLAGS_*; the EEPROM keeps
 // them in VideoFlags bits 16-19: BootConfig::video_flags, load_eeprom).
 inline constexpr int kVideoFlagWidescreen = 0x01;
@@ -122,6 +138,9 @@ struct Settings {
     // Game region follows the title (HLE; BootConfig::region_follow_title):
     // off, as a console, which never switches.
     bool region_follow_title = false;
+    // The console language (kLanguages id), written into the EEPROM when a
+    // title starts; "auto": the EEPROM's own.
+    std::string language = "auto";
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

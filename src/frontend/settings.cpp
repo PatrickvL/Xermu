@@ -97,6 +97,7 @@ std::string settings_to_text(const Settings& s) {
     o << "video_override = " << fmt_bool(s.video_override) << "\n";
     o << "fast_disc = " << fmt_bool(s.fast_disc) << "\n";
     o << "region_follow_title = " << fmt_bool(s.region_follow_title) << "\n";
+    o << "language = " << s.language << "\n";
     o << "dvd = " << s.dvd_path << "\n";
     o << "\n[network]\n";
     o << "mode = " << (s.network_nat ? "nat" : "off") << "\n";
@@ -237,6 +238,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
             else if (key == "video_override") good = parse_bool(v, s.video_override);
             else if (key == "fast_disc") good = parse_bool(v, s.fast_disc);
             else if (key == "region_follow_title") good = parse_bool(v, s.region_follow_title);
+            else if (key == "language") {
+                good = language_index(v) >= 0;
+                if (good) s.language = std::string(v);
+            }
             else if (key == "video_standard") {
                 if (video_standard_index(v) >= 0) s.video_standard = std::string(v);
                 else good = false;

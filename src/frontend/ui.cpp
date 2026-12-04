@@ -317,6 +317,28 @@ void tab_general(UiState& ui) {
                               "console; timing-sensitive behaviour may differ.  Never used while the network is "
                               "connected (online and system-link play).  Applies when a title starts.");
         }
+        // The console language (the EEPROM's, as the dashboard sets it).
+        {
+            int li = std::max(language_index(s.language), 0);
+            for (int i = 0; i < kLanguageCount; ++i)
+                if (scripted(std::string("settings:Language=") + kLanguages[i].label) && i != li) {
+                    s.language = kLanguages[i].id;
+                    ui.act.settings_changed = true;
+                    li = i;
+                }
+            ImGui::SetNextItemWidth(px(240));
+            if (ImGui::BeginCombo("Language", kLanguages[li].label)) {
+                for (int i = 0; i < kLanguageCount; ++i)
+                    if (ImGui::Selectable(kLanguages[i].label, i == li) && i != li) {
+                        s.language = kLanguages[i].id;
+                        ui.act.settings_changed = true;
+                    }
+                ImGui::EndCombo();
+            }
+            help_marker("The console's language, as the dashboard sets it; titles that offer it show their text in "
+                        "it.  Auto: the imported console EEPROM's, else English.  A language a title saves "
+                        "since wins.  Applies when a title starts.");
+        }
         if (scripted("settings:Game region follows the title")) {
             s.region_follow_title = !s.region_follow_title;
             ui.act.settings_changed = true;
