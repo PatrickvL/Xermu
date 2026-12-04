@@ -258,6 +258,9 @@ std::vector<uint8_t> make_xbe_disc(const std::vector<uint8_t>& xbe) {
 }
 
 bool contains(const char* s) { return g_out.find(s) != std::string::npos; }
+// What the kernel prints when it panics (oxkrnl/src/debug.cpp).  Not just
+// "panic": the kernel test suite's first test is called "panic".
+constexpr const char* KERNEL_PANIC = "xboxkrnl panic:";
 size_t count(const char* s) {
     size_t n = 0;
     for (size_t p = g_out.find(s); p != std::string::npos; p = g_out.find(s, p + 1)) ++n;
@@ -562,7 +565,7 @@ int main(int argc, char** argv) {
         }
         if (why == RunExit::halted && !sys.exec->ctx.virtual_if) break;
         // (A quick reboot does not stop the kernel: it starts the next image.)
-        if (contains("): halting") || contains("panic") || contains("[selftest] done")) break;
+        if (contains("): halting") || contains(KERNEL_PANIC) || contains("[selftest] done")) break;
         frames = sys.hw->nv2a.diag_scanouts;
         if (progress && done % 10'000'000 == 0)
             printf("[test] %llu M steps: %u frames, %u overlay frames, device time %llu, EIP %08X\n",
@@ -693,10 +696,10 @@ int main(int argc, char** argv) {
             printf("[test] powered off %llu M steps after the power button\n",
                    (unsigned long long)((done - power_pressed) / 1'000'000));
         }
-        if (contains("panic")) { printf("[test] kernel panic\n"); ++failed; }
+        if (contains(KERNEL_PANIC)) { printf("[test] kernel panic\n"); ++failed; }
     }
     if (frames < expect_frames) { printf("[test] %u frames presented, expected %u\n", frames, expect_frames); ++failed; }
-    if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains("panic"))) {
+    if (selftest && (!contains("[selftest] done") || !contains(" passed, 0 failed") || contains(KERNEL_PANIC))) {
         printf("[test] the self-test did not pass\n");
         ++failed;
     }
@@ -706,7 +709,7 @@ int main(int argc, char** argv) {
         // The clock must have ticked while start-up waited for it.
         size_t p = g_out.find("KeTickCount=");
         if (p == std::string::npos || atoi(g_out.c_str() + p + 12) < 10) { printf("[test] the clock did not tick\n"); ++failed; }
-        if (contains("panic")) { printf("[test] kernel panic\n"); ++failed; }
+        if (contains(KERNEL_PANIC)) { printf("[test] kernel panic\n"); ++failed; }
     }
     printf("[test] %s\n", failed ? "FAIL" : "PASS");
     return failed ? 1 : 0;
