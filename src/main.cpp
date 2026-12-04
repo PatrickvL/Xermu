@@ -917,6 +917,8 @@ struct App {
         bool tray_open() const override;
         void press_eject() override;
         bool insert(const std::string& path, std::string& err) override;
+        uint64_t press_taken_ms() const override { return taken_ms.load(std::memory_order_acquire); }
+        std::atomic<uint64_t> taken_ms{0};   // guest ms + 1 when the emulation thread took the press
     } panel;
     frontend::MediaControl media;
     frontend::PowerWatch   power;
@@ -1759,15 +1761,23 @@ struct App {
     // ----- Front panel -----
 
     bool panel_live() const { return state == AppState::Running && sys.hw && !emu_thread.halted(); }
+    // Guest time in ms (the device clock): the front panel's waits for the
+    // kernel's answer, so a host running slower than real time (a loaded
+    // machine, a capture) doesn't make them run out early.
+    uint64_t guest_ms() const {
+        if (!sys.hw) return 0;
+        const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
+        return dev * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
+    }
     void eject() {
         if (!panel_live()) return;
-        if (auto ev = media.eject(panel, SDL_GetTicks()); !ev.notice.empty()) ui.notify(ev.notice);
+        if (auto ev = media.eject(panel, guest_ms(), SDL_GetTicks()); !ev.notice.empty()) ui.notify(ev.notice);
         log("[ui] Eject button");
     }
     void insert_disc(const std::string& path) {
         if (!panel_live()) { ui.notify("Start a title first: the disc goes into its console's drive"); return; }
         log(("[ui] Inserting " + path).c_str());
-        media_event(media.swap(panel, path, SDL_GetTicks()));
+        media_event(media.swap(panel, path, guest_ms(), SDL_GetTicks()));
     }
     void next_disc() {
         if (discs.empty()) { if (panel_live()) ui.notify("No other disc: this disc is not one of a set"); return; }
@@ -1805,7 +1815,7 @@ struct App {
     void tick_front_panel() {
         const uint64_t now = SDL_GetTicks();
         if (state != AppState::Running || !sys.hw) return;
-        media_event(media.tick(panel, now, paused));
+        media_event(media.tick(panel, guest_ms(), paused, now));
         // The kernel's SMC POWER write (any kernel; HLE's shutdown also sets
         // powered_off): shut down -> the library; reset or power cycle (a
         // guest kernel's reboot) -> the title starts again, as the console
@@ -1981,7 +1991,12 @@ bool App::FrontPanel::tray_open() const {
     return std::atomic_ref<bool>(app->sys.hw->smbus.smc_tray_open).load(std::memory_order_relaxed);
 }
 void App::FrontPanel::press_eject() {
-    app->post([](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.press_eject(); });
+    taken_ms.store(0, std::memory_order_release);
+    app->post([this](xbox::XboxSystem& s) {
+        if (!s.hw) return;
+        s.hw->smbus.press_eject();
+        taken_ms.store(s.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND + 1, std::memory_order_release);
+    });
 }
 bool App::FrontPanel::insert(const std::string& path, std::string& err) {
     if (!app->sys.hw) { err = "no title is running"; return false; }

@@ -12,8 +12,11 @@
 //
 // MediaControl and PowerWatch are SDL-free state machines (test_frontend);
 // main.cpp implements MediaPort over the running machine and calls tick()
-// every frame with the wall clock.  Their waits stand still while the title
-// is paused (the machine runs nothing then).
+// every frame: MediaControl with guest time (the device clock in ms, so a
+// host slower than real time doesn't cut the kernel's answer short),
+// PowerWatch with the wall clock (it must also end when the machine hangs).
+// Their waits stand still while the title is paused (the machine runs
+// nothing then).
 // ---------------------------------------------------------------------------
 
 #include <cstdint>
@@ -29,13 +32,20 @@ struct MediaPort {
     // Put `path` in the drive (the tray is open); false with `err` if it
     // can't be used.
     virtual bool insert(const std::string& path, std::string& err) = 0;
+    // Guest time (ms) at which the machine took the last press_eject, 0
+    // while it hasn't yet (a press posted to the emulation thread waits for
+    // the end of its time slice, which can span seconds of guest time while
+    // the guest idles); 0 always: the press is taken at once.
+    virtual uint64_t press_taken_ms() const { return 0; }
 };
 
 class MediaControl {
 public:
-    // How long the kernel may take to answer a button press (wall clock,
-    // the title running).
+    // How long the kernel may take to answer a button press (guest time),
+    // and a wall-clock backstop for an emulation that stalls (the device
+    // clock then stands still).
     static constexpr uint64_t kAnswerMs = 3000;
+    static constexpr uint64_t kWallBackstopMs = 30000;
 
     struct Event {
         std::string notice;     // for the user ("" none)
@@ -46,41 +56,47 @@ public:
     // The tray is opening or closing on our request, or a disc is being swapped.
     bool swapping() const { return phase_ == Phase::SwapOpen || phase_ == Phase::SwapClose; }
 
-    // The eject button: the tray opens if closed, closes if open.
-    Event eject(MediaPort& m, uint64_t now_ms) {
+    // The eject button: the tray opens if closed, closes if open.  now_ms:
+    // guest time; wall_ms: the wall clock (0: no backstop).
+    Event eject(MediaPort& m, uint64_t now_ms, uint64_t wall_ms = 0) {
         if (busy()) return {"The tray is still moving", {}};
         want_open_ = !m.tray_open();
         m.press_eject();
-        begin(Phase::Toggle, now_ms);
+        begin(Phase::Toggle, now_ms, wall_ms);
         return {};
     }
     // Put `path` in the drive: open the tray (if closed), swap the disc,
     // close the tray.
-    Event swap(MediaPort& m, const std::string& path, uint64_t now_ms) {
+    Event swap(MediaPort& m, const std::string& path, uint64_t now_ms, uint64_t wall_ms = 0) {
         if (busy()) return {"The tray is still moving", {}};
         path_ = path;
         if (!m.tray_open()) {
             want_open_ = true;
             m.press_eject();
-            begin(Phase::SwapOpen, now_ms);
+            begin(Phase::SwapOpen, now_ms, wall_ms);
             return {};
         }
-        return insert_and_close(m, now_ms);
+        return insert_and_close(m, now_ms, wall_ms);
     }
 
     // Every frame.  `paused`: the machine runs nothing (the waits stand still).
-    Event tick(MediaPort& m, uint64_t now_ms, bool paused) {
-        if (phase_ == Phase::Idle) { last_ms_ = now_ms; return {}; }
+    Event tick(MediaPort& m, uint64_t now_ms, bool paused, uint64_t wall_ms = 0) {
+        if (phase_ == Phase::Idle) { last_ms_ = now_ms; last_wall_ = wall_ms; return {}; }
         if (paused && now_ms > last_ms_) deadline_ms_ += now_ms - last_ms_;
+        if (paused && wall_ms > last_wall_) wall_deadline_ += wall_ms - last_wall_;
         last_ms_ = now_ms;
+        last_wall_ = wall_ms;
+        // The kernel's time to answer counts from when the press was taken.
+        if (const uint64_t taken = m.press_taken_ms(); taken && taken + kAnswerMs > deadline_ms_)
+            deadline_ms_ = taken + kAnswerMs;
         const bool open = m.tray_open();
         if (open == want_open_) {
             const Phase done = phase_;
             phase_ = Phase::Idle;
-            if (done == Phase::SwapOpen) return insert_and_close(m, now_ms);
+            if (done == Phase::SwapOpen) return insert_and_close(m, now_ms, wall_ms);
             return {};
         }
-        if (now_ms < deadline_ms_) return {};
+        if (now_ms < deadline_ms_ && (!wall_ms || wall_ms < wall_deadline_)) return {};
         const Phase failed = phase_;
         phase_ = Phase::Idle;
         if (failed == Phase::SwapClose)
@@ -96,14 +112,17 @@ private:
     Phase       phase_ = Phase::Idle;
     bool        want_open_ = false;
     uint64_t    deadline_ms_ = 0, last_ms_ = 0;
+    uint64_t    wall_deadline_ = 0, last_wall_ = 0;
     std::string path_;
 
-    void begin(Phase p, uint64_t now_ms) {
+    void begin(Phase p, uint64_t now_ms, uint64_t wall_ms) {
         phase_ = p;
         deadline_ms_ = now_ms + kAnswerMs;
         last_ms_ = now_ms;
+        wall_deadline_ = wall_ms + kWallBackstopMs;
+        last_wall_ = wall_ms;
     }
-    Event insert_and_close(MediaPort& m, uint64_t now_ms) {
+    Event insert_and_close(MediaPort& m, uint64_t now_ms, uint64_t wall_ms) {
         std::string err;
         Event ev;
         if (!m.insert(path_, err)) {
@@ -113,7 +132,7 @@ private:
         ev.inserted = path_;
         want_open_ = false;
         m.press_eject();
-        begin(Phase::SwapClose, now_ms);
+        begin(Phase::SwapClose, now_ms, wall_ms);
         return ev;
     }
 };

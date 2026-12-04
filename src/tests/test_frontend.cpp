@@ -748,8 +748,10 @@ namespace {
 struct FakePanel : MediaPort {
     bool open = false, answers = true, good_image = true;
     int presses = 0;
+    uint64_t taken = 0;   // press_taken_ms (0: taken at once)
     std::string disc;
     bool tray_open() const override { return open; }
+    uint64_t press_taken_ms() const override { return taken; }
     void press_eject() override { ++presses; if (answers) open = !open; }
     bool insert(const std::string& path, std::string& err) override {
         if (!good_image) { err = "not an XISO"; return false; }
@@ -800,6 +802,28 @@ static void test_media_control() {
         CHECK(m.tick(p, MediaControl::kAnswerMs + 5000, true).notice.empty() && m.busy());
         const MediaControl::Event ev = m.tick(p, 2 * MediaControl::kAnswerMs + 6000, false);
         CHECK(!ev.notice.empty() && ev.inserted.empty() && !m.busy() && !p.open && p.disc.empty());
+    }
+    // Guest time stands still (a stalled emulation): the wall-clock backstop
+    // ends the wait; paused wall time doesn't count towards it.
+    {
+        FakePanel p;
+        p.answers = false;
+        MediaControl m;
+        m.eject(p, 500, 1000);
+        CHECK(m.tick(p, 500, false, 1000 + MediaControl::kWallBackstopMs - 1).notice.empty() && m.busy());
+        CHECK(m.tick(p, 500, true, 1000 + 2 * MediaControl::kWallBackstopMs).notice.empty() && m.busy());
+        CHECK(!m.tick(p, 500, false, 1000 + 2 * MediaControl::kWallBackstopMs + 1).notice.empty() && !m.busy());
+    }
+    // The machine takes the press late (the end of a long time slice): the
+    // kernel's time to answer counts from then, not from the click.
+    {
+        FakePanel p;
+        p.answers = false;
+        MediaControl m;
+        m.eject(p, 1000);
+        p.taken = 1000 + 5000;   // taken 5 s of guest time after the click
+        CHECK(m.tick(p, 1000 + 5000 + MediaControl::kAnswerMs - 1, false).notice.empty() && m.busy());
+        CHECK(!m.tick(p, 1000 + 5000 + MediaControl::kAnswerMs, false).notice.empty() && !m.busy());
     }
     // A disc image that can't be used stays out; the tray stays open.
     {
