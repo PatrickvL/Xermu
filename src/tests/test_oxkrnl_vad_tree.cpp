@@ -13,8 +13,9 @@
 // Checked after every step: AVL order, heights and balance; node count
 // against live pool blocks (leaks); node contents against the model;
 // m_Vad.m_Start == m_Start; no gaps or overlaps; GetVADNode(x) is the VAD
-// holding x; GetNextVAD/GetPrevVAD; MiLastFree points to a live node;
-// MiFirstVad is the leftmost node.
+// holding x; GetNextVAD/GetPrevVAD; MiLastFree and MiVadHint point to a
+// live node; MiFirstVad is the leftmost node; CheckConflictingVAD (with
+// whatever hint earlier calls left) agrees with the model.
 //
 //   test_oxkrnl_vad_tree [seed] [steps] [oom]
 #include "../../oxkrnl/src/vad_tree.hpp"
@@ -129,6 +130,26 @@ void check() {
         for (VAD_NODE* n : order) found |= n == MiLastFree;
         if (!found) fail("MiLastFree dangles");
     }
+    if (MiVadHint) {
+        bool found = false;
+        for (VAD_NODE* n : order) found |= n == MiVadHint;
+        if (!found) fail("MiVadHint dangles");
+    }
+}
+
+// CheckConflictingVAD against the model, for ranges starting in random
+// segments (so that the hint, which earlier calls leave behind, is tried
+// both on and off the range's VAD).
+void check_conflicts(std::mt19937& rng) {
+    for (int i = 0; i < 8; ++i) {
+        const Seg& s = model[rng() % model.size()];
+        const ULONG a = s.start + (rng() % (s.size / PAGE)) * PAGE;
+        const ULONG sz = (rng() % 3 == 0) ? 0 : (1 + rng() % 64) * PAGE;
+        BOOLEAN overflow = FALSE;
+        VAD_NODE* n = CheckConflictingVAD(a, sz, &overflow);
+        if (s.type == Free ? n != nullptr : (!n || n->m_Start != s.start)) fail("CheckConflictingVAD: conflict");
+        if (bool(overflow) != (sz && s.start + s.size - 1 < a + sz - 1)) fail("CheckConflictingVAD: overflow");
+    }
 }
 
 void raw_phase(std::mt19937& rng, long steps) {
@@ -222,6 +243,8 @@ int main(int argc, char** argv) {
             }
         }
         g_vad_alloc_fail_in = -1;
+        check();
+        check_conflicts(rng);
         check();
     }
     printf("seed %u%s: ok, %ld construct, %ld destruct, %ld failed allocations, %zu nodes at end\n", seed,

@@ -131,6 +131,10 @@ static VOID MoveNodeRefs(VAD_NODE *From, VAD_NODE *To)
 	if (MiFirstVad == From) {
 		MiFirstVad = To;
 	}
+
+	if (MiVadHint == From) {
+		MiVadHint = To;
+	}
 }
 
 static VAD_NODE *InsertVADNode(VAD_NODE *Node, ULONG Start, ULONG Size, VAD_TYPE Type, ULONG Protect, VAD_NODE **InsertedNode)
@@ -240,6 +244,10 @@ static VAD_NODE *EraseVADNode(VAD_NODE *Node, ULONG Start)
 		else {
 			if (Node == MiFirstVad) {
 				MiFirstVad = nullptr; // set to the parent node, if any, by the caller
+			}
+			// Not "else if" as upstream: the first VAD can be the hint too
+			if (Node == MiVadHint) {
+				MiVadHint = nullptr;
 			}
 			ExFreePool(Node);
 			Node = nullptr;
@@ -519,6 +527,18 @@ VOID EraseVADNode(ULONG Start)
 VAD_NODE *CheckConflictingVAD(ULONG Addr, ULONG Size, BOOLEAN *Overflow)
 {
 	*Overflow = FALSE;
+
+	// The VAD of the last conflict or construction (nboxkrnl 5c6697f), without the tree walk. Its own size bounds
+	// it here; upstream compares Addr with m_Start + Size, so that an Addr past the hinted VAD can conflict with it
+	VAD_NODE *Hint = MiVadHint;
+	if (Hint && (Hint->m_Vad.m_Type != Free) && (Addr >= Hint->m_Start) && (Addr - Hint->m_Start < Hint->m_Vad.m_Size)) {
+		if (Size && ((Hint->m_Start + Hint->m_Vad.m_Size - 1) < (Addr + Size - 1))) {
+			*Overflow = TRUE;
+		}
+
+		return Hint;
+	}
+
 	VAD_NODE *Node = GetVADNode(Addr);
 
 	if (Node == nullptr) {
@@ -534,6 +554,7 @@ VAD_NODE *CheckConflictingVAD(ULONG Addr, ULONG Size, BOOLEAN *Overflow)
 	}
 
 	if (Node->m_Vad.m_Type != Free) {
+		MiVadHint = Node;
 		return Node; // conflict
 	}
 
@@ -550,6 +571,7 @@ BOOLEAN ConstructVAD(ULONG Start, ULONG Size, ULONG Protect)
 	VAD &Vad = CarvedNode->m_Vad;
 	Vad.m_Type = Reserved;
 	Vad.m_Protect = Protect;
+	MiVadHint = CarvedNode;
 
 	// Depending on the splitting done by CarveVMA and the type of the adjacent VADs, there are no guarantees that the next
 	// or previous VADs are free. We are just going to iterate forward and backward until we find one.

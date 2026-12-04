@@ -68,3 +68,5 @@ BOOLEAN DestructVAD(ULONG Addr, ULONG Size);
 inline VAD_NODE *MiVadRoot = nullptr;
 inline VAD_NODE *MiLastFree = nullptr;
 inline VAD_NODE *MiFirstVad = nullptr;
+// A VAD that CheckConflictingVAD looks at before walking the tree (the last conflict or construction), or null
+inline VAD_NODE *MiVadHint = nullptr;
