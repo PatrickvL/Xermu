@@ -106,7 +106,9 @@ int main() {
         e->tick_period = 1024;
         e->load_guest(0x1000, code, sizeof code);
         const uint32_t esp0 = e->ctx.gp[GP_ESP];
-        e->run(0x1000, 2'000'000);
+        // The budget counts cycles under cycle time (XERMU_CYCLE_TIME=1), at
+        // the loop's cycles per iteration: room for the million iterations.
+        e->run(0x1000, e->ctx.cycle_time ? 64'000'000 : 2'000'000);
         uint32_t slot = ~0u;
         std::memcpy(&slot, e->ram + esp0 - 4, 4);
         check(e->ctx.halted && e->ctx.gp[GP_EAX] == 0 && slot == 0,
