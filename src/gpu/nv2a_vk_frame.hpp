@@ -198,9 +198,23 @@ struct PusherSync {
 // and pitch); the height follows from the width (NTSC/HD modes).
 struct DisplayMode {
     uint32_t start = 0, width = 640, height = 480, pitch = 640 * 4;
+    uint32_t line_shift = 0;   // 1: field buffer, display line y shows buffer line y / 2
     Nv2aVkRenderer::DisplayFormat format = Nv2aVkRenderer::DisplayFormat::X8R8G8B8;
     uint32_t bpp() const { return format == Nv2aVkRenderer::DisplayFormat::X8R8G8B8 ? 4 : 2; }
 };
+
+// The display width an AV mode names (its bits 8..15, the kernel's mode
+// table index; the AV_MODE_* values Cxbx-Reloaded's EmuKrnlAvModes.h
+// lists), 0 for an index not listed there.
+inline uint32_t av_mode_width(uint32_t mode) {
+    switch ((mode >> 8) & 0xFFu) {
+    case 0x01: case 0x03: case 0x05: case 0x07: case 0x0D: case 0x0E: case 0x0F: case 0x10: return 640;
+    case 0x02: case 0x04: case 0x06: case 0x08: return 720;
+    case 0x0A: return 1280;
+    case 0x0C: return 1920;
+    default: return 0;
+    }
+}
 
 inline DisplayMode display_mode(const Nv2aState& nv) {
     DisplayMode m;
@@ -216,6 +230,19 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
     if (nv.av_pitch) {
         m.pitch = nv.av_pitch;
         m.width = nv.av_pitch / m.bpp();
+        // Field rendering (D3DPRESENTFLAG_FIELD): D3D passes half the
+        // field buffer's pitch (FieldRender: 1280 for 640 x 240 at 32 bits
+        // in a 640 x 480 mode), so the CRTC's even lines are the buffer's
+        // lines and its odd lines start half a line in (the picture shifted
+        // sideways).  Interim: the field is shown with each line twice
+        // (bob); the field parity is not modelled, so the two fields are
+        // not woven.
+        const uint32_t mode_width = av_mode_width(nv.av_mode);
+        if (mode_width && uint64_t(nv.av_pitch) * 2 == uint64_t(mode_width) * m.bpp()) {
+            m.pitch *= 2;
+            m.width = mode_width;
+            m.line_shift = 1;
+        }
         m.height = m.width >= 1920 ? 1080 : m.width >= 1280 ? 720 : 480;
     } else if (const uint8_t* cr = nv.crtc_cr; cr[0x28] & 3) {
         // No HLE display mode: the mode a kernel programmed into the CRTC
@@ -230,6 +257,10 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
         const uint32_t vde = cr[0x12] | (uint32_t(cr[0x07] & 0x02) << 7) | (uint32_t(cr[0x07] & 0x40) << 3) |
                              (uint32_t(cr[0x25] & 0x02) << 9);
         m.height = vde ? vde + 1 : m.width >= 1920 ? 1080 : m.width >= 1280 ? 720 : 480;
+        if (offset && m.pitch < m.width * m.bpp()) {   // a field buffer (see above; interim bob)
+            m.pitch *= 2;
+            m.line_shift = 1;
+        }
     } else {
         m.pitch = m.width * m.bpp();
     }
@@ -274,7 +305,7 @@ inline Nv2aVkRenderer::Overlay overlay_state(const Nv2aState& nv) {
 // (Nv2aVkRenderer::latch_display): with the pusher idle, once per frame.
 inline void update_display(Nv2aVkRenderer& r, const Nv2aState& nv) {
     DisplayMode m = display_mode(nv);
-    r.set_display(m.start, m.width, m.height, m.pitch, m.format);
+    r.set_display(m.start, m.width, m.height, m.pitch, m.format, m.line_shift);
     r.set_overlay(overlay_state(nv));
     r.set_gamma(nv.dac_palette, nv.dac_palette_written);
     r.latch_display();   // the picture of now, whatever the pusher does next

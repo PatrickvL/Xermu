@@ -39,6 +39,7 @@ CONST uint DISPLAY_HDR_FORMAT  = 5u;    // 0 X8R8G8B8, 1 R5G6B5, 2 X1R5G5B5
 CONST uint DISPLAY_HDR_OVERLAY = 6u;    // [12] as Nv2aVkRenderer::set_overlay; [1] the image
 CONST uint DISPLAY_HDR_GAMMA_ENABLE = 18u;
 CONST uint DISPLAY_HDR_GAMMA   = 19u;   // [256] 0x00RRGGBB
+CONST uint DISPLAY_HDR_LINE_SHIFT = 275u;   // 1: a field buffer, line y shows buffer line y / 2
 uint hdr(uint i) { return ram.d[(slot_base >> 2) + i]; }
 uint display_read32(uint addr) { return ram.d[addr >> 2]; }
 uint display_read16(uint addr) { return (ram.d[addr >> 2] >> ((addr & 2u) * 8u)) & 0xFFFFu; }
@@ -112,7 +113,7 @@ struct Display { uint start, width, height, pitch, bpp; };
 
 // Frame buffer pixel (px, py) after the DAC palette and the overlay.
 uvec3 display_pixel(Display d, uint px, uint py) {
-    uint addr = d.start + py * d.pitch + px * d.bpp;
+    uint addr = d.start + (py >> hdr(DISPLAY_HDR_LINE_SHIFT)) * d.pitch + px * d.bpp;
     uvec3 c;
     if (d.bpp == 4u) {                     // X8R8G8B8
         uint v = display_read32(addr);

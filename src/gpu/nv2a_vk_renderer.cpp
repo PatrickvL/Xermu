@@ -1309,8 +1309,9 @@ void Nv2aVkRenderer::destroy() {
 // ---------------------------------------------------------------------------
 
 void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height,
-                                 uint32_t pitch, DisplayFormat format) {
+                                 uint32_t pitch, DisplayFormat format, uint32_t line_shift) {
     if (!state_ptr) return;
+    display_line_shift = line_shift;
     PfifoControlBlock* c = ctl();
     c->pcrtc_start    = ram_bytes ? (start & (ram_bytes - 1)) : start;
     c->display_width  = width;
@@ -2055,7 +2056,8 @@ void Nv2aVkRenderer::latch_display() {
     // lines (scanout.frag.glsl composite_overlay).  RAM addresses wrap.
     const uint32_t* ov = c->overlay;
     auto bytes = [&](uint64_t n) { return uint32_t(std::min<uint64_t>((n + 3) & ~uint64_t(3), ram_bytes)); };
-    const uint32_t fb_bytes = bytes(uint64_t(pitch) * height);
+    const uint32_t shift = display_line_shift;
+    const uint32_t fb_bytes = bytes(uint64_t(pitch) * ((height + (1u << shift) - 1) >> shift));
     const uint32_t ov_bytes = (ov[0] & 1u) ? bytes(uint64_t(ov[2]) * (ov[3] >> 16)) : 0;
     if (!ensure_display_buffer(VkDeviceSize(DISPLAY_HEADER_BYTES) + fb_bytes + ov_bytes)) return;
     display_slot = (display_slot + 1) % DISPLAY_SLOTS;
@@ -2072,7 +2074,7 @@ void Nv2aVkRenderer::latch_display() {
     if (ov_bytes) copy(display_ptr + ov_at, ov[1], ov_bytes);
     // The header (DISPLAY_HDR_* in scanout.frag.glsl): the overlay's
     // address and the framebuffer's are offsets in the display buffer.
-    uint32_t h[19 + 256];
+    uint32_t h[19 + 256 + 1];
     h[0] = fb_at;
     h[1] = width;
     h[2] = height;
@@ -2083,6 +2085,7 @@ void Nv2aVkRenderer::latch_display() {
     h[7] = ov_at;
     h[18] = c->gamma_enable;
     std::memcpy(h + 19, c->gamma, sizeof c->gamma);
+    h[275] = shift;
     static_assert(sizeof h <= DISPLAY_HEADER_BYTES, "display header");
     std::memcpy(slot, h, sizeof h);
     latched_width = width;

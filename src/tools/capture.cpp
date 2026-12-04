@@ -496,7 +496,7 @@ void ram_framebuffer(const uint8_t* ram, uint32_t ram_size, const xbox::DisplayM
     auto e6 = [](uint32_t v) { return uint8_t((v << 2) | (v >> 4)); };
     for (uint32_t y = 0; y < m.height; ++y)
         for (uint32_t x = 0; x < m.width; ++x) {
-            uint32_t a = (m.start + y * m.pitch + x * m.bpp()) & (ram_size - 1);
+            uint32_t a = (m.start + (y >> m.line_shift) * m.pitch + x * m.bpp()) & (ram_size - 1);
             uint8_t* o = &rgba[(size_t(y) * m.width + x) * 4];
             uint32_t v = 0;
             memcpy(&v, ram + (a & ~3u), 4);
