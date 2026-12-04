@@ -101,6 +101,11 @@ struct TreeEntry {
     uint64_t    size = 0;
 };
 std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Access access = Access::Random);
+// About how many bytes a read of the member at `path` decodes first: in
+// most formats (7z, rar, tar.*) the members before it in the archive, which
+// a solid archive decodes to reach it; 0 in a zip (members compressed
+// apart), outside archives, or for what cannot be resolved.
+uint64_t decode_distance(const std::string& path);
 
 // ---- Cache ----
 // Where Access::Random keeps decoded members.  Default: the platform's

@@ -31,7 +31,8 @@ struct TitleEntry {
     std::string title;         // certificate title, else the folder / file name
     std::string folder;        // name of the XBE's directory
     uint32_t    title_id = 0;
-    bool        valid = false; // an XBE header was read
+    bool        valid = false; // an XBE header was read, or (in a solid archive, where
+                               // that would decode the game) its default.xbe is listed
 };
 
 // One entry from an XBE file or an XISO (also for paths outside the library).

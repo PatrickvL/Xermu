@@ -249,6 +249,34 @@ void find_in(const std::string& archive, int depth, Access access, bool loose, s
     const std::vector<TreeEntry> tree = archive_tree(root, err, access);
     if (tree.empty()) return;
     if (has_default_xbe(tree, "")) { out.push_back(root); return; }
+    // Game folders at the top ("Game/default.xbe", what an "HDD ready"
+    // archive holds) that hold everything in the archive: those are its
+    // titles, as a kernel would launch them.  Nothing else is opened: a disc
+    // image's header, or a nested archive, may lie behind gigabytes of a
+    // solid stream.
+    {
+        std::vector<std::string> top;
+        for (const TreeEntry& t : tree) {
+            if (t.dir) continue;
+            const size_t s = t.rel.find('/');
+            if (s != std::string::npos && t.rel.find('/', s + 1) == std::string::npos &&
+                detail::iequals(t.rel.substr(s + 1), "default.xbe"))
+                top.push_back(t.rel.substr(0, s));
+        }
+        auto in_top = [&](const std::string& rel) {
+            for (const std::string& f : top)
+                if (rel.size() > f.size() && rel.compare(0, f.size(), f) == 0 && rel[f.size()] == '/') return true;
+            return false;
+        };
+        const bool all = !top.empty() && std::all_of(tree.begin(), tree.end(), [&](const TreeEntry& t) {
+            return in_top(t.rel) || (t.dir && std::find(top.begin(), top.end(), t.rel) != top.end());
+        });
+        if (all) {
+            std::sort(top.begin(), top.end());
+            for (const std::string& f : top) out.push_back(inner_join(root, f));
+            return;
+        }
+    }
     // Disc images, XDVDFS ones first.
     std::vector<std::string> xbox, other;
     for (const TreeEntry& t : tree) {

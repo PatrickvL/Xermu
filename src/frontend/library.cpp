@@ -181,6 +181,31 @@ TitleEntry make_entry(const std::string& xbe_path) {
         }
     }
 
+    // In an archive, the XBE's header only where reading it is cheap: a 7z
+    // or rar is usually solid, and 7-Zip stores default.xbe after the game's
+    // data, so its certificate would cost decoding gigabytes (the whole
+    // game).  Then the folder or archive names the title, and the title ID
+    // stays unknown until it is launched.  A disc image in an archive is
+    // never read here (its default.xbe may be anywhere in it).
+    if (in_archive) {
+        constexpr uint64_t MAX_SCAN_DECODE = 32ull << 20;
+        const bool image = has_xiso_ext(path_from_utf8(trimmed)) && vfs::extension(trimmed) != ".xbe";
+        std::string member;   // the XBE a read would reach
+        if (vfs::extension(xbe_path) == ".xbe") member = xbe_path;
+        else if (xbe_path.size() >= 2 && xbe_path.compare(xbe_path.size() - 2, 2, "!/") == 0) member = xbe_path + "default.xbe";
+        else member = trimmed + "/default.xbe";
+        if (image || vfs::decode_distance(member) > MAX_SCAN_DECODE) {
+            const std::string name = vfs::filename(trimmed);
+            const bool strip = vfs::extension(name) == ".xbe" || vfs::is_archive_extension(vfs::extension(name)) || image;
+            const size_t dot = name.rfind('.');
+            e.title = strip && dot != std::string::npos && dot > 0 ? name.substr(0, dot) : name;
+            if (lowered(e.title) == "default" && !e.folder.empty()) e.title = e.folder;
+            e.valid = true;   // listed as a game; its header is read at launch
+            if (!id.empty() && g_archive_cache) { g_archive_cache->titles[id] = e; g_archive_cache->dirty = true; }
+            return e;
+        }
+    }
+
     // A disc (an XISO, an archive, a disc or game folder in one) stands for
     // its default.xbe, read from the image; an XBE in an archive is read
     // from there.  Scan mode: nothing is decoded to the cache.
