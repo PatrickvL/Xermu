@@ -14,8 +14,11 @@
 //   - Kinds: 3 = the raw texel words at their own size, unswizzled (every
 //     format but DXT and YUV: texel() decodes them as it does from RAM, so
 //     depth formats and P8 too), 1 = RGBA8 (DXT1/3/5 and YUV, decoded: their
-//     channels are n / 255).  Anything that does not fit stays on the direct
-//     path.
+//     channels are n / 255), 4 = RGBA8 read through the texture unit (a
+//     uniform texel buffer view, R8G8B8A8_UNORM, over the arena: binding 8;
+//     only when the texel-buffer self-test found the fetch exact and the
+//     entry lies inside maxTexelBufferElements).  Anything that does not fit
+//     stays on the direct path.
 //   - Key: RAM offset, TEXTURE_FORMAT, linear: IMAGE_RECT + pitch, P8:
 //     palette address.
 //   - Validity: at an entry's first use in each render() (CPU writes
@@ -27,9 +30,11 @@
 //     surface stores, clears, 2D, M2MF) mark overlapping entries for a
 //     decode, before the batch's decodes and again after its raster passes
 //     (the store).
-//   - Bindings 6 (table, host-visible) and 7 (arena).
+//   - Bindings 6 (table, host-visible), 7 (arena) and 8 (the arena as an
+//     R8G8B8A8_UNORM uniform texel buffer).
 // Off by default: XERMU_TEXCACHE=1 turns it on (off, the draw shader is
 // built without the cached paths: specialization constant 7).
+// XERMU_TEXCACHE_TEXBUF=0 keeps RGBA8 entries on storage-buffer loads (kind 1).
 // XERMU_TEXCACHE_MB sets the arena size (default 256, at most maxStorageBufferRange); XERMU_TEXCACHE_STATS=1
 // logs counters (debug level) every 256 renders.
 // ---------------------------------------------------------------------------
@@ -79,6 +84,7 @@ struct Nv2aTexCache {
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;
     VkDeviceMemory table_mem = VK_NULL_HANDLE, arena_mem = VK_NULL_HANDLE;
     VkPipeline decode_pipeline = VK_NULL_HANDLE;   // created by the renderer
+    VkBufferView arena_view = VK_NULL_HANDLE;      // binding 8 (always created)
 
     // Buffers (always created: the descriptors must be valid; disabled
     // with tiny ones when the cache is off).
@@ -92,6 +98,13 @@ struct Nv2aTexCache {
     // Sets bc_exact[0..2]; logs the result.  XERMU_VK_DISABLE=bc skips it.
     void bc_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family, bool bc_feature);
     bool bc_exact[3] = {};
+    // The texel-buffer self-test (texbufselftest.comp.glsl): whether an
+    // R8G8B8A8_UNORM uniform texel buffer fetch returns nv_u8()'s exact bits
+    // for every byte value in every channel.  Sets texbuf (RGBA8 entries
+    // become kind 4) unless XERMU_TEXCACHE_TEXBUF=0; logs the result.
+    void texbuf_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family);
+    bool texbuf = false;
+    uint32_t texbuf_elems = 0;     // the view's texels (dwords from the arena start)
 
     // A render() starts / its dirty list restarts at 0.
     void begin_render();
@@ -154,6 +167,7 @@ private:
     std::vector<uint32_t> jobs;                // record ids queued for this batch
     bool jobs_recorded = false;
 
+    bool make_arena_view(VkDevice dev, uint32_t max_elems, VkDeviceSize bytes);
     bool watching() const { return use_watch && ram_watch.watch && ram_watch.gen; }
     uint64_t gen_sum(const Entry& e) const;
     uint32_t lookup(const Key& k, const uint32_t* ds, const uint32_t* ext, uint32_t ram_bytes);

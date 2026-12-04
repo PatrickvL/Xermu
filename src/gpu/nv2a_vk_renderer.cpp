@@ -466,8 +466,9 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_descriptors() {
-    // 6, 7: the decoded-texture cache's table and arena (nv2a_vk_texcache.hpp).
-    VkDescriptorSetLayoutBinding b[8] = {};
+    // 6, 7: the decoded-texture cache's table and arena, 8: the arena as an
+    // R8G8B8A8_UNORM texel buffer (nv2a_vk_texcache.hpp).
+    VkDescriptorSetLayoutBinding b[9] = {};
     for (uint32_t i : { 0u, 1u, 6u, 7u }) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -484,10 +485,14 @@ bool Nv2aVkRenderer::create_descriptors() {
     b[5].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     b[5].descriptorCount = 1;
     b[5].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_VERTEX_BIT;
+    b[8].binding = 8;
+    b[8].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    b[8].descriptorCount = 1;
+    b[8].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 8;
+    dci.bindingCount = 9;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -500,14 +505,15 @@ bool Nv2aVkRenderer::create_descriptors() {
     pli.pPushConstantRanges = &pc;
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
-    VkDescriptorPoolSize sizes[2] = {
+    VkDescriptorPoolSize sizes[3] = {
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1 },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets = 1;
-    pci.poolSizeCount = 2;
+    pci.poolSizeCount = 3;
     pci.pPoolSizes = sizes;
     vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
 
@@ -522,7 +528,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     VkDescriptorBufferInfo bi[4] = { { state_buffer, 0, VK_WHOLE_SIZE }, { vxf_buffer, 0, VK_WHOLE_SIZE },
                                      { texcache.table_buf, 0, VK_WHOLE_SIZE },
                                      { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet wr[4] = {};
+    VkWriteDescriptorSet wr[5] = {};
     const uint32_t bindings[4] = { 0, 5, 6, 7 };
     for (uint32_t i = 0; i < 4; ++i) {
         wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -532,7 +538,13 @@ bool Nv2aVkRenderer::create_descriptors() {
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         wr[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(device, 4, wr, 0, nullptr);
+    wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    wr[4].dstSet = desc_set;
+    wr[4].dstBinding = 8;
+    wr[4].descriptorCount = 1;
+    wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+    wr[4].pTexelBufferView = &texcache.arena_view;
+    vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
     return true;
 }
 
@@ -1061,6 +1073,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     if (!create_render_target()) return false;
     if (!create_pipelines(present_pass)) return false;
     if (texcache.enabled) texcache.bc_selftest(device, physical, queue, queue_family, caps.bc_textures);
+    if (texcache.enabled) texcache.texbuf_selftest(device, physical, queue, queue_family);
 
     VkCommandPoolCreateInfo cpi = {};
     cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;

@@ -11,6 +11,7 @@
 #include <cstring>
 #include "cpu/log.hpp"
 #include "bcselftest.comp.glsl.h"
+#include "texbufselftest.comp.glsl.h"
 
 #include "nv2a_texdecode_cpp.hpp"
 
@@ -386,6 +387,207 @@ void Nv2aTexCache::bc_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queu
     if (result_mem) vkFreeMemory(dev, result_mem, nullptr);
 }
 
+void Nv2aTexCache::texbuf_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family) {
+    texbuf = false;
+    const char* env = getenv("XERMU_TEXCACHE_TEXBUF");
+    if (env && env[0] == '0') {
+        xlog::print(xlog::Level::info, "[texcache] texel buffer: off (XERMU_TEXCACHE_TEXBUF=0)\n");
+        return;
+    }
+    VkFormatProperties fp;
+    vkGetPhysicalDeviceFormatProperties(phys, VK_FORMAT_R8G8B8A8_UNORM, &fp);
+    if (!(fp.bufferFeatures & VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT) || !arena_view) {
+        xlog::print(xlog::Level::info, "[texcache] texel buffer: R8G8B8A8_UNORM not supported: storage loads\n");
+        return;
+    }
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    VkBuffer src = VK_NULL_HANDLE, result = VK_NULL_HANDLE;
+    VkDeviceMemory src_mem = VK_NULL_HANDLE, result_mem = VK_NULL_HANDLE;
+    VkBufferView view = VK_NULL_HANDLE;
+    VkDescriptorSetLayout dsl = VK_NULL_HANDLE;
+    VkPipelineLayout pl = VK_NULL_HANDLE;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    VkDescriptorPool pool = VK_NULL_HANDLE;
+    VkCommandPool cpool = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    bool ok = make_buffer_usage(dev, phys, 1024, VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT, host, src, src_mem) &&
+              make_buffer_usage(dev, phys, 1024, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, host, result, result_mem);
+    if (ok) {   // texel v = (v, v ^ 0x55, v ^ 0xAA, 255 - v)
+        void* p = nullptr;
+        ok = vkMapMemory(dev, src_mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+        if (ok) {
+            uint8_t* b = static_cast<uint8_t*>(p);
+            for (uint32_t v = 0; v < 256; ++v) {
+                b[v * 4] = uint8_t(v);
+                b[v * 4 + 1] = uint8_t(v ^ 0x55);
+                b[v * 4 + 2] = uint8_t(v ^ 0xAA);
+                b[v * 4 + 3] = uint8_t(255 - v);
+            }
+            vkUnmapMemory(dev, src_mem);
+        }
+    }
+    if (ok) {
+        VkBufferViewCreateInfo vi = {};
+        vi.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
+        vi.buffer = src;
+        vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+        vi.range = 1024;
+        ok = vkCreateBufferView(dev, &vi, nullptr, &view) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorSetLayoutBinding b[2] = {};
+        b[0] = { 10, VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        b[1] = { 11, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr };
+        VkDescriptorSetLayoutCreateInfo dci = {};
+        dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        dci.bindingCount = 2;
+        dci.pBindings = b;
+        ok = vkCreateDescriptorSetLayout(dev, &dci, nullptr, &dsl) == VK_SUCCESS;
+        VkPipelineLayoutCreateInfo pli = {};
+        pli.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+        pli.setLayoutCount = 1;
+        pli.pSetLayouts = &dsl;
+        ok = ok && vkCreatePipelineLayout(dev, &pli, nullptr, &pl) == VK_SUCCESS;
+        VkShaderModuleCreateInfo mi = {};
+        mi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
+        mi.codeSize = spv_texbufselftest_comp_size * sizeof(uint32_t);
+        mi.pCode = spv_texbufselftest_comp;
+        VkShaderModule m = VK_NULL_HANDLE;
+        ok = ok && vkCreateShaderModule(dev, &mi, nullptr, &m) == VK_SUCCESS;
+        if (ok) {
+            VkComputePipelineCreateInfo ci = {};
+            ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+            ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+            ci.stage.module = m;
+            ci.stage.pName = "main";
+            ci.layout = pl;
+            ok = vkCreateComputePipelines(dev, VK_NULL_HANDLE, 1, &ci, nullptr, &pipe) == VK_SUCCESS;
+            vkDestroyShaderModule(dev, m, nullptr);
+        }
+    }
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (ok) {
+        VkDescriptorPoolSize sizes[2] = { { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 1 },
+                                          { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1 } };
+        VkDescriptorPoolCreateInfo pci = {};
+        pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        pci.maxSets = 1;
+        pci.poolSizeCount = 2;
+        pci.pPoolSizes = sizes;
+        ok = vkCreateDescriptorPool(dev, &pci, nullptr, &pool) == VK_SUCCESS;
+        VkDescriptorSetAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &dsl;
+        ok = ok && vkAllocateDescriptorSets(dev, &ai, &set) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkDescriptorBufferInfo bi = { result, 0, VK_WHOLE_SIZE };
+        VkWriteDescriptorSet w[2] = {};
+        for (uint32_t i = 0; i < 2; ++i) {
+            w[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[i].dstSet = set;
+            w[i].descriptorCount = 1;
+            w[i].dstBinding = 10 + i;
+        }
+        w[0].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+        w[0].pTexelBufferView = &view;
+        w[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w[1].pBufferInfo = &bi;
+        vkUpdateDescriptorSets(dev, 2, w, 0, nullptr);
+        VkCommandPoolCreateInfo cpi = {};
+        cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        cpi.queueFamilyIndex = family;
+        ok = vkCreateCommandPool(dev, &cpi, nullptr, &cpool) == VK_SUCCESS;
+        VkFenceCreateInfo fci = {};
+        fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+        ok = ok && vkCreateFence(dev, &fci, nullptr, &fence) == VK_SUCCESS;
+    }
+    if (ok) {
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        VkCommandBufferAllocateInfo cai = {};
+        cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+        cai.commandPool = cpool;
+        cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        cai.commandBufferCount = 1;
+        ok = vkAllocateCommandBuffers(dev, &cai, &cmd) == VK_SUCCESS;
+        if (ok) {
+            VkCommandBufferBeginInfo bgi = {};
+            bgi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bgi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            vkBeginCommandBuffer(cmd, &bgi);
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pl, 0, 1, &set, 0, nullptr);
+            vkCmdDispatch(cmd, 256 / 64, 1, 1);
+            VkMemoryBarrier mb = {};
+            mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0,
+                                 nullptr, 0, nullptr);
+            vkEndCommandBuffer(cmd);
+            VkSubmitInfo si = {};
+            si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+            si.commandBufferCount = 1;
+            si.pCommandBuffers = &cmd;
+            ok = vkQueueSubmit(queue, 1, &si, fence) == VK_SUCCESS &&
+                 vkWaitForFences(dev, 1, &fence, VK_TRUE, 10'000'000'000ull) == VK_SUCCESS;
+        }
+    }
+    if (ok) {
+        void* p = nullptr;
+        ok = vkMapMemory(dev, result_mem, 0, VK_WHOLE_SIZE, 0, &p) == VK_SUCCESS;
+        if (ok) {
+            uint32_t r[256];
+            std::memcpy(r, p, sizeof(r));
+            vkUnmapMemory(dev, result_mem);
+            uint32_t bad = 0, first = NONE;
+            for (uint32_t v = 0; v < 256; ++v)
+                if (r[v]) { if (first == NONE) first = v; ++bad; }
+            texbuf = bad == 0;
+            if (bad)
+                xlog::print(xlog::Level::info,
+                            "[texcache] texel buffer self-test: %u / 256 texels differ (first %u, channels %x): "
+                            "storage loads\n", bad, first, r[first]);
+            else
+                xlog::print(xlog::Level::info, "[texcache] texel buffer self-test: exact (%u texels in the view)\n",
+                            texbuf_elems);
+        }
+    }
+    if (!ok) xlog::print(xlog::Level::info, "[texcache] texel buffer self-test: could not run: storage loads\n");
+    if (fence) vkDestroyFence(dev, fence, nullptr);
+    if (cpool) vkDestroyCommandPool(dev, cpool, nullptr);
+    if (pool) vkDestroyDescriptorPool(dev, pool, nullptr);
+    if (pipe) vkDestroyPipeline(dev, pipe, nullptr);
+    if (pl) vkDestroyPipelineLayout(dev, pl, nullptr);
+    if (dsl) vkDestroyDescriptorSetLayout(dev, dsl, nullptr);
+    if (view) vkDestroyBufferView(dev, view, nullptr);
+    if (src) vkDestroyBuffer(dev, src, nullptr);
+    if (src_mem) vkFreeMemory(dev, src_mem, nullptr);
+    if (result) vkDestroyBuffer(dev, result, nullptr);
+    if (result_mem) vkFreeMemory(dev, result_mem, nullptr);
+}
+
+bool Nv2aTexCache::make_arena_view(VkDevice dev, uint32_t max_elems, VkDeviceSize bytes) {
+    // R8G8B8A8_UNORM uniform texel buffers are mandatory (Vulkan's required
+    // format support), maxTexelBufferElements at least 65536.
+    texbuf_elems = uint32_t(std::min<VkDeviceSize>(bytes / 4, max_elems));
+    VkBufferViewCreateInfo vi = {};
+    vi.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO;
+    vi.buffer = arena_buf;
+    vi.format = VK_FORMAT_R8G8B8A8_UNORM;
+    vi.offset = 0;
+    vi.range = VkDeviceSize(texbuf_elems) * 4;
+    if (vkCreateBufferView(dev, &vi, nullptr, &arena_view) != VK_SUCCESS) {
+        arena_view = VK_NULL_HANDLE;
+        texbuf_elems = 0;
+        return false;
+    }
+    return true;
+}
+
 bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     const char* e = getenv("XERMU_TEXCACHE");
     // Off by default: on Intel Xe the cache made Halo slower (the decode
@@ -410,13 +612,17 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     if (vkMapMemory(dev, table_mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) return false;
     table = static_cast<uint32_t*>(p);
     std::memset(table, 0, size_t(table_bytes));
-    if (!make_buffer(dev, phys, bytes, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem)) {
-        if (!want || !make_buffer(dev, phys, bytes = 64, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem))
+    const VkBufferUsageFlags arena_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT;
+    if (!make_buffer_usage(dev, phys, bytes, arena_usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem)) {
+        if (!want || !make_buffer_usage(dev, phys, bytes = 64, arena_usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf,
+                                        arena_mem))
             return false;
+        if (!make_arena_view(dev, props.limits.maxTexelBufferElements, bytes)) return false;
         xlog::print(xlog::Level::info, "[texcache] no arena memory: off\n");
         enabled = false;
         return true;
     }
+    if (!make_arena_view(dev, props.limits.maxTexelBufferElements, bytes)) return false;
     arena_dwords = uint32_t(bytes / 4);
     enabled = want;
     reset();
@@ -428,6 +634,10 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
 void Nv2aTexCache::destroy(VkDevice dev) {
     if (table_mem) vkUnmapMemory(dev, table_mem);
     table = nullptr;
+    if (arena_view) vkDestroyBufferView(dev, arena_view, nullptr);
+    arena_view = VK_NULL_HANDLE;
+    texbuf = false;
+    texbuf_elems = 0;
     if (table_buf) vkDestroyBuffer(dev, table_buf, nullptr);
     if (table_mem) vkFreeMemory(dev, table_mem, nullptr);
     if (arena_buf) vkDestroyBuffer(dev, arena_buf, nullptr);
@@ -597,7 +807,9 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     e = Entry{};
     e.key = k;
     e.live = true;
-    e.kind = kind;
+    // RGBA8 inside the texel buffer view: kind 4 (the same bytes, read
+    // through the texture unit).
+    e.kind = kind == 1 && texbuf && uint64_t(at) + dws <= texbuf_elems ? 4 : kind;
     e.arena_dw = at;
     e.arena_dws = uint32_t(dws);
     e.total = uint32_t(total);
@@ -607,7 +819,7 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     index[k] = id;
     uint32_t* r = table + REC_DW + id * REC_DWORDS;
     r[0] = at;
-    r[1] = kind;
+    r[1] = e.kind;
     r[2] = uint32_t(chain_texels);
     r[3] = std::min(t.levels, 16u);
     for (uint32_t l = 0; l < 16; ++l) r[4 + l] = l < t.levels ? level_off[l] : uint32_t(chain_texels);

@@ -11,8 +11,9 @@
 // table (CPU-written): [0] nonzero while the slots hold this batch's records;
 // per draw slot and stage a record's dword index (TC_NONE: decode from RAM);
 // the records { arena dword offset, kind (1 = RGBA8 bytes, 3 = the raw
-// texel words, packed), face stride, levels, level offsets [16] (texels) };
-// decode jobs.  Binding 7: the arena of decoded texels, each level's stored size
+// texel words, packed, 4 = RGBA8 bytes read through binding 8), face
+// stride, levels, level offsets [16] (texels) }; decode jobs.  Binding 7:
+// the arena of decoded texels, each level's stored size
 // (borders included) in x, y, z order.
 const uint TC_NONE        = 0xFFFFFFFFu;
 // Specialization constant 7: the cache is on (the renderer sets it).  Off,
@@ -31,6 +32,10 @@ layout(set = 0, binding = 6) readonly buffer TexCacheTable { uint d[]; } tct;
 layout(set = 0, binding = 7) writeonly buffer TexCacheArena { uint d[]; } tca;
 #else
 layout(set = 0, binding = 7) readonly buffer TexCacheArena { uint d[]; } tca;
+// Binding 8: the arena as R8G8B8A8_UNORM texels (kind 4: RGBA8 entries
+// read through the texture unit; the host's self-test found its fetch equal
+// to nv_u8() for every byte).
+layout(set = 0, binding = 8) uniform samplerBuffer tcb;
 #endif
 
 // The largest float zeta values (see zeta_float_encode()).
@@ -99,6 +104,8 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
 #ifndef NV2A_TEXCACHE_DECODE
     if (TC_ON && g_tex.crec != TC_NONE) {
         uint i = base + (z * s.y + y) * s.x + x;
+        if (g_tex.ckind == 4u)            // RGBA8, the texture unit's exact unorm8
+            return texelFetch(tcb, int(g_tex.cbase + i));
         if (g_tex.ckind == 1u) {          // RGBA8
             c = (uvec4(tca.d[g_tex.cbase + i]) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;
             bytes = true;

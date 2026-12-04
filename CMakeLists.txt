@@ -160,6 +160,7 @@ set(SHADER_SOURCES
     nv2a_vxf.comp.glsl
     texdecode.comp.glsl
     bcselftest.comp.glsl
+    texbufselftest.comp.glsl
 )
 # The files the shaders include (each shader is rebuilt when one changes).
 set(SHADER_INCLUDES
@@ -176,6 +177,7 @@ set(SHADER_ARRAY_NAMES
     spv_nv2a_vxf_comp
     spv_texdecode_comp
     spv_bcselftest_comp
+    spv_texbufselftest_comp
 )
 
 set(SPIRV_HEADERS)
