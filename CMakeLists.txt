@@ -217,7 +217,7 @@ foreach(I RANGE 0 ${SHADER_LAST})
     list(APPEND SPIRV_HEADERS ${HDR_PATH})
 endforeach()
 
-# The one shader built twice: the draw fragment shader without the ordered
+# The draw fragment shader is built three times: the draw fragment shader without the ordered
 # pixel interlock (NV2A_PORTABLE), for devices that lack
 # VK_EXT_fragment_shader_interlock.  The renderer creates a pipeline for
 # one of the two only.
@@ -241,6 +241,33 @@ add_custom_command(
             -P ${SPIRV_HEADER_SCRIPT}
     DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
     COMMENT "SPIR-V→header: nv2a_draw.frag.portable.h"
+    VERBATIM
+)
+list(APPEND SPIRV_HEADERS ${HDR_PATH})
+
+# And the full draw fragment shader with the texture cache's host images
+# (NV2A_HOST_IMAGES: sampled image arrays indexed non-uniformly, which only
+# devices with that descriptor indexing feature may load).
+set(GLSL_PATH ${SHADER_DIR}/nv2a_draw.frag.glsl)
+set(SPV_PATH ${SHADER_OUT_DIR}/nv2a_draw.frag.hostimg.spv)
+set(HDR_PATH ${SHADER_OUT_DIR}/nv2a_draw.frag.hostimg.h)
+add_custom_command(
+    OUTPUT  ${SPV_PATH}
+    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.2 -DNV2A_HOST_IMAGES
+            -S frag ${GLSL_PATH} -o ${SPV_PATH}
+    DEPENDS ${GLSL_PATH} ${SHADER_INCLUDES} glslang-standalone
+    COMMENT "GLSL→SPIR-V: nv2a_draw.frag.glsl (host images)"
+    VERBATIM
+)
+add_custom_command(
+    OUTPUT  ${HDR_PATH}
+    COMMAND ${CMAKE_COMMAND}
+            -DSPV_FILE=${SPV_PATH}
+            -DHEADER_FILE=${HDR_PATH}
+            -DARRAY_NAME=spv_nv2a_draw_frag_hostimg
+            -P ${SPIRV_HEADER_SCRIPT}
+    DEPENDS ${SPV_PATH} ${SPIRV_HEADER_SCRIPT}
+    COMMENT "SPIR-V→header: nv2a_draw.frag.hostimg.h"
     VERBATIM
 )
 list(APPEND SPIRV_HEADERS ${HDR_PATH})

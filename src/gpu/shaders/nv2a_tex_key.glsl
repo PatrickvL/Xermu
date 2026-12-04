@@ -20,8 +20,8 @@
 //   [8:7]  filter class: 0 generic, 1 point (one texel, one level),
 //          2 one level of at most 4 texels, 3 two levels of at most 4 texels.
 //          Convolution and 3D-filtered textures are generic only.
-//   [9]    the stage's texture from a host image (hardware sampler; not
-//          used yet).
+//   [9]    the stage's texture from a host image through the device's
+//          sampler (nv_tex_host_ok(); set only when its texture has one).
 //   [10]   colour key in use (CONTROL0 [1:0] != 0).
 //   [11]   signed channels (SET_TEXTURE_FILTER [31:28] != 0).
 // A stage of format class 0 counts as having bits 10 and 11.
@@ -92,4 +92,20 @@ uint nv_tex_stage_key(uint mode, uint fmt, uint c0, uint filt) {
     if ((c0 & 3u) != 0u) w |= TK_CKEY;
     if ((filt >> 28) != 0u) w |= TK_SIGNED;
     return w;
+}
+
+// Whether a stage of class word `w` (without bit 9) and SET_TEXTURE_ADDRESS
+// `am` may sample its texture's host image (bit 9), given the texture has
+// one (the texture cache's: 2D, colour, no in-image border, power-of-two
+// sizes): 2D / 3D projective, a colour format, unsigned, no colour key,
+// point or up to 4 texels per level (no convolution), and U and V wrap,
+// mirror or clamp to edge (the device's samplers; border and the OpenGL
+// clamp stay generic).
+bool nv_tex_host_ok(uint w, uint am) {
+    uint f = (w >> TK_FMT_SHIFT) & 15u, k = (w >> TK_FILT_SHIFT) & 3u;
+    uint u = am & 15u, v = (am >> 8) & 15u;
+    return (w & 7u) == TK_MODE_PROJ &&
+           (f == TK_FMT_BYTES || f == TK_FMT_DXT || f == TK_FMT_P8 || f == TK_FMT_YUV) &&
+           k != TK_FILT_GENERIC && (w & (TK_CKEY | TK_SIGNED)) == 0u &&
+           u >= 1u && u <= 3u && v >= 1u && v <= 3u;
 }

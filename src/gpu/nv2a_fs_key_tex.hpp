@@ -10,7 +10,9 @@ namespace xbox {
 
 // Stage `stage`'s class word for a draw: `ds` its state snapshot (128
 // dwords), `ext` its extension record (64 dwords, EXT_*).  Pure: the state
-// words only.
-uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned stage);
+// words only.  `host_image`: the stage's texture has a host image this batch
+// (Nv2aTexCache::host_mask()); bit 9 is then set where the stage's state
+// allows the device's sampler (nv_tex_host_ok()).
+uint32_t nv2a_tex_stage_key(const uint32_t* ds, const uint32_t* ext, unsigned stage, bool host_image = false);
 
 } // namespace xbox

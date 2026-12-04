@@ -25,6 +25,9 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 #extension GL_EXT_control_flow_attributes : require
+#ifdef NV2A_HOST_IMAGES
+#extension GL_EXT_nonuniform_qualifier : require
+#endif
 #ifndef NV2A_PORTABLE
 #extension GL_ARB_fragment_shader_interlock : require
 #endif
@@ -79,6 +82,7 @@ vec4 unpack_color(uint c) {
 }
 
 #include "nv2a_texel.glsl"
+#include "nv2a_filter.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
@@ -257,6 +261,38 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     }
     return isum ? vec4(sum) : r;
 }
+
+#ifdef NV2A_HOST_IMAGES
+// A host image stage (class bit 9, nv2a_tex_key.glsl): one level of the
+// texture's host image (binding 10, image `img`) through the device's
+// sampler `smp` (binding 11, the stage's U / V address modes, 1-3), as
+// sample_level() would read the cached texels: linear, the integer filter's
+// S; point, the texel.  Linear: the coordinate snapped to the NV2A's 8-bit
+// weights, i0 + k / 256 (with i0 brought into one period of the address
+// mode, power-of-two sizes: exact in float), which the device filters to
+// S / (255 * 65536) closely enough for nv_unorm_sum() (the renderer's filter
+// self-test found this device exact, or no stage has bit 9).
+vec4 sample_host_level(uint img, uint smp, uint level, vec3 p, bool linear, uvec3 modes) {
+    ivec2 is = ivec2(max(g_tex.size.xy >> level, uvec2(1u)));
+    vec2 q = linear ? p.xy - 0.5 : p.xy;
+    // (As sample_level(): the point-sampling y tie rule.)
+    if (!linear && g_tex_tie) q.y += min(g_tex_tie_dy / float(1u << level), 1.0) / 2048.0;
+    ivec2 i0 = ivec2(floor(q));
+    if (!linear) {
+        ivec2 a = ivec2(address(i0.x, is.x, modes.x), address(i0.y, is.y, modes.y));
+        vec4 t = texelFetch(sampler2D(tc_img[nonuniformEXT(img)], tc_smp[nonuniformEXT(smp)]), a, int(level));
+        uvec4 b = uvec4(round(t * 255.0));
+        return nv_rgba8(b.x, b.y, b.z, b.w);
+    }
+    uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
+    // One period: wrap [0, size), mirror [0, 2 size), clamp [-1, size - 1].
+    ivec2 per = mix(is, 2 * is, equal(modes.xy, uvec2(2u)));
+    ivec2 r = mix(i0 & (per - 1), clamp(i0, ivec2(-1), is - 1), equal(modes.xy, uvec2(3u)));
+    vec2 uv = (vec2(r) + vec2(w) / 256.0 + 0.5) / vec2(is);
+    vec4 v = textureLod(sampler2D(tc_img[nonuniformEXT(img)], tc_smp[nonuniformEXT(smp)]), uv, float(level));
+    return vec4(uvec4(nv_unorm_sum(v.x), nv_unorm_sum(v.y), nv_unorm_sum(v.z), nv_unorm_sum(v.w)));
+}
+#endif
 
 // Cube map face (+X, -X, +Y, -Y, +Z, -Z) and its [0, 1] coordinates for a
 // direction (the GL / D3D convention).
@@ -442,11 +478,27 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     if (!TK_HAS_LINEAR) linear = false;   // point sampling only (filter class 1)
     g_tex_isum = linear && conv == 0u && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
                  g_tex.d.dims != 3u;
+    // A host image stage: its image and sampler (and the same arithmetic as
+    // the integer filter below: g_tex_isum = linear for its states).
+    bool host = false;
+    uint himg = 0u, hsmp = 0u;
+#ifdef NV2A_HOST_IMAGES
+    host = TK_HAS_HOST && (!TK_HAS_NONHOST || (TK_WORD[t] & TK_HOST_IMAGE) != 0u);
+    if (host) {
+        himg = tct.d[g_tex.crec + TC_REC_IMAGE];
+        hsmp = (modes.x - 1u) * 3u + (modes.y - 1u);
+    }
+#endif
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
-        r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) *
-             sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
+        vec4 s = vec4(0.0);
+#ifdef NV2A_HOST_IMAGES
+        if (host) s = sample_host_level(himg, hsmp, l, p0 / float(1u << l), linear, modes);
+        else
+#endif
+        if (TK_HAS_NONHOST) s = sample_level(face, l, p0 / float(1u << l), linear && conv == 0u, modes, conv);
+        r += (nlev == 1u ? 1.0 : i == 0u ? 1.0 - lf : lf) * s;
     }
     if (TK_HAS_WIDE16 && g_tex.wide16) return wide16_bytes(r);
     if (dfmt == 0u) {

@@ -435,6 +435,7 @@ struct Nv2aVkRenderer {
     struct FsStats {
         uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
         uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
+        uint64_t host_image_draws = 0;   // keys with a host image stage (class bit 9)
         double build_seconds = 0;
     } fs_stats;
     void fs_start();

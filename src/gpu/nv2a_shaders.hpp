@@ -16,6 +16,7 @@
 #include "nv2a_draw.vert.glsl.h"
 #include "nv2a_draw.frag.glsl.h"
 #include "nv2a_draw.frag.portable.h"     // without the pixel interlock
+#include "nv2a_draw.frag.hostimg.h"      // with the texture cache's host images
 #include "nv2a_draw.vert.vxf.h"          // stream vertices from the pre-transform pass
 #include "nv2a_vxf.comp.glsl.h"          // vertex pre-transform pass
 #include "texdecode.comp.glsl.h"          // the decoded-texture cache's decode pass

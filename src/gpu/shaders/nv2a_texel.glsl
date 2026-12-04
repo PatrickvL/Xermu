@@ -38,6 +38,15 @@ layout(set = 0, binding = 7) readonly buffer TexCacheArena { uint d[]; } tca;
 // read through the texture unit; the host's self-test found its fetch equal
 // to nv_u8() for every byte).
 layout(set = 0, binding = 8) uniform samplerBuffer tcb;
+#ifdef NV2A_HOST_IMAGES
+// Binding 10: the cache's host images (RGBA8, an entry's levels; texel()'s
+// bytes), indexed by the record's TC_REC_IMAGE; binding 11: samplers,
+// linear, mip level nearest, by address mode (U - 1) * 3 + (V - 1) (wrap,
+// mirror, clamp to edge).  Class bit 9 (nv2a_tex_key.glsl) samples them.
+// The index is per draw: non-uniform where draws share a subgroup.
+layout(set = 0, binding = 10) uniform texture2D tc_img[];
+layout(set = 0, binding = 11) uniform sampler tc_smp[9];
+#endif
 #endif
 
 // The largest float zeta values (see zeta_float_encode()).
@@ -73,11 +82,27 @@ bool TK_HAS_MODE_GENERIC = true, TK_HAS_CUBE = true, TK_HAS_SAMPLE = true;
 bool TK_HAS_FMT_GENERIC = true, TK_HAS_BYTES = true, TK_HAS_WIDE16 = true, TK_HAS_PACKED = true,
      TK_HAS_DEPTH = true, TK_HAS_CKEY = true, TK_HAS_SIGNED = true;
 bool TK_HAS_FILT_GENERIC = true, TK_HAS_LINEAR = true, TK_HAS_LEVELS2 = true;
+// Host images (bit 9): some stage samples its host image / some sampling
+// stage does not (the generic sample path).  TK_WORD: the stages' words.
+bool TK_HAS_HOST = false, TK_HAS_NONHOST = true;
+uint TK_WORD[4] = uint[4](0u, 0u, 0u, 0u);
 #ifndef NV2A_TEXCACHE_DECODE
 void tk_setup() {
     uint w[4] = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
     uint modes = 0u, fmts = 0u, filts = 0u, flags = 0u;
+    bool host = false, nonhost = false;
     [[unroll]] for (uint t = 0u; t < 4u; t++) {
+#ifdef NV2A_HOST_IMAGES
+        bool h = (w[t] & TK_HOST_IMAGE) != 0u;
+#else
+        bool h = false;
+        w[t] &= ~TK_HOST_IMAGE;
+#endif
+        host = host || h;
+        nonhost = nonhost || (!h && (w[t] & 7u) != TK_MODE_OFF);
+        // (A host image stage needs none of the texel decode's format
+        // parts: its filter class stays, sample_stage() reads it.)
+        if (h) w[t] = (w[t] & ~(15u << TK_FMT_SHIFT)) | (TK_FMT_NONE << TK_FMT_SHIFT);
         modes |= 1u << (w[t] & 7u);
         fmts |= 1u << ((w[t] >> TK_FMT_SHIFT) & 15u);
         filts |= 1u << ((w[t] >> TK_FILT_SHIFT) & 3u);
@@ -96,6 +121,9 @@ void tk_setup() {
     TK_HAS_FILT_GENERIC = (filts & 1u) != 0u;
     TK_HAS_LINEAR       = (filts & 13u) != 0u;
     TK_HAS_LEVELS2      = (filts & 9u) != 0u;
+    TK_HAS_HOST         = host;
+    TK_HAS_NONHOST      = nonhost;
+    TK_WORD = uint[4](TK_STAGE0, TK_STAGE1, TK_STAGE2, TK_STAGE3);
 }
 #endif
 

@@ -19,15 +19,19 @@ namespace {
 
 long g_bad = 0, g_tests = 0;
 
-constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65, EXT_SHADER_STAGES = 12;
+constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65, EXT_TEX_ADDRESS = 8,
+                   EXT_SHADER_STAGES = 12;
 
-uint32_t key(uint32_t mode, uint32_t fmt, uint32_t c0, uint32_t filt, unsigned stage = 0) {
+// am: SET_TEXTURE_ADDRESS (U [3:0], V [11:8], P [19:16]); host: the texture has a host image.
+uint32_t key(uint32_t mode, uint32_t fmt, uint32_t c0, uint32_t filt, unsigned stage = 0, bool host = false,
+             uint32_t am = 0x10101u) {
     uint32_t ds[128] = {}, ext[64] = {};
     ds[DS_TEX_FORMAT + stage] = fmt;
     ds[DS_TEX_CONTROL0 + stage] = c0;
     ds[DS_TEX_FILTER + stage] = filt;
     ext[EXT_SHADER_STAGES] = mode << (stage * 5u);
-    return xbox::nv2a_tex_stage_key(ds, ext, stage);
+    ext[EXT_TEX_ADDRESS + stage] = am;
+    return xbox::nv2a_tex_stage_key(ds, ext, stage, host);
 }
 
 // TEXTURE_FORMAT: colour format, dimensionality, levels, cube bit, log2 sizes 8x8x8.
@@ -86,6 +90,29 @@ void cases() {
     expect("dot ST disabled", key(9, fmt_word(A8R8G8B8, 2, 1, false), 0, filt_word(2, 2)), word(0, 7, 1));
     expect("DOT_ZW", key(10, fmt_word(A8R8G8B8, 2, 1, false), EN, filt_word(2, 2)), word(0, 7, 1));
     expect("stage 3", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 3), word(2, 3, 2));
+
+    // Bit 9 (host image): only with a host image and a state the device's
+    // sampler covers.
+    const uint32_t H = 0x200u;
+    const uint32_t a8 = fmt_word(A8R8G8B8, 2, 4, false);
+    expect("host trilinear", key(1, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | H);
+    expect("host, no image", key(1, a8, EN, filt_word(6, 2), 0, false), word(2, 1, 3));
+    expect("host point", key(1, a8, EN, filt_word(3, 1), 2, true), word(2, 1, 1) | H);
+    expect("host DXT1", key(1, fmt_word(DXT1, 2, 1, false), EN, filt_word(2, 2), 1, true), word(2, 3, 2) | H);
+    expect("host P8", key(1, fmt_word(P8, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 4, 2) | H);
+    expect("host mirror U, clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x302u), word(2, 1, 3) | H);
+    expect("host PROJECT3D", key(2, a8, EN, filt_word(6, 2), 0, true), word(2, 1, 3) | H);
+    expect("host border U", key(1, a8, EN, filt_word(6, 2), 0, true, 0x104u), word(2, 1, 3));
+    expect("host OGL clamp V", key(1, a8, EN, filt_word(6, 2), 0, true, 0x501u), word(2, 1, 3));
+    expect("host address 0", key(1, a8, EN, filt_word(6, 2), 0, true, 0x100u), word(2, 1, 3));
+    expect("host colour key", key(1, a8, EN | 1u, filt_word(6, 2), 0, true), word(2, 1, 3) | 0x400u);
+    expect("host signed", key(1, a8, EN, filt_word(6, 2, 1), 0, true), word(2, 1, 3) | 0x800u);
+    expect("host convolution", key(1, a8, EN, filt_word(7, 2), 0, true), word(2, 1, 0));
+    expect("host cube mode", key(3, fmt_word(A8R8G8B8, 2, 1, true), EN, filt_word(2, 2), 0, true), word(3, 1, 2));
+    expect("host bump env map", key(6, a8, EN, filt_word(2, 2), 0, true), word(0, 1, 2));
+    expect("host YB16YA16", key(1, fmt_word(YB16YA16, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 2, 2));
+    expect("host Z24", key(1, fmt_word(Z24, 2, 1, false), EN, filt_word(2, 2), 0, true), word(2, 6, 2));
+    expect("host disabled", key(1, a8, 0, filt_word(2, 2), 0, true), word(1, 7, 1));
 }
 
 // The shader's choices for a stage's state (texture_stages(), sample_stage()):

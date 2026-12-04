@@ -20,7 +20,7 @@
 #include <cstdint>
 #include <cstring>
 // The texture stage's class word for key index TEX_STAGE + stage (texcache,
-// nv2a_fs_key_tex.hpp): nv2a_tex_stage_key(ds, ext, stage), 0 = generic.
+// nv2a_fs_key_tex.hpp): nv2a_tex_stage_key(ds, ext, stage, host_image), 0 = generic.
 #if __has_include("nv2a_fs_key_tex.hpp")
 #include "nv2a_fs_key_tex.hpp"
 #define NV2A_FS_KEY_TEX 1
@@ -28,7 +28,7 @@
 
 namespace xbox {
 #ifndef NV2A_FS_KEY_TEX
-inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned) { return 0; }
+inline uint32_t nv2a_tex_stage_key(const uint32_t*, const uint32_t*, unsigned, bool = false) { return 0; }
 #endif
 
 struct Nv2aFsKey {
@@ -62,12 +62,15 @@ struct Nv2aFsKeyHash { size_t operator()(const Nv2aFsKey& k) const { return k.ha
 // pipeline only; default all).
 struct Nv2aFsAxes { bool combiner = true, texture = true; };
 
-// The key of a draw: ds / ext as above; tc_on = the texture cache's paths.
-inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool tc_on, const Nv2aFsAxes& axes) {
+// The key of a draw: ds / ext as above; tc_on = the texture cache's paths;
+// host_mask: bit t, stage t's texture has a host image this batch (the
+// texture cache's, Nv2aTexCache::host_mask(); 0: none).
+inline Nv2aFsKey nv2a_fs_key_for(const uint32_t* ds, const uint32_t* ext, bool tc_on, const Nv2aFsAxes& axes,
+                                 uint32_t host_mask = 0) {
     Nv2aFsKey k;
     k.sc[Nv2aFsKey::TC_ON] = tc_on ? 1u : 0u;
     if (axes.texture)
-        for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t);
+        for (unsigned t = 0; t < 4; ++t) k.sc[Nv2aFsKey::TEX_STAGE + t] = nv2a_tex_stage_key(ds, ext, t, (host_mask >> t) & 1u);
     if (axes.combiner) {
         // Snapshot dwords (nv2a_common.glsl DS_*): 20 COMBINER_CONTROL, 21 /
         // 29 / 37 / 45 + s colour / alpha input and output words, 108 / 109

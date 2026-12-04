@@ -867,11 +867,13 @@ void Nv2aVkRenderer::fs_stop() {
     if (fs_on && (fs_stats.keys || fs_stats.generic_draws))
         xlog::print(xlog::Level::info,
                     "[nv2a_vk] fs variants: %llu keys, %llu built (%.1f s), %llu failed, %llu evicted, max %llu live; "
-                    "draws: %llu variant, %llu uber while building (first use), %llu generic key\n",
+                    "draws: %llu variant, %llu uber while building (first use), %llu generic key; %llu with host image "
+                    "stages\n",
                     (unsigned long long)fs_stats.keys, (unsigned long long)fs_stats.built, fs_stats.build_seconds,
                     (unsigned long long)fs_stats.failed, (unsigned long long)fs_stats.evicted,
                     (unsigned long long)fs_stats.max_live, (unsigned long long)fs_stats.variant_draws,
-                    (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws);
+                    (unsigned long long)fs_stats.fallback_draws, (unsigned long long)fs_stats.generic_draws,
+                    (unsigned long long)fs_stats.host_image_draws);
     fs_queue.clear();
     if (device) {
         for (auto& kv : fs_variants)
@@ -894,8 +896,11 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     const auto* base = static_cast<const uint8_t*>(state_ptr);
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * 64u;
-    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes);
+    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes,
+                                          texcache.host_images ? texcache.host_mask(draw) : 0u);
     if (key.generic()) { ++fs_stats.generic_draws; return uber; }
+    for (unsigned t = 0; t < 4; ++t)
+        if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
     ++fs_tick;
     auto it = fs_variants.find(key);
     if (it == fs_variants.end()) {
@@ -951,6 +956,11 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
 VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key) {
     const uint32_t* vs = vxf ? spv_nv2a_draw_vert_vxf : spv_nv2a_draw_vert;
     const size_t vs_words = vxf ? spv_nv2a_draw_vert_vxf_size : spv_nv2a_draw_vert_size;
+    // (With host images possible: the NV2A_HOST_IMAGES build, which keys
+    // without class bit 9 compile to the shader without them.)
+    if (caps.interlock && texcache.host_capable)
+        return create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_hostimg, spv_nv2a_draw_frag_hostimg_size,
+                                        rt_render_pass, 0, key);
     return caps.interlock
         ? create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag, spv_nv2a_draw_frag_size, rt_render_pass, 0, key)
         : create_graphics_pipeline(vs, vs_words, spv_nv2a_draw_frag_portable, spv_nv2a_draw_frag_portable_size,
