@@ -532,7 +532,7 @@ console.
 | `XERMU_AUDIO_SURROUND=1` | host 5.1 output (headless tools; the frontend has a setting) |
 | `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
 | `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
-| `XERMU_CPU_STATS=<seconds>` | log the CPU's costly paths every window and in total: run-loop dispatches, HLE calls, translations and invalidations, self-checking traces, soft-TLB hits (and those with the guest flags live) and misses, page-straddling accesses, MMIO accesses (busiest regions), host exceptions by cause and the time in the fault handler (`src/cpu/cpu_stats.hpp`) |
+| `XERMU_CPU_STATS=<seconds>` | log the CPU's costly paths every window and in total: run-loop dispatches by cause (privileged instruction, fault, link budget, unlinked exit, indirect branch; the busiest trace → target pairs in the total), interrupts, device ticks (and those while halted), HLE calls, translations and invalidations, self-checking traces, soft-TLB hits (and those with the guest flags live) and misses, page-straddling accesses, MMIO accesses (busiest regions), host exceptions by cause and the time in the fault handler (`src/cpu/cpu_stats.hpp`) |
 | `XERMU_JIT_DUMP=<dir>` | write each trace's host code to `<dir>/<eip>_<n>.bin` (e.g. for `ndisasm -b 64`) |
 | `XERMU_NO_BMI2=1` | paged guests: the soft-TLB lookup that parks the guest flags even where the host has BMI2 (to compare it with the flag-free one) |
 | `XERMU_IDE_TIMING=accurate\|instant` | IDE transfer timing (default `accurate`; `instant` is faster and inaccurate, ignored while online) |

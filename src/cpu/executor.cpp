@@ -641,7 +641,7 @@ void Executor::charge_io_steps() {
     if (!tick_period) return;
     uint64_t tc = uint64_t(tick_counter) + io;
     for (; tc >= tick_period; tc -= tick_period) {
-        tick_fn(tick_user);
+        fire_tick();
         ++ff_epoch_;
     }
     tick_counter = uint32_t(tc);
@@ -1192,6 +1192,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
             deliver_interrupt(vector, ctx.eip);
             prev_trace = nullptr; // chain broken by interrupt
+            if (stats) stats->add(CpuStats::IRQ_DELIVERED);
         }
 
         uint32_t eip = ctx.eip;
@@ -1430,7 +1431,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         ++ff_epoch_;
                         if (tick_period) {
                             uint64_t tc = tick_counter + skip * per;
-                            for (; tc >= tick_period; tc -= tick_period) tick_fn(tick_user);
+                            for (; tc >= tick_period; tc -= tick_period) fire_tick();
                             tick_counter = uint32_t(tc);
                         }
                     }
@@ -1490,6 +1491,19 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             steps        += linked_iterations;
             tick_counter += linked_iterations;
             ran_out = budget && !ctx.link_budget;
+        }
+        if (stats) {
+            CpuStats::Counter why =
+                ctx.stop_reason == StopReason::privileged ? CpuStats::DISPATCH_PRIV
+              : ctx.stop_reason != StopReason::none       ? CpuStats::DISPATCH_FAULT
+              : ran_out                                   ? CpuStats::DISPATCH_BUDGET
+              : !budget && ctx.exit_slot && ctx.eip <= eip ? CpuStats::DISPATCH_NO_BUDGET
+              : ctx.exit_slot                             ? CpuStats::DISPATCH_UNLINKED
+                                                          : CpuStats::DISPATCH_INDIRECT;
+            uint32_t from = eip;   // the trace that left: the dispatch's first one, or the exit's
+            if (ctx.exit_slot)
+                if (const Trace* x = arena.containing(ctx.exit_slot)) from = x->guest_eip;
+            stats->note_dispatch(why, from, ctx.eip);
         }
         if (poll.eip) {
             // A dispatch that ran out of link budget would go further with
@@ -1664,7 +1678,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         // Fire ticks to let VBlank/timer IRQs preempt the spin
                         if (tick_fn) {
                             for (int t = 0; t < 100; ++t)
-                                tick_fn(tick_user);
+                                fire_tick();
                         }
                         slow_count = 0;
                     }
@@ -1712,14 +1726,14 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (tick_period) {
                 uint64_t tc = uint64_t(tick_counter) + cycles;
                 for (; tc >= tick_period; tc -= tick_period) {
-                    tick_fn(tick_user);
+                    fire_tick();
                     ++ff_epoch_;
                 }
                 tick_counter = uint32_t(tc);
             }
         } else if (tick_period && ++tick_counter >= tick_period) {
             tick_counter = 0;
-            tick_fn(tick_user);
+            fire_tick();
             ++ff_epoch_;
         }
 
@@ -1767,10 +1781,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             ctx.halted = true;
                             break;
                         }
-                        tick_fn(tick_user);
+                        fire_tick();
                         hlt_ticks++;
                         hook_stop = halt_hook && halt_hook(halt_hook_user);
                     }
+                    if (stats) stats->add(CpuStats::TICK_HALTED, hlt_ticks);
                     // Don't charge halted time to step budget — the CPU isn't
                     // executing real instructions, and we want the main loop to
                     // deliver the pending IRQ on the very next iteration.

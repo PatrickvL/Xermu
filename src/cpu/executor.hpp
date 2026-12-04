@@ -293,6 +293,11 @@ struct Executor {
     std::unique_ptr<CpuStats> stats;
     void cpu_stats_tick();
     void report_cpu_stats(bool total);
+    // A device tick from the run loop (counted when the stats are on).
+    void fire_tick() {
+        if (stats) stats->add(CpuStats::TICK);
+        tick_fn(tick_user);
+    }
     // Stores by host code (HLE, devices) through phys into a protected page.
     std::atomic<uint64_t> phys_write_faults{0};
     // Test hook: called on the CPU thread after a trace is built from a copy

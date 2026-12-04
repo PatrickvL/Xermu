@@ -7,6 +7,12 @@
 //   dispatch  trace entries through the run loop (an exit that was not
 //             linked, an indirect-branch cache miss, an interrupt, a hook);
 //             each costs a pass through Executor::run instead of a jump
+//             (why: priv = a privileged instruction, fault, budget = the
+//             linked iterations allowed up to the next device tick used up,
+//             no-budget = a loop the spin heuristics judge one iteration at
+//             a time, unlinked = a direct exit not linked, indirect = an
+//             indirect branch the IBTC did not have; irq = interrupts
+//             delivered; the total lists the busiest trace -> target pairs)
 //   hle       HLE kernel calls and hooks (each leaves the trace)
 //   ff        loop iterations fast-forwarded (delay, counting, polling loops)
 //   built     traces translated; prot = code pages write-protected (a host
@@ -34,6 +40,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <unordered_map>
 #include <vector>
 
 struct CpuStats {
@@ -50,8 +57,28 @@ struct CpuStats {
         FAULT_WATCH,           // a store to a watched page
         FAULT_OTHER,           // #DE, #UD and the rest
         FAULT_NS,              // time spent in the handler
+        // Why a dispatch came back to the run loop (CPU thread)
+        DISPATCH_PRIV,         // a privileged instruction (IN/OUT, CLI/STI, MOV CRn, IRET, ...)
+        DISPATCH_FAULT,        // #PF, #DE, #UD, #NM
+        DISPATCH_BUDGET,       // linked loop iterations used up (next device tick, step limit)
+        DISPATCH_NO_BUDGET,    // a loop given no linked iterations (spin heuristics judge it)
+        DISPATCH_UNLINKED,     // a direct exit not linked (yet, or not linkable)
+        DISPATCH_INDIRECT,     // an indirect branch the IBTC did not have
+        IRQ_DELIVERED,         // interrupts delivered at a dispatch
+        TICK,                  // device ticks fired by the run loop (as guest time passes)
+        TICK_HALTED,           // those of them while the CPU is halted (HLT until an interrupt)
         COUNT
     };
+    // The busiest returns to the run loop: (trace start << 32 | next EIP).
+    struct Edge { uint64_t n; Counter cause; };
+    std::unordered_map<uint64_t, Edge> edges;
+    void note_dispatch(Counter cause, uint32_t from, uint32_t to) {
+        add(cause);
+        const uint64_t key = uint64_t(from) << 32 | to;
+        auto it = edges.find(key);
+        if (it != edges.end()) { ++it->second.n; it->second.cause = cause; }
+        else if (edges.size() < (1u << 20)) edges.emplace(key, Edge{ 1, cause });
+    }
 
     std::atomic<uint64_t> n[COUNT] = {};
 

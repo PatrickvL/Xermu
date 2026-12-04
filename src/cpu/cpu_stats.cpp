@@ -95,12 +95,17 @@ void Executor::report_cpu_stats(bool total) {
 
     // At warning, the default threshold: setting XERMU_CPU_STATS asks for it.
     xlog::print(xlog::Level::warning,
-        "[cpu-stats] %s %.2f s%s: dispatch %s, hle %s, ff %s | built %s, prot %s, inval %s, reset %s, "
+        "[cpu-stats] %s %.2f s%s: dispatch %s (priv %s, fault %s, budget %s, no-budget %s, unlinked %s, "
+        "indirect %s; irq %s), device ticks %s (halted %s), hle %s, ff %s | built %s, prot %s, inval %s, reset %s, "
         "ibtc-clear %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
         "(all/page), split %s | mmio %s/%s (r/w)%s | faults: mmio-patch %s, mmio-emul %s, mmio-step %s, "
         "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%)\n",
         total ? "total over" : "window", secs, total ? "" : ", per second",
-        n(CpuStats::DISPATCH).c_str(), n(CpuStats::HLE_CALL).c_str(), x(CpuStats::FAST_FORWARDED).c_str(),
+        n(CpuStats::DISPATCH).c_str(), n(CpuStats::DISPATCH_PRIV).c_str(), n(CpuStats::DISPATCH_FAULT).c_str(),
+        n(CpuStats::DISPATCH_BUDGET).c_str(), n(CpuStats::DISPATCH_NO_BUDGET).c_str(),
+        n(CpuStats::DISPATCH_UNLINKED).c_str(), n(CpuStats::DISPATCH_INDIRECT).c_str(),
+        n(CpuStats::IRQ_DELIVERED).c_str(), n(CpuStats::TICK).c_str(), n(CpuStats::TICK_HALTED).c_str(),
+        n(CpuStats::HLE_CALL).c_str(), x(CpuStats::FAST_FORWARDED).c_str(),
         x(CpuStats::BUILT).c_str(), n(CpuStats::CODE_PAGE_PROTECTED).c_str(),
         n(CpuStats::CODE_PAGE_INVALIDATED).c_str(), n(CpuStats::TRANSLATION_RESET).c_str(),
         n(CpuStats::IBTC_CLEAR).c_str(),
@@ -117,5 +122,21 @@ void Executor::report_cpu_stats(bool total) {
     if (!total) {
         s.window_start = now;
         s.mmio_window_start = per_region;
+        return;
     }
+    // The run's busiest trace -> target returns to the run loop.
+    std::vector<std::pair<uint64_t, CpuStats::Edge>> edges(s.edges.begin(), s.edges.end());
+    const size_t shown = std::min<size_t>(edges.size(), 16);
+    std::partial_sort(edges.begin(), edges.begin() + shown, edges.end(),
+                      [](auto& a, auto& b) { return a.second.n > b.second.n; });
+    static const char* const why[] = { "priv", "fault", "budget", "no-budget", "unlinked", "indirect" };
+    std::string list;
+    for (size_t i = 0; i < shown; ++i) {
+        char b[80];
+        const unsigned c = unsigned(edges[i].second.cause - CpuStats::DISPATCH_PRIV);
+        std::snprintf(b, sizeof b, "%s%08X->%08X %s %s", i ? ", " : "", uint32_t(edges[i].first >> 32),
+                      uint32_t(edges[i].first), c < 6 ? why[c] : "?", si(double(edges[i].second.n)).c_str());
+        list += b;
+    }
+    if (!list.empty()) xlog::print(xlog::Level::warning, "[cpu-stats] busiest dispatches: %s\n", list.c_str());
 }
