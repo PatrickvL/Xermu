@@ -984,13 +984,16 @@ target_compile_options(test_nv2a_texdecode PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSV
 xermu_warnings(test_nv2a_texdecode)
 add_test(NAME nv2a_texdecode COMMAND test_nv2a_texdecode)
 # The texture cache's dirty-list invalidation against the parser's mark_dirty (no GPU).
-add_executable(test_nv2a_texcache_dirty src/tests/test_nv2a_texcache_dirty.cpp src/gpu/nv2a_vk_texcache.cpp
-               src/gpu/nv2a_cpu_pusher.cpp)
-add_dependencies(test_nv2a_texcache_dirty shader_spirv)
-target_include_directories(test_nv2a_texcache_dirty PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
-target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_cpu volk Vulkan::Headers)
-xermu_warnings(test_nv2a_texcache_dirty)
-add_test(NAME nv2a_texcache_dirty COMMAND test_nv2a_texcache_dirty)
+# It needs the shader headers and Vulkan's, so it is built only with the frontend.
+if(TARGET shader_spirv)
+    add_executable(test_nv2a_texcache_dirty src/tests/test_nv2a_texcache_dirty.cpp src/gpu/nv2a_vk_texcache.cpp
+                   src/gpu/nv2a_cpu_pusher.cpp)
+    add_dependencies(test_nv2a_texcache_dirty shader_spirv)
+    target_include_directories(test_nv2a_texcache_dirty PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_cpu volk Vulkan::Headers)
+    xermu_warnings(test_nv2a_texcache_dirty)
+    add_test(NAME nv2a_texcache_dirty COMMAND test_nv2a_texcache_dirty)
+endif()
 # Polling loops on a timer port skipped up to the next device tick (poll_loop.cpp).
 add_executable(test_poll_loop src/tests/test_poll_loop.cpp)
 target_include_directories(test_poll_loop PRIVATE src src/cpu)
