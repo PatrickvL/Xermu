@@ -107,7 +107,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| Update check | xbased | Opt-in check against GitHub Releases. Held: a network call and an HTTP client dependency are the user's decision (production logging and privacy policy apply) |
+| Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
 | Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time (README, Running), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |
@@ -170,7 +170,7 @@ for byte patterns. Both hide emulation bugs instead of fixing them.
 9. Chihiro.
 
 Small items can be taken up at any point: automatic region switching, the
-EEPROM editor, the update check, the USB keyboard. Region switching and
+EEPROM editor, the USB keyboard. Region switching and
 the EEPROM editor touch the EEPROM model (devices) and the HLE kernel's
-settings, so they go with those areas' owners; the update check needs an
-HTTP client, which Xermu does not have yet.
+settings, so they go with those areas' owners. The update check waits
+for published setups (2.5).
