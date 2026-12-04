@@ -1591,6 +1591,39 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                             }
                         }
                     }
+                    // Under a guest kernel: a wait loop on RAM (a GPU or DMA
+                    // pointer, a flag an interrupt sets) that changes nothing
+                    // in an iteration repeats it until something else writes
+                    // memory or interrupts: a device tick, a device event (both
+                    // handled between dispatches) or an interrupt already
+                    // pending.  The iterations up to the next device tick are
+                    // counted as run (steps and ticks), as for the port polls
+                    // above, and the tick fires where the last of them would
+                    // have ended.  The proof that an iteration repeats loads
+                    // RAM only (poll_loop.cpp).  (HLE yields such loops, below.)
+                    // Writers of such words: the NV2A pusher (semaphore
+                    // releases, D3D's fences) runs on this thread, at device
+                    // ticks (tick_fifo) or at slice ends counted in steps (the
+                    // GPU pusher), which the skip keeps where they were; a
+                    // device thread's results are committed at ticks, or at a
+                    // dispatch boundary once published (device_events.hpp), so
+                    // nothing is skipped while one is pending.  Device threads'
+                    // direct RAM writes race as DMA does, with or without it.
+                    if (!handled && !hle_handler && poll_fast_forward && changed == 0 && !stores &&
+                        use.reads && tick_period && !device_events_pending_.load(std::memory_order_acquire) &&
+                        !(irq_check ? irq_check(irq_user) : pending_irq != 0)) {
+                        const uint64_t per  = ctx.cycle_time ? std::max<uint64_t>(1, cycles) : 1;
+                        const uint64_t room = uint64_t(tick_period) > tick_counter + per
+                                            ? tick_period - tick_counter - per : 0;
+                        uint64_t n = room / per;
+                        if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per) : 0;
+                        if (n && poll_iteration_repeats(eip, true)) {
+                            steps        += n * per;
+                            tick_counter += uint32_t(n * per);
+                            poll_skipped += n;
+                            handled = true;
+                        }
+                    }
                     if (!handled) {
                         // Unrecognized loop pattern.
                         // In HLE/XBE mode (hle_handler set), yield to run_step

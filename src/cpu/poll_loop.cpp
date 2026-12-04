@@ -37,7 +37,7 @@ bool Executor::io_read_is_pure(uint16_t port) const {
 
 #ifndef XERMU_POLL_INTERP
 
-bool Executor::poll_iteration_repeats(uint32_t) { return false; }
+bool Executor::poll_iteration_repeats(uint32_t, bool) { return false; }
 
 #else
 
@@ -147,7 +147,10 @@ RegRef reg_ref(ZydisRegister r) {
 // Interpret from the current state (just after the poll's IN at poll_eip)
 // until the next IN at poll_eip, run that too, and report whether the state
 // came back exactly: registers, flags, IF, EIP, and no store changed memory.
-bool Executor::poll_iteration_repeats(uint32_t poll_eip) {
+// With at_head the guest is at poll_eip, the start of a loop that need not
+// poll a port (one that waits on RAM): the iteration ends on coming back
+// there.  Loads and stores outside RAM (MMIO) end the proof (no skip).
+bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
 
     uint32_t gp[8];
@@ -288,7 +291,11 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip) {
         const uint32_t next = eip + insn.length;
         const ZydisMnemonic m = insn.mnemonic;
 
-        if (eip == poll_eip) {
+        if (at_head && eip == poll_eip && n) {
+            // Back at the loop's start.
+            return fl == ctx.eflags && vif == ctx.virtual_if && std::memcmp(gp, ctx.gp, sizeof gp) == 0;
+        }
+        if (!at_head && eip == poll_eip) {
             // Back at the poll: its IN ends the iteration.
             if (m != ZYDIS_MNEMONIC_IN || !pure_in(insn, ops)) return false;
             return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&

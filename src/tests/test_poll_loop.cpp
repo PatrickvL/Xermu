@@ -5,7 +5,8 @@
 // ticks.  Loop shapes: Cromwell's PM-timer wait (call / in / ret), oxkrnl's
 // KeStallExecutionProcessor (pushfd / cli / in, the last value and a wrap
 // count stored in memory, popfd), and a loop that counts its iterations in
-// memory (never the same state twice: runs as written).  Each with free
+// memory (never the same state twice: runs as written), and a wait on a RAM
+// word the device tick writes (no port: the at_head proof).  Each with free
 // port reads and with reads that take device time (Executor::io_cost): the
 // skip counts their time too.
 
@@ -34,6 +35,7 @@ void check(bool ok, const char* what) {
 }
 
 uint64_t g_ticks;   // the device clock
+uint8_t* g_ram;     // the tick also counts in RAM at 0x3010 (a pointer the guest waits on)
 uint32_t timer_read(uint16_t port, unsigned size, void*) {
     const uint32_t v = uint32_t(g_ticks * 5) >> ((port & 3) * 8);
     return size >= 4 ? v : size == 2 ? (v & 0xFFFF) : (v & 0xFF);
@@ -51,7 +53,8 @@ Result run(const std::vector<uint8_t>& code, uint64_t steps, bool ff, uint32_t i
     e->xbox = true;
     if (!e->init()) { std::printf("init failed\n"); std::exit(1); }
     g_ticks = 0;
-    e->tick_fn = [](void*) { ++g_ticks; };
+    g_ram = e->ram;
+    e->tick_fn = [](void*) { ++g_ticks; std::memcpy(g_ram + 0x3010, &g_ticks, 4); };
     e->tick_period = 1024;
     e->register_io_range(0x8008, 4, timer_read, nullptr, nullptr, io_cost);
     e->add_pure_io_read(0x8008, 4);
@@ -114,6 +117,13 @@ int main() {
           { 0xBA, 0x08, 0x80, 0x00, 0x00, 0xED, 0x89, 0xC6, 0xFF, 0x05, 0x08, 0x30, 0x00, 0x00, 0xED, 0x29,
             0xF0, 0x3D, 0xB8, 0x0B, 0x00, 0x00, 0x72, 0xF0, 0x43, 0xEB, 0xE5 },
           false },
+        // A wait on RAM, no port (a guest kernel only):
+        // top: mov eax, [0x3010] ; add eax, 3
+        // l:   mov ecx, [0x3010] ; cmp ecx, eax ; jb l ; inc ebx ; jmp top
+        { "a wait loop on RAM the device tick writes",
+          { 0xA1, 0x10, 0x30, 0x00, 0x00, 0x83, 0xC0, 0x03, 0x8B, 0x0D, 0x10, 0x30, 0x00, 0x00, 0x39, 0xC1,
+            0x72, 0xF6, 0x43, 0xEB, 0xEB },
+          true },
     };
     const uint64_t budgets[] = { 5'000, 77'777, 1'000'003, 4'000'000 };
     for (const uint32_t io_cost : { 0u, 90u })

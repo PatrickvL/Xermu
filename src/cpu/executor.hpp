@@ -318,7 +318,7 @@ struct Executor {
     uint64_t poll_skipped = 0;   // polling-loop iterations skipped (counted as run)
     void add_pure_io_read(uint16_t first, uint16_t count);
     bool io_read_is_pure(uint16_t port) const;
-    bool poll_iteration_repeats(uint32_t poll_eip);
+    bool poll_iteration_repeats(uint32_t poll_eip, bool at_head = false);
     struct PureIoRange { uint16_t first, count; };
     std::vector<PureIoRange> pure_io_;
     // Bumped by whatever can make the next loop iteration differ from the
