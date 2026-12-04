@@ -46,6 +46,10 @@
 //                          white lt rt (analog, fully pressed), up down left
 //                          right start back lthumb rthumb, or a thumbstick
 //                          fully deflected: lx+ lx- ly+ ly- rx+ rx- ry+ ry-
+//     --press-ms T:B[:D]   the same from guest millisecond T (device time)
+//                          for D ms (default 150); repeatable.  Steps cover
+//                          very different guest times (a guest kernel's idle
+//                          loop, HLE waits): this spaces presses evenly.
 //     --panel S:ACTION     the console's front panel at step S; repeatable.
 //                          ACTION: eject, power (the buttons: SMC events
 //                          the kernel answers), insert=FILE (the drive's
@@ -105,7 +109,9 @@ struct Options {
     double guest_seconds = 0;     // --guest-seconds: device-time budget
     uint32_t progress = 0;        // --progress N
     bool ramfb = false;
-    struct Press { uint32_t step, len; int analog; uint16_t buttons; };
+    // A press from step `step` for `len` steps, or (--press-ms, `ms`) from
+    // guest millisecond `step` for `len` ms of device time.
+    struct Press { uint32_t step, len; int analog; uint16_t buttons; bool ms = false; };
     std::vector<Press> presses;   // scripted controller 1 input (--press)
     struct Panel { uint32_t step; std::string action; };
     std::vector<Panel> panel;     // scripted front panel (--panel)
@@ -174,6 +180,14 @@ bool parse_args(int argc, char** argv, Options& o) {
         else if (a == "--pal60") o.pal60 = true;
         else if (a == "--ide-timing" && (v = next())) {
             if (!xbox::ide_timing_from_name(v, o.ide_timing)) { fprintf(stderr, "bad --ide-timing %s\n", v); return false; }
+        }
+        else if (a == "--press-ms" && (v = next())) {
+            Options::Press p;
+            const bool dflt = std::string(v).find(':', std::string(v).find(':') + 1) == std::string::npos;
+            if (!parse_press(v, p)) { fprintf(stderr, "bad --press-ms %s\n", v); return false; }
+            p.ms = true;
+            if (dflt) p.len = 150;
+            o.presses.push_back(p);
         }
         else if (a == "--press" && (v = next())) {
             Options::Press p{};
@@ -514,7 +528,7 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr,
             "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
-            "                     [--device TEXT] [--scale S] [--press S:B[:N]]...\n"
+            "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
             "                     [--raster-from N] <default.xbe> | --bios <flash.bin>\n"
             "  --raster-from N: diagnostic fast-forward; before step N the GPU pusher\n"
             "  parses only (surfaces not rendered, occlusion reports 0)\n"
@@ -695,8 +709,10 @@ int capture_main(int argc, char** argv) {
             pad.buttons = 0;
             std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
             std::fill(std::begin(pad.thumb), std::end(pad.thumb), int16_t(0));
+            const uint64_t now_ms = sys.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
             for (const auto& p : opt.presses) {
-                if (step < p.step || step >= p.step + p.len) continue;
+                const uint64_t at = p.ms ? now_ms : step;
+                if (at < p.step || at >= uint64_t(p.step) + p.len) continue;
                 if (p.analog >= 8) pad.thumb[(p.analog - 8) / 2] = (p.analog & 1) ? int16_t(-32768) : int16_t(32767);
                 else if (p.analog >= 0) pad.analog[p.analog] = 0xFF;
                 else pad.buttons |= p.buttons;
