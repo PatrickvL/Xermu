@@ -13,9 +13,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
 #include <intrin.h>
-#else
+#elif defined(__x86_64__) || defined(__i386__)
 #include <cpuid.h>
 #endif
 
@@ -27,16 +27,18 @@ static bool host_has_bmi2() {
 #pragma warning(suppress : 4996)
 #endif
         if (const char* v = std::getenv("XERMU_NO_BMI2"); v && *v && *v != '0') return false;
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
         int r[4];
         __cpuidex(r, 0, 0);
         if (r[0] < 7) return false;
         __cpuidex(r, 7, 0);
         return (r[1] & (1 << 8)) != 0;
-#else
+#elif defined(__x86_64__) || defined(__i386__)
         unsigned a, b, c, d;
         if (!__get_cpuid_count(7, 0, &a, &b, &c, &d)) return false;
         return (b & (1u << 8)) != 0;
+#else
+        return false;   // not an x86 host (no JIT backend there)
 #endif
     }();
     return has;
