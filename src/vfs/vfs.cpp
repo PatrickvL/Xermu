@@ -330,6 +330,48 @@ uint64_t decode_distance(const std::string& path) {
     return before;
 }
 
+bool unpack(const std::string& path, UnpackStatus& status, std::string& err) {
+    if (!is_archive_path(path)) return true;
+    Resolved r;
+    if (!resolve(path, Access::Random, r, err)) return false;
+    if (!r.archive) return true;
+    {
+        std::lock_guard<std::mutex> lock(status.m);
+        status.ident = r.archive->ident();
+    }
+    // The members: every file below a folder (or the root), else the one.
+    std::vector<const detail::Member*> members;
+    const detail::Member* self = r.inner.empty() ? nullptr : r.archive->find(r.inner);
+    if (self && !self->dir) {
+        members.push_back(self);
+    } else {
+        const std::string prefix = self ? self->name + '/' : std::string();
+        for (const detail::Member& m : r.archive->members())
+            if (!m.dir && m.index >= 0 && m.name.compare(0, prefix.size(), prefix) == 0) members.push_back(&m);
+    }
+    if (members.empty()) { err = "nothing to unpack in " + path; return false; }
+    // Open them all first (the decoder then serves them in one pass), then
+    // wait for each in archive order, so that a cancel is seen between them.
+    std::sort(members.begin(), members.end(), [](auto* a, auto* b) { return a->index < b->index; });
+    std::vector<FilePtr> open;
+    for (const detail::Member* m : members) {
+        FilePtr f = r.archive->open_member(*m, err);
+        if (!f) return false;
+        open.push_back(std::move(f));
+    }
+    for (const FilePtr& f : open) {
+        if (status.cancel.load()) { err = "cancelled"; return false; }
+        const uint64_t n = f->size();
+        uint8_t b;
+        if (n && !f->read_exact(n - 1, &b, 1)) { err = "cannot unpack " + path; return false; }
+    }
+    return true;
+}
+
+bool decode_progress(const std::string& ident, uint64_t& done, uint64_t& total) {
+    return detail::decode_progress_of(ident, done, total);
+}
+
 // ===========================================================================
 // Cache settings, identity
 // ===========================================================================

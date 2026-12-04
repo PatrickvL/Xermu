@@ -25,7 +25,9 @@
 // ---------------------------------------------------------------------------
 #include "vfs/file.hpp"
 
+#include <atomic>
 #include <cstdint>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -106,6 +108,25 @@ std::vector<TreeEntry> archive_tree(const std::string& dir, std::string& err, Ac
 // a solid archive decodes to reach it; 0 in a zip (members compressed
 // apart), outside archives, or for what cannot be resolved.
 uint64_t decode_distance(const std::string& path);
+
+// ---- Unpacking ----
+// Decode every file of a game in an archive into the cache (Access::Random)
+// in one pass, before it runs: `path` is a folder or an archive's root (all
+// files below it) or one member (a disc image).  A solid archive otherwise
+// decodes from its start again for each large member read later (a game's
+// level files), which stalls the title for as long.  Blocks until done,
+// failed, or `cancel` is set (checked between members); on return what was
+// decoded stays cached.  `ident` receives the archive's identity at once,
+// for decode_progress on another thread.  True when everything is cached.
+struct UnpackStatus {
+    std::atomic<bool> cancel{false};
+    std::mutex        m;
+    std::string       ident;   // guarded by m
+};
+bool unpack(const std::string& path, UnpackStatus& status, std::string& err);
+// How far the decoder of the archive `ident` has read the archive file:
+// bytes read and its size.  False if it has not started.
+bool decode_progress(const std::string& ident, uint64_t& done, uint64_t& total);
 
 // ---- Cache ----
 // Where Access::Random keeps decoded members.  Default: the platform's

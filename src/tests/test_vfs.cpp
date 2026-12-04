@@ -331,6 +331,37 @@ int main() {
         check(!vfs::open_disc(str(zip), d, err) && !err.empty(), "an archive without a disc: an error");
     }
 
+    std::printf("an \"HDD ready\" archive: one game folder in a 7z\n");
+    {
+        // As 7-Zip stores them: the game's data first, default.xbe last.
+        std::string err;
+        const fs::path hdd = dir / "hdd_ready.7z";
+        check(write_archive(hdd, Kind::SevenZip,
+                            Members().add("Game Two/maps/a.map", data(200000, 5))
+                                     .add("Game Two/maps/b.map", data(300000, 6))
+                                     .add("Game Two/default.xbe", titled_xbe(0x41420003, "Game Two")).v),
+              "a 7z holding one game folder");
+        const std::string folder = str(hdd) + "!/Game Two";
+        check(vfs::find_mountables(str(hdd)) == std::vector<std::string>{folder},
+              "find_mountables: the game folder, nothing else opened");
+        check(vfs::decode_distance(folder + "/default.xbe") == 500000,
+              "decode_distance: the members before default.xbe in the 7z");
+        check(vfs::decode_distance(str(zip) + "!/" + files[1].name) == 0, "decode_distance: 0 in a zip");
+        vfs::UnpackStatus st;
+        check(vfs::unpack(folder, st, err), "unpack: the folder decoded into the cache");
+        uint64_t done = 0, total = 0;
+        check(!st.ident.empty() && vfs::decode_progress(st.ident, done, total) && total == fs::file_size(hdd) && done > 0,
+              "decode_progress: the archive read, of its size");
+        xbe::XisoImage x;
+        xbe::XisoImage::Entry e;
+        std::vector<uint8_t> got(300000);
+        check(x.open(folder, err) && x.lookup("maps/b.map", e) && x.read(e, 0, got.data(), got.size()) == got.size() &&
+              got == data(300000, 6), "and its files read from there");
+        vfs::UnpackStatus cancelled;
+        cancelled.cancel = true;
+        check(!vfs::unpack(folder, cancelled, err), "a cancelled unpack returns false");
+    }
+
     std::printf("the title library\n");
     {
         const fs::path lib = dir / "library";

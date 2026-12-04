@@ -795,6 +795,29 @@ void draw_library(UiState& ui) {
         if (ImGui::IsItemHovered() && !ui.scan.current.empty()) ImGui::SetTooltip("%s", ui.scan.current.c_str());
     }
 
+    // A title unpacking from its archive before its first start.
+    if (ui.unpack.active && !ImGui::IsPopupOpen("Unpacking")) ImGui::OpenPopup("Unpacking");
+    ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (ImGui::BeginPopupModal("Unpacking", nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove)) {
+        if (!ui.unpack.active) {
+            ImGui::CloseCurrentPopup();
+        } else {
+            ImGui::Text("Starting %s", ui.unpack.title.c_str());
+            ImGui::TextColored(kDim, "First start only: the game is unpacked from its archive into the disc cache.");
+            const double gb = 1024.0 * 1024.0 * 1024.0;
+            char overlay[64];
+            if (ui.unpack.total)
+                snprintf(overlay, sizeof overlay, "%.2f / %.2f GB", double(ui.unpack.done) / gb, double(ui.unpack.total) / gb);
+            else
+                snprintf(overlay, sizeof overlay, "opening the archive...");
+            const float frac = ui.unpack.total ? float(double(ui.unpack.done) / double(ui.unpack.total)) : 0.0f;
+            ImGui::ProgressBar(frac, ImVec2(px(420), 0), overlay);
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight))
+                ui.act.cancel_unpack = true;
+        }
+        ImGui::EndPopup();
+    }
+
     std::vector<Row> rows = build_rows(ui);
     std::vector<int> selectable;
     for (size_t i = 0; i < rows.size(); ++i)

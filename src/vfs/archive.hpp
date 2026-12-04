@@ -53,6 +53,10 @@ public:
     std::unique_ptr<Extractor> extractor_;   // Access::Random, made on first use
 };
 
+// How far the decoder of the archive with identity `ident` read its file
+// (false before it started).
+bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& total);
+
 // The host file's identity part: absolute path, size, modification time.
 std::string host_identity(const std::string& host_path);
 uint64_t fnv1a64(std::string_view s, uint64_t h = 0xcbf29ce484222325ull);

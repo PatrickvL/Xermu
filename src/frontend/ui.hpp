@@ -48,6 +48,13 @@ struct UiState {
         int  done = 0, total = 0, found = 0;
         std::string current;
     } scan;
+    // A title in a solid archive unpacking into the disc cache before its
+    // first start (main.cpp): a modal progress window with a Cancel button.
+    struct UnpackView {
+        bool active = false;
+        std::string title;
+        uint64_t done = 0, total = 0;   // bytes of the archive file read
+    } unpack;
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;
@@ -142,6 +149,7 @@ struct UiState {
         bool browse_eeprom_key = false;
         bool browse_dvd = false;      // file dialog for the DVD drive's disc image
         bool rescan = false;
+        bool cancel_unpack = false;   // stop unpacking the title from its archive
         bool fullscreen = false;
         bool pause = false;           // toggle pause
         bool screenshot = false;

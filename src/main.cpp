@@ -1429,11 +1429,99 @@ struct App {
     // the image, no dashboard).
     // (A disc: an image, an archive, a path inside one, an XBE inside one.)
     bool launch_xbe(const std::string& path) {
+        if (needs_unpack(path)) { start_unpack(path); return true; }
         Launch l;
         l.kind = Launch::Kind::Hle;
         if (vfs::is_disc_path(path)) l.cfg.xiso_path = path;
         else l.cfg.xbe_path = path;
         return boot(l);
+    }
+
+    // ----- Unpacking a game in an archive before its first start -----
+    // A game folder in a solid archive (an "HDD ready" .7z) would make the
+    // boot wait while the whole stream decodes up to default.xbe, with the
+    // window frozen, and every large file read later decode it again from
+    // the start.  So it is decoded into the disc cache first, in one pass, on
+    // a thread of its own, with a progress bar (vfs::unpack); later starts
+    // find it there at once.
+    struct UnpackJob {
+        vfs::UnpackStatus status;
+        std::atomic<int>  state{0};   // 0 running, 1 done, 2 failed
+        std::string       err;        // set before state
+    };
+    std::shared_ptr<UnpackJob> unpack_job;
+    std::thread                unpack_thread;
+    std::string                unpack_path;
+
+    static bool needs_unpack(const std::string& path) {
+        if (!vfs::is_archive_path(path)) return false;
+        const std::string ext = vfs::extension(path);
+        if (ext == ".iso" || ext == ".xiso") return true;   // a disc image: read anywhere
+        std::string xbe;
+        if (ext == ".xbe") xbe = path;
+        else if (path.size() >= 2 && path.compare(path.size() - 2, 2, "!/") == 0) xbe = path + "default.xbe";
+        else {
+            xbe = path;
+            while (!xbe.empty() && xbe.back() == '/') xbe.pop_back();
+            xbe += "/default.xbe";
+        }
+        return vfs::decode_distance(xbe) > (32ull << 20);
+    }
+    void start_unpack(const std::string& path) {
+        cancel_library_scan();
+        cancel_unpack();
+        if (unpack_thread.joinable()) unpack_thread.detach();   // a cancelled one ends at its next file
+        unpack_path = path;
+        unpack_job = std::make_shared<UnpackJob>();
+        ui.unpack = {};
+        ui.unpack.active = true;
+        ui.unpack.title = path;
+        for (const frontend::TitleEntry& e : library)
+            if (e.path == path) { ui.unpack.title = e.title; break; }
+        log(("[ui] Unpacking " + path + " into the disc cache").c_str());
+        unpack_thread = std::thread([job = unpack_job, path] {
+            std::string err;
+            const bool ok = vfs::unpack(path, job->status, err);
+            job->err = err;
+            job->state.store(ok ? 1 : 2, std::memory_order_release);
+        });
+    }
+    void cancel_unpack() {
+        if (unpack_job) unpack_job->status.cancel = true;
+    }
+    bool unpack_running() const { return unpack_job && unpack_job->state.load() == 0; }
+    void poll_unpack() {
+        if (!unpack_job) { ui.unpack.active = false; return; }
+        const int st = unpack_job->state.load(std::memory_order_acquire);
+        if (st == 0) {
+            std::string ident;
+            {
+                std::lock_guard<std::mutex> lock(unpack_job->status.m);
+                ident = unpack_job->status.ident;
+            }
+            uint64_t done = 0, total = 0;
+            if (!ident.empty() && vfs::decode_progress(ident, done, total)) {
+                ui.unpack.done = done;
+                ui.unpack.total = total;
+            }
+            ui.unpack.active = !unpack_job->status.cancel.load();
+            return;
+        }
+        if (unpack_thread.joinable()) unpack_thread.join();
+        const bool cancelled = unpack_job->status.cancel.load();
+        const std::string err = unpack_job->err;
+        unpack_job.reset();
+        ui.unpack.active = false;
+        if (cancelled) { log("[ui] Unpacking cancelled"); return; }
+        if (st == 2) {
+            ui.error("The title could not be unpacked", err);
+            return;
+        }
+        Launch l;
+        l.kind = Launch::Kind::Hle;
+        if (vfs::is_disc_path(unpack_path)) l.cfg.xiso_path = unpack_path;
+        else l.cfg.xbe_path = unpack_path;
+        boot(l);
     }
 
     // Other boot options from data/ (dashboard, BIOS, LLE kernel, XISO).
@@ -2589,6 +2677,7 @@ int main(int argc, char** argv) {
         ui.begin_frame();
         ui.running = app.state != AppState::Menu;
         app.poll_library_scan();
+        app.poll_unpack();
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
         ui.shader_progress = app.state == AppState::Starting ? app.nv2a_renderer.pipeline_progress() : -1.0f;
@@ -2727,6 +2816,7 @@ int main(int argc, char** argv) {
             app.post([smc](xbox::XboxSystem& s) { if (s.hw) s.hw->smbus.set_av_pack(smc); });
             ui.notify(std::string("AV pack: ") + frontend::kAvPacks[pack].label + " (the title keeps its video mode until it restarts)");
         }
+        if (act.cancel_unpack) app.cancel_unpack();
         if (!act.launch.empty()) app.launch_xbe(act.launch);
         if (want_fullscreen) {
             const bool fs = (SDL_GetWindowFlags(window) & SDL_WINDOW_FULLSCREEN) != 0;
@@ -2903,6 +2993,7 @@ int main(int argc, char** argv) {
 
     // Cleanup
     app.library_scan.cancel();   // ends at its next archive
+    app.cancel_unpack();         // ends at its next file
     if (app.settings_dirty) app.save_settings();
     app.emu_thread.stop();
     audio_shutdown();
@@ -2920,7 +3011,8 @@ int main(int argc, char** argv) {
     // A library scan still in an archive (a solid one can take minutes):
     // end the process now rather than wait, or run the static destructors
     // under it.  What it scanned so far is in the cache already.
-    if (!app.library_scan.wait(500)) {
+    // So does an unpack still decoding a file.
+    if (!app.library_scan.wait(500) || app.unpack_running() || app.unpack_thread.joinable()) {
         std::fflush(nullptr);
         std::_Exit(exit_code);
     }

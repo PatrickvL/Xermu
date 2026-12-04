@@ -182,6 +182,15 @@ struct Reader {
 std::mutex g_cache_m;
 std::set<std::string> g_in_use;        // keys of members this process holds
 
+// How far each archive's decoder (Extractor) is: bytes of the archive file
+// read, of its size, by archive identity (vfs::decode_progress).
+std::mutex g_progress_m;
+std::map<std::string, std::pair<uint64_t, uint64_t>> g_progress;
+void note_progress(const std::string& ident, uint64_t done, uint64_t total) {
+    std::lock_guard<std::mutex> lock(g_progress_m);
+    g_progress[ident] = {done, total};
+}
+
 void touch(const fs::path& p) {
     std::error_code ec;
     fs::last_write_time(p, fs::file_time_type::clock::now(), ec);
@@ -225,6 +234,15 @@ void evict(const fs::path& dir, uint64_t need) {
 }
 
 } // namespace
+
+bool decode_progress_of(const std::string& ident, uint64_t& done, uint64_t& total) {
+    std::lock_guard<std::mutex> lock(g_progress_m);
+    auto it = g_progress.find(ident);
+    if (it == g_progress.end()) return false;
+    done = it->second.first;
+    total = it->second.second;
+    return true;
+}
 
 // One member's decoded bytes in the cache.
 struct Slot {
@@ -357,6 +375,7 @@ private:
             int hr;
             while ((hr = archive_read_next_header(r.a, &e)) >= ARCHIVE_WARN) {
                 if (stopping()) return;
+                note_progress(a_.ident_, uint64_t(archive_filter_bytes(r.a, -1)), a_.file_->size());
                 std::shared_ptr<Slot> s;
                 {
                     std::unique_lock<std::mutex> lock(m_);
@@ -432,6 +451,7 @@ private:
             if (written - flushed >= (1u << 20)) {
                 std::fflush(w);
                 flushed = written;
+                note_progress(a_.ident_, uint64_t(archive_filter_bytes(r.a, -1)), a_.file_->size());
                 std::lock_guard<std::mutex> lock(m_);
                 if (stop_) { ok = false; break; }
                 s.done = flushed;
