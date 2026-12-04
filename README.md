@@ -171,7 +171,8 @@ slow; both are being worked on.
 Design notes are in [doc/DESIGN.md](doc/DESIGN.md) (CPU core),
 [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Xbox devices and kernel modes) and
 [doc/NV2A_Emulation_Vulkan.md](doc/NV2A_Emulation_Vulkan.md) (renderer). The
-history is in [doc/PROGRESS.md](doc/PROGRESS.md).
+history is in [doc/PROGRESS.md](doc/PROGRESS.md). Planned work, including features other Xbox
+emulators have, is listed in [doc/ROADMAP.md](doc/ROADMAP.md).
 
 ## Building
 

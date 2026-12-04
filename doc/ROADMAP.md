@@ -1,0 +1,154 @@
+# Xermu Roadmap — planned work
+
+This page lists work that is planned but not finished. Anything not marked
+otherwise has **not been started**. What already works is described in the
+[README](../README.md); design notes for each area are linked from the items.
+
+Every item follows these rules:
+
+- **Faithful by default.** Guest-visible behaviour follows the hardware. An
+  enhancement is an option, off in the Faithful preset, and must not change
+  what a title sees unless it is meant to (and is then labelled as a hack).
+- **Online play stays fair.** Anything that changes game logic or speed
+  (patches, cheats, frame-rate unlocks, fast-forward, overclocking) goes
+  through `xbox::online_safe_allows()` and is refused while online.
+  Presentation-only options (render scale, filters, presets) stay available.
+- **New shaders are single-source.** They also compile as C++, with a
+  conformance test, from the start.
+- **Only tested facts in the docs.** When an item lands, the README states
+  what was tested; the rest is labelled untested.
+
+## 1. Planned or under way
+
+| Area | Plan | State |
+|---|---|---|
+| Titles in-game | Both kernels (HLE and oxkrnl) run available titles to gameplay without crashes, slowdowns or endless loops, with correct graphics and sound. This comes before everything else | Under way |
+| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) becomes the default when a guest kernel boots, after an on/off timing comparison and a title regression check; HLE follows after its own check. The table is not yet calibrated against hardware | Decided, not switched |
+| Device threads | APU and GPU emulation on their own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests | Partly under way |
+| Tiled memory | Memory stays linear; exact read-back of the PFB/PGRAPH tile, pitch and Z-compression registers; the renderer uses them as hints | Planned |
+| Renderer placement | Each bit-exact stage runs on whichever processor (CPU or GPU) measures faster on the machine, as the push buffer parser already does. Guest results never depend on the placement | Partly under way |
+| Presentation presets | The Faithful / Authentic / Custom settings exist; the effects do not yet. Core set first: geometry, cable softness, colour, gamma and levels, scanlines, mask, bloom, curvature, vignette, generic monitor presets. Later: persistence, convergence, dot crawl, noise. Encoder and composite models are labelled approximations until hardware captures exist | Settings in, effects planned |
+| Ring 3 | Optional user-mode support in the CPU core (Xbox Linux user space, homebrew), with no cost on ring-0-only runs, confirmed by measurement | Planned, after the items above |
+| Production logging | Release builds: no console output, logging off by default, a log file when turned on, `--debug` for the console | Switch in place (`kProductionLogging`), not yet turned on |
+| Guest kernel | The remaining subsystems of the oxkrnl port plan | See [KERNEL.md](KERNEL.md#port-plan-phase-2-on) |
+| HLE vs oxkrnl | A measured comparison (how far each title gets, host speed, HLE-only features) before deciding whether oxkrnl replaces HLE | Deferred |
+| ARM64 hosts | Portable tree, golden vectors, interpreter, AArch64 DSP and CPU JITs, packaging; Android after that | M1 started; see [ARM64_HOST.md](ARM64_HOST.md) |
+| Steam Deck | Gaming Mode (fullscreen, controller UI) is written; try it on a Deck | Not yet tried |
+
+## 2. From a comparison with other Xbox emulators (December 2026)
+
+The Emulation General Wiki's
+[Xbox emulators](https://emulation.gametechwiki.com/index.php/Xbox_emulators)
+page compares the emulators it recommends (xemu, xbased and Cxbx-Reloaded)
+in enhancement and peripheral tables. The items below are features one of
+them has, or none has, that Xermu lacks. "Who has it" repeats the wiki's
+cells as of 2026-12-04; we have not checked them ourselves. Android is left
+out here (see [ARM64_HOST.md](ARM64_HOST.md)).
+
+### 2.0 Compatibility
+
+The wiki lists xemu at about 81 % of reported titles playable, against seven
+commercial titles that Xermu has shown reaching gameplay. That is the
+"Titles in-game" item above and comes first. A public compatibility list,
+generated from capture results and listing only tested titles, would
+make Xermu's state visible.
+
+### 2.1 High reward, moderate effort
+
+| Feature | Who has it | Plan |
+|---|---|---|
+| Save states | xemu, xbased | A versioned per-device serialiser: CPU, RAM, NV2A registers, video memory read back from the GPU, APU (voice processor, DSP), USB, IDE, timers, kernel state. Taken only at a quiet point (GPU drained, device threads parked); the JIT cache is flushed on restore. Guest kernels first (oxkrnl, nboxkrnl), since their state is in guest memory; HLE kernel objects after. Test: snapshot, restore and run must give the same state hash as an uninterrupted run in deterministic mode. Today only the CPU and RAM can be snapshotted, through the lib86cpu-compatible API |
+| Memory unit | xemu, Cxbx-Reloaded | A USB mass-storage device in the controller's expansion slot, backed by a FATX image or a host folder |
+| Save manager | none fully (Cxbx-Reloaded partly) | Frontend list, import, export and delete of saves per title ID, on the hard disk and memory units, built on the existing FATX code |
+| Widescreen and frame-rate hacks | xemu, xbased, Cxbx-Reloaded (frame rate); xemu, Cxbx-Reloaded (widescreen) | A per-title patch database, applied only outside the Faithful preset and refused while online. Widescreen patches the projection per title; frame-rate unlocks are per title |
+| Per-title profiles | xbased | Settings overlays keyed by the title ID in the XBE certificate. The push buffer parser choice is already made per title |
+| Overrides database | none | A shipped database of per-title fixes and known-good settings, applied through the profiles |
+| Post-processing | xbased (filters, FXAA/SMAA, sharp bilinear, Lanczos, FSR 1) | Scaling to the window (sharp bilinear, Lanczos, FSR 1) and optional SMAA, next to the presentation presets. Consider librashader, so that RetroArch shader chains work without ReShade |
+| Better texture filtering | xemu (in progress) | An anisotropic filtering override, offered when the render scale is above 1 |
+| Supersampling | none | Render at N× and box-filter down to native output, reusing the render scale |
+
+### 2.2 Input and peripherals
+
+| Feature | Who has it | Plan |
+|---|---|---|
+| USB passthrough | xemu (in progress), Cxbx-Reloaded (partly) | A libusb backend behind the `UsbDevice` interface: real controllers, Steel Battalion controller, light guns. Gives pressure-sensitive buttons with original controllers |
+| Steel Battalion controller | Cxbx-Reloaded; xemu partly | Emulated USB device mapped to host input |
+| Light gun | Cxbx-Reloaded; xemu partly (a fork) | Emulated device driven by the mouse or a pointing gamepad |
+| Arcade stick | Cxbx-Reloaded; xemu partly | Emulated device |
+| Xbox Live Communicator | xemu | Headset device using the host microphone and speaker through SDL audio, for in-game and Insignia voice |
+| DVD remote | xemu (partly) | The IR receiver dongle as a USB device, with a user-supplied ROM dump |
+| USB keyboard | unknown for all three | Emulated HID keyboard on the existing USB code |
+| Controller hotplug | none | The emulated controller connects and disconnects as host gamepads come and go. Host gamepad hotplug is already handled; whether the guest sees a matching plug event has not been tested |
+| Turbo button, mouse injector | xbased (mouse injector) | Offline-only, lower priority |
+
+### 2.3 System link
+
+| Feature | Who has it | Plan |
+|---|---|---|
+| System link (XLink Kai, XBSlink) | xemu, Cxbx-Reloaded | A bridged network backend (pcap or TAP) for NVNet beside the NAT, so the console's frames reach a LAN or a tunnelling tool |
+| Built-in tunnel | none | Ethernet frames over UDP between Xermu instances |
+| Incoming connections | – | Optional port forwards for the NAT |
+
+The online timing rule (guest clocks held to the wall clock) applies to all of them.
+
+### 2.4 System features
+
+| Feature | Who has it | Plan |
+|---|---|---|
+| Dashboard, Xbox Live Arcade | xemu, Cxbx-Reloaded | Test the dashboard's settings and memory screens and Arcade titles under oxkrnl and HLE; fix what fails; document what passes |
+| EEPROM editor | Cxbx-Reloaded; xemu in progress | Edit region, video standard, language, parental controls and HDTV modes next to the existing EEPROM import |
+| Automatic region switching | none | Pick the region (and, optionally, the video standard) from the regions the XBE certificate allows |
+| Debug kit mode | all partly | A debug-kit machine mode (128 MB is already offered) and XBDM reachable through a NAT port forward |
+| Debugger | xemu, Cxbx-Reloaded | A GDB remote stub; breakpoints by invalidating JIT traces |
+| Chihiro | xemu; Cxbx-Reloaded partly | 128 MB, media board, JVS baseboard, GD-ROM/DIMM images. Large; after retail titles are in-game |
+| DVD Movie Playback Kit, host optical drive | xemu partly (kit); none (drive) | Low priority |
+
+### 2.5 Quality of life
+
+| Feature | Who has it | Plan |
+|---|---|---|
+| Update check | xbased | Opt-in check against GitHub Releases |
+| Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
+| Compressed disc images | xemu in progress | CCI and CSO beside the archive formats already read, streamed rather than loaded whole |
+| Preload disc to RAM | none | Optional |
+| Big Picture / Gaming Mode | xemu partly | Test Xermu's on a Deck (see section 1) |
+
+### 2.6 Speedrunning and recording tools
+
+None of the three has any of these. Xermu's deterministic mode (device
+threads off) and the scripted controller input of the headless tool make
+them cheaper here than elsewhere. All are offline-only.
+
+| Feature | Plan |
+|---|---|
+| Input recording and playback | Record controller input per frame with the machine configuration; replay it deterministically |
+| Frame advance | Step one emulated frame at a time while paused |
+| Fast forward | Run unthrottled; refused while online |
+| Rewind | A ring of save states (needs 2.1 Save states) |
+
+### 2.7 Extras
+
+| Feature | Plan |
+|---|---|
+| Drive sounds | Disc drive and hard disk sounds for the Authentic preset, driven by the IDE timing model's seek and spin events |
+| Rich presence | Opt-in Discord status with the title name |
+| Disc file browser | Browse an XISO's or archive's files, reusing the VFS |
+| Texture dumping and replacement | Keyed on texture hashes on the GPU side. Later |
+| RetroAchievements | Depends on RetroAchievements supporting the Xbox |
+| CPU overclock | Conflicts with exact timing; offline-only, low priority |
+
+## 3. Suggested order
+
+1. Compatibility (section 1, Titles in-game), ongoing.
+2. Save states, with the hash test.
+3. Memory unit and save manager.
+4. Per-title profiles and the overrides database; the patch database comes through them.
+5. Presentation: preset effects, supersampling, anisotropic filtering, post-processing.
+6. Input recording and frame advance, then rewind.
+7. Bridged networking for system link.
+8. USB passthrough and the Communicator.
+9. Chihiro.
+
+Small items can be taken up at any point: controller hotplug, automatic
+region switching, the EEPROM editor, the update check, CCI/CSO, the USB
+keyboard.
