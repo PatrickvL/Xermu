@@ -16,10 +16,13 @@
 //   - open_disc / find_mountables: the disc image or game folder an archive
 //     holds, XDVDFS images first;
 //   - the title library: titles in archives named from their certificates,
-//     loose XBEs, and the scan cache.
+//     loose XBEs, and the scan cache;
+//   - CCI and CSO images (split ones too), built here to the formats'
+//     layouts, with one LZ4 block from lz4's own encoder.
 // ---------------------------------------------------------------------------
 #include "frontend/disc_set.hpp"
 #include "frontend/library.hpp"
+#include "vfs/compressed_image.hpp"
 #include "vfs/disc.hpp"
 #include "vfs/vfs.hpp"
 #include "xbox/hle/xiso.hpp"
@@ -58,6 +61,128 @@ std::vector<uint8_t> data(size_t n, uint32_t seed) {
 }
 
 std::string str(const fs::path& p) { return vfs::u8str(p); }
+
+// ---- CCI / CSO images (vfs/compressed_image.hpp) ----
+// A test block: text, a run of one byte, then varied bytes (lz4.block's
+// high-compression encoder made kLz4Block1 from block 1).
+std::vector<uint8_t> image_block(int seed) {
+    char head[32];
+    std::snprintf(head, sizeof head, "Xbox disc block %02d: ", seed);
+    std::vector<uint8_t> unit(head, head + std::strlen(head));
+    for (int i = 0; i < 41; ++i) unit.push_back(uint8_t(seed * 7 + i * 3));
+    std::vector<uint8_t> b;
+    while (b.size() < 1500) b.insert(b.end(), unit.begin(), unit.end());
+    b.resize(1500);
+    b.insert(b.end(), 300, uint8_t(seed));
+    for (int i = 0; i < 248; ++i) b.push_back(uint8_t(i * i + seed));
+    return b;
+}
+const uint8_t kLz4Block1[] = {
+    0xff,0x2e,0x58,0x62,0x6f,0x78,0x20,0x64,0x69,0x73,0x63,0x20,0x62,0x6c,0x6f,0x63,
+    0x6b,0x20,0x30,0x31,0x3a,0x20,0x07,0x0a,0x0d,0x10,0x13,0x16,0x19,0x1c,0x1f,0x22,
+    0x25,0x28,0x2b,0x2e,0x31,0x34,0x37,0x3a,0x3d,0x40,0x43,0x46,0x49,0x4c,0x4f,0x52,
+    0x55,0x58,0x5b,0x5e,0x61,0x64,0x67,0x6a,0x6d,0x70,0x73,0x76,0x79,0x7c,0x7f,0x3d,
+    0x00,0xff,0xff,0xff,0xff,0xff,0x91,0x1f,0x01,0x01,0x00,0xff,0x1a,0xff,0x70,0x02,
+    0x05,0x0a,0x11,0x1a,0x25,0x32,0x41,0x52,0x65,0x7a,0x91,0xaa,0xc5,0xe2,0x01,0x22,
+    0x45,0x6a,0x91,0xba,0xe5,0x12,0x41,0x72,0xa5,0xda,0x11,0x4a,0x85,0xc2,0x01,0x42,
+    0x85,0xca,0x11,0x5a,0xa5,0xf2,0x41,0x92,0xe5,0x3a,0x91,0xea,0x45,0xa2,0x01,0x62,
+    0xc5,0x2a,0x91,0xfa,0x65,0xd2,0x41,0xb2,0x25,0x9a,0x11,0x8a,0x05,0x82,0x01,0x82,
+    0x05,0x8a,0x11,0x9a,0x25,0xb2,0x41,0xd2,0x65,0xfa,0x91,0x2a,0xc5,0x62,0x01,0xa2,
+    0x45,0xea,0x91,0x3a,0xe5,0x92,0x41,0xf2,0xa5,0x5a,0x11,0xca,0x85,0x42,0x01,0xc2,
+    0x85,0x4a,0x11,0xda,0xa5,0x72,0x41,0x12,0xe5,0xba,0x91,0x6a,0x45,0x22,0x01,0xe2,
+    0xc5,0xaa,0x91,0x7a,0x65,0x52,0x41,0x32,0x25,0x1a,0x11,0x0a,0x05,0x02,0x80,0x00,
+    0x60,0x50,0xaa,0x91,0x7a,0x65,0x52,
+};
+// A block as LZ4 literals only (valid LZ4, if larger than the data).
+std::vector<uint8_t> lz4_literals(const std::vector<uint8_t>& d) {
+    std::vector<uint8_t> o{0xF0};
+    size_t n = d.size() - 15;
+    for (; n >= 255; n -= 255) o.push_back(255);
+    o.push_back(uint8_t(n));
+    o.insert(o.end(), d.begin(), d.end());
+    return o;
+}
+// The compressed form of block `seed`: the real encoder's for 1.
+std::vector<uint8_t> lz4_of(int seed) {
+    if (seed == 1) return std::vector<uint8_t>(kLz4Block1, kLz4Block1 + sizeof kLz4Block1);
+    return lz4_literals(image_block(seed));
+}
+void put32(std::vector<uint8_t>& v, size_t at, uint32_t x) { for (int i = 0; i < 4; ++i) v[at + i] = uint8_t(x >> (8 * i)); }
+void put64(std::vector<uint8_t>& v, size_t at, uint64_t x) { put32(v, at, uint32_t(x)); put32(v, at + 4, uint32_t(x >> 32)); }
+void align4(std::vector<uint8_t>& v) { while (v.size() % 4) v.push_back(0); }
+// A CCI file of blocks `seeds`; `stored[i]` keeps block i uncompressed.
+std::vector<uint8_t> make_cci(const std::vector<int>& seeds, const std::vector<bool>& stored) {
+    std::vector<uint8_t> f(32, 0);
+    std::vector<uint32_t> index;
+    for (size_t i = 0; i < seeds.size(); ++i) {
+        const uint32_t at = uint32_t(f.size());
+        if (stored[i]) {
+            const std::vector<uint8_t> b = image_block(seeds[i]);
+            f.insert(f.end(), b.begin(), b.end());
+            index.push_back(at >> 2);
+        } else {
+            const std::vector<uint8_t> c = lz4_of(seeds[i]);
+            const size_t pad = (4 - (1 + c.size()) % 4) % 4;
+            f.push_back(uint8_t(pad));
+            f.insert(f.end(), c.begin(), c.end());
+            f.insert(f.end(), pad, 0);
+            index.push_back((at >> 2) | 0x80000000u);
+        }
+    }
+    index.push_back(uint32_t(f.size()) >> 2);
+    const uint64_t index_at = f.size();
+    for (uint32_t e : index) { f.resize(f.size() + 4); put32(f, f.size() - 4, e); }
+    put32(f, 0, 0x4D494343); put32(f, 4, 32); put64(f, 8, uint64_t(seeds.size()) * 2048);
+    put64(f, 0x10, index_at); put32(f, 0x18, 2048); f[0x1C] = 1; f[0x1D] = 2;
+    return f;
+}
+// A CSO image of blocks `seeds` as ciso.py writes it, split before block
+// `split_at` (offsets restart in part 2).  Block kinds: 0 plain, 1 LZ4
+// frame block, 2 frame block stored (length bit 31).
+std::vector<std::vector<uint8_t>> make_cso(const std::vector<int>& seeds, const std::vector<int>& kinds, size_t split_at) {
+    const size_t n = seeds.size();
+    std::vector<std::vector<uint8_t>> parts(1, std::vector<uint8_t>(24 + (n + 1) * 4, 0));
+    std::vector<uint32_t> index;
+    for (size_t i = 0; i < n; ++i) {
+        if (i == split_at) parts.emplace_back();
+        std::vector<uint8_t>& f = parts.back();
+        align4(f);
+        const uint32_t at = uint32_t(f.size());
+        const std::vector<uint8_t> b = image_block(seeds[i]);
+        if (kinds[i] == 0) { f.insert(f.end(), b.begin(), b.end()); index.push_back(at >> 2); continue; }
+        const std::vector<uint8_t> c = kinds[i] == 1 ? lz4_of(seeds[i]) : b;
+        f.resize(f.size() + 4);
+        put32(f, f.size() - 4, uint32_t(c.size()) | (kinds[i] == 2 ? 0x80000000u : 0));
+        f.insert(f.end(), c.begin(), c.end());
+        index.push_back((at >> 2) | 0x80000000u);
+    }
+    index.push_back(uint32_t(parts.back().size()) >> 2);
+    std::vector<uint8_t>& h = parts[0];
+    put32(h, 0, 0x4F534943); put32(h, 4, 0x18); put64(h, 8, uint64_t(n) * 2048); put32(h, 0x10, 2048);
+    h[0x14] = 2; h[0x15] = 2;
+    for (size_t i = 0; i <= n; ++i) put32(h, 24 + i * 4, index[i]);
+    return parts;
+}
+std::vector<uint8_t> expected_image(const std::vector<int>& seeds) {
+    std::vector<uint8_t> v;
+    for (int s : seeds) { const std::vector<uint8_t> b = image_block(s); v.insert(v.end(), b.begin(), b.end()); }
+    return v;
+}
+bool reads_back(const vfs::FilePtr& f, const std::vector<uint8_t>& want) {
+    if (!f || f->size() != want.size()) return false;
+    std::vector<uint8_t> all(want.size());
+    if (!f->read_exact(0, all.data(), all.size()) || all != want) return false;
+    // Unaligned reads across block boundaries, through the block cache.
+    for (uint64_t off : {uint64_t(1), uint64_t(2047), uint64_t(2048 + 100), uint64_t(want.size() - 5)}) {
+        uint8_t buf[3000];
+        const size_t n = size_t(std::min<uint64_t>(sizeof buf, want.size() - off));
+        if (f->read(off, buf, sizeof buf) != n || std::memcmp(buf, want.data() + off, n) != 0) return false;
+    }
+    return true;
+}
+void write_file(const fs::path& p, const std::vector<uint8_t>& v) {
+    std::ofstream(p, std::ios::binary).write(reinterpret_cast<const char*>(v.data()), std::streamsize(v.size()));
+}
 
 struct Member { std::string name; std::vector<uint8_t> bytes; bool dir = false; };
 // Built with push_back: brace lists of these trip gcc's -Wmaybe-uninitialized.
@@ -391,6 +516,71 @@ int main() {
         const std::string d1 = str(set) + "!/Game (Disc 1 of 2).iso", d2 = str(set) + "!/Game (Disc 2 of 2).iso";
         check(frontend::detect_disc_set(d2) == std::vector<std::string>{d1, d2}, "Next disc: the set in the archive, in order");
         check(frontend::detect_disc_set(str(set) + "!/Other.iso").empty(), "a lone disc is no set");
+    }
+
+
+    std::printf("CCI and CSO images\n");
+    {
+        uint8_t out[2048];
+        check(vfs::lz4_decode_block(kLz4Block1, sizeof kLz4Block1, out, sizeof out) == 2048 &&
+              std::memcmp(out, image_block(1).data(), 2048) == 0, "LZ4: a block from lz4's high-compression encoder decodes");
+        const uint8_t bad_offset[] = {0x10, 'a', 0x00, 0x00};   // match offset 0
+        const uint8_t far_offset[] = {0x10, 'a', 0x05, 0x00};   // match before the start
+        const std::vector<uint8_t> big = lz4_literals(image_block(2));
+        check(vfs::lz4_decode_block(bad_offset, sizeof bad_offset, out, sizeof out) < 0 &&
+              vfs::lz4_decode_block(far_offset, sizeof far_offset, out, sizeof out) < 0 &&
+              vfs::lz4_decode_block(big.data(), big.size() - 1, out, sizeof out) < 0 &&
+              vfs::lz4_decode_block(big.data(), big.size(), out, 100) < 0, "LZ4: bad offsets, truncation and overflow are refused");
+
+        const std::vector<int> seeds = {1, 2, 3, 1};
+        std::string err;
+        const std::vector<uint8_t> cci = make_cci(seeds, {false, true, false, false});
+        check(vfs::is_compressed_image(cci.data(), cci.size()), "a CCI header is recognised");
+        vfs::FilePtr img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(cci), nullptr, err);
+        check(reads_back(img, expected_image(seeds)), "CCI: compressed and stored blocks read back");
+
+        // Split: name.1.cci and name.2.cci, each with its own header and index.
+        const std::vector<uint8_t> p1 = make_cci({1, 2}, {false, true}), p2 = make_cci({3, 1}, {false, false});
+        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(p1), [&](int n) -> vfs::FilePtr {
+            return n == 2 ? std::make_shared<vfs::MemFile>(p2) : nullptr;
+        }, err);
+        check(reads_back(img, expected_image(seeds)), "CCI: a split image reads as one");
+
+        std::vector<uint8_t> broken = cci;
+        broken[32] = 255;   // block 0's padding count, longer than the block
+        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(broken), nullptr, err);
+        check(img && img->read(0, out, 2048) == 0 && img->read(2048, out, 2048) == 2048, "CCI: a damaged block reads short, not garbage");
+
+        const std::vector<int> cseeds = {1, 2, 3, 2, 1};
+        const auto cso = make_cso(cseeds, {1, 0, 1, 2, 1}, 99);
+        check(vfs::is_compressed_image(cso[0].data(), cso[0].size()), "a CSO header is recognised");
+        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(cso[0]), nullptr, err);
+        check(reads_back(img, expected_image(cseeds)), "CSO: plain, LZ4 and stored frame blocks read back");
+        const auto split = make_cso(cseeds, {1, 0, 1, 2, 1}, 3);
+        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(split[0]), [&](int n) -> vfs::FilePtr {
+            return n == 2 ? std::make_shared<vfs::MemFile>(split[1]) : nullptr;
+        }, err);
+        check(split.size() == 2 && reads_back(img, expected_image(cseeds)), "CSO: name.2.cso continues where the offsets restart");
+        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(split[0]), nullptr, err);
+        check(!img && err.find(".2.cso") != std::string::npos, "CSO: a missing second part is reported");
+
+        std::string stem, ext;
+        int part = 0;
+        check(vfs::split_part_name("/g/Game.2.CCI", stem, part, ext) && stem == "/g/Game" && part == 2 && ext == ".CCI" &&
+              !vfs::split_part_name("/g/Game.cci", stem, part, ext) && !vfs::split_part_name("/g/Game.2.iso", stem, part, ext) &&
+              vfs::is_later_split_part("a.3.cso") && !vfs::is_later_split_part("a.1.cso"), "split part names");
+
+        // On the host, through open_disc: part 2 opens the whole image.
+        const fs::path cdir = dir / "cci";
+        fs::create_directories(cdir);
+        write_file(cdir / "Game.1.cci", p1);
+        write_file(cdir / "Game.2.cci", p2);
+        write_file(cdir / "Single.cso", cso[0]);
+        vfs::Disc d;
+        check(vfs::open_disc(str(cdir / "Game.2.cci"), d, err) && d.source == str(cdir / "Game.1.cci") &&
+              reads_back(d.image, expected_image(seeds)), "open_disc: a split CCI from either part");
+        check(vfs::open_disc(str(cdir / "Single.cso"), d, err) && reads_back(d.image, expected_image(cseeds)), "open_disc: a CSO");
+        check(vfs::is_image_extension(".cci") && vfs::is_image_extension(".CSO"), "CCI and CSO count as disc images");
     }
 
     fs::remove_all(dir, ec);

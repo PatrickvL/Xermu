@@ -1476,7 +1476,7 @@ struct App {
     static bool needs_unpack(const std::string& path) {
         if (!vfs::is_archive_path(path)) return false;
         const std::string ext = vfs::extension(path);
-        if (ext == ".iso" || ext == ".xiso") return true;   // a disc image: read anywhere
+        if (vfs::is_image_extension(ext)) return true;   // a disc image: read anywhere
         std::string xbe;
         if (ext == ".xbe") xbe = path;
         else if (path.size() >= 2 && path.compare(path.size() - 2, 2, "!/") == 0) xbe = path + "default.xbe";

@@ -136,7 +136,7 @@ bool is_archive_extension(std::string_view ext) {
 
 bool is_image_extension(std::string_view ext) {
     const std::string e = lower(ext);
-    return e == ".iso" || e == ".xiso";
+    return e == ".iso" || e == ".xiso" || e == ".cci" || e == ".cso";
 }
 
 bool is_disc_path(std::string_view path) {
@@ -146,7 +146,7 @@ bool is_disc_path(std::string_view path) {
 }
 
 std::vector<std::string> disc_dialog_extensions() {
-    std::vector<std::string> out = {"iso", "xiso"};
+    std::vector<std::string> out = {"iso", "xiso", "cci", "cso"};
     for (const std::string& e : archive_extensions())
         if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));   // dialogs match the last extension
     return out;

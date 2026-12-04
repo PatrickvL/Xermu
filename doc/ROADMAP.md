@@ -78,7 +78,7 @@ make Xermu's state visible.
 | Xbox Live Communicator | xemu | Headset device using the host microphone and speaker through SDL audio, for in-game and Insignia voice |
 | DVD remote | xemu (partly) | The IR receiver dongle as a USB device, with a user-supplied ROM dump |
 | USB keyboard | unknown for all three | Emulated HID keyboard on the existing USB code |
-| Controller hotplug | none | The emulated controller connects and disconnects as host gamepads come and go. Host gamepad hotplug is already handled; whether the guest sees a matching plug event has not been tested |
+| Controller hotplug | none | **Written:** the frontend re-routes the ports every frame and plugs or pulls the emulated controller on the USB root hub (a port status change) when a host gamepad comes or goes. Still to do: try it with a title, which has not been done |
 | Turbo button, mouse injector | xbased (mouse injector) | Offline-only, lower priority |
 
 ### 2.3 System link
@@ -109,7 +109,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 |---|---|---|
 | Update check | xbased | Opt-in check against GitHub Releases |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
-| Compressed disc images | xemu in progress | CCI and CSO beside the archive formats already read, streamed rather than loaded whole |
+| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time (README, Running). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one |
 | Preload disc to RAM | none | Optional |
 | Big Picture / Gaming Mode | xemu partly | Test Xermu's on a Deck (see section 1) |
 
@@ -149,6 +149,8 @@ them cheaper here than elsewhere. All are offline-only.
 8. USB passthrough and the Communicator.
 9. Chihiro.
 
-Small items can be taken up at any point: controller hotplug, automatic
-region switching, the EEPROM editor, the update check, CCI/CSO, the USB
-keyboard.
+Small items can be taken up at any point: automatic region switching, the
+EEPROM editor, the update check, the USB keyboard. Region switching and
+the EEPROM editor touch the EEPROM model (devices) and the HLE kernel's
+settings, so they go with those areas' owners; the update check needs an
+HTTP client, which Xermu does not have yet.

@@ -9,6 +9,7 @@
 // start, u32 sector, u32 size, u8 attributes, u8 name length, name), sorted
 // by upper-cased name; no entry crosses a sector, unused bytes are 0xFF.
 #include "vfs/disc.hpp"
+#include "vfs/compressed_image.hpp"
 #include "vfs/archive.hpp"
 
 #include <algorithm>
@@ -280,11 +281,13 @@ void find_in(const std::string& archive, int depth, Access access, bool loose, s
     // Disc images, XDVDFS ones first.
     std::vector<std::string> xbox, other;
     for (const TreeEntry& t : tree) {
-        if (t.dir || !is_image_extension(extension(t.rel))) continue;
+        if (t.dir || !is_image_extension(extension(t.rel)) || is_later_split_part(t.rel)) continue;
         const std::string p = inner_join(root, t.rel);
         FilePtr f = open(p, err, Access::Scan);
         uint64_t base;
-        (f && find_xdvdfs(*f, base) ? xbox : other).push_back(p);
+        uint8_t head[4] = {};
+        const bool compressed = f && f->read(0, head, 4) == 4 && is_compressed_image(head, 4);   // Xbox-only formats
+        (f && (compressed || find_xdvdfs(*f, base)) ? xbox : other).push_back(p);
     }
     std::sort(xbox.begin(), xbox.end());
     std::sort(other.begin(), other.end());
@@ -426,9 +429,29 @@ bool open_disc(const std::string& path, Disc& out, std::string& err, Access acce
         }
         return open_disc(m[0], out, err, access);
     }
-    // A disc image.
+    // A disc image.  A later part of a split CCI/CSO image stands for the
+    // whole image: open its first part.
+    std::string stem, ext;
+    int part = 0;
+    if (split_part_name(path, stem, part, ext) && part > 1) {
+        const std::string first = stem + ".1" + ext;
+        if (exists(first)) return open_disc(first, out, err, access);
+    }
     out.image = open(path, err, access);
     if (!out.image) return false;
+    uint8_t head[4] = {};
+    if (out.image->read(0, head, sizeof head) == sizeof head && is_compressed_image(head, sizeof head)) {
+        const bool split = part == 1;
+        FilePtr plain = open_compressed_image(out.image, [&](int n) -> FilePtr {
+            if (!split) return nullptr;
+            const std::string p = stem + "." + std::to_string(n) + ext;
+            if (!exists(p)) return nullptr;
+            std::string e;
+            return open(p, e, access);
+        }, err);
+        if (!plain) { err = filename(path) + ": " + err; return false; }
+        out.image = std::move(plain);
+    }
     out.source = path;
     out.xdvdfs = find_xdvdfs(*out.image, out.xdvdfs_base);
     return true;

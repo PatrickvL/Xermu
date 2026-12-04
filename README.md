@@ -389,6 +389,12 @@ ROMs, kernels and games are not included.
   launcher's **Open XISO...** boots the image through it instead. (Direct
   XISO boots are tested headless; opening one from the window is not yet
   tried.)
+- **Or load a compressed image.** CCI (`.cci`) and CSO (`.cso`) images,
+  also split ones (`Game.1.cci`, `Game.2.cci`, ...; either part opens the
+  whole image), are read as the disc they hold, a block at a time. (Tested
+  only with images built by the unit test to the formats' layouts, read
+  from XboxToolkit's CCI reader and stellar-cso's `ciso.py`; not yet with
+  images made by those tools, nor in a title boot.)
 - **Or load it from an archive.** A `.zip`, `.7z`, `.rar`, `.tar` (also
   `.tar.gz`, `.tar.xz`), `.cab`, or a lone `.gz` / `.xz` / `.lzma` file
   holding a disc image or a game folder works in place of the image or
