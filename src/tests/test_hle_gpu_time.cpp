@@ -88,6 +88,11 @@ void test_gpu_release_takes_time() {
         const bool ok = xbox::boot_hle(sys, cfg);
         check(ok, "the generated XBE boots (HLE)");
         if (ok) {
+            // The title starts once the kernel has loaded its XBE (drive
+            // timing; the folder is the title media): its ISR can only be
+            // connected from then on.
+            for (int i = 0; i < 100000 && sys.hw->device_time < sys.hle_heap.boot_ready_at; ++i) xbox::run_step(sys);
+            check(sys.hw->device_time >= sys.hle_heap.boot_ready_at, "the XBE load ends");
             // The ISR as KeConnectInterrupt connects it; the PTIMER alarm at
             // time 1 fires at every device tick once acknowledged.
             const uint32_t object = sys.hle_heap.alloc(0x100);

@@ -1587,6 +1587,19 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     }
     sys.started = true;
 
+    // --- The kernel still loads the launch XBE (drive timing): nothing of
+    // the title runs yet, no thread and no ISR, DPC or timer of its (the
+    // thread contexts are not loaded: an ISR called now would run on no
+    // stack).  The SMC is served; a power button pressed meanwhile shuts
+    // down at once ---
+    if (sys.hw->device_time < sys.hle_heap.boot_ready_at && !sys.hle_heap.shutdown_requested) {
+        hle_service_smc(sys);
+        if (sys.exec->tick_fn)
+            for (uint64_t t = 0, n = std::min<uint64_t>(716, sys.hle_heap.boot_ready_at - sys.hw->device_time); t < n; ++t)
+                sys.exec->tick_fn(sys.exec->tick_user);
+        return true;
+    }
+
     // --- Title media reads the drive has finished (drive timing) ---
     xbe::hle_complete_dvd_reads(*sys.exec, sys.hle_heap, sys.hw->device_time);
 
@@ -1755,13 +1768,6 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.hw->nv2a.pramin_ram      = sys.exec->phys;
         sys.hw->nv2a.pramin_ram_base = sys.hle_heap.gpu_instance_base;
         sys.hw->nv2a.pramin_ram_size = sys.hle_heap.gpu_instance_size;
-    }
-
-    // --- The kernel still loads the launch XBE (drive timing); a power
-    // button pressed meanwhile shuts down at once ---
-    if (sys.hw->device_time < sys.hle_heap.boot_ready_at && !sys.hle_heap.shutdown_requested) {
-        advance(std::min<uint64_t>(716, sys.hle_heap.boot_ready_at - sys.hw->device_time));
-        return true;
     }
 
     // --- Run the current thread: the one the priorities choose ---
