@@ -122,6 +122,7 @@ struct Nv2aTexCache {
     void end_batch();
 
 private:
+    friend struct TexCacheTest;   // test_nv2a_texcache_dirty
     struct Key {
         uint32_t offset, format, rect, pitch, palette;
         bool operator==(const Key& o) const {

@@ -28,6 +28,9 @@ struct Nv2aCpuPusher {
     // The shared source's nv_unorm_to_float (nv2a_common.glsl), as this
     // C++ build of it computes it (test_nv2a_unorm).
     static float unorm_to_float(uint32_t v, uint32_t n);
+    // The shared source's mark_dirty (pushbuf_parse.glsl) on a state
+    // buffer (its control block's dirty list; test_nv2a_texcache_dirty).
+    static void mark_dirty(uint32_t* state, uint32_t start, uint32_t size);
 
     // The parser reads only a host-memory copy of the state buffer (mapped
     // GPU memory can be uncached or write-combined for CPU reads: ~130 ns per

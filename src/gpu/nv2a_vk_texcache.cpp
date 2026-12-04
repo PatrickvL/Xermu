@@ -712,7 +712,12 @@ void Nv2aTexCache::consume_dirty(const uint32_t* dirty, uint32_t count, uint32_t
         invalidate_all();
         batch_overflow = true;
     } else {
-        for (uint32_t i = dirty_seen; i < count; ++i) {
+        // mark_dirty() drops a range equal to the list's last one.  A list
+        // kept across parses (GPU parser, mirror copy mode) can so hide a
+        // repeated write of the last range already seen (a surface stored
+        // again, its texture decoded in between): that range is taken again.
+        const uint32_t from = !reset_list && dirty_seen > 0 && dirty_seen <= count ? dirty_seen - 1 : dirty_seen;
+        for (uint32_t i = from; i < count; ++i) {
             const uint32_t lo = dirty[i * 2], size = dirty[i * 2 + 1];
             const uint32_t hi = size > ~lo ? ~0u : lo + size;
             invalidate_range(lo, hi);

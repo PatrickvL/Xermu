@@ -317,6 +317,11 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
     }
 }
 
+void Nv2aCpuPusher::mark_dirty(uint32_t* state, uint32_t start, uint32_t size) {
+    Parser p(state, state, nullptr, 4u, nullptr);   // (reads and writes only the control block)
+    p.mark_dirty(start, size);
+}
+
 float Nv2aCpuPusher::unorm_to_float(uint32_t v, uint32_t n) {
     Parser p(nullptr, nullptr, nullptr, 4u, nullptr);   // (the function reads no buffer)
     return p.nv_unorm_to_float(v, n);
