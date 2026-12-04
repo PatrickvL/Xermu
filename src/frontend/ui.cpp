@@ -317,6 +317,15 @@ void tab_general(UiState& ui) {
                               "console; timing-sensitive behaviour may differ.  Never used while the network is "
                               "connected (online and system-link play).  Applies when a title starts.");
         }
+        if (scripted("settings:Game region follows the title")) {
+            s.region_follow_title = !s.region_follow_title;
+            ui.act.settings_changed = true;
+        }
+        if (ImGui::Checkbox("Game region follows the title", &s.region_follow_title)) ui.act.settings_changed = true;
+        help_marker("A console has one game region (North America, Japan or the rest of the world) and never "
+                    "switches.  With this on, a title that does not allow the console's region is told one it "
+                    "allows.  HLE mode only; the guest kernels read the region from the EEPROM.  Applies when "
+                    "a title starts.");
     }
 
     ImGui::SeparatorText("Display");

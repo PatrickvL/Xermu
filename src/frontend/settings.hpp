@@ -119,6 +119,9 @@ struct Settings {
     // time (XboxOptions::ide_timing).  Never with the network connected
     // (online fairness): the frontend then keeps the accurate timing.
     bool fast_disc = false;
+    // Game region follows the title (HLE; BootConfig::region_follow_title):
+    // off, as a console, which never switches.
+    bool region_follow_title = false;
 
     // Network (applied when a title starts).  The EEPROM is the user's own
     // console's dump (Insignia signs a console in by its serial, MAC and

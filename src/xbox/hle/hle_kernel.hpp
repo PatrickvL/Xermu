@@ -747,6 +747,9 @@ struct XbeHeap {
     xbox::SmbusState* smbus_ptr = nullptr;   // the SMBus devices (HalRead/WriteSMBusValue)
     xbox::NvNetState* nvnet = nullptr;  // the NIC (PhyInitialize / PhyGetLinkState)
     const xbox::XboxEeprom* eeprom = nullptr;   // the user's EEPROM, when imported
+    // Report a game region the title's certificate allows when the console's
+    // is not among them (BootConfig::region_follow_title; off: as a console).
+    bool region_follow_title = false;
     uint32_t audio_flags = 0;                   // AudioFlags without an EEPROM (BootConfig::audio_mode)
     uint32_t video_flags = 0;                   // VideoFlags without an EEPROM (BootConfig::video_flags)
     // The factory AV region (EEPROM 0x58) in effect: the video standard the
@@ -4664,6 +4667,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint8_t user[0x60];
         hle_user_settings(*heap, user);
         const xbox::XboxEeprom* ee = heap->eeprom && heap->eeprom->imported ? heap->eeprom : nullptr;
+        // The game region: the EEPROM's (North America unless decrypted);
+        // following the title, one its certificate (at the XBE header's
+        // 0x118, region at +0xA0) allows.
+        uint32_t game_region = ee ? ee->game_region : 1;
+        if (heap->region_follow_title) {
+            constexpr uint32_t HDR = 0x10000u;
+            GuestMem gm = guest_mem(exec);
+            const uint32_t cert = gm.ok(HDR + 0x118, 4) ? gm.rd32(HDR + 0x118) : 0;
+            if (cert && gm.ok(cert + 0xA0, 4))
+                game_region = xbox::XboxEeprom::region_for_title(game_region, gm.rd32(cert + 0xA0));
+        }
 
         uint8_t data[0x100] = {};
         uint32_t size = 4, type = X_REG_DWORD;
@@ -4685,8 +4699,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             size = 16; type = X_REG_BINARY;
         } else if (value_index == 0x103) {          // AV region: the video standard in effect
             uint32_t v = heap->av_region; memcpy(data, &v, 4);
-        } else if (value_index == 0x104) {          // game region: North America
-            uint32_t v = ee ? ee->game_region : 1; memcpy(data, &v, 4);
+        } else if (value_index == 0x104) {          // game region
+            memcpy(data, &game_region, 4);
         } else if (value_index == 0xFFFF) {          // XC_MAX_ALL: the whole 256-byte EEPROM
             if (ee) {
                 memcpy(data, ee->raw, xbox::XboxEeprom::SIZE);
@@ -4705,8 +4719,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 memcpy(data + xbox::XboxEeprom::MAC, mac, 6);
                 uint32_t vstd = heap->av_region;     // AV region
                 memcpy(data + xbox::XboxEeprom::VIDEO_STANDARD, &vstd, 4);
-                uint32_t region = 1;                 // game region North America
-                memcpy(data + xbox::XboxEeprom::GAME_REGION, &region, 4);
+                memcpy(data + xbox::XboxEeprom::GAME_REGION, &game_region, 4);   // game region
                 uint32_t fchk = xbox::XboxEeprom::checksum(data + xbox::XboxEeprom::SERIAL, 0x2C);
                 memcpy(data + xbox::XboxEeprom::FACTORY_CHECKSUM, &fchk, 4);
                 uint32_t uchk = xbox::XboxEeprom::checksum(data + xbox::XboxEeprom::USER + 4, 0x5C);

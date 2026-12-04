@@ -94,6 +94,14 @@ int main() {
     CHECK(damaged.load(write_file("damaged.bin", img, sizeof img), err));
     CHECK(!damaged.factory_checksum_ok());
 
+    printf("region following the title\n");
+    using E = XboxEeprom;
+    CHECK(E::region_for_title(E::REGION_NA, 0x80000007) == E::REGION_NA);          // allowed: kept
+    CHECK(E::region_for_title(E::REGION_NA, E::REGION_JAPAN) == E::REGION_JAPAN);  // a Japanese title
+    CHECK(E::region_for_title(E::REGION_JAPAN, E::REGION_NA | E::REGION_REST_OF_WORLD) == E::REGION_NA);
+    CHECK(E::region_for_title(E::REGION_REST_OF_WORLD, E::REGION_REST_OF_WORLD) == E::REGION_REST_OF_WORLD);
+    CHECK(E::region_for_title(E::REGION_JAPAN, 0x80000000) == E::REGION_JAPAN);    // none of the three: kept
+
     for (const char* n : {"eeprom.bin", "key16.bin", "key32.bin", "key20.bin", "short.bin", "damaged.bin"})
         remove((std::string("test_eeprom_") + n).c_str());
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }

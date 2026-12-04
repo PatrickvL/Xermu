@@ -76,6 +76,12 @@ struct BootConfig {
     // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
     // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
     int audio_mode = 0;
+    // HLE: tell a title a game region its certificate allows when the
+    // console's is not one of them (as if the console were from there).  A
+    // console never does this; off by default.  XERMU_REGION=title turns it
+    // on.  Guest kernels read the region from the EEPROM themselves: not
+    // switched there.
+    bool region_follow_title = false;
     XboxOptions options;           // machine options (RAM size, device threads)
     // Title updates (title_updates.hpp); XERMU_TITLE_UPDATES makes the default.
     xbe::TitleUpdatePolicy title_updates = xbe::title_update_policy_from_env();
@@ -448,6 +454,10 @@ inline void load_eeprom(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
         if (sys.eeprom.imported) patch_user_setting(sys.eeprom.raw, off, v);
         patch_user_setting(sys.hw->smbus.eeprom, off, v);
     };
+    {
+        const char* r = getenv("XERMU_REGION");
+        sys.hle_heap.region_follow_title = cfg.region_follow_title || (r && !strcmp(r, "title"));
+    }
     int mode = cfg.audio_mode;
     if (mode == 0)
         if (const char* e = getenv("XERMU_AUDIO_MODE"))

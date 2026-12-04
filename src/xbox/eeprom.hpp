@@ -115,6 +115,20 @@ struct XboxEeprom {
 
     static uint32_t get32(const uint8_t* p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
+    // Game regions (the EEPROM's and an XBE certificate's allowed set).
+    static constexpr uint32_t REGION_NA = 1, REGION_JAPAN = 2, REGION_REST_OF_WORLD = 4;
+    // The region a console following the title would report: `current`
+    // when the certificate's `allowed` set has it, else the first region it
+    // allows (North America, Japan, the rest of the world), else `current`.
+    // A real console never switches: this is the opt-in "follow the title"
+    // setting's choice.
+    static uint32_t region_for_title(uint32_t current, uint32_t allowed) {
+        if (allowed & current & 7) return current;
+        for (uint32_t r : {REGION_NA, REGION_JAPAN, REGION_REST_OF_WORLD})
+            if (allowed & r) return r;
+        return current;
+    }
+
 private:
     static bool read_file(const std::string& path, std::vector<uint8_t>& out) {
         FILE* f = fopen(path.c_str(), "rb");

@@ -282,6 +282,12 @@ static void test_settings(const std::filesystem::path& dir) {
     fd.fast_disc = true;
     Settings fd2;
     CHECK(settings_from_text(settings_to_text(fd), fd2) && fd2.fast_disc);
+    // The game region following the title: off by default (a console never switches), saved.
+    CHECK(!Settings{}.region_follow_title);
+    Settings rg;
+    rg.region_follow_title = true;
+    Settings rg2;
+    CHECK(settings_from_text(settings_to_text(rg), rg2) && rg2.region_follow_title);
 
     // Partial and malformed files: the rest keeps its defaults.
     Settings u;
