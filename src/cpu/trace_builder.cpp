@@ -321,7 +321,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
         uint32_t pc_after = guest_pc + insn.length;
         guest_end = pc_after;
-        if (e.cycle_time) e.cyc_exit = e.cyc_pre + p6_cycles(insn, ops);
+        if (e.cycle_time) {
+            e.cyc_slots += p6_slots(insn, ops);
+            e.cyc_exit = (e.cyc_slots + p6_cost::SLOTS_PER_CYCLE - 1) / p6_cost::SLOTS_PER_CYCLE;
+        }
         e.fault_eip = guest_pc; // for paging fault exit stubs
         insn_map[num_mapped++] = uint32_t(e.pos) | ((guest_pc - guest_eip) << 16);
         // Flag liveness from Phase 2 (conservative past its scan).

@@ -34,11 +34,14 @@ struct Emitter {
     size_t   split_store_op   = 0;
     uint32_t fault_eip = 0;    // guest EIP for #PF exit on translate fault
     uint8_t* indirect_exit = nullptr;  // indirect branch cache stub, or null
-    // Cycle time (GuestContext::cycle_time): estimated cycles of the trace's
-    // instructions before the current one (cyc_pre) and including it
+    // Cycle time (GuestContext::cycle_time): Pentium III cycles of the
+    // trace's instructions before the current one (cyc_pre) and including it
     // (cyc_exit, what an exit after it charges), and what an exit back to
-    // the trace's start charges (Trace::loop_cycles).
+    // the trace's start charges (Trace::loop_cycles).  cyc_slots sums the
+    // instructions' retire slots (1/3 cycle, cycle_cost.hpp); cyc_exit is
+    // that sum in cycles, rounded up.
     bool     cycle_time  = false;
+    uint32_t cyc_slots   = 0;
     uint32_t cyc_pre     = 0;
     uint32_t cyc_exit    = 0;
     uint32_t loop_cycles = 0;
