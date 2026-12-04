@@ -225,11 +225,6 @@ bool WriteSectors(ULONG lba, ULONG count, const void* buffer)
 		lba += n;
 		count -= n;
 	}
-	// Flush the drive's write cache; ignore the result (model is synchronous).
-	if (WaitNotBusy()) {
-		outb(REG_COMMAND, CMD_FLUSH_CACHE);
-		WaitNotBusy();
-	}
 	return true;
 }
 
@@ -266,6 +261,23 @@ bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer)
 		return false;
 	}
 	bool ok = WriteSectors(lba, count, buffer);
+	IdexReleaseChannel();
+	return ok;
+}
+
+// FLUSH CACHE: the drive writes what its write cache holds to the media.
+// Asked for by a flush request (NtFlushBuffersFile) and at shutdown, not
+// after every write: a write completes once the drive has taken it.
+bool AtaFlushCache()
+{
+	if (!IdexAcquireChannel()) {
+		return false;
+	}
+	bool ok = WaitNotBusy();
+	if (ok) {
+		outb(REG_COMMAND, CMD_FLUSH_CACHE);
+		ok = WaitNotBusy() && !(inb(REG_STATUS) & (X_STATUS_ERR | X_STATUS_DF));
+	}
 	IdexReleaseChannel();
 	return ok;
 }

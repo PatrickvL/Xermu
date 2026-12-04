@@ -70,12 +70,6 @@ void xk_set_disk_identity(const USHORT* words) {
 // ---- HAL shutdown -------------------------------------------------------------------
 
 
-struct HAL_SHUTDOWN_REGISTRATION {
-    void* NotificationRoutine;   // VOID (stdcall *)(HAL_SHUTDOWN_REGISTRATION*)
-    LONG Priority;
-    LIST_ENTRY ListEntry;
-};
-
 namespace {
 LIST_ENTRY g_shutdown_list = {&g_shutdown_list, &g_shutdown_list};
 }

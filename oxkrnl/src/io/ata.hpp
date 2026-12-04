@@ -15,5 +15,6 @@ constexpr ULONG ATA_SECTOR_SIZE = 512;
 // `buffer`.  Return false on a device error or timeout (e.g. no disk present).
 bool AtaReadSectors(ULONG lba, ULONG count, void* buffer);
 bool AtaWriteSectors(ULONG lba, ULONG count, const void* buffer);
+bool AtaFlushCache();              // FLUSH CACHE: the drive's write cache to the media
 bool AtaIdentify(USHORT* words);   // IDENTIFY DEVICE, 256 words
 void AtaSelectTransferModes();     // at init: each drive's fastest Ultra DMA mode

@@ -77,6 +77,7 @@ OBJECT_TYPE HddDirectoryObjectType = {
 
 static NTSTATUS XBOXAPI HddIrpReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 static NTSTATUS XBOXAPI HddIrpDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+static NTSTATUS XBOXAPI HddIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 
 static DRIVER_OBJECT HddDriverObject = {
 	IopUnimplementedDriverStartIo,         // DriverStartIo
@@ -89,7 +90,7 @@ static DRIVER_OBJECT HddDriverObject = {
 		HddIrpReadWrite,                // IRP_MJ_WRITE
 		IoInvalidDeviceRequest,         // IRP_MJ_QUERY_INFORMATION
 		IoInvalidDeviceRequest,         // IRP_MJ_SET_INFORMATION
-		IopUnimplementedDeviceRequest,  // IRP_MJ_FLUSH_BUFFERS
+		HddIrpFlushBuffers,             // IRP_MJ_FLUSH_BUFFERS
 		IoInvalidDeviceRequest,         // IRP_MJ_QUERY_VOLUME_INFORMATION
 		IoInvalidDeviceRequest,         // IRP_MJ_DIRECTORY_CONTROL
 		IoInvalidDeviceRequest,         // IRP_MJ_FILE_SYSTEM_CONTROL
@@ -121,6 +122,18 @@ static BOOLEAN HddReadPartitionTable(XBOX_PARTITION_TABLE *PartitionTable)
 		*PartitionTable = HddPartitionTable;
 	}
 	return TRUE;
+}
+
+// Shutdown and quick reboot: what the drive's write cache holds goes to the
+// media before the power goes or the machine restarts.
+static VOID XBOXAPI HddShutdownNotification(HAL_SHUTDOWN_REGISTRATION*)
+{
+	AtaFlushCache();
+}
+
+NTSTATUS HddFlush()
+{
+	return AtaFlushCache() ? STATUS_SUCCESS : STATUS_IO_DEVICE_ERROR;
 }
 
 BOOLEAN HddInitDriver()
@@ -198,6 +211,8 @@ BOOLEAN HddInitDriver()
 		HddPartitionObjectsArray[i] = HddDeviceObject;
 	}
 
+	static HAL_SHUTDOWN_REGISTRATION HddShutdown = { (void*)HddShutdownNotification, 0, {} };
+	HalRegisterShutdownNotification(&HddShutdown, TRUE);
 	return TRUE;
 }
 
@@ -313,6 +328,16 @@ static NTSTATUS XBOXAPI HddIrpReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	}
 
 	Irp->IoStatus.Information = NT_SUCCESS(Status) ? Length : 0;
+	Irp->IoStatus.Status = Status;
+	IofCompleteRequest(Irp, IO_NO_INCREMENT);
+	return Status;
+}
+
+// IRP_MJ_FLUSH_BUFFERS on the disk or a partition: the drive's write cache.
+static NTSTATUS XBOXAPI HddIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+	NTSTATUS Status = HddFlush();
+	Irp->IoStatus.Information = 0;
 	Irp->IoStatus.Status = Status;
 	IofCompleteRequest(Irp, IO_NO_INCREMENT);
 	return Status;

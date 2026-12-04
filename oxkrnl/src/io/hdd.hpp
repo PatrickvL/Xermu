@@ -73,3 +73,4 @@ BOOLEAN HddInitDriver();
 // the partition and must be 512-byte aligned; data goes to/from `buffer`.
 NTSTATUS HddReadPartition(PDEVICE_OBJECT PartitionDevice, ULONGLONG ByteOffset, ULONG Length, PVOID buffer);
 NTSTATUS HddWritePartition(PDEVICE_OBJECT PartitionDevice, ULONGLONG ByteOffset, ULONG Length, const void* buffer);
+NTSTATUS HddFlush();   // FLUSH CACHE: the drive's write cache to the media

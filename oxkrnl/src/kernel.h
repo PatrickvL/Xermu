@@ -265,6 +265,12 @@ ULONG xk_kept_ranges(const XkKeptRange** ranges);     // the memory it keeps (fo
 void xk_quick_reboot_finish();                        // LaunchDataPage and the saved frame buffer
 const XkBootInfo* xk_loader_boot_info();              // main.cpp: this boot's boot information
 void xk_run_shutdown_notifications();                 // misc.cpp: HalRegisterShutdownNotification's list
+struct HAL_SHUTDOWN_REGISTRATION {
+    void* NotificationRoutine;   // VOID (stdcall *)(HAL_SHUTDOWN_REGISTRATION*)
+    LONG Priority;
+    LIST_ENTRY ListEntry;
+};
+extern "C" VOID XBOXAPI HalRegisterShutdownNotification(HAL_SHUTDOWN_REGISTRATION* r, BOOLEAN register_it);
 
 // ---- Exports used internally ----------------------------------------------
 extern "C" void* LaunchDataPage;

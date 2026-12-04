@@ -1941,13 +1941,14 @@ static NTSTATUS XBOXAPI FatxIrpClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 	return STATUS_SUCCESS;
 }
 
-// IRP_MJ_FLUSH_BUFFERS (NtFlushBuffersFile): nothing to do, as every write
-// goes to the disk before it completes (no cache yet).
+// IRP_MJ_FLUSH_BUFFERS (NtFlushBuffersFile): every write has gone to the
+// disk before it completed (no file system cache yet), so what is left is
+// the drive's write cache.
 static NTSTATUS XBOXAPI FatxIrpFlushBuffers(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 {
 	PFATX_VOLUME_EXTENSION Vol = (PFATX_VOLUME_EXTENSION)DeviceObject->DeviceExtension;
 	FatxVolumeLockShared(Vol);
-	return FatxCompleteRequest(Irp, STATUS_SUCCESS, Vol);
+	return FatxCompleteRequest(Irp, HddFlush(), Vol);
 }
 
 // Disk IOCTLs on a volume handle (XAPI asks the utility partition's
