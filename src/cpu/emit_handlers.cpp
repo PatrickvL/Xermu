@@ -188,6 +188,7 @@ bool emit_handler_mov_mem(Emitter& e, const ZydisDecodedInstruction& insn,
         // AH/CH/DH/BH, or ESP (not in a host register: R8D stands in for
         // it): the generic rewriter handles both, inline.
         if (high_byte && !names_high_byte_reg(insn, ops)) return false;
+        const HighByteResolve resolve(e, insn, ops);
         if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
         emit_guest_access(e, guest_access_of(ops[mem_idx]));
         if (esp && !is_load) emit_load_esp_to_r8(e);
@@ -364,6 +365,7 @@ bool emit_register_form(Emitter& e, const ZydisDecodedInstruction& insn,
 
 bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
                       const ZydisDecodedOperand* ops, const uint8_t* raw, int mem_idx) {
+    const HighByteResolve resolve(e, insn, ops);
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
     emit_guest_access(e, guest_access_of(ops[mem_idx]));
 

@@ -143,6 +143,19 @@ uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access) {
     return (uint64_t)(uintptr_t)ctx->bounce - ctx->fastmem_base;
 }
 
+uint64_t mem_resolve_mmio(GuestContext* ctx, uint32_t pa, uint32_t access) {
+    // What the fastmem window backs (executor.cpp, fastmem_layout): RAM and
+    // its unpaged views, and for an Xbox up to the end of the RAM mirror
+    // (0x0C000000 + 2 x 64 MB, zero-filled memory before it).  That stays
+    // the direct access, as without the resolve.
+    const uint32_t size = access & MEM_ACCESS_SIZE_MASK;
+    uint32_t end = ctx->ram_size;
+    if (ctx->xbox_aliases && ctx->ram_size >= 0x04000000u && ctx->ram_size <= 0x0C000000u) end = 0x10000000u;
+    const uint32_t a = unpaged_alias(*ctx, pa);
+    if (a < end && size <= end - a) return pa;
+    return mem_resolve(ctx, pa, access);
+}
+
 void mem_commit(GuestContext* ctx) {
     if (!ctx->bounce_pending) return;
     ctx->bounce_pending = false;

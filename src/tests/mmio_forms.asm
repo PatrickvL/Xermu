@@ -44,6 +44,11 @@ res_flags equ RAM + 0x110
 %%ok:
 %endmacro
 
+; The flags each form starts from: CF PF ZF SF set, AF clear (a form that
+; leaves the flags alone must come back with AF clear); the AH..BH forms
+; also run from AF set, at the end.
+%define FLAGS0 0x2C7
+
 ; FORM name, instruction with OPND as the memory operand
 ; Runs `insn` on [RAM] and [MMIO] (both preset to 0x8D5A3C96, EBX/ECX/EDX
 ; preset), then compares EAX, ECX, EDX, the memory dword and the flags.
@@ -60,7 +65,7 @@ res_flags equ RAM + 0x110
     mov ebx, 0x00000305
     mov ecx, 0x00000003
     mov edx, 0x80000001
-    push dword 0x2C7                    ; CF PF AF ZF SF set
+    push dword FLAGS0
     popfd
     %1
     pushfd
@@ -83,7 +88,7 @@ res_flags equ RAM + 0x110
     mov ebx, 0x00000305
     mov ecx, 0x00000003
     mov edx, 0x80000001
-    push dword 0x2C7
+    push dword FLAGS0
     popfd
     %1
     pushfd
@@ -178,6 +183,16 @@ res_flags equ RAM + 0x110
     FORM fistp OPND
     FORM push OPND
     FORM pop OPND
+
+    ; ---- AH..BH forms from AF set (CF PF AF ZF SF) ----
+    ; The Rosetta 2 CI job once returned AF set after mov [MMIO], bh from AF
+    ; clear (the fault handler ran it then; it resolves like handler mode now).
+%define FLAGS0 0x2D7
+    FORM mov ah, OPNDB
+    FORM mov OPNDB, bh
+    FORM or ah, OPNDB
+    FORM mov OPNDB, ch
+%define FLAGS0 0x2C7
 
     PASS
 

@@ -33,6 +33,8 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write);
 // MEM_ACCESS_READ and MEM_ACCESS_WRITE.  RAM resolves to itself; anything
 // else to the bounce buffer, filled from MMIO first if the access reads.
 uint64_t mem_resolve(GuestContext* ctx, uint32_t pa, uint32_t access);
+// Fastmem: mem_resolve for a registered MMIO page, else pa (the direct access).
+uint64_t mem_resolve_mmio(GuestContext* ctx, uint32_t pa, uint32_t access);
 // Write an outstanding bounce-buffer store back (MMIO, or both pages of a
 // page-straddling access).
 void     mem_commit(GuestContext* ctx);

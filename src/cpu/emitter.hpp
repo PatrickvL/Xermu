@@ -24,6 +24,7 @@ struct Emitter {
     int32_t  tlb_disp     = 0;
     bool     bmi2         = false;  // host has SHRX: flag-free lookups
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
+    bool     resolve_mmio_only = false; // fastmem AH..BH form: resolve only MMIO (HighByteResolve)
     bool     count_tlb_hits = false; // XERMU_CPU_STATS: soft-TLB hits counted inline
     bool     link_back_edges = false; // budget-check backward link slots
     // Guest status flags live before / after the current instruction, and
@@ -556,6 +557,24 @@ inline bool names_high_byte_reg(const ZydisDecodedInstruction& insn, const Zydis
     }
     return false;
 }
+
+// An AH..BH form ([RSI], above) can't be patched into a helper call, so in
+// fastmem mode every MMIO access of it faulted and the fault handler ran it
+// (a host signal per access, and the guest flags carried through the host's
+// signal frame: Rosetta 2 has returned AF set there that was clear before).
+// It resolves its address as in handler mode instead (emit_resolve_r14 and
+// the commit check: no fault, flags kept without the signal frame), through
+// mem_resolve_mmio: what the fastmem window doesn't back goes to the bounce
+// buffer, the rest stays the direct access fastmem makes of it.
+struct HighByteResolve {
+    Emitter& e;
+    bool     was;
+    HighByteResolve(Emitter& em, const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops)
+        : e(em), was(em.mem_handlers) {
+        if (!was && names_high_byte_reg(insn, ops)) { e.mem_handlers = true; e.resolve_mmio_only = true; }
+    }
+    ~HighByteResolve() { e.mem_handlers = was; e.resolve_mmio_only = false; }
+};
 
 inline int64_t emit_rewrite_mem_to_fastmem(Emitter& e,
                                             const ZydisDecodedInstruction& insn,
@@ -1116,6 +1135,7 @@ inline void emit_paging_translate(Emitter& e, bool is_write) {
 // ---------------------------------------------------------------------------
 
 extern "C" uint64_t mem_resolve(GuestContext*, uint32_t, uint32_t);
+extern "C" uint64_t mem_resolve_mmio(GuestContext*, uint32_t, uint32_t);
 extern "C" void     mem_commit(GuestContext*);
 
 struct GuestAccess {
@@ -1200,7 +1220,8 @@ inline void emit_resolve_r14(Emitter& e, GuestAccess a) {
     emit_ccall_arg0_ctx(e);
     emit_ccall_arg1_pa(e);
     emit_ccall_arg2_imm(e, access);
-    emit_call_abs(e, reinterpret_cast<void*>(mem_resolve));
+    emit_call_abs(e, e.resolve_mmio_only ? reinterpret_cast<void*>(mem_resolve_mmio)
+                                     : reinterpret_cast<void*>(mem_resolve));
     x64::mov(e, x64::R14, x64::RAX);
     emit_load_all_gp(e);
     emit_restore_flags(e);
