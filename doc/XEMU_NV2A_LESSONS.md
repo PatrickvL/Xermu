@@ -64,6 +64,7 @@ it.
 | 2D texture in a cube-map mode | e6e828362e, #1622 (Dinosaur Hunting water) | A 2D texture in CUBEMAP / DOT_RFLCT / DOT_STR_CUBE is remapped (`remapCubeTo2D`): the major axis's face coordinates in [−1, 1] address it, with its own wrap modes | a: as xemu | Texture 2D as cubemap (mean 5–28 → 0–0.55; the rest are edge pixels) |
 | 3D texture in PROJECT2D | a143f66ce4 | Samples the volume at r = 0 | a | Texture 3D as 2D Volumetric_as_2D (close) |
 | 2D texture in DOT_STR_3D | 6e513ed948 | Uses .xy | a: `vol` is false for 2D | — |
+| Cube map in DOT_STR_3D with q = 0 | — (golden images) | With stage 3's texture coordinate q = 0, a cube map texture shows only its +X face's corner texels under clamp-to-edge, chosen by the signs of the dot products: as if (s, t) / q went to ±∞, **with s mirrored** (texel 0 in x where s > 0). Empirical fit, the mirror unexplained; a 2D texture with q = 0 is not divided (Texture_2D_as_cubemap DotSTR3D_Bad2D); q ≠ 0 and 3D textures unknown | a for cube maps with q = 0 only: Texture_cubemap DotSTR3D_0to1 / -1to1 / -1to1D3D / -1to1GL / HiLo_1 / HiLoHemi BAD → ok. See "Needs hardware" | texture_cubemap_tests.cpp |
 | 3D texture in BUMPENVMAP | 8f478e017a | Volume texture allowed | c | — |
 | 3D texture in PROJECT3D | — | — | a | volume_texture (likely) |
 | Cube q ignored | 02659dd3cc | The cube map lookup ignores the 4th coordinate | a: uses `tc.xyz` | — |
@@ -410,6 +411,26 @@ render. The list is meant to become new tests for abaire's repository.
   2^k across 256 pixels with w = 1, then w interpolated from 1 to 2 with z constant, per triangle of the quad,
   reading back the stored depth of every pixel of one row and one column; and a quad whose z and w ramps run
   across the diagonal to show the band.
+- **Cube map in DOT_STR_3D with q = 0: the s mirror.** *Question:* why does
+  a cube map texture in DOT_STR_3D, with stage 3's q = 0, take texel 0 in x
+  where s > 0 (and texel 63 in y where t > 0)? Is the coordinate divided by
+  q for cube maps only, and what happens for q != 0 and for 3D textures?
+  *Why open:* Texture_cubemap DotSTR3D_* only show the +X face's corner
+  texels under clamp-to-edge (Xermu fits them with (s, t) going to ±∞,
+  s mirrored), and Texture_2D_as_cubemap DotSTR3D_Bad2D shows that a 2D
+  texture with q = 0 is not divided. *Test:* DOT_STR_3D on a cube map whose
+  +X face encodes each texel's position, wrap mode, with stage 3's q = 0,
+  1 and 2 and dot products of both signs, plus the same with a 3D texture.
+  The texel read shows the scale and whether s is mirrored.
+- **Screen z precision (fixed function).** *Question:* is screen z kept
+  with fewer bits than fp32 before interpolation, e.g. a 22-bit mantissa?
+  *Why open:* W_buffering ZBuf24D_FloorQuad_V0 prints depth samples 2 below
+  an exact model of the floor at the pixel centres on every sample (the
+  fp32 and f64 transforms agree). Clearing the fp32 screen z's lowest
+  mantissa bit fits all 10 samples, but that is 1 of about 15 quantisations
+  tried, and in Xermu it changed no golden verdict. *Test:* a fixed-function
+  quad whose vertex screen z values sit just above and below 2^23 and 2^24,
+  depth read back at several pixels: the steps show the stored precision.
 
 ### Vertex and fog side
 

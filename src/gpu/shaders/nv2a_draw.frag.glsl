@@ -84,6 +84,15 @@ vec4 unpack_color(uint c) {
 // y tie rule in sample_level()), and that coordinate's y change per pixel
 // in level-0 texels (set by sample_stage()).
 bool g_tex_tie = false;
+// DOT_STR_3D on a cube map texture whose stage 3 texture coordinate has
+// q = 0: the coordinate goes to infinity, as if divided by q, with s
+// mirrored.  An empirical fit to the goldens, the s mirror unexplained
+// (Texture_cubemap DotSTR3D_*: a cube map sampled with clamp-to-edge shows
+// only its +X face's corner texels, chosen by the signs of the dot
+// products, texel 0 in x where s > 0).  A 2D texture with q = 0 is not
+// divided (Texture_2D_as_cubemap DotSTR3D_Bad2D); q != 0 and 3D textures
+// are not known (unchanged).
+bool g_tex_q0 = false;
 float g_tex_tie_dy = 0.0;
 
 // Two's complement 8-bit channel → [-1, 1].
@@ -360,6 +369,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     } else {
         uvw = tc.xyz;
         if (tc.w != 0.0 && tc.w != 1.0) uvw /= tc.w;
+        if (g_tex_q0 && g_tex.d.cube) uvw = sign(tc.xyz) * vec3(-1e30, 1e30, 1e30);
     }
     // Shadow maps: PROJECT3D compares against r / q (clamped to the depth
     // range), PROJECT2D against 0.
@@ -640,6 +650,8 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
                 smode = 3u;
             }
             if ((mode == 13u || mode == 14u) && t == 3u && en) {   // DOT_STR_3D / CUBE
+                // DOT_STR_3D with stage 3's q = 0: see g_tex_q0.
+                g_tex_q0 = mode == 13u && tc[3].w == 0.0;
                 scoord = vec4(dots[1], dots[2], dots[3], 1.0);
                 smode = mode == 13u ? 2u : 3u;
             }
