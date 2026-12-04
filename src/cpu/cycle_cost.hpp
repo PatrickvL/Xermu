@@ -5,6 +5,7 @@
 // Source of every figure marked [245127]: Intel, "Intel Architecture
 // Optimization Reference Manual", order number 245127-001 (1999), which
 // covers the Pentium II and Pentium III processors:
+//   p.1-3      "The Out-of-order Core".
 //   p.1-4      In-Order Retirement Unit: up to three µops retire per cycle.
 //   p.1-6      a branch correctly predicted taken loses one cycle of
 //              instruction fetch; a backward conditional branch is
@@ -22,10 +23,15 @@
 // (our own estimate, not measured on an Xbox; no hardware validation yet).
 //
 // Model: a throughput sum.  An instruction costs its µops (Table C-1/C-2)
-// in retire slots of 1/3 cycle (p.1-4), at least the cycles a non-pipelined
-// unit is busy with it (Table 1-1, Table D-1: the throughput column), plus
-// one cycle when it is a taken branch (p.1-6).  The trace builder sums slots
-// and charges whole cycles, rounded up, at each exit.  Not modelled:
+// in retire slots of 1/3 cycle (p.1-4), plus one cycle when it is a taken
+// branch (p.1-6).  A trace (TraceCycles) costs its slots in whole cycles,
+// rounded up, or, if more, the busy cycles of its busiest x87 or integer
+// unit that is not fully pipelined (Table 1-1: FMUL one every two cycles,
+// FDIV not pipelined; integer divide [estimate]): the out-of-order core
+// (p.1-3, "The Out-of-order Core") runs other µops meanwhile.  An SSE
+// instruction, which Table D-1 gives no µop count for, costs its unit's
+// busy cycles (the throughput column) itself.  The trace builder charges
+// the cycles of the instructions an exit ran.  Not modelled:
 // dependency latencies (e.g. the 3-cycle load, Table 1-1), the 4-1-1
 // decoder template, cache and TLB misses, mispredicted branches (10-15
 // cycles on average, p.1-6), partial register stalls.  So the sum is a lower
@@ -716,22 +722,38 @@ inline constexpr Form FORMS[] = {
 // [245127] Table 1-1 and Table D-1: cycles a non-pipelined or partly
 // pipelined unit is busy with one instruction (the reciprocal of the
 // throughput), when that exceeds its µop slots; 0 = none.
-inline uint32_t unit_busy_cycles(ZydisMnemonic mn) {
+// Units whose busy time a trace sums (TraceCycles): the x87 multiplier and
+// divider and the integer divider.  Their instructions cost their µops in
+// slots, and the trace at least the busy cycles of its busiest unit, so the
+// out-of-order core overlaps other µops with them.
+enum Unit : uint8_t { UNIT_NONE, UNIT_FP_MUL, UNIT_FP_DIV, UNIT_INT_DIV, UNIT_COUNT };
+struct UnitBusy { Unit unit; uint32_t cycles; };
+inline UnitBusy trace_unit_busy(ZydisMnemonic mn) {
     switch (mn) {
     // Table 1-1, FDIV: double precision 32 cycles, not pipelined.  The
     // precision control (single 18, extended 38) is not modelled: [estimate]
     // that titles run with double precision.
     case ZYDIS_MNEMONIC_FDIV:  case ZYDIS_MNEMONIC_FDIVP:  case ZYDIS_MNEMONIC_FIDIV:
     case ZYDIS_MNEMONIC_FDIVR: case ZYDIS_MNEMONIC_FDIVRP: case ZYDIS_MNEMONIC_FIDIVR:
-        return 32;
-    // Table 1-1, FMUL: one every two cycles.
+        return {UNIT_FP_DIV, 32};
+    // Table 1-1, FMUL: one every two cycles (footnote 1: pipelined once
+    // every two clock cycles).
     case ZYDIS_MNEMONIC_FMUL: case ZYDIS_MNEMONIC_FMULP: case ZYDIS_MNEMONIC_FIMUL:
-        return 2;
+        return {UNIT_FP_MUL, 2};
     // FSQRT runs on the divider; its time is not in 245127-001: [estimate].
-    case ZYDIS_MNEMONIC_FSQRT: return 38;
+    case ZYDIS_MNEMONIC_FSQRT: return {UNIT_FP_DIV, 38};
     // Integer divide: Table C-1 gives 3-4 µops, its latency is not in
     // 245127-001; not pipelined: [estimate] 39 cycles (32-bit operand).
-    case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV: return 39;
+    case ZYDIS_MNEMONIC_DIV: case ZYDIS_MNEMONIC_IDIV: return {UNIT_INT_DIV, 39};
+    default: return {UNIT_NONE, 0};
+    }
+}
+
+// SSE: Table D-1 gives no µop counts, so an SSE instruction costs the
+// cycles its unit is busy with it (the throughput column, "1 every N
+// cycles") in slots, per instruction.
+inline uint32_t unit_busy_cycles(ZydisMnemonic mn) {
+    switch (mn) {
     // Table D-1, throughput column ("1 every N cycles").
     case ZYDIS_MNEMONIC_ADDPS: case ZYDIS_MNEMONIC_SUBPS: case ZYDIS_MNEMONIC_CVTSI2SS:
     case ZYDIS_MNEMONIC_MAXPS: case ZYDIS_MNEMONIC_MINPS: case ZYDIS_MNEMONIC_CMPPS:
@@ -942,6 +964,25 @@ inline uint32_t p6_slots(const ZydisDecodedInstruction& insn, const ZydisDecoded
     }
     return slots;
 }
+
+// The cycles of a trace's instructions so far: their slots in whole cycles,
+// rounded up, or the busy cycles of the busiest unit (trace_unit_busy) if
+// that is more.  Monotonic, so an exit after any instruction charges the
+// prefix it ran (the trace builder keeps one per trace).
+struct TraceCycles {
+    uint32_t slots = 0;
+    uint32_t busy[UNIT_COUNT] = {};
+    uint32_t busy_max = 0;
+    uint32_t add(const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+        slots += p6_slots(insn, ops);
+        const UnitBusy u = trace_unit_busy(insn.mnemonic);
+        if (u.unit != UNIT_NONE) busy_max = std::max(busy_max, busy[u.unit] += u.cycles);
+        return cycles();
+    }
+    uint32_t cycles() const {
+        return std::max((slots + SLOTS_PER_CYCLE - 1) / SLOTS_PER_CYCLE, busy_max);
+    }
+};
 
 } // namespace p6_cost
 

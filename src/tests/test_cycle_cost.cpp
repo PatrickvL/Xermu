@@ -1,0 +1,70 @@
+// test_cycle_cost: cycle time's Pentium III costs (src/cpu/cycle_cost.hpp):
+// rows of Intel's Table C-1, the taken-branch cycle, and a trace's busiest
+// unit (FMUL one every two cycles, FDIV not pipelined) against its slots.
+#include "cycle_cost.hpp"
+#include <cstdio>
+#include <initializer_list>
+#include <vector>
+
+static int failures = 0;
+#define CHECK(c, what) do { const bool ok_ = (c); std::printf("  %-60s %s\n", what, ok_ ? "ok" : "FAIL"); if (!ok_) ++failures; } while (0)
+
+// The cycles of a trace made of these instructions (32-bit code, bytes in order).
+static uint32_t trace_cycles(std::initializer_list<std::vector<uint8_t>> insns) {
+    ZydisDecoder d;
+    ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    p6_cost::TraceCycles t;
+    uint32_t c = 0;
+    for (const auto& b : insns) {
+        ZydisDecodedInstruction in;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, b.data(), b.size(), &in, ops))) return ~0u;
+        const uint32_t now = t.add(in, ops);
+        if (now < c) return ~0u;   // not monotonic
+        c = now;
+    }
+    return c;
+}
+
+static uint32_t slots(std::vector<uint8_t> b) {
+    ZydisDecoder d;
+    ZydisDecoderInit(&d, ZYDIS_MACHINE_MODE_LEGACY_32, ZYDIS_STACK_WIDTH_32);
+    ZydisDecodedInstruction in;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!ZYAN_SUCCESS(ZydisDecoderDecodeFull(&d, b.data(), b.size(), &in, ops))) return ~0u;
+    return p6_slots(in, ops);
+}
+
+int main() {
+    const std::vector<uint8_t> add_rr = {0x01, 0xD8};          // add eax, ebx
+    const std::vector<uint8_t> fmul   = {0xD8, 0xC9};          // fmul st0, st1
+    const std::vector<uint8_t> fdiv   = {0xD8, 0xF1};          // fdiv st0, st1
+    std::printf("Table C-1 rows (µops = slots):\n");
+    CHECK(slots(add_rr) == 1, "ADD r16/32,rm16/32: 1");
+    CHECK(slots({0x03, 0x03}) == 2, "ADD r16/32,m16/32: 2");
+    CHECK(slots({0x01, 0x03}) == 4, "ADD m16/32,r16/32: 4");
+    CHECK(slots({0x89, 0x03}) == 2, "MOV m16/32,r16/32: 2");
+    CHECK(slots({0x8B, 0x03}) == 1, "MOV r16/32,m16/32: 1");
+    CHECK(slots({0x50}) == 3, "PUSH r16/32: 3");
+    CHECK(slots({0xD1, 0xD0}) == 2, "RCL rm16/32,1: 2");
+    CHECK(slots({0x0F, 0xBF, 0x03}) == 1, "MOVSX r16/32,m16: 1");
+    CHECK(slots(fmul) == 1, "FMUL ST(i): 1 (the unit time is the trace's)");
+    std::printf("Taken branches (p.1-6):\n");
+    CHECK(slots({0x75, 0xFB}) == 4, "JNZ backward: 1 µop + 1 cycle");
+    CHECK(slots({0x75, 0x05}) == 1, "JNZ forward: 1 µop");
+    CHECK(slots({0xC3}) == 7, "RET near: 4 µops + 1 cycle");
+    std::printf("Traces:\n");
+    CHECK(trace_cycles({add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr}) == 3,
+          "8 ALU ops: 8 slots = 3 cycles");
+    CHECK(trace_cycles({{0xFF, 0x0C, 0x24}, {0x75, 0xFB}}) == 3, "dec [esp] / jnz back: 8 slots = 3 cycles");
+    CHECK(trace_cycles({fmul, add_rr, add_rr, fmul, add_rr, add_rr, fmul, add_rr, add_rr, fmul, add_rr, add_rr}) == 8,
+          "4 FMUL among 8 ALU ops: the multiplier, 8 cycles");
+    CHECK(trace_cycles({fmul, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr, add_rr,
+                        add_rr, add_rr, add_rr, add_rr, add_rr, add_rr}) == 6,
+          "1 FMUL among 17 ALU ops: the slots, 6 cycles");
+    CHECK(trace_cycles({fmul, fmul}) == 4, "2 FMUL: 4 cycles");
+    CHECK(trace_cycles({fdiv, add_rr, add_rr, add_rr}) == 32, "FDIV + 3 ALU ops: the divider, 32 cycles");
+    CHECK(trace_cycles({fdiv, fmul}) == 32, "FDIV + FMUL: different units, 32 cycles");
+    std::printf("%s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}

@@ -1,6 +1,7 @@
 #pragma once
 #include "context.hpp"
 #include "x64.hpp"
+#include "cycle_cost.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cassert>
@@ -62,11 +63,10 @@ struct Emitter {
     // Cycle time (GuestContext::cycle_time): Pentium III cycles of the
     // trace's instructions before the current one (cyc_pre) and including it
     // (cyc_exit, what an exit after it charges), and what an exit back to
-    // the trace's start charges (Trace::loop_cycles).  cyc_slots sums the
-    // instructions' retire slots (1/3 cycle, cycle_cost.hpp); cyc_exit is
-    // that sum in cycles, rounded up.
+    // the trace's start charges (Trace::loop_cycles).  cyc_sum sums the
+    // instructions (cycle_cost.hpp); cyc_exit is its cycles.
     bool     cycle_time  = false;
-    uint32_t cyc_slots   = 0;
+    p6_cost::TraceCycles cyc_sum;
     uint32_t cyc_pre     = 0;
     uint32_t cyc_exit    = 0;
     uint32_t loop_cycles = 0;
