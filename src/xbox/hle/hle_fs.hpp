@@ -1074,6 +1074,50 @@ public:
         e.synchronous = h->synchronous;
         return true;
     }
+    // The title media's image holding the host path `host` (the XISO, or
+    // the VFS's image of the media folder) and the path in it; null if
+    // `host` is not on the title media or no disc is ready.
+    const XisoImage* dvd_image_of(const std::string& host, std::string& rel) {
+        if (!dvd_ready()) return nullptr;
+        if (dvd_image_) {
+            if (!in_image(host)) return nullptr;
+            rel = host.substr(6);
+            return dvd_image_.get();
+        }
+        const Device* dvd = nullptr;
+        for (const auto& d : devices_) if (d.partition < 0) { dvd = &d; break; }
+        if (!dvd || dvd->host.empty()) return nullptr;
+        const auto r = std::filesystem::path(host).lexically_relative(dvd->host);
+        if (r.empty() || *r.begin() == "..") return nullptr;
+        rel = r == "." ? std::string() : r.generic_string();
+        if (dvd_layout_gen_ != dvd_gen_) build_dvd_layout(dvd->host);
+        return dvd_layout_.get();
+    }
+    // Where the title media's file `host` lies: its byte offset from the
+    // XDVDFS partition's start and its size.  False if it is not a file on
+    // the title media.
+    bool dvd_file_extent(const std::string& host, uint64_t& start, uint64_t& size) {
+        std::string rel;
+        const XisoImage* img = dvd_image_of(host, rel);
+        XisoImage::Entry e;
+        if (!img || !img->lookup(rel, e) || e.dir) return false;
+        start = uint64_t(e.sector) * XisoImage::SECTOR;
+        size = e.size;
+        return true;
+    }
+    // The directory sectors the file system reads to find `r` on the title
+    // media (each component's search from the root directory, as the XDVDFS
+    // driver walks a path), also when the name is not there.  False if `r`
+    // is not on the title media.
+    bool dvd_lookup_sectors(const Resolved& r, std::vector<uint32_t>& sectors) {
+        if (r.device < 0 || r.device >= (int)devices_.size() || devices_[r.device].partition >= 0 || r.volume) return false;
+        std::string rel;
+        const XisoImage* img = dvd_image_of(r.host, rel);
+        if (!img) return false;
+        XisoImage::Entry e;
+        img->lookup(rel, e, &sectors);
+        return true;
+    }
 private:
     std::map<int, uint32_t> cluster_sectors_;
     TitleUpdatePolicy title_updates_ = TitleUpdatePolicy::Block;

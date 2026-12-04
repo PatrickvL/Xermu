@@ -1164,6 +1164,9 @@ struct XbeHeap {
         uint32_t fs = 0, handle = 0, buf = 0, length = 0, iosb = 0, event = 0, apc = 0, apc_context = 0;
     };
     std::vector<PendingRead> pending_reads;
+    // The device time the kernel's load of the launch XBE from the title
+    // media is done (drive timing): no title thread runs before it.
+    uint64_t boot_ready_at = 0;
     // The earliest device time after `now` a pending read waits for (~0:
     // none).  (A read that is due already: its thread is ready, or gone.)
     uint64_t next_read_ready(uint64_t now) const {
@@ -1505,6 +1508,7 @@ struct XbeHeap {
         waiting_on.clear();
         io_ready_at.clear();
         pending_reads.clear();
+        boot_ready_at = 0;
         fsc_dvd_pages.clear();
         pulsed.clear();
         wait_order.clear();
@@ -1646,6 +1650,45 @@ inline uint64_t hle_dvd_drive_ready(XbeHeap& heap, const HleFs::DvdExtent& e, ui
     return ready;
 }
 
+// Directory sectors of the title media read through the file system cache
+// (a file open's path walk): the device time they are in.
+inline uint64_t hle_dvd_sectors_ready(XbeHeap& heap, const std::vector<uint32_t>& sectors, uint64_t now) {
+    uint64_t ready = now;
+    for (const uint32_t sec : sectors) {
+        HleFs::DvdExtent e;
+        e.disc_offset = uint64_t(sec) * 2048;
+        e.length = 2048;
+        ready = std::max(ready, hle_dvd_drive_ready(heap, e, now));
+    }
+    return ready;
+}
+
+// Drive timing for a kernel call that reads the title media before it can
+// complete: true when the calling thread has to wait (the call retries, as
+// a wait does, until then).  `issue(now)` sends the reads to the drive and
+// gives the device time their data is in; it is called once per call (not
+// again on the retries).  False with instant IDE timing.
+template <typename Issue>
+inline bool hle_dvd_wait(Executor& exec, XbeHeap& heap, Issue&& issue) {
+    if (!heap.dvd_mech || !heap.device_clock) return false;
+    const uint32_t fsb = exec.ctx.fs_base;
+    const uint64_t now = *heap.device_clock;
+    auto pend = heap.io_ready_at.find(fsb);
+    if (pend == heap.io_ready_at.end()) {
+        const uint64_t ready = issue(now);
+        if (ready <= now) return false;
+        pend = heap.io_ready_at.emplace(fsb, ready).first;
+    }
+    if (now < pend->second) {
+        exec.ctx.eip -= 7;                       // back to the start of the stub
+        exec.ctx.halted = true;
+        heap.wait_retry = true;
+        return true;
+    }
+    heap.io_ready_at.erase(pend);
+    return false;
+}
+
 // Asynchronous reads whose data the drive has in by `now`: the data, the
 // status block, the caller's event and APC, as complete_io does at once.
 inline void hle_complete_dvd_reads(Executor& exec, XbeHeap& heap, uint64_t now) {
@@ -1730,6 +1773,13 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t disposition = is_open ? 1u : arg(7);
         uint32_t options     = is_open ? arg(5) : arg(8);
         std::string name = obj_name(oa);
+        // Drive timing: the path's directory sectors on the title media.
+        if (hle_dvd_wait(exec, *heap, [&](uint64_t now) {
+                std::vector<uint32_t> sectors;
+                if (!fs.dvd_lookup_sectors(fs.resolve(name, obj_root(oa)), sectors)) return now;
+                return hle_dvd_sectors_ready(*heap, sectors, now);
+            }))
+            return true;
         uint32_t h = 0;
         auto r = fs.create(name, obj_root(oa), access, disposition, options, h);
         mem.wr32(handle_ptr, r.status == SUCCESS ? h : 0);
@@ -2052,6 +2102,13 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t oa = arg(0), info = arg(1);
         std::string name = obj_name(oa);
         auto r = fs.resolve(name, obj_root(oa));
+        // Drive timing: the path's directory sectors on the title media.
+        if (hle_dvd_wait(exec, *heap, [&](uint64_t now) {
+                std::vector<uint32_t> sectors;
+                if (!fs.dvd_lookup_sectors(r, sectors)) return now;
+                return hle_dvd_sectors_ready(*heap, sectors, now);
+            }))
+            return true;
         HleFs::Stat st;
         if (r.device >= 0 && !r.host.empty() && !fs.title_update_hidden(r))
             st = fs.stat_host(r.host, fs.device_read_only(r.device));
@@ -5032,11 +5089,27 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
 
-    case ORD_XeLoadSection:
+    case ORD_XeLoadSection: {
         // NTSTATUS XeLoadSection(PXBE_SECTION_HEADER)
-        exec.ctx.gp[GP_EAX] = xe_load_section(exec, *heap, stack_arg(exec, 0));
+        // Drive timing: a section not loaded yet is read from the image's
+        // file on the title media (as oxkrnl's XeLoadSection reads it).
+        const uint32_t sec = stack_arg(exec, 0);
+        GuestMem smem = guest_mem(exec);
+        if (smem.ok(sec, 0x24) && smem.rd32(sec + 0x18) == 0 &&
+            hle_dvd_wait(exec, *heap, [&](uint64_t now) {
+                uint64_t start, size;
+                const uint32_t raw = smem.rd32(sec + 0x0C), rsize = std::min(smem.rd32(sec + 0x10), smem.rd32(sec + 8));
+                if (!rsize || !heap->fs.dvd_file_extent(heap->xbe_path, start, size) || raw >= size) return now;
+                HleFs::DvdExtent e;
+                e.disc_offset = start + raw;
+                e.length = (uint32_t)std::min<uint64_t>(rsize, size - raw);
+                return hle_dvd_drive_ready(*heap, e, now);
+            }))
+            return true;
+        exec.ctx.gp[GP_EAX] = xe_load_section(exec, *heap, sec);
         stdcall_cleanup(exec, 1);
         return true;
+    }
 
     // ---- ExAllocatePoolWithTag / ExQueryPoolBlockSize ----
 

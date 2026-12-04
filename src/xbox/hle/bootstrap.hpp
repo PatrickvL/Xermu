@@ -846,6 +846,51 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     if (sys.hw->ide.dvd.mech_model) {
         sys.hw->ide.dvd.dvd_mech.xbox_disc = true;   // the title media: an Xbox disc's game partition
         sys.hle_heap.dvd_mech = &sys.hw->ide.dvd.dvd_mech;
+        // The kernel loads the launch XBE from the title media before its
+        // entry point runs, as oxkrnl's loader reads it (xbe.cpp): the
+        // path's directory sectors, the image header, the headers, then
+        // each preload section; the title's threads start when the drive has
+        // them (run_step).  ASSUMPTION: the retail loader reads the same
+        // ranges (not measured), through the file system cache as a
+        // buffered file (XDVDFS_READS_THROUGH_FSCACHE).
+        auto& fs = sys.hle_heap.fs;
+        uint64_t xs = 0, xn = 0;
+        if (fs.dvd_file_extent(xbe_path, xs, xn) && xbe_data.size() >= 0x124) {
+            const uint64_t now = sys.hw->device_time;
+            uint64_t ready = now;
+            auto read = [&](uint64_t off, uint64_t len) {
+                if (!len || off >= xn) return;
+                xbe::HleFs::DvdExtent e;
+                e.disc_offset = xs + off;
+                e.length = (uint32_t)std::min<uint64_t>(len, xn - off);
+                ready = std::max(ready, xbe::hle_dvd_drive_ready(sys.hle_heap, e, now));
+            };
+            std::string rel;
+            if (const xbe::XisoImage* img = fs.dvd_image_of(xbe_path, rel)) {
+                std::vector<uint32_t> sectors;
+                xbe::XisoImage::Entry e;
+                img->lookup(rel, e, &sectors);
+                ready = std::max(ready, xbe::hle_dvd_sectors_ready(sys.hle_heap, sectors, now));
+            }
+            uint32_t size_of_headers, num_sections, sections_va, base;
+            memcpy(&base, xbe_data.data() + 0x104, 4);
+            memcpy(&size_of_headers, xbe_data.data() + 0x108, 4);
+            memcpy(&num_sections, xbe_data.data() + 0x11C, 4);
+            memcpy(&sections_va, xbe_data.data() + 0x120, 4);
+            read(0, 0x178);                                     // the image header (XbeImageHeader)
+            read(0, size_of_headers);
+            const uint64_t sh = uint64_t(sections_va) - base;   // section headers, 0x38 bytes each
+            for (uint32_t i = 0; i < num_sections && sh + 0x38ull * (i + 1) <= xbe_data.size(); ++i) {
+                const uint8_t* p = xbe_data.data() + sh + 0x38ull * i;
+                uint32_t flags, vsize, raw, rsize;
+                memcpy(&flags, p, 4);
+                memcpy(&vsize, p + 8, 4);
+                memcpy(&raw, p + 0x0C, 4);
+                memcpy(&rsize, p + 0x10, 4);
+                if (flags & 0x2u) read(raw, std::min(rsize, vsize));   // XBE_SECTION_PRELOAD
+            }
+            sys.hle_heap.boot_ready_at = ready;
+        }
     }
     // After a relaunch: the launch data page the last image wrote (the
     // kernel keeps it across the quick reboot), in contiguous memory.
@@ -1710,6 +1755,13 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.hw->nv2a.pramin_ram      = sys.exec->phys;
         sys.hw->nv2a.pramin_ram_base = sys.hle_heap.gpu_instance_base;
         sys.hw->nv2a.pramin_ram_size = sys.hle_heap.gpu_instance_size;
+    }
+
+    // --- The kernel still loads the launch XBE (drive timing); a power
+    // button pressed meanwhile shuts down at once ---
+    if (sys.hw->device_time < sys.hle_heap.boot_ready_at && !sys.hle_heap.shutdown_requested) {
+        advance(std::min<uint64_t>(716, sys.hle_heap.boot_ready_at - sys.hw->device_time));
+        return true;
     }
 
     // --- Run the current thread: the one the priorities choose ---

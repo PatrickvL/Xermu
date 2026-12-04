@@ -100,7 +100,10 @@ public:
 
     // The entry at `rel` ('\' or '/' separated, case-insensitive; "" is the
     // root directory).  False if a component is missing or not a directory.
-    bool lookup(const std::string& rel, Entry& out) const {
+    // `visited` (if given) gets the sectors of the directory entries the
+    // search reads, in order (all of a table's sectors when a name is not
+    // where the sort order puts it), also when the search fails.
+    bool lookup(const std::string& rel, Entry& out, std::vector<uint32_t>* visited = nullptr) const {
         Entry cur = root_;
         size_t pos = 0;
         while (pos <= rel.size()) {
@@ -110,9 +113,11 @@ public:
             pos = end + 1;
             if (comp.empty() || comp == ".") continue;
             if (!cur.dir) return false;
-            if (!find_in(cur, comp, cur)) {
+            if (!find_in(cur, comp, cur, visited)) {
                 // Not where the sort order puts it (an image whose tree
                 // sorts differently): look through the whole directory.
+                if (visited)
+                    for (uint32_t i = 0; i < (cur.size + SECTOR - 1) / SECTOR; ++i) visited->push_back(cur.sector + i);
                 const std::vector<Entry> all = list(cur);
                 auto it = std::find_if(all.begin(), all.end(), [&](const Entry& e) { return cmp_ci(e.name, comp) == 0; });
                 if (it == all.end()) return false;
@@ -177,13 +182,14 @@ private:
         e.dir = (e.attributes & ATTR_DIRECTORY) != 0;
         return true;
     }
-    bool find_in(const Entry& dir, const std::string& name, Entry& out) const {
+    bool find_in(const Entry& dir, const std::string& name, Entry& out, std::vector<uint32_t>* visited = nullptr) const {
         std::vector<uint8_t> t;
         if (!dir.size || !read_table(dir, t)) return false;
         size_t off = 0;
         for (int depth = 0; depth < 256; ++depth) {
             Entry e;
             uint16_t l, r;
+            if (visited && off < t.size()) visited->push_back(dir.sector + uint32_t(off / SECTOR));
             if (!entry_at(t, off, e, l, r)) return false;
             const int c = cmp_ci(name, e.name);
             if (c == 0) { out = e; return true; }

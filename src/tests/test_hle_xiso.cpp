@@ -107,6 +107,14 @@ void test_reader(const std::string& path) {
     check(x.lookup("media\\A.TXT", e) && e.size == 11, "a file in a directory, '\\' separated");
     check(x.lookup("Media/b.bin", e) && e.size == 5, "'/' separated");
     check(!x.lookup("media/c.txt", e) && !x.lookup("default.xbe/x", e), "missing names");
+    {   // The directory sectors a path walk reads (drive timing of opens).
+        std::vector<uint32_t> v;
+        check(x.lookup("media/a.txt", e, &v) && v == std::vector<uint32_t>({33, 33, 34, 34}),
+              "a walk's visited sectors: root (default.xbe, media), media (B.bin, a.txt)");
+        v.clear();
+        check(!x.lookup("media/c.txt", e, &v) && v == std::vector<uint32_t>({33, 33, 34, 34}),
+              "a failed walk still reads its directories (the whole table when the name is missing)");
+    }
     char buf[16] = {};
     check(x.lookup("media/a.txt", e) && x.read(e, 7, buf, 16) == 4 && memcmp(buf, "XISO", 4) == 0, "a read at an offset stops at the end");
     xbe::XisoImage::Entry media;
