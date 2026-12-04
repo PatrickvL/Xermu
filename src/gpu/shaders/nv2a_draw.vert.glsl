@@ -168,7 +168,11 @@ vec4 fog_output(float d) {
     float scale = pg_float(NV097_SET_FOG_PARAMS + 4u);
     // A NaN distance stays NaN, also times 0; an infinite one times 0 is 0
     // for the exponential modes but NaN for LINEAR / LINEAR_ABS
-    // (Fog_exceptional_value INF- / NaN- pages, multiplier 0).
+    // (Fog_exceptional_value INF- / NaN- pages, multiplier 0).  A NaN
+    // without the quiet bit acts as an infinity (hardware, InfNaNMul-fog_x:
+    // 0x7F800001 x 0 gives the +inf x 0 factors in every mode).
+    if (bits_isnan(d) && (floatBitsToUint(d) & 0x00400000u) == 0u)
+        d = uintBitsToFloat((floatBitsToUint(d) & 0x80000000u) | 0x7F800000u);
     bool linear = mode == 0x2601u || mode == 0x0804u;
     float t = bits_isnan(d) ? d
             : d == 0.0 || scale == 0.0 ? (bits_isinf(d) && linear ? uintBitsToFloat(0x7FC00000u) : 0.0)
