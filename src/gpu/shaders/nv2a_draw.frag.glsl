@@ -500,6 +500,17 @@ vec3 dot_map(uint m, vec4 c, uint stage) {
                            ls ? (lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0 : lo / 65535.0);
             return vec3(hl, sqrt(max(1.0 - dot(hl, hl), 0.0)));
         }
+        // 32-bit texels split as for HILO_1, HI = A:R and LO = G:B, but
+        // two's complement 16-bit / 32767 (Texture_cubemap *_HiLoHemi:
+        // an A8B8G8R8 normal map; whether the stage's sign flags matter is
+        // not tested).
+        if (f == 0x06u || f == 0x07u || f == 0x12u || f == 0x1Eu ||
+            (f >= 0x3Au && f <= 0x3Cu) || (f >= 0x3Fu && f <= 0x41u)) {
+            vec4 b = round(c * 255.0);
+            float hi = b.a * 256.0 + b.r, lo = b.g * 256.0 + b.b;
+            vec2 hl = vec2(hi >= 32768.0 ? hi - 65536.0 : hi, lo >= 32768.0 ? lo - 65536.0 : lo) / 32767.0;
+            return vec3(hl, sqrt(max(1.0 - dot(hl, hl), 0.0)));
+        }
         return vec3(c.rg, sqrt(max(1.0 - dot(c.rg, c.rg), 0.0)));
     }
     // The byte mappings read the texel bytes whatever the input's sign
