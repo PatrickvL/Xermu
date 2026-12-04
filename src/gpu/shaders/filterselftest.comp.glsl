@@ -7,7 +7,8 @@
 // exact in float and is that weight under any sub-texel rounding of 8 bits
 // or more, so the device's filter must return S / (255 * 65536) closely
 // enough that nv_unorm_sum() gives S back.  Checked: wrap, mirror and clamp
-// to edge (bindings 1-3, one 64 x 64 image with 3 levels), every level,
+// to edge (bindings 1-3, one 4096 x 16 image with 3 levels: the largest
+// NV2A texture width, and sizes down to 4), every level,
 // random positions and exact weight boundaries and their float neighbours,
 // beyond the edges.  Binding 0: per sample, the device's S (4 channels),
 // then the reference S.  Only an exact match everywhere lets the texture
@@ -45,8 +46,8 @@ vec4 sample_mode(uint mode, vec2 uv, float lod) {
                                                        : textureLod(img_clamp, uv, lod);
 }
 
-uvec4 texel(uint mode, ivec2 c, int size, int level) {
-    ivec2 a = ivec2(addr(c.x, size, mode), addr(c.y, size, mode));
+uvec4 texel(uint mode, ivec2 c, ivec2 size, int level) {
+    ivec2 a = ivec2(addr(c.x, size.x, mode), addr(c.y, size.y, mode));
     vec4 t = mode == 0u ? texelFetch(img_wrap, a, level) : mode == 1u ? texelFetch(img_mirror, a, level)
                                                            : texelFetch(img_clamp, a, level);
     return uvec4(round(t * 255.0));
@@ -56,16 +57,18 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= 9u * POSITIONS) return;
     uint mode = i / (3u * POSITIONS), level = (i / POSITIONS) % 3u;
-    int size = 64 >> level;
+    ivec2 size = ivec2(4096, 16) >> int(level);
     // The position in texel space (texel centres at n + 0.5, the filter's
-    // q = p - 0.5): random, or an exact weight boundary, or its neighbours.
+    // q = p - 0.5): random, or an exact weight boundary, or its neighbours,
+    // and up to 3 texels beyond the edges.  The shader's one-period
+    // reduction of i0 (nv2a_draw.frag.glsl sample_host_level()) as well.
     uint h = hash(i * 2654435761u + 12345u), h2 = hash(h);
     vec2 q;
     uint kind = i & 3u;
     if (kind == 0u) {
-        q = (vec2(h & 0xFFFFu, h >> 16) / 65536.0) * float(size + 6) - 3.0;
+        q = (vec2(h & 0xFFFFu, h >> 16) / 65536.0) * vec2(size + 6) - 3.0;
     } else {
-        vec2 b = vec2(float(int(h2 % uint(size + 6)) - 3), float(int((h2 >> 8) % uint(size + 6)) - 3)) +
+        vec2 b = vec2(float(int(h2 % uint(size.x + 6)) - 3), float(int((h2 >> 16) % uint(size.y + 6)) - 3)) +
                  vec2(float(h & 255u), float((h >> 8) & 255u)) / 256.0;
         uvec2 bb = floatBitsToUint(b);
         q = kind == 1u ? b : uintBitsToFloat(kind == 2u ? bb + 1u : bb - 1u);
@@ -74,9 +77,11 @@ void main() {
     }
     ivec2 i0 = ivec2(floor(q));
     uvec2 w = uvec2(nv_filter_weight(q.x - float(i0.x)), nv_filter_weight(q.y - float(i0.y)));
-    // The device: the snapped coordinate, one filtered sample.
-    vec2 qs = vec2(i0) + vec2(w) / 256.0;
-    vec4 hw = sample_mode(mode, (qs + 0.5) / float(size), float(level));
+    // The device: the snapped coordinate in one period, one filtered sample.
+    ivec2 per = mode == 1u ? 2 * size : size;
+    ivec2 r = mode == 2u ? clamp(i0, ivec2(-1), size - 1) : i0 & (per - 1);
+    vec2 qs = vec2(r) + vec2(w) / 256.0;
+    vec4 hw = sample_mode(mode, (qs + 0.5) / vec2(size), float(level));
     uvec4 shw = uvec4(nv_unorm_sum(hw.x), nv_unorm_sum(hw.y), nv_unorm_sum(hw.z), nv_unorm_sum(hw.w));
     // The reference: the integer sum.
     uvec4 sref = (256u - w.x) * (256u - w.y) * texel(mode, i0, size, int(level)) +

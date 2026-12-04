@@ -32,6 +32,17 @@
 //     (the store).
 //   - Bindings 6 (table, host-visible), 7 (arena) and 8 (the arena as an
 //     R8G8B8A8_UNORM uniform texel buffer).
+//   - Host images (when the device has non-uniform sampled image array
+//     indexing and passed the filter self-test): a 2D colour texture without
+//     in-image border, of power-of-two sizes up to 4096, is kept as RGBA8
+//     (kind 1 / 4) and also as an RGBA8 image of its levels, copied from the
+//     arena after its decode in the same submit (binding 10, an array of
+//     sampled images; binding 11 the 9 samplers by U / V address mode).  The
+//     draws whose stage state allows it then sample it with the device's
+//     filter (class bit 9, nv2a_tex_key.glsl): host_mask().  An image lives
+//     and dies with its entry (or is dropped alone, least recently used, at
+//     the image count or memory budget).  XERMU_TEXCACHE_HOSTIMG=0 turns
+//     them off, XERMU_TEXCACHE_IMG_MB sets the budget (default 256).
 // Off by default: XERMU_TEXCACHE=1 turns it on (off, the draw shader is
 // built without the cached paths: specialization constant 7).
 // XERMU_TEXCACHE_TEXBUF=0 keeps RGBA8 entries on storage-buffer loads (kind 1).
@@ -53,7 +64,8 @@ struct Nv2aTexCache {
     static constexpr uint32_t SLOT_DW     = 16;
     static constexpr uint32_t MAX_DRAWS   = 1024;
     static constexpr uint32_t REC_DW      = SLOT_DW + MAX_DRAWS * 4;
-    static constexpr uint32_t REC_DWORDS  = 20;
+    static constexpr uint32_t REC_DWORDS  = 24;
+    static constexpr uint32_t REC_IMAGE   = 20;   // the record's host image (NONE: none)
     static constexpr uint32_t MAX_RECORDS = 4096;
     static constexpr uint32_t JOB_DW      = REC_DW + MAX_RECORDS * REC_DWORDS;
     static constexpr uint32_t JOB_DWORDS  = 8;
@@ -114,6 +126,27 @@ struct Nv2aTexCache {
     void filter_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family);
     bool filter_exact = false;
 
+    // Host images.  init_host_images(): after the self-tests; `max_images`
+    // the descriptor array's size (0: the device cannot index it, none).
+    // Creates the samplers and a 1x1 placeholder image for the unused
+    // array elements; host images are on when the cache is, max_images > 0
+    // and filter_exact.  Always call it (bindings 10 / 11 need the
+    // placeholder and samplers).
+    bool init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family, uint32_t max_images);
+    // The descriptor set the images go to (bindings 10 / 11), filled now.
+    void bind_host_images(VkDescriptorSet set);
+    // Another set of the layout (the scanout's): bindings 10 / 11 with the
+    // placeholder and the samplers, never sampled there.  (Every element is
+    // written: lavapipe (Mesa 22.3) reads a bound set's samplers whether a
+    // shader uses them or not, and a null one crashes it.)
+    void fill_host_bindings(VkDescriptorSet set) const { write_host_bindings(set, false); }
+    bool host_images = false;     // on (set by the renderer: capable and filter_exact)
+    bool host_capable = false;    // init_host_images() could set them up
+    uint32_t image_slots = 0;
+    // Stage t's texture has a host image this batch in draw slot `draw`:
+    // bit t (prepare_batch()).
+    uint32_t host_mask(uint32_t draw) const { return draw < MAX_DRAWS ? host_masks[draw] : 0u; }
+
     // A render() starts / its dirty list restarts at 0.
     void begin_render();
     // The parser's written ranges since the last call (dirty[0, count),
@@ -161,6 +194,17 @@ private:
         uint32_t epoch = 0;                     // render of the last validation
         uint64_t last_use = 0;                  // batch serial
         uint64_t job_batch = 0;
+        bool host_ok = false;                   // may have a host image
+        uint32_t img = NONE;                    // its host image slot
+        uint64_t copy_batch = 0;                // batch of its last image fill
+        uint32_t sx = 0, sy = 0, levels = 0;    // (host_ok: the image's size)
+    };
+    struct HostImage {
+        VkImage image = VK_NULL_HANDLE;
+        VkDeviceMemory mem = VK_NULL_HANDLE;
+        VkImageView view = VK_NULL_HANDLE;
+        VkDeviceSize bytes = 0;
+        uint32_t owner = NONE;                  // entry id
     };
     uint32_t* table = nullptr;     // mapped (written only)
     uint32_t arena_dwords = 0;
@@ -176,6 +220,25 @@ private:
     std::vector<uint32_t> jobs;                // record ids queued for this batch
     bool jobs_recorded = false;
 
+    VkDevice dev_ = VK_NULL_HANDLE;
+    VkPhysicalDevice phys_ = VK_NULL_HANDLE;
+    VkDescriptorSet img_set = VK_NULL_HANDLE;
+    std::vector<HostImage> images;              // by slot
+    std::vector<uint32_t> free_slots;
+    VkDeviceSize img_bytes = 0, img_budget = 0;
+    uint32_t img_type = 0;                      // memory type of the images
+    VkImage dummy_image = VK_NULL_HANDLE;
+    VkDeviceMemory dummy_mem = VK_NULL_HANDLE;
+    VkImageView dummy_view = VK_NULL_HANDLE;
+    VkSampler samplers[9] = {};
+    std::vector<uint32_t> copies;               // entry ids whose image is (re)filled this batch
+    uint8_t host_masks[MAX_DRAWS] = {};
+    bool make_image(uint32_t id);
+    void drop_image(uint32_t id);
+    void write_image_descriptor(uint32_t slot);
+    void write_host_bindings(VkDescriptorSet set, bool with_images) const;
+    void free_images();
+
     bool make_arena_view(VkDevice dev, uint32_t max_elems, VkDeviceSize bytes);
     bool watching() const { return use_watch && ram_watch.watch && ram_watch.gen; }
     uint64_t gen_sum(const Entry& e) const;
@@ -188,6 +251,7 @@ private:
     struct Stats {
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
         uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0;
+        uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
     } stats;
     bool log_stats = false;
 };

@@ -156,6 +156,9 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
                             !vk_feature_disabled("mdi");
     c.depth_clamp = f2.features.depthClamp && !vk_feature_disabled("depthclamp");
     c.bc_textures = f2.features.textureCompressionBC && !vk_feature_disabled("bc");
+    c.host_images = c.interlock && v12.shaderSampledImageArrayNonUniformIndexing && v12.runtimeDescriptorArray &&
+                    props.limits.maxPerStageDescriptorSampledImages >= 64 &&
+                    props.limits.maxDescriptorSetSampledImages >= 64 && !vk_feature_disabled("hostimg");
 
     if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
@@ -167,6 +170,8 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.vk12.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES;
     setup.vk12.pNext = c.interlock ? &setup.interlock : nullptr;
     setup.vk12.drawIndirectCount = c.draw_indirect_count;
+    setup.vk12.shaderSampledImageArrayNonUniformIndexing = c.host_images;
+    setup.vk12.runtimeDescriptorArray = c.host_images;
     setup.features = {};
     setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     setup.features.pNext = &setup.vk12;
@@ -468,7 +473,9 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 bool Nv2aVkRenderer::create_descriptors() {
     // 6, 7: the decoded-texture cache's table and arena, 8: the arena as an
     // R8G8B8A8_UNORM texel buffer (nv2a_vk_texcache.hpp).
-    VkDescriptorSetLayoutBinding b[9] = {};
+    // 10: the texture cache's host images (sampled images), 11: their 9
+    // samplers (nv2a_vk_texcache.hpp).
+    VkDescriptorSetLayoutBinding b[11] = {};
     for (uint32_t i : { 0u, 1u, 6u, 7u }) {
         b[i].binding = i;
         b[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -489,10 +496,18 @@ bool Nv2aVkRenderer::create_descriptors() {
     b[8].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     b[8].descriptorCount = 1;
     b[8].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
+    b[9].binding = 10;
+    b[9].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    b[9].descriptorCount = texcache.image_slots;
+    b[9].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
+    b[10].binding = 11;
+    b[10].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
+    b[10].descriptorCount = 9;
+    b[10].stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
 
     VkDescriptorSetLayoutCreateInfo dci = {};
     dci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dci.bindingCount = 9;
+    dci.bindingCount = 11;
     dci.pBindings = b;
     vk_check(vkCreateDescriptorSetLayout(device, &dci, nullptr, &dsl), "descriptor set layout");
 
@@ -505,16 +520,18 @@ bool Nv2aVkRenderer::create_descriptors() {
     pli.pPushConstantRanges = &pc;
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
-    VkDescriptorPoolSize sizes[3] = {
+    VkDescriptorPoolSize sizes[5] = {
         // Two sets of the one layout: desc_set and the scanout's display_set.
         { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
         { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 },
         { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2 },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * texcache.image_slots },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 18 },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pci.maxSets = 2;
-    pci.poolSizeCount = 3;
+    pci.poolSizeCount = 5;
     pci.pPoolSizes = sizes;
     vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
 
@@ -546,6 +563,7 @@ bool Nv2aVkRenderer::create_descriptors() {
     wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
     wr[4].pTexelBufferView = &texcache.arena_view;
     vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
+    texcache.bind_host_images(desc_set);
     return true;
 }
 
@@ -1197,6 +1215,16 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     if (!create_state_buffer()) return false;
     if (!create_vxf_buffer()) return false;
     if (!texcache.create(device, physical)) return false;
+    {
+        // The host images' descriptor array: as many as the limits leave
+        // beside the other bindings, at most 1024 (none without the feature).
+        VkPhysicalDeviceProperties props;
+        vkGetPhysicalDeviceProperties(physical, &props);
+        const uint32_t lim = std::min(props.limits.maxPerStageDescriptorSampledImages,
+                                      props.limits.maxDescriptorSetSampledImages);
+        const uint32_t n = caps.host_images && lim > 32 ? std::min(lim - 16, 1024u) : 0u;
+        if (!texcache.init_host_images(device, physical, queue, queue_family, n)) return false;
+    }
     if (!create_descriptors()) return false;
     if (!create_render_target()) return false;
     if (!create_pipelines(present_pass)) return false;
@@ -1204,6 +1232,13 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     if (texcache.enabled) texcache.bc_selftest(device, physical, queue, queue_family, caps.bc_textures);
     if (texcache.enabled) texcache.texbuf_selftest(device, physical, queue, queue_family);
     if (texcache.enabled) texcache.filter_selftest(device, physical, queue, queue_family);
+    texcache.host_images = texcache.host_capable && texcache.filter_exact;
+    if (texcache.enabled)
+        xlog::print(xlog::Level::info, "[texcache] host images: %s\n",
+                    texcache.host_images ? "on (the device's filter)"
+                    : !caps.host_images ? "off (no non-uniform sampled image array indexing / runtime arrays)"
+                    : !texcache.host_capable ? "off (XERMU_TEXCACHE_HOSTIMG=0 or no descriptor room)"
+                                             : "off (the filter self-test)");
 
     VkCommandPoolCreateInfo cpi = {};
     cpi.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
@@ -2042,6 +2077,7 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
         wr[i].pBufferInfo = &bi[i];
     }
     vkUpdateDescriptorSets(device, 2, wr, 0, nullptr);
+    texcache.fill_host_bindings(display_set);   // (bindings 10 / 11: placeholder and samplers)
     return true;
 }
 

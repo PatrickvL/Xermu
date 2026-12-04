@@ -12,7 +12,8 @@
 // per draw slot and stage a record's dword index (TC_NONE: decode from RAM);
 // the records { arena dword offset, kind (1 = RGBA8 bytes, 3 = the raw
 // texel words, packed, 4 = RGBA8 bytes read through binding 8), face
-// stride, levels, level offsets [16] (texels) }; decode jobs.  Binding 7:
+// stride, levels, level offsets [16] (texels), host image (TC_NONE: none),
+// 3 spare }; decode jobs.  Binding 7:
 // the arena of decoded texels, each level's stored size
 // (borders included) in x, y, z order.
 const uint TC_NONE        = 0xFFFFFFFFu;
@@ -23,7 +24,8 @@ layout(constant_id = 16) const bool TC_ON = true;
 const uint TC_SLOT_DW     = 16u;
 const uint TC_MAX_DRAWS   = 1024u;
 const uint TC_REC_DW      = TC_SLOT_DW + TC_MAX_DRAWS * 4u;
-const uint TC_REC_DWORDS  = 20u;
+const uint TC_REC_DWORDS  = 24u;
+const uint TC_REC_IMAGE    = 20u;   // the record's host image index
 const uint TC_MAX_RECORDS = 4096u;
 const uint TC_JOB_DW      = TC_REC_DW + TC_MAX_RECORDS * TC_REC_DWORDS;
 const uint TC_JOB_DWORDS  = 8u;

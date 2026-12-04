@@ -546,6 +546,11 @@ struct Nv2aVkRenderer {
         // textureCompressionBC: the texture cache may keep DXT textures as BC
         // images where its self-test finds them exact (nv2a_vk_texcache.hpp).
         bool bc_textures = false;
+        // Non-uniform indexing of sampled image arrays and runtime descriptor
+        // arrays (Vulkan 1.2 descriptor indexing), with the interlock: the
+        // texture cache's host images (the draw fragment shader's
+        // NV2A_HOST_IMAGES build).  XERMU_VK_DISABLE=hostimg turns it off.
+        bool host_images = false;
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
