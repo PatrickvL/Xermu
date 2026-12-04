@@ -2,6 +2,7 @@
 // helpers follow cermu's src/core/vfs/vfs.cpp; archive I/O is archive.cpp.
 #include "vfs/vfs.hpp"
 #include "vfs/archive.hpp"
+#include "vfs/formats.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -111,32 +112,34 @@ std::string filename(std::string_view path) {
 
 std::string extension(std::string_view path) {
     const std::string name = filename(path);
-    for (const char* c : {".tar.gz", ".tar.xz", ".tar.lzma"})
-        if (ends_with_ci(name, c) && name.size() > std::strlen(c)) return c;
+    for (const std::string& c : compound_extensions())   // ".tar.gz" and the like: one extension
+        if (ends_with_ci(name, c) && name.size() > c.size()) return c;
     const size_t dot = name.rfind('.');
     if (dot == std::string::npos || dot == 0) return {};
     return lower(name.substr(dot));
 }
 
+// The extensions of one kind of format, in the registry's order.
+static std::vector<std::string> extensions_of(FormatKind kind) {
+    std::vector<std::string> out;
+    for (const Format* f : formats())
+        if (f->kind == kind) out.insert(out.end(), f->extensions.begin(), f->extensions.end());
+    return out;
+}
+
 const std::vector<std::string>& archive_extensions() {
-    // Formats this build of libarchive reads (zlib and liblzma, no bzip2,
-    // zstd or lz4).
-    static const std::vector<std::string> exts = {
-        ".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz", ".txz", ".tar.xz", ".tar.lzma",
-        ".gz", ".xz", ".lzma", ".cab",
-    };
+    static const std::vector<std::string> exts = extensions_of(FormatKind::Archive);
     return exts;
 }
 
 bool is_archive_extension(std::string_view ext) {
-    const std::string e = lower(ext);
-    const auto& v = archive_extensions();
-    return std::find(v.begin(), v.end(), e) != v.end();
+    const Format* f = format_for_extension(ext);
+    return f && f->kind == FormatKind::Archive;
 }
 
 bool is_image_extension(std::string_view ext) {
-    const std::string e = lower(ext);
-    return e == ".iso" || e == ".xiso" || e == ".cci" || e == ".cso";
+    const Format* f = format_for_extension(ext);
+    return f && f->kind == FormatKind::Image;
 }
 
 bool is_disc_path(std::string_view path) {
@@ -146,9 +149,10 @@ bool is_disc_path(std::string_view path) {
 }
 
 std::vector<std::string> disc_dialog_extensions() {
-    std::vector<std::string> out = {"iso", "xiso", "cci", "cso"};
-    for (const std::string& e : archive_extensions())
-        if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));   // dialogs match the last extension
+    std::vector<std::string> out;
+    for (const Format* f : formats())       // images first, then archives
+        for (const std::string& e : f->extensions)
+            if (e.find('.', 1) == std::string::npos) out.push_back(e.substr(1));   // dialogs match the last extension
     return out;
 }
 
@@ -323,7 +327,8 @@ uint64_t decode_distance(const std::string& path) {
     std::string err;
     if (!resolve(path, Access::Scan, r, err) || !r.archive || r.inner.empty()) return 0;
     const detail::Member* m = r.archive->find(r.inner);
-    if (!m || m->dir || m->index < 0 || extension(r.archive->name_) == ".zip") return 0;
+    const Format* fmt = format_for_extension(extension(r.archive->name_));
+    if (!m || m->dir || m->index < 0 || (fmt && fmt->members_independent)) return 0;
     uint64_t before = 0;
     for (const detail::Member& o : r.archive->members())
         if (!o.dir && o.index >= 0 && o.index < m->index && o.size != detail::UNKNOWN_SIZE) before += o.size;

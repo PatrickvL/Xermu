@@ -1,7 +1,7 @@
 #pragma once
 // ---------------------------------------------------------------------------
-// vfs/compressed_image.hpp — block-compressed Xbox disc images, read as the
-// plain image they hold, one 2048-byte block at a time (nothing is
+// vfs/compressed_image.hpp — block-compressed Xbox disc images (image
+// wrappers in formats.hpp's registry), read as the plain image they hold, one 2048-byte block at a time (nothing is
 // decompressed up front):
 //
 //   CCI  (Team Resurgent's format, read as XboxToolkit's CCIContainerReader
@@ -33,32 +33,13 @@
 // Neither format has been tried with an image made by those tools yet: the
 // tests build images to the layouts above.
 // ---------------------------------------------------------------------------
-#include "vfs/file.hpp"
-
-#include <functional>
-#include <string>
+#include "vfs/formats.hpp"
 
 namespace vfs {
 
-// True when `head` (at least 4 bytes of a file's start) is a CCI or CSO header.
-bool is_compressed_image(const uint8_t* head, size_t len);
-
-// The plain image in the compressed image `first` (a CCI or CSO file, or
-// the first part of a split one).  `open_part(n)` opens part n (2, 3, ...)
-// of a split image, or returns null when there is none.  Null with `err`
-// when the image is damaged or not one of the two formats.
-FilePtr open_compressed_image(FilePtr first, const std::function<FilePtr(int part)>& open_part, std::string& err);
-
-// Split images: "Game.1.cci" -> ("Game", 1, ".cci").  False for any other name.
-bool split_part_name(std::string_view path, std::string& stem, int& part, std::string& ext);
-
-// "Game.2.cci", "Game.3.cso", ...: a part that only continues the image of
-// part 1, left out of listings.
-inline bool is_later_split_part(std::string_view path) {
-    std::string stem, ext;
-    int part = 0;
-    return split_part_name(path, stem, part, ext) && part > 1;
-}
+// The two formats' descriptors (formats.cpp lists them).
+const Format& cci_format();
+const Format& cso_format();
 
 // Raw LZ4 block decoder: the bytes written to `dst` (at most `cap`), or -1
 // when `src` is not a valid LZ4 block for that space.

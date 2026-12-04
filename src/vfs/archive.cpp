@@ -4,6 +4,7 @@
 // streamed instead of read whole into memory, and archives are read
 // through vfs::File, so an archive inside another one is read where it is.
 #include "vfs/archive.hpp"
+#include "vfs/formats.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -116,18 +117,16 @@ la_int64_t cb_seek(struct archive*, void* data, la_int64_t offset, int whence) {
 }
 int cb_close(struct archive*, void*) { return ARCHIVE_OK; }
 
-// Lone compressed streams: libarchive's raw format, member named after the
-// file without the compression extension.
+// Lone compressed streams (formats.hpp's raw_stream: gzip, xz, lzma, by
+// the name's last extension, so "a.tar.gz" too): libarchive's raw format,
+// member named after the file without the compression extension.
 bool raw_stream_name(const std::string& name, std::string& member) {
-    static const char* exts[] = {".gz", ".xz", ".lzma"};
-    for (const char* e : exts) {
-        const size_t n = std::strlen(e);
-        if (name.size() > n && iequals(std::string_view(name).substr(name.size() - n), e)) {
-            member = name.substr(0, name.size() - n);
-            return true;
-        }
-    }
-    return false;
+    const size_t dot = name.rfind('.');
+    if (dot == std::string::npos || dot == 0) return false;
+    const Format* f = format_for_extension(std::string_view(name).substr(dot));
+    if (!f || !f->raw_stream) return false;
+    member = name.substr(0, dot);
+    return true;
 }
 
 // RAII reader (cermu's ArchiveReader), opened on a vfs::File.
@@ -766,3 +765,41 @@ FilePtr Archive::open_member(const Member& m, std::string& err) {
 }
 
 } // namespace vfs::detail
+
+// ===========================================================================
+// The formats read through libarchive (formats.hpp): this build's
+// libarchive with zlib and liblzma (no bzip2, zstd or lz4).
+// ===========================================================================
+
+namespace vfs {
+
+const std::vector<const Format*>& libarchive_formats() {
+    static const std::vector<Format> all = [] {
+        auto archive = [](const char* name, const char* desc, std::vector<std::string> exts) {
+            return Format{name, desc, FormatKind::Archive, std::move(exts)};
+        };
+        std::vector<Format> v;
+        v.push_back(archive("ZIP", "ZIP archive", {".zip"}));
+        v.back().members_independent = true;
+        v.push_back(archive("7Z", "7-Zip archive", {".7z"}));
+        v.push_back(archive("RAR", "RAR archive", {".rar"}));
+        v.push_back(archive("TAR", "tar archive, also compressed",
+                            {".tar", ".tgz", ".tar.gz", ".txz", ".tar.xz", ".tar.lzma"}));
+        v.push_back(archive("GZIP", "gzip stream", {".gz"}));
+        v.back().raw_stream = true;
+        v.push_back(archive("XZ", "xz stream", {".xz"}));
+        v.back().raw_stream = true;
+        v.push_back(archive("LZMA", "lzma stream", {".lzma"}));
+        v.back().raw_stream = true;
+        v.push_back(archive("CAB", "Cabinet archive", {".cab"}));
+        return v;
+    }();
+    static const std::vector<const Format*> ptrs = [] {
+        std::vector<const Format*> p;
+        for (const Format& f : all) p.push_back(&f);
+        return p;
+    }();
+    return ptrs;
+}
+
+} // namespace vfs

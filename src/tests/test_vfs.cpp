@@ -17,6 +17,8 @@
 //     holds, XDVDFS images first;
 //   - the title library: titles in archives named from their certificates,
 //     loose XBEs, and the scan cache;
+//   - the format registry: the same extension lists and dialog patterns
+//     as the hard-coded checks before it;
 //   - CCI and CSO images (split ones too), built here to the formats'
 //     layouts, with one LZ4 block from lz4's own encoder.
 // ---------------------------------------------------------------------------
@@ -24,6 +26,7 @@
 #include "frontend/library.hpp"
 #include "vfs/compressed_image.hpp"
 #include "vfs/disc.hpp"
+#include "vfs/formats.hpp"
 #include "vfs/vfs.hpp"
 #include "xbox/hle/xiso.hpp"
 
@@ -519,6 +522,42 @@ int main() {
     }
 
 
+    std::printf("format registry\n");
+    {
+        // The lists the hard-coded checks gave before the registry, in their order.
+        const std::vector<std::string> archives = {".zip", ".7z", ".rar", ".tar", ".tgz", ".tar.gz", ".txz",
+                                                   ".tar.xz", ".tar.lzma", ".gz", ".xz", ".lzma", ".cab"};
+        check(vfs::archive_extensions() == archives, "archive extensions: as before, in order");
+        const std::vector<std::string> dialog = {"iso", "xiso", "cci", "cso", "zip", "7z", "rar", "tar",
+                                                 "tgz", "txz", "gz", "xz", "lzma", "cab"};
+        check(vfs::disc_dialog_extensions() == dialog, "file-dialog extensions: as before, in order");
+        check(vfs::compound_extensions() == std::vector<std::string>{".tar.gz", ".tar.xz", ".tar.lzma"} &&
+              vfs::extension("/a/b.tar.lzma") == ".tar.lzma" && vfs::extension("/a/b.TGZ") == ".tgz",
+              "compound extensions stay whole");
+        bool kinds = true;
+        for (const char* e : {".iso", ".xiso", ".cci", ".cso"}) kinds &= vfs::is_image_extension(e) && !vfs::is_archive_extension(e);
+        for (const std::string& e : archives) kinds &= vfs::is_archive_extension(e) && !vfs::is_image_extension(e);
+        kinds &= !vfs::is_image_extension(".xbe") && !vfs::is_archive_extension(".xbe") && !vfs::format_for_extension("");
+        check(kinds, "each extension is one kind of format");
+        size_t names = 0;
+        bool described = true;
+        for (const vfs::Format* f : vfs::formats()) {
+            ++names;
+            described &= f->name && *f->name && f->description && !f->extensions.empty();
+            for (const std::string& e : f->extensions) described &= vfs::format_for_extension(e) == f;
+            if (f->kind == vfs::FormatKind::Image) described &= (f->probe == nullptr) == (f->open == nullptr);
+        }
+        check(names == 11 && described, "every format is named, described and found by its extensions");
+        check(vfs::format_for_extension(".ZIP")->members_independent && vfs::format_for_extension(".gz")->raw_stream &&
+              !vfs::format_for_extension(".tar.gz")->raw_stream, "archive properties: zip members apart, lone streams");
+        const uint8_t plain[16] = {'M', 'I', 'C', 'R'};
+        std::string err;
+        bool wrapped = true;
+        auto mf = std::make_shared<vfs::MemFile>(plain, sizeof plain);
+        check(!vfs::image_wrapper_for(plain, sizeof plain) && vfs::open_image(mf, nullptr, err, &wrapped) == mf && !wrapped,
+              "a plain image opens as itself");
+    }
+
     std::printf("CCI and CSO images\n");
     {
         uint8_t out[2048];
@@ -535,33 +574,33 @@ int main() {
         const std::vector<int> seeds = {1, 2, 3, 1};
         std::string err;
         const std::vector<uint8_t> cci = make_cci(seeds, {false, true, false, false});
-        check(vfs::is_compressed_image(cci.data(), cci.size()), "a CCI header is recognised");
-        vfs::FilePtr img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(cci), nullptr, err);
+        check(vfs::image_wrapper_for(cci.data(), cci.size()) == &vfs::cci_format(), "a CCI header is recognised");
+        vfs::FilePtr img = vfs::open_image(std::make_shared<vfs::MemFile>(cci), nullptr, err);
         check(reads_back(img, expected_image(seeds)), "CCI: compressed and stored blocks read back");
 
         // Split: name.1.cci and name.2.cci, each with its own header and index.
         const std::vector<uint8_t> p1 = make_cci({1, 2}, {false, true}), p2 = make_cci({3, 1}, {false, false});
-        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(p1), [&](int n) -> vfs::FilePtr {
+        img = vfs::open_image(std::make_shared<vfs::MemFile>(p1), [&](int n) -> vfs::FilePtr {
             return n == 2 ? std::make_shared<vfs::MemFile>(p2) : nullptr;
         }, err);
         check(reads_back(img, expected_image(seeds)), "CCI: a split image reads as one");
 
         std::vector<uint8_t> broken = cci;
         broken[32] = 255;   // block 0's padding count, longer than the block
-        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(broken), nullptr, err);
+        img = vfs::open_image(std::make_shared<vfs::MemFile>(broken), nullptr, err);
         check(img && img->read(0, out, 2048) == 0 && img->read(2048, out, 2048) == 2048, "CCI: a damaged block reads short, not garbage");
 
         const std::vector<int> cseeds = {1, 2, 3, 2, 1};
         const auto cso = make_cso(cseeds, {1, 0, 1, 2, 1}, 99);
-        check(vfs::is_compressed_image(cso[0].data(), cso[0].size()), "a CSO header is recognised");
-        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(cso[0]), nullptr, err);
+        check(vfs::image_wrapper_for(cso[0].data(), cso[0].size()) == &vfs::cso_format(), "a CSO header is recognised");
+        img = vfs::open_image(std::make_shared<vfs::MemFile>(cso[0]), nullptr, err);
         check(reads_back(img, expected_image(cseeds)), "CSO: plain, LZ4 and stored frame blocks read back");
         const auto split = make_cso(cseeds, {1, 0, 1, 2, 1}, 3);
-        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(split[0]), [&](int n) -> vfs::FilePtr {
+        img = vfs::open_image(std::make_shared<vfs::MemFile>(split[0]), [&](int n) -> vfs::FilePtr {
             return n == 2 ? std::make_shared<vfs::MemFile>(split[1]) : nullptr;
         }, err);
         check(split.size() == 2 && reads_back(img, expected_image(cseeds)), "CSO: name.2.cso continues where the offsets restart");
-        img = vfs::open_compressed_image(std::make_shared<vfs::MemFile>(split[0]), nullptr, err);
+        img = vfs::open_image(std::make_shared<vfs::MemFile>(split[0]), nullptr, err);
         check(!img && err.find(".2.cso") != std::string::npos, "CSO: a missing second part is reported");
 
         std::string stem, ext;

@@ -1,8 +1,6 @@
 // vfs/compressed_image.cpp — CCI and CSO disc images (compressed_image.hpp).
 #include "vfs/compressed_image.hpp"
 
-#include <cctype>
-
 namespace vfs {
 
 namespace {
@@ -132,88 +130,86 @@ bool parse_cci(FilePtr f, uint64_t first, Part& out, uint32_t& shift, std::strin
     return true;
 }
 
+bool probe_cci(const uint8_t* head, size_t len) { return len >= 4 && get32(head) == kCciMagic; }
+bool probe_cso(const uint8_t* head, size_t len) { return len >= 4 && get32(head) == kCsoMagic; }
+
+FilePtr open_cci(FilePtr first, const PartOpener& open_part, std::string& err) {
+    std::vector<Part> parts(1);
+    uint32_t shift = 0;
+    if (!parse_cci(std::move(first), 0, parts[0], shift, err)) return nullptr;
+    uint64_t blocks = parts[0].count;
+    for (int n = 2; open_part; ++n) {
+        FilePtr f = open_part(n);
+        if (!f) break;
+        Part p;
+        uint32_t s = 0;
+        if (!parse_cci(std::move(f), blocks, p, s, err)) { err += " (part " + std::to_string(n) + ")"; return nullptr; }
+        if (s != shift) { err = "CCI parts differ in index shift"; return nullptr; }
+        blocks += p.count;
+        parts.push_back(std::move(p));
+    }
+    return std::make_shared<CompressedImage>(Kind::cci, shift, std::move(parts), blocks);
+}
+
+FilePtr open_cso(FilePtr first, const PartOpener& open_part, std::string& err) {
+    uint8_t h[24];
+    if (!first || !first->read_exact(0, h, sizeof h) || get32(h) != kCsoMagic) { err = "not a CSO image"; return nullptr; }
+    const uint32_t hsize = get32(h + 4);
+    if (hsize < 24 || get32(h + 0x10) != kBlock || h[0x14] != 2 || h[0x15] > 16) {
+        err = "unsupported CSO header (only version 2, LZ4, is read)";
+        return nullptr;
+    }
+    const uint32_t shift = h[0x15];
+    const uint64_t blocks = get64(h + 8) / kBlock;
+    std::vector<uint32_t> index;
+    if (!read_index(*first, hsize, blocks + 1, index)) { err = "damaged CSO index"; return nullptr; }
+    // The offsets restart at 0 in name.2.cso: the first drop marks it.
+    uint64_t split = blocks;
+    for (uint64_t b = 1; b < blocks; ++b)
+        if ((index[b] & kOffsetMask) < (index[b - 1] & kOffsetMask)) { split = b; break; }
+    std::vector<Part> parts;
+    Part p1;
+    p1.file = std::move(first);
+    p1.count = split;
+    p1.index.assign(index.begin(), index.begin() + ptrdiff_t(split + 1));
+    parts.push_back(std::move(p1));
+    if (split < blocks) {
+        FilePtr f2 = open_part ? open_part(2) : nullptr;
+        if (!f2) { err = "the CSO image's second part (.2.cso) is missing"; return nullptr; }
+        Part p2;
+        p2.file = std::move(f2);
+        p2.first = split;
+        p2.count = blocks - split;
+        p2.index.assign(index.begin() + ptrdiff_t(split), index.end());
+        parts.push_back(std::move(p2));
+    }
+    return std::make_shared<CompressedImage>(Kind::cso, shift, std::move(parts), blocks);
+}
+
 } // namespace
 
-bool is_compressed_image(const uint8_t* head, size_t len) {
-    if (len < 4) return false;
-    const uint32_t m = get32(head);
-    return m == kCciMagic || m == kCsoMagic;
+const Format& cci_format() {
+    static const Format f = [] {
+        Format x{"CCI", "Compressed Xbox disc image (CCI)", FormatKind::Image, {".cci"}};
+        x.probe = probe_cci;
+        x.open = open_cci;
+        x.split_parts = true;
+        x.xbox_only = true;
+        return x;
+    }();
+    return f;
 }
 
-FilePtr open_compressed_image(FilePtr first, const std::function<FilePtr(int part)>& open_part, std::string& err) {
-    uint8_t h[24];
-    if (!first || !first->read_exact(0, h, sizeof h)) { err = "cannot read the image header"; return nullptr; }
-    const uint32_t magic = get32(h);
-
-    if (magic == kCciMagic) {
-        std::vector<Part> parts(1);
-        uint32_t shift = 0;
-        if (!parse_cci(std::move(first), 0, parts[0], shift, err)) return nullptr;
-        uint64_t blocks = parts[0].count;
-        for (int n = 2; open_part; ++n) {
-            FilePtr f = open_part(n);
-            if (!f) break;
-            Part p;
-            uint32_t s = 0;
-            if (!parse_cci(std::move(f), blocks, p, s, err)) { err += " (part " + std::to_string(n) + ")"; return nullptr; }
-            if (s != shift) { err = "CCI parts differ in index shift"; return nullptr; }
-            blocks += p.count;
-            parts.push_back(std::move(p));
-        }
-        return std::make_shared<CompressedImage>(Kind::cci, shift, std::move(parts), blocks);
-    }
-
-    if (magic == kCsoMagic) {
-        const uint32_t hsize = get32(h + 4);
-        if (hsize < 24 || get32(h + 0x10) != kBlock || h[0x14] != 2 || h[0x15] > 16) {
-            err = "unsupported CSO header (only version 2, LZ4, is read)";
-            return nullptr;
-        }
-        const uint32_t shift = h[0x15];
-        const uint64_t blocks = get64(h + 8) / kBlock;
-        std::vector<uint32_t> index;
-        if (!read_index(*first, hsize, blocks + 1, index)) { err = "damaged CSO index"; return nullptr; }
-        // The offsets restart at 0 in name.2.cso: the first drop marks it.
-        uint64_t split = blocks;
-        for (uint64_t b = 1; b < blocks; ++b)
-            if ((index[b] & kOffsetMask) < (index[b - 1] & kOffsetMask)) { split = b; break; }
-        std::vector<Part> parts;
-        Part p1;
-        p1.file = std::move(first);
-        p1.count = split;
-        p1.index.assign(index.begin(), index.begin() + ptrdiff_t(split + 1));
-        parts.push_back(std::move(p1));
-        if (split < blocks) {
-            FilePtr f2 = open_part ? open_part(2) : nullptr;
-            if (!f2) { err = "the CSO image's second part (.2.cso) is missing"; return nullptr; }
-            Part p2;
-            p2.file = std::move(f2);
-            p2.first = split;
-            p2.count = blocks - split;
-            p2.index.assign(index.begin() + ptrdiff_t(split), index.end());
-            parts.push_back(std::move(p2));
-        }
-        return std::make_shared<CompressedImage>(Kind::cso, shift, std::move(parts), blocks);
-    }
-
-    err = "not a CCI or CSO image";
-    return nullptr;
-}
-
-bool split_part_name(std::string_view path, std::string& stem, int& part, std::string& ext) {
-    const size_t dot = path.rfind('.');
-    if (dot == std::string_view::npos || dot == 0) return false;
-    std::string e(path.substr(dot));
-    for (char& c : e) c = char(std::tolower((unsigned char)c));
-    if (e != ".cci" && e != ".cso") return false;
-    size_t d = dot;
-    while (d > 0 && std::isdigit((unsigned char)path[d - 1])) --d;
-    if (d == dot || dot - d > 2 || d == 0 || path[d - 1] != '.') return false;
-    part = std::stoi(std::string(path.substr(d, dot - d)));
-    if (part < 1) return false;
-    stem = std::string(path.substr(0, d - 1));
-    ext = std::string(path.substr(dot));
-    return true;
+const Format& cso_format() {
+    static const Format f = [] {
+        Format x{"CSO", "Compressed Xbox disc image (CSO, LZ4)", FormatKind::Image, {".cso"}};
+        x.probe = probe_cso;
+        x.open = open_cso;
+        x.split_parts = true;
+        x.xbox_only = true;
+        return x;
+    }();
+    return f;
 }
 
 int lz4_decode_block(const uint8_t* src, size_t n, uint8_t* dst, size_t cap) {
