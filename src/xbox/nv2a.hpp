@@ -209,6 +209,19 @@ static constexpr uint32_t TV_VSYNC_D = 0x728;  // TV vsync delay
 
 // ========================== NV2A State =====================================
 
+// The display width an AV mode names (AvSetDisplayMode's Mode, bits 8..15:
+// the kernel's mode table index, as the AV_MODE_* values Cxbx-Reloaded's
+// EmuKrnlAvModes.h lists), 0 for an index not listed there.
+inline uint32_t av_mode_width(uint32_t mode) {
+    switch ((mode >> 8) & 0xFFu) {
+    case 0x01: case 0x03: case 0x05: case 0x07: case 0x0D: case 0x0E: case 0x0F: case 0x10: return 640;
+    case 0x02: case 0x04: case 0x06: case 0x08: return 720;
+    case 0x0A: return 1280;
+    case 0x0C: return 1920;
+    default: return 0;
+    }
+}
+
 struct Nv2aState {
     // --- Per-block register arrays (indexed by block-relative offset / 4) ---
     static constexpr uint32_t PMC_COUNT     = 0x400  / 4;  // 256 slots
@@ -402,9 +415,23 @@ struct Nv2aState {
     // 525-line timing) unless the Xbox setup sets another (setup.hpp
     // xbox_set_refresh: the video standard, the encoder's programmed timing).
     uint64_t refresh_num = 60000, refresh_den = 1001;
-    // Lines a frame for the RASTER register: 625 at 50 Hz, else 525
-    // (assumed from the TV standard; the CRTC's vertical total is not read).
+    // Lines a frame for the RASTER register when no kernel programmed the
+    // CRTC (raster_total): set with the refresh rate (setup.hpp
+    // xbox_set_refresh): the encoder's V_LINESI, the HLE display mode's
+    // (750 at 720p, 1125 at 1080i), else 625 at 50 Hz and 525 otherwise.
     uint32_t raster_lines = 525;
+    // The lines RASTER counts through between vblanks: a kernel-programmed
+    // CRTC's vertical total (CR06 with its overflow bits in CR07 / CR25, VGA
+    // units: the total less two) when the CRTC is in the TV / flat-panel mode
+    // (CR28 depth set) and no HLE display mode is set, else raster_lines.
+    // For 1080i the count is per vblank period, not per field: the field
+    // timing is not modelled.
+    uint32_t raster_total() const {
+        if (av_pitch || !(crtc_cr[0x28] & 3)) return raster_lines;
+        const uint32_t vt = crtc_cr[0x06] | uint32_t(crtc_cr[0x07] & 0x01) << 8 | uint32_t(crtc_cr[0x07] & 0x20) << 4 |
+                            uint32_t(crtc_cr[0x25] & 0x01) << 10;
+        return vt ? vt + 2 : raster_lines;
+    }
     // Ticks between vblanks at the refresh rate (VBLANK_PERIOD without a
     // device clock).
     uint32_t vblank_period() const {
@@ -1169,10 +1196,10 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PCRTC (0x600000) ---
     if (off >= 0x600000 && off < 0x601000) {
         uint32_t r = off - 0x600000;
-        // RASTER: current scanline (computed from vblank_counter).
-        // NTSC: 525 lines total, 480 visible. Map counter to scanline.
+        // RASTER: the current scanline, from vblank_counter over the
+        // frame's lines (raster_total).
         if (r == pcrtc::RASTER) {
-            uint32_t line = uint32_t(uint64_t(nv->vblank_counter) * nv->raster_lines / nv->vblank_period());
+            uint32_t line = uint32_t(uint64_t(nv->vblank_counter) * nv->raster_total() / nv->vblank_period());
             return line;
         }
         if (r / 4 < Nv2aState::PCRTC_COUNT) return nv->pcrtc_regs[r / 4];

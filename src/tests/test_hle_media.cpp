@@ -228,7 +228,7 @@ void test_video_standard() {
         memcpy(&mode, xbe::pptr(*sys.exec, xbe::KDATA_HalBootSMCVideoMode()), 4);
         const uint32_t caps = xbe::hle_av_capabilities(heap, mode);
         sys.hw->nv2a.refresh_num = sys.hw->nv2a.refresh_den = 0;
-        xbe::hle_av_mode_refresh(heap, mode, 0x12, 640 * 4);                  // a 640-wide 32-bit SD front buffer
+        xbe::hle_av_mode_refresh(heap, mode, 0, 0x12, 640 * 4);               // a 640-wide 32-bit SD front buffer
         const bool ok = heap.av_region == c.region && (caps & 0x00C00F00u) == ((c.region & 0x00C00F00u) | (c.flag60 ? 0x00400000u : 0)) &&
                         ((vf & 0x00400000u) != 0) == c.flag60 &&
                         sys.hw->nv2a.refresh_num == c.num && sys.hw->nv2a.refresh_den == c.den;
@@ -236,8 +236,25 @@ void test_video_standard() {
                     (unsigned long long)sys.hw->nv2a.refresh_num, (unsigned long long)sys.hw->nv2a.refresh_den);
         check(ok, c.what);
         if (c.std == xbox::VideoStandard::PalI && !c.pal60) {
-            xbe::hle_av_mode_refresh(heap, mode, 0x12, 1280 * 4);              // HD is 59.94 Hz
+            xbe::hle_av_mode_refresh(heap, mode, 0, 0x12, 1280 * 4);           // HD is 59.94 Hz
             check(sys.hw->nv2a.refresh_num == 60000, "  ... a 1280-wide mode at 59.94 Hz");
+        }
+        if (c.std == xbox::VideoStandard::Auto) {
+            // RASTER's lines a frame follow the mode: 750 at 720p, 1125 at
+            // 1080i (also a 1080i field buffer: half the pitch, the mode's
+            // width), 525 for SD at 59.94 Hz.
+            xbe::hle_av_mode_refresh(heap, mode, 0, 0x12, 1280 * 4);
+            const uint32_t l720 = sys.hw->nv2a.raster_total();
+            xbe::hle_av_mode_refresh(heap, mode, 0, 0x12, 1920 * 4);
+            const uint32_t l1080 = sys.hw->nv2a.raster_total();
+            xbe::hle_av_mode_refresh(heap, mode, 0x0C000000u | 0x0C00u, 0x12, 1920 * 2);
+            const uint32_t l1080f = sys.hw->nv2a.raster_total();
+            xbe::hle_av_mode_refresh(heap, mode, 0, 0x12, 640 * 4);
+            const uint32_t l480 = sys.hw->nv2a.raster_total();
+            char what[96];
+            std::snprintf(what, sizeof what, "  ... RASTER lines: 720p %u, 1080i %u (field buffer %u), SD %u", l720, l1080,
+                          l1080f, l480);
+            check(l720 == 750 && l1080 == 1125 && l1080f == 1125 && l480 == 525, what);
         }
         sys.shutdown();
     }

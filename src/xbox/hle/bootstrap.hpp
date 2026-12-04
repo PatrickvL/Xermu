@@ -841,8 +841,8 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.exec->irq_user    = &sys;
     sys.hle_heap.nv2a_ptr = &sys.hw->nv2a;  // for PRAMIN mapping in MmClaimGpuInstanceMemory
     sys.hle_heap.smbus_ptr = &sys.hw->smbus;   // HalRead/WriteSMBusValue reach the SMBus devices
-    sys.hle_heap.set_refresh = [](void* u, uint64_t num, uint64_t den) {
-        xbox_set_refresh(static_cast<XboxHardware*>(u), num, den);
+    sys.hle_heap.set_refresh = [](void* u, uint64_t num, uint64_t den, uint32_t lines) {
+        xbox_set_refresh(static_cast<XboxHardware*>(u), num, den, lines);
     };
     sys.hle_heap.set_refresh_user = sys.hw;
     {

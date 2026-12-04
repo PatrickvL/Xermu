@@ -203,6 +203,19 @@ void test_video_standard() {
         const double hz50 = double(m.hw->nv2a.refresh_num) / double(m.hw->nv2a.refresh_den);
         std::snprintf(what, sizeof what, "Conexant 864 x 625 at PAL line time: %.3f Hz (50)", hz50);
         check(hz50 > 49.99 && hz50 < 50.01, what);
+        // A kernel-programmed CRTC (TV / flat-panel mode, CR28 depth set):
+        // RASTER counts its vertical total, 750 for 720p (oxkrnl's vt = 748:
+        // CR06 0xEC, CR07 bit 5 for bit 9), whatever the
+        // encoder's line count.
+        auto& nv = m.hw->nv2a;
+        nv.crtc_cr[0x06] = 748 & 0xFF; nv.crtc_cr[0x07] = 0x20; nv.crtc_cr[0x25] = 0; nv.crtc_cr[0x28] = 0x83;
+        std::snprintf(what, sizeof what, "CRTC vertical total 748 + 2: RASTER counts %u lines (750)", nv.raster_total());
+        check(nv.raster_total() == 750, what);
+        nv.crtc_cr[0x06] = (1125 - 2) & 0xFF; nv.crtc_cr[0x07] = 0x00; nv.crtc_cr[0x25] = 0x01;   // 1123 = 0x463
+        std::snprintf(what, sizeof what, "CRTC vertical total 1123 + 2 (bit 10 in CR25): %u lines (1125)", nv.raster_total());
+        check(nv.raster_total() == 1125, what);
+        nv.crtc_cr[0x28] = 0;
+        check(nv.raster_total() == 625, "CRTC not in the TV mode: the encoder's 625 lines");
     }
     {
         Machine m(xbox::VideoStandard::PalI, true);

@@ -203,19 +203,6 @@ struct DisplayMode {
     uint32_t bpp() const { return format == Nv2aVkRenderer::DisplayFormat::X8R8G8B8 ? 4 : 2; }
 };
 
-// The display width an AV mode names (its bits 8..15, the kernel's mode
-// table index; the AV_MODE_* values Cxbx-Reloaded's EmuKrnlAvModes.h
-// lists), 0 for an index not listed there.
-inline uint32_t av_mode_width(uint32_t mode) {
-    switch ((mode >> 8) & 0xFFu) {
-    case 0x01: case 0x03: case 0x05: case 0x07: case 0x0D: case 0x0E: case 0x0F: case 0x10: return 640;
-    case 0x02: case 0x04: case 0x06: case 0x08: return 720;
-    case 0x0A: return 1280;
-    case 0x0C: return 1920;
-    default: return 0;
-    }
-}
-
 inline DisplayMode display_mode(const Nv2aState& nv) {
     DisplayMode m;
     m.start = nv.pcrtc_regs[pcrtc::START / 4];

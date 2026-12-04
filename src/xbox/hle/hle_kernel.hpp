@@ -757,10 +757,11 @@ struct XbeHeap {
     // machine was set up with (XboxHardware::video_standard), or the
     // imported EEPROM's.  NTSC-M by default.
     uint32_t av_region = 0x00400100;
-    // The NV2A's refresh rate (xbox_set_refresh, set during boot): the HLE
-    // kernel sets it for the mode AvSetDisplayMode sets, as it does not
-    // program the encoder.
-    void (*set_refresh)(void* user, uint64_t num, uint64_t den) = nullptr;
+    // The NV2A's refresh rate and RASTER lines a frame (xbox_set_refresh,
+    // set during boot; lines 0: by the rate): the HLE kernel sets them for
+    // the mode AvSetDisplayMode sets, as it programs neither the encoder nor
+    // the CRTC.
+    void (*set_refresh)(void* user, uint64_t num, uint64_t den, uint32_t lines) = nullptr;
     void* set_refresh_user = nullptr;
     // The device clock (XboxHardware::device_time, ticking at
     // DEVICE_TICKS_PER_SECOND), set during boot: kernel time follows it, so
@@ -4021,21 +4022,28 @@ inline void hle_av_encoder_option(xbox::SmbusState* s, uint32_t option, uint32_t
     }
 }
 
-// The refresh rate of the mode AvSetDisplayMode sets (the HLE programs no
-// encoder, whose timing would give it): 720p / 1080i (1280 or more wide)
-// 59.94 Hz; SD modes 50 Hz on PAL-I unless PAL-60 (the user's 60 Hz flag,
-// 0x00400000) is set, else 59.94 Hz.  As oxkrnl's mode choice.
-inline void hle_av_mode_refresh(const XbeHeap& heap, uint32_t smc_video_mode, uint32_t format, uint32_t pitch) {
+// The refresh rate and RASTER lines a frame of the mode AvSetDisplayMode
+// sets (the HLE programs no encoder or CRTC, whose timing would give them):
+// 720p / 1080i 59.94 Hz with 750 / 1125 lines (the SMPTE 296M / 274M
+// totals); SD modes 50 Hz on PAL-I unless PAL-60 (the user's 60 Hz flag,
+// 0x00400000) is set, else 59.94 Hz, with 625 / 525 lines.  As oxkrnl's
+// mode choice.  The width is the AV mode's (av_mode_width), else the
+// pitch's: a field-rendered buffer's pitch is half its line's.
+inline void hle_av_mode_refresh(const XbeHeap& heap, uint32_t smc_video_mode, uint32_t mode, uint32_t format,
+                                uint32_t pitch) {
     if (!heap.set_refresh) return;
     uint32_t bytes = 4;
     switch (format) {
     case 0x02: case 0x03: case 0x10: case 0x1C: case 0x05: case 0x11: bytes = 2; break;
     default: break;
     }
+    uint32_t width = xbox::av_mode_width(mode);
+    if (!width) width = pitch / bytes;
+    const uint32_t lines = width >= 1920 ? 1125 : width >= 1280 ? 750 : 0;
     const uint32_t caps = hle_av_capabilities(heap, smc_video_mode);
-    const bool pal50 = pitch / bytes < 1280 && (caps & 0xF00) == 0x300 /*PAL-I*/ && !(caps & 0x00400000);
-    if (pal50) heap.set_refresh(heap.set_refresh_user, 50, 1);
-    else heap.set_refresh(heap.set_refresh_user, 60000, 1001);
+    const bool pal50 = width < 1280 && (caps & 0xF00) == 0x300 /*PAL-I*/ && !(caps & 0x00400000);
+    if (pal50) heap.set_refresh(heap.set_refresh_user, 50, 1, 0);
+    else heap.set_refresh(heap.set_refresh_user, 60000, 1001, lines);
 }
 
 // The DVD tray state HalReadSMCTrayState reports: the SMC's tray register
@@ -4390,7 +4398,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             xlog::print(xlog::Level::info, "[hle] AvSetDisplayMode: pitch %u (format %X) needs an HDTV or VGA pack: refused\n",
                         stack_arg(exec, 4), stack_arg(exec, 3));
         } else if (heap->nv2a_ptr) {
-            hle_av_mode_refresh(*heap, smc_mode, stack_arg(exec, 3), stack_arg(exec, 4));
+            hle_av_mode_refresh(*heap, smc_mode, stack_arg(exec, 2), stack_arg(exec, 3), stack_arg(exec, 4));
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             const uint32_t fb = stack_arg(exec, 5);
             nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;

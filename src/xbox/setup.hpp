@@ -465,13 +465,14 @@ inline uint32_t hw_ide_pio_cost(uint16_t port, unsigned size, void* user) {
     return ide_pio_cost(hw->pci.config[0][9][0], primary ? 0 : 1, ch.bus.sel, data, size);
 }
 
-// The refresh rate (vblank) in Hz: num / den.  Below 55 Hz the RASTER
-// register counts 625 lines a frame, else 525 (assumed from the TV
-// standards; the CRTC's vertical total is not read).
-inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den) {
+// The refresh rate (vblank) in Hz: num / den, and the lines a frame the
+// RASTER register counts (Nv2aState::raster_lines; a kernel-programmed
+// CRTC's vertical total takes precedence, raster_total).  `lines` 0: 625
+// below 55 Hz, else 525 (assumed from the TV standards).
+inline void xbox_set_refresh(XboxHardware* hw, uint64_t num, uint64_t den, uint32_t lines = 0) {
     hw->nv2a.refresh_num = num;
     hw->nv2a.refresh_den = den;
-    hw->nv2a.raster_lines = num * 100 < den * 5500 ? 625 : 525;
+    hw->nv2a.raster_lines = lines ? lines : num * 100 < den * 5500 ? 625 : 525;
 }
 
 // The guest wrote video encoder registers.  On the Conexant encoder the
@@ -493,7 +494,7 @@ inline void hw_encoder_written(void* user) {
     if (!h_clki || !v_linesi || !pll) return;
     const uint64_t num = pll * 2'250'000ull, den = 65536ull * h_clki * v_linesi;
     if (num < 20 * den || num > 100 * den) return;
-    xbox_set_refresh(hw, num, den);
+    xbox_set_refresh(hw, num, den, uint32_t(v_linesi));
 }
 
 // The video standard asked for (XboxHardware::video_standard_requested,
