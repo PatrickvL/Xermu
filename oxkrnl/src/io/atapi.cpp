@@ -65,21 +65,32 @@ constexpr UCHAR DEVICE_SLAVE = 0xB0;   // DEV bit: device 1
 // Largest DRQ block the driver offers: 31 whole sectors, even as ATAPI wants.
 constexpr USHORT ATAPI_BYTE_LIMIT = 0xF800;
 
-constexpr ULONG ATAPI_SPIN_LIMIT = 10'000'000;   // bound polling so a missing drive fails
+// How long a command may keep BSY set before the driver gives up: the IDE
+// channel's command timeout (idex.cpp, IDE_TIMEOUT_SECONDS).  10 s is an
+// estimate, not a measured retail value.  A bound in time, not in status
+// reads: what one read costs depends on the bus model, and a drive that
+// positions and reads for seconds (a long DMA read with accurate DVD timing)
+// must not time out early.
+constexpr ULONGLONG ATAPI_BUSY_TIMEOUT_SECONDS = 10;
 
 // Wait until BSY clears; the status then, or 0xFF on a timeout or floating bus.
+// Any IRQL: the performance counter (the ACPI PM timer) is read directly.
 UCHAR WaitNotBusy()
 {
-	for (ULONG i = 0; i < ATAPI_SPIN_LIMIT; ++i) {
-		UCHAR status = inb(REG_STATUS);
+	const ULONGLONG start = KeQueryPerformanceCounter();
+	const ULONGLONG limit = ATAPI_BUSY_TIMEOUT_SECONDS * KeQueryPerformanceFrequency();
+	for (;;) {
+		const UCHAR status = inb(REG_STATUS);
 		if (status == 0xFF) {
 			return 0xFF;   // no device
 		}
 		if (!(status & X_STATUS_BSY)) {
 			return status;
 		}
+		if (KeQueryPerformanceCounter() - start > limit) {
+			return 0xFF;
+		}
 	}
-	return 0xFF;
 }
 
 // Status settles 400 ns after a device select: four alternate status reads.

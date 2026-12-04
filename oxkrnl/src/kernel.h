@@ -278,6 +278,7 @@ extern "C" PVOID XBOXAPI AvGetSavedDataAddress();
 extern "C" VOID XBOXAPI AvSetSavedDataAddress(PVOID address);
 extern "C" volatile ULONG KeTickCount;
 extern "C" ULONGLONG XBOXAPI KeQueryPerformanceCounter();
+extern "C" ULONGLONG XBOXAPI KeQueryPerformanceFrequency();
 extern "C" VOID XBOXAPI HalReturnToFirmware(ULONG routine);
 extern "C" NTSTATUS XBOXAPI HalReadSMBusValue(UCHAR address, UCHAR command, BOOLEAN read_word, ULONG* value);
 extern "C" NTSTATUS XBOXAPI HalWriteSMBusValue(UCHAR address, UCHAR command, BOOLEAN write_word, ULONG value);
