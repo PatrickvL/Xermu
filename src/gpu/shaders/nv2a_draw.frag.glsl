@@ -193,6 +193,14 @@ int address(int c, int size, uint mode) {
 // GAUSSIAN_3 (1 2 1, 2 4 2, 1 2 1) / 16, QUINCUNX 1/2 at the texel and 1/8 at
 // (±1, 0) and (±1, +1) (Texture_filter Convolution2DKernel*, Texture signed
 // component tests ConvolutionDomain).
+// The integer filter (sample_stage() sets it per stage): an unsigned 8-bit
+// colour texture filtered from 4 texels sums integers, S = sum of
+// wx * wy * byte with the 8-bit weights wx, wy in 0..256, as the NV2A's
+// fixed-point filter: one level's 8-bit result is (S + 32768) >> 16, an
+// exact half up.  sample_level() then returns S itself (exact as a float,
+// S < 2^24).
+bool g_tex_isum = false;
+
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
     uint base = TC_ON && g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
@@ -228,6 +236,9 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     // round(0xFF00 - 0xFE01 * 4 / 256)).
     vec3 f = linear ? floor((q - vec3(i0)) * 256.0) / 256.0 : vec3(0.0);
     uint corners = conv != 0u ? 9u : !linear ? 1u : TK_HAS_FILT_GENERIC && vol && s.z > 1u ? 8u : 4u;
+    bool isum = g_tex_isum && corners == 4u;
+    uvec2 fw = uvec2(f.xy * 256.0);
+    uvec4 sum = uvec4(0u);
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint c = 0u; c < corners; c++) {
         ivec3 o = conv != 0u ? ivec3(int(c % 3u) - 1, int(c / 3u) - 1, 0)
@@ -240,10 +251,11 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
         ivec3 i = i0 + o;
         ivec3 a = ivec3(address(i.x, is.x, modes.x), address(i.y, is.y, modes.y),
                         vol ? address(i.z, is.z, modes.z) : 0);
-        r += w * (any(lessThan(a, ivec3(0))) ? g_tex.border_color
-                                             : fetch(base, uint(a.x), uint(a.y), uint(a.z), ss));
+        vec4 t = any(lessThan(a, ivec3(0))) ? g_tex.border_color : fetch(base, uint(a.x), uint(a.y), uint(a.z), ss);
+        if (isum) sum += (o.x != 0 ? fw.x : 256u - fw.x) * (o.y != 0 ? fw.y : 256u - fw.y) * uvec4(round(t * 255.0));
+        else r += w * t;
     }
-    return r;
+    return isum ? vec4(sum) : r;
 }
 
 // Cube map face (+X, -X, +Y, -Y, +Z, -Z) and its [0, 1] coordinates for a
@@ -428,6 +440,8 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         }
     }
     if (!TK_HAS_LINEAR) linear = false;   // point sampling only (filter class 1)
+    g_tex_isum = linear && conv == 0u && dfmt == 0u && !g_tex.wide16 && g_tex.signed_mask == 0u &&
+                 g_tex.d.dims != 3u;
     vec4 r = vec4(0.0);
     [[dont_unroll]] for (uint i = 0u; i < nlev; i++) {
         uint l = i == 0u ? l0 : l1;
@@ -441,7 +455,9 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // -1 afterwards (Texture_filter FilterTie_A8R8G8B8, _Signed).
         uint sm = g_tex.signed_mask;
         bvec4 sg = bvec4((sm & 2u) != 0u, (sm & 4u) != 0u, (sm & 8u) != 0u, (sm & 1u) != 0u);
-        if (linear || nlev == 2u || conv != 0u)
+        // (The integer filter's sums: one level's S, or two levels' blended.)
+        if (g_tex_isum) r = floor(r / 65536.0 + 0.5) / 255.0;
+        else if (linear || nlev == 2u || conv != 0u)
             r = mix(floor(r * 255.0 + 0.5) / 255.0, floor(r * 127.0 + 0.5) / 127.0, sg);
         r = mix(r, max(r, vec4(-1.0)), sg);
     }
