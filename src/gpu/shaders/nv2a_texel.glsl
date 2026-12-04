@@ -15,6 +15,10 @@
 // decode jobs.  Binding 7: the arena of decoded texels, each level's stored size
 // (borders included) in x, y, z order.
 const uint TC_NONE        = 0xFFFFFFFFu;
+// Specialization constant 7: the cache is on (the renderer sets it).  Off,
+// the driver drops the cached paths and the shader is the one without the
+// cache.
+layout(constant_id = 7) const bool TC_ON = true;
 const uint TC_SLOT_DW     = 16u;
 const uint TC_MAX_DRAWS   = 1024u;
 const uint TC_REC_DW      = TC_SLOT_DW + TC_MAX_DRAWS * 4u;
@@ -93,7 +97,7 @@ vec4 texel(uint base, uint x, uint y, uint z, uvec3 s) {
     uvec4 c = uvec4(0u);
     bool bytes = false;                   // c: the texel's 8-bit channels
 #ifndef NV2A_TEXCACHE_DECODE
-    if (g_tex.crec != TC_NONE) {
+    if (TC_ON && g_tex.crec != TC_NONE) {
         uint i = base + (z * s.y + y) * s.x + x;
         if (g_tex.ckind == 1u) {          // RGBA8
             c = (uvec4(tca.d[g_tex.cbase + i]) >> uvec4(0u, 8u, 16u, 24u)) & 0xFFu;

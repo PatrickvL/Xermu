@@ -719,6 +719,12 @@ VkPipeline Nv2aVkRenderer::create_graphics_pipeline(const uint32_t* vs, size_t v
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = fm;
     stages[1].pName = "main";
+    // Constant 7: the texture cache on (nv2a_texel.glsl TC_ON); other
+    // fragment shaders do not declare it.
+    const VkBool32 tc_on = texcache.enabled ? VK_TRUE : VK_FALSE;
+    const VkSpecializationMapEntry tc_entry = { 7, 0, sizeof(VkBool32) };
+    const VkSpecializationInfo frag_spec = { 1, &tc_entry, sizeof(VkBool32), &tc_on };
+    stages[1].pSpecializationInfo = &frag_spec;
 
     VkPipelineVertexInputStateCreateInfo vi = {};
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;

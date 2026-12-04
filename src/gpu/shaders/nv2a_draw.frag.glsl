@@ -186,7 +186,7 @@ int address(int c, int size, uint mode) {
 // component tests ConvolutionDomain).
 vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint conv) {
     uvec3 s = max(g_tex.size >> level, uvec3(1u));
-    uint base = g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
+    uint base = TC_ON && g_tex.crec != TC_NONE ? cached_level_base(face, level) : level_base(face, level);
     ivec3 is = ivec3(s);
     uvec3 ss = level_size(level);
     bool vol = g_tex.d.dims == 3u && !g_tex.shadow;
@@ -287,7 +287,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     tex_setup(fmt, ds(g_draw, DS_TEX_OFFSET + t), dext(g_draw, EXT_TEX_CONTROL1 + t),
               dext(g_draw, EXT_TEX_PALETTE + t), ds(g_draw, DS_TEX_IMAGE_RECT + t));
     // The decoded-texture cache's record for this draw's stage, if any.
-    if (tct.d[0] != 0u) {
+    if (TC_ON && tct.d[0] != 0u) {
         uint rec = tct.d[TC_SLOT_DW + g_draw * 4u + t];
         if (rec != TC_NONE) {
             g_tex.crec = rec;
