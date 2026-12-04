@@ -781,6 +781,7 @@ static void test_media_control() {
         MediaControl::Event ev = m.tick(p, 16, false);   // opened: the disc goes in, the button again
         CHECK(ev.inserted == "disc2.iso" && p.disc == "disc2.iso" && !p.open && m.busy());
         CHECK(m.tick(p, 32, false).notice.empty() && !m.busy() && p.presses == 2);
+        p.answers = false;
         CHECK(m.eject(p, 40).notice.empty());
         CHECK(m.eject(p, 41).notice == "The tray is still moving");   // busy until the kernel answers
     }
@@ -813,6 +814,17 @@ static void test_media_control() {
         CHECK(m.tick(p, 500, false, 1000 + MediaControl::kWallBackstopMs - 1).notice.empty() && m.busy());
         CHECK(m.tick(p, 500, true, 1000 + 2 * MediaControl::kWallBackstopMs).notice.empty() && m.busy());
         CHECK(!m.tick(p, 500, false, 1000 + 2 * MediaControl::kWallBackstopMs + 1).notice.empty() && !m.busy());
+    }
+    // A press before any tick has seen the last one answered (the tray state
+    // read directly, then the next click in the same frame): taken, not
+    // refused as "still moving".
+    {
+        FakePanel p;
+        MediaControl m;
+        CHECK(m.eject(p, 0).notice.empty() && p.open);
+        CHECK(m.eject(p, 1).notice.empty() && !p.open && p.presses == 2);
+        CHECK(m.swap(p, "d.iso", 2).notice.empty() && p.open && m.swapping());
+        CHECK(m.eject(p, 3).notice == "The tray is still moving");   // the swap's insert needs its tick
     }
     // The machine takes the press late (the end of a long time slice): the
     // kernel's time to answer counts from then, not from the click.

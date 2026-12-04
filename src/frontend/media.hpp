@@ -59,6 +59,7 @@ public:
     // The eject button: the tray opens if closed, closes if open.  now_ms:
     // guest time; wall_ms: the wall clock (0: no backstop).
     Event eject(MediaPort& m, uint64_t now_ms, uint64_t wall_ms = 0) {
+        settle(m);
         if (busy()) return {"The tray is still moving", {}};
         want_open_ = !m.tray_open();
         m.press_eject();
@@ -68,6 +69,7 @@ public:
     // Put `path` in the drive: open the tray (if closed), swap the disc,
     // close the tray.
     Event swap(MediaPort& m, const std::string& path, uint64_t now_ms, uint64_t wall_ms = 0) {
+        settle(m);
         if (busy()) return {"The tray is still moving", {}};
         path_ = path;
         if (!m.tray_open()) {
@@ -115,6 +117,15 @@ private:
     uint64_t    wall_deadline_ = 0, last_wall_ = 0;
     std::string path_;
 
+    // A press may come before the next tick has seen the tray arrive (the UI
+    // reads the tray state itself, and a menu click can follow in the same
+    // frame): a toggle or the closing of a swap whose tray is where it was
+    // sent is done, not still moving.  (The opening of a swap still needs its
+    // tick: that inserts the disc.)
+    void settle(const MediaPort& m) {
+        if ((phase_ == Phase::Toggle || phase_ == Phase::SwapClose) && m.tray_open() == want_open_)
+            phase_ = Phase::Idle;
+    }
     void begin(Phase p, uint64_t now_ms, uint64_t wall_ms) {
         phase_ = p;
         deadline_ms_ = now_ms + kAnswerMs;
