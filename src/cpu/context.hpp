@@ -3,6 +3,8 @@
 #include <cstddef>
 #include "mmio.hpp"
 
+struct CpuStats;
+
 // ---------------------------------------------------------------------------
 // Software TLB for VA→PA translation when paging (CR0.PG) is enabled.
 // Direct-mapped, indexed by VPN & MASK. Separate read/write arrays so that
@@ -25,12 +27,19 @@ struct SoftTlb {
     // tests that check guest time does not depend on the TLB size).  Traces
     // bake it in: set it before any are built.
     uint32_t mask = SIZE - 1;
+    // Hits counted by JIT code built with XERMU_CPU_STATS on (cpu_stats.hpp):
+    // [0] reads, [1] writes.
+    uint64_t hits[2] = {};
+    // Flushes (cpu_stats.hpp); counted always, they are rare.
+    uint64_t flushes = 0, va_flushes = 0;
 
     void flush() {
+        ++flushes;
         for (auto& e : read_tlb)  e.tag = INVALID_TAG;
         for (auto& e : write_tlb) e.tag = INVALID_TAG;
     }
     void flush_va(uint32_t va) {
+        ++va_flushes;
         uint32_t vpn = va >> 12;
         uint32_t idx = vpn & mask;
         if (read_tlb[idx].tag == vpn)  read_tlb[idx].tag = INVALID_TAG;
@@ -250,6 +259,9 @@ struct alignas(16) GuestContext {
     // iteration (link_budget).
     bool      cycle_time  = false;
     int64_t   cycles_left = 0;
+
+    // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
+    CpuStats* stats = nullptr;
 };
 
 static_assert(offsetof(GuestContext, gp)           ==  0);

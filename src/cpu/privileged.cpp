@@ -736,6 +736,7 @@ void Executor::handle_privileged() {
         if (hle_handler && vector == hle_vector) {
             uint32_t ordinal = ctx.gp[GP_EAX];
             ctx.eip += insn.length; // advance past INT
+            if (stats) stats->add(CpuStats::HLE_CALL);
             if (hle_handler(*this, ordinal, hle_user)) {
                 hle_halted_ = ctx.halted;
                 return;

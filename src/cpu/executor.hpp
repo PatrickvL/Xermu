@@ -1,5 +1,6 @@
 #pragma once
 #include "context.hpp"
+#include "cpu_stats.hpp"
 #include "code_cache.hpp"
 #include "trace.hpp"
 #include "trace_builder.hpp"
@@ -9,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
+#include <memory>
 #include <mutex>
 #include <unordered_set>
 #include <vector>
@@ -285,6 +287,12 @@ struct Executor {
     static thread_local bool tl_device_thread;
     uint64_t traces_built   = 0;  // statistics (tests, diagnostics)
     uint64_t stale_builds   = 0;  // traces whose code was written while built
+    // XERMU_CPU_STATS (cpu_stats.hpp): the counters, or null when off (also
+    // in ctx.stats); cpu_stats_tick reports a window when it is over, and
+    // destroy() the total.
+    std::unique_ptr<CpuStats> stats;
+    void cpu_stats_tick();
+    void report_cpu_stats(bool total);
     // Stores by host code (HLE, devices) through phys into a protected page.
     std::atomic<uint64_t> phys_write_faults{0};
     // Test hook: called on the CPU thread after a trace is built from a copy

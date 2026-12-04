@@ -19,6 +19,7 @@
 #include "trace_builder.hpp"
 #include "cycle_cost.hpp"
 #include "executor.hpp"
+#include "cpu_stats.hpp"
 #include <algorithm>
 #include <cstring>
 
@@ -160,6 +161,7 @@ uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access) {
     uint32_t size = access & MEM_ACCESS_SIZE_MASK;
     if (size > sizeof(ctx->bounce)) size = sizeof(ctx->bounce);
     const uint32_t first = GUEST_PAGE_SIZE - (va & (GUEST_PAGE_SIZE - 1));
+    if (ctx->stats) ctx->stats->add(CpuStats::SPLIT_ACCESS);
 
     uint32_t pa1 = translate_va_jit(ctx, va, write);
     if (ctx->stop_reason != StopReason::none) return 0;
@@ -197,6 +199,7 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
     auto& te = is_write ? tlb->write_tlb[tlb_idx] : tlb->read_tlb[tlb_idx];
     if (te.tag == vpn)
         return te.pa_page | (va & 0xFFF);
+    if (ctx->stats) ctx->stats->add(CpuStats::TLB_MISS);
 
     uint32_t pdir_pa = alias_pa(*ctx, cr3 & GUEST_PAGE_MASK);
     uint32_t pdi     = (va >> 22) & 0x3FF;
@@ -249,6 +252,7 @@ uint32_t translate_va_jit(GuestContext* ctx, uint32_t va, uint32_t is_write) {
 
 fault_prot:
     // Page present but protection violation (e.g. write to read-only page).
+    if (ctx->stats) ctx->stats->add(CpuStats::TLB_WALK_FAULT);
     ctx->cr2 = va;
     ctx->pf_error_code = 1u | (is_write ? 2u : 0u);  // P=1, W/R, U/S=0
     ctx->stop_reason = StopReason::page_fault;
@@ -256,6 +260,7 @@ fault_prot:
 
 fault_np:
     // Page not present — deliver #PF to guest kernel.
+    if (ctx->stats) ctx->stats->add(CpuStats::TLB_WALK_FAULT);
     ctx->cr2 = va;
     ctx->pf_error_code = (is_write ? 2u : 0u);  // P=0, W/R, U/S=0
     ctx->stop_reason = StopReason::page_fault;

@@ -211,6 +211,7 @@ template <class Sink> void shl(Sink& s, Gpr dst, uint8_t count) {        // C1 /
     s.emit8(count);
 }
 template <class Sink> void inc(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 0, r.code()); }  // FF /0
+template <class Sink> void inc_qword(Sink& s, const Mem& m) { detail::op_mem(s, true, 0xFF, 0, m); }  // REX.W FF /0
 template <class Sink> void dec(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 1, r.code()); }  // FF /1
 template <class Sink> void test(Sink& s, Gpr a, Gpr b) {                  // 85 /r
     detail::op_rr(s, a.wide, 0x85, b.code(), a.code());

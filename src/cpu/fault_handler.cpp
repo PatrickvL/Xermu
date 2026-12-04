@@ -201,8 +201,23 @@ static Trace* find_trace(Executor& exec, const uint8_t* rip) {
     return exec.trace_at(rip);
 }
 
+static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs);
+
+// XERMU_CPU_STATS: the time spent here (the causes are counted inside).
 Result handle(Executor& executor, const Info& info, HostRegs& regs) {
+    CpuStats* stats = executor.stats.get();
+    if (!stats) return handle_fault(executor, info, regs);
+    const uint64_t t0 = CpuStats::now_ns();
+    const Result r = handle_fault(executor, info, regs);
+    stats->add_shared(CpuStats::FAULT_NS, CpuStats::now_ns() - t0);
+    return r;
+}
+
+static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs) {
     auto* exec = &executor;
+    auto count = [exec](CpuStats::Counter c) {
+        if (exec->stats) exec->stats->add_shared(c);
+    };
 
     // The trap after a data store into a code page: protect it again.
     if (info.kind == Kind::single_step && tl_smc_step.exec == exec) {
@@ -218,6 +233,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         Executor::MmioStep& st = exec->mmio_step_;
         if (!st.pending) return Result::not_handled;
         st.pending = false;
+        count(CpuStats::FAULT_MMIO_STEP);
         if (st.write)
             for (uint32_t off = 0; off < st.size;) {
                 const unsigned n = st.size - off >= 4 ? 4 : st.size - off >= 2 ? 2 : 1;
@@ -255,6 +271,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             }
         }
         if (!found) return Result::not_handled;
+        count(CpuStats::FAULT_OTHER);
 
         // Write stop_reason and next_eip into GuestContext via R13.
         auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
@@ -273,6 +290,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     // gets #UD at that instruction, like on real hardware.
     // -----------------------------------------------------------------------
     if (info.kind == Kind::illegal_instruction) {
+        count(CpuStats::FAULT_OTHER);
         auto rip = (uint8_t*)(uintptr_t)regs.rip;
         if (exec->cc.contains(rip)) {
             auto* gctx = reinterpret_cast<GuestContext*>(regs.gpr[13]);
@@ -329,8 +347,10 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
         if (phys_pa != ~0u) exec->phys_write_faults.fetch_add(1, std::memory_order_relaxed);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
-        if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa))
+        if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa)) {
+            count(CpuStats::FAULT_WATCH);
             return Result::resume;
+        }
         if (ram_pa != ~0u && exec->is_code_page(ram_pa)) {
             // Data that shares the page with code (common in XBE sections
             // that are writable and executable): if the store misses every
@@ -338,6 +358,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             // Only on the CPU thread, which owns the trace lists.
             if (exec->on_cpu_thread() && !tl_smc_step.exec &&
                 !exec->code_overlaps(ram_pa, store_bytes(regs.rip, ram_pa))) {
+                count(CpuStats::FAULT_SMC_DATA);
                 // Written this way too often: the page stays writable and
                 // its traces check their code instead.  The store runs again
                 // on the writable page; the running trace may go on (the
@@ -349,6 +370,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
                 regs.rflags |= 0x100;  // TF: trap after this one instruction
                 return Result::resume;
             }
+            count(CpuStats::FAULT_SMC_CODE);
             exec->code_page_written(ram_pa);
             if (!exec->on_cpu_thread()) return Result::resume;  // a device thread's write
             // A store into the trace that is running: let the store complete,
@@ -459,6 +481,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
             for (int i = 5; i < site->patch_len; ++i) site_ptr[i] = 0x90;
             site->rmw = false;
             site->patch_len = 0;  // later faults (none expected) are emulated
+            count(CpuStats::FAULT_MMIO_PATCHED);
             regs.rip = (uint64_t)(uintptr_t)site_ptr;
             return Result::resume;
         }
@@ -468,6 +491,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
     if (site->patch_len == 0 || site->rmw || slab_full) {
+        count(CpuStats::FAULT_MMIO_EMULATED);
         uint32_t mmio_pa = (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 
@@ -984,6 +1008,7 @@ Result handle(Executor& executor, const Info& info, HostRegs& regs) {
 
     // Step 8: Redirect RIP to the patched CALL so it executes on resume.
     regs.rip = (uint64_t)(uintptr_t)rip;
+    count(CpuStats::FAULT_MMIO_PATCHED);
 
     return Result::resume;
 }

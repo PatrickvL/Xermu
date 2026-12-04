@@ -17,6 +17,7 @@ struct Emitter {
     bool     paging   = false; // true when CR0.PG is set at build time
     uint32_t tlb_mask = 0;     // SoftTlb::mask (with paging)
     bool     mem_handlers = false; // MemoryMode::handlers: resolve every access
+    bool     count_tlb_hits = false; // XERMU_CPU_STATS: soft-TLB hits counted inline
     bool     link_back_edges = false; // budget-check backward link slots
     // Guest status flags live before / after the current instruction, and
     // whether the inline checks must preserve them (emit_park_flags).
@@ -1010,6 +1011,8 @@ inline uint8_t* emit_tlb_lookup_r14(Emitter& e, bool is_write, uint32_t straddle
     and_(e, R11d, int32_t(e.tlb_mask));
     cmp(e, R9d, mem(R10, R11, 8, int32_t(entries)));                      // tag
     uint8_t* miss = emit_jcc32(e, 0x5);  // JNE
+    if (e.count_tlb_hits)                // the flags are parked or dead here
+        inc_qword(e, mem(R10, int32_t(offsetof(SoftTlb, hits) + (is_write ? 8 : 0))));
     mov(e, R9d, mem(R10, R11, 8, int32_t(entries + 4)));                  // pa_page
     and_(e, R14d, 0xFFF);                                                 // R14D = PA
     or_(e, R14d, R9d);

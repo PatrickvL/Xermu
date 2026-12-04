@@ -239,6 +239,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.tlb_mask     = ctx->soft_tlb ? ctx->soft_tlb->mask : 0;
     e.mem_handlers = ctx->mem_handlers;
+    e.count_tlb_hits = ctx->stats != nullptr;
     e.link_back_edges = ctx->link_back_edges;
     // Without loop linking (Xbox spin heuristics) the budget is 0: no use.
     e.indirect_exit   = ctx->link_back_edges ? ctx->indirect_exit : nullptr;

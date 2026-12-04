@@ -343,6 +343,12 @@ bool Executor::init(MmioMap* mmio) {
     ctx.remap_size   = unpaged_aliases ? identity_remap_size : 0;
     ctx.remap_ram    = identity_remap_ram;
     ctx.phys_base    = (uint64_t)(uintptr_t)phys;
+    if (CpuStats::enabled()) {
+        if (!stats) stats = std::make_unique<CpuStats>();
+        MmioMap::count = true;
+        report_cpu_stats(false);   // starts the run (nothing to report yet)
+    }
+    ctx.stats = stats.get();
     // Loops are linked through budget-checked slots: a loop still returns to
     // the run loop every LINK_BUDGET iterations (or sooner, for the next
     // device tick), with EIP at its start, so the Xbox spin heuristics still
@@ -376,6 +382,7 @@ bool Executor::init(MmioMap* mmio) {
 void Executor::destroy() {
     if (!live_) return;
     live_ = false;
+    if (stats) report_cpu_stats(true);
     fault::detach(*this);
 
     cc.destroy();
@@ -410,6 +417,7 @@ void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
 // An entry matches only an EIP whose low bits equal its index; these never do.
 void Executor::ibtc_clear() {
     ++ff_epoch_;
+    if (stats) stats->add(CpuStats::IBTC_CLEAR);
     for (uint32_t i = 0; i < ibtc_.size(); ++i)
         ibtc_[i] = { (i + 1) & (GuestContext::IBTC_SIZE - 1) ? i + 1 : GuestContext::IBTC_SIZE, 0, nullptr };
 }
@@ -437,6 +445,7 @@ void Executor::sync_nm() {
 }
 
 void Executor::reset_translations() {
+    if (stats) stats->add(CpuStats::TRANSLATION_RESET);
     ibtc_clear();
     link_miss_clear();
     tcache.clear();
@@ -1179,6 +1188,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
 
         uint32_t eip = ctx.eip;
+        if (stats) cpu_stats_tick();
 
         if (eip == stop_at_eip) {
             result = RunExit::exit_requested;
@@ -1188,6 +1198,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (hook_bypass_ == eip) {
                 hook_bypass_ = ~0u;  // trampoline: run the guest code this once
             } else if (on_hook) {
+                if (stats) stats->add(CpuStats::HLE_CALL);
                 prev_trace = nullptr;
                 ++ff_epoch_;
                 on_hook(*this, eip, hook_user);
@@ -1230,7 +1241,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         if (t && !t->valid) t = nullptr;
         // A self-check trace whose code bytes changed: build it anew.
+        if (t && t->self_check && stats) stats->add(CpuStats::SELF_CHECK);
         if (t && t->self_check && !self_check_ok(t)) {
+            if (stats) stats->add(CpuStats::SELF_CHECK_CHANGED);
             t->valid = false;
             tcache.invalidate(eip);
             t = nullptr;

@@ -18,6 +18,9 @@ struct MmioRegion {
     // posted.  Charged only while the CPU runs (MmioMap::tl_steps).
     uint32_t    read_cost  = 0;
     uint32_t    write_cost = 0;
+    // Guest accesses, counted while MmioMap::count is on (XERMU_CPU_STATS).
+    mutable uint64_t reads  = 0;
+    mutable uint64_t writes = 0;
 
     bool contains(uint32_t pa) const { return pa - base < size; }
 };
@@ -48,16 +51,25 @@ public:
     // Where the access costs go: set by Executor::run on its thread while
     // it runs (guest accesses), null elsewhere (host code, device threads).
     static inline thread_local uint64_t* tl_steps = nullptr;
+    // Count guest accesses per region (XERMU_CPU_STATS, cpu_stats.hpp); only
+    // those of the CPU thread (tl_steps set), so a single writer.
+    static inline bool count = false;
 
     uint32_t read(uint32_t pa, unsigned size) const {
         const MmioRegion* r = find(pa);
-        if (r && tl_steps) *tl_steps += r->read_cost;
+        if (r && tl_steps) {
+            *tl_steps += r->read_cost;
+            if (count) ++r->reads;
+        }
         return r && r->read ? r->read(pa, size, r->user) : BUS_FLOAT;
     }
 
     void write(uint32_t pa, uint32_t val, unsigned size) const {
         const MmioRegion* r = find(pa);
-        if (r && tl_steps) *tl_steps += r->write_cost;
+        if (r && tl_steps) {
+            *tl_steps += r->write_cost;
+            if (count) ++r->writes;
+        }
         if (r && r->write) r->write(pa, val, size, r->user);
     }
 

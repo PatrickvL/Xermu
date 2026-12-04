@@ -293,6 +293,7 @@ set(COMMON_SOURCES
     src/cpu/shared_stubs.cpp
     src/cpu/executor.cpp
     src/cpu/executor_memory.cpp
+    src/cpu/cpu_stats.cpp
     src/cpu/poll_loop.cpp
     src/cpu/executor_realmode.cpp
     src/cpu/jit_helpers.cpp

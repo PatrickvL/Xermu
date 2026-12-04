@@ -1,0 +1,84 @@
+// ---------------------------------------------------------------------------
+// cpu_stats.hpp — opt-in counters of the executor's costly paths.
+//
+// XERMU_CPU_STATS=<seconds> (any value > 0; non-numeric = 2) turns them on.
+// Every window one line is logged (xlog warning, so that it shows at the
+// default level), and a total when the executor is destroyed:
+//   dispatch  trace entries through the run loop (an exit that was not
+//             linked, an indirect-branch cache miss, an interrupt, a hook);
+//             each costs a pass through Executor::run instead of a jump
+//   hle       HLE kernel calls and hooks (each leaves the trace)
+//   ff        loop iterations fast-forwarded (delay, counting, polling loops)
+//   built     traces translated; prot = code pages write-protected (a host
+//             page-protection call each), inval = code pages invalidated
+//             (their traces dropped, the page unprotected), reset = all
+//             translations dropped, ibtc-clear = indirect-branch cache emptied
+//   self-check  entries of traces that compare their code bytes first
+//             (code next to data written often, see note_data_write_fault),
+//             and how many of those found the code changed
+//   tlb       soft-TLB hits (counted by the JIT code, so only in traces
+//             built while the stats are on), misses (page walks), #PF from
+//             a walk, full and single-page flushes; split = accesses
+//             crossing a page boundary
+//   mmio      device register reads and writes by the guest, and the
+//             regions with the most of them
+//   faults    host exceptions taken by the fault handler, by cause, and the
+//             time spent in the handler (the kernel's dispatch of each one
+//             costs more on top: several microseconds on Windows)
+// Off (the default), every hook is a test of a null pointer or a false
+// flag, and the JIT code has no counter.
+// ---------------------------------------------------------------------------
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <vector>
+
+struct CpuStats {
+    enum Counter : uint32_t {
+        DISPATCH, HLE_CALL, CODE_PAGE_PROTECTED, CODE_PAGE_INVALIDATED, TRANSLATION_RESET, IBTC_CLEAR,
+        SELF_CHECK, SELF_CHECK_CHANGED,
+        TLB_MISS, TLB_WALK_FAULT, SPLIT_ACCESS,   // hits and flushes: in SoftTlb; MMIO: in MmioRegion
+        // Fault handler (any thread)
+        FAULT_MMIO_PATCHED,    // an MMIO site patched into a jump to a thunk (once per site)
+        FAULT_MMIO_EMULATED,   // an MMIO access emulated in the handler (each time)
+        FAULT_MMIO_STEP,       // an MMIO access run against the bounce buffer, single-stepped
+        FAULT_SMC_CODE,        // a store into code: its traces dropped
+        FAULT_SMC_DATA,        // a store next to code: page unprotected for one instruction
+        FAULT_WATCH,           // a store to a watched page
+        FAULT_OTHER,           // #DE, #UD and the rest
+        FAULT_NS,              // time spent in the handler
+        COUNT
+    };
+
+    std::atomic<uint64_t> n[COUNT] = {};
+
+    // The values beside these counters that the report reads (soft TLB,
+    // MMIO regions, executor statistics), as of the start of the window and
+    // of the run; and the reporter's clock.
+    enum Extra : uint32_t { TLB_HIT_R, TLB_HIT_W, TLB_FLUSHES, TLB_VA_FLUSHES, MMIO_READS, MMIO_WRITES,
+                            BUILT, FAST_FORWARDED, EXTRAS };
+    struct Snapshot { uint64_t n[COUNT]; uint64_t x[EXTRAS]; uint64_t ns; };
+    Snapshot window_start = {}, run_start = {};
+    std::vector<uint64_t> mmio_window_start;   // per MMIO region: reads + writes
+    uint32_t tick = 0;
+
+    // Single-writer counters (the CPU thread): no locked instruction.
+    void add(Counter c, uint64_t v = 1) {
+        n[c].store(n[c].load(std::memory_order_relaxed) + v, std::memory_order_relaxed);
+    }
+    // Counters any thread may bump (the fault handler).
+    void add_shared(Counter c, uint64_t v = 1) { n[c].fetch_add(v, std::memory_order_relaxed); }
+    uint64_t get(Counter c) const { return n[c].load(std::memory_order_relaxed); }
+
+    // Reporting window in seconds, or 0 when the stats are off.
+    static double requested_interval();   // cpu_stats.cpp
+    static bool enabled() { return requested_interval() > 0.0; }
+
+    // Nanoseconds since an arbitrary start (for FAULT_NS).
+    static uint64_t now_ns() {
+        return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+};

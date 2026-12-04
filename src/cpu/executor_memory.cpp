@@ -42,6 +42,7 @@ void Executor::protect_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (is_code_page(page)) return; // already protected
     if (is_self_check_page(page)) return;  // its traces check themselves
+    if (stats) stats->add_shared(CpuStats::CODE_PAGE_PROTECTED);
     set_code_page(page);
     for_each_view(*this, page, [](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, /*writable=*/false);
@@ -51,6 +52,7 @@ void Executor::protect_code_page(uint32_t pa) {
 void Executor::invalidate_code_page(uint32_t pa) {
     uint32_t page = pa & GUEST_PAGE_MASK;
     if (!is_code_page(page)) return;
+    if (stats) stats->add_shared(CpuStats::CODE_PAGE_INVALIDATED);
     clear_code_page(page);
     // Make the page writable again, in every view (unless a write watch
     // keeps it protected).
