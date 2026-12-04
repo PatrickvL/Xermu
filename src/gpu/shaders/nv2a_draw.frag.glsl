@@ -633,7 +633,10 @@ void texture_stages(vec4 tc[4], inout vec4 tex[4]) {
                               uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 1u)),
                               uintBitsToFloat(dext(g_draw, EXT_EYE_VECTOR + 2u)));
                 float nn = dot(n, n);
-                scoord = vec4(nn != 0.0 ? 2.0 * n * dot(n, e) / nn - e : -e, 1.0);
+                // A zero normal reflects to the zero vector whatever the
+                // eye vector (Texture_cubemap DotReflectSpec(Const)ZeroVector:
+                // N = 0 with E = +X or +Z reads the zero-vector texel).
+                scoord = vec4(nn != 0.0 ? 2.0 * n * dot(n, e) / nn - e : vec3(0.0), 1.0);
                 smode = 3u;
             }
             if ((mode == 13u || mode == 14u) && t == 3u && en) {   // DOT_STR_3D / CUBE
