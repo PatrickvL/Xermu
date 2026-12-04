@@ -247,12 +247,6 @@ struct XboxHardware {
     // (0 = none), and the system time at boot (100 ns units since 1601).
     uint32_t    ke_interrupt_time_addr = 0, ke_system_time_addr = 0;
     uint64_t    ke_boot_system_time = 0;
-    // The fastmem PFIFO poll (hw_tick_callback): the CACHE1_PUSH0 / PUSH1
-    // and DMA_INSTANCE values last acted on.  The machine's own: function
-    // statics kept the last title's, and the next title's channel set-up
-    // (the same values) was then never loaded.
-    struct { uint32_t push0 = 0, push1 = 0, inst = 0; } fastmem_pfifo_seen;
-
     XboxHardware() = default;
     XboxHardware(const XboxHardware&) = delete;
     XboxHardware& operator=(const XboxHardware&) = delete;
@@ -349,132 +343,9 @@ inline void hw_tick_callback(void* user) {
         hw->pic.raise_irq(8);
     }
 
-    // NV2A PFIFO: sync USER channel writes from fastmem-committed NV2A memory.
-    // When NV2A range is committed (no VEH faults), the game's writes to
-    // USER PUT (0xFD800040) and PFIFO DMA_PUT (0xFD003240) go directly to RAM.
-    // We poll them here to trigger PFIFO processing.
-    if (hw->ram && hw->nv2a.fastmem_nv2a) {
-        uint8_t* nv2a_mem = hw->nv2a.fastmem_nv2a;
-        // Check USER channel PUT (offset 0x800040)
-        uint32_t user_put;
-        memcpy(&user_put, nv2a_mem + 0x800040, 4);
-        uint32_t cur_put = hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
-        if (user_put != 0 && user_put != cur_put) {
-            // Simulate the DMA_PUT write handler
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = user_put;
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
-            static int put_diag = 0;
-            if (put_diag < 3) { put_diag++; xlog::print(xlog::Level::debug, "[diag] USER PUT sync: 0x%X\n", user_put); }
-        }
-        // Check PFIFO CACHE1_DMA_PUT direct register (offset 0x002000 + 0x1240)
-        uint32_t pfifo_put;
-        memcpy(&pfifo_put, nv2a_mem + 0x002000 + pfifo::CACHE1_DMA_PUT, 4);
-        if (pfifo_put != 0 && pfifo_put != cur_put && pfifo_put != user_put) {
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = pfifo_put;
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
-            hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
-        }
-        // Check PFIFO CACHE1_PUSH0 and PUSH1 — D3D initialization writes these
-        // to select the channel and enable DMA push, triggering RAMFC context load.
-        uint32_t push0_mem, push1_mem;
-        memcpy(&push0_mem, nv2a_mem + 0x002000 + pfifo::CACHE1_PUSH0, 4);
-        memcpy(&push1_mem, nv2a_mem + 0x002000 + pfifo::CACHE1_PUSH1, 4);
-        uint32_t& last_push0 = hw->fastmem_pfifo_seen.push0;
-        uint32_t& last_push1 = hw->fastmem_pfifo_seen.push1;
-        if (push1_mem != last_push1) {
-            last_push1 = push1_mem;
-            // Trigger RAMFC load (nv2a_write stores reg AND loads context)
-            nv2a_write(NV2A_BASE + 0x002000 + pfifo::CACHE1_PUSH1, push1_mem, 4, &hw->nv2a);
-        }
-        if ((push0_mem & 1) && push0_mem != last_push0) {
-            last_push0 = push0_mem;
-            nv2a_write(NV2A_BASE + 0x002000 + pfifo::CACHE1_PUSH0, push0_mem, 4, &hw->nv2a);
-        }
-        // Sync PFIFO registers that D3D writes during channel setup:
-        // RAMFC (base addr for channel contexts), DMA_INSTANCE (DMA object handle).
-        uint32_t ramfc_mem, inst_mem;
-        memcpy(&ramfc_mem, nv2a_mem + 0x002000 + pfifo::RAMFC, 4);
-        memcpy(&inst_mem, nv2a_mem + 0x002000 + pfifo::CACHE1_DMA_INSTANCE, 4);
-        hw->nv2a.pfifo_regs[pfifo::RAMFC / 4] = ramfc_mem;
-        hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_INSTANCE / 4] = inst_mem;
-        // Sync PRAMIN: D3D writes DMA context objects to the NV2A PRAMIN window
-        // (0xFD700000+). In fastmem mode these land in committed NV2A memory but
-        // resolve_dma_base() reads from pramin_ram (0x03FE0000 in guest RAM).
-        // Mirror the NV2A PRAMIN window to the instance memory pages when the
-        // DMA_INSTANCE register changes (indicates a new DMA context was set up).
-        if (hw->nv2a.pramin_ram) {
-            uint32_t& last_inst = hw->fastmem_pfifo_seen.inst;
-            if (inst_mem != 0 && inst_mem != last_inst) {
-                last_inst = inst_mem;
-                uint32_t pramin_size = hw->nv2a.pramin_ram_size;
-                uint8_t* pramin_nv2a = nv2a_mem + 0x700000;
-                uint8_t* pramin_ram  = hw->nv2a.pramin_ram + hw->nv2a.pramin_ram_base;
-                memcpy(pramin_ram, pramin_nv2a, pramin_size);
-            }
-        }
-        // Sync DMA_GET back to committed memory so game reads see progress
-        // (fifo_get: tick_fifo, the only consumer of the push buffer)
-        uint32_t get_val = hw->nv2a.fifo_get_valid ? hw->nv2a.fifo_get
-                         : hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
-        memcpy(nv2a_mem + 0x800044, &get_val, 4);
-        // Also sync to PFIFO register space (game may read 0xFD003244 directly)
-        memcpy(nv2a_mem + 0x002000 + pfifo::CACHE1_DMA_GET, &get_val, 4);
-        // Sync CACHE1_REF to USER REF (offset 0x800048) and PFIFO space
-        uint32_t ref_val = hw->nv2a.pfifo_regs[pfifo::CACHE1_REF / 4];
-        memcpy(nv2a_mem + 0x800048, &ref_val, 4);
-        memcpy(nv2a_mem + 0x002000 + pfifo::CACHE1_REF, &ref_val, 4);
-        // Sync CACHE1_REF to PGRAPH space at 0x400B10 (D3D polls this as GPU ref counter)
-        memcpy(nv2a_mem + 0x400B10, &ref_val, 4);
-        // Sync CACHE1_DMA_PUT so game can verify PUT was accepted
-        uint32_t put_reg = hw->nv2a.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
-        memcpy(nv2a_mem + 0x002000 + pfifo::CACHE1_DMA_PUT, &put_reg, 4);
-        // Sync CACHE1_STATUS: idle if GET==PUT
-        uint32_t status_val = (get_val == put_reg) ? pfifo::STATUS_IDLE : 0u;
-        memcpy(nv2a_mem + 0x002000 + pfifo::CACHE1_STATUS, &status_val, 4);
-        // Sync PGRAPH_STATUS: 0 = idle (game checks before submitting)
-        uint32_t pgraph_status = 0;
-        memcpy(nv2a_mem + 0x400000 + 0x0700, &pgraph_status, 4);  // PGRAPH_STATUS
-
-        // Sync PCRTC_START (0x600800) and PCRTC_CONFIG (0x600804) from committed
-        // NV2A memory.  AvSetDisplayMode writes these directly; without polling
-        // them, the scanout shader never sees the framebuffer address.
-        uint32_t pcrtc_start_mem;
-        memcpy(&pcrtc_start_mem, nv2a_mem + 0x600000 + pcrtc::START, 4);
-        if (pcrtc_start_mem != hw->nv2a.pcrtc_regs[pcrtc::START / 4]) {
-            hw->nv2a.pcrtc_regs[pcrtc::START / 4] = pcrtc_start_mem;
-        }
-        uint32_t pcrtc_config_mem;
-        memcpy(&pcrtc_config_mem, nv2a_mem + 0x600000 + pcrtc::CONFIG, 4);
-        if (pcrtc_config_mem != hw->nv2a.pcrtc_regs[pcrtc::CONFIG / 4]) {
-            hw->nv2a.pcrtc_regs[pcrtc::CONFIG / 4] = pcrtc_config_mem;
-        }
-
-        // PVIDEO_STOP bit 0 (written straight to committed memory) clears
-        // PVIDEO_BUFFER, which titles poll after stopping the overlay.
-        uint32_t pvideo_stop_mem;
-        memcpy(&pvideo_stop_mem, nv2a_mem + 0x008000 + pvideo::STOP, 4);
-        if (pvideo_stop_mem & 1) {
-            memset(nv2a_mem + 0x008000 + pvideo::STOP, 0, 4);
-            memset(nv2a_mem + 0x008000 + pvideo::BUFFER, 0, 4);
-            hw->nv2a.pvideo_regs[pvideo::BUFFER / 4] = 0;
-        }
-
-        // Also sync PCRTC_INTR acknowledgment: if game wrote to 0x600100, handle W1C
-        uint32_t pcrtc_intr_mem;
-        memcpy(&pcrtc_intr_mem, nv2a_mem + 0x600100, 4);
-        if (pcrtc_intr_mem != 0) {
-            // Game acknowledged interrupt — clear the bit(s) and update IRQ
-            hw->nv2a.pcrtc_regs[pcrtc::INTR / 4] &= ~pcrtc_intr_mem;
-            memset(nv2a_mem + 0x600100, 0, 4);  // clear committed copy
-            hw->nv2a.update_irq();
-        }
-
-        hw->nv2a.tick_fifo(hw->ram, hw->ram_size);
-    } else if (hw->ram) {
-        // Fallback: no committed NV2A, just drain PFIFO
-        hw->nv2a.tick_fifo(hw->ram, hw->ram_size);
-    }
+    // NV2A PFIFO: drain the push buffer (the register range is never
+    // committed as memory: every access reaches the device model).
+    if (hw->ram) hw->nv2a.tick_fifo(hw->ram, hw->ram_size);
 
     hw_tick_kernel_time(hw);
 
@@ -727,12 +598,6 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->nv2a.pramin_ram_base = 0x03FE0000;
     hw->nv2a.pramin_ram_size = 16 * 4096;  // 64 KB
     hw->nv2a.ram_bytes       = exec.ram_size;
-
-    // If the 4GB fastmem window committed NV2A pages, wire the pointer so
-    // update_irq() can sync computed registers to fastmem for direct reads.
-    if (exec.nv2a_committed_) {
-        hw->nv2a.fastmem_nv2a = exec.ram + 0xFD000000u;
-    }
 
     hw->bars.add_mmio(0, 5, 0, 0, APU_SIZE, apu_read, apu_write, &hw->apu, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // APU: voice memory and notifiers in guest RAM, PCI INTA# -> PIC IRQ 5.

@@ -582,19 +582,7 @@ struct Nv2aState {
             bool level = (pending != 0) && (pmc_regs[pmc::INTR_EN / 4] & 1);
             irq_callback(irq_user, level);
         }
-
-        // Sync key registers to fastmem-committed NV2A memory so direct
-        // reads from JIT code see correct values (no VEH dispatch needed).
-        if (fastmem_nv2a) {
-            memcpy(fastmem_nv2a + 0x000100, &pending, 4);  // PMC_INTR_0
-            memcpy(fastmem_nv2a + 0x600100, &pcrtc_regs[pcrtc::INTR / 4], 4);
-            memcpy(fastmem_nv2a + 0x600140, &pcrtc_regs[pcrtc::INTR_EN / 4], 4);
-        }
     }
-
-    // Pointer to NV2A register memory in the fastmem window (if committed).
-    // Set by the emulator after init. NULL if not using fastmem NV2A.
-    uint8_t* fastmem_nv2a = nullptr;
 
     // ---------------------------------------------------------------
     // PFIFO DMA pusher

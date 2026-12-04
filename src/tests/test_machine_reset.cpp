@@ -56,17 +56,7 @@ struct CountingSink final : xbox::AudioSink {
 struct Machine {
     std::unique_ptr<Executor> exec = std::make_unique<Executor>();
     std::unique_ptr<xbox::XboxHardware> hw;
-    // The NV2A's register window as fastmem commits it (exec.ram +
-    // 0xFD000000), when the Executor did not commit one: the PFIFO poll in
-    // hw_tick_callback reads the title's channel set-up from there.
-    std::vector<uint8_t> nv2a_window;
-    Machine() {
-        hw.reset(xbox::xbox_setup(*exec, xbox::XboxOptions{}));
-        if (!hw->nv2a.fastmem_nv2a) {
-            nv2a_window.assign(xbox::NV2A_SIZE, 0);
-            hw->nv2a.fastmem_nv2a = nv2a_window.data();
-        }
-    }
+    Machine() { hw.reset(xbox::xbox_setup(*exec, xbox::XboxOptions{})); }
     ~Machine() {
         // (as XboxSystem::shutdown)
         if (hw) hw->stop_device_threads();
@@ -77,7 +67,6 @@ struct Machine {
     void wr(uint32_t pa, uint32_t v) { hw->mmio.write(pa, v, 4); }
     uint8_t cmos(uint8_t i) { exec->io_write(0x70, i, 1); return uint8_t(exec->io_read(0x71, 1)); }
     void ticks(uint32_t n) { for (uint32_t i = 0; i < n; ++i) xbox::hw_tick_callback(hw.get()); }
-    void nv2a_window_write(uint32_t off, uint32_t v) { memcpy(hw->nv2a.fastmem_nv2a + off, &v, 4); }
 };
 
 // What the guest sees of the devices the test dirties.
@@ -127,12 +116,11 @@ void dirty(Machine& m) {
         m.exec->io_write(0x70, i, 1);
         m.exec->io_write(0x71, uint8_t(i ^ 0xC3), 1);
     }
-    // What D3D writes straight into the committed NV2A window, which the
-    // PFIFO poll picks up: the channel set-up (RAMFC, CACHE1_PUSH1: channel
-    // 1, DMA mode) and the frame buffer address.
-    m.nv2a_window_write(0x002000 + pfifo::RAMFC, 0x00012000u);
-    m.nv2a_window_write(0x002000 + pfifo::CACHE1_PUSH1, 0x101);
-    m.nv2a_window_write(0x600000 + pcrtc::START, 0x00200000u);
+    // The channel set-up (RAMFC, CACHE1_PUSH1: channel 1, DMA mode) and the
+    // frame buffer address.
+    m.wr(NV2A_BASE + 0x002000 + pfifo::RAMFC, 0x00012000u);
+    m.wr(NV2A_BASE + 0x002000 + pfifo::CACHE1_PUSH1, 0x101);
+    m.wr(NV2A_BASE + 0x600000 + pcrtc::START, 0x00200000u);
     m.ticks(500);
 }
 
@@ -173,25 +161,6 @@ void test_devices_at_power_on() {
     check(p.pic_imr[0] == first.pic_imr[0] && p.pic_imr[1] == first.pic_imr[1], "next machine: PIC masks at power-on");
     check(same(p.cmos_ram, first.cmos_ram), "next machine: CMOS RAM at power-on");
     check(p.device_time == 0, "next machine: device clock at zero");
-}
-
-// The PFIFO poll acts on a change of the channel set-up in the committed
-// NV2A window.  What it last saw is the machine's: a title that sets up the
-// same channel as the one before it still gets its RAMFC context loaded
-// (function statics once kept the last machine's values, and the second
-// title's pusher never started).
-void test_pfifo_poll_per_machine() {
-    std::printf("The fastmem PFIFO poll starts afresh on each machine\n");
-    for (int n = 0; n < 2; ++n) {
-        Machine m;
-        check(m.hw->fastmem_pfifo_seen.push0 == 0 && m.hw->fastmem_pfifo_seen.push1 == 0 &&
-                  m.hw->fastmem_pfifo_seen.inst == 0,
-              n ? "second machine: nothing seen yet" : "first machine: nothing seen yet");
-        m.nv2a_window_write(0x002000 + xbox::pfifo::CACHE1_PUSH1, 0x101);
-        m.ticks(1);
-        check(m.hw->nv2a.pfifo_regs[xbox::pfifo::CACHE1_PUSH1 / 4] == 0x101,
-              n ? "second machine: its channel select reached PFIFO" : "first machine: its channel select reached PFIFO");
-    }
 }
 
 // The host audio sink outlives machines: each power-on drops what the last
@@ -426,7 +395,6 @@ void test_gpu_pusher_on_emu_thread() {
 
 int main() {
     test_devices_at_power_on();
-    test_pfifo_poll_per_machine();
     test_audio_sink_reset();
     test_quick_reboot_persistence();
     test_gpu_pusher_on_emu_thread();

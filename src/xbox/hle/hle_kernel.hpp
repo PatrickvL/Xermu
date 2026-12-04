@@ -4368,11 +4368,6 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             auto* nv = static_cast<xbox::Nv2aState*>(heap->nv2a_ptr);
             const uint32_t fb = stack_arg(exec, 5);
             nv->pcrtc_regs[xbox::pcrtc::START / 4] = fb;
-            // With the NV2A registers committed to fastmem the device tick
-            // takes PCRTC_START from that copy: keep it in step, or the
-            // next tick puts the old start back.
-            if (nv->fastmem_nv2a)
-                memcpy(nv->fastmem_nv2a + 0x600000 + xbox::pcrtc::START, &fb, 4);
             nv->av_mode   = stack_arg(exec, 2);
             nv->av_format = stack_arg(exec, 3);
             nv->av_pitch  = stack_arg(exec, 4);

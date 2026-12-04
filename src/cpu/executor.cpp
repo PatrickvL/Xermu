@@ -312,7 +312,6 @@ bool Executor::init(MmioMap* mmio) {
     // fault handler.  Committing it as plain memory made register writes
     // bypass the device; on Windows that commit never took effect anyway
     // (placeholder ranges can only be replaced through VirtualAlloc2).
-    nv2a_committed_ = false;
 
     if (!cc.init()) return false;
 

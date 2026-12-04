@@ -230,9 +230,6 @@ struct Executor {
         code_page_bitmap[page / 8] &= ~(1u << (page % 8));
     }
 
-    // Whether NV2A register pages are committed in the fastmem window.
-    bool           nv2a_committed_ = false;
-
     // I/O port dispatch table.
     std::vector<IoPortEntry> io_ports;
 
