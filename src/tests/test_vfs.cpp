@@ -179,8 +179,8 @@ int main() {
 
     // ---- Archives ----
     const std::vector<uint8_t> big = data(5u << 20, 7);       // 5 MiB: decoded in several steps
-    const std::vector<uint8_t> small = data(1000, 8);
-    const std::vector<Member> files = Members().add("big.bin", big).add("Dir/Small.dat", small).add("Dir/Deeper/x.txt", data(10, 9)).v;
+    const std::vector<uint8_t> small_data = data(1000, 8);
+    const std::vector<Member> files = Members().add("big.bin", big).add("Dir/Small.dat", small_data).add("Dir/Deeper/x.txt", data(10, 9)).v;
     const fs::path zip = dir / "t.zip", sz = dir / "t.7z", txz = dir / "t.tar.xz";
     check(write_archive(zip, Kind::Zip, files) && write_archive(sz, Kind::SevenZip, files) &&
           write_archive(txz, Kind::TarXz, files), "archives written");
@@ -194,7 +194,7 @@ int main() {
         // Reads far into the member first (waits for the decoder), then back.
         check(f && same_at(*f, big, big.size() - 5000, 8000) && same_at(*f, big, 12345, 70000) &&
               same_at(*f, big, 0, 4096), "Random: reads anywhere, in any order");
-        check(same_all(vfs::open(base + "!/dir/small.DAT", err), small), "a member found case-insensitively");
+        check(same_all(vfs::open(base + "!/dir/small.DAT", err), small_data), "a member found case-insensitively");
         vfs::FilePtr s = vfs::open(base + "!/big.bin", err, vfs::Access::Scan);
         check(s && same_at(*s, big, 3000000, 5000) && same_at(*s, big, 100, 100) && same_at(*s, big, 4000000, 70000),
               "Scan: forward, then behind (decoded again), then on");
