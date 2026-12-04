@@ -2,7 +2,7 @@
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot]
-//                     [--steps N] [--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]
+//                     [--steps N] [--device-ticks N] [--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N]
 //
 // Without --xbe it builds a small XBE that calls a few kernel exports and
 // HalReturnToFirmware, and checks the whole path: kernel start-up, the
@@ -360,6 +360,7 @@ std::vector<uint8_t> make_xdvdfs_disc(const char* test_txt = "Hello, XDVDFS!\n")
 int main(int argc, char** argv) {
     std::string kernel = XERMU_KERNEL_IMAGE, xbe, dvd;
     uint64_t steps = 400'000'000;
+    uint64_t stop_ticks = 0;
     bool selftest = false, quick_reboot = false, smc_events = false;
     std::vector<Panel> panel;
     std::vector<std::string> expect;
@@ -371,6 +372,9 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--xbe") && i + 1 < argc) xbe = argv[++i];
         else if (!strcmp(argv[i], "--dvd") && i + 1 < argc) dvd = argv[++i];
         else if (!strcmp(argv[i], "--steps") && i + 1 < argc) steps = strtoull(argv[++i], nullptr, 0);
+        // Stop once device time reaches N ticks (checked per slice, within the
+        // step budget): runs compared at the same guest time, not the same steps.
+        else if (!strcmp(argv[i], "--device-ticks") && i + 1 < argc) stop_ticks = strtoull(argv[++i], nullptr, 0);
         else if (!strcmp(argv[i], "--tlb-entries") && i + 1 < argc) tlb_entries = uint32_t(strtoul(argv[++i], nullptr, 0));
         else if (!strcmp(argv[i], "--selftest")) selftest = true;
         else if (!strcmp(argv[i], "--quick-reboot")) quick_reboot = true;
@@ -402,7 +406,7 @@ int main(int argc, char** argv) {
             else encoder = xbox::VideoEncoder::Conexant;
         }
         else {
-            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] "
+            fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] [--device-ticks N] "
                             "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]... [--smc-events] [--panel S:eject|power|av=PACK]...\n",
                     argv[0]);
             return 2;
@@ -572,6 +576,7 @@ int main(int argc, char** argv) {
                    (unsigned long long)(done / 1'000'000), frames, sys.hw->nv2a.diag_overlay_frames,
                    (unsigned long long)sys.hw->device_time, sys.exec->ctx.eip);
         if (expect_frames && frames >= expect_frames) break;
+        if (stop_ticks && sys.hw->device_time >= stop_ticks) break;
     }
     uint32_t pramin_mismatch = 0, pramin_first = 0;
     if (expect_frames) {
