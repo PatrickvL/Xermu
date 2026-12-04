@@ -388,7 +388,9 @@ void Nv2aTexCache::bc_selftest(VkDevice dev, VkPhysicalDevice phys, VkQueue queu
 
 bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     const char* e = getenv("XERMU_TEXCACHE");
-    const bool want = !(e && e[0] == '0');
+    // Off by default: on Intel Xe the cache made Halo slower (the decode
+    // passes and the cached path cost more than the texel decode saves).
+    const bool want = e && e[0] == '1';
     const char* st = getenv("XERMU_TEXCACHE_STATS");
     log_stats = st && st[0] == '1';
     const char* wt = getenv("XERMU_TEXCACHE_WATCH");
@@ -418,7 +420,7 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     arena_dwords = uint32_t(bytes / 4);
     enabled = want;
     reset();
-    xlog::print(xlog::Level::info, "[texcache] %s (arena %u MB)\n", enabled ? "on" : "off (XERMU_TEXCACHE=0)",
+    xlog::print(xlog::Level::info, "[texcache] %s (arena %u MB)\n", enabled ? "on" : "off (XERMU_TEXCACHE=1 turns it on)",
                 uint32_t(bytes >> 20));
     return true;
 }

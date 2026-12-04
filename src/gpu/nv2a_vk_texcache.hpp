@@ -28,8 +28,9 @@
 //     decode, before the batch's decodes and again after its raster passes
 //     (the store).
 //   - Bindings 6 (table, host-visible) and 7 (arena).
-// XERMU_TEXCACHE=0 turns it off; XERMU_TEXCACHE_MB sets the arena size
-// (default 256, at most maxStorageBufferRange); XERMU_TEXCACHE_STATS=1
+// Off by default: XERMU_TEXCACHE=1 turns it on (off, the draw shader is
+// built without the cached paths: specialization constant 7).
+// XERMU_TEXCACHE_MB sets the arena size (default 256, at most maxStorageBufferRange); XERMU_TEXCACHE_STATS=1
 // logs counters (debug level) every 256 renders.
 // ---------------------------------------------------------------------------
 
@@ -55,7 +56,7 @@ struct Nv2aTexCache {
     static constexpr uint32_t TABLE_DWORDS = JOB_DW + MAX_JOBS * JOB_DWORDS;
     static constexpr uint32_t DECODE_GROUPS = 4096;   // texdecode.comp.glsl TC_DECODE_GROUPS
 
-    bool enabled = false;          // XERMU_TEXCACHE != 0 and the buffers exist
+    bool enabled = false;          // XERMU_TEXCACHE=1 and the buffers exist
 
     // The guest RAM write watch (Executor::watch_ram_writes / ram_write_gen
     // by guest physical address); none: hashing only.  XERMU_TEXCACHE_WATCH=0
@@ -80,7 +81,7 @@ struct Nv2aTexCache {
     VkPipeline decode_pipeline = VK_NULL_HANDLE;   // created by the renderer
 
     // Buffers (always created: the descriptors must be valid; disabled
-    // with tiny ones when XERMU_TEXCACHE=0).
+    // with tiny ones when the cache is off).
     bool create(VkDevice dev, VkPhysicalDevice phys);
     void destroy(VkDevice dev);
     // Forget every entry (guest RAM re-attached, power-on).
