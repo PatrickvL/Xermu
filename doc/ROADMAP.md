@@ -57,13 +57,13 @@ make Xermu's state visible.
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| Save states | xemu, xbased | A versioned per-device serialiser: CPU, RAM, NV2A registers, video memory read back from the GPU, APU (voice processor, DSP), USB, IDE, timers, kernel state. Taken only at a quiet point (GPU drained, device threads parked); the JIT cache is flushed on restore. Guest kernels first (oxkrnl, nboxkrnl), since their state is in guest memory; HLE kernel objects after. Test: snapshot, restore and run must give the same state hash as an uninterrupted run in deterministic mode. Today only the CPU and RAM can be snapshotted, through the lib86cpu-compatible API |
-| Memory unit | xemu, Cxbx-Reloaded | A USB mass-storage device in the controller's expansion slot, backed by a FATX image or a host folder |
+| Save states | xemu, xbased | A versioned per-device serialiser: CPU, RAM, NV2A registers, video memory read back from the GPU, APU (voice processor, DSP), USB, IDE, timers, kernel state. Taken only at a quiet point (GPU drained, device threads parked); the JIT cache is flushed on restore. Guest kernels first (oxkrnl, nboxkrnl), since their state is in guest memory; HLE kernel objects after. The file is sectioned per device, each section CRC-checked and versioned, so a newer Xermu can load or cleanly refuse an older state. Test: snapshot, restore and run must give the same state hash as an uninterrupted run in deterministic mode. Today only the CPU and RAM can be snapshotted, through the lib86cpu-compatible API |
+| Memory unit | xemu, Cxbx-Reloaded | A USB mass-storage device in the controller's expansion slot, backed by a FATX image or a host folder. Import of xemu's memory-unit images and of saves from an xemu hard disk image (unscheduled) |
 | Save manager | none fully (Cxbx-Reloaded partly) | Frontend list, import, export and delete of saves per title ID, on the hard disk and memory units, built on the existing FATX code |
 | Widescreen and frame-rate hacks | xemu, xbased, Cxbx-Reloaded (frame rate); xemu, Cxbx-Reloaded (widescreen) | A per-title patch database, applied only outside the Faithful preset and refused while online. Widescreen patches the projection per title; frame-rate unlocks are per title |
 | Per-title profiles | xbased | Settings overlays keyed by the title ID in the XBE certificate. The push buffer parser choice is already made per title |
 | Overrides database | none | A shipped database of per-title fixes and known-good settings, applied through the profiles |
-| Post-processing | xbased (filters, FXAA/SMAA, sharp bilinear, Lanczos, FSR 1) | Scaling to the window (sharp bilinear, Lanczos, FSR 1) and optional SMAA, next to the presentation presets. Consider librashader, so that RetroArch shader chains work without ReShade |
+| Post-processing | xbased (filters, FXAA/SMAA, sharp bilinear, Lanczos, FSR 1) | Scaling to the window (integer, sharp bilinear, Lanczos, FSR 1) and optional FXAA or SMAA, next to the presentation presets. Consider librashader, so that RetroArch shader chains work without ReShade |
 | Better texture filtering | xemu (in progress) | An anisotropic filtering override, offered when the render scale is above 1 |
 | Supersampling | none | Render at N× and box-filter down to native output, reusing the render scale |
 
@@ -107,10 +107,12 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 
 | Feature | Who has it | Plan |
 |---|---|---|
-| Update check | xbased | Opt-in check against GitHub Releases |
+| Update check | xbased | Opt-in check against GitHub Releases. Held: a network call and an HTTP client dependency are the user's decision (production logging and privacy policy apply) |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
-| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time (README, Running). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one |
+| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time (README, Running), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |
+| Disc speed | – | A choice between the drive's real timing, today's instant loading and steps between (unscheduled; never faster than real while online) |
+| Clear title caches | – | A frontend action that empties the hard disk's X, Y and Z cache partitions, which titles rebuild (unscheduled) |
 | Big Picture / Gaming Mode | xemu partly | Test Xermu's on a Deck (see section 1) |
 
 ### 2.6 Speedrunning and recording tools
@@ -136,6 +138,24 @@ them cheaper here than elsewhere. All are offline-only.
 | Texture dumping and replacement | Keyed on texture hashes on the GPU side. Later |
 | RetroAchievements | Depends on RetroAchievements supporting the Xbox |
 | CPU overclock | Conflicts with exact timing; offline-only, low priority |
+
+### 2.8 From a survey of other projects (December 2026)
+
+A survey of other original-Xbox projects (hakuX, an Android emulator, and
+its forks such as xbased; static recompilers) found these further
+features. hakuX and xbased are GPL-3: we read their descriptions and
+change notes to learn, and copy no code. Everything below is unscheduled.
+
+| Feature | Plan |
+|---|---|
+| Pipeline prebuild | Record the NV2A pipeline keys a title used, and build those pipelines before its first frame on the next start, so it does not stutter while they compile |
+| Fast pipeline linking | Use `VK_EXT_graphics_pipeline_library`, where the driver has it, to link pipelines from prebuilt parts; detected at run time with the current path as fallback |
+| Driver quirks | A per-driver bitmask of known Vulkan driver problems and their work-arounds, chosen from the driver's ID and version at start-up |
+| Mods and cheats | Patches to guest virtual addresses, an overlay that replaces a title's files without touching the disc, and IPS patches. Offline only, through `online_safe_allows()`, never in the Faithful defaults |
+| Headset | The Xbox Live Communicator (see 2.2) |
+
+Not to adopt: hacks keyed on title IDs, and fixes that search guest memory
+for byte patterns. Both hide emulation bugs instead of fixing them.
 
 ## 3. Suggested order
 

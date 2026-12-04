@@ -288,6 +288,13 @@ interpreter's semantics library.
 Run the unchanged x86-64 Xermu under FEX: guest i386 code → our JIT's
 x86-64 code → FEX's AArch64 code.  Nothing below has been tried yet.
 
+Reported, not checked by us: the Android original-Xbox emulator hakuX
+(GPL-3) uses a FEX fork of its own (rfandango/FEX, branch `hakuX`) as its
+AArch64 JIT for the guest's x86 code.  That shows FEX translating Xbox
+code on AArch64, but not this option's double translation (our JIT's
+output under FEX); it would also be a model for using FEX as a CPU
+backend directly, a variant not listed above.
+
 * **Linux ARM64: available now in principle.**  Upstream FEX runs x86-64
   Linux programs.  It has to handle everything Xermu does to itself:
   runtime-generated code (our code cache is self-modifying code from FEX's
