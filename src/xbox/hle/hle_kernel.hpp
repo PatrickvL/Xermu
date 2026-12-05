@@ -100,6 +100,53 @@ inline GuestMem guest_mem(Executor& exec) {
     return GuestMem{exec.phys, exec.ram_size, guest_mem_alias, &exec.ctx};
 }
 
+// A title buffer [va, va + len) as runs of physically adjacent RAM.  Pages
+// of page-mapped memory (XbeHeap::vm_paged) are scattered, so a buffer
+// there is not one run of RAM as gptr(exec, va) would suggest.
+//   for_each_span(exec, va, len, fn)  fn(uint8_t* ram, uint32_t n) for each
+//                                     run in order, until it returns false;
+//                                     false if some page is not RAM
+//   gok(exec, va, len)                every byte is RAM
+//   gread / gwrite                    copy out of / into the buffer
+template <class F>
+inline bool for_each_span(Executor& exec, uint32_t va, uint32_t len, F&& fn) {
+    while (len) {
+        const uint32_t pa = unpaged_alias(exec.ctx, va);
+        uint32_t n = std::min<uint32_t>(len, 0x1000u - (va & 0xFFFu));
+        while (n < len && unpaged_alias(exec.ctx, va + n) == pa + n) n += std::min<uint32_t>(len - n, 0x1000u);
+        if (pa > exec.ram_size || n > exec.ram_size - pa) return false;
+        if (!fn(exec.phys + pa, n)) return true;
+        va += n;
+        len -= n;
+    }
+    return true;
+}
+// gin(exec, va, len): gptr(exec, va) reaches all of [va, va + len), as
+// GuestMem::ok (one run of RAM), address 0 included.
+inline bool gin(Executor& exec, uint32_t va, uint32_t len) {
+    const uint32_t pa = unpaged_alias(exec.ctx, va);
+    if (len > exec.ram_size || pa > exec.ram_size - len) return false;
+    for (uint32_t off = 0x1000u - (va & 0xFFFu); off < len; off += 0x1000u)
+        if (unpaged_alias(exec.ctx, va + off) != pa + off) return false;
+    return true;
+}
+inline bool gok(Executor& exec, uint32_t va, uint32_t len) {
+    if (!len) return unpaged_alias(exec.ctx, va) <= exec.ram_size;
+    return for_each_span(exec, va, len, [](uint8_t*, uint32_t) { return true; });
+}
+inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
+    if (!gok(exec, va, len)) return false;
+    auto* d = static_cast<uint8_t*>(dst);
+    for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) { memcpy(d, p, n); d += n; return true; });
+    return true;
+}
+inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
+    if (!gok(exec, va, len)) return false;
+    auto* s = static_cast<const uint8_t*>(src);
+    for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) { memcpy(p, s, n); s += n; return true; });
+    return true;
+}
+
 // The physical address of a kernel object given by its VA (its identity:
 // titles also address RAM through the contiguous (0x80000000) and
 // 0xF0000000 views; XAPI's USB driver keeps its DPC in contiguous memory).
@@ -121,7 +168,7 @@ inline uint32_t stack_arg(Executor& exec, int index) {
     // Stack: [ESP]=caller_return_addr, [ESP+4]=arg1, [ESP+8]=arg2, ...
     uint32_t esp = exec.ctx.gp[GP_ESP];
     uint32_t addr = esp + 4 + index * 4;
-    if (addr + 4 > exec.ram_size) return 0;
+    if (!gin(exec, addr, 4)) return 0;
     uint32_t val;
     memcpy(&val, gptr(exec, addr), 4);
     return val;
@@ -135,13 +182,13 @@ inline void stdcall_cleanup(Executor& exec, int n_args) {
     uint32_t esp = exec.ctx.gp[GP_ESP];
     // Read the return address currently at [ESP]
     uint32_t ret_addr = 0;
-    if (esp + 4 <= exec.ram_size)
+    if (gin(exec, esp, 4))
         memcpy(&ret_addr, gptr(exec, esp), 4);
     // Move ESP up past the args
     uint32_t new_esp = esp + 4u * n_args;
     exec.ctx.gp[GP_ESP] = new_esp;
     // Write the return address at the new [ESP] so RET pops it correctly
-    if (new_esp + 4 <= exec.ram_size)
+    if (gin(exec, new_esp, 4))
         memcpy(gptr(exec, new_esp), &ret_addr, 4);
 }
 
@@ -1724,16 +1771,17 @@ struct XbeHeap {
 //                            ULONG Attributes (8) } — 12 bytes.
 // ANSI_STRING: { USHORT Length (0), USHORT MaxLength (2), PCHAR Buffer (4) }
 inline std::string read_object_name(Executor& exec, uint32_t obj_attrs_ptr) {
-    if (obj_attrs_ptr + 12 > exec.ram_size) return "";
+    if (!gin(exec, obj_attrs_ptr, 12)) return "";
     uint32_t name_ptr = 0;
     memcpy(&name_ptr, gptr(exec, obj_attrs_ptr) + 4, 4);
-    if (name_ptr == 0 || name_ptr + 8 > exec.ram_size) return "";
+    if (name_ptr == 0 || !gin(exec, name_ptr, 8)) return "";
     uint16_t len = 0;
     memcpy(&len, gptr(exec, name_ptr), 2);
     uint32_t buf_ptr = 0;
     memcpy(&buf_ptr, gptr(exec, name_ptr) + 4, 4);
-    if (buf_ptr == 0 || buf_ptr + len > exec.ram_size) return "";
-    return std::string(reinterpret_cast<char*>(gptr(exec, buf_ptr)), len);
+    std::string name(len, '\0');
+    if (buf_ptr == 0 || !gread(exec, buf_ptr, name.data(), len)) return "";
+    return name;
 }
 
 // ---------------------------------------------------------------------------
@@ -1849,6 +1897,35 @@ inline bool hle_dvd_wait(Executor& exec, XbeHeap& heap, Issue&& issue) {
     return false;
 }
 
+// Read into (or write from) title buffer [buf, buf + len) of open file
+// `handle` at `off` (< 0: its position), one physical run at a time
+// (for_each_span); `done` the bytes moved.  A short run ends it.
+inline uint32_t hle_file_span_io(Executor& exec, HleFs& fs, bool is_read, uint32_t handle, uint32_t buf,
+                                 uint32_t len, int64_t off, uint32_t& done) {
+    uint32_t status = fs_status::SUCCESS;
+    done = 0;
+    if (!len) {
+        uint8_t dummy = 0;
+        return is_read ? fs.read(handle, &dummy, 0, off, done) : fs.write(handle, &dummy, 0, off, done);
+    }
+    for_each_span(exec, buf, len, [&](uint8_t* p, uint32_t n) {
+        uint32_t got = 0;
+        if (is_read) {
+            // fread writes the buffer with read(2), which cannot take the
+            // SMC fault of a code page (an overlay loaded over old code).
+            exec.prepare_host_write(uint32_t(p - exec.phys), n);
+            status = fs.read(handle, p, n, off, got);
+        } else {
+            status = fs.write(handle, p, n, off, got);
+        }
+        done += got;
+        if (off >= 0) off += got;
+        return status == fs_status::SUCCESS && got == n;
+    });
+    if (done && status == fs_status::END_OF_FILE) status = fs_status::SUCCESS;
+    return status;
+}
+
 // Asynchronous reads whose data the drive has in by `now`: the data, the
 // status block, the caller's event and APC, as complete_io does at once.
 inline void hle_complete_dvd_reads(Executor& exec, XbeHeap& heap, uint64_t now) {
@@ -1859,10 +1936,8 @@ inline void hle_complete_dvd_reads(Executor& exec, XbeHeap& heap, uint64_t now) 
         if (r.ready_at > now) { ++i; continue; }
         heap.pending_reads.erase(heap.pending_reads.begin() + (ptrdiff_t)i);
         uint32_t done = 0, status = fs_status::INVALID_PARAMETER;
-        if (mem.ok(r.buf, r.length)) {
-            exec.prepare_host_write(unpaged_alias(exec.ctx, r.buf), r.length);
-            status = heap.fs.read(r.handle, gptr(exec, r.buf), r.length, r.offset, done);
-        }
+        if (r.buf && gok(exec, r.buf, r.length))
+            status = hle_file_span_io(exec, heap.fs, true, r.handle, r.buf, r.length, r.offset, done);
         mem.wr32(r.iosb, status);
         mem.wr32(r.iosb + 4, done);
         if (r.event) {
@@ -1967,7 +2042,7 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t handle = arg(0), iosb = arg(4), buf = arg(5), len = arg(6);
         int64_t off = byte_offset(arg(7));
         uint32_t done = 0, status;
-        if (is_read && heap->dvd_mech && heap->device_clock && (!len || mem.ok(buf, len))) {
+        if (is_read && heap->dvd_mech && heap->device_clock && (!len || gok(exec, buf, len))) {
             // Drive timing: a synchronous read of the title media waits for
             // the drive (the call retries, as a wait does, until the data is
             // in); an asynchronous one returns STATUS_PENDING and completes
@@ -2002,14 +2077,8 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
                 heap->io_ready_at.erase(pend);
             }
         }
-        if (len && !mem.ok(buf, len)) status = INVALID_PARAMETER;
-        else if (is_read) {
-            // fread writes the buffer with read(2), which cannot take the
-            // SMC fault of a code page (an overlay loaded over old code).
-            exec.prepare_host_write(unpaged_alias(exec.ctx, buf), len);
-            status = fs.read(handle, gptr(exec, buf), len, off, done);
-        }
-        else              status = fs.write(handle, gptr(exec, buf), len, off, done);
+        if (len && (!buf || !gok(exec, buf, len))) status = INVALID_PARAMETER;
+        else status = hle_file_span_io(exec, fs, is_read, handle, buf, len, off, done);
         complete_io(iosb, status, done);
         return finish(status, 8);
     }
@@ -2025,14 +2094,9 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         uint32_t total = 0, status = SUCCESS;
         for (uint32_t i = 0; total < len; ++i) {
             const uint32_t page = mem.rd32(segs + 4 * i), chunk = std::min<uint32_t>(len - total, 0x1000u);
-            if (!mem.ok(page, chunk)) { status = INVALID_PARAMETER; break; }
+            if (!page || !gok(exec, page, chunk)) { status = INVALID_PARAMETER; break; }
             uint32_t done = 0;
-            if (is_read) {
-                exec.prepare_host_write(unpaged_alias(exec.ctx, page), chunk);
-                status = fs.read(handle, gptr(exec, page), chunk, off, done);
-            } else {
-                status = fs.write(handle, gptr(exec, page), chunk, off, done);
-            }
+            status = hle_file_span_io(exec, fs, is_read, handle, page, chunk, off, done);
             total += done;
             if (off >= 0) off += done;
             if (status != SUCCESS || done < chunk) break;
@@ -2532,7 +2596,7 @@ inline uint32_t ob_type_export(uint32_t off) { return hle_guest_addr(KDATA_BASE 
 inline void ke_initialize_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, uint32_t type) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     heap.timers.erase(timer);
-    if (!timer || timer + xboxkrnl::ktimer::BYTES > exec.ram_size) return;
+    if (!timer || !gin(exec, timer, xboxkrnl::ktimer::BYTES)) return;
     memset(pptr(exec, timer), 0, xboxkrnl::ktimer::BYTES);
     (*pptr(exec, timer)) = (uint8_t)(xboxkrnl::object_type::TIMER_NOTIFICATION + (type & 1));
     (*pptr(exec, timer + 2)) = xboxkrnl::ktimer::BYTES / 4;
@@ -2556,7 +2620,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
     heap.timers[timer] = XbeHeap::Timer{due, (uint64_t)period_ms * 10'000ull, dpc, apc, apc_context,
                                         apc ? exec.ctx.fs_base : 0};
     heap.timers_min = std::min(heap.timers_min, due);
-    if (timer && timer + xboxkrnl::ktimer::BYTES <= exec.ram_size) {
+    if (timer && gin(exec, timer, xboxkrnl::ktimer::BYTES)) {
         const uint32_t zero = 0, lo = (uint32_t)due, hi = (uint32_t)(due >> 32);
         (*pptr(exec, timer + 3)) = 1;                            // Inserted
         memcpy(pptr(exec, timer) + 4, &zero, 4);                 // SignalState
@@ -2572,7 +2636,7 @@ inline bool ke_set_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va, int64
 inline bool ke_cancel_timer(Executor& exec, XbeHeap& heap, uint32_t timer_va) {
     const uint32_t timer = hle_ram_pa(exec.ctx, timer_va);
     const bool was = heap.timers.erase(timer) > 0;
-    if (timer && timer + 4 <= exec.ram_size) (*pptr(exec, timer + 3)) = 0;   // Inserted
+    if (timer && gin(exec, timer, 4)) (*pptr(exec, timer + 3)) = 0;   // Inserted
     return was;
 }
 
@@ -3737,7 +3801,7 @@ inline void setup_kpcr(Executor& exec, uint32_t fs_base, uint32_t stack_top) {
 // kernel computes it for the main thread from the XBE TLS directory).
 // ---------------------------------------------------------------------------
 inline uint32_t xbe_tls_data_size(Executor& exec, uint32_t tls_dir) {
-    if (tls_dir == 0 || tls_dir + sizeof(TlsDirectory) > exec.ram_size) return 0;
+    if (tls_dir == 0 || !gin(exec, tls_dir, sizeof(TlsDirectory))) return 0;
     TlsDirectory tls;
     memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
     uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
@@ -3774,11 +3838,11 @@ inline uint32_t init_thread(Executor& exec, uint32_t fs_base, uint32_t stack_top
         uint32_t data = tls_data + 4;
         memcpy(gptr(exec, tls_data), &data, 4);            // TlsData[0] → the copy
         TlsDirectory tls {};
-        if (tls_dir && tls_dir + sizeof(tls) <= exec.ram_size)
+        if (tls_dir && gin(exec, tls_dir, sizeof(tls)))
             memcpy(&tls, gptr(exec, tls_dir), sizeof(tls));
         uint32_t raw = tls.raw_data_end > tls.raw_data_start ? tls.raw_data_end - tls.raw_data_start : 0;
         raw = std::min(raw, tls_size - 4);
-        if (raw && tls.raw_data_start + raw <= exec.ram_size)
+        if (raw && gin(exec, tls.raw_data_start, raw))
             memmove(gptr(exec, data), gptr(exec, tls.raw_data_start), raw);
     }
     return tls_data;
@@ -3800,7 +3864,7 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     uint32_t esp = init_thread(exec, fs, stack_base + total, stack_size, t.tls_size, tls_dir);
     auto push = [&](uint32_t v) {
         esp -= 4;
-        if (esp + 4 <= exec.ram_size) memcpy(gptr(exec, esp), &v, 4);
+        gwrite(exec, esp, &v, 4);
     };
     push(t.start_context);
     if (t.system_routine) push(t.start_routine);
@@ -4472,7 +4536,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     // arguments are still on the stack.
     uint32_t ret_addr = 0;
     uint32_t hle_esp = exec.ctx.gp[GP_ESP];
-    if (hle_esp + 4 <= exec.ram_size)
+    if (gin(exec, hle_esp, 4))
         memcpy(&ret_addr, gptr(exec, hle_esp), 4);
     {
         static const bool trace_all = [] {
@@ -4700,8 +4764,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t type     = stack_arg(exec, 3);
         uint32_t protect  = stack_arg(exec, 4);
         uint32_t req_base = 0, req_size = 0;
-        if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
-        if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
+        gread(exec, base_ptr, &req_base, 4);
+        gread(exec, size_ptr, &req_size, 4);
         uint32_t status = 0, base = 0, size = 0;
         if (req_size == 0 || !(type & (X_MEM_COMMIT | X_MEM_RESERVE))) {
             status = 0xC000000Du; // STATUS_INVALID_PARAMETER
@@ -4753,8 +4817,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             }
         }
         if (status == 0) {
-            if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &base, 4);
-            if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &size, 4);
+            gwrite(exec, base_ptr, &base, 4);
+            gwrite(exec, size_ptr, &size, 4);
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 5);
@@ -4774,8 +4838,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t size_ptr = stack_arg(exec, 1);
         uint32_t type     = stack_arg(exec, 2);
         uint32_t req_base = 0, req_size = 0;
-        if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
-        if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
+        gread(exec, base_ptr, &req_base, 4);
+        gread(exec, size_ptr, &req_size, 4);
         uint32_t status = 0;
         // The pages the range touches (an unaligned base with size 0 is one page, as there).
         const uint32_t base = req_base & ~0xFFFu;
@@ -4804,8 +4868,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 memset(gptr(exec, base), 0, size);
                 XbeHeap::vm_set_pages(*heap->vm_find(base), base, size, 0);
             }
-            if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &base, 4);
-            if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &size, 4);
+            gwrite(exec, base_ptr, &base, 4);
+            gwrite(exec, size_ptr, &size, 4);
         }
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
@@ -4948,10 +5012,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             status = 0xC000000Du;                   // STATUS_INVALID_PARAMETER
         }
         if (status == 0) {
-            if (type_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, type_ptr), &type, 4);
-            if (result_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, result_ptr), &size, 4);
+            gwrite(exec, type_ptr, &type, 4);
+            gwrite(exec, result_ptr, &size, 4);
             if (value_len < size) status = 0xC0000023u;   // STATUS_BUFFER_TOO_SMALL
-            else if (value_ptr + size <= exec.ram_size) memcpy(gptr(exec, value_ptr), data, size);
+            else if (gin(exec, value_ptr, size)) memcpy(gptr(exec, value_ptr), data, size);
         }
         uint32_t first = 0;
         if (value_index != 0x102) memcpy(&first, data, 4);   // the online key stays out of logs
@@ -5000,7 +5064,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ebp_val = exec.ctx.gp[GP_EBP];
         xlog::print(xlog::Level::warning, "[hle]   ESP=0x%08X EBP=0x%08X\n", esp_val, ebp_val);
         // Walk EBP chain for up to 10 frames
-        for (int i = 0; i < 10 && ebp_val > 0 && ebp_val + 8 <= exec.ram_size; ++i) {
+        for (int i = 0; i < 10 && ebp_val > 0 && gin(exec, ebp_val, 8); ++i) {
             uint32_t saved_ebp = 0, ret_addr = 0;
             memcpy(&saved_ebp, gptr(exec, ebp_val), 4);
             memcpy(&ret_addr, gptr(exec, ebp_val) + 4, 4);
@@ -5010,7 +5074,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         }
         // Also dump raw stack words
         xlog::print(xlog::Level::warning, "[hle]   stack:");
-        for (int i = 0; i < 16 && esp_val + i*4 + 4 <= exec.ram_size; ++i) {
+        for (int i = 0; i < 16 && gin(exec, esp_val, i*4 + 4); ++i) {
             uint32_t w = 0;
             memcpy(&w, gptr(exec, esp_val) + i*4, 4);
             xlog::print(xlog::Level::warning, " %08X", w);
@@ -5026,7 +5090,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // KPCR.PrcbData.CurrentThread of the running thread (a fake
         // KTHREAD when no KPCR is set up, as in bare HLE tests).
         uint32_t kthread = 0;
-        if (exec.ctx.fs_base && exec.ctx.fs_base + 0x2C <= exec.ram_size)
+        if (exec.ctx.fs_base && gin(exec, exec.ctx.fs_base, 0x2C))
             memcpy(&kthread, gptr(exec, exec.ctx.fs_base) + xboxkrnl::kpcr::CURRENT_THREAD, 4);
         exec.ctx.gp[GP_EAX] = kthread ? kthread : 0x00060000u;
         return true;
@@ -5050,7 +5114,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // Only Type, Inserted, the routine and its context are set: the list
         // entry, Padding and the system arguments are left as they are, as on
         // a console (Xbox kernel test suite).
-        if (dpc_va + xboxkrnl::kdpc::BYTES <= exec.ram_size) {
+        if (gin(exec, dpc_va, xboxkrnl::kdpc::BYTES)) {
             (*pptr(exec, dpc_va)) = 19;      // Type = DpcObject (a CSHORT)
             (*pptr(exec, dpc_va + 1)) = 0;
             (*pptr(exec, dpc_va + 2)) = 0;   // Inserted
@@ -5092,8 +5156,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t protect = stack_arg(exec, 2), old_ptr = stack_arg(exec, 3);
         uint32_t old = 0x04, status = 0;
         uint32_t req_base = 0, req_size = 0;
-        if (base_ptr + 4 <= exec.ram_size) memcpy(&req_base, gptr(exec, base_ptr), 4);
-        if (size_ptr + 4 <= exec.ram_size) memcpy(&req_size, gptr(exec, size_ptr), 4);
+        gread(exec, base_ptr, &req_base, 4);
+        gread(exec, size_ptr, &req_size, 4);
         if (XbeHeap::VmRegion* r = heap->vm_find(req_base)) {
             const uint32_t base = req_base & ~0xFFFu;
             const uint32_t size = uint32_t(((uint64_t)req_base + (req_size ? req_size : 1) + 0xFFFu) >> 12 << 12) - base;
@@ -5103,11 +5167,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 if (r->page[(base - r->base) >> 12]) old = r->page[(base - r->base) >> 12];
                 for (uint32_t a = base; a - base < size; a += 0x1000)
                     if (r->page[(a - r->base) >> 12]) r->page[(a - r->base) >> 12] = protect;
-                if (base_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, base_ptr), &base, 4);
-                if (size_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, size_ptr), &size, 4);
+                gwrite(exec, base_ptr, &base, 4);
+                gwrite(exec, size_ptr, &size, 4);
             }
         }
-        if (status == 0 && old_ptr && old_ptr + 4 <= exec.ram_size) memcpy(gptr(exec, old_ptr), &old, 4);
+        if (status == 0 && old_ptr && gin(exec, old_ptr, 4)) memcpy(gptr(exec, old_ptr), &old, 4);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 4);
         return true;
@@ -5183,7 +5247,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // since 1601, from the boot time (the host clock by default) plus
         // the device clock.
         uint32_t ptr = stack_arg(exec, 0);
-        if (ptr + 8 <= exec.ram_size) {
+        if (gin(exec, ptr, 8)) {
             uint64_t t100 = heap->boot_system_time;
             if (heap->device_clock) {
                 const uint64_t t = *heap->device_clock;
@@ -5218,9 +5282,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t start_routine = stack_arg(exec, 2);
         uint32_t start_context = stack_arg(exec, 3);
         const uint32_t handle = ps_create_thread(*heap, exec, PendingThread{start_routine, start_context}, false);
-        if (handle_ptr && handle_ptr + 4 <= exec.ram_size)
+        if (handle_ptr && gin(exec, handle_ptr, 4))
             memcpy(gptr(exec, handle_ptr), &handle, 4);
-        if (tid_ptr && tid_ptr + 4 <= exec.ram_size)
+        if (tid_ptr && gin(exec, tid_ptr, 4))
             memcpy(gptr(exec, tid_ptr), &handle, 4);
         xlog::print(xlog::Level::info, "[hle] PsCreateSystemThread: routine=0x%08X ctx=0x%08X handle=0x%X\n",
                 start_routine, start_context, handle);
@@ -5252,9 +5316,9 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         PendingThread t {start_routine, start_context, stack_arg(exec, 2), stack_arg(exec, 3)};
         t.system_routine = stack_arg(exec, 9);
         const uint32_t handle = ps_create_thread(*heap, exec, t, (stack_arg(exec, 7) & 0xFF) != 0);
-        if (handle_ptr + 4 <= exec.ram_size)
+        if (gin(exec, handle_ptr, 4))
             memcpy(gptr(exec, handle_ptr), &handle, 4);
-        if (tid_ptr && tid_ptr + 4 <= exec.ram_size) {
+        if (tid_ptr && gin(exec, tid_ptr, 4)) {
             uint32_t tid = handle;
             memcpy(gptr(exec, tid_ptr), &tid, 4);
         }
@@ -5302,10 +5366,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
         uint16_t len = 0;
-        if (src && src < exec.ram_size) {
-            while (src + len < exec.ram_size && (*gptr(exec, src + len))) ++len;
+        if (src) {
+            while (gin(exec, src + len, 1) && (*gptr(exec, src + len))) ++len;
         }
-        if (dest + 8 <= exec.ram_size) {
+        if (gin(exec, dest, 8)) {
             uint16_t max_len = src ? len + 1 : 0;                  // NULL: an empty string
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
@@ -5399,7 +5463,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         if (status) obj = 0;
         else if (!obj) status = 0xC0000017u;            // STATUS_NO_MEMORY
         else heap->ref_object(obj);
-        if (obj_out + 4 <= exec.ram_size) memcpy(gptr(exec, obj_out), &obj, 4);
+        gwrite(exec, obj_out, &obj, 4);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
@@ -5430,7 +5494,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             for (const auto& [th, o] : heap->thread_objects)
                 if (o == obj) { heap->thread_aliases[h] = th; break; }
         }
-        if (handle_out && handle_out + 4 <= exec.ram_size) memcpy(gptr(exec, handle_out), &h, 4);
+        if (handle_out) gwrite(exec, handle_out, &h, 4);
         exec.ctx.gp[GP_EAX] = status;
         stdcall_cleanup(exec, 3);
         return true;
@@ -5448,7 +5512,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         //     LONG Exchange (EDX), LONG Comparand (stack))
         uint32_t dest = exec.ctx.gp[GP_ECX], exchange = exec.ctx.gp[GP_EDX], comparand = stack_arg(exec, 0);
         uint32_t current = 0;
-        if (dest + 4 <= exec.ram_size) {
+        if (gin(exec, dest, 4)) {
             memcpy(&current, gptr(exec, dest), 4);
             if (current == comparand) memcpy(gptr(exec, dest), &exchange, 4);
         }
@@ -5461,7 +5525,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // FASTCALL LONG InterlockedDecrement(LONG volatile *Addend (ECX)): the new value
         uint32_t ptr = exec.ctx.gp[GP_ECX];
         uint32_t val = 0;
-        if (ptr + 4 <= exec.ram_size) {
+        if (gin(exec, ptr, 4)) {
             memcpy(&val, gptr(exec, ptr), 4);
             val = val - 1;
             memcpy(gptr(exec, ptr), &val, 4);
@@ -5474,7 +5538,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // FASTCALL LONG InterlockedIncrement(LONG volatile *Addend (ECX)): the new value
         uint32_t ptr = exec.ctx.gp[GP_ECX];
         uint32_t val = 0;
-        if (ptr + 4 <= exec.ram_size) {
+        if (gin(exec, ptr, 4)) {
             memcpy(&val, gptr(exec, ptr), 4);
             val = val + 1;
             memcpy(gptr(exec, ptr), &val, 4);
@@ -5486,7 +5550,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_InterlockedExchange: {
         // FASTCALL LONG InterlockedExchange(LONG volatile *Target (ECX), LONG Value (EDX))
         uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
-        if (ptr + 4 <= exec.ram_size) {
+        if (gin(exec, ptr, 4)) {
             memcpy(&old, gptr(exec, ptr), 4);
             memcpy(gptr(exec, ptr), &value, 4);
         }
@@ -5528,16 +5592,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
         uint16_t len = 0;
-        if (src && src < exec.ram_size) {
+        if (src) {
             // Count bytes until double-null (wchar_t = 2 bytes)
-            while (src + len + 1 < exec.ram_size) {
+            while (gin(exec, src + len, 2)) {
                 uint16_t ch;
-                memcpy(&ch, gptr(exec, src) + len, 2);
+                memcpy(&ch, gptr(exec, src + len), 2);
                 if (ch == 0) break;
                 len += 2;
             }
         }
-        if (dest + 8 <= exec.ram_size) {
+        if (gin(exec, dest, 8)) {
             uint16_t max_len = src ? len + 2 : 0;                  // NULL: an empty string
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
@@ -5555,7 +5619,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t len  = stack_arg(exec, 2);
         uint32_t matched = 0;
         for (uint32_t i = 0; i < len; i++) {
-            if (src1 + i >= exec.ram_size || src2 + i >= exec.ram_size) break;
+            if (!gin(exec, src1 + i, 1) || !gin(exec, src2 + i, 1)) break;
             if ((*gptr(exec, src1 + i)) != (*gptr(exec, src2 + i))) break;
             matched++;
         }
@@ -5570,7 +5634,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dst = stack_arg(exec, 0);
         uint32_t src = stack_arg(exec, 1);
         uint32_t len = stack_arg(exec, 2);
-        if (dst + len <= exec.ram_size && src + len <= exec.ram_size && len > 0)
+        if (gin(exec, dst, len) && gin(exec, src, len) && len > 0)
             memmove(gptr(exec, dst), gptr(exec, src), len);
         stdcall_cleanup(exec, 3);
         return true;
@@ -5581,7 +5645,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dst  = stack_arg(exec, 0);
         uint32_t len  = stack_arg(exec, 1);
         uint32_t fill = stack_arg(exec, 2);
-        if (dst + len <= exec.ram_size && len > 0)
+        if (gin(exec, dst, len) && len > 0)
             memset(gptr(exec, dst), (int)(fill & 0xFF), len);
         stdcall_cleanup(exec, 3);
         return true;
@@ -5591,7 +5655,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // void RtlZeroMemory(VOID *Dest, SIZE_T Length)
         uint32_t dst = stack_arg(exec, 0);
         uint32_t len = stack_arg(exec, 1);
-        if (dst + len <= exec.ram_size && len > 0)
+        if (gin(exec, dst, len) && len > 0)
             memset(gptr(exec, dst), 0, len);
         stdcall_cleanup(exec, 2);
         return true;
@@ -5604,17 +5668,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t s2_ptr = stack_arg(exec, 1);
         uint16_t len1 = 0, len2 = 0;
         uint32_t buf1 = 0, buf2 = 0;
-        if (s1_ptr + 8 <= exec.ram_size) {
+        if (gin(exec, s1_ptr, 8)) {
             memcpy(&len1, gptr(exec, s1_ptr), 2);
             memcpy(&buf1, gptr(exec, s1_ptr) + 4, 4);
         }
-        if (s2_ptr + 8 <= exec.ram_size) {
+        if (gin(exec, s2_ptr, 8)) {
             memcpy(&len2, gptr(exec, s2_ptr), 2);
             memcpy(&buf2, gptr(exec, s2_ptr) + 4, 4);
         }
         const bool ci = (stack_arg(exec, 2) & 0xFF) != 0;
         bool eq = (len1 == len2);
-        if (eq && len1 > 0 && buf1 + len1 <= exec.ram_size && buf2 + len2 <= exec.ram_size) {
+        if (eq && len1 > 0 && gin(exec, buf1, len1) && gin(exec, buf2, len2)) {
             for (uint32_t i = 0; eq && i < len1; ++i) {
                 uint8_t a = *gptr(exec, buf1 + i), b = *gptr(exec, buf2 + i);
                 if (ci) { a = hle_upper_char(a); b = hle_upper_char(b); }
@@ -5675,7 +5739,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // is connected already.
         uint32_t obj = stack_arg(exec, 0);
         uint32_t routine = 0, context = 0, level = ~0u;
-        const bool valid = obj && obj + 0x14 <= exec.ram_size;
+        const bool valid = obj && gin(exec, obj, 0x14);
         if (valid) {
             memcpy(&routine, gptr(exec, obj) + 0, 4);
             memcpy(&context, gptr(exec, obj) + 4, 4);
@@ -5699,7 +5763,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // (8: Vector - 0x30, as nboxkrnl and Cxbx-Reloaded store it), Irql
         // (0x0C, a ULONG), Connected (0x10, FALSE), ShareVector (0x11), Mode (0x12).
         uint32_t obj = stack_arg(exec, 0);
-        if (obj && obj + 0x14 <= exec.ram_size) {
+        if (obj && gin(exec, obj, 0x14)) {
             uint32_t v[4] = { stack_arg(exec, 1), stack_arg(exec, 2), stack_arg(exec, 3) - 0x30, stack_arg(exec, 4) & 0xFF };
             memcpy(gptr(exec, obj), v, sizeof(v));
             *gptr(exec, obj + 0x10) = 0;
@@ -5827,7 +5891,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         } else {
             want = heap->gpu_instance_size;
         }
-        if (pad_ptr + 4 <= exec.ram_size) {
+        if (gin(exec, pad_ptr, 4)) {
             uint32_t pad = 0;
             memcpy(gptr(exec, pad_ptr), &pad, 4);
         }
@@ -5990,7 +6054,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             target = obj_dup;
             if (options & 1u) heap->close_object(source);
         }
-        if (target_ptr + 4 <= exec.ram_size)
+        if (gin(exec, target_ptr, 4))
             memcpy(gptr(exec, target_ptr), &target, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 3);
@@ -6017,7 +6081,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         bool allocate = (stack_arg(exec, 2) & 0xFF) != 0;
         uint16_t src_len = 0;
         uint32_t src_buf = 0;
-        if (src + 8 <= exec.ram_size) {
+        if (gin(exec, src, 8)) {
             memcpy(&src_len, gptr(exec, src), 2);
             memcpy(&src_buf, gptr(exec, src) + 4, 4);
         }
@@ -6040,7 +6104,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             out_max = (uint16_t)(out_len + out_unit);
             out_buf = heap->alloc(out_max, 16);
             if (!out_buf) status = 0xC0000017u;            // STATUS_NO_MEMORY
-        } else if (dest + 8 <= exec.ram_size) {
+        } else if (gin(exec, dest, 8)) {
             memcpy(&out_max, gptr(exec, dest) + 2, 2);
             memcpy(&out_buf, gptr(exec, dest) + 4, 4);
             if (out_len + out_unit > out_max) {
@@ -6053,8 +6117,8 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 chars = out_len = out_max - 1u;
             }
         }
-        if ((status == 0 || status == 0x80000005u) && out_buf && src_buf + src_len <= exec.ram_size &&
-            out_buf + std::min<uint32_t>(out_max, out_len + out_unit) <= exec.ram_size) {
+        if ((status == 0 || status == 0x80000005u) && out_buf && gin(exec, src_buf, src_len) &&
+            gin(exec, out_buf, std::min<uint32_t>(out_max, out_len + out_unit))) {
             for (uint32_t i = 0; i < chars; i++) {
                 if (to_unicode) {
                     uint16_t ch = (*gptr(exec, src_buf + i));
@@ -6131,11 +6195,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // void RtlCopyUnicodeString(PUNICODE_STRING Dest, PCUNICODE_STRING Src)
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
-        if (!src && dest + 8 <= exec.ram_size) {                   // no source: Dest becomes empty
+        if (!src && gin(exec, dest, 8)) {                   // no source: Dest becomes empty
             const uint16_t zero = 0;
             memcpy(gptr(exec, dest), &zero, 2);
         }
-        if (src && src + 8 <= exec.ram_size && dest + 8 <= exec.ram_size) {
+        if (src && gin(exec, src, 8) && gin(exec, dest, 8)) {
             uint16_t src_len = 0, dest_max = 0;
             uint32_t src_buf = 0, dest_buf = 0;
             memcpy(&src_len,  gptr(exec, src) + 0, 2);
@@ -6143,7 +6207,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             memcpy(&dest_max, gptr(exec, dest) + 2, 2);
             memcpy(&dest_buf, gptr(exec, dest) + 4, 4);
             uint16_t copy_len = (src_len < dest_max) ? src_len : dest_max;
-            if (src_buf + copy_len <= exec.ram_size && dest_buf + copy_len + 2 <= exec.ram_size) {
+            if (gin(exec, src_buf, copy_len) && gin(exec, dest_buf, copy_len + 2)) {
                 memmove(gptr(exec, dest_buf), gptr(exec, src_buf), copy_len);
                 if (copy_len + 2u <= dest_max) memset(gptr(exec, dest_buf) + copy_len, 0, 2);   // terminated if room
             }
@@ -6158,18 +6222,17 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t dest = stack_arg(exec, 0);
         uint32_t src  = stack_arg(exec, 1);
         uint16_t len = 0;
-        if (src && src < exec.ram_size) {
-            while (src + len + 1 < exec.ram_size) {
+        if (src) {
+            while (gin(exec, src + len, 2)) {
                 uint16_t ch;
-                memcpy(&ch, gptr(exec, src) + len, 2);
+                memcpy(&ch, gptr(exec, src + len), 2);
                 if (ch == 0) break;
                 len += 2;
             }
         }
         uint32_t buf = heap->alloc(len + 2);
-        if (buf && src + len <= exec.ram_size)
-            memcpy(gptr(exec, buf), gptr(exec, src), len + 2);
-        if (dest + 8 <= exec.ram_size) {
+        if (buf) gread(exec, src, gptr(exec, buf), len + 2);
+        if (gin(exec, dest, 8)) {
             uint16_t max_len = len + 2;
             memcpy(gptr(exec, dest) + 0, &len, 2);
             memcpy(gptr(exec, dest) + 2, &max_len, 2);
@@ -6183,7 +6246,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_InterlockedExchangeAdd: {
         // FASTCALL LONG InterlockedExchangeAdd(LONG volatile *Addend (ECX), LONG Value (EDX))
         uint32_t ptr = exec.ctx.gp[GP_ECX], value = exec.ctx.gp[GP_EDX], old = 0;
-        if (ptr + 4 <= exec.ram_size) {
+        if (gin(exec, ptr, 4)) {
             memcpy(&old, gptr(exec, ptr), 4);
             uint32_t sum = old + value;
             memcpy(gptr(exec, ptr), &sum, 4);
@@ -6225,7 +6288,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         case 17: value = 1; break;                          // AV_QUERY_MODE_TABLE_VERSION
         default: answer = false; break;
         }
-        if (answer && result && result + 4 <= exec.ram_size)
+        if (answer && result && gin(exec, result, 4))
             memcpy(gptr(exec, result), &value, 4);
         stdcall_cleanup(exec, 4);
         return true;
@@ -6252,7 +6315,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // through 0xCF8/0xCFC like the kernel, so any offset and length
         // reach the same registers as on a console.
         const uint32_t dev = slot & 0x1F, fn = (slot >> 5) & 7;
-        if (buf_ptr <= exec.ram_size && length <= exec.ram_size - buf_ptr) {
+        if (gin(exec, buf_ptr, length)) {
             uint8_t* buf = gptr(exec, buf_ptr);
             for (uint32_t i = 0; i < length; ++i) {
                 const uint32_t r = (reg + i) & 0xFF;
@@ -6419,7 +6482,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // BOOLEAN KeRemoveQueueDpc(PKDPC): a queued DPC is taken off the
         // queue (it will not run); FALSE if it was not queued.
         const uint32_t dpc = hle_ram_pa(exec.ctx, stack_arg(exec, 0));
-        if (dpc + xboxkrnl::kdpc::BYTES <= exec.ram_size) *pptr(exec, dpc + 2) = 0;   // Inserted
+        if (gin(exec, dpc, xboxkrnl::kdpc::BYTES)) *pptr(exec, dpc + 2) = 0;   // Inserted
         auto& q = heap->pending_dpcs;
         const size_t before = q.size();
         q.erase(std::remove_if(q.begin(), q.end(),
@@ -6450,7 +6513,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         GuestMem mem = guest_mem(exec);
         const uint32_t esp = exec.ctx.gp[GP_ESP];
         const uint32_t intr = stack_arg(exec, 0), routine = stack_arg(exec, 1), context = stack_arg(exec, 2);
-        if (esp + 16 > exec.ram_size || !routine) {   // nothing to run: FALSE
+        if (!gin(exec, esp, 16) || !routine) {   // nothing to run: FALSE
             exec.ctx.gp[GP_EAX] = 0;
             stdcall_cleanup(exec, 3);
             return true;
@@ -6547,7 +6610,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // (the Xbox form: two arguments, a 28-byte structure)
         uint32_t info_ptr = stack_arg(exec, 1);
         uint32_t info_len = 28;
-        if (info_ptr + info_len <= exec.ram_size && info_len >= 28) {
+        if (gin(exec, info_ptr, info_len) && info_len >= 28) {
             memset(gptr(exec, info_ptr), 0, info_len);
             // Fill in basic info: AllocationBase, RegionSize, State=MEM_COMMIT, Protect=RW
             // In a region: the run of pages with the first one's state and
@@ -6621,7 +6684,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // on the worker (higher priority on hardware) having run between.
         const bool released = ordinal == ORD_NtResumeThread && prev == 1 && count == 0;
         if (released) heap->resume_handle = handle;
-        if (prev_ptr && prev_ptr + 4 <= exec.ram_size)
+        if (prev_ptr && gin(exec, prev_ptr, 4))
             memcpy(gptr(exec, prev_ptr), &prev, 4);
         exec.ctx.gp[GP_EAX] = 0;
         stdcall_cleanup(exec, 2);
@@ -6697,7 +6760,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t length  = stack_arg(exec, 1);
         uint32_t pattern = stack_arg(exec, 2);
         uint32_t matched = 0;
-        if (src_ptr + length <= exec.ram_size) {
+        if (gin(exec, src_ptr, length)) {
             for (uint32_t i = 0; i + 4 <= length; i += 4) {
                 uint32_t val;
                 memcpy(&val, gptr(exec, src_ptr) + i, 4);
@@ -6782,7 +6845,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // Sets odd parity on each byte of a DES key
         uint32_t key_ptr = stack_arg(exec, 0);
         uint32_t key_len = stack_arg(exec, 1);
-        if (key_ptr + key_len <= exec.ram_size) {
+        if (gin(exec, key_ptr, key_len)) {
             for (uint32_t i = 0; i < key_len; ++i) {
                 uint8_t b = (*gptr(exec, key_ptr + i)) & 0xFE;
                 // Count bits, set parity bit for odd parity
@@ -6855,7 +6918,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_XcSHAInit: {
         // VOID XcSHAInit(PUCHAR SHAContext)  -- 116-byte context
         uint32_t ctx_ptr = stack_arg(exec, 0);
-        if (ctx_ptr + 116 <= exec.ram_size) {
+        if (gin(exec, ctx_ptr, 116)) {
             sha1_detail::SHA1_CTX ctx;
             sha1_detail::sha1_init(&ctx);
             memset(gptr(exec, ctx_ptr), 0, 116);
@@ -6870,13 +6933,16 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ctx_ptr  = stack_arg(exec, 0);
         uint32_t data_ptr = stack_arg(exec, 1);
         uint32_t data_len = stack_arg(exec, 2);
-        if (ctx_ptr + 116 <= exec.ram_size) {
+        if (gin(exec, ctx_ptr, 116)) {
             sha1_detail::SHA1_CTX ctx;
             memcpy(ctx.state, gptr(exec, ctx_ptr), 20);
             memcpy(&ctx.count, gptr(exec, ctx_ptr) + 20, 8);
             memcpy(ctx.buffer, gptr(exec, ctx_ptr) + 28, 64);
-            if (data_ptr + data_len <= exec.ram_size && data_len > 0)
-                sha1_detail::sha1_update(&ctx, gptr(exec, data_ptr), data_len);
+            if (data_len > 0 && gok(exec, data_ptr, data_len))
+                for_each_span(exec, data_ptr, data_len, [&](uint8_t* p, uint32_t n) {
+                    sha1_detail::sha1_update(&ctx, p, n);
+                    return true;
+                });
             memcpy(gptr(exec, ctx_ptr), ctx.state, 20);
             memcpy(gptr(exec, ctx_ptr) + 20, &ctx.count, 8);
             memcpy(gptr(exec, ctx_ptr) + 28, ctx.buffer, 64);
@@ -6889,7 +6955,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // VOID XcSHAFinal(PUCHAR SHAContext, PUCHAR Digest)
         uint32_t ctx_ptr    = stack_arg(exec, 0);
         uint32_t digest_ptr = stack_arg(exec, 1);
-        if (ctx_ptr + 116 <= exec.ram_size && digest_ptr + 20 <= exec.ram_size) {
+        if (gin(exec, ctx_ptr, 116) && gin(exec, digest_ptr, 20)) {
             sha1_detail::SHA1_CTX ctx;
             memcpy(ctx.state, gptr(exec, ctx_ptr), 20);
             memcpy(&ctx.count, gptr(exec, ctx_ptr) + 20, 8);
@@ -6907,11 +6973,11 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ctx_ptr = stack_arg(exec, 0);
         uint32_t key_len = stack_arg(exec, 1);
         uint32_t key_ptr = stack_arg(exec, 2);
-        if (ctx_ptr + 258 <= exec.ram_size) {
+        if (gin(exec, ctx_ptr, 258)) {
             uint8_t* S = gptr(exec, ctx_ptr);
             for (int i = 0; i < 256; ++i) S[i] = (uint8_t)i;
             uint8_t j = 0;
-            if (key_ptr + key_len <= exec.ram_size && key_len > 0) {
+            if (gin(exec, key_ptr, key_len) && key_len > 0) {
                 for (int i = 0; i < 256; ++i) {
                     j = j + S[i] + (*gptr(exec, key_ptr + (i % key_len)));
                     uint8_t tmp = S[i]; S[i] = S[j]; S[j] = tmp;
@@ -6929,7 +6995,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t ctx_ptr  = stack_arg(exec, 0);
         uint32_t data_len = stack_arg(exec, 1);
         uint32_t data_ptr = stack_arg(exec, 2);
-        if (ctx_ptr + 258 <= exec.ram_size && data_ptr + data_len <= exec.ram_size) {
+        if (gin(exec, ctx_ptr, 258) && gok(exec, data_ptr, data_len)) {
             uint8_t* S = gptr(exec, ctx_ptr);
             uint8_t si = (*gptr(exec, ctx_ptr + 256));
             uint8_t sj = (*gptr(exec, ctx_ptr + 257));
@@ -6956,18 +7022,18 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         uint32_t d2_len    = stack_arg(exec, 5);
         uint32_t dig_ptr   = stack_arg(exec, 6);
 
-        const uint8_t* key  = (key_ptr + key_len <= exec.ram_size) ? gptr(exec, key_ptr) : nullptr;
-        const uint8_t* dat1 = (d1_ptr + d1_len <= exec.ram_size && d1_len) ? gptr(exec, d1_ptr) : nullptr;
-        const uint8_t* dat2 = (d2_ptr + d2_len <= exec.ram_size && d2_len) ? gptr(exec, d2_ptr) : nullptr;
+        const uint8_t* key  = (gin(exec, key_ptr, key_len)) ? gptr(exec, key_ptr) : nullptr;
+        const uint8_t* dat1 = (gin(exec, d1_ptr, d1_len) && d1_len) ? gptr(exec, d1_ptr) : nullptr;
+        const uint8_t* dat2 = (gin(exec, d2_ptr, d2_len) && d2_len) ? gptr(exec, d2_ptr) : nullptr;
 
-        if (key && dig_ptr + 20 <= exec.ram_size) {
+        if (key && gin(exec, dig_ptr, 20)) {
             uint8_t digest[20];
             sha1_detail::hmac_sha1(key, key_len,
                                    dat1, dat1 ? d1_len : 0,
                                    dat2, dat2 ? d2_len : 0,
                                    digest);
             memcpy(gptr(exec, dig_ptr), digest, 20);
-        } else if (dig_ptr + 20 <= exec.ram_size) {
+        } else if (gin(exec, dig_ptr, 20)) {
             memset(gptr(exec, dig_ptr), 0, 20);
         }
         stdcall_cleanup(exec, 7);

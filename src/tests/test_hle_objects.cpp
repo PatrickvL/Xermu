@@ -1280,6 +1280,25 @@ static void test_paged_virtual_memory(Kernel& k) {
     const uint32_t word = 0x44332211u;
     CHECK(k.exec.write_guest_block(v + 0xFFE, 4, &word));
     CHECK(k.ram[p0 + 0xFFE] == 0x11 && k.ram[p0 + 0xFFF] == 0x22 && k.ram[p1] == 0x33 && k.ram[p1 + 1] == 0x44);
+    // Kernel calls take buffers across them page by page: XcSHAUpdate over
+    // 0x200 bytes straddling the two pages hashes what an identity copy does.
+    {
+        uint8_t data[0x200];
+        for (int i = 0; i < 0x200; ++i) data[i] = uint8_t(i * 7 + 3);
+        CHECK(k.exec.write_guest_block(v + 0xF00, sizeof data, data));
+        const uint32_t ctx = SCRATCH + 0x200, dig = SCRATCH + 0x300, flat = SCRATCH + 0x400;
+        memcpy(k.ram.data() + flat, data, sizeof data);
+        uint8_t d1[20], d2[20];
+        k.call(ORD_XcSHAInit, {ctx});
+        k.call(ORD_XcSHAUpdate, {ctx, v + 0xF00, sizeof data});
+        k.call(ORD_XcSHAFinal, {ctx, dig});
+        memcpy(d1, k.ram.data() + dig, 20);
+        k.call(ORD_XcSHAInit, {ctx});
+        k.call(ORD_XcSHAUpdate, {ctx, flat, sizeof data});
+        k.call(ORD_XcSHAFinal, {ctx, dig});
+        memcpy(d2, k.ram.data() + dig, 20);
+        CHECK(memcmp(d1, d2, 20) == 0);
+    }
     // Out of RAM: the commit fails and leaves nothing committed.
     CHECK(alloc_vm(v + 0x2000, 0x1000, COMMIT) == 0xC0000017u && query(v + 0x2000) == RESERVE);
     // Release: the pages go back to the allocator, the VA is free.

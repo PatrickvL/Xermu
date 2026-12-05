@@ -88,9 +88,15 @@ struct GuestMem {
 
     uint32_t pa(uint32_t addr) const { return alias ? alias(alias_user, addr) : addr; }
     uint8_t* ptr(uint32_t addr) const { return ram + pa(addr); }
+    // [addr, addr + len) is one run of RAM (ptr(addr) reaches all of it).
+    // Pages of page-mapped memory may be scattered: a range running into
+    // another page must find that page right after its own.
     bool ok(uint32_t addr, uint32_t len) const {
         const uint32_t p = pa(addr);
-        return addr != 0 && len <= size && p <= size - len;
+        if (addr == 0 || len > size || p > size - len) return false;
+        for (uint32_t off = 0x1000u - (addr & 0xFFFu); off < len; off += 0x1000u)
+            if (pa(addr + off) != p + off) return false;
+        return true;
     }
     uint32_t rd32(uint32_t addr) const {
         uint32_t v = 0; if (ok(addr, 4)) memcpy(&v, ptr(addr), 4); return v;
