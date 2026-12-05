@@ -22,7 +22,8 @@
 //     --step-size N        instructions per scheduler step (default 1000000)
 //     --time-limit SEC     stop after SEC seconds of wall time
 //     --guest-seconds SEC  stop after SEC seconds of emulated device time
-//     --progress N         every N steps print the step, device and wall seconds
+//     --progress N         every N steps print the step, device and wall seconds and the
+//                          frames shown so far (changes of the displayed buffer)
 //     --ramfb              also write step_N_ramfb.png from guest RAM
 //     --device TEXT        Vulkan device whose name contains TEXT
 //     --scale S            internal render scale (default 1 = native)
@@ -667,6 +668,8 @@ int capture_main(int argc, char** argv) {
     // --guest-seconds and the RESULT count the whole run).
     uint64_t guest_base = 0;
     auto guest_ticks = [&]() { return guest_base + sys.hw->device_time; };
+    uint32_t shown_start = 0;     // --progress: the CRTC start address last seen
+    uint64_t shown_frames = 0;    // and how often it changed
     std::string relaunches;   // for the RESULT: the images relaunched into
     unsigned relaunch_count = 0;
     uint64_t next_ms_capture = opt.capture_every_ms;   // --capture-every-ms: the next guest ms
@@ -810,8 +813,16 @@ int capture_main(int argc, char** argv) {
         }
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
         const double guest = double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND;
+        // Displayed frames (with --progress): changes of the CRTC's start
+        // address seen at step ends, i.e. the guest's flips to a new buffer
+        // (a step is shorter than a frame).
+        if (opt.progress && sys.hw) {
+            const uint32_t start = sys.hw->nv2a.pcrtc_regs[xbox::pcrtc::START / 4];
+            if (start != shown_start) { shown_start = start; ++shown_frames; }
+        }
         if (opt.progress && step % opt.progress == 0)
-            printf("[capture] progress step=%u guest=%.3f seconds=%.2f\n", step, guest, secs);
+            printf("[capture] progress step=%u guest=%.3f seconds=%.2f frames=%llu\n", step, guest, secs,
+                   (unsigned long long)shown_frames);
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
         if (opt.guest_seconds > 0 && guest >= opt.guest_seconds) { end = "guest-seconds"; break; }
     }
