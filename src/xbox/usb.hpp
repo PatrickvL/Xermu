@@ -687,6 +687,10 @@ struct OhciState {
         if ((cbp & ~0xFFFu) == (be & ~0xFFFu) || off < first) return cbp + off;
         return (be & ~0xFFFu) + (off - first);
     }
+    // A byte of a TD buffer: like rd32 / wr32, one outside RAM reads 0 and
+    // a write there is dropped (what the bus does there is not known).
+    uint8_t buf_rd(uint32_t pa) const { return ram && pa < ram_size ? ram[pa] : 0; }
+    void buf_wr(uint32_t pa, uint8_t v) { if (ram && pa < ram_size) ram[pa] = v; }
     static uint32_t buf_len(uint32_t cbp, uint32_t be) {
         if (!cbp) return 0;
         if ((cbp & ~0xFFFu) == (be & ~0xFFFu)) return be - cbp + 1;
@@ -856,7 +860,7 @@ struct OhciState {
         bool retire = false, nak = false, moved = false;
         uint32_t got = 0;
         if (dir != 2) {                                         // SETUP / OUT: the host's data, the device's handshake
-            for (uint32_t i = 0; i < n; ++i) buf[i] = ram[buf_pa(cbp, be, i)];
+            for (uint32_t i = 0; i < n; ++i) buf[i] = buf_rd(buf_pa(cbp, be, i));
             bits += USB_GAP * (ls ? USB_LS : 1) + host_packet(data_bits(dir == 0 ? PID_DATA0 : data_pid, buf, n), ls);
             if (!dev) {
                 bits += USB_TIMEOUT * (ls ? USB_LS : 1);
@@ -886,7 +890,7 @@ struct OhciState {
                             USB_GAP * (ls ? USB_LS : 1) + host_packet(handshake_bits(PID_ACK), ls);
                     moved = true;
                     if (got > left) { cc = ohci::CC_DATAOVERRUN; retire = true; got = left; }
-                    for (uint32_t i = 0; i < got; ++i) ram[buf_pa(cbp, be, i)] = buf[i];
+                    for (uint32_t i = 0; i < got; ++i) buf_wr(buf_pa(cbp, be, i), buf[i]);
                     if (!retire && (got < mps || got == left)) {
                         retire = true;                          // short packet or buffer full: the TD is done
                         if (got < left && !(tdw0 & (1u << 18))) cc = ohci::CC_DATAUNDERRUN;
