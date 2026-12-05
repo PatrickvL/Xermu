@@ -40,8 +40,8 @@ Files
   Emulated disk    ~/Library/Application Support/xermu/hdd/
 
 Titles run on Xermu's own high-level kernel emulation and need none of the
-data folder's files.  See README.md in the source for everything else:
-https://github.com/PatrickvL/Xermu
+data folder's files.  The user guide has everything else:
+https://github.com/PatrickvL/Xermu/blob/main/doc/guide/README.md
 
 Keys: on a MacBook, hold Fn for F1, F2 and the other function keys, or turn
 on "Use F1, F2, etc. keys as standard function keys" in System Settings >
