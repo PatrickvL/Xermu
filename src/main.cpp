@@ -142,6 +142,14 @@ static bool init_vulkan(VulkanContext& vk, SDL_Window* window) {
     // Instance
     uint32_t sdl_ext_count = 0;
     const char* const* sdl_exts = vk.headless ? nullptr : SDL_Vulkan_GetInstanceExtensions(&sdl_ext_count);
+    // Headless (our own images, no surface) still uses VK_KHR_swapchain's
+    // PRESENT_SRC layout, which needs VK_KHR_surface on the instance
+    // (VUID-vkCreateDevice-ppEnabledExtensionNames-01387).
+    static const char* const kHeadlessExts[] = {VK_KHR_SURFACE_EXTENSION_NAME};
+    if (vk.headless && xvk::instance_extension_available(VK_KHR_SURFACE_EXTENSION_NAME)) {
+        sdl_exts = kHeadlessExts;
+        sdl_ext_count = 1;
+    }
 
     VkApplicationInfo app_info = {};
     app_info.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
