@@ -1964,6 +1964,16 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
         sys.hle_heap.signal_thread_object(sys.exec->phys, sys.exec->ram_size, sys.threads[cur].handle);
         xlog::print(xlog::Level::info, "[sched] Thread %d exited (EIP=%08X)\n", cur, eip);
 
+        // A relaunch (HalReturnToFirmware with a launch path) reboots the
+        // whole console, not just the calling thread: the title's other
+        // threads stop with it.  Running them on kept the machine alive and
+        // the relaunch was never followed (Namco Museum 50th's shell
+        // launching Namco50.xbe).
+        if (sys.hle_heap.relaunch.pending) {
+            sys.running = false;
+            return false;
+        }
+
         // Promote any threads that were queued during this execution
         promote_pending();
 
