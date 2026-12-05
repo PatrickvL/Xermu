@@ -327,10 +327,32 @@ void pushfd_helper(GuestContext* ctx, uint32_t eflags_val) {
     if (guest_write(ctx, esp, eflags_val)) ctx->gp[GP_ESP] = esp;
 }
 
+// PUSHFW (66 9C): the low word of EFLAGS, ESP - 2.
+void pushfw_helper(GuestContext* ctx, uint32_t eflags_val) {
+    eflags_val = (eflags_val & ~0x200u) | (ctx->virtual_if ? 0x200u : 0u);
+    const uint32_t esp = ctx->gp[GP_ESP] - 2;
+    if (guest_write(ctx, esp, eflags_val & 0xFFFFu, 2)) ctx->gp[GP_ESP] = esp;
+}
+
+static uint32_t popf_common(GuestContext* ctx, uint32_t v);
+
 uint32_t popfd_helper(GuestContext* ctx) {
     uint32_t v;
     if (!guest_read(ctx, ctx->gp[GP_ESP], v)) return 0;
     ctx->gp[GP_ESP] += 4;
+    return popf_common(ctx, v);
+}
+
+// POPFW (66 9D): the low word from the stack, ESP + 2; the high word of
+// EFLAGS stays as it is (cur_eflags).
+uint32_t popfw_helper(GuestContext* ctx, uint32_t cur_eflags) {
+    uint32_t v;
+    if (!guest_read(ctx, ctx->gp[GP_ESP], v, 2)) return cur_eflags;
+    ctx->gp[GP_ESP] += 2;
+    return popf_common(ctx, (cur_eflags & 0xFFFF0000u) | v);
+}
+
+static uint32_t popf_common(GuestContext* ctx, uint32_t v) {
     const bool was_if = ctx->virtual_if;
     ctx->virtual_if = (v & 0x200u) != 0;  // the guest's IF is virtual
     // IF 0 -> 1 with an IRQ waiting: POPF has no interrupt shadow, so it is
@@ -368,6 +390,26 @@ void push_esp_helper(GuestContext* ctx) {
 void pop_esp_helper(GuestContext* ctx) {
     uint32_t val;
     if (guest_read(ctx, ctx->gp[GP_ESP], val)) ctx->gp[GP_ESP] = val;
+}
+
+// ---------------------------------------------------------------------------
+// 16-bit PUSH / POP (operand-size prefix): ESP moves by 2.
+// ---------------------------------------------------------------------------
+
+void push16_helper(GuestContext* ctx, uint32_t value) {
+    const uint32_t esp = ctx->gp[GP_ESP] - 2;
+    if (guest_write(ctx, esp, value & 0xFFFFu, 2)) ctx->gp[GP_ESP] = esp;
+}
+
+void push16_reg_helper(GuestContext* ctx, uint32_t reg) {
+    push16_helper(ctx, ctx->gp[reg]);  // PUSH SP pushes the old SP
+}
+
+void pop16_reg_helper(GuestContext* ctx, uint32_t reg) {
+    uint32_t val;
+    if (!guest_read(ctx, ctx->gp[GP_ESP], val, 2)) return;
+    ctx->gp[GP_ESP] += 2;  // POP SP: the popped word replaces the new SP
+    ctx->gp[reg] = (ctx->gp[reg] & 0xFFFF0000u) | val;
 }
 
 // ---------------------------------------------------------------------------

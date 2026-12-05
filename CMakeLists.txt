@@ -1170,6 +1170,7 @@ set(TEST_ASM_FILES
     src/tests/loop_flags.asm
     src/tests/helper_pf.asm
     src/tests/mmio_forms.asm
+    src/tests/stack16.asm
     src/tests/spin_reads.asm
     src/tests/determinism.asm
     src/tests/tlb_time.asm

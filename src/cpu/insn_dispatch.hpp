@@ -443,6 +443,8 @@ inline void init_mnemonic_table() {
     // ---- PUSHFD / POPFD (guest stack, not host RSP) ----
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHFD]  = IC_PUSHFD;
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_POPFD]   = IC_POPFD;
+    MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHF]   = IC_PUSHFD;  // 66 9C: the handler pushes a word
+    MNEMONIC_CLASS[ZYDIS_MNEMONIC_POPF]    = IC_POPFD;   // 66 9D
 
     // ---- PUSHAD / POPAD (guest stack, all GP regs) ----
     MNEMONIC_CLASS[ZYDIS_MNEMONIC_PUSHAD]  = IC_PUSHAD;

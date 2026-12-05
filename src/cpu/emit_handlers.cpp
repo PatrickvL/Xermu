@@ -544,9 +544,35 @@ void emit_push_imm32(Emitter& e, uint32_t value) {
 // ---------------------------------------------------------------------------
 // emit_handler_push — PUSH r32 / PUSH imm (dispatch based on operand)
 // ---------------------------------------------------------------------------
-bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+// A 16-bit stack form (operand-size prefix): fn(ctx, arg) moves ESP by 2.
+// Rare in 32-bit code, so a helper call.
+static void emit_stack16_call(Emitter& e, void* fn, uint32_t arg, bool save_flags) {
+    if (save_flags) emit_save_flags(e);
+    emit_save_all_gp(e);
+    emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_imm(e, arg);
+    emit_call_abs(e, fn);
+    emit_load_all_gp(e);
+    if (save_flags) emit_restore_flags(e);
+    emit_helper_fault_check(e);
+}
+
+bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& insn,
                        const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
                        GuestContext* /*ctx*/, bool save_flags) {
+    // PUSH imm16 / PUSH r16: a word, ESP - 2.
+    if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
+        emit_stack16_call(e, reinterpret_cast<void*>(push16_helper),
+                          (uint32_t)(uint16_t)ops[0].imm.value.u, save_flags);
+        return true;
+    }
+    if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        uint8_t reg = 0;
+        if (!guest_reg_enc(ops[0].reg.value, reg)) return false;  // segment registers
+        emit_stack16_call(e, reinterpret_cast<void*>(push16_reg_helper), reg, save_flags);
+        return true;
+    }
+
     // PUSH imm8/imm32
     if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) {
         emit_push_imm32(e, (uint32_t)(int32_t)ops[0].imm.value.s);
@@ -610,9 +636,16 @@ bool emit_handler_push(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // ---------------------------------------------------------------------------
 // emit_handler_pop — POP r32
 // ---------------------------------------------------------------------------
-bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+bool emit_handler_pop(Emitter& e, const ZydisDecodedInstruction& insn,
                       const ZydisDecodedOperand* ops, const uint8_t* /*raw*/,
                       GuestContext* /*ctx*/, bool save_flags) {
+    // POP r16: a word into the low half, ESP + 2.
+    if (insn.operand_width == 16 && ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
+        uint8_t reg = 0;
+        if (!guest_reg_enc(ops[0].reg.value, reg)) return false;  // segment registers
+        emit_stack16_call(e, reinterpret_cast<void*>(pop16_reg_helper), reg, save_flags);
+        return true;
+    }
     // POP r32
     if (ops[0].type == ZYDIS_OPERAND_TYPE_REGISTER) {
         uint8_t reg_enc = 0;
@@ -746,9 +779,11 @@ bool emit_handler_leave(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 // PUSHFD is read-only w.r.t. EFLAGS, so the save_flags wrapper preserves
 // them for subsequent instructions.
 // ---------------------------------------------------------------------------
-bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
+bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& insn,
                          const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                          GuestContext* /*ctx*/, bool save_flags) {
+    // PUSHFW (66 9C) pushes a word: ESP - 2.
+    const bool word = insn.mnemonic == ZYDIS_MNEMONIC_PUSHF;
     // Capture EFLAGS → R14D
     x64::pushfq(e);
     x64::pop(e, x64::R14);
@@ -758,7 +793,8 @@ bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);             // arg0 = ctx
     emit_ccall_arg1_pa(e);              // arg1 = R14D (captured EFLAGS)
-    emit_call_abs(e, reinterpret_cast<void*>(pushfd_helper));
+    emit_call_abs(e, word ? reinterpret_cast<void*>(pushfw_helper)
+                          : reinterpret_cast<void*>(pushfd_helper));
     emit_load_all_gp(e);
 
     if (save_flags) emit_restore_flags(e);
@@ -784,9 +820,19 @@ bool emit_handler_pushfd(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
 bool emit_handler_popfd(Emitter& e, const ZydisDecodedInstruction& insn,
                         const ZydisDecodedOperand* /*ops*/, const uint8_t* /*raw*/,
                         GuestContext* /*ctx*/, bool /*save_flags*/) {
-    emit_save_all_gp(e);
-    emit_ccall_arg0_ctx(e);             // arg0 = ctx
-    emit_call_abs(e, reinterpret_cast<void*>(popfd_helper));
+    // POPFW (66 9D) pops a word (ESP + 2) and keeps the high word of EFLAGS.
+    if (insn.mnemonic == ZYDIS_MNEMONIC_POPF) {
+        x64::pushfq(e);
+        x64::pop(e, x64::R14);          // the current flags
+        emit_save_all_gp(e);
+        emit_ccall_arg0_ctx(e);
+        emit_ccall_arg1_pa(e);          // arg1 = R14D
+        emit_call_abs(e, reinterpret_cast<void*>(popfw_helper));
+    } else {
+        emit_save_all_gp(e);
+        emit_ccall_arg0_ctx(e);         // arg0 = ctx
+        emit_call_abs(e, reinterpret_cast<void*>(popfd_helper));
+    }
     x64::mov(e, x64::R14d, x64::EAX);  // the popped EFLAGS
     emit_load_all_gp(e);               // MOVs don't touch flags
     emit_helper_fault_check(e);

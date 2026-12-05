@@ -48,6 +48,8 @@ uint64_t mem_access_split(GuestContext* ctx, uint32_t va, uint32_t access);
 // PUSHFD / POPFD helpers.
 void     pushfd_helper(GuestContext* ctx, uint32_t eflags_val);
 uint32_t popfd_helper(GuestContext* ctx);
+void     pushfw_helper(GuestContext* ctx, uint32_t eflags_val);
+uint32_t popfw_helper(GuestContext* ctx, uint32_t cur_eflags);
 
 // Guest memory helpers (paging-aware, used by complex instructions).
 uint32_t read_guest_mem32(GuestContext* ctx, uint32_t addr);
@@ -55,6 +57,9 @@ void     write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val);
 
 // ESP-related helpers (ESP is not in a host register).
 void     push_esp_helper(GuestContext* ctx);
+void     push16_helper(GuestContext* ctx, uint32_t value);
+void     push16_reg_helper(GuestContext* ctx, uint32_t reg);
+void     pop16_reg_helper(GuestContext* ctx, uint32_t reg);
 void     pop_esp_helper(GuestContext* ctx);
 
 // Complex instruction helpers.
