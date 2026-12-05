@@ -939,12 +939,14 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
     case 0x800Bu: return d * df - s * sf;             // REVERSE_SUBTRACT
     case 0x8007u: return min(s, d);                   // MIN
     case 0x8008u: return max(s, d);                   // MAX
-    // The signed equations take the source term as a two's complement
-    // byte, added to / subtracted from the destination term, saturating
-    // (Blend_tests SignedAdd: 0xC0 + 0xFF reads 0xBF, 0x40 + 0x80 reads
-    // 0x00; SignedReverseSubtract: 0x40 - 0x80 reads 0xC0).
-    case 0xF005u: return d * df - signed_byte(s * sf);   // REVERSE_SUBTRACT_SIGNED
-    case 0xF006u: return d * df + signed_byte(s * sf);   // ADD_SIGNED
+    // The signed equations take the source as a two's complement byte,
+    // added to / subtracted from the destination, saturating (Blend_tests
+    // SignedAdd: 0xC0 + 0xFF reads 0xBF, 0x40 + 0x80 reads 0x00;
+    // SignedReverseSubtract: 0x40 - 0x80 reads 0xC0).  Both blend factors
+    // are ignored (Blend_tests #spot_*_SADD / _SREVSUB: every source and
+    // destination factor draws the same cells).
+    case 0xF005u: return d - signed_byte(s);   // REVERSE_SUBTRACT_SIGNED
+    case 0xF006u: return d + signed_byte(s);   // ADD_SIGNED
     default:      return s * sf + d * df;             // ADD (0x8006)
     }
 }
