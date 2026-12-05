@@ -151,6 +151,26 @@ int main() {
             exec->load_guest(0x3000, c2, sizeof c2);
             exec->run(0x3000, 1000);
             ok = ok && exec->ctx.gp[GP_EAX] == 0x11223344u && exec->user_host_maps_.size() == 1;
+            // A RAM watch (a host cache's) sees stores through the mapping:
+            // one set after the mapping, and one set before a mapping.
+            exec->watch_ram_writes(0x24000, 0x1000);
+            exec->watch_ram_writes(0x41000, 0x1000);
+            for (uint32_t k = 0; k < 0x10000; k += 0x1000) exec->map_user_page(0x40040000u + k, 0x40000 + k);
+            ok = ok && exec->host_map_user(0x40040000u, 0x40000, 0x10000);
+            const uint32_t g24 = exec->ram_write_gen(0x24000), g41 = exec->ram_write_gen(0x41000);
+            const uint8_t c4[] = {
+                0xC7, 0x05, 0x20, 0x40, 0x02, 0x40, 0x88, 0x77, 0x66, 0x55,  // mov dword [0x40024020], 0x55667788
+                0xC7, 0x05, 0x10, 0x10, 0x04, 0x40, 0x0D, 0xF0, 0xAD, 0x0B,  // mov dword [0x40041010], 0x0BADF00D
+                0xF4,
+            };
+            exec->load_guest(0x3100, c4, sizeof c4);
+            exec->run(0x3100, 1000);
+            uint32_t w24 = 0, w41 = 0;
+            memcpy(&w24, exec->phys + 0x24020, 4);
+            memcpy(&w41, exec->phys + 0x41010, 4);
+            ok = ok && w24 == 0x55667788u && w41 == 0x0BADF00Du &&
+                 exec->ram_write_gen(0x24000) != g24 && exec->ram_write_gen(0x41000) != g41;
+            exec->host_unmap_user(0x40040000u, 0x10000);
             const uint8_t c3[] = { 0xB8, 0x99, 0x00, 0x00, 0x00, 0xF4 };   // mov eax, 0x99 / hlt
             memcpy(exec->phys + 0x28000, c3, sizeof c3);
             exec->run(0x40028000u, 1000);

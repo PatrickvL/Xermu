@@ -454,30 +454,50 @@ struct Executor {
     // and len aligned to it); false (the table path stays) otherwise.  Each
     // call's range is one host mapping; host_unmap_user removes every
     // mapping that overlaps the range it is given (their other pages go
-    // back to the table path).  A page that code is translated from is
-    // taken off (unhost_code_page): the SMC write watch covers RAM's own
-    // view only.
+    // back to the table path).  Such a mapping is one more view of its RAM
+    // pages (user_host_view): write protection for code and RAM watches
+    // covers it, and a store faulting there is taken as one to the page.
+    // A page that code is translated from through the paged VA is taken
+    // off (unhost_code_page): its writes must reach the range's callbacks.
     size_t user_host_granule() const { return platform::window_map_granule(fastmem_window); }
     bool host_map_user(uint32_t va, uint32_t pa, uint32_t len) {
         const size_t g = user_host_granule();
         if (!g || va - USER_PAGED_BASE >= USER_PAGED_SIZE || len > USER_PAGED_BASE + USER_PAGED_SIZE - va ||
             (va | pa | len) & (g - 1) || pa > ram_size || len > ram_size - pa)
             return false;
+        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
         if (!platform::window_map(fastmem_window, va, pa, len)) return false;
-        user_host_maps_[va] = len;
+        user_host_maps_[va] = {len, pa};
+        if (user_host_va_.empty()) user_host_va_.assign(ram_size >> 12, 0);
+        for (uint32_t o = 0; o < len; o += 0x1000) {
+            user_host_va_[(pa + o) >> 12] = (va + o) | 1u;
+            // Protected in RAM's own views now: here too.
+            if ((is_code_page(pa + o) && !is_self_check_page(pa + o)) || ram_write_watched(pa + o) ||
+                watch_armed((pa + o) & ~0xFFFu))
+                platform::protect_pages(static_cast<uint8_t*>(fastmem_window.base) + va + o, 0x1000, false);
+        }
         return true;
     }
     void host_unmap_user(uint32_t va, uint32_t len) {
         if (user_host_maps_.empty()) return;
+        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
         auto it = user_host_maps_.upper_bound(va);
-        if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second > va) --it;
+        if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second.len > va) --it;
         while (it != user_host_maps_.end() && it->first < va + len) {
-            platform::window_unmap(fastmem_window, it->first, it->second);
+            platform::window_unmap(fastmem_window, it->first, it->second.len);
+            for (uint32_t o = 0; o < it->second.len; o += 0x1000) user_host_va_[(it->second.pa + o) >> 12] = 0;
             it = user_host_maps_.erase(it);
         }
     }
     void unhost_code_page(uint32_t va) { host_unmap_user(va & ~0xFFFu, 0x1000); }
-    std::map<uint32_t, uint32_t> user_host_maps_;   // VA -> length
+    // The paged VA RAM page `pa` is host-mapped at, 0 if none.
+    uint32_t user_host_view(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return n < user_host_va_.size() ? user_host_va_[n] & ~0xFFFu : 0;
+    }
+    struct UserHostMap { uint32_t len, pa; };
+    std::map<uint32_t, UserHostMap> user_host_maps_;   // VA -> mapping
+    std::vector<uint32_t> user_host_va_;                // per RAM page: its host-mapped VA | 1, or 0
     // MMIO callbacks for the paged user range, as the system region's; an
     // access running into the next page takes each byte from its own page.
     static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {

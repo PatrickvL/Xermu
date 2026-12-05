@@ -25,6 +25,7 @@ static void for_each_view(const Executor& exec, uint32_t page, Fn fn) {
             fn(static_cast<uint8_t*>(w.base) + r.offset + (page - r.backing_offset));
     }
     if (exec.phys && exec.phys != exec.ram) fn(exec.phys + page);
+    if (const uint32_t va = exec.user_host_view(page)) fn(static_cast<uint8_t*>(w.base) + va);   // HLE paged user memory
 }
 
 uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
@@ -34,6 +35,11 @@ uint32_t Executor::ram_pa_of_window_offset(uint64_t offset) const {
         const platform::WindowRange& r = w.ranges[i];
         if (r.view && offset >= r.offset && offset - r.offset < r.length)
             return uint32_t(r.backing_offset + (offset - r.offset));
+    }
+    // A host-mapped page of the HLE's paged user range (host_map_user).
+    if (!user_host_va_.empty() && offset - USER_PAGED_BASE < USER_PAGED_SIZE) {
+        const uint32_t pa = unpaged_alias(ctx, uint32_t(offset));
+        if (pa != uint32_t(offset) && pa < ram_size && user_host_view(pa) == (uint32_t(offset) & ~0xFFFu)) return pa;
     }
     return ~0u;
 }

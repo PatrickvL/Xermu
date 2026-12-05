@@ -330,6 +330,7 @@ bool Executor::init(MmioMap* mmio) {
     system_map_.clear();   // fresh machine: nothing in the system region
     user_map_.clear();     // nor in the paged user range
     user_host_maps_.clear();   // went with the old window
+    user_host_va_.clear();
     ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
     ctx.indirect_exit = stubs.indirect_exit;
