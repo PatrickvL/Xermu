@@ -347,6 +347,27 @@ static void test_query_directory(Kernel& k) {
     CHECK(memcmp(k.ram.data() + info + 0x40, "bbb.bin", 7) == 0);
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d, 0, 0, 0, iosb, info, 0x100, 1, 0, 0}) == 0x80000006u);  // NO_MORE_FILES
     CHECK(k.call(ORD_NtClose, {d}) == X_STATUS_SUCCESS);
+
+    // A scan whose mask matches nothing: its first query fails with
+    // STATUS_NO_SUCH_FILE (FindFirstFile: ERROR_FILE_NOT_FOUND), and a
+    // later one ends it with STATUS_NO_MORE_FILES.
+    const uint32_t mask = SCRATCH + 0x200, mask_buf = SCRATCH + 0x210;
+    memcpy(k.ram.data() + mask_buf, "ccc.bin", 7);
+    k.wr32(mask, 7 | 8 << 16);
+    k.wr32(mask + 4, mask_buf);
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, object_attributes(k, "\\Device\\CdRom0\\dir"), iosb, 3, 1}) == X_STATUS_SUCCESS);
+    const uint32_t d2 = k.rd32(out);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d2, 0, 0, 0, iosb, info, 0x100, 1, mask, 0}) == 0xC000000Fu);  // NO_SUCH_FILE
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d2, 0, 0, 0, iosb, info, 0x100, 1, mask, 0}) == 0x80000006u);  // NO_MORE_FILES
+    // RestartScan starts a new scan: its first query again finds no match.
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d2, 0, 0, 0, iosb, info, 0x100, 1, mask, 1}) == 0xC000000Fu);
+    CHECK(k.call(ORD_NtClose, {d2}) == X_STATUS_SUCCESS);
+
+    // An empty directory: STATUS_OBJECT_NAME_NOT_FOUND.
+    CHECK(k.call(ORD_NtOpenFile, {out, 0x80000000u, object_attributes(k, "\\Device\\CdRom0\\empty"), iosb, 3, 1}) == X_STATUS_SUCCESS);
+    const uint32_t d3 = k.rd32(out);
+    CHECK(k.call(ORD_NtQueryDirectoryFile, {d3, 0, 0, 0, iosb, info, 0x100, 1, 0, 1}) == 0xC0000034u);
+    CHECK(k.call(ORD_NtClose, {d3}) == X_STATUS_SUCCESS);
 }
 
 // A wait made by the thread on FS base `fs`: true if it completed (EAX), false
@@ -1350,6 +1371,7 @@ int main() {
     fsys::create_directories(root / "dvd" / "dir");
     std::ofstream(root / "dvd" / "dir" / "aaa.bin", std::ios::binary) << "abc";
     std::ofstream(root / "dvd" / "dir" / "bbb.bin", std::ios::binary) << "defg";
+    fsys::create_directories(root / "dvd" / "empty");
     {
         auto kp = std::make_unique<Kernel>();   // Executor is too large for the stack
         Kernel& k = *kp;

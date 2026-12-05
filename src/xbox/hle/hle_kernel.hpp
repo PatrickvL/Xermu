@@ -2145,9 +2145,17 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         else if (cls != 1 && cls != 2 && cls != 3) {
             xlog::print(xlog::Level::warning, "[hle] NtQueryDirectoryFile: class %u not supported\n", cls);
             status = INVALID_PARAMETER;
-        } else if (!fs.next_dir_entry(*h, mask, restart, name, st)) {
-            status = h->entries.empty() || !h->next_entry ? OBJECT_NAME_NOT_FOUND : NO_MORE_FILES;
-            if (status == OBJECT_NAME_NOT_FOUND && h->next_entry) status = NO_MORE_FILES;
+        } else if (const bool initial = restart || !h->enumerated; !fs.next_dir_entry(*h, mask, restart, name, st)) {
+            // As NT file systems answer (oxkrnl's FATX driver too; not checked
+            // on a console): the first query of a scan that finds no matching
+            // name fails with STATUS_NO_SUCH_FILE (FindFirstFile:
+            // ERROR_FILE_NOT_FOUND), a later one ends the scan with
+            // STATUS_NO_MORE_FILES.  MotoGP 3
+            // probes for its utility-drive copies with FindFirstFile; given
+            // NO_MORE_FILES it probed for sounds.ark about 20 times.  An
+            // empty directory keeps STATUS_OBJECT_NAME_NOT_FOUND.
+            if (h->entries.empty()) status = OBJECT_NAME_NOT_FOUND;
+            else status = initial ? 0xC000000Fu : NO_MORE_FILES;   // STATUS_NO_SUCH_FILE
         } else {
             // FILE_DIRECTORY_INFORMATION; Full adds EaSize (4), Both adds
             // EaSize + ShortNameLength/ShortName (1 + 1 + 24).
