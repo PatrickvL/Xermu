@@ -58,6 +58,7 @@ void     write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val);
 // ESP-related helpers (ESP is not in a host register).
 void     push_esp_helper(GuestContext* ctx);
 uint32_t if_inline_helper(GuestContext* ctx, uint32_t arg);
+void     fpu_pointers_clear_helper(GuestContext* ctx);
 void     push16_helper(GuestContext* ctx, uint32_t value);
 void     push16_reg_helper(GuestContext* ctx, uint32_t reg);
 void     pop16_reg_helper(GuestContext* ctx, uint32_t reg);

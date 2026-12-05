@@ -50,4 +50,35 @@ AREA2 equ 0x4400
     mov eax, [AREA2 + 160]
     ASSERT_EQ eax, 0x11223344
 
+    ; The last x87 instruction / operand pointers: zeros (not faithful:
+    ; hardware stores the guest's; the JIT would leak host addresses).
+    fld dword [0x3040]
+    fxsave [AREA2]
+    mov eax, [AREA2 + 8]        ; FIP
+    ASSERT_EQ eax, 0
+    mov eax, [AREA2 + 12]       ; FCS
+    ASSERT_EQ eax, 0
+    mov eax, [AREA2 + 16]       ; FDP
+    ASSERT_EQ eax, 0
+    mov eax, [AREA2 + 20]       ; FDS
+    ASSERT_EQ eax, 0
+    fld dword [0x3040]
+    fnstenv [0x4800]            ; 28 bytes: FIP +12, FCS +16, FDP +20, FDS +24
+    mov eax, [0x4800 + 12]
+    ASSERT_EQ eax, 0
+    mov eax, [0x4800 + 16]
+    and eax, 0xFFFF
+    ASSERT_EQ eax, 0
+    mov eax, [0x4800 + 20]
+    ASSERT_EQ eax, 0
+    mov eax, [0x4800 + 24]      ; (the upper word is reserved)
+    and eax, 0xFFFF
+    ASSERT_EQ eax, 0
+    fld dword [0x3040]
+    fnsave [0x4900]             ; the same header, then the registers
+    mov eax, [0x4900 + 12]
+    ASSERT_EQ eax, 0
+    mov eax, [0x4900 + 20]
+    ASSERT_EQ eax, 0
+
     PASS

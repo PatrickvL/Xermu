@@ -22,6 +22,9 @@
 #include "cpu_stats.hpp"
 #include <algorithm>
 #include <cstring>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <immintrin.h>
+#endif
 
 extern "C" {
 
@@ -407,6 +410,31 @@ uint32_t if_inline_helper(GuestContext* ctx, uint32_t arg) {
     ctx->virtual_if = sti;
     if (ctx->stats) ctx->stats->add(CpuStats::INLINE_IF);
     return 1;
+}
+
+// ---------------------------------------------------------------------------
+// Before a guest FXSAVE / FNSAVE / FNSTENV: clear the host FPU's last
+// instruction and operand pointers (FIP, FCS, FDP, FDS).  The JIT runs the
+// guest's x87 instructions natively, so those hold host addresses (JIT code,
+// fastmem), which the guest's save would write into guest RAM: run-to-run
+// noise, and host addresses disclosed to the guest.  NOT FAITHFUL: hardware
+// stores the last x87 instruction's and operand's guest pointers; the guest
+// image gets zeros (doc/DESIGN.md, known deviations).  FOP (the opcode) is
+// the guest's own and stays.  FXRSTOR loads the pointers from the image;
+// SSE code between here and the guest's save leaves them alone.
+void fpu_pointers_clear_helper(GuestContext* /*ctx*/) {
+#if defined(__x86_64__) || defined(_M_X64)
+    alignas(16) uint8_t img[512];
+#if defined(_MSC_VER)
+    _fxsave(img);
+    std::memset(img + 8, 0, 16);   // FIP, FCS, FDP, FDS (and the reserved words)
+    _fxrstor(img);
+#else
+    __asm__ volatile("fxsave %0" : "=m"(*reinterpret_cast<uint8_t(*)[512]>(img)));
+    std::memset(img + 8, 0, 16);   // FIP, FCS, FDP, FDS (and the reserved words)
+    __asm__ volatile("fxrstor %0" : : "m"(*reinterpret_cast<const uint8_t(*)[512]>(img)));
+#endif
+#endif
 }
 
 // ---------------------------------------------------------------------------

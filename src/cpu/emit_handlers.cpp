@@ -365,6 +365,15 @@ bool emit_register_form(Emitter& e, const ZydisDecodedInstruction& insn,
 
 bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
                       const ZydisDecodedOperand* ops, const uint8_t* raw, int mem_idx) {
+    // The x87 state saves: no host pointers into the guest's image
+    // (fpu_pointers_clear_helper; not faithful).
+    if (insn.mnemonic == ZYDIS_MNEMONIC_FXSAVE || insn.mnemonic == ZYDIS_MNEMONIC_FNSAVE ||
+        insn.mnemonic == ZYDIS_MNEMONIC_FNSTENV) {
+        emit_save_all_gp(e);
+        emit_ccall_arg0_ctx(e);
+        emit_call_abs(e, reinterpret_cast<void*>(fpu_pointers_clear_helper));
+        emit_load_all_gp(e);
+    }
     const HighByteResolve resolve(e, insn, ops);
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
     emit_guest_access(e, guest_access_of(ops[mem_idx]));

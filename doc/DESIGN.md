@@ -309,10 +309,21 @@ Exceptions are delivered through the guest IDT (`deliver_interrupt`): #PF from
 the TLB miss path, C helpers and instruction fetch (CR2 set, the instruction
 restarts); #DE from a host divide fault mapped back to the guest EIP; #UD for
 UD2 and anything the builder cannot translate.  Hardware interrupts are polled
-at trace boundaries while IF is set.  Real-mode code at the reset vector runs
+at trace boundaries while IF is set; after an STI that sets IF they wait one
+more instruction (the interrupt shadow: the run loop runs that instruction
+alone in a one-instruction trace).  With cycle time, CLI/STI that are not a
+trace's first instruction run in the trace (`if_inline_helper`) wherever the
+stop would have changed nothing else.  Real-mode code at the reset vector runs
 in a small interpreter (`executor_realmode.cpp`) up to the far jump into
 protected mode; code outside RAM (flash) is fetched through MMIO and never
 write-protected.
+
+Known deviations: a guest FXSAVE / FNSAVE / FNSTENV stores zeros for the last
+x87 instruction and operand pointers (FIP, FCS, FDP, FDS), where hardware
+stores the guest's.  The JIT runs x87 instructions natively, so the host FPU
+holds host addresses there; `fpu_pointers_clear_helper` clears them before
+the save.  Tracking the guest pointers per x87 instruction is left until a
+title is found to read them.  MOV SS / POP SS have no interrupt shadow.
 
 ### 2.11 Threads
 
