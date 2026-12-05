@@ -643,8 +643,22 @@ bool Nv2aVkRenderer::create_render_target() {
             make_image(VK_FORMAT_R32_UINT, rt_zeta, rt_zeta_mem, rt_zeta_view, 3, rt_width, 0) &&
             (caps.interlock ||
              make_image(VK_FORMAT_R32_UINT, rt_lock, rt_lock_mem, rt_lock_view, 4, (rt_width + 31) / 32,
-                        VK_IMAGE_USAGE_TRANSFER_DST_BIT)))
+                        VK_IMAGE_USAGE_TRANSFER_DST_BIT))) {
+            if (caps.interlock) {
+                // Binding 4 unused (no pixel locks): the zeta target as its
+                // placeholder, so that every binding of the set is written.
+                VkDescriptorImageInfo ii = { VK_NULL_HANDLE, rt_zeta_view, VK_IMAGE_LAYOUT_GENERAL };
+                VkWriteDescriptorSet wr = {};
+                wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                wr.dstSet = desc_set;
+                wr.dstBinding = 4;
+                wr.descriptorCount = 1;
+                wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+                wr.pImageInfo = &ii;
+                vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+            }
             break;
+        }
         drop(rt_color, rt_color_mem, rt_color_view);
         drop(rt_zeta, rt_zeta_mem, rt_zeta_view);
         drop(rt_lock, rt_lock_mem, rt_lock_view);
@@ -2086,8 +2100,21 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
         wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         wr[i].pBufferInfo = &bi[i];
     }
-    vkUpdateDescriptorSets(device, 2, wr, 0, nullptr);
-    texcache.fill_host_bindings(display_set);   // (bindings 10 / 11: placeholder and samplers)
+    // The other bindings, unused by the scanout, as in desc_set (2 .. 8:
+    // the render targets, made once, and the vertex and texture cache
+    // buffers) and 10 / 11 with the placeholder and the samplers: every
+    // binding of a bound set written (lavapipe (Mesa 22.3) crashed on null
+    // samplers; other drivers may object to other null descriptors).
+    VkCopyDescriptorSet cp[7] = {};
+    for (uint32_t i = 0; i < 7; ++i) {
+        cp[i].sType = VK_STRUCTURE_TYPE_COPY_DESCRIPTOR_SET;
+        cp[i].srcSet = desc_set;
+        cp[i].srcBinding = cp[i].dstBinding = 2 + i;
+        cp[i].dstSet = display_set;
+        cp[i].descriptorCount = 1;
+    }
+    vkUpdateDescriptorSets(device, 2, wr, 7, cp);
+    texcache.fill_host_bindings(display_set);
     return true;
 }
 
