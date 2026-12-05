@@ -670,7 +670,17 @@ inline void init_kernel_data(uint8_t* ram) {
     uint32_t smc_mode = 1;
     memcpy(ram + KDATA_HalBootSMCVideoMode(), &smc_mode, 4);
 
-    // IdexChannelObject: zeroed is fine (not actively used in HLE)
+    // IdexChannelObject (IDE_CHANNEL_OBJECT): zeroed but for its device
+    // queue's list head (DeviceQueue at +0x24, DeviceListHead at +0x28),
+    // empty as the kernel's IDE driver leaves it with no request queued.
+    // Midtown Madness 3 cancels its file's I/O itself by walking that list
+    // (when a Bink movie starts); with a zeroed head the walk never ended.
+    // The HLE queues no IRPs there.
+    {
+        const uint32_t head = hle_guest_addr(KDATA_IdexChannelObject() + 0x28);
+        memcpy(ram + KDATA_IdexChannelObject() + 0x28, &head, 4);
+        memcpy(ram + KDATA_IdexChannelObject() + 0x2C, &head, 4);
+    }
     // MmGlobalData: zeroed (not actively used)
     init_object_types(ram);
     // ObpObjectHandleTable {HandleCount, FirstFreeTableEntry,

@@ -671,6 +671,9 @@ static void test_object_types_and_headers(Kernel& k) {
     CHECK(k.rd32(mu_type + obtype::DELETE_PROC) != 0 && k.rd32(mu_type + obtype::POOL_TAG) == 0x6174754Du);
     CHECK(k.rd32(KDATA_IoFileObjectType() + obtype::DEFAULT_OBJECT) == 0x38);
     CHECK(k.rd32(KDATA_IoDeviceObjectType() + obtype::PARSE) != 0);
+    // IdexChannelObject's device queue: an empty list (Midtown Madness 3 walks it).
+    const uint32_t idex_queue = hle_guest_addr(KDATA_IdexChannelObject() + 0x28);
+    CHECK(k.rd32(KDATA_IdexChannelObject() + 0x28) == idex_queue && k.rd32(KDATA_IdexChannelObject() + 0x2C) == idex_queue);
     // Every object this kernel creates has an OBJECT_HEADER naming its type.
     const uint32_t out = SCRATCH + 0x500;
     CHECK(k.call(ORD_NtCreateEvent, {out, 0, 0, 0}) == X_STATUS_SUCCESS);
