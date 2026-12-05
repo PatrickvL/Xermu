@@ -833,6 +833,10 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     sys.hw->mmio.remove(SYSTEM_VA_BASE);
     sys.hw->mmio.add(SYSTEM_VA_BASE, SYSTEM_VA_SIZE, Executor::system_region_read, Executor::system_region_write,
                      sys.exec.get());
+    // The paged user range (Executor::map_user_page), the same way.
+    sys.hw->mmio.remove(USER_PAGED_BASE);
+    sys.hw->mmio.add(USER_PAGED_BASE, USER_PAGED_SIZE, Executor::user_region_read, Executor::user_region_write,
+                     sys.exec.get());
 
     sys.exec->hle_handler = xbe::default_hle_handler;
     sys.exec->hle_exception = xbe::hle_exception_handler;

@@ -328,6 +328,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx = GuestContext{};
     ctx.cycle_time    = cycle_time;
     system_map_.clear();   // fresh machine: nothing in the system region
+    user_map_.clear();     // nor in the paged user range
     ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
     ctx.indirect_exit = stubs.indirect_exit;
@@ -1298,7 +1299,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (code_pa < ram_size) {
                 const uint32_t page_remain = GUEST_PAGE_SIZE - (code_pa & 0xFFF);
                 code_ptr = rom_buf;
-                if (!paging_enabled()) {
+                if (!paging_enabled() && !in_user_paged(ctx, eip)) {
                     code_len = std::min(ram_size - code_pa, page_remain + 15);
                     memcpy(rom_buf, phys + code_pa, code_len);
                 } else if (page_remain >= 15) {
@@ -1307,7 +1308,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 } else {
                     memcpy(rom_buf, phys + code_pa, page_remain);
                     uint32_t next_va = (eip | 0xFFF) + 1;
-                    uint32_t next_pa = translate_va(next_va, false);
+                    uint32_t next_pa = paging_enabled() ? translate_va(next_va, false) : unpaged_alias(ctx, next_va);
                     if (next_pa != ~0u && next_pa < ram_size) {
                         uint32_t extra = 15 - page_remain;
                         memcpy(rom_buf + page_remain, phys + next_pa, extra);

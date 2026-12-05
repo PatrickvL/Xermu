@@ -33,6 +33,12 @@ static constexpr uint32_t CONTIGUOUS_MEMORY_BASE = 0x80000000u;
 // stacks, MmMapIoSpace mappings of RAM): Executor::map_system_page.
 static constexpr uint32_t SYSTEM_VA_BASE = 0xD0000000u;
 static constexpr uint32_t SYSTEM_VA_SIZE = 0x20000000u;
+// Xbox HLE paged user memory: NtAllocateVirtualMemory regions whose pages
+// are not at the physical addresses equal to their virtual ones
+// (Executor::map_user_page).  Inside the user range (up to 0x7FFEFFFF),
+// above RAM, its 0x0C000000 mirror and 256 MB of devkit RAM.
+static constexpr uint32_t USER_PAGED_BASE = 0x40000000u;
+static constexpr uint32_t USER_PAGED_SIZE = 0x3FFE0000u;
 
 // Xbox write-combined (WC) memory alias: PA 0xF0000000 maps to the same
 // physical RAM as PA 0x00000000, but with write-combine caching semantics.
@@ -66,23 +72,34 @@ inline uint32_t alias_pa(const GuestContext& ctx, uint32_t pa) {
 // The identity range may have a part remapped onto other RAM
 // (Executor::set_identity_remap): the Xbox kernel pages the XBE image, so
 // the image's virtual addresses are not its physical ones.
-// A page mapped in the system region (Executor::map_system_page) is the RAM
-// page it maps; any other address is itself.
+// A page mapped in the system region (Executor::map_system_page) or the
+// paged user range (Executor::map_user_page) is the RAM page it maps; any
+// other address is itself.
 inline uint32_t system_alias(const GuestContext& ctx, uint32_t va) {
-    if (va - SYSTEM_VA_BASE >= SYSTEM_VA_SIZE) return va;
-    const uint32_t e = ctx.sysmap[(va - SYSTEM_VA_BASE) >> 12];
+    const uint32_t* map;
+    uint32_t i;
+    if (va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) { map = ctx.sysmap; i = (va - SYSTEM_VA_BASE) >> 12; }
+    else if (va - USER_PAGED_BASE < USER_PAGED_SIZE) { map = ctx.usermap; i = (va - USER_PAGED_BASE) >> 12; }
+    else return va;
+    if (!map) return va;
+    const uint32_t e = map[i];
     return e ? (e & ~0xFFFu) | (va & 0xFFFu) : va;
+}
+// True for an address of the paged user range while it has pages mapped
+// (physically scattered: an access must not run past its page as one).
+inline bool in_user_paged(const GuestContext& ctx, uint32_t va) {
+    return ctx.usermap && va - USER_PAGED_BASE < USER_PAGED_SIZE;
 }
 
 inline uint32_t unpaged_alias(const GuestContext& ctx, uint32_t pa) {
-    if (!ctx.unpaged_aliases) return ctx.sysmap ? system_alias(ctx, pa) : pa;
+    if (!ctx.unpaged_aliases) return system_alias(ctx, pa);
     if (pa - ctx.remap_va < ctx.remap_size) return pa - ctx.remap_va + ctx.remap_ram;
     if (pa - ctx.overlay_va < ctx.overlay_size) return pa - ctx.overlay_va + ctx.overlay_ram;
     if (pa >= CONTIGUOUS_MEMORY_BASE && pa - CONTIGUOUS_MEMORY_BASE < ctx.ram_size)
         return pa - CONTIGUOUS_MEMORY_BASE;
     if (pa >= WRITE_COMBINED_BASE && pa - WRITE_COMBINED_BASE < write_combined_size(ctx.ram_size))
         return pa - WRITE_COMBINED_BASE;
-    return ctx.sysmap ? system_alias(ctx, pa) : pa;
+    return system_alias(ctx, pa);
 }
 
 // True if [pa, pa + size) lies inside guest RAM.  Overflow-safe: guest
@@ -405,6 +422,49 @@ struct Executor {
         if (pa < e.ram_size && size <= e.ram_size - pa) {
             if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
             memcpy(e.phys + pa, &val, size);
+        }
+    }
+    // Xbox HLE paged user memory: map the page at `va` in [USER_PAGED_BASE,
+    // + USER_PAGED_SIZE) onto the RAM page `pa`, or unmap it.  Reached like
+    // the system region's pages (unpaged_alias, resolve thunks, the MMIO
+    // region below); the table exists only once a page was mapped, so
+    // titles that never use the range pay nothing.  After init(); init()
+    // drops them.  False for an address outside the range or RAM.
+    bool map_user_page(uint32_t va, uint32_t pa) {
+        if (va - USER_PAGED_BASE >= USER_PAGED_SIZE || pa >= ram_size) return false;
+        if (user_map_.empty()) user_map_.assign(USER_PAGED_SIZE >> 12, 0);
+        user_map_[(va - USER_PAGED_BASE) >> 12] = (pa & ~0xFFFu) | 1u;
+        ctx.usermap = user_map_.data();
+        return true;
+    }
+    void unmap_user_page(uint32_t va) {
+        if (va - USER_PAGED_BASE < USER_PAGED_SIZE && !user_map_.empty())
+            user_map_[(va - USER_PAGED_BASE) >> 12] = 0;
+    }
+    bool user_page_mapped(uint32_t va) const {
+        return va - USER_PAGED_BASE < USER_PAGED_SIZE && !user_map_.empty() &&
+               user_map_[(va - USER_PAGED_BASE) >> 12] != 0;
+    }
+    std::vector<uint32_t> user_map_;
+    // MMIO callbacks for the paged user range, as the system region's; an
+    // access running into the next page takes each byte from its own page.
+    static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {
+        const Executor& e = *static_cast<const Executor*>(user);
+        uint32_t v = 0;
+        for (unsigned i = 0; i < size; ++i) {
+            const uint32_t pa = system_alias(e.ctx, va + i);
+            const uint32_t b = pa < e.ram_size ? e.phys[pa] : 0xFFu;
+            v |= b << (8 * i);
+        }
+        return v;
+    }
+    static void user_region_write(uint32_t va, uint32_t val, unsigned size, void* user) {
+        Executor& e = *static_cast<Executor*>(user);
+        for (unsigned i = 0; i < size; ++i) {
+            const uint32_t pa = system_alias(e.ctx, va + i);
+            if (pa >= e.ram_size) continue;
+            if (e.is_code_page(pa)) e.code_page_written(pa & ~0xFFFu);
+            e.phys[pa] = uint8_t(val >> (8 * i));
         }
     }
     uint32_t identity_remap_va   = 0;

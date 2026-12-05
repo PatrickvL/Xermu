@@ -105,7 +105,8 @@ inline GuestMem guest_mem(Executor& exec) {
 // 0xF0000000 views; XAPI's USB driver keeps its DPC in contiguous memory).
 // Without unpaged aliases (unit tests), the views are stripped.
 inline uint32_t hle_ram_pa(const GuestContext& ctx, uint32_t va) {
-    if (ctx.unpaged_aliases || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE)) return unpaged_alias(ctx, va);
+    if (ctx.unpaged_aliases || (ctx.sysmap && va - SYSTEM_VA_BASE < SYSTEM_VA_SIZE) || in_user_paged(ctx, va))
+        return unpaged_alias(ctx, va);
     if (va >= 0xF0000000u) return va - 0xF0000000u;
     if (va >= 0x80000000u) return va - 0x80000000u;
     return va;
@@ -1250,6 +1251,11 @@ struct XbeHeap {
         uint32_t base, size;
         uint32_t alloc_protect;           // the protection the region was reserved with
         std::vector<uint32_t> page;       // per page: its protection when committed, 0 when reserved
+        // A paged region (in the paged user range, see vm_paged): per page
+        // the physical page committed to it, 0 when only reserved.  Empty
+        // for an identity region.
+        std::vector<uint32_t> pa;
+        bool paged() const { return !pa.empty(); }
     };
     std::vector<VmRegion> vm_regions;
     const VmRegion* vm_find(uint32_t addr) const {
@@ -1277,7 +1283,7 @@ struct XbeHeap {
         auto keep = [&](uint32_t b, uint32_t e) {
             if (e <= b) return;
             block_sizes[b] = alloc_sizes[b] = e - b;
-            VmRegion part{b, e - b, r.alloc_protect, {}};
+            VmRegion part{b, e - b, r.alloc_protect, {}, {}};
             part.page.assign(r.page.begin() + ((b - r.base) >> 12), r.page.begin() + ((e - r.base) >> 12));
             vm_regions.push_back(std::move(part));
         };
@@ -1285,6 +1291,139 @@ struct XbeHeap {
         keep(end, rend);
         block_sizes[base] = alloc_sizes[base] = size;
         free(base);
+    }
+
+    // ---- Page-mapped user memory (option B1) ----
+    // The HLE's shortcut maps NtAllocateVirtualMemory reservations at VA = PA,
+    // so each takes its whole size of RAM as one 64 KB-aligned block.  A
+    // title making many small ones (Jet Set Radio Future) runs out of such
+    // blocks although the console, whose page tables put committed 4 KB
+    // pages anywhere, has RAM to spare.  So the first time an identity
+    // reservation fails, page mapping switches on: that reservation and every
+    // later one get VAs of their own in [USER_PAGED_BASE, + USER_PAGED_SIZE)
+    // (64 KB granular, bottom-up or with MEM_TOP_DOWN top-down) and take RAM
+    // only for committed pages (vm_commit, Executor::map_user_page).
+    // Identity regions made before stay as they are.  XERMU_HLE_PAGED_VM=1
+    // maps from boot, =0 never.
+    bool vm_paged = false;               // page mapping is on
+    int  vm_paged_mode = -1;             // -1 on the first failure, 0 never, 1 from boot
+    std::map<uint32_t, uint32_t> vm_va_free{{USER_PAGED_BASE, USER_PAGED_SIZE}};   // free VA ranges
+    // A VA range of `size` (page multiple) for a paged reservation, at
+    // `want` (rounded down to 64 KB) if that is free, else the lowest (or
+    // with `top_down` the highest) free 64 KB-aligned one; 0 if none.
+    uint32_t vm_va_alloc(uint32_t size, uint32_t want, bool top_down) {
+        auto take = [&](std::map<uint32_t, uint32_t>::iterator it, uint32_t at) {
+            const uint32_t fa = it->first, fend = it->first + it->second;
+            vm_va_free.erase(it);
+            if (at > fa) vm_va_free[fa] = at - fa;
+            if (at + size < fend) vm_va_free[at + size] = fend - (at + size);
+            return at;
+        };
+        if (want - USER_PAGED_BASE < USER_PAGED_SIZE) {
+            const uint32_t at = want & ~0xFFFFu;
+            auto it = vm_va_free.upper_bound(at);
+            if (it != vm_va_free.begin() && (--it, at >= it->first && uint64_t(at) + size <= uint64_t(it->first) + it->second))
+                return take(it, at);
+        }
+        if (top_down) {
+            for (auto it = vm_va_free.rbegin(); it != vm_va_free.rend(); ++it) {
+                const uint64_t end = uint64_t(it->first) + it->second;
+                if (end < size) continue;
+                const uint32_t at = uint32_t(end - size) & ~0xFFFFu;
+                if (at >= it->first) return take(std::next(it).base(), at);
+            }
+            return 0;
+        }
+        for (auto it = vm_va_free.begin(); it != vm_va_free.end(); ++it) {
+            const uint32_t at = (it->first + 0xFFFFu) & ~0xFFFFu;
+            if (at >= it->first && uint64_t(at) + size <= uint64_t(it->first) + it->second) return take(it, at);
+        }
+        return 0;
+    }
+    void vm_va_release(uint32_t a, uint32_t n) {
+        auto next = vm_va_free.find(a + n);
+        if (next != vm_va_free.end()) { n += next->second; vm_va_free.erase(next); }
+        auto prev = vm_va_free.lower_bound(a);
+        if (prev != vm_va_free.begin() && (--prev, prev->first + prev->second == a)) {
+            a = prev->first;
+            n += prev->second;
+            vm_va_free.erase(prev);
+        }
+        vm_va_free[a] = n;
+    }
+    // Physical memory behind paged regions: per 64 KB VA chunk a 64 KB-aligned
+    // 64 KB cluster of RAM while one is free (so that hosts whose views are
+    // 64 KB granular can map the chunk directly), else scattered 4 KB pages.
+    // Clusters by VA chunk, with their count of committed pages.
+    struct VmCluster { uint32_t pa, used; };
+    std::unordered_map<uint32_t, VmCluster> vm_clusters;
+    uint64_t vm_cluster_pages = 0, vm_scattered_pages = 0;   // pages committed each way (statistics)
+    // Commit the uncommitted pages of [base, base + size) of paged region
+    // `r`: zeroed and mapped.  False (and nothing changed) without RAM.
+    bool vm_commit(Executor& exec, VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
+        std::vector<uint32_t> done;          // pages committed here, to undo
+        for (uint32_t a = base; a - base < size; a += 0x1000) {
+            uint32_t& slot = r.pa[(a - r.base) >> 12];
+            if (slot) continue;
+            const uint32_t chunk = a & ~0xFFFFu;
+            uint32_t pa = 0;
+            auto c = vm_clusters.find(chunk);
+            if (c == vm_clusters.end())
+                if (const uint32_t cl = alloc(0x10000, 0x10000)) c = vm_clusters.emplace(chunk, VmCluster{cl, 0}).first;
+            if (c != vm_clusters.end()) {
+                pa = c->second.pa + (a & 0xF000u);
+                ++c->second.used;
+                ++vm_cluster_pages;
+            } else if ((pa = alloc(0x1000, 0x1000)) != 0) {
+                ++vm_scattered_pages;
+            } else {
+                for (uint32_t d : done) vm_page_free(exec, r, d);
+                return false;
+            }
+            slot = pa;
+            memset(exec.phys + pa, 0, 0x1000);
+            exec.map_user_page(a, pa);
+            done.push_back(a);
+        }
+        vm_set_pages(r, base, size, protect);
+        return true;
+    }
+    // Take the RAM away from committed page `a` of paged region `r`.
+    void vm_page_free(Executor& exec, VmRegion& r, uint32_t a) {
+        uint32_t& slot = r.pa[(a - r.base) >> 12];
+        if (!slot) return;
+        exec.unmap_user_page(a);
+        auto c = vm_clusters.find(a & ~0xFFFFu);
+        if (c != vm_clusters.end() && slot - c->second.pa < 0x10000u) {
+            if (--c->second.used == 0) { free(c->second.pa); vm_clusters.erase(c); }
+        } else {
+            free(slot);
+        }
+        slot = 0;
+    }
+    // Decommit the pages of [base, base + size) of paged region `r`: their
+    // RAM goes back, the VA stays reserved (unmapped: it floats).
+    void vm_decommit(Executor& exec, VmRegion& r, uint32_t base, uint32_t size) {
+        for (uint32_t a = base; a - base < size && a - r.base < r.size; a += 0x1000) vm_page_free(exec, r, a);
+        vm_set_pages(r, base, size, 0);
+    }
+    // Release [base, base + size) of paged region `rp`, as vm_release.
+    void vm_release_paged(Executor& exec, const VmRegion* rp, uint32_t base, uint32_t size) {
+        auto it = vm_regions.begin() + (rp - vm_regions.data());
+        vm_decommit(exec, *it, base, size);
+        const VmRegion r = std::move(*it);
+        vm_regions.erase(it);
+        const uint32_t end = base + size, rend = r.base + r.size;
+        auto keep = [&](uint32_t b, uint32_t e) {
+            if (e <= b) return;
+            VmRegion part{b, e - b, r.alloc_protect, {}, {}};
+            part.page.assign(r.page.begin() + ((b - r.base) >> 12), r.page.begin() + ((e - r.base) >> 12));
+            part.pa.assign(r.pa.begin() + ((b - r.base) >> 12), r.pa.begin() + ((e - r.base) >> 12));
+            vm_regions.push_back(std::move(part));
+        };
+        keep(r.base, base);
+        keep(end, rend);
+        vm_va_release(base, size);
     }
 
     // Retail Xbox RAM.  The kernel's Mm (contiguous) allocations always
@@ -1495,6 +1634,12 @@ struct XbeHeap {
     void reset(uint32_t heap_base = 0x01000000u) {
         fs.configure("", "");
         vm_regions.clear();
+        vm_va_free = {{USER_PAGED_BASE, USER_PAGED_SIZE}};
+        vm_clusters.clear();
+        vm_cluster_pages = vm_scattered_pages = 0;
+        if (const char* e = std::getenv("XERMU_HLE_PAGED_VM"); e && (*e == '0' || *e == '1')) vm_paged_mode = *e - '0';
+        else vm_paged_mode = -1;
+        vm_paged = vm_paged_mode == 1;
         pending_threads.clear();
         thread_suspend.clear();
         objects.clear();
@@ -4544,11 +4689,12 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // NTSTATUS NtAllocateVirtualMemory(IN OUT PVOID *BaseAddress,
         //          ULONG_PTR ZeroBits, IN OUT PSIZE_T RegionSize,
         //          ULONG AllocationType, ULONG Protect)
-        // Memory is identity-mapped and committed when reserved, so
-        // MEM_COMMIT inside a reservation only reports the page-rounded
-        // range back: heaps reserve once and commit at addresses they
-        // compute from the reservation's base.
-        constexpr uint32_t X_MEM_COMMIT = 0x1000, X_MEM_RESERVE = 0x2000;
+        // Identity regions (VA = PA) are committed when reserved, so
+        // MEM_COMMIT inside one only reports the page-rounded range back:
+        // heaps reserve once and commit at addresses they compute from the
+        // reservation's base.  Page-mapped regions (XbeHeap::vm_paged) take
+        // RAM at commit.
+        constexpr uint32_t X_MEM_COMMIT = 0x1000, X_MEM_RESERVE = 0x2000, X_MEM_TOP_DOWN = 0x100000;
         uint32_t base_ptr = stack_arg(exec, 0);
         uint32_t size_ptr = stack_arg(exec, 2);
         uint32_t type     = stack_arg(exec, 3);
@@ -4564,23 +4710,46 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
             base = req_base & ~0xFFFu;
             size = ((req_base + req_size + 0xFFFu) & ~0xFFFu) - base;
             if (type & X_MEM_COMMIT) {
-                // Pages committed now come zeroed (only reserved ones: a
-                // title cannot have used them on the console).
                 XbeHeap::VmRegion& r = *heap->vm_find(base);
-                for (uint32_t a = base; a - base < size; a += 0x1000)
-                    if (!r.page[(a - r.base) >> 12]) memset(gptr(exec, a), 0, 0x1000);
-                XbeHeap::vm_set_pages(r, base, size, protect);
+                if (r.paged()) {
+                    if (!heap->vm_commit(exec, r, base, size, protect)) status = 0xC0000017u;   // STATUS_NO_MEMORY
+                } else {
+                    // Pages committed now come zeroed (only reserved ones: a
+                    // title cannot have used them on the console).
+                    for (uint32_t a = base; a - base < size; a += 0x1000)
+                        if (!r.page[(a - r.base) >> 12]) memset(gptr(exec, a), 0, 0x1000);
+                    XbeHeap::vm_set_pages(r, base, size, protect);
+                }
             }
         } else {
             // New reservation (64 KB granularity, like the kernel).  A
             // requested address we cannot honour gets a different one.
             size = (req_size + 0xFFFu) & ~0xFFFu;
-            base = heap->alloc(size, 0x10000);
-            if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
+            if (!heap->vm_paged) {
+                base = heap->alloc(size, 0x10000);
+                if (!base && heap->vm_paged_mode != 0) {
+                    heap->vm_paged = true;
+                    xlog::print(xlog::Level::info, "[hle] NtAllocateVirtualMemory: no identity block for %08X bytes: "
+                                "page mapping on\n", size);
+                }
+            }
+            if (heap->vm_paged) {
+                base = heap->vm_va_alloc(size, req_base, (type & X_MEM_TOP_DOWN) != 0);
+                if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
+                else {
+                    heap->vm_regions.push_back({base, size, protect, std::vector<uint32_t>(size >> 12, 0u),
+                                                std::vector<uint32_t>(size >> 12, 0u)});
+                    if ((type & X_MEM_COMMIT) && !heap->vm_commit(exec, heap->vm_regions.back(), base, size, protect)) {
+                        heap->vm_regions.pop_back();
+                        heap->vm_va_release(base, size);
+                        status = 0xC0000017u;
+                    }
+                }
+            } else if (!base) status = 0xC0000017u; // STATUS_NO_MEMORY
             else {
                 memset(gptr(exec, base), 0, size);
                 heap->vm_regions.push_back({base, size, protect,
-                                            std::vector<uint32_t>(size >> 12, (type & X_MEM_COMMIT) ? protect : 0u)});
+                                            std::vector<uint32_t>(size >> 12, (type & X_MEM_COMMIT) ? protect : 0u), {}});
             }
         }
         if (status == 0) {
@@ -4624,7 +4793,10 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         else {
             if (!size && base == r->base) size = r->size;          // the whole region
             if (type == X_MEM_RELEASE) {
-                heap->vm_release(r, base, size);
+                if (r->paged()) heap->vm_release_paged(exec, r, base, size);
+                else heap->vm_release(r, base, size);
+            } else if (size && r->paged()) {
+                heap->vm_decommit(exec, *heap->vm_find(base), base, size);
             } else if (size) {
                 // The pages lose their contents and their commitment; the
                 // reservation stays and a later commit sees zeroed memory
@@ -6395,6 +6567,15 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
                 region = end - base;
                 state = p ? 0x1000u : 0x2000u;                      // MEM_COMMIT / MEM_RESERVE
                 protect = p;
+            } else if (base - USER_PAGED_BASE < USER_PAGED_SIZE) {
+                // The page-mapped range: free up to the next region.
+                auto fv = heap->vm_va_free.upper_bound(base);
+                region = 0x1000;
+                if (fv != heap->vm_va_free.begin() && std::prev(fv)->first + std::prev(fv)->second > base)
+                    region = std::prev(fv)->first + std::prev(fv)->second - base;
+                alloc_base = alloc_protect = type = 0;
+                state = 0x10000;                                    // MEM_FREE
+                protect = 0x01;                                     // PAGE_NOACCESS
             } else if (auto fb = heap->free_blocks.upper_bound(base);
                        fb != heap->free_blocks.begin() && std::prev(fb)->first + std::prev(fb)->second >= base + 0x1000) {
                 --fb;

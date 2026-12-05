@@ -1223,6 +1223,92 @@ static void test_virtual_memory(Kernel& k) {
     CHECK(free_vm(r, 0x3000, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
 }
 
+// Page-mapped user memory (XbeHeap::vm_paged): reservations take VA only,
+// commits take 64 KB clusters while there are any, else scattered 4 KB pages.
+static void test_paged_virtual_memory(Kernel& k) {
+    printf("=== NtAllocateVirtualMemory: page-mapped regions ===\n");
+    constexpr uint32_t COMMIT = 0x1000, RESERVE = 0x2000, DECOMMIT = 0x4000, RELEASE = 0x8000, RW = 0x04;
+    const uint32_t pb = SCRATCH, ps = SCRATCH + 4, mbi = SCRATCH + 0x40;
+    auto alloc_vm = [&](uint32_t base, uint32_t size, uint32_t type) {
+        k.wr32(pb, base); k.wr32(ps, size);
+        return k.call(ORD_NtAllocateVirtualMemory, {pb, 0, ps, type, RW});
+    };
+    auto free_vm = [&](uint32_t base, uint32_t size, uint32_t type) {
+        k.wr32(pb, base); k.wr32(ps, size);
+        return k.call(ORD_NtFreeVirtualMemory, {pb, ps, type});
+    };
+    auto query = [&](uint32_t va) {
+        CHECK(k.call(ORD_NtQueryVirtualMemory, {va, mbi}) == X_STATUS_SUCCESS);
+        return k.rd32(mbi + 16);
+    };
+    const auto saved_free = k.heap.free_blocks;
+    // An identity reservation that finds no 64 KB-aligned block switches
+    // page mapping on: the reservation gets a VA in the paged range.
+    k.heap.free_blocks = {{0x00201000u, 0x1000u}};
+    CHECK(!k.heap.vm_paged);
+    CHECK(alloc_vm(0, 0x1000, RESERVE) == X_STATUS_SUCCESS);
+    const uint32_t r0 = k.rd32(pb);
+    CHECK(k.heap.vm_paged && r0 - USER_PAGED_BASE < USER_PAGED_SIZE && (r0 & 0xFFFF) == 0);
+    CHECK(k.heap.free_blocks.size() == 1 && k.heap.free_blocks.begin()->second == 0x1000);   // no RAM taken
+    CHECK(free_vm(r0, 0, RELEASE) == X_STATUS_SUCCESS);
+    k.heap.free_blocks = saved_free;
+    // Reserve 3 pages, commit the middle one: a 64 KB cluster backs it.
+    CHECK(alloc_vm(0, 0x3000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
+    const uint32_t v = k.rd32(pb);
+    CHECK(v - USER_PAGED_BASE < USER_PAGED_SIZE && query(v) == RESERVE);
+    CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 0);
+    CHECK(alloc_vm(v + 0x1000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+    const uint32_t pa1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1234});
+    CHECK(pa1 < RAM_SIZE && (pa1 & 0xFFF) == 0x234 && ((pa1 - 0x1000) & 0xFFFF) == 0x234);
+    CHECK(k.heap.vm_clusters.size() == 1 && k.heap.vm_cluster_pages == 1 && k.heap.vm_scattered_pages == 0);
+    CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 1 && k.call(ORD_MmIsAddressValid, {v}) == 0);
+    CHECK(query(v + 0x1000) == COMMIT && k.rd32(mbi + 12) == 0x1000 && k.rd32(mbi + 4) == v);
+    CHECK(query(v) == RESERVE);
+    k.wr32(pa1, 0xA5A5A5A5u);
+    uint32_t got = 0;
+    CHECK(k.exec.read_guest_block(v + 0x1234, 4, &got) && got == 0xA5A5A5A5u);
+    // Decommit: the cluster goes back with its last page, the VA stays.
+    CHECK(free_vm(v + 0x1000, 0x1000, DECOMMIT) == X_STATUS_SUCCESS);
+    CHECK(k.heap.vm_clusters.empty() && query(v + 0x1000) == RESERVE);
+    CHECK(k.call(ORD_MmGetPhysicalAddress, {v + 0x1000}) == v + 0x1000);    // unmapped: not RAM
+    // Without a free 64 KB cluster: scattered pages, not adjacent in RAM; a
+    // block copy across them lands in both.
+    k.heap.free_blocks = {{0x00201000u, 0x1000u}, {0x00203000u, 0x1000u}};
+    CHECK(alloc_vm(v, 0x2000, COMMIT) == X_STATUS_SUCCESS);
+    const uint32_t p0 = k.call(ORD_MmGetPhysicalAddress, {v}), p1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1000});
+    CHECK(k.heap.vm_scattered_pages == 2 && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
+    const uint32_t word = 0x44332211u;
+    CHECK(k.exec.write_guest_block(v + 0xFFE, 4, &word));
+    CHECK(k.ram[p0 + 0xFFE] == 0x11 && k.ram[p0 + 0xFFF] == 0x22 && k.ram[p1] == 0x33 && k.ram[p1 + 1] == 0x44);
+    // Out of RAM: the commit fails and leaves nothing committed.
+    CHECK(alloc_vm(v + 0x2000, 0x1000, COMMIT) == 0xC0000017u && query(v + 0x2000) == RESERVE);
+    // Release: the pages go back to the allocator, the VA is free.
+    CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
+    CHECK(k.heap.free_blocks.size() == 2 && query(v) == 0x10000u);
+    k.heap.free_blocks = saved_free;
+    // MEM_TOP_DOWN takes the highest free VA.
+    CHECK(alloc_vm(0, 0x10000, RESERVE | 0x100000) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(pb) == USER_PAGED_BASE + USER_PAGED_SIZE - 0x10000);
+    CHECK(free_vm(k.rd32(pb), 0, RELEASE) == X_STATUS_SUCCESS);
+    // One reservation larger than RAM (a 128 MB heap, Half-Life 2) switches
+    // page mapping on by itself; sparse commits take RAM page by page.
+    k.heap.vm_paged = false;
+    const uint64_t pages_before = k.heap.vm_cluster_pages + k.heap.vm_scattered_pages;
+    CHECK(alloc_vm(0, 0x8000000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x8000000);
+    const uint32_t big = k.rd32(pb);
+    CHECK(k.heap.vm_paged && big - USER_PAGED_BASE < USER_PAGED_SIZE && query(big) == RESERVE);
+    CHECK(alloc_vm(big, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+    CHECK(alloc_vm(big + 0x7FFF000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+    CHECK(k.heap.vm_cluster_pages + k.heap.vm_scattered_pages - pages_before == 2);
+    const uint32_t hi = 0x5A5A1234u;
+    CHECK(k.exec.write_guest_block(big + 0x7FFFFFC, 4, &hi));
+    got = 0;
+    CHECK(k.exec.read_guest_block(big + 0x7FFFFFC, 4, &got) && got == hi);
+    CHECK(query(big) == COMMIT && query(big + 0x4000000) == RESERVE && query(big + 0x7FFF000) == COMMIT);
+    CHECK(free_vm(big, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x8000000 && query(big) == 0x10000u);
+    k.heap.vm_paged = false;
+}
+
 // XcVerifyPKCS1Signature with oxkrnl's self-test key (1024 bits, made for
 // that test with Python: SHA-1 of "oxkrnl", DigestInfo, PKCS #1 v1.5).
 static const uint8_t kPkcsKey[156] = {
@@ -1421,6 +1507,7 @@ int main() {
         test_time_fields(k);
         test_address_protect(k);
         test_virtual_memory(k);
+        test_paged_virtual_memory(k);
         test_pkcs1_verify(k);
         test_queue_threads(k);
         test_system_time_and_settings(k);

@@ -257,6 +257,9 @@ struct alignas(16) GuestContext {
     // (| 1), 0 if none; nullptr until a page is mapped.  Read by
     // unpaged_alias only, never by the JIT's RAM fast path.
     const uint32_t* sysmap = nullptr;
+    // The same for the paged user range [USER_PAGED_BASE, + USER_PAGED_SIZE)
+    // (Executor::map_user_page).
+    const uint32_t* usermap = nullptr;
 
     // #NM (CR0.TS), read by the check the trace builder puts before a
     // trace's first x87/MMX/SSE instruction (and its first WAIT) once
