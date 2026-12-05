@@ -750,6 +750,30 @@ static void test_stop_reason() {
     CHECK(m.title == "The title could not go on" && has(m.text, "next.xbe, which is not") && has(m.text, "The title asked"));
 }
 
+// The running title's one-line alerts (frontend/stop_reason.hpp): what
+// happened, no cause.
+static void test_title_alerts() {
+    CHECK(parked_thread_line("exception", 0xC0000094, 0x216AFB, 0) ==
+          "A title thread stopped on an unhandled divide-by-zero at 0x00216AFB; the title may not continue");
+    CHECK(parked_thread_line("exception (unwind)", 0xC0000005, 0x1000, 2) ==
+          "A title thread stopped on an unhandled access violation at 0x00001000 (2 more threads stopped); "
+          "the title may not continue");
+    CHECK(parked_thread_line("exception", 0xE0000001, 0x20, 1) ==
+          "A title thread stopped on an unhandled exception 0xE0000001 at 0x00000020 (1 more thread stopped); "
+          "the title may not continue");
+    CHECK(parked_thread_line("completion routine return", 0x103, 0x30, 0) ==
+          "A title thread stopped: unhandled completion routine return (0x00000103) at 0x00000030; "
+          "the title may not continue");
+    // One alert per kind: a repeat updates it, a dismissed one stays dismissed.
+    UiState ui;
+    ui.alert("thread", "a");
+    ui.alert("thread", "b");
+    CHECK(ui.alerts.size() == 1 && ui.alerts[0].text == "b");
+    ui.alerts[0].dismissed = true;
+    ui.alert("thread", "c");
+    CHECK(ui.alerts[0].dismissed && ui.alerts[0].text == "b");
+}
+
 // A lost Vulkan device (gpu/gpu_fault.hpp): latched once, the first call
 // named, one notice; fence overruns logged once.  No GPU needed.
 // Disc sets by name (cermu's rules), and the front panel's state machines.
@@ -1248,6 +1272,7 @@ int main() {
     test_file_browser(dir);
     test_title_watch(dir);
     test_stop_reason();
+    test_title_alerts();
     test_gpu_fault();
     test_disc_set(dir);
     test_media_control();

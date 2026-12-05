@@ -1175,6 +1175,8 @@ struct App {
     // Stop the title and drop the emulated machine (back to the library).
     void stop_title() {
         log_run_time();
+        ui.alerts.clear();
+        alert_parked_seen = 0;
         library_over_title = false;
         netplay.reset();   // the next machine's frame count starts over
         background_paused = pad_paused = false;
@@ -1484,6 +1486,7 @@ struct App {
         const uint32_t frames = std::atomic_ref<uint32_t>(hw.nv2a.diag_scanouts).load(std::memory_order_relaxed) +
                                 std::atomic_ref<uint32_t>(hw.nv2a.diag_overlay_frames).load(std::memory_order_relaxed);
         const uint32_t misses = boot_mode == xbox::BootMode::Hle ? sys.hle_heap.fs.dvd_misses() : 0;
+        alert_title();
         switch (title_watch.check(secs, frames, misses)) {
         case frontend::TitleWatch::Notice::None: break;
         case frontend::TitleWatch::Notice::MissingData: {
@@ -1539,6 +1542,25 @@ struct App {
         log(("[ui] " + m.title + ": " + flat).c_str());
         xlog::print(xlog::Level::warning, "[ui] %s: %s\n", m.title.c_str(), flat.c_str());
         ui.error(m.title, m.text);
+    }
+
+    // One-line alerts while the title runs (frontend/stop_reason.hpp): a
+    // title thread that stopped on what nothing handled (HLE).  What
+    // happened only, no guessed cause; dismissible.
+    uint32_t alert_parked_seen = 0;
+    void alert_title() {
+        if (boot_mode != xbox::BootMode::Hle) return;
+        const uint32_t parked = sys.hle_heap.seh_parked.count.load(std::memory_order_acquire);
+        if (parked > alert_parked_seen) {
+            const xbe::SehParked::Stop st = sys.hle_heap.seh_parked.first();
+            const std::string line = frontend::parked_thread_line(st.what, st.code, st.address, parked - 1);
+            if (alert_parked_seen == 0) {
+                log(("[ui] " + line).c_str());
+                xlog::print(xlog::Level::warning, "[ui] %s\n", line.c_str());
+            }
+            ui.alert("thread", line);
+            alert_parked_seen = parked;
+        }
     }
 
     // The halted title asked for another image (HalReturnToFirmware with a
@@ -2426,6 +2448,17 @@ struct ScriptHost : frontend::UiScriptHost {
             if (arg == "none") return app.ui.error_title.empty();
             return !app.ui.error_title.empty() && all.find(arg) != std::string::npos;
         }
+        if (what == "alert") {   // TEXT: an alert shown (not dismissed) has TEXT; none: no alert shown
+            detail = "no alert";
+            bool any = false;
+            for (const frontend::UiState::Alert& a : app.ui.alerts) {
+                if (a.dismissed) continue;
+                any = true;
+                detail = "alert \"" + a.text + "\"";
+                if (arg != "none" && a.text.find(arg) != std::string::npos) return true;
+            }
+            return arg == "none" && !any;
+        }
         if (what == "notice") {
             for (const std::string& n : app.ui.notice_history)
                 if (n.find(arg) != std::string::npos) return true;
@@ -3183,6 +3216,7 @@ int main(int argc, char** argv) {
         frontend::draw_quick_menu(ui);
         frontend::draw_file_browser(ui);
         frontend::draw_toasts(ui);
+        frontend::draw_alerts(ui);
         frontend::draw_error(ui);
         frontend::draw_shortcuts(ui);
         frontend::draw_restart_confirm(ui);

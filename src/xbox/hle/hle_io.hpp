@@ -288,7 +288,7 @@ inline void io_complete_request(Executor& exec, XbeHeap& heap, bool set_eax = fa
     if ((int8_t)io_rd8(exec, irp + X_IRP_CURRENT_LOCATION) > (int8_t)(io_rd8(exec, irp + X_IRP_STACK_COUNT) + 1)) {
         // MULTIPLE_IRP_COMPLETE_REQUESTS: the real kernel bugchecks.
         xlog::print(xlog::Level::error, "[hle] IofCompleteRequest: IRP 0x%08X completed twice\n", irp);
-        seh_park(exec, "multiple IRP completion", irp, io_rd32(exec, esp));
+        seh_park(exec, &heap.seh_parked, "multiple IRP completion", irp, io_rd32(exec, esp));
         return;
     }
     auto& list = heap.io_completions[exec.ctx.fs_base];
@@ -306,7 +306,7 @@ inline void io_completion_returned(Executor& exec, XbeHeap& heap) {
     auto& list = heap.io_completions[exec.ctx.fs_base];
     while (!list.empty() && list.back().esp < esp) list.pop_back();
     if (list.empty() || list.back().esp != esp) {
-        seh_park(exec, "completion routine return", status, exec.ctx.eip);
+        seh_park(exec, &heap.seh_parked, "completion routine return", status, exec.ctx.eip);
         return;
     }
     exec.ctx.gp[GP_ESP] = esp;
@@ -452,7 +452,7 @@ inline void io_sync_returned(Executor& exec, XbeHeap& heap) {
     auto& list = heap.io_syncs[exec.ctx.fs_base];
     while (!list.empty() && list.back().esp < esp) list.pop_back();
     if (list.empty() || list.back().esp != esp) {
-        seh_park(exec, "driver dispatch return", status, exec.ctx.eip);
+        seh_park(exec, &heap.seh_parked, "driver dispatch return", status, exec.ctx.eip);
         return;
     }
     exec.ctx.gp[GP_ESP] = esp;
@@ -468,7 +468,7 @@ inline void io_sync_wait(Executor& exec, XbeHeap& heap) {
     const uint32_t esp = exec.ctx.gp[GP_ESP];
     while (!list.empty() && list.back().esp < esp) list.pop_back();
     if (list.empty() || list.back().esp != esp || !list.back().pending) {
-        seh_park(exec, "synchronous request wait", 0, exec.ctx.eip);
+        seh_park(exec, &heap.seh_parked, "synchronous request wait", 0, exec.ctx.eip);
         return;
     }
     const uint32_t block = list.back().block;

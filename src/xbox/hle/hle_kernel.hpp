@@ -1260,6 +1260,12 @@ struct XbeHeap {
 
     // Structured exception handling in progress, per thread (FS base).
     std::unordered_map<uint32_t, SehFrames> seh;
+    SehParked seh_parked;   // threads stopped on what nothing handled
+    SehFrames& seh_frames(uint32_t fs) {
+        SehFrames& f = seh[fs];
+        f.parked = &seh_parked;
+        return f;
+    }
 
     // The driver interface (hle_io.hpp), per thread (FS base): IofCompleteRequest
     // calls running completion routines (the IRP, the caller's ESP, EAX to
@@ -1811,6 +1817,7 @@ struct XbeHeap {
         xbe_directory.clear();
         xbe_path.clear();
         relaunch = RelaunchRequest{};
+        seh_parked.clear();
         next_alloc = heap_base;
         contiguous_limit = title_ram_limit = next_high = RETAIL_RAM_SIZE;
         image_pa_lo = image_pa_hi = 0;
@@ -2757,7 +2764,7 @@ inline bool hle_sync_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
     // KeReleaseMutant and KeReleaseSemaphore raise after unlocking.
     auto raise_status = [&](uint32_t code, int nargs) {
         const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp);
-        seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, code, seh::NONCONTINUABLE, ret, 0, nullptr, ret,
+        seh_raise(exec, heap->seh_frames(exec.ctx.fs_base), 0, code, seh::NONCONTINUABLE, ret, 0, nullptr, ret,
                   esp + 4 + 4 * nargs);
         return true;
     };
@@ -4501,7 +4508,7 @@ inline void hle_apc_returned(Executor& exec, XbeHeap& heap) {
 // in HLE): dispatched to the thread's exception handlers.
 inline bool hle_exception_handler(Executor& exec, uint8_t vector, uint32_t eip, uint32_t error, void* user) {
     auto* heap = static_cast<XbeHeap*>(user);
-    return seh_cpu_exception(exec, heap->seh[exec.ctx.fs_base], vector, eip, error);
+    return seh_cpu_exception(exec, heap->seh_frames(exec.ctx.fs_base), vector, eip, error);
 }
 
 } // namespace xbe
@@ -4530,7 +4537,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         return true;
     }
     switch (ordinal) {                      // structured exception handling (hle_seh.hpp)
-    case HLE_SEH_RETURN:        seh_handler_returned(exec, heap->seh[exec.ctx.fs_base]); return true;
+    case HLE_SEH_RETURN:        seh_handler_returned(exec, heap->seh_frames(exec.ctx.fs_base)); return true;
     case HLE_SEH_NESTED:        seh_guard_handler(exec, false); return true;
     case HLE_SEH_NESTED_UNWIND: seh_guard_handler(exec, true); return true;
     case HLE_IO_COMPLETION_RETURN: io_completion_returned(exec, *heap); return true;   // hle_io.hpp
@@ -6842,7 +6849,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_RtlRaiseException:
         // VOID RtlRaiseException(PEXCEPTION_RECORD): dispatched to the
         // thread's exception handlers (hle_seh.hpp)
-        seh_rtl_raise(exec, heap->seh[exec.ctx.fs_base]);
+        seh_rtl_raise(exec, heap->seh_frames(exec.ctx.fs_base));
         return true;
     case ORD_RtlTimeFieldsToTime: {
         // BOOLEAN RtlTimeFieldsToTime(PTIME_FIELDS, PLARGE_INTEGER Time)
@@ -6887,7 +6894,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     }
     case ORD_RtlUnwind:
         // VOID RtlUnwind(PVOID TargetFrame, PVOID TargetIp, PEXCEPTION_RECORD, PVOID ReturnValue)
-        seh_rtl_unwind(exec, heap->seh[exec.ctx.fs_base]);
+        seh_rtl_unwind(exec, heap->seh_frames(exec.ctx.fs_base));
         return true;
     case ORD_RtlUpcaseUnicodeChar: {
         // WCHAR RtlUpcaseUnicodeChar(WCHAR SourceChar)

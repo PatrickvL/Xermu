@@ -27,7 +27,10 @@
 #include "xbe_loader.hpp"
 #include "cpu/log.hpp"
 #include <cstdint>
+#include <atomic>
 #include <cstring>
+#include <mutex>
+#include <string>
 #include <vector>
 
 namespace xbe {
@@ -70,7 +73,37 @@ struct SehFrame {
     uint32_t nested      = 0;   // dispatch: NestedFrame
     uint32_t target      = 0;   // unwind: TargetFrame
 };
-using SehFrames = std::vector<SehFrame>;
+// The threads that stopped on something nothing handled (seh_park): a
+// count the frontend polls, and the first one's cause, for its notice.
+struct SehParked {
+    struct Stop { std::string what; uint32_t code = 0, address = 0, fs = 0; };
+    std::atomic<uint32_t> count{0};
+    SehParked() = default;
+    SehParked(const SehParked& o) { *this = o; }
+    SehParked& operator=(const SehParked& o) {   // a machine moved whole (XboxSystem)
+        if (this == &o) return *this;
+        Stop f = o.first();
+        std::lock_guard<std::mutex> lock(m_);
+        first_ = std::move(f);
+        count.store(o.count.load(std::memory_order_acquire), std::memory_order_relaxed);
+        return *this;
+    }
+    void note(const char* what, uint32_t code, uint32_t address, uint32_t fs) {
+        std::lock_guard<std::mutex> lock(m_);
+        if (count.load(std::memory_order_relaxed) == 0) first_ = {what, code, address, fs};
+        count.fetch_add(1, std::memory_order_release);
+    }
+    Stop first() const { std::lock_guard<std::mutex> lock(m_); return first_; }
+    void clear() { std::lock_guard<std::mutex> lock(m_); first_ = {}; count.store(0, std::memory_order_relaxed); }
+private:
+    mutable std::mutex m_;
+    Stop first_;
+};
+
+// A thread's dispatches in progress, and where a thread that stops is noted.
+struct SehFrames : std::vector<SehFrame> {
+    SehParked* parked = nullptr;
+};
 
 inline uint32_t seh_rd(Executor& exec, uint32_t va) {
     GuestMem mem = guest_mem(exec);
@@ -83,9 +116,10 @@ inline void seh_wr(Executor& exec, uint32_t va, uint32_t v) {
 
 // A thread that took an exception nothing handled stops there: the stub
 // re-executes for ever (the real kernel bugchecks).
-inline void seh_park(Executor& exec, const char* what, uint32_t code, uint32_t address) {
+inline void seh_park(Executor& exec, SehParked* parked, const char* what, uint32_t code, uint32_t address) {
     xlog::print(xlog::Level::error, "[hle] unhandled %s 0x%08X at 0x%08X (thread FS 0x%08X): thread stopped\n",
                 what, code, address, exec.ctx.fs_base);
+    if (parked) parked->note(what, code, address, exec.ctx.fs_base);
     exec.ctx.eip = hle_stub_addr(HLE_THREAD_PARKED);
     exec.ctx.halted = true;
 }
@@ -268,7 +302,7 @@ inline void seh_step(Executor& exec, SehFrames& frames) {
             if (f.reg != CHAIN_END) seh_wr(exec, f.record + REC_FLAGS, flags | STACK_INVALID);
             const uint32_t code = seh_rd(exec, f.record + REC_CODE), addr = seh_rd(exec, f.record + REC_ADDRESS);
             frames.pop_back();
-            seh_park(exec, "exception", code, addr);
+            seh_park(exec, frames.parked, "exception", code, addr);
             return;
         }
         seh_call_handler(exec, f);
@@ -284,7 +318,7 @@ inline void seh_step(Executor& exec, SehFrames& frames) {
     if (f.reg == CHAIN_END) {                      // TargetFrame not on this thread's chain
         const uint32_t code = seh_rd(exec, f.record + REC_CODE), addr = seh_rd(exec, f.record + REC_ADDRESS);
         frames.pop_back();
-        seh_park(exec, "exception (unwind)", code, addr);
+        seh_park(exec, frames.parked, "exception (unwind)", code, addr);
         return;
     }
     uint32_t status = 0;
@@ -311,7 +345,7 @@ inline void seh_handler_returned(Executor& exec, SehFrames& frames) {
     seh_drop_abandoned(frames, esp);
     if (frames.empty() || frames.back().call_esp != esp) {
         xlog::print(xlog::Level::error, "[hle] exception handler returned to no dispatch (ESP 0x%08X)\n", esp);
-        seh_park(exec, "exception handler return", disposition, exec.ctx.eip);
+        seh_park(exec, frames.parked, "exception handler return", disposition, exec.ctx.eip);
         return;
     }
     SehFrame& f = frames.back();
@@ -390,7 +424,7 @@ inline void seh_rtl_raise(Executor& exec, SehFrames& frames) {
     const uint32_t esp = exec.ctx.gp[GP_ESP];
     const uint32_t ret = seh_rd(exec, esp), record = seh_rd(exec, esp + 4);
     if (!guest_mem(exec).ok(record, seh::REC_SIZE)) {
-        seh_park(exec, "exception (bad record)", 0, ret);
+        seh_park(exec, frames.parked, "exception (bad record)", 0, ret);
         return;
     }
     seh_wr(exec, record + seh::REC_ADDRESS, ret);

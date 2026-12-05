@@ -648,7 +648,7 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (ordinal == 152 && count >= HLE_MAX_SUSPEND_COUNT) {
             // ExRaiseStatus(STATUS_SUSPEND_COUNT_EXCEEDED), as KeSuspendThread does.
             const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp);
-            seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, ST_SUSPEND_COUNT_EXCEEDED, seh::NONCONTINUABLE,
+            seh_raise(exec, heap->seh_frames(exec.ctx.fs_base), 0, ST_SUSPEND_COUNT_EXCEEDED, seh::NONCONTINUABLE,
                       ret, 0, nullptr, ret, esp + 4 + 4 * nargs);
             return true;
         }
@@ -732,13 +732,13 @@ inline bool hle_ext_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
 
     // ---- Rtl: exceptions and diagnostics ----
     case 26:    // VOID ExRaiseException(PEXCEPTION_RECORD)
-        seh_rtl_raise(exec, heap->seh[exec.ctx.fs_base]);
+        seh_rtl_raise(exec, heap->seh_frames(exec.ctx.fs_base));
         return true;
     case 27:    // VOID ExRaiseStatus(NTSTATUS)
     case 303: { // VOID RtlRaiseStatus(NTSTATUS): a noncontinuable exception with that code
         const uint32_t esp = exec.ctx.gp[GP_ESP], ret = mem.rd32(esp), status = mem.rd32(esp + 4);
         exec.ctx.gp[GP_EAX] = 0;
-        seh_raise(exec, heap->seh[exec.ctx.fs_base], 0, status, seh::NONCONTINUABLE, ret, 0, nullptr, ret, esp + 8);
+        seh_raise(exec, heap->seh_frames(exec.ctx.fs_base), 0, status, seh::NONCONTINUABLE, ret, 0, nullptr, ret, esp + 8);
         return true;
     }
     case 264: { // VOID RtlAssert(PVOID FailedAssertion, PVOID FileName, ULONG LineNumber, PCHAR Message)

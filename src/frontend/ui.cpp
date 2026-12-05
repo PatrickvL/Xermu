@@ -1258,6 +1258,34 @@ void draw_overlay(UiState& ui) {
     }
 }
 
+void draw_alerts(UiState& ui) {
+    if (!ui.running) return;
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    float y = 0;
+    for (size_t i = 0; i < ui.alerts.size(); ++i) {
+        UiState::Alert& a = ui.alerts[i];
+        if (a.dismissed) continue;
+        char id[32];
+        snprintf(id, sizeof id, "##alert%zu", i);
+        ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + 10, vp->WorkPos.y + vp->WorkSize.y - 10 - y), ImGuiCond_Always,
+                                ImVec2(0.0f, 1.0f));
+        ImGui::SetNextWindowBgAlpha(0.7f);
+        if (ImGui::Begin(id, nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                          ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
+                                          ImGuiWindowFlags_NoNav)) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kWarn, "%s", a.text.c_str());
+            ImGui::SameLine();
+            ImGui::PushID(int(i));
+            if (ImGui::SmallButton("x") || scripted(("alert:" + a.kind + ":x").c_str())) a.dismissed = true;
+            if (ImGui::IsItemHovered()) ImGui::SetTooltip("Dismiss");
+            ImGui::PopID();
+            y += ImGui::GetWindowHeight() + 6;
+        }
+        ImGui::End();
+    }
+}
+
 void draw_toasts(UiState& ui) {
     constexpr double kShowSeconds = 4.0;
     const double now = ImGui::GetTime();

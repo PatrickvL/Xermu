@@ -196,6 +196,15 @@ struct UiState {
         toasts.push_back({std::move(text)});
     }
     void error(std::string title_, std::string text) { error_title = std::move(title_); error_text = std::move(text); }
+    // One-line alerts about the running title (a thread that stopped, files
+    // missing on D:), bottom left until dismissed; one per kind a boot.
+    struct Alert { std::string kind, text; bool dismissed = false; };
+    std::vector<Alert> alerts;
+    void alert(const std::string& kind, std::string text) {
+        for (Alert& a : alerts)
+            if (a.kind == kind) { if (!a.dismissed) a.text = std::move(text); return; }
+        alerts.push_back({kind, std::move(text)});
+    }
 };
 
 void draw_library(UiState& ui);
@@ -204,6 +213,7 @@ void draw_settings(UiState& ui);
 void draw_log_window(UiState& ui);
 void draw_overlay(UiState& ui);   // FPS / speed (Settings::show_overlay), paused banner, shader progress
 void draw_toasts(UiState& ui);
+void draw_alerts(UiState& ui);    // UiState::alerts, bottom left
 void draw_error(UiState& ui);     // modal while error_title is set (or power_no_answer)
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);

@@ -85,4 +85,43 @@ inline StopMessage explain_stop(const StopFacts& f) {
     return m;
 }
 
+// The NTSTATUS codes of CPU exceptions, as words ("" unknown).
+inline const char* exception_name(uint32_t code) {
+    switch (code) {
+    case 0xC0000005: return "access violation";
+    case 0xC000001D: return "illegal instruction";
+    case 0xC0000094: return "divide-by-zero";
+    case 0xC0000095: return "integer overflow";
+    case 0xC0000096: return "privileged instruction";
+    case 0xC00000FD: return "stack overflow";
+    case 0xC000008C: return "array bounds exception";
+    case 0xC000008E: return "floating-point divide-by-zero";
+    case 0xC0000090: return "floating-point invalid operation";
+    case 0xC0000091: return "floating-point overflow";
+    case 0xC0000093: return "floating-point underflow";
+    case 0xC000008F: return "floating-point inexact result";
+    case 0x80000003: return "breakpoint";
+    case 0x80000004: return "single step";
+    case 0x80000002: return "misaligned data access";
+    default: return "";
+    }
+}
+
+// The running bar's line when a title thread stopped on something nothing
+// handled (HLE's seh_park: `what` is "exception" for an exception, else the
+// I/O or handler step that went wrong).  States what happened, no cause.
+inline std::string parked_thread_line(const std::string& what, uint32_t code, uint32_t address, uint32_t more) {
+    char buf[256];
+    const char* name = exception_name(code);
+    if (what.rfind("exception", 0) == 0 && *name)
+        snprintf(buf, sizeof buf, "A title thread stopped on an unhandled %s at 0x%08X", name, address);
+    else if (what.rfind("exception", 0) == 0)
+        snprintf(buf, sizeof buf, "A title thread stopped on an unhandled exception 0x%08X at 0x%08X", code, address);
+    else
+        snprintf(buf, sizeof buf, "A title thread stopped: unhandled %s (0x%08X) at 0x%08X", what.c_str(), code, address);
+    std::string s = buf;
+    if (more) s += " (" + std::to_string(more) + " more thread" + (more > 1 ? "s" : "") + " stopped)";
+    return s + "; the title may not continue";
+}
+
 } // namespace frontend
