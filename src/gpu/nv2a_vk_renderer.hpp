@@ -63,6 +63,7 @@
 #include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
+#include "host_perf.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -512,6 +513,11 @@ struct Nv2aVkRenderer {
     VkFence          frame_fence      = VK_NULL_HANDLE;   // (the recording slot's)
     uint32_t         submit_depth     = 2;
     uint32_t         frame_id         = 0;
+    // Measured host cost of the emulated GPU (host_perf.hpp), logged at
+    // debug level per window ("[host-perf]").
+    HostPerfMeter    host_perf;
+    bool             host_perf_on     = false;   // (init(): with debug logging; off: no extra clock reads)
+    void             host_perf_window();
     Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)
 
     // Pusher iterations (parse → load → draw → store) per submission, and

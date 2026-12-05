@@ -1280,6 +1280,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
     cmd_render = cmd_slots[0];
     frame_fence = slot_fences[0];
+    host_perf_on = xlog::enabled(xlog::Level::debug);
     if (const char* e = getenv("XERMU_VK_SUBMIT_DEPTH"))
         submit_depth = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, SUBMIT_SLOTS);
     profiler.init(device, physical, queue_family, ITERATIONS_PER_SUBMIT);
@@ -1710,7 +1711,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
-    if (!c->status) return;
+    if (!c->status) { if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
+    const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
     const bool measure_cpu = cpu_pusher && (choice.phase == PusherChoice::Cpu1 || choice.phase == PusherChoice::Cpu2);
     const bool measure_gpu = !cpu_pusher && choice.phase == PusherChoice::Gpu;
@@ -1825,7 +1827,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         if (!f.busy) return;
         f.busy = false;
         auto t_wait = profiler.now();
+        const auto t_wait_host = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         wait_slot(s);
+        if (host_perf_on)
+            host_perf.add_wait(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_wait_host).count());
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_wait);
         profiler.end_submit(s);
         raster_ns = parse_ns = total_ns = -1;
@@ -1838,6 +1843,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             vkGetQueryPoolResults(device, submit_ts_pool, b + 0, 1, 8, &ts[0], 8, qf) == VK_SUCCESS &&
             vkGetQueryPoolResults(device, submit_ts_pool, b + 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
             total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
+            host_perf.add_gpu(total_ns);
             parse_ns = total_ns;   // (without a raster part: all of it)
             if (f.split && vkGetQueryPoolResults(device, submit_ts_pool, b + 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
                 raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
@@ -2098,6 +2104,24 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     regs.pgraph_ref = c->pgraph_ref;
     regs.ref_valid        = (c->ref_seen & 1) != 0;
     regs.pgraph_ref_valid = (c->ref_seen & 2) != 0;
+    if (host_perf_on) {
+        host_perf.add_render(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_render).count());
+        if (host_perf.tick()) host_perf_window();
+    }
+}
+
+// A host_perf window closed: the debug log's line (production logging is
+// off by default; see the logging policy).
+void Nv2aVkRenderer::host_perf_window() {
+    const HostPerfMeter::Shares& a = host_perf.smoothed();
+    const HostPerfMeter::Shares& l = host_perf.last();
+    xlog::print(xlog::Level::debug,
+                "[host-perf] window %llu: gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f "
+                "(smoothed gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f; waiting with the GPU idle "
+                "about %.0f%%) depth %u submit %.0f ms\n",
+                (unsigned long long)host_perf.windows(), l.gpu * 100, l.wait * 100, l.render * 100, l.other * 100, l.fps,
+                a.gpu * 100, a.wait * 100, a.render * 100, a.other * 100, a.fps, a.idle_wait() * 100, submit_depth,
+                submit_target_ns * 1e-6);
 }
 
 // The display slots, at least `slot_bytes` each.  Growing waits for the
@@ -2189,6 +2213,7 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
 
 void Nv2aVkRenderer::latch_display() {
     if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
+    host_perf.add_frame();
     const PfifoControlBlock* c = ctl();
     // The display mode with the scanout's defaults.
     const uint32_t width  = c->display_width ? c->display_width : 640;
