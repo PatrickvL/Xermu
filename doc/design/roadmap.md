@@ -1,8 +1,9 @@
-# Xermu Roadmap — planned work
+# Roadmap: planned work
 
 This page lists work that is planned but not finished. Anything not marked
 otherwise has **not been started**. What already works is described in the
-[README](../README.md); design notes for each area are linked from the items.
+[user guide](../guide/README.md) and the
+[design notes](README.md); design notes for each area are linked from the items.
 
 Every item follows these rules:
 
@@ -15,7 +16,7 @@ Every item follows these rules:
   Presentation-only options (render scale, filters, presets) stay available.
 - **New shaders are single-source.** They also compile as C++, with a
   conformance test, from the start.
-- **Only tested facts in the docs.** When an item lands, the README states
+- **Only tested facts in the docs.** When an item lands, the docs state
   what was tested; the rest is labelled untested.
 
 ## 1. Planned or under way
@@ -23,16 +24,16 @@ Every item follows these rules:
 | Area | Plan | State |
 |---|---|---|
 | Titles in-game | Both kernels (HLE and oxkrnl) run available titles to gameplay without crashes, slowdowns or endless loops, with correct graphics and sound. This comes before everything else | Under way |
-| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) becomes the default when a guest kernel boots, after an on/off timing comparison and a title regression check; HLE follows after its own check. The table is not yet calibrated against hardware | Decided, not switched |
-| Device threads | APU and GPU emulation on their own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests | Partly under way |
+| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) is the default under guest kernels since c3f5ff7; HLE follows after its own timing comparison and title check. The table is not yet calibrated against hardware | Guest kernels done; HLE planned |
+| Device threads | APU (done) and GPU emulation on their own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests | Partly under way |
 | Tiled memory | Memory stays linear; exact read-back of the PFB/PGRAPH tile, pitch and Z-compression registers; the renderer uses them as hints | Planned |
 | Renderer placement | Each bit-exact stage runs on whichever processor (CPU or GPU) measures faster on the machine, as the push buffer parser already does. Guest results never depend on the placement | Partly under way |
 | Presentation presets | The Faithful / Authentic / Custom settings exist; the effects do not yet. Core set first: geometry, cable softness, colour, gamma and levels, scanlines, mask, bloom, curvature, vignette, generic monitor presets. Later: persistence, convergence, dot crawl, noise. Encoder and composite models are labelled approximations until hardware captures exist | Settings in, effects planned |
 | Ring 3 | Optional user-mode support in the CPU core (Xbox Linux user space, homebrew), with no cost on ring-0-only runs, confirmed by measurement | Planned, after the items above |
 | Production logging | Release builds: no console output, logging off by default, a log file when turned on, `--debug` for the console | Switch in place (`kProductionLogging`), not yet turned on |
-| Guest kernel | The remaining subsystems of the oxkrnl port plan | See [KERNEL.md](KERNEL.md#port-plan-phase-2-on) |
+| Guest kernel | The remaining subsystems of the oxkrnl port plan | See [oxkrnl.md](oxkrnl.md#port-plan-phase-2-on) |
 | HLE vs oxkrnl | A measured comparison (how far each title gets, host speed, HLE-only features) before deciding whether oxkrnl replaces HLE | Deferred |
-| ARM64 hosts | Portable tree, golden vectors, interpreter, AArch64 DSP and CPU JITs, packaging; Android after that | M1 started; see [ARM64_HOST.md](ARM64_HOST.md) |
+| ARM64 hosts | Portable tree, golden vectors, interpreter, AArch64 DSP and CPU JITs, packaging; Android after that | M1 started; see [arm64-host.md](arm64-host.md) |
 | Steam Deck | Gaming Mode (fullscreen, controller UI) is written; try it on a Deck | Not yet tried |
 
 ## 2. From a comparison with other Xbox emulators (December 2026)
@@ -43,7 +44,7 @@ page compares the emulators it recommends (xemu, xbased and Cxbx-Reloaded)
 in enhancement and peripheral tables. The items below are features one of
 them has, or none has, that Xermu lacks. "Who has it" repeats the wiki's
 cells as of 2026-12-04; we have not checked them ourselves. Android is left
-out here (see [ARM64_HOST.md](ARM64_HOST.md)).
+out here (see [arm64-host.md](arm64-host.md)).
 
 ### 2.0 Compatibility
 
@@ -109,7 +110,7 @@ The online timing rule (guest clocks held to the wall clock) applies to all of t
 |---|---|---|
 | Update check | xbased | Not planned until Xermu publishes setups. That waits for the project's release bar: faster than real hardware and fully accurate, so every title works out of the box |
 | Variable refresh rate | xemu | More Vulkan present modes, with frame pacing tied to the emulated vblank. Only FIFO is used today |
-| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time (README, Running), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
+| Compressed disc images | xemu in progress | **Written:** CCI and CSO (split ones too), read a block at a time ([running titles](../guide/running-titles.md)), as image wrappers in the VFS format registry (`src/vfs/formats.hpp`). Still to do: try images made by Repackinator and `ciso.py`, and boot a title from one. Planned: CHD as another image wrapper, through libchdr (BSD-3-Clause; the licences of the miniz, zstd and dr_flac code it bundles are still to be checked). A game folder as a disc already works: it is read as an XDVDFS image built on the fly |
 | Preload disc to RAM | none | Optional |
 | Disc speed | – | A choice between the drive's real timing, today's instant loading and steps between (unscheduled; never faster than real while online) |
 | Clear title caches | – | A frontend action that empties the hard disk's X, Y and Z cache partitions, which titles rebuild (unscheduled) |

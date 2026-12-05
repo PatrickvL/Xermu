@@ -214,7 +214,7 @@ vec4 sample_level(uint face, uint level, vec3 p, bool linear, uvec3 modes, uint 
     vec3 q = linear ? p - 0.5 : p;
     // A point-sampled interpolated coordinate exactly on a texel boundary
     // in y takes the larger texel (Point_params SmoothOn_*_FF's
-    // checkerboard; see doc/XEMU_NV2A_LESSONS.md "Needs hardware").  The
+    // checkerboard; see doc/design/nv2a-xemu-lessons.md "Needs hardware").  The
     // hardware's value is exact there; Vulkan's interpolation can land just
     // below, by a rounding error that scales with the coordinate's change
     // per pixel.  Values within 1/2048 of that change (at most 1/2048

@@ -1,0 +1,199 @@
+# Building, testing and packaging
+
+## Requirements
+
+CMake 3.21 or newer and a C++20 compiler: GCC, Clang or MSVC on x86-64
+Linux, FreeBSD or Windows, or Apple Clang on macOS. CMake fetches Zydis,
+SDL3, Dear ImGui, the Vulkan headers, volk and glslang. NASM is needed only
+for the assembly tests; `lld-link` (LLVM) for the guest kernel in `oxkrnl/`.
+
+Running the frontend needs a Vulkan 1.2 driver with
+`fragmentStoresAndAtomics` (every desktop driver, lavapipe and MoltenVK);
+optional features and their fallbacks are listed in
+[nv2a-renderer.md](nv2a-renderer.md#gpu-requirements-and-fallbacks).
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build -LE known-failure --output-on-failure
+```
+
+- **Windows**: the Visual Studio generator (`cmake -B build -A x64`) and
+  `--config Release`.
+- **FreeBSD 14** (amd64): base clang, after
+  `pkg install cmake ninja pkgconf git nasm vulkan-loader libX11 libXext libXrandr libXcursor libXi libXfixes libXScrnSaver libxkbcommon wayland wayland-protocols evdev-proto`
+  (add `llvm19` for `lld-link`).
+- **aarch64 Linux**: the tree builds, CMake reports that there is no CPU
+  backend, and the tests that run guest code are labelled
+  `needs-cpu-backend`. `cmake/toolchains/zig-linux-aarch64.cmake`
+  cross-compiles with zig. See [arm64-host.md](arm64-host.md).
+
+### macOS
+
+The JIT generates x86-64 code, so Xermu is an x86-64 program on every Mac:
+CMake builds `x86_64` by default, and on Apple silicon the build and the app
+run under Rosetta 2 (`softwareupdate --install-rosetta`). The frontend is
+`build/Xermu.app`. macOS has no system Vulkan: the app loads MoltenVK from
+its `Contents/Frameworks`, or else a Vulkan SDK's loader. Homebrew's
+`molten-vk` is arm64 only on Apple silicon and cannot be loaded by an
+x86-64 process; use the pinned universal release instead:
+
+```bash
+brew install ninja nasm
+packaging/macos/fetch-moltenvk.sh "$PWD/moltenvk"
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_MOLTENVK="$PWD/moltenvk/libMoltenVK.dylib"
+cmake --build build
+build/Xermu.app/Contents/MacOS/Xermu --vulkan-info
+```
+
+macOS 12 to 14 are the deployment target but untested.
+
+## Options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `XERMU_BUILD_FRONTEND` | on (top level) | `xermu` frontend and `xermu_capture` (SDL3, ImGui, Vulkan) |
+| `XERMU_BUILD_TESTS` | on (top level) | tests and `test_runner` |
+| `XERMU_BUILD_EXAMPLES` | on (top level) | examples of the public CPU interface |
+| `XERMU_WARNINGS_AS_ERRORS` | off | warnings as errors (CI turns it on) |
+| `XERMU_DISASM` | off | disassembly in the instruction trace (Zydis formatter) |
+| `XERMU_STATIC_RUNTIME` | off | link the C++ runtime statically (release packages) |
+| `XERMU_VERSION_OVERRIDE` | (git describe) | version string shown by `xermu --version` and in the window title |
+
+When Xermu is included in another project with `add_subdirectory()`, only
+the libraries are built ([cpu-library.md](cpu-library.md)).
+
+## Tests
+
+`ctest -LE known-failure` runs the unit tests, the NASM suites (each in
+fastmem and handler mode, the non-Xbox ones also as a generic machine), the
+shader conformance tests and the boot tests. Tests that need data you supply
+(the kernel test suite, a BIOS) skip without it. Labels: `known-failure`
+(listed with reasons in `XERMU_KNOWN_FAILING_TESTS` in `CMakeLists.txt`),
+`needs-cpu-backend`, `kernel`. Run them with `XERMU_DEVICE_THREADS=1` and
+`=0`. The `no_raw_prints` test keeps raw `printf` / `std::cout` out of
+production code (use `xlog`).
+
+CI (`.github/workflows/ci.yml`) builds and tests every push with GCC,
+Clang with ASan/UBSan, MSVC, a MinGW build run under Wine, on FreeBSD, on
+macOS (Intel and Apple silicon), and natively on Linux ARM64.
+
+## Packages
+
+The `Release` workflow (`.github/workflows/release.yml`) builds test
+packages: a Linux `.tar.gz` and AppImage (glibc as new as Ubuntu 24.04's;
+the Vulkan driver, display and audio come from the system at run time), a
+Windows `.zip` (no other files or runtime needed) and a macOS `.dmg`
+(MoltenVK included, signed ad hoc, not notarised;
+`.github/workflows/macos-package.yml` starts it on Intel and Apple silicon
+runners). Running the workflow by hand produces them as workflow
+artifacts; pushing a tag `v*` attaches them to a draft GitHub Release.
+Versions follow Semantic Versioning (`vMAJOR.MINOR.PATCH`, optionally with a
+pre-release suffix). A package holds `xermu`, the README, the licence and an
+empty `data` folder: no kernels, BIOS images or keys.
+
+Publishing releases for end users waits for the project's release bar:
+faster than real hardware and fully accurate, so that every title works out
+of the box.
+
+```bash
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DXERMU_STATIC_RUNTIME=ON
+cmake --build build --target xermu
+cd build && cpack          # .tar.gz on Linux, .zip on Windows
+```
+
+On macOS, `packaging/macos/make-dmg.sh build/Xermu.app xermu.dmg` signs the
+app and makes the disk image, and `packaging/macos/check-app.sh` checks it.
+
+## Headless tools
+
+- `test_runner` runs assembly test binaries or XBEs without a window, using
+  the CPU-side GPU command processor:
+  `test_runner [--ram 64|128|256] [--run-steps N] game.xbe`.
+- `xermu_capture` (also `xermu --headless`) runs a title with the Vulkan
+  renderer offscreen and writes native-resolution PNGs:
+  `xermu_capture --out dir --capture-at 200,1000 game.xbe`. Scripted
+  controller input: `--press` (in steps) or `--press-ms` (in guest
+  milliseconds); images at fixed guest times: `--capture-every-ms`;
+  `--xkernel` boots oxkrnl; `--guest-seconds` bounds a run.
+  `--raster-from N` is a diagnostic fast-forward: before step N the parser
+  only parses and nothing is drawn, so a title that reads rendered surfaces
+  or occlusion results may behave differently before step N.
+- `test_xkernel_boot` boots oxkrnl headless ([oxkrnl.md](oxkrnl.md#testing)).
+- `tools/`: `mkxiso.py` builds disc images from folders; the kernel-suite,
+  title and frontend UI test drivers used by ctest; `bench.py`.
+- `xermu --ui-script` runs a scripted UI test (hotkeys and menu actions,
+  checked against the machine's state) under both kernels.
+
+The headless tools always log to the console.
+
+## Command-line options of `xermu`
+
+| Option | Effect |
+|---|---|
+| `<title>` | an XBE, a game folder, a disc image or an archive, or a path inside an archive (`set.zip!/Disc 2.iso`) |
+| `--xkernel`, `--nboxkrnl`, `--kernel`, `--bios`, `--mcpx`, `--dvd` | boot modes ([kernels.md](kernels.md)) |
+| `--fullscreen`, `--windowed` | how the window starts |
+| `--log-level`, `--log-file`, `--debug` | logging |
+| `--config <file>` | another settings file |
+| `--headless` | run as `xermu_capture` |
+| `--version`, `--vulkan-info`, `--input-test` | information and an input check |
+
+## Environment variables
+
+| Variable | Effect |
+|---|---|
+| `XERMU_HDD_DIR` | host folder backing the virtual hard disk |
+| `XERMU_DEVICE_THREADS=0` | run device emulation on the CPU thread (deterministic) |
+| `XERMU_BOOT_TIME=<unix-seconds>` | set the console clock at boot (UTC; default: the host clock; never earlier than 2002-01-01) |
+| `XERMU_INSN_TRACE=translate\|execute` | instruction trace |
+| `XERMU_HLE_TRACE=1` | trace every HLE kernel call (default: the first 16 per ordinal) |
+| `XERMU_GPU_PUSHER_TRACE=1..4` | renderer/push-buffer diagnostics |
+| `XERMU_AUDIO=0` | no host audio |
+| `XERMU_AUDIO_WAV=file` | write the audio output to a WAV file |
+| `XERMU_AUDIO_SURROUND=1` | host 5.1 output (headless tools; the frontend has a setting) |
+| `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
+| `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
+| `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on under guest kernels, off under HLE) |
+| `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
+| `XERMU_CPU_STATS=<seconds>` | log the CPU's costly paths every window and in total: run-loop dispatches by cause (privileged instruction, fault, link budget, unlinked exit, indirect branch; the busiest trace → target pairs in the total), interrupts, device ticks (and those while halted), HLE calls, translations and invalidations, self-checking traces, soft-TLB hits (and those with the guest flags live) and misses, page-straddling accesses, MMIO accesses (busiest regions), host exceptions by cause and the time in the fault handler (`src/cpu/cpu_stats.hpp`) |
+| `XERMU_JIT_DUMP=<dir>` | write each trace's host code to `<dir>/<eip>_<n>.bin` (e.g. for `ndisasm -b 64`) |
+| `XERMU_NO_BMI2=1` | paged guests: the soft-TLB lookup that parks the guest flags even where the host has BMI2 (to compare it with the flag-free one) |
+| `XERMU_IDE_TIMING=accurate\|instant` | IDE transfer timing (default `accurate`; `instant` is faster and inaccurate, ignored while online) |
+| `XERMU_VIDEO_STANDARD=auto\|ntsc-m\|ntsc-j\|pal-i\|pal-m` | the console's video standard (default `auto`: the imported EEPROM's, else NTSC-M) |
+| `XERMU_PAL60=1` | PAL 60 Hz (with PAL-I) |
+| `XERMU_PUSHER=auto\|cpu\|gpu` | parse the push buffer on the CPU or the GPU, or (`auto`, default) measure both on the title and keep the faster (overrides the setting) |
+| `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
+| `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc\|all` | test the renderer's fallbacks for missing GPU features |
+| `XERMU_VK_PIPELINE_STATS=1` | log the driver's statistics of each compiled draw pipeline (instructions, spills, SIMD width; drivers with `VK_KHR_pipeline_executable_properties`) |
+| `XERMU_NET=nat` | connect the network port through the user-mode NAT |
+| `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
+| `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
+| `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
+| `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning) |
+| `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB) |
+| `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
+| `XERMU_TEXCACHE=1` | turn on the decoded-texture cache (off by default) |
+| `XERMU_VXF=0`, `XERMU_FS_VARIANTS=0` | turn off the vertex pre-transform pass, the fragment-shader variants |
+| `XERMU_VK_PIPELINED_RASTER=0`, `XERMU_VK_SUBMIT_MS=<ms>` | the older batched submissions; the GPU time budget of one submission (50 ms) |
+| `XERMU_GPU_PROFILE=1` | GPU timestamp profile of the renderer's passes |
+| `XERMU_XKERNEL_TRACE=1\|all` | oxkrnl: trace kernel calls (see [oxkrnl.md](oxkrnl.md#testing)) |
+| `XERMU_XKERNEL_CACHE_MB=<16..750>` | oxkrnl test disks: size of the cache partitions |
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `src/cpu/` | JIT, executor, fault handler, privileged-instruction emulation |
+| `src/api/`, `src/compat/`, `include/` | `xermu::Cpu` and the lib86cpu-compatible shim |
+| `src/xbox/` | Xbox hardware: NV2A, APU and DSP, USB, AC'97, PIC/PIT, SMBus, IDE, PCI, … |
+| `src/xbox/hle/` | HLE kernel, XBE loader, host-backed file system, boot logic |
+| `src/gpu/` | Vulkan NV2A renderer and its shaders |
+| `src/vfs/` | disc images, archives and the format registry |
+| `src/frontend/`, `src/main.cpp` | library, settings, input mapping, window |
+| `src/tools/` | `xermu_capture` |
+| `src/tests/`, `tools/` | unit tests, NASM suites, fuzzer, test drivers |
+| `oxkrnl/` | the open guest kernel (standalone) |
+| `packaging/` | Linux, Windows and macOS packaging |
+| `bench/`, `examples/` | benchmarks; examples of the CPU interface |
+| `doc/` | the [user guide](../guide/README.md) and these design notes |

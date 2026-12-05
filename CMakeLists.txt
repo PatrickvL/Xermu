@@ -338,7 +338,7 @@ set(COMMON_SOURCES
     src/cpu/log.cpp
 )
 
-# The JIT emits x86-64 code.  On other hosts (doc/ARM64_HOST.md) the core
+# The JIT emits x86-64 code.  On other hosts (doc/design/arm64-host.md) the core
 # still builds, for the devices, HLE and their tests, but cannot run guest
 # code: dispatch_trace aborts with a message.
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$" OR CMAKE_OSX_ARCHITECTURES STREQUAL "x86_64")
@@ -1322,7 +1322,7 @@ if(NASM_EXECUTABLE)
 endif()
 
 # ---------------------------------------------------------------------------
-# The open Xbox kernel (oxkrnl/, doc/KERNEL.md): a guest-side xboxkrnl.exe,
+# The open Xbox kernel (oxkrnl/, doc/design/oxkrnl.md): a guest-side xboxkrnl.exe,
 # a project of its own built with clang and lld-link.  test_xkernel_boot
 # boots it.  AUTO builds it when clang, lld-link and a Ninja or Makefile
 # generator are available.

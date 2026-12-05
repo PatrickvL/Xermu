@@ -2,7 +2,7 @@
 
 A subsystem-by-subsystem comparison of the available open-source original-Xbox
 kernel implementations, to decide what Xermu's own guest kernel (`oxkrnl/`,
-see [KERNEL.md](KERNEL.md)) can **port** instead of writing from scratch.
+see [oxkrnl.md](oxkrnl.md)) can **port** instead of writing from scratch.
 
 This is analysis only. Nothing in `oxkrnl/` or elsewhere is changed by it.
 
@@ -22,14 +22,14 @@ This is analysis only. Nothing in `oxkrnl/` or elsewhere is changed by it.
 | Short name | Path | What it is | Licence | Role here |
 |---|---|---|---|---|
 | **oxkrnl/** | `oxkrnl/` (this repo) | Xermu's own guest kernel — the target. ~1.75 kLOC, phase 1. | GPL-2.0-or-later (new files, user decision) | target |
-| **nboxkrnl** | `~/Git/nboxkrnl` | ergo720's standalone guest `xboxkrnl.exe` for the nxbx emulator. ~27 kLOC kernel code (+3.4k `winerror.hpp`). Real guest code, MSVC ABI. | GPL-2.0-**or-later** (94 files); 2 LGPL-2.0-or-later (SHA); 1 BSD-2-Clause | **primary port source** |
-| **Cxbx-R** | `~/Git/Cxbx-Reloaded/src/core/kernel` | Host-side HLE emulator kernel (`EmuKrnl*.cpp`). ~30 kLOC. Runs on the host, reaches guest memory through emulation; heavy logging macros; parts derive from ReactOS. | GPL-2.0-or-later (ReactOS parts GPL-2.0-or-later) | **reference** (semantics, layouts, export table — already the source of `exports.inc`) |
-| **xemu** | `~/Git/xemu` | QEMU-derived full-system emulator: hardware *device models*, not a kernel. | GPL-2.0-or-later | **reference** (register behaviour only) |
-| **oxos** | github.com/kooscode/oxos | Clean-room reimplementation `oxoskrnl.exe` that boots retail games on real consoles 1.0–1.6. ~37 kLOC, monolithic BIOS (FS, drivers, UI, FTP, trainers). | **GPL-2.0-only** (version 2, *not* "or-later"); no per-file SPDX headers; carries Microsoft-derived *data* | **not used** (Cerbios provenance, see the update above) |
+| **nboxkrnl** | [github.com/ergo720/nboxkrnl](https://github.com/ergo720/nboxkrnl) | ergo720's standalone guest `xboxkrnl.exe` for the nxbx emulator. ~27 kLOC kernel code (+3.4k `winerror.hpp`). Real guest code, MSVC ABI. | GPL-2.0-**or-later** (94 files); 2 LGPL-2.0-or-later (SHA); 1 BSD-2-Clause | **primary port source** |
+| **Cxbx-R** | [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded), `src/core/kernel` | Host-side HLE emulator kernel (`EmuKrnl*.cpp`). ~30 kLOC. Runs on the host, reaches guest memory through emulation; heavy logging macros; parts derive from ReactOS. | GPL-2.0-or-later (ReactOS parts GPL-2.0-or-later) | **reference** (semantics, layouts, export table — already the source of `exports.inc`) |
+| **xemu** | [github.com/xemu-project/xemu](https://github.com/xemu-project/xemu) | QEMU-derived full-system emulator: hardware *device models*, not a kernel. | GPL-2.0-or-later | **reference** (register behaviour only) |
+| **oxos** | (not linked) | Clean-room reimplementation `oxoskrnl.exe` that boots retail games on real consoles 1.0–1.6. ~37 kLOC, monolithic BIOS (FS, drivers, UI, FTP, trainers). | **GPL-2.0-only** (version 2, *not* "or-later"); no per-file SPDX headers; carries Microsoft-derived *data* | **not used** (Cerbios provenance, see the update above) |
 
 ### Licensing frame
 
-`oxkrnl/` new files are GPL-2.0-or-later (user decision; `KERNEL.md` and
+`oxkrnl/` new files are GPL-2.0-or-later (user decision; `oxkrnl.md` and
 `NOTICE` say so).
 Under GPL-2.0-or-later:
 
@@ -133,7 +133,7 @@ into `oxkrnl/`.
 | | |
 |---|---|
 | **Sources** | nboxkrnl `src/rtl/` 3.5k (error 1423 = `RtlNtStatusToDosError` tables, rtl 784+318, string_* ~416, exp_sup 338+28, comparison 146). Cxbx-R `EmuKrnlRtl.cpp` 2.3k. oxos `src/runtime/` 1.8k (string, time, status, sprintf, int64, memory). |
-| **Similarity** | Very high — pure, freestanding algorithms (counted strings, time conversion, interlocked). This is the most portable subsystem of all and a candidate for header-only sharing with the HLE (per KERNEL.md §Sharing). |
+| **Similarity** | Very high — pure, freestanding algorithms (counted strings, time conversion, interlocked). This is the most portable subsystem of all and a candidate for header-only sharing with the HLE (per oxkrnl.md §Sharing). |
 | **Best source** | **nboxkrnl rtl** (guest, GPL-2.0-or-later). Some routines trace to Wine/ReactOS — keep headers. |
 | **oxkrnl/ has / needs** | Has: `RtlZero/Fill/Move/CompareMemory` (in `rt.cpp`), plus freestanding memcpy/printf. Needs (plan #4): `Rtl` strings, time, compression helpers, `RtlNtStatusToDosError`, `RtlRaiseException`, `RtlUnwind`. |
 | **Effort** | **Port largely as-is**. |
@@ -184,7 +184,7 @@ into `oxkrnl/`.
 |---|---|
 | **Sources** | nboxkrnl `io/hdd/fatx.cpp` 1160+72, `io/cdrom/xdvdfs.cpp` 662+53, `io/raw/` 430. Cxbx-R `EmuKrnlFs.cpp` 109 (+ host `EmuFile.cpp`). oxos `src/filesystems/` 5.8k (fatx, exfat, xdvdfs, udf, raw, cache) — far broader (exFAT/UDF are oxos extensions, not retail-kernel features). |
 | **Similarity** | High for FATX/XDVDFS on-disk structures (the format is fixed). nboxkrnl's parsing is self-contained above its host-shim reads, so it ports cleanly onto a real IDE driver. |
-| **Best source** | **nboxkrnl fatx + xdvdfs** parsing (GPL-2.0-or-later, self-contained, host-testable per KERNEL.md §Testing #4). oxos as a second reference. Skip exFAT/UDF (not retail-kernel behaviour). |
+| **Best source** | **nboxkrnl fatx + xdvdfs** parsing (GPL-2.0-or-later, self-contained, host-testable per oxkrnl.md §Testing #4). oxos as a second reference. Skip exFAT/UDF (not retail-kernel behaviour). |
 | **oxkrnl/ has / needs** | Needs (plan #10): FATX (HDD partitions), XDVDFS (DVD), raw partitions. |
 | **Effort** | **Port with adaptation** (retarget reads to the new IDE driver). |
 
@@ -270,7 +270,7 @@ routine level; they diverge only at the hardware/host boundary.
 
 ### Recommended porting order
 
-Follow KERNEL.md's plan (already ordered by XAPI start-up needs); it aligns with
+Follow oxkrnl.md's plan (already ordered by XAPI start-up needs); it aligns with
 nboxkrnl's dependency graph: **Ke/Ki → Ps → Mm → Ex/Rtl → Ob → Hal → Av → Io
 (upper) → IDE/ATAPI → Fs → Xe → Xc → Nt → Phy → Dbg.** Port Rtl early as a
 freestanding, host-testable block (it has the fewest dependencies and the
@@ -278,7 +278,7 @@ highest reuse). Keep the IDE/ATAPI driver just ahead of Fs.
 
 ### Licensing cautions
 
-1. **Update `oxkrnl/NOTICE` and `KERNEL.md`** to the GPL-2.0-or-later decision
+1. **Update `oxkrnl/NOTICE` and `oxkrnl.md`** to the GPL-2.0-or-later decision
    (both still say new files are GPL-3.0-or-later with the decision "open").
 2. **nboxkrnl** ports keep their SPDX header + copyright, gain a "ported from
    nboxkrnl @ <commit>" line, and are listed in `oxkrnl/NOTICE`. Watch the

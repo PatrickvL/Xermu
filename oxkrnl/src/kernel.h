@@ -18,7 +18,7 @@ using namespace xboxkrnl::status;   // X_STATUS_*
 // ---- NT names -----------------------------------------------------------------------
 // The NT/xboxkrnl vocabulary the object manager, the I/O manager and the file
 // systems are written in (the parts of them ported from nboxkrnl keep it, so they
-// stay comparable with upstream; see doc/KERNEL.md for the name mapping).
+// stay comparable with upstream; see doc/design/oxkrnl.md for the name mapping).
 using PVOID = void*;
 using HANDLE = void*;
 using PHANDLE = HANDLE*;

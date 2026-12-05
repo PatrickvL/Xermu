@@ -5,7 +5,7 @@
 // reboots into another XBE) and creates a new one in the same process.  What
 // lives in the machine (XboxHardware, the Executor, the HLE heap) starts at
 // power-on by construction; what outlives it (the host audio sink, the GPU
-// renderer's state buffer) must be reset on attach (doc/DESIGN.md, "Machine
+// renderer's state buffer) must be reset on attach (doc/design/cpu-jit.md, "Machine
 // lifetime").  This test powers a machine on, dirties its devices the way a
 // title would (APU registers and DSP memories, NV2A registers, the PIC, CMOS
 // RAM, a few hundred device ticks), drops it, powers on another and checks

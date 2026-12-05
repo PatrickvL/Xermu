@@ -1,0 +1,21 @@
+# Xermu design notes
+
+Technical notes on how Xermu works, for contributors. They change with the
+code; for using Xermu, see the [user guide](../guide/README.md).
+
+| Note | Contents |
+|---|---|
+| [architecture.md](architecture.md) | the parts and how they fit, principles, references |
+| [cpu-jit.md](cpu-jit.md) | the CPU core: trace JIT, memory, SMC, faults, logging, machine lifetime, guest time |
+| [xbox-machine.md](xbox-machine.md) | the Xbox devices, networking and the online-safe gate, title updates, XBE loader |
+| [device-threading.md](device-threading.md) | device threads and how their results are committed |
+| [nv2a-renderer.md](nv2a-renderer.md) | the Vulkan NV2A renderer, GPU requirements and fallbacks, accuracy checks |
+| [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md) | NV2A accuracy lessons from xemu's fixes and what hardware settled |
+| [apu.md](apu.md), [apu-vp-best-guesses.md](apu-vp-best-guesses.md) | sound: APU, DSPs, AC'97, host output; undocumented voice-processor guesses |
+| [kernels.md](kernels.md) | HLE, oxkrnl, nboxkrnl, kernel images, BIOS boots; the kernel test suite |
+| [oxkrnl.md](oxkrnl.md), [kernel-sources.md](kernel-sources.md) | the open guest kernel; a comparison of the kernel sources it ports from |
+| [cpu-library.md](cpu-library.md) | the CPU core as a library, and the lib86cpu shim for nxbx |
+| [arm64-host.md](arm64-host.md) | plan for ARM64 hosts (Apple silicon, Windows on ARM, Linux, Android) |
+| [building.md](building.md) | building, options, tests, CI, packages, headless tools, command line, environment variables, repository layout |
+| [status.md](status.md) | measured state per area, with the commits that recorded it |
+| [roadmap.md](roadmap.md) | planned work |

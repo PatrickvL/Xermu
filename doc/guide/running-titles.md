@@ -1,0 +1,84 @@
+# Running titles
+
+## What to open
+
+Xermu starts a title from any of these, opened from the library, dropped on
+the window, or named on the command line:
+
+| What | Notes |
+|---|---|
+| **A game folder** (its `default.xbe`) | The folder that holds the XBE is the title's DVD (D:). Use the complete, extracted folder, with all the game's files next to the XBE as on the disc. A lone `.xbe` copied elsewhere starts but cannot find its data. |
+| **An Xbox disc image** (`.iso`, `.xiso`: an XISO or a full disc dump) | Starts the `default.xbe` inside it, with the image as the DVD. Tested headless; opening one from the window is not yet tried. |
+| **A compressed disc image** (`.cci`, `.cso`, also split: `Game.1.cci`, `Game.2.cci`, …) | Read a block at a time. Tested only with images built by the unit tests to the formats' layouts, **not yet with images made by the usual tools, nor in a title boot.** |
+| **An archive** (`.zip`, `.7z`, `.rar`, `.tar`, `.tar.gz`, `.tar.xz`, `.cab`, or a lone `.gz` / `.xz` / `.lzma`) holding a disc image or a game folder | Also nested (an archive inside an archive). Tested headless: zip, 7z, tar.xz and lone .xz, nesting, and title boots from a zip and a solid 7z. Not yet tried: `.rar` and `.cab`, opening an archive from the window, and archives in the DVD drive of the guest-kernel and BIOS boots. |
+
+From the command line:
+
+```bash
+xermu                                # the title library
+xermu path/to/default.xbe            # a game folder
+xermu path/to/game.iso               # a disc image
+xermu path/to/game.7z                # the first disc or game folder in an archive
+xermu 'set.zip!/Disc 2.iso'          # a file inside an archive: "!/" after the archive's name
+xermu 'games.7z!/Halo/default.xbe'
+```
+
+An archive named alone stands for its first disc: an Xbox disc image, then
+a folder with a `default.xbe`, then any other disc image.
+
+**Archives** are unpacked as the title reads them, in the background, into
+a cache, so a title starts without waiting for the whole archive and starts
+at once the next time. A solid archive (common with 7z) stores the XBE
+last, so its first start decodes up to the XBE first, with a progress bar.
+
+## Kernels and boot modes
+
+By default Xermu runs titles in **HLE mode**: it emulates the console's
+kernel itself, so no files from a console are needed. In HLE mode a title's
+game folder or disc image is its DVD, and its saves go to the emulated hard
+disk (see [where files are kept](getting-started.md#where-xermu-keeps-its-files)).
+
+The other boot modes run a kernel as guest code, as on the console. They are
+mainly for development and comparison:
+
+```bash
+xermu --xkernel build/oxkrnl/xboxkrnl.exe [game.xbe]  # Xermu's open kernel, oxkrnl (title optional)
+xermu --nboxkrnl nboxkrnl.exe game.xbe                # the nboxkrnl replacement kernel
+xermu --kernel xboxkrnl.exe game.xbe                  # a kernel image, from its entry point
+xermu --bios bios.bin [--mcpx mcpx.bin]               # a full boot from a BIOS image
+```
+
+- **oxkrnl** is Xermu's own open-source kernel, built with the project
+  (it needs `lld-link`). Some titles reach their menus, and Halo its first level,
+  under it; see [Compatibility](compatibility.md).
+- **nboxkrnl** is [ergo720's replacement kernel](https://github.com/ergo720/nboxkrnl);
+  you build it yourself.
+- **A BIOS image** must come from your own console, or be an open BIOS such
+  as Cromwell, which boots to its menu without an MCPX ROM.
+
+With these modes the DVD drive reads a disc image: `--dvd game.iso`, or
+**Settings → General → DVD drive** to keep one there. A game folder or an
+archive works there too (untested with a guest kernel).
+
+## Console controls
+
+The console's own buttons are in the controller menu, in the bar over a
+running title, and on hotkeys (see [Controls](controls.md)):
+
+- **Eject / close the tray** (F7), and **Insert a disc…**: games that ask for
+  another disc see the tray open and close.
+- **Next disc** (F8) of a multi-disc set, found from file names such as
+  "(Disc 2 of 3)".
+- **Power** (F9): the console powers off through its kernel; if the kernel
+  does not answer, Xermu offers to force the stop.
+
+These work in HLE mode and under oxkrnl.
+
+## When a title doesn't start
+
+- Use the **whole game folder** or the disc image, not a copied `.xbe`.
+  When a title cannot find a file on its DVD, Xermu shows a notice naming
+  the first missing file; when nothing has appeared after 15 seconds of
+  emulated time, it says so.
+- See [FAQ and troubleshooting](faq.md) for more, and for how to report a
+  problem.

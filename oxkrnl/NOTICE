@@ -39,7 +39,7 @@ Ported code
 The files below were ported from nboxkrnl and are now adapted to this
 kernel. They keep their SPDX and copyright headers and a "Ported from
 nboxkrnl @ <commit>" line. They use the kernel's own headers (ke.h, ex.h,
-rtl.h, nt.h, ob.h, io/, include/xboxkrnl/) and names; doc/KERNEL.md
+rtl.h, nt.h, ob.h, io/, include/xboxkrnl/) and names; doc/design/oxkrnl.md
 ("Porting from nboxkrnl") maps nboxkrnl's names onto oxkrnl's for
 comparing them with upstream. nboxkrnl's EXPORTNUM(n) marks became
 XK_EXPORT(Name) after each definition, and its RIP macros became xk_panic.

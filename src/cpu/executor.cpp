@@ -153,7 +153,7 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
     );
 }
 #elif !defined(_M_X64)
-// Hosts other than x86-64 (doc/ARM64_HOST.md): the JIT emits x86-64 code,
+// Hosts other than x86-64 (doc/design/arm64-host.md): the JIT emits x86-64 code,
 // so there is nothing to dispatch into.  The library still builds and links
 // there for the devices, HLE and their tests; running guest code stops here.
 extern "C" void dispatch_trace(GuestContext*, void*) {

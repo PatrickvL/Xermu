@@ -30,7 +30,7 @@ has been shown on each:
 | macOS (Intel, or Apple silicon through Rosetta 2) | CI on macOS 15 runs the tests and starts the packaged app with MoltenVK. Built for macOS 12 and newer; no title has been run on a Mac yet. See [macOS](#macos). |
 | Linux ARM64 (aarch64) | No CPU backend, so no titles. CI builds the tree natively with GCC (frontend off) on Ubuntu 24.04 ARM and runs the tests that need no guest code. |
 
-A native ARM64 CPU backend is planned, not started: [doc/ARM64_HOST.md](doc/ARM64_HOST.md).
+A native ARM64 CPU backend is planned, not started: [doc/design/arm64-host.md](doc/design/arm64-host.md).
 Apple has named macOS 27 as the last release to support Rosetta 2, so on
 Apple silicon the x86-64 build is expected to stop working after it.
 
@@ -72,7 +72,7 @@ slow; both are being worked on.
     folders, and real FATX-style partitions. The scheduler runs the
     highest-priority ready thread; DPCs and kernel timers follow the console
     results recorded in the kernel test suite.
-  - The open guest kernel in `oxkrnl/` ([doc/KERNEL.md](doc/KERNEL.md)). In a
+  - The open guest kernel in `oxkrnl/` ([doc/design/oxkrnl.md](doc/design/oxkrnl.md)). In a
     headless capture, Halo reaches its first level under it, Blowout its first
     level and Kabuki Warriors its map screen. Its resident image ends at physical
     0x4A000 (titles such as Halo need free pages below 0x61000); it answers
@@ -168,11 +168,11 @@ slow; both are being worked on.
   - A headless capture mode for testing, and a scripted UI test
     (`--ui-script`) run under both kernels.
 
-Design notes are in [doc/DESIGN.md](doc/DESIGN.md) (CPU core),
-[doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Xbox devices and kernel modes) and
-[doc/NV2A_Emulation_Vulkan.md](doc/NV2A_Emulation_Vulkan.md) (renderer). The
-history is in [doc/PROGRESS.md](doc/PROGRESS.md). Planned work, including features other Xbox
-emulators have, is listed in [doc/ROADMAP.md](doc/ROADMAP.md).
+Design notes are in [doc/design/cpu-jit.md](doc/design/cpu-jit.md) (CPU core),
+[doc/design/xbox-machine.md](doc/design/xbox-machine.md) (Xbox devices and kernel modes) and
+[doc/design/nv2a-renderer.md](doc/design/nv2a-renderer.md) (renderer). The
+history is in [doc/design/status.md](doc/design/status.md). Planned work, including features other Xbox
+emulators have, is listed in [doc/design/roadmap.md](doc/design/roadmap.md).
 
 ## Building
 
@@ -190,7 +190,7 @@ MoltenVK. Fragment-shader interlock, `drawIndirectCount`, `multiDrawIndirect`
 and host-memory import are used when the driver has them. Without them the
 renderer falls back to slower paths: without interlock, overlapping blended
 primitives of one draw may differ in a few pixels. See
-[GPU requirements and fallbacks](doc/NV2A_Emulation_Vulkan.md#gpu-requirements-and-fallbacks).
+[GPU requirements and fallbacks](doc/design/nv2a-renderer.md#gpu-requirements-and-fallbacks).
 
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
@@ -473,7 +473,7 @@ error), and a relaunch into an update starts the disc version instead, with
 a notice. Nothing on the disk is deleted. Set **Settings → Network → Title
 updates: Allow** (or `XERMU_TITLE_UPDATES=allow`) to let titles update as
 on a console; Insignia may refuse sign-in to titles that need an update.
-Details: [doc/XBOX_MACHINE.md](doc/XBOX_MACHINE.md) (Title updates).
+Details: [doc/design/xbox-machine.md](doc/design/xbox-machine.md) (Title updates).
 
 ### Logging
 
@@ -505,7 +505,7 @@ file =                 # empty: xermu.log next to xermu.ini
 Production builds will default to no logging, and to the log file alone
 when it is turned on, with `--debug` for the console. That is a one-line
 switch, `kProductionLogging` in `src/frontend/log_config.hpp`; see the logging section (2.12) of
-[doc/DESIGN.md](doc/DESIGN.md).  The headless tools below always log to the
+[doc/design/cpu-jit.md](doc/design/cpu-jit.md).  The headless tools below always log to the
 console.
 
 ### Headless tools
@@ -635,7 +635,7 @@ the memory mode:
 
 For lib86cpu users, `xermu_lib86cpu` provides lib86cpu's API on top of the
 core: put `include/lib86cpu-compat` on the include path and link it. See
-[doc/NXBX_INTEGRATION.md](doc/NXBX_INTEGRATION.md).
+[doc/design/cpu-library.md](doc/design/cpu-library.md).
 
 ## Repository layout
 
@@ -645,7 +645,7 @@ core: put `include/lib86cpu-compat` on the include path and link it. See
 | `src/api/`, `src/compat/` | `xermu::Cpu` and the lib86cpu-compatible shim |
 | `src/xbox/` | Xbox hardware: NV2A, APU and DSP, USB, AC'97, PIC/PIT, SMBus, IDE, PCI, … |
 | `src/xbox/hle/` | HLE kernel, XBE loader, host-backed file system, boot logic |
-| `oxkrnl/` | open guest-side Xbox kernel (`xboxkrnl.exe`, clang-built, standalone); see [doc/KERNEL.md](doc/KERNEL.md) |
+| `oxkrnl/` | open guest-side Xbox kernel (`xboxkrnl.exe`, clang-built, standalone); see [doc/design/oxkrnl.md](doc/design/oxkrnl.md) |
 | `src/gpu/` | Vulkan NV2A renderer and its shaders |
 | `src/frontend/`, `src/main.cpp` | library, settings, input mapping, window |
 | `src/tests/`, `tools/` | unit tests, NASM test suites, fuzzer, benchmarks, capture scripts |

@@ -1,4 +1,4 @@
-// test_xkernel_boot.cpp — boot the open Xbox kernel (oxkrnl/, doc/KERNEL.md)
+// test_xkernel_boot.cpp — boot the open Xbox kernel (oxkrnl/, doc/design/oxkrnl.md)
 // under the emulator and check its debug output (COM1) for milestones.
 //
 //   test_xkernel_boot [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot]

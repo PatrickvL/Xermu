@@ -7,7 +7,7 @@
 #         -DCMAKE_TOOLCHAIN_FILE=oxkrnl/cmake/clang-i386-xbox.cmake
 #   cmake --build build-oxkrnl        # -> build-oxkrnl/xboxkrnl.exe
 #
-# See doc/KERNEL.md.
+# See doc/design/oxkrnl.md.
 cmake_minimum_required(VERSION 3.20)
 
 if(NOT CMAKE_TOOLCHAIN_FILE)

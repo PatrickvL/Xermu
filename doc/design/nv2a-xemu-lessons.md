@@ -5,11 +5,11 @@ abaire's `nxdk_pgraph_tests` golden images. This note mines that work for
 behaviour Xermu's Vulkan renderer may still get wrong. Xermu's renderer is the
 compute push-buffer parser plus the vertex and fragment ubershaders: raster
 operations run in a pixel-interlocked fragment shader, and textures are decoded
-from guest RAM (see `NV2A_Emulation_Vulkan.md`).
+from guest RAM (see [nv2a-renderer.md](nv2a-renderer.md)).
 
 **Sources.**
-- The full history of `hw/xbox/nv2a*` in `~/Git/xemu` (unshallowed on
-  2026-11-30, up to `origin/master` e0f44c1): 655 commits. About 190 have
+- The full history of `hw/xbox/nv2a*` in [xemu](https://github.com/xemu-project/xemu)
+  (as of 2026-11-30, up to master e0f44c1): 655 commits. About 190 have
   fix-like subjects. About 85 of them change emulated hardware behaviour; the
   rest are host, GL/VK plumbing, caching or crash fixes. Those 85 are listed
   below.

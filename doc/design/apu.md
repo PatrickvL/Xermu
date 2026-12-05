@@ -4,7 +4,7 @@ The status of Xermu's sound emulation: the MCPX APU (voice processor, the
 GP and EP DSP56300 cores, the mixbins), the AC'97 controller and the host
 audio sink.  xemu (`hw/xbox/mcpx/`) is the hardware reference; features no
 documentation describes are kept as named best guesses
-([APU_VP_BEST_GUESSES.md](APU_VP_BEST_GUESSES.md)).
+([apu-vp-best-guesses.md](apu-vp-best-guesses.md)).
 
 ## Signal path
 
@@ -334,7 +334,7 @@ of it is verified on hardware.
     bins 6/7) [dropped].
 15. **FE methods 0x104 and 0x10C.**  What they do, and what 0x104's
     argument (2 in DirectSound) selects [0x104 completes global notifier 0
-    and sets FENINTSTS; 0x10C is kept only; APU_VP_BEST_GUESSES.md].
+    and sets FENINTSTS; 0x10C is kept only; apu-vp-best-guesses.md].
 
 ## Open items
 

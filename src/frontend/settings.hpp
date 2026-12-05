@@ -148,7 +148,7 @@ struct Settings {
     // HDD key.  Empty: none.
     bool network_nat = false;               // false: no cable
     // Title updates a title downloads from an online service: false blocks
-    // them (neither installed nor run; doc/XBOX_MACHINE.md), true lets the
+    // them (neither installed nor run; doc/design/xbox-machine.md), true lets the
     // title install and run them as a console does.
     bool title_updates_allow = false;
     std::string eeprom_path;

@@ -419,7 +419,7 @@ uint32_t if_inline_helper(GuestContext* ctx, uint32_t arg) {
 // fastmem), which the guest's save would write into guest RAM: run-to-run
 // noise, and host addresses disclosed to the guest.  NOT FAITHFUL: hardware
 // stores the last x87 instruction's and operand's guest pointers; the guest
-// image gets zeros (doc/DESIGN.md, known deviations).  FOP (the opcode) is
+// image gets zeros (doc/design/cpu-jit.md, known deviations).  FOP (the opcode) is
 // the guest's own and stays.  FXRSTOR loads the pointers from the image;
 // SSE code between here and the guest's save leaves them alone.
 void fpu_pointers_clear_helper(GuestContext* /*ctx*/) {

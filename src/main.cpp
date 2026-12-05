@@ -1072,7 +1072,7 @@ struct App {
         }
         gpu_attached = false;
         sys.shutdown();
-        // Nothing of this machine outlives it (doc/DESIGN.md, "Machine
+        // Nothing of this machine outlives it (doc/design/cpu-jit.md, "Machine
         // lifetime"): the renderer was reset above; the pusher hook pointed
         // into the machine; the audio sink drops what the machine queued.
         pusher_sync = xbox::PusherSync();

@@ -48,7 +48,7 @@ What that means for Xermu is option D below.
 
 ## 1. Where we start
 
-**The CPU core is not a translator, it is a rewriter.**  DESIGN.md §2.1
+**The CPU core is not a translator, it is a rewriter.**  cpu-jit.md §2.1
 ("state identity") is the whole design: guest EAX–EDI live in host EAX–EDI,
 guest EFLAGS *is* host RFLAGS, x87/MMX/SSE run on the host FPU, and
 instructions without memory operands are `memcpy`'d into the code cache.
@@ -238,7 +238,7 @@ The window itself is fine: ranges are 64 KB-aligned.
 
 Every emission and every patch (link, unlink, MMIO site, SMC stub) must
 flush; on x86-64 the hook is empty.  Cross-thread invalidation is already
-queued to the CPU thread (DESIGN.md §2.6), which is what the per-thread
+queued to the CPU thread (cpu-jit.md §2.6), which is what the per-thread
 macOS write toggle needs.
 
 **Fault front ends.**  `HostRegs` becomes per-ISA (`x[31]`, `sp`, `pc`,

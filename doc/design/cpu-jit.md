@@ -1,4 +1,9 @@
-# Xermu CPU Core — Design
+# CPU core and JIT
+
+The design of Xermu's x86-32 CPU core (`src/cpu/`). Guest timing is in
+[§2.14](#214-guest-time); the Xbox machine around the core is in
+[xbox-machine.md](xbox-machine.md); using the core as a library is in
+[cpu-library.md](cpu-library.md).
 
 ## 1. Project Goal
 
@@ -281,7 +286,7 @@ device threads still find their owner.
   `run()` / `request_exit()`, log handler.  `examples/hello_cpu.cpp` is a
   complete small machine.
 * `xermu_lib86cpu`: lib86cpu's API for existing users such as nxbx; see
-  `doc/NXBX_INTEGRATION.md`.
+  [cpu-library.md](cpu-library.md).
 * The Xbox switch (`Executor::xbox`, `Config::xbox`) enables Xbox-only
   behaviour: physical RAM aliases in page walks, the RAM mirror in the window,
   spin-loop heuristics, and HLE-specific halt conditions.
@@ -431,6 +436,43 @@ cold boot after it starts empty.
 
 ---
 
+### 2.14 Guest Time
+
+The guest's clocks run on emulated time, never on the host clock
+(`src/xbox/device_clock.hpp`, `hw_tick_callback` in `src/xbox/setup.hpp`):
+
+* **Device time** counts ticks at 716,000 per second; a tick is 1024 CPU
+  steps, about one 733 MHz cycle each.  Each tick advances the PIT, the
+  NV2A timer and vblank, USB, the NIC, the APU, AC'97, IDE and the CMOS
+  clock, commits due device events ([device-threading.md](device-threading.md)),
+  and updates the HLE kernel's tick count and system time.
+* **RDTSC** is derived from device time and the steps within the tick, at
+  733.33 MHz, so it is deterministic.  PIT, ACPI timer and TSC reads are
+  exact to the step.
+* **Real time.** Every 1024 ticks the emulator paces itself against the
+  wall clock, so the guest never runs ahead of real time (it may fall
+  behind when the host is too slow).
+
+How much guest time an instruction costs comes from one of two models:
+
+* **Step model** (still the default under the HLE kernel): one step per
+  trace dispatch plus one per linked loop iteration.  It is cheap but runs
+  loops far faster, in guest time, than a Pentium III would.
+* **Cycle time** (the default under guest kernels since c3f5ff7;
+  `XERMU_CYCLE_TIME=1` / `0` forces it on or off): each trace exit charges
+  the Pentium III cycles of the instructions it ran, from a table built from
+  Intel's P6 optimisation manual (`src/cpu/cycle_cost.hpp`: micro-ops in
+  retire slots, taken branches, busy units for multiply and divide).  The
+  table is a lower bound and is **not yet calibrated against hardware**.
+  CLI / STI and the STI interrupt shadow run inside traces under it.
+
+Fast-forwarding never changes the result: a counting loop's exit iteration
+is computed exactly (`src/cpu/counter_loop.hpp`); loops that only poll
+timer ports, or wait on RAM, skip ahead to the next device tick
+(`src/cpu/poll_loop.cpp`); HLT skips device ticks until the next interrupt.
+Each has a unit test (`test_counter_loop`, `test_poll_loop`), and
+`XERMU_POLL_FF=0` turns poll skipping off for comparisons.
+
 ## 3. File Map
 
 CPU core (`src/cpu/`):
@@ -459,7 +501,7 @@ CPU core (`src/cpu/`):
 
 Elsewhere: `src/api/cpu.cpp` (`xermu::Cpu`), `src/compat/lib86cpu.cpp`
 (lib86cpu shim), `src/xbox/` (Xbox devices, XBE/PE loaders, HLE kernel,
-bootstrap; see XBOX_MACHINE.md), `src/main.cpp` (frontend),
+bootstrap; see [xbox-machine.md](xbox-machine.md)), `src/main.cpp` (frontend),
 `src/test_runner.cpp` (headless runner), `src/tests/` (NASM suites with
 `harness.inc`, C++ unit tests, the differential fuzzer `test_fuzz.cpp`).
 
@@ -487,25 +529,10 @@ kernel believes it controls the machine — all silently intercepted.
 
 ## 5. Build & Run
 
-See the README for full instructions.  In short:
-
-```
-cmake -B build -DCMAKE_BUILD_TYPE=Release        # Windows: add -A x64
-cmake --build build --config Release
-ctest --test-dir build -C Release -LE known-failure --output-on-failure
-```
-
-Options: `XERMU_BUILD_FRONTEND` (SDL3/ImGui/Vulkan frontend),
-`XERMU_BUILD_TESTS`, `XERMU_WARNINGS_AS_ERRORS`.  Both default to on only when
-Xermu is the top-level project, so `add_subdirectory` builds just the
-libraries.  NASM is needed for the assembly tests; each runs in fastmem and
-handler mode, and the ones that are not Xbox-specific also as a generic
-machine (`_generic`).
-
-CI (`.github/workflows/ci.yml`) builds and tests with GCC on Linux, MSVC on
-Windows, Windows binaries cross-compiled with zig and run under Wine, and
-clang with ASan/UBSan.  Tests labelled `known-failure` (see
-`XERMU_KNOWN_FAILING_TESTS` in CMakeLists.txt) are excluded.
+Building, the build options, CI and the test labels are described in
+[building.md](building.md).  NASM is needed for the assembly tests; each
+runs in fastmem and handler mode, and the ones that are not Xbox-specific
+also as a generic machine (`_generic`).
 
 ---
 
@@ -533,6 +560,6 @@ no LLVM, no DBI framework.  The frontend adds SDL3, Dear ImGui and Vulkan.
 | QEMU TCG `softmmu_template.h` | Per-access fastmem+MMIO inline dispatch pattern |
 | FEX-Emu softmmu | Clean modern JIT + memory dispatch implementation |
 | Unicorn Engine | Validation oracle — run same code in parallel to verify |
-| Cxbx-Reloaded | Existing Xbox HLE emulator; integration target |
+| [Cxbx-Reloaded](https://github.com/Cxbx-Reloaded/Cxbx-Reloaded) | Xbox HLE emulator; reference for kernel behaviour (learn-only) |
 | Intel SDM Vol. 3 | Paging, privilege levels, interrupt delivery |
 | Xbox kernel RE docs | Hardware register maps, kernel structure layouts |

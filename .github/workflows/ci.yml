@@ -175,7 +175,7 @@ jobs:
             ctest --output-on-failure --timeout 300 -LE known-failure
             XERMU_DEVICE_THREADS=0 ctest --output-on-failure --timeout 300 -LE known-failure
 
-  # Groundwork for a native ARM64 host (doc/ARM64_HOST.md, M1): the JIT emits
+  # Groundwork for a native ARM64 host (doc/design/arm64-host.md, M1): the JIT emits
   # x86-64 code, so there is no CPU backend here.  Everything else builds
   # natively with gcc, and the tests that need no guest code run; the others
   # carry the needs-cpu-backend label on this host.

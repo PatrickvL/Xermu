@@ -118,7 +118,7 @@ inline void to_host_layout(const int16_t* in, uint32_t in_ch, int16_t* out, uint
 // The host gets the guest's own stream (PCM out, else S/PDIF PCM) unless
 // the tap is in use: the six-ring pattern is seen and either the console
 // audio mode is surround / Dolby Digital (whose EP programs need ROM data
-// Xermu does not have: doc/APU.md) or the guest's stream has stayed silent
+// Xermu does not have: doc/design/apu.md) or the guest's stream has stayed silent
 // for kUnheardLimit GP frames with sound in the rings (the guest's output
 // path is unusable).  The host's own layout (stereo or 5.1) is the sink's
 // business (to_host_layout).  All of it is presentation: nothing here is

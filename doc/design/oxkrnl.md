@@ -247,7 +247,7 @@ POST codes instead).
   Microsoft's 2BL and kernel, so its code is derived from Microsoft code
   whatever its licence says, and reading it to write our own would not be
   clean.  Code already in `oxkrnl/` was written without it.
-- **Which source per subsystem** (doc/KERNEL_COMPARISON.md): about 75-80%
+- **Which source per subsystem** (doc/kernel-sources.md): about 75-80%
   of the kernel can come from nboxkrnl, as-is (Ob, Ps, Rtl, Ex pool, Xc,
   Nt) or adapted to real hardware (Ke/Ki, Mm, Hal, Io upper half, Fs, Xe,
   Ex settings); the rest is reimplemented with xemu's registers and Cxbx-R's

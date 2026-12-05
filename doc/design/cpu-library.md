@@ -1,10 +1,55 @@
-# Using Xermu from nxbx
+# Using the CPU core as a library
+
+Xermu's CPU core builds as the static library `xermu_cpu`, usable without
+the rest of the emulator: through its own `xermu::Cpu` interface, or through
+`xermu_lib86cpu`, a drop-in for lib86cpu users such as
+[nxbx](https://github.com/ergo720/nxbx).
+
+## The `xermu::Cpu` interface
+
+The public interface is [include/xermu/cpu.hpp](../../include/xermu/cpu.hpp):
+
+- guest RAM, MMIO and port I/O callbacks;
+- interrupt and tick hooks;
+- register access;
+- `run()` / `request_exit()`.
+
+```cmake
+add_subdirectory(external/Xermu)        # only the libraries are built when not top level
+target_link_libraries(my_emulator PRIVATE xermu_cpu)
+```
+
+```cpp
+xermu::Cpu cpu({xermu::MemoryMode::handlers});
+cpu.add_mmio(0xFE000000, 0x1000, my_read, my_write, &my_device);
+cpu.load(0x1000, code, code_size);
+xermu::Registers r = cpu.registers();
+r.eip = 0x1000;
+cpu.set_registers(r);
+cpu.run();
+```
+
+`xermu::Config` selects the RAM size (a multiple of 64 KB, up to 256 MB) and
+the memory mode:
+
+- `fastmem` (default): guest RAM and MMIO share one 4 GB host address window,
+  and MMIO is handled through host page faults;
+- `handlers`: every guest memory access calls into the core, which serves RAM
+  directly and everything else through the callbacks. Slower, but needs no
+  host address-space tricks.
+
+[examples/hello_cpu.cpp](../../examples/hello_cpu.cpp) is a complete small
+machine. Breaking changes to this interface or to the lib86cpu shim bump
+the major version (tags follow Semantic Versioning, `vMAJOR.MINOR.PATCH`).
+
+## Using Xermu from nxbx (lib86cpu shim)
+
 
 Xermu provides lib86cpu's API as the `xermu_lib86cpu` library, so nxbx (or
 any other lib86cpu user) can run on Xermu's CPU core without source changes
 for the functions it uses.
 
-## Building against the shim
+### Building against the shim
 
 Replace lib86cpu in the build with Xermu:
 
@@ -18,7 +63,7 @@ provides `lib86cpu.hpp`.  Remove lib86cpu's own include directory so the two
 headers do not clash.  The core needs a C++20 compiler and Zydis (fetched
 automatically); the frontend and tests are off by default in a subproject.
 
-## What maps to what
+### What maps to what
 
 | lib86cpu | Xermu |
 |---|---|
@@ -33,7 +78,7 @@ automatically); the frontend and tests are off by default in a subproject.
 | `cpu_take_snapshot` / `cpu_restore_snapshot` | Full CPU state plus RAM.  The `state` blob is opaque and only valid for the same Xermu build. Restoring drops all translated code. |
 | `register_log_func` | One complete line per call, as `(level, 1, "%s", line)`. |
 
-## Not provided
+### Not provided
 
 * The debugger (`CPU_DBG_PRESENT` is ignored with a warning), A20 gating,
   suspend/resume.
@@ -41,7 +86,7 @@ automatically); the frontend and tests are off by default in a subproject.
   RAM.
 * Non-flat segmentation: only the FS and GS hidden bases may be non-zero.
 
-## Behavioural notes
+### Behavioural notes
 
 * The CPU runs as a generic machine (`Executor::xbox == false`): no Xbox spin
   heuristics or built-in RAM mirror; the machine layout comes entirely from
@@ -52,7 +97,7 @@ automatically); the frontend and tests are off by default in a subproject.
 * Several CPUs may exist in one process; each has its own code cache and
   address window.
 
-## Threads
+### Threads
 
 One thread runs the CPU (`cpu_run_until`); the I/O handlers, hooks, the
 interrupt-vector callback and the log function are called on that thread.
@@ -71,7 +116,7 @@ snapshots, `get_regs_ptr` / `cpu_sync_state`) must be called on the CPU
 thread or while no `cpu_run_until` is running.  Port and MMIO handlers called
 from other threads through `io_*` / `mem_*` functions run on those threads.
 
-## Debugging: instruction trace
+### Debugging: instruction trace
 
 Set `XERMU_INSN_TRACE` in the environment before the CPU is created (or call
 `xermu::Cpu::set_insn_trace` while it is not running).  Lines go to the log

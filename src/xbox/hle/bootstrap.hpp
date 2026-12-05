@@ -98,7 +98,7 @@ struct BootConfig {
     // pages the last image persisted, put back at the same physical
     // addresses and kept allocated, and its AvSetSavedDataAddress (the
     // loading-screen frame buffer, among those pages).  Nothing else of the
-    // last machine reaches the next (doc/DESIGN.md, "Machine lifetime").
+    // last machine reaches the next (doc/design/cpu-jit.md, "Machine lifetime").
     std::vector<PersistedRange> persisted_memory;
     uint32_t av_saved_data = 0;
     // Any relaunch (HLE): the EEPROM user settings the last image saved

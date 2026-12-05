@@ -1,0 +1,295 @@
+# NV2A renderer (Vulkan)
+
+How Xermu turns the NV2A's command stream into pictures, as the code in
+`src/gpu/` and `src/xbox/nv2a*.hpp` does it today. The NV2A's register
+file, PFIFO, PTIMER, PCRTC and the other blocks are described in
+[xbox-machine.md](xbox-machine.md); accuracy notes drawn from xemu's history
+are in [nv2a-xemu-lessons.md](nv2a-xemu-lessons.md).
+
+The goal is output identical to the hardware's. Enhancements (upscaling,
+texture replacement) come later, as options, and must not change what the
+guest sees.
+
+## Overview
+
+```
+guest push buffer (PFIFO DMA, in guest RAM)
+    │  parsed on the CPU (default) or by a compute shader: the same GLSL source
+    ▼
+state buffer: PGRAPH registers, CACHE1, up to 1024 draws per batch
+with per-draw state snapshots, vertex program and constants
+    │
+    ▼  one iteration
+clear pass ─▶ surface load ─▶ draws ─▶ surface store        (guest RAM ⇄ render targets)
+                               │
+         vertex pre-transform, vertex program / fixed-function T&L,
+         texture stages + register combiners, depth / stencil / blend
+         in the fragment shader
+    ▼
+scanout: the frame buffer latched at PCRTC_START, PVIDEO overlay, DAC gamma
+    ▼
+presentation (host window: aspect, overscan, scaling filter)
+```
+
+Work placement follows one rule: serial, state-tracking, guest-visible work
+(method decode, PGRAPH state, the side effects the guest waits on) runs on
+the CPU; per-vertex, per-texel and per-pixel work runs on the GPU, and the
+CPU never touches per-element data. Where a stage can run on either
+processor with bit-identical results, Xermu measures both on the machine
+it runs on and picks the faster one (the push buffer parser does this now).
+
+## The state buffer
+
+One host-visible, persistently mapped buffer (about 7.75 MB, layout in
+`GpuBufferLayout`, mirrored by `shaders/nv2a_common.glsl`) holds:
+
+- the PGRAPH method registers;
+- the PFIFO control block: pusher registers, the 128-entry CACHE1 ring,
+  the dirty list, the clear list, 2D state, gamma and overlay state;
+- 1024 indirect draw commands with a 512-byte state snapshot and a
+  256-byte extension record each;
+- the vertex program and its constants, immediate-mode vertices, and a
+  4 MB scratch area for indices and inline vertex data;
+- 256 vertex-state versions, so a state change between draws does not end
+  a batch.
+
+A batch ends when the colour surface changes, when a clear follows draws,
+or when its 1024 draw slots are full. A run of clears with no draws between
+them is one batch (up to 256 clears).
+
+## Parsing the push buffer
+
+The parser is one GLSL source, `shaders/pushbuf_parse.glsl`, built two ways:
+
+- **On the CPU** (`src/gpu/nv2a_cpu_pusher.cpp`): the same source compiled as
+  C++ through a small GLSL-in-C++ layer (`src/gpu/nv2a_glsl_cpp.hpp`). One
+  `dispatch()` writes exactly what one compute dispatch would. It works on a
+  host-memory copy of the state buffer; the GPU then runs only the raster
+  passes.
+- **On the GPU** (`shaders/pushbuf_parse.comp.glsl`): one invocation parses,
+  and the workgroup copies each draw's state.
+
+`XERMU_PUSHER=auto|cpu|gpu`, or **Settings → General → Push buffer parser**,
+chooses. **Auto** (the default) starts on the CPU while the GPU parser's
+pipeline builds in the background, then measures the parse cost per method
+in about one-second windows (CPU, GPU, CPU) and keeps the cheaper parser for
+the rest of the title. Both keep the same state, so the switch happens
+between renders.
+
+The parser runs on the emulation thread: once per frame when the frontend
+asks for it, and synchronously when the guest needs a result (a DMA_GET read
+that would see the parser behind, idle polling loops, HLT, the release of a
+software-method trap). A software-method trap ends the guest's time slice.
+
+## Shared GLSL and C++ sources
+
+New shader code is written so that it also compiles as C++, with a
+conformance test that runs the C++ build against references:
+
+| Shared source | Also used for | Test |
+|---|---|---|
+| `pushbuf_parse.glsl` (+ `nv2a_common`, `nv2a_vsh`, `nv2a_fetch`) | the CPU parser | `nv2a_unorm` |
+| `nv2a_xform.glsl` | the vertex pre-transform pass | `nv2a_xform` |
+| `nv2a_texdecode.glsl` | texel decode (shader and texture cache) | `nv2a_texdecode` |
+| `nv2a_tex_key.glsl` | the fragment-shader variant key | `nv2a_tex_key` |
+| `nv2a_filter.glsl` | the integer bilinear filter | `nv2a_filter` |
+| the parser's `mark_dirty` | texture cache invalidation | `nv2a_texcache_dirty` |
+
+## Drawing
+
+An iteration runs a clear pass (compute, on guest RAM), a surface load
+(compute: guest RAM to the render target, where formats are converted), the
+draws, and a surface store (compute: render target back to guest RAM, only
+inside the surface clip rectangle). `shaders/surface.comp.glsl` holds the
+load, store, clear and cull modes.
+
+- **Draw submission.** With `drawIndirectCount` (and at least 1024 indirect
+  draws) a batch is one `vkCmdDrawIndirectCount`. Otherwise a cull pass
+  zeroes the unused slots, followed by one `multiDrawIndirect` call or one
+  call per slot.
+- **Submission size.** Each iteration's raster passes are recorded with the
+  draw count the CPU already knows (`XERMU_VK_PIPELINED_RASTER=0` restores
+  the older batched submissions). A submission is bounded to about 50 ms of
+  GPU time, measured with timestamps (`XERMU_VK_SUBMIT_MS`), so a long batch
+  does not trip a driver timeout.
+- **Waiting.** A render waits on its fence in 2-second slices and gives up
+  after 60 seconds, reporting a lost device instead of hanging
+  (`src/gpu/gpu_fault.hpp`). The device is not recreated.
+
+### Vertices
+
+Vertex programs and fixed-function transform and lighting are
+`nv2a_vsh.glsl` and `nv2a_xform.glsl`, run from `nv2a_draw.vert.glsl`. For
+draws whose vertices the CPU knows, a compute pre-transform pass
+(`nv2a_vxf.comp.glsl`) transforms each stream vertex once, and the draw
+reads the results (`XERMU_VXF=0` turns this off).
+
+### Fragments and raster operations
+
+`nv2a_draw.frag.glsl` runs the texture stages and the register combiners and
+does depth, stencil, blending and the zeta test in the shader itself: the
+colour target is RGBA8 and the zeta target R32UI holding the raw Z16 or
+Z24S8 word, so the arithmetic is the NV2A's, not the host GPU's fixed
+function.
+
+- With `VK_EXT_fragment_shader_interlock`, an ordered pixel interlock keeps
+  primitive order.
+- Without it, a portable build uses a per-pixel spinlock and a barrier after
+  each draw slot (see [GPU requirements](#gpu-requirements-and-fallbacks)).
+- Fragment-shader variants specialised on the combiner configuration and the
+  texture-stage classes are built by a background thread; draws use the
+  general shader until their variant is ready (at most 256 live,
+  `XERMU_FS_VARIANTS=0` turns them off).
+- Occlusion queries count passing fragments with atomics.
+
+### Textures
+
+By default each filter tap decodes its texel straight from guest RAM in the
+fragment shader (`nv2a_texel.glsl`, `nv2a_texdecode.glsl`), and filtering is
+integer-exact (`nv2a_filter.glsl`: 8-bit bilinear weights, rounding as the
+hardware does).
+
+A decoded-texture cache (`src/gpu/nv2a_vk_texcache.cpp`) exists but is **off
+by default** (`XERMU_TEXCACHE=1`): on an Intel Xe it made Halo slower. When
+on, a compute pass decodes textures into a device-local arena, and entries
+stay valid until the executor's page write watches (or a hash) show that
+their guest memory changed. With the cache on and a driver that passes a
+filter self-test, cached textures can also be sampled through the host GPU's
+own filter.
+
+### Render scale
+
+Render targets can be allocated at up to 4× the guest resolution
+(**Settings → General → Render scale**, read when Xermu starts). The store
+pass writes one sample per guest pixel back to RAM and scanout reads RAM,
+so a higher scale does not yet give a sharper picture: upscaling is
+planned.
+
+## Scanout and presentation
+
+Scanout copies the frame buffer at `PCRTC_START` out of guest RAM when the
+display is latched, so a later write to that memory does not show early.
+The mode comes from the kernel's `AvSetDisplayMode` values or the CRTC and
+RAMDAC registers. Scanout also composites the PVIDEO overlay (YUY2/UYVY with
+colour key, used for video playback) and applies the DAC gamma palette. A
+720-wide mode scans out 720 pixels. Field-rendered displays are shown line
+doubled (an interim "bob"; field parity is not modelled).
+
+Presentation (`src/gpu/present_params.hpp`) is host-side only and never seen
+by the guest: the Faithful preset (the default) shows the correct aspect
+ratio, without cropping, sharply scaled. The settings for cable, signal,
+interlace, colour and CRT looks exist (Authentic and Custom presets), but
+those effects are **not applied yet**; neither is the guest's own flicker
+filter, whose Conexant registers are decoded (`src/gpu/guest_display_filter.hpp`)
+but only used by tests.
+
+## Guest RAM and Vulkan
+
+With `VK_EXT_external_memory_host` the renderer imports its own read-write
+view of guest RAM (a second mapping of the same memory), zero copy, on Linux
+and Windows. It does not import the emulator's own view, whose code pages
+are write-protected for self-modifying-code detection. Without the extension
+(or with `XERMU_VK_IMPORT=0`) guest RAM is mirrored into a host-visible
+buffer before each render, and the ranges the GPU wrote are copied back.
+
+## Pipelines
+
+Pipelines are compiled on background threads when Xermu starts; the
+frontend shows "Preparing the GPU shaders" and waits for them before it
+starts a title. The GPU parser's pipeline is built only when it may be used.
+
+## Checking accuracy
+
+The renderer is compared against images captured on a console by abaire's
+[nxdk_pgraph_tests](https://github.com/abaire/nxdk_pgraph_tests) (golden
+results: [nxdk_pgraph_tests_golden_results](https://github.com/abaire/nxdk_pgraph_tests_golden_results)),
+using `xermu_capture` headless with the `Raw` presentation preset. The test
+XBEs and golden images are not part of this repository. Fixes record their
+effect on the suites they touch in their commit messages, for example:
+
+| Commit | Change | Effect on the golden pages |
+|---|---|---|
+| 36483fb | bump-environment matrix | Bump_map 3 → 32 of 41 |
+| 5e8ef42 | ILU EXP/LOG and LIT from the hardware tables | 23 pages from mismatch to match, none the other way |
+| f4d16f2 | cube map lookups with q = 0 | Texture_cubemap 65 → 83 of 83 |
+| 3b1e911 | attributes at exact pixel centres | Depth_buffer_fixed_function 60 → 80 of 80 |
+
+Speed-only changes (fragment-shader variants, the pre-transform pass, host
+images) were checked to change no page in either direction. Known gaps:
+RCP/RSQ precision in the vertex unit, field parity, the guest flicker
+filter, and the hardware unknowns listed in
+[nv2a-xemu-lessons.md](nv2a-xemu-lessons.md).
+
+## Source map
+
+| File | Role |
+|---|---|
+| `src/gpu/nv2a_vk_renderer.{hpp,cpp}` | device set-up and capabilities, buffers, pipelines, the render loop, latch and scanout |
+| `src/gpu/nv2a_vk_frame.hpp` | glue between the NV2A model and the renderer: running the parser, display mode, overlay |
+| `src/gpu/nv2a_cpu_pusher.{hpp,cpp}` | the CPU build of the GLSL parser |
+| `src/gpu/nv2a_glsl_cpp.hpp`, `nv2a_texdecode_cpp.hpp` | GLSL types and built-ins for the C++ builds |
+| `src/gpu/nv2a_vk_texcache.{hpp,cpp}` | decoded-texture cache, host images, self-tests |
+| `src/gpu/nv2a_fs_key*.{hpp,cpp}` | fragment-shader variant keys |
+| `src/gpu/present_params.hpp` | presentation presets |
+| `src/gpu/gpu_fault.hpp` | lost-device handling |
+| `src/gpu/nv2a_vk_profile.hpp` | `XERMU_GPU_PROFILE` timestamp profiler |
+| `src/gpu/shaders/` | parser, draw, vertex, texture, surface, scanout and self-test shaders |
+| `src/xbox/nv2a.hpp` | the NV2A register file and the parser hooks |
+| `src/xbox/pgraph.hpp`, `nv2a_thread.hpp` | the older CPU-side PGRAPH model (unit tests) and an unused PFIFO thread |
+
+## GPU Requirements and Fallbacks
+
+**Required:** a Vulkan 1.2 device (the shaders are SPIR-V 1.5) with
+`fragmentStoresAndAtomics`: the raster operations are storage-image writes in
+the fragment shader. Every desktop driver, lavapipe/llvmpipe and MoltenVK have
+both. The renderer also needs one storage-buffer binding as large as guest RAM.
+Vulkan guarantees 128 MB of `maxStorageBufferRange`, which covers retail
+(64 MB) and debug (128 MB) RAM. A 256 MB machine needs a driver that allows
+more; lavapipe allows exactly 128 MB.
+
+Everything else is optional. `Nv2aVkRenderer::prepare_device()` picks the paths
+when the device is created, and logs them on the `[nv2a_vk] path:` line.
+`XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc` (or `all`) forces the fallbacks on
+a device that has the features, for testing.
+
+| Optional feature | Without it | Cost |
+|---|---|---|
+| `VK_EXT_fragment_shader_interlock` (ordered pixel) | The portable build of the draw fragment shader. A per-pixel spinlock (one lock bit per pixel, R32UI image atomics) guards the raster operations instead; helper invocations skip it. Each draw slot is a separate call, with a fragment-to-fragment barrier after it. | Depth/stencil/blend updates stay atomic, and draws stay in primitive order. Overlapping primitives *within one draw* are applied in an order the hardware chooses. That is exact for opaque geometry, depth-tested geometry with distinct depths, and commutative operations. Blended self-overlap (text glyphs, particles) can differ in a few pixels. On the Intel Xe with interlock forced off, 0.003–0.03 % of the pixels differed. lavapipe shades in primitive order, so it showed no such differences. The runtime cost is small: NoSortAlphaBlend took 79 s instead of 74 s on ANV. |
+| `drawIndirectCount` (with `maxDrawIndirectCount` ≥ 1024) | A compute pass (`surface.comp` mode 3) zeroes the instance count of the slots past the parser's draw count, then all 1024 slots are drawn. | Exact. The GPU walks 1024 commands per batch instead of the used ones. |
+| `multiDrawIndirect` | The fixed-count fallback issues one `vkCmdDrawIndirect` per slot. | Exact. CPU recording time. |
+| `VK_EXT_external_memory_host` | Guest RAM is mirrored into a host-visible buffer and synced around each render (also `XERMU_VK_IMPORT=0`). | Exact. A RAM copy per render (about twice the runtime on ANV with every fallback forced). |
+| `depthClamp` | Depth is clipped by Vulkan instead of being culled or clamped per pixel as the NV2A does. | Primitives crossing the near or far plane may differ. |
+| `textureCompressionBC`, descriptor indexing (with the texture cache on) | The cache keeps decoded RGBA8 data instead of BC images, and is not sampled through host images. | Speed only. |
+| `pipelineStatisticsQuery`, timestamps | Profiling (`XERMU_GPU_PROFILE`) reports less. | None. |
+
+Shader builds: the draw fragment shader is compiled to SPIR-V at build time
+in three forms: with the ordered interlock, a portable one without it (the
+interlock execution mode makes a module fail to load on devices without the
+extension), and one for host-image sampling. The renderer creates pipelines
+only for the forms the device can run; the other fallbacks use the same
+modules. Fragment-shader variants are specialisations of these modules.
+
+The renderer does not use timeline semaphores, subgroup operations,
+buffer device address, 8/16-bit storage, 64-bit types,
+float controls, `vertexPipelineStoresAndAtomics` (the vertex shader reads its
+buffers read-only), formatless storage images, or extended dynamic state. Its
+storage-image formats (R8G8B8A8_UNORM, and R32_UINT with atomics) are ones
+every Vulkan device supports. Its limits (2048² images, 16 bytes of push
+constants, 64-invocation workgroups, 3 storage images and 2 storage buffers
+per stage) are within the Vulkan minimums.
+
+Not covered: a device without `fragmentStoresAndAtomics` (only some old
+mobile GPUs) would need a compute rasterizer (binning plus per-tile in-order
+raster operations in compute). That would be exact, but it is not
+implemented.
+
+## Planned
+
+- Upscaling: keep render targets at the higher scale through scanout, then
+  temporal upscalers; presentation only, allowed in online play.
+- Texture dumping and replacement: disabled in online play (it can change
+  what players see).
+- Presentation effects (cable, CRT, the guest flicker filter) for the
+  Authentic and Custom presets.
+
+See [roadmap.md](roadmap.md).

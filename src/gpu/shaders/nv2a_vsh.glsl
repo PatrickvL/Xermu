@@ -113,7 +113,7 @@ float hw_dot3(vec3 a, vec3 b) { return hw_sum(vec4(XYZ(hw_mul(vec4(a, 0.0f), vec
 float hw_dot4(vec4 a, vec4 b) { return hw_sum(hw_mul(a, b)); }
 
 // The ILU's reduced-precision EXP / LOG / LIT z (Vertex_shader_ILU_precision,
-// hardware values; model check: ~/.local/share/xermu/nv2a-agent/ilu_model.py).
+// hardware values from the nxdk_pgraph_tests golden images).
 // EXP.z's table: the 23-bit mantissa fraction of 2^(j / 32), j = 0..32
 // (hardware values, Vertex_shader_ILU_precision EXPP_Z).
 uint ilu_expp_table(uint j) {

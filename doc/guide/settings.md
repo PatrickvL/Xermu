@@ -1,0 +1,166 @@
+# Settings
+
+Press **F2** (or use the controller menu) for the settings panel. Settings
+are saved in `xermu.ini` (see [where files are kept](getting-started.md#where-xermu-keeps-its-files)).
+The panel pauses a running title while it is open.
+
+## When a setting takes effect
+
+Every setting belongs to one of these classes, and its help text (the `(?)`
+marker) says which:
+
+| Class | Settings | Takes effect |
+|---|---|---|
+| **At once** | Presentation and its advanced knobs, UI scale, volume and mute, input bindings and tuning, hotkeys | immediately |
+| **When a title starts** | everything that the emulated console can see: RAM, video standard, AV pack, video modes, language, region, console audio mode, network, title updates, EEPROM, DVD drive, push buffer parser, device threads, fast disc loading | at the next title start or restart; the Network tab offers **Apply and restart title** when its settings differ from the running title's |
+| **When Xermu starts** | render scale | at the next start of Xermu |
+| **Held fair online** | fast disc loading, and any future speed or game-changing feature | kept at the console's behaviour while the network is connected, whatever the setting says (see [fair play](#fair-play-online)) |
+
+Changing the AV pack while a title runs is a cable swap: the title keeps its
+video mode until it restarts.
+
+Planned: settings that need a restart marked as such in the panel, and
+fairness-held settings shown read-only during network play.
+
+## General
+
+**Library folders**: the folders the library scans for titles.
+
+**System**
+
+- **RAM**: 64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as
+  an upgraded unit (titles flagged for 64 MB still see 64 MB).
+- **Render scale**: internal resolution of the render targets. Not visible
+  yet: the picture is shown at the console's resolution (upscaling is
+  planned).
+- **Push buffer parser**: where the GPU's command stream is parsed. Auto
+  (the default) measures the CPU and the GPU on the running title and keeps
+  the faster; both give the same picture.
+- **Device threads**: emulate the sound hardware on its own thread (the
+  default). Off is slower and fully deterministic, for debugging.
+- **DVD drive**: a disc image kept in the emulated drive for the guest-kernel
+  and BIOS boot modes. HLE boots use the title's own folder or image.
+
+**Console** (what the emulated console reports to games)
+
+- **AV pack**: the cable in the console's AV port (HDTV component,
+  composite, S-Video, RF, SCART, VGA, none). The kernel offers video modes by
+  it: 480p, 720p and 1080i only with HDTV (480p also with VGA).
+- **Video standard**: NTSC-M (North America), NTSC-J (Japan), PAL-I
+  (Europe), PAL-M (Brazil). Auto takes the imported EEPROM's, else NTSC-M.
+  This is not the game region. **PAL 60 Hz** lets PAL games that offer it
+  run at 60 Hz. (50 Hz PAL timing is unit-tested; a 576-line title has not
+  been tried yet.)
+- **Video modes**: the dashboard's 480p / 720p / 1080i / widescreen choices.
+  A choice saved in the EEPROM by a dashboard wins, unless **Override
+  EEPROM** is on.
+- **Language**: the console language; titles that offer it show their text
+  in it.
+- **Game region follows the title** (off by default, HLE mode only): a
+  console has one region and never switches; with this on, a title that
+  does not allow the console's region is told one it allows.
+- **Fast disc loading (inaccurate)**: skips the disc and hard-disk transfer
+  time, so games load faster than on a console; timing-sensitive behaviour
+  may differ. Never used while the network is connected.
+
+**Display**
+
+- **Presentation**: how the console's picture is shown on your screen; the
+  game never sees it, so it is allowed in online play.
+  - *Faithful* (default): the right display aspect and pixel shape, no
+    cropping, sharp scaling.
+  - *Authentic*: Faithful plus the look of the AV pack's cable and a CRT
+    television.
+  - *Custom*: the knobs under Advanced (monitor, aspect, overscan, scaling,
+    cable, flicker, interlace, colour, gamma, scanlines, mask, bloom,
+    curvature, vignette).
+
+  The Authentic and Custom effects, and the game's own flicker filter, are
+  **not applied yet**: for now every preset shows the picture without them.
+
+**Audio**
+
+- **Output device**, **Volume**, **Mute**.
+- **Speakers**: Stereo or 5.1. 5.1 is offered only when the output device
+  has six channels; whatever the console audio mode, the title is heard
+  (5.1 mixes are downmixed for stereo speakers). 5.1 output has been checked
+  headless, not yet on a real 5.1 device.
+- **Console audio mode**: the console's Stereo / Surround / Dolby Digital
+  setting, which titles read. The console's surround encoder needs data
+  Xermu does not have, so with Surround or Dolby Digital Xermu plays the
+  title's own 5.1 mix instead.
+
+**Interface**: **UI scale** (Auto follows the display, at least 150 % on a
+Steam Deck).
+
+**Logging**: see [Logging](faq.md#logging).
+
+## Input and Hotkeys
+
+See [Controls](controls.md).
+
+## Network and online play
+
+The emulated Ethernet port has no cable by default. **Settings → Network →
+Online (NAT)** connects it through a network address translator inside
+Xermu, like a console behind a home router: the console gets an address by
+DHCP, looks names up through your computer's resolver, and reaches the
+internet over UDP and TCP (connections it opens). Xbox Live, and so
+[Insignia](https://insignia.live/), which revives it, runs over UDP.
+Connections into the console and system link to other consoles are not
+supported yet. While a title runs, the Network tab shows the link, the
+DHCP lease, DNS answers and the last network error.
+
+Online services identify a console by the serial number, MAC address and
+online key in its EEPROM. To use Insignia:
+
+1. Import **your own console's** EEPROM dump (256 bytes) under **EEPROM**:
+   browse, or drop the file on the window. Xermu recognises a dump by its
+   size and checksum and shows its serial number, MAC and checksums.
+2. Signing up also needs that console's hard disk, as with other emulators.
+   Its HDD key is decrypted only if you also give your own BIOS's EEPROM key
+   (**EEPROM key**, optional).
+3. Follow Insignia's own instructions to sign up. No credentials are entered
+   in Xermu, no EEPROMs, keys or accounts ship with it, and the online key
+   is never written to the log.
+
+### Fair play online
+
+Everyone in an online game must run the same game logic at the same speed.
+A game patched to run faster (a 60 or 120 FPS unlock, a tick-rate or physics
+patch), or a machine running faster than real time, moves in steps the other
+players' unmodified games cannot follow: its players seem to teleport. So,
+while the network is connected:
+
+- **Games run unmodified, at real-time speed.** The console's clocks (the
+  733 MHz CPU clock, the 59.94 Hz vertical blank, kernel time) never run
+  ahead of the wall clock. Xermu does this in the frontend at all times,
+  online or not.
+- **Fast disc loading is off.**
+- **Anything that changes game code, game logic or speed** (patches, cheats,
+  frame-rate unlocks, fast-forward, overclocking) is refused online. None
+  of these exist in Xermu yet; when they are added, each must pass the same
+  online check.
+- **Presentation-only options stay available**: the presentation presets
+  now, and upscaling, anti-aliasing and filtering when they arrive.
+- **Planned options that could give an advantage**, such as widescreen or
+  field-of-view patches and texture or mesh replacement packs, will be off
+  online, with a one-line notice.
+- A title whose XBE does not match its own digests (a modified game) gets a
+  warning when it goes online.
+
+### Title updates
+
+When a title signs in and is told to update, it downloads the update to the
+hard disk and from then on runs it instead of the disc. **By default Xermu
+keeps updates out**: the title finds no update on the disk, an installer
+finds no room for it, and a relaunch into an update starts the disc version
+instead, with a notice. Nothing on the disk is deleted. **Title updates:
+Allow** lets titles update as on a console; online services may refuse
+sign-in to titles that need an update.
+
+## Command line and environment
+
+Most settings can also be set for one run: see the options and environment
+variables in [building.md](../design/building.md#environment-variables).
+An environment variable wins over the setting, and the panel says so.

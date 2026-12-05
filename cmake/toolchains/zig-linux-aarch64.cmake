@@ -1,5 +1,5 @@
 # Cross-compile Xermu for aarch64 Linux (glibc) with zig.  Groundwork for a
-# native ARM64 host (doc/ARM64_HOST.md): the CPU core's JIT emits x86-64 code
+# native ARM64 host (doc/design/arm64-host.md): the CPU core's JIT emits x86-64 code
 # and is not built for this target; the device, HLE and frontend-core
 # libraries and their unit tests are.  With qemu-aarch64 (user mode) on PATH,
 # or given as -DXERMU_QEMU_AARCH64=, ctest runs the tests through it; point

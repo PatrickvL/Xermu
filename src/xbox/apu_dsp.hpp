@@ -25,7 +25,7 @@
 // implementation from the instruction encodings and semantics of the
 // Motorola DSP56300 Family Manual.  What the DSPs produce reaches guest
 // memory through their DMA (scratch memory, FIFOs), where the AC'97 plays
-// it (see doc/APU.md).
+// it (see doc/design/apu.md).
 #include "cpu/log.hpp"
 #include <algorithm>
 #include <array>
