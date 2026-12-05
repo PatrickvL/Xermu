@@ -882,10 +882,15 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 // expanded to 8 bits in the render target so that later reads (blending)
 // see what the hardware would.  The 16-bit formats keep the top bits of
 // the 8-bit colour: truncation, not rounding (Surface format R5G6B5 /
-// X1R5G5B5 golden pages, DITHER_ENABLE off).
+// X1R5G5B5 golden pages, DITHER_ENABLE off).  The 32-bit formats round
+// to 8 bits here, not in the storage image write: on an Intel Xe (Mesa
+// ANV) the write's conversion missed values whose 8-bit remainder is
+// 127/255 (a blend sum such as 199 + 127/255 was stored as 199; the
+// hardware and Vulkan's blender give 200: Blend_tests #spot_srcA_ADD,
+// #spot_1-dstA_ADD and more).
 vec4 surface_quantize(vec4 c, uint fmt) {
     c = clamp(c, 0.0, 1.0);
-    if (fmt > 3u) return c;
+    if (fmt > 3u) return round(c * 255.0) / 255.0;
     uvec3 c8 = uvec3(round(c.rgb * 255.0));
     if (fmt == 3u)                                      // R5G6B5
         return vec4(expand5(c8.r >> 3), expand6(c8.g >> 2), expand5(c8.b >> 3), 255u) / 255.0;
