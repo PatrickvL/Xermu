@@ -1375,6 +1375,27 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 }
             }
             if (on_translated) on_translated(*this, eip, translated_user);
+            // XERMU_PERF_MAP=1: /tmp/perf-<pid>.map, so that `perf report`
+            // names JIT samples by the trace's guest EIP (Linux).
+#ifdef __linux__
+            {
+                static FILE* perf_map = [] {
+                    const char* env = std::getenv("XERMU_PERF_MAP");
+                    if (!env || !std::atoi(env)) return (FILE*)nullptr;
+                    char name[64];
+                    std::snprintf(name, sizeof name, "/tmp/perf-%d.map", int(getpid()));
+                    return std::fopen(name, "w");
+                }();
+                if (perf_map) {
+                    char line[80];
+                    const int n = std::snprintf(line, sizeof line, "%llx %llx %s_%08x\n",
+                                                (unsigned long long)(uintptr_t)t->host_code,
+                                                (unsigned long long)t->host_size, step_one ? "step" : "trace", eip);
+                    std::fwrite(line, 1, size_t(n), perf_map);
+                    std::fflush(perf_map);
+                }
+            }
+#endif
             if (step_one) step_traces_[eip] = t;
             else          tcache.insert(t);
             fresh = true;
