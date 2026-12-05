@@ -1580,8 +1580,16 @@ int main() {
         test_saved_data_dbgprint_stacks(k);
         test_time_fields(k);
         test_address_protect(k);
+        // The console's VM rules on identity regions (XERMU_HLE_PAGED_VM=0:
+        // the test reads them through RAM at their VAs), then page mapping
+        // switched on by a failing identity reservation (=lazy) and used.
+        k.heap.vm_paged_mode = 0;
+        k.heap.vm_paged = false;
         test_virtual_memory(k);
+        k.heap.vm_paged_mode = -1;
         test_paged_virtual_memory(k);
+        k.heap.vm_paged_mode = 1;
+        k.heap.vm_paged = true;
         test_pkcs1_verify(k);
         test_queue_threads(k);
         test_system_time_and_settings(k);

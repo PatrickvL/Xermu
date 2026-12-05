@@ -1345,15 +1345,15 @@ struct XbeHeap {
     // so each takes its whole size of RAM as one 64 KB-aligned block.  A
     // title making many small ones (Jet Set Radio Future) runs out of such
     // blocks although the console, whose page tables put committed 4 KB
-    // pages anywhere, has RAM to spare.  So the first time an identity
-    // reservation fails, page mapping switches on: that reservation and every
-    // later one get VAs of their own in [USER_PAGED_BASE, + USER_PAGED_SIZE)
-    // (64 KB granular, bottom-up or with MEM_TOP_DOWN top-down) and take RAM
-    // only for committed pages (vm_commit, Executor::map_user_page).
-    // Identity regions made before stay as they are.  XERMU_HLE_PAGED_VM=1
-    // maps from boot, =0 never.
+    // pages anywhere, has RAM to spare.  So page mapping is on from boot, as
+    // on the console: every reservation gets a VA of its own in
+    // [USER_PAGED_BASE, + USER_PAGED_SIZE) (64 KB granular, bottom-up or with
+    // MEM_TOP_DOWN top-down) and takes RAM only for committed pages
+    // (vm_commit, Executor::map_user_page).  XERMU_HLE_PAGED_VM=0: identity
+    // regions only (the old shortcut); =lazy: identity regions until one
+    // fails, page mapping from then on (identity regions made before stay).
     bool vm_paged = false;               // page mapping is on
-    int  vm_paged_mode = -1;             // -1 on the first failure, 0 never, 1 from boot
+    int  vm_paged_mode = 1;              // -1 on the first failure, 0 never, 1 from boot
     std::map<uint32_t, uint32_t> vm_va_free{{USER_PAGED_BASE, USER_PAGED_SIZE}};   // free VA ranges
     // A VA range of `size` (page multiple) for a paged reservation, at
     // `want` (rounded down to 64 KB) if that is free, else the lowest (or
@@ -1728,8 +1728,8 @@ struct XbeHeap {
         vm_clusters.clear();
         vm_cluster_pages = vm_scattered_pages = 0;
         vm_host_bytes = vm_host_failed = 0;
-        if (const char* e = std::getenv("XERMU_HLE_PAGED_VM"); e && (*e == '0' || *e == '1')) vm_paged_mode = *e - '0';
-        else vm_paged_mode = -1;
+        const char* e = std::getenv("XERMU_HLE_PAGED_VM");
+        vm_paged_mode = e && !strcmp(e, "0") ? 0 : e && !strcmp(e, "lazy") ? -1 : 1;
         vm_paged = vm_paged_mode == 1;
         pending_threads.clear();
         thread_suspend.clear();
