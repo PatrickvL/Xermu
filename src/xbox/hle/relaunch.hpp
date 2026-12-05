@@ -124,4 +124,18 @@ inline void carry_persisted_memory(const xbe::XbeHeap& heap, const Executor& exe
     if (!cfg.persisted_memory.empty()) cfg.av_saved_data = heap.av_saved_data;
 }
 
+// The next boot after an HLE title's relaunch: the plan, carrying what a
+// reboot keeps (the persisted pages and saved frame buffer of a quick
+// reboot, the EEPROM's user settings) from the machine that asked.  Used by
+// the frontend and xermu_capture.
+inline RelaunchPlan plan_relaunch_carrying(const xbe::XbeHeap& heap, const Executor& exec,
+                                           const BootConfig& session) {
+    RelaunchPlan plan = plan_relaunch(heap.relaunch, heap.fs, session);
+    if (plan.ok) {
+        carry_persisted_memory(heap, exec, heap.relaunch.routine, plan.cfg);
+        carry_saved_settings(heap, plan.cfg);
+    }
+    return plan;
+}
+
 } // namespace xbox

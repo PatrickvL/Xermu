@@ -1386,7 +1386,10 @@ struct App {
     // launch path).  The session is what the user started.
     void relaunch() {
         if (last.kind != Launch::Kind::Hle && last.kind != Launch::Kind::Auto) return;
-        xbox::RelaunchPlan plan = xbox::plan_relaunch(sys.hle_heap.relaunch, sys.hle_heap.fs, last.cfg);
+        // A quick reboot keeps the pages the title persisted and its saved
+        // frame buffer (the next title's loading screen), and any reboot the
+        // EEPROM's user settings; nothing else.
+        xbox::RelaunchPlan plan = xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, last.cfg);
         sys.hle_heap.relaunch.pending = false;
         log(plan.message.c_str());
         if (!plan.ok) {
@@ -1395,10 +1398,6 @@ struct App {
             ui.error("The title could not restart", plan.message.substr(plan.message.find(']') + 2));
             return;
         }
-        // A quick reboot keeps the pages the title persisted and its saved
-        // frame buffer (the next title's loading screen); nothing else.
-        xbox::carry_persisted_memory(sys.hle_heap, *sys.exec, sys.hle_heap.relaunch.routine, plan.cfg);
-        xbox::carry_saved_settings(sys.hle_heap, plan.cfg);   // the EEPROM's user settings
         if (plan.blocked) {
             // The disc image may ask again: stop going round.
             if (++blocked_relaunches > 3) {

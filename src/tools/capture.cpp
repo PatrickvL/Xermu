@@ -72,6 +72,11 @@
 //
 // The last step is always captured.  The last line printed is a summary:
 //   [capture] RESULT end=<halted|powered-off|relaunch|steps|time-limit|guest-seconds|boot-failed|vulkan-failed> ...
+// ending in relaunches=N [into=<image>,...].  Under HLE a relaunch
+// (XLaunchNewImage) boots the image it names and the run goes on (an
+// image step_N_relaunch.png before it); guest times count the whole run.
+// end=relaunch: one that could not be followed (a guest kernel, a missing
+// image, more than 16).
 // Uses the GPU: run it under the machine's GPU lock.
 // ---------------------------------------------------------------------------
 
@@ -591,37 +596,43 @@ int capture_main(int argc, char** argv) {
         sys.hw->ide.hdd.image_data = title_disk.data();
         sys.hw->ide.hdd.image_size = title_disk.size();
     }
-    auto& nv = sys.hw->nv2a;
-    nv.gpu_pusher = true;   // the GPU pusher is the only consumer from here on
+    // The machine's RAM to the renderer, whose pusher becomes the push
+    // buffer's only consumer; again for the machine a relaunch boots.
+    xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
+    auto attach_machine = [&]() {
+        sys.hw->nv2a.gpu_pusher = true;
 #ifdef _WIN32
-    const int ram_fd = -1;
-    void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
+        const int ram_fd = -1;
+        void* const ram_section = sys.exec->fastmem_window.section;   // zero-copy import
 #else
-    const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
-    void* const ram_section = nullptr;
+        const int ram_fd = sys.exec->fastmem_window.memfd;   // zero-copy import
+        void* const ram_section = nullptr;
 #endif
-    if (!renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section)) {
+        if (!renderer.attach_guest_ram(sys.exec->phys, sys.hw->ram_size, ram_fd, ram_section)) return false;
+        renderer.set_ram_watch(xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
+        pusher_sync = xbox::PusherSync();
+        pusher_sync.install(renderer, sys.hw->nv2a);
+        pusher_sync.end_slice_user = sys.exec.get();
+        pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
+        return true;
+    };
+    if (!attach_machine()) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
-    renderer.set_ram_watch(xbox::Nv2aTexCache::ram_watch_of(*sys.exec));
-    xbox::PusherSync pusher_sync;   // DMA_GET reads may run the pusher
-    pusher_sync.install(renderer, nv);
-    pusher_sync.end_slice_user = sys.exec.get();
-    pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
     // A guest kernel's HLT runs the pusher over what the CPU queued
     // (Nv2aState::sync_for_halt).  Not under HLE: its scheduler accounts for
     // idle time and syncs the GPU itself.
     if (xkernel) {
         sys.exec->halt_hook = &xbox::Nv2aState::sync_for_halt;
-        sys.exec->halt_hook_user = &nv;
+        sys.exec->halt_hook_user = &sys.hw->nv2a;
     }
 
     uint32_t images = 0, step = 0;
     std::vector<uint8_t> rgba;
     auto capture = [&](const char* tag, const char* fixed_name = nullptr) {
-        xbox::DisplayMode m = xbox::display_mode(nv);
-        xbox::update_display(renderer, nv);   // display mode and video overlay
+        xbox::DisplayMode m = xbox::display_mode(sys.hw->nv2a);
+        xbox::update_display(renderer, sys.hw->nv2a);   // display mode and video overlay
         char name[64];
         if (fixed_name) snprintf(name, sizeof name, "%s", fixed_name);
         else snprintf(name, sizeof name, "step_%06u%s", step, tag);
@@ -637,7 +648,7 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr, "[capture] step %u: %ux%u fb=0x%08X pitch=%u  methods=%u draws=%u clears=%u batches=%u errors=%u\n",
                 step, m.width, m.height, m.start, m.pitch, c->stat_methods, c->stat_draws,
                 c->stat_clears, c->stat_batches, c->error);
-        const auto o = xbox::overlay_state(nv);
+        const auto o = xbox::overlay_state(sys.hw->nv2a);
         fprintf(stderr, "[capture]   surface color=0x%08X pitch=%u fmt=0x%X clip=%u,%u %ux%u dispatch=%u,%u,%u\n",
                 c->batch_surface[0], c->batch_surface[1], c->batch_surface[2], c->batch_surface[3],
                 c->batch_surface[4], c->batch_surface[5], c->batch_surface[6],
@@ -645,12 +656,19 @@ int capture_main(int argc, char** argv) {
         fprintf(stderr, "[capture]   ramht=0x%08X pramin_base=0x%08X zpass count %u\n",
                 c->ramht, c->pramin_base, c->zpass_count);
         fprintf(stderr, "[capture]   overlay buffer=%X %s at 0x%08X pitch=%u in %ux%u out %u,%u %ux%u key %s\n",
-                nv.pvideo_regs[xbox::pvideo::BUFFER / 4], o.enabled ? "on" : "off", o.address, o.pitch,
+                sys.hw->nv2a.pvideo_regs[xbox::pvideo::BUFFER / 4], o.enabled ? "on" : "off", o.address, o.pitch,
                 o.in_width, o.in_height, o.out_x, o.out_y, o.out_width, o.out_height, o.color_key ? "on" : "off");
     };
 
     const char* end = "steps";
     bool captured_last = false;
+    // Guest time across relaunches: each machine's clock starts at zero, so
+    // the time of those before is added (--press-ms, --capture-every-ms,
+    // --guest-seconds and the RESULT count the whole run).
+    uint64_t guest_base = 0;
+    auto guest_ticks = [&]() { return guest_base + sys.hw->device_time; };
+    std::string relaunches;   // for the RESULT: the images relaunched into
+    unsigned relaunch_count = 0;
     uint64_t next_ms_capture = opt.capture_every_ms;   // --capture-every-ms: the next guest ms
     // Debug: XERMU_TRACE_AT_STEP=N enables the instruction trace once step N
     // is reached, then runs XERMU_TRACE_INSNS (default 4000) instructions at a
@@ -716,7 +734,7 @@ int capture_main(int argc, char** argv) {
             pad.buttons = 0;
             std::fill(std::begin(pad.analog), std::end(pad.analog), uint8_t(0));
             std::fill(std::begin(pad.thumb), std::end(pad.thumb), int16_t(0));
-            const uint64_t now_ms = sys.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
+            const uint64_t now_ms = guest_ticks() * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
             for (const auto& p : opt.presses) {
                 const uint64_t at = p.ms ? now_ms : step;
                 if (at < p.step || at >= uint64_t(p.step) + p.len) continue;
@@ -742,14 +760,14 @@ int capture_main(int argc, char** argv) {
             end = "powered-off";
             break;
         }
-        xbox::run_gpu_pusher(renderer, nv);
+        xbox::run_gpu_pusher(renderer, sys.hw->nv2a);
         captured_last = false;
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
             capture("");
             captured_last = true;
         }
         if (opt.capture_every_ms) {   // the first step at or past each multiple of T guest ms
-            const uint64_t now_ms = sys.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
+            const uint64_t now_ms = guest_ticks() * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
             if (now_ms >= next_ms_capture) {
                 const uint64_t at = now_ms / opt.capture_every_ms * opt.capture_every_ms;
                 char name[32];
@@ -761,17 +779,37 @@ int capture_main(int argc, char** argv) {
         }
         if (!alive) {
             end = "halted";
-            // A relaunch (XLaunchNewImage) is not followed here: say where to.
+            // A relaunch (XLaunchNewImage): under HLE the image it names
+            // boots, as in the frontend (relaunch.hpp), and the run goes on.
             if (sys.hle_heap.relaunch.pending) {
                 end = "relaunch";
-                const xbox::RelaunchPlan plan = xbox::plan_relaunch(sys.hle_heap.relaunch, sys.hle_heap.fs, cfg);
+                const xbox::RelaunchPlan plan = xbox::plan_relaunch_carrying(sys.hle_heap, *sys.exec, cfg);
+                const bool follow = plan.ok && !xkernel && relaunch_count < 16;
                 fprintf(stderr, "%s%s\n", plan.message.c_str(),
-                        plan.ok ? " (not followed by the capture)" : "");
+                        plan.ok && !follow ? " (not followed by the capture)" : "");
+                if (follow) {
+                    capture("_relaunch");   // the last image before it
+                    guest_base += sys.hw->device_time;
+                    vkDeviceWaitIdle(vk.device);
+                    renderer.attach_guest_ram(nullptr, 0);   // detach before the RAM goes
+                    sys.shutdown();
+                    pusher_sync = xbox::PusherSync();
+                    sys = xbox::XboxSystem();
+                    ++relaunch_count;
+                    relaunches += (relaunches.empty() ? "" : ",") +
+                                  (plan.cfg.image_nt_path.empty() ? plan.cfg.xbe_path : plan.cfg.image_nt_path);
+                    printf("[capture] step %u: relaunch %u into %s\n", step, relaunch_count,
+                           plan.cfg.image_nt_path.empty() ? plan.cfg.xbe_path.c_str() : plan.cfg.image_nt_path.c_str());
+                    if (!xbox::boot_hle(sys, plan.cfg)) { end = "boot-failed"; break; }
+                    if (!attach_machine()) { end = "vulkan-failed"; break; }
+                    end = "steps";
+                    continue;
+                }
             }
             break;
         }
         double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-        const double guest = double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND;
+        const double guest = double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND;
         if (opt.progress && step % opt.progress == 0)
             printf("[capture] progress step=%u guest=%.3f seconds=%.2f\n", step, guest, secs);
         if (opt.time_limit > 0 && secs >= opt.time_limit) { end = "time-limit"; break; }
@@ -784,12 +822,13 @@ int capture_main(int argc, char** argv) {
     printf("[capture] texture cache RAM watch: %llu write faults\n",
            (unsigned long long)sys.exec->ram_watch_faults.load());
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
-           "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s\n",
-           end, step, images, sys.exec->ctx.eip, secs, double(sys.hw->device_time) / xbox::DEVICE_TICKS_PER_SECOND,
+           "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
+           end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND,
            c->stat_methods, c->stat_draws, c->stat_clears,
            c->stat_batches, c->error, renderer.ram_imported ? "imported" : "mirrored",
            (unsigned long long)sys.exec->poll_skipped, xbox::ide_timing_name(sys.hw->ide_timing),
-           xbox::video_standard_name(sys.hw->video_standard), sys.hw->pal60 ? "+pal60" : "");
+           xbox::video_standard_name(sys.hw->video_standard), sys.hw->pal60 ? "+pal60" : "",
+           relaunch_count, relaunches.empty() ? "" : " into=", relaunches.c_str());
     fflush(stdout);
 
     vkDeviceWaitIdle(vk.device);
