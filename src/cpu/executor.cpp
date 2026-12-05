@@ -316,9 +316,11 @@ bool Executor::init(MmioMap* mmio) {
     if (!cc.init()) return false;
 
     // Pre-generate shared MMIO slow-path helpers into the helper page.
-    // Cycle time (GuestContext::cycle_time): off unless XERMU_CYCLE_TIME=1.
+    // Cycle time (GuestContext::cycle_time): cycle_time_default, unless
+    // XERMU_CYCLE_TIME is 1 (on) or 0 (off).
     const char* cycle_env = std::getenv("XERMU_CYCLE_TIME");
-    const bool cycle_time = cycle_env && *cycle_env == '1';
+    const bool cycle_time = cycle_env && (*cycle_env == '1' || *cycle_env == '0') ? *cycle_env == '1'
+                                                                                 : cycle_time_default;
     generate_shared_stubs(cc.helper_page, HELPER_PAGE_BYTES, stubs, cycle_time);
     ibtc_.resize(GuestContext::IBTC_SIZE);
     ibtc_clear();

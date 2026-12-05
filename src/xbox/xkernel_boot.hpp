@@ -226,6 +226,9 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
     // development kit's 128 MB).
     XboxOptions options = cfg.options;
     if (!options.ram_size) options.ram_size = 64u << 20;
+    // Guest kernels run with cycle time (the P6 table, not yet calibrated
+    // against hardware); XERMU_CYCLE_TIME=0 turns it off.
+    options.cycle_time = true;
     if (!apply_ram_size(*sys.exec, options)) {
         say("[xkernel] unsupported RAM size");
         return false;

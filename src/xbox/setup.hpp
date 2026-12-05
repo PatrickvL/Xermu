@@ -166,6 +166,12 @@ struct XboxOptions {
     // XERMU_PAL60 in the environment set the defaults.
     VideoStandard video_standard = video_standard_from_env();
     bool pal60 = pal60_from_env();
+    // CPU time from the Pentium III cycles of the guest's instructions
+    // (cycle time, src/cpu/cycle_cost.hpp) rather than a step per trace
+    // dispatch.  boot_xkernel sets it: the guest kernels run with cycle
+    // time, the HLE kernel without it for now.  XERMU_CYCLE_TIME=1 or =0
+    // in the environment overrides it.
+    bool cycle_time = false;
 };
 
 // The RAM sizes an Xbox can have: 64 MB (retail), 128 MB (development
@@ -549,6 +555,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     exec.device_commit_user = hw;
 
     hw->pci.init_xbox_devices();
+    exec.cycle_time_default = opts.cycle_time;
     exec.init(&hw->mmio);
     hw->bars.attach(&exec, &hw->mmio, &hw->pci);
     // Port I/O takes bus time (io_timing.hpp): LPC-class unless registered

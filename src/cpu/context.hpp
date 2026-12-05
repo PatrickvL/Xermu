@@ -268,7 +268,8 @@ struct alignas(16) GuestContext {
     uint32_t  nm_wait   = 0;
     bool      nm_checks = false;
 
-    // Cycle time (XERMU_CYCLE_TIME, off by default): every trace exit, taken
+    // Cycle time (Executor::cycle_time_default: on under guest kernels;
+    // XERMU_CYCLE_TIME=1/0 overrides): every trace exit, taken
     // or linked, subtracts the estimated Pentium III cycles of the guest
     // instructions it ran (cycle_cost.hpp) from cycles_left; budget-checked
     // back edges and the indirect branch cache follow a link only while

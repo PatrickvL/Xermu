@@ -175,6 +175,9 @@ struct Executor {
     // 0xF0000000 in page walks, and the run loop's spin-loop heuristics
     // (fast-forwarding delay loops, yielding stale spins, burst ticks).
     bool           xbox = true;
+    // Cycle time (GuestContext::cycle_time) unless the environment says
+    // otherwise: XERMU_CYCLE_TIME=1 turns it on, =0 off.
+    bool           cycle_time_default = false;
 
     // Instruction trace, logged at LogLevel info (see InsnTrace).  The
     // XERMU_INSN_TRACE environment variable ("translate" or "execute")
