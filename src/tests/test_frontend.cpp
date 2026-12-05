@@ -764,11 +764,14 @@ static void test_title_alerts() {
     CHECK(parked_thread_line("completion routine return", 0x103, 0x30, 0) ==
           "A title thread stopped: unhandled completion routine return (0x00000103) at 0x00000030; "
           "the title may not continue");
+    CHECK(missing_files_line("D:\\tracks\\_EATrax1.xwb", 1) == "The title could not open D:\\tracks\\_EATrax1.xwb (missing on D:)");
+    CHECK(missing_files_line("D:\\a", 3) == "The title could not open D:\\a (2 more missing on D:)");
     // One alert per kind: a repeat updates it, a dismissed one stays dismissed.
     UiState ui;
     ui.alert("thread", "a");
     ui.alert("thread", "b");
-    CHECK(ui.alerts.size() == 1 && ui.alerts[0].text == "b");
+    ui.alert("missing", "m");
+    CHECK(ui.alerts.size() == 2 && ui.alerts[0].text == "b");
     ui.alerts[0].dismissed = true;
     ui.alert("thread", "c");
     CHECK(ui.alerts[0].dismissed && ui.alerts[0].text == "b");

@@ -1176,7 +1176,7 @@ struct App {
     void stop_title() {
         log_run_time();
         ui.alerts.clear();
-        alert_parked_seen = 0;
+        alert_parked_seen = alert_misses_seen = 0;
         library_over_title = false;
         netplay.reset();   // the next machine's frame count starts over
         background_paused = pad_paused = false;
@@ -1486,7 +1486,7 @@ struct App {
         const uint32_t frames = std::atomic_ref<uint32_t>(hw.nv2a.diag_scanouts).load(std::memory_order_relaxed) +
                                 std::atomic_ref<uint32_t>(hw.nv2a.diag_overlay_frames).load(std::memory_order_relaxed);
         const uint32_t misses = boot_mode == xbox::BootMode::Hle ? sys.hle_heap.fs.dvd_misses() : 0;
-        alert_title();
+        alert_title(secs, misses);
         switch (title_watch.check(secs, frames, misses)) {
         case frontend::TitleWatch::Notice::None: break;
         case frontend::TitleWatch::Notice::MissingData: {
@@ -1545,10 +1545,12 @@ struct App {
     }
 
     // One-line alerts while the title runs (frontend/stop_reason.hpp): a
-    // title thread that stopped on what nothing handled (HLE).  What
-    // happened only, no guessed cause; dismissible.
-    uint32_t alert_parked_seen = 0;
-    void alert_title() {
+    // title thread that stopped on what nothing handled (HLE), and, once
+    // it has run a while, files it could not open on D:.  What happened
+    // only, no guessed cause; dismissible.
+    static constexpr double kMissAlertSeconds = 20.0;
+    uint32_t alert_parked_seen = 0, alert_misses_seen = 0;
+    void alert_title(double secs, uint32_t misses) {
         if (boot_mode != xbox::BootMode::Hle) return;
         const uint32_t parked = sys.hle_heap.seh_parked.count.load(std::memory_order_acquire);
         if (parked > alert_parked_seen) {
@@ -1560,6 +1562,15 @@ struct App {
             }
             ui.alert("thread", line);
             alert_parked_seen = parked;
+        }
+        if (misses > alert_misses_seen && secs >= kMissAlertSeconds) {
+            const std::string line = frontend::missing_files_line(sys.hle_heap.fs.first_dvd_miss(), misses);
+            if (alert_misses_seen == 0) {
+                log(("[ui] " + line).c_str());
+                xlog::print(xlog::Level::warning, "[ui] %s\n", line.c_str());
+            }
+            ui.alert("missing", line);
+            alert_misses_seen = misses;
         }
     }
 

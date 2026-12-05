@@ -124,4 +124,13 @@ inline std::string parked_thread_line(const std::string& what, uint32_t code, ui
     return s + "; the title may not continue";
 }
 
+// The running bar's line for files a title could not open on D:: the miss
+// only, not what it may have caused.
+inline std::string missing_files_line(const std::string& first, uint32_t misses) {
+    std::string s = "The title could not open " + (first.empty() ? std::string("a file on D:") : first);
+    if (misses > 1) s += " (" + std::to_string(misses - 1) + " more missing on D:)";
+    else s += " (missing on D:)";
+    return s;
+}
+
 } // namespace frontend
