@@ -193,6 +193,10 @@ void main() {
     uint clip_h = gpu.data[CTL_BATCH_SURFACE + 6u];
     uint x = gl_GlobalInvocationID.x, y = gl_GlobalInvocationID.y;
     if (x >= clip_x + clip_w || y >= clip_y + clip_h) return;
+    // Drawn rows (ROWS_DRAWN_DW): the load starts the batch with none; the
+    // store skips the rows no fragment reached (it would write nothing).
+    if (mode == 0u && x == 0u) gpu.data[ROWS_DRAWN_DW + y % MAX_ROWS] = 0u;
+    if (mode == 1u && gpu.data[ROWS_DRAWN_DW + y % MAX_ROWS] == 0u) return;
     uint s = max(scale, 1u);
     ivec2 rt_size = imageSize(rt);
     if (int((x + 1u) * s) > rt_size.x || int((y + 1u) * s) > rt_size.y) return;

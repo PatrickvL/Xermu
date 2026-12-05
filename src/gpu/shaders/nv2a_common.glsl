@@ -59,6 +59,11 @@ CONST uint DRAW_CMD_DW    = 0x10000 / 4;
 CONST uint DRAW_STATE_DW  = 0x20000 / 4;
 CONST uint VS_PROGRAM_DW  = 0xA0000 / 4;           // 136 slots × 4 dwords
 CONST uint VS_CONST_DW    = VS_PROGRAM_DW + 136 * 4; // 192 × vec4
+// The batch's drawn surface rows, one dword each (row y at y % MAX_ROWS):
+// the load pass zeroes them, every live fragment sets its row, the store
+// pass skips the rows still 0 (nothing to write back there).
+CONST uint ROWS_DRAWN_DW  = VS_PROGRAM_DW + 0x4000;   // (byte 0xB0000)
+CONST uint MAX_ROWS       = 4096;
 CONST uint MAX_DRAWS      = 1024;
 // Per draw, after the draw commands: carryover slot [2:0], value buffer
 // [3], outputs initialised from the carried values [31:16].

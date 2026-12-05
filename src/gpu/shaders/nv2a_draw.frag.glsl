@@ -1330,6 +1330,8 @@ void main() {
     g_zoffset = polygon_offset(prim, control0);
     if (!depth_range_test(control0)) live = false;
 
+    // Its surface row is drawn (the store pass writes back only those).
+    if (live) gpu_rw.data[ROWS_DRAWN_DW + (uint(p.y) / max(scale, 1u)) % MAX_ROWS] = 1u;
 #ifndef NV2A_PORTABLE
     beginInvocationInterlockARB();
     raster_ops(p, color, live, x, zkind, depth_test, stencil_test, control0);
