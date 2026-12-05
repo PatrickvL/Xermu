@@ -517,7 +517,14 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         // the trace's start, and the run loop's spin heuristics would judge
         // the trace's code after the CLI/STI; such a trace stays the stop
         // alone, as before.
-        if (e.cycle_time && (insn.mnemonic == ZYDIS_MNEMONIC_CLI || insn.mnemonic == ZYDIS_MNEMONIC_STI) &&
+        // STI only with another instruction of the trace after it: an STI
+        // that sets IF lets interrupts in only after the next instruction
+        // (the interrupt shadow), and interrupts are taken between
+        // dispatches, so that instruction must run in this one.  (An STI
+        // that finds an interrupt waiting takes the stop, and the run loop
+        // runs the next instruction alone before taking it.)
+        if (e.cycle_time && (insn.mnemonic == ZYDIS_MNEMONIC_CLI ||
+                             (insn.mnemonic == ZYDIS_MNEMONIC_STI && insn_idx + 1 < n_insns)) &&
             guest_pc != guest_eip) {
             const uint32_t arg = (insn.mnemonic == ZYDIS_MNEMONIC_STI ? 0x80000000u : 0u) |
                                  (e.cyc_exit & 0x7FFFFFFFu);

@@ -189,6 +189,7 @@ void Executor::handle_privileged() {
 
     case ZYDIS_MNEMONIC_STI:
         last_priv_ = PrivKind::if_flag;
+        if (!ctx.virtual_if) irq_shadow_ = true;   // the interrupt shadow (executor.hpp)
         ctx.virtual_if = true;
         ctx.eip += insn.length;
         return;

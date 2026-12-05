@@ -7,17 +7,16 @@
 ; generic modes; and without cycle time (if_inline_steps), where they stay
 ; privileged stops.
 ;
-; No STI interrupt shadow is modelled: an interrupt waiting when STI sets IF
-; is delivered before the next instruction (tests 4 and 5 pin that; on
-; hardware STI; CLI would not take it, and STI; HLT would take it after the
-; HLT).
+; The STI interrupt shadow: an STI that sets IF lets an interrupt waiting in
+; only after the next instruction (Intel SDM, STI).
 ;
 ; Tests:
 ;   1-3. The guest's status flags pass CLI/STI unchanged; IF reads back.
-;   4.   STI; CLI with IRQ 0 waiting: the interrupt is taken (no shadow).
-;   5.   STI; HLT with IRQ 0 waiting: taken before the HLT, which then waits
-;        for the next one (no shadow).
-;   6.   A loop of CLI/STI pairs with the PIT running: every iteration counted.
+;   4.   STI; CLI with IRQ 0 waiting: not taken (the shadow covers the CLI).
+;   5.   STI; HLT with IRQ 0 waiting: the HLT runs, then the interrupt is
+;        taken at once (the STI; HLT idiom).
+;   6.   STI; NOP; CLI with IRQ 0 waiting: taken after the NOP.
+;   7.   A loop of CLI/STI pairs with the PIT running: every iteration counted.
 ; ===========================================================================
 
 %include "harness.inc"
@@ -112,7 +111,7 @@ start:
     mov eax, 102
     hlt
 
-; === 4. STI; CLI with IRQ 0 waiting: taken between them (no shadow) ===
+; === 4. STI; CLI with IRQ 0 waiting: not taken (shadow) ===
 .t4:
     mov al, 0x34        ; PIT ch0, lo/hi, mode 2
     out 0x43, al
@@ -127,18 +126,28 @@ start:
     sti
     cli
     mov eax, [timer_count]
-    ASSERT_EQ eax, 1
+    ASSERT_EQ eax, 0
 
-; === 5. STI; HLT with IRQ 0 waiting: taken first, HLT waits for the next ===
+; === 5. STI; HLT with IRQ 0 waiting: the HLT, then the interrupt ===
+; (IRQ 0 still waits from test 4.)
     WAIT_IRR0
     mov dword [timer_count], 0
     sti
     hlt
     cli
     mov eax, [timer_count]
-    ASSERT_EQ eax, 2
+    ASSERT_EQ eax, 1
 
-; === 6. CLI/STI pairs in a loop, the PIT running ===
+; === 6. STI; NOP; CLI with IRQ 0 waiting: taken after the NOP ===
+    WAIT_IRR0
+    mov dword [timer_count], 0
+    sti
+    nop
+    cli
+    mov eax, [timer_count]
+    ASSERT_EQ eax, 1
+
+; === 7. CLI/STI pairs in a loop, the PIT running ===
     mov dword [timer_count], 0
     xor edx, edx
     mov ecx, 1000000

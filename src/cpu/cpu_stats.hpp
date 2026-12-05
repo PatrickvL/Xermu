@@ -69,6 +69,7 @@ struct CpuStats {
         TICK_HALTED,           // those of them while the CPU is halted (HLT until an interrupt)
         INLINE_IF,             // CLI/STI run in the trace (if_inline_helper)
         INLINE_IF_STOP,        // CLI/STI that fell back to the privileged stop
+        IRQ_SHADOW,            // interrupts held for the instruction after an STI (its shadow)
         COUNT
     };
     // The busiest returns to the run loop: (trace start << 32 | next EIP).

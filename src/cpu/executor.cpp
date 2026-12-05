@@ -454,6 +454,7 @@ void Executor::reset_translations() {
     ibtc_clear();
     link_miss_clear();
     tcache.clear();
+    step_traces_.clear();
     cc.reset();
     arena.reset();
     for (auto& list : page_traces_) list.clear();
@@ -1178,9 +1179,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             result = RunExit::exit_requested;
             break;
         }
-        // Deliver pending hardware IRQs at trace boundaries.
+        // Deliver pending hardware IRQs at trace boundaries.  In an STI's
+        // interrupt shadow (irq_shadow_, the first boundary after it) an
+        // interrupt waits until the next instruction has run alone
+        // (step_one).
+        const bool shadow = irq_shadow_;
+        irq_shadow_ = false;
         bool has_irq = irq_check ? irq_check(irq_user) : (pending_irq != 0);
-        if (has_irq && ctx.virtual_if) {
+        const bool step_one = shadow && has_irq && ctx.virtual_if;
+        if (step_one && stats) stats->add(CpuStats::IRQ_SHADOW);
+        if (has_irq && ctx.virtual_if && !step_one) {
             uint8_t vector;
             if (irq_ack) {
                 vector = irq_ack(irq_user);
@@ -1202,6 +1210,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (stats) cpu_stats_tick();
 
         if (eip == stop_at_eip) {
+            irq_shadow_ = shadow;   // still before the instruction
             result = RunExit::exit_requested;
             break;
         }
@@ -1247,7 +1256,13 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Lookup trace in cache.  The cache is keyed by virtual address;
         // after a page-table change the code there may be different.
-        Trace* t = tcache.lookup(eip);
+        Trace* t = nullptr;
+        if (step_one) {
+            const auto it = step_traces_.find(eip);
+            if (it != step_traces_.end()) t = it->second;
+        } else {
+            t = tcache.lookup(eip);
+        }
         bool fresh = false;  // built in this iteration
 
         if (t && !t->valid) t = nullptr;
@@ -1256,13 +1271,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         if (t && t->self_check && !self_check_ok(t)) {
             if (stats) stats->add(CpuStats::SELF_CHECK_CHANGED);
             t->valid = false;
-            tcache.invalidate(eip);
+            if (!step_one) tcache.invalidate(eip);
             t = nullptr;
         }
         if (t && t->code_pa != code_pa) {
             t->valid = false;
-            unlink_targets({ eip });
-            ibtc_clear();
+            if (!step_one) {
+                unlink_targets({ eip });
+                ibtc_clear();
+            }
             t = nullptr;
         }
 
@@ -1325,9 +1342,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                     (is_self_check_page(code_pa) ||
                                      is_self_check_page(next_code_page(eip, code_pa)));
             builder.end_after_store = self_check;
-            builder.follow = !self_check && insn_trace_ != InsnTrace::execute;
-            t = builder.build(eip, code_ptr, code_len, ram,
-                              cc, arena, &ctx);
+            builder.follow = !self_check && insn_trace_ != InsnTrace::execute && !step_one;
+            // In the STI shadow: the next instruction alone.
+            const uint32_t max_insns = builder.max_insns;
+            auto build = [&] {
+                if (step_one) builder.max_insns = 1;
+                Trace* r = builder.build(eip, code_ptr, code_len, ram, cc, arena, &ctx);
+                builder.max_insns = max_insns;
+                return r;
+            };
+            t = build();
             if (!t) {
                 // Code cache or arena full — flush and retry once.
                 static int flush_count = 0;
@@ -1337,8 +1361,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 reset_translations();
                 prev_trace = nullptr;
                 // Retry build after flush
-                t = builder.build(eip, code_ptr, code_len, ram,
-                                  cc, arena, &ctx);
+                t = build();
                 if (!t) {
                     static int build_fail_count = 0;
                     if (build_fail_count < 3) {
@@ -1352,7 +1375,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 }
             }
             if (on_translated) on_translated(*this, eip, translated_user);
-            tcache.insert(t);
+            if (step_one) step_traces_[eip] = t;
+            else          tcache.insert(t);
             fresh = true;
             ++ff_epoch_;
             ++traces_built;
@@ -1362,7 +1386,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             // then build it again from the new bytes.
             if (!register_trace_code(t, code_pa, code_ptr)) {
                 t->valid = false;
-                tcache.invalidate(eip);
+                if (!step_one) tcache.invalidate(eip);
+                irq_shadow_ = shadow;   // the shadow holds until the instruction runs
                 ++stale_builds;
                 continue;
             }
@@ -1372,7 +1397,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // skip below).  Recognised when built, before anything links to it:
         // it is entered through the run loop only, so that every entry is
         // skipped (a linked entry would run all its iterations).
-        if (xbox && t->countdown == 0 && t->links_to_self()) {
+        if (xbox && !step_one && t->countdown == 0 && t->links_to_self()) {
             int8_t disp = 0;
             t->countdown = in_ram(code_pa, t->guest_len) &&
                            stack_countdown(phys + code_pa, t->guest_len, disp) ? 2 : 1;
@@ -1381,7 +1406,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
 
         // Indirect branch cache: dynamic exits to this EIP may now jump here
         // directly (the mapping was just checked).
-        if (ctx.link_back_edges && !is_hooked(eip) && !t->self_check && t->countdown != 2) {
+        if (ctx.link_back_edges && !step_one && !is_hooked(eip) && !t->self_check && t->countdown != 2) {
             GuestContext::IbtcEntry& ent = ibtc_[eip & (GuestContext::IBTC_SIZE - 1)];
             ent.eip  = eip;
             ent.host = t->host_code;
@@ -1392,8 +1417,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // these find every link without searching on every dispatch: an
         // exit whose target is built later is linked the first time it is
         // taken to that target.
-        // (Not for the execute trace: every instruction returns here.)
-        if (insn_trace_ != InsnTrace::execute) {
+        // (Not for the execute trace: every instruction returns here; nor
+        // for a one-instruction trace of the STI shadow, never linked.)
+        if (insn_trace_ != InsnTrace::execute && !step_one) {
             if (fresh)
                 try_link_trace(t);
             if (prev_trace && prev_exit_slot) {
@@ -1446,7 +1472,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // Linked loop iterations allowed in this dispatch: bounded by the
         // step limit and the next device tick, so both stay on schedule.
         uint32_t budget = 0;
-        if (ctx.link_back_edges && stop_at_eip == ~0u) {
+        if (ctx.link_back_edges && stop_at_eip == ~0u && !step_one) {
             uint64_t b = LINK_BUDGET;
             if (max_steps) b = std::min<uint64_t>(b, max_steps - steps - 1);
             if (tick_period) b = std::min<uint64_t>(b, tick_period - 1 - std::min(tick_counter, tick_period - 1));
@@ -1538,8 +1564,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 xlog::print(xlog::Level::debug, "\n");
             }
         }
-        prev_trace = t;
-        prev_exit_slot = ctx.exit_slot;
+        prev_trace = step_one ? nullptr : t;
+        prev_exit_slot = step_one ? nullptr : ctx.exit_slot;
 
         // Spin-loop detection: if the trace loops back to itself many times,
         // it's a busy-wait or memclear loop. Break out by scanning the trace

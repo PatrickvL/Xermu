@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -714,6 +715,15 @@ struct Executor {
     // MMIO accesses add to it too (MmioMap::tl_steps).
     uint64_t io_steps_ = 0;
     bool     inline_if = true;   // CLI/STI in the trace where exact (if_inline_helper)
+    // The STI interrupt shadow: an STI that sets IF (IF was clear) lets an
+    // interrupt in only after the next instruction.  The run loop's STI sets
+    // irq_shadow_; at the next boundary an interrupt waiting is held, and
+    // that one instruction runs alone (a one-instruction trace from
+    // step_traces_, never linked or cached in the IBTC), then it is taken.
+    // An STI in the trace never meets a boundary before its next
+    // instruction (TraceBuilder).
+    bool     irq_shadow_ = false;
+    std::unordered_map<uint32_t, Trace*> step_traces_;
     uint64_t io_steps_total = 0;   // statistics (tests)
     void charge_io_steps();
 

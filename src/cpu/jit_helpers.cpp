@@ -357,7 +357,7 @@ static uint32_t popf_common(GuestContext* ctx, uint32_t v) {
     ctx->virtual_if = (v & 0x200u) != 0;  // the guest's IF is virtual
     // IF 0 -> 1 with an IRQ waiting: POPF has no interrupt shadow, so it is
     // taken before the next instruction.  The JIT code ends the trace there
-    // (the run loop delivers interrupts between traces), as after STI.
+    // (the run loop delivers interrupts between traces).
     if (!was_if && ctx->virtual_if && ctx->owner && ctx->owner->irq_waiting()) ctx->irq_window = 1;
     // The value goes into host RFLAGS: no TF (host single-step) or AC
     // (host alignment checks).
@@ -388,8 +388,10 @@ void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
 // cost, so steps, ticks and cycles come out the same.  arg: bit 31 STI, the
 // rest the trace's cycles up to and including the instruction (cycle time),
 // which the stop would have charged.  Returns 0 for the stop path (nothing
-// changed).  STI models no interrupt shadow, as the stop path does not: an
-// interrupt waiting at STI is delivered before the next instruction.
+// changed).  An STI that finds an interrupt waiting takes the stop: the run
+// loop then runs the next instruction alone (the interrupt shadow) and takes
+// the interrupt after it.  Without one waiting, the next instruction is in
+// this trace (TraceBuilder), so no interrupt can come in before it.
 uint32_t if_inline_helper(GuestContext* ctx, uint32_t arg) {
     const bool sti = (arg >> 31) != 0;
     const uint32_t cyc = arg & 0x7FFFFFFFu;
