@@ -385,6 +385,31 @@ void main() {
     // in its winding); culled polygons draw nothing, and both colour pairs
     // take the facing's (the fragment shader's facing is the quad's).
     bool fill_cull = false;
+    // A zero-length line, or a triangle of zero area with a vertex behind
+    // the eye (w < 0), draws nothing, compared on a 1/16-pixel grid of the
+    // screen positions.  Vulkan clips the homogeneous positions instead,
+    // which turns opposite-sign w into wedges and rays (W_param
+    // w_mixed_join_* / w_zero_len_*: degenerate strip joins whose vertices
+    // share a screen position but carry w of opposite signs, xemu #665).
+    // The triangle's negative w is made positive, so that it is degenerate
+    // in clip space too.
+    bool flip_w = false;
+    if (line) {
+        if (all(equal(round(other.xy * 16.0), round(screen.xy * 16.0)))) fill_cull = true;
+    } else if (prim >= 5u && !fill_point && (floatBitsToUint(screen.w) & 0x80000000u) != 0u) {
+        vec4 sa = tri_s0, sb = tri_s1;
+        if (extra != 2u) {
+            sa = TRANSFORM_VERTEX(draw, stream_vertex(prim, lt + (k + 1u) % 3u));
+            sb = TRANSFORM_VERTEX(draw, stream_vertex(prim, lt + (k + 2u) % 3u));
+            screen = TRANSFORM_VERTEX(draw, last);   // (the vertex's own outputs again)
+        }
+        vec2 a = round(screen.xy * 16.0), b = round(sa.xy * 16.0), c = round(sb.xy * 16.0);
+        // (Within 2^20 pixels, where the products stay finite and exact
+        // enough: a far vertex, x / w ~ 1e36, is no degenerate join.)
+        vec2 m = max(max(abs(a), abs(b)), abs(c));
+        flip_w = max(m.x, m.y) < 16777216.0 &&
+                 (b.x - a.x) * (c.y - a.y) == (c.x - a.x) * (b.y - a.y);
+    }
     if (near_far) {
         float zlo = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zhi = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
         vec3 zs = extra != 0u ? vec3(tri_z, screen.z) : line ? vec3(other.z, screen.z, screen.z) : vec3(screen.z);
@@ -451,6 +476,7 @@ void main() {
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
     float w = clamp_away_zero_inf(screen.w);
+    if (flip_w) w = abs(w);
     // An infinite screen position (an RCC result of 2^64 times a large x)
     // is drawn as a far but finite one: the hardware draws the triangle
     // towards it (W_param rcc_w_zero_inf_*), where Vulkan would drop it.
