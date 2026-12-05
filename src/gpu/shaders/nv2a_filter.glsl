@@ -8,7 +8,7 @@
 // ---------------------------------------------------------------------------
 
 // The 8-bit weight of a texel-space fraction in [0, 1): truncated to k / 256.
-uint nv_filter_weight(float frac) { return uint(floor(frac * 256.0)); }
+uint nv_filter_weight(float frac) { return uint(floor(frac * 256.0f)); }
 
 // S from a host sampler's filtered unorm value v = S / (255 * 65536) (up to
 // the sampler's rounding error): round(v * 16711680), exactly as if in
@@ -18,7 +18,7 @@ uint nv_filter_weight(float frac) { return uint(floor(frac * 256.0)); }
 // that decide S: a float has 24, S needs 24 plus the error's.)
 uint nv_unorm_sum(float v) {
     uint b = floatBitsToUint(v);
-    if (v <= 0.0) return 0u;
+    if (v <= 0.0f) return 0u;
     int e = int((b >> 23) & 0xFFu) - 127;
     uint m = ((b & 0x7FFFFFu) | 0x800000u) * 255u;
     int sh = 7 - e;
