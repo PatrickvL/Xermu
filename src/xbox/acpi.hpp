@@ -11,7 +11,14 @@
 //                  HalpSciIsr, Xbox Linux xbox-extsmi.c)
 //   0x8022-0x8023  GPE0_EN (bit 1 enables EXTSMI)
 //   0x80C0-0x80D9  GPIO registers (stored; 0x80D6 is the aspect-ratio
-//                  output in xemu)
+//                  output in xemu).  0x80C0 bit 5 reads the TV encoder's
+//                  field: it changes with every vblank.  D3D's vblank
+//                  handler reads it for D3DDevice_GetDisplayFieldStatus
+//                  (the field is the bit inverted), and XMV playback waits
+//                  for an even field before it starts its clock (AMF
+//                  Bowling 2004, Half-Life 2).  The level in progressive
+//                  modes and which level is the even field are not known
+//                  from hardware; xemu toggles the bit on every read.
 //   the rest of 0x8000-0x80FF: kept and read back (little endian, any
 //                  size), no function modelled.  The X-codes write 0x8049
 //                  (0x08) and 0x8026 (0x01); Cromwell also writes 0x8028
@@ -59,6 +66,8 @@ struct AcpiState {
     PicPair* pic         = nullptr;   // the SCI's interrupt controller
     bool     sci_level   = false;
     uint8_t  gpio[26]    = {};
+    static constexpr uint8_t GPIO_FIELD = 0x20;   // 0x80C0 bit 5: the encoder's field
+    const uint64_t* vblank_count = nullptr;       // the NV2A's vblanks (the field's source)
     uint8_t  other[256]  = {};  // the unmodelled registers, by offset
     uint32_t tmr_msb_seen = 0;  // the timer's bit 31 when TMR_STS was last brought up to date
 
@@ -145,7 +154,10 @@ inline void acpi_gpe0_write(uint16_t port, uint32_t val, unsigned size, void* us
 
 inline uint32_t acpi_gpio_read(uint16_t port, unsigned /*size*/, void* user) {
     const unsigned i = port - 0x80C0u;
-    return i < 26 ? static_cast<AcpiState*>(user)->gpio[i] : 0;
+    const auto* s = static_cast<const AcpiState*>(user);
+    if (i == 0 && s->vblank_count)
+        return (s->gpio[0] & ~AcpiState::GPIO_FIELD) | ((*s->vblank_count & 1) ? AcpiState::GPIO_FIELD : 0);
+    return i < 26 ? s->gpio[i] : 0;
 }
 inline void acpi_gpio_write(uint16_t port, uint32_t val, unsigned /*size*/, void* user) {
     const unsigned i = port - 0x80C0u;

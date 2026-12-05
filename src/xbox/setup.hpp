@@ -777,6 +777,7 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->acpi.clock = &hw->device_time;
     hw->acpi.sub_tick = &exec.tick_counter;
     hw->acpi.pic = &hw->pic;
+    hw->acpi.vblank_count = &hw->nv2a.vblank_count;
     hw->smbus.extsmi = [](void* a) { static_cast<AcpiState*>(a)->extsmi(); };
     hw->smbus.extsmi_user = &hw->acpi;
     hw->bars.add_io(0, 1, 0, 0, {

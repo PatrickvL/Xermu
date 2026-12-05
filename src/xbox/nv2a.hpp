@@ -409,6 +409,9 @@ struct Nv2aState {
 
     // PCRTC vblank
     uint32_t vblank_counter = 0;
+    // Vblanks since power-on: the TV encoder's field alternates with each
+    // (ACPI GPIO 0x80C0 bit 5, acpi.hpp).
+    uint64_t vblank_count = 0;
     // Ticks between vblanks without a device clock (unit tests).
     static constexpr uint32_t VBLANK_PERIOD = 600;
     // The refresh rate, refresh_num / refresh_den Hz: 60000/1001 (59.94 Hz,
@@ -555,6 +558,7 @@ struct Nv2aState {
         }
         if (++vblank_counter >= vblank_period()) {
             vblank_counter = 0;
+            ++vblank_count;
             if ((pcrtc_regs[pcrtc::INTR_EN / 4] & 1) && !(pcrtc_regs[pcrtc::INTR / 4] & 1)) {
                 pcrtc_regs[pcrtc::INTR / 4] |= 1;
             }

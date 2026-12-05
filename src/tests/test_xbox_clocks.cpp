@@ -8,6 +8,8 @@
 //   - the video standard: the EEPROM's 0x58 value and checksum, and the
 //     vblank rate (59.94 Hz NTSC, 50 Hz PAL-I, then what the Conexant
 //     encoder's programmed timing gives).
+//   - the TV encoder's field (ACPI GPIO 0x80C0 bit 5) changes with every
+//     vblank and holds between them.
 // The ticks are driven by hand (hw_tick_callback), as the run loop does.
 #include "xbox/setup.hpp"
 
@@ -256,12 +258,39 @@ void test_video_standard() {
 
 } // namespace
 
+// D3D's vblank handler reads the field at 0x80C0 bit 5; XMV playback waits
+// for an even field before its clock starts, so a level stuck at one value
+// stalls every movie.
+void test_encoder_field() {
+    std::printf("encoder field\n");
+    Machine m;
+    // To the first vblank.
+    while (true) { xbox::hw_tick_callback(m.hw.get()); if (m.hw->nv2a.vblank_counter == 0) break; }
+    uint32_t prev = m.exec->io_read(0x80C0, 1) & 0x20, changes = 0, steady = 1;
+    for (int field = 0; field < 8; ++field) {
+        for (int i = 0; i < 1000; ++i) {        // a few reads within the field: the level holds
+            xbox::hw_tick_callback(m.hw.get());
+            if (m.hw->nv2a.vblank_counter == 0) break;
+            steady &= (m.exec->io_read(0x80C0, 1) & 0x20) == prev;
+        }
+        while (m.hw->nv2a.vblank_counter != 0) xbox::hw_tick_callback(m.hw.get());
+        const uint32_t now = m.exec->io_read(0x80C0, 1) & 0x20;
+        changes += now != prev;
+        prev = now;
+    }
+    check(changes == 8, "0x80C0 bit 5 changes at each of 8 vblanks");
+    check(steady == 1, "0x80C0 bit 5 holds between vblanks");
+    m.exec->io_write(0x80C0, 0x01, 1);          // the other bits stay stored
+    check((m.exec->io_read(0x80C0, 1) & ~0x20u) == 0x01, "0x80C0's other bits read back");
+}
+
 int main() {
     test_pm_timer_rate();
     test_pit_rate();
     test_pm_timer_against_pit();
     test_realtime_pacing();
     test_video_standard();
+    test_encoder_field();
     std::printf("%s (%d failure%s)\n", g_failures ? "FAIL" : "PASS", g_failures, g_failures == 1 ? "" : "s");
     return g_failures ? 1 : 0;
 }
