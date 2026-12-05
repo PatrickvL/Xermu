@@ -1771,7 +1771,7 @@ struct App {
         // are over the title (which is paused then): the mappers still run
         // for the Input tab's preview, the guest gets nothing.
         const bool ui_has_pad = ui.show_quick_menu || ui.show_settings || ui.browser.open || ui.confirm_restart ||
-                                library_over_title;
+                                ui.show_shortcuts || library_over_title;
         const bool live = state == AppState::Running && sys.hw;
         const uint64_t now = SDL_GetTicks();
         for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
@@ -1901,6 +1901,10 @@ struct App {
         case A::NextDisc: next_disc(); return true;
         case A::Power: press_power(); return true;
         case A::Quit: quit_requested = true; return true;
+        case A::Shortcuts:
+            ui.show_shortcuts = !ui.show_shortcuts;
+            if (ui.show_shortcuts) capture_mouse(false);
+            return true;
         case A::ReleaseMouse:
         case A::Count: break;
         }
@@ -2266,6 +2270,10 @@ struct ScriptHost : frontend::UiScriptHost {
         if (what == "paused") {   // yes | no: the emulation thread is paused
             detail = std::string("paused ") + (app.paused ? "yes" : "no");
             return arg == (app.paused ? "yes" : "no");
+        }
+        if (what == "shortcuts") {  // open | closed: the shortcut list
+            detail = std::string("shortcuts ") + (app.ui.show_shortcuts ? "open" : "closed");
+            return arg == (app.ui.show_shortcuts ? "open" : "closed");
         }
         if (what == "confirm") {  // open | closed: the restart confirmation
             detail = std::string("confirm ") + (app.ui.confirm_restart ? "open" : "closed");
@@ -2800,7 +2808,7 @@ int main(int argc, char** argv) {
                 if (app.library_over_title && !event.key.repeat &&
                     (app.settings.hotkeys.is(frontend::HotkeyAction::Library, key, mods) || (key == "Escape" && !mods)) &&
                     !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active &&
-                    !app.ui.confirm_restart) {
+                    !app.ui.confirm_restart && !app.ui.show_shortcuts) {
                     app.back_to_title();
                     used = true;
                     break;
@@ -2825,7 +2833,8 @@ int main(int argc, char** argv) {
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (app.mouse_captured) { app.kbm.button(event.button.button, true); used = true; }
                 else if (app.state == AppState::Running && !io.WantCaptureMouse && !app.ui.show_settings &&
-                         !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.confirm_restart) {
+                         !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.confirm_restart &&
+                         !app.ui.show_shortcuts) {
                     app.capture_mouse(true);   // this click only captures
                     used = true;
                 }
@@ -2943,13 +2952,13 @@ int main(int argc, char** argv) {
         // (update_input), however it was opened (pad, F2, the menu bar).
         {
             const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open || app.library_over_title ||
-                              app.ui.confirm_restart;
+                              app.ui.confirm_restart || app.ui.show_shortcuts;
             if (over && !app.ui_over_title) app.pause_for_ui();
             app.ui_over_title = over;
             if (app.ui.rebind.active) app.pads_wait_release = true;
             const frontend::UiState& u = app.ui;
             const bool ui_front = app.state == AppState::Menu || app.library_over_title || u.show_quick_menu || u.show_settings ||
-                                  u.browser.open || !u.error_title.empty() || u.confirm_restart;
+                                  u.browser.open || !u.error_title.empty() || u.confirm_restart || u.show_shortcuts;
             if (ui_front && !u.rebind.active && !app.pads_wait_release)
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
             else
@@ -3082,6 +3091,7 @@ int main(int argc, char** argv) {
         frontend::draw_file_browser(ui);
         frontend::draw_toasts(ui);
         frontend::draw_error(ui);
+        frontend::draw_shortcuts(ui);
         frontend::draw_restart_confirm(ui);
         ImGui::Render();
 
@@ -3144,7 +3154,7 @@ int main(int argc, char** argv) {
         // The controller menu paused the title: resume once the menu and
         // what it opened (settings, browser) are closed.
         if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open && !app.library_over_title &&
-            !ui.confirm_restart) {
+            !ui.confirm_restart && !ui.show_shortcuts) {
             app.menu_paused = false;
             app.set_paused(false);
             app.pads_wait_release = true;

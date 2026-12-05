@@ -129,6 +129,7 @@ struct UiState {
     // The controller menu (Guide, or Back + Start): the running bar's and
     // the library's actions in big buttons, reachable with a gamepad.
     bool  show_quick_menu = false;
+    bool  show_shortcuts = false;                      // the shortcut list (draw_shortcuts)
     bool  focus_library = false;                       // give the selected title the nav focus once
     // The built-in file browser (controller / Gaming Mode, instead of the
     // desktop's dialog).  `kind` is handed back with the pick (main.cpp's
@@ -203,7 +204,8 @@ void draw_toasts(UiState& ui);
 void draw_error(UiState& ui);     // modal while error_title is set (or power_no_answer)
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
-void draw_restart_confirm(UiState& ui);   // modal while confirm_restart is set (and a title runs)
+void draw_restart_confirm(UiState& ui);
+void draw_shortcuts(UiState& ui);         // the shortcut list (the Shortcuts hotkey, "?"; the menus)   // modal while confirm_restart is set (and a title runs)
 
 // The settings window's place: over a visible title the right 65 % of the
 // window, full height, translucent; else the whole window, opaque.

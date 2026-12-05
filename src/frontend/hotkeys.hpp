@@ -134,6 +134,7 @@ inline std::string chord_to_text(const KeyChord& c) {
 // As the host's menus write it: macOS "Ctrl+Option+Shift+Cmd+R" (its
 // order), Windows "Ctrl+Alt+Shift+Win+R", Linux "Ctrl+Alt+Shift+Super+R".
 inline std::string chord_display(const KeyChord& c, HostOs os = host_os()) {
+    if (c.mods == kModShift && c.key == "/") return "?";
     return hotkey_detail::with_mods(c, "Ctrl", os == HostOs::MacOS ? "Option" : "Alt", "Shift",
                                     os == HostOs::MacOS ? "Cmd" : os == HostOs::Windows ? "Win" : "Super");
 }
@@ -165,7 +166,7 @@ inline bool chord_works_while_typing(const KeyChord& c) {
     if (c.mods & (kModCtrl | kModAlt | kModSuper)) return true;
     const std::string_view k = c.key;
     if (k.size() >= 2 && (k[0] == 'F' || k[0] == 'f') && std::isdigit(static_cast<unsigned char>(k[1]))) return true;
-    for (const char* n : {"Escape", "Pause", "PrintScreen", "ScrollLock"})
+    for (const char* n : {"Escape", "Pause", "PrintScreen", "ScrollLock", "Help"})
         if (hotkey_detail::iequal(k, n)) return true;
     return false;
 }
@@ -173,7 +174,7 @@ inline bool chord_works_while_typing(const KeyChord& c) {
 // ---- The actions ----
 enum class HotkeyAction : uint8_t {
     ReleaseMouse, Library, Settings, Restart, Fullscreen, Pause, Screenshot, Overlay, Eject, NextDisc, Power, Quit,
-    Count
+    Shortcuts, Count
 };
 inline constexpr int kHotkeyCount = int(HotkeyAction::Count);
 
@@ -200,6 +201,8 @@ inline constexpr HotkeyInfo kHotkeyInfo[kHotkeyCount] = {
     {"next_disc", "Next disc", {"F8", ""}, {"F8", ""}, {"F8", ""}, "F8"},
     {"power", "Power button", {"F9", ""}, {"F9", ""}, {"F9", ""}, "F9"},
     {"quit", "Quit Xermu", {"Ctrl+Q", ""}, {"Alt+F4", ""}, {"Super+Q", ""}, nullptr},
+    // "?" (Shift+/ on most layouts) and the Help key.
+    {"shortcuts", "Shortcuts (this list)", {"Shift+/", "Help"}, {"Shift+/", "Help"}, {"Shift+/", "Help"}, nullptr},
 };
 
 struct HotkeyBinding {

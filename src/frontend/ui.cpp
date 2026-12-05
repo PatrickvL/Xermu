@@ -865,7 +865,7 @@ void draw_library(UiState& ui) {
     ImGui::SameLine();
     ImGui::TextDisabled("%s", XERMU_VERSION);
     ImGui::SameLine();
-    const float buttons_w = px(300);
+    const float buttons_w = px(330);
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - buttons_w);
     // Typing goes to the search box unless another widget is in use.
     // With a gamepad the nav focus stays in the list.
@@ -888,6 +888,9 @@ void draw_library(UiState& ui) {
     char settings_label[64];
     snprintf(settings_label, sizeof settings_label, "Settings (%s)###settings", s.hotkeys.shown(HotkeyAction::Settings).c_str());
     if (ImGui::Button(settings_label)) ui.show_settings = !ui.show_settings;
+    ImGui::SameLine();
+    if (ImGui::Button("?")) ui.show_shortcuts = true;
+    ImGui::SetItemTooltip("The shortcuts (%s)", s.hotkeys.shown_both(HotkeyAction::Shortcuts).c_str());
 
     if (ui.library_over_title) {
         // Networked play: the title keeps running behind the library.
@@ -1069,6 +1072,8 @@ void draw_running_bar(UiState& ui) {
         ui.settings->show_log = !ui.settings->show_log;
         ui.act.settings_changed = true;
     }
+    if (ImGui::MenuItem("?", key(HotkeyAction::Shortcuts).c_str(), ui.show_shortcuts)) ui.show_shortcuts = !ui.show_shortcuts;
+    ImGui::SetItemTooltip("The shortcuts");
     ImGui::Separator();
     ImGui::TextColored(kAccent, "%s", ui.title.c_str());
     if (ui.halted) {
@@ -1386,6 +1391,7 @@ void draw_quick_menu(UiState& ui) {
             if (btn("Rescan the library")) { ui.act.rescan = true; close = true; }
         }
         if (btn("Settings")) { ui.show_settings = true; close = true; }
+        if (btn("Shortcuts")) { ui.show_shortcuts = true; close = true; }
         if (btn("Fullscreen on / off")) ui.act.fullscreen = true;
         if (btn(ui.settings->show_overlay ? "Hide FPS" : "Show FPS")) {
             ui.settings->show_overlay = !ui.settings->show_overlay;
@@ -1432,6 +1438,42 @@ void draw_restart_confirm(UiState& ui) {
         ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
+}
+
+void draw_shortcuts(UiState& ui) {
+    static bool shown = false;   // last frame: take the focus when it appears
+    if (!ui.show_shortcuts) { shown = false; return; }
+    if (!shown) ImGui::SetNextWindowFocus();
+    shown = true;
+    const Hotkeys& h = ui.settings->hotkeys;
+    bool open = true;
+    if (begin_centered("Shortcuts", ImVec2(0, 0), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::BeginTable("keys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+            ImGui::TableSetupColumn("Action");
+            ImGui::TableSetupColumn("Keys");
+            ImGui::TableHeadersRow();
+            auto row = [](const char* what, const std::string& keys) {
+                ImGui::TableNextRow();
+                ImGui::TableSetColumnIndex(0);
+                ImGui::TextUnformatted(what);
+                ImGui::TableSetColumnIndex(1);
+                ImGui::TextUnformatted(keys.empty() ? "-" : keys.c_str());
+            };
+            for (int i = 0; i < kHotkeyCount; ++i) row(kHotkeyInfo[i].label, h.shown_both(HotkeyAction(i)));
+            row("Capture the mouse", "click in the game");
+            ImGui::EndTable();
+        }
+        ImGui::SeparatorText("Controller");
+        ImGui::TextUnformatted("Guide, or hold Back + Start: the controller menu");
+        ImGui::TextUnformatted("D-pad / left stick: move   A: choose   B: back / close");
+        ImGui::TextUnformatted("X on a binding: more (clear, mouse axes)");
+        ImGui::Spacing();
+        ImGui::TextColored(kDim, "Change the keys under Settings > Hotkeys.");
+        if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
+        if (ImGui::Button("Close", ImVec2(px(110), 0)) || scripted("shortcuts:Close") || cancel_pressed()) open = false;
+    }
+    ImGui::End();
+    if (!open) { ui.show_shortcuts = false; ui.focus_library = true; }
 }
 
 void UiState::open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,

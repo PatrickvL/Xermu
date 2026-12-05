@@ -140,6 +140,11 @@ def script(other, xkernel, work):
         'focus minimized', 'expect paused yes', 'focus restored', 'expect paused no',
         'key F6', 'expect paused yes', 'focus lost', 'focus gained', 'wait 1', 'expect paused yes', 'key F6',
         'expect paused no',
+        # The shortcut list: "?" (Shift+/), from the menus; it pauses like
+        # the other menus; Esc closes it.
+        'key Shift+/', 'expect shortcuts open', 'expect paused yes', 'key Escape', 'expect shortcuts closed',
+        'expect paused no', 'menu', 'click menu:Shortcuts', 'expect shortcuts open', 'click shortcuts:Close',
+        'expect shortcuts closed', 'expect paused no',
         # A controller that feeds a port pulled: paused until one is back.
         'pad attach', 'expect notice Controller connected', 'wait 1', 'pad detach',
         'expect notice paused until it is back', 'expect paused yes', 'pad attach', 'expect notice going on',

@@ -33,7 +33,7 @@
 //                             instant|accurate, present: <preset> [<monitor>],
 //                             uiscale: <percent> (in effect, font built),
 //                             picture-rect: <w> <h> (the picture in the window),
-//                             paused: yes|no, confirm: open|closed (the restart
+//                             shortcuts: open|closed, paused: yes|no, confirm: open|closed (the restart
 //                             confirmation), settings: closed|full|side (side:
 //                             the right 65 %, translucent), netplay: yes|no (with its badge))
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,

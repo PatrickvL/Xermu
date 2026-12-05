@@ -1064,6 +1064,8 @@ static void test_hotkeys() {
                         if ((i != j || si != sj) && !a.empty()) CHECK(!(a == k->bindings[size_t(j)].slot(sj)));
                     }
     }
+    CHECK(lin.shown_both(HotkeyAction::Shortcuts, HostOs::Linux) == "? / Help" && mac.shown(HotkeyAction::Shortcuts) == "?");
+    CHECK(!chord_works_while_typing(KeyChord{kModShift, "/"}) && chord_works_while_typing(KeyChord{0, "Help"}));
     Hotkeys h(HostOs::Linux);
     CHECK(h.match("F7", 0) == HotkeyAction::Eject && h.match("F7", kModCtrl) == HotkeyAction::Count);
     CHECK(h.match("F1", 0) == HotkeyAction::Library && h.match("O", kModCtrl) == HotkeyAction::Library);
