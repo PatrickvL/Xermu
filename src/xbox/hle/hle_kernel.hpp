@@ -2117,8 +2117,22 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
         if (r.device >= 0 && !r.host.empty() && !fs.title_update_hidden(r))
             st = fs.stat_host(r.host, fs.device_read_only(r.device));
         if (!st.exists) {
-            xlog::print(xlog::Level::warning, "[hle] NtQueryFullAttributesFile: '%s' -> not found\n", name.c_str());
-            return finish(OBJECT_NAME_NOT_FOUND, 2);
+            // As a file system's lookup fails (NT, FATX): a missing name in an
+            // existing directory is STATUS_OBJECT_NAME_NOT_FOUND
+            // (GetFileAttributes: ERROR_FILE_NOT_FOUND), a missing directory
+            // on the way STATUS_OBJECT_PATH_NOT_FOUND (ERROR_PATH_NOT_FOUND).
+            // Conker: Live and Reloaded creates the parents of a utility-drive
+            // directory only when told the path is missing.
+            // An unmapped device keeps the name-not-found answer.
+            bool parent_ok = true;
+            if (r.device >= 0 && !r.host.empty()) {
+                const size_t slash = r.host.find_last_of('/');
+                parent_ok = slash != std::string::npos &&
+                            fs.stat_host(r.host.substr(0, slash), fs.device_read_only(r.device)).dir;
+            }
+            xlog::print(xlog::Level::warning, "[hle] NtQueryFullAttributesFile: '%s' -> not found%s\n", name.c_str(),
+                        parent_ok ? "" : " (path)");
+            return finish(parent_ok ? OBJECT_NAME_NOT_FOUND : 0xC000003Au, 2);   // OBJECT_PATH_NOT_FOUND
         }
         if (mem.ok(info, 56)) {
             mem.zero(info, 56);

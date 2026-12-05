@@ -368,6 +368,15 @@ static void test_query_directory(Kernel& k) {
     const uint32_t d3 = k.rd32(out);
     CHECK(k.call(ORD_NtQueryDirectoryFile, {d3, 0, 0, 0, iosb, info, 0x100, 1, 0, 1}) == 0xC0000034u);
     CHECK(k.call(ORD_NtClose, {d3}) == X_STATUS_SUCCESS);
+
+    // NtQueryFullAttributesFile (OBJECT_ATTRIBUTES, FILE_NETWORK_OPEN_INFORMATION):
+    // a missing name in an existing directory is STATUS_OBJECT_NAME_NOT_FOUND,
+    // a missing directory on the way STATUS_OBJECT_PATH_NOT_FOUND.
+    CHECK(k.call(ORD_NtQueryFullAttributesFile, {object_attributes(k, "\\Device\\CdRom0\\dir\\aaa.bin"), info}) == X_STATUS_SUCCESS);
+    CHECK(k.pops == 2);
+    CHECK(k.call(ORD_NtQueryFullAttributesFile, {object_attributes(k, "\\Device\\CdRom0\\dir\\zzz.bin"), info}) == 0xC0000034u);
+    CHECK(k.call(ORD_NtQueryFullAttributesFile, {object_attributes(k, "\\Device\\CdRom0\\nodir\\zzz.bin"), info}) == 0xC000003Au);
+    CHECK(k.pops == 2);
 }
 
 // A wait made by the thread on FS base `fs`: true if it completed (EAX), false
