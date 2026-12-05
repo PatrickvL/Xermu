@@ -365,6 +365,8 @@ int main(int argc, char** argv) {
     std::vector<Panel> panel;
     std::vector<std::string> expect;
     uint32_t expect_frames = 0, ram_mb = 0, tlb_entries = 0;
+    long long boot_unix = 0;   // --boot-time
+    const char* ram_dump = nullptr;   // --ram-dump
     xbox::VideoEncoder encoder = xbox::VideoEncoder::Conexant;
     std::vector<Press> presses;
     for (int i = 1; i < argc; ++i) {
@@ -394,6 +396,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect.push_back(argv[++i]);
         else if (!strcmp(argv[i], "--expect-frames") && i + 1 < argc) expect_frames = (uint32_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--ram") && i + 1 < argc) ram_mb = (uint32_t)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--boot-time") && i + 1 < argc) boot_unix = strtoll(argv[++i], nullptr, 10);
+        else if (!strcmp(argv[i], "--ram-dump") && i + 1 < argc) ram_dump = argv[++i];
         else if (!strcmp(argv[i], "--press") && i + 1 < argc) {
             Press p{};
             if (!parse_press(argv[++i], p)) { fprintf(stderr, "bad --press %s\n", argv[i]); return 2; }
@@ -407,7 +411,7 @@ int main(int argc, char** argv) {
         }
         else {
             fprintf(stderr, "usage: %s [--kernel xboxkrnl.exe] [--xbe title.xbe | --dvd disc.iso | --selftest | --quick-reboot] [--steps N] [--device-ticks N] "
-                            "[--ram MB] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]... [--smc-events] [--panel S:eject|power|av=PACK]...\n",
+                            "[--ram MB] [--boot-time UNIX] [--ram-dump FILE] [--encoder conexant|focus|xcalibur] [--expect text]... [--expect-frames N] [--press S:B[:N]]... [--smc-events] [--panel S:eject|power|av=PACK]...\n",
                     argv[0]);
             return 2;
         }
@@ -465,6 +469,10 @@ int main(int argc, char** argv) {
     // (A/B timing of the soft TLB size from one binary.)
     if (tlb_entries) sys.exec->set_tlb_entries(tlb_entries);
     sys.hw->uart.sink = uart_sink;
+    // --boot-time: the RTC starts at that wall time, not the host's (runs
+    // that must repeat exactly).
+    if (boot_unix > 0)
+        sys.hw->cmos.set_boot_time(uint64_t(boot_unix + 11644473600ll) * 10'000'000ull);
     std::vector<uint8_t> fatx_disk, dvd_disc, second_disc;
     int swap_step = 0;   // the self-test's disc swap: 0 waiting, 1 tray opening, 2 done
     xbox::XkernelDisk title_disk;
@@ -610,6 +618,21 @@ int main(int argc, char** argv) {
         printf("[test] CPU IF %d EFLAGS %08X IRQL %u; device time %llu, vblank counter %u/%u\n",
                sys.exec->ctx.virtual_if, sys.exec->ctx.eflags, irql, (unsigned long long)sys.hw->device_time,
                nv.vblank_counter, nv.vblank_period());
+        {   // The guest state at the stop, for A/B runs that must not move it
+            // (as test_runner's --state-hash): registers and a hash of RAM.
+            const auto& ex = *sys.exec;
+            uint64_t r = 1469598103934665603ull, h = r;
+            for (uint32_t g : ex.ctx.gp) r = (r ^ g) * 1099511628211ull;
+            for (uint32_t i = 0; i + 8 <= ex.ram_size; i += 8) {
+                uint64_t w; memcpy(&w, ex.phys + i, 8);
+                h = (h ^ w) * 1099511628211ull;
+            }
+            printf("[test] state eip %08X regs %016llx ram %016llx\n", ex.ctx.eip, (unsigned long long)r,
+                   (unsigned long long)h);
+            // --ram-dump: the RAM at the stop, to find where two runs differ.
+            if (ram_dump)
+                if (FILE* f = fopen(ram_dump, "wb")) { fwrite(ex.phys, 1, ex.ram_size, f); fclose(f); }
+        }
         printf("[test] PIC master IRR %02X ISR %02X IMR %02X ELCR %02X level %02X; slave IRR %02X ISR %02X IMR %02X "
                "ELCR %02X level %02X\n",
                pic.master.irr, pic.master.isr, pic.master.imr, pic.master.elcr, pic.master.level, pic.slave.irr,
