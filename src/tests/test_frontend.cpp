@@ -7,6 +7,10 @@
 #include "frontend/input_map.hpp"
 #include "frontend/log_config.hpp"
 #include "frontend/settings.hpp"
+#include "frontend/settings_class.hpp"
+#include "frontend/hotkeys.hpp"
+#include "frontend/netplay.hpp"
+#include "frontend/ui.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/library.hpp"
 #include "frontend/network.hpp"
@@ -21,6 +25,7 @@
 #include "gpu/present_params.hpp"
 #include "xbox/eeprom.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -199,8 +204,8 @@ static void test_settings(const std::filesystem::path& dir) {
     s.tuning.stick_smoothing = 0.05f;
     s.bindings[PadTarget::A] = {InputSource::make_key("Left Alt"), InputSource{}, InputSource::pad_button(1)};
     s.bindings[PadTarget::B] = {};
-    s.hotkeys.library = "F3";
-    s.hotkeys.screenshot = "P";
+    parse_chord("F3", s.hotkeys[HotkeyAction::Library].primary);
+    parse_chord("P", s.hotkeys[HotkeyAction::Screenshot].primary);
     s.show_overlay = true;
     s.network_nat = true;
     s.eeprom_path = "/xbox/my eeprom.bin";
@@ -216,8 +221,8 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(t.ports[0] == "auto" && t.ports[1] == "gamepad2");
     CHECK(t.tuning.mouse_sensitivity == 1.5f && t.tuning.stick_smoothing == 0.05f);
     for (int i = 0; i < kTargetCount; ++i) CHECK(t.bindings.map[size_t(i)] == s.bindings.map[size_t(i)]);
-    CHECK(t.hotkeys.library == "F3" && t.hotkeys.release_mouse == "Escape");
-    CHECK(t.hotkeys.screenshot == "P" && t.hotkeys.pause == "F6" && t.show_overlay);
+    CHECK(t.hotkeys.shown(HotkeyAction::Library) == "F3" && t.hotkeys.shown(HotkeyAction::ReleaseMouse) == "Escape");
+    CHECK(t.hotkeys.shown(HotkeyAction::Screenshot) == "P" && t.hotkeys.shown(HotkeyAction::Pause) == "F6" && t.show_overlay);
     CHECK(t.network_nat && t.eeprom_path == "/xbox/my eeprom.bin" && t.eeprom_key_path == "/xbox/eeprom_key.bin");
     CHECK(t.dvd_path == "/xbox/My Game.iso" && Settings{}.dvd_path.empty());
     Settings off;
@@ -237,10 +242,11 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(av_pack_index("component") < 0);
     Settings av;
     av.av_pack = "svideo";
-    av.hotkeys.power = "F10";
+    parse_chord("F10", av.hotkeys[HotkeyAction::Power].primary);
     Settings av2;
     CHECK(settings_from_text(settings_to_text(av), av2) && av2.av_pack == "svideo" && kAvPacks[av_pack_index(av2.av_pack)].smc == 0x04);
-    CHECK(av2.hotkeys.power == "F10" && av2.hotkeys.eject == "F7" && av2.hotkeys.next_disc == "F8");
+    CHECK(av2.hotkeys.shown(HotkeyAction::Power) == "F10" && av2.hotkeys.shown(HotkeyAction::Eject) == "F7" &&
+          av2.hotkeys.shown(HotkeyAction::NextDisc) == "F8");
     CHECK(!settings_from_text("[system]\nav_pack = hdmi\n", av2) && av2.av_pack == "svideo");
     // Video modes (EEPROM VideoFlags): nothing by default, written only when chosen or overriding.
     CHECK(Settings{}.video_modes == 0 && !Settings{}.video_override);
@@ -312,7 +318,7 @@ static void test_settings(const std::filesystem::path& dir) {
     CHECK(settings_save(file, s));   // over an existing file
     Settings v;
     CHECK(settings_load(file, v));
-    CHECK(v.library_dirs == s.library_dirs && v.recent == s.recent && v.hotkeys.library == "F3");
+    CHECK(v.library_dirs == s.library_dirs && v.recent == s.recent && v.hotkeys.shown(HotkeyAction::Library) == "F3");
 
     // First-run suggestions: only folders that exist.
     std::filesystem::create_directories(dir / "home" / "Xbox" / "Games");
@@ -986,6 +992,184 @@ static void test_present_rect() {
     CHECK(present_rect(faithful, 640, 480, 0, 720).w == 0);
 }
 
+// Hotkeys: chords parsed, stored and shown per OS; primary + alternative;
+// the old single-key [hotkeys] lines still load.
+static void test_hotkeys() {
+    KeyChord c;
+    CHECK(parse_chord("F5", c) && c.mods == 0 && c.key == "F5");
+    CHECK(parse_chord("Ctrl+Shift+R", c) && c.mods == (kModCtrl | kModShift) && c.key == "R");
+    CHECK(parse_chord(" cmd + , ", c) && c.mods == kModSuper && c.key == ",");
+    CHECK(parse_chord("Option+Return", c) && c.mods == kModAlt && c.key == "Return");
+    CHECK(parse_chord("Win+Alt+F4", c) && c.mods == (kModSuper | kModAlt) && c.key == "F4");
+    CHECK(parse_chord("Ctrl+Keypad +", c) && c.mods == kModCtrl && c.key == "Keypad +");
+    CHECK(parse_chord("Keypad +", c) && c.mods == 0 && c.key == "Keypad +");
+    CHECK(parse_chord("", c) && c.empty());
+    CHECK(parse_chord("Ctrl+Comma", c) && c.mods == kModCtrl && c.key == ",");
+    CHECK(parse_chord("Alt+Enter", c) && c.mods == kModAlt && c.key == "Return");
+    // Modifiers only (release the mouse: Ctrl+Alt): matches the press of the last one.
+    CHECK(parse_chord("Ctrl+Alt", c) && c.mods == (kModCtrl | kModAlt) && c.key.empty() && !c.empty());
+    CHECK(chord_to_text(c) == "Ctrl+Alt" && chord_display(c, HostOs::MacOS) == "Ctrl+Option");
+    CHECK(chord_matches(c, "Left Alt", kModCtrl | kModAlt) && chord_matches(c, "Right Ctrl", kModCtrl | kModAlt));
+    CHECK(!chord_matches(c, "Left Alt", kModAlt) && !chord_matches(c, "X", kModCtrl | kModAlt));
+    KeyChord keep;
+    parse_chord("F1", keep);
+    CHECK(!parse_chord("Ctrl+", keep) && !parse_chord("Shift", keep) && keep.key == "F1");
+    parse_chord("ctrl+alt+shift+meta+Q", c);
+    CHECK(chord_to_text(c) == "Ctrl+Alt+Shift+Super+Q");
+    KeyChord back;
+    CHECK(parse_chord(chord_to_text(c), back) && back == c);
+    CHECK(chord_display(c, HostOs::MacOS) == "Ctrl+Option+Shift+Cmd+Q");
+    CHECK(chord_display(c, HostOs::Windows) == "Ctrl+Alt+Shift+Win+Q");
+    CHECK(chord_display(c, HostOs::Linux) == "Ctrl+Alt+Shift+Super+Q");
+    // Matching: the key in any case, the modifiers exactly.
+    parse_chord("Ctrl+R", c);
+    CHECK(chord_matches(c, "R", kModCtrl) && chord_matches(c, "r", kModCtrl));
+    CHECK(!chord_matches(c, "R", 0) && !chord_matches(c, "R", kModCtrl | kModShift));
+    parse_chord("F5", c);
+    CHECK(chord_matches(c, "F5", 0) && !chord_matches(c, "F5", kModCtrl));
+    CHECK(!chord_matches(KeyChord{}, "", 0));
+    // Typing: F-keys and Ctrl / Alt / Super chords act, letters do not.
+    CHECK(chord_works_while_typing(KeyChord{0, "F12"}) && chord_works_while_typing(KeyChord{kModCtrl, "L"}));
+    CHECK(!chord_works_while_typing(KeyChord{0, "L"}) && !chord_works_while_typing(KeyChord{kModShift, "L"}));
+    CHECK(!chord_works_while_typing(KeyChord{0, "Space"}) && chord_works_while_typing(KeyChord{0, "Escape"}));
+    CHECK(is_modifier_key("Left Ctrl") && is_modifier_key("right gui") && !is_modifier_key("A"));
+    // The defaults per OS (the approved table) and the lookup.
+    Hotkeys lin(HostOs::Linux), win(HostOs::Windows), mac(HostOs::MacOS);
+    CHECK(lin.shown_both(HotkeyAction::Library, HostOs::Linux) == "Ctrl+O / F1");
+    CHECK(mac.shown_both(HotkeyAction::Library, HostOs::MacOS) == "Cmd+O / F1");
+    CHECK(lin.shown_both(HotkeyAction::Settings, HostOs::Linux) == "Ctrl+, / F2");
+    CHECK(mac.shown_both(HotkeyAction::Settings, HostOs::MacOS) == "Cmd+, / F2");
+    CHECK(win.shown_both(HotkeyAction::Pause, HostOs::Windows) == "F6 / Pause");
+    CHECK(mac.shown_both(HotkeyAction::Pause, HostOs::MacOS) == "F6 / Shift+Cmd+P");
+    CHECK(win.shown_both(HotkeyAction::Restart, HostOs::Windows) == "Ctrl+R / F5");
+    CHECK(mac.shown_both(HotkeyAction::Restart, HostOs::MacOS) == "Cmd+R / F5");
+    CHECK(lin.shown_both(HotkeyAction::Fullscreen, HostOs::Linux) == "F11 / Alt+Return");
+    CHECK(mac.shown_both(HotkeyAction::Fullscreen, HostOs::MacOS) == "Ctrl+Cmd+F / F11");
+    CHECK(win.shown_both(HotkeyAction::Screenshot, HostOs::Windows) == "F12");
+    CHECK(mac.shown_both(HotkeyAction::Screenshot, HostOs::MacOS) == "F12 / Shift+Cmd+S");
+    CHECK(win.shown_both(HotkeyAction::ReleaseMouse, HostOs::Windows) == "Escape / Ctrl+Alt");
+    CHECK(mac.shown_both(HotkeyAction::ReleaseMouse, HostOs::MacOS) == "Escape / Ctrl+Cmd");
+    CHECK(win.shown_both(HotkeyAction::Quit, HostOs::Windows) == "Alt+F4");
+    CHECK(lin.shown_both(HotkeyAction::Quit, HostOs::Linux) == "Ctrl+Q");
+    CHECK(mac.shown_both(HotkeyAction::Quit, HostOs::MacOS) == "Cmd+Q");
+    for (Hotkeys* k : {&lin, &win, &mac}) {
+        CHECK(k->shown(HotkeyAction::Overlay) == "F3" && k->shown(HotkeyAction::Eject) == "F7");
+        CHECK(k->shown(HotkeyAction::NextDisc) == "F8" && k->shown(HotkeyAction::Power) == "F9");
+        // No chord is bound to two actions.
+        for (int i = 0; i < kHotkeyCount; ++i)
+            for (int j = 0; j < kHotkeyCount; ++j)
+                for (int si = 0; si < 2; ++si)
+                    for (int sj = 0; sj < 2; ++sj) {
+                        const KeyChord& a = k->bindings[size_t(i)].slot(si);
+                        if ((i != j || si != sj) && !a.empty()) CHECK(!(a == k->bindings[size_t(j)].slot(sj)));
+                    }
+    }
+    Hotkeys h(HostOs::Linux);
+    CHECK(h.match("F7", 0) == HotkeyAction::Eject && h.match("F7", kModCtrl) == HotkeyAction::Count);
+    CHECK(h.match("F1", 0) == HotkeyAction::Library && h.match("O", kModCtrl) == HotkeyAction::Library);
+    CHECK(h.match("Left Alt", kModCtrl | kModAlt) == HotkeyAction::ReleaseMouse);
+    parse_chord("Ctrl+L", h[HotkeyAction::Library].alternative);
+    CHECK(h.match("L", kModCtrl) == HotkeyAction::Library && h.match("F1", 0) == HotkeyAction::Count);
+    CHECK(h.is(HotkeyAction::Library, "l", kModCtrl) && !h.is(HotkeyAction::Settings, "L", kModCtrl));
+    // The settings file: both slots round-trip, an old single-key file loads.
+    Settings s;
+    s.hotkeys = h;
+    parse_chord("Super+Comma", s.hotkeys[HotkeyAction::Settings].primary);
+    s.hotkeys[HotkeyAction::Pause].primary = KeyChord{};   // unbound
+    const std::string text = settings_to_text(s);
+    CHECK(text.find("library = Ctrl+O\n") != std::string::npos && text.find("library_alt = Ctrl+L\n") != std::string::npos);
+    CHECK(text.find("settings = Super+,\n") != std::string::npos && text.find("pause = \n") != std::string::npos);
+    Settings t;
+    CHECK(settings_from_text(text, t) && t.hotkeys == s.hotkeys);
+    // A single-key-era file: untouched defaults move to the new table, the
+    // user's own keys stay (with the new alternative), a cleared one stays clear.
+    Settings old;
+    CHECK(settings_from_text("[hotkeys]\nlibrary = F4\nrestart = \nsettings = F2\npause = F5\nunknown_action = F9\n", old));
+    const Hotkeys def;
+    CHECK(old.hotkeys.shown(HotkeyAction::Library) == "F4" && old.hotkeys[HotkeyAction::Library].alternative ==
+                                                                  def[HotkeyAction::Library].alternative);
+    CHECK(old.hotkeys[HotkeyAction::Restart].primary.empty() && old.hotkeys[HotkeyAction::Restart].alternative.empty());
+    CHECK(old.hotkeys[HotkeyAction::Settings] == def[HotkeyAction::Settings]);
+    CHECK(old.hotkeys.shown(HotkeyAction::Pause) == "F5" &&
+          old.hotkeys[HotkeyAction::Pause].alternative == def[HotkeyAction::Pause].alternative);
+    CHECK(old.hotkeys[HotkeyAction::Eject] == def[HotkeyAction::Eject]);
+    Settings bad;
+    CHECK(!settings_from_text("[hotkeys]\nlibrary = Ctrl+\nlibrary_alt = F1\n", bad) && bad.hotkeys[HotkeyAction::Library] == def[HotkeyAction::Library]);
+}
+
+// Networked play: a NIC with a cable that moved frames within 10 s.
+static void test_netplay() {
+    NetPlayWatch w;
+    CHECK(!w.update(false, 0, 1000));                  // no machine / no cable
+    CHECK(!w.update(true, 0, 2000));                   // network on, idle: not networked play
+    CHECK(!w.update(true, 0, 30000));
+    CHECK(w.update(true, 3, 31000));                   // frames moved
+    CHECK(w.update(true, 3, 31000 + NetPlayWatch::kWindowMs));
+    CHECK(!w.update(true, 3, 31001 + NetPlayWatch::kWindowMs));   // quiet for over 10 s
+    CHECK(w.update(true, 4, 50000) && w.active());
+    CHECK(!w.update(false, 4, 50001) && !w.active());  // cable out (title stopped)
+    // A machine already counting when first seen: that count is the base.
+    NetPlayWatch v;
+    CHECK(!v.update(true, 1000, 1000) && !v.update(true, 1000, 2000) && v.update(true, 1001, 3000));
+    v.reset();
+    CHECK(!v.active() && !v.update(true, 0, 4000));    // a new machine's counter from 0: not traffic
+}
+
+// Every setting's class: immediate, after a restart, or when Xermu starts;
+// the fairness-locked ones and their fair values; what a restart applies.
+static void test_setting_classes() {
+    std::vector<std::string> ids;
+    for (const SettingInfo& i : kSettingInfo) {
+        CHECK(std::find(ids.begin(), ids.end(), i.id) == ids.end());   // unique
+        ids.push_back(i.id);
+        Settings a;
+        CHECK(!i.differs(a, a));
+    }
+    auto cls = [](const char* id) { const SettingInfo* i = setting_info(id); return i ? int(i->cls) : -1; };
+    const int imm = int(SettingClass::Immediate), rst = int(SettingClass::Restart), app = int(SettingClass::XermuRestart);
+    for (const char* id : {"library_dirs", "av_pack", "display", "audio_device", "audio_volume", "audio_muted",
+                           "audio_output", "ui_scale", "show_overlay", "show_log", "log_level", "ports",
+                           "mouse_sensitivity", "mouse_invert_y", "stick_smoothing", "pad_deadzone", "bindings", "hotkeys"})
+        CHECK(cls(id) == imm);
+    for (const char* id : {"ram_mb", "pusher", "device_threads", "video_encoder", "dvd", "video_standard", "pal60",
+                           "video_modes", "video_override", "fast_disc", "language", "region_follow_title",
+                           "audio_mode", "network_nat", "title_updates", "eeprom", "eeprom_key"})
+        CHECK(cls(id) == rst);
+    CHECK(cls("render_scale") == app && cls("no_such_setting") == -1);
+    // Fairness: only fast disc loading (a speed-up) is locked; its fair value is off.
+    for (const SettingInfo& i : kSettingInfo) CHECK(i.fairness_locked == (std::string(i.id) == "fast_disc"));
+    Settings fast;
+    fast.fast_disc = true;
+    fast.render_scale = 3;   // presentation: stays
+    const Settings fair = fair_settings(fast);
+    CHECK(!fair.fast_disc && fair.render_scale == 3);
+    CHECK(differs_from_fair(*setting_info("fast_disc"), fast) && !differs_from_fair(*setting_info("fast_disc"), fair));
+    CHECK(!differs_from_fair(*setting_info("ram_mb"), fast));
+    // Pending: the Restart settings changed since the title started.
+    Settings started, now;
+    CHECK(pending_restart_settings(started, now).empty());
+    now.ram_mb = 64;
+    now.audio_volume = 10;            // immediate: never pending
+    now.render_scale = 2;             // Xermu restart: not the title's
+    now.dvd_path = "/x/Other.iso";
+    const std::vector<std::string> p = pending_restart_settings(started, now);
+    CHECK(p.size() == 2 && p[0] == "RAM" && p[1] == "DVD drive");
+    now.display_custom.gamma = 2.4f;
+    CHECK(setting_info("display")->differs(started, now) && pending_restart_settings(started, now).size() == 2);
+}
+
+// The settings window: the right 65 % over a visible title, else the whole window.
+static void test_settings_layout() {
+    SettingsLayout l = settings_layout(0, 19, 1280, 701, true, 420);
+    CHECK(l.x == 1280 - 832 && l.y == 19 && l.w == 832 && l.h == 701 && l.bg_alpha == 0.65f);
+    l = settings_layout(0, 0, 1280, 720, false, 420);
+    CHECK(l.x == 0 && l.y == 0 && l.w == 1280 && l.h == 720 && l.bg_alpha == 1.0f);
+    l = settings_layout(0, 0, 500, 400, true, 420);     // narrow window: not below min_w
+    CHECK(l.w == 420 && l.x == 80);
+    l = settings_layout(0, 0, 300, 400, true, 420);     // narrower than min_w: all of it
+    CHECK(l.w == 300 && l.x == 0);
+}
+
 int main() {
     namespace fs = std::filesystem;
     const fs::path dir = fs::temp_directory_path() / ("xermu_test_frontend_" + std::to_string(
@@ -1011,6 +1195,10 @@ int main() {
     test_power_watch();
     test_ui_script();
     test_present_rect();
+    test_hotkeys();
+    test_netplay();
+    test_setting_classes();
+    test_settings_layout();
     fs::remove_all(dir, ec);
     if (g_failures) { printf("test_frontend: %d failure(s)\n", g_failures); return 1; }
     printf("test_frontend: all passed\n");

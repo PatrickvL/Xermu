@@ -6,7 +6,8 @@
 // emulated machine.  The exit code says whether every check held.
 //
 //   # comment
-//   key F7                    press and release a key (SDL scancode name)
+//   key F7                    press and release a key (SDL scancode name),
+//                             or a chord: key Ctrl+R (frontend/hotkeys.hpp)
 //   click menu:Eject          click a widget when it is drawn and enabled:
 //                             menu:<quick menu button>, bar:<running bar
 //                             item>, power:<Force stop|Keep waiting>,
@@ -20,6 +21,8 @@
 //   settings                  open / close the settings window
 //   pick PATH                 the next file dialog picks PATH
 //   launch PATH               start PATH as the library does (a double-click)
+//   netplay on|off|auto       force networked play on / off; auto: the NIC decides
+//   shot PATH                 write the window (with the UI) to PATH (PNG)
 //   wait SECONDS
 //   expect WHAT ARGS          wait until it holds (WHAT: state, tray,
 //                             disc, notice, setting, avpack, noav, next,
@@ -27,7 +30,12 @@
 //                             picture: the title has shown frames, ide:
 //                             instant|accurate, present: <preset> [<monitor>],
 //                             uiscale: <percent> (in effect, font built),
-//                             picture-rect: <w> <h> (the picture in the window))
+//                             picture-rect: <w> <h> (the picture in the window),
+//                             paused: yes|no, confirm: open|closed (the restart
+//                             confirmation), settings: closed|full|side (side:
+//                             the right 65 %, translucent), netplay: yes|no)
+//   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
+//                             settings:Restart now
 //   quit                      end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
@@ -67,7 +75,7 @@ public:
         std::istringstream in(text);
         std::string raw;
         int n = 0;
-        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit"};
+        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit", "netplay", "shot"};
         while (std::getline(in, raw)) {
             ++n;
             std::string t = trim(raw);

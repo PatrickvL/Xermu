@@ -21,12 +21,9 @@ namespace frontend {
 struct RebindRequest {
     bool active = false;
     bool hotkey = false;
-    int  target = 0;     // PadTarget, or the hotkey index (hotkey_names())
-    int  slot = 0;
+    int  target = 0;     // PadTarget, or the HotkeyAction
+    int  slot = 0;       // the binding's slot (hotkeys: 0 primary, 1 alternative)
 };
-std::string* hotkey_slot(Hotkeys& h, int index);   // nullptr past the end
-const char* hotkey_label(int index);
-inline constexpr int kHotkeyCount = 11;
 
 // The scripted UI test's next click (frontend/ui_script.hpp): the widget
 // with this id consumes it when it is drawn and enabled, and sets done.
@@ -55,7 +52,13 @@ struct UiState {
         std::string title;
         uint64_t done = 0, total = 0;   // bytes of the archive file read
     } unpack;
-    bool library_over_title = false;   // the library shows over the (paused) running title
+    bool library_over_title = false;   // the library shows over the running title (paused unless networked play)
+    // Networked play (frontend/netplay.hpp): the library and the settings
+    // do not pause the title, Pause is off, the fairness settings are locked.
+    bool networked_play = false;
+    // The settings the running title started with (Restart-class settings
+    // that differ are pending: settings_class.hpp); nullptr: no title.
+    const Settings* started_with = nullptr;
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;
@@ -72,7 +75,6 @@ struct UiState {
     bool        title_updates_env = false;             // XERMU_TITLE_UPDATES overrides
     std::string network_env_value, title_updates_env_value;   // their values
     NetStatusView net_status;                          // the running machine's network
-    bool        network_restart_needed = false;        // network settings differ from the running title's
     bool        modified_xbe = false;                  // the running title's XBE fails its digests
     std::string modified_xbe_detail;
     std::vector<std::string> extra_boots;              // other boot options (labels)
@@ -104,6 +106,12 @@ struct UiState {
     int   selected = 0;
     bool  focus_search = true;
     bool  show_settings = false;
+    // The restart confirmation (draw_restart_confirm): asked for by the
+    // Restart items, the hotkey, "Restart now"; only a confirmed restart
+    // sets act.restart.
+    bool  confirm_restart = false;
+    float settings_rect[4] = {};                       // the settings window as last drawn: x, y, w, h
+    float settings_alpha = 1.0f;                       // and its background's opacity
     int   settings_tab = -1;                           // tab to select once (0-3), -1 none
     EepromSummary eeprom;                              // Network tab: the EEPROM chosen
     std::string   eeprom_checked_for;                  // the paths it describes
@@ -143,7 +151,7 @@ struct UiState {
         std::string launch;           // XBE path to start (HLE)
         int  extra_boot = -1;         // index into extra_boots
         bool library = false;         // stop the title, show the library
-        bool restart = false;
+        bool restart = false;         // confirmed: restart the title (boot it again)
         bool open_xbe = false;        // file dialog
         bool browse_folder = false;   // folder dialog for the library
         bool browse_eeprom = false;   // file dialogs for the EEPROM and its key
@@ -194,5 +202,17 @@ void draw_toasts(UiState& ui);
 void draw_error(UiState& ui);     // modal while error_title is set (or power_no_answer)
 void draw_quick_menu(UiState& ui);
 void draw_file_browser(UiState& ui);
+void draw_restart_confirm(UiState& ui);   // modal while confirm_restart is set (and a title runs)
+
+// The settings window's place: over a visible title the right 65 % of the
+// window, full height, translucent; else the whole window, opaque.
+struct SettingsLayout { float x, y, w, h, bg_alpha; };
+// min_w: the narrowest it gets (a small window at a large UI scale).
+inline SettingsLayout settings_layout(float work_x, float work_y, float work_w, float work_h, bool title_visible,
+                                      float min_w) {
+    if (!title_visible) return {work_x, work_y, work_w, work_h, 1.0f};
+    const float w = work_w < min_w ? work_w : (work_w * 0.65f > min_w ? work_w * 0.65f : min_w);
+    return {work_x + work_w - w, work_y, w, work_h, 0.65f};
+}
 
 } // namespace frontend

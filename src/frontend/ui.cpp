@@ -5,6 +5,7 @@
 #include "frontend/log_config.hpp"
 #include "frontend/display_options.hpp"
 #include "frontend/paths.hpp"
+#include "frontend/settings_class.hpp"
 
 #include "imgui.h"
 
@@ -86,6 +87,48 @@ void help_marker(const char* text) {
     ImGui::SetItemTooltip("%s", text);
 }
 
+constexpr const char* kPauseOffTip = "Pause is off during network play: the other players' games keep running.";
+constexpr const char* kLockedTip = "Locked during network play for fairness: every player runs the console's "
+                                   "original timing and speed.";
+
+// Around a setting's control (settings_class.hpp): read-only while
+// networked play locks it (with the reason on hover).
+bool begin_setting(const UiState& ui, const char* id) {
+    const SettingInfo* info = setting_info(id);
+    const bool locked = info && info->fairness_locked && ui.networked_play;
+    ImGui::BeginDisabled(locked);
+    return locked;
+}
+void end_setting(bool locked) {
+    ImGui::EndDisabled();
+    if (locked && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) ImGui::SetTooltip("%s", kLockedTip);
+}
+
+// After a setting's control (and its help marker): when it takes effect,
+// on the same line if it fits.  Restart settings changed since the running
+// title started are marked in the warning colour.
+void setting_note(const UiState& ui, const char* id) {
+    const SettingInfo* info = setting_info(id);
+    if (!info) return;
+    const char* text = nullptr;
+    ImVec4 col = kDim;
+    if (info->fairness_locked && ui.networked_play) {
+        text = "locked during network play";
+        col = kWarn;
+    } else if (info->cls == SettingClass::Restart) {
+        const bool pending = ui.started_with && info->differs(*ui.started_with, *ui.settings);
+        text = pending ? "changed: applies after restart" : "applies after restart";
+        if (pending) col = kWarn;
+    } else if (info->cls == SettingClass::XermuRestart) {
+        text = "applies when Xermu starts";
+    }
+    if (!text) return;
+    ImGui::SameLine();
+    if (ImGui::GetContentRegionAvail().x < ImGui::CalcTextSize(text).x) ImGui::NewLine();
+    ImGui::TextColored(col, "%s", text);
+    if (info->fairness_locked && ui.networked_play) ImGui::SetItemTooltip("%s", kLockedTip);
+}
+
 // A binding cell: click to rebind, right-click for more.
 bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int slot, float width) {
     bool changed = false;
@@ -164,6 +207,7 @@ void tab_general(UiState& ui) {
     }
     help_marker("64 MB as a retail Xbox, 128 MB as a development kit, 256 MB as an upgraded "
                 "unit (titles flagged for 64 MB still see 64 MB).  Applies when a title starts.");
+    setting_note(ui, "ram_mb");
 
     ImGui::SetNextItemWidth(px(160));
     const char* scales[] = {"1x (native)", "2x", "3x", "4x"};
@@ -175,6 +219,7 @@ void tab_general(UiState& ui) {
     help_marker("Internal render-target pixels per Xbox pixel.  Applies when Xermu starts.  Not visible "
                 "yet: the picture is shown from the frame buffer in RAM, at the console's resolution.  "
                 "The picture's size in the window is the Display settings' (Presentation).");
+    setting_note(ui, "render_scale");
 
     ImGui::BeginDisabled(ui.pusher_env);
     ImGui::SetNextItemWidth(px(160));
@@ -192,6 +237,7 @@ void tab_general(UiState& ui) {
                               : "Where the NV2A's command stream is parsed: on the CPU, or on the GPU in a "
                                 "compute shader (the same parser either way, the same picture).  Auto measures "
                                 "both on the running title and keeps the faster.  Applies when a title starts.");
+    setting_note(ui, "pusher");
 
     ImGui::BeginDisabled(ui.device_threads_env);
     if (ImGui::Checkbox("Device threads", &s.device_threads)) ui.act.settings_changed = true;
@@ -199,6 +245,7 @@ void tab_general(UiState& ui) {
     help_marker(ui.device_threads_env ? "Set by XERMU_DEVICE_THREADS in the environment."
                                       : "Emulate devices (audio, ...) on their own threads; off is "
                                         "deterministic.  Applies when a title starts.");
+    setting_note(ui, "device_threads");
 
     char dvd[1024];
     snprintf(dvd, sizeof dvd, "%s", s.dvd_path.c_str());
@@ -219,6 +266,7 @@ void tab_general(UiState& ui) {
                 "by a BIOS or guest-kernel boot; also a disc or game folder in an archive (zip, 7z, "
                 "rar, ...).  HLE boots read the title's folder as D:.  Applies when a title starts; "
                 "--dvd on the command line overrides it.");
+    setting_note(ui, "dvd");
 
     {
         int pack = std::max(av_pack_index(s.av_pack), 0);
@@ -264,6 +312,7 @@ void tab_general(UiState& ui) {
             help_marker("The console's video standard, which games read (NTSC-M North America, NTSC-J Japan, PAL-I "
                         "Europe, PAL-M Brazil).  Auto: the imported console EEPROM's, else NTSC-M.  It is not the "
                         "game region.  Applies when a title starts.");
+            setting_note(ui, "video_standard");
             // PAL 60 Hz: only with PAL-I (chosen, or what Auto resolved to).
             const bool pal_i = s.video_standard == "pal-i" || (vs == 0 && ui.video_standard_now == "PAL-I");
             if (pal_i) {
@@ -271,6 +320,7 @@ void tab_general(UiState& ui) {
                 if (ImGui::Checkbox("PAL 60 Hz", &s.pal60)) ui.act.settings_changed = true;
                 help_marker("Lets PAL games that offer it run at 60 Hz (the dashboard's PAL 60 setting).  Off with "
                             "Auto keeps the EEPROM's own choice.  Applies when a title starts.");
+                setting_note(ui, "pal60");
             }
         }
         // HDTV modes: the EEPROM's VideoFlags, as the dashboard's Video settings set them.
@@ -293,18 +343,23 @@ void tab_general(UiState& ui) {
                     "the EEPROM when a title starts.  The kernel offers the HD modes only with an HDTV AV pack "
                     "(480p also with VGA).  A choice the dashboard saved in the EEPROM wins, unless Override "
                     "EEPROM is on.  Nothing ticked and no override: the EEPROM's own setting.");
+        setting_note(ui, "video_modes");
         // Fast disc loading: off while the network is connected (online fairness).
         {
+            // Shown at its fair value (off) while the network is on, which
+            // keeps the accurate timing anyway (apply_system_settings).
+            const bool locked = begin_setting(ui, "fast_disc");
             ImGui::BeginDisabled(ui.network_on);
-            bool fast = s.fast_disc && !ui.network_on;
+            bool fast = s.fast_disc && !ui.network_on && !locked;
             const char* label = "Fast disc loading (inaccurate)";
-            const bool click = scripted(std::string("settings:") + label, !ui.network_on);
+            const bool click = scripted(std::string("settings:") + label, !ui.network_on && !locked);
             if (click) fast = !fast;
             if (ImGui::Checkbox(label, &fast) || click) {
                 s.fast_disc = fast;
                 ui.act.settings_changed = true;
             }
             ImGui::EndDisabled();
+            end_setting(locked);
             if (ui.fast_disc_effect >= 0) {   // what the running title has (set when it started)
                 ImGui::SameLine();
                 ImGui::TextColored(kDim, ui.fast_disc_effect ? "(running: fast)" : "(running: accurate)");
@@ -316,6 +371,7 @@ void tab_general(UiState& ui) {
                             : "Loading skips the real disc and hard-disk transfer time, so games load faster than on a "
                               "console; timing-sensitive behaviour may differ.  Never used while the network is "
                               "connected (online and system-link play).  Applies when a title starts.");
+            setting_note(ui, "fast_disc");
         }
         // The console language (the EEPROM's, as the dashboard sets it).
         {
@@ -338,6 +394,7 @@ void tab_general(UiState& ui) {
             help_marker("The console's language, as the dashboard sets it; titles that offer it show their text in "
                         "it.  Auto: the imported console EEPROM's, else English.  A language a title saves "
                         "since wins.  Applies when a title starts.");
+            setting_note(ui, "language");
         }
         if (scripted("settings:Game region follows the title")) {
             s.region_follow_title = !s.region_follow_title;
@@ -348,6 +405,7 @@ void tab_general(UiState& ui) {
                     "switches.  With this on, a title that does not allow the console's region is told one it "
                     "allows.  HLE mode only; the guest kernels read the region from the EEPROM.  Applies when "
                     "a title starts.");
+        setting_note(ui, "region_follow_title");
     }
 
     ImGui::SeparatorText("Display");
@@ -476,6 +534,7 @@ void tab_general(UiState& ui) {
         help_marker("The emulated console's audio setting, which titles read.  Stereo leaves the EEPROM's "
                     "own setting.  Surround and Dolby Digital: the console's encoder program needs data Xermu "
                     "doesn't have, so Xermu plays the title's own 5.1 mix instead (DirectSound titles).  Applies when a title starts.");
+        setting_note(ui, "audio_mode");
     }
 
     ImGui::SeparatorText("Interface");
@@ -550,6 +609,7 @@ void tab_network(UiState& ui) {
     help_marker("Off: no network cable.  Online: the console reaches the internet through Xermu "
                 "(DHCP, DNS from this computer, UDP and TCP), as behind a home router; system link to "
                 "other consoles is not bridged.");
+    setting_note(ui, "network_nat");
     ImGui::TextColored(kDim, "Online, titles run unmodified at real-time speed: patched or sped-up games "
                              "fall out of step with other players.");
 
@@ -573,6 +633,7 @@ void tab_network(UiState& ui) {
     help_marker("Block: a title cannot install an update it downloads, and an update already on the hard "
                 "disk is not run (nothing is deleted); the disc version runs.  Online services may refuse "
                 "sign-in to titles that need an update.  Allow: as a console.");
+    setting_note(ui, "title_updates");
 
     ImGui::SeparatorText("EEPROM");
     auto path_field = [&](const char* label, const char* hint, std::string& value, bool& browse) {
@@ -596,6 +657,7 @@ void tab_network(UiState& ui) {
     path_field("##eeprom_key", "EEPROM key (optional)", s.eeprom_key_path, ui.act.browse_eeprom_key);
     help_marker("Your own BIOS's 16-byte EEPROM key (or a 32-byte key file) decrypts the EEPROM's HDD "
                 "key and game region.  Nothing ships with Xermu.");
+    setting_note(ui, "eeprom");
     // What the file is (re-read when a path changes).
     const std::string key = s.eeprom_path + '\n' + s.eeprom_key_path;
     if (key != ui.eeprom_checked_for) {
@@ -625,14 +687,7 @@ void tab_network(UiState& ui) {
         ImGui::TextColored(kWarn, "The running title's XBE is modified (%s): other players may see it misbehave.",
                            ui.modified_xbe_detail.c_str());
     }
-    if (ui.running && ui.network_restart_needed) {
-        ImGui::Spacing();
-        ImGui::TextColored(kWarn, "These settings apply when a title starts.");
-        ImGui::SameLine();
-        if (ImGui::Button("Apply and restart title")) ui.act.restart = true;
-    } else if (!ui.running) {
-        ImGui::TextColored(kDim, "Applies when a title starts.");
-    }
+    if (!ui.running) ImGui::TextColored(kDim, "Applies when a title starts.");
 }
 
 void tab_input(UiState& ui) {
@@ -719,24 +774,45 @@ void tab_input(UiState& ui) {
     }
 }
 
+// A hotkey cell: click, then press the chord (modifiers first); right-click clears.
+bool chord_button(UiState& ui, KeyChord& chord, int action, int slot, float width) {
+    bool changed = false;
+    const bool waiting = ui.rebind.active && ui.rebind.hotkey && ui.rebind.target == action && ui.rebind.slot == slot;
+    std::string label = waiting ? "press..." : (chord.empty() ? "-" : chord_display(chord));
+    label += "##h";
+    if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(label.c_str(), ImVec2(width, 0))) ui.rebind = {true, true, action, slot};
+    if (waiting) ImGui::PopStyleColor();
+    ImGui::SetItemTooltip(waiting ? "Press a key, with Ctrl / Alt / Shift / %s if you like (Esc cancels)"
+                                  : "Click to rebind; right-click to clear",
+                          host_os() == HostOs::MacOS ? "Cmd" : host_os() == HostOs::Windows ? "Win" : "Super");
+    if (ImGui::BeginPopupContextItem("ctx")) {
+        if (ImGui::MenuItem("Clear")) { chord = KeyChord{}; changed = true; }
+        ImGui::EndPopup();
+    }
+    return changed;
+}
+
 void tab_hotkeys(UiState& ui) {
     Settings& s = *ui.settings;
-    ImGui::TextColored(kDim, "Frontend shortcuts; they never reach the title.");
-    if (ImGui::BeginTable("hotkeys", 2, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TextColored(kDim, "Frontend shortcuts; they never reach the title.  Each has a primary and an alternative.");
+    if (ImGui::BeginTable("hotkeys", 3, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
+        ImGui::TableSetupColumn("Action", ImGuiTableColumnFlags_WidthStretch, 1.4f);
+        ImGui::TableSetupColumn("Primary", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableSetupColumn("Alternative", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+        ImGui::TableHeadersRow();
         for (int i = 0; i < kHotkeyCount; ++i) {
-            std::string* key = hotkey_slot(s.hotkeys, i);
+            HotkeyBinding& b = s.hotkeys.bindings[size_t(i)];
             ImGui::TableNextRow();
             ImGui::TableSetColumnIndex(0);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(hotkey_label(i));
-            ImGui::TableSetColumnIndex(1);
-            ImGui::PushID(i);
-            InputSource src = key->empty() ? InputSource{} : InputSource::make_key(*key);
-            if (binding_button(ui, src, true, i, 0, px(160))) {
-                *key = src.key;
-                ui.act.settings_changed = true;
+            ImGui::TextUnformatted(kHotkeyInfo[i].label);
+            for (int slot = 0; slot < 2; ++slot) {
+                ImGui::TableSetColumnIndex(slot + 1);
+                ImGui::PushID(i * 2 + slot);
+                if (chord_button(ui, b.slot(slot), i, slot, -1)) ui.act.settings_changed = true;
+                ImGui::PopID();
             }
-            ImGui::PopID();
         }
         ImGui::EndTable();
     }
@@ -747,31 +823,6 @@ void tab_hotkeys(UiState& ui) {
 }
 
 } // namespace
-
-std::string* hotkey_slot(Hotkeys& h, int index) {
-    switch (index) {
-    case 0: return &h.release_mouse;
-    case 1: return &h.library;
-    case 2: return &h.settings;
-    case 3: return &h.restart;
-    case 4: return &h.fullscreen;
-    case 5: return &h.pause;
-    case 6: return &h.screenshot;
-    case 7: return &h.overlay;
-    case 8: return &h.eject;
-    case 9: return &h.next_disc;
-    case 10: return &h.power;
-    default: return nullptr;
-    }
-}
-
-const char* hotkey_label(int index) {
-    static const char* kLabels[kHotkeyCount] = {"Release the mouse", "The library (the title waits)", "Settings panel",
-                                                "Restart the title", "Fullscreen",
-                                                "Pause / resume", "Screenshot", "FPS overlay",
-                                                "Eject / close the tray", "Next disc", "Power button"};
-    return index >= 0 && index < kHotkeyCount ? kLabels[index] : "";
-}
 
 void draw_library(UiState& ui) {
     const Settings& s = *ui.settings;
@@ -806,15 +857,17 @@ void draw_library(UiState& ui) {
     ImGui::SameLine();
     if (ImGui::Button("Rescan")) ui.act.rescan = true;
     ImGui::SameLine();
-    char settings_label[48];
-    snprintf(settings_label, sizeof settings_label, "Settings (%s)", s.hotkeys.settings.c_str());
+    char settings_label[64];
+    snprintf(settings_label, sizeof settings_label, "Settings (%s)###settings", s.hotkeys.shown(HotkeyAction::Settings).c_str());
     if (ImGui::Button(settings_label)) ui.show_settings = !ui.show_settings;
 
     if (ui.library_over_title) {
-        ImGui::TextColored(kAccent, "%s is paused.", ui.title.empty() ? "The title" : ui.title.c_str());
+        // Networked play: the title keeps running behind the library.
+        ImGui::TextColored(kAccent, ui.networked_play ? "%s keeps running (network play)." : "%s is paused.",
+                           ui.title.empty() ? "The title" : ui.title.c_str());
         ImGui::SameLine();
-        char back[64];
-        snprintf(back, sizeof back, "Back to it (%s / Esc)", s.hotkeys.library.c_str());
+        char back[80];
+        snprintf(back, sizeof back, "Back to it (%s / Esc)###back", s.hotkeys.shown(HotkeyAction::Library).c_str());
         if (ImGui::Button(back)) ui.act.back_to_title = true;
         ImGui::SameLine();
         if (ImGui::Button("Stop it")) ui.act.stop_title = true;
@@ -944,7 +997,8 @@ void draw_library(UiState& ui) {
                            ui.library->size());
     else
         ImGui::TextColored(kDim, "%zu titles  |  Up/Down select, Enter or click launches  |  %s: library  %s: settings  |",
-                           ui.library->size(), s.hotkeys.library.c_str(), s.hotkeys.settings.c_str());
+                           ui.library->size(), s.hotkeys.shown(HotkeyAction::Library).c_str(),
+                           s.hotkeys.shown(HotkeyAction::Settings).c_str());
     ImGui::SameLine();
     ImGui::TextUnformatted(ui.status.c_str());
     const float log_w = ImGui::GetFrameHeight() + ImGui::GetStyle().ItemInnerSpacing.x + ImGui::CalcTextSize("Log").x;
@@ -959,17 +1013,27 @@ void draw_running_bar(UiState& ui) {
     // has these); the mouse or a key brings the bar back.
     if (ui.mouse_captured || ui.gamepad_mode || ui.show_quick_menu) return;
     const Hotkeys& h = ui.settings->hotkeys;
+    auto key = [&](HotkeyAction a) { return h.shown(a); };
     if (!ImGui::BeginMainMenuBar()) return;
-    if (ImGui::MenuItem("Library", h.library.c_str())) ui.act.library = true;
-    if (ImGui::MenuItem("Restart", h.restart.c_str())) ui.act.restart = true;
-    if (ImGui::MenuItem("Settings", h.settings.c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
-    if (!ui.halted && ImGui::MenuItem(ui.paused ? "Resume" : "Pause", h.pause.c_str())) ui.act.pause = true;
-    if (ImGui::MenuItem("Screenshot", h.screenshot.c_str())) ui.act.screenshot = true;
-    if (!ui.halted && (ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", h.eject.c_str(), false, !ui.tray_busy) ||
+    if (ImGui::MenuItem("Library", key(HotkeyAction::Library).c_str())) ui.act.library = true;
+    if (ImGui::MenuItem("Restart...", key(HotkeyAction::Restart).c_str()) || scripted("bar:Restart"))
+        ui.confirm_restart = true;
+    if (ImGui::MenuItem("Settings", key(HotkeyAction::Settings).c_str(), ui.show_settings)) ui.show_settings = !ui.show_settings;
+    if (!ui.halted) {
+        // Networked play: no pause (the other players' consoles keep going).
+        const bool can_pause = !ui.networked_play || ui.paused;
+        if (ImGui::MenuItem(ui.paused ? "Resume" : "Pause", key(HotkeyAction::Pause).c_str(), false, can_pause) ||
+            scripted("bar:Pause", can_pause))
+            ui.act.pause = true;
+        if (!can_pause && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+            ImGui::SetTooltip("%s", kPauseOffTip);
+    }
+    if (ImGui::MenuItem("Screenshot", key(HotkeyAction::Screenshot).c_str())) ui.act.screenshot = true;
+    if (!ui.halted && (ImGui::MenuItem(ui.tray_open ? "Close tray" : "Eject", key(HotkeyAction::Eject).c_str(), false, !ui.tray_busy) ||
                        scripted(ui.tray_open ? "bar:Close tray" : "bar:Eject", !ui.tray_busy)))
         ui.act.eject = true;
-    if (ImGui::MenuItem("Fullscreen", h.fullscreen.c_str())) ui.act.fullscreen = true;
-    if (ImGui::MenuItem("FPS", h.overlay.c_str(), ui.settings->show_overlay)) {
+    if (ImGui::MenuItem("Fullscreen", key(HotkeyAction::Fullscreen).c_str())) ui.act.fullscreen = true;
+    if (ImGui::MenuItem("FPS", key(HotkeyAction::Overlay).c_str(), ui.settings->show_overlay)) {
         ui.settings->show_overlay = !ui.settings->show_overlay;
         ui.act.settings_changed = true;
     }
@@ -984,10 +1048,13 @@ void draw_running_bar(UiState& ui) {
         ImGui::TextColored(kWarn, "%s", ui.status.c_str());
     } else if (ui.paused) {
         ImGui::SameLine();
-        ImGui::TextColored(kWarn, "Paused (%s resumes)", h.pause.c_str());
+        ImGui::TextColored(kWarn, "Paused (%s resumes)", key(HotkeyAction::Pause).c_str());
+    } else if (ui.networked_play) {
+        ImGui::SameLine();
+        ImGui::TextColored(kAccent, "Network play");
     } else {
         ImGui::SameLine();
-        ImGui::TextColored(kDim, "Click the game to capture the mouse; %s releases it", h.release_mouse.c_str());
+        ImGui::TextColored(kDim, "Click the game to capture the mouse; %s releases it", key(HotkeyAction::ReleaseMouse).c_str());
     }
     ImGui::EndMainMenuBar();
 }
@@ -995,14 +1062,40 @@ void draw_running_bar(UiState& ui) {
 void draw_settings(UiState& ui) {
     if (!ui.show_settings) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
-    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
-                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(std::min(px(720), vp->WorkSize.x - 20), std::min(px(600), vp->WorkSize.y - 20)),
-                             ImGuiCond_Appearing);
-    ImGui::SetNextWindowBgAlpha(1.0f);
-    if (!ImGui::Begin("Settings", &ui.show_settings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings)) {
+    // Over a visible title: the right 65 %, the game seen on the left and
+    // through it; over the library (or nothing): the whole window.
+    const bool title_visible = ui.running && !ui.library_over_title;
+    const SettingsLayout l = settings_layout(vp->WorkPos.x, vp->WorkPos.y, vp->WorkSize.x, vp->WorkSize.y,
+                                             title_visible, px(420));
+    ImGui::SetNextWindowPos(ImVec2(l.x, l.y), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(l.w, l.h), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(l.bg_alpha);
+    const bool open = ImGui::Begin("Settings", &ui.show_settings, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings |
+                                                                    ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoResize);
+    {   // where it is (the scripted test's "expect settings")
+        const ImVec2 p = ImGui::GetWindowPos(), sz = ImGui::GetWindowSize();
+        ui.settings_rect[0] = p.x; ui.settings_rect[1] = p.y; ui.settings_rect[2] = sz.x; ui.settings_rect[3] = sz.y;
+        ui.settings_alpha = l.bg_alpha;
+    }
+    if (!open) {
         ImGui::End();
         return;
+    }
+    if (ui.networked_play)
+        ImGui::TextColored(kAccent, "Network play: the title keeps running; fairness settings are locked.");
+    // Restart settings changed since the title started: what, and a restart
+    // (which asks first).
+    if (ui.running && ui.started_with) {
+        const std::vector<std::string> pending = pending_restart_settings(*ui.started_with, *ui.settings);
+        if (!pending.empty()) {
+            std::string list;
+            for (const std::string& p : pending) list += (list.empty() ? "" : ", ") + p;
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(kWarn, "Applies after restart: %s", list.c_str());
+            ImGui::SameLine();
+            if (ImGui::Button("Restart now") || scripted("settings:Restart now")) ui.confirm_restart = true;
+            ImGui::Separator();
+        }
     }
     if (ImGui::BeginTabBar("tabs")) {
         auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
@@ -1013,15 +1106,19 @@ void draw_settings(UiState& ui) {
         ui.settings_tab = -1;
         ImGui::EndTabBar();
     }
-    // B (the gamepad's cancel) closes it: the title bar's X is out of nav's reach.
-    if (ui.gamepad_mode && !ui.rebind.active && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
+    // B (the gamepad's cancel) or Escape closes it (the title bar's X is out
+    // of nav's reach); what was behind it shows again: the library if it was
+    // up, else the title.
+    if (!ui.rebind.active && !ui.confirm_restart && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) &&
         !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup) &&
-        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (ui.gamepad_mode && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
         ui.show_settings = false;
     ImGui::End();
-    if (!ui.show_settings) ui.rebind.active = false;
+    if (!ui.show_settings) {
+        ui.rebind.active = false;
+        if (ui.library_over_title || !ui.running) ui.focus_library = true;
+    }
 }
-
 void draw_log_window(UiState& ui) {
     if (!ui.settings->show_log || !ui.log) return;
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -1094,7 +1191,7 @@ void draw_overlay(UiState& ui) {
         }
         ImGui::End();
     }
-    if (ui.paused && !ui.halted) {
+    if (ui.paused && !ui.halted && !ui.show_settings) {   // the settings cover the middle
         const ImGuiViewport* vp = ImGui::GetMainViewport();
         ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
                                 ImGuiCond_Always, ImVec2(0.5f, 0.5f));
@@ -1102,7 +1199,7 @@ void draw_overlay(UiState& ui) {
         if (ImGui::Begin("##paused", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                                  ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
                                                  ImGuiWindowFlags_NoNav))
-            ImGui::TextColored(kAccent, "Paused  (%s resumes)", ui.settings->hotkeys.pause.c_str());
+            ImGui::TextColored(kAccent, "Paused  (%s resumes)", ui.settings->hotkeys.shown(HotkeyAction::Pause).c_str());
         ImGui::End();
     }
 }
@@ -1226,7 +1323,7 @@ void draw_quick_menu(UiState& ui) {
         bool close = false;
         if (ui.running) {
             if (item("Resume")) close = true;
-            if (btn("Restart")) { ui.act.restart = true; close = true; }
+            if (btn("Restart")) { ui.confirm_restart = true; close = true; }
             if (btn("Screenshot")) { ui.act.screenshot = true; close = true; }
             if (!ui.halted) {
                 // The front panel: the tray, the next disc of a set, another disc, power.
@@ -1262,6 +1359,39 @@ void draw_quick_menu(UiState& ui) {
     }
     ImGui::End();
     if (!open) { ui.show_quick_menu = false; ui.focus_library = true; }
+}
+
+void draw_restart_confirm(UiState& ui) {
+    // A restart loses what the title has not saved: it always asks.  Keep it
+    // so until save states exist (then it can offer to save one first).
+    const char* id = "##restart";
+    if (!ui.running) ui.confirm_restart = false;
+    if (ui.confirm_restart && !ImGui::IsPopupOpen(id)) ImGui::OpenPopup(id);
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->WorkPos.x + vp->WorkSize.x * 0.5f, vp->WorkPos.y + vp->WorkSize.y * 0.5f),
+                            ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
+    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) return;
+    if (!ui.confirm_restart) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+        return;
+    }
+    ImGui::TextColored(kWarn, "Restart %s?", ui.title.empty() ? "the title" : ui.title.c_str());
+    ImGui::TextUnformatted("Unsaved progress is lost.");
+    ImGui::Spacing();
+    bool restart = false, cancel = false;
+    if (ImGui::Button("Restart", ImVec2(px(110), 0)) || scripted("restart:Restart")) restart = true;
+    ImGui::SameLine();
+    if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();   // Cancel has the focus: the safe choice
+    if (ImGui::Button("Cancel", ImVec2(px(110), 0)) || scripted("restart:Cancel") ||
+        ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        cancel = true;
+    if (restart) ui.act.restart = true;
+    if (restart || cancel) {
+        ui.confirm_restart = false;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndPopup();
 }
 
 void UiState::open_browser(int kind, std::string title_, std::vector<std::string> exts, bool folders_only,

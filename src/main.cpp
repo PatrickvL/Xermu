@@ -54,6 +54,8 @@
 #include "frontend/ui_script.hpp"
 #include "frontend/paths.hpp"
 #include "frontend/settings.hpp"
+#include "frontend/settings_class.hpp"
+#include "frontend/netplay.hpp"
 #include "frontend/title_watch.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "frontend/ui.hpp"
@@ -871,10 +873,24 @@ enum class AppState {
     Halted,     // guest halted or crashed
 };
 
+// SDL's modifier state as hotkey chord bits (frontend/hotkeys.hpp).
+static uint8_t key_mods(SDL_Keymod m) {
+    uint8_t out = 0;
+    if (m & SDL_KMOD_CTRL) out |= frontend::kModCtrl;
+    if (m & SDL_KMOD_ALT) out |= frontend::kModAlt;
+    if (m & SDL_KMOD_SHIFT) out |= frontend::kModShift;
+    if (m & SDL_KMOD_GUI) out |= frontend::kModSuper;
+    return out;
+}
+
 // How a title was started (for restart).
 struct Launch {
     enum class Kind { None, Hle, Auto, Lle, LleKernel, Nboxkrnl } kind = Kind::None;
     xbox::BootConfig cfg;
+    // App::last: cfg before the settings were applied (the command line's,
+    // the disc swaps'); a restart applies the settings of now on top of it.
+    xbox::BootConfig base;
+    bool has_base = false;
 };
 
 struct App {
@@ -900,6 +916,7 @@ struct App {
     std::string            title;
     bool                   paused = false;
     bool                   screenshot_requested = false;
+    bool                   quit_requested = false;     // the Quit hotkey
 
     frontend::Settings     settings;
     std::string            settings_path;
@@ -936,6 +953,8 @@ struct App {
     // The scripted UI test (--ui-script, frontend/ui_script.hpp).
     std::unique_ptr<frontend::UiScript> script;
     std::vector<std::string> script_picks;   // the next file dialogs' answers
+    std::string            script_shot_path;     // "shot PATH": the window with the UI, next frame
+    bool                   script_shot_done = false;
 
     // Input
     frontend::HostKbm      kbm;
@@ -956,8 +975,49 @@ struct App {
     bool                   menu_paused = false;      // the controller menu or the settings paused the title
     bool                   ui_over_title = false;    // last frame: the menu, settings or browser were open
     // The library over the running title (F1, "Library"): the title is
-    // paused behind it; F1 or Esc goes back to it, a launch replaces it.
+    // paused behind it (not during networked play); F1 or Esc goes back to
+    // it, a launch replaces it.
     bool                   library_over_title = false;
+    frontend::Settings     started_with;             // what the running title started with (boot)
+    // Networked play (frontend/netplay.hpp): the NIC has a cable and moved
+    // frames in the last 10 s.  update_netplay() each frame; the scripted
+    // test can force it (netplay on|off|auto).
+    frontend::NetPlayWatch netplay;
+    int                    netplay_forced = -1;      // -1 the watch decides, 0 off, 1 on
+    bool networked_play() const { return netplay_forced >= 0 ? netplay_forced == 1 : netplay.active(); }
+    void update_netplay() {
+        bool connected = false;
+        uint64_t frames = 0;
+        if (state != AppState::Menu && sys.hw && sys.hw->nvnet.backend) {
+            // The emulation thread counts them: relaxed reads, a frame late at worst.
+            connected = true;
+            frames = std::atomic_ref<uint64_t>(sys.hw->nvnet.stat_tx_frames).load(std::memory_order_relaxed) +
+                     std::atomic_ref<uint64_t>(sys.hw->nvnet.stat_rx_frames).load(std::memory_order_relaxed);
+        }
+        const bool was = networked_play();
+        netplay.update(connected, frames, SDL_GetTicks());
+        const bool now = networked_play();
+        if (now != was) log(now ? "[ui] Networked play: the title keeps running behind the menus, Pause is off"
+                                : "[ui] Networked play ended");
+        // The menus do not hold the title during networked play.
+        if (now && menu_paused) { menu_paused = false; set_paused(false); }
+    }
+    // Pause / resume asked for by the user (hotkey, menu bar): not during
+    // networked play.
+    void toggle_pause() {
+        if (!paused && networked_play()) {
+            ui.notify("Pause is off during network play: the other players' games keep running");
+            return;
+        }
+        set_paused(!paused);
+    }
+    // The restart confirmation (only with a title: in the library alone
+    // there is nothing to restart).
+    void ask_restart() {
+        if (state == AppState::Menu || last.kind == Launch::Kind::None) return;
+        capture_mouse(false);
+        ui.confirm_restart = true;
+    }
     void show_library() {
         if (state == AppState::Menu) return;
         library_over_title = true;
@@ -1070,6 +1130,7 @@ struct App {
     // Stop the title and drop the emulated machine (back to the library).
     void stop_title() {
         library_over_title = false;
+        netplay.reset();   // the next machine's frame count starts over
         capture_mouse(false);
         menu_paused = false;
         pads_wait_release = true;   // the press that got here stays out of the next title
@@ -1105,6 +1166,9 @@ struct App {
     // Settings that apply when the machine is created (XERMU_DEVICE_THREADS
     // in the environment overrides the device-threads setting).
     void apply_system_settings(xbox::BootConfig& cfg) const {
+        // During networked play the fairness-locked settings are at their
+        // fair values (settings_class.hpp).
+        const frontend::Settings settings = networked_play() ? frontend::fair_settings(this->settings) : this->settings;
         if (!device_threads_env) cfg.options.device_threads = settings.device_threads;
         if (!network_env)
             cfg.options.network = settings.network_nat ? xbox::NetworkMode::Nat : xbox::NetworkMode::Off;
@@ -1230,7 +1294,10 @@ struct App {
         cancel_library_scan();   // the title's disc reads come first
         stop_title();
         const size_t first_line = log_lines.size();
-        xbox::BootConfig cfg = l.cfg;
+        // A restart starts from the launch's own configuration, so settings
+        // changed since (DVD drive, fast disc loading, ...) take effect.
+        const xbox::BootConfig base = l.has_base ? l.base : l.cfg;
+        xbox::BootConfig cfg = relaunch ? l.cfg : base;
         if (!relaunch) {
             apply_system_settings(cfg);
             blocked_relaunches = 0;
@@ -1289,6 +1356,9 @@ struct App {
         if (!relaunch) {
             last = l;
             last.cfg = cfg;   // with the settings it started with (relaunches keep them)
+            last.base = base;
+            last.has_base = true;
+            started_with = settings;   // Restart settings changed from these are pending
         }
         // A modified XBE (patched code) goes online only with a warning:
         // other players run the original (online_session.hpp).
@@ -1425,16 +1495,6 @@ struct App {
         l.kind = Launch::Kind::Hle;
         l.cfg = plan.cfg;
         boot(l, true);
-    }
-
-    // The network settings now differ from those the running title started
-    // with (they apply when a title starts).
-    bool network_settings_pending() const {
-        if (state == AppState::Menu || last.kind == Launch::Kind::None) return false;
-        xbox::BootConfig now = last.cfg;
-        apply_system_settings(now);
-        return now.options.network != last.cfg.options.network || now.title_updates != last.cfg.title_updates ||
-               now.eeprom_path != last.cfg.eeprom_path || now.eeprom_key_path != last.cfg.eeprom_key_path;
     }
 
     // An EEPROM dump (or its key) chosen or dropped: set it and say what it is.
@@ -1653,7 +1713,8 @@ struct App {
         // The UI has the pad while the menu, the settings or the browser
         // are over the title (which is paused then): the mappers still run
         // for the Input tab's preview, the guest gets nothing.
-        const bool ui_has_pad = ui.show_quick_menu || ui.show_settings || ui.browser.open;
+        const bool ui_has_pad = ui.show_quick_menu || ui.show_settings || ui.browser.open || ui.confirm_restart ||
+                                library_over_title;
         const bool live = state == AppState::Running && sys.hw;
         const uint64_t now = SDL_GetTicks();
         for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
@@ -1663,7 +1724,18 @@ struct App {
             const frontend::HostPad* g = r.pad >= 0 && pads_allowed ? &hp[r.pad] : nullptr;
             mappers[p].update(settings.bindings, settings.tuning, k, g, dt, pad_out[p]);
             ui.pad_preview[p] = pad_out[p];
-            if (!live || ui_has_pad) continue;
+            if (!live) continue;
+            if (ui_has_pad) {
+                // The title runs on behind the UI during networked play: its
+                // pads rest (nothing held down from before the UI came up).
+                if (!paused) {
+                    xbox::XboxPadInput& d = sys.hw->pads[p];
+                    d.buttons = 0;
+                    memset(d.analog, 0, sizeof d.analog);
+                    memset(d.thumb, 0, sizeof d.thumb);
+                }
+                continue;
+            }
             if (r.connected != port_connected[p]) {
                 port_connected[p] = r.connected;
                 const bool c = r.connected;
@@ -1692,10 +1764,8 @@ struct App {
     // Finish a rebind with `src` (hotkeys take keys only).
     bool bind(const frontend::InputSource& src) {
         frontend::RebindRequest& rb = ui.rebind;
-        if (rb.hotkey) {
-            if (src.kind != frontend::SourceKind::Key) return false;
-            if (std::string* k = frontend::hotkey_slot(settings.hotkeys, rb.target)) *k = src.key;
-        } else {
+        if (rb.hotkey) return false;   // keys with their modifiers: rebind_event
+        {
             settings.bindings.map[size_t(rb.target)][size_t(rb.slot)] = src;
         }
         rb.active = false;
@@ -1707,11 +1777,23 @@ struct App {
     bool rebind_event(const SDL_Event& e) {
         using S = frontend::InputSource;
         switch (e.type) {
-        case SDL_EVENT_KEY_DOWN:
+        case SDL_EVENT_KEY_DOWN: {
             if (e.key.repeat) return true;
             if (e.key.scancode == SDL_SCANCODE_ESCAPE) { ui.rebind.active = false; return true; }
-            bind(S::make_key(SDL_GetScancodeName(e.key.scancode)));
+            const std::string name = SDL_GetScancodeName(e.key.scancode);
+            if (ui.rebind.hotkey) {
+                // A hotkey: the chord, once its key (not a modifier) is down.
+                if (frontend::is_modifier_key(name)) return true;
+                const int a = ui.rebind.target;
+                if (a >= 0 && a < frontend::kHotkeyCount)
+                    settings.hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{key_mods(e.key.mod), name};
+                ui.rebind.active = false;
+                mark_settings();
+                return true;
+            }
+            bind(S::make_key(name));
             return true;
+        }
         case SDL_EVENT_KEY_UP:
             return true;
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
@@ -1736,34 +1818,35 @@ struct App {
         }
     }
 
-    // Frontend hotkeys: true if the key was one.
-    bool hotkey(const std::string& key, bool& fullscreen) {
+    // Frontend hotkeys: true if the key (with these modifiers) was one.
+    bool hotkey(const std::string& key, uint8_t mods, bool& fullscreen) {
+        using A = frontend::HotkeyAction;
         const frontend::Hotkeys& h = settings.hotkeys;
-        if (key == h.release_mouse && mouse_captured) { capture_mouse(false); return true; }
-        if (key == h.library) {
+        if (h.is(A::ReleaseMouse, key, mods) && mouse_captured) { capture_mouse(false); return true; }
+        switch (h.match(key, mods)) {
+        case A::Library:   // over a title: the library and back; in the library alone: open a title
             if (state != AppState::Menu) { if (library_over_title) back_to_title(); else show_library(); }
+            else if (!ui.show_settings && !ui.browser.open) request_pick(DIALOG_XBE);
             return true;
-        }
-        if (key == h.settings) {
+        case A::Settings:
             ui.show_settings = !ui.show_settings;
             if (ui.show_settings) capture_mouse(false);
             return true;
-        }
-        if (key == h.restart) {
-            if (last.kind != Launch::Kind::None) boot(last);
-            return true;
-        }
-        if (key == h.fullscreen) { fullscreen = true; return true; }
-        if (key == h.pause) { set_paused(!paused); return true; }
-        if (key == h.screenshot) { screenshot_requested = true; return true; }
-        if (key == h.overlay) {
+        case A::Restart: ask_restart(); return true;   // nothing in the library alone
+        case A::Fullscreen: fullscreen = true; return true;
+        case A::Pause: toggle_pause(); return true;
+        case A::Screenshot: screenshot_requested = true; return true;
+        case A::Overlay:
             settings.show_overlay = !settings.show_overlay;
             mark_settings();
             return true;
+        case A::Eject: eject(); return true;
+        case A::NextDisc: next_disc(); return true;
+        case A::Power: press_power(); return true;
+        case A::Quit: quit_requested = true; return true;
+        case A::ReleaseMouse:
+        case A::Count: break;
         }
-        if (key == h.eject) { eject(); return true; }
-        if (key == h.next_disc) { next_disc(); return true; }
-        if (key == h.power) { press_power(); return true; }
         return false;
     }
 
@@ -1809,12 +1892,18 @@ struct App {
             const std::filesystem::path in = frontend::path_from_utf8(ev.inserted);
             if (std::filesystem::is_directory(in, ec)) {          // an extracted disc: its default.xbe
                 if (last.cfg.xiso_path.empty() && last.cfg.media_dir.empty())
-                    last.cfg.xbe_path = frontend::path_to_utf8(in / "default.xbe");
+                    last.cfg.xbe_path = last.base.xbe_path = frontend::path_to_utf8(in / "default.xbe");
             } else if (!last.cfg.xiso_path.empty()) {
-                last.cfg.xiso_path = ev.inserted;
+                last.cfg.xiso_path = last.base.xiso_path = ev.inserted;
             }
         } else {
-            if (last.cfg.dvd_path == settings.dvd_path) { settings.dvd_path = ev.inserted; mark_settings(); }
+            // The drive's disc: the setting's (and what the title started
+            // with: not a pending change), or the command line's.
+            if (last.cfg.dvd_path == settings.dvd_path) {
+                settings.dvd_path = started_with.dvd_path = ev.inserted;
+                mark_settings();
+            }
+            if (!last.base.dvd_path.empty()) last.base.dvd_path = ev.inserted;
             last.cfg.dvd_path = ev.inserted;
         }
         const std::string name = frontend::path_to_utf8(frontend::path_from_utf8(ev.inserted).filename());
@@ -1987,7 +2076,9 @@ struct App {
 
     // The menu, the settings or the browser came over the running title:
     // pause it (resumed when they are all closed, unless the user paused it).
+    // Never during networked play: the title keeps running behind them.
     void pause_for_ui() {
+        if (networked_play()) return;
         if (state == AppState::Running && !paused) { set_paused(true); menu_paused = true; }
     }
 };
@@ -2039,15 +2130,23 @@ struct ScriptHost : frontend::UiScriptHost {
     App& app;
     explicit ScriptHost(App& a) : app(a) {}
     bool run(const frontend::UiScriptLine& l, bool first, std::string& detail) override {
-        if (l.verb == "key") {
-            const SDL_Scancode sc = SDL_GetScancodeFromName(l.arg.c_str());
+        if (l.verb == "key") {   // a key or a chord: F5, Ctrl+R
+            frontend::KeyChord chord;
+            if (!frontend::parse_chord(l.arg, chord)) { detail = "bad chord"; return false; }
+            const SDL_Scancode sc = SDL_GetScancodeFromName(chord.key.c_str());
             if (sc == SDL_SCANCODE_UNKNOWN) { detail = "unknown key"; return false; }
+            SDL_Keymod mod = SDL_KMOD_NONE;
+            if (chord.mods & frontend::kModCtrl) mod |= SDL_KMOD_LCTRL;
+            if (chord.mods & frontend::kModAlt) mod |= SDL_KMOD_LALT;
+            if (chord.mods & frontend::kModShift) mod |= SDL_KMOD_LSHIFT;
+            if (chord.mods & frontend::kModSuper) mod |= SDL_KMOD_LGUI;
             for (bool down : {true, false}) {
                 SDL_Event e{};
                 e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
                 e.key.windowID = SDL_GetWindowID(app.window);
                 e.key.scancode = sc;
-                e.key.key = SDL_GetKeyFromScancode(sc, SDL_KMOD_NONE, false);
+                e.key.mod = mod;
+                e.key.key = SDL_GetKeyFromScancode(sc, mod, false);
                 e.key.down = down;
                 SDL_PushEvent(&e);
             }
@@ -2063,6 +2162,16 @@ struct ScriptHost : frontend::UiScriptHost {
         if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
         if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
         if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        if (l.verb == "netplay") {   // on | off: force networked play; auto: the NIC decides
+            app.netplay_forced = l.arg == "on" ? 1 : l.arg == "off" ? 0 : -1;
+            return true;
+        }
+        if (l.verb == "shot") {      // PATH: the window with the UI, as PNG
+            if (first) { app.script_shot_path = l.arg; app.script_shot_done = false; }
+            if (app.script_shot_done) return true;
+            detail = "screenshot not written yet";
+            return false;
+        }
         if (l.verb == "launch") { app.launch_xbe(l.arg); return true; }
         // expect WHAT ARGS
         const size_t sp = l.arg.find(' ');
@@ -2070,6 +2179,34 @@ struct ScriptHost : frontend::UiScriptHost {
         if (what == "library") {   // the library over the running title: over | closed
             detail = std::string("library ") + (app.library_over_title ? "over" : "closed");
             return arg == (app.library_over_title ? "over" : "closed");
+        }
+        if (what == "paused") {   // yes | no: the emulation thread is paused
+            detail = std::string("paused ") + (app.paused ? "yes" : "no");
+            return arg == (app.paused ? "yes" : "no");
+        }
+        if (what == "confirm") {  // open | closed: the restart confirmation
+            detail = std::string("confirm ") + (app.ui.confirm_restart ? "open" : "closed");
+            return arg == (app.ui.confirm_restart ? "open" : "closed");
+        }
+        if (what == "settings") { // closed | full | side: the settings window, and where
+            const float* r = app.ui.settings_rect;
+            int ww = 0, wh = 0;
+            SDL_GetWindowSize(app.window, &ww, &wh);
+            const ImGuiViewport* vp = ImGui::GetMainViewport();
+            const char* now = !app.ui.show_settings ? "closed"
+                            : r[0] <= vp->WorkPos.x + 1 && r[2] >= vp->WorkSize.x - 1 && app.ui.settings_alpha >= 1.0f ? "full"
+                            : std::abs(r[0] + r[2] - (vp->WorkPos.x + vp->WorkSize.x)) <= 1 &&
+                                      std::abs(r[2] - vp->WorkSize.x * 0.65f) <= 1 && std::abs(r[3] - vp->WorkSize.y) <= 1 &&
+                                      std::abs(app.ui.settings_alpha - 0.65f) < 0.01f ? "side" : "other";
+            char d[128];
+            snprintf(d, sizeof d, "settings %s (%.0f,%.0f %.0fx%.0f alpha %.2f in %dx%d)", now, r[0], r[1], r[2], r[3],
+                     app.ui.settings_alpha, ww, wh);
+            detail = d;
+            return arg == now;
+        }
+        if (what == "netplay") {  // yes | no
+            detail = std::string("netplay ") + (app.networked_play() ? "yes" : "no");
+            return arg == (app.networked_play() ? "yes" : "no");
         }
         if (what == "state") {
             const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running"
@@ -2489,6 +2626,7 @@ int main(int argc, char** argv) {
     uint64_t stats_start = 0, stats_dev = 0;   // overlay
     int stats_frames = 0;
     UiScreenshot user_shot;                    // the screenshot hotkey
+    UiScreenshot script_shot;                  // the scripted test's "shot PATH" (the window with the UI)
     while (!quit) {
         bool want_fullscreen = false;
         const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
@@ -2556,17 +2694,23 @@ int main(int argc, char** argv) {
             switch (event.type) {
             case SDL_EVENT_KEY_DOWN: {
                 const std::string key = SDL_GetScancodeName(event.key.scancode);
+                const uint8_t mods = key_mods(event.key.mod);
                 // The library over the title: F1 or Esc go back to it (before
                 // the search box, which has the keyboard there).
                 if (app.library_over_title && !event.key.repeat &&
-                    (key == app.settings.hotkeys.library || key == "Escape") &&
-                    !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active) {
+                    (app.settings.hotkeys.is(frontend::HotkeyAction::Library, key, mods) || (key == "Escape" && !mods)) &&
+                    !app.ui.show_settings && !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.unpack.active &&
+                    !app.ui.confirm_restart) {
                     app.back_to_title();
                     used = true;
                     break;
                 }
-                if (!event.key.repeat && (app.mouse_captured || !io.WantTextInput) &&
-                    app.hotkey(key, want_fullscreen)) {
+                // While a text field has the keyboard (the library's search
+                // box) only chords that type nothing act: F-keys, Ctrl / Alt
+                // / Super combinations.
+                const bool typing = io.WantTextInput && !app.mouse_captured &&
+                                    !frontend::chord_works_while_typing(frontend::KeyChord{mods, key});
+                if (!event.key.repeat && !typing && app.hotkey(key, mods, want_fullscreen)) {
                     used = true;
                     break;
                 }
@@ -2580,7 +2724,8 @@ int main(int argc, char** argv) {
                 break;
             case SDL_EVENT_MOUSE_BUTTON_DOWN:
                 if (app.mouse_captured) { app.kbm.button(event.button.button, true); used = true; }
-                else if (app.state == AppState::Running && !io.WantCaptureMouse) {
+                else if (app.state == AppState::Running && !io.WantCaptureMouse && !app.ui.show_settings &&
+                         !app.ui.show_quick_menu && !app.ui.browser.open && !app.ui.confirm_restart) {
                     app.capture_mouse(true);   // this click only captures
                     used = true;
                 }
@@ -2697,13 +2842,14 @@ int main(int argc, char** argv) {
         // Over a running title the UI pauses it and has the pad
         // (update_input), however it was opened (pad, F2, the menu bar).
         {
-            const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open || app.library_over_title;
+            const bool over = app.ui.show_quick_menu || app.ui.show_settings || app.ui.browser.open || app.library_over_title ||
+                              app.ui.confirm_restart;
             if (over && !app.ui_over_title) app.pause_for_ui();
             app.ui_over_title = over;
             if (app.ui.rebind.active) app.pads_wait_release = true;
             const frontend::UiState& u = app.ui;
             const bool ui_front = app.state == AppState::Menu || app.library_over_title || u.show_quick_menu || u.show_settings ||
-                                  u.browser.open || !u.error_title.empty();
+                                  u.browser.open || !u.error_title.empty() || u.confirm_restart;
             if (ui_front && !u.rebind.active && !app.pads_wait_release)
                 io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
             else
@@ -2744,6 +2890,9 @@ int main(int argc, char** argv) {
         ui.begin_frame();
         ui.running = app.state != AppState::Menu;
         ui.library_over_title = app.library_over_title;
+        app.update_netplay();
+        ui.networked_play = app.networked_play();
+        ui.started_with = app.state != AppState::Menu ? &app.started_with : nullptr;
         app.poll_library_scan();
         app.poll_unpack();
         ui.halted = app.state == AppState::Halted;
@@ -2793,7 +2942,6 @@ int main(int argc, char** argv) {
                     ui.net_status.last_error = st.last_error;
                 }
             }
-            ui.network_restart_needed = app.network_settings_pending();
         }
         ui.gamepads.clear();
         for (SDL_Gamepad* g : app.gamepads) {
@@ -2834,6 +2982,7 @@ int main(int argc, char** argv) {
         frontend::draw_file_browser(ui);
         frontend::draw_toasts(ui);
         frontend::draw_error(ui);
+        frontend::draw_restart_confirm(ui);
         ImGui::Render();
 
         app.kbm_allowed = app.state == AppState::Running && !app.library_over_title && focused && !ui.rebind.active &&
@@ -2863,14 +3012,14 @@ int main(int argc, char** argv) {
         if (act.browse_dvd) app.request_pick(DIALOG_DVD);
         if (act.browse_folder) app.request_pick(DIALOG_FOLDER);
         if (act.picked_kind) { app.picked(act.picked_kind, act.picked_path); app.pads_wait_release = true; }
-        if (act.quit) quit = true;
+        if (act.quit || app.quit_requested) quit = true;
         if (act.fullscreen) want_fullscreen = true;
-        if (act.pause) app.set_paused(!app.paused);
+        if (act.pause) app.toggle_pause();
         if (act.screenshot) app.screenshot_requested = true;
         if (act.library && app.state != AppState::Menu) app.show_library();
         if (act.back_to_title) app.back_to_title();
         if (act.stop_title && app.state != AppState::Menu) { app.stop_title(); app.log("[ui] Stopped the title"); }
-        if (act.restart && app.last.kind != Launch::Kind::None) app.boot(app.last);
+        if (act.restart && app.state != AppState::Menu && app.last.kind != Launch::Kind::None) app.boot(app.last);
         if (act.extra_boot >= 0) app.extra_boot(act.extra_boot);
         if (act.eject) app.eject();
         if (act.next_disc) app.next_disc();
@@ -2894,7 +3043,8 @@ int main(int argc, char** argv) {
         }
         // The controller menu paused the title: resume once the menu and
         // what it opened (settings, browser) are closed.
-        if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open && !app.library_over_title) {
+        if (app.menu_paused && !ui.show_quick_menu && !ui.show_settings && !ui.browser.open && !app.library_over_title &&
+            !ui.confirm_restart) {
             app.menu_paused = false;
             app.set_paused(false);
             app.pads_wait_release = true;
@@ -2998,6 +3148,14 @@ int main(int argc, char** argv) {
             xlog::print(xlog::Level::error, "[ui] screenshot not possible on this swapchain\n");
             quit = true;
         }
+        if (!app.script_shot_path.empty() && !user_shot_now && !script_shot.recorded) {
+            script_shot.path = app.script_shot_path;
+            app.script_shot_path.clear();
+            if (!(vk.swapchain_readable && record_screenshot(vk, script_shot, cmd, img_idx))) {
+                discard_screenshot(vk, script_shot);
+                xlog::print(xlog::Level::error, "[ui-script] screenshot not possible on this swapchain\n");
+            }
+        }
         if (user_shot_now) {
             user_shot.path = screenshot_path(app.pref_dir, app.title);
             if (user_shot.path.empty() || !record_screenshot(vk, user_shot, cmd, img_idx)) {
@@ -3046,6 +3204,17 @@ int main(int argc, char** argv) {
             xlog::console("[ui] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED", shot.path.c_str(),
                           vk.swapchain_extent.width, vk.swapchain_extent.height);
             quit = true;
+        }
+        if (script_shot.recorded && script_shot.buffer) {
+            bool ok;
+            {
+                std::lock_guard<std::mutex> g(app.gpu_lock);
+                ok = write_screenshot(vk, script_shot);
+            }
+            xlog::print(xlog::Level::info, "[ui-script] screenshot %s: %s (%ux%u)\n", ok ? "written" : "FAILED",
+                        script_shot.path.c_str(), vk.swapchain_extent.width, vk.swapchain_extent.height);
+            script_shot.recorded = false;
+            app.script_shot_done = ok;
         }
         if (user_shot.recorded && user_shot.buffer) {
             bool ok;

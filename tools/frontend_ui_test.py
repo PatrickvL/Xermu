@@ -7,14 +7,18 @@ runs xermu with SDL's dummy video driver and --ui-script: the hotkeys
 running bar's items, Insert a disc... through a scripted file pick, the AV
 pack (composite, none), the video modes, the presentation's picture size and
 the UI scale in the settings, each checked in the machine's state, the
-notices and the settings file.
+notices and the settings file.  The settings window's place (the right
+65 % over the title, translucent: a screenshot check; the whole window
+over the library), closing it over the library returns there, the restart
+confirmation, and networked play (forced: the menus don't pause, Pause is
+off).
 
 usage: frontend_ui_test.py --xermu XERMU --sample DIR --work DIR [--xkernel KERNEL]
   DIR: a compiled sample folder (<Name>.xbe and media/).
   --xkernel: boot the discs under that kernel (the open kernel) instead of HLE.
 Uses the GPU (Vulkan, rendering into images of its own: no display).
 """
-import argparse, os, shutil, subprocess, sys
+import argparse, os, shutil, struct, subprocess, sys, zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -26,7 +30,82 @@ def mkxiso(out, xbe, media):
     subprocess.run(args, check=True, stdout=subprocess.DEVNULL)
 
 
-def script(other, xkernel):
+def read_png(path):
+    """(width, height, rows of RGB bytes) of an 8-bit RGB / RGBA PNG."""
+    with open(path, 'rb') as f:
+        data = f.read()
+    assert data[:8] == b'\x89PNG\r\n\x1a\n', path
+    pos, idat, w = 8, b'', 0
+    while pos < len(data):
+        n, kind = struct.unpack('>I4s', data[pos:pos + 8])
+        body = data[pos + 8:pos + 8 + n]
+        if kind == b'IHDR':
+            w, h, depth, ctype = struct.unpack('>IIBB', body[:10])
+            assert depth == 8 and ctype in (2, 6), (depth, ctype)
+            bpp = 3 if ctype == 2 else 4
+        elif kind == b'IDAT':
+            idat += body
+        pos += 12 + n
+    raw = zlib.decompress(idat)
+    stride = w * bpp
+    rows, prev, i = [], bytearray(stride), 0
+    for _ in range(h):
+        ft, line = raw[i], bytearray(raw[i + 1:i + 1 + stride])
+        i += 1 + stride
+        for x in range(stride):
+            a = line[x - bpp] if x >= bpp else 0
+            b = prev[x]
+            c = prev[x - bpp] if x >= bpp else 0
+            if ft == 1: line[x] = (line[x] + a) & 255
+            elif ft == 2: line[x] = (line[x] + b) & 255
+            elif ft == 3: line[x] = (line[x] + (a + b) // 2) & 255
+            elif ft == 4:
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                line[x] = (line[x] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        prev = line
+        rows.append(bytes(line) if bpp == 3 else bytes(v for k, v in enumerate(line) if k % 4 != 3))
+    return w, h, rows
+
+
+def check_side_panel(base_png, side_png):
+    """The settings over the title: the left 35 % of the window still the
+    game (unchanged), the right 65 % covered by a translucent panel (the
+    game shows through: it follows the picture under it).  Middle rows only
+    (the menu bar above, notices below)."""
+    w, h, base = read_png(base_png)
+    w2, h2, side = read_png(side_png)
+    assert (w, h) == (w2, h2), 'screenshots differ in size'
+    edge = int(w * 0.35)
+    left_same = left_n = right_diff = right_n = 0
+    pairs = []
+    for y in range(int(h * 0.3), int(h * 0.7), 2):
+        rb, rs = base[y], side[y]
+        for x in range(0, w, 2):
+            b, s = rb[x * 3:x * 3 + 3], rs[x * 3:x * 3 + 3]
+            d = max(abs(b[k] - s[k]) for k in range(3))
+            if x < edge - 8:
+                left_n += 1
+                left_same += d <= 8
+            elif x > edge + 8:
+                right_n += 1
+                right_diff += d > 8
+                pairs.append((sum(b), sum(s)))
+    n = len(pairs)
+    mb = sum(p[0] for p in pairs) / n
+    ms = sum(p[1] for p in pairs) / n
+    cov = sum((p[0] - mb) * (p[1] - ms) for p in pairs)
+    vb = sum((p[0] - mb) ** 2 for p in pairs)
+    vs = sum((p[1] - ms) ** 2 for p in pairs)
+    corr = cov / (vb * vs) ** 0.5 if vb and vs else 0.0
+    left = left_same / left_n
+    right = right_diff / right_n
+    print(f'settings panel screenshot: left unchanged {left:.3f}, right covered {right:.3f}, '
+          f'right follows the picture (correlation) {corr:.2f}, brightness {mb / 3:.0f} -> {ms / 3:.0f}')
+    return left >= 0.97 and right >= 0.5 and corr >= 0.3
+
+
+def script(other, xkernel, work):
     # Under HLE the title boots in seconds; the open kernel takes longer.
     boot = 420 if xkernel else 90
     lines = [
@@ -39,8 +118,27 @@ def script(other, xkernel):
         'expect standard ntsc-m',   # Auto without an imported EEPROM
         'wait 3',
         # F1: the library over the paused title; F1 or Esc back to it.
-        'key F1', 'expect library over', 'expect state running', 'key Escape', 'expect library closed',
+        'key F1', 'expect library over', 'expect state running', 'expect paused yes', 'key Escape',
+        'expect library closed', 'expect paused no',
         'key F1', 'expect library over', 'key F1', 'expect library closed',
+        # The settings over the library: the whole window; closed (Esc, F2)
+        # it is the library again, never the game.
+        'key F1', 'expect library over', 'key F2', 'expect settings full', 'key Escape', 'expect settings closed',
+        'expect library over', 'expect paused yes', 'settings', 'expect settings full', 'key F2',
+        'expect settings closed', 'expect library over', 'key Escape', 'expect library closed', 'expect paused no',
+        # Over the title: the right 65 %, translucent (paused first: the same
+        # picture in both screenshots).
+        'key F6', 'expect paused yes', 'wait 1', f'shot {work}/base.png', 'key F2', 'expect settings side', 'wait 1',
+        f'shot {work}/side.png', 'key Escape', 'expect settings closed', 'expect paused yes', 'key F6',
+        'expect paused no',
+        # Restart asks first (the bar, the hotkey); Cancel / Esc keep the title.
+        'click bar:Restart', 'expect confirm open', 'expect paused yes', 'click restart:Cancel', 'expect confirm closed',
+        'expect paused no', 'key F5', 'expect confirm open', 'key Escape', 'expect confirm closed', 'expect state running',
+        # Networked play (forced here): the menus don't pause, Pause is off.
+        'netplay on', 'expect netplay yes', 'key F6', 'expect notice Pause is off', 'expect paused no',
+        'key F1', 'expect library over', 'wait 1', 'expect paused no', 'key F1', 'expect library closed',
+        'key F2', 'expect settings side', 'wait 1', 'expect paused no', 'key F2', 'expect settings closed',
+        'netplay auto', 'expect netplay no',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',
         'key F7', 'expect tray closed within 20',
@@ -92,7 +190,10 @@ def script(other, xkernel):
     if not xkernel:
         # Restart boots the disc in the drive (the lone disc now), with fast
         # disc loading in effect.
-        lines += ['key F5', f'expect state running within {boot}', 'expect disc Other', 'expect ide instant',
+        # ("Restart now" in the settings: the video standard changed), with
+        # the confirmation.
+        lines += ['settings', 'click settings:Restart now', 'expect confirm open', 'click restart:Restart',
+                  f'expect state running within {boot}', 'expect disc Other', 'expect ide instant',
                   'expect standard pal-i pal60',
                   # Widescreen (Video modes, Override EEPROM): Auto shows SD at 16:9.
                   'expect picture-rect 1280 720', 'wait 3']
@@ -127,7 +228,7 @@ def main():
     shutil.copyfile(d1, d2)
     shutil.copyfile(d1, other)
     with open(os.path.join(a.work, 'script.txt'), 'w') as f:
-        f.write(script(other, bool(a.xkernel)))
+        f.write(script(other, bool(a.xkernel), a.work))
     env = dict(os.environ, SDL_VIDEODRIVER='dummy', XERMU_HDD_DIR=os.path.join(a.work, 'hdd'),
                XERMU_AUDIO='0')
     cmd = [a.xermu, '--config', os.path.join(a.work, 'xermu.ini'), '--log-level', 'info', '--log-console',
@@ -135,6 +236,9 @@ def main():
     cmd += ['--xkernel', a.xkernel, '--dvd', d1] if a.xkernel else [d1]
     r = subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors='replace')
     out = r.stdout.splitlines()
+    if os.environ.get('XERMU_UI_TEST_LOG'):   # the whole output (e.g. validation layer messages)
+        with open(os.environ['XERMU_UI_TEST_LOG'], 'w') as f:
+            f.write(r.stdout)
     for line in out:
         if '[ui-script]' in line or '[ui]' in line:
             print(line)
@@ -143,6 +247,14 @@ def main():
         print('\n'.join(out[-40:]))
         print(f'xermu exited with {r.returncode}')
         return 1
+    if not check_side_panel(os.path.join(a.work, 'base.png'), os.path.join(a.work, 'side.png')):
+        print('the settings panel over the title is not the right 65 %, translucent')
+        return 1
+    keep = os.environ.get('XERMU_UI_TEST_KEEP_SHOTS')
+    if keep:   # the screenshots, for a look
+        os.makedirs(keep, exist_ok=True)
+        for n in ('base.png', 'side.png'):
+            shutil.copyfile(os.path.join(a.work, n), os.path.join(keep, f'{"xkernel" if a.xkernel else "hle"}_{n}'))
     shutil.rmtree(a.work, ignore_errors=True)
     return 0
 

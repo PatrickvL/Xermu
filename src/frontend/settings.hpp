@@ -9,6 +9,7 @@
 // file survives versions in both directions.
 // ---------------------------------------------------------------------------
 
+#include "frontend/hotkeys.hpp"
 #include "frontend/input_map.hpp"
 #include "gpu/present_params.hpp"
 
@@ -20,20 +21,6 @@
 
 namespace frontend {
 
-// Frontend shortcuts (SDL scancode names); never forwarded to the guest.
-struct Hotkeys {
-    std::string release_mouse = "Escape";   // release the captured mouse
-    std::string library       = "F1";       // the library over the paused title, and back
-    std::string settings      = "F2";       // show / hide the settings panel
-    std::string restart       = "F5";       // restart the running title
-    std::string fullscreen    = "F11";
-    std::string pause         = "F6";
-    std::string screenshot    = "F12";
-    std::string overlay       = "F3";    // FPS / speed overlay
-    std::string eject         = "F7";    // the console's eject button (open / close the tray)
-    std::string next_disc     = "F8";    // the next disc of a multi-disc set
-    std::string power         = "F9";    // the console's power button
-};
 
 // AV packs (the cable in the console's AV port) by their settings names, in
 // the order the settings offer them; the SMC's AV_PACK values (smbus.hpp's

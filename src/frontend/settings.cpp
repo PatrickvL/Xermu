@@ -129,17 +129,12 @@ std::string settings_to_text(const Settings& s) {
         o << "\n";
     }
     o << "\n[hotkeys]\n";
-    o << "release_mouse = " << s.hotkeys.release_mouse << "\n";
-    o << "library = " << s.hotkeys.library << "\n";
-    o << "settings = " << s.hotkeys.settings << "\n";
-    o << "restart = " << s.hotkeys.restart << "\n";
-    o << "fullscreen = " << s.hotkeys.fullscreen << "\n";
-    o << "pause = " << s.hotkeys.pause << "\n";
-    o << "screenshot = " << s.hotkeys.screenshot << "\n";
-    o << "overlay = " << s.hotkeys.overlay << "\n";
-    o << "eject = " << s.hotkeys.eject << "\n";
-    o << "next_disc = " << s.hotkeys.next_disc << "\n";
-    o << "power = " << s.hotkeys.power << "\n";
+    o << "# <action> = <chord>, <action>_alt = <chord>: [Ctrl+][Alt+][Shift+][Super+]<key> (Super: Cmd on macOS)\n";
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        const HotkeyBinding& b = s.hotkeys.bindings[size_t(i)];
+        o << kHotkeyInfo[i].id << " = " << chord_to_text(b.primary) << "\n";
+        o << kHotkeyInfo[i].id << "_alt = " << chord_to_text(b.alternative) << "\n";
+    }
     o << "\n[display]\n";
     o << "# preset: faithful, authentic, custom (or raw); the rest is what custom uses\n";
     o << "preset = " << display_choice(kPresentPresets, s.display_preset)->id << "\n";
@@ -184,6 +179,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
     bool ok = true;
     std::string section;
     bool library_seen = false, recent_seen = false;
+    // [hotkeys] lines seen per action (primary, alternative): a file of the
+    // single-key era that kept the old default gets the new defaults.
+    std::array<std::array<bool, 2>, kHotkeyCount> hotkey_seen{};
+    std::array<KeyChord, kHotkeyCount> hotkey_old{};
     size_t p = 0;
     while (p < text.size()) {
         size_t q = text.find('\n', p);
@@ -290,17 +289,21 @@ bool settings_from_text(std::string_view text, Settings& s) {
                 s.bindings[t] = slots;
             }
         } else if (section == "hotkeys") {
-            if (key == "release_mouse") s.hotkeys.release_mouse = std::string(v);
-            else if (key == "library") s.hotkeys.library = std::string(v);
-            else if (key == "settings") s.hotkeys.settings = std::string(v);
-            else if (key == "restart") s.hotkeys.restart = std::string(v);
-            else if (key == "fullscreen") s.hotkeys.fullscreen = std::string(v);
-            else if (key == "pause") s.hotkeys.pause = std::string(v);
-            else if (key == "screenshot") s.hotkeys.screenshot = std::string(v);
-            else if (key == "overlay") s.hotkeys.overlay = std::string(v);
-            else if (key == "eject") s.hotkeys.eject = std::string(v);
-            else if (key == "next_disc") s.hotkeys.next_disc = std::string(v);
-            else if (key == "power") s.hotkeys.power = std::string(v);
+            // "<id> = <chord>" (the primary; the single-key form of old) and "<id>_alt".
+            for (int i = 0; i < kHotkeyCount; ++i) {
+                const std::string id = kHotkeyInfo[i].id;
+                const bool alt = key == id + "_alt";
+                if (key != id && !alt) continue;
+                KeyChord c;
+                if (parse_chord(v, c)) {
+                    s.hotkeys.bindings[size_t(i)].slot(alt ? 1 : 0) = c;
+                    hotkey_seen[size_t(i)][alt ? 1 : 0] = true;
+                    if (!alt) hotkey_old[size_t(i)] = c;
+                } else {
+                    good = false;
+                }
+                break;
+            }
         } else if (section == "display") {
             xbox::PresentParams& c = s.display_custom;
             auto unit = [&](float& f, float lo, float hi) {
@@ -351,6 +354,20 @@ bool settings_from_text(std::string_view text, Settings& s) {
             }
         }
         if (!good) ok = false;
+    }
+    for (int i = 0; i < kHotkeyCount; ++i) {
+        if (!hotkey_seen[size_t(i)][0] || hotkey_seen[size_t(i)][1]) continue;   // not a single-key-era line
+        KeyChord legacy;
+        if (kHotkeyInfo[i].legacy && parse_chord(kHotkeyInfo[i].legacy, legacy) && hotkey_old[size_t(i)] == legacy) {
+            s.hotkeys.bindings[size_t(i)] = default_binding(i);   // untouched default: the new table
+        } else {
+            // The user's own key stays the primary; the new alternative
+            // joins it unless it is that same key.
+            HotkeyBinding& b = s.hotkeys.bindings[size_t(i)];
+            const HotkeyBinding d = default_binding(i);
+            if (b.primary.empty()) { b.alternative = KeyChord{}; continue; }   // unbound by the user: stays so
+            b.alternative = d.alternative == b.primary ? (d.primary == b.primary ? KeyChord{} : d.primary) : d.alternative;
+        }
     }
     return ok;
 }
