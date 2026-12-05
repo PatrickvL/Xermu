@@ -115,6 +115,25 @@ guest flags are live and the host has BMI2, the lookup does not touch them
 LAHF/SAHF chains every access to the one before and costs about twice the
 lookup.
 
+**Paged fastmem** (`XERMU_PAGED_FASTMEM=1`; guest kernels, fastmem mode,
+POSIX hosts with 4 KB pages).  Traces built with paging on skip the lookup:
+R12 holds the base of a second 4 GB window over the same RAM backing
+(`Executor::vwin_`, `GuestContext::jit_base`) and `[R12 + VA]` is the
+access.  The window starts empty, so the host MMU acts as the TLB and a host
+fault is the miss: `vwin_fault_in` walks the tables with `translate_va_jit`
+(the same A/D bits, #PF error code and CR2 as the TLB path; a page fault
+leaves the trace at the instruction), then maps that 4 KB page.  A page maps
+read only until a write walk has set D, and stays read only while the PA
+window protects its RAM page (code pages, host caches' write watches):
+`protect_views` changes every VA alias of the page with it, so a store
+through any alias reaches the SMC and watch paths by PA.  INVLPG unmaps the
+page; CR3 and CR0 loads unmap all, as they flush the soft TLB.  A page whose
+PA is not RAM (MMIO, flash) is never mapped: its first fault patches the
+site to a thunk that sets R12 back to the PA window and makes the access as a
+trace without paged fastmem does (lookup, resolve, page-straddle path).  An
+access that runs into the next page needs no split path: each page faults
+in on its own, the first one first.
+
 **Memory mode** (`Executor::memory_mode`, `xermu::MemoryMode`):
 
 * `fastmem` — a 4 GB host window covers the guest physical address space.

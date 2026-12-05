@@ -61,9 +61,20 @@ struct SoftTlb {
     void fill(uint32_t va, uint32_t pa, bool is_write) {
         const uint32_t vpn = va >> 12, idx = vpn & mask;
         const Entry e = { vpn, (pa & ~0xFFFu) - (va & ~0xFFFu) };
+        if (evict) {   // an entry of another page replaced
+            const uint32_t r = read_tlb[idx].tag, w = write_tlb[idx].tag;
+            if (r != INVALID_TAG && r != vpn) evict(evict_user, r, false);
+            if (is_write && w != INVALID_TAG && w != vpn && w != r) evict(evict_user, w, true);
+        }
         read_tlb[idx] = e;
         if (is_write) write_tlb[idx] = e;
     }
+    // Paged fastmem (Executor::vwin_): told when fill() replaces the entry
+    // of another page (write_only: only its write entry), so that the pages
+    // mapped in the host window stay within what this TLB holds and guest
+    // pages are walked (A/D bits) exactly when the TLB path walks them.
+    void (*evict)(void* user, uint32_t vpn, bool write_only) = nullptr;
+    void* evict_user = nullptr;
     // Use only the first `n` entries (a power of two, 1..SIZE).
     void set_entries(uint32_t n) {
         mask = (n >= 1 && n <= uint32_t(SIZE) && (n & (n - 1)) == 0) ? n - 1 : SIZE - 1;
@@ -292,6 +303,12 @@ struct alignas(16) GuestContext {
     // Tests (XERMU_HOST_PAD): NOPs in front of each guest instruction's host
     // code, so that host code size changes and guest state must not.
     uint8_t   host_pad = 0;
+    // Paged fastmem (Executor::vwin_): traces built with paging on address
+    // guest memory by virtual address in a second window, whose base R12
+    // then holds (jit_base); else jit_base == fastmem_base.  The dispatcher
+    // loads R12 from here.
+    bool      paged_fastmem = false;
+    uint64_t  jit_base = 0;
 
     // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
     CpuStats* stats = nullptr;
@@ -357,6 +374,7 @@ inline constexpr int CTX_HOST_FPU      = (int)offsetof(GuestContext, host_fpu);
 #define CTX_ASM_GP_EDI      28
 #define CTX_ASM_EFLAGS      36
 #define CTX_ASM_FASTMEM_BASE 48
+#define CTX_ASM_JIT_BASE   2256
 #define CTX_ASM_GUEST_FPU  112
 #define CTX_ASM_HOST_FPU   624
 // In the FXSAVE images: MXCSR at +24, XMM0-7 at +160 (16 bytes each).
@@ -381,6 +399,7 @@ static_assert(CTX_ASM_GP_ESI  == (int)offsetof(GuestContext, gp[6]));
 static_assert(CTX_ASM_GP_EDI  == (int)offsetof(GuestContext, gp[7]));
 static_assert(CTX_ASM_EFLAGS       == (int)offsetof(GuestContext, eflags));
 static_assert(CTX_ASM_FASTMEM_BASE == (int)offsetof(GuestContext, fastmem_base));
+static_assert(CTX_ASM_JIT_BASE     == (int)offsetof(GuestContext, jit_base));
 static_assert(CTX_ASM_GUEST_FPU    == (int)offsetof(GuestContext, guest_fpu));
 static_assert(CTX_ASM_HOST_FPU     == (int)offsetof(GuestContext, host_fpu));
 static_assert(CTX_ASM_GUEST_MXCSR  == CTX_ASM_GUEST_FPU + 24);

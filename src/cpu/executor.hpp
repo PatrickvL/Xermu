@@ -498,6 +498,50 @@ struct Executor {
     struct UserHostMap { uint32_t len, pa; };
     std::map<uint32_t, UserHostMap> user_host_maps_;   // VA -> mapping
     std::vector<uint32_t> user_host_va_;                // per RAM page: its host-mapped VA | 1, or 0
+
+    // Paged fastmem (XERMU_PAGED_FASTMEM=1, guest kernels): traces built
+    // with paging on address guest memory at [vwin_ + VA] instead of looking
+    // the VA up in the soft TLB.  vwin_ is a second 4 GB window over the RAM
+    // backing that starts empty; a JIT access faulting there is a TLB miss:
+    // vwin_fault_in walks the page tables (translate_va_jit: A/D bits, #PF
+    // and CR2 exactly as the TLB path) and maps that page.  Pages map read
+    // only until a write walk (D set) allows writes, and stay read only
+    // while the PA window protects their RAM page (code, host caches'
+    // watches): protect_views changes every alias with it, so SMC and the
+    // watches see stores through any VA.  INVLPG, CR3 and CR0 loads unmap
+    // as they flush the soft TLB.  A page whose PA is not RAM is never
+    // mapped: its sites take the TLB path in a thunk (fault_handler.cpp).
+    // POSIX hosts with 4 KB pages; elsewhere vwin_ stays empty.
+    platform::AliasedWindow vwin_;
+    enum : uint32_t { VW_WRITE_OK = 1, VW_RW = 2, VW_MAPPED = 4 };   // vwin_page_ flags, RAM page << 12
+    std::vector<uint32_t> vwin_page_;                // per guest VPN; 0 = not mapped
+    std::vector<std::vector<uint32_t>> vwin_alias_;  // per RAM page: the VPNs mapping it
+    std::vector<uint8_t>  pa_ro_;                    // per RAM page: read only in the PA window
+    uint64_t vwin_maps = 0, vwin_flushes = 0;
+    bool vwin_on() const { return vwin_.base != nullptr; }
+    bool vwin_contains(uint64_t host) const {
+        const auto b = (uintptr_t)vwin_.base;
+        return b && host >= b && host - b < platform::WINDOW_SIZE;
+    }
+    void vwin_init();
+    bool vwin_checked_ = false;
+    enum class VwinFault { mapped, page_fault, protected_write, not_ram, failed };
+    // A JIT access to `va` faulted in vwin_ (CPU thread).  For not_ram,
+    // `pa` is the PA; for protected_write, the RAM PA the store goes to.
+    VwinFault vwin_fault_in(uint32_t va, bool is_write, uint32_t& pa);
+    // Whether `va` is mapped for this access (a read, or a write).
+    bool vwin_mapped(uint32_t va, bool is_write) const {
+        const uint32_t e = vwin_page_.empty() ? 0 : vwin_page_[va >> 12];
+        return (e & VW_MAPPED) && (!is_write || (e & VW_RW));
+    }
+    void vwin_flush_all();
+    void vwin_flush_va(uint32_t va);
+    void vwin_unmap_locked(uint32_t vpn);
+    void vwin_evict(uint32_t vpn, bool write_only);
+    void vwin_protect_pa(uint32_t page, bool writable);   // protect_views; ram_watch_mutex_ held
+    // The soft TLB and the mapped pages together.
+    void tlb_flush_all() { tlb.flush(); if (vwin_on()) vwin_flush_all(); }
+    void tlb_flush_va(uint32_t va) { tlb.flush_va(va); if (vwin_on()) vwin_flush_va(va); }
     // MMIO callbacks for the paged user range, as the system region's; an
     // access running into the next page takes each byte from its own page.
     static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {

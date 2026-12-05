@@ -14,6 +14,9 @@
 #  include <windows.h>
 #else
 #  include <sys/mman.h>
+#  ifndef MAP_NORESERVE  // FreeBSD 14 dropped it; PROT_NONE reservations commit nothing anyway
+#    define MAP_NORESERVE 0
+#  endif
 #  include <sys/stat.h>
 #  include <fcntl.h>
 #  include <unistd.h>
@@ -489,6 +492,54 @@ inline bool window_unmap(AliasedWindow& w, uint64_t offset, size_t length) {
     return win10_mem_apis().pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset, MEM_PRESERVE_PLACEHOLDER) != 0;
 #else
     return mmap(base8 + offset, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
+#endif
+}
+
+// An empty 4 GB window (all of it a gap) over the same backing object as
+// `pa`, for window_map: guest pages mapped at guest virtual addresses
+// (paged fastmem).  Freed with free_window.  base == nullptr on failure, or
+// where window_map is not available for `pa`.
+inline AliasedWindow create_vwindow(const AliasedWindow& pa) {
+    AliasedWindow w;
+    if (!window_map_granule(pa)) return w;
+    w.backing_size = pa.backing_size;
+#ifdef _WIN32
+    auto& apis = win10_mem_apis();
+    if (!DuplicateHandle(GetCurrentProcess(), pa.section, GetCurrentProcess(), &w.section, 0, FALSE,
+                         DUPLICATE_SAME_ACCESS))
+        return w;
+    w.base = apis.pVirtualAlloc2(nullptr, nullptr, WINDOW_SIZE, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                                 PAGE_NOACCESS, nullptr, 0);
+    w.placeholders = w.base != nullptr;
+    if (!w.base) {
+        CloseHandle(w.section);
+        w.section = nullptr;
+    }
+#else
+    w.memfd = dup(pa.memfd);
+    if (w.memfd < 0) return w;
+    void* base = mmap(nullptr, WINDOW_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (base == MAP_FAILED) {
+        close(w.memfd);
+        w.memfd = -1;
+        return w;
+    }
+    w.base = base;
+#endif
+    return w;
+}
+
+// Unmap everything window_map put into a window made by create_vwindow, in
+// one call (POSIX).  False where the caller has to unmap view by view
+// (Windows: window_unmap of each).
+inline bool window_unmap_all(AliasedWindow& w) {
+#ifdef _WIN32
+    (void)w;
+    return false;
+#else
+    if (!w.base) return false;
+    return mmap(w.base, WINDOW_SIZE, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0) !=
+           MAP_FAILED;
 #endif
 }
 

@@ -3,7 +3,9 @@
 // guest virtual memory.
 #include "executor.hpp"
 #include "log.hpp"
+#include "jit_helpers.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -212,6 +214,7 @@ void Executor::protect_views(uint32_t page, bool writable) {
     for_each_view(*this, page & GUEST_PAGE_MASK, [writable](uint8_t* p) {
         platform::protect_pages(p, GUEST_PAGE_SIZE, writable);
     });
+    if (n < pa_ro_.size()) vwin_protect_pa(page, writable);
 }
 
 void Executor::set_code_page_writable(uint32_t page, bool writable) {
@@ -554,4 +557,127 @@ bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
         size -= chunk;
     }
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// Paged fastmem: guest pages mapped at their virtual addresses (vwin_).
+// ---------------------------------------------------------------------------
+
+void Executor::vwin_init() {
+    const char* env = std::getenv("XERMU_PAGED_FASTMEM");
+    if (!env || std::atoi(env) == 0) return;
+    if (memory_mode != MemoryMode::fastmem || hle_handler ||
+        platform::window_map_granule(fastmem_window) != GUEST_PAGE_SIZE) {
+        xlog::print(xlog::Level::info, "[mem] paged fastmem not available here: soft TLB\n");
+        return;
+    }
+    vwin_ = platform::create_vwindow(fastmem_window);
+    if (!vwin_.base) {
+        xlog::print(xlog::Level::warning, "[mem] no window for paged fastmem: soft TLB\n");
+        return;
+    }
+    tlb.evict_user = this;
+    tlb.evict = [](void* u, uint32_t vpn, bool write_only) {
+        static_cast<Executor*>(u)->vwin_evict(vpn, write_only);
+    };
+    vwin_page_.assign(size_t(1) << 20, 0);
+    vwin_alias_.assign(ram_size >> 12, {});
+    ctx.paged_fastmem = true;
+    xlog::print(xlog::Level::info, "[mem] paged fastmem: guest pages mapped at %p\n", vwin_.base);
+}
+
+Executor::VwinFault Executor::vwin_fault_in(uint32_t va, bool is_write, uint32_t& pa_out) {
+    // The walk the TLB path would make (a TLB hit, or A/D bits, #PF, CR2).
+    const StopReason was = ctx.stop_reason;
+    const uint32_t pa = translate_va_jit(&ctx, va, is_write);
+    if (ctx.stop_reason != was) return VwinFault::page_fault;
+    pa_out = pa;
+    const uint32_t ram_pa = pa < ram_size ? pa : ram_pa_of_window_offset(pa);
+    if (ram_pa == ~0u || (ram_pa >> 12) >= vwin_alias_.size()) return VwinFault::not_ram;
+    const uint32_t vpn = va >> 12, n = ram_pa >> 12;
+
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    uint32_t e = vwin_page_[vpn];
+    if ((e & VW_MAPPED) && (e >> 12) != n) {   // a walk to another page (the TLB missed a stale entry)
+        vwin_unmap_locked(vpn);
+        e = 0;
+    }
+    if (is_write) e |= VW_WRITE_OK;
+    const bool rw = (e & VW_WRITE_OK) && !pa_ro_[n];
+    const auto prot = rw ? platform::WindowProt::read_write : platform::WindowProt::read;
+    if (e & VW_MAPPED) {
+        if (rw != ((e & VW_RW) != 0) && !platform::window_protect(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE, prot))
+            return VwinFault::failed;
+    } else {
+        if (!platform::window_map(vwin_, uint64_t(vpn) << 12, uint64_t(n) << 12, GUEST_PAGE_SIZE, prot))
+            return VwinFault::failed;
+        vwin_alias_[n].push_back(vpn);
+        ++vwin_maps;
+    }
+    vwin_page_[vpn] = (n << 12) | VW_MAPPED | (e & VW_WRITE_OK) | (rw ? uint32_t(VW_RW) : 0u);
+    if (is_write && !rw) {
+        pa_out = (n << 12) | (va & 0xFFF);
+        return VwinFault::protected_write;
+    }
+    return VwinFault::mapped;
+}
+
+void Executor::vwin_unmap_locked(uint32_t vpn) {
+    const uint32_t e = vwin_page_[vpn];
+    if (!(e & VW_MAPPED)) return;
+    platform::window_unmap(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE);
+    auto& list = vwin_alias_[e >> 12];
+    for (size_t i = 0; i < list.size(); ++i)
+        if (list[i] == vpn) { list[i] = list.back(); list.pop_back(); break; }
+    vwin_page_[vpn] = 0;
+}
+
+void Executor::vwin_flush_va(uint32_t va) {
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    vwin_unmap_locked(va >> 12);
+}
+
+void Executor::vwin_flush_all() {
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    ++vwin_flushes;
+    const bool one_call = platform::window_unmap_all(vwin_);
+    for (auto& list : vwin_alias_) {
+        for (const uint32_t vpn : list) {
+            if (!one_call) platform::window_unmap(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE);
+            vwin_page_[vpn] = 0;
+        }
+        list.clear();
+    }
+}
+
+void Executor::vwin_protect_pa(uint32_t page, bool writable) {
+    const uint32_t n = page >> 12;
+    pa_ro_[n] = !writable;
+    if (!vwin_on()) return;
+    for (const uint32_t vpn : vwin_alias_[n]) {
+        uint32_t& e = vwin_page_[vpn];
+        const bool rw = writable && (e & VW_WRITE_OK);
+        if (rw == ((e & VW_RW) != 0)) continue;
+        platform::window_protect(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE,
+                                 rw ? platform::WindowProt::read_write : platform::WindowProt::read);
+        e = rw ? (e | VW_RW) : (e & ~uint32_t(VW_RW));
+    }
+}
+
+// The soft TLB dropped page `vpn` (its write entry only: write_only) to
+// fill another: so does the window, so that the next access walks again
+// where the TLB path walks.
+void Executor::vwin_evict(uint32_t vpn, bool write_only) {
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    uint32_t& e = vwin_page_[vpn];
+    if (!(e & VW_MAPPED)) return;
+    if (!write_only) {
+        vwin_unmap_locked(vpn);
+        return;
+    }
+    e &= ~uint32_t(VW_WRITE_OK);
+    if (e & VW_RW) {
+        platform::window_protect(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE, platform::WindowProt::read);
+        e &= ~uint32_t(VW_RW);
+    }
 }

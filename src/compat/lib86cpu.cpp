@@ -249,10 +249,10 @@ void regs_to_cpu(cpu_t* cpu) {
 
     // Same invalidation as a guest MOV to CR0/CR3.
     if (cr0_changed) {
-        exec.tlb.flush();
+        exec.tlb_flush_all();
         exec.reset_translations();
     } else if (cr3_changed) {
-        exec.tlb.flush();
+        exec.tlb_flush_all();
         exec.unlink_all();
     }
 }
@@ -490,6 +490,7 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     SoftTlb* const soft_tlb     = c.soft_tlb;
     const uint32_t ram_size     = c.ram_size;
     const bool mem_handlers     = c.mem_handlers;
+    const bool paged_fastmem    = c.paged_fastmem;
     const bool link_back_edges  = c.link_back_edges;
     const bool xbox_aliases     = c.xbox_aliases;
     GuestContext::IbtcEntry* const ibtc = c.ibtc;
@@ -502,6 +503,7 @@ lc86_status cpu_restore_snapshot(cpu_t *cpu, cpu_save_state_t *cpu_state, ram_sa
     c.soft_tlb        = soft_tlb;
     c.ram_size        = ram_size;
     c.mem_handlers    = mem_handlers;
+    c.paged_fastmem   = paged_fastmem;
     c.link_back_edges = link_back_edges;
     c.xbox_aliases    = xbox_aliases;
     c.ibtc            = ibtc;
@@ -677,7 +679,7 @@ lc86_status io_write_8(cpu_t *cpu, port_t port, uint8_t value)   { cpu->exec.io_
 lc86_status io_write_16(cpu_t *cpu, port_t port, uint16_t value) { cpu->exec.io_write(port, value, 2); return lc86_status::success; }
 lc86_status io_write_32(cpu_t *cpu, port_t port, uint32_t value) { cpu->exec.io_write(port, value, 4); return lc86_status::success; }
 
-void tlb_invalidate(cpu_t *cpu, addr_t addr) { cpu->exec.tlb.flush_va(addr); }
+void tlb_invalidate(cpu_t *cpu, addr_t addr) { cpu->exec.tlb_flush_va(addr); }
 
 // ===========================================================================
 // hook api

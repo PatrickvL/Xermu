@@ -22,7 +22,7 @@
 //   RSI = void* host_code
 //
 // Pinned registers inside a trace:
-//   R12 = fastmem_base   (callee-saved — preserved across the call)
+//   R12 = jit_base       (callee-saved — preserved across the call)
 //   R13 = GuestContext*  (callee-saved)
 //   R14 = EA scratch     (callee-saved — we push/pop it ourselves)
 //   R15 = parks guest RAX while flags are saved (callee-saved: pushed here)
@@ -58,7 +58,7 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 #endif
         // ---- Set up pinned executor registers ----------------------------
         "mov %%rdi, %%r13\n\t"              // R13 = ctx
-        "movq " CTX_STR_(CTX_ASM_FASTMEM_BASE) "(%%r13), %%r12\n\t"  // R12 = ctx->fastmem_base
+        "movq " CTX_STR_(CTX_ASM_JIT_BASE) "(%%r13), %%r12\n\t"  // R12 = ctx->jit_base
         // Stash host_code (RSI) in R14 before we clobber RSI with guest ESI.
         "mov %%rsi, %%r14\n\t"
 
@@ -302,6 +302,7 @@ bool Executor::init(MmioMap* mmio) {
     data_write_faults_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_page_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_pages_ = 0;
+    pa_ro_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     check_pool_.clear();
     watch_count_.store(0, std::memory_order_relaxed);  // fresh RAM: no watches
     pending_rearm_.clear();
@@ -401,6 +402,12 @@ void Executor::destroy() {
     cc.destroy();
     if (phys && phys != ram) platform::unmap_backing(phys, ram_size);
     phys = nullptr;
+    if (vwin_.base) platform::free_window(vwin_);
+    tlb.evict = nullptr;
+    vwin_page_.clear();
+    vwin_alias_.clear();
+    ctx.paged_fastmem = false;
+    vwin_checked_ = false;
     if (fastmem_window.base)
         platform::free_window(fastmem_window);
     else if (ram)
@@ -734,7 +741,7 @@ void Executor::flush_translations() {
     for (uint32_t n = 0; n < RAM_PAGES; ++n)
         if (ram_watched_[n].load(std::memory_order_relaxed) || ram_write_gen_[n].load(std::memory_order_relaxed))
             ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
-    tlb.flush();
+    tlb_flush_all();
     reset_translations();
 }
 
@@ -1055,6 +1062,10 @@ struct CpuThreadScope {
 RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
     CpuThreadScope cpu_thread(*this);
     FpuScope fpu(*this);
+    if (!vwin_checked_) {   // after the machine set up (an HLE handler or not)
+        vwin_checked_ = true;
+        vwin_init();
+    }
     // Guest MMIO accesses on this thread cost device time (charged with the
     // port I/O after each dispatch).
     struct MmioSteps {
@@ -1554,6 +1565,8 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             MmioMap::tl_time = &trace_time_hook_;
             trace_io_mark_ = io_steps_;
         }
+        ctx.jit_base = ctx.paged_fastmem && (ctx.cr0 & 0x80000000u) ? (uint64_t)(uintptr_t)vwin_.base
+                                                                     : ctx.fastmem_base;
         dispatch_trace(&ctx, t->host_code);
         MmioMap::tl_time = nullptr;
         if (dispatch_bias_) {

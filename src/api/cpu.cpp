@@ -129,10 +129,10 @@ void Cpu::set_registers(const Registers& r) {
     // Same invalidation as a guest MOV to CR0/CR3: translated code depends
     // on the paging mode, the soft TLB on the page tables.
     if (cr0_changed) {
-        exec.tlb.flush();
+        exec.tlb_flush_all();
         exec.reset_translations();
     } else if (cr3_changed) {
-        exec.tlb.flush();
+        exec.tlb_flush_all();
         exec.unlink_all();
     }
 }

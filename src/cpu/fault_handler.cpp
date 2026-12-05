@@ -179,6 +179,64 @@ static uint8_t* build_rmw_thunk(Executor& exec, const uint8_t* site, uint8_t reg
     return t;
 }
 
+// Paged fastmem (Executor::vwin_): a thunk for an [R12+R14] site whose
+// page is not mapped there (its PA is not RAM, or the host could not map
+// it): with R12 back at the PA window, the access as a trace without paged
+// fastmem makes it (soft-TLB lookup, #PF exit, page-straddling path,
+// handler-mode resolve, commit), then R12 = the paged window again and back
+// after the site.  Not for sites naming R8 (ESP) or [RSI]: they are
+// emulated (the TLB path calls C).  Null if it cannot be built.
+static uint8_t* build_vwin_thunk(Executor& exec, const uint8_t* site, uint8_t region_len, uint32_t fault_eip) {
+    ZydisDecodedInstruction insn;
+    ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+    if (!decode_host(site, insn, ops) || insn.length > region_len)
+        return nullptr;
+    GuestAccess a{0, false, false};
+    for (int i = 0; i < insn.operand_count; ++i) {
+        const ZydisDecodedOperand& o = ops[i];
+        if (o.type == ZYDIS_OPERAND_TYPE_REGISTER &&
+            ZydisRegisterGetLargestEnclosing(ZYDIS_MACHINE_MODE_LONG_64, o.reg.value) == ZYDIS_REGISTER_R8)
+            return nullptr;
+        if (o.type != ZYDIS_OPERAND_TYPE_MEMORY || o.mem.type != ZYDIS_MEMOP_TYPE_MEM) continue;
+        if (o.mem.base != ZYDIS_REGISTER_R12 || o.mem.index != ZYDIS_REGISTER_R14) return nullptr;
+        a.size  = o.size / 8;
+        a.read  = (o.actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0;
+        a.write = (o.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+    }
+    if (a.size == 0 || a.size > sizeof(exec.ctx.bounce)) return nullptr;
+
+    constexpr size_t CAP = 3072;   // lookup, resolve, instruction, commit, cold paths
+    uint8_t* t = exec.cc.alloc_thunk(CAP);
+    if (!t) return nullptr;
+    std::vector<Emitter::ColdStub> cold;
+    Emitter e(t, CAP);
+    const GuestContext& c = exec.ctx;
+    e.paging       = true;
+    e.tlb_mask     = c.soft_tlb->mask;
+    const int64_t d = reinterpret_cast<intptr_t>(c.soft_tlb) - reinterpret_cast<intptr_t>(&c);
+    e.tlb_from_ctx = d > INT32_MIN + 0x400000 && d < INT32_MAX - 0x400000;
+    e.tlb_disp     = e.tlb_from_ctx ? int32_t(d) : 0;
+    e.cold         = &cold;
+    e.mem_handlers = true;
+    e.ram_size     = c.ram_size;
+    e.remap_va     = c.remap_va;
+    e.remap_size   = c.remap_size;
+    e.park_flags     = true;   // the guest flags may be live: keep them
+    e.flags_live_in  = true;
+    e.flags_live_out = true;
+    e.fault_eip    = fault_eip;
+    x64::mov(e, x64::R12, x64::mem(x64::R13, CTX_FASTMEM_BASE));
+    emit_guest_access(e, a);
+    e.copy(site, insn.length);
+    emit_guest_access_done(e, a);
+    x64::mov(e, x64::R12, x64::mem(x64::R13, (int32_t)offsetof(GuestContext, jit_base)));
+    x64::jmp32(e, int32_t((site + region_len) - (e.cur() + 5)));
+    emit_cold_stubs(e);
+    if (e.pos > CAP) return nullptr;   // (cannot happen: CAP covers the largest)
+    exec.cc.thunk_used = size_t(t - exec.cc.thunk_base) + ((e.pos + 15) & ~size_t(15));
+    return t;
+}
+
 // The bytes a faulting store may write from `pa` on: the size of the host
 // instruction's written memory operand (for string instructions, one
 // element: the trap comes after each iteration), else a conservative 64.
@@ -319,11 +377,51 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
 
     // Only access violations remain.
     auto fault_addr = info.address;
+    auto base = (uintptr_t)exec->ctx.fastmem_base;
+
+    // Paged fastmem: a JIT access to a guest page not (or not writably)
+    // mapped in the paged window is a TLB miss.
+    uint32_t vwin_pa = ~0u;          // a page whose PA is not RAM: its PA
+    bool     vwin_store = false;     // a store into a protected RAM page: as through the PA window
+    if (exec->vwin_contains(fault_addr)) {
+        auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
+        Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
+        if (!t) {
+            xlog::print(xlog::Level::error, "[fault] paged-window access outside a trace: fault=0x%llX RIP=%p\n",
+                        (unsigned long long)fault_addr, (void*)jit_rip);
+            xlog::flush();
+            return Result::fatal;
+        }
+        uint32_t va = uint32_t(fault_addr - (uintptr_t)exec->vwin_.base);
+        // An access running into the next page: its first page first, as
+        // the TLB path walks them.
+        const uint32_t ea = (uint32_t)regs.gpr[14];
+        if (((ea ^ va) & ~0xFFFu) && va - ea < GUEST_PAGE_SIZE && !exec->vwin_mapped(ea, info.is_write)) va = ea;
+        uint32_t pa = 0;
+        switch (exec->vwin_fault_in(va, info.is_write, pa)) {
+        case Executor::VwinFault::mapped:
+            count(CpuStats::FAULT_OTHER);
+            return Result::resume;
+        case Executor::VwinFault::page_fault: {   // stop_reason, CR2, error code: set by the walk
+            const uint32_t geip = t->guest_eip_at(jit_rip);
+            exec->ctx.next_eip = geip != ~0u ? geip : t->guest_eip;
+            regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
+            return Result::resume;
+        }
+        case Executor::VwinFault::protected_write:
+            fault_addr = base + pa;   // SMC / write watch: as a store through the PA window
+            vwin_store = true;
+            break;
+        case Executor::VwinFault::not_ram:
+        case Executor::VwinFault::failed:
+            vwin_pa = pa;
+            break;
+        }
+    }
 
     // Step 1: Is the fault within the fastmem window (or the physical view)?
-    auto base = (uintptr_t)exec->ctx.fastmem_base;
-    const uint32_t phys_pa = phys_view_pa(*exec, fault_addr);
-    if (phys_pa == ~0u && (fault_addr < base || fault_addr >= base + 0x100000000ULL)) {
+    const uint32_t phys_pa = vwin_pa != ~0u ? ~0u : phys_view_pa(*exec, fault_addr);
+    if (vwin_pa == ~0u && phys_pa == ~0u && (fault_addr < base || fault_addr >= base + 0x100000000ULL)) {
         // Not a guest memory access.  Faults from JIT code here mean the
         // emitted code is broken: report and stop instead of cascading.
         // Anything else (a bug elsewhere in the process) is not ours.
@@ -341,8 +439,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
 
     // Step 1b: SMC detection — write to a protected code page in RAM,
     // through the RAM mapping or an alias of it (Xbox mirror).
-    uint32_t guest_pa = phys_pa != ~0u ? phys_pa : (uint32_t)(fault_addr - base);
-    if (info.is_write) {
+    uint32_t guest_pa = vwin_pa != ~0u ? vwin_pa : phys_pa != ~0u ? phys_pa : (uint32_t)(fault_addr - base);
+    if (info.is_write && vwin_pa == ~0u) {
         uint32_t ram_pa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);
         if (phys_pa != ~0u) exec->phys_write_faults.fetch_add(1, std::memory_order_relaxed);
         // A host cache's RAM watch (watch_ram_writes): note the store and
@@ -400,6 +498,10 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             return Result::resume;
         }
     }
+
+    // A store into a page the PA window protects that none of the above
+    // handled: its protection was lifted meanwhile (another thread).
+    if (vwin_store) return Result::resume;
 
     // Step 2: Is the faulting RIP within our code cache?
     auto rip = (uint8_t*)(uintptr_t)regs.rip;
@@ -476,7 +578,24 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     if (slab_full) exec->request_translation_reset();
 
     // Generic site padded for patching: jump to a resolve thunk from now on.
-    if (site->rmw && !slab_full) {
+    // Paged fastmem, a page that is not RAM: the site takes the TLB path
+    // in a thunk from now on.
+    if (vwin_pa != ~0u && site->patch_len >= 5 && !slab_full) {
+        uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
+        if (uint8_t* thunk = build_vwin_thunk(*exec, site_ptr, site->patch_len, site->guest_eip)) {
+            const int32_t rel = int32_t(thunk - (site_ptr + 5));
+            site_ptr[0] = 0xE9;
+            std::memcpy(site_ptr + 1, &rel, 4);
+            for (int i = 5; i < site->patch_len; ++i) site_ptr[i] = 0x90;
+            site->rmw = false;
+            site->patch_len = 0;
+            count(CpuStats::FAULT_MMIO_PATCHED);
+            regs.rip = (uint64_t)(uintptr_t)site_ptr;
+            return Result::resume;
+        }
+    }
+
+    if (site->rmw && !slab_full && vwin_pa == ~0u) {
         uint8_t* site_ptr = faulting_trace->host_code + site->host_offset;
         if (uint8_t* thunk = build_rmw_thunk(*exec, site_ptr, site->patch_len)) {
             const int32_t rel = int32_t(thunk - (site_ptr + 5));
@@ -494,9 +613,9 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // Non-patchable site (ALU/TEST/SETcc/CMOVcc/FPU/SSE MMIO).
     // Software-emulate: decode host instruction, perform MMIO read/write,
     // update registers + EFLAGS in CONTEXT, advance RIP.
-    if (site->patch_len == 0 || site->rmw || slab_full) {
+    if (site->patch_len == 0 || site->rmw || slab_full || vwin_pa != ~0u) {
         count(CpuStats::FAULT_MMIO_EMULATED);
-        uint32_t mmio_pa = (uint32_t)regs.gpr[14];
+        uint32_t mmio_pa = vwin_pa != ~0u ? vwin_pa : (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 
         // Decode the host instruction with a 64-bit Zydis decoder.

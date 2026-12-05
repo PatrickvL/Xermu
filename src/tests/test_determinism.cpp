@@ -24,6 +24,7 @@
 #include "log.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <vector>
@@ -105,7 +106,7 @@ int tlb_sizes(const std::vector<uint8_t>& bin) {
 }
 
 // host_timing.bin, as under a guest kernel: no HLE handler, cycle time.
-struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryMode mode; };
+struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryMode mode; bool paged = false; };
 
 Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     Result r;
@@ -121,7 +122,16 @@ Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     exec->load_guest(LOAD_PA, bin.data(), bin.size());
     exec->ctx.gp[GP_ESP] = STACK_TOP;
     exec->ctx.eflags = 0x0000'0002;
+    // Paged fastmem (guest pages mapped at their VAs) reads the variable
+    // at the first run().
+#ifdef _WIN32
+    _putenv_s("XERMU_PAGED_FASTMEM", v.paged ? "1" : "0");
+#else
+    setenv("XERMU_PAGED_FASTMEM", v.paged ? "1" : "0", 1);
+#endif
     const RunExit why = exec->run(LOAD_PA, 2'000'000'000);
+    if (v.paged && v.mode == MemoryMode::fastmem && !exec->vwin_on())
+        std::printf("  %s: paged fastmem not available on this host (soft TLB)\n", v.name);
     r.ok = why != RunExit::step_limit && exec->ctx.halted && exec->ctx.gp[GP_EAX] == 0;
     uint32_t res[4];
     std::memcpy(res, exec->ram + RESULTS, sizeof res);
@@ -144,6 +154,8 @@ int host_variants(const std::vector<uint8_t>& bin) {
             { "pad 7",    true,  7,  0,          mode },
             { "pad 61",   true,  61, 0,          mode },
             { "2 MB cache", true, 0, size_t(2) << 20, mode },
+            { "paged",    true,  0,  0,          mode, true },
+            { "paged, no links", false, 13, 0,   mode, true },
         };
         Result base{};
         for (const Variant& v : vs) {

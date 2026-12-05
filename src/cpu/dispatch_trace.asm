@@ -4,7 +4,7 @@
 ; Windows x64 calling convention: RCX = ctx, RDX = host_code
 ;
 ; Pinned registers inside a trace:
-;   R12 = fastmem_base   (callee-saved)
+;   R12 = jit_base       (callee-saved)
 ;   R13 = GuestContext*   (callee-saved)
 ;   R14 = EA scratch      (callee-saved — we push/pop it ourselves)
 ;   R15 = parks guest RAX while flags are saved (callee-saved: pushed here)
@@ -29,6 +29,7 @@ CTX_EFLAGS      EQU 36
 CTX_NEXT_EIP    EQU 40
 CTX_STOP_REASON EQU 44
 CTX_FASTMEM_BASE EQU 48
+CTX_JIT_BASE    EQU 2256
 CTX_GUEST_FPU   EQU 112
 CTX_HOST_FPU    EQU 624
 CTX_GUEST_MXCSR EQU 136     ; CTX_GUEST_FPU + 24
@@ -54,7 +55,7 @@ dispatch_trace PROC
 
     ; Set up pinned executor registers
     mov     r13, rdi                        ; R13 = ctx
-    mov     r12, QWORD PTR [r13+CTX_FASTMEM_BASE]  ; R12 = ctx->fastmem_base
+    mov     r12, QWORD PTR [r13+CTX_JIT_BASE]      ; R12 = ctx->jit_base
     mov     r14, rsi                        ; Stash host_code in R14
 
     ; XMM6/7 are callee-saved on Windows: keep the host's (32 bytes keep

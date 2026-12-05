@@ -522,12 +522,12 @@ void Executor::handle_privileged() {
                 // full translation reset there cost the whole code cache each time
                 // (the #NM checks read TS at run time: sync_nm).
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR3) {
-                    tlb.flush();
+                    tlb_flush_all();
                     unlink_all();  // linked targets may now map other code
                 }
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR0 &&
                     ((old ^ ctx.cr0) & ~CR0_FPU_BITS) != 0) {
-                    tlb.flush();
+                    tlb_flush_all();
                     reset_translations();
                 }
                 if (ops[0].reg.value == ZYDIS_REGISTER_CR0) sync_nm();
@@ -671,7 +671,7 @@ void Executor::handle_privileged() {
         // INVLPG m — invalidate TLB entry for the page containing EA.
         if (ops[0].type == ZYDIS_OPERAND_TYPE_MEMORY) {
             uint32_t ea = compute_ea(ops[0], ctx);
-            tlb.flush_va(ea);
+            tlb_flush_va(ea);
             unlink_virtual_page(ea);  // the page may now map other code
         }
         ctx.eip += insn.length;

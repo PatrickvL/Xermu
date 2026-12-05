@@ -280,6 +280,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     uint32_t num_mapped = 0;
     Emitter  e(emit_buf, MAX_TRACE_BYTES - sizeof insn_map - 8);
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
+    e.vwin         = e.paging && ctx->paged_fastmem;
     e.tlb_mask     = ctx->soft_tlb ? ctx->soft_tlb->mask : 0;
     if (ctx->soft_tlb) {
         // Addressed from R13 when it fits a disp32 with the entries' reach.

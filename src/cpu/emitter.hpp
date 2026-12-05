@@ -17,6 +17,7 @@ struct Emitter {
     size_t   pos;
     size_t   cap;
     bool     paging   = false; // true when CR0.PG is set at build time
+    bool     vwin     = false; // paging on paged fastmem: R12 = ctx->jit_base, [R12+VA]
     uint32_t tlb_mask = 0;     // SoftTlb::mask (with paging)
     // The soft TLB as a displacement from R13 (ctx->soft_tlb - ctx), when
     // it fits a disp32 (tlb_from_ctx); else the JIT code loads the pointer.
@@ -592,7 +593,12 @@ inline int64_t emit_rewrite_mem_to_fastmem(Emitter& e,
     const bool via_rsi = names_high_byte_reg(insn, ops);
     if (via_rsi) {
         x64::mov(e, x64::R11, x64::RSI);
-        x64::lea(e, x64::RSI, x64::mem(x64::R12, x64::R14, 1));
+        if (e.vwin) {   // R14 is a PA (offset) here: against the PA window
+            x64::mov(e, x64::RSI, x64::mem(x64::R13, CTX_FASTMEM_BASE));
+            x64::lea(e, x64::RSI, x64::mem(x64::RSI, x64::R14, 1));
+        } else {
+            x64::lea(e, x64::RSI, x64::mem(x64::R12, x64::R14, 1));
+        }
     }
     const int64_t site = (int64_t)e.pos;
 
@@ -1267,6 +1273,11 @@ inline void emit_split_access_r14(Emitter& e, GuestAccess a) {
 
 // Before an inline [R12+R14] access, with R14D = guest linear address.
 inline void emit_guest_access(Emitter& e, GuestAccess a) {
+    // Paged fastmem: [R12+R14] with R14 = the VA, R12 the window of mapped
+    // guest pages; the host MMU translates and faults in what is missing.
+    // (Not for the AH..BH sites, which resolve MMIO in line: they keep the
+    // TLB path against the PA window, emit_rewrite_mem_to_fastmem.)
+    if (e.vwin && !e.mem_handlers) return;
     if (!e.paging || a.size <= 1) {
         emit_paging_translate(e, a.write);
         if (e.mem_handlers) emit_resolve_r14(e, a);

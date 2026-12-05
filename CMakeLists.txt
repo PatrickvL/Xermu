@@ -1338,6 +1338,12 @@ if(NASM_EXECUTABLE)
             add_test(NAME ${test_name}_steps COMMAND test_runner ${runner_args} ${bin_file})
             set_tests_properties(${test_name}_steps PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=0)
         endif()
+        # Paged fastmem: guest pages mapped at their virtual addresses
+        # (XERMU_PAGED_FASTMEM), the paging and SMC programs.
+        if(test_name MATCHES "^(paging|smc_paging|tlb)$")
+            add_test(NAME ${test_name}_paged COMMAND test_runner ${runner_args} ${bin_file})
+            set_tests_properties(${test_name}_paged PROPERTIES ENVIRONMENT XERMU_PAGED_FASTMEM=1)
+        endif()
         # Run twice with device threads off: the same hash of every clock read.
         if(test_name STREQUAL "determinism")
             add_test(NAME determinism_repeat COMMAND test_determinism ${bin_file})
