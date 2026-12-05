@@ -648,54 +648,6 @@ and Intel Arc.
 
 ---
 
-**Known remaining NV2A items** (independent of Vulkan backend):
-- `PSCompareMode` — per-stage 4-bit RSTQ clip-plane comparison (LT vs GE per
-  component).  Reference implementation: `ApplyCompareMode()` in the RC
-  interpreter's CLIPPLANE texture mode.
-- `PSDotMapping` — 8 dot-product remapping modes (ZERO_TO_ONE, MINUS1_TO_1
-  D3D/GL/generic, HILO_1, HILO_HEMISPHERE D3D/GL/generic).  Reference:
-  `ApplyDotMapping()` and `ApplyDotMappingForStage()`.
-- `PSInputTexture` — dependent-texture source stage routing (stage 2: 1-bit
-  selector, stage 3: 2-bit selector, decoded from NV_PGRAPH_SHADERCTL bits
-  12–27).  Reference: `GetSourceStage()`.
-- `DOT_RFLCT_SPEC` — eye vector from VS output q-components (iT1.w, iT2.w,
-  iT3.w), saved before DOTPRODUCT stages overwrite T registers.  Reference:
-  `eyeVec` in the RC interpreter main().
-- `DOT_RFLCT_SPEC_CONST` — simplified variant: eye=(0,0,1), saves one
-  normalize() and one dot vs the general case.  Reference: implemented.
-- Full `BUMPENVMAP` — perturbation via 2×2 BEM matrix (BUMPMAT00/01/10/11)
-  from PGRAPH, with optional luminance (BUMPSCALE/BUMPOFFSET).  Reference:
-  implemented in FetchTexture.
-- Full `BRDF` mode — requires eye and light sigma vector inputs (stubbed in
-  reference as simple 2D sample).
-- Framebuffer readback — GPU→CPU path for guest CPU surface reads.
-- `PREMODULATE` texture op — multiplies next stage's CURRENT by its texture.
-- Fixed-function PS texture coordinate transforms (VS-side, per-stage
-  TEXTURETRANSFORMFLAGS count + projected flag).
-- Point sprite size attenuation (PointScaleABC in the fixed-function VS).
-
-**Reference shader file inventory** (`doc/reference/`):
-
-| File                                     | Purpose                             |
-|------------------------------------------|-------------------------------------|
-| `CxbxRegisterCombinerInterpreter.hlsl`   | RC ubershader (8-stage combiner + final combiner + texture fetch) |
-| `CxbxRegisterCombinerInterpreterState.hlsli` | RC auxiliary cbuffer layout (C++/HLSL shared) |
-| `CxbxVertexShaderInterpreter.hlsl`       | VS interpreter ubershader (136-slot NV2A microcode executor) |
-| `CxbxVertexShaderInterpreterState.hlsli` | VS instruction field constants (C++/HLSL shared) |
-| `CxbxFixedFunctionVertexShader.hlsl`     | Fixed-function T&L (lights, blending, materials, fog) |
-| `CxbxFixedFunctionVertexShaderState.hlsli` | FF VS state block (transforms, lights, materials, modes) |
-| `CxbxFixedFunctionPixelShader.hlsl`      | Fixed-function PS (D3DTEXTUREOP stages) |
-| `CxbxFixedFunctionPixelShader.hlsli`     | FF PS state block (stage ops, args, bump env, fog, alpha test) |
-| `CxbxVertexShaderPassthrough.hlsl`       | Pre-transformed vertex passthrough (2D/HUD) |
-| `CxbxVertexFetch.hlsli`                 | Vertex fetch from ByteAddressBuffer (20 formats, topology) |
-| `CxbxVertexShaderCommon.hlsli`           | VS I/O structs, fog formula, TEXCOORDINDEX |
-| `CxbxVertexOutputFooter.hlsli`           | VS output: screen→clip, fog, texcoord remap, scale |
-| `CxbxScreenspaceTransform.hlsli`         | Reverse Xbox screen-space transform |
-| `CxbxPixelShaderInput.hlsli`             | PS_INPUT struct (matches VS_OUTPUT) |
-| `CxbxPixelShaderFunctions.hlsli`         | Pure-math PS helpers (color sign, color key, alpha test, dot mapping, tex fmt fixup) |
-| `CxbxPGRAPHRegs.hlsli`                  | PGRAPH register offsets + StructuredBuffer accessors |
-| `CxbxNV2APixelShaderConstants.hlsli`     | PS_REGISTER/PS_CHANNEL/PS_INPUTMAPPING/PS_TEXTUREMODES constants (C++/HLSL shared) |
-| `CxbxNV2AMathHelpers.hlsli`             | NV2A-accurate mul (0×anything=0), dot3, dot4 |
 
 #### 5.17 APU (Audio Processing Unit) ✅ DONE
 
