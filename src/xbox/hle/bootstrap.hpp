@@ -22,6 +22,7 @@
 #include "xbox/nboxkrnl_io.hpp"
 #include "xbox/nboxkrnl_paths.hpp"
 #include "xbox/nboxkrnl_keys.hpp"
+#include "xbox/cert_keys.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -72,6 +73,10 @@ struct BootConfig {
     // the HLE).  Empty: XERMU_KEY_BIOS, else bios_path.  The RC4 keys tried
     // on it: rc4_key_path, inner_key_path, the MCPX ROM's, the image's own.
     std::string key_bios_path;
+    // The console's certificate key (XboxCERTKey, a 16-byte file of the
+    // user's own) the title keys derive from (cert_keys.hpp).  Empty:
+    // XERMU_CERT_KEY, else the second half of a 32-byte eeprom_key_path.
+    std::string cert_key_path;
     // The console's audio setting the title reads (the EEPROM's AudioFlags):
     // 0 the EEPROM's own (default: stereo without one), 1 surround, 2 Dolby
     // Digital (surround + AC-3).  0 here: XERMU_AUDIO_MODE=surround|dolby_digital.
@@ -586,6 +591,33 @@ inline void load_public_key(XboxSystem& sys, const BootConfig& cfg, Say&& say) {
     }
 }
 
+// XboxLANKey, XboxSignatureKey and XboxAlternateSignatureKeys: the title
+// certificate's keys under the user's certificate key, else under a zero
+// key (cert_keys.hpp), as the kernel derives them when it loads the XBE.
+template <typename Say>
+inline void load_title_keys(XboxSystem& sys, const BootConfig& cfg, const std::vector<uint8_t>& xbe_file, Say&& say) {
+    uint8_t key[cert_keys::KEY_SIZE] = {};
+    std::string how;
+    if (cert_keys::load_user_cert_key(cfg.cert_key_path, cfg.eeprom_key_path, key, how))
+        say(("[boot] certificate key: " + how).c_str());
+    else if (how != "no certificate key given")
+        say(("[boot] certificate key not used: " + how).c_str());
+    uint32_t base = 0, cert_va = 0;
+    if (xbe_file.size() >= 0x11C) {
+        memcpy(&base, xbe_file.data() + 0x104, 4);
+        memcpy(&cert_va, xbe_file.data() + 0x118, 4);
+    }
+    cert_keys::TitleKeys k;
+    const uint32_t off = cert_va - base;
+    if (cert_va >= base && off < xbe_file.size() &&
+        cert_keys::derive(key, xbe_file.data() + off, xbe_file.size() - off, k)) {
+        memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxLANKey()), k.lan, sizeof k.lan);
+        memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxSignatureKey()), k.signature, sizeof k.signature);
+        memcpy(xbe::pptr(*sys.exec, xbe::KDATA_XboxAltSigKeys()), k.alternate, sizeof k.alternate);
+    }
+    memset(key, 0, sizeof key);
+}
+
 inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
                      std::function<void(const char*)> log = nullptr)
 {
@@ -721,6 +753,7 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         return false;
     }
     xbe::write_kernel_image(sys.exec->phys);
+    load_title_keys(sys, cfg, xbe_data, say);
 
     char msg[256];
     snprintf(msg, sizeof(msg), "[boot] XBE entry=0x%08X sections=%u",

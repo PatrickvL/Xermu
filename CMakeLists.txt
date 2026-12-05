@@ -628,6 +628,14 @@ target_link_libraries(test_nboxkrnl_keys PRIVATE xermu_cpu)
 xermu_warnings(test_nboxkrnl_keys)
 
 # ---------------------------------------------------------------------------
+# Test: title keys under the user's certificate key
+# ---------------------------------------------------------------------------
+add_executable(test_cert_keys src/tests/test_cert_keys.cpp)
+target_include_directories(test_cert_keys PRIVATE src src/cpu)
+target_link_libraries(test_cert_keys PRIVATE xermu_cpu)
+xermu_warnings(test_cert_keys)
+
+# ---------------------------------------------------------------------------
 # Test: nboxkrnl end-to-end integration
 # ---------------------------------------------------------------------------
 add_executable(test_nboxkrnl_e2e src/tests/test_nboxkrnl_e2e.cpp)
@@ -1002,7 +1010,7 @@ endif()
 
 foreach(t x64 fuzz unpaged_aliases identity_remap unpaged_overlay fpu_state spin smc_data smc_threads p6_isa xbox_clocks api lib86cpu_compat lib86cpu_boot pe_loader
           pgraph apu_dsp apu_vp apu_dsp_jit audio_host device_events basic block_rw nboxkrnl_ports nboxkrnl_io nboxkrnl_paths nboxkrnl_boot
-          nboxkrnl_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_exports hle_smc hle_smbus
+          nboxkrnl_keys cert_keys nboxkrnl_e2e hle_fs hle_kernel_image hle_timers title_updates online_session usb_xid nvnet net_nat eeprom frontend hle_objects hle_exports hle_smc hle_smbus
           ide_ata ide_atapi pic8259 boot_clock xlog machine_reset hle_gpu_time hle_relaunch hle_xiso vfs)
     add_test(NAME ${t} COMMAND test_${t} WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 endforeach()
@@ -1540,7 +1548,7 @@ if(XERMU_BUILD_TESTS AND NOT XERMU_HOST_X86_64)
     set(XERMU_PORTABLE_TESTS
         no_raw_prints hle_guest_access x64 xbox_clocks pe_loader pgraph apu_dsp
         apu_dsp_silicon apu_vp apu_dsp_jit audio_host block_rw nboxkrnl_io
-        nboxkrnl_paths nboxkrnl_keys hle_fs hle_timers title_updates
+        nboxkrnl_paths nboxkrnl_keys cert_keys hle_fs hle_timers title_updates
         online_session usb_xid nvnet net_nat eeprom frontend hle_objects
         hle_exports hle_smbus ide_ata ide_atapi pic8259 boot_clock xlog
         machine_reset pit8254 rtc_cmos ide_seq acpi_pm oxkrnl_vad_tree

@@ -13,6 +13,7 @@
 // No emulator I/O ports: the kernel drives the emulated hardware.
 // ---------------------------------------------------------------------------
 
+#include "xbox/cert_keys.hpp"
 #include "xbox/hle/bootstrap.hpp"
 #include "xbox/pe_loader.hpp"
 #include "../../oxkrnl/include/xboxkrnl/bootinfo.h"
@@ -283,8 +284,8 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
         snprintf(info.xbe_path, sizeof info.xbe_path, "%s",
                  launch && *launch ? launch : xkernel_xbe_nt_path(cfg.xbe_path).c_str());
     }
-    // The EEPROM key, as the 2BL passes it (the certificate key has no
-    // source yet).
+    // The EEPROM key and the certificate key, as the 2BL passes them (the
+    // user's own: cert_keys.hpp says where the certificate key comes from).
     const char* key_env = getenv("XERMU_EEPROM_KEY");
     const std::string key_path = !cfg.eeprom_key_path.empty() ? cfg.eeprom_key_path : key_env ? key_env : "";
     if (!key_path.empty()) {
@@ -295,6 +296,20 @@ inline bool boot_xkernel(XboxSystem& sys, const BootConfig& cfg,
             memcpy(info.eeprom_key, key, sizeof info.eeprom_key);
             info.flags |= XK_BOOT_HAVE_KEYS;
             memset(key, 0, sizeof key);
+        }
+    }
+    {
+        uint8_t cert[cert_keys::KEY_SIZE];
+        std::string how;
+        if (cert_keys::load_user_cert_key(cfg.cert_key_path, key_path, cert, how)) {
+            memcpy(info.cert_key, cert, sizeof info.cert_key);
+            info.flags |= XK_BOOT_HAVE_KEYS;   // (an EEPROM key not given stays zero, as without keys)
+            memset(cert, 0, sizeof cert);
+            snprintf(msg, sizeof msg, "[xkernel] certificate key: %s", how.c_str());
+            say(msg);
+        } else if (how != "no certificate key given") {
+            snprintf(msg, sizeof msg, "[xkernel] certificate key not used: %s", how.c_str());
+            say(msg);
         }
     }
     // The XBE signing public key, from the user's own BIOS when one is
