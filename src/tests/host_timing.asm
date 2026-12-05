@@ -11,7 +11,7 @@
 ; Each round calls functions on separate code pages, joined by forward jumps
 ; and calls (links), each reading RDTSC and an MMIO timer (OHCI
 ; HcFmRemaining, an access that costs device time) in the trace; one long straight-line
-; block has many memory accesses (a large trace).  The timer interrupt mixes
+; block has many memory accesses (a large trace); a delay loop counts down.  The timer interrupt mixes
 ; the interrupted EIP and RDTSC into a hash, so a tick moved by even one
 ; instruction changes it.  Results at RESULTS:
 ;   +0  work checksum   +4  interrupt hash   +8  interrupts   +12 TSC low
@@ -108,6 +108,10 @@ start:
 %assign k k + 1
 %endrep
     call long_block
+    mov  ecx, 300               ; a delay loop (the counting-loop skip)
+.delay:
+    dec  ecx
+    jnz  .delay
     dec  ebp
     jnz  .round
     cli

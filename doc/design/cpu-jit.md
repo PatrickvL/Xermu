@@ -345,6 +345,8 @@ instructions run, not of how the JIT translated them:
   against the dispatch's budget, and an access that leaves an interrupt
   deliverable ends the dispatch at that trace's end
   (`Executor::mmio_after_access`).
+* The counting-loop skip under a guest kernel counts the skipped iterations'
+  time, up to the next device tick, as the delay-loop skip does.
 
 `test_determinism --host-variants` checks this with linking off, NOP padding
 of the host code and a small code cache.  Known limitation: the step model

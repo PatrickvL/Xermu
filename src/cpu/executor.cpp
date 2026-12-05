@@ -1675,9 +1675,28 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                         if (counter_loop::match(loop_decoder, phys + code_pa, t->guest_len, eip, shape)) {
                             const unsigned r = unsigned(shape.reg - ZYDIS_REGISTER_EAX);
                             const uint64_t left = counter_loop::iterations_left(shape, ctx.gp[r], (ctx.eflags & 1) != 0);
-                            if (left) {
-                                ctx.gp[r] += uint32_t(left - 1) * shape.step;
-                                counter_loop_skipped += left - 1;
+                            uint64_t skip = left ? left - 1 : 0;
+                            // Under a guest kernel the skipped iterations take
+                            // their time, as the delay-loop skip above: steps
+                            // and device ticks, up to one iteration short of the
+                            // next tick while interrupts are on.  (HLE keeps the
+                            // free skip of the step model.)
+                            if (skip && !hle_handler) {
+                                const uint64_t per = ctx.cycle_time ? std::max<uint32_t>(1, t->loop_cycles) : 1;
+                                if (max_steps) skip = steps + 1 < max_steps ? std::min<uint64_t>(skip, (max_steps - steps - 1) / per) : 0;
+                                if (tick_period && ctx.virtual_if)
+                                    skip = std::min<uint64_t>(skip, (tick_period - 1 - std::min(tick_counter, tick_period - 1)) / per);
+                                steps += skip * per;
+                                if (tick_period) {
+                                    uint64_t tc = tick_counter + skip * per;
+                                    for (; tc >= tick_period; tc -= tick_period) fire_tick();
+                                    tick_counter = uint32_t(tc);
+                                }
+                            }
+                            if (skip) {
+                                ctx.gp[r] += uint32_t(skip) * shape.step;
+                                counter_loop_skipped += skip;
+                                ++ff_epoch_;
                                 handled = true;
                             }
                         }
