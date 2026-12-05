@@ -355,9 +355,11 @@ vec4 transform_vertex(uint draw, uint s) {
         }
     }
     vec4 screen;
+    bool lighting = vs_read(NV097_SET_LIGHTING_ENABLE) != 0u;
     if (program) {
         run_program(min(dext(draw, EXT_PROGRAM_START), 135u));
         screen = o_regs[0];
+        if (lighting) eye_space(v_regs[0], XYZ(v_regs[2]), v_regs[1]);
     } else {
         // Fixed function: composite matrix (world·view·projection·viewport),
         // NV2A order out[j] = dot(v, M[j]).  Skinned, D3D loads the
@@ -380,17 +382,7 @@ vec4 transform_vertex(uint draw, uint s) {
         // part D3D folds in.  (Golden: W_param ff_w_zero*: scale 0, offset
         // (320, 240), identity matrices draw at the screen centre.)
         SET_XY(screen, XY(screen) + vec2(uintBitsToFloat(ds(draw, 4u)), uintBitsToFloat(ds(draw, 5u))));
-        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
-            // Front, and with two-sided lighting back colours (one call
-            // site: the lighting is large).
-            uint sides = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u ? 2u : 1u;
-            [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
-                vec4 d, sp;
-                fixed_function_lighting(v_regs[0], XYZ(v_regs[2]), v_regs[3], v_regs[4], side != 0u, d, sp);
-                o_regs[side == 0u ? 3u : 7u] = d;
-                o_regs[side == 0u ? 4u : 8u] = sp;
-            }
-        } else {
+        if (!lighting) {
             o_regs[3] = v_regs[3];   // diffuse
             o_regs[4] = v_regs[4];   // specular
             // The back colours are not passed through: (0, 0, 0, 1)
@@ -400,6 +392,24 @@ vec4 transform_vertex(uint draw, uint s) {
         o_regs[5] = vec4(fixed_function_fog_distance(v_regs[0], v_regs[4], v_regs[5]));
         [[dont_unroll]] for (uint t = 0u; t < 4u; t++)   // texture coordinates
             o_regs[9u + t] = texture_coordinates(t, v_regs[9u + t], v_regs[0], XYZ(v_regs[2]));
+    }
+    // Lighting replaces the colour outputs, also of a vertex program: with
+    // LIGHTING_ENABLE set, hardware's colours are lit ones, whatever the
+    // program writes to oD0 / oD1 (Specular ControlFlags_VS /
+    // ControlFlagsNoLight_VS, a pass-through program).  Here the program's
+    // input vertex (position, normal, colours) is lit with the
+    // fixed-function state; hardware's lit colours there differ somewhat
+    // from ControlFlags_FF's, for a reason unknown.  Front, and with
+    // two-sided lighting back colours (one call site: the lighting is
+    // large).
+    if (lighting) {
+        uint sides = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u ? 2u : 1u;
+        [[dont_unroll]] for (uint side = 0u; side < sides; side++) {
+            vec4 d, sp;
+            fixed_function_lighting(v_regs[0], XYZ(v_regs[2]), v_regs[3], v_regs[4], side != 0u, d, sp);
+            o_regs[side == 0u ? 3u : 7u] = d;
+            o_regs[side == 0u ? 4u : 8u] = sp;
+        }
     }
     // Screen x, y snap to 1/16 pixel by truncation (xemu's
     // roundScreenCoords); pixel centres are at n + 0.5.  With D3D's
@@ -458,10 +468,14 @@ vec4 nan_to_one(vec4 v) {
 // specular is added to the diffuse and D1 / B1 are the vertex's specular
 // colours.  Without ALPHA_FROM_MATERIAL_SPECULAR (bit 17) the alpha is 1.
 void specular_outputs(bool program) {
+    // A lit vertex program's colours are fixed-function lighting's (see
+    // transform_vertex), with its light control.
+    bool lit = vs_read(NV097_SET_LIGHTING_ENABLE) != 0u;
+    bool ff = !program || lit;
     if (vs_read(NV097_SET_SPECULAR_ENABLE) == 0u) {
         // Fixed function: the lit specular still goes to the diffuse, as
         // without SEPARATE_SPECULAR (Lighting_control FF_*NoSpec).
-        if (!program && vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+        if (lit) {
             SET_XYZ(o_regs[3], XYZ(o_regs[3]) + XYZ(o_regs[4]));
             SET_XYZ(o_regs[7], XYZ(o_regs[7]) + XYZ(o_regs[8]));
         }
@@ -469,8 +483,8 @@ void specular_outputs(bool program) {
         return;
     }
     uint lc = vs_read(NV097_SET_LIGHT_CONTROL);
-    if (!program && (lc & 1u) == 0u) {
-        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) {
+    if (ff && (lc & 1u) == 0u) {
+        if (lit) {
             SET_XYZ(o_regs[3], XYZ(o_regs[3]) + XYZ(o_regs[4]));
             SET_XYZ(o_regs[7], XYZ(o_regs[7]) + XYZ(o_regs[8]));
         }
@@ -478,7 +492,7 @@ void specular_outputs(bool program) {
         // (Specular_back ControlFlagsNoLight_FF); unlit back colours stay
         // (0, 0, 0, 1) (ControlFlagsLightDisable_FF).
         o_regs[4] = v_regs[4];
-        if (vs_read(NV097_SET_LIGHTING_ENABLE) != 0u) o_regs[8] = v_regs[4];
+        if (lit) o_regs[8] = v_regs[4];
     }
     if ((lc & 0x20000u) == 0u) o_regs[4].w = o_regs[8].w = 1.0;
 }
