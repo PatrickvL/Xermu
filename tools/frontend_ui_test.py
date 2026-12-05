@@ -230,6 +230,9 @@ def script(other, xkernel, work):
     lines += [
         # The power button: the kernel shuts down, back to the library.
         'key F9', 'expect state menu within 60', 'expect notice Powered off',
+        # A title that can't start: the error dialog says so; OK closes it.
+        f'launch {os.path.join(work, "missing.xbe")}', 'expect error could not be started',
+        'click error:OK', 'expect error none',
         'expect setting eject F7',
         'quit',
     ]

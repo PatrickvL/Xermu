@@ -1319,7 +1319,7 @@ void draw_error(UiState& ui) {
         ImGui::PopTextWrapPos();
         ImGui::Spacing();
         bool close = false;
-        if (ImGui::Button("OK", ImVec2(px(90), 0)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
+        if (ImGui::Button("OK", ImVec2(px(90), 0)) || scripted("error:OK") || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
             ImGui::IsKeyPressed(ImGuiKey_Escape))
             close = true;
         ImGui::SameLine();

@@ -74,6 +74,7 @@
 #include "imgui_impl_vulkan.h"
 
 #include <algorithm>
+#include <chrono>
 #include <atomic>
 #include <cctype>
 #include <cmath>
@@ -1158,8 +1159,22 @@ struct App {
         memset(rumble_sent, 0, sizeof rumble_sent);
     }
 
+    // How far the machine got, for the log: emulated seconds against wall
+    // seconds since it started running.
+    std::chrono::steady_clock::time_point run_started{};
+    void log_run_time() {
+        if (!sys.hw || run_started == std::chrono::steady_clock::time_point{}) return;
+        const uint64_t dev = std::atomic_ref<uint64_t>(sys.hw->device_time).load(std::memory_order_relaxed);
+        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - run_started).count();
+        char msg[160];
+        snprintf(msg, sizeof msg, "[ui] The title ran %.1f s of emulated time in %.1f s", double(dev) / double(xbox::DEVICE_TICKS_PER_SECOND), wall);
+        log(msg);
+        xlog::print(xlog::Level::info, "%s\n", msg);
+        run_started = {};
+    }
     // Stop the title and drop the emulated machine (back to the library).
     void stop_title() {
+        log_run_time();
         library_over_title = false;
         netplay.reset();   // the next machine's frame count starts over
         background_paused = pad_paused = false;
@@ -1273,6 +1288,7 @@ struct App {
             }
         }
         state = AppState::Running;
+        run_started = std::chrono::steady_clock::now();
         // Controller ports as routed now (before the guest enumerates USB).
         const int npads = int(gamepads.size());
         for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) {
@@ -1518,6 +1534,10 @@ struct App {
             title_watch.told_missing = title_watch.told_no_picture = true;
         }
         const frontend::StopMessage m = frontend::explain_stop(f);
+        std::string flat = m.text;
+        for (size_t i; (i = flat.find("\n\n")) != std::string::npos;) flat.replace(i, 2, " | ");
+        log(("[ui] " + m.title + ": " + flat).c_str());
+        xlog::print(xlog::Level::warning, "[ui] %s: %s\n", m.title.c_str(), flat.c_str());
         ui.error(m.title, m.text);
     }
 
@@ -2399,6 +2419,12 @@ struct ScriptHost : frontend::UiScriptHost {
         if (what == "next") {
             detail = "next \"" + app.ui.next_disc + "\"";
             return arg == (app.ui.next_disc.empty() ? std::string("none") : app.ui.next_disc);
+        }
+        if (what == "error") {   // TEXT: the error dialog shows TEXT (in its title or text); none: no dialog
+            const std::string all = app.ui.error_title + "\n" + app.ui.error_text;
+            detail = app.ui.error_title.empty() ? "no error dialog" : "error \"" + app.ui.error_title + "\"";
+            if (arg == "none") return app.ui.error_title.empty();
+            return !app.ui.error_title.empty() && all.find(arg) != std::string::npos;
         }
         if (what == "notice") {
             for (const std::string& n : app.ui.notice_history)
@@ -3418,6 +3444,7 @@ int main(int argc, char** argv) {
     app.library_scan.cancel();   // ends at its next archive
     app.cancel_unpack();         // ends at its next file
     if (app.settings_dirty) app.save_settings();
+    app.log_run_time();
     app.emu_thread.stop();
     audio_shutdown();
     app.stop_rumble();
