@@ -169,6 +169,9 @@ The headless tools always log to the console.
 | `XERMU_VIDEO_STANDARD=auto\|ntsc-m\|ntsc-j\|pal-i\|pal-m` | the console's video standard (default `auto`: the imported EEPROM's, else NTSC-M) |
 | `XERMU_PAL60=1` | PAL 60 Hz (with PAL-I) |
 | `XERMU_PUSHER=auto\|cpu\|gpu` | parse the push buffer on the CPU or the GPU, or (`auto`, default) measure both on the title and keep the faster (overrides the setting) |
+| `XERMU_VK_SUBMIT_DEPTH=1\|2` | renderer submissions in flight (default 2: a batch's later raster parts are submitted while the earlier ones run; 1: each submission is waited for at once) |
+| `XERMU_VK_SUBMIT_MS=<ms>` | GPU time the renderer aims for per submission (default 50) |
+| `XERMU_HOST_PERF=1` | log the renderer's `[host-perf]` measurements at info level (without the rest of the debug log) |
 | `XERMU_VK_IMPORT=0` | mirror guest RAM into Vulkan instead of importing it |
 | `XERMU_VK_DISABLE=interlock,dic,mdi,import,depthclamp,hostimg,bc\|all` | test the renderer's fallbacks for missing GPU features |
 | `XERMU_VK_PIPELINE_STATS=1` | log the driver's statistics of each compiled draw pipeline (instructions, spills, SIMD width; drivers with `VK_KHR_pipeline_executable_properties`) |
@@ -177,13 +180,12 @@ The headless tools always log to the console.
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
 | `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |
-| `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning) |
+| `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning); at `debug` the renderer also logs a `[host-perf]` line every half second: the shares of wall time the GPU was busy, the CPU waited for it, and the renderer worked (measured, smoothed) |
 | `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB) |
 | `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
 | `XERMU_TEXCACHE=1` | turn on the decoded-texture cache (off by default) |
 | `XERMU_VXF=0`, `XERMU_FS_VARIANTS=0` | turn off the vertex pre-transform pass, the fragment-shader variants |
-| `XERMU_VK_PIPELINED_RASTER=0`, `XERMU_VK_SUBMIT_MS=<ms>` | the older batched submissions; the GPU time budget of one submission (50 ms) |
-| `XERMU_VK_SUBMIT_DEPTH=1\|2` | renderer submissions in flight (default 2: a batch's later raster parts are submitted while the earlier ones run; 1: each submission is waited for at once) |
+| `XERMU_VK_PIPELINED_RASTER=0` | the older batched submissions |
 | `XERMU_GPU_PROFILE=1` | GPU timestamp profile of the renderer's passes |
 | `XERMU_XKERNEL_TRACE=1\|all` | oxkrnl: trace kernel calls (see [oxkrnl.md](oxkrnl.md#testing)) |
 | `XERMU_XKERNEL_CACHE_MB=<16..750>` | oxkrnl test disks: size of the cache partitions |

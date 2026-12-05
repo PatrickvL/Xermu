@@ -517,6 +517,7 @@ struct Nv2aVkRenderer {
     // debug level per window ("[host-perf]").
     HostPerfMeter    host_perf;
     bool             host_perf_on     = false;   // (init(): with debug logging; off: no extra clock reads)
+    bool             host_perf_info   = false;   // XERMU_HOST_PERF=1: on, logged at info level
     void             host_perf_window();
     Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)
 

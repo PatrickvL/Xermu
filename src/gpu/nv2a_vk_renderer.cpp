@@ -1280,7 +1280,10 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
     cmd_render = cmd_slots[0];
     frame_fence = slot_fences[0];
-    host_perf_on = xlog::enabled(xlog::Level::debug);
+    // XERMU_HOST_PERF=1: the [host-perf] lines at info level (measurements
+    // without the rest of the debug log).
+    host_perf_info = getenv("XERMU_HOST_PERF") && getenv("XERMU_HOST_PERF")[0] == '1';
+    host_perf_on = host_perf_info || xlog::enabled(xlog::Level::debug);
     if (const char* e = getenv("XERMU_VK_SUBMIT_DEPTH"))
         submit_depth = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, SUBMIT_SLOTS);
     profiler.init(device, physical, queue_family, ITERATIONS_PER_SUBMIT);
@@ -2115,7 +2118,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 void Nv2aVkRenderer::host_perf_window() {
     const HostPerfMeter::Shares& a = host_perf.smoothed();
     const HostPerfMeter::Shares& l = host_perf.last();
-    xlog::print(xlog::Level::debug,
+    xlog::print(host_perf_info ? xlog::Level::info : xlog::Level::debug,
                 "[host-perf] window %llu: gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f "
                 "(smoothed gpu %.0f%% wait %.0f%% render %.0f%% other %.0f%% fps %.1f; waiting with the GPU idle "
                 "about %.0f%%) depth %u submit %.0f ms\n",
