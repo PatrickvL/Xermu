@@ -81,6 +81,13 @@ XkProcess xk_system_process, xk_idle_process;
 
 XkThread* xk_thread() { return xk_pcr.PrcbData.CurrentThread; }
 
+// Before the scheduler starts there is no thread, and the idle thread never
+// blocks: neither may wait on an object.
+bool xk_thread_may_wait() {
+    XkThread* t = xk_thread();
+    return t && t != &g_idle;
+}
+
 void xk_sched_init() {
     for (auto& q : g_ready) list_init(&q);
     list_init(&g_reaper);

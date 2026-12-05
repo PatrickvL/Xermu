@@ -36,3 +36,14 @@ ULONG IdexBuildPrdt(const void* Buffer, ULONG Length);
 // null if no page is free (PIO then).
 constexpr ULONG IDEX_BOUNCE_BYTES = 4096;
 UCHAR* IdexBounceBuffer();
+
+// The end of a bus-master transfer (both drives, with the channel held).
+// A data phase runs for milliseconds, so a caller that may wait (IRQL below
+// DISPATCH_LEVEL, a thread that is neither the boot nor the idle thread) blocks on IRQ 14 instead of spinning on the status port:
+// other threads run meanwhile, or the CPU idles.  IdexDmaArm before the bus
+// master starts: INTRQ on, true when the caller may wait.  IdexDmaWait after:
+// the status register once BSY is clear, 0xFF for no drive or a timeout;
+// unarmed it runs Poll (the driver's own status spin) instead.  It turns
+// INTRQ off again.
+bool  IdexDmaArm();
+UCHAR IdexDmaWait(bool Armed, UCHAR (*Poll)());

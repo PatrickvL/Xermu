@@ -17,7 +17,7 @@
 // Sector reads (AtapiReadSectors) take the data phase through the bus
 // master instead (Features bit 0, then the bus master started after the
 // packet), its end awaited through IRQ 14 where the caller may wait
-// (WaitDmaDone), polled otherwise; a buffer the bus master cannot use falls
+// (IdexDmaWait), polled otherwise; a buffer the bus master cannot use falls
 // back to PIO.  Only the emulated drive has run the DMA path so far.
 //
 // References: xemu hw/ide (the register model), Cromwell's ATAPI code (the
@@ -94,58 +94,6 @@ UCHAR WaitNotBusy()
 	}
 }
 
-// The bus-master data phase runs for milliseconds.  The drive's INTRQ (IRQ
-// 14) is on for it (nIEN clear), so a caller that may wait blocks on an
-// event the interrupt's DPC sets instead of spinning on the status port:
-// other threads run meanwhile, or the CPU idles, and the end of the
-// transfer wakes it at once, with the CD-ROM I/O boost (+1) an IRP
-// completion would give: without it an equal-priority thread that is
-// running keeps the processor until its quantum ends.  A short spin first catches a transfer that is
-// already done; a lost interrupt costs a 10 ms timeout, then another status
-// read.  At DISPATCH_LEVEL or above it spins as WaitNotBusy does.  The
-// status as WaitNotBusy returns it.
-constexpr ULONG ATAPI_DMA_SPIN = 64;
-constexpr ULONG ATAPI_DMA_WAITS = 1'000;   // 10 ms each: a drive that never ends fails after ~10 s
-constexpr ULONG IDE_IRQ = 14;
-KDPC g_dma_dpc;
-KEVENT g_dma_event;
-bool g_dma_irq_ready;
-
-VOID XBOXAPI DmaDpc(KDPC*, void*, void*, void*)
-{
-	KeSetEvent(&g_dma_event, 1 /* IO_CD_ROM_INCREMENT */, false);
-}
-
-void DmaIsr()
-{
-	inb(REG_STATUS);   // the drive drops INTRQ
-	outb(BM_STATUS, inb(BM_STATUS) | BM_STAT_IRQ);
-	KeInsertQueueDpc(&g_dma_dpc, nullptr, nullptr);
-}
-
-UCHAR WaitDmaDone(bool irq)
-{
-	for (ULONG i = 0; i < ATAPI_DMA_SPIN; ++i) {
-		const UCHAR status = inb(REG_STATUS);
-		if (status == 0xFF || !(status & X_STATUS_BSY)) {
-			return status;
-		}
-	}
-	if (!irq) {
-		return WaitNotBusy();
-	}
-	for (ULONG i = 0; i < ATAPI_DMA_WAITS; ++i) {
-		LARGE_INTEGER timeout;
-		timeout.QuadPart = -100'000;   // 10 ms, relative
-		KeWaitForSingleObject(&g_dma_event, 0 /*Executive*/, 0 /*KernelMode*/, false, &timeout);
-		const UCHAR status = inb(REG_STATUS);
-		if (status == 0xFF || !(status & X_STATUS_BSY)) {
-			return status;
-		}
-	}
-	return 0xFF;
-}
-
 // Status settles 400 ns after a device select: four alternate status reads.
 VOID SelectDelay()
 {
@@ -175,23 +123,10 @@ NTSTATUS AtapiPacketDma(const UCHAR Cdb[ATAPI_PACKET_SIZE], ULONG Prdt, ULONG Le
 	for (ULONG i = 0; i < ATAPI_PACKET_SIZE / 2; ++i) {
 		outw(REG_DATA, words[i]);
 	}
-	// The interrupt for the transfer's end, where the caller may wait.
-	const bool irq = KeGetCurrentIrql() < DISPATCH_LEVEL;
-	if (irq) {
-		if (!g_dma_irq_ready) {
-			KeInitializeDpc(&g_dma_dpc, (void*)DmaDpc, nullptr);
-			KeInitializeEvent(&g_dma_event, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, false);
-			xk_set_irq_handler(IDE_IRQ, DmaIsr, (KIRQL)(26 - IDE_IRQ));
-			g_dma_irq_ready = true;
-		}
-		KeResetEvent(&g_dma_event);
-		outb(ATAPI_CTL_PORT, 0);   // INTRQ on
-	}
+	// The transfer's end through IRQ 14 where the caller may wait.
+	const bool armed = IdexDmaArm();
 	outb(BM_COMMAND, BM_CMD_TO_RAM | BM_CMD_START);
-	status = WaitDmaDone(irq);
-	if (irq) {
-		outb(ATAPI_CTL_PORT, CTL_NIEN);
-	}
+	status = IdexDmaWait(armed, WaitNotBusy);
 	const UCHAR bm = inb(BM_STATUS);
 	outb(BM_COMMAND, BM_CMD_TO_RAM);
 	if (status == 0xFF) {

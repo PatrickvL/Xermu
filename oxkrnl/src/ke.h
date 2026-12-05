@@ -271,6 +271,7 @@ extern "C" KIRQL FASTCALL KfRaiseIrql(KIRQL);
 
 // ---- Threads and the scheduler (thread.cpp) ---------------------------------------
 XkThread* xk_thread();                   // the current thread
+bool xk_thread_may_wait();               // a thread runs that may block (not boot, not idle)
 void xk_sched_init();                    // the boot thread becomes the idle thread
 // Fills a thread whose memory is zeroed: stack [stack_limit, stack_base) with
 // the FXSAVE area and `tls_size` TLS bytes at its top.  It starts in

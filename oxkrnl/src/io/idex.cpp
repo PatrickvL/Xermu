@@ -17,9 +17,10 @@
 // StartNextPacketRoutine (which clears it), both called at DISPATCH_LEVEL
 // through the object as titles may have changed them.  The commands carry
 // no IRP down to the channel; CurrentIrp holds a marker while one runs.
-// The interrupt, DPC and timer members are initialised but unused (no
-// IRQ 14).  The drivers' bus-master transfers share one descriptor table
-// here, used with the channel held.
+// The object's interrupt, DPC and timer members are initialised but unused;
+// the end of a bus-master transfer is taken from IRQ 14 here
+// (IdexDmaArm / IdexDmaWait).  The drivers' bus-master transfers share one
+// descriptor table here, used with the channel held.
 #include "idex.hpp"
 #include "iop.hpp"
 
@@ -29,6 +30,40 @@ extern "C" VOID XBOXAPI HalReadWritePCISpace(ULONG bus, ULONG slot, ULONG reg, v
 
 
 namespace {
+
+// The primary channel's ports, as both drivers use them.
+constexpr USHORT IDE_STATUS   = 0x1F7;    // status (reading it drops INTRQ)
+constexpr USHORT IDE_CTL      = 0x3F6;    // device control
+constexpr UCHAR  IDE_CTL_NIEN = 0x02;     // no INTRQ
+constexpr UCHAR  IDE_STAT_BSY = 0x80;
+constexpr USHORT IDE_BM_STATUS = 0xFF62;  // bus master status
+constexpr UCHAR  IDE_BM_IRQ    = 0x04;
+constexpr ULONG  IDE_IRQ       = 14;
+
+// IdexDmaWait: a short spin first catches a transfer that is already done;
+// a lost interrupt costs a 10 ms timeout, then another status read.  The
+// DPC wakes the waiter with the disk / CD-ROM I/O increment (+1,
+// IO_DISK_INCREMENT and IO_CD_ROM_INCREMENT alike), as an IRP completion
+// would: without it an equal-priority thread that is running keeps the
+// processor until its quantum ends.
+constexpr ULONG DMA_SPIN  = 64;
+constexpr ULONG DMA_WAITS = 1'000;   // 10 ms each: a drive that never ends fails after ~10 s
+KDPC   g_dma_dpc;
+KEVENT g_dma_event;
+bool   g_dma_irq_ready;
+
+VOID XBOXAPI DmaDpc(KDPC*, void*, void*, void*)
+{
+	KeSetEvent(&g_dma_event, 1 /* IO_DISK_INCREMENT, IO_CD_ROM_INCREMENT */, false);
+}
+
+void DmaIsr()
+{
+	inb(IDE_STATUS);   // the drive drops INTRQ
+	outb(IDE_BM_STATUS, inb(IDE_BM_STATUS) | IDE_BM_IRQ);
+	KeInsertQueueDpc(&g_dma_dpc, nullptr, nullptr);
+}
+
 
 // A physical region descriptor: a run of up to 64 KB that does not cross a
 // 64 KB boundary (a byte count of 0 means 64 KB); bit 31 of the second word
@@ -126,7 +161,6 @@ XK_EXPORT_DATA(IdexChannelObject);
 
 namespace {
 
-constexpr ULONG IDE_IRQ = 14;
 constexpr UCHAR IDE_TIMEOUT_SECONDS = 10;
 constexpr UCHAR IDE_MAXIMUM_RETRIES = 4;
 
@@ -223,4 +257,44 @@ ULONG IdexBuildPrdt(const void* Buffer, ULONG Length)
 		return 0;
 	}
 	return MmGetPhysicalAddress(g_prdt);
+}
+
+bool IdexDmaArm()
+{
+	if (KeGetCurrentIrql() >= DISPATCH_LEVEL || !xk_thread_may_wait()) {
+		return false;
+	}
+	if (!g_dma_irq_ready) {
+		KeInitializeDpc(&g_dma_dpc, (void*)DmaDpc, nullptr);
+		KeInitializeEvent(&g_dma_event, xboxkrnl::object_type::EVENT_SYNCHRONIZATION, false);
+		xk_set_irq_handler(IDE_IRQ, DmaIsr, (KIRQL)(26 - IDE_IRQ));
+		g_dma_irq_ready = true;
+	}
+	KeResetEvent(&g_dma_event);
+	outb(IDE_CTL, 0);   // INTRQ on
+	return true;
+}
+
+UCHAR IdexDmaWait(bool Armed, UCHAR (*Poll)())
+{
+	UCHAR status = 0xFF;
+	bool done = false;
+	for (ULONG i = 0; i < DMA_SPIN && !done; ++i) {
+		status = inb(IDE_STATUS);
+		done = status == 0xFF || !(status & IDE_STAT_BSY);
+	}
+	if (!done && !Armed) {
+		return Poll();
+	}
+	for (ULONG i = 0; i < DMA_WAITS && !done; ++i) {
+		LARGE_INTEGER timeout;
+		timeout.QuadPart = -100'000;   // 10 ms, relative
+		KeWaitForSingleObject(&g_dma_event, 0 /*Executive*/, 0 /*KernelMode*/, false, &timeout);
+		status = inb(IDE_STATUS);
+		done = status == 0xFF || !(status & IDE_STAT_BSY);
+	}
+	if (Armed) {
+		outb(IDE_CTL, IDE_CTL_NIEN);
+	}
+	return done ? status : 0xFF;
 }

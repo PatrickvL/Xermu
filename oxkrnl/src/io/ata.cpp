@@ -10,8 +10,9 @@
 // One LBA28 command moves up to 256 sectors.  Transfers go through the IDE
 // bus master (BAR4 at 0xFF60, primary channel at +0) with READ DMA / WRITE
 // DMA: a physical region descriptor table built from the buffer's pages,
-// then the command, then the bus master started.  Completion is polled (BSY
-// clear), not taken from IRQ 14.  A buffer that is not word aligned or has
+// then the command, then the bus master started.  Its end is awaited through
+// IRQ 14 where the caller may wait (IdexDmaWait), polled (BSY clear)
+// otherwise; PIO commands poll.  A buffer that is not word aligned or has
 // a page without a physical address falls back to PIO (READ/WRITE SECTORS,
 // a DRQ block per 512-byte sector).  At init each drive on the channel gets
 // its fastest Ultra DMA mode (AtaSelectTransferModes); only the emulated
@@ -147,9 +148,10 @@ int DmaTransfer(ULONG lba, ULONG count, const void* buffer, bool write)
 	if (!IssueCommand(lba, count, write ? CMD_WRITE_DMA : CMD_READ_DMA)) {
 		return 0;
 	}
+	const bool armed = IdexDmaArm();
 	outb(BM_COMMAND, dir | BM_CMD_START);
-	bool ok = WaitNotBusy();
-	const UCHAR status = inb(REG_STATUS);
+	const UCHAR status = IdexDmaWait(armed, [] { return WaitNotBusy() ? inb(REG_STATUS) : (UCHAR)0xFF; });
+	const bool ok = status != 0xFF;
 	const UCHAR bm = inb(BM_STATUS);
 	outb(BM_COMMAND, dir);
 	return ok && !(status & (X_STATUS_ERR | X_STATUS_DF | X_STATUS_DRQ)) && !(bm & BM_STAT_ERROR) ? 1 : 0;
