@@ -111,8 +111,8 @@ int g_fail = 0;
 void check(const char* what, vec4 got, vec4 want) {
     for (uint c = 0; c < 4u; c++)
         if (!(got[c] == want[c])) {
-            std::printf("FAIL %s: (%.9g %.9g %.9g %.9g), want (%.9g %.9g %.9g %.9g)\n", what, got.x, got.y, got.z, got.w,
-                        want.x, want.y, want.z, want.w);
+            std::printf("FAIL %s: (%.9g %.9g %.9g %.9g), want (%.9g %.9g %.9g %.9g)\n", what, double(got.x), double(got.y),
+                        double(got.z), double(got.w), double(want.x), double(want.y), double(want.z), double(want.w));
             g_fail++;
             return;
         }

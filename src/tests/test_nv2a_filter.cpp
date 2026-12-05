@@ -27,7 +27,7 @@ int main() {
         const uint32_t got = f.nv_unorm_sum(v);
         ++tests;
         if (got != want) {
-            if (bad < 20) std::printf("FAIL nv_unorm_sum(%.9g = %08X): %u, expected %u\n", v, xbox::glsl::floatBitsToUint(v), got, want);
+            if (bad < 20) std::printf("FAIL nv_unorm_sum(%.9g = %08X): %u, expected %u\n", double(v), xbox::glsl::floatBitsToUint(v), got, want);
             ++bad;
         }
     };

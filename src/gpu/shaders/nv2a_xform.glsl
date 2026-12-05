@@ -83,7 +83,7 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
     vec3 n = vec3(0.0);
     float sum = 0.0;
     for (uint m = 0u; m < count; m++) {
-        float w = count == 1u ? 1.0 : generated && m == count - 1u ? 1.0 - sum : weights[m];
+        float w = count == 1u ? 1.0f : generated && m == count - 1u ? 1.0f - sum : weights[m];
         sum += w;
         vec4 p;
         vec3 q = vec3(0.0);
@@ -93,7 +93,7 @@ void eye_space(vec4 position, vec3 normal, vec4 weights) {
         ep += w * p;
         n += w * q;
     }
-    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0) n = normalize(n);
+    if (vs_read(NV097_SET_NORMALIZATION_ENABLE) != 0u && dot(n, n) > 0.0f) n = normalize(n);
     g_eye_pos = ep;
     g_eye_normal = n;
 }
@@ -111,7 +111,7 @@ CONST uint NV097_SET_SPECULAR_PARAMS_BACK = 0x1E28;
 CONST uint NV097_SET_EYE_POSITION         = 0x0A50;
 CONST uint LIGHT_LOCAL_RANGE = 0x24u;
 // The light unit's multiply: 0 times anything (Inf included) is 0.
-float zmul1(float a, float b) { return a == 0.0 || b == 0.0 ? 0.0 : a * b; }
+float zmul1(float a, float b) { return a == 0.0f || b == 0.0f ? 0.0f : a * b; }
 vec3 zmul(vec3 a, float b) { return vec3(zmul1(a.x, b), zmul1(a.y, b), zmul1(a.z, b)); }
 void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 specular, bool back,
                              OUT(vec4) d0, OUT(vec4) d1) {
@@ -186,7 +186,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
             if (!(d <= pg_float(l + LIGHT_LOCAL_RANGE))) continue;   // LOCAL_RANGE
             vp = normalize(vp);
             vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
-            att = 1.0 / (a.x + a.y * d + a.z * d * d);
+            att = 1.0f / (a.x + a.y * d + a.z * d * d);
             ndl = max(dot(n, vp), 0.0);
             ndh = max(dot(n, normalize(vp + vp_eye)), 0.0);
             half_built = true;
@@ -200,9 +200,9 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                 vec4 sd = pg_vec4(l + LIGHT_SPOT_DIRECTION);
                 vec3 sf = pg_vec3(l + LIGHT_SPOT_FALLOFF);
                 float sv = dot(XYZ(sd), vp) + sd.w;
-                if (sv <= 0.0) {
+                if (sv <= 0.0f) {
                     att = 0.0;
-                } else if (sv < 1.0 || sf.y * sv + sf.z == 0.0) {
+                } else if (sv < 1.0f || sf.y * sv + sf.z == 0.0f) {
                     float f = 0.0;
                     bool positive = false;
                     if (sv > -sf.x) {
@@ -210,24 +210,24 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
                         // (FoFixed_0_0_0: the colours saturate where the
                         // light's colour is not 0, like AtFixed_0_0_0).
                         float den = sf.y * sv + sf.z;
-                        positive = den >= 0.0;
-                        f = den == 0.0 ? uintBitsToFloat(0x7F800000u)
-                          : den > 0.0 ? clamp((sv + sf.x) / den, 0.0, 1.0) : 0.0;
+                        positive = den >= 0.0f;
+                        f = den == 0.0f ? uintBitsToFloat(0x7F800000u)
+                          : den > 0.0f ? clamp((sv + sf.x) / den, 0.0f, 1.0f) : 0.0f;
                     }
                     // An infinite attenuation saturates wherever the factor
                     // is positive, however small, and is 0 elsewhere
                     // (hardware, Lighting spotlight AttenSpotEdge_C0,
                     // AttenSpotScale_Inf with the factor / 2^122).
-                    att = bits_isinf(att) ? (positive ? att : 0.0) : att * f;
+                    att = bits_isinf(att) ? (positive ? att : 0.0f) : att * f;
                 }
             }
         }
         float pf = 0.0;
         vec3 k = half_built ? sp2 : sp;
         float x = half_built ? ndh * ndh : ndh;
-        if (ndl > 0.0 && x > -k.x) {
+        if (ndl > 0.0f && x > -k.x) {
             float den = k.y * x + k.z;
-            pf = den == 0.0 ? 10000.0 : clamp((x + k.x) / den, -10000.0, 10000.0);
+            pf = den == 0.0f ? 10000.0f : clamp((x + k.x) / den, -10000.0f, 10000.0f);
         }
         // 0 times an infinite attenuation is 0 (AtFixed_0_0_0: a zero light
         // colour component stays 0, the others saturate).
@@ -264,12 +264,12 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
         vec3 n = eye_normal(normal);
         // SET_TEXGEN_VIEW_MODEL INFINITE_VIEWER: the eye vector is (0, 0, 1)
         // (as xemu); the local viewer the normalised eye space position.
-        vec3 u = ep.w != 0.0 ? XYZ(ep) / ep.w : XYZ(ep);
+        vec3 u = ep.w != 0.0f ? XYZ(ep) / ep.w : XYZ(ep);
         u = vs_read(NV097_SET_TEXGEN_VIEW_MODEL) != 0u ? vec3(0.0, 0.0, 1.0)
-          : dot(u, u) > 0.0 ? normalize(u) : u;
+          : dot(u, u) > 0.0f ? normalize(u) : u;
         vec3 r = reflect(u, n);
-        float m = 2.0 * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0) * (r.z + 1.0));
-        vec2 sphere = m > 0.0 ? XY(r) / m + 0.5 : vec2(0.5);
+        float m = 2.0f * sqrt(r.x * r.x + r.y * r.y + (r.z + 1.0f) * (r.z + 1.0f));
+        vec2 sphere = m > 0.0f ? XY(r) / m + 0.5f : vec2(0.5f);
         for (uint c = 0u; c < 4u; c++) {
             vec4 plane = pg_vec4(NV097_SET_TEXGEN_PLANE_S + t * 64u + c * 16u);
             switch (gen[c]) {
@@ -312,14 +312,14 @@ float fixed_function_fog_distance(vec4 position, vec4 specular, vec4 fog_coord) 
     // distance 0); RADIAL is r² · rsq(r²), 0 for an infinite r² (eye w 0)
     // (MVZeroW pages; ABS_PLANAR with eye w -1e-6 is still unexplained).
     vec4 ep = eye_position(position);
-    float rw = 1.0 / ep.w;
+    float rw = 1.0f / ep.w;
     vec3 e = mix(XYZ(ep) * rw, vec3(0.0), equal(XYZ(ep), vec3(0.0)));
     vec4 plane = pg_vec4(NV097_SET_FOG_PLANE);
     switch (vs_read(NV097_SET_FOG_GEN_MODE)) {
     case 0u: return clamp(specular.w, 0.0, 1.0);
     case 1u: {
         float r2 = dot(e, e);
-        return r2 == 0.0 || bits_isinf(r2) ? 0.0 : sqrt(r2);
+        return r2 == 0.0f || bits_isinf(r2) ? 0.0f : sqrt(r2);
     }
     case 2u: return dot(XYZ(plane), e) + plane.w;
     case 3u: return abs(dot(XYZ(plane), e) + plane.w);
@@ -428,8 +428,8 @@ CONST uint NV097_SET_POINT_SIZE          = 0x043C;
 float point_size(bool program) {
     float size;
     if (vs_read(NV097_SET_POINT_PARAMS_ENABLE) == 0u) {
-        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0;
-        size = program ? (size <= 0.0 ? 1.0 : size) : max(size, 1.0);
+        size = float(vs_read(NV097_SET_POINT_SIZE) & 0x1FFu) / 8.0f;
+        size = program ? (size <= 0.0f ? 1.0f : size) : max(size, 1.0f);
     } else if (program) {
         size = clamp(o_regs[6].x, 1.0, 64.0);
     } else {

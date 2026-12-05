@@ -396,6 +396,14 @@ function(xermu_warnings target)
     endif()
 endfunction()
 xermu_warnings(xermu_cpu)
+# Shader source compiled as C++ (nv2a_glsl_cpp.hpp): a GLSL float literal
+# without its f is a double in C++, so the C++ side computes in double where
+# the shader computes in float, and MSVC fails on the narrowing (C4244 as
+# error).  gcc / clang treat both conversions as errors in these files.
+set(XERMU_SHADER_CPP_FLAGS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-Werror=float-conversion;-Werror=double-promotion>")
+function(xermu_shader_cpp target)
+    target_compile_options(${target} PRIVATE "${XERMU_SHADER_CPP_FLAGS}")
+endfunction()
 
 # ---------------------------------------------------------------------------
 # xermu_vfs — files inside archives (nested), disc images and game folders
@@ -475,6 +483,7 @@ endif()
 # ---------------------------------------------------------------------------
 add_executable(test_nv2a_xform src/tests/test_nv2a_xform.cpp)
 target_include_directories(test_nv2a_xform PRIVATE src)
+xermu_shader_cpp(test_nv2a_xform)
 add_test(NAME nv2a_xform COMMAND test_nv2a_xform)
 
 # ---------------------------------------------------------------------------
@@ -677,7 +686,9 @@ add_executable(xermu src/main.cpp
 # The CPU pusher compiles the GPU parser's GLSL source: GLSL's int
 # arithmetic wraps on overflow (MSVC does not optimise on signed overflow).
 set_source_files_properties(src/gpu/nv2a_cpu_pusher.cpp PROPERTIES
-    COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fwrapv>")
+    COMPILE_OPTIONS "$<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-fwrapv;-Werror=float-conversion;-Werror=double-promotion>")
+set_source_files_properties(src/gpu/nv2a_fs_key_tex.cpp PROPERTIES
+    COMPILE_OPTIONS "${XERMU_SHADER_CPP_FLAGS}")
 add_dependencies(xermu shader_spirv xermu_version)
 target_include_directories(xermu PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders
                                          ${CMAKE_CURRENT_BINARY_DIR}/generated)
@@ -1023,6 +1034,7 @@ add_executable(test_nv2a_unorm src/tests/test_nv2a_unorm.cpp src/gpu/nv2a_cpu_pu
 target_include_directories(test_nv2a_unorm PRIVATE src src/cpu)
 target_link_libraries(test_nv2a_unorm PRIVATE xermu_cpu)
 xermu_warnings(test_nv2a_unorm)
+xermu_shader_cpp(test_nv2a_unorm)
 add_test(NAME nv2a_unorm COMMAND test_nv2a_unorm WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
 # The exact fast-forward of counting loops (counter_loop.hpp) against brute force.
 add_executable(test_counter_loop src/tests/test_counter_loop.cpp)
@@ -1036,17 +1048,20 @@ target_include_directories(test_nv2a_texdecode PRIVATE src)
 # (No FMA contraction: the shader side's `precise` sums, the reference's single roundings.)
 target_compile_options(test_nv2a_texdecode PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off -fwrapv>)
 xermu_warnings(test_nv2a_texdecode)
+xermu_shader_cpp(test_nv2a_texdecode)
 add_test(NAME nv2a_texdecode COMMAND test_nv2a_texdecode)
 # The texture stages' class words for the fragment shader key (nv2a_tex_key.glsl, compiled as C++).
 add_executable(test_nv2a_tex_key src/tests/test_nv2a_tex_key.cpp src/gpu/nv2a_fs_key_tex.cpp)
 target_include_directories(test_nv2a_tex_key PRIVATE src)
 xermu_warnings(test_nv2a_tex_key)
+xermu_shader_cpp(test_nv2a_tex_key)
 add_test(NAME nv2a_tex_key COMMAND test_nv2a_tex_key)
 # The NV2A fixed-point filter helpers (nv2a_filter.glsl, compiled as C++): exact sum recovery.
 add_executable(test_nv2a_filter src/tests/test_nv2a_filter.cpp)
 target_include_directories(test_nv2a_filter PRIVATE src)
 target_compile_options(test_nv2a_filter PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-ffp-contract=off>)
 xermu_warnings(test_nv2a_filter)
+xermu_shader_cpp(test_nv2a_filter)
 add_test(NAME nv2a_filter COMMAND test_nv2a_filter)
 # The texture cache's dirty-list invalidation against the parser's mark_dirty (no GPU).
 # It needs the shader headers and Vulkan's, so it is built only with the frontend.
