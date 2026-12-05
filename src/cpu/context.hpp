@@ -280,6 +280,12 @@ struct alignas(16) GuestContext {
     bool      cycle_time  = false;
     int64_t   cycles_left = 0;
 
+    // CLI/STI in the trace (if_inline_helper) instead of a privileged stop,
+    // with cycle time only.  The run loop sets inline_if_ok for a dispatch
+    // whose budget the next device tick bounds (so a stop would have done
+    // nothing else there).
+    uint8_t   inline_if_ok = 0;
+
     // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
     CpuStats* stats = nullptr;
 };

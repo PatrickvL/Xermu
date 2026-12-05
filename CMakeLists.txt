@@ -1214,6 +1214,7 @@ set(TEST_ASM_FILES
     src/tests/helper_pf.asm
     src/tests/mmio_forms.asm
     src/tests/stack16.asm
+    src/tests/if_inline.asm
     src/tests/spin_reads.asm
     src/tests/determinism.asm
     src/tests/tlb_time.asm
@@ -1278,6 +1279,13 @@ if(NASM_EXECUTABLE)
         if(test_name STREQUAL "ide_dma_instant")
             set(runner_args --xbox --ide-timing instant)
         endif()
+        # CLI/STI inline: a PIC and PIT without an HLE handler, as under a
+        # guest kernel; also without the Xbox heuristics.
+        if(test_name STREQUAL "if_inline")
+            set(runner_args --xbox --no-hle)
+            add_test(NAME ${test_name}_generic
+                     COMMAND test_runner --generic --xbox --no-hle ${bin_file})
+        endif()
         # Each program runs in both memory modes.
         add_test(NAME ${test_name}
                  COMMAND test_runner ${runner_args} ${bin_file})
@@ -1293,6 +1301,14 @@ if(NASM_EXECUTABLE)
         if(test_name STREQUAL "mmio_forms")
             add_test(NAME ${test_name}_generic_handlers
                      COMMAND test_runner --generic --mem-handlers ${bin_file})
+        endif()
+        # CLI/STI run in the trace with cycle time only; the default step
+        # model (the stops) runs the same program as if_inline_steps.
+        if(test_name STREQUAL "if_inline")
+            set_tests_properties(${test_name} ${test_name}_handlers ${test_name}_generic
+                                 PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=1)
+            add_test(NAME ${test_name}_steps COMMAND test_runner ${runner_args} ${bin_file})
+            set_tests_properties(${test_name}_steps PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=0)
         endif()
         # Run twice with device threads off: the same hash of every clock read.
         if(test_name STREQUAL "determinism")

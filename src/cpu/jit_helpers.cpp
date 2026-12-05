@@ -379,6 +379,35 @@ void write_guest_mem32(GuestContext* ctx, uint32_t addr, uint32_t val) {
 }
 
 // ---------------------------------------------------------------------------
+// CLI / STI in the trace.
+//
+// As a privileged stop, CLI/STI end the trace; the run loop sets IF and
+// starts the next trace.  That boundary changes nothing else when no device
+// tick fires there, no I/O cost waits to be charged, and (STI) no interrupt
+// waits to be delivered: then this sets IF here and charges what the stop
+// cost, so steps, ticks and cycles come out the same.  arg: bit 31 STI, the
+// rest the trace's cycles up to and including the instruction (cycle time),
+// which the stop would have charged.  Returns 0 for the stop path (nothing
+// changed).  STI models no interrupt shadow, as the stop path does not: an
+// interrupt waiting at STI is delivered before the next instruction.
+uint32_t if_inline_helper(GuestContext* ctx, uint32_t arg) {
+    const bool sti = (arg >> 31) != 0;
+    const uint32_t cyc = arg & 0x7FFFFFFFu;
+    Executor* ex = ctx->owner;
+    bool ok = ctx->inline_if_ok && !ex->io_steps_ &&
+              ctx->cycles_left - int64_t(cyc) >= 0;   // no device tick at the boundary
+    if (ok && sti) ok = !ex->irq_waiting();
+    if (!ok) {
+        if (ctx->stats) ctx->stats->add(CpuStats::INLINE_IF_STOP);
+        return 0;
+    }
+    ctx->cycles_left -= cyc;
+    ctx->virtual_if = sti;
+    if (ctx->stats) ctx->stats->add(CpuStats::INLINE_IF);
+    return 1;
+}
+
+// ---------------------------------------------------------------------------
 // PUSH ESP / POP ESP helpers.
 // ---------------------------------------------------------------------------
 

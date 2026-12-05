@@ -170,7 +170,7 @@ int main(int argc, char** argv) {
     static xermu_tools::TempHddDir temp_hdd;
     xlog::set_level(xlog::Level::debug);  // keep the core's diagnostics
     if (argc < 2) {
-        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--video-standard auto|ntsc-m|ntsc-j|pal-i|pal-m] [--pal60] [--time] [--tlb-entries N] [--xbox] <test.bin> [load_pa_hex]\n"
+        fprintf(stderr, "Usage: test_runner [--mem-handlers] [--generic] [--steps N] [--run-steps N] [--guest-seconds S] [--state-hash N] [--press S:B[:N]] [--ram MB] [--ide-timing accurate|instant] [--video-standard auto|ntsc-m|ntsc-j|pal-i|pal-m] [--pal60] [--time] [--tlb-entries N] [--xbox] [--no-hle] <test.bin> [load_pa_hex]\n"
                         "       test_runner --bios <bios.bin> [--mcpx <mcpx.bin>] [--rc4-key <key.bin>]\n"
                         "                   [--inner-key <key.bin>] [--dump-kernel <out.exe>]\n"
                         "       test_runner --xbox --kernel <xboxkrnl.exe> <game.xbe>\n"
@@ -193,6 +193,7 @@ int main(int argc, char** argv) {
     const char* dump_kernel_path = nullptr;
     bool mem_handlers = false;
     bool generic = false;
+    bool no_hle = false;
     bool report_time = false;
     uint64_t max_steps = 10'000'000;
     int max_run_iters = 2000;  // XBE mode: scheduler steps (run_step calls)
@@ -205,6 +206,9 @@ int main(int argc, char** argv) {
     while (argi < argc && argv[argi][0] == '-') {
         if (strcmp(argv[argi], "--mem-handlers") == 0) {
             mem_handlers = true;  // MemoryMode::handlers instead of fastmem
+            argi++;
+        } else if (strcmp(argv[argi], "--no-hle") == 0) {
+            no_hle = true;        // --xbox flat binaries: no HLE handler (as under a guest kernel)
             argi++;
         } else if (strcmp(argv[argi], "--generic") == 0) {
             generic = true;       // Executor::xbox = false (no Xbox heuristics)
@@ -678,7 +682,7 @@ int main(int argc, char** argv) {
 
     // In xbox mode (non-XBE), install HLE stubs for asm tests that need them.
     static xbe::XbeHeap hle_heap;
-    if (xbox_mode) {
+    if (xbox_mode && !no_hle) {
         xbe::write_hle_stubs(exec->ram);
         hle_heap.reset();
         hle_heap.device_clock = &hw->device_time;   // kernel time (KeQuery*), as at boot

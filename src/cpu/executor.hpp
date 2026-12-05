@@ -713,6 +713,7 @@ struct Executor {
     // moves the device clock by them (charge_io_time).
     // MMIO accesses add to it too (MmioMap::tl_steps).
     uint64_t io_steps_ = 0;
+    bool     inline_if = true;   // CLI/STI in the trace where exact (if_inline_helper)
     uint64_t io_steps_total = 0;   // statistics (tests)
     void charge_io_steps();
 

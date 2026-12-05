@@ -355,6 +355,8 @@ bool Executor::init(MmioMap* mmio) {
     // device tick), with EIP at its start, so the Xbox spin heuristics still
     // see it repeat, in chunks instead of single iterations.
     ctx.link_back_edges = true;
+    // XERMU_INLINE_IF=0: CLI/STI always as privileged stops (A/B checks).
+    if (const char* env = std::getenv("XERMU_INLINE_IF")) inline_if = std::atoi(env) != 0;
     if (const char* env = std::getenv("XERMU_INSN_TRACE")) {
         if (!std::strcmp(env, "translate"))    insn_trace_ = InsnTrace::translate;
         else if (!std::strcmp(env, "execute")) insn_trace_ = InsnTrace::execute;
@@ -1463,6 +1465,11 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         ctx.link_budget = budget;
         ctx.cycles_left = budget;   // cycle time: the same bound, in cycles
+        // CLI/STI in the trace (if_inline_helper, cycle time): where the
+        // budget is the room to the next device tick (not the step limit),
+        // and no HLE handler or polling skip watches the stops.
+        ctx.inline_if_ok = inline_if && ctx.cycle_time && budget && !hle_handler && !poll_ff && tick_period &&
+                           budget == tick_period - 1 - std::min(tick_counter, tick_period - 1);
         ctx.exit_slot   = nullptr;
         ctx.eip         = eip;
         ctx.stop_reason = StopReason::none;

@@ -71,6 +71,7 @@ struct Emitter {
     uint32_t cyc_pre     = 0;
     uint32_t cyc_exit    = 0;
     uint32_t loop_cycles = 0;
+    uint32_t cyc_committed = 0;   // charged by inline CLI/STI before cyc_sum restarted
 
     // Pending link slots collected during trace emission.
     // Transferred to the Trace after building.
@@ -358,7 +359,7 @@ inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
     const bool budgeted = e.link_back_edges && target <= e.trace_eip;
     uint8_t* out = nullptr;
     emit_charge_cycles(e, e.cyc_exit);
-    if (target == e.trace_eip) e.loop_cycles = e.cyc_exit;
+    if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + e.cyc_exit;
     if (budgeted && e.cycle_time) {
         const int32_t left_hi = (int32_t)offsetof(GuestContext, cycles_left) + 4;
         x64::mov(e, x64::R9, x64::RCX);

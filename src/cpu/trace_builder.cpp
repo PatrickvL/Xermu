@@ -197,6 +197,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             default:
                 break;
             }
+            // An inline CLI/STI (cycle time) may leave the trace (the
+            // privileged stop path), where every flag is live.
+            if (ctx->cycle_time && (insn.mnemonic == ZYDIS_MNEMONIC_CLI || insn.mnemonic == ZYDIS_MNEMONIC_STI))
+                tested |= ARITH_FLAGS;
             // REP string instructions do nothing (flags unchanged) when ECX = 0.
             if (insn.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
                                    ZYDIS_ATTRIB_HAS_REPNE))
@@ -225,7 +229,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
                     continue;
                 }
             }
-            if (icf & (ICF_TERMINATOR | ICF_PRIVILEGED))
+            if ((icf & ICF_TERMINATOR) ||
+                ((icf & ICF_PRIVILEGED) && !(ctx->cycle_time &&
+                                             (insn.mnemonic == ZYDIS_MNEMONIC_CLI ||
+                                              insn.mnemonic == ZYDIS_MNEMONIC_STI) && scan_guest_pc != guest_eip)))
                 break;
 
             scan_pc       += insn.length;
@@ -493,6 +500,51 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             emit_stop_exit(e, StopReason::invalid_opcode);
             x64::ret(e);
             done_flag = true;
+            goto advance;
+        }
+
+        // ---- CLI / STI: in the trace where that is exact (cycle time) ----
+        // if_inline_helper sets IF and charges the cycles the privileged
+        // stop would have charged (the trace's so far, the CLI/STI's
+        // included; the sum then starts again, as at a new trace), or
+        // returns 0 when the stop would have done more (a device tick, I/O
+        // costs, an interrupt for STI to let in): then the stop path below
+        // runs as before.
+        // Not without cycle time: there guest time counts dispatches, whose
+        // ends depend on where traces end and which are linked, so a trace
+        // that runs on past the CLI/STI would move device ticks.
+        // Not as the trace's first instruction: a stop there leaves EIP at
+        // the trace's start, and the run loop's spin heuristics would judge
+        // the trace's code after the CLI/STI; such a trace stays the stop
+        // alone, as before.
+        if (e.cycle_time && (insn.mnemonic == ZYDIS_MNEMONIC_CLI || insn.mnemonic == ZYDIS_MNEMONIC_STI) &&
+            guest_pc != guest_eip) {
+            const uint32_t arg = (insn.mnemonic == ZYDIS_MNEMONIC_STI ? 0x80000000u : 0u) |
+                                 (e.cyc_exit & 0x7FFFFFFFu);
+            emit_save_all_gp(e);
+            emit_ccall_arg0_ctx(e);
+            emit_ccall_arg1_imm(e, arg);
+            emit_call_abs(e, reinterpret_cast<void*>(if_inline_helper));  // keeps RFLAGS
+            x64::mov(e, x64::ECX, x64::EAX);
+            x64::jrcxz(e);                    // 0: the stop path
+            uint8_t* to_stop = e.cur() - 1;
+            emit_load_all_gp(e);
+            x64::jmp32(e);
+            uint8_t* to_cont = e.cur() - 4;
+            *to_stop = uint8_t(e.cur() - to_stop - 1);
+            // The stop: the guest registers back in host registers (the
+            // call clobbered them), its flags are in RFLAGS.
+            emit_load_all_gp(e);
+            emit_save_all_gp(e);
+            emit_save_eflags(e);
+            emit_write_next_eip_imm(e, guest_pc);
+            emit_stop_exit(e, StopReason::privileged);
+            x64::ret(e);
+            const int32_t rel = int32_t(e.cur() - (to_cont + 4));
+            std::memcpy(to_cont, &rel, 4);
+            e.cyc_committed += e.cyc_exit;
+            e.cyc_sum  = {};
+            e.cyc_exit = 0;
             goto advance;
         }
 

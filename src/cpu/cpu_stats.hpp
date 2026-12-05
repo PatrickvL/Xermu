@@ -67,6 +67,8 @@ struct CpuStats {
         IRQ_DELIVERED,         // interrupts delivered at a dispatch
         TICK,                  // device ticks fired by the run loop (as guest time passes)
         TICK_HALTED,           // those of them while the CPU is halted (HLT until an interrupt)
+        INLINE_IF,             // CLI/STI run in the trace (if_inline_helper)
+        INLINE_IF_STOP,        // CLI/STI that fell back to the privileged stop
         COUNT
     };
     // The busiest returns to the run loop: (trace start << 32 | next EIP).
