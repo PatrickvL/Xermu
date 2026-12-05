@@ -15,6 +15,9 @@
 //     --out DIR            output directory (default: .)
 //     --capture-at A,B,..  scheduler steps to capture at
 //     --capture-every K    capture every K steps
+//     --capture-every-ms T also at every T guest milliseconds of device
+//                          time, as guest_<ms>.png (the same guest times
+//                          whatever a step takes, to compare runs)
 //     --steps N            steps to run (default: last capture step, or 2000)
 //     --step-size N        instructions per scheduler step (default 1000000)
 //     --time-limit SEC     stop after SEC seconds of wall time
@@ -99,6 +102,7 @@ namespace {
 struct Options {
     std::string xbe, out = ".", device, kernel, dvd, bios;
     std::set<uint32_t> capture_at;
+    uint32_t capture_every_ms = 0;   // --capture-every-ms
     uint32_t capture_every = 0, steps = 0, step_size = 1'000'000, scale = 1, ram_mb = 0;
     uint8_t av_pack = xbox::smc::AVPACK_HDTV;   // --av-pack
     xbox::IdeTiming ide_timing = xbox::ide_timing_from_env();   // --ide-timing
@@ -158,6 +162,7 @@ bool parse_args(int argc, char** argv, Options& o) {
             }
         }
         else if (a == "--capture-every" && (v = next())) o.capture_every = uint32_t(atoi(v));
+        else if (a == "--capture-every-ms" && (v = next())) o.capture_every_ms = uint32_t(atoi(v));
         else if (a == "--steps" && (v = next())) o.steps = uint32_t(atoi(v));
         else if (a == "--step-size" && (v = next())) o.step_size = uint32_t(atoi(v));
         else if (a == "--time-limit" && (v = next())) o.time_limit = atof(v);
@@ -526,7 +531,7 @@ int capture_main(int argc, char** argv) {
     Options opt;
     if (!parse_args(argc, argv, opt)) {
         fprintf(stderr,
-            "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K]\n"
+            "Usage: xermu_capture [--out DIR] [--capture-at A,B,..] [--capture-every K] [--capture-every-ms T]\n"
             "                     [--steps N] [--step-size N] [--time-limit SEC] [--ramfb]\n"
             "                     [--device TEXT] [--scale S] [--press S:B[:N]]... [--press-ms T:B[:D]]...\n"
             "                     [--raster-from N] <default.xbe> | --bios <flash.bin>\n"
@@ -614,11 +619,12 @@ int capture_main(int argc, char** argv) {
 
     uint32_t images = 0, step = 0;
     std::vector<uint8_t> rgba;
-    auto capture = [&](const char* tag) {
+    auto capture = [&](const char* tag, const char* fixed_name = nullptr) {
         xbox::DisplayMode m = xbox::display_mode(nv);
         xbox::update_display(renderer, nv);   // display mode and video overlay
         char name[64];
-        snprintf(name, sizeof name, "step_%06u%s", step, tag);
+        if (fixed_name) snprintf(name, sizeof name, "%s", fixed_name);
+        else snprintf(name, sizeof name, "step_%06u%s", step, tag);
         std::string base = opt.out + "/" + name;
         if (capture_scanout(vk, renderer, m.width, m.height, rgba) &&
             write_rgb_png(base + ".png", m.width, m.height, rgba))
@@ -645,6 +651,7 @@ int capture_main(int argc, char** argv) {
 
     const char* end = "steps";
     bool captured_last = false;
+    uint64_t next_ms_capture = opt.capture_every_ms;   // --capture-every-ms: the next guest ms
     // Debug: XERMU_TRACE_AT_STEP=N enables the instruction trace once step N
     // is reached, then runs XERMU_TRACE_INSNS (default 4000) instructions at a
     // small step size and stops.  Used to inspect a hang in situ.
@@ -740,6 +747,17 @@ int capture_main(int argc, char** argv) {
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
             capture("");
             captured_last = true;
+        }
+        if (opt.capture_every_ms) {   // the first step at or past each multiple of T guest ms
+            const uint64_t now_ms = sys.hw->device_time * 1000 / xbox::DEVICE_TICKS_PER_SECOND;
+            if (now_ms >= next_ms_capture) {
+                const uint64_t at = now_ms / opt.capture_every_ms * opt.capture_every_ms;
+                char name[32];
+                snprintf(name, sizeof name, "guest_%07llu", (unsigned long long)at);
+                capture("", name);
+                captured_last = true;
+                next_ms_capture = at + opt.capture_every_ms;
+            }
         }
         if (!alive) {
             end = "halted";
