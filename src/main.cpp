@@ -958,6 +958,7 @@ struct App {
     std::vector<std::string> script_picks;   // the next file dialogs' answers
     std::string            script_shot_path;     // "shot PATH": the window with the UI, next frame
     bool                   script_shot_done = false;
+    std::vector<SDL_JoystickID> script_pads;     // "pad attach": virtual gamepads
 
     // Input
     frontend::HostKbm      kbm;
@@ -1003,8 +1004,8 @@ struct App {
         if (now != was) log(now ? "[ui] Networked play: the title keeps running behind the menus, Pause is off"
                                 : "[ui] Networked play ended");
         // The menus do not hold the title during networked play.
-        if (now && (menu_paused || background_paused)) {
-            menu_paused = background_paused = false;
+        if (now && (menu_paused || background_paused || pad_paused)) {
+            menu_paused = background_paused = pad_paused = false;
             set_paused(false);
         }
     }
@@ -1037,6 +1038,7 @@ struct App {
             ui.notify("Pause is off during network play: the other players' games keep running");
             return;
         }
+        if (paused) background_paused = pad_paused = false;   // the user goes on
         set_paused(!paused);
     }
     // The restart confirmation (only with a title: in the library alone
@@ -1159,6 +1161,7 @@ struct App {
     void stop_title() {
         library_over_title = false;
         netplay.reset();   // the next machine's frame count starts over
+        background_paused = pad_paused = false;
         capture_mouse(false);
         menu_paused = false;
         pads_wait_release = true;   // the press that got here stays out of the next title
@@ -1690,14 +1693,40 @@ struct App {
             gamepads.push_back(g);
             const char* name = SDL_GetGamepadName(g);
             log((std::string("[input] gamepad connected: ") + (name ? name : "?")).c_str());
-            ui.notify(std::string("Controller connected: ") + (name ? name : "gamepad"));
+            // The controller a disconnect paused for is back (as many as before).
+            if (pad_paused && gamepads.size() >= pad_wait_count) {
+                pad_paused = false;
+                if (paused && !menu_paused && !background_paused) set_paused(false);
+                ui.notify(std::string("Controller connected: ") + (name ? name : "gamepad") + "; going on");
+            } else {
+                ui.notify(std::string("Controller connected: ") + (name ? name : "gamepad"));
+            }
         }
     }
+    // A controller that fed a port went away: offline the title pauses until
+    // one is back (a player's controller out mid-game); never in networked
+    // play.
+    bool   pad_paused = false;
+    size_t pad_wait_count = 0;            // gamepads connected to go on with
     void gamepad_removed(SDL_JoystickID id) {
         for (size_t i = 0; i < gamepads.size(); ++i)
             if (SDL_GetGamepadID(gamepads[i]) == id) {
                 const char* name = SDL_GetGamepadName(gamepads[i]);
-                ui.notify(std::string("Controller disconnected: ") + (name ? name : "gamepad"));
+                std::string what = std::string("Controller disconnected: ") + (name ? name : "gamepad");
+                bool in_use = false;
+                for (int p = 0; p < xbox::XBOX_PAD_PORTS; ++p) in_use = in_use || port_pad[p] == int(i);
+                if (in_use && state == AppState::Running && !emu_thread.halted()) {
+                    if (networked_play()) {
+                        what += " (network play: the title keeps running)";
+                    } else {
+                        if (!paused) { set_paused(true); pad_paused = true; }
+                        if (pad_paused) {
+                            pad_wait_count = gamepads.size();
+                            what += "; paused until it is back";
+                        }
+                    }
+                }
+                ui.notify(what);
                 SDL_CloseGamepad(gamepads[i]);
                 gamepads.erase(gamepads.begin() + std::ptrdiff_t(i));
                 log("[input] gamepad disconnected");
@@ -2190,6 +2219,24 @@ struct ScriptHost : frontend::UiScriptHost {
         if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
         if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
         if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        if (l.verb == "pad") {       // attach | detach: a virtual gamepad (SDL's), as if plugged in / pulled
+            if (l.arg == "attach") {
+                SDL_VirtualJoystickDesc desc;
+                SDL_INIT_INTERFACE(&desc);
+                desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+                desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+                desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+                desc.name = "Xermu test pad";
+                const SDL_JoystickID id = SDL_AttachVirtualJoystick(&desc);
+                if (!id) { detail = std::string("no virtual gamepad: ") + SDL_GetError(); return false; }
+                app.script_pads.push_back(id);
+                return true;
+            }
+            if (app.script_pads.empty()) { detail = "no virtual gamepad attached"; return false; }
+            SDL_DetachVirtualJoystick(app.script_pads.back());
+            app.script_pads.pop_back();
+            return true;
+        }
         if (l.verb == "focus") {     // lost | gained | minimized | restored: the window's state, as SDL reports it
             SDL_Event e{};
             e.type = l.arg == "lost" ? SDL_EVENT_WINDOW_FOCUS_LOST : l.arg == "gained" ? SDL_EVENT_WINDOW_FOCUS_GAINED

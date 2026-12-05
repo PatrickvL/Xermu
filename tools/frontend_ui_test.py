@@ -140,11 +140,16 @@ def script(other, xkernel, work):
         'focus minimized', 'expect paused yes', 'focus restored', 'expect paused no',
         'key F6', 'expect paused yes', 'focus lost', 'focus gained', 'wait 1', 'expect paused yes', 'key F6',
         'expect paused no',
+        # A controller that feeds a port pulled: paused until one is back.
+        'pad attach', 'expect notice Controller connected', 'wait 1', 'pad detach',
+        'expect notice paused until it is back', 'expect paused yes', 'pad attach', 'expect notice going on',
+        'expect paused no',
         # Networked play (forced here): the menus don't pause, Pause is off.
         'netplay on', 'expect netplay yes', 'key F6', 'expect notice Pause is off', 'expect paused no',
         'key F1', 'expect library over', 'wait 1', 'expect paused no', 'key F1', 'expect library closed',
         'key F2', 'expect settings side', 'wait 1', 'expect paused no', 'key F2', 'expect settings closed',
         'focus lost', 'wait 1', 'expect paused no', 'focus gained',
+        'wait 1', 'pad detach', 'expect notice the title keeps running', 'expect paused no',
         'netplay auto', 'expect netplay no',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',
