@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Xermu — an original Xbox emulator</title>
-<meta name="description" content="Xermu is an original Xbox emulator: a JIT that runs x86-32 guest code almost natively on x86-64, an NV2A whose push buffer is parsed by a Vulkan compute shader, a DSP56300 JIT, and five ways to boot.">
+<meta name="description" content="Xermu is an original Xbox emulator: a JIT that runs x86-32 guest code almost natively on x86-64, an NV2A renderer on Vulkan with the GPU's own arithmetic in the shaders, a DSP56300 JIT, and five ways to boot.">
 <meta name="color-scheme" content="dark light">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="assets/favicon-32.png" type="image/png" sizes="32x32">
@@ -51,8 +51,9 @@
     <h1>The guest's instructions run <em>as themselves.</em></h1>
     <p class="lede">
       Xermu is an original Xbox emulator for x86-64. The Pentium III's code runs
-      almost natively, the NV2A's command stream is parsed by the host GPU, and
-      the audio DSPs are compiled to host code. The aim is output identical to
+      almost natively, the NV2A's depth, stencil and blending run in Vulkan
+      shaders with the console's own arithmetic, and the audio DSPs are compiled
+      to host code. The aim is output identical to
       real hardware, at faster-than-original speed.
     </p>
     <div class="cta">
@@ -65,36 +66,92 @@
     </p>
   </div>
 
-  <figure class="shot" data-cycle aria-roledescription="carousel" aria-label="Screenshots">
+  <figure class="shot" data-cycle role="region" aria-roledescription="carousel" aria-label="Screenshots of titles running in Xermu">
     <div class="shot-frame">
-      <img class="is-on" src="assets/halo-pillar-of-autumn.png" width="640" height="480"
-           data-caption="Halo: Combat Evolved, the opening cutscene, as Xermu renders it."
-           alt="Halo: Combat Evolved's opening cutscene: the Pillar of Autumn above a ringed planet, rendered by Xermu.">
-      <img src="assets/shot-turok.jpg" width="640" height="480" loading="lazy"
-           data-caption="Turok: Evolution, in a jungle level."
-           alt="Turok: Evolution, a jungle level, rendered by Xermu.">
-      <img src="assets/shot-halo.jpg" width="640" height="480" loading="lazy"
-           data-caption="Halo: Combat Evolved, the cryo room after the opening."
-           alt="Halo: Combat Evolved, the cryo room, rendered by Xermu.">
-      <img src="assets/shot-gunvalkyrie.jpg" width="640" height="480" loading="lazy"
-           data-caption="Gunvalkyrie, on a mission, with the game's HUD."
-           alt="Gunvalkyrie, a canyon mission with the game's HUD, rendered by Xermu.">
-      <img src="assets/shot-blowout.jpg" width="640" height="480" loading="lazy"
-           data-caption="Blowout, the mission card for Airlock: Port."
-           alt="Blowout, the Airlock: Port mission card, rendered by Xermu.">
-      <span class="tag tl">640 × 480 · native</span>
-      <span class="tag br">HLE kernel · Vulkan</span>
+      <img class="is-on" src="assets/g-turok-evolution.jpg" width="640" height="480"
+           data-caption="Turok: Evolution, first-person in the jungle. HLE kernel."
+           alt="Turok: Evolution, first-person in a jungle level with a spiked club, rendered by Xermu.">
+      <img data-src="assets/g-crazy-taxi-3.jpg" width="640" height="480"
+           data-caption="Crazy Taxi 3: High Roller, driving on the West Coast. HLE kernel."
+           alt="Crazy Taxi 3, a yellow taxi on a palm-lined street, rendered by Xermu.">
+      <img data-src="assets/g-gunvalkyrie.jpg" width="640" height="480"
+           data-caption="Gunvalkyrie, a mission, with the game's HUD. HLE kernel."
+           alt="Gunvalkyrie, a canyon mission with the game's ornate HUD, rendered by Xermu.">
+      <img data-src="assets/g-kabuki-warriors.jpg" width="640" height="480"
+           data-caption="Kabuki Warriors, the first fight. HLE kernel."
+           alt="Kabuki Warriors, two fighters on a stage in front of a painted harbour, rendered by Xermu.">
+      <img data-src="assets/g-jsrf-garage.jpg" width="640" height="480"
+           data-caption="Jet Set Radio Future, the in-engine opening in the GG's Garage, Corn's line. HLE kernel."
+           alt="Jet Set Radio Future, a cel-shaded skater in the GG's Garage with a speech balloon, rendered by Xermu.">
+      <img data-src="assets/g-half-life-2.jpg" width="640" height="480"
+           data-caption="Half-Life 2, in-game: the G-Man at Point Insertion. HLE kernel."
+           alt="Half-Life 2, the G-Man's face in the opening of Point Insertion, rendered by Xermu.">
+      <img data-src="assets/g-zapper.jpg" width="640" height="480"
+           data-caption="Zapper: One Wicked Cricket, the first level. HLE kernel."
+           alt="Zapper, the cricket hero on a wooden path among giant leaves, rendered by Xermu.">
+      <img data-src="assets/g-doom-3.jpg" width="640" height="480"
+           data-caption="Doom 3, the logo while the game loads. HLE kernel."
+           alt="Doom 3, the fiery Doom 3 logo above the loading notice, rendered by Xermu.">
+      <img data-src="assets/g-rayman-arena.jpg" width="640" height="480"
+           data-caption="Rayman Arena, a race. HLE kernel."
+           alt="Rayman Arena, Rayman racing across a chequered start line in a forest track, rendered by Xermu.">
+      <img data-src="assets/g-fifa-07.jpg" width="720" height="480"
+           data-caption="FIFA 07, Select Your Team (a 720 × 480 mode). HLE kernel."
+           alt="FIFA 07, the Select Your Team screen with the Arsenal crest, rendered by Xermu.">
+      <img data-src="assets/g-simpsons-road-rage.jpg" width="640" height="480"
+           data-caption="The Simpsons: Road Rage, driving in Springfield. HLE kernel."
+           alt="The Simpsons: Road Rage, a pink convertible on a Springfield street, rendered by Xermu.">
+      <img data-src="assets/g-ultra-bust-a-move.jpg" width="640" height="480"
+           data-caption="Ultra Bust-A-Move, Classic game, round A-1. HLE kernel."
+           alt="Ultra Bust-A-Move, coloured bubbles above the launcher, rendered by Xermu.">
+      <img data-src="assets/g-midtown-madness-3.jpg" width="640" height="480"
+           data-caption="Midtown Madness 3, a delivery mission in Paris. HLE kernel."
+           alt="Midtown Madness 3, a small delivery car on a Paris street with the race HUD, rendered by Xermu.">
+      <img data-src="assets/g-gauntlet-dark-legacy.jpg" width="640" height="480"
+           data-caption="Gauntlet: Dark Legacy, the Tower hub. HLE kernel."
+           alt="Gauntlet: Dark Legacy, the hero Trent between two braziers in the Tower, rendered by Xermu.">
+      <img data-src="assets/g-conker.jpg" width="640" height="480"
+           data-caption="Conker: Live &amp; Reloaded, the loading screen. HLE kernel."
+           alt="Conker: Live and Reloaded, the squirrel in army gear on the loading screen, rendered by Xermu.">
+      <img data-src="assets/g-halo-cryo.jpg" width="640" height="480"
+           data-caption="Halo: Combat Evolved, the cryo room after the opening. HLE kernel."
+           alt="Halo: Combat Evolved, a crewman waving in the cryo room, rendered by Xermu.">
+      <img data-src="assets/g-amf-xtreme-bowling-2006.jpg" width="640" height="480"
+           data-caption="AMF Xtreme Bowling 2006, a practice game. HLE kernel."
+           alt="AMF Xtreme Bowling 2006, a bowler releasing the ball, rendered by Xermu.">
+      <img data-src="assets/g-amf-bowling-2004.jpg" width="640" height="480"
+           data-caption="AMF Bowling 2004, the intro movie. HLE kernel."
+           alt="AMF Bowling 2004, a frame of the intro video, rendered by Xermu.">
+      <img data-src="assets/g-namco-museum-50.jpg" width="640" height="480"
+           data-caption="Namco Museum 50th Anniversary, Pac-Man in play. HLE kernel."
+           alt="Namco Museum 50th Anniversary, Pac-Man in the maze, rendered by Xermu.">
+      <img data-src="assets/g-smashing-drive.jpg" width="640" height="480"
+           data-caption="Smashing Drive, the title screen. Guest kernel (oxkrnl)."
+           alt="Smashing Drive, the title screen with the gold logo over a taxi, rendered by Xermu.">
+      <img data-src="assets/g-blowout.jpg" width="640" height="480"
+           data-caption="Blowout, a level behind the hard-disk install screen. Guest kernel (oxkrnl)."
+           alt="Blowout, the first-run install text over a view of a level, rendered by Xermu.">
+      <img data-src="assets/g-pure-pinball.jpg" width="640" height="480"
+           data-caption="Pure Pinball, the title screen. HLE kernel."
+           alt="Pure Pinball, the title screen, rendered by Xermu.">
+      <span class="tag tl">native resolution</span>
+      <span class="tag br">Vulkan</span>
     </div>
     <figcaption>
-      <span class="cycle-cap" aria-live="polite">Halo: Combat Evolved, the opening cutscene, as Xermu renders it.</span>
-      <span class="cycle-dots" hidden></span>
+      <span class="cycle-cap" aria-live="off">Turok: Evolution, first-person in the jungle. HLE kernel.</span>
+      <span class="cycle-ctl" hidden>
+        <button type="button" class="cycle-prev" aria-label="Previous screenshot">‹</button>
+        <button type="button" class="cycle-play" aria-label="Pause the slideshow">❚❚</button>
+        <button type="button" class="cycle-next" aria-label="Next screenshot">›</button>
+        <span class="cycle-count" aria-hidden="true"></span>
+      </span>
     </figcaption>
   </figure>
 </section>
 
 <section class="wrap facts" aria-label="At a glance">
   <div class="fact"><b>2</b><span>JITs to x86-64: the Pentium III and the DSP56300s</span></div>
-  <div class="fact"><b>0</b><span>push-buffer words parsed on the CPU: a compute shader is the single consumer</span></div>
+  <div class="fact"><b>1</b><span>push-buffer parser source, compiled for the GPU and the CPU; each title keeps the faster</span></div>
   <div class="fact"><b>5</b><span>ways to boot: HLE, three guest kernels, or a BIOS from the reset vector</span></div>
   <div class="fact"><b>4</b><span>toolchains in CI: GCC, Clang with ASan/UBSan, MSVC, MinGW under Wine</span></div>
 </section>
@@ -120,7 +177,7 @@
     <a class="map-row" role="row" href="#nv2a">
       <span role="cell" class="g"><b>NV2A</b><i>PFIFO push buffer · PGRAPH · vertex programs · register combiners</i></span>
       <span role="cell" class="arrow" aria-hidden="true"></span>
-      <span role="cell" class="h"><b>Vulkan, GPU-driven</b><i>compute-shader parser · vertex and fragment übershaders</i></span>
+      <span role="cell" class="h"><b>Vulkan</b><i>one parser for CPU or GPU · vertex and fragment übershaders</i></span>
     </a>
     <a class="map-row" role="row" href="#apu">
       <span role="cell" class="g"><b>MCPX APU</b><i>voice processor · two DSP56300 cores · AC'97</i></span>
@@ -205,7 +262,7 @@ out  dx, al</pre></div>
          pointer is kept out of RSP.</p>
     </div>
     <p class="note">Simplified for illustration. The real emitter is in
-       <a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md">doc/DESIGN.md</a>.</p>
+       <a href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/cpu-jit.md">doc/design/cpu-jit.md</a>.</p>
   </div>
 
   <ul class="grid3">
@@ -237,7 +294,7 @@ out  dx, al</pre></div>
          and tick callbacks. A second target provides lib86cpu's API on top of it, as a drop-in for
          projects such as <a href="https://github.com/ergo720/nxbx">nxbx</a>.</p>
       <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/include/xermu/cpu.hpp">include/xermu/cpu.hpp</a>
-         <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/NXBX_INTEGRATION.md">nxbx integration</a></p>
+         <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/cpu-library.md">Library and nxbx</a></p>
     </div>
     <div class="code plain"><span class="lab">C++20</span><pre>xermu::Cpu cpu({xermu::MemoryMode::handlers});
 cpu.add_mmio(0xFE000000, 0x1000,
@@ -254,14 +311,14 @@ cpu.run();</pre></div>
 <!-- ───────────── NV2A ───────────── -->
 <section class="wrap sec" id="nv2a">
   <p class="eyebrow">NV2A</p>
-  <h2>The host GPU reads the Xbox's command stream itself.</h2>
-  <p class="sub">Other emulators decode the push buffer on the CPU and translate it into draw
-     calls. Here the CPU only feeds and kicks: a compute shader parses the NV2A methods out of
-     guest memory and writes the draws that the GPU then executes.</p>
+  <h2>One parser, two processors, the NV2A's arithmetic.</h2>
+  <p class="sub">The push-buffer parser is a single GLSL source that also compiles as C++. Each
+     title measures both and keeps the faster: on the Intel Xe it was tested on, that is the CPU.
+     The per-vertex and per-pixel work stays on the GPU, with the NV2A's rules in the shaders.</p>
 
   <ol class="pipe" aria-label="Rendering pipeline">
     <li class="g"><span class="n">guest RAM</span><b>Push buffer</b><i>NV097 methods, vertices and textures, where the title wrote them</i></li>
-    <li class="h"><span class="n">compute</span><b>Parser</b><i>the single consumer of the push buffer; emits indirect draws and exact per-draw state</i></li>
+    <li class="h"><span class="n">CPU or compute</span><b>Parser</b><i>one source for both; emits indirect draws and exact per-draw state</i></li>
     <li class="h"><span class="n">vertex</span><b>Vertex übershader</b><i>fetches from guest memory; runs vertex programs and fixed-function T&amp;L</i></li>
     <li class="h"><span class="n">fragment</span><b>Fragment übershader</b><i>texture stages and combiners; depth, stencil and blend in the shader, in primitive order</i></li>
     <li class="g"><span class="n">scanout</span><b>Framebuffer</b><i>the guest's own surface, presented as the encoder would</i></li>
@@ -272,11 +329,12 @@ cpu.run();</pre></div>
         <p>Depth, stencil and blending follow the NV2A's rules, not the host's fixed-function
            approximations of them, with per-pixel ordering through fragment-shader interlock.</p></li>
     <li><h3>No shader compilation stutter</h3>
-        <p>State is data, not pipelines. One set of shaders interprets whatever the title
-           programs, so a new material never waits for a compile.</p></li>
+        <p>General shaders interpret whatever the title programs. Variants specialised on a
+           combiner set-up are built in the background, and draws use the general shader until
+           one is ready.</p></li>
     <li><h3>Textures decoded from guest RAM</h3>
         <p>Swizzled and compressed formats are read where they lie, including dependent
-           texture reads. No upload cache to invalidate.</p></li>
+           texture reads, and filtered with the console's integer weights.</p></li>
     <li><h3>Traps and flips as on hardware</h3>
         <p>Software methods interrupt the guest where the real FIFO would, and the guest's own
            framebuffer is what gets scanned out.</p></li>
@@ -284,8 +342,8 @@ cpu.run();</pre></div>
         <p>Every optional feature is detected at run time and has a fallback. It runs on
            desktop drivers, on lavapipe and on MoltenVK.</p></li>
     <li><h3>Enhancements come second</h3>
-        <p>A render scale is there today. Upscaling and the rest must never change what a title
-           computes.</p></li>
+        <p>Upscaling, planned, is presentation only. Nothing may change what a title computes
+           or sees.</p></li>
   </ul>
 
   <div class="tbl-wrap">
@@ -300,8 +358,8 @@ cpu.run();</pre></div>
       </tbody>
     </table>
   </div>
-  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/NV2A_Emulation_Vulkan.md">Renderer architecture</a>
-     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/XEMU_NV2A_LESSONS.md">Accuracy notes</a></p>
+  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/nv2a-renderer.md">Renderer architecture</a>
+     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/nv2a-xemu-lessons.md">Accuracy notes</a></p>
 </section>
 
 <!-- ───────────── APU ───────────── -->
@@ -365,7 +423,7 @@ cpu.run();</pre></div>
       <p>A freestanding replacement kernel in this repository. Binary compatible with retail
          XBEs, drives real hardware registers only, and is meant to run on a modded console
          too. Passes 332 of the 378 tests of the expanded Xbox kernel test suite; in captures,
-         Halo and Blowout reach their first level under it. It answers the console's eject and
+         Halo reaches its first level and Blowout its mission select under it. It answers the console's eject and
          power buttons and re-reads a swapped disc.</p>
       <code class="cmd">xermu --xkernel xboxkrnl.exe [game.xbe]</code>
     </article>
@@ -392,8 +450,8 @@ cpu.run();</pre></div>
       <code class="cmd">xermu --bios bios.bin [--mcpx mcpx.bin]</code>
     </article>
   </div>
-  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/KERNEL.md">The open kernel</a>
-     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md">Machine and kernel modes</a></p>
+  <p><a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/oxkrnl.md">The open kernel</a>
+     <a class="more" href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/kernels.md">Kernels and boot modes</a></p>
 </section>
 
 <!-- ───────────── Accuracy ───────────── -->
@@ -410,17 +468,16 @@ cpu.run();</pre></div>
          <code>nxdk_pgraph_tests</code> suite. A page counts when its only differences are
          raster edges.</p>
       <ul class="bars" aria-label="A sample of suites, pages matching">
-        <li><span>Fog exceptional values</span><meter min="0" max="96" value="96">96 of 96</meter><b>96/96</b></li>
-        <li><span>Fog generation</span><meter min="0" max="60" value="60">60 of 60</meter><b>60/60</b></li>
-        <li><span>Fog, eye-space w</span><meter min="0" max="36" value="34">34 of 36</meter><b>34/36</b></li>
-        <li><span>Specular, back faces</span><meter min="0" max="17" value="14">14 of 17</meter><b>14/17</b></li>
-        <li><span>Line width</span><meter min="0" max="61" value="61">61 of 61</meter><b>61/61</b></li>
-        <li><span>Bump map</span><meter min="0" max="41" value="32">32 of 41</meter><b>32/41</b></li>
-        <li><span>Bump map, luminance</span><meter min="0" max="42" value="36">36 of 42</meter><b>36/42</b></li>
+        <li><span>Texture, cube maps</span><meter min="0" max="83" value="83">83 of 83</meter><b>83/83</b></li>
+        <li><span>Depth buffer, fixed function</span><meter min="0" max="80" value="80">80 of 80</meter><b>80/80</b></li>
+        <li><span>Bump map</span><meter min="0" max="41" value="41">41 of 41</meter><b>41/41</b></li>
+        <li><span>Bump map, luminance</span><meter min="0" max="42" value="42">42 of 42</meter><b>42/42</b></li>
+        <li><span>Vertex shader, exceptional ILU</span><meter min="0" max="53" value="51">51 of 53</meter><b>51/53</b></li>
+        <li><span>Vertex shader, ILU precision</span><meter min="0" max="13" value="10">10 of 13</meter><b>10/13</b></li>
       </ul>
-      <p class="note">A sample from 2 December 2026, misses included. In the last full sweep,
-         3,520 of 3,861 compared pages matched; the bump fixes came after it. The work is
-         tracked in the open.</p>
+      <p class="note">Suites as recorded by the fixes that changed them (early December 2026),
+         misses included. The test images and goldens are abaire's
+         <a href="https://github.com/abaire/nxdk_pgraph_tests">nxdk_pgraph_tests</a>.</p>
     </div>
     <ul class="checks">
       <li><h3>Differential fuzzing</h3><p>Random instruction sequences run on the JIT and on the host CPU, and must agree.</p></li>
@@ -508,7 +565,7 @@ open build/Xermu.app</pre></div>
     <div>
       <h3>First start</h3>
       <p>Xermu opens on a title library and suggests folders to scan. Drop an <code>.xbe</code>,
-         a title folder or an XISO on the window to start it. The last title is one key press
+         a title folder, a disc image or an archive on the window to start it. The last title is one key press
          away.</p>
       <p>Xermu is also written to be used from a gamepad: hold <kbd>Back</kbd> + <kbd>Start</kbd>
          for a second, or press <kbd>Guide</kbd>, for the menu. On a Steam Deck, add Xermu as a
@@ -522,6 +579,7 @@ open build/Xermu.app</pre></div>
       <div><dt><kbd>F5</kbd></dt><dd>restart</dd></div>
       <div><dt><kbd>F6</kbd></dt><dd>pause</dd></div>
       <div><dt><kbd>F11</kbd></dt><dd>fullscreen</dd></div>
+      <div><dt><kbd>F7</kbd></dt><dd>eject</dd></div>
       <div><dt><kbd>F12</kbd></dt><dd>screenshot</dd></div>
     </dl>
   </div>
@@ -532,18 +590,19 @@ open build/Xermu.app</pre></div>
   <p class="eyebrow">Status</p>
   <h2>Where it stands.</h2>
   <div class="status">
-    <p>Xermu runs real Xbox software in HLE mode. Many XDK samples render correctly.
-       Commercial titles boot, load and render to varying degrees. There are no releases yet,
-       and no compatibility list worth the name.</p>
-    <p>In headless captures with scripted controller input, seven commercial titles reach
-       gameplay in HLE mode, with graphics and sound: Rayman Arena, Gunvalkyrie, Galleon,
-       Gauntlet Dark Legacy, Blowout, Turok: Evolution and Halo: Combat Evolved. Gauntlet Dark
-       Legacy still runs far below real time in-game, and Halo's opening cutscene is slow.</p>
-    <p>Recent measured work: fast paths in the push-buffer parser cut its GPU time in an
-       in-game window of Gauntlet Dark Legacy from 9.0 to 3.85&nbsp;s on an Intel Xe. The
-       console's eject, disc swap and power buttons, the AV pack, HDTV modes and the video
-       standard (NTSC and PAL) are emulated, with the controls in the frontend. Disc, port and
-       register accesses now take bus time.</p>
+    <p>Work in progress, with no releases yet. Releases for end users wait until Xermu runs
+       faster than the real console, is fully accurate, and runs every title out of the box.</p>
+    <p>In headless runs with scripted controller input, these titles reach gameplay with
+       graphics and sound in HLE mode: AMF Xtreme Bowling 2006, Blowout, Crazy Taxi 3,
+       Gauntlet: Dark Legacy, Gunvalkyrie, Halo: Combat Evolved, Kabuki Warriors, Midtown
+       Madness 3, Namco Museum 50th Anniversary, Rayman Arena, Smashing Drive, The Elder
+       Scrolls III: Morrowind, The Simpsons: Road Rage, Turok: Evolution, Ultra Bust-A-Move and
+       Zapper. Many still run below real-time speed; speed and timing are the focus now.</p>
+    <p>Guest timing under the guest kernels follows a Pentium III cycle table (not yet
+       calibrated against hardware); it cut Zapper's host time for 20 guest seconds under the
+       open kernel from 252 to 17&nbsp;s. The console's eject, disc swap and power buttons, the
+       AV pack, HDTV modes and the video standard are emulated, and disc, port and register
+       accesses take bus time.</p>
     <p>Titles are run and tested on Linux. The Windows, FreeBSD and macOS builds pass their
        tests in CI; on macOS the packaged app starts, but no title has been run on a Mac yet.
        Steam Deck support is written but not yet tried on a Deck.</p>
@@ -551,11 +610,11 @@ open build/Xermu.app</pre></div>
        there is no CPU backend yet. Apple has named macOS 27 as the last release with
        Rosetta 2; a native ARM64 backend is planned, not started.</p>
     <ul class="docs">
-      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/DESIGN.md"><b>CPU core design</b><i>doc/DESIGN.md</i></a></li>
-      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/XBOX_MACHINE.md"><b>The Xbox machine</b><i>doc/XBOX_MACHINE.md</i></a></li>
-      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/NV2A_Emulation_Vulkan.md"><b>NV2A on Vulkan</b><i>doc/NV2A_Emulation_Vulkan.md</i></a></li>
-      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/KERNEL.md"><b>The open kernel</b><i>doc/KERNEL.md</i></a></li>
-      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/PROGRESS.md"><b>History</b><i>doc/PROGRESS.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/guide/README.md"><b>User guide</b><i>doc/guide</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/guide/compatibility.md"><b>Compatibility</b><i>doc/guide/compatibility.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/README.md"><b>Design notes</b><i>doc/design</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/status.md"><b>Measured state</b><i>doc/design/status.md</i></a></li>
+      <li><a href="https://github.com/PatrickvL/Xermu/blob/main/doc/design/roadmap.md"><b>Roadmap</b><i>doc/design/roadmap.md</i></a></li>
     </ul>
   </div>
 </section>

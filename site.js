@@ -74,37 +74,61 @@
     });
   }
 
-  // Screenshot cycle in the hero: advances every 6 s on a timer (a dot click
-  // restarts the timer). With reduced motion the images switch without the fade.
+  // Screenshot gallery in the hero: every capture in turn, one every 6 s.
+  // Pauses while the pointer is over it or focus is inside it, and stays
+  // paused after the pause button; with reduced motion it does not advance
+  // by itself (and the CSS drops the fade). Arrow keys step through it while
+  // focus is inside. Images load when they are about to be shown.
   document.querySelectorAll("[data-cycle]").forEach(function (fig) {
     var imgs = Array.prototype.slice.call(fig.querySelectorAll(".shot-frame img"));
     var cap = fig.querySelector(".cycle-cap");
-    var dotsBox = fig.querySelector(".cycle-dots");
-    if (imgs.length < 2) return;
-    var cur = 0, timer = null;
-    var dots = imgs.map(function (img, i) {
-      var b = document.createElement("button");
-      b.type = "button";
-      b.setAttribute("aria-label", "Screenshot " + (i + 1) + " of " + imgs.length);
-      b.addEventListener("click", function () { show(i); restart(); });
-      dotsBox.appendChild(b);
-      return b;
-    });
-    dotsBox.hidden = false;
-    function show(i) {
-      cur = i;
+    var ctl = fig.querySelector(".cycle-ctl");
+    if (imgs.length < 2 || !ctl) return;
+    var prev = ctl.querySelector(".cycle-prev"), next = ctl.querySelector(".cycle-next");
+    var play = ctl.querySelector(".cycle-play"), count = ctl.querySelector(".cycle-count");
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    var cur = 0, timer = null, userPaused = reduce, hover = false, focus = false;
+    function load(i) {
+      var img = imgs[i], src = img.getAttribute("data-src");
+      if (src) { img.src = src; img.removeAttribute("data-src"); }
+    }
+    function show(i, announce) {
+      cur = (i + imgs.length) % imgs.length;
+      load(cur);
+      load((cur + 1) % imgs.length);
       imgs.forEach(function (img, j) {
-        img.classList.toggle("is-on", j === i);
-        img.setAttribute("aria-hidden", j === i ? "false" : "true");
+        img.classList.toggle("is-on", j === cur);
+        img.setAttribute("aria-hidden", j === cur ? "false" : "true");
       });
-      dots.forEach(function (d, j) { d.setAttribute("aria-current", j === i ? "true" : "false"); });
-      if (cap) cap.textContent = imgs[i].getAttribute("data-caption") || "";
+      if (cap) {
+        cap.setAttribute("aria-live", announce ? "polite" : "off");
+        cap.textContent = imgs[cur].getAttribute("data-caption") || "";
+      }
+      count.textContent = (cur + 1) + " / " + imgs.length;
     }
-    function restart() {
-      if (timer) clearInterval(timer);
-      timer = setInterval(function () { if (!document.hidden) show((cur + 1) % imgs.length); }, 6000);
+    function running() { return !userPaused && !hover && !focus; }
+    function update() {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (running())
+        timer = setInterval(function () { if (!document.hidden) show(cur + 1, false); }, 6000);
+      play.textContent = userPaused ? "▶" : "❚❚";
+      play.setAttribute("aria-label", userPaused ? "Play the slideshow" : "Pause the slideshow");
     }
-    show(0);
-    restart();
+    prev.addEventListener("click", function () { show(cur - 1, true); });
+    next.addEventListener("click", function () { show(cur + 1, true); });
+    play.addEventListener("click", function () { userPaused = !userPaused; update(); });
+    fig.addEventListener("mouseenter", function () { hover = true; update(); });
+    fig.addEventListener("mouseleave", function () { hover = false; update(); });
+    fig.addEventListener("focusin", function () { focus = true; update(); });
+    fig.addEventListener("focusout", function (e) {
+      if (!fig.contains(e.relatedTarget)) { focus = false; update(); }
+    });
+    fig.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight") { e.preventDefault(); show(cur + 1, true); }
+      else if (e.key === "ArrowLeft") { e.preventDefault(); show(cur - 1, true); }
+    });
+    ctl.hidden = false;
+    show(0, false);
+    update();
   });
 })();

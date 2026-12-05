@@ -120,7 +120,7 @@ h1 em { font-style: normal; color: var(--guest); }
 
 .shot { margin: 0; }
 .shot-frame { position: relative; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px; background: var(--panel); box-shadow: 0 30px 80px -40px rgba(0, 0, 0, .7); }
-.shot-frame img { display: block; width: 100%; height: auto; border-radius: 4px; image-rendering: auto; }
+.shot-frame img { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; object-fit: fill; border-radius: 4px; image-rendering: auto; }
 .tag { position: absolute; font: 11px var(--mono); padding: 3px 8px; border-radius: 4px; background: rgba(8, 12, 10, .78); color: #dfe7e1; }
 .tag.tl { top: 16px; left: 16px; }
 .tag.br { bottom: 16px; right: 16px; }
@@ -129,11 +129,12 @@ h1 em { font-style: normal; color: var(--guest); }
 [data-cycle] .shot-frame img + img { position: absolute; top: 8px; left: 8px; width: calc(100% - 16px); }
 [data-cycle] .shot-frame img.is-on { opacity: 1; }
 [data-cycle] figcaption { display: flex; justify-content: space-between; align-items: center; gap: 16px; }
-.cycle-dots { display: flex; gap: 6px; flex: none; }
-.cycle-dots button { width: 22px; height: 22px; padding: 0; border: 0; background: none; cursor: pointer; display: grid; place-items: center; }
-.cycle-dots button::before { content: ""; width: 8px; height: 8px; border-radius: 50%; border: 1px solid var(--muted); }
-.cycle-dots button[aria-current="true"]::before { background: var(--guest); border-color: var(--guest); }
-.cycle-dots button:focus-visible { outline: 2px solid var(--guest); outline-offset: 1px; border-radius: 4px; }
+.cycle-ctl { display: flex; align-items: center; gap: 4px; flex: none; }
+.cycle-ctl button { min-width: 30px; height: 30px; padding: 0 6px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--panel); color: var(--text, inherit); font: inherit; font-size: 15px; line-height: 1; cursor: pointer; }
+.cycle-ctl button:hover { border-color: var(--guest); }
+.cycle-ctl button:focus-visible { outline: 2px solid var(--guest); outline-offset: 1px; }
+.cycle-count { min-width: 4.5em; text-align: right; font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { [data-cycle] .shot-frame img { transition: none; } }
 
 /* ── Facts ── */
 .facts { display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--line); border-bottom: 1px solid var(--line); margin-top: 24px; padding-top: 0; padding-bottom: 0; }
