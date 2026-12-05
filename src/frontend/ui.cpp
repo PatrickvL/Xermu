@@ -430,7 +430,7 @@ void tab_general(UiState& ui) {
             ImGui::EndCombo();
         }
         help_marker("How the console's picture is shown on this screen (never seen by the game).  Faithful: the "
-                    "right display aspect and pixel shape, sharp scaling, the game's own flicker filter.  "
+                    "right display aspect and pixel shape, sharp scaling.  "
                     "Authentic: Faithful plus the look of the AV pack's cable and a CRT television (approximations).  "
                     "Custom: the settings under Advanced.");
         if (s.display_preset == xbox::PresentPreset::Custom) {
@@ -469,6 +469,7 @@ void tab_general(UiState& ui) {
                 slider("Luma bandwidth", c.luma_bandwidth, 0.25f, 1.0f);
                 slider("Chroma bleed", c.chroma_bleed, 0.0f, 1.0f);
                 combo("Flicker filter", kFlickerModes, c.flicker);
+                help_marker("Not applied yet: the picture has no flicker filter, whatever is chosen here.");
                 if (c.flicker == xbox::FlickerMode::Forced) {
                     int lv = c.flicker_level;
                     ImGui::SetNextItemWidth(px(240));
