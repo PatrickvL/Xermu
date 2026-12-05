@@ -1220,6 +1220,19 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     if ((cocw & 0x40000u) != 0u && cd_dst != 0u) regs[cd_dst].a = cd.b;
 }
 
+// The fog factor in 8 bits (0..255).  LINEAR / LINEAR_ABS truncate
+// (fog_exceptional_value FogQuant-linear, hardware: (k + 0.75) / 255 reads
+// k).  The exponential modes: a rule fitted to the golden rows, mechanism
+// unknown (InfNaNMul-fog_x: EXP's 2^-2 reads 64, EXP2's 2^-0.5 180;
+// INF-FogExc-exp, multiplier 0, bias 1: EXP's 2^-8 reads 0).  No
+// truncation or rounding of f * 255 or f * 256 fits all three; a measured
+// curve of the hardware's EXP / EXP2 would replace this function.
+float fog_factor8(float fog) {
+    uint mode = vs_read(0x029Cu);
+    if (mode < 0x0800u || mode > 0x0803u) return floor(fog * 255.0 + 0.001);
+    return fog < 1.0 / 255.0 ? 0.0 : round(fog * 255.0);
+}
+
 void main() {
     tk_setup();
     g_draw = v_draw_idx;
@@ -1236,9 +1249,7 @@ void main() {
     // vertex shader), clamped to [0, 1] (before the mix: an infinite
     // factor, as EXP gives for a large t, would make it NaN).
     float fog = mix(clamp(fog_curve(v_fog.x), 0.0, 1.0), v_fog.z, v_fog.y);
-    // The fog factor is truncated to 8 bits (fog_exceptional_value
-    // FogQuant-linear, hardware: (k + 0.75) / 255 reads k).
-    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, floor(fog * 255.0 + 0.001) / 255.0);
+    regs[3] = vec4(q8(vec4(unpack_color(ds(g_draw, DS_FOG_COLOR)).bgr, 0.0)).rgb, fog_factor8(fog) / 255.0);
     // Two-sided lighting: back-facing primitives take the back colours
     // (NV2A FRONT_FACE CW = 0x900, CCW = 0x901; see the cull test).
     bool front_facing = (gpu.data[DRAW_EXT_DW + g_draw * DRAW_EXT_DWORDS + EXT_FRONT_FACE] == 0x901u) == gl_FrontFacing;
