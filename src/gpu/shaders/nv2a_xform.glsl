@@ -373,7 +373,14 @@ vec4 transform_vertex(uint draw, uint s) {
             uint b = g_vstate_regs + vstate_index(NV097_SET_COMPOSITE_MATRIX) + j * 4u;
             vec4 row = vec4(uintBitsToFloat(gpu.data[b]), uintBitsToFloat(gpu.data[b + 1u]),
                             uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
-            h[j] = dot(src, row);
+            // The vertex programs' MAC (hw_dot4: truncated products and
+            // sum, anything times 0 is 0, also infinity or NaN): a clip w
+            // of +-inf with identity rows keeps x, y and z (W_param
+            // ff_w_zero_inf_* w inf / w 0.00: kMinW / 0 and kMaxW x inf),
+            // and the depths of Texture_shadow_comparator's 2F24 / 3F24
+            // pages round as the hardware's do.  Fitted to the goldens;
+            // that the transform runs on that MAC is inferred.
+            h[j] = hw_dot4(src, row);
         }
         float w = clamp_away_zero_inf(h.w);
         screen = vec4(XYZ(h) / w, w);
