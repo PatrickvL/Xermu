@@ -119,6 +119,10 @@ app and makes the disk image, and `packaging/macos/check-app.sh` checks it.
   `--raster-from N` is a diagnostic fast-forward: before step N the parser
   only parses and nothing is drawn, so a title that reads rendered surfaces
   or occlusion results may behave differently before step N.
+  At log level `debug` the renderer logs a `[host-perf]` line every half
+  second: the shares of wall time the GPU ran its submissions, the CPU
+  waited for them and the renderer worked, measured on the host (also
+  smoothed), the frames presented, the submission depth and budget.
 - `test_xkernel_boot` boots oxkrnl headless ([oxkrnl.md](oxkrnl.md#testing)).
 - `tools/`: `mkxiso.py` builds disc images from folders; the kernel-suite,
   title and frontend UI test drivers used by ctest; `bench.py`.
@@ -156,7 +160,9 @@ The headless tools always log to the console.
 | `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
 | `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on under guest kernels, off under HLE) |
 | `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
+| `XERMU_HLE_PAGED_VM=0\|1` | HLE: map user memory through page tables from boot (`1`) or never (`0`); by default page mapping starts when identity reservations run out |
 | `XERMU_CPU_STATS=<seconds>` | log the CPU's costly paths every window and in total: run-loop dispatches by cause (privileged instruction, fault, link budget, unlinked exit, indirect branch; the busiest trace → target pairs in the total), interrupts, device ticks (and those while halted), HLE calls, translations and invalidations, self-checking traces, soft-TLB hits (and those with the guest flags live) and misses, page-straddling accesses, MMIO accesses (busiest regions), host exceptions by cause and the time in the fault handler (`src/cpu/cpu_stats.hpp`) |
+| `XERMU_PERF_MAP=1` | Linux: write `/tmp/perf-<pid>.map` so `perf report` names JIT code by guest EIP (`trace_<eip>`); a code-cache flush reuses host addresses, so profile runs that do not flush |
 | `XERMU_JIT_DUMP=<dir>` | write each trace's host code to `<dir>/<eip>_<n>.bin` (e.g. for `ndisasm -b 64`) |
 | `XERMU_NO_BMI2=1` | paged guests: the soft-TLB lookup that parks the guest flags even where the host has BMI2 (to compare it with the flag-free one) |
 | `XERMU_IDE_TIMING=accurate\|instant` | IDE transfer timing (default `accurate`; `instant` is faster and inaccurate, ignored while online) |
@@ -170,12 +176,14 @@ The headless tools always log to the console.
 | `XERMU_TITLE_UPDATES=block\|allow` | keep title updates from being installed or run (default `block`), or allow them |
 | `XERMU_EEPROM=file` | import your console's EEPROM dump (headless tools; the frontend has a setting) |
 | `XERMU_EEPROM_KEY=file` | your BIOS's EEPROM key, to decrypt the EEPROM's HDD key |
+| `XERMU_CERT_KEY=file` | your console's certificate key (16 bytes), from which title keys derive (save signatures, system link); else the second half of a 32-byte EEPROM key file; without one the key is zero and matches no console |
 | `XERMU_LOG=error\|warning\|info\|debug` | log level of the headless tools (default warning) |
 | `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB) |
 | `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
 | `XERMU_TEXCACHE=1` | turn on the decoded-texture cache (off by default) |
 | `XERMU_VXF=0`, `XERMU_FS_VARIANTS=0` | turn off the vertex pre-transform pass, the fragment-shader variants |
 | `XERMU_VK_PIPELINED_RASTER=0`, `XERMU_VK_SUBMIT_MS=<ms>` | the older batched submissions; the GPU time budget of one submission (50 ms) |
+| `XERMU_VK_SUBMIT_DEPTH=1\|2` | renderer submissions in flight (default 2: a batch's later raster parts are submitted while the earlier ones run; 1: each submission is waited for at once) |
 | `XERMU_GPU_PROFILE=1` | GPU timestamp profile of the renderer's passes |
 | `XERMU_XKERNEL_TRACE=1\|all` | oxkrnl: trace kernel calls (see [oxkrnl.md](oxkrnl.md#testing)) |
 | `XERMU_XKERNEL_CACHE_MB=<16..750>` | oxkrnl test disks: size of the cache partitions |

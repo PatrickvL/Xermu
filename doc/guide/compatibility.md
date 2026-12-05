@@ -42,7 +42,8 @@ graphics and sound:
 | Ultra Bust-A-Move | first round |
 | Zapper: One Wicked Cricket | first level |
 
-Further, but not yet in-game: AMF Bowling 2004 plays its intro movie,
+Further, but not yet in-game: Jet Set Radio Future plays its in-engine
+opening in the GG's Garage, AMF Bowling 2004 plays its intro movie,
 Pure Pinball reaches its title screen, and Half-Life 2 plays its intro
 movies and loads up to its relaunch into the game.
 

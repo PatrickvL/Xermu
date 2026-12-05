@@ -25,27 +25,63 @@ the gamepad dead zone.
 
 ## Hotkeys
 
-Frontend shortcuts never reach the title. They are the same on every OS
-(on a Mac keyboard the function keys may need Fn), and can be changed under
-**Settings → Hotkeys**:
+Frontend shortcuts never reach the title. Each action has a primary and an
+alternative key; on a Mac keyboard the function keys may need Fn.
 
-| Key | Action |
-|---|---|
-| Esc | release the mouse |
-| F1 | the library over the running title, which pauses; F1 or Esc goes back to it, starting another title replaces it |
-| F2 | settings (pauses the title while open) |
-| F3 | FPS / emulation speed overlay |
-| F5 | restart the title |
-| F6 | pause / resume |
-| F7 | the console's eject button: open / close the DVD tray |
-| F8 | next disc of a multi-disc set |
-| F9 | the console's power button |
-| F11 | fullscreen |
-| F12 | screenshot (PNG in the `screenshots` folder next to `xermu.ini`) |
+| Windows / Linux | macOS | Action |
+|---|---|---|
+| Esc, Ctrl+Alt | Esc, Ctrl+Cmd | release the mouse |
+| Ctrl+O, F1 | Cmd+O, F1 | the library over the running title (which pauses, except in network play); Esc goes back to it, starting another title replaces it; without a title: open a title |
+| Ctrl+Comma, F2 | Cmd+Comma, F2 | settings; Esc closes them, back to what was behind |
+| F3 | F3 | FPS / emulation speed overlay |
+| Ctrl+R, F5 | Cmd+R, F5 | restart the title, after a confirmation (unsaved progress is lost) |
+| F6, Pause | F6, Cmd+Shift+P | pause / resume (off during network play) |
+| F7 | F7 | the console's eject button: open / close the DVD tray |
+| F8 | F8 | next disc of a multi-disc set |
+| F9 | F9 | the console's power button |
+| F11, Alt+Enter | Ctrl+Cmd+F, F11 | fullscreen |
+| F12 | F12, Cmd+Shift+S | screenshot (PNG in the `screenshots` folder next to `xermu.ini`) |
+| Alt+F4 (Windows), Ctrl+Q (Linux) | Cmd+Q | quit |
+| ?, Help | ?, Help | the list of shortcuts with their current keys (also from the `?` in the menu bar and the library, and from the controller menu) |
 
-Planned: the usual shortcuts of each OS as alternatives (for example
-Ctrl+O / Cmd+O for the library, Ctrl+, / Cmd+, for settings, Alt+Enter for
-fullscreen, Ctrl+Q / Cmd+Q to quit).
+Restart works only with a title running, and always asks first ("Restart
+<title>? Unsaved progress is lost.", Cancel focused; B or Esc cancels). A
+restarted title starts with the current settings, so settings that apply
+after a restart take effect.
+
+The keys can be changed under **Settings → Hotkeys**: a key, a chord with
+Ctrl / Alt / Shift / Super (Cmd / Option on macOS, Win on Windows), or
+modifiers alone (Ctrl+Alt). F-keys and Ctrl / Alt / Super chords also work
+while the library's search box has the keyboard. Settings files from older
+versions keep their custom keys.
+
+### Network play
+
+Xermu treats a title as in network play when the emulated network card has
+a cable (a network backend is attached) and has sent or received a frame in
+the last 10 seconds; a network that is on but idle does not count. During
+network play:
+
+- the library, the settings and the other menus do not pause the title (its
+  controllers rest while the menus have them);
+- Pause is greyed out with the reason, and its hotkey only says why;
+- settings held fair online (fast disc loading) keep the console's
+  behaviour and are read-only (see [fair play](settings.md#fair-play-online));
+- a **Network play** badge in the top-left corner says "No pause; fairness
+  settings locked".
+
+### Window in the background, controller unplugged
+
+With its window in the background (no focus, or minimised) Xermu pauses the
+title and goes on when the window is back, unless you or a menu paused it.
+The sound follows **Settings → Audio → In the background**: keep, lower (to
+a quarter) or mute (the default). Both are settings and apply at once; the
+pause never happens during network play.
+
+A gamepad that feeds a controller port and is unplugged while a title runs
+shows a notice and pauses the title until as many gamepads are connected
+again; resuming by hand ends the wait. During network play there is only
+the notice.
 
 ## Gamepad and the controller menu
 
@@ -58,10 +94,16 @@ A gamepad also drives Xermu itself:
 - **Hold Back + Start for a second** (or press the Guide button) to open the
   controller menu. Until the hold completes the buttons reach the title as
   usual, so a game's own Back + Start combinations still work.
-- The menu pauses the title and offers: resume, restart, screenshot, eject
-  or close the tray, the next disc, insert a disc, power off, the library,
-  settings, fullscreen, the FPS overlay and quit; in the library also
-  opening a title or disc image, adding a library folder and rescanning.
+- The menu pauses the title and offers what the menu bar does: back to the
+  library (or to the game), Pause / Resume (Pause keeps the title paused once
+  the menu closes; off during network play), restart (after the
+  confirmation), screenshot, eject or close the tray, the next disc, insert a
+  disc, power off, settings, the shortcut list, fullscreen, the FPS overlay,
+  show / hide the log and quit; with the library over a title also back to
+  the title and stop the title; in the library also opening a title or disc
+  image, adding a library folder and rescanning.
+- In the settings, Y on a binding or hotkey opens its menu (clear, default),
+  as a right click does.
 - B closes the menu, the settings and the file browser. While they are open
   the gamepad drives them, not the title.
 - While a gamepad is in use, files are picked in Xermu's own browser

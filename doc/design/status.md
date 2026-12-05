@@ -36,6 +36,14 @@ history. The user-facing summary is [Compatibility](../guide/compatibility.md).
   per method on that machine.
 - GPU parser fast paths: Gauntlet: Dark Legacy's GPU parse time over an
   in-game window 9.0 s → 3.85 s (9c66dd0).
+- Two renderer submissions in flight (226e8d8), on an Intel Xe (ANV, on AC),
+  host seconds for a fixed guest workload: the Dolphin XDK sample 79.4 / 84.0
+  → 43.6 / 45.5 (the GPU clock rose from about 600 to 1050 MHz), Halo 33.1 /
+  37.7 → 30.9 / 27.6, Gauntlet: Dark Legacy (CPU-bound) unchanged; images
+  identical.
+- The surface store writes back only rows that fragments reached (b0b491c):
+  on the Dolphin sample its GPU time fell by about 40 % (normalised for the
+  GPU clock), golden results unchanged.
 - Golden-image results per fix: see [nv2a-renderer.md](nv2a-renderer.md#checking-accuracy).
 
 ## APU

@@ -1,26 +1,31 @@
 # Settings
 
-Press **F2** (or use the controller menu) for the settings panel. Settings
-are saved in `xermu.ini` (see [where files are kept](getting-started.md#where-xermu-keeps-its-files)).
-The panel pauses a running title while it is open.
+Press **Ctrl+Comma** (Cmd+Comma on macOS) or **F2**, or use the controller
+menu, for the settings. They are saved in `xermu.ini` (see
+[where files are kept](getting-started.md#where-xermu-keeps-its-files)).
+Over a running title the panel takes the right 65 % of the window, full
+height and translucent, so the picture stays in view; over the library it
+fills the window. It pauses a running title while open (not during
+[network play](controls.md#network-play)). Esc or B closes it, back to what
+was behind.
 
 ## When a setting takes effect
 
-Every setting belongs to one of these classes, and its help text (the `(?)`
-marker) says which:
+Every setting belongs to one of these classes:
 
 | Class | Settings | Takes effect |
 |---|---|---|
-| **At once** | Presentation and its advanced knobs, UI scale, volume and mute, input bindings and tuning, hotkeys | immediately |
-| **When a title starts** | everything that the emulated console can see: RAM, video standard, AV pack, video modes, language, region, console audio mode, network, title updates, EEPROM, DVD drive, push buffer parser, device threads, fast disc loading | at the next title start or restart; the Network tab offers **Apply and restart title** when its settings differ from the running title's |
+| **At once** | library folders, AV pack, presentation, audio output, volume, mute, speakers, audio in the background, UI scale, FPS overlay, pause in the background, log window and level, controller ports, input bindings and tuning, hotkeys | immediately, also while a title runs |
+| **After a title restart** | RAM, push buffer parser, device threads, DVD drive, video standard, PAL 60 Hz, video modes, override EEPROM, fast disc loading, language, game region follows the title, console audio mode, online (NAT), title updates, EEPROM, EEPROM key | when a title starts; such a setting changed while a title runs is marked "applies after restart", and a banner lists the pending ones with **Restart now** |
 | **When Xermu starts** | render scale | at the next start of Xermu |
-| **Held fair online** | fast disc loading, and any future speed or game-changing feature | kept at the console's behaviour while the network is connected, whatever the setting says (see [fair play](#fair-play-online)) |
+
+Fast disc loading is also **held fair**: during network play it keeps the
+console's behaviour and is read-only, whatever the setting says (see
+[fair play](#fair-play-online)). Your own choice stays in the settings file
+and is back once network play ends.
 
 Changing the AV pack while a title runs is a cable swap: the title keeps its
 video mode until it restarts.
-
-Planned: settings that need a restart marked as such in the panel, and
-fairness-held settings shown read-only during network play.
 
 ## General
 
@@ -81,6 +86,8 @@ fairness-held settings shown read-only during network play.
 **Audio**
 
 - **Output device**, **Volume**, **Mute**.
+- **In the background**: the sound while Xermu's window has no focus or is
+  minimised: keep, lower (to a quarter) or mute (the default).
 - **Speakers**: Stereo or 5.1. 5.1 is offered only when the output device
   has six channels; whatever the console audio mode, the title is heard
   (5.1 mixes are downmixed for stereo speakers). 5.1 output has been checked
@@ -91,7 +98,9 @@ fairness-held settings shown read-only during network play.
   title's own 5.1 mix instead.
 
 **Interface**: **UI scale** (Auto follows the display, at least 150 % on a
-Steam Deck).
+Steam Deck). **Pause in the background** (on by default): the title pauses
+while Xermu's window has no focus or is minimised, never during network
+play.
 
 **Logging**: see [Logging](faq.md#logging).
 

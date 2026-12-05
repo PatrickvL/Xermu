@@ -49,6 +49,21 @@ fast mode and needs no files from a console.
 - Relaunches (`XLaunchNewImage`) stop every thread and boot the new XBE in
   a fresh machine; title updates are kept out by default
   ([xbox-machine.md](xbox-machine.md), Title updates).
+- User memory (`NtAllocateVirtualMemory`) is mapped at VA = PA, each
+  reservation a 64 KB-aligned block of RAM. When such a reservation fails
+  (a title making many small ones, such as Jet Set Radio Future), page
+  mapping switches on: that reservation and later ones get their own VAs in
+  0x40000000–0x7FFDFFFF and take RAM only when committed, in 64 KB clusters
+  while one is free, else in scattered 4 KB pages. Where the host can map at
+  that granularity the pages are also mapped into the fastmem window, so JIT
+  code reaches them directly. Kernel calls that take title buffers handle
+  pages that are not adjacent in RAM. `XERMU_HLE_PAGED_VM=1` maps pages from
+  boot, `=0` never.
+- Title keys (LAN, signature and alternate signature keys, for save
+  signatures and system link) are derived from the title's certificate
+  under the user's own certificate key (`XERMU_CERT_KEY`, or the second half
+  of a 32-byte EEPROM key file); without one under a zero key, which
+  matches no console. oxkrnl gets the key from the loader the same way.
 - XBE integrity checks for the online warning, EEPROM import, the console
   language and video settings.
 - `XERMU_HLE_TRACE=1` traces every kernel call (by default the first 16 per

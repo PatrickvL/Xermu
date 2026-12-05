@@ -608,6 +608,24 @@ Implemented in `src/xbox/flash.hpp`:
 4-assertion test (`tests/flash.asm`): 32-bit and sub-word reads from both
 the flash base and BIOS shadow regions verify the default `0xFF` fill.
 
+**ACPI GPIO: the TV encoder's field** ✅
+
+Port 0x80C0 bit 5 is the encoder's field pin: it changes at every NV2A
+vblank and holds between them (`acpi.hpp`, the NV2A's `vblank_count`).
+D3D's vblank handler reads it for `D3DDevice_GetDisplayFieldStatus` (the
+field is the bit inverted), and XMV playback starts its clock only on an
+even field, so a constant level stalls every movie (AMF Bowling 2004 plays
+its intro with it). Test: `test_xbox_clocks` "encoder field".
+
+Hardware-only unknowns (not measured on a console; untested):
+
+1. **Field pin in progressive modes.** Whether the pin still toggles, or
+   holds a level, at 480p / 720p [Xermu toggles it at every vblank in
+   every mode].
+2. **Which level is the even field.** The phase of the pin against the
+   encoder's first field [Xermu: the bit is set on odd vblank counts; D3D
+   then reports the even field].
+
 #### 5.19 XBE Loader ✅
 
 Implemented in `src/xbox/hle/xbe_loader.hpp`:

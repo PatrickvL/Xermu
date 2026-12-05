@@ -54,7 +54,7 @@ cmake --build build
 
 You need CMake 3.21+, a C++20 compiler and a GPU with a Vulkan 1.2 driver.
 No BIOS or kernel files are needed. ROMs, kernels and games are not
-included. Press F2 for settings, F1 for the library.
+included. Press F2 (or Ctrl+Comma) for settings, F1 (or Ctrl+O) for the library, ? for every shortcut.
 
 ## Documentation
 

@@ -18,6 +18,14 @@ naming the first file the title could not find, or says so when nothing
 appears after 15 seconds of emulated time. Otherwise the title may not work
 yet; see [Compatibility](compatibility.md).
 
+**A title stopped by itself.**
+Xermu's dialog says how it stopped (a crash or halt, or under HLE a reboot
+to the dashboard, which titles use for their disc and system error screens),
+and names only causes Xermu detected: files it could not open on its disc,
+an XBE that fails its own digests (a patched game), or a relaunch into an
+XBE that is not there. Without any of these it says it does not know why.
+The dialog ends with the log file's path, or where to turn logging on.
+
 **A title runs slowly.**
 Many do; speed is being worked on. **Fast disc loading** shortens loading
 (offline only, and inaccurate). The FPS overlay (F3) shows the emulation

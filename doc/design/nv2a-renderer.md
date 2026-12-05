@@ -100,7 +100,8 @@ conformance test that runs the C++ build against references:
 An iteration runs a clear pass (compute, on guest RAM), a surface load
 (compute: guest RAM to the render target, where formats are converted), the
 draws, and a surface store (compute: render target back to guest RAM, only
-inside the surface clip rectangle). `shaders/surface.comp.glsl` holds the
+inside the surface clip rectangle, and only for the rows a fragment reached:
+each fragment flags its row before the depth and stencil tests). `shaders/surface.comp.glsl` holds the
 load, store, clear and cull modes.
 
 - **Draw submission.** With `drawIndirectCount` (and at least 1024 indirect
@@ -112,6 +113,13 @@ load, store, clear and cull modes.
   the older batched submissions). A submission is bounded to about 50 ms of
   GPU time, measured with timestamps (`XERMU_VK_SUBMIT_MS`), so a long batch
   does not trip a driver timeout.
+- **Submissions in flight.** Up to two submissions are in flight: a
+  batch's later raster parts are recorded and submitted while the earlier
+  ones still run (`XERMU_VK_SUBMIT_DEPTH=1` waits for each at once).
+- **Host cost.** At debug log level a meter (`src/gpu/host_perf.hpp`)
+  reports per half second of host time the shares the GPU was busy, the CPU
+  waited for it and the renderer worked, so a host speed change (power
+  plan, DVFS, thermal limits) shows up as a measurement on every OS.
 - **Waiting.** A render waits on its fence in 2-second slices and gives up
   after 60 seconds, reporting a lost device instead of hanging
   (`src/gpu/gpu_fault.hpp`). The device is not recreated.
@@ -131,6 +139,10 @@ does depth, stencil, blending and the zeta test in the shader itself: the
 colour target is RGBA8 and the zeta target R32UI holding the raw Z16 or
 Z24S8 word, so the arithmetic is the NV2A's, not the host GPU's fixed
 function.
+The signed blend equations (`FUNC_ADD_SIGNED`,
+`FUNC_REVERSE_SUBTRACT_SIGNED`) add or subtract the source as a two's
+complement byte and ignore the blend factors, as the hardware golden images
+of `Blend_tests` show.
 
 - With `VK_EXT_fragment_shader_interlock`, an ordered pixel interlock keeps
   primitive order.
