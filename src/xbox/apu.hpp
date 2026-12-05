@@ -798,8 +798,8 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
     case SET_HRIR_X:
         if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
             apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
-            e.hrir[0][30] = (int8_t)(arg & 0xFF);
-            e.hrir[1][30] = (int8_t)(arg >> 8 & 0xFF);
+            e.hrir[0][30] = (uint8_t)(arg & 0xFF);
+            e.hrir[1][30] = (uint8_t)(arg >> 8 & 0xFF);
             e.itd = (int16_t)(arg >> 16);
         }
         break;
@@ -887,10 +887,10 @@ inline void apu_fe_method(ApuState& apu, uint32_t method, uint32_t arg) {
             if (apu.hrtf_entry < apu_vp::HRTF_ENTRIES) {
                 apu_vp::HrtfEntry& e = apu.hrtf_entries[apu.hrtf_entry];
                 const uint32_t k = (method - SET_HRIR) / 4 * 2;
-                e.hrir[0][k] = (int8_t)(arg & 0xFF);
-                e.hrir[1][k] = (int8_t)(arg >> 8 & 0xFF);
-                e.hrir[0][k + 1] = (int8_t)(arg >> 16 & 0xFF);
-                e.hrir[1][k + 1] = (int8_t)(arg >> 24);
+                e.hrir[0][k] = (uint8_t)(arg & 0xFF);
+                e.hrir[1][k] = (uint8_t)(arg >> 8 & 0xFF);
+                e.hrir[0][k + 1] = (uint8_t)(arg >> 16 & 0xFF);
+                e.hrir[1][k + 1] = (uint8_t)(arg >> 24);
             }
         }
         // SSL segments: (offset, length) pairs in memory at VPSSLADDR, from

@@ -575,29 +575,40 @@ static constexpr uint32_t HRTF_MAX_DELAY = 42;     // samples of interaural dela
 static constexpr uint32_t HRTF_BUFLEN    = HRTF_TAPS + HRTF_MAX_DELAY;
 
 // An entry as the front end loads it (SET_HRIR / SET_HRIR_X): per ear the
-// taps (signed 8-bit, /128), and the interaural time difference in samples
+// taps as bytes (hrir_tap), and the interaural time difference in samples
 // as s6.9 (positive: the left ear hears later).
 struct HrtfEntry {
-    int8_t  hrir[2][HRTF_TAPS] = {};
+    uint8_t hrir[2][HRTF_TAPS] = {};
     int16_t itd = 0;
 };
 
+// A tap byte: sign and magnitude, a minifloat.  Bit 7 the sign, bits 6-4 an
+// exponent e, bits 3-0 a mantissa m: magnitude m / 2048 for e = 0, else
+// (16 + m) << (e - 1) / 2048, so 1/2048 .. 31/32.  The format is xbased's
+// (an emulator that reports it measured on a retail console; its points:
+// 01h = 1/2048, 20h = 1/64, 40h = 1/16, 7Fh = 31/32, 81h = -1/2048).  Our own
+// check: the HRIRs DirectSound loads in Zapper and Halo read as decaying
+// impulse responses only this way (125 of 126 ears peak at tap 0-2, on
+// average 88-93 % of the energy in taps 0-9, exponents 0-5 only); as int8
+// the peaks spread over taps 1-27 and taps 0-9 hold about a third of it.
+inline float hrir_tap(uint8_t b) {
+    const uint32_t e = (b >> 4) & 7, m = b & 15;
+    const float mag = float(e ? (16u + m) << (e - 1) : m) / 2048.0f;
+    return (b & 0x80) ? -mag : mag;
+}
+
 // A voice's target, taken from an entry when SET_VOICE_TAR_HRTF names it:
-// each ear's taps scaled to an absolute sum of 1 (unity gain at most; an
-// ear whose taps are all zero stays silent) and the ITD in samples.
-// `seq` tells the frame job a new target arrived.
+// each ear's taps (their own gain: absolute sums 0.33-0.96 in the titles
+// checked) and the ITD in samples.  `seq` tells the frame job a new target
+// arrived.
 struct HrtfTarget {
     float    coeff[2][HRTF_TAPS] = {};
     float    itd = 0.0f;
     uint32_t seq = 0;
 };
 inline void hrtf_target_from(HrtfTarget& t, const HrtfEntry& e) {
-    for (uint32_t ch = 0; ch < 2; ++ch) {
-        float sum = 0.0f;
-        for (uint32_t k = 0; k < HRTF_TAPS; ++k) sum += std::fabs(e.hrir[ch][k] / 128.0f);
-        for (uint32_t k = 0; k < HRTF_TAPS; ++k)
-            t.coeff[ch][k] = sum > 0.0f ? (e.hrir[ch][k] / 128.0f) / sum : 0.0f;
-    }
+    for (uint32_t ch = 0; ch < 2; ++ch)
+        for (uint32_t k = 0; k < HRTF_TAPS; ++k) t.coeff[ch][k] = hrir_tap(e.hrir[ch][k]);
     const float itd = e.itd / 512.0f;
     t.itd = itd > (float)HRTF_MAX_DELAY ? (float)HRTF_MAX_DELAY : itd < -(float)HRTF_MAX_DELAY ? -(float)HRTF_MAX_DELAY : itd;
 }

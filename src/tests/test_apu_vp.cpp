@@ -922,17 +922,32 @@ static void test_outbuf() {
 
 static void test_hrtf() {
     using namespace apu_vp;
+    // Tap bytes: sign-magnitude minifloats.  xbased's reported points, and
+    // the two ends of each exponent.
+    {
+        const struct { uint8_t b; float v; } taps[] = {
+            {0x00, 0.0f}, {0x01, 1.0f / 2048}, {0x20, 1.0f / 64}, {0x40, 1.0f / 16}, {0x7F, 31.0f / 32},
+            {0x81, -1.0f / 2048}, {0x0F, 15.0f / 2048}, {0x10, 16.0f / 2048}, {0x1F, 31.0f / 2048},
+            {0x70, 0.5f}, {0xF0, -0.5f}, {0x80, 0.0f}};
+        bool ok = true;
+        for (const auto& t : taps) {
+            const float v = hrir_tap(t.b);
+            if (v != t.v) { ok = false; std::printf("  tap %02X: %g, expected %g\n", t.b, v, t.v); }
+        }
+        CHECK(ok, "tap bytes decode as sign-magnitude minifloats");
+    }
     // The filter: a tap at 3 on the left, a negative one at 0 on the right,
-    // ITD +2 samples (left later): an impulse comes out at 5 and 0.
+    // ITD +2 samples (left later): an impulse comes out at 5 and 0, at the
+    // taps' own gain (no normalisation).
     {
         HrtfEntry e;
-        e.hrir[0][3] = 64;
-        e.hrir[1][0] = -128;
+        e.hrir[0][3] = 0x70;   // 0.5
+        e.hrir[1][0] = 0xF0;   // -0.5
         e.itd = 2 * 512;
         HrtfTarget t;
         hrtf_target_from(t, e);
-        CHECK(t.coeff[0][3] == 1.0f && t.coeff[1][0] == -1.0f && t.itd == 2.0f,
-              "target normalised: %f %f itd %f", t.coeff[0][3], t.coeff[1][0], t.itd);
+        CHECK(t.coeff[0][3] == 0.5f && t.coeff[1][0] == -0.5f && t.itd == 2.0f,
+              "target at the taps' values: %f %f itd %f", t.coeff[0][3], t.coeff[1][0], t.itd);
         Hrtf h;
         h.set_target(t);
         h.snap();
@@ -944,7 +959,7 @@ static void test_hrtf() {
             if (n != 5) rest_zero &= io[0][n] == 0.0f;
             if (n != 0) rest_zero &= io[1][n] == 0.0f;
         }
-        CHECK(io[0][5] == 0.5f && io[1][0] == -0.5f && rest_zero, "impulse: left %f at 5, right %f at 0",
+        CHECK(io[0][5] == 0.25f && io[1][0] == -0.25f && rest_zero, "impulse: left %f at 5, right %f at 0",
               io[0][5], io[1][0]);
         // ITD -0.5 (right later by half a sample): split between 0 and 1.
         e.itd = -256;
@@ -955,10 +970,10 @@ static void test_hrtf() {
         float jo[2][FRAME] = {};
         jo[1][0] = 1.0f;
         g.process(jo);
-        CHECK(jo[1][0] == -0.5f && jo[1][1] == -0.5f, "fractional ITD: %f %f", jo[1][0], jo[1][1]);
+        CHECK(jo[1][0] == -0.25f && jo[1][1] == -0.25f, "fractional ITD: %f %f", jo[1][0], jo[1][1]);
         // A new target is reached gradually (1% a sample), then exactly.
         HrtfEntry e2;
-        e2.hrir[0][0] = e2.hrir[1][0] = 127;
+        e2.hrir[0][0] = e2.hrir[1][0] = 0x7F;   // 31/32
         hrtf_target_from(t, e2);
         Hrtf m;
         m.set_target(t);
@@ -967,7 +982,7 @@ static void test_hrtf() {
         m.process(dc);
         const float first = dc[0][0], last = dc[0][31];
         for (int f = 0; f < 60; ++f) { for (auto& c : dc) for (float& x : c) x = 1.0f; m.process(dc); }
-        CHECK(first < 0.02f && last > 0.2f && last < 0.3f && dc[0][31] == 1.0f && !m.moving,
+        CHECK(first < 0.02f && last > 0.2f && last < 0.3f && dc[0][31] == 31.0f / 32 && !m.moving,
               "smoothing: %f, %f after a frame, %f settled", first, last, dc[0][31]);
     }
     // In frames: entry 5 loaded through the methods, voice 0 (3D) takes it;
@@ -991,8 +1006,8 @@ static void test_hrtf() {
         r.m(nv1ba0::SET_CURRENT_VOICE, 0);
         r.m(nv1ba0::SET_VOICE_BUF_CBO, 0);
         apu_frame(*r.apu);
-        CHECK(std::fabs(r.mix(10, 5) - 0.5f) < 1e-4f && r.mix(10, 4) == 0.0f && r.mix(10, 6) == 0.0f,
-              "3D voice through the HRTF: left tap 2 + ITD 3 -> sample 5 = %f (4: %f, 6: %f)",
+        CHECK(std::fabs(r.mix(10, 5) - 0.5f * 31 / 32) < 1e-4f && r.mix(10, 4) == 0.0f && r.mix(10, 6) == 0.0f,
+              "3D voice through the HRTF: left tap 2 (31/32) + ITD 3 -> sample 5 = %f (4: %f, 6: %f)",
               r.mix(10, 5), r.mix(10, 4), r.mix(10, 6));
         CHECK(r.field(0, vf::CFG_HRTF_TARGET) == 5, "handle in the voice: %X", r.field(0, vf::CFG_HRTF_TARGET));
         // No entry (0xFFFF): bypassed, the sample at 0.

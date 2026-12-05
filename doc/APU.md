@@ -305,7 +305,11 @@ of it is verified on hardware.
 4. **LFOs, ParaEQ, the EF cutoff scale, the I3DL2 values of 3D voices**
    [best guesses in `apu_vp::guess`; I3DL2 not applied].
 5. **HRTF filter.**  The VP's HRIR length, interpolation and interaural
-   delay [31-tap HRIR plus a fractional delay, xemu's model].
+   delay [31-tap HRIR plus a fractional delay, xemu's model].  The tap
+   bytes are sign-magnitude minifloats (`apu_vp::hrir_tap`, values as
+   reported by xbased; the HRIRs DirectSound loads in Zapper and Halo are
+   decaying impulse responses only when read this way), used at their own
+   gain; not compared against hardware output.
 6. **VOICE_LOCK.**  Whether a locked voice holds the whole VP back or is
    used as it was [used as it was].
 7. **Frames while the front end is stopped.**  Run late or skipped, and
