@@ -4799,6 +4799,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
     case ORD_HalReturnToFirmware: {
         // HalReturnToFirmware(FIRMWARE_REENTRY: 0=Halt, 1=Reboot, 2=QuickReboot, 3=KdReboot, 4=Fatal)
         uint32_t reason = stack_arg(exec, 0);
+        heap->relaunch.firmware_return = int32_t(reason);
         // Reboot / QuickReboot with a launch path (XLaunchNewImage,
         // XOnlineTitleUpdate): the frontend boots that image next with the
         // page as its LaunchDataPage.  An empty path means the dashboard.

@@ -141,6 +141,10 @@ inline constexpr uint32_t LDP_OFF_FLAGS             = 0x210;
 struct RelaunchRequest {
     bool     pending = false;
     uint32_t routine = 0;   // RETURN_FIRMWARE
+    // Every HalReturnToFirmware call's routine, with or without a launch
+    // path (-1 none): an empty path on a reboot asks for the dashboard,
+    // which titles do for their disc and system error screens.
+    int32_t  firmware_return = -1;
     std::array<uint8_t, LAUNCH_DATA_PAGE_SIZE> page{};
 
     std::string raw_launch_path() const {

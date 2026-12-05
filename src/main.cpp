@@ -57,6 +57,7 @@
 #include "frontend/settings_class.hpp"
 #include "frontend/netplay.hpp"
 #include "frontend/title_watch.hpp"
+#include "frontend/stop_reason.hpp"
 #include "gpu/gpu_fault.hpp"
 #include "frontend/ui.hpp"
 #include "tools/png_write.hpp"
@@ -1491,6 +1492,34 @@ struct App {
         }
     }
 
+    // What Xermu saw of a title that stopped (frontend/stop_reason.hpp):
+    // the files it could not find on D: (its folder as D:), its XBE's
+    // digests, how it asked the firmware to stop (HLE), the log file.
+    frontend::StopFacts stop_facts() {
+        frontend::StopFacts f;
+        f.title = title;
+        f.eip = emu_thread.halt_eip();
+        f.eax = emu_thread.halt_eax();
+        f.modified_xbe = ui.modified_xbe;
+        f.modified_detail = ui.modified_xbe_detail;
+        f.log_path = ui.log_file_path;
+        if (boot_mode == xbox::BootMode::Hle) {
+            f.firmware_return = sys.hle_heap.relaunch.firmware_return;
+            if (title_watch.folder_is_d && (f.missing_files = sys.hle_heap.fs.dvd_misses()))
+                f.first_missing = sys.hle_heap.fs.first_dvd_miss();
+        }
+        return f;
+    }
+    void show_stop(const frontend::StopFacts& f) {
+        if (f.missing_files) {
+            xlog::print(xlog::Level::warning, "[ui] stopped after %u missing file(s) on D:, first %s\n",
+                        f.missing_files, f.first_missing.c_str());
+            title_watch.told_missing = title_watch.told_no_picture = true;
+        }
+        const frontend::StopMessage m = frontend::explain_stop(f);
+        ui.error(m.title, m.text);
+    }
+
     // The halted title asked for another image (HalReturnToFirmware with a
     // launch path).  The session is what the user started.
     void relaunch() {
@@ -1504,7 +1533,10 @@ struct App {
         if (!plan.ok) {
             state = AppState::Halted;
             capture_mouse(false);
-            ui.error("The title could not restart", plan.message.substr(plan.message.find(']') + 2));
+            frontend::StopFacts f = stop_facts();
+            f.kind = frontend::StopFacts::Kind::LaunchMissing;
+            f.launch_target = xbe::launch_path_to_nt(sys.hle_heap.relaunch.raw_launch_path());
+            show_stop(f);
             return;
         }
         if (plan.blocked) {
@@ -2949,24 +2981,7 @@ int main(int argc, char** argv) {
             snprintf(msg, sizeof(msg), "[emu] Halted: EIP=0x%08X EAX=0x%08X",
                      app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
             app.log(msg);
-            char detail[256];
-            snprintf(detail, sizeof detail,
-                     "%s stopped running (EIP=0x%08X, EAX=0x%08X).\n\n"
-                     "The log may say why. Restart the title or go back to the library.",
-                     app.title.empty() ? "The title" : app.title.c_str(),
-                     app.emu_thread.halt_eip(), app.emu_thread.halt_eax());
-            std::string text = detail;
-            // Missing data on D: is the likeliest reason (frontend/title_watch.hpp).
-            if (app.title_watch.folder_is_d && app.boot_mode == xbox::BootMode::Hle) {
-                if (const uint32_t misses = app.sys.hle_heap.fs.dvd_misses()) {
-                    const std::string first = app.sys.hle_heap.fs.first_dvd_miss();
-                    xlog::print(xlog::Level::warning, "[ui] halted after %u missing file(s) on D:, first %s\n",
-                                misses, first.c_str());
-                    text += "\n\n" + frontend::missing_data_hint(first, misses);
-                    app.title_watch.told_missing = app.title_watch.told_no_picture = true;
-                }
-            }
-            app.ui.error("The title halted", text);
+            app.show_stop(app.stop_facts());
         }
 
         // Update window title when runtime XBE metadata arrives (I/O read interception).

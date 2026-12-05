@@ -17,6 +17,7 @@
 #include "frontend/host_env.hpp"
 #include "frontend/file_browser.hpp"
 #include "frontend/title_watch.hpp"
+#include "frontend/stop_reason.hpp"
 #include "frontend/disc_set.hpp"
 #include "frontend/media.hpp"
 #include "frontend/ui_script.hpp"
@@ -708,6 +709,47 @@ static void test_title_watch(const std::filesystem::path& dir) {
     CHECK(w.check(later * 2, 0, 4) == Notice::None);
 }
 
+// The stop message (frontend/stop_reason.hpp): only causes Xermu saw.
+static void test_stop_reason() {
+    auto has = [](const std::string& s, const char* t) { return s.find(t) != std::string::npos; };
+    StopFacts f;
+    f.title = "Sample";
+    f.eip = 0x12345678;
+    // Nothing detected: a generic message, Xermu says it doesn't know, the log or how to get one.
+    StopMessage m = explain_stop(f);
+    CHECK(m.title == "The title stopped" && has(m.text, "Sample stopped running (EIP=0x12345678"));
+    CHECK(has(m.text, "doesn't know why") && has(m.text, "No log file") && !has(m.text, "D:"));
+    f.log_path = "/x/xermu.log";
+    m = explain_stop(f);
+    CHECK(has(m.text, "The log: /x/xermu.log") && !has(m.text, "No log file"));
+    // Missing files on D: name the first one; the generic line goes.
+    f.missing_files = 3;
+    f.first_missing = "D:\\media\\a.xpr";
+    m = explain_stop(f);
+    CHECK(has(m.text, "D:\\media\\a.xpr") && has(m.text, "2 more missing files") && !has(m.text, "doesn't know"));
+    // The dashboard (a reboot with no launch path), a fatal error, a halt.
+    f.missing_files = 0;
+    f.firmware_return = 2;
+    m = explain_stop(f);
+    CHECK(m.title == "The title asked for the dashboard" && has(m.text, "disc or system error") && !has(m.text, "EIP"));
+    f.firmware_return = 4;
+    CHECK(explain_stop(f).title == "The title reported a fatal error");
+    f.firmware_return = 0;
+    CHECK(explain_stop(f).title == "The title halted the Xbox");
+    // A modified XBE is named with what failed.
+    f.firmware_return = -1;
+    f.modified_xbe = true;
+    f.modified_detail = "section .text digest";
+    m = explain_stop(f);
+    CHECK(has(m.text, "XBE is modified (section .text digest)") && !has(m.text, "doesn't know"));
+    // A launch target that is not there.
+    StopFacts l;
+    l.kind = StopFacts::Kind::LaunchMissing;
+    l.launch_target = "\\Device\\CdRom0\\next.xbe";
+    m = explain_stop(l);
+    CHECK(m.title == "The title could not go on" && has(m.text, "next.xbe, which is not") && has(m.text, "The title asked"));
+}
+
 // A lost Vulkan device (gpu/gpu_fault.hpp): latched once, the first call
 // named, one notice; fence overruns logged once.  No GPU needed.
 // Disc sets by name (cermu's rules), and the front panel's state machines.
@@ -1205,6 +1247,7 @@ int main() {
     test_menu_hold();
     test_file_browser(dir);
     test_title_watch(dir);
+    test_stop_reason();
     test_gpu_fault();
     test_disc_set(dir);
     test_media_control();
