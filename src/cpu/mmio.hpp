@@ -54,6 +54,11 @@ public:
     // Count guest accesses per region (XERMU_CPU_STATS, cpu_stats.hpp); only
     // those of the CPU thread (tl_steps set), so a single writer.
     static inline bool count = false;
+    // While a trace runs (Executor::run, cycle time): brackets each access so
+    // that a device reading the clock sees the time of the accessing
+    // instruction, not of the dispatch's start (Executor::TraceTime).
+    struct TimeHook { void (*enter)(void*); void (*leave)(void*); void* user; };
+    static inline thread_local const TimeHook* tl_time = nullptr;
 
     uint32_t read(uint32_t pa, unsigned size) const {
         const MmioRegion* r = find(pa);
@@ -61,7 +66,12 @@ public:
             *tl_steps += r->read_cost;
             if (count) ++r->reads;
         }
-        return r && r->read ? r->read(pa, size, r->user) : BUS_FLOAT;
+        if (!r || !r->read) return BUS_FLOAT;
+        const TimeHook* t = tl_time;
+        if (t) t->enter(t->user);
+        const uint32_t v = r->read(pa, size, r->user);
+        if (t) t->leave(t->user);
+        return v;
     }
 
     void write(uint32_t pa, uint32_t val, unsigned size) const {
@@ -70,7 +80,11 @@ public:
             *tl_steps += r->write_cost;
             if (count) ++r->writes;
         }
-        if (r && r->write) r->write(pa, val, size, r->user);
+        if (!r || !r->write) return;
+        const TimeHook* t = tl_time;
+        if (t) t->enter(t->user);
+        r->write(pa, val, size, r->user);
+        if (t) t->leave(t->user);
     }
 
     // Remove the region registered with this base address; false if none.

@@ -330,6 +330,27 @@ holds host addresses there; `fpu_pointers_clear_helper` clears them before
 the save.  Tracking the guest pointers per x87 instruction is left until a
 title is found to read them.  MOV SS / POP SS have no interrupt shadow.
 
+Guest timing under cycle time is meant to be a function of the guest
+instructions run, not of how the JIT translated them:
+* A trace ends by guest rules only (instruction count, memory sites, page
+  ends, branches); its host buffer is sized for the guest limits.
+* Every link is checked against `cycles_left`, forward ones too, so a device
+  tick crossed in a trace is taken at that trace's end whether the next one is
+  linked, cached in the IBTC or dispatched (link state follows code-cache
+  flushes).
+* A timer read in a trace (RDTSC, MMIO timers) sees `tick_counter` moved on
+  by the cycles and access costs the dispatch has run so far, RDTSC also by
+  the trace's earlier instructions (`Executor::trace_time_enter`).
+* The device time of an MMIO access in a trace (its region cost) counts
+  against the dispatch's budget, and an access that leaves an interrupt
+  deliverable ends the dispatch at that trace's end
+  (`Executor::mmio_after_access`).
+
+`test_determinism --host-variants` checks this with linking off, NOP padding
+of the host code and a small code cache.  Known limitation: the step model
+(the default under HLE) counts dispatches, so its guest timing still depends
+on trace shape until HLE moves to cycle time.
+
 ### 2.11 Threads
 
 One thread runs a given `Executor`; device threads may raise interrupts,

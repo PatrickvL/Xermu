@@ -69,7 +69,7 @@ void     pushad_helper(GuestContext* ctx);
 void     popad_helper(GuestContext* ctx);
 void     enter_helper(GuestContext* ctx, uint32_t alloc_size, uint32_t nesting);
 void     xlatb_helper(GuestContext* ctx);
-void     rdtsc_helper(GuestContext* ctx);
+void     rdtsc_helper(GuestContext* ctx, uint32_t pre);  // pre: the trace's cycles before it
 void     iret_helper(GuestContext* ctx);
 void     retf_helper(GuestContext* ctx, uint32_t extra_pop);
 

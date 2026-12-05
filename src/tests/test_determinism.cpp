@@ -9,8 +9,16 @@
 // device time, to the step, and the same TSC: what the TLB holds is a host
 // detail, and guest time must not follow it.
 //
+// With --host-variants it runs host_timing.bin (see host_timing.asm: cycle
+// time, no HLE, paging, the PIT interrupting) as it is and with host-code
+// variants: linking off, NOPs in front of every instruction's host code, a
+// 2 MB code cache (frequent flushes).  Under cycle time guest timing is a
+// function of the guest instructions alone, so every variant must give the
+// same results, device time and steps.
+//
 //   test_determinism <determinism.bin>
 //   test_determinism --tlb-sizes <tlb_time.bin>
+//   test_determinism --host-variants <host_timing.bin>
 
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
@@ -96,12 +104,72 @@ int tlb_sizes(const std::vector<uint8_t>& bin) {
     return failures ? 1 : 0;
 }
 
+// host_timing.bin, as under a guest kernel: no HLE handler, cycle time.
+struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryMode mode; };
+
+Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
+    Result r;
+    auto exec = std::make_unique<Executor>();
+    exec->memory_mode = v.mode;
+    exec->code_cache_bytes = v.cache;
+    xbox::XboxOptions opts;
+    opts.device_threads = false;
+    opts.cycle_time = true;
+    std::unique_ptr<xbox::XboxHardware> hw(xbox::xbox_setup(*exec, opts));
+    exec->link_traces  = v.link;
+    exec->ctx.host_pad = v.pad;
+    exec->load_guest(LOAD_PA, bin.data(), bin.size());
+    exec->ctx.gp[GP_ESP] = STACK_TOP;
+    exec->ctx.eflags = 0x0000'0002;
+    const RunExit why = exec->run(LOAD_PA, 2'000'000'000);
+    r.ok = why != RunExit::step_limit && exec->ctx.halted && exec->ctx.gp[GP_EAX] == 0;
+    uint32_t res[4];
+    std::memcpy(res, exec->ram + RESULTS, sizeof res);
+    r.hash = res[0]; r.tsc0 = res[1]; r.tsc1 = res[2]; r.pt0 = res[3];
+    r.device_time = hw->device_time;
+    r.tick_steps  = exec->tick_counter;
+    if (!r.ok)
+        std::printf("  %s: stopped with EAX=%u at EIP=%08X\n", v.name, exec->ctx.gp[GP_EAX], exec->ctx.eip);
+    hw->stop_device_threads();
+    return r;
+}
+
+int host_variants(const std::vector<uint8_t>& bin) {
+    int failures = 0;
+    for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
+        const char* mname = mode == MemoryMode::fastmem ? "fastmem" : "handlers";
+        const Variant vs[] = {
+            { "default",  true,  0,  0,          mode },
+            { "no links", false, 0,  0,          mode },
+            { "pad 7",    true,  7,  0,          mode },
+            { "pad 61",   true,  61, 0,          mode },
+            { "2 MB cache", true, 0, size_t(2) << 20, mode },
+        };
+        Result base{};
+        for (const Variant& v : vs) {
+            const Result r = run_variant(bin, v);
+            if (&v == vs) base = r;
+            // (Result fields: hash = checksum, tsc0 = interrupt hash, tsc1 = interrupts, pt0 = TSC.)
+            const bool same = base.ok && r.ok && r.hash == base.hash && r.tsc0 == base.tsc0 &&
+                              r.tsc1 == base.tsc1 && r.pt0 == base.pt0 &&
+                              r.device_time == base.device_time && r.tick_steps == base.tick_steps;
+            std::printf("  %-8s %-10s: checksum %08X, irq hash %08X, %u irqs, TSC %08X, device time %llu + %u  %s\n",
+                        mname, v.name, r.hash, r.tsc0, r.tsc1, r.pt0, (unsigned long long)r.device_time,
+                        r.tick_steps, same ? "ok" : "FAIL");
+            if (!same) ++failures;
+        }
+    }
+    std::printf("%s\n", failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     const bool tlb = argc >= 3 && std::strcmp(argv[1], "--tlb-sizes") == 0;
-    if (argc < 2 || (argc >= 3 && !tlb)) {
-        std::fprintf(stderr, "usage: test_determinism [--tlb-sizes] <bin>\n");
+    const bool host = argc >= 3 && std::strcmp(argv[1], "--host-variants") == 0;
+    if (argc < 2 || (argc >= 3 && !tlb && !host)) {
+        std::fprintf(stderr, "usage: test_determinism [--tlb-sizes | --host-variants] <bin>\n");
         return 2;
     }
     xlog::set_level(xlog::Level::warning);
@@ -111,6 +179,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (tlb) return tlb_sizes(bin);
+    if (host) return host_variants(bin);
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
         const char* name = mode == MemoryMode::fastmem ? "fastmem" : "handlers";

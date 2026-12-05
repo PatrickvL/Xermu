@@ -355,15 +355,22 @@ inline void emit_write_next_eip_gpreg(Emitter& e, uint8_t gp_idx) {
 // (and above -2^32), all ones once it is, so ECX+1 is zero exactly then:
 //     <charge> ; mov r9, rcx ; mov ecx, [r13+cycles_left+4] ; lea ecx, [rcx+1]
 //     jrcxz out ; mov rcx, r9
+// With cycle time every link is checked, forward ones too: a device tick
+// crossed in a trace is then taken at that trace's end whether the next trace
+// is linked or not, so link state (which code-cache flushes reset) does not
+// move interrupts.
 inline uint8_t* emit_link_slot(Emitter& e, uint32_t target) {
-    const bool budgeted = e.link_back_edges && target <= e.trace_eip;
+    const bool budgeted = e.link_back_edges && (target <= e.trace_eip || e.cycle_time);
     uint8_t* out = nullptr;
     emit_charge_cycles(e, e.cyc_exit);
     if (target == e.trace_eip) e.loop_cycles = e.cyc_committed + e.cyc_exit;
     if (budgeted && e.cycle_time) {
         const int32_t left_hi = (int32_t)offsetof(GuestContext, cycles_left) + 4;
         x64::mov(e, x64::R9, x64::RCX);
-        x64::mov(e, x64::ECX, x64::mem(x64::R13, left_hi));
+        if (e.bmi2 && e.cyc_exit)     // the charge left cycles_left in R10:
+            x64::rorx64(e, x64::RCX, x64::R10, 32);   // no reload of the store
+        else
+            x64::mov(e, x64::ECX, x64::mem(x64::R13, left_hi));
         x64::lea(e, x64::ECX, x64::mem(x64::RCX, 1));
         x64::jrcxz(e); out = e.cur() - 1;                          // JRCXZ out
         x64::mov(e, x64::RCX, x64::R9);

@@ -501,6 +501,7 @@ bool emit_handler_rdtsc(Emitter& e, const ZydisDecodedInstruction& /*insn*/,
     if (save_flags) emit_save_flags(e);
     emit_save_all_gp(e);
     emit_ccall_arg0_ctx(e);
+    emit_ccall_arg1_imm(e, e.cyc_pre);                         // the time of this instruction
     emit_call_abs(e, reinterpret_cast<void*>(rdtsc_helper));  // sets ctx EAX, EDX
     emit_load_all_gp(e);
     if (save_flags) emit_restore_flags(e);

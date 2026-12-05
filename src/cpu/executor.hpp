@@ -826,6 +826,8 @@ struct Executor {
     // moves the device clock by them (charge_io_time).
     // MMIO accesses add to it too (MmioMap::tl_steps).
     uint64_t io_steps_ = 0;
+    size_t   code_cache_bytes = 0;  // 0: CODE_CACHE_BYTES (XERMU_CODE_CACHE_MB overrides); set before init()
+    bool     link_traces = true;  // XERMU_LINK=0: no trace linking (tests: guest state must not change)
     bool     inline_if = true;   // CLI/STI in the trace where exact (if_inline_helper)
     // The STI interrupt shadow: an STI that sets IF (IF was clear) lets an
     // interrupt in only after the next instruction.  The run loop's STI sets
@@ -850,6 +852,43 @@ struct Executor {
     GuestTscFn guest_tsc = nullptr;
     void*      guest_tsc_user = nullptr;
     uint64_t   read_tsc();
+    // Guest time inside a trace (cycle time).  tick_counter holds the steps
+    // at the dispatch's start; a timer read by an instruction in the trace
+    // (RDTSC in the trace, MMIO) sees them moved on by the cycles the
+    // dispatch's earlier traces charged, the device time of its accesses so
+    // far (io_steps_) and `pre`, the cycles of the trace's instructions
+    // before it (RDTSC; 0 for MMIO: the time at the trace's start, or at its
+    // last inline CLI/STI).  Linked or not, a trace then reads the same
+    // time: guest timing depends on the guest instructions only.
+    uint64_t   read_tsc_in_trace(uint32_t pre);
+    void       trace_time_enter(uint32_t pre);
+    void       trace_time_leave() { tick_counter = trace_time_saved_; }
+    uint32_t   trace_time_saved_ = 0;
+    // An MMIO access in a trace that leaves an interrupt deliverable (a
+    // device raised it, IF set): the dispatch ends at the end of this trace,
+    // linked or not, by pushing cycles_left below zero for the link checks.
+    // The device time an MMIO access in a trace takes (its MmioMap cost,
+    // charged after the dispatch with the port I/O) counts against the
+    // dispatch's budget too, so that a device tick it crosses also ends the
+    // dispatch at this trace's end.  Both go into dispatch_bias_, taken back
+    // out of cycles_left after the dispatch.
+    void       mmio_after_access() {
+        const uint64_t io = io_steps_ - trace_io_mark_;
+        if (io) {
+            ctx.cycles_left -= int64_t(io);
+            dispatch_bias_ += int64_t(io);
+        }
+        if (!irq_exit_biased_ && ctx.virtual_if && irq_waiting()) {
+            irq_exit_biased_ = true;
+            ctx.cycles_left -= IRQ_EXIT_BIAS;
+            dispatch_bias_ += IRQ_EXIT_BIAS;
+        }
+    }
+    static constexpr int64_t IRQ_EXIT_BIAS = int64_t(1) << 40;
+    int64_t    dispatch_bias_ = 0;
+    bool       irq_exit_biased_ = false;
+    uint64_t   trace_io_mark_ = 0;
+    MmioMap::TimeHook trace_time_hook_{};
     // Decoded privileged instructions by EIP, checked against their bytes.
     struct PrivilegedDecode {
         uint32_t                eip = 0;

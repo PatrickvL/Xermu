@@ -282,12 +282,16 @@ struct alignas(16) GuestContext {
     // iteration (link_budget).
     bool      cycle_time  = false;
     int64_t   cycles_left = 0;
+    int64_t   cycles_start = 0;   // cycles_left at the dispatch's start
 
     // CLI/STI in the trace (if_inline_helper) instead of a privileged stop,
     // with cycle time only.  The run loop sets inline_if_ok for a dispatch
     // whose budget the next device tick bounds (so a stop would have done
     // nothing else there).
     uint8_t   inline_if_ok = 0;
+    // Tests (XERMU_HOST_PAD): NOPs in front of each guest instruction's host
+    // code, so that host code size changes and guest state must not.
+    uint8_t   host_pad = 0;
 
     // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
     CpuStats* stats = nullptr;

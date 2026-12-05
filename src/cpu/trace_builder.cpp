@@ -100,7 +100,13 @@ static bool writes_memory(const ZydisDecodedInstruction& insn, const ZydisDecode
     return false;
 }
 
-static constexpr size_t MAX_TRACE_BYTES = 65536;
+// Room for the host code of a trace at the guest limits (MAX_INSN_COUNT
+// instructions, Trace::MAX_MEM_SITES memory sites, each with its cold stub):
+// where a trace ends must depend on the guest code alone, never on how many
+// host bytes it took (trace ends are where device ticks and interrupts can
+// land under cycle time).  The host-buffer check in the emit loop is only a
+// safety net, and warns.
+static constexpr size_t MAX_TRACE_BYTES = size_t(1) << 20;
 static constexpr size_t MAX_INSN_COUNT  = 512;
 
 // Arithmetic flags clobbered by the inline SUB/ADD ctx->gp[ESP] in
@@ -270,10 +276,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     if (!emit_buf) { xlog::print(xlog::Level::warning, "[trace] code cache full\n"); return nullptr; }
 
     // The instruction map follows the code in the same allocation.
-    uint32_t insn_map[MAX_INSN_COUNT];
+    uint64_t insn_map[MAX_INSN_COUNT];
     uint32_t num_mapped = 0;
-    Emitter  e(emit_buf, MAX_TRACE_BYTES - sizeof insn_map - 4);
-    static_assert(MAX_TRACE_BYTES <= 0x10000, "insn_map stores 16-bit host offsets");
+    Emitter  e(emit_buf, MAX_TRACE_BYTES - sizeof insn_map - 8);
     e.paging       = (ctx->cr0 & 0x80000000u) != 0;  // CR0.PG at build time
     e.tlb_mask     = ctx->soft_tlb ? ctx->soft_tlb->mask : 0;
     if (ctx->soft_tlb) {
@@ -316,6 +321,13 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         // (emit_translate_r14 + rewrite + epilog), plus its cold stubs
         // (emit_cold_stubs) and those of the instructions before it.
         if (e.pos + e.cold_reserve + 512 + 2048 > e.cap) {
+            static bool warned = false;
+            if (!warned) {
+                warned = true;
+                xlog::print(xlog::Level::warning,
+                            "[trace] host buffer full at %08X: this trace's end depends on host code size\n",
+                            guest_pc);
+            }
             emit_epilog_static(e, guest_pc);
             break;
         }
@@ -374,7 +386,8 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             e.cyc_exit = e.cyc_sum.add(insn, ops);
         }
         e.fault_eip = guest_pc; // for paging fault exit stubs
-        insn_map[num_mapped++] = uint32_t(e.pos) | ((guest_pc - guest_eip) << 16);
+        insn_map[num_mapped++] = uint64_t(e.pos) | (uint64_t(guest_pc - guest_eip) << 32);
+        for (unsigned p = 0; p < ctx->host_pad; ++p) e.emit8(0x90);
         // Flag liveness from Phase 2 (conservative past its scan).
         const bool known = insn_idx < n_insns;
         e.flags_live_in  = !known || meta[insn_idx].flags_live_in;
@@ -752,9 +765,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         if (FILE* f = std::fopen(path, "wb")) { std::fwrite(emit_buf, 1, e.pos, f); std::fclose(f); }
     }
     {
-        const size_t map_at = (e.pos + 3) & ~size_t(3);
+        const size_t map_at = (e.pos + 7) & ~size_t(7);
         std::memcpy(emit_buf + map_at, insn_map, num_mapped * sizeof *insn_map);
-        t->insn_map  = reinterpret_cast<const uint32_t*>(emit_buf + map_at);
+        t->insn_map  = reinterpret_cast<const uint64_t*>(emit_buf + map_at);
         t->num_insns = num_mapped;
         cc.shrink_last(emit_buf, map_at + num_mapped * sizeof *insn_map);
     }

@@ -1241,6 +1241,7 @@ set(TEST_ASM_FILES
     src/tests/spin_reads.asm
     src/tests/determinism.asm
     src/tests/tlb_time.asm
+    src/tests/host_timing.asm
     src/tests/pit_pmtmr.asm
     src/tests/prefetch_nofault.asm
     src/tests/io_cost.asm
@@ -1302,6 +1303,10 @@ if(NASM_EXECUTABLE)
         if(test_name STREQUAL "ide_dma_instant")
             set(runner_args --xbox --ide-timing instant)
         endif()
+        # Cycle time without HLE, as under a guest kernel (host_timing.asm).
+        if(test_name STREQUAL "host_timing")
+            set(runner_args --xbox --no-hle)
+        endif()
         # CLI/STI inline: a PIC and PIT without an HLE handler, as under a
         # guest kernel; also without the Xbox heuristics.
         if(test_name STREQUAL "if_inline")
@@ -1340,6 +1345,12 @@ if(NASM_EXECUTABLE)
         # Guest time does not depend on the soft TLB's size.
         if(test_name STREQUAL "tlb_time")
             add_test(NAME tlb_time_sizes COMMAND test_determinism --tlb-sizes ${bin_file})
+        endif()
+        # Cycle time: guest timing does not depend on the host code (links,
+        # code size, flushes).
+        if(test_name STREQUAL "host_timing")
+            set_tests_properties(${test_name} ${test_name}_handlers PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=1)
+            add_test(NAME host_timing_variants COMMAND test_determinism --host-variants ${bin_file})
         endif()
     endforeach()
 endif()

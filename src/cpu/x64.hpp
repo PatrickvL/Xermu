@@ -233,6 +233,16 @@ template <class Sink> void shrx(Sink& s, Gpr dst, Gpr src, Gpr cnt) {
     s.emit8(0xF7);
     s.emit8(uint8_t(0xC0 | (detail::low3(dst.code()) << 3) | detail::low3(src.code())));
 }
+// RORX r64, r64, imm8 (BMI2; VEX.LZ.F2.0F3A.W1 F0 /r ib): dst = src rotated
+// right by imm, flags kept.
+template <class Sink> void rorx64(Sink& s, Gpr dst, Gpr src, uint8_t imm) {
+    s.emit8(0xC4);
+    s.emit8(uint8_t((detail::ext(dst.code()) ? 0 : 0x80) | 0x40 | (detail::ext(src.code()) ? 0 : 0x20) | 0x03));
+    s.emit8(uint8_t(0x80 | (0xF << 3) | 0x03));            // W1, vvvv = 1111, L0, pp = F2
+    s.emit8(0xF0);
+    s.emit8(uint8_t(0xC0 | (detail::low3(dst.code()) << 3) | detail::low3(src.code())));
+    s.emit8(imm);
+}
 // JRCXZ rel8  (E3 cb)
 template <class Sink> void jrcxz8(Sink& s, int8_t rel) { s.emit8(0xE3); s.emit8(uint8_t(rel)); }
 template <class Sink> void dec(Sink& s, Gpr r) { detail::op_rr(s, r.wide, 0xFF, 1, r.code()); }  // FF /1

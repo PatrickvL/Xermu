@@ -313,7 +313,12 @@ bool Executor::init(MmioMap* mmio) {
     // bypass the device; on Windows that commit never took effect anyway
     // (placeholder ranges can only be replaced through VirtualAlloc2).
 
-    if (!cc.init()) return false;
+    // XERMU_CODE_CACHE_MB=n: a smaller (or larger) code cache, e.g. to test
+    // that frequent flushes change no guest state.
+    size_t cache_bytes = code_cache_bytes ? code_cache_bytes : CODE_CACHE_BYTES;
+    if (const char* env = std::getenv("XERMU_CODE_CACHE_MB"); env && std::atoi(env) > 0)
+        cache_bytes = size_t(std::atoi(env)) << 20;
+    if (!cc.init(cache_bytes)) return false;
 
     // Pre-generate shared MMIO slow-path helpers into the helper page.
     // Cycle time (GuestContext::cycle_time): cycle_time_default, unless
@@ -360,6 +365,8 @@ bool Executor::init(MmioMap* mmio) {
     ctx.link_back_edges = true;
     // XERMU_INLINE_IF=0: CLI/STI always as privileged stops (A/B checks).
     if (const char* env = std::getenv("XERMU_INLINE_IF")) inline_if = std::atoi(env) != 0;
+    if (const char* env = std::getenv("XERMU_LINK")) link_traces = std::atoi(env) != 0;
+    if (const char* env = std::getenv("XERMU_HOST_PAD")) ctx.host_pad = uint8_t(std::atoi(env));
     if (const char* env = std::getenv("XERMU_INSN_TRACE")) {
         if (!std::strcmp(env, "translate"))    insn_trace_ = InsnTrace::translate;
         else if (!std::strcmp(env, "execute")) insn_trace_ = InsnTrace::execute;
@@ -503,10 +510,10 @@ void Executor::exit_after_current_insn(Trace* t, const uint8_t* rip) {
     if (!t->insn_map || rip < t->host_code) return;
     const uint32_t off = uint32_t(rip - t->host_code);
     uint32_t i = 0;  // index of the first instruction starting after rip
-    while (i < t->num_insns && (t->insn_map[i] & 0xFFFF) <= off) ++i;
+    while (i < t->num_insns && uint32_t(t->insn_map[i]) <= off) ++i;
     if (i == 0 || i >= t->num_insns) return;  // the trace ends after this one anyway
-    const uint32_t next_eip = t->guest_eip + (t->insn_map[i] >> 16);
-    uint8_t* next_host = t->host_code + (t->insn_map[i] & 0xFFFF);
+    const uint32_t next_eip = t->guest_eip + uint32_t(t->insn_map[i] >> 32);
+    uint8_t* next_host = t->host_code + uint32_t(t->insn_map[i]);
 
     // Stub: MOV dword [R13 + next_eip], imm32; JMP exception_exit
     // (which saves the guest registers and returns to the run loop).
@@ -1055,6 +1062,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         explicit MmioSteps(uint64_t* s) : saved(MmioMap::tl_steps) { MmioMap::tl_steps = s; }
         ~MmioSteps() { MmioMap::tl_steps = saved; }
     } mmio_steps(&io_steps_);
+    // MmioMap::read/write add the access's cost to io_steps_ before enter.
+    trace_time_hook_ = { [](void* u) {
+                             auto* x = static_cast<Executor*>(u);
+                             x->trace_time_enter(0);
+                         },
+                         [](void* u) {
+                             auto* x = static_cast<Executor*>(u);
+                             x->trace_time_leave();
+                             x->mmio_after_access();
+                             x->trace_io_mark_ = x->io_steps_;
+                         }, this };
     ctx.eip    = entry_eip;
     ctx.halted = false;
     sync_nm();
@@ -1447,7 +1465,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         // taken to that target.
         // (Not for the execute trace: every instruction returns here; nor
         // for a one-instruction trace of the STI shadow, never linked.)
-        if (insn_trace_ != InsnTrace::execute && !step_one) {
+        if (insn_trace_ != InsnTrace::execute && !step_one && link_traces) {
             if (fresh)
                 try_link_trace(t);
             if (prev_trace && prev_exit_slot) {
@@ -1519,6 +1537,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         ctx.link_budget = budget;
         ctx.cycles_left = budget;   // cycle time: the same bound, in cycles
+        ctx.cycles_start = budget;
         // CLI/STI in the trace (if_inline_helper, cycle time): where the
         // budget is the room to the next device tick (not the step limit),
         // and no HLE handler or polling skip watches the stops.
@@ -1528,7 +1547,17 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         ctx.eip         = eip;
         ctx.stop_reason = StopReason::none;
         if (insn_trace_ == InsnTrace::execute) log_executed_insn();
+        if (ctx.cycle_time) {
+            MmioMap::tl_time = &trace_time_hook_;
+            trace_io_mark_ = io_steps_;
+        }
         dispatch_trace(&ctx, t->host_code);
+        MmioMap::tl_time = nullptr;
+        if (dispatch_bias_) {
+            ctx.cycles_left += dispatch_bias_;
+            dispatch_bias_ = 0;
+            irq_exit_biased_ = false;
+        }
 
         // Advance EIP to what the trace exit stub wrote.
         ctx.eip = ctx.next_eip;

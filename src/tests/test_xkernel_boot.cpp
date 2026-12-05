@@ -629,6 +629,9 @@ int main(int argc, char** argv) {
             }
             printf("[test] state eip %08X regs %016llx ram %016llx\n", ex.ctx.eip, (unsigned long long)r,
                    (unsigned long long)h);
+            printf("[test] skipped iterations: delay %llu, counter %llu, poll %llu\n",
+                   (unsigned long long)ex.countdown_skipped, (unsigned long long)ex.counter_loop_skipped,
+                   (unsigned long long)ex.poll_skipped);
             // --ram-dump: the RAM at the stop, to find where two runs differ.
             if (ram_dump)
                 if (FILE* f = fopen(ram_dump, "wb")) { fwrite(ex.phys, 1, ex.ram_size, f); fclose(f); }

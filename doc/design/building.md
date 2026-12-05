@@ -161,6 +161,9 @@ The headless tools always log to the console.
 | `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on under guest kernels, off under HLE) |
 | `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
 | `XERMU_HLE_PAGED_VM=0\|1` | HLE: map user memory through page tables from boot (`1`) or never (`0`); by default page mapping starts when identity reservations run out |
+| `XERMU_LINK=0` | no trace linking (tests: under cycle time guest state must not change) |
+| `XERMU_HOST_PAD=n` | n NOPs in front of each guest instruction's host code (tests: guest state must not change) |
+| `XERMU_CODE_CACHE_MB=n` | code cache size (default 32; small values force frequent flushes, for tests) |
 | `XERMU_CPU_STATS=<seconds>` | log the CPU's costly paths every window and in total: run-loop dispatches by cause (privileged instruction, fault, link budget, unlinked exit, indirect branch; the busiest trace → target pairs in the total), interrupts, device ticks (and those while halted), HLE calls, translations and invalidations, self-checking traces, soft-TLB hits (and those with the guest flags live) and misses, page-straddling accesses, MMIO accesses (busiest regions), host exceptions by cause and the time in the fault handler (`src/cpu/cpu_stats.hpp`) |
 | `XERMU_PERF_MAP=1` | Linux: write `/tmp/perf-<pid>.map` so `perf report` names JIT code by guest EIP (`trace_<eip>`); a code-cache flush reuses host addresses, so profile runs that do not flush |
 | `XERMU_JIT_DUMP=<dir>` | write each trace's host code to `<dir>/<eip>_<n>.bin` (e.g. for `ndisasm -b 64`) |

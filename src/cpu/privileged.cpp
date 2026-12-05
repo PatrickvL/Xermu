@@ -86,6 +86,23 @@ uint32_t Executor::load_segment_base(uint16_t sel) {
 
 // The guest's time-stamp counter: the machine's clock when it provides one
 // (guest_tsc: deterministic, e.g. the Xbox device clock), else the host's.
+void Executor::trace_time_enter(uint32_t pre) {
+    trace_time_saved_ = tick_counter;
+    if (!ctx.cycle_time || !tick_period) return;
+    // Cycles the dispatch's traces charged (the MMIO costs and the interrupt
+    // exit pushed into cycles_left are in io_steps_, or no time at all).
+    const int64_t ran = ctx.cycles_start - (ctx.cycles_left + dispatch_bias_);
+    const uint64_t now = uint64_t(tick_counter) + uint64_t(ran > 0 ? ran : 0) + io_steps_ + pre;
+    tick_counter = uint32_t(std::min<uint64_t>(now, tick_period - 1));
+}
+
+uint64_t Executor::read_tsc_in_trace(uint32_t pre) {
+    trace_time_enter(pre);
+    const uint64_t tsc = read_tsc();
+    trace_time_leave();
+    return tsc;
+}
+
 uint64_t Executor::read_tsc() {
     if (guest_tsc) return guest_tsc(guest_tsc_user);
 #if defined(_MSC_VER) && defined(_M_X64)
