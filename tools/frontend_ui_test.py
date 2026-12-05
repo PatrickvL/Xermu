@@ -145,6 +145,14 @@ def script(other, xkernel, work):
         'keys +Left Ctrl,+Left Shift,-Left Shift,-Left Ctrl', 'expect setting overlay_alt Ctrl+Shift',
         'click hotkey:screenshot_alt', 'keys +Right Alt,-Right Alt,+Right Alt,+P,-P,-Right Alt',
         'expect setting screenshot_alt Alt+P', 'click settings:tab=General', 'settings',
+        # The controller menu offers what the menu bar and the mouse do:
+        # Pause keeps the title paused once it closes, Resume lets it go;
+        # the library over the title: back to it, from the menu too.
+        'menu', 'expect paused yes', 'click menu:Pause', 'wait 1', 'expect paused yes', 'menu',
+        'click menu:Resume', 'expect paused no', 'menu', 'click menu:Show the log',
+        'click menu:Hide the log', 'menu', 'expect paused no', 'key F1', 'expect library over', 'menu', 'click menu:Back to the title',
+        'expect library closed', 'expect paused no', 'menu', 'click menu:Restart...', 'expect confirm open',
+        'click restart:Cancel', 'expect confirm closed', 'expect paused no',
         # The shortcut list: "?" (Shift+/), from the menus; it pauses like
         # the other menus; Esc closes it.
         'key Shift+/', 'expect shortcuts open', 'expect paused yes', 'key Escape', 'expect shortcuts closed',

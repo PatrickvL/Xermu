@@ -3056,6 +3056,7 @@ int main(int argc, char** argv) {
         app.poll_unpack();
         ui.halted = app.state == AppState::Halted;
         ui.paused = app.paused;
+        ui.menu_paused = app.menu_paused;
         ui.shader_progress = app.state == AppState::Starting ? app.nv2a_renderer.pipeline_progress() : -1.0f;
         ui.shader_seconds = float(app.nv2a_renderer.pipeline_build_seconds());
         ui.tray_open = app.state == AppState::Running && app.panel.tray_open();
@@ -3175,6 +3176,13 @@ int main(int argc, char** argv) {
         if (act.quit || app.quit_requested) quit = true;
         if (act.fullscreen) want_fullscreen = true;
         if (act.pause) app.toggle_pause();
+        if (act.menu_pause) {
+            // From the controller menu (which holds the title while open):
+            // Pause keeps it paused once the menu closes, Resume lets it go.
+            if (app.paused && app.menu_paused) app.menu_paused = false;
+            else if (app.paused) { app.background_paused = app.pad_paused = false; app.menu_paused = true; }
+            else app.toggle_pause();
+        }
         if (act.screenshot) app.screenshot_requested = true;
         if (act.library && app.state != AppState::Menu) app.show_library();
         if (act.back_to_title) app.back_to_title();

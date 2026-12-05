@@ -64,6 +64,7 @@ struct UiState {
     bool        running = false;                       // a title is loaded
     bool        halted = false;
     bool        paused = false;
+    bool        menu_paused = false;                   // paused only while a menu is open
     bool        mouse_captured = false;
     std::string title;                                 // running title
     std::string status;                                // last status line
@@ -166,6 +167,7 @@ struct UiState {
         bool stop_title = false;      // stop the title (from the library over it)
         bool fullscreen = false;
         bool pause = false;           // toggle pause
+        bool menu_pause = false;      // the controller menu's Pause / Resume (after the menu closes)
         bool screenshot = false;
         bool settings_changed = false;
         bool library_changed = false; // folders changed: rescan

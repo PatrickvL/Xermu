@@ -142,7 +142,8 @@ bool binding_button(UiState& ui, InputSource& src, bool hotkey, int target, int 
     }
     if (waiting) ImGui::PopStyleColor();
     ImGui::SetItemTooltip(waiting ? "Press a key, mouse button or gamepad control (Esc cancels)"
-                                  : "Click to rebind; right-click for mouse axes or to clear");
+                                  : "Click to rebind; right-click (a controller's Y) for mouse axes or to clear");
+    if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) ImGui::OpenPopup("ctx");
     if (ImGui::BeginPopupContextItem("ctx")) {
         if (ImGui::MenuItem("Clear")) { src = InputSource{}; changed = true; }
         if (!hotkey) {
@@ -815,8 +816,9 @@ bool chord_button(UiState& ui, KeyChord& chord, int action, int slot, float widt
     if (waiting) ImGui::PopStyleColor();
     ImGui::SetItemTooltip(waiting ? "Press a key, with Ctrl / Alt / Shift / %s if you like, or two or more of those "
                                     "alone and let go (Esc cancels)"
-                                  : "Click to rebind; right-click to clear",
+                                  : "Click to rebind; right-click (a controller's Y) to clear",
                           host_os() == HostOs::MacOS ? "Cmd" : host_os() == HostOs::Windows ? "Win" : "Super");
+    if (ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) ImGui::OpenPopup("ctx");
     if (ImGui::BeginPopupContextItem("ctx")) {
         if (ImGui::MenuItem("Clear")) { chord = KeyChord{}; changed = true; }
         ImGui::EndPopup();
@@ -1374,8 +1376,19 @@ void draw_quick_menu(UiState& ui) {
         };
         bool close = false;
         if (ui.running) {
-            if (item("Resume")) close = true;
-            if (btn("Restart")) { ui.confirm_restart = true; close = true; }
+            // Everything the menu bar and the mouse offer, for a controller.
+            if (item(ui.library_over_title ? "Back to the library" : "Back to the game")) close = true;
+            if (!ui.halted) {
+                // Pause: the title stays paused once the menu closes (the
+                // menu holds it meanwhile); not during networked play.
+                const bool user_paused = ui.paused && !ui.menu_paused;
+                const bool can = !ui.networked_play || user_paused;
+                ImGui::BeginDisabled(!can);
+                if (btn(user_paused ? "Resume" : "Pause", can)) { ui.act.menu_pause = true; close = true; }
+                ImGui::EndDisabled();
+                if (!can) ImGui::SetItemTooltip("%s", kPauseOffTip);
+            }
+            if (btn("Restart...")) { ui.confirm_restart = true; close = true; }
             if (btn("Screenshot")) { ui.act.screenshot = true; close = true; }
             if (!ui.halted) {
                 // The front panel: the tray, the next disc of a set, another disc, power.
@@ -1391,7 +1404,13 @@ void draw_quick_menu(UiState& ui) {
                 if (btn(ui.power_pending ? "Powering off..." : "Power off", !ui.power_pending)) { ui.act.power = true; close = true; }
                 ImGui::EndDisabled();
             }
-            if (btn("The library")) { ui.act.library = true; close = true; }
+            if (ui.library_over_title) {
+                if (btn("Back to the title")) { ui.act.back_to_title = true; close = true; }
+                if (btn("Stop the title")) { ui.act.stop_title = true; close = true; }
+            } else if (btn("The library")) {
+                ui.act.library = true;
+                close = true;
+            }
         } else {
             if (item("Open a title or disc image...")) { ui.act.open_xbe = true; close = true; }
             if (btn("Add a library folder...")) { ui.act.browse_folder = true; close = true; }
@@ -1402,6 +1421,10 @@ void draw_quick_menu(UiState& ui) {
         if (btn("Fullscreen on / off")) ui.act.fullscreen = true;
         if (btn(ui.settings->show_overlay ? "Hide FPS" : "Show FPS")) {
             ui.settings->show_overlay = !ui.settings->show_overlay;
+            ui.act.settings_changed = true;
+        }
+        if (btn(ui.settings->show_log ? "Hide the log" : "Show the log")) {
+            ui.settings->show_log = !ui.settings->show_log;
             ui.act.settings_changed = true;
         }
         ImGui::Separator();
@@ -1473,7 +1496,7 @@ void draw_shortcuts(UiState& ui) {
         ImGui::SeparatorText("Controller");
         ImGui::TextUnformatted("Guide, or hold Back + Start: the controller menu");
         ImGui::TextUnformatted("D-pad / left stick: move   A: choose   B: back / close");
-        ImGui::TextUnformatted("X on a binding: more (clear, mouse axes)");
+        ImGui::TextUnformatted("Y on a binding: more (clear, mouse axes)");
         ImGui::Spacing();
         ImGui::TextColored(kDim, "Change the keys under Settings > Hotkeys.");
         if (ImGui::IsWindowAppearing()) ImGui::SetKeyboardFocusHere();
