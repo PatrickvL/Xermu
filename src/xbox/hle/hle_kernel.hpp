@@ -1419,8 +1419,10 @@ struct XbeHeap {
             auto c = vm_clusters.find(chunk);
             // A chunk with scattered pages already (no cluster was free then)
             // stays scattered: a cluster's mapping would cover those pages.
-            bool scattered = false;
-            if (c == vm_clusters.end())
+            // So does one the region does not cover whole: nothing could use
+            // the rest of its cluster.
+            bool scattered = chunk < r.base || r.base + r.size - chunk < 0x10000u;
+            if (c == vm_clusters.end() && !scattered)
                 for (uint32_t q = std::max(chunk, r.base); q - chunk < 0x10000u && q - r.base < r.size; q += 0x1000)
                     if (r.pa[(q - r.base) >> 12]) { scattered = true; break; }
             if (c == vm_clusters.end() && !scattered)

@@ -1252,15 +1252,25 @@ static void test_paged_virtual_memory(Kernel& k) {
     CHECK(k.heap.free_blocks.size() == 1 && k.heap.free_blocks.begin()->second == 0x1000);   // no RAM taken
     CHECK(free_vm(r0, 0, RELEASE) == X_STATUS_SUCCESS);
     k.heap.free_blocks = saved_free;
-    // Reserve 3 pages, commit the middle one: a 64 KB cluster backs it.
+    // A region smaller than 64 KB takes scattered pages: nothing could use
+    // the rest of a cluster.
     CHECK(alloc_vm(0, 0x3000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
+    {
+        const uint32_t small = k.rd32(pb);
+        const uint64_t sc0 = k.heap.vm_scattered_pages;
+        CHECK(alloc_vm(small, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+        CHECK(k.heap.vm_clusters.empty() && k.heap.vm_scattered_pages == sc0 + 1);
+        CHECK(free_vm(small, 0, RELEASE) == X_STATUS_SUCCESS);
+    }
+    // Reserve 64 KB, commit the second page: a 64 KB cluster backs it.
+    CHECK(alloc_vm(0, 0x10000, RESERVE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
     const uint32_t v = k.rd32(pb);
     CHECK(v - USER_PAGED_BASE < USER_PAGED_SIZE && query(v) == RESERVE);
     CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 0);
     CHECK(alloc_vm(v + 0x1000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
     const uint32_t pa1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1234});
     CHECK(pa1 < RAM_SIZE && (pa1 & 0xFFF) == 0x234 && ((pa1 - 0x1000) & 0xFFFF) == 0x234);
-    CHECK(k.heap.vm_clusters.size() == 1 && k.heap.vm_cluster_pages == 1 && k.heap.vm_scattered_pages == 0);
+    CHECK(k.heap.vm_clusters.size() == 1 && k.heap.vm_cluster_pages == 1 && k.heap.vm_scattered_pages == 1);
     CHECK(k.call(ORD_MmIsAddressValid, {v + 0x1000}) == 1 && k.call(ORD_MmIsAddressValid, {v}) == 0);
     CHECK(query(v + 0x1000) == COMMIT && k.rd32(mbi + 12) == 0x1000 && k.rd32(mbi + 4) == v);
     CHECK(query(v) == RESERVE);
@@ -1276,7 +1286,7 @@ static void test_paged_virtual_memory(Kernel& k) {
     k.heap.free_blocks = {{0x00201000u, 0x1000u}, {0x00203000u, 0x1000u}};
     CHECK(alloc_vm(v, 0x2000, COMMIT) == X_STATUS_SUCCESS);
     const uint32_t p0 = k.call(ORD_MmGetPhysicalAddress, {v}), p1 = k.call(ORD_MmGetPhysicalAddress, {v + 0x1000});
-    CHECK(k.heap.vm_scattered_pages == 2 && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
+    CHECK(k.heap.vm_scattered_pages == 3 && p0 != p1 && p0 + 0x1000 != p1 && p0 < RAM_SIZE && p1 < RAM_SIZE);
     const uint32_t word = 0x44332211u;
     CHECK(k.exec.write_guest_block(v + 0xFFE, 4, &word));
     CHECK(k.ram[p0 + 0xFFE] == 0x11 && k.ram[p0 + 0xFFF] == 0x22 && k.ram[p1] == 0x33 && k.ram[p1 + 1] == 0x44);
@@ -1302,7 +1312,7 @@ static void test_paged_virtual_memory(Kernel& k) {
     // Out of RAM: the commit fails and leaves nothing committed.
     CHECK(alloc_vm(v + 0x2000, 0x1000, COMMIT) == 0xC0000017u && query(v + 0x2000) == RESERVE);
     // Release: the pages go back to the allocator, the VA is free.
-    CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x3000);
+    CHECK(free_vm(v, 0, RELEASE) == X_STATUS_SUCCESS && k.rd32(ps) == 0x10000);
     CHECK(k.heap.free_blocks.size() == 2 && query(v) == 0x10000u);
     k.heap.free_blocks = saved_free;
     // MEM_TOP_DOWN takes the highest free VA.
