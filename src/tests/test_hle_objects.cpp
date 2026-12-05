@@ -9,7 +9,8 @@
 // objects, NtClose of handles not in the table, object reference counts,
 // XBE sections, the recorded page protection of contiguous memory and
 // virtual memory regions (partial release, commit state, protection) and
-// PKCS #1 signature checks.
+// PKCS #1 signature checks, and the string initialisers on contiguous
+// memory addresses.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/hle_kernel.hpp"
 
@@ -1507,6 +1508,35 @@ static void test_shutdown(Kernel& k) {
     CHECK(k.rd32(head) == head);
 }
 
+// RtlInitAnsiString / RtlInitUnicodeString / RtlCreateUnicodeString take
+// virtual addresses: a string in contiguous memory (0x80000000 + its
+// physical address) is measured like one in the title's memory.  FIFA 07
+// keeps its save device path ("U:\\") there; an empty result made
+// XGetDiskClusterSize open "" and the title report no free blocks.
+static void test_string_init_contiguous(Kernel& k) {
+    const bool aliases = k.exec.ctx.unpaged_aliases;
+    const uint32_t ram = k.exec.ctx.ram_size;
+    k.exec.ctx.unpaged_aliases = true;
+    k.exec.ctx.ram_size = RAM_SIZE;
+    constexpr uint32_t CONTIG = 0x80000000u;
+    const uint32_t str = SCRATCH + 0x300, ansi = SCRATCH + 0x340, wide = SCRATCH + 0x380;
+    memcpy(k.ram.data() + ansi, "U:\\", 4);
+    const char16_t w[] = u"E:\\a";
+    memcpy(k.ram.data() + wide, w, sizeof w);
+    k.call(ORD_RtlInitAnsiString, {CONTIG | str, CONTIG | ansi});
+    CHECK(k.pops == 2);
+    CHECK(k.rd32(str) == (3u | 4u << 16));           // Length 3, MaximumLength 4
+    CHECK(k.rd32(str + 4) == (CONTIG | ansi));       // the buffer as given
+    k.call(ORD_RtlInitUnicodeString, {str, CONTIG | wide});
+    CHECK(k.rd32(str) == (8u | 10u << 16));
+    CHECK(k.call(ORD_RtlCreateUnicodeString, {CONTIG | str, CONTIG | wide}) == 1);
+    CHECK((k.rd32(str) & 0xFFFF) == 8);
+    const uint32_t copy = k.rd32(str + 4);
+    CHECK(copy && memcmp(k.ram.data() + (copy & ~CONTIG), w, sizeof w) == 0);
+    k.exec.ctx.unpaged_aliases = aliases;
+    k.exec.ctx.ram_size = ram;
+}
+
 int main() {
     const fsys::path root = fsys::temp_directory_path() / ("xermu_hle_objects_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
     fsys::remove_all(root);
@@ -1557,6 +1587,7 @@ int main() {
         test_system_time_and_settings(k);
         test_performance_counter(k);
         test_shutdown(k);
+        test_string_init_contiguous(k);
     }
     fsys::remove_all(root);
     printf("test_hle_objects: %s\n", g_failures ? "FAIL" : "PASS");
