@@ -112,6 +112,7 @@ struct AliasedWindow {
     int         range_count  = 0;
 #ifdef _WIN32
     HANDLE      section      = nullptr;
+    bool        placeholders = false;    // built from placeholders (window_map works)
 #else
     int         memfd        = -1;
 #endif
@@ -137,10 +138,12 @@ using PFN_VirtualAlloc2 = PVOID (WINAPI*)(
 using PFN_MapViewOfFile3 = PVOID (WINAPI*)(
     HANDLE, HANDLE, PVOID, ULONG64, SIZE_T, ULONG, ULONG,
     void*, ULONG);
+using PFN_UnmapViewOfFile2 = BOOL (WINAPI*)(HANDLE, PVOID, ULONG);
 
 struct Win10MemApis {
     PFN_VirtualAlloc2  pVirtualAlloc2  = nullptr;
     PFN_MapViewOfFile3 pMapViewOfFile3 = nullptr;
+    PFN_UnmapViewOfFile2 pUnmapViewOfFile2 = nullptr;
     bool resolved = false;
     bool available = false;
 
@@ -152,6 +155,7 @@ struct Win10MemApis {
         if (!k) return;
         pVirtualAlloc2  = (PFN_VirtualAlloc2) GetProcAddress(k, "VirtualAlloc2");
         pMapViewOfFile3 = (PFN_MapViewOfFile3)GetProcAddress(k, "MapViewOfFile3");
+        pUnmapViewOfFile2 = (PFN_UnmapViewOfFile2)GetProcAddress(k, "UnmapViewOfFile2");
         available = pVirtualAlloc2 && pMapViewOfFile3;
     }
 };
@@ -324,7 +328,9 @@ inline AliasedWindow alloc_window(size_t backing_size, const WindowRange* ranges
     w.section = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE,
                                    section_sz.HighPart, section_sz.LowPart, nullptr);
     if (!w.section) return w;
-    if (!detail::build_with_placeholders(w)) {
+    if (detail::build_with_placeholders(w)) {
+        w.placeholders = true;
+    } else {
         if (detail::build_at_fixed_addresses(w))
             xlog::print(xlog::Level::info, "[mem] fastmem window mapped at fixed addresses (no placeholder support)\n");
     }
@@ -402,10 +408,95 @@ inline void unmap_backing(void* p, size_t size) {
 #endif
 }
 
+// Granularity of window_map / window_unmap for `w`, 0 if they are not
+// available: the host page size on POSIX hosts, 64 KB (the view offset
+// granularity) on Windows with placeholders.
+inline size_t window_map_granule(const AliasedWindow& w) {
+    if (!w.base) return 0;
+#ifdef _WIN32
+    auto& apis = win10_mem_apis();
+    return w.placeholders && apis.pUnmapViewOfFile2 ? 0x10000u : 0u;
+#else
+    const long page = sysconf(_SC_PAGESIZE);
+    return w.memfd >= 0 && page > 0 ? (size_t)page : 0u;
+#endif
+}
+
+// Access a window_map mapping allows.
+enum class WindowProt { none, read, read_write };
+
+namespace detail {
+#ifdef _WIN32
+inline DWORD window_prot_win(WindowProt p) {
+    return p == WindowProt::read_write ? PAGE_READWRITE : p == WindowProt::read ? PAGE_READONLY : PAGE_NOACCESS;
+}
+#else
+inline int window_prot_posix(WindowProt p) {
+    return p == WindowProt::read_write ? PROT_READ | PROT_WRITE : p == WindowProt::read ? PROT_READ : PROT_NONE;
+}
+#endif
+}
+
+// Host page mapping of guest RAM into the window, for callers that keep
+// their own page tables (guest address -> RAM offset) and want fast-path
+// access to what they map.
+//
+// window_map: map [backing_offset, + length) of the RAM backing at window
+// offset `offset`, with access `prot`.  Both offsets and the length must
+// be multiples of window_map_granule(w) (0: not available on this host /
+// window).  The target range must be a gap of the window (inaccessible:
+// not part of its RAM layout, or unmapped by window_unmap).  False on any
+// failure (granule, alignment, the host's mapping limits such as
+// vm.max_map_count): nothing is mapped then, the range stays inaccessible,
+// and the caller keeps its slow path for it.
+// window_protect: change the access of (part of) such a mapping.
+// window_unmap: make such a mapping inaccessible again.  On Windows each
+// window_map makes one view, which is unmapped whole: unmap exactly what
+// one call mapped there.  POSIX unmaps any granule-aligned range.
+inline bool window_map(AliasedWindow& w, uint64_t offset, uint64_t backing_offset, size_t length,
+                       WindowProt prot = WindowProt::read_write) {
+    const size_t g = window_map_granule(w);
+    if (!g || !length || (offset | backing_offset | length) % g || offset + length > WINDOW_SIZE) return false;
+    auto base8 = static_cast<uint8_t*>(w.base);
+#ifdef _WIN32
+    auto& apis = win10_mem_apis();
+    // Cut the piece out of its placeholder, then replace it with a view.
+    if (!VirtualFree(base8 + offset, length, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER)) return false;
+    return apis.pMapViewOfFile3(w.section, nullptr, base8 + offset, backing_offset, length,
+                                MEM_REPLACE_PLACEHOLDER, detail::window_prot_win(prot), nullptr, 0) != nullptr;
+#else
+    return mmap(base8 + offset, length, detail::window_prot_posix(prot), MAP_SHARED | MAP_FIXED, w.memfd,
+                (off_t)backing_offset) != MAP_FAILED;
+#endif
+}
+inline bool window_protect(AliasedWindow& w, uint64_t offset, size_t length, WindowProt prot) {
+    const size_t g = window_map_granule(w);
+    if (!g || (offset | length) % g || offset + length > WINDOW_SIZE) return false;
+    auto base8 = static_cast<uint8_t*>(w.base);
+#ifdef _WIN32
+    DWORD old;
+    return VirtualProtect(base8 + offset, length, detail::window_prot_win(prot), &old) != 0;
+#else
+    return mprotect(base8 + offset, length, detail::window_prot_posix(prot)) == 0;
+#endif
+}
+inline bool window_unmap(AliasedWindow& w, uint64_t offset, size_t length) {
+    const size_t g = window_map_granule(w);
+    if (!g || (offset | length) % g || offset + length > WINDOW_SIZE) return false;
+    auto base8 = static_cast<uint8_t*>(w.base);
+#ifdef _WIN32
+    (void)length;
+    return win10_mem_apis().pUnmapViewOfFile2(GetCurrentProcess(), base8 + offset, MEM_PRESERVE_PLACEHOLDER) != 0;
+#else
+    return mmap(base8 + offset, length, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
+#endif
+}
+
 inline void free_window(AliasedWindow& w) {
     if (!w.base) return;
 #ifdef _WIN32
-    detail::release_pieces(w, w.range_count, WINDOW_SIZE);
+    if (w.placeholders) detail::release_owned_window(w.base);   // also what window_map added
+    else detail::release_pieces(w, w.range_count, WINDOW_SIZE);
     if (w.section) CloseHandle(w.section);
     w.section = nullptr;
 #else

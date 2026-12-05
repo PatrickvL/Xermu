@@ -1309,6 +1309,21 @@ static void test_paged_virtual_memory(Kernel& k) {
     CHECK(alloc_vm(0, 0x10000, RESERVE | 0x100000) == X_STATUS_SUCCESS);
     CHECK(k.rd32(pb) == USER_PAGED_BASE + USER_PAGED_SIZE - 0x10000);
     CHECK(free_vm(k.rd32(pb), 0, RELEASE) == X_STATUS_SUCCESS);
+    // A chunk that got a scattered page while no cluster was free stays
+    // scattered when clusters are free again (a cluster's 64 KB host mapping
+    // would cover the scattered page).
+    CHECK(alloc_vm(0, 0x10000, RESERVE) == X_STATUS_SUCCESS);
+    const uint32_t sc = k.rd32(pb);
+    k.heap.free_blocks = {{0x00205000u, 0x1000u}};
+    CHECK(alloc_vm(sc, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+    k.heap.free_blocks = saved_free;
+    const uint64_t sc_scattered = k.heap.vm_scattered_pages;
+    const size_t sc_clusters = k.heap.vm_clusters.size();
+    CHECK(alloc_vm(sc + 0x1000, 0x1000, COMMIT) == X_STATUS_SUCCESS);
+    CHECK(k.heap.vm_clusters.size() == sc_clusters && k.heap.vm_scattered_pages == sc_scattered + 1);
+    CHECK(k.call(ORD_MmGetPhysicalAddress, {sc}) == 0x00205000u);
+    CHECK(free_vm(sc, 0, RELEASE) == X_STATUS_SUCCESS);
+    k.heap.free_blocks = saved_free;
     // One reservation larger than RAM (a 128 MB heap, Half-Life 2) switches
     // page mapping on by itself; sparse commits take RAM page by page.
     k.heap.vm_paged = false;

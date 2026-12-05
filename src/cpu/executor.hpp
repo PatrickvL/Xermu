@@ -7,6 +7,7 @@
 #include "platform.hpp"
 #include "log.hpp"
 #include <array>
+#include <map>
 #include <atomic>
 #include <cstdint>
 #include <cstddef>
@@ -446,6 +447,37 @@ struct Executor {
                user_map_[(va - USER_PAGED_BASE) >> 12] != 0;
     }
     std::vector<uint32_t> user_map_;
+    // The fast path for page-mapped user memory: [va, va + len) mapped onto
+    // RAM [pa, pa + len) in the fastmem window itself (platform::window_map),
+    // so JIT code reaches it directly instead of faulting into the table
+    // path.  Only where the host can (user_host_granule: 0 if not; va, pa
+    // and len aligned to it); false (the table path stays) otherwise.  Each
+    // call's range is one host mapping; host_unmap_user removes every
+    // mapping that overlaps the range it is given (their other pages go
+    // back to the table path).  A page that code is translated from is
+    // taken off (unhost_code_page): the SMC write watch covers RAM's own
+    // view only.
+    size_t user_host_granule() const { return platform::window_map_granule(fastmem_window); }
+    bool host_map_user(uint32_t va, uint32_t pa, uint32_t len) {
+        const size_t g = user_host_granule();
+        if (!g || va - USER_PAGED_BASE >= USER_PAGED_SIZE || len > USER_PAGED_BASE + USER_PAGED_SIZE - va ||
+            (va | pa | len) & (g - 1) || pa > ram_size || len > ram_size - pa)
+            return false;
+        if (!platform::window_map(fastmem_window, va, pa, len)) return false;
+        user_host_maps_[va] = len;
+        return true;
+    }
+    void host_unmap_user(uint32_t va, uint32_t len) {
+        if (user_host_maps_.empty()) return;
+        auto it = user_host_maps_.upper_bound(va);
+        if (it != user_host_maps_.begin() && std::prev(it)->first + std::prev(it)->second > va) --it;
+        while (it != user_host_maps_.end() && it->first < va + len) {
+            platform::window_unmap(fastmem_window, it->first, it->second);
+            it = user_host_maps_.erase(it);
+        }
+    }
+    void unhost_code_page(uint32_t va) { host_unmap_user(va & ~0xFFFu, 0x1000); }
+    std::map<uint32_t, uint32_t> user_host_maps_;   // VA -> length
     // MMIO callbacks for the paged user range, as the system region's; an
     // access running into the next page takes each byte from its own page.
     static uint32_t user_region_read(uint32_t va, unsigned size, void* user) {

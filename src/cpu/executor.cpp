@@ -329,6 +329,7 @@ bool Executor::init(MmioMap* mmio) {
     ctx.cycle_time    = cycle_time;
     system_map_.clear();   // fresh machine: nothing in the system region
     user_map_.clear();     // nor in the paged user range
+    user_host_maps_.clear();   // went with the old window
     ctx.owner         = this;
     ctx.ibtc          = ibtc_.data();
     ctx.indirect_exit = stubs.indirect_exit;
@@ -1299,6 +1300,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             if (code_pa < ram_size) {
                 const uint32_t page_remain = GUEST_PAGE_SIZE - (code_pa & 0xFFF);
                 code_ptr = rom_buf;
+                if (!user_host_maps_.empty() && in_user_paged(ctx, eip)) {
+                    unhost_code_page(eip);
+                    if (page_remain < 15) unhost_code_page((eip | 0xFFF) + 1);
+                }
                 if (!paging_enabled() && !in_user_paged(ctx, eip)) {
                     code_len = std::min(ram_size - code_pa, page_remain + 15);
                     memcpy(rom_buf, phys + code_pa, code_len);

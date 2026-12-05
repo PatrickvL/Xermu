@@ -101,5 +101,65 @@ int main() {
         if (!ok) ++failures;
         exec->destroy();
     }
+    // The page-mapped user range (Executor::map_user_page): pages scattered
+    // in RAM, reached through the JIT in both modes; an access straddling
+    // two pages that are not adjacent in RAM takes each part from its own
+    // page; an unmapped page floats.  In fastmem, a range mapped into the
+    // window (host_map_user) is reached directly, and a page that code runs
+    // from is taken off the window again (unhost_code_page).
+    for (int variant = 0; variant < 3; ++variant) {
+        const MemoryMode mode = variant == 1 ? MemoryMode::handlers : MemoryMode::fastmem;
+        auto exec = std::make_unique<Executor>();
+        MmioMap mmio;
+        exec->xbox = true;
+        exec->unpaged_aliases = true;
+        exec->memory_mode = mode;
+        if (!exec->init(&mmio)) { std::printf("init (user range) failed\n"); return 1; }
+        mmio.add(USER_PAGED_BASE, USER_PAGED_SIZE, Executor::user_region_read, Executor::user_region_write, exec.get());
+        bool ok = exec->ctx.usermap == nullptr && unpaged_alias(exec->ctx, 0x40001000u) == 0x40001000u;
+        ok = ok && exec->map_user_page(0x40001000u, 0x5000) && exec->map_user_page(0x40002000u, 0x9000);
+        ok = ok && !exec->map_user_page(0x3FFFF000u, 0x5000) && !exec->map_user_page(0x40003000u, exec->ram_size);
+        const uint8_t code[] = {
+            0xC7, 0x05, 0x10, 0x10, 0x00, 0x40, 0x78, 0x56, 0x34, 0x12,  // mov dword [0x40001010], 0x12345678
+            0xA1, 0x10, 0x50, 0x00, 0x00,                                // mov eax, [0x5010]
+            0x8B, 0x1D, 0x10, 0x10, 0x00, 0x40,                          // mov ebx, [0x40001010]
+            0xC7, 0x05, 0xFE, 0x1F, 0x00, 0x40, 0xEF, 0xBE, 0xAD, 0xDE,  // mov dword [0x40001FFE], 0xDEADBEEF (straddles)
+            0x8B, 0x15, 0xFE, 0x1F, 0x00, 0x40,                          // mov edx, [0x40001FFE]
+            0x8B, 0x0D, 0x00, 0x30, 0x00, 0x40,                          // mov ecx, [0x40003000] (unmapped)
+            0xF4,                                                        // hlt
+        };
+        exec->load_guest(0x1000, code, sizeof code);
+        exec->ctx.gp[GP_ESP] = 0x80000;
+        exec->run(0x1000, 1000);
+        ok = ok && exec->ctx.gp[GP_EAX] == 0x12345678u && exec->ctx.gp[GP_EBX] == 0x12345678u &&
+             exec->ctx.gp[GP_EDX] == 0xDEADBEEFu && exec->ctx.gp[GP_ECX] == 0xFFFFFFFFu;
+        uint16_t lo = 0, hi = 0;
+        memcpy(&lo, exec->phys + 0x5FFE, 2);
+        memcpy(&hi, exec->phys + 0x9000, 2);
+        ok = ok && lo == 0xBEEF && hi == 0xDEAD;
+        if (variant == 2 && exec->user_host_granule() && exec->user_host_granule() <= 0x10000) {
+            // A 64 KB cluster at RAM 0x20000 mapped at 0x40020000, on the
+            // window; code there (a copy at its RAM) runs and loses the mapping.
+            for (uint32_t k = 0; k < 0x10000; k += 0x1000) exec->map_user_page(0x40020000u + k, 0x20000 + k);
+            ok = ok && exec->host_map_user(0x40020000u, 0x20000, 0x10000) && exec->user_host_maps_.size() == 1;
+            ok = ok && !exec->host_map_user(0x40031800u, 0x31800, 0x10000);   // not aligned
+            const uint8_t c2[] = {
+                0xC7, 0x05, 0x10, 0x40, 0x02, 0x40, 0x44, 0x33, 0x22, 0x11,  // mov dword [0x40024010], 0x11223344
+                0xA1, 0x10, 0x40, 0x02, 0x00,                                // mov eax, [0x24010]
+                0xF4,
+            };
+            exec->load_guest(0x3000, c2, sizeof c2);
+            exec->run(0x3000, 1000);
+            ok = ok && exec->ctx.gp[GP_EAX] == 0x11223344u && exec->user_host_maps_.size() == 1;
+            const uint8_t c3[] = { 0xB8, 0x99, 0x00, 0x00, 0x00, 0xF4 };   // mov eax, 0x99 / hlt
+            memcpy(exec->phys + 0x28000, c3, sizeof c3);
+            exec->run(0x40028000u, 1000);
+            ok = ok && exec->ctx.gp[GP_EAX] == 0x99u && exec->user_host_maps_.empty();
+        }
+        std::printf("  %-9s user range%s %s\n", mode == MemoryMode::fastmem ? "fastmem" : "handlers",
+                    variant == 2 ? " (window)" : "", ok ? "ok" : "FAIL");
+        if (!ok) ++failures;
+        exec->destroy();
+    }
     return failures ? 1 : 0;
 }

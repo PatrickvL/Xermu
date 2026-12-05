@@ -1403,26 +1403,38 @@ struct XbeHeap {
     // 64 KB granular can map the chunk directly), else scattered 4 KB pages.
     // Clusters by VA chunk, with their count of committed pages.
     struct VmCluster { uint32_t pa, used; };
+    struct VmPiece { uint32_t va, pa, len; };
     std::unordered_map<uint32_t, VmCluster> vm_clusters;
     uint64_t vm_cluster_pages = 0, vm_scattered_pages = 0;   // pages committed each way (statistics)
     // Commit the uncommitted pages of [base, base + size) of paged region
     // `r`: zeroed and mapped.  False (and nothing changed) without RAM.
     bool vm_commit(Executor& exec, VmRegion& r, uint32_t base, uint32_t size, uint32_t protect) {
         std::vector<uint32_t> done;          // pages committed here, to undo
+        std::vector<VmPiece> fresh;          // clusters / pages new here, to map
         for (uint32_t a = base; a - base < size; a += 0x1000) {
             uint32_t& slot = r.pa[(a - r.base) >> 12];
             if (slot) continue;
             const uint32_t chunk = a & ~0xFFFFu;
             uint32_t pa = 0;
             auto c = vm_clusters.find(chunk);
+            // A chunk with scattered pages already (no cluster was free then)
+            // stays scattered: a cluster's mapping would cover those pages.
+            bool scattered = false;
             if (c == vm_clusters.end())
-                if (const uint32_t cl = alloc(0x10000, 0x10000)) c = vm_clusters.emplace(chunk, VmCluster{cl, 0}).first;
+                for (uint32_t q = std::max(chunk, r.base); q - chunk < 0x10000u && q - r.base < r.size; q += 0x1000)
+                    if (r.pa[(q - r.base) >> 12]) { scattered = true; break; }
+            if (c == vm_clusters.end() && !scattered)
+                if (const uint32_t cl = alloc(0x10000, 0x10000)) {
+                    c = vm_clusters.emplace(chunk, VmCluster{cl, 0}).first;
+                    fresh.push_back({chunk, cl, 0x10000});
+                }
             if (c != vm_clusters.end()) {
                 pa = c->second.pa + (a & 0xF000u);
                 ++c->second.used;
                 ++vm_cluster_pages;
             } else if ((pa = alloc(0x1000, 0x1000)) != 0) {
                 ++vm_scattered_pages;
+                fresh.push_back({a, pa, 0x1000});
             } else {
                 for (uint32_t d : done) vm_page_free(exec, r, d);
                 return false;
@@ -1433,7 +1445,31 @@ struct XbeHeap {
             done.push_back(a);
         }
         vm_set_pages(r, base, size, protect);
+        vm_host_map(exec, fresh);
         return true;
+    }
+    // The fast path (Executor::host_map_user) for new clusters (64 KB) and
+    // scattered pages (4 KB), where the host maps that finely: runs adjacent
+    // in VA and in RAM as one mapping, except with 64 KB views (Windows:
+    // a view is unmapped whole).  A mapping that fails leaves its pages on
+    // the table path.
+    uint64_t vm_host_bytes = 0, vm_host_failed = 0;   // statistics
+    void vm_host_map(Executor& exec, const std::vector<VmPiece>& fresh) {
+        const size_t g = exec.user_host_granule();
+        if (!g) return;
+        for (size_t i = 0; i < fresh.size();) {
+            const VmPiece& p = fresh[i];
+            uint32_t len = p.len;
+            size_t j = i + 1;
+            if (g < 0x10000u)
+                for (; j < fresh.size() && fresh[j].len == p.len && fresh[j].va == p.va + len && fresh[j].pa == p.pa + len; ++j)
+                    len += p.len;
+            if (p.len >= g) {
+                if (exec.host_map_user(p.va, p.pa, len)) vm_host_bytes += len;
+                else vm_host_failed += len;
+            }
+            i = j;
+        }
     }
     // Take the RAM away from committed page `a` of paged region `r`.
     void vm_page_free(Executor& exec, VmRegion& r, uint32_t a) {
@@ -1442,8 +1478,13 @@ struct XbeHeap {
         exec.unmap_user_page(a);
         auto c = vm_clusters.find(a & ~0xFFFFu);
         if (c != vm_clusters.end() && slot - c->second.pa < 0x10000u) {
-            if (--c->second.used == 0) { free(c->second.pa); vm_clusters.erase(c); }
+            if (--c->second.used == 0) {
+                exec.host_unmap_user(a & ~0xFFFFu, 0x10000);
+                free(c->second.pa);
+                vm_clusters.erase(c);
+            }
         } else {
+            exec.host_unmap_user(a, 0x1000);
             free(slot);
         }
         slot = 0;
@@ -1684,6 +1725,7 @@ struct XbeHeap {
         vm_va_free = {{USER_PAGED_BASE, USER_PAGED_SIZE}};
         vm_clusters.clear();
         vm_cluster_pages = vm_scattered_pages = 0;
+        vm_host_bytes = vm_host_failed = 0;
         if (const char* e = std::getenv("XERMU_HLE_PAGED_VM"); e && (*e == '0' || *e == '1')) vm_paged_mode = *e - '0';
         else vm_paged_mode = -1;
         vm_paged = vm_paged_mode == 1;
