@@ -229,6 +229,10 @@ inline DisplayMode display_mode(const Nv2aState& nv) {
             m.pitch *= 2;
             m.width = mode_width;
             m.line_shift = 1;
+        } else if (mode_width && mode_width < m.width) {
+            // A pitch wider than the picture (D3D's 720-wide modes: a
+            // 768-pixel pitch): the mode's width is what scans out.
+            m.width = mode_width;
         }
         m.height = m.width >= 1920 ? 1080 : m.width >= 1280 ? 720 : 480;
     } else if (const uint8_t* cr = nv.crtc_cr; cr[0x28] & 3) {
