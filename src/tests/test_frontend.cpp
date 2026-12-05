@@ -1097,6 +1097,20 @@ static void test_hotkeys() {
     CHECK(!settings_from_text("[hotkeys]\nlibrary = Ctrl+\nlibrary_alt = F1\n", bad) && bad.hotkeys[HotkeyAction::Library] == def[HotkeyAction::Library]);
 }
 
+// The window in the background: pause (offline) and the volume.
+static void test_background() {
+    Settings d;
+    CHECK(d.pause_in_background && d.audio_background == "mute");
+    CHECK(background_gain("mute", true) == 0.0f && background_gain("lower", true) == 0.25f);
+    CHECK(background_gain("keep", true) == 1.0f && background_gain("mute", false) == 1.0f);
+    Settings s;
+    s.pause_in_background = false;
+    s.audio_background = "lower";
+    Settings t;
+    CHECK(settings_from_text(settings_to_text(s), t) && !t.pause_in_background && t.audio_background == "lower");
+    CHECK(!settings_from_text("[audio]\nbackground = quiet\n", t) && t.audio_background == "lower");
+}
+
 // Networked play: a NIC with a cable that moved frames within 10 s.
 static void test_netplay() {
     NetPlayWatch w;
@@ -1128,7 +1142,7 @@ static void test_setting_classes() {
     auto cls = [](const char* id) { const SettingInfo* i = setting_info(id); return i ? int(i->cls) : -1; };
     const int imm = int(SettingClass::Immediate), rst = int(SettingClass::Restart), app = int(SettingClass::XermuRestart);
     for (const char* id : {"library_dirs", "av_pack", "display", "audio_device", "audio_volume", "audio_muted",
-                           "audio_output", "ui_scale", "show_overlay", "show_log", "log_level", "ports",
+                           "audio_output", "audio_background", "pause_in_background", "ui_scale", "show_overlay", "show_log", "log_level", "ports",
                            "mouse_sensitivity", "mouse_invert_y", "stick_smoothing", "pad_deadzone", "bindings", "hotkeys"})
         CHECK(cls(id) == imm);
     for (const char* id : {"ram_mb", "pusher", "device_threads", "video_encoder", "dvd", "video_standard", "pal60",
@@ -1197,6 +1211,7 @@ int main() {
     test_present_rect();
     test_hotkeys();
     test_netplay();
+    test_background();
     test_setting_classes();
     test_settings_layout();
     fs::remove_all(dir, ec);

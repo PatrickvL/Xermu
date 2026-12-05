@@ -73,10 +73,13 @@ inline const SettingInfo kSettingInfo[] = {
     {"audio_volume", "Volume", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(audio_volume)},
     {"audio_muted", "Mute", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(audio_muted)},
     {"audio_output", "Speakers", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(audio_output_51)},
+    {"audio_background", "In the background", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(audio_background)},
     {"audio_mode", "Console audio mode", SettingClass::Restart, false, XERMU_SETTING_DIFFERS(audio_mode)},
     // Interface, logging
     {"ui_scale", "UI scale", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(ui_scale)},
     {"show_overlay", "FPS overlay", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(show_overlay)},
+    {"pause_in_background", "Pause in the background", SettingClass::Immediate, false,
+     XERMU_SETTING_DIFFERS(pause_in_background)},
     {"show_log", "Log window", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(show_log)},
     {"log_level", "Log level", SettingClass::Immediate, false, XERMU_SETTING_DIFFERS(log_level)},
     // Network

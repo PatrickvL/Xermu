@@ -795,6 +795,7 @@ static std::string g_audio_device;
 static bool g_audio_51 = false;
 static SdlAudioSink::Probe g_audio_probe;
 static std::string g_audio_notice;                                   // the last notice given
+static bool g_audio_in_background = false;                           // the window has no focus / is minimised
 static std::string audio_settings_changed(const frontend::Settings& settings, frontend::UiState& ui,
                                           bool devices_changed = false) {
     const char* off = std::getenv("XERMU_AUDIO");
@@ -821,7 +822,9 @@ static std::string audio_settings_changed(const frontend::Settings& settings, fr
         }
         g_audio_sink = std::move(sink);
     }
-    g_audio_sink->set_gain(settings.audio_muted ? 0.0f : settings.audio_volume / 100.0f);
+    g_audio_sink->set_gain(settings.audio_muted ? 0.0f
+                                                : settings.audio_volume / 100.0f *
+                                                      frontend::background_gain(settings.audio_background, g_audio_in_background));
     const bool is51 = g_audio_sink->ok() && g_audio_sink->host_channels() == 6;
     xbox::audio_set_surround(is51);
     int channels = g_audio_sink->ok() ? int(std::max<uint32_t>(g_audio_probe.channels, 2)) : 0;
@@ -1000,7 +1003,32 @@ struct App {
         if (now != was) log(now ? "[ui] Networked play: the title keeps running behind the menus, Pause is off"
                                 : "[ui] Networked play ended");
         // The menus do not hold the title during networked play.
-        if (now && menu_paused) { menu_paused = false; set_paused(false); }
+        if (now && (menu_paused || background_paused)) {
+            menu_paused = background_paused = false;
+            set_paused(false);
+        }
+    }
+    // The window went to the background (no focus, minimised) or came back:
+    // offline the title pauses (Settings::pause_in_background) and goes on
+    // when it is back, unless something else paused it; the volume follows
+    // Settings::audio_background (also in network play).
+    bool window_focused = true, window_minimized = false;
+    bool background_paused = false;
+    void window_state_changed() {
+        const bool bg = !window_focused || window_minimized;
+        if (bg == g_audio_in_background) return;
+        g_audio_in_background = bg;
+        if (std::string m = audio_settings_changed(settings, ui); !m.empty()) ui.notify(m);
+        if (bg) {
+            if (settings.pause_in_background && !networked_play() && state == AppState::Running && !paused) {
+                set_paused(true);
+                background_paused = true;
+                log("[ui] Paused: the window is in the background");
+            }
+        } else if (background_paused) {
+            background_paused = false;
+            if (paused && !menu_paused) set_paused(false);
+        }
     }
     // Pause / resume asked for by the user (hotkey, menu bar): not during
     // networked play.
@@ -2162,6 +2190,14 @@ struct ScriptHost : frontend::UiScriptHost {
         if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
         if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
         if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        if (l.verb == "focus") {     // lost | gained | minimized | restored: the window's state, as SDL reports it
+            SDL_Event e{};
+            e.type = l.arg == "lost" ? SDL_EVENT_WINDOW_FOCUS_LOST : l.arg == "gained" ? SDL_EVENT_WINDOW_FOCUS_GAINED
+                   : l.arg == "minimized" ? SDL_EVENT_WINDOW_MINIMIZED : SDL_EVENT_WINDOW_RESTORED;
+            e.window.windowID = SDL_GetWindowID(app.window);
+            SDL_PushEvent(&e);
+            return true;
+        }
         if (l.verb == "netplay") {   // on | off: force networked play; auto: the NIC decides
             app.netplay_forced = l.arg == "on" ? 1 : l.arg == "off" ? 0 : -1;
             return true;
@@ -2643,6 +2679,21 @@ int main(int argc, char** argv) {
             case SDL_EVENT_WINDOW_FOCUS_LOST:
                 app.capture_mouse(false);
                 app.kbm.clear();
+                app.window_focused = false;
+                app.window_state_changed();
+                break;
+            case SDL_EVENT_WINDOW_FOCUS_GAINED:
+                app.window_focused = true;
+                app.window_state_changed();
+                break;
+            case SDL_EVENT_WINDOW_MINIMIZED:
+                app.window_minimized = true;
+                app.window_state_changed();
+                break;
+            case SDL_EVENT_WINDOW_RESTORED:
+            case SDL_EVENT_WINDOW_MAXIMIZED:
+                app.window_minimized = false;
+                app.window_state_changed();
                 break;
             case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
                 swapchain_stale = true;

@@ -503,6 +503,27 @@ void tab_general(UiState& ui) {
     ImGui::SameLine();
     if (ImGui::Checkbox("Mute", &s.audio_muted)) ui.act.settings_changed = ui.act.audio_changed = true;
     {
+        // The window in the background: keep, lower or mute the volume.
+        const char* ids[] = {"keep", "lower", "mute"};
+        const char* labels[] = {"Keep the volume", "Lower it", "Mute"};
+        int cur = 0;
+        for (int i = 0; i < 3; ++i)
+            if (s.audio_background == ids[i]) cur = i;
+        for (int i = 0; i < 3; ++i)
+            if (scripted(std::string("settings:In the background=") + labels[i]) && i != cur) {
+                s.audio_background = ids[i];
+                ui.act.settings_changed = ui.act.audio_changed = true;
+                cur = i;
+            }
+        ImGui::SetNextItemWidth(px(160));
+        if (ImGui::Combo("In the background", &cur, labels, 3)) {
+            s.audio_background = ids[cur];
+            ui.act.settings_changed = ui.act.audio_changed = true;
+        }
+        help_marker("The volume while Xermu's window has no focus or is minimised: as it is, a quarter of it, "
+                    "or muted.  Applies at once.");
+    }
+    {
         // Only what the device can service: 5.1 needs six channels.
         const bool can51 = ui.audio_device_channels >= 6;
         const bool is51 = s.audio_output_51 && can51;
@@ -560,6 +581,13 @@ void tab_general(UiState& ui) {
         snprintf(tip, sizeof tip, "Size of the menus and text (now %.0f%%).  Auto follows the display, at least "
                  "150%% on a Steam Deck or in Steam's Gaming Mode.  Applies at once.", ui.ui_scale * 100.0f);
         help_marker(tip);
+    }
+
+    {
+        if (scripted("settings:Pause in the background")) { s.pause_in_background = !s.pause_in_background; ui.act.settings_changed = true; }
+        if (ImGui::Checkbox("Pause in the background", &s.pause_in_background)) ui.act.settings_changed = true;
+        help_marker("Pause the title while Xermu's window has no focus or is minimised, and go on when it is back.  "
+                    "Never during network play: the other players' games keep running.");
     }
 
     ImGui::SeparatorText("Logging");

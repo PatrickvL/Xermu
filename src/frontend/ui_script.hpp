@@ -21,6 +21,7 @@
 //   settings                  open / close the settings window
 //   pick PATH                 the next file dialog picks PATH
 //   launch PATH               start PATH as the library does (a double-click)
+//   focus lost|gained|minimized|restored   the window's state (as SDL reports it)
 //   netplay on|off|auto       force networked play on / off; auto: the NIC decides
 //   shot PATH                 write the window (with the UI) to PATH (PNG)
 //   wait SECONDS
@@ -75,7 +76,7 @@ public:
         std::istringstream in(text);
         std::string raw;
         int n = 0;
-        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit", "netplay", "shot"};
+        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit", "netplay", "shot", "focus"};
         while (std::getline(in, raw)) {
             ++n;
             std::string t = trim(raw);

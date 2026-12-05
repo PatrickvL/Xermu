@@ -134,10 +134,17 @@ def script(other, xkernel, work):
         # Restart asks first (the bar, the hotkey); Cancel / Esc keep the title.
         'click bar:Restart', 'expect confirm open', 'expect paused yes', 'click restart:Cancel', 'expect confirm closed',
         'expect paused no', 'key F5', 'expect confirm open', 'key Escape', 'expect confirm closed', 'expect state running',
+        # The window in the background pauses the title (offline), back in
+        # front it goes on; a pause of the user's stays.
+        'focus lost', 'expect paused yes', 'focus gained', 'expect paused no',
+        'focus minimized', 'expect paused yes', 'focus restored', 'expect paused no',
+        'key F6', 'expect paused yes', 'focus lost', 'focus gained', 'wait 1', 'expect paused yes', 'key F6',
+        'expect paused no',
         # Networked play (forced here): the menus don't pause, Pause is off.
         'netplay on', 'expect netplay yes', 'key F6', 'expect notice Pause is off', 'expect paused no',
         'key F1', 'expect library over', 'wait 1', 'expect paused no', 'key F1', 'expect library closed',
         'key F2', 'expect settings side', 'wait 1', 'expect paused no', 'key F2', 'expect settings closed',
+        'focus lost', 'wait 1', 'expect paused no', 'focus gained',
         'netplay auto', 'expect netplay no',
         # Hotkeys: eject, close, next disc.
         'key F7', 'expect tray open within 20',

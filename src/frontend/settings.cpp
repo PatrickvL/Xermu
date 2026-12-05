@@ -108,6 +108,8 @@ std::string settings_to_text(const Settings& s) {
     o << "device = " << s.audio_device << "\n";
     o << "volume = " << s.audio_volume << "\n";
     o << "muted = " << fmt_bool(s.audio_muted) << "\n";
+    o << "# background: the window in the background (no focus, minimised): keep, lower (a quarter) or mute\n";
+    o << "background = " << s.audio_background << "\n";
     o << "output = " << (s.audio_output_51 ? "5.1" : "stereo") << "\n";
     o << "mode = " << (s.audio_mode == 2 ? "dolby_digital" : s.audio_mode == 1 ? "surround" : "stereo") << "\n";
     o << "\n[input]\n";
@@ -166,6 +168,8 @@ std::string settings_to_text(const Settings& s) {
     o << "\n[ui]\n";
     o << "show_log = " << fmt_bool(s.show_log) << "\n";
     o << "show_overlay = " << fmt_bool(s.show_overlay) << "\n";
+    o << "# pause_in_background: pause the title while the window has no focus or is minimised (never in network play)\n";
+    o << "pause_in_background = " << fmt_bool(s.pause_in_background) << "\n";
     o << "# ui_scale: percent (100-300), 0 = auto\n";
     o << "ui_scale = " << s.ui_scale << "\n";
     o << "\n[log]\n";
@@ -267,6 +271,10 @@ bool settings_from_text(std::string_view text, Settings& s) {
             if (key == "device") s.audio_device = std::string(v);
             else if (key == "volume") { good = parse_int(v, s.audio_volume); s.audio_volume = std::clamp(s.audio_volume, 0, 100); }
             else if (key == "muted") good = parse_bool(v, s.audio_muted);
+            else if (key == "background") {
+                good = v == "keep" || v == "lower" || v == "mute";
+                if (good) s.audio_background = std::string(v);
+            }
             else if (key == "output") { good = v == "5.1" || v == "stereo"; s.audio_output_51 = v == "5.1"; }
             else if (key == "mode") {
                 good = v == "stereo" || v == "surround" || v == "dolby_digital";
@@ -340,6 +348,7 @@ bool settings_from_text(std::string_view text, Settings& s) {
         } else if (section == "ui") {
             if (key == "show_log") good = parse_bool(v, s.show_log);
             else if (key == "show_overlay") good = parse_bool(v, s.show_overlay);
+            else if (key == "pause_in_background") good = parse_bool(v, s.pause_in_background);
             else if (key == "ui_scale") {
                 good = parse_int(v, s.ui_scale);
                 if (s.ui_scale != 0) s.ui_scale = std::clamp(s.ui_scale, 100, 300);

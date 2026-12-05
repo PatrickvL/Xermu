@@ -148,6 +148,10 @@ struct Settings {
     std::string audio_device;               // "" = system default
     int  audio_volume = 100;                // percent
     bool audio_muted = false;
+    // The window in the background (no focus, or minimised): "keep" the
+    // volume, "lower" it to a quarter, or "mute" (presentation only: also
+    // in network play).
+    std::string audio_background = "mute";
     // Host output: 5.1 from the GP's six channels when the title's audio
     // has them (else stereo as always); presentation only.
     bool audio_output_51 = false;
@@ -170,6 +174,9 @@ struct Settings {
     // UI
     bool show_log = false;
     bool show_overlay = false;   // FPS / emulation speed in a corner
+    // Pause the title while the window has no focus or is minimised, and go
+    // on when it is back (offline only: never during networked play).
+    bool pause_in_background = true;
     int  ui_scale = 0;           // percent, 0 = auto (frontend/host_env.hpp); applies at once
 
     // Logging (frontend/log_config.hpp): default, off, error, warning, info
@@ -177,6 +184,13 @@ struct Settings {
     std::string log_level = "default";
     std::string log_file;
 };
+
+// The volume factor for Settings::audio_background while the window is in
+// the background (1 in front).
+inline float background_gain(const std::string& mode, bool in_background) {
+    if (!in_background) return 1.0f;
+    return mode == "mute" ? 0.0f : mode == "lower" ? 0.25f : 1.0f;
+}
 
 // RAM sizes offered: 64 MB (retail), 128 MB (development kit), 256 MB
 // (upgraded units).
