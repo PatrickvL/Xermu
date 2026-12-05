@@ -809,9 +809,12 @@ bool chord_button(UiState& ui, KeyChord& chord, int action, int slot, float widt
     std::string label = waiting ? "press..." : (chord.empty() ? "-" : chord_display(chord));
     label += "##h";
     if (waiting) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
-    if (ImGui::Button(label.c_str(), ImVec2(width, 0))) ui.rebind = {true, true, action, slot};
+    if (ImGui::Button(label.c_str(), ImVec2(width, 0)) ||
+        scripted(std::string("hotkey:") + kHotkeyInfo[action].id + (slot ? "_alt" : "")))
+        ui.rebind = {true, true, action, slot};
     if (waiting) ImGui::PopStyleColor();
-    ImGui::SetItemTooltip(waiting ? "Press a key, with Ctrl / Alt / Shift / %s if you like (Esc cancels)"
+    ImGui::SetItemTooltip(waiting ? "Press a key, with Ctrl / Alt / Shift / %s if you like, or two or more of those "
+                                    "alone and let go (Esc cancels)"
                                   : "Click to rebind; right-click to clear",
                           host_os() == HostOs::MacOS ? "Cmd" : host_os() == HostOs::Windows ? "Win" : "Super");
     if (ImGui::BeginPopupContextItem("ctx")) {
@@ -1130,6 +1133,10 @@ void draw_settings(UiState& ui) {
             ImGui::Separator();
         }
     }
+    if (scripted("settings:tab=General")) ui.settings_tab = 0;
+    if (scripted("settings:tab=Input")) ui.settings_tab = 1;
+    if (scripted("settings:tab=Hotkeys")) ui.settings_tab = 2;
+    if (scripted("settings:tab=Network")) ui.settings_tab = 3;
     if (ImGui::BeginTabBar("tabs")) {
         auto flags = [&](int tab) { return ui.settings_tab == tab ? ImGuiTabItemFlags_SetSelected : 0; };
         if (ImGui::BeginTabItem("General", nullptr, flags(0))) { tab_general(ui); ImGui::EndTabItem(); }

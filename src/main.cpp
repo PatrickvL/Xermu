@@ -1839,8 +1839,9 @@ struct App {
             if (e.key.scancode == SDL_SCANCODE_ESCAPE) { ui.rebind.active = false; return true; }
             const std::string name = SDL_GetScancodeName(e.key.scancode);
             if (ui.rebind.hotkey) {
-                // A hotkey: the chord, once its key (not a modifier) is down.
-                if (frontend::is_modifier_key(name)) return true;
+                // A hotkey: the chord, once its key (not a modifier) is down;
+                // modifiers alone are kept for their release (KEY_UP).
+                if (frontend::is_modifier_key(name)) { ui.rebind.mods_peak |= key_mods(e.key.mod); return true; }
                 const int a = ui.rebind.target;
                 if (a >= 0 && a < frontend::kHotkeyCount)
                     settings.hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{key_mods(e.key.mod), name};
@@ -1851,8 +1852,21 @@ struct App {
             bind(S::make_key(name));
             return true;
         }
-        case SDL_EVENT_KEY_UP:
+        case SDL_EVENT_KEY_UP: {
+            // Modifiers only (Ctrl+Alt): recorded when the last of them is
+            // released with no other key pressed; a lone one is not a chord.
+            const std::string name = SDL_GetScancodeName(e.key.scancode);
+            if (!ui.rebind.hotkey || !frontend::is_modifier_key(name) || key_mods(e.key.mod) != 0) return true;
+            const uint8_t peak = ui.rebind.mods_peak;
+            ui.rebind.mods_peak = 0;
+            if ((peak & (peak - 1)) == 0) return true;   // none or one modifier: keep waiting
+            const int a = ui.rebind.target;
+            if (a >= 0 && a < frontend::kHotkeyCount)
+                settings.hotkeys.bindings[size_t(a)].slot(ui.rebind.slot) = frontend::KeyChord{peak, ""};
+            ui.rebind.active = false;
+            mark_settings();
             return true;
+        }
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
             return bind(S::mouse_button(e.button.button));
         case SDL_EVENT_MOUSE_WHEEL:
@@ -2223,6 +2237,42 @@ struct ScriptHost : frontend::UiScriptHost {
         if (l.verb == "menu") { app.toggle_quick_menu(); return true; }
         if (l.verb == "settings") { app.ui.show_settings = !app.ui.show_settings; return true; }
         if (l.verb == "pick") { app.script_picks.push_back(l.arg); return true; }
+        if (l.verb == "keys") {      // +Name,-Name,...: keys down (+) and up (-) in order, with the modifier state they make
+            SDL_Keymod mod = SDL_KMOD_NONE;
+            size_t pos = 0;
+            while (pos < l.arg.size()) {
+                size_t comma = l.arg.find(',', pos);
+                if (comma == std::string::npos) comma = l.arg.size();
+                const std::string item = l.arg.substr(pos, comma - pos);
+                pos = comma + 1;
+                if (item.size() < 2 || (item[0] != '+' && item[0] != '-')) { detail = "bad item " + item; return false; }
+                const bool down = item[0] == '+';
+                const SDL_Scancode sc = SDL_GetScancodeFromName(item.c_str() + 1);
+                if (sc == SDL_SCANCODE_UNKNOWN) { detail = "unknown key " + item; return false; }
+                SDL_Keymod bit = SDL_KMOD_NONE;
+                switch (sc) {
+                case SDL_SCANCODE_LCTRL: bit = SDL_KMOD_LCTRL; break;
+                case SDL_SCANCODE_RCTRL: bit = SDL_KMOD_RCTRL; break;
+                case SDL_SCANCODE_LSHIFT: bit = SDL_KMOD_LSHIFT; break;
+                case SDL_SCANCODE_RSHIFT: bit = SDL_KMOD_RSHIFT; break;
+                case SDL_SCANCODE_LALT: bit = SDL_KMOD_LALT; break;
+                case SDL_SCANCODE_RALT: bit = SDL_KMOD_RALT; break;
+                case SDL_SCANCODE_LGUI: bit = SDL_KMOD_LGUI; break;
+                case SDL_SCANCODE_RGUI: bit = SDL_KMOD_RGUI; break;
+                default: break;
+                }
+                mod = down ? SDL_Keymod(mod | bit) : SDL_Keymod(mod & ~bit);   // SDL's state includes the key going down
+                SDL_Event e{};
+                e.type = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+                e.key.windowID = SDL_GetWindowID(app.window);
+                e.key.scancode = sc;
+                e.key.mod = mod;
+                e.key.key = SDL_GetKeyFromScancode(sc, mod, false);
+                e.key.down = down;
+                SDL_PushEvent(&e);
+            }
+            return true;
+        }
         if (l.verb == "pad") {       // attach | detach: a virtual gamepad (SDL's), as if plugged in / pulled
             if (l.arg == "attach") {
                 SDL_VirtualJoystickDesc desc;

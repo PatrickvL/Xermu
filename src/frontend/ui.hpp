@@ -23,6 +23,7 @@ struct RebindRequest {
     bool hotkey = false;
     int  target = 0;     // PadTarget, or the HotkeyAction
     int  slot = 0;       // the binding's slot (hotkeys: 0 primary, 1 alternative)
+    uint8_t mods_peak = 0;   // hotkeys: the modifiers held so far (a modifiers-only chord on release)
 };
 
 // The scripted UI test's next click (frontend/ui_script.hpp): the widget

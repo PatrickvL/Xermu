@@ -140,6 +140,11 @@ def script(other, xkernel, work):
         'focus minimized', 'expect paused yes', 'focus restored', 'expect paused no',
         'key F6', 'expect paused yes', 'focus lost', 'focus gained', 'wait 1', 'expect paused yes', 'key F6',
         'expect paused no',
+        # Hotkeys: a modifiers-only chord is recorded when the last modifier is let go.
+        'settings', 'click settings:tab=Hotkeys', 'click hotkey:overlay_alt',
+        'keys +Left Ctrl,+Left Shift,-Left Shift,-Left Ctrl', 'expect setting overlay_alt Ctrl+Shift',
+        'click hotkey:screenshot_alt', 'keys +Right Alt,-Right Alt,+Right Alt,+P,-P,-Right Alt',
+        'expect setting screenshot_alt Alt+P', 'click settings:tab=General', 'settings',
         # The shortcut list: "?" (Shift+/), from the menus; it pauses like
         # the other menus; Esc closes it.
         'key Shift+/', 'expect shortcuts open', 'expect paused yes', 'key Escape', 'expect shortcuts closed',

@@ -21,6 +21,7 @@
 //   settings                  open / close the settings window
 //   pick PATH                 the next file dialog picks PATH
 //   launch PATH               start PATH as the library does (a double-click)
+//   keys +Left Ctrl,+Left Alt,-Left Alt,-Left Ctrl   keys down (+) / up (-) in order
 //   pad attach|detach         plug in / pull a virtual gamepad (SDL's)
 //   focus lost|gained|minimized|restored   the window's state (as SDL reports it)
 //   netplay on|off|auto       force networked play on / off; auto: the NIC decides
@@ -37,7 +38,8 @@
 //                             confirmation), settings: closed|full|side (side:
 //                             the right 65 %, translucent), netplay: yes|no (with its badge))
 //   click widgets also: bar:Restart, bar:Pause, restart:Restart|Cancel,
-//                             settings:Restart now
+//                             settings:Restart now, settings:tab=Hotkeys,
+//                             hotkey:<action id>[_alt] (start recording it)
 //   quit                      end, passed
 // Any line may end in "within SECONDS" (default 15): its limit.
 //
@@ -77,7 +79,7 @@ public:
         std::istringstream in(text);
         std::string raw;
         int n = 0;
-        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit", "netplay", "shot", "focus", "pad"};
+        static const char* kVerbs[] = {"key", "click", "menu", "settings", "pick", "launch", "wait", "expect", "quit", "netplay", "shot", "focus", "pad", "keys"};
         while (std::getline(in, raw)) {
             ++n;
             std::string t = trim(raw);
