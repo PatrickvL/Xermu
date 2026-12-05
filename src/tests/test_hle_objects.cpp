@@ -308,6 +308,8 @@ static void test_query_information(Kernel& k) {
     CHECK(k.rd32(info) == 2 && k.rd32(info + 4) == 3);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 1 /*FileFsVolumeInformation*/}) == X_STATUS_SUCCESS);
     CHECK(k.rd32(iosb + 4) == 17);
+    CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 16, 5 /*FileFsAttributeInformation*/}) == X_STATUS_SUCCESS);
+    CHECK(k.rd32(info + 8) == 4 && memcmp(k.ram.data() + info + 12, "GDFX", 4) == 0);
     k.wr32(iosb, 0x5A5A5A5Au);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 18, 1}) == INFO_LENGTH_MISMATCH);
     CHECK(k.call(ORD_NtQueryVolumeInformationFile, {h, iosb, info, 24, 2 /*FileFsLabelInformation*/}) == INVALID_INFO_CLASS);

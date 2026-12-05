@@ -2089,7 +2089,11 @@ inline bool hle_fs_ordinal(Executor& exec, XbeHeap* heap, uint32_t ordinal) {
             mem.wr32(info + 4, 42);                              // MaximumComponentNameLength
             mem.wr32(info + 8, 4);                               // FileSystemNameLength
             if (len < 16) { status = 0x80000005u; written = 12; break; }  // STATUS_BUFFER_OVERFLOW
-            memcpy(gptr(exec, info + 12), cdrom ? "CDFS" : "FATX", 4);
+            // The title media as a game disc's file system names itself
+            // (GDFX; not checked on a console).  Conker: Live and Reloaded
+            // polls GetVolumeInformation("D:\") until the name is GDFX, FATX
+            // or UDFX.
+            memcpy(gptr(exec, info + 12), cdrom ? "GDFX" : "FATX", 4);
             written = 16;
             break;
         default:
