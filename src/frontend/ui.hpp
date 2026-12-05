@@ -56,6 +56,7 @@ struct UiState {
     // Networked play (frontend/netplay.hpp): the library and the settings
     // do not pause the title, Pause is off, the fairness settings are locked.
     bool networked_play = false;
+    bool netplay_badge_shown = false;   // the badge was drawn (draw_overlay), for the scripted test
     // The settings the running title started with (Restart-class settings
     // that differ are pending: settings_class.hpp); nullptr: no title.
     const Settings* started_with = nullptr;

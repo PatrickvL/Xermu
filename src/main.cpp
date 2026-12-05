@@ -2204,9 +2204,11 @@ struct ScriptHost : frontend::UiScriptHost {
             detail = d;
             return arg == now;
         }
-        if (what == "netplay") {  // yes | no
-            detail = std::string("netplay ") + (app.networked_play() ? "yes" : "no");
-            return arg == (app.networked_play() ? "yes" : "no");
+        if (what == "netplay") {  // yes | no (and its badge drawn as well)
+            const bool on = app.networked_play() && app.ui.netplay_badge_shown;
+            detail = std::string("netplay ") + (app.networked_play() ? "yes" : "no") +
+                     (app.ui.netplay_badge_shown ? ", badge shown" : ", no badge");
+            return arg == (on ? "yes" : "no") && (on || !app.ui.netplay_badge_shown);
         }
         if (what == "state") {
             const char* now = app.state == AppState::Menu ? "menu" : app.state == AppState::Running ? "running"

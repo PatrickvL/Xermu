@@ -1151,7 +1151,19 @@ bool begin_corner(const char* id, int corner, float y_offset = 0) {
 }  // namespace
 
 void draw_overlay(UiState& ui) {
+    ui.netplay_badge_shown = false;
     if (!ui.running) return;
+    // Networked play: a badge in the top-left corner (below the menu bar),
+    // over the title and over the library alike; it explains why Pause is
+    // off and some settings are locked.
+    if (ui.networked_play) {
+        if (begin_corner("##netplay", 0)) {
+            ImGui::TextColored(kAccent, "Network play");
+            ImGui::TextColored(kDim, "No pause; fairness settings locked");
+        }
+        ImGui::End();
+        ui.netplay_badge_shown = true;
+    }
     if (ui.settings->show_overlay) {
         if (begin_corner("##overlay", 1)) {
             ImGui::Text("%.0f FPS", ui.host_fps);
