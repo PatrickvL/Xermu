@@ -8,8 +8,11 @@
 //      host pointer, zero copy); otherwise it is a mirror that render()
 //      refreshes from guest RAM, and the ranges the GPU wrote (recorded by
 //      the GPU) are copied back afterwards.
-//   2. The PFIFO DMA pusher runs on the GPU: a compute shader is the only
-//      consumer of the push buffer.  It walks [DMA_GET, DMA_PUT) in RAM
+//   2. The PFIFO DMA pusher is one GLSL source (pushbuf_parse.glsl) run
+//      either on the CPU (Nv2aCpuPusher, the source compiled as C++) or as
+//      a compute shader; PusherMode Auto (the default) measures both per
+//      title and keeps the faster.  Either way it is the only consumer of
+//      the push buffer.  It walks [DMA_GET, DMA_PUT) in RAM
 //      (jumps, calls, method headers), keeps the PGRAPH state, and performs
 //      the side effects the guest CPU waits on (SET_REFERENCE, NOTIFY,
 //      semaphore release).  While a renderer drives the pusher,

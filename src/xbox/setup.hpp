@@ -793,10 +793,11 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     // changes with device ticks): the PM timer counts within a tick too.
     if (const char* ff = std::getenv("XERMU_POLL_FF")) exec.poll_fast_forward = std::atoi(ff) != 0;
 
-    // NV2A PFIFO: The GPU compute shader is the sole method dispatcher.
-    // The NV2A thread is disabled — it would race with the compute shader
-    // by advancing DMA_GET before the shader can see push buffer data.
-    // Guest-visible DMA_GET is maintained by reading back from the GPU buffer.
+    // NV2A PFIFO: the renderer's push buffer parser (on the CPU or the GPU,
+    // src/gpu/nv2a_cpu_pusher.hpp / pushbuf_parse.glsl) is the sole method
+    // dispatcher.  The NV2A thread is disabled: it would race with the
+    // parser by advancing DMA_GET before the parser sees the push buffer
+    // data.  Guest-visible DMA_GET comes back from the parser's state.
     // hw->nv2a_thread.start(&hw->nv2a, hw->ram, hw->ram_size);
 
     return hw;

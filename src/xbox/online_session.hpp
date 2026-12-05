@@ -17,8 +17,11 @@
 //    the device clock is held to the wall clock (RealtimePacer) instead of
 //    running ahead on a fast host (the frontend's emulation thread does that
 //    offline too; xermu_capture only online); there is no fast-forward;
-//  * still allows presentation-only enhancements (render scale, texture or
-//    mesh replacement) that change neither guest code nor guest timing.
+//  * still allows presentation-only enhancements (render scale, and later
+//    upscaling, anti-aliasing and filtering) that change neither guest code
+//    nor guest timing and reveal nothing new.  Planned enhancements that
+//    could give an advantage (widescreen / FOV patches, texture or mesh
+//    replacement packs) are to be disabled while online, with a notice.
 //
 // A title on disk that is already modified (an XBE whose sections do not
 // match the digests in its headers) gets a warning before it goes online,
