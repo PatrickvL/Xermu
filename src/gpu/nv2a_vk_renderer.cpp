@@ -1273,11 +1273,15 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
     cai.commandPool = cmd_pool;
     cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-    cai.commandBufferCount = 1;
-    vk_check(vkAllocateCommandBuffers(device, &cai, &cmd_render), "command buffer");
+    cai.commandBufferCount = SUBMIT_SLOTS;
+    vk_check(vkAllocateCommandBuffers(device, &cai, cmd_slots), "command buffer");
     VkFenceCreateInfo fci = {};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-    vk_check(vkCreateFence(device, &fci, nullptr, &frame_fence), "fence");
+    for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
+    cmd_render = cmd_slots[0];
+    frame_fence = slot_fences[0];
+    if (const char* e = getenv("XERMU_VK_SUBMIT_DEPTH"))
+        submit_depth = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, SUBMIT_SLOTS);
     profiler.init(device, physical, queue_family, ITERATIONS_PER_SUBMIT);
 
     // Timestamps for the submission time budget (submit_target_ns); without
@@ -1295,7 +1299,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             VkQueryPoolCreateInfo qi = {};
             qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
             qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qi.queryCount = 3;
+            qi.queryCount = 3 * SUBMIT_SLOTS;
             if (vkCreateQueryPool(device, &qi, nullptr, &submit_ts_pool) != VK_SUCCESS) submit_ts_pool = VK_NULL_HANDLE;
             submit_ns_per_tick = props.limits.timestampPeriod;
             submit_ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
@@ -1305,7 +1309,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         if (const char* e = getenv("XERMU_VK_SUBMIT_MS")) submit_target_ns = std::max(1.0, atof(e)) * 1e6;
         raster_ns_per_vertex = submit_target_ns / RASTER_CHUNK_START;
     }
-    return cmd_render && frame_fence;
+    return cmd_slots[SUBMIT_SLOTS - 1] && slot_fences[SUBMIT_SLOTS - 1];
 }
 
 void Nv2aVkRenderer::destroy() {
@@ -1319,7 +1323,9 @@ void Nv2aVkRenderer::destroy() {
     if (submit_ts_pool) vkDestroyQueryPool(device, submit_ts_pool, nullptr);
     submit_ts_pool = VK_NULL_HANDLE;
     destroy_ram_buffer();
-    if (frame_fence)      vkDestroyFence(device, frame_fence, nullptr);
+    for (VkFence& f : slot_fences)
+        if (f) { vkDestroyFence(device, f, nullptr); f = VK_NULL_HANDLE; }
+    frame_fence = VK_NULL_HANDLE;
     if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);
     if (pushbuf_pipeline) vkDestroyPipeline(device, pushbuf_pipeline, nullptr);
     if (surface_pipeline) vkDestroyPipeline(device, surface_pipeline, nullptr);
@@ -1721,20 +1727,22 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // A lost device (gpu_fault.hpp) ends all submits; the fence wait runs
     // in 2 s slices, logging the first overrun, until the work finishes or
     // the device is lost.
-    auto submit_and_wait = [&]() {
-        if (gpu_fault::device_lost()) return;
+    auto submit_slot = [&](uint32_t s) -> bool {
+        if (gpu_fault::device_lost()) return false;
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd_render;
-        vkResetFences(device, 1, &frame_fence);
-        const VkResult sr = vkQueueSubmit(queue, 1, &si, frame_fence);
-        if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return; }
+        si.pCommandBuffers = &cmd_slots[s];
+        vkResetFences(device, 1, &slot_fences[s]);
+        const VkResult sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
+        if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return false; }
         vk_check(sr, "submit");
-        if (sr != VK_SUCCESS) return;
+        return sr == VK_SUCCESS;
+    };
+    auto wait_slot = [&](uint32_t s) {
         constexpr uint64_t kSliceNs = 2'000'000'000ull;
         for (uint32_t slice = 1;; ++slice) {
-            const VkResult wr = vkWaitForFences(device, 1, &frame_fence, VK_TRUE, kSliceNs);
+            const VkResult wr = vkWaitForFences(device, 1, &slot_fences[s], VK_TRUE, kSliceNs);
             if (wr == VK_TIMEOUT) {
                 gpu_fault::report_fence_timeout("NV2A renderer fence", 2.0 * slice);
                 if (gpu_fault::fence_wait_gives_up("the NV2A renderer's vkWaitForFences", 2.0 * slice)) break;
@@ -1744,14 +1752,15 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else vk_check(wr, "fence wait");
             break;
         }
-        fs_collect();
     };
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
     if (!rt_initialized) {
-        // GENERAL layout for the render target's whole life.
+        // GENERAL layout for the render target's whole life.  (No
+        // submission is in flight between renders: slot 0.)
+        cmd_render = cmd_slots[0];
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
         VkImageMemoryBarrier ib = {};
@@ -1776,59 +1785,129 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             barrier_all(cmd_render);
         }
         vkEndCommandBuffer(cmd_render);
-        submit_and_wait();
+        if (submit_slot(0)) wait_slot(0);
+        fs_collect();
         rt_initialized = true;
     }
 
-    // One submission: record(cmd) between the profiler's marks, then wait.
-    // With timestamps (see submit_target_ns): 0 at the start, 1 between
-    // its raster part and its parse (raster_done()), 2 at the end; after
-    // the wait, the GPU time of each part (< 0: not measured).
+    // One submission: record(cmd) between the profiler's marks, submit it,
+    // and (wait) wait for it and every earlier one.  With timestamps (see
+    // submit_target_ns): 0 at the start, 1 between its raster part and its
+    // parse (raster_done()), 2 at the end, per slot; when a submission
+    // completes, the GPU time of each part (< 0: not measured).
+    //
+    // Pipelining (submit_depth 2): only the earlier raster parts of a batch
+    // (raster_parts) go without waiting.  They read the batch's state that
+    // the CPU wrote before the first part and change nothing the CPU reads,
+    // and the queue runs them in order behind full barriers: the GPU does
+    // the same work in the same order, without idling while the CPU waits
+    // and records the next part.  The batch's last part waits for all, so
+    // the next parse, the RAM write-back and the guest see finished work as
+    // before.
     double raster_ns = -1, parse_ns = -1, total_ns = -1;
     bool raster_marked = false;
+    uint32_t ts_base = 0;   // the recording slot's first timestamp
+    struct Flight {
+        bool busy = false, split = false;
+        uint32_t taken = 0;   // a raster part's list vertices (0: not a raster part)
+        DrawRange range;
+    };
+    Flight flight[SUBMIT_SLOTS];
+    uint32_t next_slot = 0;
     auto raster_done = [&] {
         if (!submit_ts_pool) return;
-        vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, 1);
+        vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, ts_base + 1);
         raster_marked = true;
     };
-    auto submission = [&](uint32_t slots, auto&& record) {
+    // Slot s's submission finished: fold in its measurements.
+    auto complete = [&](uint32_t s) {
+        Flight& f = flight[s];
+        if (!f.busy) return;
+        f.busy = false;
+        auto t_wait = profiler.now();
+        wait_slot(s);
+        profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_wait);
+        profiler.end_submit(s);
+        raster_ns = parse_ns = total_ns = -1;
+        uint64_t ts[3];
+        const uint32_t b = s * 3;
+        // (No WAIT_BIT: after the fence the results are there; after a
+        // failed submit they never come, and the read returns VK_NOT_READY.)
+        const VkQueryResultFlags qf = VK_QUERY_RESULT_64_BIT;
+        if (submit_ts_pool &&
+            vkGetQueryPoolResults(device, submit_ts_pool, b + 0, 1, 8, &ts[0], 8, qf) == VK_SUCCESS &&
+            vkGetQueryPoolResults(device, submit_ts_pool, b + 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
+            total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
+            parse_ns = total_ns;   // (without a raster part: all of it)
+            if (f.split && vkGetQueryPoolResults(device, submit_ts_pool, b + 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
+                raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
+                parse_ns  = double((ts[2] - ts[1]) & submit_ts_mask) * submit_ns_per_tick;
+            }
+        }
+        if (!f.taken) return;
+        const DrawRange& r = f.range;
+        if (trace && raster_ns > 2 * submit_target_ns)
+            xlog::print(xlog::Level::trace, "[nv2a_vk]   raster part %.1f ms: draws %u+%u, list vertices %u (from %u, to %d), surface %ux%u\n",
+                        raster_ns * 1e-6, r.first, r.count, f.taken, r.head, int(r.tail_end),
+                        c->batch_surface[5], c->batch_surface[6]);
+        // The time per list vertex: the highest seen, decaying slowly
+        // (titles mix cheap batches with a few that cover the screen
+        // many times over: Halo - Combat Evolved's first 5000 steps
+        // have parts of ~60 list vertices that take 100 ms on an Intel
+        // Xe).  (Pipelined: the next part is sized before this one's
+        // measurement.)
+        if (raster_ns >= 0) {
+            raster_ns_per_vertex = std::max(raster_ns / f.taken, raster_ns_per_vertex * RASTER_COST_DECAY);
+            raster_chunk = uint32_t(std::clamp(submit_target_ns / raster_ns_per_vertex, 6.0, double(RASTER_CHUNK_MAX)));
+        }
+    };
+    // Every submission in flight, oldest first; then nothing on the GPU
+    // uses the retired pipelines.
+    auto drain = [&] {
+        for (uint32_t k = 0; k < SUBMIT_SLOTS; ++k) complete((next_slot + k) % SUBMIT_SLOTS);
+        fs_collect();
+    };
+    auto submission = [&](uint32_t slots, auto&& record, bool wait = true, uint32_t taken = 0,
+                          const DrawRange* range = nullptr) {
+        const uint32_t s = next_slot;
+        complete(s);   // the slot's previous submission (the oldest)
+        cmd_render = cmd_slots[s];
+        frame_fence = slot_fences[s];
+        ts_base = s * 3;
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
         if (submit_ts_pool) {
-            vkCmdResetQueryPool(cmd_render, submit_ts_pool, 0, 3);
-            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, 0);
+            vkCmdResetQueryPool(cmd_render, submit_ts_pool, ts_base, 3);
+            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, ts_base + 0);
         }
         raster_marked = false;
         c->loop_budget = loop_budget();
-        profiler.begin_submit(cmd_render, slots);
+        profiler.begin_submit(cmd_render, slots, s);
         barrier_all(cmd_render);   // host writes → GPU
         record();
         profiler.end_commands(cmd_render);
         const bool split = raster_marked;
         if (submit_ts_pool)
-            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, 2);
+            vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, ts_base + 2);
         vkEndCommandBuffer(cmd_render);
         auto t_submit = profiler.now();
         const auto t_measure = measure_gpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
-        submit_and_wait();
-        const double wall_ns = measure_gpu ? std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count() : 0.0;
-        profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
-        profiler.end_submit();
-        raster_ns = parse_ns = total_ns = -1;
-        uint64_t ts[3];
-        // (No WAIT_BIT: after the fence the results are there; after a
-        // failed submit they never come, and the read returns VK_NOT_READY.)
-        const VkQueryResultFlags qf = VK_QUERY_RESULT_64_BIT;
-        if (submit_ts_pool &&
-            vkGetQueryPoolResults(device, submit_ts_pool, 0, 1, 8, &ts[0], 8, qf) == VK_SUCCESS &&
-            vkGetQueryPoolResults(device, submit_ts_pool, 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
-            total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
-            parse_ns = total_ns;   // (without a raster part: all of it)
-            if (split && vkGetQueryPoolResults(device, submit_ts_pool, 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
-                raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
-                parse_ns  = double((ts[2] - ts[1]) & submit_ts_mask) * submit_ns_per_tick;
-            }
+        if (submit_slot(s)) {
+            flight[s].busy = true;
+            flight[s].split = split;
+            flight[s].taken = taken;
+            if (range) flight[s].range = *range;
         }
+        profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_submit);
+        next_slot = (s + 1) % SUBMIT_SLOTS;
+        // (Auto's GPU measurement times whole submissions: unpipelined.)
+        if (wait || submit_depth < 2 || measure_gpu) {
+            drain();
+        } else {
+            raster_ns = parse_ns = total_ns = -1;
+            return;
+        }
+        const double wall_ns = measure_gpu ? std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count() : 0.0;
         // Auto's GPU parse cost (see pusher_mode): the parse part of a
         // submission with raster passes, a parse-only submission whole
         // (without timestamps: the whole submission either way).
@@ -1880,26 +1959,16 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             }
             r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
+            // The last part waits for all of the batch's parts (see
+            // submission).
             submission(store ? 1 + last(~0u) : 1, [&] {
                 record_iteration(cmd_render, 0, false, true, &r, load, store);
                 raster_done();
                 if (store) last(1u);
-            });
-            if (trace && raster_ns > 2 * submit_target_ns)
-                xlog::print(xlog::Level::trace, "[nv2a_vk]   raster part %.1f ms: draws %u+%u, list vertices %u (from %u, to %d), surface %ux%u\n",
-                            raster_ns * 1e-6, r.first, r.count, taken, r.head, int(r.tail_end),
-                            c->batch_surface[5], c->batch_surface[6]);
-            // The time per list vertex: the highest seen, decaying slowly
-            // (titles mix cheap batches with a few that cover the screen
-            // many times over: Halo - Combat Evolved's first 5000 steps
-            // have parts of ~60 list vertices that take 100 ms on an Intel
-            // Xe).
-            if (raster_ns >= 0 && taken > 0) {
-                raster_ns_per_vertex = std::max(raster_ns / taken, raster_ns_per_vertex * RASTER_COST_DECAY);
-                raster_chunk = uint32_t(std::clamp(submit_target_ns / raster_ns_per_vertex, 6.0, double(RASTER_CHUNK_MAX)));
-            }
+            }, store, taken, &r);
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
+        drain();   // (a lost device ends the loop early)
         texcache.end_batch();
     };
     // After a parse: the batch's draw count if its raster passes have

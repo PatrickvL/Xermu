@@ -79,19 +79,33 @@ struct Nv2aVkProfiler {
         qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
         qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
         qi.queryCount = iters * (PHASES + 1) + 2;   // + the submission's first and last command
-        if (vkCreateQueryPool(device, &qi, nullptr, &ts_pool) != VK_SUCCESS) {
-            ts_pool = VK_NULL_HANDLE;
-            return false;
-        }
+        // One set of pools per submission slot (submissions in flight, see
+        // Nv2aVkRenderer::SUBMIT_SLOTS).
+        for (uint32_t k = 0; k < SLOTS; ++k)
+            if (vkCreateQueryPool(device, &qi, nullptr, &ts_pools[k]) != VK_SUCCESS) {
+                for (uint32_t j = 0; j < k; ++j) vkDestroyQueryPool(device, ts_pools[j], nullptr);
+                for (VkQueryPool& q : ts_pools) q = VK_NULL_HANDLE;
+                ts_pool = VK_NULL_HANDLE;
+                return false;
+            }
         if (stats_feature_enabled()) {
             qi.queryType = VK_QUERY_TYPE_PIPELINE_STATISTICS;
             qi.queryCount = iters;
             qi.pipelineStatistics = VK_QUERY_PIPELINE_STATISTIC_VERTEX_SHADER_INVOCATIONS_BIT |
                                     VK_QUERY_PIPELINE_STATISTIC_CLIPPING_PRIMITIVES_BIT |
                                     VK_QUERY_PIPELINE_STATISTIC_FRAGMENT_SHADER_INVOCATIONS_BIT;
-            if (vkCreateQueryPool(device, &qi, nullptr, &stats_pool) != VK_SUCCESS)
-                stats_pool = VK_NULL_HANDLE;
+            bool ok = true;
+            for (uint32_t k = 0; k < SLOTS; ++k)
+                if (vkCreateQueryPool(device, &qi, nullptr, &stats_pools[k]) != VK_SUCCESS) {
+                    stats_pools[k] = VK_NULL_HANDLE;
+                    ok = false;
+                }
+            if (!ok)
+                for (VkQueryPool& q : stats_pools)
+                    if (q) { vkDestroyQueryPool(device, q, nullptr); q = VK_NULL_HANDLE; }
         }
+        ts_pool = ts_pools[0];
+        stats_pool = stats_pools[0];
         xlog::print(xlog::Level::trace, "[gpu-profile] on: %s, timestamp %.2f ns/tick, %u bits, pipeline stats %s, "
                                         "window %.1f s\n", props.deviceName, ns_per_tick, valid_bits,
                     stats_pool ? "on" : "off", requested_interval());
@@ -104,18 +118,23 @@ struct Nv2aVkProfiler {
         Totals t = total;
         t.add(window);   // the open window
         report("total", t, std::chrono::duration<double>(clock::now() - start).count());
-        vkDestroyQueryPool(device, ts_pool, nullptr);
-        if (stats_pool) vkDestroyQueryPool(device, stats_pool, nullptr);
+        for (VkQueryPool& q : ts_pools) if (q) { vkDestroyQueryPool(device, q, nullptr); q = VK_NULL_HANDLE; }
+        for (VkQueryPool& q : stats_pools) if (q) { vkDestroyQueryPool(device, q, nullptr); q = VK_NULL_HANDLE; }
         ts_pool = stats_pool = VK_NULL_HANDLE;
     }
 
     bool on() const { return ts_pool != VK_NULL_HANDLE; }
 
     // --- Recording (cmd is outside a render pass for all of these) ---
-    // (`n` iterations in this submission, at most those given to init())
-    void begin_submit(VkCommandBuffer cmd, uint32_t n) {
+    // (`n` iterations in this submission, at most those given to init();
+    // `slot` = its submission slot: the queries of a slot still in flight
+    // stay untouched)
+    void begin_submit(VkCommandBuffer cmd, uint32_t n, uint32_t slot = 0) {
         if (!on()) return;
-        submit_iters = n < iters ? n : iters;
+        slot %= SLOTS;
+        ts_pool = ts_pools[slot];
+        stats_pool = stats_pools[slot];
+        submit_iters = slot_iters[slot] = n < iters ? n : iters;
         vkCmdResetQueryPool(cmd, ts_pool, 0, iters * (PHASES + 1) + 2);
         if (stats_pool) vkCmdResetQueryPool(cmd, stats_pool, 0, iters);
         vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, ts_pool, iters * (PHASES + 1));
@@ -139,13 +158,15 @@ struct Nv2aVkProfiler {
     }
 
     // --- After the submission's fence: fold its queries in ---
-    void end_submit() {
+    void end_submit(uint32_t slot = 0) {
         if (!on()) return;
-        const uint32_t iters = submit_iters;   // the queries written
+        slot %= SLOTS;
+        const VkQueryPool tsp = ts_pools[slot], stp = stats_pools[slot];
+        const uint32_t iters = slot_iters[slot];   // the queries written
         uint32_t n = iters * (PHASES + 1);
         uint64_t ts[256];
         if (n > 256) return;
-        if (vkGetQueryPoolResults(device, ts_pool, 0, n, sizeof ts, ts, sizeof(uint64_t),
+        if (vkGetQueryPoolResults(device, tsp, 0, n, sizeof ts, ts, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) != VK_SUCCESS)
             return;
         for (uint32_t i = 0; i < iters; ++i)
@@ -158,17 +179,17 @@ struct Nv2aVkProfiler {
         window.iterations += iters;
         window.submits += 1;
         uint64_t span[2];
-        if (vkGetQueryPoolResults(device, ts_pool, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
+        if (vkGetQueryPoolResults(device, tsp, this->iters * (PHASES + 1), 2, sizeof span, span, sizeof(uint64_t),
                                   VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
         {
             const double ns = double((span[1] - span[0]) & tick_mask) * ns_per_tick;
             window.span_ns += ns;
             if (ns > window.max_span_ns) window.max_span_ns = ns;
         }
-        if (stats_pool) {
+        if (stp) {
             uint64_t st[64 * 3];
             if (iters <= 64 &&
-                vkGetQueryPoolResults(device, stats_pool, 0, iters, sizeof st, st, 3 * sizeof(uint64_t),
+                vkGetQueryPoolResults(device, stp, 0, iters, sizeof st, st, 3 * sizeof(uint64_t),
                                       VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS)
                 for (uint32_t i = 0; i < iters; ++i) {   // results in bit order
                     window.vs += st[i * 3 + 0];
@@ -271,10 +292,16 @@ private:
     }
 
     VkDevice    device     = VK_NULL_HANDLE;
-    VkQueryPool ts_pool    = VK_NULL_HANDLE;
+public:
+    static constexpr uint32_t SLOTS = 2;
+private:
+    VkQueryPool ts_pools[SLOTS]    = {};
+    VkQueryPool stats_pools[SLOTS] = {};
+    VkQueryPool ts_pool    = VK_NULL_HANDLE;   // the recording slot's (begin_submit)
     VkQueryPool stats_pool = VK_NULL_HANDLE;
     uint32_t    iters      = 0;
     uint32_t    submit_iters = 0;
+    uint32_t    slot_iters[SLOTS] = {};
     float       ns_per_tick = 1.0f;
     uint64_t    tick_mask  = ~0ull;
     Totals      window, total, at_render;

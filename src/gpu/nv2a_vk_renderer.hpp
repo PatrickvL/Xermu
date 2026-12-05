@@ -500,8 +500,17 @@ struct Nv2aVkRenderer {
 
     // --- Submission ---
     VkCommandPool    cmd_pool         = VK_NULL_HANDLE;
+    // Submission slots: the later raster parts of a batch (see render())
+    // are submitted while the earlier ones still run, up to submit_depth
+    // submissions in flight (1: each submission waited for at once;
+    // XERMU_VK_SUBMIT_DEPTH=1|2 pins it, default 2).  cmd_render is the
+    // slot being recorded.
+    static constexpr uint32_t SUBMIT_SLOTS = Nv2aVkProfiler::SLOTS;
+    VkCommandBuffer  cmd_slots[SUBMIT_SLOTS]  = {};
+    VkFence          slot_fences[SUBMIT_SLOTS] = {};
     VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;
-    VkFence          frame_fence      = VK_NULL_HANDLE;
+    VkFence          frame_fence      = VK_NULL_HANDLE;   // (the recording slot's)
+    uint32_t         submit_depth     = 2;
     uint32_t         frame_id         = 0;
     Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)
 
@@ -683,7 +692,7 @@ struct Nv2aVkRenderer {
     static constexpr uint32_t RASTER_CHUNK_MAX   = 1u << 16;
     static constexpr uint32_t PARSE_BUDGET_MAX   = 1u << 17;
     static constexpr uint32_t PARSE_BUDGET_MIN   = 1u << 12;
-    VkQueryPool submit_ts_pool     = VK_NULL_HANDLE;   // 3 timestamps (none: no timing, fixed limits)
+    VkQueryPool submit_ts_pool     = VK_NULL_HANDLE;   // 3 timestamps per slot (none: no timing, fixed limits)
     double      submit_ns_per_tick = 0;
     uint64_t    submit_ts_mask     = 0;
     uint32_t    raster_chunk       = RASTER_CHUNK_START;
