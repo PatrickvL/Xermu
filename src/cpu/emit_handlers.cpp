@@ -374,6 +374,17 @@ bool emit_memory_form(Emitter& e, const ZydisDecodedInstruction& insn,
         emit_call_abs(e, reinterpret_cast<void*>(fpu_pointers_clear_helper));
         emit_load_all_gp(e);
     }
+    // FXSAVE runs as the host's 64-bit form, which also stores XMM8-15
+    // (bytes 288-415 of the image, reserved in the guest's 32-bit layout):
+    // host values, left there by whatever host code ran last (device code
+    // on the CPU thread, so XERMU_DEVICE_THREADS changed guest RAM).  They
+    // are cleared first: the guest's image gets zeros there.  Whether a
+    // Pentium III leaves those bytes alone instead is untested.
+    //     xorps xmm8, xmm8 ... xorps xmm15, xmm15
+    if (insn.mnemonic == ZYDIS_MNEMONIC_FXSAVE)
+        for (uint8_t r = 0; r < 8; ++r) {
+            e.emit8(0x45); e.emit8(0x0F); e.emit8(0x57); e.emit8(uint8_t(0xC0 | (r << 3) | r));
+        }
     const HighByteResolve resolve(e, insn, ops);
     if (!emit_ea_to_r14(e, ops[mem_idx])) return false;
     emit_guest_access(e, guest_access_of(ops[mem_idx]));

@@ -67,11 +67,20 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
         // per dispatch only what the run loop's C++ code uses: MXCSR and
         // XMM0-7 (the guest can only name XMM0-7).
 #ifdef _WIN32
-        // XMM6/7 are callee-saved on Windows: keep the host's (32 bytes
-        // keep RSP = 0 mod 16 inside the trace).
-        "sub $32, %%rsp\n\t"
+        // XMM6-15 are callee-saved on Windows: keep the host's (160 bytes
+        // keep RSP = 0 mod 16 inside the trace).  XMM8-15 too: a guest
+        // FXRSTOR runs as the host's 64-bit form and loads them.
+        "sub $160, %%rsp\n\t"
         "movups %%xmm6, (%%rsp)\n\t"
         "movups %%xmm7, 16(%%rsp)\n\t"
+        "movups %%xmm8, 32(%%rsp)\n\t"
+        "movups %%xmm9, 48(%%rsp)\n\t"
+        "movups %%xmm10, 64(%%rsp)\n\t"
+        "movups %%xmm11, 80(%%rsp)\n\t"
+        "movups %%xmm12, 96(%%rsp)\n\t"
+        "movups %%xmm13, 112(%%rsp)\n\t"
+        "movups %%xmm14, 128(%%rsp)\n\t"
+        "movups %%xmm15, 144(%%rsp)\n\t"
 #endif
         "ldmxcsr " CTX_STR_(CTX_ASM_GUEST_MXCSR) "(%%r13)\n\t"
         "movups " CTX_STR_(CTX_ASM_GUEST_XMM0) "(%%r13), %%xmm0\n\t"
@@ -134,7 +143,15 @@ void dispatch_trace([[maybe_unused]] GuestContext* ctx,
 #ifdef _WIN32
         "movups (%%rsp), %%xmm6\n\t"
         "movups 16(%%rsp), %%xmm7\n\t"
-        "add $32, %%rsp\n\t"
+        "movups 32(%%rsp), %%xmm8\n\t"
+        "movups 48(%%rsp), %%xmm9\n\t"
+        "movups 64(%%rsp), %%xmm10\n\t"
+        "movups 80(%%rsp), %%xmm11\n\t"
+        "movups 96(%%rsp), %%xmm12\n\t"
+        "movups 112(%%rsp), %%xmm13\n\t"
+        "movups 128(%%rsp), %%xmm14\n\t"
+        "movups 144(%%rsp), %%xmm15\n\t"
+        "add $160, %%rsp\n\t"
 #endif
 
         // ---- Epilog: restore host registers ------------------------------

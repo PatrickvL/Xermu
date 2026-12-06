@@ -58,11 +58,20 @@ dispatch_trace PROC
     mov     r12, QWORD PTR [r13+CTX_JIT_BASE]      ; R12 = ctx->jit_base
     mov     r14, rsi                        ; Stash host_code in R14
 
-    ; XMM6/7 are callee-saved on Windows: keep the host's (32 bytes keep
-    ; RSP = 0 mod 16 inside the trace)
-    sub     rsp, 32
-    movups  XMMWORD PTR [rsp],      xmm6
-    movups  XMMWORD PTR [rsp + 16], xmm7
+    ; XMM6-15 are callee-saved on Windows: keep the host's (160 bytes keep
+    ; RSP = 0 mod 16 inside the trace).  XMM8-15 too: a guest FXRSTOR runs
+    ; as the host's 64-bit form and loads them.
+    sub     rsp, 160
+    movups  XMMWORD PTR [rsp],       xmm6
+    movups  XMMWORD PTR [rsp + 16],  xmm7
+    movups  XMMWORD PTR [rsp + 32],  xmm8
+    movups  XMMWORD PTR [rsp + 48],  xmm9
+    movups  XMMWORD PTR [rsp + 64],  xmm10
+    movups  XMMWORD PTR [rsp + 80],  xmm11
+    movups  XMMWORD PTR [rsp + 96],  xmm12
+    movups  XMMWORD PTR [rsp + 112], xmm13
+    movups  XMMWORD PTR [rsp + 128], xmm14
+    movups  XMMWORD PTR [rsp + 144], xmm15
 
     ; Guest MXCSR and XMM0-7
     ldmxcsr DWORD PTR [r13 + CTX_GUEST_MXCSR]
@@ -124,7 +133,15 @@ dispatch_trace PROC
     ldmxcsr DWORD PTR [r13 + CTX_HOST_MXCSR]
     movups  xmm6, XMMWORD PTR [rsp]
     movups  xmm7, XMMWORD PTR [rsp + 16]
-    add     rsp, 32
+    movups  xmm8, XMMWORD PTR [rsp + 32]
+    movups  xmm9, XMMWORD PTR [rsp + 48]
+    movups  xmm10, XMMWORD PTR [rsp + 64]
+    movups  xmm11, XMMWORD PTR [rsp + 80]
+    movups  xmm12, XMMWORD PTR [rsp + 96]
+    movups  xmm13, XMMWORD PTR [rsp + 112]
+    movups  xmm14, XMMWORD PTR [rsp + 128]
+    movups  xmm15, XMMWORD PTR [rsp + 144]
+    add     rsp, 160
 
     ; Restore callee-saved registers
     pop     rsi

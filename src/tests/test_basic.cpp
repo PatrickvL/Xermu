@@ -346,6 +346,59 @@ static bool test_fpu_memory_store() {
 }
 
 // ===========================================================================
+// Test 6: FXSAVE leaves no host XMM8-15 in the guest's image
+// ===========================================================================
+// FXSAVE runs as the host's 64-bit form, which also stores XMM8-15 (bytes
+// 288-415, reserved in the guest's 32-bit image).  Host code on the CPU
+// thread (here a hook) leaves a pattern in them; the guest's image must get
+// zeros there, not the pattern.
+//   0x6000: JMP 0x6010
+//   0x6010: (hooked: fills host XMM8-15, continues at 0x6020)
+//   0x6020: FXSAVE [0x7000]
+//           RET
+
+static const uint8_t test6_code[] = {
+    0xEB, 0x0E,                                 // 0x6000: JMP 0x6010
+};
+static const uint8_t test6_tail[] = {
+    0x0F, 0xAE, 0x05, 0x00, 0x70, 0x00, 0x00,   // 0x6020: FXSAVE [0x7000]
+    0xC3,                                       //         RET
+};
+
+static void test6_hook(Executor& e, uint32_t, void*) {
+#if defined(__x86_64__) && !defined(_MSC_VER)
+    alignas(16) static const uint8_t pat[16] = { 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA,
+                                                 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA };
+    __asm__ volatile("movaps %0, %%xmm8\n\tmovaps %0, %%xmm9\n\tmovaps %0, %%xmm10\n\tmovaps %0, %%xmm11\n\t"
+                     "movaps %0, %%xmm12\n\tmovaps %0, %%xmm13\n\tmovaps %0, %%xmm14\n\tmovaps %0, %%xmm15"
+                     : : "m"(pat) : "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15");
+#endif
+    e.ctx.eip = 0x6020;
+}
+
+static bool test_fxsave_host_xmm() {
+    printf("=== Test 6: FXSAVE stores no host XMM8-15 ===\n");
+
+    MmioMap mmio = make_mmio();
+    auto exec = std::make_unique<Executor>();
+    if (!setup_exec(*exec, mmio, 0x6000, test6_code, sizeof(test6_code)))
+        return false;
+    exec->load_guest(0x6020, test6_tail, sizeof(test6_tail));
+    memset(exec->ram + 0x7000, 0x55, 512);
+    exec->add_hook(0x6010);
+    exec->on_hook = test6_hook;
+
+    exec->run(0x6000, 100'000);
+
+    bool zero = true;
+    for (uint32_t i = 288; i < 416; ++i) zero &= exec->ram[0x7000 + i] == 0;
+    printf("  image bytes 288-415 %s\n", zero ? "zero" : "not zero");
+    printf("  %s\n", zero ? "PASS" : "FAIL");
+    exec->destroy();
+    return zero;
+}
+
+// ===========================================================================
 
 int main() {
     bool all_pass = true;
@@ -359,6 +412,8 @@ int main() {
     all_pass &= test_fpu_register_ops();
     printf("\n");
     all_pass &= test_fpu_memory_store();
+    printf("\n");
+    all_pass &= test_fxsave_host_xmm();
 
     printf("\n%s\n", all_pass ? "ALL PASS" : "SOME FAILED");
     return all_pass ? 0 : 1;
