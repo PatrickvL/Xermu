@@ -1961,6 +1961,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint32_t* host_state = cpu_pusher ? cpu_parser.host_state() : nullptr;
         texcache.prepare_batch(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, guest_ram,
                                ram_bytes);
+        if (watch_draw_reads)
+            texcache.watch_sources(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, ram_bytes);
         do {
             DrawRange r;
             r.first = d;

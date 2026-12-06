@@ -443,6 +443,22 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     if (info.is_write && vwin_pa == ~0u) {
         uint32_t ram_pa = phys_pa != ~0u ? phys_pa : exec->ram_pa_of_window_offset(fault_addr - base);
         if (phys_pa != ~0u) exec->phys_write_faults.fetch_add(1, std::memory_order_relaxed);
+        // GPU work pending that may read the page (Executor::gpu_flush):
+        // leave the trace before the store, which runs again after the
+        // flush (and then lifts the watch below).  Only a store from JIT
+        // code on the CPU thread can wait.
+        if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
+            !tl_smc_step.exec) {
+            auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
+            const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
+            const uint32_t geip = t ? t->guest_eip_at(jit_rip) : ~0u;
+            if (geip != ~0u && geip != exec->gpu_flush_eip_ && exec->gpu_flush_wanted(exec->gpu_flush_user)) {
+                exec->ctx.next_eip    = geip;
+                exec->ctx.stop_reason = StopReason::gpu_flush;
+                regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
+                return Result::resume;
+            }
+        }
         // A host cache's RAM watch (watch_ram_writes): note the store and
         // lift it; then as below.
         const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa);

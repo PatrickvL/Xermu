@@ -804,6 +804,40 @@ struct Executor {
     // write watch protect it, which the caller handles).
     bool ram_watch_written(uint32_t pa);
     std::atomic<uint64_t> ram_watch_faults{0};   // stores that lifted a watch
+    // Pending GPU work before a store (the NV2A: draws read guest RAM when
+    // they run, later than on hardware).  A store from JIT code on the CPU
+    // thread into a RAM-watched page, while gpu_flush_wanted says GPU work
+    // is pending, leaves the trace before it (StopReason::gpu_flush); the
+    // run loop calls gpu_flush, then the store runs again and lifts the
+    // watch as usual.  gpu_flush_wanted runs in the fault handler: it only
+    // reads.  REP MOVS / STOS runs flush before they store
+    // (gpu_flush_before_store); stores from elsewhere (other C helpers, HLE,
+    // device threads) only lift the watch.
+    bool (*gpu_flush_wanted)(void* user) = nullptr;
+    void (*gpu_flush)(void* user)        = nullptr;
+    void* gpu_flush_user                 = nullptr;
+    uint32_t gpu_flush_eip_ = ~0u;   // the store just flushed for: not again (fault handler)
+    // The pages draws read (the NV2A renderer: its textures): watched as by
+    // watch_ram_writes, and marked.  A store lifts the watch as usual (the
+    // draws queued so far have run, or run first: gpu_flush); a draw queued
+    // after it may read the page again, so rearm_gpu_reads() (at each push
+    // buffer kick) watches the marked pages lifted since again.
+    void watch_gpu_reads(uint32_t pa, uint32_t size);
+    void rearm_gpu_reads();
+    static constexpr uint8_t GPU_READ = 1, GPU_READ_LISTED = 2;   // ram_gpu_read_ (0: not marked)
+    std::atomic<uint8_t>  ram_gpu_read_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    std::vector<uint32_t> gpu_lifted_;   // marked pages lifted since the last rearm (under ram_watch_mutex_)
+    std::vector<uint32_t> gpu_rearm_;    // (rearm_gpu_reads(): the list being re-armed)
+    // A C helper on the CPU thread about to store into [pa, pa + size) of
+    // RAM (REP MOVS / STOS runs): the same, before its stores.
+    void gpu_flush_before_store(uint32_t pa, uint32_t size) {
+        if (!gpu_flush_wanted || !size) return;
+        for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
+            if (ram_write_watched(p)) {
+                if (gpu_flush_wanted(gpu_flush_user)) gpu_flush(gpu_flush_user);
+                return;
+            }
+    }
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store
     // (writable), held open for a host write until the next trace boundary

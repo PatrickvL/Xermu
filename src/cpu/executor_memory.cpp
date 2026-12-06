@@ -279,6 +279,34 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
     }
 }
 
+void Executor::watch_gpu_reads(uint32_t pa, uint32_t size) {
+    if (!size || pa >= ram_size) return;
+    if (size > ram_size - pa) size = ram_size - pa;
+    const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
+    {
+        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+        // Each page is listed at most once (GPU_READ_LISTED): the fault
+        // handler never grows the list.
+        if (gpu_lifted_.capacity() < RAM_PAGES) { gpu_lifted_.reserve(RAM_PAGES); gpu_rearm_.reserve(RAM_PAGES); }
+        for (uint32_t n = first; n <= last; ++n)
+            if (!ram_gpu_read_[n].load(std::memory_order_relaxed)) ram_gpu_read_[n].store(GPU_READ, std::memory_order_relaxed);
+    }
+    watch_ram_writes(pa, size);
+}
+
+// (CPU thread, possibly inside the fault handler of the kick's MMIO store:
+// no allocation, the two lists keep their capacity.)
+void Executor::rearm_gpu_reads() {
+    {
+        std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+        if (gpu_lifted_.empty()) return;
+        for (uint32_t p : gpu_lifted_) ram_gpu_read_[p >> 12].store(GPU_READ, std::memory_order_relaxed);
+        gpu_lifted_.swap(gpu_rearm_);
+    }
+    for (uint32_t p : gpu_rearm_) watch_ram_writes(p, 0x1000u);
+    gpu_rearm_.clear();
+}
+
 void Executor::ram_host_write(uint32_t pa) {
     const uint32_t n = pa >> 12;
     if (n >= RAM_PAGES) return;
@@ -316,6 +344,10 @@ bool Executor::ram_watch_written(uint32_t pa) {
     ram_write_gen_[n].fetch_add(1, std::memory_order_acq_rel);
     ram_watch_faults.fetch_add(1, std::memory_order_relaxed);
     const bool lift = !is_code_page(n << 12) && !watch_armed(n << 12);
+    if (ram_gpu_read_[n].load(std::memory_order_relaxed) == GPU_READ) {
+        ram_gpu_read_[n].store(GPU_READ_LISTED, std::memory_order_relaxed);
+        gpu_lifted_.push_back(n << 12);   // (within the capacity reserved: at most one entry per page)
+    }
     // LIFTED only while this mechanism keeps the page writable: a later
     // fault on it for another reason is not resumed blindly.
     ram_watched_[n].store(lift ? RAM_LIFTED : 0, std::memory_order_release);

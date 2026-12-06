@@ -192,6 +192,18 @@ struct PusherSync {
             if (trapped && s->end_slice && !s->nv->pusher_sync_in_release) s->end_slice(s->end_slice_user);
         };
     }
+    // CPU stores into pages the renderer's draws read run the pending push
+    // buffer first (Nv2aState::write_flush).  XERMU_GPU_WRITE_FLUSH=0: off.
+    template <class Exec> void install_write_flush(Exec& e) {
+        static const bool off = [] { const char* v = getenv("XERMU_GPU_WRITE_FLUSH"); return v && v[0] == '0'; }();
+        if (off || !nv) return;
+        e.gpu_flush_wanted = Nv2aState::write_flush_wanted;
+        e.gpu_flush        = Nv2aState::write_flush;
+        e.gpu_flush_user   = nv;
+        nv->on_kick_user   = &e;
+        nv->on_kick        = [](void* u) { static_cast<Exec*>(u)->rearm_gpu_reads(); };
+        if (renderer) renderer->watch_draw_reads = true;
+    }
 };
 
 // Scanout display mode.  From the HLE AvSetDisplayMode values (D3D format

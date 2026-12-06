@@ -82,6 +82,8 @@ struct Nv2aTexCache {
         void* user = nullptr;
         void (*watch)(void* user, uint32_t pa, uint32_t size) = nullptr;
         uint32_t (*gen)(void* user, uint32_t pa) = nullptr;
+        // Pages draws read (watch_sources(); Executor::watch_gpu_reads).
+        void (*watch_gpu)(void* user, uint32_t pa, uint32_t size) = nullptr;
     };
     RamWatch ram_watch;
     bool use_watch = true;
@@ -91,6 +93,7 @@ struct Nv2aTexCache {
         w.user = &exec;
         w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
         w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
+        w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };
         return w;
     }
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;
@@ -156,6 +159,11 @@ struct Nv2aTexCache {
     // queue the decodes.  `state`: the state buffer contents to read (the
     // CPU pusher's host copy when there is one).  Enables the slots.
     void prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes);
+    // The RAM pages of the textures draws [0, draws) sample (and their
+    // palettes), watched through ram_watch whether the cache is on or not:
+    // a CPU store there runs the pending push buffer first
+    // (Nv2aState::write_flush).
+    void watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes);
     // Record the queued decodes (after the surface load, before the draws).
     void record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout);
     // After the batch's last raster part: the store's ranges invalidate

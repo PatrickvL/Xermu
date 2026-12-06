@@ -635,6 +635,9 @@ static uint32_t fast_run(GuestContext* ctx, uint32_t src, uint32_t dst, bool has
         if (!overlap) return 0;
         *overlap = true;
     }
+    // Pending GPU work that may read the destination runs first
+    // (Executor::gpu_flush_wanted).
+    if (ctx->owner) ctx->owner->gpu_flush_before_store(dpa, len);
     auto* ram = reinterpret_cast<uint8_t*>(ctx->phys_base);
     *dst_p = ram + dpa;
     if (has_src) *src_p = ram + spa;

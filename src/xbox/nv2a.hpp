@@ -1062,6 +1062,40 @@ struct Nv2aState {
         return false;   // fast-forward on: the GPU work took no guest time
     }
 
+    // A CPU store into a page that draws read (Executor::gpu_flush; the
+    // renderer watches the pages of the textures its draws sampled): with
+    // the GPU pusher, the methods the guest queued run first, as on hardware
+    // the GPU works through them while the CPU goes on.  The renderer reads
+    // guest RAM only when it runs (once per emulation step and at syncs),
+    // so without this a draw queued before the store would see the stored
+    // data.  At most once per kick: the decision uses only guest-visible
+    // state the CPU thread changes (a DMA_PUT write since the last flush),
+    // never the GET the pusher advances, so where a trace is cut does not
+    // depend on host timing.  write_flush_wanted runs in the CPU's fault
+    // handler: it only reads.
+    bool kicked_since_flush = false;
+    uint64_t write_flushes = 0;
+    static bool write_flush_wanted(void* self) {
+        const auto* n = static_cast<const Nv2aState*>(self);
+        return n->gpu_pusher && n->pusher_sync && !n->pusher_syncing && n->kicked_since_flush;
+    }
+    static void write_flush(void* self) {
+        auto* n = static_cast<Nv2aState*>(self);
+        if (!write_flush_wanted(self)) return;
+        n->kicked_since_flush = false;
+        // (Nothing left to read: the pusher ran since the kick.)
+        if (n->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == n->pfifo_regs[pfifo::CACHE1_DMA_GET / 4]) return;
+        n->pusher_syncing = true;
+        n->pusher_sync(n->pusher_sync_user);
+        n->pusher_syncing = false;
+        ++n->write_flushes;
+    }
+
+    // A push buffer kick (DMA_PUT written): the pages draws read are
+    // watched again (Executor::rearm_gpu_reads), for the draws just queued.
+    void (*on_kick)(void* user) = nullptr;
+    void* on_kick_user = nullptr;
+
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
@@ -1346,6 +1380,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             if (put_diag_count < 10) { put_diag_count++; xlog::print(xlog::Level::debug, "[diag] PFIFO DMA_PUT write: val=0x%X (count=%d)\n", val, put_diag_count); }
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
+            nv->kicked_since_flush = true;
+            if (nv->on_kick) nv->on_kick(nv->on_kick_user);
         }
 
         // When CACHE1_PUSH1 is written (channel select), load DMA_PUT/DMA_GET
@@ -1538,6 +1574,8 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] = val;
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
+            nv->kicked_since_flush = true;
+            if (nv->on_kick) nv->on_kick(nv->on_kick_user);
             if (nv->fifo_notify)
                 nv->fifo_notify(nv->fifo_notify_user);
         }

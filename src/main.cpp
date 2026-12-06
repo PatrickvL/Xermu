@@ -1286,6 +1286,7 @@ struct App {
             pusher_sync.install(nv2a_renderer, sys.hw->nv2a, &gpu_lock);
             pusher_sync.end_slice_user = sys.exec.get();
             pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
+            pusher_sync.install_write_flush(*sys.exec);
         }
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }

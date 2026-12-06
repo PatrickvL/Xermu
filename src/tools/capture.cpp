@@ -615,6 +615,7 @@ int capture_main(int argc, char** argv) {
         pusher_sync.install(renderer, sys.hw->nv2a);
         pusher_sync.end_slice_user = sys.exec.get();
         pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
+        pusher_sync.install_write_flush(*sys.exec);
         return true;
     };
     if (!attach_machine()) {
@@ -832,6 +833,8 @@ int capture_main(int argc, char** argv) {
     double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     printf("[capture] texture cache RAM watch: %llu write faults\n",
            (unsigned long long)sys.exec->ram_watch_faults.load());
+    printf("[capture] GPU write flushes: %llu (CPU stores that ran the pending push buffer first)\n",
+           (unsigned long long)sys.hw->nv2a.write_flushes);
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND,

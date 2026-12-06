@@ -80,6 +80,8 @@ enum class StopReason : uint32_t {
     divide_error   = 3,  // DIV/IDIV #DE caught by the fault handler
     invalid_opcode = 4,  // #UD: untranslatable, or rejected by the host CPU
     device_not_available = 5,  // #NM: an x87/MMX/SSE instruction with CR0.TS set
+    gpu_flush      = 6,  // a store into a RAM-watched page while GPU work is pending: the run
+                         // loop runs Executor::gpu_flush, then the store again (fault handler)
 };
 
 // Host reserved registers during trace execution:

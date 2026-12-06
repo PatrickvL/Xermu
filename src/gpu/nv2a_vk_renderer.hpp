@@ -745,6 +745,9 @@ struct Nv2aVkRenderer {
     // The attached RAM's write watch for the texture cache (after
     // attach_guest_ram(), which drops the previous one).
     void set_ram_watch(const Nv2aTexCache::RamWatch& w) { texcache.ram_watch = w; }
+    // Watch the RAM pages of the textures each batch's draws sample
+    // (Nv2aTexCache::watch_sources; PusherSync::install_write_flush).
+    bool watch_draw_reads = false;
 
     // ----- Per-frame -----
 

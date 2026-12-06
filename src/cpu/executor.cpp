@@ -2000,6 +2000,16 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
             }
         }
 
+        // A store into a RAM-watched page while GPU work is pending (see
+        // gpu_flush): the work runs, then the store (ctx.eip) again.
+        if (ctx.stop_reason == StopReason::gpu_flush) {
+            prev_trace = nullptr;
+            gpu_flush_eip_ = ctx.eip;
+            if (gpu_flush) gpu_flush(gpu_flush_user);
+            continue;
+        }
+        gpu_flush_eip_ = ~0u;
+
         // Page fault during JIT memory access: deliver #PF (vector 14).
         // translate_va_jit already set CR2 to the faulting VA.
         if (ctx.stop_reason == StopReason::page_fault) {
