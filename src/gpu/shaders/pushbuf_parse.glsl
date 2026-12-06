@@ -251,9 +251,7 @@ uint g_array_mask = 0u;
 
 void pg_write(uint method, uint value) {
     s_set(method / 4u, value);
-    if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM ||
-        method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u ||
-        method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET < 64u)
+    if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM)
         g_samples_known = false;
     if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u) g_array_mask_ok = false;
 }
@@ -1820,12 +1818,10 @@ bool flip_stalled() {
 }
 
 // Does a texture stage of the next draw read RAM that the batch has drawn
-// to (render to texture, then sample it without changing the surface), or
-// does one of its vertex arrays start in it (a surface used as vertices,
-// surface_as_vertex_array_tests)?  Then the batch ends first, so that its
-// surfaces are in RAM.  The texture's extent is level 0 at 4 bytes per texel
-// (an over-estimate only splits a batch needlessly); for a vertex array the
-// count is not known yet, so its binding address stands for it.
+// to (render to texture, then sample it without changing the surface)?
+// Then the batch ends first, so that its surfaces are in RAM.  The texture's
+// extent is level 0 at 4 bytes per texel (an over-estimate only splits a
+// batch needlessly).
 bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
@@ -1843,13 +1839,6 @@ bool samples_batch_surface() {
         bytes = max(bytes, pitch * (rect & 0xFFFFu));
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
-            return true;
-    }
-    for (uint i = 0u; i < 16u; i++) {
-        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) continue;
-        uint lo = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET + i * 4u) & 0x0FFFFFFFu;
-        if (overlaps(batch_color_range, lo, lo + 4u) ||
-            (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + 4u)))
             return true;
     }
     return false;
@@ -1872,6 +1861,17 @@ bool ends_batch(uint subch, uint method, uint d) {
         if (used >= max(slots, 1u)) return true;
     }
     if (!batch_has_draws) return false;
+    // A vertex array bound into RAM the batch has already drawn to: the draw
+    // that fetches it must see the store, so the batch ends before the
+    // binding (surface_as_vertex_array_tests).  Binding the array -- not the
+    // primitive -- is the guest's own signal that the draw reads it; a stale
+    // register from an earlier primitive does not split an inline draw.
+    if (method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET < 64u) {
+        uint lo = d & 0x0FFFFFFFu;
+        if (overlaps(batch_color_range, lo, lo + 4u) ||
+            (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + 4u)))
+            return true;
+    }
     // The surfaces: their offsets are relative to the colour / zeta DMA
     // objects, so a new object moves the surface as much as a new offset
     // (render to texture switches both, one method at a time).
