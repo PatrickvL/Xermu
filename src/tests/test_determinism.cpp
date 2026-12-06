@@ -23,10 +23,14 @@
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
 
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -148,6 +152,39 @@ Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     return r;
 }
 
+// A deadline per variant (XERMU_VARIANT_DEADLINE seconds, default 45): a
+// variant that hangs or crawls fails with its name, before ctest's timeout
+// kills the whole test without one.
+class VariantDeadline {
+public:
+    VariantDeadline(const char* mode, const char* name) : mode_(mode), name_(name) {
+        const char* e = std::getenv("XERMU_VARIANT_DEADLINE");
+        const int s = e ? std::atoi(e) : 0;
+        const auto limit = std::chrono::seconds(s > 0 ? s : 45);
+        watchdog_ = std::thread([this, limit] {
+            std::unique_lock<std::mutex> lock(m_);
+            if (!cv_.wait_for(lock, limit, [this] { return done_; })) {
+                std::printf("  %s %s: no result after %lld s: FAIL (deadline)\n", mode_, name_,
+                            (long long)limit.count());
+                std::fflush(stdout);
+                std::_Exit(1);
+            }
+        });
+    }
+    ~VariantDeadline() {
+        { std::lock_guard<std::mutex> lock(m_); done_ = true; }
+        cv_.notify_one();
+        watchdog_.join();
+    }
+private:
+    const char* mode_;
+    const char* name_;
+    std::mutex m_;
+    std::condition_variable cv_;
+    bool done_ = false;
+    std::thread watchdog_;
+};
+
 int host_variants(const std::vector<uint8_t>& bin) {
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
@@ -168,15 +205,25 @@ int host_variants(const std::vector<uint8_t>& bin) {
         };
         Result base{};
         for (const Variant& v : vs) {
-            const Result r = run_variant(bin, v);
+            std::printf("  %-8s %-10s: start\n", mname, v.name);
+            std::fflush(stdout);
+            const auto t0 = std::chrono::steady_clock::now();
+            Result r;
+            {
+                const VariantDeadline deadline(mname, v.name);
+                r = run_variant(bin, v);
+            }
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
             if (&v == vs) base = r;
             // (Result fields: hash = checksum, tsc0 = interrupt hash, tsc1 = interrupts, pt0 = TSC.)
             const bool same = base.ok && r.ok && r.hash == base.hash && r.tsc0 == base.tsc0 &&
                               r.tsc1 == base.tsc1 && r.pt0 == base.pt0 &&
                               r.device_time == base.device_time && r.tick_steps == base.tick_steps;
-            std::printf("  %-8s %-10s: checksum %08X, irq hash %08X, %u irqs, TSC %08X, device time %llu + %u  %s\n",
+            std::printf("  %-8s %-10s: checksum %08X, irq hash %08X, %u irqs, TSC %08X, device time %llu + %u, "
+                        "%.2f s  %s\n",
                         mname, v.name, r.hash, r.tsc0, r.tsc1, r.pt0, (unsigned long long)r.device_time,
-                        r.tick_steps, same ? "ok" : "FAIL");
+                        r.tick_steps, secs, same ? "ok" : "FAIL");
+            std::fflush(stdout);
             if (!same) ++failures;
         }
     }
