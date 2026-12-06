@@ -96,8 +96,11 @@ inline uint8_t* pptr(Executor& exec, uint32_t pa) { return exec.phys + pa; }
 inline uint32_t guest_mem_alias(const void* ctx, uint32_t va) {
     return unpaged_alias(*static_cast<const GuestContext*>(ctx), va);
 }
+inline void guest_mem_prepare(void* user, uint32_t pa, uint32_t size) {
+    static_cast<Executor*>(user)->prepare_host_write(pa, size);
+}
 inline GuestMem guest_mem(Executor& exec) {
-    return GuestMem{exec.phys, exec.ram_size, guest_mem_alias, &exec.ctx};
+    return GuestMem{exec.phys, exec.ram_size, guest_mem_alias, &exec.ctx, guest_mem_prepare, &exec};
 }
 
 // A title buffer [va, va + len) as runs of physically adjacent RAM.  Pages
@@ -143,7 +146,12 @@ inline bool gread(Executor& exec, uint32_t va, void* dst, uint32_t len) {
 inline bool gwrite(Executor& exec, uint32_t va, const void* src, uint32_t len) {
     if (!gok(exec, va, len)) return false;
     auto* s = static_cast<const uint8_t*>(src);
-    for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) { memcpy(p, s, n); s += n; return true; });
+    for_each_span(exec, va, len, [&](uint8_t* p, uint32_t n) {
+        exec.prepare_host_write(uint32_t(p - exec.phys), n);
+        memcpy(p, s, n);
+        s += n;
+        return true;
+    });
     return true;
 }
 

@@ -250,6 +250,13 @@ struct IdeBus {
     const uint64_t* clock = nullptr;
     uint64_t (*dma_ticks)(void* user, int device, uint8_t xfer_mode, uint32_t bytes) = nullptr;
     void*    dma_user = nullptr;
+    // Before a DMA write lands in guest RAM [pa, pa + size) (a read command's
+    // data): pending GPU work that reads those pages runs first, so that the
+    // DMA does not overwrite what a queued draw has yet to read
+    // (Executor::gpu_flush_before_store).  Runs on the CPU thread, where the
+    // controller does.
+    void (*gpu_flush)(void* user, uint32_t pa, uint32_t size) = nullptr;
+    void*    gpu_flush_user = nullptr;
 
     // Bus Master DMA state
     uint8_t  bm_cmd     = 0;     // command register
@@ -779,8 +786,11 @@ struct IdeDevice {
                 if (n > cnt) n = cnt;
                 if (n > total_left) n = (uint32_t)total_left;
                 if (addr >= ram_size || n > ram_size - addr) { fault = true; break; }
-                if (in) memcpy(ram + addr, buf + buf_pos, n);
-                else    memcpy(buf + buf_pos, ram + addr, n);
+                if (in) {
+                    // (a read command: the data lands in guest RAM now)
+                    if (bus->gpu_flush) bus->gpu_flush(bus->gpu_flush_user, addr, n);
+                    memcpy(ram + addr, buf + buf_pos, n);
+                } else    memcpy(buf + buf_pos, ram + addr, n);
                 addr += n; cnt -= n; buf_pos += n; total_left -= n; moved += n;
                 if (buf_pos >= buf_len && !(in ? chunk_done_in() : chunk_done_out())) break;
             }
@@ -1343,6 +1353,12 @@ struct IdeState {
     void set_ram(uint8_t* ram, uint32_t size) {
         primary.bus.ram = secondary.bus.ram = ram;
         primary.bus.ram_size = secondary.bus.ram_size = size;
+    }
+    // Pending GPU reads of a DMA destination run before it is overwritten
+    // (IdeBus::gpu_flush; Executor::gpu_flush_before_store).
+    void set_gpu_flush(void (*fn)(void*, uint32_t, uint32_t), void* user) {
+        primary.bus.gpu_flush = secondary.bus.gpu_flush = fn;
+        primary.bus.gpu_flush_user = secondary.bus.gpu_flush_user = user;
     }
     // DMA bus time (IdeBus::dma_ticks): `user` is given per channel.
     void set_dma_timing(const uint64_t* clock, uint64_t (*fn)(void*, int, uint8_t, uint32_t), void* primary_user,

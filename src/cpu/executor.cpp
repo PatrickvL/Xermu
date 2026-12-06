@@ -443,6 +443,11 @@ void Executor::load_guest(uint32_t pa, const void* src, size_t size) {   // by p
 void Executor::prepare_host_write(uint32_t pa, uint32_t size) {
     if (!size || pa >= ram_size) return;
     if (size > ram_size - pa) size = ram_size - pa;
+    // Pending GPU work that reads these pages runs first, as a store from
+    // JIT code would (gpu_flush): HLE (NtReadFile's buffer) and C helpers
+    // write here.  A device thread's write has no CPU-thread point to run
+    // the pusher at, and does not (write watches only note it).
+    if (on_cpu_thread()) gpu_flush_before_store(pa, size);
     const uint32_t page_start = pa & GUEST_PAGE_MASK;
     const uint32_t page_end   = uint32_t(((uint64_t)pa + size + GUEST_PAGE_SIZE - 1) & GUEST_PAGE_MASK);
     // A page already queued by another thread is writable and needs no

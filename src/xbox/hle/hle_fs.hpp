@@ -85,6 +85,11 @@ struct GuestMem {
     uint32_t size = 0;
     uint32_t (*alias)(const void* user, uint32_t va) = nullptr;
     const void* alias_user = nullptr;
+    // The executor's prepare_host_write() before a write (RAM watches, a
+    // pending GPU read's flush): set by guest_mem(exec).
+    void (*prepare)(void* user, uint32_t pa, uint32_t size) = nullptr;
+    void* prepare_user = nullptr;
+    void prepare_write(uint32_t pa, uint32_t n) const { if (prepare) prepare(prepare_user, pa, n); }
 
     uint32_t pa(uint32_t addr) const { return alias ? alias(alias_user, addr) : addr; }
     uint8_t* ptr(uint32_t addr) const { return ram + pa(addr); }
@@ -104,9 +109,9 @@ struct GuestMem {
     uint16_t rd16(uint32_t addr) const {
         uint16_t v = 0; if (ok(addr, 2)) memcpy(&v, ptr(addr), 2); return v;
     }
-    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) memcpy(ptr(addr), &v, 4); }
-    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) memcpy(ptr(addr), &v, 8); }
-    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) memset(ptr(addr), 0, len); }
+    void wr32(uint32_t addr, uint32_t v) { if (ok(addr, 4)) { prepare_write(pa(addr), 4); memcpy(ptr(addr), &v, 4); } }
+    void wr64(uint32_t addr, uint64_t v) { if (ok(addr, 8)) { prepare_write(pa(addr), 8); memcpy(ptr(addr), &v, 8); } }
+    void zero(uint32_t addr, uint32_t len) { if (ok(addr, len)) { prepare_write(pa(addr), len); memset(ptr(addr), 0, len); } }
     // OBJECT_STRING {USHORT Length; USHORT MaximumLength; PCHAR Buffer}
     std::string object_string(uint32_t addr) const {
         if (!ok(addr, 8)) return "";

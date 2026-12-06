@@ -816,9 +816,10 @@ struct Executor {
     // is pending, leaves the trace before it (StopReason::gpu_flush); the
     // run loop calls gpu_flush, then the store runs again and lifts the
     // watch as usual.  gpu_flush_wanted runs in the fault handler: it only
-    // reads.  REP MOVS / STOS runs flush before they store
-    // (gpu_flush_before_store); stores from elsewhere (other C helpers, HLE,
-    // device threads) only lift the watch.
+    // reads.  REP MOVS / STOS (gpu_flush_before_store), HLE host writes
+    // (prepare_host_write) and the IDE's DMA (setup.hpp) run the flush
+    // first; device threads (the APU, NVNet) have no CPU-thread point to
+    // run the pusher at, so their writes only lift the watch.
     bool (*gpu_flush_wanted)(void* user) = nullptr;
     void (*gpu_flush)(void* user)        = nullptr;
     void* gpu_flush_user                 = nullptr;

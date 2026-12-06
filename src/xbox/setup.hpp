@@ -635,6 +635,11 @@ inline XboxHardware* xbox_setup(Executor& exec, const XboxOptions& opts = XboxOp
     hw->bars.add_mmio(0, 6, 0, 2, ACI_SIZE, ac97_read, ac97_write, &hw->ac97, false, MMIO_COST_PCI_READ, MMIO_COST_PCI_WRITE);
     // IDE: bus-master DMA from guest RAM, INTRQ -> PIC IRQ 14 / 15.
     hw->ide.set_ram(exec.phys, exec.ram_size);
+    // A read DMA's data lands in RAM on this (the CPU) thread: a queued GPU
+    // draw that reads those pages runs first (Executor::gpu_flush_before_store).
+    hw->ide.set_gpu_flush([](void* user, uint32_t pa, uint32_t size) {
+        static_cast<Executor*>(user)->gpu_flush_before_store(pa, size);
+    }, &exec);
     hw->ide.set_irq(ide_irq_callback, &hw->pic);
     hw->usb0.init(4);
     hw->usb1.init(4);
