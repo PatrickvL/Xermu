@@ -359,7 +359,7 @@ struct VpRig {
     }
     // Mixbin `bin`, sample `i` of the last frame, as a float.
     float mix(uint32_t bin, uint32_t i) {
-        const uint32_t w = apu->gp.core.xmem[papu::GP_MIXBUF_X + bin * 32 + i];
+        const uint32_t w = apu->gp.core.xmem[papu::GP_MIXBUF_RAM + bin * 32 + i];
         return (float)((int32_t)(w << 8) >> 8) / 8388608.0f;
     }
     // A 2D voice (handle >= 64) with format `fmt`, all 8 outputs to bin 0

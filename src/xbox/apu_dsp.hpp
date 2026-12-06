@@ -122,6 +122,11 @@ struct Core {
     static constexpr uint32_t kMaxP = 0x1000;
 
     uint32_t xsize = kMaxX, ysize = kMaxY, psize = kMaxP;
+    // An X address window [xalias_addr, xalias_addr + xalias_size) reads
+    // and writes the RAM at xalias_base: the GP's mix buffer is the top
+    // 0x400 words of X RAM (X:$0C00-$0FFF) and is also visible at
+    // X:$1400-$17FF (xemu's DSP address map; NV_PAPU_GPMIXBUF).
+    uint32_t xalias_addr = 0, xalias_base = 0, xalias_size = 0;
     uint32_t xmem[kMaxX] = {};
     uint32_t ymem[kMaxY] = {};
     uint32_t pmem[kMaxP] = {};
@@ -233,10 +238,16 @@ inline void bad_access(Core& c, uint32_t space, uint32_t a, const char* what) {
 
 // The k*Max bounds are redundant with the configured sizes (which never
 // exceed them) but let the compiler see every index is in range.
+inline uint32_t x_alias(const Core& c, uint32_t a) {
+    return c.xalias_size && a - c.xalias_addr < c.xalias_size
+               ? c.xalias_base + (a - c.xalias_addr) : a;
+}
+
 inline uint32_t mem_read(Core& c, uint32_t space, uint32_t a) {
     a &= kMask24;
     if (space == kSpaceX) {
-        if (a < c.xsize && a < Core::kMaxX) return c.xmem[a];
+        const uint32_t xa = x_alias(c, a);
+        if (xa < c.xsize && xa < Core::kMaxX) return c.xmem[xa];
         if (a >= kPeriphBase)
             return c.periph_read ? c.periph_read(c.periph_user, a) & kMask24 : 0;
     } else if (space == kSpaceY) {
@@ -257,7 +268,8 @@ inline void mem_write(Core& c, uint32_t space, uint32_t a, uint32_t v) {
     a &= kMask24;
     v &= kMask24;
     if (space == kSpaceX) {
-        if (a < c.xsize && a < Core::kMaxX) { c.xmem[a] = v; return; }
+        const uint32_t xa = x_alias(c, a);
+        if (xa < c.xsize && xa < Core::kMaxX) { c.xmem[xa] = v; return; }
         if (a >= kPeriphBase) {
             if (c.periph_write) c.periph_write(c.periph_user, a, v);
             return;

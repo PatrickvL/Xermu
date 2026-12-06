@@ -245,6 +245,16 @@ bin) go to six 0x800-byte rings at scratch 0x8000-0xAFFF after the
 frame's effect code has run, and bins 11-31 (from X:$1560) to scratch
 0xB000.
 
+The mix buffer is one backing store in X RAM: its top 0x400 words
+(X:$0C00-$0FFF) are also visible at X:$1400-$17FF, the window the GP's
+DMA descriptors read (xemu's DSP X address map).  A microcode may write
+the final speaker mix at either address; separate arrays silence one
+side.  Seen in Black (HLE, 35 guest seconds): its GP program wrote the
+speaker bins at X:$0C00-$0CBF and copied them out through X:$1400, so
+with separate arrays the EP's input rings were zeros; with the
+alias the AC'97 PCM out carries the intro movie from 21 s (peak ~16k,
+about half scale) in both device-thread modes.
+
 ## Unit tests
 
 - `test_apu_dsp`: DSP56300 instruction semantics against known results

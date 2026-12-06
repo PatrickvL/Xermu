@@ -137,10 +137,11 @@ static constexpr uint32_t GPRST_GPNMI    = 1u << 2;
 static constexpr uint32_t GPRST_GPABORT  = 1u << 3;
 static constexpr uint32_t GP_XMEM_WORDS   = 0x1000;
 static constexpr uint32_t GP_MIXBUF_WORDS = 0x400;
-static constexpr uint32_t GP_MIXBUF_X     = 0x1400;   // X address of the mix buffer
+static constexpr uint32_t GP_MIXBUF_X     = 0x1400;   // X window of the mix buffer
+static constexpr uint32_t GP_MIXBUF_RAM   = 0x0C00;   // the mix buffer in X RAM (0x400 words)
 static constexpr uint32_t GP_YMEM_WORDS   = 0x800;
 static constexpr uint32_t GP_PMEM_WORDS   = 0x1000;
-static constexpr uint32_t GP_X_SPACE      = GP_MIXBUF_X + GP_MIXBUF_WORDS;   // DSP X: size
+static constexpr uint32_t GP_X_SPACE      = GP_XMEM_WORDS;   // X RAM (the mix buffer alias is above it)
 
 // EP window (APU_BASE + 0x50000): the Encode Processor DSP's memories, as
 // in the GP window, and reset control (xemu: apu/dsp/gp_ep.c).  The EP runs
@@ -1160,6 +1161,9 @@ inline bool apu_ep_yrom_load(ApuState& apu, const char* path) {
 
 inline ApuState::ApuState() {
     mcpx_dsp_init(gp, "GP", papu::GP_X_SPACE, papu::GP_YMEM_WORDS, papu::GP_PMEM_WORDS);
+    gp.core.xalias_addr = papu::GP_MIXBUF_X;
+    gp.core.xalias_base = papu::GP_MIXBUF_RAM;
+    gp.core.xalias_size = papu::GP_MIXBUF_WORDS;
     job.dma.apu = this;
     gp.host = &job.dma;
     gp.scratch_rw = apu_gp_scratch_rw;
@@ -1225,7 +1229,7 @@ inline uint32_t apu_gp_read(ApuState& apu, uint32_t off) {
     const dsp56k::Core& c = apu.gp.core;
     if (off < GPXMEM + GP_XMEM_WORDS * 4) return c.xmem[(off - GPXMEM) / 4];
     if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
-        return c.xmem[GP_MIXBUF_X + (off - GPMIXBUF) / 4];
+        return c.xmem[GP_MIXBUF_RAM + (off - GPMIXBUF) / 4];
     if (off >= GPYMEM && off < GPYMEM + GP_YMEM_WORDS * 4) return c.ymem[(off - GPYMEM) / 4];
     if (off >= GPPMEM && off < GPPMEM + GP_PMEM_WORDS * 4) return c.pmem[(off - GPPMEM) / 4];
     if (off >= DSP_CTL) return apu.gp_ctl[(off - DSP_CTL) / 4];
@@ -1239,7 +1243,7 @@ inline void apu_gp_write(ApuState& apu, uint32_t off, uint32_t val) {
     if (off < GPXMEM + GP_XMEM_WORDS * 4)
         c.xmem[(off - GPXMEM) / 4] = val;
     else if (off >= GPMIXBUF && off < GPMIXBUF + GP_MIXBUF_WORDS * 4)
-        c.xmem[GP_MIXBUF_X + (off - GPMIXBUF) / 4] = val;
+        c.xmem[GP_MIXBUF_RAM + (off - GPMIXBUF) / 4] = val;
     else if (off >= GPYMEM && off < GPYMEM + GP_YMEM_WORDS * 4)
         c.ymem[(off - GPYMEM) / 4] = val;
     else if (off >= GPPMEM && off < GPPMEM + GP_PMEM_WORDS * 4)
@@ -1870,7 +1874,7 @@ inline void apu_frame_run(ApuState& apu) {
         }
     }
     {
-        uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_X;
+        uint32_t* mixbuf = apu.gp.core.xmem + papu::GP_MIXBUF_RAM;
         apu_vp::floats_to_s24(&apu.vp_mix[0][0], mixbuf, apu_vp::MIXBINS * apu_vp::FRAME);
     }
     // The GP mixes the bins (effects, the final mix) and writes its output

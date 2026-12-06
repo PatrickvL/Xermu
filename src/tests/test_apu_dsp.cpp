@@ -771,6 +771,34 @@ static void test_addressing() {
     CHECK(c->xy[0] == 0x5A5A5A && c->r[1] == 0x30, "(r1+n1): x0=%06X r1=%X", c->xy[0], c->r[1]);
 }
 
+// The GP's mix buffer is the top 0x400 words of its X RAM (X:$0C00-$0FFF)
+// and is also visible at X:$1400-$17FF, the window the DMA descriptors
+// read.  Black's GP microcode writes its final speaker mix at the RAM
+// address and copies it out through the window: one backing store.
+static void test_mixbuf_alias() {
+    for (int jit = 0; jit < 2; ++jit) {
+        if (jit && !jit_enabled()) continue;
+        Prog p;
+        p.movei(X0, 0x123456)
+         .movem_ea(X0, kSpaceX, 0x30, 0).op(papu::GP_MIXBUF_X + 0x20)   // write the window
+         .movem_ea(A, kSpaceX, 0x30, 1).op(papu::GP_MIXBUF_RAM + 0x20)  // read RAM
+         .movem_ea(X0, kSpaceX, 0x30, 1).op(papu::GP_MIXBUF_X + 0x40);  // read the window
+        auto c = load(p);
+        c->xsize = papu::GP_XMEM_WORDS;
+        c->xalias_addr = papu::GP_MIXBUF_X;
+        c->xalias_base = papu::GP_MIXBUF_RAM;
+        c->xalias_size = papu::GP_MIXBUF_WORDS;
+        c->xmem[papu::GP_MIXBUF_RAM + 0x40] = 0x654321;
+        run(*c, p);
+        const char* mode = jit ? "jit" : "interp";
+        CHECK(c->xmem[papu::GP_MIXBUF_RAM + 0x20] == 0x123456,
+              "%s: window write lands in RAM: %06X", mode, c->xmem[papu::GP_MIXBUF_RAM + 0x20]);
+        CHECK(acc1(c->acc[0]) == 0x123456, "%s: RAM read: a1=%06X", mode, acc1(c->acc[0]));
+        CHECK(c->xy[0] == 0x654321, "%s: window read: x0=%06X", mode, c->xy[0]);
+        CHECK(mem_read(*c, kSpaceX, papu::GP_MIXBUF_X + 0x20) == 0x123456, "%s: mem_read window", mode);
+    }
+}
+
 // ---- MCPX glue -----------------------------------------------------------
 
 static uint8_t g_scratch[0x10000];
@@ -1185,8 +1213,8 @@ struct ReverbRig : ApuRig {
     static void hook(void* u, ApuState& apu) {
         auto* r = static_cast<ReverbRig*>(u);
         for (uint32_t i = 0; i < 32; ++i) {
-            r->bin_in.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_X + kRvBin * 32 + i]);
-            r->bin0.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_X + i]);
+            r->bin_in.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_RAM + kRvBin * 32 + i]);
+            r->bin0.push_back(apu.gp.core.xmem[papu::GP_MIXBUF_RAM + i]);
         }
     }
 
@@ -1591,6 +1619,7 @@ int main() {
     test_loops();
     test_stack();
     test_addressing();
+    test_mixbuf_alias();
     test_glue();
     test_run_from_reset();
     test_ep_bootstrap();
