@@ -2,7 +2,8 @@
 // kernel_image.hpp): guest code finds a PE image at 0x80010000 whose export
 // directory leads to the kernel data, kernel patches are reported once per
 // function and take effect, stores to the data exports stay silent, and the
-// HLE heap never hands out the image's RAM.  Both memory modes.
+// HLE heap never hands out the image's RAM or the frames under its
+// contiguous view.  Both memory modes.
 #include "xbox/xbox.hpp"
 #include "xbox/hle/kernel_image.hpp"
 
@@ -97,6 +98,25 @@ static void test_heap() {
             CHECK(ok);
         }
     }
+    // The XBE image's physical pages are free memory for contiguous
+    // allocations (returned as 0x80000000 + PA), but the contiguous view
+    // shows the kernel image over KIMAGE_VA's frames: boot_hle keeps those
+    // out (reserve_range), so no allocation is returned inside the image.
+    XbeHeap heap;
+    heap.reset(0x10000u);
+    heap.set_ram(0x04000000u, 0);
+    heap.image_pa_lo = 0x10000u;
+    heap.image_pa_hi = 0x400000u;
+    heap.reserve_top(kernel_image_pa(0x04000000u));
+    heap.reserve_range(KIMAGE_VA - CONTIGUOUS_MEMORY_BASE, KIMAGE_SIZE);
+    bool clear = true, low = false;
+    for (uint32_t a; (a = heap.alloc(0xAAA8, 0x1000, true, 0xFFFFFFFFu, 0, true)) != 0;) {
+        const uint32_t va = heap.contiguous_va(a, 0xAAA8);
+        if (va < KIMAGE_VA + KIMAGE_SIZE && va + 0xAAA8 > KIMAGE_VA) clear = false;
+        if (a < 0x30000u) low = true;   // the image's other pages are still used
+    }
+    CHECK(clear);
+    CHECK(low);
 }
 
 int main() {

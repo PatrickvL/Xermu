@@ -782,6 +782,11 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
         sys.hle_heap.image_pa_hi = image_lo + image_size;
     }
     sys.hle_heap.reserve_top(image_size ? image_ram : kimage_pa);
+    // The contiguous view shows the HLE kernel image over the RAM at
+    // KIMAGE_VA's physical address (the retail kernel's own frames, never
+    // handed out on hardware): memory there would be returned as
+    // 0x80000000 + PA (contiguous_va) and its stores would land in the image.
+    sys.hle_heap.reserve_range(xbe::KIMAGE_VA - CONTIGUOUS_MEMORY_BASE, xbe::KIMAGE_SIZE);
     // The persisted pages, back at their physical addresses (after the
     // loader, which used low RAM as scratch), allocated and still persisted;
     // the saved frame buffer address with them.

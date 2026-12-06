@@ -1560,6 +1560,19 @@ struct XbeHeap {
         }
     }
 
+    // Keep [pa, pa + size) out of the free memory, as reserve_top, in the
+    // middle of RAM.  After set_ram().
+    void reserve_range(uint32_t pa, uint32_t size) {
+        const uint32_t end = pa + size;
+        for (auto it = free_blocks.begin(); it != free_blocks.end();) {
+            const uint32_t fa = it->first, fend = it->first + it->second;
+            if (fend <= pa || fa >= end) { ++it; continue; }
+            it = free_blocks.erase(it);
+            if (fa < pa) free_blocks[fa] = pa - fa;
+            if (fend > end) free_blocks[end] = fend - end;
+        }
+    }
+
     // The physical pages under the XBE image's virtual range (the image is
     // remapped, see boot_hle): free memory the CPU reaches only through the
     // contiguous view, so only contiguous allocations that may be returned
