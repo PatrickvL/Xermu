@@ -1414,9 +1414,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 builder.max_insns = max_insns;
                 return r;
             };
-            t = build();
+            t = flush_every_builds && ++builds_since_flush_ >= flush_every_builds ? nullptr : build();
             if (!t) {
                 // Code cache or arena full — flush and retry once.
+                builds_since_flush_ = 0;
                 static int flush_count = 0;
                 flush_count++;
                 if (flush_count <= 3)

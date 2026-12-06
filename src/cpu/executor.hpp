@@ -879,6 +879,11 @@ struct Executor {
     // MMIO accesses add to it too (MmioMap::tl_steps).
     uint64_t io_steps_ = 0;
     size_t   code_cache_bytes = 0;  // 0: CODE_CACHE_BYTES (XERMU_CODE_CACHE_MB overrides); set before init()
+    // Tests: every n-th trace build finds the code cache full, and is made
+    // after a flush of all translations, as when the cache is full (0: no).
+    // A flush rate that does not depend on the size of the host code.
+    uint32_t flush_every_builds = 0;
+    uint32_t builds_since_flush_ = 0;
     bool     link_traces = true;  // XERMU_LINK=0: no trace linking (tests: guest state must not change)
     bool     inline_if = true;   // CLI/STI in the trace where exact (if_inline_helper)
     // The STI interrupt shadow: an STI that sets IF (IF was clear) lets an
