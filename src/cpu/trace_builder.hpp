@@ -57,6 +57,10 @@ struct TraceBuilder {
     // into one.
     const std::unordered_set<uint32_t>* hooks = nullptr;
 
+    // Paged fastmem: guest instructions whose accesses go through the soft
+    // TLB against the PA window (Executor::vwin_tlb_eips_).
+    const std::unordered_set<uint32_t>* tlb_eips = nullptr;
+
     // Build and emit a trace starting at guest_eip.
     // `code` points to the instruction bytes at guest_eip.
     // `code_len` is the number of bytes available starting at `code`.

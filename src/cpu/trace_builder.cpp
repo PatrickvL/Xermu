@@ -389,6 +389,14 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         e.fault_eip = guest_pc; // for paging fault exit stubs
         insn_map[num_mapped++] = uint64_t(e.pos) | (uint64_t(guest_pc - guest_eip) << 32);
         for (unsigned p = 0; p < ctx->host_pad; ++p) e.emit8(0x90);
+        // Paged fastmem: an instruction whose accesses met a page the window
+        // does not map (Executor::vwin_tlb_eips_) resolves them through the
+        // soft TLB, as AH..BH forms do (HighByteResolve), not by faulting.
+        if (e.vwin && !ctx->mem_handlers) {
+            const bool tlb = tlb_eips && tlb_eips->count(guest_pc) != 0;
+            e.mem_handlers = tlb;
+            e.resolve_mmio_only = tlb;
+        }
         // Flag liveness from Phase 2 (conservative past its scan).
         const bool known = insn_idx < n_insns;
         e.flags_live_in  = !known || meta[insn_idx].flags_live_in;
@@ -733,6 +741,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         }
     }
 
+    if (e.vwin && !ctx->mem_handlers) e.mem_handlers = e.resolve_mmio_only = false;
     if (!done_flag)
         emit_epilog_static(e, guest_pc);
     emit_cold_stubs(e);   // after the last exit: reached only by their jumps

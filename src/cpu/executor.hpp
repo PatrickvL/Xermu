@@ -530,6 +530,12 @@ struct Executor {
     std::vector<uint32_t> vwin_page_;                // per guest VPN; 0 = not mapped
     std::vector<std::vector<uint32_t>> vwin_alias_;  // per RAM page: the VPNs mapping it
     std::vector<uint8_t>  pa_ro_;                    // per RAM page: read only in the PA window
+    // Guest instructions that resolve their accesses through the soft TLB
+    // against the PA window (vwin_resolve_in_line): sites no thunk takes
+    // that met a page the window does not map.
+    std::unordered_set<uint32_t> vwin_tlb_eips_;
+    void vwin_resolve_in_line(Trace* t, uint32_t eip);
+    void drop_trace_links(Trace* t);
     uint64_t vwin_maps = 0, vwin_flushes = 0;
     bool vwin_on() const { return vwin_.base != nullptr; }
     bool vwin_contains(uint64_t host) const {

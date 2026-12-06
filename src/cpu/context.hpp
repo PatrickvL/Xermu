@@ -300,6 +300,10 @@ struct alignas(16) GuestContext {
     // loads R12 from here.
     bool      paged_fastmem = false;
     uint64_t  jit_base = 0;
+    // fastmem_base - jit_base: an access a paged-window trace resolves
+    // through the soft TLB (Executor::vwin_tlb_eips_) adds it to R14, so
+    // that [R12+R14] lands in the PA window.
+    uint64_t  pa_window_from_jit = 0;
 
     // XERMU_CPU_STATS counters (cpu_stats.hpp), or nullptr when off.
     CpuStats* stats = nullptr;
@@ -344,6 +348,7 @@ inline constexpr int CTX_STOP_REASON   = (int)offsetof(GuestContext, stop_reason
 inline constexpr int CTX_NM_TRAP       = (int)offsetof(GuestContext, nm_trap);
 inline constexpr int CTX_NM_WAIT       = (int)offsetof(GuestContext, nm_wait);
 inline constexpr int CTX_FASTMEM_BASE  = (int)offsetof(GuestContext, fastmem_base);
+inline constexpr int CTX_PA_WINDOW_FROM_JIT = (int)offsetof(GuestContext, pa_window_from_jit);
 inline constexpr int CTX_MMIO          = (int)offsetof(GuestContext, mmio);
 inline constexpr int CTX_FS_BASE       = (int)offsetof(GuestContext, fs_base);
 inline constexpr int CTX_GS_BASE       = (int)offsetof(GuestContext, gs_base);

@@ -192,6 +192,34 @@ bool Executor::code_overlaps(uint32_t pa, uint32_t len) const {
     return false;
 }
 
+// Mark `t` invalid (it is built anew at its next dispatch) and cut its own
+// links: it may be running.  The caller unlinks the traces jumping to it.
+void Executor::drop_trace_links(Trace* t) {
+    for (int j = 0; j < t->num_links; ++j) {
+        auto& lk = t->links[j];
+        if (lk.linked) {
+            int32_t zero = 0;
+            memcpy(lk.jmp_rel32, &zero, 4);
+            lk.linked = false;
+        }
+    }
+    t->valid = false;
+}
+
+// Paged window: an access at `eip` that no thunk can take (RMW, flags kept,
+// a short site) met a page the window does not map (MMIO).  From now on that
+// instruction resolves its accesses in line through the soft TLB, against
+// the PA window (TraceBuilder::tlb_eips), instead of a host fault and an
+// emulation each; `t`, which holds it, is built anew at its next dispatch.
+// Cycle time does not change: the trace keeps its instructions.
+void Executor::vwin_resolve_in_line(Trace* t, uint32_t eip) {
+    vwin_tlb_eips_.insert(eip);
+    if (!t->valid) return;
+    drop_trace_links(t);
+    unlink_targets({ t->guest_eip });
+    ibtc_clear();
+}
+
 bool Executor::note_data_write_fault(uint32_t pa) {
     const uint32_t n = pa >> 12;
     if (n >= data_write_faults_.size() || ++data_write_faults_[n] < SELF_CHECK_THRESHOLD)
@@ -205,19 +233,11 @@ bool Executor::note_data_write_fault(uint32_t pa) {
     // now, whatever was built or flushed before.  They stay in their pages'
     // lists (code_overlaps); the pages keep their protection.
     std::vector<uint32_t> gone;
-    for (Trace* t : page_next_deps_[n]) {
-        if (!t->valid) continue;
-        for (int j = 0; j < t->num_links; ++j) {   // it may be running
-            auto& lk = t->links[j];
-            if (lk.linked) {
-                int32_t zero = 0;
-                memcpy(lk.jmp_rel32, &zero, 4);
-                lk.linked = false;
-            }
+    for (Trace* t : page_next_deps_[n])
+        if (t->valid) {
+            drop_trace_links(t);
+            gone.push_back(t->guest_eip);
         }
-        t->valid = false;
-        gone.push_back(t->guest_eip);
-    }
     page_next_deps_[n].clear();
     if (!gone.empty()) {
         unlink_targets(gone);

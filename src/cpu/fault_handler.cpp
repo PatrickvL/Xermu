@@ -631,6 +631,10 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
     // update registers + EFLAGS in CONTEXT, advance RIP.
     if (site->patch_len == 0 || site->rmw || slab_full || vwin_pa != ~0u) {
         count(CpuStats::FAULT_MMIO_EMULATED);
+        // Through the paged window, a page it does not map (MMIO) at a site
+        // no thunk can take: this access is emulated, the instruction's next
+        // ones resolve in line (its trace is built anew), not by a fault each.
+        if (vwin_pa != ~0u) exec->vwin_resolve_in_line(faulting_trace, site->guest_eip);
         uint32_t mmio_pa = vwin_pa != ~0u ? vwin_pa : (uint32_t)regs.gpr[14];
         auto* mmio = exec->ctx.mmio;
 

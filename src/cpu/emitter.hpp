@@ -593,12 +593,8 @@ inline int64_t emit_rewrite_mem_to_fastmem(Emitter& e,
     const bool via_rsi = names_high_byte_reg(insn, ops);
     if (via_rsi) {
         x64::mov(e, x64::R11, x64::RSI);
-        if (e.vwin) {   // R14 is a PA (offset) here: against the PA window
-            x64::mov(e, x64::RSI, x64::mem(x64::R13, CTX_FASTMEM_BASE));
-            x64::lea(e, x64::RSI, x64::mem(x64::RSI, x64::R14, 1));
-        } else {
-            x64::lea(e, x64::RSI, x64::mem(x64::R12, x64::R14, 1));
-        }
+        // (Paged window: R14 is rebased to it, emit_guest_access.)
+        x64::lea(e, x64::RSI, x64::mem(x64::R12, x64::R14, 1));
     }
     const int64_t site = (int64_t)e.pos;
 
@@ -1272,15 +1268,27 @@ inline void emit_split_access_r14(Emitter& e, GuestAccess a) {
 }
 
 // Before an inline [R12+R14] access, with R14D = guest linear address.
+// Paged window, an access resolved through the soft TLB: R14 (the offset
+// from fastmem_base) + fastmem_base - jit_base, so that [R12+R14] lands in
+// the PA window.  R11 is scratch here (as in the TLB lookup); LEA keeps
+// the flags.
+inline void emit_vwin_rebase_r14(Emitter& e) {
+    if (!e.vwin) return;
+    x64::mov(e, x64::R11, x64::mem(x64::R13, CTX_PA_WINDOW_FROM_JIT));
+    x64::lea(e, x64::R14, x64::mem(x64::R14, x64::R11, 1));
+}
+
 inline void emit_guest_access(Emitter& e, GuestAccess a) {
     // Paged fastmem: [R12+R14] with R14 = the VA, R12 the window of mapped
     // guest pages; the host MMU translates and faults in what is missing.
-    // (Not for the AH..BH sites, which resolve MMIO in line: they keep the
-    // TLB path against the PA window, emit_rewrite_mem_to_fastmem.)
+    // (Not for the AH..BH sites and the instructions in vwin_tlb_eips_,
+    // which resolve in line: they take the TLB path against the PA window,
+    // emit_vwin_rebase_r14.)
     if (e.vwin && !e.mem_handlers) return;
     if (!e.paging || a.size <= 1) {
         emit_paging_translate(e, a.write);
         if (e.mem_handlers) emit_resolve_r14(e, a);
+        emit_vwin_rebase_r14(e);
         return;
     }
     // Paging: an access that crosses a page boundary may span two
@@ -1297,6 +1305,7 @@ inline void emit_guest_access(Emitter& e, GuestAccess a) {
     s.split_done = e.cur();
     if (a.write) e.split_store_stub = stub;
     e.split_store_op = e.pos;
+    emit_vwin_rebase_r14(e);   // both paths: loads return before it, stores copy it
 }
 
 // After the access (and after anything that still needs R8/R14 from it).

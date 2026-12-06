@@ -326,6 +326,7 @@ bool Executor::init(MmioMap* mmio) {
     watch_count_.store(0, std::memory_order_relaxed);  // fresh RAM: no watches
     pending_rearm_.clear();
     builder.hooks = &hooks_;
+    builder.tlb_eips = &vwin_tlb_eips_;
 
     // The NV2A register range (0xFD000000-0xFDFFFFFF) stays unmapped in the
     // fastmem window so every access reaches the device model through the
@@ -1614,6 +1615,7 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
         }
         ctx.jit_base = ctx.paged_fastmem && (ctx.cr0 & 0x80000000u) ? (uint64_t)(uintptr_t)vwin_.base
                                                                      : ctx.fastmem_base;
+        ctx.pa_window_from_jit = ctx.fastmem_base - ctx.jit_base;
         dispatch_trace(&ctx, t->host_code);
         MmioMap::tl_time = nullptr;
         if (dispatch_bias_) {
