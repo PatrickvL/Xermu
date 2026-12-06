@@ -9,6 +9,10 @@
 // word the device tick writes (no port: the at_head proof).  Each with free
 // port reads and with reads that take device time (Executor::io_cost): the
 // skip counts their time too.
+//
+// usage: test_poll_loop [case]  (case 0-4: that loop shape only; none: all).
+// CI runs one test per case: under Rosetta 2 all of them together take
+// about 90 s, near its 120 s per test.
 
 #include "executor.hpp"
 
@@ -82,7 +86,7 @@ bool same(const Result& a, const Result& b) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
     struct Case { const char* what; std::vector<uint8_t> code; bool skips; };
     const Case cases[] = {
         // top: call rd ; mov esi, eax
@@ -125,9 +129,17 @@ int main() {
             0x72, 0xF6, 0x43, 0xEB, 0xEB },
           true },
     };
+    const int n_cases = int(sizeof cases / sizeof cases[0]);
+    const int only = argc > 1 ? std::atoi(argv[1]) : -1;
+    if (argc > 1 && (only < 0 || only >= n_cases)) {
+        std::printf("usage: %s [case 0-%d]\n", argv[0], n_cases - 1);
+        return 2;
+    }
     const uint64_t budgets[] = { 5'000, 77'777, 1'000'003, 4'000'000 };
     for (const uint32_t io_cost : { 0u, 90u })
-    for (const Case& c : cases) {
+    for (int ci = 0; ci < n_cases; ++ci) {
+        if (only >= 0 && ci != only) continue;
+        const Case& c = cases[ci];
         std::printf("%s (port reads: %u steps)\n", c.what, io_cost);
         bool all_same = true;
         uint64_t skipped = 0;
