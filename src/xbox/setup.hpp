@@ -168,9 +168,9 @@ struct XboxOptions {
     bool pal60 = pal60_from_env();
     // CPU time from the Pentium III cycles of the guest's instructions
     // (cycle time, src/cpu/cycle_cost.hpp) rather than a step per trace
-    // dispatch.  boot_xkernel sets it: the guest kernels run with cycle
-    // time, the HLE kernel without it for now.  XERMU_CYCLE_TIME=1 or =0
-    // in the environment overrides it.
+    // dispatch.  boot_xkernel and boot_hle set it: the guest kernels and
+    // the HLE kernel run with cycle time.  XERMU_CYCLE_TIME=1 or =0 in the
+    // environment overrides it.
     bool cycle_time = false;
 };
 

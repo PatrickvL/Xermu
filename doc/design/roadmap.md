@@ -24,7 +24,7 @@ Every item follows these rules:
 | Area | Plan | State |
 |---|---|---|
 | Titles in-game | Both kernels (HLE and oxkrnl) run available titles to gameplay without crashes, slowdowns or endless loops, with correct graphics and sound. This comes before everything else | Under way |
-| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) is the default under guest kernels since c3f5ff7; HLE follows after its own timing comparison and title check. The table is not yet calibrated against hardware | Guest kernels done; HLE planned |
+| Cycle-time default | Cycle-time timing (`XERMU_CYCLE_TIME=1`, P6 cycle table) is the default under guest kernels since c3f5ff7 and under HLE since the HLE timing comparison and title check. The table is not yet calibrated against hardware | Done (guest kernels and HLE) |
 | Device threads | APU (done) and GPU emulation on their own threads, advancing on the CPU's virtual clock; guest-visible effects committed on the CPU thread. Threaded by default, with a deterministic single-threaded opt-out for debugging and tests | Partly under way |
 | Tiled memory | Memory stays linear; exact read-back of the PFB/PGRAPH tile, pitch and Z-compression registers; the renderer uses them as hints | Planned |
 | Renderer placement | Each bit-exact stage runs on whichever processor (CPU or GPU) measures faster on the machine, as the push buffer parser already does. Guest results never depend on the placement | Partly under way |

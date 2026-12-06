@@ -158,7 +158,7 @@ The headless tools always log to the console.
 | `XERMU_AUDIO_SURROUND=1` | host 5.1 output (headless tools; the frontend has a setting) |
 | `XERMU_AUDIO_MODE=surround\|dolby_digital` | console audio mode (headless tools; the frontend has a setting) |
 | `XERMU_POLL_FF=0` | do not skip repeated timer-poll loop iterations |
-| `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on under guest kernels, off under HLE) |
+| `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on, under guest kernels and HLE) |
 | `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
 | `XERMU_HLE_PAGED_VM=0\|1` | HLE: map user memory through page tables from boot (`1`) or never (`0`); by default page mapping starts when identity reservations run out |
 | `XERMU_PAGED_FASTMEM=1` | guest kernels: paged JIT accesses go through guest pages mapped at their virtual addresses in a second host window instead of the soft-TLB lookup (POSIX hosts with 4 KB pages; doc/design/cpu-jit.md) |

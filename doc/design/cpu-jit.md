@@ -375,8 +375,8 @@ instructions run, not of how the JIT translated them:
 
 `test_determinism --host-variants` checks this with linking off, NOP padding
 of the host code and a small code cache.  Known limitation: the step model
-(the default under HLE) counts dispatches, so its guest timing still depends
-on trace shape until HLE moves to cycle time.
+(`XERMU_CYCLE_TIME=0`) counts dispatches, so its guest timing still depends
+on trace shape.
 
 ### 2.11 Threads
 
@@ -503,10 +503,11 @@ The guest's clocks run on emulated time, never on the host clock
 
 How much guest time an instruction costs comes from one of two models:
 
-* **Step model** (still the default under the HLE kernel): one step per
+* **Step model** (`XERMU_CYCLE_TIME=0`): one step per
   trace dispatch plus one per linked loop iteration.  It is cheap but runs
   loops far faster, in guest time, than a Pentium III would.
-* **Cycle time** (the default under guest kernels since c3f5ff7;
+* **Cycle time** (the default under guest kernels since c3f5ff7, and
+  under the HLE kernel;
   `XERMU_CYCLE_TIME=1` / `0` forces it on or off): each trace exit charges
   the Pentium III cycles of the instructions it ran, from a table built from
   Intel's P6 optimisation manual (`src/cpu/cycle_cost.hpp`: micro-ops in

@@ -1,7 +1,7 @@
 #pragma once
 // Pentium III (P6 family) cycles per guest instruction, for cycle time
-// (GuestContext::cycle_time: on under guest kernels, off under the HLE
-// kernel; XERMU_CYCLE_TIME=1/0 overrides).
+// (GuestContext::cycle_time: on under guest kernels and the HLE kernel;
+// XERMU_CYCLE_TIME=1/0 overrides).
 //
 // Source of every figure marked [245127]: Intel, "Intel Architecture
 // Optimization Reference Manual", order number 245127-001 (1999), which

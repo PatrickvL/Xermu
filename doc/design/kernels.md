@@ -69,8 +69,9 @@ fast mode and needs no files from a console.
 - `XERMU_HLE_TRACE=1` traces every kernel call (by default the first 16 per
   ordinal).
 
-HLE still uses the step timing model ([cpu-jit.md](cpu-jit.md#214-guest-time));
-cycle time follows after its own timing comparison and title check.
+HLE uses cycle time, as the guest kernels do
+([cpu-jit.md](cpu-jit.md#214-guest-time)); `XERMU_CYCLE_TIME=0` brings back
+the step timing model.
 
 ## oxkrnl
 

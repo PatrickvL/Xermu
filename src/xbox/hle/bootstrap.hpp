@@ -712,7 +712,12 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
             return false;
         }
     }
-    sys.hw = xbox_setup(*sys.exec, cfg.options);
+    // The HLE kernel runs with cycle time too, as the guest kernels do
+    // (the P6 table, not yet calibrated against hardware);
+    // XERMU_CYCLE_TIME=0 turns it off.
+    XboxOptions options = cfg.options;
+    options.cycle_time = true;
+    sys.hw = xbox_setup(*sys.exec, options);
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an
