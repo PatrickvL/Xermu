@@ -919,6 +919,13 @@ struct Executor {
     // bits, no CR2.  PA, or ~0u where translate_va would fault.  For
     // decisions that must not depend on what the TLB holds (its size).
     uint32_t walk_va(uint32_t va, bool is_write) const;
+    // A read's PA as the TLB path would find it (a TLB hit, else walk_va),
+    // without side effects: for look-ahead (the trace builder's next page).
+    uint32_t peek_va(uint32_t va) const {
+        uint32_t pa;
+        if (SoftTlb::lookup(tlb.read_tlb[(va >> 12) & tlb.mask], va, pa)) return pa;
+        return walk_va(va, false);
+    }
 
     // Is paging currently enabled?
     bool paging_enabled() const { return (ctx.cr0 & 0x80000000u) != 0; }

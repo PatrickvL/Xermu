@@ -1332,7 +1332,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 } else {
                     memcpy(rom_buf, phys + code_pa, page_remain);
                     uint32_t next_va = (eip | 0xFFF) + 1;
-                    uint32_t next_pa = paging_enabled() ? translate_va(next_va, false) : unpaged_alias(ctx, next_va);
+                    // A look-up only (peek_va): whether and when a trace is
+                    // built depends on the host (code cache flushes, links),
+                    // so the walk must not set A bits or fill the TLB.
+                    uint32_t next_pa = paging_enabled() ? peek_va(next_va) : unpaged_alias(ctx, next_va);
                     if (next_pa != ~0u && next_pa < ram_size) {
                         uint32_t extra = 15 - page_remain;
                         memcpy(rom_buf + page_remain, phys + next_pa, extra);
