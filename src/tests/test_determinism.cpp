@@ -18,7 +18,7 @@
 //
 //   test_determinism <determinism.bin>
 //   test_determinism --tlb-sizes <tlb_time.bin>
-//   test_determinism --host-variants <host_timing.bin>
+//   test_determinism --host-variants [fastmem | handlers] <host_timing.bin>
 
 #include "xbox/hle/bootstrap.hpp"
 #include "log.hpp"
@@ -185,10 +185,12 @@ private:
     std::thread watchdog_;
 };
 
-int host_variants(const std::vector<uint8_t>& bin) {
+// `only`: one memory mode by name, or nullptr for both.
+int host_variants(const std::vector<uint8_t>& bin, const char* only) {
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
         const char* mname = mode == MemoryMode::fastmem ? "fastmem" : "handlers";
+        if (only && std::strcmp(only, mname) != 0) continue;
         const Variant vs[] = {
             { "default",  true,  0,  0,          mode },
             { "no links", false, 0,  0,          mode },
@@ -236,8 +238,10 @@ int host_variants(const std::vector<uint8_t>& bin) {
 int main(int argc, char** argv) {
     const bool tlb = argc >= 3 && std::strcmp(argv[1], "--tlb-sizes") == 0;
     const bool host = argc >= 3 && std::strcmp(argv[1], "--host-variants") == 0;
-    if (argc < 2 || (argc >= 3 && !tlb && !host)) {
-        std::fprintf(stderr, "usage: test_determinism [--tlb-sizes | --host-variants] <bin>\n");
+    const char* only = host && argc >= 4 ? argv[2] : nullptr;
+    if (argc < 2 || (argc >= 3 && !tlb && !host) || argc > (only ? 4 : 3) ||
+        (only && std::strcmp(only, "fastmem") != 0 && std::strcmp(only, "handlers") != 0)) {
+        std::fprintf(stderr, "usage: test_determinism [--tlb-sizes | --host-variants [fastmem | handlers]] <bin>\n");
         return 2;
     }
     xlog::set_level(xlog::Level::warning);
@@ -247,7 +251,7 @@ int main(int argc, char** argv) {
         return 2;
     }
     if (tlb) return tlb_sizes(bin);
-    if (host) return host_variants(bin);
+    if (host) return host_variants(bin, only);
     int failures = 0;
     for (MemoryMode mode : { MemoryMode::fastmem, MemoryMode::handlers }) {
         const char* name = mode == MemoryMode::fastmem ? "fastmem" : "handlers";

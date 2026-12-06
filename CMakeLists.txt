@@ -1357,7 +1357,10 @@ if(NASM_EXECUTABLE)
         # code size, flushes).
         if(test_name STREQUAL "host_timing")
             set_tests_properties(${test_name} ${test_name}_handlers PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=1)
-            add_test(NAME host_timing_variants COMMAND test_determinism --host-variants ${bin_file})
+            # One test per memory mode: under Rosetta 2 all variants together
+            # take about 150 s, past CI's 120 s per test.
+            add_test(NAME host_timing_variants COMMAND test_determinism --host-variants fastmem ${bin_file})
+            add_test(NAME host_timing_variants_handlers COMMAND test_determinism --host-variants handlers ${bin_file})
         endif()
     endforeach()
 endif()

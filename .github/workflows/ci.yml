@@ -31,11 +31,6 @@ jobs:
             os: macos-15
             generator: Ninja
             config: Release
-            # host_timing_variants timed out here intermittently on main
-            # (0690094; staging passed): excluded until that is understood.
-            # The test prints each variant's time and fails a variant that
-            # passes its own deadline, so that a run with it says which one.
-            test_exclude: host_timing_variants
 
     steps:
       - uses: actions/checkout@v5
@@ -78,7 +73,7 @@ jobs:
       # XERMU_KNOWN_FAILING_TESTS in CMakeLists.txt.
       - name: Test
         working-directory: build
-        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout ${{ matrix.test_timeout || 120 }} -LE known-failure ${{ matrix.test_exclude && format('-E {0}', matrix.test_exclude) || '' }}
+        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout ${{ matrix.test_timeout || 120 }} -LE known-failure
 
       # Device emulation on the CPU thread (deterministic), as the opt-out
       # selects; the step above runs the default, device threads.
@@ -86,18 +81,7 @@ jobs:
         working-directory: build
         env:
           XERMU_DEVICE_THREADS: 0
-        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout ${{ matrix.test_timeout || 120 }} -LE known-failure ${{ matrix.test_exclude && format('-E {0}', matrix.test_exclude) || '' }}
-
-      # The excluded tests once more, without failing the job: their output
-      # (host_timing_variants: each variant's time, and the name of one that
-      # passes its deadline) shows what hangs or crawls on this host.
-      - name: Test (excluded, report only)
-        if: matrix.test_exclude
-        continue-on-error: true
-        working-directory: build
-        env:
-          XERMU_VARIANT_DEADLINE: 120
-        run: ctest -C ${{ matrix.config }} --output-on-failure -V --timeout 1800 -R "${{ matrix.test_exclude }}"
+        run: ctest -C ${{ matrix.config }} --output-on-failure --timeout ${{ matrix.test_timeout || 120 }} -LE known-failure
 
   # The guest kernel (oxkrnl/) on its own: clang + lld-link, no MSVC.
   kernel:
