@@ -151,7 +151,13 @@ of `Blend_tests` show.
 - Fragment-shader variants specialised on the combiner configuration and the
   texture-stage classes are built by a background thread; draws use the
   general shader until their variant is ready (at most 256 live,
-  `XERMU_FS_VARIANTS=0` turns them off).
+  `XERMU_FS_VARIANTS=0` turns them off, `=2` builds each before its first
+  draw).  A variant renders the same bytes as the general shader: the
+  combiner arithmetic is `precise`, so the driver cannot fold a variant's
+  constant control words into a differently rounded result.  Tested by
+  rendering the golden disc both ways (`XERMU_FS_VARIANTS=0` and `=2`);
+  `XERMU_FS_AXES=t` / `=c` key only the texture or the combiner axis, to
+  find which one a difference comes from.
 - Occlusion queries count passing fragments with atomics.
 
 ### Textures

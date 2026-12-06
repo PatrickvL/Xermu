@@ -845,6 +845,11 @@ void Nv2aVkRenderer::fs_start() {
     const char* e = getenv("XERMU_FS_VARIANTS");
     fs_on = !(e && e[0] == '0');
     fs_sync = e && e[0] == '2';
+    // XERMU_FS_AXES=t / c: only the texture / combiner axis keyed (diagnosis).
+    if (const char* a = getenv("XERMU_FS_AXES")) {
+        fs_axes.texture = a[0] == 't';
+        fs_axes.combiner = a[0] == 'c';
+    }
     if (!fs_on || fs_sync) return;
     fs_quit = false;
     fs_worker = std::thread([this] {

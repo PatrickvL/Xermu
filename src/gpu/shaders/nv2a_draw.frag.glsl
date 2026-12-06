@@ -831,23 +831,32 @@ uint sc_aocw(uint s) { return s == 0u ? SC_AOCW0 : s == 1u ? SC_AOCW1 : s == 2u 
 layout(constant_id = 67) const uint SC_CW0 = 0u;
 layout(constant_id = 68) const uint SC_CW1 = 0u;
 
-vec4  q9(vec4 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
-vec3  q9(vec3 v)  { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
-float q9(float v) { return clamp(round(v * 255.0), -255.0, 255.0) / 255.0; }
-vec4  q8(vec4 v)  { return round(clamp(v, 0.0, 1.0) * 255.0) / 255.0; }
+// The combiner arithmetic is precise (SPIR-V NoContraction): the driver
+// computes it as written, with no fused multiply-adds or refactoring, so
+// that the uber pipeline (control words read at run time) and a
+// specialised variant (constant control words, whose arithmetic the
+// compiler can fold) give the same bits.  Without it a value that lands
+// on an exact half before a round() came out 1 lower in some variants
+// (the signed texture pages: t * 0.5 + 0.5 of an even t * 255).
+vec4  q9(vec4 v)  { precise vec4 x = v * 255.0; precise vec4 r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
+vec3  q9(vec3 v)  { precise vec3 x = v * 255.0; precise vec3 r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
+float q9(float v) { precise float x = v * 255.0; precise float r = clamp(round(x), -255.0, 255.0) / 255.0; return r; }
+vec4  q8(vec4 v)  { precise vec4 x = clamp(v, 0.0, 1.0) * 255.0; precise vec4 r = round(x) / 255.0; return r; }
 
 
 vec4 apply_mapping(vec4 v, uint mapping) {
+    precise vec4 r;
     switch (mapping) {
-    case 0u: return clamp(v, 0.0, 1.0);                     // UNSIGNED_IDENTITY
-    case 1u: return 1.0 - clamp(v, 0.0, 1.0);               // UNSIGNED_INVERT
-    case 2u: return 2.0 * max(v, 0.0) - 1.0;                // EXPAND_NORMAL
-    case 3u: return -2.0 * max(v, 0.0) + 1.0;               // EXPAND_NEGATE
-    case 4u: return max(v, 0.0) - 0.5;                      // HALFBIAS_NORMAL
-    case 5u: return -max(v, 0.0) + 0.5;                     // HALFBIAS_NEGATE
-    case 6u: return v;                                      // SIGNED_IDENTITY
-    default: return -v;                                     // SIGNED_NEGATE
+    case 0u: r = clamp(v, 0.0, 1.0); break;                 // UNSIGNED_IDENTITY
+    case 1u: r = 1.0 - clamp(v, 0.0, 1.0); break;           // UNSIGNED_INVERT
+    case 2u: r = 2.0 * max(v, 0.0) - 1.0; break;            // EXPAND_NORMAL
+    case 3u: r = -2.0 * max(v, 0.0) + 1.0; break;           // EXPAND_NEGATE
+    case 4u: r = max(v, 0.0) - 0.5; break;                  // HALFBIAS_NORMAL
+    case 5u: r = -max(v, 0.0) + 0.5; break;                 // HALFBIAS_NEGATE
+    case 6u: r = v; break;                                  // SIGNED_IDENTITY
+    default: r = -v; break;                                 // SIGNED_NEGATE
     }
+    return r;
 }
 
 // Input byte → value.  For the RGB portion the alpha flag replicates alpha;
@@ -866,14 +875,16 @@ float alpha_input(uint b) {
 }
 
 vec4 output_mapping(vec4 v, uint m) {
+    precise vec4 r;
     switch (m) {
-    case 1u: return v - 0.5;                 // BIAS_BY_NEGATIVE_ONE_HALF
-    case 2u: return v * 2.0;                 // SHIFTLEFT_BY_1
-    case 3u: return (v - 0.5) * 2.0;         // SHIFTLEFT_BY_1_BIAS
-    case 4u: return v * 4.0;                 // SHIFTLEFT_BY_2
-    case 6u: return v * 0.5;                 // SHIFTRIGHT_BY_1
-    default: return v;
+    case 1u: r = v - 0.5; break;             // BIAS_BY_NEGATIVE_ONE_HALF
+    case 2u: r = v * 2.0; break;             // SHIFTLEFT_BY_1
+    case 3u: r = (v - 0.5) * 2.0; break;     // SHIFTLEFT_BY_1_BIAS
+    case 4u: r = v * 4.0; break;             // SHIFTLEFT_BY_2
+    case 6u: r = v * 0.5; break;             // SHIFTRIGHT_BY_1
+    default: r = v; break;
     }
+    return r;
 }
 
 // ===================== Raster operations ===================================
@@ -1189,9 +1200,9 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     // RGB: AB, CD, AB+CD or mux.
     vec3 A = color_input(cicw >> 24).rgb, B = color_input((cicw >> 16) & 0xFFu).rgb;
     vec3 C = color_input((cicw >> 8) & 0xFFu).rgb, D = color_input(cicw & 0xFFu).rgb;
-    vec3 ab = (cocw & 0x2000u) != 0u ? vec3(dot(A, B)) : A * B;
-    vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
-    vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
+    precise vec3 ab = (cocw & 0x2000u) != 0u ? vec3(dot(A, B)) : A * B;
+    precise vec3 cd = (cocw & 0x1000u) != 0u ? vec3(dot(C, D)) : C * D;
+    precise vec3 sum = (cocw & 0x4000u) != 0u ? (mux_sel ? cd : ab) : ab + cd;
     uint cmap = (cocw >> 15) & 7u;
     ab  = q9(output_mapping(vec4(ab, 0.0), cmap).rgb);
     cd  = q9(output_mapping(vec4(cd, 0.0), cmap).rgb);
@@ -1200,8 +1211,8 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
     // Alpha.
     float aA = alpha_input(aicw >> 24), aB = alpha_input((aicw >> 16) & 0xFFu);
     float aC = alpha_input((aicw >> 8) & 0xFFu), aD = alpha_input(aicw & 0xFFu);
-    float aab = aA * aB, acd = aC * aD;
-    float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
+    precise float aab = aA * aB, acd = aC * aD;
+    precise float asum = (aocw & 0x4000u) != 0u ? (mux_sel ? acd : aab) : aab + acd;
     uint amap = (aocw >> 15) & 7u;
     aab  = q9(output_mapping(vec4(aab), amap).x);
     acd  = q9(output_mapping(vec4(acd), amap).x);
@@ -1303,7 +1314,8 @@ void main() {
     uint cw0 = SC_COMB_ON ? SC_CW0 : ds(g_draw, DS_SPEC_FOG_CW0);
     uint cw1 = SC_COMB_ON ? SC_CW1 : ds(g_draw, DS_SPEC_FOG_CW1);
     vec4 e = color_input(cw1 >> 24), f = color_input((cw1 >> 16) & 0xFFu);
-    regs[15] = vec4(q9(e.rgb * f.rgb), 0.0);
+    precise vec3 ef = e.rgb * f.rgb;
+    regs[15] = vec4(q9(ef), 0.0);
     // CW1 [7]: clamp V1 + R0; [6] / [5]: complement V1 / R0 (unsigned
     // invert) in the sum.  Both terms are unsigned ([0, 1], a negative R0
     // adds 0), and unclamped the sum reaches 2 as a final combiner input
@@ -1312,11 +1324,11 @@ void main() {
     vec3 v1 = clamp(regs[5].rgb, 0.0, 1.0), r0 = clamp(regs[12].rgb, 0.0, 1.0);
     if ((cw1 & 0x40u) != 0u) v1 = 1.0 - v1;
     if ((cw1 & 0x20u) != 0u) r0 = 1.0 - r0;
-    vec3 vr = v1 + r0;
+    precise vec3 vr = v1 + r0;
     regs[14] = vec4((cw1 & 0x80u) != 0u ? min(vr, 1.0) : vr, 0.0);
     vec3 fa = color_input(cw0 >> 24).rgb, fb = color_input((cw0 >> 16) & 0xFFu).rgb;
     vec3 fc = color_input((cw0 >> 8) & 0xFFu).rgb, fd = color_input(cw0 & 0xFFu).rgb;
-    vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
+    precise vec3 rgb = fa * fb + (1.0 - fa) * fc + fd;
     float alpha = alpha_input((cw1 >> 8) & 0xFFu);
     vec4 color = csc(q8(vec4(rgb, alpha)));
     // Smoothed lines (see the vertex shader): alpha times the coverage.
