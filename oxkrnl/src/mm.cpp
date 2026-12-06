@@ -27,6 +27,11 @@ ULONG g_ram_size = 64u << 20;
 ULONG g_pages;
 ULONG g_bitmap[MAX_PAGES / 32];      // set = in use
 ULONG g_persist[MAX_PAGES / 32];     // set = kept by a quick reboot (MmPersistContiguousMemory)
+// Set = still the bare instance-memory reservation of xk_mm_init.  A page
+// leaves it when it becomes an allocation (or is freed): MmClaimGpuInstanceMemory
+// may only release pages that are still reserved, or it would free memory
+// drivers and titles have allocated since boot.
+ULONG g_instance_reserved[MAX_PAGES / 32];
 // In pages of their own (xk_mm_init), not in the image, which has to end
 // by physical 0x60000: Halo asks for contiguous memory from 0x61000 up
 // (and failed when the kernel's image covered that), and crashes at about
@@ -80,6 +85,11 @@ void set_persist(ULONG pfn, bool persist) {
     else g_persist[pfn >> 5] &= ~(1u << (pfn & 31));
 }
 bool persisted(ULONG pfn) { return g_persist[pfn >> 5] & (1u << (pfn & 31)); }
+void set_instance_reserved(ULONG pfn, bool reserved) {
+    if (reserved) g_instance_reserved[pfn >> 5] |= 1u << (pfn & 31);
+    else g_instance_reserved[pfn >> 5] &= ~(1u << (pfn & 31));
+}
+bool instance_reserved(ULONG pfn) { return g_instance_reserved[pfn >> 5] & (1u << (pfn & 31)); }
 
 // System memory VA: a bitmap of the range's pages (set = taken), in pages of
 // its own.  Each allocation has an unmapped guard page below it whose PTE
@@ -97,6 +107,14 @@ void set_system_used(ULONG i, bool used) {
 void reserve(ULONG pa, ULONG size) {
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
         set_used(p, true);
+}
+
+// The NV2A instance memory: reserved, and tracked as still reserved until it
+// is allocated (see g_instance_reserved).
+void reserve_instance(ULONG pa, ULONG size) {
+    reserve(pa, size);
+    for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size + XK_PAGE_SIZE - 1) / XK_PAGE_SIZE && p < g_pages; ++p)
+        set_instance_reserved(p, true);
 }
 
 ULONG* page_dir() { return xk_pa_ptr<ULONG>(g_page_dir_pa); }
@@ -188,8 +206,8 @@ void xk_mm_init(const XkBootInfo* bi) {
     // The NV2A instance memory and the page above it, at the top of the
     // first 64 MB (MmClaimGpuInstanceMemory); with 128 MB its second copy
     // at the top of RAM too, as on a development kit.
-    reserve(0x03FE0000, 0x20000);
-    if (g_ram_size > (64u << 20)) reserve(g_ram_size - 0x20000, 0x20000);
+    reserve_instance(0x03FE0000, 0x20000);
+    if (g_ram_size > (64u << 20)) reserve_instance(g_ram_size - 0x20000, 0x20000);
     if (bi) {
         ULONG bi_pa = (ULONG)bi - XK_CONTIGUOUS_VA;
         reserve(bi_pa, sizeof(XkBootInfo));
@@ -227,7 +245,13 @@ void xk_mm_init(const XkBootInfo* bi) {
         const ULONG pfn = kept[i].pa / XK_PAGE_SIZE;
         if (kept[i].pa >= g_ram_size || kept[i].pages > g_pages - pfn || !kept[i].pages) continue;
         g_run[pfn] = (USHORT)kept[i].pages;
-        for (ULONG p = 0; p < kept[i].pages; ++p) set_persist(pfn + p, true);
+        for (ULONG p = 0; p < kept[i].pages; ++p) {
+            set_persist(pfn + p, true);
+            // A range kept across the reboot is an allocation of its own
+            // (the title frees it with MmFreeContiguousMemory), not the bare
+            // instance reservation: MmClaimGpuInstanceMemory must leave it.
+            set_instance_reserved(pfn + p, false);
+        }
     }
 
     // Our page directory: RAM at 0x80000000 (the pages in use), devices
@@ -313,7 +337,10 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
                 else break;
             }
             if (!n) {
-                for (ULONG i = 0; i < count; ++i) set_used(start + i, true);
+                for (ULONG i = 0; i < count; ++i) {
+                    set_used(start + i, true);
+                    set_instance_reserved(start + i, false);   // now an allocation, not the reservation
+                }
                 g_run[start] = (USHORT)count;
                 if (start + count == g_free_top) g_free_top = used_run_bottom(start);
                 xk_restore_flags(flags);
@@ -333,8 +360,13 @@ ULONG xk_alloc_pages(ULONG count, ULONG lowest_pa, ULONG highest_pa, ULONG align
 void xk_release_reserved_pages(ULONG pa, ULONG size) {
     ULONG flags = xk_save_flags_cli();
     for (ULONG p = pa / XK_PAGE_SIZE; p < (pa + size) / XK_PAGE_SIZE && p < g_pages; ++p) {
+        // Release only what is still the boot reservation.  A page that was
+        // allocated since (the launch data page freed and reused, a driver's
+        // contiguous memory) belongs to that allocation and stays.
+        if (!instance_reserved(p)) continue;
         set_used(p, false);
         set_persist(p, false);
+        set_instance_reserved(p, false);
         g_run[p] = 0;
         g_protect[p] = 0;
     }
@@ -349,11 +381,30 @@ ULONG xk_free_pages(ULONG pa) {
     for (ULONG i = 0; i < pages; ++i) {
         set_used(pfn + i, false);
         set_persist(pfn + i, false);
+        set_instance_reserved(pfn + i, false);
         g_protect[pfn + i] = 0;
     }
     g_run[pfn] = 0;
     xk_restore_flags(flags);
     return pages;
+}
+
+// Selftest (selftest.cpp): a page that became an allocation since boot — the
+// launch data page, freed and reused, or a driver's contiguous memory — is
+// not released by MmClaimGpuInstanceMemory (which may only hand back the
+// bare reservation).  Called after the claims in test_gpu_instance_memory,
+// with the 16 KB above the 11 released pages still kept: claim 4 KB less and
+// the page marked allocated must stay.
+bool xk_selftest_claim_keeps_allocations() {
+    constexpr ULONG page = 0x03FEB000;
+    const ULONG pfn = page / XK_PAGE_SIZE;
+    const ULONG copies = xk_ram_size() > (64u << 20) ? 2 : 1;
+    set_instance_reserved(pfn, false);   // as the kept-range loop marks such a page at boot
+    set_used(pfn, true);
+    const ULONG before = xk_free_page_count();
+    MmClaimGpuInstanceMemory(0x4000, nullptr);
+    // The second instance copy (128 MB) still has its bare reservation page.
+    return page_used(pfn) && !instance_reserved(pfn) && xk_free_page_count() == before + copies - 1;
 }
 
 // Committed user pages (virtual memory and XBE image), for MmQueryStatistics.

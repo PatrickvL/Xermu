@@ -10,6 +10,8 @@
 #include "rtl.h"
 #include "av.h"
 
+bool xk_selftest_claim_keeps_allocations();   // mm.cpp
+
 // The self-test's code and data in sections of their own (.xkt_*):
 // xk_mm_init gives their pages back to the allocator unless the self-test
 // runs.  (Its string literals stay in .rdata.)  Only this file's own
@@ -1947,6 +1949,8 @@ __attribute__((noinline)) void test_gpu_instance_memory() {
     check("MmClaimGpuInstanceMemory keeps the top of the instance memory",
           end == xk_pa_to_va(xk_ram_size() - 0x10000) && padding == 0x10000 && after - before == 11 * copies &&
               end2 == end && padding2 == padding && xk_free_page_count() == after);
+    check("MmClaimGpuInstanceMemory leaves a page allocated since boot",
+          xk_selftest_claim_keeps_allocations());
 }
 
 __attribute__((noinline)) void test_xdvdfs() {

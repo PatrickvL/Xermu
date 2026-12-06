@@ -207,7 +207,7 @@ ULONG xk_free_pages(ULONG pa);   // returns the pages freed
 bool xk_valid_system_protect(ULONG protect);
 void xk_set_contiguous_protect(ULONG pa, ULONG size, ULONG protect);
 ULONG xk_contiguous_protect(ULONG pa);
-void xk_release_reserved_pages(ULONG pa, ULONG size);   // pages reserved at boot back to the allocator
+void xk_release_reserved_pages(ULONG pa, ULONG size);   // pages still reserved since boot, back to the allocator
 bool xk_map_user_range(ULONG va, ULONG size);   // fresh zeroed pages, read/write
 void xk_unmap_user_range(ULONG va, ULONG size); // frees the pages
 ULONG xk_user_pages_committed();   // pages committed by xk_map_user_range and not unmapped
