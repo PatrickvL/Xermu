@@ -116,6 +116,12 @@ CONST uint CTL_SCRATCH_COUNT  = CTL_DW + 59;
 CONST uint CTL_DISPLAY_FORMAT = CTL_DW + 61;
 CONST uint CTL_LOOP_BUDGET    = CTL_DW + 62; // see PfifoControlBlock::loop_budget
 CONST uint CTL_CLEAR_SLOTS    = CTL_DW + 63; // see PfifoControlBlock::clear_slots
+// The pending indexed draw's smallest / largest stream vertex index so far
+// (carry_reserved[0..1]): the RAM pages its vertex arrays read
+// (Nv2aTexCache::watch_sources, from the draw's extension record).  Empty:
+// MIN > MAX.
+CONST uint CTL_PENDING_MIN_INDEX = CTL_DW + 2812;
+CONST uint CTL_PENDING_MAX_INDEX = CTL_DW + 2813;
 CONST uint CTL_DIRTY          = CTL_DW + 64;   // [MAX_DIRTY][2]
 CONST uint MAX_DIRTY          = 1024;
 CONST uint CTL_CLEAR          = CTL_DW + 2112; // [16], see PfifoControlBlock::clear
@@ -152,7 +158,7 @@ CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlo
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).
 CONST uint CARRY_OUTPUTS      = 1u << 5;
-CONST uint IMMEDIATE_DW       = 0x100000 / 4;   // [4096][16] vec4
+CONST uint IMMEDIATE_DW       = 0x110000 / 4;   // [4096][16] vec4
 CONST uint MAX_IMMEDIATE      = 4096;
 CONST uint SCRATCH_DW         = 0x200000 / 4;  // indices / inline vertex data
 CONST uint MAX_SCRATCH        = 1u << 20;
@@ -233,7 +239,7 @@ CONST uint DS_FIRST           = 127;  // arrays: first vertex; indexed / inline:
                                       // vertex scratch dword; immediate: first vertex
 // Per-draw extension records (64 dwords each, see EXT_*).
 CONST uint DRAW_EXT_DW        = 0xC0000 / 4;
-CONST uint DRAW_EXT_DWORDS    = 64;
+CONST uint DRAW_EXT_DWORDS    = 80;
 CONST uint EXT_VSTATE         = 0;    // vertex state versions: registers [15:0],
                                       // constants [31:16]
 CONST uint EXT_TEX_CONTROL1   = 4;    // [4] pitch << 16
@@ -264,6 +270,8 @@ CONST uint EXT_DOT_MAPPING    = 58;   // SET_DOT_RGBMAPPING
 CONST uint EXT_STAGE_INPUT    = 59;   // SET_SHADER_OTHER_STAGE_INPUT
 CONST uint EXT_SHADOW_FUNC    = 60;   // SET_SHADOW_DEPTH_FUNC
 CONST uint EXT_EYE_VECTOR     = 61;   // [3] SET_EYE_VECTOR
+CONST uint EXT_INDEX_MIN      = 64;   // indexed draws: smallest / largest stream
+CONST uint EXT_INDEX_MAX      = 65;   // vertex index (MIN > MAX: none)
 
 // Zeta surface kind from SET_SURFACE_FORMAT [7:4] (1 = Z16, 2 = Z24S8).
 uint zeta_kind(uint surface_format) {

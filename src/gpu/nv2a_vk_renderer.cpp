@@ -914,7 +914,7 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     if (!fs_on) return uber;
     const auto* base = static_cast<const uint8_t*>(state_ptr);
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
-    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * 64u;
+    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes,
                                           texcache.host_images ? texcache.host_mask(draw) : 0u);
     if (key.generic()) { ++fs_stats.generic_draws; return uber; }
@@ -1966,8 +1966,27 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const uint32_t* host_state = cpu_pusher ? cpu_parser.host_state() : nullptr;
         texcache.prepare_batch(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, guest_ram,
                                ram_bytes);
-        if (watch_draw_reads)
-            texcache.watch_sources(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, ram_bytes);
+        if (watch_draw_reads) {
+            // The surfaces the batch loads / stores (the parse's batch_surface
+            // and batch_zeta records): a CPU store there while the batch is
+            // queued runs it first (watch_sources).
+            const uint32_t sfmt = c->batch_surface[2], cf = sfmt & 0xFu;
+            const uint32_t sw = c->batch_surface[5], sh = c->batch_surface[6];
+            const uint32_t spitch = c->batch_surface[1];
+            uint32_t color_pa = 0, color_bytes = 0, zeta_pa = 0, zeta_bytes = 0;
+            if (sw && sh && spitch && cf >= 1u && cf <= 0xAu) {
+                const uint32_t bpp = cf <= 3u || cf == 0xAu ? 2u : cf == 9u ? 1u : 4u;
+                color_pa = c->batch_surface[0];
+                color_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * spitch + sw * bpp;
+            }
+            if (c->batch_zeta[3]) {
+                const uint32_t bpp = c->batch_zeta[2] == 1u ? 2u : 4u;
+                zeta_pa = c->batch_zeta[0];
+                zeta_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * c->batch_zeta[1] + sw * bpp;
+            }
+            texcache.watch_sources(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, ram_bytes,
+                                   color_pa, color_bytes, zeta_pa, zeta_bytes);
+        }
         do {
             DrawRange r;
             r.first = d;

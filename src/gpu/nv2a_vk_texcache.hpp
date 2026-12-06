@@ -159,11 +159,14 @@ struct Nv2aTexCache {
     // queue the decodes.  `state`: the state buffer contents to read (the
     // CPU pusher's host copy when there is one).  Enables the slots.
     void prepare_batch(const uint32_t* state, uint32_t draws, const uint8_t* ram, uint32_t ram_bytes);
-    // The RAM pages of the textures draws [0, draws) sample (and their
-    // palettes), watched through ram_watch whether the cache is on or not:
-    // a CPU store there runs the pending push buffer first
-    // (Nv2aState::write_flush).
-    void watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes);
+    // The RAM pages draw [0, draws) read: the textures it samples (and their
+    // palettes), the ranges its vertex arrays fetch, and the batch's colour
+    // and zeta surfaces ([color_pa, +color_bytes), [zeta_pa, +zeta_bytes)),
+    // watched through ram_watch whether the cache is on or not: a CPU store
+    // there runs the pending push buffer first (Nv2aState::write_flush).
+    void watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
+                       uint32_t color_pa, uint32_t color_bytes,
+                       uint32_t zeta_pa, uint32_t zeta_bytes);
     // Record the queued decodes (after the surface load, before the draws).
     void record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout);
     // After the batch's last raster part: the store's ranges invalidate

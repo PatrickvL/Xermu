@@ -251,7 +251,9 @@ uint g_array_mask = 0u;
 
 void pg_write(uint method, uint value) {
     s_set(method / 4u, value);
-    if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM)
+    if ((method & ~0xFFu) == NV097_SET_TEXTURE_OFFSET || method == NV097_SET_SHADER_STAGE_PROGRAM ||
+        method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u ||
+        method - NV097_SET_VERTEX_DATA_ARRAY_OFFSET < 64u)
         g_samples_known = false;
     if (method - NV097_SET_VERTEX_DATA_ARRAY_FORMAT < 64u) g_array_mask_ok = false;
 }
@@ -1172,7 +1174,16 @@ void flush_pending() {
         }
         stream = stride != 0u ? count / stride : 0u;
     }
+    uint before = gpu.data[CTL_DRAW_COUNT];
     emit_draw(kind, first, stream);
+    // Indexed: its extension record keeps the index range it reads (the
+    // pending state's, which the next append overwrites), for the RAM page
+    // watch (Nv2aTexCache::watch_sources).
+    if (kind == KIND_INDEXED && gpu.data[CTL_DRAW_COUNT] != before && gpu.data[CTL_DRAW_COUNT] <= MAX_DRAWS) {
+        uint e = DRAW_EXT_DW + (gpu.data[CTL_DRAW_COUNT] - 1u) * DRAW_EXT_DWORDS;
+        gpu.data[e + EXT_INDEX_MIN] = gpu.data[CTL_PENDING_MIN_INDEX];
+        gpu.data[e + EXT_INDEX_MAX] = gpu.data[CTL_PENDING_MAX_INDEX];
+    }
     gpu.data[CTL_PENDING_KIND]  = KIND_NONE;
     gpu.data[CTL_PENDING_COUNT] = 0u;
 }
@@ -1197,11 +1208,19 @@ void scratch_append(uint kind, uint a, uint b, uint n) {
     gpu.data[SCRATCH_DW + pos] = a;
     if (n > 1u) gpu.data[SCRATCH_DW + pos + 1u] = b;
     gpu.data[CTL_SCRATCH_COUNT] = pos + n;
-    if (gpu.data[CTL_PENDING_KIND] == kind &&
-        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos)
+    bool continuing = gpu.data[CTL_PENDING_KIND] == kind &&
+                      gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == pos;
+    if (continuing)
         gpu.data[CTL_PENDING_COUNT] += n;
     else
         start_pending(kind, pos, n);
+    // The indices the draw reads (Nv2aTexCache::watch_sources).  A new
+    // pending draw starts its range here, the deferred pending state below.
+    if (kind == KIND_INDEXED) {
+        uint lo = n > 1u ? min(a, b) : a, hi = n > 1u ? max(a, b) : a;
+        gpu.data[CTL_PENDING_MIN_INDEX] = continuing ? min(gpu.data[CTL_PENDING_MIN_INDEX], lo) : lo;
+        gpu.data[CTL_PENDING_MAX_INDEX] = continuing ? max(gpu.data[CTL_PENDING_MAX_INDEX], hi) : hi;
+    }
 }
 
 void immediate_vertex() { g_imm_req = true; }
@@ -1801,10 +1820,12 @@ bool flip_stalled() {
 }
 
 // Does a texture stage of the next draw read RAM that the batch has drawn
-// to (render to texture, then sample it without changing the surface)?
-// Then the batch ends first, so that its surfaces are in RAM.  The texture's
-// extent is level 0 at 4 bytes per texel (an over-estimate only splits a
-// batch needlessly).
+// to (render to texture, then sample it without changing the surface), or
+// does one of its vertex arrays start in it (a surface used as vertices,
+// surface_as_vertex_array_tests)?  Then the batch ends first, so that its
+// surfaces are in RAM.  The texture's extent is level 0 at 4 bytes per texel
+// (an over-estimate only splits a batch needlessly); for a vertex array the
+// count is not known yet, so its binding address stands for it.
 bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
@@ -1822,6 +1843,13 @@ bool samples_batch_surface() {
         bytes = max(bytes, pitch * (rect & 0xFFFFu));
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
+            return true;
+    }
+    for (uint i = 0u; i < 16u; i++) {
+        if (((pg_read(NV097_SET_VERTEX_DATA_ARRAY_FORMAT + i * 4u) >> 4) & 0xFu) == 0u) continue;
+        uint lo = pg_read(NV097_SET_VERTEX_DATA_ARRAY_OFFSET + i * 4u) & 0x0FFFFFFFu;
+        if (overlaps(batch_color_range, lo, lo + 4u) ||
+            (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + 4u)))
             return true;
     }
     return false;
@@ -2099,15 +2127,22 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                         PROF_ZONE(PC_PAYLOAD);
                         PROF_COUNT(dw[PD_PAYLOAD] += n);
                         g_work += n;
+                        uint mn = gpu.data[CTL_PENDING_MIN_INDEX], mx = gpu.data[CTL_PENDING_MAX_INDEX];
                         [[dont_unroll]] for (uint i = 0u; i < n; i++) {
                             uint v = ram_read32(base + get + i * 4u);
                             if (per == 2u) {
                                 gpu.data[SCRATCH_DW + pos + 2u * i]      = v & 0xFFFFu;
                                 gpu.data[SCRATCH_DW + pos + 2u * i + 1u] = v >> 16;
+                                mn = min(mn, min(v & 0xFFFFu, v >> 16));
+                                mx = max(mx, max(v & 0xFFFFu, v >> 16));
                             } else {
                                 gpu.data[SCRATCH_DW + pos + i] = v;
+                                mn = min(mn, v);
+                                mx = max(mx, v);
                             }
                         }
+                        gpu.data[CTL_PENDING_MIN_INDEX] = mn;
+                        gpu.data[CTL_PENDING_MAX_INDEX] = mx;
                         get += 4u * n;
                         pc -= n;
                         budget -= n;

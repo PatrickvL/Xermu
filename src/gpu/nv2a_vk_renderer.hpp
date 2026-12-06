@@ -41,7 +41,7 @@
 //   [0x10000 .. 0x20000)  Indirect draw commands
 //   [0x20000 .. 0xA0000)  Per-draw state snapshots (1024 × 512 B)
 //   [0xA0000 .. 0xC0000)  Vertex program + constants
-//   [0xC0000 ..0x100000)  Per-draw extension records (1024 × 256 B)
+//   [0xC0000 ..0x110000)  Per-draw extension records (1024 × 320 B)
 //   [0x100000..0x200000)  Immediate-mode vertices (SET_VERTEX_DATA* inside
 //                         BEGIN/END), 4096 × 16 attributes × vec4
 //   [0x200000..0x600000)  Vertex scratch: the batch's indices (one per dword)
@@ -100,10 +100,11 @@ struct GpuBufferLayout {
     static constexpr uint32_t VS_PROGRAM_SIZE      = 128 * 1024;   // 136 slots + 192 constants
 
     static constexpr uint32_t DRAW_EXT_OFFSET      = VS_PROGRAM_OFFSET + VS_PROGRAM_SIZE;
-    static constexpr uint32_t DRAW_EXT_SIZE        = 256 * 1024;   // 1024 × 256 B
+    static constexpr uint32_t DRAW_EXT_DWORDS      = 80;
+    static constexpr uint32_t DRAW_EXT_SIZE        = 1024 * DRAW_EXT_DWORDS * 4;   // 1024 × 320 B
 
     static constexpr uint32_t IMMEDIATE_OFFSET     = DRAW_EXT_OFFSET + DRAW_EXT_SIZE;
-    static constexpr uint32_t IMMEDIATE_SIZE       = 1024 * 1024;  // 4096 vertices × 16 attributes
+    static constexpr uint32_t IMMEDIATE_SIZE       = 0xF0000;      // 4096 vertices × 16 attributes (256 KB) fit
 
     static constexpr uint32_t SCRATCH_OFFSET       = IMMEDIATE_OFFSET + IMMEDIATE_SIZE;
     static constexpr uint32_t SCRATCH_SIZE         = 4 * 1024 * 1024;  // 1M dwords
@@ -121,9 +122,10 @@ struct GpuBufferLayout {
 static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CMD_OFFSET == 0x10000 &&
               GpuBufferLayout::DRAW_STATE_OFFSET == 0x20000 && GpuBufferLayout::VS_PROGRAM_OFFSET == 0xA0000 &&
               GpuBufferLayout::DRAW_EXT_OFFSET == 0xC0000 &&
-              GpuBufferLayout::IMMEDIATE_OFFSET == 0x100000 &&
+              GpuBufferLayout::IMMEDIATE_OFFSET == 0x110000 &&
               GpuBufferLayout::SCRATCH_OFFSET == 0x200000 &&
-              GpuBufferLayout::VSTATE_OFFSET == 0x600000, "layout is mirrored in the shaders");
+              GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
+              GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -253,7 +255,8 @@ struct PfifoControlBlock {
     // (attribute_carryover_tests).  mask: attributes whose current value is
     // still to be read from that vertex (draw | stream vertex << 10).
     uint32_t attr_carry_mask;           // 2811
-    uint32_t carry_reserved[4];         // 2812..2815
+    uint32_t carry_reserved[4];         // 2812..2815 (2812/2813: the pending indexed
+                                        // draw's index min/max, see parser)
     float    carry_values[2][6][16][4]; // 2816..3583
     uint32_t attr_carry[16];            // 3584..3599
     // The 2D objects' state (surfaces 2D, image blit, clip rectangle, beta,

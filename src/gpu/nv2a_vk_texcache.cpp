@@ -21,9 +21,12 @@ namespace {
 
 // Draw state snapshot / extension record fields (nv2a_common.glsl).
 constexpr uint32_t DRAW_STATE_DW = 0x20000 / 4, DRAW_STATE_DWORDS = 128;
-constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 64;
+constexpr uint32_t DRAW_EXT_DW = 0xC0000 / 4, DRAW_EXT_DWORDS = 80;
 constexpr uint32_t DS_TEX_OFFSET = 53, DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_IMAGE_RECT = 69;
+constexpr uint32_t DS_ATTR_FORMAT = 73, DS_STREAM_COUNT = 89, DS_ATTR_OFFSET = 110;
+constexpr uint32_t DS_DRAW_KIND = 126, DS_FIRST = 127;
 constexpr uint32_t EXT_TEX_CONTROL1 = 4, EXT_TEX_PALETTE = 34;
+constexpr uint32_t EXT_INDEX_MIN = 64, EXT_INDEX_MAX = 65;
 
 using NvTex = glsl::TexDecode::NvTex;
 glsl::TexDecode g_layout;   // (layout only: no RAM)
@@ -1137,11 +1140,22 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     return id;
 }
 
-void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes) {
+void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
+                                 uint32_t color_pa, uint32_t color_bytes,
+                                 uint32_t zeta_pa, uint32_t zeta_bytes) {
     if (!ram_watch.watch_gpu) return;
     draws = std::min(draws, MAX_DRAWS);
+    // The batch's surfaces: a CPU store into one of them, after the batch
+    // was queued but before it runs, would be overwritten by its store-back
+    // of the stale render target (or missed by its load).
+    if (color_bytes) ram_watch.watch_gpu(ram_watch.user, color_pa, color_bytes);
+    if (zeta_bytes) ram_watch.watch_gpu(ram_watch.user, zeta_pa, zeta_bytes);
     uint32_t last_off[4] = {}, last_fmt[4] = {}, last_rect[4] = {};
     bool last_valid[4] = {};
+    // The arrays' RAM ranges: one span per attribute, extended across the
+    // batch's draws (a repeated array is watched once).
+    uint64_t attr_lo[16] = {}, attr_hi[16] = {};
+    bool attr_valid[16] = {};
     for (uint32_t d = 0; d < draws; ++d) {
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
@@ -1166,6 +1180,43 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             src = std::min<uint64_t>(src, ram_bytes - lo);
             if (src) ram_watch.watch_gpu(ram_watch.user, lo, uint32_t(src));
             if (cf == 0x0B) ram_watch.watch_gpu(ram_watch.user, pal & (ram_bytes - 1), 1024);
+        }
+        // Vertex arrays: the vertices the draw fetches from guest RAM.  Inline
+        // and immediate vertices live in the state buffer; indexed draws keep
+        // the index range they were built from (the parser's EXT_INDEX_MIN /
+        // MAX).  The range is [lowest, highest] vertex, which over-approximates
+        // sparse indices (only splits a batch needlessly).
+        const uint32_t kind = ds[DS_DRAW_KIND], first = ds[DS_FIRST], count = ds[DS_STREAM_COUNT];
+        uint64_t vlo, vhi;
+        if (kind == 0) {
+            if (!count) continue;
+            vlo = first;
+            vhi = uint64_t(first) + count - 1;
+        } else if (kind == 1) {
+            vlo = ext[EXT_INDEX_MIN];
+            vhi = ext[EXT_INDEX_MAX];
+            if (vlo > vhi) continue;
+        } else {
+            continue;
+        }
+        for (uint32_t i = 0; i < 16; ++i) {
+            const uint32_t fmt = ds[DS_ATTR_FORMAT + i];
+            const uint32_t comps = (fmt >> 4) & 0xFu;
+            if (!comps) continue;
+            const uint32_t type = fmt & 0xFu;
+            const uint32_t bytes = type == 0u || type == 4u || type == 6u ? 4u
+                                 : type == 1u || type == 5u ? comps * 2u : comps * 4u;
+            const uint32_t stride = fmt >> 8;
+            const uint32_t base = ds[DS_ATTR_OFFSET + i] & 0x0FFFFFFFu;
+            const uint64_t lo = uint64_t(base) + vlo * stride;
+            uint64_t hi = uint64_t(base) + vhi * stride + bytes;
+            if (lo >= ram_bytes) continue;
+            hi = std::min<uint64_t>(hi, ram_bytes);
+            if (attr_valid[i] && lo >= attr_lo[i] && hi <= attr_hi[i]) continue;
+            attr_lo[i] = attr_valid[i] ? std::min(attr_lo[i], lo) : lo;
+            attr_hi[i] = attr_valid[i] ? std::max(attr_hi[i], hi) : hi;
+            attr_valid[i] = true;
+            ram_watch.watch_gpu(ram_watch.user, uint32_t(lo), uint32_t(hi - lo));
         }
     }
 }

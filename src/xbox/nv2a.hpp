@@ -1063,7 +1063,8 @@ struct Nv2aState {
     }
 
     // A CPU store into a page that draws read (Executor::gpu_flush; the
-    // renderer watches the pages of the textures its draws sampled): with
+    // renderer watches the pages of the textures its draws sample, the
+    // arrays they fetch and the surfaces they load / store): with
     // the GPU pusher, the methods the guest queued run first, as on hardware
     // the GPU works through them while the CPU goes on.  The renderer reads
     // guest RAM only when it runs (once per emulation step and at syncs),
