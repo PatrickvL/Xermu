@@ -984,7 +984,7 @@ namespace {
 constexpr ACCESS_MASK ST_GENERIC_READ = 0x80000000u, ST_GENERIC_WRITE = 0x40000000u, ST_SYNCHRONIZE = 0x100000u,
                       ST_DELETE = 0x10000u;
 constexpr ULONG ST_FILE_SHARE_READ = 1, ST_FILE_DIRECTORY_FILE = 1, ST_FILE_NON_DIRECTORY_FILE = 0x40,
-                ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20;
+                ST_FILE_SYNCHRONOUS_IO_NONALERT = 0x20, ST_FILE_NO_INTERMEDIATE_BUFFERING = 8;
 constexpr ULONG ST_FILE_OPEN = 1, ST_FILE_CREATE = 2, ST_FILE_OVERWRITE_IF = 5;
 
 // An ANSI path on partition 1 ("\Device\Harddisk0\Partition1\" + name).
@@ -1979,6 +1979,26 @@ __attribute__((noinline)) void test_xdvdfs() {
     }
     if (h) NtClose(h);
     check("XDVDFS: subdirectories, unaligned reads, end of file", ok);
+
+    // Without intermediate buffering: sector-aligned reads only, but the read
+    // that ends the file leaves the position at its unaligned size, and a read
+    // there gets the end of the file, not an alignment error.
+    h = nullptr;
+    s = st_cd_open(&h, "big.bin", ST_FILE_NO_INTERMEDIATE_BUFFERING);
+    if (NT_SUCCESS(s) && h) {
+        auto* sec = static_cast<UCHAR*>(ExAllocatePoolWithTag(4096, 'tsDX'));
+        NTSTATUS e1 = STATUS_UNSUCCESSFUL, e2 = STATUS_UNSUCCESSFUL, e3 = STATUS_UNSUCCESSFUL;
+        ULONG n = sec ? st_read(h, sec, 4096, 4096, &e1) : 0;
+        ok = NT_SUCCESS(e1) && n == 904 && sec[903] == (UCHAR)((4999 * 7 + 3) & 0xFF);
+        if (sec) st_read(h, sec, 2048, 5000, &e2);
+        if (sec) st_read(h, sec, 2048, 1000, &e3);
+        ok = ok && e2 == STATUS_END_OF_FILE && e3 == STATUS_INVALID_PARAMETER;
+        if (sec) ExFreePool(sec);
+    } else {
+        ok = false;
+    }
+    if (h) NtClose(h);
+    check("XDVDFS: unbuffered reads: alignment, and the end of the file at its unaligned size", ok);
 
     // Refusals: a missing name, a missing directory, write access, a file as a directory.
     s = st_cd_open(&h, "nothere.txt");

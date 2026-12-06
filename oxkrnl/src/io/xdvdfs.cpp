@@ -581,6 +581,14 @@ static NTSTATUS XBOXAPI XdvdfsIrpRead(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 		return XdvdfsCompleteRequest(Irp, STATUS_INVALID_DEVICE_REQUEST, VolumeExtension);
 	}
 
+	// At or past the end of a file: the end of the file before the alignment
+	// check.  An unbuffered read that ends a file leaves the position at its
+	// (unaligned) size, and the next read there gets STATUS_END_OF_FILE
+	// (Morrowind's copy loop reads until it does).
+	if (Length && !FileInfo->IsVolume && (FileOffset.u.HighPart || (FileOffset.u.LowPart >= FileInfo->FileSize))) {
+		return XdvdfsCompleteRequest(Irp, STATUS_END_OF_FILE, VolumeExtension);
+	}
+
 	if (FileObject->Flags & FO_NO_INTERMEDIATE_BUFFERING) {
 		// NOTE: for the dvd drive, SectorSize is 2048
 		if ((FileOffset.u.LowPart & (DeviceObject->SectorSize - 1)) || (Length & (DeviceObject->SectorSize - 1))) {
