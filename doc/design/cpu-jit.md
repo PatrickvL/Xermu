@@ -115,7 +115,7 @@ guest flags are live and the host has BMI2, the lookup does not touch them
 LAHF/SAHF chains every access to the one before and costs about twice the
 lookup.
 
-**Paged fastmem** (`XERMU_PAGED_FASTMEM=1`; guest kernels, fastmem mode,
+**Paged fastmem** (default; `XERMU_PAGED_FASTMEM=0` turns it off; guest kernels, fastmem mode,
 POSIX hosts with 4 KB pages).  Traces built with paging on skip the lookup:
 R12 holds the base of a second 4 GB window over the same RAM backing
 (`Executor::vwin_`, `GuestContext::jit_base`) and `[R12 + VA]` is the

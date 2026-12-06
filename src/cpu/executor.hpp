@@ -499,7 +499,7 @@ struct Executor {
     std::map<uint32_t, UserHostMap> user_host_maps_;   // VA -> mapping
     std::vector<uint32_t> user_host_va_;                // per RAM page: its host-mapped VA | 1, or 0
 
-    // Paged fastmem (XERMU_PAGED_FASTMEM=1, guest kernels): traces built
+    // Paged fastmem (guest kernels; XERMU_PAGED_FASTMEM=0: off): traces built
     // with paging on address guest memory at [vwin_ + VA] instead of looking
     // the VA up in the soft TLB.  vwin_ is a second 4 GB window over the RAM
     // backing that starts empty; a JIT access faulting there is a TLB miss:
