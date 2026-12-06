@@ -1043,6 +1043,22 @@ bool Nv2aVkRenderer::wait_pipelines() {
 }
 
 void Nv2aVkRenderer::choose_pusher() {
+    // Higher-order patches: only the CPU parser evaluates them (the GPU
+    // parser flags them, pushbuf_parse.glsl evaluator_method()).
+    if (!cpu_pusher && ctl()->evaluator[3] != 0u) {
+        if (pusher_mode == PusherMode::Gpu) {
+            static bool told = false;
+            if (!told) xlog::print(xlog::Level::warning, "[nv2a_vk] higher-order patches: not drawn by the GPU parser "
+                                                         "(XERMU_PUSHER=gpu)\n");
+            told = true;
+        } else {
+            xlog::print(xlog::Level::info, "[nv2a_vk] push buffer parser: CPU (higher-order patches)\n");
+            cpu_pusher = true;
+            cpu_parser.invalidate();   // (the GPU parser wrote the state buffer)
+            choice.phase = PusherChoice::Decided;
+            return;
+        }
+    }
     if (pusher_mode != PusherMode::Auto || choice.phase == PusherChoice::Decided) return;
     using clk = std::chrono::steady_clock;
     constexpr double WARMUP_S = 1.0, CPU_S = 0.75, GPU_S = 1.0;

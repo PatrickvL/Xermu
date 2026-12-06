@@ -147,6 +147,10 @@ CONST uint CTL_ATTR_CARRY_MASK = CTL_DW + 2811;
 CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
 CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
 CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
+CONST uint CTL_EVAL           = CTL_DW + 3648; // [8], see PfifoControlBlock::evaluator
+CONST uint CTL_EVAL_COEF      = CTL_DW + 3656; // [32][4] the curve's coefficients
+CONST uint CTL_EVAL_ROW       = CTL_DW + 3784; // [17][2][4] the previous row: position, normal
+CONST uint CTL_EVAL_CUR       = CTL_DW + 3920; // [17][2][4] this row
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).

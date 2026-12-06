@@ -1400,7 +1400,120 @@ void clear_surface(uint flags) {
 
 // ===================== Kelvin methods ======================================
 
+// ---- The evaluator (higher-order patches) ----
+// D3D's DrawRectPatch sends a patch as BEGIN_PATCH0..3, then curves: each
+// SET_BEGIN_END_CURVE(kind) .. (0) holds SET_CURVE_COEFFICIENTS vec4s.  A
+// kind 1 curve is one row of the patch's vertex grid as forward
+// differences: per attribute its value at the row's first vertex and its
+// differences of order 1..degree (Patch sample: position degree 3, then
+// the auto normal degree 5, as BEGIN_PATCH0's nibbles 0 and 2 say).  The
+// rows are stitched into triangles in one TRIANGLES primitive, from
+// BEGIN_PATCH0 to END_PATCH.  Fitted to the XDK Patch sample's pushbuffer
+// (rows end on the patch's corner control points); the hardware's own
+// stepping, the kind 2 / 3 curves (left out) and the transitions are not
+// known.
+CONST uint NV097_SET_BEGIN_PATCH0 = 0x1DE0, NV097_SET_END_PATCH = 0x1DF0, NV097_SET_BEGIN_END_SWATCH = 0x1DF4,
+           NV097_SET_BEGIN_END_CURVE = 0x1DF8, NV097_SET_CURVE_COEFFICIENTS = 0x1E00;
+#ifdef NV2A_CPP   // (the CPU parser only: see evaluator_method())
+CONST uint EVAL_MAX_STEPS = 16u;
+
+// The steps along a row: BEGIN_PATCH2 holds the segment counts in bits
+// 30:26 and 25:21 (Patch sample: 0x21110000 at 8 segments, 0x14B10000 at
+// 5, with as many rows + 1; the two are equal there, so which one counts
+// along a row is not known).
+uint eval_steps() {
+    return (pg_read(NV097_SET_BEGIN_PATCH0 + 8u) >> 21) & 0x1Fu;
+}
+
+vec4 eval_load4(uint at) {
+    return vec4(uintBitsToFloat(gpu.data[at]), uintBitsToFloat(gpu.data[at + 1u]), uintBitsToFloat(gpu.data[at + 2u]),
+                uintBitsToFloat(gpu.data[at + 3u]));
+}
+
+void eval_store4(uint at, vec4 v) {
+    for (uint c = 0u; c < 4u; c++) gpu.data[at + c] = floatBitsToUint(v[c]);
+}
+
+// One immediate-mode vertex from a stored {position, normal}.
+void eval_put_vertex(uint at) {
+    uint n = gpu.data[CTL_IMM_COUNT];
+    if (n >= MAX_IMMEDIATE) { gpu.data[CTL_ERROR] += 1u; return; }
+    for (uint c = 0u; c < 4u; c++) {
+        gpu.data[IMMEDIATE_DW + n * 64u + c] = gpu.data[at + c];
+        gpu.data[IMMEDIATE_DW + n * 64u + 8u + c] = c < 3u ? gpu.data[at + 4u + c] : floatBitsToUint(1.0f);
+    }
+    gpu.data[CTL_IMM_COUNT] = n + 1u;
+    if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
+        gpu.data[CTL_PENDING_FIRST] + gpu.data[CTL_PENDING_COUNT] == n)
+        gpu.data[CTL_PENDING_COUNT] += 1u;
+    else {
+        gpu.data[CTL_PENDING_KIND]  = KIND_IMMEDIATE;
+        gpu.data[CTL_PENDING_FIRST] = n;
+        gpu.data[CTL_PENDING_COUNT] = 1u;
+    }
+}
+
+// A kind 1 curve ended: its row's vertices (stepping the forward
+// differences in place), and the triangles to the previous row.
+void eval_row() {
+    uint p0 = pg_read(NV097_SET_BEGIN_PATCH0);
+    uint dp = p0 & 0xFu, dn = (p0 >> 8) & 0xFu;
+    uint steps = min(eval_steps(), EVAL_MAX_STEPS);
+    if (dp + 1u + dn + 1u > 32u || gpu.data[CTL_EVAL + 1u] != (dp + 1u + dn + 1u) * 4u) { gpu.data[CTL_ERROR] += 1u; return; }
+    uint nb = CTL_EVAL_COEF + (dp + 1u) * 4u;   // the normal's differences
+    [[dont_unroll]] for (uint k = 0u; k <= steps; k++) {
+        eval_store4(CTL_EVAL_CUR + k * 8u, eval_load4(CTL_EVAL_COEF));
+        eval_store4(CTL_EVAL_CUR + k * 8u + 4u, eval_load4(nb));
+        [[dont_unroll]] for (uint i = 0u; i < dp; i++)
+            eval_store4(CTL_EVAL_COEF + i * 4u, eval_load4(CTL_EVAL_COEF + i * 4u) + eval_load4(CTL_EVAL_COEF + i * 4u + 4u));
+        [[dont_unroll]] for (uint i = 0u; i < dn; i++)
+            eval_store4(nb + i * 4u, eval_load4(nb + i * 4u) + eval_load4(nb + i * 4u + 4u));
+    }
+    uint row = gpu.data[CTL_EVAL + 2u];
+    if (row > 0u) {
+        gpu.data[CTL_IMM_ATTR_MASK] |= 0x5u;   // position, normal
+        // Each quad (previous row k-1, k; this row k-1, k) as two triangles.
+        [[dont_unroll]] for (uint k = 1u; k <= steps; k++) {
+            uint a = CTL_EVAL_ROW + (k - 1u) * 8u, b = a + 8u, c = CTL_EVAL_CUR + (k - 1u) * 8u, e = c + 8u;
+            eval_put_vertex(a); eval_put_vertex(c); eval_put_vertex(b);
+            eval_put_vertex(b); eval_put_vertex(c); eval_put_vertex(e);
+        }
+    }
+    [[dont_unroll]] for (uint i = 0u; i < (steps + 1u) * 8u; i++) gpu.data[CTL_EVAL_ROW + i] = gpu.data[CTL_EVAL_CUR + i];
+    gpu.data[CTL_EVAL + 2u] = row + 1u;
+}
+
+#endif
+
+// The evaluator's methods (kelvin_method(); BEGIN_PATCH0 / END_PATCH also
+// open / close the primitive as SET_BEGIN_END does, in the method loop).
+// The GPU parser does not evaluate (its pipeline took minutes to build
+// with it on Intel's driver): it flags the patch, and the renderer moves
+// to the CPU parser (Nv2aVkRenderer::choose_pusher()).
+bool evaluator_method(uint method, uint d) {
+    if (method < NV097_SET_BEGIN_PATCH0 || method >= NV097_SET_CURVE_COEFFICIENTS + 16u) return false;
+    pg_write(method, d);
+#ifndef NV2A_CPP
+    gpu.data[CTL_EVAL + 3u] = 1u;
+    return true;
+#else
+    if (method == NV097_SET_BEGIN_PATCH0) { gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u; }
+    else if (method == NV097_SET_BEGIN_END_CURVE) {
+        if (d == 0u && gpu.data[CTL_EVAL] == 1u) eval_row();
+        if (d > 1u) cpp_note_curve_kind(d);
+        gpu.data[CTL_EVAL] = d;
+        gpu.data[CTL_EVAL + 1u] = 0u;
+    } else if (method >= NV097_SET_CURVE_COEFFICIENTS) {
+        uint n = gpu.data[CTL_EVAL + 1u];
+        if (n < 128u) gpu.data[CTL_EVAL_COEF + n] = d;
+        gpu.data[CTL_EVAL + 1u] = n + 1u;
+    }
+    return true;
+#endif
+}
+
 void kelvin_method(uint method, uint d, uint addr) {
+    if (evaluator_method(method, d)) return;
     // A depth function outside NEVER..ALWAYS (0x200..0x207) is ignored:
     // the old one stays.
     if (method == NV097_SET_DEPTH_FUNC && (d < 0x0200u || d > 0x0207u)) return;
@@ -1748,7 +1861,9 @@ bool ends_batch(uint subch, uint method, uint d) {
         gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
         return true;
     }
-    if (method == NV097_SET_BEGIN_END && d != 0u) {
+    // (BEGIN_PATCH0 opens the evaluator's primitive, at most 16 x 16 x 6
+    // immediate vertices: see "The evaluator".)
+    if ((method == NV097_SET_BEGIN_END && d != 0u) || method == NV097_SET_BEGIN_PATCH0) {
         if (!g_samples_known) {
             if (samples_batch_surface()) return true;
             g_samples_known = true;
@@ -2067,6 +2182,24 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 continue;
             }
         }
+#ifdef NV2A_CPP
+        if (kelvin && (method == NV097_SET_BEGIN_PATCH0 || method == NV097_SET_END_PATCH)) {
+            // The evaluator's primitive (see "The evaluator"): BEGIN_PATCH0
+            // opens TRIANGLES, END_PATCH closes it, as SET_BEGIN_END does.
+            pg_write(method, d);
+            if (method == NV097_SET_BEGIN_PATCH0) { gpu.data[CTL_EVAL] = 0u; gpu.data[CTL_EVAL + 2u] = 0u; }
+            g_stat_methods++;
+            flush_pending();
+            uint be = method == NV097_SET_BEGIN_PATCH0 ? 5u : 0u;
+            if (g_copies_pending) {
+                r_pending = true;
+                r_subch = subch; r_method = NV097_SET_BEGIN_END; r_d = be; r_addr = addr; r_kelvin = kelvin;
+                return true;
+            }
+            begin_end_pass1(be);
+            continue;
+        }
+#endif
         if (kelvin && method == NV097_SET_BEGIN_END) {
             // process_method() for it: the pending draw is flushed (pass 0).
             PROF_ZONE(PC_DECODE);

@@ -262,7 +262,13 @@ struct PfifoControlBlock {
     // valid, limit } (CPU -> GPU, PusherRegs::tiles).
     uint32_t two_d[32];                 // 3600..3631
     uint32_t pfb_tiles[16];             // 3632..3647
-    uint32_t reserved_list[448];        // 3648..4095
+    // The evaluator (higher-order patches, kept by the parser, see
+    // pushbuf_parse.glsl "The evaluator"): [0] the open curve's kind, [1]
+    // its coefficient dwords, [2] the patch's rows so far, [3..7] spare;
+    // then the curve's coefficients (32 vec4), the previous row's and this
+    // row's vertices (17 x position, normal each).
+    uint32_t evaluator[8 + 128 + 136 + 136];  // 3648..4055
+    uint32_t reserved_list[40];               // 4056..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];

@@ -233,6 +233,14 @@ struct Parser {
     // A Kelvin method Xermu does not implement (it is stored and has no
     // effect): logged at warning level, once per method and run.
     static void cpp_note_unhandled(uint method);
+    // A curve kind the evaluator leaves out (pushbuf_parse.glsl "The
+    // evaluator"): logged at warning level, once per kind and run.
+    static void cpp_note_curve_kind(uint kind) {
+        static std::atomic<uint32_t> seen{0};
+        const uint32_t bit = 1u << (kind & 31u);
+        if (seen.fetch_or(bit, std::memory_order_relaxed) & bit) return;
+        xlog::print(xlog::Level::warning, "[nv2a] evaluator: curve kind %u left out (logged once)\n", kind);
+    }
 
     // The profile category of a general-path method (PROF_METHOD): side
     // effects the guest waits on, bulk payload (vertex data, program /
@@ -275,24 +283,27 @@ const ConstTables& const_tables(Parser& p) {
     }();
     return t;
 }
-// The Kelvin methods Xermu does not implement: the evaluator (higher-order
-// patches and curves, which D3D's DrawRectPatch / DrawTriPatch send).
+// The Kelvin methods Xermu does not implement: of the evaluator
+// (higher-order patches and curves, which D3D's DrawRectPatch /
+// DrawTriPatch send), those whose meaning is not known (pushbuf_parse.glsl
+// "The evaluator" uses PATCH0, PATCH2, END_PATCH, CURVE and the
+// coefficients).
 void Parser::cpp_note_unhandled(uint method) {
     static const struct { uint m; const char* name; } unhandled[] = {
-        {0x1DE0u, "SET_BEGIN_PATCH0"}, {0x1DE4u, "SET_BEGIN_PATCH1"}, {0x1DE8u, "SET_BEGIN_PATCH2"},
-        {0x1DECu, "SET_BEGIN_PATCH3"}, {0x1DF0u, "SET_END_PATCH"}, {0x1DF4u, "SET_BEGIN_END_SWATCH"},
-        {0x1DF8u, "SET_BEGIN_END_CURVE"}, {0x1DFCu, nullptr}, {0x1E00u, "SET_CURVE_COEFFICIENTS[0]"},
-        {0x1E04u, "SET_CURVE_COEFFICIENTS[1]"}, {0x1E08u, "SET_CURVE_COEFFICIENTS[2]"},
-        {0x1E0Cu, "SET_CURVE_COEFFICIENTS[3]"}, {0x1E10u, "SET_BEGIN_TRANSITION0"},
+        {0x1DE0u, nullptr}, {0x1DE4u, "SET_BEGIN_PATCH1"}, {0x1DE8u, nullptr},
+        {0x1DECu, "SET_BEGIN_PATCH3"}, {0x1DF0u, nullptr}, {0x1DF4u, "SET_BEGIN_END_SWATCH"},
+        {0x1DF8u, nullptr}, {0x1DFCu, ""}, {0x1E00u, nullptr}, {0x1E04u, nullptr}, {0x1E08u, nullptr},
+        {0x1E0Cu, nullptr}, {0x1E10u, "SET_BEGIN_TRANSITION0"},
         {0x1E14u, "SET_BEGIN_TRANSITION1"}, {0x1E18u, "SET_BEGIN_TRANSITION2"}, {0x1E1Cu, "SET_END_TRANSITION"},
     };
     if (method < 0x1DE0u || method >= 0x1E20u) return;
+    if (!unhandled[(method - 0x1DE0u) / 4u].name) return;   // (implemented)
     static std::atomic<uint32_t> seen{0};
     const uint32_t bit = 1u << ((method - 0x1DE0u) / 4u);
     if (seen.fetch_or(bit, std::memory_order_relaxed) & bit) return;
     const char* name = unhandled[(method - 0x1DE0u) / 4u].name;
     xlog::print(xlog::Level::warning, "[nv2a] unhandled method 0x%04X%s%s (not implemented; logged once)\n", method,
-                name ? " NV097_" : "", name ? name : "");
+                *name ? " NV097_" : "", name);
 }
 
 void Parser::cpp_draw_copy_init(uint) {
