@@ -3763,6 +3763,9 @@ inline void hle_fire_timers(XbeHeap& heap, uint8_t* ram, uint32_t ram_size, uint
 namespace kth {
 constexpr uint32_t ALERTED = 0x2D, SATURATION = 0x31, PRIORITY = 0x32, APC_STATE = 0x34, PROCESS = 0x44,
                    APC_QUEUEABLE = 0x4B, BASE_PRIORITY = 0x70, DISABLE_BOOST = 0x73;
+// ETHREAD UniqueThread: the thread's id, as PsCreateSystemThread(Ex) returns
+// it; XAPI's GetCurrentThreadId reads it from KPCR.PrcbData.CurrentThread.
+constexpr uint32_t UNIQUE_THREAD = 0x12C;
 }
 inline void init_kthread_fields(Executor& exec, uint32_t kthread);   // below
 
@@ -3800,6 +3803,7 @@ inline uint32_t ps_create_thread(XbeHeap& heap, Executor& exec, PendingThread t,
         heap.ref_object(obj);
         t.handle = heap.add_object_handle(obj);
         heap.thread_objects[t.handle] = obj;
+        guest_mem(exec).wr32(obj + kth::UNIQUE_THREAD, t.handle);
     } else {
         t.handle = heap.next_handle++;
     }
@@ -3919,6 +3923,12 @@ inline ThreadStart ps_start_thread(XbeHeap& heap, Executor& exec, const PendingT
     const uint32_t fs = heap.alloc(0x2000);
     if (!stack_base || !fs) return {};
     uint32_t esp = init_thread(exec, fs, stack_base + total, stack_size, t.tls_size, tls_dir);
+    // The thread's id (the one PsCreateSystemThread(Ex) returned) in the
+    // KTHREAD its KPCR names.  Black compares GetCurrentThreadId with the
+    // ids CreateThread gave it to choose its render thread's memory arena.
+    // With every id 0 it fell back to malloc for 4.9 MB, which failed, and
+    // it stayed on its LOADING screen.
+    guest_mem(exec).wr32(fs + 0x1000 + kth::UNIQUE_THREAD, t.handle);
     auto push = [&](uint32_t v) {
         esp -= 4;
         gwrite(exec, esp, &v, 4);

@@ -175,9 +175,20 @@ static void test_thread_handles(Kernel& k) {
     const uint32_t out = SCRATCH + 0x40, prev = SCRATCH + 0x44;
     // PsCreateSystemThreadEx(Handle, ExtSize, StackSize, TlsSize, ThreadId,
     //     StartRoutine, StartContext, CreateSuspended, Debugger, SystemRoutine)
-    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, 0, 0x11000, 0, 1, 0, 0}) == X_STATUS_SUCCESS);
+    const uint32_t tid = SCRATCH + 0x48;
+    CHECK(k.call(ORD_PsCreateSystemThreadEx, {out, 0, 0x4000, 0, tid, 0x11000, 0, 1, 0, 0}) == X_STATUS_SUCCESS);
     const uint32_t th = k.rd32(out);
     CHECK(k.heap.thread_suspend[th] == 1);
+    // The thread's id is its ETHREAD UniqueThread (0x12C), in its object
+    // and in the KTHREAD its KPCR names once it runs (XAPI's
+    // GetCurrentThreadId reads it there).
+    CHECK(k.rd32(tid) == th && k.rd32(k.heap.objects[th] + 0x12C) == th);
+    {
+        const ThreadStart st = ps_start_thread(k.heap, k.exec, k.heap.pending_threads.back(), 0);
+        CHECK(st.fs_base && k.rd32(st.fs_base + xboxkrnl::kpcr::CURRENT_THREAD) == st.fs_base + 0x1000);
+        CHECK(k.rd32(st.fs_base + 0x1000 + 0x12C) == th);
+        k.heap.thread_fs.erase(th);
+    }
     // Resuming through a duplicate resumes the thread.
     CHECK(k.call(ORD_NtDuplicateObject, {th, out, 2}) == X_STATUS_SUCCESS);
     const uint32_t dup = k.rd32(out);
