@@ -16,7 +16,10 @@
 ; dword stored over itself: a store into code, which drops their traces) and then
 ; run; after a code-cache flush, which drops all traces, such a store must still
 ; count as one into code, not as a data store next to code (64 of those make a
-; page a self-check page, whose traces split at every store).  The timer interrupt mixes
+; page a self-check page, whose traces split at every store).  Another function
+; runs every round on the page before one that turns self-check after 64 rounds
+; (data stored next to its code each round): its traces must be built as they
+; would be after that, whether or not they were built before it.  The timer interrupt mixes
 ; the interrupted EIP and RDTSC into a hash, so a tick moved by even one
 ; instruction changes it.  Results at RESULTS:
 ;   +0  work checksum   +4  interrupt hash   +8  interrupts   +12 TSC low
@@ -119,6 +122,9 @@ start:
     mov  eax, [smc_func1]
     mov  [smc_func1], eax
     call smc_func1
+    call before_sc
+    mov  [sc_data], esi         ; data next to code: sc_page turns self-check
+    call sc_func
     mov  ecx, 300               ; a delay loop (the counting-loop skip)
 .delay:
     dec  ecx
@@ -241,3 +247,27 @@ smc_func%1:
 %endmacro
     SMC_FUNC 0
     SMC_FUNC 1
+
+; before_sc on the page before sc_page: stores and a followed jump, so it
+; splits differently once the next page is a self-check page.
+    times (0x4000 + (FUNCS + 6) * 0x1000) - ($ - $$) db 0x90
+before_sc:
+    push ebx
+    mov  ebx, [DATA + 0x30000]
+    add  ebx, esi
+    mov  [DATA + 0x30000], ebx
+    jmp  .a
+    nop
+.a:
+    imul esi, esi, 13
+    xor  esi, ebx
+    pop  ebx
+    ret
+; sc_page: a function, and data stored every round next to it.
+    times (0x4000 + (FUNCS + 7) * 0x1000) - ($ - $$) db 0x90
+sc_func:
+    add  esi, 7
+    ret
+    times (0x4000 + (FUNCS + 7) * 0x1000 + 0x800) - ($ - $$) db 0x90
+sc_data:
+    dd 0

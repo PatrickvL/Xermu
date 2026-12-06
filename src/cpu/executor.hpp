@@ -234,6 +234,11 @@ struct Executor {
     // store counts toward a self-check page must not depend on the flushes
     // (they change how traces split, so guest timing).
     std::vector<std::vector<std::pair<uint32_t, uint32_t>>> page_dropped_code_;
+    // Traces built while the next code page was not a self-check page, by
+    // that page: a trace's build depends on it (a self-check next page makes
+    // it end after every store and follow no jumps), so they are dropped
+    // when it becomes one (note_data_write_fault), as if built after.
+    std::vector<std::vector<Trace*>> page_next_deps_;
     static void trace_code_on_page(const Trace* t, uint32_t page, uint32_t& lo, uint32_t& hi);
     std::vector<GuestContext::IbtcEntry> ibtc_;  // see GuestContext::ibtc
     void ibtc_clear();

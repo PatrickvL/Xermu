@@ -300,6 +300,7 @@ bool Executor::init(MmioMap* mmio) {
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
     page_dropped_code_.assign(ram_size / GUEST_PAGE_SIZE, {});
+    page_next_deps_.assign(ram_size / GUEST_PAGE_SIZE, {});
     data_write_faults_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_page_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_pages_ = 0;
@@ -493,6 +494,7 @@ void Executor::reset_translations() {
         }
         ranges.resize(k);
     }
+    for (auto& deps : page_next_deps_) deps.clear();
     ibtc_clear();
     link_miss_clear();
     tcache.clear();
@@ -1401,9 +1403,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 reset_translations();
                 prev_trace = nullptr;
             }
+            const uint32_t next_pa = next_code_page(eip, code_pa);
             const bool self_check = self_check_pages_ &&
-                                    (is_self_check_page(code_pa) ||
-                                     is_self_check_page(next_code_page(eip, code_pa)));
+                                    (is_self_check_page(code_pa) || is_self_check_page(next_pa));
             builder.end_after_store = self_check;
             builder.follow = !self_check && insn_trace_ != InsnTrace::execute && !step_one;
             // In the STI shadow: the next instruction alone.
@@ -1476,6 +1478,10 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                 ++stale_builds;
                 continue;
             }
+            // Built with the next page not self-check: dropped if it becomes one.
+            if (!self_check && !step_one && next_pa < ram_size &&
+                (next_pa >> 12) != (code_pa >> 12) && (next_pa >> 12) < page_next_deps_.size())
+                page_next_deps_[next_pa >> 12].push_back(t);
         }
 
         // Xbox: a delay loop counting a stack slot down to zero (see the

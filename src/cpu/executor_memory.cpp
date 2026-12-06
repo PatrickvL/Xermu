@@ -200,6 +200,29 @@ bool Executor::note_data_write_fault(uint32_t pa) {
     ++self_check_pages_;
     xlog::print(xlog::Level::info, "[smc] page %08X: data written next to code, traces check themselves\n",
                 pa & GUEST_PAGE_MASK);
+    // Traces whose build looked at this page as the next one
+    // (page_next_deps_): drop them, so they are built anew as they would be
+    // now, whatever was built or flushed before.  They stay in their pages'
+    // lists (code_overlaps); the pages keep their protection.
+    std::vector<uint32_t> gone;
+    for (Trace* t : page_next_deps_[n]) {
+        if (!t->valid) continue;
+        for (int j = 0; j < t->num_links; ++j) {   // it may be running
+            auto& lk = t->links[j];
+            if (lk.linked) {
+                int32_t zero = 0;
+                memcpy(lk.jmp_rel32, &zero, 4);
+                lk.linked = false;
+            }
+        }
+        t->valid = false;
+        gone.push_back(t->guest_eip);
+    }
+    page_next_deps_[n].clear();
+    if (!gone.empty()) {
+        unlink_targets(gone);
+        ibtc_clear();
+    }
     invalidate_code_page(pa);  // writable from now on; traces built anew
     return true;
 }
