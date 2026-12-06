@@ -1338,12 +1338,11 @@ if(NASM_EXECUTABLE)
             add_test(NAME ${test_name}_steps COMMAND test_runner ${runner_args} ${bin_file})
             set_tests_properties(${test_name}_steps PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=0)
         endif()
-        # Without paged fastmem (on by default where the host can map guest
-        # pages; XERMU_PAGED_FASTMEM=0): the soft-TLB lookup, for the paging
-        # and SMC programs.
+        # Paged fastmem: guest pages mapped at their virtual addresses
+        # (XERMU_PAGED_FASTMEM), the paging and SMC programs.
         if(test_name MATCHES "^(paging|smc_paging|tlb)$")
-            add_test(NAME ${test_name}_soft_tlb COMMAND test_runner ${runner_args} ${bin_file})
-            set_tests_properties(${test_name}_soft_tlb PROPERTIES ENVIRONMENT XERMU_PAGED_FASTMEM=0)
+            add_test(NAME ${test_name}_paged COMMAND test_runner ${runner_args} ${bin_file})
+            set_tests_properties(${test_name}_paged PROPERTIES ENVIRONMENT XERMU_PAGED_FASTMEM=1)
         endif()
         # Run twice with device threads off: the same hash of every clock read.
         if(test_name STREQUAL "determinism")

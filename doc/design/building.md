@@ -161,7 +161,7 @@ The headless tools always log to the console.
 | `XERMU_CYCLE_TIME=0\|1` | cycle-time timing off or on, whatever the kernel (default: on under guest kernels, off under HLE) |
 | `XERMU_INLINE_IF=0` | cycle time: run every CLI / STI as a stop to the run loop, not in the trace (A/B checks) |
 | `XERMU_HLE_PAGED_VM=0\|1` | HLE: map user memory through page tables from boot (`1`) or never (`0`); by default page mapping starts when identity reservations run out |
-| `XERMU_PAGED_FASTMEM=0` | guest kernels: the soft-TLB lookup for paged JIT accesses instead of guest pages mapped at their virtual addresses in a second host window (the default on POSIX hosts with 4 KB pages; doc/design/cpu-jit.md) |
+| `XERMU_PAGED_FASTMEM=1` | guest kernels: paged JIT accesses go through guest pages mapped at their virtual addresses in a second host window instead of the soft-TLB lookup (POSIX hosts with 4 KB pages; doc/design/cpu-jit.md) |
 | `XERMU_LINK=0` | no trace linking (tests: under cycle time guest state must not change) |
 | `XERMU_HOST_PAD=n` | n NOPs in front of each guest instruction's host code (tests: guest state must not change) |
 | `XERMU_CODE_CACHE_MB=n` | code cache size (default 32; small values force frequent flushes, for tests) |
