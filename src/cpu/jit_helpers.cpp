@@ -652,7 +652,11 @@ struct RepCycles {
     uint32_t start, per_elem;
     RepCycles(GuestContext* c, uint32_t rep_mode, uint32_t per)
         : ctx(c), ecx(c->gp[GP_ECX]), start(c->gp[GP_ECX]), per_elem(rep_mode && c->cycle_time ? per : 0) {}
-    ~RepCycles() { if (per_elem) ctx->cycles_left -= int64_t(start - ecx) * per_elem; }
+    ~RepCycles() {
+        if (!per_elem) return;
+        ctx->cycles_left -= int64_t(start - ecx) * per_elem;
+        if (ctx->owner) ctx->owner->clamp_cycles_left();   // within the link checks' reach
+    }
 };
 
 uint32_t string_movs_helper(GuestContext* ctx, uint32_t eflags,

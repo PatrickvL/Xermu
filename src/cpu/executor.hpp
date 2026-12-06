@@ -978,8 +978,23 @@ struct Executor {
             ctx.cycles_left -= IRQ_EXIT_BIAS;
             dispatch_bias_ += IRQ_EXIT_BIAS;
         }
+        clamp_cycles_left();
     }
     static constexpr int64_t IRQ_EXIT_BIAS = int64_t(1) << 40;
+    // The link checks (emit_link_slot, the indirect exit) see cycles_left
+    // below zero from its high dword alone: all ones from -1 down to -2^32.
+    // What a dispatch pushes it below that (IRQ_EXIT_BIAS, a long REP's
+    // cycles, I/O time) would hide it from them, and a loop linked to itself
+    // would never leave: cycles_left stops at CYCLES_LEFT_FLOOR (no trace
+    // charges 2^31 cycles in one exit), the rest goes into dispatch_bias_,
+    // so that it comes out the same after the dispatch.
+    static constexpr int64_t CYCLES_LEFT_FLOOR = -(int64_t(1) << 31);
+    void       clamp_cycles_left() {
+        if (ctx.cycles_left < CYCLES_LEFT_FLOOR) {
+            dispatch_bias_ += ctx.cycles_left - CYCLES_LEFT_FLOOR;
+            ctx.cycles_left = CYCLES_LEFT_FLOOR;
+        }
+    }
     int64_t    dispatch_bias_ = 0;
     bool       irq_exit_biased_ = false;
     uint64_t   trace_io_mark_ = 0;

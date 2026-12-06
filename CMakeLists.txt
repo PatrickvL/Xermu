@@ -1242,6 +1242,7 @@ set(TEST_ASM_FILES
     src/tests/determinism.asm
     src/tests/tlb_time.asm
     src/tests/host_timing.asm
+    src/tests/irq_exit.asm
     src/tests/pit_pmtmr.asm
     src/tests/prefetch_nofault.asm
     src/tests/io_cost.asm
@@ -1307,6 +1308,9 @@ if(NASM_EXECUTABLE)
         if(test_name STREQUAL "host_timing")
             set(runner_args --xbox --no-hle)
         endif()
+        if(test_name STREQUAL "irq_exit")
+            set(runner_args --xbox --no-hle --steps 4000000000)
+        endif()
         # CLI/STI inline: a PIC and PIT without an HLE handler, as under a
         # guest kernel; also without the Xbox heuristics.
         if(test_name STREQUAL "if_inline")
@@ -1354,6 +1358,9 @@ if(NASM_EXECUTABLE)
         endif()
         # Cycle time: guest timing does not depend on the host code (links,
         # code size, flushes).
+        if(test_name STREQUAL "irq_exit")
+            set_tests_properties(${test_name} ${test_name}_handlers PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=1)
+        endif()
         if(test_name STREQUAL "host_timing")
             set_tests_properties(${test_name} ${test_name}_handlers PROPERTIES ENVIRONMENT XERMU_CYCLE_TIME=1)
             # One test per memory mode: under Rosetta 2 all variants together
