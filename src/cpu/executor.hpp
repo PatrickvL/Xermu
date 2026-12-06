@@ -550,7 +550,6 @@ struct Executor {
     void vwin_flush_all();
     void vwin_flush_va(uint32_t va);
     void vwin_unmap_locked(uint32_t vpn);
-    void vwin_evict(uint32_t vpn, bool write_only);
     void vwin_protect_pa(uint32_t page, bool writable);   // protect_views; ram_watch_mutex_ held
     // The soft TLB and the mapped pages together.
     void tlb_flush_all() { tlb.flush(); if (vwin_on()) vwin_flush_all(); }

@@ -61,20 +61,9 @@ struct SoftTlb {
     void fill(uint32_t va, uint32_t pa, bool is_write) {
         const uint32_t vpn = va >> 12, idx = vpn & mask;
         const Entry e = { vpn, (pa & ~0xFFFu) - (va & ~0xFFFu) };
-        if (evict) {   // an entry of another page replaced
-            const uint32_t r = read_tlb[idx].tag, w = write_tlb[idx].tag;
-            if (r != INVALID_TAG && r != vpn) evict(evict_user, r, false);
-            if (is_write && w != INVALID_TAG && w != vpn && w != r) evict(evict_user, w, true);
-        }
         read_tlb[idx] = e;
         if (is_write) write_tlb[idx] = e;
     }
-    // Paged fastmem (Executor::vwin_): told when fill() replaces the entry
-    // of another page (write_only: only its write entry), so that the pages
-    // mapped in the host window stay within what this TLB holds and guest
-    // pages are walked (A/D bits) exactly when the TLB path walks them.
-    void (*evict)(void* user, uint32_t vpn, bool write_only) = nullptr;
-    void* evict_user = nullptr;
     // Use only the first `n` entries (a power of two, 1..SIZE).
     void set_entries(uint32_t n) {
         mask = (n >= 1 && n <= uint32_t(SIZE) && (n & (n - 1)) == 0) ? n - 1 : SIZE - 1;

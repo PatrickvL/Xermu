@@ -422,7 +422,6 @@ void Executor::destroy() {
     if (phys && phys != ram) platform::unmap_backing(phys, ram_size);
     phys = nullptr;
     if (vwin_.base) platform::free_window(vwin_);
-    tlb.evict = nullptr;
     vwin_page_.clear();
     vwin_alias_.clear();
     ctx.paged_fastmem = false;

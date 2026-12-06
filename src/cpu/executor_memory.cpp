@@ -608,10 +608,6 @@ void Executor::vwin_init() {
         xlog::print(xlog::Level::warning, "[mem] no window for paged fastmem: soft TLB\n");
         return;
     }
-    tlb.evict_user = this;
-    tlb.evict = [](void* u, uint32_t vpn, bool write_only) {
-        static_cast<Executor*>(u)->vwin_evict(vpn, write_only);
-    };
     vwin_page_.assign(size_t(1) << 20, 0);
     vwin_alias_.assign(ram_size >> 12, {});
     ctx.paged_fastmem = true;
@@ -693,23 +689,5 @@ void Executor::vwin_protect_pa(uint32_t page, bool writable) {
         platform::window_protect(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE,
                                  rw ? platform::WindowProt::read_write : platform::WindowProt::read);
         e = rw ? (e | VW_RW) : (e & ~uint32_t(VW_RW));
-    }
-}
-
-// The soft TLB dropped page `vpn` (its write entry only: write_only) to
-// fill another: so does the window, so that the next access walks again
-// where the TLB path walks.
-void Executor::vwin_evict(uint32_t vpn, bool write_only) {
-    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
-    uint32_t& e = vwin_page_[vpn];
-    if (!(e & VW_MAPPED)) return;
-    if (!write_only) {
-        vwin_unmap_locked(vpn);
-        return;
-    }
-    e &= ~uint32_t(VW_WRITE_OK);
-    if (e & VW_RW) {
-        platform::window_protect(vwin_, uint64_t(vpn) << 12, GUEST_PAGE_SIZE, platform::WindowProt::read);
-        e &= ~uint32_t(VW_RW);
     }
 }

@@ -127,7 +127,13 @@ read only until a write walk has set D, and stays read only while the PA
 window protects its RAM page (code pages, host caches' write watches):
 `protect_views` changes every VA alias of the page with it, so a store
 through any alias reaches the SMC and watch paths by PA.  INVLPG unmaps the
-page; CR3 and CR0 loads unmap all, as they flush the soft TLB.  A page whose
+page; CR3 and CR0 loads unmap all, as they flush the soft TLB.  Nothing
+else does: a page stays mapped while the soft TLB drops and refills its
+entry (direct-mapped by the VPN's low 16 bits, so a game at 0x00010000 and
+the kernel at 0x80010000 take turns in one entry), as a hardware TLB may
+keep an entry until INVLPG.  The window then walks a page again later than
+the TLB path would, which only a guest that clears A/D bits without INVLPG
+could see.  A page whose
 PA is not RAM (MMIO, flash) is never mapped: its first fault patches the
 site to a thunk that sets R12 back to the PA window and makes the access as a
 trace without paged fastmem does (lookup, resolve, page-straddle path).  An
