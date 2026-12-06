@@ -87,6 +87,7 @@ void Executor::invalidate_code_page(uint32_t pa) {
             gone.push_back(t->guest_eip);
         }
         list.clear();
+        page_dropped_code_[page >> 12].clear();
     }
     if (!gone.empty()) {
         unlink_targets(gone);
@@ -164,22 +165,30 @@ bool Executor::process_pending_code_writes() {
     return true;
 }
 
+// The trace's code bytes [lo, hi) on `page`.
+void Executor::trace_code_on_page(const Trace* t, uint32_t page, uint32_t& lo, uint32_t& hi) {
+    if ((t->code_pa & GUEST_PAGE_MASK) == page) {
+        lo = t->code_pa;
+        hi = t->code_pa + t->guest_len;
+    } else {          // spilled over from the page before (or another one)
+        const uint32_t first = GUEST_PAGE_SIZE - (t->code_pa & 0xFFF);
+        lo = page;
+        hi = page + (t->guest_len > first ? t->guest_len - first : GUEST_PAGE_SIZE);
+    }
+}
+
 bool Executor::code_overlaps(uint32_t pa, uint32_t len) const {
     const uint32_t page = pa & GUEST_PAGE_MASK;
     if ((page >> 12) >= page_traces_.size()) return true;
     const uint32_t end = pa + len;
     for (const Trace* t : page_traces_[page >> 12]) {
-        uint32_t lo, hi;  // the trace's code bytes on this page
-        if ((t->code_pa & GUEST_PAGE_MASK) == page) {
-            lo = t->code_pa;
-            hi = t->code_pa + t->guest_len;
-        } else {          // spilled over from the page before (or another one)
-            const uint32_t first = GUEST_PAGE_SIZE - (t->code_pa & 0xFFF);
-            lo = page;
-            hi = page + (t->guest_len > first ? t->guest_len - first : GUEST_PAGE_SIZE);
-        }
+        uint32_t lo, hi;
+        trace_code_on_page(t, page, lo, hi);
         if (pa < hi && lo < end) return true;
     }
+    // Code of traces a code-cache reset dropped (page_dropped_code_).
+    for (const auto& [lo, hi] : page_dropped_code_[page >> 12])
+        if (pa < hi && lo < end) return true;
     return false;
 }
 

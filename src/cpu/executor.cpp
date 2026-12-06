@@ -299,6 +299,7 @@ bool Executor::init(MmioMap* mmio) {
     if (!ram) return false;
     memset(ram, 0, ram_size); // zero-fill (matches Xbox kernel boot)
     page_traces_.assign(ram_size / GUEST_PAGE_SIZE, {});
+    page_dropped_code_.assign(ram_size / GUEST_PAGE_SIZE, {});
     data_write_faults_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_page_.assign(ram_size / GUEST_PAGE_SIZE, 0);
     self_check_pages_ = 0;
@@ -468,13 +469,36 @@ void Executor::sync_nm() {
 
 void Executor::reset_translations() {
     if (stats) stats->add(CpuStats::TRANSLATION_RESET);
+    // Keep where the traces' code was (page_dropped_code_), before the trace
+    // cache and arena drop them: every trace on the page's list, as
+    // code_overlaps counts them; merged, so repeated resets do not grow the
+    // lists.
+    for (size_t n = 0; n < page_traces_.size(); ++n) {
+        auto& list = page_traces_[n];
+        if (list.empty()) continue;
+        auto& ranges = page_dropped_code_[n];
+        for (const Trace* t : list) {
+            uint32_t lo, hi;
+            trace_code_on_page(t, uint32_t(n) << 12, lo, hi);
+            ranges.emplace_back(lo, hi);
+        }
+        list.clear();
+        std::sort(ranges.begin(), ranges.end());
+        size_t k = 0;
+        for (size_t i = 0; i < ranges.size(); ++i) {
+            if (k && ranges[i].first <= ranges[k - 1].second)
+                ranges[k - 1].second = std::max(ranges[k - 1].second, ranges[i].second);
+            else
+                ranges[k++] = ranges[i];
+        }
+        ranges.resize(k);
+    }
     ibtc_clear();
     link_miss_clear();
     tcache.clear();
     step_traces_.clear();
     cc.reset();
     arena.reset();
-    for (auto& list : page_traces_) list.clear();
     check_pool_.clear();
 }
 

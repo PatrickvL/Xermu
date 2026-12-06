@@ -38,6 +38,8 @@ struct Result {
     uint32_t hash = 0, tsc0 = 0, tsc1 = 0, pt0 = 0, pt1 = 0, qpc0 = 0, qpc1 = 0;
     uint64_t device_time = 0;   // ticks
     uint32_t tick_steps = 0;    // steps into the next tick
+    size_t   code_used = 0;     // host code bytes in the code cache at the end
+    size_t   live_code = 0;     // of them, the traces still valid
 };
 
 // `tlb_entries`: soft TLB entries in use (0 = all).
@@ -106,7 +108,14 @@ int tlb_sizes(const std::vector<uint8_t>& bin) {
 }
 
 // host_timing.bin, as under a guest kernel: no HLE handler, cycle time.
-struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryMode mode; bool paged = false; };
+// `flushes`: about this many code-cache flushes a run.  The cache is 1 MB (a
+// build needs MAX_TRACE_BYTES free) plus the live host code of the same
+// mode's run without flushes (the "default" or "paged" variant), so that
+// everything fits again after a flush (no flush per build), plus 1/flushes
+// of the code that run rebuilt (the rewritten functions' traces, whose host
+// code is not reused), so that the rebuilds fill it that often.
+struct Variant { const char* name; bool link; uint8_t pad; size_t cache; MemoryMode mode; bool paged = false;
+                 unsigned flushes = 0; };
 
 Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     Result r;
@@ -138,6 +147,9 @@ Result run_variant(const std::vector<uint8_t>& bin, const Variant& v) {
     r.hash = res[0]; r.tsc0 = res[1]; r.tsc1 = res[2]; r.pt0 = res[3];
     r.device_time = hw->device_time;
     r.tick_steps  = exec->tick_counter;
+    r.code_used   = exec->cc.used;
+    for (size_t i = 0; i < exec->arena.used; ++i)
+        if (exec->arena.pool[i].valid) r.live_code += (exec->arena.pool[i].host_size + 15) & ~size_t(15);
     if (!r.ok)
         std::printf("  %s: stopped with EAX=%u at EIP=%08X\n", v.name, exec->ctx.gp[GP_EAX], exec->ctx.eip);
     hw->stop_device_threads();
@@ -156,11 +168,24 @@ int host_variants(const std::vector<uint8_t>& bin) {
             { "2 MB cache", true, 0, size_t(2) << 20, mode },
             { "paged",    true,  0,  0,          mode, true },
             { "paged, no links", false, 13, 0,   mode, true },
+            // Flushes every few rounds, also between a rewritten function's
+            // run and its next rewrite.
+            { "flushes",  true,  0,  0,          mode, false, 300 },
+            { "paged, flushes", true, 0, 0,      mode, true,  300 },
         };
         Result base{};
-        for (const Variant& v : vs) {
+        Result plain{}, paged{};   // the runs without flushes, for the cache sizes
+        for (const Variant& vv : vs) {
+            Variant v = vv;
+            if (v.flushes) {
+                const Result& ref = v.paged ? paged : plain;
+                v.cache = (size_t(1) << 20) + ref.live_code +
+                          std::max<size_t>(4096, (ref.code_used - ref.live_code) / v.flushes);
+            }
             const Result r = run_variant(bin, v);
-            if (&v == vs) base = r;
+            if (&vv == vs) base = r;
+            if (!std::strcmp(v.name, "default")) plain = r;
+            if (!std::strcmp(v.name, "paged"))   paged = r;
             // (Result fields: hash = checksum, tsc0 = interrupt hash, tsc1 = interrupts, pt0 = TSC.)
             const bool same = base.ok && r.ok && r.hash == base.hash && r.tsc0 == base.tsc0 &&
                               r.tsc1 == base.tsc1 && r.pt0 == base.pt0 &&
@@ -168,6 +193,8 @@ int host_variants(const std::vector<uint8_t>& bin) {
             std::printf("  %-8s %-10s: checksum %08X, irq hash %08X, %u irqs, TSC %08X, device time %llu + %u  %s\n",
                         mname, v.name, r.hash, r.tsc0, r.tsc1, r.pt0, (unsigned long long)r.device_time,
                         r.tick_steps, same ? "ok" : "FAIL");
+            if (v.flushes)
+                std::printf("  %-8s %-10s: code cache 1 MB + %zu bytes\n", mname, v.name, v.cache - (size_t(1) << 20));
             if (!same) ++failures;
         }
     }

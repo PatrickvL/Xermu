@@ -11,7 +11,12 @@
 ; Each round calls functions on separate code pages, joined by forward jumps
 ; and calls (links), each reading RDTSC and an MMIO timer (OHCI
 ; HcFmRemaining, an access that costs device time) in the trace; one long straight-line
-; block has many memory accesses (a large trace); a delay loop counts down.  The timer interrupt mixes
+; block has many memory accesses (a large trace); a delay loop counts down.  Two
+; functions on pages of their own are rewritten in place every round (the first
+; dword stored over itself: a store into code, which drops their traces) and then
+; run; after a code-cache flush, which drops all traces, such a store must still
+; count as one into code, not as a data store next to code (64 of those make a
+; page a self-check page, whose traces split at every store).  The timer interrupt mixes
 ; the interrupted EIP and RDTSC into a hash, so a tick moved by even one
 ; instruction changes it.  Results at RESULTS:
 ;   +0  work checksum   +4  interrupt hash   +8  interrupts   +12 TSC low
@@ -108,6 +113,12 @@ start:
 %assign k k + 1
 %endrep
     call long_block
+    mov  eax, [smc_func0]       ; rewrite the first bytes with themselves
+    mov  [smc_func0], eax
+    call smc_func0
+    mov  eax, [smc_func1]
+    mov  [smc_func1], eax
+    call smc_func1
     mov  ecx, 300               ; a delay loop (the counting-loop skip)
 .delay:
     dec  ecx
@@ -211,3 +222,22 @@ long_block:
     rdtsc
     add  esi, eax
     ret
+
+; On pages of their own: rewritten (unchanged) before each call.  A store and
+; a followed jump, so a self-check page would split them differently.
+%macro SMC_FUNC 1
+    times (0x4000 + (FUNCS + 4 + %1) * 0x1000) - ($ - $$) db 0x90
+smc_func%1:
+    push ebx
+    mov  ebx, esi
+    imul ebx, ebx, 0x9E3779B1
+    jmp  %%a
+    nop
+%%a:
+    add  esi, ebx
+    rol  esi, 5 + %1
+    pop  ebx
+    ret
+%endmacro
+    SMC_FUNC 0
+    SMC_FUNC 1

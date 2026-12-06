@@ -227,6 +227,14 @@ struct Executor {
     // Traces whose guest code lies on each physical RAM page (by page
     // number), for invalidation when the page is written.
     std::vector<std::vector<Trace*>> page_traces_;
+    // The guest code bytes [lo, hi) of traces a code-cache reset dropped
+    // (reset_translations), per page, until the page is invalidated.  The
+    // page stays write-protected, and a store into those bytes is a store
+    // into code (code_overlaps), as it is while the traces exist: whether a
+    // store counts toward a self-check page must not depend on the flushes
+    // (they change how traces split, so guest timing).
+    std::vector<std::vector<std::pair<uint32_t, uint32_t>>> page_dropped_code_;
+    static void trace_code_on_page(const Trace* t, uint32_t page, uint32_t& lo, uint32_t& hi);
     std::vector<GuestContext::IbtcEntry> ibtc_;  // see GuestContext::ibtc
     void ibtc_clear();
     TraceBuilder   builder;
