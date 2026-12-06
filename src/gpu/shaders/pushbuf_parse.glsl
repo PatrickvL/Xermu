@@ -1634,6 +1634,9 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
     }
     uint cls = g_cls[subch];
     bool kelvin = (cls == 0u || cls == 0x97u) && method >= 0x0100u;
+#ifdef NV2A_CPP
+    if (kelvin) cpp_note_unhandled(method);   // (a warning, once per method and run)
+#endif
     // SET_BEGIN_END flushes the pending draw before it changes the state
     // the draw snapshots; the method's own draw requests are served after
     // it (pass 1).  The parser yields for the copies of a draw emitted in
@@ -1793,7 +1796,8 @@ uint method_class_of(uint m) {
         m == NV097_SET_BEGIN_END || m == NV097_GET_REPORT || m == NV097_CLEAR_REPORT_VALUE ||
         m == NV097_SET_SEMAPHORE_OFFSET || m == NV097_BACK_END_WRITE_SEMAPHORE_RELEASE ||
         m == NV097_CLEAR_SURFACE || m == NV097_LAUNCH_TRANSFORM_PROGRAM ||
-        m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD)
+        m == NV097_SET_TRANSFORM_PROGRAM_LOAD || m == NV097_SET_TRANSFORM_CONSTANT_LOAD ||
+        (m >= 0x1DE0u && m < 0x1E20u))   // the evaluator (patches, curves): not implemented, the CPU parser reports it
         return MC_GENERAL;
     return vstate_index(m) != 0xFFFFFFFFu ? MC_VERSIONED : MC_PLAIN;
 }
