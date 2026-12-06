@@ -208,6 +208,9 @@ struct Parser {
     };
     struct Ram { RamData d; } ram;
     uint frame_id = 0u;   // (the push constant)
+    // The evaluator's working set (pushbuf_parse.glsl EV_*): host memory
+    // only, Nv2aCpuPusher::eval_scratch.
+    uint* eval_mem = nullptr;
 
     // GLSL's barriers and atomics: one lane.
     static void barrier() {}
@@ -258,6 +261,7 @@ struct Parser {
     // ---- The parser (pushbuf_parse.glsl) ----
 #include "shaders/pushbuf_parse.glsl"
 };
+static_assert(Parser::EV_DWORDS <= Nv2aCpuPusher::EVAL_SCRATCH_DWORDS, "the evaluator's working set");
 
 // The tables of draw_copy_init() / method_class_init(), computed by the
 // source's own functions on first use.
@@ -340,6 +344,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         std::memset(storage, 0, sizeof storage);
         Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes, ram_copy);
         p->frame_id = frame_id;
+        p->eval_mem = eval_scratch;
         p->main();
         p->~Parser();
     }

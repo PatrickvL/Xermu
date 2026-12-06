@@ -1416,6 +1416,12 @@ CONST uint NV097_SET_BEGIN_PATCH0 = 0x1DE0, NV097_SET_END_PATCH = 0x1DF0, NV097_
            NV097_SET_BEGIN_END_CURVE = 0x1DF8, NV097_SET_CURVE_COEFFICIENTS = 0x1E00;
 #ifdef NV2A_CPP   // (the CPU parser only: see evaluator_method())
 CONST uint EVAL_MAX_STEPS = 16u;
+// The evaluator's working set, in host memory (eval_mem[]: the CPU
+// pusher's, Nv2aCpuPusher::eval_scratch; the GPU never reads it): the
+// curve's coefficients (32 vec4), two row buffers of 17 x {position,
+// normal} (the previous row and this one, by turns: EV_TURN's bit 0 says
+// which is this row's, so a row is never copied) and the turn.
+CONST uint EV_COEF = 0u, EV_ROWS = 128u, EV_ROW_DW = 136u, EV_TURN = 128u + 2u * 136u, EV_DWORDS = EV_TURN + 1u;
 
 // The steps along a row: BEGIN_PATCH2 holds the segment counts in bits
 // 30:26 and 25:21 (Patch sample: 0x21110000 at 8 segments, 0x14B10000 at
@@ -1426,21 +1432,21 @@ uint eval_steps() {
 }
 
 vec4 eval_load4(uint at) {
-    return vec4(uintBitsToFloat(gpu.data[at]), uintBitsToFloat(gpu.data[at + 1u]), uintBitsToFloat(gpu.data[at + 2u]),
-                uintBitsToFloat(gpu.data[at + 3u]));
+    return vec4(uintBitsToFloat(eval_mem[at]), uintBitsToFloat(eval_mem[at + 1u]), uintBitsToFloat(eval_mem[at + 2u]),
+                uintBitsToFloat(eval_mem[at + 3u]));
 }
 
 void eval_store4(uint at, vec4 v) {
-    for (uint c = 0u; c < 4u; c++) gpu.data[at + c] = floatBitsToUint(v[c]);
+    for (uint c = 0u; c < 4u; c++) eval_mem[at + c] = floatBitsToUint(v[c]);
 }
 
-// One immediate-mode vertex from a stored {position, normal}.
+// One immediate-mode vertex from a stored {position, normal} (eval_mem[at]).
 void eval_put_vertex(uint at) {
     uint n = gpu.data[CTL_IMM_COUNT];
     if (n >= MAX_IMMEDIATE) { gpu.data[CTL_ERROR] += 1u; return; }
     for (uint c = 0u; c < 4u; c++) {
-        gpu.data[IMMEDIATE_DW + n * 64u + c] = gpu.data[at + c];
-        gpu.data[IMMEDIATE_DW + n * 64u + 8u + c] = c < 3u ? gpu.data[at + 4u + c] : floatBitsToUint(1.0f);
+        gpu.data[IMMEDIATE_DW + n * 64u + c] = eval_mem[at + c];
+        gpu.data[IMMEDIATE_DW + n * 64u + 8u + c] = c < 3u ? eval_mem[at + 4u + c] : floatBitsToUint(1.0f);
     }
     gpu.data[CTL_IMM_COUNT] = n + 1u;
     if (gpu.data[CTL_PENDING_KIND] == KIND_IMMEDIATE &&
@@ -1460,12 +1466,14 @@ void eval_row() {
     uint dp = p0 & 0xFu, dn = (p0 >> 8) & 0xFu;
     uint steps = min(eval_steps(), EVAL_MAX_STEPS);
     if (dp + 1u + dn + 1u > 32u || gpu.data[CTL_EVAL + 1u] != (dp + 1u + dn + 1u) * 4u) { gpu.data[CTL_ERROR] += 1u; return; }
-    uint nb = CTL_EVAL_COEF + (dp + 1u) * 4u;   // the normal's differences
+    uint nb = EV_COEF + (dp + 1u) * 4u;   // the normal's differences
+    uint turn = eval_mem[EV_TURN] & 1u;
+    uint cur = EV_ROWS + turn * EV_ROW_DW, prev = EV_ROWS + (turn ^ 1u) * EV_ROW_DW;
     [[dont_unroll]] for (uint k = 0u; k <= steps; k++) {
-        eval_store4(CTL_EVAL_CUR + k * 8u, eval_load4(CTL_EVAL_COEF));
-        eval_store4(CTL_EVAL_CUR + k * 8u + 4u, eval_load4(nb));
+        eval_store4(cur + k * 8u, eval_load4(EV_COEF));
+        eval_store4(cur + k * 8u + 4u, eval_load4(nb));
         [[dont_unroll]] for (uint i = 0u; i < dp; i++)
-            eval_store4(CTL_EVAL_COEF + i * 4u, eval_load4(CTL_EVAL_COEF + i * 4u) + eval_load4(CTL_EVAL_COEF + i * 4u + 4u));
+            eval_store4(EV_COEF + i * 4u, eval_load4(EV_COEF + i * 4u) + eval_load4(EV_COEF + i * 4u + 4u));
         [[dont_unroll]] for (uint i = 0u; i < dn; i++)
             eval_store4(nb + i * 4u, eval_load4(nb + i * 4u) + eval_load4(nb + i * 4u + 4u));
     }
@@ -1474,12 +1482,12 @@ void eval_row() {
         gpu.data[CTL_IMM_ATTR_MASK] |= 0x5u;   // position, normal
         // Each quad (previous row k-1, k; this row k-1, k) as two triangles.
         [[dont_unroll]] for (uint k = 1u; k <= steps; k++) {
-            uint a = CTL_EVAL_ROW + (k - 1u) * 8u, b = a + 8u, c = CTL_EVAL_CUR + (k - 1u) * 8u, e = c + 8u;
+            uint a = prev + (k - 1u) * 8u, b = a + 8u, c = cur + (k - 1u) * 8u, e = c + 8u;
             eval_put_vertex(a); eval_put_vertex(c); eval_put_vertex(b);
             eval_put_vertex(b); eval_put_vertex(c); eval_put_vertex(e);
         }
     }
-    [[dont_unroll]] for (uint i = 0u; i < (steps + 1u) * 8u; i++) gpu.data[CTL_EVAL_ROW + i] = gpu.data[CTL_EVAL_CUR + i];
+    eval_mem[EV_TURN] = turn ^ 1u;   // (this row is the next one's previous)
     gpu.data[CTL_EVAL + 2u] = row + 1u;
 }
 
@@ -1505,7 +1513,7 @@ bool evaluator_method(uint method, uint d) {
         gpu.data[CTL_EVAL + 1u] = 0u;
     } else if (method >= NV097_SET_CURVE_COEFFICIENTS) {
         uint n = gpu.data[CTL_EVAL + 1u];
-        if (n < 128u) gpu.data[CTL_EVAL_COEF + n] = d;
+        if (n < 128u) eval_mem[EV_COEF + n] = d;
         gpu.data[CTL_EVAL + 1u] = n + 1u;
     }
     return true;

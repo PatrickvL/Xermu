@@ -53,8 +53,14 @@ struct Nv2aCpuPusher {
     // null before the first dispatch.
     const uint32_t* host_state() const { return shadow_valid ? shadow.data() : nullptr; }
 
+    static constexpr uint32_t EVAL_SCRATCH_DWORDS = 512;   // (eval_scratch, below)
+
 private:
     std::vector<uint32_t> shadow;
+    // The evaluator's coefficients and row buffers (pushbuf_parse.glsl
+    // EV_*): written and read by the CPU parser only, so kept out of the
+    // state buffer (whose writes also go to mapped GPU memory).
+    uint32_t eval_scratch[EVAL_SCRATCH_DWORDS] = {};
     bool shadow_valid = false;
 };
 
