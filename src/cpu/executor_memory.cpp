@@ -628,13 +628,12 @@ bool Executor::write_guest_block(uint32_t va, uint32_t size, const void* buf) {
 // ---------------------------------------------------------------------------
 
 void Executor::vwin_init() {
-    const char* env = std::getenv("XERMU_PAGED_FASTMEM");
-    if (!env || std::atoi(env) == 0) return;
+    // On by default (guest kernels, fastmem, a host that maps 4 KB pages);
+    // XERMU_PAGED_FASTMEM=0 keeps the soft-TLB lookup (A/B checks).
+    if (const char* env = std::getenv("XERMU_PAGED_FASTMEM"); env && std::atoi(env) == 0) return;
     if (memory_mode != MemoryMode::fastmem || hle_handler ||
-        platform::window_map_granule(fastmem_window) != GUEST_PAGE_SIZE) {
-        xlog::print(xlog::Level::info, "[mem] paged fastmem not available here: soft TLB\n");
+        platform::window_map_granule(fastmem_window) != GUEST_PAGE_SIZE)
         return;
-    }
     vwin_ = platform::create_vwindow(fastmem_window);
     if (!vwin_.base) {
         xlog::print(xlog::Level::warning, "[mem] no window for paged fastmem: soft TLB\n");
