@@ -23,6 +23,30 @@ uint fld(uvec4 w, uint word, uint bit, uint len) {
 float canon_nan(float v) { return (floatBitsToUint(v) & 0x7FFFFFFFu) > 0x7F800000u ? uintBitsToFloat(0x7FFFFFFFu) : v; }
 vec4 canon_nan(vec4 v) { return vec4(canon_nan(v.x), canon_nan(v.y), canon_nan(v.z), canon_nan(v.w)); }
 
+// The reciprocal and reciprocal square root as the NV2A computes them, with
+// the cases spelt out rather than left to the host's or the GPU's division
+// (the RCP / RSQ records of abaire/nv2a_vsh_cpu's exceptional-value tests):
+// a denormal operand counts as zero of its sign, 1/±0 is ±inf, 1/±inf is ±0
+// and a denormal result flushes to zero of its sign.  NaN operands reach the
+// NaN canonicalisation after the switch.
+float hw_rcp1(float x) {
+    uint b = floatBitsToUint(x), ab = b & 0x7FFFFFFFu;
+    if (ab < 0x00800000u) return uintBitsToFloat((b & 0x80000000u) | 0x7F800000u);   // ±0, denormal
+    if (ab == 0x7F800000u) return uintBitsToFloat(b & 0x80000000u);                 // ±inf
+    float r = 1.0f / x;
+    if ((floatBitsToUint(r) & 0x7FFFFFFFu) < 0x00800000u && ab <= 0x7F800000u)
+        return uintBitsToFloat((floatBitsToUint(r) & 0x80000000u));                 // denormal result
+    return r;
+}
+float hw_rsq1(float x) {
+    uint ab = floatBitsToUint(x) & 0x7FFFFFFFu;
+    if (ab < 0x00800000u) return uintBitsToFloat(0x7F800000u);                      // ±0, denormal: +inf
+    if (ab == 0x7F800000u) return 0.0f;                                             // +inf
+    if (ab > 0x7F800000u) return x;                                                 // NaN (canonicalised later)
+    float r = 1.0f / sqrt(abs(x));
+    return (floatBitsToUint(r) & 0x7FFFFFFFu) < 0x00800000u ? 0.0f : r;
+}
+
 // A float's bits as a signed integer in sign-magnitude order (negative
 // values flipped below zero, -0 just below +0).
 ivec4 order_key(vec4 v) {
@@ -291,9 +315,9 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
         vec4 il = vec4(0.0f);
         switch (ilu) {
         case 1u: il = C; break;                                     // MOV
-        case 2u: il = vec4(1.0f / C.x); break;                       // RCP
+        case 2u: il = vec4(hw_rcp1(C.x)); break;                    // RCP
         case 3u: {                                                  // RCC
-            float v = 1.0f / C.x;
+            float v = hw_rcp1(C.x);
             // |1/x| clamped to [2^-64, 2^64] (xemu's 1.884467e19 is a
             // typo of 2^64 = 1.8446744e19: W_param rcc_w_zero_inf_z+-2 / 4
             // put 1/(2^-65) at exactly 2^64).  The sign is the operand's
@@ -303,7 +327,7 @@ void run_program(uint start) { PROF_COUNT(prog_runs++);
             if ((floatBitsToUint(C.x) & 0x7FFFFFFFu) > 0x7F800000u) il = vec4(C.x);   // NaN stays NaN
             break;
         }
-        case 4u: il = vec4(inversesqrt(abs(C.x))); break;           // RSQ
+        case 4u: il = vec4(hw_rsq1(C.x)); break;                    // RSQ
         // EXP / LOG / LIT follow the hardware log of
         // Vertex_shader_exceptional_ILU (nxdk_pgraph_tests): NaNs pass
         // through unchanged where noted, zero and denormal operands count as
