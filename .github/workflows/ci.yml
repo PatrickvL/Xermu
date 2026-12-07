@@ -20,17 +20,6 @@ jobs:
             os: windows-2022
             generator: Visual Studio 17 2022
             config: Release
-          # The JIT emits x86-64 code: an Intel Mac runs the tests
-          # natively, Apple silicon runs the same x86-64 build under
-          # Rosetta 2 (CMake builds x86_64 on every Mac).
-          - name: macOS (Apple clang, Intel)
-            os: macos-15-intel
-            generator: Ninja
-            config: Release
-          - name: macOS (Apple silicon, Rosetta 2)
-            os: macos-15
-            generator: Ninja
-            config: Release
 
     steps:
       - uses: actions/checkout@v5
@@ -239,6 +228,8 @@ jobs:
         run: ctest --output-on-failure --timeout 300 -LE known-failure
 
   # Xermu.app in a disk image, started on an Intel and an Apple silicon Mac.
+  # Disabled for now (user, 2026-12-07): hosted macOS runners keep failing without a user.
   macos-package:
+    if: false
     name: macOS package
     uses: ./.github/workflows/macos-package.yml
