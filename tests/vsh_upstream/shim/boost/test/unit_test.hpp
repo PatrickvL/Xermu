@@ -22,7 +22,14 @@ struct Reg { Reg(const char* n, std::function<void()> f) { cases().push_back({pr
   static void name##_fn()
 #define SHIM_FAIL(msg) do { std::ostringstream _os; _os << msg; ++shim::failures(); \
   std::printf("  FAILURE %s:%d: %s\n", __FILE__, __LINE__, _os.str().c_str()); } while (0)
-#define BOOST_TEST(cond, ...) do { ++shim::checks(); if (!(cond)) { SHIM_FAIL(#cond << " " __VA_OPT__(<< __VA_ARGS__)); } } while (0)
+// BOOST_TEST(cond) or BOOST_TEST(cond, message-stream). The arity is picked
+// with the EXPAND idiom, which MSVC's preprocessor also handles.
+#define SHIM_EXPAND(x) x
+#define SHIM_PICK(_1, _2, NAME, ...) NAME
+#define SHIM_TEST_IMPL(cond, msg) do { ++shim::checks(); if (!(cond)) { SHIM_FAIL(#cond << " " << msg); } } while (0)
+#define SHIM_TEST1(cond) SHIM_TEST_IMPL(cond, "")
+#define SHIM_TEST2(cond, msg) SHIM_TEST_IMPL(cond, msg)
+#define BOOST_TEST(...) SHIM_EXPAND(SHIM_PICK(__VA_ARGS__, SHIM_TEST2, SHIM_TEST1)(__VA_ARGS__))
 #define BOOST_CHECK_MESSAGE(cond, ...) BOOST_TEST(cond, __VA_ARGS__)
 #define BOOST_ERROR(...) do { SHIM_FAIL(__VA_ARGS__); } while (0)
 #define BOOST_TEST_MESSAGE(...) do { std::ostringstream _os; _os << __VA_ARGS__; std::printf("%s\n", _os.str().c_str()); } while (0)
