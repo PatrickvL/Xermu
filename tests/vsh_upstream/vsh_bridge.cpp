@@ -271,7 +271,7 @@ void split_constants(const Nv2aVshStep& s, std::vector<Nv2aVshStep>* out) {
 // GPU results are what the upstream checks see.
 FILE* g_record = nullptr;
 FILE* g_replay = nullptr;
-uint g_calls = 0, g_mismatched_calls = 0, g_mismatched_words = 0;
+uint32_t g_calls = 0, g_mismatched_calls = 0, g_mismatched_words = 0;
 
 void io_setup() {
     static bool done = false;
@@ -282,11 +282,11 @@ void io_setup() {
     if (g_replay == nullptr && getenv("VSH_REPLAY")) std::abort();
 }
 
-void put4(uint* dst, xbox::glsl::vec4 v) {
+void put4(uint32_t* dst, xbox::glsl::vec4 v) {
     float f[4] = {v.x, v.y, v.z, v.w};
     memcpy(dst, f, sizeof f);
 }
-void get4(const uint* src, float* dst) { memcpy(dst, src, 4 * sizeof(float)); }
+void get4(const uint32_t* src, float* dst) { memcpy(dst, src, 4 * sizeof(float)); }
 
 extern "C" void nv2a_vsh_emu_execute(Nv2aVshExecutionState* state, const Nv2aVshProgram* program) {
     using namespace xbox;
@@ -302,18 +302,18 @@ extern "C" void nv2a_vsh_emu_execute(Nv2aVshExecutionState* state, const Nv2aVsh
         steps.insert(steps.end(), parts.begin(), parts.end());
         if (s->is_final) break;
     }
-    memset(&g_prog_words[kProgBase], 0, 136 * 4 * sizeof(uint));
-    uint slot = 0;
+    memset(&g_prog_words[kProgBase], 0, 136 * 4 * sizeof(uint32_t));
+    uint32_t slot = 0;
     for (const Nv2aVshStep& s : steps) {
-        uint w[4];
+        uint32_t w[4];
         if (!encode(s, s.is_final, w)) std::abort();
         for (int k = 0; k < 4; k++) g_prog_words[kProgBase + slot * 4 + k] = w[k];
         slot++;
         if (s.is_final) break;
     }
     // Job: the state as the GPU will see it.
-    uint job[kJobWords] = {};
-    uint a0_bits;
+    uint32_t job[kJobWords] = {};
+    uint32_t a0_bits;
     float a0f = state->address_reg[0];
     memcpy(&a0_bits, &a0f, 4);
     job[kJobA0] = a0_bits;
@@ -327,35 +327,35 @@ extern "C" void nv2a_vsh_emu_execute(Nv2aVshExecutionState* state, const Nv2aVsh
         memcpy(&job[kJobO], state->output_regs, 13 * 4 * sizeof(float));
     }
     memcpy(&job[kJobC], state->context_regs, 192 * 4 * sizeof(float));
-    memcpy(&job[kJobProg], &g_prog_words[kProgBase], 136 * 4 * sizeof(uint));
+    memcpy(&job[kJobProg], &g_prog_words[kProgBase], 136 * 4 * sizeof(uint32_t));
     if (g_record) fwrite(job, sizeof job, 1, g_record);
 
     // The C++ run.
-    for (uint i = 0; i < 16; i++) get4(&job[kJobV + i * 4], &v.v_regs[i].x);
-    for (uint i = 0; i < 12; i++) get4(&job[kJobR + i * 4], &v.r_regs[i].x);
+    for (uint32_t i = 0; i < 16; i++) get4(&job[kJobV + i * 4], &v.v_regs[i].x);
+    for (uint32_t i = 0; i < 12; i++) get4(&job[kJobR + i * 4], &v.r_regs[i].x);
     v.r_regs[12] = vec4(0.0f);
-    for (uint i = 0; i < 13; i++) get4(&job[kJobO + i * 4], &v.o_regs[i].x);
-    for (uint i = 0; i < 192; i++) get4(&job[kJobC + i * 4], &v.ctx[i].x);
+    for (uint32_t i = 0; i < 13; i++) get4(&job[kJobO + i * 4], &v.o_regs[i].x);
+    for (uint32_t i = 0; i < 192; i++) get4(&job[kJobC + i * 4], &v.ctx[i].x);
     v.a0 = int(a0f);
     v.run_program(0u);
-    uint cpu[kResWords] = {};
+    uint32_t cpu[kResWords] = {};
     float a0out = float(v.a0);
     memcpy(&cpu[kResA0], &a0out, 4);
-    for (uint i = 0; i < 12; i++) put4(&cpu[kResR + i * 4], v.r_regs[i]);
-    for (uint i = 0; i < 13; i++) put4(&cpu[kResO + i * 4], v.o_regs[i]);
-    for (uint i = 0; i < 192; i++) put4(&cpu[kResC + i * 4], v.ctx[i]);
+    for (uint32_t i = 0; i < 12; i++) put4(&cpu[kResR + i * 4], v.r_regs[i]);
+    for (uint32_t i = 0; i < 13; i++) put4(&cpu[kResO + i * 4], v.o_regs[i]);
+    for (uint32_t i = 0; i < 192; i++) put4(&cpu[kResC + i * 4], v.ctx[i]);
 
     // The result the upstream checks see: the GPU's when replaying.
-    uint res[kResWords];
+    uint32_t res[kResWords];
     memcpy(res, cpu, sizeof res);
     if (g_replay) {
-        uint gpu[kResWords];
+        uint32_t gpu[kResWords];
         if (fread(gpu, sizeof gpu, 1, g_replay) != 1) {
             std::fprintf(stderr, "vsh_bridge: replay ended at call %u\n", g_calls);
             std::abort();
         }
-        uint bad = 0;
-        for (uint k = 0; k < kResWords; k++) {
+        uint32_t bad = 0;
+        for (uint32_t k = 0; k < kResWords; k++) {
             if (gpu[k] != cpu[k]) {
                 if (bad++ < 4)
                     std::fprintf(stderr, "vsh_bridge: call %u word %u: cpu %08x gpu %08x\n", g_calls, k, cpu[k], gpu[k]);
@@ -366,10 +366,10 @@ extern "C" void nv2a_vsh_emu_execute(Nv2aVshExecutionState* state, const Nv2aVsh
     }
     g_calls++;
 
-    for (uint i = 0; i < (g_xss ? 11u : 12u); i++) memcpy(state->temp_regs + i * 4, &res[kResR + i * 4], 16);
+    for (uint32_t i = 0; i < (g_xss ? 11u : 12u); i++) memcpy(state->temp_regs + i * 4, &res[kResR + i * 4], 16);
     if (!g_xss)
-        for (uint i = 0; i < 13; i++) memcpy(state->output_regs + i * 4, &res[kResO + i * 4], 16);
-    for (uint i = 0; i < 192; i++) memcpy(state->context_regs + i * 4, &res[kResC + i * 4], 16);
+        for (uint32_t i = 0; i < 13; i++) memcpy(state->output_regs + i * 4, &res[kResO + i * 4], 16);
+    for (uint32_t i = 0; i < 192; i++) memcpy(state->context_regs + i * 4, &res[kResC + i * 4], 16);
     memcpy(&state->address_reg[0], &res[kResA0], 4);
 }
 
