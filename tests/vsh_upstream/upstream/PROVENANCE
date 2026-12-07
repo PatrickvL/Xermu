@@ -1,0 +1,2 @@
+d0005c7469a5029165526a55849f98d5ef67b776
+abaire/nv2a_vsh_cpu, files copied unchanged from this commit (Unlicense; see LICENSE). Sources: src/nv2a_vsh_cpu.c, src/nv2a_vsh_cpu.h, src/nv2a_vsh_disassembler.h, src/nv2a_vsh_emulator.h, src/nv2a_vsh_emulator_execution_state.{c,h}, test/exceptional_values/{test_exceptional_values.cpp,expectations.h}, test/operations/test_basic.cpp.

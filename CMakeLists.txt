@@ -487,6 +487,38 @@ xermu_shader_cpp(test_nv2a_xform)
 add_test(NAME nv2a_xform COMMAND test_nv2a_xform)
 
 # ---------------------------------------------------------------------------
+# Tests: abaire/nv2a_vsh_cpu's exceptional-value and operation tests (vendored
+# under tests/vsh_upstream, public domain: see upstream/LICENSE) run on the
+# vertex interpreter, nv2a_vsh.glsl compiled as C++ (tests/vsh_upstream/
+# vsh_bridge.cpp). Boost.Test is replaced by tests/vsh_upstream/shim. The GPU
+# replay of the same calls is tests/vsh_upstream/run_gpu_replay.sh.
+# ---------------------------------------------------------------------------
+set(VSH_UP ${CMAKE_CURRENT_SOURCE_DIR}/tests/vsh_upstream)
+# The project enables C++ only; these two upstream C files compile as C++ as they are.
+add_library(vsh_upstream_support STATIC
+    ${VSH_UP}/upstream/src/nv2a_vsh_cpu.c
+    ${VSH_UP}/upstream/src/nv2a_vsh_emulator_execution_state.c)
+set_source_files_properties(${VSH_UP}/upstream/src/nv2a_vsh_cpu.c
+    ${VSH_UP}/upstream/src/nv2a_vsh_emulator_execution_state.c PROPERTIES LANGUAGE CXX)
+target_include_directories(vsh_upstream_support PUBLIC ${VSH_UP}/upstream/src)
+add_library(vsh_upstream_bridge STATIC ${VSH_UP}/vsh_bridge.cpp)
+target_include_directories(vsh_upstream_bridge PUBLIC src ${VSH_UP} ${VSH_UP}/upstream/src)
+target_link_libraries(vsh_upstream_bridge PUBLIC vsh_upstream_support)
+xermu_shader_cpp(vsh_upstream_bridge)
+add_executable(test_vsh_upstream_exceptional
+    ${VSH_UP}/upstream/test/exceptional_values/test_exceptional_values.cpp
+    ${VSH_UP}/shim/shim_main.cpp)
+target_include_directories(test_vsh_upstream_exceptional PRIVATE ${VSH_UP}/shim ${VSH_UP}/upstream/test)
+target_link_libraries(test_vsh_upstream_exceptional PRIVATE vsh_upstream_bridge)
+add_test(NAME nv2a_vsh_upstream_exceptional COMMAND test_vsh_upstream_exceptional)
+add_executable(test_vsh_upstream_operations
+    ${VSH_UP}/upstream/test/operations/test_basic.cpp
+    ${VSH_UP}/shim/shim_main.cpp)
+target_include_directories(test_vsh_upstream_operations PRIVATE ${VSH_UP}/shim ${VSH_UP}/upstream/test)
+target_link_libraries(test_vsh_upstream_operations PRIVATE vsh_upstream_bridge)
+add_test(NAME nv2a_vsh_upstream_operations COMMAND test_vsh_upstream_operations)
+
+# ---------------------------------------------------------------------------
 # Test: block R/W helpers (read_guest_block / write_guest_block)
 # ---------------------------------------------------------------------------
 add_executable(test_block_rw src/tests/test_block_rw.cpp)
