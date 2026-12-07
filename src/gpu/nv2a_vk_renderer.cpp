@@ -850,6 +850,10 @@ void Nv2aVkRenderer::fs_start() {
         fs_axes.texture = a[0] == 't';
         fs_axes.combiner = a[0] == 'c';
     }
+    if (fs_on) {
+        fs_memo.assign(FS_MEMO_SLOTS, FsKeyMemo{});
+        fs_gen = 1;
+    }
     if (!fs_on || fs_sync) return;
     fs_quit = false;
     fs_worker = std::thread([this] {
@@ -902,6 +906,8 @@ void Nv2aVkRenderer::fs_stop() {
     }
     fs_variants.clear();
     fs_retired.clear();
+    fs_memo.clear();
+    ++fs_gen;
 }
 
 void Nv2aVkRenderer::fs_collect() {
@@ -909,40 +915,8 @@ void Nv2aVkRenderer::fs_collect() {
     fs_retired.clear();
 }
 
-VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
+VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf) {
     VkPipeline uber = vxf ? draw_vxf_pipeline : draw_pipeline;
-    if (!fs_on) return uber;
-    const auto* base = static_cast<const uint8_t*>(state_ptr);
-    const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
-    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
-    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes,
-                                          texcache.host_images ? texcache.host_mask(draw) : 0u);
-    if (key.generic()) { ++fs_stats.generic_draws; return uber; }
-    for (unsigned t = 0; t < 4; ++t)
-        if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
-    ++fs_tick;
-    auto it = fs_variants.find(key);
-    if (it == fs_variants.end()) {
-        // A new key: retire the least recently used variant beyond the
-        // bound (only a finished one: the worker may hold the others).
-        if (fs_variants.size() >= FS_VARIANT_MAX) {
-            auto lru = fs_variants.end();
-            for (auto j = fs_variants.begin(); j != fs_variants.end(); ++j)
-                if (!j->second->busy() &&
-                    (lru == fs_variants.end() || j->second->last_use < lru->second->last_use)) lru = j;
-            if (lru != fs_variants.end()) {
-                for (auto& q : lru->second->pipe)
-                    if (VkPipeline p = q.load()) fs_retired.push_back(p);
-                fs_variants.erase(lru);
-                ++fs_stats.evicted;
-            }
-        }
-        it = fs_variants.emplace(key, std::make_unique<FsVariant>()).first;
-        ++fs_stats.keys;
-        fs_stats.max_live = std::max<uint64_t>(fs_stats.max_live, fs_variants.size());
-    }
-    FsVariant& v = *it->second;
-    v.last_use = fs_tick;
     const int f = vxf ? 1 : 0;
     const int st = v.state[f].load(std::memory_order_acquire);
     if (st == -1 && fs_sync) {   // (XERMU_FS_VARIANTS=2) built now
@@ -970,6 +944,72 @@ VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     if (st == 2) { ++fs_stats.generic_draws; return uber; }
     ++fs_stats.fallback_draws;
     return uber;
+}
+
+VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
+    VkPipeline uber = vxf ? draw_vxf_pipeline : draw_pipeline;
+    if (!fs_on) return uber;
+    const auto* base = static_cast<const uint8_t*>(state_ptr);
+    const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
+    const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
+    const uint32_t tc_on = texcache.enabled ? 1u : 0u;
+    const uint32_t host_mask = texcache.host_images ? texcache.host_mask(draw) : 0u;
+    // Per-draw-slot memo: an exact match of the state words the key reads
+    // (and of TC_ON/host_mask) means the cached key is the key this draw
+    // would build; reuse it and its variant, skipping the four stage-key
+    // calls and the 69-word hash.  The variant pointer is guarded by fs_gen
+    // (bumped by every eviction); its readiness is re-read every hit.
+    FsKeyMemo& m = fs_memo[draw & (FS_MEMO_SLOTS - 1u)];
+    if (m.valid && m.gen == fs_gen && m.tc_on == tc_on && m.host_mask == host_mask &&
+        nv2a_fs_inputs_match(m.in, ds, ext, fs_axes)) {
+        const Nv2aFsKey& key = m.key;
+        if (m.generic) { ++fs_stats.generic_draws; return uber; }
+        for (unsigned t = 0; t < 4; ++t)
+            if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
+        ++fs_tick;
+        FsVariant& v = *m.variant;
+        v.last_use = fs_tick;
+        return fs_variant_pipeline(v, key, vxf);
+    }
+    const Nv2aFsKey key = nv2a_fs_key_for(ds, ext, texcache.enabled, fs_axes, host_mask);
+    nv2a_fs_inputs_for(m.in, ds, ext);
+    m.key = key;
+    m.tc_on = tc_on;
+    m.host_mask = host_mask;
+    m.generic = key.generic();
+    m.variant = nullptr;
+    m.valid = true;
+    m.gen = fs_gen;
+    if (key.generic()) { ++fs_stats.generic_draws; return uber; }
+    for (unsigned t = 0; t < 4; ++t)
+        if (key.sc[Nv2aFsKey::TEX_STAGE + t] & 0x200u) { ++fs_stats.host_image_draws; break; }
+    ++fs_tick;
+    auto it = fs_variants.find(key);
+    if (it == fs_variants.end()) {
+        // A new key: retire the least recently used variant beyond the
+        // bound (only a finished one: the worker may hold the others).
+        if (fs_variants.size() >= FS_VARIANT_MAX) {
+            auto lru = fs_variants.end();
+            for (auto j = fs_variants.begin(); j != fs_variants.end(); ++j)
+                if (!j->second->busy() &&
+                    (lru == fs_variants.end() || j->second->last_use < lru->second->last_use)) lru = j;
+            if (lru != fs_variants.end()) {
+                for (auto& q : lru->second->pipe)
+                    if (VkPipeline p = q.load()) fs_retired.push_back(p);
+                fs_variants.erase(lru);
+                ++fs_stats.evicted;
+                ++fs_gen;   // the erased variant's pointers in the memo are now stale
+            }
+        }
+        it = fs_variants.emplace(key, std::make_unique<FsVariant>()).first;
+        ++fs_stats.keys;
+        fs_stats.max_live = std::max<uint64_t>(fs_stats.max_live, fs_variants.size());
+    }
+    FsVariant& v = *it->second;
+    m.variant = &v;
+    m.gen = fs_gen;
+    v.last_use = fs_tick;
+    return fs_variant_pipeline(v, key, vxf);
 }
 
 VkPipeline Nv2aVkRenderer::create_draw_pipeline(bool vxf, const Nv2aFsKey* key) {

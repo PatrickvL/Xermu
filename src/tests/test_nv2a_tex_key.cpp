@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "gpu/nv2a_fs_key.hpp"
 #include "gpu/nv2a_fs_key_tex.hpp"
 
 namespace {
@@ -171,11 +172,57 @@ void model() {
     }
 }
 
+
+// The renderer's per-draw-slot key memo reuses a cached Nv2aFsKey when
+// nv2a_fs_inputs_match() accepts the current snapshot.  That is only safe if
+// the comparison covers every word the key reads: whenever a changed
+// snapshot yields a different key, the comparison must reject it.  Check
+// every ds/ext dword of several random states under each axis combination.
+void memo() {
+    uint32_t seed = 0x12345678u;
+    auto rnd = [&seed]() { seed = seed * 1664525u + 1013904223u; return seed; };
+    const xbox::Nv2aFsAxes axes[3] = {{true, true}, {true, false}, {false, true}};
+    for (int rep = 0; rep < 4; ++rep) {
+        uint32_t ds[128], ext[64];
+        for (uint32_t& v : ds) v = rnd();
+        for (uint32_t& v : ext) v = rnd();
+        // Plausible combiner stage counts and host masks too.
+        ds[20] = (ds[20] & ~0xFFu) | uint32_t(1 + rnd() % 8);
+        for (int a = 0; a < 3; ++a) {
+            const uint32_t host = rnd() & 0xFu;
+            const bool tc = (rnd() & 1) != 0;
+            const xbox::Nv2aFsKey k0 = xbox::nv2a_fs_key_for(ds, ext, tc, axes[a], host);
+            xbox::Nv2aFsKeyInputs in;
+            xbox::nv2a_fs_inputs_for(in, ds, ext);
+            ++g_tests;
+            if (!xbox::nv2a_fs_inputs_match(in, ds, ext, axes[a])) {
+                std::printf("FAIL memo: same state does not match\n");
+                ++g_bad;
+            }
+            auto probe = [&](uint32_t* block, unsigned i) {
+                const uint32_t save = block[i];
+                block[i] = save ^ 0x9E3779B9u;
+                const xbox::Nv2aFsKey k1 = xbox::nv2a_fs_key_for(ds, ext, tc, axes[a], host);
+                const bool m1 = xbox::nv2a_fs_inputs_match(in, ds, ext, axes[a]);
+                ++g_tests;
+                if (k1 != k0 && m1) {
+                    std::printf("FAIL memo: dword %u changed the key but matched\n", i);
+                    ++g_bad;
+                }
+                block[i] = save;
+            };
+            for (unsigned i = 0; i < 128; ++i) probe(ds, i);
+            for (unsigned i = 0; i < 64; ++i) probe(ext, i);
+        }
+    }
+}
+
 } // namespace
 
 int main() {
     cases();
     model();
+    memo();
     std::printf("%ld tests, %ld failures\n", g_tests, g_bad);
     return g_bad == 0 ? 0 : 1;
 }

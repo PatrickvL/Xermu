@@ -445,6 +445,27 @@ struct Nv2aVkRenderer {
     std::thread fs_worker;
     bool fs_quit = false;
     uint64_t fs_tick = 0;
+    // Per-draw-slot memo of the draw fragment shader's key (there are 1024
+    // snapshot slots, so the draw index is the slot): a hit compares the
+    // state words the key reads (nv2a_fs_inputs_match, exact: a hit implies
+    // the same key) and reuses the cached key and variant, skipping the four
+    // nv2a_tex_stage_key() calls and the 69-word hash (measured at ~20 % of
+    // the main thread on a ~30k-draws/s title).  `variant` stays valid until
+    // fs_variants erases it; erasing bumps fs_gen, which invalidates the
+    // stale entries.  The variant's readiness is re-read on every hit, so a
+    // queued build's uber fallback is not pinned.
+    struct FsKeyMemo {
+        uint64_t gen = 0;
+        Nv2aFsKeyInputs in;
+        Nv2aFsKey key;
+        FsVariant* variant = nullptr;
+        uint32_t tc_on = 0, host_mask = 0;
+        bool valid = false, generic = false;
+    };
+    static constexpr uint32_t FS_MEMO_SLOTS = 1024;
+    std::vector<FsKeyMemo> fs_memo;
+    uint64_t fs_gen = 1;
+    VkPipeline fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& key, bool vxf);
     struct FsStats {
         uint64_t keys = 0, built = 0, failed = 0, evicted = 0, max_live = 0;
         uint64_t variant_draws = 0, fallback_draws = 0, generic_draws = 0;
