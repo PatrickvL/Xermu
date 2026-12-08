@@ -64,6 +64,8 @@ layout(location = 11, component = 1) noperspective in float v_zlo;   // exact de
 layout(location = 12, component = 1) flat in float v_zhi;
 layout(location = 12, component = 2) flat in float v_zok;
 layout(location = 13, component = 1) noperspective in vec2 v_lsmooth;   // smoothed lines (vertex shader)
+layout(location = 14) flat in vec4 v_psa;   // smoothed polygons (vertex shader)
+layout(location = 15) flat in vec4 v_psc;
 layout(location = 13) noperspective in float v_rw;   // 1 / w, for TEXTURE_PERSPECTIVE_ENABLE off   // z in the clip range, 0..1 (unclamped)
 
 layout(push_constant) uniform PushConstants {
@@ -1157,6 +1159,31 @@ bool window_clip_pass(ivec2 p) {
     return (vs_read(0x02B4u) & 1u) != 0u ? !inside : inside;
 }
 
+// Polygon smoothing (SET_POLY_SMOOTH_ENABLE, multisample off): the number
+// of 8 sample points inside the triangle, vertices on the 1/16 pixel grid
+// (floor), top left edge rule; samples (2i, 6i mod 16) / 16 from the pixel's
+// corner.  Fitted to the Smoothing_control NoMS PS row, not a verified
+// hardware rule.
+uint poly_smooth_count(ivec2 pc) {
+    ivec2 a = ivec2(v_psa.xy), b = ivec2(v_psa.zw), c = ivec2(v_psc.xy);
+    int area = (b.x - a.x) * (c.y - a.y) - (c.x - a.x) * (b.y - a.y);
+    if (area < 0) { ivec2 t = b; b = c; c = t; }
+    uint n = 0u;
+    for (int i = 0; i < 8; i++) {
+        ivec2 p = pc * 16 + ivec2(2 * i, (6 * i) % 16);
+        bool in_ = true;
+        for (int e = 0; e < 3; e++) {
+            ivec2 u = e == 0 ? a : e == 1 ? b : c, v = e == 0 ? b : e == 1 ? c : a;
+            ivec2 d = v - u;
+            int E = d.x * (p.y - u.y) - d.y * (p.x - u.x);
+            bool tl = (d.y == 0 && d.x > 0) || d.y < 0;
+            in_ = in_ && (E > 0 || (E == 0 && tl));
+        }
+        n += in_ ? 1u : 0u;
+    }
+    return n;
+}
+
 // SET_SMOOTHING_CONTROL (0x1D7C): sample write masks [31:16] (a nibble
 // per pixel of each 2x2 pixel block, aligned to the surface's pixels:
 // top left, top right, bottom left, bottom right; bit per sample: 1 for
@@ -1355,6 +1382,11 @@ void main() {
     ivec2 p = ivec2(gl_FragCoord.xy);
     if (!window_clip_pass(p)) live = false;
     smoothing_control(p, color, live);
+    if (v_psc.z > 0.0) {
+        uint cnt = poly_smooth_count(p / int(max(scale, 1u)));
+        color.a *= float(cnt) / 8.0;
+        if (cnt == 0u) live = false;
+    }
     uint zkind = gpu.data[x + EXT_ZETA_KIND];
     bool depth_test = ds(g_draw, 16u) != 0u && zkind != 0u;
     bool stencil_test = gpu.data[x + EXT_STENCIL_TEST] != 0u && zkind == 2u;

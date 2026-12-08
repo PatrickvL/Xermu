@@ -50,6 +50,11 @@ layout(location = 13) noperspective out float v_rw;   // 1 / w (CONTROL0 TEXTURE
 // plus a half, both in samples across the line ((0, 0) for everything
 // else; see main).
 layout(location = 13, component = 1) noperspective out vec2 v_lsmooth;
+// Smoothed polygons (SET_POLY_SMOOTH_ENABLE, multisample off): the
+// triangle's three vertices on the 1/16 pixel grid (floor, in 1/16 pixels)
+// as a, b, c = (xy of v_psa.xy, v_psa.zw, v_psc.xy); v_psc.z 1 when used.
+layout(location = 14) flat out vec4 v_psa;
+layout(location = 15) flat out vec4 v_psc;
 
 const uint NV097_SET_CLIP_MIN         = 0x0394;
 const uint NV097_SET_CLIP_MAX         = 0x0398;
@@ -269,6 +274,15 @@ vec4 vertex_colour(vec4 c, bool program) {
     return program ? round(c * 255.0) / 255.0 : c;
 }
 
+// The attributes polygon smoothing extrapolates: the colours as the
+// rasteriser receives them (clamped, a program's rounded), fog and texture
+// coordinates (o_regs 3 4 7 8 | 5 9 10 11 12), after specular_outputs().
+vec4[9] ps_pack(bool program) {
+    return vec4[9](vertex_colour(o_regs[3], program), vertex_colour(o_regs[4], program),
+                   vertex_colour(o_regs[7], program), vertex_colour(o_regs[8], program),
+                   o_regs[5], o_regs[9], o_regs[10], o_regs[11], o_regs[12]);
+}
+
 void main() {
     uint draw = uint(gl_InstanceIndex);
     g_draw = draw;
@@ -279,6 +293,8 @@ void main() {
     vec2 aa = vec2(aa_factor(ds(draw, DS_SURFACE_FORMAT)));
     v_point = vec2(0.0);
     v_lsmooth = vec2(0.0);
+    v_psa = vec4(0.0);
+    v_psc = vec4(0.0);
     // The stream vertices to transform (one call site of transform_vertex:
     // the vertex program interpreter and the fixed function are large).
     // Lines transform the segment's other end first; the vertex's own
@@ -353,9 +369,13 @@ void main() {
     // moved those pages further from golden.
     bool zexact = program && prim >= 5u && !fill_line && !fill_point &&
                   (vs_read(NV097_SET_CONTROL0) & 0x11000u) == 0u;   // not w-buffered, not float zeta
+    // Polygon smoothing: the triangle's coverage in the fragment shader
+    // needs all three vertices (see where v_psa is set).
+    bool psmooth = prim >= 5u && !fill_line && !fill_point &&
+                   vs_read(0x0324u) != 0u && (vs_read(0x1D7Cu) & 0xFu) == 0u;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
-    if ((near_far || wslope) && prim >= 5u && !fill_line && !fill_point) {
+    if ((near_far || wslope || psmooth) && prim >= 5u && !fill_line && !fill_point) {
         tri0 = stream_vertex(prim, lt + (k + 1u) % 3u);
         tri1 = stream_vertex(prim, lt + (k + 2u) % 3u);
         extra = 2u;
@@ -367,6 +387,9 @@ void main() {
     vec4 tri_s0 = vec4(0.0), tri_s1 = vec4(0.0);
     vec4 other = vec4(0.0), screen = vec4(0.0), corner2 = vec4(0.0);
     vec4 flat_regs[4];
+    vec4 ps_r0[9], ps_r1[9];   // the other two vertices' attributes (ps_pack)
+    vec3 ps_iw = vec3(0.0);    // the grown vertex's attribute weights of own, tri0, tri1
+    float ps_isum = 0.0;
     [[dont_unroll]] for (uint ii = 0u; ii < iters + extra; ii++) {
         uint i = ii - min(ii, extra);
         uint sv = ii < extra ? (ii == 0u ? tri0 : tri1)
@@ -378,6 +401,12 @@ void main() {
         corner2 = other;
         other = screen;
         screen = TRANSFORM_VERTEX(draw, sv);
+        if (psmooth && ii < 2u) {   // tri0's, tri1's attributes (see the polygon smoothing below)
+            vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
+            SPECULAR_OUTPUTS(program);
+            if (ii == 0u) ps_r0 = ps_pack(program); else ps_r1 = ps_pack(program);
+            o_regs[3] = keep[0]; o_regs[4] = keep[1]; o_regs[7] = keep[2]; o_regs[8] = keep[3];
+        }
         if (sv == provoking) {
             vec4 keep[4] = vec4[4](o_regs[3], o_regs[4], o_regs[7], o_regs[8]);
             SPECULAR_OUTPUTS(program);
@@ -476,6 +505,55 @@ void main() {
         if (smooth_line) v_lsmooth = vec2((corner.y - 0.5) * (width + k), 0.5 * (width + k)) / k;
     }
 
+    // Polygon smoothing, in samples (render target pixels / scale; the
+    // Smoothing_control NoMS PS row is the same on 1 x 1, 2 x 1 and 2 x 2
+    // surfaces): the vertices snapped to 1/16 sample (floor) for the
+    // fragment shader's 8 sample coverage, and the triangle grown by a
+    // pixel at each edge so that every pixel with a sample inside gets a
+    // fragment (its attributes and z extrapolated from the triangle's).
+    float zown = screen.z;
+    if (psmooth && extra == 2u && !fill_cull) {
+        vec2 P[3];
+        P[k] = screen.xy * aa; P[(k + 1u) % 3u] = tri_s0.xy * aa; P[(k + 2u) % 3u] = tri_s1.xy * aa;
+        vec2 m = max(max(abs(P[0]), abs(P[1])), abs(P[2]));
+        float cr = (P[1].x - P[0].x) * (P[2].y - P[0].y) - (P[2].x - P[0].x) * (P[1].y - P[0].y);
+        if (max(m.x, m.y) < 100000.0 && cr != 0.0) {
+            vec2 S0 = floor(P[0] * 16.0), S1 = floor(P[1] * 16.0), S2 = floor(P[2] * 16.0);
+            v_psa = vec4(S0, S1);
+            v_psc = vec4(S2, 1.0, 0.0);
+            vec2 cur = P[k], prv = P[(k + 2u) % 3u], nxt = P[(k + 1u) % 3u];
+            vec2 d1 = normalize(cur - prv), d2 = normalize(nxt - cur);
+            float sg = cr > 0.0 ? 1.0 : -1.0;
+            vec2 n1 = sg * vec2(d1.y, -d1.x), n2 = sg * vec2(d2.y, -d2.x);
+            vec2 off = (n1 + n2) / max(1.0 + dot(n1, n2), 1e-4);
+            float ol = length(off);
+            if (ol > 128.0) off *= 128.0 / ol;
+            // The attributes of the grown vertex: the triangle's own,
+            // extrapolated (perspective-correct unless CONTROL0
+            // TEXTURE_PERSPECTIVE_ENABLE is off, flat colours kept).
+            vec2 q = screen.xy + off / aa, p0 = tri_s0.xy, p1 = tri_s1.xy;
+            float den = (p0.x - cur.x / aa.x) * (p1.y - cur.y / aa.y) - (p1.x - cur.x / aa.x) * (p0.y - cur.y / aa.y);
+            vec2 c0 = cur / aa;
+            vec2 dq = q - c0;
+            float l0 = (dq.x * (p1.y - c0.y) - (p1.x - c0.x) * dq.y) / den;
+            float l1 = ((p0.x - c0.x) * dq.y - dq.x * (p0.y - c0.y)) / den;
+            vec3 lam = vec3(1.0 - l0 - l1, l0, l1);
+            bool ps_persp = (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u;
+            vec3 ws = vec3(screen.w, tri_s0.w, tri_s1.w);
+            bool wok = all(greaterThan(ws, vec3(0.0))) && all(lessThan(ws, vec3(1e30)));
+            if (den != 0.0 && wok && abs(l0) < 1e4 && abs(l1) < 1e4) {
+                vec3 iw = ps_persp ? lam / ws : lam;
+                float isum = ps_persp ? iw.x + iw.y + iw.z : 1.0;
+                if (isum > 0.0) {
+                    ps_iw = iw; ps_isum = isum;
+                    if (ps_persp) screen.w = 1.0 / isum;
+                    screen.z = lam.x * screen.z + lam.y * tri_s0.z + lam.z * tri_s1.z;
+                }
+            }
+            screen.xy = q;
+        }
+    }
+
     // Screen space → clip space of the render target (surface pixel x maps
     // to render target pixel x·scale); undo the perspective divide so that
     // interpolation stays perspective-correct.
@@ -508,7 +586,7 @@ void main() {
     v_rw = 1.0 / w;
     v_zn = zn;
     v_wslope = 0.0;
-    float zref = k == 0u ? screen.z : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
+    float zref = k == 0u ? zown : extra == 2u && k == 1u ? tri_s1.z : tri_s0.z;
     v_zok = zexact && !(abs(zref) > 1e9) && !(abs(screen.z) > 1e9) ? 1.0 : 0.0;
     v_zhi = floor(zref);
     v_zlo = screen.z - v_zhi;
@@ -540,6 +618,15 @@ void main() {
     v_color1 = vertex_colour(o_regs[4], program);
     v_bcolor0 = vertex_colour(o_regs[7], program);
     v_bcolor1 = vertex_colour(o_regs[8], program);
+    if (ps_isum > 0.0) {
+        // Polygon smoothing's grown vertex: the attributes extrapolated from
+        // the triangle's three (unclamped, flat colours kept).
+        vec4 own[9] = ps_pack(program), a[9];
+        [[unroll]] for (int r = 0; r < 9; r++)
+            a[r] = (ps_iw.x * own[r] + ps_iw.y * ps_r0[r] + ps_iw.z * ps_r1[r]) / ps_isum;
+        if (!flat_shade) { v_color0 = a[0]; v_color1 = a[1]; v_bcolor0 = a[2]; v_bcolor1 = a[3]; }
+        o_regs[5] = a[4]; o_regs[9] = a[5]; o_regs[10] = a[6]; o_regs[11] = a[7]; o_regs[12] = a[8];
+    }
     if (fill_line || fill_point) {
         // The fragment shader picks a pair by its own (the quad's) facing.
         bool two_side = (dext(draw, EXT_TWO_SIDE_LIGHT) & 1u) != 0u;
