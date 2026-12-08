@@ -76,7 +76,6 @@ layout(push_constant) uniform PushConstants {
 };
 
 uint g_draw;
-const uint NV097_SET_POINT_SMOOTH_ENABLE = 0x031C;
 
 // A8R8G8B8 → (r, g, b, a).
 vec4 unpack_color(uint c) {
@@ -363,10 +362,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
     g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
     g_tex.ckey_hit = false;
-    g_tex.ckey = vs_read(0x0AE0u + t * 4u);          // SET_COLOR_KEY_COLOR
+    g_tex.ckey = vs_read(NV097_SET_COLOR_KEY_COLOR + t * 4u);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = g_tex.d.cf == 0x03u || g_tex.d.cf == 0x07u || g_tex.d.cf == 0x1Cu || g_tex.d.cf == 0x1Eu
                     ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    g_tex.border_color = unpack_color(vs_read(0x1B24u + t * 64u));
+    g_tex.border_color = unpack_color(vs_read(NV097_SET_TEXTURE_BORDER_COLOR + t * 64u));
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
     // BorderSigned: border 00 / 7F / 80 / FF read -1, -1/127, 0, 1).
@@ -381,7 +380,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // TextureBorderColorYB16YA16).  A signed byte's excess-128 read is the
         // two's complement read of the byte with bit 7 flipped, which keeps
         // the border bytes reading as above once wide16_bytes() splits them.
-        uvec4 b = uvec4(round(unpack_color(vs_read(0x1B24u + t * 64u)) * 255.0));
+        uvec4 b = uvec4(round(unpack_color(vs_read(NV097_SET_TEXTURE_BORDER_COLOR + t * 64u)) * 255.0));
         uvec4 flip = uvec4(notEqual(uvec4(g_tex.signed_mask) & uvec4(2u, 4u, 8u, 1u), uvec4(0u))) * 0x80u;
         g_tex.border_color = wide16_values(vec4(b ^ flip) / 255.0);
     }
@@ -1021,12 +1020,12 @@ float g_zoffset = 0.0;
 // TEXTURE_PERSPECTIVE_ENABLE is off (the vertex shader then draws with
 // w = 1 and passes 1 / w linearly).
 float frag_rw() {
-    return (vs_read(0x0290u) & 0x100000u) != 0u ? gl_FragCoord.w : v_rw;
+    return (vs_read(NV097_SET_CONTROL0) & 0x100000u) != 0u ? gl_FragCoord.w : v_rw;
 }
 bool g_zclamped = false;     // depth_range_test(): the clamped depth replaces it
 float g_zclamp_value = 0.0;
 uint fragment_depth(uint kind, uint control0) {
-    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
+    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float z = (control0 & 0x10000u) != 0u ? 1.0 / frag_rw()
                                           : zmin + gl_FragCoord.z * (zmax - zmin);
     if (v_zok == 2.0 && (control0 & 0x10000u) == 0u) z = v_zlo;   // float zeta: screen z (vertex shader)
@@ -1115,16 +1114,16 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
 // control flow (derivatives).
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
-    uint pmode = vs_read(front ? 0x038Cu : 0x0390u);        // SET_FRONT / BACK_POLYGON_MODE
-    uint en = vs_read(pmode == 0x1B00u ? 0x0330u : pmode == 0x1B01u ? 0x0334u : 0x0338u);
+    uint pmode = vs_read(front ? NV097_SET_FRONT_POLYGON_MODE : NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
+    uint en = vs_read(pmode == 0x1B00u ? NV097_SET_POLYGON_OFFSET_POINT_ENABLE : pmode == 0x1B01u ? NV097_SET_POLYGON_OFFSET_LINE_ENABLE : NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
     bool wbuf = (control0 & 0x10000u) != 0u;
-    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
+    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float v = wbuf ? frag_rw() : gl_FragCoord.z * (zmax - zmin);
     float slope = max(abs(dFdx(v)), abs(dFdy(v))) * float(max(scale, 1u));
     if (wbuf) slope /= frag_rw() * frag_rw();
     if (prim <= 4u || en == 0u) return 0.0;
     if (wbuf && pmode == 0x1B02u) slope = v_wslope;
-    return uintBitsToFloat(vs_read(0x0388u)) + uintBitsToFloat(vs_read(0x0384u)) * slope;
+    return uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_BIAS)) + uintBitsToFloat(vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR)) * slope;
 }
 
 // The clip range test (without Vulkan clipping at the depth range, see
@@ -1134,10 +1133,10 @@ float polygon_offset(uint prim, uint control0) {
 // whether the fragment survives.
 bool depth_range_test(uint control0) {
     if (depth_unclipped == 0u || g_depth_replace) return true;
-    float zmin = uintBitsToFloat(vs_read(0x0394u)), zmax = uintBitsToFloat(vs_read(0x0398u));
+    float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float z = ((control0 & 0x10000u) != 0u ? 1.0 / frag_rw() : zmin + v_zn * (zmax - zmin)) + g_zoffset;
     if (z >= zmin && z <= zmax) return true;
-    if (((vs_read(0x1D78u) >> 4) & 0xFu) != 1u) return false;   // ZCLAMP_EN CULL
+    if (((vs_read(NV097_SET_ZMIN_MAX_CONTROL) >> 4) & 0xFu) != 1u) return false;   // ZCLAMP_EN CULL
     g_zclamped = true;
     g_zclamp_value = clamp(z, zmin, zmax);
     return true;
@@ -1152,11 +1151,11 @@ bool window_clip_pass(ivec2 p) {
     uvec2 q = uvec2(p) / f;
     bool inside = false;
     for (uint i = 0u; i < 8u; i++) {
-        uint h = vs_read(0x02C0u + i * 4u), v = vs_read(0x02E0u + i * 4u);
+        uint h = vs_read(NV097_SET_WINDOW_CLIP_HORIZONTAL + i * 4u), v = vs_read(NV097_SET_WINDOW_CLIP_VERTICAL + i * 4u);
         inside = inside || (q.x >= (h & 0xFFFu) && q.x <= ((h >> 16) & 0xFFFu) &&
                             q.y >= (v & 0xFFFu) && q.y <= ((v >> 16) & 0xFFFu));
     }
-    return (vs_read(0x02B4u) & 1u) != 0u ? !inside : inside;
+    return (vs_read(NV097_SET_WINDOW_CLIP_TYPE) & 1u) != 0u ? !inside : inside;
 }
 
 // Polygon smoothing (SET_POLY_SMOOTH_ENABLE, multisample off): the number
@@ -1197,7 +1196,7 @@ uint poly_smooth_count(ivec2 pc) {
 // then left).  Alpha opaque then makes the alpha 1 before blending.  (0,
 // as before any SET_SMOOTHING_CONTROL, is left out: pbkit and D3D set it.)
 void smoothing_control(ivec2 p, inout vec4 color, inout bool live) {
-    uint smc = vs_read(0x1D7Cu);
+    uint smc = vs_read(NV097_SET_SMOOTHING_CONTROL);
     if (smc == 0u) return;
     uvec2 aaf = aa_factor(ds(g_draw, DS_SURFACE_FORMAT));
     uvec2 sp = uvec2(p) / max(scale, 1u);
@@ -1271,7 +1270,7 @@ void combiner_stage(uint s, uint cicw, uint cocw, uint aicw, uint aocw,
 // truncation or rounding of f * 255 or f * 256 fits all three; a measured
 // curve of the hardware's EXP / EXP2 would replace this function.
 float fog_factor8(float fog) {
-    uint mode = vs_read(0x029Cu);
+    uint mode = vs_read(NV097_SET_FOG_MODE);
     if (mode < 0x0800u || mode > 0x0803u) return floor(fog * 255.0 + 0.001);
     return fog < 1.0 / 255.0 ? 0.0 : round(fog * 255.0);
 }
@@ -1306,7 +1305,7 @@ void main() {
     uint prim = ds(g_draw, DS_PRIMITIVE);
     // Polygons in LINE / POINT fill mode are drawn as lines / points (the
     // vertex shader culls them and picks their colours by their facing).
-    uint fill = prim >= 5u ? vs_read(0x038Cu) : 0x1B02u;
+    uint fill = prim >= 5u ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : 0x1B02u;
     bool fill_mode = fill == 0x1B00u || fill == 0x1B01u;
     bool sprite = (prim == 1u || fill == 0x1B00u) && vs_read(NV097_SET_POINT_SMOOTH_ENABLE) != 0u;
     vec4 tc[4] = vec4[4](v_tex0, v_tex1, v_tex2, sprite ? vec4(v_point, 1.0, 1.0) : v_tex3);

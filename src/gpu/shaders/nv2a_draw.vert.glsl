@@ -56,8 +56,6 @@ layout(location = 13, component = 1) noperspective out vec2 v_lsmooth;
 layout(location = 14) flat out vec4 v_psa;
 layout(location = 15) flat out vec4 v_psc;
 
-const uint NV097_SET_CLIP_MIN         = 0x0394;
-const uint NV097_SET_CLIP_MAX         = 0x0398;
 
 // ===================== Stream / index mapping ==============================
 
@@ -207,10 +205,10 @@ float w_offset_slope(vec2 p[3], vec3 w) {
     vec2 g = vec2((q.y - q.x) * e2.y - (q.z - q.x) * e1.y,
                   (q.z - q.x) * e1.x - (q.y - q.x) * e2.x) / det;
     // The triangle clipped to the window rectangle (pixels lo..hi inclusive).
-    uint h = vs_read(0x02C0u), v = vs_read(0x02E0u);
+    uint h = vs_read(NV097_SET_WINDOW_CLIP_HORIZONTAL), v = vs_read(NV097_SET_WINDOW_CLIP_VERTICAL);
     vec2 lo = vec2(float(h & 0xFFFu), float(v & 0xFFFu));
     vec2 hi = vec2(float((h >> 16) & 0xFFFu), float((v >> 16) & 0xFFFu)) + 1.0;
-    if ((vs_read(0x02B4u) & 1u) != 0u || any(greaterThanEqual(lo, hi))) { lo = vec2(0.0); hi = vec2(4096.0); }
+    if ((vs_read(NV097_SET_WINDOW_CLIP_TYPE) & 1u) != 0u || any(greaterThanEqual(lo, hi))) { lo = vec2(0.0); hi = vec2(4096.0); }
     vec2 poly[9], next[9];
     uint n = 3u;
     poly[0] = p[0]; poly[1] = p[1]; poly[2] = p[2];
@@ -355,8 +353,8 @@ void main() {
                     (((zmm >> 4) & 0xFu) == 1u || (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u);
     // W-buffer polygon offset: the triangle's slope needs all three vertices.
     bool wslope = prim >= 5u && !fill_line && !fill_point &&
-                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(0x0338u) != 0u &&
-                  vs_read(0x0384u) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
+                  (vs_read(NV097_SET_CONTROL0) & 0x10000u) != 0u && vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE) != 0u &&
+                  vs_read(NV097_SET_POLYGON_OFFSET_SCALE_FACTOR) != 0u;   // POLY_OFFSET_FILL_ENABLE, SCALE_FACTOR
     // Exact depth with a fixed-point z-buffer: fp32 interpolation of a
     // zeta-unit z near 2^24 cannot keep the fraction that the floor needs
     // (W buffering ZBuf24* pages one LSB low).  The triangle's first list
@@ -372,7 +370,8 @@ void main() {
     // Polygon smoothing: the triangle's coverage in the fragment shader
     // needs all three vertices (see where v_psa is set).
     bool psmooth = prim >= 5u && !fill_line && !fill_point &&
-                   vs_read(0x0324u) != 0u && (vs_read(0x1D7Cu) & 0xFu) == 0u;
+                   vs_read(NV097_SET_POLY_SMOOTH_ENABLE) != 0u &&
+                   (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
     uint lt = (lv / 3u) * 3u, k = lv % 3u;
     uint tri0 = 0u, tri1 = 0u, extra = 0u;
     if ((near_far || wslope || psmooth) && prim >= 5u && !fill_line && !fill_point) {
@@ -495,7 +494,7 @@ void main() {
         // Line*-ls (2 x 1 samples): a horizontal line at y + 0.75 covers
         // its rows 0.75 / 0.25 (a tent); a vertical one covers its
         // samples 1 / 0.76 / 0.24 (a trapezoid two samples wide).
-        bool smooth_line = !fill_line && vs_read(0x0320u) != 0u && (vs_read(0x1D7Cu) & 0xFu) == 0u;
+        bool smooth_line = !fill_line && vs_read(NV097_SET_LINE_SMOOTH_ENABLE) != 0u && (vs_read(NV097_SET_SMOOTHING_CONTROL) & 0xFu) == 0u;
         float k = smooth_line ? length(nrm / aa) : 0.0;
         screen.xy += nrm * (corner.y - 0.5) * (width + k);
         // Ties: an edge on a pixel centre covers it on the right, not the

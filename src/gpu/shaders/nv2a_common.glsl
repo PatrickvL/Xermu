@@ -52,6 +52,164 @@ layout(set = 0, binding = 0) NV2A_ACCESS buffer StateBuffer { uint data[]; } gpu
 layout(set = 0, binding = 1) NV2A_ACCESS NV2A_RAM_QUALIFIER buffer RamBuffer { uint d[]; } ram;
 #endif
 
+// NV097 (PGRAPH) method offsets: one place for every shader and the C++
+// builds (every includer takes this header first), ordered by value.
+CONST uint NV097_NO_OPERATION                     = 0x0100;
+CONST uint NV097_SET_FLIP_READ                    = 0x0120;
+CONST uint NV097_SET_FLIP_WRITE                   = 0x0124;
+CONST uint NV097_SET_FLIP_MODULO                  = 0x0128;
+CONST uint NV097_FLIP_INCREMENT_WRITE             = 0x012C;
+CONST uint NV097_FLIP_STALL                       = 0x0130;
+CONST uint NV097_SET_CONTEXT_DMA_COLOR            = 0x0194;
+CONST uint NV097_SET_CONTEXT_DMA_ZETA             = 0x0198;
+CONST uint NV097_SET_CONTEXT_DMA_SEMAPHORE        = 0x01A4;
+CONST uint NV097_SET_CONTEXT_DMA_REPORT           = 0x01A8;
+CONST uint NV097_SET_SURFACE_CLIP_HORIZONTAL      = 0x0200;
+CONST uint NV097_SET_SURFACE_CLIP_VERTICAL        = 0x0204;
+CONST uint NV097_SET_SURFACE_FORMAT               = 0x0208;
+CONST uint NV097_SET_SURFACE_PITCH                = 0x020C;
+CONST uint NV097_SET_SURFACE_COLOR_OFFSET         = 0x0210;
+CONST uint NV097_SET_SURFACE_ZETA_OFFSET          = 0x0214;
+CONST uint NV097_SET_COMBINER_ALPHA_ICW           = 0x0260;
+CONST uint NV097_SET_COMBINER_SPECULAR_FOG_CW0    = 0x0288;
+CONST uint NV097_SET_COMBINER_SPECULAR_FOG_CW1    = 0x028C;
+CONST uint NV097_SET_CONTROL0                     = 0x0290;
+CONST uint NV097_SET_LIGHT_CONTROL                = 0x0294;
+CONST uint NV097_SET_COLOR_MATERIAL               = 0x0298;
+CONST uint NV097_SET_FOG_MODE                     = 0x029C;
+CONST uint NV097_SET_FOG_GEN_MODE                 = 0x02A0;
+CONST uint NV097_SET_FOG_GEN_MODE_P               = 0x02A0;
+CONST uint NV097_SET_FOG_ENABLE                   = 0x02A4;
+CONST uint NV097_SET_FOG_ENABLE_P                 = 0x02A4;
+CONST uint NV097_SET_FOG_COLOR                    = 0x02A8;
+CONST uint NV097_SET_WINDOW_CLIP_TYPE             = 0x02B4;
+CONST uint NV097_SET_WINDOW_CLIP_HORIZONTAL       = 0x02C0;
+CONST uint NV097_SET_WINDOW_CLIP_VERTICAL         = 0x02E0;
+CONST uint NV097_SET_ALPHA_TEST_ENABLE            = 0x0300;
+CONST uint NV097_SET_BLEND_ENABLE                 = 0x0304;
+CONST uint NV097_SET_CULL_FACE_ENABLE             = 0x0308;
+CONST uint NV097_SET_DEPTH_TEST_ENABLE            = 0x030C;
+CONST uint NV097_SET_LIGHTING_ENABLE              = 0x0314;
+CONST uint NV097_SET_POINT_PARAMS_ENABLE          = 0x0318;
+CONST uint NV097_SET_POINT_SMOOTH_ENABLE          = 0x031C;
+CONST uint NV097_SET_LINE_SMOOTH_ENABLE           = 0x0320;
+CONST uint NV097_SET_POLY_SMOOTH_ENABLE           = 0x0324;
+CONST uint NV097_SET_SKIN_MODE                    = 0x0328;
+CONST uint NV097_SET_STENCIL_TEST_ENABLE          = 0x032C;
+CONST uint NV097_SET_POLYGON_OFFSET_POINT_ENABLE  = 0x0330;
+CONST uint NV097_SET_POLYGON_OFFSET_LINE_ENABLE   = 0x0334;
+CONST uint NV097_SET_POLYGON_OFFSET_FILL_ENABLE   = 0x0338;
+CONST uint NV097_SET_ALPHA_FUNC                   = 0x033C;
+CONST uint NV097_SET_ALPHA_REF                    = 0x0340;
+CONST uint NV097_SET_BLEND_FUNC_SFACTOR           = 0x0344;
+CONST uint NV097_SET_BLEND_FUNC_DFACTOR           = 0x0348;
+CONST uint NV097_SET_BLEND_COLOR                  = 0x034C;
+CONST uint NV097_SET_BLEND_EQUATION               = 0x0350;
+CONST uint NV097_SET_DEPTH_FUNC                   = 0x0354;
+CONST uint NV097_SET_COLOR_MASK                   = 0x0358;
+CONST uint NV097_SET_DEPTH_MASK                   = 0x035C;
+CONST uint NV097_SET_STENCIL_MASK                 = 0x0360;
+CONST uint NV097_SET_STENCIL_FUNC                 = 0x0364;
+CONST uint NV097_SET_SHADE_MODE                   = 0x037C;
+CONST uint NV097_SET_LINE_WIDTH                   = 0x0380;
+CONST uint NV097_SET_POLYGON_OFFSET_SCALE_FACTOR  = 0x0384;
+CONST uint NV097_SET_POLYGON_OFFSET_BIAS          = 0x0388;
+CONST uint NV097_SET_FRONT_POLYGON_MODE           = 0x038C;
+CONST uint NV097_SET_BACK_POLYGON_MODE            = 0x0390;
+CONST uint NV097_SET_CLIP_MIN                     = 0x0394;
+CONST uint NV097_SET_CLIP_MAX                     = 0x0398;
+CONST uint NV097_SET_CULL_FACE                    = 0x039C;
+CONST uint NV097_SET_FRONT_FACE                   = 0x03A0;
+CONST uint NV097_SET_NORMALIZATION_ENABLE         = 0x03A4;
+CONST uint NV097_SET_MATERIAL_EMISSION            = 0x03A8;
+CONST uint NV097_SET_MATERIAL_ALPHA               = 0x03B4;
+CONST uint NV097_SET_SPECULAR_ENABLE              = 0x03B8;
+CONST uint NV097_SET_LIGHT_ENABLE_MASK            = 0x03BC;
+CONST uint NV097_SET_TEXGEN_S                     = 0x03C0;
+CONST uint NV097_SET_TEXTURE_MATRIX_ENABLE        = 0x0420;
+CONST uint NV097_SET_POINT_SIZE                   = 0x043C;
+CONST uint NV097_SET_MODEL_VIEW_MATRIX0           = 0x0480;
+CONST uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0   = 0x0580;
+CONST uint NV097_SET_COMPOSITE_MATRIX             = 0x0680;
+CONST uint NV097_SET_TEXTURE_MATRIX0              = 0x06C0;
+CONST uint NV097_SET_TEXGEN_PLANE_S               = 0x0840;
+CONST uint NV097_SET_FOG_PARAMS                   = 0x09C0; // bias; + 4 = scale
+CONST uint NV097_SET_TEXGEN_VIEW_MODEL            = 0x09CC;
+CONST uint NV097_SET_FOG_PLANE                    = 0x09D0;
+CONST uint NV097_SET_SPECULAR_PARAMS              = 0x09E0;
+CONST uint NV097_SET_PROVOKING_VERTEX             = 0x09FC;
+CONST uint NV097_SET_SCENE_AMBIENT_COLOR          = 0x0A10;
+CONST uint NV097_SET_VIEWPORT_OFFSET              = 0x0A20;
+CONST uint NV097_SET_POINT_PARAMS                 = 0x0A30;
+CONST uint NV097_SET_EYE_POSITION                 = 0x0A50;
+CONST uint NV097_SET_COMBINER_FACTOR0             = 0x0A60;
+CONST uint NV097_SET_COMBINER_FACTOR1             = 0x0A80;
+CONST uint NV097_SET_COMBINER_ALPHA_OCW           = 0x0AA0;
+CONST uint NV097_SET_COMBINER_COLOR_ICW           = 0x0AC0;
+CONST uint NV097_SET_COLOR_KEY_COLOR              = 0x0AE0; // + 4 * stage
+CONST uint NV097_SET_VIEWPORT_SCALE               = 0x0AF0;
+CONST uint NV097_SET_TRANSFORM_PROGRAM            = 0x0B00; // 32-dword upload window
+CONST uint NV097_SET_TRANSFORM_CONSTANT           = 0x0B80; // 32-dword upload window
+CONST uint NV097_SET_BACK_LIGHT                   = 0x0C00;
+CONST uint NV097_SET_LIGHT                        = 0x1000;
+CONST uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET     = 0x1720;
+CONST uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT     = 0x1760;
+CONST uint NV097_SET_BACK_SCENE_AMBIENT_COLOR     = 0x17A0;
+CONST uint NV097_SET_BACK_MATERIAL_ALPHA          = 0x17AC;
+CONST uint NV097_SET_BACK_MATERIAL_EMISSION       = 0x17B0;
+CONST uint NV097_SET_TWO_SIDE_LIGHT_EN            = 0x17C4;
+CONST uint NV097_CLEAR_REPORT_VALUE               = 0x17C8;
+CONST uint NV097_SET_ZPASS_PIXEL_COUNT_ENABLE     = 0x17CC;
+CONST uint NV097_GET_REPORT                       = 0x17D0;
+CONST uint NV097_SET_SHADER_CLIP_PLANE_MODE       = 0x17F8;
+CONST uint NV097_SET_BEGIN_END                    = 0x17FC;
+CONST uint NV097_ARRAY_ELEMENT16                  = 0x1800;
+CONST uint NV097_ARRAY_ELEMENT32                  = 0x1808;
+CONST uint NV097_DRAW_ARRAYS                      = 0x1810;
+CONST uint NV097_INLINE_ARRAY                     = 0x1818;
+CONST uint NV097_SET_EYE_VECTOR                   = 0x181C;
+CONST uint NV097_SET_VERTEX_DATA2F_M              = 0x1880;
+CONST uint NV097_SET_VERTEX_DATA4UB               = 0x1940;
+CONST uint NV097_SET_VERTEX_DATA4F_M              = 0x1A00;
+CONST uint NV097_SET_TEXTURE_OFFSET               = 0x1B00;
+CONST uint NV097_SET_TEXTURE_FORMAT               = 0x1B04;
+CONST uint NV097_SET_TEXTURE_ADDRESS              = 0x1B08;
+CONST uint NV097_SET_TEXTURE_CONTROL0             = 0x1B0C;
+CONST uint NV097_SET_TEXTURE_CONTROL1             = 0x1B10;
+CONST uint NV097_SET_TEXTURE_FILTER               = 0x1B14;
+CONST uint NV097_SET_TEXTURE_IMAGE_RECT           = 0x1B1C;
+CONST uint NV097_SET_TEXTURE_PALETTE              = 0x1B20;
+CONST uint NV097_SET_TEXTURE_BORDER_COLOR         = 0x1B24; // + 64 * stage
+CONST uint NV097_SET_TEXTURE_SET_BUMP_ENV_MAT     = 0x1B28; // then _SCALE 0x1B38, _OFFSET 0x1B3C
+CONST uint NV097_SET_SEMAPHORE_OFFSET             = 0x1D6C;
+CONST uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
+CONST uint NV097_SET_ZMIN_MAX_CONTROL             = 0x1D78;
+CONST uint NV097_SET_SMOOTHING_CONTROL            = 0x1D7C;
+CONST uint NV097_SET_ZSTENCIL_CLEAR_VALUE         = 0x1D8C;
+CONST uint NV097_SET_COLOR_CLEAR_VALUE            = 0x1D90;
+CONST uint NV097_CLEAR_SURFACE                    = 0x1D94;
+CONST uint NV097_SET_CLEAR_RECT_HORIZONTAL        = 0x1D98;
+CONST uint NV097_SET_CLEAR_RECT_VERTICAL          = 0x1D9C;
+CONST uint NV097_SET_BEGIN_PATCH0                 = 0x1DE0;
+CONST uint NV097_SET_END_PATCH                    = 0x1DF0;
+CONST uint NV097_SET_BEGIN_END_SWATCH             = 0x1DF4;
+CONST uint NV097_SET_BEGIN_END_CURVE              = 0x1DF8;
+CONST uint NV097_SET_CURVE_COEFFICIENTS           = 0x1E00;
+CONST uint NV097_SET_SPECULAR_FOG_FACTOR          = 0x1E20;
+CONST uint NV097_SET_SPECULAR_PARAMS_BACK         = 0x1E28;
+CONST uint NV097_SET_COMBINER_COLOR_OCW           = 0x1E40;
+CONST uint NV097_SET_COMBINER_CONTROL             = 0x1E60;
+CONST uint NV097_SET_SHADOW_DEPTH_FUNC            = 0x1E6C;
+CONST uint NV097_SET_SHADER_STAGE_PROGRAM         = 0x1E70;
+CONST uint NV097_SET_DOT_RGBMAPPING               = 0x1E74;
+CONST uint NV097_SET_SHADER_OTHER_STAGE_INPUT     = 0x1E78;
+CONST uint NV097_SET_TRANSFORM_DATA               = 0x1E80; // [4]
+CONST uint NV097_LAUNCH_TRANSFORM_PROGRAM         = 0x1E90;
+CONST uint NV097_SET_TRANSFORM_EXECUTION_MODE     = 0x1E94;
+CONST uint NV097_SET_TRANSFORM_PROGRAM_LOAD       = 0x1E9C;
+CONST uint NV097_SET_TRANSFORM_PROGRAM_START      = 0x1EA0;
+CONST uint NV097_SET_TRANSFORM_CONSTANT_LOAD      = 0x1EA4;
+
 // State buffer layout, in dwords.
 CONST uint PGRAPH_DW      = 0;
 CONST uint CTL_DW         = 0x08000 / 4;
@@ -333,8 +491,8 @@ uint vs_read(uint method) {
 // Evaluated per pixel on the interpolated t (the exponential modes differ
 // from interpolating the factor; fog_tests' Fog vsh pages).
 float fog_curve(float t) {
-    float bias = uintBitsToFloat(vs_read(0x09C0u)), scale = uintBitsToFloat(vs_read(0x09C4u));
-    uint mode = vs_read(0x029Cu);
+    float bias = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS)), scale = uintBitsToFloat(vs_read(NV097_SET_FOG_PARAMS + 4u));
+    uint mode = vs_read(NV097_SET_FOG_MODE);
     float x = t + bias - 1.5f;
     if (mode == 0x0800u) return exp2(16.0f * x);                        // EXP
     if (mode == 0x0802u) return exp2(-16.0f * abs(x));                  // EXP_ABS

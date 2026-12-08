@@ -109,99 +109,6 @@ layout(push_constant) uniform PushConstants {
 #endif
 
 // Kelvin methods (byte offsets).
-CONST uint NV097_NO_OPERATION                   = 0x0100;
-CONST uint NV097_SET_FLIP_READ                  = 0x0120;
-CONST uint NV097_SET_FLIP_WRITE                 = 0x0124;
-CONST uint NV097_SET_FLIP_MODULO                = 0x0128;
-CONST uint NV097_FLIP_INCREMENT_WRITE           = 0x012C;
-CONST uint NV097_FLIP_STALL                     = 0x0130;
-CONST uint NV097_SET_CONTEXT_DMA_COLOR          = 0x0194;
-CONST uint NV097_SET_CONTEXT_DMA_ZETA           = 0x0198;
-CONST uint NV097_SET_CONTEXT_DMA_SEMAPHORE      = 0x01A4;
-CONST uint NV097_SET_CONTEXT_DMA_REPORT         = 0x01A8;
-CONST uint NV097_GET_REPORT                     = 0x17D0;
-CONST uint NV097_CLEAR_REPORT_VALUE             = 0x17C8;
-CONST uint NV097_SET_ZPASS_PIXEL_COUNT_ENABLE   = 0x17CC;
-CONST uint NV097_SET_SURFACE_CLIP_HORIZONTAL    = 0x0200;
-CONST uint NV097_SET_SURFACE_CLIP_VERTICAL      = 0x0204;
-CONST uint NV097_SET_SURFACE_FORMAT             = 0x0208;
-CONST uint NV097_SET_SURFACE_PITCH              = 0x020C;
-CONST uint NV097_SET_SURFACE_COLOR_OFFSET       = 0x0210;
-CONST uint NV097_SET_SURFACE_ZETA_OFFSET        = 0x0214;
-CONST uint NV097_SET_COMBINER_ALPHA_ICW         = 0x0260;
-CONST uint NV097_SET_CONTROL0                   = 0x0290;
-CONST uint NV097_SET_ALPHA_TEST_ENABLE          = 0x0300;
-CONST uint NV097_SET_CULL_FACE_ENABLE           = 0x0308;
-CONST uint NV097_SET_STENCIL_TEST_ENABLE        = 0x032C;
-CONST uint NV097_SET_ALPHA_FUNC                 = 0x033C;
-CONST uint NV097_SET_ALPHA_REF                  = 0x0340;
-CONST uint NV097_SET_BLEND_COLOR                = 0x034C;
-CONST uint NV097_SET_STENCIL_MASK               = 0x0360;
-CONST uint NV097_SET_STENCIL_FUNC               = 0x0364;
-CONST uint NV097_SET_CULL_FACE                  = 0x039C;
-CONST uint NV097_SET_FRONT_FACE                 = 0x03A0;
-CONST uint NV097_SET_COMBINER_SPECULAR_FOG_CW0  = 0x0288;
-CONST uint NV097_SET_COMBINER_SPECULAR_FOG_CW1  = 0x028C;
-CONST uint NV097_SET_FOG_COLOR                  = 0x02A8;
-CONST uint NV097_SET_BLEND_ENABLE               = 0x0304;
-CONST uint NV097_SET_DEPTH_TEST_ENABLE          = 0x030C;
-CONST uint NV097_SET_BLEND_FUNC_SFACTOR         = 0x0344;
-CONST uint NV097_SET_BLEND_FUNC_DFACTOR         = 0x0348;
-CONST uint NV097_SET_BLEND_EQUATION             = 0x0350;
-CONST uint NV097_SET_DEPTH_FUNC                 = 0x0354;
-CONST uint NV097_SET_COLOR_MASK                 = 0x0358;
-CONST uint NV097_SET_DEPTH_MASK                 = 0x035C;
-CONST uint NV097_SET_VIEWPORT_OFFSET            = 0x0A20;
-CONST uint NV097_SET_COMBINER_FACTOR0           = 0x0A60;
-CONST uint NV097_SET_COMBINER_FACTOR1           = 0x0A80;
-CONST uint NV097_SET_COMBINER_ALPHA_OCW         = 0x0AA0;
-CONST uint NV097_SET_COMBINER_COLOR_ICW         = 0x0AC0;
-CONST uint NV097_SET_VIEWPORT_SCALE             = 0x0AF0;
-CONST uint NV097_SET_TRANSFORM_PROGRAM          = 0x0B00;  // 32-dword upload window
-CONST uint NV097_SET_TRANSFORM_CONSTANT         = 0x0B80;  // 32-dword upload window
-CONST uint NV097_SET_VERTEX_DATA_ARRAY_OFFSET   = 0x1720;
-CONST uint NV097_SET_VERTEX_DATA_ARRAY_FORMAT   = 0x1760;
-CONST uint NV097_SET_TWO_SIDE_LIGHT_EN          = 0x17C4;
-CONST uint NV097_SET_SHADER_CLIP_PLANE_MODE     = 0x17F8;
-CONST uint NV097_SET_BEGIN_END                  = 0x17FC;
-CONST uint NV097_SET_POINT_SIZE                 = 0x043C;
-CONST uint NV097_ARRAY_ELEMENT16                = 0x1800;
-CONST uint NV097_ARRAY_ELEMENT32                = 0x1808;
-CONST uint NV097_DRAW_ARRAYS                    = 0x1810;
-CONST uint NV097_INLINE_ARRAY                   = 0x1818;
-CONST uint NV097_SET_VERTEX_DATA2F_M            = 0x1880;
-CONST uint NV097_SET_VERTEX_DATA4UB             = 0x1940;
-CONST uint NV097_SET_VERTEX_DATA4F_M            = 0x1A00;
-CONST uint NV097_SET_TEXTURE_OFFSET             = 0x1B00;
-CONST uint NV097_SET_TEXTURE_FORMAT             = 0x1B04;
-CONST uint NV097_SET_TEXTURE_ADDRESS            = 0x1B08;
-CONST uint NV097_SET_TEXTURE_CONTROL0           = 0x1B0C;
-CONST uint NV097_SET_TEXTURE_CONTROL1           = 0x1B10;
-CONST uint NV097_SET_TEXTURE_FILTER             = 0x1B14;
-CONST uint NV097_SET_TEXTURE_IMAGE_RECT         = 0x1B1C;
-CONST uint NV097_SET_TEXTURE_PALETTE            = 0x1B20;
-CONST uint NV097_SET_TEXTURE_SET_BUMP_ENV_MAT   = 0x1B28;  // then _SCALE 0x1B38, _OFFSET 0x1B3C
-CONST uint NV097_SET_EYE_VECTOR                 = 0x181C;
-CONST uint NV097_SET_SHADOW_DEPTH_FUNC          = 0x1E6C;
-CONST uint NV097_SET_DOT_RGBMAPPING             = 0x1E74;
-CONST uint NV097_SET_SHADER_OTHER_STAGE_INPUT   = 0x1E78;
-CONST uint NV097_SET_SEMAPHORE_OFFSET           = 0x1D6C;
-CONST uint NV097_BACK_END_WRITE_SEMAPHORE_RELEASE = 0x1D70;
-CONST uint NV097_SET_ZSTENCIL_CLEAR_VALUE       = 0x1D8C;
-CONST uint NV097_SET_COLOR_CLEAR_VALUE          = 0x1D90;
-CONST uint NV097_CLEAR_SURFACE                  = 0x1D94;
-CONST uint NV097_SET_CLEAR_RECT_HORIZONTAL      = 0x1D98;
-CONST uint NV097_SET_CLEAR_RECT_VERTICAL        = 0x1D9C;
-CONST uint NV097_SET_SPECULAR_FOG_FACTOR       = 0x1E20;
-CONST uint NV097_SET_COMBINER_COLOR_OCW         = 0x1E40;
-CONST uint NV097_SET_COMBINER_CONTROL           = 0x1E60;
-CONST uint NV097_SET_SHADER_STAGE_PROGRAM       = 0x1E70;
-CONST uint NV097_SET_TRANSFORM_EXECUTION_MODE   = 0x1E94;
-CONST uint NV097_SET_TRANSFORM_PROGRAM_LOAD     = 0x1E9C;
-CONST uint NV097_SET_TRANSFORM_PROGRAM_START    = 0x1EA0;
-CONST uint NV097_SET_TRANSFORM_CONSTANT_LOAD    = 0x1EA4;
-CONST uint NV097_SET_TRANSFORM_DATA             = 0x1E80;  // [4]
-CONST uint NV097_LAUNCH_TRANSFORM_PROGRAM       = 0x1E90;
 
 // Control fields the parse loop reads per method, kept in registers:
 // subchannel classes (written back at SET_OBJECT), push buffer limit, and
@@ -516,8 +423,6 @@ uint snapshot_vstate() {
 // carried values after a draw of its own batch starts a new batch.
 CONST uint CARRY_NONE = 0xFFFFFFFFu;
 CONST uint CARRY_READ = 1u, CARRY_FLIP = 2u, CARRY_INIT = 4u, CARRY_IDLE = 8u;
-CONST uint NV097_SET_FOG_ENABLE_P   = 0x02A4;
-CONST uint NV097_SET_FOG_GEN_MODE_P = 0x02A0;
 bool g_end_upload = false;   // the batch ends at a program upload
 
 // The outputs the program at `start` writes (bit per output register),
@@ -1429,8 +1334,6 @@ void clear_surface(uint flags) {
 // (rows end on the patch's corner control points); the hardware's own
 // stepping, the kind 2 / 3 curves (left out) and the transitions are not
 // known.
-CONST uint NV097_SET_BEGIN_PATCH0 = 0x1DE0, NV097_SET_END_PATCH = 0x1DF0, NV097_SET_BEGIN_END_SWATCH = 0x1DF4,
-           NV097_SET_BEGIN_END_CURVE = 0x1DF8, NV097_SET_CURVE_COEFFICIENTS = 0x1E00;
 #ifdef NV2A_CPP   // (the CPU parser only: see evaluator_method())
 CONST uint EVAL_MAX_STEPS = 16u;
 // The evaluator's working set, in host memory (eval_mem[]: the CPU

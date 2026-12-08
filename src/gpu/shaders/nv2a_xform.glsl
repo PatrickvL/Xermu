@@ -9,7 +9,6 @@
 // current_attribute(i) (see nv2a_fetch.glsl).
 // ---------------------------------------------------------------------------
 
-CONST uint NV097_SET_COMPOSITE_MATRIX = 0x0680;
 
 bool bits_isinf(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) == 0x7F800000u; }
 bool bits_isnan(float x) { return (floatBitsToUint(x) & 0x7FFFFFFFu) > 0x7F800000u; }
@@ -27,27 +26,6 @@ float clamp_away_zero_inf(float t) {
 // PGRAPH state, read from the method registers (the parser ends a batch
 // before any of it changes).  Light i's block is at 0x1000 + i·0x80.
 
-CONST uint NV097_SET_MODEL_VIEW_MATRIX0         = 0x0480;
-CONST uint NV097_SET_INVERSE_MODEL_VIEW_MATRIX0 = 0x0580;
-CONST uint NV097_SET_LIGHTING_ENABLE            = 0x0314;
-CONST uint NV097_SET_COLOR_MATERIAL             = 0x0298;
-CONST uint NV097_SET_LIGHT_CONTROL              = 0x0294;
-CONST uint NV097_SET_NORMALIZATION_ENABLE       = 0x03A4;
-CONST uint NV097_SET_MATERIAL_EMISSION          = 0x03A8;
-CONST uint NV097_SET_MATERIAL_ALPHA             = 0x03B4;
-CONST uint NV097_SET_SPECULAR_ENABLE            = 0x03B8;
-CONST uint NV097_SET_SHADE_MODE                 = 0x037C;
-CONST uint NV097_SET_ZMIN_MAX_CONTROL           = 0x1D78;
-CONST uint NV097_SET_CONTROL0                   = 0x0290;
-CONST uint NV097_SET_FRONT_POLYGON_MODE         = 0x038C;
-CONST uint NV097_SET_PROVOKING_VERTEX           = 0x09FC;
-CONST uint NV097_SET_LIGHT_ENABLE_MASK          = 0x03BC;
-CONST uint NV097_SET_SCENE_AMBIENT_COLOR        = 0x0A10;
-CONST uint NV097_SET_LIGHT                      = 0x1000;
-CONST uint NV097_SET_BACK_LIGHT                 = 0x0C00;
-CONST uint NV097_SET_BACK_SCENE_AMBIENT_COLOR   = 0x17A0;
-CONST uint NV097_SET_BACK_MATERIAL_ALPHA        = 0x17AC;
-CONST uint NV097_SET_BACK_MATERIAL_EMISSION     = 0x17B0;
 CONST uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
            LIGHT_HALF_VECTOR = 0x28u, LIGHT_DIRECTION = 0x34u, LIGHT_SPOT_FALLOFF = 0x40u,
            LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
@@ -70,7 +48,6 @@ vec4 material_source(uint src, vec4 material, vec4 diffuse, vec4 specular) {
 // or with SET_SKIN_MODE the weighted sum over model-view 0..3 (weights in
 // attribute 1; the *G modes generate the last weight as 1 − the others).
 // Computed once per vertex by eye_space().
-CONST uint NV097_SET_SKIN_MODE = 0x0328;
 vec4 g_eye_pos;
 vec3 g_eye_normal;
 
@@ -106,9 +83,6 @@ vec3 eye_normal(vec3 normal) { return g_eye_normal; }
 // lighting (the normal negated; SET_BACK_SCENE_AMBIENT_COLOR,
 // SET_BACK_MATERIAL_*, SET_SPECULAR_PARAMS_BACK, the lights' back colours
 // at 0x0C00 + i·64).
-CONST uint NV097_SET_SPECULAR_PARAMS      = 0x09E0;
-CONST uint NV097_SET_SPECULAR_PARAMS_BACK = 0x1E28;
-CONST uint NV097_SET_EYE_POSITION         = 0x0A50;
 CONST uint LIGHT_LOCAL_RANGE = 0x24u;
 // The light unit's multiply: 0 times anything (Inf included) is 0.
 float zmul1(float a, float b) { return a == 0.0f || b == 0.0f ? 0.0f : a * b; }
@@ -246,11 +220,6 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
 // planes at 0x840 + t·64), then the texture matrix (0x6C0 + t·64) when
 // SET_TEXTURE_MATRIX_ENABLE[t].
 
-CONST uint NV097_SET_TEXGEN_S              = 0x03C0;
-CONST uint NV097_SET_TEXGEN_VIEW_MODEL     = 0x09CC;
-CONST uint NV097_SET_TEXTURE_MATRIX_ENABLE = 0x0420;
-CONST uint NV097_SET_TEXTURE_MATRIX0       = 0x06C0;
-CONST uint NV097_SET_TEXGEN_PLANE_S        = 0x0840;
 
 vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     uint gen[4];
@@ -296,11 +265,6 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
 // 6 = the vertex's fog coordinate) or a vertex program's oFog.x; the fog
 // factor from SET_FOG_MODE with the SET_FOG_PARAMS bias / scale, as xemu.
 
-CONST uint NV097_SET_FOG_MODE     = 0x029C;
-CONST uint NV097_SET_FOG_GEN_MODE = 0x02A0;
-CONST uint NV097_SET_FOG_ENABLE   = 0x02A4;
-CONST uint NV097_SET_FOG_PARAMS   = 0x09C0;
-CONST uint NV097_SET_FOG_PLANE    = 0x09D0;
 
 // Inf / NaN tests on the bits: they hold whatever float optimisations the
 // driver applies (a compiler may assume there are no NaNs in isnan()).
@@ -431,10 +395,6 @@ vec4 transform_vertex(uint draw, uint s) {
     return screen;
 }
 
-CONST uint NV097_SET_POINT_PARAMS_ENABLE = 0x0318;
-CONST uint NV097_SET_LINE_WIDTH          = 0x0380;
-CONST uint NV097_SET_POINT_PARAMS        = 0x0A30;
-CONST uint NV097_SET_POINT_SIZE          = 0x043C;
 
 // Point size in pixels, as xemu.  Without SET_POINT_PARAMS_ENABLE it is
 // SET_POINT_SIZE (6.3) for vertex programs too (oPts is ignored; the parser
