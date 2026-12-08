@@ -97,7 +97,7 @@ void Executor::report_cpu_stats(bool total) {
     xlog::print(xlog::Level::warning,
         "[cpu-stats] %s %.2f s%s: dispatch %s (priv %s, fault %s, budget %s, no-budget %s, unlinked %s, "
         "indirect %s; irq %s, held by sti %s; cli/sti inline %s, stop %s), device ticks %s (halted %s), hle %s, ff %s (poll proofs %s, no-room %s; decode hit %s, miss %s) | built %s, prot %s, inval %s, reset %s, "
-        "ibtc-clear %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
+        "ibtc-clear %s, decode reused %s/redone %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
         "(all/page), split %s | mmio %s/%s (r/w)%s | faults: mmio-patch %s, mmio-emul %s, mmio-step %s, "
         "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%)\n",
         total ? "total over" : "window", secs, total ? "" : ", per second",
@@ -112,6 +112,7 @@ void Executor::report_cpu_stats(bool total) {
         x(CpuStats::BUILT).c_str(), n(CpuStats::CODE_PAGE_PROTECTED).c_str(),
         n(CpuStats::CODE_PAGE_INVALIDATED).c_str(), n(CpuStats::TRANSLATION_RESET).c_str(),
         n(CpuStats::IBTC_CLEAR).c_str(),
+        n(CpuStats::DECODE_REUSED).c_str(), n(CpuStats::DECODE_REDONE).c_str(),
         n(CpuStats::SELF_CHECK).c_str(), n(CpuStats::SELF_CHECK_CHANGED).c_str(),
         x(CpuStats::TLB_HIT_R).c_str(), x(CpuStats::TLB_HIT_W).c_str(), x(CpuStats::TLB_HIT_FLAGS).c_str(),
         n(CpuStats::TLB_MISS).c_str(),

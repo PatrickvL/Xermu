@@ -78,6 +78,9 @@ struct CpuStats {
         POLL_PROOF_NO_ROOM,    // proofs not run: nothing to skip before the next tick (n = 0)
         POLL_DECODE_HIT,       // instructions the proof took from its decode cache
         POLL_DECODE_MISS,      // instructions it decoded (Zydis)
+        // Trace builder (CPU thread)
+        DECODE_REUSED,         // emit-pass instructions that reused the scan pass's decode
+        DECODE_REDONE,         // emit-pass instructions decoded again (not reached by the scan)
         COUNT
     };
     // The busiest returns to the run loop: (trace start << 32 | next EIP).

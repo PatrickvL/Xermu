@@ -47,6 +47,13 @@ static bool host_has_bmi2() {
 TraceBuilder::TraceBuilder() {
     init_guest_decoder(decoder_);
     init_mnemonic_table();
+#ifndef NDEBUG
+    verify_decode = true;
+#endif
+#ifdef _MSC_VER
+#pragma warning(suppress : 4996)
+#endif
+    if (const char* v = std::getenv("XERMU_DECODE_VERIFY")) verify_decode = *v && *v != '0';
 }
 
 // ---------------------------------------------------------------------------
@@ -133,6 +140,24 @@ static uint32_t follow_target(const ZydisDecodedInstruction& insn, const ZydisDe
     return target;
 }
 
+// XERMU_DECODE_VERIFY: decode `code` again and check that it gives the
+// record the scan pass kept (Zydis zeroes the whole instruction and every
+// operand slot, so the records compare bytewise).
+void TraceBuilder::verify_reused_decode(const DecodedInsn& d, const uint8_t* code, size_t avail,
+                                        uint32_t guest_pc) const {
+    DecodedInsn again;
+    const GuestDecode gd = decode_guest(decoder_, code, avail, again.insn, again.ops, &again.bytes);
+    const bool same = gd == GuestDecode::ok &&
+                      std::memcmp(&again.insn, &d.insn, sizeof again.insn) == 0 &&
+                      std::memcmp(again.ops, d.ops, sizeof again.ops) == 0 &&
+                      (again.bytes.raw == code) == (d.bytes.raw == code) &&
+                      std::memcmp(again.bytes.raw, d.bytes.raw, d.insn.length) == 0;
+    if (!same) {
+        xlog::print(xlog::Level::error, "[trace] reused decode differs at %08X\n", guest_pc);
+        std::abort();
+    }
+}
+
 Trace* TraceBuilder::build(uint32_t            guest_eip,
                             const uint8_t*      code,
                             uint32_t            code_len,
@@ -159,6 +184,9 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
 
     InsnMeta meta[MAX_INSN_COUNT];
     size_t   n_insns = 0;
+    // decoded_[i]: the scan's decode of instruction i (i < n_insns), which
+    // the emit pass reuses; decoded_[MAX_INSN_COUNT]: the emit pass's own.
+    if (!decoded_) decoded_.reset(new DecodedInsn[MAX_INSN_COUNT + 1]);
 
     {
         const uint8_t* scan_pc       = code;
@@ -170,12 +198,14 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
         for (size_t i = 0; i < MAX_INSN_COUNT && i < max_insns; ++i) {
             if (scan_off >= code_len) break;
 
-            ZydisDecodedInstruction insn;
-            ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
+            DecodedInsn&             d    = decoded_[n_insns];   // n_insns == i
+            ZydisDecodedInstruction& insn = d.insn;
+            ZydisDecodedOperand*     ops  = d.ops;
             const ZyanUSize avail = code_len - scan_off;   // decode_guest clamps to 15
+            d.off = scan_off;
 
             // Undecodable or #UD (not on a Pentium III): see the emit phase.
-            if (decode_guest(decoder_, scan_pc, avail, insn, ops) != GuestDecode::ok) break;
+            if (decode_guest(decoder_, scan_pc, avail, insn, ops, &d.bytes) != GuestDecode::ok) break;
 
             uint32_t tested = 0, written = 0;
             if (insn.cpu_flags) {
@@ -270,7 +300,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     }
 
     // =================================================================
-    // Phase 3: Emit — re-decode and generate host code.
+    // Phase 3: Emit — generate host code, reusing the scan's decodes.
     // =================================================================
     uint8_t* emit_buf = cc.alloc(MAX_TRACE_BYTES);
     if (!emit_buf) { xlog::print(xlog::Level::warning, "[trace] code cache full\n"); return nullptr; }
@@ -315,6 +345,7 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     // of the trace; a TS-clear check also covers a later WAIT.
     const bool nm_checks = ctx->nm_checks;
     bool       nm_fpu_checked = false, nm_wait_checked = false;
+    uint32_t   decodes_reused = 0, decodes_redone = 0;   // XERMU_CPU_STATS
 
     for (size_t n = 0; n < MAX_INSN_COUNT && n < max_insns && !done_flag; ++n) {
         // Safety: stop trace if buffer is nearly full.  Worst-case
@@ -338,14 +369,30 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
             break;
         }
 
-        ZydisDecodedInstruction insn;
-        ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
         ZyanUSize avail = code_len - emit_off;
         if (avail > 15) avail = 15;
 
-        GuestBytes        insn_bytes;   // .raw: pc, or the bytes with 66h dropped (decode_guest)
-        const GuestDecode gd = decode_guest(decoder_, pc, avail, insn, ops, &insn_bytes);
-        const uint8_t*    insn_raw = insn_bytes.raw;
+        // The scan decoded instruction insn_idx at the same offset of the
+        // same bytes with the same decoder and the same `avail` (clamped to
+        // 15 alike), so its record is what decoding again would give; where
+        // the paths could part (they follow the same rules, but this does
+        // not rely on it), decode again.
+        const DecodedInsn* d;
+        GuestDecode        gd;
+        if (insn_idx < n_insns && decoded_[insn_idx].off == emit_off) {
+            d  = &decoded_[insn_idx];
+            gd = GuestDecode::ok;   // the scan keeps only ok decodes
+            ++decodes_reused;
+            if (verify_decode) verify_reused_decode(*d, pc, avail, guest_pc);
+        } else {
+            DecodedInsn& own = decoded_[MAX_INSN_COUNT];
+            gd = decode_guest(decoder_, pc, avail, own.insn, own.ops, &own.bytes);
+            d  = &own;
+            ++decodes_redone;
+        }
+        const ZydisDecodedInstruction& insn = d->insn;
+        const ZydisDecodedOperand*     ops  = d->ops;
+        const uint8_t* insn_raw = d->bytes.raw;   // pc, or the bytes with 66h dropped (decode_guest)
         if (gd == GuestDecode::undecodable) {
             // Decode failed. If we are near the end of the available code
             // (page boundary), just end the trace → the instruction may
@@ -742,6 +789,10 @@ Trace* TraceBuilder::build(uint32_t            guest_eip,
     }
 
     if (e.vwin && !ctx->mem_handlers) e.mem_handlers = e.resolve_mmio_only = false;
+    if (ctx->stats) {
+        ctx->stats->add(CpuStats::DECODE_REUSED, decodes_reused);
+        ctx->stats->add(CpuStats::DECODE_REDONE, decodes_redone);
+    }
     if (!done_flag)
         emit_epilog_static(e, guest_pc);
     emit_cold_stubs(e);   // after the last exit: reached only by their jumps

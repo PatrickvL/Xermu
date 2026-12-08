@@ -4,7 +4,9 @@
 #include "code_cache.hpp"
 #include "trace.hpp"
 #include "emitter.hpp"
+#include "insn_dispatch.hpp"
 #include <Zydis/Zydis.h>
+#include <memory>
 
 // Scratch arena for Trace objects themselves (not their emitted code).
 // Trace records, allocated in the same order as their host code in the
@@ -77,8 +79,27 @@ struct TraceBuilder {
     static bool has_mem_operand(const ZydisDecodedOperand* ops, uint8_t count,
                                  int& mem_op_idx);
 
+    // XERMU_DECODE_VERIFY=1: the emit pass decodes each instruction the scan
+    // pass decoded again and checks that both records match (a debug check
+    // of the decode reuse; aborts on a mismatch).
+    bool verify_decode = false;
+
 private:
     ZydisDecoder        decoder_;
+
+    // One guest instruction as decode_guest gave it.  The scan pass decodes
+    // into these and the emit pass reads them back (instead of decoding
+    // again) where it reaches the same code offset.  `bytes.raw` points at
+    // `bytes.patched` or into the code buffer, both stable for one build.
+    struct DecodedInsn {
+        ZydisDecodedInstruction insn;
+        ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT];
+        GuestBytes              bytes;
+        uint32_t                off;   // offset into the code buffer
+    };
+    std::unique_ptr<DecodedInsn[]> decoded_;   // MAX_INSN_COUNT + 1 (the last: emit-pass scratch)
+    void verify_reused_decode(const DecodedInsn& d, const uint8_t* code, size_t avail,
+                              uint32_t guest_pc) const;
 
     // Maps Zydis conditional-jump mnemonic to the 1-byte short-Jcc opcode.
     static uint8_t jcc_short_opcode(ZydisMnemonic m);
