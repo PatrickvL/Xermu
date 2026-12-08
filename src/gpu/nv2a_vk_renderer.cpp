@@ -949,7 +949,7 @@ VkPipeline Nv2aVkRenderer::fs_variant_pipeline(FsVariant& v, const Nv2aFsKey& ke
 VkPipeline Nv2aVkRenderer::fs_pipeline_for(uint32_t draw, bool vxf) {
     VkPipeline uber = vxf ? draw_vxf_pipeline : draw_pipeline;
     if (!fs_on) return uber;
-    const auto* base = static_cast<const uint8_t*>(state_ptr);
+    const auto* base = read_state();
     const auto* ds = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_STATE_OFFSET) + size_t(draw) * 128u;
     const auto* ext = reinterpret_cast<const uint32_t*>(base + GpuBufferLayout::DRAW_EXT_OFFSET) + size_t(draw) * GpuBufferLayout::DRAW_EXT_DWORDS;
     const uint32_t tc_on = texcache.enabled ? 1u : 0u;
@@ -1489,7 +1489,7 @@ void Nv2aVkRenderer::sync_ram_to_gpu() {
 // transformed once into a record, which the draws' vertex shader reads.
 bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
     if (!vxf_records || !vxf_pipeline || !draw_vxf_pipeline) return false;
-    const auto* base = static_cast<const uint8_t*>(state_ptr);
+    const auto* base = read_state();
     const auto* cmds = reinterpret_cast<const GpuDrawCommand*>(base + GpuBufferLayout::DRAW_CMD_OFFSET);
     const auto* snaps = reinterpret_cast<const DrawStateSnapshot*>(base + GpuBufferLayout::DRAW_STATE_OFFSET);
     const uint32_t end = range.first + range.count;
@@ -1641,7 +1641,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         // vertices [head, tail_end) (gl_VertexIndex as in the whole draw).
         // Without the interlock a barrier between the draws, as below.
         const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(
-            static_cast<const uint8_t*>(state_ptr) + GpuBufferLayout::DRAW_CMD_OFFSET);
+            read_state() + GpuBufferLayout::DRAW_CMD_OFFSET);
         VkMemoryBarrier mb = {};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
@@ -1999,13 +1999,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // parse, when pipelined) and returns its slot count (slot ~0u: only the
     // count).
     auto raster_parts = [&](uint32_t draws, auto&& last) {
-        const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(
-            static_cast<const uint8_t*>(state_ptr) + GpuBufferLayout::DRAW_CMD_OFFSET);
+        const uint8_t* rs = read_state();
+        const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(rs + GpuBufferLayout::DRAW_CMD_OFFSET);
         uint32_t d = 0, v = 0;   // where the next part starts: draw, list vertex
         if (!cpu_pusher) texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
-        const uint32_t* host_state = cpu_pusher ? cpu_parser.host_state() : nullptr;
-        texcache.prepare_batch(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, guest_ram,
-                               ram_bytes);
+        const uint32_t* host_state = reinterpret_cast<const uint32_t*>(rs);
+        texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
         if (watch_draw_reads) {
             // The surfaces the batch loads / stores (the parse's batch_surface
             // and batch_zeta records): a CPU store there while the batch is
@@ -2024,7 +2023,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 zeta_pa = c->batch_zeta[0];
                 zeta_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * c->batch_zeta[1] + sw * bpp;
             }
-            texcache.watch_sources(host_state ? host_state : static_cast<const uint32_t*>(state_ptr), draws, ram_bytes,
+            texcache.watch_sources(host_state, draws, ram_bytes,
                                    color_pa, color_bytes, zeta_pa, zeta_bytes);
         }
         do {

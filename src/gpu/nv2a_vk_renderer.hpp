@@ -862,6 +862,16 @@ struct Nv2aVkRenderer {
         return reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state_ptr) +
                                                    GpuBufferLayout::CTL_OFFSET);
     }
+    // The state buffer for the CPU's per-draw reads (draw commands, draw
+    // state, draw ext): the CPU parser's host copy when it parses (the same
+    // content: it writes every change to both, the passes do not write
+    // these areas on the CPU-known range paths; mapped GPU memory costs
+    // 120-330 ns per 64-byte line to read), else the mapped buffer (the GPU
+    // parser writes it).  ctl() and indirect-draw offsets stay on state_ptr.
+    const uint8_t* read_state() const {
+        const uint32_t* h = cpu_pusher ? cpu_parser.host_state() : nullptr;
+        return reinterpret_cast<const uint8_t*>(h ? h : static_cast<const uint32_t*>(state_ptr));
+    }
 
 private:
     bool create_state_buffer();
