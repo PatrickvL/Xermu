@@ -14,7 +14,10 @@
 //             indirect branch the IBTC did not have; irq = interrupts
 //             delivered; the total lists the busiest trace -> target pairs)
 //   hle       HLE kernel calls and hooks (each leaves the trace)
-//   ff        loop iterations fast-forwarded (delay, counting, polling loops)
+//   ff        loop iterations fast-forwarded (delay, counting, polling loops);
+//             poll proofs = polling-loop proofs run (no-room = not run, as
+//             nothing could be skipped before the next tick), and their
+//             instruction decodes taken from the cache / decoded
 //   built     traces translated; prot = code pages write-protected (a host
 //             page-protection call each), inval = code pages invalidated
 //             (their traces dropped, the page unprotected), reset = all
@@ -70,6 +73,11 @@ struct CpuStats {
         INLINE_IF,             // CLI/STI run in the trace (if_inline_helper)
         INLINE_IF_STOP,        // CLI/STI that fell back to the privileged stop
         IRQ_SHADOW,            // interrupts held for the instruction after an STI (its shadow)
+        // Polling-loop proofs (poll_iteration_repeats)
+        POLL_PROOF,            // proofs run
+        POLL_PROOF_NO_ROOM,    // proofs not run: nothing to skip before the next tick (n = 0)
+        POLL_DECODE_HIT,       // instructions the proof took from its decode cache
+        POLL_DECODE_MISS,      // instructions it decoded (Zydis)
         COUNT
     };
     // The busiest returns to the run loop: (trace start << 32 | next EIP).

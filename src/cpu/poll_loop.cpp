@@ -152,6 +152,7 @@ RegRef reg_ref(ZydisRegister r) {
 // there.  Loads and stores outside RAM (MMIO) end the proof (no skip).
 bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
     static const ZydisDecoder decoder = [] { ZydisDecoder d; init_guest_decoder(d); return d; }();
+    if (stats) stats->add(CpuStats::POLL_PROOF);
 
     uint32_t gp[8];
     std::memcpy(gp, ctx.gp, sizeof gp);
@@ -263,14 +264,14 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         gp[GP_ESP] += 4;
         return true;
     };
-    auto pure_in = [&](const ZydisDecodedInstruction& insn, const ZydisDecodedOperand* ops) {
+    auto pure_in = [&](uint8_t length, const ZydisDecodedOperand* ops) {
         const uint16_t port = ops[1].type == ZYDIS_OPERAND_TYPE_IMMEDIATE ? uint16_t(ops[1].imm.value.u)
                                                                           : uint16_t(gp[GP_EDX]);
         if (!io_read_is_pure(port)) return false;
         const RegRef r = reg_ref(ops[0].reg.value);
         if (r.idx != GP_EAX || r.hi8) return false;
         set_reg(r, io_read(port, r.bits / 8));
-        eip += insn.length;
+        eip += length;
         return true;
     };
 
@@ -282,14 +283,35 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         const unsigned avail = in_page < 15 ? in_page : 15;
         if (!in_ram(pa, avail)) return false;
         const uint8_t* code = phys + pa;
-        ZydisDecodedInstruction insn;
-        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
-        if (decode_guest(decoder, code, avail, insn, ops) != GuestDecode::ok) return false;  // incl. #UD
-        if (insn.attributes & (ZYDIS_ATTRIB_HAS_LOCK | ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
-                               ZYDIS_ATTRIB_HAS_REPNE))
+        // A wait loop runs the same few instructions proof after proof:
+        // decode once into a slot by EIP and use it while the bytes there
+        // are unchanged.  The decode depends on the bytes alone (one fixed
+        // decoder), and one that fits in `avail` decodes the same from any
+        // longer window, so a hit gives exactly what decoding again would.
+        PollDecode& d = poll_decode_[((eip >> 3) ^ eip) % poll_decode_.size()];
+        if (d.len && d.eip == eip && d.len <= avail && std::memcmp(d.bytes, code, d.len) == 0) {
+            if (stats) stats->add(CpuStats::POLL_DECODE_HIT);
+        } else {
+            if (stats) stats->add(CpuStats::POLL_DECODE_MISS);
+            d.len = 0;
+            ZydisDecodedInstruction insn;
+            ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+            if (decode_guest(decoder, code, avail, insn, ops) != GuestDecode::ok) return false;  // incl. #UD
+            d.eip                   = eip;
+            d.operand_width         = insn.operand_width;
+            d.operand_count_visible = insn.operand_count_visible;
+            d.mnemonic              = insn.mnemonic;
+            d.attributes            = insn.attributes;
+            for (unsigned i = 0; i < 2; ++i) d.ops[i] = i < insn.operand_count ? ops[i] : ZydisDecodedOperand{};
+            std::memcpy(d.bytes, code, insn.length);
+            d.len = insn.length;
+        }
+        const ZydisDecodedOperand* ops = d.ops;
+        if (d.attributes & (ZYDIS_ATTRIB_HAS_LOCK | ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE |
+                            ZYDIS_ATTRIB_HAS_REPNE))
             return false;
-        const uint32_t next = eip + insn.length;
-        const ZydisMnemonic m = insn.mnemonic;
+        const uint32_t next = eip + d.len;
+        const ZydisMnemonic m = d.mnemonic;
 
         if (at_head && eip == poll_eip && n) {
             // Back at the loop's start.
@@ -297,7 +319,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         }
         if (!at_head && eip == poll_eip) {
             // Back at the poll: its IN ends the iteration.
-            if (m != ZYDIS_MNEMONIC_IN || !pure_in(insn, ops)) return false;
+            if (m != ZYDIS_MNEMONIC_IN || !pure_in(d.len, ops)) return false;
             return eip == ctx.eip && fl == ctx.eflags && vif == ctx.virtual_if &&
                    std::memcmp(gp, ctx.gp, sizeof gp) == 0;
         }
@@ -355,12 +377,12 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
             if (!read_op(ops[0], a) || !write_op(ops[0], ~a)) return false;
             break;
         case ZYDIS_MNEMONIC_PUSH:
-            if (insn.operand_width != 32 || !read_op(ops[0], a)) return false;
+            if (d.operand_width != 32 || !read_op(ops[0], a)) return false;
             if (ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE) a = uint32_t(ops[0].imm.value.s);
             if (!push32(a)) return false;
             break;
         case ZYDIS_MNEMONIC_POP:
-            if (insn.operand_width != 32 || ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
+            if (d.operand_width != 32 || ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER) return false;
             if (!pop32(a) || !write_op(ops[0], a)) return false;
             break;
         case ZYDIS_MNEMONIC_PUSHFD:
@@ -374,7 +396,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         case ZYDIS_MNEMONIC_CLI: vif = false; break;
         case ZYDIS_MNEMONIC_STI: vif = true;  break;
         case ZYDIS_MNEMONIC_IN:
-            if (!pure_in(insn, ops)) return false;
+            if (!pure_in(d.len, ops)) return false;
             continue;
         case ZYDIS_MNEMONIC_JMP:
         case ZYDIS_MNEMONIC_CALL: {
@@ -390,7 +412,7 @@ bool Executor::poll_iteration_repeats(uint32_t poll_eip, bool at_head) {
         case ZYDIS_MNEMONIC_RET: {
             uint32_t target;
             if (!pop32(target)) return false;
-            if (insn.operand_count_visible && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
+            if (d.operand_count_visible && ops[0].type == ZYDIS_OPERAND_TYPE_IMMEDIATE)
                 gp[GP_ESP] += uint32_t(ops[0].imm.value.u);
             eip = target;
             continue;

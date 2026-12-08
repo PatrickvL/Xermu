@@ -96,7 +96,7 @@ void Executor::report_cpu_stats(bool total) {
     // At warning, the default threshold: setting XERMU_CPU_STATS asks for it.
     xlog::print(xlog::Level::warning,
         "[cpu-stats] %s %.2f s%s: dispatch %s (priv %s, fault %s, budget %s, no-budget %s, unlinked %s, "
-        "indirect %s; irq %s, held by sti %s; cli/sti inline %s, stop %s), device ticks %s (halted %s), hle %s, ff %s | built %s, prot %s, inval %s, reset %s, "
+        "indirect %s; irq %s, held by sti %s; cli/sti inline %s, stop %s), device ticks %s (halted %s), hle %s, ff %s (poll proofs %s, no-room %s; decode hit %s, miss %s) | built %s, prot %s, inval %s, reset %s, "
         "ibtc-clear %s | self-check %s (changed %s) | tlb hit %s/%s (r/w; flags live %s), miss %s, #pf %s, flush %s/%s "
         "(all/page), split %s | mmio %s/%s (r/w)%s | faults: mmio-patch %s, mmio-emul %s, mmio-step %s, "
         "smc-code %s, smc-data %s, watch %s, other %s; in the handler %.3f ms (%.3f%%)\n",
@@ -107,6 +107,8 @@ void Executor::report_cpu_stats(bool total) {
         n(CpuStats::IRQ_DELIVERED).c_str(), n(CpuStats::IRQ_SHADOW).c_str(), n(CpuStats::INLINE_IF).c_str(), n(CpuStats::INLINE_IF_STOP).c_str(),
         n(CpuStats::TICK).c_str(), n(CpuStats::TICK_HALTED).c_str(),
         n(CpuStats::HLE_CALL).c_str(), x(CpuStats::FAST_FORWARDED).c_str(),
+        n(CpuStats::POLL_PROOF).c_str(), n(CpuStats::POLL_PROOF_NO_ROOM).c_str(),
+        n(CpuStats::POLL_DECODE_HIT).c_str(), n(CpuStats::POLL_DECODE_MISS).c_str(),
         x(CpuStats::BUILT).c_str(), n(CpuStats::CODE_PAGE_PROTECTED).c_str(),
         n(CpuStats::CODE_PAGE_INVALIDATED).c_str(), n(CpuStats::TRANSLATION_RESET).c_str(),
         n(CpuStats::IBTC_CLEAR).c_str(),

@@ -1049,6 +1049,21 @@ struct Executor {
         ZydisDecodedOperand     ops[ZYDIS_MAX_OPERAND_COUNT] {};
     };
     std::array<PrivilegedDecode, 256> priv_decode_ {};
+    // Decodes of the instructions the polling-loop proof interprets
+    // (poll_iteration_repeats), by EIP, checked against their bytes before
+    // each use; only the fields the proof reads (it reads ops[0..1] only).
+    // len = 0: empty.
+    struct PollDecode {
+        uint32_t                   eip = 0;
+        uint8_t                    len = 0;
+        uint8_t                    operand_width = 0;
+        uint8_t                    operand_count_visible = 0;
+        uint8_t                    bytes[ZYDIS_MAX_INSTRUCTION_LENGTH] = {};
+        ZydisMnemonic              mnemonic = ZYDIS_MNEMONIC_INVALID;
+        ZydisInstructionAttributes attributes = 0;
+        ZydisDecodedOperand        ops[2] {};
+    };
+    std::array<PollDecode, 256> poll_decode_ {};
 
     // Deliver an interrupt/exception through the IDT.
     //   vector       — IDT vector number (0..255)

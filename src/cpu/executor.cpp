@@ -1211,10 +1211,15 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                               std::memcmp(now.spin, at.spin, sizeof now.spin) == 0;
             if (same && poll.have_prev && poll.prev_seq == poll.seq && poll.prev_dsteps == dsteps &&
                 poll.prev_dticks == dticks && dticks && tick_period && tick_counter < tick_period &&
-                !(irq_check ? irq_check(irq_user) : pending_irq != 0) && poll_iteration_repeats(pe)) {
+                !(irq_check ? irq_check(irq_user) : pending_irq != 0)) {
+                // The iterations that fit before the next tick (and the step
+                // limit), worked out first: with none, the proof is skipped.
                 uint64_t n = (tick_period - 1 - tick_counter) / dticks;
-                if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / dsteps) : 0;
-                if (n) {
+                if (max_steps)
+                    n = steps + 1 < max_steps && dsteps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / dsteps) : 0;
+                if (!n) {
+                    if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
+                } else if (poll_iteration_repeats(pe)) {
                     steps        += n * dsteps;
                     tick_counter += uint32_t(n * dticks);
                     poll_skipped += n;
@@ -1797,7 +1802,9 @@ RunExit Executor::run(uint32_t entry_eip, uint64_t max_steps) {
                                             ? tick_period - tick_counter - per : 0;
                         uint64_t n = room / per;
                         if (max_steps) n = steps + 1 < max_steps ? std::min<uint64_t>(n, (max_steps - 1 - steps) / per) : 0;
-                        if (n && poll_iteration_repeats(eip, true)) {
+                        if (!n) {
+                            if (stats) stats->add(CpuStats::POLL_PROOF_NO_ROOM);
+                        } else if (poll_iteration_repeats(eip, true)) {
                             steps        += n * per;
                             tick_counter += uint32_t(n * per);
                             poll_skipped += n;
