@@ -161,7 +161,7 @@ it.
 | Window clip | 2497e2d7c4, 910dadc5ab, ebcc77c6c8, 989dbcc76d | Up to 8 window-clip rectangles (inclusive min [11:0], max [27:16]), inclusive or exclusive (`SET_WINDOW_CLIP_TYPE`); writing rectangle i sets i..7 | a | Window clip (8 → 92/92 match) |
 | Surface clip as scissor | 860bccb722 | The clip origin applies | a: stores only inside the clip rectangle | surface_clip (likely) |
 | Line / polygon smoothing | a34cab69dd | AA lines and polygons | **b** (low) | antialiasing (likely) |
-| ANTI_ALIASING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage control | **b**: ignored (now kept in the vertex state for the fragment shader); no golden page isolates it | three_d_primitive_tests.cpp |
+| SET_SMOOTHING_CONTROL (0x1D7C) | 5cd1e3cbca, bb05a4f181, #1162 | Sample mask / alpha-to-coverage / multisample control | **b**: golden suite Smoothing_control (22 pages) matches on 19; the 3 MultisampleEdges pages mismatch | smoothing_tests.cpp |
 | Empty BEGIN/END | 546fe068de, 3eff3370f6 | No-op | a | degenerate_begin_end_tests.cpp |
 
 ### Depth, stencil, zeta
@@ -279,7 +279,8 @@ Ranked by visibility × how often titles hit the case. The first four are cheap.
     Test: `three_d_primitive_tests.cpp` (ProjAdjacentGeometry_*) and w_param.
 14. **Missing raster features.** Flat shading, the LINE / POINT fill modes
     and window clip are done (Shade model, Window clip). Left: line and
-    polygon smoothing, ANTI_ALIASING_CONTROL.
+    polygon smoothing. SET_SMOOTHING_CONTROL (0x1D7C) is implemented; 3 of its
+    22 golden pages (MultisampleEdges) still mismatch hardware.
 15. **Smaller format and surface gaps.** *(Done.)* YUV textures 0x24 / 0x25,
     B8 and G8B8 render targets, the scanout gamma ramp, invalid depth
     functions; also A8 and YB16YA16 texels (Texture format).
@@ -392,13 +393,15 @@ render. The list is meant to become new tests for abaire's repository.
   portion AB = (0, 0, 1) with blue-to-alpha into r0; alpha portion writes 0.25
   to r0.a; the final combiner outputs r0.a as grey. The result is 1.0 or
   0.25.
-- **ANTI_ALIASING_CONTROL (0x1D7C).** *Question:* what do its enable,
-  alpha-to-coverage, alpha-to-one and sample-mask fields do on 1x and on
-  multisampled (2x1, 2x2) surfaces? *Why open:* no golden page isolates
-  its fields (Xermu keeps the value but ignores it). *Test:* per field, a quad with an
-  alpha gradient on a 2x2 surface, then the surface sampled 1:1 into the
-  framebuffer (so the samples show), for sample masks 0x1, 0x3, 0xF and
-  alpha-to-coverage on and off.
+- **SET_SMOOTHING_CONTROL (0x1D7C), multisample edges.** *Question:* why do the three
+  MultisampleEdges pages (Center1, CenterCorner2, SquareOffset4) differ from hardware
+  in the Smoothing_control golden suite, while the other 19 pages of that suite match?
+  *Why open:* the field semantics are covered upstream by `smoothing_tests.cpp` (sample write
+  masks, alpha-to-coverage, alpha-opaque, multisample enable) and hardware goldens exist
+  (22 pages). Xermu applies the sample write masks in the fragment shader
+  (`nv2a_draw.frag.glsl`, SET_SMOOTHING_CONTROL block) and uses the register to pick smooth
+  lines (`nv2a_draw.vert.glsl`). The three mismatching pages fail in both the baseline and the
+  perf branch (`s6-nv2a`, `s6-perf14`), so this is an implementation gap. No new test is needed.
 - **DOT_ZW precision on a gradient quad.** *Question:* how precisely does the NV2A interpolate DOT_ZW's two dot
   products and divide them? *Why open:* the Pixel shader DotZW page (Z16, its four corners with very different z
   and w, the depth read back raw) shows the golden depth 0 to 5 units above Xermu's float32 quotient: 1 to 3 in
