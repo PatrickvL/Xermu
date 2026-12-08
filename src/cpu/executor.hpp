@@ -486,8 +486,11 @@ struct Executor {
             user_host_va_[(pa + o) >> 12] = (va + o) | 1u;
             // Protected in RAM's own views now: here too.
             if ((is_code_page(pa + o) && !is_self_check_page(pa + o)) || ram_write_watched(pa + o) ||
-                watch_armed((pa + o) & ~0xFFFu))
+                watch_armed((pa + o) & ~0xFFFu)) {
                 platform::protect_pages(static_cast<uint8_t*>(fastmem_window.base) + va + o, 0x1000, false);
+                mprotect_calls.fetch_add(1, std::memory_order_relaxed);
+                mprotect_pages.fetch_add(1, std::memory_order_relaxed);
+            }
         }
         return true;
     }
@@ -556,7 +559,9 @@ struct Executor {
     void vwin_flush_all();
     void vwin_flush_va(uint32_t va);
     void vwin_unmap_locked(uint32_t vpn);
-    void vwin_protect_pa(uint32_t page, bool writable);   // protect_views; ram_watch_mutex_ held
+    // RAM pages [first, first + count) (page numbers): protect_views_run;
+    // ram_watch_mutex_ held.  Adjacent VPNs changing the same way share one call.
+    void vwin_protect_run(uint32_t first, uint32_t count, bool writable);
     // The soft TLB and the mapped pages together.
     void tlb_flush_all() { tlb.flush(); if (vwin_on()) vwin_flush_all(); }
     void tlb_flush_va(uint32_t va) { tlb.flush_va(va); if (vwin_on()) vwin_flush_va(va); }
@@ -808,8 +813,31 @@ struct Executor {
     // Fault handler: a store hit page `pa`.  True if this mechanism watched
     // it (the store may run again: the page is writable now unless code or a
     // write watch protect it, which the caller handles).
-    bool ram_watch_written(uint32_t pa);
+    // `gpu_read`: set when this store lifted the watch of a page draws read.
+    // `run`: the store is JIT code's on the CPU thread and no GPU flush is
+    // wanted (gpu_flush_wanted false now, so until the next kick): if the
+    // page is one draws read, the adjacent watched ones are lifted with it.
+    bool ram_watch_written(uint32_t pa, bool* gpu_read = nullptr, bool run = false);
+    bool gpu_read_run_page(uint32_t n) const;     // (lock held)
+    void lift_gpu_read_page_locked(uint32_t n);
     std::atomic<uint64_t> ram_watch_faults{0};   // stores that lifted a watch
+    // Run lifts (ram_watch_written with `run`): their number and the pages
+    // they lifted in all (the faulting pages included).
+    std::atomic<uint64_t> gpu_run_lifts{0};
+    std::atomic<uint64_t> gpu_run_pages{0};
+    // Churn counters (reported by the capture tool): host protection calls
+    // made for RAM pages (mprotect / VirtualProtect, every view), and the
+    // write faults on RAM-watched pages, split: a store that left its trace
+    // for gpu_flush; one that lifted the watch of a page draws read
+    // (ram_gpu_read_) and was not the re-run of a flushed store; the rest
+    // (other watches lifted, re-runs after a flush, already lifted or held).
+    // mprotect_pages: the pages those calls covered, i.e. the calls one per
+    // page and view would have made (the count before runs were merged).
+    std::atomic<uint64_t> mprotect_calls{0};
+    std::atomic<uint64_t> mprotect_pages{0};
+    std::atomic<uint64_t> watch_fault_flush{0};
+    std::atomic<uint64_t> watch_fault_gpu_read{0};
+    std::atomic<uint64_t> watch_fault_other{0};
     // Pending GPU work before a store (the NV2A: draws read guest RAM when
     // they run, later than on hardware).  A store from JIT code on the CPU
     // thread into a RAM-watched page, while gpu_flush_wanted says GPU work
@@ -858,6 +886,13 @@ struct Executor {
     // these watches) runs under this lock; after pending_mutex_ when both.
     std::mutex            ram_watch_mutex_;
     void protect_views(uint32_t page, bool writable);   // every view; caller holds ram_watch_mutex_
+    // RAM pages [first, first + count) (page numbers), every view: as
+    // protect_views on each, with one host call per contiguous host range.
+    void protect_views_run(uint32_t first, uint32_t count, bool writable);
+    // watch_ram_writes for page numbers [first, last]; ram_watch_mutex_ held.
+    // Pages to protect gather in [run_first, run_first + run_count), protected
+    // when the next one is not adjacent (and by the caller at the end).
+    void watch_ram_pages_locked(uint32_t first, uint32_t last, uint32_t& run_first, uint32_t& run_count);
 
     // Drop all translated code and the code-page write protection (after
     // guest RAM or the CPU state was replaced wholesale, e.g. a snapshot).

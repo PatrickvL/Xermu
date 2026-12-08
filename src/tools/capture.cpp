@@ -835,6 +835,14 @@ int capture_main(int argc, char** argv) {
            (unsigned long long)sys.exec->ram_watch_faults.load());
     printf("[capture] GPU write flushes: %llu (CPU stores that ran the pending push buffer first)\n",
            (unsigned long long)sys.hw->nv2a.write_flushes);
+    printf("[capture] RAM protection: %llu mprotect calls (%llu page calls unmerged); watch faults: %llu flush, "
+           "%llu gpu-read lift, %llu other\n",
+           (unsigned long long)sys.exec->mprotect_calls.load(), (unsigned long long)sys.exec->mprotect_pages.load(),
+           (unsigned long long)sys.exec->watch_fault_flush.load(),
+           (unsigned long long)sys.exec->watch_fault_gpu_read.load(),
+           (unsigned long long)sys.exec->watch_fault_other.load());
+    printf("[capture] GPU-read run lifts: %llu (%llu pages lifted by them)\n",
+           (unsigned long long)sys.exec->gpu_run_lifts.load(), (unsigned long long)sys.exec->gpu_run_pages.load());
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND,

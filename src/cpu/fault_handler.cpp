@@ -447,21 +447,34 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         // leave the trace before the store, which runs again after the
         // flush (and then lifts the watch below).  Only a store from JIT
         // code on the CPU thread can wait.
+        bool flush_rerun = false;   // (counters only: the store a flush just ran for)
+        bool run_lift = false;      // JIT store, CPU thread, no flush wanted: lift the GPU-read run
         if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
             !tl_smc_step.exec) {
             auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
             const Trace* t = exec->cc.contains(jit_rip) ? find_trace(*exec, jit_rip) : nullptr;
             const uint32_t geip = t ? t->guest_eip_at(jit_rip) : ~0u;
             if (geip != ~0u && geip != exec->gpu_flush_eip_ && exec->gpu_flush_wanted(exec->gpu_flush_user)) {
+                exec->watch_fault_flush.fetch_add(1, std::memory_order_relaxed);
                 exec->ctx.next_eip    = geip;
                 exec->ctx.stop_reason = StopReason::gpu_flush;
                 regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
                 return Result::resume;
             }
+            flush_rerun = geip != ~0u && geip == exec->gpu_flush_eip_;
+            // (Asked again, also for the re-run: only the CPU thread sets
+            // it, at a kick, and no pusher sync runs under JIT code.)
+            // Opt-in (XERMU_GPU_RUN_LIFT=1; off by default): lift the whole run.
+            static const bool run_lift_on = [] { const char* v = getenv("XERMU_GPU_RUN_LIFT"); return v && v[0] == '1'; }();
+            run_lift = run_lift_on && geip != ~0u && !exec->gpu_flush_wanted(exec->gpu_flush_user);
         }
         // A host cache's RAM watch (watch_ram_writes): note the store and
         // lift it; then as below.
-        const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa);
+        bool gpu_read_lift = false;
+        const bool ram_watch = ram_pa != ~0u && exec->ram_watch_written(ram_pa, &gpu_read_lift, run_lift);
+        if (ram_watch)
+            (gpu_read_lift && !flush_rerun ? exec->watch_fault_gpu_read : exec->watch_fault_other)
+                .fetch_add(1, std::memory_order_relaxed);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
         if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa)) {
