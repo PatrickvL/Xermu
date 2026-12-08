@@ -863,9 +863,10 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     dev_ = dev;
     phys_ = phys;
     const char* e = getenv("XERMU_TEXCACHE");
-    // Off by default: on Intel Xe the cache made Halo slower (the decode
-    // passes and the cached path cost more than the texel decode saves).
-    const bool want = e && e[0] == '1';
+    // On by default (XERMU_TEXCACHE=0 turns it off). Its host images are
+    // gated by the device's filter self-test (texcache.host_images). Halo on an
+    // Intel Xe was slower with the cache once; re-check that title if it matters.
+    const bool want = !(e && e[0] == '0');
     const char* st = getenv("XERMU_TEXCACHE_STATS");
     log_stats = st && st[0] == '1';
     const char* wt = getenv("XERMU_TEXCACHE_WATCH");

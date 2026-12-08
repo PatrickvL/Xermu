@@ -167,9 +167,9 @@ fragment shader (`nv2a_texel.glsl`, `nv2a_texdecode.glsl`), and filtering is
 integer-exact (`nv2a_filter.glsl`: 8-bit bilinear weights, rounding as the
 hardware does).
 
-A decoded-texture cache (`src/gpu/nv2a_vk_texcache.cpp`) exists but is **off
-by default** (`XERMU_TEXCACHE=1`): on an Intel Xe it made Halo slower. When
-on, a compute pass decodes textures into a device-local arena, and entries
+A decoded-texture cache (`src/gpu/nv2a_vk_texcache.cpp`) is **on by default**
+(`XERMU_TEXCACHE=0` turns it off). On an Intel Xe it once made Halo slower, so
+that title is worth re-checking if it matters. When on, a compute pass decodes textures into a device-local arena, and entries
 stay valid until the executor's page write watches (or a hash) show that
 their guest memory changed. With the cache on and a driver that passes a
 filter self-test, cached textures can also be sampled through the host GPU's
