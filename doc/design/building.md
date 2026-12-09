@@ -188,6 +188,7 @@ The headless tools always log to the console.
 | `XERMU_VFS_CACHE=<dir>`, `XERMU_VFS_CACHE_LIMIT_GB=<n>` | where games read from archives are cached, and its size cap (64 GB) |
 | `XERMU_REGION=title` | HLE: a title is told a game region its certificate allows (the setting **Game region follows the title**) |
 | `XERMU_TEXCACHE=0` | turn off the decoded-texture cache (on by default) |
+| `XERMU_VK_SPIN_US=<n>` | poll the renderer's fence for up to n µs before sleeping on it (default 100; 0 turns it off) |
 | `XERMU_VXF=0`, `XERMU_FS_VARIANTS=0` | turn off the vertex pre-transform pass, the fragment-shader variants |
 | `XERMU_VK_PIPELINED_RASTER=0` | the older batched submissions |
 | `XERMU_GPU_PROFILE=1` | GPU timestamp profile of the renderer's passes |

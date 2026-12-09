@@ -1770,7 +1770,26 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         vk_check(sr, "submit");
         return sr == VK_SUCCESS;
     };
+    // XERMU_VK_SPIN_US=N (default 100; 0 turns it off): poll the fence for
+    // up to N us before the blocking wait, which saves the driver's
+    // sleep/wake latency on short submissions.  Measured on an Intel Xe at a
+    // pinned 1000 MHz: Zapper +11 / +21 % guest time per wall second, Gauntlet
+    // unchanged.  A fence still unsignalled, or a lost device, goes on to the
+    // wait below.
+    static const int64_t spin_ns = [] {
+        const char* e = getenv("XERMU_VK_SPIN_US");
+        return (e ? std::max<int64_t>(0, int64_t(strtoll(e, nullptr, 10))) : int64_t(100)) * 1000;
+    }();
     auto wait_slot = [&](uint32_t s) {
+        if (spin_ns > 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (;;) {
+                const VkResult fr = vkGetFenceStatus(device, slot_fences[s]);
+                if (fr == VK_SUCCESS) return;
+                if (fr != VK_NOT_READY) break;
+                if (std::chrono::steady_clock::now() - t0 >= std::chrono::nanoseconds(spin_ns)) break;
+            }
+        }
         constexpr uint64_t kSliceNs = 2'000'000'000ull;
         for (uint32_t slice = 1;; ++slice) {
             const VkResult wr = vkWaitForFences(device, 1, &slot_fences[s], VK_TRUE, kSliceNs);
