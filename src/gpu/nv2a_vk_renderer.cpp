@@ -263,6 +263,11 @@ bool Nv2aVkRenderer::create_state_buffer() {
         uint32_t* ptrs[MAX_STATE_SLOTS] = {};
         for (uint32_t s = 0; s < state_slots; ++s) ptrs[s] = reinterpret_cast<uint32_t*>(state_base + s * state_stride);
         slot_sync.init(state_slots, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);
+        using L = GpuBufferLayout;
+        const uint32_t starts[SLOT_REGIONS] = { L::PGRAPH_STATE_OFFSET / 4, L::CTL_OFFSET / 4, L::DRAW_CMD_OFFSET / 4,
+                                                L::DRAW_STATE_OFFSET / 4, L::VS_PROGRAM_OFFSET / 4, L::DRAW_EXT_OFFSET / 4,
+                                                L::IMMEDIATE_OFFSET / 4, L::SCRATCH_OFFSET / 4, L::VSTATE_OFFSET / 4 };
+        slot_sync.set_regions(starts, SLOT_REGIONS);
     }
     xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u%s\n", state_slots,
                 state_slots > 1 ? " (CPU pusher: the next parse overlaps the raster passes)" : "");
@@ -1479,6 +1484,17 @@ void Nv2aVkRenderer::destroy() {
                     (unsigned long long)t.drain_zpass, (unsigned long long)t.drain_texcache_ram,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
                     (unsigned long long)(slot_sync.synced_bytes >> 20));
+        static const char* const names[SLOT_REGIONS] = { "pgraph", "ctl", "draw_cmd", "draw_state", "vs_program",
+                                                         "draw_ext", "immediate", "scratch", "vstate" };
+        const uint64_t nb = std::max<uint64_t>(t.batches, 1);
+        xlog::print(xlog::Level::info, "[nv2a_vk] slot sync: %llu calls, %llu copied, %llu KB per batch (%llu batches); "
+                    "by region:\n", (unsigned long long)slot_sync.sync_calls,
+                    (unsigned long long)slot_sync.sync_copies,
+                    (unsigned long long)(slot_sync.synced_bytes / nb >> 10), (unsigned long long)t.batches);
+        for (uint32_t r = 0; r < SLOT_REGIONS; ++r)
+            xlog::print(xlog::Level::info, "[nv2a_vk]   %-10s %8llu KB per batch, %llu MB total\n", names[r],
+                        (unsigned long long)(slot_sync.synced_region[r] / nb >> 10),
+                        (unsigned long long)(slot_sync.synced_region[r] >> 20));
     }
     frame_fence = VK_NULL_HANDLE;
     if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);

@@ -41,6 +41,18 @@ struct Nv2aStateSlots {
     uint32_t* slot[MAX] = {};
     std::vector<uint64_t> stale[MAX];
     uint64_t synced_bytes = 0;   // (statistics: copied by sync())
+    // Statistics: sync()'s bytes by state buffer region, and its calls that
+    // copied anything.  The regions' first dwords (set_regions(); ascending,
+    // each a multiple of BLOCK_DWORDS; region r ends where r + 1 starts).
+    static constexpr uint32_t MAX_REGIONS = 16;
+    uint32_t regions = 0;
+    uint32_t region_start[MAX_REGIONS] = {};
+    uint64_t synced_region[MAX_REGIONS] = {};
+    uint64_t sync_calls = 0, sync_copies = 0;
+    void set_regions(const uint32_t* starts, uint32_t count) {
+        regions = std::min(count, MAX_REGIONS);
+        for (uint32_t i = 0; i < regions; ++i) region_start[i] = starts[i];
+    }
 
     void init(uint32_t count, uint32_t state_dwords, uint32_t* const* ptrs) {
         n = std::clamp(count, 1u, MAX);
@@ -77,6 +89,8 @@ struct Nv2aStateSlots {
     void sync(uint32_t s, const uint32_t* shadow) {
         uint64_t* st = stale[s].data();
         uint32_t* dst = slot[s];
+        const uint64_t before = synced_bytes;
+        ++sync_calls;
         uint32_t run_start = 0, run_len = 0;   // (blocks)
         auto flush = [&] {
             if (!run_len) return;
@@ -84,6 +98,11 @@ struct Nv2aStateSlots {
             const uint32_t count = std::min(run_len * BLOCK_DWORDS, dwords - first);
             std::memcpy(dst + first, shadow + first, size_t(count) * 4u);
             synced_bytes += uint64_t(count) * 4u;
+            for (uint32_t r = 0; r < regions; ++r) {   // (statistics)
+                const uint32_t lo = std::max(first, region_start[r]);
+                const uint32_t hi = std::min(first + count, r + 1 < regions ? region_start[r + 1] : dwords);
+                if (hi > lo) synced_region[r] += uint64_t(hi - lo) * 4u;
+            }
             run_len = 0;
         };
         for (uint32_t w = 0; w < words; ++w) {
@@ -100,6 +119,7 @@ struct Nv2aStateSlots {
             }
         }
         flush();
+        if (synced_bytes != before) ++sync_copies;
     }
     // The dwords in `r` (Nv2aCpuPusher::refresh ranges): slot `from` -> `to`.
     void copy_ranges(uint32_t from, uint32_t to, const Nv2aCpuPusher::Range* r, int count) {

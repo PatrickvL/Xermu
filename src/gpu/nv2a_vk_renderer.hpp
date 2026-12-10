@@ -392,6 +392,7 @@ struct Nv2aVkRenderer {
     VkDeviceSize     state_stride   = 0;
     uint8_t*         state_base     = nullptr;         // slot 0's mapping
     Nv2aStateSlots   slot_sync;
+    static constexpr uint32_t SLOT_REGIONS = 9;   // (slot_sync's statistics: GpuBufferLayout's areas)
     VkDeviceSize     slot_offset() const { return VkDeviceSize(state_slot) * state_stride; }
     // RAM pages (4 KB, one bit each) the raster passes of the batches still
     // on the GPU may write (clears, surface stores): a CPU pusher read
