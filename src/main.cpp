@@ -1305,6 +1305,7 @@ struct App {
             pusher_sync.end_slice_user = sys.exec.get();
             pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
             pusher_sync.install_write_flush(*sys.exec);
+            pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // XERMU_GPU_MODEL=lag
         }
         emu_thread.start(&sys, nbox.get(), boot_mode);
     }
@@ -3364,7 +3365,7 @@ int main(int argc, char** argv) {
             // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
             std::lock_guard<std::mutex> g(app.gpu_lock);
-            if (!on_emu_thread) {
+            if (!on_emu_thread && !app.sys.hw->nv2a.pusher_input) {   // (the lag model runs it at kicks)
                 app.sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::UI_FRAME].add();
                 xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
             }

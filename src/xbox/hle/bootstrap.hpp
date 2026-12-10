@@ -1824,8 +1824,12 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     // advance (the other lines do).  Chosen to keep the trap/ISR loop from
     // starving device time; the pusher charging the time its work takes
     // would replace it.
+    // The lag model (XERMU_GPU_MODEL=lag) is that charge: the next trap's
+    // interrupt is seen only when the run's effects commit, the lag after
+    // the release, so it adds no GPU_TRAP_TICKS.
     constexpr uint64_t GPU_TRAP_TICKS = 1024;
-    if (nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != gpu_get_before) advance(GPU_TRAP_TICKS, 1u << 3);
+    if (!nv.pusher_input && nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != gpu_get_before)
+        advance(GPU_TRAP_TICKS, 1u << 3);
     if (sys.hle_heap.sync_progress) ++sys.signal_gen;   // see hle_choose_thread
 
     hle_service_smc(sys);
@@ -1907,12 +1911,19 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (why == RunExit::yielded && !sys.hle_heap.wait_retry) {
         const uint32_t get = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (get != nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]) {
-            nv.resume_fifo(xbox::Nv2aS0Stats::HLE_YIELD);
+            if (nv.pusher_input) {
+                // The lag model (XERMU_GPU_MODEL=lag): the pusher ran at the
+                // kick; device time passes up to the commit of its effects.
+                const uint64_t now = sys.hw->device_time;
+                if (nv.lag_next_due != ~0ull && nv.lag_next_due > now) advance(nv.lag_next_due - now, 1u << 3);
+            } else {
+                nv.resume_fifo(xbox::Nv2aS0Stats::HLE_YIELD);
+            }
             gpu_progress = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != get;
         }
     }
     constexpr uint64_t GPU_WAIT_RUN_TICKS = 7160, GPU_ROUND_TICKS = 72, DEADLOCK_TICKS = DEVICE_TICKS_PER_SECOND;
-    if (gpu_progress) advance(GPU_ROUND_TICKS, 1u << 3);
+    if (gpu_progress && !nv.pusher_input) advance(GPU_ROUND_TICKS, 1u << 3);
     const uint64_t ran = sys.hw->device_time - step_start_time;
     const bool keep_running = gpu_progress && sys.gpu_wait_run_ticks + ran < GPU_WAIT_RUN_TICKS;
     sys.gpu_wait_run_ticks = keep_running ? sys.gpu_wait_run_ticks + ran : 0;

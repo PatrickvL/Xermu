@@ -167,7 +167,8 @@ private:
                 // lock, the GPU pusher).  A trap it raises ends the next
                 // slice at once, so the ISR runs before more guest code.
                 Nv2aState& nv = sys->hw->nv2a;
-                if (nv.gpu_pusher && nv.pusher_sync && !nv.pusher_syncing) {
+                // (Not in the lag model: the pusher runs at kicks and releases.)
+                if (nv.gpu_pusher && nv.pusher_sync && !nv.pusher_syncing && !nv.pusher_input) {
                     nv.s0.runs_by_cause[Nv2aS0Stats::UI_FRAME].add();
                     nv.pusher_syncing = true;
                     nv.pusher_sync(nv.pusher_sync_user);

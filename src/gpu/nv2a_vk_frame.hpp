@@ -5,16 +5,143 @@
 // back, and derive the scanout display mode.
 // ---------------------------------------------------------------------------
 
+#include "gpu/gpu_fault.hpp"
+#include "gpu/nv2a_fetch.hpp"
 #include "gpu/nv2a_vk_renderer.hpp"
+#include "xbox/device_events.hpp"
 #include "xbox/nv2a.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
+#include <iterator>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 #include "cpu/log.hpp"
 
 namespace xbox {
+
+// The guest-visible results of one pusher run (render-thread design 1.1:
+// GET, REF, PGRAPH 0xB10, a trap, the flip counters, the method mirrors,
+// SUBROUTINE, CACHE1 not empty), as run_gpu_pusher applies them at once and
+// the lag model a fixed lag later.
+struct Nv2aPusherEffects {
+    uint32_t dma_get = 0, subroutine = 0, surface = 0;
+    uint32_t mirrors[std::size(pgraph_ctl::METHOD_MIRRORS)] = {};
+    bool     trapped = false;
+    uint32_t trap_addr = 0, trap_data = 0;
+    bool     ref_valid = false, pgraph_ref_valid = false;
+    uint32_t ref = 0, pgraph_ref = 0;
+    bool     cache1_held = false;   // methods fetched into CACHE1, not executed
+};
+inline Nv2aPusherEffects pusher_effects(Nv2aVkRenderer& r, const Nv2aVkRenderer::PusherRegs& p) {
+    Nv2aPusherEffects e;
+    e.dma_get = p.dma_get;
+    e.subroutine = p.subroutine;
+    e.surface = p.pgraph_surface;
+    // PGRAPH registers that mirror method state, complete before a trap is
+    // raised (the GPU's method register file is at the state buffer start).
+    const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
+    for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i) e.mirrors[i] = pg[pgraph_ctl::METHOD_MIRRORS[i].method / 4];
+    e.trapped = p.trapped;
+    e.trap_addr = p.trap_addr;
+    e.trap_data = p.trap_data;
+    e.ref_valid = p.ref_valid;
+    e.ref = p.ref;
+    e.pgraph_ref_valid = p.pgraph_ref_valid;
+    e.pgraph_ref = p.pgraph_ref;
+    e.cache1_held = r.ctl()->cache1_count != 0;
+    return e;
+}
+inline void apply_pusher_effects(Nv2aState& nv, const Nv2aPusherEffects& e) {
+    auto& regs = nv.pfifo_regs;
+    regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = e.subroutine;
+    for (size_t i = 0; i < std::size(pgraph_ctl::METHOD_MIRRORS); ++i)
+        nv.pgraph_regs[pgraph_ctl::METHOD_MIRRORS[i].reg / 4] = e.mirrors[i];
+    nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = e.surface;
+    if (e.trapped) {
+        // As xemu: TRAPPED_ADDR = method [12:2] | subchannel [18:16] |
+        // channel [24:20], TRAPPED_DATA_LOW, NSOURCE = NOTIFICATION,
+        // PGRAPH_INTR ERROR.
+        uint32_t channel = regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
+        nv.pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = (e.trap_addr & 0x7FFFC) | (channel << 20);
+        nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = e.trap_data;
+        nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] = 1;
+        nv.pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
+        nv.pgraph_trap_pending = true;
+        nv.update_irq();
+    }
+    if (e.ref_valid) regs[pfifo::CACHE1_REF / 4] = e.ref;
+    if (e.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = e.pgraph_ref;
+    nv.set_dma_get(e.dma_get);
+    // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
+    // trap's handler) keep CACHE1 from reading empty, as on hardware:
+    // pbkit's pb_assign_tile waits for that before it changes the tile
+    // registers the queued blits clip to (Image_blit BlitBeyondWidth).
+    if (e.cache1_held) regs[pfifo::CACHE1_STATUS / 4] = 0;
+}
+
+// The pusher's inputs from the registers (GET, SUBROUTINE and the flip
+// counters as the guest-visible registers hold them).
+inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
+    const auto& regs = nv.pfifo_regs;
+    Nv2aVkRenderer::PusherRegs p;
+    p.dma_put     = regs[pfifo::CACHE1_DMA_PUT / 4];
+    p.dma_get     = regs[pfifo::CACHE1_DMA_GET / 4];
+    p.dma_base    = nv.resolve_dma_base();
+    p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
+    p.ramht       = regs[pfifo::RAMHT / 4];
+    p.pramin_base = nv.pramin_gpu_base();
+    p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
+    for (int i = 0; i < 8; ++i) {   // NV_PFB_TILE(i) base / limit: 0x100240 + i * 16
+        p.tiles[i * 2]     = nv.pfb_regs[(0x240 + i * 16) / 4];
+        p.tiles[i * 2 + 1] = nv.pfb_regs[(0x244 + i * 16) / 4];
+    }
+    {
+        // NV_DMA limit: instance + 4.
+        uint32_t limit = nv.pramin_read32(((regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4) + 4);
+        p.dma_limit = limit ? limit : 0xFFFFFFFF;
+    }
+    return p;
+}
+
+// S0 counters (nv2a_s0_stats.hpp) after a pusher run: the run, and a stall
+// it ended in.  `get0`, `methods0`, `batches0`: GET and the control block's
+// counts before it.
+inline void s0_after_run(Nv2aVkRenderer& r, Nv2aState& nv, const Nv2aVkRenderer::PusherRegs& p, uint32_t get0,
+                         uint32_t methods0, uint32_t batches0) {
+    const auto* c = r.ctl();
+    auto& s = nv.s0;
+    const bool moved = p.dma_get != get0;
+    s.runs.add();
+    if (moved) s.runs_moved.add();
+    s.dwords.add(uint32_t(c->stat_methods - methods0));
+    s.batches.add(uint32_t(c->stat_batches - batches0));
+    const int32_t kind = c->status == 2 ? int32_t(Nv2aS0Stats::STALL_TRAP)
+                       : c->status == 3 ? int32_t(Nv2aS0Stats::STALL_FLIP)
+                       : c->status == 4 ? int32_t(Nv2aS0Stats::STALL_DMA_FAULT) : -1;
+    const uint64_t now = nv.device_clock ? *nv.device_clock : 0;
+    if (s.stall_open >= 0 && s.stall_open != Nv2aS0Stats::STALL_TRAP && (moved || kind != s.stall_open))
+        s.stall_close(now);
+    if (kind >= 0 && s.stall_open < 0) {
+        s.stall_open = kind;
+        s.stall_t0 = now;
+        s.stalls[kind].add();
+        s.cache1_held_sum.add(c->cache1_count);
+        s.cache1_held_max.max(c->cache1_count);
+    }
+    if (Nv2aS0Stats::store_stats_on()) {
+        const uint32_t held = std::min<uint32_t>(c->cache1_count, PfifoControlBlock::CACHE1_DEPTH);
+        s.pb_held.store(held, std::memory_order_relaxed);
+        // (An entry's address is in RAM: base + GET.)
+        if (held)
+            s.pb_committed.store(c->cache1[(c->cache1_head % PfifoControlBlock::CACHE1_DEPTH) * 3 + 2] - c->dma_base,
+                                 std::memory_order_relaxed);
+        s.pb_stalled.store(kind >= 0 ? 1u : 0u, std::memory_order_relaxed);
+    }
+}
 
 // Run the GPU pusher over the pending push buffer, if any.  Makes the GPU
 // the push buffer's only consumer (Nv2aState::gpu_pusher).  True when the
@@ -34,24 +161,8 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     if (!(regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) ||
         !(regs[pfifo::CACHE1_PUSH0 / 4] & 1))
         return false;
-    Nv2aVkRenderer::PusherRegs p;
-    p.dma_put     = regs[pfifo::CACHE1_DMA_PUT / 4];
-    p.dma_get     = regs[pfifo::CACHE1_DMA_GET / 4];
-    if (p.dma_put == p.dma_get && r.ctl()->cache1_count == 0) return false;
-    p.dma_base    = nv.resolve_dma_base();
-    p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
-    p.ramht       = regs[pfifo::RAMHT / 4];
-    p.pramin_base = nv.pramin_gpu_base();
-    p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
-    for (int i = 0; i < 8; ++i) {   // NV_PFB_TILE(i) base / limit: 0x100240 + i * 16
-        p.tiles[i * 2]     = nv.pfb_regs[(0x240 + i * 16) / 4];
-        p.tiles[i * 2 + 1] = nv.pfb_regs[(0x244 + i * 16) / 4];
-    }
-    {
-        // NV_DMA limit: instance + 4.
-        uint32_t limit = nv.pramin_read32(((regs[pfifo::CACHE1_DMA_INSTANCE / 4] & 0xFFFF) << 4) + 4);
-        p.dma_limit = limit ? limit : 0xFFFFFFFF;
-    }
+    if (regs[pfifo::CACHE1_DMA_PUT / 4] == regs[pfifo::CACHE1_DMA_GET / 4] && r.ctl()->cache1_count == 0) return false;
+    Nv2aVkRenderer::PusherRegs p = pusher_regs(nv);
     // XERMU_GPU_PUSHER_TRACE=1: one line per render (and the first dwords
     // at GET, from guest RAM).
     // =2 also dumps the main Kelvin state after each render.
@@ -74,38 +185,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     }
     const uint32_t s0_get = p.dma_get, s0_methods = r.ctl()->stat_methods, s0_batches = r.ctl()->stat_batches;
     r.render(p);
-    {
-        // S0 counters (nv2a_s0_stats.hpp): the run, and a stall it ended in.
-        const auto* c = r.ctl();
-        auto& s = nv.s0;
-        const bool moved = p.dma_get != s0_get;
-        s.runs.add();
-        if (moved) s.runs_moved.add();
-        s.dwords.add(uint32_t(c->stat_methods - s0_methods));
-        s.batches.add(uint32_t(c->stat_batches - s0_batches));
-        const int32_t kind = c->status == 2 ? int32_t(Nv2aS0Stats::STALL_TRAP)
-                           : c->status == 3 ? int32_t(Nv2aS0Stats::STALL_FLIP)
-                           : c->status == 4 ? int32_t(Nv2aS0Stats::STALL_DMA_FAULT) : -1;
-        const uint64_t now = nv.device_clock ? *nv.device_clock : 0;
-        if (s.stall_open >= 0 && s.stall_open != Nv2aS0Stats::STALL_TRAP && (moved || kind != s.stall_open))
-            s.stall_close(now);
-        if (kind >= 0 && s.stall_open < 0) {
-            s.stall_open = kind;
-            s.stall_t0 = now;
-            s.stalls[kind].add();
-            s.cache1_held_sum.add(c->cache1_count);
-            s.cache1_held_max.max(c->cache1_count);
-        }
-        if (Nv2aS0Stats::store_stats_on()) {
-            const uint32_t held = std::min<uint32_t>(c->cache1_count, PfifoControlBlock::CACHE1_DEPTH);
-            s.pb_held.store(held, std::memory_order_relaxed);
-            // (An entry's address is in RAM: base + GET.)
-            if (held)
-                s.pb_committed.store(c->cache1[(c->cache1_head % PfifoControlBlock::CACHE1_DEPTH) * 3 + 2] - c->dma_base,
-                                     std::memory_order_relaxed);
-            s.pb_stalled.store(kind >= 0 ? 1u : 0u, std::memory_order_relaxed);
-        }
-    }
+    s0_after_run(r, nv, p, s0_get, s0_methods, s0_batches);
     if (trace) {
         auto* c = r.ctl();
         xlog::print(xlog::Level::trace, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u"
@@ -162,35 +242,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             }
         }
     }
-    regs[pfifo::CACHE1_DMA_SUBROUTINE / 4] = p.subroutine;
-    // PGRAPH registers that mirror method state, complete before a trap is
-    // raised (the GPU's method register file is at the state buffer start).
-    {
-        const uint32_t* pg = static_cast<const uint32_t*>(r.state_ptr);
-        for (const auto& m : pgraph_ctl::METHOD_MIRRORS)
-            nv.pgraph_regs[m.reg / 4] = pg[m.method / 4];
-    }
-    nv.pgraph_regs[pgraph_ctl::SURFACE / 4] = p.pgraph_surface;
-    if (p.trapped) {
-        // As xemu: TRAPPED_ADDR = method [12:2] | subchannel [18:16] |
-        // channel [24:20], TRAPPED_DATA_LOW, NSOURCE = NOTIFICATION,
-        // PGRAPH_INTR ERROR.
-        uint32_t channel = regs[pfifo::CACHE1_PUSH1 / 4] & 0x1F;
-        nv.pgraph_regs[pgraph_ctl::TRAPPED_ADDR / 4] = (p.trap_addr & 0x7FFFC) | (channel << 20);
-        nv.pgraph_regs[pgraph_ctl::TRAPPED_DATA_LOW / 4] = p.trap_data;
-        nv.pgraph_regs[pgraph_ctl::NSOURCE / 4] = 1;
-        nv.pgraph_regs[pgraph_ctl::INTR / 4] |= pgraph_ctl::INTR_ERROR;
-        nv.pgraph_trap_pending = true;
-        nv.update_irq();
-    }
-    if (p.ref_valid) regs[pfifo::CACHE1_REF / 4] = p.ref;
-    if (p.pgraph_ref_valid) nv.pgraph_regs[0xB10 / 4] = p.pgraph_ref;
-    nv.set_dma_get(p.dma_get);
-    // Methods fetched into CACHE1 but not executed yet (PGRAPH waits for a
-    // trap's handler) keep CACHE1 from reading empty, as on hardware:
-    // pbkit's pb_assign_tile waits for that before it changes the tile
-    // registers the queued blits clip to (Image_blit BlitBeyondWidth).
-    if (r.ctl()->cache1_count != 0) regs[pfifo::CACHE1_STATUS / 4] = 0;
+    apply_pusher_effects(nv, pusher_effects(r, p));
     return p.trapped;
 }
 
@@ -214,6 +266,9 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.flips = s.flips.get();
     o.pb_arms = s.pb_arms.get();
     for (uint32_t k = 0; k < Nv2aS0Stats::STORE_N; ++k) o.pb_stores[k] = s.pb_stores[k].get();
+    o.lag_inputs = s.lag_inputs.get(); o.lag_commits = s.lag_commits.get(); o.lag_commits_early = s.lag_commits_early.get();
+    o.lag_barriers = s.lag_barriers.get(); o.lag_mismatch = s.lag_mismatch.get(); o.lag_fetched = s.lag_fetched.get();
+    o.lag_ticks_sum = s.lag_ticks_sum.get();
     o.write_flushes = nv.write_flushes;
     o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
     o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
@@ -230,6 +285,280 @@ template <class Exec> void s0_exec_counters(const Exec& e, Nv2aS0Snapshot& o) {
     o.run_lifts = e.gpu_run_lifts.load(std::memory_order_relaxed);
     o.mprotect_calls = e.mprotect_calls.load(std::memory_order_relaxed);
 }
+
+// ---------------------------------------------------------------------------
+// The lag model (XERMU_GPU_MODEL=lag; render-thread design slice S1, with the
+// render thread off).  The default is the sync model (XERMU_GPU_MODEL=sync or
+// unset): the pusher runs lazily when a hook asks (run_gpu_pusher above) and
+// its effects are visible at once.
+//
+// Here kicks (DMA_PUT writes) and stall releases (PGRAPH INTR acknowledged,
+// FIFO access given back, INCREMENT READ_3D) are input events, handled in
+// order on the CPU thread at their device time:
+//   1. the CPU thread fetches what the hardware pusher would have fetched at
+//      that time (Nv2aStallScanner, nv2a_fetch.hpp: the CACHE1 model);
+//   2. the puller (the CPU parser) runs over those dwords now, inline (the
+//      render thread is a later slice); its fence RAM writes are logged;
+//   3. its guest-visible effects (Nv2aPusherEffects, the logged writes)
+//      commit on the device event queue at due = max(now, last due) + LAG.
+// The pusher's own state (GET, SUBROUTINE, the flip counters, the trap)
+// runs ahead of the committed registers by the pending effects.  The hooks
+// that run the pusher in the sync model read committed state only
+// (Nv2aState::pusher_input set).  A guest write of the pusher's registers
+// and a capture are barriers: the pending effects commit at once.
+//
+// LAG: XERMU_RENDER_LAG_TICKS device ticks (default 72, about 0.1 ms: the
+// HLE scheduler's GPU_ROUND_TICKS).  The value is open (design D2, U5).
+static constexpr uint64_t XERMU_RENDER_LAG_TICKS = 72;
+inline uint64_t render_lag_ticks() {
+    static const uint64_t v = [] {
+        const char* e = getenv("XERMU_RENDER_LAG_TICKS");
+        return e && *e ? std::strtoull(e, nullptr, 10) : XERMU_RENDER_LAG_TICKS;
+    }();
+    return v;
+}
+
+struct Nv2aLagModel {
+    Nv2aVkRenderer*   r = nullptr;
+    Nv2aState*        nv = nullptr;
+    DeviceEventQueue* events = nullptr;
+    const uint64_t*   clock = nullptr;   // device time
+    std::mutex*       lock = nullptr;    // the frontend's renderer lock (PusherSync::lock)
+    uint64_t          lag = render_lag_ticks();
+
+    // The pusher's own state, ahead of the registers by `pending`.  Loaded
+    // from the registers (and the scanner from the parser's control block)
+    // when invalid: at the start and after a barrier.
+    bool     valid = false;
+    uint32_t get = 0, subr = 0, surface = 0;
+    bool     trapped = false;   // stopped at a software method, not released
+    uint32_t stall = 0;         // the last run's stop (Nv2aStallScanner::Status; 0 = none)
+    Nv2aStallScanner scan;
+    Nv2aFetchSource  src;
+    std::vector<Nv2aFenceWrite> fence_buf;
+
+    struct Pending {
+        uint64_t seq = 0, due = 0, input_time = 0, incr = 0;
+        Nv2aPusherEffects e;
+        std::vector<Nv2aFenceWrite> fences;
+    };
+    std::deque<Pending> pending;
+    uint64_t seq = 0, last_due = 0;
+    uint64_t incr = 0;          // the guest's INCREMENT READ_3D writes so far
+    uint32_t mismatch_logged = 0;
+
+    uint64_t now() const { return clock ? *clock : 0; }
+
+    void install(Nv2aVkRenderer& rr, Nv2aState& n, DeviceEventQueue& q, const uint64_t* device_time, std::mutex* l) {
+        r = &rr; nv = &n; events = &q; clock = device_time; lock = l;
+        scan.flip_fill = Nv2aStallScanner::flip_fill_from_env();
+        n.lag_user = this;
+        n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModel*>(u)->input(kind); };
+        n.pusher_barrier = [](void* u) { static_cast<Nv2aLagModel*>(u)->barrier(); };
+    }
+
+    // The scanner's state from the parser's control block (the CPU thread
+    // owns both while the render thread is off).
+    void sync_scanner() {
+        const PfifoControlBlock* c = r->ctl();
+        scan.get = get;
+        scan.subr = subr;
+        scan.surface = surface;
+        scan.pm = c->partial_method;
+        scan.pc = c->partial_count;
+        for (int i = 0; i < 8; ++i) scan.cls[i] = c->subchan_class[i];
+        scan.qhead = c->cache1_head % Nv2aStallScanner::CACHE1_DEPTH;
+        scan.qcount = std::min<uint32_t>(c->cache1_count, Nv2aStallScanner::CACHE1_DEPTH);
+        for (uint32_t i = 0; i < Nv2aStallScanner::CACHE1_DEPTH; ++i)
+            scan.q[i] = Nv2aStallScanner::Entry{c->cache1[i * 3], c->cache1[i * 3 + 1]};
+    }
+    void load() {
+        const Nv2aState& n = *nv;
+        get = n.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        subr = n.pfifo_regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
+        surface = n.pgraph_regs[pgraph_ctl::SURFACE / 4];
+        trapped = n.pgraph_trap_pending;
+        stall = trapped ? uint32_t(Nv2aStallScanner::TRAP) : 0u;
+        if (r->state_ptr) sync_scanner();
+        valid = true;
+    }
+
+    // The scanner and the parser agree on where the run stopped?
+    bool agrees(uint32_t predicted) const {
+        const PfifoControlBlock* c = r->ctl();
+        if (predicted != c->status || scan.get != c->dma_get || scan.pc != c->partial_count ||
+            scan.subr != c->subroutine || scan.surface != c->pgraph_surface || scan.qcount != c->cache1_count)
+            return false;
+        if (scan.pc != 0 && scan.pm != c->partial_method) return false;
+        for (int i = 0; i < 8; ++i)
+            if (scan.cls[i] != c->subchan_class[i]) return false;
+        return true;
+    }
+
+    void update_busy() {
+        Nv2aState& n = *nv;
+        n.lag_busy = !pending.empty();
+        n.lag_next_due = pending.empty() ? ~0ull : pending.front().due;
+        if (n.lag_busy) n.pfifo_regs[pfifo::CACHE1_STATUS / 4] = 0;
+    }
+
+    // An input event at the current device time.
+    void input(uint32_t kind) {
+        Nv2aState& n = *nv;
+        n.s0.lag_inputs.add();
+        if (kind == Nv2aState::INPUT_INCREMENT) {
+            // (The register is advanced already, Nv2aState's INCREMENT write.)
+            if (valid) {
+                surface = Nv2aStallScanner::increment_read(surface);
+                scan.surface = Nv2aStallScanner::increment_read(scan.surface);
+            }
+            ++incr;
+        }
+        if (!valid) load();
+        Nv2aS0Stats::Cause cause = Nv2aS0Stats::KICK;
+        if (kind == Nv2aState::INPUT_REL_INTR || kind == Nv2aState::INPUT_REL_FIFO) {
+            // A release counts once the trap is committed, its interrupt
+            // acknowledged and FIFO access given back (run_gpu_pusher's gate).
+            if (!n.pgraph_trap_pending || (n.pgraph_regs[pgraph_ctl::INTR / 4] & pgraph_ctl::INTR_ERROR) ||
+                !(n.pgraph_regs[pgraph_ctl::FIFO / 4] & 1)) {
+                update_busy();
+                return;
+            }
+            n.pgraph_trap_pending = false;
+            if (n.s0.stall_open == Nv2aS0Stats::STALL_TRAP) n.s0.stall_close(now());
+            trapped = false;
+            stall = 0;
+            cause = kind == Nv2aState::INPUT_REL_INTR ? Nv2aS0Stats::REL_INTR_ACK : Nv2aS0Stats::REL_FIFO_ENABLE;
+        } else if (kind == Nv2aState::INPUT_INCREMENT) {
+            cause = Nv2aS0Stats::REL_INCREMENT;
+        }
+        // Behind a trap a kick only fetches on into CACHE1 (until it is
+        // full); at a flip stall nothing moves the pusher but INCREMENT (a
+        // kick only queues more behind it), unless CACHE1 fills there too
+        // (the flag).
+        const auto& regs = n.pfifo_regs;
+        const uint32_t put = regs[pfifo::CACHE1_DMA_PUT / 4];
+        const bool enabled = (regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) &&
+                             (regs[pfifo::CACHE1_PUSH0 / 4] & 1) && r->state_ptr;
+        const bool trap_fill = trapped && kind == Nv2aState::INPUT_KICK;
+        bool can_run;
+        if (trapped)
+            can_run = trap_fill && enabled && put != get && r->ctl()->cache1_count < PfifoControlBlock::CACHE1_DEPTH;
+        else
+            can_run = enabled && !(kind == Nv2aState::INPUT_KICK && stall == Nv2aStallScanner::FLIP && !scan.flip_fill) &&
+                      !(put == get && r->ctl()->cache1_count == 0);
+        if (can_run) {
+            if (lock) {
+                std::lock_guard<std::mutex> g(*lock);
+                run(cause, trap_fill);
+            } else {
+                run(cause, trap_fill);
+            }
+        }
+        update_busy();
+        if (n.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] != n.pfifo_regs[pfifo::CACHE1_DMA_GET / 4])
+            n.pfifo_regs[pfifo::CACHE1_STATUS / 4] = 0;   // (work queued: not idle until a commit says so)
+    }
+
+    // `trap_fill`: the pusher waits at a trap; this run only fetches on
+    // into CACHE1.
+    void run(Nv2aS0Stats::Cause cause, bool trap_fill) {
+        Nv2aState& n = *nv;
+        n.gpu_pusher = true;
+        Nv2aVkRenderer::PusherRegs p = pusher_regs(n);
+        p.dma_get = get;
+        p.subroutine = subr;
+        p.pgraph_surface = surface;
+        // 1. The fetch, on this thread, at this device time.
+        Nv2aStallScanner::Env env;
+        env.ram = r->guest_ram;
+        env.ram_mask = r->ram_bytes - 1;
+        env.base = p.dma_base & (r->ram_bytes - 1);
+        env.put = p.dma_put;
+        env.dma_limit = p.dma_limit;
+        env.ramht = p.ramht;
+        env.pramin_base = p.pramin_base;
+        src.clear();
+        const uint32_t predicted = env.ram ? scan.run(env, &src, trap_fill) : uint32_t(Nv2aStallScanner::MORE);
+        n.s0.lag_fetched.add(src.words.size());
+        // 2. The puller over what was fetched; fence writes logged.
+        PfifoControlBlock* c = r->ctl();
+        r->cpu_parser.fetch = &src;
+        r->cpu_parser.fence_log = &fence_buf;
+        r->cpu_parser.flip_fill = scan.flip_fill;
+        r->cpu_parser.trap_fill = trap_fill;
+        fence_buf.clear();
+        const uint32_t get0 = p.dma_get, methods0 = c->stat_methods, batches0 = c->stat_batches;
+        n.s0.runs_by_cause[cause].add();
+        // (render() stops after MAX_ITERATIONS batches: the run goes on.)
+        for (int i = 0; i < 1024; ++i) {
+            r->render(p);
+            if (c->status != 1 || gpu_fault::device_lost()) break;
+        }
+        r->cpu_parser.fetch = nullptr;
+        r->cpu_parser.fence_log = nullptr;
+        r->cpu_parser.flip_fill = false;
+        r->cpu_parser.trap_fill = false;
+        s0_after_run(*r, n, p, get0, methods0, batches0);
+        if (!agrees(predicted)) {
+            n.s0.lag_mismatch.add();
+            if (mismatch_logged < 8) {
+                ++mismatch_logged;
+                xlog::print(xlog::Level::warning,
+                            "[nv2a] lag model: the stall scanner stopped at get=0x%08X status %u cache1 %u, the parser at "
+                            "get=0x%08X status %u cache1 %u (resynced)\n",
+                            scan.get, predicted, scan.qcount, c->dma_get, c->status, c->cache1_count);
+            }
+        }
+        get = p.dma_get;
+        subr = p.subroutine;
+        surface = p.pgraph_surface;
+        trapped = trap_fill || p.trapped;   // (a fill raises no trap of its own)
+        stall = c->status >= 2 ? c->status : 0u;
+        sync_scanner();   // (the same state when they agree)
+        // 3. The effects, due a lag later.
+        Pending pe;
+        pe.seq = ++seq;
+        pe.input_time = now();
+        pe.due = std::max(pe.input_time, last_due) + lag;
+        last_due = pe.due;
+        pe.incr = incr;
+        pe.e = pusher_effects(*r, p);
+        pe.fences.swap(fence_buf);
+        pending.push_back(std::move(pe));
+        events->post(pending.back().due, &Nv2aLagModel::commit_event, this, pending.back().seq);
+    }
+
+    static void commit_event(void* u, uint64_t s) {
+        auto* m = static_cast<Nv2aLagModel*>(u);
+        // (Already committed by a barrier: nothing left of it.)
+        if (!m->pending.empty() && m->pending.front().seq == s) m->commit_front(false);
+    }
+    void commit_front(bool early) {
+        Nv2aState& n = *nv;
+        Pending pe = std::move(pending.front());
+        pending.pop_front();
+        // The guest's INCREMENTs since the run apply on top of the flip
+        // counters it left.
+        for (uint64_t k = pe.incr; k < incr; ++k) pe.e.surface = Nv2aStallScanner::increment_read(pe.e.surface);
+        if (r->guest_ram)
+            for (const Nv2aFenceWrite& f : pe.fences)
+                if (f.addr <= r->ram_bytes - 4) memcpy(r->guest_ram + f.addr, &f.value, 4);
+        apply_pusher_effects(n, pe.e);
+        n.s0.lag_commits.add();
+        if (early) n.s0.lag_commits_early.add();
+        n.s0.lag_ticks_sum.add(now() - pe.input_time);
+        update_busy();
+    }
+
+    // Commit everything pending now; the pusher's state is reloaded from
+    // the registers at the next input.
+    void barrier() {
+        nv->s0.lag_barriers.add();
+        while (!pending.empty()) commit_front(true);
+        valid = false;
+    }
+};
 
 // Lets the emulated CPU run the GPU pusher when it reads DMA_GET
 // (Nv2aState::get_for_cpu).  When the CPU runs on another thread than the
@@ -253,6 +582,19 @@ struct PusherSync {
     void (*exec_counters)(const void* exec, Nv2aS0Snapshot& o) = nullptr;
     const void*     exec_ptr = nullptr;
     Nv2aS0Snapshot  s0_prev;
+    // The lag model (XERMU_GPU_MODEL=lag), when installed (install_lag).
+    std::unique_ptr<Nv2aLagModel> lag;
+
+    // XERMU_GPU_MODEL=lag: the lag model on the device event queue `q` of
+    // the machine whose device time is `device_time`.  After install().
+    // No-op in the default sync model.
+    void install_lag(DeviceEventQueue& q, const uint64_t* device_time) {
+        if (!renderer || !nv || !Nv2aState::gpu_model_lag()) return;
+        lag = std::make_unique<Nv2aLagModel>();
+        lag->install(*renderer, *nv, q, device_time, lock);
+    }
+    // A barrier (a capture): the pending effects commit now.
+    void lag_barrier() { if (lag) lag->barrier(); }
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
         renderer = &r; nv = &n; lock = l;

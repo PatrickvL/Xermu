@@ -616,12 +616,16 @@ int capture_main(int argc, char** argv) {
         pusher_sync.end_slice_user = sys.exec.get();
         pusher_sync.end_slice = [](void* u) { static_cast<Executor*>(u)->request_exit(); };
         pusher_sync.install_write_flush(*sys.exec);
+        pusher_sync.install_lag(sys.hw->events, &sys.hw->device_time);   // XERMU_GPU_MODEL=lag
         return true;
     };
     if (!attach_machine()) {
         printf("[capture] RESULT end=vulkan-failed steps=0 images=0\n");
         return 3;
     }
+    if (pusher_sync.lag)
+        printf("[capture] gpu model: lag, %llu device ticks%s\n", (unsigned long long)pusher_sync.lag->lag,
+               pusher_sync.lag->scan.flip_fill ? ", CACHE1 fill at flip stalls" : "");
     // A guest kernel's HLT runs the pusher over what the CPU queued
     // (Nv2aState::sync_for_halt).  Not under HLE: its scheduler accounts for
     // idle time and syncs the GPU itself.
@@ -633,6 +637,7 @@ int capture_main(int argc, char** argv) {
     uint32_t images = 0, step = 0;
     std::vector<uint8_t> rgba;
     auto capture = [&](const char* tag, const char* fixed_name = nullptr) {
+        pusher_sync.lag_barrier();   // (the lag model: what is pending commits first)
         xbox::DisplayMode m = xbox::display_mode(sys.hw->nv2a);
         xbox::update_display(renderer, sys.hw->nv2a);   // display mode and video overlay
         char name[64];
@@ -764,8 +769,11 @@ int capture_main(int argc, char** argv) {
             end = "powered-off";
             break;
         }
-        sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::STEP].add();
-        xbox::run_gpu_pusher(renderer, sys.hw->nv2a);
+        // (The lag model runs the pusher at the kicks and releases instead.)
+        if (!pusher_sync.lag) {
+            sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::STEP].add();
+            xbox::run_gpu_pusher(renderer, sys.hw->nv2a);
+        }
         captured_last = false;
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
             capture("");

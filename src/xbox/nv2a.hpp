@@ -503,6 +503,34 @@ struct Nv2aState {
     // Counters only (render-thread design S0, nv2a_s0_stats.hpp).
     Nv2aS0Stats s0;
 
+    // The lag model (XERMU_GPU_MODEL=lag; render-thread design slice S1;
+    // Nv2aLagModel in nv2a_vk_frame.hpp installs these hooks).  The pusher
+    // starts at every guest PUT write and stall release, at that device
+    // time, and its guest-visible effects are committed a fixed lag later
+    // (on the device event queue).  The hooks that run the pusher in the
+    // sync model (DMA_GET reads, idle polls, HLT, write flushes) then read
+    // committed state only.  A guest write of the pusher's own registers
+    // (GET, PUSH0 / PUSH1, DMA_PUSH, SUBROUTINE, the flip counters) is a
+    // barrier: the pending effects are committed first.  Default (sync,
+    // XERMU_GPU_MODEL unset or =sync): the hooks stay null and nothing
+    // here changes.
+    enum PusherInput : uint32_t { INPUT_KICK, INPUT_REL_INTR, INPUT_REL_FIFO, INPUT_INCREMENT };
+    void (*pusher_input)(void* user, uint32_t kind) = nullptr;
+    void (*pusher_barrier)(void* user) = nullptr;
+    void* lag_user = nullptr;
+    // An input whose effects are not committed yet: PGRAPH STATUS and
+    // CACHE1_DMA_PUSH read busy meanwhile (bit 0 / bit 4; which bits the
+    // guest's idle waits test is not verified on hardware, design H1), and
+    // CACHE1_STATUS does not read idle.
+    bool lag_busy = false;
+    // The device time the next pending effects commit at (~0: none): the
+    // HLE scheduler's GPU wait advances to it.
+    uint64_t lag_next_due = ~0ull;
+    static bool gpu_model_lag() {
+        static const bool on = [] { const char* e = getenv("XERMU_GPU_MODEL"); return e && strcmp(e, "lag") == 0; }();
+        return on;
+    }
+
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
     // Class of the object bound to each subchannel (SET_OBJECT), 0 = unknown.
@@ -811,6 +839,13 @@ struct Nv2aState {
     // is taken after the ISR returns.)
     bool pusher_sync_in_release = false;
     void resume_fifo(Nv2aS0Stats::Cause cause) {
+        if (pusher_input) {   // the lag model: a release is an input event
+            const uint32_t k = cause == Nv2aS0Stats::REL_INTR_ACK    ? INPUT_REL_INTR
+                             : cause == Nv2aS0Stats::REL_FIFO_ENABLE ? INPUT_REL_FIFO
+                             : cause == Nv2aS0Stats::REL_INCREMENT   ? INPUT_INCREMENT : ~0u;
+            if (k != ~0u) pusher_input(lag_user, k);
+            return;
+        }
         if (gpu_pusher) {
             if (pusher_sync && !pusher_syncing) {
                 s0.runs_by_cause[cause].add();
@@ -1042,6 +1077,7 @@ struct Nv2aState {
     void sync_for_idle_poll(Nv2aS0Stats::Cause cause) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        if (pusher_input) return;   // the lag model: the registers say what is committed
         if (!gpu_pusher || !pusher_sync || pusher_syncing) return;
         if (put == get) { s0.norun_put_eq_get[cause].add(); return; }
         if (put == idle_sync_put && get == idle_sync_get) { s0.norun_same_pair[cause].add(); return; }
@@ -1084,7 +1120,8 @@ struct Nv2aState {
     uint64_t write_flushes = 0;
     static bool write_flush_wanted(void* self) {
         const auto* n = static_cast<const Nv2aState*>(self);
-        return n->gpu_pusher && n->pusher_sync && !n->pusher_syncing && n->kicked_since_flush;
+        // (The lag model: the pusher ran at the kick, its draws are done.)
+        return n->gpu_pusher && n->pusher_sync && !n->pusher_syncing && n->kicked_since_flush && !n->pusher_input;
     }
     static void write_flush(void* self) {
         auto* n = static_cast<Nv2aState*>(self);
@@ -1153,7 +1190,7 @@ struct Nv2aState {
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
-        if (pusher_sync && !pusher_syncing && put < get) {
+        if (pusher_sync && !pusher_syncing && put < get && !pusher_input) {
             s0.runs_by_cause[Nv2aS0Stats::GET_WRAP].add();
             pusher_syncing = true;
             pusher_sync(pusher_sync_user);
@@ -1247,6 +1284,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F08) return nv->diag_jumps;
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
+        if (r == pfifo::CACHE1_DMA_PUSH && nv->lag_busy) return nv->pfifo_regs[r / 4] | 0x10u;
         if (r == pfifo::CACHE1_STATUS || r == pfifo::RUNOUT_STATUS || r == pfifo::CACHE1_DMA_PUSH)
             nv->sync_for_idle_poll(r == pfifo::CACHE1_STATUS   ? Nv2aS0Stats::POLL_CACHE1_STATUS
                                    : r == pfifo::RUNOUT_STATUS ? Nv2aS0Stats::POLL_RUNOUT_STATUS
@@ -1285,6 +1323,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
         if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
+        if (r == 0x700 && nv->lag_busy) return nv->pgraph_regs[r / 4] | 1u;
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
@@ -1414,6 +1453,11 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->update_irq();
             return;
         }
+        // The lag model: a write of the pusher's own state commits what is
+        // pending first.
+        if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
+                                   r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE))
+            nv->pusher_barrier(nv->lag_user);
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;
         if (r == pfifo::INTR_EN) nv->update_irq();
@@ -1440,6 +1484,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->kicked_since_flush = true;
             nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
+            if (nv->pusher_input) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
         }
 
         // When CACHE1_PUSH1 is written (channel select), load DMA_PUT/DMA_GET
@@ -1559,6 +1604,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             }
             return;
         }
+        if (r == pgraph_ctl::SURFACE && nv->pusher_barrier) nv->pusher_barrier(nv->lag_user);
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
         if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_FIFO_ENABLE);
@@ -1636,6 +1682,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->kicked_since_flush = true;
             nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
+            if (nv->pusher_input) nv->pusher_input(nv->lag_user, Nv2aState::INPUT_KICK);
             if (nv->fifo_notify)
                 nv->fifo_notify(nv->fifo_notify_user);
         }

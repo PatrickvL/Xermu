@@ -38,12 +38,14 @@ struct Nv2aS0Stats {
         WRITE_FLUSH,         // a store into a page queued draws read
         STEP,                // the capture tool's per-step run
         UI_FRAME,            // the frontend's per-frame run
+        KICK,                // the lag model: a DMA_PUT write (XERMU_GPU_MODEL=lag)
         CAUSE_N
     };
     static const char* cause_name(uint32_t c) {
         static const char* const n[CAUSE_N] = {"get-wrap", "poll-cache1", "poll-runout", "poll-dma-push",
                                                "poll-pgraph", "halt", "rel-intr", "rel-fifo", "rel-incr",
-                                               "hle-yield", "hle-mmfree", "write-flush", "step", "ui-frame"};
+                                               "hle-yield", "hle-mmfree", "write-flush", "step", "ui-frame",
+                                               "kick"};
         return c < CAUSE_N ? n[c] : "?";
     }
     S0Counter runs_by_cause[CAUSE_N];
@@ -98,6 +100,14 @@ struct Nv2aS0Stats {
     // Flip stall releases the guest gave (INCREMENT READ_3D): guest frames.
     S0Counter flips;
 
+    // The lag model (XERMU_GPU_MODEL=lag, nv2a_vk_frame.hpp Nv2aLagModel):
+    // input events (kicks, the three stall releases), effect batches
+    // committed at their due time and early (at a barrier), barriers, the
+    // runs where the stall scanner and the parser disagreed on the stop
+    // (nv2a_fetch.hpp), the dwords the CPU thread fetched, and how far
+    // effects lagged their input (device ticks, sum).
+    S0Counter lag_inputs, lag_commits, lag_commits_early, lag_barriers, lag_mismatch, lag_fetched, lag_ticks_sum;
+
     // The push buffer store watch (XERMU_PB_STORE_STATS=1).  The pusher's
     // state after its last run: the address of the oldest CACHE1 entry not
     // executed (committed GET; GET, the fetch position, when none is held),
@@ -139,6 +149,8 @@ struct Nv2aS0Snapshot {
     uint64_t renders = 0, renders_work = 0, submits = 0, fence_waits = 0, frames = 0, flips = 0;
     uint64_t pb_arms = 0;
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
+    uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
+    uint64_t lag_fetched = 0, lag_ticks_sum = 0;
 
     // cur - prev, field by field (the maxima are kept as they are).
     Nv2aS0Snapshot delta(const Nv2aS0Snapshot& prev) const {
@@ -226,6 +238,16 @@ struct Nv2aS0Snapshot {
                  (unsigned long long)fence_waits, (unsigned long long)frames, (unsigned long long)flips,
                  ratio(renders_work, flips), ratio(submits, flips), ratio(fence_waits, flips));
         line(buf);
+        if (lag_inputs) {
+            snprintf(buf, sizeof buf,
+                     "lag model: inputs %llu, commits %llu (early at a barrier %llu, %.0f device ticks after the "
+                     "input avg), barriers %llu; scanner/parser stop mismatches %llu; fetched dwords %llu",
+                     (unsigned long long)lag_inputs, (unsigned long long)lag_commits,
+                     (unsigned long long)lag_commits_early, ratio(lag_ticks_sum, lag_commits),
+                     (unsigned long long)lag_barriers, (unsigned long long)lag_mismatch,
+                     (unsigned long long)lag_fetched);
+            line(buf);
+        }
         if (Nv2aS0Stats::store_stats_on()) {
             snprintf(buf, sizeof buf,
                      "push buffer stores (XERMU_PB_STORE_STATS): armed %llu; fetched-unexecuted %llu, kicked-unfetched "
