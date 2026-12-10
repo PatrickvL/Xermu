@@ -168,7 +168,7 @@ set(SHADER_INCLUDES
     ${SHADER_DIR}/nv2a_common.glsl ${SHADER_DIR}/nv2a_vsh.glsl ${SHADER_DIR}/nv2a_fetch.glsl
     ${SHADER_DIR}/nv2a_xform.glsl ${SHADER_DIR}/nv2a_xform_draw.glsl ${SHADER_DIR}/nv2a_vxf.glsl
     ${SHADER_DIR}/pushbuf_parse.glsl ${SHADER_DIR}/nv2a_texel.glsl ${SHADER_DIR}/nv2a_texdecode.glsl
-    ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl)
+    ${SHADER_DIR}/nv2a_tex_key.glsl ${SHADER_DIR}/nv2a_filter.glsl ${SHADER_DIR}/nv2a_surface_a7.glsl)
 set(SHADER_ARRAY_NAMES
     spv_pushbuf_parse_comp
     spv_surface_comp
@@ -1095,6 +1095,12 @@ target_compile_options(test_nv2a_filter PRIVATE $<$<NOT:$<CXX_COMPILER_ID:MSVC>>
 xermu_warnings(test_nv2a_filter)
 xermu_shader_cpp(test_nv2a_filter)
 add_test(NAME nv2a_filter COMMAND test_nv2a_filter)
+# The X1A7R8G8B8 alpha helpers (nv2a_surface_a7.glsl, compiled as C++).
+add_executable(test_nv2a_surface_a7 src/tests/test_nv2a_surface_a7.cpp)
+target_include_directories(test_nv2a_surface_a7 PRIVATE src)
+xermu_warnings(test_nv2a_surface_a7)
+xermu_shader_cpp(test_nv2a_surface_a7)
+add_test(NAME nv2a_surface_a7 COMMAND test_nv2a_surface_a7)
 # The texture cache's dirty-list invalidation against the parser's mark_dirty (no GPU).
 # It needs the shader headers and Vulkan's, so it is built only with the frontend.
 if(TARGET shader_spirv)

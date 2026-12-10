@@ -84,6 +84,7 @@ vec4 unpack_color(uint c) {
 
 #include "nv2a_texel.glsl"
 #include "nv2a_filter.glsl"
+#include "nv2a_surface_a7.glsl"
 
 // Whether the stage samples at its interpolated texture coordinate (the
 // y tie rule in sample_level()), and that coordinate's y change per pixel
@@ -972,9 +973,13 @@ vec4 blend(uint eq, vec4 s, vec4 sf, vec4 d, vec4 df) {
 // ANV) the write's conversion missed values whose 8-bit remainder is
 // 127/255 (a blend sum such as 199 + 127/255 was stored as 199; the
 // hardware and Vulkan's blender give 200: Blend_tests #spot_srcA_ADD,
-// #spot_1-dstA_ADD and more).
+// #spot_1-dstA_ADD and more).  X1A7R8G8B8 keeps a 7-bit alpha
+// (nv2a_surface_a7.glsl): a blend reading the destination alpha sees it
+// whether the pixel went through RAM or not (Blend_surface
+// DstAlpha_XA_*: 129, not 128, over a 0x80 background).
 vec4 surface_quantize(vec4 c, uint fmt) {
     c = clamp(c, 0.0, 1.0);
+    if (fmt == 6u || fmt == 7u) return vec4(round(c.rgb * 255.0) / 255.0, nv_a7_quantize(c.a));
     if (fmt > 3u) return round(c * 255.0) / 255.0;
     uvec3 c8 = uvec3(round(c.rgb * 255.0));
     if (fmt == 3u)                                      // R5G6B5

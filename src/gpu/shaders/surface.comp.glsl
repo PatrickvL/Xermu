@@ -22,6 +22,7 @@
 #extension GL_GOOGLE_include_directive : require
 #define NV2A_WRITABLE
 #include "nv2a_common.glsl"
+#include "nv2a_surface_a7.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(set = 0, binding = 2, rgba8) uniform image2D rt;
@@ -153,7 +154,7 @@ uvec4 load_color(uint addr, uint fmt, uint bpp) {
     uint v = ram_read32(addr);
     uint a = v >> 24;
     if (fmt == 4u || fmt == 5u) a = 255u;                    // X8: reads as one
-    else if (fmt == 6u || fmt == 7u) a = ((a & 0x7Fu) << 1) | ((a >> 6) & 1u); // A7
+    else if (fmt == 6u || fmt == 7u) a = nv_a7_load(a);   // A7
     return uvec4((v >> 16) & 0xFFu, (v >> 8) & 0xFFu, v & 0xFFu, a);
 }
 
@@ -242,8 +243,8 @@ void main() {
         uint a = c.a;
         if (fmt == 4u) a = 0u;                       // X8 written as zero
         else if (fmt == 5u) a = 255u;                // X8 written as one
-        else if (fmt == 6u) a = c.a >> 1;            // X1A7: X = 0
-        else if (fmt == 7u) a = 0x80u | (c.a >> 1);  // X1A7: X = 1
+        else if (fmt == 6u) a = nv_a7_store(c.a);            // X1A7: X = 0
+        else if (fmt == 7u) a = 0x80u | nv_a7_store(c.a);    // X1A7: X = 1
         ram_write32(addr, (a << 24) | (c.r << 16) | (c.g << 8) | c.b);
     }
 }
