@@ -6,6 +6,7 @@
 #include "nv2a_vk_texcache.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -859,7 +860,7 @@ bool Nv2aTexCache::make_arena_view(VkDevice dev, uint32_t max_elems, VkDeviceSiz
     return true;
 }
 
-bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
+bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys, uint32_t slot_count) {
     dev_ = dev;
     phys_ = phys;
     const char* e = getenv("XERMU_TEXCACHE");
@@ -878,14 +879,25 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys) {
     uint64_t bytes = std::min<uint64_t>(mb << 20, props.limits.maxStorageBufferRange);
     if (!want) bytes = 64;
     bytes &= ~uint64_t(63);
-    const VkDeviceSize table_bytes = want ? VkDeviceSize(TABLE_DWORDS) * 4 : 64;
+    // One table per state slot (see set_slot()), at storage buffer offsets.
+    slots = want ? std::clamp(slot_count, 1u, 4u) : 1u;
+    {
+        const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 256);
+        table_stride = slots > 1 ? uint32_t(((VkDeviceSize(TABLE_DWORDS) * 4 + align - 1) / align * align) / 4) : 0;
+    }
+    const VkDeviceSize table_bytes = want ? (slots > 1 ? VkDeviceSize(table_stride) * 4 * slots
+                                                       : VkDeviceSize(TABLE_DWORDS) * 4)
+                                          : 64;
     if (!make_buffer(dev, phys, table_bytes,
                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, table_buf, table_mem))
         return false;
     void* p = nullptr;
     if (vkMapMemory(dev, table_mem, 0, VK_WHOLE_SIZE, 0, &p) != VK_SUCCESS) return false;
-    table = static_cast<uint32_t*>(p);
+    table = table_base = static_cast<uint32_t*>(p);
+    cur_slot = 0;
     std::memset(table, 0, size_t(table_bytes));
+    if (slots > 1) rec_shadow.assign(size_t(MAX_RECORDS) * REC_DWORDS, 0);
+    for (uint32_t i = 0; i < 4; ++i) rec_stale[i].assign(i < slots ? MAX_RECORDS / 64 : 0, 0);
     const VkBufferUsageFlags arena_usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
                                           VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     if (!make_buffer_usage(dev, phys, bytes, arena_usage, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, arena_buf, arena_mem)) {
@@ -916,10 +928,13 @@ void Nv2aTexCache::destroy(VkDevice dev) {
     dummy_view = VK_NULL_HANDLE;
     dummy_image = VK_NULL_HANDLE;
     dummy_mem = VK_NULL_HANDLE;
-    img_set = VK_NULL_HANDLE;
+    img_sets.clear();
     host_images = host_capable = false;
     if (table_mem) vkUnmapMemory(dev, table_mem);
-    table = nullptr;
+    table = table_base = nullptr;
+    slots = 1;
+    cur_slot = 0;
+    table_stride = 0;
     if (arena_view) vkDestroyBufferView(dev, arena_view, nullptr);
     arena_view = VK_NULL_HANDLE;
     texbuf = false;
@@ -947,7 +962,38 @@ void Nv2aTexCache::reset() {
     batch_overflow = false;
     jobs.clear();
     dirty_seen = 0;
-    if (table) table[0] = 0;
+    if (table_base) {
+        for (uint32_t s = 0; s < slots; ++s) table_base[size_t(s) * table_stride] = 0;
+        table = table_base;
+        cur_slot = 0;
+    } else if (table) {
+        table[0] = 0;
+    }
+    for (uint32_t s = 0; s < slots; ++s) std::fill(rec_stale[s].begin(), rec_stale[s].end(), 0);
+}
+
+void Nv2aTexCache::set_slot(uint32_t s) {
+    if (slots <= 1 || !table_base) return;
+    s %= slots;
+    uint32_t* t = table_base + size_t(s) * table_stride;
+    std::vector<uint64_t>& st = rec_stale[s];
+    for (uint32_t w = 0; w < st.size(); ++w) {
+        for (uint64_t bits = st[w]; bits; bits &= bits - 1) {
+            const uint32_t id = w * 64 + uint32_t(std::countr_zero(bits));
+            std::memcpy(t + REC_DW + id * REC_DWORDS, rec_shadow.data() + size_t(id) * REC_DWORDS, REC_DWORDS * 4);
+        }
+        st[w] = 0;
+    }
+    table = t;
+    cur_slot = s;
+    table[0] = 0;   // (end_batch()'s, deferred while the slot's batch ran)
+}
+
+void Nv2aTexCache::rec_commit(uint32_t id) {
+    if (slots <= 1) return;
+    std::memcpy(table + REC_DW + id * REC_DWORDS, rec_shadow.data() + size_t(id) * REC_DWORDS, REC_DWORDS * 4);
+    for (uint32_t s = 0; s < slots; ++s)
+        if (s != cur_slot) rec_stale[s][id / 64] |= 1ull << (id % 64);
 }
 
 void Nv2aTexCache::begin_render() {
@@ -1131,13 +1177,14 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     e.src_hi = uint32_t(lo + src);
     if (t.cf == 0x0B) { e.pal_lo = k.palette & ~63u & (ram_bytes - 1); e.pal_hi = e.pal_lo + 1024; }
     index[k] = id;
-    uint32_t* r = table + REC_DW + id * REC_DWORDS;
+    uint32_t* r = rec(id);
     r[0] = at;
     r[1] = e.kind;
     r[2] = uint32_t(chain_texels);
     r[3] = std::min(t.levels, 16u);
     for (uint32_t l = 0; l < 16; ++l) r[4 + l] = l < t.levels ? level_off[l] : uint32_t(chain_texels);
     r[REC_IMAGE] = NONE;
+    rec_commit(id);
     return id;
 }
 
@@ -1265,6 +1312,11 @@ void Nv2aTexCache::prepare_batch(const uint32_t* state, uint32_t draws, const ui
                                 ram_watch.watch(ram_watch.user, e.src_lo, e.src_hi - e.src_lo);
                                 if (e.pal_hi) ram_watch.watch(ram_watch.user, e.pal_lo, e.pal_hi - e.pal_lo);
                                 e.gen_sum = gen_sum(e);
+                            }
+                            // (Batches still on the GPU may store there.)
+                            if (hooks.ram_read) {
+                                hooks.ram_read(hooks.user, e.src_lo, e.src_hi);
+                                if (e.pal_hi) hooks.ram_read(hooks.user, e.pal_lo, e.pal_hi);
                             }
                             auto t0 = std::chrono::steady_clock::now();
                             uint64_t h = hash_bytes(ram + e.src_lo, e.src_hi - e.src_lo);
@@ -1429,9 +1481,9 @@ bool Nv2aTexCache::init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue
     return true;
 }
 
-void Nv2aTexCache::bind_host_images(VkDescriptorSet set) {
-    img_set = set;
-    write_host_bindings(set, true);
+void Nv2aTexCache::bind_host_images(const VkDescriptorSet* sets, uint32_t count) {
+    img_sets.assign(sets, sets + count);
+    for (VkDescriptorSet set : img_sets) write_host_bindings(set, true);
 }
 
 // with_images: the host images where there are; else the placeholder throughout.
@@ -1461,23 +1513,26 @@ void Nv2aTexCache::write_host_bindings(VkDescriptorSet set, bool with_images) co
 // (Descriptor writes between submits: the renderer waits for each submit,
 // and prepare_batch() runs before the batch's commands are recorded.)
 void Nv2aTexCache::write_image_descriptor(uint32_t slot) {
-    if (!img_set) return;
+    if (img_sets.empty()) return;
     VkDescriptorImageInfo ii = { VK_NULL_HANDLE, images[slot].view ? images[slot].view : dummy_view,
                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
     VkWriteDescriptorSet w = {};
     w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    w.dstSet = img_set;
     w.dstBinding = 10;
     w.dstArrayElement = slot;
     w.descriptorCount = 1;
     w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
     w.pImageInfo = &ii;
-    vkUpdateDescriptorSets(dev_, 1, &w, 0, nullptr);
+    for (VkDescriptorSet set : img_sets) {
+        w.dstSet = set;
+        vkUpdateDescriptorSets(dev_, 1, &w, 0, nullptr);
+    }
 }
 
 bool Nv2aTexCache::make_image(uint32_t id) {
     Entry& e = entries[id];
-    if (!host_images || !img_set) return false;
+    if (!host_images || img_sets.empty()) return false;
+    if (hooks.images) hooks.images(hooks.user);   // (no batch on the GPU may use the images)
     VkImageCreateInfo ic = {};
     ic.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
     ic.imageType = VK_IMAGE_TYPE_2D;
@@ -1533,7 +1588,8 @@ bool Nv2aTexCache::make_image(uint32_t id) {
     images[slot] = h;
     img_bytes += h.bytes;
     e.img = slot;
-    table[REC_DW + id * REC_DWORDS + REC_IMAGE] = slot;
+    rec(id)[REC_IMAGE] = slot;
+    rec_commit(id);
     write_image_descriptor(slot);
     ++stats.images_made;
     return true;
@@ -1542,6 +1598,7 @@ bool Nv2aTexCache::make_image(uint32_t id) {
 void Nv2aTexCache::drop_image(uint32_t id) {
     Entry& e = entries[id];
     if (e.img == NONE) return;
+    if (hooks.images) hooks.images(hooks.user);   // (no batch on the GPU may use it)
     HostImage& h = images[e.img];
     vkDestroyImageView(dev_, h.view, nullptr);
     vkDestroyImage(dev_, h.image, nullptr);
@@ -1550,7 +1607,7 @@ void Nv2aTexCache::drop_image(uint32_t id) {
     h = HostImage{};
     write_image_descriptor(e.img);
     free_slots.push_back(e.img);
-    if (table) table[REC_DW + id * REC_DWORDS + REC_IMAGE] = NONE;
+    if (table) { rec(id)[REC_IMAGE] = NONE; rec_commit(id); }
     e.img = NONE;
     ++stats.images_dropped;
 }
@@ -1597,7 +1654,7 @@ void Nv2aTexCache::record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout) 
         VkBufferImageCopy r[16];
         for (uint32_t id : copies) {
             const Entry& e = entries[id];
-            const uint32_t* rec = table + REC_DW + id * REC_DWORDS;
+            const uint32_t* rec = this->rec(id);
             for (uint32_t l = 0; l < e.levels; ++l) {
                 r[l] = {};
                 r[l].bufferOffset = (VkDeviceSize(e.arena_dw) + rec[4 + l]) * 4;
@@ -1634,7 +1691,9 @@ void Nv2aTexCache::end_batch() {
     for (size_t i = 0; i + 1 < batch_ranges.size(); i += 2) invalidate_range(batch_ranges[i], batch_ranges[i + 1]);
     batch_ranges.clear();
     batch_overflow = false;
-    table[0] = 0;
+    // (State slots: the batch may still run; set_slot() disables its table
+    // when the slot is next used.)
+    if (!slots_active) table[0] = 0;
 }
 
 } // namespace xbox

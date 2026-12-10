@@ -60,6 +60,7 @@
 #include <volk.h>
 #include "nv2a_vk_profile.hpp"
 #include "nv2a_cpu_pusher.hpp"
+#include "nv2a_state_slots.hpp"
 #include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
@@ -372,7 +373,37 @@ struct Nv2aVkRenderer {
     VkDeviceMemory   state_memory   = VK_NULL_HANDLE;
     PresentParams    present_params_ = present_params_for(PresentPreset::Faithful);
     bool             present_widescreen_ = false;
-    void*            state_ptr      = nullptr;         // persistently mapped
+    void*            state_ptr      = nullptr;         // persistently mapped (the current state slot)
+    // State slots (nv2a_state_slots.hpp): with the CPU pusher, the parse of
+    // batch k + 1 goes into another copy of the state buffer while the GPU
+    // still rasters batch k from its own; render() still returns once all
+    // its work is done.  XERMU_VK_STATE_SLOTS=1..4 (default 3; 1: one state
+    // buffer, each parse waits for the previous batch's raster passes).
+    // Not in copy mode (no VK_EXT_external_memory_host), with the GPU
+    // parser, at XERMU_VK_SUBMIT_DEPTH=1, or without raster passes: those
+    // renders use slot 0 alone.  Between renders slot 0 holds the state
+    // (ctl(), the scanout, the GPU parser).  The slots lie state_stride apart
+    // in state_buffer; desc_sets[s] binds slot s (and the texture cache's
+    // table of slot s).
+    static constexpr uint32_t MAX_STATE_SLOTS = Nv2aStateSlots::MAX;
+    uint32_t         state_slots    = 3;               // (init(): XERMU_VK_STATE_SLOTS, memory)
+    uint32_t         state_slot     = 0;               // state_ptr's / desc_set's
+    VkDeviceSize     state_stride   = 0;
+    uint8_t*         state_base     = nullptr;         // slot 0's mapping
+    Nv2aStateSlots   slot_sync;
+    VkDeviceSize     slot_offset() const { return VkDeviceSize(state_slot) * state_stride; }
+    // RAM pages (4 KB, one bit each) the raster passes of the batches still
+    // on the GPU may write (clears, surface stores): a CPU pusher read
+    // there, or a texture cache hash, waits for them first.
+    std::vector<uint8_t> hz_pages;
+    bool             hz_marked      = false;
+    // Slot statistics (logged with XERMU_VK_SLOT_STATS=1 at shutdown): waits
+    // for in-flight batches by cause.
+    struct SlotStats {
+        uint64_t batches = 0, overlapped = 0;   // batches parsed in slots / while a batch was on the GPU
+        uint64_t drain_ram_write = 0, drain_ram_read = 0, drain_zpass = 0, drain_texcache_ram = 0,
+                 drain_texcache_images = 0, drain_slot_reuse = 0;
+    } slot_stats;
     VkBuffer         ram_buffer     = VK_NULL_HANDLE;  // Xbox RAM (imported or mirror)
     VkDeviceMemory   ram_memory     = VK_NULL_HANDLE;
     uint8_t*         ram_mirror     = nullptr;         // mapped mirror (copy mode)
@@ -414,7 +445,8 @@ struct Nv2aVkRenderer {
     //     raster path only, 5 = vertex pre-transform records) ---
     VkDescriptorSetLayout dsl       = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool      = VK_NULL_HANDLE;
-    VkDescriptorSet  desc_set       = VK_NULL_HANDLE;
+    VkDescriptorSet  desc_set       = VK_NULL_HANDLE;   // the current state slot's (desc_sets[state_slot])
+    VkDescriptorSet  desc_sets[MAX_STATE_SLOTS] = {};
     VkPipelineLayout layout         = VK_NULL_HANDLE;  // push constants: 16 B, all stages
     VkPipeline       pushbuf_pipeline = VK_NULL_HANDLE;
     VkPipeline       surface_pipeline = VK_NULL_HANDLE; // surface load (compute)
@@ -529,6 +561,16 @@ struct Nv2aVkRenderer {
     VkFence          slot_fences[SUBMIT_SLOTS] = {};
     VkCommandBuffer  cmd_render       = VK_NULL_HANDLE;
     VkFence          frame_fence      = VK_NULL_HANDLE;   // (the recording slot's)
+    // The submissions' completion (render-thread design 3.4): every
+    // submission gets a serial; with a timeline semaphore (Vulkan 1.2
+    // timelineSemaphore, Capabilities::timeline) each signals its serial and
+    // waits are on the semaphore, else on the submission slot's fence (both
+    // signal; the fence is reset only once its submission is known done).
+    struct GpuTimeline {
+        VkSemaphore sem = VK_NULL_HANDLE;   // (none: fences)
+        uint64_t submitted = 0;             // the last submission's serial
+        uint64_t completed = 0;             // every serial up to this one is done
+    } timeline;
     uint32_t         submit_depth     = 2;
     uint32_t         frame_id         = 0;
     // Measured host cost of the emulated GPU (host_perf.hpp), logged at
@@ -596,6 +638,10 @@ struct Nv2aVkRenderer {
         // texture cache's host images (the draw fragment shader's
         // NV2A_HOST_IMAGES build).  XERMU_VK_DISABLE=hostimg turns it off.
         bool host_images = false;
+        // Timeline semaphores (Vulkan 1.2 timelineSemaphore): the
+        // submissions' completion (GpuTimeline).  Else fences.
+        // XERMU_VK_DISABLE=timeline turns it off.
+        bool timeline = false;
         // The fast path: interlock and drawIndirectCount.
         bool full() const { return interlock && draw_indirect_count; }
     };
@@ -853,6 +899,13 @@ struct Nv2aVkRenderer {
     // nearest (1:1 when `extent` is the display size: captures).
     void scanout(VkCommandBuffer cmd, VkExtent2D extent);
 
+    // The state slot s becomes the current one: state_ptr, desc_set, the
+    // texture cache's table.
+    void use_state_slot(uint32_t s);
+    // A write to slot 0's control block outside the parser (between renders:
+    // display, gamma, overlay): also into the CPU parser's host copy and the
+    // other slots, so that a slot sync never takes an old value back.
+    void ctl_written(const void* field, size_t bytes);
     PfifoControlBlock* ctl() {
         return reinterpret_cast<PfifoControlBlock*>(static_cast<uint8_t*>(state_ptr) +
                                                    GpuBufferLayout::CTL_OFFSET);

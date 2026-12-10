@@ -1,0 +1,222 @@
+// test_nv2a_state_slots — slot-sync conformance of the renderer's state slots
+// (nv2a_state_slots.hpp, XERMU_VK_STATE_SLOTS).
+//
+// The CPU pusher parses the same push buffer twice: once into one state
+// buffer (XERMU_VK_STATE_SLOTS=1), once into three slots, switching slot
+// before every parse as the renderer does (sync the slot's stale blocks from
+// the parser's host copy, copy the control fields others write from the
+// previous slot), with the renderer's writes between dispatches and a GPU
+// zpass count emulated on both.  After every dispatch the slot the batch's
+// raster passes would read must equal the single buffer dword for dword, and
+// slot 0 must equal it at the end of each render.  No GPU.
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "gpu/nv2a_cpu_pusher.hpp"
+#include "gpu/nv2a_state_slots.hpp"
+#include "gpu/nv2a_vk_renderer.hpp"
+
+using namespace xbox;
+
+namespace {
+
+constexpr uint32_t RAM_BYTES = 4u << 20;
+constexpr uint32_t PB_START = 0x10000;
+constexpr uint32_t STATE_DWORDS = GpuBufferLayout::TOTAL_SIZE / 4;
+constexpr uint32_t CTL_DW = GpuBufferLayout::CTL_OFFSET / 4;
+
+struct Pb {
+    std::vector<uint32_t> d;
+    void m(uint32_t method, std::initializer_list<uint32_t> data, bool inc = true) {
+        d.push_back((inc ? 0u : 0x40000000u) | (uint32_t(data.size()) << 18) | method);
+        d.insert(d.end(), data);
+    }
+    void mv(uint32_t method, const std::vector<uint32_t>& data) {
+        d.push_back((uint32_t(data.size()) << 18) | method);
+        d.insert(d.end(), data.begin(), data.end());
+    }
+};
+uint32_t fbits(float f) { uint32_t u; std::memcpy(&u, &f, 4); return u; }
+
+struct Rng {
+    uint32_t s = 0x12345678u;
+    uint32_t next() { s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
+};
+
+// The renderer's refresh ranges (Nv2aVkRenderer::reset_state).
+void set_refresh(Nv2aCpuPusher& p) {
+    auto dw = [](size_t byte_offset) { return uint32_t(byte_offset / 4); };
+    p.state_dwords = STATE_DWORDS;
+    p.refresh_n = 0;
+    auto add = [&](uint32_t first, uint32_t count) { p.refresh[p.refresh_n++] = {CTL_DW + first, count}; };
+    add(0, 64);
+    add(dw(offsetof(PfifoControlBlock, pgraph_surface)),
+        dw(offsetof(PfifoControlBlock, dma_limit)) + 1 - dw(offsetof(PfifoControlBlock, pgraph_surface)));
+    add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
+    add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
+}
+
+PfifoControlBlock* ctl_of(uint32_t* state) { return reinterpret_cast<PfifoControlBlock*>(state + CTL_DW); }
+
+// A push buffer of many batches: surfaces, state, vertex program and
+// constants, immediate-mode triangles, clears.
+uint32_t g_mid = 0;   // a method boundary about halfway (the first kick's PUT)
+std::vector<uint32_t> make_push_buffer() {
+    Pb pb;
+    Rng r;
+    pb.m(0x0208, {0x00000128});              // SET_SURFACE_FORMAT: A8R8G8B8, Z24S8, pitch
+    pb.m(0x020C, {0x0A000A00});              // SET_SURFACE_PITCH
+    pb.m(0x0200, {640u << 16, 480u << 16});  // SET_SURFACE_CLIP_HORIZONTAL / VERTICAL
+    pb.m(0x0214, {0x00200000});              // SET_SURFACE_ZETA_OFFSET
+    for (uint32_t batch = 0; batch < 40; ++batch) {
+        if (batch == 20) g_mid = uint32_t(pb.d.size());
+        pb.m(0x0210, {0x00100000u + (batch % 3) * 0x40000u});   // SET_SURFACE_COLOR_OFFSET (a batch end)
+        for (uint32_t i = 0; i < 6; ++i)                         // assorted render state
+            pb.m(0x0300 + 4 * (r.next() % 24), {r.next() & 0xFFu});
+        if (batch % 4 == 1) {                                    // vertex program upload
+            pb.m(0x1E9C, {r.next() % 100});                      // SET_TRANSFORM_PROGRAM_LOAD
+            std::vector<uint32_t> prog(32);
+            for (uint32_t& w : prog) w = r.next();
+            pb.mv(0x0B00, prog);                                 // SET_TRANSFORM_PROGRAM
+        }
+        pb.m(0x1EA4, {96u + r.next() % 64});                     // SET_TRANSFORM_CONSTANT_LOAD
+        std::vector<uint32_t> consts(4 * (1 + r.next() % 8));
+        for (uint32_t& w : consts) w = fbits(float(r.next() % 1000) * 0.01f);
+        pb.mv(0x0B80, consts);                                   // SET_TRANSFORM_CONSTANT
+        const uint32_t draws = 1 + r.next() % 12;
+        for (uint32_t k = 0; k < draws; ++k) {
+            pb.m(0x0300 + 4 * (r.next() % 24), {r.next() & 0xFFu});
+            pb.m(0x17FC, {5});                                   // SET_BEGIN_END: triangles
+            for (uint32_t v = 0; v < 3; ++v)
+                pb.m(0x1518, {fbits(float(r.next() % 640)), fbits(float(r.next() % 480)), fbits(0.5f),
+                              fbits(1.0f)});                     // SET_VERTEX4F
+            pb.m(0x17FC, {0});
+        }
+        if (batch % 5 == 2) {
+            pb.m(0x1D90, {r.next()});                            // SET_COLOR_CLEAR_VALUE
+            pb.m(0x1D94, {0xF3});                                // CLEAR_SURFACE: colour, Z, stencil
+        }
+    }
+    return pb.d;
+}
+
+struct Side {
+    Nv2aCpuPusher p;
+    std::vector<uint8_t> ram = std::vector<uint8_t>(RAM_BYTES);
+};
+
+} // namespace
+
+int main() {
+    int bad = 0;
+    const std::vector<uint32_t> pb = make_push_buffer();
+
+    // One state buffer (slots = 1).
+    Side one;
+    std::vector<uint32_t> single(STATE_DWORDS);
+    // Three slots.
+    Side three;
+    constexpr uint32_t N = 3;
+    std::vector<std::vector<uint32_t>> slot(N, std::vector<uint32_t>(STATE_DWORDS));
+    uint32_t* ptrs[Nv2aStateSlots::MAX] = {};
+    for (uint32_t s = 0; s < N; ++s) ptrs[s] = slot[s].data();
+    Nv2aStateSlots sync;
+    sync.init(N, STATE_DWORDS, ptrs);
+
+    Nv2aVkRenderer::power_on_state(single.data());
+    for (auto& s : slot) Nv2aVkRenderer::power_on_state(s.data());
+    set_refresh(one.p);
+    set_refresh(three.p);
+    three.p.track_writes(true);
+    for (Side* side : {&one, &three})
+        std::memcpy(side->ram.data() + PB_START, pb.data(), pb.size() * 4);
+
+    uint32_t cur = 0, dispatches = 0, switched = 0, compares = 0;
+    const uint32_t end = PB_START + uint32_t(pb.size()) * 4;
+    // Two renders (kicks): the push buffer's first half, then the rest.
+    const uint32_t puts[2] = {PB_START + g_mid * 4, end};
+    uint32_t get = PB_START;
+    for (uint32_t render = 0; render < 2; ++render) {
+        // render(): the CPU -> GPU control fields (slot 0, the current one).
+        for (uint32_t* st : {single.data(), slot[cur].data()}) {
+            PfifoControlBlock* c = ctl_of(st);
+            c->dma_put = puts[render];
+            c->dma_get = get;
+            c->dma_base = 0;
+            c->ram_size = RAM_BYTES;
+            c->dirty_count = 0;
+            c->dma_limit = 0xFFFFFFFFu;
+            c->clear_slots = PfifoControlBlock::CLEAR_SLOTS;
+            c->trap_pending = 0;
+            c->status = 1;
+        }
+        uint32_t parses = 0;
+        while (ctl_of(single.data())->status == 1 && dispatches < 10000) {
+            if (parses > 0 && three.p.host_state()) {
+                const uint32_t b = (cur + 1) % N;
+                sync.sync(b, three.p.host_state());
+                sync.copy_ranges(cur, b, three.p.refresh, three.p.refresh_n);
+                cur = b;
+                ++switched;
+            }
+            ctl_of(single.data())->loop_budget = 0;
+            ctl_of(slot[cur].data())->loop_budget = 0;
+            one.p.dispatch(single.data(), one.ram.data(), RAM_BYTES, 0);
+            three.p.dispatch(slot[cur].data(), three.ram.data(), RAM_BYTES, 0);
+            sync.wrote(cur, three.p.written);
+            ++dispatches;
+            ++parses;
+            if (std::memcmp(three.p.host_state(), single.data(), size_t(STATE_DWORDS) * 4) != 0) {
+                std::printf("FAIL dispatch %u: the host copy differs from one state buffer\n", dispatches);
+                ++bad;
+                break;
+            }
+            // The renderer after a parse (imported RAM: the dirty list
+            // restarts); the GPU's raster passes count ZPASS pixels.
+            for (uint32_t* st : {single.data(), slot[cur].data()}) {
+                ctl_of(st)->dirty_count = 0;
+                ctl_of(st)->zpass_count += 7 + dispatches;
+            }
+            // What the batch's raster passes read: its slot, all of it.
+            uint32_t diff = 0, first = 0;
+            for (uint32_t i = 0; i < STATE_DWORDS; ++i)
+                if (slot[cur][i] != single[i]) { if (!diff++) first = i; }
+            ++compares;
+            if (diff) {
+                std::printf("FAIL dispatch %u (slot %u): %u dwords differ from one state buffer, first at dword %u\n",
+                            dispatches, cur, diff, first);
+                ++bad;
+                break;
+            }
+            if (one.ram != three.ram) {
+                std::printf("FAIL dispatch %u: RAM differs\n", dispatches);
+                ++bad;
+                break;
+            }
+        }
+        if (bad) break;
+        // render()'s end: slot 0 the current one again, up to date.
+        sync.sync(0, three.p.host_state());
+        sync.copy_ranges(cur, 0, three.p.refresh, three.p.refresh_n);
+        cur = 0;
+        if (slot[0] != single) {
+            std::printf("FAIL render %u: slot 0 differs from one state buffer at its end\n", render);
+            ++bad;
+            break;
+        }
+        get = ctl_of(single.data())->dma_get;
+    }
+    const PfifoControlBlock* c = ctl_of(single.data());
+    std::printf("%u dispatches (%u slot switches, %u compares), %u draws, %u batches, %u clears; GET 0x%X of 0x%X; "
+                "synced %llu KB\n", dispatches, switched, compares, c->stat_draws, c->stat_batches, c->stat_clears,
+                c->dma_get, end, (unsigned long long)(sync.synced_bytes >> 10));
+    // The test must have exercised the slots: many batches with draws.
+    if (!bad && (dispatches < 20 || switched < 18 || c->stat_draws < 100 || c->dma_get != end)) {
+        std::printf("FAIL the push buffer did not exercise the slots\n");
+        ++bad;
+    }
+    std::printf(bad ? "nv2a_state_slots: FAILED\n" : "nv2a_state_slots: OK\n");
+    return bad ? 1 : 0;
+}

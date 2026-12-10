@@ -103,7 +103,37 @@ struct Nv2aTexCache {
 
     // Buffers (always created: the descriptors must be valid; disabled
     // with tiny ones when the cache is off).
-    bool create(VkDevice dev, VkPhysicalDevice phys);
+    // `slots`: the renderer's state slots (nv2a_state_slots.hpp): the table
+    // is kept once per slot (see set_slot()).
+    bool create(VkDevice dev, VkPhysicalDevice phys, uint32_t slots = 1);
+    // State slots: the table's host-written per-batch part (the draws'
+    // texture slots, the decode jobs, the enable word) exists once per slot,
+    // at table_offset(slot), so that a batch still on the GPU keeps reading
+    // its own while the next batch is prepared in another slot.  Records
+    // (per entry) are written to a host copy and to the current slot's table,
+    // and reach the other slots' tables when they next become current.
+    // set_slot(s): slot s's earlier batch has finished on the GPU; later
+    // batches are prepared in it (its table disabled until prepare_batch()).
+    void set_slot(uint32_t s);
+    uint32_t slot_count() const { return slots; }
+    VkDeviceSize table_offset(uint32_t s) const { return VkDeviceSize(s) * table_stride * 4; }
+    VkDeviceSize table_range() const { return table_stride ? VkDeviceSize(TABLE_DWORDS) * 4 : VK_WHOLE_SIZE; }
+    // Set by the renderer while batches prepared earlier may still run on
+    // the GPU (state slots), else unset: ram_read before the CPU reads guest
+    // RAM [lo, hi) (the hash: RAM those batches' surface stores may write),
+    // images before a host image is made or dropped and the image
+    // descriptors change (no batch may still use them).  Both wait for what
+    // they must.
+    struct Hooks {
+        void* user = nullptr;
+        void (*ram_read)(void* user, uint32_t lo, uint32_t hi) = nullptr;
+        void (*images)(void* user) = nullptr;
+    };
+    Hooks hooks;
+    // Set by the renderer while it prepares batches in state slots: the
+    // batch's table stays enabled after end_batch() (the batch may still
+    // run) until set_slot() reuses the slot.
+    bool slots_active = false;
     void destroy(VkDevice dev);
     // Forget every entry (guest RAM re-attached, power-on).
     void reset();
@@ -137,7 +167,7 @@ struct Nv2aTexCache {
     // placeholder and samplers).
     bool init_host_images(VkDevice dev, VkPhysicalDevice phys, VkQueue queue, uint32_t family, uint32_t max_images);
     // The descriptor set the images go to (bindings 10 / 11), filled now.
-    void bind_host_images(VkDescriptorSet set);
+    void bind_host_images(const VkDescriptorSet* sets, uint32_t count);
     // Another set of the layout (the scanout's): bindings 10 / 11 with the
     // placeholder and the samplers, never sampled there.  (Every element is
     // written: lavapipe (Mesa 22.3) reads a bound set's samplers whether a
@@ -233,7 +263,16 @@ private:
 
     VkDevice dev_ = VK_NULL_HANDLE;
     VkPhysicalDevice phys_ = VK_NULL_HANDLE;
-    VkDescriptorSet img_set = VK_NULL_HANDLE;
+    std::vector<VkDescriptorSet> img_sets;      // (one per state slot)
+    uint32_t slots = 1, cur_slot = 0;
+    uint32_t table_stride = 0;                 // dwords between the slots' tables (0: one table)
+    uint32_t* table_base = nullptr;            // slot 0's table (`table`: the current slot's)
+    std::vector<uint32_t> rec_shadow;          // the records (slots > 1)
+    std::vector<uint64_t> rec_stale[4];        // per slot: records changed since it was current
+    uint32_t* rec(uint32_t id) {
+        return slots > 1 ? rec_shadow.data() + size_t(id) * REC_DWORDS : table + REC_DW + id * REC_DWORDS;
+    }
+    void rec_commit(uint32_t id);
     std::vector<HostImage> images;              // by slot
     std::vector<uint32_t> free_slots;
     VkDeviceSize img_bytes = 0, img_budget = 0;

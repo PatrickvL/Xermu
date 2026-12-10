@@ -167,11 +167,15 @@ void prof_print() {
 
 struct Parser {
     // ---- The shader's resources ----
-    // A state buffer dword: reads from the host copy, writes to both.
+    // A state buffer dword: reads from the host copy, writes to both (and,
+    // with state slots, marks the dword's block in Nv2aCpuPusher::written).
+    static void mark(uint64_t* w, size_t i) {
+        if (w) w[i >> (Nv2aCpuPusher::BLOCK_SHIFT + 6)] |= 1ull << ((i >> Nv2aCpuPusher::BLOCK_SHIFT) & 63u);
+    }
     struct Ref {
-        uint* s; ptrdiff_t delta;
+        uint* s; ptrdiff_t delta; uint64_t* w; size_t i;
         operator uint() const { return *s; }
-        Ref& operator=(uint v) { *s = v; s[delta] = v; return *this; }
+        Ref& operator=(uint v) { *s = v; s[delta] = v; mark(w, i); return *this; }
         Ref& operator=(const Ref& o) { return *this = uint(o); }
         Ref& operator+=(uint v) { return *this = *s + v; }
         Ref& operator-=(uint v) { return *this = *s - v; }
@@ -180,37 +184,53 @@ struct Parser {
         Ref& operator^=(uint v) { return *this = *s ^ v; }
     };
     struct Data {
-        uint* s; ptrdiff_t delta;
-        Ref operator[](uint i) const { return Ref{s + i, delta}; }
+        uint* s; ptrdiff_t delta; uint64_t* w;
+        Ref operator[](uint i) const { return Ref{s + i, delta, w, i}; }
     };
     struct Gpu { Data data; } gpu;
     // The state buffer as uvec4s (dword offset / 4).
     struct Ref4 {
-        uint* s; ptrdiff_t delta;
+        uint* s; ptrdiff_t delta; uint64_t* w; size_t i;
         operator uvec4() const { return uvec4(s[0], s[1], s[2], s[3]); }
         Ref4& operator=(uvec4 v) {
             s[0] = v.x; s[1] = v.y; s[2] = v.z; s[3] = v.w;
             s[delta] = v.x; s[delta + 1] = v.y; s[delta + 2] = v.z; s[delta + 3] = v.w;
+            mark(w, i);   // (16-byte aligned: one block)
             return *this;
         }
     };
     struct Data4 {
-        uint* s; ptrdiff_t delta;
-        Ref4 operator[](uint i) const { return Ref4{s + size_t(i) * 4u, delta}; }
+        uint* s; ptrdiff_t delta; uint64_t* w;
+        Ref4 operator[](uint i) const { return Ref4{s + size_t(i) * 4u, delta, w, size_t(i) * 4u}; }
     };
     struct Gpu4 { Data4 data4; } gpu4;
     // RAM dwords (the index wraps at the RAM's size): reads from the RAM
     // the GPU passes see, writes also to the second image when there is
-    // one (Nv2aCpuPusher::dispatch's ram_copy).
+    // one (Nv2aCpuPusher::dispatch's ram_copy).  While GPU work queued
+    // earlier still runs (Nv2aCpuPusher::hazard active), a write, or a read
+    // of a page that work writes, waits for it first.
+    using Hazard = Nv2aCpuPusher::RamHazard;
+    static void hazard_drain(const Hazard* hz, bool write) {
+        if (hz->drain) hz->drain(hz->user, write);
+    }
     struct RamRef {
-        uint* p; uint* q;
-        operator uint() const { return *p; }
-        RamRef& operator=(uint v) { *p = v; if (q) *q = v; return *this; }
+        uint* p; uint* q; const Hazard* hz; uint idx;
+        operator uint() const {
+            if (hz->active && ((hz->pages[idx >> 13] >> ((idx >> 10) & 7u)) & 1u) != 0u) hazard_drain(hz, false);
+            return *p;
+        }
+        RamRef& operator=(uint v) {
+            if (hz->active) hazard_drain(hz, true);
+            *p = v; if (q) *q = v; return *this;
+        }
         RamRef& operator=(const RamRef& o) { return *this = uint(o); }
     };
     struct RamData {
-        uint* d; uint* copy; uint mask;
-        RamRef operator[](uint i) const { return RamRef{d + (i & mask), copy ? copy + (i & mask) : nullptr}; }
+        uint* d; uint* copy; uint mask; const Hazard* hz;
+        RamRef operator[](uint i) const {
+            const uint k = i & mask;
+            return RamRef{d + k, copy ? copy + k : nullptr, hz, k};
+        }
     };
     struct Ram { RamData d; } ram;
     uint frame_id = 0u;   // (the push constant)
@@ -246,9 +266,12 @@ struct Parser {
     static uint atomicAnd(RamRef m, uint v) { uint o = m; m = o & v; return o; }
     static uint atomicAdd(RamRef m, uint v) { uint o = m; m = o + v; return o; }
 
-    Parser(uint* shadow, uint* state, uint8_t* ram_ptr, uint ram_bytes, uint8_t* ram_copy)
-        : gpu{{shadow, state - shadow}}, gpu4{{shadow, state - shadow}},
-          ram{{reinterpret_cast<uint*>(ram_ptr), reinterpret_cast<uint*>(ram_copy), ram_bytes / 4u - 1u}} {}
+    static const Hazard* no_hazard() { static const Hazard h; return &h; }
+    Parser(uint* shadow, uint* state, uint8_t* ram_ptr, uint ram_bytes, uint8_t* ram_copy,
+           uint64_t* written = nullptr, const Hazard* hz = nullptr)
+        : gpu{{shadow, state - shadow, written}}, gpu4{{shadow, state - shadow, written}},
+          ram{{reinterpret_cast<uint*>(ram_ptr), reinterpret_cast<uint*>(ram_copy), ram_bytes / 4u - 1u,
+               hz ? hz : no_hazard()}} {}
 
     // ---- The per-dispatch tables, built once ----
     void cpp_draw_copy_init(uint lane);
@@ -362,7 +385,8 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         // start as in a dispatch (those without an initializer zeroed).
         alignas(Parser) static thread_local unsigned char storage[sizeof(Parser)];
         std::memset(storage, 0, sizeof storage);
-        Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes, ram_copy);
+        Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes, ram_copy,
+                                         written.empty() ? nullptr : written.data(), &hazard);
         p->frame_id = frame_id;
         p->eval_mem = eval_scratch;
         p->pb_src = fetch;

@@ -159,6 +159,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     c.host_images = c.interlock && v12.shaderSampledImageArrayNonUniformIndexing && v12.runtimeDescriptorArray &&
                     props.limits.maxPerStageDescriptorSampledImages >= 64 &&
                     props.limits.maxDescriptorSetSampledImages >= 64 && !vk_feature_disabled("hostimg");
+    c.timeline = v12.timelineSemaphore && !vk_feature_disabled("timeline");
 
     if (portability_subset) setup.add_extension("VK_KHR_portability_subset");
     if (c.host_memory) setup.add_extension(DEVICE_EXTENSION_HOST_MEMORY);
@@ -172,6 +173,7 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
     setup.vk12.drawIndirectCount = c.draw_indirect_count;
     setup.vk12.shaderSampledImageArrayNonUniformIndexing = c.host_images;
     setup.vk12.runtimeDescriptorArray = c.host_images;
+    setup.vk12.timelineSemaphore = c.timeline;
     setup.features = {};
     setup.features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     setup.features.pNext = &setup.vk12;
@@ -214,32 +216,76 @@ bool Nv2aVkRenderer::prepare_device(VkPhysicalDevice phys, DeviceSetup& setup) {
 // ---------------------------------------------------------------------------
 
 bool Nv2aVkRenderer::create_state_buffer() {
-    VkBufferCreateInfo ci = {};
-    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ci.size  = GpuBufferLayout::TOTAL_SIZE;
-    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
-    if (!state_buffer) return false;
+    // The state slots (see state_slots) at storage-buffer offsets; without
+    // the memory for them, one.
+    VkPhysicalDeviceProperties props;
+    vkGetPhysicalDeviceProperties(physical, &props);
+    const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4096);
+    state_stride = (VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) + align - 1) / align * align;
+    for (;;) {
+        VkBufferCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        ci.size  = state_slots > 1 ? state_stride * state_slots : GpuBufferLayout::TOTAL_SIZE;
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                   VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
+        if (!state_buffer) return false;
 
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, state_buffer, &req);
-    uint32_t mt = find_memory_type(req.memoryTypeBits,
-                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == UINT32_MAX) return false;
-    VkMemoryAllocateInfo ai = {};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = mt;
-    vk_check(vkAllocateMemory(device, &ai, nullptr, &state_memory), "state memory");
-    if (!state_memory) return false;
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, state_buffer, &req);
+        uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (mt == UINT32_MAX) return false;
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = mt;
+        if (vkAllocateMemory(device, &ai, nullptr, &state_memory) != VK_SUCCESS) state_memory = VK_NULL_HANDLE;
+        if (!state_memory && state_slots > 1) {
+            xlog::print(xlog::Level::warning, "[nv2a_vk] no memory for %u state slots: one\n", state_slots);
+            vkDestroyBuffer(device, state_buffer, nullptr);
+            state_buffer = VK_NULL_HANDLE;
+            state_slots = 1;
+            continue;
+        }
+        vk_check(state_memory ? VK_SUCCESS : VK_ERROR_OUT_OF_DEVICE_MEMORY, "state memory");
+        if (!state_memory) return false;
+        break;
+    }
     vk_check(vkBindBufferMemory(device, state_buffer, state_memory, 0), "bind state");
     vk_check(vkMapMemory(device, state_memory, 0, VK_WHOLE_SIZE, 0, &state_ptr), "map state");
     if (!state_ptr) return false;
+    state_base = static_cast<uint8_t*>(state_ptr);
+    state_slot = 0;
+    {
+        uint32_t* ptrs[MAX_STATE_SLOTS] = {};
+        for (uint32_t s = 0; s < state_slots; ++s) ptrs[s] = reinterpret_cast<uint32_t*>(state_base + s * state_stride);
+        slot_sync.init(state_slots, GpuBufferLayout::TOTAL_SIZE / 4, ptrs);
+    }
+    xlog::print(xlog::Level::info, "[nv2a_vk] state slots: %u%s\n", state_slots,
+                state_slots > 1 ? " (CPU pusher: the next parse overlaps the raster passes)" : "");
     reset_state();
     return true;
+}
+
+void Nv2aVkRenderer::use_state_slot(uint32_t s) {
+    state_slot = s < state_slots ? s : 0;
+    state_ptr = state_base + state_slot * state_stride;
+    if (desc_sets[state_slot]) desc_set = desc_sets[state_slot];
+    texcache.set_slot(state_slot);
+}
+
+void Nv2aVkRenderer::ctl_written(const void* field, size_t bytes) {
+    if (!state_base) return;
+    const size_t off = static_cast<const uint8_t*>(field) - state_base;
+    const uint32_t dw = uint32_t(off / 4), n = uint32_t((off + bytes + 3) / 4 - off / 4);
+    if (off >= GpuBufferLayout::TOTAL_SIZE) return;
+    const uint32_t* from = reinterpret_cast<const uint32_t*>(state_base);
+    cpu_parser.poke(from, dw, n);
+    for (uint32_t s = 1; s < state_slots; ++s)
+        std::memcpy(state_base + s * state_stride + size_t(dw) * 4, from + dw, size_t(n) * 4);
 }
 
 // The vertex pre-transform records (see vxf_buffer).  Without them (off, or
@@ -278,7 +324,11 @@ bool Nv2aVkRenderer::create_vxf_buffer() {
 }
 
 void Nv2aVkRenderer::reset_state() {
-    if (state_ptr) power_on_state(state_ptr);
+    if (state_base) {
+        use_state_slot(0);
+        for (uint32_t s = 0; s < state_slots; ++s) power_on_state(state_base + s * state_stride);
+        slot_sync.clear();
+    }
     // The CPU pusher's host copy: the whole state buffer; refreshed per
     // dispatch: the control fields this renderer writes that the parser
     // reads (dwords 0..63: DMA_PUT / GET / base, RAMHT, PRAMIN, subroutine,
@@ -297,6 +347,7 @@ void Nv2aVkRenderer::reset_state() {
         add(dw(offsetof(PfifoControlBlock, zpass_count)), 1);
         add(dw(offsetof(PfifoControlBlock, pfb_tiles)), uint32_t(sizeof(PfifoControlBlock::pfb_tiles) / 4));
     }
+    cpu_parser.track_writes(state_slots > 1);
     cpu_parser.invalidate();
     texcache.reset();
 }
@@ -448,12 +499,16 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
     VkDescriptorBufferInfo bi = { ram_buffer, 0, VK_WHOLE_SIZE };
     VkWriteDescriptorSet wr = {};
     wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr.dstSet = desc_set;
     wr.dstBinding = 1;
     wr.descriptorCount = 1;
     wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
     wr.pBufferInfo = &bi;
-    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+    for (uint32_t s = 0; s < state_slots; ++s) {
+        wr.dstSet = desc_sets[s];
+        vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+    }
+    hz_pages.assign(size_t(size >> 12) / 8 + 1, 0);
+    hz_marked = false;
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
                 ram_imported ? "imported (zero copy)" : "mirrored (copy mode)");
@@ -520,50 +575,62 @@ bool Nv2aVkRenderer::create_descriptors() {
     pli.pPushConstantRanges = &pc;
     vk_check(vkCreatePipelineLayout(device, &pli, nullptr, &layout), "pipeline layout");
 
+    // Sets of the one layout: desc_sets (one per state slot) and the
+    // scanout's display_set.
+    const uint32_t nsets = state_slots + 1;
     VkDescriptorPoolSize sizes[5] = {
-        // Two sets of the one layout: desc_set and the scanout's display_set.
-        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 10 },
-        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 6 },
-        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, 2 },
-        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, 2 * texcache.image_slots },
-        { VK_DESCRIPTOR_TYPE_SAMPLER, 18 },
+        { VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 5 * nsets },
+        { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 3 * nsets },
+        { VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER, nsets },
+        { VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, nsets * texcache.image_slots },
+        { VK_DESCRIPTOR_TYPE_SAMPLER, 9 * nsets },
     };
     VkDescriptorPoolCreateInfo pci = {};
     pci.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-    pci.maxSets = 2;
+    pci.maxSets = nsets;
     pci.poolSizeCount = 5;
     pci.pPoolSizes = sizes;
     vk_check(vkCreateDescriptorPool(device, &pci, nullptr, &desc_pool), "descriptor pool");
 
+    VkDescriptorSetLayout layouts[MAX_STATE_SLOTS];
+    for (uint32_t s = 0; s < state_slots; ++s) layouts[s] = dsl;
     VkDescriptorSetAllocateInfo ai = {};
     ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     ai.descriptorPool = desc_pool;
-    ai.descriptorSetCount = 1;
-    ai.pSetLayouts = &dsl;
-    vk_check(vkAllocateDescriptorSets(device, &ai, &desc_set), "descriptor set");
-    if (!desc_set) return false;
+    ai.descriptorSetCount = state_slots;
+    ai.pSetLayouts = layouts;
+    vk_check(vkAllocateDescriptorSets(device, &ai, desc_sets), "descriptor set");
+    if (!desc_sets[0]) return false;
+    desc_set = desc_sets[state_slot];
 
-    VkDescriptorBufferInfo bi[4] = { { state_buffer, 0, VK_WHOLE_SIZE }, { vxf_buffer, 0, VK_WHOLE_SIZE },
-                                     { texcache.table_buf, 0, VK_WHOLE_SIZE },
-                                     { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
-    VkWriteDescriptorSet wr[5] = {};
-    const uint32_t bindings[4] = { 0, 5, 6, 7 };
-    for (uint32_t i = 0; i < 4; ++i) {
-        wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wr[i].dstSet = desc_set;
-        wr[i].dstBinding = bindings[i];
-        wr[i].descriptorCount = 1;
-        wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        wr[i].pBufferInfo = &bi[i];
+    // Per state slot: binding 0 its state buffer copy, 6 its texture cache
+    // table (whole buffers with one slot).
+    for (uint32_t s = 0; s < state_slots; ++s) {
+        VkDescriptorBufferInfo bi[4] = {
+            { state_buffer, state_slots > 1 ? s * state_stride : 0,
+              state_slots > 1 ? VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) : VK_WHOLE_SIZE },
+            { vxf_buffer, 0, VK_WHOLE_SIZE },
+            { texcache.table_buf, texcache.table_offset(s % texcache.slot_count()), texcache.table_range() },
+            { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
+        VkWriteDescriptorSet wr[5] = {};
+        const uint32_t bindings[4] = { 0, 5, 6, 7 };
+        for (uint32_t i = 0; i < 4; ++i) {
+            wr[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            wr[i].dstSet = desc_sets[s];
+            wr[i].dstBinding = bindings[i];
+            wr[i].descriptorCount = 1;
+            wr[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            wr[i].pBufferInfo = &bi[i];
+        }
+        wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        wr[4].dstSet = desc_sets[s];
+        wr[4].dstBinding = 8;
+        wr[4].descriptorCount = 1;
+        wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+        wr[4].pTexelBufferView = &texcache.arena_view;
+        vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
     }
-    wr[4].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-    wr[4].dstSet = desc_set;
-    wr[4].dstBinding = 8;
-    wr[4].descriptorCount = 1;
-    wr[4].descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
-    wr[4].pTexelBufferView = &texcache.arena_view;
-    vkUpdateDescriptorSets(device, 5, wr, 0, nullptr);
-    texcache.bind_host_images(desc_set);
+    texcache.bind_host_images(desc_sets, state_slots);
     return true;
 }
 
@@ -610,12 +677,14 @@ bool Nv2aVkRenderer::create_render_target() {
         VkDescriptorImageInfo ii = { VK_NULL_HANDLE, view, VK_IMAGE_LAYOUT_GENERAL };
         VkWriteDescriptorSet wr = {};
         wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        wr.dstSet = desc_set;
         wr.dstBinding = binding;
         wr.descriptorCount = 1;
         wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
         wr.pImageInfo = &ii;
-        vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+        for (uint32_t s = 0; s < state_slots; ++s) {
+            wr.dstSet = desc_sets[s];
+            vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+        }
         return true;
     };
     auto drop = [&](VkImage& img, VkDeviceMemory& mem, VkImageView& view) {
@@ -650,12 +719,14 @@ bool Nv2aVkRenderer::create_render_target() {
                 VkDescriptorImageInfo ii = { VK_NULL_HANDLE, rt_zeta_view, VK_IMAGE_LAYOUT_GENERAL };
                 VkWriteDescriptorSet wr = {};
                 wr.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                wr.dstSet = desc_set;
                 wr.dstBinding = 4;
                 wr.descriptorCount = 1;
                 wr.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
                 wr.pImageInfo = &ii;
-                vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+                for (uint32_t s = 0; s < state_slots; ++s) {
+                    wr.dstSet = desc_sets[s];
+                    vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
+                }
             }
             break;
         }
@@ -1262,9 +1333,13 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
     }
 
+    // XERMU_VK_STATE_SLOTS=1..4 (see state_slots).
+    state_slots = 3;
+    if (const char* e = getenv("XERMU_VK_STATE_SLOTS"); e && *e)
+        state_slots = std::clamp(uint32_t(strtoul(e, nullptr, 0)), 1u, MAX_STATE_SLOTS);
     if (!create_state_buffer()) return false;
     if (!create_vxf_buffer()) return false;
-    if (!texcache.create(device, physical)) return false;
+    if (!texcache.create(device, physical, state_slots)) return false;
     {
         // The host images' descriptor array: as many as the limits leave
         // beside the other bindings, at most 1024 (none without the feature).
@@ -1304,6 +1379,19 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
     VkFenceCreateInfo fci = {};
     fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
     for (VkFence& f : slot_fences) vk_check(vkCreateFence(device, &fci, nullptr, &f), "fence");
+    timeline = GpuTimeline{};
+    if (caps.timeline) {
+        VkSemaphoreTypeCreateInfo tci = {};
+        tci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+        tci.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        tci.initialValue = 0;
+        VkSemaphoreCreateInfo sci = {};
+        sci.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        sci.pNext = &tci;
+        if (vkCreateSemaphore(device, &sci, nullptr, &timeline.sem) != VK_SUCCESS) timeline.sem = VK_NULL_HANDLE;
+    }
+    xlog::print(xlog::Level::info, "[nv2a_vk] submission completion: %s\n",
+                timeline.sem ? "timeline semaphore" : "fences");
     cmd_render = cmd_slots[0];
     frame_fence = slot_fences[0];
     // XERMU_HOST_PERF=1: the [host-perf] lines at info level (measurements
@@ -1355,6 +1443,19 @@ void Nv2aVkRenderer::destroy() {
     destroy_ram_buffer();
     for (VkFence& f : slot_fences)
         if (f) { vkDestroyFence(device, f, nullptr); f = VK_NULL_HANDLE; }
+    if (timeline.sem) vkDestroySemaphore(device, timeline.sem, nullptr);
+    timeline = GpuTimeline{};
+    if (getenv("XERMU_VK_SLOT_STATS") && getenv("XERMU_VK_SLOT_STATS")[0] == '1') {
+        const SlotStats& t = slot_stats;
+        xlog::print(xlog::Level::info, "[nv2a_vk] state slots %u: batches %llu (parsed while the GPU rastered "
+                    "the previous one: %llu); waits for the GPU by cause: RAM write %llu, RAM read %llu, zpass %llu, "
+                    "texture hash %llu, host images %llu, slot reuse %llu; synced %llu MB\n", state_slots,
+                    (unsigned long long)t.batches, (unsigned long long)t.overlapped,
+                    (unsigned long long)t.drain_ram_write, (unsigned long long)t.drain_ram_read,
+                    (unsigned long long)t.drain_zpass, (unsigned long long)t.drain_texcache_ram,
+                    (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
+                    (unsigned long long)(slot_sync.synced_bytes >> 20));
+    }
     frame_fence = VK_NULL_HANDLE;
     if (cmd_pool)         vkDestroyCommandPool(device, cmd_pool, nullptr);
     if (pushbuf_pipeline) vkDestroyPipeline(device, pushbuf_pipeline, nullptr);
@@ -1395,6 +1496,8 @@ void Nv2aVkRenderer::destroy() {
     if (desc_pool)        vkDestroyDescriptorPool(device, desc_pool, nullptr);
     if (dsl)              vkDestroyDescriptorSetLayout(device, dsl, nullptr);
     if (state_ptr)        vkUnmapMemory(device, state_memory);
+    state_ptr = nullptr;
+    state_base = nullptr;
     if (state_buffer)     vkDestroyBuffer(device, state_buffer, nullptr);
     if (state_memory)     vkFreeMemory(device, state_memory, nullptr);
     device = VK_NULL_HANDLE;
@@ -1415,16 +1518,24 @@ void Nv2aVkRenderer::set_display(uint32_t start, uint32_t width, uint32_t height
     c->display_pitch  = pitch;
     c->display_bpp    = format == DisplayFormat::X8R8G8B8 ? 4 : 2;
     c->display_format = uint32_t(format);
+    ctl_written(&c->pcrtc_start, sizeof c->pcrtc_start);
+    ctl_written(&c->display_width, sizeof c->display_width);
+    ctl_written(&c->display_height, sizeof c->display_height);
+    ctl_written(&c->display_pitch, sizeof c->display_pitch);
+    ctl_written(&c->display_bpp, sizeof c->display_bpp);
+    ctl_written(&c->display_format, sizeof c->display_format);
 }
 
 void Nv2aVkRenderer::set_gamma(const uint8_t* palette, bool enabled) {
     if (!state_ptr) return;
     PfifoControlBlock* c = ctl();
     c->gamma_enable = enabled ? 1u : 0u;
+    ctl_written(&c->gamma_enable, sizeof c->gamma_enable);
     if (!enabled) return;
     for (int i = 0; i < 256; ++i)
         c->gamma[i] = (uint32_t(palette[i * 3]) << 16) | (uint32_t(palette[i * 3 + 1]) << 8) |
                       uint32_t(palette[i * 3 + 2]);
+    ctl_written(c->gamma, sizeof c->gamma);
 }
 
 void Nv2aVkRenderer::set_overlay(const Overlay& o) {
@@ -1443,6 +1554,7 @@ void Nv2aVkRenderer::set_overlay(const Overlay& o) {
     v[9] = o.key & 0xFFFFFFu;
     v[10] = o.limit & mask;
     v[11] = 0;
+    ctl_written(v, sizeof ctl()->overlay);
 }
 
 void Nv2aVkRenderer::sync_ram_to_gpu() {
@@ -1493,7 +1605,9 @@ bool Nv2aVkRenderer::record_vxf(VkCommandBuffer cmd, const DrawRange& range) {
 // found nothing to draw it zeroes the dispatch and draw counts.
 void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, bool parse, bool raster_passes,
                                       const DrawRange* range, bool surface_load, bool surface_store) {
-    const VkDeviceSize ctl_off = GpuBufferLayout::CTL_OFFSET;
+    // (The current state slot's copy of the state buffer.)
+    const VkDeviceSize slot_off = slot_offset();
+    const VkDeviceSize ctl_off = slot_off + GpuBufferLayout::CTL_OFFSET;
     PushConstants pc = { frame_id, 0, 0, 0 };
     using P = Nv2aVkProfiler;
 
@@ -1643,16 +1757,16 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
             if (caps.interlock && caps.multi_draw_indirect)
                 while (i + n < end && !(i + n + 1 == end && tail_part) && pipe_of(i + n) == bound) ++n;
             vkCmdDrawIndirect(cmd, state_buffer,
-                              GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
+                              slot_off + GpuBufferLayout::DRAW_CMD_OFFSET + VkDeviceSize(i) * sizeof(GpuDrawCommand), n,
                               sizeof(GpuDrawCommand));
             i += n;
         }
     } else if (caps.full()) {
-        vkCmdDrawIndirectCount(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
+        vkCmdDrawIndirectCount(cmd, state_buffer, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
                                state_buffer, ctl_off + offsetof(PfifoControlBlock, draw_count),
                                GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     } else if (caps.interlock && caps.multi_draw_indirect) {
-        vkCmdDrawIndirect(cmd, state_buffer, GpuBufferLayout::DRAW_CMD_OFFSET,
+        vkCmdDrawIndirect(cmd, state_buffer, slot_off + GpuBufferLayout::DRAW_CMD_OFFSET,
                           GpuBufferLayout::MAX_DRAWS, sizeof(GpuDrawCommand));
     } else {
         // One call per slot.  Without the interlock, a barrier after each:
@@ -1667,7 +1781,7 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
         mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
         for (uint32_t i = 0; i < GpuBufferLayout::MAX_DRAWS; ++i) {
             vkCmdDrawIndirect(cmd, state_buffer,
-                              GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand), 1,
+                              slot_off + GpuBufferLayout::DRAW_CMD_OFFSET + i * sizeof(GpuDrawCommand), 1,
                               sizeof(GpuDrawCommand));
             if (!caps.interlock && i + 1 < GpuBufferLayout::MAX_DRAWS)
                 vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1757,35 +1871,89 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     ++frame_id;
     static const bool trace = [] { const char* e = getenv("XERMU_GPU_PUSHER_TRACE"); return e && *e >= '1' && *e <= '9'; }();
 
-    // A lost device (gpu_fault.hpp) ends all submits; the fence wait runs
-    // in 2 s slices, logging the first overrun, until the work finishes or
-    // the device is lost.
+    // A lost device (gpu_fault.hpp) ends all submits; the wait runs in 2 s
+    // slices, logging the first overrun, until the work finishes or the
+    // device is lost.  Each submission signals its serial on the timeline
+    // semaphore (when there is one) and its slot's fence (GpuTimeline).
+    uint64_t sub_serial[SUBMIT_SLOTS] = {};   // the submission slots' serials
     auto submit_slot = [&](uint32_t s) -> bool {
         if (gpu_fault::device_lost()) return false;
+        const uint64_t serial = timeline.submitted + 1;
+        VkTimelineSemaphoreSubmitInfo ti = {};
+        ti.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
+        ti.signalSemaphoreValueCount = 1;
+        ti.pSignalSemaphoreValues = &serial;
         VkSubmitInfo si = {};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_slots[s];
+        if (timeline.sem) {
+            si.pNext = &ti;
+            si.signalSemaphoreCount = 1;
+            si.pSignalSemaphores = &timeline.sem;
+        }
         vkResetFences(device, 1, &slot_fences[s]);
         s0_submits.add();
         const VkResult sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
         if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return false; }
         vk_check(sr, "submit");
-        return sr == VK_SUCCESS;
+        if (sr != VK_SUCCESS) return false;
+        timeline.submitted = serial;
+        sub_serial[s] = serial;
+        return true;
     };
     // XERMU_VK_SPIN_US=N (default 100; 0 turns it off): poll the fence for
     // up to N us before the blocking wait, which saves the driver's
     // sleep/wake latency on short submissions.  Measured on an Intel Xe at a
     // pinned 1000 MHz: Zapper +11 / +21 % guest time per wall second, Gauntlet
     // unchanged.  A fence still unsignalled, or a lost device, goes on to the
-    // wait below.
+    // wait below.  (The same with the timeline semaphore's counter.)
+    // S0's fence waits count the waits for a submission not yet done when
+    // the wait starts (a finished one costs no wait).
     static const int64_t spin_ns = [] {
         const char* e = getenv("XERMU_VK_SPIN_US");
         return (e ? std::max<int64_t>(0, int64_t(strtoll(e, nullptr, 10))) : int64_t(100)) * 1000;
     }();
-    auto wait_slot = [&](uint32_t s) {
+    constexpr uint64_t kSliceNs = 2'000'000'000ull;
+    auto wait_timeline = [&](uint64_t serial) {
+        if (timeline.completed >= serial) return;
+        uint64_t v = 0;
+        VkResult r = vkGetSemaphoreCounterValue(device, timeline.sem, &v);
+        if (r == VK_SUCCESS && v >= serial) { timeline.completed = v; return; }
         s0_fence_waits.add();
-        if (spin_ns > 0) {
+        if (r == VK_SUCCESS && spin_ns > 0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            for (;;) {
+                r = vkGetSemaphoreCounterValue(device, timeline.sem, &v);
+                if (r != VK_SUCCESS) break;
+                if (v >= serial) { timeline.completed = v; return; }
+                if (std::chrono::steady_clock::now() - t0 >= std::chrono::nanoseconds(spin_ns)) break;
+            }
+        }
+        VkSemaphoreWaitInfo wi = {};
+        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+        wi.semaphoreCount = 1;
+        wi.pSemaphores = &timeline.sem;
+        wi.pValues = &serial;
+        for (uint32_t slice = 1;; ++slice) {
+            const VkResult wr = vkWaitSemaphores(device, &wi, kSliceNs);
+            if (wr == VK_TIMEOUT) {
+                gpu_fault::report_fence_timeout("NV2A renderer timeline semaphore", 2.0 * slice);
+                if (gpu_fault::fence_wait_gives_up("the NV2A renderer's vkWaitSemaphores", 2.0 * slice)) break;
+                continue;
+            }
+            if (wr == VK_ERROR_DEVICE_LOST) gpu_fault::report_device_lost("the NV2A renderer's vkWaitSemaphores");
+            else vk_check(wr, "timeline wait");
+            if (wr == VK_SUCCESS) timeline.completed = std::max(timeline.completed, serial);
+            break;
+        }
+    };
+    auto wait_slot = [&](uint32_t s) {
+        if (timeline.sem) { wait_timeline(sub_serial[s]); return; }
+        const VkResult f0 = vkGetFenceStatus(device, slot_fences[s]);
+        if (f0 == VK_SUCCESS) return;
+        s0_fence_waits.add();
+        if (spin_ns > 0 && f0 == VK_NOT_READY) {
             const auto t0 = std::chrono::steady_clock::now();
             for (;;) {
                 const VkResult fr = vkGetFenceStatus(device, slot_fences[s]);
@@ -1794,7 +1962,6 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (std::chrono::steady_clock::now() - t0 >= std::chrono::nanoseconds(spin_ns)) break;
             }
         }
-        constexpr uint64_t kSliceNs = 2'000'000'000ull;
         for (uint32_t slice = 1;; ++slice) {
             const VkResult wr = vkWaitForFences(device, 1, &slot_fences[s], VK_TRUE, kSliceNs);
             if (wr == VK_TIMEOUT) {
@@ -1858,6 +2025,82 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // and records the next part.  The batch's last part waits for all, so
     // the next parse, the RAM write-back and the guest see finished work as
     // before.
+    // State slots (see state_slots): the CPU pusher's next parse goes into
+    // another slot while the GPU rasters the batch just parsed; a batch's
+    // last raster part no longer waits.  Waits remain where the next parse
+    // or the CPU needs the GPU's results: a slot's reuse, the parser's RAM
+    // writes and its reads of RAM the queued passes write (hz_pages), the
+    // occlusion count, the texture cache's RAM hash and host image changes;
+    // and render()'s end, which also brings slot 0 up to date.
+    const bool slotted = cpu_pusher && state_slots > 1 && !ram_mirror && submit_depth >= 2 && raster;
+    bool zpass_pending = false;   // a queued batch counts ZPASS pixels
+    auto hz_clear = [&] {
+        cpu_parser.hazard.active = false;
+        if (hz_marked) std::fill(hz_pages.begin(), hz_pages.end(), uint8_t(0));
+        hz_marked = false;
+    };
+    // RAM [pa, pa + bytes) (wrapping at the RAM's size): may be written by
+    // a queued batch.
+    auto hz_mark = [&](uint32_t pa, uint64_t bytes) {
+        if (!bytes || hz_pages.empty() || !ram_bytes) return;
+        const uint32_t pages = ram_bytes >> 12;
+        const uint64_t n = std::min<uint64_t>(((pa & 0xFFFu) + bytes + 0xFFFu) >> 12, pages);
+        uint32_t p = (pa & (ram_bytes - 1)) >> 12;
+        for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) hz_pages[p >> 3] |= uint8_t(1u << (p & 7));
+        hz_marked = true;
+    };
+    auto hz_overlaps = [&](uint32_t lo, uint32_t hi) {
+        if (!hz_marked || hi <= lo || !ram_bytes) return false;
+        const uint32_t pages = ram_bytes >> 12;
+        const uint32_t n = std::min<uint32_t>(((lo & 0xFFFu) + (hi - lo) + 0xFFFu) >> 12, pages);
+        uint32_t p = (lo & (ram_bytes - 1)) >> 12;
+        for (uint32_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1))
+            if ((hz_pages[p >> 3] >> (p & 7)) & 1u) return true;
+        return false;
+    };
+    // The RAM the batch just parsed writes on the GPU: its clears and its
+    // surface stores (colour and zeta), each as every byte of rows [0, y1)
+    // and columns [0, x1) at 4 bytes per pixel, or the whole swizzled
+    // surface: an upper bound of what surface.comp.glsl writes.
+    auto hz_mark_batch = [&] {
+        const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
+        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t x1, uint32_t y1) {
+            uint64_t bytes;
+            if (((format >> 8) & 0xFu) == 2u)
+                bytes = 4ull << std::min(((format >> 16) & 0xFFu) + ((format >> 24) & 0xFFu), 40u);
+            else
+                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
+            hz_mark(base, bytes);
+        };
+        const uint32_t clears = std::min(hc->clear[0], PfifoControlBlock::CLEAR_SLOTS);
+        for (uint32_t n = 0; n < clears; ++n) {
+            const uint32_t* e = n == 0 ? hc->clear : hc->clear_list[n - 1];
+            if (e[12] & 0xF0u) surface(e[4], e[5], e[6], e[9], e[10]);
+            if (e[12] & 0x03u) surface(e[13], e[14] & 0xFFFFu, e[6], e[9], e[10]);
+        }
+        if (hc->dispatch[0] && hc->dispatch[1]) {
+            const uint32_t* bs = hc->batch_surface;
+            surface(bs[0], bs[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
+            if (hc->batch_zeta[3]) surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
+        }
+    };
+    // Whether a draw of the batch just parsed counts ZPASS pixels (the draw
+    // fragment shader's atomic on the slot's CTL zpass_count).
+    auto batch_counts_zpass = [&](uint32_t draws) {
+        constexpr uint32_t EXT_TWO_SIDE_LIGHT = 38;   // nv2a_common.glsl: [1] SET_ZPASS_PIXEL_COUNT_ENABLE
+        const uint8_t* rs = read_state();
+        const GpuDrawCommand* cmds = reinterpret_cast<const GpuDrawCommand*>(rs + GpuBufferLayout::DRAW_CMD_OFFSET);
+        const uint32_t* ext = reinterpret_cast<const uint32_t*>(rs + GpuBufferLayout::DRAW_EXT_OFFSET);
+        for (uint32_t d = 0; d < draws; ++d) {
+            if (!cmds[d].instance_count) continue;
+            const uint32_t di = cmds[d].first_instance;
+            if (di >= GpuBufferLayout::MAX_DRAWS ||
+                (ext[size_t(di) * GpuBufferLayout::DRAW_EXT_DWORDS + EXT_TWO_SIDE_LIGHT] & 2u))
+                return true;
+        }
+        return false;
+    };
+
     double raster_ns = -1, parse_ns = -1, total_ns = -1;
     bool raster_marked = false;
     uint32_t ts_base = 0;   // the recording slot's first timestamp
@@ -1881,6 +2124,11 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         auto t_wait = profiler.now();
         const auto t_wait_host = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         wait_slot(s);
+        {
+            bool any = false;
+            for (const Flight& o : flight) any = any || o.busy;
+            if (!any) hz_clear();
+        }
         if (host_perf_on)
             host_perf.add_wait(std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_wait_host).count());
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_wait);
@@ -1924,6 +2172,19 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     auto drain = [&] {
         for (uint32_t k = 0; k < SUBMIT_SLOTS; ++k) complete((next_slot + k) % SUBMIT_SLOTS);
         fs_collect();
+    };
+    auto any_busy = [&] {
+        for (const Flight& o : flight) if (o.busy) return true;
+        return false;
+    };
+    // Every submission up to `serial` (a state slot's last), oldest first.
+    auto complete_to = [&](uint64_t serial) {
+        bool waited = false;
+        for (uint32_t k = 0; k < SUBMIT_SLOTS; ++k) {
+            const uint32_t s = (next_slot + k) % SUBMIT_SLOTS;
+            if (flight[s].busy && sub_serial[s] <= serial) { complete(s); waited = true; }
+        }
+        return waited;
     };
     auto submission = [&](uint32_t slots, auto&& record, bool wait = true, uint32_t taken = 0,
                           const DrawRange* range = nullptr) {
@@ -2038,15 +2299,22 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             r.count = d - r.first + (r.tail_end != ~0u ? 1 : 0);
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
             // The last part waits for all of the batch's parts (see
-            // submission).
+            // submission); with state slots it does not (see slotted).
             submission(store ? 1 + last(~0u) : 1, [&] {
                 record_iteration(cmd_render, 0, false, true, &r, load, store);
                 raster_done();
                 if (store) last(1u);
-            }, store, taken, &r);
+            }, store && !slotted, taken, &r);
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
-        drain();   // (a lost device ends the loop early)
+        if (!slotted || gpu_fault::device_lost()) {
+            drain();   // (a lost device ends the loop early)
+        } else if (any_busy()) {
+            // Queued: what later parses and texture hashes must wait for.
+            hz_mark_batch();
+            if (batch_counts_zpass(draws)) zpass_pending = true;
+            cpu_parser.hazard.active = true;
+        }
         texcache.end_batch();
     };
     // After a parse: the batch's draw count if its raster passes have
@@ -2065,11 +2333,56 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
 
     if (cpu_pusher) {
         // The CPU parses one batch (one dispatch's worth: the loop budget
-        // is off), then the GPU runs its raster passes, if any, and the
-        // CPU waits for them before it parses on (the passes read the
-        // state buffer areas the next parse writes).
+        // is off), then the GPU runs its raster passes, if any.  With one
+        // state slot the CPU waits for them before it parses on (the passes
+        // read the state buffer areas the next parse writes); with more the
+        // next parse goes into the next slot meanwhile (see slotted).
         uint32_t parses = 0;
+        // State slots: the host copy invalid (power-on, the GPU parser ran):
+        // the first dispatch takes slot 0 whole, so is every block of the
+        // others stale.  (Between renders slot 0 is the current one.)
+        if (state_slots > 1 && !cpu_parser.host_state()) slot_sync.all_stale(state_slot);
+        uint64_t slot_serial[MAX_STATE_SLOTS] = {};   // each state slot's last submission
+        // The waits the parse and the texture cache may need (see slotted).
+        auto parser_drain = [&](bool write) {
+            ++(write ? slot_stats.drain_ram_write : slot_stats.drain_ram_read);
+            drain();
+        };
+        auto tc_ram = [&](uint32_t lo, uint32_t hi) {
+            if (cpu_parser.hazard.active && hz_overlaps(lo, hi)) { ++slot_stats.drain_texcache_ram; drain(); }
+        };
+        auto tc_images = [&] {
+            if (any_busy()) { ++slot_stats.drain_texcache_images; drain(); }
+        };
+        struct HookCtx { decltype(tc_ram)* ram; decltype(tc_images)* images; } hook_ctx{ &tc_ram, &tc_images };
+        using Ctx = HookCtx;
+        if (slotted) {
+            cpu_parser.hazard = {};
+            cpu_parser.hazard.pages = hz_pages.data();
+            cpu_parser.hazard.user = &parser_drain;
+            cpu_parser.hazard.drain = [](void* u, bool write) { (*static_cast<decltype(parser_drain)*>(u))(write); };
+            texcache.hooks.user = &hook_ctx;
+            texcache.hooks.ram_read = [](void* u, uint32_t lo, uint32_t hi) { (*static_cast<Ctx*>(u)->ram)(lo, hi); };
+            texcache.hooks.images = [](void* u) { (*static_cast<Ctx*>(u)->images)(); };
+            texcache.slots_active = true;
+        }
+        // The next state slot: its last batch done, its stale blocks from
+        // the host copy, the control fields others write from the current
+        // slot (after the GPU's zpass count, when a queued batch counts).
+        auto switch_slot = [&](uint32_t b) {
+            if (zpass_pending) { ++slot_stats.drain_zpass; drain(); zpass_pending = false; }
+            if (complete_to(slot_serial[b])) ++slot_stats.drain_slot_reuse;
+            slot_sync.sync(b, cpu_parser.host_state());
+            slot_sync.copy_ranges(state_slot, b, cpu_parser.refresh, cpu_parser.refresh_n);
+            use_state_slot(b);
+            c = ctl();
+        };
         while (c->status == 1 && parses < MAX_ITERATIONS && !gpu_fault::device_lost()) {
+            if (slotted && parses > 0 && cpu_parser.host_state()) {
+                switch_slot((state_slot + 1) % state_slots);
+                ++slot_stats.batches;
+                if (any_busy()) ++slot_stats.overlapped;
+            }
             c->loop_budget = 0;
             auto t_parse = profiler.now();
             const auto t_measure = measure_cpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
@@ -2081,6 +2394,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else
                 cpu_parser.dispatch(static_cast<uint32_t*>(state_ptr), guest_ram, ram_bytes, frame_id);
             profiler.add_cpu(Nv2aVkProfiler::CPU_PARSE, t_parse);
+            if (state_slots > 1) slot_sync.wrote(state_slot, cpu_parser.written);
             if (measure_cpu)
                 choice.cost_ns[0] += std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - t_measure).count();
             // The RAM it wrote, for the texture cache.  (Imported RAM: no
@@ -2092,7 +2406,23 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             ++parses;
             if (const uint32_t draws = raster_work(); draws != ~0u)
                 raster_parts(draws, [](uint32_t) { return 0u; });
+            if (slotted) slot_serial[state_slot] = timeline.submitted;
             trace_submit(parses - 1);
+        }
+        if (slotted) {
+            // All done; slot 0 the current one again, up to date.
+            drain();
+            zpass_pending = false;
+            if (cpu_parser.host_state()) {
+                slot_sync.sync(0, cpu_parser.host_state());
+                slot_sync.copy_ranges(state_slot, 0, cpu_parser.refresh, cpu_parser.refresh_n);
+            }
+            use_state_slot(0);
+            c = ctl();
+            cpu_parser.hazard = {};
+            texcache.hooks = {};
+            texcache.slots_active = false;
+            hz_clear();
         }
     } else if (pipelined_raster && raster) {
         // Every iteration with the CPU-known draw count (see

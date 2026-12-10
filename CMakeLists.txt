@@ -1105,6 +1105,14 @@ if(TARGET shader_spirv)
     target_link_libraries(test_nv2a_texcache_dirty PRIVATE xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_texcache_dirty)
     add_test(NAME nv2a_texcache_dirty COMMAND test_nv2a_texcache_dirty)
+    # The renderer's state slots: what a batch's raster passes read from its
+    # slot equals one state buffer (XERMU_VK_STATE_SLOTS=1), CPU pusher, no GPU.
+    add_executable(test_nv2a_state_slots src/tests/test_nv2a_state_slots.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_dependencies(test_nv2a_state_slots shader_spirv)
+    target_include_directories(test_nv2a_state_slots PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    target_link_libraries(test_nv2a_state_slots PRIVATE xermu_cpu volk Vulkan::Headers)
+    xermu_warnings(test_nv2a_state_slots)
+    add_test(NAME nv2a_state_slots COMMAND test_nv2a_state_slots)
     # The pages a queued batch reads (watch_sources) and the executor's
     # flush-before-store hook (no GPU).
     add_executable(test_nv2a_coherence src/tests/test_nv2a_coherence.cpp src/gpu/nv2a_vk_texcache.cpp)

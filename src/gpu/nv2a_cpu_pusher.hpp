@@ -9,6 +9,7 @@
 // PARSE_LANES = 1 writes.  Method logic changes go into that one source.
 // ---------------------------------------------------------------------------
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -77,6 +78,37 @@ struct Nv2aCpuPusher {
     std::vector<Nv2aFenceWrite>* fence_log = nullptr;
     bool flip_fill = false;
     bool trap_fill = false;
+
+    // State slots (the renderer's XERMU_VK_STATE_SLOTS, nv2a_state_slots.hpp):
+    // with track_writes(true) every state buffer dword a dispatch writes marks
+    // its block of BLOCK_DWORDS in `written` (one bit per block), which the
+    // renderer takes after the dispatch.  Off: `written` is empty and no
+    // write marks anything.
+    static constexpr uint32_t BLOCK_SHIFT = 7;
+    static constexpr uint32_t BLOCK_DWORDS = 1u << BLOCK_SHIFT;   // 512 bytes
+    std::vector<uint64_t> written;
+    void track_writes(bool on) {
+        written.assign(on ? (std::size_t(state_dwords) + BLOCK_DWORDS * 64 - 1) / (BLOCK_DWORDS * 64) : 0, 0);
+    }
+    // RAM hazards while GPU work queued earlier still runs (state slots):
+    // while `active`, a RAM write, and a RAM read of a page set in `pages`
+    // (one bit per 4 KB page: the RAM that work writes), first call
+    // drain(user), which waits for that work and clears `active`.  Inactive:
+    // one predictable branch per RAM access.
+    struct RamHazard {
+        bool active = false;
+        const uint8_t* pages = nullptr;
+        void (*drain)(void* user, bool write) = nullptr;
+        void* user = nullptr;
+    };
+    RamHazard hazard;
+    // A write to the state buffer outside the parser that must also reach the
+    // host copy (state slots sync blocks from it): dwords [dw, dw + n) of
+    // `state` (nothing before the first dispatch, which copies all of it).
+    void poke(const uint32_t* state, uint32_t dw, uint32_t n) {
+        if (shadow_valid && std::size_t(dw) + n <= shadow.size())
+            for (uint32_t i = 0; i < n; ++i) shadow[dw + i] = state[dw + i];
+    }
 
 private:
     std::vector<uint32_t> shadow;
