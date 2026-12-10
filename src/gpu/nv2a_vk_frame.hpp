@@ -355,6 +355,10 @@ struct Nv2aLagModel {
         n.lag_user = this;
         n.pusher_input = [](void* u, uint32_t kind) { static_cast<Nv2aLagModel*>(u)->input(kind); };
         n.pusher_barrier = [](void* u) { static_cast<Nv2aLagModel*>(u)->barrier(); };
+        // The GPU pusher owns the push buffer from the start (the sync model
+        // sets this at its first run, every capture step): Nv2aState's CPU
+        // pusher (tick_fifo) stays off.
+        n.gpu_pusher = true;
     }
 
     // The scanner's state from the parser's control block (the CPU thread
@@ -445,7 +449,9 @@ struct Nv2aLagModel {
         if (trapped)
             can_run = trap_fill && enabled && put != get && r->ctl()->cache1_count < PfifoControlBlock::CACHE1_DEPTH;
         else
-            can_run = enabled && !(kind == Nv2aState::INPUT_KICK && stall == Nv2aStallScanner::FLIP && !scan.flip_fill) &&
+            can_run = enabled &&
+                  !((kind == Nv2aState::INPUT_KICK || kind == Nv2aState::INPUT_REG) && stall == Nv2aStallScanner::FLIP &&
+                    !scan.flip_fill) &&
                       !(put == get && r->ctl()->cache1_count == 0);
         if (can_run) {
             if (lock) {

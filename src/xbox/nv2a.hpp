@@ -514,7 +514,9 @@ struct Nv2aState {
     // barrier: the pending effects are committed first.  Default (sync,
     // XERMU_GPU_MODEL unset or =sync): the hooks stay null and nothing
     // here changes.
-    enum PusherInput : uint32_t { INPUT_KICK, INPUT_REL_INTR, INPUT_REL_FIFO, INPUT_INCREMENT };
+    // INPUT_REG: a guest write of the pusher's registers (enabling it, moving
+    // GET), which can start it as a kick does.
+    enum PusherInput : uint32_t { INPUT_KICK, INPUT_REL_INTR, INPUT_REL_FIFO, INPUT_INCREMENT, INPUT_REG };
     void (*pusher_input)(void* user, uint32_t kind) = nullptr;
     void (*pusher_barrier)(void* user) = nullptr;
     void* lag_user = nullptr;
@@ -1458,6 +1460,10 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (nv->pusher_barrier && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
                                    r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE))
             nv->pusher_barrier(nv->lag_user);
+        // (The lag model: bit 4 of DMA_PUSH, busy, is status the read adds;
+        // a read-modify-write, as pbkit's `&= STATUS_RUNNING`, must not
+        // store it, or the register reads busy for good.)
+        if (r == pfifo::CACHE1_DMA_PUSH && nv->pusher_input) val &= ~0x10u;
         // Store register first
         if (r / 4 < Nv2aState::PFIFO_COUNT) nv->pfifo_regs[r / 4] = val;
         if (r == pfifo::INTR_EN) nv->update_irq();
@@ -1536,6 +1542,12 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
                     channel, put, get, ramfc_reg, ramfc_base);
             }
         }
+
+        // The lag model: such a write (after the barrier above) can start
+        // the pusher, as the sync model's next idle poll or step would.
+        if (nv->pusher_input && (r == pfifo::CACHE1_DMA_GET || r == pfifo::CACHE1_PUSH0 || r == pfifo::CACHE1_PUSH1 ||
+                                 r == pfifo::CACHE1_DMA_PUSH || r == pfifo::CACHE1_DMA_SUBROUTINE))
+            nv->pusher_input(nv->lag_user, Nv2aState::INPUT_REG);
 
         bool notify = (r == pfifo::CACHE1_DMA_PUT  ||
                        r == pfifo::CACHE1_PUSH0     ||
