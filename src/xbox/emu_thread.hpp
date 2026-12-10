@@ -168,6 +168,7 @@ private:
                 // slice at once, so the ISR runs before more guest code.
                 Nv2aState& nv = sys->hw->nv2a;
                 if (nv.gpu_pusher && nv.pusher_sync && !nv.pusher_syncing) {
+                    nv.s0.runs_by_cause[Nv2aS0Stats::UI_FRAME].add();
                     nv.pusher_syncing = true;
                     nv.pusher_sync(nv.pusher_sync_user);
                     nv.pusher_syncing = false;

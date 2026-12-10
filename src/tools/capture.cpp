@@ -764,6 +764,7 @@ int capture_main(int argc, char** argv) {
             end = "powered-off";
             break;
         }
+        sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::STEP].add();
         xbox::run_gpu_pusher(renderer, sys.hw->nv2a);
         captured_last = false;
         if (opt.capture_at.count(step) || (opt.capture_every && step % opt.capture_every == 0)) {
@@ -843,6 +844,12 @@ int capture_main(int argc, char** argv) {
            (unsigned long long)sys.exec->watch_fault_other.load());
     printf("[capture] GPU-read run lifts: %llu (%llu pages lifted by them)\n",
            (unsigned long long)sys.exec->gpu_run_lifts.load(), (unsigned long long)sys.exec->gpu_run_pages.load());
+    {
+        // The render-thread design's S0 counters (nv2a_s0_stats.hpp).
+        xbox::Nv2aS0Snapshot s0 = xbox::s0_snapshot(renderer, sys.hw->nv2a);
+        xbox::s0_exec_counters(*sys.exec, s0);
+        printf("%s", s0.format("[capture] S0 ").c_str());
+    }
     printf("[capture] RESULT end=%s steps=%u images=%u eip=0x%08X seconds=%.1f guest=%.3f methods=%u draws=%u "
            "clears=%u batches=%u errors=%u ram=%s polls=%llu ide=%s video=%s%s relaunches=%u%s%s\n",
            end, step, images, sys.exec->ctx.eip, secs, double(guest_ticks()) / xbox::DEVICE_TICKS_PER_SECOND,

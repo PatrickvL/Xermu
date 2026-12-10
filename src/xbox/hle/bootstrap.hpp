@@ -1907,7 +1907,7 @@ inline bool run_step(XboxSystem& sys, uint32_t max_steps = 500'000) {
     if (why == RunExit::yielded && !sys.hle_heap.wait_retry) {
         const uint32_t get = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (get != nv.pfifo_regs[pfifo::CACHE1_DMA_PUT / 4]) {
-            nv.resume_fifo();
+            nv.resume_fifo(xbox::Nv2aS0Stats::HLE_YIELD);
             gpu_progress = nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] != get;
         }
     }

@@ -1583,7 +1583,12 @@ void kelvin_method(uint method, uint d, uint addr) {
         // A report (D3D visibility tests poll its status, Halo waits for
         // them): timestamp, the ZPASS pixel count (type [31:24] = 1), status
         // 0 = done, at offset [23:0] in the report DMA object.  The
-        // timestamp is xemu's placeholder.
+        // timestamp is xemu's placeholder.  (Statistics: reports, those
+        // with ZPASS counting on, draws since the last report.)
+        gpu.data[CTL_S0_REPORTS] += 1u;
+        if (pg_read(NV097_SET_ZPASS_PIXEL_COUNT_ENABLE) != 0u) gpu.data[CTL_S0_REPORTS_ZPASS] += 1u;
+        gpu.data[CTL_S0_REPORT_DRAWS] += gpu.data[CTL_STAT_DRAWS] - gpu.data[CTL_S0_REPORT_LAST];
+        gpu.data[CTL_S0_REPORT_LAST] = gpu.data[CTL_STAT_DRAWS];
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
@@ -1988,13 +1993,15 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                 PROF_COUNT(dw[PD_HEADER]++);
                 budget--;
                 if (hdr == 0u) continue;                                    // NOP
-                if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; continue; } // OLD_JUMP
-                if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; continue; }  // JUMP
+                if ((hdr & 0xE0000003u) == 0x20000000u) { get = hdr & 0x1FFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; } // OLD_JUMP
+                if ((hdr & 3u) == 1u) { get = hdr & 0xFFFFFFFCu; gpu.data[CTL_S0_JUMPS] += 1u; continue; }  // JUMP
                 if ((hdr & 3u) == 2u) {                                       // CALL
+                    gpu.data[CTL_S0_CALLS] += 1u;
                     if ((subr & 1u) == 0u) { subr = (get & 0x1FFFFFFCu) | 1u; get = hdr & 0xFFFFFFFCu; }
                     continue;
                 }
                 if (hdr == 0x00020000u) {                                     // RETURN
+                    gpu.data[CTL_S0_RETURNS] += 1u;
                     if ((subr & 1u) != 0u) { get = subr & 0x1FFFFFFCu; subr = 0u; }
                     continue;
                 }

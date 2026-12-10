@@ -852,6 +852,11 @@ struct Executor {
     void (*gpu_flush)(void* user)        = nullptr;
     void* gpu_flush_user                 = nullptr;
     uint32_t gpu_flush_eip_ = ~0u;   // the store just flushed for: not again (fault handler)
+    // Statistics only (XERMU_PB_STORE_STATS=1; Nv2aState::s0_pb_store): a
+    // store into a RAM-watched page, by its address, before a GPU flush
+    // runs for it (fault handler).  Unset: nothing is called.
+    void (*ram_store_probe)(void* user, uint32_t pa) = nullptr;
+    void* ram_store_probe_user                       = nullptr;
     // The pages draws read (the NV2A renderer: its textures): watched as by
     // watch_ram_writes, and marked.  A store lifts the watch as usual (the
     // draws queued so far have run, or run first: gpu_flush); a draw queued

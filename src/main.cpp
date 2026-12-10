@@ -3364,7 +3364,10 @@ int main(int argc, char** argv) {
             // its HLT runs the pusher, Nv2aState::sync_for_halt.)
             const bool on_emu_thread = app.emu_thread.request_gpu_pusher();
             std::lock_guard<std::mutex> g(app.gpu_lock);
-            if (!on_emu_thread) xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+            if (!on_emu_thread) {
+                app.sys.hw->nv2a.s0.runs_by_cause[xbox::Nv2aS0Stats::UI_FRAME].add();
+                xbox::run_gpu_pusher(app.nv2a_renderer, app.sys.hw->nv2a);
+            }
             xbox::update_display(app.nv2a_renderer, app.sys.hw->nv2a);
             app.nv2a_renderer.sync_ram_to_gpu();
         }

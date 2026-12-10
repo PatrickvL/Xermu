@@ -449,6 +449,8 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         // code on the CPU thread can wait.
         bool flush_rerun = false;   // (counters only: the store a flush just ran for)
         bool run_lift = false;      // JIT store, CPU thread, no flush wanted: lift the GPU-read run
+        // (Statistics, XERMU_PB_STORE_STATS=1: the store, counted once, before a flush.)
+        const bool store_probe = exec->ram_store_probe && ram_pa != ~0u && exec->ram_write_watched(ram_pa);
         if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
             !tl_smc_step.exec) {
             auto* jit_rip = (uint8_t*)(uintptr_t)regs.rip;
@@ -456,6 +458,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             const uint32_t geip = t ? t->guest_eip_at(jit_rip) : ~0u;
             if (geip != ~0u && geip != exec->gpu_flush_eip_ && exec->gpu_flush_wanted(exec->gpu_flush_user)) {
                 exec->watch_fault_flush.fetch_add(1, std::memory_order_relaxed);
+                if (store_probe) exec->ram_store_probe(exec->ram_store_probe_user, ram_pa);
                 exec->ctx.next_eip    = geip;
                 exec->ctx.stop_reason = StopReason::gpu_flush;
                 regs.rip = (uint64_t)(uintptr_t)exec->stubs.exception_exit;
@@ -475,6 +478,7 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
         if (ram_watch)
             (gpu_read_lift && !flush_rerun ? exec->watch_fault_gpu_read : exec->watch_fault_other)
                 .fetch_add(1, std::memory_order_relaxed);
+        if (store_probe && ram_watch && !flush_rerun) exec->ram_store_probe(exec->ram_store_probe_user, ram_pa);
         // A write watch: report the store, then let it through (below, if
         // the page also holds code).
         if (ram_pa != ~0u && exec->watched_page_written(ram_pa) && !exec->is_code_page(ram_pa)) {

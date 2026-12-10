@@ -29,6 +29,7 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
             !(nv.pgraph_regs[pgraph_ctl::FIFO / 4] & 1))
             return false;
         nv.pgraph_trap_pending = false;
+        if (nv.s0.stall_open == Nv2aS0Stats::STALL_TRAP) nv.s0.stall_close(nv.device_clock ? *nv.device_clock : 0);
     }
     if (!(regs[pfifo::CACHE1_DMA_PUSH / 4] & pfifo::DMA_PUSH_ENABLE) ||
         !(regs[pfifo::CACHE1_PUSH0 / 4] & 1))
@@ -71,7 +72,40 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
         }
         xlog::print(xlog::Level::trace, "%s\n", line.c_str());
     }
+    const uint32_t s0_get = p.dma_get, s0_methods = r.ctl()->stat_methods, s0_batches = r.ctl()->stat_batches;
     r.render(p);
+    {
+        // S0 counters (nv2a_s0_stats.hpp): the run, and a stall it ended in.
+        const auto* c = r.ctl();
+        auto& s = nv.s0;
+        const bool moved = p.dma_get != s0_get;
+        s.runs.add();
+        if (moved) s.runs_moved.add();
+        s.dwords.add(uint32_t(c->stat_methods - s0_methods));
+        s.batches.add(uint32_t(c->stat_batches - s0_batches));
+        const int32_t kind = c->status == 2 ? int32_t(Nv2aS0Stats::STALL_TRAP)
+                           : c->status == 3 ? int32_t(Nv2aS0Stats::STALL_FLIP)
+                           : c->status == 4 ? int32_t(Nv2aS0Stats::STALL_DMA_FAULT) : -1;
+        const uint64_t now = nv.device_clock ? *nv.device_clock : 0;
+        if (s.stall_open >= 0 && s.stall_open != Nv2aS0Stats::STALL_TRAP && (moved || kind != s.stall_open))
+            s.stall_close(now);
+        if (kind >= 0 && s.stall_open < 0) {
+            s.stall_open = kind;
+            s.stall_t0 = now;
+            s.stalls[kind].add();
+            s.cache1_held_sum.add(c->cache1_count);
+            s.cache1_held_max.max(c->cache1_count);
+        }
+        if (Nv2aS0Stats::store_stats_on()) {
+            const uint32_t held = std::min<uint32_t>(c->cache1_count, PfifoControlBlock::CACHE1_DEPTH);
+            s.pb_held.store(held, std::memory_order_relaxed);
+            // (An entry's address is in RAM: base + GET.)
+            if (held)
+                s.pb_committed.store(c->cache1[(c->cache1_head % PfifoControlBlock::CACHE1_DEPTH) * 3 + 2] - c->dma_base,
+                                     std::memory_order_relaxed);
+            s.pb_stalled.store(kind >= 0 ? 1u : 0u, std::memory_order_relaxed);
+        }
+    }
     if (trace) {
         auto* c = r.ctl();
         xlog::print(xlog::Level::trace, "[gpu-pusher]   -> get=0x%08X status=%u methods=%u draws=%u clears=%u errors=%u"
@@ -160,6 +194,43 @@ inline bool run_gpu_pusher(Nv2aVkRenderer& r, Nv2aState& nv) {
     return p.trapped;
 }
 
+// One reading of the S0 counters (nv2a_s0_stats.hpp); the executor's RAM
+// watch counters are added by s0_exec_counters (else left 0).
+inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) {
+    Nv2aS0Snapshot o;
+    const Nv2aS0Stats& s = nv.s0;
+    for (uint32_t i = 0; i < Nv2aS0Stats::CAUSE_N; ++i) {
+        o.runs_by_cause[i] = s.runs_by_cause[i].get();
+        o.norun_same_pair[i] = s.norun_same_pair[i].get();
+        o.norun_put_eq_get[i] = s.norun_put_eq_get[i].get();
+    }
+    o.kicks = s.kicks.get(); o.kicks_backwards = s.kicks_backwards.get(); o.kick_bytes = s.kick_bytes.get();
+    for (uint32_t k = 0; k < Nv2aS0Stats::HIST_N; ++k) o.kick_hist[k] = s.kick_hist[k].get();
+    o.runs = s.runs.get(); o.runs_moved = s.runs_moved.get(); o.dwords = s.dwords.get(); o.batches = s.batches.get();
+    for (uint32_t k = 0; k < Nv2aS0Stats::STALL_N; ++k) o.stalls[k] = s.stalls[k].get();
+    o.cache1_held_sum = s.cache1_held_sum.get(); o.cache1_held_max = s.cache1_held_max.get();
+    o.stall_ticks_sum = s.stall_ticks_sum.get(); o.stall_ticks_max = s.stall_ticks_max.get();
+    o.stalls_released = s.stalls_released.get();
+    o.flips = s.flips.get();
+    o.pb_arms = s.pb_arms.get();
+    for (uint32_t k = 0; k < Nv2aS0Stats::STORE_N; ++k) o.pb_stores[k] = s.pb_stores[k].get();
+    o.write_flushes = nv.write_flushes;
+    o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
+    o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
+    if (const PfifoControlBlock* c = r.state_ptr ? const_cast<Nv2aVkRenderer&>(r).ctl() : nullptr) {
+        o.jumps = c->stat_s0[0]; o.calls = c->stat_s0[1]; o.returns = c->stat_s0[2];
+        o.reports = c->stat_s0[3]; o.reports_zpass = c->stat_s0[4]; o.report_draws = c->stat_s0[5];
+    }
+    return o;
+}
+template <class Exec> void s0_exec_counters(const Exec& e, Nv2aS0Snapshot& o) {
+    o.watch_fault_flush = e.watch_fault_flush.load(std::memory_order_relaxed);
+    o.watch_fault_gpu_read = e.watch_fault_gpu_read.load(std::memory_order_relaxed);
+    o.watch_fault_other = e.watch_fault_other.load(std::memory_order_relaxed);
+    o.run_lifts = e.gpu_run_lifts.load(std::memory_order_relaxed);
+    o.mprotect_calls = e.mprotect_calls.load(std::memory_order_relaxed);
+}
+
 // Lets the emulated CPU run the GPU pusher when it reads DMA_GET
 // (Nv2aState::get_for_cpu).  When the CPU runs on another thread than the
 // frontend, `lock` serialises the pusher and the shared Vulkan queue: the
@@ -176,9 +247,25 @@ struct PusherSync {
     std::mutex*     lock     = nullptr;
     void (*end_slice)(void* user) = nullptr;
     void*           end_slice_user = nullptr;
+    // S0 counters per host-perf window, at debug level (the renderer's
+    // s0_window hook): the executor's counters, and the last window's
+    // reading.
+    void (*exec_counters)(const void* exec, Nv2aS0Snapshot& o) = nullptr;
+    const void*     exec_ptr = nullptr;
+    Nv2aS0Snapshot  s0_prev;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
         renderer = &r; nv = &n; lock = l;
+        r.s0_window_user = this;
+        r.s0_window = [](void* u) {
+            auto* s = static_cast<PusherSync*>(u);
+            if (!s->renderer || !s->nv || !xlog::enabled(xlog::Level::debug)) return;
+            Nv2aS0Snapshot cur = s0_snapshot(*s->renderer, *s->nv);
+            if (s->exec_counters) s->exec_counters(s->exec_ptr, cur);
+            const std::string lines = cur.delta(s->s0_prev).format("[s0] window: ");
+            s->s0_prev = cur;
+            xlog::print(xlog::Level::debug, "%s", lines.c_str());
+        };
         n.pusher_sync_user = this;
         n.pusher_sync = [](void* u) {
             auto* s = static_cast<PusherSync*>(u);
@@ -196,7 +283,18 @@ struct PusherSync {
     // buffer first (Nv2aState::write_flush).  XERMU_GPU_WRITE_FLUSH=0: off.
     template <class Exec> void install_write_flush(Exec& e) {
         static const bool off = [] { const char* v = getenv("XERMU_GPU_WRITE_FLUSH"); return v && v[0] == '0'; }();
-        if (off || !nv) return;
+        if (!nv) return;
+        exec_ptr = &e;
+        exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
+        // XERMU_PB_STORE_STATS=1 (statistics, adds faults): the push buffer
+        // store watch (Nv2aState::s0_kick, s0_pb_store).
+        if (Nv2aS0Stats::store_stats_on()) {
+            nv->pb_watch_user = &e;
+            nv->pb_watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
+            e.ram_store_probe_user = nv;
+            e.ram_store_probe = Nv2aState::s0_pb_store;
+        }
+        if (off) return;
         e.gpu_flush_wanted = Nv2aState::write_flush_wanted;
         e.gpu_flush        = Nv2aState::write_flush;
         e.gpu_flush_user   = nv;

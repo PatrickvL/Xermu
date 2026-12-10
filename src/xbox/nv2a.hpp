@@ -8,6 +8,7 @@
 // ---------------------------------------------------------------------------
 #include "address_map.hpp"
 #include "device_clock.hpp"
+#include "nv2a_s0_stats.hpp"
 #include "cpu/log.hpp"
 #include <chrono>
 #include <cstdint>
@@ -499,6 +500,8 @@ struct Nv2aState {
     PusherSync pusher_sync      = nullptr;
     void*      pusher_sync_user = nullptr;
     bool       pusher_syncing   = false;
+    // Counters only (render-thread design S0, nv2a_s0_stats.hpp).
+    Nv2aS0Stats s0;
 
     // Per-subchannel notifier DMA object handle (for NOTIFY handling).
     uint32_t notifier_ctx[8] = {};
@@ -807,9 +810,10 @@ struct Nv2aState {
     // not end the time slice there (that would abandon the ISR's run), it
     // is taken after the ISR returns.)
     bool pusher_sync_in_release = false;
-    void resume_fifo() {
+    void resume_fifo(Nv2aS0Stats::Cause cause) {
         if (gpu_pusher) {
             if (pusher_sync && !pusher_syncing) {
+                s0.runs_by_cause[cause].add();
                 pusher_syncing = true;
                 pusher_sync_in_release = true;
                 pusher_sync(pusher_sync_user);
@@ -1035,11 +1039,13 @@ struct Nv2aState {
     // (PUT, GET) pair: a pusher stalled at a flip or trap is not re-run for
     // every poll.
     uint32_t idle_sync_put = 0xFFFFFFFFu, idle_sync_get = 0xFFFFFFFFu;
-    void sync_for_idle_poll() {
+    void sync_for_idle_poll(Nv2aS0Stats::Cause cause) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
-        if (!gpu_pusher || !pusher_sync || pusher_syncing || put == get) return;
-        if (put == idle_sync_put && get == idle_sync_get) return;
+        if (!gpu_pusher || !pusher_sync || pusher_syncing) return;
+        if (put == get) { s0.norun_put_eq_get[cause].add(); return; }
+        if (put == idle_sync_put && get == idle_sync_get) { s0.norun_same_pair[cause].add(); return; }
+        s0.runs_by_cause[cause].add();
         pusher_syncing = true;
         pusher_sync(pusher_sync_user);
         pusher_syncing = false;
@@ -1058,7 +1064,7 @@ struct Nv2aState {
     // (the vblank ISR or trap acknowledgement that releases it wakes the
     // CPU and resumes the pusher itself, resume_fifo).
     static bool sync_for_halt(void* self) {
-        static_cast<Nv2aState*>(self)->sync_for_idle_poll();
+        static_cast<Nv2aState*>(self)->sync_for_idle_poll(Nv2aS0Stats::HALT);
         return false;   // fast-forward on: the GPU work took no guest time
     }
 
@@ -1086,6 +1092,7 @@ struct Nv2aState {
         n->kicked_since_flush = false;
         // (Nothing left to read: the pusher ran since the kick.)
         if (n->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4] == n->pfifo_regs[pfifo::CACHE1_DMA_GET / 4]) return;
+        n->s0.runs_by_cause[Nv2aS0Stats::WRITE_FLUSH].add();
         n->pusher_syncing = true;
         n->pusher_sync(n->pusher_sync_user);
         n->pusher_syncing = false;
@@ -1097,10 +1104,57 @@ struct Nv2aState {
     void (*on_kick)(void* user) = nullptr;
     void* on_kick_user = nullptr;
 
+    // S0 counters at a kick (nv2a_s0_stats.hpp).  With
+    // XERMU_PB_STORE_STATS=1 only (PusherSync::install_write_flush sets
+    // pb_watch): the pages of the push buffer from the oldest unexecuted
+    // entry to PUT are write-protected (Executor::watch_ram_writes), and
+    // the guest's stores there are classified by s0_pb_store.
+    void (*pb_watch)(void* user, uint32_t pa, uint32_t size) = nullptr;
+    void* pb_watch_user = nullptr;
+    uint32_t pb_arm_lo = 0, pb_arm_hi = 0;   // last armed span (physical, page-aligned)
+    void s0_kick(uint32_t put) {
+        s0.kick(put);
+        if (!pb_watch) return;
+        const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        const uint32_t from = s0.pb_held.load(std::memory_order_relaxed) ? s0.pb_committed.load(std::memory_order_relaxed)
+                                                                         : get;
+        if (put <= from) return;   // (a wrap: not armed)
+        const uint32_t base = resolve_dma_base();
+        s0.pb_base.store(base, std::memory_order_relaxed);
+        pb_arm_lo = (base + from) & ~0xFFFu;
+        pb_arm_hi = (base + put + 0xFFFu) & ~0xFFFu;
+        s0.pb_arms.add();
+        pb_watch(pb_watch_user, base + from, put - from);
+    }
+    // A guest store into a RAM-watched page at `pa` (Executor::ram_store_probe,
+    // the fault handler; before a GPU write flush runs for it).
+    static void s0_pb_store(void* self, uint32_t pa) {
+        auto* n = static_cast<Nv2aState*>(self);
+        if (pa < n->pb_arm_lo || pa >= n->pb_arm_hi) return;   // not a push buffer page armed here
+        auto& s = n->s0;
+        const uint32_t off  = pa - s.pb_base.load(std::memory_order_relaxed);
+        const uint32_t get  = n->pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
+        const uint32_t put  = n->pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
+        const uint32_t held = s.pb_held.load(std::memory_order_relaxed);
+        const uint32_t committed = held ? s.pb_committed.load(std::memory_order_relaxed) : get;
+        Nv2aS0Stats::StoreClass c = Nv2aS0Stats::PB_OUTSIDE;
+        if (off >= committed && off < get) c = Nv2aS0Stats::PB_FETCHED;
+        else if (off >= get && off < put) {
+            // Within the entries CACHE1 still had room for (entries counted
+            // as push buffer dwords, headers included: an estimate).
+            const uint32_t room = held < 128 ? 128 - held : 0;
+            c = !s.pb_stalled.load(std::memory_order_relaxed) ? Nv2aS0Stats::PB_UNFETCHED
+                : (off - get) / 4 < room                      ? Nv2aS0Stats::PB_STALLED_NEAR
+                                                              : Nv2aS0Stats::PB_STALLED_FAR;
+        }
+        s.pb_stores[c].add();
+    }
+
     uint32_t get_for_cpu(bool user_area) {
         const uint32_t put = pfifo_regs[pfifo::CACHE1_DMA_PUT / 4];
         const uint32_t get = pfifo_regs[pfifo::CACHE1_DMA_GET / 4];
         if (pusher_sync && !pusher_syncing && put < get) {
+            s0.runs_by_cause[Nv2aS0Stats::GET_WRAP].add();
             pusher_syncing = true;
             pusher_sync(pusher_sync_user);
             pusher_syncing = false;
@@ -1194,7 +1248,9 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
         if (r == 0x1F0C) return nv->diag_calls;
         if (r == pfifo::CACHE1_DMA_GET) return nv->get_for_cpu(false);
         if (r == pfifo::CACHE1_STATUS || r == pfifo::RUNOUT_STATUS || r == pfifo::CACHE1_DMA_PUSH)
-            nv->sync_for_idle_poll();
+            nv->sync_for_idle_poll(r == pfifo::CACHE1_STATUS   ? Nv2aS0Stats::POLL_CACHE1_STATUS
+                                   : r == pfifo::RUNOUT_STATUS ? Nv2aS0Stats::POLL_RUNOUT_STATUS
+                                                               : Nv2aS0Stats::POLL_DMA_PUSH);
         if (r / 4 < Nv2aState::PFIFO_COUNT) return nv->pfifo_regs[r / 4];
         return 0;
     }
@@ -1228,7 +1284,7 @@ inline uint32_t nv2a_read_impl(uint32_t pa, unsigned size, void* user) {
     // --- PGRAPH control (0x400000) ---
     if (off >= 0x400000 && off < 0x402000) {
         uint32_t r = off - 0x400000;
-        if (r == 0x700) nv->sync_for_idle_poll();   // NV_PGRAPH_STATUS
+        if (r == 0x700) nv->sync_for_idle_poll(Nv2aS0Stats::POLL_PGRAPH_STATUS);   // NV_PGRAPH_STATUS
         if (r / 4 < Nv2aState::PGRAPH_COUNT) return nv->pgraph_regs[r / 4];
         return 0;
     }
@@ -1382,6 +1438,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
             nv->kicked_since_flush = true;
+            nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
         }
 
@@ -1485,7 +1542,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
         if (r == pgraph_ctl::INTR) {
             nv->pgraph_regs[r / 4] &= ~val;
             nv->update_irq();
-            if (nv->pgraph_trap_pending) nv->resume_fifo();
+            if (nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_INTR_ACK);
             return;
         }
         // REF_CNT (0xB10) is read-only — only written via NV097_SET_REFERENCE method
@@ -1497,13 +1554,14 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
                 uint32_t modulo = (s >> 8) & 7;
                 uint32_t read = modulo ? ((s & 7) + 1) % modulo : 0;
                 s = (s & ~7u) | read;
-                nv->resume_fifo();
+                nv->s0.flips.add();
+                nv->resume_fifo(Nv2aS0Stats::REL_INCREMENT);
             }
             return;
         }
         if (r / 4 < Nv2aState::PGRAPH_COUNT) nv->pgraph_regs[r / 4] = val;
         if (r == pgraph_ctl::INTR_EN) nv->update_irq();
-        if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo();
+        if (r == pgraph_ctl::FIFO && (val & 1) && nv->pgraph_trap_pending) nv->resume_fifo(Nv2aS0Stats::REL_FIFO_ENABLE);
         return;
     }
     // --- PCRTC (0x600000) ---
@@ -1576,6 +1634,7 @@ inline void nv2a_write_impl(uint32_t pa, uint32_t val, unsigned size, void* user
             nv->pfifo_regs[pfifo::CACHE1_DMA_PUSH / 4] |= pfifo::DMA_PUSH_ENABLE;
             nv->pfifo_regs[pfifo::CACHE1_PUSH0 / 4] |= 1;
             nv->kicked_since_flush = true;
+            nv->s0_kick(val);
             if (nv->on_kick) nv->on_kick(nv->on_kick_user);
             if (nv->fifo_notify)
                 nv->fifo_notify(nv->fifo_notify_user);

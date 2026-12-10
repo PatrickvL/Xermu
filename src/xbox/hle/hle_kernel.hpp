@@ -4790,7 +4790,7 @@ inline bool hle_handler_body(Executor& exec, uint32_t ordinal, void* user) {
         // the next allocation reuses it: run the GPU pusher's pending
         // methods first (nxdk_pgraph_tests Stencil: a reallocated vertex
         // buffer per draw).
-        if (heap->nv2a_ptr) static_cast<xbox::Nv2aState*>(heap->nv2a_ptr)->sync_for_idle_poll();
+        if (heap->nv2a_ptr) static_cast<xbox::Nv2aState*>(heap->nv2a_ptr)->sync_for_idle_poll(xbox::Nv2aS0Stats::HLE_MMFREE);
         heap->free(stack_arg(exec, 0));
         stdcall_cleanup(exec, 1);
         return true;

@@ -1718,6 +1718,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         return;
     }
     if (pipeline_build_failed.load(std::memory_order_relaxed)) return;
+    s0_renders.add();
     PfifoControlBlock* c = ctl();
     c->dma_put     = regs.dma_put;
     c->dma_get     = regs.dma_get;
@@ -1741,6 +1742,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     c->trap_pending = 0;
     c->status      = regs.dma_put != regs.dma_get || c->cache1_count != 0 ? 1 : 0;
     if (!c->status) { if (host_perf_on && host_perf.tick()) host_perf_window(); return; }
+    s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
     const bool measure_cpu = cpu_pusher && (choice.phase == PusherChoice::Cpu1 || choice.phase == PusherChoice::Cpu2);
@@ -1765,6 +1767,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd_slots[s];
         vkResetFences(device, 1, &slot_fences[s]);
+        s0_submits.add();
         const VkResult sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
         if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return false; }
         vk_check(sr, "submit");
@@ -1781,6 +1784,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         return (e ? std::max<int64_t>(0, int64_t(strtoll(e, nullptr, 10))) : int64_t(100)) * 1000;
     }();
     auto wait_slot = [&](uint32_t s) {
+        s0_fence_waits.add();
         if (spin_ns > 0) {
             const auto t0 = std::chrono::steady_clock::now();
             for (;;) {
@@ -2190,6 +2194,7 @@ void Nv2aVkRenderer::host_perf_window() {
                 (unsigned long long)host_perf.windows(), l.gpu * 100, l.wait * 100, l.render * 100, l.other * 100, l.fps,
                 a.gpu * 100, a.wait * 100, a.render * 100, a.other * 100, a.fps, a.idle_wait() * 100, submit_depth,
                 submit_target_ns * 1e-6);
+    if (s0_window) s0_window(s0_window_user);
 }
 
 // The display slots, at least `slot_bytes` each.  Growing waits for the
@@ -2282,6 +2287,7 @@ bool Nv2aVkRenderer::ensure_display_buffer(VkDeviceSize slot_bytes) {
 void Nv2aVkRenderer::latch_display() {
     if (!device || !state_ptr || !guest_ram || !ram_bytes) return;
     host_perf.add_frame();
+    s0_frames.add();
     const PfifoControlBlock* c = ctl();
     // The display mode with the scanout's defaults.
     const uint32_t width  = c->display_width ? c->display_width : 640;

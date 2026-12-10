@@ -312,6 +312,13 @@ CONST uint CTL_ATTR_CARRY     = CTL_DW + 3584; // [16]
 CONST uint CTL_2D             = CTL_DW + 3600; // [32], see PfifoControlBlock::two_d
 CONST uint CTL_PFB_TILES      = CTL_DW + 3632; // [16], see PfifoControlBlock::pfb_tiles
 CONST uint CTL_EVAL           = CTL_DW + 3648; // [8], see PfifoControlBlock::evaluator
+CONST uint CTL_S0_JUMPS       = CTL_DW + 3656; // see PfifoControlBlock::stat_s0
+CONST uint CTL_S0_CALLS       = CTL_DW + 3657;
+CONST uint CTL_S0_RETURNS     = CTL_DW + 3658;
+CONST uint CTL_S0_REPORTS     = CTL_DW + 3659;
+CONST uint CTL_S0_REPORTS_ZPASS = CTL_DW + 3660;
+CONST uint CTL_S0_REPORT_DRAWS  = CTL_DW + 3661;
+CONST uint CTL_S0_REPORT_LAST   = CTL_DW + 3662;
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).

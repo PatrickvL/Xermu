@@ -64,6 +64,7 @@
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
 #include "host_perf.hpp"
+#include "s0_counter.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -271,7 +272,12 @@ struct PfifoControlBlock {
     // (the GPU parser's flag), [4..7] spare.  (Its coefficients and rows
     // are in the CPU pusher's host memory: Nv2aCpuPusher::eval_scratch.)
     uint32_t evaluator[8];                    // 3648..3655
-    uint32_t reserved_list[440];              // 3656..4095
+    // Statistics for the render-thread design's S0 counters (cumulative,
+    // written by the parser's lane 0): JUMPs (old and new), CALLs,
+    // RETURNs, GET_REPORTs, those with ZPASS counting on, the draws between
+    // reports (sum), stat_draws at the last report; [7] spare.
+    uint32_t stat_s0[8];                      // 3656..3663
+    uint32_t reserved_list[432];              // 3664..4095
     // The batch's further clears: a run of clears without draws in between
     // is one batch (clear_slots of them).  Clear n (from 0) is in clear[]
     // for n = 0, else in clear_list[n - 1], each in the layout of clear[];
@@ -296,6 +302,8 @@ static_assert(offsetof(PfifoControlBlock, clear_slots) == 63 * 4 &&
               offsetof(PfifoControlBlock, clear_list) == 4096 * 4, "mirrored in the shaders");
 static_assert(offsetof(PfifoControlBlock, two_d) == 3600 * 4 &&
               offsetof(PfifoControlBlock, pfb_tiles) == 3632 * 4, "mirrored in the shaders");
+static_assert(offsetof(PfifoControlBlock, stat_s0) == 3656 * 4 &&
+              offsetof(PfifoControlBlock, clear_list) == 4096 * 4, "mirrored in the shaders");
 static_assert(sizeof(PfifoControlBlock) <= GpuBufferLayout::CTL_SIZE, "control block size");
 
 // ============================= Indirect Draw Command =======================
@@ -529,6 +537,13 @@ struct Nv2aVkRenderer {
     bool             host_perf_on     = false;   // (init(): with debug logging; off: no extra clock reads)
     bool             host_perf_info   = false;   // XERMU_HOST_PERF=1: on, logged at info level
     void             host_perf_window();
+    // S0 counters of the render-thread design (nv2a_s0_stats.hpp): render()
+    // calls (and those with work), queue submissions, fence waits, frames
+    // latched for display; and a hook the host-perf window calls (the
+    // frontend's S0 log line, PusherSync::install).
+    S0Counter        s0_renders, s0_renders_work, s0_submits, s0_fence_waits, s0_frames;
+    void           (*s0_window)(void* user) = nullptr;
+    void*            s0_window_user = nullptr;
     Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)
 
     // Pusher iterations (parse → load → draw → store) per submission, and
