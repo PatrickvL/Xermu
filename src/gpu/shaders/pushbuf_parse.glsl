@@ -479,6 +479,11 @@ void carry_begin_dispatch() {
         f = CARRY_INIT;
     }
     if ((f & CARRY_FLIP) != 0u) gpu.data[CTL_CARRY_PARITY] ^= 1u;
+#ifdef NV2A_CPP
+    // (The lag model: the last dispatch reached PUT, but in emulated time
+    // the GPU is still busy with it; Nv2aCpuPusher::carry_busy.)
+    if (cpp_carry_busy) f &= ~CARRY_IDLE;
+#endif
     // The round robin starts over after the pusher ran idle (CarryoverNopDraw:
     // with idle waits around a draw, the next draw inherits from it alone).
     if ((f & CARRY_IDLE) != 0u) gpu.data[CTL_CARRY_SLOT] = 0u;
@@ -542,6 +547,10 @@ void carry_resolve_vertex(uint draw, uint s, uint dst) {
 // with a program that leaves outputs unwritten): at most six program runs.
 void carry_resolve() { PROF_ZONE(PC_CARRY); PROF_COUNT(carry_resolves++);
     if (!carry_pending()) return;
+#ifdef NV2A_CPP
+    // (The lag model: Nv2aCpuPusher::carry_resolve_all.)
+    if (!cpp_carry_resolve_all)
+#endif
     if ((gpu.data[CTL_CARRY_FLAGS] & CARRY_READ) == 0u && !g_end_upload) return;
     uint p = gpu.data[CTL_CARRY_PARITY];
     for (uint k = 0u; k < 6u; k++) {

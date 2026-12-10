@@ -494,6 +494,14 @@ struct Nv2aLagModel {
         r->cpu_parser.fence_log = &fence_buf;
         r->cpu_parser.flip_fill = scan.flip_fill;
         r->cpu_parser.trap_fill = trap_fill;
+        // A run reaches PUT at every kick here, which the parser takes for
+        // the GPU running idle (the vertex output carryover's round robin
+        // starts over, fog_carryover_tests); in emulated time it is idle
+        // only once the last run's effects are committed.
+        r->cpu_parser.carry_busy = !pending.empty();
+        // (And it ends where a kick ends it, not the batch: see
+        // Nv2aCpuPusher::carry_resolve_all.)
+        r->cpu_parser.carry_resolve_all = true;
         fence_buf.clear();
         const uint32_t get0 = p.dma_get, methods0 = c->stat_methods, batches0 = c->stat_batches;
         n.s0.runs_by_cause[cause].add();
@@ -506,6 +514,8 @@ struct Nv2aLagModel {
         r->cpu_parser.fence_log = nullptr;
         r->cpu_parser.flip_fill = false;
         r->cpu_parser.trap_fill = false;
+        r->cpu_parser.carry_busy = false;
+        r->cpu_parser.carry_resolve_all = false;
         s0_after_run(*r, n, p, get0, methods0, batches0);
         if (!agrees(predicted)) {
             n.s0.lag_mismatch.add();

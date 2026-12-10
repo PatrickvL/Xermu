@@ -243,6 +243,8 @@ struct Parser {
     std::vector<Nv2aFenceWrite>* fence_log = nullptr;
     bool cpp_flip_fill = false;
     bool cpp_trap_fill = false;
+    bool cpp_carry_busy = false;
+    bool cpp_carry_resolve_all = false;
     uint pb_fetch32_(uint b, uint g) {
         uint32_t v;
         if (pb_src && pb_src->read(g, v)) return v;
@@ -394,6 +396,8 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->fence_log = fence_log;
         p->cpp_flip_fill = flip_fill;
         p->cpp_trap_fill = trap_fill;
+        p->cpp_carry_busy = carry_busy;
+        p->cpp_carry_resolve_all = carry_resolve_all;
         p->main();
         p->~Parser();
     }

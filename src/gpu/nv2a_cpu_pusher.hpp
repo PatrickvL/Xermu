@@ -73,11 +73,21 @@ struct Nv2aCpuPusher {
     //   - flip_fill: at a flip stall, fetch on into CACHE1 as at a trap
     //     (XERMU_FETCH_FLIP_FILL=1; the scanner's Nv2aStallScanner::flip_fill);
     //   - trap_fill: the pusher waits at a trap (not released): a kick only
-    //     fetches on into CACHE1, up to its depth.
+    //     fetches on into CACHE1, up to its depth;
+    //   - carry_busy: the GPU has not run idle since the last dispatch in
+    //     emulated time (its effects are not committed yet), though that
+    //     dispatch reached PUT: the vertex output carryover's round robin
+    //     goes on (the parser's CARRY_IDLE is dropped);
+    //   - carry_resolve_all: the dispatch ends at a kick, not where the
+    //     batch would: the carried vertex outputs are resolved whenever a
+    //     draw of it wrote them, not only when a draw reads them (or at a
+    //     program upload), since the next dispatch starts afresh.
     const Nv2aFetchSource* fetch = nullptr;
     std::vector<Nv2aFenceWrite>* fence_log = nullptr;
     bool flip_fill = false;
     bool trap_fill = false;
+    bool carry_busy = false;
+    bool carry_resolve_all = false;
 
     // State slots (the renderer's XERMU_VK_STATE_SLOTS, nv2a_state_slots.hpp):
     // with track_writes(true) every state buffer dword a dispatch writes marks
