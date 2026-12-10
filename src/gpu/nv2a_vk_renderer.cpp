@@ -508,6 +508,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
         vkUpdateDescriptorSets(device, 1, &wr, 0, nullptr);
     }
     hz_pages.assign(size_t(size >> 12) / 8 + 1, 0);
+    hz_read_pages.assign(hz_pages.size(), 0);
     hz_marked = false;
 
     xlog::print(xlog::Level::info, "[nv2a_vk] guest RAM (%u MB) %s\n", size >> 20,
@@ -2036,17 +2037,23 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     bool zpass_pending = false;   // a queued batch counts ZPASS pixels
     auto hz_clear = [&] {
         cpu_parser.hazard.active = false;
-        if (hz_marked) std::fill(hz_pages.begin(), hz_pages.end(), uint8_t(0));
+        if (hz_marked) {
+            std::fill(hz_pages.begin(), hz_pages.end(), uint8_t(0));
+            std::fill(hz_read_pages.begin(), hz_read_pages.end(), uint8_t(0));
+        }
         hz_marked = false;
     };
-    // RAM [pa, pa + bytes) (wrapping at the RAM's size): may be written by
-    // a queued batch.
-    auto hz_mark = [&](uint32_t pa, uint64_t bytes) {
+    // RAM [pa, pa + bytes) (wrapping at the RAM's size): may be written
+    // (write) or read by a queued batch.
+    auto hz_mark = [&](uint32_t pa, uint64_t bytes, bool write = true) {
         if (!bytes || hz_pages.empty() || !ram_bytes) return;
         const uint32_t pages = ram_bytes >> 12;
         const uint64_t n = std::min<uint64_t>(((pa & 0xFFFu) + bytes + 0xFFFu) >> 12, pages);
         uint32_t p = (pa & (ram_bytes - 1)) >> 12;
-        for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) hz_pages[p >> 3] |= uint8_t(1u << (p & 7));
+        for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) {
+            if (write) hz_pages[p >> 3] |= uint8_t(1u << (p & 7));
+            hz_read_pages[p >> 3] |= uint8_t(1u << (p & 7));
+        }
         hz_marked = true;
     };
     auto hz_overlaps = [&](uint32_t lo, uint32_t hi) {
@@ -2061,8 +2068,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // The RAM the batch just parsed writes on the GPU: its clears and its
     // surface stores (colour and zeta), each as every byte of rows [0, y1)
     // and columns [0, x1) at 4 bytes per pixel, or the whole swizzled
-    // surface: an upper bound of what surface.comp.glsl writes.
+    // surface: an upper bound of what surface.comp.glsl writes (and its
+    // load reads).  And the RAM its draws read (textures, palettes, vertex
+    // arrays: Nv2aTexCache::watch_sources, collected in hz_reads).
     auto hz_mark_batch = [&] {
+        for (size_t i = 0; i + 1 < hz_reads.size(); i += 2) hz_mark(hz_reads[i], hz_reads[i + 1], false);
+        hz_reads.clear();
         const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
         auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t x1, uint32_t y1) {
             uint64_t bytes;
@@ -2254,6 +2265,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         if (!cpu_pusher) texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
         const uint32_t* host_state = reinterpret_cast<const uint32_t*>(rs);
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
+        hz_reads.clear();
+        if (slotted && !watch_draw_reads)   // (the read ranges only: hooks.gpu_read)
+            texcache.watch_sources(host_state, draws, ram_bytes, 0, 0, 0, 0, false);
         if (watch_draw_reads) {
             // The surfaces the batch loads / stores (the parse's batch_surface
             // and batch_zeta records): a CPU store there while the batch is
@@ -2354,16 +2368,21 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         auto tc_images = [&] {
             if (any_busy()) { ++slot_stats.drain_texcache_images; drain(); }
         };
-        struct HookCtx { decltype(tc_ram)* ram; decltype(tc_images)* images; } hook_ctx{ &tc_ram, &tc_images };
+        auto tc_read = [&](uint32_t pa, uint32_t size) { hz_reads.push_back(pa); hz_reads.push_back(size); };
+        struct HookCtx {
+            decltype(tc_ram)* ram; decltype(tc_images)* images; decltype(tc_read)* read;
+        } hook_ctx{ &tc_ram, &tc_images, &tc_read };
         using Ctx = HookCtx;
         if (slotted) {
             cpu_parser.hazard = {};
             cpu_parser.hazard.pages = hz_pages.data();
+            cpu_parser.hazard.read_pages = hz_read_pages.data();
             cpu_parser.hazard.user = &parser_drain;
             cpu_parser.hazard.drain = [](void* u, bool write) { (*static_cast<decltype(parser_drain)*>(u))(write); };
             texcache.hooks.user = &hook_ctx;
             texcache.hooks.ram_read = [](void* u, uint32_t lo, uint32_t hi) { (*static_cast<Ctx*>(u)->ram)(lo, hi); };
             texcache.hooks.images = [](void* u) { (*static_cast<Ctx*>(u)->images)(); };
+            texcache.hooks.gpu_read = [](void* u, uint32_t pa, uint32_t size) { (*static_cast<Ctx*>(u)->read)(pa, size); };
             texcache.slots_active = true;
         }
         // The next state slot: its last batch done, its stale blocks from

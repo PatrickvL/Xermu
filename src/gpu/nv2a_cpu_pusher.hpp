@@ -91,13 +91,15 @@ struct Nv2aCpuPusher {
         written.assign(on ? (std::size_t(state_dwords) + BLOCK_DWORDS * 64 - 1) / (BLOCK_DWORDS * 64) : 0, 0);
     }
     // RAM hazards while GPU work queued earlier still runs (state slots):
-    // while `active`, a RAM write, and a RAM read of a page set in `pages`
-    // (one bit per 4 KB page: the RAM that work writes), first call
-    // drain(user), which waits for that work and clears `active`.  Inactive:
-    // one predictable branch per RAM access.
+    // while `active`, a RAM read of a page set in `pages` (one bit per 4 KB
+    // page: the RAM that work writes) and a RAM write to a page set in
+    // `read_pages` (the RAM it reads or writes) first call drain(user,
+    // write), which waits for that work and clears `active`.  Inactive: one
+    // predictable branch per RAM access.
     struct RamHazard {
         bool active = false;
         const uint8_t* pages = nullptr;
+        const uint8_t* read_pages = nullptr;
         void (*drain)(void* user, bool write) = nullptr;
         void* user = nullptr;
     };

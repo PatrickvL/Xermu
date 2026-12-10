@@ -396,6 +396,8 @@ struct Nv2aVkRenderer {
     // on the GPU may write (clears, surface stores): a CPU pusher read
     // there, or a texture cache hash, waits for them first.
     std::vector<uint8_t> hz_pages;
+    std::vector<uint8_t> hz_read_pages;                // and the RAM they read (a CPU pusher write there waits)
+    std::vector<uint32_t> hz_reads;                    // the batch's read ranges (pa, size), until queued
     bool             hz_marked      = false;
     // Slot statistics (logged with XERMU_VK_SLOT_STATS=1 at shutdown): waits
     // for in-flight batches by cause.

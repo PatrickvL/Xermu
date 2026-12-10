@@ -207,8 +207,9 @@ struct Parser {
     // RAM dwords (the index wraps at the RAM's size): reads from the RAM
     // the GPU passes see, writes also to the second image when there is
     // one (Nv2aCpuPusher::dispatch's ram_copy).  While GPU work queued
-    // earlier still runs (Nv2aCpuPusher::hazard active), a write, or a read
-    // of a page that work writes, waits for it first.
+    // earlier still runs (Nv2aCpuPusher::hazard active), a read of a page
+    // that work writes, or a write to a page it reads or writes, waits for
+    // it first.
     using Hazard = Nv2aCpuPusher::RamHazard;
     static void hazard_drain(const Hazard* hz, bool write) {
         if (hz->drain) hz->drain(hz->user, write);
@@ -220,7 +221,7 @@ struct Parser {
             return *p;
         }
         RamRef& operator=(uint v) {
-            if (hz->active) hazard_drain(hz, true);
+            if (hz->active && ((hz->read_pages[idx >> 13] >> ((idx >> 10) & 7u)) & 1u) != 0u) hazard_drain(hz, true);
             *p = v; if (q) *q = v; return *this;
         }
         RamRef& operator=(const RamRef& o) { return *this = uint(o); }
