@@ -300,7 +300,8 @@ template <class Exec> void s0_exec_counters(const Exec& e, Nv2aS0Snapshot& o) {
 //   2. the puller (the CPU parser) runs over those dwords now, inline (the
 //      render thread is a later slice); its fence RAM writes are logged;
 //   3. its guest-visible effects (Nv2aPusherEffects, the logged writes)
-//      commit on the device event queue at due = max(now, last due) + LAG.
+//      commit on the device event queue at due = max(now + LAG, last due)
+//      (a FIFO: each input has a latency of LAG; commits stay in order).
 // The pusher's own state (GET, SUBROUTINE, the flip counters, the trap)
 // runs ahead of the committed registers by the pending effects.  The hooks
 // that run the pusher in the sync model read committed state only
@@ -526,7 +527,7 @@ struct Nv2aLagModel {
         Pending pe;
         pe.seq = ++seq;
         pe.input_time = now();
-        pe.due = std::max(pe.input_time, last_due) + lag;
+        pe.due = std::max(pe.input_time + lag, last_due);
         last_due = pe.due;
         pe.incr = incr;
         pe.e = pusher_effects(*r, p);
