@@ -1804,7 +1804,7 @@ bool samples_batch_surface() {
 // parser writes the reason it stopped there, and nothing reads it back.
 CONST uint BE_2D = 5u, BE_CLEAR_SLOTS = 6u, BE_VERTEX_ARRAY = 7u, BE_SURFACE = 8u, BE_CLEAR = 9u,
            BE_REPORT = 10u, BE_PROGRAM = 11u, BE_VSTATE = 12u, BE_CARRY = 13u, BE_SAMPLES = 14u,
-           BE_LIMITS = 15u;
+           BE_LIMITS = 15u, BE_PROGRAM_SAME = 16u;
 uint batch_end_reason(uint subch, uint method, uint d) {
     uint cls = g_cls[subch];
     // A 2D operation works on RAM: the batch's surfaces (and a clear, and a
@@ -1846,9 +1846,12 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // The vertex program is read from the global copy: an upload ends the
     // batch.  Vertex state (registers, constants) is versioned per draw;
     // the batch ends when the versions run out.
+    // (S0: BE_PROGRAM_SAME when the word equals the one it overwrites, or
+    // lies past the 136 slots, where the write is dropped.)
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
+        bool same = vs_program_write_pos >= 136u * 4u || gpu.data[VS_PROGRAM_DW + vs_program_write_pos] == d;
         g_end_upload = true;
-        return BE_PROGRAM;
+        return same ? BE_PROGRAM_SAME : BE_PROGRAM;
     }
     uint n = g_vstate_count;
     if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return BE_VSTATE;

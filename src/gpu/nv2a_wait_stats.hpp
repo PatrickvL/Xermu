@@ -50,13 +50,13 @@ inline const char* nv2a_submit_kind_name(uint32_t k) {
     return k < NS_N ? n[k] : "?";
 }
 
-// Why a parser dispatch (a batch) ended.  1-4 from its status; 5-15 the
+// Why a parser dispatch (a batch) ended.  1-4 from its status; 5-16 the
 // method that ends the batch (pushbuf_parse.glsl batch_end_reason, the
 // CTL_S0_BATCH_END codes); 0 neither (loop budget, MAX_ITERATIONS).
 enum Nv2aBatchEnd : uint32_t {
     NB_OTHER, NB_IDLE, NB_TRAP, NB_FLIP_STALL, NB_DMA_FAULT,
     NB_2D, NB_CLEAR_SLOTS, NB_VERTEX_ARRAY, NB_SURFACE, NB_CLEAR, NB_REPORT, NB_PROGRAM, NB_VSTATE,
-    NB_CARRY, NB_SAMPLES, NB_LIMITS,
+    NB_CARRY, NB_SAMPLES, NB_LIMITS, NB_PROGRAM_SAME,
     NB_N
 };
 
@@ -64,7 +64,7 @@ inline const char* nv2a_batch_end_name(uint32_t b) {
     static const char* const n[NB_N] = {"other", "idle", "trap", "flip-stall", "dma-fault", "2d-op",
                                         "clear-slots", "vertex-array", "surface", "clear-after-draws",
                                         "report", "program-upload", "vstate-full", "carry-read",
-                                        "samples-surface", "limits"};
+                                        "samples-surface", "limits", "program-same"};
     return b < NB_N ? n[b] : "?";
 }
 
