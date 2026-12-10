@@ -1771,23 +1771,29 @@ bool samples_batch_surface() {
     return false;
 }
 
-bool ends_batch(uint subch, uint method, uint d) {
+// Why a method ends the batch (0: it does not).  The codes are the S0
+// counters' (CTL_S0_BATCH_END, Nv2aBatchEnd in nv2a_wait_stats.hpp): the
+// parser writes the reason it stopped there, and nothing reads it back.
+CONST uint BE_2D = 5u, BE_CLEAR_SLOTS = 6u, BE_VERTEX_ARRAY = 7u, BE_SURFACE = 8u, BE_CLEAR = 9u,
+           BE_REPORT = 10u, BE_PROGRAM = 11u, BE_VSTATE = 12u, BE_CARRY = 13u, BE_SAMPLES = 14u,
+           BE_LIMITS = 15u;
+uint batch_end_reason(uint subch, uint method, uint d) {
     uint cls = g_cls[subch];
     // A 2D operation works on RAM: the batch's surfaces (and a clear, and a
     // closed primitive's pending draw) reach it first.
     if (two_d_operation(cls, method))
-        return batch_has_draws || gpu.data[CTL_CLEAR] != 0u ||
-               (gpu.data[CTL_PENDING_KIND] != KIND_NONE && pg_read(NV097_SET_BEGIN_END) == 0u);
-    if (((g_kelvin >> subch) & 1u) == 0u) return false;
+        return (batch_has_draws || gpu.data[CTL_CLEAR] != 0u ||
+                (gpu.data[CTL_PENDING_KIND] != KIND_NONE && pg_read(NV097_SET_BEGIN_END) == 0u)) ? BE_2D : 0u;
+    if (((g_kelvin >> subch) & 1u) == 0u) return 0u;
     // A run of clears is one batch while its slots last (CTL_CLEAR_SLOTS;
     // the clear pass runs before the draws: a clear after draws ends the
     // batch, below).
     if (method == NV097_CLEAR_SURFACE) {
         uint slots = gpu.data[CTL_CLEAR_SLOTS];
         uint used = gpu.data[CTL_CLEAR];
-        if (used >= max(slots, 1u)) return true;
+        if (used >= max(slots, 1u)) return BE_CLEAR_SLOTS;
     }
-    if (!batch_has_draws) return false;
+    if (!batch_has_draws) return 0u;
     // A vertex array bound into RAM the batch has already drawn to: the draw
     // that fetches it must see the store, so the batch ends before the
     // binding (surface_as_vertex_array_tests).  Binding the array -- not the
@@ -1797,45 +1803,52 @@ bool ends_batch(uint subch, uint method, uint d) {
         uint lo = d & 0x0FFFFFFFu;
         if (overlaps(batch_color_range, lo, lo + 4u) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + 4u)))
-            return true;
+            return BE_VERTEX_ARRAY;
     }
     // The surfaces: their offsets are relative to the colour / zeta DMA
     // objects, so a new object moves the surface as much as a new offset
     // (render to texture switches both, one method at a time).
     if ((method >= NV097_SET_SURFACE_CLIP_HORIZONTAL && method <= NV097_SET_SURFACE_ZETA_OFFSET) ||
         method == NV097_SET_CONTEXT_DMA_COLOR || method == NV097_SET_CONTEXT_DMA_ZETA)
-        return pg_read(method) != d;
-    if (method == NV097_CLEAR_SURFACE) return true;
+        return pg_read(method) != d ? BE_SURFACE : 0u;
+    if (method == NV097_CLEAR_SURFACE) return BE_CLEAR;
     // The occlusion count is the draws': they are drawn before it is read
     // or cleared.
-    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return true;
+    if (method == NV097_GET_REPORT || method == NV097_CLEAR_REPORT_VALUE) return BE_REPORT;
     // The vertex program is read from the global copy: an upload ends the
     // batch.  Vertex state (registers, constants) is versioned per draw;
     // the batch ends when the versions run out.
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
         g_end_upload = true;
-        return true;
+        return BE_PROGRAM;
     }
     uint n = g_vstate_count;
-    if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return true;
+    if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) return BE_VSTATE;
     if (method == NV097_SET_BEGIN_END && d != 0u && carry_pending() && carry_reads() != 0u) {
         // A draw reading carried outputs after a draw of the batch: see
         // carry_resolve().
         gpu.data[CTL_CARRY_FLAGS] |= CARRY_READ;
-        return true;
+        return BE_CARRY;
     }
     // (BEGIN_PATCH0 opens the evaluator's primitive, at most 16 x 16 x 6
     // immediate vertices: see "The evaluator".)
     if ((method == NV097_SET_BEGIN_END && d != 0u) || method == NV097_SET_BEGIN_PATCH0) {
         if (!g_samples_known) {
-            if (samples_batch_surface()) return true;
+            if (samples_batch_surface()) return BE_SAMPLES;
             g_samples_known = true;
         }
-        return gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
-               gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
-               gpu.data[CTL_SCRATCH_COUNT] >= MAX_SCRATCH / 2u;
+        return (gpu.data[CTL_DRAW_COUNT] >= MAX_DRAWS - 64u ||
+                gpu.data[CTL_IMM_COUNT] >= MAX_IMMEDIATE / 2u ||
+                gpu.data[CTL_SCRATCH_COUNT] >= MAX_SCRATCH / 2u) ? BE_LIMITS : 0u;
     }
-    return false;
+    return 0u;
+}
+
+bool ends_batch(uint subch, uint method, uint d) {
+    uint r = batch_end_reason(subch, method, d);
+    if (r == 0u) return false;
+    gpu.data[CTL_S0_BATCH_END] = r;
+    return true;
 }
 
 uint pitch_reg_zeta() { return pg_read(NV097_SET_SURFACE_PITCH) >> 16; }
@@ -1939,6 +1952,7 @@ void parse_begin() {
     batch_color_range = uvec2(0u);
     batch_zeta_range = uvec2(0u);
     gpu.data[CTL_DRAW_COUNT] = 0u;
+    gpu.data[CTL_S0_BATCH_END] = 0u;
     // A primitive left open by the previous dispatch keeps its vertices
     // (scratch / immediate records) where they are, and goes on there.
     uint carried = gpu.data[CTL_PENDING_KIND];
@@ -2109,7 +2123,10 @@ bool parse_run() { PROF_ZONE(PC_WALK);
             // run out.
             if (batch_has_draws) {
                 uint n = g_vstate_count;
-                if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) break;
+                if ((n & 0xFFFFu) >= MAX_VSTATE - 1u || (n >> 16) >= MAX_VSTATE - 1u) {
+                    gpu.data[CTL_S0_BATCH_END] = BE_VSTATE;
+                    break;
+                }
             }
             budget--;
             if (queued) {

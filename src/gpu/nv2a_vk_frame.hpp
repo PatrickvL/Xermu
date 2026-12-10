@@ -272,6 +272,15 @@ inline Nv2aS0Snapshot s0_snapshot(const Nv2aVkRenderer& r, const Nv2aState& nv) 
     o.write_flushes = nv.write_flushes;
     o.renders = r.s0_renders.get(); o.renders_work = r.s0_renders_work.get(); o.submits = r.s0_submits.get();
     o.fence_waits = r.s0_fence_waits.get(); o.frames = r.s0_frames.get();
+    for (uint32_t k = 0; k < NW_N; ++k) { o.waits[k] = r.s0_waits[k].get(); o.wait_ns[k] = r.s0_wait_ns[k].get(); }
+    for (uint32_t k = 0; k < NS_N; ++k) {
+        o.submit_kind[k] = r.s0_submit_kind[k].get();
+        o.submit_gpu_ns[k] = r.s0_submit_gpu_ns[k].get();
+    }
+    for (uint32_t k = 0; k < NB_N; ++k) {
+        o.batch_end[k] = r.s0_batch_end[k].get();
+        o.batch_end_raster[k] = r.s0_batch_end_raster[k].get();
+    }
     if (const PfifoControlBlock* c = r.state_ptr ? const_cast<Nv2aVkRenderer&>(r).ctl() : nullptr) {
         o.jumps = c->stat_s0[0]; o.calls = c->stat_s0[1]; o.returns = c->stat_s0[2];
         o.reports = c->stat_s0[3]; o.reports_zpass = c->stat_s0[4]; o.report_draws = c->stat_s0[5];

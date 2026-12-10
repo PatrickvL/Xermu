@@ -1877,6 +1877,18 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     // device is lost.  Each submission signals its serial on the timeline
     // semaphore (when there is one) and its slot's fence (GpuTimeline).
     uint64_t sub_serial[SUBMIT_SLOTS] = {};   // the submission slots' serials
+    // The S0 split (nv2a_wait_stats.hpp): what the next submission carries,
+    // and why the next wait is needed.  Counters only.
+    uint32_t s0_kind = NS_RT_INIT, s0_cause = NW_RT_INIT;
+    auto s0_waited = [&](std::chrono::steady_clock::time_point t0) {
+        s0_wait_ns[s0_cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                     std::chrono::steady_clock::now() - t0).count()));
+    };
+    auto s0_parsed = [&](bool raster_work) {
+        const uint32_t e = nv2a_batch_end_of(ctl()->status, ctl()->stat_s0[7]);
+        s0_batch_end[e].add();
+        if (raster_work) s0_batch_end_raster[e].add();
+    };
     auto submit_slot = [&](uint32_t s) -> bool {
         if (gpu_fault::device_lost()) return false;
         const uint64_t serial = timeline.submitted + 1;
@@ -1895,6 +1907,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         }
         vkResetFences(device, 1, &slot_fences[s]);
         s0_submits.add();
+        s0_submit_kind[s0_kind].add();
         const VkResult sr = vkQueueSubmit(queue, 1, &si, slot_fences[s]);
         if (sr == VK_ERROR_DEVICE_LOST) { gpu_fault::report_device_lost("the NV2A renderer's vkQueueSubmit"); return false; }
         vk_check(sr, "submit");
@@ -1922,12 +1935,14 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         VkResult r = vkGetSemaphoreCounterValue(device, timeline.sem, &v);
         if (r == VK_SUCCESS && v >= serial) { timeline.completed = v; return; }
         s0_fence_waits.add();
+        s0_waits[s0_cause].add();
+        const auto t_s0 = std::chrono::steady_clock::now();
         if (r == VK_SUCCESS && spin_ns > 0) {
             const auto t0 = std::chrono::steady_clock::now();
             for (;;) {
                 r = vkGetSemaphoreCounterValue(device, timeline.sem, &v);
                 if (r != VK_SUCCESS) break;
-                if (v >= serial) { timeline.completed = v; return; }
+                if (v >= serial) { timeline.completed = v; s0_waited(t_s0); return; }
                 if (std::chrono::steady_clock::now() - t0 >= std::chrono::nanoseconds(spin_ns)) break;
             }
         }
@@ -1948,17 +1963,20 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (wr == VK_SUCCESS) timeline.completed = std::max(timeline.completed, serial);
             break;
         }
+        s0_waited(t_s0);
     };
     auto wait_slot = [&](uint32_t s) {
         if (timeline.sem) { wait_timeline(sub_serial[s]); return; }
         const VkResult f0 = vkGetFenceStatus(device, slot_fences[s]);
         if (f0 == VK_SUCCESS) return;
         s0_fence_waits.add();
+        s0_waits[s0_cause].add();
+        const auto t_s0 = std::chrono::steady_clock::now();
         if (spin_ns > 0 && f0 == VK_NOT_READY) {
             const auto t0 = std::chrono::steady_clock::now();
             for (;;) {
                 const VkResult fr = vkGetFenceStatus(device, slot_fences[s]);
-                if (fr == VK_SUCCESS) return;
+                if (fr == VK_SUCCESS) { s0_waited(t_s0); return; }
                 if (fr != VK_NOT_READY) break;
                 if (std::chrono::steady_clock::now() - t0 >= std::chrono::nanoseconds(spin_ns)) break;
             }
@@ -1974,6 +1992,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             else vk_check(wr, "fence wait");
             break;
         }
+        s0_waited(t_s0);
     };
     VkCommandBufferBeginInfo bi = {};
     bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
@@ -2117,6 +2136,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     uint32_t ts_base = 0;   // the recording slot's first timestamp
     struct Flight {
         bool busy = false, split = false;
+        uint32_t kind = NS_RT_INIT;   // (S0: what it carries)
         uint32_t taken = 0;   // a raster part's list vertices (0: not a raster part)
         DrawRange range;
     };
@@ -2155,6 +2175,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             vkGetQueryPoolResults(device, submit_ts_pool, b + 2, 1, 8, &ts[2], 8, qf) == VK_SUCCESS) {
             total_ns = double((ts[2] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
             host_perf.add_gpu(total_ns);
+            s0_submit_gpu_ns[f.kind].add(uint64_t(total_ns));
             parse_ns = total_ns;   // (without a raster part: all of it)
             if (f.split && vkGetQueryPoolResults(device, submit_ts_pool, b + 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
                 raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
@@ -2200,6 +2221,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     auto submission = [&](uint32_t slots, auto&& record, bool wait = true, uint32_t taken = 0,
                           const DrawRange* range = nullptr) {
         const uint32_t s = next_slot;
+        s0_cause = NW_CMD_SLOT;
         complete(s);   // the slot's previous submission (the oldest)
         cmd_render = cmd_slots[s];
         frame_fence = slot_fences[s];
@@ -2224,6 +2246,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         const auto t_measure = measure_gpu ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
         if (submit_slot(s)) {
             flight[s].busy = true;
+            flight[s].kind = s0_kind;
             flight[s].split = split;
             flight[s].taken = taken;
             if (range) flight[s].range = *range;
@@ -2232,6 +2255,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         next_slot = (s + 1) % SUBMIT_SLOTS;
         // (Auto's GPU measurement times whole submissions: unpipelined.)
         if (wait || submit_depth < 2 || measure_gpu) {
+            // (A GPU parse in it: the CPU reads its result.)
+            const bool parsed = !cpu_pusher && (s0_kind == NS_GPU_PARSE || s0_kind == NS_GPU_BATCHED ||
+                                                (s0_kind == NS_BATCH_LAST && slots > 1));
+            s0_cause = measure_gpu ? NW_AUTO_MEASURE : parsed ? NW_GPU_PARSE : NW_BATCH_END;
             drain();
         } else {
             raster_ns = parse_ns = total_ns = -1;
@@ -2314,6 +2341,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const bool load = r.first == 0 && r.head == 0, store = d >= draws;
             // The last part waits for all of the batch's parts (see
             // submission); with state slots it does not (see slotted).
+            s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
             submission(store ? 1 + last(~0u) : 1, [&] {
                 record_iteration(cmd_render, 0, false, true, &r, load, store);
                 raster_done();
@@ -2322,6 +2350,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (store && last(~0u)) adapt_parse();   // (when it parsed)
         } while (d < draws && !gpu_fault::device_lost());
         if (!slotted || gpu_fault::device_lost()) {
+            s0_cause = NW_BATCH_END;
             drain();   // (a lost device ends the loop early)
         } else if (any_busy()) {
             // Queued: what later parses and texture hashes must wait for.
@@ -2360,13 +2389,18 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // The waits the parse and the texture cache may need (see slotted).
         auto parser_drain = [&](bool write) {
             ++(write ? slot_stats.drain_ram_write : slot_stats.drain_ram_read);
+            s0_cause = write ? NW_HZ_RAM_WRITE : NW_HZ_RAM_READ;
             drain();
         };
         auto tc_ram = [&](uint32_t lo, uint32_t hi) {
-            if (cpu_parser.hazard.active && hz_overlaps(lo, hi)) { ++slot_stats.drain_texcache_ram; drain(); }
+            if (cpu_parser.hazard.active && hz_overlaps(lo, hi)) {
+                ++slot_stats.drain_texcache_ram;
+                s0_cause = NW_TEX_HASH;
+                drain();
+            }
         };
         auto tc_images = [&] {
-            if (any_busy()) { ++slot_stats.drain_texcache_images; drain(); }
+            if (any_busy()) { ++slot_stats.drain_texcache_images; s0_cause = NW_TEX_IMAGES; drain(); }
         };
         auto tc_read = [&](uint32_t pa, uint32_t size) { hz_reads.push_back(pa); hz_reads.push_back(size); };
         struct HookCtx {
@@ -2389,7 +2423,8 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // the host copy, the control fields others write from the current
         // slot (after the GPU's zpass count, when a queued batch counts).
         auto switch_slot = [&](uint32_t b) {
-            if (zpass_pending) { ++slot_stats.drain_zpass; drain(); zpass_pending = false; }
+            if (zpass_pending) { ++slot_stats.drain_zpass; s0_cause = NW_ZPASS; drain(); zpass_pending = false; }
+            s0_cause = NW_STATE_SLOT;
             if (complete_to(slot_serial[b])) ++slot_stats.drain_slot_reuse;
             slot_sync.sync(b, cpu_parser.host_state());
             slot_sync.copy_ranges(state_slot, b, cpu_parser.refresh, cpu_parser.refresh_n);
@@ -2423,13 +2458,16 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 if (!ram_mirror) c->dirty_count = 0;
             }
             ++parses;
-            if (const uint32_t draws = raster_work(); draws != ~0u)
+            const uint32_t draws = raster_work();
+            s0_parsed(draws != ~0u);
+            if (draws != ~0u)
                 raster_parts(draws, [](uint32_t) { return 0u; });
             if (slotted) slot_serial[state_slot] = timeline.submitted;
             trace_submit(parses - 1);
         }
         if (slotted) {
             // All done; slot 0 the current one again, up to date.
+            s0_cause = NW_RENDER_END;
             drain();
             zpass_pending = false;
             if (cpu_parser.host_state()) {
@@ -2463,11 +2501,13 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (draws != ~0u) {
                 raster_parts(draws, next_parse);
             } else {
+                s0_kind = NS_GPU_PARSE;
                 submission(1, [&] { next_parse(0); });
                 adapt_parse();
             }
             parses += parse;
             pending = parse ? raster_work() : ~0u;
+            if (parse) s0_parsed(pending != ~0u);
             trace_submit(submit++);
         }
     } else {
@@ -2491,14 +2531,17 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             const bool split = iterations == 1;
             c->clear_slots = split ? PfifoControlBlock::CLEAR_SLOTS : 1;
             const uint32_t n = std::min(iterations, MAX_ITERATIONS - parses);
+            s0_kind = split ? NS_GPU_PARSE : NS_GPU_BATCHED;
             submission(n, [&] {
                 for (uint32_t i = 0; i < n; ++i)
                     record_iteration(cmd_render, i, true, !split);
             });
             parses += n;
             double longest = total_ns;
+            if (!split) s0_parsed(true);   // (the last of the n)
             if (split) {
                 adapt_parse();
+                s0_parsed(raster_work() != ~0u);
                 if (const uint32_t draws = raster_work(); draws != ~0u) {
                     raster_parts(draws, [](uint32_t) { return 0u; });
                     longest = std::max(longest, total_ns);

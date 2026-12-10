@@ -319,6 +319,7 @@ CONST uint CTL_S0_REPORTS     = CTL_DW + 3659;
 CONST uint CTL_S0_REPORTS_ZPASS = CTL_DW + 3660;
 CONST uint CTL_S0_REPORT_DRAWS  = CTL_DW + 3661;
 CONST uint CTL_S0_REPORT_LAST   = CTL_DW + 3662;
+CONST uint CTL_S0_BATCH_END     = CTL_DW + 3663; // why the dispatch's batch ended (BE_*, pushbuf_parse.glsl)
 CONST uint CTL_CLEAR_LIST     = CTL_DW + 4096; // [255][16], see PfifoControlBlock::clear_list
 // Outputs that carry over: oFog (texture coordinates do not:
 // texcoord_carryover_tests show (0, 0, 0, 1) for an unwritten oT0 / oT3).

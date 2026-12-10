@@ -66,6 +66,7 @@
 #include "nv2a_fs_key.hpp"
 #include "host_perf.hpp"
 #include "s0_counter.hpp"
+#include "nv2a_wait_stats.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -586,6 +587,12 @@ struct Nv2aVkRenderer {
     // latched for display; and a hook the host-perf window calls (the
     // frontend's S0 log line, PusherSync::install).
     S0Counter        s0_renders, s0_renders_work, s0_submits, s0_fence_waits, s0_frames;
+    // The same, split (nv2a_wait_stats.hpp): waits by cause (count, host ns
+    // waited), submissions by kind (count, GPU ns when timed), parser
+    // dispatches by why they ended (all, and those with raster work).
+    S0Counter        s0_waits[NW_N], s0_wait_ns[NW_N];
+    S0Counter        s0_submit_kind[NS_N], s0_submit_gpu_ns[NS_N];
+    S0Counter        s0_batch_end[NB_N], s0_batch_end_raster[NB_N];
     void           (*s0_window)(void* user) = nullptr;
     void*            s0_window_user = nullptr;
     Nv2aVkProfiler   profiler;                         // XERMU_GPU_PROFILE (off: no queries)

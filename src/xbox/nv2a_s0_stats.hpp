@@ -13,6 +13,7 @@
 #pragma once
 
 #include "gpu/s0_counter.hpp"
+#include "gpu/nv2a_wait_stats.hpp"
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -151,6 +152,9 @@ struct Nv2aS0Snapshot {
     uint64_t pb_stores[Nv2aS0Stats::STORE_N] = {};
     uint64_t lag_inputs = 0, lag_commits = 0, lag_commits_early = 0, lag_barriers = 0, lag_mismatch = 0;
     uint64_t lag_fetched = 0, lag_ticks_sum = 0;
+    uint64_t waits[NW_N] = {}, wait_ns[NW_N] = {};
+    uint64_t submit_kind[NS_N] = {}, submit_gpu_ns[NS_N] = {};
+    uint64_t batch_end[NB_N] = {}, batch_end_raster[NB_N] = {};
 
     // cur - prev, field by field (the maxima are kept as they are).
     Nv2aS0Snapshot delta(const Nv2aS0Snapshot& prev) const {
@@ -238,6 +242,46 @@ struct Nv2aS0Snapshot {
                  (unsigned long long)fence_waits, (unsigned long long)frames, (unsigned long long)flips,
                  ratio(renders_work, flips), ratio(submits, flips), ratio(fence_waits, flips));
         line(buf);
+        {
+            const double fl = flips ? double(flips) : 1.0;
+            uint64_t n = 0, ns = 0;
+            for (uint32_t k = 0; k < NW_N; ++k) { n += waits[k]; ns += wait_ns[k]; }
+            snprintf(buf, sizeof buf, "GPU waits %llu (%.2f per flip, %.1f ms waited) by cause:", (unsigned long long)n,
+                     double(n) / fl, double(ns) * 1e-6);
+            std::string s = buf;
+            for (uint32_t k = 0; k < NW_N; ++k) {
+                if (!waits[k]) continue;
+                snprintf(buf, sizeof buf, " %s %llu (%.2f, %.1f ms)", nv2a_wait_cause_name(k),
+                         (unsigned long long)waits[k], double(waits[k]) / fl, double(wait_ns[k]) * 1e-6);
+                s += buf;
+            }
+            line(s);
+            n = ns = 0;
+            for (uint32_t k = 0; k < NS_N; ++k) { n += submit_kind[k]; ns += submit_gpu_ns[k]; }
+            snprintf(buf, sizeof buf, "submissions %llu (%.2f per flip, GPU %.1f ms timed) by kind:", (unsigned long long)n,
+                     double(n) / fl, double(ns) * 1e-6);
+            s = buf;
+            for (uint32_t k = 0; k < NS_N; ++k) {
+                if (!submit_kind[k]) continue;
+                snprintf(buf, sizeof buf, " %s %llu (%.2f, GPU %.1f ms)", nv2a_submit_kind_name(k),
+                         (unsigned long long)submit_kind[k], double(submit_kind[k]) / fl, double(submit_gpu_ns[k]) * 1e-6);
+                s += buf;
+            }
+            line(s);
+            n = 0;
+            uint64_t nr = 0;
+            for (uint32_t k = 0; k < NB_N; ++k) { n += batch_end[k]; nr += batch_end_raster[k]; }
+            snprintf(buf, sizeof buf, "parses %llu (%.2f per flip; with raster work %llu, %.2f) by end:",
+                     (unsigned long long)n, double(n) / fl, (unsigned long long)nr, double(nr) / fl);
+            s = buf;
+            for (uint32_t k = 0; k < NB_N; ++k) {
+                if (!batch_end[k]) continue;
+                snprintf(buf, sizeof buf, " %s %llu/%llu", nv2a_batch_end_name(k), (unsigned long long)batch_end[k],
+                         (unsigned long long)batch_end_raster[k]);
+                s += buf;
+            }
+            line(s);
+        }
         if (lag_inputs) {
             snprintf(buf, sizeof buf,
                      "lag model: inputs %llu, commits %llu (early at a barrier %llu, %.0f device ticks after the "
