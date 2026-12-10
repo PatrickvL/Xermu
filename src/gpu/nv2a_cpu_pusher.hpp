@@ -88,6 +88,10 @@ struct Nv2aCpuPusher {
     bool trap_fill = false;
     bool carry_busy = false;
     bool carry_resolve_all = false;
+    // A texture's RAM extent from its format (pushbuf_parse.glsl
+    // tex_extent(); the renderer's XERMU_TEX_EXTENT, default on).  Off: the
+    // old bound, which counts a swizzled texture's stale linear rectangle.
+    bool tex_extent_by_format = true;
 
     // State slots (the renderer's XERMU_VK_STATE_SLOTS, nv2a_state_slots.hpp):
     // with track_writes(true) every state buffer dword a dispatch writes marks

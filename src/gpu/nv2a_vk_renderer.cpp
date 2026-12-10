@@ -1218,8 +1218,11 @@ void Nv2aVkRenderer::need_parser_pipeline() {
     if (counted) pipeline_weight_total += spv_pushbuf_parse_comp_size;
     // Specialization constant 0: the workgroup size (parser_lanes).
     start_pipeline_build("push buffer parser", spv_pushbuf_parse_comp_size, &pushbuf_pipeline, [this, counted] {
-        const VkSpecializationMapEntry lanes_entry = { 0, 0, sizeof(uint32_t) };
-        const VkSpecializationInfo lanes_spec = { 1, &lanes_entry, sizeof(uint32_t), &parser_lanes };
+        // Specialization constant 1: TEX_EXTENT_BY_FORMAT (XERMU_TEX_EXTENT).
+        const VkSpecializationMapEntry lanes_entry[2] = { { 0, 0, sizeof(uint32_t) },
+                                                          { 1, sizeof(uint32_t), sizeof(VkBool32) } };
+        const uint32_t spec_data[2] = { parser_lanes, cpu_parser.tex_extent_by_format ? VK_TRUE : VK_FALSE };
+        const VkSpecializationInfo lanes_spec = { 2, lanes_entry, sizeof spec_data, spec_data };
         VkPipeline p = create_compute_pipeline(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
         if (counted) pipeline_weight_done.fetch_add(spv_pushbuf_parse_comp_size, std::memory_order_acq_rel);
         return p;
@@ -1330,6 +1333,12 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         // XERMU_VK_PIPELINED_RASTER=0 keeps the batched submissions.
         pipelined_raster = true;
         if (const char* e = getenv("XERMU_VK_PIPELINED_RASTER")) pipelined_raster = *e == '1';
+        // XERMU_TEX_EXTENT=0: the parser's old texture extent bound (see
+        // pushbuf_parse.glsl tex_extent()), both parsers.
+        if (const char* e = getenv("XERMU_TEX_EXTENT"); e && *e == '0') {
+            cpu_parser.tex_extent_by_format = false;
+            xlog::print(xlog::Level::info, "[nv2a_vk] texture extent: the old bound (XERMU_TEX_EXTENT=0)\n");
+        }
         if (pipelined_raster)
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
     }

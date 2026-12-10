@@ -30,6 +30,10 @@
 #ifndef NV2A_CPP   // (C++: PARSE_LANES 1, see nv2a_cpu_pusher.cpp)
 layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 #define PARSE_LANES gl_WorkGroupSize.x
+// Specialization constant 1 (the renderer's XERMU_TEX_EXTENT; C++: the
+// Nv2aCpuPusher::tex_extent_by_format member): a texture's RAM extent from
+// its format (see tex_extent()).
+layout(constant_id = 1) const bool TEX_EXTENT_BY_FORMAT = true;
 #endif
 
 // ===================== Registers in shared memory ==========================
@@ -1747,9 +1751,37 @@ bool flip_stalled() {
 // Does a texture stage of the next draw read RAM that the batch has drawn
 // to (render to texture, then sample it without changing the surface)?
 // Then the batch ends first, so that its surfaces are in RAM.  The texture's
-// extent is level 0 at 4 bytes per texel (an over-estimate only splits a
-// batch needlessly).
+// extent: tex_extent() (an over-estimate only splits a batch needlessly).
 bool overlaps(uvec2 r, uint lo, uint hi) { return lo < r.y && r.x < hi; }
+#include "nv2a_texfmt.glsl"
+// A stage's texture RAM, from its offset: an upper bound of what its levels
+// and faces cover (nv2a_texdecode.glsl's layout).  Linear formats: pitch ×
+// height (IMAGE_RECT, CONTROL1).  Swizzled and compressed: level 0 at 4
+// bytes per texel (each dimension doubled, at least 16, with a border), the
+// mipmap chain below twice that plus, with a border, a 16-texel level per
+// level and a DXT block's worth per level; a cube map's six 128-byte
+// aligned faces below eight chains.
+// TEX_EXTENT_BY_FORMAT false (XERMU_TEX_EXTENT=0): the larger of level 0 at
+// 4 bytes per texel and pitch × height for every format -- also for a
+// swizzled texture, whose CONTROL1 pitch and IMAGE_RECT are left from an
+// earlier linear one (Zapper in-game: a 640x480 linear rectangle over the
+// colour surface ended the batch at nearly every textured draw).
+uint tex_extent(uint fmt, uint rect, uint pitch) {
+    uint lu = (fmt >> 20) & 0xFu, lv = (fmt >> 24) & 0xFu, lp = (fmt >> 28) & 0xFu;
+    if (!TEX_EXTENT_BY_FORMAT) return max(4u << min(lu + lv + lp, 24u), pitch * (rect & 0xFFFFu));
+    if (nv_fmt_linear((fmt >> 8) & 0xFFu)) return max(pitch, (rect >> 16) * 4u) * max(rect & 0xFFFFu, 1u);
+    uint levels = (fmt >> 16) & 0xFu;
+    bool three_d = ((fmt >> 4) & 0xFu) == 3u;
+    uint extra = levels * 16u + 256u;   // (DXT: at least a block per level)
+    if ((fmt & 8u) == 0u) {   // bordered: a level of s texels is stored as the power of two >= s + 8
+        lu = max(lu + 1u, 4u);
+        lv = max(lv + 1u, 4u);
+        if (three_d) lp = max(lp + 1u, 4u);
+        extra += levels * (three_d ? 16384u : 1024u);
+    }
+    uint chain = (1u << min(2u + lu + lv + lp + 1u, 27u)) + extra;
+    return (fmt & 4u) != 0u ? chain * 8u : chain;
+}
 bool samples_batch_surface() {
     uint modes = pg_read(NV097_SET_SHADER_STAGE_PROGRAM);
     for (uint t = 0u; t < 4u; t++) {
@@ -1758,12 +1790,8 @@ bool samples_batch_surface() {
             (pg_read(NV097_SET_TEXTURE_CONTROL0 + stage) & 0x40000000u) == 0u)
             continue;
         uint lo = pg_read(NV097_SET_TEXTURE_OFFSET + stage) & ram_mask();
-        uint fmt = pg_read(NV097_SET_TEXTURE_FORMAT + stage);
-        uint rect = pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage);
-        uint pitch = pg_read(NV097_SET_TEXTURE_CONTROL1 + stage) >> 16;
-        // Swizzled size (log2 U, V, P), or the linear one (pitch × height).
-        uint bytes = 4u << min(((fmt >> 20) & 0xFu) + ((fmt >> 24) & 0xFu) + ((fmt >> 28) & 0xFu), 24u);
-        bytes = max(bytes, pitch * (rect & 0xFFFFu));
+        uint bytes = tex_extent(pg_read(NV097_SET_TEXTURE_FORMAT + stage), pg_read(NV097_SET_TEXTURE_IMAGE_RECT + stage),
+                                pg_read(NV097_SET_TEXTURE_CONTROL1 + stage) >> 16);
         if (overlaps(batch_color_range, lo, lo + bytes) ||
             (batch_uses_zeta && overlaps(batch_zeta_range, lo, lo + bytes)))
             return true;

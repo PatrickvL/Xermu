@@ -245,6 +245,8 @@ struct Parser {
     bool cpp_trap_fill = false;
     bool cpp_carry_busy = false;
     bool cpp_carry_resolve_all = false;
+    // (Specialization constant 1 of the GPU build.)
+    bool TEX_EXTENT_BY_FORMAT = true;
     uint pb_fetch32_(uint b, uint g) {
         uint32_t v;
         if (pb_src && pb_src->read(g, v)) return v;
@@ -398,6 +400,7 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         p->cpp_trap_fill = trap_fill;
         p->cpp_carry_busy = carry_busy;
         p->cpp_carry_resolve_all = carry_resolve_all;
+        p->TEX_EXTENT_BY_FORMAT = tex_extent_by_format;
         p->main();
         p->~Parser();
     }
