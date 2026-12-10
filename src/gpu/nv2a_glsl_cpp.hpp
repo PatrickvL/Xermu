@@ -129,6 +129,10 @@ inline float max(float a, float b) { return a < b ? b : a; }
 inline uint clamp(uint x, uint a, uint b) { return min(max(x, a), b); }
 inline int clamp(int x, int a, int b) { return min(max(x, a), b); }
 inline float clamp(float x, float a, float b) { return min(max(x, a), b); }
+// round(x): GLSL leaves the direction of a .5 to the implementation; this is
+// std::round's (away from zero).  A float overload, so a shared shader's
+// round(float) stays in float (no promotion to C's double round).
+inline float round(float x) { return std::round(x); }
 inline uvec2 min(uvec2 a, uvec2 b) { return uvec2(min(a.x, b.x), min(a.y, b.y)); }
 inline uvec2 max(uvec2 a, uvec2 b) { return uvec2(max(a.x, b.x), max(a.y, b.y)); }
 inline uvec4 min(uvec4 a, uvec4 b) { return uvec4(min(a.x, b.x), min(a.y, b.y), min(a.z, b.z), min(a.w, b.w)); }
