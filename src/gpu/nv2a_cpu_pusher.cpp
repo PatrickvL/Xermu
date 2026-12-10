@@ -25,6 +25,7 @@
 //                 dispatch) are copies of tables built once per process.
 // ---------------------------------------------------------------------------
 #include "nv2a_cpu_pusher.hpp"
+#include "nv2a_fetch.hpp"
 #include "nv2a_glsl_cpp.hpp"
 
 #include <atomic>
@@ -154,6 +155,11 @@ void prof_print() {
     if (g_prof.on) g_prof.dw[prof_kind_ == PC_SIDE ? PD_SIDE : prof_kind_ == PC_PAYLOAD ? PD_PAYLOAD : PD_STATE]++; \
     Zone zone_(prof_kind_)
 #define shared
+// The lag model's hooks (Nv2aCpuPusher::fetch, fence_log): the source's push
+// buffer reads and fence writes (see pushbuf_parse.glsl, where the GPU build
+// defines them as plain RAM accesses).
+#define PB_FETCH32(b, g) pb_fetch32_(b, g)
+#define fence_write32(a, v) fence_write32_(a, v)
 #define PARSE_LANES 1u
 #define gl_LocalInvocationIndex 0u
 
@@ -211,6 +217,20 @@ struct Parser {
     // The evaluator's working set (pushbuf_parse.glsl EV_*): host memory
     // only, Nv2aCpuPusher::eval_scratch.
     uint* eval_mem = nullptr;
+    // The lag model's hooks (Nv2aCpuPusher::fetch, fence_log, flip_fill).
+    const Nv2aFetchSource* pb_src = nullptr;
+    std::vector<Nv2aFenceWrite>* fence_log = nullptr;
+    bool cpp_flip_fill = false;
+    bool cpp_trap_fill = false;
+    uint pb_fetch32_(uint b, uint g) {
+        uint32_t v;
+        if (pb_src && pb_src->read(g, v)) return v;
+        return ram_read32(b + g);
+    }
+    void fence_write32_(uint a, uint v) {
+        if (fence_log) { fence_log->push_back(Nv2aFenceWrite{a & ram_mask(), v}); return; }
+        ram_write32(a, v);
+    }
 
     // GLSL's barriers and atomics: one lane.
     static void barrier() {}
@@ -345,6 +365,10 @@ void Nv2aCpuPusher::dispatch(uint32_t* state, uint8_t* ram, uint32_t ram_bytes, 
         Parser* p = new (storage) Parser(shadow.data(), state, ram, ram_bytes, ram_copy);
         p->frame_id = frame_id;
         p->eval_mem = eval_scratch;
+        p->pb_src = fetch;
+        p->fence_log = fence_log;
+        p->cpp_flip_fill = flip_fill;
+        p->cpp_trap_fill = trap_fill;
         p->main();
         p->~Parser();
     }

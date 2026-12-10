@@ -140,10 +140,20 @@ void const_dirty(uint i) { vstate_consts_dirty = true; g_vconst_dirty_pages |= 1
 // processed).  Dropped when the parser writes RAM.
 uint g_la_get = 0xFFFFFFFFu, g_la_val = 0u;
 uint pb_base = 0u;
+// The push buffer dword at GET offset g, and the fence writes (semaphore
+// releases, notifiers, reports): plain RAM accesses here.  The CPU build
+// can take the dwords from what the CPU thread fetched at the input event
+// and log the fence writes for their commit (the lag model,
+// Nv2aCpuPusher::fetch / fence_log); these macros expand to the same tokens
+// as before for the GPU build.
+#ifndef NV2A_CPP
+#define PB_FETCH32(b, g) ram_read32(b + g)
+#define fence_write32 ram_write32
+#endif
 uint pb_read(uint g) {
-    uint v = g == g_la_get ? g_la_val : ram_read32(pb_base + g);
+    uint v = g == g_la_get ? g_la_val : PB_FETCH32(pb_base, g);
     g_la_get = g + 4u;
-    g_la_val = ram_read32(pb_base + g + 4u);
+    g_la_val = PB_FETCH32(pb_base, g + 4u);
     return v;
 }
 void pb_ram_written() { g_la_get = 0xFFFFFFFFu; }
@@ -846,7 +856,7 @@ void m2m_copy(uint subch) {
     uint handle = gpu.data[CTL_NOTIFIER + subch];
     if (handle != 0u) {
         uint entry = (dma_handle_base(handle) + 16u) & ram_mask();
-        ram_write32(entry + 12u, 0u);   // status 0 = completed
+        fence_write32(entry + 12u, 0u);   // status 0 = completed
         mark_dirty(entry + 12u, 4u);
         pb_ram_written();
     }
@@ -1592,10 +1602,10 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint ctx = pg_read(NV097_SET_CONTEXT_DMA_REPORT);
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + (d & 0x00FFFFFFu)) & ram_mask() & ~3u;
-            ram_write32(a + 0u, 0x44556677u);
-            ram_write32(a + 4u, 0x00112233u);
-            ram_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
-            ram_write32(a + 12u, 0u);
+            fence_write32(a + 0u, 0x44556677u);
+            fence_write32(a + 4u, 0x00112233u);
+            fence_write32(a + 8u, (d >> 24) == 1u ? gpu.data[CTL_ZPASS_COUNT] : 0u);
+            fence_write32(a + 12u, 0u);
             mark_dirty(a, 16u);
             pb_ram_written();
         }
@@ -1606,7 +1616,7 @@ void kelvin_method(uint method, uint d, uint addr) {
         uint ctx = gpu.data[CTL_SEM_CTX];
         if (ctx != 0u) {
             uint a = (dma_handle_base(ctx) + gpu.data[CTL_SEM_OFFSET]) & ram_mask() & ~3u;
-            ram_write32(a, d);
+            fence_write32(a, d);
             mark_dirty(a, 4u);
             pb_ram_written();
         }
@@ -1669,7 +1679,7 @@ uint process_method(uint subch, uint method, uint d, uint addr) {
         uint handle = gpu.data[CTL_NOTIFIER + subch];
         if (handle != 0u) {
             uint entry = (dma_handle_base(handle) + d * 16u) & ram_mask();
-            ram_write32(entry + 12u, 0u);   // status 0 = completed
+            fence_write32(entry + 12u, 0u);   // status 0 = completed
             mark_dirty(entry + 12u, 4u);
             pb_ram_written();
         }
@@ -1948,6 +1958,11 @@ void parse_begin() {
     // PfifoControlBlock::cache1); before that, CACHE1 is executed first.
     prefetch = false;
     qhead = gpu.data[CTL_CACHE1_HEAD]; qcount = gpu.data[CTL_CACHE1_COUNT];
+#ifdef NV2A_CPP
+    // The lag model: a kick while the pusher waits at a trap only fetches
+    // on into CACHE1 (Nv2aCpuPusher::trap_fill).
+    if (cpp_trap_fill) { stall = 2u; prefetch = true; }
+#endif
     // CTL_LOOP_BUDGET (CPU -> GPU, 0 = none): llvmpipe ends every loop of
     // an invocation once 65535 loop iterations have run in all, wherever it
     // is; the dispatch must end cleanly, between methods, before that (a
@@ -2039,7 +2054,7 @@ bool parse_run() { PROF_ZONE(PC_WALK);
                         g_work += n;
                         uint mn = gpu.data[CTL_PENDING_MIN_INDEX], mx = gpu.data[CTL_PENDING_MAX_INDEX];
                         [[dont_unroll]] for (uint i = 0u; i < n; i++) {
-                            uint v = ram_read32(base + get + i * 4u);
+                            uint v = PB_FETCH32(base, get + i * 4u);
                             if (per == 2u) {
                                 gpu.data[SCRATCH_DW + pos + 2u * i]      = v & 0xFFFFu;
                                 gpu.data[SCRATCH_DW + pos + 2u * i + 1u] = v >> 16;
@@ -2115,7 +2130,16 @@ bool parse_run() { PROF_ZONE(PC_WALK);
         }
         if (!prefetch) {
             if (ends_batch(subch, method, d)) break;
-            if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) { stall = 3u; break; }
+            if (kelvin && method == NV097_FLIP_STALL && flip_stalled()) {
+                stall = 3u;
+#ifdef NV2A_CPP
+                // The lag model's fill at a flip stall (Nv2aCpuPusher::
+                // flip_fill, off by default): FLIP_STALL and what follows go
+                // into CACHE1 as behind a trap, FLIP_STALL first.
+                if (cpp_flip_fill) { prefetch = true; continue; }
+#endif
+                break;
+            }
         }
         budget--;
         if (queued) {

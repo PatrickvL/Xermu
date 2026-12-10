@@ -1113,6 +1113,14 @@ if(TARGET shader_spirv)
     target_link_libraries(test_nv2a_coherence PRIVATE xermu_cpu volk Vulkan::Headers)
     xermu_warnings(test_nv2a_coherence)
     add_test(NAME nv2a_coherence COMMAND test_nv2a_coherence)
+    # The lag model's CPU-thread fetch and stall scanner against the CPU
+    # parser (nv2a_fetch.hpp): the same stop points (no GPU).
+    add_executable(test_nv2a_fetch src/tests/test_nv2a_fetch.cpp src/gpu/nv2a_cpu_pusher.cpp)
+    add_dependencies(test_nv2a_fetch shader_spirv)
+    target_include_directories(test_nv2a_fetch PRIVATE src src/cpu ${CMAKE_CURRENT_BINARY_DIR}/shaders)
+    target_link_libraries(test_nv2a_fetch PRIVATE xermu_cpu volk Vulkan::Headers)
+    xermu_warnings(test_nv2a_fetch)
+    add_test(NAME nv2a_fetch COMMAND test_nv2a_fetch)
 endif()
 # Polling loops on a timer port skipped up to the next device tick (poll_loop.cpp).
 add_executable(test_poll_loop src/tests/test_poll_loop.cpp)

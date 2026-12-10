@@ -14,6 +14,12 @@
 
 namespace xbox {
 
+struct Nv2aFetchSource;   // nv2a_fetch.hpp
+
+// A guest RAM write of a fence (semaphore release, notifier, report) the
+// parser logged instead of making (Nv2aCpuPusher::fence_log).
+struct Nv2aFenceWrite { uint32_t addr, value; };
+
 struct Nv2aCpuPusher {
     // One parser dispatch, as one vkCmdDispatch of pushbuf_parse.comp with
     // PARSE_LANES = 1.  `state`: the renderer's state buffer (dword-addressed
@@ -54,6 +60,23 @@ struct Nv2aCpuPusher {
     const uint32_t* host_state() const { return shadow_valid ? shadow.data() : nullptr; }
 
     static constexpr uint32_t EVAL_SCRATCH_DWORDS = 512;   // (eval_scratch, below)
+
+    // The lag model (XERMU_GPU_MODEL=lag, nv2a_vk_frame.hpp), for the next
+    // dispatches; all off (null / false) otherwise, and the parser reads and
+    // writes RAM as it always did:
+    //   - fetch: the push buffer dwords as the CPU thread fetched them at
+    //     the input event (nv2a_fetch.hpp); a read outside them goes to RAM;
+    //   - fence_log: the fence RAM writes (pushbuf_parse.glsl fence_write32:
+    //     semaphore releases, notifiers, reports) are logged here, for the
+    //     commit to make at its due time, instead of being made now;
+    //   - flip_fill: at a flip stall, fetch on into CACHE1 as at a trap
+    //     (XERMU_FETCH_FLIP_FILL=1; the scanner's Nv2aStallScanner::flip_fill);
+    //   - trap_fill: the pusher waits at a trap (not released): a kick only
+    //     fetches on into CACHE1, up to its depth.
+    const Nv2aFetchSource* fetch = nullptr;
+    std::vector<Nv2aFenceWrite>* fence_log = nullptr;
+    bool flip_fill = false;
+    bool trap_fill = false;
 
 private:
     std::vector<uint32_t> shadow;
