@@ -228,6 +228,7 @@ vec4 current_attribute(uint i) {
                 uintBitsToFloat(gpu.data[b + 2u]), uintBitsToFloat(gpu.data[b + 3u]));
 }
 #include "nv2a_fetch.glsl"
+#include "nv2a_ramht.glsl"
 
 void launch_transform_program(uint start) { PROF_ZONE(PC_CARRY);
     g_work += 4096u;
@@ -266,15 +267,15 @@ uint pramin_read(uint off) {
 
 // Object handle → instance offset (RAMHT scan; ~0 when absent).  Each entry
 // is { handle, context }; context bit 31 = valid, [15:0] = instance / 16.
-uint ramht_lookup(uint handle) {
+uint ramht_lookup(uint handle) {   // (nv2a_ramht.glsl)
     uint reg  = gpu.data[CTL_RAMHT];
-    uint base = (reg & 0x1F0u) << 8;
-    uint size = 0x1000u << ((reg >> 16) & 3u);
-    for (uint e = base; e < base + size; e += 8u) {
+    uint base = nv_ramht_base(reg), mask = nv_ramht_size(reg) - 1u;
+    uint o = nv_ramht_first(reg, handle);
+    for (uint i = nv_ramht_search(reg); i != 0u; --i, o = (o + 8u) & mask) {
         g_work++;
-        if (pramin_read(e) != handle) continue;
-        uint ctx = pramin_read(e + 4u);
-        if ((ctx & 0x80000000u) != 0u) return (ctx & 0xFFFFu) << 4;
+        if (pramin_read(base + o) != handle) continue;
+        uint ctx = pramin_read(base + o + 4u);
+        if (nv_ramht_valid(reg, ctx)) return (ctx & 0xFFFFu) << 4;
     }
     return 0xFFFFFFFFu;
 }

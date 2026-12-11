@@ -40,13 +40,12 @@ struct Rig {
         const struct { uint32_t handle, inst, cls, base; } objs[] = {
             {0x39, 0x2000, 0x39, 0}, {0x51, 0x2010, 0x02, SRC}, {0x52, 0x2020, 0x02, DST}, {0x53, 0x2030, 0x02, NOTIFIER},
         };
-        uint32_t e = 0x1000;
         for (const auto& o : objs) {
+            const uint32_t e = 0x1000 + o.handle * 8;   // its hashed entry (nv2a_ramht.glsl: a handle below 512 hashes to itself)
             w32(PRAMIN + e, o.handle);
             w32(PRAMIN + e + 4, 0x80000000u | (o.inst >> 4));
             w32(PRAMIN + o.inst, o.cls);
             w32(PRAMIN + o.inst + 8, o.base);
-            e += 8;
         }
     }
     std::vector<uint32_t> cmd;

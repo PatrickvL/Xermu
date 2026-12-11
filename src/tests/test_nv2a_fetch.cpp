@@ -65,12 +65,11 @@ struct Rig {
             {0x11, 0x2000, 0x97}, {0x22, 0x2010, 0x44}, {0x33, 0x2020, 0x62}, {0x44, 0x2030, 0x97},
             {0x55, 0x2040, 0x02},   // a DMA object (class 2), for the semaphore / notifiers
         };
-        uint32_t e = 0x1000;
         for (const auto& o : objs) {
+            const uint32_t e = 0x1000 + o.handle * 8;   // its hashed entry (nv2a_ramht.glsl: a handle below 512 hashes to itself)
             w32(PRAMIN + e, o.handle);
             w32(PRAMIN + e + 4, 0x80000000u | (o.inst >> 4));
             w32(PRAMIN + o.inst, o.cls);
-            e += 8;
         }
         // The DMA object 0x55: base SEM (frame [31:12], flags [31:20] = 0).
         w32(PRAMIN + 0x2040 + 8, SEM);

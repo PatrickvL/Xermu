@@ -10,6 +10,7 @@
 #include "device_clock.hpp"
 #include "nv2a_s0_stats.hpp"
 #include "cpu/log.hpp"
+#include "gpu/nv2a_ramht.hpp"
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -792,19 +793,15 @@ struct Nv2aState {
     // Look up an object handle in RAMHT (the hash table PFIFO_RAMHT points
     // at).  Each 8-byte entry is {handle, context}; context bit 31 = valid,
     // bits [15:0] = instance address / 16.  Returns the instance offset in
-    // PRAMIN, or ~0u if the handle is not found.  Scans the table instead of
-    // hashing: the hash depends on the channel and table size, a scan of
-    // at most 4096 entries does not.
+    // PRAMIN, or ~0u if the handle is not found.  Hashed, with the search
+    // length the register sets (gpu/shaders/nv2a_ramht.glsl).
     uint32_t ramht_lookup(uint32_t handle) const {
-        uint32_t reg  = pfifo_regs[pfifo::RAMHT / 4];
-        uint32_t base = (reg & 0x1F0u) << 8;
-        uint32_t size = 0x1000u << ((reg >> 16) & 3);
-        for (uint32_t e = base; e + 8 <= base + size; e += 8) {
-            if (pramin_read32(e) != handle) continue;
-            uint32_t ctx = pramin_read32(e + 4);
-            if (ctx & 0x80000000u) return (ctx & 0xFFFFu) << 4;
-        }
-        return ~0u;
+        return nv2a_ramht::lookup(ramht_reg(), handle, [&](uint32_t o) { return pramin_read32(o); });
+    }
+    // PFIFO_RAMHT with CACHE1_PUSH1's channel in its spare bits [31:27], as
+    // the lookup and the parsers' copy (CTL_RAMHT) take it.
+    uint32_t ramht_reg() const {
+        return (pfifo_regs[pfifo::RAMHT / 4] & 0x07FFFFFFu) | ((pfifo_regs[pfifo::CACHE1_PUSH1 / 4] & 0x1Fu) << 27);
     }
 
     // Physical base address of the DMA object at instance offset `inst_off`.

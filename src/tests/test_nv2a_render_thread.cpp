@@ -203,12 +203,11 @@ struct Machine {
         const struct { uint32_t handle, inst, cls; } objs[] = {
             {0x11, 0x2000, 0x97}, {0x22, 0x2010, 0x44}, {0x33, 0x2020, 0x62}, {0x44, 0x2030, 0x97}, {0x55, 0x2040, 0x02},
         };
-        uint32_t e = 0x1000;
         for (const auto& o : objs) {
+            const uint32_t e = 0x1000 + o.handle * 8;   // its hashed entry (nv2a_ramht.glsl: a handle below 512 hashes to itself)
             w32(PRAMIN + e, o.handle);
             w32(PRAMIN + e + 4, 0x80000000u | (o.inst >> 4));
             w32(PRAMIN + o.inst, o.cls);
-            e += 8;
         }
         w32(PRAMIN + 0x2040 + 8, SEM);       // the DMA object 0x55: the semaphore / notifier target
         w32(PRAMIN + 0x2060, 0x02);          // the push buffer's DMA object: base PB_BASE, no limit

@@ -95,7 +95,7 @@ inline Nv2aVkRenderer::PusherRegs pusher_regs(const Nv2aState& nv) {
     p.dma_get     = regs[pfifo::CACHE1_DMA_GET / 4];
     p.dma_base    = nv.resolve_dma_base();
     p.subroutine  = regs[pfifo::CACHE1_DMA_SUBROUTINE / 4];
-    p.ramht       = regs[pfifo::RAMHT / 4];
+    p.ramht       = nv.ramht_reg();   // (with the channel: nv2a_ramht.glsl)
     p.pramin_base = nv.pramin_gpu_base();
     p.pgraph_surface = nv.pgraph_regs[pgraph_ctl::SURFACE / 4];
     {

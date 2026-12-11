@@ -33,6 +33,7 @@
 // these few methods, nothing else.
 // ---------------------------------------------------------------------------
 
+#include "nv2a_ramht.hpp"
 #include <cstdint>
 #include <cstring>
 #include <cstdlib>
@@ -220,14 +221,7 @@ struct Nv2aStallScanner {
         return v;
     }
     static uint32_t ramht_lookup(const Env& e, uint32_t handle) {
-        const uint32_t base = (e.ramht & 0x1F0u) << 8;
-        const uint32_t size = 0x1000u << ((e.ramht >> 16) & 3u);
-        for (uint32_t a = base; a < base + size; a += 8u) {
-            if (pramin_read(e, a) != handle) continue;
-            const uint32_t ctx = pramin_read(e, a + 4u);
-            if (ctx & 0x80000000u) return (ctx & 0xFFFFu) << 4;
-        }
-        return 0xFFFFFFFFu;
+        return nv2a_ramht::lookup(e.ramht, handle, [&](uint32_t o) { return pramin_read(e, o); });
     }
 };
 
