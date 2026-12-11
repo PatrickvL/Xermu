@@ -4,10 +4,12 @@
 // a double computes it) for every S's nearest float and the floats up to 16
 // ulps either side (a host sampler's rounding error), and for every float in
 // [0, 1] above 2^-26 at a stride; nv_filter_weight() truncates to k / 256.
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include "gpu/nv2a_glsl_cpp.hpp"
 
@@ -57,6 +59,32 @@ int main() {
             std::printf("FAIL nv_filter_weight(k = %u)\n", k);
             ++bad;
         }
+    }
+    // nv_wrap_coord against the floored modulo (64-bit) and the expression
+    // it replaced: every size 1..4097 and larger powers of two (also 2 x
+    // size, the mirror period), coordinates around 0, around multiples of
+    // the size, at the int limits and random.
+    {
+        uint32_t lcg = 12345u;
+        auto wrap = [&](int c, int size) {
+            const int64_t m = ((int64_t(c) % size) + size) % size;
+            const int old = ((c % size) + size) % size;
+            const int got = f.nv_wrap_coord(c, size);
+            ++tests;
+            if (got != int(m) || got != old) {
+                if (bad < 20) std::printf("FAIL nv_wrap_coord(%d, %d): %d, expected %d (old %d)\n", c, size, got, int(m), old);
+                ++bad;
+            }
+        };
+        auto size_cases = [&](int size) {
+            for (int c = -300; c <= 300; ++c) wrap(c, size);
+            for (int k = -3; k <= 3; ++k)
+                for (int d = -2; d <= 2; ++d) wrap(int(int64_t(k) * (size >> 2) * 4 + d), size);
+            for (int c : {INT32_MIN, INT32_MIN + 1, INT32_MAX, INT32_MAX - 1, -65536, 65535, 1 << 24, -(1 << 24)}) wrap(c, size);
+            for (int k = 0; k < 2000; ++k) { lcg = lcg * 1664525u + 1013904223u; wrap(int(lcg), size); wrap(int(lcg) >> 16, size); }
+        };
+        for (int size = 1; size <= 4097; ++size) { size_cases(size); size_cases(2 * size); }
+        for (int k = 13; k <= 29; ++k) { size_cases(1 << k); size_cases((1 << k) + 1); size_cases((1 << k) - 1); }
     }
     std::printf("%ld tests, %ld failures\n", tests, bad);
     return bad == 0 ? 0 : 1;

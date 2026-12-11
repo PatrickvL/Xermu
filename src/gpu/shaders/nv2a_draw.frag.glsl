@@ -181,9 +181,9 @@ vec4 fetch(uint base, uint x, uint y, uint z, uvec3 s) {
 // the result is then in the stored level, offset by 4.
 int address(int c, int size, uint mode) {
     int o = g_tex.d.border ? 4 : 0;
-    if (mode == 1u) return ((c % size) + size) % size + o;
+    if (mode == 1u) return nv_wrap_coord(c, size) + o;
     if (mode == 2u) {
-        int p = ((c % (2 * size)) + 2 * size) % (2 * size);
+        int p = nv_wrap_coord(c, 2 * size);
         return (p < size ? p : 2 * size - 1 - p) + o;
     }
     if (mode == 4u) return g_tex.d.border ? clamp(c, -4, size + 3) + 4 : c < 0 || c >= size ? -1 : c;

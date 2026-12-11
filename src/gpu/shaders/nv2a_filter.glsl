@@ -7,6 +7,16 @@
 // test_nv2a_filter.
 // ---------------------------------------------------------------------------
 
+// A texel coordinate wrapped into [0, size) (address mode WRAP; MIRROR
+// wraps into two sizes): c mod size, the result's sign the divisor's.  A
+// power-of-two size (every swizzled level) is a mask: two's complement c
+// = q * 2^k + (c & (2^k - 1)).  Other sizes (linear textures) divide.
+// size > 0.
+int nv_wrap_coord(int c, int size) {
+    if ((size & (size - 1)) == 0) return c & (size - 1);
+    return ((c % size) + size) % size;
+}
+
 // The 8-bit weight of a texel-space fraction in [0, 1): truncated to k / 256.
 uint nv_filter_weight(float frac) { return uint(floor(frac * 256.0f)); }
 
