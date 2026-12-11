@@ -378,6 +378,62 @@ static void test_video_modes() {
     fs::remove_all(tmp, ec);
 }
 
+static void test_targets() {
+    printf("=== targets ===\n");
+    using namespace xbe::patches;
+    std::vector<uint8_t> x = make_xbe(0x42530005u);
+    x.resize(0x1000, 0);
+    x[0x800] = 0xAA; x[0x801] = 0xBB;
+    x[0x900] = 0x11; x[0x901] = 0x22;   // already the replacement of record 3
+    const char* jmp = "#Jay's Magic Patcher\nversion=42530005\n"
+                      "#Apply to Default.xbe | Header edit\nAABB\nCCDD\n"
+                      "#Apply to morrowind.xbe\nAABB\nEEFF\n"
+                      "#In place\n0102\n1122\n";
+    JmpFile f;
+    std::string err;
+    CHECK(parse_jmp(jmp, f, err));
+    CHECK(f.records.size() == 3 && f.records[0].target_xbe == "default.xbe" && f.records[1].target_xbe == "morrowind.xbe" &&
+          f.records[2].target_xbe.empty());
+    std::vector<uint8_t> d = x;
+    ApplyResult r = apply(d, "Default.xbe", f);
+    CHECK(r.applied && r.records == 2 && d[0x800] == 0xCC && d[0x801] == 0xDD && d[0x900] == 0x11);
+    std::vector<uint8_t> m = x;
+    r = apply(m, "Morrowind.xbe", f);
+    CHECK(r.applied && r.records == 2 && m[0x800] == 0xEE && m[0x801] == 0xFF);
+
+    // A file-wide target from the notes.
+    JmpFile g;
+    CHECK(parse_jmp("#Jay's Magic Patcher\nversion=42530005\nnotes=Must be applied to \"Morrowind.xbe\" (not Default.xbe)\n#r\nAABB\n0000\n",
+                    g, err));
+    CHECK(g.target_xbe == "morrowind.xbe");
+    std::vector<uint8_t> d2 = x;
+    CHECK(!apply(d2, "default.xbe", g).applied && d2 == x);
+    std::vector<uint8_t> m2 = x;
+    CHECK(apply(m2, "morrowind.xbe", g).applied && m2[0x800] == 0);
+
+    // A certificate edit (allowed media +0x9C, region +0xA0) on a copy
+    // whose fields are not the release's: the context around them decides.
+    std::vector<uint8_t> h = make_xbe(0x42530005u);
+    const uint32_t hd_media = 0x400001FF, hd_region = 7, after = 0xAA55AA55;   // bytes 55 AA 55 AA
+    std::memcpy(h.data() + 0x180 + 0x9C, &hd_media, 4);
+    std::memcpy(h.data() + 0x180 + 0xA0, &hd_region, 4);
+    std::memcpy(h.data() + 0x180 + 0xA4, &after, 4);
+    JmpFile c;
+    CHECK(parse_jmp("#Jay's Magic Patcher\nversion=42530005\n#Header edit\n"
+                    "020000000100000055AA55AA\nFF0100C00700000055AA55AA\n", c, err));
+    r = apply(h, "default.xbe", c);
+    uint32_t media = 0, region = 0;
+    std::memcpy(&media, h.data() + 0x180 + 0x9C, 4);
+    std::memcpy(&region, h.data() + 0x180 + 0xA0, 4);
+    CHECK(r.applied && media == 0xC00001FF && region == 7);
+    // The context must match: a record whose other bytes differ still fails.
+    JmpFile c2;
+    CHECK(parse_jmp("#Jay's Magic Patcher\nversion=42530005\n#Header edit\n"
+                    "020000000100000012345678\nFF0100C00700000012345678\n", c2, err));
+    std::vector<uint8_t> h2 = h;
+    CHECK(!apply(h2, "default.xbe", c2).applied && h2 == h);
+}
+
 int main() {
     test_parse();
     test_apply();
@@ -385,6 +441,7 @@ int main() {
     test_ips_bps();
     test_disc_overlay();
     test_video_modes();
+    test_targets();
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }
     printf("all passed\n");
     return 0;

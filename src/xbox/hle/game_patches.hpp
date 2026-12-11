@@ -72,6 +72,7 @@ struct Record {
 
 struct JmpFile {
     std::string game_title, region, version, author, notes;
+    std::string target_xbe;             // lower case; from notes= "applied to <file>.xbe"; empty = any
     std::optional<uint32_t> title_id;   // from version=
     std::optional<uint32_t> crc32;      // from version= {........}
     std::vector<Record> records;
@@ -110,6 +111,51 @@ inline bool parse_hex_u32(std::string_view s, uint32_t& v) {
 }
 
 // Parses a .JMP text.  False with `err` set when it is not one.
+namespace detail {
+// The XBE file name right after `lead` in lower-case text `t` (optional
+// quotes; "" when what follows is not a name ending in .xbe).
+inline std::string xbe_after(const std::string& t, const char* lead) {
+    const size_t at = t.find(lead);
+    if (at == std::string::npos) return {};
+    size_t b = at + strlen(lead);
+    while (b < t.size() && (t[b] == '"' || t[b] == '\'' || t[b] == ' ')) ++b;
+    const size_t x = t.find(".xbe", b);
+    if (x == std::string::npos || x - b > 64) return {};
+    const std::string n = t.substr(b, x + 4 - b);
+    for (char c : n)
+        if (!(isalnum((unsigned char)c) || c == '_' || c == '-' || c == '.' || c == ' ')) return {};
+    return n;
+}
+
+// Where a record that edits only the certificate's allowed-media / region
+// fields (+0x9C, +0xA0) applies in `x`: the one place whose bytes equal
+// `find` everywhere but in those fields, and where `find` and `data` differ
+// only in them.  SIZE_MAX if there is none, or more than one.
+inline size_t find_cert_edit(const std::vector<uint8_t>& x, const std::vector<uint8_t>& find, const std::vector<uint8_t>& data) {
+    if (x.size() < 0x178 || find.size() != data.size() || find.empty()) return SIZE_MAX;
+    uint32_t base = 0, cert = 0;
+    std::memcpy(&base, x.data() + 0x104, 4);
+    std::memcpy(&cert, x.data() + 0x118, 4);
+    if (cert < base || size_t(cert - base) + 0xA4 > x.size()) return SIZE_MAX;
+    const size_t f0 = size_t(cert - base) + 0x9C, f1 = f0 + 8;     // the two fields
+    const size_t n = find.size();
+    size_t found = SIZE_MAX;
+    // Only placements that overlap the fields can be such an edit.
+    const size_t lo = f0 + 1 > n ? f0 + 1 - n : 0, hi = std::min(f1, x.size() - n + 1);
+    for (size_t at = lo; at < hi; ++at) {
+        bool ok = true;
+        for (size_t i = 0; i < n && ok; ++i) {
+            const bool in_fields = at + i >= f0 && at + i < f1;
+            if (!in_fields && (x[at + i] != find[i] || find[i] != data[i])) ok = false;
+        }
+        if (!ok) continue;
+        if (found != SIZE_MAX) return SIZE_MAX;
+        found = at;
+    }
+    return found;
+}
+} // namespace detail
+
 inline bool parse_jmp(std::string_view text, JmpFile& f, std::string& err) {
     f = JmpFile{};
     std::vector<std::string_view> lines;
@@ -144,6 +190,7 @@ inline bool parse_jmp(std::string_view text, JmpFile& f, std::string& err) {
         if (b != std::string::npos && e != std::string::npos && e > b && parse_hex_u32(f.version.substr(b + 1, e - b - 1), v))
             f.crc32 = v;
     }
+    f.target_xbe = detail::xbe_after(lower(f.notes), "applied to ");   // "Must be applied to "Morrowind.xbe""
     Record* cur = nullptr;
     std::vector<uint8_t> pending_find;
     bool have_find = false;
@@ -158,6 +205,8 @@ inline bool parse_jmp(std::string_view text, JmpFile& f, std::string& err) {
             const size_t dash = ln.find(" - ");
             if (dash != std::string::npos && dash >= 4 && ln.compare(dash - 4, 4, ".xbe") == 0)
                 r.target_xbe = std::string(trim(ln.substr(0, dash)));
+            else
+                r.target_xbe = detail::xbe_after(ln, "apply to ");   // "#Apply to Default.xbe | ..." 
             f.records.push_back(std::move(r));
             cur = &f.records.back();
             continue;
@@ -346,7 +395,8 @@ inline ApplyResult apply(std::vector<uint8_t>& xbe, const std::string& xbe_name,
     const std::string name = lower(xbe_name);
     std::vector<uint8_t> out = xbe;
     for (const Record& rec : f.records) {
-        if (!rec.target_xbe.empty() && rec.target_xbe != name) continue;
+        const std::string& target = rec.target_xbe.empty() ? f.target_xbe : rec.target_xbe;
+        if (!target.empty() && target != name) continue;
         const bool on = name_matches(rec.name, sel.enable) || (!rec.default_off && !name_matches(rec.name, sel.disable));
         if (!on || rec.edits.empty()) continue;
         for (const Record::Edit& e : rec.edits) {
@@ -360,6 +410,17 @@ inline ApplyResult apply(std::vector<uint8_t>& xbe, const std::string& xbe_name,
                 break;
             case Record::Kind::Replace: {
                 auto it = std::search(out.begin(), out.end(), e.find.begin(), e.find.end());
+                // Already in place (a copy whose header was edited the same
+                // way, such as one prepared to run from the hard disk).
+                if (it == out.end() && e.find.size() == e.data.size() &&
+                    std::search(out.begin(), out.end(), e.data.begin(), e.data.end()) != out.end())
+                    break;
+                // A certificate edit on a copy whose allowed-media / region
+                // fields differ from the release's (hard-disk or region-free
+                // copies): the bytes around them match at one place.
+                if (it == out.end() && e.find.size() == e.data.size())
+                    if (const size_t at = detail::find_cert_edit(out, e.find, e.data); at != SIZE_MAX)
+                        it = out.begin() + long(at);
                 if (it == out.end() || e.find.size() != e.data.size()) {
                     r.message = "\"" + rec.name + "\" does not find its bytes in this XBE";
                     return r;
