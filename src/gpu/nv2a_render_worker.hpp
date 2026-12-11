@@ -110,6 +110,28 @@ public:
     }
     bool wait_idle() { return wait(posted()); }
 
+    // A point inside a job (the NV2A: its parse is done, the GPU may still
+    // run it): the worker marks the job it runs; wait_marked(seq) returns
+    // once job `seq` and every earlier one are marked or done.  (Jobs that
+    // never mark: their end counts.)
+    void mark_running() {
+        if (!threaded()) return;
+        {
+            std::lock_guard<std::mutex> lock(m_);
+            marked_.store(done_.load(std::memory_order_relaxed) + 1, std::memory_order_release);
+        }
+        done_cv_.notify_all();
+    }
+    bool marked(uint64_t seq) const {
+        return done(seq) || marked_.load(std::memory_order_acquire) >= seq;
+    }
+    bool wait_marked(uint64_t seq) {
+        if (marked(seq)) return false;
+        std::unique_lock<std::mutex> lock(m_);
+        done_cv_.wait(lock, [&] { return marked(seq); });
+        return true;
+    }
+
     // The worker thread's id (to tell its own accesses apart).
     bool on_worker_thread() const {
         return threaded() && std::this_thread::get_id() == worker_id_.load(std::memory_order_acquire);
@@ -147,7 +169,7 @@ private:
     std::mutex              m_;
     std::condition_variable cv_, done_cv_;
     std::deque<void*>       jobs_;
-    std::atomic<uint64_t>   posted_{0}, done_{0};
+    std::atomic<uint64_t>   posted_{0}, done_{0}, marked_{0};
     RunFn                   run_ = nullptr;
     StartFn                 on_start_ = nullptr;
     void*                   user_ = nullptr;

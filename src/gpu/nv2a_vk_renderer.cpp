@@ -220,34 +220,45 @@ bool Nv2aVkRenderer::create_state_buffer() {
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(physical, &props);
     const VkDeviceSize align = std::max<VkDeviceSize>(props.limits.minStorageBufferOffsetAlignment, 4096);
-    state_stride = (VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) + align - 1) / align * align;
-    state_slots = 1;
-    VkBufferCreateInfo ci = {};
-    ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-    ci.size  = GpuBufferLayout::TOTAL_SIZE;
-    ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
-               VK_BUFFER_USAGE_TRANSFER_DST_BIT;
-    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
-    if (!state_buffer) return false;
+    // (Each slot: the state, then the vertex arena.  Without the memory for
+    // the arena: the state alone, the arena off.)
+    for (;;) {
+        state_stride = (VkDeviceSize(slot_size()) + align - 1) / align * align;
+        state_slots = 1;
+        VkBufferCreateInfo ci = {};
+        ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+        ci.size  = slot_size();
+        ci.usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                   VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        vk_check(vkCreateBuffer(device, &ci, nullptr, &state_buffer), "state buffer");
+        if (!state_buffer) return false;
 
-    VkMemoryRequirements req;
-    vkGetBufferMemoryRequirements(device, state_buffer, &req);
-    uint32_t mt = find_memory_type(req.memoryTypeBits,
-                                   VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                   VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-    if (mt == UINT32_MAX) return false;
-    VkMemoryAllocateInfo ai = {};
-    ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-    ai.allocationSize = req.size;
-    ai.memoryTypeIndex = mt;
-    vk_check(vkAllocateMemory(device, &ai, nullptr, &state_memory), "state memory");
-    if (!state_memory) return false;
+        VkMemoryRequirements req;
+        vkGetBufferMemoryRequirements(device, state_buffer, &req);
+        uint32_t mt = find_memory_type(req.memoryTypeBits,
+                                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+        if (mt == UINT32_MAX) return false;
+        VkMemoryAllocateInfo ai = {};
+        ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+        ai.allocationSize = req.size;
+        ai.memoryTypeIndex = mt;
+        if (vkAllocateMemory(device, &ai, nullptr, &state_memory) == VK_SUCCESS && state_memory) break;
+        state_memory = VK_NULL_HANDLE;
+        vkDestroyBuffer(device, state_buffer, nullptr);
+        state_buffer = VK_NULL_HANDLE;
+        if (!vertex_arena_on) { xlog::print(xlog::Level::error, "[nv2a_vk] no memory for the state buffer\n"); return false; }
+        xlog::print(xlog::Level::warning, "[nv2a_vk] no memory for the vertex arena: off\n");
+        vertex_arena_on = false;
+    }
     vk_check(vkBindBufferMemory(device, state_buffer, state_memory, 0), "bind state");
     vk_check(vkMapMemory(device, state_memory, 0, VK_WHOLE_SIZE, 0, &state_ptr), "map state");
     if (!state_ptr) return false;
     state_base = static_cast<uint8_t*>(state_ptr);
     state_slot = 0;
+    Nv2aVertexArena::clear_masks(arena_of(0));
+    arena_masks_set = false;
     {
         uint32_t* ptrs[MAX_STATE_SLOTS] = {};
         ptrs[0] = reinterpret_cast<uint32_t*>(state_base);
@@ -335,7 +346,10 @@ bool Nv2aVkRenderer::arm_state_slots() {
     if (vkAllocateDescriptorSets(device, &dai, desc_sets + 1) != VK_SUCCESS) return fail("descriptor sets");
     if (!texcache.set_slots(n)) return fail("texture cache tables");
     // Each new slot: a copy of slot 0 (the state as it stands).
-    for (uint32_t s = 1; s < n; ++s) std::memcpy(slot_base(s), state_base, GpuBufferLayout::TOTAL_SIZE);
+    for (uint32_t s = 1; s < n; ++s) {
+        std::memcpy(slot_base(s), state_base, GpuBufferLayout::TOTAL_SIZE);
+        Nv2aVertexArena::clear_masks(arena_of(s));
+    }
     state_slots = n;
     for (uint32_t s = 0; s < n; ++s) write_slot_set(s);   // (slot 0: the grown texture cache table)
     for (uint32_t s = 1; s < n; ++s) {
@@ -640,7 +654,7 @@ bool Nv2aVkRenderer::attach_guest_ram(uint8_t* ram, uint32_t size, int backing_f
 // 6 its texture cache table (whole buffers with one slot), 7, 8 the arena.
 void Nv2aVkRenderer::write_slot_set(uint32_t s) {
     VkDescriptorBufferInfo bi[4] = {
-        { slot_buffer(s), slot_buf_offset(s), s ? VkDeviceSize(GpuBufferLayout::TOTAL_SIZE) : VK_WHOLE_SIZE },
+        { slot_buffer(s), slot_buf_offset(s), s ? VkDeviceSize(slot_size()) : VK_WHOLE_SIZE },
         { vxf_buffer, 0, VK_WHOLE_SIZE },
         { texcache.table_buf, texcache.table_offset(s % texcache.slot_count()), texcache.table_range() },
         { texcache.arena_buf, 0, VK_WHOLE_SIZE } };
@@ -1599,6 +1613,14 @@ void Nv2aVkRenderer::destroy() {
                     (unsigned long long)t.drain_zpass, (unsigned long long)t.drain_texcache_ram,
                     (unsigned long long)t.drain_texcache_images, (unsigned long long)t.drain_slot_reuse,
                     (unsigned long long)(slot_sync.synced_bytes >> 20));
+        const Nv2aVertexArena::Stats& a = arena_stats;
+        xlog::print(xlog::Level::info, "[nv2a_vk] vertex arena%s: batches %llu, array draws %llu, attributes copied %llu "
+                    "(left on RAM: no room %llu, GPU writes %llu, other %llu), %llu MB in %llu spans (%llu reused), "
+                    "largest batch %u KB\n", vertex_arena_on ? "" : " (off)",
+                    (unsigned long long)a.batches, (unsigned long long)a.draws, (unsigned long long)a.attrs,
+                    (unsigned long long)a.attrs_full, (unsigned long long)a.attrs_hazard, (unsigned long long)a.attrs_odd,
+                    (unsigned long long)(a.bytes >> 20), (unsigned long long)a.spans, (unsigned long long)a.reused,
+                    a.max_batch_bytes >> 10);
         static const char* const names[SLOT_REGIONS] = { "pgraph", "ctl", "draw_cmd", "draw_state", "vs_program",
                                                          "draw_ext", "immediate", "scratch", "vstate", "texrec" };
         const uint64_t nb = std::max<uint64_t>(t.batches, 1);
@@ -2029,6 +2051,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     s0_renders_work.add();
     const auto t_render = host_perf_on ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     choose_pusher();
+    // The GPU parser's batches take no vertex arena: none of a CPU parser
+    // batch's masks may stay.  (The device is idle between renders.)
+    if (!cpu_pusher && arena_masks_set) {
+        for (uint32_t s = 0; s < state_slots; ++s) Nv2aVertexArena::clear_masks(arena_of(s));
+        arena_masks_set = false;
+    }
     // The CPU pusher chosen for good: the state slots (see state_slots).
     if (!state_slots_tried && cpu_pusher && state_slots_max > 1 && !ram_mirror && submit_depth >= 2 &&
         (pusher_mode == PusherMode::Cpu || choice.phase == PusherChoice::Decided))
@@ -2473,6 +2501,60 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         if (parse_ns > submit_target_ns) parse_budget = std::max(parse_budget / 2, PARSE_BUDGET_MIN);
         else if (parse_ns < submit_target_ns / 4) parse_budget = std::min(parse_budget * 2, PARSE_BUDGET_MAX);
     };
+    // The vertex arena of the batch just parsed (CPU parser, nv2a_vertex_arena.hpp),
+    // in the current slot: its draws' vertex arrays copied from guest RAM now,
+    // except where GPU passes queued (hz_pages) or of this batch (its clears,
+    // its surfaces) may write them.  Returns whether the batch has an arena
+    // (arena_masks: its masks); else its masks are all 0.
+    auto arena_fill = [&](const uint32_t* host_state, uint32_t draws) -> bool {
+        uint32_t* arena = arena_of(state_slot);
+        if (!vertex_arena_on || ram_mirror || !guest_ram || !ram_bytes) {
+            if (arena_masks_set) Nv2aVertexArena::clear_masks(arena);
+            return false;
+        }
+        const PfifoControlBlock* hc = reinterpret_cast<const PfifoControlBlock*>(read_state() + GpuBufferLayout::CTL_OFFSET);
+        const uint32_t pages = ram_bytes >> 12;
+        if (arena_wr_pages.size() != size_t(pages) / 8 + 1) arena_wr_pages.assign(size_t(pages) / 8 + 1, 0);
+        else std::fill(arena_wr_pages.begin(), arena_wr_pages.end(), uint8_t(0));
+        bool own = false;
+        // (As hz_mark_batch: the batch's clears and surfaces, upper bounds.)
+        auto mark = [&](uint32_t pa, uint64_t bytes) {
+            if (!bytes) return;
+            const uint64_t n = std::min<uint64_t>(((pa & 0xFFFu) + bytes + 0xFFFu) >> 12, pages);
+            uint32_t p = (pa & (ram_bytes - 1)) >> 12;
+            for (uint64_t i = 0; i < n; ++i, p = (p + 1) & (pages - 1)) arena_wr_pages[p >> 3] |= uint8_t(1u << (p & 7));
+            own = true;
+        };
+        auto surface = [&](uint32_t base, uint32_t pitch, uint32_t format, uint32_t x1, uint32_t y1) {
+            uint64_t bytes;
+            if (((format >> 8) & 0xFu) == 2u)
+                bytes = 4ull << std::min(((format >> 16) & 0xFFu) + ((format >> 24) & 0xFFu), 40u);
+            else
+                bytes = (y1 ? uint64_t(y1 - 1) * pitch : 0) + uint64_t(x1) * 4;
+            mark(base, bytes);
+        };
+        const uint32_t clears = std::min(hc->clear[0], PfifoControlBlock::CLEAR_SLOTS);
+        for (uint32_t n = 0; n < clears; ++n) {
+            const uint32_t* e = n == 0 ? hc->clear : hc->clear_list[n - 1];
+            if (e[12] & 0xF0u) surface(e[4], e[5], e[6], e[9], e[10]);
+            if (e[12] & 0x03u) surface(e[13], e[14] & 0xFFFFu, e[6], e[9], e[10]);
+        }
+        if (hc->dispatch[0] && hc->dispatch[1]) {
+            const uint32_t* bs = hc->batch_surface;
+            surface(bs[0], bs[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
+            if (hc->batch_zeta[3]) surface(hc->batch_zeta[0], hc->batch_zeta[1], bs[2], bs[3] + bs[5], bs[4] + bs[6]);
+        }
+        auto gpu_writes = [&](uint32_t lo, uint32_t hi) {
+            if (hz_overlaps(lo, hi)) return true;
+            if (!own || hi <= lo) return false;
+            for (uint32_t p = lo >> 12; p <= (hi - 1) >> 12 && p < pages; ++p)
+                if ((arena_wr_pages[p >> 3] >> (p & 7)) & 1u) return true;
+            return false;
+        };
+        Nv2aVertexArena::fill(arena, host_state, draws, guest_ram, ram_bytes, gpu_writes, arena_stats, arena_masks);
+        arena_masks_set = true;
+        return true;
+    };
     // The raster passes of the batch just parsed (`draws` draws, CPU-known),
     // in submissions of about raster_chunk list vertices, adapted to the
     // measured time per vertex; a draw of more than RASTER_SPLIT times that
@@ -2486,10 +2568,12 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         uint32_t d = 0, v = 0;   // where the next part starts: draw, list vertex
         if (!cpu_pusher) texcache.consume_dirty(c->dirty, c->dirty_count, PfifoControlBlock::MAX_DIRTY, false);
         const uint32_t* host_state = reinterpret_cast<const uint32_t*>(rs);
+        const bool arena = cpu_pusher && arena_fill(host_state, draws);
+        const uint32_t* masks = arena ? arena_masks : nullptr;
         texcache.prepare_batch(host_state, draws, guest_ram, ram_bytes);
         hz_reads.clear();
         if (slotted && !watch_draw_reads)   // (the read ranges only: hooks.gpu_read)
-            texcache.watch_sources(host_state, draws, ram_bytes, 0, 0, 0, 0, false);
+            texcache.watch_sources(host_state, draws, ram_bytes, 0, 0, 0, 0, false, masks);
         if (watch_draw_reads) {
             // The surfaces the batch loads / stores (the parse's batch_surface
             // and batch_zeta records): a CPU store there while the batch is
@@ -2509,7 +2593,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
                 zeta_bytes = ((sfmt >> 8) & 0xFu) == 2u ? sw * sh * bpp : (sh - 1u) * c->batch_zeta[1] + sw * bpp;
             }
             texcache.watch_sources(host_state, draws, ram_bytes,
-                                   color_pa, color_bytes, zeta_pa, zeta_bytes);
+                                   color_pa, color_bytes, zeta_pa, zeta_bytes, true, masks);
         }
         do {
             DrawRange r;
@@ -2661,6 +2745,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (slotted) slot_serial[state_slot] = timeline.submitted;
             trace_submit(parses - 1);
         }
+        // (The render thread: the run's batches are parsed and their vertex
+        // arrays copied; what follows waits for the GPU.)
+        if (parsed_hook && c->status != 1) parsed_hook(parsed_user);
         if (slotted) {
             // All done; slot 0 the current one again, up to date.
             s0_cause = NW_RENDER_END;

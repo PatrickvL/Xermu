@@ -486,6 +486,10 @@ add_executable(test_nv2a_xform src/tests/test_nv2a_xform.cpp)
 target_include_directories(test_nv2a_xform PRIVATE src)
 xermu_shader_cpp(test_nv2a_xform)
 add_test(NAME nv2a_xform COMMAND test_nv2a_xform)
+add_executable(test_nv2a_vertex_arena src/tests/test_nv2a_vertex_arena.cpp)
+target_include_directories(test_nv2a_vertex_arena PRIVATE src)
+xermu_shader_cpp(test_nv2a_vertex_arena)
+add_test(NAME nv2a_vertex_arena COMMAND test_nv2a_vertex_arena)
 
 # ---------------------------------------------------------------------------
 # Tests: abaire/nv2a_vsh_cpu's exceptional-value and operation tests (vendored

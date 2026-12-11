@@ -1255,12 +1255,16 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
 
 void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
                                  uint32_t color_pa, uint32_t color_bytes,
-                                 uint32_t zeta_pa, uint32_t zeta_bytes, bool watch) {
+                                 uint32_t zeta_pa, uint32_t zeta_bytes, bool watch, const uint32_t* arena_masks) {
     if (!ram_watch.watch_gpu) watch = false;
     if (!watch && !hooks.gpu_read) return;
     auto emit = [&](uint32_t pa, uint32_t size) {
         if (watch) ram_watch.watch_gpu(ram_watch.user, pa, size);
         if (hooks.gpu_read) hooks.gpu_read(hooks.user, pa, size);
+    };
+    // (An attribute from the vertex arena: only its parse reads the RAM.)
+    auto emit_vtx = [&](uint32_t pa, uint32_t size) {
+        if (watch) (ram_watch.watch_vtx ? ram_watch.watch_vtx : ram_watch.watch_gpu)(ram_watch.user, pa, size);
     };
     draws = std::min(draws, MAX_DRAWS);
     // The batch's surfaces: a CPU store into one of them, after the batch
@@ -1274,6 +1278,8 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
     // batch's draws (a repeated array is watched once).
     uint64_t attr_lo[16] = {}, attr_hi[16] = {};
     bool attr_valid[16] = {};
+    uint64_t arena_lo[16] = {}, arena_hi[16] = {};
+    bool arena_valid[16] = {};
     for (uint32_t d = 0; d < draws; ++d) {
         const uint32_t* ds = state + DRAW_STATE_DW + d * DRAW_STATE_DWORDS;
         const uint32_t* ext = state + DRAW_EXT_DW + d * DRAW_EXT_DWORDS;
@@ -1330,6 +1336,14 @@ void Nv2aTexCache::watch_sources(const uint32_t* state, uint32_t draws, uint32_t
             uint64_t hi = uint64_t(base) + vhi * stride + bytes;
             if (lo >= ram_bytes) continue;
             hi = std::min<uint64_t>(hi, ram_bytes);
+            if (arena_masks && ((arena_masks[d] >> i) & 1u)) {
+                if (!watch || (arena_valid[i] && lo >= arena_lo[i] && hi <= arena_hi[i])) continue;
+                arena_lo[i] = arena_valid[i] ? std::min(arena_lo[i], lo) : lo;
+                arena_hi[i] = arena_valid[i] ? std::max(arena_hi[i], hi) : hi;
+                arena_valid[i] = true;
+                emit_vtx(uint32_t(lo), uint32_t(hi - lo));
+                continue;
+            }
             if (attr_valid[i] && lo >= attr_lo[i] && hi <= attr_hi[i]) continue;
             attr_lo[i] = attr_valid[i] ? std::min(attr_lo[i], lo) : lo;
             attr_hi[i] = attr_valid[i] ? std::max(attr_hi[i], hi) : hi;

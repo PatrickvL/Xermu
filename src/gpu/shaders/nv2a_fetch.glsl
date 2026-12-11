@@ -20,9 +20,17 @@ uint attr_bytes(uint fmt) {
 }
 
 // Vertex data source: guest RAM (byte address) or, for inline vertices,
-// the vertex scratch (byte offset into it).
+// the vertex scratch (byte offset into it).  The draws (NV2A_VERTEX_ARENA,
+// not the parser): or the batch's copy of its arrays, taken at its parse
+// (the vertex arena, nv2a_vertex_arena.hpp; byte offset into its data).
 bool g_from_scratch;
+#ifdef NV2A_VERTEX_ARENA
+bool g_from_arena = false;
+#endif
 uint src_read32_aligned(uint addr) {
+#ifdef NV2A_VERTEX_ARENA
+    if (g_from_arena) return gpu.data[VARENA_DATA_DW + ((addr >> 2) & (VARENA_DATA_DWORDS - 1u))];
+#endif
     return g_from_scratch ? gpu.data[SCRATCH_DW + ((addr >> 2) & (MAX_SCRATCH - 1u))] : ram_read32(addr);
 }
 // Vertex arrays need not be dword aligned (a stride of 18 with a float
@@ -81,10 +89,18 @@ vec4 fetch_attribute(uint draw, uint i, uint vertex, uint kind, uint inline_addr
             stride += bytes;
         }
         g_from_scratch = true;
+#ifdef NV2A_VERTEX_ARENA
+        g_from_arena = false;
+#endif
         return decode_attribute(fmt, inline_addr * 4u + vertex * stride + offset);
     }
     uint base = ds(draw, DS_ATTR_OFFSET + i) & 0x0FFFFFFFu;
     g_from_scratch = false;
+#ifdef NV2A_VERTEX_ARENA
+    // (The copy's base maps the same addresses: base + vertex * stride.)
+    g_from_arena = ((gpu.data[VARENA_MASK_DW + draw] >> i) & 1u) != 0u;
+    if (g_from_arena) base = gpu.data[VARENA_BASE_DW + draw * 16u + i];
+#endif
     return decode_attribute(fmt, base + vertex * (fmt >> 8));
 }
 

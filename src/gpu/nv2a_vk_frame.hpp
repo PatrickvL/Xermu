@@ -461,11 +461,18 @@ struct Nv2aLagModelT {
             threaded = true;
             worker.start([](void* u, void* job) { static_cast<Nv2aLagModelT*>(u)->run_job(*static_cast<Job*>(job)); },
                          this, [](void*) { Executor::tl_device_thread = true; });
+            // (The renderer: once a job's batches are parsed and their vertex
+            // arrays copied, before it waits for their GPU work.)
+            rr.parsed_user = this;
+            rr.parsed_hook = [](void* u) { static_cast<Nv2aLagModelT*>(u)->worker.mark_running(); };
         }
     }
     // Finish the queued jobs and end the render thread (before the renderer
     // lets go of the machine's RAM).  Their effects stay pending.
-    void stop_thread() { worker.stop(); }
+    void stop_thread() {
+        worker.stop();
+        if (r) { r->parsed_hook = nullptr; r->parsed_user = nullptr; }
+    }
 
     // CPU thread: wait until render thread job `job_seq` is done.
     void wait_job(uint64_t job_seq, Nv2aS0Stats::RtWait cause) {
@@ -479,6 +486,18 @@ struct Nv2aLagModelT {
     // Every job posted so far is done: the parser's state and the RAM it
     // read and wrote are those of all inputs (nothing is committed).
     void sync(Nv2aS0Stats::RtWait cause) { wait_job(worker.posted(), cause); }
+    // Every job posted so far has parsed (the renderer's parsed_hook): the
+    // RAM their parses read, the vertex arrays their draws copied (the
+    // vertex arena) included, is read; their GPU work may still run.
+    void sync_parsed(Nv2aS0Stats::RtWait cause) {
+        const uint64_t job_seq = worker.posted();
+        if (!threaded || worker.marked(job_seq)) return;
+        const auto t0 = std::chrono::steady_clock::now();
+        worker.wait_marked(job_seq);
+        nv->s0.rt_waits[cause].add();
+        nv->s0.rt_wait_ns[cause].add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                         std::chrono::steady_clock::now() - t0).count()));
+    }
     // (Any thread, the fault handler: atomics only.)
     bool jobs_pending() const { return threaded && !worker.idle(); }
 
@@ -866,10 +885,21 @@ struct PusherSync {
             // A CPU-thread store into a RAM-watched page while jobs are
             // pending waits for them, inside the fault handler (and before
             // a C helper's or the IDE's stores): Executor::gpu_flush_inline.
+            // A store into a page only vertex fetches read waits for the
+            // parses only (the vertex arena copies the arrays there);
+            // arena off (the default): for the jobs, GPU work included.
+            void (*flush_parse)(void*) = nullptr;
+            if (renderer->vertex_arena_on)
+                flush_parse = [](void* u) {
+                    auto* m = static_cast<Nv2aLagModel*>(u);
+                    if (m->r->vertex_arena_on) m->sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
+                    else m->sync(Nv2aS0Stats::RT_STORE);   // (no memory for it after all)
+                };
             if (set_flush)
                 set_flush(const_cast<void*>(exec_ptr),
                           [](void* u) { return static_cast<Nv2aLagModel*>(u)->jobs_pending(); },
-                          [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); }, lag.get());
+                          [](void* u) { static_cast<Nv2aLagModel*>(u)->sync(Nv2aS0Stats::RT_STORE); },
+                          flush_parse, lag.get());
             xlog::print(xlog::Level::info, "[nv2a] render thread on (XERMU_VK_RENDER_THREAD=1)%s\n",
                         set_flush ? "" : "; no RAM watch: stores do not wait for it");
         }
@@ -884,7 +914,8 @@ struct PusherSync {
     // CPU thread reads or writes the parser's state.
     void lag_sync(Nv2aS0Stats::RtWait cause) { if (lag && lag->threaded) lag->sync(cause); }
     // Sets the executor's GPU flush hooks to run inline (install_write_flush).
-    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void* user) = nullptr;
+    void (*set_flush)(void* exec, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*),
+                      void* user) = nullptr;
 
     void install(Nv2aVkRenderer& r, Nv2aState& n, std::mutex* l = nullptr) {
         renderer = &r; nv = &n; lock = l;
@@ -935,10 +966,11 @@ struct PusherSync {
         if (!nv) return;
         exec_ptr = &e;
         exec_counters = [](const void* x, Nv2aS0Snapshot& o) { s0_exec_counters(*static_cast<const Exec*>(x), o); };
-        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void* user) {
+        set_flush = [](void* x, bool (*wanted)(void*), void (*flush)(void*), void (*flush_parse)(void*), void* user) {
             auto* ex = static_cast<Exec*>(x);
             ex->gpu_flush_wanted = wanted;
             ex->gpu_flush = flush;
+            ex->gpu_flush_parse = flush_parse;
             ex->gpu_flush_user = user;
             ex->gpu_flush_inline = true;
         };

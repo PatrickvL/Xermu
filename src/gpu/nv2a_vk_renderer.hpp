@@ -64,6 +64,7 @@
 #include "nv2a_vk_profile.hpp"
 #include "nv2a_cpu_pusher.hpp"
 #include "nv2a_state_slots.hpp"
+#include "nv2a_vertex_arena.hpp"
 #include "nv2a_vk_texcache.hpp"
 #include "present_params.hpp"
 #include "nv2a_fs_key.hpp"
@@ -140,6 +141,10 @@ static_assert(GpuBufferLayout::CTL_OFFSET == 0x08000 && GpuBufferLayout::DRAW_CM
               GpuBufferLayout::VSTATE_OFFSET == 0x600000 &&
               GpuBufferLayout::TEXREC_OFFSET == 0x880000 &&
               GpuBufferLayout::DRAW_EXT_DWORDS == 80, "layout is mirrored in the shaders");
+// The vertex arena follows each slot's state (nv2a_common.glsl VARENA_*).
+static_assert(GpuBufferLayout::TOTAL_SIZE == 0x8D0000 && Nv2aVertexArena::MAX_DRAWS == GpuBufferLayout::MAX_DRAWS &&
+              Nv2aVertexArena::DATA_DW == GpuBufferLayout::MAX_DRAWS * 17 && Nv2aVertexArena::DATA_DWORDS == (1u << 22),
+              "the vertex arena's layout is mirrored in the shaders");
 
 // ============================= Control Block ===============================
 // Shared by the CPU and the shaders (dword indices mirrored in the GLSL).
@@ -886,6 +891,26 @@ struct Nv2aVkRenderer {
     // Watch the RAM pages of the textures each batch's draws sample
     // (Nv2aTexCache::watch_sources; PusherSync::install_write_flush).
     bool watch_draw_reads = false;
+    // The vertex arena (nv2a_vertex_arena.hpp; XERMU_VK_VERTEX_ARENA=1: on):
+    // with the CPU parser on imported RAM, each batch's vertex arrays are
+    // copied when it has been parsed and its draws fetch from the copy.  The
+    // arena follows each state slot's state (slot_size); with it off only
+    // its per-draw masks (all 0) exist.
+    bool vertex_arena_on = Nv2aVertexArena::on_from_env();
+    uint32_t slot_size() const {
+        return GpuBufferLayout::TOTAL_SIZE + (vertex_arena_on ? Nv2aVertexArena::BYTES : Nv2aVertexArena::MAP_BYTES);
+    }
+    uint32_t* arena_of(uint32_t s) const {
+        return reinterpret_cast<uint32_t*>(slot_base(s) + GpuBufferLayout::TOTAL_SIZE);
+    }
+    Nv2aVertexArena::Stats arena_stats;
+    uint32_t arena_masks[GpuBufferLayout::MAX_DRAWS] = {};   // the last fill's (host copy)
+    bool arena_masks_set = false;                           // some slot's masks may be non-zero
+    std::vector<uint8_t> arena_wr_pages;                    // the batch's own GPU writes (4 KB pages)
+    // The render thread (Nv2aLagModel): called on it once the run's batches
+    // are parsed and their arrays copied, before render() waits for the GPU.
+    void (*parsed_hook)(void* user) = nullptr;
+    void* parsed_user = nullptr;
 
     // ----- Per-frame -----
 

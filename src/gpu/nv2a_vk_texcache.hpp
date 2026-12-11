@@ -84,6 +84,9 @@ struct Nv2aTexCache {
         uint32_t (*gen)(void* user, uint32_t pa) = nullptr;
         // Pages draws read (watch_sources(); Executor::watch_gpu_reads).
         void (*watch_gpu)(void* user, uint32_t pa, uint32_t size) = nullptr;
+        // Pages only vertex fetches read, copied at the parse (the vertex
+        // arena; Executor::watch_gpu_vertex_reads).  Unset: watch_gpu.
+        void (*watch_vtx)(void* user, uint32_t pa, uint32_t size) = nullptr;
     };
     RamWatch ram_watch;
     bool use_watch = true;
@@ -94,6 +97,7 @@ struct Nv2aTexCache {
         w.watch = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_ram_writes(pa, size); };
         w.gen = [](void* u, uint32_t pa) { return static_cast<Exec*>(u)->ram_write_gen(pa); };
         w.watch_gpu = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_reads(pa, size); };
+        w.watch_vtx = [](void* u, uint32_t pa, uint32_t size) { static_cast<Exec*>(u)->watch_gpu_vertex_reads(pa, size); };
         return w;
     }
     VkBuffer table_buf = VK_NULL_HANDLE, arena_buf = VK_NULL_HANDLE;
@@ -199,9 +203,15 @@ struct Nv2aTexCache {
     // watched through ram_watch whether the cache is on or not: a CPU store
     // there runs the pending push buffer first (Nv2aState::write_flush).
     // watch = false: hooks.gpu_read only (the state slots' hazard pages).
+    // `arena_masks` (per draw; nullptr: none): the attributes the draws
+    // fetch from the vertex arena (nv2a_vertex_arena.hpp).  The GPU does not
+    // read their RAM: no hooks.gpu_read; watched as vertex-only pages
+    // (ram_watch.watch_vtx), since the parse that copies them must still run
+    // before a store there.
     void watch_sources(const uint32_t* state, uint32_t draws, uint32_t ram_bytes,
                        uint32_t color_pa, uint32_t color_bytes,
-                       uint32_t zeta_pa, uint32_t zeta_bytes, bool watch = true);
+                       uint32_t zeta_pa, uint32_t zeta_bytes, bool watch = true,
+                       const uint32_t* arena_masks = nullptr);
     // Record the queued decodes (after the surface load, before the draws).
     void record_decodes(VkCommandBuffer cmd, VkPipelineLayout layout);
     // After the batch's last raster part: the store's ranges invalidate

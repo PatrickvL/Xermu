@@ -456,7 +456,15 @@ static Result handle_fault(Executor& executor, const Info& info, HostRegs& regs)
             if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
                 exec->gpu_flush_wanted(exec->gpu_flush_user)) {
                 exec->watch_fault_flush.fetch_add(1, std::memory_order_relaxed);
-                exec->gpu_flush(exec->gpu_flush_user);
+                // (A page only vertex fetches read: they copy it at the parse.
+                // A parse may have found the page read by the GPU after all:
+                // then the full flush too.)
+                if (exec->gpu_flush_parse && exec->gpu_page_vertex_only(ram_pa)) {
+                    exec->gpu_flush_parse(exec->gpu_flush_user);
+                    if (!exec->gpu_page_vertex_only(ram_pa)) exec->gpu_flush(exec->gpu_flush_user);
+                } else {
+                    exec->gpu_flush(exec->gpu_flush_user);
+                }
             }
         } else if (ram_pa != ~0u && exec->gpu_flush_wanted && exec->ram_write_watched(ram_pa) && exec->on_cpu_thread() &&
                    !tl_smc_step.exec) {

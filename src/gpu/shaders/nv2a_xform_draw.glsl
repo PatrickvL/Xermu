@@ -29,5 +29,8 @@ vec4 current_attribute(uint i) {
 }
 
 #include "nv2a_vsh.glsl"
+// The draws fetch their arrays from the vertex arena where the batch has
+// them there (nv2a_fetch.glsl).
+#define NV2A_VERTEX_ARENA
 #include "nv2a_fetch.glsl"
 #include "nv2a_xform.glsl"

@@ -342,6 +342,22 @@ void Executor::watch_ram_writes(uint32_t pa, uint32_t size) {
     if (size > ram_size - pa) size = ram_size - pa;
     const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
     std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    // (A reader other than the vertex fetch: a store waits for the GPU.)
+    for (uint32_t n = first; n <= last; ++n)
+        if (!ram_gpu_full_[n].load(std::memory_order_relaxed)) ram_gpu_full_[n].store(1, std::memory_order_relaxed);
+    uint32_t run_first = 0, run_count = 0;
+    watch_ram_pages_locked(first, last, run_first, run_count);
+    protect_views_run(run_first, run_count, false);
+}
+
+void Executor::watch_gpu_vertex_reads(uint32_t pa, uint32_t size) {
+    if (!size || pa >= ram_size) return;
+    if (size > ram_size - pa) size = ram_size - pa;
+    const uint32_t first = pa >> 12, last = uint32_t((uint64_t(pa) + size - 1) >> 12);
+    std::lock_guard<std::mutex> lock(ram_watch_mutex_);
+    if (gpu_lifted_.capacity() < RAM_PAGES) { gpu_lifted_.reserve(RAM_PAGES); gpu_rearm_.reserve(RAM_PAGES); }
+    for (uint32_t n = first; n <= last; ++n)
+        if (!ram_gpu_read_[n].load(std::memory_order_relaxed)) ram_gpu_read_[n].store(GPU_READ, std::memory_order_relaxed);
     uint32_t run_first = 0, run_count = 0;
     watch_ram_pages_locked(first, last, run_first, run_count);
     protect_views_run(run_first, run_count, false);

@@ -87,6 +87,7 @@ void test_worker() {
         check(waited, "worker: the wait for a slow job waited");
         w.wait_idle();
         check(w.idle() && log.order.size() == 20, "worker: wait_idle: all done");
+        check(w.marked(20) && !w.wait_marked(20), "worker: done jobs count as marked");
         bool in_order = true;
         for (int i = 0; i < 20; ++i) in_order = in_order && log.order[size_t(i)] == i;
         check(in_order, "worker: jobs ran in the order posted");
@@ -115,9 +116,14 @@ struct ParserRenderer {
     // host time only).
     int delay_us = 0;
     Rng delay_rng{12345};
+    int after_parse_us = 0;   // (as the GPU's part of a run: after the parse hook)
     // The run that reaches this GET ends 8 bytes short of it instead (once):
     // the scanner then disagrees with the parser.
     uint32_t short_at = 0;
+    // (Nv2aVkRenderer's: the render thread marks a job's parse done.)
+    void (*parsed_hook)(void* user) = nullptr;
+    void* parsed_user = nullptr;
+    uint64_t parsed_calls = 0;
 
     PfifoControlBlock* ctl() {
         return reinterpret_cast<PfifoControlBlock*>(reinterpret_cast<uint8_t*>(state.data()) + GpuBufferLayout::CTL_OFFSET);
@@ -158,6 +164,8 @@ struct ParserRenderer {
             cpu_parser.dispatch(state.data(), guest_ram, ram_bytes, ++frame);
             c->dirty_count = 0;
         }
+        if (parsed_hook && c->status != 1) { ++parsed_calls; parsed_hook(parsed_user); }
+        if (after_parse_us) std::this_thread::sleep_for(std::chrono::microseconds(after_parse_us));
         if (short_at && c->dma_get == short_at) {
             c->dma_get -= 8;
             short_at = 0;
@@ -388,6 +396,24 @@ void test_sync_points() {
         check(m.r.ctl()->dma_get == put, "sync: the parser has run the input");
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0 && m.nv.lag_busy, "sync: nothing is committed by it");
         check(m.lag.pending.size() == 1, "sync: the effects stay pending");
+        m.advance(lag_ticks);
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
+    }
+    {   // A store into a page only vertex fetches read (the vertex arena)
+        // waits for the parses only, not for the rest of the jobs.
+        Machine m(true, 0);
+        m.r.after_parse_us = 300000;
+        const uint32_t put = write_run(m, 0, 8);
+        m.kick(put);
+        m.lag.sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
+        check(m.r.ctl()->dma_get == put && m.r.parsed_calls == 1, "sync_parsed: the parser has run the input");
+        // (The job sleeps 300 ms after its parse.)
+        check(m.lag.jobs_pending(), "sync_parsed: the job's part after the parse is not waited for");
+        check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == 0, "sync_parsed: nothing is committed by it");
+        m.lag.sync_parsed(Nv2aS0Stats::RT_STORE_VTX);
+        check(m.nv.s0.rt_waits[Nv2aS0Stats::RT_STORE_VTX].get() <= 1, "sync_parsed: a second one has nothing to wait for");
+        m.lag.sync(Nv2aS0Stats::RT_STORE);
+        check(!m.lag.jobs_pending(), "sync: then the whole job");
         m.advance(lag_ticks);
         check(m.nv.pfifo_regs[pfifo::CACHE1_DMA_GET / 4] == put, "then committed at the due time");
     }

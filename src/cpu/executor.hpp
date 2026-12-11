@@ -868,20 +868,45 @@ struct Executor {
     // after it may read the page again, so rearm_gpu_reads() (at each push
     // buffer kick) watches the marked pages lifted since again.
     void watch_gpu_reads(uint32_t pa, uint32_t size);
+    // The same for pages only vertex fetches read, which the renderer copies
+    // at the parse (the NV2A vertex arena): a store there waits only for the
+    // parse (gpu_flush_parse, when set), not for the GPU.  A page any other
+    // watch covers (watch_ram_writes, watch_gpu_reads) waits as before.
+    void watch_gpu_vertex_reads(uint32_t pa, uint32_t size);
+    bool gpu_page_vertex_only(uint32_t pa) const {
+        const uint32_t n = pa >> 12;
+        return n < RAM_PAGES && ram_gpu_read_[n].load(std::memory_order_relaxed) != 0 &&
+               !ram_gpu_full_[n].load(std::memory_order_relaxed);
+    }
+    // With gpu_flush_inline: the flush for a store into a vertex-only page
+    // (gpu_page_vertex_only); unset: gpu_flush.
+    void (*gpu_flush_parse)(void* user) = nullptr;
     void rearm_gpu_reads();
     static constexpr uint8_t GPU_READ = 1, GPU_READ_LISTED = 2;   // ram_gpu_read_ (0: not marked)
     std::atomic<uint8_t>  ram_gpu_read_[MAX_GUEST_RAM_SIZE / 4096] = {};
+    std::atomic<uint8_t>  ram_gpu_full_[MAX_GUEST_RAM_SIZE / 4096] = {};   // (sticky) a reader other than the vertex fetch
     std::vector<uint32_t> gpu_lifted_;   // marked pages lifted since the last rearm (under ram_watch_mutex_)
     std::vector<uint32_t> gpu_rearm_;    // (rearm_gpu_reads(): the list being re-armed)
     // A C helper on the CPU thread about to store into [pa, pa + size) of
     // RAM (REP MOVS / STOS runs): the same, before its stores.
+    // (Pages only vertex fetches read: the parse flush, gpu_flush_parse,
+    // unless another watched page needs the full one.)
     void gpu_flush_before_store(uint32_t pa, uint32_t size) {
         if (!gpu_flush_wanted || !size) return;
+        bool any = false, full = !gpu_flush_parse;
         for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
             if (ram_write_watched(p)) {
-                if (gpu_flush_wanted(gpu_flush_user)) gpu_flush(gpu_flush_user);
-                return;
+                any = true;
+                if (!gpu_page_vertex_only(p)) { full = true; break; }
             }
+        if (!any || !gpu_flush_wanted(gpu_flush_user)) return;
+        if (!full) {
+            gpu_flush_parse(gpu_flush_user);
+            // (A parse may have found a page read by the GPU after all.)
+            for (uint32_t p = pa & ~0xFFFu; p - (pa & ~0xFFFu) < size + (pa & 0xFFFu); p += 0x1000u)
+                if (ram_write_watched(p) && !gpu_page_vertex_only(p)) { full = true; break; }
+        }
+        if (full) gpu_flush(gpu_flush_user);
     }
     static constexpr uint32_t RAM_PAGES = MAX_GUEST_RAM_SIZE / 4096;
     // ram_watched_ states (0: none): watched (protected), lifted by a store

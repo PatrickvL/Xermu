@@ -377,6 +377,15 @@ CONST uint TEXREC_DW          = VSTATE_PTAB_DW + MAX_VSTATE * VSTATE_PTAB_DWORDS
 CONST uint TEXREC_DWORDS      = 20u;
 CONST uint TEXREC_STRIDE      = 4u;    // a cube face's stride
 CONST uint TEXREC_LEVEL       = 5u;    // + level: its address (face 0)
+// The vertex arena (nv2a_vertex_arena.hpp), after the state (byte 0x8D0000
+// of a slot): per draw a mask of the attributes taken from it and their
+// bases, then the copied vertex array bytes.  Only the draws' fetch reads it
+// (NV2A_VERTEX_ARENA), never the parser.
+CONST uint VARENA_DW          = TEXREC_DW + MAX_DRAWS * 4u * TEXREC_DWORDS;   // (byte 0x8D0000)
+CONST uint VARENA_MASK_DW     = VARENA_DW;
+CONST uint VARENA_BASE_DW     = VARENA_DW + MAX_DRAWS;
+CONST uint VARENA_DATA_DW     = VARENA_DW + MAX_DRAWS * 17u;
+CONST uint VARENA_DATA_DWORDS = 1u << 22;
 // Dword of constant i (0..191) of the version whose page table is at `tab`.
 uint vconst_dword(uint tab, uint i) {
     return VSTATE_CONST_DW + gpu.data[tab + (i >> 4)] * VCONST_PAGE_DWORDS + (i & 15u) * 4u;
