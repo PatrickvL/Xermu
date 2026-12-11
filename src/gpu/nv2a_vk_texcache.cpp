@@ -872,6 +872,7 @@ bool Nv2aTexCache::create(VkDevice dev, VkPhysicalDevice phys, uint32_t slot_cou
     log_stats = st && st[0] == '1';
     const char* wt = getenv("XERMU_TEXCACHE_WATCH");
     use_watch = !(wt && wt[0] == '0');
+    if (const char* rg = getenv("XERMU_TEXCACHE_RGBA")) rgba_spare = rg[0] != '0';
     VkPhysicalDeviceProperties props;
     vkGetPhysicalDeviceProperties(phys, &props);
     uint64_t mb = 256;
@@ -1053,6 +1054,9 @@ void Nv2aTexCache::begin_render() {
                     (unsigned long long)(stats.hashed_bytes >> 20), stats.hash_ns * 1e-6,
                     (unsigned long long)stats.gen_skips, live,
                     (unsigned long long)(used * 4 >> 20), arena_dwords >> 18);
+        xlog::print(xlog::Level::debug, "[texcache] RGBA8 in spare room: %llu stored, %llu denied, %llu released for space\n",
+                    (unsigned long long)stats.rgba_spare, (unsigned long long)stats.rgba_spare_denied,
+                    (unsigned long long)stats.rgba_spare_released);
         if (host_images)
             xlog::print(xlog::Level::debug,
                         "[texcache] host images: %llu made, %llu dropped, %llu fills, %llu stage-draws; %u MB\n",
@@ -1182,21 +1186,41 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     }
     // Evict least recently used entries not used by this batch until a
     // record and the arena space are free.
-    auto evict_one = [&] {
+    // (For space: the entries that are RGBA8 only because there was room
+    // go first, so they cost no other entry its place.)
+    auto evict_one = [&](bool for_space) {
         uint32_t victim = NONE;
         uint64_t oldest = batch_serial;
-        for (uint32_t i = 0; i < MAX_RECORDS; ++i)
-            if (entries[i].live && entries[i].last_use < oldest) { oldest = entries[i].last_use; victim = i; }
+        bool spare = false;
+        for (uint32_t i = 0; i < MAX_RECORDS; ++i) {
+            const Entry& c = entries[i];
+            if (!c.live || c.last_use >= batch_serial) continue;
+            const bool sp = for_space && c.rgba_spare;
+            if (sp == spare ? c.last_use < oldest : sp) { oldest = c.last_use; victim = i; spare = sp; }
+        }
         if (victim == NONE) return false;
+        if (spare) ++stats.rgba_spare_released;
         release(victim);
         ++stats.evictions;
         return true;
     };
     while (free_ids.empty())
-        if (!evict_one()) { ++stats.uncached; return NONE; }
+        if (!evict_one(false)) { ++stats.uncached; return NONE; }
     uint32_t at = 0;
-    while (!alloc(uint32_t(dws), at))
-        if (!evict_one()) { ++stats.uncached; return NONE; }
+    // A raw-word colour texture as RGBA8, when the free space holds it and
+    // leaves a quarter of the arena (the depth formats' texels are no bytes).
+    bool spare = false;
+    if (rgba_spare && kind == 3 && g_layout.nv_fmt_depth(t.cf) == 0) {
+        uint64_t free_dws = 0;
+        for (const auto& f : free_space) free_dws += f.second;
+        const uint64_t need = (total + 15) & ~uint64_t(15);
+        spare = total <= arena_dwords / 2 && free_dws >= need + arena_dwords / 4 && alloc(uint32_t(total), at);
+        ++(spare ? stats.rgba_spare : stats.rgba_spare_denied);
+    }
+    const uint32_t kind_stored = spare ? 1 : kind;
+    const uint64_t dws_stored = spare ? total : dws;
+    while (!spare && !alloc(uint32_t(dws), at))
+        if (!evict_one(true)) { ++stats.uncached; return NONE; }
     const uint32_t id = free_ids.back();
     free_ids.pop_back();
     Entry& e = entries[id];
@@ -1205,10 +1229,11 @@ uint32_t Nv2aTexCache::lookup(const Key& k, const uint32_t* ds, const uint32_t* 
     e.live = true;
     // RGBA8 inside the texel buffer view: kind 4 (the same bytes, read
     // through the texture unit).
-    e.kind = kind == 1 && texbuf && uint64_t(at) + dws <= texbuf_elems ? 4 : kind;
+    e.kind = kind_stored == 1 && texbuf && uint64_t(at) + dws_stored <= texbuf_elems ? 4 : kind_stored;
     e.arena_dw = at;
-    e.arena_dws = uint32_t(dws);
+    e.arena_dws = uint32_t(dws_stored);
     e.host_ok = host_ok;
+    e.rgba_spare = spare;
     e.sx = t.sx;
     e.sy = t.sy;
     e.levels = t.levels;

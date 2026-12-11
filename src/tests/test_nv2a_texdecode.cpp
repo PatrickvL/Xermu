@@ -377,6 +377,16 @@ int main(int argc, char** argv) {
             check_bits("nv_texel_bytes", cf, v, a.y, b.y);
             check_bits("nv_texel_bytes", cf, v, a.z, b.z);
             check_bits("nv_texel_bytes", cf, v, a.w, b.w);
+            // The decoded-texture cache's RGBA8 kinds store the bytes of the
+            // texel's value, round(value * 255) (texdecode.comp.glsl), and a
+            // read takes nv_rgba8() of them: the stored bytes are the texel's
+            // bytes, so the read has the value's bits (any colour format may
+            // be stored that way: XERMU_TEXCACHE_RGBA).
+            const vec4 f = g_d.nv_rgba8(a.x, a.y, a.z, a.w);
+            const uint st[4] = { uint(std::round(f.x * 255.0f)), uint(std::round(f.y * 255.0f)),
+                                 uint(std::round(f.z * 255.0f)), uint(std::round(f.w * 255.0f)) };
+            check_bits("stored bytes", cf, v, st[0] | (st[1] << 8) | (st[2] << 16) | (st[3] << 24),
+                       a.x | (a.y << 8) | (a.z << 16) | (a.w << 24));
         };
         for (uint k = 0; k < 65536u; ++k) { one(k); one(k << 16); one(k * 0x00010001u); one(~k); }
         for (uint k = 0; k < 32u; ++k) { one(1u << k); one(~(1u << k)); }

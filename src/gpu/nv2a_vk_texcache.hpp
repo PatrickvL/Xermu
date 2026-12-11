@@ -244,6 +244,7 @@ private:
         uint32_t img = NONE;                    // its host image slot
         uint64_t copy_batch = 0;                // batch of its last image fill
         uint32_t sx = 0, sy = 0, levels = 0;    // (host_ok: the image's size)
+        bool rgba_spare = false;                // RGBA8 only because the arena had room (rgba_spare below)
     };
     struct HostImage {
         VkImage image = VK_NULL_HANDLE;
@@ -307,8 +308,16 @@ private:
         uint64_t lookups = 0, hits = 0, decodes = 0, decoded_texels = 0, uncached = 0;
         uint64_t hashed_bytes = 0, hash_ns = 0, evictions = 0, renders = 0, gen_skips = 0;
         uint64_t images_made = 0, images_dropped = 0, image_copies = 0, host_stages = 0;
+        uint64_t rgba_spare = 0, rgba_spare_denied = 0, rgba_spare_released = 0;
     } stats;
     bool log_stats = false;
+    // XERMU_TEXCACHE_RGBA (default on): a colour texture of the raw-word kind
+    // (3) is stored as RGBA8 instead (kind 1 / 4: the fragment shader reads
+    // its bytes, no per-texel decode) while the arena's free space holds it
+    // with a quarter of the arena left over.  The arena is not enlarged and
+    // no entry is evicted for it; when space runs out, these entries are the
+    // first released (and come back as kind 3).
+    bool rgba_spare = true;
 };
 
 } // namespace xbox
