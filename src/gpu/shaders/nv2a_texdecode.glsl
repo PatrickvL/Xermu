@@ -30,13 +30,14 @@ float nv_u8(uint v) {
     // hold 25 valid bits (24 significant + rounding bit); the infinite tail
     // always holds a one bit, so ties cannot occur.
     v &= 0xFFu;
-    if (v == 0u) return 0.0f;                    // (findMSB(0) is -1)
+    // (No early return for 0: findMSB(0) is -1, the shift 8, and the bits
+    // computed for it are not used.)
     int  p = findMSB(v);                         // 0..7
     uint w = (v * 0x01010101u) << (7 - p);       // leading one at bit 31
     // The mantissa's leading one (bit 23) is added into the exponent field,
     // hence 118 = 127 - 8 - 1.  A rounding carry (only v = 255) bumps the
     // exponent the same way, giving exactly 1.0.
-    return uintBitsToFloat((uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
+    return uintBitsToFloat(v == 0u ? 0u : (uint(118 + p) << 23) + (w >> 8) + ((w >> 7) & 1u));
 }
 vec4 nv_rgba8(uint r, uint g, uint b, uint a) { return vec4(nv_u8(r), nv_u8(g), nv_u8(b), nv_u8(a)); }
 
