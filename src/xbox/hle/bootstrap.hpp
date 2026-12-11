@@ -23,6 +23,8 @@
 #include "xbox/nboxkrnl_paths.hpp"
 #include "xbox/nboxkrnl_keys.hpp"
 #include "xbox/cert_keys.hpp"
+#include "xbox/hle/game_patches.hpp"
+#include "xbox/online_session.hpp"
 #include <cstdio>
 #include <cstdint>
 #include <cstring>
@@ -718,6 +720,20 @@ inline bool boot_hle(XboxSystem& sys, const BootConfig& cfg,
     XboxOptions options = cfg.options;
     options.cycle_time = true;
     sys.hw = xbox_setup(*sys.exec, options);
+    // Community game patches the user enabled (game_patches.hpp), applied
+    // to the bytes read, never to the file; off while online.
+    {
+        const std::string dir = xbe::patches::default_patch_dir();
+        std::error_code ec;
+        const bool any = std::filesystem::exists(dir + "/enabled.txt", ec) || getenv("XERMU_PATCHES");
+        std::string why;
+        if (any && !online_safe_allows("Game patches", &why)) {
+            say(("[patch] " + why).c_str());
+        } else if (any) {
+            const std::string name = std::filesystem::path(xbe_path).filename().string();
+            xbe::patches::apply_enabled(xbe_data, name, dir, [&](const char* m) { say(m); });
+        }
+    }
     // Device time under HLE is the time the guest's instructions take,
     // plus what run_step adds for a thread that waits or polls.  A kernel
     // call that ends a thread's turn, or an ISR or DPC returning, is not an

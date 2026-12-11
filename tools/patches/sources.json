@@ -1,0 +1,147 @@
+{
+  "comment": "Where Xermu's game patch database comes from. Only metadata lives in the repository: no source states a license, so the patch files are fetched into the user's own patch directory (tools/patches/patch_db.py sync) and never committed or redistributed. 'fetch' sources are mirrored; 'reference' sources are upstreams already merged into a fetched one, or kinds of data Xermu cannot use yet. Surveyed 2026-12-11: Discord (Wide-screen Fan, Cxbx-Reloaded, Xbox Homebrew, XboxDev, /r/Emulation), the web and GitHub (repository, topic and code search).",
+  "sources": [
+    {
+      "id": "xbox-magic-patches-by-jay",
+      "kind": "fetch",
+      "format": "jmp",
+      "url": "https://github.com/JayYardley/Xbox-Magic-Patches-by-Jay",
+      "git": "https://github.com/JayYardley/Xbox-Magic-Patches-by-Jay.git",
+      "maintainer": "JayYardley (JayXbox.com)",
+      "license": "none stated",
+      "license_note": "No LICENSE file. Each patch is the work of the author named in its file name and author= line (folder = author handle); the collection converts them to .JMP. Use for personal emulation only; do not redistribute.",
+      "contents": "Widescreen, 720p, 480i-fix, 60 FPS, 21:9 and misc patches as .JMP text, keyed by title id and region; about 670 files by about 40 authors.",
+      "browse": "https://www.jayxbox.com/Retail-Game-Modification/PatchHub.php"
+    },
+    {
+      "id": "jayxbox-patch-hub",
+      "kind": "reference",
+      "format": "jmp",
+      "url": "https://www.jayxbox.com/Retail-Game-Modification/PatchHub.php",
+      "license": "none stated",
+      "license_note": "Website front-end of xbox-magic-patches-by-jay. Credits Team Resurgent (XBE version data), Emuxtras, the Wide-screen Fan Discord and PS2Wide.net for patches. Its disclaimer warns that patched play on Insignia can get players banned.",
+      "contents": "Per-title listing (title id, region, XBE version) with download links."
+    },
+    {
+      "id": "wide-screen-fan-discord-xbox",
+      "kind": "reference",
+      "format": "hex find/replace and offsets in chat posts",
+      "url": "https://discord.com/channels/654048313808519236/654048690436177921",
+      "license": "none stated",
+      "license_note": "Discord posts. Read 2026-12-11 (read-only): #xbox has 14 top-level posts since 2022-06 and 8 threads (Curious George, Soulcalibur 2, Turok Evolution, Crimson Skies, Cars, Galleon, Panzer Dragoon, Pro Evolution Soccer 5); authors include Esppiral, JayXbox.com, theboy181, adam_vndl and Yotakon. Curious George, Turok Evolution, Crimson Skies, Cars and Galleon have Esppiral entries in xbox-magic-patches-by-jay. Not there: the Pro Evolution Soccer 5 widescreen beta (IPS, Yotakon, 2026-11-08) and the Panzer Dragoon PD1.xbe patch (in icup321-xbox-graphical-patches as IPS); see discord_only below. #texture-packs held no Xbox packs.",
+      "discord_only": [
+        {
+          "game": "Pro Evolution Soccer 5",
+          "kind": "widescreen (beta; letterbox and stretched HUD remain)",
+          "format": "ips",
+          "author": "Yotakon",
+          "date": "2026-11-08",
+          "thread": "https://discord.com/channels/654048313808519236/1569087233485578350",
+          "file": "PES5_WIDESCREEN_PATCH_Beta.ips"
+        },
+        {
+          "game": "Panzer Dragoon (in Panzer Dragoon Orta, PD1.xbe)",
+          "kind": "widescreen",
+          "format": "find/replace",
+          "author": "JayXbox.com (post), icup321 (IPS)",
+          "date": "2026-01-22",
+          "thread": "https://discord.com/channels/654048313808519236/683775210989813817"
+        }
+      ],
+      "contents": "Original posts of widescreen / 720p patches."
+    },
+    {
+      "id": "icup321-xbox-graphical-patches",
+      "kind": "reference",
+      "format": "ips, bps",
+      "url": "https://github.com/icup321/XboxGraphicalPatches",
+      "license": "none stated",
+      "license_note": "No LICENSE file. Many of these patches are also in xbox-magic-patches-by-jay (folder icup321) as .JMP. Xermu does not read IPS/BPS yet.",
+      "contents": "16:9, 480p and 60 FPS patches as IPS/BPS, plus OgXHD (a Windows patcher with hdb.dat/wdb.dat databases)."
+    },
+    {
+      "id": "consolemods-alternate-display-modes",
+      "kind": "reference",
+      "format": "wiki table",
+      "url": "https://consolemods.org/wiki/Xbox:Games_with_Alternate_Display_Modes",
+      "license": "see site",
+      "contents": "Which retail titles natively support 480p / 720p / 1080i / widescreen (no patch needed: set the console's video flags)."
+    },
+    {
+      "id": "xemu-xbe-patcher-pr-2922",
+      "kind": "reference",
+      "format": "jmp",
+      "url": "https://github.com/xemu-project/xemu/pull/2922",
+      "license": "GPL-2.0 (xemu)",
+      "license_note": "Closed, not merged (2026-07). Studied only for the idea (apply .JMP patches on the fly); no code taken.",
+      "contents": "An on-the-fly XBE patcher for xemu that uses PatchHub .JMP files."
+    },
+    {
+      "id": "xbased-mods",
+      "kind": "reference",
+      "format": "jmp",
+      "url": "https://github.com/crazyriddler/xbased/tree/main/mods",
+      "license": "NOASSERTION (repository); patches none stated",
+      "license_note": "658 .JMP files under mods/<title id>/; every file name also appears in xbox-magic-patches-by-jay (compared 2026-12-11), so nothing is fetched from here.",
+      "contents": "The Patch Hub set, arranged by title id, for the xbased emulator."
+    },
+    {
+      "id": "yotakon-xbox-widescreen-patches",
+      "kind": "reference",
+      "format": "ips",
+      "url": "https://github.com/Yotakon/Xbox-Widescreen-Patches",
+      "license": "none stated",
+      "license_note": "Also holds retail XBE executables (default.xbe and others): never mirror this repository. Only its PES5-Xbox/*.ips patches are of interest; Xermu does not read IPS yet.",
+      "contents": "Pro Evolution Soccer 5 widescreen + letterbox fix (IPS against the default.xbe with MD5 b574d29e94f57b48938d9587619e39b9, 11 513 856 bytes; the README says it was tested only with both applied)."
+    },
+    {
+      "id": "theboy181-xbox-ips-patches",
+      "kind": "reference",
+      "format": "ips in rar",
+      "url": "https://github.com/theboy181/xbox-ips-patches",
+      "license": "none stated",
+      "contents": "60 FPS patches (007 Agent Under Fire, Dr. Muto, Family Guy, Otogi, Prince of Persia SoT) and a Baldur's Gate Dark Alliance LOD patch, last pushed 2021-05. Several are also in icup321-xbox-graphical-patches. Frame-rate patches: never while online."
+    },
+    {
+      "id": "modzarf-halo-ce-widescreen",
+      "kind": "reference",
+      "format": "python find/replace",
+      "url": "https://github.com/MODZARF/halo-ce-xbox-widescreen-patcher",
+      "license": "MIT (script)",
+      "license_note": "The script credits Nemesis2000 (NTSC) and MrNova (PAL) for the patch bytes. Halo CE widescreen is already in xbox-magic-patches-by-jay (Nemesis2000 NTSC, Esppiral PAL).",
+      "contents": "Halo: Combat Evolved 16:9 patcher."
+    },
+    {
+      "id": "swrots-coop-mod",
+      "kind": "reference",
+      "format": "own patcher (default.xbe + screen)",
+      "url": "https://github.com/CouchCoOpRedux/swrots-coop-mod",
+      "license": "GPL-3.0",
+      "contents": "Two-player couch co-op for Star Wars Episode III: Revenge of the Sith (NTSC-U only). Changes gameplay: produce the patched XBE with its own tool; offline only."
+    },
+    {
+      "id": "madden-xbox-project",
+      "kind": "reference",
+      "format": "own installer",
+      "url": "https://github.com/Parlett316/Original-Xbox-Madden-Project",
+      "license": "MIT",
+      "contents": "Fixes and mods for Madden NFL 2005-09 (franchise fixes, 17-game season, rosters). Gameplay changes; produced by its installer."
+    },
+    {
+      "id": "og360",
+      "kind": "reference",
+      "format": "live memory mods over xbdm (Xbox 360)",
+      "url": "https://github.com/dmonskull/OG360",
+      "license": "GPL-3.0",
+      "contents": "Cheats and mods (Halo CE, Halo 2, Mafia, True Crime: Streets of LA, Aggressive Inline) poked into memory at run time. A possible source of cheat addresses for a later cheat engine; online-gated."
+    },
+    {
+      "id": "unreal-xbox-netcode-patch",
+      "kind": "reference",
+      "format": "Default.ini replacements",
+      "url": "https://github.com/TheTsarDev/unreal-xbox-netcode-patch",
+      "license": "none stated",
+      "contents": "Network value changes for Unreal Championship 1/2 for revival services and system link. It changes what other players' games see: not something Xermu applies."
+    }
+  ]
+}
