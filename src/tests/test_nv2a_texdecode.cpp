@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
+#include <cstring>
 #include <random>
 #include <vector>
 
@@ -138,8 +139,123 @@ static uint ref_swizzle(uint x, uint y, uint z, uint lw, uint lh, uint ld) {
     return off;
 }
 
-int main() {
+// ---- The format records (NV_FMT_RECORD), independently ----
+// A colour format's channels (R, G, B, A: a byte each, R lowest) in its raw
+// texel word: [4:0] the field's shift, [7:5] its width - 1 (1, 4, 5, 6 or 8
+// bits), or 1: no field, the channel reads 255.  Formats 0x00..0x41; [66],
+// and every format without a layout of its own: A8R8G8B8.  The table's
+// source: --fmt-records prints NV_FMT_RECORD from it.
+static const uint k_fmt_channels[67] = {
+    0x20E0E0E0u, 0xE0E0E0E0u, 0x0F80858Au, 0x2080858Au, 0x6C606468u, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E8F0u,
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,
+    0x0F80858Au, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xE8E0E8E0u,
+    0xF8E0E8F0u, 0xE0202020u, 0xE8E0E0E0u, 0xE0E0E0E0u, 0x2080858Au, 0x6C606468u, 0x20E0E8F0u, 0xE0202020u,
+    0xE8E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x208085AAu,
+    0xE8E0E8E0u, 0xE8E0E0E8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u,
+    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u, 0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u,
+    0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u,
+};
+// The setup's fields from the format code by formula (the code the table
+// replaced): the channel fields of nv_texel_bytes().
+struct RefFmt { uint bpp; bool lin, dxt; uvec4 sh, mask, mul, rsh, fill; };
+static RefFmt ref_fmt(uint cf) {
+    RefFmt r;
+    r.bpp = ref_fmt_bpp(cf);
+    r.lin = g_d.nv_fmt_in(cf, 0xF9FF0000u, 0x80E3C031u, 0x00000003u);
+    r.dxt = ref_fmt_dxt(cf);
+    const uint d = k_fmt_channels[cf < 66u ? cf : 66u];
+    for (uint c = 0; c < 4u; ++c) {
+        const uint f = (d >> (8u * c)) & 0xFFu, k = f >> 5, n = k + 1u;
+        r.sh[c] = f & 31u;
+        r.mask[c] = (1u << n) - 1u;
+        r.mul[c] = k == 0u ? 255u : (1u << n) + 1u;
+        r.rsh[c] = (2u * n > 8u ? 2u * n : 8u) - 8u;
+        r.fill[c] = k == 1u ? 255u : 0u;
+    }
+    return r;
+}
+static uvec4 gen_fmt_record(uint cf) {
+    const RefFmt f = ref_fmt(cf);
+    uvec4 r;
+    for (uint c = 0; c < 4u; ++c)
+        r[c] = f.sh[c] | (f.rsh[c] << 5) | (f.mask[c] << 9) | (f.mul[c] << 17) | (f.fill[c] != 0u ? 1u << 26 : 0u);
+    r.x |= (f.dxt ? 1u << 27 : 0u) | (f.lin ? 1u << 28 : 0u) | (f.bpp << 29);
+    return r;
+}
+// nv_tex_setup() by formula: every field.
+static NvTex ref_tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
+    NvTex t;
+    t.cf = (fmt >> 8) & 0xFFu;
+    const RefFmt f = ref_fmt(t.cf);
+    t.bpp = f.bpp; t.lin = f.lin; t.dxt = f.dxt;
+    t.ch_sh = f.sh; t.ch_mask = f.mask; t.ch_mul = f.mul; t.ch_rsh = f.rsh; t.ch_fill = f.fill;
+    t.base = offset;
+    t.dims = (fmt >> 4) & 0xFu;
+    t.cube = (fmt & 4u) != 0u;
+    t.levels = t.lin ? 1u : ((fmt >> 16) & 0xFu) > 1u ? (fmt >> 16) & 0xFu : 1u;
+    t.pitch = ctl1 >> 16;
+    t.palette = palette & ~63u;
+    t.border = (fmt & 8u) == 0u && !t.lin;
+    if (t.lin) {
+        t.sx = (rect >> 16) > 1u ? rect >> 16 : 1u;
+        t.sy = (rect & 0xFFFFu) > 1u ? rect & 0xFFFFu : 1u;
+        t.sz = 1u;
+    } else {
+        t.sx = 1u << ((fmt >> 20) & 0xFu);
+        t.sy = 1u << ((fmt >> 24) & 0xFu);
+        t.sz = t.dims == 3u ? 1u << (fmt >> 28) : 1u;
+    }
+    return t;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--fmt-records") == 0) {
+        for (uint cf = 0; cf < 67u; ++cf) {
+            const uvec4 r = gen_fmt_record(cf < 66u ? cf : 0xFFu);
+            if (cf < 66u) std::printf("    uvec4(0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu),   // 0x%02X\n", r.x, r.y, r.z, r.w, cf);
+            else std::printf("    uvec4(0x%08Xu, 0x%08Xu, 0x%08Xu, 0x%08Xu)    // the rest: A8R8G8B8\n", r.x, r.y, r.z, r.w);
+        }
+        return 0;
+    }
     g_d = TexDecode(g_ram.data(), uint(g_ram.size() * 4u));
+    // ---- the format records and nv_tex_setup(): every field ----
+    // The table against its generator, and the setup against the formulas
+    // for every format code with every dimensionality / cube / border /
+    // DMA byte, level counts and sizes, and offsets, pitches, palettes and
+    // rectangles at their extremes and random.
+    for (uint cf = 0; cf < 67u; ++cf) {
+        const uvec4 a = TexDecode::NV_FMT_RECORD[cf], b = gen_fmt_record(cf < 66u ? cf : 0xFFu);
+        for (uint c = 0; c < 4u; ++c) check_bits("NV_FMT_RECORD", cf, c, a[c], b[c]);
+    }
+    {
+        std::mt19937 r2(777);
+        auto same = [](uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
+            const NvTex a = g_d.nv_tex_setup(fmt, offset, ctl1, palette, rect), b = ref_tex_setup(fmt, offset, ctl1, palette, rect);
+            const uint fa[] = {a.cf, a.bpp, a.base, a.levels, a.dims, a.pitch, a.palette, a.sx, a.sy, a.sz, uint(a.lin), uint(a.dxt),
+                               uint(a.cube), uint(a.border)};
+            const uint fb[] = {b.cf, b.bpp, b.base, b.levels, b.dims, b.pitch, b.palette, b.sx, b.sy, b.sz, uint(b.lin), uint(b.dxt),
+                               uint(b.cube), uint(b.border)};
+            for (uint i = 0; i < 14u; ++i) check_bits("nv_tex_setup field", fmt, i, fa[i], fb[i]);
+            for (uint c = 0; c < 4u; ++c) {
+                check_bits("nv_tex_setup ch_sh", fmt, c, a.ch_sh[c], b.ch_sh[c]);
+                check_bits("nv_tex_setup ch_mask", fmt, c, a.ch_mask[c], b.ch_mask[c]);
+                check_bits("nv_tex_setup ch_mul", fmt, c, a.ch_mul[c], b.ch_mul[c]);
+                check_bits("nv_tex_setup ch_rsh", fmt, c, a.ch_rsh[c], b.ch_rsh[c]);
+                check_bits("nv_tex_setup ch_fill", fmt, c, a.ch_fill[c], b.ch_fill[c]);
+            }
+        };
+        for (uint cf = 0; cf < 256u; ++cf) {
+            for (uint low = 0; low < 256u; ++low)                       // dims, border, cube, DMA
+                for (uint hi : {0x00000000u, 0x00010000u, 0x12340000u, 0xFFFF0000u, 0x9A7F0000u})
+                    same(hi | (cf << 8) | low, 0x12345678u, 0x02800000u, 0x00ABCDC0u, (640u << 16) | 480u);
+            for (int k = 0; k < 4000; ++k) {
+                uint fmt = (uint(r2()) & 0xFFFF00FFu) | (cf << 8), offset = uint(r2()), ctl1 = uint(r2()), pal = uint(r2()), rect = uint(r2());
+                if (k < 8) { offset = k & 1 ? 0xFFFFFFFFu : 0u; ctl1 = k & 2 ? 0xFFFFFFFFu : 0u; pal = k & 4 ? 0xFFFFFFFFu : 0u; rect = k & 1 ? 0u : 0x00010001u; }
+                same(fmt, offset, ctl1, pal, rect);
+            }
+        }
+    }
     // ---- format classes: every 16-bit code and words around the wraps ----
     {
         auto fmt = [](uint cf) {

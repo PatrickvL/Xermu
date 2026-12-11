@@ -62,21 +62,87 @@ uint nv_fmt_depth(uint cf) {
     return t < 8u ? 1u + ((t >> 1) & 1u) : 0u;
 }
 
-// A colour format's channels (R, G, B, A: a byte each, R lowest) in its raw
-// texel word: [4:0] the field's shift, [7:5] its width - 1 (1, 4, 5, 6 or 8
-// bits), or 1: no field, the channel reads 255.  Formats 0x00..0x41; [66],
-// and every format without a layout of its own: A8R8G8B8.
-CONST_ARRAY(uint, NV_FMT_CHANNELS, 67)
-    0x20E0E0E0u, 0xE0E0E0E0u, 0x0F80858Au, 0x2080858Au, 0x6C606468u, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E8F0u,   // 0x00
-    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x08
-    0x0F80858Au, 0x2080A58Bu, 0xF8E0E8F0u, 0x20E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xE8E0E8E0u,   // 0x10
-    0xF8E0E8F0u, 0xE0202020u, 0xE8E0E0E0u, 0xE0E0E0E0u, 0x2080858Au, 0x6C606468u, 0x20E0E8F0u, 0xE0202020u,   // 0x18
-    0xE8E0E0E0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x208085AAu,   // 0x20
-    0xE8E0E8E0u, 0xE8E0E0E8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x28
-    0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0x20E0E820u, 0xF8E0E8F0u, 0xF8E0E8F0u,   // 0x30
-    0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u, 0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u,   // 0x38
-    0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u   // 0x40
+// A colour format's record (formats 0x00..0x41; [66]: every other code),
+// everything nv_tex_setup() derives from the format code alone.  A word per
+// channel (R, G, B, A): [4:0] the channel's field shift in the raw texel
+// word, [8:5] rsh, [16:9] mask, [25:17] mul, [26] fill, for nv_texel_bytes():
+// the field expanded to 8 bits by bit replication as ((field * mul) >> rsh),
+// or 255 with fill.  An n-bit field times 2^n + 1 is the field twice, 2n
+// bits, whose top 8 are the replication (n = 4, 5, 6, 8: rsh = 2n - 8); a
+// 1-bit field times 255.  Word 0 also: [27] DXT, [28] linear (nv_fmt_dxt(),
+// nv_fmt_linear()), [31:29] bytes per texel (nv_fmt_bpp()).
+// Generated: test_nv2a_texdecode --fmt-records prints this table from the
+// formats' channel layouts and those functions, and checks it against them.
+CONST_ARRAY(uvec4, NV_FMT_RECORD, 67)
+    uvec4(0x2203FF00u, 0x0203FF00u, 0x0203FF00u, 0x040A0600u),   // 0x00
+    uvec4(0x2203FF00u, 0x0203FF00u, 0x0203FF00u, 0x0203FF00u),   // 0x01
+    uvec4(0x40423E4Au, 0x00423E45u, 0x00423E40u, 0x01FE020Fu),   // 0x02
+    uvec4(0x40423E4Au, 0x00423E45u, 0x00423E40u, 0x040A0600u),   // 0x03
+    uvec4(0x40221E08u, 0x00221E04u, 0x00221E00u, 0x00221E0Cu),   // 0x04
+    uvec4(0x40423E4Bu, 0x00827E85u, 0x00423E40u, 0x040A0600u),   // 0x05
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x06
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x040A0600u),   // 0x07
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x08
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x09
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0A
+    uvec4(0x2203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0B
+    uvec4(0x8A03FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0C
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0D
+    uvec4(0x8A03FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0E
+    uvec4(0x8A03FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x0F
+    uvec4(0x50423E4Au, 0x00423E45u, 0x00423E40u, 0x01FE020Fu),   // 0x10
+    uvec4(0x50423E4Bu, 0x00827E85u, 0x00423E40u, 0x040A0600u),   // 0x11
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x12
+    uvec4(0x3203FF00u, 0x0203FF00u, 0x0203FF00u, 0x040A0600u),   // 0x13
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x14
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x15
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x16
+    uvec4(0x5203FF00u, 0x0203FF08u, 0x0203FF00u, 0x0203FF08u),   // 0x17
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x18
+    uvec4(0x240A0600u, 0x040A0600u, 0x040A0600u, 0x0203FF00u),   // 0x19
+    uvec4(0x4203FF00u, 0x0203FF00u, 0x0203FF00u, 0x0203FF08u),   // 0x1A
+    uvec4(0x3203FF00u, 0x0203FF00u, 0x0203FF00u, 0x0203FF00u),   // 0x1B
+    uvec4(0x50423E4Au, 0x00423E45u, 0x00423E40u, 0x040A0600u),   // 0x1C
+    uvec4(0x50221E08u, 0x00221E04u, 0x00221E00u, 0x00221E0Cu),   // 0x1D
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x040A0600u),   // 0x1E
+    uvec4(0x340A0600u, 0x040A0600u, 0x040A0600u, 0x0203FF00u),   // 0x1F
+    uvec4(0x5203FF00u, 0x0203FF00u, 0x0203FF00u, 0x0203FF08u),   // 0x20
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x21
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x22
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x23
+    uvec4(0x5203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x24
+    uvec4(0x5203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x25
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x26
+    uvec4(0x40827E8Au, 0x00423E45u, 0x00423E40u, 0x040A0600u),   // 0x27
+    uvec4(0x4203FF00u, 0x0203FF08u, 0x0203FF00u, 0x0203FF08u),   // 0x28
+    uvec4(0x4203FF08u, 0x0203FF00u, 0x0203FF00u, 0x0203FF08u),   // 0x29
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2A
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2B
+    uvec4(0x4203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2C
+    uvec4(0x4203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2D
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2E
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x2F
+    uvec4(0x5203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x30
+    uvec4(0x5203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x31
+    uvec4(0x440A0600u, 0x0203FF08u, 0x0203FF00u, 0x040A0600u),   // 0x32
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x33
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x34
+    uvec4(0x540A0600u, 0x0203FF08u, 0x0203FF00u, 0x040A0600u),   // 0x35
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x36
+    uvec4(0x9203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x37
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x38
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x39
+    uvec4(0x8203FF00u, 0x0203FF08u, 0x0203FF10u, 0x0203FF18u),   // 0x3A
+    uvec4(0x8203FF08u, 0x0203FF10u, 0x0203FF18u, 0x0203FF00u),   // 0x3B
+    uvec4(0x8203FF18u, 0x0203FF10u, 0x0203FF08u, 0x0203FF00u),   // 0x3C
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x3D
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u),   // 0x3E
+    uvec4(0x9203FF00u, 0x0203FF08u, 0x0203FF10u, 0x0203FF18u),   // 0x3F
+    uvec4(0x9203FF08u, 0x0203FF10u, 0x0203FF18u, 0x0203FF00u),   // 0x40
+    uvec4(0x9203FF18u, 0x0203FF10u, 0x0203FF08u, 0x0203FF00u),   // 0x41
+    uvec4(0x8203FF10u, 0x0203FF08u, 0x0203FF00u, 0x0203FF18u)    // the rest: A8R8G8B8
 CONST_ARRAY_END;
+
 // A stage's texture: its layout from TEXTURE_FORMAT, OFFSET, CONTROL1,
 // PALETTE and IMAGE_RECT.
 struct NvTex {
@@ -94,7 +160,7 @@ struct NvTex {
     bool dxt;
     bool cube;
     bool border;        // TEXTURE_FORMAT [3] = 0: the image carries a 4-texel border
-    uvec4 ch_sh;        // the colour channels' fields (nv_fmt_channels())
+    uvec4 ch_sh;        // the colour channels' fields (NV_FMT_RECORD)
     uvec4 ch_mask;
     uvec4 ch_mul;
     uvec4 ch_rsh;
@@ -104,26 +170,19 @@ struct NvTex {
 NvTex nv_tex_setup(uint fmt, uint offset, uint ctl1, uint palette, uint rect) {
     NvTex t;
     t.cf = (fmt >> 8) & 0xFFu;
-    t.bpp = nv_fmt_bpp(t.cf);
+    // The format's record: its texel size, classes and channel fields.
+    uvec4 r = NV_FMT_RECORD[t.cf < 66u ? t.cf : 66u];
+    t.bpp = r.x >> 29;
+    t.lin = (r.x & 0x10000000u) != 0u;
+    t.dxt = (r.x & 0x08000000u) != 0u;
+    t.ch_sh = r & 31u;
+    t.ch_rsh = (r >> 5u) & 15u;
+    t.ch_mask = (r >> 9u) & 255u;
+    t.ch_mul = (r >> 17u) & 511u;
+    t.ch_fill = uvec4(((r >> 26u) & 1u) * 255u);
     t.base = offset;
     t.dims = (fmt >> 4) & 0xFu;
     t.cube = (fmt & 4u) != 0u;
-    t.lin = nv_fmt_linear(t.cf);
-    t.dxt = nv_fmt_dxt(t.cf);
-    // The colour channels' fields for nv_texel_bytes(): each channel's
-    // shift, mask, and its expansion to 8 bits by bit replication as
-    // ((field * mul) >> rsh) | fill.  An n-bit field times 2^n + 1 is the
-    // field twice, 2n bits, whose top 8 are the replication (n = 4, 5, 6, 8:
-    // shift 2n - 8); a 1-bit field times 255; fill = 255 without a field.
-    uint d = NV_FMT_CHANNELS[t.cf < 66u ? t.cf : 66u];
-    uvec4 f = uvec4(d & 0xFFu, (d >> 8) & 0xFFu, (d >> 16) & 0xFFu, d >> 24);
-    uvec4 k = f >> 5u;
-    uvec4 n = uvec4(k + uvec4(1u));
-    t.ch_sh = f & 31u;
-    t.ch_mask = uvec4((uvec4(1u) << n) - uvec4(1u));
-    t.ch_mul = mix(uvec4((uvec4(1u) << n) + uvec4(1u)), uvec4(255u), equal(k, uvec4(0u)));
-    t.ch_rsh = uvec4(max(uvec4(n + n), uvec4(8u)) - uvec4(8u));
-    t.ch_fill = mix(uvec4(0u), uvec4(255u), equal(k, uvec4(1u)));
     t.levels = t.lin ? 1u : ((fmt >> 16) & 0xFu) > 1u ? (fmt >> 16) & 0xFu : 1u;
     t.pitch = ctl1 >> 16;
     t.palette = palette & ~63u;
