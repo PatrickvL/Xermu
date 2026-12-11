@@ -9,7 +9,14 @@
 //     cube bit against a model of texture_stages() / sample_stage()'s
 //     choices (sampled or not, cube face selection, LOD-dependent linear,
 //     two levels, convolution, 8-texel 3D filtering): each choice the shader
-//     can make at some LOD is allowed by the class.
+//     can make at some LOD is allowed by the class;
+//   - the lean pipeline's stages (nv_tex_lean_ok(), specialization constant
+//     23): over every word, exactly those that leave tk_setup()'s four flags
+//     off which the lean shader forces off; and over the same states as the
+//     model, a stage that passes takes none of the paths those flags guard
+//     in nv2a_draw.frag.glsl / nv2a_texel.glsl (a mode past 5, a 2D texture
+//     in the cube mode, convolution, the 8-texel filter, a depth format, a
+//     16-bit pair format).
 #include <cstdint>
 #include <cstdio>
 
@@ -18,7 +25,7 @@
 
 namespace {
 
-long g_bad = 0, g_tests = 0;
+long g_bad = 0, g_tests = 0, g_lean = 0, g_lean_sampled = 0;
 
 constexpr uint32_t DS_TEX_FORMAT = 57, DS_TEX_CONTROL0 = 61, DS_TEX_FILTER = 65, EXT_TEX_ADDRESS = 8,
                    EXT_SHADER_STAGES = 12;
@@ -143,6 +150,26 @@ void model() {
         // texture_stages(): the modes that sample their stage's texture.
         const bool samples = en && (mode == 1 || mode == 2 || mode == 3 || mode == 6 || mode == 7 || mode == 9 ||
                                     (mode >= 11 && mode <= 16) || mode == 18);
+        // The lean pipeline's stages: none of the paths behind the flags it
+        // forces off (TK_HAS_MODE_GENERIC, TK_HAS_FILT_GENERIC, TK_HAS_DEPTH,
+        // TK_HAS_WIDE16).
+        const bool lean = xbox::nv2a_tex_lean_ok(k);
+        if (lean) {
+            ++g_lean;
+            if (samples) ++g_lean_sampled;
+            if (mode > 5) fail("lean: a mode past 5");
+            if (samples && mode == 3 && !cube) fail("lean: cube mode of a 2D texture");
+            if (samples && cf == 0x2A) fail("lean: a depth format sampled");
+            if (samples && cf == 0x33) fail("lean: a 16-bit pair format sampled");
+            for (int pos = 0; samples && pos < 2; ++pos) {
+                const bool conv = pos == 0 ? magf == 4 : minf == 7;
+                bool linear;
+                if (pos == 0 || minf <= 2 || minf == 7) linear = pos == 0 ? magf != 1 : minf != 1;
+                else linear = minf == 4 || minf == 6;
+                if (conv) fail("lean: convolution");
+                if (!conv && linear && dims == 3) fail("lean: the 8-texel filter");
+            }
+        }
         // The modes past 5 (and any unknown one) run code only the generic class keeps.
         if (mode > 5 && mc != 0) fail("mode past 5 not generic");
         if (samples && (mc == 1 || fc == 7)) fail("sampled stage classed as no sample");
@@ -173,11 +200,33 @@ void model() {
 }
 
 
+// nv_tex_lean_ok() over every class word: true exactly where a key of that
+// word leaves off the flags the lean shader forces off (nv2a_texel.glsl
+// tk_setup(): TK_HAS_MODE_GENERIC = modes & 1, TK_HAS_FILT_GENERIC = filts & 1,
+// TK_HAS_DEPTH = fmts & 0x41, TK_HAS_WIDE16 = fmts & 0x05; a host image stage
+// only narrows its format class to 7, and the lean pipeline has none).
+void lean_words() {
+    for (uint32_t w = 0; w < 0x1000u; ++w) {
+        const uint32_t modes = 1u << (w & 7u), fmts = 1u << ((w >> 3) & 15u), filts = 1u << ((w >> 7) & 3u);
+        const bool flags_off = (modes & 1u) == 0 && (filts & 1u) == 0 && (fmts & 0x41u) == 0 && (fmts & 0x05u) == 0;
+        ++g_tests;
+        if (xbox::nv2a_tex_lean_ok(w) != flags_off) {
+            if (g_bad < 30) std::printf("FAIL lean word %03X: %d, flags off %d\n", w, int(!flags_off), int(flags_off));
+            ++g_bad;
+        }
+    }
+    // (Not vacuous: the model has lean stages, sampled ones among them.)
+    ++g_tests;
+    if (g_lean_sampled == 0 || g_lean == g_lean_sampled) { std::printf("FAIL lean: no stage passes\n"); ++g_bad; }
+}
+
 } // namespace
 
 int main() {
     cases();
     model();
+    lean_words();
+    std::printf("lean stages: %ld of the model's states, %ld of them sampled\n", g_lean, g_lean_sampled);
     std::printf("%ld tests, %ld failures\n", g_tests, g_bad);
     return g_bad == 0 ? 0 : 1;
 }
