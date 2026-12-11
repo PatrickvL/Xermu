@@ -156,6 +156,50 @@ static const uint k_fmt_channels[67] = {
     0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u, 0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u, 0xF8E0E8F0u, 0xF8F0E8E0u,
     0xE0F8F0E8u, 0xE0E8F0F8u, 0xF8E0E8F0u,
 };
+// The channel layouts from first principles: a format's name lists its
+// fields from the texel word's top bit down (letter, width), and each
+// decoded channel (R, G, B, A) reads one named field, or '1': no field, 255.
+// (What the decode's format comments state; not derived from the table.)
+struct FmtDef { const char* fields; const char* rgba; uint cf[2]; };
+static const FmtDef k_fmt_defs[] = {
+    {"Y8", "YYY1", {0x00, 0x13}},              // luminance
+    {"Y8", "YYYY", {0x01, 0x1B}},              // AY8: alpha = luminance
+    {"A1R5G5B5", "RGBA", {0x02, 0x10}},
+    {"X1R5G5B5", "RGB1", {0x03, 0x1C}},
+    {"A4R4G4B4", "RGBA", {0x04, 0x1D}},
+    {"R5G6B5", "RGB1", {0x05, 0x11}},
+    {"X8R8G8B8", "RGB1", {0x07, 0x1E}},
+    {"A8", "111A", {0x19, 0x1F}},              // (1, 1, 1, A)
+    {"A8Y8", "YYYA", {0x1A, 0x20}},
+    {"A8B8G8R8", "RGBA", {0x3A, 0x3F}},
+    {"B8G8R8A8", "RGBA", {0x3B, 0x40}},
+    {"R8G8B8A8", "RGBA", {0x3C, 0x41}},
+    {"R6G5B5", "RGB1", {0x27, 0x27}},
+    {"G8B8", "BGBG", {0x17, 0x28}},            // G high, B low: (B, G, B, G)
+    {"R8B8", "RBBR", {0x29, 0x29}},            // R high, B low: (R, B, B, R)
+    {"H8L8", "1HL1", {0x32, 0x35}},            // Y16: (1, high byte, low byte, 1)
+};
+static const FmtDef k_fmt_default = {"A8R8G8B8", "RGBA", {0, 0}};   // and P8's palette entry, YB16YA16, the rest
+// A definition's channel bytes, as k_fmt_channels packs them.
+static uint fmt_def_channels(const FmtDef& d) {
+    // (A field is a letter and one width digit, 1..8.)
+    uint shift[128] = {}, width[128] = {}, bits = 0;
+    for (const char* p = d.fields; *p; p += 2) {                              // total width first
+        if (p[1] < '1' || p[1] > '8') { std::printf("FAIL format definition %s\n", d.fields); ++g_bad; return 0u; }
+        bits += uint(p[1] - '0');
+    }
+    for (const char* p = d.fields; *p; p += 2) {                              // fields from the top bit down
+        const uint letter = uint(p[0]), w = uint(p[1] - '0');
+        bits -= w; shift[letter] = bits; width[letter] = w;
+    }
+    uint r = 0;
+    for (uint c = 0; c < 4u; ++c) {
+        const uint letter = uint(d.rgba[c]);
+        r |= (letter == '1' ? 0x20u : shift[letter] | ((width[letter] - 1u) << 5)) << (8u * c);
+    }
+    return r;
+}
+
 // The setup's fields from the format code by formula (the code the table
 // replaced): the channel fields of nv_texel_bytes().
 struct RefFmt { uint bpp; bool lin, dxt; uvec4 sh, mask, mul, rsh, fill; };
@@ -224,6 +268,14 @@ int main(int argc, char** argv) {
     // for every format code with every dimensionality / cube / border /
     // DMA byte, level counts and sizes, and offsets, pitches, palettes and
     // rectangles at their extremes and random.
+    // The channel layout table against the format definitions: every entry,
+    // the tail ([66]: every other code) included.
+    for (uint cf = 0; cf < 67u; ++cf) {
+        const FmtDef* d = &k_fmt_default;
+        for (const FmtDef& e : k_fmt_defs)
+            if (cf < 66u && (e.cf[0] == cf || e.cf[1] == cf)) d = &e;
+        check_bits("k_fmt_channels", cf, 0, k_fmt_channels[cf], fmt_def_channels(*d));
+    }
     for (uint cf = 0; cf < 67u; ++cf) {
         const uvec4 a = TexDecode::NV_FMT_RECORD[cf], b = gen_fmt_record(cf < 66u ? cf : 0xFFu);
         for (uint c = 0; c < 4u; ++c) check_bits("NV_FMT_RECORD", cf, c, a[c], b[c]);
