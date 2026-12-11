@@ -1437,7 +1437,7 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             VkQueryPoolCreateInfo qi = {};
             qi.sType = VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO;
             qi.queryType = VK_QUERY_TYPE_TIMESTAMP;
-            qi.queryCount = 3 * SUBMIT_SLOTS;
+            qi.queryCount = TS_PER_SLOT * SUBMIT_SLOTS;
             if (vkCreateQueryPool(device, &qi, nullptr, &submit_ts_pool) != VK_SUCCESS) submit_ts_pool = VK_NULL_HANDLE;
             submit_ns_per_tick = props.limits.timestampPeriod;
             submit_ts_mask = bits >= 64 ? ~0ull : (1ull << bits) - 1;
@@ -1446,6 +1446,10 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
             xlog::print(xlog::Level::info, "[nv2a_vk] no timestamps: submissions not timed (fixed limits)\n");
         if (const char* e = getenv("XERMU_VK_SUBMIT_MS")) submit_target_ns = std::max(1.0, atof(e)) * 1e6;
         raster_ns_per_vertex = submit_target_ns / RASTER_CHUNK_START;
+        if (const char* e = getenv("XERMU_VK_CHUNK_FAST"); e && *e == '0') {
+            chunk_fast = false;
+            xlog::print(xlog::Level::info, "[nv2a_vk] raster parts: the time per vertex decays 0.9 per part (XERMU_VK_CHUNK_FAST=0)\n");
+        }
     }
     return cmd_slots[SUBMIT_SLOTS - 1] && slot_fences[SUBMIT_SLOTS - 1];
 }
@@ -1696,6 +1700,11 @@ void Nv2aVkRenderer::record_iteration(VkCommandBuffer cmd, uint32_t iteration, b
     // load passes as the draws see RAM, before the draws.
     if (range && surface_load) texcache.record_decodes(cmd, layout);
     profiler.mark(cmd, iteration, P::LOAD + 1);
+    if (draw_stamp_query != ~0u) {   // (see draw_stamp_query)
+        vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, submit_ts_pool, draw_stamp_query);
+        draw_stamp_query = ~0u;
+        draw_stamped = true;
+    }
 
     VkRenderPassBeginInfo rp = {};
     rp.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
@@ -2155,6 +2164,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
     uint32_t ts_base = 0;   // the recording slot's first timestamp
     struct Flight {
         bool busy = false, split = false;
+        bool draw_stamped = false;    // timestamp 3: its draws' start (see draw_stamp_query)
         uint32_t kind = NS_RT_INIT;   // (S0: what it carries)
         uint32_t taken = 0;   // a raster part's list vertices (0: not a raster part)
         DrawRange range;
@@ -2184,8 +2194,9 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         profiler.add_cpu(Nv2aVkProfiler::SUBMIT_WAIT, t_wait);
         profiler.end_submit(s);
         raster_ns = parse_ns = total_ns = -1;
+        double draw_ns = -1;   // (the raster part from its draws' start, see draw_stamp_query)
         uint64_t ts[3];
-        const uint32_t b = s * 3;
+        const uint32_t b = s * TS_PER_SLOT;
         // (No WAIT_BIT: after the fence the results are there; after a
         // failed submit they never come, and the read returns VK_NOT_READY.)
         const VkQueryResultFlags qf = VK_QUERY_RESULT_64_BIT;
@@ -2199,6 +2210,10 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             if (f.split && vkGetQueryPoolResults(device, submit_ts_pool, b + 1, 1, 8, &ts[1], 8, qf) == VK_SUCCESS) {
                 raster_ns = double((ts[1] - ts[0]) & submit_ts_mask) * submit_ns_per_tick;
                 parse_ns  = double((ts[2] - ts[1]) & submit_ts_mask) * submit_ns_per_tick;
+                uint64_t t3;
+                draw_ns = f.draw_stamped &&
+                          vkGetQueryPoolResults(device, submit_ts_pool, b + 3, 1, 8, &t3, 8, qf) == VK_SUCCESS
+                        ? double((ts[1] - t3) & submit_ts_mask) * submit_ns_per_tick : raster_ns;
             }
         }
         if (!f.taken) return;
@@ -2213,8 +2228,22 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         // have parts of ~60 list vertices that take 100 ms on an Intel
         // Xe).  (Pipelined: the next part is sized before this one's
         // measurement.)
+        // XERMU_VK_CHUNK_FAST (default on): a batch's first part is timed
+        // from its draws' start (timestamp 3, after the clear, load and
+        // texture decode passes: a cost per batch, not per vertex), and a
+        // part under an eighth of the target lets the estimate fall faster
+        // (the chunk at most doubles per such part).  Before, the first
+        // part's passes counted as its draws' cost: with a small chunk the
+        // first part holds one short draw, so its time per vertex came out
+        // high and kept the chunk small (Zapper in-game: batches of ~3 ms
+        // GPU in ~4.5 submissions of ~0.5 ms, against a 50 ms target).  A
+        // part's own time per vertex still raises the estimate at once.
+        // XERMU_VK_CHUNK_FAST=0: the whole part's time, the 0.9 decay.
         if (raster_ns >= 0) {
-            raster_ns_per_vertex = std::max(raster_ns / f.taken, raster_ns_per_vertex * RASTER_COST_DECAY);
+            const double part_ns = chunk_fast && draw_ns >= 0 ? draw_ns : raster_ns;
+            const double decay = chunk_fast && part_ns < submit_target_ns / 8 ? RASTER_COST_DECAY_FAST
+                                                                              : RASTER_COST_DECAY;
+            raster_ns_per_vertex = std::max(part_ns / f.taken, raster_ns_per_vertex * decay);
             raster_chunk = uint32_t(std::clamp(submit_target_ns / raster_ns_per_vertex, 6.0, double(RASTER_CHUNK_MAX)));
         }
     };
@@ -2244,14 +2273,15 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
         complete(s);   // the slot's previous submission (the oldest)
         cmd_render = cmd_slots[s];
         frame_fence = slot_fences[s];
-        ts_base = s * 3;
+        ts_base = s * TS_PER_SLOT;
         vkResetCommandBuffer(cmd_render, 0);
         vkBeginCommandBuffer(cmd_render, &bi);
         if (submit_ts_pool) {
-            vkCmdResetQueryPool(cmd_render, submit_ts_pool, ts_base, 3);
+            vkCmdResetQueryPool(cmd_render, submit_ts_pool, ts_base, TS_PER_SLOT);
             vkCmdWriteTimestamp(cmd_render, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, submit_ts_pool, ts_base + 0);
         }
         raster_marked = false;
+        draw_stamped = false;
         c->loop_budget = loop_budget();
         profiler.begin_submit(cmd_render, slots, s);
         barrier_all(cmd_render);   // host writes → GPU
@@ -2267,6 +2297,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             flight[s].busy = true;
             flight[s].kind = s0_kind;
             flight[s].split = split;
+            flight[s].draw_stamped = draw_stamped;
             flight[s].taken = taken;
             if (range) flight[s].range = *range;
         }
@@ -2362,6 +2393,7 @@ void Nv2aVkRenderer::render(PusherRegs& regs) {
             // submission); with state slots it does not (see slotted).
             s0_kind = store ? NS_BATCH_LAST : NS_RASTER_PART;
             submission(store ? 1 + last(~0u) : 1, [&] {
+                draw_stamp_query = chunk_fast && load && submit_ts_pool ? ts_base + 3 : ~0u;
                 record_iteration(cmd_render, 0, false, true, &r, load, store);
                 raster_done();
                 if (store) last(1u);

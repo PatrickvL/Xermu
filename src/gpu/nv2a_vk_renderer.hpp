@@ -784,6 +784,15 @@ struct Nv2aVkRenderer {
     uint64_t    submit_ts_mask     = 0;
     uint32_t    raster_chunk       = RASTER_CHUNK_START;
     static constexpr double RASTER_COST_DECAY = 0.9;           // per measured part
+    static constexpr double RASTER_COST_DECAY_FAST = 0.5;      // per part under an eighth of the target
+    bool        chunk_fast = true;                                // (XERMU_VK_CHUNK_FAST=0: off)
+    // Timestamps per submission slot: 0 start, 1 raster part done, 2 end,
+    // 3 (chunk_fast, a batch's first part) its draws' start, after the
+    // surface and texture decode passes.  record_iteration() writes query
+    // draw_stamp_query there (~0u: none) and sets draw_stamped.
+    static constexpr uint32_t TS_PER_SLOT = 4;
+    uint32_t    draw_stamp_query = ~0u;
+    bool        draw_stamped = false;
     static constexpr uint32_t RASTER_SPLIT = 4;
     double      raster_ns_per_vertex = 50e6 / RASTER_CHUNK_START;
     uint32_t    parse_budget       = PARSE_BUDGET_MAX;
