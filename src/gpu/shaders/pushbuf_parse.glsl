@@ -34,6 +34,10 @@ layout(local_size_x_id = 0, local_size_y = 1, local_size_z = 1) in;
 // Nv2aCpuPusher::tex_extent_by_format member): a texture's RAM extent from
 // its format (see tex_extent()).
 layout(constant_id = 1) const bool TEX_EXTENT_BY_FORMAT = true;
+// Specialization constant 2 (the renderer's XERMU_PROGRAM_SAME; C++: the
+// Nv2aCpuPusher::program_same member): a program upload word equal to the
+// stored one does not end the batch (see batch_end_reason()).
+layout(constant_id = 2) const bool PROGRAM_SAME = true;
 #endif
 
 // ===================== Registers in shared memory ==========================
@@ -1846,10 +1850,14 @@ uint batch_end_reason(uint subch, uint method, uint d) {
     // The vertex program is read from the global copy: an upload ends the
     // batch.  Vertex state (registers, constants) is versioned per draw;
     // the batch ends when the versions run out.
-    // (S0: BE_PROGRAM_SAME when the word equals the one it overwrites, or
-    // lies past the 136 slots, where the write is dropped.)
+    // A word equal to the one it overwrites (or past the 136 slots, where
+    // the write is dropped) changes nothing the batch's draws read: titles
+    // load the same program again at each SetVertexShader.  PROGRAM_SAME
+    // false (XERMU_PROGRAM_SAME=0): it ends the batch as any upload (S0:
+    // counted as BE_PROGRAM_SAME).
     if (method >= NV097_SET_TRANSFORM_PROGRAM && method < NV097_SET_TRANSFORM_PROGRAM + 128u) {
         bool same = vs_program_write_pos >= 136u * 4u || gpu.data[VS_PROGRAM_DW + vs_program_write_pos] == d;
+        if (same && PROGRAM_SAME) return 0u;
         g_end_upload = true;
         return same ? BE_PROGRAM_SAME : BE_PROGRAM;
     }

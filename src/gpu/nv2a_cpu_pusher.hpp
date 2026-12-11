@@ -92,6 +92,10 @@ struct Nv2aCpuPusher {
     // tex_extent(); the renderer's XERMU_TEX_EXTENT, default on).  Off: the
     // old bound, which counts a swizzled texture's stale linear rectangle.
     bool tex_extent_by_format = true;
+    // A program upload word equal to the stored one does not end the batch
+    // (pushbuf_parse.glsl batch_end_reason(); the renderer's
+    // XERMU_PROGRAM_SAME, default on).  Off: every upload ends it.
+    bool program_same = true;
 
     // State slots (the renderer's XERMU_VK_STATE_SLOTS, nv2a_state_slots.hpp):
     // with track_writes(true) every state buffer dword a dispatch writes marks

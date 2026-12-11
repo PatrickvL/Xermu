@@ -1218,11 +1218,14 @@ void Nv2aVkRenderer::need_parser_pipeline() {
     if (counted) pipeline_weight_total += spv_pushbuf_parse_comp_size;
     // Specialization constant 0: the workgroup size (parser_lanes).
     start_pipeline_build("push buffer parser", spv_pushbuf_parse_comp_size, &pushbuf_pipeline, [this, counted] {
-        // Specialization constant 1: TEX_EXTENT_BY_FORMAT (XERMU_TEX_EXTENT).
-        const VkSpecializationMapEntry lanes_entry[2] = { { 0, 0, sizeof(uint32_t) },
-                                                          { 1, sizeof(uint32_t), sizeof(VkBool32) } };
-        const uint32_t spec_data[2] = { parser_lanes, cpu_parser.tex_extent_by_format ? VK_TRUE : VK_FALSE };
-        const VkSpecializationInfo lanes_spec = { 2, lanes_entry, sizeof spec_data, spec_data };
+        // Specialization constant 1: TEX_EXTENT_BY_FORMAT (XERMU_TEX_EXTENT);
+        // 2: PROGRAM_SAME (XERMU_PROGRAM_SAME).
+        const VkSpecializationMapEntry lanes_entry[3] = { { 0, 0, sizeof(uint32_t) },
+                                                          { 1, sizeof(uint32_t), sizeof(VkBool32) },
+                                                          { 2, 2 * sizeof(uint32_t), sizeof(VkBool32) } };
+        const uint32_t spec_data[3] = { parser_lanes, cpu_parser.tex_extent_by_format ? VK_TRUE : VK_FALSE,
+                                        cpu_parser.program_same ? VK_TRUE : VK_FALSE };
+        const VkSpecializationInfo lanes_spec = { 3, lanes_entry, sizeof spec_data, spec_data };
         VkPipeline p = create_compute_pipeline(spv_pushbuf_parse_comp, spv_pushbuf_parse_comp_size, &lanes_spec);
         if (counted) pipeline_weight_done.fetch_add(spv_pushbuf_parse_comp_size, std::memory_order_acq_rel);
         return p;
@@ -1338,6 +1341,13 @@ bool Nv2aVkRenderer::init(VkDevice dev, VkPhysicalDevice phys, VkQueue q, uint32
         if (const char* e = getenv("XERMU_TEX_EXTENT"); e && *e == '0') {
             cpu_parser.tex_extent_by_format = false;
             xlog::print(xlog::Level::info, "[nv2a_vk] texture extent: the old bound (XERMU_TEX_EXTENT=0)\n");
+        }
+        // XERMU_PROGRAM_SAME=0: every program upload word ends the batch,
+        // also one equal to the stored word (pushbuf_parse.glsl
+        // batch_end_reason()), both parsers.
+        if (const char* e = getenv("XERMU_PROGRAM_SAME"); e && *e == '0') {
+            cpu_parser.program_same = false;
+            xlog::print(xlog::Level::info, "[nv2a_vk] program upload: every word ends the batch (XERMU_PROGRAM_SAME=0)\n");
         }
         if (pipelined_raster)
             xlog::print(xlog::Level::info, "[nv2a_vk] raster passes pipelined with CPU-known draw counts\n");
