@@ -488,6 +488,12 @@ uint vs_read(uint method) {
     uint i = vstate_index(method);
     return i != 0xFFFFFFFFu ? gpu.data[g_vstate_regs + i] : pg_read(method);
 }
+// Word n after a method the vertex state holds, in the same run of words
+// (vstate_index(method) + n is that word's index: a matrix's elements, a
+// per-stage array's entries): the index of a constant method folds, where
+// vs_read(method + 4 * n) would evaluate vstate_index() at run time.
+// (test_nv2a_xform checks every run the shaders read this way.)
+uint vs_reg(uint method, uint n) { return gpu.data[g_vstate_regs + vstate_index(method) + n]; }
 
 // Fog: the factor of t = fog distance · SET_FOG_PARAMS scale, with the
 // SET_FOG_PARAMS bias b, per SET_FOG_MODE.  Fitted to the golden images of

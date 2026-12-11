@@ -31,8 +31,19 @@ CONST uint LIGHT_AMBIENT = 0x00u, LIGHT_DIFFUSE = 0x0Cu, LIGHT_SPECULAR = 0x18u,
            LIGHT_SPOT_DIRECTION = 0x4Cu, LIGHT_POSITION = 0x5Cu, LIGHT_ATTENUATION = 0x68u;
 
 float pg_float(uint method) { return uintBitsToFloat(vs_read(method)); }
-vec3 pg_vec3(uint method) { return vec3(pg_float(method), pg_float(method + 4u), pg_float(method + 8u)); }
-vec4 pg_vec4(uint method) { return vec4(pg_vec3(method), pg_float(method + 12u)); }
+// Vectors of consecutive vertex state words (matrix rows, light and
+// material parameters, planes): one vstate_index() for the vector, its
+// words follow each other.  Only for methods the vertex state holds, the
+// whole vector in one run (test_nv2a_xform checks every vector read here).
+vec3 pg_vec3(uint method) {
+    uint i = g_vstate_regs + vstate_index(method);
+    return vec3(uintBitsToFloat(gpu.data[i]), uintBitsToFloat(gpu.data[i + 1u]), uintBitsToFloat(gpu.data[i + 2u]));
+}
+vec4 pg_vec4(uint method) {
+    uint i = g_vstate_regs + vstate_index(method);
+    return vec4(uintBitsToFloat(gpu.data[i]), uintBitsToFloat(gpu.data[i + 1u]), uintBitsToFloat(gpu.data[i + 2u]),
+                uintBitsToFloat(gpu.data[i + 3u]));
+}
 
 // Row j of the matrix at `method` (out[j] = dot(v, row j)).
 vec4 pg_row(uint method, uint j) { return pg_vec4(method + j * 16u); }
@@ -96,7 +107,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
     uint diffuse_src = (cm >> 4) & 3u, specular_src = (cm >> 6) & 3u;
     vec3 scene = pg_vec3(back ? NV097_SET_BACK_SCENE_AMBIENT_COLOR : NV097_SET_SCENE_AMBIENT_COLOR);
     vec3 emission = pg_vec3(back ? NV097_SET_BACK_MATERIAL_EMISSION : NV097_SET_MATERIAL_EMISSION);
-    float alpha = diffuse_src == 0u ? pg_float(back ? NV097_SET_BACK_MATERIAL_ALPHA : NV097_SET_MATERIAL_ALPHA)
+    float alpha = diffuse_src == 0u ? (back ? pg_float(NV097_SET_BACK_MATERIAL_ALPHA) : pg_float(NV097_SET_MATERIAL_ALPHA))
                 : diffuse_src == 2u ? specular.w : diffuse.w;
     // Specular power factor (N·H + L) / (M·N·H + N) (patent US6417851).
     // SET_SPECULAR_PARAMS holds two triplets: the second approximates half
@@ -157,7 +168,7 @@ void fixed_function_lighting(vec4 position, vec3 normal, vec4 diffuse, vec4 spec
         } else {
             vec3 vp = pg_vec3(l + LIGHT_POSITION) - p;
             float d = length(vp);
-            if (!(d <= pg_float(l + LIGHT_LOCAL_RANGE))) continue;   // LOCAL_RANGE
+            if (!(d <= uintBitsToFloat(vs_reg(NV097_SET_LIGHT, (i * 0x80u + LIGHT_LOCAL_RANGE) / 4u)))) continue;   // LOCAL_RANGE
             vp = normalize(vp);
             vec3 a = pg_vec3(l + LIGHT_ATTENUATION);
             att = 1.0f / (a.x + a.y * d + a.z * d * d);
@@ -225,7 +236,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
     uint gen[4];
     bool any_gen = false;
     for (uint c = 0u; c < 4u; c++) {
-        gen[c] = vs_read(NV097_SET_TEXGEN_S + t * 16u + c * 4u);
+        gen[c] = vs_reg(NV097_SET_TEXGEN_S, t * 4u + c);
         any_gen = any_gen || gen[c] != 0u;
     }
     if (any_gen) {
@@ -251,7 +262,7 @@ vec4 texture_coordinates(uint t, vec4 tc, vec4 position, vec3 normal) {
             }
         }
     }
-    if (vs_read(NV097_SET_TEXTURE_MATRIX_ENABLE + t * 4u) != 0u) {
+    if (vs_reg(NV097_SET_TEXTURE_MATRIX_ENABLE, t) != 0u) {
         vec4 o;
         for (uint j = 0u; j < 4u; j++) o[j] = dot(tc, pg_row(NV097_SET_TEXTURE_MATRIX0 + t * 64u, j));
         tc = o;

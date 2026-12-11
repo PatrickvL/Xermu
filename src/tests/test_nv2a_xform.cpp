@@ -186,6 +186,58 @@ int main() {
         check("record tex0", y.o_regs[9], vec4(0.25f, 0.5f, 0.75f, 1.0f));
         check("record fog, point size", vec4(y.o_regs[5].x, psize2, 0.0f, 0.0f), vec4(x.o_regs[5].x, psize, 0.0f, 0.0f));
     }
+    // 4. The vertex state words the shaders read by index (vs_reg(),
+    //    pg_vec3(), pg_vec4(): one vstate_index() for a run of words): every
+    //    run's words are in the vertex state and follow each other, and the
+    //    vectors read the words vs_read() reads method by method.
+    {
+        Xform x = make();
+        for (uint i = 0; i < Xform::VSTATE_REG_DWORDS; i++) g_state[Xform::VSTATE_DW + i] = 0x9E3779B9u * (i + 1u);
+        for (uint i = 0; i < 0x2000u / 4u; i++) g_state[Xform::PGRAPH_DW + i] = 0x85EBCA6Bu * (i + 7u);
+        x.select_vstate(0u);
+        struct Run { const char* what; uint method, step, count; };
+        const Run runs[] = {
+            // vs_reg(): step = the method distance of consecutive words.
+            {"TEXGEN_S[4][4]", Xform::NV097_SET_TEXGEN_S, 4u, 16u},
+            {"TEXTURE_MATRIX_ENABLE[4]", Xform::NV097_SET_TEXTURE_MATRIX_ENABLE, 4u, 4u},
+            {"LIGHT[8] (LOCAL_RANGE, vectors)", Xform::NV097_SET_LIGHT, 4u, 256u},
+            {"COLOR_KEY_COLOR[4] (fragment shader)", Xform::NV097_SET_COLOR_KEY_COLOR, 4u, 4u},
+            {"TEXTURE_BORDER_COLOR[4] (fragment shader)", Xform::NV097_SET_TEXTURE_BORDER_COLOR, 64u, 4u},
+            {"WINDOW_CLIP_HORIZONTAL[8] (fragment shader)", Xform::NV097_SET_WINDOW_CLIP_HORIZONTAL, 4u, 8u},
+            {"WINDOW_CLIP_VERTICAL[8] (fragment shader)", Xform::NV097_SET_WINDOW_CLIP_VERTICAL, 4u, 8u},
+            // pg_vec3() / pg_vec4(): the vectors' words.
+            {"MODEL_VIEW_MATRIX[4]", Xform::NV097_SET_MODEL_VIEW_MATRIX0, 4u, 64u},
+            {"INVERSE_MODEL_VIEW_MATRIX[4]", Xform::NV097_SET_INVERSE_MODEL_VIEW_MATRIX0, 4u, 64u},
+            {"TEXTURE_MATRIX[4]", Xform::NV097_SET_TEXTURE_MATRIX0, 4u, 64u},
+            {"TEXGEN_PLANE[4][4]", Xform::NV097_SET_TEXGEN_PLANE_S, 4u, 64u},
+            {"FOG_PLANE", Xform::NV097_SET_FOG_PLANE, 4u, 4u},
+            {"SCENE_AMBIENT_COLOR", Xform::NV097_SET_SCENE_AMBIENT_COLOR, 4u, 3u},
+            {"BACK_SCENE_AMBIENT_COLOR", Xform::NV097_SET_BACK_SCENE_AMBIENT_COLOR, 4u, 3u},
+            {"MATERIAL_EMISSION", Xform::NV097_SET_MATERIAL_EMISSION, 4u, 3u},
+            {"BACK_MATERIAL_EMISSION", Xform::NV097_SET_BACK_MATERIAL_EMISSION, 4u, 3u},
+            {"SPECULAR_PARAMS", Xform::NV097_SET_SPECULAR_PARAMS, 4u, 6u},
+            {"SPECULAR_PARAMS_BACK", Xform::NV097_SET_SPECULAR_PARAMS_BACK, 4u, 6u},
+            {"BACK_LIGHT[8]", Xform::NV097_SET_BACK_LIGHT, 4u, 128u},
+        };
+        for (const Run& r : runs) {
+            const uint i0 = x.vstate_index(r.method);
+            bool ok = i0 != 0xFFFFFFFFu;
+            for (uint k = 0; ok && k < r.count; k++) {
+                ok = x.vstate_index(r.method + k * r.step) == i0 + k && x.vs_reg(r.method, k) == x.vs_read(r.method + k * r.step);
+                if (r.step != 4u) continue;
+                auto bits = [](float f) { return floatBitsToUint(f); };
+                if (k + 3u <= r.count) {
+                    vec3 v = x.pg_vec3(r.method + k * 4u);
+                    for (uint c = 0; c < 3u; c++) ok = ok && bits(v[c]) == x.vs_read(r.method + (k + c) * 4u);
+                }
+                if (k + 4u <= r.count) {
+                    vec4 v = x.pg_vec4(r.method + k * 4u);
+                    for (uint c = 0; c < 4u; c++) ok = ok && bits(v[c]) == x.vs_read(r.method + (k + c) * 4u);
+                }
+            }
+            if (!ok) { std::printf("FAIL vertex state run %s\n", r.what); g_fail++; }
+        }
+    }
     std::printf("test_nv2a_xform: %s\n", g_fail ? "FAILED" : "ok");
     return g_fail ? 1 : 0;
 }

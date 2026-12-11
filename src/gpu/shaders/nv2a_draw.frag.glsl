@@ -363,10 +363,10 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
     uint c0 = ds(g_draw, DS_TEX_CONTROL0 + t);
     g_tex.ckey_mode = TK_HAS_CKEY ? c0 & 3u : 0u;
     g_tex.ckey_hit = false;
-    g_tex.ckey = vs_read(NV097_SET_COLOR_KEY_COLOR + t * 4u);          // SET_COLOR_KEY_COLOR
+    g_tex.ckey = vs_reg(NV097_SET_COLOR_KEY_COLOR, t);          // SET_COLOR_KEY_COLOR
     g_tex.ckey_mask = g_tex.d.cf == 0x03u || g_tex.d.cf == 0x07u || g_tex.d.cf == 0x1Cu || g_tex.d.cf == 0x1Eu
                     ? 0x00FFFFFFu : 0xFFFFFFFFu;      // X1R5G5B5 / X8R8G8B8: no alpha
-    g_tex.border_color = unpack_color(vs_read(NV097_SET_TEXTURE_BORDER_COLOR + t * 64u));
+    g_tex.border_color = unpack_color(vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t));
     // A signed channel reads the border colour byte excess-128, not two's
     // complement: (b - 128) / 127 (Texture signed component tests
     // BorderSigned: border 00 / 7F / 80 / FF read -1, -1/127, 0, 1).
@@ -381,7 +381,7 @@ vec4 sample_stage(uint t, vec4 tc, uint mode) {
         // TextureBorderColorYB16YA16).  A signed byte's excess-128 read is the
         // two's complement read of the byte with bit 7 flipped, which keeps
         // the border bytes reading as above once wide16_bytes() splits them.
-        uvec4 b = uvec4(round(unpack_color(vs_read(NV097_SET_TEXTURE_BORDER_COLOR + t * 64u)) * 255.0));
+        uvec4 b = uvec4(round(unpack_color(vs_reg(NV097_SET_TEXTURE_BORDER_COLOR, t)) * 255.0));
         uvec4 flip = uvec4(notEqual(uvec4(g_tex.signed_mask) & uvec4(2u, 4u, 8u, 1u), uvec4(0u))) * 0x80u;
         g_tex.border_color = wide16_values(vec4(b ^ flip) / 255.0);
     }
@@ -1119,8 +1119,8 @@ void raster_ops(ivec2 p, vec4 color, bool live, uint x, uint zkind, bool depth_t
 // control flow (derivatives).
 float polygon_offset(uint prim, uint control0) {
     bool front = gl_FrontFacing == (dext(g_draw, EXT_FRONT_FACE) == 0x901u);
-    uint pmode = vs_read(front ? NV097_SET_FRONT_POLYGON_MODE : NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
-    uint en = vs_read(pmode == 0x1B00u ? NV097_SET_POLYGON_OFFSET_POINT_ENABLE : pmode == 0x1B01u ? NV097_SET_POLYGON_OFFSET_LINE_ENABLE : NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
+    uint pmode = front ? vs_read(NV097_SET_FRONT_POLYGON_MODE) : vs_read(NV097_SET_BACK_POLYGON_MODE);        // SET_FRONT / BACK_POLYGON_MODE
+    uint en = pmode == 0x1B00u ? vs_read(NV097_SET_POLYGON_OFFSET_POINT_ENABLE) : pmode == 0x1B01u ? vs_read(NV097_SET_POLYGON_OFFSET_LINE_ENABLE) : vs_read(NV097_SET_POLYGON_OFFSET_FILL_ENABLE);
     bool wbuf = (control0 & 0x10000u) != 0u;
     float zmin = uintBitsToFloat(vs_read(NV097_SET_CLIP_MIN)), zmax = uintBitsToFloat(vs_read(NV097_SET_CLIP_MAX));
     float v = wbuf ? frag_rw() : gl_FragCoord.z * (zmax - zmin);
@@ -1156,7 +1156,7 @@ bool window_clip_pass(ivec2 p) {
     uvec2 q = uvec2(p) / f;
     bool inside = false;
     for (uint i = 0u; i < 8u; i++) {
-        uint h = vs_read(NV097_SET_WINDOW_CLIP_HORIZONTAL + i * 4u), v = vs_read(NV097_SET_WINDOW_CLIP_VERTICAL + i * 4u);
+        uint h = vs_reg(NV097_SET_WINDOW_CLIP_HORIZONTAL, i), v = vs_reg(NV097_SET_WINDOW_CLIP_VERTICAL, i);
         inside = inside || (q.x >= (h & 0xFFFu) && q.x <= ((h >> 16) & 0xFFFu) &&
                             q.y >= (v & 0xFFFu) && q.y <= ((v >> 16) & 0xFFFu));
     }
