@@ -284,7 +284,53 @@ void test_encoder_field() {
     check((m.exec->io_read(0x80C0, 1) & ~0x20u) == 0x01, "0x80C0's other bits read back");
 }
 
+// The guest TSC (RDTSC; the XDK's and nxdk's QueryPerformanceCounter) and
+// the frequency a guest derives for it.  nxdk's QueryPerformanceFrequency
+// reads EBL_CR_POWERON (MSR 0x2A, the core/bus ratio) and the FSB clock
+// register 0x6C of PCI 0:0.3 (byte 0 divider, byte 1 multiplier of the
+// 16.667 MHz crystal), and falls back to 733,333,333 when it finds neither.
+// With an unmodelled MSR (0: ratio 5.0) and an absent device (all ones) it
+// derived 83.3 MHz: a QueryPerformanceCounter delta over 50 ms of guest time
+// read 438 ms, 8.8 times too long.
+void test_tsc_frequency() {
+    std::printf("Guest TSC frequency\n");
+    Machine m;
+    // PCI 0:0.3, register 0x6C, as HalReadWritePCISpace(0, 0x60, 0x6C) reads it.
+    m.exec->io_write(0x0CF8, 0x80000000u | (0u << 16) | (0u << 11) | (3u << 8) | 0x6Cu, 4);
+    const uint32_t fsbreg = m.exec->io_read(0x0CFC, 4);
+    // RDMSR with ECX = 0x2A: mov ecx, 0x2A ; rdmsr ; hlt
+    const uint8_t code[] = { 0xB9, 0x2A, 0x00, 0x00, 0x00, 0x0F, 0x32, 0xF4 };
+    m.exec->load_guest(0x1000, code, sizeof code);
+    m.exec->run(0x1000, 1000);
+    const uint64_t poweron = (uint64_t(m.exec->ctx.gp[GP_EDX]) << 32) | m.exec->ctx.gp[GP_EAX];
+    // nxdk's tsc_freq_init (lib/winapi/profiling.c), the multiplier of
+    // its table's 5.5 entry being the pattern 0b000100.
+    const uint64_t pattern = (poweron >> 22) & 0b101111;
+    char what[96];
+    std::snprintf(what, sizeof what, "EBL_CR_POWERON ratio pattern 0x%02llx: 5.5 (0x04)", (unsigned long long)pattern);
+    check(pattern == 0b000100, what);
+    const uint64_t div = fsbreg & 0xFF, mul = (fsbreg >> 8) & 0xFF;
+    check(div != 0 && mul != 0 && fsbreg != 0xFFFFFFFFu, "PCI 0:0.3 reg 0x6C present, divider and multiplier nonzero");
+    const uint64_t fsb = div ? (16'666'666'666ull / div) * mul : 0;   // 0.001 Hz units
+    const uint64_t freq = fsb * 55 / 10 / 1000;
+    std::snprintf(what, sizeof what, "frequency a guest derives: %llu Hz (733,333,333)", (unsigned long long)freq);
+    check(freq == 733'333'333, what);
+    check(freq == xbox::XBOX_CPU_HZ, "the same as the TSC's rate (XBOX_CPU_HZ)");
+
+    // Over 50 ms of device time (what a Sleep(50) takes) the TSC, divided by
+    // that frequency, and the PM timer, divided by its, both read 50 ms.
+    const uint64_t tsc0 = m.exec->read_tsc();
+    const uint32_t pm0 = m.pm_timer();
+    m.ticks(xbox::DEVICE_TICKS_PER_SECOND / 20);
+    const uint64_t tsc = m.exec->read_tsc() - tsc0;
+    const uint32_t pm = m.pm_timer() - pm0;
+    const double tsc_ms = double(tsc) * 1000.0 / double(freq), pm_ms = double(pm) * 1000.0 / 3'375'000.0;
+    std::snprintf(what, sizeof what, "50 ms of device time: TSC %.3f ms, PM timer %.3f ms", tsc_ms, pm_ms);
+    check(tsc_ms > 49.99 && tsc_ms < 50.01 && pm_ms > 49.99 && pm_ms < 50.01, what);
+}
+
 int main() {
+    test_tsc_frequency();
     test_pm_timer_rate();
     test_pit_rate();
     test_pm_timer_against_pit();
