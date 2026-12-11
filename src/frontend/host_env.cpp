@@ -48,11 +48,12 @@ float ui_scale_for(const UiScaleInput& in, const HostEnv& env) {
     if (in.setting_percent > 0) {
         s = float(in.setting_percent) / 100.0f * text;
     } else {
+        // The UI's 1280x720 layout fitted to the window (the screen when
+        // the window's size is not known), so it grows and shrinks with it.
         const float handheld = env.steam_deck || env.gaming_mode ? 1.5f : 1.0f;
-        const float target = std::max({std::max(dpi, fit(in.screen_w, in.screen_h, 1280.0f, 720.0f)) * text, handheld});
-        const float room = fit(in.window_w, in.window_h, 1280.0f / 1.5f, 720.0f / 1.5f);
-        s = room > 0 ? std::min(target, room) : target;
-        s = std::max({s, dpi, handheld});
+        float area = fit(in.window_w, in.window_h, 1280.0f, 720.0f);
+        if (area <= 0) area = fit(in.screen_w, in.screen_h, 1280.0f, 720.0f);
+        s = std::max({(area > 0 ? area : dpi) * text, dpi, handheld});
     }
     s = std::clamp(s, 1.0f, 4.0f);
     return std::floor(s * 8.0f + 1e-4f) / 8.0f;

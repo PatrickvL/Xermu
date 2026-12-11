@@ -37,13 +37,11 @@ struct UiScaleInput {
 
 // The UI scale (1 = ImGui's 13-pixel font), times the text size.
 //  - A set percentage: that, times the text size.
-//  - Auto: the UI's 1280x720 layout fitted to the screen (1.5 on 1080p, 3
-//    on 4K), at least the display scale, times the text size; at least 1.5
-//    on a Deck or in Gaming Mode (a 7" panel, or a TV across the room).
-//    The same in a window as in fullscreen, so resizing does not change
-//    it, unless the window gets too small for the UI's smallest layout
-//    (853x480 at 1, the Deck's at 1.5): then it fits the window, down to
-//    the display scale / the Deck's 1.5.
+//  - Auto: the UI's 1280x720 layout fitted to the window (1.5 in a
+//    1080p fullscreen, 3 in a 4K one), times the text size, so it grows
+//    and shrinks with the window (F11, resizing); the screen's size when
+//    the window's is not known.  At least the display scale, and at least
+//    1.5 on a Deck or in Gaming Mode (a 7" panel, or a TV across the room).
 // Clamped to 1..4, rounded down to steps of 1/8.
 float ui_scale_for(const UiScaleInput& in, const HostEnv& env);
 

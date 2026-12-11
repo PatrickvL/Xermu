@@ -373,15 +373,17 @@ static void test_host_env() {
     CHECK(scale(0, kTextSmall, 2.0f, 0, 0, 0, 0, deck_desktop) == 2.0f);
     CHECK(scale(125, kTextSmall, 1.0f, 0, 0, 0, 0, deck_desktop) == 1.25f);   // the setting wins
     CHECK(scale(500, kTextSmall, 1.0f, 0, 0, 0, 0, desk) == 4.0f);
-    // Auto, Normal: the screen's size, in a window as in fullscreen ...
+    // Auto, Normal: the window's size (fullscreen: the screen's) ...
     CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1080, desk) == 2.0f);   // 1.5 x 1.4 = 2.1
-    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1017, desk) == 2.0f);   // maximised
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1920, 1017, desk) == 1.875f); // maximised: 1.41 x 1.4
     CHECK(scale(0, kTextNormal, 1.0f, 1280, 720, 1280, 720, desk) == 1.375f);   // 1.4
     CHECK(scale(0, kTextNormal, 1.0f, 3840, 2160, 3840, 2160, desk) == 4.0f);
     CHECK(scale(0, kTextSmall, 1.0f, 1920, 1080, 1920, 1080, desk) == 1.5f);
-    CHECK(scale(0, kTextNormal, 1.0f, 0, 0, 0, 0, desk) == 1.375f);            // screen unknown
-    // ... unless the window is too small for the 853x480 layout ...
-    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1280, 720, desk) == 1.5f);
+    CHECK(scale(0, kTextNormal, 1.0f, 0, 0, 0, 0, desk) == 1.375f);            // nothing known
+    CHECK(scale(0, kTextNormal, 1.0f, 3840, 2160, 0, 0, desk) == 4.0f);        // window unknown: the screen
+    // ... so a window grows and shrinks the UI (F11 included) ...
+    CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 1280, 720, desk) == 1.375f);
+    CHECK(scale(0, kTextNormal, 1.0f, 3840, 2160, 2560, 1440, desk) == 2.75f);  // 2 x 1.4
     CHECK(scale(0, kTextNormal, 1.0f, 1920, 1080, 640, 360, desk) == 1.0f);
     CHECK(scale(0, kTextNormal, 2.0f, 1920, 1080, 640, 360, desk) == 2.0f);    // not below the display's
     // ... the Deck's 1.5 on its panel; a set percentage is not fitted.
